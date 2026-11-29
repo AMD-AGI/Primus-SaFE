@@ -515,33 +515,44 @@ func getKubeSprayHostsCMD(user string) string {
 		user, user, user, user, cmd)
 }
 
+// shellQuote returns s as one single-quoted shell word, with embedded single quotes escaped.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// appendKubeSprayVar appends one -e key=value option to a KubeSpray command, quoting the whole
+// assignment so that the value reaches ansible as a literal word.
+func appendKubeSprayVar(cmd, key, value string) string {
+	return fmt.Sprintf("%s -e %s", cmd, shellQuote(key+"="+value))
+}
+
 // getKubeSprayEnv generates environment variables for KubeSpray operations.
 func getKubeSprayEnv(cluster *v1.Cluster) string {
 	cmd := ""
 	if cluster.Spec.ControlPlane.KubeVersion != nil {
-		cmd = fmt.Sprintf("%s -e kube_version=%s", cmd, *cluster.Spec.ControlPlane.KubeVersion)
+		cmd = appendKubeSprayVar(cmd, "kube_version", *cluster.Spec.ControlPlane.KubeVersion)
 	}
 	if cluster.Spec.ControlPlane.KubePodsSubnet != nil {
-		cmd = fmt.Sprintf("%s -e kube_pods_subnet=%s", cmd, *cluster.Spec.ControlPlane.KubePodsSubnet)
+		cmd = appendKubeSprayVar(cmd, "kube_pods_subnet", *cluster.Spec.ControlPlane.KubePodsSubnet)
 	}
 	if cluster.Spec.ControlPlane.KubeServiceAddress != nil {
-		cmd = fmt.Sprintf("%s -e kube_service_addresses=%s", cmd, *cluster.Spec.ControlPlane.KubeServiceAddress)
+		cmd = appendKubeSprayVar(cmd, "kube_service_addresses", *cluster.Spec.ControlPlane.KubeServiceAddress)
 	}
 	if cluster.Spec.ControlPlane.KubeProxyMode != nil {
-		cmd = fmt.Sprintf("%s -e kube_proxy_mode=%s", cmd, *cluster.Spec.ControlPlane.KubeProxyMode)
+		cmd = appendKubeSprayVar(cmd, "kube_proxy_mode", *cluster.Spec.ControlPlane.KubeProxyMode)
 		if *cluster.Spec.ControlPlane.KubeProxyMode == "ipvs" {
 			// nf_conntrack_ipv4 was removed on kernel 6.x; nf_conntrack is sufficient.
 			cmd = fmt.Sprintf(`%s -e '{"conntrack_modules":["nf_conntrack"]}'`, cmd)
 		}
 	}
 	if cluster.Spec.ControlPlane.KubeNetworkPlugin != nil {
-		cmd = fmt.Sprintf("%s -e kube_network_plugin=%s", cmd, *cluster.Spec.ControlPlane.KubeNetworkPlugin)
+		cmd = appendKubeSprayVar(cmd, "kube_network_plugin", *cluster.Spec.ControlPlane.KubeNetworkPlugin)
 	}
 	if cluster.Spec.ControlPlane.NodeLocalDNSIP != nil {
-		cmd = fmt.Sprintf("%s -e nodelocaldns_ip=%s", cmd, *cluster.Spec.ControlPlane.NodeLocalDNSIP)
+		cmd = appendKubeSprayVar(cmd, "nodelocaldns_ip", *cluster.Spec.ControlPlane.NodeLocalDNSIP)
 	}
 	if cluster.Spec.ControlPlane.KubeletLogFilesMaxSize != nil {
-		cmd = fmt.Sprintf("%s -e kubelet_logfiles_max_size=%s", cmd, cluster.Spec.ControlPlane.KubeletLogFilesMaxSize.String())
+		cmd = appendKubeSprayVar(cmd, "kubelet_logfiles_max_size", cluster.Spec.ControlPlane.KubeletLogFilesMaxSize.String())
 	}
 	if cluster.Spec.ControlPlane.KubeletMaxPods != nil {
 		cmd = fmt.Sprintf("%s -e kubelet_max_pods=%d", cmd, *cluster.Spec.ControlPlane.KubeletMaxPods)
