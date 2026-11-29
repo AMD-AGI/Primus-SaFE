@@ -358,7 +358,7 @@ func generateWorkerPod(action v1.ClusterManageAction, cluster *v1.Cluster, usern
 		for k, v := range cluster.Spec.ControlPlane.KubeApiServerArgs {
 			replace = fmt.Sprintf("%s \n  %s: %s", replace, k, v)
 		}
-		cmd = fmt.Sprintf("sed -i \"/^kube_kubeadm_apiserver_extra_args: /d\" roles/kubernetes/control-plane/defaults/main/main.yml && echo \"%s\" >> roles/kubernetes/control-plane/defaults/main/main.yml && %s", replace, cmd)
+		cmd = fmt.Sprintf("sed -i \"/^kube_kubeadm_apiserver_extra_args: /d\" roles/kubernetes/control-plane/defaults/main/main.yml && echo %s >> roles/kubernetes/control-plane/defaults/main/main.yml && %s", shellQuote(replace), cmd)
 	}
 
 	kubeletArgs := "kubelet_config_extra_args:"
@@ -372,7 +372,7 @@ func generateWorkerPod(action v1.ClusterManageAction, cluster *v1.Cluster, usern
 	for k, v := range cluster.Spec.ControlPlane.KubeletConfigArgs {
 		kubeletArgs = fmt.Sprintf("%s \n  %s: %s", kubeletArgs, k, v)
 	}
-	cmd = fmt.Sprintf("sed -i \"/^kubelet_config_extra_args: /d\" roles/kubernetes/node/defaults/main.yml && echo \"%s\" >> roles/kubernetes/node/defaults/main.yml && %s", kubeletArgs, cmd)
+	cmd = fmt.Sprintf("sed -i \"/^kubelet_config_extra_args: /d\" roles/kubernetes/node/defaults/main.yml && echo %s >> roles/kubernetes/node/defaults/main.yml && %s", shellQuote(kubeletArgs), cmd)
 	cmd = fmt.Sprintf("%s && %s", kubesprayPatchConntrackModprobeWhen(), cmd)
 
 	sshSecretName := cluster.Name

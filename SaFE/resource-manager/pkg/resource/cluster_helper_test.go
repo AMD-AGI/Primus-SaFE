@@ -56,6 +56,39 @@ func TestGenerateWorkerPod(t *testing.T) {
 	assert.Len(t, pod.Spec.HostAliases, 1)
 }
 
+// TestGenerateWorkerPodQuotesExtraArgs verifies control plane and kubelet extra args reach their
+// config files as literal text, and a shell metacharacter in a value runs no command.
+func TestGenerateWorkerPodQuotesExtraArgs(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "injected")
+	payload := "$(touch " + marker + ") `touch " + marker + "` \"; touch " + marker + "; \" it's"
+	cluster := testCluster("c1")
+	cluster.Spec.ControlPlane.KubeApiServerArgs = map[string]string{"foo": payload}
+	cluster.Spec.ControlPlane.KubeletConfigArgs = map[string]string{"bar": payload}
+	pod := generateWorkerPod(v1.ClusterCreateAction, cluster, "root", "true", "img:1", "cm1", testHostsContent())
+
+	apiServerFile := "roles/kubernetes/control-plane/defaults/main/main.yml"
+	kubeletFile := "roles/kubernetes/node/defaults/main.yml"
+	for _, rel := range []string{apiServerFile, kubeletFile} {
+		assert.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(rel)), 0o755))
+		assert.NoError(t, os.WriteFile(filepath.Join(dir, rel), nil, 0o644))
+	}
+	script := strings.TrimPrefix(pod.Spec.Containers[0].Args[0], kubesprayPatchConntrackModprobeWhen()+" && ")
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	assert.NoError(t, err, string(out))
+
+	_, statErr := os.Stat(marker)
+	assert.True(t, os.IsNotExist(statErr), "a shell command in an extra arg value was executed")
+	apiServerYAML, err := os.ReadFile(filepath.Join(dir, apiServerFile))
+	assert.NoError(t, err)
+	assert.Contains(t, string(apiServerYAML), "  foo: "+payload)
+	kubeletYAML, err := os.ReadFile(filepath.Join(dir, kubeletFile))
+	assert.NoError(t, err)
+	assert.Contains(t, string(kubeletYAML), "  bar: "+payload)
+}
+
 func TestGenerateUpgradeHostsIncludesManagedWorkers(t *testing.T) {
 	cluster, r := planeClusterWithNode(t)
 	worker := &v1.Node{
