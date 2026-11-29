@@ -164,11 +164,14 @@ func TestListTeamWorkspacesShowsOnlyListableWorkspaces(t *testing.T) {
 		require.Equal(t, want, ids, user)
 		require.Equal(t, len(want), got.TotalCount, user)
 	}
+	rsp := callTeamsHandler(h.ListTeamWorkspaces, "admin", "Bad_Team")
+	require.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
 }
 
 func TestGenerateWorkspaceTeams(t *testing.T) {
-	h := newTeamsHandler()
-	admin := genUserFixture("admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil)
+	useRecordedIdentity(t, "builtin", false)
+	admin := withEmail(genUserFixture("admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil))
+	h := newTeamsHandler(admin.DeepCopy())
 	user := genUserFixture("user", []v1.UserRole{v1.DefaultRole}, nil, nil)
 	newReq := func() *view.CreateWorkspaceRequest {
 		return &view.CreateWorkspaceRequest{Name: "ws", ClusterId: "c1"}

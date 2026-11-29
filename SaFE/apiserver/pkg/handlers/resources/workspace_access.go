@@ -134,10 +134,6 @@ func (h *Handler) listWorkspaceCatalog(c *gin.Context) (interface{}, error) {
 			}
 		}
 	}
-	held, err := h.effectiveWorkspaces(ctx, requestUser)
-	if err != nil {
-		return nil, err
-	}
 	var teamIds []string
 	for _, ws := range catalog {
 		teamIds = append(teamIds, teamNames(ws)...)
@@ -160,7 +156,7 @@ func (h *Handler) listWorkspaceCatalog(c *gin.Context) (interface{}, error) {
 			}
 			item.Teams = append(item.Teams, team)
 		}
-		if requestUser.IsSystemAdmin() || held[ws.Name] || slices.Contains(ws.Spec.Managers, requestUser.Name) {
+		if hasWorkspaceAccess(requestUser, ws) {
 			item.MyStatus = view.CatalogStatusMember
 		} else if id, ok := pending[ws.Name]; ok {
 			item.MyStatus = view.CatalogStatusPending
@@ -357,7 +353,11 @@ func (h *Handler) decideWorkspaceAccessRequest(c *gin.Context, to string) (inter
 		if err = h.grantWorkspaceAccess(ctx, updated.UserID, updated.Workspace); err != nil {
 			klog.ErrorS(err, "failed to grant the approved workspace access", "id", updated.ID,
 				"user", updated.UserID, "workspace", updated.Workspace)
-			h.revertApproval(ctx, updated.ID)
+			if commonerrors.IsNotFound(err) {
+				h.cancelUngrantableApproval(ctx, updated.ID, requestUser.Name)
+			} else {
+				h.revertApproval(ctx, updated.ID)
+			}
 			return nil, err
 		}
 	}
@@ -486,6 +486,19 @@ func (h *Handler) revertApproval(ctx context.Context, id int64) {
 	}, accessRevertMaxElapsed, accessRevertMaxInterval)
 	if err != nil {
 		klog.ErrorS(err, "failed to revert the approval of a workspace access request whose grant failed", "id", id)
+	}
+}
+
+// cancelUngrantableApproval moves an approved request whose requester has no user record to cancelled,
+// since no later approval could grant it. When that write fails, the approval goes back to pending.
+func (h *Handler) cancelUngrantableApproval(ctx context.Context, id int64, decidedBy string) {
+	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), accessRevertTimeout)
+	defer cancel()
+	if _, err := h.dbClient.TransitionWorkspaceAccessRequest(cancelCtx, id, dbclient.WorkspaceAccessTransition{
+		From: dbclient.WorkspaceAccessApproved, To: dbclient.WorkspaceAccessCancelled, DecidedBy: decidedBy,
+		Comment: "the requester has no user record"}); err != nil {
+		klog.ErrorS(err, "failed to cancel the approval of a workspace access request without a requester", "id", id)
+		h.revertApproval(ctx, id)
 	}
 }
 
@@ -620,18 +633,47 @@ func (h *Handler) approverEmails(ctx context.Context, workspace *v1.Workspace, n
 	case len(mailable) == 1:
 		return nonEmpty(mailable[0].Email), nil
 	}
-	var emails []string
-	for i := range userList.Items {
-		user := &userList.Items[i]
-		if h.isEffectiveSystemAdmin(ctx, user) {
-			emails = append(emails, v1.GetUserEmail(user))
-		}
-	}
-	if emails = nonEmpty(emails...); len(emails) == 0 {
+	emails := h.systemAdminEmails(ctx, userList.Items)
+	if len(emails) == 0 {
 		klog.Warningf("no recipient for the access requests of workspace %s: it has no direct manager "+
 			"and no system administrator has an e-mail address", workspace.Name)
 	}
 	return emails, nil
+}
+
+// systemAdminEmails returns the e-mail addresses of the users that are system administrators
+// (isEffectiveSystemAdmin) and not restricted.
+func (h *Handler) systemAdminEmails(ctx context.Context, users []v1.User) []string {
+	var emails []string
+	for i := range users {
+		user := &users[i]
+		if !user.IsRestricted() && h.isEffectiveSystemAdmin(ctx, user) {
+			emails = append(emails, v1.GetUserEmail(user))
+		}
+	}
+	return nonEmpty(emails...)
+}
+
+// requireReachableApprover refuses, while notifications are on, a workspace whose access requests would
+// reach nobody: it has no direct manager and no system administrator with an e-mail address.
+func (h *Handler) requireReachableApprover(ctx context.Context, workspace *v1.Workspace) error {
+	if !commonconfig.IsNotificationEnable() {
+		return nil
+	}
+	userList := &v1.UserList{}
+	if err := h.List(ctx, userList); err != nil {
+		return err
+	}
+	for _, m := range directWorkspaceManagers(workspace, userList.Items) {
+		if strings.TrimSpace(m.Email) != "" {
+			return nil
+		}
+	}
+	if len(h.systemAdminEmails(ctx, userList.Items)) > 0 {
+		return nil
+	}
+	return commonerrors.NewBadRequest(fmt.Sprintf("the access requests of workspace %s would reach nobody: "+
+		"it needs a manager or a system administrator with an e-mail address", workspace.Name))
 }
 
 // isEffectiveSystemAdmin reports whether the stored user is a system administrator as the apiserver
@@ -669,11 +711,15 @@ func (h *Handler) notifyAccessRequest(ctx context.Context, event string, item *v
 }
 
 // directWorkspaceManagers returns the users that manage the workspace directly: the ones in Spec.Managers
-// and the ones whose managed workspaces name it, sorted by id.
+// and the ones whose managed workspaces name it, sorted by id. Restricted users, who cannot decide a
+// request, are left out.
 func directWorkspaceManagers(workspace *v1.Workspace, users []v1.User) []view.WorkspaceCatalogManager {
 	result := []view.WorkspaceCatalogManager{}
 	for i := range users {
 		user := &users[i]
+		if user.IsRestricted() {
+			continue
+		}
 		if !slices.Contains(workspace.Spec.Managers, user.Name) && !commonuser.HasWorkspaceManagedRight(user, workspace.Name) {
 			continue
 		}
@@ -685,28 +731,20 @@ func directWorkspaceManagers(workspace *v1.Workspace, users []v1.User) []view.Wo
 	return result
 }
 
-// effectiveWorkspaces returns the ids of the workspaces the user accesses or manages, as
-// GET /users/self/workspaces reports them. user is the request user with the overlay merged in.
-func (h *Handler) effectiveWorkspaces(ctx context.Context, user *v1.User) (map[string]bool, error) {
-	record, err := h.getAdminUser(ctx, user.Name)
-	if err != nil {
-		return nil, err
-	}
-	workspaces, managed := h.userWorkspacesWithSources(ctx, user, record, extauth.RequestOverlay(ctx, user))
-	held := map[string]bool{}
-	for _, entry := range append(workspaces, managed...) {
-		held[entry.Id] = true
-	}
-	return held, nil
-}
-
 // hasWorkspaceAccess reports whether the user, with the overlay merged in, already holds the workspace:
-// as a system administrator, a member or a manager, directly or through a team or a group.
+// as a system administrator, a manager, or a member that holds the default role, directly or through a
+// team or a group.
 func hasWorkspaceAccess(user *v1.User, workspace *v1.Workspace) bool {
 	return user.IsSystemAdmin() ||
-		commonuser.HasWorkspaceRight(user, workspace.Name) ||
 		commonuser.HasWorkspaceManagedRight(user, workspace.Name) ||
-		slices.Contains(workspace.Spec.Managers, user.Name)
+		slices.Contains(workspace.Spec.Managers, user.Name) ||
+		commonuser.HasWorkspaceRight(user, workspace.Name) && holdsDefaultRole(user)
+}
+
+// holdsDefaultRole reports whether the user holds the default role, without which a workspace membership
+// grants nothing: stored or merged in, or as a base role every user holds.
+func holdsDefaultRole(user *v1.User) bool {
+	return v1.IsContainRole(user.Spec.Roles, v1.DefaultRole) || v1.IsContainRole(commonuser.BaseRoles(), v1.DefaultRole)
 }
 
 // isAccessApprover reports whether the user may decide the requests of the workspace: a system

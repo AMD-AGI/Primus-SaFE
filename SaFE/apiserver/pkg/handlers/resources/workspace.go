@@ -363,6 +363,11 @@ func (h *Handler) applyWorkspaceTeamsPatch(ctx context.Context,
 				authority.AccessInput{Context: ctx, User: requestUser}, false); err != nil {
 				return err
 			}
+			if effectiveAccessPolicy(*req.AccessPolicy) == v1.WorkspaceAccessApproval {
+				if err := h.requireReachableApprover(ctx, workspace); err != nil {
+					return err
+				}
+			}
 		}
 		workspace.Spec.AccessPolicy = *req.AccessPolicy
 	}

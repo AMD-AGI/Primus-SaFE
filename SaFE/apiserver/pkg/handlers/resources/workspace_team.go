@@ -249,8 +249,8 @@ func (h *Handler) listTeamWorkspaces(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	team := c.GetString(common.Name)
-	if team == "" {
-		return nil, commonerrors.NewBadRequest("the team is empty")
+	if err = validateTeamName(team); err != nil {
+		return nil, err
 	}
 	ctx := c.Request.Context()
 	workspaces, err := commonworkspace.ListByTeam(ctx, h.Client, team)

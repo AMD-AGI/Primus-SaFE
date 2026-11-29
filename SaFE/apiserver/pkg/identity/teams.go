@@ -107,7 +107,8 @@ func ListTeamMembers(ctx context.Context, team string) ([]TeamMember, error) {
 
 // cachedTeamsCall returns the cached entry of key, or calls the identity service at path and
 // stores what parse makes of the answer; an answer parse cannot read is a 502. A failure is cached
-// for a shorter time than an answer.
+// for a shorter time than an answer. The answer is shared by every caller, so the call ignores the
+// cancellation of ctx and ends only at teamsCallTimeout.
 func cachedTeamsCall(ctx context.Context, key, path string,
 	parse func(body []byte, e *teamsEntry) error) (*teamsEntry, error) {
 	teamsMu.Lock()
@@ -122,7 +123,7 @@ func cachedTeamsCall(ctx context.Context, key, path string,
 		}
 	}
 	entry := &teamsEntry{fetched: time.Now()}
-	body, err := getTeamsBody(ctx, path)
+	body, err := getTeamsBody(context.WithoutCancel(ctx), path)
 	if err == nil {
 		if perr := parse(body, entry); perr != nil {
 			err = badGateway(fmt.Sprintf("identity service answered GET %s with an unexpected body: %v", path, perr))

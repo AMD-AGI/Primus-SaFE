@@ -22,7 +22,7 @@ A requester may not decide the user's own request, even as a manager of the work
 
 ## Notifications
 
-With notifications enabled, a new request is mailed to the direct manager with an e-mail address: the only one, or the one chosen in `notifyManager` when there are several. When the workspace has no such manager, it is mailed to the effective system administrators (in external mode, as their identity groups map them). A decision is mailed to the requester. Each mail carries the approval URL.
+With notifications enabled, a new request is mailed to the direct manager with an e-mail address: the only one, or the one chosen in `notifyManager` when there are several. When the workspace has no such manager, it is mailed to the effective system administrators (in external mode, as their identity groups map them). Restricted (frozen) managers and administrators are left out, and the catalog does not list restricted managers. A decision is mailed to the requester. Each mail carries the approval URL.
 
 ## Request Status
 
@@ -74,7 +74,7 @@ List the workspaces that accept access requests, with the caller's status in eac
 | description | string | Workspace description |
 | managers | []object | Direct managers of the workspace (`id`, `name`, `email`) |
 | teams | []object | Teams bound to the workspace (`id`, `displayName`, `role`); `displayName` is the id when the identity service does not describe the team |
-| myStatus | string | `member` when the caller already holds the workspace (directly, through a team or group, or as a system administrator), `pending` when the caller has a pending request, `none` otherwise |
+| myStatus | string | `member` when the caller already holds the workspace (as a system administrator or a manager, or as a member that holds the `default` role, directly or through a team or group), `pending` when the caller has a pending request, `none` otherwise |
 | pendingRequestId | int | The caller's pending request, present when `myStatus` is `pending` |
 
 Items are sorted by workspace ID.
@@ -105,7 +105,7 @@ Items are sorted by workspace ID.
 **Errors**:
 - 400 when `notifyManager` is missing while the workspace has several direct managers with an e-mail address, or names a user who is not one of them.
 - 403 when the workspace does not exist or its `accessPolicy` is not `approval` (one message for both).
-- 409 when the caller already holds the workspace, or already has a pending request for it.
+- 409 when the caller already holds the workspace (as `myStatus` `member` judges it), or already has a pending request for it.
 
 **Response**: 201 Created with the request (see "Request Object").
 
@@ -171,7 +171,7 @@ Each item is a "Request Object".
 
 **Permission Requirements**: an approver who is not the requester.
 
-The status changes in a conditional update, so of concurrent decisions only one takes effect. Approval then writes the workspace and the `default` role into the requester's user record, in builtin and in external mode, so the requester can use the workspace whatever `users.base_roles` holds. When the grant cannot be written, the request returns to pending and the error is returned.
+The status changes in a conditional update, so of concurrent decisions only one takes effect. Approval then writes the workspace and the `default` role into the requester's user record, in builtin and in external mode, so the requester can use the workspace whatever `users.base_roles` holds. When the grant cannot be written, the request returns to pending and the error is returned. When the requester has no user record, the request becomes `cancelled` with the comment `the requester has no user record`, and 404 is returned.
 
 **Errors**:
 - 403 for a caller who is not an approver, or is the requester.

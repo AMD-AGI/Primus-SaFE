@@ -181,3 +181,20 @@ func TestParseTeamMembers(t *testing.T) {
 		require.Error(t, err, body)
 	}
 }
+
+// A caller whose context is already cancelled still gets the shared answer, and leaves no failure
+// in the cache for the next caller.
+func TestTeamCallIgnoresTheCancellationOfTheCaller(t *testing.T) {
+	var calls atomic.Int32
+	useTeamsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	})
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := ListTeams(cancelled)
+	require.NoError(t, err)
+	_, err = ListTeams(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, calls.Load())
+}

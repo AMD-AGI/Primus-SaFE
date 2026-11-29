@@ -23,6 +23,7 @@ import (
 	"gorm.io/gorm"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
@@ -424,26 +425,56 @@ func TestSelfDecisionIsRefused(t *testing.T) {
 	require.Equal(t, dbclient.WorkspaceAccessPending, req.Status)
 }
 
+// newFailingGrantFixture returns the fixture with the user flaky, whose record cannot be written.
+func newFailingGrantFixture(t *testing.T) *accessRequestFixture {
+	f := newAccessRequestFixture(t, withEmail(genUserFixture("flaky", []v1.UserRole{v1.DefaultRole}, nil, nil)))
+	f.h.Client = interceptor.NewClient(f.h.Client.(client.WithWatch), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if obj.GetName() == "flaky" {
+				return errors.New("the record cannot be written")
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	return f
+}
+
 // When the grant cannot be written the approval goes back to pending.
 func TestApproveRevertsWhenTheGrantFails(t *testing.T) {
-	f := newAccessRequestFixture(t)
-	idNum := f.db.put("ws-open", "ghost", dbclient.WorkspaceAccessPending)
+	f := newFailingGrantFixture(t)
+	idNum := f.db.put("ws-open", "flaky", dbclient.WorkspaceAccessPending)
 	rsp := f.call(f.h.ApproveWorkspaceAccessRequest, http.MethodPost, "mgr", strconv.FormatInt(idNum, 10), "", `{}`)
-	require.Equal(t, http.StatusNotFound, rsp.Code, rsp.Body.String())
+	require.Equal(t, http.StatusInternalServerError, rsp.Code, rsp.Body.String())
 	req, err := f.db.GetWorkspaceAccessRequest(context.Background(), idNum)
 	require.NoError(t, err)
 	require.Equal(t, dbclient.WorkspaceAccessPending, req.Status)
 	require.Empty(t, f.db.recipients("approved"))
 }
 
+// When the requester has no user record the approval cannot ever be granted, so the request is cancelled
+// with the reason instead of going back to pending.
+func TestApproveCancelsWhenTheRequesterHasNoRecord(t *testing.T) {
+	f := newAccessRequestFixture(t)
+	idNum := f.db.put("ws-open", "ghost", dbclient.WorkspaceAccessPending)
+	rsp := f.call(f.h.ApproveWorkspaceAccessRequest, http.MethodPost, "mgr", strconv.FormatInt(idNum, 10), "", `{}`)
+	require.Equal(t, http.StatusNotFound, rsp.Code, rsp.Body.String())
+	req, err := f.db.GetWorkspaceAccessRequest(context.Background(), idNum)
+	require.NoError(t, err)
+	require.Equal(t, dbclient.WorkspaceAccessCancelled, req.Status)
+	require.Equal(t, "mgr", req.DecidedBy)
+	require.Contains(t, req.DecisionComment, "no user record")
+	require.Empty(t, f.db.recipients("approved"))
+	require.Zero(t, f.db.revertCalls)
+}
+
 // When the grant fails while the requester has another pending request for the workspace, the approved
 // request is cancelled instead of pending, so at most one request stays pending.
 func TestApproveRevertCancelsWhenAnotherRequestIsPending(t *testing.T) {
-	f := newAccessRequestFixture(t)
-	first := f.db.put("ws-open", "ghost", dbclient.WorkspaceAccessPending)
-	second := f.db.put("ws-open", "ghost", dbclient.WorkspaceAccessPending)
+	f := newFailingGrantFixture(t)
+	first := f.db.put("ws-open", "flaky", dbclient.WorkspaceAccessPending)
+	second := f.db.put("ws-open", "flaky", dbclient.WorkspaceAccessPending)
 	rsp := f.call(f.h.ApproveWorkspaceAccessRequest, http.MethodPost, "mgr", strconv.FormatInt(first, 10), "", `{}`)
-	require.Equal(t, http.StatusNotFound, rsp.Code, rsp.Body.String())
+	require.Equal(t, http.StatusInternalServerError, rsp.Code, rsp.Body.String())
 
 	req, err := f.db.GetWorkspaceAccessRequest(context.Background(), first)
 	require.NoError(t, err)
@@ -455,11 +486,11 @@ func TestApproveRevertCancelsWhenAnotherRequestIsPending(t *testing.T) {
 
 // A revert that fails is retried until it succeeds.
 func TestApproveRevertIsRetried(t *testing.T) {
-	f := newAccessRequestFixture(t)
+	f := newFailingGrantFixture(t)
 	f.db.revertFailures = 1
-	idNum := f.db.put("ws-open", "ghost", dbclient.WorkspaceAccessPending)
+	idNum := f.db.put("ws-open", "flaky", dbclient.WorkspaceAccessPending)
 	rsp := f.call(f.h.ApproveWorkspaceAccessRequest, http.MethodPost, "mgr", strconv.FormatInt(idNum, 10), "", `{}`)
-	require.Equal(t, http.StatusNotFound, rsp.Code, rsp.Body.String())
+	require.Equal(t, http.StatusInternalServerError, rsp.Code, rsp.Body.String())
 	req, err := f.db.GetWorkspaceAccessRequest(context.Background(), idNum)
 	require.NoError(t, err)
 	require.Equal(t, dbclient.WorkspaceAccessPending, req.Status)
@@ -864,4 +895,96 @@ func TestAccessRequestNotifiesTheChosenManager(t *testing.T) {
 	id := strconv.FormatInt(decodeItem(t, rsp).Id, 10)
 	rsp = f.call(f.h.ApproveWorkspaceAccessRequest, http.MethodPost, "mgr", id, "", `{}`)
 	require.Equal(t, http.StatusOK, rsp.Code, "a manager that was not notified decides too: %s", rsp.Body.String())
+}
+
+// catalogStatus returns the catalog status of the workspace for the user.
+func catalogStatus(t *testing.T, f *accessRequestFixture, userId, workspace string) string {
+	t.Helper()
+	got := catalogOf(t, f, userId)
+	for _, item := range got.Items {
+		if item.WorkspaceId == workspace {
+			return item.MyStatus
+		}
+	}
+	return ""
+}
+
+// catalogOf returns the catalog the user sees.
+func catalogOf(t *testing.T, f *accessRequestFixture, userId string) view.WorkspaceCatalogResponse {
+	t.Helper()
+	rsp := f.call(f.h.ListWorkspaceCatalog, http.MethodGet, userId, "", "", "")
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	var got view.WorkspaceCatalogResponse
+	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
+	return got
+}
+
+// With users.base_roles [self-read], a workspace the record lists without the default role grants nothing:
+// the catalog does not show it as held, and the user may ask for it.
+func TestListedWorkspaceWithoutTheDefaultRoleIsNotHeld(t *testing.T) {
+	f := newAccessRequestFixture(t,
+		withEmail(genUserFixture("listed", []v1.UserRole{v1.SelfReadRole}, []string{"ws-open"}, nil)))
+	viper.Set("users.base_roles", []string{string(v1.SelfReadRole)})
+
+	require.Equal(t, view.CatalogStatusMember, catalogStatus(t, f, "member", "ws-open"))
+	require.Equal(t, http.StatusConflict, f.create("member", "ws-open").Code)
+	require.Equal(t, view.CatalogStatusNone, catalogStatus(t, f, "listed", "ws-open"))
+	rsp := f.create("listed", "ws-open")
+	require.Equal(t, http.StatusCreated, rsp.Code, rsp.Body.String())
+}
+
+// A frozen manager is neither listed in the catalog nor notified; when it is the only manager, the new request
+// goes to the system administrators that are not frozen.
+func TestFrozenManagerIsNotAnApprover(t *testing.T) {
+	ws := genWorkspaceFixture("ws-frozen", "Frozen WS")
+	ws.Spec.AccessPolicy = v1.WorkspaceAccessApproval
+	ws.Spec.Managers = []string{"fmgr"}
+	fadmin := frozenUser("fadmin", nil, nil)
+	fadmin.Spec.Roles = []v1.UserRole{v1.SystemAdminRole}
+	f := newAccessRequestFixture(t, ws, frozenUser("fmgr", nil, []string{"ws-frozen"}), fadmin)
+
+	for _, item := range catalogOf(t, f, "alice").Items {
+		if item.WorkspaceId == "ws-frozen" {
+			require.Empty(t, item.Managers)
+		}
+	}
+	rsp := f.call(f.h.CreateWorkspaceAccessRequest, http.MethodPost, "alice", "", "", `{"workspace":"ws-frozen","notifyManager":"fmgr"}`)
+	require.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	require.Equal(t, http.StatusCreated, f.create("alice", "ws-frozen").Code)
+	require.Equal(t, []string{"admin@example.com"}, f.db.recipients("created"))
+}
+
+// With notifications on, a workspace becomes approval only when a request for it reaches somebody: a direct
+// manager or a system administrator that has an e-mail address. With SCIM off in external mode, no stored
+// system-admin role counts.
+func TestApprovalPolicyNeedsAReachableApprover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setTeamsConfig(t, "notification.enable", true)
+	lone := genWorkspaceFixture("ws-lone", "Lone WS")
+	managed := genWorkspaceFixture("ws-managed", "Managed WS")
+	managed.Spec.Managers = []string{"mgr"}
+	h := newChartTeamsHandler(t, interceptor.Funcs{}, lone, managed,
+		withEmail(genUserFixture("admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil)),
+		withEmail(genUserFixture("mgr", []v1.UserRole{v1.DefaultRole}, nil, []string{"ws-managed"})))
+	patch := func(ctx context.Context, workspace string) *httptest.ResponseRecorder {
+		return callTeamsBody(ctx, h.PatchWorkspace, "admin", workspace, `{"accessPolicy":"approval"}`, "")
+	}
+	policy := func(workspace string) v1.WorkspaceAccessPolicy {
+		ws := &v1.Workspace{}
+		require.NoError(t, h.Get(context.Background(), client.ObjectKey{Name: workspace}, ws))
+		return ws.Spec.AccessPolicy
+	}
+
+	useRecordedIdentity(t, "external", false)
+	admins := requestOverlay("admin", "platform-admins")
+	rsp := patch(admins, "ws-lone")
+	require.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	require.Empty(t, policy("ws-lone"))
+	rsp = patch(admins, "ws-managed")
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	require.Equal(t, v1.WorkspaceAccessApproval, policy("ws-managed"))
+
+	useRecordedIdentity(t, "builtin", false)
+	rsp = patch(context.Background(), "ws-lone")
+	require.Equal(t, http.StatusOK, rsp.Code, "the stored administrator has an e-mail address: %s", rsp.Body.String())
 }

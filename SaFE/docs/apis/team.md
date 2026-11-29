@@ -147,4 +147,4 @@ List the workspaces a team is bound to.
 
 **Permission Requirements**: any signed-in user. Only the workspaces the caller may list are returned (all of them for a system administrator).
 
-**Response**: the shape of "Bind Team to Workspaces", with the role of the team in each workspace, sorted by workspace ID.
+**Response**: the shape of "Bind Team to Workspaces", with the role of the team in each workspace, sorted by workspace ID. A team ID that is not a DNS-1123 label is rejected with 400.

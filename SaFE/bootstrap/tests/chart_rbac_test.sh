@@ -51,6 +51,8 @@ render default
 render crossns --set opensearch.secret_namespace=logging --set opensearch.secret=os-creds
 render nocopy --set opensearch.username=u --set opensearch.password=p
 render relayns --set notification.email_relay.identity_namespace=primus-identity
+render shared --set opensearch.secret_namespace=shared --set opensearch.secret=os-creds \
+  --set notification.email_relay.identity_namespace=shared
 yq ea -o=json -I=0 '[.] | map(select(. != null))' "$INSTALLER" > "$W/installer.json"
 
 # 1. The components' ClusterRoles. Workspace projection is written only by the resource-manager role.
@@ -60,7 +62,7 @@ RBAC_RULES="[$CR | .rules[] | select(.apiGroups | index(\"rbac.authorization.k8s
 RM_RULES="[$RM | .rules[] | select(.apiGroups | index(\"rbac.authorization.k8s.io\"))]"
 q default "$RBAC_RULES | length > 0" || fail "ClusterRole primus-safe has no rbac.authorization.k8s.io rules"
 PROJ='(.resources | sort) == ["clusterrolebindings", "clusterroles"] and (.verbs | sort) == ["create", "delete", "get", "list", "patch", "update", "watch"] and .resourceNames == null'
-READ='((.verbs - ["get", "list", "watch", "delete"]) | length) == 0 and ((.verbs | index("delete")) == null or .resourceNames == ["secret-manager"])'
+READ='((.verbs - ["get", "list", "watch", "delete"]) | length) == 0 and ((.verbs | index("delete")) == null or .resourceNames == ["secret-manager", "email-relay-copier"])'
 q default "$RBAC_RULES | map(select($PROJ)) | length == 0" \
   && pass "ClusterRole primus-safe does not project workspace RBAC" \
   || fail "ClusterRole primus-safe still writes clusterroles: $(jq -c "$RBAC_RULES" "$W/default.json")"
@@ -108,31 +110,37 @@ q default '[.[] | select(.metadata.namespace != null and .metadata.namespace != 
   || fail "default: objects rendered outside the release namespace"
 
 # E-mail relay token copy: a Role in the target namespace limited to that secret, and the job writes it.
-q relayns '[.[] | select(.kind == "Role" and .metadata.name == "secret-manager" and .metadata.namespace == "primus-identity") | .rules] == [[{"apiGroups": [""], "resources": ["secrets"], "resourceNames": ["primus-safe-email-relay-submit"], "verbs": ["get", "patch", "update"]}, {"apiGroups": [""], "resources": ["secrets"], "verbs": ["create"]}]]' \
+q relayns '[.[] | select(.kind == "Role" and .metadata.name == "email-relay-copier" and .metadata.namespace == "primus-identity") | .rules] == [[{"apiGroups": [""], "resources": ["secrets"], "resourceNames": ["primus-safe-email-relay-submit"], "verbs": ["get", "patch", "update"]}, {"apiGroups": [""], "resources": ["secrets"], "verbs": ["create"]}]]' \
   && pass "relayns: Role in the copy namespace writes only the relay secret" || fail "relayns: copy-namespace Role wrong"
-q relayns '[.[] | select(.kind == "RoleBinding" and .metadata.name == "secret-manager" and .metadata.namespace == "primus-identity") | .subjects[0]] == [{"kind": "ServiceAccount", "name": "secret-manager", "namespace": "primus-safe"}]' \
+q relayns '[.[] | select(.kind == "RoleBinding" and .metadata.name == "email-relay-copier" and .metadata.namespace == "primus-identity") | .subjects[0]] == [{"kind": "ServiceAccount", "name": "secret-manager", "namespace": "primus-safe"}]' \
   || fail "relayns: copy-namespace RoleBinding wrong"
 q relayns '[.[] | select(.kind == "Job" and .metadata.name == "generate-email-relay-token") | .spec.template.spec.containers[0].command[2] | contains("namespace: primus-identity")] == [true]' \
   || fail "relayns: generate-email-relay-token does not write the copy"
 q default '[.[] | select(.kind == "Job" and .metadata.name == "generate-email-relay-token") | .spec.template.spec.containers[0].command[2] | contains("copied email relay")] == [false]' \
   || fail "default: generate-email-relay-token writes a copy without identity_namespace"
+# The opensearch source and the relay copy in one namespace keep their own Role and RoleBinding.
+for kind in Role RoleBinding; do
+  q shared "[.[] | select(.kind == \"$kind\" and .metadata.namespace == \"shared\") | .metadata.name] | sort == [\"email-relay-copier\", \"secret-manager\"]" \
+    && pass "shared: $kind objects of the opensearch source and the relay copy do not collide" \
+    || fail "shared: $kind names collide in one namespace"
+done
 
 # The cleanup job deletes exactly what the hook rendered (and the legacy cluster-wide objects).
 cleanup() { jq -r '.[] | select(.kind == "Job" and .metadata.name == "delete-preinstall-rbac") | .spec.template.spec.containers[0].command[2]' "$W/$1.json"; }
 CLEANUP_FAILED=$FAILED
-for set in default crossns relayns; do
+for set in default crossns relayns shared; do
   script="$(cleanup "$set")"
-  while IFS=$'\t' read -r kind ns; do
+  while IFS=$'\t' read -r kind name ns; do
     lower="$(tr '[:upper:]' '[:lower:]' <<< "$kind")"
     if [[ -n "$ns" ]]; then
-      grep -qF "kubectl -n $ns delete $lower secret-manager --ignore-not-found" <<< "$script" \
-        || fail "$set: cleanup job does not delete $kind $ns/secret-manager"
+      grep -qF "kubectl -n $ns delete $lower $name --ignore-not-found" <<< "$script" \
+        || fail "$set: cleanup job does not delete $kind $ns/$name"
     else
-      grep -qF "kubectl delete $lower secret-manager --ignore-not-found" <<< "$script" \
-        || fail "$set: cleanup job does not delete $kind secret-manager"
+      grep -qF "kubectl delete $lower $name --ignore-not-found" <<< "$script" \
+        || fail "$set: cleanup job does not delete $kind $name"
     fi
-  done < <(jq -r '.[] | select(.metadata.name == "secret-manager" and .metadata.annotations["helm.sh/hook"] != null) | [.kind, (.metadata.namespace // "")] | @tsv' "$W/$set.json"
-           printf 'ClusterRole\t\nClusterRoleBinding\t\n')
+  done < <(jq -r '.[] | select((.metadata.name == "secret-manager" or .metadata.name == "email-relay-copier") and .metadata.annotations["helm.sh/hook"] != null) | [.kind, .metadata.name, (.metadata.namespace // "")] | @tsv' "$W/$set.json"
+           printf 'ClusterRole\tsecret-manager\t\nClusterRoleBinding\tsecret-manager\t\n')
   grep -q '^set -e$' <<< "$script" || fail "$set: cleanup job ignores failures"
 done
 [[ $FAILED -eq $CLEANUP_FAILED ]] && pass "cleanup job deletes all hook RBAC"

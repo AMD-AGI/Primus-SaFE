@@ -332,7 +332,7 @@ All parameters have the same meaning as the corresponding parameters in "Create 
 
 **Notes**:
 - `teams` and `accessPolicy` are validated: a team id that is not a DNS-1123 label, a team named twice, a role other than `member` or `manager`, or an access policy other than `closed` or `approval` is rejected with 400.
-- A workspace manager may add and remove `member` team bindings. Adding, removing or changing a `manager` binding, and changing `accessPolicy`, need a system administrator (403 otherwise); sending the current value of `accessPolicy` is accepted. The same rules apply to `teams` and `accessPolicy` in "Create Workspace".
+- A workspace manager may add and remove `member` team bindings. Adding, removing or changing a `manager` binding, and changing `accessPolicy`, need a system administrator (403 otherwise); sending the current value of `accessPolicy` is accepted. With notifications enabled, setting `approval` is refused with 400 when the requests would reach nobody: the workspace has no direct manager and no effective system administrator with an e-mail address. The same rules apply to `teams` and `accessPolicy` in "Create Workspace".
 - A request made with a delegated token that sets `teams` or `accessPolicy` is refused with 403.
 - When an image secret is bound to a workspace (by specifying it in the workspace’s image secrets during update), the secret will also be copied into the workspace’s Kubernetes namespace to ensure image pulls can succeed. Future updates to the bound secret are synchronized accordingly.
 - When you grant a user as a workspace manager, the user will also be granted access to the workspace automatically (manager implies access).
