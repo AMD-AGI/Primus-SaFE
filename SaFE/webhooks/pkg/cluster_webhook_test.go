@@ -234,6 +234,19 @@ func TestClusterValidateImmutableFields(t *testing.T) {
 	assert.NilError(t, v.validateImmutableFields(recorded, adopted))
 }
 
+// TestAdoptedClusterRejectsMalformedKubeVersionOnCreate verifies an adopted cluster cannot be created with an unparsable Kubernetes version.
+func TestAdoptedClusterRejectsMalformedKubeVersionOnCreate(t *testing.T) {
+	v := &ClusterValidator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).Build()}
+	cluster := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "ccs300"}}
+	v1.SetAnnotation(cluster, v1.ClusterAdoptAnnotation, v1.TrueStr)
+	v1.SetAnnotation(cluster, v1.ClusterAdoptControlPlaneIPsAnnotation, "10.235.225.238")
+	cluster.Spec.ControlPlane.SSHSecret = &corev1.ObjectReference{Name: "ccs300", Namespace: "primus-safe"}
+	cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5; printf injected; #")
+	assert.Assert(t, v.validateOnCreation(context.Background(), cluster) != nil)
+	cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+	assert.NilError(t, v.validateOnCreation(context.Background(), cluster))
+}
+
 // TestAdoptedClusterKubeSprayUpdate verifies an adopted cluster may record its KubeSpray settings
 // once and is then upgraded under the same rules as an installed cluster.
 func TestAdoptedClusterKubeSprayUpdate(t *testing.T) {

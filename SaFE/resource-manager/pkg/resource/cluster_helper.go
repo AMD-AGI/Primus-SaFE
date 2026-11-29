@@ -636,11 +636,14 @@ func getKubesprayImage(cluster *v1.Cluster) string {
 	return DefaultKubeSprayImage
 }
 
-// hasKubeSprayConfig reports whether the cluster records the KubeSpray image and Kubernetes version
-// that scale and upgrade operations run with.
+// hasKubeSprayConfig reports whether the cluster records the KubeSpray image and a strictly parsed
+// Kubernetes version that scale and upgrade operations run with.
 func hasKubeSprayConfig(cluster *v1.Cluster) bool {
-	return cluster != nil && controlPlaneString(cluster.Spec.ControlPlane.KubeSprayImage) != "" &&
-		controlPlaneString(cluster.Spec.ControlPlane.KubeVersion) != ""
+	if cluster == nil || controlPlaneString(cluster.Spec.ControlPlane.KubeSprayImage) == "" {
+		return false
+	}
+	_, _, _, ok := v1.ParseKubeVersion(controlPlaneString(cluster.Spec.ControlPlane.KubeVersion))
+	return ok
 }
 
 // lacksAdoptedKubeSpray reports an adopted cluster whose KubeSpray settings are unknown, so KubeSpray

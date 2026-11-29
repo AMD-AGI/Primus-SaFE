@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -97,16 +98,17 @@ func (r *ClusterReconciler) adoptClusterContents(ctx context.Context, cluster *v
 
 // syncAdoptedKubeSprayConfig copies the KubeSpray settings of the data plane SaFE Cluster that
 // installed the adopted cluster, so nodes can be scaled and the cluster upgraded with the same
-// settings. Settings already present on the adopted cluster are kept.
+// settings. The source must be settled, so the import never starts an upgrade.
 func (r *ClusterReconciler) syncAdoptedKubeSprayConfig(ctx context.Context, cluster *v1.Cluster, dc dynamic.Interface) error {
-	if hasKubeSprayConfig(cluster) {
-		return nil
-	}
-	source, err := dataPlaneCluster(ctx, dc, cluster.Spec.ControlPlane.Nodes)
-	if err != nil || source == nil || !hasKubeSprayConfig(source) {
+	ips, err := r.adminControlPlaneIPs(ctx, cluster)
+	if err != nil {
 		return err
 	}
-	original := client.MergeFrom(cluster.DeepCopy())
+	source, err := dataPlaneCluster(ctx, dc, ips)
+	if err != nil || !sourceKubeSprayReady(source) {
+		return err
+	}
+	before := cluster.DeepCopy()
 	copyKubeSprayConfig(&cluster.Spec.ControlPlane, &source.Spec.ControlPlane)
 	if !hasAppliedKubeSprayRecord(cluster) {
 		for _, key := range []string{v1.ClusterAppliedKubeVersionAnnotation,
@@ -116,16 +118,49 @@ func (r *ClusterReconciler) syncAdoptedKubeSprayConfig(ctx context.Context, clus
 			}
 		}
 	}
+	if apiequality.Semantic.DeepEqual(before, cluster) {
+		return nil
+	}
 	klog.Infof("adopted cluster %s: recorded kubespray image %s and kubernetes version %s from data plane cluster %s",
-		cluster.Name, *cluster.Spec.ControlPlane.KubeSprayImage, *cluster.Spec.ControlPlane.KubeVersion, source.Name)
-	return r.Patch(ctx, cluster, original)
+		cluster.Name, controlPlaneString(cluster.Spec.ControlPlane.KubeSprayImage),
+		controlPlaneString(cluster.Spec.ControlPlane.KubeVersion), source.Name)
+	return r.Patch(ctx, cluster, client.MergeFrom(before))
 }
 
-// dataPlaneCluster returns the SaFE Cluster on the data plane whose control plane nodes are the
-// given nodes. It returns nil when there is none or the data plane has no Cluster CRD.
-func dataPlaneCluster(ctx context.Context, dc dynamic.Interface, controlPlanes []string) (*v1.Cluster, error) {
-	if dc == nil || len(controlPlanes) == 0 {
+// adminControlPlaneIPs returns the private IPs of the admin Nodes forming the control plane of an
+// adopted cluster. Missing nodes are skipped, so a partial set never matches a data plane cluster.
+func (r *ClusterReconciler) adminControlPlaneIPs(ctx context.Context, cluster *v1.Cluster) ([]string, error) {
+	ips := make([]string, 0, len(cluster.Spec.ControlPlane.Nodes))
+	for _, name := range cluster.Spec.ControlPlane.Nodes {
+		node, err := r.getNode(ctx, name)
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, err
+		}
+		ips = append(ips, node.Spec.PrivateIP)
+	}
+	return ips, nil
+}
+
+// sourceKubeSprayReady reports a data plane cluster that is Ready, records its KubeSpray baseline,
+// and whose desired settings match that baseline.
+func sourceKubeSprayReady(source *v1.Cluster) bool {
+	return source != nil && source.Status.ControlPlaneStatus.Phase == v1.ReadyPhase &&
+		hasKubeSprayConfig(source) && hasAppliedKubeSprayRecord(source) && !needsClusterUpgrade(source)
+}
+
+// dataPlaneCluster returns the SaFE Cluster on the data plane whose control plane nodes have the
+// given private IPs. Nodes are matched by address because the node names can differ between planes.
+// It returns nil when there is none or the data plane has no Cluster CRD.
+func dataPlaneCluster(ctx context.Context, dc dynamic.Interface, controlPlaneIPs []string) (*v1.Cluster, error) {
+	if dc == nil || len(controlPlaneIPs) == 0 {
 		return nil, nil
+	}
+	ipsByNode, err := dataPlaneNodeIPs(ctx, dc)
+	if err != nil {
+		return nil, err
 	}
 	list, err := dc.Resource(v1.SchemeGroupVersion.WithResource("clusters")).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -139,25 +174,57 @@ func dataPlaneCluster(ctx context.Context, dc dynamic.Interface, controlPlanes [
 		if err = runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, cluster); err != nil {
 			return nil, fmt.Errorf("decode data plane cluster %s: %w", list.Items[i].GetName(), err)
 		}
-		if sameStringSet(cluster.Spec.ControlPlane.Nodes, controlPlanes) {
+		ips := make([]string, 0, len(cluster.Spec.ControlPlane.Nodes))
+		for _, name := range cluster.Spec.ControlPlane.Nodes {
+			if ip := ipsByNode[name]; ip != "" {
+				ips = append(ips, ip)
+			}
+		}
+		if len(ips) == len(cluster.Spec.ControlPlane.Nodes) && sameStringSet(ips, controlPlaneIPs) {
 			return cluster, nil
 		}
 	}
 	return nil, nil
 }
 
-// copyKubeSprayConfig fills the KubeSpray settings of dst that are unset from src.
+// dataPlaneNodeIPs returns the private IPs of the data plane SaFE Nodes keyed by node name.
+// It returns an empty map when the data plane has no Node CRD.
+func dataPlaneNodeIPs(ctx context.Context, dc dynamic.Interface) (map[string]string, error) {
+	result := map[string]string{}
+	list, err := dc.Resource(v1.SchemeGroupVersion.WithResource("nodes")).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return result, nil
+		}
+		return nil, err
+	}
+	for i := range list.Items {
+		node := &v1.Node{}
+		if err = runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, node); err != nil {
+			return nil, fmt.Errorf("decode data plane node %s: %w", list.Items[i].GetName(), err)
+		}
+		result[node.Name] = node.Spec.PrivateIP
+	}
+	return result, nil
+}
+
+// copyKubeSprayConfig fills the KubeSpray settings of dst that are unset or empty from src. The image
+// and version are filled together and only when both are unset, so an explicit pair is kept as is.
+// Network settings are filled independently and explicit values are kept.
 func copyKubeSprayConfig(dst, src *v1.ControlPlane) {
+	if controlPlaneString(dst.KubeSprayImage) == "" && controlPlaneString(dst.KubeVersion) == "" &&
+		controlPlaneString(src.KubeSprayImage) != "" && controlPlaneString(src.KubeVersion) != "" {
+		dst.KubeSprayImage = pointer.String(*src.KubeSprayImage)
+		dst.KubeVersion = pointer.String(*src.KubeVersion)
+	}
 	for _, field := range []struct{ dst, src **string }{
-		{&dst.KubeSprayImage, &src.KubeSprayImage},
-		{&dst.KubeVersion, &src.KubeVersion},
 		{&dst.KubePodsSubnet, &src.KubePodsSubnet},
 		{&dst.KubeServiceAddress, &src.KubeServiceAddress},
 		{&dst.KubeNetworkPlugin, &src.KubeNetworkPlugin},
 		{&dst.KubeProxyMode, &src.KubeProxyMode},
 		{&dst.NodeLocalDNSIP, &src.NodeLocalDNSIP},
 	} {
-		if *field.dst == nil && *field.src != nil {
+		if controlPlaneString(*field.dst) == "" && controlPlaneString(*field.src) != "" {
 			*field.dst = pointer.String(**field.src)
 		}
 	}

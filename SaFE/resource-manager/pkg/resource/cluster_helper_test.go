@@ -263,6 +263,16 @@ func TestNeedsClusterUpgrade(t *testing.T) {
 	testifyassert.True(t, needsClusterUpgrade(cluster))
 }
 
+// TestHasKubeSprayConfigRequiresStrictVersion verifies a malformed Kubernetes version does not enable KubeSpray operations.
+func TestHasKubeSprayConfigRequiresStrictVersion(t *testing.T) {
+	cluster := testCluster("ccs300")
+	cluster.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+	cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5; printf injected; #")
+	assert.False(t, hasKubeSprayConfig(cluster))
+	cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+	assert.True(t, hasKubeSprayConfig(cluster))
+}
+
 func TestIsAllowedKubeVersionUpgrade(t *testing.T) {
 	testifyassert.True(t, isAllowedKubeVersionUpgrade("1.32.5", "1.32.5"))
 	testifyassert.True(t, isAllowedKubeVersionUpgrade("v1.32.5", "1.32.9"))

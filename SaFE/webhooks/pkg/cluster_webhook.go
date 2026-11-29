@@ -165,6 +165,11 @@ func (v *ClusterValidator) validateAdoptedCluster(ctx context.Context, cluster *
 	if v1.HasLabel(cluster, v1.ClusterControlPlaneLabel) {
 		return fmt.Errorf("an adopted cluster cannot be a management cluster")
 	}
+	if version := pointerValue(cluster.Spec.ControlPlane.KubeVersion); version != "" {
+		if _, _, _, ok := v1.ParseKubeVersion(version); !ok {
+			return fmt.Errorf("the KubernetesVersion must use x.y.z format")
+		}
+	}
 	if len(cluster.Spec.ControlPlane.Nodes) == 0 {
 		return validateAdoptControlPlaneIPs(cluster)
 	}
