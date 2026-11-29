@@ -1090,6 +1090,25 @@ write_sso_values "primus-safe/.sso-values.json"
 write_console_values "primus-safe/.console-values.json"
 write_post_training_values "primus-safe/.post-training-values.json"
 render_preflight "$values_yaml"
+
+# Namespace that receives a copy of the e-mail relay submit Secret. Unset: primus-identity when that
+# namespace exists, otherwise no copy. "none": no copy. Any other value must name an existing namespace.
+relay_copy_ns="${email_relay_identity_namespace:-}"
+if [[ -z "$relay_copy_ns" ]]; then
+  if kubectl get namespace primus-identity >/dev/null 2>&1; then
+    relay_copy_ns="primus-identity"
+  else
+    echo "Namespace primus-identity not found: the e-mail relay submit Secret is not copied"
+  fi
+elif [[ "$relay_copy_ns" == "none" ]]; then
+  relay_copy_ns=""
+elif [[ ! "$relay_copy_ns" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; then
+  echo "Error: email_relay_identity_namespace in .env must be a namespace name or none" >&2
+  exit 1
+fi
+if [[ -n "$relay_copy_ns" ]]; then
+  sed -i '/^notification:/,/^[a-z]/ s/identity_namespace: .*/identity_namespace: "'"$relay_copy_ns"'"/' "$values_yaml"
+fi
 if [[ "${CALLED_BY_CD:-false}" == "true" ]]; then
   check_cd_cluster_objects "$values_yaml"
 fi

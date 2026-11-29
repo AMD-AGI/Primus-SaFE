@@ -107,11 +107,15 @@ esac
 exit 0
 EOF
 # FAKE_INGRESS_OWNER is the <release>/<namespace> that `kubectl get ingress` reports; unset, it reports none.
+# FAKE_NAMESPACES lists the namespaces that `kubectl get namespace` finds; unset, it finds none.
 cat > "$W/bin/kubectl" <<'EOF'
 #!/bin/bash
 echo "kubectl $*" >> "$FAKE_LOG"
 if [[ "$1 $2" == "get ingress" && -n "${FAKE_INGRESS_OWNER:-}" ]]; then
   echo "$FAKE_INGRESS_OWNER"
+fi
+if [[ "$1 $2" == "get namespace" ]]; then
+  [[ " ${FAKE_NAMESPACES:-} " == *" $3 "* ]] || exit 1
 fi
 exit 0
 EOF
