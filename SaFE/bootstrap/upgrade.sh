@@ -983,14 +983,23 @@ if [[ -n "${optimize_max_concurrent:-}" ]]; then
   sed -i '/^model_optimization:/,/^[a-z]/ s/max_concurrent: .*/max_concurrent: '"$optimize_max_concurrent"'/' "$values_yaml"
 fi
 
-# Namespace that receives a copy of the e-mail relay submit Secret (for example primus-identity).
-# Only set when email_relay_identity_namespace is in .env; the namespace must exist.
-if [[ -n "${email_relay_identity_namespace:-}" ]]; then
-  if [[ ! "$email_relay_identity_namespace" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; then
-    echo "Error: email_relay_identity_namespace in .env must be a namespace name" >&2
-    exit 1
+# Namespace that receives a copy of the e-mail relay submit Secret. Unset: primus-identity when that
+# namespace exists, otherwise no copy. "none": no copy. Any other value must name an existing namespace.
+relay_copy_ns="${email_relay_identity_namespace:-}"
+if [[ -z "$relay_copy_ns" ]]; then
+  if kubectl get namespace primus-identity >/dev/null 2>&1; then
+    relay_copy_ns="primus-identity"
+  else
+    echo "Namespace primus-identity not found: the e-mail relay submit Secret is not copied"
   fi
-  sed -i '/^notification:/,/^[a-z]/ s/identity_namespace: .*/identity_namespace: "'"$email_relay_identity_namespace"'"/' "$values_yaml"
+elif [[ "$relay_copy_ns" == "none" ]]; then
+  relay_copy_ns=""
+elif [[ ! "$relay_copy_ns" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; then
+  echo "Error: email_relay_identity_namespace in .env must be a namespace name or none" >&2
+  exit 1
+fi
+if [[ -n "$relay_copy_ns" ]]; then
+  sed -i '/^notification:/,/^[a-z]/ s/identity_namespace: .*/identity_namespace: "'"$relay_copy_ns"'"/' "$values_yaml"
 fi
 
 # Secret of extra CA certificates sandboxes must trust. Only set when
