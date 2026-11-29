@@ -216,7 +216,50 @@ func (r *NodeReconciler) getK8sNode(ctx context.Context, adminNode *v1.Node) (*c
 		return nil, ctrlruntime.Result{RequeueAfter: time.Second}, nil
 	}
 	k8sNode, err := getNodeByInformer(ctx, k8sClients, k8sNodeName)
+	if errors.IsNotFound(err) {
+		k8sNode, err = r.matchAdoptedK8sNode(ctx, k8sClients.ClientSet(), adminNode, err)
+	}
 	return k8sNode, ctrlruntime.Result{}, err
+}
+
+// matchAdoptedK8sNode resolves the data plane node of an adopted-cluster admin Node by internal IP
+// when the lookup by name fails, because the kubelet registered another name than the recorded hostname.
+// The recorded machine hostname is aligned with the kubelet node name. A matching node that is not
+// Ready is reported as an error. In every other case the original lookup error is returned.
+func (r *NodeReconciler) matchAdoptedK8sNode(ctx context.Context, clientSet kubernetes.Interface,
+	adminNode *v1.Node, lookupErr error) (*corev1.Node, error) {
+	if adminNode.Spec.PrivateIP == "" {
+		return nil, lookupErr
+	}
+	adopted, err := r.belongsToAdoptedCluster(ctx, adminNode)
+	if err != nil {
+		return nil, err
+	}
+	if !adopted {
+		return nil, lookupErr
+	}
+	list, err := clientSet.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	for i := range list.Items {
+		k8sNode := &list.Items[i]
+		if internalIP(k8sNode) != adminNode.Spec.PrivateIP {
+			continue
+		}
+		if !isK8sNodeReady(k8sNode) {
+			return nil, fmt.Errorf("node %s matches the data plane node %s by address %s, but it is not ready",
+				adminNode.Name, k8sNode.Name, adminNode.Spec.PrivateIP)
+		}
+		patch := client.MergeFrom(adminNode.DeepCopy())
+		adminNode.Status.MachineStatus.HostName = k8sNode.Name
+		if err = r.Status().Patch(ctx, adminNode, patch); err != nil {
+			return nil, err
+		}
+		klog.Infof("node %s is the data plane node %s, recorded its hostname", adminNode.Name, k8sNode.Name)
+		return k8sNode.DeepCopy(), nil
+	}
+	return nil, lookupErr
 }
 
 // deleteK8sNode delete the Kubernetes Node in the data plane associated with the admin Node.
@@ -420,12 +463,16 @@ func (r *NodeReconciler) syncHostname(ctx context.Context, node *v1.Node, sshCli
 		return node.Status.MachineStatus.HostName, nil
 	}
 	// A node of an adopted cluster keeps the name its kubelet registered; the host is never renamed.
+	// A hostname already aligned with the kubelet node name is kept.
 	if specHostname := node.GetSpecHostName(); specHostname != "" {
 		adopted, err := r.belongsToAdoptedCluster(ctx, node)
 		if err != nil {
 			return "", err
 		}
 		if adopted {
+			if node.Status.MachineStatus.HostName != "" {
+				return node.Status.MachineStatus.HostName, nil
+			}
 			return specHostname, nil
 		}
 	}

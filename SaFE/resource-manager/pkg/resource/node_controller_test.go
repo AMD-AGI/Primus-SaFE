@@ -734,6 +734,78 @@ func TestSyncHostnameKeepsAdoptedHost(t *testing.T) {
 	testifyassert.Equal(t, "ip-10-0-0-5.ec2.internal", hostname)
 }
 
+// adoptedMismatchedK8sNode returns a data plane node that has the internal IP of the adopted admin node
+// but another name, as a kubelet registered by a cloud provider does.
+func adoptedMismatchedK8sNode(ready corev1.ConditionStatus) *corev1.Node {
+	return &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "ip-10-0-0-5.us-west-2.compute.internal"},
+		Status: corev1.NodeStatus{
+			Addresses:  []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.0.0.5"}},
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: ready}},
+		},
+	}
+}
+
+func TestGetK8sNodeOfAdoptedClusterMatchesByAddress(t *testing.T) {
+	ctx := context.Background()
+	cluster, node := adoptedManagedNode()
+	node.Spec.PrivateIP = "10.0.0.5"
+	k8sNode := adoptedMismatchedK8sNode(corev1.ConditionTrue)
+	r := newNodeReconcilerFull(t, k8sfake.NewSimpleClientset(k8sNode), cluster, node)
+
+	got, _, err := r.getK8sNode(ctx, node)
+	testifyassert.NoError(t, err)
+	if testifyassert.NotNil(t, got) {
+		testifyassert.Equal(t, k8sNode.Name, got.Name)
+	}
+	stored := &v1.Node{}
+	testifyassert.NoError(t, r.Get(ctx, ctrlclient.ObjectKey{Name: "n1"}, stored))
+	testifyassert.Equal(t, k8sNode.Name, stored.Status.MachineStatus.HostName)
+	testifyassert.Equal(t, "ip-10-0-0-5.ec2.internal", stored.GetSpecHostName())
+
+	// The next machine status sync keeps the aligned name.
+	hostname, err := r.syncHostname(ctx, stored, nil)
+	testifyassert.NoError(t, err)
+	testifyassert.Equal(t, k8sNode.Name, hostname)
+}
+
+func TestGetK8sNodeOfAdoptedClusterRejectsNotReadyMatch(t *testing.T) {
+	ctx := context.Background()
+	cluster, node := adoptedManagedNode()
+	node.Spec.PrivateIP = "10.0.0.5"
+	r := newNodeReconcilerFull(t, k8sfake.NewSimpleClientset(adoptedMismatchedK8sNode(corev1.ConditionFalse)), cluster, node)
+
+	got, _, err := r.getK8sNode(ctx, node)
+	testifyassert.Error(t, err)
+	testifyassert.False(t, apierrors.IsNotFound(err), "a not-found error would be ignored by the reconciler")
+	testifyassert.Nil(t, got)
+	stored := &v1.Node{}
+	testifyassert.NoError(t, r.Get(ctx, ctrlclient.ObjectKey{Name: "n1"}, stored))
+	testifyassert.Empty(t, stored.Status.MachineStatus.HostName)
+}
+
+func TestGetK8sNodeOfInstalledClusterKeepsNameLookup(t *testing.T) {
+	ctx := context.Background()
+	_, node := adoptedManagedNode()
+	node.Spec.PrivateIP = "10.0.0.5"
+	cluster := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1"}}
+	r := newNodeReconcilerFull(t, k8sfake.NewSimpleClientset(adoptedMismatchedK8sNode(corev1.ConditionTrue)), cluster, node)
+
+	got, _, err := r.getK8sNode(ctx, node)
+	testifyassert.Nil(t, got)
+	testifyassert.True(t, apierrors.IsNotFound(err))
+}
+
+func TestSyncHostnameKeepsAlignedAdoptedHostname(t *testing.T) {
+	cluster, node := adoptedManagedNode()
+	node.Status.MachineStatus.HostName = "ip-10-0-0-5.us-west-2.compute.internal"
+	r := newNodeReconcilerFull(t, k8sfake.NewSimpleClientset(), cluster, node)
+
+	hostname, err := r.syncHostname(context.Background(), node, nil)
+	testifyassert.NoError(t, err)
+	testifyassert.Equal(t, "ip-10-0-0-5.us-west-2.compute.internal", hostname)
+}
+
 func TestManageAdoptedNodeInstallsAddonsOnly(t *testing.T) {
 	cluster, node := adoptedManagedNode()
 	k8sNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ip-10-0-0-5.ec2.internal"}}
