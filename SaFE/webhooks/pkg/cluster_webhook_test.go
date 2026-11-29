@@ -234,8 +234,9 @@ func TestClusterValidateImmutableFields(t *testing.T) {
 	assert.NilError(t, v.validateImmutableFields(recorded, adopted))
 }
 
-// TestAdoptedClusterRejectsUpgrade verifies an adopted cluster cannot change its KubeSpray settings.
-func TestAdoptedClusterRejectsUpgrade(t *testing.T) {
+// TestAdoptedClusterKubeSprayUpdate verifies an adopted cluster may record its KubeSpray settings
+// once and is then upgraded under the same rules as an installed cluster.
+func TestAdoptedClusterKubeSprayUpdate(t *testing.T) {
 	v := &ClusterValidator{}
 	old := &v1.Cluster{Spec: v1.ClusterSpec{ControlPlane: v1.ControlPlane{
 		Nodes:          []string{"cp"},
@@ -248,7 +249,26 @@ func TestAdoptedClusterRejectsUpgrade(t *testing.T) {
 	upgraded := old.DeepCopy()
 	upgraded.Spec.ControlPlane.KubeVersion = pointer.String("1.33.7")
 	upgraded.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:v2.29.1")
-	assert.Assert(t, v.validateOnUpdate(upgraded, old) != nil)
+	assert.NilError(t, v.validateOnUpdate(upgraded, old))
+	skipped := old.DeepCopy()
+	skipped.Spec.ControlPlane.KubeVersion = pointer.String("1.35.4")
+	skipped.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:v2.31.0")
+	assert.Assert(t, v.validateOnUpdate(skipped, old) != nil)
+
+	empty := &v1.Cluster{Spec: v1.ClusterSpec{ControlPlane: v1.ControlPlane{Nodes: []string{"cp"}}}}
+	v1.SetAnnotation(empty, v1.ClusterAdoptAnnotation, v1.TrueStr)
+	filled := empty.DeepCopy()
+	filled.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+	filled.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+	v1.SetAnnotation(filled, v1.ClusterAppliedKubeVersionAnnotation, "1.32.5")
+	v1.SetAnnotation(filled, v1.ClusterAppliedKubeSprayImageAnnotation, "primussafe/kubespray:20200530")
+	assert.NilError(t, v.validateOnUpdate(filled, empty))
+	imageOnly := empty.DeepCopy()
+	imageOnly.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+	assert.Assert(t, v.validateOnUpdate(imageOnly, empty) != nil)
+	badVersion := filled.DeepCopy()
+	badVersion.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5; touch /tmp/unsafe")
+	assert.Assert(t, v.validateOnUpdate(badVersion, empty) != nil)
 
 	installed := old.DeepCopy()
 	installed.Annotations = nil

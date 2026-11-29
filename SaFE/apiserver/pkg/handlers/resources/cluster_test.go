@@ -404,6 +404,27 @@ func TestApplyClusterPatch(t *testing.T) {
 	assert.Equal(t, "0", v1.GetAnnotation(cluster, v1.ClusterUpgradeRetryCountAnnotation))
 }
 
+func TestValidateClusterUpgradePatchFillsAdoptedCluster(t *testing.T) {
+	cluster := &v1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{v1.ClusterAdoptAnnotation: v1.TrueStr}},
+		Status:     v1.ClusterStatus{ControlPlaneStatus: v1.ControlPlaneStatus{Phase: v1.ReadyPhase}},
+	}
+	image := " primussafe/kubespray:20200530 "
+	version := "1.32.5"
+	req := &view.PatchClusterRequest{KubeSprayImage: &image, KubeVersion: &version}
+	testifyassert.NoError(t, validateClusterUpgradePatch(cluster, req))
+	assert.Equal(t, "primussafe/kubespray:20200530", *req.KubeSprayImage)
+
+	mismatched := "1.33.7"
+	err := validateClusterUpgradePatch(cluster, &view.PatchClusterRequest{KubeSprayImage: &image, KubeVersion: &mismatched})
+	testifyassert.Error(t, err)
+
+	installed := cluster.DeepCopy()
+	installed.SetAnnotations(nil)
+	err = validateClusterUpgradePatch(installed, &view.PatchClusterRequest{KubeSprayImage: &image, KubeVersion: &version})
+	testifyassert.Error(t, err)
+}
+
 func TestValidateClusterUpgradePatch(t *testing.T) {
 	cluster := &v1.Cluster{
 		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"regexp"
 	"sort"
@@ -91,7 +92,91 @@ func (r *ClusterReconciler) adoptClusterContents(ctx context.Context, cluster *v
 	if err = r.syncAdoptedInventory(ctx, cluster, factory.ClientSet(), nodes, locals); err != nil {
 		return err
 	}
-	return authorizeErr
+	return errors.Join(authorizeErr, r.syncAdoptedKubeSprayConfig(ctx, cluster, dynamicClient))
+}
+
+// syncAdoptedKubeSprayConfig copies the KubeSpray settings of the data plane SaFE Cluster that
+// installed the adopted cluster, so nodes can be scaled and the cluster upgraded with the same
+// settings. Settings already present on the adopted cluster are kept.
+func (r *ClusterReconciler) syncAdoptedKubeSprayConfig(ctx context.Context, cluster *v1.Cluster, dc dynamic.Interface) error {
+	if hasKubeSprayConfig(cluster) {
+		return nil
+	}
+	source, err := dataPlaneCluster(ctx, dc, cluster.Spec.ControlPlane.Nodes)
+	if err != nil || source == nil || !hasKubeSprayConfig(source) {
+		return err
+	}
+	original := client.MergeFrom(cluster.DeepCopy())
+	copyKubeSprayConfig(&cluster.Spec.ControlPlane, &source.Spec.ControlPlane)
+	if !hasAppliedKubeSprayRecord(cluster) {
+		for _, key := range []string{v1.ClusterAppliedKubeVersionAnnotation,
+			v1.ClusterAppliedKubeSprayImageAnnotation, v1.ClusterAppliedKubeletMaxPodsAnnotation} {
+			if val := v1.GetAnnotation(source, key); val != "" {
+				v1.SetAnnotation(cluster, key, val)
+			}
+		}
+	}
+	klog.Infof("adopted cluster %s: recorded kubespray image %s and kubernetes version %s from data plane cluster %s",
+		cluster.Name, *cluster.Spec.ControlPlane.KubeSprayImage, *cluster.Spec.ControlPlane.KubeVersion, source.Name)
+	return r.Patch(ctx, cluster, original)
+}
+
+// dataPlaneCluster returns the SaFE Cluster on the data plane whose control plane nodes are the
+// given nodes. It returns nil when there is none or the data plane has no Cluster CRD.
+func dataPlaneCluster(ctx context.Context, dc dynamic.Interface, controlPlanes []string) (*v1.Cluster, error) {
+	if dc == nil || len(controlPlanes) == 0 {
+		return nil, nil
+	}
+	list, err := dc.Resource(v1.SchemeGroupVersion.WithResource("clusters")).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	for i := range list.Items {
+		cluster := &v1.Cluster{}
+		if err = runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, cluster); err != nil {
+			return nil, fmt.Errorf("decode data plane cluster %s: %w", list.Items[i].GetName(), err)
+		}
+		if sameStringSet(cluster.Spec.ControlPlane.Nodes, controlPlanes) {
+			return cluster, nil
+		}
+	}
+	return nil, nil
+}
+
+// copyKubeSprayConfig fills the KubeSpray settings of dst that are unset from src.
+func copyKubeSprayConfig(dst, src *v1.ControlPlane) {
+	for _, field := range []struct{ dst, src **string }{
+		{&dst.KubeSprayImage, &src.KubeSprayImage},
+		{&dst.KubeVersion, &src.KubeVersion},
+		{&dst.KubePodsSubnet, &src.KubePodsSubnet},
+		{&dst.KubeServiceAddress, &src.KubeServiceAddress},
+		{&dst.KubeNetworkPlugin, &src.KubeNetworkPlugin},
+		{&dst.KubeProxyMode, &src.KubeProxyMode},
+		{&dst.NodeLocalDNSIP, &src.NodeLocalDNSIP},
+	} {
+		if *field.dst == nil && *field.src != nil {
+			*field.dst = pointer.String(**field.src)
+		}
+	}
+	if dst.KubeNetworkNodePrefix == nil && src.KubeNetworkNodePrefix != nil {
+		dst.KubeNetworkNodePrefix = pointer.Uint32(*src.KubeNetworkNodePrefix)
+	}
+	if dst.KubeletMaxPods == nil && src.KubeletMaxPods != nil {
+		dst.KubeletMaxPods = pointer.Uint32(*src.KubeletMaxPods)
+	}
+	if dst.KubeletLogFilesMaxSize == nil && src.KubeletLogFilesMaxSize != nil {
+		size := src.KubeletLogFilesMaxSize.DeepCopy()
+		dst.KubeletLogFilesMaxSize = &size
+	}
+	if len(dst.KubeApiServerArgs) == 0 && len(src.KubeApiServerArgs) > 0 {
+		dst.KubeApiServerArgs = maps.Clone(src.KubeApiServerArgs)
+	}
+	if len(dst.KubeletConfigArgs) == 0 && len(src.KubeletConfigArgs) > 0 {
+		dst.KubeletConfigArgs = maps.Clone(src.KubeletConfigArgs)
+	}
 }
 
 // authorizeAdoptedWorkers appends the management public key to the SSH user of each pending node.
@@ -385,6 +470,11 @@ func (r *ClusterReconciler) ensureAdoptedNode(ctx context.Context, cluster *v1.C
 	if err == nil {
 		if existing.GetSpecCluster() != "" && existing.GetSpecCluster() != cluster.Name {
 			klog.Infof("skip adopted node %s, it belongs to cluster %s", k8sNode.Name, existing.GetSpecCluster())
+			return nil
+		}
+		// A node released from the cluster stays in the data plane until its scale-down completes.
+		if existing.GetSpecCluster() == "" && existing.Status.ClusterStatus.Cluster != nil {
+			klog.Infof("skip adopted node %s, it is leaving cluster %s", k8sNode.Name, *existing.Status.ClusterStatus.Cluster)
 			return nil
 		}
 		original := client.MergeFrom(existing.DeepCopy())

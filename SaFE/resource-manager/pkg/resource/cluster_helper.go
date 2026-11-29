@@ -636,6 +636,19 @@ func getKubesprayImage(cluster *v1.Cluster) string {
 	return DefaultKubeSprayImage
 }
 
+// hasKubeSprayConfig reports whether the cluster records the KubeSpray image and Kubernetes version
+// that scale and upgrade operations run with.
+func hasKubeSprayConfig(cluster *v1.Cluster) bool {
+	return cluster != nil && controlPlaneString(cluster.Spec.ControlPlane.KubeSprayImage) != "" &&
+		controlPlaneString(cluster.Spec.ControlPlane.KubeVersion) != ""
+}
+
+// lacksAdoptedKubeSpray reports an adopted cluster whose KubeSpray settings are unknown, so KubeSpray
+// must not run on it: the default image and settings may not match the existing installation.
+func lacksAdoptedKubeSpray(cluster *v1.Cluster) bool {
+	return v1.IsAdoptedCluster(cluster) && !hasKubeSprayConfig(cluster)
+}
+
 // getNodeLabelsString converts a node's labels to a JSON string representation.
 // It removes the cluster management label and adds the node flavor label if present.
 // This function is used to serialize node labels for use in cluster configuration.

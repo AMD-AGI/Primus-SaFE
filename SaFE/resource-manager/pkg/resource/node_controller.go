@@ -713,6 +713,9 @@ func (r *NodeReconciler) cleanupNodeAfterUnmanage(ctx context.Context, adminNode
 		v1.RemoveAnnotation(adminNode, v1.NodeTemplateInstalledAnnotation)
 		isChanged = true
 	}
+	if v1.RemoveAnnotation(adminNode, v1.NodeScaledUpAnnotation) {
+		isChanged = true
+	}
 	if !isChanged {
 		return nil
 	}
@@ -854,12 +857,14 @@ func (r *NodeReconciler) manage(ctx context.Context, adminNode *v1.Node, k8sNode
 	if r.syncClusterStatus(ctx, adminNode) != nil {
 		return ctrlruntime.Result{RequeueAfter: time.Second * 30}, nil
 	}
-	// A node of an adopted cluster is already part of its data plane: the host resolv.conf is not
-	// modified and the host is not rebooted or provisioned. Node template addons are still installed.
+	// A node that was already part of an adopted data plane keeps its host: the resolv.conf is not
+	// modified and the host is not rebooted. A node that joined it through a scale-up is set up
+	// as in an installed cluster. Node template addons are installed in both cases.
 	adopted, err := r.belongsToAdoptedCluster(ctx, adminNode)
 	if err != nil {
 		return ctrlruntime.Result{}, err
 	}
+	setUpHost := !adopted || v1.GetAnnotation(adminNode, v1.NodeScaledUpAnnotation) == v1.TrueStr
 
 	// if the Kubernetes node is already present, it means the node has been successfully managed.
 	if k8sNode != nil {
@@ -870,7 +875,7 @@ func (r *NodeReconciler) manage(ctx context.Context, adminNode *v1.Node, k8sNode
 		if err = r.syncLabelsToK8sNode(ctx, k8sClients.ClientSet(), adminNode, k8sNode); err != nil {
 			return ctrlruntime.Result{}, err
 		}
-		if !adopted {
+		if setUpHost {
 			if err = r.modifyResolvConf(ctx, adminNode); err != nil {
 				return ctrlruntime.Result{}, err
 			}
@@ -894,7 +899,7 @@ func (r *NodeReconciler) manage(ctx context.Context, adminNode *v1.Node, k8sNode
 		adminNode.Status.ClusterStatus.Cluster = adminNode.Spec.Cluster
 		adminNode.Status.ClusterStatus.Phase = v1.NodeManaged
 		klog.Infof("managed node %s", k8sNode.Name)
-		if !adopted && stringutil.StrCaseEqual(v1.GetLabel(adminNode, v1.NodeManageRebootLabel), v1.TrueStr) {
+		if setUpHost && stringutil.StrCaseEqual(v1.GetLabel(adminNode, v1.NodeManageRebootLabel), v1.TrueStr) {
 			r.rebootNode(ctx, adminNode)
 			return ctrlruntime.Result{RequeueAfter: time.Second * 20}, nil
 		}
@@ -904,7 +909,15 @@ func (r *NodeReconciler) manage(ctx context.Context, adminNode *v1.Node, k8sNode
 		return ctrlruntime.Result{}, r.syncControlPlaneNodeStatus(ctx, adminNode)
 	}
 	if adopted {
-		return ctrlruntime.Result{RequeueAfter: time.Second * 30}, nil
+		cluster, err := getAdminCluster(ctx, r.Client, adminNode.GetSpecCluster())
+		if err != nil {
+			return ctrlruntime.Result{}, err
+		}
+		if lacksAdoptedKubeSpray(cluster) {
+			klog.Infof("node %s waits for the KubeSpray image and version of adopted cluster %s",
+				adminNode.Name, cluster.Name)
+			return ctrlruntime.Result{RequeueAfter: time.Second * 30}, nil
+		}
 	}
 	return r.syncOrCreateScaleUpPod(ctx, adminNode)
 }
@@ -1031,6 +1044,13 @@ func (r *NodeReconciler) syncOrCreateScaleUpPod(ctx context.Context, adminNode *
 		}
 		if !allowed {
 			return ctrlruntime.Result{RequeueAfter: time.Second * 3}, nil
+		}
+		if v1.IsAdoptedCluster(cluster) && v1.GetAnnotation(adminNode, v1.NodeScaledUpAnnotation) != v1.TrueStr {
+			patch := client.MergeFrom(adminNode.DeepCopy())
+			v1.SetAnnotation(adminNode, v1.NodeScaledUpAnnotation, v1.TrueStr)
+			if err = r.Patch(ctx, adminNode, patch); err != nil {
+				return ctrlruntime.Result{}, err
+			}
 		}
 		if err = r.resetNode(ctx, adminNode); err != nil {
 			klog.ErrorS(err, "failed to reset node", "node", adminNode.Name)
@@ -1303,6 +1323,11 @@ func (r *NodeReconciler) syncOrCreateScaleDownPod(ctx context.Context,
 
 	adminNode.Status.ClusterStatus.Phase = v1.NodeUnmanaging
 	if len(pods) == 0 {
+		if lacksAdoptedKubeSpray(cluster) {
+			klog.Infof("node %s waits for the KubeSpray image and version of adopted cluster %s",
+				adminNode.Name, cluster.Name)
+			return ctrlruntime.Result{RequeueAfter: time.Second * 30}, nil
+		}
 		allowed, err := r.canStartNodeManagement(ctx, cluster)
 		if err != nil {
 			return ctrlruntime.Result{}, err

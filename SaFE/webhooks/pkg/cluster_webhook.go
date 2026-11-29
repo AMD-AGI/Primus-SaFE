@@ -297,8 +297,8 @@ func validateClusterUpgradeUpdate(newCluster, oldCluster *v1.Cluster) error {
 	if newImage == oldImage && newVersion == oldVersion && newMaxPods == oldMaxPods {
 		return nil
 	}
-	if adoptedCluster(oldCluster) {
-		return fmt.Errorf("the KubeSprayImage, KubernetesVersion and KubeletMaxPods of an adopted cluster cannot be changed")
+	if adoptedCluster(oldCluster) && oldImage == "" && oldVersion == "" {
+		return validateAdoptedKubeSprayFill(newCluster)
 	}
 	annotations := oldCluster.GetAnnotations()
 	appliedImage, hasImage := annotations[v1.ClusterAppliedKubeSprayImageAnnotation]
@@ -326,6 +326,19 @@ func validateClusterUpgradeUpdate(newCluster, oldCluster *v1.Cluster) error {
 		return fmt.Errorf("the KubernetesVersion must be a patch upgrade or one minor version step")
 	}
 	return nil
+}
+
+// validateAdoptedKubeSprayFill checks the KubeSpray settings first recorded on an adopted cluster.
+// The image and version are set together and describe the existing installation.
+func validateAdoptedKubeSprayFill(cluster *v1.Cluster) error {
+	if pointerValue(cluster.Spec.ControlPlane.KubeSprayImage) == "" {
+		return fmt.Errorf("the KubeSprayImage and KubernetesVersion of an adopted cluster must be set together")
+	}
+	if _, _, _, ok := v1.ParseKubeVersion(pointerValue(cluster.Spec.ControlPlane.KubeVersion)); !ok {
+		return fmt.Errorf("the KubernetesVersion must use x.y.z format")
+	}
+	return validateKubeletMaxPods(cluster.Spec.ControlPlane.KubeletMaxPods,
+		cluster.Spec.ControlPlane.KubeNetworkNodePrefix)
 }
 
 // validateKubeletMaxPods checks kubelet capacity against the per-node IPv4 CIDR.
