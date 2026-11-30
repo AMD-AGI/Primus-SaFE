@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -733,6 +734,78 @@ func TestSyncHostnameKeepsAdoptedHost(t *testing.T) {
 	testifyassert.Equal(t, "ip-10-0-0-5.ec2.internal", hostname)
 }
 
+// adoptedMismatchedK8sNode returns a data plane node that has the internal IP of the adopted admin node
+// but another name, as a kubelet registered by a cloud provider does.
+func adoptedMismatchedK8sNode(ready corev1.ConditionStatus) *corev1.Node {
+	return &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "ip-10-0-0-5.us-west-2.compute.internal"},
+		Status: corev1.NodeStatus{
+			Addresses:  []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.0.0.5"}},
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: ready}},
+		},
+	}
+}
+
+func TestGetK8sNodeOfAdoptedClusterMatchesByAddress(t *testing.T) {
+	ctx := context.Background()
+	cluster, node := adoptedManagedNode()
+	node.Spec.PrivateIP = "10.0.0.5"
+	k8sNode := adoptedMismatchedK8sNode(corev1.ConditionTrue)
+	r := newNodeReconcilerFull(t, k8sfake.NewSimpleClientset(k8sNode), cluster, node)
+
+	got, _, err := r.getK8sNode(ctx, node)
+	testifyassert.NoError(t, err)
+	if testifyassert.NotNil(t, got) {
+		testifyassert.Equal(t, k8sNode.Name, got.Name)
+	}
+	stored := &v1.Node{}
+	testifyassert.NoError(t, r.Get(ctx, ctrlclient.ObjectKey{Name: "n1"}, stored))
+	testifyassert.Equal(t, k8sNode.Name, stored.Status.MachineStatus.HostName)
+	testifyassert.Equal(t, "ip-10-0-0-5.ec2.internal", stored.GetSpecHostName())
+
+	// The next machine status sync keeps the aligned name.
+	hostname, err := r.syncHostname(ctx, stored, nil)
+	testifyassert.NoError(t, err)
+	testifyassert.Equal(t, k8sNode.Name, hostname)
+}
+
+func TestGetK8sNodeOfAdoptedClusterRejectsNotReadyMatch(t *testing.T) {
+	ctx := context.Background()
+	cluster, node := adoptedManagedNode()
+	node.Spec.PrivateIP = "10.0.0.5"
+	r := newNodeReconcilerFull(t, k8sfake.NewSimpleClientset(adoptedMismatchedK8sNode(corev1.ConditionFalse)), cluster, node)
+
+	got, _, err := r.getK8sNode(ctx, node)
+	testifyassert.Error(t, err)
+	testifyassert.False(t, apierrors.IsNotFound(err), "a not-found error would be ignored by the reconciler")
+	testifyassert.Nil(t, got)
+	stored := &v1.Node{}
+	testifyassert.NoError(t, r.Get(ctx, ctrlclient.ObjectKey{Name: "n1"}, stored))
+	testifyassert.Empty(t, stored.Status.MachineStatus.HostName)
+}
+
+func TestGetK8sNodeOfInstalledClusterKeepsNameLookup(t *testing.T) {
+	ctx := context.Background()
+	_, node := adoptedManagedNode()
+	node.Spec.PrivateIP = "10.0.0.5"
+	cluster := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1"}}
+	r := newNodeReconcilerFull(t, k8sfake.NewSimpleClientset(adoptedMismatchedK8sNode(corev1.ConditionTrue)), cluster, node)
+
+	got, _, err := r.getK8sNode(ctx, node)
+	testifyassert.Nil(t, got)
+	testifyassert.True(t, apierrors.IsNotFound(err))
+}
+
+func TestSyncHostnameKeepsAlignedAdoptedHostname(t *testing.T) {
+	cluster, node := adoptedManagedNode()
+	node.Status.MachineStatus.HostName = "ip-10-0-0-5.us-west-2.compute.internal"
+	r := newNodeReconcilerFull(t, k8sfake.NewSimpleClientset(), cluster, node)
+
+	hostname, err := r.syncHostname(context.Background(), node, nil)
+	testifyassert.NoError(t, err)
+	testifyassert.Equal(t, "ip-10-0-0-5.us-west-2.compute.internal", hostname)
+}
+
 func TestManageAdoptedNodeInstallsAddonsOnly(t *testing.T) {
 	cluster, node := adoptedManagedNode()
 	k8sNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ip-10-0-0-5.ec2.internal"}}
@@ -761,6 +834,143 @@ func TestManageAdoptedNodeInstallsAddonsOnly(t *testing.T) {
 	testifyassert.NoError(t, err)
 	testifyassert.Positive(t, result.RequeueAfter)
 	testifyassert.Equal(t, []string{"installAddons"}, called)
+}
+
+// withKubeSpray records the KubeSpray image and Kubernetes version an adopted cluster was installed with.
+func withKubeSpray(cluster *v1.Cluster) *v1.Cluster {
+	cluster.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+	cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+	return cluster
+}
+
+// pendingAdoptedNode returns a machine-ready node of an adopted cluster that is not in its data plane yet.
+func pendingAdoptedNode() (*v1.Cluster, *v1.Node) {
+	cluster, node := adoptedManagedNode()
+	node.Status.ClusterStatus.Phase = v1.NodeReady
+	node.Status.ClusterStatus.CommandStatus = []v1.CommandStatus{
+		{Name: utils.Authorize, Phase: v1.CommandSucceeded},
+		{Name: HarborCA, Phase: v1.CommandSucceeded},
+	}
+	return cluster, node
+}
+
+func TestManageAdoptedNodeScalesUpWithKubeSpray(t *testing.T) {
+	cluster, node := pendingAdoptedNode()
+	r := newNodeReconcilerFull(t, k8sfake.NewSimpleClientset(), withKubeSpray(cluster), node)
+	scaled := false
+	patches := gomonkey.ApplyPrivateMethod(r, "syncOrCreateScaleUpPod",
+		func(_ *NodeReconciler, _ context.Context, _ *v1.Node) (ctrlruntime.Result, error) {
+			scaled = true
+			return ctrlruntime.Result{}, nil
+		})
+	defer patches.Reset()
+
+	_, err := r.manage(context.Background(), node, nil)
+	testifyassert.NoError(t, err)
+	testifyassert.True(t, scaled)
+}
+
+func TestManageAdoptedNodeWaitsForKubeSpray(t *testing.T) {
+	cluster, node := pendingAdoptedNode()
+	r := newNodeReconcilerFull(t, k8sfake.NewSimpleClientset(), cluster, node)
+	scaled := false
+	patches := gomonkey.ApplyPrivateMethod(r, "syncOrCreateScaleUpPod",
+		func(_ *NodeReconciler, _ context.Context, _ *v1.Node) (ctrlruntime.Result, error) {
+			scaled = true
+			return ctrlruntime.Result{}, nil
+		})
+	defer patches.Reset()
+
+	result, err := r.manage(context.Background(), node, nil)
+	testifyassert.NoError(t, err)
+	testifyassert.Positive(t, result.RequeueAfter)
+	testifyassert.False(t, scaled)
+}
+
+func TestManageScaledUpAdoptedNodeSetsUpHost(t *testing.T) {
+	cluster, node := adoptedManagedNode()
+	v1.SetAnnotation(node, v1.NodeScaledUpAnnotation, v1.TrueStr)
+	k8sNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ip-10-0-0-5.ec2.internal"}}
+	r := newNodeReconcilerFull(t, k8sfake.NewSimpleClientset(k8sNode), withKubeSpray(cluster), node)
+	called := []string{}
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	for _, name := range []string{"modifyResolvConf", "installAddons"} {
+		name := name
+		patches.ApplyPrivateMethod(r, name, func(_ *NodeReconciler, _ context.Context, _ *v1.Node) error {
+			called = append(called, name)
+			return nil
+		})
+	}
+
+	_, err := r.manage(context.Background(), node, k8sNode)
+	testifyassert.NoError(t, err)
+	testifyassert.Equal(t, v1.NodeManaged, node.Status.ClusterStatus.Phase)
+	testifyassert.Equal(t, []string{"modifyResolvConf", "installAddons"}, called)
+}
+
+func TestSyncOrCreateScaleUpPodMarksAdoptedNode(t *testing.T) {
+	sshClient, cleanup := startInMemorySSHServer(t)
+	defer cleanup()
+	scheme, _ := genMockScheme()
+	node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}
+	node.Spec.Cluster = ptrString("c1")
+	node.Spec.PrivateIP = "10.0.0.1"
+	node.Status.MachineStatus.Phase = v1.NodeReady
+	node.Status.MachineStatus.HostName = "host1"
+	cluster := withKubeSpray(&v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1",
+		Annotations: map[string]string{v1.ClusterAdoptAnnotation: v1.TrueStr}}})
+	cluster.Spec.ControlPlane.Nodes = []string{"n1"}
+	cluster.Status.ControlPlaneStatus.Phase = v1.ReadyPhase
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: "primus-safe"},
+		Data:       map[string][]byte{"username": []byte("root")},
+	}
+	r := newMockNodeReconciler(ctrlfakeNewClient(scheme, node, cluster, secret))
+	patches := gomonkeyApplyGetSSHClient(sshClient)
+	defer patches.Reset()
+
+	_, err := r.syncOrCreateScaleUpPod(context.Background(), node)
+	testifyassert.NoError(t, err)
+	assert.Equal(t, v1.NodeManaging, node.Status.ClusterStatus.Phase)
+	got := &v1.Node{}
+	testifyassert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: "n1"}, got))
+	assert.Equal(t, v1.TrueStr, v1.GetAnnotation(got, v1.NodeScaledUpAnnotation))
+	pods := new(corev1.PodList)
+	testifyassert.NoError(t, r.List(context.Background(), pods))
+	testifyassert.Len(t, pods.Items, 1)
+	assert.Equal(t, "primussafe/kubespray:20200530", pods.Items[0].Spec.Containers[0].Image)
+	testifyassert.Contains(t, strings.Join(pods.Items[0].Spec.Containers[0].Args, " "), "kube_version=1.32.5")
+}
+
+func TestSyncOrCreateScaleDownPodWaitsForAdoptedKubeSpray(t *testing.T) {
+	scheme, _ := genMockScheme()
+	node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}
+	node.Status.MachineStatus.HostName = "host1"
+	cluster := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1",
+		Annotations: map[string]string{v1.ClusterAdoptAnnotation: v1.TrueStr}}}
+	cluster.Spec.ControlPlane.Nodes = []string{"n1"}
+	cluster.Status.ControlPlaneStatus.Phase = v1.ReadyPhase
+	r := newMockNodeReconciler(ctrlfakeNewClient(scheme, node, cluster))
+	k8sNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "host1"}}
+
+	result, err := r.syncOrCreateScaleDownPod(context.Background(), k8sfakeClientset(), node, k8sNode, "c1")
+	testifyassert.NoError(t, err)
+	testifyassert.Positive(t, result.RequeueAfter)
+	pods := new(corev1.PodList)
+	testifyassert.NoError(t, r.List(context.Background(), pods))
+	testifyassert.Empty(t, pods.Items)
+}
+
+func TestCleanupNodeAfterUnmanageDropsScaledUpMark(t *testing.T) {
+	scheme, _ := genMockScheme()
+	node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1",
+		Annotations: map[string]string{v1.NodeScaledUpAnnotation: v1.TrueStr}}}
+	r := newMockNodeReconciler(ctrlfakeNewClient(scheme, node))
+	testifyassert.NoError(t, r.cleanupNodeAfterUnmanage(context.Background(), node))
+	got := &v1.Node{}
+	testifyassert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: "n1"}, got))
+	testifyassert.False(t, v1.HasAnnotation(got, v1.NodeScaledUpAnnotation))
 }
 
 // --- merged from node_predicate_test.go ---

@@ -216,7 +216,50 @@ func (r *NodeReconciler) getK8sNode(ctx context.Context, adminNode *v1.Node) (*c
 		return nil, ctrlruntime.Result{RequeueAfter: time.Second}, nil
 	}
 	k8sNode, err := getNodeByInformer(ctx, k8sClients, k8sNodeName)
+	if errors.IsNotFound(err) {
+		k8sNode, err = r.matchAdoptedK8sNode(ctx, k8sClients.ClientSet(), adminNode, err)
+	}
 	return k8sNode, ctrlruntime.Result{}, err
+}
+
+// matchAdoptedK8sNode resolves the data plane node of an adopted-cluster admin Node by internal IP
+// when the lookup by name fails, because the kubelet registered another name than the recorded hostname.
+// The recorded machine hostname is aligned with the kubelet node name. A matching node that is not
+// Ready is reported as an error. In every other case the original lookup error is returned.
+func (r *NodeReconciler) matchAdoptedK8sNode(ctx context.Context, clientSet kubernetes.Interface,
+	adminNode *v1.Node, lookupErr error) (*corev1.Node, error) {
+	if adminNode.Spec.PrivateIP == "" {
+		return nil, lookupErr
+	}
+	adopted, err := r.belongsToAdoptedCluster(ctx, adminNode)
+	if err != nil {
+		return nil, err
+	}
+	if !adopted {
+		return nil, lookupErr
+	}
+	list, err := clientSet.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	for i := range list.Items {
+		k8sNode := &list.Items[i]
+		if internalIP(k8sNode) != adminNode.Spec.PrivateIP {
+			continue
+		}
+		if !isK8sNodeReady(k8sNode) {
+			return nil, fmt.Errorf("node %s matches the data plane node %s by address %s, but it is not ready",
+				adminNode.Name, k8sNode.Name, adminNode.Spec.PrivateIP)
+		}
+		patch := client.MergeFrom(adminNode.DeepCopy())
+		adminNode.Status.MachineStatus.HostName = k8sNode.Name
+		if err = r.Status().Patch(ctx, adminNode, patch); err != nil {
+			return nil, err
+		}
+		klog.Infof("node %s is the data plane node %s, recorded its hostname", adminNode.Name, k8sNode.Name)
+		return k8sNode.DeepCopy(), nil
+	}
+	return nil, lookupErr
 }
 
 // deleteK8sNode delete the Kubernetes Node in the data plane associated with the admin Node.
@@ -420,12 +463,16 @@ func (r *NodeReconciler) syncHostname(ctx context.Context, node *v1.Node, sshCli
 		return node.Status.MachineStatus.HostName, nil
 	}
 	// A node of an adopted cluster keeps the name its kubelet registered; the host is never renamed.
+	// A hostname already aligned with the kubelet node name is kept.
 	if specHostname := node.GetSpecHostName(); specHostname != "" {
 		adopted, err := r.belongsToAdoptedCluster(ctx, node)
 		if err != nil {
 			return "", err
 		}
 		if adopted {
+			if node.Status.MachineStatus.HostName != "" {
+				return node.Status.MachineStatus.HostName, nil
+			}
 			return specHostname, nil
 		}
 	}
@@ -713,6 +760,9 @@ func (r *NodeReconciler) cleanupNodeAfterUnmanage(ctx context.Context, adminNode
 		v1.RemoveAnnotation(adminNode, v1.NodeTemplateInstalledAnnotation)
 		isChanged = true
 	}
+	if v1.RemoveAnnotation(adminNode, v1.NodeScaledUpAnnotation) {
+		isChanged = true
+	}
 	if !isChanged {
 		return nil
 	}
@@ -854,12 +904,14 @@ func (r *NodeReconciler) manage(ctx context.Context, adminNode *v1.Node, k8sNode
 	if r.syncClusterStatus(ctx, adminNode) != nil {
 		return ctrlruntime.Result{RequeueAfter: time.Second * 30}, nil
 	}
-	// A node of an adopted cluster is already part of its data plane: the host resolv.conf is not
-	// modified and the host is not rebooted or provisioned. Node template addons are still installed.
+	// A node that was already part of an adopted data plane keeps its host: the resolv.conf is not
+	// modified and the host is not rebooted. A node that joined it through a scale-up is set up
+	// as in an installed cluster. Node template addons are installed in both cases.
 	adopted, err := r.belongsToAdoptedCluster(ctx, adminNode)
 	if err != nil {
 		return ctrlruntime.Result{}, err
 	}
+	setUpHost := !adopted || v1.GetAnnotation(adminNode, v1.NodeScaledUpAnnotation) == v1.TrueStr
 
 	// if the Kubernetes node is already present, it means the node has been successfully managed.
 	if k8sNode != nil {
@@ -870,7 +922,7 @@ func (r *NodeReconciler) manage(ctx context.Context, adminNode *v1.Node, k8sNode
 		if err = r.syncLabelsToK8sNode(ctx, k8sClients.ClientSet(), adminNode, k8sNode); err != nil {
 			return ctrlruntime.Result{}, err
 		}
-		if !adopted {
+		if setUpHost {
 			if err = r.modifyResolvConf(ctx, adminNode); err != nil {
 				return ctrlruntime.Result{}, err
 			}
@@ -894,7 +946,7 @@ func (r *NodeReconciler) manage(ctx context.Context, adminNode *v1.Node, k8sNode
 		adminNode.Status.ClusterStatus.Cluster = adminNode.Spec.Cluster
 		adminNode.Status.ClusterStatus.Phase = v1.NodeManaged
 		klog.Infof("managed node %s", k8sNode.Name)
-		if !adopted && stringutil.StrCaseEqual(v1.GetLabel(adminNode, v1.NodeManageRebootLabel), v1.TrueStr) {
+		if setUpHost && stringutil.StrCaseEqual(v1.GetLabel(adminNode, v1.NodeManageRebootLabel), v1.TrueStr) {
 			r.rebootNode(ctx, adminNode)
 			return ctrlruntime.Result{RequeueAfter: time.Second * 20}, nil
 		}
@@ -904,7 +956,15 @@ func (r *NodeReconciler) manage(ctx context.Context, adminNode *v1.Node, k8sNode
 		return ctrlruntime.Result{}, r.syncControlPlaneNodeStatus(ctx, adminNode)
 	}
 	if adopted {
-		return ctrlruntime.Result{RequeueAfter: time.Second * 30}, nil
+		cluster, err := getAdminCluster(ctx, r.Client, adminNode.GetSpecCluster())
+		if err != nil {
+			return ctrlruntime.Result{}, err
+		}
+		if lacksAdoptedKubeSpray(cluster) {
+			klog.Infof("node %s waits for the KubeSpray image and version of adopted cluster %s",
+				adminNode.Name, cluster.Name)
+			return ctrlruntime.Result{RequeueAfter: time.Second * 30}, nil
+		}
 	}
 	return r.syncOrCreateScaleUpPod(ctx, adminNode)
 }
@@ -1031,6 +1091,13 @@ func (r *NodeReconciler) syncOrCreateScaleUpPod(ctx context.Context, adminNode *
 		}
 		if !allowed {
 			return ctrlruntime.Result{RequeueAfter: time.Second * 3}, nil
+		}
+		if v1.IsAdoptedCluster(cluster) && v1.GetAnnotation(adminNode, v1.NodeScaledUpAnnotation) != v1.TrueStr {
+			patch := client.MergeFrom(adminNode.DeepCopy())
+			v1.SetAnnotation(adminNode, v1.NodeScaledUpAnnotation, v1.TrueStr)
+			if err = r.Patch(ctx, adminNode, patch); err != nil {
+				return ctrlruntime.Result{}, err
+			}
 		}
 		if err = r.resetNode(ctx, adminNode); err != nil {
 			klog.ErrorS(err, "failed to reset node", "node", adminNode.Name)
@@ -1303,6 +1370,11 @@ func (r *NodeReconciler) syncOrCreateScaleDownPod(ctx context.Context,
 
 	adminNode.Status.ClusterStatus.Phase = v1.NodeUnmanaging
 	if len(pods) == 0 {
+		if lacksAdoptedKubeSpray(cluster) {
+			klog.Infof("node %s waits for the KubeSpray image and version of adopted cluster %s",
+				adminNode.Name, cluster.Name)
+			return ctrlruntime.Result{RequeueAfter: time.Second * 30}, nil
+		}
 		allowed, err := r.canStartNodeManagement(ctx, cluster)
 		if err != nil {
 			return ctrlruntime.Result{}, err

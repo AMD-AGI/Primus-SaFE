@@ -471,7 +471,13 @@ func validateClusterUpgradePatch(cluster *v1.Cluster, req *view.PatchClusterRequ
 		return err
 	}
 	if !hasVersion || !hasImage {
-		return commonerrors.NewConflict("the cluster upgrade baseline is not initialized")
+		// The first record describes the existing installation, which may use an image outside the
+		// supported pairs. Supported-pair validation applies to later upgrades only.
+		if !recordsAdoptedKubeSpray(cluster) {
+			return commonerrors.NewConflict("the cluster upgrade baseline is not initialized")
+		}
+		normalizeClusterUpgradePatch(req)
+		return nil
 	}
 	if !imageOrVersionChanged {
 		normalizeClusterUpgradePatch(req)
@@ -489,6 +495,14 @@ func validateClusterUpgradePatch(cluster *v1.Cluster, req *view.PatchClusterRequ
 
 	normalizeClusterUpgradePatch(req)
 	return nil
+}
+
+// recordsAdoptedKubeSpray reports whether the patch first records the KubeSpray image and
+// Kubernetes version of an adopted cluster, which has neither yet.
+func recordsAdoptedKubeSpray(cluster *v1.Cluster) bool {
+	return v1.IsAdoptedCluster(cluster) &&
+		controlPlanePatchValue(cluster.Spec.ControlPlane.KubeSprayImage, nil) == "" &&
+		controlPlanePatchValue(cluster.Spec.ControlPlane.KubeVersion, nil) == ""
 }
 
 // clusterPatchRevertsToApplied reports whether the request restores the applied upgrade pair.

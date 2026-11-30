@@ -217,6 +217,94 @@ func TestAdoptedClusterAcceptsControlPlaneIPs(t *testing.T) {
 	assert.Assert(t, v.validateOnCreation(context.Background(), newCluster("10.235.225.238", false)) != nil)
 }
 
+// adoptedCreateCluster builds an adopted cluster declared by one control plane IP, without install settings.
+func adoptedCreateCluster() *v1.Cluster {
+	cluster := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "ccs300"}}
+	v1.SetAnnotation(cluster, v1.ClusterAdoptAnnotation, v1.TrueStr)
+	v1.SetAnnotation(cluster, v1.ClusterAdoptControlPlaneIPsAnnotation, "10.235.225.238")
+	cluster.Spec.ControlPlane.SSHSecret = &corev1.ObjectReference{Name: "ccs300", Namespace: "primus-safe"}
+	return cluster
+}
+
+// TestAdoptedClusterKubeSprayPairIsAllOrNothing verifies the KubeSpray image and version are set together or not at all.
+func TestAdoptedClusterKubeSprayPairIsAllOrNothing(t *testing.T) {
+	v := &ClusterValidator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).Build()}
+	ctx := context.Background()
+
+	assert.NilError(t, v.validateOnCreation(ctx, adoptedCreateCluster()))
+
+	both := adoptedCreateCluster()
+	both.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+	both.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+	assert.NilError(t, v.validateOnCreation(ctx, both))
+
+	imageOnly := both.DeepCopy()
+	imageOnly.Spec.ControlPlane.KubeVersion = nil
+	assert.Assert(t, v.validateOnCreation(ctx, imageOnly) != nil)
+
+	versionOnly := both.DeepCopy()
+	versionOnly.Spec.ControlPlane.KubeSprayImage = nil
+	assert.Assert(t, v.validateOnCreation(ctx, versionOnly) != nil)
+}
+
+// TestAdoptedClusterRejectsMalformedNetworkSettings verifies network settings of an adopted cluster are well formed when set.
+func TestAdoptedClusterRejectsMalformedNetworkSettings(t *testing.T) {
+	v := &ClusterValidator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).Build()}
+	ctx := context.Background()
+	newCluster := func(mutate func(cp *v1.ControlPlane)) *v1.Cluster {
+		cluster := adoptedCreateCluster()
+		cluster.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+		cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+		mutate(&cluster.Spec.ControlPlane)
+		return cluster
+	}
+	assert.NilError(t, v.validateOnCreation(ctx, newCluster(func(cp *v1.ControlPlane) {
+		cp.KubePodsSubnet = pointer.String("10.244.0.0/16")
+		cp.KubeServiceAddress = pointer.String("10.96.0.0/12")
+		cp.NodeLocalDNSIP = pointer.String("169.254.25.10")
+		cp.KubeProxyMode = pointer.String("ipvs")
+		cp.KubeNetworkPlugin = pointer.String("calico")
+	})))
+
+	invalid := map[string]func(cp *v1.ControlPlane){
+		"pods subnet without mask":       func(cp *v1.ControlPlane) { cp.KubePodsSubnet = pointer.String("10.244.0.0") },
+		"service address with bad mask":  func(cp *v1.ControlPlane) { cp.KubeServiceAddress = pointer.String("10.96.0.0/33") },
+		"node local DNS given as a CIDR": func(cp *v1.ControlPlane) { cp.NodeLocalDNSIP = pointer.String("169.254.25.10/24") },
+		"proxy mode with metacharacters": func(cp *v1.ControlPlane) { cp.KubeProxyMode = pointer.String("ipvs; touch /tmp/x") },
+		"network plugin in upper case":   func(cp *v1.ControlPlane) { cp.KubeNetworkPlugin = pointer.String("Calico") },
+	}
+	for name, mutate := range invalid {
+		t.Run(name, func(t *testing.T) {
+			assert.Assert(t, v.validateOnCreation(ctx, newCluster(mutate)) != nil)
+		})
+	}
+}
+
+// TestAdoptedClusterNetworkChangeOnUpdate verifies changed network settings of an adopted cluster are validated on update.
+func TestAdoptedClusterNetworkChangeOnUpdate(t *testing.T) {
+	old := adoptedCreateCluster()
+	old.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+	old.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+	old.Spec.ControlPlane.KubePodsSubnet = pointer.String("10.244.0.0/16")
+	v1.SetAnnotation(old, v1.ClusterAppliedKubeVersionAnnotation, "1.32.5")
+	v1.SetAnnotation(old, v1.ClusterAppliedKubeSprayImageAnnotation, "primussafe/kubespray:20200530")
+
+	bad := old.DeepCopy()
+	bad.Spec.ControlPlane.KubePodsSubnet = pointer.String("10.244.0.0")
+	assert.Assert(t, validateClusterUpgradeUpdate(bad, old) != nil)
+
+	good := old.DeepCopy()
+	good.Spec.ControlPlane.KubePodsSubnet = pointer.String("10.250.0.0/16")
+	assert.NilError(t, validateClusterUpgradeUpdate(good, old))
+
+	unfilled := adoptedCreateCluster()
+	filledBad := unfilled.DeepCopy()
+	filledBad.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+	filledBad.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+	filledBad.Spec.ControlPlane.KubePodsSubnet = pointer.String("10.244.0.0")
+	assert.Assert(t, validateClusterUpgradeUpdate(filledBad, unfilled) != nil)
+}
+
 // TestClusterValidateImmutableFields verifies control plane node immutability.
 func TestClusterValidateImmutableFields(t *testing.T) {
 	v := &ClusterValidator{}
@@ -234,8 +322,23 @@ func TestClusterValidateImmutableFields(t *testing.T) {
 	assert.NilError(t, v.validateImmutableFields(recorded, adopted))
 }
 
-// TestAdoptedClusterRejectsUpgrade verifies an adopted cluster cannot change its KubeSpray settings.
-func TestAdoptedClusterRejectsUpgrade(t *testing.T) {
+// TestAdoptedClusterRejectsMalformedKubeVersionOnCreate verifies an adopted cluster cannot be created with an unparsable Kubernetes version.
+func TestAdoptedClusterRejectsMalformedKubeVersionOnCreate(t *testing.T) {
+	v := &ClusterValidator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).Build()}
+	cluster := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "ccs300"}}
+	v1.SetAnnotation(cluster, v1.ClusterAdoptAnnotation, v1.TrueStr)
+	v1.SetAnnotation(cluster, v1.ClusterAdoptControlPlaneIPsAnnotation, "10.235.225.238")
+	cluster.Spec.ControlPlane.SSHSecret = &corev1.ObjectReference{Name: "ccs300", Namespace: "primus-safe"}
+	cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5; printf injected; #")
+	assert.Assert(t, v.validateOnCreation(context.Background(), cluster) != nil)
+	cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+	cluster.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+	assert.NilError(t, v.validateOnCreation(context.Background(), cluster))
+}
+
+// TestAdoptedClusterKubeSprayUpdate verifies an adopted cluster may record its KubeSpray settings
+// once and is then upgraded under the same rules as an installed cluster.
+func TestAdoptedClusterKubeSprayUpdate(t *testing.T) {
 	v := &ClusterValidator{}
 	old := &v1.Cluster{Spec: v1.ClusterSpec{ControlPlane: v1.ControlPlane{
 		Nodes:          []string{"cp"},
@@ -248,7 +351,26 @@ func TestAdoptedClusterRejectsUpgrade(t *testing.T) {
 	upgraded := old.DeepCopy()
 	upgraded.Spec.ControlPlane.KubeVersion = pointer.String("1.33.7")
 	upgraded.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:v2.29.1")
-	assert.Assert(t, v.validateOnUpdate(upgraded, old) != nil)
+	assert.NilError(t, v.validateOnUpdate(upgraded, old))
+	skipped := old.DeepCopy()
+	skipped.Spec.ControlPlane.KubeVersion = pointer.String("1.35.4")
+	skipped.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:v2.31.0")
+	assert.Assert(t, v.validateOnUpdate(skipped, old) != nil)
+
+	empty := &v1.Cluster{Spec: v1.ClusterSpec{ControlPlane: v1.ControlPlane{Nodes: []string{"cp"}}}}
+	v1.SetAnnotation(empty, v1.ClusterAdoptAnnotation, v1.TrueStr)
+	filled := empty.DeepCopy()
+	filled.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+	filled.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+	v1.SetAnnotation(filled, v1.ClusterAppliedKubeVersionAnnotation, "1.32.5")
+	v1.SetAnnotation(filled, v1.ClusterAppliedKubeSprayImageAnnotation, "primussafe/kubespray:20200530")
+	assert.NilError(t, v.validateOnUpdate(filled, empty))
+	imageOnly := empty.DeepCopy()
+	imageOnly.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+	assert.Assert(t, v.validateOnUpdate(imageOnly, empty) != nil)
+	badVersion := filled.DeepCopy()
+	badVersion.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5; touch /tmp/unsafe")
+	assert.Assert(t, v.validateOnUpdate(badVersion, empty) != nil)
 
 	installed := old.DeepCopy()
 	installed.Annotations = nil

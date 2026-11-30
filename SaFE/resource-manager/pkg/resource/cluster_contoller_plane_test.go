@@ -798,13 +798,31 @@ func TestGuaranteeClusterUpgradeCreatesPod(t *testing.T) {
 	}, new(corev1.ConfigMap)))
 }
 
-func TestGuaranteeClusterUpgradeSkipsAdoptedCluster(t *testing.T) {
+func TestGuaranteeClusterUpgradeRunsOnAdoptedCluster(t *testing.T) {
 	cluster, r := readyUpgradeCluster(t)
 	v1.SetAnnotation(cluster, v1.ClusterAdoptAnnotation, v1.TrueStr)
 	cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.33.7")
 	cluster.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:v2.29.1")
 	testifyassert.NoError(t, r.Update(context.Background(), cluster))
 	testifyassert.NoError(t, r.guaranteeClusterUpgrade(context.Background(), cluster))
+	pod := &corev1.Pod{}
+	testifyassert.NoError(t, r.Get(context.Background(), types.NamespacedName{
+		Namespace: common.PrimusSafeNamespace,
+		Name:      cluster.Name + "-" + string(v1.ClusterUpgradeAction),
+	}, pod))
+	assert.Equal(t, "primussafe/kubespray:v2.29.1", pod.Spec.Containers[0].Image)
+}
+
+func TestGuaranteeClusterUpgradeIgnoresAdoptedClusterWithoutKubeSpray(t *testing.T) {
+	cluster, r := planeClusterWithNode(t)
+	v1.SetAnnotation(cluster, v1.ClusterAdoptAnnotation, v1.TrueStr)
+	testifyassert.NoError(t, r.Update(context.Background(), cluster))
+	testifyassert.NoError(t, r.patchControlPlanePhase(context.Background(), cluster, v1.ReadyPhase))
+	testifyassert.NoError(t, r.guaranteeClusterUpgrade(context.Background(), cluster))
+	got := &v1.Cluster{}
+	testifyassert.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: cluster.Name}, got))
+	assert.Equal(t, v1.ReadyPhase, got.Status.ControlPlaneStatus.Phase)
+	assert.Equal(t, false, hasAppliedKubeSprayRecord(got))
 	podList := &corev1.PodList{}
 	testifyassert.NoError(t, r.List(context.Background(), podList))
 	assert.Equal(t, 0, len(podList.Items))

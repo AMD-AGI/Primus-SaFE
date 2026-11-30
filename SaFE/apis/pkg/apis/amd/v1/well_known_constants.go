@@ -55,6 +55,8 @@ const (
 	NodeAnnotationAction            = NodePrefix + "annotation.action"
 	NodeTemplateInstalledAnnotation = NodePrefix + "template.installed"
 	NodeSubnetAnnotation            = NodePrefix + "subnet"
+	// NodeScaledUpAnnotation marks a node that joined an adopted cluster through a KubeSpray scale-up.
+	NodeScaledUpAnnotation = NodePrefix + "scaled.up"
 	// disk.info: specifies the storage requirement with disk type (e.g., nvme) and expected block count.
 	// node-agent will validate that available blocks meet or exceed this expectation.
 	NodeDiskAnnotation        = NodePrefix + "disk.info"

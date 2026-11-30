@@ -7,6 +7,9 @@ package resource
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -51,6 +54,39 @@ func TestGenerateWorkerPod(t *testing.T) {
 	assert.Len(t, pod.Spec.Containers, 1)
 	assert.Equal(t, "img:1", pod.Spec.Containers[0].Image)
 	assert.Len(t, pod.Spec.HostAliases, 1)
+}
+
+// TestGenerateWorkerPodQuotesExtraArgs verifies control plane and kubelet extra args reach their
+// config files as literal text, and a shell metacharacter in a value runs no command.
+func TestGenerateWorkerPodQuotesExtraArgs(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "injected")
+	payload := "$(touch " + marker + ") `touch " + marker + "` \"; touch " + marker + "; \" it's"
+	cluster := testCluster("c1")
+	cluster.Spec.ControlPlane.KubeApiServerArgs = map[string]string{"foo": payload}
+	cluster.Spec.ControlPlane.KubeletConfigArgs = map[string]string{"bar": payload}
+	pod := generateWorkerPod(v1.ClusterCreateAction, cluster, "root", "true", "img:1", "cm1", testHostsContent())
+
+	apiServerFile := "roles/kubernetes/control-plane/defaults/main/main.yml"
+	kubeletFile := "roles/kubernetes/node/defaults/main.yml"
+	for _, rel := range []string{apiServerFile, kubeletFile} {
+		assert.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(rel)), 0o755))
+		assert.NoError(t, os.WriteFile(filepath.Join(dir, rel), nil, 0o644))
+	}
+	script := strings.TrimPrefix(pod.Spec.Containers[0].Args[0], kubesprayPatchConntrackModprobeWhen()+" && ")
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	assert.NoError(t, err, string(out))
+
+	_, statErr := os.Stat(marker)
+	assert.True(t, os.IsNotExist(statErr), "a shell command in an extra arg value was executed")
+	apiServerYAML, err := os.ReadFile(filepath.Join(dir, apiServerFile))
+	assert.NoError(t, err)
+	assert.Contains(t, string(apiServerYAML), "  foo: "+payload)
+	kubeletYAML, err := os.ReadFile(filepath.Join(dir, kubeletFile))
+	assert.NoError(t, err)
+	assert.Contains(t, string(kubeletYAML), "  bar: "+payload)
 }
 
 func TestGenerateUpgradeHostsIncludesManagedWorkers(t *testing.T) {
@@ -261,6 +297,52 @@ func TestNeedsClusterUpgrade(t *testing.T) {
 	maxPods := uint32(250)
 	cluster.Spec.ControlPlane.KubeletMaxPods = &maxPods
 	testifyassert.True(t, needsClusterUpgrade(cluster))
+}
+
+// shellWords expands args with bash and returns the resulting words.
+func shellWords(t *testing.T, args string) []string {
+	t.Helper()
+	out, err := exec.Command("bash", "-c", "set -- "+args+"; printf '%s\\0' \"$@\"").Output()
+	assert.NoError(t, err)
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+}
+
+// TestGetKubeSprayEnvQuotesValues verifies each KubeSpray value reaches ansible as one literal word,
+// and a shell metacharacter in a value runs no command.
+func TestGetKubeSprayEnvQuotesValues(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "injected")
+	payload := func(value string) string { return value + "; touch " + marker + " #" }
+	cluster := testCluster("ccs300")
+	cluster.Spec.ControlPlane.KubeVersion = pointer.String(payload("1.32.5"))
+	cluster.Spec.ControlPlane.KubePodsSubnet = pointer.String(payload("172.16.0.0/12"))
+	cluster.Spec.ControlPlane.KubeServiceAddress = pointer.String("'" + payload("192.168.0.0/16"))
+	cluster.Spec.ControlPlane.KubeNetworkPlugin = pointer.String(payload("flannel"))
+	cluster.Spec.ControlPlane.KubeProxyMode = pointer.String("ipvs")
+	cluster.Spec.ControlPlane.NodeLocalDNSIP = pointer.String(payload("169.254.25.10"))
+
+	words := shellWords(t, getKubeSprayEnv(cluster))
+	for _, want := range []string{
+		"kube_version=" + payload("1.32.5"),
+		"kube_pods_subnet=" + payload("172.16.0.0/12"),
+		"kube_service_addresses=" + "'" + payload("192.168.0.0/16"),
+		"kube_network_plugin=" + payload("flannel"),
+		"nodelocaldns_ip=" + payload("169.254.25.10"),
+		"kube_proxy_mode=ipvs",
+	} {
+		assert.Contains(t, words, want)
+	}
+	_, err := os.Stat(marker)
+	assert.True(t, os.IsNotExist(err), "a shell command in a KubeSpray value was executed")
+}
+
+// TestHasKubeSprayConfigRequiresStrictVersion verifies a malformed Kubernetes version does not enable KubeSpray operations.
+func TestHasKubeSprayConfigRequiresStrictVersion(t *testing.T) {
+	cluster := testCluster("ccs300")
+	cluster.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:20200530")
+	cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5; printf injected; #")
+	assert.False(t, hasKubeSprayConfig(cluster))
+	cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+	assert.True(t, hasKubeSprayConfig(cluster))
 }
 
 func TestIsAllowedKubeVersionUpgrade(t *testing.T) {

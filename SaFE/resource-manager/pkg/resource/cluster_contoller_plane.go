@@ -359,9 +359,9 @@ func (r *ClusterReconciler) createResetPod(ctx context.Context, cluster *v1.Clus
 }
 
 // guaranteeClusterUpgrade runs upgrade-cluster.yml when the desired pair differs from the applied pair.
-// An adopted cluster was not installed by KubeSpray and is never upgraded by it.
+// An adopted cluster is upgraded only after its KubeSpray image and version are recorded.
 func (r *ClusterReconciler) guaranteeClusterUpgrade(ctx context.Context, cluster *v1.Cluster) error {
-	if !cluster.DeletionTimestamp.IsZero() || v1.IsAdoptedCluster(cluster) {
+	if !cluster.DeletionTimestamp.IsZero() || lacksAdoptedKubeSpray(cluster) {
 		return nil
 	}
 	phase := cluster.Status.ControlPlaneStatus.Phase

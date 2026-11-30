@@ -358,7 +358,7 @@ func generateWorkerPod(action v1.ClusterManageAction, cluster *v1.Cluster, usern
 		for k, v := range cluster.Spec.ControlPlane.KubeApiServerArgs {
 			replace = fmt.Sprintf("%s \n  %s: %s", replace, k, v)
 		}
-		cmd = fmt.Sprintf("sed -i \"/^kube_kubeadm_apiserver_extra_args: /d\" roles/kubernetes/control-plane/defaults/main/main.yml && echo \"%s\" >> roles/kubernetes/control-plane/defaults/main/main.yml && %s", replace, cmd)
+		cmd = fmt.Sprintf("sed -i \"/^kube_kubeadm_apiserver_extra_args: /d\" roles/kubernetes/control-plane/defaults/main/main.yml && echo %s >> roles/kubernetes/control-plane/defaults/main/main.yml && %s", shellQuote(replace), cmd)
 	}
 
 	kubeletArgs := "kubelet_config_extra_args:"
@@ -372,7 +372,7 @@ func generateWorkerPod(action v1.ClusterManageAction, cluster *v1.Cluster, usern
 	for k, v := range cluster.Spec.ControlPlane.KubeletConfigArgs {
 		kubeletArgs = fmt.Sprintf("%s \n  %s: %s", kubeletArgs, k, v)
 	}
-	cmd = fmt.Sprintf("sed -i \"/^kubelet_config_extra_args: /d\" roles/kubernetes/node/defaults/main.yml && echo \"%s\" >> roles/kubernetes/node/defaults/main.yml && %s", kubeletArgs, cmd)
+	cmd = fmt.Sprintf("sed -i \"/^kubelet_config_extra_args: /d\" roles/kubernetes/node/defaults/main.yml && echo %s >> roles/kubernetes/node/defaults/main.yml && %s", shellQuote(kubeletArgs), cmd)
 	cmd = fmt.Sprintf("%s && %s", kubesprayPatchConntrackModprobeWhen(), cmd)
 
 	sshSecretName := cluster.Name
@@ -515,33 +515,44 @@ func getKubeSprayHostsCMD(user string) string {
 		user, user, user, user, cmd)
 }
 
+// shellQuote returns s as one single-quoted shell word, with embedded single quotes escaped.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// appendKubeSprayVar appends one -e key=value option to a KubeSpray command, quoting the whole
+// assignment so that the value reaches ansible as a literal word.
+func appendKubeSprayVar(cmd, key, value string) string {
+	return fmt.Sprintf("%s -e %s", cmd, shellQuote(key+"="+value))
+}
+
 // getKubeSprayEnv generates environment variables for KubeSpray operations.
 func getKubeSprayEnv(cluster *v1.Cluster) string {
 	cmd := ""
 	if cluster.Spec.ControlPlane.KubeVersion != nil {
-		cmd = fmt.Sprintf("%s -e kube_version=%s", cmd, *cluster.Spec.ControlPlane.KubeVersion)
+		cmd = appendKubeSprayVar(cmd, "kube_version", *cluster.Spec.ControlPlane.KubeVersion)
 	}
 	if cluster.Spec.ControlPlane.KubePodsSubnet != nil {
-		cmd = fmt.Sprintf("%s -e kube_pods_subnet=%s", cmd, *cluster.Spec.ControlPlane.KubePodsSubnet)
+		cmd = appendKubeSprayVar(cmd, "kube_pods_subnet", *cluster.Spec.ControlPlane.KubePodsSubnet)
 	}
 	if cluster.Spec.ControlPlane.KubeServiceAddress != nil {
-		cmd = fmt.Sprintf("%s -e kube_service_addresses=%s", cmd, *cluster.Spec.ControlPlane.KubeServiceAddress)
+		cmd = appendKubeSprayVar(cmd, "kube_service_addresses", *cluster.Spec.ControlPlane.KubeServiceAddress)
 	}
 	if cluster.Spec.ControlPlane.KubeProxyMode != nil {
-		cmd = fmt.Sprintf("%s -e kube_proxy_mode=%s", cmd, *cluster.Spec.ControlPlane.KubeProxyMode)
+		cmd = appendKubeSprayVar(cmd, "kube_proxy_mode", *cluster.Spec.ControlPlane.KubeProxyMode)
 		if *cluster.Spec.ControlPlane.KubeProxyMode == "ipvs" {
 			// nf_conntrack_ipv4 was removed on kernel 6.x; nf_conntrack is sufficient.
 			cmd = fmt.Sprintf(`%s -e '{"conntrack_modules":["nf_conntrack"]}'`, cmd)
 		}
 	}
 	if cluster.Spec.ControlPlane.KubeNetworkPlugin != nil {
-		cmd = fmt.Sprintf("%s -e kube_network_plugin=%s", cmd, *cluster.Spec.ControlPlane.KubeNetworkPlugin)
+		cmd = appendKubeSprayVar(cmd, "kube_network_plugin", *cluster.Spec.ControlPlane.KubeNetworkPlugin)
 	}
 	if cluster.Spec.ControlPlane.NodeLocalDNSIP != nil {
-		cmd = fmt.Sprintf("%s -e nodelocaldns_ip=%s", cmd, *cluster.Spec.ControlPlane.NodeLocalDNSIP)
+		cmd = appendKubeSprayVar(cmd, "nodelocaldns_ip", *cluster.Spec.ControlPlane.NodeLocalDNSIP)
 	}
 	if cluster.Spec.ControlPlane.KubeletLogFilesMaxSize != nil {
-		cmd = fmt.Sprintf("%s -e kubelet_logfiles_max_size=%s", cmd, cluster.Spec.ControlPlane.KubeletLogFilesMaxSize.String())
+		cmd = appendKubeSprayVar(cmd, "kubelet_logfiles_max_size", cluster.Spec.ControlPlane.KubeletLogFilesMaxSize.String())
 	}
 	if cluster.Spec.ControlPlane.KubeletMaxPods != nil {
 		cmd = fmt.Sprintf("%s -e kubelet_max_pods=%d", cmd, *cluster.Spec.ControlPlane.KubeletMaxPods)
@@ -634,6 +645,22 @@ func getKubesprayImage(cluster *v1.Cluster) string {
 		return *cluster.Spec.ControlPlane.KubeSprayImage
 	}
 	return DefaultKubeSprayImage
+}
+
+// hasKubeSprayConfig reports whether the cluster records the KubeSpray image and a strictly parsed
+// Kubernetes version that scale and upgrade operations run with.
+func hasKubeSprayConfig(cluster *v1.Cluster) bool {
+	if cluster == nil || controlPlaneString(cluster.Spec.ControlPlane.KubeSprayImage) == "" {
+		return false
+	}
+	_, _, _, ok := v1.ParseKubeVersion(controlPlaneString(cluster.Spec.ControlPlane.KubeVersion))
+	return ok
+}
+
+// lacksAdoptedKubeSpray reports an adopted cluster whose KubeSpray settings are unknown, so KubeSpray
+// must not run on it: the default image and settings may not match the existing installation.
+func lacksAdoptedKubeSpray(cluster *v1.Cluster) bool {
+	return v1.IsAdoptedCluster(cluster) && !hasKubeSprayConfig(cluster)
 }
 
 // getNodeLabelsString converts a node's labels to a JSON string representation.

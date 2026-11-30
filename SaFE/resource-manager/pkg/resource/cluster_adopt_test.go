@@ -592,6 +592,224 @@ func TestEnsureAdoptedNodeClaimsUnboundNode(t *testing.T) {
 	assert.Equal(t, "ccs300", v1.GetClusterId(got))
 }
 
+func TestEnsureAdoptedNodeSkipsUnmanagingNode(t *testing.T) {
+	cluster := testCluster("ccs300")
+	leaving := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu1"}}
+	leaving.Status.ClusterStatus.Cluster = pointer.String("ccs300")
+	leaving.Status.ClusterStatus.Phase = v1.NodeUnmanaging
+	r := newPlaneReconciler(t, leaving)
+	assert.NoError(t, r.ensureAdoptedNode(context.Background(), cluster, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu1"}}))
+	got := &v1.Node{}
+	assert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: "gpu1"}, got))
+	assert.Empty(t, got.GetSpecCluster())
+	assert.Empty(t, v1.GetClusterId(got))
+}
+
+func TestSyncAdoptedKubeSprayConfig(t *testing.T) {
+	gvr := v1.SchemeGroupVersion.WithResource("clusters")
+	dataPlaneCluster := func(name string, nodes ...string) *unstructured.Unstructured {
+		source := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{
+			v1.ClusterAppliedKubeVersionAnnotation:    "1.32.5",
+			v1.ClusterAppliedKubeSprayImageAnnotation: "primussafe/kubespray:20200530",
+		}}}
+		source.Status.ControlPlaneStatus.Phase = v1.ReadyPhase
+		source.Spec.ControlPlane = v1.ControlPlane{
+			Nodes:                 nodes,
+			KubeSprayImage:        pointer.String("primussafe/kubespray:20200530"),
+			KubeVersion:           pointer.String("1.32.5"),
+			KubePodsSubnet:        pointer.String("172.16.0.0/12"),
+			KubeServiceAddress:    pointer.String("192.168.0.0/16"),
+			KubeNetworkPlugin:     pointer.String("flannel"),
+			KubeProxyMode:         pointer.String("ipvs"),
+			NodeLocalDNSIP:        pointer.String("169.254.25.10"),
+			KubeNetworkNodePrefix: pointer.Uint32(24),
+		}
+		data, err := runtime.DefaultUnstructuredConverter.ToUnstructured(source)
+		assert.NoError(t, err)
+		obj := &unstructured.Unstructured{Object: data}
+		obj.SetAPIVersion(v1.SchemeGroupVersion.String())
+		obj.SetKind(v1.ClusterKind)
+		return obj
+	}
+	newClient := func(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+		return newKubeSprayDataPlane(objs...)
+	}
+	adopted := func() *v1.Cluster {
+		cluster := testCluster("ccs300")
+		v1.SetAnnotation(cluster, v1.ClusterAdoptAnnotation, v1.TrueStr)
+		cluster.Spec.ControlPlane.Nodes = []string{"cp2", "cp1"}
+		cluster.Spec.ControlPlane.KubeProxyMode = pointer.String("iptables")
+		return cluster
+	}
+
+	cluster := adopted()
+	r := newPlaneReconciler(t, cluster, testNodeWithIP("cp1", "10.0.0.1"), testNodeWithIP("cp2", "10.0.0.2"))
+	dc := newClient(dataPlaneCluster("other", "x1"), dataPlaneCluster("local", "cp1", "cp2"),
+		testUnstructuredObject(t, testNodeWithIP("cp1", "10.0.0.1"), v1.NodeKind),
+		testUnstructuredObject(t, testNodeWithIP("cp2", "10.0.0.2"), v1.NodeKind))
+	assert.NoError(t, r.syncAdoptedKubeSprayConfig(context.Background(), cluster, dc))
+	got := &v1.Cluster{}
+	assert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: "ccs300"}, got))
+	plane := got.Spec.ControlPlane
+	assert.Equal(t, "primussafe/kubespray:20200530", *plane.KubeSprayImage)
+	assert.Equal(t, "1.32.5", *plane.KubeVersion)
+	assert.Equal(t, "172.16.0.0/12", *plane.KubePodsSubnet)
+	assert.Equal(t, "192.168.0.0/16", *plane.KubeServiceAddress)
+	assert.Equal(t, "flannel", *plane.KubeNetworkPlugin)
+	assert.Equal(t, "169.254.25.10", *plane.NodeLocalDNSIP)
+	assert.Equal(t, uint32(24), *plane.KubeNetworkNodePrefix)
+	assert.Equal(t, "iptables", *plane.KubeProxyMode)
+	assert.Equal(t, "1.32.5", v1.GetAnnotation(got, v1.ClusterAppliedKubeVersionAnnotation))
+	assert.Equal(t, "primussafe/kubespray:20200530", v1.GetAnnotation(got, v1.ClusterAppliedKubeSprayImageAnnotation))
+
+	unmatched := adopted()
+	r = newPlaneReconciler(t, unmatched)
+	assert.NoError(t, r.syncAdoptedKubeSprayConfig(context.Background(), unmatched, newClient(dataPlaneCluster("other", "x1"))))
+	assert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: "ccs300"}, got))
+	assert.Nil(t, got.Spec.ControlPlane.KubeSprayImage)
+	assert.Nil(t, got.Spec.ControlPlane.KubeVersion)
+
+	missing := newClient()
+	missing.PrependReactor("list", "clusters", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewNotFound(gvr.GroupResource(), "")
+	})
+	assert.NoError(t, r.syncAdoptedKubeSprayConfig(context.Background(), unmatched, missing))
+}
+
+// testKubeSpraySource returns a Ready data plane Cluster that records its KubeSpray settings.
+func testKubeSpraySource(name string, nodes ...string) *v1.Cluster {
+	source := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{
+		v1.ClusterAppliedKubeVersionAnnotation:    "1.32.5",
+		v1.ClusterAppliedKubeSprayImageAnnotation: "primussafe/kubespray:20200530",
+	}}}
+	source.Status.ControlPlaneStatus.Phase = v1.ReadyPhase
+	source.Spec.ControlPlane = v1.ControlPlane{
+		Nodes:                 nodes,
+		KubeSprayImage:        pointer.String("primussafe/kubespray:20200530"),
+		KubeVersion:           pointer.String("1.32.5"),
+		KubePodsSubnet:        pointer.String("172.16.0.0/12"),
+		KubeServiceAddress:    pointer.String("192.168.0.0/16"),
+		KubeNetworkPlugin:     pointer.String("flannel"),
+		KubeProxyMode:         pointer.String("ipvs"),
+		NodeLocalDNSIP:        pointer.String("169.254.25.10"),
+		KubeNetworkNodePrefix: pointer.Uint32(24),
+	}
+	return source
+}
+
+// testAdoptedKubeSprayCluster returns an adopted cluster whose control plane is the given node names.
+func testAdoptedKubeSprayCluster(nodes ...string) *v1.Cluster {
+	cluster := testCluster("ccs300")
+	v1.SetAnnotation(cluster, v1.ClusterAdoptAnnotation, v1.TrueStr)
+	cluster.Spec.ControlPlane.Nodes = nodes
+	return cluster
+}
+
+// testNodeWithIP returns a Node object whose private IP is ip.
+func testNodeWithIP(name, ip string) *v1.Node {
+	return &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.NodeSpec{PrivateIP: ip}}
+}
+
+// testUnstructuredObject converts a typed object into an unstructured object of the given kind.
+func testUnstructuredObject(t *testing.T, obj any, kind string) *unstructured.Unstructured {
+	t.Helper()
+	data, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	assert.NoError(t, err)
+	u := &unstructured.Unstructured{Object: data}
+	u.SetAPIVersion(v1.SchemeGroupVersion.String())
+	u.SetKind(kind)
+	return u
+}
+
+// newKubeSprayDataPlane returns a fake data plane dynamic client serving Cluster and Node objects.
+func newKubeSprayDataPlane(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	gvrs := map[schema.GroupVersionResource]string{
+		v1.SchemeGroupVersion.WithResource("clusters"): "ClusterList",
+		v1.SchemeGroupVersion.WithResource("nodes"):    "NodeList",
+	}
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), gvrs, objs...)
+}
+
+// TestSyncAdoptedKubeSprayConfigWaitsForSourceUpgrade verifies settings are not imported from a source
+// that is upgrading or whose desired settings differ from its applied baseline.
+func TestSyncAdoptedKubeSprayConfigWaitsForSourceUpgrade(t *testing.T) {
+	upgrading := testKubeSpraySource("local", "cp1")
+	upgrading.Status.ControlPlaneStatus.Phase = v1.UpgradingPhase
+	pending := testKubeSpraySource("local", "cp1")
+	pending.Spec.ControlPlane.KubeVersion = pointer.String("1.33.7")
+	pending.Spec.ControlPlane.KubeSprayImage = pointer.String("primussafe/kubespray:v2.29.1")
+	for name, source := range map[string]*v1.Cluster{"upgrading": upgrading, "pending desired": pending} {
+		t.Run(name, func(t *testing.T) {
+			cluster := testAdoptedKubeSprayCluster("cp1")
+			r := newPlaneReconciler(t, cluster, testNodeWithIP("cp1", "10.0.0.1"))
+			dc := newKubeSprayDataPlane(
+				testUnstructuredObject(t, source, v1.ClusterKind),
+				testUnstructuredObject(t, testNodeWithIP("cp1", "10.0.0.1"), v1.NodeKind))
+			assert.NoError(t, r.syncAdoptedKubeSprayConfig(context.Background(), cluster, dc))
+			got := &v1.Cluster{}
+			assert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: "ccs300"}, got))
+			assert.Nil(t, got.Spec.ControlPlane.KubeSprayImage)
+			assert.Nil(t, got.Spec.ControlPlane.KubeVersion)
+		})
+	}
+}
+
+// TestSyncAdoptedKubeSprayConfigFillsEmptyImagePair verifies an explicit empty image is filled
+// together with the version.
+func TestSyncAdoptedKubeSprayConfigFillsEmptyImagePair(t *testing.T) {
+	cluster := testAdoptedKubeSprayCluster("cp1")
+	cluster.Spec.ControlPlane.KubeSprayImage = pointer.String("")
+	r := newPlaneReconciler(t, cluster, testNodeWithIP("cp1", "10.0.0.1"))
+	dc := newKubeSprayDataPlane(
+		testUnstructuredObject(t, testKubeSpraySource("local", "node-a"), v1.ClusterKind),
+		testUnstructuredObject(t, testNodeWithIP("node-a", "10.0.0.1"), v1.NodeKind))
+	assert.NoError(t, r.syncAdoptedKubeSprayConfig(context.Background(), cluster, dc))
+	got := &v1.Cluster{}
+	assert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: "ccs300"}, got))
+	assert.Equal(t, "primussafe/kubespray:20200530", *got.Spec.ControlPlane.KubeSprayImage)
+	assert.Equal(t, "1.32.5", *got.Spec.ControlPlane.KubeVersion)
+}
+
+// TestSyncAdoptedKubeSprayConfigFillsNetworkWithRecordedPair verifies missing network settings are imported
+// while the recorded image, version and explicit values are kept.
+func TestSyncAdoptedKubeSprayConfigFillsNetworkWithRecordedPair(t *testing.T) {
+	cluster := testAdoptedKubeSprayCluster("cp1")
+	cluster.Spec.ControlPlane.KubeSprayImage = pointer.String("quay.io/kubespray/kubespray:v2.24.0")
+	cluster.Spec.ControlPlane.KubeVersion = pointer.String("1.32.5")
+	cluster.Spec.ControlPlane.KubeProxyMode = pointer.String("iptables")
+	v1.SetAnnotation(cluster, v1.ClusterAppliedKubeVersionAnnotation, "1.32.5")
+	v1.SetAnnotation(cluster, v1.ClusterAppliedKubeSprayImageAnnotation, "quay.io/kubespray/kubespray:v2.24.0")
+	r := newPlaneReconciler(t, cluster, testNodeWithIP("cp1", "10.0.0.1"))
+	dc := newKubeSprayDataPlane(
+		testUnstructuredObject(t, testKubeSpraySource("local", "node-a"), v1.ClusterKind),
+		testUnstructuredObject(t, testNodeWithIP("node-a", "10.0.0.1"), v1.NodeKind))
+	assert.NoError(t, r.syncAdoptedKubeSprayConfig(context.Background(), cluster, dc))
+	got := &v1.Cluster{}
+	assert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: "ccs300"}, got))
+	plane := got.Spec.ControlPlane
+	assert.Equal(t, "quay.io/kubespray/kubespray:v2.24.0", *plane.KubeSprayImage)
+	assert.Equal(t, "1.32.5", *plane.KubeVersion)
+	assert.Equal(t, "iptables", *plane.KubeProxyMode)
+	assert.Equal(t, "172.16.0.0/12", *plane.KubePodsSubnet)
+	assert.Equal(t, "169.254.25.10", *plane.NodeLocalDNSIP)
+}
+
+// TestSyncAdoptedKubeSprayConfigMatchesControlPlaneByAddress verifies control planes are matched by
+// internal IP when the data plane node names differ from the adopted node names.
+func TestSyncAdoptedKubeSprayConfigMatchesControlPlaneByAddress(t *testing.T) {
+	cluster := testAdoptedKubeSprayCluster("cp1", "cp2")
+	r := newPlaneReconciler(t, cluster, testNodeWithIP("cp1", "10.0.0.1"), testNodeWithIP("cp2", "10.0.0.2"))
+	dc := newKubeSprayDataPlane(
+		testUnstructuredObject(t, testKubeSpraySource("local", "id-a", "id-b"), v1.ClusterKind),
+		testUnstructuredObject(t, testNodeWithIP("id-a", "10.0.0.2"), v1.NodeKind),
+		testUnstructuredObject(t, testNodeWithIP("id-b", "10.0.0.1"), v1.NodeKind))
+	assert.NoError(t, r.syncAdoptedKubeSprayConfig(context.Background(), cluster, dc))
+	got := &v1.Cluster{}
+	assert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: "ccs300"}, got))
+	assert.Equal(t, "primussafe/kubespray:20200530", *got.Spec.ControlPlane.KubeSprayImage)
+	assert.Equal(t, "1.32.5", *got.Spec.ControlPlane.KubeVersion)
+}
+
 func TestSyncAdoptedInventorySkipsInvalidNodes(t *testing.T) {
 	cluster := testCluster("ccs300")
 	noIP := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a-no-ip"}}
