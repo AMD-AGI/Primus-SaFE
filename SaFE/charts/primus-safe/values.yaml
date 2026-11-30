@@ -297,7 +297,7 @@ users:
 console:
   # The line the web console's "no access yet" page shows to a user who holds no access. Plain
   # text; set it to "" to show none.
-  access_contact: "请联系管理员开通"
+  access_contact: "Please contact an administrator to get access"
   # Path prefixes on the console's own host that the console returns to with a full-page navigation
   # after a sign-in another web app started with /login?redirect=<path under the prefix>. Each is a
   # plain path ("/dispatron", "/apps/x"): no trailing slash, no "." or ".." segment; others are
