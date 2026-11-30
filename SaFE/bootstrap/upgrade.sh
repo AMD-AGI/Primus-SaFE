@@ -459,6 +459,24 @@ write_sso_values() {
   AUTH_VALUES_FILE="$out"
 }
 
+# write_cluster_net_values adds clusters.<id>.net.nccl_socket_ifname and nccl_ib_hca from cluster_nets in .env
+# (checked above) to the extra values file AUTH_VALUES_FILE, writing it to $1 if no earlier step wrote one;
+# nothing when .env does not set it. A NIC a cluster leaves out keeps the net.* default.
+write_cluster_net_values() {
+  local out="$1" base='{}'
+  if [[ -z "${cluster_nets:-}" ]]; then
+    return 0
+  fi
+  if [[ -n "$AUTH_VALUES_FILE" ]]; then
+    base=$(cat "$AUTH_VALUES_FILE")
+    out="$AUTH_VALUES_FILE"
+  fi
+  jq -n --argjson b "$base" --argjson n "$cluster_nets" \
+    '$b * {clusters: ($n | with_entries(.value = {net: ({nccl_socket_ifname: .value.ethernet_nic, nccl_ib_hca: .value.rdma_nic} | with_entries(select(.value != null)))}))}' > "$out.tmp"
+  mv "$out.tmp" "$out"
+  AUTH_VALUES_FILE="$out"
+}
+
 # write_post_training_values merges post_training_registry from .env, a base64-encoded JSON object, as
 # post_training.registry into the extra values file AUTH_VALUES_FILE, writing it to $1 if no other writer did;
 # nothing when .env does not set it. Helm merges it with the chart's registry: a list (e.g. images) replaces the
@@ -702,6 +720,22 @@ if [[ -n "${console_return_prefixes+x}" ]]; then
   fi
   if ! jq -e 'type == "array" and all(.[]; type == "string" and test("^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$"))' <<<"$console_return_prefixes" &> /dev/null; then
     echo "Error: console_return_prefixes in .env is not a JSON array of path prefixes such as \"/dispatron\"" >&2
+    exit 1
+  fi
+fi
+
+# The NICs of the workload templates per cluster (clusters.<id>.net in the chart's values.yaml). ethernet_nic and
+# rdma_nic stay the default for a cluster that is not listed.
+#   cluster_nets  JSON object keyed by cluster id; each value holds ethernet_nic and/or rdma_nic, e.g.
+#                 cluster_nets='{"ccs300":{"ethernet_nic":"bond0.2142","rdma_nic":"bnxt_re0,bnxt_re1"}}'
+#                 -> clusters.ccs300.net.nccl_socket_ifname and nccl_ib_hca
+if [[ -n "${cluster_nets:-}" ]]; then
+  if ! command -v jq &> /dev/null; then
+    echo "Error: jq is required when .env sets cluster_nets" >&2
+    exit 1
+  fi
+  if ! jq -e 'type == "object" and all(to_entries[]; (.key | (test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$") and length <= 63)) and (.value | (type == "object" and length > 0 and ((keys - ["ethernet_nic","rdma_nic"]) | length == 0) and all(.[]; type == "string" and test("^[A-Za-z0-9._:,-]+$")))))' <<<"$cluster_nets" &> /dev/null; then
+    echo "Error: cluster_nets in .env is not a JSON object of cluster id to {ethernet_nic, rdma_nic}" >&2
     exit 1
   fi
 fi
@@ -1088,6 +1122,7 @@ fi
 write_auth_values "primus-safe/.auth-values.json"
 write_sso_values "primus-safe/.sso-values.json"
 write_console_values "primus-safe/.console-values.json"
+write_cluster_net_values "primus-safe/.cluster-nets-values.json"
 write_post_training_values "primus-safe/.post-training-values.json"
 render_preflight "$values_yaml"
 

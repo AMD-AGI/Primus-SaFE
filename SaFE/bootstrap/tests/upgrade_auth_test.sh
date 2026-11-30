@@ -758,6 +758,40 @@ expect "no jq, live release without return prefixes: applied" applied
 FAKE_GET_FAIL=1 run_upgrade "$LIVE_CRP" "external_user_dir_mounts=false
 workload_low_utilization_enable=false"
 expect "live return prefixes cannot be read: refused" refused
+
+# cluster_nets: per-cluster NICs reach the rendered workload templates; ethernet_nic and rdma_nic stay the
+# default for a cluster that is not listed.
+CN='cluster_nets='"'"'{"crusoe":{"ethernet_nic":"eth9","rdma_nic":"rdma8,rdma9"},"ccs300":{"ethernet_nic":"bond0.2142","rdma_nic":"bnxt_re0,bnxt_re1"},"half":{"rdma_nic":"mlx5_0"}}'"'"
+template_has() { # template_has <template name> <string>: the rendered ConfigMap of that name holds the string
+  python3 - "$OUT/rendered.yaml" "$1" "$2" <<'PY'
+import sys
+docs = open(sys.argv[1]).read().split("\n---\n")
+sys.exit(0 if any("\n  name: " + sys.argv[2] + "\n" in d and sys.argv[3] in d for d in docs) else 1)
+PY
+}
+no_cluster_template() { ! grep -q 'name: amd-pytorch-job-template-' "$OUT/rendered.yaml"; }
+run_upgrade "" ""
+expect "cluster nets unset: applied" applied
+expect "cluster nets unset: no per-cluster template" no_cluster_template
+run_upgrade "" "$CN"
+expect "cluster nets: applied" applied
+expect "cluster nets: the default template keeps ethernet_nic" template_has amd-pytorch-job-template 'value: "eth0"'
+expect "cluster nets: the default template keeps rdma_nic" template_has amd-pytorch-job-template 'value: "rdma0"'
+expect "cluster nets: ccs300 socket interface" template_has amd-pytorch-job-template-ccs300 'value: "bond0.2142"'
+expect "cluster nets: ccs300 ib hca" template_has amd-pytorch-job-template-ccs300 'value: "bnxt_re0,bnxt_re1"'
+expect "cluster nets: ccs300 label" template_has amd-pytorch-job-template-ccs300 'primus-safe.cluster.id: "ccs300"'
+expect "cluster nets: crusoe socket interface" template_has amd-pytorch-job-template-crusoe 'value: "eth9"'
+expect "cluster nets: crusoe ib hca" template_has amd-pytorch-job-template-crusoe 'value: "rdma8,rdma9"'
+expect "cluster nets: a NIC left out keeps the default" template_has amd-pytorch-job-template-half 'value: "eth0"'
+expect "cluster nets: a NIC set is used" template_has amd-pytorch-job-template-half 'value: "mlx5_0"'
+for bad in '[]' '"crusoe"' '{"Crusoe":{"rdma_nic":"a"}}' '{"a":{}}' '{"a":"eth0"}' '{"a":{"other":"x"}}' '{"a":{"rdma_nic":"a b"}}' '{"a":{"rdma_nic":1}}'; do
+  run_upgrade "" "cluster_nets='$bad'"
+  expect "cluster nets $bad: refused" refused
+  expect "cluster nets $bad: says so" grep -q 'cluster_nets in .env is not a JSON object' "$OUT/log"
+done
+RUN_PATH="$NOJQ" run_upgrade "" "$CN"
+expect "no jq, cluster nets: refused" refused
+expect "no jq, cluster nets: asks for jq" grep -q 'jq is required when .env sets cluster_nets' "$OUT/log"
 run_upgrade "$LIVE_BUILTIN" "$SSO_ON
 $AUTH_ENV
 $ALLOW

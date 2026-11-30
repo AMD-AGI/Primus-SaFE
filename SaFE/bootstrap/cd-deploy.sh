@@ -59,6 +59,16 @@ update_yaml() {
     fi
 }
 
+# cluster_nic prints the NIC setting of a cluster from cluster_nets in .env, or the default when the cluster
+# does not set it. Usage: cluster_nic <cluster id> <ethernet_nic|rdma_nic> <default>
+cluster_nic() {
+    local value=""
+    if [ -n "${cluster_nets:-}" ]; then
+        value=$(jq -r --arg c "$1" --arg f "$2" '.[$c][$f] // empty' <<<"$cluster_nets" 2>/dev/null) || value=""
+    fi
+    echo "${value:-$3}"
+}
+
 # ==========================================
 # Step 1: Update Configuration Files
 # ==========================================
@@ -414,10 +424,10 @@ EOF
                   sed -i "s|resolv_search_domain: \".*\"|resolv_search_domain: \"${node_agent_resolv_search_domain}\"|" "$NODE_AGENT_TMP_VALUES"
               fi
 
-              # Apply .env configurations to node-agent values
-              sed -i "s/nccl_socket_ifname: \".*\"/nccl_socket_ifname: \"$ethernet_nic\"/" "$NODE_AGENT_TMP_VALUES"
+              # Apply .env configurations to node-agent values; the NICs follow the cluster (cluster_nets)
+              sed -i "s/nccl_socket_ifname: \".*\"/nccl_socket_ifname: \"$(cluster_nic "$CLUSTER_ID" ethernet_nic "$ethernet_nic")\"/" "$NODE_AGENT_TMP_VALUES"
               sed -i "s/^.*sub_domain:.*/  sub_domain: \"$sub_domain\"/" "$NODE_AGENT_TMP_VALUES"
-              sed -i "s/nccl_ib_hca: \".*\"/nccl_ib_hca: \"$rdma_nic\"/" "$NODE_AGENT_TMP_VALUES"
+              sed -i "s/nccl_ib_hca: \".*\"/nccl_ib_hca: \"$(cluster_nic "$CLUSTER_ID" rdma_nic "$rdma_nic")\"/" "$NODE_AGENT_TMP_VALUES"
               sed -i "s/image_pull_secret: \".*\"/image_pull_secret: \"${NAMESPACE}-image\"/" "$NODE_AGENT_TMP_VALUES"
               sed -i "s/gpu_driver: \".*\"/gpu_driver: \"${node_agent_gpu_driver:-6.12.12}\"/" "$NODE_AGENT_TMP_VALUES"
               sed -i "s/rocm_version: \".*\"/rocm_version: \"${node_agent_rocm_version:-6.4}\"/" "$NODE_AGENT_TMP_VALUES"
