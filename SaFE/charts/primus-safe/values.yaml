@@ -2,28 +2,24 @@
 # Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
 # See LICENSE for license information.
 #
-# Default chart values. Site-specific overrides (image registries, storage
-# classes, secret names, per-cluster endpoints, etc.) belong in a private
-# operations repo and should be applied via `helm upgrade ... -f ...`, not
-# committed to this chart.
+# Default chart values. Site-specific overrides (image registries, storage classes, secret names,
+# per-cluster endpoints) belong in a private operations repo, applied with `helm upgrade ... -f`.
 global:
-  # Domain and sub_domain are mainly used for console access
+  # Domain and sub_domain are used for console access
   domain: "primus-safe.amd.com"
   sub_domain: ""
-  # Image registry address where management components are uploaded
+  # Registry where the management component images are uploaded
   image_registry: "docker.io"
-  # Secret used for image downloading, created via install.sh
+  # Secret used to pull images, created by install.sh
   image_pull_secret: "primus-safe-image"
-  # TLS secret used by Higress Ingress. install.sh creates this secret when
-  # Higress ingress is selected.
+  # TLS secret for the Higress Ingress, created by install.sh when Higress is selected
   tls_secret: "default"
-  # Kubernetes storage class for persistent storage
+  # Storage class for persistent volumes
   storage_class: "local-path"
-  # csi volume handle name for wekafs
+  # CSI volume handle for wekafs
   csi_volume_handle: ""
-  # Placement of the management components: the apiserver, resource-manager, job-manager,
-  # webhooks, web console and nginx pods, and the database instances. Both empty (the default)
-  # leaves placement to the scheduler, preferring non-GPU nodes. To run them on the
+  # Placement of the management pods (apiserver, resource-manager, job-manager, webhooks, web, nginx and
+  # the database). Empty leaves placement to the scheduler, which prefers non-GPU nodes. Example for
   # control-plane nodes:
   #   management_node_selector:
   #     node-role.kubernetes.io/control-plane: ""
@@ -31,76 +27,57 @@ global:
   #     - key: node-role.kubernetes.io/control-plane
   #       operator: Exists
   #       effect: NoSchedule
-  # The database instances are created only at install, so on an installed cluster these
-  # settings move the Deployments only; patch the PostgresCluster to move the database.
+  # The database is created at install. On an installed cluster these settings move the Deployments only.
   management_node_selector: {}
   management_tolerations: []
 # Per-cluster overrides of the workload templates under templates/configmap. Each key is a cluster id and
-# its value is deep-merged over the values above when rendering that cluster's templates, e.g.
+# its value is deep-merged over the values above for that cluster's templates. Example:
 #   clusters:
 #     crusoe:
 #       net:
-#         nccl_socket_ifname: "ens1"
-#         nccl_ib_hca: "ionic_0,ionic_1"
-# A cluster listed here gets its own ConfigMaps named <template>-<cluster id>, labeled with the cluster id.
-# A cluster not listed uses the default templates rendered from the values above.
+#         nccl_socket_ifname: ens1
+#         nccl_ib_hca: ionic_0,ionic_1
+# Each listed cluster gets ConfigMaps named <template>-<cluster id>. Unlisted clusters use the defaults.
 clusters: {}
 net:
-  # Network interface for NCCL socket communication
+  # NCCL socket network interface
   nccl_socket_ifname: "eno0"
-  # RDMA network interfaces for high-performance communication
+  # RDMA interfaces used by NCCL
   nccl_ib_hca: "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7"
   # RDMA resource name
   rdma_name: "rdma/hca"
-  # Ingress component name selected during install.sh
+  # Ingress controller selected by install.sh
   ingress: "higress"
-# CD (Continuous Deployment) configuration
 cd:
-  # Whether deployment requests require approval from another user
-  # true: users cannot approve their own requests (production environment)
-  # false: users can self-approve their own requests (development environment)
+  # true: users cannot approve their own deployment requests (production); false: they can (development)
   require_approval: true
-  # This list is of deployable components
+  # Components that can be deployed
   components: "apiserver,resource_manager,job_manager,webhooks,web,preprocess,node_agent,cicd_runner,cicd_unified_job,model_downloader,ops_download,monarch"
-  # GPU type for this cluster (e.g. "MI300X", "MI325X"). Can be overridden via env_file_config (gpu_type=MI300X).
+  # GPU type of this cluster, e.g. MI300X or MI325X; can be overridden through env_file_config (gpu_type=...)
   gpu_type: "MI300X"
 apiserver:
-  # Apiserver component image version
   image: "apiserver:latest"
-  # Number of replicas for apiserver deployment
   replicas: 2
-  # CPU resources allocated to apiserver
   cpu: 2000m
-  # Memory resources allocated to apiserver
   memory: 4Gi
-  # The nodeport for apiserver service
+  # NodePort of the apiserver service
   node_port: 32495
-# OpenTelemetry tracing configuration
 tracing:
-  # Enable distributed tracing (configured via .env)
+  # Distributed tracing, configured through .env
   enable: true
 resource_manager:
-  # Resource manager component image version
   image: "resource-manager:latest"
-  # Number of replicas for resource manager deployment
   replicas: 1
-  # CPU resources allocated to resource manager
   cpu: 2000m
-  # Memory resources allocated to resource manager
   memory: 4Gi
 job_manager:
-  # Job manager component image version
   image: "job-manager:latest"
-  # Number of replicas for job manager deployment
   replicas: 1
-  # CPU resources allocated to job manager
   cpu: 2000m
-  # Memory resources allocated to job manager
   memory: 4Gi
-  # Port for Prometheus metrics endpoint
+  # Prometheus metrics port
   metrics_port: 8000
-  # Optional hostAliases for the job-manager Pod (e.g. map the external capacity
-  # controller Service name to a reachable IP when cluster DNS cannot resolve it).
+  # Extra host entries for the job-manager pod, e.g. to resolve a controller Service that cluster DNS cannot.
   # Example:
   #   hostAliases:
   #     - ip: "10.0.0.1"
@@ -108,41 +85,31 @@ job_manager:
   #         - controller.example.svc
   hostAliases: []
 webhooks:
-  # Webhooks component image version
   image: "webhooks:latest"
-  # Number of replicas for webhooks deployment
   replicas: 1
-  # CPU resources allocated to webhooks
   cpu: 2000m
-  # Memory resources allocated to webhooks
   memory: 4Gi
 web:
-  # Web console component image version
   image: "primus-safe-web:latest"
-  # Number of replicas for web console deployment
   replicas: 1
-  # CPU resources allocated to web console
   cpu: 2000m
-  # Memory resources allocated to web console
   memory: 4Gi
-  # Where the console's nginx redirects a browser opening the host's bare /: a path on that host, e.g. /portal/; empty
-  # keeps the console at /
+  # Path that a browser opening the host's bare / is redirected to, e.g. /portal/. Empty keeps the console at /.
   root_redirect: ""
 preprocess:
-  # Preprocessing component image version. used for pytorch-job etc.
+  # Used by the pytorch-job and other templates
   image: "preprocess:latest"
 monarch:
   enable: true
   image: "monarch:latest"
   client_role: "monarch-client"
 ops_job:
-  # Opsjob download image version. used for download file
+  # Image that downloads files
   download_image: "s3-downloader:latest"
-  # Opsjob evalscope image version. used for model evaluation
+  # Image for model evaluation
   evalscope_image: "evalscope:latest"
   export_image:
-    # Default timeout for saving a workload as an image, in seconds (12 h); a request's own
-    # timeoutSecond stands.
+    # Timeout for saving a workload as an image, in seconds (12 h). A request's timeoutSecond takes precedence.
     timeout_second: 43200
 cicd:
   enable: true
@@ -150,417 +117,271 @@ cicd:
   controller_name: "gha-runner-scale-set-gha-rs-controller"
   github_runner_image: "ghcr.io/actions/actions-runner:2.328.0"
   github_runner_dind_image: "docker:28.3.3-dind"
-  # When true, the hosted GitHub runner pod runs a Docker daemon sidecar and
-  # shares its socket with the runner for workflow steps that start containers.
+  # Run a Docker daemon sidecar in the hosted GitHub runner pod, shared with the runner for steps that start containers
   docker_enabled: false
-  # Cluster-wide proxy bypass list merged into every CI/CD workload's proxy
-  # configuration, for hosts a workload cannot know about (package mirrors,
-  # internal registries). In-cluster targets are always bypassed.
+  # Proxy bypass list added to the proxy settings of every CI/CD workload, for hosts such as package mirrors
+  # and internal registries. In-cluster targets are always bypassed.
   no_proxy: ""
-  # Sidecar that fronts the cluster proxy for CI/CD jobs, for a proxy whose
-  # authentication the runner's own HTTP client cannot complete. Empty disables it.
-  # Relative to global.image_registry/primussafe/ (see github_*_runner_template).
+  # Sidecar that fronts the cluster proxy for CI/CD jobs when the runner cannot authenticate to it directly.
+  # Empty disables it. Relative to global.image_registry/primussafe/.
   proxy_relay_image: "cicd-proxy-relay:latest"
   proxy_relay_port: 3129
-  # Budget for the OpenSearch lookup that appends the ARC controller error to a failed
-  # CI/CD workload. Enrichment is single-shot, so a lookup that times out leaves the
-  # workload with its generic failure message. Raise it on clusters where the log index
-  # is slow; it runs on a background queue and never delays the failure itself.
+  # Time allowed for the log lookup that appends the ARC controller error to a failed CI/CD workload.
+  # The lookup runs in the background and does not delay the failure.
   failure_enrich_timeout_seconds: 30
-  # Destinations the relay sends through the cluster proxy, as squid dstdomain patterns;
-  # a leading dot matches the domain and its subdomains. Everything else goes direct.
-  # The default covers what the IP allow list actually gates: git and the API
-  # (.github.com), raw/artifact/actions endpoints and ghcr blobs (.githubusercontent.com),
-  # and the container registry (.ghcr.io). Package mirrors and internal registries stay
-  # direct, which is what keeps them working when the proxy does not serve them.
-  # Setting this to "" forces EVERY destination upstream with no direct fallback: anything
-  # the proxy refuses then fails as an opaque tunnel error. Only do that when the proxy is
-  # a general-purpose forward proxy for all egress.
-  proxy_relay_upstream_domains: ".github.com .githubusercontent.com .ghcr.io"  # cicd component image version. used for starting jobs for runner
+  # Destinations the relay sends through the cluster proxy, as squid dstdomain patterns; a leading dot matches
+  # subdomains. Everything else goes direct. Empty sends every destination through the proxy, with no direct fallback.
+  proxy_relay_upstream_domains: ".github.com .githubusercontent.com .ghcr.io"
+  # Image for the CI/CD runner pods
   runner: "cicd-runner-proxy:latest"
   unified_job: "cicd-unified-job-proxy:latest"
-  # Max concurrent ephemeral runners per AutoscalingRunnerSet (CI concurrency).
-  # Can be overridden per deploy via cd-deploy.sh COMPONENT_TAGS="cicd.max_runners=<n>".
+  # Max concurrent ephemeral runners per AutoscalingRunnerSet. Override per deploy with
+  # cd-deploy.sh COMPONENT_TAGS="cicd.max_runners=<n>".
   max_runners: 1024
-  # Min warm ephemeral runners per AutoscalingRunnerSet. Must be >0 so the entry
-  # job (Build matrix / Dispatch) is never acquired by a cold-starting runner
-  # that dies before reporting — which orphans the job and stalls the whole run.
+  # Min warm ephemeral runners per AutoscalingRunnerSet. Must be above 0, so the entry job is never taken
+  # by a cold runner that stops before reporting.
   min_runners: 2
 db:
-  # Enable database for historical job queries, defaults to true
+  # Use the database for historical job queries
   enable: true
-  # Session the driver must be given, checked when the connection is made.
-  # "read-write" refuses one that cannot write, so a connection reaching a
-  # demoted replica fails at connect instead of failing every write later with
-  # "cannot execute INSERT in a read-only transaction". Every component using
-  # this database writes, so that is the right default. Clear it only for a
-  # deployment whose db host deliberately resolves to a replica -- with it set,
-  # such a host cannot connect at all.
+  # Session the driver must be given, checked at connect time. "read-write" refuses a connection to a replica
+  # that cannot write. Clear it only for a deployment whose db host deliberately resolves to a replica.
   target_session_attrs: "read-write"
-  # db.max_life_time_second is left unset on purpose. Its default of 600 is what
-  # retires a connection stranded on a demoted replica after a failover. If you
-  # do override it, do not set it to 0: database/sql reads 0 as "reusable for as
-  # long as the process lives", the unbounded reuse that kept a pool writing to a
-  # demoted replica for three days. Nothing reports that at runtime beyond one
-  # warning at startup, so a 0 is easy to miss.
+  # db.max_life_time_second is left unset. Its default of 600 retires connections left on a demoted replica
+  # after a failover. Do not set it to 0: database/sql then reuses a connection for the life of the process.
 robust:
-  # Secret (in the release namespace) holding the shared service token the
-  # Robust API accepts in X-Robust-Service-Token, under the key
-  # "service-token". apiserver, job-manager and resource-manager send it on
-  # every call to a data cluster's robust-api: log search, post-train metrics,
-  # GPU statistics and the workload sync. The same value must be configured
-  # on robust-manager (modules.robustApi.auth.writeGuard.serviceTokenExistingSecret
-  # in the primus-robust chart); without it every one of those calls gets 401.
-  # The mount is optional, so the components start while the Secret is absent.
-  # Set to "" to stop mounting it.
+  # Secret holding the service token that apiserver, job-manager and resource-manager send in the
+  # X-Robust-Service-Token header to each data cluster's robust-api. The same value must be set on
+  # robust-manager (modules.robustApi.auth.writeGuard.serviceTokenExistingSecret in primus-robust).
+  # The mount is optional. Set to "" to stop mounting it.
   service_token_secret: "robust-service-token"
-  # Where the Secret is mounted in the three components.
+  # Mount path of that Secret
   secret_path: "/etc/secrets/robust"
-  # Name of the Cluster CR SaFE itself runs in. Only that cluster may use the
-  # in-cluster Robust services when its CR has no
-  # primus-safe.amd.com/robust-api-endpoint annotation; any other cluster
-  # without the annotation gets no Robust client. Empty: the single Cluster
-  # CR, else the only one labeled primus-safe.cluster.control-plane; with
-  # neither, every cluster without the annotation uses the in-cluster
-  # services and a warning is logged. Set from .env robust_management_cluster.
+  # Name of the Cluster CR that SaFE runs in. Only that cluster may use the in-cluster Robust services without the
+  # primus-safe.amd.com/robust-api-endpoint annotation. Empty: the single Cluster CR, or the only one labeled
+  # primus-safe.cluster.control-plane. Set from .env robust_management_cluster.
   management_cluster: ""
 opensearch:
-  # Log search feature flag. When true, log search endpoints are available.
-  # Queries are proxied through robust-api on data clusters (no direct OpenSearch connection).
+  # Log search feature flag. Queries are proxied through robust-api on data clusters.
   enable: true
-  # Index prefix used to build the date-scoped OpenSearch URIs for pod/node
-  # logs, e.g. "<prefix>2026.04.21". Must match the prefix fluentbit is
-  # actually writing to. The current primus-robust FluentBit config writes
-  # pod/node logs to `node-<date>` indices; the legacy "fluentbit-" prefix
-  # applied to the old primus-lens deployment and produced
-  # "no such index [fluentbit-2026.04.21]" 404s after the migration.
+  # Index prefix of the date-scoped pod and node log indices, e.g. "node-2026.04.21". Must match the prefix FluentBit writes to.
   prefix: "node-"
   secret: "primus-safe-opensearch-config"
   secret_namespace: "primus-safe"
   secret_path: "/etc/secrets/opensearch"
-  # Default points at the OpenSearch Service this project's robust stack
-  # provisions in each data cluster. SaFE apiserver doesn't dial this
-  # directly (queries always go through robust-analyzer), but the value is
-  # baked into the UI/envs response so keep it aligned with reality.
-  # Previous default pointed at the removed primus-lens service.
+  # OpenSearch Service that primus-robust provisions in each data cluster. Reported to the UI through the envs response.
   endpoint: "primus-robust-logs.primus-robust.svc.cluster.local:9200"
 ssh:
-  # Enable SSH access to user containers
   enable: true
   # SSH server IP for jump server access
   server_ip: ""
-  # Remote port forwarding (`ssh -R` / RemoteForward). The listen socket is opened
-  # inside the user's target Pod, letting Pod processes reach a proxy running on
-  # the developer's machine. The apiserver copies the pod-side listener into the
-  # container for the life of the forward, so nothing has to be in the workload image.
+  # Remote port forwarding (ssh -R) into the user's pod, so processes in the pod can reach a proxy on the
+  # developer's machine. The apiserver copies the pod-side listener into the container for the life of the forward.
   reverse_forward:
-    # On by default. Set to false where pod traffic must not be able to leave through
-    # a developer's network; what keeps it contained otherwise is the rest of this
-    # section, not the switch.
+    # Set to false where pod traffic must not leave through a developer's network. Containment otherwise relies
+    # on the rest of this section.
     enable: true
-    # Only loopback inside the Pod, so no other workload on the node can use it.
+    # Loopback only, so no other workload on the node can use the listener
     bind_addresses:
       - 127.0.0.1
-    # Ports the pod-side listener may bind. The floor keeps a forward from shadowing
-    # a privileged service inside the pod; per-session count, not range width, is
-    # what bounds how many listeners a user can hold.
+    # Ports the pod-side listener may bind. The floor keeps a forward from shadowing a privileged service.
     port_min: 1024
     port_max: 65535
+    # Forwards allowed per session
     max_forwards_per_session: 8
 tls:
-  # Verify TLS certificates for outbound HTTPS calls to model endpoints and
-  # third-party services (InferenceX). Defaults to false to
-  # stay compatible with self-signed ingress certificates and images without an
-  # updated CA bundle. Set to true in deployments that provide valid certs/CA.
+  # Verify TLS certificates of outbound HTTPS calls to model endpoints and third-party services.
+  # Set to true where valid certificates or a CA bundle are provided.
   verify_outbound: false
-# What every user holds when an administrator has granted nothing. The defaults are what the
-# platform has always done: everyone holds the `default` role and joins the workspaces marked as
-# default. A deployment that wants a new user to start with no access sets base_roles to
-# [self-read] (a built-in role that lets a user read their own user record only) and
-# join_default_workspaces to false; an administrator then grants the roles and workspaces.
+# What every user holds when an administrator has granted nothing. The defaults hold the default role and
+# join the default workspaces. For new users to start with no access, set base_roles to [self-read] and
+# join_default_workspaces to false, then grant roles and workspaces as needed.
 users:
-  # Roles every user who is not a system administrator holds. The admission webhook adds the ones
-  # a user lacks when the user is created or updated, and in external authentication mode the
-  # apiserver adds them to every request. The platform roles (system-admin, system-admin-readonly)
-  # and workspace-admin are ignored here; an empty list is the default.
-  # A workspace on the user record grants no role by itself. An approved workspace access request
-  # writes the workspace and the `default` role to the requester's user record, in builtin and
-  # external mode alike; a team bound to a workspace grants the `default` role per request.
-  # Every role named here must exist as a Role object (primus-safe-cr creates self-read) before
-  # the webhook can create a user, so install or upgrade primus-safe-cr first.
+  # Roles held by every user who is not a system administrator. The admission webhook adds the missing ones on
+  # create and update, and the apiserver adds them to every request in external mode. Each role must exist as a
+  # Role object (primus-safe-cr creates self-read), so install or upgrade primus-safe-cr first.
+  # Workspace access requests and team bindings grant the default role per request.
   base_roles:
     - default
-  # Whether every user joins the workspaces marked as default: when a user is created or updated, and
-  # when an administrator marks a workspace as default. When false neither adds anyone; an
-  # administrator adds the users to the workspaces they should be in.
+  # Whether users join the workspaces marked as default, on create or update and when a workspace is marked default
   join_default_workspaces: true
 console:
-  # The line the web console's "no access yet" page shows to a user who holds no access. Plain
-  # text; set it to "" to show none.
+  # Line shown on the console's "no access" page to a user with no access. Plain text; "" shows none.
   access_contact: "Please contact an administrator to get access"
-  # Path prefixes on the console's own host that the console returns to with a full-page navigation
-  # after a sign-in another web app started with /login?redirect=<path under the prefix>. Each is a
-  # plain path ("/dispatron", "/apps/x"): no trailing slash, no "." or ".." segment; others are
-  # ignored. Unset (the default) is /dispatron, /autopilot, /binding, /blog-drafts and /identity;
+  # Path prefixes the console returns to after a sign-in started by another web app with /login?redirect=<path>.
+  # Plain paths with no trailing slash. Unset uses /dispatron, /autopilot, /binding, /blog-drafts and /identity;
   # [] allows none.
   # return_prefixes: ["/dispatron", "/autopilot", "/binding", "/blog-drafts", "/identity"]
 identity:
-  # Address of the identity console, a path ("/identity") or an http(s) URL. SaFE links to team pages as
-  # <console_url>/teams/<teamId> and the web app reads it from /envs. Empty: "/identity" in external mode.
+  # Identity console, a path or an http(s) URL. Team pages are <console_url>/teams/<teamId>. Empty: /identity in external mode.
   console_url: ""
 workspace_access:
-  # How long a workspace access request stays pending before resource-manager closes it, a Go duration.
+  # Time a workspace access request stays pending before resource-manager closes it, as a Go duration
   pending_ttl: "336h"
-# Pluggable authentication, in the Kubernetes style. Authorization (roles, workspaces) always stays in SaFE.
-# See docs/apis/external-authentication.md.
+# Pluggable authentication, in the Kubernetes style. Authorization (roles and workspaces) always stays in SaFE.
 auth:
-  # builtin (the default) uses local accounts, sign-in and the roles stored on user objects.
-  # external authenticates with authenticators, in order, and takes platform roles from
-  # group_mappings. Any other value is refused when the apiserver starts.
-  # External mode requires login_url, a group_mapping that grants system-admin, and an
-  # introspection or builtin authenticator unless allow_oidc_only is true.
+  # builtin (default) uses local accounts and the roles stored on user objects. external authenticates with the
+  # authenticators, in order, and takes platform roles from group_mappings. Other values are refused at apiserver start.
+  # External mode requires login_url, a group mapping that grants system-admin, and an introspection or builtin
+  # authenticator unless allow_oidc_only is true.
+  # Fields of each authenticator type: docs/apis/external-authentication.md
   mode: builtin
-  # Authenticator entries. Durations are Go durations ("30s", "30m").
-  #   - type: oidc        # validate JWTs from one issuer
-  #     issuer: https://idp.example.com
-  #     audience: safe-apiserver          # required
-  #     jwks_url: ""                      # default: from the issuer's discovery document
-  #     clock_skew: 30s
-  #     jwks_cache_ttl: 10m
-  #     id_claim: sub
-  #     username_claim: preferred_username
-  #     email_claim: email
-  #     groups_claim: groups
-  #     teams_claim: teams
-  #   - type: introspection   # OAuth 2.0 token introspection (RFC 7662), for opaque tokens such as API keys
-  #     issuer: https://idp.example.com   # its discovery document names the endpoint when url is empty
-  #     url: ""                           # the introspection endpoint
-  #     audience: safe-apiserver          # required: the answer's aud (else client_id) must name it
-  #     allow_missing_audience: true      # introspection answers for API keys name no audience
-  #     client_id: safe-apiserver
-  #     client_secret_file: /etc/secrets/auth/client-secret   # the mounted auth.client_secret Secret
-  #     ca_bundle: ""                     # PEM text or file path
-  #     timeout: 5s
-  #     cache_ttl: 30s
-  #     cache_negative_ttl: 5s
-  #     stale_if_error: 30m               # keep accepted credentials working while the endpoint is down
-  #   - type: builtin     # fall through to the built-in mode; what it authenticates holds no platform role
+  # Authenticators, tried in order
   authenticators: []
-  # Name of the Secret in this namespace that holds the client credentials of an `introspection`
-  # authenticator. It is mounted into the apiserver at client_secret_path, empty while the Secret is
-  # absent. Leave empty when unused.
-  # With identity_service_account set the chart creates it empty and the identity service fills it
-  # from its SERVICE_CLIENTS entry; otherwise the operator creates it. Keys `client_id` and `client_secret`.
+  # Secret in this namespace with the client credentials of an introspection authenticator, mounted at
+  # client_secret_path. Keys client_id and client_secret. Empty while unused. With identity_service_account set,
+  # the chart creates it empty and the identity service fills it.
   client_secret: ""
   client_secret_path: /etc/secrets/auth
-  # <namespace>/<name> of the identity service's ServiceAccount. With client_secret set, the chart
-  # grants it get, update and patch on that Secret only. Empty grants nothing.
+  # <namespace>/<name> of the identity service's ServiceAccount. With client_secret set, it is granted get, update
+  # and patch on that Secret only. Empty grants nothing.
   identity_service_account: primus-identity/primus-identity
-  # Identity groups mapped to SaFE roles on every request; never stored on the user.
+  # Identity groups mapped to SaFE roles on every request. Never stored on the user. Example:
   #   - group: platform-admins
   #     roles: [system-admin]
-  #   - group: team-a-leads
-  #     roles: [workspace-admin]
-  #     workspaces: [team-a]
   group_mappings: []
-  # Where the console sends users to sign in when mode is external.
-  # Empty: https://<global.sub_domain>.<global.domain>/login/password.
+  # Where the console sends users to sign in when mode is external. Empty: https://<global.sub_domain>.<global.domain>/login/password.
   login_url: ""
-  # Where the console ends the identity provider's session at sign-out when mode is external: a path on the
-  # console's own origin (the browser's session cookie is sent there). Empty: /identity/api/v1/logout.
+  # Where the console ends the identity session at sign-out in external mode, a path on the console's origin. Empty: /identity/api/v1/logout.
   logout_url: ""
-  # Accept an authenticator list that is only oidc. Off by default: external mode then needs
-  # an introspection or builtin entry.
+  # Accept an authenticator list that holds only oidc. Off by default.
   allow_oidc_only: false
-  # Identity connection the console names on the authorize request when sso.enable is on. Empty: okta-amd.
+  # Identity connection named on the authorize request when sso.enable is on. Empty: okta-amd.
   connection: ""
-  # Page the console opens for accounts when mode is external. Empty: /identity/#accounts.
+  # Console pages for accounts and API keys in external mode. Empty: /identity/#accounts and /identity/#keys.
   accounts_url: ""
-  # Page the console opens for API keys when mode is external. Empty: /identity/#keys.
   keys_console_url: ""
-  # Client ids of the parties that may call POST /auth/verify with a delegated token (RFC 8693: an `act`
-  # claim naming the client) and receive the keys of the user the token acts for, and of that user only.
-  # The token must carry the safe.api scope and be accepted by an authenticator of the chain, which checks
-  # its audience. Exact ids, no wildcards. Empty (the default): a delegated token never calls it.
-  # With mode builtin it applies too, to that endpoint only, using the oidc entries of `authenticators`
-  # (introspection and builtin entries are ignored there); requests and logins stay builtin.
+  # Client ids allowed to call POST /auth/verify with a delegated token (RFC 8693 act claim) and receive the keys of
+  # the user that token acts for. Exact ids, no wildcards. Empty: delegated tokens cannot call it.
   key_actors: []
-  # Where API key creation, listing and revocation are routed to the identity provider when mode is external:
-  # a path on the console's own origin, such as /api/v1/apikeys. The apiserver refuses to issue keys in that
-  # mode, so the console offers "Create API Key" and uses this path only when it is set (it is reported by
-  # GET /envs as apiKeysUrl); empty, it offers no key creation. Set it by itself when your own gateway routes
-  # the path to the identity provider; setting api_keys_upstream makes it /api/v1/apikeys whatever is set here.
+  # Path routed to the identity provider for API key create, list and revoke in external mode. Empty: the console
+  # offers no key creation. api_keys_upstream sets this to /api/v1/apikeys whatever is set here.
   api_keys_url: ""
-  # The identity provider's service that serves /api/v1/apikeys, as host[:port] with a full in-cluster DNS
-  # name (service.namespace.svc.cluster.local:port; the console's resolver does not use search domains).
-  # With mode external and this set, the console's nginx proxies /api/v1/apikeys there, ahead of its route to
-  # the apiserver, so no gateway rule is needed. /api/apikeys, the console's alias to the apiserver, is not
-  # touched: it lists and revokes the keys the apiserver issued before the switch. Ignored when mode is not
-  # external.
+  # host[:port] of the identity provider service that serves /api/v1/apikeys, as a full in-cluster DNS name.
+  # With external mode, the console's nginx proxies that path there. /api/apikeys is not affected.
   api_keys_upstream: ""
-  # SCIM 2.0 user endpoint for the identity service. Served when enabled is true.
+  # SCIM 2.0 user endpoint for the identity service
   scim:
     enabled: true
-    # Identity service root. Empty: derived from the introspection authenticator (the URL or issuer, with /oauth/... removed).
+    # Identity service root. Empty: derived from the introspection authenticator.
     identity_url: ""
-    # Base URL the identity service calls. It appends /Users/{id}. The identity service accepts https only.
-    # Empty: https://<global.sub_domain>.<global.domain>/scim/v2. Higress routes that path to the apiserver.
+    # Base URL the identity service calls, https only. It appends /Users/{id}.
+    # Empty: https://<global.sub_domain>.<global.domain>/scim/v2.
     public_url: ""
-    # Secret in the primus-safe namespace that holds the bearer token. The apiserver creates it when absent.
+    # Secret holding the bearer token, in the primus-safe namespace. Created by the apiserver when absent.
     token_secret: primus-safe-scim-token
-# Projection of workspace membership into Kubernetes RBAC on the global cluster (by resource-manager).
+# Projection of workspace membership into Kubernetes RBAC on the global cluster, by resource-manager.
 rbac:
-  # Prepended to user ids and group names in the projected ClusterRoleBinding subjects.
-  # A consumer that asks SubjectAccessReview uses this same value as RBAC_SUBJECT_PREFIX.
-  # Builtin mode projects platform administrators as Users and writes no Groups.
-  # External mode binds platform roles only to Groups <prefix>system-admin and <prefix>system-admin-readonly.
+  # Prefix for user ids and group names in projected ClusterRoleBinding subjects. A SubjectAccessReview consumer
+  # uses the same value as RBAC_SUBJECT_PREFIX. Builtin mode projects platform administrators as Users. External
+  # mode binds platform roles only to Groups <prefix>system-admin and <prefix>system-admin-readonly.
   subject_prefix: "primus:"
 sso:
-  # Enable sso login
+  # Enable SSO login
   enable: true
-  # The secret for sso, which contains the id, secret, endpoint and redirect_uri
+  # Secret with the SSO id, secret, endpoint and redirect_uri
   secret: "primus-safe-sso"
-  # Path to mount sso secret
   secret_path: "/etc/secrets/sso"
-  # Other web apps allowed to receive the SSO authorization code (the console's own origin is always allowed).
-  # Each entry is an origin, optionally followed by a path prefix, e.g. "https://app.example.com/console".
+  # Other web apps allowed to receive the SSO authorization code, as origins with an optional path prefix, e.g.
+  # "https://app.example.com/console". The console's own origin is always allowed.
   bridge_allowlist: []
-  # The console signs in at an OpenID Connect provider as a public client (no client secret) with PKCE,
-  # instead of at the provider of the secret above. Off by default. The provider of the secret, when it is
-  # still set, keeps serving the codes other web apps bring (SSO bridge) and the sessions it made; set the
-  # secret to an empty string to remove it once nothing uses it.
+  # The console signs in at an OpenID Connect provider as a public client with PKCE, instead of the provider of the
+  # secret above. Off by default. Set the secret to "" once nothing uses it.
   login:
     enable: false
-    # Issuer of the provider (its discovery document is <issuer>/.well-known/openid-configuration).
+    # Issuer; its discovery document is <issuer>/.well-known/openid-configuration.
     # Empty: https://<global.sub_domain>.<global.domain>.
     issuer: ""
-    # Client id the console is registered with there. Empty: safe-console.
+    # Client id registered at the provider. Empty: safe-console.
     client_id: ""
-    # The console's own callback, registered exactly at the provider.
-    # Empty: https://<global.sub_domain>.<global.domain>/sso/callback.
+    # Console callback registered at the provider. Empty: https://<global.sub_domain>.<global.domain>/sso/callback.
     redirect_uri: ""
 workspace:
-  # Reserved system resources for management components
+  # Resources reserved for management components, as fractions of the node
   mem_reserve_percent: 0.05
   cpu_reserve_percent: 0.07
   ephemeral_store_reserve_percent: 0.05
 s3:
-  # Enable S3 service access, mainly used for log downloading
+  # Enable S3 access, mainly for log downloads
   enable: false
-  # Secret containing S3 access key and secret key, bucket and endpoint. The certificate of an HTTPS endpoint
-  # is verified against the system's authorities; the optional key ca_bundle (PEM) adds private authorities,
-  # and the optional key insecure_skip_verify: "true" turns the verification off.
+  # Secret with the S3 access key, secret key, bucket and endpoint. An HTTPS endpoint is verified against the system's
+  # authorities. Optional keys: ca_bundle (PEM, adds private authorities) and insecure_skip_verify: "true" (turns verification off).
   secret: "primus-safe-s3"
-  # Path to mount S3 secret
   secret_path: "/etc/secrets/s3"
 notification:
-  # Email notification configuration (optional)
-  # If configured, notifications will be enabled automatically
+  # Email notification, enabled automatically when SMTP is configured
   email:
-    # SMTP server host
+    # SMTP server host and port (587 for STARTTLS, 465 for SSL)
     smtp_host: ""
-    # SMTP server port (587 for STARTTLS, 465 for SSL)
     smtp_port: 587
-    # SMTP authentication username
+    # SMTP authentication username and password
     username: ""
-    # SMTP authentication password
     password: ""
-    # Email address used as sender
+    # Sender address
     from: ""
-    # Use TLS/SSL (true for port 465, false for port 587 STARTTLS)
+    # true for port 465, false for port 587 STARTTLS
     use_tls: false
-  # Email relay mode (for clusters that cannot reach SMTP directly)
-  # When enabled, emails are queued in DB and streamed via SSE to a central relay service.
-  # Takes precedence over direct email when both are configured.
+  # Email relay for clusters that cannot reach SMTP directly. Emails are queued in the database and streamed over SSE
+  # to a central relay. Takes precedence over direct email.
   email_relay:
-    # Enable email relay mode
     enable: true
-    # Namespace that also receives a copy of the <release>-email-relay-submit Secret (key token), for a
-    # client such as the identity service. Every install and upgrade writes the current token there.
-    # The namespace must exist. Empty: no copy.
+    # Namespace that also receives a copy of the <release>-email-relay-submit Secret (key token), e.g. for the identity
+    # service. The namespace must exist. Empty: no copy.
     identity_namespace: ""
 grafana:
-  # Enable Grafana for monitoring metrics display
+  # Grafana monitoring dashboards
   enable: false
-  # Grafana password
   password: ""
-  # One entry per data cluster whose VictoriaMetrics should appear as a
-  # Grafana datasource. `name` becomes both the datasource uid and display
-  # name — dashboards resolve var-cluster=<name> against the uid, so the
-  # value MUST match the Cluster CR name that SaFE uses.
-  # `vmSelectUrl` should point to that cluster's vmselect (typically a
-  # NodePort on a control-plane node or an Ingress). Set isDefault: true on
-  # the cluster you want to see first in any Prometheus picker.
-  # Example:
+  # One entry per data cluster whose VictoriaMetrics appears as a datasource. name is the datasource uid and display
+  # name, and must match the Cluster CR name. vmSelectUrl points at that cluster's vmselect. isDefault selects the
+  # cluster shown first. Example:
   #   dataClusters:
   #     - name: core42
   #       vmSelectUrl: http://10.245.129.5:32481/select/0/prometheus
   #       isDefault: true
   dataClusters: []
-  # Legacy: a single chart-managed Lens-compat JSON datasource pointing at
-  # one robust-analyzer endpoint. Replaced by the resource-manager
-  # GrafanaDatasourceSyncer, which creates a per-cluster
-  # "<cluster>-robust-api" datasource (uid matches the data cluster name)
-  # whenever a primus-robust addon comes online. Kept on the values surface
-  # only so old override files don't error out; the field is no longer
-  # consumed by any template.
-  lensApiUrl: ""
 addon:
-  # Default components installed with the system
+  # Components installed with the system by default
   default: cert-manager.v1.17.2,training-operator.1.9.2,network-operator.25.4.0,kube-scheduler-plugins-0.31.8,amd-gpu-operator-charts-v1.4.0,csi-wekafsplugin.2.7.7
 proxy:
-  # Proxy services configuration for reverse proxying to backend services
-  # Each service will be accessible via apiserver with authentication
+  # Reverse proxies from the apiserver to backend services. Each is reached through the apiserver with authentication.
+  # Example:
+  #   services:
+  #     - name: my-service
+  #       prefix: /my-service
+  #       target: http://my-service:8080
+  #       enabled: true
   services: []
-  # Example configuration:
-  # services:
-  #   - name: my-service
-  #     prefix: /my-service
-  #     target: http://my-service:8080
-  #     enabled: true
-
-# NOTE: the legacy /lens/v1/* URL prefix (gpu-aggregation, training, logs,
-# workloads) is now served by apiserver's built-in lens-compat handler.
-# The handler picks the target robust-analyzer dynamically from the Cluster
-# CR annotation (primus-safe.amd.com/robust-api-endpoint) of whichever
-# cluster the request's ?cluster=<name> query parameter names, so there is
-# no longer any lens_compat_proxy value to configure here.
 langfuse_proxy:
-  # Langfuse proxy: unified Trace ingestion via SaFE API Key (ak-xxx)
+  # Unified trace ingestion through a SaFE API key (ak-xxx)
   enable: false
   # Internal Langfuse service address
   target: "http://langfuse-web.langfuse.svc.cluster.local:3000/langfuse"
-  # Secret name for shared Langfuse project credentials
+  # Secret with the shared Langfuse project credentials, mounted at secret_path
   secret: "primus-safe-langfuse-proxy"
   secret_path: "/etc/secrets/langfuse-proxy"
-  # Shared Langfuse project credentials (stored in Secret, not ConfigMap)
+  # Shared project credentials, stored in the Secret rather than the ConfigMap
   public_key: ""
   secret_key: ""
 llm_gateway:
   enabled: true
   secret_path: "/etc/secrets/llm-gateway"
-  # LiteLLM chat model that summarizes why a workload is Pending.
-  # Empty skips the model and returns the scheduler message or the strongest collected fact.
+  # LiteLLM chat model that summarizes why a workload is Pending. Empty returns the scheduler message or the
+  # strongest collected fact.
   summary_model: "gpt-5.4"
-# Model Optimization (Hyperloom via PrimusClaw). Routes register when db.enable; set claw_base_url / secret for Claw.
+# Model optimization (Hyperloom through PrimusClaw). Routes register when db.enable is set.
 model_optimization:
   claw_base_url: ""
   claw_agent_id: "agent_default"
-  # Empty: skip file-based claw_api_key / claw_base_url; use Bearer ak-... or set a mount path.
+  # Empty: no file-based claw_api_key or claw_base_url. Use a Bearer ak-... token, or set a mount path.
   secret_path: ""
   default_workspace: "control-plane-sandbox"
-  # Per-workspace cap on concurrently running optimization tasks. Overridable
-  # per-deploy via .env `optimize_max_concurrent` (synced into values.yaml by
-  # upgrade.sh and into the live apiserver ConfigMap by cd-deploy.sh).
+  # Max concurrently running optimization tasks per workspace. Set per deploy through .env optimize_max_concurrent.
   max_concurrent: 1024
-# Post Training (slime), on by default. When enabled, the post-training-registry ConfigMap is rendered
-# from post_training.registry; the apiserver and the Post Training controller treat a missing
-# ConfigMap as Post Training being disabled, so enabled: false turns it off.
-# The registry below has a validated default image for MI300X/MI325X (gfx942) and MI350X/MI355X
-# (gfx950). An environment can override it: upgrade.sh merges post_training_registry from .env (a
-# base64-encoded JSON object, e.g. {"images": [...]}) over this registry, and features are enabled the
-# same way once they pass acceptance. The web console shows Post Training in place of the legacy Post
-# Train only in a workspace whose GPU architecture has a validated image; elsewhere Post Train stays.
+# Post Training (slime), on by default. The post-training-registry ConfigMap is rendered from post_training.registry.
+# enabled: false removes that ConfigMap, which turns Post Training off.
+# upgrade.sh merges post_training_registry from .env (base64 JSON, e.g. {"images": [...]}) over this registry.
+# The console shows Post Training only in workspaces whose GPU architecture has a validated image.
 post_training:
   enabled: true
   registry:
@@ -594,6 +415,7 @@ post_training:
               - {id: staleness, series: [rollout/staleness/mean, rollout/staleness/max], when: async}
               - {id: critic, series: [train/critic-value_loss, train/critic-value_clipfrac], when: ppo}
               - {id: mtp, series: [train/mtp_loss], when: present}
+    # Specs marked unverified have not yet passed their smoke runs on the target nodes.
     specs:
       - name: qwen3-4B
         match: {architectures: [Qwen3ForCausalLM], num_hidden_layers: 36, hidden_size: 2560,
@@ -631,7 +453,6 @@ post_training:
             defaults: {tp: 2, pp: 1, cp: 1, ep: 1, gpusPerEngine: 2}
             minNodes: {sft-full: 1, rl: 1, rl-separate: 2}
             convertNodes: 1
-      # The specs below are unverified until their smoke runs pass on the target nodes.
       - name: qwen3-14B
         match: {architectures: [Qwen3ForCausalLM], num_hidden_layers: 40, hidden_size: 5120,
                 num_attention_heads: 40, num_key_value_heads: 8, rope_theta: 1000000}
@@ -688,8 +509,7 @@ post_training:
             minNodes: {sft-full: 4, rl: 4, rl-separate: 5}
             unverified: [sft-full, rl, rl-separate]
             convertNodes: 1
-      # GLM-5.3 as verified on Spur: J2 trains with the experts of layers 0-69 frozen on 2 nodes, J3 runs GRPO on
-      # 2 training nodes and 1 FP8 TP8 rollout node.
+      # GLM-5.3 (744B MoE). Full training freezes the experts of layers 0-69 by default.
       - name: glm5.3-744B-A40B
         match: {architectures: [GlmMoeDsaForCausalLM], model_type: glm_moe_dsa, num_hidden_layers: 78,
                 hidden_size: 6144, num_attention_heads: 64, num_key_value_heads: 64, num_experts: 256,
@@ -703,40 +523,35 @@ post_training:
             # The critic shares the actor's GPUs, which cannot hold a second 744B model.
             algorithms: [grpo]
             rollout: {fp8: true, pd: true, requireSeparate: true}
-            # Full training trains every parameter but the experts of layers 0-69 by default. The sizes are J2's:
-            # 95.91B trainable parameters and about 1.34 TB per checkpoint with optimizer state, against about
-            # 10 TB for a checkpoint of all 744B.
+            # Sizes: 95.91B trainable parameters and about 1.34 TB per checkpoint with optimizer state,
+            # against about 10 TB for a checkpoint of all 744B.
             freeze: {allowed: true, default: ['^(?!.*decoder\.layers\.([0-9]|[1-6][0-9])\.mlp\.experts\.)'],
                      label: "experts in layers 0–69", trainableB: 95.91, totalB: 744, checkpointTB: 1.34,
                      fullCheckpointTB: 10}
             defaults: {tp: 2, pp: 2, cp: 2, ep: 8, gpusPerEngine: 8, maxTokensPerGpu: 16384}
             minNodes: {sft-freeze: 2, rl-separate: 3, sft-full: 8, rl-full-separate: 9}
             unverified: [sft-full, rl-full-separate]
-            # J2 peaked at about 2.1 TB of host memory on a node.
+            # Peak host memory per node observed in training
             minHostMemoryTB: 2.1
-            # slime 540ea91 loads the BF16 HF directory as --ref-load (as the Spur J2/J3 scripts do); convert
-            # only builds FP8 weights when the rollout needs them.
+            # The BF16 HF directory is loaded as --ref-load; convert only builds FP8 weights when the rollout needs them.
             hfDirect: true
     images:
-      # The default image of each architecture; an environment can replace the list through
-      # post_training_registry in .env. features lists what passed acceptance on the image. full, which
-      # every run needs, alone allows full-parameter SFT without a validation set and synchronous,
-      # colocated BF16 RL other than PPO; valLoss, freeze, ppo, separate, fp8Rollout, async and pd are
-      # added as their runs pass.
+      # Default image of each architecture. An environment can replace the list through post_training_registry in .env.
+      # features lists what passed acceptance on the image. full alone allows full-parameter SFT without a validation set
+      # and synchronous colocated BF16 RL other than PPO. Other features are added as their runs pass.
       - image: primussafe/slime:540ea91-rocm724-gfx950
         framework: slime
         arch: [gfx950]
         frameworkCommit: 540ea91
         megatronBridge: v0.6.2
         env:
-          # The image sets it too; listed here so that a multi-node run merges the AINIC env into it.
+          # The image sets it too; listed so that a multi-node run merges the AINIC env into it.
           LD_LIBRARY_PATH: /opt/venv/lib/python3.12/site-packages/torch/lib:/opt/rocm/lib
           RAY_EXPERIMENTAL_NOSET_HIP_VISIBLE_DEVICES: "1"
         validated: true
         default: true
         features: [full]
-      # lmsysorg/sglang:v0.5.21-rocm724-mi30x with slime 540ea91 and its ROCm patches installed under
-      # /opt/slime-rocm; validated by the SFT and colocated GRPO smoke runs on MI300X.
+      # lmsysorg/sglang:v0.5.21-rocm724-mi30x with slime 540ea91 and its ROCm patches under /opt/slime-rocm.
       - image: primussafe/slime:540ea91-rocm724-gfx942
         framework: slime
         arch: [gfx942]
@@ -755,174 +570,101 @@ post_training:
         default: true
         features: [full]
     gpuArch: {MI300X: gfx942, MI325X: gfx942, MI350X: gfx950, MI355X: gfx950}
-    # Multi-node runs get network.ainic.env. Clusters with AINIC set it to the values the older SFT
-    # job uses: USING_AINIC=1, NCCL_IB_GID_INDEX=1, NCCL_DMABUF_ENABLE=0, NCCL_MAX_P2P_CHANNELS=56,
-    # NET_OPTIONAL_RECV_COMPLETION=1, NCCL_IB_USE_INLINE=1, RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0,
-    # NCCL_GDR_FLUSH_DISABLE=1, NCCL_IGNORE_CPU_AFFINITY=1 and
-    # LD_LIBRARY_PATH=/opt/amd-anp/build:/opt/rccl/build/release:/opt/rocm/lib.
-    # Mooncake PD moves the KV cache over network.rdmaDevices, the RDMA NICs every node of a cluster has, e.g.
-    # rdmaDevices: {<cluster>: [rdma0, rdma1]}; the wizard offers PD only on clusters listed there.
+    # Extra env for multi-node runs on AINIC clusters (network.ainic.env). Mooncake PD uses the NICs listed in
+    # network.rdmaDevices, e.g. rdmaDevices: {<cluster>: [rdma0, rdma1]}; PD is offered only on clusters listed there.
     network: {}
-# Save Image: where a cluster's saved workload images go. A cluster without an entry uses
-# the default registry. Each entry:
-#   cluster: <cluster id>
-#   registry: registry the saved image is published in (default: the default registry).
-#     The cluster's containers upload their changes to it directly, so they must reach it
-#     (see host_aliases), and it must hold the images they were started from.
-#   target_project: project of the saved images (default: custom)
-#   staging_project: private project, one repository per export (default: save-staging).
-#     It only ever holds layer blobs. Harbor records a repository only when a manifest is
-#     pushed, so these have none to delete, and retention policies (which select
-#     artifacts) do not apply; the layer of a saved image lives on in the image it was
-#     mounted into, and the layer of an export that failed is referenced by nothing.
-#     Harbor's garbage collection deletes such blobs once they are older than its time
-#     window (2 hours by default): schedule it (Administration > Clean Up), or they
-#     accumulate. Another registry needs its own garbage collection for the same reason.
-#   ca_secret: <namespace>/<name> of a Secret whose ca.crt signs the registry, trusted on
-#     top of the container's system roots (default: the built-in Harbor's CA when the
-#     registry is the built-in Harbor; none otherwise)
-#   staging_push_secret: <namespace>/<name> of a Docker config Secret for an account that can
-#     push to staging_project alone (e.g. a Harbor robot account of that project). The
-#     container's upload token is minted with it; Harbor gives a token the power of the
-#     account that minted it, so it must never be an administrator.
-#     (default: primus-safe/primus-safe-save-image-staging-cred, which the apiserver creates
-#     with save-staging and its robot account in the built-in Harbor; saving is refused
-#     without it)
-#   host_aliases: [{ip: ..., hostnames: [...]}] added to every Pod of the cluster
-# Saving needs a record of the files a container started with, which can only be made when
-# it starts, so every container's launcher makes it, in the background at the lowest CPU
-# and I/O priority, without delaying the entry point. Measured on a root file system of
-# 905k paths: 6.8 s, about 7 CPU-seconds on one core, 98 MB written to the Pod's shared
-# volume, 10 MiB of memory. A workload that sets SAFE_SAVE_IMAGE_RECORD=0 in its
-# environment skips it, and saving it is then refused with that reason.
+# Where each cluster's saved workload images go. A cluster without an entry uses the default registry.
+# Entry fields: cluster (cluster id), registry, target_project (default: custom), staging_project (default: save-staging,
+# holds layer blobs only; schedule Harbor garbage collection for it), ca_secret, staging_push_secret (an account that
+# can push to staging_project alone, never an administrator), host_aliases (added to every pod of the cluster).
+# A workload that sets SAFE_SAVE_IMAGE_RECORD=0 in its environment cannot be saved. See docs/apis/ops-job.md.
 save_image:
   clusters: []
-
 external_execution:
-  # Off by default: with it off, external objects are rejected at admission.
-  # Enable per site via .env (upgrade.sh / cd-deploy.sh):
-  #   external_enable=true
+  # Off by default: external objects are rejected at admission. Enable per site with external_enable=true in .env.
   enabled: false
-  # Caps how long a provider observation stays usable once the provider stops reporting.
+  # Seconds a provider observation stays usable after the provider stops reporting
   observation_max_age_seconds: 120
-  # Bounds how long an external workspace goes without a reconcile, so a stale observation
-  # is noticed well before the controller's own fifteen minute backstop.
+  # Seconds between reconciles of an external workspace, so a stale observation is noticed early
   workspace_resync_seconds: 30
-  # When true, an external Pod mounts from a hostpath workspace volume with enableUserDir or
-  # sharedPaths only its own user directory (read-write, at <mountPath>/users/<user id>, which
-  # is still USER_DATA_PATH) and the volume's sharedPaths, each at the same path, instead of
-  # the whole volume. A Sandbox that does not use workspace storage gets neither; its
-  # spec.hostpath entries below a declared root are mounted read-only as their own hostPath.
-  # Enable it only after the external provider (Autopilot) is released with sub-path
-  # admission: it must admit a hostPath below an approved root, mount it without following
-  # symlinks, and admit <root>/users/<id> only for Pods whose creator is <id>. Before that,
-  # the provider refuses these Pods. Set the workspace's sharedPaths first. Set per site with
-  # external_user_dir_mounts in .env; an upgrade without it keeps the running release's value.
+  # Mount only the user's own directory (<mountPath>/users/<user id>) and the workspace's sharedPaths from a hostpath
+  # workspace volume, instead of the whole volume. Enable only after the external provider admits sub-path mounts,
+  # and set the workspace's sharedPaths first. Per site with external_user_dir_mounts in .env.
   user_dir_mounts: false
 workload:
-  # Seconds to keep a finished workload before TTL deletion.
+  # Seconds to keep a finished workload before TTL deletion
   ttl_second: 60
-  # Seconds between reconciles of each cluster's workloads against Robust's sync digest.
+  # Seconds between reconciles of each cluster's workloads against Robust's sync digest
   robust_sync_interval_second: 60
-  # Days after its end that a workload kept only in the database is still synced to Robust.
+  # Days after its end that a workload kept only in the database is still synced to Robust
   robust_sync_retention_day: 7
-  # Whether the nodes SaFE manages are synced to Robust along with the workloads.
+  # Sync managed nodes to Robust together with workloads
   robust_node_sync_enable: true
-  # Whether job-manager stops running workloads under their workspace's low GPU utilization policy.
+  # Stop running workloads under their workspace's low GPU utilization policy
   low_utilization_enable: false
-  # Seconds between samples of each workspace's resource usage.
+  # Seconds between samples of each workspace's resource usage
   usage_sample_interval_second: 300
-  # Days the workspace usage samples are kept.
+  # Days the usage samples are kept
   usage_sample_retention_day: 14
-  # Days the hourly workspace usage rollups are kept.
+  # Days the hourly usage rollups are kept
   usage_hourly_retention_day: 400
 sandbox:
   enable: true
   namespace: "agent-sandbox-system"
   secret: "envd-router-identity"
-  # EnvD injector initContainer image. Repo path only; the template adds harbor.<sub_domain>.<domain>/proxy/,
-  # so the digest has to exist on Docker Hub. Must include GET /api/jobs for Brain idle sandbox reclaim.
-  # rocm/primusclaw:agent-sandbox-envd-injector-0.4.4, the 202611131550 build published unchanged (same digest).
+  # EnvD injector image, repo path only. The template adds the harbor proxy prefix, so the digest must exist on
+  # Docker Hub. Must include GET /api/jobs for idle sandbox reclaim.
   envd_injector_image: "rocm/primusclaw@sha256:b059f6d952a1436d249eddb7a1f88522c2f5f2963b6e7cac2053d1c9e1343ce9"
-  # Secret holding extra CA certificates (PEM, any key name) that sandboxes must trust. Create it in the
-  # primus-safe namespace with the annotations
-  #   primus-safe.workspace.selector: "primus-safe.workspace.scope.sandbox=true"
-  #   primus-safe.secret.broadcast: "true"
-  # (the second marks it as safe to copy into every matching workspace), and resource-manager mirrors
-  # it into the namespace of every workspace that accepts Sandbox workloads, including existing ones
-  # and ones created later; the label is derived from the workspace's scopes (workspaces not updated
-  # since the label existed may lack it on the object; kubectl -l can then disagree, the mirror does
-  # not). Only that label may be selected on: others take their value from what whoever creates a
-  # workspace submits. A primus-safe.workspace.ids list (JSON array of workspace ids) still works and
-  # adds to the selector. A selector that is invalid, or lacks the broadcast annotation, is frozen:
-  # nothing new is mirrored and no copy is removed; the reason is in the
-  # primus-safe.workspace.selector.error annotation. The copies the selector made are recorded by
-  # resource-manager in primus-safe.workspace.selector.applied (an annotation, which caps the scale at
-  # about a thousand workspaces); while the selector is frozen they stay and their content stays in
-  # sync. If that record is missing or damaged (for example after kubectl replace), every copy is
-  # kept as it is, ids removals included, and only the ids list is updated; do not edit or delete the
-  # record by hand: fix the selector (resource-manager then rewrites the record) or remove
-  # primus-safe.workspace.selector to stop mirroring.
-  # Do not roll resource-manager back to a release without the selector: it would drop copies reached
-  # only by it; add the workspaces to primus-safe.workspace.ids first. When set, it is mounted at
-  # /etc/claw/extra-ca, merged into /shared/bin/ca-bundle.pem, and the sandbox's CA variables point
-  # there; a sandbox then refuses to start if no certificate is found. Empty keeps the image's own trust.
-  # Set per deploy via `sandbox_extra_ca_secret` (in .env for upgrade.sh, in the environment for install.sh).
-  # SECURITY: anyone who can edit a workspace's scopes can make it match this selector, so the only
-  # protection is never putting primus-safe.secret.broadcast on a Secret that holds a credential.
+  # Secret of extra CA certificates (PEM) that sandboxes trust. Create it in the primus-safe namespace with the
+  # annotations primus-safe.workspace.selector: "primus-safe.workspace.scope.sandbox=true" and
+  # primus-safe.secret.broadcast: "true". resource-manager mirrors it into every workspace that accepts Sandbox
+  # workloads. An invalid selector, or one without the broadcast annotation, freezes mirroring; the reason is in the
+  # primus-safe.workspace.selector.error annotation. primus-safe.workspace.ids (a JSON array of workspace ids) still
+  # adds to the selector. Do not edit the primus-safe.workspace.selector.applied record by hand.
+  # SECURITY: anyone who can edit a workspace's scopes can match this selector, so never put
+  # primus-safe.secret.broadcast on a Secret that holds a credential.
+  # Set per deploy with sandbox_extra_ca_secret. Empty keeps the image's own trust. See docs/installation/upgrade.md.
   extra_ca_secret: ""
-  # Set to sandbox-env (the only accepted name) to give each sandbox's main container every key of
-  # the Secret sandbox-env in its workspace namespace as an environment variable (envFrom, optional):
-  # a workspace without the Secret starts its sandboxes without them. Values stay in the Secret;
-  # neither the Workload nor the Pod spec holds them. Variables the template or the Workload set
-  # themselves keep their own value; the template sets no PATH, so a PATH key in the Secret is the
-  # sandbox's starting PATH, and the runtime's directories are appended to it. The apiserver and resource-manager reserve the name sandbox-env
-  # whether or not this is set (only a system admin, or an admin of every workspace it is bound to,
-  # may write it through the SaFE API; the mirror never takes over one already in a workspace
-  # namespace), so turning this on opens no window in which a member could take the name. The name
-  # is fixed for that reason: a site-chosen one would be guarded only once the apiserver restarted.
-  # Empty (the default) renders nothing. Set per deploy via `sandbox_env_secret` (in .env for
-  # upgrade.sh, in the environment for install.sh). Only writes from this version on are checked:
-  # before turning it on, look for a sandbox-env written earlier (docs/apis/secret.md).
+  # Expose every key of the Secret sandbox-env in the sandbox's workspace as an environment variable (envFrom, optional).
+  # The apiserver and resource-manager reserve this name whether or not it is set. Values stay in the Secret. Variables
+  # the template or workload sets keep their own values. A PATH key becomes the sandbox's starting PATH. Only writes made
+  # by this version or later are checked; see docs/apis/secret.md before turning it on.
+  # Set per deploy with sandbox_env_secret. Empty renders nothing.
   env_secret: ""
-  # The webhooks check each Workload created by the named account: the assertion in annotation
-  # must verify, and a SubjectAccessReview must allow the asserted user to use the Workload's workspace.
-  # Off by default. charts/primus-safe/examples/agentsandbox-admission.yaml sets the AgentSandbox values.
-  # Sandbox admission and that SubjectAccessReview need external mode and group mappings.
+  # Sandbox admission: the webhooks check each Workload created by the named account. The assertion in the annotation
+  # must verify, and a SubjectAccessReview must allow the asserted user to use the Workload's workspace. Needs external
+  # mode and group mappings. See docs/installation/upgrade.md and charts/primus-safe/examples/agentsandbox-admission.yaml.
   admission:
     enabled: false
     # Username of the account whose creates are checked. Empty checks nobody.
     creator: ""
     # Identity provider key set, JSON text. Empty reads jwks_url instead.
     jwks: ""
-    # Where the key set is read from. Empty: https://<global.sub_domain>.<global.domain>/.well-known/jwks.json.
+    # Empty: https://<global.sub_domain>.<global.domain>/.well-known/jwks.json.
     jwks_url: ""
-    # iss of the assertion. Empty: https://<global.sub_domain>.<global.domain>.
+    # Empty: https://<global.sub_domain>.<global.domain>.
     issuer: ""
-    # aud of the assertion. Empty refuses a check that has no audience configured.
+    # Empty refuses a check that has no audience configured.
     audience: ""
-    # typ header of the assertion.
+    # typ header of the assertion
     token_type: ""
-    # The only signature algorithm accepted.
+    # The only accepted signature algorithm
     algorithm: ""
-    # act.sub of the assertion: the control plane client id.
+    # act.sub of the assertion: the control plane client id
     actor: ""
-    # authorization_details type that names the Workload.
+    # authorization_details type that names the Workload
     detail_type: ""
-    # Annotation that carries the assertion. Empty means the check is not configured.
+    # Annotation carrying the assertion. Empty: the check is not configured.
     annotation: ""
-    # Workload kind the authorization detail must name. Empty matches the Workload's own kind.
+    # Workload kind the authorization detail must name. Empty: the Workload's own kind.
     kind: ""
-    # Secret in this namespace whose ca.crt is added to the key-set client's trust store.
-    # Empty uses the system certificate pool. Verification stays on.
+    # Secret whose ca.crt is added to the key-set client's trust store. Empty: the system certificate pool.
+    # Verification stays on.
     ca_secret: ""
 mcp:
   enabled: true
   base_path: "/api/v1/safe-mcp/mcp"
   instructions: "SaFE API Server - GPU Cluster Management Tools via MCP"
-  # CORS allowlist for browser-based MCP clients. Empty (default) means
-  # same-origin only: no Access-Control-Allow-Origin header is emitted, so
-  # cross-origin fetch from arbitrary sites is blocked. Add explicit origins
-  # (e.g. "https://safe-ui.example.com") to opt in. Wildcard "*" supported
-  # but discouraged.
+  # Origins allowed for browser-based MCP clients (CORS). Empty allows same-origin only. Add explicit origins to opt in.
+  # "*" is supported but discouraged.
   allowed_origins: []
