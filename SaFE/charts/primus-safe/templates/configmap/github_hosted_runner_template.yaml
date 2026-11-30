@@ -3,14 +3,29 @@
 # See LICENSE for license information.
 #
 
+{{- $defaultCluster := include "primus-safe.defaultCluster" . }}
+{{- range $cluster := (keys (default dict .Values.clusters) | sortAlpha | default (list "")) }}
+{{- $values := $.Values }}
+{{- if $cluster }}
+{{- $values = mergeOverwrite (deepCopy $.Values) (deepCopy (get $.Values.clusters $cluster)) }}
+{{- end }}
+{{- $isDefault := or (not $cluster) (eq $cluster $defaultCluster) }}
+{{- with dict "Values" $values "Release" $.Release "Chart" $.Chart }}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: github-hosted-runner-template
+  name: github-hosted-runner-template{{ with $cluster }}-{{ . }}{{ end }}
   namespace: {{ .Release.Namespace }}
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: GithubRunner
+    {{- with $cluster }}
+    primus-safe.cluster.id: {{ . | quote }}
+    {{- end }}
+    {{- if $isDefault }}
+    primus-safe.workload.default: "true"
+    {{- end }}
     app.kubernetes.io/managed-by: Helm
   annotations:
     # The main container name should match the configuration defined in the template below
@@ -195,5 +210,7 @@ data:
               path: username
             - key: password
               path: password
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

@@ -1898,6 +1898,8 @@ func TestRayJobTemplateExportsMetricsOnTheReservedPort(t *testing.T) {
 	data, err := os.ReadFile(primusSafeChart + "/templates/configmap/ray_job_template.yaml")
 	assert.NilError(t, err)
 	// The Helm expressions only fill in names, images and NCCL settings, so they are blanked out to parse it.
+	// Lines holding only a control action, such as the per-cluster range, are dropped first.
+	data = regexp.MustCompile(`(?m)^[ \t]*\{\{-[^}]*\}\}\n`).ReplaceAll(data, nil)
 	data = regexp.MustCompile(`\{\{[^}]*\}\}`).ReplaceAll(data, []byte("x"))
 	configmap := &corev1.ConfigMap{}
 	assert.NilError(t, yamlutil.Unmarshal(data, configmap))

@@ -149,14 +149,29 @@ extraPodSpec:
   terminationGracePeriodSeconds: 30
 {{- end }}
 
+{{- $defaultCluster := include "primus-safe.defaultCluster" . }}
+{{- range $cluster := (keys (default dict .Values.clusters) | sortAlpha | default (list "")) }}
+{{- $values := $.Values }}
+{{- if $cluster }}
+{{- $values = mergeOverwrite (deepCopy $.Values) (deepCopy (get $.Values.clusters $cluster)) }}
+{{- end }}
+{{- $isDefault := or (not $cluster) (eq $cluster $defaultCluster) }}
+{{- with dict "Values" $values "Release" $.Release "Chart" $.Chart }}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: amd-dynamo-deployment-template
+  name: amd-dynamo-deployment-template{{ with $cluster }}-{{ . }}{{ end }}
   namespace: {{ .Release.Namespace }}
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: DynamoDeployment
+    {{- with $cluster }}
+    primus-safe.cluster.id: {{ . | quote }}
+    {{- end }}
+    {{- if $isDefault }}
+    primus-safe.workload.default: "true"
+    {{- end }}
     app.kubernetes.io/managed-by: Helm
   annotations:
     # main container name (used by dispatcher_help.go::modifyContainers)
@@ -182,3 +197,5 @@ data:
 {{ include "dynamo.serviceSlot" . | indent 10 }}
         role4:
 {{ include "dynamo.serviceSlot" . | indent 10 }}
+{{- end }}
+{{- end }}

@@ -459,6 +459,24 @@ write_sso_values() {
   AUTH_VALUES_FILE="$out"
 }
 
+# write_cluster_net_values adds clusters.<id>.net.nccl_socket_ifname and nccl_ib_hca from cluster_nets in .env,
+# and default_cluster, (checked above) to the extra values file AUTH_VALUES_FILE, writing it to $1 if no earlier
+# step wrote one; nothing when .env does not set cluster_nets. A NIC a cluster leaves out keeps the net.* default.
+write_cluster_net_values() {
+  local out="$1" base='{}'
+  if [[ -z "${cluster_nets:-}" ]]; then
+    return 0
+  fi
+  if [[ -n "$AUTH_VALUES_FILE" ]]; then
+    base=$(cat "$AUTH_VALUES_FILE")
+    out="$AUTH_VALUES_FILE"
+  fi
+  jq -n --argjson b "$base" --argjson n "$cluster_nets" --arg d "$default_cluster" \
+    '$b * {default_cluster: $d, clusters: ($n | with_entries(.value = {net: ({nccl_socket_ifname: .value.ethernet_nic, nccl_ib_hca: .value.rdma_nic} | with_entries(select(.value != null)))}))}' > "$out.tmp"
+  mv "$out.tmp" "$out"
+  AUTH_VALUES_FILE="$out"
+}
+
 # write_post_training_values merges post_training_registry from .env, a base64-encoded JSON object, as
 # post_training.registry into the extra values file AUTH_VALUES_FILE, writing it to $1 if no other writer did;
 # nothing when .env does not set it. Helm merges it with the chart's registry: a list (e.g. images) replaces the
@@ -597,8 +615,6 @@ keep_live_sso
 sso_enable="${sso_enable:-true}"
 oidc_login_enable="${oidc_login_enable:-false}"
 
-echo "✅ Ethernet nic: \"$ethernet_nic\""
-echo "✅ Rdma nic: \"$rdma_nic\""
 echo "✅ Cluster Scale: \"$cluster_scale\""
 echo "✅ Storage Class: \"$storage_class\""
 lens_enable="false"
@@ -705,6 +721,50 @@ if [[ -n "${console_return_prefixes+x}" ]]; then
     exit 1
   fi
 fi
+
+# The NICs of the workload templates per cluster (clusters.<id>.net in the chart's values.yaml). Every listed
+# cluster gets its own templates; default_cluster names the one whose templates serve a cluster that is not listed.
+#   cluster_nets     JSON object keyed by cluster id; each value holds ethernet_nic and/or rdma_nic, e.g.
+#                    cluster_nets='{"ccs300":{"ethernet_nic":"bond0.2142","rdma_nic":"bnxt_re0,bnxt_re1"}}'
+#                    -> clusters.ccs300.net.nccl_socket_ifname and nccl_ib_hca
+#   default_cluster  one of the cluster_nets keys, required with cluster_nets -> default_cluster
+if [[ -n "${cluster_nets:-}" ]]; then
+  if ! command -v jq &> /dev/null; then
+    echo "Error: jq is required when .env sets cluster_nets" >&2
+    exit 1
+  fi
+  if ! jq -e 'type == "object" and all(to_entries[]; (.key | (test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$") and length <= 63)) and (.value | (type == "object" and length > 0 and ((keys - ["ethernet_nic","rdma_nic"]) | length == 0) and all(.[]; type == "string" and test("^[A-Za-z0-9._:,-]+$")))))' <<<"$cluster_nets" &> /dev/null; then
+    echo "Error: cluster_nets in .env is not a JSON object of cluster id to {ethernet_nic, rdma_nic}" >&2
+    exit 1
+  fi
+  if [[ -z "${default_cluster:-}" ]]; then
+    echo "Error: default_cluster in .env is required with cluster_nets: name the cluster whose templates serve the others" >&2
+    exit 1
+  fi
+  if ! jq -e --arg d "$default_cluster" 'has($d)' <<<"$cluster_nets" &> /dev/null; then
+    echo "Error: default_cluster in .env must be one of the cluster_nets keys" >&2
+    exit 1
+  fi
+fi
+if [[ -n "${default_cluster:-}" && -z "${cluster_nets:-}" ]]; then
+  echo "Error: default_cluster in .env needs cluster_nets" >&2
+  exit 1
+fi
+# With cluster_nets, a NIC .env leaves out takes the default_cluster's value there: the global NIC follows it.
+if [[ -n "${cluster_nets:-}" ]]; then
+  ethernet_nic="${ethernet_nic:-$(jq -r --arg d "$default_cluster" '.[$d].ethernet_nic // empty' <<<"$cluster_nets")}"
+  rdma_nic="${rdma_nic:-$(jq -r --arg d "$default_cluster" '.[$d].rdma_nic // empty' <<<"$cluster_nets")}"
+  if [[ -z "$ethernet_nic" ]]; then
+    echo "Error: ethernet_nic in .env is required: the default_cluster $default_cluster has none in cluster_nets" >&2
+    exit 1
+  fi
+  if [[ -z "$rdma_nic" ]]; then
+    echo "Error: rdma_nic in .env is required: the default_cluster $default_cluster has none in cluster_nets" >&2
+    exit 1
+  fi
+fi
+echo "✅ Ethernet nic: \"$ethernet_nic\""
+echo "✅ Rdma nic: \"$rdma_nic\""
 
 # resolve_user_dir_mounts sets USER_DIR_MOUNTS to the external_execution.user_dir_mounts the upgrade
 # renders. external_user_dir_mounts in .env (true or false) wins. Without it the running release keeps
@@ -1088,6 +1148,7 @@ fi
 write_auth_values "primus-safe/.auth-values.json"
 write_sso_values "primus-safe/.sso-values.json"
 write_console_values "primus-safe/.console-values.json"
+write_cluster_net_values "primus-safe/.cluster-nets-values.json"
 write_post_training_values "primus-safe/.post-training-values.json"
 render_preflight "$values_yaml"
 

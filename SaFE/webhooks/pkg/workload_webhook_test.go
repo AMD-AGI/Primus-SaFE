@@ -474,6 +474,7 @@ func TestCreateRejectsARequestLargerThanTheCeiling(t *testing.T) {
 			Labels: map[string]string{
 				v1.WorkloadVersionLabel: "v1",
 				v1.WorkloadKindLabel:    common.PytorchJobKind,
+				v1.WorkloadDefaultLabel: "true",
 			},
 		},
 	}
@@ -523,6 +524,7 @@ func TestDryRunUpdateDoesNotReserve(t *testing.T) {
 			Labels: map[string]string{
 				v1.WorkloadVersionLabel: "v1",
 				v1.WorkloadKindLabel:    common.PytorchJobKind,
+				v1.WorkloadDefaultLabel: "true",
 			},
 		},
 	}
@@ -1264,6 +1266,7 @@ func fullWorkloadEnvClient(t *testing.T) client.Client {
 			Labels: map[string]string{
 				v1.WorkloadVersionLabel: "v1",
 				v1.WorkloadKindLabel:    common.PytorchJobKind,
+				v1.WorkloadDefaultLabel: "true",
 			},
 		},
 	}

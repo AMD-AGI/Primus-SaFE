@@ -2236,6 +2236,7 @@ func Test_buildSSHCommand(t *testing.T) {
 					Labels: map[string]string{
 						v1.WorkloadVersionLabel: tt.gvk.Version,
 						v1.WorkloadKindLabel:    templateKind,
+						v1.WorkloadDefaultLabel: "true",
 					},
 					Annotations: map[string]string{
 						v1.MainContainerAnnotation: tt.mainContainer,
@@ -2257,7 +2258,7 @@ func Test_buildSSHCommand(t *testing.T) {
 			}
 
 			// Call buildSSHCommand
-			result := h.buildSSHCommand(ctx, tt.pod, tt.userId, tt.workspace, tt.gvk)
+			result := h.buildSSHCommand(ctx, tt.pod, tt.userId, tt.workspace, "", tt.gvk)
 
 			assert.Equal(t, result, tt.expectedResult)
 		})
@@ -2299,7 +2300,7 @@ func Test_buildSSHCommand_NoTemplate(t *testing.T) {
 	}
 
 	// Call buildSSHCommand - should return empty string when template not found
-	result := h.buildSSHCommand(ctx, pod, "test-user", "test-workspace", gvk)
+	result := h.buildSSHCommand(ctx, pod, "test-user", "test-workspace", "", gvk)
 
 	assert.Equal(t, result, "")
 }

@@ -1921,7 +1921,7 @@ func (h *Handler) cvtDBWorkloadToGetResponse(ctx context.Context,
 	}
 	for i := range result.Pods {
 		result.Pods[i].SSHCommand = h.buildSSHCommand(ctx,
-			&result.Pods[i].WorkloadPod, user.Name, result.WorkspaceId, result.GroupVersionKind)
+			&result.Pods[i].WorkloadPod, user.Name, result.WorkspaceId, result.ClusterId, result.GroupVersionKind)
 	}
 	// Nodes/Ranks: prefer the workload_dispatch_node table, fall back to columns.
 	if rows := h.listOffloadedDispatchNodes(ctx, dbWorkload.WorkloadId,
@@ -2204,7 +2204,7 @@ func sshTemplateGVK(gvk v1.GroupVersionKind) v1.GroupVersionKind {
 }
 
 // buildSSHCommand constructs the SSH command for accessing a workload pod.
-func (h *Handler) buildSSHCommand(ctx context.Context, pod *v1.WorkloadPod, userId, workspace string, gvk v1.GroupVersionKind) string {
+func (h *Handler) buildSSHCommand(ctx context.Context, pod *v1.WorkloadPod, userId, workspace, clusterId string, gvk v1.GroupVersionKind) string {
 	if !commonconfig.IsSSHEnable() || pod.Phase != corev1.PodRunning {
 		return ""
 	}
@@ -2212,7 +2212,7 @@ func (h *Handler) buildSSHCommand(ctx context.Context, pod *v1.WorkloadPod, user
 		userId = "none"
 	}
 
-	template, err := commonworkload.GetWorkloadTemplate(ctx, h.Client, sshTemplateGVK(gvk).ToSchemaGVK())
+	template, err := commonworkload.GetWorkloadTemplate(ctx, h.Client, sshTemplateGVK(gvk).ToSchemaGVK(), clusterId)
 	if err != nil {
 		klog.ErrorS(err, "Failed to get workload template")
 		return ""

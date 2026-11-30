@@ -1984,7 +1984,7 @@ func TestChartRendersTheUsersAndConsoleDefaults(t *testing.T) {
 		testifyassert.True(t, IsUserJoinDefaultWorkspaces(), name)
 	}
 	loadRendered(t, renderApiserverConfig(t))
-	testifyassert.Equal(t, "请联系管理员开通", GetConsoleAccessContact())
+	testifyassert.Equal(t, "Please contact an administrator to get access", GetConsoleAccessContact())
 }
 
 // TestChartRendersTheMinimalUsersConfiguration pins that the values an operator writes for a deployment that

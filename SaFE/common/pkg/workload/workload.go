@@ -928,21 +928,45 @@ func GeneratePriority(priority int) string {
 	return strPriority
 }
 
-// GetWorkloadTemplate retrieves the ConfigMap template for a workload based on its version and kind.
+// GetWorkloadTemplate retrieves the ConfigMap template for a workload based on its version, kind and cluster.
+// The template labeled with the cluster id is preferred; otherwise the default template is used.
 // Note that this GVK must be a workload GVK.
-func GetWorkloadTemplate(ctx context.Context, cli client.Client, gvk schema.GroupVersionKind) (*corev1.ConfigMap, error) {
+func GetWorkloadTemplate(ctx context.Context, cli client.Client,
+	gvk schema.GroupVersionKind, clusterId string) (*corev1.ConfigMap, error) {
+	if clusterId != "" {
+		cm, err := listWorkloadTemplate(ctx, cli, gvk, v1.ClusterIdLabel, clusterId)
+		if err != nil {
+			return nil, err
+		}
+		if cm != nil {
+			return cm, nil
+		}
+	}
+	cm, err := listWorkloadTemplate(ctx, cli, gvk, v1.WorkloadDefaultLabel, "true")
+	if err != nil {
+		return nil, err
+	}
+	if cm != nil {
+		return cm, nil
+	}
+	return nil, commonerrors.NewInternalError(
+		fmt.Sprintf("failed to find workload template. gvk: %s, cluster: %s", gvk.String(), clusterId))
+}
+
+// listWorkloadTemplate returns the first template ConfigMap matching the gvk and the label key=value.
+func listWorkloadTemplate(ctx context.Context, cli client.Client,
+	gvk schema.GroupVersionKind, key, value string) (*corev1.ConfigMap, error) {
 	selector := labels.SelectorFromSet(map[string]string{
-		v1.WorkloadVersionLabel: gvk.Version, v1.WorkloadKindLabel: gvk.Kind})
+		v1.WorkloadVersionLabel: gvk.Version, v1.WorkloadKindLabel: gvk.Kind, key: value})
 	listOptions := &client.ListOptions{LabelSelector: selector, Namespace: common.PrimusSafeNamespace}
 	configmapList := &corev1.ConfigMapList{}
 	if err := cli.List(ctx, configmapList, listOptions); err != nil {
 		return nil, err
 	}
-	if len(configmapList.Items) > 0 {
-		return &configmapList.Items[0], nil
+	if len(configmapList.Items) == 0 {
+		return nil, nil
 	}
-	return nil, commonerrors.NewInternalError(
-		fmt.Sprintf("failed to find workload template. gvk: %s", gvk.String()))
+	return &configmapList.Items[0], nil
 }
 
 // GetResourceTemplate Retrieve the corresponding resource_template based on the workload's GVK.
@@ -1050,7 +1074,7 @@ func SetMainContainerViaTemplate(ctx context.Context, cli client.Client, workloa
 	if IsTorchFT(workload) || v1.GetMainContainer(workload) != "" {
 		return false
 	}
-	cm, err := GetWorkloadTemplate(ctx, cli, workload.ToSchemaGVK())
+	cm, err := GetWorkloadTemplate(ctx, cli, workload.ToSchemaGVK(), v1.GetClusterId(workload))
 	if err == nil {
 		v1.SetAnnotation(workload, v1.MainContainerAnnotation, v1.GetMainContainer(cm))
 	}

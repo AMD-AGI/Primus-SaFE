@@ -581,7 +581,7 @@ func setK8sObjectMeta(result *unstructured.Unstructured, adminWorkload *v1.Workl
 // getWorkloadTemplate retrieves the workload template configuration based on its version and kind.
 func (r *DispatcherReconciler) getWorkloadTemplate(ctx context.Context,
 	adminWorkload *v1.Workload) (*unstructured.Unstructured, error) {
-	templateConfig, err := commonworkload.GetWorkloadTemplate(ctx, r.Client, adminWorkload.ToSchemaGVK())
+	templateConfig, err := commonworkload.GetWorkloadTemplate(ctx, r.Client, adminWorkload.ToSchemaGVK(), v1.GetClusterId(adminWorkload))
 	if err != nil {
 		return nil, err
 	}
