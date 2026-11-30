@@ -2,7 +2,6 @@ import { defineStore } from 'pinia'
 import { login, getUserData, getSelfData, logout, getEnvs, endProviderSession } from '@/services/login'
 import type { LoginReq, UserSelfData, EnvsResp } from '@/services'
 import { apiKeyRouting, externalLogoutUrl, isExternalAuth } from '@/utils/authMode'
-import { isLogEnabledForHost } from '@/utils'
 import { useWorkspaceStore } from './workspace'
 import { applySelfWorkspaces, loadSelfWorkspaces } from './selfWorkspaces'
 
@@ -88,8 +87,7 @@ export const useUserStore = defineStore('user', {
   },
   actions: {
     async fetchEnvs(quiet = false) {
-      const envs = await getEnvs(quiet)
-      this.envs = envs && !isLogEnabledForHost() ? { ...envs, enableLog: false } : envs
+      this.envs = await getEnvs(quiet)
     },
 
     /**
