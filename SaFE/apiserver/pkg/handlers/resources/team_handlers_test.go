@@ -134,6 +134,25 @@ func TestListTeamMembersAuthorization(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rsp.Code)
 }
 
+// A manager is refused the members of a team when the workspaces bound to the team cannot be listed.
+func TestListTeamMembersRefusesManagerWhenBoundWorkspacesCannotBeListed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	bound := genWorkspaceFixture("ws-a", "A")
+	bound.Spec.Teams = []v1.WorkspaceTeam{{Name: "t1"}}
+	failList := interceptor.Funcs{List: func(ctx context.Context, cli client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*v1.WorkspaceList); ok {
+			return errors.New("workspace list unavailable")
+		}
+		return cli.List(ctx, list, opts...)
+	}}
+	h := newChartTeamsHandler(t, failList, bound,
+		genUserFixture("mgr", []v1.UserRole{v1.DefaultRole}, []string{"ws-a"}, []string{"ws-a"}))
+	useRecordedIdentity(t, "builtin", false)
+
+	rsp := callTeamsBody(context.Background(), h.ListTeamMembers, "mgr", "t1", "", "")
+	require.Equal(t, http.StatusForbidden, rsp.Code, rsp.Body.String())
+}
+
 func TestListTeamWorkspacesShowsOnlyListableWorkspaces(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	wsA := genWorkspaceFixture("ws-a", "A")
