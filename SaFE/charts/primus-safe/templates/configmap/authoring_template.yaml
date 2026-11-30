@@ -3,14 +3,24 @@
 # See LICENSE for license information.
 #
 
+{{- range $cluster := concat (list "") (keys (default dict .Values.clusters) | sortAlpha) }}
+{{- $values := $.Values }}
+{{- if $cluster }}
+{{- $values = mergeOverwrite (deepCopy $.Values) (deepCopy (get $.Values.clusters $cluster)) }}
+{{- end }}
+{{- with dict "Values" $values "Release" $.Release "Chart" $.Chart }}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: amd-authoring-template
+  name: amd-authoring-template{{ with $cluster }}-{{ . }}{{ end }}
   namespace: {{ .Release.Namespace }}
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: Authoring
+    {{- with $cluster }}
+    primus-safe.cluster.id: {{ . | quote }}
+    {{- end }}
     app.kubernetes.io/managed-by: Helm
   annotations:
     # The main container name should match the configuration defined in the template below
@@ -104,3 +114,5 @@ data:
                       fieldRef:
                         fieldPath: metadata.labels
               terminationGracePeriodSeconds: 5
+{{- end }}
+{{- end }}

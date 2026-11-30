@@ -2542,7 +2542,7 @@ func (v *WorkloadValidator) validateTemplate(ctx context.Context, workload *v1.W
 		if _, err := commonworkload.GetResourceTemplateByGVK(ctx, v.Client, gvk); err != nil {
 			return err
 		}
-		if _, err := commonworkload.GetWorkloadTemplate(ctx, v.Client, gvk); err != nil {
+		if _, err := commonworkload.GetWorkloadTemplate(ctx, v.Client, gvk, v1.GetClusterId(workload)); err != nil {
 			return err
 		}
 	}

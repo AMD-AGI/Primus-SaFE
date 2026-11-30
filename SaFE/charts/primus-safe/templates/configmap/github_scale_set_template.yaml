@@ -3,14 +3,24 @@
 # See LICENSE for license information.
 #
 
+{{- range $cluster := concat (list "") (keys (default dict .Values.clusters) | sortAlpha) }}
+{{- $values := $.Values }}
+{{- if $cluster }}
+{{- $values = mergeOverwrite (deepCopy $.Values) (deepCopy (get $.Values.clusters $cluster)) }}
+{{- end }}
+{{- with dict "Values" $values "Release" $.Release "Chart" $.Chart }}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: github-scale-set-template
+  name: github-scale-set-template{{ with $cluster }}-{{ . }}{{ end }}
   namespace: {{ .Release.Namespace }}
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: AutoscalingRunnerSet
+    {{- with $cluster }}
+    primus-safe.cluster.id: {{ . | quote }}
+    {{- end }}
     app.kubernetes.io/managed-by: Helm
   annotations:
     # The main container name should match the configuration defined in the template below
@@ -102,3 +112,5 @@ data:
             - path: "annotations"
               fieldRef:
                 fieldPath: metadata.annotations
+{{- end }}
+{{- end }}

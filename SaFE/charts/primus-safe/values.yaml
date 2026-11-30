@@ -35,6 +35,16 @@ global:
   # settings move the Deployments only; patch the PostgresCluster to move the database.
   management_node_selector: {}
   management_tolerations: []
+# Per-cluster overrides of the workload templates under templates/configmap. Each key is a cluster id and
+# its value is deep-merged over the values above when rendering that cluster's templates, e.g.
+#   clusters:
+#     crusoe:
+#       net:
+#         nccl_socket_ifname: "ens1"
+#         nccl_ib_hca: "ionic_0,ionic_1"
+# A cluster listed here gets its own ConfigMaps named <template>-<cluster id>, labeled with the cluster id.
+# A cluster not listed uses the default templates rendered from the values above.
+clusters: {}
 net:
   # Network interface for NCCL socket communication
   nccl_socket_ifname: "eno0"

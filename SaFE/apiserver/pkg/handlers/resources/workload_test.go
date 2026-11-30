@@ -2257,7 +2257,7 @@ func Test_buildSSHCommand(t *testing.T) {
 			}
 
 			// Call buildSSHCommand
-			result := h.buildSSHCommand(ctx, tt.pod, tt.userId, tt.workspace, tt.gvk)
+			result := h.buildSSHCommand(ctx, tt.pod, tt.userId, tt.workspace, "", tt.gvk)
 
 			assert.Equal(t, result, tt.expectedResult)
 		})
@@ -2299,7 +2299,7 @@ func Test_buildSSHCommand_NoTemplate(t *testing.T) {
 	}
 
 	// Call buildSSHCommand - should return empty string when template not found
-	result := h.buildSSHCommand(ctx, pod, "test-user", "test-workspace", gvk)
+	result := h.buildSSHCommand(ctx, pod, "test-user", "test-workspace", "", gvk)
 
 	assert.Equal(t, result, "")
 }

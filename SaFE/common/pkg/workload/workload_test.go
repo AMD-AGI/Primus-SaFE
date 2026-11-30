@@ -230,9 +230,43 @@ func TestGetWorkloadTemplate(t *testing.T) {
 			},
 		},
 	}
-	resp, err := GetWorkloadTemplate(context.Background(), cli, workload.ToSchemaGVK())
+	resp, err := GetWorkloadTemplate(context.Background(), cli, workload.ToSchemaGVK(), "")
 	assert.NilError(t, err)
 	assert.Equal(t, resp.Name, configmap2.Name)
+}
+
+func TestGetWorkloadTemplateByCluster(t *testing.T) {
+	mockScheme := runtime.NewScheme()
+	assert.NilError(t, v1.AddToScheme(mockScheme))
+	assert.NilError(t, corev1.AddToScheme(mockScheme))
+
+	newTemplate := func(name, clusterId string) *corev1.ConfigMap {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: common.PrimusSafeNamespace,
+			Labels:    map[string]string{v1.WorkloadVersionLabel: "v1", v1.WorkloadKindLabel: "kind1"},
+		}}
+		if clusterId != "" {
+			cm.Labels[v1.ClusterIdLabel] = clusterId
+		}
+		return cm
+	}
+	cli := fake.NewClientBuilder().WithScheme(mockScheme).WithObjects(
+		newTemplate("default", ""), newTemplate("cluster-a", "a")).Build()
+	gvk := schema.GroupVersionKind{Version: "v1", Kind: "kind1"}
+
+	resp, err := GetWorkloadTemplate(context.Background(), cli, gvk, "a")
+	assert.NilError(t, err)
+	assert.Equal(t, resp.Name, "cluster-a")
+
+	// A cluster without a dedicated template falls back to the default one.
+	resp, err = GetWorkloadTemplate(context.Background(), cli, gvk, "b")
+	assert.NilError(t, err)
+	assert.Equal(t, resp.Name, "default")
+
+	resp, err = GetWorkloadTemplate(context.Background(), cli, gvk, "")
+	assert.NilError(t, err)
+	assert.Equal(t, resp.Name, "default")
 }
 
 func TestGetResourcePerNode(t *testing.T) {

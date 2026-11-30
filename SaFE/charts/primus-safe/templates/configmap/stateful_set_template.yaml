@@ -3,14 +3,24 @@
 # See LICENSE for license information.
 #
 
+{{- range $cluster := concat (list "") (keys (default dict .Values.clusters) | sortAlpha) }}
+{{- $values := $.Values }}
+{{- if $cluster }}
+{{- $values = mergeOverwrite (deepCopy $.Values) (deepCopy (get $.Values.clusters $cluster)) }}
+{{- end }}
+{{- with dict "Values" $values "Release" $.Release "Chart" $.Chart }}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: amd-stateful-set-template
+  name: amd-stateful-set-template{{ with $cluster }}-{{ . }}{{ end }}
   namespace: {{ .Release.Namespace }}
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: StatefulSet
+    {{- with $cluster }}
+    primus-safe.cluster.id: {{ . | quote }}
+    {{- end }}
     app.kubernetes.io/managed-by: Helm
   annotations:
     # The main container name should match the configuration defined in the template below
@@ -89,3 +99,5 @@ data:
          terminationGracePeriodSeconds: 10
          restartPolicy: Always
          schedulerName: kube-scheduler-plugins
+{{- end }}
+{{- end }}
