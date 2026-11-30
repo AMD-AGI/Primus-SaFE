@@ -988,23 +988,3 @@ func TestApprovalPolicyNeedsAReachableApprover(t *testing.T) {
 	rsp = patch(context.Background(), "ws-lone")
 	require.Equal(t, http.StatusOK, rsp.Code, "the stored administrator has an e-mail address: %s", rsp.Body.String())
 }
-
-// A manager the identity restricts through the overlay is not listed among the managers of a workspace,
-// as a manager whose record is frozen is not.
-func TestDirectWorkspaceManagersJudgesRestrictionAfterTheOverlay(t *testing.T) {
-	ws := genWorkspaceFixture("ws-open", "Open WS")
-	ws.Spec.Managers = []string{"mgr", "other"}
-	users := []v1.User{*genUserFixture("mgr", []v1.UserRole{v1.DefaultRole}, nil, nil),
-		*genUserFixture("other", []v1.UserRole{v1.DefaultRole}, nil, nil)}
-	ids := func(ctx context.Context) []string {
-		var result []string
-		for _, m := range directWorkspaceManagers(ctx, ws, users) {
-			result = append(result, m.Id)
-		}
-		return result
-	}
-
-	require.Equal(t, []string{"mgr", "other"}, ids(context.Background()))
-	restricted := extauth.WithOverlay(context.Background(), &extauth.Overlay{UserId: "mgr", Restricted: true})
-	require.Equal(t, []string{"other"}, ids(restricted))
-}

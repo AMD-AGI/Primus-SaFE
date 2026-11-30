@@ -144,7 +144,7 @@ func (h *Handler) listWorkspaceCatalog(c *gin.Context) (interface{}, error) {
 			WorkspaceId:   ws.Name,
 			WorkspaceName: workspaceLabel(ws),
 			Description:   v1.GetDescription(ws),
-			Managers:      directWorkspaceManagers(ctx, ws, userList.Items),
+			Managers:      directWorkspaceManagers(ws, userList.Items),
 			Teams:         []view.WorkspaceCatalogTeam{},
 			MyStatus:      view.CatalogStatusNone,
 		}
@@ -613,7 +613,7 @@ func (h *Handler) approverEmails(ctx context.Context, workspace *v1.Workspace, n
 		return nil, err
 	}
 	var mailable []view.WorkspaceCatalogManager
-	for _, m := range directWorkspaceManagers(ctx, workspace, userList.Items) {
+	for _, m := range directWorkspaceManagers(workspace, userList.Items) {
 		if strings.TrimSpace(m.Email) != "" {
 			mailable = append(mailable, m)
 		}
@@ -664,7 +664,7 @@ func (h *Handler) requireReachableApprover(ctx context.Context, workspace *v1.Wo
 	if err := h.List(ctx, userList); err != nil {
 		return err
 	}
-	for _, m := range directWorkspaceManagers(ctx, workspace, userList.Items) {
+	for _, m := range directWorkspaceManagers(workspace, userList.Items) {
 		if strings.TrimSpace(m.Email) != "" {
 			return nil
 		}
@@ -711,13 +711,13 @@ func (h *Handler) notifyAccessRequest(ctx context.Context, event string, item *v
 }
 
 // directWorkspaceManagers returns the users that manage the workspace directly: the ones in Spec.Managers
-// and the ones whose managed workspaces name it, sorted by id. Users restricted after the overlay of
-// ctx is applied, who cannot decide a request, are left out.
-func directWorkspaceManagers(ctx context.Context, workspace *v1.Workspace, users []v1.User) []view.WorkspaceCatalogManager {
+// and the ones whose managed workspaces name it, sorted by id. Restricted users, who cannot decide a
+// request, are left out.
+func directWorkspaceManagers(workspace *v1.Workspace, users []v1.User) []view.WorkspaceCatalogManager {
 	result := []view.WorkspaceCatalogManager{}
 	for i := range users {
 		user := &users[i]
-		if extauth.ApplyOverlay(ctx, user).IsRestricted() {
+		if user.IsRestricted() {
 			continue
 		}
 		if !slices.Contains(workspace.Spec.Managers, user.Name) && !commonuser.HasWorkspaceManagedRight(user, workspace.Name) {
