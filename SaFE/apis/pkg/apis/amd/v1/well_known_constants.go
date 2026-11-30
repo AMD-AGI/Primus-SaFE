@@ -321,10 +321,12 @@ const (
 	WorkloadLowUtilActiveSinceAnnotation = "primus-safe.amd.com/low-util-active-since"
 	// QosRunningResourcesAnnotation stores the resource list still running while a
 	// larger spec waits for the dispatcher to admit it.
-	QosRunningResourcesAnnotation     = WorkloadPrefix + "qos.running.resources"
-	WorkloadPreemptedAnnotation       = WorkloadPrefix + "preempted"
-	WorkloadKindLabel                 = WorkloadPrefix + "kind"
-	WorkloadVersionLabel              = WorkloadPrefix + "version"
+	QosRunningResourcesAnnotation = WorkloadPrefix + "qos.running.resources"
+	WorkloadPreemptedAnnotation   = WorkloadPrefix + "preempted"
+	WorkloadKindLabel             = WorkloadPrefix + "kind"
+	WorkloadVersionLabel          = WorkloadPrefix + "version"
+	// WorkloadDefaultLabel marks the workload template that a cluster without its own template falls back to.
+	WorkloadDefaultLabel              = WorkloadPrefix + "default"
 	WorkloadDispatchCntLabel          = WorkloadPrefix + "dispatch.count"
 	WorkloadReScheduledAnnotation     = WorkloadPrefix + "rescheduled"
 	WorkloadDisableFailoverAnnotation = WorkloadPrefix + "disable.failover"

@@ -15,6 +15,7 @@ metadata:
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: Deployment
+    primus-safe.workload.default: "true"
   annotations:
     primus-safe.gpu.resource.name: "amd.com/gpu"
     # The main container name should match the configuration defined in the template below
@@ -98,6 +99,7 @@ metadata:
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: PyTorchJob
+    primus-safe.workload.default: "true"
   annotations:
     primus-safe.gpu.resource.name: "amd.com/gpu"
     # The main container name should match the configuration defined in the template below
@@ -269,6 +271,7 @@ metadata:
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: Job
+    primus-safe.workload.default: "true"
   annotations:
     # The main container name should match the configuration defined in the template below
     primus-safe.main.container: job
@@ -316,6 +319,7 @@ metadata:
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: GithubRunner
+    primus-safe.workload.default: "true"
   annotations:
     primus-safe.main.container: runner
 data:
@@ -350,6 +354,7 @@ metadata:
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: AutoscalingRunnerSet
+    primus-safe.workload.default: "true"
   annotations:
     # The main container name should match the configuration defined in the template below
     primus-safe.main.container: runner
@@ -435,6 +440,7 @@ metadata:
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: RayJob
+    primus-safe.workload.default: "true"
   annotations:
     # The main container name should match the configuration defined in the template below
     primus-safe.main.container: main
@@ -805,6 +811,7 @@ metadata:
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: MonarchClient
+    primus-safe.workload.default: "true"
   annotations:
     # The main container name should match the configuration defined in the template below
     primus-safe.main.container: main
@@ -904,6 +911,7 @@ metadata:
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: MonarchMesh
+    primus-safe.workload.default: "true"
   annotations:
     # The main container name should match the configuration defined in the template below
     primus-safe.main.container: main
@@ -1000,6 +1008,7 @@ metadata:
   labels:
     primus-safe.workload.version: v1
     primus-safe.workload.kind: Sandbox
+    primus-safe.workload.default: "true"
   annotations:
     # The main container name should match the configuration defined in the template below
     primus-safe.main.container: codeinterpreter

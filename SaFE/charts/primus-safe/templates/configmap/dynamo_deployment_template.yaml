@@ -149,11 +149,13 @@ extraPodSpec:
   terminationGracePeriodSeconds: 30
 {{- end }}
 
-{{- range $cluster := concat (list "") (keys (default dict .Values.clusters) | sortAlpha) }}
+{{- $defaultCluster := include "primus-safe.defaultCluster" . }}
+{{- range $cluster := (keys (default dict .Values.clusters) | sortAlpha | default (list "")) }}
 {{- $values := $.Values }}
 {{- if $cluster }}
 {{- $values = mergeOverwrite (deepCopy $.Values) (deepCopy (get $.Values.clusters $cluster)) }}
 {{- end }}
+{{- $isDefault := or (not $cluster) (eq $cluster $defaultCluster) }}
 {{- with dict "Values" $values "Release" $.Release "Chart" $.Chart }}
 ---
 apiVersion: v1
@@ -166,6 +168,9 @@ metadata:
     primus-safe.workload.kind: DynamoDeployment
     {{- with $cluster }}
     primus-safe.cluster.id: {{ . | quote }}
+    {{- end }}
+    {{- if $isDefault }}
+    primus-safe.workload.default: "true"
     {{- end }}
     app.kubernetes.io/managed-by: Helm
   annotations:

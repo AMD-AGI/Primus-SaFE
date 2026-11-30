@@ -134,3 +134,19 @@ The cluster's public origin, https://<sub_domain>.<domain>, or "" when either va
 {{- printf "https://%s.%s" .Values.global.sub_domain .Values.global.domain -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+The cluster whose workload templates serve as the base template: the ConfigMap of that cluster carries
+the primus-safe.workload.default label, and clusters without a template of their own fall back to it.
+Empty when clusters is unset (the templates are then rendered once, unlabeled by cluster).
+*/}}
+{{- define "primus-safe.defaultCluster" -}}
+{{- $clusters := default dict .Values.clusters -}}
+{{- if $clusters -}}
+{{- $name := default "" .Values.default_cluster -}}
+{{- if not (hasKey $clusters $name) -}}
+{{- fail "default_cluster must name one of the clusters when clusters is set" -}}
+{{- end -}}
+{{- $name -}}
+{{- end -}}
+{{- end -}}

@@ -37,8 +37,10 @@ global:
 #       net:
 #         nccl_socket_ifname: ens1
 #         nccl_ib_hca: ionic_0,ionic_1
-# Each listed cluster gets ConfigMaps named <template>-<cluster id>. Unlisted clusters use the defaults.
+# Each listed cluster gets ConfigMaps named <template>-<cluster id>. When clusters is set, default_cluster is
+# required and names one of them: its templates are the base templates that an unlisted cluster falls back to.
 clusters: {}
+default_cluster: ""
 net:
   # NCCL socket network interface
   nccl_socket_ifname: "eno0"

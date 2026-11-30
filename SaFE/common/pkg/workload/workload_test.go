@@ -218,7 +218,8 @@ func TestGetWorkloadTemplate(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "configmap2",
 			Namespace: common.PrimusSafeNamespace,
-			Labels:    map[string]string{v1.WorkloadVersionLabel: "v1", v1.WorkloadKindLabel: "kind2"},
+			Labels: map[string]string{v1.WorkloadVersionLabel: "v1", v1.WorkloadKindLabel: "kind2",
+				v1.WorkloadDefaultLabel: "true"},
 		},
 	}
 	cli := fake.NewClientBuilder().WithObjects(configmap1, configmap2).WithScheme(mockScheme).Build()
@@ -240,7 +241,7 @@ func TestGetWorkloadTemplateByCluster(t *testing.T) {
 	assert.NilError(t, v1.AddToScheme(mockScheme))
 	assert.NilError(t, corev1.AddToScheme(mockScheme))
 
-	newTemplate := func(name, clusterId string) *corev1.ConfigMap {
+	newTemplate := func(name, clusterId string, isDefault bool) *corev1.ConfigMap {
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: common.PrimusSafeNamespace,
@@ -249,24 +250,32 @@ func TestGetWorkloadTemplateByCluster(t *testing.T) {
 		if clusterId != "" {
 			cm.Labels[v1.ClusterIdLabel] = clusterId
 		}
+		if isDefault {
+			cm.Labels[v1.WorkloadDefaultLabel] = "true"
+		}
 		return cm
 	}
 	cli := fake.NewClientBuilder().WithScheme(mockScheme).WithObjects(
-		newTemplate("default", ""), newTemplate("cluster-a", "a")).Build()
+		newTemplate("cluster-a", "a", false), newTemplate("cluster-base", "base", true)).Build()
 	gvk := schema.GroupVersionKind{Version: "v1", Kind: "kind1"}
 
 	resp, err := GetWorkloadTemplate(context.Background(), cli, gvk, "a")
 	assert.NilError(t, err)
 	assert.Equal(t, resp.Name, "cluster-a")
 
-	// A cluster without a dedicated template falls back to the default one.
+	// A cluster without a dedicated template falls back to the default template.
 	resp, err = GetWorkloadTemplate(context.Background(), cli, gvk, "b")
 	assert.NilError(t, err)
-	assert.Equal(t, resp.Name, "default")
+	assert.Equal(t, resp.Name, "cluster-base")
 
 	resp, err = GetWorkloadTemplate(context.Background(), cli, gvk, "")
 	assert.NilError(t, err)
-	assert.Equal(t, resp.Name, "default")
+	assert.Equal(t, resp.Name, "cluster-base")
+
+	// A template without the default label is never a fallback.
+	cli = fake.NewClientBuilder().WithScheme(mockScheme).WithObjects(newTemplate("cluster-a", "a", false)).Build()
+	_, err = GetWorkloadTemplate(context.Background(), cli, gvk, "b")
+	assert.Assert(t, err != nil)
 }
 
 func TestGetResourcePerNode(t *testing.T) {

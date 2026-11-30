@@ -929,12 +929,12 @@ func GeneratePriority(priority int) string {
 }
 
 // GetWorkloadTemplate retrieves the ConfigMap template for a workload based on its version, kind and cluster.
-// A template labeled with the cluster id is preferred; otherwise the default template without any cluster label is used.
+// The template labeled with the cluster id is preferred; otherwise the default template is used.
 // Note that this GVK must be a workload GVK.
 func GetWorkloadTemplate(ctx context.Context, cli client.Client,
 	gvk schema.GroupVersionKind, clusterId string) (*corev1.ConfigMap, error) {
 	if clusterId != "" {
-		cm, err := listWorkloadTemplate(ctx, cli, gvk, clusterId)
+		cm, err := listWorkloadTemplate(ctx, cli, gvk, v1.ClusterIdLabel, clusterId)
 		if err != nil {
 			return nil, err
 		}
@@ -942,7 +942,7 @@ func GetWorkloadTemplate(ctx context.Context, cli client.Client,
 			return cm, nil
 		}
 	}
-	cm, err := listWorkloadTemplate(ctx, cli, gvk, "")
+	cm, err := listWorkloadTemplate(ctx, cli, gvk, v1.WorkloadDefaultLabel, "true")
 	if err != nil {
 		return nil, err
 	}
@@ -953,26 +953,14 @@ func GetWorkloadTemplate(ctx context.Context, cli client.Client,
 		fmt.Sprintf("failed to find workload template. gvk: %s, cluster: %s", gvk.String(), clusterId))
 }
 
-// listWorkloadTemplate returns the first template ConfigMap matching the gvk.
-// An empty clusterId matches only the default templates that carry no cluster label.
+// listWorkloadTemplate returns the first template ConfigMap matching the gvk and the label key=value.
 func listWorkloadTemplate(ctx context.Context, cli client.Client,
-	gvk schema.GroupVersionKind, clusterId string) (*corev1.ConfigMap, error) {
+	gvk schema.GroupVersionKind, key, value string) (*corev1.ConfigMap, error) {
 	selector := labels.SelectorFromSet(map[string]string{
-		v1.WorkloadVersionLabel: gvk.Version, v1.WorkloadKindLabel: gvk.Kind})
-	op := selection.DoesNotExist
-	var values []string
-	if clusterId != "" {
-		op = selection.Equals
-		values = []string{clusterId}
-	}
-	req, err := labels.NewRequirement(v1.ClusterIdLabel, op, values)
-	if err != nil {
-		return nil, err
-	}
-	selector = selector.Add(*req)
+		v1.WorkloadVersionLabel: gvk.Version, v1.WorkloadKindLabel: gvk.Kind, key: value})
 	listOptions := &client.ListOptions{LabelSelector: selector, Namespace: common.PrimusSafeNamespace}
 	configmapList := &corev1.ConfigMapList{}
-	if err = cli.List(ctx, configmapList, listOptions); err != nil {
+	if err := cli.List(ctx, configmapList, listOptions); err != nil {
 		return nil, err
 	}
 	if len(configmapList.Items) == 0 {

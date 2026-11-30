@@ -2236,6 +2236,7 @@ func Test_buildSSHCommand(t *testing.T) {
 					Labels: map[string]string{
 						v1.WorkloadVersionLabel: tt.gvk.Version,
 						v1.WorkloadKindLabel:    templateKind,
+						v1.WorkloadDefaultLabel: "true",
 					},
 					Annotations: map[string]string{
 						v1.MainContainerAnnotation: tt.mainContainer,
