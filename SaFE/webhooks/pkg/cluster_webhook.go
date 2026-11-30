@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -170,6 +171,12 @@ func (v *ClusterValidator) validateAdoptedCluster(ctx context.Context, cluster *
 			return fmt.Errorf("the KubernetesVersion must use x.y.z format")
 		}
 	}
+	if err := validateKubeSprayPair(&cluster.Spec.ControlPlane); err != nil {
+		return err
+	}
+	if err := validateKubeSprayNetworkSettings(&cluster.Spec.ControlPlane); err != nil {
+		return err
+	}
 	if len(cluster.Spec.ControlPlane.Nodes) == 0 {
 		return validateAdoptControlPlaneIPs(cluster)
 	}
@@ -293,6 +300,11 @@ func (v *ClusterValidator) validateOnUpdate(newCluster, oldCluster *v1.Cluster) 
 
 // validateClusterUpgradeUpdate validates direct CR updates to upgrade fields.
 func validateClusterUpgradeUpdate(newCluster, oldCluster *v1.Cluster) error {
+	if adoptedCluster(oldCluster) && kubeSprayNetworkChanged(&newCluster.Spec.ControlPlane, &oldCluster.Spec.ControlPlane) {
+		if err := validateKubeSprayNetworkSettings(&newCluster.Spec.ControlPlane); err != nil {
+			return err
+		}
+	}
 	newImage := pointerValue(newCluster.Spec.ControlPlane.KubeSprayImage)
 	oldImage := pointerValue(oldCluster.Spec.ControlPlane.KubeSprayImage)
 	newVersion := pointerValue(newCluster.Spec.ControlPlane.KubeVersion)
@@ -331,6 +343,58 @@ func validateClusterUpgradeUpdate(newCluster, oldCluster *v1.Cluster) error {
 		return fmt.Errorf("the KubernetesVersion must be a patch upgrade or one minor version step")
 	}
 	return nil
+}
+
+// kubeSprayNamePattern matches a lowercase DNS-style name such as a proxy mode or network plugin.
+var kubeSprayNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// validateKubeSprayPair checks the KubeSpray image and Kubernetes version are set together or not at all.
+func validateKubeSprayPair(cp *v1.ControlPlane) error {
+	if (pointerValue(cp.KubeSprayImage) == "") != (pointerValue(cp.KubeVersion) == "") {
+		return fmt.Errorf("the KubeSprayImage and KubernetesVersion must be set together")
+	}
+	return nil
+}
+
+// validateKubeSprayNetworkSettings checks the network settings of a control plane that are set.
+func validateKubeSprayNetworkSettings(cp *v1.ControlPlane) error {
+	for _, field := range []struct {
+		name  string
+		value *string
+	}{
+		{"KubePodsSubnet", cp.KubePodsSubnet},
+		{"KubeServiceAddress", cp.KubeServiceAddress},
+	} {
+		if value := pointerValue(field.value); value != "" {
+			if _, _, err := net.ParseCIDR(value); err != nil {
+				return fmt.Errorf("the %s must be a CIDR", field.name)
+			}
+		}
+	}
+	if ip := pointerValue(cp.NodeLocalDNSIP); ip != "" && net.ParseIP(ip) == nil {
+		return fmt.Errorf("the NodeLocalDNSIP must be an IP address")
+	}
+	for _, field := range []struct {
+		name  string
+		value *string
+	}{
+		{"KubeProxyMode", cp.KubeProxyMode},
+		{"KubeNetworkPlugin", cp.KubeNetworkPlugin},
+	} {
+		if value := pointerValue(field.value); value != "" && !kubeSprayNamePattern.MatchString(value) {
+			return fmt.Errorf("the %s must be a lowercase name", field.name)
+		}
+	}
+	return nil
+}
+
+// kubeSprayNetworkChanged reports whether an update changes a network setting of a control plane.
+func kubeSprayNetworkChanged(newCP, oldCP *v1.ControlPlane) bool {
+	return pointerValue(newCP.KubePodsSubnet) != pointerValue(oldCP.KubePodsSubnet) ||
+		pointerValue(newCP.KubeServiceAddress) != pointerValue(oldCP.KubeServiceAddress) ||
+		pointerValue(newCP.NodeLocalDNSIP) != pointerValue(oldCP.NodeLocalDNSIP) ||
+		pointerValue(newCP.KubeProxyMode) != pointerValue(oldCP.KubeProxyMode) ||
+		pointerValue(newCP.KubeNetworkPlugin) != pointerValue(oldCP.KubeNetworkPlugin)
 }
 
 // validateAdoptedKubeSprayFill checks the KubeSpray settings first recorded on an adopted cluster.
