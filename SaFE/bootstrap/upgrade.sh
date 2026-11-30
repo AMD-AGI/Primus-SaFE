@@ -615,8 +615,6 @@ keep_live_sso
 sso_enable="${sso_enable:-true}"
 oidc_login_enable="${oidc_login_enable:-false}"
 
-echo "✅ Ethernet nic: \"$ethernet_nic\""
-echo "✅ Rdma nic: \"$rdma_nic\""
 echo "✅ Cluster Scale: \"$cluster_scale\""
 echo "✅ Storage Class: \"$storage_class\""
 lens_enable="false"
@@ -752,6 +750,21 @@ if [[ -n "${default_cluster:-}" && -z "${cluster_nets:-}" ]]; then
   echo "Error: default_cluster in .env needs cluster_nets" >&2
   exit 1
 fi
+# With cluster_nets, a NIC .env leaves out takes the default_cluster's value there: the global NIC follows it.
+if [[ -n "${cluster_nets:-}" ]]; then
+  ethernet_nic="${ethernet_nic:-$(jq -r --arg d "$default_cluster" '.[$d].ethernet_nic // empty' <<<"$cluster_nets")}"
+  rdma_nic="${rdma_nic:-$(jq -r --arg d "$default_cluster" '.[$d].rdma_nic // empty' <<<"$cluster_nets")}"
+  if [[ -z "$ethernet_nic" ]]; then
+    echo "Error: ethernet_nic in .env is required: the default_cluster $default_cluster has none in cluster_nets" >&2
+    exit 1
+  fi
+  if [[ -z "$rdma_nic" ]]; then
+    echo "Error: rdma_nic in .env is required: the default_cluster $default_cluster has none in cluster_nets" >&2
+    exit 1
+  fi
+fi
+echo "✅ Ethernet nic: \"$ethernet_nic\""
+echo "✅ Rdma nic: \"$rdma_nic\""
 
 # resolve_user_dir_mounts sets USER_DIR_MOUNTS to the external_execution.user_dir_mounts the upgrade
 # renders. external_user_dir_mounts in .env (true or false) wins. Without it the running release keeps

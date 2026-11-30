@@ -177,7 +177,7 @@ run_upgrade() {
   FAKE_OUT="$OUT"
   FAKE_LOG="$OUT/calls"
   : > "$FAKE_LOG"
-  printf '%s\n%s\n' "$BASE_ENV" "$extra" > "$W/bootstrap/.env"
+  printf '%s\n%s\n' "${ENV_BASE:-$BASE_ENV}" "$extra" > "$W/bootstrap/.env"
   unset FAKE_LIVE_VALUES
   if [[ -n "$live" ]]; then
     printf '%s' "$live" > "$OUT/live.json"
@@ -815,6 +815,20 @@ RUN_PATH="$NOJQ" run_upgrade "" "$CN
 $DC"
 expect "no jq, cluster nets: refused" refused
 expect "no jq, cluster nets: asks for jq" grep -q 'jq is required when .env sets cluster_nets' "$OUT/log"
+# ethernet_nic and rdma_nic that .env leaves out take the default_cluster's values in cluster_nets.
+CN2='cluster_nets='"'"'{"crusoe":{"ethernet_nic":"eth9","rdma_nic":"rdma8,rdma9"},"bare":{"ethernet_nic":"bond9"},"solo":{"rdma_nic":"mlx9"}}'"'"
+NO_NIC_ENV="$(grep -vE '^(ethernet|rdma)_nic=' <<<"$BASE_ENV")"
+ENV_BASE="$NO_NIC_ENV" run_upgrade "" "$CN2
+$DC"
+expect "nics left out of .env: applied" applied
+expect "nics left out of .env: a missing rdma_nic takes the default cluster's" template_has amd-pytorch-job-template-bare 'value: "rdma8,rdma9"'
+expect "nics left out of .env: a missing ethernet_nic takes the default cluster's" template_has amd-pytorch-job-template-solo 'value: "eth9"'
+expect "nics left out of .env: the cluster's own NIC is kept" template_has amd-pytorch-job-template-bare 'value: "bond9"'
+CN_NO_ETH='cluster_nets='"'"'{"crusoe":{"rdma_nic":"rdma0"}}'"'"
+ENV_BASE="$NO_NIC_ENV" run_upgrade "" "$CN_NO_ETH
+$DC"
+expect "nics left out of .env, default cluster has no ethernet_nic: refused" refused
+expect "nics left out of .env, default cluster has no ethernet_nic: says so" grep -q 'ethernet_nic in .env is required' "$OUT/log"
 run_upgrade "$LIVE_BUILTIN" "$SSO_ON
 $AUTH_ENV
 $ALLOW

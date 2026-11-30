@@ -89,6 +89,11 @@ if [ -f "$ENV_FILE" ]; then
     source "$ENV_FILE"
     echo "✓ .env file loaded (proxy_image_registry=${proxy_image_registry:-not set})"
     echo "✓ install_node_agent=${install_node_agent:-y}"
+    # A NIC .env leaves out takes the default_cluster's value in cluster_nets, as upgrade.sh does
+    if [ -n "${cluster_nets:-}" ]; then
+        ethernet_nic="${ethernet_nic:-$(jq -r --arg d "${default_cluster:-}" '.[$d].ethernet_nic // empty' <<<"$cluster_nets" 2>/dev/null || true)}"
+        rdma_nic="${rdma_nic:-$(jq -r --arg d "${default_cluster:-}" '.[$d].rdma_nic // empty' <<<"$cluster_nets" 2>/dev/null || true)}"
+    fi
 fi
 
 # Update components
