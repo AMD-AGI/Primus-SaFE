@@ -68,8 +68,8 @@
           <div class="px-6 py-2">
             <el-text v-if="teamState[row.id]?.loading" type="info">Loading members...</el-text>
             <el-text v-else-if="teamState[row.id]?.forbidden" type="info">
-              Member count: {{ row.memberCount ?? '-' }}. Only members of this team, managers of its
-              workspaces and system administrators can see its members.
+              Member count: {{ row.memberCount ?? '-' }}. Only members of this team, managers of
+              workspaces that bind it as manager, and system administrators can see its members.
             </el-text>
             <el-text v-else-if="teamState[row.id]?.error" type="warning">
               {{ teamState[row.id].error }}

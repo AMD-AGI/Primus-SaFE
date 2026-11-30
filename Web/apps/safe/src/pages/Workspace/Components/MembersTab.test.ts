@@ -194,6 +194,6 @@ describe('MembersTab team members', () => {
     await expandFirst(wrapper)
 
     expect(wrapper.text()).toContain('Member count: 12.')
-    expect(wrapper.text()).toContain('managers of its workspaces')
+    expect(wrapper.text()).toContain('managers of workspaces that bind it as manager')
   })
 })
