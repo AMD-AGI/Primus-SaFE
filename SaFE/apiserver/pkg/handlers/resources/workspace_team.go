@@ -68,7 +68,8 @@ func (h *Handler) ListTeams(c *gin.Context) {
 }
 
 // ListTeamMembers lists the members of a team of the identity service. It answers system
-// administrators and the members of the team.
+// administrators, the members of the team, and the managers of a workspace that binds the team
+// with the manager role.
 func (h *Handler) ListTeamMembers(c *gin.Context) {
 	handle(c, h.listTeamMembers)
 }
@@ -350,8 +351,9 @@ func (h *Handler) listTeamMembers(c *gin.Context) (interface{}, error) {
 	return result, nil
 }
 
-// authorizeTeamMembers allows a system administrator, read-only included, or a member of the team:
-// a user whose request overlay holds a workspace through the team.
+// authorizeTeamMembers allows a system administrator, read-only included, a member of the team (a
+// user whose request overlay holds a workspace through the team), and a user with update rights on
+// a workspace that binds the team with the manager role.
 func (h *Handler) authorizeTeamMembers(ctx context.Context, requestUser *v1.User, team string) error {
 	err := h.accessController.AuthorizeSystemAdmin(authority.AccessInput{Context: ctx, User: requestUser}, true)
 	if err == nil {
@@ -360,10 +362,39 @@ func (h *Handler) authorizeTeamMembers(ctx context.Context, requestUser *v1.User
 	if requestUser == nil || requestUser.IsRestricted() {
 		return err
 	}
-	if slices.Contains(requestTeams(ctx, requestUser), team) {
+	if slices.Contains(requestTeams(ctx, requestUser), team) || h.managesBoundWorkspace(ctx, requestUser, team) {
 		return nil
 	}
 	return commonerrors.NewForbidden("no permission to list the members of the team " + team)
+}
+
+// managesBoundWorkspace reports whether the user may update at least one workspace that binds the team
+// with the manager role. Only a system administrator creates such a binding.
+func (h *Handler) managesBoundWorkspace(ctx context.Context, user *v1.User, team string) bool {
+	workspaces, err := commonworkspace.ListByTeam(ctx, h.Client, team)
+	if err != nil {
+		commonworkspace.LogTeamLookupError(err, team)
+		return false
+	}
+	roles := h.accessController.GetRoles(ctx, user)
+	for i := range workspaces {
+		if role, _ := workspaces[i].TeamRole(team); role != v1.WorkspaceTeamManager {
+			continue
+		}
+		allowed, err := h.accessController.Allowed(authority.AccessInput{
+			Context:      ctx,
+			ResourceKind: v1.WorkspaceKind,
+			Resource:     &workspaces[i],
+			Verb:         v1.UpdateVerb,
+			Workspaces:   []string{workspaces[i].Name},
+			User:         user,
+			Roles:        roles,
+		})
+		if err == nil && allowed {
+			return true
+		}
+	}
+	return false
 }
 
 // requestTeams returns the teams that grant the user a workspace in the overlay of the request.

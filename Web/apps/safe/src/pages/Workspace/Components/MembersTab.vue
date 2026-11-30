@@ -68,8 +68,8 @@
           <div class="px-6 py-2">
             <el-text v-if="teamState[row.id]?.loading" type="info">Loading members...</el-text>
             <el-text v-else-if="teamState[row.id]?.forbidden" type="info">
-              Member count: {{ row.memberCount ?? '-' }}. Only members of this team can see its
-              members.
+              Member count: {{ row.memberCount ?? '-' }}. Only members of this team, managers of
+              workspaces that bind it as manager, and system administrators can see its members.
             </el-text>
             <el-text v-else-if="teamState[row.id]?.error" type="warning">
               {{ teamState[row.id].error }}
@@ -112,8 +112,16 @@
       <el-table-column label="Managers" min-width="200">
         <template #default="{ row }">{{ managerNames(row) }}</template>
       </el-table-column>
-      <el-table-column v-if="canEdit" label="Actions" width="100" fixed="right">
+      <el-table-column v-if="canEdit" label="Actions" :width="isAdmin ? 220 : 100" fixed="right">
         <template #default="{ row }">
+          <el-button
+            v-if="isAdmin"
+            link
+            type="primary"
+            @click="onChangeTeamRole(row, row.role === 'manager' ? 'member' : 'manager')"
+          >
+            {{ row.role === 'manager' ? 'Make member' : 'Make manager' }}
+          </el-button>
           <el-tooltip
             :content="
               isAdmin || row.role === 'member'
@@ -289,6 +297,29 @@ const onUnbindTeam = async (team: WorkspaceMemberTeam) => {
   try {
     await updateWorkspaceTeams(props.workspaceId, { remove: [team.id] })
     ElMessage.success('Team unbound successfully.')
+    await loadMembers()
+  } catch (err) {
+    console.error(err)
+  }
+}
+
+// Describes what changing the role of a bound team to role does to its members.
+const roleChangeMessage = (team: WorkspaceMemberTeam, role: WorkspaceTeamRole) => {
+  const label = team.displayName || team.id
+  if (role === 'manager') {
+    const who = team.memberCount === undefined ? 'All members' : `All ${team.memberCount} members`
+    return `${who} of team ${label} will become managers of workspace ${props.workspaceId}.`
+  }
+  return `Members of team ${label} will no longer be managers of workspace ${props.workspaceId} through this team.`
+}
+
+// Changes the role of a bound team after confirmation. System administrators only.
+const onChangeTeamRole = async (team: WorkspaceMemberTeam, role: WorkspaceTeamRole) => {
+  const title = role === 'manager' ? 'Make manager' : 'Make member'
+  if (!(await confirmAction(roleChangeMessage(team, role), title, 'Confirm'))) return
+  try {
+    await updateWorkspaceTeams(props.workspaceId, { add: [{ name: team.id, role }] })
+    ElMessage.success('Team role updated successfully.')
     await loadMembers()
   } catch (err) {
     console.error(err)

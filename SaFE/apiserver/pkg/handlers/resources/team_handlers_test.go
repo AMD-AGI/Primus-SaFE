@@ -92,25 +92,31 @@ func teamOverlayCtx(userId string, teams []string, bound ...string) context.Cont
 	return extauth.WithOverlay(context.Background(), o)
 }
 
-// The members of a team are listed to its members and to system administrators only: a manager or
-// member of a workspace the team is bound to, who is not in the team, is refused.
+// The members of a team are listed to system administrators, to its members and to managers of a
+// workspace that binds the team with the manager role. A plain member of such a workspace, a manager
+// of a workspace that binds the team with the member role, and a manager of an unrelated workspace
+// are refused.
 func TestListTeamMembersAuthorization(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	bound := genWorkspaceFixture("ws-a", "A")
-	bound.Spec.Teams = []v1.WorkspaceTeam{{Name: "t1"}}
+	bound.Spec.Teams = []v1.WorkspaceTeam{{Name: "t1", Role: v1.WorkspaceTeamManager}}
+	selfBound := genWorkspaceFixture("ws-c", "C")
+	selfBound.Spec.Teams = []v1.WorkspaceTeam{{Name: "t1", Role: v1.WorkspaceTeamMember}}
 	other := genWorkspaceFixture("ws-b", "B")
-	h := newChartTeamsHandler(t, interceptor.Funcs{}, bound, other,
+	h := newChartTeamsHandler(t, interceptor.Funcs{}, bound, selfBound, other,
 		genUserFixture("admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil),
 		genUserFixture("reader", []v1.UserRole{v1.SystemAdminReadonlyRole}, nil, nil),
 		genUserFixture("mgr", []v1.UserRole{v1.DefaultRole}, []string{"ws-a"}, []string{"ws-a"}),
 		genUserFixture("member", []v1.UserRole{v1.DefaultRole}, []string{"ws-a"}, nil),
+		genUserFixture("selfBinder", []v1.UserRole{v1.DefaultRole}, []string{"ws-c"}, []string{"ws-c"}),
 		genUserFixture("teammate", []v1.UserRole{v1.DefaultRole}, nil, nil),
-		genUserFixture("outsider", []v1.UserRole{v1.DefaultRole}, []string{"ws-b"}, nil))
+		genUserFixture("outsider", []v1.UserRole{v1.DefaultRole}, []string{"ws-b"}, nil),
+		genUserFixture("otherMgr", []v1.UserRole{v1.DefaultRole}, []string{"ws-b"}, []string{"ws-b"}))
 	useRecordedIdentity(t, "builtin", false)
 	ctx := context.Background()
 
 	allowed := map[string]context.Context{
-		"admin": ctx, "reader": ctx, "teammate": teamOverlayCtx("teammate", []string{"t1"}, "ws-a"),
+		"admin": ctx, "reader": ctx, "mgr": ctx, "teammate": teamOverlayCtx("teammate", []string{"t1"}, "ws-a"),
 	}
 	for user, userCtx := range allowed {
 		rsp := callTeamsBody(userCtx, h.ListTeamMembers, user, "t1", "", "")
@@ -121,7 +127,7 @@ func TestListTeamMembersAuthorization(t *testing.T) {
 		require.Contains(t, rsp.Body.String(), `"items":[]`)
 	}
 	refused := map[string]context.Context{
-		"mgr": ctx, "member": ctx, "outsider": ctx,
+		"member": ctx, "outsider": ctx, "otherMgr": ctx, "selfBinder": ctx,
 		"teammate": teamOverlayCtx("teammate", []string{"t2"}, "ws-b"),
 	}
 	for user, userCtx := range refused {
@@ -130,6 +136,25 @@ func TestListTeamMembersAuthorization(t *testing.T) {
 	}
 	rsp := callTeamsBody(ctx, h.ListTeamMembers, "admin", "Bad_Team", "", "")
 	require.Equal(t, http.StatusBadRequest, rsp.Code)
+}
+
+// A manager is refused the members of a team when the workspaces bound to the team cannot be listed.
+func TestListTeamMembersRefusesManagerWhenBoundWorkspacesCannotBeListed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	bound := genWorkspaceFixture("ws-a", "A")
+	bound.Spec.Teams = []v1.WorkspaceTeam{{Name: "t1"}}
+	failList := interceptor.Funcs{List: func(ctx context.Context, cli client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*v1.WorkspaceList); ok {
+			return errors.New("workspace list unavailable")
+		}
+		return cli.List(ctx, list, opts...)
+	}}
+	h := newChartTeamsHandler(t, failList, bound,
+		genUserFixture("mgr", []v1.UserRole{v1.DefaultRole}, []string{"ws-a"}, []string{"ws-a"}))
+	useRecordedIdentity(t, "builtin", false)
+
+	rsp := callTeamsBody(context.Background(), h.ListTeamMembers, "mgr", "t1", "", "")
+	require.Equal(t, http.StatusForbidden, rsp.Code, rsp.Body.String())
 }
 
 func TestListTeamWorkspacesShowsOnlyListableWorkspaces(t *testing.T) {
