@@ -237,7 +237,6 @@ import MenuItem from './MenuItem.vue'
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useDark } from '@vueuse/core'
-import { isLogEnabledForHost } from '@/utils'
 import { menuIcons } from './menuIcons'
 import { postTrainingIsOn } from '@/services/postTraining'
 import type { ScopesKeys } from '@/services/base/type'
@@ -614,7 +613,7 @@ watchEffect(() => {
       index: '/auditlogs',
       name: 'Audit Logs',
       icon: menuIcons.fault,
-      canAccess: hasManagerAccess.value && isLogEnabledForHost(), // Admin only
+      canAccess: hasManagerAccess.value, // Admin only
     },
     {
       index: '/workload-manage',
