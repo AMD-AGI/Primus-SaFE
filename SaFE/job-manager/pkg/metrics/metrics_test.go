@@ -35,6 +35,9 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 	SetClusterClient("c1", "https://apiserver.c1.example:6443", true)
 	IncClusterWatchError("c1", "pods")
 	SetClusterInformerLastEvent("c1", "pods", time.Now())
+	IncExternalDisruption("c1", "dev", "Evicted", "")
+	ObserveExternalPodDelete("c1", -time.Second)
+	IncExternalPodForceDelete("c1")
 
 	names := map[string]bool{
 		"safe_scheduler_schedule_cycle_duration_seconds":     false,
@@ -54,6 +57,9 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 		"safe_cluster_client_valid":                          false,
 		"safe_cluster_watch_errors_total":                    false,
 		"safe_cluster_informer_last_event_timestamp_seconds": false,
+		"safe_external_disruption_total":                     false,
+		"safe_external_pod_delete_seconds":                   false,
+		"safe_external_pod_force_delete_total":               false,
 	}
 	mfs, err := ctrlmetrics.Registry.Gather()
 	if err != nil {

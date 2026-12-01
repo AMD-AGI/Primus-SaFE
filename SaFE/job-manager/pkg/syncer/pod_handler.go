@@ -90,21 +90,29 @@ func (r *SyncerReconciler) handlePod(ctx context.Context,
 			if disruption := disruptionTargetOf(obj); disruption != "" {
 				message.disruption = disruption
 			}
+			if reason := podReasonOf(obj); reason != "" {
+				message.podReason = reason
+			}
 			message.phase = podPhaseOf(obj)
 		}
 		if err = r.removeWorkloadPod(ctx, clusterClientSets, message); err != nil {
 			return ctrlruntime.Result{}, err
 		}
-		return r.deletePod(ctx, obj, clusterClientSets)
+		return r.deletePod(ctx, obj, message, clusterClientSets)
 	}
 	return r.updateAdminWorkloadByPod(ctx, clusterClientSets, obj, message)
 }
 
 // deletePod forcefully deletes a pod from the data plane.
 // Implements a delayed force deletion strategy to avoid premature deletion.
-func (r *SyncerReconciler) deletePod(ctx context.Context,
-	obj *unstructured.Unstructured, clusterClientSets *ClusterClientSets) (ctrlruntime.Result, error) {
-	if obj == nil || obj.GetDeletionTimestamp().IsZero() {
+// obj is nil once the pod is gone; message is the event about it.
+func (r *SyncerReconciler) deletePod(ctx context.Context, obj *unstructured.Unstructured,
+	message *resourceMessage, clusterClientSets *ClusterClientSets) (ctrlruntime.Result, error) {
+	if obj == nil {
+		r.observeExternalPodDeleted(ctx, message)
+		return ctrlruntime.Result{}, nil
+	}
+	if obj.GetDeletionTimestamp().IsZero() {
 		return ctrlruntime.Result{}, nil
 	}
 	nowTime := time.Now().Unix()
@@ -129,6 +137,7 @@ func (r *SyncerReconciler) deletePod(ctx context.Context,
 	}
 	klog.Infof("force to delete pod, namespace: %s, name: %s, generation: %d",
 		obj.GetNamespace(), obj.GetName(), obj.GetGeneration())
+	r.countExternalForceDelete(ctx, obj, clusterClientSets.name)
 	return ctrlruntime.Result{}, nil
 }
 
@@ -661,6 +670,7 @@ func (r *SyncerReconciler) removePodOf(ctx context.Context, clientSets *ClusterC
 	if adminWorkload == nil {
 		return err
 	}
+	r.countExternalDisruption(ctx, adminWorkload, message)
 	if isStaleWorkloadGeneration(adminWorkload, message.workloadUid) {
 		klog.V(4).InfoS("ignore pod delete from a previous workload run",
 			"workload", adminWorkload.Name, "pod", message.name,

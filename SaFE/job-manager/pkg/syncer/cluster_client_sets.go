@@ -99,6 +99,11 @@ type resourceMessage struct {
 	// podStartTime), "" when unset: a delete tells by it whether the pod is
 	// later than the one a record of its name describes.
 	startTime string
+	// podReason is a pod's status.reason as read from the event's object.
+	podReason string
+	// deleteRequestedAt is when the deletion of a pod was requested, as read
+	// from the event's object (see podDeleteRequestedAt); zero when it was not.
+	deleteRequestedAt time.Time
 }
 
 // newClusterClientSets creates and initializes a new ClusterClientSets instance.
@@ -340,6 +345,8 @@ func (r *ClusterClientSets) handleResource(_ context.Context, oldObj, newObj int
 		msg.phase = podPhaseOf(newUnstructured)
 		msg.disruption = disruptionTargetOf(newUnstructured)
 		msg.startTime = podStartTimeOf(newUnstructured)
+		msg.podReason = podReasonOf(newUnstructured)
+		msg.deleteRequestedAt = podDeleteRequestedAt(newUnstructured)
 	}
 
 	switch msg.action {

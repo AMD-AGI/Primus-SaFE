@@ -49,7 +49,10 @@ type SyncerReconciler struct {
 	// the pod cache to tell whether a disruption caused it, see
 	// awaitSuccessVerdict.
 	successVerdictWaits sync.Map
-	podStatusLocks      [256]sync.Mutex
+	// externalPodCounts holds the pods the safe_external_* pod counters have
+	// counted, see podCountSet.
+	externalPodCounts podCountSet
+	podStatusLocks    [256]sync.Mutex
 	*controller.KeyedController[*resourceMessage]
 }
 

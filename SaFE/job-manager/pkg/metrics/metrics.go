@@ -144,6 +144,27 @@ var (
 		Name: "safe_cluster_informer_last_event_timestamp_seconds",
 		Help: "Unix time of the last event an informer of a data-plane cluster delivered, by resource.",
 	}, []string{"cluster", "resource"})
+
+	// ExternalDisruptionTotal counts the pods on the external path that went with
+	// a pod status.reason or a DisruptionTarget condition, each pod once.
+	ExternalDisruptionTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_external_disruption_total",
+		Help: "Total external pods that went with a status reason or a DisruptionTarget condition, by reason and cause.",
+	}, []string{"cluster", "workspace", "reason", "cause"})
+
+	// ExternalPodDeleteSeconds measures how long an external pod took to go once
+	// its deletion was requested.
+	ExternalPodDeleteSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "safe_external_pod_delete_seconds",
+		Help:    "Seconds from the deletion request of an external pod until it was gone.",
+		Buckets: []float64{1, 5, 10, 30, 60, 120, 300, 600, 1800},
+	}, []string{"cluster"})
+
+	// ExternalPodForceDeleteTotal counts the external pods the syncer force-deleted.
+	ExternalPodForceDeleteTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_external_pod_force_delete_total",
+		Help: "Total external pods force-deleted because they were still there after the grace delay.",
+	}, []string{"cluster"})
 )
 
 // Values a bounded label takes when the value read from an object is empty or
@@ -197,6 +218,32 @@ func (b *boundedLabel) value(v string) string {
 // name taken from a ResourceTemplate.
 var resourceLabel = newBoundedLabel(`^[a-z][a-z0-9.-]*$`, 32)
 
+// disruptionReasonLabel and disruptionCauseLabel bound a pod's status.reason
+// and the reason of its DisruptionTarget condition: CamelCase tokens.
+var (
+	disruptionReasonLabel = newBoundedLabel(`^[A-Za-z][A-Za-z0-9]*$`, 16)
+	disruptionCauseLabel  = newBoundedLabel(`^[A-Za-z][A-Za-z0-9]*$`, 16)
+)
+
+// IncExternalDisruption counts one external pod that went with reason or cause.
+func IncExternalDisruption(cluster, workspace, reason, cause string) {
+	ExternalDisruptionTotal.WithLabelValues(cluster, workspace,
+		disruptionReasonLabel.value(reason), disruptionCauseLabel.value(cause)).Inc()
+}
+
+// ObserveExternalPodDelete records how long an external pod took to go.
+func ObserveExternalPodDelete(cluster string, d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	ExternalPodDeleteSeconds.WithLabelValues(cluster).Observe(d.Seconds())
+}
+
+// IncExternalPodForceDelete counts one external pod force-deleted.
+func IncExternalPodForceDelete(cluster string) {
+	ExternalPodForceDeleteTotal.WithLabelValues(cluster).Inc()
+}
+
 // SetClusterClient records the apiserver host and the validity of the client
 // of a cluster, replacing the host recorded before.
 func SetClusterClient(cluster, endpoint string, valid bool) {
@@ -243,6 +290,9 @@ func DeleteClusterSeries(cluster string) {
 	ClusterClientValid.DeletePartialMatch(labels)
 	ClusterWatchErrorsTotal.DeletePartialMatch(labels)
 	ClusterInformerLastEventTimestamp.DeletePartialMatch(labels)
+	ExternalDisruptionTotal.DeletePartialMatch(labels)
+	ExternalPodDeleteSeconds.DeletePartialMatch(labels)
+	ExternalPodForceDeleteTotal.DeletePartialMatch(labels)
 }
 
 // ObserveCICDFailureEnrichment records one enrichment lookup. It matches the
@@ -275,5 +325,8 @@ func init() {
 		ClusterClientValid,
 		ClusterWatchErrorsTotal,
 		ClusterInformerLastEventTimestamp,
+		ExternalDisruptionTotal,
+		ExternalPodDeleteSeconds,
+		ExternalPodForceDeleteTotal,
 	)
 }
