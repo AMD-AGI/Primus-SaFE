@@ -6,11 +6,16 @@ package v1
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
 	AddonKind = "Addon"
+
+	// AddonConditionHealthy reports whether the services an Addon installed are alive, as probed by the Addon controller.
+	// It is absent until the first probe.
+	AddonConditionHealthy = "Healthy"
 )
 
 type AddonPhaseType string
@@ -75,6 +80,22 @@ type HelmRepository struct {
 type AddonStatus struct {
 	Phase             AddonPhaseType    `json:"phase"`
 	AddonSourceStatus AddonSourceStatus `json:"addonSourceStatus,omitempty"`
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// IsHealthy returns the Addon's Healthy condition: healthy is its value, and known is false while it is absent or Unknown.
+func (a *Addon) IsHealthy() (healthy, known bool) {
+	if a == nil {
+		return false, false
+	}
+	c := meta.FindStatusCondition(a.Status.Conditions, AddonConditionHealthy)
+	if c == nil || c.Status == metav1.ConditionUnknown {
+		return false, false
+	}
+	return c.Status == metav1.ConditionTrue, true
 }
 
 type AddonSourceStatus struct {
