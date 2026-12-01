@@ -9,6 +9,9 @@
 package metrics
 
 import (
+	"net/url"
+	"regexp"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -113,7 +116,134 @@ var (
 		Name: "safe_low_util_cluster_skipped_total",
 		Help: "Total low GPU utilization rounds that skipped a cluster, by reason (unsupported/no_client/error).",
 	}, []string{"cluster", "reason"})
+
+	// ClusterClientInfo maps a data-plane cluster to the apiserver host its client
+	// talks to, so the client-go rest_client_* series (labelled by host) can be
+	// joined to a cluster.
+	ClusterClientInfo = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_cluster_client_info",
+		Help: "Always 1: the apiserver host the client of a data-plane cluster talks to.",
+	}, []string{"cluster", "host"})
+
+	// ClusterClientValid reports whether the client of a data-plane cluster is
+	// usable: a watch error that cannot be retried marks it invalid until it is rebuilt.
+	ClusterClientValid = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_cluster_client_valid",
+		Help: "1 when the client of a data-plane cluster is valid, 0 when it waits to be rebuilt.",
+	}, []string{"cluster"})
+
+	// ClusterWatchErrorsTotal counts the watch errors the informers of a cluster report.
+	ClusterWatchErrorsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_cluster_watch_errors_total",
+		Help: "Total watch errors reported by the informers of a data-plane cluster, by resource.",
+	}, []string{"cluster", "resource"})
+
+	// ClusterInformerLastEventTimestamp is when an informer last delivered an add,
+	// update or delete. A periodic resync replays the cache and is not counted.
+	ClusterInformerLastEventTimestamp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_cluster_informer_last_event_timestamp_seconds",
+		Help: "Unix time of the last event an informer of a data-plane cluster delivered, by resource.",
+	}, []string{"cluster", "resource"})
 )
+
+// Values a bounded label takes when the value read from an object is empty or
+// not admitted.
+const (
+	LabelValueNone  = "none"
+	LabelValueOther = "other"
+)
+
+// boundedLabel admits the values of a label that is read from an object, so
+// that its cardinality stays bounded whatever the object holds: a value must be
+// a short token, and at most limit distinct values are admitted per process,
+// the first ones seen. An empty value becomes LabelValueNone and any other
+// value LabelValueOther.
+type boundedLabel struct {
+	mu      sync.Mutex
+	pattern *regexp.Regexp
+	limit   int
+	seen    map[string]struct{}
+}
+
+func newBoundedLabel(pattern string, limit int) *boundedLabel {
+	return &boundedLabel{
+		pattern: regexp.MustCompile(pattern),
+		limit:   limit,
+		seen:    map[string]struct{}{},
+	}
+}
+
+// value returns the label value to record for v.
+func (b *boundedLabel) value(v string) string {
+	if v == "" {
+		return LabelValueNone
+	}
+	if len(v) > 63 || !b.pattern.MatchString(v) {
+		return LabelValueOther
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.seen[v]; ok {
+		return v
+	}
+	if len(b.seen) >= b.limit {
+		return LabelValueOther
+	}
+	b.seen[v] = struct{}{}
+	return v
+}
+
+// resourceLabel bounds the resource of an informer: a lowercase plural resource
+// name taken from a ResourceTemplate.
+var resourceLabel = newBoundedLabel(`^[a-z][a-z0-9.-]*$`, 32)
+
+// SetClusterClient records the apiserver host and the validity of the client
+// of a cluster, replacing the host recorded before.
+func SetClusterClient(cluster, endpoint string, valid bool) {
+	host := endpoint
+	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	ClusterClientInfo.DeletePartialMatch(prometheus.Labels{"cluster": cluster})
+	ClusterClientInfo.WithLabelValues(cluster, host).Set(1)
+	SetClusterClientValid(cluster, valid)
+}
+
+// SetClusterClientValid records whether the client of a cluster is valid.
+func SetClusterClientValid(cluster string, valid bool) {
+	v := 0.0
+	if valid {
+		v = 1
+	}
+	ClusterClientValid.WithLabelValues(cluster).Set(v)
+}
+
+// IncClusterWatchError counts one watch error of an informer of a cluster.
+func IncClusterWatchError(cluster, resource string) {
+	ClusterWatchErrorsTotal.WithLabelValues(cluster, resourceLabel.value(resource)).Inc()
+}
+
+// SetClusterInformerLastEvent records when an informer of a cluster delivered an event.
+func SetClusterInformerLastEvent(cluster, resource string, at time.Time) {
+	ClusterInformerLastEventTimestamp.WithLabelValues(cluster, resourceLabel.value(resource)).
+		Set(float64(at.Unix()))
+}
+
+// DeleteClusterResourceSeries removes the series of one informer of a cluster.
+func DeleteClusterResourceSeries(cluster, resource string) {
+	labels := prometheus.Labels{"cluster": cluster, "resource": resourceLabel.value(resource)}
+	ClusterWatchErrorsTotal.Delete(labels)
+	ClusterInformerLastEventTimestamp.Delete(labels)
+}
+
+// DeleteClusterSeries removes every series of a data-plane cluster.
+func DeleteClusterSeries(cluster string) {
+	labels := prometheus.Labels{"cluster": cluster}
+	ClusterClientInfo.DeletePartialMatch(labels)
+	ClusterClientValid.DeletePartialMatch(labels)
+	ClusterWatchErrorsTotal.DeletePartialMatch(labels)
+	ClusterInformerLastEventTimestamp.DeletePartialMatch(labels)
+}
 
 // ObserveCICDFailureEnrichment records one enrichment lookup. It matches the
 // cicdlog.SearchOptions.Observe signature so it can be passed straight through.
@@ -141,5 +271,9 @@ func init() {
 		LowUtilStoppedTotal,
 		LowUtilSkippedNoDataTotal,
 		LowUtilClusterSkippedTotal,
+		ClusterClientInfo,
+		ClusterClientValid,
+		ClusterWatchErrorsTotal,
+		ClusterInformerLastEventTimestamp,
 	)
 }

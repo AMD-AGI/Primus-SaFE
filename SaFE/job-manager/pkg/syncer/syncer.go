@@ -26,6 +26,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -216,6 +217,7 @@ func (r *SyncerReconciler) ensureClusterClientSets(ctx context.Context, cluster 
 			return true
 		}
 	}
+	jmmetrics.SetClusterClientValid(cluster.Name, clientSets.ClientFactory().IsValid())
 	for i := range rtList.Items {
 		if err := clientSets.addResourceTemplate(rtList.Items[i].ToSchemaGVK()); err != nil {
 			klog.ErrorS(err, "failed to add resource template",
@@ -282,6 +284,7 @@ func (r *SyncerReconciler) deleteClusterClientSet(clusterId string) {
 	if r.clusterClientSets.Delete(clusterId) == nil {
 		klog.Infof("delete cluster client set, name: %s", clusterId)
 	}
+	jmmetrics.DeleteClusterSeries(clusterId)
 }
 
 // start implements the Runnable interface in controller runtime package.

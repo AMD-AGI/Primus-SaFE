@@ -14,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -21,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"gotest.tools/assert"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,9 +36,101 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+// seriesVec is a metric vector whose series can be matched by label.
+type seriesVec interface {
+	DeletePartialMatch(labels prometheus.Labels) int
+}
+
+// dropSeries removes the series of v that carry labels and returns how many
+// there were. It is the last check a test makes on those series.
+func dropSeries(v seriesVec, labels prometheus.Labels) int {
+	return v.DeletePartialMatch(labels)
+}
+
+func TestWatchErrorHandlerCountsAndMarksInvalid(t *testing.T) {
+	factory := commonclient.NewClientFactoryForTest("cluster-wa", "apiserver.cluster-wa.example:6443")
+	cs := &ClusterClientSets{ctx: context.Background(), name: "cluster-wa", dataClientFactory: factory}
+	jmmetrics.SetClusterClientValid("cluster-wa", true)
+
+	handle := cs.watchErrorHandler("pods")
+	handle(&cache.Reflector{}, errors.New("too old resource version"))
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ClusterWatchErrorsTotal.WithLabelValues("cluster-wa", "pods")), 1.0)
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ClusterClientValid.WithLabelValues("cluster-wa")), 1.0)
+
+	handle(&cache.Reflector{}, errors.New("connection refused"))
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ClusterWatchErrorsTotal.WithLabelValues("cluster-wa", "pods")), 2.0)
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ClusterClientValid.WithLabelValues("cluster-wa")), 0.0)
+	assert.Assert(t, !factory.IsValid())
+}
+
+func TestNewClusterClientSetsReportsClient(t *testing.T) {
+	cluster, cl := newReadyClusterEnv(t)
+	cs, err := newClusterClientSets(context.Background(), cluster, cl, func(*resourceMessage) {})
+	assert.NilError(t, err)
+	defer cs.Release()
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ClusterClientValid.WithLabelValues("c1")), 1.0)
+	assert.Equal(t, dropSeries(jmmetrics.ClusterClientInfo, prometheus.Labels{"cluster": "c1"}), 1)
+}
+
+func TestSetClusterClientReplacesHost(t *testing.T) {
+	jmmetrics.SetClusterClient("cluster-h", "https://apiserver-1.cluster-h.example:6443", true)
+	jmmetrics.SetClusterClient("cluster-h", "https://apiserver-2.cluster-h.example:6443", false)
+	assert.Equal(t, testutil.ToFloat64(
+		jmmetrics.ClusterClientInfo.WithLabelValues("cluster-h", "apiserver-2.cluster-h.example:6443")), 1.0)
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ClusterClientValid.WithLabelValues("cluster-h")), 0.0)
+	assert.Equal(t, dropSeries(jmmetrics.ClusterClientInfo, prometheus.Labels{"cluster": "cluster-h"}), 1)
+}
+
+func TestIsResync(t *testing.T) {
+	oldObj := &unstructured.Unstructured{Object: map[string]interface{}{}}
+	oldObj.SetResourceVersion("7")
+	same := oldObj.DeepCopy()
+	changed := oldObj.DeepCopy()
+	changed.SetResourceVersion("8")
+	assert.Assert(t, isResync(oldObj, same))
+	assert.Assert(t, !isResync(oldObj, changed))
+	assert.Assert(t, !isResync(nil, changed))
+	assert.Assert(t, !isResync(&unstructured.Unstructured{Object: map[string]interface{}{}},
+		&unstructured.Unstructured{Object: map[string]interface{}{}}))
+}
+
+func TestDelResourceTemplateRemovesResourceSeries(t *testing.T) {
+	c := newTestClientSets()
+	c.SetName("cluster-rt")
+	gvk := schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
+	_, cancel := context.WithCancel(context.Background())
+	assert.NilError(t, c.resourceInformers.Add(gvk.String(), &resourceInformer{cancel: cancel, resource: "pods"}))
+	jmmetrics.SetClusterInformerLastEvent("cluster-rt", "pods", time.Now())
+	jmmetrics.SetClusterInformerLastEvent("cluster-rt", "jobs", time.Now())
+	jmmetrics.IncClusterWatchError("cluster-rt", "pods")
+
+	c.delResourceTemplate(gvk)
+	assert.Equal(t, dropSeries(jmmetrics.ClusterWatchErrorsTotal, prometheus.Labels{"cluster": "cluster-rt"}), 0)
+	assert.Equal(t, dropSeries(jmmetrics.ClusterInformerLastEventTimestamp,
+		prometheus.Labels{"cluster": "cluster-rt", "resource": "pods"}), 0)
+	assert.Equal(t, dropSeries(jmmetrics.ClusterInformerLastEventTimestamp,
+		prometheus.Labels{"cluster": "cluster-rt", "resource": "jobs"}), 1)
+}
+
+func TestDeleteClusterClientSetRemovesSeries(t *testing.T) {
+	jmmetrics.SetClusterClient("cluster-del", "https://apiserver.cluster-del.example:6443", true)
+	jmmetrics.IncClusterWatchError("cluster-del", "pods")
+	jmmetrics.SetClusterInformerLastEvent("cluster-del", "pods", time.Now())
+	jmmetrics.SetClusterClient("cluster-keep", "https://apiserver.cluster-keep.example:6443", true)
+
+	r := &SyncerReconciler{clusterClientSets: commonutils.NewObjectManager()}
+	r.deleteClusterClientSet("cluster-del")
+	for _, v := range []seriesVec{jmmetrics.ClusterClientInfo, jmmetrics.ClusterClientValid,
+		jmmetrics.ClusterWatchErrorsTotal, jmmetrics.ClusterInformerLastEventTimestamp} {
+		assert.Equal(t, dropSeries(v, prometheus.Labels{"cluster": "cluster-del"}), 0)
+	}
+	assert.Equal(t, dropSeries(jmmetrics.ClusterClientInfo, prometheus.Labels{"cluster": "cluster-keep"}), 1)
+}
 
 func newTestClientSets() *ClusterClientSets {
 	return &ClusterClientSets{
