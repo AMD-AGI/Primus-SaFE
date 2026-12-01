@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"gotest.tools/assert"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -48,6 +49,7 @@ import (
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
@@ -2130,11 +2132,13 @@ func TestDispatch(t *testing.T) {
 		})
 
 	r := &DispatcherReconciler{}
-	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w",
+		Labels: map[string]string{v1.ClusterIdLabel: "cluster-dispatch"}}}
 	w.Spec.Workspace = "ws"
 	// No Service -> createService/createIngress return early.
 	_, err := r.dispatch(context.Background(), w, monkeyDispatchClientSets())
 	assert.NilError(t, err)
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.DispatchTotal.WithLabelValues("cluster-dispatch", "success")), 1.0)
 }
 
 // TestProcessWorkloadDispatchPath patches GetClusterClientSets + GetResourceTemplate +

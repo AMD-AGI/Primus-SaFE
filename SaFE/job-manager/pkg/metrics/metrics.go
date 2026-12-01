@@ -61,8 +61,8 @@ var (
 	// DispatchTotal counts dispatch reconcile outcomes.
 	DispatchTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "safe_dispatcher_dispatch_total",
-		Help: "Total workload dispatch reconcile results, by result (success/error/unrecoverable).",
-	}, []string{"result"})
+		Help: "Total workload dispatch reconcile results, by data-plane cluster and result (success/error/unrecoverable).",
+	}, []string{"cluster", "result"})
 
 	// DispatchDuration measures dispatching a workload to the data plane.
 	DispatchDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
