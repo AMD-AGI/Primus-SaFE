@@ -1,0 +1,476 @@
+#
+# Copyright (C) 2025-2025, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: addonsuites.amd.com
+spec:
+  group: amd.com
+  names:
+    kind: AddonSuite
+    listKind: AddonSuiteList
+    plural: addonsuites
+    singular: addonsuite
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .spec.paused
+      name: Paused
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          AddonSuite installs and upgrades a set of data-plane services on a set of clusters.
+          For each service it generates one AddonTemplate, and on each selected cluster one Addon,
+          in the order given by the services' dependsOn. Installing a single release is still done by the Addon controller.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              clusterOverrides:
+                description: ClusterOverrides change parameters and services for one
+                  cluster.
+                items:
+                  properties:
+                    cluster:
+                      type: string
+                    params:
+                      additionalProperties:
+                        type: string
+                      description: Params for this cluster, merged over spec.params.
+                      type: object
+                    services:
+                      items:
+                        properties:
+                          enabled:
+                            description: Enabled turns the service off, or on, for
+                              this cluster only.
+                            type: boolean
+                          name:
+                            type: string
+                          values:
+                            description: Values merged over the service's values on
+                              this cluster.
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                  required:
+                  - cluster
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - cluster
+                x-kubernetes-list-type: map
+              clusters:
+                description: Clusters selects the clusters the suite is installed
+                  on.
+                properties:
+                  names:
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  selector:
+                    description: |-
+                      A label selector is a label query over a set of resources. The result of matchLabels and
+                      matchExpressions are ANDed. An empty label selector matches all objects. A null
+                      label selector matches no objects.
+                    properties:
+                      matchExpressions:
+                        description: matchExpressions is a list of label selector
+                          requirements. The requirements are ANDed.
+                        items:
+                          description: |-
+                            A label selector requirement is a selector that contains values, a key, and an operator that
+                            relates the key and values.
+                          properties:
+                            key:
+                              description: key is the label key that the selector
+                                applies to.
+                              type: string
+                            operator:
+                              description: |-
+                                operator represents a key's relationship to a set of values.
+                                Valid operators are In, NotIn, Exists and DoesNotExist.
+                              type: string
+                            values:
+                              description: |-
+                                values is an array of string values. If the operator is In or NotIn,
+                                the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                the values array must be empty. This array is replaced during a strategic
+                                merge patch.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - key
+                          - operator
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      matchLabels:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                          map is equivalent to an element of matchExpressions, whose key field is "key", the
+                          operator is "In", and the values array contains only "value". The requirements are ANDed.
+                        type: object
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
+                x-kubernetes-validations:
+                - message: set exactly one of names and selector
+                  rule: has(self.names) != has(self.selector)
+              namespace:
+                description: Namespace the services are installed into. Defaults to
+                  primus-safe-dataplane.
+                type: string
+              params:
+                additionalProperties:
+                  type: string
+                description: Params are default parameters shared by all clusters,
+                  referenced in values as {{ .params.<name> }}.
+                type: object
+              paused:
+                description: Paused stops reconciling; nothing is installed, upgraded
+                  or uninstalled while it is true.
+                type: boolean
+              rollout:
+                description: Rollout controls the order of clusters on upgrade and
+                  the parallelism inside a cluster.
+                properties:
+                  maxParallelServices:
+                    description: MaxParallelServices is how many services of one layer
+                      are installed at once on a cluster. Defaults to 3.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  order:
+                    description: |-
+                      Order of clusters on upgrade; clusters not listed follow by name. Clusters are upgraded one at a time,
+                      and the rollout stops at the first cluster that fails.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
+              services:
+                description: Services of the suite. The install order follows dependsOn
+                  only.
+                items:
+                  properties:
+                    chart:
+                      description: Chart of the service. Changing the version upgrades
+                        the service.
+                      properties:
+                        plainHttp:
+                          type: boolean
+                        url:
+                          description: URL of the chart, e.g. oci://registry/primussafe/victoriametrics.
+                          minLength: 1
+                          type: string
+                        version:
+                          minLength: 1
+                          type: string
+                      required:
+                      - url
+                      - version
+                      type: object
+                    checks:
+                      description: Checks are read-only checks done before installing.
+                      properties:
+                        nodeLabels:
+                          description: NodeLabels that at least one node must carry.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        secrets:
+                          description: Secrets that must exist in the suite namespace.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        storageClass:
+                          description: StorageClass that must exist on the cluster.
+                          type: string
+                      type: object
+                    dependsOn:
+                      description: DependsOn lists the services that must be ready
+                        before this one is installed.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    enabled:
+                      description: Enabled defaults to true. A disabled service is
+                        not installed and must not be depended on.
+                      type: boolean
+                    jobs:
+                      description: |-
+                        Jobs run on the data-plane cluster, such as database migrations or CRD updates.
+                        A service is not ready until its jobs for the current install or upgrade have succeeded.
+                      items:
+                        properties:
+                          args:
+                            items:
+                              type: string
+                            type: array
+                          command:
+                            items:
+                              type: string
+                            type: array
+                          image:
+                            description: Image of the job, a Go template like values.
+                            type: string
+                          name:
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                            type: string
+                          runOn:
+                            description: RunOn says on which events the job runs.
+                              Jobs must be safe to run more than once.
+                            items:
+                              enum:
+                              - install
+                              - upgrade
+                              type: string
+                            minItems: 1
+                            type: array
+                            x-kubernetes-list-type: set
+                          timeout:
+                            type: string
+                        required:
+                        - image
+                        - name
+                        - runOn
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                    name:
+                      description: Name of the service, unique in the suite. It names
+                        the generated AddonTemplate and Addons.
+                      maxLength: 40
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    values:
+                      description: Values is the default helm values, a Go template
+                        over .params and the cluster.
+                      type: string
+                    wait:
+                      description: Wait lists what must be ready after the release
+                        is deployed before the service counts as ready.
+                      properties:
+                        for:
+                          items:
+                            enum:
+                            - pods
+                            - crds
+                            - workloads
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        timeout:
+                          description: Timeout for the whole wait. A service that
+                            is not ready by then counts as failed.
+                          type: string
+                      type: object
+                  required:
+                  - chart
+                  - name
+                  type: object
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+            required:
+            - clusters
+            - services
+            type: object
+          status:
+            properties:
+              clusters:
+                description: Clusters holds the progress on each selected cluster.
+                  The controller resumes from here after a restart.
+                items:
+                  properties:
+                    message:
+                      description: Message names the service that blocks the cluster,
+                        and why.
+                      type: string
+                    name:
+                      type: string
+                    phase:
+                      type: string
+                    services:
+                      items:
+                        properties:
+                          addon:
+                            description: Addon generated for the service on this cluster.
+                            type: string
+                          finishedAt:
+                            format: date-time
+                            type: string
+                          healthy:
+                            description: Healthy is taken from the Addon's Healthy
+                              condition; nil until the Addon reports it.
+                            type: boolean
+                          message:
+                            type: string
+                          name:
+                            type: string
+                          phase:
+                            type: string
+                          retries:
+                            description: Retries used since the last success.
+                            format: int32
+                            type: integer
+                          startedAt:
+                            format: date-time
+                            type: string
+                          version:
+                            description: Version of the chart installed on this cluster.
+                            type: string
+                        required:
+                        - name
+                        - phase
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                  required:
+                  - name
+                  - phase
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                format: int64
+                type: integer
+              templates:
+                description: Templates generated for the services.
+                items:
+                  properties:
+                    addonTemplate:
+                      type: string
+                    service:
+                      type: string
+                    version:
+                      type: string
+                  required:
+                  - addonTemplate
+                  - service
+                  - version
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - service
+                x-kubernetes-list-type: map
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

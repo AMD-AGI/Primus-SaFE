@@ -440,6 +440,11 @@ const (
 	AddonDefaultSkipClustersAnnotation = AddonPrefix + "default.skip-clusters"
 	// Marks an Addon whose chart was already installed in an adopted cluster by another release.
 	AddonPreinstalledAnnotation = AddonPrefix + "preinstalled"
+	// Set on the AddonTemplates and Addons an AddonSuite generates: the suite and the service they belong to.
+	AddonSuiteLabel   = AddonPrefix + "suite"
+	AddonServiceLabel = AddonPrefix + "service"
+	// Set on an AddonSuite to a cluster name to retry the failed services on that cluster; removed once picked up.
+	AddonSuiteRetryAnnotation = AddonPrefix + "suite.retry"
 
 	// model
 	ModelPrefix              = PrimusSafePrefix + "model."

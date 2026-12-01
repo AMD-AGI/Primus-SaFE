@@ -8,6 +8,8 @@ package v1
 
 type AddonExpansion interface{}
 
+type AddonSuiteExpansion interface{}
+
 type AddonTemplateExpansion interface{}
 
 type ClusterExpansion interface{}

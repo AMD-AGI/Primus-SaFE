@@ -18,6 +18,7 @@ rules:
   - amd.com
   resources:
   - addons
+  - addonsuites
   - addontemplates
   - clusters
   - faults
@@ -44,6 +45,7 @@ rules:
   - amd.com
   resources:
   - addons/status
+  - addonsuites/status
   - addontemplates/status
   - clusters/status
   - faults/status

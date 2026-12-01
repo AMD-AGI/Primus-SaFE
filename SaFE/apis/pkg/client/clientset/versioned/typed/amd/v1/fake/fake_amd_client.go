@@ -20,6 +20,10 @@ func (c *FakeAmdV1) Addons(namespace string) v1.AddonInterface {
 	return newFakeAddons(c, namespace)
 }
 
+func (c *FakeAmdV1) AddonSuites() v1.AddonSuiteInterface {
+	return newFakeAddonSuites(c)
+}
+
 func (c *FakeAmdV1) AddonTemplates(namespace string) v1.AddonTemplateInterface {
 	return newFakeAddonTemplates(c, namespace)
 }
