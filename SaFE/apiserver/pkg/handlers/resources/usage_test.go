@@ -355,7 +355,7 @@ func TestGetUsageWorkspaceAccess(t *testing.T) {
 	}{
 		{"admin", http.StatusOK, []string{"w-carol", "w-alice"}},
 		{"bob", http.StatusOK, []string{"w-carol", "w-alice"}},
-		{"alice", http.StatusOK, []string{"w-alice"}},
+		{"alice", http.StatusOK, []string{"w-carol", "w-alice"}},
 		{"dave", http.StatusForbidden, nil},
 	} {
 		t.Run(tc.user, func(t *testing.T) {

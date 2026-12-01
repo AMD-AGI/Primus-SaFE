@@ -99,16 +99,16 @@ func Test_getWorkload_MemberReadsRedactedSpec(t *testing.T) {
 	assert.ErrorContains(t, err, "not allowed to get")
 }
 
-// Test_authWorkloadAction_MemberStillCannotGet: reading the redacted spec does not extend the get
-// grant, which also authorizes pod logs, services and SSH/webshell on another member's workload.
-func Test_authWorkloadAction_MemberStillCannotGet(t *testing.T) {
+// Test_authWorkloadAction_MemberGets: a member holds get on another member's workload, which
+// authorizes its pod logs, services and SSH/webshell.
+func Test_authWorkloadAction_MemberGets(t *testing.T) {
 	h, member, _ := memberCloneHandler(t)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Set(common.UserId, member.Name)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/workloads/"+redactWorkload+"/pods/p/logs", nil)
 	w := generateWorkloadForAuth(redactWorkload, redactOwnerId, redactWorkspace, "test-cluster")
 	err := h.authWorkloadAction(c, w, v1.GetVerb, v1.WorkloadKind, member, h.accessController.GetRoles(c.Request.Context(), member))
-	assert.ErrorContains(t, err, "not allowed to get")
+	assert.NilError(t, err)
 }
 
 // Test_redactedEnvKey: a create request that still carries the mask for an env value is named,

@@ -75,20 +75,25 @@ func workloadExists(cli ctrlclient.Client, name string) bool {
 	return cli.Get(context.Background(), ctrlclient.ObjectKey{Name: name}, &v1.Workload{}) == nil
 }
 
-// Another member may neither read, stop nor delete a run; its owner and an admin may.
+// Another member may read a run but neither stop nor delete it; an outsider may do none of these;
+// its owner and an admin may do all.
 func TestOnlyTheOwnerAndAnAdminActOnARun(t *testing.T) {
 	for _, user := range []string{"u2", "outsider"} {
 		db := mockclient.NewMockInterface(gomock.NewController(t))
 		h, cli := submitHandler(t, db, nil)
 		withRun(t, db, cli)
 		code, body := call(h.GetRun, http.MethodGet, "/", user, "pt-1", nil)
-		require.Equal(t, http.StatusForbidden, code, "%s reads the run: %s", user, body)
+		if user == "u2" {
+			require.Equal(t, http.StatusOK, code, "a workspace member reads the run: %s", body)
+		} else {
+			require.Equal(t, http.StatusForbidden, code, "%s reads the run: %s", user, body)
+			code, body = call(h.ExportMetrics, http.MethodGet, "/", user, "pt-1", nil)
+			require.Equal(t, http.StatusForbidden, code, "%s exports the metrics: %s", user, body)
+		}
 		code, body = call(h.StopRun, http.MethodPost, "/", user, "pt-1", nil)
 		require.Equal(t, http.StatusForbidden, code, "%s stops the run: %s", user, body)
 		code, body = call(h.DeleteRun, http.MethodDelete, "/", user, "pt-1", nil)
 		require.Equal(t, http.StatusForbidden, code, "%s deletes the run: %s", user, body)
-		code, body = call(h.ExportMetrics, http.MethodGet, "/", user, "pt-1", nil)
-		require.Equal(t, http.StatusForbidden, code, "%s exports the metrics: %s", user, body)
 		require.True(t, workloadExists(cli, "pt-1"), "a refused stop leaves the workload")
 	}
 

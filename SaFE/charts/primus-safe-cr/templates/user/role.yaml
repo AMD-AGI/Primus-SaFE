@@ -67,10 +67,9 @@ rules:
     - update
     - delete
     - resume
-# Members create and list workloads in their workspaces but do not get another member's workload:
-# get authorizes its pod logs, service and SSH/webshell. The owner rule above keeps get for one's
-# own workloads. With list, a member reads another member's workload spec to clone it: images and
-# entry points as stored, credential env values masked, no secrets.
+# Members create, get and list the workloads of their workspaces: get covers another member's
+# workload, its pod logs, service and SSH/webshell. Credential env values stay masked and secrets
+# omitted for anyone but the owner and system administrators.
 - resources:
     - workload
     - workload/low-priority
@@ -80,6 +79,7 @@ rules:
     - workspace-user
   verbs:
     - create
+    - get
     - list
 # Members read the nodes of their workspaces and change none of them. Changing a node (taints,
 # labels, flavor, address, provisioning retry, delete) takes a role that grants it on every node,
