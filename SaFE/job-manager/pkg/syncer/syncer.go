@@ -128,6 +128,11 @@ func SetupSyncerController(ctx context.Context, mgr manager.Manager) error {
 	if err := mgr.Add(&clusterClientSetsMaintainer{r: r}); err != nil {
 		return err
 	}
+	if commonconfig.IsExternalExecutionEnable() {
+		if err := mgr.Add(newExternalReconciler(r)); err != nil {
+			return err
+		}
+	}
 
 	err := ctrlruntime.NewControllerManagedBy(mgr).
 		For(&v1.Cluster{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).

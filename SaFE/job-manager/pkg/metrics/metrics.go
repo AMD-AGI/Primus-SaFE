@@ -165,7 +165,176 @@ var (
 		Name: "safe_external_pod_force_delete_total",
 		Help: "Total external pods force-deleted because they were still there after the grace delay.",
 	}, []string{"cluster"})
+
+	// ExternalReconcileLastSuccess is when the reconciliation of an external
+	// cluster last completed. A pass that fails leaves it, and every other
+	// reconciliation series, as the last successful pass set them.
+	ExternalReconcileLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_reconcile_last_success_timestamp_seconds",
+		Help: "Unix time of the last successful reconciliation of an external cluster.",
+	}, []string{"cluster"})
+
+	// ExternalDataplanePods counts the workload pods an external cluster holds,
+	// as listed from its apiserver.
+	ExternalDataplanePods = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_dataplane_pods",
+		Help: "Workload pods listed from an external cluster, by workspace and phase.",
+	}, []string{"cluster", "workspace", "phase"})
+
+	// ExternalPodStateMismatch counts the pods on which an external cluster and
+	// the pod records of SaFE disagree for longer than the settle time of the kind.
+	ExternalPodStateMismatch = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_pod_state_mismatch",
+		Help: "Pods on which an external cluster and the SaFE pod records disagree, by workspace and kind.",
+	}, []string{"cluster", "workspace", "kind"})
+
+	// ExternalOrphans counts the objects in an external cluster whose workload
+	// has ended or no longer exists.
+	ExternalOrphans = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_orphans",
+		Help: "Objects in an external cluster whose workload has ended or no longer exists, by kind.",
+	}, []string{"cluster", "kind"})
+
+	// ExternalBudgetGPU sums the GPUs requested by the pods of an external
+	// workspace that are not done: running ones are bound to a node, waiting
+	// ones hold budget while they wait for one.
+	ExternalBudgetGPU = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_budget_gpu",
+		Help: "GPUs requested by the unfinished pods of an external workspace, by state (running/waiting).",
+	}, []string{"cluster", "workspace", "state"})
+
+	// ExternalIdleNodes counts the virtual nodes of an external workspace that
+	// carry no unfinished workload pod.
+	ExternalIdleNodes = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_idle_nodes",
+		Help: "Virtual nodes of an external workspace that carry no unfinished workload pod.",
+	}, []string{"cluster", "workspace"})
+
+	// ExternalNodeIdleOldestSeconds is how long the longest idle virtual node of
+	// an external workspace has carried no workload pod, as far as the objects show.
+	ExternalNodeIdleOldestSeconds = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_node_idle_oldest_seconds",
+		Help: "Seconds the longest idle virtual node of an external workspace has carried no workload pod.",
+	}, []string{"cluster", "workspace"})
 )
+
+// Values of the kind label of safe_external_pod_state_mismatch.
+const (
+	MismatchMissingInSafe = "missing_in_safe"
+	MismatchMissingInVK   = "missing_in_vk"
+	MismatchPhaseDiff     = "phase_diff"
+)
+
+// Values of the kind label of safe_external_orphans.
+const (
+	OrphanPod                 = "pod"
+	OrphanProvisioningRequest = "provisioning_request"
+	OrphanPodTemplate         = "pod_template"
+)
+
+// Values of the state label of safe_external_budget_gpu.
+const (
+	BudgetRunning = "running"
+	BudgetWaiting = "waiting"
+)
+
+var (
+	mismatchKinds = []string{MismatchMissingInSafe, MismatchMissingInVK, MismatchPhaseDiff}
+	orphanKinds   = []string{OrphanPod, OrphanProvisioningRequest, OrphanPodTemplate}
+	budgetStates  = []string{BudgetRunning, BudgetWaiting}
+	podPhases     = []string{"Pending", "Running", "Succeeded", "Failed", "Unknown"}
+)
+
+// PodPhaseLabel bounds a pod phase to the five phases Kubernetes defines; an
+// empty or any other value becomes Unknown.
+func PodPhaseLabel(phase string) string {
+	for _, p := range podPhases {
+		if p == phase {
+			return p
+		}
+	}
+	return "Unknown"
+}
+
+// ExternalWorkspaceReport is what one reconciliation pass found for one
+// external workspace. Pods is keyed by PodPhaseLabel, Mismatch by mismatch
+// kind and BudgetGPU by budget state.
+type ExternalWorkspaceReport struct {
+	Pods       map[string]int
+	Mismatch   map[string]int
+	BudgetGPU  map[string]int64
+	IdleNodes  int
+	IdleOldest time.Duration
+}
+
+// ExternalClusterReport is what one reconciliation pass found for one external
+// cluster: a report per external workspace, and the orphans by kind.
+type ExternalClusterReport struct {
+	Workspaces map[string]*ExternalWorkspaceReport
+	Orphans    map[string]int
+}
+
+// NewExternalClusterReport returns an empty report for the given workspaces.
+func NewExternalClusterReport(workspaces map[string]struct{}) *ExternalClusterReport {
+	report := &ExternalClusterReport{
+		Workspaces: make(map[string]*ExternalWorkspaceReport, len(workspaces)),
+		Orphans:    map[string]int{},
+	}
+	for ws := range workspaces {
+		report.Workspaces[ws] = &ExternalWorkspaceReport{
+			Pods:      map[string]int{},
+			Mismatch:  map[string]int{},
+			BudgetGPU: map[string]int64{},
+		}
+	}
+	return report
+}
+
+// SetExternalClusterReport publishes a successful pass. Every combination of
+// a workspace of the report with each phase, kind and state is set, to zero
+// when nothing was found, so a value that drops to zero is reported as zero.
+func SetExternalClusterReport(cluster string, report *ExternalClusterReport, at time.Time) {
+	for ws, r := range report.Workspaces {
+		for _, phase := range podPhases {
+			ExternalDataplanePods.WithLabelValues(cluster, ws, phase).Set(float64(r.Pods[phase]))
+		}
+		for _, kind := range mismatchKinds {
+			ExternalPodStateMismatch.WithLabelValues(cluster, ws, kind).Set(float64(r.Mismatch[kind]))
+		}
+		for _, state := range budgetStates {
+			ExternalBudgetGPU.WithLabelValues(cluster, ws, state).Set(float64(r.BudgetGPU[state]))
+		}
+		ExternalIdleNodes.WithLabelValues(cluster, ws).Set(float64(r.IdleNodes))
+		ExternalNodeIdleOldestSeconds.WithLabelValues(cluster, ws).Set(r.IdleOldest.Seconds())
+	}
+	for _, kind := range orphanKinds {
+		ExternalOrphans.WithLabelValues(cluster, kind).Set(float64(report.Orphans[kind]))
+	}
+	ExternalReconcileLastSuccess.WithLabelValues(cluster).Set(float64(at.Unix()))
+}
+
+// DeleteExternalWorkspaceSeries removes the reconciliation series of a
+// workspace that is no longer external on the cluster.
+func DeleteExternalWorkspaceSeries(cluster, workspace string) {
+	labels := prometheus.Labels{"cluster": cluster, "workspace": workspace}
+	ExternalDataplanePods.DeletePartialMatch(labels)
+	ExternalPodStateMismatch.DeletePartialMatch(labels)
+	ExternalBudgetGPU.DeletePartialMatch(labels)
+	ExternalIdleNodes.DeletePartialMatch(labels)
+	ExternalNodeIdleOldestSeconds.DeletePartialMatch(labels)
+}
+
+// DeleteExternalReconcileSeries removes every reconciliation series of a cluster.
+func DeleteExternalReconcileSeries(cluster string) {
+	labels := prometheus.Labels{"cluster": cluster}
+	ExternalReconcileLastSuccess.DeletePartialMatch(labels)
+	ExternalDataplanePods.DeletePartialMatch(labels)
+	ExternalPodStateMismatch.DeletePartialMatch(labels)
+	ExternalOrphans.DeletePartialMatch(labels)
+	ExternalBudgetGPU.DeletePartialMatch(labels)
+	ExternalIdleNodes.DeletePartialMatch(labels)
+	ExternalNodeIdleOldestSeconds.DeletePartialMatch(labels)
+}
 
 // Values a bounded label takes when the value read from an object is empty or
 // not admitted.
@@ -293,6 +462,7 @@ func DeleteClusterSeries(cluster string) {
 	ExternalDisruptionTotal.DeletePartialMatch(labels)
 	ExternalPodDeleteSeconds.DeletePartialMatch(labels)
 	ExternalPodForceDeleteTotal.DeletePartialMatch(labels)
+	DeleteExternalReconcileSeries(cluster)
 }
 
 // ObserveCICDFailureEnrichment records one enrichment lookup. It matches the
@@ -328,5 +498,12 @@ func init() {
 		ExternalDisruptionTotal,
 		ExternalPodDeleteSeconds,
 		ExternalPodForceDeleteTotal,
+		ExternalReconcileLastSuccess,
+		ExternalDataplanePods,
+		ExternalPodStateMismatch,
+		ExternalOrphans,
+		ExternalBudgetGPU,
+		ExternalIdleNodes,
+		ExternalNodeIdleOldestSeconds,
 	)
 }

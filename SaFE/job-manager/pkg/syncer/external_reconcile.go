@@ -1,0 +1,618 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package syncer
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
+)
+
+const (
+	// externalReconcileInterval is the period of the reconciliation.
+	externalReconcileInterval = time.Minute
+	// externalReconcileTimeout bounds the reads of one pass for one cluster.
+	externalReconcileTimeout = 30 * time.Second
+	// externalListPageSize is the page size of each list sent to a data plane.
+	externalListPageSize = 500
+
+	// missingInSafeSettle is how old a pod must be before the lack of a record
+	// of it counts: the add event writes the record within seconds.
+	missingInSafeSettle = 30 * time.Second
+	// missingInVKSettle and phaseDiffSettle are how long a record without its
+	// pod, or a pod whose phase its record does not show, must have been seen
+	// before it counts. Both are seen only from pass to pass, so with them a
+	// disagreement counts once two passes a period apart have seen it: a
+	// delete or a phase change in flight is applied by then.
+	missingInVKSettle = 30 * time.Second
+	phaseDiffSettle   = 30 * time.Second
+	// orphanSettle is how long an object of an ended or missing workload must
+	// have been seen before it counts: teardown deletes the objects, and a
+	// pod that does not go is force-deleted after ForceDeleteDelaySeconds.
+	orphanSettle = 2 * time.Minute
+)
+
+var externalProvisioningRequestGVR = schema.GroupVersionResource{
+	Group: "autoscaling.x-k8s.io", Version: "v1", Resource: "provisioningrequests",
+}
+
+// externalReconciler periodically lists each external cluster through its
+// apiserver, not the informer cache, compares what it finds with what SaFE
+// holds, and publishes the result as safe_external_* gauges. It is a second
+// view that does not depend on the event stream, and it only reads: it never
+// creates, changes or deletes an object, a workload status or a database row.
+type externalReconciler struct {
+	r   *SyncerReconciler
+	now func() time.Time
+	// listProvisioningRequests lists the ProvisioningRequests of a cluster.
+	listProvisioningRequests func(ctx context.Context, clientSets *ClusterClientSets) ([]objectRef, error)
+	// clusters holds, per external cluster, what passes carry to the next one.
+	clusters map[string]*externalClusterState
+}
+
+// externalClusterState is what the passes over one cluster remember.
+type externalClusterState struct {
+	// workspaces are the workspaces the last successful pass reported.
+	workspaces map[string]struct{}
+	// firstSeen is when each disagreement that has a settle time was first seen.
+	firstSeen map[string]time.Time
+	// busyAt is, per node, the last pass that saw a workload pod on it.
+	busyAt map[string]time.Time
+}
+
+// objectRef is the part of a data-plane object the reconciliation reads.
+type objectRef struct {
+	namespace  string
+	name       string
+	uid        string
+	workloadId string
+}
+
+// dataPlaneObjects is what one pass lists from a cluster.
+type dataPlaneObjects struct {
+	pods                 []corev1.Pod
+	nodes                []corev1.Node
+	podTemplates         []objectRef
+	provisioningRequests []objectRef
+}
+
+// workloadView is what the reconciliation reads of a SaFE workload.
+type workloadView struct {
+	workspace string
+	ended     bool
+	// records are the pod records of a workload that has not ended.
+	records []v1.WorkloadPod
+}
+
+func newExternalReconciler(r *SyncerReconciler) *externalReconciler {
+	return &externalReconciler{
+		r:                        r,
+		now:                      time.Now,
+		listProvisioningRequests: listProvisioningRequests,
+		clusters:                 map[string]*externalClusterState{},
+	}
+}
+
+// Start implements manager.Runnable.
+func (e *externalReconciler) Start(ctx context.Context) error {
+	ticker := time.NewTicker(externalReconcileInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			e.runOnce(ctx)
+		}
+	}
+}
+
+// NeedLeaderElection implements manager.LeaderElectionRunnable.
+func (e *externalReconciler) NeedLeaderElection() bool {
+	return true
+}
+
+// runOnce reconciles every cluster that hosts an external workspace, and
+// removes the series of a cluster that no longer does.
+func (e *externalReconciler) runOnce(ctx context.Context) {
+	workspaceList := &v1.WorkspaceList{}
+	if err := e.r.List(ctx, workspaceList); err != nil {
+		klog.ErrorS(err, "failed to list workspaces for external reconciliation")
+		return
+	}
+	clusters := map[string]map[string]struct{}{}
+	for i := range workspaceList.Items {
+		ws := &workspaceList.Items[i]
+		if !v1.IsExternalWorkspace(ws) || ws.Spec.Cluster == "" {
+			continue
+		}
+		if clusters[ws.Spec.Cluster] == nil {
+			clusters[ws.Spec.Cluster] = map[string]struct{}{}
+		}
+		clusters[ws.Spec.Cluster][ws.Name] = struct{}{}
+	}
+	for cluster := range e.clusters {
+		if _, ok := clusters[cluster]; !ok {
+			e.forgetCluster(cluster)
+		}
+	}
+	for cluster, workspaces := range clusters {
+		e.reconcileCluster(ctx, cluster, workspaces)
+	}
+}
+
+// forgetCluster removes the series and the state of a cluster.
+func (e *externalReconciler) forgetCluster(cluster string) {
+	jmmetrics.DeleteExternalReconcileSeries(cluster)
+	delete(e.clusters, cluster)
+}
+
+// reconcileCluster runs one pass over one cluster. A pass that fails at any
+// read publishes nothing, so the series keep the last successful pass.
+func (e *externalReconciler) reconcileCluster(ctx context.Context, cluster string, workspaces map[string]struct{}) {
+	clientSets, err := GetClusterClientSets(e.r.clusterClientSets, cluster)
+	if err != nil {
+		// The cluster has no client: it was removed, or is not set up yet.
+		e.forgetCluster(cluster)
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, externalReconcileTimeout)
+	defer cancel()
+	objs, err := e.listDataPlane(ctx, clientSets)
+	if err != nil {
+		klog.ErrorS(err, "failed to list external cluster for reconciliation", "cluster", cluster)
+		return
+	}
+	workloads, err := e.listWorkloads(ctx, cluster, workspaces, objs)
+	if err != nil {
+		klog.ErrorS(err, "failed to read workloads for external reconciliation", "cluster", cluster)
+		return
+	}
+	state := e.clusters[cluster]
+	if state == nil {
+		state = &externalClusterState{}
+		e.clusters[cluster] = state
+	}
+	now := e.now()
+	report := state.compare(now, workspaces, objs, workloads)
+	jmmetrics.SetExternalClusterReport(cluster, report, now)
+	for ws := range state.workspaces {
+		if _, ok := workspaces[ws]; !ok {
+			jmmetrics.DeleteExternalWorkspaceSeries(cluster, ws)
+		}
+	}
+	state.workspaces = workspaces
+}
+
+// listDataPlane lists, in pages, the workload pods, the virtual nodes, and the
+// PodTemplates and ProvisioningRequests of workloads of a cluster.
+func (e *externalReconciler) listDataPlane(ctx context.Context, clientSets *ClusterClientSets) (*dataPlaneObjects, error) {
+	factory := clientSets.ClientFactory()
+	if factory == nil || factory.ClientSet() == nil || !factory.IsValid() {
+		return nil, fmt.Errorf("the client of the cluster is not valid")
+	}
+	cs := factory.ClientSet()
+	objs := &dataPlaneObjects{}
+	err := listPages(v1.WorkloadIdLabel, func(opts metav1.ListOptions) (string, error) {
+		list, err := cs.CoreV1().Pods(corev1.NamespaceAll).List(ctx, opts)
+		if err != nil {
+			return "", err
+		}
+		objs.pods = append(objs.pods, list.Items...)
+		return list.Continue, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = listPages(v1.VirtualKubeletTypeLabelKey+"="+v1.VirtualKubeletTypeLabelValue,
+		func(opts metav1.ListOptions) (string, error) {
+			list, err := cs.CoreV1().Nodes().List(ctx, opts)
+			if err != nil {
+				return "", err
+			}
+			objs.nodes = append(objs.nodes, list.Items...)
+			return list.Continue, nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	err = listPages(v1.WorkloadIdLabel, func(opts metav1.ListOptions) (string, error) {
+		list, err := cs.CoreV1().PodTemplates(corev1.NamespaceAll).List(ctx, opts)
+		if err != nil {
+			return "", err
+		}
+		for i := range list.Items {
+			objs.podTemplates = append(objs.podTemplates, objectRefOf(&list.Items[i].ObjectMeta))
+		}
+		return list.Continue, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if objs.provisioningRequests, err = e.listProvisioningRequests(ctx, clientSets); err != nil {
+		return nil, err
+	}
+	return objs, nil
+}
+
+// listProvisioningRequests lists the ProvisioningRequests of workloads of a
+// cluster. A cluster without the ProvisioningRequest API has none.
+func listProvisioningRequests(ctx context.Context, clientSets *ClusterClientSets) ([]objectRef, error) {
+	dyn := clientSets.ClientFactory().DynamicClient()
+	if dyn == nil {
+		return nil, fmt.Errorf("the cluster has no dynamic client")
+	}
+	var refs []objectRef
+	err := listPages(v1.WorkloadIdLabel, func(opts metav1.ListOptions) (string, error) {
+		list, err := dyn.Resource(externalProvisioningRequestGVR).Namespace(metav1.NamespaceAll).List(ctx, opts)
+		if err != nil {
+			return "", err
+		}
+		for i := range list.Items {
+			item := &list.Items[i]
+			refs = append(refs, objectRef{
+				namespace:  item.GetNamespace(),
+				name:       item.GetName(),
+				uid:        string(item.GetUID()),
+				workloadId: v1.GetWorkloadId(item),
+			})
+		}
+		return list.GetContinue(), nil
+	})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	return refs, err
+}
+
+// listPages sends list with selector, one page of externalListPageSize at a
+// time, until it returns no continue token.
+func listPages(selector string, list func(metav1.ListOptions) (string, error)) error {
+	opts := metav1.ListOptions{LabelSelector: selector, Limit: externalListPageSize}
+	for {
+		next, err := list(opts)
+		if err != nil {
+			return err
+		}
+		if next == "" {
+			return nil
+		}
+		opts.Continue = next
+	}
+}
+
+func objectRefOf(meta *metav1.ObjectMeta) objectRef {
+	return objectRef{
+		namespace:  meta.Namespace,
+		name:       meta.Name,
+		uid:        string(meta.UID),
+		workloadId: v1.GetWorkloadId(meta),
+	}
+}
+
+// listWorkloads reads the workloads of a cluster and those the listed objects
+// name, keyed by name. A workload that does not exist has a nil entry.
+func (e *externalReconciler) listWorkloads(ctx context.Context, cluster string,
+	workspaces map[string]struct{}, objs *dataPlaneObjects) (map[string]*workloadView, error) {
+	list := &v1.WorkloadList{}
+	if err := e.r.List(ctx, list, client.MatchingLabels{v1.ClusterIdLabel: cluster}); err != nil {
+		return nil, err
+	}
+	views := make(map[string]*workloadView, len(list.Items))
+	for i := range list.Items {
+		view, err := e.viewOf(ctx, &list.Items[i], workspaces)
+		if err != nil {
+			return nil, err
+		}
+		views[list.Items[i].Name] = view
+	}
+	named := make([]string, 0, len(objs.pods))
+	for i := range objs.pods {
+		named = append(named, v1.GetWorkloadId(&objs.pods[i]))
+	}
+	for _, refs := range [][]objectRef{objs.podTemplates, objs.provisioningRequests} {
+		for _, ref := range refs {
+			named = append(named, ref.workloadId)
+		}
+	}
+	for _, name := range named {
+		if _, ok := views[name]; ok || name == "" {
+			continue
+		}
+		w := &v1.Workload{}
+		if err := e.r.Get(ctx, client.ObjectKey{Name: name}, w); err != nil {
+			if apierrors.IsNotFound(err) {
+				views[name] = nil
+				continue
+			}
+			return nil, err
+		}
+		view, err := e.viewOf(ctx, w, workspaces)
+		if err != nil {
+			return nil, err
+		}
+		views[name] = view
+	}
+	return views, nil
+}
+
+// viewOf reads a workload, with the pod records SaFE holds for it when it is
+// in one of workspaces and has not ended: in the database when its status is
+// offloaded there (see hydrateWorkloadStatusFromDB), in its status otherwise.
+func (e *externalReconciler) viewOf(ctx context.Context, w *v1.Workload,
+	workspaces map[string]struct{}) (*workloadView, error) {
+	view := &workloadView{workspace: w.Spec.Workspace, ended: w.IsEnd()}
+	if _, ok := workspaces[view.workspace]; !ok || view.ended {
+		return view, nil
+	}
+	hydrated := w.DeepCopy()
+	if err := e.r.hydrateWorkloadStatusFromDB(ctx, w.Name, hydrated); err != nil {
+		return nil, err
+	}
+	view.records = hydrated.Status.Pods
+	return view, nil
+}
+
+// finding is one disagreement or orphan a pass found.
+type finding struct {
+	kind      string
+	orphan    bool
+	workspace string
+	// since is when it began as the objects show, zero when only the passes
+	// that saw it tell.
+	since time.Time
+}
+
+func settleOf(f *finding) time.Duration {
+	if f.orphan {
+		return orphanSettle
+	}
+	switch f.kind {
+	case jmmetrics.MismatchMissingInSafe:
+		return missingInSafeSettle
+	case jmmetrics.MismatchMissingInVK:
+		return missingInVKSettle
+	default:
+		return phaseDiffSettle
+	}
+}
+
+// compare builds the report of one pass over a cluster from what was listed
+// from it and what SaFE holds, and carries what the next pass needs.
+func (s *externalClusterState) compare(now time.Time, workspaces map[string]struct{},
+	objs *dataPlaneObjects, workloads map[string]*workloadView) *jmmetrics.ExternalClusterReport {
+	report := jmmetrics.NewExternalClusterReport(workspaces)
+	findings := map[string]*finding{}
+	busy := map[string]bool{}
+	lastEnd := map[string]time.Time{}
+	matched := map[string]map[string]bool{}
+
+	for i := range objs.pods {
+		pod := &objs.pods[i]
+		done := isPodDone(pod)
+		if node := pod.Spec.NodeName; node != "" {
+			if !done {
+				busy[node] = true
+			} else if end := podEndTime(pod); end.After(lastEnd[node]) {
+				lastEnd[node] = end
+			}
+		}
+		ws := report.Workspaces[pod.Namespace]
+		if ws == nil {
+			continue
+		}
+		ws.Pods[jmmetrics.PodPhaseLabel(string(pod.Status.Phase))]++
+		if !done {
+			if pod.Spec.NodeName != "" {
+				ws.BudgetGPU[jmmetrics.BudgetRunning] += podGPURequest(pod)
+			} else {
+				ws.BudgetGPU[jmmetrics.BudgetWaiting] += podGPURequest(pod)
+			}
+		}
+		workloadId := v1.GetWorkloadId(pod)
+		view := workloads[workloadId]
+		if view == nil || view.ended {
+			findings["orphan/pod/"+pod.Namespace+"/"+pod.Name+"/"+string(pod.UID)] =
+				&finding{kind: jmmetrics.OrphanPod, orphan: true}
+			continue
+		}
+		record := recordOfPod(view.records, pod)
+		if record != nil {
+			if matched[workloadId] == nil {
+				matched[workloadId] = map[string]bool{}
+			}
+			matched[workloadId][record.PodId] = true
+		}
+		if !pod.DeletionTimestamp.IsZero() {
+			continue
+		}
+		key := pod.Namespace + "/" + pod.Name + "/" + string(pod.UID)
+		switch {
+		case record == nil:
+			findings[jmmetrics.MismatchMissingInSafe+"/"+key] = &finding{
+				kind: jmmetrics.MismatchMissingInSafe, workspace: pod.Namespace, since: pod.CreationTimestamp.Time}
+		case isPhaseDiff(record, pod):
+			findings[jmmetrics.MismatchPhaseDiff+"/"+key] = &finding{
+				kind: jmmetrics.MismatchPhaseDiff, workspace: pod.Namespace}
+		}
+	}
+
+	for workloadId, view := range workloads {
+		if view == nil || view.ended {
+			continue
+		}
+		if _, ok := report.Workspaces[view.workspace]; !ok {
+			continue
+		}
+		for i := range view.records {
+			record := &view.records[i]
+			if matched[workloadId][record.PodId] || v1.IsPodTerminated(record) || record.EndTime != "" {
+				continue
+			}
+			findings[jmmetrics.MismatchMissingInVK+"/"+workloadId+"/"+record.PodId+"/"+record.PodUid] = &finding{
+				kind: jmmetrics.MismatchMissingInVK, workspace: view.workspace}
+		}
+	}
+
+	for _, group := range []struct {
+		kind string
+		refs []objectRef
+	}{
+		{jmmetrics.OrphanPodTemplate, objs.podTemplates},
+		{jmmetrics.OrphanProvisioningRequest, objs.provisioningRequests},
+	} {
+		for _, ref := range group.refs {
+			if _, ok := report.Workspaces[ref.namespace]; !ok {
+				continue
+			}
+			if view := workloads[ref.workloadId]; view != nil && !view.ended {
+				continue
+			}
+			findings["orphan/"+group.kind+"/"+ref.namespace+"/"+ref.name+"/"+ref.uid] =
+				&finding{kind: group.kind, orphan: true}
+		}
+	}
+
+	firstSeen := make(map[string]time.Time, len(findings))
+	for key, f := range findings {
+		since := f.since
+		if since.IsZero() {
+			since = now
+			if at, ok := s.firstSeen[key]; ok {
+				since = at
+			}
+			firstSeen[key] = since
+		}
+		if now.Sub(since) < settleOf(f) {
+			continue
+		}
+		if f.orphan {
+			report.Orphans[f.kind]++
+		} else {
+			report.Workspaces[f.workspace].Mismatch[f.kind]++
+		}
+	}
+	s.firstSeen = firstSeen
+	s.countIdleNodes(now, report, objs.nodes, busy, lastEnd)
+	return report
+}
+
+// countIdleNodes counts the virtual nodes of each workspace that carry no
+// unfinished workload pod, and how long the longest idle of them has been so:
+// since the latest of its creation, the end of the last workload pod listed on
+// it, and the last pass that saw a workload pod on it. A pod deleted before a
+// pass saw it leaves no trace, so the time is an upper bound.
+func (s *externalClusterState) countIdleNodes(now time.Time, report *jmmetrics.ExternalClusterReport,
+	nodes []corev1.Node, busy map[string]bool, lastEnd map[string]time.Time) {
+	busyAt := make(map[string]time.Time, len(nodes))
+	for i := range nodes {
+		node := &nodes[i]
+		if v1.ExternalProviderFromLabels(node.Labels) == "" {
+			continue
+		}
+		ws := report.Workspaces[v1.ExternalWorkspaceIDFromLabels(node.Labels)]
+		if ws == nil {
+			continue
+		}
+		if busy[node.Name] {
+			busyAt[node.Name] = now
+			continue
+		}
+		since := node.CreationTimestamp.Time
+		if end := lastEnd[node.Name]; end.After(since) {
+			since = end
+		}
+		if at, ok := s.busyAt[node.Name]; ok {
+			busyAt[node.Name] = at
+			if at.After(since) {
+				since = at
+			}
+		}
+		ws.IdleNodes++
+		if idle := now.Sub(since); idle > ws.IdleOldest {
+			ws.IdleOldest = idle
+		}
+	}
+	s.busyAt = busyAt
+}
+
+// isPodDone reports whether a pod has reached a terminal phase.
+func isPodDone(pod *corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+}
+
+// recordOfPod returns the record of a pod: of its name, and of its uid when
+// the record carries one.
+func recordOfPod(records []v1.WorkloadPod, pod *corev1.Pod) *v1.WorkloadPod {
+	for i := range records {
+		r := &records[i]
+		if r.PodId == pod.Name && (r.PodUid == "" || r.PodUid == string(pod.UID)) {
+			return r
+		}
+	}
+	return nil
+}
+
+// isPhaseDiff reports whether a record shows another phase than its pod has.
+// A record without a phase says nothing, and an ended pod is not told apart
+// from an ended record (Stopped is SaFE's word for a pod taken away).
+func isPhaseDiff(record *v1.WorkloadPod, pod *corev1.Pod) bool {
+	if record.Phase == "" || record.Phase == pod.Status.Phase {
+		return false
+	}
+	return !(isPodDone(pod) && v1.IsPodTerminated(record))
+}
+
+// podEndTime returns when the last container of an ended pod finished, zero
+// when its statuses do not say.
+func podEndTime(pod *corev1.Pod) time.Time {
+	var end time.Time
+	for i := range pod.Status.ContainerStatuses {
+		if t := pod.Status.ContainerStatuses[i].State.Terminated; t != nil && t.FinishedAt.After(end) {
+			end = t.FinishedAt.Time
+		}
+	}
+	return end
+}
+
+// podGPURequest returns the GPUs a pod requests: the sum over its containers,
+// or the largest init container request when that is larger. A container that
+// sets only a limit of an extended resource requests that limit.
+func podGPURequest(pod *corev1.Pod) int64 {
+	var total int64
+	for i := range pod.Spec.Containers {
+		total += containerGPU(&pod.Spec.Containers[i])
+	}
+	for i := range pod.Spec.InitContainers {
+		if n := containerGPU(&pod.Spec.InitContainers[i]); n > total {
+			total = n
+		}
+	}
+	return total
+}
+
+func containerGPU(c *corev1.Container) int64 {
+	var n int64
+	for _, name := range []corev1.ResourceName{common.AmdGpu, common.NvidiaGpu} {
+		if q, ok := c.Resources.Requests[name]; ok {
+			n += q.Value()
+		} else if q, ok := c.Resources.Limits[name]; ok {
+			n += q.Value()
+		}
+	}
+	return n
+}
