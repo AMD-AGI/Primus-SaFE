@@ -23,6 +23,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
+	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
@@ -224,7 +225,8 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 }
 
 // listUserExemptions returns, per user id, the workspaces where the user is exempt from the
-// low utilization policy. A failed list exempts nobody for the round.
+// low utilization policy: the workspaces where the user is an important user or a manager. A
+// failed list exempts nobody for the round.
 func (r *LowUtilizationController) listUserExemptions(ctx context.Context) map[string]map[string]bool {
 	users := &v1.UserList{}
 	if err := r.List(ctx, users); err != nil {
@@ -234,13 +236,7 @@ func (r *LowUtilizationController) listUserExemptions(ctx context.Context) map[s
 	exempt := make(map[string]map[string]bool)
 	for i := range users.Items {
 		u := &users.Items[i]
-		if u.Spec.LowUtilization == nil {
-			continue
-		}
-		for workspace, scope := range u.Spec.LowUtilization.Workspaces {
-			if !scope.Exempt {
-				continue
-			}
+		for _, workspace := range append(commonuser.GetImportantWorkspace(u), commonuser.GetManagedWorkspace(u)...) {
 			if exempt[u.Name] == nil {
 				exempt[u.Name] = make(map[string]bool)
 			}

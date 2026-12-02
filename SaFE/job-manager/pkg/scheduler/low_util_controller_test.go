@@ -26,6 +26,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
+	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
 
 var lowUtilTestNow = time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
@@ -537,13 +538,12 @@ func TestLowUtilSkipsExemptAndUnmatchedWorkloads(t *testing.T) {
 	assert.Assert(t, !marked)
 }
 
-// lowUtilExemptUser is a user exempt from the low utilization policy in the given workspaces.
+// lowUtilExemptUser is an important user, and so exempt from the low utilization policy, in the
+// given workspaces.
 func lowUtilExemptUser(name string, workspaces ...string) *v1.User {
 	u := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	u.Spec.LowUtilization = &v1.UserLowUtilization{Workspaces: map[string]v1.UserLowUtilizationScope{}}
-	for _, ws := range workspaces {
-		u.Spec.LowUtilization.Workspaces[ws] = v1.UserLowUtilizationScope{Exempt: true}
-	}
+	commonuser.AssignWorkspace(u, workspaces...)
+	commonuser.AssignImportantWorkspace(u, workspaces...)
 	return u
 }
 
@@ -558,22 +558,26 @@ func TestLowUtilSkipsUserExemptOwnerOnlyInThatWorkspace(t *testing.T) {
 	ws2 := lowUtilTestWorkspace(lowUtilPolicy(v1.LowUtilizationAverage))
 	ws2.Name = "ws2"
 	notExempt := lowUtilExemptUser("bob")
-	notExempt.Spec.LowUtilization.Workspaces["ws"] = v1.UserLowUtilizationScope{}
+	commonuser.AssignWorkspace(notExempt, "ws")
+	manager := lowUtilExemptUser("carol")
+	commonuser.AssignManagedWorkspace(manager, "ws")
 	src := &fakeGPUWindow{windows: map[string]robustclient.WorkloadGPUWindow{
 		"exempt-uid":     gpuWindow("exempt-uid", 1, 60),
 		"other-ws-uid":   gpuWindow("other-ws-uid", 1, 60),
 		"other-user-uid": gpuWindow("other-user-uid", 1, 60),
+		"manager-uid":    gpuWindow("manager-uid", 1, 60),
 	}}
 	r, cl, _ := newLowUtilTestController(t, src,
 		lowUtilTestWorkspace(lowUtilPolicy(v1.LowUtilizationAverage)), ws2,
-		lowUtilExemptUser("alice", "ws"), notExempt,
+		lowUtilExemptUser("alice", "ws"), notExempt, manager,
 		lowUtilOwnedWorkload("exempt", "alice", "ws"),
 		lowUtilOwnedWorkload("other-ws", "alice", "ws2"),
-		lowUtilOwnedWorkload("other-user", "bob", "ws"))
+		lowUtilOwnedWorkload("other-user", "bob", "ws"),
+		lowUtilOwnedWorkload("manager", "carol", "ws"))
 
 	r.runOnce(context.Background())
 
-	for name, detected := range map[string]bool{"exempt": false, "other-ws": true, "other-user": true} {
+	for name, detected := range map[string]bool{"exempt": false, "other-ws": true, "other-user": true, "manager": false} {
 		got, err := getLowUtilWorkload(t, cl, name)
 		assert.NilError(t, err)
 		_, marked := got.Annotations[v1.WorkloadLowUtilDetectedAtAnnotation]

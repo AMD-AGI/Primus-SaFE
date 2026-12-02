@@ -489,7 +489,7 @@ All three fields are always arrays. Team members who never signed in to SaFE are
 
 ### 9. Set or Clear an Important User
 
-Mark a member of a workspace as an important user of it, or clear the mark. In the workspaces where a user is an important user, the `important-user` role applies in addition to the user's roles and grants creating a workload with high priority and raising an existing workload to high priority.
+Mark a member of a workspace as an important user of it, or clear the mark. In the workspaces where a user is an important user, the `important-user` role applies in addition to the user's roles and grants creating a workload with high priority and raising an existing workload to high priority. The low utilization policy of a workspace does not check the workloads of its important users, nor those of the managers its `managers` list or the user records name. This exemption follows the mark, not current membership; a manager through a team binding or group mapping is exempt once marked.
 
 **Endpoint**:
 - `PUT /api/v1/workspaces/{WorkspaceId}/members/{UserId}/important`
@@ -503,7 +503,7 @@ Mark a member of a workspace as an important user of it, or clear the mark. In t
 
 **Response**: Empty on success. `PUT` answers 400 when the user is not a member of the workspace, either through the user record or through a team or group. When `auth.mode` is `external` and SCIM is off, membership through teams and groups is unknown and `PUT` does not check membership. Both calls succeed without a change when the mark is already as requested.
 
-The mark is stored in the user record (`resources.importantWorkspaces`). It is removed when the workspace is removed from the user record or the workspace is deleted, and it has no effect while the user is not a member. `important-user` cannot be assigned in a user's `roles` or through a group mapping; it is applied only through the mark.
+The mark is stored in the user record (`resources.importantWorkspaces`). It is removed when the workspace is removed from the user record or the workspace is deleted. While the user is not a member, the role does not apply. `important-user` cannot be assigned in a user's `roles` or through a group mapping; it is applied only through the mark.
 
 ---
 
