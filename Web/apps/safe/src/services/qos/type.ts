@@ -13,7 +13,7 @@ export interface UserQos extends QosScope {
   workspaces?: Record<string, QosScope>
 }
 
-/** TeamScope is the total resource ceiling of one team, shared by all its members. */
+/** TeamScope is the total resource ceiling of one team: the sum of the usage of all its members, not a per-member limit. */
 export interface TeamScope {
   maxResources?: ResourceCap
 }
@@ -38,6 +38,7 @@ export interface ScopeDraft {
   runtimeHours: Record<string, number | undefined>
 }
 
+/** TeamDraft is one team row of the form. Its fields are the total of all team members, not a per-member limit. */
 export interface TeamDraft {
   team: string
   draft: ScopeDraft

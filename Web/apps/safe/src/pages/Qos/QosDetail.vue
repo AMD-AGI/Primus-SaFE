@@ -2,8 +2,8 @@
   <div>
     <el-text class="block textx-18 font-500" tag="b">QoS</el-text>
     <el-text class="block mt-2" type="info">
-      Workspace ceiling for each user. An empty field is not limited. A team ceiling is the total that all members of
-      that team can use together in this workspace.
+      Workspace ceiling for each user. An empty field is not limited. A team ceiling is the sum for all members of that
+      team added together in this workspace, not a limit for each member.
     </el-text>
   </div>
   <el-card class="mt-6 safe-card" shadow="never" v-loading="loading">
@@ -15,7 +15,7 @@
       <el-descriptions-item label="Timeout">{{ formatRuntime(item.maxRuntime) || '-' }}</el-descriptions-item>
     </el-descriptions>
     <template v-if="teamRows.length">
-      <el-text class="block mt-4 mb-2" tag="b">Team ceilings (total)</el-text>
+      <el-text class="block mt-4 mb-2" tag="b">Team ceilings (sum of all members)</el-text>
       <el-table :data="teamRows" size="small" border>
         <el-table-column prop="team" label="Team" min-width="140" />
         <el-table-column label="CPU" min-width="80">
