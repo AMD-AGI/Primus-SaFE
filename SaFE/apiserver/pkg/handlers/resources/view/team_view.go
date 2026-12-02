@@ -107,6 +107,15 @@ type WorkspaceMembersResponse struct {
 	Groups []WorkspaceMemberGroup `json:"groups"`
 	// IDs of the users marked as important users of the workspace, however they reach it
 	ImportantUsers []string `json:"importantUsers"`
+	// Users marked as important users of the workspace who are no longer members of it
+	ImportantNonMembers []WorkspaceImportantUser `json:"importantNonMembers"`
+}
+
+// WorkspaceImportantUser is a user marked as an important user of a workspace.
+type WorkspaceImportantUser struct {
+	Id    string `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
 }
 
 // TeamMemberItem is a member of a team, as the identity service describes it.
@@ -116,6 +125,8 @@ type TeamMemberItem struct {
 	Name          string `json:"name"`
 	PreferredName string `json:"preferredName"`
 	Role          string `json:"role"`
+	// Whether SaFE has a user record for the member, that is, the member has signed in to SaFE
+	Registered bool `json:"registered"`
 }
 
 // TeamItem is a team of the identity service in the team selector.

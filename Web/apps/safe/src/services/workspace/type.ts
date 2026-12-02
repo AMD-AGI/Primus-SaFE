@@ -163,4 +163,13 @@ export interface WorkspaceMembersResp {
   groups: WorkspaceMemberGroup[]
   // IDs of the users marked as important users of the workspace, however they reach it
   importantUsers?: string[]
+  // Users marked as important users of the workspace who are no longer members of it
+  importantNonMembers?: WorkspaceImportantUser[]
+}
+
+// A user marked as an important user of a workspace
+export interface WorkspaceImportantUser {
+  id: string
+  name: string
+  email: string
 }

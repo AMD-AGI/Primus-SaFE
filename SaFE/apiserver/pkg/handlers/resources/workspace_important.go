@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
@@ -114,18 +115,35 @@ func importantWorkspaceIds(user *v1.User, entries []view.WorkspaceEntry) []strin
 }
 
 // importantWorkspaceUsers returns the sorted IDs of the users marked as important users of the
-// workspace.
-func (h *Handler) importantWorkspaceUsers(ctx context.Context, workspace string) ([]string, error) {
+// workspace, and those of them who are no longer members of it.
+func (h *Handler) importantWorkspaceUsers(ctx context.Context,
+	workspace string) ([]string, []view.WorkspaceImportantUser, error) {
 	userList := &v1.UserList{}
 	if err := h.List(ctx, userList); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	result := []string{}
+	sort.Sort(view.UserSlice(userList.Items))
+	ids, nonMembers := []string{}, []view.WorkspaceImportantUser{}
 	for i := range userList.Items {
-		if commonuser.IsWorkspaceImportant(&userList.Items[i], workspace) {
-			result = append(result, userList.Items[i].Name)
+		user := &userList.Items[i]
+		if !commonuser.IsWorkspaceImportant(user, workspace) {
+			continue
+		}
+		ids = append(ids, user.Name)
+		if !commonuser.HasWorkspaceManagedRight(user, workspace) && !h.mayBeWorkspaceMember(ctx, user, workspace) {
+			nonMembers = append(nonMembers, view.WorkspaceImportantUser{
+				Id: user.Name, Name: v1.GetUserName(user), Email: v1.GetUserEmail(user),
+			})
 		}
 	}
-	sort.Strings(result)
-	return result, nil
+	sort.Strings(ids)
+	return ids, nonMembers, nil
+}
+
+// isUserRegistered reports whether SaFE has a user record with the id.
+func (h *Handler) isUserRegistered(ctx context.Context, userId string) bool {
+	if userId == "" {
+		return false
+	}
+	return h.Get(ctx, client.ObjectKey{Name: userId}, &v1.User{}) == nil
 }

@@ -38,14 +38,13 @@
       </el-table-column>
       <el-table-column label="Important user" width="130">
         <template #default="{ row }">
-          <span v-if="row.role === 'manager'">-</span>
           <el-switch
-            v-else-if="canEdit"
-            :model-value="!!row.important"
+            v-if="canEdit"
+            :model-value="isImportant(row.id)"
             :loading="importantSaving[row.id]"
-            @change="(v: string | number | boolean) => onImportantChange(row, !!v)"
+            @change="(v: string | number | boolean) => setImportant(row.id, !!v)"
           />
-          <span v-else>{{ row.important ? 'Yes' : 'No' }}</span>
+          <span v-else>{{ isImportant(row.id) ? 'Yes' : 'No' }}</span>
         </template>
       </el-table-column>
       <el-table-column v-if="canEdit" label="Actions" width="100" fixed="right">
@@ -100,7 +99,13 @@
               <el-table-column prop="role" label="Team role" width="110" />
               <el-table-column label="Important user" width="130">
                 <template #default="{ row: m }">
-                  <span v-if="row.role === 'manager'">-</span>
+                  <el-tooltip
+                    v-if="canEdit && !m.registered"
+                    content="The user has not signed in to SaFE yet"
+                    placement="top"
+                  >
+                    <el-switch :model-value="false" disabled />
+                  </el-tooltip>
                   <el-switch
                     v-else-if="canEdit"
                     :model-value="isImportant(m.userId)"
@@ -166,6 +171,24 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <template v-if="members.importantNonMembers?.length">
+      <h4 class="section-title">Important users who are no longer members</h4>
+      <el-table :data="members.importantNonMembers" size="default">
+        <el-table-column label="Name" min-width="160">
+          <template #default="{ row }">{{ row.name || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="Email" min-width="200">
+          <template #default="{ row }">{{ row.email || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="id" label="ID" min-width="200" />
+        <el-table-column v-if="canEdit" label="Actions" width="100" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="onClearNonMember(row.id)">Clear</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </template>
 
     <h4 class="section-title">Groups</h4>
     <el-table :data="members.groups" size="default" empty-text="No platform groups">
@@ -234,6 +257,7 @@ const members = reactive<WorkspaceMembersResp>({
   teams: [],
   groups: [],
   importantUsers: [],
+  importantNonMembers: [],
 })
 const bindVisible = ref(false)
 
@@ -275,6 +299,7 @@ const loadMembers = async () => {
     members.teams = res?.teams ?? []
     members.groups = res?.groups ?? []
     members.importantUsers = res?.importantUsers ?? []
+    members.importantNonMembers = res?.importantNonMembers ?? []
     const boundIds = members.teams.map((t) => t.id)
     expandedTeamIds.value = expandedTeamIds.value.filter((id) => boundIds.includes(id))
     void refreshTeamMembers(teamState, boundIds, expandedTeamIds.value, getTeamMembers)
@@ -343,9 +368,11 @@ const setImportant = async (userId: string, important: boolean): Promise<boolean
   }
 }
 
-// Marks or unmarks a directly granted user as an important user of the workspace.
-const onImportantChange = async (user: WorkspaceMemberUser, important: boolean) => {
-  if (await setImportant(user.id, important)) user.important = important
+// Clears the mark of a user who is no longer a member of the workspace.
+const onClearNonMember = async (userId: string) => {
+  if (await setImportant(userId, false)) {
+    members.importantNonMembers = (members.importantNonMembers ?? []).filter((u) => u.id !== userId)
+  }
 }
 
 // Removes the binding of a team. The team itself and its members are untouched.

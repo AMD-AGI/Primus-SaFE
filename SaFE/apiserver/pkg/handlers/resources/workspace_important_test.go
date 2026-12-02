@@ -152,8 +152,8 @@ func TestUserResponseItemImportantWorkspaces(t *testing.T) {
 	require.Equal(t, []string{"ws-a"}, item.ImportantWorkspaces)
 }
 
-// The members view lists every user marked as an important user of the workspace, including
-// users who reach it only through a team.
+// The members view lists every user marked as an important user of the workspace, and those of
+// them who are no longer members.
 func TestListWorkspaceMembersImportantUsers(t *testing.T) {
 	h := importantFixture(t)
 	require.Equal(t, http.StatusOK, callImportant(h, true, "admin", "ws-a", "member"))
@@ -172,4 +172,14 @@ func TestListWorkspaceMembersImportantUsers(t *testing.T) {
 	var got view.WorkspaceMembersResponse
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
 	require.Equal(t, []string{"member", "team-user"}, got.ImportantUsers)
+	require.Len(t, got.ImportantNonMembers, 1)
+	require.Equal(t, "team-user", got.ImportantNonMembers[0].Id)
+}
+
+// A team member is registered when SaFE has a user record for it.
+func TestIsUserRegistered(t *testing.T) {
+	h := importantFixture(t)
+	require.True(t, h.isUserRegistered(context.Background(), "member"))
+	require.False(t, h.isUserRegistered(context.Background(), "never-signed-in"))
+	require.False(t, h.isUserRegistered(context.Background(), ""))
 }

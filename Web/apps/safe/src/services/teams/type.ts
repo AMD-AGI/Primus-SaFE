@@ -5,6 +5,8 @@ export interface TeamMember {
   name: string
   preferredName: string
   role: string
+  // Whether SaFE has a user record for the member. Only set on the members of a team
+  registered?: boolean
 }
 
 // GET /teams: a team of the identity service

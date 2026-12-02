@@ -472,7 +472,8 @@ Get the effective members of a workspace: users with direct access, bound teams 
   "groups": [
     {"name": "team-a-leads", "role": "manager", "source": "group:team-a-leads"}
   ],
-  "importantUsers": ["user-003"]
+  "importantUsers": ["user-003", "user-004"],
+  "importantNonMembers": [{"id": "user-004", "name": "wangwu", "email": "wangwu@example.com"}]
 }
 ```
 
@@ -484,8 +485,9 @@ Get the effective members of a workspace: users with direct access, bound teams 
 | teams | []object | Teams bound to the workspace. `role` is the binding role; `source` is `team:<id>`. `displayName`, `memberCount` and `managers` come from the identity service and are omitted for a team the service does not know. Identity service failures are answered as for [List Team Members](./team.md#2-list-team-members) (502 or 503). Members of a team are listed by [List Team Members](./team.md#2-list-team-members) |
 | groups | []object | Platform groups whose `auth.group_mappings` entry names the workspace (external mode only). `role` is `manager` when the mapping holds `workspace-admin`, `member` otherwise; `source` is `group:<name>` |
 | importantUsers | []string | IDs of the users marked as important users of the workspace, however they reach it, sorted |
+| importantNonMembers | []object | Users in `importantUsers` who are no longer members of the workspace, so that their marks can be cleared. When `auth.mode` is `external` and SCIM is off, membership through teams and groups is unknown and such users are not listed |
 
-All four fields are always arrays. Team members who never signed in to SaFE are counted in `memberCount` but have no user row.
+All five fields are always arrays. Team members who never signed in to SaFE are counted in `memberCount` but have no user row.
 
 ---
 
