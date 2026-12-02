@@ -8,6 +8,14 @@
     @open="onOpen"
   >
     <template v-if="!created">
+      <el-alert
+        v-if="workspace?.teams?.length"
+        type="info"
+        show-icon
+        :closable="false"
+        class="mb-4"
+        title="Joining a team bound to this workspace gives access to it. Request directly only when no team fits."
+      />
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="Workspace">
           <span>{{ workspace?.workspaceName || workspace?.workspaceId }}</span>

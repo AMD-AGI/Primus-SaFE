@@ -509,9 +509,9 @@ const canApproveAccess = computed(
   () => isManager.value || (userStore.profile?.managedWorkspaces?.length ?? 0) > 0,
 )
 const accessMenuItems = computed<MenuItem[]>(() => [
-  { index: '/workspace-access', name: 'Workspace access', elIcon: Tickets },
+  { index: '/workspace-access', name: 'Requests', elIcon: Tickets },
   ...(canApproveAccess.value
-    ? [{ index: '/workspace-access/approvals', name: 'Pending approvals', elIcon: DocumentChecked }]
+    ? [{ index: '/workspace-access/approvals', name: 'Approvals', elIcon: DocumentChecked }]
     : []),
 ])
 

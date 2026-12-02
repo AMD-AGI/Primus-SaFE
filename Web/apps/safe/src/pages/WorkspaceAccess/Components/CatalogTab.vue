@@ -1,67 +1,62 @@
 <template>
   <div v-loading="loading" :element-loading-text="$loadingText">
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-      <el-text type="info">
-        Workspaces that accept access requests. When a workspace is bound to a team you belong to,
-        ask to join the team; its managers approve it.
-      </el-text>
-      <el-button :icon="Refresh" @click="load">Refresh</el-button>
-    </div>
     <el-table :data="items" size="large" empty-text="No workspace accepts access requests">
-      <el-table-column label="Workspace" min-width="240">
+      <el-table-column label="Workspace" min-width="200">
         <template #default="{ row }">
           <div class="font-500">{{ row.workspaceName || row.workspaceId }}</div>
-          <div class="text-[13px] text-gray-400">{{ row.workspaceId }}</div>
-          <div v-if="row.description" class="text-[13px] mt-1 whitespace-pre-line">
-            {{ row.description }}
+          <div v-if="row.workspaceName" class="text-[12px] text-gray-400">
+            {{ row.workspaceId }}
           </div>
         </template>
       </el-table-column>
-      <el-table-column label="Managers" min-width="200">
+      <el-table-column label="Teams" min-width="180">
         <template #default="{ row }">
-          <template v-if="row.managers?.length">
-            <div v-for="m in row.managers" :key="m.id">
-              <span>{{ m.name || m.id }}</span>
-              <span v-if="m.email" class="ml-1 text-[13px] text-gray-400">{{ m.email }}</span>
-            </div>
-          </template>
-          <span v-else>-</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="Teams" min-width="200">
-        <template #default="{ row }">
-          <template v-if="row.teams?.length">
-            <div v-for="t in row.teams" :key="t.id">
+          <div v-if="row.teams?.length" class="flex flex-wrap gap-x-3">
+            <el-tooltip
+              v-for="t in row.teams"
+              :key="t.id"
+              :content="teamLink(t.id) ? 'Join this team in Identity' : t.id"
+              placement="top"
+            >
               <el-link
                 v-if="teamLink(t.id)"
                 type="primary"
+                :underline="false"
                 :href="teamLink(t.id)"
                 target="_blank"
                 rel="noopener"
               >
-                Join team {{ t.displayName || t.id }}
+                {{ t.displayName || t.id }}
+                <el-icon class="ml-0.5"><TopRight /></el-icon>
               </el-link>
               <span v-else>{{ t.displayName || t.id }}</span>
-            </div>
-          </template>
+            </el-tooltip>
+          </div>
           <span v-else>-</span>
         </template>
       </el-table-column>
-      <el-table-column label="Access" width="200" fixed="right">
+      <el-table-column label="Managers" min-width="180">
         <template #default="{ row }">
-          <el-tag v-if="row.myStatus === 'member'" type="success">You have access</el-tag>
-          <div v-else-if="row.myStatus === 'pending'" class="flex items-center gap-2">
-            <el-tag type="warning">Pending</el-tag>
-            <router-link
-              v-if="row.pendingRequestId"
-              :to="approvalPath(row.pendingRequestId)"
-              class="text-[var(--safe-primary)] text-[13px]"
-            >
-              View request
-            </router-link>
-          </div>
-          <el-button v-else type="primary" plain @click="openDialog(row)">
-            {{ row.teams?.length ? 'Request directly' : 'Request access' }}
+          <UserAvatarGroup :users="row.managers ?? []" />
+        </template>
+      </el-table-column>
+      <el-table-column label="Description" min-width="200" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span class="text-gray-400">{{ row.description || '-' }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="Access" width="130" fixed="right">
+        <template #default="{ row }">
+          <el-tag v-if="row.myStatus === 'member'" type="success">Granted</el-tag>
+          <router-link
+            v-else-if="row.myStatus === 'pending' && row.pendingRequestId"
+            :to="approvalPath(row.pendingRequestId)"
+          >
+            <el-tag type="warning" class="cursor-pointer">Pending</el-tag>
+          </router-link>
+          <el-tag v-else-if="row.myStatus === 'pending'" type="warning">Pending</el-tag>
+          <el-button v-else type="primary" plain size="small" @click="openDialog(row)">
+            Request
           </el-button>
         </template>
       </el-table-column>
@@ -73,7 +68,8 @@
 
 <script lang="ts" setup>
 import { onMounted, ref } from 'vue'
-import { Refresh } from '@element-plus/icons-vue'
+import { TopRight } from '@element-plus/icons-vue'
+import UserAvatarGroup from '@/components/Base/UserAvatarGroup.vue'
 import { getWorkspaceCatalog, type CatalogWorkspace } from '@/services'
 import { useUserStore } from '@/stores/user'
 import { teamUrl } from '@/utils/identityConsole'
@@ -106,6 +102,8 @@ const openDialog = (ws: CatalogWorkspace) => {
   selected.value = ws
   dialogVisible.value = true
 }
+
+defineExpose({ load })
 
 onMounted(() => {
   void load()

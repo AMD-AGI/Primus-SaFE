@@ -43,15 +43,14 @@
       v-loading="loading"
       :element-loading-text="$loadingText"
     >
-      <el-table-column prop="id" label="ID" />
-      <el-table-column prop="name" label="Name">
+      <el-table-column label="User" min-width="220">
         <template #default="{ row }">
-          {{ row.name || '-' }}
+          <UserCell :name="row.name" :email="row.email" :id="row.id" :avatar-url="row.avatarUrl" />
         </template>
       </el-table-column>
-      <el-table-column prop="email" label="Email">
+      <el-table-column prop="id" label="ID" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">
-          {{ row.email || '-' }}
+          <span class="text-gray-400">{{ row.id }}</span>
         </template>
       </el-table-column>
       <el-table-column prop="type" label="Type" />
@@ -212,6 +211,7 @@ import {
   editUser,
   type EditUserResp,
 } from '@/services'
+import UserCell from '@/components/Base/UserCell.vue'
 import AddDialog from './Components/AddDialog.vue'
 import QosDialog from './Components/QosDialog.vue'
 import EffectiveWorkspacesDialog from './Components/EffectiveWorkspacesDialog.vue'

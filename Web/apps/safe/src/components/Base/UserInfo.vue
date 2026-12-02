@@ -9,9 +9,7 @@
     <template #reference>
       <el-button class="user-card-btn w-full !h-auto !p-3 !justify-between" text>
         <div class="flex items-center gap-3 overflow-hidden">
-          <div class="avatar">
-            <span>{{ initial }}</span>
-          </div>
+          <UserAvatar :name="displayName" :avatar-url="store.profile?.avatarUrl" :size="32" />
           <div class="flex-1 min-w-0 text-left">
             <div class="name ellipsis" :title="displayName">{{ displayName }}</div>
             <div class="subtle ellipsis" :title="roleDisplayText">
@@ -27,9 +25,7 @@
       <!-- Header: avatar + name + logout -->
       <div class="flex justify-between items-center">
         <div class="flex items-center gap-3">
-          <div class="avatar avatar-lg">
-            <span>{{ initial }}</span>
-          </div>
+          <UserAvatar :name="displayName" :avatar-url="store.profile?.avatarUrl" :size="40" />
           <div>
             <div class="name">{{ displayName }}</div>
             <div class="subtle">{{ emailText || '—' }}</div>
@@ -87,6 +83,7 @@ import { useUserStore } from '@/stores/user'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { Setting } from '@element-plus/icons-vue'
 import { formatTimeStr } from '@/utils'
+import UserAvatar from './UserAvatar.vue'
 
 const store = useUserStore()
 const router = useRouter()
@@ -96,7 +93,6 @@ const displayName = computed(
   () => (store.profile as any)?.name || (store.profile as any)?.username || store.userId || 'Guest',
 )
 const emailText = computed(() => (store.profile as any)?.email || '')
-const initial = computed(() => displayName.value?.charAt(0)?.toUpperCase() || 'U')
 
 const roleDisplayText = computed(() => {
   const role = store.displayRole
@@ -147,24 +143,6 @@ async function onLogout() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.avatar {
-  flex: 0 0 auto;
-  width: 32px;
-  height: 32px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  background: var(--el-fill-color-dark);
-  color: var(--el-text-color-primary);
-  font-weight: 700;
-  font-size: 12px;
-}
-.avatar.avatar-lg {
-  width: 40px;
-  height: 40px;
-  font-size: 14px;
 }
 
 .name {
