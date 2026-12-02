@@ -448,6 +448,9 @@ const (
 	// Set on an AddonSuite to a comma-separated list of <cluster>/<service>: uninstalling those services also deletes
 	// their persistent volume claims. Without it, uninstalling keeps the data.
 	AddonSuitePurgeDataAnnotation = AddonPrefix + "suite.purge-data"
+	AddonSuiteFinalizer           = AddonPrefix + "suite.finalizer"
+	// Set by AddonSuite on an Addon it retries; changing it makes the Addon controller run helm again.
+	AddonSuiteRetriedAtAnnotation = AddonPrefix + "suite.retried-at"
 
 	// model
 	ModelPrefix              = PrimusSafePrefix + "model."

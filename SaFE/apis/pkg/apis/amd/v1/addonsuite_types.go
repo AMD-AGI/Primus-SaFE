@@ -99,6 +99,7 @@ const (
 // +kubebuilder:printcolumn:name="Paused",type=boolean,JSONPath=`.spec.paused`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="the suite name must be a DNS label of at most 63 characters, since it is a label value on the objects the suite generates"
+// +kubebuilder:webhook:path=/validate-amd-primus-safe-v1-addonsuite,mutating=false,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=addonsuites,verbs=create;update,versions=v1,name=vaddonsuite.kb.io,admissionReviewVersions={v1,v1beta1}
 type AddonSuite struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
