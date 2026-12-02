@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -54,7 +56,7 @@ func AdmissionBefore(a, b *v1.Workload) bool {
 	return a.Name < b.Name
 }
 
-// Limits is the ceiling that applies to one user in one workspace for one workspace scope.
+// Limits is the ceiling of one user, or of one team total, in one workspace for one workspace scope.
 // An empty resource field and a zero runtime mean that dimension is not limited.
 type Limits struct {
 	CPU            string
@@ -90,48 +92,126 @@ func WorkspaceID(workload *v1.Workload) string {
 	return workload.Spec.Workspace
 }
 
-// Ceiling loads the user and the workspace Qos, then resolves the workspace scope.
+// TeamLimit is the total ceiling of one team in one workspace, summed over all members.
+// An empty field is not limited. Members holds the ids of the users recorded as members of the team.
+type TeamLimit struct {
+	Team    string
+	CPU     string
+	Memory  string
+	GPU     string
+	Members []string
+}
+
+// Ceiling loads the user and the workspace Qos, then resolves the per-user ceiling.
 // A missing user or Qos is an empty contribution, not an error.
 func Ceiling(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, error) {
+	limits, _, err := Ceilings(ctx, c, userID, workspaceID, scope)
+	return limits, err
+}
+
+// Ceilings resolves the per-user ceiling and the team totals that apply to the user.
+// A missing user or Qos is an empty contribution, not an error.
+func Ceilings(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, []TeamLimit, error) {
 	var user *v1.User
 	if userID != "" {
 		user = &v1.User{}
 		if err := c.Get(ctx, client.ObjectKey{Name: userID}, user); err != nil {
 			if !apierrors.IsNotFound(err) {
-				return Limits{}, err
+				return Limits{}, nil, err
 			}
 			user = nil
 		}
 	}
 	workspaceQos, err := Load(ctx, c, workspaceID)
 	if err != nil {
-		return Limits{}, err
+		return Limits{}, nil, err
 	}
-	return Resolve(user, workspaceQos, workspaceID, scope), nil
+	teams := ResolveTeams(user, workspaceQos, workspaceID)
+	if len(teams) > 0 {
+		if err = fillMembers(ctx, c, userID, teams); err != nil {
+			return Limits{}, nil, err
+		}
+	}
+	return Resolve(user, workspaceQos, workspaceID, scope), teams, nil
 }
 
 // Resolve picks each field independently. A set value stops the search.
-// Order: this user in the workspace, the teams of the user in the workspace, then the workspace ceiling.
-// Among several teams, the strictest value of a field applies.
+// Order: this user in the workspace, then the workspace per-user ceiling.
 // scope is a workspace scope such as Train or Infer.
 func Resolve(user *v1.User, workspaceQos *v1.Qos, workspaceID, scope string) Limits {
-	var userWorkspace v1.UserQosScope
-	if user != nil && user.Spec.Qos != nil {
-		if item, ok := user.Spec.Qos.Workspaces[workspaceID]; ok {
-			userWorkspace = item
+	userWorkspace := userScope(user, workspaceID)
+	return Limits{
+		CPU:            firstSet(capCPU(userWorkspace.MaxResources), capCPU(specCap(workspaceQos))),
+		Memory:         firstSet(capMemory(userWorkspace.MaxResources), capMemory(specCap(workspaceQos))),
+		GPU:            firstSet(capGPU(userWorkspace.MaxResources), capGPU(specCap(workspaceQos))),
+		RuntimeSeconds: firstRuntime(scope, userWorkspace.MaxRuntime, specRuntime(workspaceQos)),
+	}
+}
+
+// ResolveTeams returns the team totals of the workspace that apply to the user.
+// A dimension for which the user has an own ceiling in the workspace is left to that ceiling,
+// so the team total does not apply to it. A team without any applicable dimension is dropped.
+// Members are not filled.
+func ResolveTeams(user *v1.User, workspaceQos *v1.Qos, workspaceID string) []TeamLimit {
+	if workspaceQos == nil || len(workspaceQos.Spec.Teams) == 0 {
+		return nil
+	}
+	own := userScope(user, workspaceID).MaxResources
+	ownCPU, ownMemory, ownGPU := firstSet(capCPU(own)) != "", firstSet(capMemory(own)) != "", firstSet(capGPU(own)) != ""
+	var result []TeamLimit
+	for _, team := range recordedTeams(user) {
+		scope, ok := workspaceQos.Spec.Teams[team]
+		if !ok {
+			continue
+		}
+		item := TeamLimit{Team: team}
+		if !ownCPU {
+			item.CPU = firstSet(capCPU(scope.MaxResources))
+		}
+		if !ownMemory {
+			item.Memory = firstSet(capMemory(scope.MaxResources))
+		}
+		if !ownGPU {
+			item.GPU = firstSet(capGPU(scope.MaxResources))
+		}
+		if item.CPU != "" || item.Memory != "" || item.GPU != "" {
+			result = append(result, item)
 		}
 	}
-	teams := teamScopes(user, workspaceQos)
-	return Limits{
-		CPU: firstSet(capCPU(userWorkspace.MaxResources),
-			strictestQuantity(teams, capCPU), capCPU(specCap(workspaceQos))),
-		Memory: firstSet(capMemory(userWorkspace.MaxResources),
-			strictestQuantity(teams, capMemory), capMemory(specCap(workspaceQos))),
-		GPU: firstSet(capGPU(userWorkspace.MaxResources),
-			strictestQuantity(teams, capGPU), capGPU(specCap(workspaceQos))),
-		RuntimeSeconds: firstRuntime(scope, userWorkspace.MaxRuntime, strictestRuntime(teams, scope),
-			specRuntime(workspaceQos)),
+	return result
+}
+
+// userScope returns the user's own ceiling in the workspace, or an empty scope.
+func userScope(user *v1.User, workspaceID string) v1.UserQosScope {
+	if user == nil || user.Spec.Qos == nil {
+		return v1.UserQosScope{}
 	}
+	return user.Spec.Qos.Workspaces[workspaceID]
+}
+
+// fillMembers lists the users recorded as members of each team. The requesting user is always a member.
+func fillMembers(ctx context.Context, c client.Reader, userID string, teams []TeamLimit) error {
+	users := &v1.UserList{}
+	if err := c.List(ctx, users); err != nil {
+		return err
+	}
+	for i := range teams {
+		members := map[string]bool{}
+		if userID != "" {
+			members[userID] = true
+		}
+		for j := range users.Items {
+			if slices.Contains(recordedTeams(&users.Items[j]), teams[i].Team) {
+				members[users.Items[j].Name] = true
+			}
+		}
+		teams[i].Members = make([]string, 0, len(members))
+		for name := range members {
+			teams[i].Members = append(teams[i].Members, name)
+		}
+		sort.Strings(teams[i].Members)
+	}
+	return nil
 }
 
 // identityTeamsInUse reports whether the teams recorded on users come from the identity service.
@@ -156,53 +236,41 @@ func recordedTeams(user *v1.User) []string {
 	return teams
 }
 
-// teamScopes returns the workspace Qos entries of the teams the user belongs to.
-func teamScopes(user *v1.User, workspaceQos *v1.Qos) []v1.TeamQosScope {
-	if workspaceQos == nil || len(workspaceQos.Spec.Teams) == 0 {
-		return nil
-	}
-	var scopes []v1.TeamQosScope
-	for _, team := range recordedTeams(user) {
-		if scope, ok := workspaceQos.Spec.Teams[team]; ok {
-			scopes = append(scopes, scope)
+// UsageFunc returns the resources held by the users in the workspace.
+// own is the ceiling that a queued request of those users is tested against.
+type UsageFunc func(users []string, own Limits) (corev1.ResourceList, error)
+
+// CheckQuota reports the first ceiling that used plus request passes, or empty when the request fits.
+// The per-user ceiling is checked against the user's usage. Each team total is checked against the
+// usage of all its members. The ceilings have no order: any one of them can hold the request.
+// cpu, memory and gpu select which dimensions are checked.
+func CheckQuota(userID, workspaceID string, request corev1.ResourceList, limits Limits, teams []TeamLimit,
+	usage UsageFunc, cpu, memory, gpu bool) (string, error) {
+	if limits.CPU != "" || limits.Memory != "" || limits.GPU != "" {
+		used, err := usage([]string{userID}, limits)
+		if err != nil {
+			return "", err
+		}
+		reason, err := Exceeded(userID, workspaceID, used, request, limits, cpu, memory, gpu)
+		if err != nil || reason != "" {
+			return reason, err
 		}
 	}
-	return scopes
-}
-
-// strictestQuantity returns the smallest set value that pick reads from the scopes.
-// A value that is not a valid quantity is returned as is, so the check of the ceiling reports it.
-func strictestQuantity(scopes []v1.TeamQosScope, pick func(*v1.ResourceCap) string) string {
-	best, bestValue := "", resource.Quantity{}
-	for _, scope := range scopes {
-		value := firstSet(pick(scope.MaxResources))
-		if value == "" {
+	for _, team := range teams {
+		teamLimits := Limits{CPU: team.CPU, Memory: team.Memory, GPU: team.GPU}
+		if !(cpu && team.CPU != "") && !(memory && team.Memory != "") && !(gpu && team.GPU != "") {
 			continue
 		}
-		parsed, err := resource.ParseQuantity(value)
+		used, err := usage(team.Members, teamLimits)
 		if err != nil {
-			return value
+			return "", err
 		}
-		if best == "" || parsed.Cmp(bestValue) < 0 {
-			best, bestValue = value, parsed
-		}
-	}
-	return best
-}
-
-// strictestRuntime returns the smallest positive timeout of the scopes for a workspace scope,
-// as a timeout map, or nil when none is set.
-func strictestRuntime(scopes []v1.TeamQosScope, scope string) map[string]int {
-	best := 0
-	for _, item := range scopes {
-		if seconds := item.MaxRuntime[scope]; seconds > 0 && (best == 0 || seconds < best) {
-			best = seconds
+		reason, err := exceeded(fmt.Sprintf("team %s", team.Team), workspaceID, used, request, teamLimits, cpu, memory, gpu)
+		if err != nil || reason != "" {
+			return reason, err
 		}
 	}
-	if best == 0 {
-		return nil
-	}
-	return map[string]int{scope: best}
+	return "", nil
 }
 
 // QuotaReason reports the dimensions where used plus request passes the ceiling.
@@ -222,6 +290,11 @@ func ResourceGrew(prev, next corev1.ResourceList) (cpu, memory, gpu bool) {
 // Exceeded reports the dimensions where used plus request passes the ceiling.
 // cpu, memory and gpu select which dimensions are checked.
 func Exceeded(userID, workspaceID string, used, request corev1.ResourceList, limits Limits, cpu, memory, gpu bool) (string, error) {
+	return exceeded("user "+userID, workspaceID, used, request, limits, cpu, memory, gpu)
+}
+
+// exceeded is Exceeded for a named subject, such as a user or a team.
+func exceeded(subject, workspaceID string, used, request corev1.ResourceList, limits Limits, cpu, memory, gpu bool) (string, error) {
 	var parts []string
 	checks := []struct {
 		name  string
@@ -252,8 +325,8 @@ func Exceeded(userID, workspaceID string, used, request corev1.ResourceList, lim
 	if len(parts) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("%s: %s (user %s, workspace %s)",
-		UserQuotaReasonPrefix, strings.Join(parts, "; "), userID, workspaceID), nil
+	return fmt.Sprintf("%s: %s (%s, workspace %s)",
+		UserQuotaReasonPrefix, strings.Join(parts, "; "), subject, workspaceID), nil
 }
 
 // specCap returns the resource ceiling of a Qos, or nil when the object is absent.

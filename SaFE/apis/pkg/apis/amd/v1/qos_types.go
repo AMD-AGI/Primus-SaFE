@@ -38,12 +38,9 @@ type UserQos struct {
 	Workspaces map[string]UserQosScope `json:"workspaces,omitempty"`
 }
 
-// TeamQosScope is the ceiling of each member of one team in the workspace.
+// TeamQosScope is the total resource ceiling of one team in the workspace, summed over all members.
 type TeamQosScope struct {
 	MaxResources *ResourceCap `json:"maxResources,omitempty"`
-	// MaxRuntime is the timeout ceiling in seconds, keyed by workspace scope
-	// (Train, Infer, Authoring, CICD, Ray, Sandbox). A missing or non-positive entry is unset.
-	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
 }
 
 // QosSpec is the ceiling for one workspace. The object name is the workspace id.
@@ -52,8 +49,8 @@ type QosSpec struct {
 	// MaxRuntime is the timeout ceiling in seconds, keyed by workspace scope
 	// (Train, Infer, Authoring, CICD, Ray, Sandbox). A missing or non-positive entry is unset.
 	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
-	// Teams holds the per-member ceiling of a team, keyed by team id. It applies to users that the
-	// identity service records as members of the team.
+	// Teams holds the total resource ceiling of a team, keyed by team id. The total is shared by
+	// the users that the identity service records as members of the team.
 	Teams map[string]TeamQosScope `json:"teams,omitempty"`
 }
 
@@ -128,12 +125,6 @@ func (in *UserQosScope) DeepCopy() *UserQosScope {
 func (in *TeamQosScope) DeepCopyInto(out *TeamQosScope) {
 	*out = *in
 	out.MaxResources = in.MaxResources.DeepCopy()
-	if in.MaxRuntime != nil {
-		out.MaxRuntime = make(map[string]int, len(in.MaxRuntime))
-		for k, v := range in.MaxRuntime {
-			out.MaxRuntime[k] = v
-		}
-	}
 }
 
 // DeepCopy copies a TeamQosScope.

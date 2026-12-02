@@ -7,6 +7,7 @@ package qos
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -174,55 +175,67 @@ func useIdentityTeams(t *testing.T, mode, scim string) {
 func teamWorkspaceQos() *v1.Qos {
 	return &v1.Qos{Spec: v1.QosSpec{
 		MaxResources: &v1.ResourceCap{GPU: "8", CPU: "64"},
-		MaxRuntime:   map[string]int{string(v1.TrainScope): 7200},
 		Teams: map[string]v1.TeamQosScope{
-			"a": {MaxResources: &v1.ResourceCap{GPU: "4"}, MaxRuntime: map[string]int{string(v1.TrainScope): 3600}},
-			"b": {MaxResources: &v1.ResourceCap{GPU: "2", Memory: "32Gi"}, MaxRuntime: map[string]int{string(v1.TrainScope): 1800}},
-			"c": {MaxResources: &v1.ResourceCap{GPU: "16"}},
+			"a": {MaxResources: &v1.ResourceCap{GPU: "4"}},
+			"b": {MaxResources: &v1.ResourceCap{GPU: "2", Memory: "32Gi"}},
+			"c": {},
 		},
 	}}
 }
 
-func TestResolveAppliesTheStrictestTeam(t *testing.T) {
-	useIdentityTeams(t, "external", "true")
-	scope := string(v1.TrainScope)
+func teamByName(teams []TeamLimit, name string) (TeamLimit, bool) {
+	for _, team := range teams {
+		if team.Team == name {
+			return team, true
+		}
+	}
+	return TeamLimit{}, false
+}
 
-	got := Resolve(teamUser(`["a","b"]`), teamWorkspaceQos(), "ws1", scope)
-	if got.GPU != "2" || got.CPU != "64" || got.Memory != "32Gi" || got.RuntimeSeconds != 1800 {
-		t.Fatalf("strictest team value per field: %+v", got)
-	}
-	got = Resolve(teamUser(`["a"]`), teamWorkspaceQos(), "ws1", scope)
-	if got.GPU != "4" || got.RuntimeSeconds != 3600 {
-		t.Fatalf("one team: %+v", got)
-	}
-	got = Resolve(teamUser(`["c"]`), teamWorkspaceQos(), "ws1", scope)
-	if got.GPU != "16" || got.RuntimeSeconds != 7200 {
-		t.Fatalf("a team without a timeout falls back to the workspace: %+v", got)
+func TestResolveIgnoresTeamTotals(t *testing.T) {
+	useIdentityTeams(t, "external", "true")
+	got := Resolve(teamUser(`["a","b"]`), teamWorkspaceQos(), "ws1", string(v1.TrainScope))
+	if got != (Limits{CPU: "64", GPU: "8"}) {
+		t.Fatalf("a team total is not a per-user ceiling: %+v", got)
 	}
 }
 
-func TestResolveUserOverridesTeam(t *testing.T) {
+func TestResolveTeamsReturnsEveryTeamOfTheUser(t *testing.T) {
+	useIdentityTeams(t, "external", "true")
+	teams := ResolveTeams(teamUser(`["a","b","c","z"]`), teamWorkspaceQos(), "ws1")
+	if len(teams) != 2 {
+		t.Fatalf("only teams with a total apply: %+v", teams)
+	}
+	if a, ok := teamByName(teams, "a"); !ok || a.GPU != "4" || a.CPU != "" || a.Memory != "" {
+		t.Fatalf("team a: %+v", a)
+	}
+	if b, ok := teamByName(teams, "b"); !ok || b.GPU != "2" || b.Memory != "32Gi" {
+		t.Fatalf("team b: %+v", b)
+	}
+}
+
+func TestResolveTeamsYieldsToTheUsersOwnCeiling(t *testing.T) {
 	useIdentityTeams(t, "external", "true")
 	user := teamUser(`["a","b"]`)
 	user.Spec.Qos = &v1.UserQos{Workspaces: map[string]v1.UserQosScope{
 		"ws1": {MaxResources: &v1.ResourceCap{GPU: "6"}},
 	}}
-	got := Resolve(user, teamWorkspaceQos(), "ws1", string(v1.TrainScope))
-	if got.GPU != "6" || got.Memory != "32Gi" {
-		t.Fatalf("a user value wins over teams, other fields still use teams: %+v", got)
+	teams := ResolveTeams(user, teamWorkspaceQos(), "ws1")
+	if len(teams) != 1 {
+		t.Fatalf("a team with only a gpu total is skipped for a user with an own gpu ceiling: %+v", teams)
+	}
+	if b, ok := teamByName(teams, "b"); !ok || b.GPU != "" || b.Memory != "32Gi" {
+		t.Fatalf("the memory total of team b still applies: %+v", b)
 	}
 }
 
-func TestResolveTeamNeedsRecordedIdentity(t *testing.T) {
-	scope := string(v1.TrainScope)
-	workspaceOnly := Limits{CPU: "64", GPU: "8", RuntimeSeconds: 7200}
-
+func TestResolveTeamsNeedsRecordedIdentity(t *testing.T) {
 	useIdentityTeams(t, "builtin", "true")
-	if got := Resolve(teamUser(`["a"]`), teamWorkspaceQos(), "ws1", scope); got != workspaceOnly {
+	if got := ResolveTeams(teamUser(`["a"]`), teamWorkspaceQos(), "ws1"); got != nil {
 		t.Fatalf("builtin auth ignores teams: %+v", got)
 	}
 	useIdentityTeams(t, "external", "false")
-	if got := Resolve(teamUser(`["a"]`), teamWorkspaceQos(), "ws1", scope); got != workspaceOnly {
+	if got := ResolveTeams(teamUser(`["a"]`), teamWorkspaceQos(), "ws1"); got != nil {
 		t.Fatalf("SCIM off ignores teams: %+v", got)
 	}
 
@@ -234,28 +247,106 @@ func TestResolveTeamNeedsRecordedIdentity(t *testing.T) {
 		"other team":      teamUser(`["z"]`),
 		"empty team list": teamUser(`[]`),
 	} {
-		if got := Resolve(user, teamWorkspaceQos(), "ws1", scope); got != workspaceOnly {
+		if got := ResolveTeams(user, teamWorkspaceQos(), "ws1"); got != nil {
 			t.Fatalf("%s: %+v", name, got)
 		}
 	}
-}
-
-func TestResolveTeamIsPerWorkspace(t *testing.T) {
-	useIdentityTeams(t, "external", "true")
-	other := &v1.Qos{Spec: v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}}}
-	got := Resolve(teamUser(`["a","b"]`), other, "ws2", string(v1.TrainScope))
-	if got != (Limits{GPU: "8"}) {
-		t.Fatalf("a team entry of one workspace does not apply to another: %+v", got)
+	if got := ResolveTeams(teamUser(`["a"]`), nil, "ws1"); got != nil {
+		t.Fatalf("no qos: %+v", got)
 	}
 }
 
-func TestResolveInvalidTeamQuantityIsKept(t *testing.T) {
+func TestResolveTeamsInvalidQuantityIsKept(t *testing.T) {
 	useIdentityTeams(t, "external", "true")
 	qos := &v1.Qos{Spec: v1.QosSpec{Teams: map[string]v1.TeamQosScope{
 		"a": {MaxResources: &v1.ResourceCap{GPU: "bad"}},
 	}}}
-	got := Resolve(teamUser(`["a"]`), qos, "ws1", string(v1.TrainScope))
-	if got.GPU != "bad" {
-		t.Fatalf("an invalid quantity stays visible to the check: %+v", got)
+	teams := ResolveTeams(teamUser(`["a"]`), qos, "ws1")
+	if len(teams) != 1 || teams[0].GPU != "bad" {
+		t.Fatalf("an invalid quantity stays visible to the check: %+v", teams)
+	}
+}
+
+func TestCeilingsListsTheMembersOfEachTeam(t *testing.T) {
+	useIdentityTeams(t, "external", "true")
+	scheme := runtime.NewScheme()
+	if err := v1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	member := func(name, teams string) *v1.User {
+		user := teamUser(teams)
+		user.Name = name
+		return user
+	}
+	qos := teamWorkspaceQos()
+	qos.Name = "ws1"
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(qos,
+		member("alice", `["a","b"]`), member("bob", `["a"]`), member("carol", `["b"]`), member("dave", `["z"]`),
+	).Build()
+
+	limits, teams, err := Ceilings(context.Background(), c, "alice", "ws1", string(v1.TrainScope))
+	if err != nil || limits.GPU != "8" {
+		t.Fatalf("per-user ceiling: %+v %v", limits, err)
+	}
+	a, _ := teamByName(teams, "a")
+	b, _ := teamByName(teams, "b")
+	if !slices.Equal(a.Members, []string{"alice", "bob"}) || !slices.Equal(b.Members, []string{"alice", "carol"}) {
+		t.Fatalf("members: a=%v b=%v", a.Members, b.Members)
+	}
+}
+
+func usageOf(byUser map[string]string) UsageFunc {
+	return func(users []string, _ Limits) (corev1.ResourceList, error) {
+		total := resource.MustParse("0")
+		for _, user := range users {
+			if value, ok := byUser[user]; ok {
+				total.Add(resource.MustParse(value))
+			}
+		}
+		return corev1.ResourceList{common.AmdGpu: total}, nil
+	}
+}
+
+func TestCheckQuotaSumsTheTeamMembers(t *testing.T) {
+	request := corev1.ResourceList{common.AmdGpu: resource.MustParse("2")}
+	teams := []TeamLimit{{Team: "a", GPU: "8", Members: []string{"alice", "bob"}}}
+	usage := usageOf(map[string]string{"alice": "1", "bob": "5"})
+
+	reason, err := CheckQuota("alice", "ws1", request, Limits{}, teams, usage, true, true, true)
+	if err != nil || reason != "" {
+		t.Fatalf("6 used + 2 fits a total of 8: %q %v", reason, err)
+	}
+	usage = usageOf(map[string]string{"alice": "1", "bob": "6"})
+	reason, err = CheckQuota("alice", "ws1", request, Limits{}, teams, usage, true, true, true)
+	if err != nil || !strings.HasPrefix(reason, UserQuotaReasonPrefix) || !strings.Contains(reason, "team a") {
+		t.Fatalf("7 used + 2 passes a total of 8: %q %v", reason, err)
+	}
+	if reason, err = CheckQuota("alice", "ws1", request, Limits{}, teams, usage, true, true, false); err != nil || reason != "" {
+		t.Fatalf("an unchecked dimension is not held: %q %v", reason, err)
+	}
+}
+
+func TestCheckQuotaHoldsOnEitherCeiling(t *testing.T) {
+	request := corev1.ResourceList{common.AmdGpu: resource.MustParse("2")}
+	usage := usageOf(map[string]string{"alice": "3", "bob": "1"})
+
+	reason, err := CheckQuota("alice", "ws1", request, Limits{GPU: "4"},
+		[]TeamLimit{{Team: "a", GPU: "100", Members: []string{"alice", "bob"}}}, usage, true, true, true)
+	if err != nil || !strings.Contains(reason, "user alice") {
+		t.Fatalf("the per-user ceiling holds while the team has room: %q %v", reason, err)
+	}
+	reason, err = CheckQuota("alice", "ws1", request, Limits{GPU: "100"},
+		[]TeamLimit{{Team: "a", GPU: "5", Members: []string{"alice", "bob"}}}, usage, true, true, true)
+	if err != nil || !strings.Contains(reason, "team a") {
+		t.Fatalf("the team total holds while the user has room: %q %v", reason, err)
+	}
+	reason, err = CheckQuota("alice", "ws1", request, Limits{GPU: "100"},
+		[]TeamLimit{{Team: "a", GPU: "100", Members: []string{"alice", "bob"}}}, usage, true, true, true)
+	if err != nil || reason != "" {
+		t.Fatalf("both have room: %q %v", reason, err)
+	}
+	if _, err = CheckQuota("alice", "ws1", request, Limits{},
+		[]TeamLimit{{Team: "a", GPU: "bad", Members: []string{"alice"}}}, usage, true, true, true); err == nil {
+		t.Fatal("an invalid team quantity must fail the check")
 	}
 }

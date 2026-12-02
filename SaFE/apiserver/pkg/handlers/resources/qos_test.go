@@ -164,7 +164,7 @@ func TestQosTeamsAreStoredNormalizedAndReplaced(t *testing.T) {
 	body := view.PutQosRequest{
 		MaxResources: &v1.ResourceCap{GPU: "8"},
 		Teams: map[string]v1.TeamQosScope{
-			"infra": {MaxResources: &v1.ResourceCap{Memory: "64", GPU: " 2 "}, MaxRuntime: map[string]int{string(v1.TrainScope): 3600}},
+			"infra": {MaxResources: &v1.ResourceCap{Memory: "64", GPU: " 2 "}},
 			"empty": {MaxResources: &v1.ResourceCap{}},
 		},
 	}
@@ -174,7 +174,6 @@ func TestQosTeamsAreStoredNormalizedAndReplaced(t *testing.T) {
 	assert.Len(t, created.Spec.Teams, 1)
 	assert.Equal(t, "64Gi", created.Spec.Teams["infra"].MaxResources.Memory)
 	assert.Equal(t, "2", created.Spec.Teams["infra"].MaxResources.GPU)
-	assert.Equal(t, 3600, created.Spec.Teams["infra"].MaxRuntime[string(v1.TrainScope)])
 
 	rsp = qosRequest(t, h, user.Name, http.MethodPut, "c1", view.PutQosRequest{
 		Teams: map[string]v1.TeamQosScope{"llm": {MaxResources: &v1.ResourceCap{GPU: "4"}}},
@@ -192,9 +191,8 @@ func TestQosTeamsAreStoredNormalizedAndReplaced(t *testing.T) {
 func TestQosRejectsBadTeams(t *testing.T) {
 	h, user := newAdminHandlerWithObjects()
 	for name, teams := range map[string]map[string]v1.TeamQosScope{
-		"bad id":      {"Bad_Team": {MaxResources: &v1.ResourceCap{GPU: "1"}}},
-		"bad value":   {"infra": {MaxResources: &v1.ResourceCap{GPU: "x"}}},
-		"bad runtime": {"infra": {MaxRuntime: map[string]int{"Nope": 1}}},
+		"bad id":    {"Bad_Team": {MaxResources: &v1.ResourceCap{GPU: "1"}}},
+		"bad value": {"infra": {MaxResources: &v1.ResourceCap{GPU: "x"}}},
 	} {
 		rsp := qosRequest(t, h, user.Name, http.MethodPost, "c1", view.PutQosRequest{Teams: teams})
 		assert.NotEqual(t, http.StatusOK, rsp.Code, name+": "+rsp.Body.String())

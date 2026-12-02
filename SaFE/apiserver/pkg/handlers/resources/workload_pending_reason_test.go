@@ -43,6 +43,7 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mockdb "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
@@ -63,6 +64,8 @@ func TestPendingReasonActionFor(t *testing.T) {
 		{name: "dequeued with message collects pods", phase: v1.WorkloadPending, queue: 0, message: "waiting for scale up", want: pendingReasonCollect},
 		{name: "dequeued without message", phase: v1.WorkloadPending, queue: 0, message: "", want: pendingReasonCollect},
 		{name: "not ready application collects pods", phase: v1.WorkloadNotReady, app: true, message: "x", want: pendingReasonCollect},
+		{name: "qos hold", phase: v1.WorkloadPending, queue: 2, message: commonqos.UserQuotaReasonPrefix + ": gpu", want: pendingReasonQuota},
+		{name: "dequeued qos hold", phase: v1.WorkloadPending, queue: 0, message: commonqos.UserQuotaCheckFailedPrefix + ": bad", want: pendingReasonQuota},
 		{name: "not ready non application", phase: v1.WorkloadNotReady, message: "x", want: pendingReasonNone},
 	}
 	for _, tt := range tests {
@@ -115,6 +118,20 @@ func TestApplyPendingReason(t *testing.T) {
 		{
 			name: "nil summarizer keeps fallback", action: pendingReasonCollect, summarize: nil,
 			want: "pod/a container main waiting ImagePullBackOff: pull failed",
+		},
+		{
+			name: "qos hold is summarized from the message only", action: pendingReasonQuota, message: "In queue - user quota exceeded: gpu",
+			summarize: func(text string) (string, error) {
+				assert.Contains(t, text, "scheduler message: In queue - user quota exceeded: gpu")
+				assert.NotContains(t, text, "ImagePullBackOff")
+				return "The user GPU quota is used up.", nil
+			},
+			want: "The user GPU quota is used up.",
+		},
+		{
+			name: "qos hold falls back to message", action: pendingReasonQuota, message: "In queue - user quota exceeded: gpu",
+			summarize: func(string) (string, error) { return "", errPendingSummaryUnavailable },
+			want:      "In queue - user quota exceeded: gpu",
 		},
 	}
 	for _, tt := range tests {

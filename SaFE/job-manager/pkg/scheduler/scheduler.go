@@ -484,7 +484,8 @@ func quotaBefore(a, b *v1.Workload) bool {
 	return commonqos.AdmissionBefore(a, b)
 }
 
-// userQuotaReason reports when this user's work in the workspace cannot take the request.
+// userQuotaReason reports when the user's ceiling or the total of one of the user's teams
+// cannot take the request of this workload.
 // Scheduled work counts. Queued work counts when it is admitted ahead of this workload.
 // admitted is added by name, so a workload admitted in this pass counts before the cache
 // sees its scheduled flag. A request that is already larger than the ceiling stays pending.
@@ -494,26 +495,41 @@ func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.
 	if userID == "" || workspaceID == "" {
 		return "", nil
 	}
-	limits, err := commonqos.Ceiling(ctx, r.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonqos.Ceilings(ctx, r.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return "", err
 	}
-	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" {
+	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" && len(teams) == 0 {
 		return "", nil
 	}
-	held := &v1.WorkloadList{}
-	if err = r.List(ctx, held, client.MatchingLabels{
-		v1.WorkspaceIdLabel: workspaceID,
-		v1.UserIdLabel:      userID,
-	}); err != nil {
+	request, err := commonworkload.GetTotalResourceList(workload)
+	if err != nil {
 		return "", err
+	}
+	usage := func(users []string, own commonqos.Limits) (corev1.ResourceList, error) {
+		return r.quotaUsage(ctx, workload, admitted, workspaceID, users, own)
+	}
+	return commonqos.CheckQuota(userID, workspaceID, request, limits, teams, usage, true, true, true)
+}
+
+// quotaUsage sums the resources of the users in the workspace that count against workload.
+// own is the ceiling that decides whether a queued workload can ever start.
+func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workload, admitted []*v1.Workload,
+	workspaceID string, users []string, own commonqos.Limits) (corev1.ResourceList, error) {
+	members := make(map[string]bool, len(users))
+	for _, user := range users {
+		members[user] = true
+	}
+	held := &v1.WorkloadList{}
+	if err := r.List(ctx, held, client.MatchingLabels{v1.WorkspaceIdLabel: workspaceID}); err != nil {
+		return nil, err
 	}
 	used := corev1.ResourceList{}
 	counted := make(map[string]bool)
 	add := func(item *v1.Workload) error {
-		part, partErr := commonworkload.GetTotalResourceList(item)
-		if partErr != nil {
-			return partErr
+		part, err := commonworkload.GetTotalResourceList(item)
+		if err != nil {
+			return err
 		}
 		used = quantity.AddResource(used, part)
 		counted[item.Name] = true
@@ -521,48 +537,45 @@ func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.
 	}
 	for i := range held.Items {
 		item := &held.Items[i]
-		if item.Name == workload.Name || item.IsEnd() {
+		if item.Name == workload.Name || item.IsEnd() || !members[v1.GetUserId(item)] {
 			continue
 		}
 		if !v1.IsWorkloadScheduled(item) {
 			if !quotaBefore(item, workload) {
 				continue
 			}
-			if above, aboveErr := aboveCeiling(userID, workspaceID, item, limits); aboveErr != nil || above {
-				if aboveErr != nil {
-					return "", aboveErr
-				}
+			above, err := aboveCeiling(workspaceID, item, own)
+			if err != nil {
+				return nil, err
+			}
+			if above {
 				continue
 			}
 		}
-		if err = add(item); err != nil {
-			return "", err
+		if err := add(item); err != nil {
+			return nil, err
 		}
 	}
 	for _, item := range admitted {
 		if item == nil || item.Name == workload.Name || counted[item.Name] || item.IsEnd() ||
-			v1.GetUserId(item) != userID || commonqos.WorkspaceID(item) != workspaceID {
+			!members[v1.GetUserId(item)] || commonqos.WorkspaceID(item) != workspaceID {
 			continue
 		}
-		if err = add(item); err != nil {
-			return "", err
+		if err := add(item); err != nil {
+			return nil, err
 		}
 	}
-	request, err := commonworkload.GetTotalResourceList(workload)
-	if err != nil {
-		return "", err
-	}
-	return commonqos.QuotaReason(userID, workspaceID, used, request, limits)
+	return used, nil
 }
 
 // aboveCeiling reports whether a workload's own request already exceeds the ceiling.
 // Such a queued workload can never start and does not count toward later work.
-func aboveCeiling(userID, workspaceID string, workload *v1.Workload, limits commonqos.Limits) (bool, error) {
+func aboveCeiling(workspaceID string, workload *v1.Workload, limits commonqos.Limits) (bool, error) {
 	request, err := commonworkload.GetTotalResourceList(workload)
 	if err != nil {
 		return false, err
 	}
-	reason, err := commonqos.QuotaReason(userID, workspaceID, corev1.ResourceList{}, request, limits)
+	reason, err := commonqos.QuotaReason("", workspaceID, corev1.ResourceList{}, request, limits)
 	return reason != "", err
 }
 

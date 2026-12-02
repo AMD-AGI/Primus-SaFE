@@ -15,8 +15,8 @@ type QosSpecApplyConfiguration struct {
 	// MaxRuntime is the timeout ceiling in seconds, keyed by workspace scope
 	// (Train, Infer, Authoring, CICD, Ray, Sandbox). A missing or non-positive entry is unset.
 	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
-	// Teams holds the per-member ceiling of a team, keyed by team id. It applies to users that the
-	// identity service records as members of the team.
+	// Teams holds the total resource ceiling of a team, keyed by team id. The total is shared by
+	// the users that the identity service records as members of the team.
 	Teams map[string]TeamQosScopeApplyConfiguration `json:"teams,omitempty"`
 }
 

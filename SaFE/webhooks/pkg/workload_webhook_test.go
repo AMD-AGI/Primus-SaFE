@@ -740,7 +740,7 @@ func TestScaleReservationDropsWhenLandedOrExpired(t *testing.T) {
 		scaleReservationKey("alice", "c1", "gone"):   {at: time.Now().Add(-time.Hour), resources: landed.Spec.Resources},
 		scaleReservationKey("bob", "c2", "other"):    {at: time.Now().Add(-time.Hour), resources: landed.Spec.Resources},
 	}
-	used, err := v.scaleUsage(context.Background(), "alice", "c1", "someone", nil)
+	used, err := v.scaleUsage(context.Background(), []string{"alice"}, "c1", "someone", nil)
 	assert.NilError(t, err)
 	cpu := used[corev1.ResourceCPU]
 	assert.Equal(t, cpu.String(), "1")
@@ -753,7 +753,7 @@ func TestScaleReservationDropsWhenLandedOrExpired(t *testing.T) {
 	if _, ok := v.scaleReserved[scaleReservationKey("bob", "c2", "other")]; !ok {
 		t.Fatal("another user's reservation stays")
 	}
-	empty, err := v.scaleUsage(context.Background(), "", "c1", "someone", nil)
+	empty, err := v.scaleUsage(context.Background(), []string{""}, "c1", "someone", nil)
 	assert.NilError(t, err)
 	assert.Equal(t, len(empty), 0)
 }
@@ -3579,4 +3579,34 @@ func TestValidateResourceEnoughEphemeralStorageLimit(t *testing.T) {
 
 	res.EphemeralStorageLimit = "300Gi"
 	assert.ErrorContains(t, validateResourceEnough(nf, res), "Resource limit exceeds maximum available")
+}
+
+func TestScaleQuotaCountsTheTeamMembers(t *testing.T) {
+	commonconfig.SetValue("auth.mode", "external")
+	commonconfig.SetValue("auth.scim.enabled", "true")
+	defer commonconfig.UnsetValue("auth.mode")
+	defer commonconfig.UnsetValue("auth.scim.enabled")
+	scheme := newScheme(t)
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec: v1.QosSpec{Teams: map[string]v1.TeamQosScope{
+			"infra": {MaxResources: &v1.ResourceCap{GPU: "8"}},
+		}},
+	}
+	teamUser := func(name string) *v1.User {
+		user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		v1.SetAnnotation(user, v1.ScimTeamsAnnotation, `["infra"]`)
+		return user
+	}
+	mate := scaleQuotaWorkload("mate", "6", true)
+	mate.Labels[v1.UserIdLabel] = "bob"
+	mine := scaleQuotaWorkload("mine", "1", true)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(qos, teamUser("alice"), teamUser("bob"), mate, mine).Build()
+	v := &WorkloadValidator{Client: c}
+	ctx := context.Background()
+
+	if err := v.validateScaleQuota(ctx, scaleQuotaWorkload("mine", "4", true), mine, true); err == nil {
+		t.Fatal("a scale past the team total must be rejected")
+	}
+	assert.NilError(t, v.validateScaleQuota(ctx, scaleQuotaWorkload("mine", "2", true), mine, true))
 }

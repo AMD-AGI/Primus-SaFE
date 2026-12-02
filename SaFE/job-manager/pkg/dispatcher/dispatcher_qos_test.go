@@ -21,6 +21,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
@@ -209,5 +210,48 @@ func TestDispatcherScaleCountsOlderPendingWork(t *testing.T) {
 	clear, err := r.prepareScaleQuota(context.Background(), running)
 	if err != nil || clear || running.Spec.Resources[0].GPU != "1" {
 		t.Fatalf("an older queued workload holds the quota, clear %v gpu %s err %v", clear, running.Spec.Resources[0].GPU, err)
+	}
+}
+
+func TestDispatcherScaleCountsTheTeamMembers(t *testing.T) {
+	commonconfig.SetValue("auth.mode", "external")
+	commonconfig.SetValue("auth.scim.enabled", "true")
+	defer commonconfig.UnsetValue("auth.mode")
+	defer commonconfig.UnsetValue("auth.scim.enabled")
+	scheme, err := genMockScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamUser := func(name string) *v1.User {
+		user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		v1.SetAnnotation(user, v1.ScimTeamsAnnotation, `["infra"]`)
+		return user
+	}
+	qosOf := func(total string) *v1.Qos {
+		return &v1.Qos{
+			ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+			Spec: v1.QosSpec{Teams: map[string]v1.TeamQosScope{
+				"infra": {MaxResources: &v1.ResourceCap{GPU: total}},
+			}},
+		}
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+
+	mate := scaleWorkload("mate", "6", base, 1)
+	mate.Labels[v1.UserIdLabel] = "bob"
+	delete(mate.Annotations, v1.QosRunningResourcesAnnotation)
+	mine := scaleWorkload("mine", "4", base.Add(time.Minute), 1)
+	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(qosOf("8"), teamUser("alice"), teamUser("bob"), mate, mine).Build()
+	r := &DispatcherReconciler{Client: cl}
+	if _, err = r.prepareScaleQuota(ctx, mine); err != nil || mine.Spec.Resources[0].GPU != "1" {
+		t.Fatalf("a scale past the team total is restored, gpu %s err %v", mine.Spec.Resources[0].GPU, err)
+	}
+
+	mine = scaleWorkload("mine", "4", base.Add(time.Minute), 1)
+	cl = ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(qosOf("10"), teamUser("alice"), teamUser("bob"), mate, mine).Build()
+	r = &DispatcherReconciler{Client: cl}
+	if _, err = r.prepareScaleQuota(ctx, mine); err != nil || mine.Spec.Resources[0].GPU != "4" {
+		t.Fatalf("a scale within the team total is applied, gpu %s err %v", mine.Spec.Resources[0].GPU, err)
 	}
 }

@@ -21,7 +21,7 @@ type QosResponse struct {
 	Name         string          `json:"name"`
 	MaxResources *v1.ResourceCap `json:"maxResources,omitempty"`
 	MaxRuntime   map[string]int  `json:"maxRuntime,omitempty"`
-	// Teams is the per-member ceiling of each team in this workspace, keyed by team id.
+	// Teams is the total resource ceiling of each team in this workspace, keyed by team id.
 	Teams map[string]v1.TeamQosScope `json:"teams,omitempty"`
 }
 
@@ -34,7 +34,7 @@ type ListQosResponse struct {
 type PutQosRequest struct {
 	MaxResources *v1.ResourceCap `json:"maxResources,omitempty"`
 	MaxRuntime   map[string]int  `json:"maxRuntime,omitempty"`
-	// Teams replaces the per-member ceiling of each team, keyed by team id.
+	// Teams replaces the total resource ceiling of each team, keyed by team id.
 	Teams map[string]v1.TeamQosScope `json:"teams,omitempty"`
 }
 
@@ -51,7 +51,7 @@ func NewQosResponse(qos *v1.Qos) QosResponse {
 	}
 }
 
-// NormalizeQosTeams normalizes and validates the ceiling of each team.
+// NormalizeQosTeams normalizes and validates the total resource ceiling of each team.
 // An entry with no ceiling is dropped, and an empty result is nil so an update clears the teams.
 func NormalizeQosTeams(teams map[string]v1.TeamQosScope) (map[string]v1.TeamQosScope, error) {
 	result := make(map[string]v1.TeamQosScope, len(teams))
@@ -60,13 +60,10 @@ func NormalizeQosTeams(teams map[string]v1.TeamQosScope) (map[string]v1.TeamQosS
 			return nil, commonerrors.NewBadRequest(fmt.Sprintf("invalid team id %q: %s", team, strings.Join(msgs, "; ")))
 		}
 		scope.MaxResources = NormalizeQosResources(scope.MaxResources)
-		if err := ValidateQosLimits(scope.MaxResources, scope.MaxRuntime); err != nil {
+		if err := ValidateQosLimits(scope.MaxResources, nil); err != nil {
 			return nil, err
 		}
-		if len(scope.MaxRuntime) == 0 {
-			scope.MaxRuntime = nil
-		}
-		if scope.MaxResources == nil && scope.MaxRuntime == nil {
+		if scope.MaxResources == nil {
 			continue
 		}
 		result[team] = scope
