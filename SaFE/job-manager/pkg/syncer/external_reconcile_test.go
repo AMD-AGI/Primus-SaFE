@@ -39,12 +39,15 @@ var reconcileT0 = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 
 // reconcileEnv is an external reconciler over one cluster backed by fake clients.
 type reconcileEnv struct {
-	e     *externalReconciler
-	admin ctrlclient.Client
-	cs    *k8sfake.Clientset
-	now   time.Time
-	prs   []objectRef
-	prErr error
+	e      *externalReconciler
+	admin  ctrlclient.Client
+	cs     *k8sfake.Clientset
+	now    time.Time
+	prs    []objectRef
+	prErr  error
+	meshes map[string]objectRef
+	// meshLists counts the lists of MonarchMeshes.
+	meshLists int
 }
 
 func newReconcileEnv(t *testing.T, cluster string, adminObjs []ctrlclient.Object, dataObjs ...runtime.Object) *reconcileEnv {
@@ -63,7 +66,18 @@ func newReconcileEnv(t *testing.T, cluster string, adminObjs []ctrlclient.Object
 	env.e.listProvisioningRequests = func(context.Context, *ClusterClientSets) ([]objectRef, error) {
 		return env.prs, env.prErr
 	}
+	env.e.listMeshOwners = func(context.Context, *ClusterClientSets) (map[string]objectRef, error) {
+		env.meshLists++
+		return env.meshes, nil
+	}
 	return env
+}
+
+// meshPod is a pod a MonarchMesh made, before the syncer stamps its workload.
+func meshPod(name, namespace, mesh string, phase corev1.PodPhase, opts ...podOpt) *corev1.Pod {
+	p := dataPod(name, namespace, "", phase, opts...)
+	p.Labels = map[string]string{monarchMeshLabel: mesh}
+	return p
 }
 
 func clusterWorkspace(name, cluster string, external bool) *v1.Workspace {
@@ -254,6 +268,47 @@ func TestExternalReconcileIdleSinceLastBusyPass(t *testing.T) {
 	env.e.runOnce(context.Background())
 	assert.Equal(t, gaugeValue(jmmetrics.ExternalIdleNodes, cluster, "team-a"), 1.0)
 	assert.Equal(t, gaugeValue(jmmetrics.ExternalNodeIdleOldestSeconds, cluster, "team-a"), (3 * time.Minute).Seconds())
+}
+
+// A mesh pod the syncer has not labelled with its workload, as when its event
+// stream is broken, is still seen: through its MonarchMesh it is counted,
+// keeps its node busy and matches its record; with no mesh it is an orphan.
+func TestExternalReconcileSeesUnlabelledMeshPods(t *testing.T) {
+	const cluster = "cluster-mesh"
+	live := clusterWorkload("workload-live", cluster, "team-a",
+		v1.WorkloadPod{PodId: "pod-m", PodUid: "pod-m-uid", Phase: corev1.PodRunning})
+	env := newReconcileEnv(t, cluster,
+		[]ctrlclient.Object{
+			clusterWorkspace("team-a", cluster, true), clusterWorkspace("team-b", cluster, false), live,
+		},
+		meshPod("pod-m", "team-a", "mesh-a", corev1.PodRunning, onNode("vk-node-1"), withGPU(2)),
+		meshPod("pod-lost", "team-a", "mesh-gone", corev1.PodPending),
+		meshPod("pod-native", "team-b", "mesh-b", corev1.PodRunning),
+		virtualNode("vk-node-1", "team-a", reconcileT0.Add(-time.Hour)),
+	)
+	env.meshes = map[string]objectRef{
+		"team-a/mesh-a": {namespace: "team-a", name: "mesh-a", workloadId: "workload-live"},
+	}
+	for i := 0; i < 3; i++ {
+		env.now = reconcileT0.Add(time.Duration(i) * time.Minute)
+		env.e.runOnce(context.Background())
+	}
+	assert.Equal(t, env.meshLists, 3)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalDataplanePods, cluster, "team-a", "Running"), 1.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalDataplanePods, cluster, "team-a", "Pending"), 1.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalBudgetGPU, cluster, "team-a", jmmetrics.BudgetRunning), 2.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalIdleNodes, cluster, "team-a"), 0.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalPodStateMismatch, cluster, "team-a", jmmetrics.MismatchMissingInSafe), 0.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalPodStateMismatch, cluster, "team-a", jmmetrics.MismatchMissingInVK), 0.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalOrphans, cluster, jmmetrics.OrphanPod), 1.0)
+	assert.Equal(t, dropSeries(jmmetrics.ExternalDataplanePods, prometheus.Labels{"cluster": cluster, "workspace": "team-b"}), 0)
+
+	// Without an unlabelled mesh pod in an external workspace, meshes are not listed.
+	for _, name := range []string{"pod-m", "pod-lost"} {
+		assert.NilError(t, env.cs.CoreV1().Pods("team-a").Delete(context.Background(), name, metav1.DeleteOptions{}))
+	}
+	env.e.runOnce(context.Background())
+	assert.Equal(t, env.meshLists, 3)
 }
 
 // SaFE's side is the pod records in the database when the status is offloaded.

@@ -14,12 +14,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	apitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
+	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
 const (
@@ -60,6 +63,9 @@ type externalReconciler struct {
 	now func() time.Time
 	// listProvisioningRequests lists the ProvisioningRequests of a cluster.
 	listProvisioningRequests func(ctx context.Context, clientSets *ClusterClientSets) ([]objectRef, error)
+	// listMeshOwners lists the MonarchMeshes of workloads of a cluster, keyed
+	// by namespace/name.
+	listMeshOwners func(ctx context.Context, clientSets *ClusterClientSets) (map[string]objectRef, error)
 	// clusters holds, per external cluster, what passes carry to the next one.
 	clusters map[string]*externalClusterState
 }
@@ -88,6 +94,21 @@ type dataPlaneObjects struct {
 	nodes                []corev1.Node
 	podTemplates         []objectRef
 	provisioningRequests []objectRef
+	// meshOwners are the MonarchMeshes, keyed by namespace/name, listed when
+	// a mesh pod does not carry its workload label yet.
+	meshOwners map[string]objectRef
+}
+
+// workloadIdOf returns the workload of a pod: its label, or the label of its
+// MonarchMesh for a mesh pod the syncer has not stamped yet.
+func (o *dataPlaneObjects) workloadIdOf(pod *corev1.Pod) string {
+	if id := v1.GetWorkloadId(pod); id != "" {
+		return id
+	}
+	if mesh := pod.Labels[monarchMeshLabel]; mesh != "" {
+		return o.meshOwners[pod.Namespace+"/"+mesh].workloadId
+	}
+	return ""
 }
 
 // workloadView is what the reconciliation reads of a SaFE workload.
@@ -99,12 +120,14 @@ type workloadView struct {
 }
 
 func newExternalReconciler(r *SyncerReconciler) *externalReconciler {
-	return &externalReconciler{
+	e := &externalReconciler{
 		r:                        r,
 		now:                      time.Now,
 		listProvisioningRequests: listProvisioningRequests,
 		clusters:                 map[string]*externalClusterState{},
 	}
+	e.listMeshOwners = e.listMonarchMeshes
+	return e
 }
 
 // Start implements manager.Runnable.
@@ -172,7 +195,7 @@ func (e *externalReconciler) reconcileCluster(ctx context.Context, cluster strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, externalReconcileTimeout)
 	defer cancel()
-	objs, err := e.listDataPlane(ctx, clientSets)
+	objs, err := e.listDataPlane(ctx, clientSets, workspaces)
 	if err != nil {
 		klog.ErrorS(err, "failed to list external cluster for reconciliation", "cluster", cluster)
 		return
@@ -199,20 +222,52 @@ func (e *externalReconciler) reconcileCluster(ctx context.Context, cluster strin
 }
 
 // listDataPlane lists, in pages, the workload pods, the virtual nodes, and the
-// PodTemplates and ProvisioningRequests of workloads of a cluster.
-func (e *externalReconciler) listDataPlane(ctx context.Context, clientSets *ClusterClientSets) (*dataPlaneObjects, error) {
+// PodTemplates and ProvisioningRequests of workloads of a cluster. The mesh
+// pods of workspaces that the syncer has not labelled with their workload yet
+// are listed too, with the MonarchMeshes that own them, so the pass does not
+// depend on the syncer having handled them.
+func (e *externalReconciler) listDataPlane(ctx context.Context, clientSets *ClusterClientSets,
+	workspaces map[string]struct{}) (*dataPlaneObjects, error) {
 	factory := clientSets.ClientFactory()
 	if factory == nil || factory.ClientSet() == nil || !factory.IsValid() {
 		return nil, fmt.Errorf("the client of the cluster is not valid")
 	}
 	cs := factory.ClientSet()
 	objs := &dataPlaneObjects{}
-	err := listPages(v1.WorkloadIdLabel, func(opts metav1.ListOptions) (string, error) {
+	// The unlabelled mesh pods are listed first: a pod labelled between the
+	// two lists is then in both, and kept once, rather than in neither.
+	listed := map[apitypes.UID]bool{}
+	err := listPages(monarchMeshLabel+",!"+v1.WorkloadIdLabel, func(opts metav1.ListOptions) (string, error) {
 		list, err := cs.CoreV1().Pods(corev1.NamespaceAll).List(ctx, opts)
 		if err != nil {
 			return "", err
 		}
-		objs.pods = append(objs.pods, list.Items...)
+		for i := range list.Items {
+			if _, ok := workspaces[list.Items[i].Namespace]; ok {
+				objs.pods = append(objs.pods, list.Items[i])
+				listed[list.Items[i].UID] = true
+			}
+		}
+		return list.Continue, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(objs.pods) > 0 {
+		if objs.meshOwners, err = e.listMeshOwners(ctx, clientSets); err != nil {
+			return nil, err
+		}
+	}
+	err = listPages(v1.WorkloadIdLabel, func(opts metav1.ListOptions) (string, error) {
+		list, err := cs.CoreV1().Pods(corev1.NamespaceAll).List(ctx, opts)
+		if err != nil {
+			return "", err
+		}
+		for i := range list.Items {
+			if !listed[list.Items[i].UID] {
+				objs.pods = append(objs.pods, list.Items[i])
+			}
+		}
 		return list.Continue, nil
 	})
 	if err != nil {
@@ -279,6 +334,43 @@ func listProvisioningRequests(ctx context.Context, clientSets *ClusterClientSets
 	return refs, err
 }
 
+// listMonarchMeshes lists the MonarchMeshes of workloads of a cluster, keyed by
+// namespace/name, through the resource template the syncer reads them by.
+func (e *externalReconciler) listMonarchMeshes(ctx context.Context,
+	clientSets *ClusterClientSets) (map[string]objectRef, error) {
+	rt, err := commonworkload.GetResourceTemplateByGVK(ctx, e.r.Client, commonworkload.MonarchMeshWorkloadGVK())
+	if err != nil {
+		return nil, err
+	}
+	factory := clientSets.ClientFactory()
+	gvr, err := jobutils.ConvertGVKToGVR(factory.Mapper(), rt.ToSchemaGVK())
+	if err != nil {
+		return nil, err
+	}
+	dyn := factory.DynamicClient()
+	if dyn == nil {
+		return nil, fmt.Errorf("the cluster has no dynamic client")
+	}
+	owners := map[string]objectRef{}
+	err = listPages(v1.WorkloadIdLabel, func(opts metav1.ListOptions) (string, error) {
+		list, err := dyn.Resource(gvr).Namespace(metav1.NamespaceAll).List(ctx, opts)
+		if err != nil {
+			return "", err
+		}
+		for i := range list.Items {
+			item := &list.Items[i]
+			owners[item.GetNamespace()+"/"+item.GetName()] = objectRef{
+				namespace:  item.GetNamespace(),
+				name:       item.GetName(),
+				uid:        string(item.GetUID()),
+				workloadId: v1.GetWorkloadId(item),
+			}
+		}
+		return list.GetContinue(), nil
+	})
+	return owners, err
+}
+
 // listPages sends list with selector, one page of externalListPageSize at a
 // time, until it returns no continue token.
 func listPages(selector string, list func(metav1.ListOptions) (string, error)) error {
@@ -322,7 +414,7 @@ func (e *externalReconciler) listWorkloads(ctx context.Context, cluster string,
 	}
 	named := make([]string, 0, len(objs.pods))
 	for i := range objs.pods {
-		named = append(named, v1.GetWorkloadId(&objs.pods[i]))
+		named = append(named, objs.workloadIdOf(&objs.pods[i]))
 	}
 	for _, refs := range [][]objectRef{objs.podTemplates, objs.provisioningRequests} {
 		for _, ref := range refs {
@@ -423,7 +515,7 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 				ws.BudgetGPU[jmmetrics.BudgetWaiting] += podGPURequest(pod)
 			}
 		}
-		workloadId := v1.GetWorkloadId(pod)
+		workloadId := objs.workloadIdOf(pod)
 		view := workloads[workloadId]
 		if view == nil || view.ended {
 			findings["orphan/pod/"+pod.Namespace+"/"+pod.Name+"/"+string(pod.UID)] =
