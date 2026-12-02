@@ -6,6 +6,7 @@
 package resources
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/backoff"
@@ -36,7 +38,8 @@ func (h *Handler) UnsetWorkspaceImportantUser(c *gin.Context) {
 }
 
 // setWorkspaceImportantUser marks or unmarks a member of a workspace as an important user of it.
-// A system administrator or a manager of the workspace may do so; the user must be a member.
+// A system administrator or a manager of the workspace may do so; the user must be a member
+// when membership is known.
 func (h *Handler) setWorkspaceImportantUser(c *gin.Context, important bool) (interface{}, error) {
 	requestUser, err := h.getAndSetUsername(c)
 	if err != nil {
@@ -60,14 +63,12 @@ func (h *Handler) setWorkspaceImportantUser(c *gin.Context, important bool) (int
 	if commonuser.IsWorkspaceImportant(target, workspace.Name) == important {
 		return nil, nil
 	}
-	if important {
-		if effective, _ := h.recordedUser(ctx, target); !commonuser.HasWorkspaceRight(effective, workspace.Name) {
-			return nil, commonerrors.NewBadRequest(
-				fmt.Sprintf("the user %s is not a member of workspace %s", targetId, workspace.Name))
-		}
-	}
 	err = backoff.ConflictRetry(func() error {
 		if important {
+			if !h.mayBeWorkspaceMember(ctx, target, workspace.Name) {
+				return commonerrors.NewBadRequest(
+					fmt.Sprintf("the user %s is not a member of workspace %s", targetId, workspace.Name))
+			}
 			commonuser.AddImportantWorkspace(target, workspace.Name)
 		} else {
 			commonuser.RemoveImportantWorkspace(target, workspace.Name)
@@ -87,6 +88,16 @@ func (h *Handler) setWorkspaceImportantUser(c *gin.Context, important bool) (int
 	klog.Infof("set the important user, user: %s, workspace: %s, important: %t, request.user: %s",
 		targetId, workspace.Name, important, c.GetString(common.UserName))
 	return nil, nil
+}
+
+// mayBeWorkspaceMember reports whether the user can be a member of the workspace. In external
+// mode without recorded groups and teams, membership through them is unknown, so it is true.
+func (h *Handler) mayBeWorkspaceMember(ctx context.Context, user *v1.User, workspace string) bool {
+	if commonconfig.GetAuthMode() == commonconfig.AuthModeExternal && !recordedIdentityInUse() {
+		return true
+	}
+	effective, _ := h.recordedUser(ctx, user)
+	return commonuser.HasWorkspaceRight(effective, workspace)
 }
 
 // importantWorkspaceIds returns the IDs of the entries that name a workspace where the user is an

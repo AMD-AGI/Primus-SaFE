@@ -291,7 +291,7 @@ func TestANewUserOfAMinimalDeploymentHoldsOnlyTheMinimalRole(t *testing.T) {
 	assert.Equal(t, len(commonuser.GetManagedWorkspace(user)), 0)
 	assert.NilError(t, v.validateCommon(context.Background(), user))
 
-	m.mutateOnUpdate(context.Background(), user)
+	m.mutateOnUpdate(context.Background(), user.DeepCopy(), user)
 	assert.DeepEqual(t, user.Spec.Roles, []v1.UserRole{v1.SelfReadRole})
 	assert.Equal(t, len(commonuser.GetWorkspace(user)), 0)
 

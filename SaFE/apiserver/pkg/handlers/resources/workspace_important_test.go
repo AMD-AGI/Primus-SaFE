@@ -18,8 +18,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
 
@@ -118,12 +118,34 @@ func TestImportantUserHighPriorityPerWorkspace(t *testing.T) {
 	require.Error(t, authorize(outsider, "ws-a", generatePriority(common.HighPriorityInt), v1.CreateVerb))
 }
 
-// Removing a workspace from the user record also removes the user as an important user of it.
-func TestApplyUserPatchClearsImportantWorkspace(t *testing.T) {
-	user := redactUser("member", v1.DefaultRole)
-	commonuser.AssignWorkspace(user, "ws-a", "ws-b")
-	commonuser.AssignImportantWorkspace(user, "ws-a", "ws-b")
-	applyUserPatch(user, &view.PatchUserRequest{RemoveWorkspaces: &[]string{"ws-a"}})
-	require.False(t, commonuser.IsWorkspaceImportant(user, "ws-a"))
-	require.True(t, commonuser.IsWorkspaceImportant(user, "ws-b"))
+// In external mode without recorded groups and teams, membership through them is unknown, so a
+// user the record does not name may be marked.
+func TestSetWorkspaceImportantUserUnknownMembership(t *testing.T) {
+	useRecordedIdentity(t, commonconfig.AuthModeExternal, false)
+	h := importantFixture(t)
+	require.Equal(t, http.StatusOK, callImportant(h, true, "admin", "ws-a", "outsider"))
+	require.True(t, commonuser.IsWorkspaceImportant(storedUser(t, h, "outsider"), "ws-a"))
+}
+
+// The important user role in a user's roles grants nothing outside the workspace-scoped check.
+func TestImportantUserRoleInRolesIsIgnored(t *testing.T) {
+	h := importantFixture(t)
+	member := storedUser(t, h, "member")
+	member.Spec.Roles = append(member.Spec.Roles, v1.ImportantUserRole)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	c.Set(common.UserId, member.Name)
+	workload := &v1.Workload{Spec: v1.WorkloadSpec{Workspace: "ws-b"}}
+	roles := h.accessController.GetRoles(context.Background(), member)
+	require.Error(t, h.authWorkloadAction(c, workload, v1.CreateVerb,
+		generatePriority(common.HighPriorityInt), member, roles))
+}
+
+// The user response lists the accessible workspaces where the user is an important user.
+func TestUserResponseItemImportantWorkspaces(t *testing.T) {
+	h := importantFixture(t)
+	member := storedUser(t, h, "member")
+	commonuser.AssignImportantWorkspace(member, "ws-a", "ws-gone")
+	item := h.cvtToUserResponseItem(context.Background(), member)
+	require.Equal(t, []string{"ws-a"}, item.ImportantWorkspaces)
 }

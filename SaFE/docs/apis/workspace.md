@@ -501,9 +501,9 @@ Mark a member of a workspace as an important user of it, or clear the mark. In t
 
 **Request**: No body.
 
-**Response**: Empty on success. `PUT` answers 400 when the user is not a member of the workspace, either through the user record or through a team or group. Both calls succeed without a change when the mark is already as requested.
+**Response**: Empty on success. `PUT` answers 400 when the user is not a member of the workspace, either through the user record or through a team or group. When `auth.mode` is `external` and SCIM is off, membership through teams and groups is unknown and `PUT` does not check membership. Both calls succeed without a change when the mark is already as requested.
 
-The mark is stored in the user record (`resources.importantWorkspaces`). It is removed when the workspace is removed from the user record or the workspace is deleted, and it has no effect while the user is not a member.
+The mark is stored in the user record (`resources.importantWorkspaces`). It is removed when the workspace is removed from the user record or the workspace is deleted, and it has no effect while the user is not a member. `important-user` cannot be assigned in a user's `roles` or through a group mapping; it is applied only through the mark.
 
 ---
 

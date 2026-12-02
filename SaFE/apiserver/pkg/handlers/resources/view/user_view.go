@@ -64,6 +64,8 @@ type UserResponseItem struct {
 	Workspaces []WorkspaceEntry `json:"workspaces"`
 	// The workspaces which user can manage
 	ManagedWorkspaces []WorkspaceEntry `json:"managedWorkspaces"`
+	// The IDs of the accessible workspaces where the user is an important user (high priority)
+	ImportantWorkspaces []string `json:"importantWorkspaces"`
 	// User creation time
 	CreationTime string `json:"creationTime"`
 	// User restriction type, 0: normal; 1 frozen

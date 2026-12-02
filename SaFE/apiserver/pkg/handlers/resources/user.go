@@ -569,7 +569,6 @@ func exemptOnlyLowUtilization(settings *v1.UserLowUtilization) *v1.UserLowUtiliz
 // applyUserPatch updates the target user with values from the patch request.
 // Only modifies fields that are present in the request.
 func applyUserPatch(targetUser *v1.User, req *view.PatchUserRequest) {
-	storedWorkspaces := append([]string(nil), commonuser.GetWorkspace(targetUser)...)
 	if req.Workspaces != nil {
 		commonuser.AssignWorkspace(targetUser, *req.Workspaces...)
 	}
@@ -579,12 +578,6 @@ func applyUserPatch(targetUser *v1.User, req *view.PatchUserRequest) {
 	if req.RemoveWorkspaces != nil {
 		for _, id := range *req.RemoveWorkspaces {
 			commonuser.RemoveWorkspace(targetUser, id)
-		}
-	}
-	// A workspace the record no longer stores is no longer one where the user is important.
-	for _, ws := range storedWorkspaces {
-		if !commonuser.HasWorkspaceRight(targetUser, ws) {
-			commonuser.RemoveImportantWorkspace(targetUser, ws)
 		}
 	}
 	if req.Roles != nil {
@@ -945,6 +938,7 @@ func (h *Handler) cvtToUserResponseItem(ctx context.Context, user *v1.User) view
 		LowUtilization: user.Spec.LowUtilization,
 	}
 	result.Workspaces, result.ManagedWorkspaces = h.userWorkspaces(ctx, user, nil)
+	result.ImportantWorkspaces = importantWorkspaceIds(user, result.Workspaces)
 	return result
 }
 

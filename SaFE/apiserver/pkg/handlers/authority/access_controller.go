@@ -210,6 +210,10 @@ func (a *AccessController) authorize(in AccessInput) error {
 func (a *AccessController) rolesGrant(in AccessInput,
 	resourceKind, resourceName string, isOwner, isWorkspaceUser bool) bool {
 	for _, r := range in.Roles {
+		// The important user role applies only through the workspace-scoped check below.
+		if r.Name == string(v1.ImportantUserRole) {
+			continue
+		}
 		rules := a.getPolicyRules(r, resourceKind, resourceName, isOwner, isWorkspaceUser)
 		if isMatchVerb(rules, in.Verb) {
 			return true

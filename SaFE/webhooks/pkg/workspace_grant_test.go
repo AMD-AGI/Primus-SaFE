@@ -30,7 +30,9 @@ func nestedUserAdmissionClient(t *testing.T, objs ...client.Object) client.WithW
 	return interceptor.NewClient(base, interceptor.Funcs{
 		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 			if u, ok := obj.(*v1.User); ok {
-				userMutator.mutateOnUpdate(ctx, u)
+				old := &v1.User{}
+				_ = c.Get(ctx, client.ObjectKeyFromObject(u), old)
+				userMutator.mutateOnUpdate(ctx, old, u)
 			}
 			return c.Update(ctx, obj, opts...)
 		},
