@@ -60,6 +60,7 @@
   # ClusterRole/ClusterRoleBinding of releases before the hook became namespaced.
   resourceNames:
   - secret-manager
+  - email-relay-copier
   verbs:
   - get
   - delete
