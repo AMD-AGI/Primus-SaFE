@@ -86,6 +86,8 @@ type objectRef struct {
 	name       string
 	uid        string
 	workloadId string
+	// workloadUid is the uid of the workload run that made the object.
+	workloadUid string
 }
 
 // dataPlaneObjects is what one pass lists from a cluster.
@@ -99,24 +101,38 @@ type dataPlaneObjects struct {
 	meshOwners map[string]objectRef
 }
 
-// workloadIdOf returns the workload of a pod: its label, or the label of its
-// MonarchMesh for a mesh pod the syncer has not stamped yet.
-func (o *dataPlaneObjects) workloadIdOf(pod *corev1.Pod) string {
-	if id := v1.GetWorkloadId(pod); id != "" {
-		return id
-	}
+// ownerOf returns the workload of a pod and the uid of the workload run that
+// made it: its labels, or those of its MonarchMesh for a mesh pod the syncer
+// has not stamped yet.
+func (o *dataPlaneObjects) ownerOf(pod *corev1.Pod) (workloadId, workloadUid string) {
+	workloadId, workloadUid = v1.GetWorkloadId(pod), v1.GetLabel(pod, v1.WorkloadUidLabel)
 	if mesh := pod.Labels[monarchMeshLabel]; mesh != "" {
-		return o.meshOwners[pod.Namespace+"/"+mesh].workloadId
+		owner := o.meshOwners[pod.Namespace+"/"+mesh]
+		if workloadId == "" {
+			workloadId = owner.workloadId
+		}
+		if workloadUid == "" {
+			workloadUid = owner.workloadUid
+		}
 	}
-	return ""
+	return workloadId, workloadUid
 }
 
 // workloadView is what the reconciliation reads of a SaFE workload.
 type workloadView struct {
 	workspace string
 	ended     bool
+	// run holds the uid and the adopted uid of the workload, which tell its
+	// objects from those of an earlier workload of the same name.
+	run *v1.Workload
 	// records are the pod records of a workload that has not ended.
 	records []v1.WorkloadPod
+}
+
+// owns reports whether an object made by the workload run workloadUid belongs
+// to this workload, see isStaleWorkloadGeneration.
+func (v *workloadView) owns(workloadUid string) bool {
+	return v != nil && !v.ended && !isStaleWorkloadGeneration(v.run, workloadUid)
 }
 
 func newExternalReconciler(r *SyncerReconciler) *externalReconciler {
@@ -318,13 +334,7 @@ func listProvisioningRequests(ctx context.Context, clientSets *ClusterClientSets
 			return "", err
 		}
 		for i := range list.Items {
-			item := &list.Items[i]
-			refs = append(refs, objectRef{
-				namespace:  item.GetNamespace(),
-				name:       item.GetName(),
-				uid:        string(item.GetUID()),
-				workloadId: v1.GetWorkloadId(item),
-			})
+			refs = append(refs, objectRefOf(&list.Items[i]))
 		}
 		return list.GetContinue(), nil
 	})
@@ -359,12 +369,7 @@ func (e *externalReconciler) listMonarchMeshes(ctx context.Context,
 		}
 		for i := range list.Items {
 			item := &list.Items[i]
-			owners[item.GetNamespace()+"/"+item.GetName()] = objectRef{
-				namespace:  item.GetNamespace(),
-				name:       item.GetName(),
-				uid:        string(item.GetUID()),
-				workloadId: v1.GetWorkloadId(item),
-			}
+			owners[item.GetNamespace()+"/"+item.GetName()] = objectRefOf(item)
 		}
 		return list.GetContinue(), nil
 	})
@@ -387,12 +392,13 @@ func listPages(selector string, list func(metav1.ListOptions) (string, error)) e
 	}
 }
 
-func objectRefOf(meta *metav1.ObjectMeta) objectRef {
+func objectRefOf(meta metav1.Object) objectRef {
 	return objectRef{
-		namespace:  meta.Namespace,
-		name:       meta.Name,
-		uid:        string(meta.UID),
-		workloadId: v1.GetWorkloadId(meta),
+		namespace:   meta.GetNamespace(),
+		name:        meta.GetName(),
+		uid:         string(meta.GetUID()),
+		workloadId:  v1.GetWorkloadId(meta),
+		workloadUid: v1.GetLabel(meta, v1.WorkloadUidLabel),
 	}
 }
 
@@ -414,7 +420,8 @@ func (e *externalReconciler) listWorkloads(ctx context.Context, cluster string,
 	}
 	named := make([]string, 0, len(objs.pods))
 	for i := range objs.pods {
-		named = append(named, objs.workloadIdOf(&objs.pods[i]))
+		workloadId, _ := objs.ownerOf(&objs.pods[i])
+		named = append(named, workloadId)
 	}
 	for _, refs := range [][]objectRef{objs.podTemplates, objs.provisioningRequests} {
 		for _, ref := range refs {
@@ -447,7 +454,11 @@ func (e *externalReconciler) listWorkloads(ctx context.Context, cluster string,
 // offloaded there (see hydrateWorkloadStatusFromDB), in its status otherwise.
 func (e *externalReconciler) viewOf(ctx context.Context, w *v1.Workload,
 	workspaces map[string]struct{}) (*workloadView, error) {
-	view := &workloadView{workspace: w.Spec.Workspace, ended: w.IsEnd()}
+	view := &workloadView{workspace: w.Spec.Workspace, ended: w.IsEnd(), run: &v1.Workload{}}
+	view.run.UID = w.UID
+	if adopted := v1.GetAnnotation(w, v1.WorkloadAdoptUidAnnotation); adopted != "" {
+		v1.SetAnnotation(view.run, v1.WorkloadAdoptUidAnnotation, adopted)
+	}
 	if _, ok := workspaces[view.workspace]; !ok || view.ended {
 		return view, nil
 	}
@@ -515,9 +526,11 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 				ws.BudgetGPU[jmmetrics.BudgetWaiting] += podGPURequest(pod)
 			}
 		}
-		workloadId := objs.workloadIdOf(pod)
+		// A pod of an earlier workload of the same name is not the current
+		// workload's: the syncer ignores it, and it is an orphan.
+		workloadId, workloadUid := objs.ownerOf(pod)
 		view := workloads[workloadId]
-		if view == nil || view.ended {
+		if !view.owns(workloadUid) {
 			findings["orphan/pod/"+pod.Namespace+"/"+pod.Name+"/"+string(pod.UID)] =
 				&finding{kind: jmmetrics.OrphanPod, orphan: true}
 			continue
@@ -571,7 +584,7 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 			if _, ok := report.Workspaces[ref.namespace]; !ok {
 				continue
 			}
-			if view := workloads[ref.workloadId]; view != nil && !view.ended {
+			if workloads[ref.workloadId].owns(ref.workloadUid) {
 				continue
 			}
 			findings["orphan/"+group.kind+"/"+ref.namespace+"/"+ref.name+"/"+ref.uid] =

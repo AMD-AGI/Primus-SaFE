@@ -311,6 +311,53 @@ func TestExternalReconcileSeesUnlabelledMeshPods(t *testing.T) {
 	assert.Equal(t, env.meshLists, 3)
 }
 
+func ofRun(uid string) podOpt {
+	return func(p *corev1.Pod) { p.Labels[v1.WorkloadUidLabel] = uid }
+}
+
+// The objects of an earlier workload of the same name, which the syncer
+// ignores, are orphans, not pods missing from SaFE; those of the current run,
+// of the run it adopted, and those that carry no run are its own.
+func TestExternalReconcileTellsEarlierRunsApart(t *testing.T) {
+	const cluster = "cluster-rerun"
+	live := clusterWorkload("workload-live", cluster, "team-a",
+		v1.WorkloadPod{PodId: "pod-now", Phase: corev1.PodRunning},
+		v1.WorkloadPod{PodId: "pod-adopted", Phase: corev1.PodRunning},
+		v1.WorkloadPod{PodId: "pod-plain", Phase: corev1.PodRunning},
+		v1.WorkloadPod{PodId: "pod-mesh", Phase: corev1.PodRunning})
+	live.Annotations = map[string]string{v1.WorkloadAdoptUidAnnotation: "adopted-uid"}
+	staleTemplate := podTemplate("pt-old", "team-a", "workload-live")
+	staleTemplate.Labels[v1.WorkloadUidLabel] = "old-uid"
+	env := newReconcileEnv(t, cluster,
+		[]ctrlclient.Object{clusterWorkspace("team-a", cluster, true), live},
+		dataPod("pod-now", "team-a", "workload-live", corev1.PodRunning, ofRun("workload-live-uid")),
+		dataPod("pod-adopted", "team-a", "workload-live", corev1.PodRunning, ofRun("adopted-uid")),
+		dataPod("pod-plain", "team-a", "workload-live", corev1.PodRunning),
+		dataPod("pod-old", "team-a", "workload-live", corev1.PodRunning, ofRun("old-uid")),
+		meshPod("pod-mesh", "team-a", "mesh-old", corev1.PodRunning),
+		staleTemplate,
+		podTemplate("pt-now", "team-a", "workload-live"),
+	)
+	env.meshes = map[string]objectRef{"team-a/mesh-old": {
+		namespace: "team-a", name: "mesh-old", workloadId: "workload-live", workloadUid: "old-uid"}}
+	env.prs = []objectRef{
+		{namespace: "team-a", name: "pr-old", workloadId: "workload-live", workloadUid: "old-uid"},
+		{namespace: "team-a", name: "pr-now", workloadId: "workload-live", workloadUid: "workload-live-uid"},
+	}
+	for i := 0; i < 3; i++ {
+		env.now = reconcileT0.Add(time.Duration(i) * time.Minute)
+		env.e.runOnce(context.Background())
+	}
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalPodStateMismatch, cluster, "team-a", jmmetrics.MismatchMissingInSafe), 0.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalPodStateMismatch, cluster, "team-a", jmmetrics.MismatchPhaseDiff), 0.0)
+	// The record of pod-mesh is the current run's, and its pod is not.
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalPodStateMismatch, cluster, "team-a", jmmetrics.MismatchMissingInVK), 1.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalOrphans, cluster, jmmetrics.OrphanPod), 2.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalOrphans, cluster, jmmetrics.OrphanPodTemplate), 1.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalOrphans, cluster, jmmetrics.OrphanProvisioningRequest), 1.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalDataplanePods, cluster, "team-a", "Running"), 5.0)
+}
+
 // SaFE's side is the pod records in the database when the status is offloaded.
 func TestExternalReconcileReadsRecordsFromDB(t *testing.T) {
 	const cluster = "cluster-db"
