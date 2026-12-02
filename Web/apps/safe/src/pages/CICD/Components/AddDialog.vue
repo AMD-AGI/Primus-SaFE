@@ -52,10 +52,10 @@
             </el-button-group>
           </el-form-item>
 
-          <el-form-item label="GitHubConfigURL" prop="githubConfigUrl">
+          <el-form-item label="RepoURL" prop="githubConfigUrl">
             <el-input
               v-model="form.githubConfigUrl"
-              placeholder="Enter GitHub Config URL"
+              placeholder="Enter the GitHub address of the repo"
               :disabled="isEdit"
             />
           </el-form-item>
@@ -608,7 +608,7 @@ const rules: Record<string, FormItemRule[]> = reactive({
   'resource.ephemeralStorage': [
     { required: true, message: 'Please input ephemeral storage', trigger: 'blur' },
   ],
-  githubConfigUrl: [{ required: true, message: 'Please input GitHub config URL', trigger: 'blur' }],
+  githubConfigUrl: [{ required: true, message: 'Please input RepoURL', trigger: 'blur' }],
   // The credentials carry `required` for the asterisk only; the message itself comes
   // from the validator, which knows which auth type is selected.
   githubAppId: [
