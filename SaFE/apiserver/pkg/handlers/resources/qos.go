@@ -92,6 +92,11 @@ func (h *Handler) readQosRequest(c *gin.Context) (string, *view.PutQosRequest, e
 	if err := view.ValidateQosLimits(req.MaxResources, req.MaxRuntime); err != nil {
 		return "", nil, err
 	}
+	teams, err := view.NormalizeQosTeams(req.Teams)
+	if err != nil {
+		return "", nil, err
+	}
+	req.Teams = teams
 	name := c.GetString(common.Name)
 	if name == "" {
 		return "", nil, commonerrors.NewBadRequest("qos name is required")
@@ -103,6 +108,7 @@ func (h *Handler) readQosRequest(c *gin.Context) (string, *view.PutQosRequest, e
 func applyQosSpec(qos *v1.Qos, req *view.PutQosRequest) {
 	qos.Spec.MaxResources = req.MaxResources
 	qos.Spec.MaxRuntime = req.MaxRuntime
+	qos.Spec.Teams = req.Teams
 }
 
 func (h *Handler) createQos(c *gin.Context) (interface{}, error) {

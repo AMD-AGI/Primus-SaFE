@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
@@ -20,6 +21,8 @@ type QosResponse struct {
 	Name         string          `json:"name"`
 	MaxResources *v1.ResourceCap `json:"maxResources,omitempty"`
 	MaxRuntime   map[string]int  `json:"maxRuntime,omitempty"`
+	// Teams is the per-member ceiling of each team in this workspace, keyed by team id.
+	Teams map[string]v1.TeamQosScope `json:"teams,omitempty"`
 }
 
 // ListQosResponse is every default ceiling.
@@ -31,6 +34,8 @@ type ListQosResponse struct {
 type PutQosRequest struct {
 	MaxResources *v1.ResourceCap `json:"maxResources,omitempty"`
 	MaxRuntime   map[string]int  `json:"maxRuntime,omitempty"`
+	// Teams replaces the per-member ceiling of each team, keyed by team id.
+	Teams map[string]v1.TeamQosScope `json:"teams,omitempty"`
 }
 
 // NewQosResponse copies a Qos into the API response.
@@ -38,7 +43,38 @@ func NewQosResponse(qos *v1.Qos) QosResponse {
 	if qos == nil {
 		return QosResponse{}
 	}
-	return QosResponse{Name: qos.Name, MaxResources: qos.Spec.MaxResources, MaxRuntime: qos.Spec.MaxRuntime}
+	return QosResponse{
+		Name:         qos.Name,
+		MaxResources: qos.Spec.MaxResources,
+		MaxRuntime:   qos.Spec.MaxRuntime,
+		Teams:        qos.Spec.Teams,
+	}
+}
+
+// NormalizeQosTeams normalizes and validates the ceiling of each team.
+// An entry with no ceiling is dropped, and an empty result is nil so an update clears the teams.
+func NormalizeQosTeams(teams map[string]v1.TeamQosScope) (map[string]v1.TeamQosScope, error) {
+	result := make(map[string]v1.TeamQosScope, len(teams))
+	for team, scope := range teams {
+		if msgs := validation.IsDNS1123Label(team); len(msgs) > 0 {
+			return nil, commonerrors.NewBadRequest(fmt.Sprintf("invalid team id %q: %s", team, strings.Join(msgs, "; ")))
+		}
+		scope.MaxResources = NormalizeQosResources(scope.MaxResources)
+		if err := ValidateQosLimits(scope.MaxResources, scope.MaxRuntime); err != nil {
+			return nil, err
+		}
+		if len(scope.MaxRuntime) == 0 {
+			scope.MaxRuntime = nil
+		}
+		if scope.MaxResources == nil && scope.MaxRuntime == nil {
+			continue
+		}
+		result[team] = scope
+	}
+	if len(result) == 0 {
+		return nil, nil
+	}
+	return result, nil
 }
 
 // NormalizeQosResources trims resource fields and stores a bare memory number as Gi.

@@ -6,8 +6,10 @@
     </el-button>
     <div class="m-t-3 qos-hint">
       Each row sets the CPU, memory, GPU and timeout ceilings for one workspace. An empty value means that field is
-      not limited. The example is not applied. A user's own ceiling in a workspace takes precedence for each field it
-      sets; set it in
+      not limited. The example is not applied. For each field, a user's own ceiling in a workspace takes precedence,
+      then the strictest ceiling of the teams the user belongs to in that workspace, then the workspace ceiling. Team
+      ceilings need the identity service to report the user's teams; without that they are not applied. Set a user's
+      own ceiling in
       <el-link type="primary" class="qos-hint-link" v-route="{ path: '/usermanage' }">User Management</el-link>.
     </div>
   </div>
@@ -46,6 +48,9 @@
       <el-table-column label="Timeout" min-width="240">
         <template #default="{ row }">{{ formatRuntime(row.maxRuntime) || '-' }}</template>
       </el-table-column>
+      <el-table-column label="Teams" min-width="160">
+        <template #default="{ row }">{{ formatTeams(row.teams) || '-' }}</template>
+      </el-table-column>
       <el-table-column label="Actions" width="220" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="router.push({ path: '/qos/edit', query: { name: row.name } })">
@@ -67,7 +72,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { deleteQos, listQos } from '@/services/qos'
-import { formatRuntime, type QosItem } from '@/services/qos/type'
+import { formatRuntime, formatTeams, type QosItem } from '@/services/qos/type'
 
 /** exampleRuntime illustrates timeouts. It is display-only and never sent to the server. */
 const exampleRuntime = { Train: 168 * 3600, Infer: 720 * 3600 }

@@ -158,6 +158,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.StorageApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("StorageStatus"):
 		return &amdv1.StorageStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("TeamQosScope"):
+		return &amdv1.TeamQosScopeApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("User"):
 		return &amdv1.UserApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("UserLowUtilization"):

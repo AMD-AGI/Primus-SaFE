@@ -15,6 +15,9 @@ type QosSpecApplyConfiguration struct {
 	// MaxRuntime is the timeout ceiling in seconds, keyed by workspace scope
 	// (Train, Infer, Authoring, CICD, Ray, Sandbox). A missing or non-positive entry is unset.
 	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
+	// Teams holds the per-member ceiling of a team, keyed by team id. It applies to users that the
+	// identity service records as members of the team.
+	Teams map[string]TeamQosScopeApplyConfiguration `json:"teams,omitempty"`
 }
 
 // QosSpecApplyConfiguration constructs a declarative configuration of the QosSpec type for use with
@@ -41,6 +44,20 @@ func (b *QosSpecApplyConfiguration) WithMaxRuntime(entries map[string]int) *QosS
 	}
 	for k, v := range entries {
 		b.MaxRuntime[k] = v
+	}
+	return b
+}
+
+// WithTeams puts the entries into the Teams field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, the entries provided by each call will be put on the Teams field,
+// overwriting an existing map entries in Teams field with the same key.
+func (b *QosSpecApplyConfiguration) WithTeams(entries map[string]TeamQosScopeApplyConfiguration) *QosSpecApplyConfiguration {
+	if b.Teams == nil && len(entries) > 0 {
+		b.Teams = make(map[string]TeamQosScopeApplyConfiguration, len(entries))
+	}
+	for k, v := range entries {
+		b.Teams[k] = v
 	}
 	return b
 }

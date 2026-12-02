@@ -30,6 +30,10 @@ const (
 	// SelfReadRole is the built-in role that lets a user read the user's own User record and nothing else.
 	// It is meant as the base role of a deployment that grants nothing to a user until an administrator does.
 	SelfReadRole UserRole = "self-read"
+
+	// ScimTeamsAnnotation holds the team ids the identity service last pushed to the user by SCIM,
+	// as a JSON array.
+	ScimTeamsAnnotation = "primus-safe.scim.teams"
 )
 
 type UserSpec struct {
