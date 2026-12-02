@@ -68,3 +68,35 @@ func TestQosResponseAndNormalization(t *testing.T) {
 		t.Fatal("a bad quantity must be rejected")
 	}
 }
+
+func TestNormalizeQosTeamsKeepsOnlyCeilings(t *testing.T) {
+	got, err := NormalizeQosTeams(nil)
+	if err != nil || got != nil {
+		t.Fatalf("no teams stay nil: %v %v", got, err)
+	}
+	got, err = NormalizeQosTeams(map[string]v1.TeamQosScope{
+		"empty": {MaxResources: &v1.ResourceCap{CPU: " "}, MaxRuntime: map[string]int{}},
+	})
+	if err != nil || got != nil {
+		t.Fatalf("a team without a ceiling is dropped: %v %v", got, err)
+	}
+	got, err = NormalizeQosTeams(map[string]v1.TeamQosScope{
+		"infra": {MaxResources: &v1.ResourceCap{Memory: "64", GPU: " 2 "}, MaxRuntime: map[string]int{}},
+	})
+	if err != nil || got["infra"].MaxResources.Memory != "64Gi" || got["infra"].MaxResources.GPU != "2" || got["infra"].MaxRuntime != nil {
+		t.Fatalf("a team ceiling is normalized: %+v %v", got, err)
+	}
+}
+
+func TestNormalizeQosTeamsRejectsBadEntries(t *testing.T) {
+	if _, err := NormalizeQosTeams(map[string]v1.TeamQosScope{
+		"Bad_Team": {MaxResources: &v1.ResourceCap{GPU: "1"}},
+	}); err == nil {
+		t.Fatal("a team id that is not a DNS-1123 label must be rejected")
+	}
+	if _, err := NormalizeQosTeams(map[string]v1.TeamQosScope{
+		"infra": {MaxRuntime: map[string]int{string(v1.TrainScope): 0}},
+	}); err == nil {
+		t.Fatal("a non-positive team timeout must be rejected")
+	}
+}

@@ -42,6 +42,9 @@ data:
       # The webhooks process reads this the same way the apiserver does. Without it every gate
       # that checks auth.mode stays on the builtin default.
       mode: {{ default "builtin" .Values.auth.mode | quote }}
+      # Gates the team ceilings of a Qos. Matches the apiserver, so every process reads the same setting.
+      scim:
+        enabled: {{ if kindIs "bool" (default dict .Values.auth.scim).enabled }}{{ (default dict .Values.auth.scim).enabled }}{{ else }}true{{ end }}
     users:
       {{- include "primus-safe.usersConfig" . | nindent 6 }}
     {{- $admission := default dict (default dict .Values.sandbox).admission }}

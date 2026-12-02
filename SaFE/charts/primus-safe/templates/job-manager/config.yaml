@@ -24,6 +24,9 @@ data:
     auth:
       # In external mode a workload gets the owner's existing platform key and none is created.
       mode: {{ default "builtin" (default dict .Values.auth).mode | quote }}
+      # Gates the team ceilings of a Qos. Matches the apiserver, so every process reads the same setting.
+      scim:
+        enabled: {{ if kindIs "bool" (default dict (default dict .Values.auth).scim).enabled }}{{ (default dict (default dict .Values.auth).scim).enabled }}{{ else }}true{{ end }}
     health_check:
       # Whether to enable health check
       enable: {{ default true (default .Values.k8s).enable_health_check }}
