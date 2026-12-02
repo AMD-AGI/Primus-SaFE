@@ -55,7 +55,7 @@
           <el-form-item label="RepoURL" prop="githubConfigUrl">
             <el-input
               v-model="form.githubConfigUrl"
-              placeholder="Enter the GitHub address of the repo"
+              placeholder="Enter the GitHub repository or organization URL"
               :disabled="isEdit"
             />
           </el-form-item>

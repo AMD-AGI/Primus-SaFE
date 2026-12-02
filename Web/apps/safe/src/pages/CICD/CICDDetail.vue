@@ -60,7 +60,7 @@
           <el-descriptions-item label="nodesAffinity" v-if="detailData.nodesAffinity">{{
             detailData.nodesAffinity
           }}</el-descriptions-item>
-          <el-descriptions-item label="GitHubConfigURL" v-if="envData.githubConfigUrl">{{
+          <el-descriptions-item label="RepoURL" v-if="envData.githubConfigUrl">{{
             envData.githubConfigUrl
           }}</el-descriptions-item>
           <el-descriptions-item label="runnerLabels" v-if="envData.runnerLabels">{{

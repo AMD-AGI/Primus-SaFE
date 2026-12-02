@@ -51,7 +51,7 @@ CMD ["bash"]
 
 ### 2.0 Create via SaFE Console (optional)
 
-If you create CICD through the **SaFE Web Console** instead of calling the API directly, use the UI wizard: **Clone CICD** for name, description, entry command, image, priority, and Runner resources; then expand **Advanced Options** for multi-node, Workspace, `GitHubConfigURL`, `GitHubAuth` (GitHub App or PAT), and related settings. These fields align with the **JSON / API** contract below.
+If you create CICD through the **SaFE Web Console** instead of calling the API directly, use the UI wizard: **Clone CICD** for name, description, entry command, image, priority, and Runner resources; then expand **Advanced Options** for multi-node, Workspace, `RepoURL`, `GitHubAuth` (GitHub App or PAT), and related settings. These fields align with the **JSON / API** contract below.
 
 ![Clone CICD — SaFE Console](./images/clone-cicd-dialog.png)
 
