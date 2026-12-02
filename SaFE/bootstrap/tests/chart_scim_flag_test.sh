@@ -40,6 +40,8 @@ auth:
       roles: [system-admin]
 EOF
 { cat "$W/base.yaml"; printf '  scim:\n    enabled: false\n'; } > "$W/scim-off.yaml"
+# A null scim removes the chart default of auth.scim.enabled, so the templates fall back to true.
+{ cat "$W/base.yaml"; printf '  scim: null\n'; } > "$W/scim-unset.yaml"
 
 # scim_flag VALUES_FILE CONFIGMAP prints auth.scim.enabled as rendered in the config of the configmap.
 scim_flag() {
@@ -48,7 +50,7 @@ scim_flag() {
     | yq '.auth.scim.enabled' 2>/dev/null
 }
 
-for values in scim-off base; do
+for values in scim-off scim-unset; do
   if ! helm template primus-safe "$CHART" -n primus-safe -f "$W/$values.yaml" > /dev/null 2> "$W/err"; then
     cat "$W/err" >&2
     fail "helm template with $values.yaml failed"
@@ -62,8 +64,8 @@ for cm in job-manager webhooks; do
 done
 
 for cm in job-manager webhooks; do
-  got="$(scim_flag "$W/base.yaml" "$cm")"
-  if [[ "$got" == "true" ]]; then pass "$cm renders auth.scim.enabled true by default"; else fail "$cm default auth.scim.enabled is '$got', want true"; fi
+  got="$(scim_flag "$W/scim-unset.yaml" "$cm")"
+  if [[ "$got" == "true" ]]; then pass "$cm renders auth.scim.enabled true when unset"; else fail "$cm unset auth.scim.enabled is '$got', want true"; fi
 done
 
 exit $FAILED
