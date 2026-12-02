@@ -13,47 +13,152 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	apitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
+	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
-// podCountRetention is how long a counted pod is remembered. A pod is seen
-// going for as long as it terminates, which the force delete bounds to a few
-// minutes.
+// podCountRetention is how long an entry of a pod that is no longer in the
+// informer cache is kept after the pod was last seen.
 const podCountRetention = time.Hour
+
+// podKey identifies one pod for one use of a podCountSet.
+type podKey struct {
+	use, cluster, namespace, name, uid string
+}
+
+// podEntry is what a podCountSet holds for one key.
+type podEntry struct {
+	mu       sync.Mutex
+	lastSeen time.Time
+	// at is the earliest time noted for the key, see podCountSet.earliest.
+	at time.Time
+}
+
+// podPresence reports whether the pod of a key is still in the informer cache.
+type podPresence func(key podKey) bool
 
 // podCountSet remembers the pods a counter has counted, so that a pod the
 // handler sees going several times, through its deleting updates, its delete
-// and the retries of either, is counted once.
+// and the retries of either, is counted once. A pod can stay while it
+// terminates for as long as a finalizer holds it, so an entry is dropped only
+// once its pod has left the informer cache and has not been seen for
+// podCountRetention.
 type podCountSet struct {
 	seen sync.Map
 	// lastPrune is the unix second of the last pass that dropped expired entries.
 	lastPrune atomic.Int64
 }
 
-// first reports whether key is seen for the first time, and remembers it.
-func (s *podCountSet) first(key string, now time.Time) bool {
-	if _, loaded := s.seen.LoadOrStore(key, now); loaded {
-		return false
+// entry returns the entry of key, created reports whether it was just made.
+func (s *podCountSet) entry(key podKey, now time.Time, present podPresence) (e *podEntry, created bool) {
+	v, loaded := s.seen.LoadOrStore(key, &podEntry{lastSeen: now})
+	e = v.(*podEntry)
+	if loaded {
+		e.mu.Lock()
+		if now.After(e.lastSeen) {
+			e.lastSeen = now
+		}
+		e.mu.Unlock()
+		return e, false
 	}
-	last := s.lastPrune.Load()
-	if now.Unix()-last >= int64(podCountRetention/time.Second) && s.lastPrune.CompareAndSwap(last, now.Unix()) {
-		s.seen.Range(func(k, v any) bool {
-			if at, ok := v.(time.Time); ok && now.Sub(at) > podCountRetention {
-				s.seen.Delete(k)
-			}
-			return true
-		})
-	}
-	return true
+	s.prune(now, present)
+	return e, true
 }
 
-// podCountKey identifies one pod for one counter.
-func podCountKey(counter, cluster, namespace, name, uid string) string {
-	return counter + "|" + cluster + "|" + namespace + "|" + name + "|" + uid
+// first reports whether key is seen for the first time, and remembers it.
+func (s *podCountSet) first(key podKey, now time.Time, present podPresence) bool {
+	_, created := s.entry(key, now, present)
+	return created
+}
+
+// earliest notes at for key and returns the earliest time noted for it; a zero
+// at notes nothing.
+func (s *podCountSet) earliest(key podKey, at, now time.Time, present podPresence) time.Time {
+	e, _ := s.entry(key, now, present)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !at.IsZero() && (e.at.IsZero() || at.Before(e.at)) {
+		e.at = at
+	}
+	return e.at
+}
+
+// prune drops, at most once per podCountRetention, the entries not seen for
+// podCountRetention whose pod is no longer present.
+func (s *podCountSet) prune(now time.Time, present podPresence) {
+	last := s.lastPrune.Load()
+	if now.Unix()-last < int64(podCountRetention/time.Second) || !s.lastPrune.CompareAndSwap(last, now.Unix()) {
+		return
+	}
+	s.seen.Range(func(k, v any) bool {
+		e := v.(*podEntry)
+		e.mu.Lock()
+		idle := now.Sub(e.lastSeen)
+		e.mu.Unlock()
+		if idle > podCountRetention && (present == nil || !present(k.(podKey))) {
+			s.seen.Delete(k)
+		}
+		return true
+	})
+}
+
+// isPodCached reports whether the pod of key is in the informer cache of its
+// cluster with the same uid. When the cache cannot be read it reports true, so
+// the entry is kept.
+func (r *SyncerReconciler) isPodCached(key podKey) bool {
+	if r.clusterClientSets == nil {
+		return false
+	}
+	clientSets, err := GetClusterClientSets(r.clusterClientSets, key.cluster)
+	if err != nil {
+		return false
+	}
+	informer, err := clientSets.GetResourceInformer(r.ctx, podResourceGVK)
+	if err != nil {
+		return false
+	}
+	obj, err := jobutils.GetObjectByInformer(informer, key.name, key.namespace)
+	if err != nil {
+		return true
+	}
+	return obj != nil && string(obj.GetUID()) == key.uid
+}
+
+// countPodOnce reports whether the pod is counted by use for the first time.
+func (r *SyncerReconciler) countPodOnce(use, cluster, namespace, name string, uid apitypes.UID) bool {
+	key := podKey{use: use, cluster: cluster, namespace: namespace, name: name, uid: string(uid)}
+	return r.externalPodCounts.first(key, time.Now(), r.isPodCached)
+}
+
+// noteExternalPodDeleteRequest remembers the earliest deletion request seen
+// for a pod. A later delete with a shorter grace period, such as the force
+// delete, moves the deletion metadata, and the queue keeps only the latest
+// message of an object, so the first request is noted as each event arrives.
+func (r *SyncerReconciler) noteExternalPodDeleteRequest(message *resourceMessage) {
+	if message == nil || message.gvk.Kind != common.PodKind || message.deleteRequestedAt.IsZero() {
+		return
+	}
+	r.earliestDeleteRequest(message, message.deleteRequestedAt)
+}
+
+// earliestDeleteRequest notes at as a deletion request of the pod of message
+// and returns the earliest one noted.
+func (r *SyncerReconciler) earliestDeleteRequest(message *resourceMessage, at time.Time) time.Time {
+	key := podKey{use: "delete-request", cluster: message.cluster,
+		namespace: message.namespace, name: message.name, uid: string(message.uid)}
+	return r.externalPodCounts.earliest(key, at, time.Now(), r.isPodCached)
+}
+
+// addResourceMessage queues a message from the informers of a cluster.
+func (r *SyncerReconciler) addResourceMessage(message *resourceMessage) {
+	r.noteExternalPodDeleteRequest(message)
+	r.Add(message)
 }
 
 // isExternalWorkspaceName reports whether the named workspace draws capacity
@@ -84,28 +189,48 @@ func (r *SyncerReconciler) countExternalDisruption(ctx context.Context,
 	if !r.isExternalWorkspaceName(ctx, workspace) {
 		return
 	}
-	key := podCountKey("disruption", message.cluster, message.namespace, message.name, string(message.uid))
-	if !r.externalPodCounts.first(key, time.Now()) {
+	if !r.countPodOnce("disruption", message.cluster, message.namespace, message.name, message.uid) {
 		return
 	}
 	jmmetrics.IncExternalDisruption(message.cluster, workspace, message.podReason, cause)
 }
 
 // observeExternalPodDeleted records how long an external pod that is gone
-// took to go after its deletion was requested.
+// took to go after its deletion was first requested.
 func (r *SyncerReconciler) observeExternalPodDeleted(ctx context.Context, message *resourceMessage) {
-	if message == nil || message.deleteRequestedAt.IsZero() {
+	if message == nil {
+		return
+	}
+	requestedAt := r.earliestDeleteRequest(message, message.deleteRequestedAt)
+	if requestedAt.IsZero() {
 		return
 	}
 	if !r.isExternalWorkspaceName(ctx, message.namespace) {
 		return
 	}
-	now := time.Now()
-	key := podCountKey("deleted", message.cluster, message.namespace, message.name, string(message.uid))
-	if !r.externalPodCounts.first(key, now) {
+	if !r.countPodOnce("deleted", message.cluster, message.namespace, message.name, message.uid) {
 		return
 	}
-	jmmetrics.ObserveExternalPodDelete(message.cluster, now.Sub(message.deleteRequestedAt))
+	jmmetrics.ObserveExternalPodDelete(message.cluster, time.Since(requestedAt))
+}
+
+// recordReplacedExternalPod records the end of a pod that a pod of the same
+// name has replaced in the informer cache, before the handler leaves the
+// replacement alone: the old pod is gone, and a status.reason it went with
+// is counted even when it carried no DisruptionTarget condition.
+func (r *SyncerReconciler) recordReplacedExternalPod(ctx context.Context, message *resourceMessage) {
+	r.observeExternalPodDeleted(ctx, message)
+	if message.podReason == "" && disruptionCause(message.disruption) == "" {
+		return
+	}
+	if !r.isExternalWorkspaceName(ctx, message.namespace) {
+		return
+	}
+	if !r.countPodOnce("disruption", message.cluster, message.namespace, message.name, message.uid) {
+		return
+	}
+	jmmetrics.IncExternalDisruption(message.cluster, message.namespace, message.podReason,
+		disruptionCause(message.disruption))
 }
 
 // countExternalForceDelete counts an external pod the syncer force-deleted.
@@ -114,8 +239,7 @@ func (r *SyncerReconciler) countExternalForceDelete(ctx context.Context,
 	if !r.isExternalWorkspaceName(ctx, obj.GetNamespace()) {
 		return
 	}
-	key := podCountKey("force-delete", cluster, obj.GetNamespace(), obj.GetName(), string(obj.GetUID()))
-	if !r.externalPodCounts.first(key, time.Now()) {
+	if !r.countPodOnce("force-delete", cluster, obj.GetNamespace(), obj.GetName(), obj.GetUID()) {
 		return
 	}
 	jmmetrics.IncExternalPodForceDelete(cluster)

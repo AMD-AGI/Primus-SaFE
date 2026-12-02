@@ -69,6 +69,7 @@ func (r *SyncerReconciler) handlePod(ctx context.Context,
 		klog.V(4).InfoS("ignore pod event for a replaced object",
 			"namespace", message.namespace, "pod", message.name,
 			"eventUID", message.uid, "currentUID", obj.GetUID())
+		r.recordReplacedExternalPod(ctx, message)
 		if message.disruption == "" {
 			return ctrlruntime.Result{}, nil
 		}

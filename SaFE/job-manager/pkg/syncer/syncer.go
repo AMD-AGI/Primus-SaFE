@@ -212,7 +212,7 @@ func (r *SyncerReconciler) ensureClusterClientSets(ctx context.Context, cluster 
 	}
 	clientSets, err := GetClusterClientSets(r.clusterClientSets, cluster.Name)
 	if err != nil {
-		clientSets, err = newClusterClientSets(r.ctx, cluster, r.Client, r.Add)
+		clientSets, err = newClusterClientSets(r.ctx, cluster, r.Client, r.addResourceMessage)
 		if err != nil {
 			klog.ErrorS(err, "failed to new cluster clientSets", "cluster", cluster.Name)
 			return true

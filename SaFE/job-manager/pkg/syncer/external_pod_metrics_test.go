@@ -24,7 +24,9 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 )
 
@@ -71,6 +73,16 @@ func histogramCount(t *testing.T, o prometheus.Observer) uint64 {
 	var out dto.Metric
 	assert.NilError(t, m.Write(&out))
 	return out.GetHistogram().GetSampleCount()
+}
+
+// histogramSum returns the sum of the observations of one histogram series.
+func histogramSum(t *testing.T, o prometheus.Observer) float64 {
+	t.Helper()
+	m, ok := o.(prometheus.Metric)
+	assert.Assert(t, ok)
+	var out dto.Metric
+	assert.NilError(t, m.Write(&out))
+	return out.GetHistogram().GetSampleSum()
 }
 
 // A pod is seen going on each of its deleting updates, on its delete, and on
@@ -247,9 +259,136 @@ func TestPodDeleteRequestedAtUnset(t *testing.T) {
 func TestPodCountSetForgetsExpiredEntries(t *testing.T) {
 	var s podCountSet
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	assert.Assert(t, s.first("pod-1", t0))
-	assert.Assert(t, !s.first("pod-1", t0.Add(time.Minute)))
+	pod1, pod2 := podKey{use: "u", name: "pod-1"}, podKey{use: "u", name: "pod-2"}
+	assert.Assert(t, s.first(pod1, t0, nil))
+	assert.Assert(t, !s.first(pod1, t0.Add(time.Minute), nil))
 	// An insert after the retention drops what expired.
-	assert.Assert(t, s.first("pod-2", t0.Add(2*podCountRetention)))
-	assert.Assert(t, s.first("pod-1", t0.Add(2*podCountRetention)))
+	assert.Assert(t, s.first(pod2, t0.Add(2*podCountRetention), nil))
+	assert.Assert(t, s.first(pod1, t0.Add(2*podCountRetention), nil))
+}
+
+// A pod a finalizer keeps terminating for longer than the retention is still
+// one pod: its entry stays while the pod is in the cache, and it expires only
+// once the pod is gone and has not been seen for the retention.
+func TestPodCountSetKeepsEntriesOfPresentPods(t *testing.T) {
+	var s podCountSet
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	held := podKey{use: "u", name: "pod-held", uid: "uid-1"}
+	gone := podKey{use: "u", name: "pod-gone", uid: "uid-2"}
+	seen := podKey{use: "u", name: "pod-seen", uid: "uid-3"}
+	present := func(k podKey) bool { return k == held }
+	assert.Assert(t, s.first(held, t0, present))
+	assert.Assert(t, s.first(gone, t0, present))
+	assert.Assert(t, s.first(seen, t0, present))
+	// Seen again shortly before the next prune: not idle for the retention.
+	assert.Assert(t, !s.first(seen, t0.Add(podCountRetention+time.Minute), present))
+
+	later := t0.Add(podCountRetention + 2*time.Minute)
+	assert.Assert(t, s.first(podKey{use: "u", name: "pod-other"}, later, present))
+	assert.Assert(t, !s.first(held, later, present))
+	assert.Assert(t, !s.first(seen, later, present))
+	assert.Assert(t, s.first(gone, later, present))
+}
+
+func TestPodCountSetEarliest(t *testing.T) {
+	var s podCountSet
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	k := podKey{use: "delete-request", name: "pod-1"}
+	assert.Assert(t, s.earliest(k, time.Time{}, t0, nil).IsZero())
+	assert.Assert(t, s.earliest(k, t0.Add(time.Minute), t0, nil).Equal(t0.Add(time.Minute)))
+	assert.Assert(t, s.earliest(k, t0, t0, nil).Equal(t0))
+	assert.Assert(t, s.earliest(k, t0.Add(2*time.Minute), t0, nil).Equal(t0))
+	assert.Assert(t, s.earliest(k, time.Time{}, t0, nil).Equal(t0))
+}
+
+func TestIsPodCached(t *testing.T) {
+	pod := &unstructured.Unstructured{Object: map[string]interface{}{}}
+	pod.SetKind(common.PodKind)
+	pod.SetName("pod-1")
+	pod.SetNamespace("team-a")
+	pod.SetUID("uid-1")
+	cs := clientSetsWithPodCache(t, true, pod)
+	cs.name = "cluster-a"
+	mgr := commonutils.NewObjectManager()
+	mgr.AddOrReplace("cluster-a", cs)
+	r := &SyncerReconciler{ctx: context.Background(), clusterClientSets: mgr}
+
+	key := podKey{use: "u", cluster: "cluster-a", namespace: "team-a", name: "pod-1", uid: "uid-1"}
+	assert.Assert(t, r.isPodCached(key))
+	other := key
+	other.uid = "uid-2"
+	assert.Assert(t, !r.isPodCached(other))
+	other = key
+	other.name = "pod-2"
+	assert.Assert(t, !r.isPodCached(other))
+	other = key
+	other.cluster = "cluster-b"
+	assert.Assert(t, !r.isPodCached(other))
+	assert.Assert(t, !(&SyncerReconciler{}).isPodCached(key))
+}
+
+// The force delete moves the deletion metadata to its own request, and the
+// queue keeps only the latest message, so the duration is taken from the
+// first request noted as the events arrived.
+func TestExternalPodDeleteUsesFirstRequest(t *testing.T) {
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(testWorkspace("team-a", true)).Build()
+	r := &SyncerReconciler{Client: cl}
+	r.KeyedController = controller.NewKeyedController[*resourceMessage](r, resourceMessageKey, mergeResourceMessage, 1)
+	first := &resourceMessage{
+		cluster:           "cluster-first-request",
+		name:              "pod-1",
+		namespace:         "team-a",
+		uid:               "uid-1",
+		gvk:               podResourceGVK,
+		action:            ResourceDeleting,
+		deleteRequestedAt: time.Now().Add(-100 * time.Second),
+	}
+	r.addResourceMessage(first)
+	last := *first
+	last.action = ResourceDel
+	last.deleteRequestedAt = time.Now().Add(-time.Second)
+	r.addResourceMessage(&last)
+	assert.Equal(t, r.GetQueueSize(), 1)
+
+	_, err := r.deletePod(context.Background(), nil, &last, nil)
+	assert.NilError(t, err)
+	h := jmmetrics.ExternalPodDeleteSeconds.WithLabelValues("cluster-first-request")
+	assert.Equal(t, histogramCount(t, h), uint64(1))
+	assert.Assert(t, histogramSum(t, h) >= 100, histogramSum(t, h))
+}
+
+// A pod whose replacement of the same name is already in the cache when its
+// event is handled is gone: its delete duration and the status.reason it went
+// with are recorded, and the replacement is left alone.
+func TestReplacedExternalPodIsRecorded(t *testing.T) {
+	w := disruptedWorkload(common.PytorchJobKind, "team-a")
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
+		WithObjects(w, testWorkspace("team-a", true)).WithStatusSubresource(&v1.Workload{}).Build()
+	r := &SyncerReconciler{Client: cl}
+	msg := &resourceMessage{
+		cluster:           "cluster-replaced",
+		workloadId:        "workload-a",
+		name:              "pod-1",
+		namespace:         "team-a",
+		uid:               "uid-old",
+		gvk:               podResourceGVK,
+		action:            ResourceDel,
+		podReason:         "Evicted",
+		deleteRequestedAt: time.Now().Add(-20 * time.Second),
+	}
+	replacement := &unstructured.Unstructured{Object: map[string]interface{}{}}
+	replacement.SetKind(common.PodKind)
+	replacement.SetName("pod-1")
+	replacement.SetNamespace("team-a")
+	replacement.SetUID("uid-new")
+	for i := 0; i < 2; i++ {
+		handlePodWithInformer(t, r, msg, replacement)
+	}
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ExternalDisruptionTotal.WithLabelValues(
+		"cluster-replaced", "team-a", "Evicted", jmmetrics.LabelValueNone)), 1.0)
+	assert.Equal(t, histogramCount(t, jmmetrics.ExternalPodDeleteSeconds.WithLabelValues("cluster-replaced")), uint64(1))
+
+	got := &v1.Workload{}
+	assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "workload-a"}, got))
+	assert.DeepEqual(t, got.Status.Pods, w.Status.Pods)
 }
