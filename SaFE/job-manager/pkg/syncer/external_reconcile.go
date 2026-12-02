@@ -694,30 +694,51 @@ func podEndTime(pod *corev1.Pod) time.Time {
 	return end
 }
 
-// podGPURequest returns the GPUs a pod requests: the sum over its containers,
-// or the largest init container request when that is larger. A container that
-// sets only a limit of an extended resource requests that limit.
+// podGPURequest returns the GPUs a pod requests: per GPU resource, the
+// effective request the scheduler uses, summed over the resources.
 func podGPURequest(pod *corev1.Pod) int64 {
 	var total int64
-	for i := range pod.Spec.Containers {
-		total += containerGPU(&pod.Spec.Containers[i])
-	}
-	for i := range pod.Spec.InitContainers {
-		if n := containerGPU(&pod.Spec.InitContainers[i]); n > total {
-			total = n
-		}
+	for _, name := range []corev1.ResourceName{common.AmdGpu, common.NvidiaGpu} {
+		total += podResourceRequest(pod, name)
 	}
 	return total
 }
 
-func containerGPU(c *corev1.Container) int64 {
-	var n int64
-	for _, name := range []corev1.ResourceName{common.AmdGpu, common.NvidiaGpu} {
-		if q, ok := c.Resources.Requests[name]; ok {
-			n += q.Value()
-		} else if q, ok := c.Resources.Limits[name]; ok {
-			n += q.Value()
+// podResourceRequest returns the effective request of a pod for one resource:
+// the larger of what its containers and restartable (sidecar) init containers
+// ask together, and the peak while the init containers run, when each init
+// container asks with the sidecars started before it.
+func podResourceRequest(pod *corev1.Pod, name corev1.ResourceName) int64 {
+	var sidecars, initPeak int64
+	for i := range pod.Spec.InitContainers {
+		c := &pod.Spec.InitContainers[i]
+		n := containerRequest(c, name)
+		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			sidecars += n
+			n = 0
+		}
+		if sidecars+n > initPeak {
+			initPeak = sidecars + n
 		}
 	}
-	return n
+	running := sidecars
+	for i := range pod.Spec.Containers {
+		running += containerRequest(&pod.Spec.Containers[i], name)
+	}
+	if initPeak > running {
+		return initPeak
+	}
+	return running
+}
+
+// containerRequest returns what a container requests of a resource; one that
+// sets only a limit of an extended resource requests that limit.
+func containerRequest(c *corev1.Container, name corev1.ResourceName) int64 {
+	if q, ok := c.Resources.Requests[name]; ok {
+		return q.Value()
+	}
+	if q, ok := c.Resources.Limits[name]; ok {
+		return q.Value()
+	}
+	return 0
 }

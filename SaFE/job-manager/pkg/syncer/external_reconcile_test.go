@@ -486,6 +486,28 @@ func TestPodGPURequest(t *testing.T) {
 	assert.Equal(t, podGPURequest(&corev1.Pod{}), int64(0))
 }
 
+func TestPodGPURequestSidecarsAndMixedResources(t *testing.T) {
+	always := corev1.ContainerRestartPolicyAlways
+	req := func(name corev1.ResourceName, n int64) corev1.ResourceRequirements {
+		return corev1.ResourceRequirements{Requests: corev1.ResourceList{name: *resource.NewQuantity(n, resource.DecimalSI)}}
+	}
+	// A restartable init container runs beside the app containers.
+	pod := &corev1.Pod{Spec: corev1.PodSpec{
+		InitContainers: []corev1.Container{{RestartPolicy: &always, Resources: req(common.AmdGpu, 1)}},
+		Containers:     []corev1.Container{{Resources: req(common.AmdGpu, 2)}},
+	}}
+	assert.Equal(t, podGPURequest(pod), int64(3))
+	// An init container after a sidecar runs with it: 1 + 4 while it runs.
+	pod.Spec.InitContainers = append(pod.Spec.InitContainers, corev1.Container{Resources: req(common.AmdGpu, 4)})
+	assert.Equal(t, podGPURequest(pod), int64(5))
+	// Init and app containers asking for different GPU resources hold both.
+	pod = &corev1.Pod{Spec: corev1.PodSpec{
+		InitContainers: []corev1.Container{{Resources: req(common.NvidiaGpu, 4)}},
+		Containers:     []corev1.Container{{Resources: req(common.AmdGpu, 2)}},
+	}}
+	assert.Equal(t, podGPURequest(pod), int64(6))
+}
+
 func TestPodPhaseLabel(t *testing.T) {
 	assert.Equal(t, jmmetrics.PodPhaseLabel("Running"), "Running")
 	assert.Equal(t, jmmetrics.PodPhaseLabel(""), "Unknown")
