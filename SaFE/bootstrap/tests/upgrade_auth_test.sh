@@ -838,6 +838,24 @@ expect "return prefixes with auth keys and allowlist: prefixes rendered" rendere
 expect "return prefixes with auth keys and allowlist: allowlist rendered" rendered 'bridge_allowlist: ["http://localhost:5173","http://127.0.0.1:5173"]'
 expect "return prefixes with auth keys and allowlist: auth rendered" rendered 'mode: "external"'
 
+# sandbox_admission_actor turns on the whole assertion check, not only enabled and actor.
+admission_has() { grep -qxF -- "        $1" "$OUT/rendered.yaml"; }
+run_upgrade "" "sandbox_admission_actor=svc-test"
+expect "sandbox admission actor: applied" applied
+expect "sandbox admission actor: enabled" admission_has 'enabled: true'
+expect "sandbox admission actor: actor" admission_has 'actor: "svc-test"'
+expect "sandbox admission actor: creator" admission_has 'creator: "system:serviceaccount:agent-sandbox-system:agent-sandbox-controlplane"'
+expect "sandbox admission actor: audience" admission_has 'audience: "agent-sandbox-admission"'
+expect "sandbox admission actor: token_type" admission_has 'token_type: "assertion+jwt"'
+expect "sandbox admission actor: algorithm" admission_has 'algorithm: "ES256"'
+expect "sandbox admission actor: detail_type" admission_has 'detail_type: "agent-sandbox-workload"'
+expect "sandbox admission actor: annotation" admission_has 'annotation: "agent-sandbox.io/identity-attestation"'
+expect "sandbox admission actor: kind" admission_has 'kind: "Sandbox"'
+run_upgrade "" ""
+expect "no sandbox admission actor: applied" applied
+expect "no sandbox admission actor: stays off" admission_has 'enabled: false'
+expect "no sandbox admission actor: checks nobody" admission_has 'creator: ""'
+
 echo
 if ((FAILS > 0)); then
   echo "$FAILS check(s) failed; logs are in $W until this shell exits"
