@@ -1,27 +1,25 @@
 <template>
   <div v-loading="loading" :element-loading-text="$loadingText">
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-      <el-link
-        v-if="teamRequestsLink"
-        type="primary"
-        :href="teamRequestsLink"
-        target="_blank"
-        rel="noopener"
-      >
-        My team join requests
-      </el-link>
-      <span v-else />
-      <el-button :icon="Refresh" @click="load">Refresh</el-button>
-    </div>
     <el-table :data="items" size="large" empty-text="No requests">
       <el-table-column label="Workspace" min-width="200">
         <template #default="{ row }">
-          <router-link :to="approvalPath(row.id)" class="text-[var(--safe-primary)]">
-            {{ row.workspaceName || row.workspace }}
-          </router-link>
+          <div class="flex items-center gap-1">
+            <router-link :to="approvalPath(row.id)" class="text-[var(--safe-primary)]">
+              {{ row.workspaceName || row.workspace }}
+            </router-link>
+            <el-tooltip content="Copy approval link" placement="top">
+              <el-icon
+                class="cursor-pointer text-gray-400 hover:text-[var(--safe-primary)] transition"
+                size="13"
+                @click="copyLink(row)"
+              >
+                <CopyDocument />
+              </el-icon>
+            </el-tooltip>
+          </div>
         </template>
       </el-table-column>
-      <el-table-column label="Status" width="130">
+      <el-table-column label="Status" width="120">
         <template #default="{ row }">
           <el-tag :type="requestStatusTag(row.status)">{{ requestStatusLabel(row.status) }}</el-tag>
         </template>
@@ -29,23 +27,23 @@
       <el-table-column label="Reason" min-width="200" show-overflow-tooltip>
         <template #default="{ row }">{{ row.reason || '-' }}</template>
       </el-table-column>
-      <el-table-column label="Decision comment" min-width="200" show-overflow-tooltip>
+      <el-table-column label="Decision" min-width="200" show-overflow-tooltip>
         <template #default="{ row }">
-          <span>{{ row.decisionComment || '-' }}</span>
-          <span v-if="row.decidedByName || row.decidedBy" class="ml-1 text-[13px] text-gray-400">
-            by {{ row.decidedByName || row.decidedBy }}
-          </span>
+          <template v-if="row.decidedByName || row.decidedBy || row.decisionComment">
+            <span>{{ row.decidedByName || row.decidedBy || '-' }}</span>
+            <span v-if="row.decisionComment" class="ml-1 text-gray-400">{{
+              row.decisionComment
+            }}</span>
+          </template>
+          <span v-else>-</span>
         </template>
       </el-table-column>
       <el-table-column label="Creation Time" width="180">
         <template #default="{ row }">{{ formatTimeStr(row.creationTime) }}</template>
       </el-table-column>
-      <el-table-column label="Actions" width="120" fixed="right">
+      <el-table-column v-if="hasPending" label="Actions" width="90" fixed="right">
         <template #default="{ row }">
-          <el-tooltip content="Copy approval link" placement="top">
-            <el-button circle size="default" :icon="CopyDocument" @click="copyLink(row)" />
-          </el-tooltip>
-          <el-tooltip v-if="isPendingRequest(row.status)" content="Cancel" placement="top">
+          <el-tooltip v-if="isPendingRequest(row.status)" content="Cancel request" placement="top">
             <el-button
               circle
               size="default"
@@ -63,15 +61,13 @@
 <script lang="ts" setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Close, CopyDocument, Refresh } from '@element-plus/icons-vue'
+import { Close, CopyDocument } from '@element-plus/icons-vue'
 import {
   cancelWorkspaceAccessRequest,
   listWorkspaceAccessRequests,
   type WorkspaceAccessRequest,
 } from '@/services'
-import { useUserStore } from '@/stores/user'
 import { copyText, formatTimeStr } from '@/utils'
-import { teamRequestsUrl } from '@/utils/identityConsole'
 import {
   approvalLink,
   approvalPath,
@@ -80,13 +76,11 @@ import {
   requestStatusTag,
 } from '@/utils/workspaceAccess'
 
-const userStore = useUserStore()
-
 const loading = ref(false)
 const items = ref<WorkspaceAccessRequest[]>([])
 
-// The caller's team join requests in the identity console, empty when no console address is set.
-const teamRequestsLink = computed(() => teamRequestsUrl(userStore.envs?.identityConsoleUrl))
+// The Actions column holds only Cancel, so it is shown only while a request can be cancelled.
+const hasPending = computed(() => items.value.some((r) => isPendingRequest(r.status)))
 
 // Loads the caller's own requests.
 const load = async () => {
@@ -121,6 +115,8 @@ const onCancel = async (req: WorkspaceAccessRequest) => {
   }
   await load()
 }
+
+defineExpose({ load })
 
 onMounted(() => {
   void load()

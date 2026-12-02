@@ -1,6 +1,6 @@
 <template>
   <div>
-    <el-text class="block textx-18 font-500" tag="b">Workspace access request</el-text>
+    <el-text class="block textx-18 font-500" tag="b">Access Request</el-text>
     <el-card
       v-loading="loading"
       :element-loading-text="$loadingText"
@@ -25,8 +25,7 @@
       <template v-else-if="req">
         <el-descriptions :column="1" border>
           <el-descriptions-item label="Requester">
-            <span>{{ req.userName || req.userId }}</span>
-            <span v-if="req.userEmail" class="ml-2 text-gray-400">{{ req.userEmail }}</span>
+            <UserCell :name="req.userName" :email="req.userEmail" :id="req.userId" />
           </el-descriptions-item>
           <el-descriptions-item label="Workspace">
             {{ req.workspaceName || req.workspace }}
@@ -123,6 +122,7 @@ import {
   requestStatusLabel,
   requestStatusTag,
 } from '@/utils/workspaceAccess'
+import UserCell from '@/components/Base/UserCell.vue'
 import ApprovalLink from './Components/ApprovalLink.vue'
 
 const route = useRoute()

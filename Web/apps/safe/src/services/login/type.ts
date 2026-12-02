@@ -21,6 +21,7 @@ export interface BaseUserResp {
   email: string
   type: string
   roles: string[]
+  avatarUrl?: string
 }
 
 export interface EditUserResp {
