@@ -98,6 +98,18 @@
               <el-table-column prop="email" label="Email" min-width="200" />
               <el-table-column prop="userId" label="ID" min-width="200" />
               <el-table-column prop="role" label="Team role" width="110" />
+              <el-table-column label="Important user" width="130">
+                <template #default="{ row: m }">
+                  <span v-if="row.role === 'manager'">-</span>
+                  <el-switch
+                    v-else-if="canEdit"
+                    :model-value="isImportant(m.userId)"
+                    :loading="importantSaving[m.userId]"
+                    @change="(v: string | number | boolean) => setImportant(m.userId, !!v)"
+                  />
+                  <span v-else>{{ isImportant(m.userId) ? 'Yes' : 'No' }}</span>
+                </template>
+              </el-table-column>
             </el-table>
           </div>
         </template>
@@ -217,7 +229,12 @@ const canEdit = computed(
 )
 
 const loading = ref(false)
-const members = reactive<WorkspaceMembersResp>({ users: [], teams: [], groups: [] })
+const members = reactive<WorkspaceMembersResp>({
+  users: [],
+  teams: [],
+  groups: [],
+  importantUsers: [],
+})
 const bindVisible = ref(false)
 
 const policy = ref<WorkspaceAccessPolicy>(props.accessPolicy || 'closed')
@@ -257,6 +274,7 @@ const loadMembers = async () => {
     members.users = res?.users ?? []
     members.teams = res?.teams ?? []
     members.groups = res?.groups ?? []
+    members.importantUsers = res?.importantUsers ?? []
     const boundIds = members.teams.map((t) => t.id)
     expandedTeamIds.value = expandedTeamIds.value.filter((id) => boundIds.includes(id))
     void refreshTeamMembers(teamState, boundIds, expandedTeamIds.value, getTeamMembers)
@@ -305,18 +323,29 @@ const onRemoveUser = async (user: WorkspaceMemberUser) => {
 // IDs of the users whose important flag is being saved.
 const importantSaving = reactive<Record<string, boolean>>({})
 
-// Marks or unmarks a directly granted user as an important user of the workspace.
-const onImportantChange = async (user: WorkspaceMemberUser, important: boolean) => {
-  importantSaving[user.id] = true
+// Whether the user is marked as an important user of the workspace.
+const isImportant = (userId: string) => (members.importantUsers ?? []).includes(userId)
+
+// Marks or unmarks a user as an important user of the workspace. Returns whether it succeeded.
+const setImportant = async (userId: string, important: boolean): Promise<boolean> => {
+  importantSaving[userId] = true
   try {
-    await setWorkspaceImportantUser(props.workspaceId, user.id, important)
-    user.important = important
+    await setWorkspaceImportantUser(props.workspaceId, userId, important)
+    const others = (members.importantUsers ?? []).filter((id) => id !== userId)
+    members.importantUsers = important ? [...others, userId] : others
     ElMessage.success(important ? 'Marked as an important user.' : 'No longer an important user.')
+    return true
   } catch (err) {
     console.error(err)
+    return false
   } finally {
-    importantSaving[user.id] = false
+    importantSaving[userId] = false
   }
+}
+
+// Marks or unmarks a directly granted user as an important user of the workspace.
+const onImportantChange = async (user: WorkspaceMemberUser, important: boolean) => {
+  if (await setImportant(user.id, important)) user.important = important
 }
 
 // Removes the binding of a team. The team itself and its members are untouched.

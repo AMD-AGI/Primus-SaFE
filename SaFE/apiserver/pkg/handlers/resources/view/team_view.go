@@ -105,6 +105,8 @@ type WorkspaceMembersResponse struct {
 	Users  []WorkspaceMemberUser  `json:"users"`
 	Teams  []WorkspaceMemberTeam  `json:"teams"`
 	Groups []WorkspaceMemberGroup `json:"groups"`
+	// IDs of the users marked as important users of the workspace, however they reach it
+	ImportantUsers []string `json:"importantUsers"`
 }
 
 // TeamMemberItem is a member of a team, as the identity service describes it.

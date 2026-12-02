@@ -454,10 +454,15 @@ func (h *Handler) listWorkspaceMembers(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	importantUsers, err := h.importantWorkspaceUsers(ctx, workspace.Name)
+	if err != nil {
+		return nil, err
+	}
 	return &view.WorkspaceMembersResponse{
-		Users:  users,
-		Teams:  teams,
-		Groups: groupWorkspaceMembers(workspace.Name),
+		Users:          users,
+		Teams:          teams,
+		Groups:         groupWorkspaceMembers(workspace.Name),
+		ImportantUsers: importantUsers,
 	}, nil
 }
 

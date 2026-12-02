@@ -8,6 +8,7 @@ package resources
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -110,4 +111,21 @@ func importantWorkspaceIds(user *v1.User, entries []view.WorkspaceEntry) []strin
 		}
 	}
 	return result
+}
+
+// importantWorkspaceUsers returns the sorted IDs of the users marked as important users of the
+// workspace.
+func (h *Handler) importantWorkspaceUsers(ctx context.Context, workspace string) ([]string, error) {
+	userList := &v1.UserList{}
+	if err := h.List(ctx, userList); err != nil {
+		return nil, err
+	}
+	result := []string{}
+	for i := range userList.Items {
+		if commonuser.IsWorkspaceImportant(&userList.Items[i], workspace) {
+			result = append(result, userList.Items[i].Name)
+		}
+	}
+	sort.Strings(result)
+	return result, nil
 }

@@ -161,4 +161,6 @@ export interface WorkspaceMembersResp {
   users: WorkspaceMemberUser[]
   teams: WorkspaceMemberTeam[]
   groups: WorkspaceMemberGroup[]
+  // IDs of the users marked as important users of the workspace, however they reach it
+  importantUsers?: string[]
 }
