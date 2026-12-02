@@ -13,10 +13,12 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 )
 
@@ -318,5 +320,101 @@ func TestUserQuotaIgnoresAnotherWorkspace(t *testing.T) {
 	same.Labels[v1.WorkspaceIdLabel] = "ws1"
 	if reason := r.userQuotaHold(context.Background(), same, nil); !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("the same workspace counts, reason %q", reason)
+	}
+}
+
+// teamQuotaObjects returns a workspace Qos with a team total and users recorded as team members.
+func teamQuotaObjects(total string, users map[string]string) []client.Object {
+	objects := []client.Object{&v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec: v1.QosSpec{Teams: map[string]v1.TeamQosScope{
+			"infra": {MaxResources: &v1.ResourceCap{GPU: total}},
+		}},
+	}}
+	for name, teams := range users {
+		user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		v1.SetAnnotation(user, v1.ScimTeamsAnnotation, teams)
+		objects = append(objects, user)
+	}
+	return objects
+}
+
+func useTeamIdentity(t *testing.T) {
+	commonconfig.SetValue("auth.mode", "external")
+	commonconfig.SetValue("auth.scim.enabled", "true")
+	t.Cleanup(func() {
+		commonconfig.UnsetValue("auth.mode")
+		commonconfig.UnsetValue("auth.scim.enabled")
+	})
+}
+
+func TestTeamQuotaCountsAllMembers(t *testing.T) {
+	useTeamIdentity(t)
+	running := qosWorkload("bob-running", "bob", "6")
+	mine := qosWorkload("alice-new", "alice", "4")
+	outsider := qosWorkload("carol-running", "carol", "8")
+	v1.SetAnnotation(outsider, v1.WorkloadScheduledAnnotation, "true")
+	v1.SetAnnotation(running, v1.WorkloadScheduledAnnotation, "true")
+
+	objects := append(teamQuotaObjects("8", map[string]string{
+		"alice": `["infra"]`, "bob": `["infra"]`, "carol": `["other"]`,
+	}), running, mine, outsider)
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(objects...).Build()
+	r := &SchedulerReconciler{Client: cl}
+
+	reason := r.userQuotaHold(context.Background(), mine, nil)
+	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) || !strings.Contains(reason, "team infra") {
+		t.Fatalf("a teammate's running work counts toward the team total, reason %q", reason)
+	}
+	small := qosWorkload("alice-small", "alice", "2")
+	small.CreationTimestamp = metav1.NewTime(mine.CreationTimestamp.Add(-time.Minute))
+	if reason = r.userQuotaHold(context.Background(), small, nil); reason != "" {
+		t.Fatalf("6 + 2 fits a total of 8 and another team's work does not count, reason %q", reason)
+	}
+}
+
+func TestTeamQuotaYieldsToTheUsersOwnCeiling(t *testing.T) {
+	useTeamIdentity(t)
+	running := qosWorkload("bob-running", "bob", "8")
+	v1.SetAnnotation(running, v1.WorkloadScheduledAnnotation, "true")
+	mine := qosWorkload("alice-new", "alice", "4")
+
+	objects := append(teamQuotaObjects("8", map[string]string{"alice": `["infra"]`, "bob": `["infra"]`}), running, mine)
+	for _, object := range objects {
+		if user, ok := object.(*v1.User); ok && user.Name == "alice" {
+			user.Spec.Qos = &v1.UserQos{Workspaces: map[string]v1.UserQosScope{
+				"c1": {MaxResources: &v1.ResourceCap{GPU: "6"}},
+			}}
+		}
+	}
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(objects...).Build()
+	r := &SchedulerReconciler{Client: cl}
+
+	if reason := r.userQuotaHold(context.Background(), mine, nil); reason != "" {
+		t.Fatalf("a user with an own ceiling is not held by the team total, reason %q", reason)
+	}
+}
+
+func TestTeamQuotaSkipsQueuedWorkAboveItsOwnersCeiling(t *testing.T) {
+	useTeamIdentity(t)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	stuck := qosWorkload("bob-stuck", "bob", "6")
+	stuck.CreationTimestamp = metav1.NewTime(base)
+	mine := qosWorkload("alice-new", "alice", "3")
+	mine.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
+
+	objects := append(teamQuotaObjects("8", map[string]string{"alice": `["infra"]`, "bob": `["infra"]`}), stuck, mine)
+	for _, object := range objects {
+		if user, ok := object.(*v1.User); ok && user.Name == "bob" {
+			user.Spec.Qos = &v1.UserQos{Workspaces: map[string]v1.UserQosScope{
+				"c1": {MaxResources: &v1.ResourceCap{GPU: "4"}},
+			}}
+		}
+	}
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(objects...).Build()
+	r := &SchedulerReconciler{Client: cl}
+
+	if reason := r.userQuotaHold(context.Background(), mine, nil); reason != "" {
+		t.Fatalf("a queued request above its owner's own ceiling can never start and must not count, reason %q", reason)
 	}
 }

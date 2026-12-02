@@ -49,19 +49,18 @@ func (r *DispatcherReconciler) prepareScaleQuota(ctx context.Context, workload *
 	}
 	r.scaleMu.Lock()
 	defer r.scaleMu.Unlock()
-	limits, err := commonqos.Ceiling(ctx, r.workloadReader(), userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonqos.Ceilings(ctx, r.workloadReader(), userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return false, err
 	}
-	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" {
+	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" && len(teams) == 0 {
 		r.rememberScaleHeld(workload)
 		return true, nil
 	}
-	used, err := r.scaleUsage(ctx, workload)
-	if err != nil {
-		return false, err
+	usage := func(users []string) (corev1.ResourceList, error) {
+		return r.scaleUsage(ctx, workload, users)
 	}
-	reason, err := commonqos.Exceeded(userID, workspaceID, used, requested, limits, cpu, memory, gpu)
+	reason, err := commonqos.CheckQuota(userID, workspaceID, requested, limits, teams, usage, cpu, memory, gpu)
 	if err != nil {
 		return false, err
 	}
@@ -88,22 +87,25 @@ func (r *DispatcherReconciler) clearRunningResources(ctx context.Context, worklo
 	return nil
 }
 
-// scaleUsage sums the sizes this scale must fit beside. Caller holds scaleMu.
+// scaleUsage sums the sizes of the users' work that this scale must fit beside. Caller holds scaleMu.
 // A scale already accepted in this process counts at its new size. A queued workload
 // counts when it is admitted ahead of this one. A scale still waiting counts at its
 // new size when it is ahead, and at its running size when it is behind.
-func (r *DispatcherReconciler) scaleUsage(ctx context.Context, workload *v1.Workload) (corev1.ResourceList, error) {
+func (r *DispatcherReconciler) scaleUsage(ctx context.Context, workload *v1.Workload, users []string) (corev1.ResourceList, error) {
+	members := make(map[string]bool, len(users))
+	for _, user := range users {
+		members[user] = true
+	}
 	used := corev1.ResourceList{}
 	listed := &v1.WorkloadList{}
 	if err := r.workloadReader().List(ctx, listed, client.MatchingLabels{
 		v1.WorkspaceIdLabel: commonqos.WorkspaceID(workload),
-		v1.UserIdLabel:      v1.GetUserId(workload),
 	}); err != nil {
 		return nil, err
 	}
 	for i := range listed.Items {
 		item := &listed.Items[i]
-		if item.Name == workload.Name || item.IsEnd() {
+		if item.Name == workload.Name || item.IsEnd() || !members[v1.GetUserId(item)] {
 			continue
 		}
 		resources, count, err := r.resourcesCountedForScale(item, workload)

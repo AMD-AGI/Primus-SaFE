@@ -30,17 +30,26 @@
       </el-form-item>
     </el-form>
     <QosScopeForm v-model="draft" />
-    <el-divider content-position="left">Team ceilings (per member)</el-divider>
+    <el-divider content-position="left">Team ceilings (sum of all members)</el-divider>
+    <el-alert
+      class="mb-3"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="A team ceiling is the total for all members of the team added together, not a limit for each member."
+    />
     <el-text class="block mb-3" type="info">
-      Applies to each member of the team in this workspace. A member of several teams gets the strictest value of each
-      field. It is not applied when the identity service does not report the user's teams.
+      The CPU, memory and GPU used by every member of the team in this workspace are summed and checked against this
+      total. A member of several teams counts toward each of them. A user's own ceiling in this workspace replaces the
+      team total for that field. It is not applied when the identity service does not report the user's teams.
     </el-text>
     <div v-for="(row, index) in teamRows" :key="index" class="team-row">
       <div class="team-head">
         <el-input v-model="row.team" placeholder="Team id" style="width: 240px" />
+        <el-text type="info" size="small">Total shared by all members of this team</el-text>
         <el-button link type="danger" @click="teamRows.splice(index, 1)">Remove</el-button>
       </div>
-      <QosScopeForm v-model="row.draft" />
+      <QosScopeForm v-model="row.draft" :show-runtime="false" />
     </div>
     <el-button size="small" @click="teamRows.push({ team: '', draft: emptyDraft() })">+ Add team</el-button>
     <div class="mt-4">

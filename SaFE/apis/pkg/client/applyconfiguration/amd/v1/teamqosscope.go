@@ -9,12 +9,9 @@ package v1
 // TeamQosScopeApplyConfiguration represents a declarative configuration of the TeamQosScope type for use
 // with apply.
 //
-// TeamQosScope is the ceiling of each member of one team in the workspace.
+// TeamQosScope is the total resource ceiling of one team in the workspace, summed over all members.
 type TeamQosScopeApplyConfiguration struct {
 	MaxResources *ResourceCapApplyConfiguration `json:"maxResources,omitempty"`
-	// MaxRuntime is the timeout ceiling in seconds, keyed by workspace scope
-	// (Train, Infer, Authoring, CICD, Ray, Sandbox). A missing or non-positive entry is unset.
-	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
 }
 
 // TeamQosScopeApplyConfiguration constructs a declarative configuration of the TeamQosScope type for use with
@@ -28,19 +25,5 @@ func TeamQosScope() *TeamQosScopeApplyConfiguration {
 // If called multiple times, the MaxResources field is set to the value of the last call.
 func (b *TeamQosScopeApplyConfiguration) WithMaxResources(value *ResourceCapApplyConfiguration) *TeamQosScopeApplyConfiguration {
 	b.MaxResources = value
-	return b
-}
-
-// WithMaxRuntime puts the entries into the MaxRuntime field in the declarative configuration
-// and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, the entries provided by each call will be put on the MaxRuntime field,
-// overwriting an existing map entries in MaxRuntime field with the same key.
-func (b *TeamQosScopeApplyConfiguration) WithMaxRuntime(entries map[string]int) *TeamQosScopeApplyConfiguration {
-	if b.MaxRuntime == nil && len(entries) > 0 {
-		b.MaxRuntime = make(map[string]int, len(entries))
-	}
-	for k, v := range entries {
-		b.MaxRuntime[k] = v
-	}
 	return b
 }

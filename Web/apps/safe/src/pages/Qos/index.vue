@@ -6,9 +6,10 @@
     </el-button>
     <div class="m-t-3 qos-hint">
       Each row sets the CPU, memory, GPU and timeout ceilings for one workspace. An empty value means that field is
-      not limited. The example is not applied. For each field, a user's own ceiling in a workspace takes precedence,
-      then the strictest ceiling of the teams the user belongs to in that workspace, then the workspace ceiling. Team
-      ceilings need the identity service to report the user's teams; without that they are not applied. Set a user's
+      not limited. The example is not applied. For each field, a user's own ceiling in a workspace takes precedence.
+      Otherwise the workspace ceiling for each user and the total ceiling of every team the user belongs to in that
+      workspace must all be met. Team totals need the identity service to report the user's teams; without that they
+      are not applied. Set a user's
       own ceiling in
       <el-link type="primary" class="qos-hint-link" v-route="{ path: '/usermanage' }">User Management</el-link>.
     </div>

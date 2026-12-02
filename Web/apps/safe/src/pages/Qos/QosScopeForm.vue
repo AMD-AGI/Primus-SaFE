@@ -11,7 +11,7 @@
     <el-form-item label="GPU">
       <el-input v-model="model.gpu" clearable placeholder="card count, e.g. 8" />
     </el-form-item>
-    <el-form-item label="Timeout">
+    <el-form-item v-if="showRuntime" label="Timeout">
       <div class="limit-entries">
         <div v-for="scope in configuredScopes" :key="scope" class="limit-row">
           <el-tag closable effect="plain" @close="removeScope(scope)">{{ scope }}</el-tag>
@@ -49,6 +49,8 @@ import { computed } from 'vue'
 import { QOS_SCOPES, type ScopeDraft } from '@/services/qos/type'
 
 const model = defineModel<ScopeDraft>({ required: true })
+
+withDefaults(defineProps<{ showRuntime?: boolean }>(), { showRuntime: true })
 
 const configuredScopes = computed(() =>
   Object.keys(model.value.runtimeHours).filter((scope) =>

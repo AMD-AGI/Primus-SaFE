@@ -1238,18 +1238,17 @@ func (v *WorkloadValidator) validateScaleQuota(ctx context.Context, newWorkload,
 	defer v.scaleMu.Unlock()
 	userID := v1.GetUserId(newWorkload)
 	workspaceID := commonqos.WorkspaceID(newWorkload)
-	limits, err := commonqos.Ceiling(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(newWorkload)))
+	limits, teams, err := commonqos.Ceilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(newWorkload)))
 	if err != nil {
 		return err
 	}
-	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" {
+	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" && len(teams) == 0 {
 		return nil
 	}
-	used, err := v.scaleUsage(ctx, userID, workspaceID, newWorkload.Name, oldWorkload)
-	if err != nil {
-		return err
+	usage := func(users []string) (corev1.ResourceList, error) {
+		return v.scaleUsage(ctx, users, workspaceID, newWorkload.Name, oldWorkload)
 	}
-	reason, err := commonqos.Exceeded(userID, workspaceID, used, newTotal, limits, cpu, memory, gpu)
+	reason, err := commonqos.CheckQuota(userID, workspaceID, newTotal, limits, teams, usage, cpu, memory, gpu)
 	if err != nil {
 		return err
 	}
@@ -1274,42 +1273,50 @@ type scaleReservation struct {
 	resources []v1.WorkloadResource
 }
 
-// scaleUsage sums this user's work in the workspace, plus queued work admitted
+// scaleUsage sums the work of the users in the workspace, plus queued work admitted
 // ahead of candidate. A reserved new size stands in until the cache shows it.
 // skip is compared separately. Caller holds scaleMu.
-func (v *WorkloadValidator) scaleUsage(ctx context.Context, userID, workspaceID, skip string, candidate *v1.Workload) (corev1.ResourceList, error) {
+func (v *WorkloadValidator) scaleUsage(ctx context.Context, users []string, workspaceID, skip string, candidate *v1.Workload) (corev1.ResourceList, error) {
 	used := corev1.ResourceList{}
-	if userID == "" || workspaceID == "" {
+	if workspaceID == "" {
+		return used, nil
+	}
+	members := make(map[string]bool, len(users))
+	for _, user := range users {
+		if user != "" {
+			members[user] = true
+		}
+	}
+	if len(members) == 0 {
 		return used, nil
 	}
 	held := &v1.WorkloadList{}
-	if err := v.List(ctx, held, client.MatchingLabels{
-		v1.WorkspaceIdLabel: workspaceID,
-		v1.UserIdLabel:      userID,
-	}); err != nil {
+	if err := v.List(ctx, held, client.MatchingLabels{v1.WorkspaceIdLabel: workspaceID}); err != nil {
 		return nil, err
 	}
-	v.dropScaleReservations(userID, workspaceID, held.Items)
 	covered := map[string]bool{}
-	prefix := scaleReservationPrefix(userID, workspaceID)
-	for key, reserved := range v.scaleReserved {
-		if !strings.HasPrefix(key, prefix) {
-			continue
+	for user := range members {
+		v.dropScaleReservations(user, workspaceID, held.Items)
+		prefix := scaleReservationPrefix(user, workspaceID)
+		for key, reserved := range v.scaleReserved {
+			if !strings.HasPrefix(key, prefix) {
+				continue
+			}
+			name := strings.TrimPrefix(key, prefix)
+			if name == skip {
+				continue
+			}
+			part, err := commonworkload.GetTotalResourceList(&v1.Workload{Spec: v1.WorkloadSpec{Resources: reserved.resources}})
+			if err != nil {
+				return nil, err
+			}
+			used = quantity.AddResource(used, part)
+			covered[name] = true
 		}
-		name := strings.TrimPrefix(key, prefix)
-		if name == skip {
-			continue
-		}
-		part, err := commonworkload.GetTotalResourceList(&v1.Workload{Spec: v1.WorkloadSpec{Resources: reserved.resources}})
-		if err != nil {
-			return nil, err
-		}
-		used = quantity.AddResource(used, part)
-		covered[name] = true
 	}
 	for i := range held.Items {
 		item := &held.Items[i]
-		if item.Name == skip || covered[item.Name] || item.IsEnd() {
+		if item.Name == skip || covered[item.Name] || item.IsEnd() || !members[v1.GetUserId(item)] {
 			continue
 		}
 		if !v1.IsWorkloadScheduled(item) && !commonqos.AdmissionBefore(item, candidate) {
@@ -1458,7 +1465,8 @@ func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1
 	return nil
 }
 
-// validateCreateQuota rejects a create whose own request is already larger than the ceiling.
+// validateCreateQuota rejects a create whose own request is already larger than the user ceiling
+// or a team total.
 // Other workloads' usage is left to the scheduler. A cron workload that fits is accepted and
 // counts toward the ceiling while it waits.
 func (v *WorkloadValidator) validateCreateQuota(ctx context.Context, workload *v1.Workload) error {
@@ -1474,18 +1482,18 @@ func (v *WorkloadValidator) validateCreateQuota(ctx context.Context, workload *v
 	if userID == "" || workspaceID == "" {
 		return nil
 	}
-	limits, err := commonqos.Ceiling(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonqos.OwnCeilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return err
 	}
-	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" {
+	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" && len(teams) == 0 {
 		return nil
 	}
 	request, err := commonworkload.GetTotalResourceList(workload)
 	if err != nil {
 		return err
 	}
-	reason, err := commonqos.QuotaReason(userID, workspaceID, corev1.ResourceList{}, request, limits)
+	reason, err := commonqos.CheckQuota(userID, workspaceID, request, limits, teams, commonqos.NoUsage, true, true, true)
 	if err != nil {
 		return err
 	}

@@ -13,9 +13,14 @@ export interface UserQos extends QosScope {
   workspaces?: Record<string, QosScope>
 }
 
-/** QosBody is the ceiling of a workspace and the per-member ceiling of each team in it. */
+/** TeamScope is the total resource ceiling of one team: the sum of the usage of all its members, not a per-member limit. */
+export interface TeamScope {
+  maxResources?: ResourceCap
+}
+
+/** QosBody is the per-user ceiling of a workspace and the total resource ceiling of each team in it. */
 export interface QosBody extends QosScope {
-  teams?: Record<string, QosScope>
+  teams?: Record<string, TeamScope>
 }
 
 export interface QosItem extends QosBody {
@@ -33,6 +38,7 @@ export interface ScopeDraft {
   runtimeHours: Record<string, number | undefined>
 }
 
+/** TeamDraft is one team row of the form. Its fields are the total of all team members, not a per-member limit. */
 export interface TeamDraft {
   team: string
   draft: ScopeDraft
@@ -111,24 +117,24 @@ export function draftToScope(draft: ScopeDraft): QosScope | undefined {
 }
 
 /** teamsToDrafts converts the stored team ceilings into form rows sorted by team id. */
-export function teamsToDrafts(teams?: Record<string, QosScope>): TeamDraft[] {
+export function teamsToDrafts(teams?: Record<string, TeamScope>): TeamDraft[] {
   return Object.keys(teams ?? {})
     .sort()
     .map((team) => ({ team, draft: scopeToDraft(teams?.[team]) }))
 }
 
-/** draftsToTeams drops rows with no team id or no ceiling. Later rows win on a repeated id. */
-export function draftsToTeams(rows: TeamDraft[]): Record<string, QosScope> | undefined {
-  const teams: Record<string, QosScope> = {}
+/** draftsToTeams keeps only the resource totals. It drops rows with no team id or no total. Later rows win on a repeated id. */
+export function draftsToTeams(rows: TeamDraft[]): Record<string, TeamScope> | undefined {
+  const teams: Record<string, TeamScope> = {}
   for (const row of rows) {
     const team = row.team.trim()
-    const scope = draftToScope(row.draft)
-    if (team && scope) teams[team] = scope
+    const maxResources = draftToScope(row.draft)?.maxResources
+    if (team && maxResources) teams[team] = { maxResources }
   }
   return Object.keys(teams).length ? teams : undefined
 }
 
 /** formatTeams lists the team ids that carry a ceiling. */
-export function formatTeams(teams?: Record<string, QosScope>): string {
+export function formatTeams(teams?: Record<string, TeamScope>): string {
   return Object.keys(teams ?? {}).sort().join(', ')
 }
