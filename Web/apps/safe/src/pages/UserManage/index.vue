@@ -96,15 +96,6 @@
                 @click="openQos(row)"
               />
             </el-tooltip>
-            <el-tooltip content="Low utilization exemption" placement="top">
-              <el-button
-                circle
-                class="btn-primary-plain"
-                :icon="Odometer"
-                size="default"
-                @click="openLowUtilExemption(row)"
-              />
-            </el-tooltip>
             <el-tooltip v-if="creatable" content="Delete" placement="top">
               <el-button
                 circle
@@ -161,11 +152,6 @@
   />
   <EffectiveWorkspacesDialog v-model:visible="effectiveVisible" :user="effectiveUser" />
   <QosDialog v-model:visible="qosVisible" :user="qosUser" @success="getUserList()" />
-  <LowUtilExemptionDialog
-    v-model:visible="lowUtilExemptionVisible"
-    :user="lowUtilExemptionUser"
-    @success="getUserList()"
-  />
   <el-dialog v-model="addWs.visible" title="Add to workspace" width="420px" destroy-on-close>
     <el-form label-position="top" @submit.prevent>
       <el-form-item label="Workspace">
@@ -217,7 +203,7 @@
 </template>
 <script lang="ts" setup>
 import { ref, onMounted, reactive, h, computed } from 'vue'
-import { Edit, Delete, Plus, Minus, Search, Setting, Odometer, View } from '@element-plus/icons-vue'
+import { Edit, Delete, Plus, Minus, Search, Setting, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, type TableColumnCtx } from 'element-plus'
 import {
   getUserDataList,
@@ -229,7 +215,6 @@ import {
 import AddDialog from './Components/AddDialog.vue'
 import QosDialog from './Components/QosDialog.vue'
 import EffectiveWorkspacesDialog from './Components/EffectiveWorkspacesDialog.vue'
-import LowUtilExemptionDialog from './Components/LowUtilExemptionDialog.vue'
 import { formatTimeStr } from '@/utils'
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
@@ -242,8 +227,6 @@ const qosVisible = ref(false)
 const qosUser = ref<UserSelfData | null>(null)
 const effectiveVisible = ref(false)
 const effectiveUser = ref<UserSelfData | null>(null)
-const lowUtilExemptionVisible = ref(false)
-const lowUtilExemptionUser = ref<UserSelfData | null>(null)
 const allUserData = ref<UserSelfData[]>([])
 
 const state = reactive({
@@ -306,11 +289,6 @@ const openEffective = (row: UserSelfData) => {
 const openQos = (row: UserSelfData) => {
   qosUser.value = row
   qosVisible.value = true
-}
-
-const openLowUtilExemption = (row: UserSelfData) => {
-  lowUtilExemptionUser.value = row
-  lowUtilExemptionVisible.value = true
 }
 
 const openDialog = (row: UserSelfData) => {

@@ -489,7 +489,7 @@ All three fields are always arrays. Team members who never signed in to SaFE are
 
 ### 9. Set or Clear an Important User
 
-Mark a member of a workspace as an important user of it, or clear the mark. In the workspaces where a user is an important user, the `important-user` role applies in addition to the user's roles and grants creating a workload with high priority and raising an existing workload to high priority.
+Mark a member of a workspace as an important user of it, or clear the mark. In the workspaces where a user is an important user, the `important-user` role applies in addition to the user's roles and grants creating a workload with high priority and raising an existing workload to high priority. The user's workloads in those workspaces are also exempt from the workspace's low utilization policy, as are the workloads of the workspace's managers.
 
 **Endpoint**:
 - `PUT /api/v1/workspaces/{WorkspaceId}/members/{UserId}/important`
