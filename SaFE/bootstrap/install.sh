@@ -468,6 +468,13 @@ fi
 if [[ -n "$sandbox_admission_actor" ]]; then
   sed -i '/^sandbox:/,/^[a-z]/ s/^    enabled: .*/    enabled: true/' "$values_yaml"
   sed -i '/^sandbox:/,/^[a-z]/ s/^    actor: .*/    actor: "'"$sandbox_admission_actor"'"/' "$values_yaml"
+  sed -i -e '/^sandbox:/,/^[a-z]/ s|^    creator: .*|    creator: "system:serviceaccount:agent-sandbox-system:agent-sandbox-controlplane"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    audience: .*|    audience: "agent-sandbox-admission"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    token_type: .*|    token_type: "assertion+jwt"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    algorithm: .*|    algorithm: "ES256"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    detail_type: .*|    detail_type: "agent-sandbox-workload"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    annotation: .*|    annotation: "agent-sandbox.io/identity-attestation"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    kind: .*|    kind: "Sandbox"|' "$values_yaml"
 fi
 if [[ -n "$workload_low_utilization_enable" ]]; then
   sed -i '/^workload:/,/^[a-z]/ s/^  low_utilization_enable: .*/  low_utilization_enable: '"$workload_low_utilization_enable"'/' "$values_yaml"

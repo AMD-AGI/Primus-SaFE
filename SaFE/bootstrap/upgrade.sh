@@ -1051,11 +1051,19 @@ if [[ -n "${sandbox_extra_ca_secret:-}" ]]; then
 fi
 
 # Client id of the sandbox control plane, the act.sub of the workload assertion. When set, sandbox
-# admission is turned on. When omitted, admission stays off. The key set URL and the issuer are the
-# cluster host and are not set here.
+# admission is turned on for Workloads created by the sandbox control plane, with the assertion
+# fields of charts/primus-safe/examples/agentsandbox-admission.yaml. When omitted, admission stays
+# off. The key set URL and the issuer are the cluster host and are not set here.
 if [[ -n "${sandbox_admission_actor:-}" ]]; then
   sed -i '/^sandbox:/,/^[a-z]/ s/^    enabled: .*/    enabled: true/' "$values_yaml"
   sed -i '/^sandbox:/,/^[a-z]/ s/^    actor: .*/    actor: "'"$sandbox_admission_actor"'"/' "$values_yaml"
+  sed -i -e '/^sandbox:/,/^[a-z]/ s|^    creator: .*|    creator: "system:serviceaccount:agent-sandbox-system:agent-sandbox-controlplane"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    audience: .*|    audience: "agent-sandbox-admission"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    token_type: .*|    token_type: "assertion+jwt"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    algorithm: .*|    algorithm: "ES256"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    detail_type: .*|    detail_type: "agent-sandbox-workload"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    annotation: .*|    annotation: "agent-sandbox.io/identity-attestation"|' \
+    -e '/^sandbox:/,/^[a-z]/ s|^    kind: .*|    kind: "Sandbox"|' "$values_yaml"
 fi
 
 # Secret whose keys sandboxes receive as environment variables. Synced whenever
