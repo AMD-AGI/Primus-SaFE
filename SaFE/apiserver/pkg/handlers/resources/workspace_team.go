@@ -346,6 +346,9 @@ func (h *Handler) listTeamMembers(c *gin.Context) (interface{}, error) {
 			return nil, listErr
 		}
 		result.Items = cvtTeamMembers(members)
+		for i := range result.Items {
+			result.Items[i].Registered = h.isUserRegistered(ctx, result.Items[i].UserId)
+		}
 	}
 	result.TotalCount = len(result.Items)
 	return result, nil
@@ -454,10 +457,16 @@ func (h *Handler) listWorkspaceMembers(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	importantUsers, nonMembers, err := h.importantWorkspaceUsers(ctx, workspace.Name)
+	if err != nil {
+		return nil, err
+	}
 	return &view.WorkspaceMembersResponse{
-		Users:  users,
-		Teams:  teams,
-		Groups: groupWorkspaceMembers(workspace.Name),
+		Users:               users,
+		Teams:               teams,
+		Groups:              groupWorkspaceMembers(workspace.Name),
+		ImportantUsers:      importantUsers,
+		ImportantNonMembers: nonMembers,
 	}, nil
 }
 

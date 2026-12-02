@@ -75,7 +75,7 @@ List the members of one team.
   "teamId": "ml-infra",
   "totalCount": 1,
   "items": [
-    {"userId": "user-002", "email": "lisi@example.com", "name": "lisi", "preferredName": "lisi", "role": "manager"}
+    {"userId": "user-002", "email": "lisi@example.com", "name": "lisi", "preferredName": "lisi", "role": "manager", "registered": true}
   ]
 }
 ```
@@ -89,6 +89,7 @@ List the members of one team.
 | name | string | Display name |
 | preferredName | string | Preferred username |
 | role | string | Role of the user in the team, as the identity service reports it (`member` or `manager`) |
+| registered | bool | Whether SaFE has a user record for the member, that is, the member has signed in to SaFE |
 
 A user is a member when the team grants them a workspace on the request. When the identity service refuses the call (401 or 403) or sends an unreadable answer, the response is 502; when it fails with a 5xx status or cannot be reached, 503; when it does not know the team, 404. In builtin mode the list is empty.
 

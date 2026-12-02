@@ -7,6 +7,7 @@ package resources
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
@@ -148,4 +150,36 @@ func TestUserResponseItemImportantWorkspaces(t *testing.T) {
 	commonuser.AssignImportantWorkspace(member, "ws-a", "ws-gone")
 	item := h.cvtToUserResponseItem(context.Background(), member)
 	require.Equal(t, []string{"ws-a"}, item.ImportantWorkspaces)
+}
+
+// The members view lists every user marked as an important user of the workspace, and those of
+// them who are no longer members.
+func TestListWorkspaceMembersImportantUsers(t *testing.T) {
+	h := importantFixture(t)
+	require.Equal(t, http.StatusOK, callImportant(h, true, "admin", "ws-a", "member"))
+	teamUser := redactUser("team-user", v1.DefaultRole)
+	commonuser.DelWorkspace(teamUser)
+	commonuser.AddImportantWorkspace(teamUser, "ws-a")
+	require.NoError(t, h.Create(context.Background(), teamUser))
+
+	rsp := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rsp)
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Set(common.UserId, "admin")
+	c.Set(common.Name, "ws-a")
+	h.ListWorkspaceMembers(c)
+	require.Equal(t, http.StatusOK, rsp.Code)
+	var got view.WorkspaceMembersResponse
+	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
+	require.Equal(t, []string{"member", "team-user"}, got.ImportantUsers)
+	require.Len(t, got.ImportantNonMembers, 1)
+	require.Equal(t, "team-user", got.ImportantNonMembers[0].Id)
+}
+
+// A team member is registered when SaFE has a user record for it.
+func TestIsUserRegistered(t *testing.T) {
+	h := importantFixture(t)
+	require.True(t, h.isUserRegistered(context.Background(), "member"))
+	require.False(t, h.isUserRegistered(context.Background(), "never-signed-in"))
+	require.False(t, h.isUserRegistered(context.Background(), ""))
 }
