@@ -506,16 +506,23 @@ func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.
 	if err != nil {
 		return "", err
 	}
-	usage := func(users []string, own commonqos.Limits) (corev1.ResourceList, error) {
-		return r.quotaUsage(ctx, workload, admitted, workspaceID, users, own)
+	owners := map[string]ownerCeilings{userID: {limits: limits, teams: teams}}
+	usage := func(users []string) (corev1.ResourceList, error) {
+		return r.quotaUsage(ctx, workload, admitted, workspaceID, users, owners)
 	}
 	return commonqos.CheckQuota(userID, workspaceID, request, limits, teams, usage, true, true, true)
 }
 
+// ownerCeilings is the per-user ceiling and the team totals of one workload owner.
+type ownerCeilings struct {
+	limits commonqos.Limits
+	teams  []commonqos.TeamLimit
+}
+
 // quotaUsage sums the resources of the users in the workspace that count against workload.
-// own is the ceiling that decides whether a queued workload can ever start.
+// owners caches the ceilings of workload owners, keyed by user id.
 func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workload, admitted []*v1.Workload,
-	workspaceID string, users []string, own commonqos.Limits) (corev1.ResourceList, error) {
+	workspaceID string, users []string, owners map[string]ownerCeilings) (corev1.ResourceList, error) {
 	members := make(map[string]bool, len(users))
 	for _, user := range users {
 		members[user] = true
@@ -544,7 +551,7 @@ func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workl
 			if !quotaBefore(item, workload) {
 				continue
 			}
-			above, err := aboveCeiling(workspaceID, item, own)
+			above, err := r.aboveOwnerCeiling(ctx, workspaceID, item, owners)
 			if err != nil {
 				return nil, err
 			}
@@ -568,14 +575,26 @@ func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workl
 	return used, nil
 }
 
-// aboveCeiling reports whether a workload's own request already exceeds the ceiling.
-// Such a queued workload can never start and does not count toward later work.
-func aboveCeiling(workspaceID string, workload *v1.Workload, limits commonqos.Limits) (bool, error) {
+// aboveOwnerCeiling reports whether a workload's own request already exceeds the per-user ceiling
+// or a team total of its owner. Such a queued workload can never start and does not count toward later work.
+func (r *SchedulerReconciler) aboveOwnerCeiling(ctx context.Context, workspaceID string, workload *v1.Workload,
+	owners map[string]ownerCeilings) (bool, error) {
+	owner := v1.GetUserId(workload)
+	ceilings, ok := owners[owner]
+	if !ok {
+		limits, teams, err := commonqos.OwnCeilings(ctx, r.Client, owner, workspaceID, string(commonworkload.GetScope(workload)))
+		if err != nil {
+			return false, err
+		}
+		ceilings = ownerCeilings{limits: limits, teams: teams}
+		owners[owner] = ceilings
+	}
 	request, err := commonworkload.GetTotalResourceList(workload)
 	if err != nil {
 		return false, err
 	}
-	reason, err := commonqos.QuotaReason("", workspaceID, corev1.ResourceList{}, request, limits)
+	reason, err := commonqos.CheckQuota(owner, workspaceID, request, ceilings.limits, ceilings.teams,
+		commonqos.NoUsage, true, true, true)
 	return reason != "", err
 }
 

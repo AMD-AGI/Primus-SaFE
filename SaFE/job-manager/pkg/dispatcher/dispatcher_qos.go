@@ -57,7 +57,7 @@ func (r *DispatcherReconciler) prepareScaleQuota(ctx context.Context, workload *
 		r.rememberScaleHeld(workload)
 		return true, nil
 	}
-	usage := func(users []string, _ commonqos.Limits) (corev1.ResourceList, error) {
+	usage := func(users []string) (corev1.ResourceList, error) {
 		return r.scaleUsage(ctx, workload, users)
 	}
 	reason, err := commonqos.CheckQuota(userID, workspaceID, requested, limits, teams, usage, cpu, memory, gpu)

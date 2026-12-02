@@ -394,3 +394,27 @@ func TestTeamQuotaYieldsToTheUsersOwnCeiling(t *testing.T) {
 		t.Fatalf("a user with an own ceiling is not held by the team total, reason %q", reason)
 	}
 }
+
+func TestTeamQuotaSkipsQueuedWorkAboveItsOwnersCeiling(t *testing.T) {
+	useTeamIdentity(t)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	stuck := qosWorkload("bob-stuck", "bob", "6")
+	stuck.CreationTimestamp = metav1.NewTime(base)
+	mine := qosWorkload("alice-new", "alice", "3")
+	mine.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
+
+	objects := append(teamQuotaObjects("8", map[string]string{"alice": `["infra"]`, "bob": `["infra"]`}), stuck, mine)
+	for _, object := range objects {
+		if user, ok := object.(*v1.User); ok && user.Name == "bob" {
+			user.Spec.Qos = &v1.UserQos{Workspaces: map[string]v1.UserQosScope{
+				"c1": {MaxResources: &v1.ResourceCap{GPU: "4"}},
+			}}
+		}
+	}
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(objects...).Build()
+	r := &SchedulerReconciler{Client: cl}
+
+	if reason := r.userQuotaHold(context.Background(), mine, nil); reason != "" {
+		t.Fatalf("a queued request above its owner's own ceiling can never start and must not count, reason %q", reason)
+	}
+}

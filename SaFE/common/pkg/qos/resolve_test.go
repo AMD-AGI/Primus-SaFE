@@ -296,7 +296,7 @@ func TestCeilingsListsTheMembersOfEachTeam(t *testing.T) {
 }
 
 func usageOf(byUser map[string]string) UsageFunc {
-	return func(users []string, _ Limits) (corev1.ResourceList, error) {
+	return func(users []string) (corev1.ResourceList, error) {
 		total := resource.MustParse("0")
 		for _, user := range users {
 			if value, ok := byUser[user]; ok {

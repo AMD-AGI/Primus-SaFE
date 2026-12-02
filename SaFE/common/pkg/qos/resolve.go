@@ -105,34 +105,52 @@ type TeamLimit struct {
 // Ceiling loads the user and the workspace Qos, then resolves the per-user ceiling.
 // A missing user or Qos is an empty contribution, not an error.
 func Ceiling(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, error) {
-	limits, _, err := Ceilings(ctx, c, userID, workspaceID, scope)
-	return limits, err
+	user, workspaceQos, err := loadUserAndQos(ctx, c, userID, workspaceID)
+	if err != nil {
+		return Limits{}, err
+	}
+	return Resolve(user, workspaceQos, workspaceID, scope), nil
 }
 
-// Ceilings resolves the per-user ceiling and the team totals that apply to the user.
-// A missing user or Qos is an empty contribution, not an error.
+// OwnCeilings resolves the per-user ceiling and the team totals that apply to the user.
+// Team members are not filled.
+func OwnCeilings(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, []TeamLimit, error) {
+	user, workspaceQos, err := loadUserAndQos(ctx, c, userID, workspaceID)
+	if err != nil {
+		return Limits{}, nil, err
+	}
+	return Resolve(user, workspaceQos, workspaceID, scope), ResolveTeams(user, workspaceQos, workspaceID), nil
+}
+
+// Ceilings is OwnCeilings with the members of each team filled.
 func Ceilings(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, []TeamLimit, error) {
+	limits, teams, err := OwnCeilings(ctx, c, userID, workspaceID, scope)
+	if err != nil || len(teams) == 0 {
+		return limits, teams, err
+	}
+	if err = fillMembers(ctx, c, userID, teams); err != nil {
+		return Limits{}, nil, err
+	}
+	return limits, teams, nil
+}
+
+// loadUserAndQos loads the user and the workspace Qos. A missing one is returned as nil.
+func loadUserAndQos(ctx context.Context, c client.Reader, userID, workspaceID string) (*v1.User, *v1.Qos, error) {
 	var user *v1.User
 	if userID != "" {
 		user = &v1.User{}
 		if err := c.Get(ctx, client.ObjectKey{Name: userID}, user); err != nil {
 			if !apierrors.IsNotFound(err) {
-				return Limits{}, nil, err
+				return nil, nil, err
 			}
 			user = nil
 		}
 	}
 	workspaceQos, err := Load(ctx, c, workspaceID)
 	if err != nil {
-		return Limits{}, nil, err
+		return nil, nil, err
 	}
-	teams := ResolveTeams(user, workspaceQos, workspaceID)
-	if len(teams) > 0 {
-		if err = fillMembers(ctx, c, userID, teams); err != nil {
-			return Limits{}, nil, err
-		}
-	}
-	return Resolve(user, workspaceQos, workspaceID, scope), teams, nil
+	return user, workspaceQos, nil
 }
 
 // Resolve picks each field independently. A set value stops the search.
@@ -237,8 +255,7 @@ func recordedTeams(user *v1.User) []string {
 }
 
 // UsageFunc returns the resources held by the users in the workspace.
-// own is the ceiling that a queued request of those users is tested against.
-type UsageFunc func(users []string, own Limits) (corev1.ResourceList, error)
+type UsageFunc func(users []string) (corev1.ResourceList, error)
 
 // CheckQuota reports the first ceiling that used plus request passes, or empty when the request fits.
 // The per-user ceiling is checked against the user's usage. Each team total is checked against the
@@ -247,7 +264,7 @@ type UsageFunc func(users []string, own Limits) (corev1.ResourceList, error)
 func CheckQuota(userID, workspaceID string, request corev1.ResourceList, limits Limits, teams []TeamLimit,
 	usage UsageFunc, cpu, memory, gpu bool) (string, error) {
 	if limits.CPU != "" || limits.Memory != "" || limits.GPU != "" {
-		used, err := usage([]string{userID}, limits)
+		used, err := usage([]string{userID})
 		if err != nil {
 			return "", err
 		}
@@ -261,7 +278,7 @@ func CheckQuota(userID, workspaceID string, request corev1.ResourceList, limits 
 		if !(cpu && team.CPU != "") && !(memory && team.Memory != "") && !(gpu && team.GPU != "") {
 			continue
 		}
-		used, err := usage(team.Members, teamLimits)
+		used, err := usage(team.Members)
 		if err != nil {
 			return "", err
 		}
@@ -271,6 +288,11 @@ func CheckQuota(userID, workspaceID string, request corev1.ResourceList, limits 
 		}
 	}
 	return "", nil
+}
+
+// NoUsage is a UsageFunc for a request checked on its own.
+func NoUsage([]string) (corev1.ResourceList, error) {
+	return corev1.ResourceList{}, nil
 }
 
 // QuotaReason reports the dimensions where used plus request passes the ceiling.

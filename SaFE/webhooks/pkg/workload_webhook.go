@@ -1245,7 +1245,7 @@ func (v *WorkloadValidator) validateScaleQuota(ctx context.Context, newWorkload,
 	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" && len(teams) == 0 {
 		return nil
 	}
-	usage := func(users []string, _ commonqos.Limits) (corev1.ResourceList, error) {
+	usage := func(users []string) (corev1.ResourceList, error) {
 		return v.scaleUsage(ctx, users, workspaceID, newWorkload.Name, oldWorkload)
 	}
 	reason, err := commonqos.CheckQuota(userID, workspaceID, newTotal, limits, teams, usage, cpu, memory, gpu)
@@ -1482,7 +1482,7 @@ func (v *WorkloadValidator) validateCreateQuota(ctx context.Context, workload *v
 	if userID == "" || workspaceID == "" {
 		return nil
 	}
-	limits, teams, err := commonqos.Ceilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonqos.OwnCeilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return err
 	}
@@ -1493,8 +1493,7 @@ func (v *WorkloadValidator) validateCreateQuota(ctx context.Context, workload *v
 	if err != nil {
 		return err
 	}
-	noUsage := func([]string, commonqos.Limits) (corev1.ResourceList, error) { return corev1.ResourceList{}, nil }
-	reason, err := commonqos.CheckQuota(userID, workspaceID, request, limits, teams, noUsage, true, true, true)
+	reason, err := commonqos.CheckQuota(userID, workspaceID, request, limits, teams, commonqos.NoUsage, true, true, true)
 	if err != nil {
 		return err
 	}
