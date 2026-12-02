@@ -26,7 +26,10 @@ const (
 	SystemAdminReadonlyRole UserRole = "system-admin-readonly"
 	// only for internal-use, The user will not be assigned the workspace-admin role
 	WorkspaceAdminRole UserRole = "workspace-admin"
-	DefaultRole        UserRole = "default"
+	// ImportantUserRole is applied, like WorkspaceAdminRole, only in the workspaces where the user is
+	// an important user; it is not assigned in the user's roles.
+	ImportantUserRole UserRole = "important-user"
+	DefaultRole       UserRole = "default"
 	// SelfReadRole is the built-in role that lets a user read the user's own User record and nothing else.
 	// It is meant as the base role of a deployment that grants nothing to a user until an administrator does.
 	SelfReadRole UserRole = "self-read"

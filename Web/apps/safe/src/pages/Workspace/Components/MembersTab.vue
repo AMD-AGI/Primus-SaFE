@@ -36,6 +36,18 @@
           <el-tag size="small" type="info">{{ sourceLabel(row.source) }}</el-tag>
         </template>
       </el-table-column>
+      <el-table-column label="Important user" width="130">
+        <template #default="{ row }">
+          <span v-if="row.role === 'manager'">-</span>
+          <el-switch
+            v-else-if="canEdit"
+            :model-value="!!row.important"
+            :loading="importantSaving[row.id]"
+            @change="(v: string | number | boolean) => onImportantChange(row, !!v)"
+          />
+          <span v-else>{{ row.important ? 'Yes' : 'No' }}</span>
+        </template>
+      </el-table-column>
       <el-table-column v-if="canEdit" label="Actions" width="100" fixed="right">
         <template #default="{ row }">
           <el-tooltip
@@ -172,6 +184,7 @@ import {
   getTeamMembers,
   getWorkspaceMembers,
   patchWorkspaceAccessPolicy,
+  setWorkspaceImportantUser,
   updateWorkspaceTeams,
   type WorkspaceAccessPolicy,
   type WorkspaceMemberTeam,
@@ -286,6 +299,23 @@ const onRemoveUser = async (user: WorkspaceMemberUser) => {
     await loadMembers()
   } catch (err) {
     console.error(err)
+  }
+}
+
+// IDs of the users whose important flag is being saved.
+const importantSaving = reactive<Record<string, boolean>>({})
+
+// Marks or unmarks a directly granted user as an important user of the workspace.
+const onImportantChange = async (user: WorkspaceMemberUser, important: boolean) => {
+  importantSaving[user.id] = true
+  try {
+    await setWorkspaceImportantUser(props.workspaceId, user.id, important)
+    user.important = important
+    ElMessage.success(important ? 'Marked as an important user.' : 'No longer an important user.')
+  } catch (err) {
+    console.error(err)
+  } finally {
+    importantSaving[user.id] = false
   }
 }
 

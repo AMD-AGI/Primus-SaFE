@@ -39,7 +39,7 @@
                 <el-select v-model="form.priority" placeholder="priority">
                   <el-option label="Low" :value="0" />
                   <el-option label="Medium" :value="1" />
-                  <el-option label="High" :value="2" v-if="isManager || store.isCurrentWorkspaceAdmin()" />
+                  <el-option label="High" :value="2" v-if="store.canUseHighPriority()" />
                 </el-select>
               </el-form-item>
             </el-col>
@@ -458,7 +458,6 @@ import ImageInput from '@/components/Base/ImageInput.vue'
 import KeyValueList from '@/components/Base/KeyValueList.vue'
 import { addWorkload, editWorkload, getWorkloadDetail, resumeWorkload } from '@/services/workload'
 import { useWorkspaceStore } from '@/stores/workspace'
-import { useUserStore } from '@/stores/user'
 import { ArrowRight, InfoFilled } from '@element-plus/icons-vue'
 import {
   convertKeyValueMapToList,
@@ -515,8 +514,6 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits(['update:visible', 'success'])
 
 const store = useWorkspaceStore()
-const userStore = useUserStore()
-const isManager = computed(() => userStore.isManager)
 const isEdit = computed(() => props.action === 'Edit')
 const isResume = computed(() => props.action === 'Resume')
 const isInfera = computed(() => props.workloadType === 'infera')

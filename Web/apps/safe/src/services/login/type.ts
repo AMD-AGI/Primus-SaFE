@@ -59,6 +59,8 @@ export interface Workspace {
 export interface UserSelfData extends BaseUserResp {
   workspaces: Workspace[]
   managedWorkspaces?: Workspace[]
+  // IDs of the workspaces where the user is an important user (high priority)
+  importantWorkspaces?: string[]
   creationTime: string
   restrictedType: number
   // Only set when the list is filtered by workspace: direct and team:<id>
@@ -71,6 +73,8 @@ export interface UserSelfData extends BaseUserResp {
 export interface SelfWorkspacesResp {
   workspaces: Workspace[]
   managedWorkspaces: Workspace[]
+  // IDs of the workspaces where the user is an important user (high priority)
+  importantWorkspaces?: string[]
 }
 
 // GET /users/:name/workspaces: the workspaces a user reaches by any source, and the ones the user manages

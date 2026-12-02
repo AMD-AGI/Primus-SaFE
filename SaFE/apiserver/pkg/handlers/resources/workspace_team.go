@@ -488,6 +488,7 @@ func (h *Handler) directWorkspaceMembers(ctx context.Context, workspace *v1.Work
 			PreferredName: v1.GetAnnotation(user, v1.UserPreferredNameAnnotation),
 			Role:          role,
 			Source:        sourceDirect,
+			Important:     commonuser.IsWorkspaceImportant(user, workspace.Name),
 		})
 	}
 	return result, nil
@@ -633,6 +634,7 @@ func (h *Handler) getUserWorkspaces(c *gin.Context) (interface{}, error) {
 		Workspaces:        canSee(workspaces),
 		ManagedWorkspaces: canSee(managed),
 	}
+	resp.ImportantWorkspaces = importantWorkspaceIds(target, resp.Workspaces)
 	if len(resp.Workspaces) == 0 && len(resp.ManagedWorkspaces) == 0 {
 		if err = h.authUserAction(c, requestUser, target, nil, authority.UserWorkspaceResource,
 			roles, v1.UpdateVerb); err != nil {

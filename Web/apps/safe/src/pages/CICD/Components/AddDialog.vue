@@ -184,11 +184,7 @@
             <el-select v-model="form.priority" placeholder="please select priority">
               <el-option label="Low" :value="0" />
               <el-option label="Medium" :value="1" />
-              <el-option
-                label="High"
-                :value="2"
-                v-if="isManager || store.isCurrentWorkspaceAdmin()"
-              />
+              <el-option label="High" :value="2" v-if="store.canUseHighPriority()" />
             </el-select>
           </el-form-item>
           <el-form-item label="env">
@@ -438,7 +434,6 @@ import { byte2Gi, convertListToKeyValueMap, copyText } from '@/utils/index'
 import type { FormItemRule } from 'element-plus'
 import { encodeToBase64String, decodeFromBase64String } from '@/utils'
 import { debounce } from 'lodash'
-import { useUserStore } from '@/stores/user'
 import { InfoFilled, CopyDocument, ArrowRight } from '@element-plus/icons-vue'
 import ImageInput from '@/components/Base/ImageInput.vue'
 import KeyValueList from '@/components/Base/KeyValueList.vue'
@@ -477,8 +472,6 @@ const isResume = computed(() => props.action === 'Resume')
 const cachedUseWorkspaceStorage = ref<boolean | undefined>(undefined)
 
 const store = useWorkspaceStore()
-const userStore = useUserStore()
-const isManager = computed(() => userStore.isManager)
 const TOLERATE_INFO = 'If enabled, workloads can be scheduled to nodes with taints'
 const RETRY_TIMES_INFO = 'Maximum retries:50'
 const FORCE_HOST_NETWORK_INFO = 'Force host network (default: auto-based on resources)'
@@ -934,12 +927,7 @@ const setInitialFormValues = async () => {
   form.forceHostNetwork = res.forceHostNetwork ?? false
 
   // Regular users cannot select high priority; auto-downgrade to medium when cloning
-  form.priority =
-    isManager.value || store.isCurrentWorkspaceAdmin()
-      ? res.priority
-      : res.priority === 2
-        ? 1
-        : res.priority
+  form.priority = store.canUseHighPriority() ? res.priority : res.priority === 2 ? 1 : res.priority
 
   // Extract fixed keys from environment variables
   const envCopy = { ...res.env }

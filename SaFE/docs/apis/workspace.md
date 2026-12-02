@@ -457,7 +457,7 @@ Get the effective members of a workspace: users with direct access, bound teams 
 ```json
 {
   "users": [
-    {"id": "user-001", "name": "zhangsan", "email": "zhangsan@example.com", "role": "manager", "source": "direct"}
+    {"id": "user-001", "name": "zhangsan", "email": "zhangsan@example.com", "role": "manager", "source": "direct", "important": false}
   ],
   "teams": [
     {
@@ -479,7 +479,7 @@ Get the effective members of a workspace: users with direct access, bound teams 
 
 | Field | Type | Description |
 |-------|------|-------------|
-| users | []object | Users whose record names the workspace, or who manage it through their record or `managers`. `role` is `manager` or `member`; `source` is always `direct`. `preferredName` is present when recorded |
+| users | []object | Users whose record names the workspace, or who manage it through their record or `managers`. `role` is `manager` or `member`; `source` is always `direct`; `important` tells whether the user is an important user of the workspace. `preferredName` is present when recorded |
 | teams | []object | Teams bound to the workspace. `role` is the binding role; `source` is `team:<id>`. `displayName`, `memberCount` and `managers` come from the identity service and are omitted for a team the service does not know. Identity service failures are answered as for [List Team Members](./team.md#2-list-team-members) (502 or 503). Members of a team are listed by [List Team Members](./team.md#2-list-team-members) |
 | groups | []object | Platform groups whose `auth.group_mappings` entry names the workspace (external mode only). `role` is `manager` when the mapping holds `workspace-admin`, `member` otherwise; `source` is `group:<name>` |
 
@@ -487,7 +487,27 @@ All three fields are always arrays. Team members who never signed in to SaFE are
 
 ---
 
-### 9. Workspace Catalog and Access Requests
+### 9. Set or Clear an Important User
+
+Mark a member of a workspace as an important user of it, or clear the mark. In the workspaces where a user is an important user, the `important-user` role applies in addition to the user's roles and grants creating a workload with high priority and raising an existing workload to high priority.
+
+**Endpoint**:
+- `PUT /api/v1/workspaces/{WorkspaceId}/members/{UserId}/important`
+- `DELETE /api/v1/workspaces/{WorkspaceId}/members/{UserId}/important`
+
+**Authentication Required**: Yes
+
+**Permission Requirements**: A system administrator, or a manager of the workspace. Not available to delegated tokens.
+
+**Request**: No body.
+
+**Response**: Empty on success. `PUT` answers 400 when the user is not a member of the workspace, either through the user record or through a team or group. Both calls succeed without a change when the mark is already as requested.
+
+The mark is stored in the user record (`resources.importantWorkspaces`). It is removed when the workspace is removed from the user record or the workspace is deleted, and it has no effect while the user is not a member.
+
+---
+
+### 10. Workspace Catalog and Access Requests
 
 `GET /api/v1/workspaces/catalog` lists the workspaces whose `accessPolicy` is `approval`. It and the access request routes are described in [Workspace Access Request API](./workspace-access-request.md).
 

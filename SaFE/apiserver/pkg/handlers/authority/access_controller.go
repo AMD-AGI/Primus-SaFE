@@ -204,8 +204,9 @@ func (a *AccessController) authorize(in AccessInput) error {
 		" workspace: %s", in.User.Name, in.Verb, resourceKind, in.Workspaces))
 }
 
-// rolesGrant reports whether one of the user's roles, or the workspace administrator role in a
-// workspace the user manages, grants the verb on the resource.
+// rolesGrant reports whether one of the user's roles, the workspace administrator role in a
+// workspace the user manages, or the important user role in a workspace where the user is a
+// member and an important user, grants the verb on the resource.
 func (a *AccessController) rolesGrant(in AccessInput,
 	resourceKind, resourceName string, isOwner, isWorkspaceUser bool) bool {
 	for _, r := range in.Roles {
@@ -221,6 +222,15 @@ func (a *AccessController) rolesGrant(in AccessInput,
 		}
 		if role, err := a.getWorkspaceAdminRole(in.Context); err == nil {
 			rules := a.getPolicyRules(role, resourceKind, resourceName, isOwner, isWorkspaceManager)
+			if isMatchVerb(rules, in.Verb) {
+				return true
+			}
+		}
+	}
+	if isWorkspaceUser && commonuser.IsWorkspaceImportant(in.User, in.Workspaces...) {
+		role := &v1.Role{}
+		if err := a.Get(in.Context, client.ObjectKey{Name: string(v1.ImportantUserRole)}, role); err == nil {
+			rules := a.getPolicyRules(role, resourceKind, resourceName, isOwner, isWorkspaceUser)
 			if isMatchVerb(rules, in.Verb) {
 				return true
 			}

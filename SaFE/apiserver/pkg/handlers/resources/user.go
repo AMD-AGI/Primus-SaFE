@@ -465,8 +465,9 @@ func (h *Handler) getSelfWorkspaces(c *gin.Context) (interface{}, error) {
 		extauth.RequestOverlay(c.Request.Context(), requestUser))
 	// An empty list is [], not null, so a client can read it without a nil check.
 	resp := &view.UserWorkspacesResponse{
-		Workspaces:        []view.WorkspaceEntry{},
-		ManagedWorkspaces: []view.WorkspaceEntry{},
+		Workspaces:          []view.WorkspaceEntry{},
+		ManagedWorkspaces:   []view.WorkspaceEntry{},
+		ImportantWorkspaces: importantWorkspaceIds(record, workspaces),
 	}
 	if len(workspaces) > 0 {
 		resp.Workspaces = workspaces
@@ -568,6 +569,7 @@ func exemptOnlyLowUtilization(settings *v1.UserLowUtilization) *v1.UserLowUtiliz
 // applyUserPatch updates the target user with values from the patch request.
 // Only modifies fields that are present in the request.
 func applyUserPatch(targetUser *v1.User, req *view.PatchUserRequest) {
+	storedWorkspaces := append([]string(nil), commonuser.GetWorkspace(targetUser)...)
 	if req.Workspaces != nil {
 		commonuser.AssignWorkspace(targetUser, *req.Workspaces...)
 	}
@@ -577,6 +579,12 @@ func applyUserPatch(targetUser *v1.User, req *view.PatchUserRequest) {
 	if req.RemoveWorkspaces != nil {
 		for _, id := range *req.RemoveWorkspaces {
 			commonuser.RemoveWorkspace(targetUser, id)
+		}
+	}
+	// A workspace the record no longer stores is no longer one where the user is important.
+	for _, ws := range storedWorkspaces {
+		if !commonuser.HasWorkspaceRight(targetUser, ws) {
+			commonuser.RemoveImportantWorkspace(targetUser, ws)
 		}
 	}
 	if req.Roles != nil {

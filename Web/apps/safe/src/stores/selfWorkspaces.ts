@@ -51,5 +51,8 @@ export function applySelfWorkspaces(
     managedWorkspaces: isWorkspaceList(lists.managedWorkspaces)
       ? lists.managedWorkspaces
       : profile.managedWorkspaces,
+    importantWorkspaces: Array.isArray(lists.importantWorkspaces)
+      ? lists.importantWorkspaces
+      : profile.importantWorkspaces,
   }
 }

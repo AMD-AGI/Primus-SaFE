@@ -161,6 +161,9 @@ const (
 	Name                  = "name"
 	PodId                 = "podId"
 	AddonName             = "addonName"
+
+	// UserImportantWorkspaces lists the workspaces where the user is an important user.
+	UserImportantWorkspaces = "importantWorkspaces"
 )
 
 const (

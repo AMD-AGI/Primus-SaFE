@@ -210,6 +210,27 @@ rules:
 apiVersion: amd.com/v1
 kind: Role
 metadata:
+  name: important-user
+  labels:
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace }}
+# Applied by the apiserver, like workspace-admin, only in the workspaces where the user is an
+# important user (users' resources.importantWorkspaces); it is not assigned in a user's roles.
+# It adds high priority to what the default role grants there.
+rules:
+- resources:
+    - workload/high-priority
+  grantedUsers:
+    - workspace-user
+  verbs:
+    - create
+    - update
+---
+apiVersion: amd.com/v1
+kind: Role
+metadata:
   name: self-read
   labels:
     app.kubernetes.io/managed-by: Helm

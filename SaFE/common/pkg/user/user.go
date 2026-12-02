@@ -43,6 +43,32 @@ func GetManagedWorkspace(user *v1.User) []string {
 	return getWorkspace(user, common.UserManagedWorkspaces)
 }
 
+// GetImportantWorkspace returns the list of workspaces where the user is an important user.
+func GetImportantWorkspace(user *v1.User) []string {
+	return getWorkspace(user, common.UserImportantWorkspaces)
+}
+
+// AddImportantWorkspace marks the user as an important user of the workspaces.
+func AddImportantWorkspace(user *v1.User, workspaceNames ...string) bool {
+	return addWorkspace(user, common.UserImportantWorkspaces, workspaceNames...)
+}
+
+// RemoveImportantWorkspace removes a workspace from the user's important list.
+func RemoveImportantWorkspace(user *v1.User, workspaceName string) bool {
+	return removeWorkspace(user, workspaceName, common.UserImportantWorkspaces)
+}
+
+// IsWorkspaceImportant reports whether the user is an important user of every given workspace.
+func IsWorkspaceImportant(user *v1.User, workspaces ...string) bool {
+	return hasWorkspaceRight(user, common.UserImportantWorkspaces, workspaces...)
+}
+
+// AssignImportantWorkspace replaces the user's important workspace list.
+func AssignImportantWorkspace(user *v1.User, workspaces ...string) {
+	delWorkspace(user, common.UserImportantWorkspaces)
+	AddImportantWorkspace(user, workspaces...)
+}
+
 // getWorkspace retrieves workspace names from user spec based on the provided key.
 func getWorkspace(user *v1.User, key string) []string {
 	if user == nil || len(user.Spec.Resources) == 0 {

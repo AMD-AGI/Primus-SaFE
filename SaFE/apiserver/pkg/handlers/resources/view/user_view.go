@@ -79,7 +79,7 @@ type UserResponseItem struct {
 	Sources []string `json:"sources,omitempty"`
 }
 
-// UserWorkspacesResponse is the answer of GET /users/self/workspaces: the same two lists
+// UserWorkspacesResponse is the answer of GET /users/self/workspaces: the workspace lists
 // the user record carries, served on their own so a client that learns who the user is
 // from another service can still ask SaFE which workspaces the user can reach.
 type UserWorkspacesResponse struct {
@@ -87,6 +87,8 @@ type UserWorkspacesResponse struct {
 	Workspaces []WorkspaceEntry `json:"workspaces"`
 	// The workspaces which user can manage
 	ManagedWorkspaces []WorkspaceEntry `json:"managedWorkspaces"`
+	// The IDs of the accessible workspaces where the user is an important user (high priority)
+	ImportantWorkspaces []string `json:"importantWorkspaces"`
 }
 
 type PatchUserRequest struct {

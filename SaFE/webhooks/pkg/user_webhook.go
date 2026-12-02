@@ -95,7 +95,33 @@ func (m *UserMutator) mutateOnUpdate(ctx context.Context, user *v1.User) {
 func (m *UserMutator) mutateCommon(ctx context.Context, user *v1.User) {
 	m.mutateRoles(user)
 	m.mutateWorkspace(ctx, user)
+	m.mutateImportantWorkspaces(ctx, user)
 	m.mutateLabels(user)
+}
+
+// mutateImportantWorkspaces removes duplicates and workspaces that no longer exist from the
+// workspaces where the user is an important user.
+func (m *UserMutator) mutateImportantWorkspaces(ctx context.Context, user *v1.User) {
+	allWorkspaces := commonuser.GetImportantWorkspace(user)
+	if len(allWorkspaces) == 0 {
+		return
+	}
+	workspaceSet := sets.NewSet()
+	validWorkspaces := make([]string, 0, len(allWorkspaces))
+	for _, w := range allWorkspaces {
+		if workspaceSet.Has(w) {
+			continue
+		}
+		workspaceSet.Insert(w)
+		if m.isWorkspaceMissing(ctx, user.Name, w) {
+			klog.Infof("remove the non-existent important workspace %s from user %s", w, user.Name)
+			continue
+		}
+		validWorkspaces = append(validWorkspaces, w)
+	}
+	if !slices.Equal(allWorkspaces, validWorkspaces) {
+		commonuser.AssignImportantWorkspace(user, validWorkspaces...)
+	}
 }
 
 // mutateMetadata applies mutations to the resource.

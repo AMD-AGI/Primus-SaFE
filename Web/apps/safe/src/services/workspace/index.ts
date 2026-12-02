@@ -25,6 +25,16 @@ export const getPersistentVolumes = (workspaceId: string): Promise<any> =>
 export const getWorkspaceMembers = (id: string): Promise<WorkspaceMembersResp> =>
   request.get(`/workspaces/${encodeURIComponent(id)}/members`)
 
+/** setWorkspaceImportantUser marks or unmarks a member as an important user of the workspace. */
+export const setWorkspaceImportantUser = (
+  id: string,
+  userId: string,
+  important: boolean,
+): Promise<unknown> => {
+  const url = `/workspaces/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}/important`
+  return important ? request.put(url) : request.delete(url)
+}
+
 /** updateWorkspaceTeams adds, re-roles or removes team bindings of a workspace incrementally. */
 export const updateWorkspaceTeams = (
   id: string,
