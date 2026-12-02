@@ -13,10 +13,13 @@ export interface UserQos extends QosScope {
   workspaces?: Record<string, QosScope>
 }
 
-export interface QosItem {
+/** QosBody is the ceiling of a workspace and the per-member ceiling of each team in it. */
+export interface QosBody extends QosScope {
+  teams?: Record<string, QosScope>
+}
+
+export interface QosItem extends QosBody {
   name: string
-  maxResources?: ResourceCap
-  maxRuntime?: Record<string, number>
 }
 
 export interface ListQosResp {
@@ -28,6 +31,11 @@ export interface ScopeDraft {
   memory: string
   gpu: string
   runtimeHours: Record<string, number | undefined>
+}
+
+export interface TeamDraft {
+  team: string
+  draft: ScopeDraft
 }
 
 export const QOS_SCOPES = ['Train', 'Infer', 'Authoring', 'CICD', 'Ray', 'Sandbox']
@@ -100,4 +108,27 @@ export function draftToScope(draft: ScopeDraft): QosScope | undefined {
   if (Object.keys(maxResources).length) scope.maxResources = maxResources
   if (Object.keys(maxRuntime).length) scope.maxRuntime = maxRuntime
   return scope
+}
+
+/** teamsToDrafts converts the stored team ceilings into form rows sorted by team id. */
+export function teamsToDrafts(teams?: Record<string, QosScope>): TeamDraft[] {
+  return Object.keys(teams ?? {})
+    .sort()
+    .map((team) => ({ team, draft: scopeToDraft(teams?.[team]) }))
+}
+
+/** draftsToTeams drops rows with no team id or no ceiling. Later rows win on a repeated id. */
+export function draftsToTeams(rows: TeamDraft[]): Record<string, QosScope> | undefined {
+  const teams: Record<string, QosScope> = {}
+  for (const row of rows) {
+    const team = row.team.trim()
+    const scope = draftToScope(row.draft)
+    if (team && scope) teams[team] = scope
+  }
+  return Object.keys(teams).length ? teams : undefined
+}
+
+/** formatTeams lists the team ids that carry a ceiling. */
+export function formatTeams(teams?: Record<string, QosScope>): string {
+  return Object.keys(teams ?? {}).sort().join(', ')
 }

@@ -30,6 +30,19 @@
       </el-form-item>
     </el-form>
     <QosScopeForm v-model="draft" />
+    <el-divider content-position="left">Team ceilings (per member)</el-divider>
+    <el-text class="block mb-3" type="info">
+      Applies to each member of the team in this workspace. A member of several teams gets the strictest value of each
+      field. It is not applied when the identity service does not report the user's teams.
+    </el-text>
+    <div v-for="(row, index) in teamRows" :key="index" class="team-row">
+      <div class="team-head">
+        <el-input v-model="row.team" placeholder="Team id" style="width: 240px" />
+        <el-button link type="danger" @click="teamRows.splice(index, 1)">Remove</el-button>
+      </div>
+      <QosScopeForm v-model="row.draft" />
+    </div>
+    <el-button size="small" @click="teamRows.push({ team: '', draft: emptyDraft() })">+ Add team</el-button>
     <div class="mt-4">
       <el-button type="primary" :loading="saving" @click="onSubmit">
         {{ isCreate ? 'Create' : 'Save' }}
@@ -45,7 +58,16 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { createQos, getQos, listQos, updateQos } from '@/services/qos'
-import { draftToScope, emptyDraft, scopeToDraft, type ScopeDraft } from '@/services/qos/type'
+import {
+  draftsToTeams,
+  draftToScope,
+  emptyDraft,
+  scopeToDraft,
+  teamsToDrafts,
+  type QosBody,
+  type ScopeDraft,
+  type TeamDraft,
+} from '@/services/qos/type'
 import QosScopeForm from './QosScopeForm.vue'
 
 const route = useRoute()
@@ -67,6 +89,7 @@ const rules: FormRules = {
 }
 const taken = ref<string[]>([])
 const draft = ref<ScopeDraft>(emptyDraft())
+const teamRows = ref<TeamDraft[]>([])
 
 const availableWorkspaces = computed(() =>
   workspaceStore.items.filter((item) => item.workspaceId && !taken.value.includes(item.workspaceId)),
@@ -81,7 +104,13 @@ const load = async () => {
       const res = await listQos()
       taken.value = (res.items ?? []).map((item) => item.name)
       form.workspace = ''
-      draft.value = cloneFrom.value ? scopeToDraft(await getQos(cloneFrom.value)) : emptyDraft()
+      teamRows.value = []
+      draft.value = emptyDraft()
+      if (cloneFrom.value) {
+        const source = await getQos(cloneFrom.value)
+        draft.value = scopeToDraft(source)
+        teamRows.value = teamsToDrafts(source.teams)
+      }
       if (!cloneFrom.value) form.workspace = availableWorkspaces.value[0]?.workspaceId ?? ''
       return
     }
@@ -91,7 +120,9 @@ const load = async () => {
       return
     }
     form.workspace = name
-    draft.value = scopeToDraft(await getQos(name))
+    const current = await getQos(name)
+    draft.value = scopeToDraft(current)
+    teamRows.value = teamsToDrafts(current.teams)
   } finally {
     loading.value = false
   }
@@ -104,9 +135,16 @@ const onSubmit = async () => {
     if (!valid) return
   }
   if (!form.workspace) return
+  const names = teamRows.value.map((row) => row.team.trim()).filter(Boolean)
+  if (new Set(names).size !== names.length) {
+    ElMessage.warning('A team id is listed more than once')
+    return
+  }
   saving.value = true
   try {
-    const body = draftToScope(draft.value) ?? {}
+    const body: QosBody = { ...(draftToScope(draft.value) ?? {}) }
+    const teams = draftsToTeams(teamRows.value)
+    if (teams) body.teams = teams
     if (isCreate.value) {
       await createQos(form.workspace, body)
       ElMessage.success('Created')
@@ -122,3 +160,18 @@ const onSubmit = async () => {
 
 onMounted(load)
 </script>
+
+<style scoped>
+.team-row {
+  margin-bottom: 16px;
+  padding: 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+}
+.team-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+</style>

@@ -21,7 +21,7 @@ const GroupsAnnotation = "primus-safe.scim.groups"
 // TeamsAnnotation holds the team ids the identity service last pushed to the user by SCIM, as a JSON
 // array. Credentials the apiserver authenticates itself, such as an SSH public key, read the teams
 // from it, and member views use it to find the users of the teams bound to a workspace.
-const TeamsAnnotation = "primus-safe.scim.teams"
+const TeamsAnnotation = v1.ScimTeamsAnnotation
 
 // RecordedGroups returns the groups recorded by the last SCIM push, sorted. It returns nil when
 // nothing was recorded or the record cannot be read, and an empty slice when the push carried none.

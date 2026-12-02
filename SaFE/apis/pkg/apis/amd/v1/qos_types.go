@@ -38,12 +38,23 @@ type UserQos struct {
 	Workspaces map[string]UserQosScope `json:"workspaces,omitempty"`
 }
 
+// TeamQosScope is the ceiling of each member of one team in the workspace.
+type TeamQosScope struct {
+	MaxResources *ResourceCap `json:"maxResources,omitempty"`
+	// MaxRuntime is the timeout ceiling in seconds, keyed by workspace scope
+	// (Train, Infer, Authoring, CICD, Ray, Sandbox). A missing or non-positive entry is unset.
+	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
+}
+
 // QosSpec is the ceiling for one workspace. The object name is the workspace id.
 type QosSpec struct {
 	MaxResources *ResourceCap `json:"maxResources,omitempty"`
 	// MaxRuntime is the timeout ceiling in seconds, keyed by workspace scope
 	// (Train, Infer, Authoring, CICD, Ray, Sandbox). A missing or non-positive entry is unset.
 	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
+	// Teams holds the per-member ceiling of a team, keyed by team id. It applies to users that the
+	// identity service records as members of the team.
+	Teams map[string]TeamQosScope `json:"teams,omitempty"`
 }
 
 // +genclient
@@ -113,6 +124,28 @@ func (in *UserQosScope) DeepCopy() *UserQosScope {
 	return out
 }
 
+// DeepCopyInto copies a TeamQosScope.
+func (in *TeamQosScope) DeepCopyInto(out *TeamQosScope) {
+	*out = *in
+	out.MaxResources = in.MaxResources.DeepCopy()
+	if in.MaxRuntime != nil {
+		out.MaxRuntime = make(map[string]int, len(in.MaxRuntime))
+		for k, v := range in.MaxRuntime {
+			out.MaxRuntime[k] = v
+		}
+	}
+}
+
+// DeepCopy copies a TeamQosScope.
+func (in *TeamQosScope) DeepCopy() *TeamQosScope {
+	if in == nil {
+		return nil
+	}
+	out := new(TeamQosScope)
+	in.DeepCopyInto(out)
+	return out
+}
+
 // DeepCopyInto copies a UserQos.
 func (in *UserQos) DeepCopyInto(out *UserQos) {
 	*out = *in
@@ -151,6 +184,14 @@ func (in *QosSpec) DeepCopyInto(out *QosSpec) {
 		out.MaxRuntime = make(map[string]int, len(in.MaxRuntime))
 		for k, v := range in.MaxRuntime {
 			out.MaxRuntime[k] = v
+		}
+	}
+	if in.Teams != nil {
+		out.Teams = make(map[string]TeamQosScope, len(in.Teams))
+		for k, v := range in.Teams {
+			dst := TeamQosScope{}
+			v.DeepCopyInto(&dst)
+			out.Teams[k] = dst
 		}
 	}
 }

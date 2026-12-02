@@ -7,6 +7,7 @@ package qos
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -17,6 +18,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 )
 
 // UserQuotaReasonPrefix marks a workload that is waiting on its user's workspace ceiling.
@@ -109,7 +111,8 @@ func Ceiling(ctx context.Context, c client.Reader, userID, workspaceID, scope st
 }
 
 // Resolve picks each field independently. A set value stops the search.
-// Order: this user in the workspace, then the workspace ceiling.
+// Order: this user in the workspace, the teams of the user in the workspace, then the workspace ceiling.
+// Among several teams, the strictest value of a field applies.
 // scope is a workspace scope such as Train or Infer.
 func Resolve(user *v1.User, workspaceQos *v1.Qos, workspaceID, scope string) Limits {
 	var userWorkspace v1.UserQosScope
@@ -118,12 +121,88 @@ func Resolve(user *v1.User, workspaceQos *v1.Qos, workspaceID, scope string) Lim
 			userWorkspace = item
 		}
 	}
+	teams := teamScopes(user, workspaceQos)
 	return Limits{
-		CPU:            firstSet(capCPU(userWorkspace.MaxResources), capCPU(specCap(workspaceQos))),
-		Memory:         firstSet(capMemory(userWorkspace.MaxResources), capMemory(specCap(workspaceQos))),
-		GPU:            firstSet(capGPU(userWorkspace.MaxResources), capGPU(specCap(workspaceQos))),
-		RuntimeSeconds: firstRuntime(scope, userWorkspace.MaxRuntime, specRuntime(workspaceQos)),
+		CPU: firstSet(capCPU(userWorkspace.MaxResources),
+			strictestQuantity(teams, capCPU), capCPU(specCap(workspaceQos))),
+		Memory: firstSet(capMemory(userWorkspace.MaxResources),
+			strictestQuantity(teams, capMemory), capMemory(specCap(workspaceQos))),
+		GPU: firstSet(capGPU(userWorkspace.MaxResources),
+			strictestQuantity(teams, capGPU), capGPU(specCap(workspaceQos))),
+		RuntimeSeconds: firstRuntime(scope, userWorkspace.MaxRuntime, strictestRuntime(teams, scope),
+			specRuntime(workspaceQos)),
 	}
+}
+
+// identityTeamsInUse reports whether the teams recorded on users come from the identity service.
+func identityTeamsInUse() bool {
+	return commonconfig.GetAuthMode() == commonconfig.AuthModeExternal && commonconfig.IsSCIMEnabled()
+}
+
+// recordedTeams returns the team ids the identity service pushed to the user, or nil when
+// they are not in use, not recorded or cannot be read.
+func recordedTeams(user *v1.User) []string {
+	if user == nil || !identityTeamsInUse() {
+		return nil
+	}
+	raw := v1.GetAnnotation(user, v1.ScimTeamsAnnotation)
+	if raw == "" {
+		return nil
+	}
+	var teams []string
+	if err := json.Unmarshal([]byte(raw), &teams); err != nil {
+		return nil
+	}
+	return teams
+}
+
+// teamScopes returns the workspace Qos entries of the teams the user belongs to.
+func teamScopes(user *v1.User, workspaceQos *v1.Qos) []v1.TeamQosScope {
+	if workspaceQos == nil || len(workspaceQos.Spec.Teams) == 0 {
+		return nil
+	}
+	var scopes []v1.TeamQosScope
+	for _, team := range recordedTeams(user) {
+		if scope, ok := workspaceQos.Spec.Teams[team]; ok {
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes
+}
+
+// strictestQuantity returns the smallest set value that pick reads from the scopes.
+// A value that is not a valid quantity is returned as is, so the check of the ceiling reports it.
+func strictestQuantity(scopes []v1.TeamQosScope, pick func(*v1.ResourceCap) string) string {
+	best, bestValue := "", resource.Quantity{}
+	for _, scope := range scopes {
+		value := firstSet(pick(scope.MaxResources))
+		if value == "" {
+			continue
+		}
+		parsed, err := resource.ParseQuantity(value)
+		if err != nil {
+			return value
+		}
+		if best == "" || parsed.Cmp(bestValue) < 0 {
+			best, bestValue = value, parsed
+		}
+	}
+	return best
+}
+
+// strictestRuntime returns the smallest positive timeout of the scopes for a workspace scope,
+// as a timeout map, or nil when none is set.
+func strictestRuntime(scopes []v1.TeamQosScope, scope string) map[string]int {
+	best := 0
+	for _, item := range scopes {
+		if seconds := item.MaxRuntime[scope]; seconds > 0 && (best == 0 || seconds < best) {
+			best = seconds
+		}
+	}
+	if best == 0 {
+		return nil
+	}
+	return map[string]int{scope: best}
 }
 
 // QuotaReason reports the dimensions where used plus request passes the ceiling.

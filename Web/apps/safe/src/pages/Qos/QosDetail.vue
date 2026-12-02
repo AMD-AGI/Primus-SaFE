@@ -1,7 +1,10 @@
 <template>
   <div>
     <el-text class="block textx-18 font-500" tag="b">QoS</el-text>
-    <el-text class="block mt-2" type="info">Workspace ceiling. An empty field is not limited.</el-text>
+    <el-text class="block mt-2" type="info">
+      Workspace ceiling. An empty field is not limited. A team ceiling applies to each member of that team in this
+      workspace.
+    </el-text>
   </div>
   <el-card class="mt-6 safe-card" shadow="never" v-loading="loading">
     <el-descriptions v-if="item" :column="1" border>
@@ -11,6 +14,24 @@
       <el-descriptions-item label="GPU">{{ item.maxResources?.gpu || '-' }}</el-descriptions-item>
       <el-descriptions-item label="Timeout">{{ formatRuntime(item.maxRuntime) || '-' }}</el-descriptions-item>
     </el-descriptions>
+    <template v-if="teamRows.length">
+      <el-text class="block mt-4 mb-2" tag="b">Team ceilings (per member)</el-text>
+      <el-table :data="teamRows" size="small" border>
+        <el-table-column prop="team" label="Team" min-width="140" />
+        <el-table-column label="CPU" min-width="80">
+          <template #default="{ row }">{{ row.scope.maxResources?.cpu || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="Memory" min-width="100">
+          <template #default="{ row }">{{ row.scope.maxResources?.memory || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="GPU" min-width="80">
+          <template #default="{ row }">{{ row.scope.maxResources?.gpu || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="Timeout" min-width="200">
+          <template #default="{ row }">{{ formatRuntime(row.scope.maxRuntime) || '-' }}</template>
+        </el-table-column>
+      </el-table>
+    </template>
     <div class="mt-4">
       <el-button type="primary" @click="router.push({ path: '/qos/edit', query: { name: item?.name } })">
         Edit
@@ -23,7 +44,7 @@
 </template>
 
 <script lang="ts" setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { deleteQos, getQos } from '@/services/qos'
@@ -33,6 +54,11 @@ const route = useRoute()
 const router = useRouter()
 const loading = ref(false)
 const item = ref<QosItem>()
+const teamRows = computed(() =>
+  Object.keys(item.value?.teams ?? {})
+    .sort()
+    .map((team) => ({ team, scope: item.value?.teams?.[team] ?? {} })),
+)
 
 /** load reads one workspace ceiling. */
 const load = async () => {

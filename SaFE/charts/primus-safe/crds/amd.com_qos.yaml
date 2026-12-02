@@ -64,6 +64,34 @@ spec:
                   MaxRuntime is the timeout ceiling in seconds, keyed by workspace scope
                   (Train, Infer, Authoring, CICD, Ray, Sandbox). A missing or non-positive entry is unset.
                 type: object
+              teams:
+                additionalProperties:
+                  description: TeamQosScope is the ceiling of each member of one
+                    team in the workspace.
+                  properties:
+                    maxResources:
+                      description: ResourceCap is a GPU, CPU and memory ceiling.
+                        An empty field is unset.
+                      properties:
+                        cpu:
+                          type: string
+                        gpu:
+                          type: string
+                        memory:
+                          type: string
+                      type: object
+                    maxRuntime:
+                      additionalProperties:
+                        type: integer
+                      description: |-
+                        MaxRuntime is the timeout ceiling in seconds, keyed by workspace scope
+                        (Train, Infer, Authoring, CICD, Ray, Sandbox). A missing or non-positive entry is unset.
+                      type: object
+                  type: object
+                description: |-
+                  Teams holds the per-member ceiling of a team, keyed by team id. It applies to users that the
+                  identity service records as members of the team.
+                type: object
             type: object
         type: object
     served: true
