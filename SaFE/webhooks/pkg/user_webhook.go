@@ -69,7 +69,11 @@ func (m *UserMutator) Handle(ctx context.Context, req admission.Request) admissi
 	case admissionv1.Create:
 		m.mutateOnCreation(ctx, obj)
 	case admissionv1.Update:
-		m.mutateOnUpdate(ctx, obj)
+		oldUser := &v1.User{}
+		if m.decoder.DecodeRaw(req.OldObject, oldUser) != nil {
+			oldUser = nil
+		}
+		m.mutateOnUpdate(ctx, oldUser, obj)
 	}
 	marshaledResult, err := json.Marshal(obj)
 	if err != nil {
@@ -86,16 +90,53 @@ func (m *UserMutator) mutateOnCreation(ctx context.Context, user *v1.User) {
 }
 
 // mutateOnUpdate applies mutations during updates.
-func (m *UserMutator) mutateOnUpdate(ctx context.Context, user *v1.User) {
+func (m *UserMutator) mutateOnUpdate(ctx context.Context, oldUser, user *v1.User) {
 	m.mutateCommon(ctx, user)
 	m.mutateManagedWorkspaces(ctx, user, false)
+	clearRemovedImportantWorkspaces(oldUser, user)
+}
+
+// clearRemovedImportantWorkspaces removes the user as an important user of the workspaces the
+// update removes from the user's stored workspaces.
+func clearRemovedImportantWorkspaces(oldUser, user *v1.User) {
+	for _, ws := range commonuser.GetWorkspace(oldUser) {
+		if !commonuser.HasWorkspaceRight(user, ws) {
+			commonuser.RemoveImportantWorkspace(user, ws)
+		}
+	}
 }
 
 // mutateCommon applies mutations to the resource.
 func (m *UserMutator) mutateCommon(ctx context.Context, user *v1.User) {
 	m.mutateRoles(user)
 	m.mutateWorkspace(ctx, user)
+	m.mutateImportantWorkspaces(ctx, user)
 	m.mutateLabels(user)
+}
+
+// mutateImportantWorkspaces removes duplicates and workspaces that no longer exist from the
+// workspaces where the user is an important user.
+func (m *UserMutator) mutateImportantWorkspaces(ctx context.Context, user *v1.User) {
+	allWorkspaces := commonuser.GetImportantWorkspace(user)
+	if len(allWorkspaces) == 0 {
+		return
+	}
+	workspaceSet := sets.NewSet()
+	validWorkspaces := make([]string, 0, len(allWorkspaces))
+	for _, w := range allWorkspaces {
+		if workspaceSet.Has(w) {
+			continue
+		}
+		workspaceSet.Insert(w)
+		if m.isWorkspaceMissing(ctx, user.Name, w) {
+			klog.Infof("remove the non-existent important workspace %s from user %s", w, user.Name)
+			continue
+		}
+		validWorkspaces = append(validWorkspaces, w)
+	}
+	if !slices.Equal(allWorkspaces, validWorkspaces) {
+		commonuser.AssignImportantWorkspace(user, validWorkspaces...)
+	}
 }
 
 // mutateMetadata applies mutations to the resource.
@@ -134,7 +175,7 @@ func (m *UserMutator) mutateRoles(user *v1.User) {
 		roleSet := sets.NewSet()
 		newRoles := make([]v1.UserRole, 0, len(user.Spec.Roles))
 		for i, r := range user.Spec.Roles {
-			if roleSet.Has(string(r)) || r == v1.WorkspaceAdminRole {
+			if roleSet.Has(string(r)) || r == v1.WorkspaceAdminRole || r == v1.ImportantUserRole {
 				continue
 			}
 			newRoles = append(newRoles, user.Spec.Roles[i])

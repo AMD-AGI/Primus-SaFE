@@ -101,5 +101,20 @@ export const useWorkspaceStore = defineStore('workspace', {
         return managed.some((w) => w.id === currentId)
       }
     },
+    // Whether the user is an important user of the current workspace
+    isCurrentWorkspaceImportant: (s) => {
+      return (): boolean => {
+        const currentId = s.currentWorkspaceId
+        if (!currentId) return false
+        return useUserStore().profile?.importantWorkspaces?.includes(currentId) ?? false
+      }
+    },
+    // Whether the user may give a workload high priority in the current workspace
+    canUseHighPriority(): () => boolean {
+      return () =>
+        useUserStore().isManager ||
+        this.isCurrentWorkspaceAdmin() ||
+        this.isCurrentWorkspaceImportant()
+    },
   },
 })

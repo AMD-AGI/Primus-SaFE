@@ -465,8 +465,9 @@ func (h *Handler) getSelfWorkspaces(c *gin.Context) (interface{}, error) {
 		extauth.RequestOverlay(c.Request.Context(), requestUser))
 	// An empty list is [], not null, so a client can read it without a nil check.
 	resp := &view.UserWorkspacesResponse{
-		Workspaces:        []view.WorkspaceEntry{},
-		ManagedWorkspaces: []view.WorkspaceEntry{},
+		Workspaces:          []view.WorkspaceEntry{},
+		ManagedWorkspaces:   []view.WorkspaceEntry{},
+		ImportantWorkspaces: importantWorkspaceIds(record, workspaces),
 	}
 	if len(workspaces) > 0 {
 		resp.Workspaces = workspaces
@@ -937,6 +938,7 @@ func (h *Handler) cvtToUserResponseItem(ctx context.Context, user *v1.User) view
 		LowUtilization: user.Spec.LowUtilization,
 	}
 	result.Workspaces, result.ManagedWorkspaces = h.userWorkspaces(ctx, user, nil)
+	result.ImportantWorkspaces = importantWorkspaceIds(user, result.Workspaces)
 	return result
 }
 

@@ -76,15 +76,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { getSecrets } from '@/services/nodes'
-import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useWizard } from './wizard'
 
 const w = useWizard()
-const userStore = useUserStore()
 const wsStore = useWorkspaceStore()
 
-const canHighPriority = computed(() => userStore.isManager || wsStore.isCurrentWorkspaceAdmin())
+const canHighPriority = computed(() => wsStore.canUseHighPriority())
 
 const exportHf = computed({
   get: () => w.form.export.hf !== false,

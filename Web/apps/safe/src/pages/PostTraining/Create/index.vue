@@ -314,7 +314,7 @@ const prefillFromRun = async (runId: string) => {
   if (resources.gpusPerNode) w.form.resources.gpusPerNode = resources.gpusPerNode
   const unlisted = !!detail.image && detail.imageListed === false
   if (detail.image && !unlisted) w.form.resources.image = detail.image
-  if (detail.priority < 2 || userStore.isManager || wsStore.isCurrentWorkspaceAdmin())
+  if (detail.priority < 2 || wsStore.canUseHighPriority())
     w.form.resources.priority = detail.priority
   if (detail.timeout > 0) w.form.resources.timeoutSeconds = detail.timeout
   prefill.value = unlisted

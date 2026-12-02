@@ -61,6 +61,8 @@ type WorkspaceMemberUser struct {
 	Role v1.WorkspaceTeamRole `json:"role"`
 	// Always direct
 	Source string `json:"source"`
+	// Whether the user is an important user of the workspace, which allows high priority there
+	Important bool `json:"important"`
 }
 
 // WorkspaceMemberManager is a manager of a team, as the identity service describes it.

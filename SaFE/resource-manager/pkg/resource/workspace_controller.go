@@ -40,6 +40,7 @@ import (
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonnodes "github.com/AMD-AIG-AIMA/SAFE/common/pkg/nodes"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	rmmetrics "github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/utils"
@@ -486,7 +487,30 @@ func (r *WorkspaceReconciler) delete(ctx context.Context, workspace *v1.Workspac
 			return err
 		}
 	}
+	if err = r.clearImportantUsers(ctx, workspace); err != nil {
+		return err
+	}
 	return utils.RemoveFinalizer(ctx, r.Client, workspace, v1.WorkspaceFinalizer)
+}
+
+// clearImportantUsers removes the workspace from the workspaces where users are important users,
+// so a workspace created later with the same name does not inherit them.
+func (r *WorkspaceReconciler) clearImportantUsers(ctx context.Context, workspace *v1.Workspace) error {
+	userList := &v1.UserList{}
+	if err := r.apiReader.List(ctx, userList); err != nil {
+		return err
+	}
+	for i := range userList.Items {
+		user := &userList.Items[i]
+		if !commonuser.RemoveImportantWorkspace(user, workspace.Name) {
+			continue
+		}
+		if err := r.Update(ctx, user); err != nil {
+			klog.ErrorS(err, "failed to clear the important workspace", "user", user.Name, "workspace", workspace.Name)
+			return err
+		}
+	}
+	return nil
 }
 
 // keepsDataPlane reports whether the workspace is adopted or belongs to an adopted cluster that is being released.

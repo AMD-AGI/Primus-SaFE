@@ -99,6 +99,10 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			workspaces.GET("", h.ListWorkspace)
 			workspaces.PUT(fmt.Sprintf("/:%s/teams", common.Name), middleware.Audit("workspace", "teams"), h.UpdateWorkspaceTeams)
 			workspaces.GET(fmt.Sprintf("/:%s/members", common.Name), h.ListWorkspaceMembers)
+			workspaces.PUT(fmt.Sprintf("/:%s/members/:%s/important", common.Name, memberParam),
+				middleware.Audit("workspace", "important-user"), h.SetWorkspaceImportantUser)
+			workspaces.DELETE(fmt.Sprintf("/:%s/members/:%s/important", common.Name, memberParam),
+				middleware.Audit("workspace", "important-user"), h.UnsetWorkspaceImportantUser)
 			workspaces.GET("/catalog", h.ListWorkspaceCatalog)
 		}
 

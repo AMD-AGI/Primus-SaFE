@@ -112,7 +112,7 @@ func TestUserMutateOnUpdate(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 	m := &UserMutator{Client: k8sClient}
 	user := validUser("u1")
-	m.mutateOnUpdate(context.Background(), user)
+	m.mutateOnUpdate(context.Background(), user.DeepCopy(), user)
 	assert.Equal(t, v1.GetLabel(user, v1.UserTypeLabel), string(v1.DefaultUserType))
 }
 
@@ -350,4 +350,30 @@ func TestUserValidatorHandleDecodeError(t *testing.T) {
 	v := &UserValidator{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), decoder: newDecoder(t)}
 	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, nil, nil))
 	assert.Assert(t, !resp.Allowed)
+}
+
+// The important user role is never kept in a user's roles.
+func TestUserMutateRolesDropsImportantUserRole(t *testing.T) {
+	m := &UserMutator{}
+	user := validUser("u1")
+	user.Spec.Roles = []v1.UserRole{v1.DefaultRole, v1.ImportantUserRole}
+	m.mutateRoles(user)
+	assert.Assert(t, !v1.IsContainRole(user.Spec.Roles, v1.ImportantUserRole))
+}
+
+// An update that removes a workspace from the stored workspaces removes the user as an important
+// user of it, and keeps the marks of the workspaces the user reaches otherwise.
+func TestUserMutateOnUpdateClearsRemovedImportantWorkspaces(t *testing.T) {
+	var objs []client.Object
+	for _, name := range []string{"ws-a", "ws-b", "ws-team"} {
+		objs = append(objs, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	}
+	m := &UserMutator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(objs...).Build()}
+	oldUser := validUser("u1")
+	commonuser.AssignWorkspace(oldUser, "ws-a", "ws-b")
+	commonuser.AssignImportantWorkspace(oldUser, "ws-a", "ws-b", "ws-team")
+	user := oldUser.DeepCopy()
+	commonuser.RemoveWorkspace(user, "ws-a")
+	m.mutateOnUpdate(context.Background(), oldUser, user)
+	assert.DeepEqual(t, commonuser.GetImportantWorkspace(user), []string{"ws-b", "ws-team"})
 }

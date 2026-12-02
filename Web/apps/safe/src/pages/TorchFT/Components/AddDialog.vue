@@ -39,7 +39,7 @@
                   <el-option
                     label="High"
                     :value="2"
-                    v-if="isManager || store.isCurrentWorkspaceAdmin()"
+                    v-if="store.canUseHighPriority()"
                   />
                 </el-select>
               </el-form-item>
@@ -1140,7 +1140,7 @@ const setInitialFormValues = async () => {
 
   // Regular users cannot select high priority; auto-downgrade to medium when cloning
   form.priority =
-    isManager.value || store.isCurrentWorkspaceAdmin()
+    store.canUseHighPriority()
       ? res.priority
       : res.priority === 2
         ? 1

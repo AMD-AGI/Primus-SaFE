@@ -114,6 +114,7 @@ User authentication and access token retrieval.
 | roles | []string | User roles. e.g. system-admin, system-admin-readonly, default, self-read (reads the user's own record only) |
 | workspaces | []object | Workspaces the user can access (non-admin only)               |
 | managedWorkspaces | []object | Workspaces the user can manage (non-admin only)               |
+| importantWorkspaces | []string | IDs of the accessible workspaces where the user is an important user (see [Set or Clear an Important User](./workspace.md#9-set-or-clear-an-important-user)) |
 | creationTime | string | User creation time (RFC3339)                                  |
 | restrictedType | int | Restriction: 0 normal, 1 frozen                               |
 | avatarUrl | string | Avatar URL                                                    |
@@ -337,7 +338,8 @@ Get the workspaces the current user can access and the ones the current user man
       "sources": ["direct", "team:ml-infra"]
     }
   ],
-  "managedWorkspaces": []
+  "managedWorkspaces": [],
+  "importantWorkspaces": ["prod-cluster-ai-team"]
 }
 ```
 
@@ -347,9 +349,10 @@ Get the workspaces the current user can access and the ones the current user man
 |-------|-------------|
 | workspaces | The workspaces the user can access, each with its ID, display name and sources |
 | managedWorkspaces | The workspaces the user manages, each with its ID, display name and sources |
+| importantWorkspaces | The IDs of the workspaces in `workspaces` where the user is an important user and may use high priority (see [Set or Clear an Important User](./workspace.md#9-set-or-clear-an-important-user)) |
 | sources | How the user reaches the workspace, in this order: `direct` (the user record, or for `managedWorkspaces` also the workspace's `managers`), then the sorted `group:<name>` (a group mapping) and `team:<id>` (a team binding) sources, then, in `workspaces` only, `default` (a default workspace while `users.join_default_workspaces` is on) |
 
-Both fields are always arrays. A system administrator reaches every workspace without being listed in any, so both lists are empty for one; check `roles` first. A workspace that no longer exists is left out. When `auth.mode` is `external`, the lists include the workspaces the groups and teams of the request map to (see [External Authentication](external-authentication.md)).
+All three fields are always arrays. A system administrator reaches every workspace without being listed in any, so both lists are empty for one; check `roles` first. A workspace that no longer exists is left out. When `auth.mode` is `external`, the lists include the workspaces the groups and teams of the request map to (see [External Authentication](external-authentication.md)).
 
 ---
 

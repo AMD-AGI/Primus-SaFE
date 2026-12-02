@@ -5,7 +5,8 @@
 #
 
 # Checks the SaFE roles that the primus-safe-cr chart renders: the default role lets the owner
-# get its own workloads and members create, get and list the workloads of their workspaces.
+# get its own workloads and members create, get and list the workloads of their workspaces; the
+# important-user role grants high priority and nothing else.
 #
 # Needs helm, yq (v4) and jq. Usage: bootstrap/tests/chart_default_role_test.sh
 
@@ -48,5 +49,12 @@ for verb in create get list; do
     && pass "default role: workspace members $verb workloads" \
     || fail "default role: workspace members can no longer $verb workloads"
 done
+
+IMPORTANT_RULES='[.[] | select(.kind == "Role" and .metadata.name == "important-user") | .rules[]]'
+q "$IMPORTANT_RULES | length > 0 and all(
+    .resources == [\"workload/high-priority\"] and .grantedUsers == [\"workspace-user\"]
+    and (.verbs | sort) == [\"create\", \"update\"])" \
+  && pass "important-user role: high priority only" \
+  || fail "important-user role grants more than high priority: $(jq -c "$IMPORTANT_RULES" "$W/cr.json")"
 
 exit "$FAILED"

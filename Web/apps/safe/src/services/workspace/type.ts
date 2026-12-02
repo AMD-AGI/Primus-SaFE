@@ -127,6 +127,8 @@ export interface WorkspaceMemberUser {
   preferredName?: string
   role: WorkspaceTeamRole
   source: string
+  // Whether the user is an important user of the workspace, which allows high priority there
+  important?: boolean
 }
 
 // A team manager as the workspace members view describes it
