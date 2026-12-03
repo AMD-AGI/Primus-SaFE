@@ -384,6 +384,15 @@ func (b *boundedLabel) value(v string) string {
 	return v
 }
 
+// admitted reports whether v has been admitted as a value of its own, without
+// admitting it.
+func (b *boundedLabel) admitted(v string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.seen[v]
+	return ok
+}
+
 // resourceLabel bounds the resource of an informer: a lowercase plural resource
 // name taken from a ResourceTemplate.
 var resourceLabel = newBoundedLabel(`^[a-z][a-z0-9.-]*$`, 32)
@@ -448,8 +457,13 @@ func SetClusterInformerLastEvent(cluster, resource string, at time.Time) {
 }
 
 // DeleteClusterResourceSeries removes the series of one informer of a cluster.
+// A resource never admitted as a label value of its own has no series of its
+// own: it admits nothing, and the shared series it was folded into stay.
 func DeleteClusterResourceSeries(cluster, resource string) {
-	labels := prometheus.Labels{"cluster": cluster, "resource": resourceLabel.value(resource)}
+	if !resourceLabel.admitted(resource) {
+		return
+	}
+	labels := prometheus.Labels{"cluster": cluster, "resource": resource}
 	ClusterWatchErrorsTotal.Delete(labels)
 	ClusterInformerLastEventTimestamp.Delete(labels)
 }
@@ -457,6 +471,11 @@ func DeleteClusterResourceSeries(cluster, resource string) {
 // DeleteClusterSeries removes every series of a data-plane cluster.
 func DeleteClusterSeries(cluster string) {
 	labels := prometheus.Labels{"cluster": cluster}
+	DispatchTotal.DeletePartialMatch(labels)
+	LowUtilDetectedTotal.DeletePartialMatch(labels)
+	LowUtilStoppedTotal.DeletePartialMatch(labels)
+	LowUtilSkippedNoDataTotal.DeletePartialMatch(labels)
+	LowUtilClusterSkippedTotal.DeletePartialMatch(labels)
 	ClusterClientInfo.DeletePartialMatch(labels)
 	ClusterClientValid.DeletePartialMatch(labels)
 	ClusterWatchErrorsTotal.DeletePartialMatch(labels)

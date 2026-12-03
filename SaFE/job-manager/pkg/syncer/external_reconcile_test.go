@@ -457,6 +457,24 @@ func TestExternalReconcileRemovesSeries(t *testing.T) {
 	assert.Equal(t, len(env.e.clusters), 0)
 }
 
+// A cluster removed while a pass reads it gets no series from that pass.
+func TestExternalReconcileSkipsClusterRemovedDuringPass(t *testing.T) {
+	const cluster = "cluster-removed-mid-pass"
+	env := newReconcileEnv(t, cluster, []ctrlclient.Object{clusterWorkspace("team-a", cluster, true)})
+	env.e.listProvisioningRequests = func(context.Context, *ClusterClientSets) ([]objectRef, error) {
+		env.e.r.deleteClusterClientSet(cluster)
+		return nil, nil
+	}
+	env.e.runOnce(context.Background())
+	for _, v := range []seriesVec{jmmetrics.ExternalReconcileLastSuccess, jmmetrics.ExternalDataplanePods,
+		jmmetrics.ExternalPodStateMismatch, jmmetrics.ExternalOrphans, jmmetrics.ExternalBudgetGPU,
+		jmmetrics.ExternalIdleNodes, jmmetrics.ExternalNodeIdleOldestSeconds} {
+		assert.Equal(t, dropSeries(v, prometheus.Labels{"cluster": cluster}), 0)
+	}
+	env.e.runOnce(context.Background())
+	assert.Equal(t, len(env.e.clusters), 0)
+}
+
 func TestExternalReconcileForgetsClusterWithoutClient(t *testing.T) {
 	const cluster = "cluster-gone-client"
 	env := newReconcileEnv(t, cluster, []ctrlclient.Object{clusterWorkspace("team-a", cluster, true)})

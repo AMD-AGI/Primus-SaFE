@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
@@ -102,6 +104,53 @@ func TestBoundedLabel(t *testing.T) {
 	for _, c := range cases {
 		if got := b.value(c.in); got != c.want {
 			t.Errorf("value(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	if !b.admitted("ReasonB") || b.admitted("ReasonD") || b.admitted("ReasonE") {
+		t.Errorf("admitted reports values not admitted")
+	}
+}
+
+// Removing the series of an informer admits no label value, and leaves the
+// shared "other" series of the resources folded into it.
+func TestDeleteClusterResourceSeriesAdmitsNothing(t *testing.T) {
+	before := len(resourceLabel.seen)
+	DeleteClusterResourceSeries("cluster-res", "never-watched")
+	if got := len(resourceLabel.seen); got != before {
+		t.Fatalf("delete admitted a label value: %d values, want %d", got, before)
+	}
+	other := ClusterWatchErrorsTotal.WithLabelValues("cluster-res", LabelValueOther)
+	start := testutil.ToFloat64(other)
+	IncClusterWatchError("cluster-res", "Not A Resource")
+	IncClusterWatchError("cluster-res", "Not Another")
+	DeleteClusterResourceSeries("cluster-res", "Not A Resource")
+	if got := testutil.ToFloat64(ClusterWatchErrorsTotal.WithLabelValues("cluster-res", LabelValueOther)); got != start+2 {
+		t.Fatalf("shared series = %v, want %v", got, start+2)
+	}
+	IncClusterWatchError("cluster-res", "pods")
+	DeleteClusterResourceSeries("cluster-res", "pods")
+	if n := ClusterWatchErrorsTotal.DeletePartialMatch(prometheus.Labels{"cluster": "cluster-res", "resource": "pods"}); n != 0 {
+		t.Fatalf("series of the informer left: %d", n)
+	}
+}
+
+// Removing a cluster removes every per-cluster series, including the dispatch
+// and low utilization counters.
+func TestDeleteClusterSeriesRemovesEveryClusterSeries(t *testing.T) {
+	const cluster = "cluster-gone-all"
+	DispatchTotal.WithLabelValues(cluster, "success").Inc()
+	LowUtilDetectedTotal.WithLabelValues(cluster).Inc()
+	LowUtilStoppedTotal.WithLabelValues(cluster).Inc()
+	LowUtilSkippedNoDataTotal.WithLabelValues(cluster).Inc()
+	LowUtilClusterSkippedTotal.WithLabelValues(cluster, "error").Inc()
+	DeleteClusterSeries(cluster)
+	labels := prometheus.Labels{"cluster": cluster}
+	for name, v := range map[string]*prometheus.CounterVec{
+		"dispatch": DispatchTotal, "detected": LowUtilDetectedTotal, "stopped": LowUtilStoppedTotal,
+		"no_data": LowUtilSkippedNoDataTotal, "skipped": LowUtilClusterSkippedTotal,
+	} {
+		if n := v.DeletePartialMatch(labels); n != 0 {
+			t.Errorf("%s: %d series left", name, n)
 		}
 	}
 }

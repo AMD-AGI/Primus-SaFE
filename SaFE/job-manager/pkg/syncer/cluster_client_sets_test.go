@@ -55,9 +55,10 @@ func dropSeries(v seriesVec, labels prometheus.Labels) int {
 func TestWatchErrorHandlerCountsAndMarksInvalid(t *testing.T) {
 	factory := commonclient.NewClientFactoryForTest("cluster-wa", "apiserver.cluster-wa.example:6443")
 	cs := &ClusterClientSets{ctx: context.Background(), name: "cluster-wa", dataClientFactory: factory}
+	jmmetrics.DeleteClusterSeries("cluster-wa")
 	jmmetrics.SetClusterClientValid("cluster-wa", true)
 
-	handle := cs.watchErrorHandler("pods")
+	handle := cs.watchErrorHandler(context.Background(), "pods")
 	handle(&cache.Reflector{}, errors.New("too old resource version"))
 	assert.Equal(t, testutil.ToFloat64(jmmetrics.ClusterWatchErrorsTotal.WithLabelValues("cluster-wa", "pods")), 1.0)
 	assert.Equal(t, testutil.ToFloat64(jmmetrics.ClusterClientValid.WithLabelValues("cluster-wa")), 1.0)
@@ -66,6 +67,24 @@ func TestWatchErrorHandlerCountsAndMarksInvalid(t *testing.T) {
 	assert.Equal(t, testutil.ToFloat64(jmmetrics.ClusterWatchErrorsTotal.WithLabelValues("cluster-wa", "pods")), 2.0)
 	assert.Equal(t, testutil.ToFloat64(jmmetrics.ClusterClientValid.WithLabelValues("cluster-wa")), 0.0)
 	assert.Assert(t, !factory.IsValid())
+}
+
+// A stopped informer, of a removed resource or cluster, records nothing more:
+// its late events and watch errors do not bring its series back.
+func TestStoppedInformerRecordsNothing(t *testing.T) {
+	factory := commonclient.NewClientFactoryForTest("cluster-late", "apiserver.cluster-late.example:6443")
+	cs := &ClusterClientSets{ctx: context.Background(), name: "cluster-late", dataClientFactory: factory}
+	ctx, cancel := context.WithCancel(context.Background())
+	cs.noteInformerEvent(ctx, "pods")
+	assert.Equal(t, dropSeries(jmmetrics.ClusterInformerLastEventTimestamp, prometheus.Labels{"cluster": "cluster-late"}), 1)
+
+	cancel()
+	cs.noteInformerEvent(ctx, "pods")
+	cs.watchErrorHandler(ctx, "pods")(&cache.Reflector{}, errors.New("connection refused"))
+	labels := prometheus.Labels{"cluster": "cluster-late"}
+	assert.Equal(t, dropSeries(jmmetrics.ClusterInformerLastEventTimestamp, labels), 0)
+	assert.Equal(t, dropSeries(jmmetrics.ClusterWatchErrorsTotal, labels), 0)
+	assert.Equal(t, dropSeries(jmmetrics.ClusterClientValid, labels), 0)
 }
 
 func TestNewClusterClientSetsReportsClient(t *testing.T) {

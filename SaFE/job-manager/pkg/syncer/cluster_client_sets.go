@@ -224,17 +224,17 @@ func (r *ClusterClientSets) addResourceTemplate(gvk schema.GroupVersionKind) err
 	}
 	_, err = informer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
-			jmmetrics.SetClusterInformerLastEvent(r.name, resource, time.Now())
+			r.noteInformerEvent(ctx, resource)
 			r.handleResource(ctx, nil, obj, ResourceAdd)
 		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
 			if !isResync(oldObj, newObj) {
-				jmmetrics.SetClusterInformerLastEvent(r.name, resource, time.Now())
+				r.noteInformerEvent(ctx, resource)
 			}
 			r.handleResource(ctx, oldObj, newObj, ResourceUpdate)
 		},
 		DeleteFunc: func(obj interface{}) {
-			jmmetrics.SetClusterInformerLastEvent(r.name, resource, time.Now())
+			r.noteInformerEvent(ctx, resource)
 			r.handleResource(ctx, obj, obj, ResourceDel)
 		},
 	})
@@ -243,7 +243,7 @@ func (r *ClusterClientSets) addResourceTemplate(gvk schema.GroupVersionKind) err
 			"cluster", r.name, "gvk", gvk)
 		return err
 	}
-	if err = informer.Informer().SetWatchErrorHandler(r.watchErrorHandler(resource)); err != nil {
+	if err = informer.Informer().SetWatchErrorHandler(r.watchErrorHandler(ctx, resource)); err != nil {
 		klog.ErrorS(err, "failed to set watch error handler", "cluster", r.name, "gvk", gvk)
 		return err
 	}
@@ -258,16 +258,30 @@ func (r *ClusterClientSets) addResourceTemplate(gvk schema.GroupVersionKind) err
 
 // watchErrorHandler counts the watch errors of the informer of resource, then
 // lets commonclient.WatchErrorHandler decide whether the client is invalid.
-func (r *ClusterClientSets) watchErrorHandler(resource string) cache.WatchErrorHandler {
+// Once the informer is stopped (ctx is done) it records nothing, so a late
+// error does not bring back the series of a removed informer or cluster.
+func (r *ClusterClientSets) watchErrorHandler(ctx context.Context, resource string) cache.WatchErrorHandler {
 	factory := r.dataClientFactory
 	handle := commonclient.WatchErrorHandler(r.ctx, factory)
 	return func(reflector *cache.Reflector, err error) {
-		jmmetrics.IncClusterWatchError(r.name, resource)
+		live := ctx.Err() == nil
+		if live {
+			jmmetrics.IncClusterWatchError(r.name, resource)
+		}
 		handle(reflector, err)
-		if factory != nil {
+		if live && factory != nil {
 			jmmetrics.SetClusterClientValid(r.name, factory.IsValid())
 		}
 	}
+}
+
+// noteInformerEvent records that the informer of resource delivered an event,
+// unless the informer is stopped (ctx is done) and the event is a late one.
+func (r *ClusterClientSets) noteInformerEvent(ctx context.Context, resource string) {
+	if ctx.Err() != nil {
+		return
+	}
+	jmmetrics.SetClusterInformerLastEvent(r.name, resource, time.Now())
 }
 
 // isResync reports whether an update event is a resync of the cache rather
@@ -501,11 +515,13 @@ func (r *ClusterClientSets) syncGithubAnnotations(newObj *unstructured.Unstructu
 func (r *ClusterClientSets) delResourceTemplate(gvk schema.GroupVersionKind) {
 	r.templateMu.Lock()
 	defer r.templateMu.Unlock()
-	if informer := r.getResourceInformer(gvk); informer != nil {
-		jmmetrics.DeleteClusterResourceSeries(r.name, informer.resource)
-	}
+	informer := r.getResourceInformer(gvk)
 	if err := r.resourceInformers.Delete(gvk.String()); err != nil {
 		klog.ErrorS(err, "failed to delete resource informer", "gvk", gvk)
+	}
+	// After the informer is stopped, so a late event cannot record again.
+	if informer != nil {
+		jmmetrics.DeleteClusterResourceSeries(r.name, informer.resource)
 	}
 	klog.Infof("delete resource informer, cluster: %s, gvk: %s", r.name, gvk.String())
 }

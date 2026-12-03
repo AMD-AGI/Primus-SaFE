@@ -228,6 +228,11 @@ func (e *externalReconciler) reconcileCluster(ctx context.Context, cluster strin
 	}
 	now := e.now()
 	report := state.compare(now, workspaces, objs, workloads)
+	// The cluster may have been removed, and its series deleted, while the pass
+	// read it: then publish nothing, and the next pass forgets the cluster.
+	if current, err := GetClusterClientSets(e.r.clusterClientSets, cluster); err != nil || current != clientSets {
+		return
+	}
 	jmmetrics.SetExternalClusterReport(cluster, report, now)
 	for ws := range state.workspaces {
 		if _, ok := workspaces[ws]; !ok {
