@@ -8,12 +8,15 @@ package v1
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 )
 
 // PodDevicesAnnotation lists the GPUs and NICs a Pod uses, as a JSON array of PodDevice.
 // device-exporter writes it on K8s nodes. VK nodes do not carry it: their Pods are attributed through Autopilot's
 // binding metrics, autopilot_gpu_pod_binding and autopilot_nic_pod_binding.
+//
+// Readers skip entries of a type they do not know, so a type can be added without breaking older readers.
 const PodDevicesAnnotation = "primus-safe.amd.com/devices"
 
 type PodDeviceType string
@@ -23,11 +26,14 @@ const (
 	PodDeviceRDMA PodDeviceType = "rdma"
 )
 
+// pciAddress is a PCIe BDF as sysfs writes it: domain:bus:device.function, lowercase hex.
+var pciAddress = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+
 // PodDevice is one device a Pod uses, an entry of PodDevicesAnnotation.
 // Address together with the node name identifies the device.
 type PodDevice struct {
 	Type PodDeviceType `json:"type"`
-	// Address is the PCIe BDF of the device, e.g. 0000:c1:00.0.
+	// Address is the PCIe BDF of the device in lowercase, e.g. 0000:c1:00.0.
 	Address string `json:"address"`
 	// Index is the GPU index on the node. GPU only.
 	Index *int `json:"index,omitempty"`
@@ -38,31 +44,39 @@ type PodDevice struct {
 }
 
 // ParsePodDevices reads PodDevicesAnnotation from a Pod's annotations. It returns nil when the annotation is absent.
+// Entries of an unknown type are skipped; an invalid entry of a known type fails the whole value.
 func ParsePodDevices(annotations map[string]string) ([]PodDevice, error) {
 	raw, ok := annotations[PodDevicesAnnotation]
 	if !ok || raw == "" {
 		return nil, nil
 	}
-	var devices []PodDevice
-	if err := json.Unmarshal([]byte(raw), &devices); err != nil {
+	var entries []PodDevice
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", PodDevicesAnnotation, err)
 	}
-	for i, d := range devices {
-		if err := d.validate(); err != nil {
-			return nil, fmt.Errorf("parse %s: device %d: %w", PodDevicesAnnotation, i, err)
+	devices := make([]PodDevice, 0, len(entries))
+	for _, d := range entries {
+		if d.Type.known() {
+			devices = append(devices, d)
 		}
+	}
+	if err := validatePodDevices(devices); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", PodDevicesAnnotation, err)
 	}
 	return devices, nil
 }
 
 // FormatPodDevices renders devices as the value of PodDevicesAnnotation.
 // Devices are sorted by type and address, so the same set always gives the same value
-// and writers can skip the update when nothing changed.
+// and writers can skip the update when nothing changed. Unlike ParsePodDevices, it rejects unknown types.
 func FormatPodDevices(devices []PodDevice) (string, error) {
 	for i, d := range devices {
-		if err := d.validate(); err != nil {
-			return "", fmt.Errorf("device %d: %w", i, err)
+		if !d.Type.known() {
+			return "", fmt.Errorf("device %d: unknown type %q", i, d.Type)
 		}
+	}
+	if err := validatePodDevices(devices); err != nil {
+		return "", err
 	}
 	sorted := append([]PodDevice(nil), devices...)
 	sort.SliceStable(sorted, func(i, j int) bool {
@@ -81,14 +95,42 @@ func FormatPodDevices(devices []PodDevice) (string, error) {
 	return string(b), nil
 }
 
-func (d PodDevice) validate() error {
-	switch d.Type {
-	case PodDeviceGPU, PodDeviceRDMA:
-	default:
-		return fmt.Errorf("unknown type %q", d.Type)
+func (t PodDeviceType) known() bool {
+	return t == PodDeviceGPU || t == PodDeviceRDMA
+}
+
+// validatePodDevices checks devices of known types, each on its own and that no device appears twice.
+func validatePodDevices(devices []PodDevice) error {
+	seen := make(map[PodDevice]bool, len(devices))
+	for i, d := range devices {
+		if err := d.validate(); err != nil {
+			return fmt.Errorf("device %d: %w", i, err)
+		}
+		key := PodDevice{Type: d.Type, Address: d.Address}
+		if seen[key] {
+			return fmt.Errorf("device %d: %s %s appears twice", i, d.Type, d.Address)
+		}
+		seen[key] = true
 	}
-	if d.Address == "" {
-		return fmt.Errorf("%s device without an address", d.Type)
+	return nil
+}
+
+func (d PodDevice) validate() error {
+	if !pciAddress.MatchString(d.Address) {
+		return fmt.Errorf("%s device address %q is not a lowercase PCIe BDF such as 0000:c1:00.0", d.Type, d.Address)
+	}
+	switch d.Type {
+	case PodDeviceGPU:
+		if d.Index != nil && *d.Index < 0 {
+			return fmt.Errorf("gpu %s has a negative index", d.Address)
+		}
+		if d.Device != "" {
+			return fmt.Errorf("gpu %s has an RDMA device name", d.Address)
+		}
+	case PodDeviceRDMA:
+		if d.Index != nil || d.UUID != "" {
+			return fmt.Errorf("rdma %s has a GPU index or UUID", d.Address)
+		}
 	}
 	return nil
 }
