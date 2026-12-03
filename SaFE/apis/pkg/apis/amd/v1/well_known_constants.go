@@ -357,7 +357,8 @@ const (
 	// primus-safe annotation a request carries, and the create check removes the mark before it
 	// decides.
 	WorkloadRuntimeExtendedByAnnotation = PrimusSafePrefix + "amd.com/runtime-extended-by"
-	// Set by the apiserver once the creator was authorized for workload/privileged in a workspace
+	// Set by the apiserver once the creator was authorized for workload/privileged (workload/cicd-privileged
+	// for a workload carrying WorkloadCICDPrivilegedAuthzAnnotation) in a workspace
 	// with a volume that has requiresPrivilegedGrant, so the dispatcher mounts such volumes into the
 	// workload. Requests cannot set it: the apiserver drops every primus-safe annotation a request
 	// carries, and the check removes the mark before it decides.
