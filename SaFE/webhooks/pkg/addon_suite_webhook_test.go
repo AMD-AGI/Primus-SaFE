@@ -13,6 +13,8 @@ import (
 	"gotest.tools/assert"
 	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
@@ -88,8 +90,13 @@ func TestValidateAddonSuiteSpec(t *testing.T) {
 	}
 }
 
+func suiteValidator(t *testing.T, objs ...client.Object) *AddonSuiteValidator {
+	return &AddonSuiteValidator{decoder: newDecoder(t),
+		Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(objs...).Build()}
+}
+
 func TestAddonSuiteValidatorHandle(t *testing.T) {
-	v := &AddonSuiteValidator{decoder: newDecoder(t)}
+	v := suiteValidator(t)
 	suite := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "dataplane"}, Spec: validSuiteSpec()}
 	assert.Assert(t, v.Handle(context.Background(), newRequest(t, admissionv1.Create, suite, nil)).Allowed)
 
@@ -98,4 +105,67 @@ func TestAddonSuiteValidatorHandle(t *testing.T) {
 	assert.Assert(t, !resp.Allowed)
 
 	assert.Assert(t, v.Handle(context.Background(), newRequest(t, admissionv1.Delete, suite, nil)).Allowed)
+}
+
+func TestAddonSuiteValidatorRejects(t *testing.T) {
+	defaultTemplate := &v1.AddonTemplate{ObjectMeta: metav1.ObjectMeta{Name: "postgres.v1.0.0",
+		Labels: map[string]string{v1.AddonDefaultLabel: ""}}}
+	foreign := &v1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "c2-victoriametrics"}}
+	other := &v1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "c1-victoriametrics",
+		Labels: map[string]string{v1.AddonSuiteLabel: "other"}}}
+	cases := []struct {
+		name   string
+		objs   []client.Object
+		mutate func(s *v1.AddonSuite)
+		want   string
+	}{
+		{name: "name is not a label value", mutate: func(s *v1.AddonSuite) { s.Name = strings.Repeat("a", 64) }, want: "label value"},
+		{name: "purge entry not cluster/service", mutate: func(s *v1.AddonSuite) {
+			s.Annotations = map[string]string{v1.AddonSuitePurgeDataAnnotation: "postgres"}
+		}, want: "is not <cluster>/<service>"},
+		{name: "purge entry for an unknown service", mutate: func(s *v1.AddonSuite) {
+			s.Annotations = map[string]string{v1.AddonSuitePurgeDataAnnotation: "c1/redis"}
+		}, want: "redis is not a service of the suite"},
+		{name: "service named like a default component", objs: []client.Object{defaultTemplate},
+			want: "service postgres has the name of a default component"},
+		{name: "generated name taken by a foreign Addon", objs: []client.Object{foreign},
+			want: "would generate Addon c2-victoriametrics, which already exists"},
+		{name: "generated name taken by another suite", objs: []client.Object{other},
+			want: "would generate Addon c1-victoriametrics, which already exists"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			suite := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "dataplane"}, Spec: validSuiteSpec()}
+			if c.mutate != nil {
+				c.mutate(suite)
+			}
+			resp := suiteValidator(t, c.objs...).Handle(context.Background(), newRequest(t, admissionv1.Create, suite, nil))
+			assert.Assert(t, !resp.Allowed)
+			assert.Assert(t, strings.Contains(resp.Result.Message, c.want), "message %q, want %q", resp.Result.Message, c.want)
+		})
+	}
+}
+
+func TestAddonSuiteValidatorAllows(t *testing.T) {
+	own := &v1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "c1-postgres", Labels: map[string]string{v1.AddonSuiteLabel: "dataplane"}}}
+	userTemplate := &v1.AddonTemplate{ObjectMeta: metav1.ObjectMeta{Name: "postgres.v1.0.0"}}
+	suite := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "dataplane",
+		Annotations: map[string]string{v1.AddonSuitePurgeDataAnnotation: "c1/postgres"}}, Spec: validSuiteSpec()}
+	resp := suiteValidator(t, own, userTemplate).Handle(context.Background(), newRequest(t, admissionv1.Update, suite, suite))
+	assert.Assert(t, resp.Allowed, "its own Addon and a template that is not a default do not collide: %v", resp.Result)
+}
+
+func TestAddonSuiteValidatorWarnsForSelectorMisses(t *testing.T) {
+	matched := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Labels: map[string]string{"dataplane": "true"}}}
+	unmatched := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c2"}}
+	suite := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "dataplane"}, Spec: validSuiteSpec()}
+	suite.Spec.Clusters = v1.SuiteClusterSelector{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"dataplane": "true"}}}
+	suite.Spec.ClusterOverrides = []v1.SuiteClusterOverride{{Cluster: "c1"}, {Cluster: "c2"}}
+	suite.Spec.Rollout = &v1.SuiteRollout{Order: []string{"c2", "c1"}}
+	resp := suiteValidator(t, matched, unmatched).Handle(context.Background(), newRequest(t, admissionv1.Create, suite, nil))
+	assert.Assert(t, resp.Allowed)
+	assert.DeepEqual(t, resp.Warnings, []string{
+		"clusterOverrides: cluster c2 is not matched by the selector now",
+		"rollout.order: cluster c2 is not matched by the selector now",
+	})
 }

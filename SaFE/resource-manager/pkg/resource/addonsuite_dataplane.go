@@ -32,10 +32,14 @@ var defaultSuiteWait = []v1.SuiteWaitTarget{v1.SuiteWaitPods, v1.SuiteWaitWorklo
 
 var crdResource = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
 
-// suiteProber checks on a data-plane cluster whether the objects of a release are ready.
+// suiteProber checks on a data-plane cluster whether the objects of a release are ready, and deletes a
+// release's data when the suite asks for it.
 type suiteProber interface {
 	// probe returns whether every target is ready and, when it is not, which object is not.
 	probe(ctx context.Context, cluster *v1.Cluster, namespace, release string, targets []v1.SuiteWaitTarget) (bool, string, error)
+	// deleteVolumeClaims deletes the persistent volume claims of a release. Store charts must label their claims
+	// with releaseInstanceLabel. A claim still mounted by a Pod goes only after the Pod.
+	deleteVolumeClaims(ctx context.Context, cluster *v1.Cluster, namespace, release string) error
 }
 
 type dataPlaneClients struct {
@@ -104,6 +108,15 @@ func (p *dataPlaneProber) probe(ctx context.Context, cluster *v1.Cluster, namesp
 		}
 	}
 	return true, "", nil
+}
+
+func (p *dataPlaneProber) deleteVolumeClaims(ctx context.Context, cluster *v1.Cluster, namespace, release string) error {
+	c, err := p.clientsFor(cluster)
+	if err != nil {
+		return err
+	}
+	return c.kube.CoreV1().PersistentVolumeClaims(namespace).DeleteCollection(ctx, metav1.DeleteOptions{},
+		metav1.ListOptions{LabelSelector: releaseInstanceLabel + "=" + release})
 }
 
 func podsNotReady(ctx context.Context, kube kubernetes.Interface, namespace string, opts metav1.ListOptions) (string, error) {

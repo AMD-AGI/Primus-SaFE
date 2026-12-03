@@ -162,7 +162,7 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 		if hasDependentAddon(spec, name, addons) || !addon.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if err := r.Delete(ctx, addon); client.IgnoreNotFound(err) != nil {
+		if err := r.deleteAddon(ctx, suite, cluster.Name, addon); err != nil {
 			return v1.SuiteClusterStatus{}, err
 		}
 	}

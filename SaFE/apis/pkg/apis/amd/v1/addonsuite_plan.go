@@ -83,6 +83,40 @@ func (s *AddonSuiteSpec) ParamsFor(cluster string) map[string]string {
 	return params
 }
 
+// ParseSuitePurgeData parses the value of AddonSuitePurgeDataAnnotation, a comma-separated list of
+// <cluster>/<service>, into a set keyed by "<cluster>/<service>".
+func ParseSuitePurgeData(value string) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, entry := range strings.Split(value, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		cluster, service, ok := strings.Cut(entry, "/")
+		if !ok || cluster == "" || service == "" || strings.Contains(service, "/") {
+			return nil, fmt.Errorf("%s: %q is not <cluster>/<service>", AddonSuitePurgeDataAnnotation, entry)
+		}
+		out[cluster+"/"+service] = true
+	}
+	return out, nil
+}
+
+// PurgesData reports whether uninstalling a service from a cluster also deletes its persistent volume claims.
+// A value that does not parse purges nothing.
+func (s *AddonSuite) PurgesData(cluster, service string) bool {
+	purge, err := ParseSuitePurgeData(GetAnnotation(s, AddonSuitePurgeDataAnnotation))
+	return err == nil && purge[cluster+"/"+service]
+}
+
+// AddonTemplateComponent is the component a default AddonTemplate installs: its name up to the first dot.
+// The default Addon of a cluster is named <cluster>-<component>, the same format as SuiteAddonName.
+func AddonTemplateComponent(template string) string {
+	if i := strings.Index(template, "."); i > 0 {
+		return template[:i]
+	}
+	return template
+}
+
 // SuiteLayers splits services into install layers by dependsOn. A service with no dependencies is in layer 0,
 // and any other service is one layer above its deepest dependency, so services of one layer never depend on
 // each other. Services are sorted by name within a layer. It fails on a dependency that is not a service of

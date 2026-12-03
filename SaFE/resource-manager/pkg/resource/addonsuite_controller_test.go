@@ -7,6 +7,7 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,22 @@ import (
 type fakeSuiteProber struct {
 	notReady map[string]string // cluster/release -> reason
 	calls    int
+	purged   []string // cluster/namespace/release, in call order
+	purgeErr error
+	// addonsAtPurge lists the Addons that existed when each purge ran.
+	addonsAtPurge [][]string
+	list          func() []string
+}
+
+func (p *fakeSuiteProber) deleteVolumeClaims(_ context.Context, cluster *v1.Cluster, namespace, release string) error {
+	if p.purgeErr != nil {
+		return p.purgeErr
+	}
+	p.purged = append(p.purged, cluster.Name+"/"+namespace+"/"+release)
+	if p.list != nil {
+		p.addonsAtPurge = append(p.addonsAtPurge, p.list())
+	}
+	return nil
 }
 
 func (p *fakeSuiteProber) probe(_ context.Context, cluster *v1.Cluster, _, release string, _ []v1.SuiteWaitTarget) (bool, string, error) {
@@ -398,6 +415,50 @@ func TestSuiteUninstallsInReverseOrder(t *testing.T) {
 	st.reconcile()
 	err := st.r.Get(context.Background(), types.NamespacedName{Name: "dataplane"}, &v1.AddonSuite{})
 	assert.True(t, apierrors.IsNotFound(err), "the finalizer is removed once nothing is left")
+}
+
+func TestSuiteKeepsDataWhenUninstalling(t *testing.T) {
+	st := newSuiteTest(t, suiteCluster("c1"), testSuite("c1"))
+	st.installAll()
+	require.NoError(t, st.r.Delete(context.Background(), st.suite()))
+	for i := 0; i < 4; i++ {
+		st.reconcile()
+	}
+	assert.Empty(t, st.addonNames())
+	assert.Empty(t, st.prober.purged, "volume claims are kept unless the suite asks")
+}
+
+func TestSuitePurgesDataItIsAskedTo(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Annotations = map[string]string{v1.AddonSuitePurgeDataAnnotation: "c1/postgres, c2/victoriametrics"}
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.prober.list = st.addonNames
+	st.installAll()
+	require.NoError(t, st.r.Delete(context.Background(), st.suite()))
+	for i := 0; i < 4; i++ {
+		st.reconcile()
+	}
+	assert.Empty(t, st.addonNames())
+	assert.Equal(t, []string{"c1/primus-safe-dataplane/postgres"}, st.prober.purged)
+	require.Len(t, st.prober.addonsAtPurge, 1)
+	assert.Contains(t, st.prober.addonsAtPurge[0], "c1-postgres", "the claims go before the Addon")
+}
+
+func TestSuiteKeepsTheAddonWhenPurgingFails(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Annotations = map[string]string{v1.AddonSuitePurgeDataAnnotation: "c1/postgres"}
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.installAll()
+	st.prober.purgeErr = errors.New("cluster unreachable")
+	require.NoError(t, st.r.Delete(context.Background(), st.suite()))
+	for i := 0; i < 3; i++ {
+		_, _ = st.r.Reconcile(context.Background(), ctrlruntime.Request{NamespacedName: types.NamespacedName{Name: "dataplane"}})
+	}
+	assert.Equal(t, []string{"c1-postgres"}, st.addonNames(), "postgres stays so that the purge is retried")
+	st.prober.purgeErr = nil
+	st.reconcile()
+	assert.Empty(t, st.addonNames())
+	assert.Equal(t, []string{"c1/primus-safe-dataplane/postgres"}, st.prober.purged)
 }
 
 func TestSuiteServiceDisabledOnACluster(t *testing.T) {

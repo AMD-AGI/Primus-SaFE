@@ -7,6 +7,7 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -175,7 +176,7 @@ func (r *AddonSuiteController) reconcileSuite(ctx context.Context, suite *v1.Add
 	}
 	sort.Strings(removed)
 	for _, name := range removed {
-		if err := r.uninstall(ctx, &suite.Spec, addons[name]); err != nil {
+		if err := r.uninstall(ctx, suite, name, addons[name]); err != nil {
 			return false, err
 		}
 		statuses = append(statuses, v1.SuiteClusterStatus{
@@ -391,16 +392,38 @@ func (r *AddonSuiteController) suiteAddons(ctx context.Context, suite string) (m
 
 // uninstall deletes the Addons of a cluster in reverse dependency order: an Addon is deleted once no Addon of a
 // service that depends on it is left. It is called again on every reconcile until nothing is left.
-func (r *AddonSuiteController) uninstall(ctx context.Context, spec *v1.AddonSuiteSpec, addons map[string]*v1.Addon) error {
+func (r *AddonSuiteController) uninstall(ctx context.Context, suite *v1.AddonSuite, cluster string, addons map[string]*v1.Addon) error {
+	var errs []error
 	for service, addon := range addons {
-		if hasDependentAddon(spec, service, addons) || !addon.DeletionTimestamp.IsZero() {
+		if hasDependentAddon(&suite.Spec, service, addons) || !addon.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if err := r.Delete(ctx, addon); client.IgnoreNotFound(err) != nil {
-			return err
+		if err := r.deleteAddon(ctx, suite, cluster, addon); err != nil {
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// deleteAddon uninstalls one service from a cluster and keeps its data, unless the suite names the service in
+// AddonSuitePurgeDataAnnotation. Then the release's volume claims are deleted first, so that a failure is retried
+// while the Addon still exists to mark the work.
+func (r *AddonSuiteController) deleteAddon(ctx context.Context, suite *v1.AddonSuite, clusterName string, addon *v1.Addon) error {
+	if h := addon.Spec.AddonSource.HelmRepository; h != nil && suite.PurgesData(clusterName, v1.GetLabel(addon, v1.AddonServiceLabel)) {
+		cluster := &v1.Cluster{}
+		switch err := r.Get(ctx, types.NamespacedName{Name: clusterName}, cluster); {
+		case apierrors.IsNotFound(err):
+			klog.Warningf("[addonsuite] %s: cluster %s is gone, so the volume claims of %s are not deleted",
+				suite.Name, clusterName, h.ReleaseName)
+		case err != nil:
+			return err
+		default:
+			if err := r.prober.deleteVolumeClaims(ctx, cluster, h.Namespace, h.ReleaseName); err != nil {
+				return fmt.Errorf("delete the volume claims of %s on %s: %w", h.ReleaseName, clusterName, err)
+			}
+		}
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, addon))
 }
 
 func hasDependentAddon(spec *v1.AddonSuiteSpec, service string, addons map[string]*v1.Addon) bool {
@@ -428,8 +451,8 @@ func (r *AddonSuiteController) delete(ctx context.Context, suite *v1.AddonSuite)
 		return ctrlruntime.Result{}, err
 	}
 	if len(addons) > 0 {
-		for _, byService := range addons {
-			if err := r.uninstall(ctx, &suite.Spec, byService); err != nil {
+		for cluster, byService := range addons {
+			if err := r.uninstall(ctx, suite, cluster, byService); err != nil {
 				return ctrlruntime.Result{}, err
 			}
 		}

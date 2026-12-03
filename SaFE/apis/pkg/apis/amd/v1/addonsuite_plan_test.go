@@ -96,3 +96,35 @@ func TestSuiteOverrides(t *testing.T) {
 		t.Fatal("defaults")
 	}
 }
+
+func TestParseSuitePurgeData(t *testing.T) {
+	got, err := ParseSuitePurgeData(" c1/postgres, c2/opensearch ,")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, map[string]bool{"c1/postgres": true, "c2/opensearch": true}) {
+		t.Fatalf("got %v", got)
+	}
+	for _, bad := range []string{"postgres", "c1/", "/postgres", "c1/a/b"} {
+		if _, err := ParseSuitePurgeData(bad); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+	s := &AddonSuite{}
+	s.Annotations = map[string]string{AddonSuitePurgeDataAnnotation: "c1/postgres"}
+	if !s.PurgesData("c1", "postgres") || s.PurgesData("c2", "postgres") {
+		t.Fatal("PurgesData does not follow the annotation")
+	}
+	s.Annotations[AddonSuitePurgeDataAnnotation] = "broken"
+	if s.PurgesData("c1", "postgres") {
+		t.Fatal("a value that does not parse purged data")
+	}
+}
+
+func TestAddonTemplateComponent(t *testing.T) {
+	for in, want := range map[string]string{"gpu-operator.v1.4.0": "gpu-operator", "fluent-bit": "fluent-bit", ".x": ".x"} {
+		if got := AddonTemplateComponent(in); got != want {
+			t.Errorf("AddonTemplateComponent(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
