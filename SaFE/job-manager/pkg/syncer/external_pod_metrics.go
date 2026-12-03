@@ -177,14 +177,15 @@ func (r *SyncerReconciler) isExternalWorkspaceName(ctx context.Context, name str
 }
 
 // countExternalDisruption counts a pod of an external workload that goes with
-// a status.reason or a DisruptionTarget condition. It runs for every workload
-// kind and records nothing on the workload.
+// a DisruptionTarget condition whose status is True (see disruptionTargetOf).
+// status.reason is free text and only labels the count. It runs for every
+// workload kind and records nothing on the workload.
 func (r *SyncerReconciler) countExternalDisruption(ctx context.Context,
 	adminWorkload *v1.Workload, message *resourceMessage) {
-	cause := disruptionCause(message.disruption)
-	if message.podReason == "" && cause == "" {
+	if message.disruption == "" {
 		return
 	}
+	cause := disruptionCause(message.disruption)
 	workspace := adminWorkload.Spec.Workspace
 	if !r.isExternalWorkspaceName(ctx, workspace) {
 		return
@@ -216,11 +217,11 @@ func (r *SyncerReconciler) observeExternalPodDeleted(ctx context.Context, messag
 
 // recordReplacedExternalPod records the end of a pod that a pod of the same
 // name has replaced in the informer cache, before the handler leaves the
-// replacement alone: the old pod is gone, and a status.reason it went with
-// is counted even when it carried no DisruptionTarget condition.
+// replacement alone: the old pod is gone, and it is counted as a disruption
+// by the same rule as countExternalDisruption.
 func (r *SyncerReconciler) recordReplacedExternalPod(ctx context.Context, message *resourceMessage) {
 	r.observeExternalPodDeleted(ctx, message)
-	if message.podReason == "" && disruptionCause(message.disruption) == "" {
+	if message.disruption == "" {
 		return
 	}
 	if !r.isExternalWorkspaceName(ctx, message.namespace) {

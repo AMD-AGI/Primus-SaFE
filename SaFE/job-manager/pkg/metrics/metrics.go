@@ -146,10 +146,11 @@ var (
 	}, []string{"cluster", "resource"})
 
 	// ExternalDisruptionTotal counts the pods on the external path that went with
-	// a pod status.reason or a DisruptionTarget condition, each pod once.
+	// a DisruptionTarget condition whose status is True, each pod once. cause is
+	// the condition's reason; reason is the pod's status.reason, a label only.
 	ExternalDisruptionTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "safe_external_disruption_total",
-		Help: "Total external pods that went with a status reason or a DisruptionTarget condition, by reason and cause.",
+		Help: "Total external pods that went with a DisruptionTarget condition set to True, by pod status reason and condition reason.",
 	}, []string{"cluster", "workspace", "reason", "cause"})
 
 	// ExternalPodDeleteSeconds measures how long an external pod took to go once
@@ -394,7 +395,8 @@ var (
 	disruptionCauseLabel  = newBoundedLabel(`^[A-Za-z][A-Za-z0-9]*$`, 16)
 )
 
-// IncExternalDisruption counts one external pod that went with reason or cause.
+// IncExternalDisruption counts one external pod that went with a
+// DisruptionTarget condition of reason cause; reason is its status.reason.
 func IncExternalDisruption(cluster, workspace, reason, cause string) {
 	ExternalDisruptionTotal.WithLabelValues(cluster, workspace,
 		disruptionReasonLabel.value(reason), disruptionCauseLabel.value(cause)).Inc()

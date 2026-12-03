@@ -129,7 +129,7 @@ func TestExternalDisruptionSkipsNativeWorkspace(t *testing.T) {
 	assert.Equal(t, dropSeries(jmmetrics.ExternalDisruptionTotal, prometheus.Labels{"cluster": "cluster-native"}), 0)
 }
 
-func TestExternalDisruptionSkipsPodWithoutReason(t *testing.T) {
+func TestExternalDisruptionSkipsPodWithoutCondition(t *testing.T) {
 	w := disruptedWorkload(common.DeploymentKind, "team-a")
 	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
 		WithObjects(w, testWorkspace("team-a", true)).WithStatusSubresource(&v1.Workload{}).Build()
@@ -147,10 +147,83 @@ func TestExternalDisruptionBoundsLabels(t *testing.T) {
 	r := &SyncerReconciler{Client: cl}
 	msg := disruptionMessage("cluster-bound", "uid-1")
 	msg.podReason = "not a token"
-	msg.disruption = ""
+	msg.disruption = disruptionTargetPrefix + "Not_A_Token: msg"
 	assert.NilError(t, r.removeWorkloadPod(context.Background(), nil, msg))
 	assert.Equal(t, testutil.ToFloat64(jmmetrics.ExternalDisruptionTotal.WithLabelValues(
-		"cluster-bound", "team-a", jmmetrics.LabelValueOther, jmmetrics.LabelValueNone)), 1.0)
+		"cluster-bound", "team-a", jmmetrics.LabelValueOther, jmmetrics.LabelValueOther)), 1.0)
+}
+
+// disruptionPodObject is a deleted pod-1 of workload-a in team-a, as the
+// informer hands it over, with the given phase, status.reason and conditions.
+func disruptionPodObject(uid, phase, statusReason string, conditions ...map[string]interface{}) *unstructured.Unstructured {
+	status := map[string]interface{}{"phase": phase}
+	if statusReason != "" {
+		status["reason"] = statusReason
+	}
+	if len(conditions) > 0 {
+		items := make([]interface{}, 0, len(conditions))
+		for _, c := range conditions {
+			items = append(items, c)
+		}
+		status["conditions"] = items
+	}
+	u := &unstructured.Unstructured{Object: map[string]interface{}{"status": status}}
+	u.SetKind(common.PodKind)
+	u.SetName("pod-1")
+	u.SetNamespace("team-a")
+	u.SetUID(apitypes.UID(uid))
+	u.SetLabels(map[string]string{v1.WorkloadIdLabel: "workload-a"})
+	return u
+}
+
+func disruptionTargetCondition(status corev1.ConditionStatus, reason string) map[string]interface{} {
+	return map[string]interface{}{
+		"type": string(corev1.DisruptionTarget), "status": string(status), "reason": reason, "message": "taken",
+	}
+}
+
+// A pod is a disruption only when it carries DisruptionTarget=True, whatever
+// its phase; status.reason is free text that labels the count and decides
+// nothing.
+func TestExternalDisruptionNeedsTrueDisruptionTarget(t *testing.T) {
+	cases := []struct {
+		name, cluster, phase, statusReason string
+		condition                          map[string]interface{}
+		counted                            bool
+		reasonLabel, causeLabel            string
+	}{
+		{name: "status reason without a condition", cluster: "cluster-rule-reason",
+			phase: "Failed", statusReason: "Evicted"},
+		{name: "condition False", cluster: "cluster-rule-false", phase: "Failed", statusReason: "Evicted",
+			condition: disruptionTargetCondition(corev1.ConditionFalse, "EvictionByEvictionAPI")},
+		{name: "condition True on a pending pod without a status reason", cluster: "cluster-rule-true",
+			phase: "Pending", condition: disruptionTargetCondition(corev1.ConditionTrue, "DeletionByTaintManager"),
+			counted: true, reasonLabel: jmmetrics.LabelValueNone, causeLabel: "DeletionByTaintManager"},
+		{name: "condition True without a reason", cluster: "cluster-rule-no-cause", phase: "Failed",
+			statusReason: "Evicted", condition: disruptionTargetCondition(corev1.ConditionTrue, ""),
+			counted: true, reasonLabel: "Evicted", causeLabel: jmmetrics.LabelValueNone},
+	}
+	for _, c := range cases {
+		w := disruptedWorkload(common.DeploymentKind, "team-a")
+		cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
+			WithObjects(w, testWorkspace("team-a", true)).WithStatusSubresource(&v1.Workload{}).Build()
+		r := &SyncerReconciler{Client: cl}
+		var conditions []map[string]interface{}
+		if c.condition != nil {
+			conditions = append(conditions, c.condition)
+		}
+		msg := eventMessage(t, disruptionPodObject("uid-"+c.cluster, c.phase, c.statusReason, conditions...), ResourceDel)
+		msg.cluster = c.cluster
+		for i := 0; i < 2; i++ {
+			assert.NilError(t, r.removeWorkloadPod(context.Background(), nil, msg), c.name)
+		}
+		if !c.counted {
+			assert.Equal(t, dropSeries(jmmetrics.ExternalDisruptionTotal, prometheus.Labels{"cluster": c.cluster}), 0, c.name)
+			continue
+		}
+		assert.Equal(t, testutil.ToFloat64(jmmetrics.ExternalDisruptionTotal.WithLabelValues(
+			c.cluster, "team-a", c.reasonLabel, c.causeLabel)), 1.0, c.name)
+	}
 }
 
 func TestExternalForceDeleteCountedOnce(t *testing.T) {
@@ -358,8 +431,9 @@ func TestExternalPodDeleteUsesFirstRequest(t *testing.T) {
 }
 
 // A pod whose replacement of the same name is already in the cache when its
-// event is handled is gone: its delete duration and the status.reason it went
-// with are recorded, and the replacement is left alone.
+// event is handled is gone: its delete duration is recorded, a status.reason
+// without a DisruptionTarget condition is not a disruption, and the
+// replacement is left alone.
 func TestReplacedExternalPodIsRecorded(t *testing.T) {
 	w := disruptedWorkload(common.PytorchJobKind, "team-a")
 	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
@@ -384,11 +458,32 @@ func TestReplacedExternalPodIsRecorded(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		handlePodWithInformer(t, r, msg, replacement)
 	}
-	assert.Equal(t, testutil.ToFloat64(jmmetrics.ExternalDisruptionTotal.WithLabelValues(
-		"cluster-replaced", "team-a", "Evicted", jmmetrics.LabelValueNone)), 1.0)
+	assert.Equal(t, dropSeries(jmmetrics.ExternalDisruptionTotal, prometheus.Labels{"cluster": "cluster-replaced"}), 0)
 	assert.Equal(t, histogramCount(t, jmmetrics.ExternalPodDeleteSeconds.WithLabelValues("cluster-replaced")), uint64(1))
 
 	got := &v1.Workload{}
 	assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "workload-a"}, got))
 	assert.DeepEqual(t, got.Status.Pods, w.Status.Pods)
+}
+
+// The replaced pod is counted by the same rule: with DisruptionTarget=True,
+// once, even without a status.reason.
+func TestReplacedExternalPodCountsTrueDisruptionTarget(t *testing.T) {
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(testWorkspace("team-a", true)).Build()
+	r := &SyncerReconciler{Client: cl}
+	obj := disruptionPodObject("uid-old", "Pending", "",
+		disruptionTargetCondition(corev1.ConditionTrue, "DeletionByTaintManager"))
+	msg := eventMessage(t, obj, ResourceDel)
+	msg.cluster = "cluster-replaced-true"
+	for i := 0; i < 2; i++ {
+		r.recordReplacedExternalPod(context.Background(), msg)
+	}
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ExternalDisruptionTotal.WithLabelValues(
+		"cluster-replaced-true", "team-a", jmmetrics.LabelValueNone, "DeletionByTaintManager")), 1.0)
+
+	falseMsg := eventMessage(t, disruptionPodObject("uid-old-false", "Failed", "Evicted",
+		disruptionTargetCondition(corev1.ConditionFalse, "DeletionByTaintManager")), ResourceDel)
+	falseMsg.cluster = "cluster-replaced-false"
+	r.recordReplacedExternalPod(context.Background(), falseMsg)
+	assert.Equal(t, dropSeries(jmmetrics.ExternalDisruptionTotal, prometheus.Labels{"cluster": "cluster-replaced-false"}), 0)
 }
