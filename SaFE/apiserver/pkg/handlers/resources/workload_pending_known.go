@@ -89,12 +89,15 @@ func (h *Handler) knownPendingReason(ctx context.Context, w *v1.Workload) string
 		dynamicClient = c
 	}
 	pool, havePool := readPoolFacts(ctx, dynamicClient, namespace)
-	holders := slotHolders(ctx, clientSet, namespace, w.Name, limit.accounts)
+	var holders []slotHolder
+	if holdersCountable(limit, pool, havePool) {
+		holders = slotHolders(ctx, clientSet, namespace, w.Name, limit.accounts)
+	}
 	return accountLimitSentence(limit, pool, havePool, holders, time.Now())
 }
 
-// accountLimitOf finds a pending external pod of the workload whose latest scale-up event is an account limit.
-// It returns the parsed limit and the namespace of that pod.
+// accountLimitOf finds an unbound pending external pod of the workload whose latest scale-up event is an account
+// limit. It returns the parsed limit and the namespace of that pod.
 func accountLimitOf(ctx context.Context, clientSet kubernetes.Interface, workloadID string) (accountLimit, string, bool) {
 	if clientSet == nil || workloadID == "" {
 		return accountLimit{}, "", false
@@ -109,6 +112,9 @@ func accountLimitOf(ctx context.Context, clientSet kubernetes.Interface, workloa
 		return accountLimit{}, "", false
 	}
 	for i := range pods.Items {
+		if pods.Items[i].Spec.NodeName != "" {
+			continue
+		}
 		ev := latestScaleUpEvent(ctx, clientSet, &pods.Items[i])
 		if ev == nil || ev.Reason != notTriggerScaleUpReason {
 			continue
@@ -272,6 +278,21 @@ func recordSlotHolder(since map[string]time.Time, pod *corev1.Pod, self string, 
 	}
 }
 
+// holdersCountable reports whether every job of the accounts in the pool's namespace runs under the limited QoS:
+// the pool is known and that QoS is its only level.
+func holdersCountable(limit accountLimit, pool poolFacts, havePool bool) bool {
+	return havePool && len(pool.qosLadder) == 1 && pool.qosLadder[0] == limit.qos
+}
+
+// namedHolders returns the holders that may be named: they run under the limited QoS and fill every slot.
+// It is nil otherwise, since some slots are then held by jobs that were not found.
+func namedHolders(limit accountLimit, pool poolFacts, havePool bool, holders []slotHolder) []slotHolder {
+	if !holdersCountable(limit, pool, havePool) || len(holders) < limit.limit {
+		return nil
+	}
+	return holders
+}
+
 // accountLimitSentence explains an account limit with the pool's submit configuration and the slot holders.
 func accountLimitSentence(limit accountLimit, pool poolFacts, havePool bool, holders []slotHolder, now time.Time) string {
 	var b strings.Builder
@@ -286,12 +307,13 @@ func accountLimitSentence(limit accountLimit, pool poolFacts, havePool bool, hol
 		who = "those accounts together"
 	}
 	fmt.Fprintf(&b, " and the scheduler allows %s only %s running or queued under that QoS at a time; ", who, jobCount(limit.limit))
-	b.WriteString(slotHolderWords(limit.limit, holders, now))
+	named := namedHolders(limit, pool, havePool, holders)
+	b.WriteString(slotHolderWords(limit.limit, named, now))
 	ends := "one of them ends"
 	switch {
-	case len(holders) == 1:
+	case len(named) == 1:
 		ends = "that workload ends"
-	case len(holders) == 0 && limit.limit == 1:
+	case len(named) == 0 && limit.limit == 1:
 		ends = "that job ends"
 	}
 	fmt.Fprintf(&b, ". It starts when %s; to run more at once, an administrator can add accounts or QoS levels "+
@@ -340,12 +362,16 @@ func slotHolderWords(limit int, holders []slotHolder, now time.Time) string {
 		}
 		return subject + " in use by other jobs"
 	}
-	if len(holders) > slotHolderLimit {
-		holders = holders[:slotHolderLimit]
+	shown := holders
+	if len(shown) > slotHolderLimit {
+		shown = shown[:slotHolderLimit]
 	}
-	names := make([]string, 0, len(holders))
-	for _, holder := range holders {
+	names := make([]string, 0, len(shown)+1)
+	for _, holder := range shown {
 		names = append(names, fmt.Sprintf("%s (running for %s)", holder.workload, runningFor(now.Sub(holder.since))))
+	}
+	if more := len(holders) - len(shown); more > 0 {
+		names = append(names, fmt.Sprintf("and %d more", more))
 	}
 	return subject + " in use by " + strings.Join(names, ", ")
 }
