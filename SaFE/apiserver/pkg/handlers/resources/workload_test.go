@@ -2494,7 +2494,7 @@ func TestWorkloadProxyValidation_ErrorResponses(t *testing.T) {
 					createProxyAPISecret(t, h, user)
 					role := genMockRole()
 					// May change the runner scale set (which runs privileged), but not read the secret.
-					role.Rules = []v1.PolicyRule{{Resources: []string{strings.ToLower(v1.WorkloadKind), authority.WorkloadPrivilegedKind}, Verbs: []v1.RoleVerb{v1.AllVerb}, GrantedUsers: []string{authority.GrantedAllUser}}}
+					role.Rules = []v1.PolicyRule{{Resources: []string{strings.ToLower(v1.WorkloadKind), authority.WorkloadCICDPrivilegedKind}, Verbs: []v1.RoleVerb{v1.AllVerb}, GrantedUsers: []string{authority.GrantedAllUser}}}
 					stored := &v1.Role{}
 					assert.NilError(t, h.Get(context.Background(), client.ObjectKeyFromObject(role), stored))
 					stored.Rules = role.Rules

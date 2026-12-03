@@ -236,14 +236,23 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 		return nil, err
 	}
 
-	// Only a privileged mode the request asks for takes the grant. A kind whose chart template runs a
-	// privileged container (commonworkload.HasPrivilegedTemplate) is created without it.
+	// A privileged mode the request asks for takes workload/privileged. A CI/CD kind whose chart
+	// template runs privileged containers takes workload/cicd-privileged instead and is marked for it.
 	if v1.IsPrivileged(workload) {
 		if err = h.authWorkloadPrivileged(c, workload, v1.CreateVerb, requestUser, roles); err != nil {
 			klog.ErrorS(err, "failed to auth workload privileged",
 				"workload", workload.Name, "user", c.GetString(common.UserName))
 			return nil, err
 		}
+	}
+	v1.RemoveAnnotation(workload, v1.WorkloadCICDPrivilegedAuthzAnnotation)
+	if commonworkload.HasPrivilegedTemplate(workload) {
+		if err = h.authWorkloadCICDPrivileged(c, workload, v1.CreateVerb, requestUser, roles); err != nil {
+			klog.ErrorS(err, "failed to auth cicd workload privileged",
+				"workload", workload.Name, "user", c.GetString(common.UserName))
+			return nil, err
+		}
+		v1.SetAnnotation(workload, v1.WorkloadCICDPrivilegedAuthzAnnotation, v1.TrueStr)
 	}
 	if err = h.authWorkloadStorage(c, workload, requestUser, roles); err != nil {
 		klog.ErrorS(err, "failed to auth workload storage", "workload", workload.Name,
@@ -709,6 +718,13 @@ func (h *Handler) authWorkloadUpdate(c *gin.Context, adminWorkload *v1.Workload,
 			return nil, err
 		}
 	}
+	// A change to a CI/CD workload whose template runs privileged containers takes the grant its
+	// creation took.
+	if commonworkload.HasPrivilegedTemplate(adminWorkload) {
+		if err = h.authWorkloadCICDPrivileged(c, adminWorkload, v1.UpdateVerb, requestUser, roles); err != nil {
+			return nil, err
+		}
+	}
 	// A change to a workload that mounts whole volumes changes what runs with them, so it takes
 	// the administrator its creation took.
 	if v1.GetAnnotation(adminWorkload, v1.WorkloadUserDirMountsOffAnnotation) == v1.TrueStr {
@@ -876,17 +892,25 @@ func (h *Handler) runtimeCeiling(ctx context.Context, workload *v1.Workload) (in
 }
 
 // authWorkloadPrivileged checks the workload/privileged grant in the workload's workspace for a
-// workload that runs a privileged container (commonworkload.RunsPrivileged). A kind whose stock
-// template runs a privileged container takes the grant even when the workload does not ask for
-// privileged mode. Among the built-in roles the default role (workspace members, and the owner
-// for update), workspace-admin (in the workspaces it manages) and system-admin hold it.
+// workload that asks for privileged mode. Among the built-in roles the important-user role (important
+// users, and the owner for update), workspace-admin (in the workspaces it manages) and system-admin
+// hold it.
 func (h *Handler) authWorkloadPrivileged(c *gin.Context, workload *v1.Workload, verb v1.RoleVerb,
 	requestUser *v1.User, roles []*v1.Role) error {
-	err := h.authWorkloadAction(c, workload, verb, authority.WorkloadPrivilegedKind, requestUser, roles)
-	if err != nil && apierrors.IsForbidden(err) && !v1.IsPrivileged(workload) {
+	return h.authWorkloadAction(c, workload, verb, authority.WorkloadPrivilegedKind, requestUser, roles)
+}
+
+// authWorkloadCICDPrivileged checks the workload/cicd-privileged grant in the workload's workspace for
+// a CI/CD kind whose chart template runs privileged containers (commonworkload.HasPrivilegedTemplate).
+// Among the built-in roles the default role (workspace members, and the owner for update),
+// workspace-admin (in the workspaces it manages) and system-admin hold it.
+func (h *Handler) authWorkloadCICDPrivileged(c *gin.Context, workload *v1.Workload, verb v1.RoleVerb,
+	requestUser *v1.User, roles []*v1.Role) error {
+	err := h.authWorkloadAction(c, workload, verb, authority.WorkloadCICDPrivilegedKind, requestUser, roles)
+	if err != nil && apierrors.IsForbidden(err) {
 		return commonerrors.NewForbidden(fmt.Sprintf("%s workloads run privileged containers; to %s one "+
 			"in workspace %s requires the %s grant in the workspace", workload.SpecKind(), verb,
-			workload.Spec.Workspace, authority.WorkloadPrivilegedKind))
+			workload.Spec.Workspace, authority.WorkloadCICDPrivilegedKind))
 	}
 	return err
 }

@@ -20,6 +20,8 @@ const (
 	ImageRegisterKind      = "ImageRegister"
 	ApiKeysKind            = "apikeys"
 	WorkloadPrivilegedKind = "workload/privileged"
+	// A CI/CD kind whose chart template runs privileged containers.
+	WorkloadCICDPrivilegedKind = "workload/cicd-privileged"
 	// A workload timeout above the runtime ceiling of its scope, or no timeout.
 	WorkloadLongRuntimeKind = "workload/long-runtime"
 	// Setting or clearing the exemption of a workload from the low utilization policy.

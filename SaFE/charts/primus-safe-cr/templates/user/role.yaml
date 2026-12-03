@@ -52,6 +52,7 @@ rules:
     - workload
     - workload/low-priority
     - workload/med-priority
+    - workload/cicd-privileged
     - user
     - secret
     - opsjob
@@ -73,6 +74,7 @@ rules:
     - workload
     - workload/low-priority
     - workload/med-priority
+    - workload/cicd-privileged
   grantedUsers:
     - workspace-user
   verbs:
@@ -179,6 +181,7 @@ rules:
     - workload/med-priority
     - workload/low-priority
     - workload/privileged
+    - workload/cicd-privileged
     - workload/long-runtime
     - workload/low-util-exempt
     - addontemplate

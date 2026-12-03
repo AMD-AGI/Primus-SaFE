@@ -180,10 +180,11 @@ func (f *privilegedTemplateFixture) count(t *testing.T) int {
 }
 
 // A GitHub Actions runner or a unified job does not ask for privileged mode; its template runs
-// privileged containers, which takes no workload/privileged grant. A member, a member who manages
-// another workspace, the workspace's manager and a system administrator create them; a member still
-// creates a PyTorchJob.
-func TestPrivilegedTemplateKindsNeedNoPrivilegedGrantToCreate(t *testing.T) {
+// privileged containers, which takes the workload/cicd-privileged grant. The default role grants it
+// to workspace members, so a member, a member who manages another workspace, the workspace's manager
+// and a system administrator create them, and the apiserver marks the workload for the grant; a member
+// still creates a PyTorchJob, which carries no mark.
+func TestPrivilegedTemplateKindsTakeTheCICDPrivilegedGrantToCreate(t *testing.T) {
 	f := newPrivilegedTemplateFixture(t)
 
 	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind} {
@@ -192,6 +193,7 @@ func TestPrivilegedTemplateKindsNeedNoPrivilegedGrantToCreate(t *testing.T) {
 			require.NoError(t, err, "%s %s", kind, who)
 			require.Equal(t, kind, stored.SpecKind())
 			require.Equal(t, who, v1.GetUserId(stored))
+			require.Equal(t, v1.TrueStr, v1.GetAnnotation(stored, v1.WorkloadCICDPrivilegedAuthzAnnotation), "%s %s", kind, who)
 		}
 	}
 	for _, kind := range ptPrivilegedTemplateKinds {
@@ -203,12 +205,14 @@ func TestPrivilegedTemplateKindsNeedNoPrivilegedGrantToCreate(t *testing.T) {
 	stored, err := f.post(t, ptMember, common.PytorchJobKind)
 	require.NoError(t, err)
 	require.Equal(t, common.PytorchJobKind, stored.SpecKind())
+	require.False(t, v1.HasAnnotation(stored, v1.WorkloadCICDPrivilegedAuthzAnnotation))
 }
 
 // A change to a workload that asked for privileged mode takes the grant its creation took, which a
 // member who is not an important user does not hold; the workspace's manager does. A runner or a
-// unified job, privileged only through its template, is changed by its owner and the manager alike,
-// and a member still changes their own PyTorchJob.
+// unified job, privileged through its template, takes workload/cicd-privileged, which the owner holds
+// through the default role, so the owner and the manager change it; a member still changes their own
+// PyTorchJob.
 func TestWorkloadsThatAskedForPrivilegedNeedThePrivilegedGrantToChange(t *testing.T) {
 	f := newPrivilegedTemplateFixture(t)
 	privileged := map[string]string{v1.WorkloadPrivilegedAnnotation: v1.TrueStr}
