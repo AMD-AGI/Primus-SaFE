@@ -244,6 +244,10 @@ spec:
                 - helm
                 type: object
               conditions:
+                description: |-
+                  Conditions are written only by the Addon controller, which also runs the health probe. A JSON merge patch
+                  replaces the whole list, so a patch that changes them must use an optimistic lock
+                  (client.MergeFromWithOptimisticLock) and must not be built from a stale copy.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

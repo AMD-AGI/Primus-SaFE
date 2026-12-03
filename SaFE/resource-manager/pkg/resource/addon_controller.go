@@ -428,7 +428,7 @@ func (r *AddonController) helmStatus(ctx context.Context, addon *v1.Addon) error
 	if err != nil {
 		if errors.IsNotFound(err) {
 			originalAddon := client.MergeFrom(addon.DeepCopy())
-			addon.Status = v1.AddonStatus{}
+			addon.Status = v1.AddonStatus{Conditions: addon.Status.Conditions}
 			return r.Status().Patch(ctx, addon, originalAddon)
 		}
 		return err

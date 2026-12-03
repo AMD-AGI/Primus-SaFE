@@ -80,6 +80,9 @@ type HelmRepository struct {
 type AddonStatus struct {
 	Phase             AddonPhaseType    `json:"phase"`
 	AddonSourceStatus AddonSourceStatus `json:"addonSourceStatus,omitempty"`
+	// Conditions are written only by the Addon controller, which also runs the health probe. A JSON merge patch
+	// replaces the whole list, so a patch that changes them must use an optimistic lock
+	// (client.MergeFromWithOptimisticLock) and must not be built from a stale copy.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
