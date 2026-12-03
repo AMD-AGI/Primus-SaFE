@@ -60,6 +60,7 @@ func disruptionMessage(cluster, uid string) *resourceMessage {
 		name:       "pod-1",
 		namespace:  "team-a",
 		uid:        apitypes.UID(uid),
+		action:     ResourceDel,
 		podReason:  "Evicted",
 		disruption: disruptionTargetPrefix + "EvictionByEvictionAPI (2026-01-01T00:00:00Z): evicted",
 	}
@@ -89,6 +90,7 @@ func histogramSum(t *testing.T, o prometheus.Observer) float64 {
 // the retries of either; it is counted once whatever the workload kind, and
 // the workload records what it recorded before.
 func TestExternalDisruptionCountedOncePerPod(t *testing.T) {
+	resetExternalPodMetrics()
 	kinds := map[string]string{
 		common.DeploymentKind:          "cluster-dis-app",
 		common.CICDEphemeralRunnerKind: "cluster-dis-cicd",
@@ -121,6 +123,7 @@ func TestExternalDisruptionCountedOncePerPod(t *testing.T) {
 }
 
 func TestExternalDisruptionSkipsNativeWorkspace(t *testing.T) {
+	resetExternalPodMetrics()
 	w := disruptedWorkload(common.DeploymentKind, "team-a")
 	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
 		WithObjects(w, testWorkspace("team-a", false)).WithStatusSubresource(&v1.Workload{}).Build()
@@ -130,6 +133,7 @@ func TestExternalDisruptionSkipsNativeWorkspace(t *testing.T) {
 }
 
 func TestExternalDisruptionSkipsPodWithoutCondition(t *testing.T) {
+	resetExternalPodMetrics()
 	w := disruptedWorkload(common.DeploymentKind, "team-a")
 	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
 		WithObjects(w, testWorkspace("team-a", true)).WithStatusSubresource(&v1.Workload{}).Build()
@@ -141,6 +145,7 @@ func TestExternalDisruptionSkipsPodWithoutCondition(t *testing.T) {
 }
 
 func TestExternalDisruptionBoundsLabels(t *testing.T) {
+	resetExternalPodMetrics()
 	w := disruptedWorkload(common.DeploymentKind, "team-a")
 	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
 		WithObjects(w, testWorkspace("team-a", true)).WithStatusSubresource(&v1.Workload{}).Build()
@@ -186,6 +191,7 @@ func disruptionTargetCondition(status corev1.ConditionStatus, reason string) map
 // its phase; status.reason is free text that labels the count and decides
 // nothing.
 func TestExternalDisruptionNeedsTrueDisruptionTarget(t *testing.T) {
+	resetExternalPodMetrics()
 	cases := []struct {
 		name, cluster, phase, statusReason string
 		condition                          map[string]interface{}
@@ -227,6 +233,7 @@ func TestExternalDisruptionNeedsTrueDisruptionTarget(t *testing.T) {
 }
 
 func TestExternalForceDeleteCountedOnce(t *testing.T) {
+	resetExternalPodMetrics()
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod-1", Namespace: "team-a", UID: "uid-f"}}
 	cs := k8sfake.NewSimpleClientset(pod)
 	clientSets := &ClusterClientSets{
@@ -261,6 +268,7 @@ func TestExternalForceDeleteCountedOnce(t *testing.T) {
 }
 
 func TestExternalPodDeleteObservedOnce(t *testing.T) {
+	resetExternalPodMetrics()
 	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
 		WithObjects(testWorkspace("team-a", true), testWorkspace("team-b", false)).Build()
 	r := &SyncerReconciler{Client: cl}
@@ -271,6 +279,7 @@ func TestExternalPodDeleteObservedOnce(t *testing.T) {
 		uid:               "uid-d",
 		action:            ResourceDel,
 		deleteRequestedAt: time.Now().Add(-45 * time.Second),
+		goneAt:            time.Now(),
 	}
 	for i := 0; i < 2; i++ {
 		_, err := r.deletePod(context.Background(), nil, msg, nil)
@@ -312,6 +321,12 @@ func TestHandleResourceReadsPodReasonAndDeleteRequest(t *testing.T) {
 	assert.Assert(t, captured != nil)
 	assert.Equal(t, captured.podReason, "Evicted")
 	assert.Assert(t, captured.deleteRequestedAt.Equal(time.Date(2026, 1, 1, 0, 0, 30, 0, time.UTC)))
+	assert.Assert(t, !captured.goneAt.IsZero())
+
+	captured = nil
+	c.handleResource(context.Background(), u, u, ResourceUpdate)
+	assert.Assert(t, captured != nil)
+	assert.Assert(t, captured.goneAt.IsZero())
 }
 
 func TestDisruptionCause(t *testing.T) {
@@ -367,11 +382,11 @@ func TestPodCountSetEarliest(t *testing.T) {
 	var s podCountSet
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	k := podKey{use: "delete-request", name: "pod-1"}
-	assert.Assert(t, s.earliest(k, time.Time{}, t0, nil).IsZero())
-	assert.Assert(t, s.earliest(k, t0.Add(time.Minute), t0, nil).Equal(t0.Add(time.Minute)))
-	assert.Assert(t, s.earliest(k, t0, t0, nil).Equal(t0))
-	assert.Assert(t, s.earliest(k, t0.Add(2*time.Minute), t0, nil).Equal(t0))
-	assert.Assert(t, s.earliest(k, time.Time{}, t0, nil).Equal(t0))
+	assert.Assert(t, s.earliest(k, time.Time{}, t0).IsZero())
+	assert.Assert(t, s.earliest(k, t0.Add(time.Minute), t0).Equal(t0.Add(time.Minute)))
+	assert.Assert(t, s.earliest(k, t0, t0).Equal(t0))
+	assert.Assert(t, s.earliest(k, t0.Add(2*time.Minute), t0).Equal(t0))
+	assert.Assert(t, s.earliest(k, time.Time{}, t0).Equal(t0))
 }
 
 func TestIsPodCached(t *testing.T) {
@@ -395,8 +410,15 @@ func TestIsPodCached(t *testing.T) {
 	other.name = "pod-2"
 	assert.Assert(t, !r.isPodCached(other))
 	other = key
+	// A cluster or an informer that cannot be read keeps the entry.
 	other.cluster = "cluster-b"
-	assert.Assert(t, !r.isPodCached(other))
+	assert.Assert(t, r.isPodCached(other))
+	noInformer := newTestClientSets()
+	noInformer.name = "cluster-c"
+	mgr.AddOrReplace("cluster-c", noInformer)
+	other = key
+	other.cluster = "cluster-c"
+	assert.Assert(t, r.isPodCached(other))
 	assert.Assert(t, !(&SyncerReconciler{}).isPodCached(key))
 }
 
@@ -404,6 +426,7 @@ func TestIsPodCached(t *testing.T) {
 // queue keeps only the latest message, so the duration is taken from the
 // first request noted as the events arrived.
 func TestExternalPodDeleteUsesFirstRequest(t *testing.T) {
+	resetExternalPodMetrics()
 	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(testWorkspace("team-a", true)).Build()
 	r := &SyncerReconciler{Client: cl}
 	r.KeyedController = controller.NewKeyedController[*resourceMessage](r, resourceMessageKey, mergeResourceMessage, 1)
@@ -420,6 +443,7 @@ func TestExternalPodDeleteUsesFirstRequest(t *testing.T) {
 	last := *first
 	last.action = ResourceDel
 	last.deleteRequestedAt = time.Now().Add(-time.Second)
+	last.goneAt = time.Now()
 	r.addResourceMessage(&last)
 	assert.Equal(t, r.GetQueueSize(), 1)
 
@@ -435,6 +459,7 @@ func TestExternalPodDeleteUsesFirstRequest(t *testing.T) {
 // without a DisruptionTarget condition is not a disruption, and the
 // replacement is left alone.
 func TestReplacedExternalPodIsRecorded(t *testing.T) {
+	resetExternalPodMetrics()
 	w := disruptedWorkload(common.PytorchJobKind, "team-a")
 	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
 		WithObjects(w, testWorkspace("team-a", true)).WithStatusSubresource(&v1.Workload{}).Build()
@@ -449,6 +474,7 @@ func TestReplacedExternalPodIsRecorded(t *testing.T) {
 		action:            ResourceDel,
 		podReason:         "Evicted",
 		deleteRequestedAt: time.Now().Add(-20 * time.Second),
+		goneAt:            time.Now(),
 	}
 	replacement := &unstructured.Unstructured{Object: map[string]interface{}{}}
 	replacement.SetKind(common.PodKind)
@@ -469,6 +495,7 @@ func TestReplacedExternalPodIsRecorded(t *testing.T) {
 // The replaced pod is counted by the same rule: with DisruptionTarget=True,
 // once, even without a status.reason.
 func TestReplacedExternalPodCountsTrueDisruptionTarget(t *testing.T) {
+	resetExternalPodMetrics()
 	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(testWorkspace("team-a", true)).Build()
 	r := &SyncerReconciler{Client: cl}
 	obj := disruptionPodObject("uid-old", "Pending", "",
@@ -486,4 +513,131 @@ func TestReplacedExternalPodCountsTrueDisruptionTarget(t *testing.T) {
 	falseMsg.cluster = "cluster-replaced-false"
 	r.recordReplacedExternalPod(context.Background(), falseMsg)
 	assert.Equal(t, dropSeries(jmmetrics.ExternalDisruptionTotal, prometheus.Labels{"cluster": "cluster-replaced-false"}), 0)
+}
+
+// A pod gone 20s after its delete request, whose delete is handled minutes
+// later, took 20s to go: the wait in the queue is not part of it.
+func TestExternalPodDeleteMeasuredToDeleteEvent(t *testing.T) {
+	resetExternalPodMetrics()
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(testWorkspace("team-a", true)).Build()
+	r := &SyncerReconciler{Client: cl}
+	requested := time.Now().Add(-200 * time.Second)
+	msg := &resourceMessage{
+		cluster:           "cluster-late-handler",
+		name:              "pod-1",
+		namespace:         "team-a",
+		uid:               "uid-1",
+		gvk:               podResourceGVK,
+		action:            ResourceDel,
+		deleteRequestedAt: requested,
+		goneAt:            requested.Add(20 * time.Second),
+	}
+	_, err := r.deletePod(context.Background(), nil, msg, nil)
+	assert.NilError(t, err)
+	h := jmmetrics.ExternalPodDeleteSeconds.WithLabelValues("cluster-late-handler")
+	assert.Equal(t, histogramCount(t, h), uint64(1))
+	assert.Equal(t, histogramSum(t, h), 20.0)
+
+	// A message that did not come from the delete event says nothing yet.
+	update := *msg
+	update.cluster, update.uid, update.action, update.goneAt = "cluster-late-update", "uid-2", ResourceDeleting, time.Time{}
+	_, err = r.deletePod(context.Background(), nil, &update, nil)
+	assert.NilError(t, err)
+	assert.Equal(t, dropSeries(jmmetrics.ExternalPodDeleteSeconds, prometheus.Labels{"cluster": "cluster-late-update"}), 0)
+}
+
+func podCountEntries(s *podCountSet) int {
+	n := 0
+	s.seen.Range(func(_, _ any) bool {
+		n++
+		return true
+	})
+	return n
+}
+
+// Only the delete requests of pods of external workspaces are remembered.
+func TestDeleteRequestNotedOnlyForExternalPods(t *testing.T) {
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
+		WithObjects(testWorkspace("team-a", true), testWorkspace("team-b", false)).Build()
+	r := &SyncerReconciler{Client: cl}
+	r.KeyedController = controller.NewKeyedController[*resourceMessage](r, resourceMessageKey, mergeResourceMessage, 1)
+	native := &resourceMessage{
+		cluster: "cluster-a", name: "pod-n", namespace: "team-b", uid: "uid-n", gvk: podResourceGVK,
+		action: ResourceDeleting, deleteRequestedAt: time.Now(),
+	}
+	r.addResourceMessage(native)
+	assert.Equal(t, podCountEntries(&r.externalPodCounts), 0)
+	external := *native
+	external.name, external.namespace, external.uid = "pod-e", "team-a", "uid-e"
+	r.addResourceMessage(&external)
+	assert.Equal(t, podCountEntries(&r.externalPodCounts), 1)
+
+	// A native pod that is gone leaves nothing behind either.
+	gone := *native
+	gone.action, gone.goneAt = ResourceDel, time.Now()
+	_, err := r.deletePod(context.Background(), nil, &gone, nil)
+	assert.NilError(t, err)
+	assert.Equal(t, podCountEntries(&r.externalPodCounts), 1)
+}
+
+// Noting a delete request, which runs in the informer event handlers, never
+// walks the set to prune it.
+func TestPodCountSetEarliestDoesNotPrune(t *testing.T) {
+	var s podCountSet
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	old := podKey{use: "u", name: "pod-old"}
+	assert.Assert(t, s.first(old, t0, nil))
+	s.earliest(podKey{use: "delete-request", name: "pod-new"}, t0, t0.Add(2*podCountRetention))
+	assert.Assert(t, !s.first(old, t0.Add(2*podCountRetention), nil))
+}
+
+// A pod is counted on its delete event, with the status it ended with: a
+// status.reason written after the condition is not lost.
+func TestExternalDisruptionCountedOnDeleteEvent(t *testing.T) {
+	resetExternalPodMetrics()
+	w := disruptedWorkload(common.DeploymentKind, "team-a")
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
+		WithObjects(w, testWorkspace("team-a", true)).WithStatusSubresource(&v1.Workload{}).Build()
+	r := &SyncerReconciler{Client: cl}
+	condition := disruptionTargetCondition(corev1.ConditionTrue, "PreemptionByScheduler")
+	deleting := eventMessage(t, disruptionPodObject("uid-late", "Running", "", condition), ResourceUpdate)
+	deleting.cluster = "cluster-late-reason"
+	deleting.action = ResourceDeleting
+	assert.NilError(t, r.removeWorkloadPod(context.Background(), nil, deleting))
+	assert.Equal(t, dropSeries(jmmetrics.ExternalDisruptionTotal, prometheus.Labels{"cluster": "cluster-late-reason"}), 0)
+
+	gone := eventMessage(t, disruptionPodObject("uid-late", "Failed", "Preempted", condition), ResourceDel)
+	gone.cluster = "cluster-late-reason"
+	assert.NilError(t, r.removeWorkloadPod(context.Background(), nil, gone))
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ExternalDisruptionTotal.WithLabelValues(
+		"cluster-late-reason", "team-a", "Preempted", "PreemptionByScheduler")), 1.0)
+	assert.Equal(t, dropSeries(jmmetrics.ExternalDisruptionTotal, prometheus.Labels{
+		"cluster": "cluster-late-reason", "reason": jmmetrics.LabelValueNone}), 0)
+}
+
+// The entries of a cluster go with it; while the cluster is there, they stay
+// even when its pod cache cannot be read.
+func TestPodCountSetForgetsRemovedCluster(t *testing.T) {
+	mgr := commonutils.NewObjectManager()
+	cs := newTestClientSets()
+	cs.name = "cluster-rebuilt"
+	mgr.AddOrReplace("cluster-rebuilt", cs)
+	r := &SyncerReconciler{ctx: context.Background(), clusterClientSets: mgr}
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	held := podKey{use: "u", cluster: "cluster-rebuilt", namespace: "team-a", name: "pod-1", uid: "uid-1"}
+	assert.Assert(t, r.externalPodCounts.first(held, t0, r.isPodCached))
+	later := t0.Add(2 * podCountRetention)
+	assert.Assert(t, r.externalPodCounts.first(podKey{use: "u", cluster: "cluster-other"}, later, r.isPodCached))
+	assert.Assert(t, !r.externalPodCounts.first(held, later, r.isPodCached))
+
+	r.deleteClusterClientSet("cluster-rebuilt")
+	assert.Assert(t, r.externalPodCounts.first(held, later, r.isPodCached))
+}
+
+// resetExternalPodMetrics clears the process-wide pod counters, so a test
+// asserts only what it records and passes when run again in one process.
+func resetExternalPodMetrics() {
+	jmmetrics.ExternalDisruptionTotal.Reset()
+	jmmetrics.ExternalPodDeleteSeconds.Reset()
+	jmmetrics.ExternalPodForceDeleteTotal.Reset()
 }

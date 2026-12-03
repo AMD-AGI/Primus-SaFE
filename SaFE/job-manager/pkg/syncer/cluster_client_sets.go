@@ -104,6 +104,8 @@ type resourceMessage struct {
 	// deleteRequestedAt is when the deletion of a pod was requested, as read
 	// from the event's object (see podDeleteRequestedAt); zero when it was not.
 	deleteRequestedAt time.Time
+	// goneAt is when the delete event of a pod arrived.
+	goneAt time.Time
 }
 
 // newClusterClientSets creates and initializes a new ClusterClientSets instance.
@@ -347,6 +349,9 @@ func (r *ClusterClientSets) handleResource(_ context.Context, oldObj, newObj int
 		msg.startTime = podStartTimeOf(newUnstructured)
 		msg.podReason = podReasonOf(newUnstructured)
 		msg.deleteRequestedAt = podDeleteRequestedAt(newUnstructured)
+		if msg.action == ResourceDel {
+			msg.goneAt = time.Now()
+		}
 	}
 
 	switch msg.action {

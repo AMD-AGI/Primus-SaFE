@@ -293,6 +293,7 @@ func (r *SyncerReconciler) deleteClusterClientSet(clusterId string) {
 		klog.Infof("delete cluster client set, name: %s", clusterId)
 	}
 	jmmetrics.DeleteClusterSeries(clusterId)
+	r.externalPodCounts.forgetCluster(clusterId)
 }
 
 // start implements the Runnable interface in controller runtime package.
