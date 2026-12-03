@@ -110,25 +110,27 @@ func TestAuthorizeWorkloadPrivilegedVolumes(t *testing.T) {
 }
 
 // A workload the apiserver marked for workload/cicd-privileged runs privileged containers, so the
-// volumes requiring the grant are mounted into it whoever created it; without that mark a member's
-// CI/CD workload gets no volume mark.
+// volumes requiring the grant are mounted into it when the requester and, if it runs as another
+// user, that user hold workload/cicd-privileged; without that mark a member's CI/CD workload gets
+// no volume mark.
 func TestAuthorizeWorkloadPrivilegedVolumesForCICDPrivileged(t *testing.T) {
 	a := newPrivilegedVolumeController(t)
 	for _, tt := range []struct {
-		name     string
-		cicdMark bool
-		want     bool
+		name, requester, owner string
+		cicdMark, want         bool
 	}{
-		{"member with the cicd-privileged mark", true, true},
-		{"member without the cicd-privileged mark", false, false},
+		{"member with the cicd-privileged mark", "pv-member", "", true, true},
+		{"member without the cicd-privileged mark", "pv-member", "", false, false},
+		{"admin for a member with the cicd-privileged mark", "pv-admin", "pv-member", true, true},
+		{"admin for an unknown user with the cicd-privileged mark", "pv-admin", "nobody", true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			w := pvWorkload(common.CICDGithubRunnerKind, "")
+			w := pvWorkload(common.CICDGithubRunnerKind, tt.owner)
 			if tt.cicdMark {
 				v1.SetAnnotation(w, v1.WorkloadCICDPrivilegedAuthzAnnotation, v1.TrueStr)
 			}
 			require.NoError(t, a.AuthorizeWorkloadPrivilegedVolumes(AccessInput{Context: context.Background(),
-				UserId: "pv-member"}, w, privilegedVolumeWorkspace(true)))
+				UserId: tt.requester}, w, privilegedVolumeWorkspace(true)))
 			require.Equal(t, tt.want, v1.HasAnnotation(w, v1.WorkloadPrivilegedVolumesAuthzAnnotation))
 		})
 	}

@@ -17,10 +17,10 @@ import (
 // workload is marked with WorkloadPrivilegedVolumesAuthzAnnotation, which is what the dispatcher
 // mounts those volumes on. A user without the grant is not refused: the workload is created and
 // runs without those volumes, as it would in a scope they do not apply to. When the workload runs
-// as another user than the requester, that user must hold the grant too. A workload carrying
+// as another user than the requester, that user must hold the grant too. For a workload carrying
 // WorkloadCICDPrivilegedAuthzAnnotation, which the apiserver sets only after checking the
-// workload/cicd-privileged grant, is marked without this check. The mark is removed first, so a
-// workload never carries it unless this check set it.
+// workload/cicd-privileged grant, that grant takes the place of workload/privileged in both checks.
+// The mark is removed first, so a workload never carries it unless this check set it.
 //
 // in carries the request: Context, User or UserId, and Roles when already known. The resource,
 // verb and workspace are set here.
@@ -30,12 +30,11 @@ func (a *AccessController) AuthorizeWorkloadPrivilegedVolumes(in AccessInput,
 	if !commonworkload.HasPrivilegedVolume(workspace, commonworkload.GetScope(workload)) {
 		return nil
 	}
+	in.ResourceKind = WorkloadPrivilegedKind
 	// A workload the apiserver marked for workload/cicd-privileged already runs privileged containers.
 	if v1.GetAnnotation(workload, v1.WorkloadCICDPrivilegedAuthzAnnotation) == v1.TrueStr {
-		v1.SetAnnotation(workload, v1.WorkloadPrivilegedVolumesAuthzAnnotation, v1.TrueStr)
-		return nil
+		in.ResourceKind = WorkloadCICDPrivilegedKind
 	}
-	in.ResourceKind = WorkloadPrivilegedKind
 	in.ResourceName = workload.Name
 	in.ResourceOwner = ""
 	in.Resource = nil
