@@ -144,6 +144,32 @@ func TestReconcileWorkspaceCreatesUpdatesAndDeletes(t *testing.T) {
 	require.Error(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantBindingName("lab")}, &rbacv1.ClusterRoleBinding{}))
 }
 
+// External mode binds important users whose membership is not stored on the User; builtin mode does not.
+func TestReconcileImportantSubjectsInExternalMode(t *testing.T) {
+	ctx := context.Background()
+	dave := memberUser("dave", "", v1.DefaultRole)
+	commonuser.AddImportantWorkspace(dave, "lab")
+	frozen := memberUser("frank", "", v1.DefaultRole)
+	commonuser.AddImportantWorkspace(frozen, "lab")
+	frozen.Spec.RestrictedType = v1.UserFrozen
+	r := testReconciler(t, workspaceObject("lab"), dave, frozen)
+	r.storedRoles = false
+
+	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "lab"}})
+	require.NoError(t, err)
+	binding := &rbacv1.ClusterRoleBinding{}
+	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantBindingName("lab")}, binding))
+	require.Equal(t, []rbacv1.Subject{
+		{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "primus:dave"},
+	}, binding.Subjects)
+
+	r.storedRoles = true
+	_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "lab"}})
+	require.NoError(t, err)
+	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantBindingName("lab")}, binding))
+	require.Empty(t, binding.Subjects)
+}
+
 // A workspace that has started deletion loses its projected objects.
 func TestReconcileDeletesObjectsOfADeletingWorkspace(t *testing.T) {
 	ctx := context.Background()

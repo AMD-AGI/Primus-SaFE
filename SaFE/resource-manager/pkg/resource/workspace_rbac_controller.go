@@ -410,13 +410,16 @@ func (r *WorkspaceRBACReconciler) managerSubjects(workspace *v1.Workspace, users
 	return r.buildSubjects(userNames, r.teamGroups(workspace, true))
 }
 
-// importantSubjects returns the sorted users that are not frozen and are members and important users of the
-// workspace. Groups and teams carry no important user standing.
+// importantSubjects returns the sorted users that are not frozen and are important users of the workspace.
+// Builtin mode also requires stored membership; external mode does not, as membership there may come from
+// groups or teams, and the workspace use review still applies. Groups and teams carry no important user standing.
 func (r *WorkspaceRBACReconciler) importantSubjects(workspace *v1.Workspace, users []v1.User) []rbacv1.Subject {
 	var userNames []string
 	for i := range users {
-		if users[i].Spec.RestrictedType != v1.UserFrozen && commonuser.HasWorkspaceRight(&users[i], workspace.Name) &&
-			commonuser.IsWorkspaceImportant(&users[i], workspace.Name) {
+		if users[i].Spec.RestrictedType == v1.UserFrozen || !commonuser.IsWorkspaceImportant(&users[i], workspace.Name) {
+			continue
+		}
+		if !r.storedRoles || commonuser.HasWorkspaceRight(&users[i], workspace.Name) {
 			userNames = append(userNames, users[i].Name)
 		}
 	}
