@@ -15,6 +15,7 @@ Welcome to the Primus-SaFE API documentation. This documentation provides comple
 - [workspace.md](./workspace.md) - Workspace API
 - [workspace-access-request.md](./workspace-access-request.md) - Workspace Access Request API
 - [team.md](./team.md) - Team API (identity service teams and their workspace bindings)
+- [addon.md](./addon.md) - Addon and AddonSuite API (data-plane services, suite progress, health)
 
 #### Node Management
 - [node.md](./node.md) - Node API
