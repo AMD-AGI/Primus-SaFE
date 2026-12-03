@@ -2136,9 +2136,10 @@ func TestDispatch(t *testing.T) {
 		Labels: map[string]string{v1.ClusterIdLabel: "cluster-dispatch"}}}
 	w.Spec.Workspace = "ws"
 	// No Service -> createService/createIngress return early.
+	before := testutil.ToFloat64(jmmetrics.DispatchTotal.WithLabelValues("cluster-dispatch", "success"))
 	_, err := r.dispatch(context.Background(), w, monkeyDispatchClientSets())
 	assert.NilError(t, err)
-	assert.Equal(t, testutil.ToFloat64(jmmetrics.DispatchTotal.WithLabelValues("cluster-dispatch", "success")), 1.0)
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.DispatchTotal.WithLabelValues("cluster-dispatch", "success")), before+1)
 }
 
 // TestProcessWorkloadDispatchPath patches GetClusterClientSets + GetResourceTemplate +
