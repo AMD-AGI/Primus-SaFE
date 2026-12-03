@@ -102,14 +102,14 @@ func TestDeletePodForceDelete(t *testing.T) {
 	obj.SetDeletionTimestamp(&old)
 
 	// Old deletion timestamp -> force delete path (pod absent -> NotFound ignored).
-	res, err := r.deletePod(context.Background(), obj, clientSets)
+	res, err := r.deletePod(context.Background(), obj, nil, clientSets)
 	assert.NilError(t, err)
 	assert.Equal(t, res.RequeueAfter.Nanoseconds(), int64(0))
 }
 
 func TestDeletePodNilObject(t *testing.T) {
 	r := &SyncerReconciler{}
-	res, err := r.deletePod(context.Background(), nil, nil)
+	res, err := r.deletePod(context.Background(), nil, nil, nil)
 	assert.NilError(t, err)
 	assert.Equal(t, res.RequeueAfter.Nanoseconds(), int64(0))
 }
@@ -119,7 +119,7 @@ func TestDeletePodRecentDeletionRequeues(t *testing.T) {
 	obj := &unstructured.Unstructured{Object: map[string]interface{}{}}
 	now := metav1.NewTime(time.Now())
 	obj.SetDeletionTimestamp(&now)
-	res, err := r.deletePod(context.Background(), obj, nil)
+	res, err := r.deletePod(context.Background(), obj, nil, nil)
 	assert.NilError(t, err)
 	// Recently-deleted pod -> requeue, not yet force-deleted.
 	assert.Assert(t, res.RequeueAfter > 0)

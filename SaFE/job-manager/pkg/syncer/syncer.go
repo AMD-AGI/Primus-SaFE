@@ -26,6 +26,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -48,7 +49,10 @@ type SyncerReconciler struct {
 	// the pod cache to tell whether a disruption caused it, see
 	// awaitSuccessVerdict.
 	successVerdictWaits sync.Map
-	podStatusLocks      [256]sync.Mutex
+	// externalPodCounts holds the pods the safe_external_* pod counters have
+	// counted, see podCountSet.
+	externalPodCounts podCountSet
+	podStatusLocks    [256]sync.Mutex
 	*controller.KeyedController[*resourceMessage]
 }
 
@@ -123,6 +127,11 @@ func SetupSyncerController(ctx context.Context, mgr manager.Manager) error {
 	}
 	if err := mgr.Add(&clusterClientSetsMaintainer{r: r}); err != nil {
 		return err
+	}
+	if commonconfig.IsExternalExecutionEnable() {
+		if err := mgr.Add(newExternalReconciler(r)); err != nil {
+			return err
+		}
 	}
 
 	err := ctrlruntime.NewControllerManagedBy(mgr).
@@ -203,7 +212,7 @@ func (r *SyncerReconciler) ensureClusterClientSets(ctx context.Context, cluster 
 	}
 	clientSets, err := GetClusterClientSets(r.clusterClientSets, cluster.Name)
 	if err != nil {
-		clientSets, err = newClusterClientSets(r.ctx, cluster, r.Client, r.Add)
+		clientSets, err = newClusterClientSets(r.ctx, cluster, r.Client, r.addResourceMessage)
 		if err != nil {
 			klog.ErrorS(err, "failed to new cluster clientSets", "cluster", cluster.Name)
 			return true
@@ -216,6 +225,7 @@ func (r *SyncerReconciler) ensureClusterClientSets(ctx context.Context, cluster 
 			return true
 		}
 	}
+	jmmetrics.SetClusterClientValid(cluster.Name, clientSets.ClientFactory().IsValid())
 	for i := range rtList.Items {
 		if err := clientSets.addResourceTemplate(rtList.Items[i].ToSchemaGVK()); err != nil {
 			klog.ErrorS(err, "failed to add resource template",
@@ -282,6 +292,8 @@ func (r *SyncerReconciler) deleteClusterClientSet(clusterId string) {
 	if r.clusterClientSets.Delete(clusterId) == nil {
 		klog.Infof("delete cluster client set, name: %s", clusterId)
 	}
+	jmmetrics.DeleteClusterSeries(clusterId)
+	r.externalPodCounts.forgetCluster(clusterId)
 }
 
 // start implements the Runnable interface in controller runtime package.

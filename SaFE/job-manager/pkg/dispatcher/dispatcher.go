@@ -413,10 +413,11 @@ func (r *DispatcherReconciler) dispatch(ctx context.Context,
 	start := time.Now()
 	defer func() {
 		jmmetrics.DispatchDuration.Observe(time.Since(start).Seconds())
+		cluster := v1.GetClusterId(adminWorkload)
 		if err != nil {
-			jmmetrics.DispatchTotal.WithLabelValues("error").Inc()
+			jmmetrics.DispatchTotal.WithLabelValues(cluster, "error").Inc()
 		} else {
-			jmmetrics.DispatchTotal.WithLabelValues("success").Inc()
+			jmmetrics.DispatchTotal.WithLabelValues(cluster, "success").Inc()
 		}
 	}()
 	k8sObject, err := r.generateK8sObject(ctx, adminWorkload, clientSets)

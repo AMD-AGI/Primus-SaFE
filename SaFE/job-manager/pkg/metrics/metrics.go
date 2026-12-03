@@ -9,6 +9,9 @@
 package metrics
 
 import (
+	"net/url"
+	"regexp"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -58,8 +61,8 @@ var (
 	// DispatchTotal counts dispatch reconcile outcomes.
 	DispatchTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "safe_dispatcher_dispatch_total",
-		Help: "Total workload dispatch reconcile results, by result (success/error/unrecoverable).",
-	}, []string{"result"})
+		Help: "Total workload dispatch reconcile results, by data-plane cluster and result (success/error/unrecoverable).",
+	}, []string{"cluster", "result"})
 
 	// DispatchDuration measures dispatching a workload to the data plane.
 	DispatchDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
@@ -113,7 +116,375 @@ var (
 		Name: "safe_low_util_cluster_skipped_total",
 		Help: "Total low GPU utilization rounds that skipped a cluster, by reason (unsupported/no_client/error).",
 	}, []string{"cluster", "reason"})
+
+	// ClusterClientInfo maps a data-plane cluster to the apiserver host its client
+	// talks to, so the client-go rest_client_* series (labelled by host) can be
+	// joined to a cluster.
+	ClusterClientInfo = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_cluster_client_info",
+		Help: "Always 1: the apiserver host the client of a data-plane cluster talks to.",
+	}, []string{"cluster", "host"})
+
+	// ClusterClientValid reports whether the client of a data-plane cluster is
+	// usable: a watch error that cannot be retried marks it invalid until it is rebuilt.
+	ClusterClientValid = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_cluster_client_valid",
+		Help: "1 when the client of a data-plane cluster is valid, 0 when it waits to be rebuilt.",
+	}, []string{"cluster"})
+
+	// ClusterWatchErrorsTotal counts the watch errors the informers of a cluster report.
+	ClusterWatchErrorsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_cluster_watch_errors_total",
+		Help: "Total watch errors reported by the informers of a data-plane cluster, by resource.",
+	}, []string{"cluster", "resource"})
+
+	// ClusterInformerLastEventTimestamp is when an informer last delivered an add,
+	// update or delete. A periodic resync replays the cache and is not counted.
+	ClusterInformerLastEventTimestamp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_cluster_informer_last_event_timestamp_seconds",
+		Help: "Unix time of the last event an informer of a data-plane cluster delivered, by resource.",
+	}, []string{"cluster", "resource"})
+
+	// ExternalDisruptionTotal counts the pods on the external path that went with
+	// a DisruptionTarget condition whose status is True, each pod once. cause is
+	// the condition's reason; reason is the pod's status.reason, a label only.
+	ExternalDisruptionTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_external_disruption_total",
+		Help: "Total external pods that went with a DisruptionTarget condition set to True, by pod status reason and condition reason.",
+	}, []string{"cluster", "workspace", "reason", "cause"})
+
+	// ExternalPodDeleteSeconds measures how long an external pod took to go once
+	// its deletion was requested.
+	ExternalPodDeleteSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "safe_external_pod_delete_seconds",
+		Help:    "Seconds from the deletion request of an external pod until it was gone.",
+		Buckets: []float64{1, 5, 10, 30, 60, 120, 300, 600, 1800},
+	}, []string{"cluster"})
+
+	// ExternalPodForceDeleteTotal counts the external pods the syncer force-deleted.
+	ExternalPodForceDeleteTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_external_pod_force_delete_total",
+		Help: "Total external pods force-deleted because they were still there after the grace delay.",
+	}, []string{"cluster"})
+
+	// ExternalReconcileLastSuccess is when the reconciliation of an external
+	// cluster last completed. A pass that fails leaves it, and every other
+	// reconciliation series, as the last successful pass set them.
+	ExternalReconcileLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_reconcile_last_success_timestamp_seconds",
+		Help: "Unix time of the last successful reconciliation of an external cluster.",
+	}, []string{"cluster"})
+
+	// ExternalDataplanePods counts the workload pods an external cluster holds,
+	// as listed from its apiserver.
+	ExternalDataplanePods = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_dataplane_pods",
+		Help: "Workload pods listed from an external cluster, by workspace and phase.",
+	}, []string{"cluster", "workspace", "phase"})
+
+	// ExternalPodStateMismatch counts the pods on which an external cluster and
+	// the pod records of SaFE disagree for longer than the settle time of the kind.
+	ExternalPodStateMismatch = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_pod_state_mismatch",
+		Help: "Pods on which an external cluster and the SaFE pod records disagree, by workspace and kind.",
+	}, []string{"cluster", "workspace", "kind"})
+
+	// ExternalOrphans counts the objects in an external cluster whose workload
+	// has ended or no longer exists.
+	ExternalOrphans = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_orphans",
+		Help: "Objects in an external cluster whose workload has ended or no longer exists, by kind.",
+	}, []string{"cluster", "kind"})
+
+	// ExternalBudgetGPU sums the GPUs requested by the pods of an external
+	// workspace that are not done: running ones are bound to a node, waiting
+	// ones hold budget while they wait for one.
+	ExternalBudgetGPU = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_budget_gpu",
+		Help: "GPUs requested by the unfinished pods of an external workspace, by state (running/waiting).",
+	}, []string{"cluster", "workspace", "state"})
+
+	// ExternalIdleNodes counts the virtual nodes of an external workspace that
+	// carry no unfinished workload pod.
+	ExternalIdleNodes = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_idle_nodes",
+		Help: "Virtual nodes of an external workspace that carry no unfinished workload pod.",
+	}, []string{"cluster", "workspace"})
+
+	// ExternalNodeIdleOldestSeconds is how long the longest idle virtual node of
+	// an external workspace has carried no workload pod, as far as the objects show.
+	ExternalNodeIdleOldestSeconds = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_node_idle_oldest_seconds",
+		Help: "Seconds the longest idle virtual node of an external workspace has carried no workload pod.",
+	}, []string{"cluster", "workspace"})
 )
+
+// Values of the kind label of safe_external_pod_state_mismatch.
+const (
+	MismatchMissingInSafe = "missing_in_safe"
+	MismatchMissingInVK   = "missing_in_vk"
+	MismatchPhaseDiff     = "phase_diff"
+)
+
+// Values of the kind label of safe_external_orphans.
+const (
+	OrphanPod                 = "pod"
+	OrphanProvisioningRequest = "provisioning_request"
+	OrphanPodTemplate         = "pod_template"
+)
+
+// Values of the state label of safe_external_budget_gpu.
+const (
+	BudgetRunning = "running"
+	BudgetWaiting = "waiting"
+)
+
+var (
+	mismatchKinds = []string{MismatchMissingInSafe, MismatchMissingInVK, MismatchPhaseDiff}
+	orphanKinds   = []string{OrphanPod, OrphanProvisioningRequest, OrphanPodTemplate}
+	budgetStates  = []string{BudgetRunning, BudgetWaiting}
+	podPhases     = []string{"Pending", "Running", "Succeeded", "Failed", "Unknown"}
+)
+
+// PodPhaseLabel bounds a pod phase to the five phases Kubernetes defines; an
+// empty or any other value becomes Unknown.
+func PodPhaseLabel(phase string) string {
+	for _, p := range podPhases {
+		if p == phase {
+			return p
+		}
+	}
+	return "Unknown"
+}
+
+// ExternalWorkspaceReport is what one reconciliation pass found for one
+// external workspace. Pods is keyed by PodPhaseLabel, Mismatch by mismatch
+// kind and BudgetGPU by budget state.
+type ExternalWorkspaceReport struct {
+	Pods       map[string]int
+	Mismatch   map[string]int
+	BudgetGPU  map[string]int64
+	IdleNodes  int
+	IdleOldest time.Duration
+}
+
+// ExternalClusterReport is what one reconciliation pass found for one external
+// cluster: a report per external workspace, and the orphans by kind.
+type ExternalClusterReport struct {
+	Workspaces map[string]*ExternalWorkspaceReport
+	Orphans    map[string]int
+}
+
+// NewExternalClusterReport returns an empty report for the given workspaces.
+func NewExternalClusterReport(workspaces map[string]struct{}) *ExternalClusterReport {
+	report := &ExternalClusterReport{
+		Workspaces: make(map[string]*ExternalWorkspaceReport, len(workspaces)),
+		Orphans:    map[string]int{},
+	}
+	for ws := range workspaces {
+		report.Workspaces[ws] = &ExternalWorkspaceReport{
+			Pods:      map[string]int{},
+			Mismatch:  map[string]int{},
+			BudgetGPU: map[string]int64{},
+		}
+	}
+	return report
+}
+
+// SetExternalClusterReport publishes a successful pass. Every combination of
+// a workspace of the report with each phase, kind and state is set, to zero
+// when nothing was found, so a value that drops to zero is reported as zero.
+func SetExternalClusterReport(cluster string, report *ExternalClusterReport, at time.Time) {
+	for ws, r := range report.Workspaces {
+		for _, phase := range podPhases {
+			ExternalDataplanePods.WithLabelValues(cluster, ws, phase).Set(float64(r.Pods[phase]))
+		}
+		for _, kind := range mismatchKinds {
+			ExternalPodStateMismatch.WithLabelValues(cluster, ws, kind).Set(float64(r.Mismatch[kind]))
+		}
+		for _, state := range budgetStates {
+			ExternalBudgetGPU.WithLabelValues(cluster, ws, state).Set(float64(r.BudgetGPU[state]))
+		}
+		ExternalIdleNodes.WithLabelValues(cluster, ws).Set(float64(r.IdleNodes))
+		ExternalNodeIdleOldestSeconds.WithLabelValues(cluster, ws).Set(r.IdleOldest.Seconds())
+	}
+	for _, kind := range orphanKinds {
+		ExternalOrphans.WithLabelValues(cluster, kind).Set(float64(report.Orphans[kind]))
+	}
+	ExternalReconcileLastSuccess.WithLabelValues(cluster).Set(float64(at.Unix()))
+}
+
+// DeleteExternalWorkspaceSeries removes the reconciliation series of a
+// workspace that is no longer external on the cluster.
+func DeleteExternalWorkspaceSeries(cluster, workspace string) {
+	labels := prometheus.Labels{"cluster": cluster, "workspace": workspace}
+	ExternalDataplanePods.DeletePartialMatch(labels)
+	ExternalPodStateMismatch.DeletePartialMatch(labels)
+	ExternalBudgetGPU.DeletePartialMatch(labels)
+	ExternalIdleNodes.DeletePartialMatch(labels)
+	ExternalNodeIdleOldestSeconds.DeletePartialMatch(labels)
+}
+
+// DeleteExternalReconcileSeries removes every reconciliation series of a cluster.
+func DeleteExternalReconcileSeries(cluster string) {
+	labels := prometheus.Labels{"cluster": cluster}
+	ExternalReconcileLastSuccess.DeletePartialMatch(labels)
+	ExternalDataplanePods.DeletePartialMatch(labels)
+	ExternalPodStateMismatch.DeletePartialMatch(labels)
+	ExternalOrphans.DeletePartialMatch(labels)
+	ExternalBudgetGPU.DeletePartialMatch(labels)
+	ExternalIdleNodes.DeletePartialMatch(labels)
+	ExternalNodeIdleOldestSeconds.DeletePartialMatch(labels)
+}
+
+// Values a bounded label takes when the value read from an object is empty or
+// not admitted.
+const (
+	LabelValueNone  = "none"
+	LabelValueOther = "other"
+)
+
+// boundedLabel admits the values of a label that is read from an object, so
+// that its cardinality stays bounded whatever the object holds: a value must be
+// a short token, and at most limit distinct values are admitted per process,
+// the first ones seen. An empty value becomes LabelValueNone and any other
+// value LabelValueOther.
+type boundedLabel struct {
+	mu      sync.Mutex
+	pattern *regexp.Regexp
+	limit   int
+	seen    map[string]struct{}
+}
+
+func newBoundedLabel(pattern string, limit int) *boundedLabel {
+	return &boundedLabel{
+		pattern: regexp.MustCompile(pattern),
+		limit:   limit,
+		seen:    map[string]struct{}{},
+	}
+}
+
+// value returns the label value to record for v.
+func (b *boundedLabel) value(v string) string {
+	if v == "" {
+		return LabelValueNone
+	}
+	if len(v) > 63 || !b.pattern.MatchString(v) {
+		return LabelValueOther
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.seen[v]; ok {
+		return v
+	}
+	if len(b.seen) >= b.limit {
+		return LabelValueOther
+	}
+	b.seen[v] = struct{}{}
+	return v
+}
+
+// admitted reports whether v has been admitted as a value of its own, without
+// admitting it.
+func (b *boundedLabel) admitted(v string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.seen[v]
+	return ok
+}
+
+// resourceLabel bounds the resource of an informer: a lowercase plural resource
+// name taken from a ResourceTemplate.
+var resourceLabel = newBoundedLabel(`^[a-z][a-z0-9.-]*$`, 32)
+
+// disruptionReasonLabel and disruptionCauseLabel bound a pod's status.reason
+// and the reason of its DisruptionTarget condition: CamelCase tokens.
+var (
+	disruptionReasonLabel = newBoundedLabel(`^[A-Za-z][A-Za-z0-9]*$`, 16)
+	disruptionCauseLabel  = newBoundedLabel(`^[A-Za-z][A-Za-z0-9]*$`, 16)
+)
+
+// IncExternalDisruption counts one external pod that went with a
+// DisruptionTarget condition of reason cause; reason is its status.reason.
+func IncExternalDisruption(cluster, workspace, reason, cause string) {
+	ExternalDisruptionTotal.WithLabelValues(cluster, workspace,
+		disruptionReasonLabel.value(reason), disruptionCauseLabel.value(cause)).Inc()
+}
+
+// ObserveExternalPodDelete records how long an external pod took to go.
+func ObserveExternalPodDelete(cluster string, d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	ExternalPodDeleteSeconds.WithLabelValues(cluster).Observe(d.Seconds())
+}
+
+// IncExternalPodForceDelete counts one external pod force-deleted.
+func IncExternalPodForceDelete(cluster string) {
+	ExternalPodForceDeleteTotal.WithLabelValues(cluster).Inc()
+}
+
+// SetClusterClient records the apiserver host and the validity of the client
+// of a cluster, replacing the host recorded before.
+func SetClusterClient(cluster, endpoint string, valid bool) {
+	host := endpoint
+	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	ClusterClientInfo.DeletePartialMatch(prometheus.Labels{"cluster": cluster})
+	ClusterClientInfo.WithLabelValues(cluster, host).Set(1)
+	SetClusterClientValid(cluster, valid)
+}
+
+// SetClusterClientValid records whether the client of a cluster is valid.
+func SetClusterClientValid(cluster string, valid bool) {
+	v := 0.0
+	if valid {
+		v = 1
+	}
+	ClusterClientValid.WithLabelValues(cluster).Set(v)
+}
+
+// IncClusterWatchError counts one watch error of an informer of a cluster.
+func IncClusterWatchError(cluster, resource string) {
+	ClusterWatchErrorsTotal.WithLabelValues(cluster, resourceLabel.value(resource)).Inc()
+}
+
+// SetClusterInformerLastEvent records when an informer of a cluster delivered an event.
+func SetClusterInformerLastEvent(cluster, resource string, at time.Time) {
+	ClusterInformerLastEventTimestamp.WithLabelValues(cluster, resourceLabel.value(resource)).
+		Set(float64(at.Unix()))
+}
+
+// DeleteClusterResourceSeries removes the series of one informer of a cluster.
+// A resource never admitted as a label value of its own has no series of its
+// own: it admits nothing, and the shared series it was folded into stay.
+func DeleteClusterResourceSeries(cluster, resource string) {
+	if !resourceLabel.admitted(resource) {
+		return
+	}
+	labels := prometheus.Labels{"cluster": cluster, "resource": resource}
+	ClusterWatchErrorsTotal.Delete(labels)
+	ClusterInformerLastEventTimestamp.Delete(labels)
+}
+
+// DeleteClusterSeries removes every series of a data-plane cluster.
+func DeleteClusterSeries(cluster string) {
+	labels := prometheus.Labels{"cluster": cluster}
+	DispatchTotal.DeletePartialMatch(labels)
+	LowUtilDetectedTotal.DeletePartialMatch(labels)
+	LowUtilStoppedTotal.DeletePartialMatch(labels)
+	LowUtilSkippedNoDataTotal.DeletePartialMatch(labels)
+	LowUtilClusterSkippedTotal.DeletePartialMatch(labels)
+	ClusterClientInfo.DeletePartialMatch(labels)
+	ClusterClientValid.DeletePartialMatch(labels)
+	ClusterWatchErrorsTotal.DeletePartialMatch(labels)
+	ClusterInformerLastEventTimestamp.DeletePartialMatch(labels)
+	ExternalDisruptionTotal.DeletePartialMatch(labels)
+	ExternalPodDeleteSeconds.DeletePartialMatch(labels)
+	ExternalPodForceDeleteTotal.DeletePartialMatch(labels)
+	DeleteExternalReconcileSeries(cluster)
+}
 
 // ObserveCICDFailureEnrichment records one enrichment lookup. It matches the
 // cicdlog.SearchOptions.Observe signature so it can be passed straight through.
@@ -141,5 +512,19 @@ func init() {
 		LowUtilStoppedTotal,
 		LowUtilSkippedNoDataTotal,
 		LowUtilClusterSkippedTotal,
+		ClusterClientInfo,
+		ClusterClientValid,
+		ClusterWatchErrorsTotal,
+		ClusterInformerLastEventTimestamp,
+		ExternalDisruptionTotal,
+		ExternalPodDeleteSeconds,
+		ExternalPodForceDeleteTotal,
+		ExternalReconcileLastSuccess,
+		ExternalDataplanePods,
+		ExternalPodStateMismatch,
+		ExternalOrphans,
+		ExternalBudgetGPU,
+		ExternalIdleNodes,
+		ExternalNodeIdleOldestSeconds,
 	)
 }
