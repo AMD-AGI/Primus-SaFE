@@ -14,8 +14,9 @@ import (
 // (charts/primus-safe/templates/configmap) run a privileged container whatever the
 // workload asks for. AutoscalingRunnerSet, EphemeralRunner, and UnifiedJob carry a
 // privileged container. GithubRunner's Docker sidecar is privileged when
-// cicd.docker_enabled is set, and that container is part of the chart, so the kind
-// takes the same grant. Code in a privileged pod controls the node.
+// cicd.docker_enabled is set, and that container is part of the chart. These kinds
+// are created without the workload/privileged grant, which only a privileged mode the
+// workload asks for takes. Code in a privileged pod controls the node.
 // The chart is the source of truth: a test fails when a template and this set disagree.
 var privilegedTemplateKinds = map[string]struct{}{
 	common.CICDScaleRunnerSetKind:  {},

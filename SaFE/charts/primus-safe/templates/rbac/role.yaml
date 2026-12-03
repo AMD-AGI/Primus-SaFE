@@ -127,7 +127,7 @@ rules:
   verbs:
   - get
   - delete
-# Holding the "use" and "manage" verbs on workspaces lets resource-manager create and bind the projected roles that grant them.
+# Holding the "use", "manage" and "privileged" verbs on workspaces lets resource-manager create and bind the projected roles that grant them.
 - apiGroups:
   - amd.com
   resources:
@@ -135,6 +135,7 @@ rules:
   verbs:
   - use
   - manage
+  - privileged
 # The workload webhook asks whether a sandbox user may use a workspace.
 - apiGroups:
   - authorization.k8s.io

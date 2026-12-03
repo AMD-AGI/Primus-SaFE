@@ -58,7 +58,8 @@ func newSftHostPathHandler(t *testing.T) (*Handler, client.Client) {
 		u := &v1.User{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.UserIdLabel: name}},
 			Spec: v1.UserSpec{Type: v1.DefaultUserType, Roles: roles, Resources: map[string][]string{
-				common.UserWorkspaces: {"ws1"},
+				common.UserWorkspaces:          {"ws1"},
+				common.UserImportantWorkspaces: {"ws1"},
 			}},
 		}
 		if managed {
@@ -100,7 +101,7 @@ func createSft(t *testing.T, h *Handler, userId, name string, hostpath []string)
 
 // The SFT route creates its workload itself, not through the workload create path, so it holds
 // the same rule: a declared host path needs no grant mark, and any other path needs
-// workload/privileged, which the default role grants to workspace members. The workload records
+// workload/privileged, which the important-user role grants to the workspace's important users. The workload records
 // that grant for the webhook.
 func TestSftJobHostPathNeedsTheGrant(t *testing.T) {
 	h, cli := newSftHostPathHandler(t)
@@ -121,8 +122,8 @@ func TestSftJobHostPathNeedsTheGrant(t *testing.T) {
 }
 
 // The SFT route marks its workload for the volumes that require workload/privileged when the
-// creator holds that grant. The default role grants it, so a member is marked and may name such
-// a volume.
+// creator holds that grant. The important-user role grants it, so an important member is marked and
+// may name such a volume.
 func TestSftJobPrivilegedVolumeNeedsTheGrant(t *testing.T) {
 	h, cli := newSftHostPathHandler(t)
 	ws := &v1.Workspace{}

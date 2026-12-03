@@ -124,14 +124,44 @@ func TestSandboxPodSecurityDefaults(t *testing.T) {
 	assert.Assert(t, hasLayer)
 }
 
-// The privileged annotation, which makes other kinds run privileged as root, does not
-// reach a Sandbox Pod.
-func TestSandboxPodSecurityIgnoresPrivilegedAnnotation(t *testing.T) {
+// A Sandbox that asks for privileged mode keeps the Pod-level posture; its containers run
+// privileged with privilege escalation and no capability restriction, and its Pod carries
+// SandboxPrivilegedPodLabel. A Sandbox without the annotation carries no such label.
+func TestSandboxPodSecurityPrivilegedAnnotation(t *testing.T) {
 	obj, err := renderAgentSandbox(t, func(w *v1.Workload) {
 		v1.SetAnnotation(w, v1.WorkloadPrivilegedAnnotation, v1.TrueStr)
 	})
 	assert.NilError(t, err)
-	assertSandboxPodSecurity(t, obj)
+	sandbox := &v1.Workload{}
+	sandbox.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
+	resourceSpec := &jobutils.TestSandboxResourceTemplate.Spec.ResourceSpecs[0]
+	spec, found, err := jobutils.NestedMap(obj.Object, podSpecPath(sandbox, resourceSpec))
+	assert.NilError(t, err)
+	assert.Assert(t, found)
+	assert.Equal(t, spec["automountServiceAccountToken"], false)
+	assert.Equal(t, spec["hostNetwork"], false)
+	assert.Equal(t, spec["hostPID"], false)
+	assert.Equal(t, spec["hostIPC"], false)
+	seccomp, _, _ := unstructured.NestedString(spec, "securityContext", "seccompProfile", "type")
+	assert.Equal(t, seccomp, "RuntimeDefault")
+	containers := spec["containers"].([]interface{})
+	inits, _ := spec["initContainers"].([]interface{})
+	for _, c := range append(append([]interface{}{}, containers...), inits...) {
+		container := c.(map[string]interface{})
+		sc := container["securityContext"].(map[string]interface{})
+		assert.Equal(t, sc["privileged"], true, "%s privileged", container["name"])
+		assert.Equal(t, sc["allowPrivilegeEscalation"], true, "%s allowPrivilegeEscalation", container["name"])
+		_, hasCaps := sc["capabilities"]
+		assert.Assert(t, !hasCaps, "%s keeps a capability restriction", container["name"])
+	}
+	labelsPath := append(append([]string{}, resourceSpec.TemplatePath()...), "metadata", "labels", SandboxPrivilegedPodLabel)
+	label, _, _ := unstructured.NestedString(obj.Object, labelsPath...)
+	assert.Equal(t, label, v1.TrueStr)
+
+	plain, err := renderAgentSandbox(t, func(*v1.Workload) {})
+	assert.NilError(t, err)
+	_, hasLabel, _ := unstructured.NestedString(plain.Object, labelsPath...)
+	assert.Assert(t, !hasLabel, "a Sandbox without the annotation is labeled privileged")
 }
 
 // A container-level securityContext a template brought along (capabilities it adds, a

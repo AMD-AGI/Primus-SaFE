@@ -8,6 +8,7 @@ package resources
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,6 +99,10 @@ func newNodeChangeFixture(t *testing.T, legacyDefault bool) *nodeChangeFixture {
 		}
 		if len(managed) > 0 {
 			u.Spec.Resources[common.UserManagedWorkspaces] = managed
+		}
+		// Members of ncWorkspace in these tests are its important users, who hold workload/privileged.
+		if slices.Contains(workspaces, ncWorkspace) {
+			u.Spec.Resources[common.UserImportantWorkspaces] = []string{ncWorkspace}
 		}
 		return u
 	}
@@ -243,8 +248,8 @@ func (f *nodeChangeFixture) opsJobs(t *testing.T) int {
 }
 
 // A preflight job runs privileged on its nodes, so creating one takes the workload/privileged grant.
-// The default role grants that to workspace members, so a member, the workspace's manager and a
-// system administrator can create one.
+// The important-user role grants that to the workspace's important users, so such a member, the
+// workspace's manager and a system administrator can create one.
 func TestPreflightJobsTakeThePrivilegedWorkloadGrant(t *testing.T) {
 	for _, who := range []string{ncMember, ncManager, ncAdmin} {
 		t.Run(who, func(t *testing.T) {

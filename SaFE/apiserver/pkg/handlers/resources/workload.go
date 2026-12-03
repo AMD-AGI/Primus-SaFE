@@ -236,7 +236,9 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 		return nil, err
 	}
 
-	if commonworkload.RunsPrivileged(workload) {
+	// Only a privileged mode the request asks for takes the grant. A kind whose chart template runs a
+	// privileged container (commonworkload.HasPrivilegedTemplate) is created without it.
+	if v1.IsPrivileged(workload) {
 		if err = h.authWorkloadPrivileged(c, workload, v1.CreateVerb, requestUser, roles); err != nil {
 			klog.ErrorS(err, "failed to auth workload privileged",
 				"workload", workload.Name, "user", c.GetString(common.UserName))
@@ -700,9 +702,9 @@ func (h *Handler) authWorkloadUpdate(c *gin.Context, adminWorkload *v1.Workload,
 			change = &runtimeChange{}
 		}
 	}
-	// A change to a workload that runs privileged changes what runs privileged, so it takes the
-	// grant its creation took.
-	if commonworkload.RunsPrivileged(adminWorkload) {
+	// A change to a workload that asked for privileged mode changes what runs privileged, so it takes
+	// the grant its creation took.
+	if v1.IsPrivileged(adminWorkload) {
 		if err = h.authWorkloadPrivileged(c, adminWorkload, v1.UpdateVerb, requestUser, roles); err != nil {
 			return nil, err
 		}
