@@ -41,6 +41,11 @@ spec:
           through the suite: the webhook refuses edits to them by anyone but the suite controller, and refuses default
           AddonTemplates and Addons that take a name the suite generates. Uninstalling a service keeps its persistent
           volumes unless the annotation primus-safe.addon.suite.purge-data names it.
+
+          Trust boundary: charts, values and job images, commands and args are free text rendered as templates, and all of
+          them run on every selected data-plane cluster with the permissions the charts and jobs ask for. Whoever can create
+          or update an AddonSuite can therefore run any image with any command there, so only platform administrators may
+          write AddonSuites.
         properties:
           apiVersion:
             description: |-
@@ -62,11 +67,13 @@ spec:
           spec:
             properties:
               clusterOverrides:
-                description: ClusterOverrides change parameters and services for one
-                  cluster.
+                description: |-
+                  ClusterOverrides change parameters and services for one cluster. When clusters are chosen by a label
+                  selector, the webhook warns about overrides for clusters the selector does not match.
                 items:
                   properties:
                     cluster:
+                      maxLength: 63
                       type: string
                     params:
                       additionalProperties:
@@ -81,6 +88,7 @@ spec:
                               this cluster only.
                             type: boolean
                           name:
+                            maxLength: 40
                             type: string
                           values:
                             description: Values merged over the service's values on
@@ -89,6 +97,7 @@ spec:
                         required:
                         - name
                         type: object
+                      maxItems: 50
                       type: array
                       x-kubernetes-list-map-keys:
                       - name
@@ -96,6 +105,7 @@ spec:
                   required:
                   - cluster
                   type: object
+                maxItems: 100
                 type: array
                 x-kubernetes-list-map-keys:
                 - cluster
@@ -106,7 +116,9 @@ spec:
                 properties:
                   names:
                     items:
+                      maxLength: 63
                       type: string
+                    maxItems: 200
                     type: array
                     x-kubernetes-list-type: set
                   selector:
@@ -189,15 +201,21 @@ spec:
                   order:
                     description: |-
                       Order of clusters on upgrade; clusters not listed follow by name. Clusters are upgraded one at a time,
-                      and the rollout stops at the first cluster that fails.
+                      and the rollout stops at the first cluster that fails. The order matters, so the list is atomic.
                     items:
+                      maxLength: 63
                       type: string
+                    maxItems: 200
                     type: array
-                    x-kubernetes-list-type: set
+                    x-kubernetes-list-type: atomic
+                    x-kubernetes-validations:
+                    - message: a cluster appears more than once in rollout.order
+                      rule: self.all(c, self.exists_one(o, o == c))
                 type: object
               services:
-                description: Services of the suite. The install order follows dependsOn
-                  only.
+                description: |-
+                  Services of the suite. The install order follows dependsOn only. References in dependsOn and
+                  clusterOverrides are checked here; dependency cycles are rejected by the webhook.
                 items:
                   properties:
                     chart:
@@ -211,7 +229,11 @@ spec:
                           minLength: 1
                           type: string
                         version:
-                          minLength: 1
+                          description: |-
+                            Version of the chart. It is part of the generated AddonTemplate name, so it is limited to lowercase letters,
+                            digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted.
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                           type: string
                       required:
                       - url
@@ -240,7 +262,9 @@ spec:
                       description: DependsOn lists the services that must be ready
                         before this one is installed.
                       items:
+                        maxLength: 40
                         type: string
+                      maxItems: 50
                       type: array
                       x-kubernetes-list-type: set
                     enabled:
@@ -262,7 +286,9 @@ spec:
                               type: string
                             type: array
                           image:
-                            description: Image of the job, a Go template like values.
+                            description: |-
+                              Image of the job, a Go template like values. Image, command and args are not restricted: see the trust
+                              boundary on AddonSuite.
                             type: string
                           name:
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -322,6 +348,7 @@ spec:
                   - chart
                   - name
                   type: object
+                maxItems: 50
                 minItems: 1
                 type: array
                 x-kubernetes-list-map-keys:
@@ -331,6 +358,22 @@ spec:
             - clusters
             - services
             type: object
+            x-kubernetes-validations:
+            - message: dependsOn must name other services of the suite
+              rule: self.services.all(s, !has(s.dependsOn) || s.dependsOn.all(d, d
+                != s.name && self.services.exists(o, o.name == d)))
+            - message: a service must not depend on a disabled service
+              rule: self.services.all(s, !has(s.dependsOn) || s.dependsOn.all(d, self.services.all(o,
+                o.name != d || !has(o.enabled) || o.enabled)))
+            - message: clusterOverrides must name services of the suite
+              rule: '!has(self.clusterOverrides) || self.clusterOverrides.all(c, !has(c.services)
+                || c.services.all(o, self.services.exists(s, s.name == o.name)))'
+            - message: clusterOverrides must name selected clusters
+              rule: '!has(self.clusterOverrides) || !has(self.clusters.names) || self.clusterOverrides.all(c,
+                c.cluster in self.clusters.names)'
+            - message: rollout.order must name selected clusters
+              rule: '!has(self.rollout) || !has(self.rollout.order) || !has(self.clusters.names)
+                || self.rollout.order.all(c, c in self.clusters.names)'
           status:
             properties:
               clusters:

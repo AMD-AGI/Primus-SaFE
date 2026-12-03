@@ -82,6 +82,11 @@ const (
 // AddonTemplates and Addons that take a name the suite generates. Uninstalling a service keeps its persistent
 // volumes unless the annotation primus-safe.addon.suite.purge-data names it.
 //
+// Trust boundary: charts, values and job images, commands and args are free text rendered as templates, and all of
+// them run on every selected data-plane cluster with the permissions the charts and jobs ask for. Whoever can create
+// or update an AddonSuite can therefore run any image with any command there, so only platform administrators may
+// write AddonSuites.
+//
 // +genclient
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
@@ -108,6 +113,11 @@ type AddonSuiteList struct {
 	Items           []AddonSuite `json:"items"`
 }
 
+// +kubebuilder:validation:XValidation:rule="self.services.all(s, !has(s.dependsOn) || s.dependsOn.all(d, d != s.name && self.services.exists(o, o.name == d)))",message="dependsOn must name other services of the suite"
+// +kubebuilder:validation:XValidation:rule="self.services.all(s, !has(s.dependsOn) || s.dependsOn.all(d, self.services.all(o, o.name != d || !has(o.enabled) || o.enabled)))",message="a service must not depend on a disabled service"
+// +kubebuilder:validation:XValidation:rule="!has(self.clusterOverrides) || self.clusterOverrides.all(c, !has(c.services) || c.services.all(o, self.services.exists(s, s.name == o.name)))",message="clusterOverrides must name services of the suite"
+// +kubebuilder:validation:XValidation:rule="!has(self.clusterOverrides) || !has(self.clusters.names) || self.clusterOverrides.all(c, c.cluster in self.clusters.names)",message="clusterOverrides must name selected clusters"
+// +kubebuilder:validation:XValidation:rule="!has(self.rollout) || !has(self.rollout.order) || !has(self.clusters.names) || self.rollout.order.all(c, c in self.clusters.names)",message="rollout.order must name selected clusters"
 type AddonSuiteSpec struct {
 	// Clusters selects the clusters the suite is installed on.
 	Clusters SuiteClusterSelector `json:"clusters"`
@@ -117,15 +127,19 @@ type AddonSuiteSpec struct {
 	// Params are default parameters shared by all clusters, referenced in values as {{ .params.<name> }}.
 	// +optional
 	Params map[string]string `json:"params,omitempty"`
-	// Services of the suite. The install order follows dependsOn only.
+	// Services of the suite. The install order follows dependsOn only. References in dependsOn and
+	// clusterOverrides are checked here; dependency cycles are rejected by the webhook.
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
 	Services []SuiteService `json:"services"`
-	// ClusterOverrides change parameters and services for one cluster.
+	// ClusterOverrides change parameters and services for one cluster. When clusters are chosen by a label
+	// selector, the webhook warns about overrides for clusters the selector does not match.
 	// +optional
 	// +listType=map
 	// +listMapKey=cluster
+	// +kubebuilder:validation:MaxItems=100
 	ClusterOverrides []SuiteClusterOverride `json:"clusterOverrides,omitempty"`
 	// Rollout controls the order of clusters on upgrade and the parallelism inside a cluster.
 	// +optional
@@ -140,6 +154,8 @@ type AddonSuiteSpec struct {
 type SuiteClusterSelector struct {
 	// +optional
 	// +listType=set
+	// +kubebuilder:validation:MaxItems=200
+	// +kubebuilder:validation:items:MaxLength=63
 	Names []string `json:"names,omitempty"`
 	// +optional
 	Selector *metav1.LabelSelector `json:"selector,omitempty"`
@@ -159,6 +175,8 @@ type SuiteService struct {
 	// DependsOn lists the services that must be ready before this one is installed.
 	// +optional
 	// +listType=set
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:MaxLength=40
 	DependsOn []string `json:"dependsOn,omitempty"`
 	// Wait lists what must be ready after the release is deployed before the service counts as ready.
 	// +optional
@@ -181,7 +199,10 @@ type SuiteChart struct {
 	// URL of the chart, e.g. oci://registry/primussafe/victoriametrics.
 	// +kubebuilder:validation:MinLength=1
 	URL string `json:"url"`
-	// +kubebuilder:validation:MinLength=1
+	// Version of the chart. It is part of the generated AddonTemplate name, so it is limited to lowercase letters,
+	// digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
 	Version string `json:"version"`
 	// +optional
 	PlainHTTP bool `json:"plainHttp,omitempty"`
@@ -199,7 +220,8 @@ type SuiteWait struct {
 type SuiteJob struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Name string `json:"name"`
-	// Image of the job, a Go template like values.
+	// Image of the job, a Go template like values. Image, command and args are not restricted: see the trust
+	// boundary on AddonSuite.
 	Image string `json:"image"`
 	// +optional
 	Command []string `json:"command,omitempty"`
@@ -228,6 +250,7 @@ type SuiteChecks struct {
 }
 
 type SuiteClusterOverride struct {
+	// +kubebuilder:validation:MaxLength=63
 	Cluster string `json:"cluster"`
 	// Params for this cluster, merged over spec.params.
 	// +optional
@@ -235,10 +258,12 @@ type SuiteClusterOverride struct {
 	// +optional
 	// +listType=map
 	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=50
 	Services []SuiteServiceOverride `json:"services,omitempty"`
 }
 
 type SuiteServiceOverride struct {
+	// +kubebuilder:validation:MaxLength=40
 	Name string `json:"name"`
 	// Values merged over the service's values on this cluster.
 	// +optional
@@ -250,9 +275,12 @@ type SuiteServiceOverride struct {
 
 type SuiteRollout struct {
 	// Order of clusters on upgrade; clusters not listed follow by name. Clusters are upgraded one at a time,
-	// and the rollout stops at the first cluster that fails.
+	// and the rollout stops at the first cluster that fails. The order matters, so the list is atomic.
 	// +optional
-	// +listType=set
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=200
+	// +kubebuilder:validation:items:MaxLength=63
+	// +kubebuilder:validation:XValidation:rule="self.all(c, self.exists_one(o, o == c))",message="a cluster appears more than once in rollout.order"
 	Order []string `json:"order,omitempty"`
 	// MaxParallelServices is how many services of one layer are installed at once on a cluster. Defaults to 3.
 	// +optional
