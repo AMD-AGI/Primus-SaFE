@@ -77,6 +77,11 @@ const (
 // For each service it generates one AddonTemplate, and on each selected cluster one Addon,
 // in the order given by the services' dependsOn. Installing a single release is still done by the Addon controller.
 //
+// The generated objects carry the labels primus-safe.addon.suite and primus-safe.addon.service and change only
+// through the suite: the webhook refuses edits to them by anyone but the suite controller, and refuses default
+// AddonTemplates and Addons that take a name the suite generates. Uninstalling a service keeps its persistent
+// volumes unless the annotation primus-safe.addon.suite.purge-data names it.
+//
 // +genclient
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
@@ -141,7 +146,8 @@ type SuiteClusterSelector struct {
 }
 
 type SuiteService struct {
-	// Name of the service, unique in the suite. It names the generated AddonTemplate and Addons.
+	// Name of the service, unique in the suite. It names the generated AddonTemplate and Addons and is their
+	// helm release name, so the 40-character limit keeps releases within helm's 53.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:MaxLength=40
 	Name string `json:"name"`

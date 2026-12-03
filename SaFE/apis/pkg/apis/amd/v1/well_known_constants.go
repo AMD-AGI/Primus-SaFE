@@ -445,6 +445,9 @@ const (
 	AddonServiceLabel = AddonPrefix + "service"
 	// Set on an AddonSuite to a cluster name to retry the failed services on that cluster; removed once picked up.
 	AddonSuiteRetryAnnotation = AddonPrefix + "suite.retry"
+	// Set on an AddonSuite to a comma-separated list of <cluster>/<service>: uninstalling those services also deletes
+	// their persistent volume claims. Without it, uninstalling keeps the data.
+	AddonSuitePurgeDataAnnotation = AddonPrefix + "suite.purge-data"
 
 	// model
 	ModelPrefix              = PrimusSafePrefix + "model."

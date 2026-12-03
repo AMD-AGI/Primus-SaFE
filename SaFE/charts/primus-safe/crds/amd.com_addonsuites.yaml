@@ -36,6 +36,11 @@ spec:
           AddonSuite installs and upgrades a set of data-plane services on a set of clusters.
           For each service it generates one AddonTemplate, and on each selected cluster one Addon,
           in the order given by the services' dependsOn. Installing a single release is still done by the Addon controller.
+
+          The generated objects carry the labels primus-safe.addon.suite and primus-safe.addon.service and change only
+          through the suite: the webhook refuses edits to them by anyone but the suite controller, and refuses default
+          AddonTemplates and Addons that take a name the suite generates. Uninstalling a service keeps its persistent
+          volumes unless the annotation primus-safe.addon.suite.purge-data names it.
         properties:
           apiVersion:
             description: |-
@@ -285,8 +290,9 @@ spec:
                       - name
                       x-kubernetes-list-type: map
                     name:
-                      description: Name of the service, unique in the suite. It names
-                        the generated AddonTemplate and Addons.
+                      description: |-
+                        Name of the service, unique in the suite. It names the generated AddonTemplate and Addons and is their
+                        helm release name, so the 40-character limit keeps releases within helm's 53.
                       maxLength: 40
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
