@@ -93,14 +93,14 @@ func (h *Handler) knownPendingReason(ctx context.Context, w *v1.Workload) string
 	return accountLimitSentence(limit, pool, havePool, holders, time.Now())
 }
 
-// accountLimitOf finds a pending pod of the workload whose latest scale-up event is an account limit.
+// accountLimitOf finds a pending external pod of the workload whose latest scale-up event is an account limit.
 // It returns the parsed limit and the namespace of that pod.
 func accountLimitOf(ctx context.Context, clientSet kubernetes.Interface, workloadID string) (accountLimit, string, bool) {
 	if clientSet == nil || workloadID == "" {
 		return accountLimit{}, "", false
 	}
 	pods, err := clientSet.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
-		LabelSelector: labels.Set{v1.WorkloadIdLabel: workloadID}.String(),
+		LabelSelector: labels.Set{v1.WorkloadIdLabel: workloadID, v1.ExternalExecutionLabel: v1.TrueStr}.String(),
 		FieldSelector: fields.OneTermEqualSelector("status.phase", string(corev1.PodPending)).String(),
 		Limit:         pendingEvidencePodLimit,
 	})
