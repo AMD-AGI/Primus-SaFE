@@ -173,7 +173,7 @@ To rotate only the token, you may send:
 3. `GITHUB_CONFIG_URL` matches PAT / App scope (repository vs organization).  
 4. After Base64 decode, `ENTRYPOINT` exists and is executable **inside the `IMAGE` container**.  
 5. `env.RESOURCES` is valid JSON and stays within workspace / cluster policy.
-6. You hold the `workload/privileged` grant in the workspace (the default role grants it to workspace members; workspace administrators and system administrators hold it as well). Runner pods run privileged containers, so creating or changing an `AutoscalingRunnerSet`, `EphemeralRunner`, `GithubRunner` or `UnifiedJob` takes the grant a privileged workload takes; without it the request is refused with 403. The runners and unified jobs a scale set starts are created as the scale set's user, who therefore needs the grant while the scale set runs.
+6. You hold the `workload/cicd-privileged` grant in the workspace (the default role grants it to workspace members; workspace administrators and system administrators hold it as well). Runner pods run the privileged containers of the chart's runner templates, so creating or changing an `AutoscalingRunnerSet`, `EphemeralRunner`, `GithubRunner` or `UnifiedJob` takes that grant; without it the request is refused with 403. The apiserver records the grant on the workload. These kinds need no `workload/privileged` grant unless the request sets `privileged` itself. The runners and unified jobs a scale set starts are created as the scale set's user, who therefore needs the grant while the scale set runs.
 
 ### 2.9 `runs-on` and other workflow fields
 

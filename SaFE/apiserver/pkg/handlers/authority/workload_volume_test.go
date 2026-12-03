@@ -22,21 +22,23 @@ import (
 const pvWorkspace = "pv-ws"
 
 // newPrivilegedVolumeController is an access controller over the built-in roles as the chart ships
-// them, a member of pvWorkspace, its manager and a system administrator.
+// them, a member of pvWorkspace, an important user of it, its manager and a system administrator.
 func newPrivilegedVolumeController(t *testing.T) *AccessController {
 	t.Helper()
-	user := func(name string, roles []v1.UserRole, workspaces, managed []string) *v1.User {
+	user := func(name string, roles []v1.UserRole, workspaces, managed, important []string) *v1.User {
 		return &v1.User{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.UserIdLabel: name}},
 			Spec: v1.UserSpec{Type: v1.DefaultUserType, Roles: roles, Resources: map[string][]string{
-				common.UserWorkspaces: workspaces, common.UserManagedWorkspaces: managed}},
+				common.UserWorkspaces: workspaces, common.UserManagedWorkspaces: managed,
+				common.UserImportantWorkspaces: important}},
 		}
 	}
 	ws := []string{pvWorkspace}
 	objs := append(authtest.ChartRoles(t),
-		user("pv-member", []v1.UserRole{v1.DefaultRole}, ws, nil),
-		user("pv-manager", []v1.UserRole{v1.DefaultRole}, ws, ws),
-		user("pv-admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil),
+		user("pv-member", []v1.UserRole{v1.DefaultRole}, ws, nil, nil),
+		user("pv-important", []v1.UserRole{v1.DefaultRole}, ws, nil, ws),
+		user("pv-manager", []v1.UserRole{v1.DefaultRole}, ws, ws, nil),
+		user("pv-admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil, nil),
 	)
 	sch := runtime.NewScheme()
 	require.NoError(t, v1.AddToScheme(sch))
@@ -80,11 +82,13 @@ func TestAuthorizeWorkloadPrivilegedVolumes(t *testing.T) {
 		name, requester, owner, kind string
 		requires, want               bool
 	}{
-		{"member", "pv-member", "", common.PytorchJobKind, true, true},
+		{"member", "pv-member", "", common.PytorchJobKind, true, false},
+		{"important user", "pv-important", "", common.PytorchJobKind, true, true},
 		{"manager", "pv-manager", "", common.PytorchJobKind, true, true},
 		{"admin", "pv-admin", "", common.PytorchJobKind, true, true},
 		{"admin for itself as owner", "pv-admin", "pv-admin", common.PytorchJobKind, true, true},
-		{"admin for a member", "pv-admin", "pv-member", common.PytorchJobKind, true, true},
+		{"admin for a member", "pv-admin", "pv-member", common.PytorchJobKind, true, false},
+		{"admin for an important user", "pv-admin", "pv-important", common.PytorchJobKind, true, true},
 		{"admin for the manager", "pv-admin", "pv-manager", common.PytorchJobKind, true, true},
 		{"admin for an unknown user", "pv-admin", "nobody", common.PytorchJobKind, true, false},
 		{"manager, no such volume", "pv-manager", "", common.PytorchJobKind, false, false},
@@ -105,11 +109,11 @@ func TestAuthorizeWorkloadPrivilegedVolumes(t *testing.T) {
 	require.False(t, v1.HasAnnotation(w, v1.WorkloadPrivilegedVolumesAuthzAnnotation))
 }
 
-// A member holds workload/privileged through the default role, so naming a path that reaches a
-// volume requiring the grant is admitted and marked, as it is for the manager.
+// An important user holds workload/privileged through the important-user role, so naming a path that
+// reaches a volume requiring the grant is admitted and marked, as it is for the manager.
 func TestAuthorizeWorkloadHostPathAdmitsPrivilegedVolume(t *testing.T) {
 	a := newPrivilegedVolumeController(t)
-	for _, who := range []string{"pv-member", "pv-manager"} {
+	for _, who := range []string{"pv-important", "pv-manager"} {
 		w := pvWorkload(common.PytorchJobKind, "")
 		w.Spec.Hostpath = []string{"/shared/team", "/shared/admin/keys"}
 		require.NoError(t, a.AuthorizeWorkloadHostPath(AccessInput{Context: context.Background(), UserId: who},

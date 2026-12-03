@@ -63,8 +63,8 @@ func workspaceObject(name string) *v1.Workspace {
 	return ws
 }
 
-// A workspace reconcile creates the member and manager roles and bindings, a second pass leaves them,
-// and a gone workspace deletes them.
+// A workspace reconcile creates the member, manager and important user roles and bindings, a second
+// pass leaves them, and a gone workspace deletes them.
 func TestReconcileWorkspaceCreatesUpdatesAndDeletes(t *testing.T) {
 	ctx := context.Background()
 	alice := memberUser("alice", "lab", v1.DefaultRole)
@@ -72,8 +72,12 @@ func TestReconcileWorkspaceCreatesUpdatesAndDeletes(t *testing.T) {
 	frozen := memberUser("frank", "lab", v1.DefaultRole)
 	commonuser.AddManagedWorkspace(frozen, "lab")
 	frozen.Spec.RestrictedType = v1.UserFrozen
+	carol := memberUser("carol", "lab", v1.DefaultRole)
+	commonuser.AddImportantWorkspace(carol, "lab")
+	outsider := memberUser("bob", "prod", v1.DefaultRole)
+	commonuser.AddImportantWorkspace(outsider, "lab")
 	ws := workspaceObject("lab")
-	r := testReconciler(t, ws, alice, frozen, memberUser("bob", "prod", v1.DefaultRole))
+	r := testReconciler(t, ws, alice, frozen, carol, outsider)
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "lab"}})
 	require.NoError(t, err)
@@ -88,12 +92,13 @@ func TestReconcileWorkspaceCreatesUpdatesAndDeletes(t *testing.T) {
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceBindingName("lab")}, binding))
 	require.Equal(t, []rbacv1.Subject{
 		{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "primus:alice"},
+		{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "primus:carol"},
 		{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "primus:lab-users"},
 	}, binding.Subjects)
 
 	managerRole := &rbacv1.ClusterRole{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceManagerRoleName("lab")}, managerRole))
-	require.Equal(t, []string{"use", "manage"}, managerRole.Rules[0].Verbs)
+	require.Equal(t, []string{"use", "manage", "privileged"}, managerRole.Rules[0].Verbs)
 	require.Equal(t, []string{"lab"}, managerRole.Rules[0].ResourceNames)
 	managerBinding := &rbacv1.ClusterRoleBinding{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceManagerBindingName("lab")}, managerBinding))
@@ -101,6 +106,17 @@ func TestReconcileWorkspaceCreatesUpdatesAndDeletes(t *testing.T) {
 	require.Equal(t, []rbacv1.Subject{
 		{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "primus:alice"},
 	}, managerBinding.Subjects)
+
+	importantRole := &rbacv1.ClusterRole{}
+	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantRoleName("lab")}, importantRole))
+	require.Equal(t, []string{"privileged"}, importantRole.Rules[0].Verbs)
+	require.Equal(t, []string{"lab"}, importantRole.Rules[0].ResourceNames)
+	importantBinding := &rbacv1.ClusterRoleBinding{}
+	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantBindingName("lab")}, importantBinding))
+	require.Equal(t, workspaceImportantRoleName("lab"), importantBinding.RoleRef.Name)
+	require.Equal(t, []rbacv1.Subject{
+		{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "primus:carol"},
+	}, importantBinding.Subjects)
 
 	role.Rules = nil
 	require.NoError(t, r.Update(ctx, role))
@@ -124,6 +140,34 @@ func TestReconcileWorkspaceCreatesUpdatesAndDeletes(t *testing.T) {
 	require.Error(t, r.Get(ctx, client.ObjectKey{Name: workspaceBindingName("lab")}, &rbacv1.ClusterRoleBinding{}))
 	require.Error(t, r.Get(ctx, client.ObjectKey{Name: workspaceManagerRoleName("lab")}, &rbacv1.ClusterRole{}))
 	require.Error(t, r.Get(ctx, client.ObjectKey{Name: workspaceManagerBindingName("lab")}, &rbacv1.ClusterRoleBinding{}))
+	require.Error(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantRoleName("lab")}, &rbacv1.ClusterRole{}))
+	require.Error(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantBindingName("lab")}, &rbacv1.ClusterRoleBinding{}))
+}
+
+// External mode binds important users whose membership is not stored on the User; builtin mode does not.
+func TestReconcileImportantSubjectsInExternalMode(t *testing.T) {
+	ctx := context.Background()
+	dave := memberUser("dave", "", v1.DefaultRole)
+	commonuser.AddImportantWorkspace(dave, "lab")
+	frozen := memberUser("frank", "", v1.DefaultRole)
+	commonuser.AddImportantWorkspace(frozen, "lab")
+	frozen.Spec.RestrictedType = v1.UserFrozen
+	r := testReconciler(t, workspaceObject("lab"), dave, frozen)
+	r.storedRoles = false
+
+	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "lab"}})
+	require.NoError(t, err)
+	binding := &rbacv1.ClusterRoleBinding{}
+	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantBindingName("lab")}, binding))
+	require.Equal(t, []rbacv1.Subject{
+		{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "primus:dave"},
+	}, binding.Subjects)
+
+	r.storedRoles = true
+	_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "lab"}})
+	require.NoError(t, err)
+	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantBindingName("lab")}, binding))
+	require.Empty(t, binding.Subjects)
 }
 
 // A workspace that has started deletion loses its projected objects.
@@ -161,7 +205,7 @@ func TestReconcilePlatform(t *testing.T) {
 	require.NoError(t, err)
 	role := &rbacv1.ClusterRole{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: rbacPlatformRoleName}, role))
-	require.Equal(t, []string{"use", "manage"}, role.Rules[0].Verbs)
+	require.Equal(t, []string{"use", "manage", "privileged"}, role.Rules[0].Verbs)
 	binding := &rbacv1.ClusterRoleBinding{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: rbacPlatformBindingName}, binding))
 	require.Equal(t, []string{"primus:alice", "primus:admins"}, []string{binding.Subjects[0].Name, binding.Subjects[1].Name})

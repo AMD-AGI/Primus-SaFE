@@ -28,6 +28,11 @@ var sandboxCapabilities = []interface{}{
 	"NET_BIND_SERVICE", "SETGID", "SETUID",
 }
 
+// SandboxPrivilegedPodLabel marks a privileged Sandbox Pod. The sandbox-pod-guardrails
+// admission policy exempts a Pod with it from the privileged, privilege escalation and
+// capability checks in the namespaces its parameters list.
+const SandboxPrivilegedPodLabel = "primus-safe.sandbox.privileged"
+
 // applySandboxPodSecurity gives every Sandbox Pod the security posture the
 // sandbox-pod-guardrails admission policy requires, whoever asked for the Sandbox:
 // no ServiceAccount token, no host namespaces, RuntimeDefault seccomp, and on every
@@ -43,11 +48,19 @@ var sandboxCapabilities = []interface{}{
 // node, whose backend refuses a manifest with any seccomp profile or any capability
 // added or dropped. It gets the rest of the posture and neither of those two:
 // sandboxRunsOnVirtualKubelet.
+//
+// A privileged Sandbox (sandboxRunsPrivileged) keeps the Pod-level posture, and its
+// containers run privileged with privilege escalation and no capability restriction.
+// Its Pod carries SandboxPrivilegedPodLabel; every other Sandbox Pod has the label removed.
 func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Workload, resourceSpec *v1.ResourceSpec) error {
 	if !commonworkload.IsSandBox(workload) {
 		return nil
 	}
 	onVirtualKubelet := sandboxRunsOnVirtualKubelet(workload)
+	privileged := sandboxRunsPrivileged(workload)
+	if err := setSandboxPrivilegedLabel(obj, resourceSpec, privileged); err != nil {
+		return err
+	}
 	for field, value := range map[string]interface{}{
 		"automountServiceAccountToken": false,
 		"hostNetwork":                  false,
@@ -69,11 +82,43 @@ func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Worklo
 		return err
 	}
 	for _, field := range []string{"containers", "initContainers"} {
-		if err := hardenSandboxContainers(obj, workload, resourceSpec, field, onVirtualKubelet); err != nil {
+		if err := hardenSandboxContainers(obj, workload, resourceSpec, field, onVirtualKubelet, privileged); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// sandboxRunsPrivileged reports whether a Sandbox's containers run privileged: the
+// Workload asks for privileged mode, which its creation was authorized for, and its Pod
+// does not go to a virtual-kubelet node.
+func sandboxRunsPrivileged(workload *v1.Workload) bool {
+	return v1.IsPrivileged(workload) && !sandboxRunsOnVirtualKubelet(workload)
+}
+
+// setSandboxPrivilegedLabel sets SandboxPrivilegedPodLabel on the Pod template when
+// privileged is true and removes it otherwise. A template without metadata is given one.
+func setSandboxPrivilegedLabel(obj *unstructured.Unstructured, resourceSpec *v1.ResourceSpec, privileged bool) error {
+	labelsPath := append(append([]string{}, resourceSpec.TemplatePath()...), "metadata", "labels")
+	labels, found, err := jobutils.NestedMap(obj.Object, labelsPath)
+	if err != nil {
+		return err
+	}
+	if !privileged {
+		if !found {
+			return nil
+		}
+		if _, ok := labels[SandboxPrivilegedPodLabel]; !ok {
+			return nil
+		}
+		delete(labels, SandboxPrivilegedPodLabel)
+		return jobutils.SetNestedField(obj.Object, labels, labelsPath)
+	}
+	if labels == nil {
+		labels = map[string]interface{}{}
+	}
+	labels[SandboxPrivilegedPodLabel] = v1.TrueStr
+	return jobutils.SetNestedField(obj.Object, labels, labelsPath)
 }
 
 // sandboxRunsOnVirtualKubelet reports whether a Sandbox's Pod goes to an Autopilot
@@ -103,8 +148,9 @@ func removeSandboxPodSeccomp(obj *unstructured.Unstructured, seccompPath []strin
 // hardenSandboxContainers sets the container-level part of applySandboxPodSecurity
 // on one container list. A missing list is a no-op. On a virtual-kubelet node the
 // containers carry no capabilities at all instead of drop ALL plus the allow-list.
+// Privileged containers run privileged with privilege escalation and no capabilities field.
 func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Workload,
-	resourceSpec *v1.ResourceSpec, field string, onVirtualKubelet bool) error {
+	resourceSpec *v1.ResourceSpec, field string, onVirtualKubelet, privileged bool) error {
 	path := podSpecPath(workload, resourceSpec, field)
 	containers, found, err := jobutils.NestedSlice(obj.Object, path)
 	if err != nil {
@@ -122,9 +168,9 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 		if sc == nil {
 			sc = map[string]interface{}{}
 		}
-		sc["privileged"] = false
-		sc["allowPrivilegeEscalation"] = false
-		if onVirtualKubelet {
+		sc["privileged"] = privileged
+		sc["allowPrivilegeEscalation"] = privileged
+		if onVirtualKubelet || privileged {
 			delete(sc, "capabilities")
 		} else {
 			sc["capabilities"] = map[string]interface{}{

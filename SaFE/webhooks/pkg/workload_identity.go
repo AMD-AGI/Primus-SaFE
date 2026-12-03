@@ -36,6 +36,8 @@ const (
 	workspaceResource = "workspaces"
 	// workspaceUseVerb is the verb of the workspace membership check.
 	workspaceUseVerb = "use"
+	// workspacePrivilegedVerb is the verb held by those who may create privileged workloads in a workspace.
+	workspacePrivilegedVerb = "privileged"
 	// jwksTTL is how long a fetched key set is kept. A key the set does not contain is fetched again at once.
 	jwksTTL = 5 * time.Minute
 	// jwksBodyLimit caps the key set document.
@@ -78,7 +80,8 @@ type identityClaims struct {
 }
 
 // validateSandboxIdentity verifies the identity assertion of a Workload created by the sandbox control plane
-// and checks that the asserted user may use the Workload's workspace. Other requesters pass unchecked.
+// and checks that the asserted user may use the Workload's workspace, and, for a privileged Workload, create
+// privileged workloads there. Other requesters pass unchecked.
 func (v *WorkloadValidator) validateSandboxIdentity(ctx context.Context, req admission.Request,
 	workload, oldWorkload *v1.Workload) error {
 	if !commonconfig.IsSandboxAdmissionEnable() {
@@ -103,7 +106,13 @@ func (v *WorkloadValidator) validateSandboxIdentity(ctx context.Context, req adm
 	if err != nil {
 		return commonerrors.NewForbidden(fmt.Sprintf("identity assertion is invalid: %v", err))
 	}
-	return v.checkWorkspaceAccess(ctx, claims, workload.Spec.Workspace)
+	if err = v.checkWorkspaceAccess(ctx, claims, workload.Spec.Workspace); err != nil {
+		return err
+	}
+	if v1.IsPrivileged(workload) {
+		return v.checkWorkspacePrivileged(ctx, claims, workload.Spec.Workspace)
+	}
+	return nil
 }
 
 // verifyIdentityAssertion checks the assertion signature, header, standard claims, subject, actor and the
@@ -319,6 +328,36 @@ func workloadGpuCount(workload *v1.Workload) (float64, error) {
 // use the workspace. A team is the group named v1.TeamGroupPrefix plus its id; an asserted group that carries
 // that prefix is left out. A denial is a forbidden error; a failed review is an internal error the caller may retry.
 func (v *WorkloadValidator) checkWorkspaceAccess(ctx context.Context, claims *identityClaims, workspace string) error {
+	allowed, err := v.reviewWorkspaceVerb(ctx, claims, workspace, workspaceUseVerb)
+	if err != nil {
+		return commonerrors.NewInternalError(fmt.Sprintf(
+			"workspace membership of user %q could not be checked, retry later: %v", claims.Subject, err))
+	}
+	if !allowed {
+		return commonerrors.NewForbidden(fmt.Sprintf("user %q is not a member of workspace %q", claims.Subject, workspace))
+	}
+	return nil
+}
+
+// checkWorkspacePrivileged asks the API server whether the asserted user may create privileged workloads in
+// the workspace, which its important users, managers and system administrators may. A denial is a forbidden
+// error; a failed review is an internal error the caller may retry.
+func (v *WorkloadValidator) checkWorkspacePrivileged(ctx context.Context, claims *identityClaims, workspace string) error {
+	allowed, err := v.reviewWorkspaceVerb(ctx, claims, workspace, workspacePrivilegedVerb)
+	if err != nil {
+		return commonerrors.NewInternalError(fmt.Sprintf(
+			"privileged grant of user %q could not be checked, retry later: %v", claims.Subject, err))
+	}
+	if !allowed {
+		return commonerrors.NewForbidden(fmt.Sprintf(
+			"user %q may not create privileged workloads in workspace %q", claims.Subject, workspace))
+	}
+	return nil
+}
+
+// reviewWorkspaceVerb runs a SubjectAccessReview of verb on the workspace for the asserted user, groups and
+// teams, and reports whether it is allowed.
+func (v *WorkloadValidator) reviewWorkspaceVerb(ctx context.Context, claims *identityClaims, workspace, verb string) (bool, error) {
 	prefix := commonconfig.GetRBACSubjectPrefix()
 	groups := make([]string, 0, len(claims.Groups)+len(claims.Teams))
 	for _, g := range claims.Groups {
@@ -339,16 +378,12 @@ func (v *WorkloadValidator) checkWorkspaceAccess(ctx context.Context, claims *id
 				Group:    v1.SchemeGroupVersion.Group,
 				Resource: workspaceResource,
 				Name:     workspace,
-				Verb:     workspaceUseVerb,
+				Verb:     verb,
 			},
 		},
 	}
 	if err := v.Client.Create(ctx, review); err != nil {
-		return commonerrors.NewInternalError(fmt.Sprintf(
-			"workspace membership of user %q could not be checked, retry later: %v", claims.Subject, err))
+		return false, err
 	}
-	if !review.Status.Allowed {
-		return commonerrors.NewForbidden(fmt.Sprintf("user %q is not a member of workspace %q", claims.Subject, workspace))
-	}
-	return nil
+	return review.Status.Allowed, nil
 }

@@ -6,7 +6,7 @@
 
 # Checks the SaFE roles that the primus-safe-cr chart renders: the default role lets the owner
 # get its own workloads and members create, get and list the workloads of their workspaces; the
-# important-user role grants high priority and nothing else.
+# important-user role grants high priority and privileged workloads and nothing else.
 #
 # Needs helm, yq (v4) and jq. Usage: bootstrap/tests/chart_default_role_test.sh
 
@@ -52,9 +52,13 @@ done
 
 IMPORTANT_RULES='[.[] | select(.kind == "Role" and .metadata.name == "important-user") | .rules[]]'
 q "$IMPORTANT_RULES | length > 0 and all(
-    .resources == [\"workload/high-priority\"] and .grantedUsers == [\"workspace-user\"]
-    and (.verbs | sort) == [\"create\", \"update\"])" \
-  && pass "important-user role: high priority only" \
-  || fail "important-user role grants more than high priority: $(jq -c "$IMPORTANT_RULES" "$W/cr.json")"
+    (.resources == [\"workload/high-priority\"] and .grantedUsers == [\"workspace-user\"]
+      and (.verbs | sort) == [\"create\", \"update\"])
+    or (.resources == [\"workload/privileged\"] and .grantedUsers == [\"workspace-user\"]
+      and .verbs == [\"create\"])
+    or (.resources == [\"workload/privileged\"] and .grantedUsers == [\"owner\"]
+      and (.verbs | sort) == [\"delete\", \"get\", \"list\", \"update\"]))" \
+  && pass "important-user role: high priority and privileged only" \
+  || fail "important-user role grants more than high priority and privileged: $(jq -c "$IMPORTANT_RULES" "$W/cr.json")"
 
 exit "$FAILED"

@@ -362,6 +362,11 @@ const (
 	// workload. Requests cannot set it: the apiserver drops every primus-safe annotation a request
 	// carries, and the check removes the mark before it decides.
 	WorkloadPrivilegedVolumesAuthzAnnotation = WorkloadPrefix + "privileged.volumes.authorized"
+	// Set by the apiserver once the creator was authorized for workload/cicd-privileged in the workspace,
+	// for a CI/CD kind whose chart template runs privileged containers. Requests cannot set it: the
+	// apiserver drops every primus-safe annotation a request carries, and the check removes the mark
+	// before it decides.
+	WorkloadCICDPrivilegedAuthzAnnotation = WorkloadPrefix + "cicd.privileged.authorized"
 	// Set by the apiserver when a system administrator created the workload with userDirMounts false.
 	// An external workload with it mounts its hostPath volumes whole and refuses subPath entries, even
 	// when external_execution.user_dir_mounts is on. Requests cannot set it: the apiserver drops every

@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -178,11 +179,12 @@ func (f *privilegedTemplateFixture) count(t *testing.T) int {
 	return len(list.Items)
 }
 
-// A GitHub Actions runner or a unified job does not ask for privileged mode, but its template runs
-// privileged containers, so creating one takes the workload/privileged grant. The default role
-// grants that to workspace members, so a member, a member who manages another workspace, the
-// workspace's manager and a system administrator create them; a member still creates a PyTorchJob.
-func TestPrivilegedTemplateKindsNeedThePrivilegedGrantToCreate(t *testing.T) {
+// A GitHub Actions runner or a unified job does not ask for privileged mode; its template runs
+// privileged containers, which takes the workload/cicd-privileged grant. The default role grants it
+// to workspace members, so a member, a member who manages another workspace, the workspace's manager
+// and a system administrator create them, and the apiserver marks the workload for the grant; a member
+// still creates a PyTorchJob, which carries no mark.
+func TestPrivilegedTemplateKindsTakeTheCICDPrivilegedGrantToCreate(t *testing.T) {
 	f := newPrivilegedTemplateFixture(t)
 
 	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind} {
@@ -191,6 +193,7 @@ func TestPrivilegedTemplateKindsNeedThePrivilegedGrantToCreate(t *testing.T) {
 			require.NoError(t, err, "%s %s", kind, who)
 			require.Equal(t, kind, stored.SpecKind())
 			require.Equal(t, who, v1.GetUserId(stored))
+			require.Equal(t, v1.TrueStr, v1.GetAnnotation(stored, v1.WorkloadCICDPrivilegedAuthzAnnotation), "%s %s", kind, who)
 		}
 	}
 	for _, kind := range ptPrivilegedTemplateKinds {
@@ -202,13 +205,15 @@ func TestPrivilegedTemplateKindsNeedThePrivilegedGrantToCreate(t *testing.T) {
 	stored, err := f.post(t, ptMember, common.PytorchJobKind)
 	require.NoError(t, err)
 	require.Equal(t, common.PytorchJobKind, stored.SpecKind())
+	require.False(t, v1.HasAnnotation(stored, v1.WorkloadCICDPrivilegedAuthzAnnotation))
 }
 
-// A change to a workload that runs privileged containers takes the same grant. The owner holds
-// update on workload/privileged through the default role, so the owner can change a runner, a
-// unified job or a privileged workload, and the workspace's manager can too. A member still
-// changes their own PyTorchJob.
-func TestWorkloadsThatRunPrivilegedNeedThePrivilegedGrantToChange(t *testing.T) {
+// A change to a workload that asked for privileged mode takes the grant its creation took, which a
+// member who is not an important user does not hold; the workspace's manager does. A runner or a
+// unified job, privileged through its template, takes workload/cicd-privileged, which the owner holds
+// through the default role, so the owner and the manager change it; a member still changes their own
+// PyTorchJob.
+func TestWorkloadsThatAskedForPrivilegedNeedThePrivilegedGrantToChange(t *testing.T) {
 	f := newPrivilegedTemplateFixture(t)
 	privileged := map[string]string{v1.WorkloadPrivilegedAnnotation: v1.TrueStr}
 	cases := map[string]struct {
@@ -228,6 +233,11 @@ func TestWorkloadsThatRunPrivilegedNeedThePrivilegedGrantToChange(t *testing.T) 
 
 	for _, who := range []string{ptMember, ptManager} {
 		for name := range cases {
+			if who == ptMember && name == "legacy-priv" {
+				err := f.patch(t, who, name)
+				require.True(t, apierrors.IsForbidden(err), "%s %s: want 403, got %v", who, name, err)
+				continue
+			}
 			require.NoError(t, f.patch(t, who, name), "%s %s", who, name)
 			changed := &v1.Workload{}
 			require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: name}, changed))

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,6 +62,10 @@ func newHostPathFixture(t *testing.T) *hostPathFixture {
 		}
 		if len(managed) > 0 {
 			u.Spec.Resources[common.UserManagedWorkspaces] = managed
+		}
+		// Members of hpWorkspace in these tests are its important users, who hold workload/privileged.
+		if slices.Contains(workspaces, hpWorkspace) {
+			u.Spec.Resources[common.UserImportantWorkspaces] = []string{hpWorkspace}
 		}
 		return u
 	}
@@ -137,7 +142,7 @@ func (f *hostPathFixture) workloadCount(t *testing.T) int {
 	return len(list.Items)
 }
 
-// A member of the workspace holds workload/privileged through the default role, so they may mount a
+// An important member of the workspace holds workload/privileged through the important-user role, so they may mount a
 // node path the workspace does not declare. The workload is marked for the webhook. A mark sent in
 // the request is not what admits it: the check removes it and sets it again.
 func TestMembersMountUndeclaredHostPaths(t *testing.T) {

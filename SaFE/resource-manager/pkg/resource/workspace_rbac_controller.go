@@ -38,17 +38,21 @@ const (
 	rbacManagedByLabelKey = "app.kubernetes.io/managed-by"
 	rbacManagedByLabelVal = "primus-safe-resource-manager"
 
-	rbacWorkspaceNamePrefix  = "primus-safe:workspace:"
-	rbacWorkspaceRoleSuffix  = ":member"
-	rbacWorkspaceBindSuffix  = ":members"
-	rbacManagerRoleSuffix    = ":manager"
-	rbacManagerBindSuffix    = ":managers"
-	rbacPlatformRoleName     = "primus-safe:platform:system-admin"
-	rbacPlatformBindingName  = "primus-safe:platform:system-admins"
-	rbacWorkspaceUseVerb     = "use"
-	rbacWorkspaceManageVerb  = "manage"
-	rbacWorkspaceResource    = "workspaces"
-	rbacPlatformReconcileKey = "primus-safe:platform"
+	rbacWorkspaceNamePrefix = "primus-safe:workspace:"
+	rbacWorkspaceRoleSuffix = ":member"
+	rbacWorkspaceBindSuffix = ":members"
+	rbacManagerRoleSuffix   = ":manager"
+	rbacManagerBindSuffix   = ":managers"
+	rbacImportantRoleSuffix = ":important"
+	rbacImportantBindSuffix = ":important-users"
+	rbacPlatformRoleName    = "primus-safe:platform:system-admin"
+	rbacPlatformBindingName = "primus-safe:platform:system-admins"
+	rbacWorkspaceUseVerb    = "use"
+	rbacWorkspaceManageVerb = "manage"
+	// rbacWorkspacePrivilegedVerb is held by those who may create privileged workloads in the workspace.
+	rbacWorkspacePrivilegedVerb = "privileged"
+	rbacWorkspaceResource       = "workspaces"
+	rbacPlatformReconcileKey    = "primus-safe:platform"
 )
 
 // WorkspaceRBACReconciler projects workspace membership and the platform system-admin role
@@ -135,7 +139,8 @@ func (r *WorkspaceRBACReconciler) handleUserEvent() handler.EventHandler {
 	enqueue := func(q v1.RequestWorkQueue, users ...*v1.User) {
 		seen := map[string]bool{}
 		for _, u := range users {
-			for _, list := range [][]string{commonuser.GetWorkspace(u), commonuser.GetManagedWorkspace(u)} {
+			for _, list := range [][]string{commonuser.GetWorkspace(u), commonuser.GetManagedWorkspace(u),
+				commonuser.GetImportantWorkspace(u)} {
 				for _, ws := range list {
 					if ws == "" || seen[ws] {
 						continue
@@ -180,7 +185,8 @@ func (r *WorkspaceRBACReconciler) handleUserEvent() handler.EventHandler {
 func isUserRBACChanged(oldUser, newUser *v1.User) bool {
 	return oldUser.Spec.RestrictedType != newUser.Spec.RestrictedType ||
 		!reflect.DeepEqual(commonuser.GetWorkspace(oldUser), commonuser.GetWorkspace(newUser)) ||
-		!reflect.DeepEqual(commonuser.GetManagedWorkspace(oldUser), commonuser.GetManagedWorkspace(newUser))
+		!reflect.DeepEqual(commonuser.GetManagedWorkspace(oldUser), commonuser.GetManagedWorkspace(newUser)) ||
+		!reflect.DeepEqual(commonuser.GetImportantWorkspace(oldUser), commonuser.GetImportantWorkspace(newUser))
 }
 
 // isPlatformRoleChanged reports whether a User change affects the platform binding in builtin mode.
@@ -198,7 +204,8 @@ func rbacObjectToRequests(_ context.Context, obj client.Object) []reconcile.Requ
 		key = rbacPlatformReconcileKey
 	case strings.HasPrefix(name, rbacWorkspaceNamePrefix):
 		rest := strings.TrimPrefix(name, rbacWorkspaceNamePrefix)
-		for _, suffix := range []string{rbacWorkspaceBindSuffix, rbacWorkspaceRoleSuffix, rbacManagerBindSuffix, rbacManagerRoleSuffix} {
+		for _, suffix := range []string{rbacWorkspaceBindSuffix, rbacWorkspaceRoleSuffix, rbacManagerBindSuffix,
+			rbacManagerRoleSuffix, rbacImportantBindSuffix, rbacImportantRoleSuffix} {
 			if ws, ok := strings.CutSuffix(rest, suffix); ok {
 				key = ws
 				break
@@ -219,11 +226,12 @@ func (r *WorkspaceRBACReconciler) Reconcile(ctx context.Context, req ctrlruntime
 	return ctrlruntime.Result{}, r.reconcileWorkspace(ctx, req.Name)
 }
 
-// reconcileWorkspace converges the member and manager ClusterRoles and ClusterRoleBindings of a workspace,
-// and deletes them when the workspace is gone or being deleted.
+// reconcileWorkspace converges the member, manager and important user ClusterRoles and ClusterRoleBindings
+// of a workspace, and deletes them when the workspace is gone or being deleted.
 func (r *WorkspaceRBACReconciler) reconcileWorkspace(ctx context.Context, name string) error {
 	roleName, bindingName := workspaceRoleName(name), workspaceBindingName(name)
 	managerRole, managerBinding := workspaceManagerRoleName(name), workspaceManagerBindingName(name)
+	importantRole, importantBinding := workspaceImportantRoleName(name), workspaceImportantBindingName(name)
 	workspace := &v1.Workspace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: name}, workspace); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -232,6 +240,9 @@ func (r *WorkspaceRBACReconciler) reconcileWorkspace(ctx context.Context, name s
 		workspace = nil
 	}
 	if workspace == nil || !workspace.GetDeletionTimestamp().IsZero() {
+		if err := r.deleteRBACObjects(ctx, importantRole, importantBinding); err != nil {
+			return err
+		}
 		if err := r.deleteRBACObjects(ctx, managerRole, managerBinding); err != nil {
 			return err
 		}
@@ -266,12 +277,24 @@ func (r *WorkspaceRBACReconciler) reconcileWorkspace(ctx context.Context, name s
 		APIGroups:     []string{v1.SchemeGroupVersion.Group},
 		Resources:     []string{rbacWorkspaceResource},
 		ResourceNames: []string{name},
-		Verbs:         []string{rbacWorkspaceUseVerb, rbacWorkspaceManageVerb},
+		Verbs:         []string{rbacWorkspaceUseVerb, rbacWorkspaceManageVerb, rbacWorkspacePrivilegedVerb},
 	}}
 	if err = r.applyClusterRole(ctx, managerRole, managerRules, owner); err != nil {
 		return err
 	}
-	return r.applyClusterRoleBinding(ctx, managerBinding, managerRole, r.managerSubjects(workspace, users), owner)
+	if err = r.applyClusterRoleBinding(ctx, managerBinding, managerRole, r.managerSubjects(workspace, users), owner); err != nil {
+		return err
+	}
+	importantRules := []rbacv1.PolicyRule{{
+		APIGroups:     []string{v1.SchemeGroupVersion.Group},
+		Resources:     []string{rbacWorkspaceResource},
+		ResourceNames: []string{name},
+		Verbs:         []string{rbacWorkspacePrivilegedVerb},
+	}}
+	if err = r.applyClusterRole(ctx, importantRole, importantRules, owner); err != nil {
+		return err
+	}
+	return r.applyClusterRoleBinding(ctx, importantBinding, importantRole, r.importantSubjects(workspace, users), owner)
 }
 
 // applyPendingGrants applies the user grants the admission left on a workspace that was being created
@@ -330,7 +353,7 @@ func (r *WorkspaceRBACReconciler) reconcilePlatform(ctx context.Context) error {
 	rules := []rbacv1.PolicyRule{{
 		APIGroups: []string{v1.SchemeGroupVersion.Group},
 		Resources: []string{rbacWorkspaceResource},
-		Verbs:     []string{rbacWorkspaceUseVerb, rbacWorkspaceManageVerb},
+		Verbs:     []string{rbacWorkspaceUseVerb, rbacWorkspaceManageVerb, rbacWorkspacePrivilegedVerb},
 	}}
 	if err := r.applyClusterRole(ctx, rbacPlatformRoleName, rules, nil); err != nil {
 		return err
@@ -385,6 +408,22 @@ func (r *WorkspaceRBACReconciler) managerSubjects(workspace *v1.Workspace, users
 		}
 	}
 	return r.buildSubjects(userNames, r.teamGroups(workspace, true))
+}
+
+// importantSubjects returns the sorted users that are not frozen and are important users of the workspace.
+// Builtin mode also requires stored membership; external mode does not, as membership there may come from
+// groups or teams, and the workspace use review still applies. Groups and teams carry no important user standing.
+func (r *WorkspaceRBACReconciler) importantSubjects(workspace *v1.Workspace, users []v1.User) []rbacv1.Subject {
+	var userNames []string
+	for i := range users {
+		if users[i].Spec.RestrictedType == v1.UserFrozen || !commonuser.IsWorkspaceImportant(&users[i], workspace.Name) {
+			continue
+		}
+		if !r.storedRoles || commonuser.HasWorkspaceRight(&users[i], workspace.Name) {
+			userNames = append(userNames, users[i].Name)
+		}
+	}
+	return r.buildSubjects(userNames, nil)
 }
 
 // teamGroups returns the group names of the teams bound to the workspace, only those with the manager
@@ -578,4 +617,14 @@ func workspaceManagerRoleName(workspace string) string {
 // workspaceManagerBindingName returns the name of the manager ClusterRoleBinding of a workspace.
 func workspaceManagerBindingName(workspace string) string {
 	return rbacWorkspaceNamePrefix + workspace + rbacManagerBindSuffix
+}
+
+// workspaceImportantRoleName returns the name of the important user ClusterRole of a workspace.
+func workspaceImportantRoleName(workspace string) string {
+	return rbacWorkspaceNamePrefix + workspace + rbacImportantRoleSuffix
+}
+
+// workspaceImportantBindingName returns the name of the important user ClusterRoleBinding of a workspace.
+func workspaceImportantBindingName(workspace string) string {
+	return rbacWorkspaceNamePrefix + workspace + rbacImportantBindSuffix
 }

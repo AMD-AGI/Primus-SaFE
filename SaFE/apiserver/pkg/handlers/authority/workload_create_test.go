@@ -21,9 +21,9 @@ import (
 
 // AuthorizeWorkloadCreate makes the create path's three checks with the built-in roles as the
 // chart ships them: workload create in the workspace, the priority, and workload/privileged for a
-// privileged workload.
+// privileged workload, which important users, managers and administrators hold.
 func TestAuthorizeWorkloadCreate(t *testing.T) {
-	user := func(name string, workspaces, managed []string, roles ...v1.UserRole) *v1.User {
+	user := func(name string, workspaces, managed, important []string, roles ...v1.UserRole) *v1.User {
 		u := &v1.User{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec:       v1.UserSpec{Type: v1.DefaultUserType, Roles: roles, Resources: map[string][]string{}},
@@ -34,14 +34,18 @@ func TestAuthorizeWorkloadCreate(t *testing.T) {
 		if len(managed) > 0 {
 			u.Spec.Resources[common.UserManagedWorkspaces] = managed
 		}
+		if len(important) > 0 {
+			u.Spec.Resources[common.UserImportantWorkspaces] = important
+		}
 		return u
 	}
 	ws := []string{"ws"}
 	objs := append(authtest.ChartRoles(t),
-		user("member", ws, nil, v1.DefaultRole),
-		user("outsider", []string{"other"}, nil, v1.DefaultRole),
-		user("manager", ws, ws, v1.DefaultRole),
-		user("admin", nil, nil, v1.SystemAdminRole),
+		user("member", ws, nil, nil, v1.DefaultRole),
+		user("important", ws, nil, ws, v1.DefaultRole),
+		user("outsider", []string{"other"}, nil, nil, v1.DefaultRole),
+		user("manager", ws, ws, nil, v1.DefaultRole),
+		user("admin", nil, nil, nil, v1.SystemAdminRole),
 	)
 	a := &AccessController{Client: fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(objs...).Build()}
 	workload := func(priority int, privileged bool) *v1.Workload {
@@ -62,7 +66,8 @@ func TestAuthorizeWorkloadCreate(t *testing.T) {
 		{"member", common.LowPriorityInt, false, ""},
 		{"member", common.MedPriorityInt, false, ""},
 		{"member", common.HighPriorityInt, false, "workload/high-priority"},
-		{"member", common.MedPriorityInt, true, ""},
+		{"member", common.MedPriorityInt, true, "workload/privileged"},
+		{"important", common.MedPriorityInt, true, ""},
 		{"outsider", common.LowPriorityInt, false, "create workload,"},
 		{"manager", common.HighPriorityInt, true, ""},
 		{"admin", common.HighPriorityInt, true, ""},

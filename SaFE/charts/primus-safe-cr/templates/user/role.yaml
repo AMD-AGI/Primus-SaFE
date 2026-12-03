@@ -52,7 +52,7 @@ rules:
     - workload
     - workload/low-priority
     - workload/med-priority
-    - workload/privileged
+    - workload/cicd-privileged
     - user
     - secret
     - opsjob
@@ -74,7 +74,7 @@ rules:
     - workload
     - workload/low-priority
     - workload/med-priority
-    - workload/privileged
+    - workload/cicd-privileged
   grantedUsers:
     - workspace-user
   verbs:
@@ -152,8 +152,8 @@ rules:
     - create
     - list
     - delete
-# A preflight job runs privileged on its nodes, so creating one takes workload/privileged.
-# Workspace members hold create on that grant; the owner holds update on it as well.
+# A preflight job runs privileged on its nodes, so creating one also takes workload/privileged,
+# which the important-user and workspace-admin roles grant.
 - resources:
     - secret
     - opsjob/preflight
@@ -181,6 +181,7 @@ rules:
     - workload/med-priority
     - workload/low-priority
     - workload/privileged
+    - workload/cicd-privileged
     - workload/long-runtime
     - workload/low-util-exempt
     - addontemplate
@@ -218,7 +219,7 @@ metadata:
     meta.helm.sh/release-namespace: {{ .Release.Namespace }}
 # Applied by the apiserver, like workspace-admin, only in the workspaces where the user is an
 # important user (users' resources.importantWorkspaces); it is not assigned in a user's roles.
-# It adds high priority to what the default role grants there.
+# It adds high priority and privileged workloads to what the default role grants there.
 rules:
 - resources:
     - workload/high-priority
@@ -227,6 +228,21 @@ rules:
   verbs:
     - create
     - update
+- resources:
+    - workload/privileged
+  grantedUsers:
+    - workspace-user
+  verbs:
+    - create
+- resources:
+    - workload/privileged
+  grantedUsers:
+    - owner
+  verbs:
+    - get
+    - list
+    - update
+    - delete
 ---
 apiVersion: amd.com/v1
 kind: Role

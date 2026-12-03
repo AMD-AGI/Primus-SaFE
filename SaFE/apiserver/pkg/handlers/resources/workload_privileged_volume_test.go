@@ -42,7 +42,7 @@ func newPrivilegedVolumeFixture(t *testing.T) *hostPathFixture {
 	return f
 }
 
-// A member holds workload/privileged through the default role, so the workload is marked and the
+// An important member holds workload/privileged through the important-user role, so the workload is marked and the
 // dispatcher mounts the volumes that require the grant. A mark sent in the request is not what
 // admits it: the check removes it and sets it again. There is no hostpath, so that mark stays off.
 func TestMembersGetPrivilegedVolumes(t *testing.T) {
@@ -63,7 +63,7 @@ func TestMembersGetPrivilegedVolumes(t *testing.T) {
 }
 
 // A member who asks for a volume that requires the grant, by naming its hostPath, a path under it
-// or a path containing it in spec.hostpath, is admitted: the default role grants
+// or a path containing it in spec.hostpath, is admitted: the important-user role grants
 // workload/privileged. The workload carries both marks.
 func TestMembersAskingForPrivilegedVolumesAreAdmitted(t *testing.T) {
 	for _, tt := range []struct {

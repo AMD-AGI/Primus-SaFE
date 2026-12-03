@@ -32,6 +32,7 @@ const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 var grantAnnotations = []string{
 	v1.WorkloadHostPathAuthzAnnotation,
 	v1.WorkloadPrivilegedVolumesAuthzAnnotation,
+	v1.WorkloadCICDPrivilegedAuthzAnnotation,
 	v1.WorkloadRuntimeExtendedByAnnotation,
 }
 
