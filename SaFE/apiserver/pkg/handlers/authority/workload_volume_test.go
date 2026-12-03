@@ -109,6 +109,31 @@ func TestAuthorizeWorkloadPrivilegedVolumes(t *testing.T) {
 	require.False(t, v1.HasAnnotation(w, v1.WorkloadPrivilegedVolumesAuthzAnnotation))
 }
 
+// A workload the apiserver marked for workload/cicd-privileged runs privileged containers, so the
+// volumes requiring the grant are mounted into it whoever created it; without that mark a member's
+// CI/CD workload gets no volume mark.
+func TestAuthorizeWorkloadPrivilegedVolumesForCICDPrivileged(t *testing.T) {
+	a := newPrivilegedVolumeController(t)
+	for _, tt := range []struct {
+		name     string
+		cicdMark bool
+		want     bool
+	}{
+		{"member with the cicd-privileged mark", true, true},
+		{"member without the cicd-privileged mark", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := pvWorkload(common.CICDGithubRunnerKind, "")
+			if tt.cicdMark {
+				v1.SetAnnotation(w, v1.WorkloadCICDPrivilegedAuthzAnnotation, v1.TrueStr)
+			}
+			require.NoError(t, a.AuthorizeWorkloadPrivilegedVolumes(AccessInput{Context: context.Background(),
+				UserId: "pv-member"}, w, privilegedVolumeWorkspace(true)))
+			require.Equal(t, tt.want, v1.HasAnnotation(w, v1.WorkloadPrivilegedVolumesAuthzAnnotation))
+		})
+	}
+}
+
 // An important user holds workload/privileged through the important-user role, so naming a path that
 // reaches a volume requiring the grant is admitted and marked, as it is for the manager.
 func TestAuthorizeWorkloadHostPathAdmitsPrivilegedVolume(t *testing.T) {
