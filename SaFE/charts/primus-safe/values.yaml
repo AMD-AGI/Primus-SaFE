@@ -616,7 +616,7 @@ sandbox:
   secret: "envd-router-identity"
   # EnvD injector image, repo path only. The template adds the harbor proxy prefix, so the digest must exist on
   # Docker Hub. Must include GET /api/jobs for idle sandbox reclaim.
-  envd_injector_image: "rocm/primusclaw@sha256:b059f6d952a1436d249eddb7a1f88522c2f5f2963b6e7cac2053d1c9e1343ce9"
+  envd_injector_image: "primussafe/agent-sandbox-envd-injector@sha256:65500d872abb96cbd0d6baa261794ce10a044dd002d3feb586c6ba3cf632e60a"
   # Secret of extra CA certificates (PEM) that sandboxes trust. Create it in the primus-safe namespace with the
   # annotations primus-safe.workspace.selector: "primus-safe.workspace.scope.sandbox=true" and
   # primus-safe.secret.broadcast: "true". resource-manager mirrors it into every workspace that accepts Sandbox
