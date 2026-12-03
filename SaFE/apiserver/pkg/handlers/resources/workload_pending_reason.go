@@ -135,12 +135,17 @@ func (h *Handler) pendingReasonCaller(c *gin.Context) (string, string) {
 	return strings.TrimSpace(c.GetString(common.UserId)), ""
 }
 
-// resolvePendingReason selects the message, a summary, or collected evidence for one workload.
+// resolvePendingReason selects a known cause, the message, a summary, or collected evidence for one workload.
 func (h *Handler) resolvePendingReason(ctx context.Context, w *v1.Workload, email, ntid string) string {
 	if w == nil {
 		return ""
 	}
 	action := pendingReasonActionFor(w.Status.Phase, commonworkload.IsApplication(w), w.Status.QueuePosition, w.Status.Message)
+	if action == pendingReasonCollect {
+		if known := h.knownPendingReason(ctx, w); known != "" {
+			return known
+		}
+	}
 	return applyPendingReason(action, w.Status.Message,
 		func() (string, string) { return h.collectPendingEvidence(ctx, w) },
 		func(text string) (string, error) {
