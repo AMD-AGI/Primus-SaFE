@@ -8,6 +8,7 @@ package v1
 
 import (
 	amdv1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	metav1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
 // AddonStatusApplyConfiguration represents a declarative configuration of the AddonStatus type for use
@@ -15,6 +16,7 @@ import (
 type AddonStatusApplyConfiguration struct {
 	Phase             *amdv1.AddonPhaseType                `json:"phase,omitempty"`
 	AddonSourceStatus *AddonSourceStatusApplyConfiguration `json:"addonSourceStatus,omitempty"`
+	Conditions        []metav1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // AddonStatusApplyConfiguration constructs a declarative configuration of the AddonStatus type for use with
@@ -36,5 +38,18 @@ func (b *AddonStatusApplyConfiguration) WithPhase(value amdv1.AddonPhaseType) *A
 // If called multiple times, the AddonSourceStatus field is set to the value of the last call.
 func (b *AddonStatusApplyConfiguration) WithAddonSourceStatus(value *AddonSourceStatusApplyConfiguration) *AddonStatusApplyConfiguration {
 	b.AddonSourceStatus = value
+	return b
+}
+
+// WithConditions adds the given value to the Conditions field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Conditions field.
+func (b *AddonStatusApplyConfiguration) WithConditions(values ...*metav1.ConditionApplyConfiguration) *AddonStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithConditions")
+		}
+		b.Conditions = append(b.Conditions, *values[i])
+	}
 	return b
 }

@@ -165,6 +165,13 @@ func (in *AddonSpec) DeepCopy() *AddonSpec {
 func (in *AddonStatus) DeepCopyInto(out *AddonStatus) {
 	*out = *in
 	in.AddonSourceStatus.DeepCopyInto(&out.AddonSourceStatus)
+	if in.Conditions != nil {
+		in, out := &in.Conditions, &out.Conditions
+		*out = make([]metav1.Condition, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	return
 }
 

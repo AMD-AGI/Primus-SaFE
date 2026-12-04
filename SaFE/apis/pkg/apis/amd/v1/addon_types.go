@@ -6,11 +6,24 @@ package v1
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
 	AddonKind = "Addon"
+
+	// AddonConditionHealthy reports whether the services an Addon installed are alive, as probed by the Addon controller.
+	// It is absent until the first probe. Its observedGeneration is the Addon generation the probe saw.
+	AddonConditionHealthy = "Healthy"
+
+	// Reasons of AddonConditionHealthy.
+	AddonHealthyReasonHealthy            = "Healthy"
+	AddonHealthyReasonWorkloadsNotReady  = "WorkloadsNotReady"
+	AddonHealthyReasonHealthCheckFailed  = "HealthCheckFailed"
+	AddonHealthyReasonClusterUnreachable = "ClusterUnreachable"
+	// AddonHealthyReasonReleaseNotFound is set, with status Unknown, when the helm release is not installed.
+	AddonHealthyReasonReleaseNotFound = "ReleaseNotFound"
 )
 
 type AddonPhaseType string
@@ -75,6 +88,33 @@ type HelmRepository struct {
 type AddonStatus struct {
 	Phase             AddonPhaseType    `json:"phase"`
 	AddonSourceStatus AddonSourceStatus `json:"addonSourceStatus,omitempty"`
+	// Conditions are written only by the Addon controller, which also runs the health probe. A JSON merge patch
+	// replaces the whole list, so a patch that changes them must use an optimistic lock
+	// (client.MergeFromWithOptimisticLock) and must not be built from a stale copy.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// IsHealthy returns the Addon's Healthy condition: healthy is its value, and known is false while it is absent,
+// Unknown, or from a probe of an earlier generation, so a spec change is not reported healthy before it is probed.
+func (a *Addon) IsHealthy() (healthy, known bool) {
+	if a == nil {
+		return false, false
+	}
+	c := meta.FindStatusCondition(a.Status.Conditions, AddonConditionHealthy)
+	if c == nil || c.Status == metav1.ConditionUnknown || c.ObservedGeneration != a.Generation {
+		return false, false
+	}
+	return c.Status == metav1.ConditionTrue, true
+}
+
+// SetHealthy sets the Addon's Healthy condition for its current generation.
+func (a *Addon) SetHealthy(status metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&a.Status.Conditions, metav1.Condition{
+		Type: AddonConditionHealthy, Status: status, Reason: reason, Message: message, ObservedGeneration: a.Generation,
+	})
 }
 
 type AddonSourceStatus struct {
