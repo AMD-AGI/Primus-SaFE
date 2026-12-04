@@ -26,7 +26,7 @@
       v-loading="loading"
       :element-loading-text="$loadingText"
     >
-      <el-table-column prop="releaseName" label="Name/Release Name">
+      <el-table-column prop="releaseName" label="Name/Release Name" min-width="240">
         <template #default="{ row }">
           <div class="flex flex-col items-start">
             <el-link type="primary" class="pointer-events-none">{{ row.name }}</el-link>
@@ -43,29 +43,47 @@
           </div>
         </template>
       </el-table-column>
-      <el-table-column prop="namespace" label="Namespace">
+      <el-table-column prop="namespace" label="Namespace" min-width="160">
         <template #default="{ row }">
           {{ row.namespace || '-' }}
         </template>
       </el-table-column>
-      <el-table-column prop="status" label="Status">
+      <el-table-column prop="status" label="Status" min-width="120">
         <template #default="{ row }">
           <el-tag :type="row.status?.status === 'deployed' ? 'success' : 'danger'">
             {{ row.status?.status || row?.phase || '-' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="cluster" label="Cluster">
+      <el-table-column label="Health" min-width="160">
         <template #default="{ row }">
-          {{ row.cluster || '-' }}
+          <el-tooltip
+            :disabled="!row.health?.message"
+            :content="row.health?.message"
+            placement="top"
+          >
+            <el-tag v-if="row.health" :type="addonHealthView(row.health).tag">
+              {{ addonHealthView(row.health).label }}
+            </el-tag>
+            <span v-else>-</span>
+          </el-tooltip>
         </template>
       </el-table-column>
-      <el-table-column prop="template" label="Template">
+      <el-table-column label="Suite" min-width="160">
+        <template #default="{ row }">
+          <div v-if="row.suite" class="flex flex-col items-start">
+            <el-link type="primary" @click="goSuite(row.suite)">{{ row.suite }}</el-link>
+            <div class="text-[13px] text-gray-400">{{ row.service }}</div>
+          </div>
+          <span v-else>-</span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="template" label="Template" min-width="220">
         <template #default="{ row }">
           {{ row.template || '-' }}
         </template>
       </el-table-column>
-      <el-table-column prop="creationTime" label="Creation Time">
+      <el-table-column prop="creationTime" label="Creation Time" min-width="170">
         <template #default="{ row }">
           {{ formatTimeStr(row.creationTime) }}
         </template>
@@ -73,21 +91,23 @@
 
       <el-table-column label="Actions" width="120" fixed="right">
         <template #default="{ row }">
-          <el-tooltip content="Delete" placement="top">
+          <el-tooltip :content="row.suite ? suiteManagedTip(row) : 'Delete'" placement="top">
             <el-button
               circle
               size="default"
               class="btn-danger-plain"
               :icon="Delete"
+              :disabled="!!row.suite"
               @click="onDelete(row)"
             />
           </el-tooltip>
-          <el-tooltip content="Edit" placement="top">
+          <el-tooltip :content="row.suite ? suiteManagedTip(row) : 'Edit'" placement="top">
             <el-button
               circle
               class="btn-primary-plain"
               :icon="Edit"
               size="default"
+              :disabled="!!row.suite"
               @click="openDialog(row)"
             />
           </el-tooltip>
@@ -104,15 +124,15 @@
   />
 </template>
 <script lang="ts" setup>
-import { ref, onMounted, reactive, h } from 'vue'
+import { ref, onMounted, reactive, h, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { Edit, Delete, Plus, CopyDocument } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getAddonsList, type AddonsData, deleteAddon } from '@/services'
 import { useClusterStore } from '@/stores/cluster'
-import { useUserStore } from '@/stores/user'
 import DeployDialog from '../AddonTemp/Components/DeployDialog.vue'
+import { addonHealthView } from '../AddonSuites/suiteStatus'
 import { copyText, formatTimeStr } from '@/utils'
-// import AddDialog from './Components/AddDialog.vue'
 
 const state = reactive({
   showDialog: false,
@@ -121,16 +141,29 @@ const state = reactive({
   rowData: [] as AddonsData[],
 })
 
+const router = useRouter()
 const clusterStore = useClusterStore()
-const userStore = useUserStore()
 const loading = ref(false)
 
 const getAddonList = async () => {
+  const cluster = clusterStore.currentClusterId
+  if (!cluster) {
+    state.rowData = []
+    return
+  }
   loading.value = true
-  const res = await getAddonsList(clusterStore.currentClusterId ?? '')
-  state.rowData = res.items || []
-  loading.value = false
+  try {
+    const res = await getAddonsList(cluster)
+    state.rowData = res.items || []
+  } finally {
+    loading.value = false
+  }
 }
+
+const suiteManagedTip = (row: AddonsData) =>
+  `Managed by suite ${row.suite}; change it through the suite`
+
+const goSuite = (name: string) => router.push({ path: '/addon-suites/detail', query: { name } })
 
 const openDialog = (row: AddonsData) => {
   state.curAction = 'Edit'
@@ -159,6 +192,8 @@ const onDelete = (row: AddonsData) => {
     getAddonList()
   })
 }
+
+watch(() => clusterStore.currentClusterId, getAddonList)
 
 onMounted(() => {
   getAddonList()

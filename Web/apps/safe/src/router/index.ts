@@ -356,6 +356,18 @@ const router = createRouter({
           meta: { requiresSystemAdmin: true },
         },
         {
+          path: '/addon-suites',
+          name: 'AddonSuites',
+          component: () => import('@/pages/AddonSuites/index.vue'),
+          meta: { requiresSystemAdmin: true },
+        },
+        {
+          path: '/addon-suites/detail',
+          name: 'AddonSuiteDetail',
+          component: () => import('@/pages/AddonSuites/SuiteDetail.vue'),
+          meta: { requiresSystemAdmin: true },
+        },
+        {
           path: '/post-training',
           name: 'PostTraining',
           component: () => import('@/pages/PostTraining/index.vue'),

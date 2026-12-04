@@ -604,6 +604,12 @@ watchEffect(() => {
       canAccess: hasManagerAccess.value, // Admin only
     },
     {
+      index: '/addon-suites',
+      name: 'Addon Suites',
+      icon: menuIcons.addons,
+      canAccess: hasManagerAccess.value, // Admin only
+    },
+    {
       index: '/deploy',
       name: 'Deploy',
       icon: menuIcons.deploy,
