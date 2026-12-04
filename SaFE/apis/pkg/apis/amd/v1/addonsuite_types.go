@@ -74,8 +74,10 @@ const (
 // +kubebuilder:rbac:groups=amd.com,resources=addonsuites/status,verbs=get;update;patch
 
 // AddonSuite installs and upgrades a set of data-plane services on a set of clusters.
-// For each service it generates one AddonTemplate, and on each selected cluster one Addon,
-// in the order given by the services' dependsOn. Installing a single release is still done by the Addon controller.
+// For each service it generates one AddonTemplate (<suite>-<service>.<version>), and on each selected cluster one
+// Addon (<cluster>.<suite>.<service>), in the order given by the services' dependsOn. Installing a single release is
+// still done by the Addon controller. The suite name is a label value on everything it generates, so it is a DNS
+// label of at most 63 characters, without dots.
 //
 // The generated objects carry the labels primus-safe.addon.suite and primus-safe.addon.service and change only
 // through the suite: the webhook refuses edits to them by anyone but the suite controller, and refuses default
@@ -96,6 +98,7 @@ const (
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Paused",type=boolean,JSONPath=`.spec.paused`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="the suite name must be a DNS label of at most 63 characters, since it is a label value on the objects the suite generates"
 type AddonSuite struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -218,7 +221,9 @@ type SuiteWait struct {
 }
 
 type SuiteJob struct {
+	// Name of the job. Job names on the data plane are built from it and the service name, so it is kept short.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=40
 	Name string `json:"name"`
 	// Image of the job, a Go template like values. Image, command and args are not restricted: see the trust
 	// boundary on AddonSuite.
@@ -285,6 +290,7 @@ type SuiteRollout struct {
 	// MaxParallelServices is how many services of one layer are installed at once on a cluster. Defaults to 3.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=20
 	MaxParallelServices int32 `json:"maxParallelServices,omitempty"`
 }
 
@@ -353,9 +359,12 @@ func SuiteAddonTemplateName(suite, service, version string) string {
 	return suite + "-" + service + "." + version
 }
 
-// SuiteAddonName is the name of the Addon a suite generates for a service on a cluster.
-func SuiteAddonName(cluster, service string) string {
-	return cluster + "-" + service
+// SuiteAddonName is the name of the Addon a suite generates for a service on a cluster: <cluster>.<suite>.<service>.
+// Suite and service names are DNS labels without dots, so the name is unique per cluster, suite and service even
+// when cluster, suite or service names contain dashes, and it never takes the <cluster>-<component> name of a
+// default Addon.
+func SuiteAddonName(cluster, suite, service string) string {
+	return cluster + "." + suite + "." + service
 }
 
 // IsEnabled reports whether the service is enabled, which is the default.

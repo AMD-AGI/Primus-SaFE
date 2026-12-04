@@ -34,8 +34,10 @@ spec:
       openAPIV3Schema:
         description: |-
           AddonSuite installs and upgrades a set of data-plane services on a set of clusters.
-          For each service it generates one AddonTemplate, and on each selected cluster one Addon,
-          in the order given by the services' dependsOn. Installing a single release is still done by the Addon controller.
+          For each service it generates one AddonTemplate (<suite>-<service>.<version>), and on each selected cluster one
+          Addon (<cluster>.<suite>.<service>), in the order given by the services' dependsOn. Installing a single release is
+          still done by the Addon controller. The suite name is a label value on everything it generates, so it is a DNS
+          label of at most 63 characters, without dots.
 
           The generated objects carry the labels primus-safe.addon.suite and primus-safe.addon.service and change only
           through the suite: the webhook refuses edits to them by anyone but the suite controller, and refuses default
@@ -196,6 +198,7 @@ spec:
                     description: MaxParallelServices is how many services of one layer
                       are installed at once on a cluster. Defaults to 3.
                     format: int32
+                    maximum: 20
                     minimum: 1
                     type: integer
                   order:
@@ -291,6 +294,10 @@ spec:
                               boundary on AddonSuite.
                             type: string
                           name:
+                            description: Name of the job. Job names on the data plane
+                              are built from it and the service name, so it is kept
+                              short.
+                            maxLength: 40
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                             type: string
                           runOn:
@@ -519,6 +526,10 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: the suite name must be a DNS label of at most 63 characters, since
+            it is a label value on the objects the suite generates
+          rule: self.metadata.name.size() <= 63 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
     served: true
     storage: true
     subresources:
