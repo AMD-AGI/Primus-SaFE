@@ -195,6 +195,9 @@ The script performs the following steps after configuration:
     once the kubelet has updated the mount. With `notification.email_relay.identity_namespace` set (for example
     `primus-identity`), every install and upgrade also writes the current token to a Secret of the same name in
     that namespace, which must exist; the identity service mounts that copy.
+    The relay routes (`/stream`, `/:id/ack`, `/:id/fail`, and `/submit` without that token) accept the internal
+    token (`X-Internal-Token`) or a writable system administrator; a read-only administrator, an ordinary user
+    and a delegated token get `403`. Each user's submissions are limited to 60 per minute on each apiserver replica.
 - `.env` file (in `bootstrap/`) with the following keys for future upgrades:
   - `ethernet_nic`, `rdma_nic`, `cluster_scale`, `storage_class`
   - `lens_enable`, `s3_enable`, `sso_enable`

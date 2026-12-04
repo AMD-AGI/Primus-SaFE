@@ -19,7 +19,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
-	"golang.org/x/time/rate"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
 
@@ -56,9 +55,10 @@ const (
 	maxSubmitRecipients = 50
 	// maxSubmitSubjectLength bounds the subject of one submitted e-mail, in characters.
 	maxSubmitSubjectLength = 512
-	// submitUserRate and submitUserBurst bound the submissions of each user to 60 per minute.
-	submitUserRate  = rate.Limit(1)
-	submitUserBurst = 60
+	// submitUserLimit bounds the submissions of each user within submitUserWindow. The count is kept
+	// by each apiserver replica on its own.
+	submitUserLimit  = 60
+	submitUserWindow = time.Minute
 )
 
 type Handler struct {
@@ -76,30 +76,39 @@ func NewHandler(accessController *authority.AccessController) (*Handler, error) 
 	return &Handler{dbClient: client, accessController: accessController, submitLimiters: newUserLimiters()}, nil
 }
 
-// userLimiters holds one submission rate limiter per user.
+// userLimiters counts the recent submissions of each user in a sliding window.
 type userLimiters struct {
-	mu       sync.Mutex
-	limiters map[string]*rate.Limiter
+	mu   sync.Mutex
+	hits map[string][]time.Time
+	now  func() time.Time
 }
 
-// newUserLimiters returns an empty set of per-user limiters.
+// newUserLimiters returns an empty set of per-user counters.
 func newUserLimiters() *userLimiters {
-	return &userLimiters{limiters: map[string]*rate.Limiter{}}
+	return &userLimiters{hits: map[string][]time.Time{}, now: time.Now}
 }
 
-// allow reports whether the user may submit one more e-mail now. A nil set allows every submission.
+// allow reports whether the user may submit one more e-mail now, and records the submission when it may.
+// A nil set allows every submission.
 func (l *userLimiters) allow(userId string) bool {
 	if l == nil {
 		return true
 	}
+	now := l.now()
 	l.mu.Lock()
-	limiter, ok := l.limiters[userId]
-	if !ok {
-		limiter = rate.NewLimiter(submitUserRate, submitUserBurst)
-		l.limiters[userId] = limiter
+	defer l.mu.Unlock()
+	recent := l.hits[userId]
+	keep := 0
+	for keep < len(recent) && now.Sub(recent[keep]) >= submitUserWindow {
+		keep++
 	}
-	l.mu.Unlock()
-	return limiter.Allow()
+	recent = recent[keep:]
+	if len(recent) >= submitUserLimit {
+		l.hits[userId] = recent
+		return false
+	}
+	l.hits[userId] = append(recent, now)
+	return true
 }
 
 // Stream handles the SSE long-connection for relaying pending emails.
@@ -337,6 +346,15 @@ func (h *Handler) sendSSEEvent(c *gin.Context, flusher interface{ Flush() }, ite
 	}
 }
 
+// LimitSubmitBody returns the middleware that bounds the request body of the submit route. It runs
+// before the audit middleware, which buffers the whole body.
+func (h *Handler) LimitSubmitBody() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSubmitBodyBytes)
+		c.Next()
+	}
+}
+
 // AuthorizeSubmit returns the middleware of the submit route. A request with the EmailRelayTokenHeader
 // header is accepted only when it matches the configured submit token (constant-time comparison) and is
 // refused with 401 otherwise; any other request is authorized by AuthorizeRelay.
@@ -363,7 +381,7 @@ func (h *Handler) AuthorizeSubmit() gin.HandlerFunc {
 //   - Authorization: Bearer <api-key> (SaFE API key) of a system administrator
 //   - SaFE user session token (Cookie) of a system administrator
 //
-// A read-only system administrator is refused: streaming dispatches the outbox entries.
+// A read-only system administrator and a delegated credential are refused: streaming dispatches the outbox entries.
 func (h *Handler) AuthorizeRelay() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Try internal token first (service-to-service, e.g. Lens -> SaFE)
@@ -386,6 +404,10 @@ func (h *Handler) AuthorizeRelay() gin.HandlerFunc {
 		if err != nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required: provide X-Internal-Token or Authorization: Bearer <api-key>"})
 			c.Abort()
+			return
+		}
+		if authority.IsDelegatedRequest(c) {
+			apiutils.AbortWithApiError(c, commonerrors.NewForbidden("this operation is not available with a delegated token"))
 			return
 		}
 		if err = h.authorizeSystemAdmin(c); err != nil {

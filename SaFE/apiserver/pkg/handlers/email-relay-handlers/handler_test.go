@@ -8,6 +8,7 @@ package emailrelayhandlers
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -326,7 +327,7 @@ func TestSubmitRejectsOversizedRequests(t *testing.T) {
 	}
 }
 
-// TestSubmitRateLimitsUsersOnly verifies a user is refused past the burst and a service token is not limited.
+// TestSubmitRateLimitsUsersOnly verifies a user is refused past the limit and a service token is not limited.
 func TestSubmitRateLimitsUsersOnly(t *testing.T) {
 	h := &Handler{dbClient: &fakeOutboxStore{}, submitLimiters: newUserLimiters()}
 	body := `{"recipients":["a@b.com"],"subject":"s","content":"c"}`
@@ -338,14 +339,52 @@ func TestSubmitRateLimitsUsersOnly(t *testing.T) {
 		h.Submit(c)
 		return w.Code
 	}
-	for i := 0; i < submitUserBurst; i++ {
+	for i := 0; i < submitUserLimit; i++ {
 		require.Equal(t, http.StatusOK, submit("u1"), "submission %d", i)
 	}
 	testifyassert.Equal(t, http.StatusTooManyRequests, submit("u1"))
 	testifyassert.Equal(t, http.StatusOK, submit("u2"))
-	for i := 0; i < submitUserBurst+1; i++ {
+	for i := 0; i < submitUserLimit+1; i++ {
 		require.Equal(t, http.StatusOK, submit(""), "service submission %d", i)
 	}
+}
+
+// TestUserLimitersCapSubmissionsPerWindow verifies a user gets at most submitUserLimit submissions in any
+// window, including right after the first burst, and gets the allowance back as old submissions leave it.
+func TestUserLimitersCapSubmissionsPerWindow(t *testing.T) {
+	now := time.Unix(1000, 0)
+	l := newUserLimiters()
+	l.now = func() time.Time { return now }
+	for i := 0; i < submitUserLimit; i++ {
+		require.True(t, l.allow("u1"), "submission %d", i)
+	}
+	now = now.Add(submitUserWindow / 2)
+	testifyassert.False(t, l.allow("u1"), "half a window later")
+	now = now.Add(submitUserWindow/2 - time.Second)
+	testifyassert.False(t, l.allow("u1"), "just before the window ends")
+	now = now.Add(time.Second)
+	for i := 0; i < submitUserLimit; i++ {
+		require.True(t, l.allow("u1"), "the first submissions left the window, submission %d", i)
+	}
+	testifyassert.False(t, l.allow("u1"), "the window is full again")
+}
+
+// TestSubmitBodyLimitHoldsBeforeABufferingMiddleware verifies an oversized body is cut off before a
+// middleware that reads the whole body, as the audit middleware does, and is still answered with 413.
+func TestSubmitBodyLimitHoldsBeforeABufferingMiddleware(t *testing.T) {
+	h := &Handler{dbClient: &fakeOutboxStore{}}
+	var buffered int
+	engine := gin.New()
+	engine.POST("/submit", h.LimitSubmitBody(), func(c *gin.Context) {
+		body, _ := io.ReadAll(c.Request.Body)
+		buffered = len(body)
+		c.Next()
+	}, h.Submit)
+	body := `{"recipients":["a@b.com"],"subject":"s","content":"` + strings.Repeat("x", 4*maxSubmitBodyBytes) + `"}`
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/submit", strings.NewReader(body)))
+	testifyassert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+	testifyassert.LessOrEqual(t, buffered, maxSubmitBodyBytes)
 }
 
 // TestInitEmailRelayRouters verifies all relay routes are registered.
