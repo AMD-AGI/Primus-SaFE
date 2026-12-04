@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -26,7 +27,10 @@ import (
 	"helm.sh/helm/v3/pkg/storage/driver"
 	helmtime "helm.sh/helm/v3/pkg/time"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -389,6 +393,36 @@ func TestHelmStatusNotFoundResets(t *testing.T) {
 	// Helm's release-not-found is not a k8s NotFound, so it surfaces as an error.
 	err := r.helmStatus(context.Background(), addon)
 	testifyassert.Error(t, err)
+}
+
+func TestHelmStatusReleaseGoneMarksHealthUnknown(t *testing.T) {
+	addon := helmAddon("a1", "gone-rel")
+	addon.Generation = 3
+	addon.Status.Phase = v1.AddonRunning
+	addon.SetHealthy(metav1.ConditionTrue, v1.AddonHealthyReasonHealthy, "")
+	r := newHelmAddonController(t, addon)
+	cfg := &action.Configuration{
+		Releases:     storage.Init(driver.NewMemory()),
+		KubeClient:   &kubefake.PrintingKubeClient{Out: io.Discard},
+		Capabilities: chartutil.DefaultCapabilities,
+		Log:          func(string, ...interface{}) {},
+	}
+	patches := patchAddonHelm(r, cfg)
+	defer patches.Reset()
+	patches.ApplyMethod(reflect.TypeOf(&action.Status{}), "Run", func(_ *action.Status, name string) (*release.Release, error) {
+		return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, name)
+	})
+
+	current := &v1.Addon{}
+	assert.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: "a1"}, current))
+	assert.NoError(t, r.helmStatus(context.Background(), current))
+
+	stored := &v1.Addon{}
+	assert.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: "a1"}, stored))
+	assert.Equal(t, v1.AddonPhaseType(""), stored.Status.Phase)
+	_, known := stored.IsHealthy()
+	assert.False(t, known, "the probe result from before the release was removed is not reported")
+	assert.Equal(t, v1.AddonHealthyReasonReleaseNotFound, meta.FindStatusCondition(stored.Status.Conditions, v1.AddonConditionHealthy).Reason)
 }
 
 func TestMarkReleaseNotFoundKeepsNoStaleHealth(t *testing.T) {
