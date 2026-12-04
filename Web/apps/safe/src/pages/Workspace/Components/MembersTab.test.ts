@@ -89,12 +89,13 @@ describe('MembersTab team roles', () => {
     expect(buttons(wrapper, 'Make member')).toHaveLength(1)
   })
 
-  it('offers no role action to a workspace manager who is not a system administrator', async () => {
+  it('offers no team binding action to a workspace manager who is not a system administrator', async () => {
     userState.isManager = false
     userState.profile = { managedWorkspaces: [{ id: 'dev-team' }] }
     const wrapper = await mountTab()
     expect(buttons(wrapper, 'Make manager')).toHaveLength(0)
     expect(buttons(wrapper, 'Make member')).toHaveLength(0)
+    expect(buttons(wrapper, 'Bind team')).toHaveLength(0)
     expect(wrapper.text()).toContain('Teams')
   })
 
@@ -194,6 +195,6 @@ describe('MembersTab team members', () => {
     await expandFirst(wrapper)
 
     expect(wrapper.text()).toContain('Member count: 12.')
-    expect(wrapper.text()).toContain('managers of workspaces that bind it as manager')
+    expect(wrapper.text()).toContain('managers of workspaces that bind it, and system administrators')
   })
 })

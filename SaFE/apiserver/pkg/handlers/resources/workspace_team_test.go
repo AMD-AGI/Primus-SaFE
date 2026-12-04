@@ -244,18 +244,19 @@ func TestUpdateWorkspaceTeams(t *testing.T) {
 		return callTeamsBody(ctx, h.UpdateWorkspaceTeams, user, workspace, body, "")
 	}
 
-	rsp := put("mgr", "ws-a", `{"add":[{"name":"t1"}]}`)
+	require.Equal(t, http.StatusForbidden, put("mgr", "ws-a", `{"add":[{"name":"t1"}]}`).Code, "a manager binds no team")
+	require.Equal(t, http.StatusForbidden, put("mgr", "ws-a", `{"add":[{"name":"t2","role":"manager"}]}`).Code)
+	require.Equal(t, http.StatusForbidden, put("mgr", "ws-b", `{"add":[{"name":"t1"}]}`).Code)
+
+	rsp := put("admin", "ws-a", `{"add":[{"name":"t1"}]}`)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	var got view.WorkspaceTeamsResponse
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
 	require.Equal(t, []v1.WorkspaceTeam{{Name: "t1", Role: v1.WorkspaceTeamMember}}, got.Teams)
-
-	require.Equal(t, http.StatusForbidden, put("mgr", "ws-a", `{"add":[{"name":"t2","role":"manager"}]}`).Code)
-	require.Equal(t, http.StatusForbidden, put("mgr", "ws-b", `{"add":[{"name":"t1"}]}`).Code)
 	require.Equal(t, http.StatusOK, put("admin", "ws-a", `{"add":[{"name":"t2","role":"manager"}]}`).Code)
 	require.Equal(t, http.StatusForbidden, put("mgr", "ws-a", `{"remove":["t2"]}`).Code)
 	require.Equal(t, http.StatusForbidden, put("mgr", "ws-a", `{"add":[{"name":"t2"}]}`).Code, "demoting a manager binding")
-	require.Equal(t, http.StatusOK, put("mgr", "ws-a", `{"remove":["t1"]}`).Code)
+	require.Equal(t, http.StatusOK, put("admin", "ws-a", `{"remove":["t1"]}`).Code)
 	require.Equal(t, []v1.WorkspaceTeam{{Name: "t2", Role: v1.WorkspaceTeamManager}}, boundTeams(t, h, "ws-a"))
 
 	for _, body := range []string{
@@ -269,29 +270,34 @@ func TestUpdateWorkspaceTeams(t *testing.T) {
 	}
 }
 
-// PATCH /workspaces/:name with teams, as a workspace manager: a member binding is allowed, a
-// manager binding and an access policy are refused.
+// PATCH /workspaces/:name with teams, as a workspace manager: any team binding and an access policy
+// are refused. A system administrator binds the team, and the manager may still change the rest.
 func TestPatchWorkspaceTeamsAsManager(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	wsA := genWorkspaceFixture("ws-a", "A")
 	wsA.TypeMeta = metav1.TypeMeta{Kind: v1.WorkspaceKind, APIVersion: v1.SchemeGroupVersion.String()}
 	h := newChartTeamsHandler(t, interceptor.Funcs{}, wsA,
+		genUserFixture("admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil),
 		genUserFixture("mgr", []v1.UserRole{v1.DefaultRole}, []string{"ws-a"}, []string{"ws-a"}))
 	useRecordedIdentity(t, "builtin", false)
 	ctx := context.Background()
 
-	rsp := callTeamsBody(ctx, h.PatchWorkspace, "mgr", "ws-a", `{"teams":[{"name":"t1"}]}`, "")
-	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	require.Equal(t, []v1.WorkspaceTeam{{Name: "t1"}}, boundTeams(t, h, "ws-a"))
 	for _, body := range []string{
+		`{"teams":[{"name":"t1"}]}`,
 		`{"teams":[{"name":"t1"},{"name":"t2","role":"manager"}]}`,
 		`{"accessPolicy":"approval"}`,
 	} {
-		rsp = callTeamsBody(ctx, h.PatchWorkspace, "mgr", "ws-a", body, "")
+		rsp := callTeamsBody(ctx, h.PatchWorkspace, "mgr", "ws-a", body, "")
 		require.Equal(t, http.StatusForbidden, rsp.Code, body+": "+rsp.Body.String())
 		require.Contains(t, rsp.Body.String(), authority.SystemAdminRequired, body)
 	}
+	require.Empty(t, boundTeams(t, h, "ws-a"))
+
+	rsp := callTeamsBody(ctx, h.PatchWorkspace, "admin", "ws-a", `{"teams":[{"name":"t1"}]}`, "")
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	require.Equal(t, []v1.WorkspaceTeam{{Name: "t1"}}, boundTeams(t, h, "ws-a"))
+	rsp = callTeamsBody(ctx, h.PatchWorkspace, "mgr", "ws-a", `{"teams":[{"name":"t1"}],"accessPolicy":"closed"}`, "")
+	require.Equal(t, http.StatusOK, rsp.Code, "the manager keeps the team and may send the current settings: "+rsp.Body.String())
 }
 
 // GET /users/:name/workspaces shows a workspace manager the workspaces of the target that the

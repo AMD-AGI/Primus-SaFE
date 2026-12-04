@@ -92,16 +92,15 @@ func teamOverlayCtx(userId string, teams []string, bound ...string) context.Cont
 	return extauth.WithOverlay(context.Background(), o)
 }
 
-// The members of a team are listed to system administrators, to its members and to managers of a
-// workspace that binds the team with the manager role. A plain member of such a workspace, a manager
-// of a workspace that binds the team with the member role, and a manager of an unrelated workspace
-// are refused.
+// The members of a team are listed to system administrators, to its members, and to the managers of a
+// workspace that binds the team, whatever the binding role. Plain members of that workspace and users of
+// an unrelated workspace are refused.
 func TestListTeamMembersAuthorization(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	bound := genWorkspaceFixture("ws-a", "A")
-	bound.Spec.Teams = []v1.WorkspaceTeam{{Name: "t1", Role: v1.WorkspaceTeamManager}}
+	bound.Spec.Teams = []v1.WorkspaceTeam{{Name: "t1"}}
 	selfBound := genWorkspaceFixture("ws-c", "C")
-	selfBound.Spec.Teams = []v1.WorkspaceTeam{{Name: "t1", Role: v1.WorkspaceTeamMember}}
+	selfBound.Spec.Teams = []v1.WorkspaceTeam{{Name: "t1", Role: v1.WorkspaceTeamManager}}
 	other := genWorkspaceFixture("ws-b", "B")
 	h := newChartTeamsHandler(t, interceptor.Funcs{}, bound, selfBound, other,
 		genUserFixture("admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil),
@@ -116,7 +115,8 @@ func TestListTeamMembersAuthorization(t *testing.T) {
 	ctx := context.Background()
 
 	allowed := map[string]context.Context{
-		"admin": ctx, "reader": ctx, "mgr": ctx, "teammate": teamOverlayCtx("teammate", []string{"t1"}, "ws-a"),
+		"admin": ctx, "reader": ctx, "mgr": ctx, "selfBinder": ctx,
+		"teammate": teamOverlayCtx("teammate", []string{"t1"}, "ws-a"),
 	}
 	for user, userCtx := range allowed {
 		rsp := callTeamsBody(userCtx, h.ListTeamMembers, user, "t1", "", "")
@@ -127,7 +127,7 @@ func TestListTeamMembersAuthorization(t *testing.T) {
 		require.Contains(t, rsp.Body.String(), `"items":[]`)
 	}
 	refused := map[string]context.Context{
-		"member": ctx, "outsider": ctx, "otherMgr": ctx, "selfBinder": ctx,
+		"member": ctx, "outsider": ctx, "otherMgr": ctx,
 		"teammate": teamOverlayCtx("teammate", []string{"t2"}, "ws-b"),
 	}
 	for user, userCtx := range refused {
@@ -136,6 +136,13 @@ func TestListTeamMembersAuthorization(t *testing.T) {
 	}
 	rsp := callTeamsBody(ctx, h.ListTeamMembers, "admin", "Bad_Team", "", "")
 	require.Equal(t, http.StatusBadRequest, rsp.Code)
+
+	// A team bound to no workspace is listed to system administrators only.
+	for user, want := range map[string]int{"admin": http.StatusOK, "reader": http.StatusOK,
+		"mgr": http.StatusForbidden, "selfBinder": http.StatusForbidden} {
+		rsp = callTeamsBody(ctx, h.ListTeamMembers, user, "unbound", "", "")
+		require.Equal(t, want, rsp.Code, user+": "+rsp.Body.String())
+	}
 }
 
 // A manager is refused the members of a team when the workspaces bound to the team cannot be listed.
@@ -205,7 +212,9 @@ func TestGenerateWorkspaceTeams(t *testing.T) {
 
 	req := newReq()
 	req.Teams = []v1.WorkspaceTeam{{Name: "t1"}, {Name: "t2", Role: v1.WorkspaceTeamMember}}
-	ws, err := h.generateWorkspace(ctx, user, req)
+	_, err := h.generateWorkspace(ctx, user, req)
+	require.True(t, commonerrors.IsForbidden(err), "a team binding needs a system administrator: %v", err)
+	ws, err := h.generateWorkspace(ctx, admin, req)
 	require.NoError(t, err)
 	require.Equal(t, req.Teams, ws.Spec.Teams)
 
@@ -290,7 +299,7 @@ func boundTeams(t *testing.T, h *Handler, name string) []v1.WorkspaceTeam {
 	return ws.Spec.Teams
 }
 
-func TestManagerBindingChanged(t *testing.T) {
+func TestTeamBindingChanged(t *testing.T) {
 	member := v1.WorkspaceTeam{Name: "t1"}
 	explicitMember := v1.WorkspaceTeam{Name: "t1", Role: v1.WorkspaceTeamMember}
 	manager := v1.WorkspaceTeam{Name: "t1", Role: v1.WorkspaceTeamManager}
@@ -301,17 +310,17 @@ func TestManagerBindingChanged(t *testing.T) {
 		want          bool
 	}{
 		{"nothing", nil, nil, false},
-		{"add member", nil, []v1.WorkspaceTeam{member}, false},
-		{"remove member", []v1.WorkspaceTeam{member}, nil, false},
+		{"add member", nil, []v1.WorkspaceTeam{member}, true},
+		{"remove member", []v1.WorkspaceTeam{member}, nil, true},
 		{"empty role equals member", []v1.WorkspaceTeam{member}, []v1.WorkspaceTeam{explicitMember}, false},
 		{"add manager", nil, []v1.WorkspaceTeam{manager}, true},
 		{"remove manager", []v1.WorkspaceTeam{manager}, nil, true},
 		{"promote", []v1.WorkspaceTeam{member}, []v1.WorkspaceTeam{manager}, true},
 		{"demote", []v1.WorkspaceTeam{manager}, []v1.WorkspaceTeam{member}, true},
-		{"manager kept, member added", []v1.WorkspaceTeam{other}, []v1.WorkspaceTeam{other, member}, false},
+		{"manager kept, member added", []v1.WorkspaceTeam{other}, []v1.WorkspaceTeam{other, member}, true},
 		{"duplicate keeps manager", []v1.WorkspaceTeam{manager}, []v1.WorkspaceTeam{member, manager}, false},
 	} {
-		require.Equal(t, tc.want, managerBindingChanged(tc.current, tc.next), tc.name)
+		require.Equal(t, tc.want, teamBindingChanged(tc.current, tc.next), tc.name)
 	}
 }
 
@@ -326,6 +335,7 @@ func TestUpdateTeamWorkspacesPreflightIsAllOrNothing(t *testing.T) {
 		},
 	}
 	h := newChartTeamsHandler(t, funcs, genWorkspaceFixture("ws-a", "A"), genWorkspaceFixture("ws-b", "B"),
+		genUserFixture("admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil),
 		genUserFixture("mgr", []v1.UserRole{v1.DefaultRole}, []string{"ws-a", "ws-b"}, []string{"ws-a", "ws-b"}))
 	ctx := context.Background()
 
@@ -336,6 +346,10 @@ func TestUpdateTeamWorkspacesPreflightIsAllOrNothing(t *testing.T) {
 	require.Empty(t, boundTeams(t, h, "ws-a"))
 
 	rsp = callTeamsBody(ctx, h.UpdateTeamWorkspaces, "mgr", "t1", `[{"workspace":"ws-a"},{"workspace":"ws-b"}]`, "")
+	require.Equal(t, http.StatusForbidden, rsp.Code, "a manager binds no team, even as member: "+rsp.Body.String())
+	require.Zero(t, writes)
+
+	rsp = callTeamsBody(ctx, h.UpdateTeamWorkspaces, "admin", "t1", `[{"workspace":"ws-a"},{"workspace":"ws-b"}]`, "")
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	require.Equal(t, 2, writes)
 }

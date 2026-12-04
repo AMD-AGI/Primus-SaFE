@@ -2,7 +2,7 @@
   <div v-loading="loading" :element-loading-text="$loadingText">
     <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
       <div class="flex items-center gap-2">
-        <el-button v-if="canEdit" type="primary" plain :icon="Plus" @click="bindVisible = true">
+        <el-button v-if="isAdmin" type="primary" plain :icon="Plus" @click="bindVisible = true">
           Bind team
         </el-button>
       </div>
@@ -88,7 +88,7 @@
             <el-text v-if="teamState[row.id]?.loading" type="info">Loading members...</el-text>
             <el-text v-else-if="teamState[row.id]?.forbidden" type="info">
               Member count: {{ row.memberCount ?? '-' }}. Only members of this team, managers of
-              workspaces that bind it as manager, and system administrators can see its members.
+              workspaces that bind it, and system administrators can see its members.
             </el-text>
             <el-text v-else-if="teamState[row.id]?.error" type="warning">
               {{ teamState[row.id].error }}
@@ -149,30 +149,21 @@
       <el-table-column label="Managers" min-width="200">
         <template #default="{ row }">{{ managerNames(row) }}</template>
       </el-table-column>
-      <el-table-column v-if="canEdit" label="Actions" :width="isAdmin ? 220 : 100" fixed="right">
+      <el-table-column v-if="isAdmin" label="Actions" width="220" fixed="right">
         <template #default="{ row }">
           <el-button
-            v-if="isAdmin"
             link
             type="primary"
             @click="onChangeTeamRole(row, row.role === 'manager' ? 'member' : 'manager')"
           >
             {{ row.role === 'manager' ? 'Make member' : 'Make manager' }}
           </el-button>
-          <el-tooltip
-            :content="
-              isAdmin || row.role === 'member'
-                ? 'Unbind'
-                : 'Only a system administrator can unbind a manager team'
-            "
-            placement="top"
-          >
+          <el-tooltip content="Unbind" placement="top">
             <el-button
               circle
               size="default"
               class="btn-danger-plain"
               :icon="Delete"
-              :disabled="!isAdmin && row.role !== 'member'"
               @click="onUnbindTeam(row)"
             />
           </el-tooltip>
@@ -252,7 +243,7 @@ const { sourceLabel } = useTeams()
 
 // System administrators manage every binding and the access policy.
 const isAdmin = computed(() => userStore.isManager)
-// A workspace manager may manage member-role bindings and directly granted users.
+// A workspace manager manages directly granted users; team bindings need a system administrator.
 const canEdit = computed(
   () =>
     isAdmin.value ||

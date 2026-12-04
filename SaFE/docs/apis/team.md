@@ -66,7 +66,7 @@ List the members of one team.
 |-----------|-------------|
 | TeamId | Team id, a DNS-1123 label (400 otherwise) |
 
-**Permission Requirements**: system administrators, members of the team (the teams the caller's identity reports for the request), and callers with update rights on at least one workspace that binds the team with the `manager` role; anyone else gets 403. Not available to delegated tokens.
+**Permission Requirements**: system administrators, members of the team (the teams the caller's identity reports for the request), and managers of at least one workspace that binds the team, whatever the binding role; anyone else gets 403, including plain members of such a workspace. A team bound to no workspace is listed to system administrators only. Not available to delegated tokens.
 
 **Response Example**:
 
@@ -119,7 +119,7 @@ Bind one team to several workspaces at once.
 
 At least one entry is required, and a workspace may be named only once (400 otherwise).
 
-**Permission Requirements**: for each entry, the rules of "Update Workspace Teams" in the [Workspace API](./workspace.md#7-update-workspace-teams): update right on the workspace, and a system administrator for any change to a `manager` binding. Not available to delegated tokens.
+**Permission Requirements**: for each entry, the rules of "Update Workspace Teams" in the [Workspace API](./workspace.md#7-update-workspace-teams): update right on the workspace, and a system administrator for any change to a team binding. Not available to delegated tokens.
 
 Every entry is checked before anything is written, so a refused entry leaves all workspaces unchanged. When writing an entry fails, the bindings this request wrote are restored where no other request changed them since, and the error is returned. When something cannot be restored, the error message ends with "the team <id> stayed bound to: <workspace> (<role>), ...".
 
