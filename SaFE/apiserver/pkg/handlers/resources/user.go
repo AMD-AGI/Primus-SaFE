@@ -512,7 +512,9 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 	}
 
 	if err = backoff.ConflictRetry(func() error {
+		held := slices.Clone(commonuser.GetWorkspace(targetUser))
 		applyUserPatch(targetUser, req)
+		h.grantDefaultForNewWorkspaces(c.Request.Context(), held, targetUser, req)
 		if innerError := h.Update(c.Request.Context(), targetUser); innerError == nil {
 			return nil
 		} else {
@@ -547,21 +549,27 @@ func workspaceOnlyQos(qos *v1.UserQos) *v1.UserQos {
 	return copied
 }
 
-// gainsWorkspace reports whether after holds a workspace that before does not.
-func gainsWorkspace(before, after []string) bool {
-	for _, w := range after {
-		if !slices.Contains(before, w) {
-			return true
+// grantDefaultForNewWorkspaces adds the default role to a user who holds an existing workspace that
+// the user did not hold in before. A patch that sets the roles keeps them as given.
+func (h *Handler) grantDefaultForNewWorkspaces(ctx context.Context, before []string,
+	user *v1.User, req *view.PatchUserRequest) {
+	if req.Roles != nil || user == nil {
+		return
+	}
+	for _, w := range commonuser.GetWorkspace(user) {
+		if slices.Contains(before, w) {
+			continue
+		}
+		if err := h.Get(ctx, client.ObjectKey{Name: w}, &v1.Workspace{}); err == nil {
+			commonuser.AddDefaultRole(user)
+			return
 		}
 	}
-	return false
 }
 
 // applyUserPatch updates the target user with values from the patch request.
-// Only modifies fields that are present in the request. A patch that gives the user a workspace
-// it did not hold, and does not set the roles, adds the default role.
+// Only modifies fields that are present in the request.
 func applyUserPatch(targetUser *v1.User, req *view.PatchUserRequest) {
-	heldWorkspaces := slices.Clone(commonuser.GetWorkspace(targetUser))
 	if req.Workspaces != nil {
 		commonuser.AssignWorkspace(targetUser, *req.Workspaces...)
 	}
@@ -575,8 +583,6 @@ func applyUserPatch(targetUser *v1.User, req *view.PatchUserRequest) {
 	}
 	if req.Roles != nil {
 		targetUser.Spec.Roles = *req.Roles
-	} else if gainsWorkspace(heldWorkspaces, commonuser.GetWorkspace(targetUser)) {
-		commonuser.AddDefaultRole(targetUser)
 	}
 	if req.RestrictedType != nil {
 		targetUser.Spec.RestrictedType = *req.RestrictedType
