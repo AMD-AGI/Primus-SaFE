@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -22,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
@@ -670,4 +672,37 @@ func TestApplyUserPatchWorkspaceDelta(t *testing.T) {
 	req = &view.PatchUserRequest{AddWorkspaces: &[]string{"b"}, RemoveWorkspaces: &[]string{"z"}}
 	applyUserPatch(user, req)
 	testifyassert.ElementsMatch(t, []string{"b", "c", "d"}, commonuser.GetWorkspace(user))
+}
+
+// A patch that gives the user an existing workspace it did not hold adds the default role, unless the patch
+// sets the roles or the user is a system administrator. Removing or re-adding a workspace, and adding a
+// workspace that does not exist, add no role.
+func TestGrantDefaultForNewWorkspaces(t *testing.T) {
+	h := newChartTeamsHandler(t, interceptor.Funcs{}, genWorkspaceFixture("a", "A"), genWorkspaceFixture("b", "B"))
+	selfRead := func(workspaces ...string) *v1.User {
+		u := &v1.User{Spec: v1.UserSpec{Roles: []v1.UserRole{v1.SelfReadRole}}}
+		commonuser.AddWorkspace(u, workspaces...)
+		return u
+	}
+	cases := []struct {
+		name string
+		user *v1.User
+		req  *view.PatchUserRequest
+		want []v1.UserRole
+	}{
+		{"add", selfRead("a"), &view.PatchUserRequest{AddWorkspaces: &[]string{"b"}}, []v1.UserRole{v1.SelfReadRole, v1.DefaultRole}},
+		{"assign", selfRead(), &view.PatchUserRequest{Workspaces: &[]string{"a"}}, []v1.UserRole{v1.SelfReadRole, v1.DefaultRole}},
+		{"re-add", selfRead("a"), &view.PatchUserRequest{AddWorkspaces: &[]string{"a"}}, []v1.UserRole{v1.SelfReadRole}},
+		{"remove", selfRead("a"), &view.PatchUserRequest{RemoveWorkspaces: &[]string{"a"}}, []v1.UserRole{v1.SelfReadRole}},
+		{"missing workspace", selfRead(), &view.PatchUserRequest{AddWorkspaces: &[]string{"ghost"}}, []v1.UserRole{v1.SelfReadRole}},
+		{"explicit roles", selfRead(), &view.PatchUserRequest{AddWorkspaces: &[]string{"a"}, Roles: &[]v1.UserRole{v1.SelfReadRole}}, []v1.UserRole{v1.SelfReadRole}},
+		{"system admin", &v1.User{Spec: v1.UserSpec{Roles: []v1.UserRole{v1.SystemAdminRole}}}, &view.PatchUserRequest{AddWorkspaces: &[]string{"a"}}, []v1.UserRole{v1.SystemAdminRole}},
+		{"holds default", &v1.User{Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}, &view.PatchUserRequest{AddWorkspaces: &[]string{"a"}}, []v1.UserRole{v1.DefaultRole}},
+	}
+	for _, tc := range cases {
+		held := slices.Clone(commonuser.GetWorkspace(tc.user))
+		applyUserPatch(tc.user, tc.req)
+		h.grantDefaultForNewWorkspaces(context.Background(), held, tc.user, tc.req)
+		testifyassert.Equal(t, tc.want, tc.user.Spec.Roles, tc.name)
+	}
 }

@@ -515,8 +515,7 @@ func (h *Handler) grantWorkspaceAccess(ctx context.Context, userId, workspace st
 			return err
 		}
 		changed := commonuser.AddWorkspace(user, workspace)
-		if !user.IsSystemAdmin() && !v1.IsContainRole(user.Spec.Roles, v1.DefaultRole) {
-			user.Spec.Roles = append(user.Spec.Roles, v1.DefaultRole)
+		if commonuser.AddDefaultRole(user) {
 			changed = true
 		}
 		if !changed {

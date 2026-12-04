@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"time"
 
@@ -511,7 +512,9 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 	}
 
 	if err = backoff.ConflictRetry(func() error {
+		held := slices.Clone(commonuser.GetWorkspace(targetUser))
 		applyUserPatch(targetUser, req)
+		h.grantDefaultForNewWorkspaces(c.Request.Context(), held, targetUser, req)
 		if innerError := h.Update(c.Request.Context(), targetUser); innerError == nil {
 			return nil
 		} else {
@@ -544,6 +547,24 @@ func workspaceOnlyQos(qos *v1.UserQos) *v1.UserQos {
 		copied.Workspaces[id] = scope
 	}
 	return copied
+}
+
+// grantDefaultForNewWorkspaces adds the default role to a user who holds an existing workspace that
+// the user did not hold in before. A patch that sets the roles keeps them as given.
+func (h *Handler) grantDefaultForNewWorkspaces(ctx context.Context, before []string,
+	user *v1.User, req *view.PatchUserRequest) {
+	if req.Roles != nil || user == nil {
+		return
+	}
+	for _, w := range commonuser.GetWorkspace(user) {
+		if slices.Contains(before, w) {
+			continue
+		}
+		if err := h.Get(ctx, client.ObjectKey{Name: w}, &v1.Workspace{}); err == nil {
+			commonuser.AddDefaultRole(user)
+			return
+		}
+	}
 }
 
 // applyUserPatch updates the target user with values from the patch request.

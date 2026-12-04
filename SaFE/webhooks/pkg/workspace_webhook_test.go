@@ -375,6 +375,27 @@ func TestMutateManagers_AddManager(t *testing.T) {
 	assert.Equal(t, commonuser.HasWorkspaceManagedRight(updated, "ws1"), true)
 }
 
+// A manager added to a workspace receives the default role; a system administrator keeps its role alone.
+func TestMutateManagers_AddManagerGrantsDefaultRole(t *testing.T) {
+	ctx := context.TODO()
+	scheme := newSchemeForWebhookTests(t)
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&v1.User{ObjectMeta: metav1.ObjectMeta{Name: "u1"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.SelfReadRole}}},
+		&v1.User{ObjectMeta: metav1.ObjectMeta{Name: "admin"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.SystemAdminRole}}},
+	).Build()
+
+	m := &WorkspaceMutator{Client: k8sClient}
+	oldWs := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws1"}}
+	newWs := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws1"}, Spec: v1.WorkspaceSpec{Managers: []string{"u1", "admin"}}}
+	assert.NilError(t, m.mutateManagers(ctx, oldWs, newWs))
+
+	u1, admin := &v1.User{}, &v1.User{}
+	assert.NilError(t, k8sClient.Get(ctx, client.ObjectKey{Name: "u1"}, u1))
+	assert.NilError(t, k8sClient.Get(ctx, client.ObjectKey{Name: "admin"}, admin))
+	assert.DeepEqual(t, []v1.UserRole{v1.SelfReadRole, v1.DefaultRole}, u1.Spec.Roles)
+	assert.DeepEqual(t, []v1.UserRole{v1.SystemAdminRole}, admin.Spec.Roles)
+}
+
 func TestMutateManagers_RemoveManager(t *testing.T) {
 	ctx := context.TODO()
 	scheme := newSchemeForWebhookTests(t)
