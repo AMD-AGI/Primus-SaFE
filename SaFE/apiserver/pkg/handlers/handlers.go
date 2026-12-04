@@ -129,7 +129,7 @@ func InitHttpHandlers(_ context.Context, mgr ctrlruntime.Manager) (*gin.Engine, 
 
 	// Initialize email relay handlers (only when DB is enabled)
 	if commonconfig.IsDBEnable() {
-		emailRelayHandler, err := emailrelayhandlers.NewHandler()
+		emailRelayHandler, err := emailrelayhandlers.NewHandler(authority.NewAccessController(mgr.GetClient()))
 		if err != nil {
 			klog.Warningf("Email relay handler initialization skipped: %v", err)
 		} else {

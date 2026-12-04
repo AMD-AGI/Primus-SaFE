@@ -9,22 +9,28 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/time/rate"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
 
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	apimetrics "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/metrics"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbClient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	dbModel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/channel"
 )
 
@@ -43,16 +49,57 @@ type emailOutboxStore interface {
 	ResetStaleDispatched(ctx context.Context, olderThan time.Duration) (int64, error)
 }
 
+const (
+	// maxSubmitBodyBytes bounds the request body of the submit route.
+	maxSubmitBodyBytes = 1 << 20
+	// maxSubmitRecipients bounds the recipients of one submitted e-mail.
+	maxSubmitRecipients = 50
+	// maxSubmitSubjectLength bounds the subject of one submitted e-mail, in characters.
+	maxSubmitSubjectLength = 512
+	// submitUserRate and submitUserBurst bound the submissions of each user to 60 per minute.
+	submitUserRate  = rate.Limit(1)
+	submitUserBurst = 60
+)
+
 type Handler struct {
-	dbClient emailOutboxStore
+	dbClient         emailOutboxStore
+	accessController *authority.AccessController
+	submitLimiters   *userLimiters
 }
 
-func NewHandler() (*Handler, error) {
+// NewHandler returns the e-mail relay handler; accessController authorizes the users that call it.
+func NewHandler(accessController *authority.AccessController) (*Handler, error) {
 	client := dbClient.NewClient()
 	if client == nil {
 		return nil, fmt.Errorf("database client not available for email relay handler")
 	}
-	return &Handler{dbClient: client}, nil
+	return &Handler{dbClient: client, accessController: accessController, submitLimiters: newUserLimiters()}, nil
+}
+
+// userLimiters holds one submission rate limiter per user.
+type userLimiters struct {
+	mu       sync.Mutex
+	limiters map[string]*rate.Limiter
+}
+
+// newUserLimiters returns an empty set of per-user limiters.
+func newUserLimiters() *userLimiters {
+	return &userLimiters{limiters: map[string]*rate.Limiter{}}
+}
+
+// allow reports whether the user may submit one more e-mail now. A nil set allows every submission.
+func (l *userLimiters) allow(userId string) bool {
+	if l == nil {
+		return true
+	}
+	l.mu.Lock()
+	limiter, ok := l.limiters[userId]
+	if !ok {
+		limiter = rate.NewLimiter(submitUserRate, submitUserBurst)
+		l.limiters[userId] = limiter
+	}
+	l.mu.Unlock()
+	return limiter.Allow()
 }
 
 // Stream handles the SSE long-connection for relaying pending emails.
@@ -211,9 +258,20 @@ type SubmitRequest struct {
 
 // Submit allows external services (e.g., Lens) to push emails into the outbox.
 // POST /api/v1/email-relay/submit
+// A request authenticated as a user is rate limited per user; a service token is not.
 func (h *Handler) Submit(c *gin.Context) {
+	if userId := c.GetString(common.UserId); userId != "" && !h.submitLimiters.allow(userId) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many e-mail submissions, retry later"})
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSubmitBodyBytes)
 	bodyBytes, err := io.ReadAll(c.Request.Body)
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": fmt.Sprintf("request body exceeds %d bytes", maxSubmitBodyBytes)})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to read request body"})
 		return
 	}
@@ -227,6 +285,14 @@ func (h *Handler) Submit(c *gin.Context) {
 
 	if len(req.Recipients) == 0 || req.Subject == "" || req.Content == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "recipients, subject, and content are required"})
+		return
+	}
+	if len(req.Recipients) > maxSubmitRecipients {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("at most %d recipients are allowed", maxSubmitRecipients)})
+		return
+	}
+	if utf8.RuneCountInString(req.Subject) > maxSubmitSubjectLength {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("the subject exceeds %d characters", maxSubmitSubjectLength)})
 		return
 	}
 
@@ -294,8 +360,10 @@ func (h *Handler) AuthorizeSubmit() gin.HandlerFunc {
 
 // AuthorizeRelay returns a middleware that accepts either:
 //   - X-Internal-Token header (service-to-service)
-//   - Authorization: Bearer <api-key> (SaFE API key)
-//   - SaFE user session token (Cookie)
+//   - Authorization: Bearer <api-key> (SaFE API key) of a system administrator
+//   - SaFE user session token (Cookie) of a system administrator
+//
+// A read-only system administrator is refused: streaming dispatches the outbox entries.
 func (h *Handler) AuthorizeRelay() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Try internal token first (service-to-service, e.g. Lens -> SaFE)
@@ -320,6 +388,21 @@ func (h *Handler) AuthorizeRelay() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+		if err = h.authorizeSystemAdmin(c); err != nil {
+			apiutils.AbortWithApiError(c, err)
+			return
+		}
 		c.Next()
 	}
+}
+
+// authorizeSystemAdmin refuses an authenticated user who is not a system administrator.
+func (h *Handler) authorizeSystemAdmin(c *gin.Context) error {
+	if h.accessController == nil {
+		return commonerrors.NewForbidden(authority.SystemAdminRequired)
+	}
+	return h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
+		Context: c.Request.Context(),
+		UserId:  c.GetString(common.UserId),
+	}, false)
 }
