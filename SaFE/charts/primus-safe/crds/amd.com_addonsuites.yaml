@@ -427,11 +427,9 @@ spec:
                             type: string
                           phase:
                             type: string
-                          retries:
-                            description: Retries used since the last success.
-                            format: int32
-                            type: integer
                           startedAt:
+                            description: StartedAt is when the current install, upgrade
+                              or wait began.
                             format: date-time
                             type: string
                           version:
