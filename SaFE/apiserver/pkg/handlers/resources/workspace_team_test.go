@@ -112,8 +112,9 @@ func useIdentityServer(t *testing.T, handler http.HandlerFunc) {
 	}})
 }
 
-// The member endpoints answer an error, not an empty list, when the identity service refuses the
-// call or fails: 502 for a refusal, 503 for a failure.
+// When the identity service refuses the call or fails, the team member endpoint answers an error, not
+// an empty list: 502 for a refusal, 503 for a failure. The workspace member endpoint still answers,
+// with the bound teams by id and role only and teamsUnavailable set.
 func TestMemberEndpointsReportIdentityFailures(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	wsA := genWorkspaceFixture("ws-a", "A")
@@ -130,7 +131,11 @@ func TestMemberEndpointsReportIdentityFailures(t *testing.T) {
 		require.Equal(t, want, rsp.Code, "%d: %s", status, rsp.Body.String())
 		identity.ResetTeamsCache()
 		rsp = callTeamsBody(context.Background(), h.ListWorkspaceMembers, "admin", "ws-a", "", "")
-		require.Equal(t, want, rsp.Code, "%d: %s", status, rsp.Body.String())
+		require.Equal(t, http.StatusOK, rsp.Code, "%d: %s", status, rsp.Body.String())
+		var got view.WorkspaceMembersResponse
+		require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
+		require.Equal(t, []view.WorkspaceMemberTeam{{Id: "t1", Role: v1.WorkspaceTeamMember, Source: "team:t1"}}, got.Teams)
+		require.True(t, got.TeamsUnavailable, "%d", status)
 	}
 }
 

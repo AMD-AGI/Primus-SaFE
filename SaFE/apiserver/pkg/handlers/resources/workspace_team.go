@@ -453,10 +453,7 @@ func (h *Handler) listWorkspaceMembers(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	teams, err := h.boundTeamMembers(ctx, workspace)
-	if err != nil {
-		return nil, err
-	}
+	teams, teamsAvailable := h.boundTeamMembers(ctx, workspace)
 	importantUsers, nonMembers, err := h.importantWorkspaceUsers(ctx, workspace.Name)
 	if err != nil {
 		return nil, err
@@ -464,6 +461,7 @@ func (h *Handler) listWorkspaceMembers(c *gin.Context) (interface{}, error) {
 	return &view.WorkspaceMembersResponse{
 		Users:               users,
 		Teams:               teams,
+		TeamsUnavailable:    !teamsAvailable,
 		Groups:              groupWorkspaceMembers(workspace.Name),
 		ImportantUsers:      importantUsers,
 		ImportantNonMembers: nonMembers,
@@ -505,11 +503,15 @@ func (h *Handler) directWorkspaceMembers(ctx context.Context, workspace *v1.Work
 
 // boundTeamMembers returns the teams bound to the workspace with the display data the identity
 // service has for them. A team the service does not know is returned with its id and role only.
-func (h *Handler) boundTeamMembers(ctx context.Context, workspace *v1.Workspace) ([]view.WorkspaceMemberTeam, error) {
+// When the service cannot be reached, every team is returned with its id and role only and the
+// second result is false.
+func (h *Handler) boundTeamMembers(ctx context.Context, workspace *v1.Workspace) ([]view.WorkspaceMemberTeam, bool) {
 	ids := teamNames(workspace)
+	available := true
 	display, err := h.lookupTeamDisplay(ctx, ids)
 	if err != nil {
-		return nil, err
+		klog.Warningf("list the teams of workspace %s without identity data: %v", workspace.Name, err)
+		display, available = nil, false
 	}
 	result := []view.WorkspaceMemberTeam{}
 	for _, id := range ids {
@@ -527,7 +529,7 @@ func (h *Handler) boundTeamMembers(ctx context.Context, workspace *v1.Workspace)
 		}
 		result = append(result, item)
 	}
-	return result, nil
+	return result, available
 }
 
 // groupWorkspaceMembers returns the platform groups whose mapping names the workspace. The mappings
