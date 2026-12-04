@@ -69,7 +69,7 @@ func (v *AddonValidator) checkSuiteNames(ctx context.Context, addon *v1.Addon) e
 		suite := &suites.Items[i]
 		var service string
 		for j := range suite.Spec.Services {
-			if v1.SuiteAddonName(cluster, suite.Spec.Services[j].Name) == addon.Name {
+			if v1.SuiteAddonName(cluster, suite.Name, suite.Spec.Services[j].Name) == addon.Name {
 				service = suite.Spec.Services[j].Name
 				break
 			}

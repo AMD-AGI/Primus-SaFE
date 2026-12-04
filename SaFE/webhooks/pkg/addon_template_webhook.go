@@ -8,7 +8,6 @@ package webhooks
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
@@ -73,7 +72,7 @@ type AddOnTemplateValidator struct {
 }
 
 // Handle validates addon template resources on create and update operations.
-func (v *AddOnTemplateValidator) Handle(ctx context.Context, req admission.Request) admission.Response {
+func (v *AddOnTemplateValidator) Handle(_ context.Context, req admission.Request) admission.Response {
 	addon := &v1.AddonTemplate{}
 	var err error
 	switch req.Operation {
@@ -84,10 +83,7 @@ func (v *AddOnTemplateValidator) Handle(ctx context.Context, req admission.Reque
 		if !addon.GetDeletionTimestamp().IsZero() {
 			break
 		}
-		if err = v.validate(addon); err != nil {
-			break
-		}
-		err = v.checkSuiteNames(ctx, addon)
+		err = v.validate(addon)
 	default:
 	}
 	if err != nil {
@@ -103,26 +99,6 @@ func (v *AddOnTemplateValidator) validate(addon *v1.AddonTemplate) error {
 	}
 	if err := validateDisplayName(v1.GetDisplayName(addon), ""); err != nil {
 		return err
-	}
-	return nil
-}
-
-// checkSuiteNames rejects a default AddonTemplate whose component is a service of an AddonSuite: its default
-// Addons, <cluster>-<component>, would take the names the suite generates.
-func (v *AddOnTemplateValidator) checkSuiteNames(ctx context.Context, template *v1.AddonTemplate) error {
-	if !v1.HasLabel(template, v1.AddonDefaultLabel) || v1.HasLabel(template, v1.AddonSuiteLabel) {
-		return nil
-	}
-	component := v1.AddonTemplateComponent(template.Name)
-	suites := &v1.AddonSuiteList{}
-	if err := v.List(ctx, suites); err != nil {
-		return err
-	}
-	for i := range suites.Items {
-		if suites.Items[i].Spec.Service(component) != nil {
-			return commonerrors.NewBadRequest(fmt.Sprintf(
-				"default component %s is a service of AddonSuite %s, so their Addons would collide", component, suites.Items[i].Name))
-		}
 	}
 	return nil
 }

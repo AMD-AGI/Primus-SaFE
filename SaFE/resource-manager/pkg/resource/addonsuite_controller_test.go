@@ -224,9 +224,9 @@ func TestSuiteInstallsInDependencyOrder(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"dataplane-postgres.1.0.0", "dataplane-victoriametrics.1.0.0", "dataplane-telemetry-gateway.1.0.0", "dataplane-rdma-exporter.1.0.0",
 	}, st.templateNames())
-	assert.ElementsMatch(t, []string{"c1-postgres", "c1-victoriametrics", "c2-postgres", "c2-victoriametrics"}, st.addonNames())
+	assert.ElementsMatch(t, []string{"c1.dataplane.postgres", "c1.dataplane.victoriametrics", "c2.dataplane.postgres", "c2.dataplane.victoriametrics"}, st.addonNames())
 
-	vm := st.addon("c1-victoriametrics")
+	vm := st.addon("c1.dataplane.victoriametrics")
 	assert.Equal(t, "dataplane", vm.Labels[v1.AddonSuiteLabel])
 	assert.Equal(t, "false", vm.Labels[v1.AddonAutoUpgradeLabel])
 	assert.Equal(t, "victoriametrics", vm.Spec.AddonSource.HelmRepository.ReleaseName)
@@ -247,12 +247,12 @@ func TestSuiteInstallsInDependencyOrder(t *testing.T) {
 
 	// Deployed but its Pods are not ready yet: still installing, and its dependents wait.
 	st.prober.notReady["c1/postgres"] = "pod postgres-0 is not ready"
-	for _, a := range []string{"c1-postgres", "c1-victoriametrics", "c2-postgres", "c2-victoriametrics"} {
+	for _, a := range []string{"c1.dataplane.postgres", "c1.dataplane.victoriametrics", "c2.dataplane.postgres", "c2.dataplane.victoriametrics"} {
 		st.deploy(a)
 	}
 	st.reconcile()
-	assert.Nil(t, st.addon("c1-telemetry-gateway"))
-	assert.NotNil(t, st.addon("c2-telemetry-gateway"))
+	assert.Nil(t, st.addon("c1.dataplane.telemetry-gateway"))
+	assert.NotNil(t, st.addon("c2.dataplane.telemetry-gateway"))
 	assert.Equal(t, "pod postgres-0 is not ready", serviceStatus(st.suite(), "c1", "postgres").Message)
 
 	delete(st.prober.notReady, "c1/postgres")
@@ -276,12 +276,12 @@ func TestSuiteMaxParallel(t *testing.T) {
 	st := newSuiteTest(t, suiteCluster("c1"), suite)
 	st.reconcile()
 	st.reconcile()
-	assert.ElementsMatch(t, []string{"c1-a", "c1-b"}, st.addonNames())
+	assert.ElementsMatch(t, []string{"c1.dataplane.a", "c1.dataplane.b"}, st.addonNames())
 	assert.Equal(t, "waiting for a free slot (2 services at a time)", serviceStatus(st.suite(), "c1", "c").Message)
 
-	st.deploy("c1-a")
+	st.deploy("c1.dataplane.a")
 	st.reconcile()
-	assert.ElementsMatch(t, []string{"c1-a", "c1-b", "c1-c"}, st.addonNames())
+	assert.ElementsMatch(t, []string{"c1.dataplane.a", "c1.dataplane.b", "c1.dataplane.c"}, st.addonNames())
 }
 
 func TestSuiteUpgradesOneClusterAtATime(t *testing.T) {
@@ -292,18 +292,18 @@ func TestSuiteUpgradesOneClusterAtATime(t *testing.T) {
 
 	st.update(func(s *v1.AddonSuite) { s.Spec.Services[1].Chart.Version = "1.1.0" })
 	st.reconcile()
-	assert.Equal(t, "dataplane-victoriametrics.1.1.0", st.addon("c2-victoriametrics").Spec.AddonSource.HelmRepository.Template.Name)
-	assert.Equal(t, "dataplane-victoriametrics.1.0.0", st.addon("c1-victoriametrics").Spec.AddonSource.HelmRepository.Template.Name)
+	assert.Equal(t, "dataplane-victoriametrics.1.1.0", st.addon("c2.dataplane.victoriametrics").Spec.AddonSource.HelmRepository.Template.Name)
+	assert.Equal(t, "dataplane-victoriametrics.1.0.0", st.addon("c1.dataplane.victoriametrics").Spec.AddonSource.HelmRepository.Template.Name)
 	s := st.suite()
 	assert.Equal(t, v1.SuiteClusterUpgrading, clusterStatus(s, "c2").Phase)
 	assert.Equal(t, "the upgrade waits for the clusters before this one", serviceStatus(s, "c1", "victoriametrics").Message)
 	assert.Contains(t, st.templateNames(), "dataplane-victoriametrics.1.0.0", "the old template is still in use")
 
-	st.deploy("c2-victoriametrics")
+	st.deploy("c2.dataplane.victoriametrics")
 	st.reconcile()
-	assert.Equal(t, "dataplane-victoriametrics.1.1.0", st.addon("c1-victoriametrics").Spec.AddonSource.HelmRepository.Template.Name)
+	assert.Equal(t, "dataplane-victoriametrics.1.1.0", st.addon("c1.dataplane.victoriametrics").Spec.AddonSource.HelmRepository.Template.Name)
 
-	st.deploy("c1-victoriametrics")
+	st.deploy("c1.dataplane.victoriametrics")
 	st.reconcile()
 	assert.True(t, meta.IsStatusConditionTrue(st.suite().Status.Conditions, v1.AddonSuiteConditionReady))
 	assert.NotContains(t, st.templateNames(), "dataplane-victoriametrics.1.0.0")
@@ -314,7 +314,9 @@ func TestSuiteRetriesAFailedService(t *testing.T) {
 	st := newSuiteTest(t, suiteCluster("c1"), testSuite("c1"))
 	st.reconcile()
 	st.reconcile()
-	fail := func() { st.setAddonStatus("c1-postgres", func(a *v1.Addon) { a.Status.Phase = v1.AddonError }) }
+	fail := func() {
+		st.setAddonStatus("c1.dataplane.postgres", func(a *v1.Addon) { a.Status.Phase = v1.AddonError })
+	}
 	fail()
 	st.reconcile()
 	pg := serviceStatus(st.suite(), "c1", "postgres")
@@ -332,7 +334,7 @@ func TestSuiteRetriesAFailedService(t *testing.T) {
 		pg = serviceStatus(st.suite(), "c1", "postgres")
 		assert.Equal(t, v1.SuiteServiceInstalling, pg.Phase)
 		assert.Equal(t, retry, pg.Retries)
-		assert.NotEmpty(t, st.addon("c1-postgres").Annotations[v1.AddonSuiteRetriedAtAnnotation])
+		assert.NotEmpty(t, st.addon("c1.dataplane.postgres").Annotations[v1.AddonSuiteRetriedAtAnnotation])
 
 		// Within the grace period the old failure does not count yet.
 		st.now = st.now.Add(suiteRetryGrace / 2)
@@ -371,9 +373,9 @@ func TestSuiteUsesTheHealthyCondition(t *testing.T) {
 	st := newSuiteTest(t, suiteCluster("c1"), suite)
 	st.reconcile()
 	st.reconcile()
-	st.deploy("c1-postgres")
+	st.deploy("c1.dataplane.postgres")
 	setHealthy := func(status metav1.ConditionStatus) {
-		st.setAddonStatus("c1-postgres", func(a *v1.Addon) {
+		st.setAddonStatus("c1.dataplane.postgres", func(a *v1.Addon) {
 			meta.SetStatusCondition(&a.Status.Conditions, metav1.Condition{Type: v1.AddonConditionHealthy, Status: status, Reason: "Probe", Message: "db down"})
 		})
 	}
@@ -407,9 +409,9 @@ func TestSuiteUninstallsInReverseOrder(t *testing.T) {
 	require.NoError(t, st.r.Delete(context.Background(), st.suite()))
 
 	st.reconcile()
-	assert.ElementsMatch(t, []string{"c1-postgres", "c1-victoriametrics", "c1-telemetry-gateway"}, st.addonNames())
+	assert.ElementsMatch(t, []string{"c1.dataplane.postgres", "c1.dataplane.victoriametrics", "c1.dataplane.telemetry-gateway"}, st.addonNames())
 	st.reconcile()
-	assert.ElementsMatch(t, []string{"c1-postgres", "c1-victoriametrics"}, st.addonNames())
+	assert.ElementsMatch(t, []string{"c1.dataplane.postgres", "c1.dataplane.victoriametrics"}, st.addonNames())
 	st.reconcile()
 	assert.Empty(t, st.addonNames())
 	st.reconcile()
@@ -441,7 +443,7 @@ func TestSuitePurgesDataItIsAskedTo(t *testing.T) {
 	assert.Empty(t, st.addonNames())
 	assert.Equal(t, []string{"c1/primus-safe-dataplane/postgres"}, st.prober.purged)
 	require.Len(t, st.prober.addonsAtPurge, 1)
-	assert.Contains(t, st.prober.addonsAtPurge[0], "c1-postgres", "the claims go before the Addon")
+	assert.Contains(t, st.prober.addonsAtPurge[0], "c1.dataplane.postgres", "the claims go before the Addon")
 }
 
 func TestSuiteKeepsTheAddonWhenPurgingFails(t *testing.T) {
@@ -454,7 +456,7 @@ func TestSuiteKeepsTheAddonWhenPurgingFails(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		_, _ = st.r.Reconcile(context.Background(), ctrlruntime.Request{NamespacedName: types.NamespacedName{Name: "dataplane"}})
 	}
-	assert.Equal(t, []string{"c1-postgres"}, st.addonNames(), "postgres stays so that the purge is retried")
+	assert.Equal(t, []string{"c1.dataplane.postgres"}, st.addonNames(), "postgres stays so that the purge is retried")
 	st.prober.purgeErr = nil
 	st.reconcile()
 	assert.Empty(t, st.addonNames())
@@ -471,8 +473,8 @@ func TestSuiteServiceDisabledOnACluster(t *testing.T) {
 			Services: []v1.SuiteServiceOverride{{Name: "rdma-exporter", Enabled: &off}}}}
 	})
 	st.reconcile()
-	assert.Nil(t, st.addon("c2-rdma-exporter"))
-	assert.NotNil(t, st.addon("c1-rdma-exporter"))
+	assert.Nil(t, st.addon("c2.dataplane.rdma-exporter"))
+	assert.NotNil(t, st.addon("c1.dataplane.rdma-exporter"))
 	st.reconcile()
 	assert.Equal(t, v1.SuiteServiceDisabled, serviceStatus(st.suite(), "c2", "rdma-exporter").Phase)
 	assert.Equal(t, v1.SuiteClusterReady, clusterStatus(st.suite(), "c2").Phase)
@@ -482,23 +484,23 @@ func TestSuiteServiceDisabledOnACluster(t *testing.T) {
 	cs := clusterStatus(st.suite(), "c2")
 	require.NotNil(t, cs)
 	assert.Equal(t, v1.SuiteClusterUninstalling, cs.Phase)
-	assert.Nil(t, st.addon("c2-telemetry-gateway"), "telemetry-gateway goes first: nothing on c2 depends on it any more")
-	assert.NotNil(t, st.addon("c2-postgres"))
+	assert.Nil(t, st.addon("c2.dataplane.telemetry-gateway"), "telemetry-gateway goes first: nothing on c2 depends on it any more")
+	assert.NotNil(t, st.addon("c2.dataplane.postgres"))
 	st.reconcile()
 	st.reconcile()
 	assert.Nil(t, clusterStatus(st.suite(), "c2"))
-	assert.ElementsMatch(t, []string{"c1-postgres", "c1-victoriametrics", "c1-telemetry-gateway", "c1-rdma-exporter"}, st.addonNames())
+	assert.ElementsMatch(t, []string{"c1.dataplane.postgres", "c1.dataplane.victoriametrics", "c1.dataplane.telemetry-gateway", "c1.dataplane.rdma-exporter"}, st.addonNames())
 }
 
 func TestSuiteDoesNotTakeOverAForeignAddon(t *testing.T) {
-	foreign := &v1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "c1-postgres"}}
+	foreign := &v1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "c1.dataplane.postgres"}}
 	st := newSuiteTest(t, suiteCluster("c1"), testSuite("c1"), foreign)
 	st.reconcile()
 	st.reconcile()
 	pg := serviceStatus(st.suite(), "c1", "postgres")
 	assert.Equal(t, v1.SuiteServiceFailed, pg.Phase)
-	assert.Equal(t, "Addon c1-postgres already exists and does not belong to this suite", pg.Message)
-	assert.Empty(t, st.addon("c1-postgres").Labels)
+	assert.Equal(t, "Addon c1.dataplane.postgres already exists and does not belong to this suite", pg.Message)
+	assert.Empty(t, st.addon("c1.dataplane.postgres").Labels)
 }
 
 func TestSuiteClusterNotReadyOrMissing(t *testing.T) {

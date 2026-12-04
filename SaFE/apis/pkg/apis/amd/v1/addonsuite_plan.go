@@ -108,15 +108,6 @@ func (s *AddonSuite) PurgesData(cluster, service string) bool {
 	return err == nil && purge[cluster+"/"+service]
 }
 
-// AddonTemplateComponent is the component a default AddonTemplate installs: its name up to the first dot.
-// The default Addon of a cluster is named <cluster>-<component>, the same format as SuiteAddonName.
-func AddonTemplateComponent(template string) string {
-	if i := strings.Index(template, "."); i > 0 {
-		return template[:i]
-	}
-	return template
-}
-
 // SuiteLayers splits services into install layers by dependsOn. A service with no dependencies is in layer 0,
 // and any other service is one layer above its deepest dependency, so services of one layer never depend on
 // each other. Services are sorted by name within a layer. It fails on a dependency that is not a service of

@@ -120,11 +120,3 @@ func TestParseSuitePurgeData(t *testing.T) {
 		t.Fatal("a value that does not parse purged data")
 	}
 }
-
-func TestAddonTemplateComponent(t *testing.T) {
-	for in, want := range map[string]string{"gpu-operator.v1.4.0": "gpu-operator", "fluent-bit": "fluent-bit", ".x": ".x"} {
-		if got := AddonTemplateComponent(in); got != want {
-			t.Errorf("AddonTemplateComponent(%q) = %q, want %q", in, got, want)
-		}
-	}
-}

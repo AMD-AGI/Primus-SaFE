@@ -72,7 +72,7 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 	for _, name := range order {
 		svc := spec.Service(name)
 		s := &serviceStep{svc: svc, enabled: spec.EnabledOn(svc, cluster.Name), addon: addons[name], prev: prevByName[name]}
-		s.status = v1.SuiteServiceStatus{Name: name, Addon: v1.SuiteAddonName(cluster.Name, name), Version: svc.Chart.Version}
+		s.status = v1.SuiteServiceStatus{Name: name, Addon: v1.SuiteAddonName(cluster.Name, suite.Name, name), Version: svc.Chart.Version}
 		if s.prev != nil {
 			s.status.Retries, s.status.StartedAt, s.status.FinishedAt = s.prev.Retries, s.prev.StartedAt, s.prev.FinishedAt
 		}
