@@ -161,6 +161,8 @@ export interface WorkspaceMembersResp {
   users: WorkspaceMemberUser[]
   teams: WorkspaceMemberTeam[]
   groups: WorkspaceMemberGroup[]
+  // Set when the identity service could not be reached: teams carry their id and role only
+  teamsUnavailable?: boolean
   // IDs of the users marked as important users of the workspace, however they reach it
   importantUsers?: string[]
   // Users marked as important users of the workspace who are no longer members of it

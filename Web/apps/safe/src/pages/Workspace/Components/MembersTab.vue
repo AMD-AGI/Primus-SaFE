@@ -67,6 +67,14 @@
     </el-table>
 
     <h4 class="section-title">Teams</h4>
+    <el-alert
+      v-if="members.teamsUnavailable"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="mb-2"
+      title="Team details are temporarily unavailable: the identity service could not be reached."
+    />
     <el-table
       :data="members.teams"
       row-key="id"
@@ -298,6 +306,7 @@ const loadMembers = async () => {
     members.users = res?.users ?? []
     members.teams = res?.teams ?? []
     members.groups = res?.groups ?? []
+    members.teamsUnavailable = res?.teamsUnavailable ?? false
     members.importantUsers = res?.importantUsers ?? []
     members.importantNonMembers = res?.importantNonMembers ?? []
     const boundIds = members.teams.map((t) => t.id)

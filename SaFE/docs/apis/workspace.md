@@ -482,12 +482,13 @@ Get the effective members of a workspace: users with direct access, bound teams 
 | Field | Type | Description |
 |-------|------|-------------|
 | users | []object | Users whose record names the workspace, or who manage it through their record or `managers`. `role` is `manager` or `member`; `source` is always `direct`; `important` tells whether the user is an important user of the workspace. `preferredName` is present when recorded |
-| teams | []object | Teams bound to the workspace. `role` is the binding role; `source` is `team:<id>`. `displayName`, `memberCount` and `managers` come from the identity service and are omitted for a team the service does not know. Identity service failures are answered as for [List Team Members](./team.md#2-list-team-members) (502 or 503). Members of a team are listed by [List Team Members](./team.md#2-list-team-members) |
+| teams | []object | Teams bound to the workspace. `role` is the binding role; `source` is `team:<id>`. `displayName`, `memberCount` and `managers` come from the identity service and are omitted for a team the service does not know, and for every team when the service cannot be reached. Members of a team are listed by [List Team Members](./team.md#2-list-team-members) |
+| teamsUnavailable | bool | Present and `true` when the identity service could not be reached; `teams` then carries each team's `id`, `role` and `source` only |
 | groups | []object | Platform groups whose `auth.group_mappings` entry names the workspace (external mode only). `role` is `manager` when the mapping holds `workspace-admin`, `member` otherwise; `source` is `group:<name>` |
 | importantUsers | []string | IDs of the users marked as important users of the workspace, however they reach it, sorted |
 | importantNonMembers | []object | Users in `importantUsers` who are no longer members of the workspace, so that their marks can be cleared. When `auth.mode` is `external` and SCIM is off, membership through teams and groups is unknown and such users are not listed |
 
-All five fields are always arrays. Team members who never signed in to SaFE are counted in `memberCount` but have no user row.
+The fields other than `teamsUnavailable` are always arrays. Team members who never signed in to SaFE are counted in `memberCount` but have no user row.
 
 ---
 

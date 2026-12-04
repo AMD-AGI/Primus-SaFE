@@ -105,6 +105,8 @@ type WorkspaceMembersResponse struct {
 	Users  []WorkspaceMemberUser  `json:"users"`
 	Teams  []WorkspaceMemberTeam  `json:"teams"`
 	Groups []WorkspaceMemberGroup `json:"groups"`
+	// TeamsUnavailable is set when the identity service could not be reached: teams carry their id and role only
+	TeamsUnavailable bool `json:"teamsUnavailable,omitempty"`
 	// IDs of the users marked as important users of the workspace, however they reach it
 	ImportantUsers []string `json:"importantUsers"`
 	// Users marked as important users of the workspace who are no longer members of it
