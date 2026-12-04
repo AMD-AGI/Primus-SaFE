@@ -609,14 +609,17 @@ func (h *Handler) stopWorkloadImpl(c *gin.Context, name string, requestUser *v1.
 // stopReasonManual is the stop reason recorded for a workload that a user stops or deletes.
 const stopReasonManual = "manual"
 
-// recordManualStop records on the workload that a user stops it, so that the removal of its pods can state the
-// reason. The first reason recorded is kept. A failure is logged and does not block the stop.
+// recordManualStop records on a workload that is stopped by a user, so that the removal of its pods can state
+// the reason. A workload that has already ended was not stopped by the user, and gets no reason. The first reason
+// recorded is kept, and the write is guarded by the resource version of the workload. A failure is logged and
+// does not block the stop.
 func (h *Handler) recordManualStop(ctx context.Context, workload *v1.Workload) {
-	if v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation) != "" {
+	if workload.IsEnd() || v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation) != "" {
 		return
 	}
 	patch := map[string]any{"metadata": map[string]any{
-		"annotations": map[string]string{v1.WorkloadStopReasonAnnotation: stopReasonManual},
+		"resourceVersion": workload.ResourceVersion,
+		"annotations":     map[string]string{v1.WorkloadStopReasonAnnotation: stopReasonManual},
 	}}
 	if err := h.Patch(ctx, workload, client.RawPatch(apitypes.MergePatchType, jsonutils.MarshalSilently(patch))); err != nil {
 		klog.ErrorS(err, "failed to record the stop reason", "workload", workload.Name)

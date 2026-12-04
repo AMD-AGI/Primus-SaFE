@@ -2375,6 +2375,13 @@ func TestDeleteAdminWorkloadRecordsManualStop(t *testing.T) {
 	assert.NilError(t, cli.Create(context.Background(), kept))
 	h.recordManualStop(context.Background(), kept)
 	assert.Equal(t, v1.GetAnnotation(kept, v1.WorkloadStopReasonAnnotation), "timeout")
+
+	// A workload that has already ended was not stopped by the user, and gets no reason.
+	ended := genMockWorkload("c1", "ws1")
+	ended.Status.Phase = v1.WorkloadSucceeded
+	assert.NilError(t, cli.Create(context.Background(), ended))
+	h.recordManualStop(context.Background(), ended)
+	assert.Equal(t, v1.GetAnnotation(ended, v1.WorkloadStopReasonAnnotation), "")
 }
 
 func TestPatchWorkloadWrapper(t *testing.T) {

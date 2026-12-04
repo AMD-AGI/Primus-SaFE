@@ -158,8 +158,10 @@ func MarkWorkloadStopped(
 	if workload.Status.Phase == v1.WorkloadStopped {
 		return nil
 	}
+	// Best effort: the reason is only read when the pods are removed, so a failed write
+	// (for example rejected by a workload webhook) must not block the stop.
 	if err := SetWorkloadStopReason(ctx, cli, workload, reason); err != nil {
-		return err
+		klog.ErrorS(err, "failed to record the stop reason", "workload", workload.Name, "reason", reason)
 	}
 
 	statusPatch := map[string]any{}
@@ -185,13 +187,15 @@ func MarkWorkloadStopped(
 }
 
 // SetWorkloadStopReason records the reason the workload is stopped in its stop reason annotation, so that the
-// removal of its pods can state it. The first reason recorded is kept.
+// removal of its pods can state it. The first reason recorded is kept: the write is guarded by the resource
+// version of the given workload, so a stale snapshot conflicts instead of replacing a reason.
 func SetWorkloadStopReason(ctx context.Context, cli client.Client, workload *v1.Workload, reason StopReason) error {
 	if reason == "" || v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation) != "" {
 		return nil
 	}
 	patch := map[string]any{"metadata": map[string]any{
-		"annotations": map[string]string{v1.WorkloadStopReasonAnnotation: string(reason)},
+		"resourceVersion": workload.ResourceVersion,
+		"annotations":     map[string]string{v1.WorkloadStopReasonAnnotation: string(reason)},
 	}}
 	return cli.Patch(ctx, workload, client.RawPatch(apitypes.MergePatchType, jsonutils.MarshalSilently(patch)))
 }

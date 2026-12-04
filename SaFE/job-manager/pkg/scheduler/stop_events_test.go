@@ -51,7 +51,7 @@ func stopEventFixture(reason string) (*v1.Workload, *k8sfake.Clientset, *syncer.
 // listStopEvents returns the events of the data plane.
 func listStopEvents(t *testing.T, clientSet *k8sfake.Clientset) []corev1.Event {
 	t.Helper()
-	list, err := clientSet.CoreV1().Events("ws1").List(context.Background(), metav1.ListOptions{})
+	list, err := clientSet.CoreV1().Events(metav1.NamespaceAll).List(context.Background(), metav1.ListOptions{})
 	require.NoError(t, err)
 	return list.Items
 }
@@ -90,6 +90,31 @@ func TestRecordStopEventsIsRepeatable(t *testing.T) {
 
 	(&SchedulerReconciler{}).recordStopEvents(context.Background(), sets, workload)
 	require.Len(t, listStopEvents(t, clientSet), 2)
+}
+
+// A pod of the workload in another namespace, as a CICD runner set listener in the controller namespace, gets
+// its event too, and a pod created after an earlier call gets its event on the next call.
+func TestRecordStopEventsCoversEveryNamespaceAndLaterPods(t *testing.T) {
+	workload, clientSet, sets := stopEventFixture("owner_cascade")
+	listener := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "listener-0", Namespace: "arc-system", UID: "uid-listener",
+		Labels: map[string]string{v1.WorkloadIdLabel: "w1"},
+	}}
+	_, err := clientSet.CoreV1().Pods("arc-system").Create(context.Background(), listener, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	r := &SchedulerReconciler{}
+	r.recordStopEvents(context.Background(), sets, workload)
+	require.Len(t, listStopEvents(t, clientSet), 3)
+
+	later := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "w1-2", Namespace: "ws1", UID: "uid-w1-2",
+		Labels: map[string]string{v1.WorkloadIdLabel: "w1"},
+	}}
+	_, err = clientSet.CoreV1().Pods("ws1").Create(context.Background(), later, metav1.CreateOptions{})
+	require.NoError(t, err)
+	r.recordStopEvents(context.Background(), sets, workload)
+	require.Len(t, listStopEvents(t, clientSet), 4)
 }
 
 // A failure to write an event is not an error of the caller, and the pod is tried again on the next call.

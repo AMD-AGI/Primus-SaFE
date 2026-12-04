@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
@@ -62,8 +61,6 @@ type SchedulerReconciler struct {
 	*controller.KeyedController[*SchedulerMessage]
 	// dataPlaneDynamicOverride is used by unit tests to inject a fake dynamic client.
 	dataPlaneDynamicOverride dynamic.Interface
-	// stopEventsDone holds the uids of the workloads whose pods already carry their stop reason event.
-	stopEventsDone sync.Map
 }
 
 type SchedulerMessage struct {
@@ -282,7 +279,6 @@ func (r *SchedulerReconciler) delete(ctx context.Context, adminWorkload *v1.Work
 			return ctrlruntime.Result{}, err
 		}
 	}
-	r.stopEventsDone.Delete(adminWorkload.UID)
 	klog.Infof("delete workload, name: %s", adminWorkload.Name)
 	return ctrlruntime.Result{}, nil
 }

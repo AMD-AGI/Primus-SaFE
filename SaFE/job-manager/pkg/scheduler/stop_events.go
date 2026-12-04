@@ -29,10 +29,15 @@ const (
 	stopEventComponent = "primus-safe-job-manager"
 )
 
+// stopEventsTimeout bounds the whole recording of the stop events of one workload, so that a stalled
+// request cannot hold the deletion. It is a variable so that tests can shorten it.
+var stopEventsTimeout = 10 * time.Second
+
 // recordStopEvents writes one event on each data plane pod of a workload that SaFE stopped, stating the stop
 // reason, the stop message and the workload, so that the cause outlives the pod. A workload without a stop
-// reason annotation was not stopped by SaFE and gets none. It is best effort: a failure is logged and never
-// blocks the removal of the workload.
+// reason annotation was not stopped by SaFE and gets none. The pods are listed again on every call, across
+// all namespaces, and an event that exists already is kept, so a pod created after an earlier call is covered.
+// It is best effort: a failure or a timeout is logged and never blocks the removal of the workload.
 func (r *SchedulerReconciler) recordStopEvents(ctx context.Context, clientSets *syncer.ClusterClientSets,
 	workload *v1.Workload) {
 	reason := v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation)
@@ -40,11 +45,10 @@ func (r *SchedulerReconciler) recordStopEvents(ctx context.Context, clientSets *
 		clientSets.ClientFactory().ClientSet() == nil {
 		return
 	}
-	if _, done := r.stopEventsDone.Load(workload.UID); done {
-		return
-	}
+	ctx, cancel := context.WithTimeout(ctx, stopEventsTimeout)
+	defer cancel()
 	clientSet := clientSets.ClientFactory().ClientSet()
-	pods, err := clientSet.CoreV1().Pods(workload.Spec.Workspace).List(ctx, metav1.ListOptions{
+	pods, err := clientSet.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.SelectorFromSet(labels.Set{v1.WorkloadIdLabel: workload.Name}).String(),
 	})
 	if err != nil {
@@ -56,18 +60,13 @@ func (r *SchedulerReconciler) recordStopEvents(ctx context.Context, clientSets *
 		cond.Message != "" {
 		message += ": " + cond.Message
 	}
-	failed := false
 	for i := range pods.Items {
 		event := newStopEvent(&pods.Items[i], message)
 		_, err = clientSet.CoreV1().Events(event.Namespace).Create(ctx, event, metav1.CreateOptions{})
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			klog.ErrorS(err, "failed to record the stop reason on a pod",
 				"workload", workload.Name, "pod", pods.Items[i].Name)
-			failed = true
 		}
-	}
-	if !failed {
-		r.stopEventsDone.Store(workload.UID, struct{}{})
 	}
 }
 
