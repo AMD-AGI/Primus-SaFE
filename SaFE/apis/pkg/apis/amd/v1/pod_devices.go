@@ -26,8 +26,9 @@ const (
 	PodDeviceRDMA PodDeviceType = "rdma"
 )
 
-// pciAddress is a PCIe BDF as sysfs writes it: domain:bus:device.function, lowercase hex.
-var pciAddress = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+// pciAddress is a PCIe BDF as sysfs writes it: domain:bus:device.function, lowercase hex. The domain has at
+// least 4 digits and can have more, e.g. behind Intel VMD.
+var pciAddress = regexp.MustCompile(`^[0-9a-f]{4,}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
 
 // PodDevice is one device a Pod uses, an entry of PodDevicesAnnotation.
 // Address together with the node name identifies the device.
@@ -50,15 +51,27 @@ func ParsePodDevices(annotations map[string]string) ([]PodDevice, error) {
 	if !ok || raw == "" {
 		return nil, nil
 	}
-	var entries []PodDevice
+	var entries []json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", PodDevicesAnnotation, err)
 	}
 	devices := make([]PodDevice, 0, len(entries))
-	for _, d := range entries {
-		if d.Type.known() {
-			devices = append(devices, d)
+	for i, entry := range entries {
+		// Only the type is read first: an unknown type may give its other fields JSON types PodDevice cannot hold.
+		var head struct {
+			Type PodDeviceType `json:"type"`
 		}
+		if err := json.Unmarshal(entry, &head); err != nil {
+			return nil, fmt.Errorf("parse %s: device %d: %w", PodDevicesAnnotation, i, err)
+		}
+		if !head.Type.known() {
+			continue
+		}
+		var d PodDevice
+		if err := json.Unmarshal(entry, &d); err != nil {
+			return nil, fmt.Errorf("parse %s: device %d: %w", PodDevicesAnnotation, i, err)
+		}
+		devices = append(devices, d)
 	}
 	if err := validatePodDevices(devices); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", PodDevicesAnnotation, err)
