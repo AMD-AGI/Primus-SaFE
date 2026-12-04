@@ -42,12 +42,14 @@ metadata:
   labels:
     app.kubernetes.io/part-of: primus-safe-cd
 rules:
-  # kubectl replace -f crds/; create is the fallback for a CRD that does not exist yet.
+  # kubectl replace -f crds/; create is the fallback for a CRD that does not exist yet. Every CRD in
+  # charts/primus-safe/crds must be listed, or only the first deployment that creates it succeeds.
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
     verbs: ["get", "update", "patch"]
     resourceNames:
       - addons.amd.com
+      - addonsuites.amd.com
       - addontemplates.amd.com
       - clusters.amd.com
       - faults.amd.com

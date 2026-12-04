@@ -14,6 +14,8 @@ import (
 type Interface interface {
 	// Addons returns a AddonInformer.
 	Addons() AddonInformer
+	// AddonSuites returns a AddonSuiteInformer.
+	AddonSuites() AddonSuiteInformer
 	// AddonTemplates returns a AddonTemplateInformer.
 	AddonTemplates() AddonTemplateInformer
 	// Clusters returns a ClusterInformer.
@@ -58,6 +60,11 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 // Addons returns a AddonInformer.
 func (v *version) Addons() AddonInformer {
 	return &addonInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// AddonSuites returns a AddonSuiteInformer.
+func (v *version) AddonSuites() AddonSuiteInformer {
+	return &addonSuiteInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // AddonTemplates returns a AddonTemplateInformer.

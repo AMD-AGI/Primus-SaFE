@@ -14,6 +14,10 @@ type AddonListerExpansion interface{}
 // AddonNamespaceLister.
 type AddonNamespaceListerExpansion interface{}
 
+// AddonSuiteListerExpansion allows custom methods to be added to
+// AddonSuiteLister.
+type AddonSuiteListerExpansion interface{}
+
 // AddonTemplateListerExpansion allows custom methods to be added to
 // AddonTemplateLister.
 type AddonTemplateListerExpansion interface{}

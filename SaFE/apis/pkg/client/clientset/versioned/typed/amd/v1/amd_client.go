@@ -17,6 +17,7 @@ import (
 type AmdV1Interface interface {
 	RESTClient() rest.Interface
 	AddonsGetter
+	AddonSuitesGetter
 	AddonTemplatesGetter
 	ClustersGetter
 	FaultsGetter
@@ -40,6 +41,10 @@ type AmdV1Client struct {
 
 func (c *AmdV1Client) Addons(namespace string) AddonInterface {
 	return newAddons(c, namespace)
+}
+
+func (c *AmdV1Client) AddonSuites() AddonSuiteInterface {
+	return newAddonSuites(c)
 }
 
 func (c *AmdV1Client) AddonTemplates(namespace string) AddonTemplateInterface {

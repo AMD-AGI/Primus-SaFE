@@ -32,6 +32,12 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.AddonSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AddonStatus"):
 		return &amdv1.AddonStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AddonSuite"):
+		return &amdv1.AddonSuiteApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AddonSuiteSpec"):
+		return &amdv1.AddonSuiteSpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AddonSuiteStatus"):
+		return &amdv1.AddonSuiteStatusApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AddonTemplate"):
 		return &amdv1.AddonTemplateApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AddonTemplateSpec"):
@@ -158,6 +164,30 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.StorageApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("StorageStatus"):
 		return &amdv1.StorageStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteChart"):
+		return &amdv1.SuiteChartApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteChecks"):
+		return &amdv1.SuiteChecksApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteClusterOverride"):
+		return &amdv1.SuiteClusterOverrideApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteClusterSelector"):
+		return &amdv1.SuiteClusterSelectorApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteClusterStatus"):
+		return &amdv1.SuiteClusterStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteJob"):
+		return &amdv1.SuiteJobApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteRollout"):
+		return &amdv1.SuiteRolloutApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteService"):
+		return &amdv1.SuiteServiceApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteServiceOverride"):
+		return &amdv1.SuiteServiceOverrideApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteServiceStatus"):
+		return &amdv1.SuiteServiceStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteTemplateStatus"):
+		return &amdv1.SuiteTemplateStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SuiteWait"):
+		return &amdv1.SuiteWaitApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("TeamQosScope"):
 		return &amdv1.TeamQosScopeApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("User"):

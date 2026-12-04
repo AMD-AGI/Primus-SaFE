@@ -9,7 +9,8 @@
 #   - a console deployment (CALLED_BY_CD=true) stops before it changes the cluster when a
 #     ClusterRole, ClusterRoleBinding, admission policy or webhook configuration of the chart is
 #     missing or cannot be updated by the deployment account, and names those objects;
-#   - an administrator upgrade applies bootstrap/cd-installer-rbac.yaml after the chart.
+#   - an administrator upgrade applies bootstrap/cd-installer-rbac.yaml after the chart;
+#   - bootstrap/cd-installer-rbac.yaml lets the deployment account replace every CRD of the chart.
 #
 # Needs helm. Usage: bootstrap/tests/upgrade_cd_rbac_test.sh
 
@@ -147,6 +148,14 @@ expect "cd, new crd: applied" applied
 expect "cd, new crd: replaces an existing crd" grep -q 'kubectl replace -f primus-safe/crds/amd.com_users.yaml ' "$FAKE_LOG"
 expect "cd, new crd: creates the missing file" grep -q 'kubectl create -f primus-safe/crds/amd.com_qos.yaml ' "$FAKE_LOG"
 expect "cd, new crd: does not apply the directory" bash -c '! grep -Eq "^kubectl (replace|create) -f primus-safe/crds/ " "$1"' _ "$FAKE_LOG"
+
+# 6. Every CRD of the chart can be replaced by the deployment account: once a CRD exists, replace is
+# the only way to update it, and get/update/patch are granted by name.
+for crd in "$SAFE_DIR"/charts/primus-safe/crds/*.yaml; do
+  name="$(awk '/^metadata:/ {m = 1; next} m && /^  name:/ {print $2; exit}' "$crd")"
+  expect "cd rbac: may update CRD ${name:-of $(basename "$crd")}" \
+    grep -qx "      - ${name:-<no metadata.name>}" "$SAFE_DIR/bootstrap/cd-installer-rbac.yaml"
+done
 
 echo
 if [[ $FAILS -eq 0 ]]; then
