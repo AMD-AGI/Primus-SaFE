@@ -282,7 +282,7 @@ func (h *Handler) provisionBindingLocked(ctx context.Context, email, apimKey str
 		return nil, "", commonerrors.NewInternalError("LLM service unavailable, please try again later")
 	}
 
-	litellmResp, err := h.createLiteLLMKeyWithRecovery(ctx, email, apimKey)
+	litellmResp, err := h.createLiteLLMKeyWithRecovery(ctx, email)
 	if err != nil {
 		klog.ErrorS(err, "CreateBinding: LiteLLM create key failed", "email", email)
 		if commonerrors.IsPrimus(err) {
@@ -339,44 +339,26 @@ func (h *Handler) fillApimKeyLocked(ctx context.Context, existing *dbclient.LLMG
 	}, nil
 }
 
-// replaceApimKey makes apimKey the APIM key of an existing binding: LiteLLM
-// key metadata first, then the row, undoing the metadata when the row cannot
-// be saved. op names the calling endpoint in logs.
+// replaceApimKey makes apimKey the APIM key of an existing binding. Only the
+// row changes: the proxy sends the APIM key, so LiteLLM never holds a copy.
+// op names the calling endpoint in logs.
 func (h *Handler) replaceApimKey(ctx context.Context, existing *dbclient.LLMGatewayUserBinding, email, apimKey, op string) error {
-	newApimKeyHash := dbclient.ComputeApimKeyHash(apimKey)
-
-	oldApimKey, _ := h.crypto.Decrypt(existing.ApimKey)
-	// A previous key that could not be read back cannot be restored; a binding
-	// that never had one is restored to having none.
-	restorable := oldApimKey != "" || !hasApimKey(existing)
-
-	if err := h.litellmClient.UpdateKeyMetadata(ctx, existing.LiteLLMKeyHash, apimKey, email); err != nil {
-		klog.ErrorS(err, op+": LiteLLM update key failed", "email", email)
-		return commonerrors.NewInternalError("LLM service unavailable, please try again later")
-	}
-
 	encryptedApimKey, err := h.crypto.Encrypt([]byte(apimKey))
 	if err != nil {
 		klog.ErrorS(err, op+": failed to encrypt APIM Key", "email", email)
-		if restorable {
-			_ = h.litellmClient.UpdateKeyMetadata(ctx, existing.LiteLLMKeyHash, oldApimKey, email)
-		}
 		return commonerrors.NewInternalError("service temporarily unavailable, please try again later")
 	}
 	existing.ApimKey = encryptedApimKey
-	existing.ApimKeyHash = newApimKeyHash
+	existing.ApimKeyHash = dbclient.ComputeApimKeyHash(apimKey)
 	if err := h.dbClient.UpdateLLMBinding(ctx, existing); err != nil {
-		klog.ErrorS(err, op+": DB save failed, rolling back LiteLLM key", "email", email)
-		if restorable {
-			_ = h.litellmClient.UpdateKeyMetadata(ctx, existing.LiteLLMKeyHash, oldApimKey, email)
-		}
+		klog.ErrorS(err, op+": DB save failed", "email", email)
 		return commonerrors.NewInternalError("failed to update binding, please try again later")
 	}
 	return nil
 }
 
-func (h *Handler) createLiteLLMKeyWithRecovery(ctx context.Context, email, apimKey string) (*CreateKeyResponse, error) {
-	resp, err := h.litellmClient.CreateKey(ctx, email, apimKey)
+func (h *Handler) createLiteLLMKeyWithRecovery(ctx context.Context, email string) (*CreateKeyResponse, error) {
+	resp, err := h.litellmClient.CreateKey(ctx, email)
 	if err == nil {
 		return resp, nil
 	}
@@ -400,7 +382,7 @@ func (h *Handler) createLiteLLMKeyWithRecovery(ctx context.Context, email, apimK
 		return nil, fmt.Errorf("failed to clean orphan LiteLLM key alias %s: %w (original error: %v)", email, cleanupErr, err)
 	}
 
-	return h.litellmClient.CreateKey(ctx, email, apimKey)
+	return h.litellmClient.CreateKey(ctx, email)
 }
 
 func (h *Handler) rollbackLiteLLMKeyByHash(tokenHash, email, reason string) {
