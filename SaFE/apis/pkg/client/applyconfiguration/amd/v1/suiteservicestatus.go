@@ -23,8 +23,7 @@ type SuiteServiceStatusApplyConfiguration struct {
 	// Healthy is taken from the Addon's Healthy condition; nil until the Addon reports it.
 	Healthy *bool   `json:"healthy,omitempty"`
 	Message *string `json:"message,omitempty"`
-	// Retries used since the last success.
-	Retries    *int32       `json:"retries,omitempty"`
+	// StartedAt is when the current install, upgrade or wait began.
 	StartedAt  *metav1.Time `json:"startedAt,omitempty"`
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 }
@@ -80,14 +79,6 @@ func (b *SuiteServiceStatusApplyConfiguration) WithHealthy(value bool) *SuiteSer
 // If called multiple times, the Message field is set to the value of the last call.
 func (b *SuiteServiceStatusApplyConfiguration) WithMessage(value string) *SuiteServiceStatusApplyConfiguration {
 	b.Message = &value
-	return b
-}
-
-// WithRetries sets the Retries field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Retries field is set to the value of the last call.
-func (b *SuiteServiceStatusApplyConfiguration) WithRetries(value int32) *SuiteServiceStatusApplyConfiguration {
-	b.Retries = &value
 	return b
 }
 
