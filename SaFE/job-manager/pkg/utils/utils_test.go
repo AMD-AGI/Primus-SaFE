@@ -13,12 +13,14 @@ import (
 
 	"github.com/agiledragon/gomonkey/v2"
 	"gotest.tools/assert"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrlClient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
@@ -226,6 +228,66 @@ func TestMarkWorkloadStopped(t *testing.T) {
 	err := MarkWorkloadStopped(context.Background(), cl, w, StopReasonTimeout, "timed out")
 	assert.NilError(t, err)
 	assert.Equal(t, w.Status.Phase, v1.WorkloadStopped)
+}
+
+// The stop reason is recorded in the annotation, and the first reason recorded is kept.
+func TestMarkWorkloadStoppedRecordsReason(t *testing.T) {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
+	cl := ctrlfake.NewClientBuilder().
+		WithScheme(utilsScheme(t)).
+		WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).
+		Build()
+	assert.NilError(t, MarkWorkloadStopped(context.Background(), cl, w, StopReasonLowUtilization, "idle"))
+	assert.Equal(t, v1.GetAnnotation(w, v1.WorkloadStopReasonAnnotation), "low_utilization")
+	assert.Equal(t, w.Status.Phase, v1.WorkloadStopped)
+
+	stored := &v1.Workload{}
+	assert.NilError(t, cl.Get(context.Background(), ctrlClient.ObjectKey{Name: "w"}, stored))
+	assert.Equal(t, v1.GetAnnotation(stored, v1.WorkloadStopReasonAnnotation), "low_utilization")
+
+	assert.NilError(t, SetWorkloadStopReason(context.Background(), cl, stored, StopReasonTimeout))
+	assert.Equal(t, v1.GetAnnotation(stored, v1.WorkloadStopReasonAnnotation), "low_utilization")
+	assert.Equal(t, string(StopReasonManual), "manual")
+}
+
+// A rejected write of the stop reason does not block the stop: the workload is still marked stopped.
+func TestMarkWorkloadStoppedContinuesWhenReasonIsRejected(t *testing.T) {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
+	cl := ctrlfake.NewClientBuilder().
+		WithScheme(utilsScheme(t)).
+		WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).
+		WithInterceptorFuncs(interceptor.Funcs{Patch: func(ctx context.Context, cli ctrlClient.WithWatch,
+			obj ctrlClient.Object, patch ctrlClient.Patch, opts ...ctrlClient.PatchOption) error {
+			return errors.New("admission webhook denied the request")
+		}}).
+		Build()
+	assert.NilError(t, MarkWorkloadStopped(context.Background(), cl, w, StopReasonTimeout, "timed out"))
+	assert.Equal(t, w.Status.Phase, v1.WorkloadStopped)
+	assert.Equal(t, v1.GetAnnotation(w, v1.WorkloadStopReasonAnnotation), "")
+}
+
+// A stale snapshot, read without a stop reason, cannot replace a reason recorded after it was read.
+func TestSetWorkloadStopReasonConflictsOnStaleSnapshot(t *testing.T) {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
+	cl := ctrlfake.NewClientBuilder().
+		WithScheme(utilsScheme(t)).
+		WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).
+		Build()
+	stale := &v1.Workload{}
+	assert.NilError(t, cl.Get(context.Background(), ctrlClient.ObjectKey{Name: "w"}, stale))
+
+	fresh := &v1.Workload{}
+	assert.NilError(t, cl.Get(context.Background(), ctrlClient.ObjectKey{Name: "w"}, fresh))
+	assert.NilError(t, SetWorkloadStopReason(context.Background(), cl, fresh, StopReasonManual))
+
+	err := SetWorkloadStopReason(context.Background(), cl, stale, StopReasonTimeout)
+	assert.Assert(t, apierrors.IsConflict(err))
+	stored := &v1.Workload{}
+	assert.NilError(t, cl.Get(context.Background(), ctrlClient.ObjectKey{Name: "w"}, stored))
+	assert.Equal(t, v1.GetAnnotation(stored, v1.WorkloadStopReasonAnnotation), "manual")
 }
 
 func TestMarkWorkloadStoppedAlreadyStopped(t *testing.T) {

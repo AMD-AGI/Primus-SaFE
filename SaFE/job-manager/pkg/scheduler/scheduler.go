@@ -254,6 +254,7 @@ func (r *SchedulerReconciler) delete(ctx context.Context, adminWorkload *v1.Work
 	if err = r.deleteExternalProvisioningObjects(ctx, adminWorkload); err != nil {
 		return ctrlruntime.Result{}, err
 	}
+	r.recordStopEvents(ctx, clientSets, adminWorkload)
 	if hasFound, err := jobutils.DeleteObjectsByWorkload(ctx, r.Client, clientSets.ClientFactory(), adminWorkload); err != nil {
 		return ctrlruntime.Result{}, err
 	} else if hasFound {
@@ -1138,6 +1139,7 @@ func (r *SchedulerReconciler) cascadeStopChildren(ctx context.Context, owner *v1
 				"owner", owner.Name, "child", child.Name)
 			return err
 		}
+		r.recordChildStopEvents(ctx, child)
 	}
 	return nil
 }

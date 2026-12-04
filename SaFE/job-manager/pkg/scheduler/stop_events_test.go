@@ -1,0 +1,137 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package scheduler
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
+)
+
+// stopEventFixture returns a stopped workload with the given stop reason and a data plane with two of its pods
+// and one pod of another workload.
+func stopEventFixture(reason string) (*v1.Workload, *k8sfake.Clientset, *syncer.ClusterClientSets) {
+	workload := &v1.Workload{
+		ObjectMeta: metav1.ObjectMeta{Name: "w1", UID: types.UID("11111111-2222-3333-4444-555555555555")},
+		Spec:       v1.WorkloadSpec{Workspace: "ws1"},
+	}
+	if reason != "" {
+		v1.SetAnnotation(workload, v1.WorkloadStopReasonAnnotation, reason)
+	}
+	workload.Status.Conditions = []metav1.Condition{{
+		Type: string(v1.AdminStopped), Status: metav1.ConditionTrue, Message: "the workload has timed out",
+	}}
+	pod := func(name, workloadId string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: "ws1", UID: types.UID("uid-" + name),
+			Labels: map[string]string{v1.WorkloadIdLabel: workloadId},
+		}}
+	}
+	clientSet := k8sfake.NewSimpleClientset(pod("w1-0", "w1"), pod("w1-1", "w1"), pod("other-0", "other"))
+	sets := &syncer.ClusterClientSets{}
+	sets.SetClientFactory(commonclient.NewClientFactoryWithOnlyClient(context.Background(), "c1", clientSet))
+	return workload, clientSet, sets
+}
+
+// listStopEvents returns the events of the data plane.
+func listStopEvents(t *testing.T, clientSet *k8sfake.Clientset) []corev1.Event {
+	t.Helper()
+	list, err := clientSet.CoreV1().Events(metav1.NamespaceAll).List(context.Background(), metav1.ListOptions{})
+	require.NoError(t, err)
+	return list.Items
+}
+
+// Each pod of the stopped workload gets one event with the reason, the message and the workload; the pods of
+// other workloads get none.
+func TestRecordStopEventsWritesOneEventPerPod(t *testing.T) {
+	workload, clientSet, sets := stopEventFixture("timeout")
+	r := &SchedulerReconciler{}
+	r.recordStopEvents(context.Background(), sets, workload)
+
+	events := listStopEvents(t, clientSet)
+	require.Len(t, events, 2)
+	for _, e := range events {
+		require.Equal(t, "Pod", e.InvolvedObject.Kind)
+		require.Equal(t, stopEventReason, e.Reason)
+		require.Equal(t, "workload=w1 stopReason=timeout: the workload has timed out", e.Message)
+		require.Contains(t, []string{"w1-0", "w1-1"}, e.InvolvedObject.Name)
+	}
+}
+
+// A workload that SaFE did not stop, without a stop reason, leaves no event.
+func TestRecordStopEventsSkipsWorkloadWithoutReason(t *testing.T) {
+	workload, clientSet, sets := stopEventFixture("")
+	(&SchedulerReconciler{}).recordStopEvents(context.Background(), sets, workload)
+	require.Empty(t, listStopEvents(t, clientSet))
+}
+
+// Recording again, in this process or after a restart, writes no second event for a pod.
+func TestRecordStopEventsIsRepeatable(t *testing.T) {
+	workload, clientSet, sets := stopEventFixture("manual")
+	r := &SchedulerReconciler{}
+	r.recordStopEvents(context.Background(), sets, workload)
+	r.recordStopEvents(context.Background(), sets, workload)
+	require.Len(t, listStopEvents(t, clientSet), 2)
+
+	(&SchedulerReconciler{}).recordStopEvents(context.Background(), sets, workload)
+	require.Len(t, listStopEvents(t, clientSet), 2)
+}
+
+// A pod of the workload in another namespace, as a CICD runner set listener in the controller namespace, gets
+// its event too, and a pod created after an earlier call gets its event on the next call.
+func TestRecordStopEventsCoversEveryNamespaceAndLaterPods(t *testing.T) {
+	workload, clientSet, sets := stopEventFixture("owner_cascade")
+	listener := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "listener-0", Namespace: "arc-system", UID: "uid-listener",
+		Labels: map[string]string{v1.WorkloadIdLabel: "w1"},
+	}}
+	_, err := clientSet.CoreV1().Pods("arc-system").Create(context.Background(), listener, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	r := &SchedulerReconciler{}
+	r.recordStopEvents(context.Background(), sets, workload)
+	require.Len(t, listStopEvents(t, clientSet), 3)
+
+	later := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "w1-2", Namespace: "ws1", UID: "uid-w1-2",
+		Labels: map[string]string{v1.WorkloadIdLabel: "w1"},
+	}}
+	_, err = clientSet.CoreV1().Pods("ws1").Create(context.Background(), later, metav1.CreateOptions{})
+	require.NoError(t, err)
+	r.recordStopEvents(context.Background(), sets, workload)
+	require.Len(t, listStopEvents(t, clientSet), 4)
+}
+
+// A failure to write an event is not an error of the caller, and the pod is tried again on the next call.
+func TestRecordStopEventsFailureIsRetried(t *testing.T) {
+	workload, clientSet, sets := stopEventFixture("low_utilization")
+	failing := true
+	clientSet.PrependReactor("create", "events", func(clienttesting.Action) (bool, runtime.Object, error) {
+		if failing {
+			return true, nil, errors.New("events unavailable")
+		}
+		return false, nil, nil
+	})
+	r := &SchedulerReconciler{}
+	r.recordStopEvents(context.Background(), sets, workload)
+	require.Empty(t, listStopEvents(t, clientSet))
+
+	failing = false
+	r.recordStopEvents(context.Background(), sets, workload)
+	require.Len(t, listStopEvents(t, clientSet), 2)
+}

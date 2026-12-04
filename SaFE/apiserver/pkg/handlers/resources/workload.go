@@ -526,6 +526,7 @@ func (h *Handler) deleteWorkloadImpl(c *gin.Context, name string, requestUser *v
 // deleteAdminWorkload removes a workload from the Kubernetes cluster.
 // Sets the workload phase to stopped and deletes the resource from etcd.
 func (h *Handler) deleteAdminWorkload(ctx context.Context, adminWorkload *v1.Workload, message string) error {
+	h.recordManualStop(ctx, adminWorkload)
 	cond := &metav1.Condition{
 		Type:               string(v1.AdminStopped),
 		Status:             metav1.ConditionTrue,
@@ -603,6 +604,26 @@ func (h *Handler) stopWorkloadImpl(c *gin.Context, name string, requestUser *v1.
 	klog.Infof("stop workload %s by user %s/%s",
 		name, c.GetString(common.UserName), c.GetString(common.UserId))
 	return nil, nil
+}
+
+// stopReasonManual is the stop reason recorded for a workload that a user stops or deletes.
+const stopReasonManual = "manual"
+
+// recordManualStop records on a workload that is stopped by a user, so that the removal of its pods can state
+// the reason. A workload that has already ended was not stopped by the user, and gets no reason. The first reason
+// recorded is kept, and the write is guarded by the resource version of the workload. A failure is logged and
+// does not block the stop.
+func (h *Handler) recordManualStop(ctx context.Context, workload *v1.Workload) {
+	if workload.IsEnd() || v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation) != "" {
+		return
+	}
+	patch := map[string]any{"metadata": map[string]any{
+		"resourceVersion": workload.ResourceVersion,
+		"annotations":     map[string]string{v1.WorkloadStopReasonAnnotation: stopReasonManual},
+	}}
+	if err := h.Patch(ctx, workload, client.RawPatch(apitypes.MergePatchType, jsonutils.MarshalSilently(patch))); err != nil {
+		klog.ErrorS(err, "failed to record the stop reason", "workload", workload.Name)
+	}
 }
 
 // patchWorkload implements partial update logic for a workload.

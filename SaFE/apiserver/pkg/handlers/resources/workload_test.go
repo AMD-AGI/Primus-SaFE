@@ -2351,6 +2351,39 @@ func TestStopWorkloadWrapper(t *testing.T) {
 	testifyassert.Error(t, err)
 }
 
+// A workload that a user stops carries the manual stop reason when it is deleted, and an earlier reason is kept.
+func TestDeleteAdminWorkloadRecordsManualStop(t *testing.T) {
+	var atDelete string
+	workload := genMockWorkload("c1", "ws1")
+	cli := ctrlruntimefake.NewClientBuilder().
+		WithScheme(scheme.Scheme).
+		WithObjects(workload).
+		WithStatusSubresource(workload).
+		WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, cl client.WithWatch,
+			obj client.Object, opts ...client.DeleteOption) error {
+			atDelete = v1.GetAnnotation(obj, v1.WorkloadStopReasonAnnotation)
+			return cl.Delete(ctx, obj, opts...)
+		}}).Build()
+	h := &Handler{Client: cli}
+	stored := &v1.Workload{}
+	assert.NilError(t, cli.Get(context.Background(), client.ObjectKey{Name: workload.Name}, stored))
+	assert.NilError(t, h.deleteAdminWorkload(context.Background(), stored, "the workload is stopped by u1"))
+	assert.Equal(t, atDelete, "manual")
+
+	kept := genMockWorkload("c1", "ws1")
+	v1.SetAnnotation(kept, v1.WorkloadStopReasonAnnotation, "timeout")
+	assert.NilError(t, cli.Create(context.Background(), kept))
+	h.recordManualStop(context.Background(), kept)
+	assert.Equal(t, v1.GetAnnotation(kept, v1.WorkloadStopReasonAnnotation), "timeout")
+
+	// A workload that has already ended was not stopped by the user, and gets no reason.
+	ended := genMockWorkload("c1", "ws1")
+	ended.Status.Phase = v1.WorkloadSucceeded
+	assert.NilError(t, cli.Create(context.Background(), ended))
+	h.recordManualStop(context.Background(), ended)
+	assert.Equal(t, v1.GetAnnotation(ended, v1.WorkloadStopReasonAnnotation), "")
+}
+
 func TestPatchWorkloadWrapper(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h, user, _ := newWorkloadMutateHandler("wl-patch")
