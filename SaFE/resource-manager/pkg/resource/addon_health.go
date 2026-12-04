@@ -1,0 +1,320 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package resource
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
+	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	rmmetrics "github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/metrics"
+)
+
+const (
+	addonProbeInterval = 20 * time.Second
+	// addonProbeDeadline bounds one Addon's probe; each call inside it times out after proberRequestTimeout.
+	addonProbeDeadline = 15 * time.Second
+	// addonProbeFailures failed probes in a row make an Addon unhealthy; one success makes it healthy again.
+	addonProbeFailures = 3
+	addonProbeWorkers  = 8
+)
+
+// healthResult is what one probe of a release found.
+type healthResult struct {
+	status  metav1.ConditionStatus
+	reason  string
+	message string
+}
+
+// addonChecker probes the services of a release on its data-plane cluster.
+type addonChecker interface {
+	checkRelease(ctx context.Context, cluster *v1.Cluster, namespace, release string) healthResult
+}
+
+// checkRelease probes a release in two levels: its Pods, Deployments, StatefulSets and DaemonSets are ready, and the
+// health path of every Service that declares one answers through the apiserver's service proxy.
+func (p *dataPlaneProber) checkRelease(ctx context.Context, cluster *v1.Cluster, namespace, release string) healthResult {
+	r, err := p.readerFor(ctx, cluster)
+	if err != nil {
+		return unreachable(err)
+	}
+	opts := metav1.ListOptions{LabelSelector: releaseInstanceLabel + "=" + release}
+	pods, err := r.kube.CoreV1().Pods(namespace).List(ctx, opts)
+	if err != nil {
+		return unreachable(err)
+	}
+	found := 0
+	for i := range pods.Items {
+		found++
+		if reason := podNotReady(&pods.Items[i]); reason != "" {
+			return notReady(reason)
+		}
+	}
+	deployments, err := r.kube.AppsV1().Deployments(namespace).List(ctx, opts)
+	if err != nil {
+		return unreachable(err)
+	}
+	for i := range deployments.Items {
+		found++
+		if reason := deploymentNotReady(&deployments.Items[i]); reason != "" {
+			return notReady(reason)
+		}
+	}
+	statefulSets, err := r.kube.AppsV1().StatefulSets(namespace).List(ctx, opts)
+	if err != nil {
+		return unreachable(err)
+	}
+	for i := range statefulSets.Items {
+		found++
+		if reason := statefulSetNotReady(&statefulSets.Items[i]); reason != "" {
+			return notReady(reason)
+		}
+	}
+	daemonSets, err := r.kube.AppsV1().DaemonSets(namespace).List(ctx, opts)
+	if err != nil {
+		return unreachable(err)
+	}
+	for i := range daemonSets.Items {
+		found++
+		if reason := daemonSetNotReady(&daemonSets.Items[i]); reason != "" {
+			return notReady(reason)
+		}
+	}
+	services, err := r.kube.CoreV1().Services(namespace).List(ctx, opts)
+	if err != nil {
+		return unreachable(err)
+	}
+	for i := range services.Items {
+		svc := &services.Items[i]
+		path := v1.GetAnnotation(svc, v1.AddonHealthPathAnnotation)
+		if path == "" {
+			continue
+		}
+		found++
+		port := healthPort(svc)
+		if err = p.callHealth(ctx, r.kube, namespace, svc.Name, port, path); err != nil {
+			return healthResult{status: metav1.ConditionFalse, reason: v1.AddonHealthyReasonHealthCheckFailed,
+				message: fmt.Sprintf("service %s, port %s, %s: %v", svc.Name, port, path, err)}
+		}
+	}
+	if found == 0 {
+		return healthResult{status: metav1.ConditionUnknown, reason: v1.AddonHealthyReasonNoWorkloads,
+			message: fmt.Sprintf("no Pod, workload or health check is labeled %s=%s in %s", releaseInstanceLabel, release, namespace)}
+	}
+	return healthResult{status: metav1.ConditionTrue, reason: v1.AddonHealthyReasonHealthy}
+}
+
+// healthPort is the port a Service's health path is called on: the one AddonHealthPortAnnotation names, or the
+// Service's first port.
+func healthPort(svc *corev1.Service) string {
+	if port := v1.GetAnnotation(svc, v1.AddonHealthPortAnnotation); port != "" {
+		return port
+	}
+	if len(svc.Spec.Ports) == 0 {
+		return ""
+	}
+	if svc.Spec.Ports[0].Name != "" {
+		return svc.Spec.Ports[0].Name
+	}
+	return strconv.Itoa(int(svc.Spec.Ports[0].Port))
+}
+
+func notReady(reason string) healthResult {
+	return healthResult{status: metav1.ConditionFalse, reason: v1.AddonHealthyReasonWorkloadsNotReady, message: reason}
+}
+
+func unreachable(err error) healthResult {
+	return healthResult{status: metav1.ConditionUnknown, reason: v1.AddonHealthyReasonClusterUnreachable, message: err.Error()}
+}
+
+// addonHealthProber probes every running Addon every addonProbeInterval and keeps its Healthy condition, the
+// safe_addon_healthy metric and an event on every change of status or reason. The Addon controller's reconcile writes
+// the other parts of the status; the condition is patched with an optimistic lock, and a conflict waits for the next
+// round.
+type addonHealthProber struct {
+	client.Client
+	checker  addonChecker
+	recorder record.EventRecorder
+	interval time.Duration
+	workers  int
+
+	mu       sync.Mutex
+	failures map[types.UID]int
+	reported map[string]string
+}
+
+func newAddonHealthProber(cli client.Client, recorder record.EventRecorder) *addonHealthProber {
+	return &addonHealthProber{
+		Client:   cli,
+		checker:  newDataPlaneProber(),
+		recorder: recorder,
+		interval: addonProbeInterval,
+		workers:  addonProbeWorkers,
+		failures: map[types.UID]int{},
+		reported: map[string]string{},
+	}
+}
+
+// NeedLeaderElection makes the prober run only on the elected leader.
+func (p *addonHealthProber) NeedLeaderElection() bool { return true }
+
+// Start probes every addonProbeInterval until ctx ends.
+func (p *addonHealthProber) Start(ctx context.Context) error {
+	for {
+		p.probeAll(ctx)
+		timer := time.NewTimer(p.interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
+}
+
+// probeAll probes the running Addons, at most p.workers at a time, and forgets the ones that are gone.
+func (p *addonHealthProber) probeAll(ctx context.Context) {
+	addons := &v1.AddonList{}
+	if err := p.List(ctx, addons); err != nil {
+		klog.Errorf("[addon-health] list addons: %v", err)
+		return
+	}
+	live := map[types.UID]bool{}
+	sem := make(chan struct{}, p.workers)
+	var wg sync.WaitGroup
+	for i := range addons.Items {
+		addon := &addons.Items[i]
+		if !probeable(addon) {
+			continue
+		}
+		live[addon.UID] = true
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			p.probeAddon(ctx, addon)
+		}()
+	}
+	wg.Wait()
+	p.forgetExcept(addons, live)
+}
+
+// probeable reports whether helm has deployed the Addon, so there is something to probe.
+func probeable(addon *v1.Addon) bool {
+	return addon.DeletionTimestamp.IsZero() && addon.Spec.Cluster != nil &&
+		addon.Spec.AddonSource.HelmRepository != nil && addon.Status.Phase == v1.AddonRunning
+}
+
+func (p *addonHealthProber) probeAddon(ctx context.Context, addon *v1.Addon) {
+	var res healthResult
+	cluster, err := getAdminCluster(ctx, p.Client, addon.Spec.Cluster.Name)
+	if err != nil {
+		res = unreachable(fmt.Errorf("read Cluster %s: %w", addon.Spec.Cluster.Name, err))
+	} else {
+		probeCtx, cancel := context.WithTimeout(ctx, addonProbeDeadline)
+		res = p.checker.checkRelease(probeCtx, cluster, GetReleaseNamespace(addon), addon.Spec.AddonSource.HelmRepository.ReleaseName)
+		cancel()
+	}
+	if settled, ok := p.settle(addon.UID, res); ok {
+		p.write(ctx, addon, settled)
+	}
+}
+
+// settle turns probe results into a condition: a success or "nothing to probe" counts at once, a failure only after
+// addonProbeFailures in a row.
+func (p *addonHealthProber) settle(uid types.UID, res healthResult) (healthResult, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if res.status == metav1.ConditionTrue || res.reason == v1.AddonHealthyReasonNoWorkloads {
+		delete(p.failures, uid)
+		return res, true
+	}
+	p.failures[uid]++
+	return res, p.failures[uid] >= addonProbeFailures
+}
+
+// write sets the Addon's Healthy condition, its metric and, when status or reason changed, an event.
+func (p *addonHealthProber) write(ctx context.Context, addon *v1.Addon, res healthResult) {
+	p.report(addon, res.status)
+	var prev *metav1.Condition
+	if c := meta.FindStatusCondition(addon.Status.Conditions, v1.AddonConditionHealthy); c != nil {
+		// SetHealthy changes the condition in place, so keep what it was.
+		before := *c
+		prev = &before
+	}
+	if prev != nil && prev.Status == res.status && prev.Reason == res.reason && prev.Message == res.message &&
+		prev.ObservedGeneration == addon.Generation {
+		return
+	}
+	patch := client.MergeFromWithOptions(addon.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	addon.SetHealthy(res.status, res.reason, res.message)
+	if err := p.Status().Patch(ctx, addon, patch); err != nil {
+		klog.V(1).Infof("[addon-health] addon %s: write Healthy, retried next round: %v", addon.Name, err)
+		return
+	}
+	if prev != nil && prev.Status == res.status && prev.Reason == res.reason {
+		return
+	}
+	eventType, message := corev1.EventTypeWarning, res.message
+	if res.status == metav1.ConditionTrue {
+		eventType, message = corev1.EventTypeNormal, "the services of the release are ready"
+	}
+	if p.recorder != nil {
+		p.recorder.Event(addon, eventType, res.reason, message)
+	}
+}
+
+// report sets safe_addon_healthy: 1 healthy, 0 unhealthy, -1 unknown.
+func (p *addonHealthProber) report(addon *v1.Addon, status metav1.ConditionStatus) {
+	value := -1.0
+	switch status {
+	case metav1.ConditionTrue:
+		value = 1
+	case metav1.ConditionFalse:
+		value = 0
+	}
+	cluster := addon.Spec.Cluster.Name
+	p.mu.Lock()
+	p.reported[addon.Name] = cluster
+	p.mu.Unlock()
+	rmmetrics.AddonHealthy.WithLabelValues(addon.Name, cluster).Set(value)
+}
+
+// forgetExcept drops the failure counts and metrics of Addons that are no longer probed.
+func (p *addonHealthProber) forgetExcept(addons *v1.AddonList, live map[types.UID]bool) {
+	names := map[string]bool{}
+	for i := range addons.Items {
+		if live[addons.Items[i].UID] {
+			names[addons.Items[i].Name] = true
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for uid := range p.failures {
+		if !live[uid] {
+			delete(p.failures, uid)
+		}
+	}
+	for name, cluster := range p.reported {
+		if !names[name] {
+			rmmetrics.AddonHealthy.DeleteLabelValues(name, cluster)
+			delete(p.reported, name)
+		}
+	}
+}
+
+var _ addonChecker = (*dataPlaneProber)(nil)
