@@ -8,6 +8,7 @@ package emailrelayhandlers
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,17 +18,33 @@ import (
 	"time"
 
 	testifyassert "github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gotest.tools/assert"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/gin-gonic/gin"
 
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority/authtest"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbModel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
+	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
+	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/stringutil"
 )
 
 func init() {
 	gin.SetMode(gin.TestMode)
+}
+
+// newTestHandler returns a handler over store that authorizes users through cli.
+func newTestHandler(store emailOutboxStore, cli ctrlclient.Client) *Handler {
+	return &Handler{dbClient: store, accessController: &authority.AccessController{Client: cli}, submitLimiters: newUserLimiters()}
 }
 
 func newCtx(method, target, body string) (*gin.Context, *httptest.ResponseRecorder) {
@@ -46,7 +63,7 @@ func newCtx(method, target, body string) (*gin.Context, *httptest.ResponseRecord
 
 // TestNewHandler verifies an error is returned when no database is configured.
 func TestNewHandler(t *testing.T) {
-	h, err := NewHandler()
+	h, err := NewHandler(nil)
 	if err != nil {
 		if h != nil {
 			t.Errorf("expected nil handler on error, got %v", h)
@@ -194,6 +211,180 @@ func TestRelayTokenRefusedOutsideSubmit(t *testing.T) {
 	if w := serveRelay(h, http.MethodPost, "/5/fail", "", "relay-secret"); w.Code != http.StatusUnauthorized {
 		t.Errorf("fail: status = %d, want 401", w.Code)
 	}
+}
+
+// relayTestUser returns a user named name with the given role and a password of "pw".
+func relayTestUser(name string, role v1.UserRole) *v1.User {
+	id := commonuser.GenerateUserIdByName(name)
+	return &v1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: id, Labels: map[string]string{v1.UserIdLabel: id}, Annotations: map[string]string{v1.UserNameAnnotation: name}},
+		Spec:       v1.UserSpec{Type: v1.DefaultUserType, Roles: []v1.UserRole{role}, Password: stringutil.Base64Encode("pw")},
+	}
+}
+
+// relayAuthFixture signs in a system administrator, a read-only system administrator and a member,
+// sets up the internal token, and returns the router and the header sets that authenticate each caller.
+func relayAuthFixture(t *testing.T) (*gin.Engine, map[string]http.Header) {
+	t.Helper()
+	commonconfig.SetValue("crypto.enable", "false")
+	t.Cleanup(func() { commonconfig.SetValue("crypto.enable", "") })
+	users := []*v1.User{
+		relayTestUser("admin", v1.SystemAdminRole),
+		relayTestUser("readonly", v1.SystemAdminReadonlyRole),
+		relayTestUser("member", v1.DefaultRole),
+	}
+	objs := authtest.ChartRoles(t)
+	for _, u := range users {
+		objs = append(objs, u)
+	}
+	objs = append(objs, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: common.PrimusSafeNamespace, Name: authority.InternalAuthSecretName},
+		Data:       map[string][]byte{authority.InternalAuthSecretKey: []byte("internal-secret")},
+	})
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	cli := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+	tok := authority.NewDefaultToken(cli)
+	_, err := authority.NewInternalAuth(cli)
+	require.NoError(t, err)
+
+	headers := map[string]http.Header{
+		"anonymous": {},
+		"internal":  {authority.InternalAuthTokenHeader: []string{"internal-secret"}},
+	}
+	for _, u := range users {
+		name := u.Annotations[v1.UserNameAnnotation]
+		_, rsp, err := tok.Login(t.Context(), authority.TokenInput{Username: name, Password: "pw"})
+		require.NoError(t, err)
+		headers[name] = http.Header{"Authorization": []string{"Bearer " + rsp.Token}}
+	}
+	engine := gin.New()
+	InitEmailRelayRouters(engine, newTestHandler(&fakeOutboxStore{dispatchN: 1}, cli))
+	return engine, headers
+}
+
+// serveRelayAs sends one request with the given headers; the stream route is cut off after a short time.
+func serveRelayAs(engine *gin.Engine, method, path string, header http.Header) *httptest.ResponseRecorder {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(method, "/"+common.PrimusRouterCustomRootPath+"/email-relay"+path,
+		strings.NewReader(`{"recipients":["a@b.com"],"subject":"s","content":"c"}`)).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	return w
+}
+
+// TestRelayRoutesRequireSystemAdmin verifies stream, ack, fail and submit without the submit token are
+// served to the internal token and to system administrators only.
+func TestRelayRoutesRequireSystemAdmin(t *testing.T) {
+	engine, headers := relayAuthFixture(t)
+	routes := []struct{ method, path string }{
+		{http.MethodGet, "/stream"},
+		{http.MethodPost, "/5/ack"},
+		{http.MethodPost, "/5/fail"},
+		{http.MethodPost, "/submit"},
+	}
+	want := map[string]int{
+		"anonymous": http.StatusUnauthorized,
+		"member":    http.StatusForbidden,
+		"readonly":  http.StatusForbidden,
+		"admin":     http.StatusOK,
+		"internal":  http.StatusOK,
+	}
+	for _, r := range routes {
+		for caller, code := range want {
+			w := serveRelayAs(engine, r.method, r.path, headers[caller])
+			testifyassert.Equal(t, code, w.Code, "%s %s %s: %s", caller, r.method, r.path, w.Body.String())
+		}
+	}
+}
+
+// TestSubmitRejectsOversizedRequests verifies the body size, recipient count and subject length limits.
+func TestSubmitRejectsOversizedRequests(t *testing.T) {
+	recipients := make([]string, maxSubmitRecipients+1)
+	for i := range recipients {
+		recipients[i] = `"a@b.com"`
+	}
+	cases := map[string]struct {
+		body string
+		code int
+	}{
+		"body":       {`{"recipients":["a@b.com"],"subject":"s","content":"` + strings.Repeat("x", maxSubmitBodyBytes) + `"}`, http.StatusRequestEntityTooLarge},
+		"recipients": {`{"recipients":[` + strings.Join(recipients, ",") + `],"subject":"s","content":"c"}`, http.StatusBadRequest},
+		"subject":    {`{"recipients":["a@b.com"],"subject":"` + strings.Repeat("s", maxSubmitSubjectLength+1) + `","content":"c"}`, http.StatusBadRequest},
+	}
+	for name, tc := range cases {
+		store := &fakeOutboxStore{}
+		c, w := relayCtxWith(http.MethodPost, tc.body, nil)
+		(&Handler{dbClient: store}).Submit(c)
+		testifyassert.Equal(t, tc.code, w.Code, name)
+		testifyassert.Nil(t, store.createdOutbox, name)
+	}
+}
+
+// TestSubmitRateLimitsUsersOnly verifies a user is refused past the limit and a service token is not limited.
+func TestSubmitRateLimitsUsersOnly(t *testing.T) {
+	h := &Handler{dbClient: &fakeOutboxStore{}, submitLimiters: newUserLimiters()}
+	body := `{"recipients":["a@b.com"],"subject":"s","content":"c"}`
+	submit := func(userId string) int {
+		c, w := relayCtxWith(http.MethodPost, body, nil)
+		if userId != "" {
+			c.Set(common.UserId, userId)
+		}
+		h.Submit(c)
+		return w.Code
+	}
+	for i := 0; i < submitUserLimit; i++ {
+		require.Equal(t, http.StatusOK, submit("u1"), "submission %d", i)
+	}
+	testifyassert.Equal(t, http.StatusTooManyRequests, submit("u1"))
+	testifyassert.Equal(t, http.StatusOK, submit("u2"))
+	for i := 0; i < submitUserLimit+1; i++ {
+		require.Equal(t, http.StatusOK, submit(""), "service submission %d", i)
+	}
+}
+
+// TestUserLimitersCapSubmissionsPerWindow verifies a user gets at most submitUserLimit submissions in any
+// window, including right after the first burst, and gets the allowance back as old submissions leave it.
+func TestUserLimitersCapSubmissionsPerWindow(t *testing.T) {
+	now := time.Unix(1000, 0)
+	l := newUserLimiters()
+	l.now = func() time.Time { return now }
+	for i := 0; i < submitUserLimit; i++ {
+		require.True(t, l.allow("u1"), "submission %d", i)
+	}
+	now = now.Add(submitUserWindow / 2)
+	testifyassert.False(t, l.allow("u1"), "half a window later")
+	now = now.Add(submitUserWindow/2 - time.Second)
+	testifyassert.False(t, l.allow("u1"), "just before the window ends")
+	now = now.Add(time.Second)
+	for i := 0; i < submitUserLimit; i++ {
+		require.True(t, l.allow("u1"), "the first submissions left the window, submission %d", i)
+	}
+	testifyassert.False(t, l.allow("u1"), "the window is full again")
+}
+
+// TestSubmitBodyLimitHoldsBeforeABufferingMiddleware verifies an oversized body is cut off before a
+// middleware that reads the whole body, as the audit middleware does, and is still answered with 413.
+func TestSubmitBodyLimitHoldsBeforeABufferingMiddleware(t *testing.T) {
+	h := &Handler{dbClient: &fakeOutboxStore{}}
+	var buffered int
+	engine := gin.New()
+	engine.POST("/submit", h.LimitSubmitBody(), func(c *gin.Context) {
+		body, _ := io.ReadAll(c.Request.Body)
+		buffered = len(body)
+		c.Next()
+	}, h.Submit)
+	body := `{"recipients":["a@b.com"],"subject":"s","content":"` + strings.Repeat("x", 4*maxSubmitBodyBytes) + `"}`
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/submit", strings.NewReader(body)))
+	testifyassert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+	testifyassert.LessOrEqual(t, buffered, maxSubmitBodyBytes)
 }
 
 // TestInitEmailRelayRouters verifies all relay routes are registered.

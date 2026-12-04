@@ -14,14 +14,14 @@ import (
 
 // InitEmailRelayRouters registers email relay endpoints.
 // All endpoints require authentication via either:
-//   - SaFE API key (Authorization: Bearer <api-key>)
-//   - SaFE user session token (Cookie)
+//   - SaFE API key (Authorization: Bearer <api-key>) of a system administrator
+//   - SaFE user session token (Cookie) of a system administrator
 //   - X-Internal-Token (service-to-service)
 //
 // The submit endpoint also accepts X-Email-Relay-Token, the dedicated submit token.
 func InitEmailRelayRouters(e *gin.Engine, h *Handler) {
 	root := common.PrimusRouterCustomRootPath + "/email-relay"
-	e.POST(root+"/submit", h.AuthorizeSubmit(), middleware.Audit("email-relay", "submit"), h.Submit)
+	e.POST(root+"/submit", h.AuthorizeSubmit(), h.LimitSubmitBody(), middleware.Audit("email-relay", "submit"), h.Submit)
 	group := e.Group(root, h.AuthorizeRelay())
 	{
 		group.GET("/stream", h.Stream)
