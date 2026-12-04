@@ -92,8 +92,9 @@ func teamOverlayCtx(userId string, teams []string, bound ...string) context.Cont
 	return extauth.WithOverlay(context.Background(), o)
 }
 
-// The members of a team are listed to system administrators, to its members, and to every member of a
-// workspace that binds the team, whatever the binding role. A user of an unrelated workspace is refused.
+// The members of a team are listed to system administrators, to its members, and to the managers of a
+// workspace that binds the team, whatever the binding role. Plain members of that workspace and users of
+// an unrelated workspace are refused.
 func TestListTeamMembersAuthorization(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	bound := genWorkspaceFixture("ws-a", "A")
@@ -114,7 +115,7 @@ func TestListTeamMembersAuthorization(t *testing.T) {
 	ctx := context.Background()
 
 	allowed := map[string]context.Context{
-		"admin": ctx, "reader": ctx, "mgr": ctx, "member": ctx, "selfBinder": ctx,
+		"admin": ctx, "reader": ctx, "mgr": ctx, "selfBinder": ctx,
 		"teammate": teamOverlayCtx("teammate", []string{"t1"}, "ws-a"),
 	}
 	for user, userCtx := range allowed {
@@ -126,7 +127,7 @@ func TestListTeamMembersAuthorization(t *testing.T) {
 		require.Contains(t, rsp.Body.String(), `"items":[]`)
 	}
 	refused := map[string]context.Context{
-		"outsider": ctx, "otherMgr": ctx,
+		"member": ctx, "outsider": ctx, "otherMgr": ctx,
 		"teammate": teamOverlayCtx("teammate", []string{"t2"}, "ws-b"),
 	}
 	for user, userCtx := range refused {

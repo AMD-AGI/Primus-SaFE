@@ -68,8 +68,8 @@ func (h *Handler) ListTeams(c *gin.Context) {
 }
 
 // ListTeamMembers lists the members of a team of the identity service. It answers system
-// administrators, the members of the team, and the managers of a workspace that binds the team
-// with the manager role.
+// administrators, the members of the team, and the managers of a workspace that binds the team,
+// whatever the binding role.
 func (h *Handler) ListTeamMembers(c *gin.Context) {
 	handle(c, h.listTeamMembers)
 }
@@ -355,7 +355,7 @@ func (h *Handler) listTeamMembers(c *gin.Context) (interface{}, error) {
 }
 
 // authorizeTeamMembers allows a system administrator, read-only included, a member of the team (a
-// user whose request overlay holds a workspace through the team), and a member of a workspace that
+// user whose request overlay holds a workspace through the team), and a manager of a workspace that
 // binds the team, whatever the binding role.
 func (h *Handler) authorizeTeamMembers(ctx context.Context, requestUser *v1.User, team string) error {
 	err := h.accessController.AuthorizeSystemAdmin(authority.AccessInput{Context: ctx, User: requestUser}, true)
@@ -365,31 +365,22 @@ func (h *Handler) authorizeTeamMembers(ctx context.Context, requestUser *v1.User
 	if requestUser == nil || requestUser.IsRestricted() {
 		return err
 	}
-	if slices.Contains(requestTeams(ctx, requestUser), team) || h.seesBoundWorkspace(ctx, requestUser, team) {
+	if slices.Contains(requestTeams(ctx, requestUser), team) || h.managesBoundWorkspace(ctx, requestUser, team) {
 		return nil
 	}
 	return commonerrors.NewForbidden("no permission to list the members of the team " + team)
 }
 
-// seesBoundWorkspace reports whether the user may get at least one workspace that binds the team.
-func (h *Handler) seesBoundWorkspace(ctx context.Context, user *v1.User, team string) bool {
+// managesBoundWorkspace reports whether the user manages at least one workspace that binds the team.
+func (h *Handler) managesBoundWorkspace(ctx context.Context, user *v1.User, team string) bool {
 	workspaces, err := commonworkspace.ListByTeam(ctx, h.Client, team)
 	if err != nil {
 		commonworkspace.LogTeamLookupError(err, team)
 		return false
 	}
-	roles := h.accessController.GetRoles(ctx, user)
 	for i := range workspaces {
-		allowed, err := h.accessController.Allowed(authority.AccessInput{
-			Context:      ctx,
-			ResourceKind: v1.WorkspaceKind,
-			Resource:     &workspaces[i],
-			Verb:         v1.GetVerb,
-			Workspaces:   []string{workspaces[i].Name},
-			User:         user,
-			Roles:        roles,
-		})
-		if err == nil && allowed {
+		if commonuser.HasWorkspaceManagedRight(user, workspaces[i].Name) ||
+			slices.Contains(workspaces[i].Spec.Managers, user.Name) {
 			return true
 		}
 	}
