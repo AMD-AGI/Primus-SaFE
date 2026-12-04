@@ -391,6 +391,29 @@ func TestHelmStatusNotFoundResets(t *testing.T) {
 	testifyassert.Error(t, err)
 }
 
+func TestMarkReleaseNotFoundKeepsNoStaleHealth(t *testing.T) {
+	addon := helmAddon("a1", "rel1")
+	addon.Generation = 2
+	addon.Status.Phase = v1.AddonRunning
+	addon.SetHealthy(metav1.ConditionTrue, v1.AddonHealthyReasonHealthy, "")
+	addon.Status.Conditions = append(addon.Status.Conditions, metav1.Condition{Type: "Other", Status: metav1.ConditionTrue})
+
+	markReleaseNotFound(addon)
+
+	assert.Equal(t, v1.AddonPhaseType(""), addon.Status.Phase)
+	assert.Nil(t, addon.Status.AddonSourceStatus.HelmRepositoryStatus)
+	healthy, known := addon.IsHealthy()
+	assert.False(t, healthy)
+	assert.False(t, known, "a release that is gone has no current health")
+	assert.Len(t, addon.Status.Conditions, 2, "other conditions are kept")
+	for _, c := range addon.Status.Conditions {
+		if c.Type == v1.AddonConditionHealthy {
+			assert.Equal(t, v1.AddonHealthyReasonReleaseNotFound, c.Reason)
+			assert.Equal(t, int64(2), c.ObservedGeneration)
+		}
+	}
+}
+
 func TestGuaranteeHelmAddonInstall(t *testing.T) {
 	addon := helmAddon("a1", "rel-gi")
 	addon.Spec.Cluster = nil

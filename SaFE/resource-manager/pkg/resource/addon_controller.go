@@ -407,6 +407,13 @@ func (r *AddonController) helmUninstall(ctx context.Context, addon *v1.Addon) er
 	return nil
 }
 
+// markReleaseNotFound resets the status of an Addon whose helm release is not installed. Other conditions are kept,
+// but Healthy turns Unknown, so a probe result from before the release was removed is not reported as current.
+func markReleaseNotFound(addon *v1.Addon) {
+	addon.Status = v1.AddonStatus{Conditions: addon.Status.Conditions}
+	addon.SetHealthy(metav1.ConditionUnknown, v1.AddonHealthyReasonReleaseNotFound, "the helm release is not installed")
+}
+
 // helmStatus retrieves and updates the status of a Helm release.
 func (r *AddonController) helmStatus(ctx context.Context, addon *v1.Addon) error {
 	if addon.Spec.AddonSource.HelmRepository == nil {
@@ -427,8 +434,8 @@ func (r *AddonController) helmStatus(ctx context.Context, addon *v1.Addon) error
 	resp, err := statusClient.Run(addon.Spec.AddonSource.HelmRepository.ReleaseName)
 	if err != nil {
 		if errors.IsNotFound(err) {
-			originalAddon := client.MergeFrom(addon.DeepCopy())
-			addon.Status = v1.AddonStatus{Conditions: addon.Status.Conditions}
+			originalAddon := client.MergeFromWithOptions(addon.DeepCopy(), client.MergeFromWithOptimisticLock{})
+			markReleaseNotFound(addon)
 			return r.Status().Patch(ctx, addon, originalAddon)
 		}
 		return err
