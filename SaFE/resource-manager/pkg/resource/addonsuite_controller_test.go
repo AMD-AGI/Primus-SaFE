@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -501,6 +502,37 @@ func TestSuiteDoesNotTakeOverAForeignAddon(t *testing.T) {
 	assert.Equal(t, v1.SuiteServiceFailed, pg.Phase)
 	assert.Equal(t, "Addon c1.dataplane.postgres already exists and does not belong to this suite", pg.Message)
 	assert.Empty(t, st.addon("c1.dataplane.postgres").Labels)
+}
+
+func releaseAddon(name, cluster, namespace, release string, labels map[string]string) *v1.Addon {
+	return &v1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}, Spec: v1.AddonSpec{
+		Cluster:     &corev1.ObjectReference{Name: cluster},
+		AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{ReleaseName: release, Namespace: namespace}},
+	}}
+}
+
+func TestAddonReleaseUsesTheAddonControllerDefaultNamespace(t *testing.T) {
+	addon := releaseAddon("c1-postgres", "c1", "", "postgres", nil)
+	assert.Equal(t, v1.SuiteRelease("c1", GetReleaseNamespace(addon), "postgres"), v1.AddonRelease(addon))
+}
+
+func TestSuiteDoesNotInstallOverAReleaseAnotherAddonDrives(t *testing.T) {
+	ns := v1.DefaultDataplaneNamespace
+	holder := releaseAddon("c1.other.victoriametrics", "c1", ns, "victoriametrics", map[string]string{v1.AddonSuiteLabel: "other"})
+	elsewhere := releaseAddon("c2-postgres", "c2", ns, "postgres", nil)
+	otherNamespace := releaseAddon("c1-postgres", "c1", "", "postgres", nil)
+	st := newSuiteTest(t, suiteCluster("c1"), testSuite("c1"), holder, elsewhere, otherNamespace)
+	st.reconcile()
+	st.reconcile()
+	vm := serviceStatus(st.suite(), "c1", "victoriametrics")
+	assert.Equal(t, v1.SuiteServiceFailed, vm.Phase)
+	assert.Equal(t, "helm release primus-safe-dataplane/victoriametrics is driven by Addon c1.other.victoriametrics; the suite does not install over it", vm.Message)
+	assert.NotContains(t, st.addonNames(), "c1.dataplane.victoriametrics")
+	assert.Contains(t, st.addonNames(), "c1.dataplane.postgres", "the same release on another cluster or in another namespace is free")
+
+	require.NoError(t, st.r.Delete(context.Background(), holder))
+	st.reconcile()
+	assert.Contains(t, st.addonNames(), "c1.dataplane.victoriametrics", "installed once the release is free")
 }
 
 func TestSuiteClusterNotReadyOrMissing(t *testing.T) {

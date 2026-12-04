@@ -82,7 +82,8 @@ func validateAddonSuite(suite *v1.AddonSuite) error {
 
 // checkGeneratedNames rejects a suite whose generated objects would take a name that is already used by an object
 // the suite does not own: a template (<suite>-<service>.<version> can repeat across suites, e.g. a-b + c and
-// a + b-c), or an Addon on a selected cluster that someone created by hand. When clusters are chosen by a label
+// a + b-c), or an Addon on a selected cluster that someone created by hand; and a helm release another Addon or suite
+// drives (see checkReleases). When clusters are chosen by a label
 // selector, it warns about overrides and rollout entries for clusters the selector does not match now; the schema
 // checks those only for a list of names.
 func (v *AddonSuiteValidator) checkGeneratedNames(ctx context.Context, suite *v1.AddonSuite) ([]string, error) {
@@ -113,6 +114,9 @@ func (v *AddonSuiteValidator) checkGeneratedNames(ctx context.Context, suite *v1
 			}
 		}
 	}
+	if err := v.checkReleases(ctx, suite, clusters); err != nil {
+		return nil, err
+	}
 	if matched == nil {
 		return nil, nil
 	}
@@ -130,6 +134,65 @@ func (v *AddonSuiteValidator) checkGeneratedNames(ctx context.Context, suite *v1
 		}
 	}
 	return warnings, nil
+}
+
+// checkReleases rejects a suite that would drive a helm release (<namespace>/<service> on a cluster) that is
+// already driven by an Addon the suite does not own, or that another suite selects: two Addons on one release
+// upgrade it back and forth, and uninstalling either removes the release and its data under the other.
+func (v *AddonSuiteValidator) checkReleases(ctx context.Context, suite *v1.AddonSuite, clusters []string) error {
+	held := map[string]string{}
+	addons := &v1.AddonList{}
+	if err := v.List(ctx, addons); err != nil {
+		return err
+	}
+	for i := range addons.Items {
+		addon := &addons.Items[i]
+		owner := v1.GetLabel(addon, v1.AddonSuiteLabel)
+		release := v1.AddonRelease(addon)
+		if owner == suite.Name || release == "" {
+			continue
+		}
+		held[release] = "Addon " + addon.Name
+		if owner != "" {
+			held[release] += " of AddonSuite " + owner
+		}
+	}
+	suites := &v1.AddonSuiteList{}
+	if err := v.List(ctx, suites); err != nil {
+		return err
+	}
+	for i := range suites.Items {
+		other := &suites.Items[i]
+		if other.Name == suite.Name {
+			continue
+		}
+		otherClusters, _, err := v.selectedClusters(ctx, &other.Spec)
+		if err != nil {
+			return err
+		}
+		for _, cluster := range otherClusters {
+			for j := range other.Spec.Services {
+				s := &other.Spec.Services[j]
+				release := v1.SuiteRelease(cluster, other.Spec.TargetNamespace(), s.Name)
+				if _, ok := held[release]; !ok && other.Spec.EnabledOn(s, cluster) {
+					held[release] = "AddonSuite " + other.Name
+				}
+			}
+		}
+	}
+	for _, cluster := range clusters {
+		for i := range suite.Spec.Services {
+			s := &suite.Spec.Services[i]
+			if !suite.Spec.EnabledOn(s, cluster) {
+				continue
+			}
+			if by := held[v1.SuiteRelease(cluster, suite.Spec.TargetNamespace(), s.Name)]; by != "" {
+				return commonerrors.NewBadRequest(fmt.Sprintf("service %s on cluster %s would drive helm release %s/%s, which %s drives",
+					s.Name, cluster, suite.Spec.TargetNamespace(), s.Name, by))
+			}
+		}
+	}
+	return nil
 }
 
 // selectedClusters returns the names of the clusters a suite selects. For a label selector it also returns them

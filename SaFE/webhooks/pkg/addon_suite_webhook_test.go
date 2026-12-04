@@ -12,6 +12,7 @@ import (
 
 	"gotest.tools/assert"
 	admissionv1 "k8s.io/api/admission/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -154,6 +155,75 @@ func TestAddonSuiteValidatorAllows(t *testing.T) {
 		Annotations: map[string]string{v1.AddonSuitePurgeDataAnnotation: "c1/postgres"}}, Spec: validSuiteSpec()}
 	resp := suiteValidator(t, own, ownTemplate, defaultAddon, otherSuite).Handle(context.Background(), newRequest(t, admissionv1.Update, suite, suite))
 	assert.Assert(t, resp.Allowed, "its own objects, a default Addon and another suite's Addon do not collide: %v", resp.Result)
+}
+
+func releaseAddon(name, cluster, namespace, release string, labels map[string]string) *v1.Addon {
+	return &v1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}, Spec: v1.AddonSpec{
+		Cluster:     &corev1.ObjectReference{Name: cluster},
+		AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{ReleaseName: release, Namespace: namespace}},
+	}}
+}
+
+func anotherSuite(clusters v1.SuiteClusterSelector, namespace string, services ...v1.SuiteService) *v1.AddonSuite {
+	return &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "other"},
+		Spec: v1.AddonSuiteSpec{Clusters: clusters, Namespace: namespace, Services: services}}
+}
+
+func TestAddonSuiteValidatorRejectsSharedReleases(t *testing.T) {
+	ns := v1.DefaultDataplaneNamespace
+	vm := v1.SuiteService{Name: "victoriametrics", Chart: v1.SuiteChart{URL: "oci://r/vm", Version: "2.0.0"}}
+	labelled := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c2", Labels: map[string]string{"dataplane": "true"}}}
+	cases := []struct {
+		name string
+		objs []client.Object
+		want string
+	}{
+		{name: "another suite selects the same release by name",
+			objs: []client.Object{anotherSuite(v1.SuiteClusterSelector{Names: []string{"c2", "c3"}}, "", vm)},
+			want: "service victoriametrics on cluster c2 would drive helm release primus-safe-dataplane/victoriametrics, which AddonSuite other drives"},
+		{name: "another suite selects the same release by labels",
+			objs: []client.Object{labelled, anotherSuite(v1.SuiteClusterSelector{Selector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"dataplane": "true"}}}, ns, vm)},
+			want: "which AddonSuite other drives"},
+		{name: "another suite's Addon drives the release",
+			objs: []client.Object{releaseAddon("c1.other.postgres", "c1", ns, "postgres", map[string]string{v1.AddonSuiteLabel: "other"})},
+			want: "service postgres on cluster c1 would drive helm release primus-safe-dataplane/postgres, which Addon c1.other.postgres of AddonSuite other drives"},
+		{name: "a default Addon drives the release",
+			objs: []client.Object{releaseAddon("c2-postgres", "c2", ns, "postgres", nil)},
+			want: "which Addon c2-postgres drives"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			suite := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "dataplane"}, Spec: validSuiteSpec()}
+			resp := suiteValidator(t, c.objs...).Handle(context.Background(), newRequest(t, admissionv1.Create, suite, nil))
+			assert.Assert(t, !resp.Allowed)
+			assert.Assert(t, strings.Contains(resp.Result.Message, c.want), "message %q, want %q", resp.Result.Message, c.want)
+		})
+	}
+}
+
+func TestAddonSuiteValidatorAllowsSeparateReleases(t *testing.T) {
+	off := false
+	ns := v1.DefaultDataplaneNamespace
+	vm := v1.SuiteService{Name: "victoriametrics", Chart: v1.SuiteChart{URL: "oci://r/vm", Version: "2.0.0"}}
+	disabledOnC1 := anotherSuite(v1.SuiteClusterSelector{Names: []string{"c1"}}, "", vm)
+	disabledOnC1.Spec.ClusterOverrides = []v1.SuiteClusterOverride{{Cluster: "c1",
+		Services: []v1.SuiteServiceOverride{{Name: "victoriametrics", Enabled: &off}}}}
+	cases := map[string][]client.Object{
+		"another namespace":            {anotherSuite(v1.SuiteClusterSelector{Names: []string{"c1"}}, "robust-dp", vm)},
+		"another cluster":              {anotherSuite(v1.SuiteClusterSelector{Names: []string{"c9"}}, "", vm)},
+		"disabled where they overlap":  {disabledOnC1},
+		"its own Addon":                {releaseAddon("c1.dataplane.postgres", "c1", ns, "postgres", map[string]string{v1.AddonSuiteLabel: "dataplane"})},
+		"a default Addon elsewhere":    {releaseAddon("c1-postgres", "c1", "", "postgres", nil)},
+		"an Addon without helm source": {&v1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "c1-x"}, Spec: v1.AddonSpec{Cluster: &corev1.ObjectReference{Name: "c1"}}}},
+	}
+	for name, objs := range cases {
+		t.Run(name, func(t *testing.T) {
+			suite := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "dataplane"}, Spec: validSuiteSpec()}
+			resp := suiteValidator(t, objs...).Handle(context.Background(), newRequest(t, admissionv1.Update, suite, suite))
+			assert.Assert(t, resp.Allowed, "%v", resp.Result)
+		})
+	}
 }
 
 func TestAddonSuiteValidatorWarnsForSelectorMisses(t *testing.T) {

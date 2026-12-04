@@ -68,6 +68,7 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 	now := r.now()
 	spec := &suite.Spec
 	steps := make(map[string]*serviceStep, len(order))
+	var held map[string]string
 
 	for _, name := range order {
 		svc := spec.Service(name)
@@ -89,6 +90,17 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 		s.values = values
 		switch {
 		case s.addon == nil:
+			if held == nil {
+				var err error
+				if held, err = r.foreignReleases(ctx, suite.Name, cluster.Name); err != nil {
+					return v1.SuiteClusterStatus{}, err
+				}
+			}
+			if by := held[v1.SuiteRelease(cluster.Name, spec.TargetNamespace(), name)]; by != "" {
+				s.fail(fmt.Sprintf("helm release %s/%s is driven by Addon %s; the suite does not install over it",
+					spec.TargetNamespace(), name, by), now)
+				continue
+			}
 			s.action = actionCreate
 		case !s.addon.DeletionTimestamp.IsZero():
 			s.wait("waiting for the previous Addon to be removed", suiteDefaultWaitTimeout, now)
@@ -370,6 +382,27 @@ func (r *AddonSuiteController) apply(ctx context.Context, suite *v1.AddonSuite, 
 		return err
 	}
 	return r.Create(ctx, addon)
+}
+
+// foreignReleases returns the helm releases on a cluster that Addons outside the suite drive, by release, with the
+// Addon's name. The webhook refuses such overlaps when a suite is written; this covers clusters that a selector
+// matches later and Addons created since.
+func (r *AddonSuiteController) foreignReleases(ctx context.Context, suite, cluster string) (map[string]string, error) {
+	list := &v1.AddonList{}
+	if err := r.List(ctx, list); err != nil {
+		return nil, err
+	}
+	held := map[string]string{}
+	for i := range list.Items {
+		addon := &list.Items[i]
+		if addon.Spec.Cluster == nil || addon.Spec.Cluster.Name != cluster || v1.GetLabel(addon, v1.AddonSuiteLabel) == suite {
+			continue
+		}
+		if release := v1.AddonRelease(addon); release != "" {
+			held[release] = addon.Name
+		}
+	}
+	return held, nil
 }
 
 // touch makes the Addon controller run helm again for a retried Addon.
