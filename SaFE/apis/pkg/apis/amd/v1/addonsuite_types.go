@@ -124,8 +124,10 @@ type AddonSuiteList struct {
 type AddonSuiteSpec struct {
 	// Clusters selects the clusters the suite is installed on.
 	Clusters SuiteClusterSelector `json:"clusters"`
-	// Namespace the services are installed into. Defaults to primus-safe-dataplane.
+	// Namespace the services are installed into on every selected cluster. Defaults to primus-safe-dataplane.
 	// +optional
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
 	Namespace string `json:"namespace,omitempty"`
 	// Params are default parameters shared by all clusters, referenced in values as {{ .params.<name> }}.
 	// +optional
@@ -166,7 +168,10 @@ type SuiteClusterSelector struct {
 
 type SuiteService struct {
 	// Name of the service, unique in the suite. It names the generated AddonTemplate and Addons and is their
-	// helm release name, so the 40-character limit keeps releases within helm's 53.
+	// helm release name, so the 40-character limit keeps releases within helm's 53. The release is
+	// <namespace>/<service> on each cluster and belongs to one Addon: the webhook refuses a suite whose release on
+	// a selected cluster is another suite's or another Addon's, and the controller does not install a release that
+	// another Addon drives, such as on a cluster a selector matches later.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:MaxLength=40
 	Name string `json:"name"`
@@ -201,6 +206,7 @@ type SuiteService struct {
 type SuiteChart struct {
 	// URL of the chart, e.g. oci://registry/primussafe/victoriametrics.
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
 	URL string `json:"url"`
 	// Version of the chart. It is part of the generated AddonTemplate name, so it is limited to lowercase letters,
 	// digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted.
@@ -243,14 +249,19 @@ type SuiteJob struct {
 type SuiteChecks struct {
 	// StorageClass that must exist on the cluster.
 	// +optional
+	// +kubebuilder:validation:MaxLength=253
 	StorageClass string `json:"storageClass,omitempty"`
 	// Secrets that must exist in the suite namespace.
 	// +optional
 	// +listType=set
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:MaxLength=253
 	Secrets []string `json:"secrets,omitempty"`
-	// NodeLabels that at least one node must carry.
+	// NodeLabels that at least one node must carry, as key or key=value.
 	// +optional
 	// +listType=set
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:MaxLength=381
 	NodeLabels []string `json:"nodeLabels,omitempty"`
 }
 

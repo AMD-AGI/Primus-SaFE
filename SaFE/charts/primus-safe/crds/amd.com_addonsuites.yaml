@@ -177,8 +177,10 @@ spec:
                 - message: set exactly one of names and selector
                   rule: has(self.names) != has(self.selector)
               namespace:
-                description: Namespace the services are installed into. Defaults to
-                  primus-safe-dataplane.
+                description: Namespace the services are installed into on every selected
+                  cluster. Defaults to primus-safe-dataplane.
+                maxLength: 63
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
               params:
                 additionalProperties:
@@ -229,6 +231,7 @@ spec:
                           type: boolean
                         url:
                           description: URL of the chart, e.g. oci://registry/primussafe/victoriametrics.
+                          maxLength: 1024
                           minLength: 1
                           type: string
                         version:
@@ -246,19 +249,25 @@ spec:
                       description: Checks are read-only checks done before installing.
                       properties:
                         nodeLabels:
-                          description: NodeLabels that at least one node must carry.
+                          description: NodeLabels that at least one node must carry,
+                            as key or key=value.
                           items:
+                            maxLength: 381
                             type: string
+                          maxItems: 50
                           type: array
                           x-kubernetes-list-type: set
                         secrets:
                           description: Secrets that must exist in the suite namespace.
                           items:
+                            maxLength: 253
                             type: string
+                          maxItems: 50
                           type: array
                           x-kubernetes-list-type: set
                         storageClass:
                           description: StorageClass that must exist on the cluster.
+                          maxLength: 253
                           type: string
                       type: object
                     dependsOn:
@@ -325,7 +334,10 @@ spec:
                     name:
                       description: |-
                         Name of the service, unique in the suite. It names the generated AddonTemplate and Addons and is their
-                        helm release name, so the 40-character limit keeps releases within helm's 53.
+                        helm release name, so the 40-character limit keeps releases within helm's 53. The release is
+                        <namespace>/<service> on each cluster and belongs to one Addon: the webhook refuses a suite whose release on
+                        a selected cluster is another suite's or another Addon's, and the controller does not install a release that
+                        another Addon drives, such as on a cluster a selector matches later.
                       maxLength: 40
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
