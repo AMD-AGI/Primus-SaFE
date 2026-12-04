@@ -66,7 +66,7 @@ List the members of one team.
 |-----------|-------------|
 | TeamId | Team id, a DNS-1123 label (400 otherwise) |
 
-**Permission Requirements**: system administrators, members of the team (the teams the caller's identity reports for the request), and managers of at least one workspace that binds the team, whatever the binding role; anyone else gets 403, including plain members of such a workspace. Not available to delegated tokens.
+**Permission Requirements**: system administrators, members of the team (the teams the caller's identity reports for the request), and managers of at least one workspace that binds the team, whatever the binding role; anyone else gets 403, including plain members of such a workspace. A team bound to no workspace is listed to system administrators only. Not available to delegated tokens.
 
 **Response Example**:
 

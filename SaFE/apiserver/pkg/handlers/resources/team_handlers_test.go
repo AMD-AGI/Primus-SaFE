@@ -136,6 +136,13 @@ func TestListTeamMembersAuthorization(t *testing.T) {
 	}
 	rsp := callTeamsBody(ctx, h.ListTeamMembers, "admin", "Bad_Team", "", "")
 	require.Equal(t, http.StatusBadRequest, rsp.Code)
+
+	// A team bound to no workspace is listed to system administrators only.
+	for user, want := range map[string]int{"admin": http.StatusOK, "reader": http.StatusOK,
+		"mgr": http.StatusForbidden, "selfBinder": http.StatusForbidden} {
+		rsp = callTeamsBody(ctx, h.ListTeamMembers, user, "unbound", "", "")
+		require.Equal(t, want, rsp.Code, user+": "+rsp.Body.String())
+	}
 }
 
 // A manager is refused the members of a team when the workspaces bound to the team cannot be listed.
