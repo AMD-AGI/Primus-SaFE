@@ -299,7 +299,8 @@ func (r *WorkspaceRBACReconciler) reconcileWorkspace(ctx context.Context, name s
 
 // applyPendingGrants applies the user grants the admission left on a workspace that was being created
 // (WorkspaceGrantPending), then clears the mark. The spec bounds what is granted: every user receives the
-// workspace only when it is default, and its managers are the ones it lists. Applying them again changes
+// workspace only when it is default, and its managers are the ones it lists and receive the default role
+// as well. Applying them again changes
 // nothing, so a failed pass is retried as a whole.
 func (r *WorkspaceRBACReconciler) applyPendingGrants(ctx context.Context, workspace *v1.Workspace) error {
 	grants := workspace.PendingGrants()
@@ -330,6 +331,9 @@ func (r *WorkspaceRBACReconciler) applyPendingGrants(ctx context.Context, worksp
 			}
 			changed := commonuser.AddWorkspace(user, workspace.Name)
 			if commonuser.AddManagedWorkspace(user, workspace.Name) {
+				changed = true
+			}
+			if commonuser.AddDefaultRole(user) {
 				changed = true
 			}
 			if changed {

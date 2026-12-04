@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"time"
 
@@ -546,9 +547,21 @@ func workspaceOnlyQos(qos *v1.UserQos) *v1.UserQos {
 	return copied
 }
 
+// gainsWorkspace reports whether after holds a workspace that before does not.
+func gainsWorkspace(before, after []string) bool {
+	for _, w := range after {
+		if !slices.Contains(before, w) {
+			return true
+		}
+	}
+	return false
+}
+
 // applyUserPatch updates the target user with values from the patch request.
-// Only modifies fields that are present in the request.
+// Only modifies fields that are present in the request. A patch that gives the user a workspace
+// it did not hold, and does not set the roles, adds the default role.
 func applyUserPatch(targetUser *v1.User, req *view.PatchUserRequest) {
+	heldWorkspaces := slices.Clone(commonuser.GetWorkspace(targetUser))
 	if req.Workspaces != nil {
 		commonuser.AssignWorkspace(targetUser, *req.Workspaces...)
 	}
@@ -562,6 +575,8 @@ func applyUserPatch(targetUser *v1.User, req *view.PatchUserRequest) {
 	}
 	if req.Roles != nil {
 		targetUser.Spec.Roles = *req.Roles
+	} else if gainsWorkspace(heldWorkspaces, commonuser.GetWorkspace(targetUser)) {
+		commonuser.AddDefaultRole(targetUser)
 	}
 	if req.RestrictedType != nil {
 		targetUser.Spec.RestrictedType = *req.RestrictedType

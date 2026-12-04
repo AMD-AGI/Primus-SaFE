@@ -334,6 +334,24 @@ func TestReconcileWorkspaceAppliesPendingGrants(t *testing.T) {
 	require.False(t, v1.HasAnnotation(stored, v1.WorkspaceGrantPending))
 }
 
+// The managers of a pending workspace receive the default role; a user who joins it because it is default
+// does not.
+func TestReconcileWorkspacePendingManagersGetDefaultRole(t *testing.T) {
+	ctx := context.Background()
+	ws := pendingWorkspace("lab", true, []string{"alice"}, v1.WorkspaceGrantDefault, v1.WorkspaceGrantManagers)
+	r := testReconciler(t, ws, memberUser("alice", "", v1.SelfReadRole), memberUser("bob", "", v1.SelfReadRole))
+
+	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "lab"}})
+	require.NoError(t, err)
+
+	alice, bob := &v1.User{}, &v1.User{}
+	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: "alice"}, alice))
+	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: "bob"}, bob))
+	require.Equal(t, []v1.UserRole{v1.SelfReadRole, v1.DefaultRole}, alice.Spec.Roles)
+	require.Equal(t, []v1.UserRole{v1.SelfReadRole}, bob.Spec.Roles)
+	require.Equal(t, []string{"lab"}, commonuser.GetWorkspace(bob))
+}
+
 // A pending grant to every user is applied only to a workspace that is default, so the mark cannot widen
 // access past the spec.
 func TestReconcileWorkspaceDoesNotGrantEveryoneUnlessDefault(t *testing.T) {

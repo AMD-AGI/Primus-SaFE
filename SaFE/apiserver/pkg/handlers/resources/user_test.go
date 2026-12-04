@@ -671,3 +671,31 @@ func TestApplyUserPatchWorkspaceDelta(t *testing.T) {
 	applyUserPatch(user, req)
 	testifyassert.ElementsMatch(t, []string{"b", "c", "d"}, commonuser.GetWorkspace(user))
 }
+
+// A patch that gives the user a workspace it did not hold adds the default role, unless the patch sets the
+// roles or the user is a system administrator. Removing or re-adding a workspace adds no role.
+func TestApplyUserPatchGrantsDefaultWithANewWorkspace(t *testing.T) {
+	selfRead := func(workspaces ...string) *v1.User {
+		u := &v1.User{Spec: v1.UserSpec{Roles: []v1.UserRole{v1.SelfReadRole}}}
+		commonuser.AddWorkspace(u, workspaces...)
+		return u
+	}
+	cases := []struct {
+		name string
+		user *v1.User
+		req  *view.PatchUserRequest
+		want []v1.UserRole
+	}{
+		{"add", selfRead("a"), &view.PatchUserRequest{AddWorkspaces: &[]string{"b"}}, []v1.UserRole{v1.SelfReadRole, v1.DefaultRole}},
+		{"assign", selfRead(), &view.PatchUserRequest{Workspaces: &[]string{"a"}}, []v1.UserRole{v1.SelfReadRole, v1.DefaultRole}},
+		{"re-add", selfRead("a"), &view.PatchUserRequest{AddWorkspaces: &[]string{"a"}}, []v1.UserRole{v1.SelfReadRole}},
+		{"remove", selfRead("a"), &view.PatchUserRequest{RemoveWorkspaces: &[]string{"a"}}, []v1.UserRole{v1.SelfReadRole}},
+		{"explicit roles", selfRead(), &view.PatchUserRequest{AddWorkspaces: &[]string{"a"}, Roles: &[]v1.UserRole{v1.SelfReadRole}}, []v1.UserRole{v1.SelfReadRole}},
+		{"system admin", &v1.User{Spec: v1.UserSpec{Roles: []v1.UserRole{v1.SystemAdminRole}}}, &view.PatchUserRequest{AddWorkspaces: &[]string{"a"}}, []v1.UserRole{v1.SystemAdminRole}},
+		{"holds default", &v1.User{Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}, &view.PatchUserRequest{AddWorkspaces: &[]string{"a"}}, []v1.UserRole{v1.DefaultRole}},
+	}
+	for _, tc := range cases {
+		applyUserPatch(tc.user, tc.req)
+		testifyassert.Equal(t, tc.want, tc.user.Spec.Roles, tc.name)
+	}
+}
