@@ -24,8 +24,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
@@ -34,6 +36,8 @@ import (
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	rmmetrics "github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/metrics"
 )
 
@@ -41,6 +45,7 @@ import (
 type probeFixture struct {
 	prober  *dataPlaneProber
 	cluster *v1.Cluster
+	factory *commonclient.ClientFactory
 	admin   *kubefake.Clientset
 	reader  *kubefake.Clientset
 	now     time.Time
@@ -69,13 +74,16 @@ func newProbeFixture(t *testing.T, objs ...runtime.Object) *probeFixture {
 	p.newReader = func(cfg *rest.Config) (kubernetes.Interface, dynamic.Interface, error) {
 		require.Equal(t, "token", cfg.BearerToken)
 		require.Equal(t, proberRequestTimeout, cfg.Timeout)
-		return f.reader, nil, nil
+		return f.reader, dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+			map[schema.GroupVersionResource]string{crdResource: "CustomResourceDefinitionList"}), nil
 	}
 	p.callHealth = func(_ context.Context, _ kubernetes.Interface, namespace, service, port, path string) error {
 		f.health = append(f.health, namespace+"/"+service+":"+port+path)
 		return f.healthy
 	}
-	p.clients[f.cluster.Name] = &dataPlaneClients{fingerprint: clusterFingerprint(f.cluster), kube: f.admin}
+	p.clients = commonutils.NewObjectManager()
+	f.factory = commonclient.NewClientFactoryWithOnlyClient(context.Background(), f.cluster.Name, f.admin)
+	p.clients.AddOrReplace(f.cluster.Name, f.factory)
 	f.prober = p
 	return f
 }
@@ -131,6 +139,30 @@ func TestCheckRelease(t *testing.T) {
 			assert.Equal(t, c.wantHealth, f.health)
 		})
 	}
+}
+
+func TestSuiteReadinessReadsAsTheProberAccount(t *testing.T) {
+	ctx := context.Background()
+	f := newProbeFixture(t, readyPod("vm-0", false))
+	ok, reason, err := f.prober.probe(ctx, f.cluster, "ns", "vm", nil)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	assert.Equal(t, "pod vm-0 is not ready", reason)
+	assert.Equal(t, 1, f.tokens, "read through the prober account")
+
+	f = newProbeFixture(t, readyPod("vm-0", true))
+	ok, _, err = f.prober.probe(ctx, f.cluster, "ns", "vm", []v1.SuiteWaitTarget{v1.SuiteWaitPods, v1.SuiteWaitWorkloads, v1.SuiteWaitCRDs})
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	f.reader.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("dial tcp: i/o timeout")
+	})
+	_, _, err = f.prober.probe(ctx, f.cluster, "ns", "vm", nil)
+	assert.EqualError(t, err, "dial tcp: i/o timeout")
+
+	_, _, err = newDataPlaneProber().probe(ctx, &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c9"}}, "ns", "vm", nil)
+	assert.Error(t, err)
 }
 
 func TestCheckReleaseWorkloadsNotReady(t *testing.T) {
@@ -222,6 +254,12 @@ func TestReaderSetsUpTheAccountAndRenewsItsToken(t *testing.T) {
 	_, err = f.prober.readerFor(ctx, f.cluster)
 	require.NoError(t, err)
 	assert.Equal(t, 2, f.tokens, "renewed 10 minutes before it expires")
+
+	// ClusterReconciler rebuilds the cluster's factory, for new credentials or endpoints.
+	f.prober.clients.AddOrReplace(f.cluster.Name, commonclient.NewClientFactoryWithOnlyClient(ctx, f.cluster.Name, f.admin))
+	_, err = f.prober.readerFor(ctx, f.cluster)
+	require.NoError(t, err)
+	assert.Equal(t, 3, f.tokens, "a new factory gives a new reader")
 }
 
 func TestEnsureProberAccessRepairsDrift(t *testing.T) {
@@ -309,9 +347,9 @@ func TestReaderReportsErrors(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, f.now.Add(proberTokenTTL), r.expires)
 
-	// A Cluster without admin credentials gives no client.
+	// A cluster ClusterReconciler keeps no factory for gives no client.
 	_, err = newDataPlaneProber().readerFor(ctx, &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c9"}})
-	assert.Error(t, err)
+	assert.ErrorContains(t, err, "the client of cluster c9 is not found")
 }
 
 // proxyResponse answers a proxied GET in a fake clientset.
