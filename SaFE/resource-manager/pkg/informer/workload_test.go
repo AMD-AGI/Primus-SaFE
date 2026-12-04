@@ -20,6 +20,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	workloadtopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/workload"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 )
 
 func newInformer(t *testing.T, objs ...ctrlclient.Object) *WorkloadInformer {
@@ -59,19 +60,28 @@ func notifiedOwner() *v1.User {
 	}}
 }
 
-func lowUtilWorkspace(dryRun bool) *v1.Workspace {
-	return &v1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws"},
-		Spec: v1.WorkspaceSpec{LowUtilization: map[v1.WorkspaceScope]v1.LowUtilizationPolicy{
-			v1.TrainScope: {Threshold: 5, Window: "1h", Mode: v1.LowUtilizationAverage, NotifyBefore: "30m", DryRun: dryRun},
-		}},
-	}
+// testRecord is what job-manager records for a policy bound in allOf.default.
+func testRecord(source commonpolicy.Source, config, policy string, lu *v1.LowUtilizationPolicy) *commonpolicy.LowUtilRecord {
+	return commonpolicy.NewLowUtilRecord(&commonpolicy.LowUtilSet{Source: source, Config: config},
+		commonpolicy.Bound{
+			Policy: &v1.WorkloadPolicy{ObjectMeta: metav1.ObjectMeta{Name: policy},
+				Spec: v1.WorkloadPolicySpec{Rules: v1.PolicyRules{LowUtilization: lu}}},
+			Set:   commonpolicy.SetAllOf,
+			Level: commonpolicy.LevelDefault,
+		})
+}
+
+// legacyRecord is what job-manager records for the legacy single rule of a workspace field.
+func legacyRecord(dryRun bool) *commonpolicy.LowUtilRecord {
+	return testRecord(commonpolicy.SourceLegacy, "", "legacy-lowutilization-train", &v1.LowUtilizationPolicy{
+		Threshold: 5, Window: "1h", Mode: v1.LowUtilizationAverage, NotifyBefore: "30m", DryRun: dryRun,
+	})
 }
 
 func ownedTrainingWorkload(phase v1.WorkloadPhase) *v1.Workload {
 	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{
 		Name:   "wl1",
-		Labels: map[string]string{v1.UserIdLabel: "u1"},
+		Labels: map[string]string{v1.UserIdLabel: "u1", v1.ClusterIdLabel: "c1"},
 	}}
 	w.Spec.Workspace = "ws"
 	w.Spec.GroupVersionKind.Kind = common.PytorchJobKind
@@ -81,6 +91,9 @@ func ownedTrainingWorkload(phase v1.WorkloadPhase) *v1.Workload {
 
 // markNotified sets what job-manager writes once a stop countdown starts and the owner is told.
 func markNotified(w *v1.Workload, enforcedAt, notifiedAt string) {
+	if v1.GetAnnotation(w, v1.WorkloadLowUtilPolicyAnnotation) == "" {
+		v1.SetAnnotation(w, v1.WorkloadLowUtilPolicyAnnotation, legacyRecord(false).Encode())
+	}
 	v1.SetAnnotation(w, v1.WorkloadLowUtilDetectedAtAnnotation, "2026-01-02T11:00:00Z")
 	v1.SetAnnotation(w, v1.WorkloadLowUtilEnforcedAtAnnotation, enforcedAt)
 	v1.SetAnnotation(w, v1.WorkloadLowUtilNotifiedAtAnnotation, notifiedAt)
@@ -88,7 +101,7 @@ func markNotified(w *v1.Workload, enforcedAt, notifiedAt string) {
 
 func TestOnUpdateNotifiesLowUtilizationOnce(t *testing.T) {
 	got := captureNotifications(t)
-	w := newInformer(t, notifiedOwner(), lowUtilWorkspace(false))
+	w := newInformer(t, notifiedOwner())
 
 	oldW := ownedTrainingWorkload(v1.WorkloadRunning)
 	// The detection mark alone, written before the Detected entries, does not notify.
@@ -110,7 +123,7 @@ func TestOnUpdateNotifiesLowUtilizationOnce(t *testing.T) {
 	notice, ok := n.data["lowUtilization"].(*workloadtopic.LowUtilizationNotice)
 	assert.True(t, ok)
 	assert.Equal(t, workloadtopic.LowUtilizationNotice{
-		Threshold: 5, Window: "1h", StopTime: "2026-01-02 12:30:00 UTC",
+		Threshold: 5, Window: "1h", StopTime: "2026-01-02 12:30:00 UTC", Source: "the policy of workspace ws",
 	}, *notice)
 
 	// A countdown started again, for example after a dry-run policy is enforced, notifies again.
@@ -123,14 +136,14 @@ func TestOnUpdateNotifiesLowUtilizationOnce(t *testing.T) {
 	assert.Equal(t, "2026-01-02 14:30:00 UTC", notice.StopTime)
 }
 
-func rulesWorkspace() *v1.Workspace {
-	ws := lowUtilWorkspace(false)
-	ws.Spec.LowUtilization[v1.TrainScope] = v1.LowUtilizationPolicy{
+func rulesRecord() *commonpolicy.LowUtilRecord {
+	r := testRecord(commonpolicy.SourceCluster, "cluster-c1", "lowutil-train", &v1.LowUtilizationPolicy{
 		Rules:        []v1.LowUtilizationRule{{Threshold: 11, Window: "30m"}, {Threshold: 30, Window: "1h"}},
 		Mode:         v1.LowUtilizationAverage,
 		NotifyBefore: "30m",
-	}
-	return ws
+	})
+	r.Matched = []int{0, 1}
+	return r
 }
 
 func lowUtilEntry(reason, message string) metav1.Condition {
@@ -138,12 +151,13 @@ func lowUtilEntry(reason, message string) metav1.Condition {
 }
 
 // notifyLowUtilization runs the detection update for a workload carrying the given timeline.
-func notifyLowUtilization(t *testing.T, ws *v1.Workspace, conds ...metav1.Condition) *workloadtopic.LowUtilizationNotice {
+func notifyLowUtilization(t *testing.T, record *commonpolicy.LowUtilRecord, conds ...metav1.Condition) *workloadtopic.LowUtilizationNotice {
 	t.Helper()
 	got := captureNotifications(t)
-	w := newInformer(t, notifiedOwner(), ws)
+	w := newInformer(t, notifiedOwner())
 	oldW := ownedTrainingWorkload(v1.WorkloadRunning)
 	oldW.Status.Conditions = conds
+	v1.SetAnnotation(oldW, v1.WorkloadLowUtilPolicyAnnotation, record.Encode())
 	newW := oldW.DeepCopy()
 	markNotified(newW, "2026-01-02T12:00:00Z", "2026-01-02T12:00:00Z")
 	w.OnUpdate(oldW, newW)
@@ -154,7 +168,7 @@ func notifyLowUtilization(t *testing.T, ws *v1.Workspace, conds ...metav1.Condit
 }
 
 func TestLowUtilizationNoticeShowsMatchedRules(t *testing.T) {
-	notice := notifyLowUtilization(t, rulesWorkspace(),
+	notice := notifyLowUtilization(t, rulesRecord(),
 		lowUtilEntry("Detected_1_lt11_30m", "low GPU utilization below 11% for 30m: mode Average, observed max 9.0%; dry run"),
 		lowUtilEntry("Recovered_1", "GPU utilization recovered: observed max 50.0%"),
 		lowUtilEntry("Detected_2_lt11_30m", "low GPU utilization below 11% for 30m: mode Average, observed max 3.0%; "+
@@ -164,6 +178,7 @@ func TestLowUtilizationNoticeShowsMatchedRules(t *testing.T) {
 
 	assert.Equal(t, workloadtopic.LowUtilizationNotice{
 		StopTime: "2026-01-02 12:30:00 UTC",
+		Source:   "policy lowutil-train of cluster c1",
 		Rules: []string{
 			"low GPU utilization below 11% for 30m: mode Average, observed max 3.0%",
 			"low GPU utilization below 30% for 1h: mode Average, observed max 25.0%",
@@ -172,12 +187,12 @@ func TestLowUtilizationNoticeShowsMatchedRules(t *testing.T) {
 }
 
 func TestLowUtilizationNoticeLegacyPolicyEntry(t *testing.T) {
-	notice := notifyLowUtilization(t, lowUtilWorkspace(false),
+	notice := notifyLowUtilization(t, legacyRecord(false),
 		lowUtilEntry("Detected_1", "low GPU utilization: mode Average, threshold 5%, window 1h, observed max 1.0%; "+
 			"the workload will be stopped at 2026-01-02T12:30:00Z if it stays idle"))
 
 	assert.Equal(t, workloadtopic.LowUtilizationNotice{
-		Threshold: 5, Window: "1h", StopTime: "2026-01-02 12:30:00 UTC",
+		Threshold: 5, Window: "1h", StopTime: "2026-01-02 12:30:00 UTC", Source: "the policy of workspace ws",
 		Rules: []string{"low GPU utilization: mode Average, threshold 5%, window 1h, observed max 1.0%"},
 	}, *notice)
 }
@@ -200,14 +215,45 @@ func TestLowUtilizationDetections(t *testing.T) {
 
 func TestOnUpdateSkipsLowUtilizationDryRun(t *testing.T) {
 	got := captureNotifications(t)
-	w := newInformer(t, notifiedOwner(), lowUtilWorkspace(true))
+	w := newInformer(t, notifiedOwner())
 
 	oldW := ownedTrainingWorkload(v1.WorkloadRunning)
+	v1.SetAnnotation(oldW, v1.WorkloadLowUtilPolicyAnnotation, legacyRecord(true).Encode())
 	newW := oldW.DeepCopy()
 	markNotified(newW, "2026-01-02T12:00:00Z", "2026-01-02T12:00:00Z")
 	w.OnUpdate(oldW, newW)
 
 	assert.Empty(t, *got)
+}
+
+// A notice reads the policy job-manager recorded, so a policy changed after the detection does
+// not change what the owner is told, and a workload without a record gets no notice.
+func TestLowUtilizationNoticeNeedsRecord(t *testing.T) {
+	got := captureNotifications(t)
+	w := newInformer(t, notifiedOwner())
+	oldW := ownedTrainingWorkload(v1.WorkloadRunning)
+	newW := oldW.DeepCopy()
+	markNotified(newW, "2026-01-02T12:00:00Z", "2026-01-02T12:00:00Z")
+	delete(newW.Annotations, v1.WorkloadLowUtilPolicyAnnotation)
+	w.OnUpdate(oldW, newW)
+	assert.Empty(t, *got)
+
+	v1.SetAnnotation(newW, v1.WorkloadLowUtilPolicyAnnotation, "{not json")
+	w.OnUpdate(oldW, newW)
+	assert.Empty(t, *got)
+}
+
+func TestDescribePolicySource(t *testing.T) {
+	w := ownedTrainingWorkload(v1.WorkloadRunning)
+	for source, want := range map[commonpolicy.Source]string{
+		commonpolicy.SourceWorkspace: "policy p1 of workspace ws",
+		commonpolicy.SourceLegacy:    "the policy of workspace ws",
+		commonpolicy.SourceCluster:   "policy p1 of cluster c1",
+		commonpolicy.SourceNone:      "",
+	} {
+		record := testRecord(source, "", "p1", &v1.LowUtilizationPolicy{})
+		assert.Equal(t, want, describePolicySource(record, w), source)
+	}
 }
 
 func TestOnUpdateStoppedCarriesStopMessage(t *testing.T) {

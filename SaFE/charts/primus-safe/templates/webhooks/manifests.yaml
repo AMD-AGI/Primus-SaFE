@@ -230,6 +230,27 @@ webhooks:
     service:
       name: {{ .Release.Name }}-webhooks
       namespace: {{ .Release.Namespace }}
+      path: /mutate-amd-primus-safe-v1-workloadpolicyconfig
+  failurePolicy: Fail
+  name: mworkloadpolicyconfig.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - workloadpolicyconfigs
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
       path: /mutate-amd-primus-safe-v1-workspace
   failurePolicy: Fail
   name: mworkspace.kb.io
@@ -505,6 +526,49 @@ webhooks:
     - UPDATE
     resources:
     - workloads
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
+      path: /validate-amd-primus-safe-v1-workloadpolicy
+  failurePolicy: Fail
+  name: vworkloadpolicy.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - workloadpolicies
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
+      path: /validate-amd-primus-safe-v1-workloadpolicyconfig
+  failurePolicy: Fail
+  name: vworkloadpolicyconfig.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - workloadpolicyconfigs
   sideEffects: None
 - admissionReviewVersions:
   - v1

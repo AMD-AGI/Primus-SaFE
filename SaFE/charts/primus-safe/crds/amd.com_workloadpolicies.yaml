@@ -1,0 +1,170 @@
+#
+# Copyright (C) 2025-2025, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: workloadpolicies.amd.com
+spec:
+  group: amd.com
+  names:
+    kind: WorkloadPolicy
+    listKind: WorkloadPolicyList
+    plural: workloadpolicies
+    singular: workloadpolicy
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.workloadKinds
+      name: Kinds
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          WorkloadPolicy is a reusable set of workload rules. A WorkloadPolicyConfig binds it to the
+          members of a cluster or workspace.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              rules:
+                description: |-
+                  PolicyRules is a set of rules. Each rule is evaluated on its own, and a policy that does not
+                  set a rule takes no part in evaluating it.
+                properties:
+                  idleTime:
+                    description: Sandbox idle timeout as a duration of at least 1m,
+                      e.g. 2h. "-1" means no idle timeout.
+                    type: string
+                  lowUtilization:
+                    description: 'Low utilization reclaim. {disabled: true} always
+                      passes.'
+                    properties:
+                      cooldown:
+                        description: |-
+                          Time a detected workload must stay active before its detection is cleared, and the least
+                          time between two notices to its owner, e.g. 30m. Default the shortest rule window.
+                        type: string
+                      disabled:
+                        description: Turns the inherited policy off. Only in a WorkloadPolicy,
+                          and alone.
+                        type: boolean
+                      dryRun:
+                        description: Detect and notify only, never stop the workload
+                        type: boolean
+                      gracePeriod:
+                        description: Time after the workload starts before it is checked,
+                          e.g. 1h
+                        type: string
+                      mode:
+                        description: Average compares the across-node average, Min
+                          the least busy node. Required with a rule.
+                        enum:
+                        - Average
+                        - Min
+                        type: string
+                      notifyBefore:
+                        description: Time between the low utilization notice and the
+                          stop, e.g. 30m
+                        type: string
+                      rules:
+                        description: A workload counts as idle when any rule matches
+                          (at most 5, each with its own window)
+                        items:
+                          description: LowUtilizationRule counts a workload as idle
+                            when its GPU utilization stays below the threshold for
+                            the window
+                          properties:
+                            threshold:
+                              description: GPU utilization in percent (0-100) below
+                                which a workload counts as idle
+                              type: integer
+                            window:
+                              description: How long the utilization must stay below
+                                the threshold, e.g. 30m (5m to 24h)
+                              type: string
+                          required:
+                          - threshold
+                          - window
+                          type: object
+                        type: array
+                      threshold:
+                        description: |-
+                          Legacy single rule: GPU utilization in percent (0-100) below which a workload counts as idle.
+                          Only used when rules is empty.
+                        type: integer
+                      window:
+                        description: |-
+                          Legacy single rule: how long the utilization must stay below the threshold, e.g. 30m (5m to 24h).
+                          Only used when rules is empty.
+                        type: string
+                    type: object
+                  maxResources:
+                    description: |-
+                      Ceiling of one user, summed over the user's workloads in the workspace. Each field is a
+                      quantity, or "-1" which always passes.
+                    properties:
+                      cpu:
+                        type: string
+                      gpu:
+                        type: string
+                      memory:
+                        type: string
+                    type: object
+                  maxRuntime:
+                    description: Timeout ceiling in seconds, 60 to 2592000. -1 always
+                      passes.
+                    type: integer
+                  teamMaxResources:
+                    description: |-
+                      Ceiling of one team, summed over all members' workloads in the workspace. Only for a policy
+                      bound under allOf.teams.
+                    properties:
+                      cpu:
+                        type: string
+                      gpu:
+                        type: string
+                      memory:
+                        type: string
+                    type: object
+                type: object
+              workloadKinds:
+                description: The workload kinds the rules apply to, e.g. PyTorchJob,
+                  Sandbox. Empty means every kind.
+                items:
+                  type: string
+                maxItems: 17
+                type: array
+                x-kubernetes-list-type: set
+            required:
+            - rules
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources: {}

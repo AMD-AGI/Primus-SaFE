@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,9 +23,9 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
-	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
@@ -67,7 +68,7 @@ func (s robustGPUWindowSource) GetWorkloadGPUWindow(ctx context.Context, cluster
 }
 
 // LowUtilizationController stops running workloads whose GPU utilization stays
-// below the LowUtilization policy of their workspace.
+// below the low utilization policy that resolves for their workspace and kind.
 type LowUtilizationController struct {
 	client.Client
 	source   gpuWindowSource
@@ -109,8 +110,11 @@ func SetupLowUtilizationController(mgr manager.Manager) error {
 
 type lowUtilCandidate struct {
 	workload *v1.Workload
-	policy   *v1.LowUtilizationPolicy
-	cluster  string
+	set      *commonpolicy.LowUtilSet
+	// The policy the decision is made under, and where it is bound. Set by decideLowUtilSet.
+	policy  *v1.LowUtilizationPolicy
+	bound   commonpolicy.Bound
+	cluster string
 }
 
 // lowUtilQuery groups the workloads that share one GPU window request.
@@ -147,20 +151,35 @@ func (r *LowUtilizationController) runOnce(ctx context.Context) {
 	now := r.now()
 	checked := make([]lowUtilCandidate, 0, len(candidates))
 	for _, c := range candidates {
-		if len(c.policy.EffectiveRules()) == 0 {
-			if err = r.clearDetected(ctx, c.workload); err != nil {
+		var due []commonpolicy.Bound
+		withRules := false
+		for _, b := range c.set.AllOf {
+			lu := b.Policy.Spec.Rules.LowUtilization
+			if len(lu.EffectiveRules()) == 0 {
+				continue
+			}
+			withRules = true
+			if !now.Before(c.workload.Status.StartTime.Add(parseLowUtilDuration(lu.GracePeriod))) {
+				due = append(due, b)
+			}
+		}
+		if !withRules {
+			if err = r.leavePolicy(ctx, c.workload); err != nil {
 				klog.ErrorS(err, "[low-util] failed to clear the detected mark", "workload", c.workload.Name)
 			}
 			continue
 		}
-		if now.Before(c.workload.Status.StartTime.Add(parseLowUtilDuration(c.policy.GracePeriod))) {
+		if len(due) == 0 {
 			continue
 		}
+		set := *c.set
+		set.AllOf = due
+		c.set = &set
 		checked = append(checked, c)
 	}
 	results := r.queryGPUWindows(ctx, checked)
 	for _, c := range checked {
-		d, complete := decideLowUtilRules(c, results)
+		d, complete := decideLowUtilSet(&c, results)
 		// Undecided for want of a query, not of samples: the state is kept and not counted as no data.
 		if d.state == lowUtilUnknown && !complete {
 			continue
@@ -172,15 +191,11 @@ func (r *LowUtilizationController) runOnce(ctx context.Context) {
 }
 
 // collectCandidates selects the started workloads under a policy. Workloads
-// that left their policy lose the detected mark.
+// that left their policy lose the detected mark and the policy record.
 func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]lowUtilCandidate, error) {
-	workspaces := &v1.WorkspaceList{}
-	if err := r.List(ctx, workspaces); err != nil {
+	index, err := commonpolicy.LoadIndex(ctx, r)
+	if err != nil {
 		return nil, err
-	}
-	byName := make(map[string]*v1.Workspace, len(workspaces.Items))
-	for i := range workspaces.Items {
-		byName[workspaces.Items[i].Name] = &workspaces.Items[i]
 	}
 	workloads := &v1.WorkloadList{}
 	if err := r.List(ctx, workloads); err != nil {
@@ -194,20 +209,20 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 		if !w.IsRunning() || !w.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		var policy *v1.LowUtilizationPolicy
-		if ws := byName[w.Spec.Workspace]; ws != nil {
-			policy = ws.GetLowUtilization(commonworkload.GetScope(w))
+		var set *commonpolicy.LowUtilSet
+		if index.Workspace(w.Spec.Workspace) != nil {
+			set = index.For(w.Spec.Workspace).LowUtilization(v1.GetUserId(w), nil, w.SpecKind())
 		}
 		annotated := v1.GetAnnotation(w, v1.WorkloadLowUtilExemptAnnotation) == v1.TrueStr
 		userExempt := !annotated && exempt[v1.GetUserId(w)][w.Spec.Workspace]
-		if policy == nil || annotated || userExempt {
-			if policy != nil && userExempt {
+		if set == nil || annotated || userExempt {
+			if set != nil && userExempt {
 				if err := r.addExemptedCondition(ctx, w); err != nil {
 					klog.ErrorS(err, "[low-util] failed to record the owner exemption", "workload", w.Name)
 					continue
 				}
 			}
-			if err := r.clearDetected(ctx, w); err != nil {
+			if err := r.leavePolicy(ctx, w); err != nil {
 				klog.ErrorS(err, "[low-util] failed to clear the detected mark", "workload", w.Name)
 			}
 			continue
@@ -219,7 +234,7 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 		if cluster == "" {
 			continue
 		}
-		candidates = append(candidates, lowUtilCandidate{workload: w, policy: policy, cluster: cluster})
+		candidates = append(candidates, lowUtilCandidate{workload: w, set: set, cluster: cluster})
 	}
 	return candidates, nil
 }
@@ -268,12 +283,19 @@ func (r *LowUtilizationController) queryGPUWindows(ctx context.Context,
 	var queries []lowUtilQuery
 	uids := make(map[lowUtilQuery][]string)
 	for _, c := range candidates {
-		for _, rule := range c.policy.EffectiveRules() {
-			q := lowUtilQuery{cluster: c.cluster, window: rule.Window}
-			if _, ok := uids[q]; !ok {
-				queries = append(queries, q)
+		seen := map[lowUtilQuery]bool{}
+		for _, b := range append(slices.Clone(c.set.AllOf), c.set.OneOf...) {
+			for _, rule := range b.Policy.Spec.Rules.LowUtilization.EffectiveRules() {
+				q := lowUtilQuery{cluster: c.cluster, window: rule.Window}
+				if seen[q] {
+					continue
+				}
+				seen[q] = true
+				if _, ok := uids[q]; !ok {
+					queries = append(queries, q)
+				}
+				uids[q] = append(uids[q], string(c.workload.UID))
 			}
-			uids[q] = append(uids[q], string(c.workload.UID))
 		}
 	}
 	results := make(map[lowUtilQuery]map[string]*robustclient.WorkloadGPUWindow, len(queries))
@@ -300,13 +322,67 @@ func (r *LowUtilizationController) queryGPUWindows(ctx context.Context,
 	return results
 }
 
-// decideLowUtilRules judges one workload against every rule of its policy: idle
+// decideLowUtilSet judges one workload against its policies and sets the policy the decision is
+// made under on c. The workload is idle when a policy in allOf finds it idle, the first such
+// one being the basis, and no policy in oneOf finds it active. It is active when a policy in
+// oneOf finds it active, or every policy in allOf does. Otherwise, including when a policy in
+// oneOf cannot tell, it is unknown.
+func decideLowUtilSet(c *lowUtilCandidate,
+	results map[lowUtilQuery]map[string]*robustclient.WorkloadGPUWindow) (lowUtilDecision, bool) {
+	complete := true
+	use := func(b commonpolicy.Bound) {
+		c.bound, c.policy = b, b.Policy.Spec.Rules.LowUtilization
+	}
+	oneOfUnknown := false
+	for _, b := range c.set.OneOf {
+		d, ok := decideLowUtilRules(*c, b.Policy.Spec.Rules.LowUtilization, results)
+		complete = complete && ok
+		switch d.state {
+		case lowUtilActive:
+			use(b)
+			return d, complete
+		case lowUtilUnknown:
+			oneOfUnknown = true
+		}
+	}
+	var idle, active *lowUtilDecision
+	var idleBound, activeBound commonpolicy.Bound
+	actives := 0
+	for _, b := range c.set.AllOf {
+		d, ok := decideLowUtilRules(*c, b.Policy.Spec.Rules.LowUtilization, results)
+		complete = complete && ok
+		switch d.state {
+		case lowUtilIdle:
+			if idle == nil {
+				idle, idleBound = &d, b
+			}
+		case lowUtilActive:
+			if active == nil {
+				active, activeBound = &d, b
+			}
+			actives++
+		}
+	}
+	switch {
+	case idle != nil && !oneOfUnknown:
+		use(idleBound)
+		return *idle, complete
+	case idle == nil && actives == len(c.set.AllOf):
+		use(activeBound)
+		return *active, complete
+	default:
+		use(c.set.AllOf[0])
+		return lowUtilDecision{state: lowUtilUnknown}, complete
+	}
+}
+
+// decideLowUtilRules judges one workload against every rule of a policy: idle
 // when any rule is idle (described by the one with the lowest observed value,
 // the first on a tie), active when every rule is active, unknown otherwise.
 // complete is false when the window of a rule could not be queried.
-func decideLowUtilRules(c lowUtilCandidate,
+func decideLowUtilRules(c lowUtilCandidate, policy *v1.LowUtilizationPolicy,
 	results map[lowUtilQuery]map[string]*robustclient.WorkloadGPUWindow) (lowUtilDecision, bool) {
-	rules := c.policy.EffectiveRules()
+	rules := policy.EffectiveRules()
 	var idle []lowUtilDecision
 	var active lowUtilDecision
 	actives, complete := 0, true
@@ -316,7 +392,7 @@ func decideLowUtilRules(c lowUtilCandidate,
 			complete = false
 			continue
 		}
-		d := decideLowUtil(c.policy.Mode, rule, byUID[string(c.workload.UID)])
+		d := decideLowUtil(policy.Mode, rule, byUID[string(c.workload.UID)])
 		d.rule = rule
 		switch d.state {
 		case lowUtilIdle:
@@ -388,10 +464,17 @@ func decideLowUtil(mode v1.LowUtilizationMode, rule v1.LowUtilizationRule,
 func (r *LowUtilizationController) apply(ctx context.Context,
 	cluster string, c lowUtilCandidate, d lowUtilDecision) error {
 	w := c.workload
-	switch d.state {
-	case lowUtilUnknown:
-		jmmetrics.LowUtilSkippedNoDataTotal.WithLabelValues(cluster).Inc()
+	jmmetrics.LowUtilEvaluatedTotal.WithLabelValues(cluster, w.Spec.Workspace, string(c.set.Source)).Inc()
+	if d.state == lowUtilUnknown {
+		jmmetrics.LowUtilSkippedNoDataTotal.WithLabelValues(cluster, w.Spec.Workspace).Inc()
 		return nil
+	}
+	// Written before the detected and notified marks, so the owner's notice reads the policy
+	// this decision was made under.
+	if err := r.recordPolicy(ctx, c, d); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	switch d.state {
 	case lowUtilActive:
 		if _, ok := w.GetAnnotations()[v1.WorkloadLowUtilDetectedAtAnnotation]; ok {
 			// The detection is kept until the workload stays active for the cooldown, so a
@@ -432,7 +515,7 @@ func (r *LowUtilizationController) apply(ctx context.Context,
 		if err = r.setDetected(ctx, w, detectedAt); err != nil {
 			return err
 		}
-		jmmetrics.LowUtilDetectedTotal.WithLabelValues(cluster).Inc()
+		jmmetrics.LowUtilDetectedTotal.WithLabelValues(cluster, w.Spec.Workspace).Inc()
 		if c.policy.DryRun {
 			r.recorder.Eventf(w, corev1.EventTypeWarning, lowUtilEventReason,
 				"%s; dry run, the workload will not be stopped", description)
@@ -503,7 +586,7 @@ func (r *LowUtilizationController) apply(ctx context.Context,
 		jobutils.StopReasonLowUtilization, "stopped for "+description); err != nil {
 		return err
 	}
-	jmmetrics.LowUtilStoppedTotal.WithLabelValues(cluster).Inc()
+	jmmetrics.LowUtilStoppedTotal.WithLabelValues(cluster, w.Spec.Workspace).Inc()
 	if err = r.Delete(ctx, w); err != nil {
 		klog.ErrorS(err, "failed to delete workload", "workload", w.Name)
 		return client.IgnoreNotFound(err)
@@ -610,6 +693,31 @@ func (r *LowUtilizationController) setEnforced(ctx context.Context, w *v1.Worklo
 		v1.SetAnnotation(w, v1.WorkloadLowUtilNotifiedAtAnnotation, at.Format(time.RFC3339))
 	}
 	return r.Patch(ctx, w, client.MergeFrom(orig))
+}
+
+// recordPolicy stores the policy the decision was made under and the idle rules on the
+// workload, patching only when they changed.
+func (r *LowUtilizationController) recordPolicy(ctx context.Context, c lowUtilCandidate, d lowUtilDecision) error {
+	record := commonpolicy.NewLowUtilRecord(c.set, c.bound)
+	for _, idle := range d.idleRules {
+		if i := slices.Index(record.Rules, idle.rule); i >= 0 {
+			record.Matched = append(record.Matched, i)
+		}
+	}
+	slices.Sort(record.Matched)
+	if record.SameAs(commonpolicy.ReadLowUtilRecord(c.workload)) {
+		return nil
+	}
+	record.ResolvedAt = r.now().UTC().Format(time.RFC3339)
+	orig := c.workload.DeepCopy()
+	v1.SetAnnotation(c.workload, v1.WorkloadLowUtilPolicyAnnotation, record.Encode())
+	return r.Patch(ctx, c.workload, client.MergeFrom(orig))
+}
+
+// leavePolicy clears the detection and the policy record of a workload no policy applies to.
+func (r *LowUtilizationController) leavePolicy(ctx context.Context, w *v1.Workload) error {
+	return client.IgnoreNotFound(r.removeLowUtilAnnotations(ctx, w, v1.WorkloadLowUtilDetectedAtAnnotation,
+		v1.WorkloadLowUtilEnforcedAtAnnotation, v1.WorkloadLowUtilActiveSinceAnnotation, v1.WorkloadLowUtilPolicyAnnotation))
 }
 
 func (r *LowUtilizationController) clearDetected(ctx context.Context, w *v1.Workload) error {

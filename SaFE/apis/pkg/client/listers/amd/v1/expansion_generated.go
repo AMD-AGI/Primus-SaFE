@@ -118,6 +118,14 @@ type WorkloadListerExpansion interface{}
 // WorkloadNamespaceLister.
 type WorkloadNamespaceListerExpansion interface{}
 
+// WorkloadPolicyListerExpansion allows custom methods to be added to
+// WorkloadPolicyLister.
+type WorkloadPolicyListerExpansion interface{}
+
+// WorkloadPolicyConfigListerExpansion allows custom methods to be added to
+// WorkloadPolicyConfigLister.
+type WorkloadPolicyConfigListerExpansion interface{}
+
 // WorkspaceListerExpansion allows custom methods to be added to
 // WorkspaceLister.
 type WorkspaceListerExpansion interface{}

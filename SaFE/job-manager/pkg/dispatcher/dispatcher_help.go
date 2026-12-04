@@ -38,6 +38,7 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
@@ -3246,9 +3247,8 @@ func (r *DispatcherReconciler) updateSandbox(ctx context.Context, clientSets *sy
 	v1.SetLabel(adminWorkload, "runtime.agent-sandbox.io/sandbox-name", adminWorkload.Name)
 	v1.SetAnnotation(adminWorkload, "runtime.agent-sandbox.io/user.name", v1.GetUserName(adminWorkload))
 	v1.SetAnnotation(adminWorkload, "runtime.agent-sandbox.io/session-id", adminWorkload.Name)
-	scope := commonworkload.GetScope(adminWorkload)
-	if str := workspace.GetIdleTime(scope); str != "" {
-		v1.SetAnnotation(adminWorkload, "runtime.agent-sandbox.io/idle-timeout", str)
+	if err := r.setSandboxIdleTimeout(ctx, adminWorkload); err != nil {
+		return err
 	}
 
 	if len(rt.Spec.ResourceSpecs) == 0 {
@@ -3287,6 +3287,18 @@ func (r *DispatcherReconciler) updateSandbox(ctx context.Context, clientSets *sy
 	return nil
 }
 
+// setSandboxIdleTimeout writes the idle timeout that resolves for the workload's user and kind.
+func (r *DispatcherReconciler) setSandboxIdleTimeout(ctx context.Context, w *v1.Workload) error {
+	effective, err := commonpolicy.Load(ctx, r.Client, w.Spec.Workspace)
+	if err != nil {
+		return err
+	}
+	if idle, _ := effective.IdleTime(v1.GetUserId(w), nil, w.SpecKind()); idle != "" {
+		v1.SetAnnotation(w, "runtime.agent-sandbox.io/idle-timeout", idle)
+	}
+	return nil
+}
+
 // agentSandboxPyTorch reports a PyTorchJob created for an Agent Sandbox grant.
 // A training job can set sandbox-name; grant-id is the marker the sandbox service owns.
 func agentSandboxPyTorch(workload *v1.Workload) bool {
@@ -3311,8 +3323,8 @@ func (r *DispatcherReconciler) applyAgentSandboxPyTorch(ctx context.Context, cli
 	// Keep the sandbox id the creator wrote. The Workload name is a different string.
 	v1.SetAnnotation(adminWorkload, sessionIDAnnotation, sandboxID)
 	if workspace != nil {
-		if str := workspace.GetIdleTime(commonworkload.GetScope(adminWorkload)); str != "" {
-			v1.SetAnnotation(adminWorkload, "runtime.agent-sandbox.io/idle-timeout", str)
+		if err := r.setSandboxIdleTimeout(ctx, adminWorkload); err != nil {
+			return err
 		}
 	}
 	if rt == nil || len(rt.Spec.ResourceSpecs) == 0 {

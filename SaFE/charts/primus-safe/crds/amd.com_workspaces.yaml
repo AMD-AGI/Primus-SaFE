@@ -121,6 +121,10 @@ spec:
                         Time a detected workload must stay active before its detection is cleared, and the least
                         time between two notices to its owner, e.g. 30m. Default the shortest rule window.
                       type: string
+                    disabled:
+                      description: Turns the inherited policy off. Only in a WorkloadPolicy,
+                        and alone.
+                      type: boolean
                     dryRun:
                       description: Detect and notify only, never stop the workload
                       type: boolean

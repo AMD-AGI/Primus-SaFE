@@ -22,7 +22,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/model"
 	workloadtopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/workload"
-	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 )
 
 var submitNotification = func(ctx context.Context, topic, uid string, data map[string]interface{}) error {
@@ -115,21 +115,22 @@ func (w *WorkloadInformer) submitLowUtilizationNotification(workload *v1.Workloa
 		klog.Errorf("Invalid low utilization enforcement time %q of workload %s", enforcedAt, workload.Name)
 		return
 	}
-	workspace := &v1.Workspace{}
-	if err = w.Get(ctx, client.ObjectKey{Name: workload.Spec.Workspace}, workspace); err != nil {
-		klog.Errorf("Failed to get workspace %s: %v", workload.Spec.Workspace, err)
+	record := commonpolicy.ReadLowUtilRecord(workload)
+	if record == nil {
+		klog.Errorf("Workload %s has no readable low utilization policy record", workload.Name)
 		return
 	}
-	policy := workspace.GetLowUtilization(commonworkload.GetScope(workload))
-	if policy == nil || policy.DryRun {
+	if record.DryRun {
 		return
 	}
-	notifyBefore, _ := time.ParseDuration(policy.NotifyBefore)
+	notifyBefore, _ := time.ParseDuration(record.NotifyBefore)
 	notice := &workloadtopic.LowUtilizationNotice{
-		Threshold: policy.Threshold,
-		Window:    policy.Window,
-		StopTime:  enforced.Add(notifyBefore).UTC().Format(time.DateTime) + " UTC",
-		Rules:     lowUtilizationDetections(workload),
+		StopTime: enforced.Add(notifyBefore).UTC().Format(time.DateTime) + " UTC",
+		Rules:    lowUtilizationDetections(workload),
+		Source:   describePolicySource(record, workload),
+	}
+	if len(record.Rules) == 1 {
+		notice.Threshold, notice.Window = record.Rules[0].Threshold, record.Rules[0].Window
 	}
 	notifyData := map[string]interface{}{
 		"topic":          model.TopicWorkload,
@@ -140,6 +141,20 @@ func (w *WorkloadInformer) submitLowUtilizationNotification(workload *v1.Workloa
 	uid := fmt.Sprintf("%s-%s-%s", workload.Name, workloadtopic.ConditionLowUtilization,
 		v1.GetAnnotation(workload, v1.WorkloadLowUtilNotifiedAtAnnotation))
 	w.submit(ctx, workload, uid, notifyData)
+}
+
+// describePolicySource tells the owner which policy stops the workload.
+func describePolicySource(record *commonpolicy.LowUtilRecord, workload *v1.Workload) string {
+	switch record.Source {
+	case commonpolicy.SourceWorkspace:
+		return fmt.Sprintf("policy %s of workspace %s", record.Policy, workload.Spec.Workspace)
+	case commonpolicy.SourceLegacy:
+		return fmt.Sprintf("the policy of workspace %s", workload.Spec.Workspace)
+	case commonpolicy.SourceCluster:
+		return fmt.Sprintf("policy %s of cluster %s", record.Policy, v1.GetClusterId(workload))
+	default:
+		return ""
+	}
 }
 
 // lowUtilizationDetections returns the descriptions of the AdminLowUtilization

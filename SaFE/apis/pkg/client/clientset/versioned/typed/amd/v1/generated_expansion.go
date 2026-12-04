@@ -36,4 +36,8 @@ type UserExpansion interface{}
 
 type WorkloadExpansion interface{}
 
+type WorkloadPolicyExpansion interface{}
+
+type WorkloadPolicyConfigExpansion interface{}
+
 type WorkspaceExpansion interface{}

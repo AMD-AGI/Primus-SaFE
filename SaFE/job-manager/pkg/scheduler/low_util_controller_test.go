@@ -25,6 +25,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
@@ -1123,4 +1124,102 @@ func TestLowUtilLegacyPolicyDescription(t *testing.T) {
 	assert.Assert(t, strings.HasPrefix(timeline[0].Message, fmt.Sprintf(
 		"low GPU utilization: mode %s, threshold 5%%, window 1h, observed max 1.0%%; ", v1.LowUtilizationAverage)),
 		timeline[0].Message)
+}
+
+func lowUtilRulesWorkloadPolicy(name string, lu v1.LowUtilizationPolicy) *v1.WorkloadPolicy {
+	return &v1.WorkloadPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: v1.WorkloadPolicySpec{
+			WorkloadKinds: []string{common.PytorchJobKind},
+			Rules:         v1.PolicyRules{LowUtilization: &lu},
+		},
+	}
+}
+
+func lowUtilConfig(kind v1.WorkloadPolicyTargetKind, name string, allOf, oneOf []string) *v1.WorkloadPolicyConfig {
+	c := &v1.WorkloadPolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: v1.WorkloadPolicyConfigName(kind, name)},
+		Spec:       v1.WorkloadPolicyConfigSpec{Target: v1.WorkloadPolicyTarget{Kind: kind, Name: name}},
+	}
+	if len(allOf) > 0 {
+		c.Spec.AllOf = &v1.PolicyBindings{Default: allOf}
+	}
+	if len(oneOf) > 0 {
+		c.Spec.OneOf = &v1.PolicyBindings{Default: oneOf}
+	}
+	return c
+}
+
+// A workspace that configures nothing is checked under its cluster's config, the policy it was
+// checked under is recorded on the workload, and the record is what the notice reads.
+func TestLowUtilClusterDefaultAndRecord(t *testing.T) {
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	clusterRules := lowUtilRulesPolicy()
+	w := lowUtilTestWorkload("w", "a")
+	r, cl, _ := newLowUtilTestController(t, lowUtilRulesSource(3, 60, 50, 60), ws,
+		lowUtilRulesWorkloadPolicy("train", clusterRules),
+		lowUtilConfig(v1.WorkloadPolicyTargetCluster, "c1", []string{"train"}, nil), w)
+
+	r.runOnce(context.Background())
+
+	got, err := getLowUtilWorkload(t, cl, "w")
+	assert.NilError(t, err)
+	assert.Assert(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation) != "")
+	record := commonpolicy.ReadLowUtilRecord(got)
+	assert.Assert(t, record != nil)
+	assert.Equal(t, record.Source, commonpolicy.SourceCluster)
+	assert.Equal(t, record.Config, "cluster-c1")
+	assert.Equal(t, record.Policy, "train")
+	assert.Equal(t, record.Set, commonpolicy.SetAllOf)
+	assert.Equal(t, record.Level, "default")
+	assert.DeepEqual(t, record.Rules, clusterRules.Rules)
+	assert.DeepEqual(t, record.Matched, []int{0})
+	assert.Equal(t, record.ResolvedAt, lowUtilTestNow.Format(time.RFC3339))
+
+	// The same decision keeps the record as it is.
+	r.now = func() time.Time { return lowUtilTestNow.Add(time.Minute) }
+	r.runOnce(context.Background())
+	got, err = getLowUtilWorkload(t, cl, "w")
+	assert.NilError(t, err)
+	assert.Equal(t, commonpolicy.ReadLowUtilRecord(got).ResolvedAt, lowUtilTestNow.Format(time.RFC3339))
+
+	// The workspace's own config replaces the cluster's and turns the check off: the workload
+	// leaves the policy and loses the record.
+	off := &v1.WorkloadPolicy{ObjectMeta: metav1.ObjectMeta{Name: "off"},
+		Spec: v1.WorkloadPolicySpec{Rules: v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{Disabled: true}}}}
+	assert.NilError(t, cl.Create(context.Background(), off))
+	assert.NilError(t, cl.Create(context.Background(),
+		lowUtilConfig(v1.WorkloadPolicyTargetWorkspace, "ws", []string{"off"}, nil)))
+	r.runOnce(context.Background())
+	got, err = getLowUtilWorkload(t, cl, "w")
+	assert.NilError(t, err)
+	assert.Assert(t, commonpolicy.ReadLowUtilRecord(got) == nil)
+	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation), "")
+}
+
+// A workload idle under allOf passes when a policy in oneOf finds it active.
+func TestLowUtilOneOfRescues(t *testing.T) {
+	loose := v1.LowUtilizationPolicy{Rules: []v1.LowUtilizationRule{{Threshold: 2, Window: "30m"}},
+		Mode: v1.LowUtilizationAverage}
+	src := lowUtilRulesSource(3, 60, 50, 60)
+	r, cl, _ := newLowUtilTestController(t, src, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}},
+		lowUtilRulesWorkloadPolicy("train", lowUtilRulesPolicy()), lowUtilRulesWorkloadPolicy("loose", loose),
+		lowUtilConfig(v1.WorkloadPolicyTargetWorkspace, "ws", []string{"train"}, []string{"loose"}),
+		lowUtilTestWorkload("w", "a"))
+
+	r.runOnce(context.Background())
+
+	got, err := getLowUtilWorkload(t, cl, "w")
+	assert.NilError(t, err)
+	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation), "")
+	assert.Equal(t, len(lowUtilTimeline(t, cl, "w")), 0)
+}
+
+// A workload of a workspace that does not exist is not checked, even when its cluster has a config.
+func TestLowUtilSkipsWorkloadsOfMissingWorkspaces(t *testing.T) {
+	src := lowUtilRulesSource(3, 60, 50, 60)
+	r, _, _ := newLowUtilTestController(t, src, lowUtilRulesWorkloadPolicy("train", lowUtilRulesPolicy()),
+		lowUtilConfig(v1.WorkloadPolicyTargetCluster, "c1", []string{"train"}, nil), lowUtilTestWorkload("w", "a"))
+	r.runOnce(context.Background())
+	assert.Equal(t, len(src.calls), 0)
 }

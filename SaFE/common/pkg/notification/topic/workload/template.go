@@ -68,6 +68,12 @@ const emailTemplate = `<!DOCTYPE html>
               <td>{{.LowUtilWindow}}</td>
             </tr>
             {{end}}
+            {{if .LowUtilSource}}
+            <tr>
+              <td style="color: #555; font-weight: bold;">Policy</td>
+              <td>{{.LowUtilSource}}</td>
+            </tr>
+            {{end}}
             <tr>
               <td style="color: #555; font-weight: bold;">Planned Stop</td>
               <td>{{.PlannedStopTime}}</td>

@@ -76,6 +76,14 @@ func (c *FakeAmdV1) Workloads(namespace string) v1.WorkloadInterface {
 	return newFakeWorkloads(c, namespace)
 }
 
+func (c *FakeAmdV1) WorkloadPolicies() v1.WorkloadPolicyInterface {
+	return newFakeWorkloadPolicies(c)
+}
+
+func (c *FakeAmdV1) WorkloadPolicyConfigs() v1.WorkloadPolicyConfigInterface {
+	return newFakeWorkloadPolicyConfigs(c)
+}
+
 func (c *FakeAmdV1) Workspaces(namespace string) v1.WorkspaceInterface {
 	return newFakeWorkspaces(c, namespace)
 }

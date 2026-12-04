@@ -31,6 +31,8 @@ type AmdV1Interface interface {
 	RolesGetter
 	UsersGetter
 	WorkloadsGetter
+	WorkloadPoliciesGetter
+	WorkloadPolicyConfigsGetter
 	WorkspacesGetter
 }
 
@@ -97,6 +99,14 @@ func (c *AmdV1Client) Users(namespace string) UserInterface {
 
 func (c *AmdV1Client) Workloads(namespace string) WorkloadInterface {
 	return newWorkloads(c, namespace)
+}
+
+func (c *AmdV1Client) WorkloadPolicies() WorkloadPolicyInterface {
+	return newWorkloadPolicies(c)
+}
+
+func (c *AmdV1Client) WorkloadPolicyConfigs() WorkloadPolicyConfigInterface {
+	return newWorkloadPolicyConfigs(c)
 }
 
 func (c *AmdV1Client) Workspaces(namespace string) WorkspaceInterface {

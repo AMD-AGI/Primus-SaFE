@@ -42,6 +42,10 @@ type Interface interface {
 	Users() UserInformer
 	// Workloads returns a WorkloadInformer.
 	Workloads() WorkloadInformer
+	// WorkloadPolicies returns a WorkloadPolicyInformer.
+	WorkloadPolicies() WorkloadPolicyInformer
+	// WorkloadPolicyConfigs returns a WorkloadPolicyConfigInformer.
+	WorkloadPolicyConfigs() WorkloadPolicyConfigInformer
 	// Workspaces returns a WorkspaceInformer.
 	Workspaces() WorkspaceInformer
 }
@@ -130,6 +134,16 @@ func (v *version) Users() UserInformer {
 // Workloads returns a WorkloadInformer.
 func (v *version) Workloads() WorkloadInformer {
 	return &workloadInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// WorkloadPolicies returns a WorkloadPolicyInformer.
+func (v *version) WorkloadPolicies() WorkloadPolicyInformer {
+	return &workloadPolicyInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// WorkloadPolicyConfigs returns a WorkloadPolicyConfigInformer.
+func (v *version) WorkloadPolicyConfigs() WorkloadPolicyConfigInformer {
+	return &workloadPolicyConfigInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // Workspaces returns a WorkspaceInformer.

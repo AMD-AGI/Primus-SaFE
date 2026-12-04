@@ -63,6 +63,8 @@ rules:
       - resourcetemplates.amd.com
       - roles.amd.com
       - users.amd.com
+      - workloadpolicies.amd.com
+      - workloadpolicyconfigs.amd.com
       - workloads.amd.com
       - workspaces.amd.com
   - apiGroups: ["apiextensions.k8s.io"]

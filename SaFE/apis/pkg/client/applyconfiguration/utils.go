@@ -136,8 +136,12 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.ParameterApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("PhaseExpression"):
 		return &amdv1.PhaseExpressionApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("PolicyBindings"):
+		return &amdv1.PolicyBindingsApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("PolicyRule"):
 		return &amdv1.PolicyRuleApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("PolicyRules"):
+		return &amdv1.PolicyRulesApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Qos"):
 		return &amdv1.QosApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("QosSpec"):
@@ -206,6 +210,16 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.WorkloadExternalPlacementApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("WorkloadPod"):
 		return &amdv1.WorkloadPodApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("WorkloadPolicy"):
+		return &amdv1.WorkloadPolicyApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("WorkloadPolicyConfig"):
+		return &amdv1.WorkloadPolicyConfigApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("WorkloadPolicyConfigSpec"):
+		return &amdv1.WorkloadPolicyConfigSpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("WorkloadPolicySpec"):
+		return &amdv1.WorkloadPolicySpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("WorkloadPolicyTarget"):
+		return &amdv1.WorkloadPolicyTargetApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("WorkloadResource"):
 		return &amdv1.WorkloadResourceApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("WorkloadSpec"):
