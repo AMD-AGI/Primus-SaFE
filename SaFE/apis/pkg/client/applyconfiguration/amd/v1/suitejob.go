@@ -14,8 +14,10 @@ import (
 // SuiteJobApplyConfiguration represents a declarative configuration of the SuiteJob type for use
 // with apply.
 type SuiteJobApplyConfiguration struct {
+	// Name of the job. Job names on the data plane are built from it and the service name, so it is kept short.
 	Name *string `json:"name,omitempty"`
-	// Image of the job, a Go template like values.
+	// Image of the job, a Go template like values. Image, command and args are not restricted: see the trust
+	// boundary on AddonSuite.
 	Image   *string  `json:"image,omitempty"`
 	Command []string `json:"command,omitempty"`
 	Args    []string `json:"args,omitempty"`

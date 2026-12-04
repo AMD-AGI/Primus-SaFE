@@ -16,7 +16,10 @@ import (
 type AddonStatusApplyConfiguration struct {
 	Phase             *amdv1.AddonPhaseType                `json:"phase,omitempty"`
 	AddonSourceStatus *AddonSourceStatusApplyConfiguration `json:"addonSourceStatus,omitempty"`
-	Conditions        []metav1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+	// Conditions are written only by the Addon controller, which also runs the health probe. A JSON merge patch
+	// replaces the whole list, so a patch that changes them must use an optimistic lock
+	// (client.MergeFromWithOptimisticLock) and must not be built from a stale copy.
+	Conditions []metav1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // AddonStatusApplyConfiguration constructs a declarative configuration of the AddonStatus type for use with

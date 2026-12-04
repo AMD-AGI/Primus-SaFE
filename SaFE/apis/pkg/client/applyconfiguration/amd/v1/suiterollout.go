@@ -10,7 +10,7 @@ package v1
 // with apply.
 type SuiteRolloutApplyConfiguration struct {
 	// Order of clusters on upgrade; clusters not listed follow by name. Clusters are upgraded one at a time,
-	// and the rollout stops at the first cluster that fails.
+	// and the rollout stops at the first cluster that fails. The order matters, so the list is atomic.
 	Order []string `json:"order,omitempty"`
 	// MaxParallelServices is how many services of one layer are installed at once on a cluster. Defaults to 3.
 	MaxParallelServices *int32 `json:"maxParallelServices,omitempty"`

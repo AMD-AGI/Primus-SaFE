@@ -13,7 +13,7 @@ type SuiteChecksApplyConfiguration struct {
 	StorageClass *string `json:"storageClass,omitempty"`
 	// Secrets that must exist in the suite namespace.
 	Secrets []string `json:"secrets,omitempty"`
-	// NodeLabels that at least one node must carry.
+	// NodeLabels that at least one node must carry, as key or key=value.
 	NodeLabels []string `json:"nodeLabels,omitempty"`
 }
 

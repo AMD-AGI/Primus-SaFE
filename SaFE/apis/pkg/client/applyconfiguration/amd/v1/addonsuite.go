@@ -16,8 +16,20 @@ import (
 // with apply.
 //
 // AddonSuite installs and upgrades a set of data-plane services on a set of clusters.
-// For each service it generates one AddonTemplate, and on each selected cluster one Addon,
-// in the order given by the services' dependsOn. Installing a single release is still done by the Addon controller.
+// For each service it generates one AddonTemplate (<suite>-<service>.<version>), and on each selected cluster one
+// Addon (<cluster>.<suite>.<service>), in the order given by the services' dependsOn. Installing a single release is
+// still done by the Addon controller. The suite name is a label value on everything it generates, so it is a DNS
+// label of at most 63 characters, without dots.
+//
+// The generated objects carry the labels primus-safe.addon.suite and primus-safe.addon.service and change only
+// through the suite: the webhook refuses edits to them by anyone but the suite controller, and refuses default
+// AddonTemplates and Addons that take a name the suite generates. Uninstalling a service keeps its persistent
+// volumes unless the annotation primus-safe.addon.suite.purge-data names it.
+//
+// Trust boundary: charts, values and job images, commands and args are free text rendered as templates, and all of
+// them run on every selected data-plane cluster with the permissions the charts and jobs ask for. Whoever can create
+// or update an AddonSuite can therefore run any image with any command there, so only platform administrators may
+// write AddonSuites.
 type AddonSuiteApplyConfiguration struct {
 	metav1.TypeMetaApplyConfiguration    `json:",inline"`
 	*metav1.ObjectMetaApplyConfiguration `json:"metadata,omitempty"`

@@ -11,13 +11,15 @@ package v1
 type AddonSuiteSpecApplyConfiguration struct {
 	// Clusters selects the clusters the suite is installed on.
 	Clusters *SuiteClusterSelectorApplyConfiguration `json:"clusters,omitempty"`
-	// Namespace the services are installed into. Defaults to primus-safe-dataplane.
+	// Namespace the services are installed into on every selected cluster. Defaults to primus-safe-dataplane.
 	Namespace *string `json:"namespace,omitempty"`
 	// Params are default parameters shared by all clusters, referenced in values as {{ .params.<name> }}.
 	Params map[string]string `json:"params,omitempty"`
-	// Services of the suite. The install order follows dependsOn only.
+	// Services of the suite. The install order follows dependsOn only. References in dependsOn and
+	// clusterOverrides are checked here; dependency cycles are rejected by the webhook.
 	Services []SuiteServiceApplyConfiguration `json:"services,omitempty"`
-	// ClusterOverrides change parameters and services for one cluster.
+	// ClusterOverrides change parameters and services for one cluster. When clusters are chosen by a label
+	// selector, the webhook warns about overrides for clusters the selector does not match.
 	ClusterOverrides []SuiteClusterOverrideApplyConfiguration `json:"clusterOverrides,omitempty"`
 	// Rollout controls the order of clusters on upgrade and the parallelism inside a cluster.
 	Rollout *SuiteRolloutApplyConfiguration `json:"rollout,omitempty"`

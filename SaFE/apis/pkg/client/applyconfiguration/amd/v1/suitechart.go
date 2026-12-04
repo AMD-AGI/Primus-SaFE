@@ -10,7 +10,9 @@ package v1
 // with apply.
 type SuiteChartApplyConfiguration struct {
 	// URL of the chart, e.g. oci://registry/primussafe/victoriametrics.
-	URL       *string `json:"url,omitempty"`
+	URL *string `json:"url,omitempty"`
+	// Version of the chart. It is part of the generated AddonTemplate name, so it is limited to lowercase letters,
+	// digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted.
 	Version   *string `json:"version,omitempty"`
 	PlainHTTP *bool   `json:"plainHttp,omitempty"`
 }

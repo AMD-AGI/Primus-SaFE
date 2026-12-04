@@ -9,7 +9,11 @@ package v1
 // SuiteServiceApplyConfiguration represents a declarative configuration of the SuiteService type for use
 // with apply.
 type SuiteServiceApplyConfiguration struct {
-	// Name of the service, unique in the suite. It names the generated AddonTemplate and Addons.
+	// Name of the service, unique in the suite. It names the generated AddonTemplate and Addons and is their
+	// helm release name, so the 40-character limit keeps releases within helm's 53. The release is
+	// <namespace>/<service> on each cluster and belongs to one Addon: the webhook refuses a suite whose release on
+	// a selected cluster is another suite's or another Addon's, and the controller does not install a release that
+	// another Addon drives, such as on a cluster a selector matches later.
 	Name *string `json:"name,omitempty"`
 	// Chart of the service. Changing the version upgrades the service.
 	Chart *SuiteChartApplyConfiguration `json:"chart,omitempty"`
