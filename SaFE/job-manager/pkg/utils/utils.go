@@ -158,6 +158,9 @@ func MarkWorkloadStopped(
 	if workload.Status.Phase == v1.WorkloadStopped {
 		return nil
 	}
+	if err := SetWorkloadStopReason(ctx, cli, workload, reason); err != nil {
+		return err
+	}
 
 	statusPatch := map[string]any{}
 	statusPatch["phase"] = v1.WorkloadStopped
@@ -179,6 +182,18 @@ func MarkWorkloadStopped(
 	}
 	klog.Infof("workload %s stopped: reason=%s msg=%q", workload.Name, reason, message)
 	return nil
+}
+
+// SetWorkloadStopReason records the reason the workload is stopped in its stop reason annotation, so that the
+// removal of its pods can state it. The first reason recorded is kept.
+func SetWorkloadStopReason(ctx context.Context, cli client.Client, workload *v1.Workload, reason StopReason) error {
+	if reason == "" || v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation) != "" {
+		return nil
+	}
+	patch := map[string]any{"metadata": map[string]any{
+		"annotations": map[string]string{v1.WorkloadStopReasonAnnotation: string(reason)},
+	}}
+	return cli.Patch(ctx, workload, client.RawPatch(apitypes.MergePatchType, jsonutils.MarshalSilently(patch)))
 }
 
 // SetWorkloadTimeout is the legacy entrypoint for the timeout path. Kept for

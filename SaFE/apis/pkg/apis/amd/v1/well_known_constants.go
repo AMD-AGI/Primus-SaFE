@@ -308,6 +308,10 @@ const (
 	WorkloadUidLabel             = WorkloadPrefix + "uid"
 	WorkloadDispatchedAnnotation = WorkloadPrefix + "dispatched"
 	WorkloadScheduledAnnotation  = WorkloadPrefix + "scheduled"
+	// WorkloadStopReasonAnnotation records why SaFE stopped the workload: low_utilization, timeout,
+	// owner_cascade or manual. It is written before the workload is stopped and read when the pods
+	// of the workload are removed.
+	WorkloadStopReasonAnnotation = WorkloadPrefix + "stop-reason"
 	// "true" keeps the workload out of its workspace's low GPU utilization policy.
 	WorkloadLowUtilExemptAnnotation = "primus-safe.amd.com/low-util-exempt"
 	// RFC3339 time the workload was first found idle under the low GPU utilization policy.

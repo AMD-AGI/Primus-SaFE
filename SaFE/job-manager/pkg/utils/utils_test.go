@@ -228,6 +228,27 @@ func TestMarkWorkloadStopped(t *testing.T) {
 	assert.Equal(t, w.Status.Phase, v1.WorkloadStopped)
 }
 
+// The stop reason is recorded in the annotation, and the first reason recorded is kept.
+func TestMarkWorkloadStoppedRecordsReason(t *testing.T) {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
+	cl := ctrlfake.NewClientBuilder().
+		WithScheme(utilsScheme(t)).
+		WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).
+		Build()
+	assert.NilError(t, MarkWorkloadStopped(context.Background(), cl, w, StopReasonLowUtilization, "idle"))
+	assert.Equal(t, v1.GetAnnotation(w, v1.WorkloadStopReasonAnnotation), "low_utilization")
+	assert.Equal(t, w.Status.Phase, v1.WorkloadStopped)
+
+	stored := &v1.Workload{}
+	assert.NilError(t, cl.Get(context.Background(), ctrlClient.ObjectKey{Name: "w"}, stored))
+	assert.Equal(t, v1.GetAnnotation(stored, v1.WorkloadStopReasonAnnotation), "low_utilization")
+
+	assert.NilError(t, SetWorkloadStopReason(context.Background(), cl, stored, StopReasonTimeout))
+	assert.Equal(t, v1.GetAnnotation(stored, v1.WorkloadStopReasonAnnotation), "low_utilization")
+	assert.Equal(t, string(StopReasonManual), "manual")
+}
+
 func TestMarkWorkloadStoppedAlreadyStopped(t *testing.T) {
 	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
 	w.Status.Phase = v1.WorkloadStopped
