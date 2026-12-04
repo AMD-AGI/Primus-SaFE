@@ -355,8 +355,8 @@ func (h *Handler) listTeamMembers(c *gin.Context) (interface{}, error) {
 }
 
 // authorizeTeamMembers allows a system administrator, read-only included, a member of the team (a
-// user whose request overlay holds a workspace through the team), and a user with update rights on
-// a workspace that binds the team with the manager role.
+// user whose request overlay holds a workspace through the team), and a member of a workspace that
+// binds the team, whatever the binding role.
 func (h *Handler) authorizeTeamMembers(ctx context.Context, requestUser *v1.User, team string) error {
 	err := h.accessController.AuthorizeSystemAdmin(authority.AccessInput{Context: ctx, User: requestUser}, true)
 	if err == nil {
@@ -365,15 +365,14 @@ func (h *Handler) authorizeTeamMembers(ctx context.Context, requestUser *v1.User
 	if requestUser == nil || requestUser.IsRestricted() {
 		return err
 	}
-	if slices.Contains(requestTeams(ctx, requestUser), team) || h.managesBoundWorkspace(ctx, requestUser, team) {
+	if slices.Contains(requestTeams(ctx, requestUser), team) || h.seesBoundWorkspace(ctx, requestUser, team) {
 		return nil
 	}
 	return commonerrors.NewForbidden("no permission to list the members of the team " + team)
 }
 
-// managesBoundWorkspace reports whether the user may update at least one workspace that binds the team
-// with the manager role. Only a system administrator creates such a binding.
-func (h *Handler) managesBoundWorkspace(ctx context.Context, user *v1.User, team string) bool {
+// seesBoundWorkspace reports whether the user may get at least one workspace that binds the team.
+func (h *Handler) seesBoundWorkspace(ctx context.Context, user *v1.User, team string) bool {
 	workspaces, err := commonworkspace.ListByTeam(ctx, h.Client, team)
 	if err != nil {
 		commonworkspace.LogTeamLookupError(err, team)
@@ -381,14 +380,11 @@ func (h *Handler) managesBoundWorkspace(ctx context.Context, user *v1.User, team
 	}
 	roles := h.accessController.GetRoles(ctx, user)
 	for i := range workspaces {
-		if role, _ := workspaces[i].TeamRole(team); role != v1.WorkspaceTeamManager {
-			continue
-		}
 		allowed, err := h.accessController.Allowed(authority.AccessInput{
 			Context:      ctx,
 			ResourceKind: v1.WorkspaceKind,
 			Resource:     &workspaces[i],
-			Verb:         v1.UpdateVerb,
+			Verb:         v1.GetVerb,
 			Workspaces:   []string{workspaces[i].Name},
 			User:         user,
 			Roles:        roles,
@@ -778,17 +774,16 @@ func (h *Handler) updateWorkspaceTeamList(ctx context.Context, requestUser *v1.U
 }
 
 // authorizeTeamsChange requires a system administrator when the change from current to next adds,
-// removes or modifies a binding with the manager role.
+// removes or modifies any team binding.
 func (h *Handler) authorizeTeamsChange(ctx context.Context, requestUser *v1.User, current, next []v1.WorkspaceTeam) error {
-	if !managerBindingChanged(current, next) {
+	if !teamBindingChanged(current, next) {
 		return nil
 	}
 	return h.accessController.AuthorizeSystemAdmin(authority.AccessInput{Context: ctx, User: requestUser}, false)
 }
 
-// managerBindingChanged reports whether a team is bound with the manager role on only one side of
-// the change, or with different roles on the two sides, one of them manager.
-func managerBindingChanged(current, next []v1.WorkspaceTeam) bool {
+// teamBindingChanged reports whether the effective role of any team differs between current and next.
+func teamBindingChanged(current, next []v1.WorkspaceTeam) bool {
 	rolesOf := func(teams []v1.WorkspaceTeam) map[string]v1.WorkspaceTeamRole {
 		roles := make(map[string]v1.WorkspaceTeamRole, len(teams))
 		for _, t := range teams {
@@ -799,13 +794,11 @@ func managerBindingChanged(current, next []v1.WorkspaceTeam) bool {
 		return roles
 	}
 	before, after := rolesOf(current), rolesOf(next)
-	for name, role := range before {
-		if after[name] != role && role == v1.WorkspaceTeamManager {
-			return true
-		}
+	if len(before) != len(after) {
+		return true
 	}
-	for name, role := range after {
-		if before[name] != role && role == v1.WorkspaceTeamManager {
+	for name, role := range before {
+		if after[name] != role {
 			return true
 		}
 	}

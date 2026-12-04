@@ -332,7 +332,7 @@ All parameters have the same meaning as the corresponding parameters in "Create 
 
 **Notes**:
 - `teams` and `accessPolicy` are validated: a team id that is not a DNS-1123 label, a team named twice, a role other than `member` or `manager`, or an access policy other than `closed` or `approval` is rejected with 400.
-- A workspace manager may add and remove `member` team bindings. Adding, removing or changing a `manager` binding, and changing `accessPolicy`, need a system administrator (403 otherwise); sending the current value of `accessPolicy` is accepted. With notifications enabled, setting `approval` is refused with 400 when the requests would reach nobody: the workspace has no direct manager and no effective system administrator with an e-mail address. The same rules apply to `teams` and `accessPolicy` in "Create Workspace".
+- Adding, removing or changing any team binding, and changing `accessPolicy`, need a system administrator (403 otherwise); sending the current value of `accessPolicy` is accepted. With notifications enabled, setting `approval` is refused with 400 when the requests would reach nobody: the workspace has no direct manager and no effective system administrator with an e-mail address. The same rules apply to `teams` and `accessPolicy` in "Create Workspace".
 - A request made with a delegated token that sets `teams` or `accessPolicy` is refused with 403.
 - When an image secret is bound to a workspace (by specifying it in the workspace’s image secrets during update), the secret will also be copied into the workspace’s Kubernetes namespace to ensure image pulls can succeed. Future updates to the bound secret are synchronized accordingly.
 - When you grant a user as a workspace manager, the user will also be granted access to the workspace automatically (manager implies access).
@@ -428,7 +428,7 @@ Add and remove team bindings of a workspace incrementally.
 
 At least one of `add` and `remove` is required, and a team may be named only once in the request (400 otherwise).
 
-**Permission Requirements**: update right on the workspace (system administrator or workspace manager). Any added, removed or changed `manager` binding needs a system administrator. Not available to delegated tokens.
+**Permission Requirements**: update right on the workspace (system administrator or workspace manager). Any added, removed or changed team binding needs a system administrator. Not available to delegated tokens.
 
 **Response Example**:
 
@@ -528,7 +528,7 @@ The mark is stored in the user record (`resources.importantWorkspaces`). It is r
 
 - In external mode the members of a bound team access the workspace on every request; a `manager` binding makes every member of the team a manager of the workspace. The access is computed per request from the identity's teams and is never written to the user record, so leaving the team revokes it. See [External Authentication](./external-authentication.md#teams).
 - In builtin mode bindings can be stored but grant nothing.
-- A workspace manager may add and remove `member` bindings; a `manager` binding needs a system administrator. The bindings are changed by "Update Workspace Teams", by `teams` in "Create Workspace" and "Update Workspace", and from the team side by [Bind Team to Workspaces](./team.md#3-bind-team-to-workspaces).
+- Only a system administrator adds, removes or changes a team binding, whatever its role. The bindings are changed by "Update Workspace Teams", by `teams` in "Create Workspace" and "Update Workspace", and from the team side by [Bind Team to Workspaces](./team.md#3-bind-team-to-workspaces).
 - When the identity service deletes a team, its bindings are removed from every workspace.
 
 ## Workspace Status
