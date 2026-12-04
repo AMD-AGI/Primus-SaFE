@@ -150,6 +150,8 @@ Get user list with filtering support.
 
 **Authentication Required**: Yes
 
+**Permission Requirements**: system administrators, and callers with the list right on users. With `workspaceId`, a caller needs the list right on the users of that workspace, which members of the workspace hold through the `default` role; a `team:<id>` source is shown only to a caller who may get that workspace.
+
 **Query Parameters**:
 
 | Parameter | Type | Required | Description |
@@ -198,7 +200,7 @@ The response fields are consistent with the "User Login" response above, plus:
 |-------|------|-------------|
 | sources | []string | Present only when the list is filtered by `workspaceId`: how the user reaches that workspace. `direct` when the user record names it; `team:<id>` for each team recorded on the user (pushed by the identity service through SCIM) that is bound to the workspace. Team sources apply in external mode with SCIM enabled |
 
-With `workspaceId`, the list holds the users that have a `direct` or a `team:<id>` source for the workspace. Users who reach the workspace only through a team, and the `team:<id>` sources, are listed only to callers who may get that workspace. Team members who have no SaFE user record yet are not listed; use [List Workspace Members](./workspace.md#8-list-workspace-members) for the full member view. `workspaces` of each row remains the user's direct grants.
+With `workspaceId`, the list holds the users that have a `direct` or a `team:<id>` source for the workspace. Team sources come only from the teams recorded on the user record, so the list is not the membership of a team: it holds the SaFE users whose record has the team, that is, those who have signed in to SaFE and whose record the identity service has updated through SCIM. A team member who has no user record, or whose record has no team recorded, is not listed. The team's full membership, as the identity service reports it, is returned by [List Team Members](./team.md#2-list-team-members), and the direct users, the bound teams and the platform groups of the workspace, each with its source, by [List Workspace Members](./workspace.md#8-list-workspace-members), which lists the members of a team or a group as one entry for the team or the group and not as user rows. `workspaces` of each row remains the user's direct grants.
 
 
 ---

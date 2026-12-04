@@ -91,7 +91,7 @@ List the members of one team.
 | role | string | Role of the user in the team, as the identity service reports it (`member` or `manager`) |
 | registered | bool | Whether SaFE has a user record for the member, that is, the member has signed in to SaFE |
 
-A user is a member when the team grants them a workspace on the request. When the identity service refuses the call (401 or 403) or sends an unreadable answer, the response is 502; when it fails with a 5xx status or cannot be reached, 503; when it does not know the team, 404. In builtin mode the list is empty.
+A caller is a member of the team when the identity service reports the team for the request and the team is bound to a workspace, so that it grants the caller a workspace; such a caller may list the team. A member of a team that is bound to no workspace is refused with 403. The list is the membership of the team as the identity service reports it, managers included, and it contains members who have never signed in to SaFE (`registered` is `false` for them). It is not the list of SaFE users recorded with the team: for those, see [List Users](./user.md#4-list-users) with `workspaceId`. When the identity service refuses the call (401 or 403) or sends an unreadable answer, the response is 502; when it fails with a 5xx status or cannot be reached, 503; when it does not know the team, 404. In builtin mode the list is empty.
 
 ---
 
