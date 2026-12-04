@@ -53,7 +53,19 @@ func TestPodsNotReady(t *testing.T) {
 
 	failed := readyPod("vm-2", false)
 	failed.Status.Phase = corev1.PodFailed
-	assert.Equal(t, "pod vm-2 failed", podNotReady(failed))
+	assert.Equal(t, "pod vm-2 failed", podNotReady(failed), "a bare Pod that failed counts")
+
+	controlled := func(kind string, phase corev1.PodPhase) *corev1.Pod {
+		pod := readyPod("vm-3", false)
+		pod.Status.Phase = phase
+		yes := true
+		pod.OwnerReferences = []metav1.OwnerReference{{Kind: kind, Name: "vm", Controller: &yes}}
+		return pod
+	}
+	assert.Empty(t, podNotReady(controlled("Job", corev1.PodFailed)), "a failed attempt of a Job that is retried")
+	assert.Empty(t, podNotReady(controlled("Job", corev1.PodRunning)), "a Job's Pod is the Job's to check")
+	assert.Empty(t, podNotReady(controlled("ReplicaSet", corev1.PodFailed)), "an evicted Pod its ReplicaSet replaces")
+	assert.Equal(t, "pod vm-3 is not ready", podNotReady(controlled("ReplicaSet", corev1.PodRunning)))
 }
 
 func TestWorkloadsNotReady(t *testing.T) {

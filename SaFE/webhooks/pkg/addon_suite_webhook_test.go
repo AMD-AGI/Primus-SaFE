@@ -226,6 +226,29 @@ func TestAddonSuiteValidatorAllowsSeparateReleases(t *testing.T) {
 	}
 }
 
+func TestAddonSuiteValidatorChecksCollisionsOnlyWhenTheSpecChanges(t *testing.T) {
+	// The suite was accepted; since then a default Addon took one of its releases.
+	taken := releaseAddon("c2-postgres", "c2", v1.DefaultDataplaneNamespace, "postgres", nil)
+	v := suiteValidator(t, taken)
+	old := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "dataplane"}, Spec: validSuiteSpec()}
+	annotated := old.DeepCopy()
+	annotated.Annotations = map[string]string{v1.AddonSuiteRetryAnnotation: "c1"}
+	annotated.Finalizers = []string{v1.AddonSuiteFinalizer}
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Update, annotated, old))
+	assert.Assert(t, resp.Allowed, "annotations and finalizers alone are not checked again: %v", resp.Result)
+
+	changed := annotated.DeepCopy()
+	changed.Spec.Services[0].Chart.Version = "1.1.0"
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, changed, annotated))
+	assert.Assert(t, !resp.Allowed, "a spec change is checked")
+	assert.Assert(t, strings.Contains(resp.Result.Message, "which Addon c2-postgres drives"), resp.Result.Message)
+
+	broken := annotated.DeepCopy()
+	broken.Annotations[v1.AddonSuitePurgeDataAnnotation] = "postgres"
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, broken, annotated))
+	assert.Assert(t, !resp.Allowed, "the annotations themselves are still validated")
+}
+
 func TestAddonSuiteValidatorWarnsForSelectorMisses(t *testing.T) {
 	matched := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Labels: map[string]string{"dataplane": "true"}}}
 	unmatched := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c2"}}

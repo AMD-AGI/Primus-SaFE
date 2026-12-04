@@ -9,8 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	corev1 "k8s.io/api/core/v1"
 )
 
 func suiteServices(deps map[string][]string) []SuiteService {
@@ -120,21 +118,5 @@ func TestParseSuitePurgeData(t *testing.T) {
 	s.Annotations[AddonSuitePurgeDataAnnotation] = "broken"
 	if s.PurgesData("c1", "postgres") {
 		t.Fatal("a value that does not parse purged data")
-	}
-}
-
-func TestAddonRelease(t *testing.T) {
-	addon := &Addon{Spec: AddonSpec{Cluster: &corev1.ObjectReference{Name: "c1"},
-		AddonSource: AddonSource{HelmRepository: &HelmRepository{ReleaseName: "victoriametrics"}}}}
-	if got := AddonRelease(addon); got != "c1/primus-safe/victoriametrics" {
-		t.Fatalf("without a namespace: %q", got)
-	}
-	addon.Spec.AddonSource.HelmRepository.Namespace = DefaultDataplaneNamespace
-	if got, want := AddonRelease(addon), SuiteRelease("c1", DefaultDataplaneNamespace, "victoriametrics"); got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-	addon.Spec.Cluster = nil
-	if got := AddonRelease(addon); got != "" {
-		t.Fatalf("without a cluster: %q", got)
 	}
 }

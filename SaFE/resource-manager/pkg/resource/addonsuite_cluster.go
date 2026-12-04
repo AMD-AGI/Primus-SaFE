@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
 type serviceAction int
@@ -38,6 +39,9 @@ type serviceStep struct {
 	prev     *v1.SuiteServiceStatus
 	status   v1.SuiteServiceStatus
 	action   serviceAction
+	// waitSince is when the current wait began; nil until the service waits. Only a wait still running in the
+	// previous status carries over, so a timeout always counts from the start of this install, upgrade or wait.
+	waitSince *metav1.Time
 	// ready means deployed at the desired spec and ready; dependents may start.
 	ready bool
 	// busy means an install or upgrade is running and holds one of the cluster's slots.
@@ -52,7 +56,14 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 	if !cluster.IsReady() {
 		out := v1.SuiteClusterStatus{Name: cluster.Name, Phase: v1.SuiteClusterPending, Message: "the cluster is not ready"}
 		if prev != nil {
-			out.Services = prev.Services
+			out.Services = make([]v1.SuiteServiceStatus, len(prev.Services))
+			for i, s := range prev.Services {
+				// The time the cluster was away does not count against a wait.
+				if s.Phase == v1.SuiteServiceInstalling {
+					s.StartedAt = nil
+				}
+				out.Services[i] = s
+			}
 		}
 		return out, nil
 	}
@@ -75,7 +86,15 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 		s := &serviceStep{svc: svc, enabled: spec.EnabledOn(svc, cluster.Name), addon: addons[name], prev: prevByName[name]}
 		s.status = v1.SuiteServiceStatus{Name: name, Addon: v1.SuiteAddonName(cluster.Name, suite.Name, name), Version: svc.Chart.Version}
 		if s.prev != nil {
-			s.status.Retries, s.status.StartedAt, s.status.FinishedAt = s.prev.Retries, s.prev.StartedAt, s.prev.FinishedAt
+			s.status.StartedAt, s.status.FinishedAt = s.prev.StartedAt, s.prev.FinishedAt
+			switch {
+			case retry && s.prev.Phase == v1.SuiteServiceFailed:
+				// A retry by hand waits for the service again from now.
+				s.status.StartedAt, s.status.FinishedAt = nil, nil
+			case s.prev.Phase == v1.SuiteServiceInstalling || s.prev.Phase == v1.SuiteServiceFailed:
+				// A wait still running, or one that timed out, keeps its start; a helm failure has none.
+				s.waitSince = s.prev.StartedAt
+			}
 		}
 		steps[name] = s
 		if !s.enabled {
@@ -146,38 +165,21 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 				continue
 			}
 			slots--
-			s.status.Phase, s.status.Retries, s.status.StartedAt, s.status.FinishedAt = v1.SuiteServiceInstalling, 0, &metav1.Time{Time: now}, nil
-			s.status.Message = map[serviceAction]string{actionCreate: "installing", actionUpdate: "upgrading"}[s.action]
-		case s.status.Phase == v1.SuiteServiceFailed && s.addon != nil:
-			if !retry && !s.retryDue(now) {
-				continue
-			}
-			if err := r.touch(ctx, s.addon, now); err != nil {
-				return v1.SuiteClusterStatus{}, err
-			}
-			if retry {
-				s.status.Retries = 0
-			} else {
-				s.status.Retries++
-			}
 			s.status.Phase, s.status.StartedAt, s.status.FinishedAt = v1.SuiteServiceInstalling, &metav1.Time{Time: now}, nil
-			s.status.Message = fmt.Sprintf("retrying (%d of %d)", s.status.Retries, v1.SuiteServiceMaxRetries)
+			s.status.Message = map[serviceAction]string{actionCreate: "installing", actionUpdate: "upgrading"}[s.action]
 		}
 	}
 
-	uninstalling := 0
+	off := map[string]*v1.Addon{}
 	for name, addon := range addons {
-		if s := steps[name]; s != nil && s.enabled {
-			continue
-		}
-		uninstalling++
-		if hasDependentAddon(spec, name, addons) || !addon.DeletionTimestamp.IsZero() {
-			continue
-		}
-		if err := r.deleteAddon(ctx, suite, cluster.Name, addon); err != nil {
-			return v1.SuiteClusterStatus{}, err
+		if s := steps[name]; s == nil || !s.enabled {
+			off[name] = addon
 		}
 	}
+	if err := r.uninstall(ctx, suite, cluster.Name, off); err != nil {
+		return v1.SuiteClusterStatus{}, err
+	}
+	uninstalling := len(off)
 
 	out := v1.SuiteClusterStatus{Name: cluster.Name}
 	allReady, unhealthy, upgrading := true, false, false
@@ -240,22 +242,23 @@ func (r *AddonSuiteController) evaluate(ctx context.Context, spec *v1.AddonSuite
 			timeout = s.svc.Wait.Timeout.Duration
 		}
 	}
-	if s.status.StartedAt == nil {
-		s.status.StartedAt = &metav1.Time{Time: now}
-	}
 	wasReady := s.prev != nil && s.prev.Phase == v1.SuiteServiceReady
 	switch s.addon.Status.Phase {
 	case v1.AddonError, v1.AddonFailed:
-		if retriedAt, err := time.Parse(time.RFC3339, v1.GetAnnotation(s.addon, v1.AddonSuiteRetriedAtAnnotation)); err == nil &&
-			now.Sub(retriedAt) < suiteRetryGrace {
-			s.wait("waiting for the Addon controller to run helm again", timeout, now)
-			return
-		}
-		s.fail(fmt.Sprintf("helm reports the release as %s; the cause is in the resource-manager log of Addon %s",
-			s.addon.Status.Phase, s.addon.Name), now)
+		// The Addon controller keeps running helm again with its own backoff; the service follows the Addon, and once
+		// helm succeeds its wait starts from then.
+		s.fail(fmt.Sprintf("helm reports the release as %s; the Addon controller retries it, and the cause is in the "+
+			"resource-manager log of Addon %s", s.addon.Status.Phase, s.addon.Name), now)
+		s.status.StartedAt, s.waitSince = nil, nil
 		return
 	}
 	if !addonDeployed(s.addon, s.template, s.values) {
+		if wasReady {
+			// A ready service whose Addon briefly left running (its status was reset, say) is degraded, not a new
+			// install with a timeout.
+			s.markReady(false, "waiting for helm to report the release again", true, now)
+			return
+		}
 		s.wait("waiting for helm to deploy the release", timeout, now)
 		return
 	}
@@ -297,38 +300,31 @@ func (s *serviceStep) markReady(healthy bool, message string, wasReady bool, now
 }
 
 func (s *serviceStep) markReadyKeepingHealth(wasReady bool, now time.Time) {
-	s.status.Phase, s.status.Retries, s.ready = v1.SuiteServiceReady, 0, true
+	s.status.Phase, s.ready = v1.SuiteServiceReady, true
 	if !wasReady || s.status.FinishedAt == nil {
 		s.status.FinishedAt = &metav1.Time{Time: now}
 	}
 }
 
-// wait keeps the service installing until its timeout, then fails it.
+// wait keeps the service installing until its timeout, counted from the start of this wait, then fails it.
 func (s *serviceStep) wait(reason string, timeout time.Duration, now time.Time) {
-	if s.status.StartedAt == nil {
-		s.status.StartedAt = &metav1.Time{Time: now}
+	if s.waitSince == nil {
+		s.waitSince = &metav1.Time{Time: now}
+		s.status.StartedAt, s.status.FinishedAt = s.waitSince, nil
 	}
-	if now.Sub(s.status.StartedAt.Time) > timeout {
+	if now.Sub(s.waitSince.Time) > timeout {
 		s.fail(fmt.Sprintf("not ready after %s: %s", timeout, reason), now)
 		return
 	}
 	s.status.Phase, s.status.Message, s.busy = v1.SuiteServiceInstalling, reason, true
 }
 
-// fail marks the service failed. FinishedAt keeps the time of the first failure, which the retry backoff counts from.
+// fail marks the service failed. FinishedAt keeps the time of the first failure.
 func (s *serviceStep) fail(message string, now time.Time) {
 	s.status.Phase, s.status.Message = v1.SuiteServiceFailed, message
 	if s.prev == nil || s.prev.Phase != v1.SuiteServiceFailed || s.status.FinishedAt == nil {
 		s.status.FinishedAt = &metav1.Time{Time: now}
 	}
-}
-
-// retryDue reports whether a failed service is due for its next automatic retry: 30s, 1m and 2m after failing.
-func (s *serviceStep) retryDue(now time.Time) bool {
-	if s.status.Retries >= v1.SuiteServiceMaxRetries || s.status.FinishedAt == nil {
-		return false
-	}
-	return !now.Before(s.status.FinishedAt.Add(suiteRetryBackoff << s.status.Retries))
 }
 
 func firstUnready(svc *v1.SuiteService, steps map[string]*serviceStep) string {
@@ -398,16 +394,9 @@ func (r *AddonSuiteController) foreignReleases(ctx context.Context, suite, clust
 		if addon.Spec.Cluster == nil || addon.Spec.Cluster.Name != cluster || v1.GetLabel(addon, v1.AddonSuiteLabel) == suite {
 			continue
 		}
-		if release := v1.AddonRelease(addon); release != "" {
+		if release := commonutils.AddonRelease(addon); release != "" {
 			held[release] = addon.Name
 		}
 	}
 	return held, nil
-}
-
-// touch makes the Addon controller run helm again for a retried Addon.
-func (r *AddonSuiteController) touch(ctx context.Context, addon *v1.Addon, now time.Time) error {
-	patch := client.MergeFrom(addon.DeepCopy())
-	v1.SetAnnotation(addon, v1.AddonSuiteRetriedAtAnnotation, now.UTC().Format(time.RFC3339))
-	return r.Patch(ctx, addon, patch)
 }

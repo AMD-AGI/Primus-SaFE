@@ -36,10 +36,7 @@ const (
 	suiteRequeueBusy        = 15 * time.Second
 	suiteRequeueSettled     = time.Minute
 	suiteDefaultWaitTimeout = 15 * time.Minute
-	suiteRetryBackoff       = 30 * time.Second
-	// suiteRetryGrace is how long a retried Addon may still report its previous failure before it counts again.
-	suiteRetryGrace       = time.Minute
-	suiteTemplateCategory = "dataplane"
+	suiteTemplateCategory   = "dataplane"
 )
 
 // AddonSuiteController installs the services of an AddonSuite on its clusters through AddonTemplates and Addons.
@@ -91,7 +88,8 @@ func (r *AddonSuiteController) Reconcile(ctx context.Context, req ctrlruntime.Re
 		return r.delete(ctx, suite)
 	}
 	if controllerutil.AddFinalizer(suite, v1.AddonSuiteFinalizer) {
-		return ctrlruntime.Result{}, commonutils.PatchObjectFinalizer(ctx, r.Client, suite)
+		// The predicates drop a finalizer-only change, so ask for the next pass here.
+		return ctrlruntime.Result{Requeue: true}, commonutils.PatchObjectFinalizer(ctx, r.Client, suite)
 	}
 	if suite.Spec.Paused {
 		return ctrlruntime.Result{}, nil
@@ -181,10 +179,11 @@ func (r *AddonSuiteController) reconcileSuite(ctx context.Context, suite *v1.Add
 		}
 		statuses = append(statuses, v1.SuiteClusterStatus{
 			Name: name, Phase: v1.SuiteClusterUninstalling,
-			Message: fmt.Sprintf("the cluster is no longer selected; %d services left to uninstall", len(addons[name])),
+			Message: fmt.Sprintf("the cluster is no longer selected, or is being deleted or released; %d services left to uninstall",
+				len(addons[name])),
 		})
 	}
-	if err := r.deleteUnusedTemplates(ctx, suite, templates, addons); err != nil {
+	if err := r.deleteUnusedTemplates(ctx, suite, templates); err != nil {
 		return false, err
 	}
 
@@ -286,21 +285,24 @@ func (r *AddonSuiteController) ensureTemplates(ctx context.Context, suite *v1.Ad
 	return out, nil
 }
 
-// deleteUnusedTemplates deletes the suite's templates of earlier versions once no Addon points at them.
-func (r *AddonSuiteController) deleteUnusedTemplates(ctx context.Context, suite *v1.AddonSuite,
-	current []v1.SuiteTemplateStatus, addons map[string]map[string]*v1.Addon) error {
+// deleteUnusedTemplates deletes the suite's templates of earlier versions once no Addon points at them, the suite's
+// or any other: a suite template is an ordinary AddonTemplate, and an Addon can be created from it by hand.
+func (r *AddonSuiteController) deleteUnusedTemplates(ctx context.Context, suite *v1.AddonSuite, current []v1.SuiteTemplateStatus) error {
 	keep := map[string]bool{}
 	for _, t := range current {
 		keep[t.AddonTemplate] = true
 	}
-	for _, byService := range addons {
-		for _, addon := range byService {
-			if h := addon.Spec.AddonSource.HelmRepository; h != nil && h.Template != nil {
-				keep[h.Template.Name] = true
-			}
-			if hs := addon.Status.AddonSourceStatus.HelmRepositoryStatus; hs != nil && hs.Template != nil {
-				keep[hs.Template.Name] = true
-			}
+	addons := &v1.AddonList{}
+	if err := r.List(ctx, addons); err != nil {
+		return err
+	}
+	for i := range addons.Items {
+		addon := &addons.Items[i]
+		if h := addon.Spec.AddonSource.HelmRepository; h != nil && h.Template != nil {
+			keep[h.Template.Name] = true
+		}
+		if hs := addon.Status.AddonSourceStatus.HelmRepositoryStatus; hs != nil && hs.Template != nil {
+			keep[hs.Template.Name] = true
 		}
 	}
 	templates := &v1.AddonTemplateList{}
@@ -321,6 +323,8 @@ func (r *AddonSuiteController) deleteUnusedTemplates(ctx context.Context, suite 
 
 // selectClusters returns the selected clusters in rollout order: the clusters of rollout.order first, then the
 // rest by name. A cluster named in clusters.names that does not exist is returned too, and reported in missing.
+// A cluster being deleted or released is not selected: ClusterReconciler removes its Addons, and a suite must not
+// create them again.
 func (r *AddonSuiteController) selectClusters(ctx context.Context, suite *v1.AddonSuite) ([]*v1.Cluster, map[string]bool, error) {
 	var clusters []*v1.Cluster
 	missing := map[string]bool{}
@@ -334,7 +338,9 @@ func (r *AddonSuiteController) selectClusters(ctx context.Context, suite *v1.Add
 			return nil, nil, err
 		}
 		for i := range list.Items {
-			clusters = append(clusters, &list.Items[i])
+			if !clusterGoing(&list.Items[i]) {
+				clusters = append(clusters, &list.Items[i])
+			}
 		}
 	} else {
 		for _, name := range suite.Spec.Clusters.Names {
@@ -345,6 +351,8 @@ func (r *AddonSuiteController) selectClusters(ctx context.Context, suite *v1.Add
 				cluster = &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: name}}
 			} else if err != nil {
 				return nil, nil, err
+			} else if clusterGoing(cluster) {
+				continue
 			}
 			clusters = append(clusters, cluster)
 		}
@@ -367,6 +375,11 @@ func (r *AddonSuiteController) selectClusters(ctx context.Context, suite *v1.Add
 		}
 	})
 	return clusters, missing, nil
+}
+
+// clusterGoing reports whether a cluster is being deleted, or released when it was adopted.
+func clusterGoing(cluster *v1.Cluster) bool {
+	return !cluster.DeletionTimestamp.IsZero() || cluster.IsInDeletion()
 }
 
 // suiteAddons returns the suite's Addons by cluster and service.
@@ -417,6 +430,10 @@ func (r *AddonSuiteController) deleteAddon(ctx context.Context, suite *v1.AddonS
 				suite.Name, clusterName, h.ReleaseName)
 		case err != nil:
 			return err
+		case clusterGoing(cluster):
+			// A released adopted cluster keeps its releases, and so its data.
+			klog.Infof("[addonsuite] %s: cluster %s is being deleted or released, so the volume claims of %s are kept",
+				suite.Name, clusterName, h.ReleaseName)
 		default:
 			if err := r.prober.deleteVolumeClaims(ctx, cluster, h.Namespace, h.ReleaseName); err != nil {
 				return fmt.Errorf("delete the volume claims of %s on %s: %w", h.ReleaseName, clusterName, err)

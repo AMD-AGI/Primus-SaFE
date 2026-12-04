@@ -7,9 +7,7 @@ package resource
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
-	"sync"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -21,6 +19,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
 // releaseInstanceLabel selects the objects of a helm release. Service charts of a suite must set it, which
@@ -42,49 +41,26 @@ type suiteProber interface {
 	deleteVolumeClaims(ctx context.Context, cluster *v1.Cluster, namespace, release string) error
 }
 
-type dataPlaneClients struct {
-	fingerprint [32]byte
-	kube        kubernetes.Interface
-	dynamic     dynamic.Interface
-}
-
-// dataPlaneProber reads data-plane clusters with the admin credentials stored on the Cluster.
+// dataPlaneProber reads data-plane clusters through the client factory resource-manager keeps for each of them
+// (built by ClusterReconciler, with the cluster's endpoint, fallback endpoints and refresh).
 type dataPlaneProber struct {
-	sync.Mutex
-	clients map[string]*dataPlaneClients
+	clients *commonutils.ObjectManager
 }
 
 func newDataPlaneProber() *dataPlaneProber {
-	return &dataPlaneProber{clients: map[string]*dataPlaneClients{}}
+	return &dataPlaneProber{clients: commonutils.NewObjectManagerSingleton()}
 }
 
-func (p *dataPlaneProber) clientsFor(cluster *v1.Cluster) (*dataPlaneClients, error) {
-	cert := cluster.Status.ControlPlaneStatus
-	fp := sha256.Sum256([]byte(cert.CertData + "\x00" + cert.KeyData + "\x00" + cert.CAData + "\x00" + v1.GetApiserverServerName(cluster)))
-	p.Lock()
-	defer p.Unlock()
-	if c, ok := p.clients[cluster.Name]; ok && c.fingerprint == fp {
-		return c, nil
-	}
-	kube, restCfg, err := commonclient.NewClientSet(fmt.Sprintf("https://%s", cluster.Name),
-		cert.CertData, cert.KeyData, cert.CAData, true, commonclient.WithServerName(v1.GetApiserverServerName(cluster)))
-	if err != nil {
-		return nil, err
-	}
-	dyn, err := dynamic.NewForConfig(restCfg)
-	if err != nil {
-		return nil, err
-	}
-	c := &dataPlaneClients{fingerprint: fp, kube: kube, dynamic: dyn}
-	p.clients[cluster.Name] = c
-	return c, nil
+func (p *dataPlaneProber) clientsFor(cluster *v1.Cluster) (*commonclient.ClientFactory, error) {
+	return commonutils.GetK8sClientFactory(p.clients, cluster.Name)
 }
 
 func (p *dataPlaneProber) probe(ctx context.Context, cluster *v1.Cluster, namespace, release string, targets []v1.SuiteWaitTarget) (bool, string, error) {
-	c, err := p.clientsFor(cluster)
+	factory, err := p.clientsFor(cluster)
 	if err != nil {
 		return false, "", err
 	}
+	kube := factory.ClientSet()
 	if len(targets) == 0 {
 		targets = defaultSuiteWait
 	}
@@ -94,11 +70,15 @@ func (p *dataPlaneProber) probe(ctx context.Context, cluster *v1.Cluster, namesp
 		var err error
 		switch target {
 		case v1.SuiteWaitPods:
-			reason, err = podsNotReady(ctx, c.kube, namespace, opts)
+			reason, err = podsNotReady(ctx, kube, namespace, opts)
 		case v1.SuiteWaitWorkloads:
-			reason, err = workloadsNotReady(ctx, c.kube, namespace, opts)
+			reason, err = workloadsNotReady(ctx, kube, namespace, opts)
 		case v1.SuiteWaitCRDs:
-			reason, err = crdsNotEstablished(ctx, c.dynamic, opts)
+			if dyn := factory.DynamicClient(); dyn != nil {
+				reason, err = crdsNotEstablished(ctx, dyn, opts)
+			} else {
+				err = fmt.Errorf("no dynamic client for cluster %s", cluster.Name)
+			}
 		}
 		if err != nil {
 			return false, "", err
@@ -111,11 +91,11 @@ func (p *dataPlaneProber) probe(ctx context.Context, cluster *v1.Cluster, namesp
 }
 
 func (p *dataPlaneProber) deleteVolumeClaims(ctx context.Context, cluster *v1.Cluster, namespace, release string) error {
-	c, err := p.clientsFor(cluster)
+	factory, err := p.clientsFor(cluster)
 	if err != nil {
 		return err
 	}
-	return c.kube.CoreV1().PersistentVolumeClaims(namespace).DeleteCollection(ctx, metav1.DeleteOptions{},
+	return factory.ClientSet().CoreV1().PersistentVolumeClaims(namespace).DeleteCollection(ctx, metav1.DeleteOptions{},
 		metav1.ListOptions{LabelSelector: releaseInstanceLabel + "=" + release})
 }
 
@@ -132,8 +112,13 @@ func podsNotReady(ctx context.Context, kube kubernetes.Interface, namespace stri
 	return "", nil
 }
 
+// podNotReady says why a Pod of a release is not ready, or "". A Job's Pods are its attempts and a failed Pod with a
+// controller is replaced by it (an eviction, say), so neither counts: the Job or the workload is checked itself.
 func podNotReady(pod *corev1.Pod) string {
 	if !pod.DeletionTimestamp.IsZero() || pod.Status.Phase == corev1.PodSucceeded {
+		return ""
+	}
+	if owner := metav1.GetControllerOf(pod); owner != nil && (owner.Kind == "Job" || pod.Status.Phase == corev1.PodFailed) {
 		return ""
 	}
 	if pod.Status.Phase == corev1.PodFailed {

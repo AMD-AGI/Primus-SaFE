@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"text/template"
 
+	"helm.sh/helm/v3/pkg/chartutil"
 	sigsyaml "sigs.k8s.io/yaml"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -32,7 +33,8 @@ func renderSuiteValues(spec *v1.AddonSuiteSpec, service *v1.SuiteService, cluste
 		if err != nil {
 			return "", err
 		}
-		values = mergeValues(values, override)
+		// helm's own merge: the override wins, and a null in it removes the key.
+		values = chartutil.CoalesceTables(override, values)
 	}
 	if len(values) == 0 {
 		return "", nil
@@ -64,19 +66,4 @@ func renderValuesTemplate(name, text string, data map[string]interface{}) (map[s
 		values = map[string]interface{}{}
 	}
 	return values, nil
-}
-
-// mergeValues merges override into base: maps are merged key by key, and any other value in override,
-// lists included, replaces the one in base.
-func mergeValues(base, override map[string]interface{}) map[string]interface{} {
-	for k, v := range override {
-		if om, ok := v.(map[string]interface{}); ok {
-			if bm, ok := base[k].(map[string]interface{}); ok {
-				base[k] = mergeValues(bm, om)
-				continue
-			}
-		}
-		base[k] = v
-	}
-	return base
 }

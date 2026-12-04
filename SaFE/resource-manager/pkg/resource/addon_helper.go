@@ -28,6 +28,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
 const (
@@ -398,8 +399,5 @@ func rollbackValues(str string, base map[string]interface{}) string {
 
 // GetReleaseNamespace returns the namespace for addon release.
 func GetReleaseNamespace(addon *v1.Addon) string {
-	if addon.Spec.AddonSource.HelmRepository.Namespace != "" {
-		return addon.Spec.AddonSource.HelmRepository.Namespace
-	}
-	return DefaultNamespace
+	return commonutils.AddonReleaseNamespace(addon)
 }

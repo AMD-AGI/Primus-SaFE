@@ -16,8 +16,6 @@ const (
 	DefaultDataplaneNamespace = "primus-safe-dataplane"
 	// DefaultSuiteMaxParallelServices is how many services of one layer are installed at once on a cluster.
 	DefaultSuiteMaxParallelServices = 3
-	// SuiteServiceMaxRetries is how many times a failed service is retried with backoff before it needs AddonSuiteRetryAnnotation.
-	SuiteServiceMaxRetries = 3
 
 	// AddonSuiteConditionReady is true when every selected cluster is Ready.
 	AddonSuiteConditionReady = "Ready"
@@ -53,7 +51,8 @@ const (
 	SuiteClusterUninstalling SuiteClusterPhase = "Uninstalling"
 	// SuiteClusterDegraded means every service was installed once, but at least one is no longer healthy.
 	SuiteClusterDegraded SuiteClusterPhase = "Degraded"
-	// SuiteClusterFailed means a service failed and used up its retries; the services that depend on it are not installed.
+	// SuiteClusterFailed means a service failed: helm reports its release as failed, or it was not ready within its
+	// timeout. The services that depend on it are not installed.
 	SuiteClusterFailed SuiteClusterPhase = "Failed"
 )
 
@@ -357,9 +356,7 @@ type SuiteServiceStatus struct {
 	Healthy *bool `json:"healthy,omitempty"`
 	// +optional
 	Message string `json:"message,omitempty"`
-	// Retries used since the last success.
-	// +optional
-	Retries int32 `json:"retries,omitempty"`
+	// StartedAt is when the current install, upgrade or wait began.
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 	// +optional

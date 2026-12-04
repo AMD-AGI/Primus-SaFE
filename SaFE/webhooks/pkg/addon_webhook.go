@@ -21,6 +21,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
 // AddAddonWebhook registers the Addon validation webhook.
@@ -31,7 +32,7 @@ func AddAddonWebhook(mgr ctrlruntime.Manager, server *webhook.Server, decoder ad
 	}})
 }
 
-// AddonValidator keeps Addons that no suite generated off the names AddonSuites generate.
+// AddonValidator keeps Addons that no suite generated off the names and helm releases AddonSuites generate.
 // Who may change the Addons a suite generated is checked by a ValidatingAdmissionPolicy in the chart.
 type AddonValidator struct {
 	client.Client
@@ -56,48 +57,69 @@ func (v *AddonValidator) Handle(ctx context.Context, req admission.Request) admi
 	return admission.Allowed("")
 }
 
-// checkSuiteNames rejects an Addon named like the Addon a suite generates for one of its services on the
-// Addon's cluster, when the suite selects that cluster.
+// checkSuiteNames rejects an Addon that takes, on its cluster, the name or the helm release of a service of a suite
+// that selects that cluster: two Addons on one release upgrade it back and forth, and deleting either uninstalls it.
 func (v *AddonValidator) checkSuiteNames(ctx context.Context, addon *v1.Addon) error {
 	cluster := addon.Spec.Cluster.Name
+	release := commonutils.AddonRelease(addon)
 	suites := &v1.AddonSuiteList{}
 	if err := v.List(ctx, suites); err != nil {
 		return err
 	}
-	var clusterLabels labels.Set
+	selects := clusterSelection(v.Client, cluster)
 	for i := range suites.Items {
 		suite := &suites.Items[i]
-		var service string
 		for j := range suite.Spec.Services {
-			if v1.SuiteAddonName(cluster, suite.Name, suite.Spec.Services[j].Name) == addon.Name {
-				service = suite.Spec.Services[j].Name
-				break
+			service := &suite.Spec.Services[j]
+			sameName := v1.SuiteAddonName(cluster, suite.Name, service.Name) == addon.Name
+			sameRelease := release != "" && release == v1.SuiteRelease(cluster, suite.Spec.TargetNamespace(), service.Name) &&
+				suite.Spec.EnabledOn(service, cluster)
+			if !sameName && !sameRelease {
+				continue
 			}
-		}
-		if service == "" {
-			continue
-		}
-		selected := slices.Contains(suite.Spec.Clusters.Names, cluster)
-		if s := suite.Spec.Clusters.Selector; s != nil {
-			if clusterLabels == nil {
-				c := &v1.Cluster{}
-				if err := v.Get(ctx, client.ObjectKey{Name: cluster}, c); client.IgnoreNotFound(err) != nil {
-					return err
-				} else if apierrors.IsNotFound(err) {
-					continue
-				}
-				clusterLabels = labels.Set(c.Labels)
-			}
-			selector, err := metav1.LabelSelectorAsSelector(s)
+			selected, err := selects(ctx, &suite.Spec.Clusters)
 			if err != nil {
 				return err
 			}
-			selected = selector.Matches(clusterLabels)
-		}
-		if selected {
-			return commonerrors.NewBadRequest(fmt.Sprintf(
-				"Addon %s is the name AddonSuite %s generates for service %s on cluster %s", addon.Name, suite.Name, service, cluster))
+			if !selected {
+				break
+			}
+			if sameName {
+				return commonerrors.NewBadRequest(fmt.Sprintf(
+					"Addon %s is the name AddonSuite %s generates for service %s on cluster %s", addon.Name, suite.Name, service.Name, cluster))
+			}
+			return commonerrors.NewBadRequest(fmt.Sprintf("Addon %s would drive helm release %s/%s on cluster %s, which AddonSuite %s installs",
+				addon.Name, suite.Spec.TargetNamespace(), service.Name, cluster, suite.Name))
 		}
 	}
 	return nil
+}
+
+// clusterSelection returns a function that reports whether a suite's selector selects the cluster. The cluster is
+// read once, when a label selector first needs its labels; a cluster that does not exist is selected by no selector.
+func clusterSelection(cli client.Client, cluster string) func(context.Context, *v1.SuiteClusterSelector) (bool, error) {
+	var clusterLabels labels.Set
+	var missing bool
+	return func(ctx context.Context, sel *v1.SuiteClusterSelector) (bool, error) {
+		if sel.Selector == nil {
+			return slices.Contains(sel.Names, cluster), nil
+		}
+		if clusterLabels == nil && !missing {
+			c := &v1.Cluster{}
+			if err := cli.Get(ctx, client.ObjectKey{Name: cluster}, c); apierrors.IsNotFound(err) {
+				missing = true
+			} else if err != nil {
+				return false, err
+			}
+			clusterLabels = labels.Set(c.Labels)
+		}
+		if missing {
+			return false, nil
+		}
+		selector, err := metav1.LabelSelectorAsSelector(sel.Selector)
+		if err != nil {
+			return false, err
+		}
+		return selector.Matches(clusterLabels), nil
+	}
 }

@@ -11,10 +11,6 @@ import (
 	"strings"
 )
 
-// AddonDefaultReleaseNamespace is the namespace of an Addon's release when its helm source names none. The Addon
-// controller uses the same default.
-const AddonDefaultReleaseNamespace = "primus-safe"
-
 // TargetNamespace is the namespace the suite installs its services into.
 func (s *AddonSuiteSpec) TargetNamespace() string {
 	if s.Namespace != "" {
@@ -26,20 +22,6 @@ func (s *AddonSuiteSpec) TargetNamespace() string {
 // SuiteRelease names the helm release of a service on a cluster: <cluster>/<namespace>/<release>.
 func SuiteRelease(cluster, namespace, release string) string {
 	return cluster + "/" + namespace + "/" + release
-}
-
-// AddonRelease names the helm release an Addon drives, in the form of SuiteRelease. It is "" for an Addon without a
-// cluster or a helm source.
-func AddonRelease(addon *Addon) string {
-	h := addon.Spec.AddonSource.HelmRepository
-	if addon.Spec.Cluster == nil || h == nil || h.ReleaseName == "" {
-		return ""
-	}
-	namespace := h.Namespace
-	if namespace == "" {
-		namespace = AddonDefaultReleaseNamespace
-	}
-	return SuiteRelease(addon.Spec.Cluster.Name, namespace, h.ReleaseName)
 }
 
 // MaxParallel is how many services of a cluster are installed or upgraded at once.

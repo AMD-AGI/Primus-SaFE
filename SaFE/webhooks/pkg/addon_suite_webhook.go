@@ -13,6 +13,7 @@ import (
 	"text/template"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
@@ -22,6 +23,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
 // AddAddonSuiteWebhook registers the AddonSuite validation webhook.
@@ -52,6 +54,17 @@ func (v *AddonSuiteValidator) Handle(ctx context.Context, req admission.Request)
 	}
 	if err := validateAddonSuite(suite); err != nil {
 		return handleError(v1.AddonSuiteKind, commonerrors.NewBadRequest(err.Error()))
+	}
+	if req.Operation == admissionv1.Update {
+		// Collisions that appear after a suite was accepted are the controller's to handle (foreignReleases), so a
+		// change of annotations, labels or finalizers alone, the controller's own included, is not checked again.
+		old := &v1.AddonSuite{}
+		if err := v.decoder.DecodeRaw(req.OldObject, old); err != nil {
+			return handleError(v1.AddonSuiteKind, err)
+		}
+		if equality.Semantic.DeepEqual(old.Spec, suite.Spec) {
+			return admission.Allowed("")
+		}
 	}
 	warnings, err := v.checkGeneratedNames(ctx, suite)
 	if err != nil {
@@ -148,7 +161,7 @@ func (v *AddonSuiteValidator) checkReleases(ctx context.Context, suite *v1.Addon
 	for i := range addons.Items {
 		addon := &addons.Items[i]
 		owner := v1.GetLabel(addon, v1.AddonSuiteLabel)
-		release := v1.AddonRelease(addon)
+		release := commonutils.AddonRelease(addon)
 		if owner == suite.Name || release == "" {
 			continue
 		}

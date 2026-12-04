@@ -311,50 +311,138 @@ func TestSuiteUpgradesOneClusterAtATime(t *testing.T) {
 	assert.Equal(t, "1.1.0", serviceStatus(st.suite(), "c1", "victoriametrics").Version)
 }
 
-func TestSuiteRetriesAFailedService(t *testing.T) {
+func TestSuiteFollowsTheAddonControllersRetries(t *testing.T) {
 	st := newSuiteTest(t, suiteCluster("c1"), testSuite("c1"))
 	st.reconcile()
 	st.reconcile()
-	fail := func() {
-		st.setAddonStatus("c1.dataplane.postgres", func(a *v1.Addon) { a.Status.Phase = v1.AddonError })
-	}
-	fail()
+	st.setAddonStatus("c1.dataplane.postgres", func(a *v1.Addon) { a.Status.Phase = v1.AddonError })
 	st.reconcile()
 	pg := serviceStatus(st.suite(), "c1", "postgres")
 	assert.Equal(t, v1.SuiteServiceFailed, pg.Phase)
-	assert.Contains(t, pg.Message, "helm reports the release as error")
+	assert.Contains(t, pg.Message, "helm reports the release as error; the Addon controller retries it")
 	assert.Equal(t, v1.SuiteClusterFailed, clusterStatus(st.suite(), "c1").Phase)
+	assert.Empty(t, st.addon("c1.dataplane.postgres").Annotations, "the suite does not touch the Addon")
 
-	for retry := int32(1); retry <= v1.SuiteServiceMaxRetries; retry++ {
-		st.now = st.now.Add(suiteRetryBackoff<<(retry-1) - time.Second)
-		st.reconcile()
-		assert.Equal(t, v1.SuiteServiceFailed, serviceStatus(st.suite(), "c1", "postgres").Phase, "retry %d came early", retry)
-
-		st.now = st.now.Add(time.Second)
-		st.reconcile()
-		pg = serviceStatus(st.suite(), "c1", "postgres")
-		assert.Equal(t, v1.SuiteServiceInstalling, pg.Phase)
-		assert.Equal(t, retry, pg.Retries)
-		assert.NotEmpty(t, st.addon("c1.dataplane.postgres").Annotations[v1.AddonSuiteRetriedAtAnnotation])
-
-		// Within the grace period the old failure does not count yet.
-		st.now = st.now.Add(suiteRetryGrace / 2)
-		st.reconcile()
-		assert.Equal(t, v1.SuiteServiceInstalling, serviceStatus(st.suite(), "c1", "postgres").Phase)
-		st.now = st.now.Add(suiteRetryGrace)
-		st.reconcile()
-		assert.Equal(t, v1.SuiteServiceFailed, serviceStatus(st.suite(), "c1", "postgres").Phase)
-	}
+	// Long after, the Addon controller's own retry succeeds: the wait for readiness starts then.
 	st.now = st.now.Add(time.Hour)
+	st.deploy("c1.dataplane.postgres")
+	st.prober.notReady["c1/postgres"] = "pod pg-0 is not ready"
 	st.reconcile()
-	assert.Equal(t, v1.SuiteServiceFailed, serviceStatus(st.suite(), "c1", "postgres").Phase, "no retry after the last one")
+	pg = serviceStatus(st.suite(), "c1", "postgres")
+	assert.Equal(t, v1.SuiteServiceInstalling, pg.Phase, "not failed at once for a timeout it has not had")
+	assert.True(t, st.now.Equal(pg.StartedAt.Time), "%v", pg.StartedAt)
+
+	delete(st.prober.notReady, "c1/postgres")
+	st.reconcile()
+	assert.Equal(t, v1.SuiteServiceReady, serviceStatus(st.suite(), "c1", "postgres").Phase)
+}
+
+func TestSuiteRetryByHandWaitsAgain(t *testing.T) {
+	st := newSuiteTest(t, suiteCluster("c1"), testSuite("c1"))
+	st.reconcile()
+	st.reconcile()
+	st.deploy("c1.dataplane.postgres")
+	st.prober.notReady["c1/postgres"] = "pod pg-0 is not ready"
+	st.reconcile()
+	st.now = st.now.Add(suiteDefaultWaitTimeout + time.Second)
+	st.reconcile()
+	assert.Equal(t, v1.SuiteServiceFailed, serviceStatus(st.suite(), "c1", "postgres").Phase)
+	st.now = st.now.Add(time.Minute)
+	st.reconcile()
+	assert.Equal(t, v1.SuiteServiceFailed, serviceStatus(st.suite(), "c1", "postgres").Phase, "a timed-out service stays failed")
 
 	st.update(func(s *v1.AddonSuite) { v1.SetAnnotation(s, v1.AddonSuiteRetryAnnotation, "c1") })
 	st.reconcile()
-	pg = serviceStatus(st.suite(), "c1", "postgres")
+	pg := serviceStatus(st.suite(), "c1", "postgres")
 	assert.Equal(t, v1.SuiteServiceInstalling, pg.Phase)
-	assert.Equal(t, int32(0), pg.Retries)
+	assert.True(t, st.now.Equal(pg.StartedAt.Time), "the timeout counts from the retry")
 	assert.False(t, v1.HasAnnotation(st.suite(), v1.AddonSuiteRetryAnnotation), "the retry annotation is consumed")
+}
+
+func TestSuiteReadyServiceIsDegradedNotTimedOut(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Spec.Services = suite.Spec.Services[:1]
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.installAll()
+
+	// A day later the Addon's status is reset, as when helm briefly cannot find the release.
+	st.now = st.now.Add(24 * time.Hour)
+	st.setAddonStatus("c1.dataplane.postgres", func(a *v1.Addon) { a.Status = v1.AddonStatus{} })
+	st.reconcile()
+	pg := serviceStatus(st.suite(), "c1", "postgres")
+	assert.Equal(t, v1.SuiteServiceReady, pg.Phase)
+	require.NotNil(t, pg.Healthy)
+	assert.False(t, *pg.Healthy)
+	assert.Equal(t, v1.SuiteClusterDegraded, clusterStatus(st.suite(), "c1").Phase)
+
+	st.deploy("c1.dataplane.postgres")
+	st.reconcile()
+	assert.Equal(t, v1.SuiteClusterReady, clusterStatus(st.suite(), "c1").Phase)
+}
+
+func TestSuiteWaitRestartsWhenTheClusterComesBack(t *testing.T) {
+	cluster := suiteCluster("c1")
+	st := newSuiteTest(t, cluster, testSuite("c1"))
+	st.reconcile()
+	st.reconcile()
+	assert.Equal(t, v1.SuiteServiceInstalling, serviceStatus(st.suite(), "c1", "postgres").Phase)
+
+	c := &v1.Cluster{}
+	require.NoError(t, st.r.Get(context.Background(), types.NamespacedName{Name: "c1"}, c))
+	c.Status.ControlPlaneStatus.Phase = ""
+	require.NoError(t, st.r.Update(context.Background(), c))
+	st.reconcile()
+	st.now = st.now.Add(time.Hour)
+	c.Status.ControlPlaneStatus.Phase = v1.ReadyPhase
+	require.NoError(t, st.r.Update(context.Background(), c))
+	st.reconcile()
+	pg := serviceStatus(st.suite(), "c1", "postgres")
+	assert.Equal(t, v1.SuiteServiceInstalling, pg.Phase, "the hour the cluster was away does not count")
+	assert.True(t, st.now.Equal(pg.StartedAt.Time), "%v", pg.StartedAt)
+}
+
+func TestSuiteRequeuesAfterAddingItsFinalizer(t *testing.T) {
+	st := newSuiteTest(t, suiteCluster("c1"), testSuite("c1"))
+	assert.True(t, st.reconcile().Requeue)
+	assert.Contains(t, st.suite().Finalizers, v1.AddonSuiteFinalizer)
+}
+
+func TestSuiteLeavesAClusterBeingDeletedOrReleased(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Annotations = map[string]string{v1.AddonSuitePurgeDataAnnotation: "c1/postgres"}
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.installAll()
+
+	c := &v1.Cluster{}
+	require.NoError(t, st.r.Get(context.Background(), types.NamespacedName{Name: "c1"}, c))
+	c.Finalizers = []string{"test"}
+	require.NoError(t, st.r.Update(context.Background(), c))
+	require.NoError(t, st.r.Delete(context.Background(), c))
+	// Uninstalling goes in reverse dependency order; postgres comes last.
+	for i := 0; i < 5; i++ {
+		st.reconcile()
+	}
+	assert.Empty(t, st.addonNames(), "the suite uninstalls and does not recreate the Addons")
+	assert.Empty(t, st.prober.purged, "a cluster being deleted or released keeps its data")
+}
+
+func TestSuiteKeepsATemplateAHandMadeAddonUses(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Spec.Services = suite.Spec.Services[:1]
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.installAll()
+	handMade := &v1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "c2-pg"}, Spec: v1.AddonSpec{
+		Cluster: &corev1.ObjectReference{Name: "c2"},
+		AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{ReleaseName: "pg",
+			Template: &corev1.ObjectReference{Name: "dataplane-postgres.1.0.0"}}},
+	}}
+	require.NoError(t, st.r.Create(context.Background(), handMade))
+
+	st.update(func(s *v1.AddonSuite) { s.Spec.Services[0].Chart.Version = "1.1.0" })
+	st.installAll()
+	st.reconcile()
+	assert.Contains(t, st.templateNames(), "dataplane-postgres.1.0.0", "the hand-made Addon still uses it")
+	assert.Contains(t, st.templateNames(), "dataplane-postgres.1.1.0")
 }
 
 func TestSuiteTimesOut(t *testing.T) {
@@ -511,11 +599,6 @@ func releaseAddon(name, cluster, namespace, release string, labels map[string]st
 	}}
 }
 
-func TestAddonReleaseUsesTheAddonControllerDefaultNamespace(t *testing.T) {
-	addon := releaseAddon("c1-postgres", "c1", "", "postgres", nil)
-	assert.Equal(t, v1.SuiteRelease("c1", GetReleaseNamespace(addon), "postgres"), v1.AddonRelease(addon))
-}
-
 func TestSuiteDoesNotInstallOverAReleaseAnotherAddonDrives(t *testing.T) {
 	ns := v1.DefaultDataplaneNamespace
 	holder := releaseAddon("c1.other.victoriametrics", "c1", ns, "victoriametrics", map[string]string{v1.AddonSuiteLabel: "other"})
@@ -597,7 +680,10 @@ func TestRenderSuiteValues(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "values of victoriametrics")
 
-	assert.Equal(t, map[string]interface{}{"a": map[string]interface{}{"b": 1, "c": 3}, "l": []interface{}{9}},
-		mergeValues(map[string]interface{}{"a": map[string]interface{}{"b": 1, "c": 2}, "l": []interface{}{1, 2}},
-			map[string]interface{}{"a": map[string]interface{}{"c": 3}, "l": []interface{}{9}}))
+	// Merged as helm merges values: maps key by key, lists replaced, and a null in the override removes the key.
+	vm.Values = "a:\n  b: 1\n  c: 2\nl: [1, 2]\ngone: x\n"
+	spec.ClusterOverrides[0].Services[0].Values = "a:\n  c: 3\nl: [9]\ngone: null\n"
+	got, err = renderSuiteValues(&spec, vm, "c1")
+	require.NoError(t, err)
+	assert.Equal(t, "a:\n  b: 1\n  c: 3\nl:\n- 9\n", got)
 }

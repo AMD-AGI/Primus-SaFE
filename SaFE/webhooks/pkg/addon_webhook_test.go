@@ -24,6 +24,11 @@ func addonOn(name, cluster string, labels map[string]string) *v1.Addon {
 		Spec: v1.AddonSpec{Cluster: &corev1.ObjectReference{Name: cluster}}}
 }
 
+func onRelease(addon *v1.Addon, namespace, release string) *v1.Addon {
+	addon.Spec.AddonSource.HelmRepository = &v1.HelmRepository{ReleaseName: release, Namespace: namespace}
+	return addon
+}
+
 func TestAddonValidatorKeepsSuiteNames(t *testing.T) {
 	byName := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "dataplane"}, Spec: validSuiteSpec()}
 	bySelector := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: v1.AddonSuiteSpec{
@@ -48,6 +53,12 @@ func TestAddonValidatorKeepsSuiteNames(t *testing.T) {
 		{name: "a cluster the suite does not select", addon: addonOn("c3.dataplane.postgres", "c3", nil)},
 		{name: "a cluster the selector does not match", addon: addonOn("e2.edge.vk-log-puller", "e2", nil)},
 		{name: "a default Addon of the same component", addon: addonOn("c1-postgres", "c1", nil)},
+		{name: "another name on a suite's release", addon: onRelease(addonOn("c1-foo", "c1", nil), v1.DefaultDataplaneNamespace, "postgres"),
+			want: "Addon c1-foo would drive helm release primus-safe-dataplane/postgres on cluster c1, which AddonSuite dataplane installs"},
+		{name: "a suite's release on a cluster selected by labels", addon: onRelease(addonOn("e1-puller", "e1", nil), v1.DefaultDataplaneNamespace, "vk-log-puller"),
+			want: "which AddonSuite edge installs"},
+		{name: "the same release name in another namespace", addon: onRelease(addonOn("c1-foo", "c1", nil), "", "postgres")},
+		{name: "a suite's release on a cluster it does not select", addon: onRelease(addonOn("c3-foo", "c3", nil), v1.DefaultDataplaneNamespace, "postgres")},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
