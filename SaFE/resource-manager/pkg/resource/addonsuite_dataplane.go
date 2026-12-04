@@ -8,14 +8,21 @@ package resource
 import (
 	"context"
 	"fmt"
+	"sync"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
@@ -25,6 +32,23 @@ import (
 // releaseInstanceLabel selects the objects of a helm release. Service charts of a suite must set it, which
 // helm's chart template does by default.
 const releaseInstanceLabel = "app.kubernetes.io/instance"
+
+const (
+	// The read-only account that readiness checks and health probes use on each data-plane cluster.
+	proberNamespace        = "primus-safe"
+	proberAccount          = "primus-safe-addon-prober"
+	proberTokenTTL         = time.Hour
+	proberTokenRenewBefore = 10 * time.Minute
+	proberRequestTimeout   = 5 * time.Second
+)
+
+// proberRules let the prober account read the objects of a release and GET services through the apiserver proxy.
+var proberRules = []rbacv1.PolicyRule{
+	{APIGroups: []string{""}, Resources: []string{"pods", "services"}, Verbs: []string{"get", "list"}},
+	{APIGroups: []string{"apps"}, Resources: []string{"deployments", "statefulsets", "daemonsets"}, Verbs: []string{"get", "list"}},
+	{APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"}, Verbs: []string{"get", "list"}},
+	{APIGroups: []string{""}, Resources: []string{"services/proxy"}, Verbs: []string{"get"}},
+}
 
 // defaultSuiteWait is what a service waits for when its spec does not say.
 var defaultSuiteWait = []v1.SuiteWaitTarget{v1.SuiteWaitPods, v1.SuiteWaitWorkloads}
@@ -41,26 +65,152 @@ type suiteProber interface {
 	deleteVolumeClaims(ctx context.Context, cluster *v1.Cluster, namespace, release string) error
 }
 
-// dataPlaneProber reads data-plane clusters through the client factory resource-manager keeps for each of them
-// (built by ClusterReconciler, with the cluster's endpoint, fallback endpoints and refresh).
+// dataPlaneProber reads data-plane clusters as a read-only account it sets up on each of them, through the client
+// factory resource-manager keeps per cluster (built by ClusterReconciler, with the cluster's endpoint, fallback
+// endpoints and refresh). Deleting a release's data uses the factory's own credentials.
 type dataPlaneProber struct {
 	clients *commonutils.ObjectManager
+
+	mu      sync.Mutex
+	readers map[string]*dataPlaneReader
+	// newReader builds the clients of the read-only account from its REST configuration.
+	newReader func(cfg *rest.Config) (kubernetes.Interface, dynamic.Interface, error)
+	// callHealth GETs a Service's health path through the data-plane apiserver's service proxy.
+	callHealth func(ctx context.Context, kube kubernetes.Interface, namespace, service, port, path string) error
+	now        func() time.Time
+}
+
+// dataPlaneReader reads a data-plane cluster as its read-only prober account.
+type dataPlaneReader struct {
+	// factory is the cluster's factory the reader was built from; a new one means new credentials or endpoints.
+	factory *commonclient.ClientFactory
+	kube    kubernetes.Interface
+	dynamic dynamic.Interface
+	expires time.Time
 }
 
 func newDataPlaneProber() *dataPlaneProber {
-	return &dataPlaneProber{clients: commonutils.NewObjectManagerSingleton()}
+	return &dataPlaneProber{
+		clients: commonutils.NewObjectManagerSingleton(),
+		readers: map[string]*dataPlaneReader{},
+		newReader: func(cfg *rest.Config) (kubernetes.Interface, dynamic.Interface, error) {
+			kube, err := kubernetes.NewForConfig(cfg)
+			if err != nil {
+				return nil, nil, err
+			}
+			dyn, err := dynamic.NewForConfig(cfg)
+			return kube, dyn, err
+		},
+		callHealth: func(ctx context.Context, kube kubernetes.Interface, namespace, service, port, path string) error {
+			_, err := kube.CoreV1().Services(namespace).ProxyGet("http", service, port, path, nil).DoRaw(ctx)
+			return err
+		},
+		now: time.Now,
+	}
 }
 
 func (p *dataPlaneProber) clientsFor(cluster *v1.Cluster) (*commonclient.ClientFactory, error) {
 	return commonutils.GetK8sClientFactory(p.clients, cluster.Name)
 }
 
-func (p *dataPlaneProber) probe(ctx context.Context, cluster *v1.Cluster, namespace, release string, targets []v1.SuiteWaitTarget) (bool, string, error) {
+// readerFor returns the clients of the cluster's read-only prober account, setting the account up and requesting a
+// new token when there is none, its token expires within proberTokenRenewBefore, or the cluster's factory changed.
+func (p *dataPlaneProber) readerFor(ctx context.Context, cluster *v1.Cluster) (*dataPlaneReader, error) {
 	factory, err := p.clientsFor(cluster)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	r := p.readers[cluster.Name]
+	p.mu.Unlock()
+	if r != nil && r.factory == factory && p.now().Add(proberTokenRenewBefore).Before(r.expires) {
+		return r, nil
+	}
+	admin := factory.ClientSet()
+	if err = ensureProberAccess(ctx, admin); err != nil {
+		return nil, fmt.Errorf("set up the read-only prober account: %w", err)
+	}
+	ttl := int64(proberTokenTTL.Seconds())
+	token, err := admin.CoreV1().ServiceAccounts(proberNamespace).CreateToken(ctx, proberAccount,
+		&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: &ttl}}, metav1.CreateOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("request a token for the read-only prober account: %w", err)
+	}
+	cfg := &rest.Config{}
+	if base := factory.RestConfig(); base != nil {
+		cfg = rest.AnonymousClientConfig(base)
+	}
+	cfg.BearerToken = token.Status.Token
+	cfg.Timeout = proberRequestTimeout
+	kube, dyn, err := p.newReader(cfg)
+	if err != nil {
+		return nil, err
+	}
+	expires := token.Status.ExpirationTimestamp.Time
+	if expires.IsZero() {
+		expires = p.now().Add(proberTokenTTL)
+	}
+	r = &dataPlaneReader{factory: factory, kube: kube, dynamic: dyn, expires: expires}
+	p.mu.Lock()
+	p.readers[cluster.Name] = r
+	p.mu.Unlock()
+	return r, nil
+}
+
+// ensureProberAccess creates or repairs the read-only prober account on a data-plane cluster.
+func ensureProberAccess(ctx context.Context, kube kubernetes.Interface) error {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: proberNamespace}}
+	if _, err := kube.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: proberAccount, Namespace: proberNamespace}}
+	if _, err := kube.CoreV1().ServiceAccounts(proberNamespace).Create(ctx, sa, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	roles := kube.RbacV1().ClusterRoles()
+	role, err := roles.Get(ctx, proberAccount, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		role = &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: proberAccount}, Rules: proberRules}
+		if _, err = roles.Create(ctx, role, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+	case err != nil:
+		return err
+	case !equality.Semantic.DeepEqual(role.Rules, proberRules):
+		role.Rules = proberRules
+		if _, err = roles.Update(ctx, role, metav1.UpdateOptions{}); err != nil {
+			return err
+		}
+	}
+	want := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: proberAccount},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: proberAccount, Namespace: proberNamespace}},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: proberAccount}}
+	bindings := kube.RbacV1().ClusterRoleBindings()
+	binding, err := bindings.Get(ctx, proberAccount, metav1.GetOptions{})
+	switch {
+	case err != nil && !apierrors.IsNotFound(err):
+		return err
+	case err == nil && equality.Semantic.DeepEqual(binding.Subjects, want.Subjects) && binding.RoleRef == want.RoleRef:
+		return nil
+	case err == nil:
+		// roleRef cannot change in place, so a drifted binding is replaced.
+		if err = bindings.Delete(ctx, proberAccount, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	if _, err = bindings.Create(ctx, want, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	return nil
+}
+
+func (p *dataPlaneProber) probe(ctx context.Context, cluster *v1.Cluster, namespace, release string, targets []v1.SuiteWaitTarget) (bool, string, error) {
+	r, err := p.readerFor(ctx, cluster)
 	if err != nil {
 		return false, "", err
 	}
-	kube := factory.ClientSet()
+	kube := r.kube
 	if len(targets) == 0 {
 		targets = defaultSuiteWait
 	}
@@ -74,11 +224,7 @@ func (p *dataPlaneProber) probe(ctx context.Context, cluster *v1.Cluster, namesp
 		case v1.SuiteWaitWorkloads:
 			reason, err = workloadsNotReady(ctx, kube, namespace, opts)
 		case v1.SuiteWaitCRDs:
-			if dyn := factory.DynamicClient(); dyn != nil {
-				reason, err = crdsNotEstablished(ctx, dyn, opts)
-			} else {
-				err = fmt.Errorf("no dynamic client for cluster %s", cluster.Name)
-			}
+			reason, err = crdsNotEstablished(ctx, r.dynamic, opts)
 		}
 		if err != nil {
 			return false, "", err

@@ -24,6 +24,9 @@ const (
 	AddonHealthyReasonClusterUnreachable = "ClusterUnreachable"
 	// AddonHealthyReasonReleaseNotFound is set, with status Unknown, when the helm release is not installed.
 	AddonHealthyReasonReleaseNotFound = "ReleaseNotFound"
+	// AddonHealthyReasonNoWorkloads is set, with status Unknown, when the release has no Pod or workload labeled
+	// app.kubernetes.io/instance=<release> and no Service declaring a health check, so there is nothing to probe.
+	AddonHealthyReasonNoWorkloads = "NoWorkloads"
 )
 
 type AddonPhaseType string

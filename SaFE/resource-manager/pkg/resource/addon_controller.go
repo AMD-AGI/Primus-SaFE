@@ -67,7 +67,7 @@ func SetupAddonController(mgr manager.Manager) error {
 	if err != nil {
 		return err
 	}
-	return nil
+	return mgr.Add(newAddonHealthProber(mgr.GetClient(), mgr.GetEventRecorderFor("addon-controller")))
 }
 
 // Reconcile processes Addon resources by installing, upgrading, or uninstalling Helm charts.

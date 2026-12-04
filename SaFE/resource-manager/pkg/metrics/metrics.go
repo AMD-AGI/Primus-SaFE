@@ -176,6 +176,13 @@ var (
 		Help: "Total GitHub workflow-run sync outcomes, by result.",
 	}, []string{"result"})
 
+	// --- addon ---
+
+	AddonHealthy = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_addon_healthy",
+		Help: "Health of each running Addon as probed: 1 healthy, 0 unhealthy, -1 unknown.",
+	}, []string{"addon", "cluster"})
+
 	// --- post training ---
 
 	PostTrainingRuns = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -237,6 +244,7 @@ func init() {
 		WorkspaceExpectationExpiredTotal,
 		GithubSyncBacklog,
 		GithubSyncTotal,
+		AddonHealthy,
 		PostTrainingRuns,
 		PostTrainingRunsStalled,
 		PostTrainingReconcileErrorsTotal,
