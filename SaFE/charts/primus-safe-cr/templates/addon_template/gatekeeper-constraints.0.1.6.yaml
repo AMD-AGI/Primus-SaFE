@@ -8,7 +8,7 @@
 #
 # Notes:
 #   1. Package SaFE/charts/gatekeeper-constraints and push it before applying:
-#        oci://<helm registry host>/primussafe/gatekeeper-constraints:0.1.5
+#        oci://<helm registry host>/primussafe/gatekeeper-constraints:0.1.6
 #      A helm_registry value ending in /proxy names the cache project, so the host is used.
 #      The apply Job uses <proxy_image_registry>/primussafe/curl:8.20.0.
 #   2. enforcementAction is dryrun. deny requires jwks, or identity.jwks, identity.issuer, and identity.actor.
@@ -20,17 +20,17 @@ apiVersion: amd.com/v1
 kind: AddonTemplate
 metadata:
   labels:
-    primus-safe.display.name: "gatekeeper-constraints.0.1.5"
+    primus-safe.display.name: "gatekeeper-constraints.0.1.6"
     app.kubernetes.io/managed-by: Helm
   annotations:
     meta.helm.sh/release-name: {{ .Release.Name }}
     meta.helm.sh/release-namespace: {{ .Release.Namespace }}
-  name: gatekeeper-constraints.0.1.5
+  name: gatekeeper-constraints.0.1.6
 spec:
   category: plugin
   description: Gatekeeper constraints that check the Agent Sandbox Workload Claw grant attestation and the identity provider assertion. Install on the management cluster after Gatekeeper. Enforcement defaults to dryrun.
   url: oci://{{ .Values.global.helm_registry | trimSuffix "/proxy" }}/primussafe/gatekeeper-constraints
-  version: 0.1.5
+  version: 0.1.6
   type: helm
   required: false
   helmDefaultNamespace: gatekeeper-system
@@ -46,6 +46,12 @@ spec:
       tokenType: assertion+jwt
       detailType: agent-sandbox-workload
       algorithm: ES256
+      kinds:
+        - Sandbox
+        - RayJob
+        - InferaDeployment
+        - SGLangRouter
+        - Atom
     image:
       repository: {{ .Values.global.proxy_image_registry }}/primussafe/curl
       tag: "8.20.0"
