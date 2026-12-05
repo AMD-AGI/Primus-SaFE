@@ -82,7 +82,7 @@ spec:
                 while [ "$i" -lt 60 ]; do
                   if curl -fsS --cacert "$ca" -H "Authorization: Bearer ${token}" \
                     "${api}/apis/apiextensions.k8s.io/v1/customresourcedefinitions/${name}" -o /tmp/crd &&
-                    grep -q "\"${field}\"" /tmp/crd; then
+                    grep -qF "${field}" /tmp/crd; then
                     return 0
                   fi
                   i=$((i + 1))
@@ -114,7 +114,8 @@ spec:
                 cat /tmp/resp >&2
                 return 1
               }
-              wait_crd sandboxworkloadattestation.constraints.gatekeeper.sh identity
+              # The CRD serves its properties in key order, so identity.kinds is followed by identity.tokenType.
+              wait_crd sandboxworkloadattestation.constraints.gatekeeper.sh '"kinds":{"type":"array","items":{"type":"string"}},"tokenType"'
               apply "${api}/apis/constraints.gatekeeper.sh/v1beta1/sandboxworkloadattestation" sandbox-workload-attestation /manifests/sandbox-workload-attestation.json /manifests/sandbox-workload-attestation.spec.json
           volumeMounts:
             - name: manifests
