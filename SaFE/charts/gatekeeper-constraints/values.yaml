@@ -16,7 +16,8 @@ jwks: ""
 # Identity provider assertion. jwks is the provider JWKS document, JSON text; issuer is its iss. actor is the
 # control plane client id, the act.sub of the assertion. jwks, issuer, and actor are set together; when they are
 # empty, every assertion is refused. audience, tokenType, and detailType are the aud, the typ header, and the
-# authorization_details type the control plane asks for. algorithm is the only signature algorithm accepted.
+# authorization_details type the control plane asks for. algorithm is the only signature algorithm accepted. kinds
+# lists the Workload kinds an assertion may name; the asserted kind must also equal the Workload kind.
 identity:
   jwks: ""
   issuer: ""
@@ -25,6 +26,12 @@ identity:
   tokenType: assertion+jwt
   detailType: agent-sandbox-workload
   algorithm: ES256
+  kinds:
+    - Sandbox
+    - RayJob
+    - InferaDeployment
+    - SGLangRouter
+    - Atom
 
 image:
   repository: curlimages/curl
