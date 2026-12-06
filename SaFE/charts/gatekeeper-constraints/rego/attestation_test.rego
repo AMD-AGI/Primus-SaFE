@@ -233,3 +233,50 @@ test_gpu_count_sums_resources {
   obj := json.patch(workload({}, "1"), [{"op": "add", "path": "/spec/resources/-", "value": {"gpu": "2", "replica": 3}}])
   gpu_count(obj) == 7
 }
+
+cluster_jwks := `{"keys":[{"kty":"EC","crv":"P-256","x":"LZcS1gMqDDYZk4Mcuug24RW7-NJJziCdO_mPjR6tfUk","y":"EGc1-Dq7LyjKpqxyGdEHm8kbHB_08BNUlFnbbKR8Yxs","kid":"k2","alg":"ES256","use":"sig"}]}`
+id_cluster := "eyJhbGciOiJFUzI1NiIsImtpZCI6ImsyIiwidHlwIjoiYXNzZXJ0aW9uK2p3dCJ9.eyJpc3MiOiJodHRwczovL2lkZW50aXR5LmV4YW1wbGUudGVzdCIsImF1ZCI6ImFnZW50LXNhbmRib3gtYWRtaXNzaW9uIiwic3ViIjoidXNlci0xIiwiYWN0Ijp7InN1YiI6InN2Yy1jb250cm9scGxhbmUifSwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAsImF1dGhvcml6YXRpb25fZGV0YWlscyI6W3sidHlwZSI6ImFnZW50LXNhbmRib3gtd29ya2xvYWQiLCJ3b3Jrc3BhY2UiOiJsYWIiLCJraW5kIjoiU0dMYW5nUm91dGVyIiwibmFtZSI6InNieC0xIiwiZ3B1cyI6Mn1dfQ.kvjdfmrhPjH2Z-s3aOkkUTZjmHASice3t68AzB4GNdHx5vMsReqL_UHO3iOibkuwxhx4oOVZ55u5jn7IrNnGiw"
+id_cluster_other_kind := "eyJhbGciOiJFUzI1NiIsImtpZCI6ImsyIiwidHlwIjoiYXNzZXJ0aW9uK2p3dCJ9.eyJpc3MiOiJodHRwczovL2lkZW50aXR5LmV4YW1wbGUudGVzdCIsImF1ZCI6ImFnZW50LXNhbmRib3gtYWRtaXNzaW9uIiwic3ViIjoidXNlci0xIiwiYWN0Ijp7InN1YiI6InN2Yy1jb250cm9scGxhbmUifSwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAsImF1dGhvcml6YXRpb25fZGV0YWlscyI6W3sidHlwZSI6ImFnZW50LXNhbmRib3gtd29ya2xvYWQiLCJ3b3Jrc3BhY2UiOiJsYWIiLCJraW5kIjoiQXRvbSIsIm5hbWUiOiJzYngtMSIsImdwdXMiOjJ9XX0.-7SNxHNKrbQOifpfmZA5R2R3bNiHH8Xs6K7JL-LiDO4lgE1KvtJ6M5ZABoY63EwHvMq6ntlSMXPov20k5t-1zg"
+id_unlisted_kind := "eyJhbGciOiJFUzI1NiIsImtpZCI6ImsyIiwidHlwIjoiYXNzZXJ0aW9uK2p3dCJ9.eyJpc3MiOiJodHRwczovL2lkZW50aXR5LmV4YW1wbGUudGVzdCIsImF1ZCI6ImFnZW50LXNhbmRib3gtYWRtaXNzaW9uIiwic3ViIjoidXNlci0xIiwiYWN0Ijp7InN1YiI6InN2Yy1jb250cm9scGxhbmUifSwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAsImF1dGhvcml6YXRpb25fZGV0YWlscyI6W3sidHlwZSI6ImFnZW50LXNhbmRib3gtd29ya2xvYWQiLCJ3b3Jrc3BhY2UiOiJsYWIiLCJraW5kIjoiSm9iIiwibmFtZSI6InNieC0xIiwiZ3B1cyI6Mn1dfQ.6ELN5E8WSy9wfVyEFsCVdx73GYD3XbXpfE4_nY-ESYsTYhOX7ysWPc9HIbPv0aBfyHs1_dcOiesimUv3t3QUjw"
+
+all_kinds := ["Sandbox", "RayJob", "InferaDeployment", "SGLangRouter", "Atom"]
+
+# cluster_workload returns a router, prefill, decode Workload of the given kind carrying an identity assertion.
+cluster_workload(token, kind) = obj {
+  obj := json.patch(identity_workload(token, ""), [
+    {"op": "replace", "path": "/spec/groupVersionKind/kind", "value": kind},
+    {"op": "replace", "path": "/spec/resources", "value": [{"replica": 1}, {"gpu": "1", "replica": 1}, {"gpu": "1", "replica": 1}]},
+  ])
+}
+
+# cluster_review returns a CREATE review of a cluster Workload checked with the cluster test key and the given kinds.
+cluster_review(token, kind, kinds) = inp {
+  base := json.patch(wrap(cluster_workload(token, kind)), [{"op": "replace", "path": "/parameters/identity/jwks", "value": cluster_jwks}])
+  inp := json.patch(base, [{"op": "add", "path": "/parameters/identity/kinds", "value": kinds}])
+}
+
+test_identity_cluster_kind_listed {
+  count(violation) == 0 with input as cluster_review(id_cluster, "SGLangRouter", all_kinds)
+}
+
+test_identity_cluster_kind_not_listed {
+  count(violation) == 1 with input as cluster_review(id_cluster, "SGLangRouter", ["Sandbox"])
+}
+
+test_identity_cluster_kind_without_kinds_parameter {
+  inp := json.patch(wrap(cluster_workload(id_cluster, "SGLangRouter")), [{"op": "replace", "path": "/parameters/identity/jwks", "value": cluster_jwks}])
+  count(violation) == 1 with input as inp
+}
+
+test_identity_detail_kind_differs_from_workload {
+  count(violation) == 1 with input as cluster_review(id_cluster_other_kind, "SGLangRouter", all_kinds)
+}
+
+test_identity_unlisted_kind {
+  count(violation) == 1 with input as cluster_review(id_unlisted_kind, "Job", all_kinds)
+}
+
+test_identity_sandbox_with_kinds {
+  inp := json.patch(identity(id_valid), [{"op": "add", "path": "/parameters/identity/kinds", "value": all_kinds}])
+  count(violation) == 0 with input as inp
+}

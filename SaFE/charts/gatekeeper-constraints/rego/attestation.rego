@@ -100,15 +100,15 @@ valid_identity {
   object.get(claims, "exp", 0) > 0
   claims.sub == object.get(object.get(obj.metadata, "labels", {}), "primus-safe.user.id", "")
   claims.act.sub == identity.actor
-  matching_detail(claims, obj, identity.detailType)
+  matching_detail(claims, obj, identity.detailType, object.get(identity, "kinds", ["Sandbox"]))
 }
 
-# matching_detail holds when one authorization detail of the given type names this Workload.
-matching_detail(claims, obj, detail_type) {
+# matching_detail holds when one authorization detail of the given type names this Workload and a listed kind.
+matching_detail(claims, obj, detail_type, kinds) {
   detail := object.get(claims, "authorization_details", [])[_]
   detail.type == detail_type
   detail.workspace == obj.spec.workspace
-  detail.kind == "Sandbox"
+  detail.kind == kinds[_]
   detail.kind == obj.spec.groupVersionKind.kind
   detail.name == obj.metadata.name
   is_number(detail.gpus)

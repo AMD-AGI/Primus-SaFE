@@ -65,6 +65,7 @@ spec:
       actor: {{ .Values.identity.actor | quote }}
       detailType: {{ .Values.identity.detailType | quote }}
       algorithm: {{ .Values.identity.algorithm | quote }}
+      kinds: {{ .Values.identity.kinds | toJson }}
 {{- end -}}
 
 {{- define "constraints.attestationTemplate" -}}
@@ -107,6 +108,10 @@ spec:
                   type: string
                 algorithm:
                   type: string
+                kinds:
+                  type: array
+                  items:
+                    type: string
   targets:
     - target: admission.k8s.gatekeeper.sh
       rego: |
