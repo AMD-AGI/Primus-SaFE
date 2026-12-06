@@ -122,7 +122,7 @@ func (r *AddonTemplateController) upgradeAddons(ctx context.Context, template *v
 		previous := helm.Template.Name
 		values, ok := upgradedValues(helm.Values, family[previous], family[target])
 		if !ok {
-			klog.Infof("keep addon %s on template %s: its values differ from the template defaults", addon.Name, previous)
+			klog.Infof("keep addon %s on template %s: its values are not a YAML map", addon.Name, previous)
 			continue
 		}
 		original := client.MergeFromWithOptions(addon.DeepCopy(), client.MergeFromWithOptimisticLock{})
@@ -213,7 +213,8 @@ func upgradeTarget(addon *v1.Addon, family map[string]*v1.AddonTemplate, version
 
 // upgradedValues returns the values of an Addon moved from one template to another, and false when the Addon keeps
 // its template. Empty values stay empty, values with the same data as the old template's defaults become the new
-// template's defaults, and other values keep the Addon on its template.
+// template's defaults, and other values become the new template's defaults with the entries that differ from the
+// old template's defaults applied on top. Values that do not parse as YAML maps keep the Addon on its template.
 func upgradedValues(values string, from, to *v1.AddonTemplate) (string, bool) {
 	if strings.TrimSpace(values) == "" {
 		return values, true
@@ -221,7 +222,60 @@ func upgradedValues(values string, from, to *v1.AddonTemplate) (string, bool) {
 	if sameValues(values, from.Spec.HelmDefaultValues) {
 		return to.Spec.HelmDefaultValues, true
 	}
-	return values, false
+	var current, oldDefaults, newDefaults map[interface{}]interface{}
+	if yaml.Unmarshal([]byte(values), &current) != nil ||
+		yaml.Unmarshal([]byte(from.Spec.HelmDefaultValues), &oldDefaults) != nil ||
+		yaml.Unmarshal([]byte(to.Spec.HelmDefaultValues), &newDefaults) != nil {
+		return values, false
+	}
+	merged, err := yaml.Marshal(mergeValues(newDefaults, overriddenValues(current, oldDefaults)))
+	if err != nil {
+		return values, false
+	}
+	return string(merged), true
+}
+
+// overriddenValues returns the entries of values that differ from defaults. Nested maps are compared key by key and
+// other values as a whole; keys of defaults that values leaves out are not returned.
+func overriddenValues(values, defaults map[interface{}]interface{}) map[interface{}]interface{} {
+	overrides := map[interface{}]interface{}{}
+	for key, value := range values {
+		def, ok := defaults[key]
+		if !ok {
+			overrides[key] = value
+			continue
+		}
+		valueMap, isMap := value.(map[interface{}]interface{})
+		defMap, defIsMap := def.(map[interface{}]interface{})
+		if isMap && defIsMap {
+			if nested := overriddenValues(valueMap, defMap); len(nested) > 0 {
+				overrides[key] = nested
+			}
+			continue
+		}
+		if !reflect.DeepEqual(value, def) {
+			overrides[key] = value
+		}
+	}
+	return overrides
+}
+
+// mergeValues returns defaults with overrides applied. Nested maps are merged key by key and other values replaced.
+func mergeValues(defaults, overrides map[interface{}]interface{}) map[interface{}]interface{} {
+	merged := make(map[interface{}]interface{}, len(defaults)+len(overrides))
+	for key, value := range defaults {
+		merged[key] = value
+	}
+	for key, value := range overrides {
+		valueMap, isMap := value.(map[interface{}]interface{})
+		defMap, defIsMap := merged[key].(map[interface{}]interface{})
+		if isMap && defIsMap {
+			merged[key] = mergeValues(defMap, valueMap)
+			continue
+		}
+		merged[key] = value
+	}
+	return merged
 }
 
 // sameValues reports whether two Helm values documents hold the same data.

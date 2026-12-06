@@ -141,9 +141,9 @@ func TestAddonTemplateReconcileUpgradesAddons(t *testing.T) {
 	expected := map[string][2]string{
 		"old":              {"chart.0.1.10", ""},
 		"defaults":         {"chart.0.1.10", "defaults: chart.0.1.10"},
-		"custom":           {"chart.0.1.2", "custom: true"},
+		"custom":           {"chart.0.1.10", "custom: true\ndefaults: chart.0.1.10\n"},
 		"defaults-newline": {"chart.0.1.10", "defaults: chart.0.1.10"},
-		"one-override":     {"chart.0.1.2", "defaults: chart.0.1.2\nextra: 1\n"},
+		"one-override":     {"chart.0.1.10", "defaults: chart.0.1.10\nextra: 1\n"},
 		"opt-out":          {"chart.0.1.2", ""},
 		"latest":           {"chart.0.1.10", ""},
 		"prerelease":       {"chart.0.2.0-rc1", ""},
@@ -156,6 +156,48 @@ func TestAddonTemplateReconcileUpgradesAddons(t *testing.T) {
 		assert.Equal(t, want[0], addon.Spec.AddonSource.HelmRepository.Template.Name, name)
 		assert.Equal(t, want[1], addon.Spec.AddonSource.HelmRepository.Values, name)
 	}
+}
+
+func TestUpgradedValuesKeepsOverrides(t *testing.T) {
+	from := &v1.AddonTemplate{Spec: v1.AddonTemplateSpec{HelmDefaultValues: `enforcementAction: dryrun
+identity:
+  issuer: ""
+  audience: agent-sandbox-admission
+image:
+  tag: "8.19.0"
+`}}
+	to := &v1.AddonTemplate{Spec: v1.AddonTemplateSpec{HelmDefaultValues: `enforcementAction: dryrun
+identity:
+  issuer: ""
+  audience: agent-sandbox-admission
+  kinds: [Sandbox, RayJob]
+image:
+  tag: "8.20.0"
+`}}
+	values := `enforcementAction: deny
+identity:
+  issuer: https://global.example.com
+  audience: agent-sandbox-admission
+image:
+  tag: "8.19.0"
+extra:
+  - a
+`
+	got, ok := upgradedValues(values, from, to)
+	assert.True(t, ok)
+	assert.True(t, sameValues(got, `enforcementAction: deny
+identity:
+  issuer: https://global.example.com
+  audience: agent-sandbox-admission
+  kinds: [Sandbox, RayJob]
+image:
+  tag: "8.20.0"
+extra:
+  - a
+`), got)
+
+	_, ok = upgradedValues("- not a map", from, to)
+	assert.False(t, ok)
 }
 
 func TestUpgradeTargetSkipsVersionTies(t *testing.T) {
