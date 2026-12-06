@@ -131,10 +131,21 @@ func (m *WorkloadMutator) mutateOnCreation(ctx context.Context, workload *v1.Wor
 		return err
 	}
 	m.mutateModelPrewarmDir(ctx, workload)
-	// Stamp the status-offload marker so only workloads created by this version
-	// store large status fields in DB; pre-existing workloads stay on etcd.
-	v1.SetAnnotation(workload, v1.WorkloadStatusOffloadAnnotation, v1.TrueStr)
+	mutateStatusOffload(workload)
 	return nil
+}
+
+// sandboxIDLabel names the Agent Sandbox that created a Workload.
+const sandboxIDLabel = "agent-sandbox.io/sandbox-id"
+
+// mutateStatusOffload stamps the status-offload marker so only workloads created by this version
+// store large status fields in DB; pre-existing workloads stay on etcd. An Agent Sandbox Workload
+// keeps its pods in status, where the sandbox control plane reads them.
+func mutateStatusOffload(workload *v1.Workload) {
+	if _, ok := workload.Labels[sandboxIDLabel]; ok {
+		return
+	}
+	v1.SetAnnotation(workload, v1.WorkloadStatusOffloadAnnotation, v1.TrueStr)
 }
 
 // mutateOnUpdate applies mutations during updates.
