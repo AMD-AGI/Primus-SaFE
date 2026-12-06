@@ -214,7 +214,8 @@ func upgradeTarget(addon *v1.Addon, family map[string]*v1.AddonTemplate, version
 // upgradedValues returns the values of an Addon moved from one template to another, and false when the Addon keeps
 // its template. Empty values stay empty, values with the same data as the old template's defaults become the new
 // template's defaults, and other values become the new template's defaults with the entries that differ from the
-// old template's defaults applied on top. Values that do not parse as YAML maps keep the Addon on its template.
+// old template's defaults applied on top. Values that do not parse as a YAML map, including null and comment-only
+// documents, keep the Addon on its template.
 func upgradedValues(values string, from, to *v1.AddonTemplate) (string, bool) {
 	if strings.TrimSpace(values) == "" {
 		return values, true
@@ -223,7 +224,7 @@ func upgradedValues(values string, from, to *v1.AddonTemplate) (string, bool) {
 		return to.Spec.HelmDefaultValues, true
 	}
 	var current, oldDefaults, newDefaults map[interface{}]interface{}
-	if yaml.Unmarshal([]byte(values), &current) != nil ||
+	if yaml.Unmarshal([]byte(values), &current) != nil || current == nil ||
 		yaml.Unmarshal([]byte(from.Spec.HelmDefaultValues), &oldDefaults) != nil ||
 		yaml.Unmarshal([]byte(to.Spec.HelmDefaultValues), &newDefaults) != nil {
 		return values, false

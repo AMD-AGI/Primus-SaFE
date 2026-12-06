@@ -196,8 +196,13 @@ extra:
   - a
 `), got)
 
-	_, ok = upgradedValues("- not a map", from, to)
-	assert.False(t, ok)
+	for _, kept := range []string{"- not a map", "null", "~", "# comment only"} {
+		_, ok = upgradedValues(kept, from, to)
+		assert.False(t, ok, kept)
+	}
+	got, ok = upgradedValues("{}", from, to)
+	assert.True(t, ok)
+	assert.True(t, sameValues(got, to.Spec.HelmDefaultValues), got)
 }
 
 func TestUpgradeTargetSkipsVersionTies(t *testing.T) {
