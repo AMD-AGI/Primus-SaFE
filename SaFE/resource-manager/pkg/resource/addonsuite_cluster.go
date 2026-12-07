@@ -233,8 +233,9 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 
 // evaluate decides where an installed service at its desired spec stands: failed, still coming up, or ready.
 // It is ready once helm has deployed the desired template and values and the service is healthy: by the
-// Addon's Healthy condition when the Addon controller reports one, otherwise by the objects of the release
-// on the data plane. A service that was ready and turns unhealthy stays ready, with healthy false.
+// Addon's Healthy condition when the health probe reports one and the service waits for the default targets,
+// which are what the probe checks; otherwise by the objects of the release its targets cover, on the data plane.
+// A service that was ready and turns unhealthy stays ready, with healthy false.
 func (r *AddonSuiteController) evaluate(ctx context.Context, spec *v1.AddonSuiteSpec, cluster *v1.Cluster, s *serviceStep, now time.Time) {
 	timeout := suiteDefaultWaitTimeout
 	var targets []v1.SuiteWaitTarget
@@ -264,7 +265,7 @@ func (r *AddonSuiteController) evaluate(ctx context.Context, spec *v1.AddonSuite
 		s.wait("waiting for helm to deploy the release", timeout, now)
 		return
 	}
-	if healthy, known := s.addon.IsHealthy(); known {
+	if healthy, known := s.addon.IsHealthy(); known && waitsByDefault(targets) {
 		if healthy {
 			s.markReady(true, "", wasReady, now)
 			return

@@ -549,6 +549,42 @@ func TestSuiteUsesTheHealthyCondition(t *testing.T) {
 	assert.False(t, meta.IsStatusConditionTrue(s.Status.Conditions, v1.AddonSuiteConditionReady))
 }
 
+// The health probe checks the default targets only, so a service that waits for others is judged by them.
+func TestSuiteWaitsForItsOwnTargetsDespiteTheHealthyCondition(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Spec.Services = suite.Spec.Services[:1]
+	suite.Spec.Services[0].Wait = &v1.SuiteWait{For: []v1.SuiteWaitTarget{v1.SuiteWaitCRDs}}
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.reconcile()
+	st.reconcile()
+	st.deploy("c1.dataplane.postgres")
+	setHealthy := func(status metav1.ConditionStatus) {
+		st.setAddonStatus("c1.dataplane.postgres", func(a *v1.Addon) {
+			meta.SetStatusCondition(&a.Status.Conditions, metav1.Condition{Type: v1.AddonConditionHealthy, Status: status, Reason: "Probe"})
+		})
+	}
+
+	setHealthy(metav1.ConditionTrue)
+	st.prober.notReady["c1/postgres"] = "customresourcedefinition pgclusters.example.com is not ready"
+	st.reconcile()
+	pg := serviceStatus(st.suite(), "c1", "postgres")
+	assert.Equal(t, v1.SuiteServiceInstalling, pg.Phase, "a healthy Addon is not ready before its CRDs are")
+	assert.Equal(t, "customresourcedefinition pgclusters.example.com is not ready", pg.Message)
+
+	setHealthy(metav1.ConditionFalse)
+	delete(st.prober.notReady, "c1/postgres")
+	st.reconcile()
+	assert.Equal(t, v1.SuiteServiceReady, serviceStatus(st.suite(), "c1", "postgres").Phase,
+		"an unhealthy workload the service does not wait for does not hold it")
+}
+
+func TestWaitsByDefault(t *testing.T) {
+	assert.True(t, waitsByDefault(nil))
+	assert.True(t, waitsByDefault([]v1.SuiteWaitTarget{v1.SuiteWaitWorkloads, v1.SuiteWaitPods}))
+	assert.False(t, waitsByDefault([]v1.SuiteWaitTarget{v1.SuiteWaitPods}))
+	assert.False(t, waitsByDefault([]v1.SuiteWaitTarget{v1.SuiteWaitPods, v1.SuiteWaitWorkloads, v1.SuiteWaitCRDs}))
+}
+
 func TestSuiteUninstallsInReverseOrder(t *testing.T) {
 	st := newSuiteTest(t, suiteCluster("c1"), testSuite("c1"))
 	st.installAll()
