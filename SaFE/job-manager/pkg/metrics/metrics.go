@@ -494,16 +494,35 @@ func IncExternalPodForceDelete(cluster string) {
 	ExternalPodForceDeleteTotal.WithLabelValues(cluster).Inc()
 }
 
+// clusterClientHosts is the host each cluster's info series was set with.
+var clusterClientHosts = struct {
+	sync.Mutex
+	hosts map[string]string
+}{hosts: map[string]string{}}
+
 // SetClusterClient records the apiserver host and the validity of the client
-// of a cluster, replacing the host recorded before.
+// of a cluster, replacing the host recorded before. The new host's series is
+// set before the old one is deleted, so a scrape always finds one.
 func SetClusterClient(cluster, endpoint string, valid bool) {
 	host := endpoint
 	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
 		host = u.Host
 	}
-	ClusterClientInfo.DeletePartialMatch(prometheus.Labels{"cluster": cluster})
+	clusterClientHosts.Lock()
 	ClusterClientInfo.WithLabelValues(cluster, host).Set(1)
+	if old, ok := clusterClientHosts.hosts[cluster]; ok && old != host {
+		ClusterClientInfo.DeleteLabelValues(cluster, old)
+	}
+	clusterClientHosts.hosts[cluster] = host
+	clusterClientHosts.Unlock()
 	SetClusterClientValid(cluster, valid)
+}
+
+func deleteClusterClientInfo(cluster string) {
+	clusterClientHosts.Lock()
+	defer clusterClientHosts.Unlock()
+	ClusterClientInfo.DeletePartialMatch(prometheus.Labels{"cluster": cluster})
+	delete(clusterClientHosts.hosts, cluster)
 }
 
 // SetClusterClientValid records whether the client of a cluster is valid.
@@ -546,7 +565,7 @@ func DeleteClusterSeries(cluster string) {
 	LowUtilStoppedTotal.DeletePartialMatch(labels)
 	LowUtilSkippedNoDataTotal.DeletePartialMatch(labels)
 	LowUtilClusterSkippedTotal.DeletePartialMatch(labels)
-	ClusterClientInfo.DeletePartialMatch(labels)
+	deleteClusterClientInfo(cluster)
 	ClusterClientValid.DeletePartialMatch(labels)
 	ClusterWatchErrorsTotal.DeletePartialMatch(labels)
 	ClusterInformerLastEventTimestamp.DeletePartialMatch(labels)

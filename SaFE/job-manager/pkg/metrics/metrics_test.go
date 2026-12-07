@@ -6,12 +6,14 @@
 package metrics
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
@@ -153,6 +155,62 @@ func TestDeleteExternalWorkspaceSeriesRemovesDisruptions(t *testing.T) {
 	}
 	if n := ExternalDisruptionTotal.DeletePartialMatch(prometheus.Labels{"cluster": cluster}); n != 1 {
 		t.Fatalf("disruption series of the other workspace = %d, want 1", n)
+	}
+}
+
+// A scrape while the host of a cluster's client changes always finds an info
+// series for the cluster, and the old host's series goes.
+func TestSetClusterClientNeverLeavesClusterWithoutInfo(t *testing.T) {
+	const cluster = "cluster-host-change"
+	DeleteClusterSeries(cluster)
+	SetClusterClient(cluster, "https://apiserver-0.example:6443", true)
+	countInfo := func() int {
+		n := 0
+		ch := make(chan prometheus.Metric, 64)
+		go func() { ClusterClientInfo.Collect(ch); close(ch) }()
+		for m := range ch {
+			var pb dto.Metric
+			if err := m.Write(&pb); err != nil {
+				t.Error(err)
+			}
+			for _, l := range pb.GetLabel() {
+				if l.GetName() == "cluster" && l.GetValue() == cluster {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	done := make(chan struct{})
+	empty := make(chan int, 1)
+	go func() {
+		defer close(empty)
+		seen := 0
+		for {
+			select {
+			case <-done:
+				empty <- seen
+				return
+			default:
+			}
+			if countInfo() == 0 {
+				seen++
+			}
+		}
+	}()
+	for i := 0; i < 5000; i++ {
+		SetClusterClient(cluster, fmt.Sprintf("https://apiserver-%d.example:6443", i%2), true)
+	}
+	close(done)
+	if seen := <-empty; seen != 0 {
+		t.Fatalf("%d scrapes found no info series for the cluster", seen)
+	}
+	if n := countInfo(); n != 1 {
+		t.Fatalf("info series = %d, want 1", n)
+	}
+	DeleteClusterSeries(cluster)
+	if n := countInfo(); n != 0 {
+		t.Fatalf("info series after removal = %d, want 0", n)
 	}
 }
 
