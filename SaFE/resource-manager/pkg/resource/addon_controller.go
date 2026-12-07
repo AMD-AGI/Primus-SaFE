@@ -143,7 +143,7 @@ func (r *AddonController) guaranteeHelmAddon(ctx context.Context, addon *v1.Addo
 	if v1.GetAnnotation(addon, v1.AddonPreinstalledAnnotation) == v1.TrueStr {
 		return nil
 	}
-	if addon.Status.AddonSourceStatus.HelmRepositoryStatus == nil {
+	if !helmReleaseRecorded(addon) {
 		return r.helmInstall(ctx, addon, v1.IsAdoptedCluster(cluster))
 	}
 	return r.helmUpgrade(ctx, addon)
@@ -395,7 +395,7 @@ func (r *AddonController) helmUninstall(ctx context.Context, addon *v1.Addon) er
 	if addon.Spec.AddonSource.HelmRepository == nil {
 		return nil
 	}
-	if addon.Status.AddonSourceStatus.HelmRepositoryStatus == nil {
+	if !helmReleaseRecorded(addon) {
 		addon.Status.Phase = v1.AddonDeleted
 		return nil
 	}
@@ -487,11 +487,30 @@ func (r *AddonController) updateAddonHelmStatus(ctx context.Context, addon *v1.A
 	return r.Status().Patch(ctx, addon, originalAddon)
 }
 
-// patchErrorStatus updates the addon's status to indicate an error occurred.
+// helmReleaseRecorded reports whether the status records a release helm deployed. A status that holds only the error
+// of a failed first install has no release version.
+func helmReleaseRecorded(addon *v1.Addon) bool {
+	hs := addon.Status.AddonSourceStatus.HelmRepositoryStatus
+	return hs != nil && hs.Version > 0
+}
+
+// maxHelmErrorLength bounds the helm error kept in the status; the full error is in the log.
+const maxHelmErrorLength = 2048
+
+// patchErrorStatus updates the addon's status to indicate an error occurred, and keeps the error as the release's
+// description until helm deploys it again.
 func (r *AddonController) patchErrorStatus(ctx context.Context, addon *v1.Addon, err error) error {
 	klog.Errorf("patch Error Status: %v", err)
 	originalAddon := client.MergeFrom(addon.DeepCopy())
 	addon.Status.Phase = v1.AddonError
+	if addon.Status.AddonSourceStatus.HelmRepositoryStatus == nil {
+		addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{}
+	}
+	message := err.Error()
+	if len(message) > maxHelmErrorLength {
+		message = message[:maxHelmErrorLength] + "..."
+	}
+	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Description = message
 	patchErr := r.Status().Patch(ctx, addon, originalAddon)
 	if patchErr != nil {
 		klog.Errorf("Addon Failed : %v", err)

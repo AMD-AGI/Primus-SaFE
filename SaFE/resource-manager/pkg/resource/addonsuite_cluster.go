@@ -8,6 +8,7 @@ package resource
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -85,7 +86,8 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 	for _, name := range order {
 		svc := spec.Service(name)
 		s := &serviceStep{svc: svc, enabled: spec.EnabledOn(svc, cluster.Name), addon: addons[name], prev: prevByName[name]}
-		s.status = v1.SuiteServiceStatus{Name: name, Addon: v1.SuiteAddonName(cluster.Name, suite.Name, name), Version: svc.Chart.Version}
+		s.status = v1.SuiteServiceStatus{Name: name, Addon: v1.SuiteAddonName(cluster.Name, suite.Name, name),
+			Version: deployedVersion(s.addon, suite.Name, name)}
 		if s.prev != nil {
 			s.status.StartedAt, s.status.FinishedAt = s.prev.StartedAt, s.prev.FinishedAt
 			switch {
@@ -104,7 +106,7 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 		s.template = v1.SuiteAddonTemplateName(suite.Name, name, svc.Chart.Version)
 		values, err := renderSuiteValues(spec, svc, cluster.Name)
 		if err != nil {
-			s.fail(err.Error(), now)
+			s.fail(v1.SuiteServiceInvalidValues, err.Error(), now)
 			continue
 		}
 		s.values = values
@@ -117,7 +119,7 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 				}
 			}
 			if by := held[v1.SuiteRelease(cluster.Name, spec.TargetNamespace(), name)]; by != "" {
-				s.fail(fmt.Sprintf("helm release %s/%s is driven by Addon %s; the suite does not install over it",
+				s.fail(v1.SuiteServiceReleaseConflict, fmt.Sprintf("helm release %s/%s is driven by Addon %s; the suite does not install over it",
 					spec.TargetNamespace(), name, by), now)
 				continue
 			}
@@ -163,7 +165,7 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 				if !apierrors.IsAlreadyExists(err) {
 					return v1.SuiteClusterStatus{}, err
 				}
-				s.fail(fmt.Sprintf("Addon %s already exists and does not belong to this suite", s.status.Addon), now)
+				s.fail(v1.SuiteServiceNameConflict, fmt.Sprintf("Addon %s already exists and does not belong to this suite", s.status.Addon), now)
 				continue
 			}
 			slots--
@@ -249,8 +251,7 @@ func (r *AddonSuiteController) evaluate(ctx context.Context, spec *v1.AddonSuite
 	case v1.AddonError, v1.AddonFailed:
 		// The Addon controller keeps running helm again with its own backoff; the service follows the Addon, and once
 		// helm succeeds its wait starts from then.
-		s.fail(fmt.Sprintf("helm reports the release as %s; the Addon controller retries it, and the cause is in the "+
-			"resource-manager log of Addon %s", s.addon.Status.Phase, s.addon.Name), now)
+		s.fail(v1.SuiteServiceHelmFailed, helmFailureMessage(s.addon), now)
 		s.status.StartedAt, s.waitSince = nil, nil
 		return
 	}
@@ -315,15 +316,42 @@ func (s *serviceStep) wait(reason string, timeout time.Duration, now time.Time) 
 		s.status.StartedAt, s.status.FinishedAt = s.waitSince, nil
 	}
 	if now.Sub(s.waitSince.Time) > timeout {
-		s.fail(fmt.Sprintf("not ready after %s: %s", timeout, reason), now)
+		s.fail(v1.SuiteServiceTimeout, fmt.Sprintf("not ready after %s: %s", timeout, reason), now)
 		return
 	}
 	s.status.Phase, s.status.Message, s.busy = v1.SuiteServiceInstalling, reason, true
 }
 
+// deployedVersion is the chart version helm last deployed for the service, read from the name of the AddonTemplate
+// the Addon was deployed from, or "" before the first deployment.
+func deployedVersion(addon *v1.Addon, suite, service string) string {
+	if addon == nil {
+		return ""
+	}
+	hs := addon.Status.AddonSourceStatus.HelmRepositoryStatus
+	if hs == nil || hs.Template == nil {
+		return ""
+	}
+	prefix := v1.SuiteAddonTemplateName(suite, service, "")
+	if !strings.HasPrefix(hs.Template.Name, prefix) {
+		return ""
+	}
+	return strings.TrimPrefix(hs.Template.Name, prefix)
+}
+
+// helmFailureMessage says that helm failed the service's release, with helm's error when the Addon controller
+// recorded one.
+func helmFailureMessage(addon *v1.Addon) string {
+	cause := fmt.Sprintf("the cause is in the resource-manager log of Addon %s", addon.Name)
+	if hs := addon.Status.AddonSourceStatus.HelmRepositoryStatus; hs != nil && hs.Description != "" {
+		cause = hs.Description
+	}
+	return fmt.Sprintf("helm reports the release as %s; the Addon controller retries it: %s", addon.Status.Phase, cause)
+}
+
 // fail marks the service failed. FinishedAt keeps the time of the first failure.
-func (s *serviceStep) fail(message string, now time.Time) {
-	s.status.Phase, s.status.Message = v1.SuiteServiceFailed, message
+func (s *serviceStep) fail(reason v1.SuiteServiceReason, message string, now time.Time) {
+	s.status.Phase, s.status.Reason, s.status.Message = v1.SuiteServiceFailed, reason, message
 	if s.prev == nil || s.prev.Phase != v1.SuiteServiceFailed || s.status.FinishedAt == nil {
 		s.status.FinishedAt = &metav1.Time{Time: now}
 	}

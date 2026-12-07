@@ -66,11 +66,14 @@ type AddonSuiteCluster struct {
 
 // AddonSuiteServiceProgress is one service on one cluster.
 type AddonSuiteServiceProgress struct {
-	Name       string `json:"name"`
-	Phase      string `json:"phase"`
-	Addon      string `json:"addon,omitempty"`
-	Version    string `json:"version,omitempty"`
-	Healthy    *bool  `json:"healthy,omitempty"`
+	Name    string `json:"name"`
+	Phase   string `json:"phase"`
+	Addon   string `json:"addon,omitempty"`
+	Version string `json:"version,omitempty"`
+	Healthy *bool  `json:"healthy,omitempty"`
+	// Reason says why a failed service failed: NameConflict, ReleaseConflict, HelmFailed, Timeout or InvalidValues.
+	// A retry acts only on Timeout.
+	Reason     string `json:"reason,omitempty"`
 	Message    string `json:"message,omitempty"`
 	StartedAt  string `json:"startedAt,omitempty"`
 	FinishedAt string `json:"finishedAt,omitempty"`

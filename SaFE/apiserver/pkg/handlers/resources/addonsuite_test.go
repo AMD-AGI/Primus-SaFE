@@ -242,6 +242,7 @@ func TestListAddonSuite(t *testing.T) {
 func TestGetAddonSuite(t *testing.T) {
 	suite := testSuiteObject("dataplane")
 	suite.Annotations = map[string]string{v1.AddonSuiteRetryAnnotation: "ccs300"}
+	suite.Status.Clusters[0].Services[0].Reason = v1.SuiteServiceHelmFailed
 	h, user := newAdminHandlerWithObjects(suite)
 
 	rsp := call(t, h.GetAddonSuite, user, http.MethodGet, "dataplane", "", nil, nil)
@@ -257,7 +258,7 @@ func TestGetAddonSuite(t *testing.T) {
 	assert.True(t, got.Clusters[0].RetryPending)
 	assert.False(t, got.Clusters[1].RetryPending)
 	assert.Equal(t, view.AddonSuiteServiceProgress{Name: "postgres", Phase: "Failed", Addon: "ccs300.dataplane.postgres",
-		Version: "0.1.0", Message: "helm reports the release as failed", FinishedAt: timeutil.FormatRFC3339(testSuiteTime.Local())}, got.Clusters[0].Services[0])
+		Version: "0.1.0", Reason: "HelmFailed", Message: "helm reports the release as failed", FinishedAt: timeutil.FormatRFC3339(testSuiteTime.Local())}, got.Clusters[0].Services[0])
 	require.NotNil(t, got.Clusters[1].Services[0].Healthy)
 	assert.Equal(t, "NotReady", got.Conditions[0].Reason)
 
@@ -274,6 +275,7 @@ func TestRetryAddonSuite(t *testing.T) {
 		name    string
 		pending string
 		paused  bool
+		reason  v1.SuiteServiceReason
 		suite   string
 		cluster string
 		want    int
@@ -284,7 +286,10 @@ func TestRetryAddonSuite(t *testing.T) {
 		{name: "no suite", suite: "missing", cluster: "ccs300", want: http.StatusNotFound},
 		{name: "no failed service on the cluster", suite: "dataplane", cluster: "global", want: http.StatusConflict},
 		{name: "a retry already waiting", suite: "dataplane", cluster: "ccs300", pending: "ccs300", want: http.StatusConflict},
-		{name: "a failed service", suite: "dataplane", cluster: "ccs300", want: http.StatusOK},
+		{name: "a helm failure, which clears by itself", suite: "dataplane", cluster: "ccs300", reason: v1.SuiteServiceHelmFailed, want: http.StatusConflict},
+		{name: "a name conflict, which clears by itself", suite: "dataplane", cluster: "ccs300", reason: v1.SuiteServiceNameConflict, want: http.StatusConflict},
+		{name: "a service that timed out", suite: "dataplane", cluster: "ccs300", reason: v1.SuiteServiceTimeout, want: http.StatusOK},
+		{name: "a failure recorded without a reason", suite: "dataplane", cluster: "ccs300", want: http.StatusOK},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -293,6 +298,7 @@ func TestRetryAddonSuite(t *testing.T) {
 				suite.Annotations = map[string]string{v1.AddonSuiteRetryAnnotation: c.pending}
 			}
 			suite.Spec.Paused = c.paused
+			suite.Status.Clusters[0].Services[0].Reason = c.reason
 			h, user := newAdminHandlerWithObjects(suite)
 			rsp := call(t, h.RetryAddonSuite, user, http.MethodPost, c.suite, "", nil, view.RetryAddonSuiteRequest{Cluster: c.cluster})
 			assert.Equal(t, c.want, rsp.Code, rsp.Body.String())

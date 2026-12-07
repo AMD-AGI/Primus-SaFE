@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -187,6 +188,23 @@ func TestPatchErrorStatus(t *testing.T) {
 	err := r.patchErrorStatus(context.Background(), addon, errors.New("boom"))
 	assert.Error(t, err)
 	assert.Equal(t, v1.AddonPhaseType(v1.AddonError), addon.Status.Phase)
+	stored := &v1.Addon{}
+	require.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: "a1"}, stored))
+	require.NotNil(t, stored.Status.AddonSourceStatus.HelmRepositoryStatus)
+	assert.Equal(t, "boom", stored.Status.AddonSourceStatus.HelmRepositoryStatus.Description, "helm's error is kept")
+	assert.False(t, helmReleaseRecorded(stored), "an error alone is not a release: the next attempt installs again")
+
+	_ = r.patchErrorStatus(context.Background(), addon, errors.New(strings.Repeat("x", 3*maxHelmErrorLength)))
+	assert.Len(t, addon.Status.AddonSourceStatus.HelmRepositoryStatus.Description, maxHelmErrorLength+len("..."))
+}
+
+func TestHelmReleaseRecorded(t *testing.T) {
+	addon := &v1.Addon{}
+	assert.False(t, helmReleaseRecorded(addon))
+	addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Description: "boom"}
+	assert.False(t, helmReleaseRecorded(addon))
+	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Version = 1
+	assert.True(t, helmReleaseRecorded(addon))
 }
 
 func TestGetClusterMissing(t *testing.T) {

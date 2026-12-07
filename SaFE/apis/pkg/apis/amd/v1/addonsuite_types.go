@@ -71,6 +71,24 @@ const (
 	SuiteServiceUninstalling SuiteServicePhase = "Uninstalling"
 )
 
+// SuiteServiceReason says why a service failed.
+// +kubebuilder:validation:Enum=NameConflict;ReleaseConflict;HelmFailed;Timeout;InvalidValues
+type SuiteServiceReason string
+
+const (
+	// SuiteServiceNameConflict: an Addon that does not belong to the suite has the name the suite generates.
+	SuiteServiceNameConflict SuiteServiceReason = "NameConflict"
+	// SuiteServiceReleaseConflict: another Addon drives the helm release of the service on the cluster.
+	SuiteServiceReleaseConflict SuiteServiceReason = "ReleaseConflict"
+	// SuiteServiceHelmFailed: helm failed to install or upgrade the release; the Addon controller retries it.
+	SuiteServiceHelmFailed SuiteServiceReason = "HelmFailed"
+	// SuiteServiceTimeout: the service was not ready within its wait timeout. Only this failure is retried by
+	// AddonSuiteRetryAnnotation; the others clear once their cause is gone.
+	SuiteServiceTimeout SuiteServiceReason = "Timeout"
+	// SuiteServiceInvalidValues: the service's values do not render.
+	SuiteServiceInvalidValues SuiteServiceReason = "InvalidValues"
+)
+
 // +kubebuilder:rbac:groups=amd.com,resources=addonsuites,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=amd.com,resources=addonsuites/status,verbs=get;update;patch
 // +kubebuilder:webhook:path=/validate-amd-primus-safe-v1-addonsuite,mutating=false,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=addonsuites,verbs=create;update,versions=v1,name=vaddonsuite.kb.io,admissionReviewVersions={v1,v1beta1}
@@ -356,12 +374,17 @@ type SuiteServiceStatus struct {
 	// Addon generated for the service on this cluster.
 	// +optional
 	Addon string `json:"addon,omitempty"`
-	// Version of the chart installed on this cluster.
+	// Version of the chart helm deployed on this cluster, from the AddonTemplate the Addon was last deployed from;
+	// empty before the first deployment. During an upgrade it is the previous version until helm deploys the new
+	// one; the target is the service's chart.version.
 	// +optional
 	Version string `json:"version,omitempty"`
 	// Healthy is taken from the Addon's Healthy condition; nil until the Addon reports it.
 	// +optional
 	Healthy *bool `json:"healthy,omitempty"`
+	// Reason says why the service failed; set only while the phase is Failed.
+	// +optional
+	Reason SuiteServiceReason `json:"reason,omitempty"`
 	// +optional
 	Message string `json:"message,omitempty"`
 	// StartedAt is when the current install, upgrade or wait began.
