@@ -292,9 +292,14 @@ export const formatDuration = (startedAt?: string, finishedAt?: string): string 
 
 /**
  * Retry only restarts the wait of failed services, so it helps only a service that timed out. An unreachable
- * cluster is Pending and keeps its last service states, and the controller drops a retry for it.
+ * cluster is Pending and keeps its last service states, and the controller drops a retry for it; the API
+ * refuses a retry on a paused suite.
  */
-export const canRetryCluster = (cluster: SuiteClusterStatus): boolean =>
+export const canRetryCluster = (
+  suite: Pick<AddonSuiteDetail, 'paused'>,
+  cluster: SuiteClusterStatus,
+): boolean =>
+  !suite.paused &&
   cluster.phase === 'Failed' &&
   (cluster.services ?? []).some((s) => s.phase === 'Failed' && s.reason === 'Timeout')
 

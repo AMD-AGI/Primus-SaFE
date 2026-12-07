@@ -247,15 +247,23 @@ describe('canRetryCluster', () => {
     ],
   })
 
+  const running = { paused: false }
+
   it('offers retry only when a failed service timed out', () => {
-    expect(canRetryCluster(cluster('Timeout'))).toBe(true)
+    expect(canRetryCluster(running, cluster('Timeout'))).toBe(true)
     const noRetry = ['HelmFailed', 'NameConflict', 'ReleaseConflict', 'InvalidValues'] as const
-    expect(noRetry.some((reason) => canRetryCluster(cluster(reason)))).toBe(false)
+    expect(noRetry.some((reason) => canRetryCluster(running, cluster(reason)))).toBe(false)
   })
 
   it('does not offer retry on a cluster that is not Failed, such as an unreachable one', () => {
-    expect(canRetryCluster(cluster('Timeout', 'Pending'))).toBe(false)
-    expect(canRetryCluster({ name: 'a', phase: 'Degraded', retryPending: false })).toBe(false)
+    expect(canRetryCluster(running, cluster('Timeout', 'Pending'))).toBe(false)
+    expect(canRetryCluster(running, { name: 'a', phase: 'Degraded', retryPending: false })).toBe(
+      false,
+    )
+  })
+
+  it('does not offer retry on a paused suite', () => {
+    expect(canRetryCluster({ paused: true }, cluster('Timeout'))).toBe(false)
   })
 })
 

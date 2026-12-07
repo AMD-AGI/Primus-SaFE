@@ -1,9 +1,10 @@
 <template>
   <div class="suite-progress" :class="`suite-progress--${size}`">
     <div class="suite-progress__head">
-      <span class="suite-progress__count">
+      <span v-if="progress.total" class="suite-progress__count">
         <b>{{ progress.ready }}</b> / {{ progress.total }} clusters ready
       </span>
+      <span v-else class="suite-progress__count">No progress reported yet</span>
       <span v-if="progress.problems.length" class="suite-progress__problems">
         <span v-for="p in progress.problems" :key="p.phase" :style="{ color: TONE_COLOR[p.tone] }">
           {{ p.count }} {{ p.phase.toLowerCase() }}

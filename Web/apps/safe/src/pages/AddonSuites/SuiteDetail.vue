@@ -184,7 +184,7 @@
           <el-table-column label="" width="120" align="right">
             <template #default="{ row }">
               <el-button
-                v-if="canRetryCluster(row)"
+                v-if="canRetryCluster(detail, row)"
                 link
                 type="primary"
                 :icon="RefreshRight"
@@ -332,7 +332,9 @@
         </dl>
 
         <div
-          v-if="drawer.cell.reason === 'Timeout' && canRetryCluster(drawer.cluster)"
+          v-if="
+            detail && drawer.cell.reason === 'Timeout' && canRetryCluster(detail, drawer.cluster)
+          "
           class="cell-drawer__footer"
         >
           <span class="text-[12px] text-[var(--el-text-color-secondary)]">
