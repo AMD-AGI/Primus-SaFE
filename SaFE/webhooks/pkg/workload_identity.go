@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 )
@@ -38,6 +40,10 @@ const (
 	workspaceUseVerb = "use"
 	// workspacePrivilegedVerb is the verb held by those who may create privileged workloads in a workspace.
 	workspacePrivilegedVerb = "privileged"
+	// workspaceHighPriorityVerb is the verb held by those who may create high priority workloads in a workspace.
+	workspaceHighPriorityVerb = "high-priority"
+	// workspaceLongRuntimeVerb is the verb held by those who may set a timeout above the qos runtime limit in a workspace.
+	workspaceLongRuntimeVerb = "long-runtime"
 	// jwksTTL is how long a fetched key set is kept. A key the set does not contain is fetched again at once.
 	jwksTTL = 5 * time.Minute
 	// jwksBodyLimit caps the key set document.
@@ -79,17 +85,31 @@ type identityClaims struct {
 	AuthorizationDetails []map[string]any `json:"authorization_details"`
 }
 
+// sandboxRuntimeCheckedKey marks the context of a create whose timeout checkRuntimeExtension has checked.
+type sandboxRuntimeCheckedKey struct{}
+
+// isSandboxCreator reports whether sandbox admission is on and the request comes from the sandbox control plane.
+func isSandboxCreator(req admission.Request) bool {
+	if !commonconfig.IsSandboxAdmissionEnable() {
+		return false
+	}
+	creator := commonconfig.GetSandboxAdmissionConfig().Creator
+	return creator != "" && req.UserInfo.Username == creator
+}
+
 // validateSandboxIdentity verifies the identity assertion of a Workload created by the sandbox control plane
-// and checks that the asserted user may use the Workload's workspace, and, for a privileged Workload, create
-// privileged workloads there. Other requesters pass unchecked.
+// and checks that the asserted user may use the Workload's workspace, for a privileged Workload, create
+// privileged workloads there, for high priority, hold high-priority there, and for a timeout above the qos
+// runtime limit, hold long-runtime there. The sandbox control plane may not write the authorization marks
+// of the apiserver. Other requesters pass unchecked.
 func (v *WorkloadValidator) validateSandboxIdentity(ctx context.Context, req admission.Request,
 	workload, oldWorkload *v1.Workload) error {
-	if !commonconfig.IsSandboxAdmissionEnable() {
+	if !isSandboxCreator(req) {
 		return nil
 	}
 	cfg := commonconfig.GetSandboxAdmissionConfig()
-	if cfg.Creator == "" || req.UserInfo.Username != cfg.Creator {
-		return nil
+	if err := rejectAuthorizationMarks(workload, oldWorkload); err != nil {
+		return err
 	}
 	if cfg.Annotation == "" {
 		return commonerrors.NewForbidden("sandbox admission annotation is not configured")
@@ -110,9 +130,102 @@ func (v *WorkloadValidator) validateSandboxIdentity(ctx context.Context, req adm
 		return err
 	}
 	if v1.IsPrivileged(workload) {
-		return v.checkWorkspacePrivileged(ctx, claims, workload.Spec.Workspace)
+		if err = v.checkWorkspacePrivileged(ctx, claims, workload.Spec.Workspace); err != nil {
+			return err
+		}
+	}
+	if err = v.checkHighPriority(ctx, claims, workload, oldWorkload); err != nil {
+		return err
+	}
+	return v.checkRuntimeExtension(ctx, claims, workload, oldWorkload)
+}
+
+// authorizationMarks are the annotations the apiserver sets once it has authorized what they allow, and
+// that the webhook, the dispatcher or the scheduler then trust.
+var authorizationMarks = []string{
+	v1.WorkloadRuntimeExtendedByAnnotation,
+	v1.WorkloadHostPathAuthzAnnotation,
+	v1.WorkloadPrivilegedVolumesAuthzAnnotation,
+	v1.WorkloadCICDPrivilegedAuthzAnnotation,
+	v1.WorkloadUserDirMountsOffAnnotation,
+	v1.WorkloadLowUtilExemptAnnotation,
+}
+
+// rejectAuthorizationMarks refuses a Workload on which the request adds or changes an authorization mark.
+// The sandbox control plane does not go through the apiserver checks the marks record, so it may not write
+// them. A mark an update keeps as it is, or removes, is allowed.
+func rejectAuthorizationMarks(workload, oldWorkload *v1.Workload) error {
+	for _, key := range authorizationMarks {
+		mark := v1.GetAnnotation(workload, key)
+		if mark == "" || (oldWorkload != nil && mark == v1.GetAnnotation(oldWorkload, key)) {
+			continue
+		}
+		return commonerrors.NewForbidden(fmt.Sprintf("annotation %s may not be set by the sandbox control plane", key))
 	}
 	return nil
+}
+
+// checkHighPriority checks, for a create at high priority or an update that raises the priority to high,
+// that the asserted user holds high-priority in the workspace.
+func (v *WorkloadValidator) checkHighPriority(ctx context.Context, claims *identityClaims,
+	workload, oldWorkload *v1.Workload) error {
+	if workload.Spec.Priority < common.HighPriorityInt ||
+		(oldWorkload != nil && oldWorkload.Spec.Priority >= common.HighPriorityInt) {
+		return nil
+	}
+	allowed, err := v.reviewWorkspaceVerb(ctx, claims, workload.Spec.Workspace, workspaceHighPriorityVerb)
+	if err != nil {
+		return commonerrors.NewInternalError(fmt.Sprintf(
+			"high-priority grant of user %q could not be checked, retry later: %v", claims.Subject, err))
+	}
+	if !allowed {
+		return commonerrors.NewForbidden(fmt.Sprintf(
+			"high priority in workspace %q requires the workload/high-priority grant, which user %q does not hold",
+			workload.Spec.Workspace, claims.Subject))
+	}
+	return nil
+}
+
+// checkRuntimeExtension checks, for a create with a timeout above the qos runtime limit or an update that
+// raises the timeout above it, that the asserted user holds long-runtime in the workspace. An update that
+// keeps or lowers the timeout, and a timeout within the limit, need no grant.
+func (v *WorkloadValidator) checkRuntimeExtension(ctx context.Context, claims *identityClaims,
+	workload, oldWorkload *v1.Workload) error {
+	if oldWorkload != nil && runtimeSeconds(workload) <= runtimeSeconds(oldWorkload) {
+		return nil
+	}
+	workspace, _ := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
+	ceiling, err := runtimeCeiling(ctx, v.Client, workload, workspace)
+	if err != nil {
+		return err
+	}
+	if ceiling <= 0 || (!isUnlimitedRuntime(workload) && workload.GetTimeout() <= ceiling) {
+		return nil
+	}
+	allowed, err := v.reviewWorkspaceVerb(ctx, claims, workload.Spec.Workspace, workspaceLongRuntimeVerb)
+	if err != nil {
+		return commonerrors.NewInternalError(fmt.Sprintf(
+			"long-runtime grant of user %q could not be checked, retry later: %v", claims.Subject, err))
+	}
+	if !allowed {
+		return commonerrors.NewForbidden(fmt.Sprintf(
+			"timeout above the limit of %d seconds in workspace %q requires the workload/long-runtime grant, "+
+				"which user %q does not hold", ceiling, workload.Spec.Workspace, claims.Subject))
+	}
+	return nil
+}
+
+// isUnlimitedRuntime reports whether the Workload has no timeout.
+func isUnlimitedRuntime(workload *v1.Workload) bool {
+	return workload.Spec.Timeout == nil || *workload.Spec.Timeout <= 0
+}
+
+// runtimeSeconds is the Workload timeout in seconds, with no timeout counted as the longest.
+func runtimeSeconds(workload *v1.Workload) int {
+	if isUnlimitedRuntime(workload) {
+		return math.MaxInt
+	}
+	return *workload.Spec.Timeout
 }
 
 // verifyIdentityAssertion checks the assertion signature, header, standard claims, subject, actor and the
