@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -595,6 +596,12 @@ func describePendingPod(pod *corev1.Pod) ([]string, string) {
 			fallback = line
 		}
 	}
+	if line := nodeProvisioningLine(pod); line != "" {
+		lines = append(lines, line)
+		if fallback == "" {
+			fallback = line
+		}
+	}
 	for i := range pod.Status.Conditions {
 		cond := &pod.Status.Conditions[i]
 		if cond.Type != corev1.PodScheduled || cond.Status == corev1.ConditionTrue {
@@ -613,6 +620,20 @@ func describePendingPod(pod *corev1.Pod) ([]string, string) {
 		fallback = readyLines[0]
 	}
 	return lines, fallback
+}
+
+// nodeProvisioningLine formats the NodeProvisioning condition Autopilot wrote on an unbound pending pod:
+// the reason, its meaning, and the message. It is empty when the pod carries no usable condition.
+func nodeProvisioningLine(pod *corev1.Pod) string {
+	wait, ok := commonworkload.NodeProvisioningWaitOf(pod)
+	if !ok {
+		return ""
+	}
+	prefix := fmt.Sprintf("pod/%s node provisioning %s (%s)", pod.Name, wait.Reason, wait.Sentence())
+	if wait.Message == "" {
+		return clipText(prefix, pendingEvidenceLineLimit)
+	}
+	return clipText(prefix+": "+wait.Message, pendingEvidenceLineLimit)
 }
 
 // notReadyConditionLines formats the readiness conditions of a Running pod that are not true:
@@ -796,8 +817,8 @@ func filterWorkloadLogLines(raw, workloadID string, limit int) []string {
 	return out
 }
 
-// preferFallback keeps the more specific fact. A container wait outranks an
-// unschedulable condition, which outranks an event, which outranks provisioning.
+// preferFallback keeps the more specific fact. A container wait outranks a node provisioning
+// condition, which outranks an unschedulable condition, which outranks an event, which outranks provisioning.
 func preferFallback(current, next string) string {
 	if next == "" {
 		return current
@@ -808,10 +829,15 @@ func preferFallback(current, next string) string {
 	return current
 }
 
+// containerWaitPattern matches the line describePendingPod writes for a container wait.
+var containerWaitPattern = regexp.MustCompile(`^pod/\S+ container \S+ waiting`)
+
 // evidenceRank scores one collected fact. Higher is more specific.
 func evidenceRank(line string) int {
 	switch {
-	case strings.Contains(line, " waiting "):
+	case containerWaitPattern.MatchString(line):
+		return 5
+	case strings.Contains(line, " node provisioning "):
 		return 4
 	case strings.Contains(line, "unschedulable"):
 		return 3

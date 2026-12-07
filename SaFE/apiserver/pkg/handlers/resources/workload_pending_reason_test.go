@@ -45,6 +45,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
 func TestPendingReasonActionFor(t *testing.T) {
@@ -719,7 +720,20 @@ func TestPendingEvidenceHelpers(t *testing.T) {
 	})
 
 	t.Run("evidenceRank orders specific facts first", func(t *testing.T) {
-		assert.Equal(t, 4, evidenceRank("pod/a container c waiting X"))
+		assert.Equal(t, 5, evidenceRank("pod/a container c waiting X"))
+		assert.Equal(t, 4, evidenceRank("pod/a node provisioning QoSLimit (x): X"))
+		queuedPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "a"},
+			Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+				Type: commonworkload.NodeProvisioningConditionType, Status: corev1.ConditionFalse,
+				Reason: string(commonworkload.QueuedAtSite), Message: "site words",
+			}}},
+		}
+		queued := nodeProvisioningLine(queuedPod)
+		assert.Equal(t, 4, evidenceRank(queued), queued)
+		waitLine := "pod/b container c waiting ImagePullBackOff: x"
+		assert.Equal(t, 5, evidenceRank(waitLine))
+		assert.Equal(t, waitLine, preferFallback(queued, waitLine), "a container wait outranks a queued provisioning line")
 		assert.Equal(t, 3, evidenceRank("pod/a unschedulable X"))
 		assert.Equal(t, 2, evidenceRank("event X"))
 		assert.Equal(t, 1, evidenceRank("provisioning X"))
@@ -1027,4 +1041,31 @@ func pendingEvidenceWorkload() *v1.Workload {
 		Spec:       v1.WorkloadSpec{Workspace: "ws-a"},
 		Status:     v1.WorkloadStatus{Phase: v1.WorkloadPending},
 	}
+}
+
+// TestDescribePendingPodReadsNodeProvisioning checks that the NodeProvisioning condition is listed beside the
+// scheduling condition, and only for a pod that is still unbound.
+func TestDescribePendingPodReadsNodeProvisioning(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "p1"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			Conditions: []corev1.PodCondition{
+				{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: "0/1 nodes"},
+				{Type: commonworkload.NodeProvisioningConditionType, Status: corev1.ConditionFalse,
+					Reason: string(commonworkload.QoSLimit), Message: "group at its limit"},
+			},
+		},
+	}
+	lines, fallback := describePendingPod(pod)
+	assert.Len(t, lines, 2)
+	assert.Contains(t, lines[0], "pod/p1 node provisioning QoSLimit (")
+	assert.Contains(t, lines[0], "group at its limit")
+	assert.Contains(t, lines[1], "pod/p1 unschedulable")
+	assert.Equal(t, lines[0], fallback)
+
+	pod.Spec.NodeName = "n1"
+	lines, _ = describePendingPod(pod)
+	assert.Len(t, lines, 1)
+	assert.Contains(t, lines[0], "unschedulable")
 }
