@@ -244,11 +244,11 @@
     </template>
 
     <el-drawer v-model="drawer.visible" size="400px" :with-header="false" body-class="!p-0">
-      <div v-if="drawer.cell && drawer.cluster" class="cell-drawer__body">
-        <div class="cell-drawer__head">
+      <div v-if="drawer.cell && drawer.cluster" class="detail-drawer__body">
+        <div class="detail-drawer__head">
           <div class="min-w-0">
             <div class="flex items-center gap-3">
-              <h3 class="cell-drawer__title">{{ drawer.service }}</h3>
+              <h3 class="detail-drawer__title">{{ drawer.service }}</h3>
               <span
                 class="state font-medium"
                 :style="{ color: toneColor(serviceCellView(drawer.cell).tone) }"
@@ -256,17 +256,19 @@
                 <i class="state__dot" />{{ serviceCellView(drawer.cell).label }}
               </span>
             </div>
-            <div class="cell-drawer__sub">on {{ drawer.cluster.name }} · suite {{ suiteName }}</div>
+            <div class="detail-drawer__sub">
+              on {{ drawer.cluster.name }} · suite {{ suiteName }}
+            </div>
           </div>
           <el-button :icon="Close" text circle @click="drawer.visible = false" />
         </div>
 
         <div
           v-if="drawer.cell.message || failure"
-          class="cell-drawer__reason"
+          class="detail-drawer__reason"
           :style="{ borderColor: toneColor(serviceCellView(drawer.cell).tone) }"
         >
-          <div class="cell-drawer__label">{{ failure?.label ?? 'Reason' }}</div>
+          <div class="detail-drawer__label">{{ failure?.label ?? 'Reason' }}</div>
           <div class="break-words whitespace-pre-wrap">{{ drawer.cell.message }}</div>
           <div
             v-if="failure?.recovery"
@@ -276,9 +278,9 @@
           </div>
         </div>
 
-        <dl class="cell-drawer__facts">
+        <dl class="detail-drawer__facts">
           <div class="col-span-2">
-            <dt class="cell-drawer__label">Addon</dt>
+            <dt class="detail-drawer__label">Addon</dt>
             <dd class="flex items-center gap-2">
               <span class="font-mono">{{ drawer.cell.addon || '-' }}</span>
               <el-icon
@@ -292,7 +294,7 @@
             </dd>
           </div>
           <div>
-            <dt class="cell-drawer__label">Version</dt>
+            <dt class="detail-drawer__label">Version</dt>
             <dd>
               {{ drawer.cell.version || '-' }}
               <span
@@ -304,7 +306,7 @@
             </dd>
           </div>
           <div>
-            <dt class="cell-drawer__label">Health</dt>
+            <dt class="detail-drawer__label">Health</dt>
             <dd>
               {{
                 drawer.cell.healthy === undefined
@@ -316,17 +318,17 @@
             </dd>
           </div>
           <div>
-            <dt class="cell-drawer__label">Started</dt>
+            <dt class="detail-drawer__label">Started</dt>
             <dd>{{ formatTimeStr(drawer.cell.startedAt) }}</dd>
           </div>
           <div>
-            <dt class="cell-drawer__label">
+            <dt class="detail-drawer__label">
               {{ FINISHED_LABEL[drawer.cell.phase] ?? 'Finished' }}
             </dt>
             <dd>{{ formatTimeStr(drawer.cell.finishedAt) }}</dd>
           </div>
           <div>
-            <dt class="cell-drawer__label">Duration</dt>
+            <dt class="detail-drawer__label">Duration</dt>
             <dd>{{ formatDuration(drawer.cell.startedAt, drawer.cell.finishedAt) }}</dd>
           </div>
         </dl>
@@ -335,7 +337,7 @@
           v-if="
             detail && drawer.cell.reason === 'Timeout' && canRetryCluster(detail, drawer.cluster)
           "
-          class="cell-drawer__footer"
+          class="detail-drawer__footer"
         >
           <span class="text-[12px] text-[var(--el-text-color-secondary)]">
             Restarts the wait of the timed-out services on {{ drawer.cluster.name }}.
@@ -534,61 +536,6 @@ defineOptions({
   border-radius: 50%;
   background: currentColor;
   flex-shrink: 0;
-}
-.cell-drawer__body {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  min-height: 100%;
-  padding: 20px 24px;
-}
-.cell-drawer__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-.cell-drawer__title {
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-.cell-drawer__sub {
-  margin-top: 4px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
-}
-.cell-drawer__label {
-  margin-bottom: 4px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-.cell-drawer__reason {
-  padding: 12px 14px;
-  border-left: 3px solid;
-  border-radius: 4px;
-  background: var(--el-fill-color-light);
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--el-text-color-primary);
-}
-.cell-drawer__facts {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 18px 16px;
-  padding-top: 20px;
-  border-top: 1px solid var(--el-border-color-lighter);
-  font-size: 14px;
-  color: var(--el-text-color-primary);
-}
-.cell-drawer__footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: auto;
-  padding-top: 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
 }
 .svc-count {
   display: flex;

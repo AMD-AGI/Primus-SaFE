@@ -29,7 +29,7 @@
       <el-table-column prop="releaseName" label="Name/Release Name" min-width="240">
         <template #default="{ row }">
           <div class="flex flex-col items-start">
-            <el-link type="primary" class="pointer-events-none">{{ row.name }}</el-link>
+            <el-link type="primary" @click="openDrawer(row)">{{ row.name }}</el-link>
             <div class="text-[13px] text-gray-400">
               {{ row.releaseName }}
               <el-icon
@@ -56,9 +56,7 @@
             placement="top"
             popper-class="max-w-120 whitespace-pre-wrap"
           >
-            <el-tag :type="row.status?.status === 'deployed' ? 'success' : 'danger'">
-              {{ row.status?.status || row?.phase || '-' }}
-            </el-tag>
+            <el-tag :type="statusView(row).type">{{ statusView(row).label }}</el-tag>
           </el-tooltip>
         </template>
       </el-table-column>
@@ -129,11 +127,128 @@
     :name="state.curName"
     @success="getAddonList"
   />
+
+  <el-drawer v-model="drawer.visible" size="480px" :with-header="false" body-class="!p-0">
+    <div v-if="drawer.addon" class="detail-drawer__body">
+      <div class="detail-drawer__head">
+        <div class="min-w-0">
+          <h3 class="detail-drawer__title break-all">{{ drawer.addon.name }}</h3>
+          <div class="detail-drawer__sub">on {{ drawer.addon.cluster }}</div>
+          <div class="flex flex-wrap items-center gap-2 mt-3">
+            <el-tag :type="statusView(drawer.addon).type">
+              {{ statusView(drawer.addon).label }}
+            </el-tag>
+            <el-tag v-if="drawer.addon.health" :type="addonHealthView(drawer.addon.health).tag">
+              {{ addonHealthView(drawer.addon.health).label }}
+            </el-tag>
+          </div>
+        </div>
+        <el-button :icon="Close" text circle @click="drawer.visible = false" />
+      </div>
+
+      <div
+        v-if="drawer.addon.status?.description"
+        class="detail-drawer__reason"
+        :style="{ borderColor: `var(--el-color-${statusView(drawer.addon).type})` }"
+      >
+        <div class="detail-drawer__label">Helm</div>
+        <div class="break-words whitespace-pre-wrap">{{ drawer.addon.status.description }}</div>
+      </div>
+
+      <dl class="detail-drawer__facts">
+        <div class="col-span-2">
+          <dt class="detail-drawer__label">Release name</dt>
+          <dd class="flex items-center gap-2">
+            <span class="font-mono break-all">{{ drawer.addon.releaseName }}</span>
+            <el-icon
+              class="cursor-pointer text-[var(--el-text-color-secondary)] hover:text-[var(--el-color-primary)]"
+              size="13"
+              @click="copyText(drawer.addon.releaseName)"
+            >
+              <CopyDocument />
+            </el-icon>
+          </dd>
+        </div>
+        <div>
+          <dt class="detail-drawer__label">Namespace</dt>
+          <dd>{{ drawer.addon.namespace || '-' }}</dd>
+        </div>
+        <div>
+          <dt class="detail-drawer__label">Template</dt>
+          <dd class="break-all">{{ drawer.addon.template || '-' }}</dd>
+        </div>
+        <div>
+          <dt class="detail-drawer__label">Chart version</dt>
+          <dd>{{ drawer.addon.status?.chartVersion || '-' }}</dd>
+        </div>
+        <div>
+          <dt class="detail-drawer__label">Revision</dt>
+          <dd>{{ drawer.addon.status?.version || '-' }}</dd>
+        </div>
+        <div>
+          <dt class="detail-drawer__label">First deployed</dt>
+          <dd>{{ formatTimeStr(drawer.addon.status?.firstDeployed) }}</dd>
+        </div>
+        <div>
+          <dt class="detail-drawer__label">Last deployed</dt>
+          <dd>{{ formatTimeStr(drawer.addon.status?.lastDeployed) }}</dd>
+        </div>
+        <template v-if="drawer.addon.suite">
+          <div>
+            <dt class="detail-drawer__label">Suite</dt>
+            <dd>{{ drawer.addon.suite }}</dd>
+          </div>
+          <div>
+            <dt class="detail-drawer__label">Service</dt>
+            <dd>{{ drawer.addon.service || '-' }}</dd>
+          </div>
+        </template>
+        <div>
+          <dt class="detail-drawer__label">Health since</dt>
+          <dd>{{ formatTimeStr(drawer.addon.health?.lastTransitionTime) }}</dd>
+        </div>
+        <div>
+          <dt class="detail-drawer__label">Created</dt>
+          <dd>{{ formatTimeStr(drawer.addon.creationTime) }}</dd>
+        </div>
+        <div v-if="drawer.addon.health?.message" class="col-span-2">
+          <dt class="detail-drawer__label">Health message</dt>
+          <dd class="break-words whitespace-pre-wrap">{{ drawer.addon.health.message }}</dd>
+        </div>
+        <div v-if="drawer.addon.description" class="col-span-2">
+          <dt class="detail-drawer__label">Description</dt>
+          <dd class="break-words whitespace-pre-wrap">{{ drawer.addon.description }}</dd>
+        </div>
+      </dl>
+
+      <div>
+        <div class="detail-drawer__label flex items-center gap-2">
+          Values
+          <el-icon
+            v-if="drawer.addon.values"
+            class="cursor-pointer hover:text-[var(--el-color-primary)]"
+            size="12"
+            @click="copyText(drawer.addon.values)"
+          >
+            <CopyDocument />
+          </el-icon>
+        </div>
+        <pre v-if="drawer.addon.values" class="detail-drawer__code">{{ drawer.addon.values }}</pre>
+        <div v-else class="text-[13px] text-[var(--el-text-color-secondary)]">
+          Not set; the template's default values apply.
+        </div>
+      </div>
+      <div v-if="drawer.addon.status?.notes">
+        <div class="detail-drawer__label">Notes</div>
+        <pre class="detail-drawer__code">{{ drawer.addon.status.notes }}</pre>
+      </div>
+    </div>
+  </el-drawer>
 </template>
 <script lang="ts" setup>
 import { ref, onMounted, reactive, h, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Edit, Delete, Plus, CopyDocument } from '@element-plus/icons-vue'
+import { Edit, Delete, Plus, CopyDocument, Close } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getAddonsList, type AddonsData, deleteAddon } from '@/services'
 import { useClusterStore } from '@/stores/cluster'
@@ -166,6 +281,18 @@ const getAddonList = async () => {
     loading.value = false
   }
 }
+
+const drawer = reactive({ visible: false, addon: undefined as AddonsData | undefined })
+
+const openDrawer = (row: AddonsData) => {
+  drawer.addon = row
+  drawer.visible = true
+}
+
+const statusView = (row: AddonsData): { type: 'success' | 'danger'; label: string } => ({
+  type: row.status?.status === 'deployed' ? 'success' : 'danger',
+  label: row.status?.status || row.phase || '-',
+})
 
 const suiteManagedTip = (row: AddonsData) =>
   `Managed by suite ${row.suite}; change it through the suite`
