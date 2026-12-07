@@ -75,9 +75,10 @@ var rules = []Rule{
 		IsSet:   func(r *v1.PolicyRules) bool { return r.LowUtilization != nil },
 	},
 	{
-		Name:    RuleIdleTime,
-		Phase:   v1.WorkloadPolicyMigratedPhaseA,
-		Kinds:   []string{common.SandboxKind},
+		Name:  RuleIdleTime,
+		Phase: v1.WorkloadPolicyMigratedPhaseA,
+		// The dispatcher reads it for Sandboxes and for the PyTorchJobs of Agent Sandbox grants.
+		Kinds:   []string{common.SandboxKind, common.PytorchJobKind},
 		Levels:  []Level{LevelDefault, LevelUser},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return r.IdleTime != "" },

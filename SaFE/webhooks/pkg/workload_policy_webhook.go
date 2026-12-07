@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,8 +33,9 @@ var workloadPolicyOptions = commonpolicy.ValidateOptions{}
 // AddWorkloadPolicyWebhook registers the WorkloadPolicy and WorkloadPolicyConfig webhooks.
 func AddWorkloadPolicyWebhook(mgr ctrlruntime.Manager, server *webhook.Server, decoder admission.Decoder) {
 	(*server).Register(generateValidatePath(v1.WorkloadPolicyKind), &webhook.Admission{Handler: &WorkloadPolicyValidator{
-		Client:  mgr.GetClient(),
-		decoder: decoder,
+		Client:    mgr.GetClient(),
+		apiReader: mgr.GetAPIReader(),
+		decoder:   decoder,
 	}})
 	(*server).Register(generateMutatePath(v1.WorkloadPolicyConfigKind), &webhook.Admission{Handler: &WorkloadPolicyConfigMutator{
 		Client:  mgr.GetClient(),
@@ -41,8 +43,9 @@ func AddWorkloadPolicyWebhook(mgr ctrlruntime.Manager, server *webhook.Server, d
 		now:     time.Now,
 	}})
 	(*server).Register(generateValidatePath(v1.WorkloadPolicyConfigKind), &webhook.Admission{Handler: &WorkloadPolicyConfigValidator{
-		Client:  mgr.GetClient(),
-		decoder: decoder,
+		Client:    mgr.GetClient(),
+		apiReader: mgr.GetAPIReader(),
+		decoder:   decoder,
 	}})
 }
 
@@ -50,7 +53,9 @@ func AddWorkloadPolicyWebhook(mgr ctrlruntime.Manager, server *webhook.Server, d
 // the policy is changed or deleted.
 type WorkloadPolicyValidator struct {
 	client.Client
-	decoder admission.Decoder
+	// apiReader reads without the cache, so a binding committed just before is seen.
+	apiReader client.Reader
+	decoder   admission.Decoder
 }
 
 // Handle validates WorkloadPolicy creations, updates and deletions.
@@ -120,7 +125,7 @@ func (v *WorkloadPolicyValidator) validateDelete(ctx context.Context, p *v1.Work
 // referrers lists the configs that bind the named policy.
 func (v *WorkloadPolicyValidator) referrers(ctx context.Context, name string) ([]v1.WorkloadPolicyConfig, error) {
 	configs := &v1.WorkloadPolicyConfigList{}
-	if err := v.List(ctx, configs); err != nil {
+	if err := liveReader(v.apiReader, v.Client).List(ctx, configs); err != nil {
 		return nil, err
 	}
 	var referrers []v1.WorkloadPolicyConfig
@@ -215,7 +220,17 @@ func (m *WorkloadPolicyConfigMutator) mutate(ctx context.Context, c, old *v1.Wor
 // WorkloadPolicyConfigValidator checks WorkloadPolicyConfig creations and updates.
 type WorkloadPolicyConfigValidator struct {
 	client.Client
-	decoder admission.Decoder
+	// apiReader reads without the cache, so a policy created just before is seen.
+	apiReader client.Reader
+	decoder   admission.Decoder
+}
+
+// liveReader returns the uncached reader when there is one.
+func liveReader(apiReader client.Reader, cached client.Reader) client.Reader {
+	if apiReader != nil {
+		return apiReader
+	}
+	return cached
 }
 
 // Handle validates WorkloadPolicyConfig creations and updates.
@@ -238,19 +253,27 @@ func (v *WorkloadPolicyConfigValidator) Handle(ctx context.Context, req admissio
 
 func (v *WorkloadPolicyConfigValidator) validate(ctx context.Context, c *v1.WorkloadPolicyConfig) error {
 	var getErr error
+	var deleting []string
 	lookup := func(name string) *v1.WorkloadPolicy {
 		p := &v1.WorkloadPolicy{}
-		if err := v.Get(ctx, client.ObjectKey{Name: name}, p); err != nil {
+		if err := liveReader(v.apiReader, v.Client).Get(ctx, client.ObjectKey{Name: name}, p); err != nil {
 			if !apierrors.IsNotFound(err) && getErr == nil {
 				getErr = err
 			}
 			return nil
+		}
+		// Updates of a terminating policy skip validation, so it would go while bound.
+		if !p.GetDeletionTimestamp().IsZero() && !slices.Contains(deleting, name) {
+			deleting = append(deleting, name)
 		}
 		return p
 	}
 	errs := commonpolicy.ValidateConfig(c, lookup, workloadPolicyOptions)
 	if getErr != nil {
 		return getErr
+	}
+	for _, name := range deleting {
+		errs = append(errs, fmt.Errorf("WorkloadPolicy %s is being deleted and cannot be bound", name))
 	}
 	if len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())

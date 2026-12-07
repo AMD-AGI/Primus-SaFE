@@ -177,3 +177,29 @@ func TestWorkloadPolicyValidator(t *testing.T) {
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Delete, nil, idlePolicy("free", "1h")))
 	assert.Assert(t, resp.Allowed, resp.Result)
 }
+
+func TestWorkloadPolicyWebhooksReadLive(t *testing.T) {
+	scheme := newSchemeForWebhookTests(t)
+	bound := policyConfig(v1.WorkloadPolicyTargetWorkspace, "ws", &v1.PolicyBindings{Default: []string{"idle"}}, nil)
+	deleting := idlePolicy("going", "1h")
+	deleting.Finalizers = []string{"test/hold"}
+	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	// The cache has not seen the binding or the new policies yet.
+	cache := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policyWorkspace()).Build()
+	live := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(policyWorkspace(), idlePolicy("idle", "1h"), deleting, bound).Build()
+
+	pv := &WorkloadPolicyValidator{Client: cache, apiReader: live, decoder: newDecoder(t)}
+	resp := pv.Handle(context.Background(), newRequest(t, admissionv1.Delete, nil, idlePolicy("idle", "1h")))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "bound by WorkloadPolicyConfig workspace-ws"))
+
+	cv := &WorkloadPolicyConfigValidator{Client: cache, apiReader: live, decoder: newDecoder(t)}
+	resp = cv.Handle(context.Background(), newRequest(t, admissionv1.Create, bound, nil))
+	assert.Assert(t, resp.Allowed, resp.Result)
+
+	binding := policyConfig(v1.WorkloadPolicyTargetWorkspace, "ws", &v1.PolicyBindings{Default: []string{"idle", "going"}}, nil)
+	resp = cv.Handle(context.Background(), newRequest(t, admissionv1.Update, binding, bound))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "WorkloadPolicy going is being deleted and cannot be bound"))
+}

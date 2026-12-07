@@ -109,10 +109,11 @@ fi`
 	// shared; elsewhere the group is the creator's primary group.
 	envdStartupScript = `__sandbox_path_rest="${PATH-}:"'/shared/bin:/home/sandbox/.local/bin:/usr/local/bin:/usr/bin:/bin:/sbin:'; __sandbox_path=; while [ -n "$__sandbox_path_rest" ]; do __sandbox_path_dir="${__sandbox_path_rest%%:*}"; __sandbox_path_rest="${__sandbox_path_rest#*:}"; case "$__sandbox_path_dir" in */../*|*/..) ;; /*) case ":$__sandbox_path:" in *":$__sandbox_path_dir:"*) ;; *) __sandbox_path="${__sandbox_path:+$__sandbox_path:}$__sandbox_path_dir" ;; esac ;; esac; done; PATH="$__sandbox_path"; export PATH; unset __sandbox_path_rest __sandbox_path_dir __sandbox_path; mkdir -p /app /app/work && /shared/bin/setup-amd-ca.sh && if [ -n "${HYPERLOOM_SIGNING_KEY_PEM-}" ]; then keyfile="${HYPERLOOM_SIGNING_KEY_FILE:-/dev/shm/hyperloom-signing-key.pem}"; case "$keyfile" in /app|/app/*) echo "signing key path is under /app" >&2; exit 1;; esac; mkdir -p "$(dirname "$keyfile")"; umask 077; printf '%s\n' "$HYPERLOOM_SIGNING_KEY_PEM" > "$keyfile"; chmod 0400 "$keyfile"; unset HYPERLOOM_SIGNING_KEY_PEM; export HYPERLOOM_SIGNING_KEY_FILE="$keyfile"; fi && if [ ! -f "${HYPERLOOM_SIGNING_KEY_FILE-}" ]; then unset HYPERLOOM_SIGNING_KEY_FILE; fi && umask 002 && if [ -n "${SANDBOX_STARTUP-}" ]; then eval "$SANDBOX_STARTUP"; fi && exec /shared/bin/envd --port=8080 --workspace=/app`
 	// sessionIDAnnotation is the downward-API field envd compares with the Router token.
-	sessionIDAnnotation   = "runtime.agent-sandbox.io/session-id"
-	sessionIdentityVolume = "envd-session-identity"
-	sessionIdentityMount  = "/var/run/agent-sandbox/session"
-	sessionIdentityFile   = "session-id"
+	sessionIDAnnotation          = "runtime.agent-sandbox.io/session-id"
+	sandboxIdleTimeoutAnnotation = "runtime.agent-sandbox.io/idle-timeout"
+	sessionIdentityVolume        = "envd-session-identity"
+	sessionIdentityMount         = "/var/run/agent-sandbox/session"
+	sessionIdentityFile          = "session-id"
 	// signingKeyVolume is a tmpfs copy of the private key. The secret itself stays on the init container.
 	signingKeyVolume = "signing-key"
 	signingKeyMount  = "/run/signing-key"
@@ -3288,13 +3289,17 @@ func (r *DispatcherReconciler) updateSandbox(ctx context.Context, clientSets *sy
 }
 
 // setSandboxIdleTimeout writes the idle timeout that resolves for the workload's user and kind.
+// A policy that sets no timeout removes the one an earlier dispatch wrote.
 func (r *DispatcherReconciler) setSandboxIdleTimeout(ctx context.Context, w *v1.Workload) error {
 	effective, err := commonpolicy.Load(ctx, r.Client, w.Spec.Workspace)
 	if err != nil {
 		return err
 	}
-	if idle, _ := effective.IdleTime(v1.GetUserId(w), nil, w.SpecKind()); idle != "" {
-		v1.SetAnnotation(w, "runtime.agent-sandbox.io/idle-timeout", idle)
+	switch idle, bound := effective.IdleTime(v1.GetUserId(w), nil, w.SpecKind()); {
+	case idle != "":
+		v1.SetAnnotation(w, sandboxIdleTimeoutAnnotation, idle)
+	case bound != nil:
+		v1.RemoveAnnotation(w, sandboxIdleTimeoutAnnotation)
 	}
 	return nil
 }

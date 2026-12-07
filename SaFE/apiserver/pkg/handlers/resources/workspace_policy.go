@@ -33,19 +33,21 @@ type scopeValue struct {
 	value *v1.PolicyRules
 }
 
-// transcribeWorkspacePolicy handles the lowUtilization and idleTime fields of a workspace patch.
-// A field equal to what applies now is dropped. Changing one needs a system administrator. A
-// workspace that has its own WorkloadPolicyConfig gets the change as policies bound by the
-// config and the fields are dropped; the legacy fields follow by write-back. Otherwise the
-// fields are written as before.
-func (h *Handler) transcribeWorkspacePolicy(ctx context.Context,
-	workspace *v1.Workspace, requestUser *v1.User, req *view.PatchWorkspaceRequest) error {
+// planWorkspacePolicy handles the lowUtilization and idleTime fields of a workspace patch without
+// writing anything. A field equal to what applies now is dropped. Changing one needs a system
+// administrator. A workspace that has its own WorkloadPolicyConfig gets the change as policies
+// bound by the config: the fields are dropped from the request and the returned changes are
+// written by applyScopeChanges once the rest of the patch is saved; the legacy fields follow by
+// write-back. Otherwise the fields stay in the request and are written as before. A change the
+// config cannot take fails here with a conflict, before anything is written.
+func (h *Handler) planWorkspacePolicy(ctx context.Context,
+	workspace *v1.Workspace, requestUser *v1.User, req *view.PatchWorkspaceRequest) ([]scopeValue, error) {
 	if req.LowUtilization == nil && req.IdleTime == nil {
-		return nil
+		return nil, nil
 	}
 	e, err := commonpolicy.Load(ctx, h.Client, workspace.Name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if e.Source != commonpolicy.SourceWorkspace {
 		if req.LowUtilization != nil && reflect.DeepEqual(normalizedLowUtil(*req.LowUtilization),
@@ -56,33 +58,54 @@ func (h *Handler) transcribeWorkspacePolicy(ctx context.Context,
 			req.IdleTime = nil
 		}
 		if req.LowUtilization == nil && req.IdleTime == nil {
-			return nil
+			return nil, nil
 		}
-		return h.authorizePolicyChange(ctx, requestUser)
+		return nil, h.authorizePolicyChange(ctx, requestUser)
 	}
-	lowUtil, idle, _ := migrate.LegacyPhaseA(e)
+	lowUtil, idle, unexpressed := migrate.LegacyPhaseA(e)
 	var changes []scopeValue
 	if req.LowUtilization != nil {
-		changes = append(changes, lowUtilChanges(normalizedLowUtil(*req.LowUtilization), lowUtil)...)
+		lowUtilChanged := lowUtilChanges(normalizedLowUtil(*req.LowUtilization), lowUtil)
+		// The field replaces every scope, and a scope it cannot express would silently stay.
+		if len(lowUtilChanged) > 0 && len(unexpressed) > 0 {
+			return nil, countConflict(commonerrors.NewConflict(fmt.Sprintf(
+				"%s of workspace %s is set by WorkloadPolicies the workspace API cannot express; edit them through the WorkloadPolicy API",
+				strings.Join(unexpressed, ", "), workspace.Name)))
+		}
+		changes = append(changes, lowUtilChanged...)
 	}
 	if req.IdleTime != nil {
-		want, have := normalizedIdle(*req.IdleTime)[v1.SandboxScope], idle[v1.SandboxScope]
-		if want != have {
-			c := scopeValue{rule: commonpolicy.RuleIdleTime, scope: v1.SandboxScope}
-			if want != "" {
-				c.value = &v1.PolicyRules{IdleTime: want}
+		want := normalizedIdle(*req.IdleTime)
+		for _, scope := range commonpolicy.IdleTimeScopes() {
+			if want[scope] == idle[scope] {
+				continue
+			}
+			c := scopeValue{rule: commonpolicy.RuleIdleTime, scope: scope}
+			if want[scope] != "" {
+				c.value = &v1.PolicyRules{IdleTime: want[scope]}
 			}
 			changes = append(changes, c)
 		}
 	}
 	req.LowUtilization, req.IdleTime = nil, nil
 	if len(changes) == 0 {
-		return nil
+		return nil, nil
 	}
 	if err = h.authorizePolicyChange(ctx, requestUser); err != nil {
-		return err
+		return nil, err
 	}
-	err = h.applyScopeChanges(ctx, workspace.Name, changes)
+	configs := &v1.WorkloadPolicyConfigList{}
+	if err = h.List(ctx, configs); err != nil {
+		return nil, err
+	}
+	if _, err = scopeChanges(e, configs.Items, workspace.Name, changes); err != nil {
+		return nil, countConflict(err)
+	}
+	return changes, nil
+}
+
+// countConflict counts a conflict refusing a workspace policy change and returns the error.
+func countConflict(err error) error {
 	if apierrors.IsConflict(err) {
 		apimetrics.WorkspacePolicyConflictsTotal.Inc()
 	}
@@ -119,9 +142,58 @@ func lowUtilChanges(want, have map[v1.WorkspaceScope]v1.LowUtilizationPolicy) []
 	return changes
 }
 
-// applyScopeChanges writes the changes into the workspace's config: it creates or updates the
-// policy of each scope, binds it, and deletes the replaced policies that nothing binds any more.
-// A scope that cannot be expressed this way fails with a conflict.
+// scopeUpdate is how the config of a workspace and its scope policies change.
+type scopeUpdate struct {
+	config  *v1.WorkloadPolicyConfig
+	upserts []*v1.WorkloadPolicy
+	unbound []string
+}
+
+// scopeChanges works out the changes on the workspace's config. A scope that cannot be expressed
+// per scope, or whose policy another config also binds and would change under it, is a conflict.
+func scopeChanges(e *commonpolicy.Effective, configs []v1.WorkloadPolicyConfig, workspace string,
+	changes []scopeValue) (*scopeUpdate, error) {
+	if e.Source != commonpolicy.SourceWorkspace {
+		return nil, commonerrors.NewConflict(fmt.Sprintf("the WorkloadPolicyConfig of workspace %s changed, retry", workspace))
+	}
+	u := &scopeUpdate{config: e.Config.DeepCopy()}
+	policies := make(map[string]*v1.WorkloadPolicy, len(e.Policies))
+	for name, p := range e.Policies {
+		policies[name] = p
+	}
+	for _, c := range changes {
+		change, err := migrate.SetScope(u.config, policies, workspace, c.rule, c.scope, c.value)
+		if err != nil {
+			return nil, commonerrors.NewConflict(err.Error())
+		}
+		if p := change.Upsert; p != nil {
+			if old := policies[p.Name]; old == nil || !reflect.DeepEqual(old.Spec, p.Spec) {
+				if other := otherReferrer(configs, p.Name, u.config.Name); other != "" {
+					return nil, commonerrors.NewConflict(fmt.Sprintf(
+						"WorkloadPolicy %s is also bound by WorkloadPolicyConfig %s; edit it through the WorkloadPolicy API", p.Name, other))
+				}
+			}
+			u.upserts = append(u.upserts, p)
+			policies[p.Name] = p
+		}
+		u.unbound = append(u.unbound, change.Unbound...)
+	}
+	return u, nil
+}
+
+// otherReferrer returns a config other than the named one that binds the policy, or "".
+func otherReferrer(configs []v1.WorkloadPolicyConfig, policyName, configName string) string {
+	for i := range configs {
+		if configs[i].Name != configName && configs[i].References(policyName) {
+			return configs[i].Name
+		}
+	}
+	return ""
+}
+
+// applyScopeChanges writes the planned changes into the workspace's config: it creates or
+// updates the policy of each scope, binds it, and deletes the replaced policies that nothing
+// binds any more. Sending the same changes again writes nothing new.
 func (h *Handler) applyScopeChanges(ctx context.Context, workspace string, changes []scopeValue) error {
 	var unbound []string
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -130,31 +202,27 @@ func (h *Handler) applyScopeChanges(ctx context.Context, workspace string, chang
 		if err != nil {
 			return err
 		}
-		if e.Source != commonpolicy.SourceWorkspace {
-			return commonerrors.NewConflict(fmt.Sprintf("the WorkloadPolicyConfig of workspace %s changed, retry", workspace))
+		configs := &v1.WorkloadPolicyConfigList{}
+		if err = h.List(ctx, configs); err != nil {
+			return err
 		}
-		cfg := e.Config.DeepCopy()
-		var upserts []*v1.WorkloadPolicy
-		for _, c := range changes {
-			change, err := migrate.SetScope(cfg, e.Policies, workspace, c.rule, c.scope, c.value)
-			if err != nil {
-				return commonerrors.NewConflict(err.Error())
-			}
-			if change.Upsert != nil {
-				upserts = append(upserts, change.Upsert)
-				e.Policies[change.Upsert.Name] = change.Upsert
-			}
-			unbound = append(unbound, change.Unbound...)
+		u, err := scopeChanges(e, configs.Items, workspace, changes)
+		if err != nil {
+			return err
 		}
-		for _, p := range upserts {
+		for _, p := range u.upserts {
 			if err := h.upsertWorkloadPolicy(ctx, p); err != nil {
 				return err
 			}
 		}
-		return h.Update(ctx, cfg)
+		unbound = u.unbound
+		if reflect.DeepEqual(u.config.Spec, e.Config.Spec) {
+			return nil
+		}
+		return h.Update(ctx, u.config)
 	})
 	if err != nil {
-		return err
+		return countConflict(err)
 	}
 	h.deleteUnboundPolicies(ctx, workspace, unbound)
 	return nil

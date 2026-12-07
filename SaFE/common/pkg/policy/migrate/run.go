@@ -160,7 +160,7 @@ func madeByMigration(cfg *v1.WorkloadPolicyConfig, clusterDefault []string) bool
 
 // Apply creates the planned policies, then the configs, and updates the configs to attach.
 // A failed object is recorded on its workspaces and the rest go on. It returns the number of
-// failures.
+// workspaces that failed, including those the plan already could not migrate.
 func (p *Plan) Apply(ctx context.Context, c client.Client) int {
 	failed := map[string]string{}
 	for _, policy := range p.Policies {
@@ -169,10 +169,13 @@ func (p *Plan) Apply(ctx context.Context, c client.Client) int {
 		}
 	}
 	byConfig := map[string]*Result{}
+	failures := 0
 	for _, r := range p.Results {
 		byConfig[r.Config] = r
+		if r.Error != "" {
+			failures++
+		}
 	}
-	failures := 0
 	write := func(cfg *v1.WorkloadPolicyConfig, create bool) {
 		r := byConfig[cfg.Name]
 		for _, name := range r.Policies {
@@ -248,8 +251,8 @@ func Compare(ctx context.Context, c client.Reader) ([]Difference, error) {
 	if err != nil {
 		return nil, err
 	}
-	legacy := policy.NewIndex(workspaces.Items, nil, nil)
 	sort.Slice(workspaces.Items, func(i, j int) bool { return workspaces.Items[i].Name < workspaces.Items[j].Name })
+	legacy := policy.NewIndex(workspaces.Items, nil, nil)
 	var diffs []Difference
 	for i := range workspaces.Items {
 		name := workspaces.Items[i].Name

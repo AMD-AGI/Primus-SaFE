@@ -221,12 +221,19 @@ func TestTranscribeWorkspacePolicy(t *testing.T) {
 	}
 	train := map[v1.WorkspaceScope]v1.LowUtilizationPolicy{
 		v1.TrainScope: {Threshold: 5, Window: "1h", Mode: v1.LowUtilizationAverage}}
+	transcribe := func(u *v1.User, req *view.PatchWorkspaceRequest) error {
+		changes, err := f.h.planWorkspacePolicy(ctx, ws(), u, req)
+		if err != nil || len(changes) == 0 {
+			return err
+		}
+		return f.h.applyScopeChanges(ctx, "ws1", changes)
+	}
 
 	// Without a config of its own, the legacy fields are written as before, by an administrator.
 	req := &view.PatchWorkspaceRequest{LowUtilization: &train}
-	err := f.h.transcribeWorkspacePolicy(ctx, ws(), user(userDefault), req)
+	err := transcribe(user(userDefault), req)
 	assert.True(t, apierrors.IsForbidden(err), "%v", err)
-	require.NoError(t, f.h.transcribeWorkspacePolicy(ctx, ws(), user(userAdmin), req))
+	require.NoError(t, transcribe(user(userAdmin), req))
 	assert.NotNil(t, req.LowUtilization)
 
 	// Sending back what applies changes nothing and needs nobody special.
@@ -234,7 +241,7 @@ func TestTranscribeWorkspacePolicy(t *testing.T) {
 	w.Spec.LowUtilization = train
 	require.NoError(t, f.cli.Update(ctx, w))
 	req = &view.PatchWorkspaceRequest{LowUtilization: &train}
-	require.NoError(t, f.h.transcribeWorkspacePolicy(ctx, ws(), user(userDefault), req))
+	require.NoError(t, transcribe(user(userDefault), req))
 	assert.Nil(t, req.LowUtilization)
 
 	// With a config of its own, the change goes into a policy for the scope.
@@ -248,30 +255,48 @@ func TestTranscribeWorkspacePolicy(t *testing.T) {
 	same := map[v1.WorkspaceScope]v1.LowUtilizationPolicy{
 		v1.TrainScope: {Mode: v1.LowUtilizationAverage, Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "1h"}}}}
 	req = &view.PatchWorkspaceRequest{LowUtilization: &same}
-	require.NoError(t, f.h.transcribeWorkspacePolicy(ctx, ws(), user(userDefault), req))
+	require.NoError(t, transcribe(user(userDefault), req))
 	assert.Nil(t, req.LowUtilization)
 
 	changed := map[v1.WorkspaceScope]v1.LowUtilizationPolicy{
 		v1.TrainScope: {Threshold: 8, Window: "2h", Mode: v1.LowUtilizationAverage},
 		v1.InferScope: {Threshold: 3, Window: "1h", Mode: v1.LowUtilizationMin}}
-	idle := map[v1.WorkspaceScope]string{v1.SandboxScope: "4h", v1.TrainScope: "1h"}
+	idle := map[v1.WorkspaceScope]string{v1.SandboxScope: "4h", v1.TrainScope: "1h", v1.InferScope: "1h"}
 	req = &view.PatchWorkspaceRequest{LowUtilization: &changed, IdleTime: &idle}
-	err = f.h.transcribeWorkspacePolicy(ctx, ws(), user(userDefault), req)
+	err = transcribe(user(userDefault), req)
 	assert.True(t, apierrors.IsForbidden(err), "%v", err)
+
+	// Planning writes nothing; the changes are written after the rest of the patch is saved.
 	req = &view.PatchWorkspaceRequest{LowUtilization: &changed, IdleTime: &idle}
-	require.NoError(t, f.h.transcribeWorkspacePolicy(ctx, ws(), user(userAdmin), req))
+	planned, err := f.h.planWorkspacePolicy(ctx, ws(), user(userAdmin), req)
+	require.NoError(t, err)
+	assert.Len(t, planned, 4)
 	assert.Nil(t, req.LowUtilization)
 	assert.Nil(t, req.IdleTime)
+	assert.True(t, apierrors.IsNotFound(f.cli.Get(ctx, client.ObjectKey{Name: "ws1-idletime-sandbox"}, &v1.WorkloadPolicy{})))
+	require.NoError(t, f.h.applyScopeChanges(ctx, "ws1", planned))
 
 	e, err := commonpolicy.Load(ctx, f.cli, "ws1")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"ws1-lowutilization-infer", "ws1-lowutilization-train", "ws1-idletime-sandbox"},
-		e.Config.Spec.AllOf.Default)
+	assert.Equal(t, []string{"ws1-lowutilization-infer", "ws1-lowutilization-train", "ws1-idletime-sandbox",
+		"ws1-idletime-train"}, e.Config.Spec.AllOf.Default)
 	lowUtil, idleNow, conflicts := migrate.LegacyPhaseA(e)
 	assert.Empty(t, conflicts)
 	assert.Equal(t, []v1.LowUtilizationRule{{Threshold: 8, Window: "2h"}}, lowUtil[v1.TrainScope].Rules)
 	assert.Equal(t, v1.LowUtilizationMin, lowUtil[v1.InferScope].Mode)
-	assert.Equal(t, "4h", idleNow[v1.SandboxScope])
+	// Infer has no kind idle time applies to; Train's holds for PyTorchJobs.
+	assert.Equal(t, map[v1.WorkspaceScope]string{v1.SandboxScope: "4h", v1.TrainScope: "1h"}, idleNow)
+	assert.Equal(t, []string{common.PytorchJobKind}, e.Policies["ws1-idletime-train"].Spec.WorkloadKinds)
+
+	// A scope policy another config also binds is not changed under it.
+	other := &v1.WorkloadPolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws2"},
+		Spec: v1.WorkloadPolicyConfigSpec{Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetWorkspace, Name: "ws2"},
+			AllOf: &v1.PolicyBindings{Default: []string{"ws1-idletime-sandbox"}}}}
+	require.NoError(t, f.cli.Create(ctx, other))
+	shared := map[v1.WorkspaceScope]string{v1.SandboxScope: "5h", v1.TrainScope: "1h"}
+	err = transcribe(user(userAdmin), &view.PatchWorkspaceRequest{IdleTime: &shared})
+	assert.True(t, apierrors.IsConflict(err), "%v", err)
+	require.NoError(t, f.cli.Delete(ctx, other))
 	// The migrated policy for Train is no longer bound and is gone.
 	assert.True(t, apierrors.IsNotFound(f.cli.Get(ctx, client.ObjectKey{Name: names[0]}, &v1.WorkloadPolicy{})))
 
@@ -285,7 +310,7 @@ func TestTranscribeWorkspacePolicy(t *testing.T) {
 	back := map[v1.WorkspaceScope]v1.LowUtilizationPolicy{v1.TrainScope: train[v1.TrainScope]}
 	req = &view.PatchWorkspaceRequest{LowUtilization: &back}
 	refused := testutil.ToFloat64(apimetrics.WorkspacePolicyConflictsTotal)
-	err = f.h.transcribeWorkspacePolicy(ctx, ws(), user(userAdmin), req)
+	err = transcribe(user(userAdmin), req)
 	assert.True(t, apierrors.IsConflict(err), "%v", err)
 	assert.Equal(t, refused+1, testutil.ToFloat64(apimetrics.WorkspacePolicyConflictsTotal))
 }

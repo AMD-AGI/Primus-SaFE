@@ -8,6 +8,7 @@ package migrate
 import (
 	"bytes"
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -41,8 +43,8 @@ func TestPlanApplyCompare(t *testing.T) {
 	now := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
 	plan, err := NewPlan(ctx, c, Options{Now: func() time.Time { return now }})
 	require.NoError(t, err)
-	// Two workspaces with the same content share three policies.
-	assert.Len(t, plan.Policies, 3)
+	// Two workspaces with the same content share four policies.
+	assert.Len(t, plan.Policies, 4)
 	assert.Len(t, plan.Create, 2)
 	assert.Equal(t, "a:2026-12-15T08:00:00Z", v1.GetAnnotation(plan.Create[0], v1.WorkloadPolicyMigratedAtAnnotation))
 	assert.Equal(t, "skip", plan.Results[2].Action)
@@ -50,7 +52,7 @@ func TestPlanApplyCompare(t *testing.T) {
 	assert.Zero(t, plan.Apply(ctx, c))
 	out := &bytes.Buffer{}
 	plan.Write(out)
-	assert.Contains(t, out.String(), "workspaces: 2 create, 0 attach, 1 skip; 3 new policies")
+	assert.Contains(t, out.String(), "workspaces: 2 create, 0 attach, 1 skip; 4 new policies")
 
 	diffs, err := Compare(ctx, c)
 	require.NoError(t, err)
@@ -111,9 +113,9 @@ func TestWriteBack(t *testing.T) {
 	}
 	cfg := NewWorkspaceConfig(ws, names)
 	changed, conflicts := WriteBack(ws, effective(ws, cfg, policies))
-	assert.True(t, changed, "the legacy single rule becomes rules and the Train idle time is dropped")
+	assert.True(t, changed, "the legacy single rule becomes rules and the Infer idle time is dropped")
 	assert.Empty(t, conflicts)
-	assert.Equal(t, map[v1.WorkspaceScope]string{v1.SandboxScope: "2h"}, ws.Spec.IdleTime)
+	assert.Equal(t, map[v1.WorkspaceScope]string{v1.SandboxScope: "2h", v1.TrainScope: "1h"}, ws.Spec.IdleTime)
 	assert.Equal(t, []v1.LowUtilizationRule{{Threshold: 5, Window: "1h"}}, ws.Spec.LowUtilization[v1.TrainScope].Rules)
 	changed, _ = WriteBack(ws, effective(ws, cfg, policies))
 	assert.False(t, changed)
@@ -123,4 +125,39 @@ func TestWriteBack(t *testing.T) {
 	assert.True(t, changed)
 	assert.Nil(t, ws.Spec.LowUtilization)
 	assert.Nil(t, ws.Spec.IdleTime)
+}
+
+func TestCompareIndexesWorkspacesListedOutOfOrder(t *testing.T) {
+	z := legacyWorkspace()
+	z.Name = "z"
+	a := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "a"}}
+	c := fake.NewClientBuilder().WithScheme(func() *runtime.Scheme {
+		scheme := runtime.NewScheme()
+		require.NoError(t, v1.AddToScheme(scheme))
+		return scheme
+	}()).WithObjects(z, a).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if err := cl.List(ctx, list, opts...); err != nil {
+				return err
+			}
+			if ws, ok := list.(*v1.WorkspaceList); ok {
+				slices.Reverse(ws.Items)
+			}
+			return nil
+		},
+	}).Build()
+	diffs, err := Compare(context.Background(), c)
+	require.NoError(t, err)
+	assert.Empty(t, diffs, "each workspace is compared with its own legacy fields")
+}
+
+func TestApplyCountsWorkspacesThePlanCouldNotMigrate(t *testing.T) {
+	ws := legacyWorkspace()
+	made, _ := PhaseA(ws)
+	clash := made[0].DeepCopy()
+	clash.Spec.Rules.LowUtilization.Rules[0].Threshold = 50
+	c := runClient(t, ws, clash)
+	plan, err := NewPlan(context.Background(), c, Options{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, plan.Apply(context.Background(), c))
 }

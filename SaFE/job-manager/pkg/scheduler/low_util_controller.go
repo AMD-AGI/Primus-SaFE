@@ -151,6 +151,9 @@ func (r *LowUtilizationController) runOnce(ctx context.Context) {
 	now := r.now()
 	checked := make([]lowUtilCandidate, 0, len(candidates))
 	for _, c := range candidates {
+		inGrace := func(lu *v1.LowUtilizationPolicy) bool {
+			return now.Before(c.workload.Status.StartTime.Add(parseLowUtilDuration(lu.GracePeriod)))
+		}
 		var due []commonpolicy.Bound
 		withRules := false
 		for _, b := range c.set.AllOf {
@@ -159,9 +162,15 @@ func (r *LowUtilizationController) runOnce(ctx context.Context) {
 				continue
 			}
 			withRules = true
-			if !now.Before(c.workload.Status.StartTime.Add(parseLowUtilDuration(lu.GracePeriod))) {
+			if !inGrace(lu) {
 				due = append(due, b)
 			}
+		}
+		// A policy in oneOf still in its grace period passes the workload until the period ends.
+		if slices.ContainsFunc(c.set.OneOf, func(b commonpolicy.Bound) bool {
+			return inGrace(b.Policy.Spec.Rules.LowUtilization)
+		}) {
+			continue
 		}
 		if !withRules {
 			if err = r.leavePolicy(ctx, c.workload); err != nil {
@@ -323,8 +332,8 @@ func (r *LowUtilizationController) queryGPUWindows(ctx context.Context,
 }
 
 // decideLowUtilSet judges one workload against its policies and sets the policy the decision is
-// made under on c. The workload is idle when a policy in allOf finds it idle, the first such
-// one being the basis, and no policy in oneOf finds it active. It is active when a policy in
+// made under on c. The workload is idle when a policy in allOf finds it idle, the one that stops
+// it soonest being the basis (see stopsSooner), and no policy in oneOf finds it active. It is active when a policy in
 // oneOf finds it active, or every policy in allOf does. Otherwise, including when a policy in
 // oneOf cannot tell, it is unknown.
 func decideLowUtilSet(c *lowUtilCandidate,
@@ -353,7 +362,7 @@ func decideLowUtilSet(c *lowUtilCandidate,
 		complete = complete && ok
 		switch d.state {
 		case lowUtilIdle:
-			if idle == nil {
+			if idle == nil || stopsSooner(b.Policy.Spec.Rules.LowUtilization, idleBound.Policy.Spec.Rules.LowUtilization) {
 				idle, idleBound = &d, b
 			}
 		case lowUtilActive:
@@ -374,6 +383,15 @@ func decideLowUtilSet(c *lowUtilCandidate,
 		use(c.set.AllOf[0])
 		return lowUtilDecision{state: lowUtilUnknown}, complete
 	}
+}
+
+// stopsSooner reports whether an idle workload is stopped sooner under policy a than under b:
+// an enforced policy before one in dry run, then the shorter notice.
+func stopsSooner(a, b *v1.LowUtilizationPolicy) bool {
+	if a.DryRun != b.DryRun {
+		return !a.DryRun
+	}
+	return parseLowUtilDuration(a.NotifyBefore) < parseLowUtilDuration(b.NotifyBefore)
 }
 
 // decideLowUtilRules judges one workload against every rule of a policy: idle
@@ -469,14 +487,27 @@ func (r *LowUtilizationController) apply(ctx context.Context,
 		jmmetrics.LowUtilSkippedNoDataTotal.WithLabelValues(cluster, w.Spec.Workspace).Inc()
 		return nil
 	}
+	_, detected := w.GetAnnotations()[v1.WorkloadLowUtilDetectedAtAnnotation]
+	if d.state == lowUtilIdle {
+		// A countdown belongs to the policy that started it: under another policy it starts
+		// again, with its own notice and notifyBefore.
+		if prev := commonpolicy.ReadLowUtilRecord(w); prev != nil && prev.Policy != c.bound.Name() {
+			if err := r.removeLowUtilAnnotations(ctx, w, v1.WorkloadLowUtilEnforcedAtAnnotation); err != nil {
+				return client.IgnoreNotFound(err)
+			}
+		}
+	}
 	// Written before the detected and notified marks, so the owner's notice reads the policy
-	// this decision was made under.
-	if err := r.recordPolicy(ctx, c, d); err != nil {
-		return client.IgnoreNotFound(err)
+	// this decision was made under. An active workload that keeps its detection keeps the
+	// record of the policy it was found idle under.
+	if d.state == lowUtilIdle || !detected {
+		if err := r.recordPolicy(ctx, c, d); err != nil {
+			return client.IgnoreNotFound(err)
+		}
 	}
 	switch d.state {
 	case lowUtilActive:
-		if _, ok := w.GetAnnotations()[v1.WorkloadLowUtilDetectedAtAnnotation]; ok {
+		if detected {
 			// The detection is kept until the workload stays active for the cooldown, so a
 			// workload hovering around a threshold keeps one episode and one countdown.
 			now := r.now().UTC()
@@ -497,6 +528,9 @@ func (r *LowUtilizationController) apply(ctx context.Context,
 					fmt.Sprintf("GPU utilization recovered: observed max %.1f%%", d.observed)); err != nil {
 					return client.IgnoreNotFound(err)
 				}
+			}
+			if err := r.recordPolicy(ctx, c, d); err != nil {
+				return client.IgnoreNotFound(err)
 			}
 		}
 		return r.clearDetected(ctx, w)

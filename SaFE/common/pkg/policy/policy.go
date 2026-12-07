@@ -16,7 +16,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
 
 // Source names which config applies to a workspace.
@@ -180,7 +179,8 @@ func resolve(ws *v1.Workspace, wsConfig, clusterConfig *v1.WorkloadPolicyConfig,
 }
 
 // legacyPolicies makes one policy per scope of the workspace's legacy low utilization field,
-// and one for its legacy Sandbox idle time. Idle times of other scopes never applied.
+// and one per scope of its legacy idle time that applies to some kind: Sandbox, and Train for
+// PyTorchJobs. Idle times of other scopes never applied.
 func legacyPolicies(ws *v1.Workspace) []*v1.WorkloadPolicy {
 	var policies []*v1.WorkloadPolicy
 	for _, scope := range legacyScopes() {
@@ -194,16 +194,41 @@ func legacyPolicies(ws *v1.Workspace) []*v1.WorkloadPolicy {
 			})
 		}
 	}
-	if idle := ws.GetIdleTime(v1.SandboxScope); idle != "" {
-		policies = append(policies, &v1.WorkloadPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: LegacyPolicyPrefix + "idletime-sandbox"},
-			Spec: v1.WorkloadPolicySpec{
-				WorkloadKinds: []string{common.SandboxKind},
-				Rules:         v1.PolicyRules{IdleTime: idle},
-			},
-		})
+	for _, scope := range IdleTimeScopes() {
+		if idle := ws.GetIdleTime(scope); idle != "" {
+			policies = append(policies, &v1.WorkloadPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: LegacyPolicyPrefix + "idletime-" + strings.ToLower(string(scope))},
+				Spec: v1.WorkloadPolicySpec{
+					WorkloadKinds: RuleKindsOfScope(RuleIdleTime, scope),
+					Rules:         v1.PolicyRules{IdleTime: idle},
+				},
+			})
+		}
 	}
 	return policies
+}
+
+// RuleKindsOfScope returns the kinds of a scope a rule applies to.
+func RuleKindsOfScope(ruleName string, scope v1.WorkspaceScope) []string {
+	rule := RuleOf(ruleName)
+	var kinds []string
+	for _, kind := range KindsOfScope(scope) {
+		if rule != nil && rule.AppliesTo(kind) {
+			kinds = append(kinds, kind)
+		}
+	}
+	return kinds
+}
+
+// IdleTimeScopes returns the scopes whose legacy idle time applies to some kind, sorted.
+func IdleTimeScopes() []v1.WorkspaceScope {
+	var out []v1.WorkspaceScope
+	for _, scope := range legacyScopes() {
+		if len(RuleKindsOfScope(RuleIdleTime, scope)) > 0 {
+			out = append(out, scope)
+		}
+	}
+	return out
 }
 
 // legacyScopes returns the scopes of the legacy fields, sorted.
@@ -371,7 +396,8 @@ func (e *Effective) LowUtilization(user string, teams []string, kind string) *Lo
 
 // IdleTime returns the sandbox idle timeout of a workload and the policy it comes from: the
 // longest in oneOf when oneOf matches, else the shortest in allOf. "-1" is the longest and
-// takes no part in the shortest. "" means no idle timeout.
+// takes no part in the shortest. "" means no idle timeout; the policy is then the one that sets
+// "-1", or nil when no policy sets an idle time.
 func (e *Effective) IdleTime(user string, teams []string, kind string) (string, *Bound) {
 	allOf, oneOf := e.Matched(user, teams, kind)
 	allOf, oneOf = WithRule(allOf, RuleIdleTime, kind), WithRule(oneOf, RuleIdleTime, kind)
@@ -402,8 +428,12 @@ func (e *Effective) IdleTime(user string, teams []string, kind string) (string, 
 			best, shortest = &allOf[i], d
 		}
 	}
-	if best == nil {
+	switch {
+	case best != nil:
+		return best.Policy.Spec.Rules.IdleTime, best
+	case len(allOf) > 0:
+		return "", &allOf[0]
+	default:
 		return "", nil
 	}
-	return best.Policy.Spec.Rules.IdleTime, best
 }

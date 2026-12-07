@@ -25,7 +25,7 @@ func legacyWorkspace() *v1.Workspace {
 		v1.TrainScope: {Threshold: 5, Window: "1h", Mode: v1.LowUtilizationAverage, NotifyBefore: "30m"},
 		v1.InferScope: {Threshold: 5, Window: "1h", Mode: v1.LowUtilizationAverage, NotifyBefore: "30m"},
 	}
-	ws.Spec.IdleTime = map[v1.WorkspaceScope]string{v1.SandboxScope: "2h", v1.TrainScope: "1h"}
+	ws.Spec.IdleTime = map[v1.WorkspaceScope]string{v1.SandboxScope: "2h", v1.TrainScope: "1h", v1.InferScope: "3h"}
 	return ws
 }
 
@@ -49,7 +49,7 @@ func policyMap(policies []*v1.WorkloadPolicy) map[string]*v1.WorkloadPolicy {
 func TestPhaseA(t *testing.T) {
 	ws := legacyWorkspace()
 	policies, notes := PhaseA(ws)
-	require.Len(t, policies, 3)
+	require.Len(t, policies, 4)
 	// One policy per scope, named by content.
 	assert.Equal(t, policy.KindsOfScope(v1.InferScope), policies[0].Spec.WorkloadKinds)
 	assert.Equal(t, policy.KindsOfScope(v1.TrainScope), policies[1].Spec.WorkloadKinds)
@@ -59,7 +59,10 @@ func TestPhaseA(t *testing.T) {
 	assert.Equal(t, "2h", policies[2].Spec.Rules.IdleTime)
 	assert.True(t, strings.HasPrefix(policies[0].Name, "migrated-lowutilization-"))
 	assert.True(t, strings.HasPrefix(policies[2].Name, "migrated-idletime-"))
-	assert.Equal(t, []string{"idleTime[Train]=1h: idle time applies to Sandbox only, skipped"}, notes)
+	// Train's idle time holds for the PyTorchJobs of Agent Sandbox grants.
+	assert.Equal(t, []string{common.PytorchJobKind}, policies[3].Spec.WorkloadKinds)
+	assert.Equal(t, "1h", policies[3].Spec.Rules.IdleTime)
+	assert.Equal(t, []string{"idleTime[Infer]=3h: idle time applies to Sandbox and PyTorchJob only, skipped"}, notes)
 	for _, p := range policies {
 		assert.Empty(t, policy.ValidatePolicy(p, policy.ValidateOptions{}), p.Name)
 	}
@@ -104,7 +107,7 @@ func TestLegacyPhaseA(t *testing.T) {
 	cfg := NewWorkspaceConfig(ws, names)
 	lowUtil, idle, conflicts := LegacyPhaseA(effective(ws, cfg, policies))
 	assert.Empty(t, conflicts)
-	assert.Equal(t, map[v1.WorkspaceScope]string{v1.SandboxScope: "2h"}, idle)
+	assert.Equal(t, map[v1.WorkspaceScope]string{v1.SandboxScope: "2h", v1.TrainScope: "1h"}, idle)
 	assert.Len(t, lowUtil, 2)
 	assert.Equal(t, []v1.LowUtilizationRule{{Threshold: 5, Window: "1h"}}, lowUtil[v1.TrainScope].Rules)
 
@@ -160,8 +163,13 @@ func TestSetScope(t *testing.T) {
 	_, err = SetScope(cfg, policyMap(append(all, wide)), "ws", policy.RuleLowUtilization, v1.TrainScope, value)
 	assert.ErrorContains(t, err, "WorkloadPolicy wide in allOf also sets lowUtilization for scope Train")
 
-	_, err = SetScope(cfg, policyMap(all), "ws", policy.RuleIdleTime, v1.TrainScope, &v1.PolicyRules{IdleTime: "1h"})
-	assert.ErrorContains(t, err, "idleTime does not apply to scope Train")
+	_, err = SetScope(cfg, policyMap(all), "ws", policy.RuleIdleTime, v1.InferScope, &v1.PolicyRules{IdleTime: "1h"})
+	assert.ErrorContains(t, err, "idleTime does not apply to scope Infer")
+
+	// Train's idle time is held for PyTorchJobs only.
+	change, err = SetScope(cfg, policyMap(all), "ws", policy.RuleIdleTime, v1.TrainScope, &v1.PolicyRules{IdleTime: "1h"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{common.PytorchJobKind}, change.Upsert.Spec.WorkloadKinds)
 }
 
 func TestMarkMigrated(t *testing.T) {

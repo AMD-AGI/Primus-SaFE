@@ -50,7 +50,7 @@ func TestValidatePolicyRejects(t *testing.T) {
 		{"repeated kind", testPolicy("p", []string{common.SandboxKind, common.SandboxKind}, v1.PolicyRules{IdleTime: "1h"}),
 			ValidateOptions{}, "spec.workloadKinds[1]: Sandbox is repeated"},
 		{"idle time on other kinds", testPolicy("p", []string{common.DeploymentKind}, v1.PolicyRules{IdleTime: "1h"}),
-			ValidateOptions{}, "spec.rules.idleTime: applies only to [Sandbox]"},
+			ValidateOptions{}, "spec.rules.idleTime: applies only to [Sandbox, PyTorchJob]"},
 		{"short idle time", testPolicy("p", nil, v1.PolicyRules{IdleTime: "30s"}), ValidateOptions{},
 			"spec.rules.idleTime: must be at least 1m0s"},
 		{"bad idle time", testPolicy("p", nil, v1.PolicyRules{IdleTime: "soon"}), ValidateOptions{},

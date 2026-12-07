@@ -263,7 +263,8 @@ func (h *Handler) patchWorkspace(c *gin.Context) (interface{}, error) {
 	if err = refuseDelegatedTeamsChange(c, req.Teams != nil || req.AccessPolicy != nil); err != nil {
 		return nil, err
 	}
-	if err = h.transcribeWorkspacePolicy(ctx, workspace, requestUser, req); err != nil {
+	policyChanges, err := h.planWorkspacePolicy(ctx, workspace, requestUser, req)
+	if err != nil {
 		return nil, err
 	}
 
@@ -285,6 +286,12 @@ func (h *Handler) patchWorkspace(c *gin.Context) (interface{}, error) {
 	}, defaultRetryCount, defaultRetryDelay); err != nil {
 		klog.ErrorS(err, "failed to update workspace", "name", workspace.Name)
 		return nil, err
+	}
+	if len(policyChanges) > 0 {
+		if err = h.applyScopeChanges(ctx, workspace.Name, policyChanges); err != nil {
+			klog.ErrorS(err, "failed to write the workspace policy changes", "name", workspace.Name)
+			return nil, err
+		}
 	}
 	klog.Infof("update workspace, name: %s, request: %s",
 		workspace.Name, string(jsonutils.MarshalSilently(*req)))

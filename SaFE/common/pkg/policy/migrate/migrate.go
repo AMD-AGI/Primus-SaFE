@@ -21,7 +21,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 )
 
@@ -51,11 +50,12 @@ func PhaseA(ws *v1.Workspace) ([]*v1.WorkloadPolicy, []string) {
 		if value == "" {
 			continue
 		}
-		if scope != v1.SandboxScope {
-			notes = append(notes, fmt.Sprintf("idleTime[%s]=%s: idle time applies to Sandbox only, skipped", scope, value))
+		kinds := policy.RuleKindsOfScope(policy.RuleIdleTime, scope)
+		if len(kinds) == 0 {
+			notes = append(notes, fmt.Sprintf("idleTime[%s]=%s: idle time applies to Sandbox and PyTorchJob only, skipped", scope, value))
 			continue
 		}
-		policies = append(policies, NewPolicy(policy.RuleIdleTime, []string{common.SandboxKind}, v1.PolicyRules{IdleTime: value}))
+		policies = append(policies, NewPolicy(policy.RuleIdleTime, kinds, v1.PolicyRules{IdleTime: value}))
 	}
 	return policies, notes
 }
@@ -160,8 +160,10 @@ func LegacyPhaseA(e *policy.Effective) (map[v1.WorkspaceScope]v1.LowUtilizationP
 			lowUtil[scope] = *lu
 		}
 	}
-	if value, _ := e.IdleTime("", nil, common.SandboxKind); value != "" {
-		idle[v1.SandboxScope] = value
+	for _, scope := range policy.IdleTimeScopes() {
+		if value, _ := e.IdleTime("", nil, policy.RuleKindsOfScope(policy.RuleIdleTime, scope)[0]); value != "" {
+			idle[scope] = value
+		}
 	}
 	return lowUtil, idle, conflicts
 }
@@ -222,12 +224,7 @@ type ScopeChange struct {
 func SetScope(c *v1.WorkloadPolicyConfig, policies map[string]*v1.WorkloadPolicy, workspace, ruleName string,
 	scope v1.WorkspaceScope, value *v1.PolicyRules) (*ScopeChange, error) {
 	rule := policy.RuleOf(ruleName)
-	var kinds []string
-	for _, kind := range policy.KindsOfScope(scope) {
-		if rule.AppliesTo(kind) {
-			kinds = append(kinds, kind)
-		}
-	}
+	kinds := policy.RuleKindsOfScope(ruleName, scope)
 	if len(kinds) == 0 {
 		return nil, fmt.Errorf("%s does not apply to scope %s", ruleName, scope)
 	}
