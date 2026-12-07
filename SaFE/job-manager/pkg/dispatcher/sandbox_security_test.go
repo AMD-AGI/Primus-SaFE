@@ -7,7 +7,6 @@ package dispatcher
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -21,9 +20,8 @@ import (
 )
 
 // assertSandboxContainerSecurity checks the container posture the sandbox-pod-guardrails
-// admission policy admits. A container with egress set runs its command through the
-// envd egress launcher and also keeps NET_ADMIN and NET_RAW; any other has no launcher.
-func assertSandboxContainerSecurity(t *testing.T, name string, raw interface{}, egress bool) {
+// admission policy admits.
+func assertSandboxContainerSecurity(t *testing.T, name string, raw interface{}) {
 	t.Helper()
 	container := raw.(map[string]interface{})
 	sc, ok := container["securityContext"].(map[string]interface{})
@@ -34,18 +32,10 @@ func assertSandboxContainerSecurity(t *testing.T, name string, raw interface{}, 
 	assert.Assert(t, !hasProfile, "%s overrides the Pod's seccomp profile", name)
 	caps := sc["capabilities"].(map[string]interface{})
 	assert.DeepEqual(t, caps["drop"], []interface{}{"ALL"})
-	want := []interface{}{
+	assert.DeepEqual(t, caps["add"], []interface{}{
 		"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL",
 		"NET_BIND_SERVICE", "SETGID", "SETUID",
-	}
-	command, _ := container["command"].([]interface{})
-	launched := len(command) > len(sandboxEgressLauncher) &&
-		reflect.DeepEqual(command[:len(sandboxEgressLauncher)], sandboxEgressLauncher)
-	assert.Equal(t, launched, egress, "%s command %v", name, command)
-	if egress {
-		want = append(want, "NET_ADMIN", "NET_RAW")
-	}
-	assert.DeepEqual(t, caps["add"], want)
+	})
 }
 
 // sandboxPodObject puts podSpec where the Sandbox resource template keeps the pod spec.
@@ -57,18 +47,9 @@ func sandboxPodObject(t *testing.T, w *v1.Workload, podSpec map[string]interface
 	return obj, &spec
 }
 
-// assertSandboxPodSecurity checks the posture of a Sandbox Pod whose main container is
-// main and runs through the envd egress launcher.
-func assertSandboxPodSecurity(t *testing.T, obj *unstructured.Unstructured, main string) {
+func assertSandboxPodSecurity(t *testing.T, obj *unstructured.Unstructured) {
 	t.Helper()
-	assertSandboxPodPosture(t, obj, main, false, true)
-}
-
-// assertSandboxPodSecurityWithoutEgress is assertSandboxPodSecurity for a Sandbox
-// whose main container has no command, so it gets no egress launcher.
-func assertSandboxPodSecurityWithoutEgress(t *testing.T, obj *unstructured.Unstructured, main string) {
-	t.Helper()
-	assertSandboxPodPosture(t, obj, main, false, false)
+	assertSandboxPodPosture(t, obj, false)
 }
 
 // assertVirtualKubeletSandboxPodSecurity checks the posture of a Sandbox Pod bound for
@@ -77,7 +58,7 @@ func assertSandboxPodSecurityWithoutEgress(t *testing.T, obj *unstructured.Unstr
 // refuses a manifest with either.
 func assertVirtualKubeletSandboxPodSecurity(t *testing.T, obj *unstructured.Unstructured) {
 	t.Helper()
-	assertSandboxPodPosture(t, obj, "", true, false)
+	assertSandboxPodPosture(t, obj, true)
 }
 
 // assertVirtualKubeletContainerSecurity is assertSandboxContainerSecurity for a
@@ -96,7 +77,7 @@ func assertVirtualKubeletContainerSecurity(t *testing.T, name string, raw interf
 	assert.Assert(t, !hasCaps, "%s has capabilities the virtual-kubelet backend refuses", name)
 }
 
-func assertSandboxPodPosture(t *testing.T, obj *unstructured.Unstructured, main string, onVirtualKubelet, egress bool) {
+func assertSandboxPodPosture(t *testing.T, obj *unstructured.Unstructured, onVirtualKubelet bool) {
 	t.Helper()
 	sandbox := &v1.Workload{}
 	sandbox.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
@@ -119,29 +100,25 @@ func assertSandboxPodPosture(t *testing.T, obj *unstructured.Unstructured, main 
 	inits, _ := spec["initContainers"].([]interface{})
 	assert.Assert(t, len(containers) > 0)
 	assert.Assert(t, len(inits) > 0, "the envd injector should be rendered")
-	for i, c := range append(append([]interface{}{}, containers...), inits...) {
+	for _, c := range append(append([]interface{}{}, containers...), inits...) {
 		name := c.(map[string]interface{})["name"].(string)
 		if onVirtualKubelet {
 			assertVirtualKubeletContainerSecurity(t, name, c)
 		} else {
-			assertSandboxContainerSecurity(t, name, c, egress && i < len(containers) && name == main)
+			assertSandboxContainerSecurity(t, name, c)
 		}
-	}
-	if !onVirtualKubelet {
-		assert.Assert(t, hasNamedItem(containers, main), "main container %q not found", main)
 	}
 }
 
 // A Sandbox rendered from the chart template, with the envd injector and a template
 // layer, carries the posture on the Pod, the main container and every init container.
-// Only the main container keeps NET_ADMIN and NET_RAW.
 func TestSandboxPodSecurityDefaults(t *testing.T) {
 	obj, err := renderAgentSandbox(t, func(w *v1.Workload) {
 		v1.SetAnnotation(w, sandboxLayersAnnotation,
 			`[{"image":"`+testLayerImage+`","from":"/layer","mount":"/opt/host","readOnly":true}]`)
 	})
 	assert.NilError(t, err)
-	assertSandboxPodSecurity(t, obj, "codeinterpreter")
+	assertSandboxPodSecurity(t, obj)
 	inits := podItems(t, obj, "initContainers")
 	_, hasLayer := inits["as-layer-0"]
 	assert.Assert(t, hasLayer)
@@ -192,7 +169,6 @@ func TestSandboxPodSecurityPrivilegedAnnotation(t *testing.T) {
 func TestSandboxPodSecurityReplacesTemplateCapabilities(t *testing.T) {
 	w := &v1.Workload{}
 	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
-	v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
 	obj, spec := sandboxPodObject(t, w, map[string]interface{}{
 		"hostNetwork":                  true,
 		"automountServiceAccountToken": true,
@@ -208,70 +184,10 @@ func TestSandboxPodSecurityReplacesTemplateCapabilities(t *testing.T) {
 		"initContainers": []interface{}{map[string]interface{}{"name": "init"}},
 	})
 	assert.NilError(t, applySandboxPodSecurity(obj, w, spec))
-	assertSandboxPodSecurityWithoutEgress(t, obj, "main")
+	assertSandboxPodSecurity(t, obj)
 	runAsUser, _, _ := unstructured.NestedInt64(obj.Object,
 		append(podSpecPath(w, spec), "securityContext", "runAsUser")...)
 	assert.Equal(t, runAsUser, int64(0), "the Pod's other securityContext fields are kept")
-}
-
-// The egress launcher and NET_ADMIN and NET_RAW go to the main container only, wherever it is in the list; a sidecar container and the
-// init containers keep their command and the plain allow-list.
-func TestSandboxPodSecurityNetworkCapabilitiesOnMainContainerOnly(t *testing.T) {
-	w := &v1.Workload{}
-	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
-	v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
-	obj, spec := sandboxPodObject(t, w, map[string]interface{}{
-		"containers": []interface{}{
-			map[string]interface{}{"name": "sidecar", "command": []interface{}{"/bin/sidecar"}},
-			map[string]interface{}{"name": "main", "command": []interface{}{"/bin/sh", "-c"}},
-		},
-		"initContainers": []interface{}{
-			map[string]interface{}{"name": envdInjectorName},
-			map[string]interface{}{"name": "main"},
-		},
-	})
-	assert.NilError(t, applySandboxPodSecurity(obj, w, spec))
-	containers, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(w, spec, "containers"))
-	assert.NilError(t, err)
-	assertSandboxContainerSecurity(t, "sidecar", containers[0], false)
-	assertSandboxContainerSecurity(t, "main", containers[1], true)
-	inits, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(w, spec, "initContainers"))
-	assert.NilError(t, err)
-	for _, c := range inits {
-		assertSandboxContainerSecurity(t, "init", c, false)
-	}
-}
-
-// The egress launcher and NET_ADMIN and NET_RAW are set on every apply without
-// prefixing the command twice, and a privileged Sandbox or a main container without
-// a command gets neither.
-func TestSandboxEgressLauncherIsIdempotent(t *testing.T) {
-	w := &v1.Workload{}
-	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
-	v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
-	obj, spec := sandboxPodObject(t, w, map[string]interface{}{
-		"containers": []interface{}{map[string]interface{}{"name": "main", "command": []interface{}{"/bin/sh", "-c"}}},
-	})
-	main := func() map[string]interface{} {
-		containers, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(w, spec, "containers"))
-		assert.NilError(t, err)
-		return containers[0].(map[string]interface{})
-	}
-	want := append(append([]interface{}{}, sandboxEgressLauncher...), "/bin/sh", "-c")
-	for range 2 {
-		assert.NilError(t, applySandboxPodSecurity(obj, w, spec))
-		assertSandboxContainerSecurity(t, "main", main(), true)
-		assert.DeepEqual(t, main()["command"], want)
-	}
-
-	v1.SetAnnotation(w, v1.WorkloadPrivilegedAnnotation, v1.TrueStr)
-	assert.NilError(t, applySandboxPodSecurity(obj, w, spec))
-	assert.DeepEqual(t, main()["command"], []interface{}{"/bin/sh", "-c"})
-
-	plain := map[string]interface{}{"name": "main"}
-	assert.Assert(t, !setSandboxEgressLauncher(plain, true))
-	_, hasCommand := plain["command"]
-	assert.Assert(t, !hasCommand, "a container without a command got one")
 }
 
 // Other kinds keep what they had.
@@ -291,7 +207,6 @@ func TestSandboxPodSecuritySkipsOtherKinds(t *testing.T) {
 func TestSandboxPodSecurityToleratesMissingAndOddEntries(t *testing.T) {
 	w := &v1.Workload{}
 	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
-	v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
 	obj, spec := sandboxPodObject(t, w, map[string]interface{}{
 		"containers": []interface{}{"not-a-container", map[string]interface{}{"name": "main"}},
 	})
@@ -299,7 +214,7 @@ func TestSandboxPodSecurityToleratesMissingAndOddEntries(t *testing.T) {
 	containers, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(w, spec, "containers"))
 	assert.NilError(t, err)
 	assert.Equal(t, containers[0], "not-a-container")
-	assertSandboxContainerSecurity(t, "main", containers[1], false)
+	assertSandboxContainerSecurity(t, "main", containers[1])
 	_, found, _ := jobutils.NestedSlice(obj.Object, podSpecPath(w, spec, "initContainers"))
 	assert.Assert(t, !found)
 }
@@ -404,7 +319,7 @@ func TestSandboxPodSecuritySurvivesSync(t *testing.T) {
 				assert.Assert(t, commonworkload.IsEnabledHostNetwork(w, 0), "the fixture must ask for hostNetwork")
 				created, err := r.generateK8sObject(context.Background(), w, nil)
 				assert.NilError(t, err)
-				assertSandboxPodSecurity(t, created, v1.GetMainContainer(w))
+				assertSandboxPodSecurity(t, created)
 
 				tc.change(w)
 				cs, read := proxyDynamicClient(t, created)
@@ -412,7 +327,7 @@ func TestSandboxPodSecuritySurvivesSync(t *testing.T) {
 				assert.NilError(t, r.syncWorkloadToObject(context.Background(), w, cs, current))
 				synced, updates := read()
 				assert.Equal(t, updates, 1, "the sync must write the object")
-				assertSandboxPodSecurity(t, synced, v1.GetMainContainer(w))
+				assertSandboxPodSecurity(t, synced)
 				tc.landed(t, podItems(t, synced, "containers")[v1.GetMainContainer(w)])
 			})
 		}
@@ -501,14 +416,11 @@ func TestSandboxPodSecurityRemovesSeccompAndCapabilitiesForVirtualKubelet(t *tes
 		assert func(*testing.T, *unstructured.Unstructured)
 	}{
 		"virtual-kubelet": {mutate: externalSandbox, assert: assertVirtualKubeletSandboxPodSecurity},
-		"elsewhere": {mutate: func(*v1.Workload) {}, assert: func(t *testing.T, obj *unstructured.Unstructured) {
-			assertSandboxPodSecurityWithoutEgress(t, obj, "main")
-		}},
+		"elsewhere":       {mutate: func(*v1.Workload) {}, assert: assertSandboxPodSecurity},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := jobutils.TestWorkloadData.DeepCopy()
 			w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
-			v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
 			tc.mutate(w)
 			obj, spec := sandboxPodObject(t, w, template())
 			assert.NilError(t, applySandboxPodSecurity(obj, w, spec))
@@ -538,7 +450,7 @@ func TestSandboxPodSecurityRefusesMalformedSecurityContextForVirtualKubelet(t *t
 func TestSandboxPodSecurityEnforceFollowsBackend(t *testing.T) {
 	created, err := renderAgentSandbox(t, func(*v1.Workload) {})
 	assert.NilError(t, err)
-	assertSandboxPodSecurity(t, created, "codeinterpreter")
+	assertSandboxPodSecurity(t, created)
 
 	_, w := agentSandboxFixture(t, externalSandbox)
 	rt := jobutils.TestSandboxResourceTemplate
@@ -548,7 +460,7 @@ func TestSandboxPodSecurityEnforceFollowsBackend(t *testing.T) {
 
 	w.Status.ExternalExecution = nil
 	assert.NilError(t, enforceSandboxPodSecurity(obj, w, rt))
-	assertSandboxPodSecurity(t, obj, v1.GetMainContainer(w))
+	assertSandboxPodSecurity(t, obj)
 }
 
 // A spec sync does not rewrite an external Sandbox (its claim fixed the image and
@@ -569,4 +481,76 @@ func TestSandboxPodSecurityExternalSyncKeepsVirtualKubeletPosture(t *testing.T) 
 	synced, updates := read()
 	assert.Equal(t, updates, 0, "an external object is not synced in place")
 	assertVirtualKubeletSandboxPodSecurity(t, synced)
+}
+
+// A Sandbox Workload with egressControlAnnotation gets the egress sidecar right after
+// envd-injector: only that init container adds NET_ADMIN and NET_RAW, and the containers
+// carry its address. The result is stable across passes and syncs, and the sidecar and
+// address go away with the annotation. Privileged and virtual-kubelet Sandboxes get neither.
+func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
+	annotate := func(w *v1.Workload) { v1.SetAnnotation(w, egressControlAnnotation, v1.TrueStr) }
+	r, w := agentSandboxFixture(t, annotate)
+	obj, err := r.generateK8sObject(context.Background(), w, nil)
+	assert.NilError(t, err)
+
+	inits, _, _ := unstructured.NestedSlice(obj.Object, "spec", "podTemplate", "spec", "initContainers")
+	assert.Assert(t, len(inits) >= 2)
+	assert.Equal(t, inits[0].(map[string]interface{})["name"], envdInjectorName)
+	sidecar := inits[1].(map[string]interface{})
+	assert.Equal(t, sidecar["name"], egressSidecarName)
+	assert.Equal(t, sidecar["restartPolicy"], "Always")
+	assert.Equal(t, sidecar["image"], inits[0].(map[string]interface{})["image"])
+	assert.DeepEqual(t, sidecar["command"], []interface{}{envdBinMount + "/envd", "--egress-sidecar"})
+	assert.Equal(t, envByName(sidecar["env"].([]interface{}))[sandboxAuthPublicKeyEnvName]["value"], "test-public-key")
+	sc := sidecar["securityContext"].(map[string]interface{})
+	assert.Equal(t, sc["privileged"], false)
+	assert.Equal(t, sc["allowPrivilegeEscalation"], false)
+	assert.DeepEqual(t, sc["capabilities"], map[string]interface{}{
+		"drop": []interface{}{"ALL"}, "add": []interface{}{"NET_ADMIN", "NET_RAW"},
+	})
+	for name, c := range podItems(t, obj, "initContainers") {
+		if name != egressSidecarName {
+			assertSandboxContainerSecurity(t, name, c)
+		}
+	}
+	for name, c := range podItems(t, obj, "containers") {
+		assertSandboxContainerSecurity(t, name, c)
+		assert.Equal(t, envByName(c["env"].([]interface{}))[egressSidecarEnvName]["value"], egressSidecarAddr)
+	}
+
+	resourceSpec := &jobutils.TestSandboxResourceTemplate.Spec.ResourceSpecs[0]
+	again := obj.DeepCopy()
+	assert.NilError(t, applySandboxPodSecurity(again, w, resourceSpec))
+	assert.DeepEqual(t, again.Object, obj.Object)
+
+	w.Spec.Env["SYNC_TEST"] = "changed"
+	cs, read := proxyDynamicClient(t, obj)
+	current, _ := read()
+	assert.NilError(t, r.syncWorkloadToObject(context.Background(), w, cs, current))
+	synced, _ := read()
+	syncedInits, _, _ := unstructured.NestedSlice(synced.Object, "spec", "podTemplate", "spec", "initContainers")
+	assert.Equal(t, len(syncedInits), len(inits))
+	assert.Equal(t, syncedInits[1].(map[string]interface{})["name"], egressSidecarName)
+
+	delete(w.Annotations, egressControlAnnotation)
+	assert.NilError(t, applySandboxPodSecurity(again, w, resourceSpec))
+	assertSandboxPodSecurity(t, again)
+	_, has := podItems(t, again, "initContainers")[egressSidecarName]
+	assert.Assert(t, !has, "the sidecar outlives the annotation")
+	for name, c := range podItems(t, again, "containers") {
+		_, has := envByName(c["env"].([]interface{}))[egressSidecarEnvName]
+		assert.Assert(t, !has, "%s keeps the sidecar address", name)
+	}
+
+	for name, mutate := range map[string]func(*v1.Workload){
+		"privileged": func(w *v1.Workload) { v1.SetAnnotation(w, v1.WorkloadPrivilegedAnnotation, v1.TrueStr) },
+		"external":   externalSandbox,
+	} {
+		t.Run(name, func(t *testing.T) {
+			obj, err := renderAgentSandbox(t, func(w *v1.Workload) { annotate(w); mutate(w) })
+			assert.NilError(t, err)
+			_, has := podItems(t, obj, "initContainers")[egressSidecarName]
+			assert.Assert(t, !has, "a %s Sandbox gets the egress sidecar", name)
+		})
+	}
 }
