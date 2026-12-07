@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/agiledragon/gomonkey/v2"
 	testifyassert "github.com/stretchr/testify/assert"
@@ -103,14 +104,14 @@ func TestIsTemplateVersionEqualCases(t *testing.T) {
 	a2 := &v1.Addon{Spec: v1.AddonSpec{AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{
 		Template: &corev1.ObjectReference{Name: "tmpl.0.1.5"},
 	}}}}
-	a2.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{}
+	a2.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Version: 1}
 	assert.False(t, isTemplateVersionEqual(a2))
 
 	// names match -> equal
 	a3 := &v1.Addon{Spec: v1.AddonSpec{AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{
 		Template: &corev1.ObjectReference{Name: "tmpl.0.1.5"},
 	}}}}
-	a3.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{
+	a3.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Version: 1,
 		Template: &corev1.ObjectReference{Name: "tmpl.0.1.5"},
 	}
 	assert.True(t, isTemplateVersionEqual(a3))
@@ -121,21 +122,21 @@ func TestIsChartVersionEqualCases(t *testing.T) {
 	a1 := &v1.Addon{Spec: v1.AddonSpec{AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{
 		Template: &corev1.ObjectReference{Name: "t"},
 	}}}}
-	a1.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{}
+	a1.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Version: 1}
 	assert.True(t, isChartVersionEqual(a1))
 
 	// chart version matches
 	a2 := &v1.Addon{Spec: v1.AddonSpec{AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{
 		ChartVersion: "1.2.3",
 	}}}}
-	a2.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{ChartVersion: "1.2.3"}
+	a2.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Version: 1, ChartVersion: "1.2.3"}
 	assert.True(t, isChartVersionEqual(a2))
 
 	// chart version differs
 	a3 := &v1.Addon{Spec: v1.AddonSpec{AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{
 		ChartVersion: "1.2.4",
 	}}}}
-	a3.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{ChartVersion: "1.2.3"}
+	a3.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Version: 1, ChartVersion: "1.2.3"}
 	assert.False(t, isChartVersionEqual(a3))
 }
 
@@ -196,6 +197,70 @@ func TestPatchErrorStatus(t *testing.T) {
 
 	_ = r.patchErrorStatus(context.Background(), addon, errors.New(strings.Repeat("x", 3*maxHelmErrorLength)))
 	assert.Len(t, addon.Status.AddonSourceStatus.HelmRepositoryStatus.Description, maxHelmErrorLength+len("..."))
+}
+
+func TestHelmErrorSummary(t *testing.T) {
+	assert.Equal(t, `Secret "db" is invalid: data[password]: Invalid value: <redacted>: a valid config key must consist of alphanumeric characters`,
+		helmErrorSummary(`Secret "db" is invalid: data[password]: Invalid value: "s3cr\"et": a valid config key must consist of alphanumeric characters`))
+	assert.Equal(t, `spec.replicas: Invalid value: <redacted>: must be greater than or equal to 0`,
+		helmErrorSummary(`spec.replicas: Invalid value: -1: must be greater than or equal to 0`))
+	assert.Equal(t, `spec.type: Unsupported value: <redacted>: supported values: "ClusterIP"`,
+		helmErrorSummary(`spec.type: Unsupported value: "Bogus": supported values: "ClusterIP"`))
+	assert.Equal(t, "template: vm/templates/a.yaml:3:5: executing at <.Values.x>: nil pointer", helmErrorSummary("template: vm/templates/a.yaml:3:5: executing at <.Values.x>: nil pointer"))
+
+	long := strings.Repeat("x", maxHelmErrorLength-1) + "é" + "tail"
+	got := helmErrorSummary(long)
+	assert.True(t, utf8.ValidString(got), "a character spanning the cut is not split")
+	assert.Equal(t, strings.Repeat("x", maxHelmErrorLength-1)+"...", got)
+}
+
+// Deleting an Addon whose first install failed removes the release helm kept for that install, and nothing else.
+func TestHelmUninstallAfterAFailedFirstInstall(t *testing.T) {
+	newRelease := func(version int, status release.Status) *release.Release {
+		return &release.Release{Name: "rel1", Namespace: "default", Version: version,
+			Info:  &release.Info{Status: status, FirstDeployed: helmtime.Now(), LastDeployed: helmtime.Now()},
+			Chart: &chart.Chart{Metadata: &chart.Metadata{Name: "rel1", Version: "1.0.0"}}, Config: map[string]interface{}{}}
+	}
+	cases := []struct {
+		name    string
+		release *release.Release
+		removed bool
+	}{
+		{name: "a failed first install", release: newRelease(1, release.StatusFailed), removed: true},
+		{name: "a first install still pending", release: newRelease(1, release.StatusPendingInstall), removed: true},
+		{name: "another release of the name", release: newRelease(3, release.StatusDeployed)},
+		{name: "no release", release: nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			addon := helmAddon("a1", "rel1")
+			addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Description: "helm chart install timed out"}
+			r := newHelmAddonController(t, addon)
+			store := storage.Init(driver.NewMemory())
+			cfg := &action.Configuration{Releases: store, KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard},
+				Capabilities: chartutil.DefaultCapabilities, Log: func(string, ...interface{}) {}}
+			if c.release != nil {
+				require.NoError(t, store.Create(c.release))
+			}
+			patches := patchAddonHelm(r, cfg)
+			defer patches.Reset()
+
+			require.NoError(t, r.helmUninstall(context.Background(), addon))
+			_, err := store.Last("rel1")
+			if c.release == nil || c.removed {
+				assert.Error(t, err, "no release is left")
+			} else {
+				assert.NoError(t, err, "a release of another install is left alone")
+				assert.Equal(t, v1.AddonPhaseType(v1.AddonDeleted), addon.Status.Phase)
+			}
+		})
+	}
+
+	never := helmAddon("a2", "rel2")
+	never.Status.AddonSourceStatus.HelmRepositoryStatus = nil
+	r := newHelmAddonController(t, never)
+	require.NoError(t, r.helmUninstall(context.Background(), never), "an Addon helm never ran for needs no cluster")
+	assert.Equal(t, v1.AddonPhaseType(v1.AddonDeleted), never.Status.Phase)
 }
 
 func TestHelmReleaseRecorded(t *testing.T) {
@@ -366,7 +431,7 @@ func helmAddon(name, releaseName string) *v1.Addon {
 		},
 		Status: v1.AddonStatus{
 			AddonSourceStatus: v1.AddonSourceStatus{
-				HelmRepositoryStatus: &v1.HelmRepositoryStatus{},
+				HelmRepositoryStatus: &v1.HelmRepositoryStatus{Version: 1},
 			},
 		},
 	}

@@ -8,16 +8,20 @@ package resource
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/release"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -395,7 +399,8 @@ func (r *AddonController) helmUninstall(ctx context.Context, addon *v1.Addon) er
 	if addon.Spec.AddonSource.HelmRepository == nil {
 		return nil
 	}
-	if !helmReleaseRecorded(addon) {
+	recorded := helmReleaseRecorded(addon)
+	if !recorded && addon.Status.AddonSourceStatus.HelmRepositoryStatus == nil {
 		addon.Status.Phase = v1.AddonDeleted
 		return nil
 	}
@@ -405,6 +410,18 @@ func (r *AddonController) helmUninstall(ctx context.Context, addon *v1.Addon) er
 			return nil
 		}
 		return err
+	}
+	if !recorded {
+		// Only an error is recorded: a first install that failed. helm may have kept that install's release, which
+		// is ours to remove; any other release of the name is left alone.
+		left, err := failedFirstInstall(actionConfig, addon.Spec.AddonSource.HelmRepository.ReleaseName)
+		if err != nil {
+			return err
+		}
+		if !left {
+			addon.Status.Phase = v1.AddonDeleted
+			return nil
+		}
 	}
 	uninstallClient := action.NewUninstall(actionConfig)
 	uninstallClient.Timeout = Timeout
@@ -418,6 +435,20 @@ func (r *AddonController) helmUninstall(ctx context.Context, addon *v1.Addon) er
 		return err
 	}
 	return nil
+}
+
+// failedFirstInstall reports whether helm keeps a release of the name that is a first install which never deployed:
+// one revision, failed or still pending install.
+func failedFirstInstall(actionConfig *action.Configuration, releaseName string) (bool, error) {
+	rel, err := action.NewStatus(actionConfig).Run(releaseName)
+	if stderrors.Is(err, driver.ErrReleaseNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return rel.Version == 1 && rel.Info != nil &&
+		(rel.Info.Status == release.StatusFailed || rel.Info.Status == release.StatusPendingInstall), nil
 }
 
 // markReleaseNotFound resets the status of an Addon whose helm release is not installed. Other conditions are kept,
@@ -497,8 +528,26 @@ func helmReleaseRecorded(addon *v1.Addon) bool {
 // maxHelmErrorLength bounds the helm error kept in the status; the full error is in the log.
 const maxHelmErrorLength = 2048
 
-// patchErrorStatus updates the addon's status to indicate an error occurred, and keeps the error as the release's
-// description until helm deploys it again.
+// quotedFieldValue matches the values Kubernetes validation errors quote ("data.password: Invalid value: ...").
+var quotedFieldValue = regexp.MustCompile(`(Invalid|Unsupported|Duplicate) value: (?:"(?:[^"\\]|\\.)*"|[^\s:,]+)`)
+
+// helmErrorSummary is a helm error as kept in the status and shown to every user who can read Addons and suites:
+// the values validation errors quote are redacted, since rendered values can hold credentials, and it is cut to
+// maxHelmErrorLength bytes at a character boundary.
+func helmErrorSummary(message string) string {
+	message = quotedFieldValue.ReplaceAllString(message, `$1 value: <redacted>`)
+	if len(message) <= maxHelmErrorLength {
+		return message
+	}
+	n := maxHelmErrorLength
+	for n > 0 && !utf8.RuneStart(message[n]) {
+		n--
+	}
+	return message[:n] + "..."
+}
+
+// patchErrorStatus updates the addon's status to indicate an error occurred, and keeps a summary of the error as the
+// release's description until helm deploys it again.
 func (r *AddonController) patchErrorStatus(ctx context.Context, addon *v1.Addon, err error) error {
 	klog.Errorf("patch Error Status: %v", err)
 	originalAddon := client.MergeFrom(addon.DeepCopy())
@@ -506,11 +555,7 @@ func (r *AddonController) patchErrorStatus(ctx context.Context, addon *v1.Addon,
 	if addon.Status.AddonSourceStatus.HelmRepositoryStatus == nil {
 		addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{}
 	}
-	message := err.Error()
-	if len(message) > maxHelmErrorLength {
-		message = message[:maxHelmErrorLength] + "..."
-	}
-	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Description = message
+	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Description = helmErrorSummary(err.Error())
 	patchErr := r.Status().Patch(ctx, addon, originalAddon)
 	if patchErr != nil {
 		klog.Errorf("Addon Failed : %v", err)

@@ -540,15 +540,63 @@ func TestSuiteFailsValuesThatDoNotRender(t *testing.T) {
 	assert.Empty(t, serviceStatus(st.suite(), "c1", "postgres").Reason, "no reason without a failure")
 }
 
+// A service that failed for another reason than a timeout waits afresh once the cause is gone.
+func TestSuiteValuesFailureDoesNotTurnIntoATimeout(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Spec.Services = suite.Spec.Services[:2]
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.reconcile()
+	st.reconcile()
+	require.Equal(t, v1.SuiteServiceInstalling, serviceStatus(st.suite(), "c1", "victoriametrics").Phase)
+
+	st.update(func(s *v1.AddonSuite) { s.Spec.Params = nil })
+	st.reconcile()
+	vm := serviceStatus(st.suite(), "c1", "victoriametrics")
+	assert.Equal(t, v1.SuiteServiceInvalidValues, vm.Reason)
+	assert.Nil(t, vm.StartedAt, "a values failure keeps no wait")
+
+	st.now = st.now.Add(suiteDefaultWaitTimeout + time.Minute)
+	st.update(func(s *v1.AddonSuite) { s.Spec.Params = map[string]string{"retention": "30"} })
+	st.reconcile()
+	vm = serviceStatus(st.suite(), "c1", "victoriametrics")
+	assert.Equal(t, v1.SuiteServiceInstalling, vm.Phase, "not failed at once for a timeout it has not had")
+	assert.True(t, st.now.Equal(vm.StartedAt.Time), "%v", vm.StartedAt)
+}
+
+// While helm reports the release failed, the version last seen deployed stands.
+func TestSuiteKeepsTheDeployedVersionWhileHelmFails(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Spec.Services = suite.Spec.Services[:1]
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.installAll()
+	require.Equal(t, "1.0.0", serviceStatus(st.suite(), "c1", "postgres").Version)
+
+	st.update(func(s *v1.AddonSuite) { s.Spec.Services[0].Chart.Version = "1.1.0" })
+	st.reconcile()
+	st.setAddonStatus("c1.dataplane.postgres", func(a *v1.Addon) {
+		a.Status.Phase = v1.AddonPhaseType(v1.AddonFailed)
+		a.Status.AddonSourceStatus.HelmRepositoryStatus.Status = v1.AddonFailed
+		a.Status.AddonSourceStatus.HelmRepositoryStatus.Template = a.Spec.AddonSource.HelmRepository.Template.DeepCopy()
+	})
+	st.reconcile()
+	pg := serviceStatus(st.suite(), "c1", "postgres")
+	assert.Equal(t, v1.SuiteServiceHelmFailed, pg.Reason)
+	assert.Equal(t, "1.0.0", pg.Version, "not the version helm failed to deploy")
+}
+
 func TestDeployedVersion(t *testing.T) {
 	deployed := func(template string) *v1.Addon {
 		a := &v1.Addon{}
-		a.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Template: &corev1.ObjectReference{Name: template}}
+		a.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Status: v1.AddonDeployed,
+			Template: &corev1.ObjectReference{Name: template}}
 		return a
 	}
 	assert.Equal(t, "1.2.0", deployedVersion(deployed("dataplane-victoriametrics.1.2.0"), "dataplane", "victoriametrics"))
 	assert.Equal(t, "0.1.0-rc.1", deployedVersion(deployed("dataplane-vm.0.1.0-rc.1"), "dataplane", "vm"))
 	assert.Empty(t, deployedVersion(deployed("other-victoriametrics.1.2.0"), "dataplane", "victoriametrics"))
+	failed := deployed("dataplane-victoriametrics.1.3.0")
+	failed.Status.AddonSourceStatus.HelmRepositoryStatus.Status = v1.AddonFailed
+	assert.Empty(t, deployedVersion(failed, "dataplane", "victoriametrics"), "the template of a release helm did not deploy")
 	assert.Empty(t, deployedVersion(&v1.Addon{}, "dataplane", "victoriametrics"))
 	assert.Empty(t, deployedVersion(nil, "dataplane", "victoriametrics"))
 }

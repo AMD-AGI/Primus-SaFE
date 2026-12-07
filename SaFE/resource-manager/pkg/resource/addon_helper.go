@@ -299,7 +299,7 @@ func shouldIgnoreUpgrade(addon *v1.Addon) bool {
 
 // isStatusReady checks if the addon status is ready for upgrade.
 func isStatusReady(addon *v1.Addon) bool {
-	if addon.Status.AddonSourceStatus.HelmRepositoryStatus == nil {
+	if !helmReleaseRecorded(addon) {
 		return true
 	}
 	status := addon.Status.AddonSourceStatus.HelmRepositoryStatus.Status
@@ -324,7 +324,7 @@ func areValuesEqual(addon *v1.Addon) bool {
 // isTemplateVersionEqual checks if template version matches.
 func isTemplateVersionEqual(addon *v1.Addon) bool {
 	// Not a template-based addon, or no release recorded yet: nothing to compare.
-	if addon.Spec.AddonSource.HelmRepository.Template == nil || addon.Status.AddonSourceStatus.HelmRepositoryStatus == nil {
+	if addon.Spec.AddonSource.HelmRepository.Template == nil || !helmReleaseRecorded(addon) {
 		return true
 	}
 	// Template-based addon whose deployed release didn't record which template
@@ -339,7 +339,7 @@ func isTemplateVersionEqual(addon *v1.Addon) bool {
 
 // isChartVersionEqual checks if chart version matches.
 func isChartVersionEqual(addon *v1.Addon) bool {
-	if addon.Spec.AddonSource.HelmRepository.Template != nil || addon.Status.AddonSourceStatus.HelmRepositoryStatus == nil {
+	if addon.Spec.AddonSource.HelmRepository.Template != nil || !helmReleaseRecorded(addon) {
 		return true
 	}
 	return addon.Spec.AddonSource.HelmRepository.ChartVersion == addon.Status.AddonSourceStatus.HelmRepositoryStatus.ChartVersion
