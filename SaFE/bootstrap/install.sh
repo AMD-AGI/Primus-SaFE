@@ -468,11 +468,11 @@ if [[ -n "$web_root_redirect" ]]; then
   sed -i '/^web:/,/^[a-z]/ s|root_redirect: .*|root_redirect: "'"$root_redirect"'"|' "$values_yaml"
 fi
 # Client id of the sandbox control plane, the act.sub of the workload assertion: sandbox_admission_actor, else the
-# client_id of the identity client Secret that the control plane Deployment agent-sandbox-system/agent-sandbox-controlplane
-# names in IDENTITY_CLIENT_ID (agent-sandbox-identity-client when there is no such Deployment). With an actor, sandbox
-# admission is on with the chart's assertion fields (charts/primus-safe/examples/agentsandbox-admission.yaml);
-# sandbox_admission_enabled=false turns it off. Without one (no such Secret, or a Deployment that names none) it stays
-# off. A Deployment or Secret that cannot be read stops here, so an account without access never turns admission off;
+# value of the identity client Secret key that the control plane Deployment agent-sandbox-system/agent-sandbox-controlplane
+# names in IDENTITY_CLIENT_ID (agent-sandbox-identity-client and client_id when there is no such Deployment). With an
+# actor, sandbox admission is on with the chart's assertion fields (charts/primus-safe/examples/agentsandbox-admission.yaml);
+# sandbox_admission_enabled=false turns it off. Without one (no such Secret, a Deployment that names none, or a Secret
+# without that key, which prints a warning) it stays off. A Deployment or Secret that cannot be read stops here, so an account without access never turns admission off;
 # a console deployment reads them with the rights of cd-installer-rbac-sandbox.yaml. The key set URL and the issuer
 # are the cluster host and are not set here.
 
@@ -488,15 +488,23 @@ admission_read_failed() {
 admission_actor="${sandbox_admission_actor:-}"
 if [[ -z "$admission_actor" && "${sandbox_admission_enabled:-}" != "false" ]]; then
   admission_secret="agent-sandbox-identity-client"
-  if admission_out=$(kubectl -n agent-sandbox-system get deployment agent-sandbox-controlplane -o go-template='{{range .spec.template.spec.containers}}{{range .env}}{{if eq .name "IDENTITY_CLIENT_ID"}}{{with .valueFrom}}{{with .secretKeyRef}}{{.name}}{{end}}{{end}}{{end}}{{end}}{{end}}' 2>&1); then
-    admission_secret="$admission_out"
+  admission_key="client_id"
+  if admission_out=$(kubectl -n agent-sandbox-system get deployment agent-sandbox-controlplane -o go-template='{{range .spec.template.spec.containers}}{{range .env}}{{if eq .name "IDENTITY_CLIENT_ID"}}{{with .valueFrom}}{{with .secretKeyRef}}{{.name}} {{.key}}{{end}}{{end}}{{end}}{{end}}{{end}}' 2>&1); then
+    read -r admission_secret admission_key <<<"$admission_out" || true
   elif [[ "$admission_out" != *"(NotFound)"* ]]; then
     admission_read_failed "agent-sandbox-system/agent-sandbox-controlplane" "$admission_out"
   fi
+  if [[ -n "$admission_secret" && ! "$admission_key" =~ ^[-._A-Za-z0-9]+$ ]]; then
+    echo "Warning: IDENTITY_CLIENT_ID of agent-sandbox-system/agent-sandbox-controlplane names no Secret key; sandbox admission stays off" >&2
+    admission_secret=""
+  fi
   if [[ -n "$admission_secret" ]]; then
     if admission_out=$(kubectl -n agent-sandbox-system get secret "$admission_secret" \
-      -o go-template='{{if .data.client_id}}{{.data.client_id | base64decode}}{{end}}' 2>&1); then
+      -o go-template="{{with .data}}{{with index . \"$admission_key\"}}{{base64decode .}}{{end}}{{end}}" 2>&1); then
       admission_actor="$admission_out"
+      if [[ -z "$admission_actor" ]]; then
+        echo "Warning: Secret agent-sandbox-system/$admission_secret has no $admission_key; sandbox admission stays off" >&2
+      fi
     elif [[ "$admission_out" != *"(NotFound)"* ]]; then
       admission_read_failed "agent-sandbox-system/$admission_secret" "$admission_out"
     fi

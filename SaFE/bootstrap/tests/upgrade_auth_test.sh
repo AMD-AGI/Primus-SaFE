@@ -10,19 +10,22 @@
 #
 # The stand-in `helm upgrade` runs the real `helm template` with the same chart and values files
 # instead of installing, and the stand-in `kubectl` only records its calls, so a refused upgrade is
-# seen to leave the cluster alone (no helm upgrade, no kubectl call at all).
+# seen to leave the cluster alone (no helm upgrade, no kubectl call at all). It answers the reads of the
+# sandbox control plane Deployment and identity Secret by running the script's template on fixtures with the
+# real kubectl, offline.
 #
-# Needs helm and jq. Usage: bootstrap/tests/upgrade_auth_test.sh
+# Needs helm, jq and kubectl. Usage: bootstrap/tests/upgrade_auth_test.sh
 
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SAFE_DIR="$(cd "$HERE/../.." && pwd)"
-for tool in helm jq; do
+for tool in helm jq kubectl; do
   command -v "$tool" > /dev/null || { echo "$tool is required" >&2; exit 2; }
 done
 REAL_HELM="$(command -v helm)"
-export REAL_HELM
+REAL_KUBECTL="$(command -v kubectl)"
+export REAL_HELM REAL_KUBECTL
 
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
@@ -111,18 +114,51 @@ EOF
 # FAKE_SANDBOX_CLIENT_ID is the client_id of the sandbox control plane identity Secret; unset, the Secret is missing.
 # FAKE_SANDBOX_SECRET_FORBIDDEN refuses the read of that Secret.
 # FAKE_SANDBOX_SECRET_NAME names that Secret; unset, agent-sandbox-identity-client.
-# FAKE_CONTROLPLANE_SECRET_REF is the Secret the control plane Deployment names in IDENTITY_CLIENT_ID: "-" names
-# none, "forbidden" refuses the read; unset, the Deployment is missing.
+# FAKE_SANDBOX_SECRET_KEY is the key of that Secret that holds the client id; unset, client_id.
+# FAKE_CONTROLPLANE_SECRET_REF is the <secret>[:<key>] the control plane Deployment names in IDENTITY_CLIENT_ID
+# (key client_id by default): "-" names none, "forbidden" refuses the read; unset, the Deployment is missing.
 cat > "$W/bin/kubectl" <<'EOF'
 #!/bin/bash
 echo "kubectl $*" >> "$FAKE_LOG"
+# render <fixture>: prints the fixture through the -o argument of this call, as the API server's object would be.
+render() {
+  local args=("${ARGS[@]}") i
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    if [[ "${args[i]}" == "-o" ]]; then
+      KUBECONFIG=/dev/null exec "$REAL_KUBECTL" label --local --dry-run=client -f "$1" fake=1 -o "${args[i + 1]}"
+    fi
+  done
+  exit 1
+}
+ARGS=("$@")
 if [[ " $* " == *" get deployment agent-sandbox-controlplane "* ]]; then
   case "${FAKE_CONTROLPLANE_SECRET_REF:-}" in
     "") echo 'Error from server (NotFound): deployments.apps "agent-sandbox-controlplane" not found' >&2; exit 1 ;;
     forbidden) echo 'Error from server (Forbidden): deployments.apps "agent-sandbox-controlplane" is forbidden' >&2; exit 1 ;;
-    -) exit 0 ;;
-    *) printf '%s' "$FAKE_CONTROLPLANE_SECRET_REF"; exit 0 ;;
+    -) env_entry='{name: IDENTITY_CLIENT_ID, value: literal}' ;;
+    *:*) env_entry="{name: IDENTITY_CLIENT_ID, valueFrom: {secretKeyRef: {name: ${FAKE_CONTROLPLANE_SECRET_REF%%:*}, key: ${FAKE_CONTROLPLANE_SECRET_REF#*:}}}}" ;;
+    *) env_entry="{name: IDENTITY_CLIENT_ID, valueFrom: {secretKeyRef: {name: $FAKE_CONTROLPLANE_SECRET_REF, key: client_id}}}" ;;
   esac
+  cat > "$FAKE_OUT/controlplane.yaml" <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: agent-sandbox-controlplane, namespace: agent-sandbox-system}
+spec:
+  selector: {matchLabels: {app: controlplane}}
+  template:
+    metadata: {labels: {app: controlplane}}
+    spec:
+      containers:
+      - name: sidecar
+        image: sidecar
+        env: [{name: IDENTITY_CLIENT_ID, value: other-container}]
+      - name: controlplane
+        image: controlplane
+        env:
+        - {name: IDENTITY_INTROSPECT_URL, value: https://idp.example.com}
+        - $env_entry
+YAML
+  render "$FAKE_OUT/controlplane.yaml"
 fi
 if [[ " $* " == *" get secret "* && " $* " != *" get secret ${FAKE_SANDBOX_SECRET_NAME:-agent-sandbox-identity-client} "* ]]; then
   echo 'Error from server (NotFound): secrets not found' >&2
@@ -137,8 +173,15 @@ if [[ " $* " == *" get secret ${FAKE_SANDBOX_SECRET_NAME:-agent-sandbox-identity
     echo 'Error from server (NotFound): secrets "agent-sandbox-identity-client" not found' >&2
     exit 1
   fi
-  printf '%s' "$FAKE_SANDBOX_CLIENT_ID"
-  exit 0
+  cat > "$FAKE_OUT/identity-secret.yaml" <<YAML
+apiVersion: v1
+kind: Secret
+metadata: {name: ${FAKE_SANDBOX_SECRET_NAME:-agent-sandbox-identity-client}, namespace: agent-sandbox-system}
+data:
+  ${FAKE_SANDBOX_SECRET_KEY:-client_id}: $(python3 -c 'import base64, sys; print(base64.b64encode(sys.argv[1].encode()).decode())' "$FAKE_SANDBOX_CLIENT_ID")
+  client_secret: c2VjcmV0
+YAML
+  render "$FAKE_OUT/identity-secret.yaml"
 fi
 if [[ "$1 $2" == "get ingress" && -n "${FAKE_INGRESS_OWNER:-}" ]]; then
   echo "$FAKE_INGRESS_OWNER"
@@ -926,7 +969,17 @@ expect "sandbox admission no identity client: no secret read" bash -c '! grep -q
 FAKE_CONTROLPLANE_SECRET_REF=forbidden
 run_upgrade "" ""
 expect "sandbox admission deployment refused: stopped" upgrade_stopped
-unset FAKE_SANDBOX_CLIENT_ID FAKE_SANDBOX_SECRET_NAME FAKE_CONTROLPLANE_SECRET_REF
+# The Deployment names the key of the client id too; a Secret without that key keeps admission off and says so.
+export FAKE_CONTROLPLANE_SECRET_REF=claw-identity:id FAKE_SANDBOX_SECRET_KEY=id
+run_upgrade "" ""
+expect "sandbox admission renamed key: applied" applied
+expect "sandbox admission renamed key: actor" admission_has 'actor: "svc-renamed"'
+FAKE_SANDBOX_SECRET_KEY=client_id
+run_upgrade "" ""
+expect "sandbox admission missing key: applied" applied
+expect "sandbox admission missing key: stays off" admission_has 'enabled: false'
+expect "sandbox admission missing key: warns" grep -q 'Secret agent-sandbox-system/claw-identity has no id' "$OUT/log"
+unset FAKE_SANDBOX_CLIENT_ID FAKE_SANDBOX_SECRET_NAME FAKE_SANDBOX_SECRET_KEY FAKE_CONTROLPLANE_SECRET_REF
 
 # The chart reads enabled as a string too, and a change of the webhooks config rolls the webhooks pods.
 chart_admission() { "$REAL_HELM" template t "$W/charts/primus-safe" -n primus-safe "$@" > "$W/chart.yaml"; }
