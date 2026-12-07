@@ -436,13 +436,26 @@ spec:
                             type: string
                           phase:
                             type: string
+                          reason:
+                            description: Reason says why the service failed; set only
+                              while the phase is Failed.
+                            enum:
+                            - NameConflict
+                            - ReleaseConflict
+                            - HelmFailed
+                            - Timeout
+                            - InvalidValues
+                            type: string
                           startedAt:
                             description: StartedAt is when the current install, upgrade
                               or wait began.
                             format: date-time
                             type: string
                           version:
-                            description: Version of the chart installed on this cluster.
+                            description: |-
+                              Version of the chart helm deployed on this cluster, from the AddonTemplate the Addon was last deployed from;
+                              empty before the first deployment. During an upgrade it is the previous version until helm deploys the new
+                              one; the target is the service's chart.version.
                             type: string
                         required:
                         - name

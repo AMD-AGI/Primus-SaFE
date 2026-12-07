@@ -18,11 +18,15 @@ type SuiteServiceStatusApplyConfiguration struct {
 	Phase *amdv1.SuiteServicePhase `json:"phase,omitempty"`
 	// Addon generated for the service on this cluster.
 	Addon *string `json:"addon,omitempty"`
-	// Version of the chart installed on this cluster.
+	// Version of the chart helm deployed on this cluster, from the AddonTemplate the Addon was last deployed from;
+	// empty before the first deployment. During an upgrade it is the previous version until helm deploys the new
+	// one; the target is the service's chart.version.
 	Version *string `json:"version,omitempty"`
 	// Healthy is taken from the Addon's Healthy condition; nil until the Addon reports it.
-	Healthy *bool   `json:"healthy,omitempty"`
-	Message *string `json:"message,omitempty"`
+	Healthy *bool `json:"healthy,omitempty"`
+	// Reason says why the service failed; set only while the phase is Failed.
+	Reason  *amdv1.SuiteServiceReason `json:"reason,omitempty"`
+	Message *string                   `json:"message,omitempty"`
 	// StartedAt is when the current install, upgrade or wait began.
 	StartedAt  *metav1.Time `json:"startedAt,omitempty"`
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
@@ -71,6 +75,14 @@ func (b *SuiteServiceStatusApplyConfiguration) WithVersion(value string) *SuiteS
 // If called multiple times, the Healthy field is set to the value of the last call.
 func (b *SuiteServiceStatusApplyConfiguration) WithHealthy(value bool) *SuiteServiceStatusApplyConfiguration {
 	b.Healthy = &value
+	return b
+}
+
+// WithReason sets the Reason field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Reason field is set to the value of the last call.
+func (b *SuiteServiceStatusApplyConfiguration) WithReason(value amdv1.SuiteServiceReason) *SuiteServiceStatusApplyConfiguration {
+	b.Reason = &value
 	return b
 }
 
