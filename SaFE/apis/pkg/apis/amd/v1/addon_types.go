@@ -27,6 +27,9 @@ const (
 	// AddonHealthyReasonNoWorkloads is set, with status Unknown, when the release manifest has no Pod or workload and
 	// no Service declaring a health check, so there is nothing to probe.
 	AddonHealthyReasonNoWorkloads = "NoWorkloads"
+	// AddonHealthyReasonNotDeployed is set, with status Unknown, on an Addon whose current spec helm has not deployed
+	// (installing, upgrading or failed): what was probed before no longer holds.
+	AddonHealthyReasonNotDeployed = "NotDeployed"
 )
 
 type AddonPhaseType string

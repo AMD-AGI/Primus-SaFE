@@ -459,6 +459,8 @@ const (
 	// AddonHealthPortAnnotation (the Service's first port when absent). Any 2xx answer counts as healthy.
 	AddonHealthPathAnnotation = AddonPrefix + "health-path"
 	AddonHealthPortAnnotation = AddonPrefix + "health-port"
+	// The scheme the health path is called with: http (the default) or https.
+	AddonHealthSchemeAnnotation = AddonPrefix + "health-scheme"
 
 	// model
 	ModelPrefix              = PrimusSafePrefix + "model."

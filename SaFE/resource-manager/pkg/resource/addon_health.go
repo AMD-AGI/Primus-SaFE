@@ -51,7 +51,7 @@ type addonChecker interface {
 }
 
 // healthCaller GETs the health path of a Service on a port.
-type healthCaller func(ctx context.Context, namespace, service, port, path string) error
+type healthCaller func(ctx context.Context, namespace, service, scheme, port, path string) error
 
 // checkRelease probes the objects of the release manifest helm deployed, with the cluster's client factory, the
 // credentials the Addon controller installs with.
@@ -64,10 +64,10 @@ func (p *dataPlaneProber) checkRelease(ctx context.Context, cluster *v1.Cluster,
 	if err != nil {
 		return unreachable(err)
 	}
-	call := func(ctx context.Context, namespace, service, port, path string) error {
+	call := func(ctx context.Context, namespace, service, scheme, port, path string) error {
 		ctx, cancel := context.WithTimeout(ctx, healthCallTimeout)
 		defer cancel()
-		return p.callHealth(ctx, factory.ClientSet(), namespace, service, port, path)
+		return p.callHealth(ctx, factory.ClientSet(), namespace, service, scheme, port, path)
 	}
 	return checkObjects(ctx, newReadyChecker(factory), resources, call)
 }
@@ -95,7 +95,7 @@ func checkObjects(ctx context.Context, checker readyChecker, resources []*resour
 		}
 		svc, err := serviceOf(info)
 		if err != nil {
-			return healthResult{status: metav1.ConditionFalse, reason: v1.AddonHealthyReasonHealthCheckFailed, message: err.Error()}
+			return checkFailed(err.Error())
 		}
 		path := v1.GetAnnotation(svc, v1.AddonHealthPathAnnotation)
 		if path == "" {
@@ -103,9 +103,27 @@ func checkObjects(ctx context.Context, checker readyChecker, resources []*resour
 		}
 		found++
 		port := healthPort(svc)
-		if err = call(ctx, info.Namespace, info.Name, port, path); err != nil {
-			return healthResult{status: metav1.ConditionFalse, reason: v1.AddonHealthyReasonHealthCheckFailed,
-				message: fmt.Sprintf("service %s, port %s, %s: %v", info.Name, port, path, err)}
+		if port == "" {
+			return checkFailed(fmt.Sprintf("service %s declares a health path but has no port", info.Name))
+		}
+		scheme := v1.GetAnnotation(svc, v1.AddonHealthSchemeAnnotation)
+		switch scheme {
+		case "":
+			scheme = "http"
+		case "http", "https":
+		default:
+			return checkFailed(fmt.Sprintf("service %s: %s must be http or https, not %q", info.Name, v1.AddonHealthSchemeAnnotation, scheme))
+		}
+		if err = call(ctx, info.Namespace, info.Name, scheme, port, path); err != nil {
+			if ctx.Err() != nil {
+				// The probe as a whole ran out of time, which says nothing about this service.
+				return unreachable(fmt.Errorf("the probe ran out of time at service %s: %w", info.Name, ctx.Err()))
+			}
+			where := path
+			if scheme == "https" {
+				where = "https " + path
+			}
+			return checkFailed(fmt.Sprintf("service %s, port %s, %s: %v", info.Name, port, where, err))
 		}
 	}
 	if found == 0 {
@@ -148,6 +166,10 @@ func healthPort(svc *corev1.Service) string {
 
 func unreachable(err error) healthResult {
 	return healthResult{status: metav1.ConditionUnknown, reason: v1.AddonHealthyReasonClusterUnreachable, message: err.Error()}
+}
+
+func checkFailed(message string) healthResult {
+	return healthResult{status: metav1.ConditionFalse, reason: v1.AddonHealthyReasonHealthCheckFailed, message: message}
 }
 
 // addonHealthProber probes every running Addon every addonProbeInterval and keeps its Healthy condition, the
@@ -208,6 +230,7 @@ func (p *addonHealthProber) probeAll(ctx context.Context) {
 	for i := range addons.Items {
 		addon := &addons.Items[i]
 		if !probeable(addon) {
+			p.forgetHealth(ctx, addon)
 			continue
 		}
 		live[addon.UID] = true
@@ -222,15 +245,46 @@ func (p *addonHealthProber) probeAll(ctx context.Context) {
 	p.forgetExcept(addons, live)
 }
 
-// probeable reports whether helm has deployed the Addon, so there is something to probe.
+// probeable reports whether helm has deployed the Addon's current spec, so what a probe finds is about that spec.
+// While an upgrade runs the phase can stay running with the previous release, so the deployed template and values
+// must be the spec's too.
 func probeable(addon *v1.Addon) bool {
-	return addon.DeletionTimestamp.IsZero() && addon.Spec.Cluster != nil &&
-		addon.Spec.AddonSource.HelmRepository != nil && addon.Status.Phase == v1.AddonRunning
+	h, hs := addon.Spec.AddonSource.HelmRepository, addon.Status.AddonSourceStatus.HelmRepositoryStatus
+	return helmAddonOnCluster(addon) && addon.Status.Phase == v1.AddonRunning && hs != nil &&
+		(h.Template == nil || hs.Template != nil && hs.Template.Name == h.Template.Name) && h.Values == hs.Values
+}
+
+// helmAddonOnCluster reports whether the Addon installs a helm release on a named cluster, the Addons the prober
+// keeps the Healthy condition of.
+func helmAddonOnCluster(addon *v1.Addon) bool {
+	return addon.DeletionTimestamp.IsZero() && addon.Spec.Cluster != nil && addon.Spec.Cluster.Name != "" &&
+		addon.Spec.AddonSource.HelmRepository != nil
+}
+
+// forgetHealth sets the Healthy condition of an Addon whose current spec helm has not deployed to Unknown, so a True
+// or False from before is not taken as current. It makes no event: an upgrade passes through this on every change.
+func (p *addonHealthProber) forgetHealth(ctx context.Context, addon *v1.Addon) {
+	if !helmAddonOnCluster(addon) {
+		return
+	}
+	c := meta.FindStatusCondition(addon.Status.Conditions, v1.AddonConditionHealthy)
+	if c == nil || c.Status == metav1.ConditionUnknown {
+		return
+	}
+	patch := client.MergeFromWithOptions(addon.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	addon.SetHealthy(metav1.ConditionUnknown, v1.AddonHealthyReasonNotDeployed,
+		fmt.Sprintf("helm has not deployed the current spec (phase %q)", addon.Status.Phase))
+	if err := p.Status().Patch(ctx, addon, patch); err != nil {
+		klog.V(1).Infof("[addon-health] addon %s: reset Healthy, retried next round: %v", addon.Name, err)
+	}
 }
 
 func (p *addonHealthProber) probeAddon(ctx context.Context, addon *v1.Addon) {
 	var res healthResult
 	cluster, err := getAdminCluster(ctx, p.Client, addon.Spec.Cluster.Name)
+	if err == nil && cluster == nil {
+		err = fmt.Errorf("not found")
+	}
 	if err != nil {
 		res = unreachable(fmt.Errorf("read Cluster %s: %w", addon.Spec.Cluster.Name, err))
 	} else {

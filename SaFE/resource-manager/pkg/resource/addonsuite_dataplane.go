@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 
@@ -64,7 +65,7 @@ type dataPlaneProber struct {
 	getters map[string]*RESTClientGetter
 
 	// callHealth GETs a Service's health path through the data-plane apiserver's service proxy.
-	callHealth func(ctx context.Context, kube kubernetes.Interface, namespace, service, port, path string) error
+	callHealth func(ctx context.Context, kube kubernetes.Interface, namespace, service, scheme, port, path string) error
 }
 
 func newDataPlaneProber() *dataPlaneProber {
@@ -72,8 +73,8 @@ func newDataPlaneProber() *dataPlaneProber {
 		callHealth: proxyGetHealth}
 }
 
-func proxyGetHealth(ctx context.Context, kube kubernetes.Interface, namespace, service, port, path string) error {
-	_, err := kube.CoreV1().Services(namespace).ProxyGet("http", service, port, path, nil).DoRaw(ctx)
+func proxyGetHealth(ctx context.Context, kube kubernetes.Interface, namespace, service, scheme, port, path string) error {
+	_, err := kube.CoreV1().Services(namespace).ProxyGet(scheme, service, port, path, nil).DoRaw(ctx)
 	return err
 }
 
@@ -145,6 +146,11 @@ func releaseNotFoundMessage(namespace, release string) string {
 func newReadyChecker(factory *commonclient.ClientFactory) readyChecker {
 	checker := kube.NewReadyChecker(factory.ClientSet(), klog.V(4).Infof, kube.CheckJobs(true), kube.PausedAsReady(true))
 	return &checker
+}
+
+// waitsByDefault reports whether the targets cover the default kinds, the ones the Addon health probe checks.
+func waitsByDefault(targets []v1.SuiteWaitTarget) bool {
+	return maps.Equal(wantedKinds(targets), wantedKinds(nil))
 }
 
 // wantedKinds is the set of kinds the given targets cover.

@@ -56,8 +56,8 @@ type healthCalls struct {
 	fail map[string]error
 }
 
-func (h *healthCalls) call(_ context.Context, namespace, service, port, path string) error {
-	h.made = append(h.made, namespace+"/"+service+":"+port+path)
+func (h *healthCalls) call(_ context.Context, namespace, service, scheme, port, path string) error {
+	h.made = append(h.made, scheme+"://"+namespace+"/"+service+":"+port+path)
 	return h.fail[service]
 }
 
@@ -92,19 +92,44 @@ func TestCheckObjects(t *testing.T) {
 			manifestService("unnamed", withPath("/health"), corev1.ServicePort{Port: 8482}),
 		},
 		want:  healthy,
-		calls: []string{"ns/vmselect:http/health", "ns/vminsert:8480/ready", "ns/unnamed:8482/health"},
+		calls: []string{"http://ns/vmselect:http/health", "http://ns/vminsert:8480/ready", "http://ns/unnamed:8482/health"},
 	}, {
 		name:      "a failing health check",
 		resources: []*resource.Info{releaseObject("Deployment", "vm"), manifestService("vmselect", withPath("/health"), http)},
 		fail:      map[string]error{"vmselect": errors.New("the server is currently unable to handle the request")},
 		want: healthResult{status: metav1.ConditionFalse, reason: v1.AddonHealthyReasonHealthCheckFailed,
 			message: "service vmselect, port http, /health: the server is currently unable to handle the request"},
-		calls: []string{"ns/vmselect:http/health"},
+		calls: []string{"http://ns/vmselect:http/health"},
 	}, {
 		name:      "a health check alone",
 		resources: []*resource.Info{manifestService("gateway", withPath("/healthz"), http)},
 		want:      healthy,
-		calls:     []string{"ns/gateway:http/healthz"},
+		calls:     []string{"http://ns/gateway:http/healthz"},
+	}, {
+		name: "a health check over https",
+		resources: []*resource.Info{manifestService("opensearch",
+			map[string]string{v1.AddonHealthPathAnnotation: "/_cluster/health", v1.AddonHealthSchemeAnnotation: "https"}, http)},
+		want:  healthy,
+		calls: []string{"https://ns/opensearch:http/_cluster/health"},
+	}, {
+		name: "an https health check failing",
+		resources: []*resource.Info{manifestService("opensearch",
+			map[string]string{v1.AddonHealthPathAnnotation: "/_cluster/health", v1.AddonHealthSchemeAnnotation: "https"}, http)},
+		fail: map[string]error{"opensearch": errors.New("503")},
+		want: healthResult{status: metav1.ConditionFalse, reason: v1.AddonHealthyReasonHealthCheckFailed,
+			message: "service opensearch, port http, https /_cluster/health: 503"},
+		calls: []string{"https://ns/opensearch:http/_cluster/health"},
+	}, {
+		name: "an unknown scheme",
+		resources: []*resource.Info{manifestService("vmselect",
+			map[string]string{v1.AddonHealthPathAnnotation: "/health", v1.AddonHealthSchemeAnnotation: "grpc"}, http)},
+		want: healthResult{status: metav1.ConditionFalse, reason: v1.AddonHealthyReasonHealthCheckFailed,
+			message: `service vmselect: primus-safe.addon.health-scheme must be http or https, not "grpc"`},
+	}, {
+		name:      "a health path without a port",
+		resources: []*resource.Info{manifestService("headless", withPath("/health"))},
+		want: healthResult{status: metav1.ConditionFalse, reason: v1.AddonHealthyReasonHealthCheckFailed,
+			message: "service headless declares a health path but has no port"},
 	}, {
 		name:      "nothing to probe",
 		resources: []*resource.Info{releaseObject("ConfigMap", "cfg"), manifestService("vmstorage", nil, http)},
@@ -167,13 +192,13 @@ func TestProxyGetHealth(t *testing.T) {
 		}
 		return true, proxyResponse{}, nil
 	})
-	require.NoError(t, proxyGetHealth(context.Background(), fake, "ns", "vm", "http", "/healthz"))
+	require.NoError(t, proxyGetHealth(context.Background(), fake, "ns", "vm", "https", "http", "/healthz"))
 	assert.Equal(t, "ns", got.GetNamespace())
 	assert.Equal(t, "vm", got.GetName())
 	assert.Equal(t, "http", got.GetPort())
-	assert.Equal(t, "http", got.GetScheme())
+	assert.Equal(t, "https", got.GetScheme())
 	assert.Equal(t, "/healthz", got.GetPath())
-	assert.EqualError(t, proxyGetHealth(context.Background(), fake, "ns", "vm", "http", "/broken"), "503")
+	assert.EqualError(t, proxyGetHealth(context.Background(), fake, "ns", "vm", "http", "http", "/broken"), "503")
 }
 
 func TestHealthPortWithoutPorts(t *testing.T) {
@@ -201,13 +226,91 @@ func (c *scriptedChecker) then(results ...healthResult) {
 	c.results, c.calls = results, 0
 }
 
+// healthTestAddon is an Addon helm has deployed at its current spec, in the given phase.
 func healthTestAddon(name string, phase v1.AddonPhaseType) *v1.Addon {
+	template := &corev1.ObjectReference{Name: "dp-vm.0.1.0"}
 	a := &v1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name)}, Spec: v1.AddonSpec{
-		Cluster:     &corev1.ObjectReference{Name: "c1"},
-		AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{ReleaseName: "vm", Namespace: "ns"}},
+		Cluster: &corev1.ObjectReference{Name: "c1"},
+		AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{ReleaseName: "vm", Namespace: "ns",
+			Template: template, Values: "replicas: 1"}},
 	}}
 	a.Status.Phase = phase
+	a.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Template: template.DeepCopy(), Values: "replicas: 1"}
 	return a
+}
+
+func TestCheckObjectsRunningOutOfTime(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	resources := []*resource.Info{
+		manifestService("vmselect", map[string]string{v1.AddonHealthPathAnnotation: "/health"}, corev1.ServicePort{Name: "http"}),
+	}
+	got := checkObjects(ctx, &notReady{}, resources, func(context.Context, string, string, string, string, string) error {
+		cancel()
+		return context.Canceled
+	})
+	assert.Equal(t, metav1.ConditionUnknown, got.status, "the probe running out of time says nothing about the service")
+	assert.Equal(t, v1.AddonHealthyReasonClusterUnreachable, got.reason)
+	assert.Contains(t, got.message, "the probe ran out of time at service vmselect")
+}
+
+func TestProbeable(t *testing.T) {
+	assert.True(t, probeable(healthTestAddon("a", v1.AddonRunning)))
+	assert.False(t, probeable(healthTestAddon("a", v1.AddonError)))
+
+	upgrading := healthTestAddon("a", v1.AddonRunning)
+	upgrading.Spec.AddonSource.HelmRepository.Values = "replicas: 2"
+	assert.False(t, probeable(upgrading), "the release still running is the previous spec's")
+	upgrading = healthTestAddon("a", v1.AddonRunning)
+	upgrading.Spec.AddonSource.HelmRepository.Template = &corev1.ObjectReference{Name: "dp-vm.0.2.0"}
+	assert.False(t, probeable(upgrading))
+
+	noTemplate := healthTestAddon("a", v1.AddonRunning)
+	noTemplate.Spec.AddonSource.HelmRepository.Template = nil
+	assert.True(t, probeable(noTemplate), "an Addon installed without a template is compared by values")
+
+	noName := healthTestAddon("a", v1.AddonRunning)
+	noName.Spec.Cluster = &corev1.ObjectReference{}
+	assert.False(t, probeable(noName), "a cluster reference without a name is not probed")
+	notDeployed := healthTestAddon("a", v1.AddonRunning)
+	notDeployed.Status.AddonSourceStatus.HelmRepositoryStatus = nil
+	assert.False(t, probeable(notDeployed))
+}
+
+// An Addon that leaves running, or whose spec changes, loses the health found for what was deployed before.
+func TestHealthProberForgetsHealthOfAnAddonNotDeployed(t *testing.T) {
+	scheme, err := genMockScheme()
+	require.NoError(t, err)
+	failed := healthTestAddon("c1.dp.vm", v1.AddonError)
+	failed.Generation = 2
+	failed.SetHealthy(metav1.ConditionTrue, v1.AddonHealthyReasonHealthy, "")
+	upgrading := healthTestAddon("c1.dp.pg", v1.AddonRunning)
+	upgrading.Generation = 3
+	upgrading.SetHealthy(metav1.ConditionFalse, v1.AddonHealthyReasonWorkloadsNotReady, "pod pg-0 is not ready")
+	upgrading.Spec.AddonSource.HelmRepository.Values = "replicas: 2"
+	unknown := healthTestAddon("c1.dp.os", v1.AddonPhaseType(""))
+	unknown.SetHealthy(metav1.ConditionUnknown, v1.AddonHealthyReasonReleaseNotFound, "helm has no release")
+	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1.Addon{}).
+		WithObjects(&v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1"}}, failed, upgrading, unknown).Build()
+	checker := &scriptedChecker{results: []healthResult{{status: metav1.ConditionTrue, reason: v1.AddonHealthyReasonHealthy}}}
+	recorder := record.NewFakeRecorder(10)
+	p := newAddonHealthProber(cl, recorder)
+	p.checker = checker
+
+	p.probeAll(context.Background())
+	condition := func(name string) *metav1.Condition {
+		a := &v1.Addon{}
+		require.NoError(t, cl.Get(context.Background(), types.NamespacedName{Name: name}, a))
+		return meta.FindStatusCondition(a.Status.Conditions, v1.AddonConditionHealthy)
+	}
+	for _, name := range []string{"c1.dp.vm", "c1.dp.pg"} {
+		c := condition(name)
+		assert.Equal(t, metav1.ConditionUnknown, c.Status, name)
+		assert.Equal(t, v1.AddonHealthyReasonNotDeployed, c.Reason, name)
+	}
+	assert.Equal(t, v1.AddonHealthyReasonReleaseNotFound, condition("c1.dp.os").Reason, "an Unknown condition is left as it is")
+	assert.Equal(t, 0, checker.calls, "nothing here is probed")
+	assert.Empty(t, recorder.Events, "forgetting makes no event")
 }
 
 func TestHealthProberSettlesAndReports(t *testing.T) {
