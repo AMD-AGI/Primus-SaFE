@@ -1387,9 +1387,11 @@ func scaleReservationKey(userID, workspaceID, name string) string {
 // validateTimeout rejects a timeout above the qos ceiling for the workload's workspace scope.
 // It runs on create. A timeout change on update is authorized by the apiserver. A workload the
 // apiserver marked with WorkloadRuntimeExtendedByAnnotation, which no request can set, was
-// authorized for workload/long-runtime and may have any timeout.
+// authorized for workload/long-runtime and may have any timeout. The timeout of a workload from
+// the sandbox control plane is checked by checkRuntimeExtension, on create and on update.
 func (v *WorkloadValidator) validateTimeout(ctx context.Context, workload *v1.Workload) error {
-	if v1.GetAnnotation(workload, v1.WorkloadRuntimeExtendedByAnnotation) != "" {
+	if v1.GetAnnotation(workload, v1.WorkloadRuntimeExtendedByAnnotation) != "" ||
+		ctx.Value(sandboxRuntimeCheckedKey{}) != nil {
 		return nil
 	}
 	workspace, _ := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
@@ -1433,6 +1435,9 @@ func (v *WorkloadValidator) Handle(ctx context.Context, req admission.Request) a
 		}
 		if err = v.validateSandboxIdentity(ctx, req, workload, nil); err != nil {
 			break
+		}
+		if isSandboxCreator(req) {
+			ctx = context.WithValue(ctx, sandboxRuntimeCheckedKey{}, true)
 		}
 		err = v.validateOnCreation(ctx, workload)
 	case admissionv1.Update:

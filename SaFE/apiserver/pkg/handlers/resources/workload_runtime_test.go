@@ -170,6 +170,39 @@ func TestWorkloadTimeoutCreateAboveQosLimit(t *testing.T) {
 	assert.Empty(t, v1.GetAnnotation(workload, v1.WorkloadRuntimeExtendedByAnnotation))
 }
 
+// An important user of a workspace holds workload/long-runtime there through the important-user role,
+// so it may create and extend a workload past the qos limit; a plain member may not.
+func TestImportantUserMayExceedQosLimit(t *testing.T) {
+	f := newRuntimeFixture(t)
+	important := &v1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: "important-user", Labels: map[string]string{v1.UserIdLabel: "important-user"}},
+		Spec:       v1.UserSpec{Type: v1.DefaultUserType, Roles: []v1.UserRole{v1.DefaultRole}},
+	}
+	commonuser.AddWorkspace(important, "ws1")
+	commonuser.AddImportantWorkspace(important, "ws1")
+	require.NoError(t, f.cli.Create(t.Context(), important))
+
+	requestUser, roles := f.roles(t, important.Name)
+	workload := runtimeWorkload(5 * 3600)
+	cond, err := f.h.authWorkloadCreateRuntime(f.ctx(important.Name, "", ""), workload, requestUser, roles)
+	require.NoError(t, err)
+	require.NotNil(t, cond)
+	assert.Equal(t, important.Name, v1.GetAnnotation(workload, v1.WorkloadRuntimeExtendedByAnnotation))
+
+	workload = runtimeWorkload(3600)
+	workload.Labels[v1.UserIdLabel] = important.Name
+	timeout := 6 * 3600
+	change, err := f.h.authWorkloadUpdate(f.ctx(important.Name, workload.Name, ""), workload, requestUser, roles,
+		&view.PatchWorkloadRequest{Timeout: &timeout})
+	require.NoError(t, err)
+	require.NotNil(t, change)
+	assert.Equal(t, important.Name, change.extendedBy)
+
+	plainUser, plainRoles := f.roles(t, userDefault)
+	_, err = f.h.authWorkloadCreateRuntime(f.ctx(userDefault, "", ""), runtimeWorkload(5*3600), plainUser, plainRoles)
+	assert.True(t, apierrors.IsForbidden(err), "%v", err)
+}
+
 func TestAppendWorkloadConditionKeepsEveryEntry(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1.AddToScheme(scheme))

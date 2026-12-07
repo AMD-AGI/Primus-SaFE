@@ -51,8 +51,12 @@ const (
 	rbacWorkspaceManageVerb = "manage"
 	// rbacWorkspacePrivilegedVerb is held by those who may create privileged workloads in the workspace.
 	rbacWorkspacePrivilegedVerb = "privileged"
-	rbacWorkspaceResource       = "workspaces"
-	rbacPlatformReconcileKey    = "primus-safe:platform"
+	// rbacWorkspaceHighPriorityVerb is held by those who may create high priority workloads in the workspace.
+	rbacWorkspaceHighPriorityVerb = "high-priority"
+	// rbacWorkspaceLongRuntimeVerb is held by those who may set a timeout above the runtime limit in the workspace.
+	rbacWorkspaceLongRuntimeVerb = "long-runtime"
+	rbacWorkspaceResource        = "workspaces"
+	rbacPlatformReconcileKey     = "primus-safe:platform"
 )
 
 // WorkspaceRBACReconciler projects workspace membership and the platform system-admin role
@@ -277,7 +281,8 @@ func (r *WorkspaceRBACReconciler) reconcileWorkspace(ctx context.Context, name s
 		APIGroups:     []string{v1.SchemeGroupVersion.Group},
 		Resources:     []string{rbacWorkspaceResource},
 		ResourceNames: []string{name},
-		Verbs:         []string{rbacWorkspaceUseVerb, rbacWorkspaceManageVerb, rbacWorkspacePrivilegedVerb},
+		Verbs: []string{rbacWorkspaceUseVerb, rbacWorkspaceManageVerb, rbacWorkspacePrivilegedVerb,
+			rbacWorkspaceHighPriorityVerb, rbacWorkspaceLongRuntimeVerb},
 	}}
 	if err = r.applyClusterRole(ctx, managerRole, managerRules, owner); err != nil {
 		return err
@@ -289,7 +294,7 @@ func (r *WorkspaceRBACReconciler) reconcileWorkspace(ctx context.Context, name s
 		APIGroups:     []string{v1.SchemeGroupVersion.Group},
 		Resources:     []string{rbacWorkspaceResource},
 		ResourceNames: []string{name},
-		Verbs:         []string{rbacWorkspacePrivilegedVerb},
+		Verbs:         []string{rbacWorkspacePrivilegedVerb, rbacWorkspaceHighPriorityVerb, rbacWorkspaceLongRuntimeVerb},
 	}}
 	if err = r.applyClusterRole(ctx, importantRole, importantRules, owner); err != nil {
 		return err
@@ -357,7 +362,8 @@ func (r *WorkspaceRBACReconciler) reconcilePlatform(ctx context.Context) error {
 	rules := []rbacv1.PolicyRule{{
 		APIGroups: []string{v1.SchemeGroupVersion.Group},
 		Resources: []string{rbacWorkspaceResource},
-		Verbs:     []string{rbacWorkspaceUseVerb, rbacWorkspaceManageVerb, rbacWorkspacePrivilegedVerb},
+		Verbs: []string{rbacWorkspaceUseVerb, rbacWorkspaceManageVerb, rbacWorkspacePrivilegedVerb,
+			rbacWorkspaceHighPriorityVerb, rbacWorkspaceLongRuntimeVerb},
 	}}
 	if err := r.applyClusterRole(ctx, rbacPlatformRoleName, rules, nil); err != nil {
 		return err

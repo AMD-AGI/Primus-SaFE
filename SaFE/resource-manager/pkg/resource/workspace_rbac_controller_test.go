@@ -98,7 +98,7 @@ func TestReconcileWorkspaceCreatesUpdatesAndDeletes(t *testing.T) {
 
 	managerRole := &rbacv1.ClusterRole{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceManagerRoleName("lab")}, managerRole))
-	require.Equal(t, []string{"use", "manage", "privileged"}, managerRole.Rules[0].Verbs)
+	require.Equal(t, []string{"use", "manage", "privileged", "high-priority", "long-runtime"}, managerRole.Rules[0].Verbs)
 	require.Equal(t, []string{"lab"}, managerRole.Rules[0].ResourceNames)
 	managerBinding := &rbacv1.ClusterRoleBinding{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceManagerBindingName("lab")}, managerBinding))
@@ -109,7 +109,7 @@ func TestReconcileWorkspaceCreatesUpdatesAndDeletes(t *testing.T) {
 
 	importantRole := &rbacv1.ClusterRole{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantRoleName("lab")}, importantRole))
-	require.Equal(t, []string{"privileged"}, importantRole.Rules[0].Verbs)
+	require.Equal(t, []string{"privileged", "high-priority", "long-runtime"}, importantRole.Rules[0].Verbs)
 	require.Equal(t, []string{"lab"}, importantRole.Rules[0].ResourceNames)
 	importantBinding := &rbacv1.ClusterRoleBinding{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantBindingName("lab")}, importantBinding))
@@ -205,7 +205,7 @@ func TestReconcilePlatform(t *testing.T) {
 	require.NoError(t, err)
 	role := &rbacv1.ClusterRole{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: rbacPlatformRoleName}, role))
-	require.Equal(t, []string{"use", "manage", "privileged"}, role.Rules[0].Verbs)
+	require.Equal(t, []string{"use", "manage", "privileged", "high-priority", "long-runtime"}, role.Rules[0].Verbs)
 	binding := &rbacv1.ClusterRoleBinding{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: rbacPlatformBindingName}, binding))
 	require.Equal(t, []string{"primus:alice", "primus:admins"}, []string{binding.Subjects[0].Name, binding.Subjects[1].Name})

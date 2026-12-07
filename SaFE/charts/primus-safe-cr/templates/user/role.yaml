@@ -221,10 +221,11 @@ metadata:
     meta.helm.sh/release-namespace: {{ .Release.Namespace }}
 # Applied by the apiserver, like workspace-admin, only in the workspaces where the user is an
 # important user (users' resources.importantWorkspaces); it is not assigned in a user's roles.
-# It adds high priority and privileged workloads to what the default role grants there.
+# It adds high priority, privileged and long-runtime workloads to what the default role grants there.
 rules:
 - resources:
     - workload/high-priority
+    - workload/long-runtime
   grantedUsers:
     - workspace-user
   verbs:
