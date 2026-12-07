@@ -21,6 +21,7 @@ RUN mkdir dist && mkdir dist/logs
 # apiserver is compiled and has to cover every architecture a workload may run on.
 RUN sh ./apiserver/installer/build-rfwd-mux.sh
 RUN GOOS=linux GOARCH=amd64  go build -o dist/apiserver ./apiserver/cmd/main.go
+RUN GOOS=linux GOARCH=amd64  go build -o dist/policy-migrate ./apiserver/cmd/policy-migrate
 
 FROM  ${REGISTRY}/library/ubuntu:22.04
 ARG APP_HOME=/opt/primus-safe/apiserver
