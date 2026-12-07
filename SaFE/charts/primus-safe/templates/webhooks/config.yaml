@@ -53,6 +53,10 @@ data:
     {{- if and (not $jwksURL) $origin }}
     {{- $jwksURL = printf "%s/.well-known/jwks.json" $origin }}
     {{- end }}
+    {{- $admissionEnabled := true }}
+    {{- if hasKey $admission "enabled" }}
+    {{- $admissionEnabled = ne (toString $admission.enabled) "false" }}
+    {{- end }}
     {{- $issuer := $admission.issuer }}
     {{- if and (not $issuer) $origin }}
     {{- $issuer = $origin }}
@@ -60,7 +64,7 @@ data:
     sandbox:
       admission:
         # Whether Workloads created by the sandbox control plane are checked against the identity assertion and workspace membership.
-        enabled: {{ default false $admission.enabled }}
+        enabled: {{ and $admissionEnabled (ne (default "" $admission.actor) "") }}
         creator: {{ default "" $admission.creator | quote }}
         jwks: {{ default "" $admission.jwks | quote }}
         jwks_url: {{ $jwksURL | quote }}

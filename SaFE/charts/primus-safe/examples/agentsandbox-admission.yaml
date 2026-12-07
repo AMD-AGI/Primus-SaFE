@@ -1,4 +1,4 @@
-# AgentSandbox values for sandbox.admission. The chart default leaves these empty.
+# AgentSandbox values for sandbox.admission. The chart defaults match them; actor is the client id of the control plane.
 sandbox:
   admission:
     enabled: true
@@ -9,4 +9,4 @@ sandbox:
     actor: ""
     detail_type: agent-sandbox-workload
     annotation: agent-sandbox.io/identity-attestation
-    kind: Sandbox
+    kind: ""

@@ -22,6 +22,7 @@ fi
 sandbox_extra_ca_secret="${sandbox_extra_ca_secret:-}"
 sandbox_env_secret="${sandbox_env_secret:-}"
 sandbox_admission_actor="${sandbox_admission_actor:-}"
+sandbox_admission_enabled="${sandbox_admission_enabled:-}"
 # The only accepted name is the one the apiserver and resource-manager always reserve (the chart
 # refuses any other); checked here, before anything is installed.
 if [[ -n "$sandbox_env_secret" && "$sandbox_env_secret" != "sandbox-env" ]]; then
@@ -317,6 +318,7 @@ echo "✅ Sandbox Extra CA Secret: \"$sandbox_extra_ca_secret\""
 echo "✅ Sandbox Env Secret: \"$sandbox_env_secret\""
 echo "✅ Web Root Redirect: \"$web_root_redirect\""
 echo "✅ Sandbox Admission Actor: \"$sandbox_admission_actor\""
+echo "✅ Sandbox Admission Enabled: \"$sandbox_admission_enabled\""
 echo "✅ Low Utilization Enable: \"${workload_low_utilization_enable:-false}\""
 echo "✅ Robust Management Cluster: \"$robust_management_cluster\""
 
@@ -465,16 +467,33 @@ if [[ -n "$web_root_redirect" ]]; then
   root_redirect=$(printf '%s\n' "$web_root_redirect" | sed 's/[&|\]/\\&/g')
   sed -i '/^web:/,/^[a-z]/ s|root_redirect: .*|root_redirect: "'"$root_redirect"'"|' "$values_yaml"
 fi
-if [[ -n "$sandbox_admission_actor" ]]; then
-  sed -i '/^sandbox:/,/^[a-z]/ s/^    enabled: .*/    enabled: true/' "$values_yaml"
-  sed -i '/^sandbox:/,/^[a-z]/ s/^    actor: .*/    actor: "'"$sandbox_admission_actor"'"/' "$values_yaml"
-  sed -i -e '/^sandbox:/,/^[a-z]/ s|^    creator: .*|    creator: "system:serviceaccount:agent-sandbox-system:agent-sandbox-controlplane"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    audience: .*|    audience: "agent-sandbox-admission"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    token_type: .*|    token_type: "assertion+jwt"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    algorithm: .*|    algorithm: "ES256"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    detail_type: .*|    detail_type: "agent-sandbox-workload"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    annotation: .*|    annotation: "agent-sandbox.io/identity-attestation"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    kind: .*|    kind: "Sandbox"|' "$values_yaml"
+# Client id of the sandbox control plane, the act.sub of the workload assertion: sandbox_admission_actor, else the
+# client_id of the control plane identity Secret agent-sandbox-system/agent-sandbox-identity-client. With an actor,
+# sandbox admission is on with the chart's assertion fields (charts/primus-safe/examples/agentsandbox-admission.yaml);
+# sandbox_admission_enabled=false turns it off. Without one, the Secret being absent, it stays off. A Secret that
+# cannot be read stops here, so an account without access never turns admission off. The key set URL and the issuer
+# are the cluster host and are not set here.
+admission_actor="${sandbox_admission_actor:-}"
+if [[ -z "$admission_actor" && "${sandbox_admission_enabled:-}" != "false" ]]; then
+  if admission_out=$(kubectl -n agent-sandbox-system get secret agent-sandbox-identity-client \
+    -o go-template='{{if .data.client_id}}{{.data.client_id | base64decode}}{{end}}' 2>&1); then
+    admission_actor="$admission_out"
+  elif [[ "$admission_out" != *"(NotFound)"* ]]; then
+    echo "Error: cannot read agent-sandbox-system/agent-sandbox-identity-client for the sandbox admission actor:" >&2
+    echo "$admission_out" >&2
+    echo "Set sandbox_admission_actor in .env, or sandbox_admission_enabled=false to keep sandbox admission off" >&2
+    exit 1
+  fi
+fi
+if [[ -n "$admission_actor" && ! "$admission_actor" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "Warning: the sandbox admission actor is not a client id; sandbox admission stays off" >&2
+  admission_actor=""
+fi
+if [[ -n "$admission_actor" ]]; then
+  sed -i '/^sandbox:/,/^[a-z]/ s/^    actor: .*/    actor: "'"$admission_actor"'"/' "$values_yaml"
+fi
+if [[ "${sandbox_admission_enabled:-}" == "false" ]]; then
+  sed -i '/^sandbox:/,/^[a-z]/ s/^    enabled: .*/    enabled: false/' "$values_yaml"
 fi
 if [[ -n "$workload_low_utilization_enable" ]]; then
   sed -i '/^workload:/,/^[a-z]/ s/^  low_utilization_enable: .*/  low_utilization_enable: '"$workload_low_utilization_enable"'/' "$values_yaml"
@@ -605,7 +624,8 @@ metrics_port=8000
 sandbox_extra_ca_secret=$sandbox_extra_ca_secret
 sandbox_env_secret=$sandbox_env_secret
 web_root_redirect=$web_root_redirect
-sandbox_admission_actor=$sandbox_admission_actor
+sandbox_admission_actor=$admission_actor
+sandbox_admission_enabled=$sandbox_admission_enabled
 workload_low_utilization_enable=$workload_low_utilization_enable
 robust_management_cluster=$robust_management_cluster
 EOF

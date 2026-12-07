@@ -1050,22 +1050,6 @@ if [[ -n "${sandbox_extra_ca_secret:-}" ]]; then
   sed -i '/^sandbox:/,/^[a-z]/ s/extra_ca_secret: .*/extra_ca_secret: "'"$sandbox_extra_ca_secret"'"/' "$values_yaml"
 fi
 
-# Client id of the sandbox control plane, the act.sub of the workload assertion. When set, sandbox
-# admission is turned on for Workloads created by the sandbox control plane, with the assertion
-# fields of charts/primus-safe/examples/agentsandbox-admission.yaml. When omitted, admission stays
-# off. The key set URL and the issuer are the cluster host and are not set here.
-if [[ -n "${sandbox_admission_actor:-}" ]]; then
-  sed -i '/^sandbox:/,/^[a-z]/ s/^    enabled: .*/    enabled: true/' "$values_yaml"
-  sed -i '/^sandbox:/,/^[a-z]/ s/^    actor: .*/    actor: "'"$sandbox_admission_actor"'"/' "$values_yaml"
-  sed -i -e '/^sandbox:/,/^[a-z]/ s|^    creator: .*|    creator: "system:serviceaccount:agent-sandbox-system:agent-sandbox-controlplane"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    audience: .*|    audience: "agent-sandbox-admission"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    token_type: .*|    token_type: "assertion+jwt"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    algorithm: .*|    algorithm: "ES256"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    detail_type: .*|    detail_type: "agent-sandbox-workload"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    annotation: .*|    annotation: "agent-sandbox.io/identity-attestation"|' \
-    -e '/^sandbox:/,/^[a-z]/ s|^    kind: .*|    kind: "Sandbox"|' "$values_yaml"
-fi
-
 # Secret whose keys sandboxes receive as environment variables. Synced whenever
 # sandbox_env_secret is present in .env, so setting it empty turns the feature off.
 if [[ -n "${sandbox_env_secret+x}" ]]; then
@@ -1159,6 +1143,35 @@ write_console_values "primus-safe/.console-values.json"
 write_cluster_net_values "primus-safe/.cluster-nets-values.json"
 write_post_training_values "primus-safe/.post-training-values.json"
 render_preflight "$values_yaml"
+
+# Client id of the sandbox control plane, the act.sub of the workload assertion: sandbox_admission_actor, else the
+# client_id of the control plane identity Secret agent-sandbox-system/agent-sandbox-identity-client. With an actor,
+# sandbox admission is on with the chart's assertion fields (charts/primus-safe/examples/agentsandbox-admission.yaml);
+# sandbox_admission_enabled=false turns it off. Without one, the Secret being absent, it stays off. A Secret that
+# cannot be read stops here, so an account without access never turns admission off. The key set URL and the issuer
+# are the cluster host and are not set here.
+admission_actor="${sandbox_admission_actor:-}"
+if [[ -z "$admission_actor" && "${sandbox_admission_enabled:-}" != "false" ]]; then
+  if admission_out=$(kubectl -n agent-sandbox-system get secret agent-sandbox-identity-client \
+    -o go-template='{{if .data.client_id}}{{.data.client_id | base64decode}}{{end}}' 2>&1); then
+    admission_actor="$admission_out"
+  elif [[ "$admission_out" != *"(NotFound)"* ]]; then
+    echo "Error: cannot read agent-sandbox-system/agent-sandbox-identity-client for the sandbox admission actor:" >&2
+    echo "$admission_out" >&2
+    echo "Set sandbox_admission_actor in .env, or sandbox_admission_enabled=false to keep sandbox admission off" >&2
+    exit 1
+  fi
+fi
+if [[ -n "$admission_actor" && ! "$admission_actor" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "Warning: the sandbox admission actor is not a client id; sandbox admission stays off" >&2
+  admission_actor=""
+fi
+if [[ -n "$admission_actor" ]]; then
+  sed -i '/^sandbox:/,/^[a-z]/ s/^    actor: .*/    actor: "'"$admission_actor"'"/' "$values_yaml"
+fi
+if [[ "${sandbox_admission_enabled:-}" == "false" ]]; then
+  sed -i '/^sandbox:/,/^[a-z]/ s/^    enabled: .*/    enabled: false/' "$values_yaml"
+fi
 
 # Namespace that receives a copy of the e-mail relay submit Secret. Unset: primus-identity when that
 # namespace exists, otherwise no copy. "none": no copy. Any other value must name an existing namespace.
