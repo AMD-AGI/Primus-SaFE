@@ -636,10 +636,11 @@ sandbox:
   # Sandbox admission: the webhooks check each Workload created by the named account. The assertion in the annotation
   # must verify, and a SubjectAccessReview must allow the asserted user to use the Workload's workspace. Needs external
   # mode and group mappings. See docs/installation/upgrade.md and charts/primus-safe/examples/agentsandbox-admission.yaml.
+  # The defaults are those of the AgentSandbox control plane; the check is on when actor is set and enabled is not false.
   admission:
-    enabled: false
+    enabled: true
     # Username of the account whose creates are checked. Empty checks nobody.
-    creator: ""
+    creator: "system:serviceaccount:agent-sandbox-system:agent-sandbox-controlplane"
     # Identity provider key set, JSON text. Empty reads jwks_url instead.
     jwks: ""
     # Empty: https://<global.sub_domain>.<global.domain>/.well-known/jwks.json.
@@ -647,17 +648,17 @@ sandbox:
     # Empty: https://<global.sub_domain>.<global.domain>.
     issuer: ""
     # Empty refuses a check that has no audience configured.
-    audience: ""
+    audience: "agent-sandbox-admission"
     # typ header of the assertion
-    token_type: ""
+    token_type: "assertion+jwt"
     # The only accepted signature algorithm
-    algorithm: ""
-    # act.sub of the assertion: the control plane client id
+    algorithm: "ES256"
+    # act.sub of the assertion: the control plane client id. Empty: the check is off.
     actor: ""
     # authorization_details type that names the Workload
-    detail_type: ""
+    detail_type: "agent-sandbox-workload"
     # Annotation carrying the assertion. Empty: the check is not configured.
-    annotation: ""
+    annotation: "agent-sandbox.io/identity-attestation"
     # Workload kind the authorization detail must name. Empty: the Workload's own kind.
     kind: ""
     # Secret whose ca.crt is added to the key-set client's trust store. Empty: the system certificate pool.

@@ -242,7 +242,7 @@ The client Secret is created in the release namespace. The chart mounts that Sec
 4. The database job has finished.
 5. `auth.authenticators` is `oidc`, then `introspection`, then `builtin`. No `oidc` entry's `audience` is `sso.login.client_id`: the console's sign-in cookie is the identity provider's session, which the introspection entry accepts, and the console's ID token is not a credential.
 6. Sign-in, `GET /users/self`, API keys and the LLM proxy succeed.
-7. For sandbox admission, deploy this release with `sandbox.admission` enabled (the example overlay, plus `actor` and the key set) and check that a non-member is denied. Then move the gatekeeper-constraints addon to 0.1.5. That addon no longer checks membership.
+7. For sandbox admission, deploy this release with `sandbox.admission.actor` set (the other assertion fields are the chart defaults; `sandbox_admission_actor` or the control plane identity Secret sets it) and check that a non-member is denied. Then move the gatekeeper-constraints addon to 0.1.5. That addon no longer checks membership.
 
 ## Rolling back
 

@@ -108,9 +108,15 @@ exit 0
 EOF
 # FAKE_INGRESS_OWNER is the <release>/<namespace> that `kubectl get ingress` reports; unset, it reports none.
 # FAKE_NAMESPACES lists the namespaces that `kubectl get namespace` finds; unset, it finds none.
+# FAKE_SANDBOX_CLIENT_ID is the client_id of the sandbox control plane identity Secret; unset, the Secret is missing.
 cat > "$W/bin/kubectl" <<'EOF'
 #!/bin/bash
 echo "kubectl $*" >> "$FAKE_LOG"
+if [[ " $* " == *" get secret agent-sandbox-identity-client "* ]]; then
+  [[ -n "${FAKE_SANDBOX_CLIENT_ID:-}" ]] || exit 1
+  printf '%s' "$FAKE_SANDBOX_CLIENT_ID" | base64
+  exit 0
+fi
 if [[ "$1 $2" == "get ingress" && -n "${FAKE_INGRESS_OWNER:-}" ]]; then
   echo "$FAKE_INGRESS_OWNER"
 fi
@@ -839,7 +845,8 @@ expect "return prefixes with auth keys and allowlist: allowlist rendered" render
 expect "return prefixes with auth keys and allowlist: auth rendered" rendered 'mode: "external"'
 
 # sandbox_admission_actor turns on the whole assertion check, not only enabled and actor.
-admission_has() { grep -qxF -- "        $1" "$OUT/rendered.yaml"; }
+admission_has() { awk '/^      admission:$/ {f = 1; next} f && !/^        / {f = 0} f' "$OUT/rendered.yaml" | grep -qxF -- "        $1"; }
+export FAKE_SANDBOX_CLIENT_ID=svc-from-secret
 run_upgrade "" "sandbox_admission_actor=svc-test"
 expect "sandbox admission actor: applied" applied
 expect "sandbox admission actor: enabled" admission_has 'enabled: true'
@@ -850,11 +857,25 @@ expect "sandbox admission actor: token_type" admission_has 'token_type: "asserti
 expect "sandbox admission actor: algorithm" admission_has 'algorithm: "ES256"'
 expect "sandbox admission actor: detail_type" admission_has 'detail_type: "agent-sandbox-workload"'
 expect "sandbox admission actor: annotation" admission_has 'annotation: "agent-sandbox.io/identity-attestation"'
-expect "sandbox admission actor: kind" admission_has 'kind: "Sandbox"'
+expect "sandbox admission actor: every kind" admission_has 'kind: ""'
+# Without sandbox_admission_actor the client id of the sandbox control plane identity Secret is the actor.
+run_upgrade "" ""
+expect "sandbox admission secret actor: applied" applied
+expect "sandbox admission secret actor: enabled" admission_has 'enabled: true'
+expect "sandbox admission secret actor: actor" admission_has 'actor: "svc-from-secret"'
+FAKE_SANDBOX_CLIENT_ID='svc"bad'
+run_upgrade "" ""
+expect "sandbox admission malformed secret actor: applied" applied
+expect "sandbox admission malformed secret actor: stays off" admission_has 'enabled: false'
+unset FAKE_SANDBOX_CLIENT_ID
 run_upgrade "" ""
 expect "no sandbox admission actor: applied" applied
 expect "no sandbox admission actor: stays off" admission_has 'enabled: false'
-expect "no sandbox admission actor: checks nobody" admission_has 'creator: ""'
+expect "no sandbox admission actor: no actor" admission_has 'actor: ""'
+run_upgrade "" "sandbox_admission_actor=svc-test
+sandbox_admission_enabled=false"
+expect "sandbox admission turned off: applied" applied
+expect "sandbox admission turned off: stays off" admission_has 'enabled: false'
 
 echo
 if ((FAILS > 0)); then
