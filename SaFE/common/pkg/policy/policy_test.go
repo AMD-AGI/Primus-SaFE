@@ -7,13 +7,17 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -188,15 +192,47 @@ func TestLoadReadsWhatApplies(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1"), lt,
 		testConfig(v1.WorkloadPolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"lt", "gone"}}, nil)).Build()
 
+	missing := testutil.ToFloat64(MissingPolicyTotal)
 	e, err := Load(context.Background(), c, "ws")
 	require.NoError(t, err)
 	assert.Equal(t, e.Source, SourceCluster)
 	assert.Equal(t, e.Missing, []string{"gone"})
 	assert.True(t, e.Policies["lt"] != nil)
+	assert.Equal(t, testutil.ToFloat64(MissingPolicyTotal), missing+1)
 
 	e, err = Load(context.Background(), c, "nope")
 	require.NoError(t, err)
 	assert.Equal(t, e.Source, SourceNone)
+}
+
+func TestLoadErrorsAreCounted(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	boom := errors.New("boom")
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1")).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*v1.WorkloadPolicyConfig); ok {
+					return boom
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				return boom
+			},
+		}).Build()
+
+	before := testutil.ToFloat64(LoadErrorsTotal)
+	_, err := Load(context.Background(), c, "ws")
+	assert.ErrorIs(t, err, boom)
+	_, err = LoadIndex(context.Background(), c)
+	assert.ErrorIs(t, err, boom)
+	assert.Equal(t, testutil.ToFloat64(LoadErrorsTotal), before+2)
+
+	// A workspace that does not exist is not a failure.
+	_, err = Load(context.Background(), c, "nope")
+	require.NoError(t, err)
+	assert.Equal(t, testutil.ToFloat64(LoadErrorsTotal), before+2)
 }
 
 func TestLowUtilRecordRoundTrip(t *testing.T) {

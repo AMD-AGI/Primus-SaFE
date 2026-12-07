@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,6 +20,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
+	apimetrics "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
@@ -282,6 +284,8 @@ func TestTranscribeWorkspacePolicy(t *testing.T) {
 	require.NoError(t, f.cli.Update(ctx, cfg))
 	back := map[v1.WorkspaceScope]v1.LowUtilizationPolicy{v1.TrainScope: train[v1.TrainScope]}
 	req = &view.PatchWorkspaceRequest{LowUtilization: &back}
+	refused := testutil.ToFloat64(apimetrics.WorkspacePolicyConflictsTotal)
 	err = f.h.transcribeWorkspacePolicy(ctx, ws(), user(userAdmin), req)
 	assert.True(t, apierrors.IsConflict(err), "%v", err)
+	assert.Equal(t, refused+1, testutil.ToFloat64(apimetrics.WorkspacePolicyConflictsTotal))
 }

@@ -82,6 +82,14 @@ func (e *Effective) ConfigName() string {
 // Load reads the workspace and the config and policies that apply to it. Missing objects are
 // not errors.
 func Load(ctx context.Context, c client.Reader, workspaceID string) (*Effective, error) {
+	e, err := load(ctx, c, workspaceID)
+	if err != nil {
+		LoadErrorsTotal.Inc()
+	}
+	return e, err
+}
+
+func load(ctx context.Context, c client.Reader, workspaceID string) (*Effective, error) {
 	if workspaceID == "" {
 		return &Effective{Source: SourceNone}, nil
 	}
@@ -164,6 +172,7 @@ func resolve(ws *v1.Workspace, wsConfig, clusterConfig *v1.WorkloadPolicyConfig,
 				e.Policies[name] = p
 			} else {
 				e.Missing = append(e.Missing, name)
+				MissingPolicyTotal.Inc()
 			}
 		}
 	}
@@ -211,6 +220,14 @@ type Index struct {
 
 // LoadIndex lists every workspace, config and policy.
 func LoadIndex(ctx context.Context, c client.Reader) (*Index, error) {
+	x, err := loadIndex(ctx, c)
+	if err != nil {
+		LoadErrorsTotal.Inc()
+	}
+	return x, err
+}
+
+func loadIndex(ctx context.Context, c client.Reader) (*Index, error) {
 	workspaces := &v1.WorkspaceList{}
 	if err := c.List(ctx, workspaces); err != nil {
 		return nil, err

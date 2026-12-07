@@ -20,6 +20,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
+	apimetrics "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/metrics"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
@@ -81,7 +82,11 @@ func (h *Handler) transcribeWorkspacePolicy(ctx context.Context,
 	if err = h.authorizePolicyChange(ctx, requestUser); err != nil {
 		return err
 	}
-	return h.applyScopeChanges(ctx, workspace.Name, changes)
+	err = h.applyScopeChanges(ctx, workspace.Name, changes)
+	if apierrors.IsConflict(err) {
+		apimetrics.WorkspacePolicyConflictsTotal.Inc()
+	}
+	return err
 }
 
 // lowUtilChanges returns the scopes whose low utilization differs, in scope order.

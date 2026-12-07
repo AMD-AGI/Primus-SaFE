@@ -19,6 +19,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
+	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/metrics"
 )
 
 // WorkspacePolicyWriteBack keeps the legacy low utilization and idle time fields of a workspace
@@ -87,6 +88,7 @@ func (r *WorkspacePolicyWriteBack) Reconcile(ctx context.Context, req ctrlruntim
 		return nil
 	})
 	if err != nil {
+		metrics.WorkspacePolicyWriteBackFailuresTotal.Inc()
 		klog.ErrorS(err, "[policy-writeback] failed to write back the legacy fields", "workspace", req.Name)
 	}
 	return ctrlruntime.Result{}, err
