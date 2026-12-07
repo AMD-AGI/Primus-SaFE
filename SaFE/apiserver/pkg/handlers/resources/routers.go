@@ -229,6 +229,12 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 		authGroup.GET("/addontemplates", h.ListAddonTemplate)
 		authGroup.GET(fmt.Sprintf("/addontemplates/:%s", common.Name), h.GetAddonTemplate)
 
+		// ==================== Addon Suites ====================
+		// Suites are written by platform administrators outside the console; the console reads them and retries.
+		authGroup.GET("/addonsuites", h.ListAddonSuite)
+		authGroup.GET(fmt.Sprintf("/addonsuites/:%s", common.Name), h.GetAddonSuite)
+		authGroup.POST(fmt.Sprintf("/addonsuites/:%s/retry", common.Name), middleware.Audit("addonsuite", "retry"), h.RetryAddonSuite)
+
 		// ==================== Service Logs (read-only, POST for complex query body) ====================
 		authGroup.POST(fmt.Sprintf("/service/:%s/logs", common.Name), h.GetServiceLog)
 

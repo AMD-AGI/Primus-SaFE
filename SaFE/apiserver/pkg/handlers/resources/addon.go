@@ -9,10 +9,13 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -194,28 +197,41 @@ func (h *Handler) generateAddon(c *gin.Context, req *view.CreateAddonRequestBody
 }
 
 // listAddon implements the addon listing logic.
-// Retrieves all addons, sorts them by name, and converts them to response items.
+// Retrieves the addons of the cluster in the path, optionally of one suite, sorted by name.
 func (h *Handler) listAddon(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
 	if err := h.authorizeKind(c, v1.AddonKind, "", v1.ListVerb); err != nil {
 		return nil, err
 	}
+	opts := []client.ListOption{}
+	if suite := c.Query("suite"); suite != "" {
+		if errs := validation.IsValidLabelValue(suite); len(errs) > 0 {
+			return nil, commonerrors.NewBadRequest(fmt.Sprintf("invalid suite %q: %s", suite, strings.Join(errs, "; ")))
+		}
+		opts = append(opts, client.MatchingLabels{v1.AddonSuiteLabel: suite})
+	}
 	addonList := &v1.AddonList{}
-	if err := h.List(ctx, addonList, &client.ListOptions{}); err != nil {
+	if err := h.List(ctx, addonList, opts...); err != nil {
 		return nil, err
 	}
 
-	result := view.ListAddonResponse{}
-	if len(addonList.Items) > 0 {
-		sort.Slice(addonList.Items, func(i, j int) bool {
-			return addonList.Items[i].Name < addonList.Items[j].Name
-		})
-	}
-	for _, item := range addonList.Items {
-		result.Items = append(result.Items, cvtToAddonResponseBody(&item))
+	result := view.ListAddonResponse{Items: []view.AddonResponseBody{}}
+	sort.Slice(addonList.Items, func(i, j int) bool {
+		return addonList.Items[i].Name < addonList.Items[j].Name
+	})
+	cluster := c.GetString(common.Name)
+	for i := range addonList.Items {
+		if item := &addonList.Items[i]; cluster == "" || addonOnCluster(item, cluster) {
+			result.Items = append(result.Items, cvtToAddonResponseBody(item))
+		}
 	}
 	result.TotalCount = len(result.Items)
 	return result, nil
+}
+
+// addonOnCluster reports whether an Addon is installed on the cluster.
+func addonOnCluster(addon *v1.Addon, cluster string) bool {
+	return addon.Spec.Cluster != nil && addon.Spec.Cluster.Name == cluster
 }
 
 // getAddon implements the logic for retrieving a single addon's detailed information.
@@ -224,18 +240,39 @@ func (h *Handler) getAddon(c *gin.Context) (interface{}, error) {
 	if err := h.authorizeKind(c, v1.AddonKind, c.Param(common.AddonName), v1.GetVerb); err != nil {
 		return nil, err
 	}
-	addon, err := h.getAdminAddon(c.Request.Context(), c.Param(common.AddonName))
+	addon, err := h.getClusterAddon(c)
 	if err != nil {
 		return nil, err
 	}
 	return cvtToAddonResponseBody(addon), nil
 }
 
+// getClusterAddon gets the Addon named in the path, as not found when it is on another cluster than the path's.
+func (h *Handler) getClusterAddon(c *gin.Context) (*v1.Addon, error) {
+	addon, err := h.getAdminAddon(c.Request.Context(), c.Param(common.AddonName))
+	if err != nil {
+		return nil, err
+	}
+	if cluster := c.GetString(common.Name); cluster != "" && !addonOnCluster(addon, cluster) {
+		return nil, commonerrors.NewNotFoundWithMessage(fmt.Sprintf("addon %s is not on cluster %s", addon.Name, cluster))
+	}
+	return addon, nil
+}
+
+// refuseSuiteAddon refuses a change to an Addon an AddonSuite generated: the suite owns it, and would put back
+// whatever is changed.
+func refuseSuiteAddon(addon *v1.Addon) error {
+	if suite := v1.GetLabel(addon, v1.AddonSuiteLabel); suite != "" {
+		return commonerrors.NewForbidden(fmt.Sprintf("addon %s is managed by AddonSuite %s; change it through the suite", addon.Name, suite))
+	}
+	return nil
+}
+
 // deleteAddon handles the deletion of an addon resource.
 // It performs authorization checks and deletes the addon from the cluster.
 func (h *Handler) deleteAddon(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
-	addon, err := h.getAdminAddon(ctx, c.Param(common.AddonName))
+	addon, err := h.getClusterAddon(c)
 	if err != nil {
 		klog.ErrorS(err, "failed to get admin addon")
 		return nil, err
@@ -246,6 +283,9 @@ func (h *Handler) deleteAddon(c *gin.Context) (interface{}, error) {
 		Verb:     v1.DeleteVerb,
 		UserId:   c.GetString(common.UserId),
 	}); err != nil {
+		return nil, err
+	}
+	if err = refuseSuiteAddon(addon); err != nil {
 		return nil, err
 	}
 
@@ -261,7 +301,7 @@ func (h *Handler) deleteAddon(c *gin.Context) (interface{}, error) {
 // Parses the patch request and applies specified changes to the addon.
 func (h *Handler) patchAddon(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
-	addon, err := h.getAdminAddon(ctx, c.Param(common.AddonName))
+	addon, err := h.getClusterAddon(c)
 	if err != nil {
 		klog.ErrorS(err, "failed to get admin addon")
 		return nil, err
@@ -272,6 +312,9 @@ func (h *Handler) patchAddon(c *gin.Context) (interface{}, error) {
 		Verb:     v1.UpdateVerb,
 		UserId:   c.GetString(common.UserId),
 	}); err != nil {
+		return nil, err
+	}
+	if err = refuseSuiteAddon(addon); err != nil {
 		return nil, err
 	}
 
@@ -461,6 +504,19 @@ func cvtToAddonResponseBody(addon *v1.Addon) view.AddonResponseBody {
 			Values:          status.Values,
 			PreviousVersion: status.PreviousVersion,
 		}
+	}
+	if result.Suite = v1.GetLabel(addon, v1.AddonSuiteLabel); result.Suite != "" {
+		result.Service = v1.GetLabel(addon, v1.AddonServiceLabel)
+	}
+	if cond := meta.FindStatusCondition(addon.Status.Conditions, v1.AddonConditionHealthy); cond != nil {
+		health := &view.AddonHealth{Status: string(cond.Status), Reason: cond.Reason, Message: cond.Message,
+			LastTransitionTime: timeutil.FormatRFC3339(cond.LastTransitionTime.Time)}
+		if cond.ObservedGeneration != 0 && cond.ObservedGeneration != addon.Generation {
+			// The probe saw an earlier generation: what it found may no longer hold. A condition that records no
+			// generation is taken as current.
+			health.Status = string(metav1.ConditionUnknown)
+		}
+		result.Health = health
 	}
 
 	return result
