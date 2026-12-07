@@ -276,10 +276,13 @@ func TestRetryAddonSuite(t *testing.T) {
 		pending string
 		paused  bool
 		reason  v1.SuiteServiceReason
+		phase   v1.SuiteClusterPhase
 		suite   string
 		cluster string
 		want    int
 	}{
+		{name: "a cluster not ready, which keeps its failed service", suite: "dataplane", cluster: "ccs300",
+			reason: v1.SuiteServiceTimeout, phase: v1.SuiteClusterPending, want: http.StatusConflict},
 		{name: "no cluster", suite: "dataplane", want: http.StatusBadRequest},
 		{name: "a paused suite", suite: "dataplane", cluster: "ccs300", paused: true, want: http.StatusConflict},
 		{name: "a cluster the suite does not select", suite: "dataplane", cluster: "c9", want: http.StatusBadRequest},
@@ -299,6 +302,9 @@ func TestRetryAddonSuite(t *testing.T) {
 			}
 			suite.Spec.Paused = c.paused
 			suite.Status.Clusters[0].Services[0].Reason = c.reason
+			if c.phase != "" {
+				suite.Status.Clusters[0].Phase = c.phase
+			}
 			h, user := newAdminHandlerWithObjects(suite)
 			rsp := call(t, h.RetryAddonSuite, user, http.MethodPost, c.suite, "", nil, view.RetryAddonSuiteRequest{Cluster: c.cluster})
 			assert.Equal(t, c.want, rsp.Code, rsp.Body.String())

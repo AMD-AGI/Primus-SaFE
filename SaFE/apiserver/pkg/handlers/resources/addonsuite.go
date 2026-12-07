@@ -114,6 +114,12 @@ func (h *Handler) retryAddonSuite(c *gin.Context) (interface{}, error) {
 	if pending := v1.GetAnnotation(suite, v1.AddonSuiteRetryAnnotation); pending != "" {
 		return nil, commonerrors.NewConflict(fmt.Sprintf("a retry of cluster %s is already waiting to be picked up", pending))
 	}
+	if progress.Phase != v1.SuiteClusterFailed {
+		// A cluster that is not ready is Pending with the service states it had: the controller does not read the
+		// retry there, and removes it.
+		return nil, commonerrors.NewConflict(fmt.Sprintf("AddonSuite %s is %s on cluster %s, not Failed; "+
+			"a retry applies to a failed cluster", suite.Name, progress.Phase, req.Cluster))
+	}
 	if !slices.ContainsFunc(progress.Services, retryable) {
 		return nil, commonerrors.NewConflict(fmt.Sprintf("AddonSuite %s has no service on cluster %s that timed out; "+
 			"other failures clear by themselves once their cause is gone", suite.Name, req.Cluster))
