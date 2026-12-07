@@ -67,9 +67,29 @@ func TestRecordStopEventsWritesOneEventPerPod(t *testing.T) {
 	require.Len(t, events, 2)
 	for _, e := range events {
 		require.Equal(t, "Pod", e.InvolvedObject.Kind)
-		require.Equal(t, stopEventReason, e.Reason)
+		require.Equal(t, "TimedOut", e.Reason)
 		require.Equal(t, "workload=w1 stopReason=timeout: the workload has timed out", e.Message)
 		require.Contains(t, []string{"w1-0", "w1-1"}, e.InvolvedObject.Name)
+	}
+}
+
+// The event reason names the stop reason; an unknown stop reason keeps the generic reason.
+func TestRecordStopEventsReasonPerStopReason(t *testing.T) {
+	for stopReason, want := range map[string]string{
+		"low_utilization": "LowUtilizationReclaimed",
+		"timeout":         "TimedOut",
+		"manual":          "StoppedByUser",
+		"owner_cascade":   "OwnerEnded",
+		"unspecified":     "WorkloadStopped",
+		"other":           "WorkloadStopped",
+	} {
+		workload, clientSet, sets := stopEventFixture(stopReason)
+		(&SchedulerReconciler{}).recordStopEvents(context.Background(), sets, workload)
+		events := listStopEvents(t, clientSet)
+		require.Len(t, events, 2, stopReason)
+		for _, e := range events {
+			require.Equal(t, want, e.Reason, stopReason)
+		}
 	}
 }
 
