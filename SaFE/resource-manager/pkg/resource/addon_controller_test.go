@@ -15,6 +15,7 @@ import (
 
 	"github.com/agiledragon/gomonkey/v2"
 	testifyassert "github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/stretchr/testify/assert"
 	"helm.sh/helm/v3/pkg/action"
@@ -692,6 +693,45 @@ func TestHelmUpgradeViaMemory(t *testing.T) {
 
 	err := r.helmUpgrade(context.Background(), addon)
 	testifyassert.NoError(t, err)
+}
+
+func TestHelmUpgradeOfASuiteAddonResetsValues(t *testing.T) {
+	cases := []struct {
+		name   string
+		labels map[string]string
+		want   int
+	}{
+		{name: "a suite Addon drops the previous values", labels: map[string]string{v1.AddonSuiteLabel: "dataplane"}, want: 0},
+		{name: "another Addon keeps helm's carry-over", want: 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			addon := helmAddon("a1", "rel-vals")
+			addon.Labels = c.labels
+			addon.Spec.AddonSource.HelmRepository.Values = "{}\n"
+			addon.Status.AddonSourceStatus.HelmRepositoryStatus.Values = "replicas: 3"
+			r := newHelmAddonController(t, addon)
+
+			cfg := newMemActionConfig(t, "rel-vals", 1)
+			prev, err := cfg.Releases.Get("rel-vals", 1)
+			require.NoError(t, err)
+			prev.Config = map[string]interface{}{"replicas": 3}
+			require.NoError(t, cfg.Releases.Update(prev))
+			chartPath := createTestChart(t)
+			patches := patchAddonHelm(r, cfg)
+			defer patches.Reset()
+			patches.ApplyPrivateMethod(r, "getHelm",
+				func(_ context.Context, _ *v1.Addon) (string, string, string, string, error) {
+					return chartPath, "", "", "{}\n", nil
+				})
+
+			require.NoError(t, r.helmUpgrade(context.Background(), addon))
+			last, err := cfg.Releases.Last("rel-vals")
+			require.NoError(t, err)
+			testifyassert.Equal(t, 2, last.Version)
+			testifyassert.Len(t, last.Config, c.want)
+		})
+	}
 }
 
 func TestGuaranteeHelmAddonDelete(t *testing.T) {

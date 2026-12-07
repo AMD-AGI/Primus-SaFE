@@ -177,11 +177,18 @@ spec:
                 - message: set exactly one of names and selector
                   rule: has(self.names) != has(self.selector)
               namespace:
-                description: Namespace the services are installed into on every selected
-                  cluster. Defaults to primus-safe-dataplane.
+                default: primus-safe-dataplane
+                description: |-
+                  Namespace the services are installed into on every selected cluster. Defaults to primus-safe-dataplane.
+                  It cannot be changed afterwards: the installed releases would stay in the old namespace while everything
+                  else moved to the new one. To move a suite, uninstall it and install it again.
                 maxLength: 63
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
+                x-kubernetes-validations:
+                - message: 'namespace is immutable: the releases of a suite stay in
+                    the namespace they were installed in'
+                  rule: self == oldSelf
               params:
                 additionalProperties:
                   type: string
@@ -237,7 +244,9 @@ spec:
                         version:
                           description: |-
                             Version of the chart. It is part of the generated AddonTemplate name, so it is limited to lowercase letters,
-                            digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted.
+                            digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted. A version
+                            stands for one chart: the webhook refuses a new url under a version the suite already generated a template
+                            for, since nothing would make helm run again.
                           maxLength: 63
                           pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                           type: string
@@ -427,11 +436,9 @@ spec:
                             type: string
                           phase:
                             type: string
-                          retries:
-                            description: Retries used since the last success.
-                            format: int32
-                            type: integer
                           startedAt:
+                            description: StartedAt is when the current install, upgrade
+                              or wait began.
                             format: date-time
                             type: string
                           version:

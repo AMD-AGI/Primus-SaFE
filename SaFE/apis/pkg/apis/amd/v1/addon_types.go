@@ -47,6 +47,7 @@ const (
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:rbac:groups=amd.com,resources=addons,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=amd.com,resources=addons/status,verbs=get;update;patch
+// +kubebuilder:webhook:path=/validate-amd-primus-safe-v1-addon,mutating=false,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=addons,verbs=create;update,versions=v1,name=vaddon.kb.io,admissionReviewVersions={v1,v1beta1}
 
 type Addon struct {
 	metav1.TypeMeta   `json:",inline"`

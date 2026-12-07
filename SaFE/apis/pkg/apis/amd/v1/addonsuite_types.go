@@ -16,8 +16,6 @@ const (
 	DefaultDataplaneNamespace = "primus-safe-dataplane"
 	// DefaultSuiteMaxParallelServices is how many services of one layer are installed at once on a cluster.
 	DefaultSuiteMaxParallelServices = 3
-	// SuiteServiceMaxRetries is how many times a failed service is retried with backoff before it needs AddonSuiteRetryAnnotation.
-	SuiteServiceMaxRetries = 3
 
 	// AddonSuiteConditionReady is true when every selected cluster is Ready.
 	AddonSuiteConditionReady = "Ready"
@@ -27,11 +25,13 @@ const (
 type SuiteWaitTarget string
 
 const (
-	// SuiteWaitPods waits until every Pod of the release is ready.
+	// SuiteWaitPods waits until every Pod the release manifest defines itself is ready. The Pods of a workload are
+	// covered by SuiteWaitWorkloads.
 	SuiteWaitPods SuiteWaitTarget = "pods"
-	// SuiteWaitCRDs waits until every CRD of the release is established.
+	// SuiteWaitCRDs waits until every CRD of the release manifest is established.
 	SuiteWaitCRDs SuiteWaitTarget = "crds"
-	// SuiteWaitWorkloads waits until every Deployment, StatefulSet and DaemonSet of the release is ready.
+	// SuiteWaitWorkloads waits until every Deployment, StatefulSet, DaemonSet, ReplicaSet and ReplicationController of
+	// the release manifest is ready and every Job has succeeded, as helm's --wait judges them.
 	SuiteWaitWorkloads SuiteWaitTarget = "workloads"
 )
 
@@ -53,7 +53,8 @@ const (
 	SuiteClusterUninstalling SuiteClusterPhase = "Uninstalling"
 	// SuiteClusterDegraded means every service was installed once, but at least one is no longer healthy.
 	SuiteClusterDegraded SuiteClusterPhase = "Degraded"
-	// SuiteClusterFailed means a service failed and used up its retries; the services that depend on it are not installed.
+	// SuiteClusterFailed means a service failed: helm reports its release as failed, or it was not ready within its
+	// timeout. The services that depend on it are not installed.
 	SuiteClusterFailed SuiteClusterPhase = "Failed"
 )
 
@@ -99,6 +100,7 @@ const (
 // +kubebuilder:printcolumn:name="Paused",type=boolean,JSONPath=`.spec.paused`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="the suite name must be a DNS label of at most 63 characters, since it is a label value on the objects the suite generates"
+// +kubebuilder:webhook:path=/validate-amd-primus-safe-v1-addonsuite,mutating=false,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=addonsuites,verbs=create;update,versions=v1,name=vaddonsuite.kb.io,admissionReviewVersions={v1,v1beta1}
 type AddonSuite struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -125,9 +127,13 @@ type AddonSuiteSpec struct {
 	// Clusters selects the clusters the suite is installed on.
 	Clusters SuiteClusterSelector `json:"clusters"`
 	// Namespace the services are installed into on every selected cluster. Defaults to primus-safe-dataplane.
+	// It cannot be changed afterwards: the installed releases would stay in the old namespace while everything
+	// else moved to the new one. To move a suite, uninstall it and install it again.
 	// +optional
+	// +kubebuilder:default=primus-safe-dataplane
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="namespace is immutable: the releases of a suite stay in the namespace they were installed in"
 	Namespace string `json:"namespace,omitempty"`
 	// Params are default parameters shared by all clusters, referenced in values as {{ .params.<name> }}.
 	// +optional
@@ -209,7 +215,9 @@ type SuiteChart struct {
 	// +kubebuilder:validation:MaxLength=1024
 	URL string `json:"url"`
 	// Version of the chart. It is part of the generated AddonTemplate name, so it is limited to lowercase letters,
-	// digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted.
+	// digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted. A version
+	// stands for one chart: the webhook refuses a new url under a version the suite already generated a template
+	// for, since nothing would make helm run again.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	// +kubebuilder:validation:MaxLength=63
 	Version string `json:"version"`
@@ -356,9 +364,7 @@ type SuiteServiceStatus struct {
 	Healthy *bool `json:"healthy,omitempty"`
 	// +optional
 	Message string `json:"message,omitempty"`
-	// Retries used since the last success.
-	// +optional
-	Retries int32 `json:"retries,omitempty"`
+	// StartedAt is when the current install, upgrade or wait began.
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 	// +optional
