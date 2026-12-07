@@ -93,9 +93,43 @@ func TestRecordStopEventsReasonPerStopReason(t *testing.T) {
 	}
 }
 
-// A workload that SaFE did not stop, without a stop reason, leaves no event.
-func TestRecordStopEventsSkipsWorkloadWithoutReason(t *testing.T) {
+// A workload deleted without a stop reason gets WorkloadDeleted while it runs and WorkloadEnded once its phase
+// has ended, only on the pods that have not terminated.
+func TestRecordStopEventsWithoutReason(t *testing.T) {
+	for phase, want := range map[v1.WorkloadPhase]string{
+		v1.WorkloadRunning: "WorkloadDeleted",
+		v1.WorkloadFailed:  "WorkloadEnded",
+	} {
+		workload, clientSet, sets := stopEventFixture("")
+		now := metav1.Now()
+		workload.DeletionTimestamp = &now
+		workload.Status.Phase = phase
+		workload.Status.Conditions = nil
+		failed, err := clientSet.CoreV1().Pods("ws1").Get(context.Background(), "w1-1", metav1.GetOptions{})
+		require.NoError(t, err)
+		failed.Status.Phase = corev1.PodFailed
+		_, err = clientSet.CoreV1().Pods("ws1").UpdateStatus(context.Background(), failed, metav1.UpdateOptions{})
+		require.NoError(t, err)
+
+		(&SchedulerReconciler{}).recordStopEvents(context.Background(), sets, workload)
+		events := listStopEvents(t, clientSet)
+		require.Len(t, events, 1, phase)
+		require.Equal(t, "w1-0", events[0].InvolvedObject.Name, phase)
+		require.Equal(t, want, events[0].Reason, phase)
+	}
+}
+
+// A workload that ended by itself and is deleted after all its pods terminated leaves no event.
+func TestRecordStopEventsSkipsEndedWorkloadWithoutLivePods(t *testing.T) {
 	workload, clientSet, sets := stopEventFixture("")
+	workload.Status.Phase = v1.WorkloadSucceeded
+	for _, name := range []string{"w1-0", "w1-1"} {
+		pod, err := clientSet.CoreV1().Pods("ws1").Get(context.Background(), name, metav1.GetOptions{})
+		require.NoError(t, err)
+		pod.Status.Phase = corev1.PodSucceeded
+		_, err = clientSet.CoreV1().Pods("ws1").UpdateStatus(context.Background(), pod, metav1.UpdateOptions{})
+		require.NoError(t, err)
+	}
 	(&SchedulerReconciler{}).recordStopEvents(context.Background(), sets, workload)
 	require.Empty(t, listStopEvents(t, clientSet))
 }
