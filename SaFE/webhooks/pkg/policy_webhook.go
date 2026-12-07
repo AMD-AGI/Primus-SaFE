@@ -78,7 +78,14 @@ func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) adm
 		if !p.GetDeletionTimestamp().IsZero() {
 			return admission.Allowed("")
 		}
-		err = v.validate(ctx, p)
+		var old *v1.Policy
+		if req.Operation == admissionv1.Update {
+			old = &v1.Policy{}
+			if err = v.decoder.DecodeRaw(req.OldObject, old); err != nil {
+				break
+			}
+		}
+		err = v.validate(ctx, p, old)
 	case admissionv1.Delete:
 		if err = v.decoder.DecodeRaw(req.OldObject, p); err != nil {
 			break
@@ -91,8 +98,14 @@ func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) adm
 	return admission.Allowed("")
 }
 
-func (v *PolicyValidator) validate(ctx context.Context, p *v1.Policy) error {
-	if errs := commonpolicy.ValidatePolicy(p, currentPolicyOptions()); len(errs) > 0 {
+// validate checks a new or updated policy. A policy that already set maxRuntime may keep it
+// after workload.policy_max_runtime_enable is turned off, so it stays editable on a rollback.
+func (v *PolicyValidator) validate(ctx context.Context, p, old *v1.Policy) error {
+	opts := currentPolicyOptions()
+	if old != nil && old.Spec.Rules.MaxRuntime != nil {
+		opts.MaxRuntime = true
+	}
+	if errs := commonpolicy.ValidatePolicy(p, opts); len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
 	}
 	referrers, err := v.referrers(ctx, p.Name)

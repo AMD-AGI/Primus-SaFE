@@ -31,7 +31,10 @@ type Options struct {
 	AttachClusterDefault bool
 	// Also moves the workspaces' Qos maxRuntime into their configs, see PhaseARuntime.
 	MaxRuntime bool
-	Now        func() time.Time
+	// Also moves the maxRuntime of workspaces where users have their own, dropping those. Without
+	// it such workspaces keep their Qos maxRuntime.
+	DropPersonalRuntime bool
+	Now                 func() time.Time
 }
 
 // Result is what a run does to one workspace.
@@ -56,8 +59,9 @@ type Plan struct {
 // NewPlan reads every workspace, config and policy and plans phase a: a config for each
 // workspace that has none and has legacy low utilization or idle time, binding one policy per
 // scope. Workspaces without legacy fields keep falling back to their cluster's config. With
-// MaxRuntime, the Qos maxRuntime of each workspace is bound in its config too, creating the
-// config when needed, and every workspace config is marked as holding the timeout ceilings.
+// MaxRuntime, the Qos maxRuntime of each workspace is bound in its config too and the config is
+// marked as holding the timeout ceilings. A config created only for that starts from the
+// bindings of the cluster config the workspace fell back to.
 func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -134,8 +138,19 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 		r := &Result{Workspace: ws.Name, Config: v1.PolicyConfigName(v1.PolicyTargetWorkspace, ws.Name)}
 		plan.Results = append(plan.Results, r)
 		var runtime []*v1.Policy
-		if opts.MaxRuntime {
-			runtime, r.Notes = PhaseARuntime(qosByName[ws.Name], users.Items, ws.Name)
+		moveRuntime, legacyRuntime := opts.MaxRuntime, false
+		if moveRuntime {
+			var personal []string
+			runtime, personal, r.Notes = PhaseARuntime(qosByName[ws.Name], users.Items, ws.Name)
+			legacyRuntime = len(runtime) > 0 || len(personal) > 0
+			switch {
+			case len(personal) > 0 && !opts.DropPersonalRuntime:
+				r.Notes = append(r.Notes, fmt.Sprintf("maxRuntime kept in the Qos: %s; personal timeout ceilings "+
+					"are no longer supported, rerun with --drop-personal-runtime to drop them", strings.Join(personal, ", ")))
+				runtime, moveRuntime = nil, false
+			case len(personal) > 0:
+				r.Notes = append(r.Notes, "dropped personal timeout ceilings: "+strings.Join(personal, ", "))
+			}
 		}
 		if cfg := existingConfigs[r.Config]; cfg != nil {
 			updated := cfg.DeepCopy()
@@ -143,7 +158,7 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 			if names := clusterDefault(ws); madeByMigration(cfg, names) && AttachDefault(updated, names...) {
 				r.Policies, changed = names, true
 			}
-			if opts.MaxRuntime && v1.GetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation) == "" {
+			if moveRuntime && v1.GetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation) == "" {
 				if !add(r, runtime) {
 					r.Action = "skip"
 					continue
@@ -165,8 +180,9 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 		}
 		made, notes := PhaseA(ws)
 		r.Notes = append(r.Notes, notes...)
+		onlyRuntime := len(made) == 0 && moveRuntime && legacyRuntime
 		made = append(made, runtime...)
-		if len(made) == 0 {
+		if len(made) == 0 && !onlyRuntime {
 			r.Action = "skip"
 			if opts.MaxRuntime {
 				r.Notes = append(r.Notes, "no legacy low utilization, idle time or Qos maxRuntime, the cluster config applies")
@@ -181,16 +197,51 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 			continue
 		}
 		cfg := NewWorkspaceConfig(ws, r.Policies)
-		if names := clusterDefault(ws); AttachDefault(cfg, names...) {
+		if onlyRuntime {
+			// The workspace fell back to its cluster's config, so its own config keeps those bindings.
+			if inherited := clusterBindings(existingConfigs, ws); inherited != nil {
+				r.Notes = append(r.Notes, "keeps the bindings of "+inherited.config)
+				AttachDefault(cfg, inherited.allOf...)
+				if len(inherited.oneOf) > 0 {
+					cfg.Spec.OneOf = &v1.PolicyBindings{Default: slices.Clone(inherited.oneOf)}
+				}
+			}
+		} else if names := clusterDefault(ws); AttachDefault(cfg, names...) {
 			r.Policies = cfg.Spec.AllOf.Default
 		}
 		MarkMigrated(cfg, v1.PolicyMigratedPhaseA, opts.Now())
-		if opts.MaxRuntime {
+		if moveRuntime {
 			MarkRuntimeMigrated(cfg, opts.Now())
 		}
 		plan.Create = append(plan.Create, cfg)
 	}
 	return plan, nil
+}
+
+// inheritedBindings are the default bindings of a cluster config.
+type inheritedBindings struct {
+	config       string
+	allOf, oneOf []string
+}
+
+// clusterBindings returns the default bindings of the config of a workspace's cluster, nil
+// when there is none.
+func clusterBindings(configs map[string]*v1.PolicyConfig, ws *v1.Workspace) *inheritedBindings {
+	if ws.Spec.Cluster == "" {
+		return nil
+	}
+	cfg := configs[v1.PolicyConfigName(v1.PolicyTargetCluster, ws.Spec.Cluster)]
+	if cfg == nil {
+		return nil
+	}
+	b := &inheritedBindings{config: cfg.Name}
+	if cfg.Spec.AllOf != nil {
+		b.allOf = cfg.Spec.AllOf.Default
+	}
+	if cfg.Spec.OneOf != nil {
+		b.oneOf = cfg.Spec.OneOf.Default
+	}
+	return b
 }
 
 // madeByMigration reports whether a config binds only migrated policies and the given cluster
@@ -351,7 +402,7 @@ func compareRuntime(after *policy.Effective, q *v1.Qos, users []v1.User, workspa
 			id = user.Name
 		}
 		b := qos.Resolve(user, q, workspace, scope).RuntimeSeconds
-		a, _ := policy.ResolveRuntime(after, b, id, kind)
+		a, _ := policy.ResolveRuntime(after, b, policy.LegacyRuntime(q, user, workspace), id, kind)
 		if a == b {
 			return nil
 		}

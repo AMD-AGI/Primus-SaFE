@@ -35,6 +35,8 @@ func main() {
 	config := flag.String("config", "/opt/primus-safe/apiserver/config/config.yaml",
 		"the apiserver config; workload.policy_max_runtime_enable in it moves the Qos maxRuntime too")
 	maxRuntime := flag.String("max-runtime", "", "true or false: overrides workload.policy_max_runtime_enable of --config")
+	dropPersonal := flag.Bool("drop-personal-runtime", false,
+		"also move the maxRuntime of workspaces where users have their own, dropping those")
 	flag.Parse()
 	if *apply && (*dryRun || *compare) {
 		fmt.Fprintln(os.Stderr, "--apply cannot be combined with --dry-run or --compare")
@@ -45,7 +47,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "policy-migrate:", err)
 		os.Exit(2)
 	}
-	if err := run(*apply, *compare, *attach, moveRuntime, *timeout); err != nil {
+	opts := migrate.Options{AttachClusterDefault: *attach, MaxRuntime: moveRuntime, DropPersonalRuntime: *dropPersonal}
+	if err := run(*apply, *compare, opts, *timeout); err != nil {
 		fmt.Fprintln(os.Stderr, "policy-migrate:", err)
 		os.Exit(1)
 	}
@@ -72,7 +75,7 @@ func maxRuntimeEnabled(path, override string) (bool, error) {
 	return commonconfig.IsWorkloadPolicyMaxRuntimeEnable(), nil
 }
 
-func run(apply, compare, attach, maxRuntime bool, timeout time.Duration) error {
+func run(apply, compare bool, opts migrate.Options, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	scheme := runtime.NewScheme()
@@ -88,14 +91,14 @@ func run(apply, compare, attach, maxRuntime bool, timeout time.Duration) error {
 		return err
 	}
 	if compare {
-		diffs, err := migrate.Compare(ctx, c, maxRuntime)
+		diffs, err := migrate.Compare(ctx, c, opts.MaxRuntime)
 		if err != nil {
 			return err
 		}
 		migrate.WriteDifferences(os.Stdout, diffs)
 		return nil
 	}
-	plan, err := migrate.NewPlan(ctx, c, migrate.Options{AttachClusterDefault: attach, MaxRuntime: maxRuntime})
+	plan, err := migrate.NewPlan(ctx, c, opts)
 	if err != nil {
 		return err
 	}
@@ -108,7 +111,7 @@ func run(apply, compare, attach, maxRuntime bool, timeout time.Duration) error {
 	if failures > 0 {
 		return fmt.Errorf("%d workspaces failed", failures)
 	}
-	diffs, err := migrate.Compare(ctx, c, maxRuntime)
+	diffs, err := migrate.Compare(ctx, c, opts.MaxRuntime)
 	if err != nil {
 		return err
 	}

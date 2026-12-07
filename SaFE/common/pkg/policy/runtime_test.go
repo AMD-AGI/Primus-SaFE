@@ -82,12 +82,15 @@ func TestResolveRuntime(t *testing.T) {
 	cfg := testConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{Default: []string{"rt-3h"}}, nil)
 	e := testIndex(ws, []*v1.PolicyConfig{cfg}, rt).For("ws")
 
-	// Until the config is marked, a Qos value applies.
-	seconds, b := ResolveRuntime(e, 43200, "u", common.DeploymentKind)
+	// Until the config is marked, a Qos that sets a ceiling decides every kind, 0 included.
+	seconds, b := ResolveRuntime(e, 43200, true, "u", common.DeploymentKind)
 	assert.Equal(t, 43200, seconds)
 	assert.Nil(t, b)
-	// An unset Qos value leaves it to the policies.
-	seconds, b = ResolveRuntime(e, 0, "u", common.DeploymentKind)
+	seconds, b = ResolveRuntime(e, 0, true, "u", common.DeploymentKind)
+	assert.Zero(t, seconds)
+	assert.Nil(t, b)
+	// Without a Qos ceiling the policies decide.
+	seconds, b = ResolveRuntime(e, 0, false, "u", common.DeploymentKind)
 	assert.Equal(t, 10800, seconds)
 	assert.Equal(t, "rt-3h", boundName(b))
 
@@ -95,16 +98,27 @@ func TestResolveRuntime(t *testing.T) {
 	v1.SetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation, "2026-12-28T08:00:00Z")
 	e = testIndex(ws, []*v1.PolicyConfig{cfg}, rt).For("ws")
 	assert.True(t, RuntimeMigrated(e))
-	seconds, b = ResolveRuntime(e, 43200, "u", common.DeploymentKind)
+	seconds, b = ResolveRuntime(e, 43200, true, "u", common.DeploymentKind)
 	assert.Equal(t, 10800, seconds)
 	assert.Equal(t, "rt-3h", boundName(b))
 
-	// The cluster config is never marked: the Qos value applies while it is set.
+	// The cluster config is never marked: the Qos decides while it sets a ceiling.
 	e = testIndex(ws, []*v1.PolicyConfig{testConfig(v1.PolicyTargetCluster, "c1",
 		&v1.PolicyBindings{Default: []string{"rt-3h"}}, nil)}, rt).For("ws")
 	assert.False(t, RuntimeMigrated(e))
-	seconds, _ = ResolveRuntime(e, 43200, "u", common.DeploymentKind)
+	seconds, _ = ResolveRuntime(e, 43200, true, "u", common.DeploymentKind)
 	assert.Equal(t, 43200, seconds)
+}
+
+func TestLegacyRuntime(t *testing.T) {
+	assert.False(t, LegacyRuntime(nil, nil, "ws"))
+	assert.False(t, LegacyRuntime(&v1.Qos{Spec: v1.QosSpec{MaxRuntime: map[string]int{"Train": 0}}}, nil, "ws"))
+	assert.True(t, LegacyRuntime(&v1.Qos{Spec: v1.QosSpec{MaxRuntime: map[string]int{"Train": 60}}}, nil, "ws"))
+	user := &v1.User{Spec: v1.UserSpec{Qos: &v1.UserQos{Workspaces: map[string]v1.UserQosScope{
+		"ws": {MaxRuntime: map[string]int{"Infer": 7200}},
+	}}}}
+	assert.True(t, LegacyRuntime(nil, user, "ws"))
+	assert.False(t, LegacyRuntime(nil, user, "other"))
 }
 
 func TestRuntimeCeiling(t *testing.T) {
@@ -135,4 +149,17 @@ func TestRuntimeCeiling(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, seconds)
 	assert.Nil(t, b)
+
+	// An unmigrated workspace whose Qos sets a ceiling keeps the Qos for every scope, so a cluster
+	// policy does not add a ceiling to a scope the Qos leaves open.
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1"), qos,
+		testConfig(v1.PolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"rt-3h"}}, nil),
+		runtimePolicy("rt-3h", nil, 10800)).Build()
+	seconds, b, err = RuntimeCeiling(ctx, c, "u", "ws", common.DeploymentKind)
+	require.NoError(t, err)
+	assert.Zero(t, seconds)
+	assert.Nil(t, b)
+	seconds, _, err = RuntimeCeiling(ctx, c, "u", "ws", common.PytorchJobKind)
+	require.NoError(t, err)
+	assert.Equal(t, 43200, seconds)
 }

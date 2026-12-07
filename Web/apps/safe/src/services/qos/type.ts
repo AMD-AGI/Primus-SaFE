@@ -25,10 +25,14 @@ export interface QosBody extends QosScope {
 
 export interface QosItem extends QosBody {
   name: string
+  /** maxRuntimeFromPolicies is set when the workspace's timeouts come from Policies: maxRuntime no longer applies and can only be sent back unchanged. */
+  maxRuntimeFromPolicies?: boolean
 }
 
 export interface ListQosResp {
   items: QosItem[]
+  /** policyMaxRuntime is set when timeouts are set through Policies: a new QoS or a user's own QoS cannot set one. */
+  policyMaxRuntime?: boolean
 }
 
 export interface ScopeDraft {
@@ -36,6 +40,8 @@ export interface ScopeDraft {
   memory: string
   gpu: string
   runtimeHours: Record<string, number | undefined>
+  /** storedRuntime is the maxRuntime as loaded, sent back unchanged when the timeouts are read-only. */
+  storedRuntime?: Record<string, number>
 }
 
 /** TeamDraft is one team row of the form. Its fields are the total of all team members, not a per-member limit. */
@@ -94,17 +100,18 @@ export function scopeToDraft(scope?: QosScope): ScopeDraft {
     memory: memoryAmount(scope?.maxResources?.memory),
     gpu: scope?.maxResources?.gpu ?? '',
     runtimeHours,
+    storedRuntime: scope?.maxRuntime ? { ...scope.maxRuntime } : undefined,
   }
 }
 
-/** draftToScope drops empty fields. Hours are stored as seconds. */
-export function draftToScope(draft: ScopeDraft): QosScope | undefined {
+/** draftToScope drops empty fields. Hours are stored as seconds. With keepStoredRuntime the loaded maxRuntime is sent unchanged instead of the edited one. */
+export function draftToScope(draft: ScopeDraft, keepStoredRuntime = false): QosScope | undefined {
   const maxResources: ResourceCap = {}
   if (draft.cpu.trim()) maxResources.cpu = draft.cpu.trim()
   if (draft.memory.trim()) maxResources.memory = memoryQuantity(draft.memory)
   if (draft.gpu.trim()) maxResources.gpu = draft.gpu.trim()
-  const maxRuntime: Record<string, number> = {}
-  for (const [name, hours] of Object.entries(draft.runtimeHours)) {
+  const maxRuntime: Record<string, number> = keepStoredRuntime ? { ...(draft.storedRuntime ?? {}) } : {}
+  for (const [name, hours] of keepStoredRuntime ? [] : Object.entries(draft.runtimeHours)) {
     if (isQosScope(name) && typeof hours === 'number' && Number.isFinite(hours) && hours > 0) {
       maxRuntime[name] = Math.round(hours * 3600)
     }

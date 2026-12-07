@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,20 +194,33 @@ func TestPlanMovesQosMaxRuntime(t *testing.T) {
 	assert.Empty(t, diffs)
 
 	now := time.Date(2026, 12, 28, 8, 0, 0, 0, time.UTC)
+	// Without --drop-personal-runtime, a workspace where a user has an own ceiling keeps its Qos.
 	plan, err = NewPlan(ctx, c, Options{MaxRuntime: true, Now: func() time.Time { return now }})
 	require.NoError(t, err)
-	// Equal values share one policy per scope across workspaces.
-	assert.Len(t, plan.Policies, len(scopes))
 	actions := map[string]*Result{}
 	for _, r := range plan.Results {
 		actions[r.Workspace] = r
 	}
-	assert.Equal(t, "attach", actions["a"].Action)
-	assert.Contains(t, actions["a"].Notes, "user u1 maxRuntime[Train]=7200: personal timeout ceilings are no longer supported, dropped")
+	assert.Equal(t, "skip", actions["a"].Action)
+	assert.Contains(t, strings.Join(actions["a"].Notes, "; "),
+		"maxRuntime kept in the Qos: user u1 maxRuntime[Train]=7200; personal timeout ceilings are no longer supported")
 	assert.Equal(t, "create", actions["b"].Action)
 	assert.Len(t, actions["b"].Policies, 1)
 	assert.Equal(t, "attach", actions["d"].Action, "a config made by hand is marked too")
 	assert.Equal(t, "skip", actions["plain"].Action)
+	require.Len(t, plan.Policies, 1)
+	require.Zero(t, plan.Apply(ctx, c))
+	diffs, err = Compare(ctx, c, true)
+	require.NoError(t, err)
+	assert.Empty(t, diffs)
+
+	plan, err = NewPlan(ctx, c, Options{MaxRuntime: true, DropPersonalRuntime: true, Now: func() time.Time { return now }})
+	require.NoError(t, err)
+	// Equal values share one policy per scope across workspaces; Train exists already.
+	assert.Len(t, plan.Policies, len(scopes)-1)
+	require.Len(t, plan.Results, 4)
+	assert.Equal(t, "attach", plan.Results[0].Action)
+	assert.Contains(t, plan.Results[0].Notes, "dropped personal timeout ceilings: user u1 maxRuntime[Train]=7200")
 	require.Zero(t, plan.Apply(ctx, c))
 
 	for _, name := range []string{"workspace-a", "workspace-b", "workspace-d"} {
@@ -230,9 +244,51 @@ func TestPlanMovesQosMaxRuntime(t *testing.T) {
 	}
 
 	// A rerun does nothing.
-	plan, err = NewPlan(ctx, c, Options{MaxRuntime: true})
+	plan, err = NewPlan(ctx, c, Options{MaxRuntime: true, DropPersonalRuntime: true})
 	require.NoError(t, err)
 	assert.Empty(t, plan.Policies)
 	assert.Empty(t, plan.Create)
 	assert.Empty(t, plan.Update)
+}
+
+// TestPlanRuntimeOnlyConfig verifies the config a workspace gets only for its timeout ceilings:
+// it keeps the bindings of the cluster config it fell back to, and out of range values are moved
+// into the range of a policy.
+func TestPlanRuntimeOnlyConfig(t *testing.T) {
+	b := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "uid-b"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	e := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "e", UID: "uid-e"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	qosB := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "b"}, Spec: v1.QosSpec{MaxRuntime: map[string]int{
+		string(v1.TrainScope): 30, string(v1.InferScope): 45 * 24 * 3600,
+	}}}
+	cluster := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "cluster-c1"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetCluster, Name: "c1"},
+			AllOf: &v1.PolicyBindings{Default: []string{"cl-lowutil"}},
+			OneOf: &v1.PolicyBindings{Default: []string{"cl-exempt"}}}}
+	u1 := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "u1"}, Spec: v1.UserSpec{Qos: &v1.UserQos{
+		Workspaces: map[string]v1.UserQosScope{"e": {MaxRuntime: map[string]int{string(v1.TrainScope): 7200}}}}}}
+	c := runClient(t, b, e, qosB, cluster, u1)
+	ctx := context.Background()
+
+	plan, err := NewPlan(ctx, c, Options{MaxRuntime: true, DropPersonalRuntime: true})
+	require.NoError(t, err)
+	require.Len(t, plan.Results, 2)
+	notes := strings.Join(plan.Results[0].Notes, "; ")
+	assert.Contains(t, notes, "maxRuntime[Train]=30: below 60, raised to it")
+	assert.Contains(t, notes, "maxRuntime[Infer]=3888000: above 2592000, no ceiling")
+	assert.Contains(t, notes, "keeps the bindings of cluster-c1")
+	require.Len(t, plan.Policies, 2)
+	values := map[int]bool{}
+	for _, p := range plan.Policies {
+		values[*p.Spec.Rules.MaxRuntime] = true
+	}
+	assert.Equal(t, map[int]bool{60: true, v1.NoLimit: true}, values)
+	require.Zero(t, plan.Apply(ctx, c))
+
+	for _, name := range []string{"workspace-b", "workspace-e"} {
+		cfg := &v1.PolicyConfig{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Name: name}, cfg))
+		assert.Contains(t, cfg.Spec.AllOf.Default, "cl-lowutil", name)
+		assert.Equal(t, []string{"cl-exempt"}, cfg.Spec.OneOf.Default, name)
+		assert.NotEmpty(t, v1.GetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation), name)
+	}
 }

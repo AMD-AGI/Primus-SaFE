@@ -40,6 +40,8 @@ func qosRequest(t *testing.T, h *Handler, user, method, name string, body any) *
 		h.CreateQos(c)
 	case http.MethodPut:
 		h.UpdateQos(c)
+	case http.MethodDelete:
+		h.DeleteQos(c)
 	default:
 		h.GetQos(c)
 	}
@@ -294,30 +296,73 @@ func enablePolicyMaxRuntime(t *testing.T) {
 func TestQosMaxRuntimeIsReadOnlyWithPolicies(t *testing.T) {
 	enablePolicyMaxRuntime(t)
 	twelveHours := map[string]int{string(v1.TrainScope): 43200}
-	existing := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "c1"}, Spec: v1.QosSpec{MaxRuntime: twelveHours}}
-	h, user := newAdminHandlerWithObjects(existing)
+	workspace := func(name string) *v1.Workspace {
+		return &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	}
+	withQos := func(name string) *v1.Qos {
+		return &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.QosSpec{MaxRuntime: twelveHours}}
+	}
+	migrated := &v1.PolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "workspace-moved", Annotations: map[string]string{
+			v1.PolicyRuntimeMigratedAtAnnotation: "2026-12-28T08:00:00Z",
+		}},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "moved"}},
+	}
+	h, user := newAdminHandlerWithObjects(workspace("moved"), withQos("moved"), migrated,
+		workspace("pending"), withQos("pending"), workspace("fresh"), withQos("gone"))
+	fromPolicies := func(name string) bool {
+		rsp := qosRequest(t, h, user.Name, http.MethodGet, name, nil)
+		assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+		got := view.QosResponse{}
+		assert.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
+		return got.MaxRuntimeFromPolicies
+	}
 
-	// The other fields stay editable when maxRuntime is sent unchanged.
-	rsp := qosRequest(t, h, user.Name, http.MethodPut, "c1", view.PutQosRequest{
+	// A migrated workspace: the other fields stay editable when maxRuntime is sent unchanged.
+	assert.True(t, fromPolicies("moved"))
+	rsp := qosRequest(t, h, user.Name, http.MethodPut, "moved", view.PutQosRequest{
 		MaxResources: &v1.ResourceCap{GPU: "8"}, MaxRuntime: twelveHours,
 	})
 	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	assert.Equal(t, "8", storedQos(t, h, "c1").Spec.MaxResources.GPU)
-
+	assert.Equal(t, "8", storedQos(t, h, "moved").Spec.MaxResources.GPU)
 	for _, body := range []view.PutQosRequest{
 		{MaxRuntime: map[string]int{string(v1.TrainScope): 3600}},
 		{MaxResources: &v1.ResourceCap{GPU: "8"}},
 	} {
-		rsp = qosRequest(t, h, user.Name, http.MethodPut, "c1", body)
+		rsp = qosRequest(t, h, user.Name, http.MethodPut, "moved", body)
 		assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
-		assert.Contains(t, rsp.Body.String(), "maxRuntime is set through Policies now")
+		assert.Contains(t, rsp.Body.String(), "the timeout ceilings of workspace moved are set through Policies now")
 	}
-	assert.Equal(t, twelveHours, storedQos(t, h, "c1").Spec.MaxRuntime)
-
-	rsp = qosRequest(t, h, user.Name, http.MethodPost, "c2", view.PutQosRequest{MaxRuntime: twelveHours})
+	rsp = qosRequest(t, h, user.Name, http.MethodDelete, "moved", nil)
 	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
-	rsp = qosRequest(t, h, user.Name, http.MethodPost, "c2", view.PutQosRequest{MaxResources: &v1.ResourceCap{GPU: "8"}})
+	assert.Equal(t, twelveHours, storedQos(t, h, "moved").Spec.MaxRuntime)
+
+	// A workspace not migrated yet keeps its Qos ceilings, which stay editable.
+	assert.False(t, fromPolicies("pending"))
+	rsp = qosRequest(t, h, user.Name, http.MethodPut, "pending", view.PutQosRequest{
+		MaxRuntime: map[string]int{string(v1.TrainScope): 7200},
+	})
 	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+
+	// A workspace without Qos ceilings takes them from Policies.
+	rsp = qosRequest(t, h, user.Name, http.MethodPost, "fresh", view.PutQosRequest{MaxRuntime: twelveHours})
+	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	rsp = qosRequest(t, h, user.Name, http.MethodPost, "fresh", view.PutQosRequest{MaxResources: &v1.ResourceCap{GPU: "8"}})
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	assert.True(t, fromPolicies("fresh"))
+
+	// The Qos of a workspace that is gone applies to nothing and can be deleted.
+	assert.False(t, fromPolicies("gone"))
+	rsp = qosRequest(t, h, user.Name, http.MethodDelete, "gone", nil)
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+
+	// The list tells the console that timeouts are set through Policies.
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Set(common.UserId, user.Name)
+	out, err := h.listQos(c)
+	assert.NoError(t, err)
+	assert.True(t, out.(*view.ListQosResponse).PolicyMaxRuntime)
 }
 
 func TestUserQosRejectsNewPersonalRuntimeWithPolicies(t *testing.T) {

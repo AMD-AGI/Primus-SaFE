@@ -12,7 +12,10 @@
       <el-descriptions-item label="CPU">{{ item.maxResources?.cpu || '-' }}</el-descriptions-item>
       <el-descriptions-item label="Memory">{{ item.maxResources?.memory || '-' }}</el-descriptions-item>
       <el-descriptions-item label="GPU">{{ item.maxResources?.gpu || '-' }}</el-descriptions-item>
-      <el-descriptions-item label="Timeout">{{ formatRuntime(item.maxRuntime) || '-' }}</el-descriptions-item>
+      <el-descriptions-item label="Timeout">
+        <template v-if="item.maxRuntimeFromPolicies">Set through Policies</template>
+        <template v-else>{{ formatRuntime(item.maxRuntime) || '-' }}</template>
+      </el-descriptions-item>
     </el-descriptions>
     <template v-if="teamRows.length">
       <el-text class="block mt-4 mb-2" tag="b">Team ceilings (sum of all members)</el-text>

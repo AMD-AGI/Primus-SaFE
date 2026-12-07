@@ -55,12 +55,31 @@ func RuntimeMigrated(e *Effective) bool {
 		v1.GetAnnotation(e.Config, v1.PolicyRuntimeMigratedAtAnnotation) != ""
 }
 
-// ResolveRuntime returns the timeout ceiling of a workload kind of a user given the Qos value
-// that applied before the policies: the Qos value until the workspace's config holds the
-// ceilings, unless it is unset, else what the policies decide. The policy is nil when the Qos
-// value applies.
-func ResolveRuntime(e *Effective, qosSeconds int, user, kind string) (int, *Bound) {
-	if !RuntimeMigrated(e) && qosSeconds > 0 {
+// HasRuntime reports whether a Qos maxRuntime sets any timeout ceiling.
+func HasRuntime(maxRuntime map[string]int) bool {
+	for _, seconds := range maxRuntime {
+		if seconds > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// LegacyRuntime reports whether the workspace's Qos, or the user's own Qos in the workspace, sets
+// a timeout ceiling.
+func LegacyRuntime(q *v1.Qos, user *v1.User, workspace string) bool {
+	if q != nil && HasRuntime(q.Spec.MaxRuntime) {
+		return true
+	}
+	return user != nil && user.Spec.Qos != nil && HasRuntime(user.Spec.Qos.Workspaces[workspace].MaxRuntime)
+}
+
+// ResolveRuntime returns the timeout ceiling of a workload kind of a user given the Qos value that
+// applied before the policies and whether the Qos sets any ceiling for the user in the workspace,
+// see LegacyRuntime. Such a Qos decides every kind, 0 included, until the workspace's config holds
+// the ceilings; otherwise the policies decide. The policy is nil when the Qos value applies.
+func ResolveRuntime(e *Effective, qosSeconds int, legacy bool, user, kind string) (int, *Bound) {
+	if legacy && !RuntimeMigrated(e) {
 		return qosSeconds, nil
 	}
 	return e.MaxRuntime(user, nil, kind)
@@ -70,14 +89,18 @@ func ResolveRuntime(e *Effective, qosSeconds int, user, kind string) (int, *Boun
 // workspace, 0 for none, and the policy it comes from, nil when it comes from the Qos. With
 // workload.policy_max_runtime_enable off it is the Qos value alone.
 func RuntimeCeiling(ctx context.Context, c client.Reader, user, workspaceID, kind string) (int, *Bound, error) {
-	limits, err := qos.Ceiling(ctx, c, user, workspaceID, string(ScopeOfKind(kind)))
-	if err != nil || !commonconfig.IsWorkloadPolicyMaxRuntimeEnable() {
-		return limits.RuntimeSeconds, nil, err
+	u, q, err := qos.LoadUserAndQos(ctx, c, user, workspaceID)
+	if err != nil {
+		return 0, nil, err
+	}
+	seconds := qos.Resolve(u, q, workspaceID, string(ScopeOfKind(kind))).RuntimeSeconds
+	if !commonconfig.IsWorkloadPolicyMaxRuntimeEnable() {
+		return seconds, nil, nil
 	}
 	e, err := Load(ctx, c, workspaceID)
 	if err != nil {
 		return 0, nil, err
 	}
-	seconds, b := ResolveRuntime(e, limits.RuntimeSeconds, user, kind)
+	seconds, b := ResolveRuntime(e, seconds, LegacyRuntime(q, u, workspaceID), user, kind)
 	return seconds, b, nil
 }

@@ -61,11 +61,13 @@ func PhaseA(ws *v1.Workspace) ([]*v1.Policy, []string) {
 }
 
 // PhaseARuntime returns the policies that hold a workspace's Qos maxRuntime, one per scope, in
-// the order to bind them under allOf.default, named by content like PhaseA's. The users' own
-// ceilings in the workspace are no longer supported and are returned as notes.
-func PhaseARuntime(qos *v1.Qos, users []v1.User, workspace string) ([]*v1.Policy, []string) {
+// the order to bind them under allOf.default, named by content like PhaseA's. A value the Qos API
+// accepted outside the range of a policy is moved to the nearest one that keeps every timeout
+// allowed before: below the minimum to the minimum, above the maximum to no ceiling. The users'
+// own ceilings in the workspace are no longer supported; they are returned apart from the notes.
+func PhaseARuntime(qos *v1.Qos, users []v1.User, workspace string) ([]*v1.Policy, []string, []string) {
 	var policies []*v1.Policy
-	var notes []string
+	var personal, notes []string
 	if qos != nil {
 		for _, scope := range sortedKeys(qos.Spec.MaxRuntime) {
 			seconds := qos.Spec.MaxRuntime[scope]
@@ -77,6 +79,14 @@ func PhaseARuntime(qos *v1.Qos, users []v1.User, workspace string) ([]*v1.Policy
 				notes = append(notes, fmt.Sprintf("maxRuntime[%s]: unknown scope, skipped", scope))
 				continue
 			}
+			switch {
+			case seconds < policy.MinMaxRuntime:
+				notes = append(notes, fmt.Sprintf("maxRuntime[%s]=%d: below %d, raised to it", scope, seconds, policy.MinMaxRuntime))
+				seconds = policy.MinMaxRuntime
+			case seconds > policy.MaxMaxRuntime:
+				notes = append(notes, fmt.Sprintf("maxRuntime[%s]=%d: above %d, no ceiling", scope, seconds, policy.MaxMaxRuntime))
+				seconds = v1.NoLimit
+			}
 			policies = append(policies, NewPolicy(policy.RuleMaxRuntime, kinds, v1.PolicyRules{MaxRuntime: &seconds}))
 		}
 	}
@@ -87,12 +97,11 @@ func PhaseARuntime(qos *v1.Qos, users []v1.User, workspace string) ([]*v1.Policy
 		own := users[i].Spec.Qos.Workspaces[workspace].MaxRuntime
 		for _, scope := range sortedKeys(own) {
 			if own[scope] > 0 {
-				notes = append(notes, fmt.Sprintf("user %s maxRuntime[%s]=%d: personal timeout ceilings are no longer supported, dropped",
-					users[i].Name, scope, own[scope]))
+				personal = append(personal, fmt.Sprintf("user %s maxRuntime[%s]=%d", users[i].Name, scope, own[scope]))
 			}
 		}
 	}
-	return policies, notes
+	return policies, personal, notes
 }
 
 // NewPolicy returns a policy named migrated-<rule>-<hash of kinds and rules>.

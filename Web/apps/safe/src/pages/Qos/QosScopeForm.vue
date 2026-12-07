@@ -12,7 +12,11 @@
       <el-input v-model="model.gpu" clearable placeholder="card count, e.g. 8" />
     </el-form-item>
     <el-form-item v-if="showRuntime" label="Timeout">
-      <div class="limit-entries">
+      <div v-if="runtimeNote" class="limit-entries">
+        <el-text v-if="storedText">{{ storedText }}</el-text>
+        <el-text class="limit-hint" type="info">{{ runtimeNote }}</el-text>
+      </div>
+      <div v-else class="limit-entries">
         <div v-for="scope in configuredScopes" :key="scope" class="limit-row">
           <el-tag closable effect="plain" @close="removeScope(scope)">{{ scope }}</el-tag>
           <el-input-number
@@ -46,11 +50,17 @@
 
 <script lang="ts" setup>
 import { computed } from 'vue'
-import { QOS_SCOPES, type ScopeDraft } from '@/services/qos/type'
+import { QOS_SCOPES, formatRuntime, type ScopeDraft } from '@/services/qos/type'
 
 const model = defineModel<ScopeDraft>({ required: true })
 
-withDefaults(defineProps<{ showRuntime?: boolean }>(), { showRuntime: true })
+/** runtimeNote makes the timeouts read-only and explains why. */
+withDefaults(defineProps<{ showRuntime?: boolean; runtimeNote?: string }>(), {
+  showRuntime: true,
+  runtimeNote: '',
+})
+
+const storedText = computed(() => formatRuntime(model.value.storedRuntime))
 
 const configuredScopes = computed(() =>
   Object.keys(model.value.runtimeHours).filter((scope) =>

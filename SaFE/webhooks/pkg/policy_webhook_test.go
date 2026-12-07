@@ -121,9 +121,18 @@ func TestPolicyValidatorMaxRuntimeSwitch(t *testing.T) {
 	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.rules.maxRuntime: not supported yet"))
 
 	commonconfig.SetValue("workload.policy_max_runtime_enable", "true")
-	defer commonconfig.UnsetValue("workload.policy_max_runtime_enable")
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, p, nil))
+	commonconfig.UnsetValue("workload.policy_max_runtime_enable")
 	assert.Assert(t, resp.Allowed, resp.Result)
+
+	// Turned off again, a policy that sets it stays editable.
+	changed := p.DeepCopy()
+	twoDays := 172800
+	changed.Spec.Rules.MaxRuntime = &twoDays
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, changed, p))
+	assert.Assert(t, resp.Allowed, resp.Result)
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, p, idlePolicy("pt-3d", "1h")))
+	assert.Assert(t, !resp.Allowed, "a policy may not start setting it")
 }
 
 func TestPolicyConfigMutatorClusterTarget(t *testing.T) {
