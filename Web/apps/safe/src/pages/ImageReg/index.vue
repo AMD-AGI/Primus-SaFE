@@ -34,7 +34,7 @@
       >
         <template #default="{ row }">
           <div class="flex flex-col items-start">
-            <el-link type="primary" class="pointer-events-none">{{ row.name }}</el-link>
+            <span class="font-medium">{{ row.name }}</span>
             <div class="text-[13px] text-gray-400">
               {{ row.id }}
               <el-icon
