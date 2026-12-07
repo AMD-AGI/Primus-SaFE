@@ -151,18 +151,15 @@ func (r *SyncerReconciler) countPodOnce(use, cluster, namespace, name string, ui
 	return r.externalPodCounts.first(key, time.Now(), r.isPodCached)
 }
 
-// noteExternalPodDeleteRequest remembers the earliest deletion request seen
-// for a pod of an external workspace. A later delete with a shorter grace
-// period, such as the force delete, moves the deletion metadata, and the queue
-// keeps only the latest message of an object, so the first request is noted
-// as each event arrives.
-func (r *SyncerReconciler) noteExternalPodDeleteRequest(message *resourceMessage) {
+// noteExternalPodDeleteRequest remembers, on the worker that handles a pod
+// message, the earliest deletion request seen for a pod of an external
+// workspace. A later delete with a shorter grace period, such as the force
+// delete, moves the deletion metadata; the queue keeps the earliest request of
+// the messages it merges (mergeResourceMessage), and this keeps it across the
+// messages handled one by one.
+func (r *SyncerReconciler) noteExternalPodDeleteRequest(ctx context.Context, message *resourceMessage) {
 	if message == nil || message.gvk.Kind != common.PodKind || message.deleteRequestedAt.IsZero() {
 		return
-	}
-	ctx := r.ctx
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	if !r.isExternalWorkspaceName(ctx, message.namespace) {
 		return
@@ -178,9 +175,9 @@ func (r *SyncerReconciler) earliestDeleteRequest(message *resourceMessage, at ti
 	return r.externalPodCounts.earliest(key, at, time.Now())
 }
 
-// addResourceMessage queues a message from the informers of a cluster.
+// addResourceMessage queues a message from the informers of a cluster. It runs
+// in their event handlers, so it reads nothing that could block delivery.
 func (r *SyncerReconciler) addResourceMessage(message *resourceMessage) {
-	r.noteExternalPodDeleteRequest(message)
 	r.Add(message)
 }
 

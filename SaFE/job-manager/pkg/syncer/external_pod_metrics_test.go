@@ -21,6 +21,7 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -423,8 +424,8 @@ func TestIsPodCached(t *testing.T) {
 }
 
 // The force delete moves the deletion metadata to its own request, and the
-// queue keeps only the latest message, so the duration is taken from the
-// first request noted as the events arrived.
+// queue merges the messages of a pod, so the merged message carries the first
+// request and the duration is taken from it.
 func TestExternalPodDeleteUsesFirstRequest(t *testing.T) {
 	resetExternalPodMetrics()
 	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(testWorkspace("team-a", true)).Build()
@@ -546,6 +547,55 @@ func TestExternalPodDeleteMeasuredToDeleteEvent(t *testing.T) {
 	assert.Equal(t, dropSeries(jmmetrics.ExternalPodDeleteSeconds, prometheus.Labels{"cluster": "cluster-late-update"}), 0)
 }
 
+// Queueing a message, which runs in the informer event handlers, reads
+// nothing; the worker that handles the pod message notes its delete request.
+func TestInformerHandlerReadsNothing(t *testing.T) {
+	reads := 0
+	cl := interceptor.NewClient(ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
+		WithObjects(testWorkspace("team-a", true)).Build(), interceptor.Funcs{
+		Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+			reads++
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	r := &SyncerReconciler{Client: cl}
+	r.KeyedController = controller.NewKeyedController[*resourceMessage](r, resourceMessageKey, mergeResourceMessage, 1)
+	msg := &resourceMessage{
+		cluster: "cluster-a", name: "pod-1", namespace: "team-a", uid: "uid-1", gvk: podResourceGVK,
+		action: ResourceDeleting, deleteRequestedAt: time.Now(),
+	}
+	r.addResourceMessage(msg)
+	assert.Equal(t, reads, 0)
+	assert.Equal(t, podCountEntries(&r.externalPodCounts), 0)
+
+	_, _ = r.handlePod(context.Background(), msg, newTestClientSets())
+	assert.Assert(t, reads > 0)
+	assert.Equal(t, podCountEntries(&r.externalPodCounts), 1)
+}
+
+// Merging two messages of a pod keeps the earliest deletion request of the
+// two, whichever message is kept.
+func TestMergeKeepsEarliestDeleteRequest(t *testing.T) {
+	first, later := time.Now().Add(-time.Minute), time.Now()
+	deleting := &resourceMessage{action: ResourceDeleting, deleteRequestedAt: first}
+	gone := &resourceMessage{action: ResourceDel, deleteRequestedAt: later}
+	kept := mergeResourceMessage(deleting, true, gone)
+	assert.Assert(t, kept == gone)
+	assert.Assert(t, kept.deleteRequestedAt.Equal(first))
+
+	pendingDel := &resourceMessage{action: ResourceDel, deleteRequestedAt: later}
+	update := &resourceMessage{action: ResourceUpdate, deleteRequestedAt: first}
+	kept = mergeResourceMessage(pendingDel, true, update)
+	assert.Assert(t, kept == pendingDel)
+	assert.Assert(t, kept.deleteRequestedAt.Equal(first))
+
+	noRequest := &resourceMessage{action: ResourceUpdate}
+	kept = mergeResourceMessage(&resourceMessage{action: ResourceDeleting, deleteRequestedAt: first}, true, noRequest)
+	assert.Assert(t, kept.deleteRequestedAt.Equal(first))
+	kept = mergeResourceMessage(nil, false, &resourceMessage{action: ResourceUpdate})
+	assert.Assert(t, kept.deleteRequestedAt.IsZero())
+}
+
 func podCountEntries(s *podCountSet) int {
 	n := 0
 	s.seen.Range(func(_, _ any) bool {
@@ -560,16 +610,15 @@ func TestDeleteRequestNotedOnlyForExternalPods(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).
 		WithObjects(testWorkspace("team-a", true), testWorkspace("team-b", false)).Build()
 	r := &SyncerReconciler{Client: cl}
-	r.KeyedController = controller.NewKeyedController[*resourceMessage](r, resourceMessageKey, mergeResourceMessage, 1)
 	native := &resourceMessage{
 		cluster: "cluster-a", name: "pod-n", namespace: "team-b", uid: "uid-n", gvk: podResourceGVK,
 		action: ResourceDeleting, deleteRequestedAt: time.Now(),
 	}
-	r.addResourceMessage(native)
+	r.noteExternalPodDeleteRequest(context.Background(), native)
 	assert.Equal(t, podCountEntries(&r.externalPodCounts), 0)
 	external := *native
 	external.name, external.namespace, external.uid = "pod-e", "team-a", "uid-e"
-	r.addResourceMessage(&external)
+	r.noteExternalPodDeleteRequest(context.Background(), &external)
 	assert.Equal(t, podCountEntries(&r.externalPodCounts), 1)
 
 	// A native pod that is gone leaves nothing behind either.

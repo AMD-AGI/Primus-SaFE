@@ -57,6 +57,7 @@ const (
 // Manages the synchronization of pod status between data plane and admin plane.
 func (r *SyncerReconciler) handlePod(ctx context.Context,
 	message *resourceMessage, clusterClientSets *ClusterClientSets) (ctrlruntime.Result, error) {
+	r.noteExternalPodDeleteRequest(ctx, message)
 	informer, err := clusterClientSets.GetResourceInformer(ctx, message.gvk)
 	if err != nil {
 		return ctrlruntime.Result{}, err

@@ -81,12 +81,25 @@ func resourceMessageKey(m *resourceMessage) string {
 
 // mergeResourceMessage keeps the latest event for a key, except that a pending
 // delete is never overwritten by a non-delete: once an object is known deleted,
-// a late add/update event must not resurrect its processing.
+// a late add/update event must not resurrect its processing. The message kept
+// carries the earliest deletion request of the two.
 func mergeResourceMessage(existing *resourceMessage, existingOK bool, incoming *resourceMessage) *resourceMessage {
+	kept := incoming
 	if existingOK && existing.action == ResourceDel && incoming.action != ResourceDel {
-		return existing
+		kept = existing
 	}
-	return incoming
+	if existingOK {
+		kept.deleteRequestedAt = earlierNonZero(existing.deleteRequestedAt, incoming.deleteRequestedAt)
+	}
+	return kept
+}
+
+// earlierNonZero returns the earlier of a and b, ignoring a zero time.
+func earlierNonZero(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
 }
 
 // lockPodStatus serializes hydrate-then-write of the same workload's pod status.
