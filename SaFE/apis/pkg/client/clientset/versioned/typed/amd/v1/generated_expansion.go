@@ -26,6 +26,10 @@ type NodeTemplateExpansion interface{}
 
 type OpsJobExpansion interface{}
 
+type PolicyExpansion interface{}
+
+type PolicyConfigExpansion interface{}
+
 type QosExpansion interface{}
 
 type ResourceTemplateExpansion interface{}
@@ -35,9 +39,5 @@ type RoleExpansion interface{}
 type UserExpansion interface{}
 
 type WorkloadExpansion interface{}
-
-type WorkloadPolicyExpansion interface{}
-
-type WorkloadPolicyConfigExpansion interface{}
 
 type WorkspaceExpansion interface{}

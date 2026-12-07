@@ -69,14 +69,14 @@ func (r *Rule) Allows(set Set, level Level) bool {
 var rules = []Rule{
 	{
 		Name:    RuleLowUtilization,
-		Phase:   v1.WorkloadPolicyMigratedPhaseA,
+		Phase:   v1.PolicyMigratedPhaseA,
 		Levels:  []Level{LevelDefault},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return r.LowUtilization != nil },
 	},
 	{
 		Name:  RuleIdleTime,
-		Phase: v1.WorkloadPolicyMigratedPhaseA,
+		Phase: v1.PolicyMigratedPhaseA,
 		// The dispatcher reads it for Sandboxes and for the PyTorchJobs of Agent Sandbox grants.
 		Kinds:   []string{common.SandboxKind, common.PytorchJobKind},
 		Levels:  []Level{LevelDefault, LevelUser},
@@ -85,14 +85,14 @@ var rules = []Rule{
 	},
 	{
 		Name:    RuleMaxRuntime,
-		Phase:   v1.WorkloadPolicyMigratedPhaseB,
+		Phase:   v1.PolicyMigratedPhaseB,
 		Levels:  []Level{LevelDefault, LevelUser},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return r.MaxRuntime != nil },
 	},
 	{
 		Name:     RuleMaxResources,
-		Phase:    v1.WorkloadPolicyMigratedPhaseB,
+		Phase:    v1.PolicyMigratedPhaseB,
 		AllKinds: true,
 		Levels:   []Level{LevelDefault, LevelUser},
 		InOneOf:  true,
@@ -100,7 +100,7 @@ var rules = []Rule{
 	},
 	{
 		Name:     RuleTeamMaxResources,
-		Phase:    v1.WorkloadPolicyMigratedPhaseB,
+		Phase:    v1.PolicyMigratedPhaseB,
 		AllKinds: true,
 		Levels:   []Level{LevelTeam},
 		IsSet:    func(r *v1.PolicyRules) bool { return r.TeamMaxResources != nil },

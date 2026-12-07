@@ -92,11 +92,11 @@ AUTH_ENV_KEYS=(auth_mode auth_login_url auth_logout_url auth_allow_oidc_only aut
 # carries an authenticator chain or group mappings loses them on the next upgrade whose .env leaves
 # those keys out. auth_mode=builtin is the explicit way back. Omitting auth_mode on a release that
 # is already external is refused: that omission would render builtin.
-# migrate_workload_policies moves the low utilization and idle time fields of the workspaces into
-# WorkloadPolicies with a one-off Job on the new apiserver image, once the webhooks serve the new
+# migrate_policies moves the low utilization and idle time fields of the workspaces into
+# Policies with a one-off Job on the new apiserver image, once the webhooks serve the new
 # resources. Workspaces that already have a config are left alone, so a rerun is harmless.
-migrate_workload_policies() {
-  local job="workload-policy-migrate" image secret sa
+migrate_policies() {
+  local job="policy-migrate" image secret sa
   kubectl -n "$NAMESPACE" rollout status "deploy/$chart_name-webhooks" --timeout=300s || return 1
   image=$(kubectl -n "$NAMESPACE" get deploy "$chart_name-apiserver" -o jsonpath='{.spec.template.spec.containers[0].image}') || return 1
   [[ -n "$image" ]] || return 1
@@ -1238,7 +1238,7 @@ if [[ "${CALLED_BY_CD:-false}" != "true" ]]; then
   kubectl apply -f ../bootstrap/cd-installer-rbac.yaml
 fi
 sleep 10
-migrate_workload_policies || echo "Warning: the workload policy migration failed, see the report above; the upgrade goes on"
+migrate_policies || echo "Warning: the policy migration failed, see the report above; the upgrade goes on"
 
 echo
 echo "========================================="

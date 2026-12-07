@@ -27,12 +27,12 @@ rules:
   - nodes
   - nodetemplates
   - opsjobs
+  - policies
+  - policyconfigs
   - qos
   - resourcetemplates
   - roles
   - users
-  - workloadpolicies
-  - workloadpolicyconfigs
   - workloads
   - workspaces
   verbs:

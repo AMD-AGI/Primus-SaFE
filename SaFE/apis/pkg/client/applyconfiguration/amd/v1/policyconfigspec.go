@@ -6,11 +6,11 @@
 
 package v1
 
-// WorkloadPolicyConfigSpecApplyConfiguration represents a declarative configuration of the WorkloadPolicyConfigSpec type for use
+// PolicyConfigSpecApplyConfiguration represents a declarative configuration of the PolicyConfigSpec type for use
 // with apply.
-type WorkloadPolicyConfigSpecApplyConfiguration struct {
+type PolicyConfigSpecApplyConfiguration struct {
 	// The object name must be <lowercase kind>-<name>.
-	Target *WorkloadPolicyTargetApplyConfiguration `json:"target,omitempty"`
+	Target *PolicyTargetApplyConfiguration `json:"target,omitempty"`
 	// Every matched policy that sets a rule must pass it, unless a matched policy in oneOf that
 	// sets the rule passes.
 	AllOf *PolicyBindingsApplyConfiguration `json:"allOf,omitempty"`
@@ -18,16 +18,16 @@ type WorkloadPolicyConfigSpecApplyConfiguration struct {
 	OneOf *PolicyBindingsApplyConfiguration `json:"oneOf,omitempty"`
 }
 
-// WorkloadPolicyConfigSpecApplyConfiguration constructs a declarative configuration of the WorkloadPolicyConfigSpec type for use with
+// PolicyConfigSpecApplyConfiguration constructs a declarative configuration of the PolicyConfigSpec type for use with
 // apply.
-func WorkloadPolicyConfigSpec() *WorkloadPolicyConfigSpecApplyConfiguration {
-	return &WorkloadPolicyConfigSpecApplyConfiguration{}
+func PolicyConfigSpec() *PolicyConfigSpecApplyConfiguration {
+	return &PolicyConfigSpecApplyConfiguration{}
 }
 
 // WithTarget sets the Target field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Target field is set to the value of the last call.
-func (b *WorkloadPolicyConfigSpecApplyConfiguration) WithTarget(value *WorkloadPolicyTargetApplyConfiguration) *WorkloadPolicyConfigSpecApplyConfiguration {
+func (b *PolicyConfigSpecApplyConfiguration) WithTarget(value *PolicyTargetApplyConfiguration) *PolicyConfigSpecApplyConfiguration {
 	b.Target = value
 	return b
 }
@@ -35,7 +35,7 @@ func (b *WorkloadPolicyConfigSpecApplyConfiguration) WithTarget(value *WorkloadP
 // WithAllOf sets the AllOf field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the AllOf field is set to the value of the last call.
-func (b *WorkloadPolicyConfigSpecApplyConfiguration) WithAllOf(value *PolicyBindingsApplyConfiguration) *WorkloadPolicyConfigSpecApplyConfiguration {
+func (b *PolicyConfigSpecApplyConfiguration) WithAllOf(value *PolicyBindingsApplyConfiguration) *PolicyConfigSpecApplyConfiguration {
 	b.AllOf = value
 	return b
 }
@@ -43,7 +43,7 @@ func (b *WorkloadPolicyConfigSpecApplyConfiguration) WithAllOf(value *PolicyBind
 // WithOneOf sets the OneOf field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the OneOf field is set to the value of the last call.
-func (b *WorkloadPolicyConfigSpecApplyConfiguration) WithOneOf(value *PolicyBindingsApplyConfiguration) *WorkloadPolicyConfigSpecApplyConfiguration {
+func (b *PolicyConfigSpecApplyConfiguration) WithOneOf(value *PolicyBindingsApplyConfiguration) *PolicyConfigSpecApplyConfiguration {
 	b.OneOf = value
 	return b
 }

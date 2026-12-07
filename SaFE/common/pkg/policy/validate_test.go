@@ -25,7 +25,7 @@ func errorText(errs []error) string {
 }
 
 func TestValidatePolicyAcceptsPhaseA(t *testing.T) {
-	for _, p := range []*v1.WorkloadPolicy{
+	for _, p := range []*v1.Policy{
 		testPolicy("a", nil, v1.PolicyRules{LowUtilization: testLowUtil(10)}),
 		testPolicy("b", []string{common.SandboxKind}, v1.PolicyRules{
 			LowUtilization: &v1.LowUtilizationPolicy{Disabled: true}, IdleTime: v1.NoLimitStr}),
@@ -40,7 +40,7 @@ func TestValidatePolicyRejects(t *testing.T) {
 	maxRuntime := 30
 	cases := []struct {
 		name   string
-		policy *v1.WorkloadPolicy
+		policy *v1.Policy
 		opts   ValidateOptions
 		want   string
 	}{
@@ -81,50 +81,50 @@ func TestValidatePolicyRejects(t *testing.T) {
 }
 
 func TestValidateConfig(t *testing.T) {
-	policies := map[string]*v1.WorkloadPolicy{
+	policies := map[string]*v1.Policy{
 		"lt":   testPolicy("lt", nil, v1.PolicyRules{LowUtilization: testLowUtil(10)}),
 		"idle": testPolicy("idle", nil, v1.PolicyRules{IdleTime: "1h"}),
 		"team": testPolicy("team", nil, v1.PolicyRules{TeamMaxResources: &v1.ResourceCap{GPU: "64"}}),
 	}
-	lookup := func(name string) *v1.WorkloadPolicy { return policies[name] }
-	ok := testConfig(v1.WorkloadPolicyTargetWorkspace, "ws",
+	lookup := func(name string) *v1.Policy { return policies[name] }
+	ok := testConfig(v1.PolicyTargetWorkspace, "ws",
 		&v1.PolicyBindings{Default: []string{"lt", "idle"}}, &v1.PolicyBindings{Default: []string{"idle"}})
 	assert.Empty(t, ValidateConfig(ok, lookup, ValidateOptions{}))
 
 	phaseB := ValidateOptions{PhaseB: true}
 	cases := []struct {
 		name   string
-		config *v1.WorkloadPolicyConfig
+		config *v1.PolicyConfig
 		opts   ValidateOptions
 		want   string
 	}{
-		{"name does not match target", func() *v1.WorkloadPolicyConfig {
-			c := testConfig(v1.WorkloadPolicyTargetWorkspace, "ws", nil, nil)
+		{"name does not match target", func() *v1.PolicyConfig {
+			c := testConfig(v1.PolicyTargetWorkspace, "ws", nil, nil)
 			c.Name = "ws"
 			return c
 		}(), ValidateOptions{}, `metadata.name: must be "workspace-ws"`},
-		{"missing policy", testConfig(v1.WorkloadPolicyTargetCluster, "c1",
+		{"missing policy", testConfig(v1.PolicyTargetCluster, "c1",
 			&v1.PolicyBindings{Default: []string{"nope"}}, nil), ValidateOptions{},
-			"spec.allOf.default[0]: WorkloadPolicy nope does not exist"},
-		{"repeated policy", testConfig(v1.WorkloadPolicyTargetCluster, "c1",
+			"spec.allOf.default[0]: Policy nope does not exist"},
+		{"repeated policy", testConfig(v1.PolicyTargetCluster, "c1",
 			&v1.PolicyBindings{Default: []string{"lt", "lt"}}, nil), ValidateOptions{},
 			"spec.allOf.default[1]: lt is repeated"},
-		{"users before phase b", testConfig(v1.WorkloadPolicyTargetWorkspace, "ws",
+		{"users before phase b", testConfig(v1.PolicyTargetWorkspace, "ws",
 			nil, &v1.PolicyBindings{Users: map[string][]string{"u1": {"idle"}}}), ValidateOptions{},
 			"spec.oneOf.users: not supported yet"},
-		{"users on a cluster", testConfig(v1.WorkloadPolicyTargetCluster, "c1",
+		{"users on a cluster", testConfig(v1.PolicyTargetCluster, "c1",
 			&v1.PolicyBindings{Users: map[string][]string{"u1": {"idle"}}}, nil), phaseB,
 			"spec.allOf.users: not allowed in a cluster config"},
-		{"low utilization per user", testConfig(v1.WorkloadPolicyTargetWorkspace, "ws",
+		{"low utilization per user", testConfig(v1.PolicyTargetWorkspace, "ws",
 			&v1.PolicyBindings{Users: map[string][]string{"u1": {"lt"}}}, nil), phaseB,
-			"spec.allOf.users[u1][0]: WorkloadPolicy lt sets lowUtilization, which may not be bound at user in allOf"},
-		{"team total in default", testConfig(v1.WorkloadPolicyTargetWorkspace, "ws",
+			"spec.allOf.users[u1][0]: Policy lt sets lowUtilization, which may not be bound at user in allOf"},
+		{"team total in default", testConfig(v1.PolicyTargetWorkspace, "ws",
 			&v1.PolicyBindings{Default: []string{"team"}}, nil), phaseB,
-			"WorkloadPolicy team sets teamMaxResources, which may not be bound at default in allOf"},
-		{"team total in oneOf", testConfig(v1.WorkloadPolicyTargetWorkspace, "ws",
+			"Policy team sets teamMaxResources, which may not be bound at default in allOf"},
+		{"team total in oneOf", testConfig(v1.PolicyTargetWorkspace, "ws",
 			nil, &v1.PolicyBindings{Teams: map[string][]string{"t1": {"team"}}}), phaseB,
 			"may not be bound at team in oneOf"},
-		{"empty entry", testConfig(v1.WorkloadPolicyTargetWorkspace, "ws",
+		{"empty entry", testConfig(v1.PolicyTargetWorkspace, "ws",
 			&v1.PolicyBindings{Teams: map[string][]string{"t1": {}}}, nil), phaseB,
 			"spec.allOf.teams[t1]: empty, remove it"},
 	}
@@ -133,7 +133,7 @@ func TestValidateConfig(t *testing.T) {
 			assert.Contains(t, errorText(ValidateConfig(c.config, lookup, c.opts)), c.want)
 		})
 	}
-	team := testConfig(v1.WorkloadPolicyTargetWorkspace, "ws",
+	team := testConfig(v1.PolicyTargetWorkspace, "ws",
 		&v1.PolicyBindings{Teams: map[string][]string{"t1": {"team"}}}, nil)
 	assert.Empty(t, ValidateConfig(team, lookup, phaseB))
 }
@@ -143,13 +143,13 @@ func TestValidateConfigSize(t *testing.T) {
 	for i := 0; i < 6000; i++ {
 		users[fmt.Sprintf("user-%05d-%s", i, strings.Repeat("x", 80))] = []string{"idle"}
 	}
-	c := testConfig(v1.WorkloadPolicyTargetWorkspace, "ws", nil, &v1.PolicyBindings{Users: users})
-	lookup := func(string) *v1.WorkloadPolicy { return testPolicy("idle", nil, v1.PolicyRules{IdleTime: "1h"}) }
+	c := testConfig(v1.PolicyTargetWorkspace, "ws", nil, &v1.PolicyBindings{Users: users})
+	lookup := func(string) *v1.Policy { return testPolicy("idle", nil, v1.PolicyRules{IdleTime: "1h"}) }
 	assert.Contains(t, errorText(ValidateConfig(c, lookup, ValidateOptions{PhaseB: true})), "at most 524288")
 }
 
 func TestPlacements(t *testing.T) {
-	c := testConfig(v1.WorkloadPolicyTargetWorkspace, "ws",
+	c := testConfig(v1.PolicyTargetWorkspace, "ws",
 		&v1.PolicyBindings{Default: []string{"p"}, Teams: map[string][]string{"t1": {"p"}}},
 		&v1.PolicyBindings{Users: map[string][]string{"u1": {"p"}, "u2": {"q"}}})
 	got := []string{}

@@ -32,79 +32,79 @@ func trainLowUtil(threshold int) *v1.LowUtilizationPolicy {
 		Rules: []v1.LowUtilizationRule{{Threshold: threshold, Window: "1h"}}}
 }
 
-func TestWorkloadPolicyPut(t *testing.T) {
+func TestPolicyPut(t *testing.T) {
 	f := newAccessFixture(t)
-	body := view.PutWorkloadPolicyRequest{WorkloadKinds: []string{common.PytorchJobKind},
+	body := view.PutPolicyRequest{WorkloadKinds: []string{common.PytorchJobKind},
 		Rules: v1.PolicyRules{LowUtilization: trainLowUtil(10)}}
 
-	rsp := qosCall(t, f.h, userDefault, "p1", http.MethodPut, body, f.h.PutWorkloadPolicy)
+	rsp := qosCall(t, f.h, userDefault, "p1", http.MethodPut, body, f.h.PutPolicy)
 	assert.Equal(t, http.StatusForbidden, rsp.Code, rsp.Body.String())
 
-	rsp = qosCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutWorkloadPolicy)
+	rsp = qosCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutPolicy)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	var created view.WorkloadPolicyResponse
+	var created view.PolicyResponse
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &created))
 	assert.NotEmpty(t, created.ResourceVersion)
 
 	// Writing again needs the version that was read.
-	rsp = qosCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutWorkloadPolicy)
+	rsp = qosCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutPolicy)
 	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
 	body.ResourceVersion = "999"
-	rsp = qosCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutWorkloadPolicy)
+	rsp = qosCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutPolicy)
 	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
 	body.ResourceVersion = created.ResourceVersion
 	body.Rules.LowUtilization = trainLowUtil(20)
-	rsp = qosCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutWorkloadPolicy)
+	rsp = qosCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutPolicy)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	stored := &v1.WorkloadPolicy{}
+	stored := &v1.Policy{}
 	require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: "p1"}, stored))
 	assert.Equal(t, 20, stored.Spec.Rules.LowUtilization.Rules[0].Threshold)
 
-	rsp = qosCall(t, f.h, userAdmin, "Bad_Name", http.MethodPut, body, f.h.PutWorkloadPolicy)
+	rsp = qosCall(t, f.h, userAdmin, "Bad_Name", http.MethodPut, body, f.h.PutPolicy)
 	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
 
-	rsp = qosCall(t, f.h, userReadonly, "", http.MethodGet, nil, f.h.ListWorkloadPolicy)
+	rsp = qosCall(t, f.h, userReadonly, "", http.MethodGet, nil, f.h.ListPolicy)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	var listed view.ListWorkloadPolicyResponse
+	var listed view.ListPolicyResponse
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &listed))
 	assert.Len(t, listed.Items, 1)
 
-	rsp = qosCall(t, f.h, userAdmin, "p1", http.MethodDelete, nil, f.h.DeleteWorkloadPolicy)
+	rsp = qosCall(t, f.h, userAdmin, "p1", http.MethodDelete, nil, f.h.DeletePolicy)
 	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	assert.True(t, apierrors.IsNotFound(f.cli.Get(t.Context(), client.ObjectKey{Name: "p1"}, stored)))
 }
 
-func TestWorkloadPolicyConfigPutAndBindings(t *testing.T) {
+func TestPolicyConfigPutAndBindings(t *testing.T) {
 	f := newAccessFixture(t)
-	body := view.PutWorkloadPolicyConfigRequest{
-		Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetCluster, Name: "c1"},
+	body := view.PutPolicyConfigRequest{
+		Target: v1.PolicyTarget{Kind: v1.PolicyTargetCluster, Name: "c1"},
 		AllOf:  &v1.PolicyBindings{Default: []string{"p1"}},
 	}
-	rsp := qosCall(t, f.h, userAdmin, "c1", http.MethodPut, body, f.h.PutWorkloadPolicyConfig)
+	rsp := qosCall(t, f.h, userAdmin, "c1", http.MethodPut, body, f.h.PutPolicyConfig)
 	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
-	rsp = qosCall(t, f.h, userAdmin, "cluster-c1", http.MethodPut, body, f.h.PutWorkloadPolicyConfig)
+	rsp = qosCall(t, f.h, userAdmin, "cluster-c1", http.MethodPut, body, f.h.PutPolicyConfig)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 
 	bind := view.PolicyBindingRequest{Set: "oneOf", Level: "default", Policy: "p2"}
-	rsp = qosCall(t, f.h, userAdmin, "cluster-c1", http.MethodPost, bind, f.h.BindWorkloadPolicy)
+	rsp = qosCall(t, f.h, userAdmin, "cluster-c1", http.MethodPost, bind, f.h.BindPolicy)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	unbind := view.PolicyBindingRequest{Set: "allOf", Level: "default", Policy: "p1"}
-	rsp = qosCall(t, f.h, userAdmin, "cluster-c1", http.MethodDelete, unbind, f.h.UnbindWorkloadPolicy)
+	rsp = qosCall(t, f.h, userAdmin, "cluster-c1", http.MethodDelete, unbind, f.h.UnbindPolicy)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	stored := &v1.WorkloadPolicyConfig{}
+	stored := &v1.PolicyConfig{}
 	require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: "cluster-c1"}, stored))
 	assert.Nil(t, stored.Spec.AllOf)
 	assert.Equal(t, []string{"p2"}, stored.Spec.OneOf.Default)
 
-	rsp = qosCall(t, f.h, userAdmin, "", http.MethodGet, nil, f.h.ListWorkloadPolicyConfig)
+	rsp = qosCall(t, f.h, userAdmin, "", http.MethodGet, nil, f.h.ListPolicyConfig)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	var listed view.ListWorkloadPolicyConfigResponse
+	var listed view.ListPolicyConfigResponse
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &listed))
 	assert.Len(t, listed.Items, 1)
 }
 
 func TestChangePolicyBinding(t *testing.T) {
-	cfg := &v1.WorkloadPolicyConfig{}
+	cfg := &v1.PolicyConfig{}
 	user := &view.PolicyBindingRequest{Set: "allOf", Level: "user", Key: "u1", Policy: "p"}
 	changed, err := changePolicyBinding(cfg, user, true)
 	require.NoError(t, err)
@@ -134,11 +134,11 @@ func policyFixture(t *testing.T) *accessFixture {
 	ctx := t.Context()
 	require.NoError(t, f.cli.Create(ctx, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
 		Spec: v1.WorkspaceSpec{Cluster: "c1"}}))
-	require.NoError(t, f.cli.Create(ctx, &v1.WorkloadPolicy{ObjectMeta: metav1.ObjectMeta{Name: "lt"},
-		Spec: v1.WorkloadPolicySpec{WorkloadKinds: []string{common.PytorchJobKind},
+	require.NoError(t, f.cli.Create(ctx, &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "lt"},
+		Spec: v1.PolicySpec{WorkloadKinds: []string{common.PytorchJobKind},
 			Rules: v1.PolicyRules{LowUtilization: trainLowUtil(10)}}}))
-	require.NoError(t, f.cli.Create(ctx, &v1.WorkloadPolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "cluster-c1"},
-		Spec: v1.WorkloadPolicyConfigSpec{Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetCluster, Name: "c1"},
+	require.NoError(t, f.cli.Create(ctx, &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "cluster-c1"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetCluster, Name: "c1"},
 			AllOf: &v1.PolicyBindings{Default: []string{"lt"}}}}))
 	for _, name := range []string{userDefault, userOther} {
 		u := &v1.User{}
@@ -193,17 +193,17 @@ func TestEffectivePolicy(t *testing.T) {
 	assert.Equal(t, &view.LowUtilExempt{User: true, Reason: "important"}, got.LowUtilization.Exempt)
 }
 
-func TestGetWorkloadPolicyAsMember(t *testing.T) {
+func TestGetPolicyAsMember(t *testing.T) {
 	f := policyFixture(t)
 	c := f.ctx(userDefault, "lt", "")
-	_, err := f.h.getWorkloadPolicy(c)
+	_, err := f.h.getPolicy(c)
 	assert.True(t, apierrors.IsForbidden(err), "%v", err)
 
 	c = f.ctx(userDefault, "lt", "")
 	c.Request.URL.RawQuery = "workspace=ws1"
-	res, err := f.h.getWorkloadPolicy(c)
+	res, err := f.h.getPolicy(c)
 	require.NoError(t, err)
-	assert.Equal(t, "lt", res.(view.WorkloadPolicyResponse).Name)
+	assert.Equal(t, "lt", res.(view.PolicyResponse).Name)
 }
 
 func TestTranscribeWorkspacePolicy(t *testing.T) {
@@ -273,7 +273,7 @@ func TestTranscribeWorkspacePolicy(t *testing.T) {
 	assert.Len(t, planned, 4)
 	assert.Nil(t, req.LowUtilization)
 	assert.Nil(t, req.IdleTime)
-	assert.True(t, apierrors.IsNotFound(f.cli.Get(ctx, client.ObjectKey{Name: "ws1-idletime-sandbox"}, &v1.WorkloadPolicy{})))
+	assert.True(t, apierrors.IsNotFound(f.cli.Get(ctx, client.ObjectKey{Name: "ws1-idletime-sandbox"}, &v1.Policy{})))
 	require.NoError(t, f.h.applyScopeChanges(ctx, "ws1", planned))
 
 	e, err := commonpolicy.Load(ctx, f.cli, "ws1")
@@ -289,8 +289,8 @@ func TestTranscribeWorkspacePolicy(t *testing.T) {
 	assert.Equal(t, []string{common.PytorchJobKind}, e.Policies["ws1-idletime-train"].Spec.WorkloadKinds)
 
 	// A scope policy another config also binds is not changed under it.
-	other := &v1.WorkloadPolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws2"},
-		Spec: v1.WorkloadPolicyConfigSpec{Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetWorkspace, Name: "ws2"},
+	other := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws2"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws2"},
 			AllOf: &v1.PolicyBindings{Default: []string{"ws1-idletime-sandbox"}}}}
 	require.NoError(t, f.cli.Create(ctx, other))
 	shared := map[v1.WorkspaceScope]string{v1.SandboxScope: "5h", v1.TrainScope: "1h"}
@@ -298,11 +298,11 @@ func TestTranscribeWorkspacePolicy(t *testing.T) {
 	assert.True(t, apierrors.IsConflict(err), "%v", err)
 	require.NoError(t, f.cli.Delete(ctx, other))
 	// The migrated policy for Train is no longer bound and is gone.
-	assert.True(t, apierrors.IsNotFound(f.cli.Get(ctx, client.ObjectKey{Name: names[0]}, &v1.WorkloadPolicy{})))
+	assert.True(t, apierrors.IsNotFound(f.cli.Get(ctx, client.ObjectKey{Name: names[0]}, &v1.Policy{})))
 
 	// A scope that another policy also sets cannot be written per scope.
-	wide := &v1.WorkloadPolicy{ObjectMeta: metav1.ObjectMeta{Name: "wide"},
-		Spec: v1.WorkloadPolicySpec{Rules: v1.PolicyRules{LowUtilization: trainLowUtil(1)}}}
+	wide := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "wide"},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{LowUtilization: trainLowUtil(1)}}}
 	require.NoError(t, f.cli.Create(ctx, wide))
 	cfg := e.Config.DeepCopy()
 	migrate.AttachDefault(cfg, "wide")

@@ -46,7 +46,7 @@ func TestPlanApplyCompare(t *testing.T) {
 	// Two workspaces with the same content share four policies.
 	assert.Len(t, plan.Policies, 4)
 	assert.Len(t, plan.Create, 2)
-	assert.Equal(t, "a:2026-12-15T08:00:00Z", v1.GetAnnotation(plan.Create[0], v1.WorkloadPolicyMigratedAtAnnotation))
+	assert.Equal(t, "a:2026-12-15T08:00:00Z", v1.GetAnnotation(plan.Create[0], v1.PolicyMigratedAtAnnotation))
 	assert.Equal(t, "skip", plan.Results[2].Action)
 
 	assert.Zero(t, plan.Apply(ctx, c))
@@ -70,15 +70,15 @@ func TestPlanAttachClusterDefault(t *testing.T) {
 	a := legacyWorkspace()
 	a.Name = "a"
 	b := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "b"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
-	lt := &v1.WorkloadPolicy{ObjectMeta: metav1.ObjectMeta{Name: "lt"}, Spec: v1.WorkloadPolicySpec{
+	lt := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "lt"}, Spec: v1.PolicySpec{
 		WorkloadKinds: []string{common.RayJobKind},
 		Rules: v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{Mode: v1.LowUtilizationAverage,
 			Rules: []v1.LowUtilizationRule{{Threshold: 10, Window: "1h"}}}}}}
-	cluster := &v1.WorkloadPolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "cluster-c1"},
-		Spec: v1.WorkloadPolicyConfigSpec{Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetCluster, Name: "c1"},
+	cluster := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "cluster-c1"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetCluster, Name: "c1"},
 			AllOf: &v1.PolicyBindings{Default: []string{"lt"}}}}
-	byHand := &v1.WorkloadPolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-b"},
-		Spec: v1.WorkloadPolicyConfigSpec{Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetWorkspace, Name: "b"},
+	byHand := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-b"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "b"},
 			AllOf: &v1.PolicyBindings{Default: []string{"mine"}}}}
 	c := runClient(t, a, b, lt, cluster, byHand)
 	ctx := context.Background()

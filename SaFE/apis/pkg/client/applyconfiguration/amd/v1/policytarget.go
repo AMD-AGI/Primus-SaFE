@@ -10,25 +10,25 @@ import (
 	amdv1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
-// WorkloadPolicyTargetApplyConfiguration represents a declarative configuration of the WorkloadPolicyTarget type for use
+// PolicyTargetApplyConfiguration represents a declarative configuration of the PolicyTarget type for use
 // with apply.
 //
-// WorkloadPolicyTarget is the cluster or workspace a config applies to.
-type WorkloadPolicyTargetApplyConfiguration struct {
-	Kind *amdv1.WorkloadPolicyTargetKind `json:"kind,omitempty"`
-	Name *string                         `json:"name,omitempty"`
+// PolicyTarget is the cluster or workspace a config applies to.
+type PolicyTargetApplyConfiguration struct {
+	Kind *amdv1.PolicyTargetKind `json:"kind,omitempty"`
+	Name *string                 `json:"name,omitempty"`
 }
 
-// WorkloadPolicyTargetApplyConfiguration constructs a declarative configuration of the WorkloadPolicyTarget type for use with
+// PolicyTargetApplyConfiguration constructs a declarative configuration of the PolicyTarget type for use with
 // apply.
-func WorkloadPolicyTarget() *WorkloadPolicyTargetApplyConfiguration {
-	return &WorkloadPolicyTargetApplyConfiguration{}
+func PolicyTarget() *PolicyTargetApplyConfiguration {
+	return &PolicyTargetApplyConfiguration{}
 }
 
 // WithKind sets the Kind field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Kind field is set to the value of the last call.
-func (b *WorkloadPolicyTargetApplyConfiguration) WithKind(value amdv1.WorkloadPolicyTargetKind) *WorkloadPolicyTargetApplyConfiguration {
+func (b *PolicyTargetApplyConfiguration) WithKind(value amdv1.PolicyTargetKind) *PolicyTargetApplyConfiguration {
 	b.Kind = &value
 	return b
 }
@@ -36,7 +36,7 @@ func (b *WorkloadPolicyTargetApplyConfiguration) WithKind(value amdv1.WorkloadPo
 // WithName sets the Name field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Name field is set to the value of the last call.
-func (b *WorkloadPolicyTargetApplyConfiguration) WithName(value string) *WorkloadPolicyTargetApplyConfiguration {
+func (b *PolicyTargetApplyConfiguration) WithName(value string) *PolicyTargetApplyConfiguration {
 	b.Name = &value
 	return b
 }

@@ -20,70 +20,70 @@ import (
 	cache "k8s.io/client-go/tools/cache"
 )
 
-// WorkloadPolicyInformer provides access to a shared informer and lister for
-// WorkloadPolicies.
-type WorkloadPolicyInformer interface {
+// PolicyConfigInformer provides access to a shared informer and lister for
+// PolicyConfigs.
+type PolicyConfigInformer interface {
 	Informer() cache.SharedIndexInformer
-	Lister() amdv1.WorkloadPolicyLister
+	Lister() amdv1.PolicyConfigLister
 }
 
-type workloadPolicyInformer struct {
+type policyConfigInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
 	tweakListOptions internalinterfaces.TweakListOptionsFunc
 }
 
-// NewWorkloadPolicyInformer constructs a new informer for WorkloadPolicy type.
+// NewPolicyConfigInformer constructs a new informer for PolicyConfig type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
-func NewWorkloadPolicyInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredWorkloadPolicyInformer(client, resyncPeriod, indexers, nil)
+func NewPolicyConfigInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
+	return NewFilteredPolicyConfigInformer(client, resyncPeriod, indexers, nil)
 }
 
-// NewFilteredWorkloadPolicyInformer constructs a new informer for WorkloadPolicy type.
+// NewFilteredPolicyConfigInformer constructs a new informer for PolicyConfig type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
-func NewFilteredWorkloadPolicyInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
+func NewFilteredPolicyConfigInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
 	return cache.NewSharedIndexInformer(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(options metav1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
 					tweakListOptions(&options)
 				}
-				return client.AmdV1().WorkloadPolicies().List(context.Background(), options)
+				return client.AmdV1().PolicyConfigs().List(context.Background(), options)
 			},
 			WatchFunc: func(options metav1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
 					tweakListOptions(&options)
 				}
-				return client.AmdV1().WorkloadPolicies().Watch(context.Background(), options)
+				return client.AmdV1().PolicyConfigs().Watch(context.Background(), options)
 			},
 			ListWithContextFunc: func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
 					tweakListOptions(&options)
 				}
-				return client.AmdV1().WorkloadPolicies().List(ctx, options)
+				return client.AmdV1().PolicyConfigs().List(ctx, options)
 			},
 			WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
 					tweakListOptions(&options)
 				}
-				return client.AmdV1().WorkloadPolicies().Watch(ctx, options)
+				return client.AmdV1().PolicyConfigs().Watch(ctx, options)
 			},
 		}, client),
-		&apisamdv1.WorkloadPolicy{},
+		&apisamdv1.PolicyConfig{},
 		resyncPeriod,
 		indexers,
 	)
 }
 
-func (f *workloadPolicyInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredWorkloadPolicyInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+func (f *policyConfigInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
+	return NewFilteredPolicyConfigInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
 }
 
-func (f *workloadPolicyInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apisamdv1.WorkloadPolicy{}, f.defaultInformer)
+func (f *policyConfigInformer) Informer() cache.SharedIndexInformer {
+	return f.factory.InformerFor(&apisamdv1.PolicyConfig{}, f.defaultInformer)
 }
 
-func (f *workloadPolicyInformer) Lister() amdv1.WorkloadPolicyLister {
-	return amdv1.NewWorkloadPolicyLister(f.Informer().GetIndexer())
+func (f *policyConfigInformer) Lister() amdv1.PolicyConfigLister {
+	return amdv1.NewPolicyConfigLister(f.Informer().GetIndexer())
 }

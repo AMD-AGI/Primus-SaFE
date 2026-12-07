@@ -14,16 +14,16 @@ var (
 	// LoadErrorsTotal counts failures to read the objects a policy decision needs. The caller
 	// skips or refuses the decision, so a non-zero rate means policies are not being applied.
 	LoadErrorsTotal = prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "safe_workload_policy_load_errors_total",
-		Help: "Total failures to read the Workspaces, WorkloadPolicyConfigs and WorkloadPolicies a policy decision needs.",
+		Name: "safe_policy_load_errors_total",
+		Help: "Total failures to read the Workspaces, PolicyConfigs and Policies a policy decision needs.",
 	})
 
 	// MissingPolicyTotal counts resolutions that met a config binding a policy that does not
 	// exist; the binding is ignored. Unlabelled because config and policy names come and go;
 	// the effective policy query names the missing policies.
 	MissingPolicyTotal = prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "safe_workload_policy_missing_total",
-		Help: "Total resolutions that ignored a WorkloadPolicyConfig binding to a WorkloadPolicy that does not exist.",
+		Name: "safe_policy_missing_total",
+		Help: "Total resolutions that ignored a PolicyConfig binding to a Policy that does not exist.",
 	})
 )
 

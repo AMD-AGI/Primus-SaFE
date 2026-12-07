@@ -3,8 +3,8 @@
  * See LICENSE for license information.
  */
 
-// Package migrate converts between the legacy workspace fields and WorkloadPolicies bound by a
-// WorkloadPolicyConfig.
+// Package migrate converts between the legacy workspace fields and Policies bound by a
+// PolicyConfig.
 package migrate
 
 import (
@@ -33,8 +33,8 @@ var scopes = []v1.WorkspaceScope{v1.AuthoringScope, v1.CICDScope, v1.InferScope,
 // one per scope and rule, in the order to bind them under allOf.default. A policy is named by
 // its content, so the same content is one policy across workspaces. Values that never applied
 // are returned as notes.
-func PhaseA(ws *v1.Workspace) ([]*v1.WorkloadPolicy, []string) {
-	var policies []*v1.WorkloadPolicy
+func PhaseA(ws *v1.Workspace) ([]*v1.Policy, []string) {
+	var policies []*v1.Policy
 	var notes []string
 	for _, scope := range sortedScopes(ws.Spec.LowUtilization) {
 		kinds := policy.KindsOfScope(scope)
@@ -61,11 +61,11 @@ func PhaseA(ws *v1.Workspace) ([]*v1.WorkloadPolicy, []string) {
 }
 
 // NewPolicy returns a policy named migrated-<rule>-<hash of kinds and rules>.
-func NewPolicy(rule string, kinds []string, rules v1.PolicyRules) *v1.WorkloadPolicy {
-	spec := v1.WorkloadPolicySpec{WorkloadKinds: slices.Clone(kinds), Rules: rules}
+func NewPolicy(rule string, kinds []string, rules v1.PolicyRules) *v1.Policy {
+	spec := v1.PolicySpec{WorkloadKinds: slices.Clone(kinds), Rules: rules}
 	data, _ := json.Marshal(spec)
 	sum := sha256.Sum256(data)
-	return &v1.WorkloadPolicy{
+	return &v1.Policy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: MigratedPolicyPrefix + strings.ToLower(rule) + "-" + hex.EncodeToString(sum[:])[:8],
 		},
@@ -85,13 +85,13 @@ func NormalizeLowUtil(lu v1.LowUtilizationPolicy) v1.LowUtilizationPolicy {
 
 // NewWorkspaceConfig returns the config of a workspace binding the named policies under
 // allOf.default, owned by the workspace.
-func NewWorkspaceConfig(ws *v1.Workspace, names []string) *v1.WorkloadPolicyConfig {
-	c := &v1.WorkloadPolicyConfig{
+func NewWorkspaceConfig(ws *v1.Workspace, names []string) *v1.PolicyConfig {
+	c := &v1.PolicyConfig{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: v1.WorkloadPolicyConfigName(v1.WorkloadPolicyTargetWorkspace, ws.Name),
+			Name: v1.PolicyConfigName(v1.PolicyTargetWorkspace, ws.Name),
 		},
-		Spec: v1.WorkloadPolicyConfigSpec{
-			Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetWorkspace, Name: ws.Name},
+		Spec: v1.PolicyConfigSpec{
+			Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: ws.Name},
 		},
 	}
 	AttachDefault(c, names...)
@@ -103,7 +103,7 @@ func NewWorkspaceConfig(ws *v1.Workspace, names []string) *v1.WorkloadPolicyConf
 
 // AttachDefault binds policies under allOf.default, keeping the ones already bound. It reports
 // whether the config changed.
-func AttachDefault(c *v1.WorkloadPolicyConfig, names ...string) bool {
+func AttachDefault(c *v1.PolicyConfig, names ...string) bool {
 	changed := false
 	for _, name := range names {
 		if c.Spec.AllOf == nil {
@@ -118,8 +118,8 @@ func AttachDefault(c *v1.WorkloadPolicyConfig, names ...string) bool {
 }
 
 // MarkMigrated records the migration phase on a workspace config.
-func MarkMigrated(c *v1.WorkloadPolicyConfig, phase string, now time.Time) {
-	v1.SetAnnotation(c, v1.WorkloadPolicyMigratedAtAnnotation, phase+":"+now.UTC().Format(time.RFC3339))
+func MarkMigrated(c *v1.PolicyConfig, phase string, now time.Time) {
+	v1.SetAnnotation(c, v1.PolicyMigratedAtAnnotation, phase+":"+now.UTC().Format(time.RFC3339))
 }
 
 // SetOwner makes the target own the config, so the config goes with it.
@@ -211,7 +211,7 @@ func ScopePolicyName(workspace, rule string, scope v1.WorkspaceScope) string {
 // ScopeChange is how a config changes to set one scope's value of a rule.
 type ScopeChange struct {
 	// The policy to create or update, nil when the value is removed.
-	Upsert *v1.WorkloadPolicy
+	Upsert *v1.Policy
 	// Policies no longer bound by the config. The caller deletes them when no other config
 	// binds them.
 	Unbound []string
@@ -221,7 +221,7 @@ type ScopeChange struct {
 // or removes the scope's value when value is nil. Policies in allOf.default that set only this
 // rule and only for kinds of the scope are replaced. Any other policy that sets the rule for a
 // kind of the scope cannot be expressed per scope and makes SetScope fail.
-func SetScope(c *v1.WorkloadPolicyConfig, policies map[string]*v1.WorkloadPolicy, workspace, ruleName string,
+func SetScope(c *v1.PolicyConfig, policies map[string]*v1.Policy, workspace, ruleName string,
 	scope v1.WorkspaceScope, value *v1.PolicyRules) (*ScopeChange, error) {
 	rule := policy.RuleOf(ruleName)
 	kinds := policy.RuleKindsOfScope(ruleName, scope)
@@ -244,7 +244,7 @@ func SetScope(c *v1.WorkloadPolicyConfig, policies map[string]*v1.WorkloadPolicy
 				replace = append(replace, name)
 				continue
 			}
-			return nil, fmt.Errorf("WorkloadPolicy %s in %s also sets %s for scope %s; edit it through the WorkloadPolicy API",
+			return nil, fmt.Errorf("Policy %s in %s also sets %s for scope %s; edit it through the Policy API",
 				name, s.set, ruleName, scope)
 		}
 	}
@@ -264,21 +264,21 @@ func SetScope(c *v1.WorkloadPolicyConfig, policies map[string]*v1.WorkloadPolicy
 		lu := NormalizeLowUtil(*rules.LowUtilization)
 		rules.LowUtilization = &lu
 	}
-	change.Upsert = &v1.WorkloadPolicy{
+	change.Upsert = &v1.Policy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1.WorkloadPolicySpec{WorkloadKinds: kinds, Rules: rules},
+		Spec:       v1.PolicySpec{WorkloadKinds: kinds, Rules: rules},
 	}
 	AttachDefault(c, name)
 	return change, nil
 }
 
 // touches reports whether a policy applies to any of the kinds.
-func touches(p *v1.WorkloadPolicy, kinds []string) bool {
+func touches(p *v1.Policy, kinds []string) bool {
 	return slices.ContainsFunc(kinds, func(kind string) bool { return policy.AppliesToKind(p, kind) })
 }
 
 // within reports whether every kind a policy applies the rule to is one of the kinds.
-func within(p *v1.WorkloadPolicy, rule *policy.Rule, kinds []string) bool {
+func within(p *v1.Policy, rule *policy.Rule, kinds []string) bool {
 	if len(p.Spec.WorkloadKinds) == 0 {
 		for _, kind := range policy.Kinds() {
 			if rule.AppliesTo(kind) && !slices.Contains(kinds, kind) {

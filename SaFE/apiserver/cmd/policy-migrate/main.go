@@ -4,7 +4,7 @@
  */
 
 // Command policy-migrate moves the low utilization and idle time fields of workspaces into
-// WorkloadPolicies bound by WorkloadPolicyConfigs, and compares the decisions before and after.
+// Policies bound by PolicyConfigs, and compares the decisions before and after.
 package main
 
 import (

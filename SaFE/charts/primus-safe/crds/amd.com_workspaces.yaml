@@ -122,7 +122,7 @@ spec:
                         time between two notices to its owner, e.g. 30m. Default the shortest rule window.
                       type: string
                     disabled:
-                      description: Turns the inherited policy off. Only in a WorkloadPolicy,
+                      description: Turns the inherited policy off. Only in a Policy,
                         and alone.
                       type: boolean
                     dryRun:

@@ -29,56 +29,56 @@ import (
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
 
-// ListWorkloadPolicy returns every WorkloadPolicy. System administrators only.
-func (h *Handler) ListWorkloadPolicy(c *gin.Context) {
-	handle(c, h.listWorkloadPolicy)
+// ListPolicy returns every Policy. System administrators only.
+func (h *Handler) ListPolicy(c *gin.Context) {
+	handle(c, h.listPolicy)
 }
 
-// GetWorkloadPolicy returns one WorkloadPolicy. A workspace member may read a policy the
+// GetPolicy returns one Policy. A workspace member may read a policy the
 // workspace's config binds, by naming the workspace in the query.
-func (h *Handler) GetWorkloadPolicy(c *gin.Context) {
-	handle(c, h.getWorkloadPolicy)
+func (h *Handler) GetPolicy(c *gin.Context) {
+	handle(c, h.getPolicy)
 }
 
-// PutWorkloadPolicy creates or replaces one WorkloadPolicy. System administrators only.
-func (h *Handler) PutWorkloadPolicy(c *gin.Context) {
-	handle(c, h.putWorkloadPolicy)
+// PutPolicy creates or replaces one Policy. System administrators only.
+func (h *Handler) PutPolicy(c *gin.Context) {
+	handle(c, h.putPolicy)
 }
 
-// DeleteWorkloadPolicy deletes one WorkloadPolicy that no config binds. System administrators only.
-func (h *Handler) DeleteWorkloadPolicy(c *gin.Context) {
-	handle(c, h.deleteWorkloadPolicy)
+// DeletePolicy deletes one Policy that no config binds. System administrators only.
+func (h *Handler) DeletePolicy(c *gin.Context) {
+	handle(c, h.deletePolicy)
 }
 
-// ListWorkloadPolicyConfig returns the WorkloadPolicyConfigs, filtered by targetKind and
+// ListPolicyConfig returns the PolicyConfigs, filtered by targetKind and
 // targetName. System administrators only.
-func (h *Handler) ListWorkloadPolicyConfig(c *gin.Context) {
-	handle(c, h.listWorkloadPolicyConfig)
+func (h *Handler) ListPolicyConfig(c *gin.Context) {
+	handle(c, h.listPolicyConfig)
 }
 
-// GetWorkloadPolicyConfig returns one WorkloadPolicyConfig. A workspace member may read the
+// GetPolicyConfig returns one PolicyConfig. A workspace member may read the
 // workspace's config; users other than the caller are left out unless the caller manages it.
-func (h *Handler) GetWorkloadPolicyConfig(c *gin.Context) {
-	handle(c, h.getWorkloadPolicyConfig)
+func (h *Handler) GetPolicyConfig(c *gin.Context) {
+	handle(c, h.getPolicyConfig)
 }
 
-// PutWorkloadPolicyConfig creates or replaces one WorkloadPolicyConfig. System administrators only.
-func (h *Handler) PutWorkloadPolicyConfig(c *gin.Context) {
-	handle(c, h.putWorkloadPolicyConfig)
+// PutPolicyConfig creates or replaces one PolicyConfig. System administrators only.
+func (h *Handler) PutPolicyConfig(c *gin.Context) {
+	handle(c, h.putPolicyConfig)
 }
 
-// DeleteWorkloadPolicyConfig deletes one WorkloadPolicyConfig. System administrators only.
-func (h *Handler) DeleteWorkloadPolicyConfig(c *gin.Context) {
-	handle(c, h.deleteWorkloadPolicyConfig)
+// DeletePolicyConfig deletes one PolicyConfig. System administrators only.
+func (h *Handler) DeletePolicyConfig(c *gin.Context) {
+	handle(c, h.deletePolicyConfig)
 }
 
-// BindWorkloadPolicy binds one policy in a config. System administrators only.
-func (h *Handler) BindWorkloadPolicy(c *gin.Context) {
+// BindPolicy binds one policy in a config. System administrators only.
+func (h *Handler) BindPolicy(c *gin.Context) {
 	handle(c, func(c *gin.Context) (interface{}, error) { return h.changeBinding(c, true) })
 }
 
-// UnbindWorkloadPolicy unbinds one policy from a config. System administrators only.
-func (h *Handler) UnbindWorkloadPolicy(c *gin.Context) {
+// UnbindPolicy unbinds one policy from a config. System administrators only.
+func (h *Handler) UnbindPolicy(c *gin.Context) {
 	handle(c, func(c *gin.Context) (interface{}, error) { return h.changeBinding(c, false) })
 }
 
@@ -88,23 +88,23 @@ func (h *Handler) GetEffectivePolicy(c *gin.Context) {
 	handle(c, h.getEffectivePolicy)
 }
 
-func (h *Handler) listWorkloadPolicy(c *gin.Context) (interface{}, error) {
+func (h *Handler) listPolicy(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
 	}
-	list := &v1.WorkloadPolicyList{}
+	list := &v1.PolicyList{}
 	if err := h.List(c.Request.Context(), list); err != nil {
 		return nil, err
 	}
-	items := make([]view.WorkloadPolicyResponse, 0, len(list.Items))
+	items := make([]view.PolicyResponse, 0, len(list.Items))
 	for i := range list.Items {
-		items = append(items, view.NewWorkloadPolicyResponse(&list.Items[i]))
+		items = append(items, view.NewPolicyResponse(&list.Items[i]))
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-	return &view.ListWorkloadPolicyResponse{Items: items}, nil
+	return &view.ListPolicyResponse{Items: items}, nil
 }
 
-func (h *Handler) getWorkloadPolicy(c *gin.Context) (interface{}, error) {
+func (h *Handler) getPolicy(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
 	name := c.GetString(common.Name)
 	if err := h.requireSystemAdminRead(c); err != nil {
@@ -121,81 +121,81 @@ func (h *Handler) getWorkloadPolicy(c *gin.Context) (interface{}, error) {
 			return nil, err
 		}
 		if e.Config == nil || e.Source == commonpolicy.SourceLegacy || !e.Config.References(name) {
-			return nil, commonerrors.NewForbidden(fmt.Sprintf("workspace %s does not bind WorkloadPolicy %s", workspace, name))
+			return nil, commonerrors.NewForbidden(fmt.Sprintf("workspace %s does not bind Policy %s", workspace, name))
 		}
 	}
-	p, err := h.getWorkloadPolicyObject(ctx, name)
+	p, err := h.getPolicyObject(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	return view.NewWorkloadPolicyResponse(p), nil
+	return view.NewPolicyResponse(p), nil
 }
 
-func (h *Handler) putWorkloadPolicy(c *gin.Context) (interface{}, error) {
+func (h *Handler) putPolicy(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
 	}
 	name := c.GetString(common.Name)
-	if err := validateObjectName("WorkloadPolicy", name); err != nil {
+	if err := validateObjectName("Policy", name); err != nil {
 		return nil, err
 	}
-	req := &view.PutWorkloadPolicyRequest{}
+	req := &view.PutPolicyRequest{}
 	if _, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
 		return nil, err
 	}
-	p := &v1.WorkloadPolicy{
+	p := &v1.Policy{
 		ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: req.ResourceVersion},
-		Spec:       v1.WorkloadPolicySpec{WorkloadKinds: req.WorkloadKinds, Rules: req.Rules},
+		Spec:       v1.PolicySpec{WorkloadKinds: req.WorkloadKinds, Rules: req.Rules},
 	}
-	if err := h.putObject(c.Request.Context(), p, &v1.WorkloadPolicy{}, func(existing client.Object) {
-		p.ObjectMeta = existing.(*v1.WorkloadPolicy).ObjectMeta
+	if err := h.putObject(c.Request.Context(), p, &v1.Policy{}, func(existing client.Object) {
+		p.ObjectMeta = existing.(*v1.Policy).ObjectMeta
 		p.ResourceVersion = req.ResourceVersion
 	}); err != nil {
 		return nil, err
 	}
-	return view.NewWorkloadPolicyResponse(p), nil
+	return view.NewPolicyResponse(p), nil
 }
 
-func (h *Handler) deleteWorkloadPolicy(c *gin.Context) (interface{}, error) {
+func (h *Handler) deletePolicy(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
 	}
-	p, err := h.getWorkloadPolicyObject(c.Request.Context(), c.GetString(common.Name))
+	p, err := h.getPolicyObject(c.Request.Context(), c.GetString(common.Name))
 	if err != nil {
 		return nil, err
 	}
 	return nil, h.Delete(c.Request.Context(), p)
 }
 
-func (h *Handler) listWorkloadPolicyConfig(c *gin.Context) (interface{}, error) {
+func (h *Handler) listPolicyConfig(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
 	}
-	list := &v1.WorkloadPolicyConfigList{}
+	list := &v1.PolicyConfigList{}
 	if err := h.List(c.Request.Context(), list); err != nil {
 		return nil, err
 	}
 	kind, target := c.Query("targetKind"), c.Query("targetName")
-	items := make([]view.WorkloadPolicyConfigResponse, 0, len(list.Items))
+	items := make([]view.PolicyConfigResponse, 0, len(list.Items))
 	for i := range list.Items {
 		t := list.Items[i].Spec.Target
 		if (kind != "" && !strings.EqualFold(string(t.Kind), kind)) || (target != "" && t.Name != target) {
 			continue
 		}
-		items = append(items, view.NewWorkloadPolicyConfigResponse(&list.Items[i]))
+		items = append(items, view.NewPolicyConfigResponse(&list.Items[i]))
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-	return &view.ListWorkloadPolicyConfigResponse{Items: items}, nil
+	return &view.ListPolicyConfigResponse{Items: items}, nil
 }
 
-func (h *Handler) getWorkloadPolicyConfig(c *gin.Context) (interface{}, error) {
+func (h *Handler) getPolicyConfig(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
-	cfg, err := h.getWorkloadPolicyConfigObject(ctx, c.GetString(common.Name))
+	cfg, err := h.getPolicyConfigObject(ctx, c.GetString(common.Name))
 	if err != nil {
 		return nil, err
 	}
 	if adminErr := h.requireSystemAdminRead(c); adminErr != nil {
-		if cfg.Spec.Target.Kind != v1.WorkloadPolicyTargetWorkspace {
+		if cfg.Spec.Target.Kind != v1.PolicyTargetWorkspace {
 			return nil, adminErr
 		}
 		ws, err := h.authorizeWorkspaceRead(c, cfg.Spec.Target.Name)
@@ -215,40 +215,40 @@ func (h *Handler) getWorkloadPolicyConfig(c *gin.Context) (interface{}, error) {
 			}
 		}
 	}
-	return view.NewWorkloadPolicyConfigResponse(cfg), nil
+	return view.NewPolicyConfigResponse(cfg), nil
 }
 
-func (h *Handler) putWorkloadPolicyConfig(c *gin.Context) (interface{}, error) {
+func (h *Handler) putPolicyConfig(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
 	}
 	name := c.GetString(common.Name)
-	req := &view.PutWorkloadPolicyConfigRequest{}
+	req := &view.PutPolicyConfigRequest{}
 	if _, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
 		return nil, err
 	}
-	if want := v1.WorkloadPolicyConfigName(req.Target.Kind, req.Target.Name); name != want {
+	if want := v1.PolicyConfigName(req.Target.Kind, req.Target.Name); name != want {
 		return nil, commonerrors.NewBadRequest(fmt.Sprintf("the name of the config of %s %s must be %q",
 			req.Target.Kind, req.Target.Name, want))
 	}
-	cfg := &v1.WorkloadPolicyConfig{
+	cfg := &v1.PolicyConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: req.ResourceVersion},
-		Spec:       v1.WorkloadPolicyConfigSpec{Target: req.Target, AllOf: req.AllOf, OneOf: req.OneOf},
+		Spec:       v1.PolicyConfigSpec{Target: req.Target, AllOf: req.AllOf, OneOf: req.OneOf},
 	}
-	if err := h.putObject(c.Request.Context(), cfg, &v1.WorkloadPolicyConfig{}, func(existing client.Object) {
-		cfg.ObjectMeta = existing.(*v1.WorkloadPolicyConfig).ObjectMeta
+	if err := h.putObject(c.Request.Context(), cfg, &v1.PolicyConfig{}, func(existing client.Object) {
+		cfg.ObjectMeta = existing.(*v1.PolicyConfig).ObjectMeta
 		cfg.ResourceVersion = req.ResourceVersion
 	}); err != nil {
 		return nil, err
 	}
-	return view.NewWorkloadPolicyConfigResponse(cfg), nil
+	return view.NewPolicyConfigResponse(cfg), nil
 }
 
-func (h *Handler) deleteWorkloadPolicyConfig(c *gin.Context) (interface{}, error) {
+func (h *Handler) deletePolicyConfig(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
 	}
-	cfg, err := h.getWorkloadPolicyConfigObject(c.Request.Context(), c.GetString(common.Name))
+	cfg, err := h.getPolicyConfigObject(c.Request.Context(), c.GetString(common.Name))
 	if err != nil {
 		return nil, err
 	}
@@ -288,10 +288,10 @@ func (h *Handler) changeBinding(c *gin.Context, bind bool) (interface{}, error) 
 	}
 	ctx := c.Request.Context()
 	name := c.GetString(common.Name)
-	var cfg *v1.WorkloadPolicyConfig
+	var cfg *v1.PolicyConfig
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var err error
-		if cfg, err = h.getWorkloadPolicyConfigObject(ctx, name); err != nil {
+		if cfg, err = h.getPolicyConfigObject(ctx, name); err != nil {
 			return err
 		}
 		changed, err := changePolicyBinding(cfg, req, bind)
@@ -303,12 +303,12 @@ func (h *Handler) changeBinding(c *gin.Context, bind bool) (interface{}, error) 
 	if err != nil {
 		return nil, err
 	}
-	return view.NewWorkloadPolicyConfigResponse(cfg), nil
+	return view.NewPolicyConfigResponse(cfg), nil
 }
 
 // changePolicyBinding binds or unbinds a policy at one place of a config and reports whether
 // the config changed.
-func changePolicyBinding(cfg *v1.WorkloadPolicyConfig, req *view.PolicyBindingRequest, bind bool) (bool, error) {
+func changePolicyBinding(cfg *v1.PolicyConfig, req *view.PolicyBindingRequest, bind bool) (bool, error) {
 	var b **v1.PolicyBindings
 	switch commonpolicy.Set(req.Set) {
 	case commonpolicy.SetAllOf:
@@ -498,22 +498,22 @@ func validateObjectName(kind, name string) error {
 	return nil
 }
 
-func (h *Handler) getWorkloadPolicyObject(ctx context.Context, name string) (*v1.WorkloadPolicy, error) {
-	p := &v1.WorkloadPolicy{}
+func (h *Handler) getPolicyObject(ctx context.Context, name string) (*v1.Policy, error) {
+	p := &v1.Policy{}
 	if err := h.Get(ctx, client.ObjectKey{Name: name}, p); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, commonerrors.NewNotFoundWithMessage(fmt.Sprintf("WorkloadPolicy %s is not found", name))
+			return nil, commonerrors.NewNotFoundWithMessage(fmt.Sprintf("Policy %s is not found", name))
 		}
 		return nil, err
 	}
 	return p, nil
 }
 
-func (h *Handler) getWorkloadPolicyConfigObject(ctx context.Context, name string) (*v1.WorkloadPolicyConfig, error) {
-	cfg := &v1.WorkloadPolicyConfig{}
+func (h *Handler) getPolicyConfigObject(ctx context.Context, name string) (*v1.PolicyConfig, error) {
+	cfg := &v1.PolicyConfig{}
 	if err := h.Get(ctx, client.ObjectKey{Name: name}, cfg); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, commonerrors.NewNotFoundWithMessage(fmt.Sprintf("WorkloadPolicyConfig %s is not found", name))
+			return nil, commonerrors.NewNotFoundWithMessage(fmt.Sprintf("PolicyConfig %s is not found", name))
 		}
 		return nil, err
 	}

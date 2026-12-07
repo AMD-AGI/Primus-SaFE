@@ -23,7 +23,7 @@ import (
 )
 
 // WorkspacePolicyWriteBack keeps the legacy low utilization and idle time fields of a workspace
-// that has its own WorkloadPolicyConfig equal to what applies to it, so the workspace API reads
+// that has its own PolicyConfig equal to what applies to it, so the workspace API reads
 // the same values and a rollback keeps them. Scopes that cannot be expressed per scope are
 // removed from the fields.
 type WorkspacePolicyWriteBack struct {
@@ -36,15 +36,15 @@ func SetupWorkspacePolicyWriteBack(mgr manager.Manager) error {
 	return ctrlruntime.NewControllerManagedBy(mgr).
 		Named("workspace-policy-writeback").
 		For(&v1.Workspace{}).
-		Watches(&v1.WorkloadPolicyConfig{}, handler.EnqueueRequestsFromMapFunc(configWorkspace)).
-		Watches(&v1.WorkloadPolicy{}, handler.EnqueueRequestsFromMapFunc(r.policyWorkspaces)).
+		Watches(&v1.PolicyConfig{}, handler.EnqueueRequestsFromMapFunc(configWorkspace)).
+		Watches(&v1.Policy{}, handler.EnqueueRequestsFromMapFunc(r.policyWorkspaces)).
 		Complete(r)
 }
 
 // configWorkspace maps a workspace config to its workspace.
 func configWorkspace(_ context.Context, obj client.Object) []reconcile.Request {
-	cfg, ok := obj.(*v1.WorkloadPolicyConfig)
-	if !ok || cfg.Spec.Target.Kind != v1.WorkloadPolicyTargetWorkspace {
+	cfg, ok := obj.(*v1.PolicyConfig)
+	if !ok || cfg.Spec.Target.Kind != v1.PolicyTargetWorkspace {
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: cfg.Spec.Target.Name}}}
@@ -52,9 +52,9 @@ func configWorkspace(_ context.Context, obj client.Object) []reconcile.Request {
 
 // policyWorkspaces maps a policy to the workspaces whose configs bind it.
 func (r *WorkspacePolicyWriteBack) policyWorkspaces(ctx context.Context, obj client.Object) []reconcile.Request {
-	configs := &v1.WorkloadPolicyConfigList{}
+	configs := &v1.PolicyConfigList{}
 	if err := r.List(ctx, configs); err != nil {
-		klog.ErrorS(err, "[policy-writeback] failed to list WorkloadPolicyConfigs", "policy", obj.GetName())
+		klog.ErrorS(err, "[policy-writeback] failed to list PolicyConfigs", "policy", obj.GetName())
 		return nil
 	}
 	var requests []reconcile.Request

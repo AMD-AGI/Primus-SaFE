@@ -35,7 +35,7 @@ type ValidateOptions struct {
 
 // ValidatePolicy checks a policy on its own and returns one error per problem, each prefixed by
 // its field path.
-func ValidatePolicy(p *v1.WorkloadPolicy, opts ValidateOptions) []error {
+func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
 	var errs []error
 	spec := &p.Spec
 	seen := map[string]bool{}
@@ -55,7 +55,7 @@ func ValidatePolicy(p *v1.WorkloadPolicy, opts ValidateOptions) []error {
 	}
 	for _, rule := range set {
 		path := "spec.rules." + rule.Name
-		if rule.Phase == v1.WorkloadPolicyMigratedPhaseB && !opts.PhaseB {
+		if rule.Phase == v1.PolicyMigratedPhaseB && !opts.PhaseB {
 			errs = append(errs, fmt.Errorf("%s: not supported yet", path))
 			continue
 		}
@@ -101,18 +101,18 @@ func ValidatePolicy(p *v1.WorkloadPolicy, opts ValidateOptions) []error {
 
 // ValidateConfig checks a config and the placement of the policies it binds. lookup returns a
 // policy by name, or nil when it does not exist.
-func ValidateConfig(c *v1.WorkloadPolicyConfig, lookup func(string) *v1.WorkloadPolicy, opts ValidateOptions) []error {
+func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy, opts ValidateOptions) []error {
 	var errs []error
 	spec := &c.Spec
-	if want := v1.WorkloadPolicyConfigName(spec.Target.Kind, spec.Target.Name); c.Name != want {
+	if want := v1.PolicyConfigName(spec.Target.Kind, spec.Target.Name); c.Name != want {
 		errs = append(errs, fmt.Errorf("metadata.name: must be %q for target %s %s", want, spec.Target.Kind, spec.Target.Name))
 	}
-	cluster := spec.Target.Kind == v1.WorkloadPolicyTargetCluster
+	cluster := spec.Target.Kind == v1.PolicyTargetCluster
 	switch spec.Target.Kind {
-	case v1.WorkloadPolicyTargetCluster, v1.WorkloadPolicyTargetWorkspace:
+	case v1.PolicyTargetCluster, v1.PolicyTargetWorkspace:
 	default:
 		errs = append(errs, fmt.Errorf("spec.target.kind: must be %s or %s",
-			v1.WorkloadPolicyTargetCluster, v1.WorkloadPolicyTargetWorkspace))
+			v1.PolicyTargetCluster, v1.PolicyTargetWorkspace))
 	}
 	if spec.Target.Name == "" {
 		errs = append(errs, fmt.Errorf("spec.target.name: required"))
@@ -161,7 +161,7 @@ func ValidateConfig(c *v1.WorkloadPolicyConfig, lookup func(string) *v1.Workload
 }
 
 // validateList checks one list of policy names bound at a level of a set.
-func validateList(prefix string, names []string, set Set, level Level, lookup func(string) *v1.WorkloadPolicy) []error {
+func validateList(prefix string, names []string, set Set, level Level, lookup func(string) *v1.Policy) []error {
 	var errs []error
 	seen := map[string]bool{}
 	for i, name := range names {
@@ -173,7 +173,7 @@ func validateList(prefix string, names []string, set Set, level Level, lookup fu
 		seen[name] = true
 		p := lookup(name)
 		if p == nil {
-			errs = append(errs, fmt.Errorf("%s: WorkloadPolicy %s does not exist", path, name))
+			errs = append(errs, fmt.Errorf("%s: Policy %s does not exist", path, name))
 			continue
 		}
 		errs = append(errs, PlacementErrors(path, p, set, level)...)
@@ -182,11 +182,11 @@ func validateList(prefix string, names []string, set Set, level Level, lookup fu
 }
 
 // PlacementErrors reports the rules of a policy that may not be bound at a level of a set.
-func PlacementErrors(path string, p *v1.WorkloadPolicy, set Set, level Level) []error {
+func PlacementErrors(path string, p *v1.Policy, set Set, level Level) []error {
 	var errs []error
 	for _, rule := range SetRules(&p.Spec.Rules) {
 		if !rule.Allows(set, level) {
-			errs = append(errs, fmt.Errorf("%s: WorkloadPolicy %s sets %s, which may not be bound at %s in %s",
+			errs = append(errs, fmt.Errorf("%s: Policy %s sets %s, which may not be bound at %s in %s",
 				path, p.Name, rule.Name, level, set))
 		}
 	}
@@ -194,7 +194,7 @@ func PlacementErrors(path string, p *v1.WorkloadPolicy, set Set, level Level) []
 }
 
 // Placements returns every place a config binds the named policy.
-func Placements(c *v1.WorkloadPolicyConfig, policy string) []Bound {
+func Placements(c *v1.PolicyConfig, policy string) []Bound {
 	var places []Bound
 	for _, s := range []struct {
 		set      Set
@@ -227,13 +227,13 @@ func lowUtilOnlyDisabled(lu *v1.LowUtilizationPolicy) bool {
 }
 
 // ValidateLowUtilization checks one low utilization policy. legacy allows the single threshold
-// and window of the workspace field, which a WorkloadPolicy does not accept.
+// and window of the workspace field, which a Policy does not accept.
 func ValidateLowUtilization(prefix string, p *v1.LowUtilizationPolicy, legacy bool) []error {
 	var errs []error
 	single := p.Threshold != 0 || p.Window != ""
 	switch {
 	case p.Disabled:
-		errs = append(errs, fmt.Errorf("%s: disabled is only allowed in a WorkloadPolicy", prefix))
+		errs = append(errs, fmt.Errorf("%s: disabled is only allowed in a Policy", prefix))
 	case single && !legacy:
 		errs = append(errs, fmt.Errorf("%s: threshold and window are not allowed, use rules", prefix))
 	case single && len(p.Rules) > 0:

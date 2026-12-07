@@ -23,10 +23,10 @@ func TestSetSandboxIdleTimeout(t *testing.T) {
 	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}, Spec: v1.WorkspaceSpec{
 		IdleTime: map[v1.WorkspaceScope]string{v1.SandboxScope: "2h", v1.TrainScope: "3h"},
 	}}
-	off := &v1.WorkloadPolicy{ObjectMeta: metav1.ObjectMeta{Name: "off"},
-		Spec: v1.WorkloadPolicySpec{WorkloadKinds: []string{common.SandboxKind}, Rules: v1.PolicyRules{IdleTime: v1.NoLimitStr}}}
-	cfg := &v1.WorkloadPolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-off"},
-		Spec: v1.WorkloadPolicyConfigSpec{Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetWorkspace, Name: "off"},
+	off := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "off"},
+		Spec: v1.PolicySpec{WorkloadKinds: []string{common.SandboxKind}, Rules: v1.PolicyRules{IdleTime: v1.NoLimitStr}}}
+	cfg := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-off"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "off"},
 			AllOf: &v1.PolicyBindings{Default: []string{"off"}}}}
 	r := &DispatcherReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(ws, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "off"}}, off, cfg).Build()}

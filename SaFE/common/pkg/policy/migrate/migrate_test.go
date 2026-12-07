@@ -30,16 +30,16 @@ func legacyWorkspace() *v1.Workspace {
 }
 
 // effective resolves a workspace bound to the given policies.
-func effective(ws *v1.Workspace, c *v1.WorkloadPolicyConfig, policies []*v1.WorkloadPolicy) *policy.Effective {
-	items := make([]v1.WorkloadPolicy, 0, len(policies))
+func effective(ws *v1.Workspace, c *v1.PolicyConfig, policies []*v1.Policy) *policy.Effective {
+	items := make([]v1.Policy, 0, len(policies))
 	for _, p := range policies {
 		items = append(items, *p)
 	}
-	return policy.NewIndex([]v1.Workspace{*ws}, []v1.WorkloadPolicyConfig{*c}, items).For(ws.Name)
+	return policy.NewIndex([]v1.Workspace{*ws}, []v1.PolicyConfig{*c}, items).For(ws.Name)
 }
 
-func policyMap(policies []*v1.WorkloadPolicy) map[string]*v1.WorkloadPolicy {
-	m := map[string]*v1.WorkloadPolicy{}
+func policyMap(policies []*v1.Policy) map[string]*v1.Policy {
+	m := map[string]*v1.Policy{}
 	for _, p := range policies {
 		m[p.Name] = p
 	}
@@ -112,7 +112,7 @@ func TestLegacyPhaseA(t *testing.T) {
 	assert.Equal(t, []v1.LowUtilizationRule{{Threshold: 5, Window: "1h"}}, lowUtil[v1.TrainScope].Rules)
 
 	// A policy that checks only some kinds of a scope cannot be written back.
-	partial := &v1.WorkloadPolicy{ObjectMeta: metav1.ObjectMeta{Name: "pt"}, Spec: v1.WorkloadPolicySpec{
+	partial := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "pt"}, Spec: v1.PolicySpec{
 		WorkloadKinds: []string{common.PytorchJobKind},
 		Rules:         v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{Mode: v1.LowUtilizationAverage, Rules: []v1.LowUtilizationRule{{Threshold: 9, Window: "2h"}}}},
 	}}
@@ -157,11 +157,11 @@ func TestSetScope(t *testing.T) {
 	assert.Nil(t, change.Upsert)
 
 	// A policy covering more than the scope cannot be expressed per scope.
-	wide := &v1.WorkloadPolicy{ObjectMeta: metav1.ObjectMeta{Name: "wide"},
-		Spec: v1.WorkloadPolicySpec{Rules: v1.PolicyRules{LowUtilization: value.LowUtilization}}}
+	wide := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "wide"},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{LowUtilization: value.LowUtilization}}}
 	AttachDefault(cfg, "wide")
 	_, err = SetScope(cfg, policyMap(append(all, wide)), "ws", policy.RuleLowUtilization, v1.TrainScope, value)
-	assert.ErrorContains(t, err, "WorkloadPolicy wide in allOf also sets lowUtilization for scope Train")
+	assert.ErrorContains(t, err, "Policy wide in allOf also sets lowUtilization for scope Train")
 
 	_, err = SetScope(cfg, policyMap(all), "ws", policy.RuleIdleTime, v1.InferScope, &v1.PolicyRules{IdleTime: "1h"})
 	assert.ErrorContains(t, err, "idleTime does not apply to scope Infer")
@@ -174,8 +174,8 @@ func TestSetScope(t *testing.T) {
 
 func TestMarkMigrated(t *testing.T) {
 	cfg := NewWorkspaceConfig(legacyWorkspace(), nil)
-	MarkMigrated(cfg, v1.WorkloadPolicyMigratedPhaseA, time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC))
-	assert.Equal(t, "a:2026-12-15T08:00:00Z", v1.GetAnnotation(cfg, v1.WorkloadPolicyMigratedAtAnnotation))
-	assert.Equal(t, v1.WorkloadPolicyMigratedPhaseA, cfg.MigratedPhase())
+	MarkMigrated(cfg, v1.PolicyMigratedPhaseA, time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC))
+	assert.Equal(t, "a:2026-12-15T08:00:00Z", v1.GetAnnotation(cfg, v1.PolicyMigratedAtAnnotation))
+	assert.Equal(t, v1.PolicyMigratedPhaseA, cfg.MigratedPhase())
 	assert.Nil(t, cfg.Spec.AllOf)
 }

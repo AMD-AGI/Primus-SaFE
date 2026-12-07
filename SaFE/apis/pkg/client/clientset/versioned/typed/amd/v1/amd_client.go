@@ -26,13 +26,13 @@ type AmdV1Interface interface {
 	NodeFlavorsGetter
 	NodeTemplatesGetter
 	OpsJobsGetter
+	PoliciesGetter
+	PolicyConfigsGetter
 	QosesGetter
 	ResourceTemplatesGetter
 	RolesGetter
 	UsersGetter
 	WorkloadsGetter
-	WorkloadPoliciesGetter
-	WorkloadPolicyConfigsGetter
 	WorkspacesGetter
 }
 
@@ -81,6 +81,14 @@ func (c *AmdV1Client) OpsJobs(namespace string) OpsJobInterface {
 	return newOpsJobs(c, namespace)
 }
 
+func (c *AmdV1Client) Policies() PolicyInterface {
+	return newPolicies(c)
+}
+
+func (c *AmdV1Client) PolicyConfigs() PolicyConfigInterface {
+	return newPolicyConfigs(c)
+}
+
 func (c *AmdV1Client) Qoses() QosInterface {
 	return newQoses(c)
 }
@@ -99,14 +107,6 @@ func (c *AmdV1Client) Users(namespace string) UserInterface {
 
 func (c *AmdV1Client) Workloads(namespace string) WorkloadInterface {
 	return newWorkloads(c, namespace)
-}
-
-func (c *AmdV1Client) WorkloadPolicies() WorkloadPolicyInterface {
-	return newWorkloadPolicies(c)
-}
-
-func (c *AmdV1Client) WorkloadPolicyConfigs() WorkloadPolicyConfigInterface {
-	return newWorkloadPolicyConfigs(c)
 }
 
 func (c *AmdV1Client) Workspaces(namespace string) WorkspaceInterface {

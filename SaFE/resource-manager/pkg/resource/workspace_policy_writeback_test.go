@@ -31,10 +31,10 @@ func TestWorkspacePolicyWriteBack(t *testing.T) {
 	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}, Spec: v1.WorkspaceSpec{
 		IdleTime: map[v1.WorkspaceScope]string{v1.SandboxScope: "2h", v1.TrainScope: "1h"},
 	}}
-	idle := &v1.WorkloadPolicy{ObjectMeta: metav1.ObjectMeta{Name: "idle"},
-		Spec: v1.WorkloadPolicySpec{WorkloadKinds: []string{common.SandboxKind}, Rules: v1.PolicyRules{IdleTime: "6h"}}}
-	cfg := &v1.WorkloadPolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws"},
-		Spec: v1.WorkloadPolicyConfigSpec{Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetWorkspace, Name: "ws"},
+	idle := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "idle"},
+		Spec: v1.PolicySpec{WorkloadKinds: []string{common.SandboxKind}, Rules: v1.PolicyRules{IdleTime: "6h"}}}
+	cfg := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws"},
 			AllOf: &v1.PolicyBindings{Default: []string{"idle"}}}}
 	other := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "other"}, Spec: v1.WorkspaceSpec{
 		IdleTime: map[v1.WorkspaceScope]string{v1.SandboxScope: "2h"},
@@ -55,8 +55,8 @@ func TestWorkspacePolicyWriteBack(t *testing.T) {
 	assert.Equal(t, "2h", got.Spec.IdleTime[v1.SandboxScope], "a workspace without a config is left alone")
 
 	assert.Equal(t, []ctrlruntime.Request{{NamespacedName: client.ObjectKey{Name: "ws"}}}, r.policyWorkspaces(ctx, idle))
-	assert.Empty(t, configWorkspace(ctx, &v1.WorkloadPolicyConfig{
-		Spec: v1.WorkloadPolicyConfigSpec{Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetCluster, Name: "c1"}}}))
+	assert.Empty(t, configWorkspace(ctx, &v1.PolicyConfig{
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetCluster, Name: "c1"}}}))
 }
 
 func TestWorkspacePolicyWriteBackFailureIsCounted(t *testing.T) {
@@ -65,10 +65,10 @@ func TestWorkspacePolicyWriteBackFailureIsCounted(t *testing.T) {
 	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}, Spec: v1.WorkspaceSpec{
 		IdleTime: map[v1.WorkspaceScope]string{v1.SandboxScope: "2h"},
 	}}
-	idle := &v1.WorkloadPolicy{ObjectMeta: metav1.ObjectMeta{Name: "idle"},
-		Spec: v1.WorkloadPolicySpec{WorkloadKinds: []string{common.SandboxKind}, Rules: v1.PolicyRules{IdleTime: "6h"}}}
-	cfg := &v1.WorkloadPolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws"},
-		Spec: v1.WorkloadPolicyConfigSpec{Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetWorkspace, Name: "ws"},
+	idle := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "idle"},
+		Spec: v1.PolicySpec{WorkloadKinds: []string{common.SandboxKind}, Rules: v1.PolicyRules{IdleTime: "6h"}}}
+	cfg := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws"},
 			AllOf: &v1.PolicyBindings{Default: []string{"idle"}}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, idle, cfg).
 		WithInterceptorFuncs(interceptor.Funcs{

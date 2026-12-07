@@ -9,7 +9,7 @@ package v1
 // PolicyBindingsApplyConfiguration represents a declarative configuration of the PolicyBindings type for use
 // with apply.
 //
-// PolicyBindings lists WorkloadPolicy names per level.
+// PolicyBindings lists Policy names per level.
 type PolicyBindingsApplyConfiguration struct {
 	// Policies that match every member.
 	Default []string `json:"default,omitempty"`

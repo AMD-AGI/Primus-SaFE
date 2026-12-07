@@ -56,6 +56,14 @@ func (c *FakeAmdV1) OpsJobs(namespace string) v1.OpsJobInterface {
 	return newFakeOpsJobs(c, namespace)
 }
 
+func (c *FakeAmdV1) Policies() v1.PolicyInterface {
+	return newFakePolicies(c)
+}
+
+func (c *FakeAmdV1) PolicyConfigs() v1.PolicyConfigInterface {
+	return newFakePolicyConfigs(c)
+}
+
 func (c *FakeAmdV1) Qoses() v1.QosInterface {
 	return newFakeQoses(c)
 }
@@ -74,14 +82,6 @@ func (c *FakeAmdV1) Users(namespace string) v1.UserInterface {
 
 func (c *FakeAmdV1) Workloads(namespace string) v1.WorkloadInterface {
 	return newFakeWorkloads(c, namespace)
-}
-
-func (c *FakeAmdV1) WorkloadPolicies() v1.WorkloadPolicyInterface {
-	return newFakeWorkloadPolicies(c)
-}
-
-func (c *FakeAmdV1) WorkloadPolicyConfigs() v1.WorkloadPolicyConfigInterface {
-	return newFakeWorkloadPolicyConfigs(c)
 }
 
 func (c *FakeAmdV1) Workspaces(namespace string) v1.WorkspaceInterface {

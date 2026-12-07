@@ -9,14 +9,14 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.17.2
-  name: workloadpolicies.amd.com
+  name: policies.amd.com
 spec:
   group: amd.com
   names:
-    kind: WorkloadPolicy
-    listKind: WorkloadPolicyList
-    plural: workloadpolicies
-    singular: workloadpolicy
+    kind: Policy
+    listKind: PolicyList
+    plural: policies
+    singular: policy
   scope: Cluster
   versions:
   - additionalPrinterColumns:
@@ -30,7 +30,7 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          WorkloadPolicy is a reusable set of workload rules. A WorkloadPolicyConfig binds it to the
+          Policy is a reusable set of workload rules. A PolicyConfig binds it to the
           members of a cluster or workspace.
         properties:
           apiVersion:
@@ -71,7 +71,7 @@ spec:
                           time between two notices to its owner, e.g. 30m. Default the shortest rule window.
                         type: string
                       disabled:
-                        description: Turns the inherited policy off. Only in a WorkloadPolicy,
+                        description: Turns the inherited policy off. Only in a Policy,
                           and alone.
                         type: boolean
                       dryRun:

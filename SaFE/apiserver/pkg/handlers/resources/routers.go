@@ -181,24 +181,24 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			qosGroup.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.DeleteQos)
 		}
 
-		// ==================== Workload Policies ====================
-		workloadPolicies := authGroup.Group("/workloadpolicies")
+		// ==================== Policies ====================
+		policies := authGroup.Group("/policies")
 		{
-			workloadPolicies.GET("", h.ListWorkloadPolicy)
-			workloadPolicies.GET(fmt.Sprintf("/:%s", common.Name), h.GetWorkloadPolicy)
-			workloadPolicies.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workloadpolicy"), h.PutWorkloadPolicy)
-			workloadPolicies.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workloadpolicy"), h.DeleteWorkloadPolicy)
+			policies.GET("", h.ListPolicy)
+			policies.GET(fmt.Sprintf("/:%s", common.Name), h.GetPolicy)
+			policies.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policy"), h.PutPolicy)
+			policies.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policy"), h.DeletePolicy)
 		}
-		workloadPolicyConfigs := authGroup.Group("/workloadpolicyconfigs")
+		policyConfigs := authGroup.Group("/policyconfigs")
 		{
-			workloadPolicyConfigs.GET("", h.ListWorkloadPolicyConfig)
-			workloadPolicyConfigs.GET(fmt.Sprintf("/:%s", common.Name), h.GetWorkloadPolicyConfig)
-			workloadPolicyConfigs.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workloadpolicyconfig"), h.PutWorkloadPolicyConfig)
-			workloadPolicyConfigs.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workloadpolicyconfig"), h.DeleteWorkloadPolicyConfig)
-			workloadPolicyConfigs.POST(fmt.Sprintf("/:%s/bindings", common.Name),
-				middleware.Audit("workloadpolicyconfig", "bind"), h.BindWorkloadPolicy)
-			workloadPolicyConfigs.DELETE(fmt.Sprintf("/:%s/bindings", common.Name),
-				middleware.Audit("workloadpolicyconfig", "unbind"), h.UnbindWorkloadPolicy)
+			policyConfigs.GET("", h.ListPolicyConfig)
+			policyConfigs.GET(fmt.Sprintf("/:%s", common.Name), h.GetPolicyConfig)
+			policyConfigs.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policyconfig"), h.PutPolicyConfig)
+			policyConfigs.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policyconfig"), h.DeletePolicyConfig)
+			policyConfigs.POST(fmt.Sprintf("/:%s/bindings", common.Name),
+				middleware.Audit("policyconfig", "bind"), h.BindPolicy)
+			policyConfigs.DELETE(fmt.Sprintf("/:%s/bindings", common.Name),
+				middleware.Audit("policyconfig", "unbind"), h.UnbindPolicy)
 		}
 
 		// ==================== Users ====================

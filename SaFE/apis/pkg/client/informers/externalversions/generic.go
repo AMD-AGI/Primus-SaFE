@@ -61,6 +61,10 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().NodeTemplates().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("opsjobs"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().OpsJobs().Informer()}, nil
+	case v1.SchemeGroupVersion.WithResource("policies"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Policies().Informer()}, nil
+	case v1.SchemeGroupVersion.WithResource("policyconfigs"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().PolicyConfigs().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("qos"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Qoses().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("resourcetemplates"):
@@ -71,10 +75,6 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Users().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("workloads"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Workloads().Informer()}, nil
-	case v1.SchemeGroupVersion.WithResource("workloadpolicies"):
-		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().WorkloadPolicies().Informer()}, nil
-	case v1.SchemeGroupVersion.WithResource("workloadpolicyconfigs"):
-		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().WorkloadPolicyConfigs().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("workspaces"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Workspaces().Informer()}, nil
 

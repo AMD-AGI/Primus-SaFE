@@ -9,14 +9,14 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.17.2
-  name: workloadpolicyconfigs.amd.com
+  name: policyconfigs.amd.com
 spec:
   group: amd.com
   names:
-    kind: WorkloadPolicyConfig
-    listKind: WorkloadPolicyConfigList
-    plural: workloadpolicyconfigs
-    singular: workloadpolicyconfig
+    kind: PolicyConfig
+    listKind: PolicyConfigList
+    plural: policyconfigs
+    singular: policyconfig
   scope: Cluster
   versions:
   - additionalPrinterColumns:
@@ -33,7 +33,7 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          WorkloadPolicyConfig binds WorkloadPolicies to the members of one cluster or workspace. A
+          PolicyConfig binds Policies to the members of one cluster or workspace. A
           workspace without its own config uses the config of its cluster.
         properties:
           apiVersion:

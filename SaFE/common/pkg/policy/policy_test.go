@@ -30,10 +30,10 @@ func testLowUtil(threshold int) *v1.LowUtilizationPolicy {
 	}
 }
 
-func testPolicy(name string, kinds []string, rules v1.PolicyRules) *v1.WorkloadPolicy {
-	return &v1.WorkloadPolicy{
+func testPolicy(name string, kinds []string, rules v1.PolicyRules) *v1.Policy {
+	return &v1.Policy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1.WorkloadPolicySpec{WorkloadKinds: kinds, Rules: rules},
+		Spec:       v1.PolicySpec{WorkloadKinds: kinds, Rules: rules},
 	}
 }
 
@@ -41,23 +41,23 @@ func testWorkspace(name, cluster string) *v1.Workspace {
 	return &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.WorkspaceSpec{Cluster: cluster}}
 }
 
-func testConfig(kind v1.WorkloadPolicyTargetKind, name string, allOf, oneOf *v1.PolicyBindings) *v1.WorkloadPolicyConfig {
-	return &v1.WorkloadPolicyConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: v1.WorkloadPolicyConfigName(kind, name)},
-		Spec: v1.WorkloadPolicyConfigSpec{
-			Target: v1.WorkloadPolicyTarget{Kind: kind, Name: name},
+func testConfig(kind v1.PolicyTargetKind, name string, allOf, oneOf *v1.PolicyBindings) *v1.PolicyConfig {
+	return &v1.PolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: v1.PolicyConfigName(kind, name)},
+		Spec: v1.PolicyConfigSpec{
+			Target: v1.PolicyTarget{Kind: kind, Name: name},
 			AllOf:  allOf,
 			OneOf:  oneOf,
 		},
 	}
 }
 
-func testIndex(ws []v1.Workspace, configs []*v1.WorkloadPolicyConfig, policies ...*v1.WorkloadPolicy) *Index {
-	cs := make([]v1.WorkloadPolicyConfig, 0, len(configs))
+func testIndex(ws []v1.Workspace, configs []*v1.PolicyConfig, policies ...*v1.Policy) *Index {
+	cs := make([]v1.PolicyConfig, 0, len(configs))
 	for _, c := range configs {
 		cs = append(cs, *c)
 	}
-	ps := make([]v1.WorkloadPolicy, 0, len(policies))
+	ps := make([]v1.Policy, 0, len(policies))
 	for _, p := range policies {
 		ps = append(ps, *p)
 	}
@@ -74,12 +74,12 @@ func names(bounds []Bound) []string {
 
 func TestEffectiveConfigChoice(t *testing.T) {
 	lt := testPolicy("lt", []string{common.PytorchJobKind}, v1.PolicyRules{LowUtilization: testLowUtil(10)})
-	cluster := testConfig(v1.WorkloadPolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"lt"}}, nil)
-	own := testConfig(v1.WorkloadPolicyTargetWorkspace, "own", &v1.PolicyBindings{Default: []string{"missing"}}, nil)
+	cluster := testConfig(v1.PolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"lt"}}, nil)
+	own := testConfig(v1.PolicyTargetWorkspace, "own", &v1.PolicyBindings{Default: []string{"missing"}}, nil)
 	legacy := testWorkspace("legacy", "c1")
 	legacy.Spec.LowUtilization = map[v1.WorkspaceScope]v1.LowUtilizationPolicy{v1.TrainScope: *testLowUtil(5)}
 	x := testIndex([]v1.Workspace{*testWorkspace("plain", "c1"), *testWorkspace("own", "c1"), *legacy,
-		*testWorkspace("lonely", "c2")}, []*v1.WorkloadPolicyConfig{cluster, own}, lt)
+		*testWorkspace("lonely", "c2")}, []*v1.PolicyConfig{cluster, own}, lt)
 
 	e := x.For("plain")
 	assert.Equal(t, e.Source, SourceCluster)
@@ -106,16 +106,16 @@ func TestEffectiveConfigChoice(t *testing.T) {
 }
 
 func TestMatchedLevelsAndKinds(t *testing.T) {
-	ps := []*v1.WorkloadPolicy{
+	ps := []*v1.Policy{
 		testPolicy("all", nil, v1.PolicyRules{IdleTime: "1h"}),
 		testPolicy("pt", []string{common.PytorchJobKind}, v1.PolicyRules{IdleTime: "1h"}),
 		testPolicy("team", nil, v1.PolicyRules{IdleTime: "1h"}),
 		testPolicy("mine", nil, v1.PolicyRules{IdleTime: "1h"}),
 	}
-	cfg := testConfig(v1.WorkloadPolicyTargetWorkspace, "ws",
+	cfg := testConfig(v1.PolicyTargetWorkspace, "ws",
 		&v1.PolicyBindings{Default: []string{"all", "pt"}, Teams: map[string][]string{"t1": {"team"}}},
 		&v1.PolicyBindings{Users: map[string][]string{"u1": {"mine"}}})
-	e := testIndex([]v1.Workspace{*testWorkspace("ws", "")}, []*v1.WorkloadPolicyConfig{cfg}, ps...).For("ws")
+	e := testIndex([]v1.Workspace{*testWorkspace("ws", "")}, []*v1.PolicyConfig{cfg}, ps...).For("ws")
 
 	allOf, oneOf := e.Matched("u1", []string{"t1", "t1"}, common.PytorchJobKind)
 	assert.Equal(t, names(allOf), []string{"all@allOf.default", "pt@allOf.default", "team@allOf.team:t1"})
@@ -127,22 +127,22 @@ func TestMatchedLevelsAndKinds(t *testing.T) {
 }
 
 func TestLowUtilizationSet(t *testing.T) {
-	ps := []*v1.WorkloadPolicy{
+	ps := []*v1.Policy{
 		testPolicy("lt", []string{common.PytorchJobKind}, v1.PolicyRules{LowUtilization: testLowUtil(10)}),
 		testPolicy("off", nil, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{Disabled: true}}),
 		testPolicy("loose", nil, v1.PolicyRules{LowUtilization: testLowUtil(2)}),
 		testPolicy("idle", nil, v1.PolicyRules{IdleTime: "1h"}),
 	}
 	ws := []v1.Workspace{*testWorkspace("a", ""), *testWorkspace("b", ""), *testWorkspace("c", ""), *testWorkspace("d", "")}
-	configs := []*v1.WorkloadPolicyConfig{
+	configs := []*v1.PolicyConfig{
 		// A disabled policy in allOf always passes: lt still applies.
-		testConfig(v1.WorkloadPolicyTargetWorkspace, "a", &v1.PolicyBindings{Default: []string{"off", "lt", "idle"}}, nil),
+		testConfig(v1.PolicyTargetWorkspace, "a", &v1.PolicyBindings{Default: []string{"off", "lt", "idle"}}, nil),
 		// A disabled policy in oneOf passes the rule: nothing is checked.
-		testConfig(v1.WorkloadPolicyTargetWorkspace, "b", &v1.PolicyBindings{Default: []string{"lt"}},
+		testConfig(v1.PolicyTargetWorkspace, "b", &v1.PolicyBindings{Default: []string{"lt"}},
 			&v1.PolicyBindings{Default: []string{"off"}}),
 		// oneOf alone never stops anything.
-		testConfig(v1.WorkloadPolicyTargetWorkspace, "c", nil, &v1.PolicyBindings{Default: []string{"loose"}}),
-		testConfig(v1.WorkloadPolicyTargetWorkspace, "d", &v1.PolicyBindings{Default: []string{"lt"}},
+		testConfig(v1.PolicyTargetWorkspace, "c", nil, &v1.PolicyBindings{Default: []string{"loose"}}),
+		testConfig(v1.PolicyTargetWorkspace, "d", &v1.PolicyBindings{Default: []string{"lt"}},
 			&v1.PolicyBindings{Default: []string{"loose", "idle"}}),
 	}
 	x := testIndex(ws, configs, ps...)
@@ -159,17 +159,17 @@ func TestLowUtilizationSet(t *testing.T) {
 }
 
 func TestIdleTimeMerge(t *testing.T) {
-	ps := []*v1.WorkloadPolicy{
+	ps := []*v1.Policy{
 		testPolicy("2h", []string{common.SandboxKind}, v1.PolicyRules{IdleTime: "2h"}),
 		testPolicy("30m", nil, v1.PolicyRules{IdleTime: "30m"}),
 		testPolicy("8h", []string{common.SandboxKind}, v1.PolicyRules{IdleTime: "8h"}),
 		testPolicy("4h", []string{common.SandboxKind}, v1.PolicyRules{IdleTime: "4h"}),
 		testPolicy("none", []string{common.SandboxKind}, v1.PolicyRules{IdleTime: v1.NoLimitStr}),
 	}
-	cfg := testConfig(v1.WorkloadPolicyTargetWorkspace, "ws",
+	cfg := testConfig(v1.PolicyTargetWorkspace, "ws",
 		&v1.PolicyBindings{Default: []string{"none", "2h", "30m"}},
 		&v1.PolicyBindings{Users: map[string][]string{"u1": {"4h", "8h"}, "u2": {"4h", "none"}}})
-	e := testIndex([]v1.Workspace{*testWorkspace("ws", "")}, []*v1.WorkloadPolicyConfig{cfg}, ps...).For("ws")
+	e := testIndex([]v1.Workspace{*testWorkspace("ws", "")}, []*v1.PolicyConfig{cfg}, ps...).For("ws")
 
 	value, b := e.IdleTime("u0", nil, common.SandboxKind)
 	assert.Equal(t, value, "30m")
@@ -190,7 +190,7 @@ func TestLoadReadsWhatApplies(t *testing.T) {
 	require.NoError(t, v1.AddToScheme(scheme))
 	lt := testPolicy("lt", nil, v1.PolicyRules{LowUtilization: testLowUtil(10)})
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1"), lt,
-		testConfig(v1.WorkloadPolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"lt", "gone"}}, nil)).Build()
+		testConfig(v1.PolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"lt", "gone"}}, nil)).Build()
 
 	missing := testutil.ToFloat64(MissingPolicyTotal)
 	e, err := Load(context.Background(), c, "ws")
@@ -212,7 +212,7 @@ func TestLoadErrorsAreCounted(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1")).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*v1.WorkloadPolicyConfig); ok {
+				if _, ok := obj.(*v1.PolicyConfig); ok {
 					return boom
 				}
 				return c.Get(ctx, key, obj, opts...)

@@ -32,6 +32,10 @@ type Interface interface {
 	NodeTemplates() NodeTemplateInformer
 	// OpsJobs returns a OpsJobInformer.
 	OpsJobs() OpsJobInformer
+	// Policies returns a PolicyInformer.
+	Policies() PolicyInformer
+	// PolicyConfigs returns a PolicyConfigInformer.
+	PolicyConfigs() PolicyConfigInformer
 	// Qoses returns a QosInformer.
 	Qoses() QosInformer
 	// ResourceTemplates returns a ResourceTemplateInformer.
@@ -42,10 +46,6 @@ type Interface interface {
 	Users() UserInformer
 	// Workloads returns a WorkloadInformer.
 	Workloads() WorkloadInformer
-	// WorkloadPolicies returns a WorkloadPolicyInformer.
-	WorkloadPolicies() WorkloadPolicyInformer
-	// WorkloadPolicyConfigs returns a WorkloadPolicyConfigInformer.
-	WorkloadPolicyConfigs() WorkloadPolicyConfigInformer
 	// Workspaces returns a WorkspaceInformer.
 	Workspaces() WorkspaceInformer
 }
@@ -111,6 +111,16 @@ func (v *version) OpsJobs() OpsJobInformer {
 	return &opsJobInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
+// Policies returns a PolicyInformer.
+func (v *version) Policies() PolicyInformer {
+	return &policyInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// PolicyConfigs returns a PolicyConfigInformer.
+func (v *version) PolicyConfigs() PolicyConfigInformer {
+	return &policyConfigInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
 // Qoses returns a QosInformer.
 func (v *version) Qoses() QosInformer {
 	return &qosInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
@@ -134,16 +144,6 @@ func (v *version) Users() UserInformer {
 // Workloads returns a WorkloadInformer.
 func (v *version) Workloads() WorkloadInformer {
 	return &workloadInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
-}
-
-// WorkloadPolicies returns a WorkloadPolicyInformer.
-func (v *version) WorkloadPolicies() WorkloadPolicyInformer {
-	return &workloadPolicyInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
-}
-
-// WorkloadPolicyConfigs returns a WorkloadPolicyConfigInformer.
-func (v *version) WorkloadPolicyConfigs() WorkloadPolicyConfigInformer {
-	return &workloadPolicyConfigInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // Workspaces returns a WorkspaceInformer.

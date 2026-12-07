@@ -44,9 +44,9 @@ type Result struct {
 
 // Plan is what a run creates and updates.
 type Plan struct {
-	Policies []*v1.WorkloadPolicy
-	Create   []*v1.WorkloadPolicyConfig
-	Update   []*v1.WorkloadPolicyConfig
+	Policies []*v1.Policy
+	Create   []*v1.PolicyConfig
+	Update   []*v1.PolicyConfig
 	Results  []*Result
 }
 
@@ -61,19 +61,19 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 	if err := c.List(ctx, workspaces); err != nil {
 		return nil, err
 	}
-	configs := &v1.WorkloadPolicyConfigList{}
+	configs := &v1.PolicyConfigList{}
 	if err := c.List(ctx, configs); err != nil {
 		return nil, err
 	}
-	policies := &v1.WorkloadPolicyList{}
+	policies := &v1.PolicyList{}
 	if err := c.List(ctx, policies); err != nil {
 		return nil, err
 	}
-	existingConfigs := map[string]*v1.WorkloadPolicyConfig{}
+	existingConfigs := map[string]*v1.PolicyConfig{}
 	for i := range configs.Items {
 		existingConfigs[configs.Items[i].Name] = &configs.Items[i]
 	}
-	existingPolicies := map[string]*v1.WorkloadPolicy{}
+	existingPolicies := map[string]*v1.Policy{}
 	for i := range policies.Items {
 		existingPolicies[policies.Items[i].Name] = &policies.Items[i]
 	}
@@ -82,7 +82,7 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 	plan := &Plan{}
 	planned := map[string]bool{}
 	clusterDefault := func(ws *v1.Workspace) []string {
-		cfg := existingConfigs[v1.WorkloadPolicyConfigName(v1.WorkloadPolicyTargetCluster, ws.Spec.Cluster)]
+		cfg := existingConfigs[v1.PolicyConfigName(v1.PolicyTargetCluster, ws.Spec.Cluster)]
 		if !opts.AttachClusterDefault || ws.Spec.Cluster == "" || cfg == nil || cfg.Spec.AllOf == nil {
 			return nil
 		}
@@ -93,7 +93,7 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 		if !ws.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		r := &Result{Workspace: ws.Name, Config: v1.WorkloadPolicyConfigName(v1.WorkloadPolicyTargetWorkspace, ws.Name)}
+		r := &Result{Workspace: ws.Name, Config: v1.PolicyConfigName(v1.PolicyTargetWorkspace, ws.Name)}
 		plan.Results = append(plan.Results, r)
 		if cfg := existingConfigs[r.Config]; cfg != nil {
 			r.Action = "skip"
@@ -121,7 +121,7 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 			r.Policies = append(r.Policies, p.Name)
 			if existing := existingPolicies[p.Name]; existing != nil {
 				if !reflect.DeepEqual(existing.Spec, p.Spec) {
-					r.Error = fmt.Sprintf("WorkloadPolicy %s exists with other content", p.Name)
+					r.Error = fmt.Sprintf("Policy %s exists with other content", p.Name)
 				}
 				continue
 			}
@@ -138,7 +138,7 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 		if names := clusterDefault(ws); AttachDefault(cfg, names...) {
 			r.Policies = cfg.Spec.AllOf.Default
 		}
-		MarkMigrated(cfg, v1.WorkloadPolicyMigratedPhaseA, opts.Now())
+		MarkMigrated(cfg, v1.PolicyMigratedPhaseA, opts.Now())
 		plan.Create = append(plan.Create, cfg)
 	}
 	return plan, nil
@@ -146,7 +146,7 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 
 // madeByMigration reports whether a config binds only migrated policies and the given cluster
 // default ones, in allOf.default, so binding more of the cluster default changes nothing set by hand.
-func madeByMigration(cfg *v1.WorkloadPolicyConfig, clusterDefault []string) bool {
+func madeByMigration(cfg *v1.PolicyConfig, clusterDefault []string) bool {
 	if cfg.Spec.OneOf != nil || cfg.Spec.AllOf == nil || len(cfg.Spec.AllOf.Teams) > 0 || len(cfg.Spec.AllOf.Users) > 0 {
 		return false
 	}
@@ -176,11 +176,11 @@ func (p *Plan) Apply(ctx context.Context, c client.Client) int {
 			failures++
 		}
 	}
-	write := func(cfg *v1.WorkloadPolicyConfig, create bool) {
+	write := func(cfg *v1.PolicyConfig, create bool) {
 		r := byConfig[cfg.Name]
 		for _, name := range r.Policies {
 			if msg, ok := failed[name]; ok {
-				r.Error = fmt.Sprintf("WorkloadPolicy %s: %s", name, msg)
+				r.Error = fmt.Sprintf("Policy %s: %s", name, msg)
 				failures++
 				return
 			}

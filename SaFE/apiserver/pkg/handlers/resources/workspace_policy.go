@@ -35,7 +35,7 @@ type scopeValue struct {
 
 // planWorkspacePolicy handles the lowUtilization and idleTime fields of a workspace patch without
 // writing anything. A field equal to what applies now is dropped. Changing one needs a system
-// administrator. A workspace that has its own WorkloadPolicyConfig gets the change as policies
+// administrator. A workspace that has its own PolicyConfig gets the change as policies
 // bound by the config: the fields are dropped from the request and the returned changes are
 // written by applyScopeChanges once the rest of the patch is saved; the legacy fields follow by
 // write-back. Otherwise the fields stay in the request and are written as before. A change the
@@ -69,7 +69,7 @@ func (h *Handler) planWorkspacePolicy(ctx context.Context,
 		// The field replaces every scope, and a scope it cannot express would silently stay.
 		if len(lowUtilChanged) > 0 && len(unexpressed) > 0 {
 			return nil, countConflict(commonerrors.NewConflict(fmt.Sprintf(
-				"%s of workspace %s is set by WorkloadPolicies the workspace API cannot express; edit them through the WorkloadPolicy API",
+				"%s of workspace %s is set by Policies the workspace API cannot express; edit them through the Policy API",
 				strings.Join(unexpressed, ", "), workspace.Name)))
 		}
 		changes = append(changes, lowUtilChanged...)
@@ -94,7 +94,7 @@ func (h *Handler) planWorkspacePolicy(ctx context.Context,
 	if err = h.authorizePolicyChange(ctx, requestUser); err != nil {
 		return nil, err
 	}
-	configs := &v1.WorkloadPolicyConfigList{}
+	configs := &v1.PolicyConfigList{}
 	if err = h.List(ctx, configs); err != nil {
 		return nil, err
 	}
@@ -144,20 +144,20 @@ func lowUtilChanges(want, have map[v1.WorkspaceScope]v1.LowUtilizationPolicy) []
 
 // scopeUpdate is how the config of a workspace and its scope policies change.
 type scopeUpdate struct {
-	config  *v1.WorkloadPolicyConfig
-	upserts []*v1.WorkloadPolicy
+	config  *v1.PolicyConfig
+	upserts []*v1.Policy
 	unbound []string
 }
 
 // scopeChanges works out the changes on the workspace's config. A scope that cannot be expressed
 // per scope, or whose policy another config also binds and would change under it, is a conflict.
-func scopeChanges(e *commonpolicy.Effective, configs []v1.WorkloadPolicyConfig, workspace string,
+func scopeChanges(e *commonpolicy.Effective, configs []v1.PolicyConfig, workspace string,
 	changes []scopeValue) (*scopeUpdate, error) {
 	if e.Source != commonpolicy.SourceWorkspace {
-		return nil, commonerrors.NewConflict(fmt.Sprintf("the WorkloadPolicyConfig of workspace %s changed, retry", workspace))
+		return nil, commonerrors.NewConflict(fmt.Sprintf("the PolicyConfig of workspace %s changed, retry", workspace))
 	}
 	u := &scopeUpdate{config: e.Config.DeepCopy()}
-	policies := make(map[string]*v1.WorkloadPolicy, len(e.Policies))
+	policies := make(map[string]*v1.Policy, len(e.Policies))
 	for name, p := range e.Policies {
 		policies[name] = p
 	}
@@ -170,7 +170,7 @@ func scopeChanges(e *commonpolicy.Effective, configs []v1.WorkloadPolicyConfig, 
 			if old := policies[p.Name]; old == nil || !reflect.DeepEqual(old.Spec, p.Spec) {
 				if other := otherReferrer(configs, p.Name, u.config.Name); other != "" {
 					return nil, commonerrors.NewConflict(fmt.Sprintf(
-						"WorkloadPolicy %s is also bound by WorkloadPolicyConfig %s; edit it through the WorkloadPolicy API", p.Name, other))
+						"Policy %s is also bound by PolicyConfig %s; edit it through the Policy API", p.Name, other))
 				}
 			}
 			u.upserts = append(u.upserts, p)
@@ -182,7 +182,7 @@ func scopeChanges(e *commonpolicy.Effective, configs []v1.WorkloadPolicyConfig, 
 }
 
 // otherReferrer returns a config other than the named one that binds the policy, or "".
-func otherReferrer(configs []v1.WorkloadPolicyConfig, policyName, configName string) string {
+func otherReferrer(configs []v1.PolicyConfig, policyName, configName string) string {
 	for i := range configs {
 		if configs[i].Name != configName && configs[i].References(policyName) {
 			return configs[i].Name
@@ -202,7 +202,7 @@ func (h *Handler) applyScopeChanges(ctx context.Context, workspace string, chang
 		if err != nil {
 			return err
 		}
-		configs := &v1.WorkloadPolicyConfigList{}
+		configs := &v1.PolicyConfigList{}
 		if err = h.List(ctx, configs); err != nil {
 			return err
 		}
@@ -211,7 +211,7 @@ func (h *Handler) applyScopeChanges(ctx context.Context, workspace string, chang
 			return err
 		}
 		for _, p := range u.upserts {
-			if err := h.upsertWorkloadPolicy(ctx, p); err != nil {
+			if err := h.upsertPolicy(ctx, p); err != nil {
 				return err
 			}
 		}
@@ -228,9 +228,9 @@ func (h *Handler) applyScopeChanges(ctx context.Context, workspace string, chang
 	return nil
 }
 
-// upsertWorkloadPolicy creates the policy or replaces the spec of the existing one.
-func (h *Handler) upsertWorkloadPolicy(ctx context.Context, p *v1.WorkloadPolicy) error {
-	existing := &v1.WorkloadPolicy{}
+// upsertPolicy creates the policy or replaces the spec of the existing one.
+func (h *Handler) upsertPolicy(ctx context.Context, p *v1.Policy) error {
+	existing := &v1.Policy{}
 	err := h.Get(ctx, client.ObjectKey{Name: p.Name}, existing)
 	switch {
 	case apierrors.IsNotFound(err):
@@ -251,9 +251,9 @@ func (h *Handler) deleteUnboundPolicies(ctx context.Context, workspace string, n
 	if len(names) == 0 {
 		return
 	}
-	configs := &v1.WorkloadPolicyConfigList{}
+	configs := &v1.PolicyConfigList{}
 	if err := h.List(ctx, configs); err != nil {
-		klog.ErrorS(err, "failed to list WorkloadPolicyConfigs, the unbound policies are kept", "policies", names)
+		klog.ErrorS(err, "failed to list PolicyConfigs, the unbound policies are kept", "policies", names)
 		return
 	}
 	for _, name := range names {
@@ -270,10 +270,10 @@ func (h *Handler) deleteUnboundPolicies(ctx context.Context, workspace string, n
 		if bound {
 			continue
 		}
-		p := &v1.WorkloadPolicy{}
+		p := &v1.Policy{}
 		p.Name = name
 		if err := h.Delete(ctx, p); client.IgnoreNotFound(err) != nil {
-			klog.ErrorS(err, "failed to delete the unbound WorkloadPolicy", "policy", name)
+			klog.ErrorS(err, "failed to delete the unbound Policy", "policy", name)
 		}
 	}
 }

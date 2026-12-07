@@ -11,8 +11,8 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
-// WorkloadPolicyResponse is one WorkloadPolicy.
-type WorkloadPolicyResponse struct {
+// PolicyResponse is one Policy.
+type PolicyResponse struct {
 	Name            string    `json:"name"`
 	ResourceVersion string    `json:"resourceVersion"`
 	CreationTime    time.Time `json:"creationTime"`
@@ -21,22 +21,22 @@ type WorkloadPolicyResponse struct {
 	Rules         v1.PolicyRules `json:"rules"`
 }
 
-// ListWorkloadPolicyResponse is every WorkloadPolicy.
-type ListWorkloadPolicyResponse struct {
-	Items []WorkloadPolicyResponse `json:"items"`
+// ListPolicyResponse is every Policy.
+type ListPolicyResponse struct {
+	Items []PolicyResponse `json:"items"`
 }
 
-// PutWorkloadPolicyRequest writes a whole WorkloadPolicy. ResourceVersion is required to update
+// PutPolicyRequest writes a whole Policy. ResourceVersion is required to update
 // one that exists and must be empty to create one.
-type PutWorkloadPolicyRequest struct {
+type PutPolicyRequest struct {
 	ResourceVersion string         `json:"resourceVersion,omitempty"`
 	WorkloadKinds   []string       `json:"workloadKinds,omitempty"`
 	Rules           v1.PolicyRules `json:"rules"`
 }
 
-// NewWorkloadPolicyResponse copies a WorkloadPolicy into the API response.
-func NewWorkloadPolicyResponse(p *v1.WorkloadPolicy) WorkloadPolicyResponse {
-	return WorkloadPolicyResponse{
+// NewPolicyResponse copies a Policy into the API response.
+func NewPolicyResponse(p *v1.Policy) PolicyResponse {
+	return PolicyResponse{
 		Name:            p.Name,
 		ResourceVersion: p.ResourceVersion,
 		CreationTime:    p.CreationTimestamp.Time,
@@ -45,42 +45,42 @@ func NewWorkloadPolicyResponse(p *v1.WorkloadPolicy) WorkloadPolicyResponse {
 	}
 }
 
-// WorkloadPolicyConfigResponse is one WorkloadPolicyConfig.
-type WorkloadPolicyConfigResponse struct {
-	Name            string                  `json:"name"`
-	ResourceVersion string                  `json:"resourceVersion"`
-	CreationTime    time.Time               `json:"creationTime"`
-	Target          v1.WorkloadPolicyTarget `json:"target"`
-	AllOf           *v1.PolicyBindings      `json:"allOf,omitempty"`
-	OneOf           *v1.PolicyBindings      `json:"oneOf,omitempty"`
+// PolicyConfigResponse is one PolicyConfig.
+type PolicyConfigResponse struct {
+	Name            string             `json:"name"`
+	ResourceVersion string             `json:"resourceVersion"`
+	CreationTime    time.Time          `json:"creationTime"`
+	Target          v1.PolicyTarget    `json:"target"`
+	AllOf           *v1.PolicyBindings `json:"allOf,omitempty"`
+	OneOf           *v1.PolicyBindings `json:"oneOf,omitempty"`
 	// The migration mark of a workspace config, e.g. a:2026-12-15T08:00:00Z.
 	MigratedAt string `json:"migratedAt,omitempty"`
 }
 
-// ListWorkloadPolicyConfigResponse is every WorkloadPolicyConfig that matches the filter.
-type ListWorkloadPolicyConfigResponse struct {
-	Items []WorkloadPolicyConfigResponse `json:"items"`
+// ListPolicyConfigResponse is every PolicyConfig that matches the filter.
+type ListPolicyConfigResponse struct {
+	Items []PolicyConfigResponse `json:"items"`
 }
 
-// PutWorkloadPolicyConfigRequest writes a whole WorkloadPolicyConfig. ResourceVersion is required
+// PutPolicyConfigRequest writes a whole PolicyConfig. ResourceVersion is required
 // to update one that exists and must be empty to create one.
-type PutWorkloadPolicyConfigRequest struct {
-	ResourceVersion string                  `json:"resourceVersion,omitempty"`
-	Target          v1.WorkloadPolicyTarget `json:"target"`
-	AllOf           *v1.PolicyBindings      `json:"allOf,omitempty"`
-	OneOf           *v1.PolicyBindings      `json:"oneOf,omitempty"`
+type PutPolicyConfigRequest struct {
+	ResourceVersion string             `json:"resourceVersion,omitempty"`
+	Target          v1.PolicyTarget    `json:"target"`
+	AllOf           *v1.PolicyBindings `json:"allOf,omitempty"`
+	OneOf           *v1.PolicyBindings `json:"oneOf,omitempty"`
 }
 
-// NewWorkloadPolicyConfigResponse copies a WorkloadPolicyConfig into the API response.
-func NewWorkloadPolicyConfigResponse(c *v1.WorkloadPolicyConfig) WorkloadPolicyConfigResponse {
-	return WorkloadPolicyConfigResponse{
+// NewPolicyConfigResponse copies a PolicyConfig into the API response.
+func NewPolicyConfigResponse(c *v1.PolicyConfig) PolicyConfigResponse {
+	return PolicyConfigResponse{
 		Name:            c.Name,
 		ResourceVersion: c.ResourceVersion,
 		CreationTime:    c.CreationTimestamp.Time,
 		Target:          c.Spec.Target,
 		AllOf:           c.Spec.AllOf,
 		OneOf:           c.Spec.OneOf,
-		MigratedAt:      v1.GetAnnotation(c, v1.WorkloadPolicyMigratedAtAnnotation),
+		MigratedAt:      v1.GetAnnotation(c, v1.PolicyMigratedAtAnnotation),
 	}
 }
 

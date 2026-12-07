@@ -12,33 +12,33 @@ import (
 	metav1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
-// WorkloadPolicyApplyConfiguration represents a declarative configuration of the WorkloadPolicy type for use
+// PolicyConfigApplyConfiguration represents a declarative configuration of the PolicyConfig type for use
 // with apply.
 //
-// WorkloadPolicy is a reusable set of workload rules. A WorkloadPolicyConfig binds it to the
-// members of a cluster or workspace.
-type WorkloadPolicyApplyConfiguration struct {
+// PolicyConfig binds Policies to the members of one cluster or workspace. A
+// workspace without its own config uses the config of its cluster.
+type PolicyConfigApplyConfiguration struct {
 	metav1.TypeMetaApplyConfiguration    `json:",inline"`
 	*metav1.ObjectMetaApplyConfiguration `json:"metadata,omitempty"`
-	Spec                                 *WorkloadPolicySpecApplyConfiguration `json:"spec,omitempty"`
+	Spec                                 *PolicyConfigSpecApplyConfiguration `json:"spec,omitempty"`
 }
 
-// WorkloadPolicy constructs a declarative configuration of the WorkloadPolicy type for use with
+// PolicyConfig constructs a declarative configuration of the PolicyConfig type for use with
 // apply.
-func WorkloadPolicy(name string) *WorkloadPolicyApplyConfiguration {
-	b := &WorkloadPolicyApplyConfiguration{}
+func PolicyConfig(name string) *PolicyConfigApplyConfiguration {
+	b := &PolicyConfigApplyConfiguration{}
 	b.WithName(name)
-	b.WithKind("WorkloadPolicy")
+	b.WithKind("PolicyConfig")
 	b.WithAPIVersion("amd.com/v1")
 	return b
 }
 
-func (b WorkloadPolicyApplyConfiguration) IsApplyConfiguration() {}
+func (b PolicyConfigApplyConfiguration) IsApplyConfiguration() {}
 
 // WithKind sets the Kind field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Kind field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithKind(value string) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithKind(value string) *PolicyConfigApplyConfiguration {
 	b.TypeMetaApplyConfiguration.Kind = &value
 	return b
 }
@@ -46,7 +46,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithKind(value string) *WorkloadPolic
 // WithAPIVersion sets the APIVersion field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the APIVersion field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithAPIVersion(value string) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithAPIVersion(value string) *PolicyConfigApplyConfiguration {
 	b.TypeMetaApplyConfiguration.APIVersion = &value
 	return b
 }
@@ -54,7 +54,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithAPIVersion(value string) *Workloa
 // WithName sets the Name field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Name field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithName(value string) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithName(value string) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	b.ObjectMetaApplyConfiguration.Name = &value
 	return b
@@ -63,7 +63,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithName(value string) *WorkloadPolic
 // WithGenerateName sets the GenerateName field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the GenerateName field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithGenerateName(value string) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithGenerateName(value string) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	b.ObjectMetaApplyConfiguration.GenerateName = &value
 	return b
@@ -72,7 +72,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithGenerateName(value string) *Workl
 // WithNamespace sets the Namespace field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Namespace field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithNamespace(value string) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithNamespace(value string) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	b.ObjectMetaApplyConfiguration.Namespace = &value
 	return b
@@ -81,7 +81,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithNamespace(value string) *Workload
 // WithUID sets the UID field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the UID field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithUID(value types.UID) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithUID(value types.UID) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	b.ObjectMetaApplyConfiguration.UID = &value
 	return b
@@ -90,7 +90,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithUID(value types.UID) *WorkloadPol
 // WithResourceVersion sets the ResourceVersion field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the ResourceVersion field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithResourceVersion(value string) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithResourceVersion(value string) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	b.ObjectMetaApplyConfiguration.ResourceVersion = &value
 	return b
@@ -99,7 +99,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithResourceVersion(value string) *Wo
 // WithGeneration sets the Generation field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Generation field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithGeneration(value int64) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithGeneration(value int64) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	b.ObjectMetaApplyConfiguration.Generation = &value
 	return b
@@ -108,7 +108,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithGeneration(value int64) *Workload
 // WithCreationTimestamp sets the CreationTimestamp field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the CreationTimestamp field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithCreationTimestamp(value apismetav1.Time) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithCreationTimestamp(value apismetav1.Time) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	b.ObjectMetaApplyConfiguration.CreationTimestamp = &value
 	return b
@@ -117,7 +117,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithCreationTimestamp(value apismetav
 // WithDeletionTimestamp sets the DeletionTimestamp field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the DeletionTimestamp field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithDeletionTimestamp(value apismetav1.Time) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithDeletionTimestamp(value apismetav1.Time) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	b.ObjectMetaApplyConfiguration.DeletionTimestamp = &value
 	return b
@@ -126,7 +126,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithDeletionTimestamp(value apismetav
 // WithDeletionGracePeriodSeconds sets the DeletionGracePeriodSeconds field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the DeletionGracePeriodSeconds field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithDeletionGracePeriodSeconds(value int64) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithDeletionGracePeriodSeconds(value int64) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	b.ObjectMetaApplyConfiguration.DeletionGracePeriodSeconds = &value
 	return b
@@ -136,7 +136,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithDeletionGracePeriodSeconds(value 
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
 // If called multiple times, the entries provided by each call will be put on the Labels field,
 // overwriting an existing map entries in Labels field with the same key.
-func (b *WorkloadPolicyApplyConfiguration) WithLabels(entries map[string]string) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithLabels(entries map[string]string) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	if b.ObjectMetaApplyConfiguration.Labels == nil && len(entries) > 0 {
 		b.ObjectMetaApplyConfiguration.Labels = make(map[string]string, len(entries))
@@ -151,7 +151,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithLabels(entries map[string]string)
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
 // If called multiple times, the entries provided by each call will be put on the Annotations field,
 // overwriting an existing map entries in Annotations field with the same key.
-func (b *WorkloadPolicyApplyConfiguration) WithAnnotations(entries map[string]string) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithAnnotations(entries map[string]string) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	if b.ObjectMetaApplyConfiguration.Annotations == nil && len(entries) > 0 {
 		b.ObjectMetaApplyConfiguration.Annotations = make(map[string]string, len(entries))
@@ -165,7 +165,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithAnnotations(entries map[string]st
 // WithOwnerReferences adds the given value to the OwnerReferences field in the declarative configuration
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
 // If called multiple times, values provided by each call will be appended to the OwnerReferences field.
-func (b *WorkloadPolicyApplyConfiguration) WithOwnerReferences(values ...*metav1.OwnerReferenceApplyConfiguration) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithOwnerReferences(values ...*metav1.OwnerReferenceApplyConfiguration) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	for i := range values {
 		if values[i] == nil {
@@ -179,7 +179,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithOwnerReferences(values ...*metav1
 // WithFinalizers adds the given value to the Finalizers field in the declarative configuration
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
 // If called multiple times, values provided by each call will be appended to the Finalizers field.
-func (b *WorkloadPolicyApplyConfiguration) WithFinalizers(values ...string) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithFinalizers(values ...string) *PolicyConfigApplyConfiguration {
 	b.ensureObjectMetaApplyConfigurationExists()
 	for i := range values {
 		b.ObjectMetaApplyConfiguration.Finalizers = append(b.ObjectMetaApplyConfiguration.Finalizers, values[i])
@@ -187,7 +187,7 @@ func (b *WorkloadPolicyApplyConfiguration) WithFinalizers(values ...string) *Wor
 	return b
 }
 
-func (b *WorkloadPolicyApplyConfiguration) ensureObjectMetaApplyConfigurationExists() {
+func (b *PolicyConfigApplyConfiguration) ensureObjectMetaApplyConfigurationExists() {
 	if b.ObjectMetaApplyConfiguration == nil {
 		b.ObjectMetaApplyConfiguration = &metav1.ObjectMetaApplyConfiguration{}
 	}
@@ -196,29 +196,29 @@ func (b *WorkloadPolicyApplyConfiguration) ensureObjectMetaApplyConfigurationExi
 // WithSpec sets the Spec field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Spec field is set to the value of the last call.
-func (b *WorkloadPolicyApplyConfiguration) WithSpec(value *WorkloadPolicySpecApplyConfiguration) *WorkloadPolicyApplyConfiguration {
+func (b *PolicyConfigApplyConfiguration) WithSpec(value *PolicyConfigSpecApplyConfiguration) *PolicyConfigApplyConfiguration {
 	b.Spec = value
 	return b
 }
 
 // GetKind retrieves the value of the Kind field in the declarative configuration.
-func (b *WorkloadPolicyApplyConfiguration) GetKind() *string {
+func (b *PolicyConfigApplyConfiguration) GetKind() *string {
 	return b.TypeMetaApplyConfiguration.Kind
 }
 
 // GetAPIVersion retrieves the value of the APIVersion field in the declarative configuration.
-func (b *WorkloadPolicyApplyConfiguration) GetAPIVersion() *string {
+func (b *PolicyConfigApplyConfiguration) GetAPIVersion() *string {
 	return b.TypeMetaApplyConfiguration.APIVersion
 }
 
 // GetName retrieves the value of the Name field in the declarative configuration.
-func (b *WorkloadPolicyApplyConfiguration) GetName() *string {
+func (b *PolicyConfigApplyConfiguration) GetName() *string {
 	b.ensureObjectMetaApplyConfigurationExists()
 	return b.ObjectMetaApplyConfiguration.Name
 }
 
 // GetNamespace retrieves the value of the Namespace field in the declarative configuration.
-func (b *WorkloadPolicyApplyConfiguration) GetNamespace() *string {
+func (b *PolicyConfigApplyConfiguration) GetNamespace() *string {
 	b.ensureObjectMetaApplyConfigurationExists()
 	return b.ObjectMetaApplyConfiguration.Namespace
 }

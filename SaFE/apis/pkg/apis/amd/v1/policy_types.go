@@ -13,15 +13,15 @@ import (
 )
 
 const (
-	WorkloadPolicyKind       = "WorkloadPolicy"
-	WorkloadPolicyConfigKind = "WorkloadPolicyConfig"
+	PolicyKind       = "Policy"
+	PolicyConfigKind = "PolicyConfig"
 
-	// WorkloadPolicyMigratedAtAnnotation marks a workspace WorkloadPolicyConfig. The value is
+	// PolicyMigratedAtAnnotation marks a workspace PolicyConfig. The value is
 	// "<phase>:<RFC3339 time>". From phase a the workspace's legacy low utilization and idle time
 	// fields are no longer read; from phase b neither are its Qos and the users' ceilings.
-	WorkloadPolicyMigratedAtAnnotation = PrimusSafePrefix + "workload-policy.migrated-at"
-	WorkloadPolicyMigratedPhaseA       = "a"
-	WorkloadPolicyMigratedPhaseB       = "b"
+	PolicyMigratedAtAnnotation = PrimusSafePrefix + "policy.migrated-at"
+	PolicyMigratedPhaseA       = "a"
+	PolicyMigratedPhaseB       = "b"
 
 	// WorkloadLowUtilPolicyAnnotation records, as JSON, the low utilization policy a workload was
 	// last judged under and where it came from. The owner's notice and other readers use this
@@ -35,11 +35,11 @@ const (
 )
 
 // +kubebuilder:validation:Enum=Cluster;Workspace
-type WorkloadPolicyTargetKind string
+type PolicyTargetKind string
 
 const (
-	WorkloadPolicyTargetCluster   WorkloadPolicyTargetKind = "Cluster"
-	WorkloadPolicyTargetWorkspace WorkloadPolicyTargetKind = "Workspace"
+	PolicyTargetCluster   PolicyTargetKind = "Cluster"
+	PolicyTargetWorkspace PolicyTargetKind = "Workspace"
 )
 
 // PolicyRules is a set of rules. Each rule is evaluated on its own, and a policy that does not
@@ -59,7 +59,7 @@ type PolicyRules struct {
 	TeamMaxResources *ResourceCap `json:"teamMaxResources,omitempty"`
 }
 
-type WorkloadPolicySpec struct {
+type PolicySpec struct {
 	// The workload kinds the rules apply to, e.g. PyTorchJob, Sandbox. Empty means every kind.
 	// +kubebuilder:validation:MaxItems=17
 	// +listType=set
@@ -71,39 +71,39 @@ type WorkloadPolicySpec struct {
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:object:root=true
-// +kubebuilder:resource:scope=Cluster,path=workloadpolicies,singular=workloadpolicy
+// +kubebuilder:resource:scope=Cluster,path=policies,singular=policy
 // +kubebuilder:printcolumn:name="Kinds",type=string,JSONPath=`.spec.workloadKinds`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:rbac:groups=amd.com,resources=workloadpolicies,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:webhook:path=/validate-amd-primus-safe-v1-workloadpolicy,mutating=false,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=workloadpolicies,verbs=create;update;delete,versions=v1,name=vworkloadpolicy.kb.io,admissionReviewVersions={v1,v1beta1}
+// +kubebuilder:rbac:groups=amd.com,resources=policies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:webhook:path=/validate-amd-primus-safe-v1-policy,mutating=false,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=policies,verbs=create;update;delete,versions=v1,name=vpolicy.kb.io,admissionReviewVersions={v1,v1beta1}
 
-// WorkloadPolicy is a reusable set of workload rules. A WorkloadPolicyConfig binds it to the
+// Policy is a reusable set of workload rules. A PolicyConfig binds it to the
 // members of a cluster or workspace.
-type WorkloadPolicy struct {
+type Policy struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec WorkloadPolicySpec `json:"spec,omitempty"`
+	Spec PolicySpec `json:"spec,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:object:root=true
 
-// WorkloadPolicyList is a list of WorkloadPolicy.
-type WorkloadPolicyList struct {
+// PolicyList is a list of Policy.
+type PolicyList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []WorkloadPolicy `json:"items"`
+	Items           []Policy `json:"items"`
 }
 
-// WorkloadPolicyTarget is the cluster or workspace a config applies to.
-type WorkloadPolicyTarget struct {
-	Kind WorkloadPolicyTargetKind `json:"kind"`
+// PolicyTarget is the cluster or workspace a config applies to.
+type PolicyTarget struct {
+	Kind PolicyTargetKind `json:"kind"`
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
 }
 
-// PolicyBindings lists WorkloadPolicy names per level.
+// PolicyBindings lists Policy names per level.
 type PolicyBindings struct {
 	// Policies that match every member.
 	// +kubebuilder:validation:MaxItems=32
@@ -116,10 +116,10 @@ type PolicyBindings struct {
 	Users map[string][]string `json:"users,omitempty"`
 }
 
-type WorkloadPolicyConfigSpec struct {
+type PolicyConfigSpec struct {
 	// The object name must be <lowercase kind>-<name>.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="target is immutable"
-	Target WorkloadPolicyTarget `json:"target"`
+	Target PolicyTarget `json:"target"`
 	// Every matched policy that sets a rule must pass it, unless a matched policy in oneOf that
 	// sets the rule passes.
 	AllOf *PolicyBindings `json:"allOf,omitempty"`
@@ -131,49 +131,49 @@ type WorkloadPolicyConfigSpec struct {
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:object:root=true
-// +kubebuilder:resource:scope=Cluster,path=workloadpolicyconfigs,singular=workloadpolicyconfig
+// +kubebuilder:resource:scope=Cluster,path=policyconfigs,singular=policyconfig
 // +kubebuilder:printcolumn:name="Target",type=string,JSONPath=`.spec.target.kind`
 // +kubebuilder:printcolumn:name="Name",type=string,JSONPath=`.spec.target.name`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:rbac:groups=amd.com,resources=workloadpolicyconfigs,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:webhook:path=/mutate-amd-primus-safe-v1-workloadpolicyconfig,mutating=true,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=workloadpolicyconfigs,verbs=create;update,versions=v1,name=mworkloadpolicyconfig.kb.io,admissionReviewVersions={v1,v1beta1}
-// +kubebuilder:webhook:path=/validate-amd-primus-safe-v1-workloadpolicyconfig,mutating=false,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=workloadpolicyconfigs,verbs=create;update,versions=v1,name=vworkloadpolicyconfig.kb.io,admissionReviewVersions={v1,v1beta1}
+// +kubebuilder:rbac:groups=amd.com,resources=policyconfigs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:webhook:path=/mutate-amd-primus-safe-v1-policyconfig,mutating=true,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=policyconfigs,verbs=create;update,versions=v1,name=mpolicyconfig.kb.io,admissionReviewVersions={v1,v1beta1}
+// +kubebuilder:webhook:path=/validate-amd-primus-safe-v1-policyconfig,mutating=false,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=policyconfigs,verbs=create;update,versions=v1,name=vpolicyconfig.kb.io,admissionReviewVersions={v1,v1beta1}
 
-// WorkloadPolicyConfig binds WorkloadPolicies to the members of one cluster or workspace. A
+// PolicyConfig binds Policies to the members of one cluster or workspace. A
 // workspace without its own config uses the config of its cluster.
-type WorkloadPolicyConfig struct {
+type PolicyConfig struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec WorkloadPolicyConfigSpec `json:"spec,omitempty"`
+	Spec PolicyConfigSpec `json:"spec,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:object:root=true
 
-// WorkloadPolicyConfigList is a list of WorkloadPolicyConfig.
-type WorkloadPolicyConfigList struct {
+// PolicyConfigList is a list of PolicyConfig.
+type PolicyConfigList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []WorkloadPolicyConfig `json:"items"`
+	Items           []PolicyConfig `json:"items"`
 }
 
 func init() {
-	SchemeBuilder.Register(&WorkloadPolicy{}, &WorkloadPolicyList{},
-		&WorkloadPolicyConfig{}, &WorkloadPolicyConfigList{})
+	SchemeBuilder.Register(&Policy{}, &PolicyList{},
+		&PolicyConfig{}, &PolicyConfigList{})
 }
 
-// WorkloadPolicyConfigName returns the object name of the config of a target.
-func WorkloadPolicyConfigName(kind WorkloadPolicyTargetKind, name string) string {
+// PolicyConfigName returns the object name of the config of a target.
+func PolicyConfigName(kind PolicyTargetKind, name string) string {
 	return strings.ToLower(string(kind)) + "-" + name
 }
 
-// MigratedPhase returns the phase recorded by WorkloadPolicyMigratedAtAnnotation, or "".
-func (c *WorkloadPolicyConfig) MigratedPhase() string {
+// MigratedPhase returns the phase recorded by PolicyMigratedAtAnnotation, or "".
+func (c *PolicyConfig) MigratedPhase() string {
 	if c == nil {
 		return ""
 	}
-	phase, _, ok := strings.Cut(GetAnnotation(c, WorkloadPolicyMigratedAtAnnotation), ":")
+	phase, _, ok := strings.Cut(GetAnnotation(c, PolicyMigratedAtAnnotation), ":")
 	if !ok {
 		return ""
 	}
@@ -206,7 +206,7 @@ func (b *PolicyBindings) PolicyNames() []string {
 }
 
 // References reports whether the config binds the named policy anywhere.
-func (c *WorkloadPolicyConfig) References(policy string) bool {
+func (c *PolicyConfig) References(policy string) bool {
 	for _, b := range []*PolicyBindings{c.Spec.AllOf, c.Spec.OneOf} {
 		for _, n := range b.PolicyNames() {
 			if n == policy {

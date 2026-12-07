@@ -64,8 +64,8 @@ func notifiedOwner() *v1.User {
 func testRecord(source commonpolicy.Source, config, policy string, lu *v1.LowUtilizationPolicy) *commonpolicy.LowUtilRecord {
 	return commonpolicy.NewLowUtilRecord(&commonpolicy.LowUtilSet{Source: source, Config: config},
 		commonpolicy.Bound{
-			Policy: &v1.WorkloadPolicy{ObjectMeta: metav1.ObjectMeta{Name: policy},
-				Spec: v1.WorkloadPolicySpec{Rules: v1.PolicyRules{LowUtilization: lu}}},
+			Policy: &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: policy},
+				Spec: v1.PolicySpec{Rules: v1.PolicyRules{LowUtilization: lu}}},
 			Set:   commonpolicy.SetAllOf,
 			Level: commonpolicy.LevelDefault,
 		})

@@ -27,40 +27,40 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 )
 
-// workloadPolicyOptions selects what WorkloadPolicies and configs may use in this release.
-var workloadPolicyOptions = commonpolicy.ValidateOptions{}
+// policyOptions selects what Policies and configs may use in this release.
+var policyOptions = commonpolicy.ValidateOptions{}
 
-// AddWorkloadPolicyWebhook registers the WorkloadPolicy and WorkloadPolicyConfig webhooks.
-func AddWorkloadPolicyWebhook(mgr ctrlruntime.Manager, server *webhook.Server, decoder admission.Decoder) {
-	(*server).Register(generateValidatePath(v1.WorkloadPolicyKind), &webhook.Admission{Handler: &WorkloadPolicyValidator{
+// AddPolicyWebhook registers the Policy and PolicyConfig webhooks.
+func AddPolicyWebhook(mgr ctrlruntime.Manager, server *webhook.Server, decoder admission.Decoder) {
+	(*server).Register(generateValidatePath(v1.PolicyKind), &webhook.Admission{Handler: &PolicyValidator{
 		Client:    mgr.GetClient(),
 		apiReader: mgr.GetAPIReader(),
 		decoder:   decoder,
 	}})
-	(*server).Register(generateMutatePath(v1.WorkloadPolicyConfigKind), &webhook.Admission{Handler: &WorkloadPolicyConfigMutator{
+	(*server).Register(generateMutatePath(v1.PolicyConfigKind), &webhook.Admission{Handler: &PolicyConfigMutator{
 		Client:  mgr.GetClient(),
 		decoder: decoder,
 		now:     time.Now,
 	}})
-	(*server).Register(generateValidatePath(v1.WorkloadPolicyConfigKind), &webhook.Admission{Handler: &WorkloadPolicyConfigValidator{
+	(*server).Register(generateValidatePath(v1.PolicyConfigKind), &webhook.Admission{Handler: &PolicyConfigValidator{
 		Client:    mgr.GetClient(),
 		apiReader: mgr.GetAPIReader(),
 		decoder:   decoder,
 	}})
 }
 
-// WorkloadPolicyValidator checks policies, and keeps the configs that bind a policy valid when
+// PolicyValidator checks policies, and keeps the configs that bind a policy valid when
 // the policy is changed or deleted.
-type WorkloadPolicyValidator struct {
+type PolicyValidator struct {
 	client.Client
 	// apiReader reads without the cache, so a binding committed just before is seen.
 	apiReader client.Reader
 	decoder   admission.Decoder
 }
 
-// Handle validates WorkloadPolicy creations, updates and deletions.
-func (v *WorkloadPolicyValidator) Handle(ctx context.Context, req admission.Request) admission.Response {
-	p := &v1.WorkloadPolicy{}
+// Handle validates Policy creations, updates and deletions.
+func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) admission.Response {
+	p := &v1.Policy{}
 	var err error
 	switch req.Operation {
 	case admissionv1.Create, admissionv1.Update:
@@ -78,13 +78,13 @@ func (v *WorkloadPolicyValidator) Handle(ctx context.Context, req admission.Requ
 		err = v.validateDelete(ctx, p)
 	}
 	if err != nil {
-		return handleError(v1.WorkloadPolicyKind, err)
+		return handleError(v1.PolicyKind, err)
 	}
 	return admission.Allowed("")
 }
 
-func (v *WorkloadPolicyValidator) validate(ctx context.Context, p *v1.WorkloadPolicy) error {
-	if errs := commonpolicy.ValidatePolicy(p, workloadPolicyOptions); len(errs) > 0 {
+func (v *PolicyValidator) validate(ctx context.Context, p *v1.Policy) error {
+	if errs := commonpolicy.ValidatePolicy(p, policyOptions); len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
 	}
 	referrers, err := v.referrers(ctx, p.Name)
@@ -95,7 +95,7 @@ func (v *WorkloadPolicyValidator) validate(ctx context.Context, p *v1.WorkloadPo
 	for i := range referrers {
 		for _, place := range commonpolicy.Placements(&referrers[i], p.Name) {
 			errs = append(errs, commonpolicy.PlacementErrors(
-				fmt.Sprintf("WorkloadPolicyConfig %s %s.%s", referrers[i].Name, place.Set, place.LevelName()),
+				fmt.Sprintf("PolicyConfig %s %s.%s", referrers[i].Name, place.Set, place.LevelName()),
 				p, place.Set, place.Level)...)
 		}
 	}
@@ -106,7 +106,7 @@ func (v *WorkloadPolicyValidator) validate(ctx context.Context, p *v1.WorkloadPo
 }
 
 // validateDelete rejects deleting a policy that a config still binds.
-func (v *WorkloadPolicyValidator) validateDelete(ctx context.Context, p *v1.WorkloadPolicy) error {
+func (v *PolicyValidator) validateDelete(ctx context.Context, p *v1.Policy) error {
 	referrers, err := v.referrers(ctx, p.Name)
 	if err != nil {
 		return err
@@ -118,17 +118,17 @@ func (v *WorkloadPolicyValidator) validateDelete(ctx context.Context, p *v1.Work
 	for i := range referrers {
 		names = append(names, referrers[i].Name)
 	}
-	return commonerrors.NewConflict(fmt.Sprintf("WorkloadPolicy %s is bound by WorkloadPolicyConfig %s; unbind it first",
+	return commonerrors.NewConflict(fmt.Sprintf("Policy %s is bound by PolicyConfig %s; unbind it first",
 		p.Name, strings.Join(names, ", ")))
 }
 
 // referrers lists the configs that bind the named policy.
-func (v *WorkloadPolicyValidator) referrers(ctx context.Context, name string) ([]v1.WorkloadPolicyConfig, error) {
-	configs := &v1.WorkloadPolicyConfigList{}
+func (v *PolicyValidator) referrers(ctx context.Context, name string) ([]v1.PolicyConfig, error) {
+	configs := &v1.PolicyConfigList{}
 	if err := liveReader(v.apiReader, v.Client).List(ctx, configs); err != nil {
 		return nil, err
 	}
-	var referrers []v1.WorkloadPolicyConfig
+	var referrers []v1.PolicyConfig
 	for i := range configs.Items {
 		if configs.Items[i].GetDeletionTimestamp().IsZero() && configs.Items[i].References(name) {
 			referrers = append(referrers, configs.Items[i])
@@ -137,40 +137,40 @@ func (v *WorkloadPolicyValidator) referrers(ctx context.Context, name string) ([
 	return referrers, nil
 }
 
-// WorkloadPolicyConfigMutator ties a config to its target and marks a workspace config, so
+// PolicyConfigMutator ties a config to its target and marks a workspace config, so
 // the workspace's legacy fields are no longer read.
-type WorkloadPolicyConfigMutator struct {
+type PolicyConfigMutator struct {
 	client.Client
 	decoder admission.Decoder
 	now     func() time.Time
 }
 
-// Handle mutates WorkloadPolicyConfig creations and updates.
-func (m *WorkloadPolicyConfigMutator) Handle(ctx context.Context, req admission.Request) admission.Response {
+// Handle mutates PolicyConfig creations and updates.
+func (m *PolicyConfigMutator) Handle(ctx context.Context, req admission.Request) admission.Response {
 	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
 		return admission.Allowed("")
 	}
-	c := &v1.WorkloadPolicyConfig{}
+	c := &v1.PolicyConfig{}
 	if err := m.decoder.Decode(req, c); err != nil {
-		return handleError(v1.WorkloadPolicyConfigKind, err)
+		return handleError(v1.PolicyConfigKind, err)
 	}
 	if !c.GetDeletionTimestamp().IsZero() {
 		return admission.Allowed("")
 	}
-	var old *v1.WorkloadPolicyConfig
+	var old *v1.PolicyConfig
 	if req.Operation == admissionv1.Update {
-		old = &v1.WorkloadPolicyConfig{}
+		old = &v1.PolicyConfig{}
 		if err := m.decoder.DecodeRaw(req.OldObject, old); err != nil {
-			return handleError(v1.WorkloadPolicyConfigKind, err)
+			return handleError(v1.PolicyConfigKind, err)
 		}
 	}
 	warnings, err := m.mutate(ctx, c, old)
 	if err != nil {
-		return handleError(v1.WorkloadPolicyConfigKind, err)
+		return handleError(v1.PolicyConfigKind, err)
 	}
 	data, err := json.Marshal(c)
 	if err != nil {
-		return handleError(v1.WorkloadPolicyConfigKind, err)
+		return handleError(v1.PolicyConfigKind, err)
 	}
 	resp := admission.PatchResponseFromRaw(req.Object.Raw, data)
 	resp.Warnings = warnings
@@ -180,23 +180,23 @@ func (m *WorkloadPolicyConfigMutator) Handle(ctx context.Context, req admission.
 // mutate sets the owner and the labels of the target, and marks a workspace config as migrated
 // for phase a when it has no mark. A mark removed by an update is put back. Creating the config
 // of a workspace whose legacy fields are set returns a warning: they stop applying.
-func (m *WorkloadPolicyConfigMutator) mutate(ctx context.Context, c, old *v1.WorkloadPolicyConfig) ([]string, error) {
+func (m *PolicyConfigMutator) mutate(ctx context.Context, c, old *v1.PolicyConfig) ([]string, error) {
 	if old != nil {
-		if mark := v1.GetAnnotation(old, v1.WorkloadPolicyMigratedAtAnnotation); mark != "" &&
-			v1.GetAnnotation(c, v1.WorkloadPolicyMigratedAtAnnotation) == "" {
-			v1.SetAnnotation(c, v1.WorkloadPolicyMigratedAtAnnotation, mark)
+		if mark := v1.GetAnnotation(old, v1.PolicyMigratedAtAnnotation); mark != "" &&
+			v1.GetAnnotation(c, v1.PolicyMigratedAtAnnotation) == "" {
+			v1.SetAnnotation(c, v1.PolicyMigratedAtAnnotation, mark)
 		}
 	}
 	var warnings []string
 	switch c.Spec.Target.Kind {
-	case v1.WorkloadPolicyTargetCluster:
+	case v1.PolicyTargetCluster:
 		cluster := &v1.Cluster{}
 		if err := m.Get(ctx, client.ObjectKey{Name: c.Spec.Target.Name}, cluster); err != nil {
 			return nil, client.IgnoreNotFound(err)
 		}
 		migrate.SetOwner(c, cluster, v1.ClusterKind)
 		v1.SetLabel(c, v1.ClusterIdLabel, cluster.Name)
-	case v1.WorkloadPolicyTargetWorkspace:
+	case v1.PolicyTargetWorkspace:
 		ws := &v1.Workspace{}
 		if err := m.Get(ctx, client.ObjectKey{Name: c.Spec.Target.Name}, ws); err != nil {
 			return nil, client.IgnoreNotFound(err)
@@ -205,7 +205,7 @@ func (m *WorkloadPolicyConfigMutator) mutate(ctx context.Context, c, old *v1.Wor
 		v1.SetLabel(c, v1.WorkspaceIdLabel, ws.Name)
 		v1.SetLabel(c, v1.ClusterIdLabel, ws.Spec.Cluster)
 		if c.MigratedPhase() == "" {
-			migrate.MarkMigrated(c, v1.WorkloadPolicyMigratedPhaseA, m.now())
+			migrate.MarkMigrated(c, v1.PolicyMigratedPhaseA, m.now())
 		}
 		if old == nil {
 			if legacy, _ := migrate.PhaseA(ws); len(legacy) > 0 {
@@ -217,8 +217,8 @@ func (m *WorkloadPolicyConfigMutator) mutate(ctx context.Context, c, old *v1.Wor
 	return warnings, nil
 }
 
-// WorkloadPolicyConfigValidator checks WorkloadPolicyConfig creations and updates.
-type WorkloadPolicyConfigValidator struct {
+// PolicyConfigValidator checks PolicyConfig creations and updates.
+type PolicyConfigValidator struct {
 	client.Client
 	// apiReader reads without the cache, so a policy created just before is seen.
 	apiReader client.Reader
@@ -233,29 +233,29 @@ func liveReader(apiReader client.Reader, cached client.Reader) client.Reader {
 	return cached
 }
 
-// Handle validates WorkloadPolicyConfig creations and updates.
-func (v *WorkloadPolicyConfigValidator) Handle(ctx context.Context, req admission.Request) admission.Response {
+// Handle validates PolicyConfig creations and updates.
+func (v *PolicyConfigValidator) Handle(ctx context.Context, req admission.Request) admission.Response {
 	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
 		return admission.Allowed("")
 	}
-	c := &v1.WorkloadPolicyConfig{}
+	c := &v1.PolicyConfig{}
 	if err := v.decoder.Decode(req, c); err != nil {
-		return handleError(v1.WorkloadPolicyConfigKind, err)
+		return handleError(v1.PolicyConfigKind, err)
 	}
 	if !c.GetDeletionTimestamp().IsZero() {
 		return admission.Allowed("")
 	}
 	if err := v.validate(ctx, c); err != nil {
-		return handleError(v1.WorkloadPolicyConfigKind, err)
+		return handleError(v1.PolicyConfigKind, err)
 	}
 	return admission.Allowed("")
 }
 
-func (v *WorkloadPolicyConfigValidator) validate(ctx context.Context, c *v1.WorkloadPolicyConfig) error {
+func (v *PolicyConfigValidator) validate(ctx context.Context, c *v1.PolicyConfig) error {
 	var getErr error
 	var deleting []string
-	lookup := func(name string) *v1.WorkloadPolicy {
-		p := &v1.WorkloadPolicy{}
+	lookup := func(name string) *v1.Policy {
+		p := &v1.Policy{}
 		if err := liveReader(v.apiReader, v.Client).Get(ctx, client.ObjectKey{Name: name}, p); err != nil {
 			if !apierrors.IsNotFound(err) && getErr == nil {
 				getErr = err
@@ -268,19 +268,19 @@ func (v *WorkloadPolicyConfigValidator) validate(ctx context.Context, c *v1.Work
 		}
 		return p
 	}
-	errs := commonpolicy.ValidateConfig(c, lookup, workloadPolicyOptions)
+	errs := commonpolicy.ValidateConfig(c, lookup, policyOptions)
 	if getErr != nil {
 		return getErr
 	}
 	for _, name := range deleting {
-		errs = append(errs, fmt.Errorf("WorkloadPolicy %s is being deleted and cannot be bound", name))
+		errs = append(errs, fmt.Errorf("Policy %s is being deleted and cannot be bound", name))
 	}
 	if len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
 	}
 	var target client.Object
 	switch c.Spec.Target.Kind {
-	case v1.WorkloadPolicyTargetCluster:
+	case v1.PolicyTargetCluster:
 		target = &v1.Cluster{}
 	default:
 		target = &v1.Workspace{}

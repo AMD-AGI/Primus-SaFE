@@ -22,7 +22,7 @@ import (
 type Source string
 
 const (
-	// The workspace's own WorkloadPolicyConfig.
+	// The workspace's own PolicyConfig.
 	SourceWorkspace Source = "workspace"
 	// The workspace has no config; its legacy fields act as one.
 	SourceLegacy Source = "legacy"
@@ -36,7 +36,7 @@ const LegacyPolicyPrefix = "legacy-"
 
 // Bound is a policy matched through a config, with where it is bound.
 type Bound struct {
-	Policy *v1.WorkloadPolicy
+	Policy *v1.Policy
 	Set    Set
 	Level  Level
 	// The team id at LevelTeam, the user id at LevelUser.
@@ -62,10 +62,10 @@ type Effective struct {
 	Workspace *v1.Workspace
 	// The config that applies. For SourceLegacy it is made up from the legacy fields and has
 	// no name. Nil for SourceNone.
-	Config *v1.WorkloadPolicyConfig
+	Config *v1.PolicyConfig
 	Source Source
 	// Referenced policies by name.
-	Policies map[string]*v1.WorkloadPolicy
+	Policies map[string]*v1.Policy
 	// Names the config references that do not exist.
 	Missing []string
 }
@@ -99,8 +99,8 @@ func load(ctx context.Context, c client.Reader, workspaceID string) (*Effective,
 		}
 		return nil, err
 	}
-	getConfig := func(name string) (*v1.WorkloadPolicyConfig, error) {
-		cfg := &v1.WorkloadPolicyConfig{}
+	getConfig := func(name string) (*v1.PolicyConfig, error) {
+		cfg := &v1.PolicyConfig{}
 		if err := c.Get(ctx, client.ObjectKey{Name: name}, cfg); err != nil {
 			if apierrors.IsNotFound(err) {
 				return nil, nil
@@ -109,19 +109,19 @@ func load(ctx context.Context, c client.Reader, workspaceID string) (*Effective,
 		}
 		return cfg, nil
 	}
-	wsConfig, err := getConfig(v1.WorkloadPolicyConfigName(v1.WorkloadPolicyTargetWorkspace, ws.Name))
+	wsConfig, err := getConfig(v1.PolicyConfigName(v1.PolicyTargetWorkspace, ws.Name))
 	if err != nil {
 		return nil, err
 	}
-	var clusterConfig *v1.WorkloadPolicyConfig
+	var clusterConfig *v1.PolicyConfig
 	if wsConfig == nil && len(legacyPolicies(ws)) == 0 && ws.Spec.Cluster != "" {
-		if clusterConfig, err = getConfig(v1.WorkloadPolicyConfigName(v1.WorkloadPolicyTargetCluster, ws.Spec.Cluster)); err != nil {
+		if clusterConfig, err = getConfig(v1.PolicyConfigName(v1.PolicyTargetCluster, ws.Spec.Cluster)); err != nil {
 			return nil, err
 		}
 	}
 	var getErr error
-	e := resolve(ws, wsConfig, clusterConfig, func(name string) *v1.WorkloadPolicy {
-		p := &v1.WorkloadPolicy{}
+	e := resolve(ws, wsConfig, clusterConfig, func(name string) *v1.Policy {
+		p := &v1.Policy{}
 		if err := c.Get(ctx, client.ObjectKey{Name: name}, p); err != nil {
 			if !apierrors.IsNotFound(err) && getErr == nil {
 				getErr = err
@@ -137,9 +137,9 @@ func load(ctx context.Context, c client.Reader, workspaceID string) (*Effective,
 }
 
 // resolve picks the config of a workspace: its own, else its legacy fields, else its cluster's.
-func resolve(ws *v1.Workspace, wsConfig, clusterConfig *v1.WorkloadPolicyConfig,
-	lookup func(string) *v1.WorkloadPolicy) *Effective {
-	e := &Effective{Workspace: ws, Source: SourceNone, Policies: map[string]*v1.WorkloadPolicy{}}
+func resolve(ws *v1.Workspace, wsConfig, clusterConfig *v1.PolicyConfig,
+	lookup func(string) *v1.Policy) *Effective {
+	e := &Effective{Workspace: ws, Source: SourceNone, Policies: map[string]*v1.Policy{}}
 	if ws == nil {
 		return e
 	}
@@ -147,8 +147,8 @@ func resolve(ws *v1.Workspace, wsConfig, clusterConfig *v1.WorkloadPolicyConfig,
 	case wsConfig != nil:
 		e.Config, e.Source = wsConfig, SourceWorkspace
 	case len(legacyPolicies(ws)) > 0:
-		cfg := &v1.WorkloadPolicyConfig{Spec: v1.WorkloadPolicyConfigSpec{
-			Target: v1.WorkloadPolicyTarget{Kind: v1.WorkloadPolicyTargetWorkspace, Name: ws.Name},
+		cfg := &v1.PolicyConfig{Spec: v1.PolicyConfigSpec{
+			Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: ws.Name},
 			AllOf:  &v1.PolicyBindings{},
 		}}
 		for _, p := range legacyPolicies(ws) {
@@ -181,13 +181,13 @@ func resolve(ws *v1.Workspace, wsConfig, clusterConfig *v1.WorkloadPolicyConfig,
 // legacyPolicies makes one policy per scope of the workspace's legacy low utilization field,
 // and one per scope of its legacy idle time that applies to some kind: Sandbox, and Train for
 // PyTorchJobs. Idle times of other scopes never applied.
-func legacyPolicies(ws *v1.Workspace) []*v1.WorkloadPolicy {
-	var policies []*v1.WorkloadPolicy
+func legacyPolicies(ws *v1.Workspace) []*v1.Policy {
+	var policies []*v1.Policy
 	for _, scope := range legacyScopes() {
 		if lu := ws.GetLowUtilization(scope); lu != nil {
-			policies = append(policies, &v1.WorkloadPolicy{
+			policies = append(policies, &v1.Policy{
 				ObjectMeta: metav1.ObjectMeta{Name: LegacyPolicyPrefix + "lowutilization-" + strings.ToLower(string(scope))},
-				Spec: v1.WorkloadPolicySpec{
+				Spec: v1.PolicySpec{
 					WorkloadKinds: KindsOfScope(scope),
 					Rules:         v1.PolicyRules{LowUtilization: lu.DeepCopy()},
 				},
@@ -196,9 +196,9 @@ func legacyPolicies(ws *v1.Workspace) []*v1.WorkloadPolicy {
 	}
 	for _, scope := range IdleTimeScopes() {
 		if idle := ws.GetIdleTime(scope); idle != "" {
-			policies = append(policies, &v1.WorkloadPolicy{
+			policies = append(policies, &v1.Policy{
 				ObjectMeta: metav1.ObjectMeta{Name: LegacyPolicyPrefix + "idletime-" + strings.ToLower(string(scope))},
-				Spec: v1.WorkloadPolicySpec{
+				Spec: v1.PolicySpec{
 					WorkloadKinds: RuleKindsOfScope(RuleIdleTime, scope),
 					Rules:         v1.PolicyRules{IdleTime: idle},
 				},
@@ -239,8 +239,8 @@ func legacyScopes() []v1.WorkspaceScope {
 // Index resolves many workspaces from one list of workspaces, configs and policies.
 type Index struct {
 	workspaces map[string]*v1.Workspace
-	configs    map[string]*v1.WorkloadPolicyConfig
-	policies   map[string]*v1.WorkloadPolicy
+	configs    map[string]*v1.PolicyConfig
+	policies   map[string]*v1.Policy
 }
 
 // LoadIndex lists every workspace, config and policy.
@@ -257,11 +257,11 @@ func loadIndex(ctx context.Context, c client.Reader) (*Index, error) {
 	if err := c.List(ctx, workspaces); err != nil {
 		return nil, err
 	}
-	configs := &v1.WorkloadPolicyConfigList{}
+	configs := &v1.PolicyConfigList{}
 	if err := c.List(ctx, configs); err != nil {
 		return nil, err
 	}
-	policies := &v1.WorkloadPolicyList{}
+	policies := &v1.PolicyList{}
 	if err := c.List(ctx, policies); err != nil {
 		return nil, err
 	}
@@ -269,11 +269,11 @@ func loadIndex(ctx context.Context, c client.Reader) (*Index, error) {
 }
 
 // NewIndex indexes the given objects.
-func NewIndex(workspaces []v1.Workspace, configs []v1.WorkloadPolicyConfig, policies []v1.WorkloadPolicy) *Index {
+func NewIndex(workspaces []v1.Workspace, configs []v1.PolicyConfig, policies []v1.Policy) *Index {
 	x := &Index{
 		workspaces: make(map[string]*v1.Workspace, len(workspaces)),
-		configs:    make(map[string]*v1.WorkloadPolicyConfig, len(configs)),
-		policies:   make(map[string]*v1.WorkloadPolicy, len(policies)),
+		configs:    make(map[string]*v1.PolicyConfig, len(configs)),
+		policies:   make(map[string]*v1.Policy, len(policies)),
 	}
 	for i := range workspaces {
 		x.workspaces[workspaces[i].Name] = &workspaces[i]
@@ -290,14 +290,14 @@ func NewIndex(workspaces []v1.Workspace, configs []v1.WorkloadPolicyConfig, poli
 // For returns what applies to one workspace.
 func (x *Index) For(workspaceID string) *Effective {
 	ws := x.workspaces[workspaceID]
-	var wsConfig, clusterConfig *v1.WorkloadPolicyConfig
+	var wsConfig, clusterConfig *v1.PolicyConfig
 	if ws != nil {
-		wsConfig = x.configs[v1.WorkloadPolicyConfigName(v1.WorkloadPolicyTargetWorkspace, ws.Name)]
+		wsConfig = x.configs[v1.PolicyConfigName(v1.PolicyTargetWorkspace, ws.Name)]
 		if ws.Spec.Cluster != "" {
-			clusterConfig = x.configs[v1.WorkloadPolicyConfigName(v1.WorkloadPolicyTargetCluster, ws.Spec.Cluster)]
+			clusterConfig = x.configs[v1.PolicyConfigName(v1.PolicyTargetCluster, ws.Spec.Cluster)]
 		}
 	}
-	return resolve(ws, wsConfig, clusterConfig, func(name string) *v1.WorkloadPolicy { return x.policies[name] })
+	return resolve(ws, wsConfig, clusterConfig, func(name string) *v1.Policy { return x.policies[name] })
 }
 
 // Workspace returns the indexed workspace, or nil.
@@ -342,7 +342,7 @@ func (e *Effective) matched(b *v1.PolicyBindings, set Set, user string, teams []
 }
 
 // AppliesToKind reports whether a policy applies to a workload kind.
-func AppliesToKind(p *v1.WorkloadPolicy, kind string) bool {
+func AppliesToKind(p *v1.Policy, kind string) bool {
 	return len(p.Spec.WorkloadKinds) == 0 || slices.Contains(p.Spec.WorkloadKinds, kind)
 }
 
