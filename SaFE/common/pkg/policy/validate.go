@@ -31,6 +31,20 @@ const (
 type ValidateOptions struct {
 	// Allows the rules, teams and users that phase b releases.
 	PhaseB bool
+	// Allows the maxRuntime rule.
+	MaxRuntime bool
+}
+
+// allows reports whether a rule may be set.
+func (o ValidateOptions) allows(rule *Rule) bool {
+	switch {
+	case rule.Name == RuleMaxRuntime:
+		return o.MaxRuntime || o.PhaseB
+	case rule.Phase == v1.PolicyMigratedPhaseB:
+		return o.PhaseB
+	default:
+		return true
+	}
 }
 
 // ValidatePolicy checks a policy on its own and returns one error per problem, each prefixed by
@@ -55,7 +69,7 @@ func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
 	}
 	for _, rule := range set {
 		path := "spec.rules." + rule.Name
-		if rule.Phase == v1.PolicyMigratedPhaseB && !opts.PhaseB {
+		if !opts.allows(rule) {
 			errs = append(errs, fmt.Errorf("%s: not supported yet", path))
 			continue
 		}
@@ -84,11 +98,11 @@ func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
 			errs = append(errs, fmt.Errorf("spec.rules.idleTime: must be at least %s, or -1, got %s", MinIdleTime, r.IdleTime))
 		}
 	}
+	if r.MaxRuntime != nil && *r.MaxRuntime != v1.NoLimit && (*r.MaxRuntime < MinMaxRuntime || *r.MaxRuntime > MaxMaxRuntime) {
+		errs = append(errs, fmt.Errorf("spec.rules.maxRuntime: must be between %d and %d seconds, or -1, got %d",
+			MinMaxRuntime, MaxMaxRuntime, *r.MaxRuntime))
+	}
 	if opts.PhaseB {
-		if r.MaxRuntime != nil && *r.MaxRuntime != v1.NoLimit && (*r.MaxRuntime < MinMaxRuntime || *r.MaxRuntime > MaxMaxRuntime) {
-			errs = append(errs, fmt.Errorf("spec.rules.maxRuntime: must be between %d and %d seconds, or -1, got %d",
-				MinMaxRuntime, MaxMaxRuntime, *r.MaxRuntime))
-		}
 		if r.MaxResources != nil {
 			errs = append(errs, validateCap("spec.rules.maxResources", r.MaxResources, true)...)
 		}

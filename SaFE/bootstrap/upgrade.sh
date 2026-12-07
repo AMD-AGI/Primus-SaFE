@@ -94,7 +94,9 @@ AUTH_ENV_KEYS=(auth_mode auth_login_url auth_logout_url auth_allow_oidc_only aut
 # is already external is refused: that omission would render builtin.
 # migrate_policies moves the low utilization and idle time fields of the workspaces into
 # Policies with a one-off Job on the new apiserver image, once the webhooks serve the new
-# resources. Workspaces that already have a config are left alone, so a rerun is harmless.
+# resources. With workload.policy_max_runtime_enable in the apiserver config it moves each
+# workspace's Qos maxRuntime as well. A workspace already migrated is left alone, so a rerun is
+# harmless.
 migrate_policies() {
   local job="policy-migrate" image secret sa
   kubectl -n "$NAMESPACE" rollout status "deploy/$chart_name-webhooks" --timeout=300s || return 1
@@ -120,6 +122,15 @@ ${secret:+      imagePullSecrets: [{name: $secret}]}
         - name: migrate
           image: $image
           command: ["/opt/primus-safe/apiserver/policy-migrate", "--apply"]
+          volumeMounts:
+            - name: config
+              mountPath: /opt/primus-safe/apiserver/config
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: $chart_name-apiserver
+            optional: true
 EOF
   local status=1 i result
   for i in $(seq 1 120); do

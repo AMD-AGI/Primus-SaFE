@@ -7,6 +7,7 @@ package resources
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 
 	"github.com/gin-gonic/gin"
@@ -20,6 +21,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 )
 
@@ -124,6 +126,9 @@ func (h *Handler) createQos(c *gin.Context) (interface{}, error) {
 	if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
+	if err = rejectQosRuntimeChange(nil, req.MaxRuntime); err != nil {
+		return nil, err
+	}
 	qos := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	applyQosSpec(qos, req)
 	if err = h.Create(c.Request.Context(), qos); err != nil {
@@ -139,6 +144,9 @@ func (h *Handler) updateQos(c *gin.Context) (interface{}, error) {
 	}
 	qos, err := h.getQosObject(c, name)
 	if err != nil {
+		return nil, err
+	}
+	if err = rejectQosRuntimeChange(qos.Spec.MaxRuntime, req.MaxRuntime); err != nil {
 		return nil, err
 	}
 	applyQosSpec(qos, req)
@@ -161,6 +169,16 @@ func (h *Handler) deleteQos(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	return nil, nil
+}
+
+// rejectQosRuntimeChange refuses to change the maxRuntime of a Qos once the timeout ceilings come
+// from Policies. The unchanged value is accepted, so the other fields stay editable.
+func rejectQosRuntimeChange(current, requested map[string]int) error {
+	if !commonconfig.IsWorkloadPolicyMaxRuntimeEnable() || maps.Equal(current, requested) {
+		return nil
+	}
+	return commonerrors.NewBadRequest("maxRuntime is set through Policies now; " +
+		"send the current maxRuntime of the qos unchanged and set the timeout ceiling through /api/v1/policies")
 }
 
 // requireSystemAdmin rejects every caller that is not a system administrator.

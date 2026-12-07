@@ -34,6 +34,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/posttraining/registry"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
@@ -501,12 +502,11 @@ func (h *Handler) authorizeRuntime(c *gin.Context, w *v1.Workload) (*metav1.Cond
 	}
 	ctx := c.Request.Context()
 	userID := c.GetString(common.UserId)
-	limits, err := commonqos.Ceiling(ctx, h.client, userID, commonqos.WorkspaceID(w),
-		string(commonworkload.GetScope(w)))
+	ceiling, _, err := commonpolicy.RuntimeCeiling(ctx, h.client, userID, commonqos.WorkspaceID(w), w.SpecKind())
 	if err != nil {
 		return nil, commonerrors.NewInternalError("failed to read the runtime limit: " + err.Error())
 	}
-	if ceiling := limits.RuntimeSeconds; ceiling <= 0 || *w.Spec.Timeout <= ceiling {
+	if ceiling <= 0 || *w.Spec.Timeout <= ceiling {
 		return nil, nil
 	}
 	if err := h.authorizeKinds(c, v1.CreateVerb, w.Spec.Workspace, "", w.Name,
@@ -514,7 +514,7 @@ func (h *Handler) authorizeRuntime(c *gin.Context, w *v1.Workload) (*metav1.Cond
 		if apierrors.IsForbidden(err) {
 			return nil, commonerrors.NewForbidden(fmt.Sprintf("resources.timeoutSeconds %d is above the limit of %d "+
 				"seconds in workspace %s; a longer timeout requires the %s grant in the workspace",
-				*w.Spec.Timeout, limits.RuntimeSeconds, w.Spec.Workspace, authority.WorkloadLongRuntimeKind))
+				*w.Spec.Timeout, ceiling, w.Spec.Workspace, authority.WorkloadLongRuntimeKind))
 		}
 		return nil, err
 	}
@@ -524,7 +524,7 @@ func (h *Handler) authorizeRuntime(c *gin.Context, w *v1.Workload) (*metav1.Cond
 		name = userID
 	}
 	return commonworkload.NewRuntimeExtendedCondition(fmt.Sprintf("runtime set to %s by %s, above the qos limit %s",
-		commonworkload.FormatRuntime(*w.Spec.Timeout), name, commonworkload.FormatRuntime(limits.RuntimeSeconds))), nil
+		commonworkload.FormatRuntime(*w.Spec.Timeout), name, commonworkload.FormatRuntime(ceiling))), nil
 }
 
 const (

@@ -43,6 +43,8 @@ data:
     workload:
       # The maximum percentage of ephemeral storage that can be used by a workload.
       max_ephemeral_store_percent: {{ default 0.6 (default .Values.workload).max_ephemeral_store_percent }}
+      # Whether the timeout ceiling of workloads comes from the maxRuntime rule of Policies.
+      policy_max_runtime_enable: {{ default false (default .Values.workload).policy_max_runtime_enable }}
       # Seconds between samples of each workspace's resource usage, as resource-manager takes them.
       usage_sample_interval_second: {{ default 300 (default .Values.workload).usage_sample_interval_second }}
       # Days resource-manager keeps the workspace usage samples, 0 forever; older ranges are read from the hourly rollup.

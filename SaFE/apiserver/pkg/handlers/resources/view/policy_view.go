@@ -97,16 +97,17 @@ type PolicyBindingRequest struct {
 
 // EffectivePolicyResponse is what applies to one user's workloads of one kind in a workspace.
 type EffectivePolicyResponse struct {
-	Workspace      string            `json:"workspace"`
-	Cluster        string            `json:"cluster"`
-	WorkloadKind   string            `json:"workloadKind"`
-	User           string            `json:"user"`
-	Teams          []string          `json:"teams"`
-	Config         EffectiveConfig   `json:"config"`
-	Matched        []MatchedPolicy   `json:"matched"`
-	Missing        []string          `json:"missing,omitempty"`
-	LowUtilization EffectiveLowUtil  `json:"lowUtilization"`
-	IdleTime       EffectiveIdleTime `json:"idleTime"`
+	Workspace      string              `json:"workspace"`
+	Cluster        string              `json:"cluster"`
+	WorkloadKind   string              `json:"workloadKind"`
+	User           string              `json:"user"`
+	Teams          []string            `json:"teams"`
+	Config         EffectiveConfig     `json:"config"`
+	Matched        []MatchedPolicy     `json:"matched"`
+	Missing        []string            `json:"missing,omitempty"`
+	LowUtilization EffectiveLowUtil    `json:"lowUtilization"`
+	IdleTime       EffectiveIdleTime   `json:"idleTime"`
+	MaxRuntime     EffectiveMaxRuntime `json:"maxRuntime"`
 }
 
 // EffectiveConfig names the config that applies. Name is empty for the legacy fields and none.
@@ -143,6 +144,20 @@ type LowUtilExempt struct {
 	User bool `json:"user"`
 	// important or manager.
 	Reason string `json:"reason"`
+}
+
+const (
+	MaxRuntimeFromPolicy = "policy"
+	MaxRuntimeFromQos    = "qos"
+)
+
+// EffectiveMaxRuntime is the timeout ceiling and where it comes from: a Policy, or the qos of
+// the workspace before its timeout ceilings move into its config. Seconds is 0 when there is no
+// ceiling; the Policy is then the one that lifts it, if any.
+type EffectiveMaxRuntime struct {
+	Seconds int    `json:"seconds"`
+	Source  string `json:"source"`
+	Policy  string `json:"policy"`
 }
 
 // EffectiveIdleTime is the sandbox idle timeout and the policy it comes from. Value is empty

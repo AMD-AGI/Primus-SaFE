@@ -39,6 +39,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonquantity "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
@@ -1198,7 +1199,7 @@ func (m *WorkloadMutator) mutateTimeout(ctx context.Context, workload *v1.Worklo
 	if v1.GetAnnotation(workload, v1.WorkloadRuntimeExtendedByAnnotation) != "" {
 		return nil
 	}
-	ceiling, err := runtimeCeiling(ctx, m.Client, workload, workspace)
+	ceiling, _, err := runtimeCeiling(ctx, m.Client, workload, workspace)
 	if err != nil || ceiling <= 0 {
 		return err
 	}
@@ -1208,18 +1209,15 @@ func (m *WorkloadMutator) mutateTimeout(ctx context.Context, workload *v1.Worklo
 	return nil
 }
 
-// runtimeCeiling is the qos timeout, in seconds, for this workload's workspace scope.
-// Zero means no timeout.
-func runtimeCeiling(ctx context.Context, c client.Reader, workload *v1.Workload, workspace *v1.Workspace) (int, error) {
+// runtimeCeiling is the timeout ceiling, in seconds, of the workload and the Policy it comes
+// from, nil when it comes from the qos. Zero means no timeout.
+func runtimeCeiling(ctx context.Context, c client.Reader, workload *v1.Workload,
+	workspace *v1.Workspace) (int, *commonpolicy.Bound, error) {
 	workspaceID := commonqos.WorkspaceID(workload)
 	if workspaceID == "" && workspace != nil {
 		workspaceID = workspace.Name
 	}
-	limits, err := commonqos.Ceiling(ctx, c, v1.GetUserId(workload), workspaceID, string(commonworkload.GetScope(workload)))
-	if err != nil {
-		return 0, err
-	}
-	return limits.RuntimeSeconds, nil
+	return commonpolicy.RuntimeCeiling(ctx, c, v1.GetUserId(workload), workspaceID, workload.SpecKind())
 }
 
 // validateScaleQuota rejects an update that grows CPU, memory or GPU past the user's ceiling.
@@ -1395,7 +1393,7 @@ func (v *WorkloadValidator) validateTimeout(ctx context.Context, workload *v1.Wo
 		return nil
 	}
 	workspace, _ := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
-	ceiling, err := runtimeCeiling(ctx, v.Client, workload, workspace)
+	ceiling, bound, err := runtimeCeiling(ctx, v.Client, workload, workspace)
 	if err != nil {
 		return err
 	}
@@ -1403,6 +1401,10 @@ func (v *WorkloadValidator) validateTimeout(ctx context.Context, workload *v1.Wo
 		return nil
 	}
 	if *workload.Spec.Timeout <= 0 || *workload.Spec.Timeout > ceiling {
+		if bound != nil {
+			return commonerrors.NewBadRequest(fmt.Sprintf("timeout %d exceeds the limit of %d seconds of Policy %s",
+				*workload.Spec.Timeout, ceiling, bound.Name()))
+		}
 		return commonerrors.NewBadRequest(fmt.Sprintf(
 			"timeout %d exceeds the qos limit of %d seconds for scope %s",
 			*workload.Spec.Timeout, ceiling, commonworkload.GetScope(workload)))

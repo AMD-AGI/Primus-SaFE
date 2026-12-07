@@ -36,6 +36,26 @@ func TestValidatePolicyAcceptsPhaseA(t *testing.T) {
 	}
 }
 
+func TestValidateMaxRuntimeSwitch(t *testing.T) {
+	threeDays, unlimited := 259200, v1.NoLimit
+	pt := testPolicy("pt-3d", []string{common.PytorchJobKind}, v1.PolicyRules{MaxRuntime: &threeDays})
+	inf := testPolicy("inf", nil, v1.PolicyRules{MaxRuntime: &unlimited})
+	opts := ValidateOptions{MaxRuntime: true}
+	assert.Empty(t, ValidatePolicy(pt, opts))
+	assert.Empty(t, ValidatePolicy(inf, opts))
+
+	lookup := func(name string) *v1.Policy {
+		return map[string]*v1.Policy{"pt-3d": pt, "inf": inf}[name]
+	}
+	// Runtime policies may be bound at default in both sets, in a workspace or a cluster config.
+	cfg := testConfig(v1.PolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"pt-3d"}},
+		&v1.PolicyBindings{Default: []string{"inf"}})
+	assert.Empty(t, ValidateConfig(cfg, lookup, opts))
+	// Users stay for phase b.
+	cfg = testConfig(v1.PolicyTargetWorkspace, "ws", nil, &v1.PolicyBindings{Users: map[string][]string{"u1": {"inf"}}})
+	assert.Contains(t, errorText(ValidateConfig(cfg, lookup, opts)), "spec.oneOf.users: not supported yet")
+}
+
 func TestValidatePolicyRejects(t *testing.T) {
 	maxRuntime := 30
 	cases := []struct {
@@ -63,10 +83,12 @@ func TestValidatePolicyRejects(t *testing.T) {
 		{"short window", testPolicy("p", nil, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
 			Mode: v1.LowUtilizationAverage, Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "1m"}}}}),
 			ValidateOptions{}, "window must be between 5m and 24h"},
-		{"phase b rule", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{},
+		{"runtime switched off", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{},
 			"spec.rules.maxRuntime: not supported yet"},
-		{"runtime range", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{PhaseB: true},
+		{"runtime range", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{MaxRuntime: true},
 			"spec.rules.maxRuntime: must be between 60 and 2592000"},
+		{"resources with the runtime switch", testPolicy("p", nil, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8"}}),
+			ValidateOptions{MaxRuntime: true}, "spec.rules.maxResources: not supported yet"},
 		{"resources by kind", testPolicy("p", []string{common.PytorchJobKind},
 			v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8"}}), ValidateOptions{PhaseB: true},
 			"spec.rules.maxResources: applies to every workload kind, remove workloadKinds"},

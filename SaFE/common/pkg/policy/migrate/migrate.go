@@ -60,6 +60,41 @@ func PhaseA(ws *v1.Workspace) ([]*v1.Policy, []string) {
 	return policies, notes
 }
 
+// PhaseARuntime returns the policies that hold a workspace's Qos maxRuntime, one per scope, in
+// the order to bind them under allOf.default, named by content like PhaseA's. The users' own
+// ceilings in the workspace are no longer supported and are returned as notes.
+func PhaseARuntime(qos *v1.Qos, users []v1.User, workspace string) ([]*v1.Policy, []string) {
+	var policies []*v1.Policy
+	var notes []string
+	if qos != nil {
+		for _, scope := range sortedKeys(qos.Spec.MaxRuntime) {
+			seconds := qos.Spec.MaxRuntime[scope]
+			if seconds <= 0 {
+				continue
+			}
+			kinds := policy.KindsOfScope(v1.WorkspaceScope(scope))
+			if len(kinds) == 0 {
+				notes = append(notes, fmt.Sprintf("maxRuntime[%s]: unknown scope, skipped", scope))
+				continue
+			}
+			policies = append(policies, NewPolicy(policy.RuleMaxRuntime, kinds, v1.PolicyRules{MaxRuntime: &seconds}))
+		}
+	}
+	for i := range users {
+		if users[i].Spec.Qos == nil {
+			continue
+		}
+		own := users[i].Spec.Qos.Workspaces[workspace].MaxRuntime
+		for _, scope := range sortedKeys(own) {
+			if own[scope] > 0 {
+				notes = append(notes, fmt.Sprintf("user %s maxRuntime[%s]=%d: personal timeout ceilings are no longer supported, dropped",
+					users[i].Name, scope, own[scope]))
+			}
+		}
+	}
+	return policies, notes
+}
+
 // NewPolicy returns a policy named migrated-<rule>-<hash of kinds and rules>.
 func NewPolicy(rule string, kinds []string, rules v1.PolicyRules) *v1.Policy {
 	spec := v1.PolicySpec{WorkloadKinds: slices.Clone(kinds), Rules: rules}
@@ -120,6 +155,11 @@ func AttachDefault(c *v1.PolicyConfig, names ...string) bool {
 // MarkMigrated records the migration phase on a workspace config.
 func MarkMigrated(c *v1.PolicyConfig, phase string, now time.Time) {
 	v1.SetAnnotation(c, v1.PolicyMigratedAtAnnotation, phase+":"+now.UTC().Format(time.RFC3339))
+}
+
+// MarkRuntimeMigrated records that a workspace config holds the workspace's timeout ceilings.
+func MarkRuntimeMigrated(c *v1.PolicyConfig, now time.Time) {
+	v1.SetAnnotation(c, v1.PolicyRuntimeMigratedAtAnnotation, now.UTC().Format(time.RFC3339))
 }
 
 // SetOwner makes the target own the config, so the config goes with it.
@@ -293,6 +333,15 @@ func within(p *v1.Policy, rule *policy.Rule, kinds []string) bool {
 		}
 	}
 	return true
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func sortedScopes[V any](m map[v1.WorkspaceScope]V) []v1.WorkspaceScope {

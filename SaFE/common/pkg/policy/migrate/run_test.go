@@ -54,7 +54,7 @@ func TestPlanApplyCompare(t *testing.T) {
 	plan.Write(out)
 	assert.Contains(t, out.String(), "workspaces: 2 create, 0 attach, 1 skip; 4 new policies")
 
-	diffs, err := Compare(ctx, c)
+	diffs, err := Compare(ctx, c, false)
 	require.NoError(t, err)
 	assert.Empty(t, diffs)
 
@@ -87,7 +87,7 @@ func TestPlanAttachClusterDefault(t *testing.T) {
 	plan, err := NewPlan(ctx, c, Options{})
 	require.NoError(t, err)
 	require.Zero(t, plan.Apply(ctx, c))
-	diffs, err := Compare(ctx, c)
+	diffs, err := Compare(ctx, c, false)
 	require.NoError(t, err)
 	assert.Empty(t, diffs)
 
@@ -97,7 +97,7 @@ func TestPlanAttachClusterDefault(t *testing.T) {
 	require.Len(t, plan.Update, 1)
 	assert.Equal(t, "workspace-a", plan.Update[0].Name)
 	require.Zero(t, plan.Apply(ctx, c))
-	diffs, err = Compare(ctx, c)
+	diffs, err = Compare(ctx, c, false)
 	require.NoError(t, err)
 	require.Len(t, diffs, 1)
 	assert.Equal(t, Difference{Workspace: "a", Kind: common.RayJobKind, Rule: policy.RuleLowUtilization,
@@ -146,7 +146,7 @@ func TestCompareIndexesWorkspacesListedOutOfOrder(t *testing.T) {
 			return nil
 		},
 	}).Build()
-	diffs, err := Compare(context.Background(), c)
+	diffs, err := Compare(context.Background(), c, false)
 	require.NoError(t, err)
 	assert.Empty(t, diffs, "each workspace is compared with its own legacy fields")
 }
@@ -160,4 +160,79 @@ func TestApplyCountsWorkspacesThePlanCouldNotMigrate(t *testing.T) {
 	plan, err := NewPlan(context.Background(), c, Options{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, plan.Apply(context.Background(), c))
+}
+
+func TestPlanMovesQosMaxRuntime(t *testing.T) {
+	everyScope := map[string]int{}
+	for _, scope := range scopes {
+		everyScope[string(scope)] = 43200
+	}
+	a := legacyWorkspace()
+	a.Name, a.UID = "a", "uid-a"
+	b := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "uid-b"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	d := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "d"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	plain := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "plain"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	qosA := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1.QosSpec{MaxRuntime: everyScope}}
+	qosB := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "b"},
+		Spec: v1.QosSpec{MaxRuntime: map[string]int{string(v1.TrainScope): 43200}}}
+	byHand := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-d"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "d"},
+			AllOf: &v1.PolicyBindings{Default: []string{"mine"}}}}
+	u1 := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "u1"}, Spec: v1.UserSpec{Qos: &v1.UserQos{
+		Workspaces: map[string]v1.UserQosScope{"a": {MaxRuntime: map[string]int{string(v1.TrainScope): 7200}}}}}}
+	c := runClient(t, a, b, d, plain, qosA, qosB, byHand, u1)
+	ctx := context.Background()
+
+	// Phase a first, as released on 12-15.
+	plan, err := NewPlan(ctx, c, Options{})
+	require.NoError(t, err)
+	require.Zero(t, plan.Apply(ctx, c))
+	// The Qos values keep applying until the configs hold them.
+	diffs, err := Compare(ctx, c, true)
+	require.NoError(t, err)
+	assert.Empty(t, diffs)
+
+	now := time.Date(2026, 12, 28, 8, 0, 0, 0, time.UTC)
+	plan, err = NewPlan(ctx, c, Options{MaxRuntime: true, Now: func() time.Time { return now }})
+	require.NoError(t, err)
+	// Equal values share one policy per scope across workspaces.
+	assert.Len(t, plan.Policies, len(scopes))
+	actions := map[string]*Result{}
+	for _, r := range plan.Results {
+		actions[r.Workspace] = r
+	}
+	assert.Equal(t, "attach", actions["a"].Action)
+	assert.Contains(t, actions["a"].Notes, "user u1 maxRuntime[Train]=7200: personal timeout ceilings are no longer supported, dropped")
+	assert.Equal(t, "create", actions["b"].Action)
+	assert.Len(t, actions["b"].Policies, 1)
+	assert.Equal(t, "attach", actions["d"].Action, "a config made by hand is marked too")
+	assert.Equal(t, "skip", actions["plain"].Action)
+	require.Zero(t, plan.Apply(ctx, c))
+
+	for _, name := range []string{"workspace-a", "workspace-b", "workspace-d"} {
+		cfg := &v1.PolicyConfig{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Name: name}, cfg))
+		assert.Equal(t, "2026-12-28T08:00:00Z", v1.GetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation), name)
+	}
+	cfg := &v1.PolicyConfig{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: "workspace-d"}, cfg))
+	assert.Equal(t, []string{"mine"}, cfg.Spec.AllOf.Default)
+
+	// Only the dropped personal ceiling decides differently.
+	diffs, err = Compare(ctx, c, true)
+	require.NoError(t, err)
+	require.Len(t, diffs, len(policy.KindsOfScope(v1.TrainScope)))
+	for _, diff := range diffs {
+		assert.Equal(t, "a user u1", diff.Workspace)
+		assert.Equal(t, policy.RuleMaxRuntime, diff.Rule)
+		assert.Equal(t, "7200s", diff.Legacy)
+		assert.Equal(t, "43200s", diff.Policies)
+	}
+
+	// A rerun does nothing.
+	plan, err = NewPlan(ctx, c, Options{MaxRuntime: true})
+	require.NoError(t, err)
+	assert.Empty(t, plan.Policies)
+	assert.Empty(t, plan.Create)
+	assert.Empty(t, plan.Update)
 }

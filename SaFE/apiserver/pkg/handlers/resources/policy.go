@@ -426,6 +426,16 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 	if value, b := e.IdleTime(userId, nil, kind); b != nil {
 		resp.IdleTime = view.EffectiveIdleTime{Value: value, Policy: b.Name()}
 	}
+	seconds, b, err := commonpolicy.RuntimeCeiling(ctx, h.Client, userId, ws.Name, kind)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case b != nil:
+		resp.MaxRuntime = view.EffectiveMaxRuntime{Seconds: seconds, Source: view.MaxRuntimeFromPolicy, Policy: b.Name()}
+	case seconds > 0:
+		resp.MaxRuntime = view.EffectiveMaxRuntime{Seconds: seconds, Source: view.MaxRuntimeFromQos}
+	}
 	return resp, nil
 }
 

@@ -22,6 +22,10 @@ const (
 	PolicyMigratedAtAnnotation = PrimusSafePrefix + "policy.migrated-at"
 	PolicyMigratedPhaseA       = "a"
 	PolicyMigratedPhaseB       = "b"
+	// PolicyRuntimeMigratedAtAnnotation marks a workspace PolicyConfig that holds the workspace's
+	// timeout ceilings, with the RFC3339 time of the migration. From then on its Qos maxRuntime
+	// is no longer read.
+	PolicyRuntimeMigratedAtAnnotation = PrimusSafePrefix + "policy.runtime-migrated-at"
 
 	// WorkloadLowUtilPolicyAnnotation records, as JSON, the low utilization policy a workload was
 	// last judged under and where it came from. The owner's notice and other readers use this
@@ -49,7 +53,8 @@ type PolicyRules struct {
 	LowUtilization *LowUtilizationPolicy `json:"lowUtilization,omitempty"`
 	// Sandbox idle timeout as a duration of at least 1m, e.g. 2h. "-1" means no idle timeout.
 	IdleTime string `json:"idleTime,omitempty"`
-	// Timeout ceiling in seconds, 60 to 2592000. -1 always passes.
+	// Timeout ceiling in seconds, 60 to 2592000. -1 always passes. Accepted once
+	// workload.policy_max_runtime_enable is on.
 	MaxRuntime *int `json:"maxRuntime,omitempty"`
 	// Ceiling of one user, summed over the user's workloads in the workspace. Each field is a
 	// quantity, or "-1" which always passes.

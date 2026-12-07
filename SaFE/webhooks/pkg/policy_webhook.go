@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
@@ -29,6 +30,13 @@ import (
 
 // policyOptions selects what Policies and configs may use in this release.
 var policyOptions = commonpolicy.ValidateOptions{}
+
+// currentPolicyOptions is policyOptions with the switches of the config.
+func currentPolicyOptions() commonpolicy.ValidateOptions {
+	opts := policyOptions
+	opts.MaxRuntime = opts.MaxRuntime || commonconfig.IsWorkloadPolicyMaxRuntimeEnable()
+	return opts
+}
 
 // AddPolicyWebhook registers the Policy and PolicyConfig webhooks.
 func AddPolicyWebhook(mgr ctrlruntime.Manager, server *webhook.Server, decoder admission.Decoder) {
@@ -84,7 +92,7 @@ func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) adm
 }
 
 func (v *PolicyValidator) validate(ctx context.Context, p *v1.Policy) error {
-	if errs := commonpolicy.ValidatePolicy(p, policyOptions); len(errs) > 0 {
+	if errs := commonpolicy.ValidatePolicy(p, currentPolicyOptions()); len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
 	}
 	referrers, err := v.referrers(ctx, p.Name)
@@ -182,9 +190,10 @@ func (m *PolicyConfigMutator) Handle(ctx context.Context, req admission.Request)
 // of a workspace whose legacy fields are set returns a warning: they stop applying.
 func (m *PolicyConfigMutator) mutate(ctx context.Context, c, old *v1.PolicyConfig) ([]string, error) {
 	if old != nil {
-		if mark := v1.GetAnnotation(old, v1.PolicyMigratedAtAnnotation); mark != "" &&
-			v1.GetAnnotation(c, v1.PolicyMigratedAtAnnotation) == "" {
-			v1.SetAnnotation(c, v1.PolicyMigratedAtAnnotation, mark)
+		for _, key := range []string{v1.PolicyMigratedAtAnnotation, v1.PolicyRuntimeMigratedAtAnnotation} {
+			if mark := v1.GetAnnotation(old, key); mark != "" && v1.GetAnnotation(c, key) == "" {
+				v1.SetAnnotation(c, key, mark)
+			}
 		}
 	}
 	var warnings []string
@@ -268,7 +277,7 @@ func (v *PolicyConfigValidator) validate(ctx context.Context, c *v1.PolicyConfig
 		}
 		return p
 	}
-	errs := commonpolicy.ValidateConfig(c, lookup, policyOptions)
+	errs := commonpolicy.ValidateConfig(c, lookup, currentPolicyOptions())
 	if getErr != nil {
 		return getErr
 	}

@@ -23,6 +23,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 )
 
 func policyWorkspace() *v1.Workspace {
@@ -97,6 +98,32 @@ func TestPolicyConfigMutatorWorkspace(t *testing.T) {
 	assert.Equal(t, len(resp.Warnings), 0)
 	again := applyConfigPatches(t, edited, resp.Patches)
 	assert.Equal(t, v1.GetAnnotation(again, v1.PolicyMigratedAtAnnotation), "a:2026-12-15T08:00:00Z")
+
+	// So does the mark that the config holds the timeout ceilings.
+	v1.SetAnnotation(again, v1.PolicyRuntimeMigratedAtAnnotation, "2026-12-28T08:00:00Z")
+	edited = again.DeepCopy()
+	delete(edited.Annotations, v1.PolicyRuntimeMigratedAtAnnotation)
+	resp = m.Handle(context.Background(), newRequest(t, admissionv1.Update, edited, again))
+	assert.Assert(t, resp.Allowed)
+	again = applyConfigPatches(t, edited, resp.Patches)
+	assert.Equal(t, v1.GetAnnotation(again, v1.PolicyRuntimeMigratedAtAnnotation), "2026-12-28T08:00:00Z")
+}
+
+func TestPolicyValidatorMaxRuntimeSwitch(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).Build()
+	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
+	threeDays := 259200
+	p := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "pt-3d"}, Spec: v1.PolicySpec{
+		WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: &threeDays}}}
+
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, p, nil))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.rules.maxRuntime: not supported yet"))
+
+	commonconfig.SetValue("workload.policy_max_runtime_enable", "true")
+	defer commonconfig.UnsetValue("workload.policy_max_runtime_enable")
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, p, nil))
+	assert.Assert(t, resp.Allowed, resp.Result)
 }
 
 func TestPolicyConfigMutatorClusterTarget(t *testing.T) {

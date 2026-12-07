@@ -21,6 +21,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 )
 
 // Options tunes a migration run.
@@ -28,7 +29,9 @@ type Options struct {
 	// Also binds the policies of the cluster config's allOf.default in the configs the run
 	// creates, and in the workspace configs an earlier migration created.
 	AttachClusterDefault bool
-	Now                  func() time.Time
+	// Also moves the workspaces' Qos maxRuntime into their configs, see PhaseARuntime.
+	MaxRuntime bool
+	Now        func() time.Time
 }
 
 // Result is what a run does to one workspace.
@@ -52,7 +55,9 @@ type Plan struct {
 
 // NewPlan reads every workspace, config and policy and plans phase a: a config for each
 // workspace that has none and has legacy low utilization or idle time, binding one policy per
-// scope. Workspaces without legacy fields keep falling back to their cluster's config.
+// scope. Workspaces without legacy fields keep falling back to their cluster's config. With
+// MaxRuntime, the Qos maxRuntime of each workspace is bound in its config too, creating the
+// config when needed, and every workspace config is marked as holding the timeout ceilings.
 func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -77,6 +82,21 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 	for i := range policies.Items {
 		existingPolicies[policies.Items[i].Name] = &policies.Items[i]
 	}
+	qosByName := map[string]*v1.Qos{}
+	users := &v1.UserList{}
+	if opts.MaxRuntime {
+		qosList := &v1.QosList{}
+		if err := c.List(ctx, qosList); err != nil {
+			return nil, err
+		}
+		for i := range qosList.Items {
+			qosByName[qosList.Items[i].Name] = &qosList.Items[i]
+		}
+		if err := c.List(ctx, users); err != nil {
+			return nil, err
+		}
+		sort.Slice(users.Items, func(i, j int) bool { return users.Items[i].Name < users.Items[j].Name })
+	}
 	sort.Slice(workspaces.Items, func(i, j int) bool { return workspaces.Items[i].Name < workspaces.Items[j].Name })
 
 	plan := &Plan{}
@@ -88,35 +108,9 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 		}
 		return cfg.Spec.AllOf.Default
 	}
-	for i := range workspaces.Items {
-		ws := &workspaces.Items[i]
-		if !ws.GetDeletionTimestamp().IsZero() {
-			continue
-		}
-		r := &Result{Workspace: ws.Name, Config: v1.PolicyConfigName(v1.PolicyTargetWorkspace, ws.Name)}
-		plan.Results = append(plan.Results, r)
-		if cfg := existingConfigs[r.Config]; cfg != nil {
-			r.Action = "skip"
-			r.Notes = append(r.Notes, "has a config")
-			names := clusterDefault(ws)
-			if !madeByMigration(cfg, names) {
-				continue
-			}
-			updated := cfg.DeepCopy()
-			if AttachDefault(updated, names...) {
-				r.Action, r.Notes, r.Policies = "attach", nil, names
-				plan.Update = append(plan.Update, updated)
-			}
-			continue
-		}
-		made, notes := PhaseA(ws)
-		r.Notes = notes
-		if len(made) == 0 {
-			r.Action = "skip"
-			r.Notes = append(r.Notes, "no legacy low utilization or idle time, the cluster config applies")
-			continue
-		}
-		r.Action = "create"
+	// add records the policies of a workspace and plans the missing ones. It reports false when
+	// one exists with other content.
+	add := func(r *Result, made []*v1.Policy) bool {
 		for _, p := range made {
 			r.Policies = append(r.Policies, p.Name)
 			if existing := existingPolicies[p.Name]; existing != nil {
@@ -130,7 +124,59 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 				plan.Policies = append(plan.Policies, p)
 			}
 		}
-		if r.Error != "" {
+		return r.Error == ""
+	}
+	for i := range workspaces.Items {
+		ws := &workspaces.Items[i]
+		if !ws.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		r := &Result{Workspace: ws.Name, Config: v1.PolicyConfigName(v1.PolicyTargetWorkspace, ws.Name)}
+		plan.Results = append(plan.Results, r)
+		var runtime []*v1.Policy
+		if opts.MaxRuntime {
+			runtime, r.Notes = PhaseARuntime(qosByName[ws.Name], users.Items, ws.Name)
+		}
+		if cfg := existingConfigs[r.Config]; cfg != nil {
+			updated := cfg.DeepCopy()
+			changed := false
+			if names := clusterDefault(ws); madeByMigration(cfg, names) && AttachDefault(updated, names...) {
+				r.Policies, changed = names, true
+			}
+			if opts.MaxRuntime && v1.GetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation) == "" {
+				if !add(r, runtime) {
+					r.Action = "skip"
+					continue
+				}
+				for _, p := range runtime {
+					AttachDefault(updated, p.Name)
+				}
+				MarkRuntimeMigrated(updated, opts.Now())
+				changed = true
+			}
+			if !changed {
+				r.Action = "skip"
+				r.Notes = append(r.Notes, "has a config")
+				continue
+			}
+			r.Action = "attach"
+			plan.Update = append(plan.Update, updated)
+			continue
+		}
+		made, notes := PhaseA(ws)
+		r.Notes = append(r.Notes, notes...)
+		made = append(made, runtime...)
+		if len(made) == 0 {
+			r.Action = "skip"
+			if opts.MaxRuntime {
+				r.Notes = append(r.Notes, "no legacy low utilization, idle time or Qos maxRuntime, the cluster config applies")
+			} else {
+				r.Notes = append(r.Notes, "no legacy low utilization or idle time, the cluster config applies")
+			}
+			continue
+		}
+		r.Action = "create"
+		if !add(r, made) {
 			r.Action = "skip"
 			continue
 		}
@@ -139,6 +185,9 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 			r.Policies = cfg.Spec.AllOf.Default
 		}
 		MarkMigrated(cfg, v1.PolicyMigratedPhaseA, opts.Now())
+		if opts.MaxRuntime {
+			MarkRuntimeMigrated(cfg, opts.Now())
+		}
 		plan.Create = append(plan.Create, cfg)
 	}
 	return plan, nil
@@ -241,8 +290,10 @@ type Difference struct {
 }
 
 // Compare decides every workload kind of every workspace with the legacy fields alone, as
-// before the policies, and with the configs and policies, and returns where they differ.
-func Compare(ctx context.Context, c client.Reader) ([]Difference, error) {
+// before the policies, and with the configs and policies, and returns where they differ. With
+// maxRuntime it compares the timeout ceilings too: the Qos values alone against what
+// policy.ResolveRuntime decides, for every user with an own ceiling in the workspace as well.
+func Compare(ctx context.Context, c client.Reader, maxRuntime bool) ([]Difference, error) {
 	workspaces := &v1.WorkspaceList{}
 	if err := c.List(ctx, workspaces); err != nil {
 		return nil, err
@@ -253,6 +304,21 @@ func Compare(ctx context.Context, c client.Reader) ([]Difference, error) {
 	}
 	sort.Slice(workspaces.Items, func(i, j int) bool { return workspaces.Items[i].Name < workspaces.Items[j].Name })
 	legacy := policy.NewIndex(workspaces.Items, nil, nil)
+	qosByName := map[string]*v1.Qos{}
+	users := &v1.UserList{}
+	if maxRuntime {
+		qosList := &v1.QosList{}
+		if err := c.List(ctx, qosList); err != nil {
+			return nil, err
+		}
+		for i := range qosList.Items {
+			qosByName[qosList.Items[i].Name] = &qosList.Items[i]
+		}
+		if err := c.List(ctx, users); err != nil {
+			return nil, err
+		}
+		sort.Slice(users.Items, func(i, j int) bool { return users.Items[i].Name < users.Items[j].Name })
+	}
 	var diffs []Difference
 	for i := range workspaces.Items {
 		name := workspaces.Items[i].Name
@@ -267,9 +333,54 @@ func Compare(ctx context.Context, c client.Reader) ([]Difference, error) {
 			if b != a {
 				diffs = append(diffs, Difference{name, kind, policy.RuleIdleTime, orNone(b), orNone(a)})
 			}
+			if maxRuntime {
+				diffs = append(diffs, compareRuntime(after, qosByName[name], users.Items, name, kind)...)
+			}
 		}
 	}
 	return diffs, nil
+}
+
+// compareRuntime compares the timeout ceiling of a kind in a workspace for a user without an own
+// ceiling, and for each user with one.
+func compareRuntime(after *policy.Effective, q *v1.Qos, users []v1.User, workspace, kind string) []Difference {
+	scope := string(policy.ScopeOfKind(kind))
+	check := func(user *v1.User) *Difference {
+		id := ""
+		if user != nil {
+			id = user.Name
+		}
+		b := qos.Resolve(user, q, workspace, scope).RuntimeSeconds
+		a, _ := policy.ResolveRuntime(after, b, id, kind)
+		if a == b {
+			return nil
+		}
+		subject := workspace
+		if id != "" {
+			subject += " user " + id
+		}
+		return &Difference{subject, kind, policy.RuleMaxRuntime, seconds(b), seconds(a)}
+	}
+	var diffs []Difference
+	if d := check(nil); d != nil {
+		diffs = append(diffs, *d)
+	}
+	for i := range users {
+		if users[i].Spec.Qos == nil || users[i].Spec.Qos.Workspaces[workspace].MaxRuntime[scope] <= 0 {
+			continue
+		}
+		if d := check(&users[i]); d != nil {
+			diffs = append(diffs, *d)
+		}
+	}
+	return diffs
+}
+
+func seconds(s int) string {
+	if s <= 0 {
+		return "none"
+	}
+	return fmt.Sprintf("%ds", s)
 }
 
 // describeLowUtil prints the low utilization rules that decide a workload, without where
