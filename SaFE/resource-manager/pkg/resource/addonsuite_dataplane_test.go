@@ -7,115 +7,90 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	dynamicfake "k8s.io/client-go/dynamic/fake"
-	kubefake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/cli-runtime/pkg/resource"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
-func releaseMeta(name string) metav1.ObjectMeta {
-	return metav1.ObjectMeta{Name: name, Namespace: "ns", Labels: map[string]string{releaseInstanceLabel: "vm"}, Generation: 1}
-}
-
-func readyPod(name string, ready bool) *corev1.Pod {
-	status := corev1.ConditionFalse
-	if ready {
-		status = corev1.ConditionTrue
+func releaseObject(kind, name string) *resource.Info {
+	return &resource.Info{
+		Name:    name,
+		Mapping: &meta.RESTMapping{GroupVersionKind: schema.GroupVersionKind{Kind: kind}},
 	}
-	return &corev1.Pod{ObjectMeta: releaseMeta(name), Status: corev1.PodStatus{
-		Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: status}},
-	}}
 }
 
-func TestPodsNotReady(t *testing.T) {
-	opts := metav1.ListOptions{LabelSelector: releaseInstanceLabel + "=vm"}
-	done := &corev1.Pod{ObjectMeta: releaseMeta("migrate"), Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}
-	other := readyPod("other", false)
-	other.Labels = map[string]string{releaseInstanceLabel: "pg"}
+// notReady reports the named objects as not ready, and records what it was asked about.
+type notReady struct {
+	names map[string]bool
+	err   error
+	asked []string
+}
 
-	kube := kubefake.NewSimpleClientset(readyPod("vm-0", true), done, other)
-	reason, err := podsNotReady(context.Background(), kube, "ns", opts)
-	require.NoError(t, err)
-	assert.Empty(t, reason, "completed pods and pods of other releases do not count")
-
-	kube = kubefake.NewSimpleClientset(readyPod("vm-0", true), readyPod("vm-1", false))
-	reason, err = podsNotReady(context.Background(), kube, "ns", opts)
-	require.NoError(t, err)
-	assert.Equal(t, "pod vm-1 is not ready", reason)
-
-	failed := readyPod("vm-2", false)
-	failed.Status.Phase = corev1.PodFailed
-	assert.Equal(t, "pod vm-2 failed", podNotReady(failed), "a bare Pod that failed counts")
-
-	controlled := func(kind string, phase corev1.PodPhase) *corev1.Pod {
-		pod := readyPod("vm-3", false)
-		pod.Status.Phase = phase
-		yes := true
-		pod.OwnerReferences = []metav1.OwnerReference{{Kind: kind, Name: "vm", Controller: &yes}}
-		return pod
+func (c *notReady) IsReady(_ context.Context, info *resource.Info) (bool, error) {
+	c.asked = append(c.asked, resourceKind(info)+"/"+info.Name)
+	if c.err != nil {
+		return false, c.err
 	}
-	assert.Empty(t, podNotReady(controlled("Job", corev1.PodFailed)), "a failed attempt of a Job that is retried")
-	assert.Empty(t, podNotReady(controlled("Job", corev1.PodRunning)), "a Job's Pod is the Job's to check")
-	assert.Empty(t, podNotReady(controlled("ReplicaSet", corev1.PodFailed)), "an evicted Pod its ReplicaSet replaces")
-	assert.Equal(t, "pod vm-3 is not ready", podNotReady(controlled("ReplicaSet", corev1.PodRunning)))
+	return !c.names[info.Name], nil
 }
 
-func TestWorkloadsNotReady(t *testing.T) {
-	three := int32(3)
-	opts := metav1.ListOptions{LabelSelector: releaseInstanceLabel + "=vm"}
+func TestWantedKinds(t *testing.T) {
+	byDefault := wantedKinds(nil)
+	for _, kind := range []string{"Pod", "Deployment", "StatefulSet", "DaemonSet", "Job"} {
+		assert.True(t, byDefault[kind], "%s is waited for by default", kind)
+	}
+	assert.False(t, byDefault["CustomResourceDefinition"], "CRDs are waited for only when the service asks")
+	assert.False(t, byDefault["Service"], "a Service is not waited for")
 
-	deploy := &appsv1.Deployment{ObjectMeta: releaseMeta("vmselect"), Spec: appsv1.DeploymentSpec{Replicas: &three},
-		Status: appsv1.DeploymentStatus{ObservedGeneration: 1, UpdatedReplicas: 3, AvailableReplicas: 3}}
-	sts := &appsv1.StatefulSet{ObjectMeta: releaseMeta("vmstorage"), Spec: appsv1.StatefulSetSpec{Replicas: &three},
-		Status: appsv1.StatefulSetStatus{ObservedGeneration: 1, UpdatedReplicas: 3, ReadyReplicas: 3}}
-	ds := &appsv1.DaemonSet{ObjectMeta: releaseMeta("vmagent"),
-		Status: appsv1.DaemonSetStatus{ObservedGeneration: 1, DesiredNumberScheduled: 4, UpdatedNumberScheduled: 4, NumberAvailable: 4}}
+	assert.Equal(t, map[string]bool{"CustomResourceDefinition": true}, wantedKinds([]v1.SuiteWaitTarget{v1.SuiteWaitCRDs}))
+	assert.Equal(t, map[string]bool{"Pod": true}, wantedKinds([]v1.SuiteWaitTarget{v1.SuiteWaitPods}))
+}
 
-	kube := kubefake.NewSimpleClientset(deploy, sts, ds)
-	reason, err := workloadsNotReady(context.Background(), kube, "ns", opts)
+func TestFirstNotReady(t *testing.T) {
+	resources := []*resource.Info{
+		releaseObject("ConfigMap", "vm-config"),
+		releaseObject("Deployment", "vmselect"),
+		releaseObject("Job", "migrate"),
+		releaseObject("CustomResourceDefinition", "vmclusters.operator.victoriametrics.com"),
+	}
+
+	checker := &notReady{}
+	reason, err := firstNotReady(context.Background(), checker, resources, wantedKinds(nil))
 	require.NoError(t, err)
 	assert.Empty(t, reason)
+	assert.Equal(t, []string{"Deployment/vmselect", "Job/migrate"}, checker.asked,
+		"only the objects of a waited kind are checked, the ConfigMap and the CRD are not")
 
-	stale := deploy.DeepCopy()
-	stale.Generation = 2
-	assert.Equal(t, "deployment vmselect has 3 of 3 replicas available", deploymentNotReady(stale), "a spec change not yet observed is not ready")
-
-	rolling := sts.DeepCopy()
-	rolling.Status.ReadyReplicas = 2
-	assert.Equal(t, "statefulset vmstorage has 2 of 3 replicas ready", statefulSetNotReady(rolling))
-
-	partial := ds.DeepCopy()
-	partial.Status.NumberAvailable = 3
-	kube = kubefake.NewSimpleClientset(deploy, sts, partial)
-	reason, err = workloadsNotReady(context.Background(), kube, "ns", opts)
+	checker = &notReady{names: map[string]bool{"migrate": true}}
+	reason, err = firstNotReady(context.Background(), checker, resources, wantedKinds(nil))
 	require.NoError(t, err)
-	assert.Equal(t, "daemonset vmagent has 3 of 4 pods available", reason)
+	assert.Equal(t, "job migrate is not ready", reason, "a migration Job that never succeeds holds the service")
+
+	checker = &notReady{names: map[string]bool{"vmclusters.operator.victoriametrics.com": true}}
+	reason, err = firstNotReady(context.Background(), checker, resources,
+		wantedKinds([]v1.SuiteWaitTarget{v1.SuiteWaitCRDs}))
+	require.NoError(t, err)
+	assert.Equal(t, "customresourcedefinition vmclusters.operator.victoriametrics.com is not ready", reason)
+
+	checker = &notReady{err: errors.New("cannot read the cluster")}
+	_, err = firstNotReady(context.Background(), checker, resources, wantedKinds(nil))
+	assert.Error(t, err, "a cluster that cannot be read is an error, not an unready service")
 }
 
-func TestCRDsNotEstablished(t *testing.T) {
-	crd := func(name, established string) *unstructured.Unstructured {
-		u := &unstructured.Unstructured{Object: map[string]interface{}{
-			"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
-			"metadata": map[string]interface{}{"name": name, "labels": map[string]interface{}{releaseInstanceLabel: "vm"}},
-			"status": map[string]interface{}{"conditions": []interface{}{
-				map[string]interface{}{"type": "Established", "status": established},
-			}},
-		}}
-		return u
-	}
-	opts := metav1.ListOptions{LabelSelector: releaseInstanceLabel + "=vm"}
-	listKinds := map[schema.GroupVersionResource]string{crdResource: "CustomResourceDefinitionList"}
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds,
-		crd("vmclusters.operator.victoriametrics.com", "True"), crd("vmagents.operator.victoriametrics.com", "False"))
-	reason, err := crdsNotEstablished(context.Background(), dyn, opts)
-	require.NoError(t, err)
-	assert.Equal(t, "crd vmagents.operator.victoriametrics.com is not established", reason)
+func TestResourceKind(t *testing.T) {
+	assert.Equal(t, "Pod", resourceKind(releaseObject("Pod", "vm-0")))
+
+	withoutMapping := &resource.Info{Name: "vm-0", Object: &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1", "kind": "Pod",
+	}}}
+	assert.Equal(t, "Pod", resourceKind(withoutMapping))
+	assert.Empty(t, resourceKind(&resource.Info{Name: "vm-0"}))
 }

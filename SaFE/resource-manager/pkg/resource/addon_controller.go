@@ -96,10 +96,19 @@ func (r *AddonController) guaranteeHelmAddon(ctx context.Context, addon *v1.Addo
 		return nil
 	}
 	var cluster *v1.Cluster
+	clusterGone := false
 	if addon.Spec.Cluster != nil {
 		var err error
 		if cluster, err = getAdminCluster(ctx, r.Client, addon.Spec.Cluster.Name); err != nil {
-			return client.IgnoreNotFound(err)
+			if !errors.IsNotFound(err) {
+				return err
+			}
+			// Nothing can be installed on a cluster that is gone. An Addon being deleted still has to
+			// lose its finalizer here, or it stays forever and holds up whoever waits for it.
+			if addon.DeletionTimestamp.IsZero() {
+				return nil
+			}
+			cluster, clusterGone = nil, true
 		}
 	}
 	if !addon.DeletionTimestamp.IsZero() {
@@ -113,8 +122,9 @@ func (r *AddonController) guaranteeHelmAddon(ctx context.Context, addon *v1.Addo
 			return r.Status().Patch(ctx, addon, originalAddon)
 		}
 		originalAddon := client.MergeFrom(addon.DeepCopy())
-		// While an adopted cluster is released, its helm releases stay installed.
-		if !v1.IsReleasingAdoptedCluster(cluster) {
+		// While an adopted cluster is released, its helm releases stay installed; a cluster that is gone
+		// has nothing left to uninstall.
+		if !clusterGone && !v1.IsReleasingAdoptedCluster(cluster) {
 			if err := r.helmUninstall(ctx, addon); err != nil {
 				return err
 			}

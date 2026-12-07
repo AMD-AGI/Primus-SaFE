@@ -194,6 +194,28 @@ func (st *suiteTest) installAll() {
 	st.t.Fatalf("suite did not become ready: %+v", st.suite().Status)
 }
 
+// settle reconciles and deploys the Addons until a pass creates nothing new, without expecting every cluster to
+// be ready: a suite that selects a cluster that is away never is.
+func (st *suiteTest) settle() {
+	st.t.Helper()
+	for i := 0; i < 20; i++ {
+		st.reconcile()
+		list := &v1.AddonList{}
+		require.NoError(st.t, st.r.List(context.Background(), list))
+		pending := false
+		for _, a := range list.Items {
+			if !addonDeployed(&a, a.Spec.AddonSource.HelmRepository.Template.Name, a.Spec.AddonSource.HelmRepository.Values) {
+				st.deploy(a.Name)
+				pending = true
+			}
+		}
+		if !pending {
+			return
+		}
+	}
+	st.t.Fatalf("the suite did not settle: %+v", st.suite().Status)
+}
+
 func clusterStatus(s *v1.AddonSuite, cluster string) *v1.SuiteClusterStatus {
 	for i := range s.Status.Clusters {
 		if s.Status.Clusters[i].Name == cluster {
@@ -297,7 +319,7 @@ func TestSuiteUpgradesOneClusterAtATime(t *testing.T) {
 	assert.Equal(t, "dataplane-victoriametrics.1.0.0", st.addon("c1.dataplane.victoriametrics").Spec.AddonSource.HelmRepository.Template.Name)
 	s := st.suite()
 	assert.Equal(t, v1.SuiteClusterUpgrading, clusterStatus(s, "c2").Phase)
-	assert.Equal(t, "the upgrade waits for the clusters before this one", serviceStatus(s, "c1", "victoriametrics").Message)
+	assert.Equal(t, "the upgrade waits for cluster c2", serviceStatus(s, "c1", "victoriametrics").Message)
 	assert.Contains(t, st.templateNames(), "dataplane-victoriametrics.1.0.0", "the old template is still in use")
 
 	st.deploy("c2.dataplane.victoriametrics")
@@ -618,6 +640,46 @@ func TestSuiteDoesNotInstallOverAReleaseAnotherAddonDrives(t *testing.T) {
 	assert.Contains(t, st.addonNames(), "c1.dataplane.victoriametrics", "installed once the release is free")
 }
 
+func TestSuiteUpgradesPastAClusterThatIsAway(t *testing.T) {
+	// c1 is listed first in the rollout but does not exist, c2 is offline: neither may hold the upgrade of c3,
+	// which would otherwise wait for as long as they are away.
+	offline := suiteCluster("c2")
+	offline.Status.ControlPlaneStatus.Phase = ""
+	suite := testSuite("c1", "c2", "c3")
+	suite.Spec.Rollout = &v1.SuiteRollout{Order: []string{"c1", "c2", "c3"}}
+	st := newSuiteTest(t, offline, suiteCluster("c3"), suite)
+	st.settle()
+	st.update(func(s *v1.AddonSuite) { s.Spec.Services[1].Chart.Version = "1.1.0" })
+	st.reconcile()
+
+	s := st.suite()
+	assert.Equal(t, "the cluster does not exist", clusterStatus(s, "c1").Message)
+	assert.Equal(t, "the cluster is not ready", clusterStatus(s, "c2").Message)
+	assert.Equal(t, "dataplane-victoriametrics.1.1.0",
+		st.addon("c3.dataplane.victoriametrics").Spec.AddonSource.HelmRepository.Template.Name,
+		"c3 is upgraded although the clusters before it are away")
+}
+
+func TestSuiteDeleteDoesNotWaitForAClusterThatIsGone(t *testing.T) {
+	st := newSuiteTest(t, suiteCluster("c1"), testSuite("c1"))
+	st.installAll()
+	require.NotEmpty(t, st.addonNames())
+
+	// The cluster goes while the suite is being uninstalled. Its Addons are deleted but keep their finalizer
+	// until the Addon controller runs; the suite must let go all the same.
+	cluster := &v1.Cluster{}
+	require.NoError(t, st.r.Get(context.Background(), types.NamespacedName{Name: "c1"}, cluster))
+	require.NoError(t, st.r.Delete(context.Background(), cluster))
+	suite := st.suite()
+	suite.Finalizers = []string{v1.AddonSuiteFinalizer}
+	require.NoError(t, st.r.Update(context.Background(), suite))
+	require.NoError(t, st.r.Delete(context.Background(), suite))
+
+	res, err := st.r.delete(context.Background(), st.suite())
+	require.NoError(t, err)
+	assert.Zero(t, res.RequeueAfter, "the suite does not wait for Addons of a cluster that no longer exists")
+}
+
 func TestSuiteClusterNotReadyOrMissing(t *testing.T) {
 	notReady := suiteCluster("c1")
 	notReady.Status.ControlPlaneStatus.Phase = ""
@@ -671,9 +733,11 @@ func TestRenderSuiteValues(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "cluster: c2\nretention: 30d\n", got)
 
+	// No values render as "{}", not "": the Addon controller takes an empty value as "unchanged" and would
+	// leave the values of the previous version deployed.
 	got, err = renderSuiteValues(&spec, spec.Service("postgres"), "c1")
 	require.NoError(t, err)
-	assert.Equal(t, "", got)
+	assert.Equal(t, "{}\n", got)
 
 	vm.Values = "size: {{ .params.size }}"
 	_, err = renderSuiteValues(&spec, vm, "c1")
@@ -686,4 +750,21 @@ func TestRenderSuiteValues(t *testing.T) {
 	got, err = renderSuiteValues(&spec, vm, "c1")
 	require.NoError(t, err)
 	assert.Equal(t, "a:\n  b: 1\n  c: 3\nl:\n- 9\n", got)
+}
+
+func TestRenderSuiteValuesQuotesParams(t *testing.T) {
+	spec := testSuite("c1").Spec
+	// A param is a plain string: pasted as it is, "# prod" would be a YAML comment and the colon would
+	// change the structure. sprig's quote keeps it one value.
+	spec.Params = map[string]string{"endpoint": "http://x:8080 # prod"}
+	vm := spec.Service("victoriametrics")
+	vm.Values = "url: {{ .params.endpoint | quote }}\n"
+	got, err := renderSuiteValues(&spec, vm, "c1")
+	require.NoError(t, err)
+	assert.Equal(t, "url: 'http://x:8080 # prod'\n", got)
+
+	vm.Values = "name: {{ .cluster.name | upper }}\n"
+	got, err = renderSuiteValues(&spec, vm, "c1")
+	require.NoError(t, err)
+	assert.Equal(t, "name: C1\n", got)
 }

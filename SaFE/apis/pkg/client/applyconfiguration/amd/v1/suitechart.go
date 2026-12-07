@@ -12,7 +12,9 @@ type SuiteChartApplyConfiguration struct {
 	// URL of the chart, e.g. oci://registry/primussafe/victoriametrics.
 	URL *string `json:"url,omitempty"`
 	// Version of the chart. It is part of the generated AddonTemplate name, so it is limited to lowercase letters,
-	// digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted.
+	// digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted. A version
+	// stands for one chart: the webhook refuses a new url under a version the suite already generated a template
+	// for, since nothing would make helm run again.
 	Version   *string `json:"version,omitempty"`
 	PlainHTTP *bool   `json:"plainHttp,omitempty"`
 }

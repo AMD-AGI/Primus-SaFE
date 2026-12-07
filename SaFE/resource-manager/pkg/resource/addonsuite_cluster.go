@@ -50,9 +50,10 @@ type serviceStep struct {
 
 // reconcileCluster moves one cluster one step: it evaluates every service, then creates or updates the Addons of
 // services whose dependencies are ready, as long as slots are free, and uninstalls services that are off.
-// upgradesAllowed is false while a cluster earlier in the rollout order is not settled; new installs go ahead anyway.
+// blockedBy names a cluster earlier in the rollout order that is not settled, and holds this cluster's upgrades
+// until it is; new installs go ahead anyway.
 func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.AddonSuite, order []string, cluster *v1.Cluster,
-	addons map[string]*v1.Addon, prev *v1.SuiteClusterStatus, upgradesAllowed, retry bool) (v1.SuiteClusterStatus, error) {
+	addons map[string]*v1.Addon, prev *v1.SuiteClusterStatus, blockedBy string, retry bool) (v1.SuiteClusterStatus, error) {
 	if !cluster.IsReady() {
 		out := v1.SuiteClusterStatus{Name: cluster.Name, Phase: v1.SuiteClusterPending, Message: "the cluster is not ready"}
 		if prev != nil {
@@ -148,8 +149,9 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 				s.status.Phase, s.status.Message = v1.SuiteServiceBlocked, "waiting for "+dep
 				continue
 			}
-			if s.action == actionUpdate && !upgradesAllowed {
-				s.status.Phase, s.status.Message = v1.SuiteServicePending, "the upgrade waits for the clusters before this one"
+			if s.action == actionUpdate && blockedBy != "" {
+				s.status.Phase = v1.SuiteServicePending
+				s.status.Message = "the upgrade waits for cluster " + blockedBy
 				continue
 			}
 			if slots <= 0 {

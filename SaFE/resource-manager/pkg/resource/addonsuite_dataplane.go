@@ -7,29 +7,39 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
+	"sync"
 
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/kube"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/kubernetes"
+	"k8s.io/cli-runtime/pkg/resource"
+	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
-// releaseInstanceLabel selects the objects of a helm release. Service charts of a suite must set it, which
+// releaseInstanceLabel selects the volume claims of a helm release. Store charts of a suite must set it, which
 // helm's chart template does by default.
 const releaseInstanceLabel = "app.kubernetes.io/instance"
 
 // defaultSuiteWait is what a service waits for when its spec does not say.
 var defaultSuiteWait = []v1.SuiteWaitTarget{v1.SuiteWaitPods, v1.SuiteWaitWorkloads}
 
-var crdResource = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+// waitKinds are the kinds each target covers. A resource of the release of any other kind, a Service or a
+// ConfigMap say, is not waited for.
+var waitKinds = map[v1.SuiteWaitTarget][]string{
+	v1.SuiteWaitPods: {"Pod"},
+	v1.SuiteWaitWorkloads: {
+		"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController", "Job",
+	},
+	v1.SuiteWaitCRDs: {"CustomResourceDefinition"},
+}
 
 // suiteProber checks on a data-plane cluster whether the objects of a release are ready, and deletes a
 // release's data when the suite asks for it.
@@ -42,52 +52,118 @@ type suiteProber interface {
 }
 
 // dataPlaneProber reads data-plane clusters through the client factory resource-manager keeps for each of them
-// (built by ClusterReconciler, with the cluster's endpoint, fallback endpoints and refresh).
+// (built by ClusterReconciler, with the cluster's endpoint, fallback endpoints and refresh). Readiness is helm's
+// own: the objects of the release manifest, checked by kube.ReadyChecker, so that a chart with labels of its own
+// and objects outside the release namespace are covered like helm's --wait covers them.
 type dataPlaneProber struct {
 	clients *commonutils.ObjectManager
+
+	mu      sync.Mutex
+	getters map[string]*RESTClientGetter
 }
 
 func newDataPlaneProber() *dataPlaneProber {
-	return &dataPlaneProber{clients: commonutils.NewObjectManagerSingleton()}
+	return &dataPlaneProber{clients: commonutils.NewObjectManagerSingleton(), getters: map[string]*RESTClientGetter{}}
 }
 
 func (p *dataPlaneProber) clientsFor(cluster *v1.Cluster) (*commonclient.ClientFactory, error) {
 	return commonutils.GetK8sClientFactory(p.clients, cluster.Name)
 }
 
-func (p *dataPlaneProber) probe(ctx context.Context, cluster *v1.Cluster, namespace, release string, targets []v1.SuiteWaitTarget) (bool, string, error) {
+// helmConfig returns the helm action configuration of a release's namespace on a cluster. The discovery and REST
+// mapper caches of a cluster's getter are worth keeping, so one getter is kept per cluster.
+func (p *dataPlaneProber) helmConfig(factory *commonclient.ClientFactory, namespace string) (*action.Configuration, error) {
+	cfg := factory.RestConfig()
+	if cfg == nil {
+		return nil, fmt.Errorf("no REST config for cluster %s", factory.Name())
+	}
+	p.mu.Lock()
+	getter, ok := p.getters[factory.Name()]
+	if !ok || getter.cfg != cfg {
+		getter = NewRESTClientGetter(cfg)
+		p.getters[factory.Name()] = getter
+	}
+	p.mu.Unlock()
+
+	actionConfig := new(action.Configuration)
+	if err := actionConfig.Init(getter.WithNamespace(namespace), namespace, helmDriver, klog.V(4).Infof); err != nil {
+		return nil, fmt.Errorf("helm configuration for cluster %s: %w", factory.Name(), err)
+	}
+	return actionConfig, nil
+}
+
+func (p *dataPlaneProber) probe(ctx context.Context, cluster *v1.Cluster, namespace, release string,
+	targets []v1.SuiteWaitTarget) (bool, string, error) {
 	factory, err := p.clientsFor(cluster)
 	if err != nil {
 		return false, "", err
 	}
-	kube := factory.ClientSet()
+	actionConfig, err := p.helmConfig(factory, namespace)
+	if err != nil {
+		return false, "", err
+	}
+	rel, err := action.NewGet(actionConfig).Run(release)
+	if err != nil {
+		if errors.Is(err, driver.ErrReleaseNotFound) {
+			return false, fmt.Sprintf("helm has no release %s in namespace %s", release, namespace), nil
+		}
+		return false, "", err
+	}
+	resources, err := actionConfig.KubeClient.Build(strings.NewReader(rel.Manifest), false)
+	if err != nil {
+		return false, "", fmt.Errorf("read the objects of release %s: %w", release, err)
+	}
+	checker := kube.NewReadyChecker(factory.ClientSet(), klog.V(4).Infof, kube.CheckJobs(true), kube.PausedAsReady(true))
+	reason, err := firstNotReady(ctx, &checker, resources, wantedKinds(targets))
+	return reason == "" && err == nil, reason, err
+}
+
+// wantedKinds is the set of kinds the given targets cover.
+func wantedKinds(targets []v1.SuiteWaitTarget) map[string]bool {
 	if len(targets) == 0 {
 		targets = defaultSuiteWait
 	}
-	opts := metav1.ListOptions{LabelSelector: releaseInstanceLabel + "=" + release}
+	wanted := map[string]bool{}
 	for _, target := range targets {
-		var reason string
-		var err error
-		switch target {
-		case v1.SuiteWaitPods:
-			reason, err = podsNotReady(ctx, kube, namespace, opts)
-		case v1.SuiteWaitWorkloads:
-			reason, err = workloadsNotReady(ctx, kube, namespace, opts)
-		case v1.SuiteWaitCRDs:
-			if dyn := factory.DynamicClient(); dyn != nil {
-				reason, err = crdsNotEstablished(ctx, dyn, opts)
-			} else {
-				err = fmt.Errorf("no dynamic client for cluster %s", cluster.Name)
-			}
-		}
-		if err != nil {
-			return false, "", err
-		}
-		if reason != "" {
-			return false, reason, nil
+		for _, kind := range waitKinds[target] {
+			wanted[kind] = true
 		}
 	}
-	return true, "", nil
+	return wanted
+}
+
+// readyChecker is the part of helm's kube.ReadyChecker the probe uses.
+type readyChecker interface {
+	IsReady(ctx context.Context, info *resource.Info) (bool, error)
+}
+
+// firstNotReady names the first object of the release, of a wanted kind, that is not ready, or "".
+func firstNotReady(ctx context.Context, checker readyChecker, resources []*resource.Info, wanted map[string]bool) (string, error) {
+	for _, info := range resources {
+		kind := resourceKind(info)
+		if !wanted[kind] {
+			continue
+		}
+		ready, err := checker.IsReady(ctx, info)
+		if err != nil {
+			return "", err
+		}
+		if !ready {
+			return fmt.Sprintf("%s %s is not ready", strings.ToLower(kind), info.Name), nil
+		}
+	}
+	return "", nil
+}
+
+// resourceKind is the kind of an object of the release manifest.
+func resourceKind(info *resource.Info) string {
+	if info.Mapping != nil {
+		return info.Mapping.GroupVersionKind.Kind
+	}
+	if info.Object != nil {
+		return info.Object.GetObjectKind().GroupVersionKind().Kind
+	}
+	return ""
 }
 
 func (p *dataPlaneProber) deleteVolumeClaims(ctx context.Context, cluster *v1.Cluster, namespace, release string) error {
@@ -97,120 +173,4 @@ func (p *dataPlaneProber) deleteVolumeClaims(ctx context.Context, cluster *v1.Cl
 	}
 	return factory.ClientSet().CoreV1().PersistentVolumeClaims(namespace).DeleteCollection(ctx, metav1.DeleteOptions{},
 		metav1.ListOptions{LabelSelector: releaseInstanceLabel + "=" + release})
-}
-
-func podsNotReady(ctx context.Context, kube kubernetes.Interface, namespace string, opts metav1.ListOptions) (string, error) {
-	pods, err := kube.CoreV1().Pods(namespace).List(ctx, opts)
-	if err != nil {
-		return "", err
-	}
-	for i := range pods.Items {
-		if reason := podNotReady(&pods.Items[i]); reason != "" {
-			return reason, nil
-		}
-	}
-	return "", nil
-}
-
-// podNotReady says why a Pod of a release is not ready, or "". A Job's Pods are its attempts and a failed Pod with a
-// controller is replaced by it (an eviction, say), so neither counts: the Job or the workload is checked itself.
-func podNotReady(pod *corev1.Pod) string {
-	if !pod.DeletionTimestamp.IsZero() || pod.Status.Phase == corev1.PodSucceeded {
-		return ""
-	}
-	if owner := metav1.GetControllerOf(pod); owner != nil && (owner.Kind == "Job" || pod.Status.Phase == corev1.PodFailed) {
-		return ""
-	}
-	if pod.Status.Phase == corev1.PodFailed {
-		return fmt.Sprintf("pod %s failed", pod.Name)
-	}
-	for _, c := range pod.Status.Conditions {
-		if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
-			return ""
-		}
-	}
-	return fmt.Sprintf("pod %s is not ready", pod.Name)
-}
-
-func workloadsNotReady(ctx context.Context, kube kubernetes.Interface, namespace string, opts metav1.ListOptions) (string, error) {
-	deployments, err := kube.AppsV1().Deployments(namespace).List(ctx, opts)
-	if err != nil {
-		return "", err
-	}
-	for i := range deployments.Items {
-		if reason := deploymentNotReady(&deployments.Items[i]); reason != "" {
-			return reason, nil
-		}
-	}
-	statefulSets, err := kube.AppsV1().StatefulSets(namespace).List(ctx, opts)
-	if err != nil {
-		return "", err
-	}
-	for i := range statefulSets.Items {
-		if reason := statefulSetNotReady(&statefulSets.Items[i]); reason != "" {
-			return reason, nil
-		}
-	}
-	daemonSets, err := kube.AppsV1().DaemonSets(namespace).List(ctx, opts)
-	if err != nil {
-		return "", err
-	}
-	for i := range daemonSets.Items {
-		if reason := daemonSetNotReady(&daemonSets.Items[i]); reason != "" {
-			return reason, nil
-		}
-	}
-	return "", nil
-}
-
-func replicasOf(r *int32) int32 {
-	if r == nil {
-		return 1
-	}
-	return *r
-}
-
-func deploymentNotReady(d *appsv1.Deployment) string {
-	want := replicasOf(d.Spec.Replicas)
-	if d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedReplicas < want || d.Status.AvailableReplicas < want {
-		return fmt.Sprintf("deployment %s has %d of %d replicas available", d.Name, d.Status.AvailableReplicas, want)
-	}
-	return ""
-}
-
-func statefulSetNotReady(s *appsv1.StatefulSet) string {
-	want := replicasOf(s.Spec.Replicas)
-	if s.Status.ObservedGeneration < s.Generation || s.Status.UpdatedReplicas < want || s.Status.ReadyReplicas < want {
-		return fmt.Sprintf("statefulset %s has %d of %d replicas ready", s.Name, s.Status.ReadyReplicas, want)
-	}
-	return ""
-}
-
-func daemonSetNotReady(d *appsv1.DaemonSet) string {
-	want := d.Status.DesiredNumberScheduled
-	if d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedNumberScheduled < want || d.Status.NumberAvailable < want {
-		return fmt.Sprintf("daemonset %s has %d of %d pods available", d.Name, d.Status.NumberAvailable, want)
-	}
-	return ""
-}
-
-func crdsNotEstablished(ctx context.Context, dyn dynamic.Interface, opts metav1.ListOptions) (string, error) {
-	crds, err := dyn.Resource(crdResource).List(ctx, opts)
-	if err != nil {
-		return "", err
-	}
-	for _, crd := range crds.Items {
-		conditions, _, _ := unstructured.NestedSlice(crd.Object, "status", "conditions")
-		established := false
-		for _, c := range conditions {
-			m, ok := c.(map[string]interface{})
-			if ok && m["type"] == "Established" && m["status"] == "True" {
-				established = true
-			}
-		}
-		if !established {
-			return fmt.Sprintf("crd %s is not established", crd.GetName()), nil
-		}
-	}
-	return "", nil
 }

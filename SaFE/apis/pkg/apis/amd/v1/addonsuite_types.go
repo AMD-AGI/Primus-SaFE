@@ -125,9 +125,13 @@ type AddonSuiteSpec struct {
 	// Clusters selects the clusters the suite is installed on.
 	Clusters SuiteClusterSelector `json:"clusters"`
 	// Namespace the services are installed into on every selected cluster. Defaults to primus-safe-dataplane.
+	// It cannot be changed afterwards: the installed releases would stay in the old namespace while everything
+	// else moved to the new one. To move a suite, uninstall it and install it again.
 	// +optional
+	// +kubebuilder:default=primus-safe-dataplane
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="namespace is immutable: the releases of a suite stay in the namespace they were installed in"
 	Namespace string `json:"namespace,omitempty"`
 	// Params are default parameters shared by all clusters, referenced in values as {{ .params.<name> }}.
 	// +optional
@@ -209,7 +213,9 @@ type SuiteChart struct {
 	// +kubebuilder:validation:MaxLength=1024
 	URL string `json:"url"`
 	// Version of the chart. It is part of the generated AddonTemplate name, so it is limited to lowercase letters,
-	// digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted.
+	// digits, '-' and '.'; versions with a build suffix (+...) or uppercase letters are not accepted. A version
+	// stands for one chart: the webhook refuses a new url under a version the suite already generated a template
+	// for, since nothing would make helm run again.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	// +kubebuilder:validation:MaxLength=63
 	Version string `json:"version"`

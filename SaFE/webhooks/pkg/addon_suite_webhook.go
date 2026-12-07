@@ -103,10 +103,18 @@ func (v *AddonSuiteValidator) checkGeneratedNames(ctx context.Context, suite *v1
 	for i := range suite.Spec.Services {
 		s := &suite.Spec.Services[i]
 		name := v1.SuiteAddonTemplateName(suite.Name, s.Name, s.Chart.Version)
-		if taken, err := v.takenBy(ctx, &v1.AddonTemplate{}, name, suite.Name); err != nil {
+		template := &v1.AddonTemplate{}
+		if taken, err := v.takenBy(ctx, template, name, suite.Name); err != nil {
 			return nil, err
 		} else if taken != "" {
 			return nil, commonerrors.NewBadRequest(fmt.Sprintf("service %s would generate AddonTemplate %s, %s", s.Name, name, taken))
+		}
+		// The template name carries the version alone, so a new url under a version already installed would
+		// change nothing: the Addon keeps its template name and values, and helm is never run again.
+		if template.Name == name && template.Spec.URL != "" && template.Spec.URL != s.Chart.URL {
+			return nil, commonerrors.NewBadRequest(fmt.Sprintf(
+				"service %s is installed from %s at version %s; a new chart url needs a new version, since %s would not be upgraded",
+				s.Name, template.Spec.URL, s.Chart.Version, name))
 		}
 	}
 	clusters, matched, err := v.selectedClusters(ctx, &suite.Spec)

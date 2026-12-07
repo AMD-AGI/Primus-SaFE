@@ -12,6 +12,8 @@ type AddonSuiteSpecApplyConfiguration struct {
 	// Clusters selects the clusters the suite is installed on.
 	Clusters *SuiteClusterSelectorApplyConfiguration `json:"clusters,omitempty"`
 	// Namespace the services are installed into on every selected cluster. Defaults to primus-safe-dataplane.
+	// It cannot be changed afterwards: the installed releases would stay in the old namespace while everything
+	// else moved to the new one. To move a suite, uninstall it and install it again.
 	Namespace *string `json:"namespace,omitempty"`
 	// Params are default parameters shared by all clusters, referenced in values as {{ .params.<name> }}.
 	Params map[string]string `json:"params,omitempty"`

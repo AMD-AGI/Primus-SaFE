@@ -29,7 +29,9 @@ func onRelease(addon *v1.Addon, namespace, release string) *v1.Addon {
 	return addon
 }
 
-func TestAddonValidatorKeepsSuiteNames(t *testing.T) {
+// addonValidatorWithSuites returns a validator that knows suite "dataplane" on c1 and c2 by name, and suite
+// "edge" on the clusters labelled edge=true, of which e1 is one and e2 is not.
+func addonValidatorWithSuites(t *testing.T) *AddonValidator {
 	byName := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "dataplane"}, Spec: validSuiteSpec()}
 	bySelector := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: v1.AddonSuiteSpec{
 		Clusters: v1.SuiteClusterSelector{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"edge": "true"}}},
@@ -37,8 +39,12 @@ func TestAddonValidatorKeepsSuiteNames(t *testing.T) {
 	}}
 	edge := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "e1", Labels: map[string]string{"edge": "true"}}}
 	plain := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "e2"}}
-	v := &AddonValidator{decoder: newDecoder(t),
+	return &AddonValidator{decoder: newDecoder(t),
 		Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(byName, bySelector, edge, plain).Build()}
+}
+
+func TestAddonValidatorKeepsSuiteNames(t *testing.T) {
+	v := addonValidatorWithSuites(t)
 
 	cases := []struct {
 		name  string
@@ -71,6 +77,28 @@ func TestAddonValidatorKeepsSuiteNames(t *testing.T) {
 			assert.Assert(t, strings.Contains(resp.Result.Message, c.want), "message %q, want %q", resp.Result.Message, c.want)
 		})
 	}
-	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Update, addonOn("c1.dataplane.postgres", "c1", nil), nil))
-	assert.Assert(t, resp.Allowed, "only creation is checked; names cannot change")
+}
+
+func TestAddonValidatorChecksAMoveOntoASuitesRelease(t *testing.T) {
+	v := addonValidatorWithSuites(t)
+	elsewhere := onRelease(addonOn("c1-foo", "c1", nil), v1.DefaultDataplaneNamespace, "foo")
+
+	onto := elsewhere.DeepCopy()
+	onto.Spec.AddonSource.HelmRepository.ReleaseName = "postgres"
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Update, onto, elsewhere))
+	assert.Assert(t, !resp.Allowed, "an Addon patched onto a suite's release")
+	assert.Assert(t, strings.Contains(resp.Result.Message, "which AddonSuite dataplane installs"), "message %q", resp.Result.Message)
+
+	moved := onRelease(addonOn("c3-foo", "c3", nil), v1.DefaultDataplaneNamespace, "postgres")
+	onCluster := moved.DeepCopy()
+	onCluster.Spec.Cluster.Name = "c1"
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, onCluster, moved))
+	assert.Assert(t, !resp.Allowed, "an Addon moved onto a cluster the suite selects")
+
+	// An Addon that already holds its release keeps it: the status updates of the Addon controller, and a
+	// suite written after the Addon, must not start failing its updates.
+	kept := elsewhere.DeepCopy()
+	kept.Labels = map[string]string{"changed": "true"}
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, kept, elsewhere))
+	assert.Assert(t, resp.Allowed, "%v", resp.Result)
 }

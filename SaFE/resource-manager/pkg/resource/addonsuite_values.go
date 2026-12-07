@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"text/template"
 
+	"github.com/Masterminds/sprig/v3"
 	"helm.sh/helm/v3/pkg/chartutil"
 	sigsyaml "sigs.k8s.io/yaml"
 
@@ -18,7 +19,9 @@ import (
 
 // renderSuiteValues returns the helm values of a service on a cluster: the service's values and the cluster's
 // override values, both rendered as Go templates over .params and .cluster.name, the override merged over the
-// service's. The result is YAML with sorted keys, so equal values always give the same string; no values give "".
+// service's. The result is YAML with sorted keys, so equal values always give the same string. No values give
+// "{}" rather than "": the Addon controller takes an empty spec value as "unchanged" and would leave the values
+// of the previous version deployed.
 func renderSuiteValues(spec *v1.AddonSuiteSpec, service *v1.SuiteService, cluster string) (string, error) {
 	data := map[string]interface{}{
 		"params":  spec.ParamsFor(cluster),
@@ -37,7 +40,7 @@ func renderSuiteValues(spec *v1.AddonSuiteSpec, service *v1.SuiteService, cluste
 		values = chartutil.CoalesceTables(override, values)
 	}
 	if len(values) == 0 {
-		return "", nil
+		return "{}\n", nil
 	}
 	out, err := sigsyaml.Marshal(values)
 	if err != nil {
@@ -51,7 +54,7 @@ func renderValuesTemplate(name, text string, data map[string]interface{}) (map[s
 	if text == "" {
 		return values, nil
 	}
-	tmpl, err := template.New(name).Option("missingkey=error").Parse(text)
+	tmpl, err := template.New(name).Funcs(sprig.TxtFuncMap()).Option("missingkey=error").Parse(text)
 	if err != nil {
 		return nil, fmt.Errorf("values of %s: %v", name, err)
 	}

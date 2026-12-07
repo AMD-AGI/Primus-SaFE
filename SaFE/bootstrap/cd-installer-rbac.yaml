@@ -25,8 +25,9 @@
 #   hook Role email-relay-copier in that namespace).
 # Enabling cicd or monarch on a running install creates a new ClusterRole; run that upgrade as an
 # administrator once. The first upgrade that adds ClusterRole primus-safe-resource-manager, its
-# bindings, and ValidatingAdmissionPolicy primus-safe-rbac-projection also needs an administrator:
-# this account can update and bind those objects by name, and cannot create them. Deploying a chart
+# bindings, and the ValidatingAdmissionPolicies primus-safe-rbac-projection and
+# primus-safe-addon-suite-ownership also needs an administrator: this account can update and bind
+# those objects by name, and cannot create them. Deploying a chart
 # from before the namespaced secret-manager hook (it created a ClusterRole with every secret) also
 # needs an administrator.
 apiVersion: v1
@@ -88,7 +89,9 @@ rules:
   - apiGroups: ["admissionregistration.k8s.io"]
     resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
     verbs: ["get", "update", "patch"]
-    resourceNames: ["primus-safe-rbac-projection"]
+    # Every admission policy and binding the chart renders must be listed, or a console deployment
+    # stops at the preflight check of upgrade.sh.
+    resourceNames: ["primus-safe-rbac-projection", "primus-safe-addon-suite-ownership"]
   # primus-safe-cr (cluster-scoped SaFE resources) and the reads of cd-deploy.sh.
   - apiGroups: ["amd.com"]
     resources: ["addontemplates", "nodeflavors", "nodetemplates", "resourcetemplates", "roles", "users"]

@@ -249,6 +249,28 @@ func TestAddonSuiteValidatorChecksCollisionsOnlyWhenTheSpecChanges(t *testing.T)
 	assert.Assert(t, !resp.Allowed, "the annotations themselves are still validated")
 }
 
+func TestAddonSuiteValidatorKeepsAChartPerVersion(t *testing.T) {
+	installed := &v1.AddonTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: "dataplane-postgres.1.0.0", Labels: map[string]string{v1.AddonSuiteLabel: "dataplane"}},
+		Spec:       v1.AddonTemplateSpec{URL: "oci://r/postgres", Version: "1.0.0"},
+	}
+	old := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "dataplane"}, Spec: validSuiteSpec()}
+	resp := suiteValidator(t, installed).Handle(context.Background(), newRequest(t, admissionv1.Create, old, nil))
+	assert.Assert(t, resp.Allowed, "the same url under the same version: %v", resp.Result)
+
+	forked := old.DeepCopy()
+	forked.Spec.Services[0].Chart.URL = "oci://r/postgres-fork"
+	resp = suiteValidator(t, installed).Handle(context.Background(), newRequest(t, admissionv1.Update, forked, old))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "a new chart url needs a new version"),
+		"message %q", resp.Result.Message)
+
+	upgraded := forked.DeepCopy()
+	upgraded.Spec.Services[0].Chart.Version = "1.1.0"
+	resp = suiteValidator(t, installed).Handle(context.Background(), newRequest(t, admissionv1.Update, upgraded, old))
+	assert.Assert(t, resp.Allowed, "a new url under a new version is an upgrade: %v", resp.Result)
+}
+
 func TestAddonSuiteValidatorWarnsForSelectorMisses(t *testing.T) {
 	matched := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Labels: map[string]string{"dataplane": "true"}}}
 	unmatched := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c2"}}

@@ -39,9 +39,9 @@ type AddonValidator struct {
 	decoder admission.Decoder
 }
 
-// Handle validates Addons on creation.
+// Handle validates Addons on creation, and on an update that moves one onto another cluster or release.
 func (v *AddonValidator) Handle(ctx context.Context, req admission.Request) admission.Response {
-	if req.Operation != admissionv1.Create {
+	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
 		return admission.Allowed("")
 	}
 	addon := &v1.Addon{}
@@ -50,6 +50,18 @@ func (v *AddonValidator) Handle(ctx context.Context, req admission.Request) admi
 	}
 	if v1.HasLabel(addon, v1.AddonSuiteLabel) || addon.Spec.Cluster == nil {
 		return admission.Allowed("")
+	}
+	if req.Operation == admissionv1.Update {
+		old := &v1.Addon{}
+		if err := v.decoder.DecodeRaw(req.OldObject, old); err != nil {
+			return handleError(v1.AddonKind, err)
+		}
+		// Only a move matters: an Addon that already drives its release keeps it, and the status updates of
+		// the Addon controller must not be refused by a suite that was written after it.
+		if old.Spec.Cluster != nil && old.Spec.Cluster.Name == addon.Spec.Cluster.Name &&
+			commonutils.AddonRelease(old) == commonutils.AddonRelease(addon) {
+			return admission.Allowed("")
+		}
 	}
 	if err := v.checkSuiteNames(ctx, addon); err != nil {
 		return handleError(v1.AddonKind, err)

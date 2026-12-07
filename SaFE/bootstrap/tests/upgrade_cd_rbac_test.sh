@@ -10,7 +10,8 @@
 #     ClusterRole, ClusterRoleBinding, admission policy or webhook configuration of the chart is
 #     missing or cannot be updated by the deployment account, and names those objects;
 #   - an administrator upgrade applies bootstrap/cd-installer-rbac.yaml after the chart;
-#   - bootstrap/cd-installer-rbac.yaml lets the deployment account replace every CRD of the chart.
+#   - bootstrap/cd-installer-rbac.yaml lets the deployment account replace every CRD of the chart and
+#     update every admission policy and binding it renders.
 #
 # Needs helm. Usage: bootstrap/tests/upgrade_cd_rbac_test.sh
 
@@ -156,6 +157,19 @@ for crd in "$SAFE_DIR"/charts/primus-safe/crds/*.yaml; do
   expect "cd rbac: may update CRD ${name:-of $(basename "$crd")}" \
     grep -qx "      - ${name:-<no metadata.name>}" "$SAFE_DIR/bootstrap/cd-installer-rbac.yaml"
 done
+
+# 7. Every admission policy and binding the chart renders is granted by name too: the preflight check
+# asks whether the deployment account may update each of them, and refuses the deployment otherwise.
+POLICIES="$(awk '
+  /^kind: ValidatingAdmissionPolicy(Binding)?$/ { want = 1; next }
+  want && /^  name:/ { sub(/^  name: /, ""); gsub(/\{\{ \.Release\.Name \}\}/, "primus-safe"); print; want = 0 }
+' "$SAFE_DIR"/charts/primus-safe/templates/rbac/*.yaml | sort -u)"
+[[ -n "$POLICIES" ]] || bad "cd rbac: no admission policy found in the chart"
+while read -r name; do
+  [[ -n "$name" ]] || continue
+  expect "cd rbac: may update admission policy $name" \
+    grep -q "\"$name\"" "$SAFE_DIR/bootstrap/cd-installer-rbac.yaml"
+done <<< "$POLICIES"
 
 echo
 if [[ $FAILS -eq 0 ]]; then

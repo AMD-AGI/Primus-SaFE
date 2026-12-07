@@ -149,20 +149,24 @@ func (r *AddonSuiteController) reconcileSuite(ctx context.Context, suite *v1.Add
 
 	var statuses []v1.SuiteClusterStatus
 	selected := map[string]bool{}
-	upgradesAllowed := true
+	// A cluster earlier in the rollout order holds the upgrades of the ones after it until its services settle.
+	// A cluster that does not exist or cannot be reached is not held against them: it would stop the rollout of
+	// every other cluster for as long as it is away.
+	blockedBy := ""
 	for _, cluster := range clusters {
 		selected[cluster.Name] = true
 		var cs v1.SuiteClusterStatus
 		if missing[cluster.Name] {
-			cs = v1.SuiteClusterStatus{Name: cluster.Name, Phase: v1.SuiteClusterPending, Message: "the cluster does not exist"}
-		} else {
-			cs, err = r.reconcileCluster(ctx, suite, order, cluster, addons[cluster.Name], previous[cluster.Name], upgradesAllowed, retryCluster == cluster.Name)
-			if err != nil {
-				return false, err
-			}
+			statuses = append(statuses, v1.SuiteClusterStatus{
+				Name: cluster.Name, Phase: v1.SuiteClusterPending, Message: "the cluster does not exist"})
+			continue
 		}
-		if cs.Phase != v1.SuiteClusterReady && cs.Phase != v1.SuiteClusterDegraded {
-			upgradesAllowed = false
+		cs, err = r.reconcileCluster(ctx, suite, order, cluster, addons[cluster.Name], previous[cluster.Name], blockedBy, retryCluster == cluster.Name)
+		if err != nil {
+			return false, err
+		}
+		if blockedBy == "" && cluster.IsReady() && cs.Phase != v1.SuiteClusterReady && cs.Phase != v1.SuiteClusterDegraded {
+			blockedBy = cluster.Name
 		}
 		statuses = append(statuses, cs)
 	}
@@ -382,6 +386,15 @@ func clusterGoing(cluster *v1.Cluster) bool {
 	return !cluster.DeletionTimestamp.IsZero() || cluster.IsInDeletion()
 }
 
+// clusterGone reports whether a cluster no longer exists.
+func (r *AddonSuiteController) clusterGone(ctx context.Context, name string) (bool, error) {
+	err := r.Get(ctx, types.NamespacedName{Name: name}, &v1.Cluster{})
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	return false, err
+}
+
 // suiteAddons returns the suite's Addons by cluster and service.
 func (r *AddonSuiteController) suiteAddons(ctx context.Context, suite string) (map[string]map[string]*v1.Addon, error) {
 	list := &v1.AddonList{}
@@ -467,12 +480,23 @@ func (r *AddonSuiteController) delete(ctx context.Context, suite *v1.AddonSuite)
 	if err != nil {
 		return ctrlruntime.Result{}, err
 	}
-	if len(addons) > 0 {
-		for cluster, byService := range addons {
-			if err := r.uninstall(ctx, suite, cluster, byService); err != nil {
-				return ctrlruntime.Result{}, err
-			}
+	left := 0
+	for cluster, byService := range addons {
+		if err := r.uninstall(ctx, suite, cluster, byService); err != nil {
+			return ctrlruntime.Result{}, err
 		}
+		// An Addon of a cluster that no longer exists has nothing to uninstall. The Addon controller lets
+		// such an Addon go, but the suite does not wait for it either: otherwise a cluster deleted during
+		// the uninstall would keep the suite, and its finalizer, forever.
+		gone, err := r.clusterGone(ctx, cluster)
+		if err != nil {
+			return ctrlruntime.Result{}, err
+		}
+		if !gone {
+			left += len(byService)
+		}
+	}
+	if left > 0 {
 		return ctrlruntime.Result{RequeueAfter: suiteRequeueBusy}, nil
 	}
 	controllerutil.RemoveFinalizer(suite, v1.AddonSuiteFinalizer)
