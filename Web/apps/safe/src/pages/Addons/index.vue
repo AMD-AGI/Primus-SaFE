@@ -50,9 +50,16 @@
       </el-table-column>
       <el-table-column prop="status" label="Status" min-width="120">
         <template #default="{ row }">
-          <el-tag :type="row.status?.status === 'deployed' ? 'success' : 'danger'">
-            {{ row.status?.status || row?.phase || '-' }}
-          </el-tag>
+          <el-tooltip
+            :disabled="!row.status?.description"
+            :content="row.status?.description"
+            placement="top"
+            popper-class="max-w-120 whitespace-pre-wrap"
+          >
+            <el-tag :type="row.status?.status === 'deployed' ? 'success' : 'danger'">
+              {{ row.status?.status || row?.phase || '-' }}
+            </el-tag>
+          </el-tooltip>
         </template>
       </el-table-column>
       <el-table-column label="Health" min-width="160">

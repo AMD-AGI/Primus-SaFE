@@ -35,6 +35,8 @@ export interface AddonStatus {
   version?: number
   chartVersion?: string
   lastDeployed?: string
+  /** helm's own log line; a summary of helm's error when an install or upgrade failed. */
+  description?: string
   values?: string
 }
 
