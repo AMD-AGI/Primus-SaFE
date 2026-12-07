@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -828,10 +829,13 @@ func preferFallback(current, next string) string {
 	return current
 }
 
+// containerWaitPattern matches the line describePendingPod writes for a container wait.
+var containerWaitPattern = regexp.MustCompile(`^pod/\S+ container \S+ waiting`)
+
 // evidenceRank scores one collected fact. Higher is more specific.
 func evidenceRank(line string) int {
 	switch {
-	case strings.Contains(line, " waiting "):
+	case containerWaitPattern.MatchString(line):
 		return 5
 	case strings.Contains(line, " node provisioning "):
 		return 4

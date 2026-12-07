@@ -722,6 +722,18 @@ func TestPendingEvidenceHelpers(t *testing.T) {
 	t.Run("evidenceRank orders specific facts first", func(t *testing.T) {
 		assert.Equal(t, 5, evidenceRank("pod/a container c waiting X"))
 		assert.Equal(t, 4, evidenceRank("pod/a node provisioning QoSLimit (x): X"))
+		queuedPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "a"},
+			Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+				Type: commonworkload.NodeProvisioningConditionType, Status: corev1.ConditionFalse,
+				Reason: string(commonworkload.QueuedAtSite), Message: "site words",
+			}}},
+		}
+		queued := nodeProvisioningLine(queuedPod)
+		assert.Equal(t, 4, evidenceRank(queued), queued)
+		waitLine := "pod/b container c waiting ImagePullBackOff: x"
+		assert.Equal(t, 5, evidenceRank(waitLine))
+		assert.Equal(t, waitLine, preferFallback(queued, waitLine), "a container wait outranks a queued provisioning line")
 		assert.Equal(t, 3, evidenceRank("pod/a unschedulable X"))
 		assert.Equal(t, 2, evidenceRank("event X"))
 		assert.Equal(t, 1, evidenceRank("provisioning X"))
