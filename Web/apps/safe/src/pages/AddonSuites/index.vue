@@ -1,12 +1,6 @@
 <template>
-  <div class="flex items-end justify-between gap-4">
-    <div>
-      <el-text class="block textx-18 font-500" tag="b">Addon Suites</el-text>
-      <el-text type="info" size="small">
-        Data-plane services installed together on a set of clusters. Suites are managed outside the
-        console.
-      </el-text>
-    </div>
+  <div class="flex items-center justify-between gap-4">
+    <el-text class="block textx-18 font-500" tag="b">Addon Suites</el-text>
     <el-select
       v-model="clusterFilter"
       placeholder="All clusters"
