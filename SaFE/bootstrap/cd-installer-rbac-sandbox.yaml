@@ -1,0 +1,48 @@
+#
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+# Rights of the console deployment account (ServiceAccount default/primus-safe, see cd-installer-rbac.yaml)
+# in the namespace of the AgentSandbox control plane. upgrade.sh reads the identity client Secret that the
+# control plane Deployment names in IDENTITY_CLIENT_ID, and takes its client_id as the sandbox admission
+# actor, so a console deployment needs no sandbox_admission_actor in .env.
+#
+# install.sh, and upgrade.sh run by an administrator, apply it when the namespace agent-sandbox-system
+# exists. To apply it by hand with an administrator kubeconfig:
+#   kubectl apply -f SaFE/bootstrap/cd-installer-rbac-sandbox.yaml
+#
+# Adjust it when your install differs from the AgentSandbox defaults: the namespace is agent-sandbox-system,
+# the Deployment is agent-sandbox-controlplane and the identity client Secret is agent-sandbox-identity-client.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: primus-safe-cd-installer
+  namespace: agent-sandbox-system
+  labels:
+    app.kubernetes.io/part-of: primus-safe-cd
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["agent-sandbox-controlplane"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["agent-sandbox-identity-client"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: primus-safe-cd-installer
+  namespace: agent-sandbox-system
+  labels:
+    app.kubernetes.io/part-of: primus-safe-cd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: primus-safe-cd-installer
+subjects:
+  - kind: ServiceAccount
+    name: primus-safe
+    namespace: default

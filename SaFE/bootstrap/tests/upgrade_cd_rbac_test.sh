@@ -9,7 +9,8 @@
 #   - a console deployment (CALLED_BY_CD=true) stops before it changes the cluster when a
 #     ClusterRole, ClusterRoleBinding, admission policy or webhook configuration of the chart is
 #     missing or cannot be updated by the deployment account, and names those objects;
-#   - an administrator upgrade applies bootstrap/cd-installer-rbac.yaml after the chart;
+#   - an administrator upgrade applies bootstrap/cd-installer-rbac.yaml after the chart, and
+#     bootstrap/cd-installer-rbac-sandbox.yaml when the namespace agent-sandbox-system exists;
 #   - bootstrap/cd-installer-rbac.yaml lets the deployment account replace every CRD of the chart and
 #     update every admission policy and binding it renders.
 #
@@ -27,7 +28,8 @@ W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/bin" "$W/bootstrap" "$W/charts"
 cp -r "$SAFE_DIR/charts/primus-safe" "$SAFE_DIR/charts/primus-safe-cr" "$W/charts/"
-cp "$SAFE_DIR/bootstrap/upgrade.sh" "$SAFE_DIR/bootstrap/cd-installer-rbac.yaml" "$W/bootstrap/"
+cp "$SAFE_DIR/bootstrap/upgrade.sh" "$SAFE_DIR/bootstrap/cd-installer-rbac.yaml" \
+  "$SAFE_DIR/bootstrap/cd-installer-rbac-sandbox.yaml" "$W/bootstrap/"
 
 cat > "$W/bin/helm" <<'EOF'
 #!/bin/bash
@@ -118,12 +120,14 @@ refused() {
 }
 applied() { [[ $RC -eq 0 ]] && grep -q 'helm upgrade -i primus-safe ' "$FAKE_LOG"; }
 rbac_applied() { grep -q '^kubectl apply -f .*cd-installer-rbac.yaml' "$FAKE_LOG"; }
+sandbox_rbac_applied() { grep -q '^kubectl apply -f .*cd-installer-rbac-sandbox.yaml' "$FAKE_LOG"; }
 
 # 1. Console deployment, every cluster object present and updatable: applied, CD RBAC left alone.
 run_upgrade true "" ""
 expect "cd, objects present: applied" applied
 expect "cd, objects present: checks the rendered ClusterRoles" grep -q '^kubectl get clusterrole primus-safe-resource-manager' "$FAKE_LOG"
 expect "cd, objects present: does not apply cd-installer-rbac.yaml" bash -c '! grep -q cd-installer-rbac.yaml "$1"' _ "$FAKE_LOG"
+expect "cd, objects present: does not apply cd-installer-rbac-sandbox.yaml" bash -c '! grep -q cd-installer-rbac-sandbox.yaml "$1"' _ "$FAKE_LOG"
 
 # 2. A ClusterRole the chart adds does not exist yet: refused, named, with the administrator steps.
 run_upgrade true "clusterrole/primus-safe-resource-manager" ""
@@ -142,6 +146,12 @@ expect "admin: applied" applied
 expect "admin: applies cd-installer-rbac.yaml" rbac_applied
 expect "admin: applies it after the chart" bash -c 'grep -n "" "$1" | grep -E "helm upgrade -i primus-safe |cd-installer-rbac.yaml" | head -1 | grep -q "helm upgrade"' _ "$FAKE_LOG"
 expect "admin: no deployment-account check" bash -c '! grep -q "auth can-i" "$1"' _ "$FAKE_LOG"
+expect "admin: applies cd-installer-rbac-sandbox.yaml" sandbox_rbac_applied
+
+# 4b. Administrator upgrade without the AgentSandbox namespace: its deployment-account rights are not applied.
+run_upgrade false "namespace/agent-sandbox-system" ""
+expect "admin, no agent-sandbox-system: applied" applied
+expect "admin, no agent-sandbox-system: skips cd-installer-rbac-sandbox.yaml" bash -c '! grep -q cd-installer-rbac-sandbox.yaml "$1"' _ "$FAKE_LOG"
 
 # 5. One new CRD among CRDs that already exist: that file is created, the upgrade continues.
 run_upgrade true "" "" "amd.com_qos.yaml"

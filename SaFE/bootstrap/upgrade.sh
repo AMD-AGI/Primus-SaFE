@@ -1145,21 +1145,46 @@ write_post_training_values "primus-safe/.post-training-values.json"
 render_preflight "$values_yaml"
 
 # Client id of the sandbox control plane, the act.sub of the workload assertion: sandbox_admission_actor, else the
-# client_id of the control plane identity Secret agent-sandbox-system/agent-sandbox-identity-client. With an actor,
-# sandbox admission is on with the chart's assertion fields (charts/primus-safe/examples/agentsandbox-admission.yaml);
-# sandbox_admission_enabled=false turns it off. Without one, the Secret being absent, it stays off. A Secret that
-# cannot be read stops here, so an account without access never turns admission off. The key set URL and the issuer
+# value of the identity client Secret key that the control plane Deployment agent-sandbox-system/agent-sandbox-controlplane
+# names in IDENTITY_CLIENT_ID (agent-sandbox-identity-client and client_id when there is no such Deployment). With an
+# actor, sandbox admission is on with the chart's assertion fields (charts/primus-safe/examples/agentsandbox-admission.yaml);
+# sandbox_admission_enabled=false turns it off. Without one (no such Secret, a Deployment that names none, or a Secret
+# without that key, which prints a warning) it stays off. A Deployment or Secret that cannot be read stops here, so an account without access never turns admission off;
+# a console deployment reads them with the rights of cd-installer-rbac-sandbox.yaml. The key set URL and the issuer
 # are the cluster host and are not set here.
+
+# admission_read_failed <object> <error>: stops because <object> could not be read for the sandbox admission actor.
+admission_read_failed() {
+  echo "Error: cannot read $1 for the sandbox admission actor:" >&2
+  echo "$2" >&2
+  echo "Set sandbox_admission_actor in .env, or sandbox_admission_enabled=false to keep sandbox admission off." >&2
+  echo "A console deployment needs bootstrap/cd-installer-rbac-sandbox.yaml, applied by an administrator." >&2
+  exit 1
+}
+
 admission_actor="${sandbox_admission_actor:-}"
 if [[ -z "$admission_actor" && "${sandbox_admission_enabled:-}" != "false" ]]; then
-  if admission_out=$(kubectl -n agent-sandbox-system get secret agent-sandbox-identity-client \
-    -o go-template='{{if .data.client_id}}{{.data.client_id | base64decode}}{{end}}' 2>&1); then
-    admission_actor="$admission_out"
+  admission_secret="agent-sandbox-identity-client"
+  admission_key="client_id"
+  if admission_out=$(kubectl -n agent-sandbox-system get deployment agent-sandbox-controlplane -o go-template='{{range .spec.template.spec.containers}}{{range .env}}{{if eq .name "IDENTITY_CLIENT_ID"}}{{with .valueFrom}}{{with .secretKeyRef}}{{.name}} {{.key}}{{end}}{{end}}{{end}}{{end}}{{end}}' 2>&1); then
+    read -r admission_secret admission_key <<<"$admission_out" || true
   elif [[ "$admission_out" != *"(NotFound)"* ]]; then
-    echo "Error: cannot read agent-sandbox-system/agent-sandbox-identity-client for the sandbox admission actor:" >&2
-    echo "$admission_out" >&2
-    echo "Set sandbox_admission_actor in .env, or sandbox_admission_enabled=false to keep sandbox admission off" >&2
-    exit 1
+    admission_read_failed "agent-sandbox-system/agent-sandbox-controlplane" "$admission_out"
+  fi
+  if [[ -n "$admission_secret" && ! "$admission_key" =~ ^[-._A-Za-z0-9]+$ ]]; then
+    echo "Warning: IDENTITY_CLIENT_ID of agent-sandbox-system/agent-sandbox-controlplane names no Secret key; sandbox admission stays off" >&2
+    admission_secret=""
+  fi
+  if [[ -n "$admission_secret" ]]; then
+    if admission_out=$(kubectl -n agent-sandbox-system get secret "$admission_secret" \
+      -o go-template="{{with .data}}{{with index . \"$admission_key\"}}{{base64decode .}}{{end}}{{end}}" 2>&1); then
+      admission_actor="$admission_out"
+      if [[ -z "$admission_actor" ]]; then
+        echo "Warning: Secret agent-sandbox-system/$admission_secret has no $admission_key; sandbox admission stays off" >&2
+      fi
+    elif [[ "$admission_out" != *"(NotFound)"* ]]; then
+      admission_read_failed "agent-sandbox-system/$admission_secret" "$admission_out"
+    fi
   fi
 fi
 if [[ -n "$admission_actor" && ! "$admission_actor" =~ ^[A-Za-z0-9._:-]+$ ]]; then
@@ -1209,6 +1234,9 @@ rm -f "$values_yaml" "$AUTH_VALUES_FILE"
 # An administrator upgrade keeps the console deployment account in step with the chart.
 if [[ "${CALLED_BY_CD:-false}" != "true" ]]; then
   kubectl apply -f ../bootstrap/cd-installer-rbac.yaml
+  if kubectl get namespace agent-sandbox-system >/dev/null 2>&1; then
+    kubectl apply -f ../bootstrap/cd-installer-rbac-sandbox.yaml
+  fi
 fi
 sleep 10
 
