@@ -4059,33 +4059,6 @@ func TestSandboxDefaultTemplateReferencesNoSecret(t *testing.T) {
 	}
 }
 
-// TestSandboxEgressOnDemandEnv: a Sandbox off virtual-kubelet nodes, privileged or not,
-// gets EGRESS_ON_DEMAND=true on its main container unless the Workload sets it; a Sandbox
-// on a virtual-kubelet node does not get it.
-func TestSandboxEgressOnDemandEnv(t *testing.T) {
-	for name, tc := range map[string]struct {
-		mutate func(*v1.Workload)
-		want   string
-	}{
-		"default":         {mutate: func(*v1.Workload) {}, want: "true"},
-		"privileged":      {mutate: func(w *v1.Workload) { v1.SetAnnotation(w, v1.WorkloadPrivilegedAnnotation, v1.TrueStr) }, want: "true"},
-		"workload sets":   {mutate: func(w *v1.Workload) { w.Spec.Env[sandboxEgressOnDemandEnvName] = "false" }, want: "false"},
-		"virtual-kubelet": {mutate: externalSandbox},
-	} {
-		t.Run(name, func(t *testing.T) {
-			obj, err := renderAgentSandbox(t, tc.mutate)
-			assert.NilError(t, err)
-			entry, found := envByName(mainContainer(t, obj)["env"].([]interface{}))[sandboxEgressOnDemandEnvName]
-			if tc.want == "" {
-				assert.Assert(t, !found, "a virtual-kubelet Sandbox has %s", sandboxEgressOnDemandEnvName)
-				return
-			}
-			assert.Assert(t, found)
-			assert.Equal(t, entry["value"], tc.want)
-		})
-	}
-}
-
 func TestSigningSecretMountsOnlyOnTheInitContainer(t *testing.T) {
 	workload := &v1.Workload{}
 	workload.Name = "sbx-1"

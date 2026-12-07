@@ -65,7 +65,7 @@ func assertSandboxPodSecurity(t *testing.T, obj *unstructured.Unstructured, main
 }
 
 // assertSandboxPodSecurityWithoutEgress is assertSandboxPodSecurity for a Sandbox
-// without on-demand egress control.
+// whose main container has no command, so it gets no egress launcher.
 func assertSandboxPodSecurityWithoutEgress(t *testing.T, obj *unstructured.Unstructured, main string) {
 	t.Helper()
 	assertSandboxPodPosture(t, obj, main, false, false)
@@ -214,13 +214,11 @@ func TestSandboxPodSecurityReplacesTemplateCapabilities(t *testing.T) {
 	assert.Equal(t, runAsUser, int64(0), "the Pod's other securityContext fields are kept")
 }
 
-// With on-demand egress control, the egress launcher and NET_ADMIN and NET_RAW go to
-// the main container only, wherever it is in the list; a sidecar container and the
+// The egress launcher and NET_ADMIN and NET_RAW go to the main container only, wherever it is in the list; a sidecar container and the
 // init containers keep their command and the plain allow-list.
 func TestSandboxPodSecurityNetworkCapabilitiesOnMainContainerOnly(t *testing.T) {
 	w := &v1.Workload{}
 	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
-	w.Spec.Env = map[string]string{sandboxEgressOnDemandEnvName: v1.TrueStr}
 	v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
 	obj, spec := sandboxPodObject(t, w, map[string]interface{}{
 		"containers": []interface{}{
@@ -244,13 +242,12 @@ func TestSandboxPodSecurityNetworkCapabilitiesOnMainContainerOnly(t *testing.T) 
 	}
 }
 
-// The egress launcher and NET_ADMIN and NET_RAW follow EGRESS_ON_DEMAND on every
-// apply: applying twice prefixes the command once, and turning it off, running
-// privileged or having no command leaves the main container without either.
-func TestSandboxEgressLauncherFollowsEnv(t *testing.T) {
+// The egress launcher and NET_ADMIN and NET_RAW are set on every apply without
+// prefixing the command twice, and a privileged Sandbox or a main container without
+// a command gets neither.
+func TestSandboxEgressLauncherIsIdempotent(t *testing.T) {
 	w := &v1.Workload{}
 	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
-	w.Spec.Env = map[string]string{sandboxEgressOnDemandEnvName: v1.TrueStr}
 	v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
 	obj, spec := sandboxPodObject(t, w, map[string]interface{}{
 		"containers": []interface{}{map[string]interface{}{"name": "main", "command": []interface{}{"/bin/sh", "-c"}}},
@@ -267,13 +264,6 @@ func TestSandboxEgressLauncherFollowsEnv(t *testing.T) {
 		assert.DeepEqual(t, main()["command"], want)
 	}
 
-	w.Spec.Env[sandboxEgressOnDemandEnvName] = "false"
-	assert.NilError(t, applySandboxPodSecurity(obj, w, spec))
-	assertSandboxContainerSecurity(t, "main", main(), false)
-	assert.DeepEqual(t, main()["command"], []interface{}{"/bin/sh", "-c"})
-
-	w.Spec.Env[sandboxEgressOnDemandEnvName] = v1.TrueStr
-	assert.NilError(t, applySandboxPodSecurity(obj, w, spec))
 	v1.SetAnnotation(w, v1.WorkloadPrivilegedAnnotation, v1.TrueStr)
 	assert.NilError(t, applySandboxPodSecurity(obj, w, spec))
 	assert.DeepEqual(t, main()["command"], []interface{}{"/bin/sh", "-c"})
@@ -557,7 +547,6 @@ func TestSandboxPodSecurityEnforceFollowsBackend(t *testing.T) {
 	assertVirtualKubeletSandboxPodSecurity(t, obj)
 
 	w.Status.ExternalExecution = nil
-	injectSandboxEgressOnDemand(w)
 	assert.NilError(t, enforceSandboxPodSecurity(obj, w, rt))
 	assertSandboxPodSecurity(t, obj, v1.GetMainContainer(w))
 }

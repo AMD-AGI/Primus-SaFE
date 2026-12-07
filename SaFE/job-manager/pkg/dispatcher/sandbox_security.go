@@ -7,7 +7,6 @@ package dispatcher
 
 import (
 	"fmt"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -29,15 +28,15 @@ var sandboxCapabilities = []interface{}{
 	"NET_BIND_SERVICE", "SETGID", "SETUID",
 }
 
-// sandboxMainContainerCapabilities is what the main container of a Sandbox with
-// on-demand egress control keeps on top of sandboxCapabilities. Its command runs
+// sandboxMainContainerCapabilities is what the main container of an unprivileged
+// Sandbox off virtual-kubelet nodes keeps on top of sandboxCapabilities. Its command runs
 // through the envd egress launcher (sandboxEgressLauncher), which leaves NET_ADMIN and
 // NET_RAW only to a helper that changes the outbound traffic rules and drops both
 // before it starts the container's program.
 var sandboxMainContainerCapabilities = []interface{}{"NET_ADMIN", "NET_RAW"}
 
-// sandboxEgressLauncher prefixes the main container command of a Sandbox with
-// on-demand egress control.
+// sandboxEgressLauncher prefixes the main container command of an unprivileged
+// Sandbox off virtual-kubelet nodes.
 var sandboxEgressLauncher = []interface{}{envdBinMount + "/envd", "--egress-launch", "--"}
 
 // SandboxPrivilegedPodLabel marks a privileged Sandbox Pod. The sandbox-pod-guardrails
@@ -161,11 +160,10 @@ func removeSandboxPodSeccomp(obj *unstructured.Unstructured, seccompPath []strin
 
 // hardenSandboxContainers sets the container-level part of applySandboxPodSecurity
 // on one container list. A missing list is a no-op. Each container drops ALL and adds
-// sandboxCapabilities. When the Workload turns on on-demand egress control, the main
-// container of an unprivileged Sandbox off virtual-kubelet nodes also adds
-// sandboxMainContainerCapabilities and its command is prefixed with
-// sandboxEgressLauncher; otherwise any such prefix is removed. On a virtual-kubelet
-// node the containers carry no capabilities at all instead.
+// sandboxCapabilities. The main container of an unprivileged Sandbox off
+// virtual-kubelet nodes also adds sandboxMainContainerCapabilities and its command is
+// prefixed with sandboxEgressLauncher; otherwise any such prefix is removed. On a
+// virtual-kubelet node the containers carry no capabilities at all instead.
 // Privileged containers run privileged with privilege escalation and no capabilities field.
 func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Workload,
 	resourceSpec *v1.ResourceSpec, field string, onVirtualKubelet, privileged bool) error {
@@ -181,8 +179,7 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 	if field == "containers" {
 		mainContainer = commonworkload.GetMainContainer(workload, workload.SpecKind(), 0)
 	}
-	egressOnDemand := !onVirtualKubelet && !privileged &&
-		strings.EqualFold(workload.GetEnv(sandboxEgressOnDemandEnvName), v1.TrueStr)
+	egressControl := !onVirtualKubelet && !privileged
 	for i := range containers {
 		container, ok := containers[i].(map[string]interface{})
 		if !ok {
@@ -190,7 +187,7 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 		}
 		launched := false
 		if mainContainer != "" && container["name"] == mainContainer {
-			launched = setSandboxEgressLauncher(container, egressOnDemand)
+			launched = setSandboxEgressLauncher(container, egressControl)
 		}
 		sc, _ := container["securityContext"].(map[string]interface{})
 		if sc == nil {
