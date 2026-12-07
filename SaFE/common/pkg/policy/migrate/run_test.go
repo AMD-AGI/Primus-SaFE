@@ -275,7 +275,7 @@ func TestPlanRuntimeOnlyConfig(t *testing.T) {
 	notes := strings.Join(plan.Results[0].Notes, "; ")
 	assert.Contains(t, notes, "maxRuntime[Train]=30: below 60, raised to it")
 	assert.Contains(t, notes, "maxRuntime[Infer]=3888000: above 2592000, no ceiling")
-	assert.Contains(t, notes, "keeps the bindings of cluster-c1")
+	assert.Contains(t, notes, "keeps a copy of the bindings of cluster-c1; later changes to it no longer reach this workspace")
 	require.Len(t, plan.Policies, 2)
 	values := map[int]bool{}
 	for _, p := range plan.Policies {
@@ -290,5 +290,43 @@ func TestPlanRuntimeOnlyConfig(t *testing.T) {
 		assert.Contains(t, cfg.Spec.AllOf.Default, "cl-lowutil", name)
 		assert.Equal(t, []string{"cl-exempt"}, cfg.Spec.OneOf.Default, name)
 		assert.NotEmpty(t, v1.GetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation), name)
+	}
+}
+
+// TestPlanKeepsQosMaxRuntimeNextToPolicyCeilings verifies that the timeout ceilings stay in the
+// Qos where moving them would combine them with policies that already set maxRuntime.
+func TestPlanKeepsQosMaxRuntimeNextToPolicyCeilings(t *testing.T) {
+	train := map[string]int{string(v1.TrainScope): 7200}
+	b := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "uid-b"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	d := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "d", UID: "uid-d"}, Spec: v1.WorkspaceSpec{Cluster: "c2"}}
+	oneHour := 3600
+	ptHour := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "pt-1h"}, Spec: v1.PolicySpec{
+		WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: &oneHour}}}
+	cluster := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "cluster-c1"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetCluster, Name: "c1"},
+			AllOf: &v1.PolicyBindings{Default: []string{"pt-1h"}}}}
+	own := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-d"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "d"},
+			OneOf: &v1.PolicyBindings{Default: []string{"pt-1h"}}}}
+	c := runClient(t, b, d, ptHour, cluster, own,
+		&v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "b"}, Spec: v1.QosSpec{MaxRuntime: train}},
+		&v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "d"}, Spec: v1.QosSpec{MaxRuntime: train}})
+	ctx := context.Background()
+
+	plan, err := NewPlan(ctx, c, Options{MaxRuntime: true})
+	require.NoError(t, err)
+	require.Len(t, plan.Results, 2)
+	for i, config := range []string{"cluster-c1", "workspace-d"} {
+		assert.Equal(t, "skip", plan.Results[i].Action)
+		assert.Contains(t, plan.Results[i].Notes, "maxRuntime kept in the Qos: "+config+
+			" binds pt-1h, which set maxRuntime and would change the timeout ceilings; move them by hand")
+	}
+	assert.Empty(t, plan.Policies)
+	assert.Empty(t, plan.Create)
+	assert.Empty(t, plan.Update)
+	diffs, err := Compare(ctx, c, true)
+	require.NoError(t, err)
+	for _, diff := range diffs {
+		assert.NotEqual(t, policy.RuleMaxRuntime, diff.Rule)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -130,6 +131,24 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 		}
 		return r.Error == ""
 	}
+	// setsRuntime returns the named policies that set maxRuntime.
+	setsRuntime := func(names ...[]string) []string {
+		var found []string
+		for _, list := range names {
+			for _, name := range list {
+				if p := existingPolicies[name]; p != nil && p.Spec.Rules.MaxRuntime != nil {
+					found = append(found, name)
+				}
+			}
+		}
+		return found
+	}
+	// keepRuntime leaves the timeout ceilings of a workspace in its Qos when moving them would
+	// combine them with policies that already set maxRuntime and so change them.
+	keepRuntime := func(r *Result, config string, names []string) {
+		r.Notes = append(r.Notes, fmt.Sprintf("maxRuntime kept in the Qos: %s binds %s, which set maxRuntime "+
+			"and would change the timeout ceilings; move them by hand", config, strings.Join(names, ", ")))
+	}
 	for i := range workspaces.Items {
 		ws := &workspaces.Items[i]
 		if !ws.GetDeletionTimestamp().IsZero() {
@@ -158,6 +177,12 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 			if names := clusterDefault(ws); madeByMigration(cfg, names) && AttachDefault(updated, names...) {
 				r.Policies, changed = names, true
 			}
+			if moveRuntime && v1.GetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation) == "" && legacyRuntime {
+				if bound := setsRuntime(boundNames(cfg)...); len(bound) > 0 {
+					keepRuntime(r, cfg.Name, bound)
+					moveRuntime = false
+				}
+			}
 			if moveRuntime && v1.GetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation) == "" {
 				if !add(r, runtime) {
 					r.Action = "skip"
@@ -181,6 +206,14 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 		made, notes := PhaseA(ws)
 		r.Notes = append(r.Notes, notes...)
 		onlyRuntime := len(made) == 0 && moveRuntime && legacyRuntime
+		inherited := clusterBindings(existingConfigs, ws)
+		if onlyRuntime && inherited != nil {
+			if bound := setsRuntime(inherited.allOf, inherited.oneOf); len(bound) > 0 {
+				keepRuntime(r, inherited.config, bound)
+				r.Action = "skip"
+				continue
+			}
+		}
 		made = append(made, runtime...)
 		if len(made) == 0 && !onlyRuntime {
 			r.Action = "skip"
@@ -199,8 +232,9 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 		cfg := NewWorkspaceConfig(ws, r.Policies)
 		if onlyRuntime {
 			// The workspace fell back to its cluster's config, so its own config keeps those bindings.
-			if inherited := clusterBindings(existingConfigs, ws); inherited != nil {
-				r.Notes = append(r.Notes, "keeps the bindings of "+inherited.config)
+			if inherited != nil {
+				r.Notes = append(r.Notes, "keeps a copy of the bindings of "+inherited.config+
+					"; later changes to it no longer reach this workspace")
 				AttachDefault(cfg, inherited.allOf...)
 				if len(inherited.oneOf) > 0 {
 					cfg.Spec.OneOf = &v1.PolicyBindings{Default: slices.Clone(inherited.oneOf)}
@@ -242,6 +276,24 @@ func clusterBindings(configs map[string]*v1.PolicyConfig, ws *v1.Workspace) *inh
 		b.oneOf = cfg.Spec.OneOf.Default
 	}
 	return b
+}
+
+// defaultBindings returns the policy names bound at every level of a config.
+func boundNames(cfg *v1.PolicyConfig) [][]string {
+	var names [][]string
+	for _, b := range []*v1.PolicyBindings{cfg.Spec.AllOf, cfg.Spec.OneOf} {
+		if b == nil {
+			continue
+		}
+		names = append(names, b.Default)
+		for _, key := range slices.Sorted(maps.Keys(b.Teams)) {
+			names = append(names, b.Teams[key])
+		}
+		for _, key := range slices.Sorted(maps.Keys(b.Users)) {
+			names = append(names, b.Users[key])
+		}
+	}
+	return names
 }
 
 // madeByMigration reports whether a config binds only migrated policies and the given cluster

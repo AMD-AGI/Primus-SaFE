@@ -572,6 +572,7 @@ func DeleteClusterSeries(cluster string) {
 	LowUtilDetectedTotal.DeletePartialMatch(labels)
 	LowUtilStoppedTotal.DeletePartialMatch(labels)
 	LowUtilSkippedNoDataTotal.DeletePartialMatch(labels)
+	LowUtilEvaluatedTotal.DeletePartialMatch(labels)
 	LowUtilClusterSkippedTotal.DeletePartialMatch(labels)
 	deleteClusterClientInfo(cluster)
 	ClusterClientValid.DeletePartialMatch(labels)

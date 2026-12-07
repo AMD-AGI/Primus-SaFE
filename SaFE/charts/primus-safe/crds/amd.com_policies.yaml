@@ -137,8 +137,9 @@ spec:
                         type: string
                     type: object
                   maxRuntime:
-                    description: Timeout ceiling in seconds, 60 to 2592000. -1 always
-                      passes.
+                    description: |-
+                      Timeout ceiling in seconds, 60 to 2592000. -1 always passes. Accepted once
+                      workload.policy_max_runtime_enable is on.
                     type: integer
                   teamMaxResources:
                     description: |-

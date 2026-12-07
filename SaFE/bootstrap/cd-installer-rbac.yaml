@@ -117,6 +117,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
+  # upgrade.sh prints the report of the policy-migrate Job with kubectl logs.
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
   # The pre-install/pre-upgrade hook Role and RoleBinding secret-manager. This account holds every
   # right that Role grants, so it may create and bind it without escalate or bind.
   - apiGroups: ["rbac.authorization.k8s.io"]

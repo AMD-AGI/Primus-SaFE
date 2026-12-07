@@ -142,6 +142,27 @@ webhooks:
   sideEffects: None
 - admissionReviewVersions:
   - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
+      path: /mutate-amd-primus-safe-v1-policyconfig
+  failurePolicy: Fail
+  name: mpolicyconfig.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - policyconfigs
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
   clientConfig:
     service:
       name: {{ .Release.Name }}-webhooks
@@ -222,27 +243,6 @@ webhooks:
     - UPDATE
     resources:
     - workloads
-  sideEffects: None
-- admissionReviewVersions:
-  - v1
-  - v1beta1
-  clientConfig:
-    service:
-      name: {{ .Release.Name }}-webhooks
-      namespace: {{ .Release.Namespace }}
-      path: /mutate-amd-primus-safe-v1-policyconfig
-  failurePolicy: Fail
-  name: mpolicyconfig.kb.io
-  rules:
-  - apiGroups:
-    - amd.com
-    apiVersions:
-    - v1
-    operations:
-    - CREATE
-    - UPDATE
-    resources:
-    - policyconfigs
   sideEffects: None
 - admissionReviewVersions:
   - v1
@@ -446,6 +446,49 @@ webhooks:
   sideEffects: None
 - admissionReviewVersions:
   - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
+      path: /validate-amd-primus-safe-v1-policy
+  failurePolicy: Fail
+  name: vpolicy.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - policies
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
+      path: /validate-amd-primus-safe-v1-policyconfig
+  failurePolicy: Fail
+  name: vpolicyconfig.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - policyconfigs
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
   clientConfig:
     service:
       name: {{ .Release.Name }}-webhooks
@@ -526,49 +569,6 @@ webhooks:
     - UPDATE
     resources:
     - workloads
-  sideEffects: None
-- admissionReviewVersions:
-  - v1
-  - v1beta1
-  clientConfig:
-    service:
-      name: {{ .Release.Name }}-webhooks
-      namespace: {{ .Release.Namespace }}
-      path: /validate-amd-primus-safe-v1-policy
-  failurePolicy: Fail
-  name: vpolicy.kb.io
-  rules:
-  - apiGroups:
-    - amd.com
-    apiVersions:
-    - v1
-    operations:
-    - CREATE
-    - UPDATE
-    - DELETE
-    resources:
-    - policies
-  sideEffects: None
-- admissionReviewVersions:
-  - v1
-  - v1beta1
-  clientConfig:
-    service:
-      name: {{ .Release.Name }}-webhooks
-      namespace: {{ .Release.Namespace }}
-      path: /validate-amd-primus-safe-v1-policyconfig
-  failurePolicy: Fail
-  name: vpolicyconfig.kb.io
-  rules:
-  - apiGroups:
-    - amd.com
-    apiVersions:
-    - v1
-    operations:
-    - CREATE
-    - UPDATE
-    resources:
-    - policyconfigs
   sideEffects: None
 - admissionReviewVersions:
   - v1

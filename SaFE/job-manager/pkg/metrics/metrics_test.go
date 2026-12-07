@@ -221,15 +221,16 @@ func TestSetClusterClientNeverLeavesClusterWithoutInfo(t *testing.T) {
 func TestDeleteClusterSeriesRemovesEveryClusterSeries(t *testing.T) {
 	const cluster = "cluster-gone-all"
 	DispatchTotal.WithLabelValues(cluster, "success").Inc()
-	LowUtilDetectedTotal.WithLabelValues(cluster).Inc()
-	LowUtilStoppedTotal.WithLabelValues(cluster).Inc()
-	LowUtilSkippedNoDataTotal.WithLabelValues(cluster).Inc()
+	LowUtilDetectedTotal.WithLabelValues(cluster, "ws1").Inc()
+	LowUtilStoppedTotal.WithLabelValues(cluster, "ws1").Inc()
+	LowUtilSkippedNoDataTotal.WithLabelValues(cluster, "ws1").Inc()
+	LowUtilEvaluatedTotal.WithLabelValues(cluster, "ws1", "cluster.kind").Inc()
 	LowUtilClusterSkippedTotal.WithLabelValues(cluster, "error").Inc()
 	DeleteClusterSeries(cluster)
 	labels := prometheus.Labels{"cluster": cluster}
 	for name, v := range map[string]*prometheus.CounterVec{
 		"dispatch": DispatchTotal, "detected": LowUtilDetectedTotal, "stopped": LowUtilStoppedTotal,
-		"no_data": LowUtilSkippedNoDataTotal, "skipped": LowUtilClusterSkippedTotal,
+		"no_data": LowUtilSkippedNoDataTotal, "evaluated": LowUtilEvaluatedTotal, "skipped": LowUtilClusterSkippedTotal,
 	} {
 		if n := v.DeletePartialMatch(labels); n != 0 {
 			t.Errorf("%s: %d series left", name, n)

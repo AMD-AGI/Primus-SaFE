@@ -16,7 +16,8 @@ type PolicyRulesApplyConfiguration struct {
 	LowUtilization *LowUtilizationPolicyApplyConfiguration `json:"lowUtilization,omitempty"`
 	// Sandbox idle timeout as a duration of at least 1m, e.g. 2h. "-1" means no idle timeout.
 	IdleTime *string `json:"idleTime,omitempty"`
-	// Timeout ceiling in seconds, 60 to 2592000. -1 always passes.
+	// Timeout ceiling in seconds, 60 to 2592000. -1 always passes. Accepted once
+	// workload.policy_max_runtime_enable is on.
 	MaxRuntime *int `json:"maxRuntime,omitempty"`
 	// Ceiling of one user, summed over the user's workloads in the workspace. Each field is a
 	// quantity, or "-1" which always passes.

@@ -31,8 +31,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
-	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 )
 
 const (
@@ -197,12 +196,11 @@ func (v *WorkloadValidator) checkRuntimeExtension(ctx context.Context, claims *i
 	if oldWorkload != nil && runtimeSeconds(workload) <= runtimeSeconds(oldWorkload) {
 		return nil
 	}
-	limits, err := commonqos.Ceiling(ctx, v.Client, v1.GetUserId(workload), workload.Spec.Workspace,
-		string(commonworkload.GetScope(workload)))
+	ceiling, _, err := commonpolicy.RuntimeCeiling(ctx, v.Client, v1.GetUserId(workload), workload.Spec.Workspace,
+		workload.SpecKind())
 	if err != nil {
 		return err
 	}
-	ceiling := limits.RuntimeSeconds
 	if ceiling <= 0 || (!isUnlimitedRuntime(workload) && workload.GetTimeout() <= ceiling) {
 		return nil
 	}
