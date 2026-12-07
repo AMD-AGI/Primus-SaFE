@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
+	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -23,11 +24,28 @@ import (
 )
 
 const (
-	// stopEventReason is the reason of the event written on a pod of a workload that SaFE stopped.
+	// stopEventReason is the reason of the event written on a pod of a workload that SaFE stopped for a stop
+	// reason without its own event reason.
 	stopEventReason = "WorkloadStopped"
 	// stopEventComponent is the reporting component of those events.
 	stopEventComponent = "primus-safe-job-manager"
 )
+
+// stopEventReasons maps a stop reason to the reason of its stop events.
+var stopEventReasons = map[jobutils.StopReason]string{
+	jobutils.StopReasonLowUtilization: "LowUtilizationReclaimed",
+	jobutils.StopReasonTimeout:        "TimedOut",
+	jobutils.StopReasonManual:         "StoppedByUser",
+	jobutils.StopReasonOwnerCascade:   "OwnerEnded",
+}
+
+// eventReasonOf returns the event reason of a stop reason, or stopEventReason for one without its own.
+func eventReasonOf(reason string) string {
+	if eventReason, ok := stopEventReasons[jobutils.StopReason(reason)]; ok {
+		return eventReason
+	}
+	return stopEventReason
+}
 
 // stopEventsTimeout bounds the whole recording of the stop events of one workload, so that a stalled
 // request cannot hold the deletion. It is a variable so that tests can shorten it.
@@ -61,7 +79,7 @@ func (r *SchedulerReconciler) recordStopEvents(ctx context.Context, clientSets *
 		message += ": " + cond.Message
 	}
 	for i := range pods.Items {
-		event := newStopEvent(&pods.Items[i], message)
+		event := newStopEvent(&pods.Items[i], eventReasonOf(reason), message)
 		_, err = clientSet.CoreV1().Events(event.Namespace).Create(ctx, event, metav1.CreateOptions{})
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			klog.ErrorS(err, "failed to record the stop reason on a pod",
@@ -86,7 +104,7 @@ func (r *SchedulerReconciler) recordChildStopEvents(ctx context.Context, child *
 
 // newStopEvent returns the event of a pod that SaFE stops. Its name follows the pod and its uid, so writing
 // it again for the same pod is refused as already existing.
-func newStopEvent(pod *corev1.Pod, message string) *corev1.Event {
+func newStopEvent(pod *corev1.Pod, reason, message string) *corev1.Event {
 	uid := strings.ReplaceAll(string(pod.UID), "-", "")
 	if len(uid) > 12 {
 		uid = uid[:12]
@@ -102,7 +120,7 @@ func newStopEvent(pod *corev1.Pod, message string) *corev1.Event {
 			UID:        pod.UID,
 		},
 		Type:           corev1.EventTypeNormal,
-		Reason:         stopEventReason,
+		Reason:         reason,
 		Message:        message,
 		Source:         corev1.EventSource{Component: stopEventComponent},
 		FirstTimestamp: now,
