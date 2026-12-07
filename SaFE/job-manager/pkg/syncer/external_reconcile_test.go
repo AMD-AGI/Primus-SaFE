@@ -17,14 +17,17 @@ import (
 	"github.com/spf13/viper"
 	"gotest.tools/assert"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	apitypes "k8s.io/apimachinery/pkg/types"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -95,6 +98,7 @@ func clusterWorkload(name, cluster, workspace string, records ...v1.WorkloadPod)
 	w.Spec.Workspace = workspace
 	w.Status.Phase = v1.WorkloadRunning
 	w.Status.Pods = records
+	v1.SetAnnotation(w, v1.WorkloadDispatchedAnnotation, reconcileT0.Add(-time.Hour).Format(time.RFC3339))
 	return w
 }
 
@@ -362,7 +366,7 @@ func TestExternalReconcileTellsEarlierRunsApart(t *testing.T) {
 func TestExternalReconcileReadsRecordsFromDB(t *testing.T) {
 	const cluster = "cluster-db"
 	live := clusterWorkload("workload-live", cluster, "team-a")
-	live.Annotations = map[string]string{v1.WorkloadStatusOffloadAnnotation: v1.TrueStr}
+	v1.SetAnnotation(live, v1.WorkloadStatusOffloadAnnotation, v1.TrueStr)
 	env := newReconcileEnv(t, cluster,
 		[]ctrlclient.Object{clusterWorkspace("team-a", cluster, true), live},
 		dataPod("pod-1", "team-a", "workload-live", corev1.PodRunning),
@@ -425,6 +429,148 @@ func TestExternalReconcileFailedPassKeepsLastValues(t *testing.T) {
 	assert.Equal(t, gaugeValue(jmmetrics.ExternalBudgetGPU, cluster, "team-a", jmmetrics.BudgetRunning), 0.0)
 	assert.Equal(t, gaugeValue(jmmetrics.ExternalDataplanePods, cluster, "team-a", "Running"), 0.0)
 	assert.Equal(t, gaugeValue(jmmetrics.ExternalReconcileLastSuccess, cluster), float64(env.now.Unix()))
+}
+
+// A pod the syncer keeps no record of is not missing in SaFE: one of a
+// workload not dispatched yet, and an earlier RayJob head or submitter pod
+// whose slot holds the record of its successor. A RayJob worker pod without
+// a record is still missing.
+func TestExternalReconcileSkipsPodsWithoutRecordKept(t *testing.T) {
+	const cluster = "cluster-norecord"
+	pending := clusterWorkload("workload-pending", cluster, "team-a")
+	delete(pending.Annotations, v1.WorkloadDispatchedAnnotation)
+	ray := clusterWorkload("workload-ray", cluster, "team-a",
+		v1.WorkloadPod{PodId: "ray-head-new", PodUid: "ray-head-new-uid", Phase: corev1.PodRunning},
+		v1.WorkloadPod{PodId: "ray-submit-new", PodUid: "ray-submit-new-uid", Phase: corev1.PodRunning})
+	ray.Spec.GroupVersionKind.Kind = common.RayJobKind
+	env := newReconcileEnv(t, cluster,
+		[]ctrlclient.Object{clusterWorkspace("team-a", cluster, true), pending, ray},
+		dataPod("pod-early", "team-a", "workload-pending", corev1.PodPending),
+		dataPod("ray-head-new", "team-a", "workload-ray", corev1.PodRunning),
+		dataPod("ray-head-old", "team-a", "workload-ray", corev1.PodFailed),
+		dataPod("ray-submit-new", "team-a", "workload-ray", corev1.PodRunning),
+		dataPod("ray-submit-old", "team-a", "workload-ray", corev1.PodFailed),
+		dataPod("ray-worker-group-a", "team-a", "workload-ray", corev1.PodRunning),
+	)
+	env.e.runOnce(context.Background())
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalPodStateMismatch, cluster, "team-a", jmmetrics.MismatchMissingInSafe), 1.0)
+}
+
+// A forbidden optional list does not stop the pass: it is taken as empty and
+// reported unavailable. Any other error of it still fails the pass, which is
+// counted by stage and reason.
+func TestExternalReconcileOptionalListForbidden(t *testing.T) {
+	const cluster = "cluster-forbidden"
+	jmmetrics.DeleteExternalReconcileSeries(cluster)
+	live := clusterWorkload("workload-live", cluster, "team-a",
+		v1.WorkloadPod{PodId: "pod-1", PodUid: "pod-1-uid", Phase: corev1.PodRunning})
+	env := newReconcileEnv(t, cluster,
+		[]ctrlclient.Object{clusterWorkspace("team-a", cluster, true), live},
+		dataPod("pod-1", "team-a", "workload-live", corev1.PodRunning, withGPU(8)),
+	)
+	forbidden := func(resource string) error {
+		return apierrors.NewForbidden(schema.GroupResource{Resource: resource}, "", errors.New("denied"))
+	}
+	env.cs.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, forbidden("nodes")
+	})
+	env.prErr = forbidden("provisioningrequests")
+	env.e.runOnce(context.Background())
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalReconcileLastSuccess, cluster), float64(reconcileT0.Unix()))
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalBudgetGPU, cluster, "team-a", jmmetrics.BudgetWaiting), 8.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalReconcileListUnavailable, cluster, jmmetrics.ListNodes), 1.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalReconcileListUnavailable, cluster, jmmetrics.ListProvisioningRequests), 1.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalReconcileListUnavailable, cluster, jmmetrics.ListPodTemplates), 0.0)
+
+	// An API the cluster does not serve is no objects, not unavailable.
+	env.prErr = apierrors.NewNotFound(schema.GroupResource{Resource: "provisioningrequests"}, "")
+	env.now = reconcileT0.Add(time.Minute)
+	env.e.runOnce(context.Background())
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalReconcileLastSuccess, cluster), float64(env.now.Unix()))
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalReconcileListUnavailable, cluster, jmmetrics.ListProvisioningRequests), 0.0)
+
+	env.prErr = errors.New("connection refused")
+	env.now = reconcileT0.Add(2 * time.Minute)
+	env.e.runOnce(context.Background())
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalReconcileLastSuccess, cluster), float64(reconcileT0.Add(time.Minute).Unix()))
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ExternalReconcileFailuresTotal.WithLabelValues(
+		cluster, jmmetrics.StageDataplane, jmmetrics.ReasonError)), 1.0)
+}
+
+// The lists and the reads of the workload records each have a budget of
+// their own: a pass whose two stages each take most of a budget publishes. A
+// stage that runs out of its budget is counted as a timeout of that stage.
+func TestExternalReconcileStagesHaveTheirOwnBudget(t *testing.T) {
+	const cluster = "cluster-budget"
+	jmmetrics.DeleteExternalReconcileSeries(cluster)
+	live := clusterWorkload("workload-live", cluster, "team-a",
+		v1.WorkloadPod{PodId: "pod-1", PodUid: "pod-1-uid", Phase: corev1.PodRunning})
+	env := newReconcileEnv(t, cluster,
+		[]ctrlclient.Object{clusterWorkspace("team-a", cluster, true), live},
+		dataPod("pod-1", "team-a", "workload-live", corev1.PodRunning),
+	)
+	const budget, stage = 400 * time.Millisecond, 250 * time.Millisecond
+	env.e.listTimeout, env.e.recordsTimeout = budget, budget
+	env.cs.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		time.Sleep(stage)
+		return false, nil, nil
+	})
+	recordsDelay := stage
+	env.e.r.Client = interceptor.NewClient(env.admin.(ctrlclient.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c ctrlclient.WithWatch, list ctrlclient.ObjectList, opts ...ctrlclient.ListOption) error {
+			if _, ok := list.(*v1.WorkloadList); ok {
+				select {
+				case <-time.After(recordsDelay):
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	env.e.runOnce(context.Background())
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalReconcileLastSuccess, cluster), float64(reconcileT0.Unix()))
+
+	recordsDelay = 2 * budget
+	env.now = reconcileT0.Add(time.Minute)
+	env.e.runOnce(context.Background())
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalReconcileLastSuccess, cluster), float64(reconcileT0.Unix()))
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ExternalReconcileFailuresTotal.WithLabelValues(
+		cluster, jmmetrics.StageRecords, jmmetrics.ReasonTimeout)), 1.0)
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.ExternalReconcileFailuresTotal.WithLabelValues(
+		cluster, jmmetrics.StageDataplane, jmmetrics.ReasonTimeout)), 0.0)
+}
+
+// Only the pods of the external workspaces are kept, and only their workloads
+// are read; a workload pod of another workspace still keeps its node busy.
+func TestExternalReconcileKeepsOnlyExternalPods(t *testing.T) {
+	const cluster = "cluster-mixed"
+	live := clusterWorkload("workload-live", cluster, "team-a",
+		v1.WorkloadPod{PodId: "pod-1", PodUid: "pod-1-uid", Phase: corev1.PodRunning})
+	env := newReconcileEnv(t, cluster,
+		[]ctrlclient.Object{
+			clusterWorkspace("team-a", cluster, true), clusterWorkspace("team-b", cluster, false), live,
+			clusterWorkload("workload-b", cluster, "team-b"),
+		},
+		dataPod("pod-1", "team-a", "workload-live", corev1.PodRunning),
+		dataPod("pod-b", "team-b", "workload-b", corev1.PodRunning, onNode("vk-node-1")),
+		virtualNode("vk-node-1", "team-a", reconcileT0.Add(-time.Hour)),
+	)
+	objs, err := env.e.listDataPlane(context.Background(), mustClientSets(t, env, cluster),
+		map[string]struct{}{"team-a": {}})
+	assert.NilError(t, err)
+	assert.Equal(t, len(objs.pods), 1)
+	assert.Equal(t, objs.pods[0].Name, "pod-1")
+
+	env.e.runOnce(context.Background())
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalIdleNodes, cluster, "team-a"), 0.0)
+}
+
+func mustClientSets(t *testing.T, env *reconcileEnv, cluster string) *ClusterClientSets {
+	t.Helper()
+	clientSets, err := GetClusterClientSets(env.e.r.clusterClientSets, cluster)
+	assert.NilError(t, err)
+	return clientSets
 }
 
 // A workspace that is no longer external takes its series with it, and so

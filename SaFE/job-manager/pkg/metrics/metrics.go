@@ -175,6 +175,22 @@ var (
 		Help: "Unix time of the last successful reconciliation of an external cluster.",
 	}, []string{"cluster"})
 
+	// ExternalReconcileFailuresTotal counts the reconciliation passes of an
+	// external cluster that published nothing, by the stage that failed
+	// (dataplane lists or workload records) and why (timeout or error).
+	ExternalReconcileFailuresTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_external_reconcile_failures_total",
+		Help: "Reconciliation passes of an external cluster that published nothing, by stage and reason.",
+	}, []string{"cluster", "stage", "reason"})
+
+	// ExternalReconcileListUnavailable is 1 for a list of the last successful
+	// pass that the client of the cluster may not read: the pass took it as
+	// empty, so the series drawn from it read zero.
+	ExternalReconcileListUnavailable = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_reconcile_list_unavailable",
+		Help: "1 when the last successful reconciliation of an external cluster could not read a list (forbidden) and took it as empty.",
+	}, []string{"cluster", "resource"})
+
 	// ExternalDataplanePods counts the workload pods an external cluster holds,
 	// as listed from its apiserver.
 	ExternalDataplanePods = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -239,11 +255,30 @@ const (
 	BudgetWaiting = "waiting"
 )
 
+// Values of the resource label of safe_external_reconcile_list_unavailable:
+// the lists a pass can do without.
+const (
+	ListNodes                = "nodes"
+	ListPodTemplates         = "podtemplates"
+	ListProvisioningRequests = "provisioningrequests"
+)
+
+// Values of the stage and reason labels of safe_external_reconcile_failures_total.
+const (
+	StageDataplane = "dataplane"
+	StageRecords   = "records"
+	ReasonTimeout  = "timeout"
+	ReasonError    = "error"
+)
+
 var (
-	mismatchKinds = []string{MismatchMissingInSafe, MismatchMissingInVK, MismatchPhaseDiff}
-	orphanKinds   = []string{OrphanPod, OrphanProvisioningRequest, OrphanPodTemplate}
-	budgetStates  = []string{BudgetRunning, BudgetWaiting}
-	podPhases     = []string{"Pending", "Running", "Succeeded", "Failed", "Unknown"}
+	mismatchKinds  = []string{MismatchMissingInSafe, MismatchMissingInVK, MismatchPhaseDiff}
+	orphanKinds    = []string{OrphanPod, OrphanProvisioningRequest, OrphanPodTemplate}
+	budgetStates   = []string{BudgetRunning, BudgetWaiting}
+	podPhases      = []string{"Pending", "Running", "Succeeded", "Failed", "Unknown"}
+	optionalLists  = []string{ListNodes, ListPodTemplates, ListProvisioningRequests}
+	failureStages  = []string{StageDataplane, StageRecords}
+	failureReasons = []string{ReasonTimeout, ReasonError}
 )
 
 // PodPhaseLabel bounds a pod phase to the five phases Kubernetes defines; an
@@ -269,17 +304,20 @@ type ExternalWorkspaceReport struct {
 }
 
 // ExternalClusterReport is what one reconciliation pass found for one external
-// cluster: a report per external workspace, and the orphans by kind.
+// cluster: a report per external workspace, the orphans by kind, and the
+// optional lists it could not read.
 type ExternalClusterReport struct {
-	Workspaces map[string]*ExternalWorkspaceReport
-	Orphans    map[string]int
+	Workspaces  map[string]*ExternalWorkspaceReport
+	Orphans     map[string]int
+	Unavailable map[string]bool
 }
 
 // NewExternalClusterReport returns an empty report for the given workspaces.
 func NewExternalClusterReport(workspaces map[string]struct{}) *ExternalClusterReport {
 	report := &ExternalClusterReport{
-		Workspaces: make(map[string]*ExternalWorkspaceReport, len(workspaces)),
-		Orphans:    map[string]int{},
+		Workspaces:  make(map[string]*ExternalWorkspaceReport, len(workspaces)),
+		Orphans:     map[string]int{},
+		Unavailable: map[string]bool{},
 	}
 	for ws := range workspaces {
 		report.Workspaces[ws] = &ExternalWorkspaceReport{
@@ -311,11 +349,40 @@ func SetExternalClusterReport(cluster string, report *ExternalClusterReport, at 
 	for _, kind := range orphanKinds {
 		ExternalOrphans.WithLabelValues(cluster, kind).Set(float64(report.Orphans[kind]))
 	}
+	for _, resource := range optionalLists {
+		v := 0.0
+		if report.Unavailable[resource] {
+			v = 1
+		}
+		ExternalReconcileListUnavailable.WithLabelValues(cluster, resource).Set(v)
+	}
 	ExternalReconcileLastSuccess.WithLabelValues(cluster).Set(float64(at.Unix()))
 }
 
-// DeleteExternalWorkspaceSeries removes the reconciliation series of a
-// workspace that is no longer external on the cluster.
+// IncExternalReconcileFailure counts a pass of a cluster that published
+// nothing. Stage and reason outside their enumerations count as error.
+func IncExternalReconcileFailure(cluster, stage, reason string) {
+	if !contains(failureStages, stage) {
+		stage = StageDataplane
+	}
+	if !contains(failureReasons, reason) {
+		reason = ReasonError
+	}
+	ExternalReconcileFailuresTotal.WithLabelValues(cluster, stage, reason).Inc()
+}
+
+func contains(values []string, v string) bool {
+	for _, x := range values {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// DeleteExternalWorkspaceSeries removes the series of a workspace that is no
+// longer external on the cluster: those of the reconciliation, and its
+// disruption counts.
 func DeleteExternalWorkspaceSeries(cluster, workspace string) {
 	labels := prometheus.Labels{"cluster": cluster, "workspace": workspace}
 	ExternalDataplanePods.DeletePartialMatch(labels)
@@ -323,12 +390,15 @@ func DeleteExternalWorkspaceSeries(cluster, workspace string) {
 	ExternalBudgetGPU.DeletePartialMatch(labels)
 	ExternalIdleNodes.DeletePartialMatch(labels)
 	ExternalNodeIdleOldestSeconds.DeletePartialMatch(labels)
+	ExternalDisruptionTotal.DeletePartialMatch(labels)
 }
 
 // DeleteExternalReconcileSeries removes every reconciliation series of a cluster.
 func DeleteExternalReconcileSeries(cluster string) {
 	labels := prometheus.Labels{"cluster": cluster}
 	ExternalReconcileLastSuccess.DeletePartialMatch(labels)
+	ExternalReconcileFailuresTotal.DeletePartialMatch(labels)
+	ExternalReconcileListUnavailable.DeletePartialMatch(labels)
 	ExternalDataplanePods.DeletePartialMatch(labels)
 	ExternalPodStateMismatch.DeletePartialMatch(labels)
 	ExternalOrphans.DeletePartialMatch(labels)
@@ -520,6 +590,8 @@ func init() {
 		ExternalPodDeleteSeconds,
 		ExternalPodForceDeleteTotal,
 		ExternalReconcileLastSuccess,
+		ExternalReconcileFailuresTotal,
+		ExternalReconcileListUnavailable,
 		ExternalDataplanePods,
 		ExternalPodStateMismatch,
 		ExternalOrphans,

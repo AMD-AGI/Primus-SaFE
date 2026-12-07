@@ -7,11 +7,13 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	apitypes "k8s.io/apimachinery/pkg/types"
@@ -28,8 +30,12 @@ import (
 const (
 	// externalReconcileInterval is the period of the reconciliation.
 	externalReconcileInterval = time.Minute
-	// externalReconcileTimeout bounds the reads of one pass for one cluster.
+	// externalReconcileTimeout bounds the lists one pass sends to one cluster.
 	externalReconcileTimeout = 30 * time.Second
+	// externalRecordsTimeout bounds, apart from the lists, the reads of the
+	// workloads of one cluster and of their pod records, which come from the
+	// database when status offload is enabled.
+	externalRecordsTimeout = 30 * time.Second
 	// externalListPageSize is the page size of each list sent to a data plane.
 	externalListPageSize = 500
 
@@ -61,6 +67,10 @@ var externalProvisioningRequestGVR = schema.GroupVersionResource{
 type externalReconciler struct {
 	r   *SyncerReconciler
 	now func() time.Time
+	// listTimeout and recordsTimeout are the budgets of the two stages of a
+	// pass, externalReconcileTimeout and externalRecordsTimeout.
+	listTimeout    time.Duration
+	recordsTimeout time.Duration
 	// listProvisioningRequests lists the ProvisioningRequests of a cluster.
 	listProvisioningRequests func(ctx context.Context, clientSets *ClusterClientSets) ([]objectRef, error)
 	// listMeshOwners lists the MonarchMeshes of workloads of a cluster, keyed
@@ -92,6 +102,7 @@ type objectRef struct {
 
 // dataPlaneObjects is what one pass lists from a cluster.
 type dataPlaneObjects struct {
+	// pods are the workload pods of the external workspaces.
 	pods                 []corev1.Pod
 	nodes                []corev1.Node
 	podTemplates         []objectRef
@@ -99,6 +110,48 @@ type dataPlaneObjects struct {
 	// meshOwners are the MonarchMeshes, keyed by namespace/name, listed when
 	// a mesh pod does not carry its workload label yet.
 	meshOwners map[string]objectRef
+	// otherBusy and otherLastEnd are, per node, what the workload pods outside
+	// the external workspaces tell of it: whether one is unfinished there, and
+	// when the last ended one finished. The pods themselves are not kept.
+	otherBusy    map[string]bool
+	otherLastEnd map[string]time.Time
+	// unavailable are the optional lists the client may not read.
+	unavailable map[string]bool
+}
+
+// notePodOutside keeps what a workload pod outside the external workspaces
+// tells of its node.
+func (o *dataPlaneObjects) notePodOutside(pod *corev1.Pod) {
+	node := pod.Spec.NodeName
+	if node == "" {
+		return
+	}
+	if o.otherBusy == nil {
+		o.otherBusy, o.otherLastEnd = map[string]bool{}, map[string]time.Time{}
+	}
+	if !isPodDone(pod) {
+		o.otherBusy[node] = true
+	} else if end := podEndTime(pod); end.After(o.otherLastEnd[node]) {
+		o.otherLastEnd[node] = end
+	}
+}
+
+// optionalList tells, for the error of an optional list, whether the pass can
+// go on without it. A list whose API the cluster does not serve has no
+// objects; one the client may not read is taken as empty and marked
+// unavailable; any other error fails the pass.
+func (o *dataPlaneObjects) optionalList(resource string, err error) error {
+	switch {
+	case err == nil, apierrors.IsNotFound(err), meta.IsNoMatchError(err):
+		return nil
+	case apierrors.IsForbidden(err):
+		if o.unavailable == nil {
+			o.unavailable = map[string]bool{}
+		}
+		o.unavailable[resource] = true
+		return nil
+	}
+	return err
 }
 
 // ownerOf returns the workload of a pod and the uid of the workload run that
@@ -122,6 +175,12 @@ func (o *dataPlaneObjects) ownerOf(pod *corev1.Pod) (workloadId, workloadUid str
 type workloadView struct {
 	workspace string
 	ended     bool
+	// dispatched is false until the workload is dispatched: the syncer records
+	// no pod of it before.
+	dispatched bool
+	// rayJob is set for a RayJob, whose records the syncer keeps one per head
+	// and submitter slot, see pruneStaleRayJobPods.
+	rayJob bool
 	// run holds the uid and the adopted uid of the workload, which tell its
 	// objects from those of an earlier workload of the same name.
 	run *v1.Workload
@@ -135,10 +194,30 @@ func (v *workloadView) owns(workloadUid string) bool {
 	return v != nil && !v.ended && !isStaleWorkloadGeneration(v.run, workloadUid)
 }
 
+// recordsPod reports whether the syncer keeps a record of a pod of this
+// workload: none before the workload is dispatched, and, for a RayJob, none
+// of a pod whose head or submitter slot holds the record of another pod.
+func (v *workloadView) recordsPod(pod *corev1.Pod) bool {
+	if !v.dispatched {
+		return false
+	}
+	if v.rayJob {
+		slot := getRayJobPodSlotKey(pod.Name)
+		for i := range v.records {
+			if v.records[i].PodId != pod.Name && getRayJobPodSlotKey(v.records[i].PodId) == slot {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func newExternalReconciler(r *SyncerReconciler) *externalReconciler {
 	e := &externalReconciler{
 		r:                        r,
 		now:                      time.Now,
+		listTimeout:              externalReconcileTimeout,
+		recordsTimeout:           externalRecordsTimeout,
 		listProvisioningRequests: listProvisioningRequests,
 		clusters:                 map[string]*externalClusterState{},
 	}
@@ -209,16 +288,18 @@ func (e *externalReconciler) reconcileCluster(ctx context.Context, cluster strin
 		e.forgetCluster(cluster)
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, externalReconcileTimeout)
-	defer cancel()
-	objs, err := e.listDataPlane(ctx, clientSets, workspaces)
+	listCtx, cancel := context.WithTimeout(ctx, e.listTimeout)
+	objs, err := e.listDataPlane(listCtx, clientSets, workspaces)
+	cancel()
 	if err != nil {
-		klog.ErrorS(err, "failed to list external cluster for reconciliation", "cluster", cluster)
+		passFailed(listCtx, cluster, jmmetrics.StageDataplane, err)
 		return
 	}
-	workloads, err := e.listWorkloads(ctx, cluster, workspaces, objs)
+	recordsCtx, cancel := context.WithTimeout(ctx, e.recordsTimeout)
+	workloads, err := e.listWorkloads(recordsCtx, cluster, workspaces, objs)
+	cancel()
 	if err != nil {
-		klog.ErrorS(err, "failed to read workloads for external reconciliation", "cluster", cluster)
+		passFailed(recordsCtx, cluster, jmmetrics.StageRecords, err)
 		return
 	}
 	state := e.clusters[cluster]
@@ -242,11 +323,24 @@ func (e *externalReconciler) reconcileCluster(ctx context.Context, cluster strin
 	state.workspaces = workspaces
 }
 
+// passFailed counts and logs a pass of a cluster that failed at stage, as a
+// timeout when the deadline of its budget ctx passed.
+func passFailed(ctx context.Context, cluster, stage string, err error) {
+	reason := jmmetrics.ReasonError
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		reason = jmmetrics.ReasonTimeout
+	}
+	jmmetrics.IncExternalReconcileFailure(cluster, stage, reason)
+	klog.ErrorS(err, "external reconciliation pass failed", "cluster", cluster, "stage", stage, "reason", reason)
+}
+
 // listDataPlane lists, in pages, the workload pods, the virtual nodes, and the
 // PodTemplates and ProvisioningRequests of workloads of a cluster. The mesh
 // pods of workspaces that the syncer has not labelled with their workload yet
 // are listed too, with the MonarchMeshes that own them, so the pass does not
-// depend on the syncer having handled them.
+// depend on the syncer having handled them. Only the pods of the external
+// workspaces are kept; of the others, only what they tell of their nodes.
+// Nodes, PodTemplates and ProvisioningRequests are optional, see optionalList.
 func (e *externalReconciler) listDataPlane(ctx context.Context, clientSets *ClusterClientSets,
 	workspaces map[string]struct{}) (*dataPlaneObjects, error) {
 	factory := clientSets.ClientFactory()
@@ -285,8 +379,14 @@ func (e *externalReconciler) listDataPlane(ctx context.Context, clientSets *Clus
 			return "", err
 		}
 		for i := range list.Items {
-			if !listed[list.Items[i].UID] {
-				objs.pods = append(objs.pods, list.Items[i])
+			pod := &list.Items[i]
+			if listed[pod.UID] {
+				continue
+			}
+			if _, ok := workspaces[pod.Namespace]; ok {
+				objs.pods = append(objs.pods, *pod)
+			} else {
+				objs.notePodOutside(pod)
 			}
 		}
 		return list.Continue, nil
@@ -304,7 +404,10 @@ func (e *externalReconciler) listDataPlane(ctx context.Context, clientSets *Clus
 			return list.Continue, nil
 		})
 	if err != nil {
-		return nil, err
+		objs.nodes = nil
+		if err = objs.optionalList(jmmetrics.ListNodes, err); err != nil {
+			return nil, err
+		}
 	}
 	err = listPages(v1.WorkloadIdLabel, func(opts metav1.ListOptions) (string, error) {
 		list, err := cs.CoreV1().PodTemplates(corev1.NamespaceAll).List(ctx, opts)
@@ -317,16 +420,22 @@ func (e *externalReconciler) listDataPlane(ctx context.Context, clientSets *Clus
 		return list.Continue, nil
 	})
 	if err != nil {
-		return nil, err
+		objs.podTemplates = nil
+		if err = objs.optionalList(jmmetrics.ListPodTemplates, err); err != nil {
+			return nil, err
+		}
 	}
 	if objs.provisioningRequests, err = e.listProvisioningRequests(ctx, clientSets); err != nil {
-		return nil, err
+		objs.provisioningRequests = nil
+		if err = objs.optionalList(jmmetrics.ListProvisioningRequests, err); err != nil {
+			return nil, err
+		}
 	}
 	return objs, nil
 }
 
 // listProvisioningRequests lists the ProvisioningRequests of workloads of a
-// cluster. A cluster without the ProvisioningRequest API has none.
+// cluster.
 func listProvisioningRequests(ctx context.Context, clientSets *ClusterClientSets) ([]objectRef, error) {
 	dyn := clientSets.ClientFactory().DynamicClient()
 	if dyn == nil {
@@ -343,9 +452,6 @@ func listProvisioningRequests(ctx context.Context, clientSets *ClusterClientSets
 		}
 		return list.GetContinue(), nil
 	})
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
 	return refs, err
 }
 
@@ -459,7 +565,8 @@ func (e *externalReconciler) listWorkloads(ctx context.Context, cluster string,
 // offloaded there (see hydrateWorkloadStatusFromDB), in its status otherwise.
 func (e *externalReconciler) viewOf(ctx context.Context, w *v1.Workload,
 	workspaces map[string]struct{}) (*workloadView, error) {
-	view := &workloadView{workspace: w.Spec.Workspace, ended: w.IsEnd(), run: &v1.Workload{}}
+	view := &workloadView{workspace: w.Spec.Workspace, ended: w.IsEnd(), run: &v1.Workload{},
+		dispatched: v1.IsWorkloadDispatched(w), rayJob: commonworkload.IsRayJob(w)}
 	view.run.UID = w.UID
 	if adopted := v1.GetAnnotation(w, v1.WorkloadAdoptUidAnnotation); adopted != "" {
 		v1.SetAnnotation(view.run, v1.WorkloadAdoptUidAnnotation, adopted)
@@ -504,9 +611,18 @@ func settleOf(f *finding) time.Duration {
 func (s *externalClusterState) compare(now time.Time, workspaces map[string]struct{},
 	objs *dataPlaneObjects, workloads map[string]*workloadView) *jmmetrics.ExternalClusterReport {
 	report := jmmetrics.NewExternalClusterReport(workspaces)
+	for resource := range objs.unavailable {
+		report.Unavailable[resource] = true
+	}
 	findings := map[string]*finding{}
-	busy := map[string]bool{}
-	lastEnd := map[string]time.Time{}
+	busy := make(map[string]bool, len(objs.otherBusy))
+	for node := range objs.otherBusy {
+		busy[node] = true
+	}
+	lastEnd := make(map[string]time.Time, len(objs.otherLastEnd))
+	for node, end := range objs.otherLastEnd {
+		lastEnd[node] = end
+	}
 	matched := map[string]map[string]bool{}
 
 	for i := range objs.pods {
@@ -552,6 +668,8 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 		}
 		key := pod.Namespace + "/" + pod.Name + "/" + string(pod.UID)
 		switch {
+		case record == nil && !view.recordsPod(pod):
+			// The syncer keeps no record of this pod: there is nothing to compare.
 		case record == nil:
 			findings[jmmetrics.MismatchMissingInSafe+"/"+key] = &finding{
 				kind: jmmetrics.MismatchMissingInSafe, workspace: pod.Namespace, since: pod.CreationTimestamp.Time}

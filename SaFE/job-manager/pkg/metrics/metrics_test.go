@@ -41,6 +41,11 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 	ObserveExternalPodDelete("c1", -time.Second)
 	IncExternalPodForceDelete("c1")
 	SetExternalClusterReport("c1", NewExternalClusterReport(map[string]struct{}{"dev": {}}), time.Now())
+	IncExternalReconcileFailure("c1", StageRecords, ReasonTimeout)
+	IncExternalReconcileFailure("c1", "unknown", "unknown")
+	if got := testutil.ToFloat64(ExternalReconcileFailuresTotal.WithLabelValues("c1", StageDataplane, ReasonError)); got < 1 {
+		t.Errorf("a failure outside the enumerations = %v, want counted as dataplane/error", got)
+	}
 
 	names := map[string]bool{
 		"safe_scheduler_schedule_cycle_duration_seconds":         false,
@@ -64,6 +69,8 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 		"safe_external_pod_delete_seconds":                       false,
 		"safe_external_pod_force_delete_total":                   false,
 		"safe_external_reconcile_last_success_timestamp_seconds": false,
+		"safe_external_reconcile_failures_total":                 false,
+		"safe_external_reconcile_list_unavailable":               false,
 		"safe_external_dataplane_pods":                           false,
 		"safe_external_pod_state_mismatch":                       false,
 		"safe_external_orphans":                                  false,
@@ -131,6 +138,21 @@ func TestDeleteClusterResourceSeriesAdmitsNothing(t *testing.T) {
 	DeleteClusterResourceSeries("cluster-res", "pods")
 	if n := ClusterWatchErrorsTotal.DeletePartialMatch(prometheus.Labels{"cluster": "cluster-res", "resource": "pods"}); n != 0 {
 		t.Fatalf("series of the informer left: %d", n)
+	}
+}
+
+// A workspace that is no longer external loses its disruption counts too; the
+// other workspaces of the cluster keep theirs.
+func TestDeleteExternalWorkspaceSeriesRemovesDisruptions(t *testing.T) {
+	const cluster = "cluster-ws-gone"
+	IncExternalDisruption(cluster, "team-a", "Evicted", "PreemptionByScheduler")
+	IncExternalDisruption(cluster, "team-b", "Evicted", "PreemptionByScheduler")
+	DeleteExternalWorkspaceSeries(cluster, "team-a")
+	if n := ExternalDisruptionTotal.DeletePartialMatch(prometheus.Labels{"cluster": cluster, "workspace": "team-a"}); n != 0 {
+		t.Fatalf("disruption series of the workspace left: %d", n)
+	}
+	if n := ExternalDisruptionTotal.DeletePartialMatch(prometheus.Labels{"cluster": cluster}); n != 1 {
+		t.Fatalf("disruption series of the other workspace = %d, want 1", n)
 	}
 }
 
