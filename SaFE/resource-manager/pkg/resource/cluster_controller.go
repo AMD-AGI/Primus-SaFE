@@ -77,6 +77,8 @@ func SetupClusterController(mgr manager.Manager) error {
 			predicate.ResourceVersionChangedPredicate{}, r.relevantChangePredicate()))).
 		Watches(&corev1.Pod{}, r.handlePodEvent()).
 		Watches(&corev1.Endpoints{}, r.handleEndpointsEvent(), builder.WithPredicates(r.endpointsPredicate())).
+		Watches(&corev1.ConfigMap{}, r.handleDNSConfigEvent(),
+			builder.WithPredicates(predicate.NewPredicateFuncs(isClusterDNSConfig))).
 		Watches(&v1.Node{}, r.handleNodeEvent()).
 		Complete(r)
 	if err != nil {
@@ -329,6 +331,11 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrlruntime.Reque
 	if err = r.guaranteeAllImageSecrets(ctx, cluster); err != nil {
 		klog.ErrorS(err, "failed to guarantee image secrets", "cluster", cluster.Name)
 		rmmetrics.ClusterReconcileErrorsTotal.WithLabelValues("image_secrets").Inc()
+		return ctrlruntime.Result{}, err
+	}
+	if err = r.guaranteeClusterDNSConfig(ctx, cluster); err != nil {
+		klog.ErrorS(err, "failed to guarantee cluster dns config", "cluster", cluster.Name)
+		rmmetrics.ClusterReconcileErrorsTotal.WithLabelValues("cluster_dns_config").Inc()
 		return ctrlruntime.Result{}, err
 	}
 	// Sync CICD ClusterRole from admin plane to data plane (if present)
