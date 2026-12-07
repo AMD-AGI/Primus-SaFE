@@ -8,6 +8,7 @@ package resource
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -85,15 +86,20 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 	for _, name := range order {
 		svc := spec.Service(name)
 		s := &serviceStep{svc: svc, enabled: spec.EnabledOn(svc, cluster.Name), addon: addons[name], prev: prevByName[name]}
-		s.status = v1.SuiteServiceStatus{Name: name, Addon: v1.SuiteAddonName(cluster.Name, suite.Name, name), Version: svc.Chart.Version}
+		s.status = v1.SuiteServiceStatus{Name: name, Addon: v1.SuiteAddonName(cluster.Name, suite.Name, name),
+			Version: deployedVersion(s.addon, suite.Name, name)}
+		if s.status.Version == "" && s.prev != nil {
+			// While helm is not reporting a deployed release (failed, pending), the last version seen deployed stands.
+			s.status.Version = s.prev.Version
+		}
 		if s.prev != nil {
 			s.status.StartedAt, s.status.FinishedAt = s.prev.StartedAt, s.prev.FinishedAt
 			switch {
 			case retry && s.prev.Phase == v1.SuiteServiceFailed:
 				// A retry by hand waits for the service again from now.
 				s.status.StartedAt, s.status.FinishedAt = nil, nil
-			case s.prev.Phase == v1.SuiteServiceInstalling || s.prev.Phase == v1.SuiteServiceFailed:
-				// A wait still running, or one that timed out, keeps its start; a helm failure has none.
+			case s.prev.Phase == v1.SuiteServiceInstalling || s.prev.Phase == v1.SuiteServiceFailed && timedOut(s.prev):
+				// A wait still running, or one that timed out, keeps its start; the other failures have none.
 				s.waitSince = s.prev.StartedAt
 			}
 		}
@@ -104,7 +110,7 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 		s.template = v1.SuiteAddonTemplateName(suite.Name, name, svc.Chart.Version)
 		values, err := renderSuiteValues(spec, svc, cluster.Name)
 		if err != nil {
-			s.fail(err.Error(), now)
+			s.fail(v1.SuiteServiceInvalidValues, err.Error(), now)
 			continue
 		}
 		s.values = values
@@ -117,7 +123,7 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 				}
 			}
 			if by := held[v1.SuiteRelease(cluster.Name, spec.TargetNamespace(), name)]; by != "" {
-				s.fail(fmt.Sprintf("helm release %s/%s is driven by Addon %s; the suite does not install over it",
+				s.fail(v1.SuiteServiceReleaseConflict, fmt.Sprintf("helm release %s/%s is driven by Addon %s; the suite does not install over it",
 					spec.TargetNamespace(), name, by), now)
 				continue
 			}
@@ -163,7 +169,7 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 				if !apierrors.IsAlreadyExists(err) {
 					return v1.SuiteClusterStatus{}, err
 				}
-				s.fail(fmt.Sprintf("Addon %s already exists and does not belong to this suite", s.status.Addon), now)
+				s.fail(v1.SuiteServiceNameConflict, fmt.Sprintf("Addon %s already exists and does not belong to this suite", s.status.Addon), now)
 				continue
 			}
 			slots--
@@ -250,9 +256,7 @@ func (r *AddonSuiteController) evaluate(ctx context.Context, spec *v1.AddonSuite
 	case v1.AddonError, v1.AddonFailed:
 		// The Addon controller keeps running helm again with its own backoff; the service follows the Addon, and once
 		// helm succeeds its wait starts from then.
-		s.fail(fmt.Sprintf("helm reports the release as %s; the Addon controller retries it, and the cause is in the "+
-			"resource-manager log of Addon %s", s.addon.Status.Phase, s.addon.Name), now)
-		s.status.StartedAt, s.waitSince = nil, nil
+		s.fail(v1.SuiteServiceHelmFailed, helmFailureMessage(s.addon), now)
 		return
 	}
 	if !addonDeployed(s.addon, s.template, s.values) {
@@ -316,15 +320,54 @@ func (s *serviceStep) wait(reason string, timeout time.Duration, now time.Time) 
 		s.status.StartedAt, s.status.FinishedAt = s.waitSince, nil
 	}
 	if now.Sub(s.waitSince.Time) > timeout {
-		s.fail(fmt.Sprintf("not ready after %s: %s", timeout, reason), now)
+		s.fail(v1.SuiteServiceTimeout, fmt.Sprintf("not ready after %s: %s", timeout, reason), now)
 		return
 	}
 	s.status.Phase, s.status.Message, s.busy = v1.SuiteServiceInstalling, reason, true
 }
 
-// fail marks the service failed. FinishedAt keeps the time of the first failure.
-func (s *serviceStep) fail(message string, now time.Time) {
-	s.status.Phase, s.status.Message = v1.SuiteServiceFailed, message
+// deployedVersion is the chart version helm deployed for the service, read from the name of the AddonTemplate the
+// Addon was deployed from, or "" when the status does not say: the Addon controller records the spec's template
+// whatever state the release is in, so the template counts only while helm reports the release deployed.
+func deployedVersion(addon *v1.Addon, suite, service string) string {
+	if addon == nil {
+		return ""
+	}
+	hs := addon.Status.AddonSourceStatus.HelmRepositoryStatus
+	if hs == nil || hs.Status != v1.AddonDeployed || hs.Template == nil {
+		return ""
+	}
+	prefix := v1.SuiteAddonTemplateName(suite, service, "")
+	if !strings.HasPrefix(hs.Template.Name, prefix) {
+		return ""
+	}
+	return strings.TrimPrefix(hs.Template.Name, prefix)
+}
+
+// helmFailureMessage says that helm failed the service's release, with helm's error when the Addon controller
+// recorded one.
+func helmFailureMessage(addon *v1.Addon) string {
+	cause := fmt.Sprintf("the cause is in the resource-manager log of Addon %s", addon.Name)
+	if hs := addon.Status.AddonSourceStatus.HelmRepositoryStatus; hs != nil && hs.Description != "" {
+		// helm's own description of a failed release quotes the same errors.
+		cause = helmErrorSummary(hs.Description)
+	}
+	return fmt.Sprintf("helm reports the release as %s; the Addon controller retries it: %s", addon.Status.Phase, cause)
+}
+
+// timedOut reports whether a failed service failed its wait. A failure without a reason was written before the
+// controller recorded reasons.
+func timedOut(status *v1.SuiteServiceStatus) bool {
+	return status.Reason == v1.SuiteServiceTimeout || status.Reason == ""
+}
+
+// fail marks the service failed. FinishedAt keeps the time of the first failure. Only a timeout keeps the start of
+// its wait: a service failed for another reason waits afresh once the cause is gone.
+func (s *serviceStep) fail(reason v1.SuiteServiceReason, message string, now time.Time) {
+	s.status.Phase, s.status.Reason, s.status.Message = v1.SuiteServiceFailed, reason, message
+	if reason != v1.SuiteServiceTimeout {
+		s.status.StartedAt, s.waitSince = nil, nil
+	}
 	if s.prev == nil || s.prev.Phase != v1.SuiteServiceFailed || s.status.FinishedAt == nil {
 		s.status.FinishedAt = &metav1.Time{Time: now}
 	}

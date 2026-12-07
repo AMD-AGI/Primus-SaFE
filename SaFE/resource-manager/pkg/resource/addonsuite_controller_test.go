@@ -318,6 +318,7 @@ func TestSuiteUpgradesOneClusterAtATime(t *testing.T) {
 	assert.Equal(t, "dataplane-victoriametrics.1.1.0", st.addon("c2.dataplane.victoriametrics").Spec.AddonSource.HelmRepository.Template.Name)
 	assert.Equal(t, "dataplane-victoriametrics.1.0.0", st.addon("c1.dataplane.victoriametrics").Spec.AddonSource.HelmRepository.Template.Name)
 	s := st.suite()
+	assert.Equal(t, "1.0.0", serviceStatus(s, "c2", "victoriametrics").Version, "the version helm deployed, until it deploys the new one")
 	assert.Equal(t, v1.SuiteClusterUpgrading, clusterStatus(s, "c2").Phase)
 	assert.Equal(t, "the upgrade waits for cluster c2", serviceStatus(s, "c1", "victoriametrics").Message)
 	assert.Contains(t, st.templateNames(), "dataplane-victoriametrics.1.0.0", "the old template is still in use")
@@ -341,7 +342,17 @@ func TestSuiteFollowsTheAddonControllersRetries(t *testing.T) {
 	st.reconcile()
 	pg := serviceStatus(st.suite(), "c1", "postgres")
 	assert.Equal(t, v1.SuiteServiceFailed, pg.Phase)
-	assert.Contains(t, pg.Message, "helm reports the release as error; the Addon controller retries it")
+	assert.Equal(t, v1.SuiteServiceHelmFailed, pg.Reason)
+	assert.Equal(t, "helm reports the release as error; the Addon controller retries it: the cause is in the "+
+		"resource-manager log of Addon c1.dataplane.postgres", pg.Message)
+
+	st.setAddonStatus("c1.dataplane.postgres", func(a *v1.Addon) {
+		a.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{
+			Description: "helm chart install failed: timed out waiting for the condition"}
+	})
+	st.reconcile()
+	assert.Equal(t, "helm reports the release as error; the Addon controller retries it: helm chart install failed: "+
+		"timed out waiting for the condition", serviceStatus(st.suite(), "c1", "postgres").Message, "helm's error, as the Addon controller recorded it")
 	assert.Equal(t, v1.SuiteClusterFailed, clusterStatus(st.suite(), "c1").Phase)
 	assert.Empty(t, st.addon("c1.dataplane.postgres").Annotations, "the suite does not touch the Addon")
 
@@ -510,7 +521,84 @@ func TestSuiteTimesOut(t *testing.T) {
 	st.reconcile()
 	pg := serviceStatus(st.suite(), "c1", "postgres")
 	assert.Equal(t, v1.SuiteServiceFailed, pg.Phase)
+	assert.Equal(t, v1.SuiteServiceTimeout, pg.Reason)
 	assert.True(t, strings.HasPrefix(pg.Message, "not ready after 15m0s: waiting for helm"), pg.Message)
+}
+
+func TestSuiteFailsValuesThatDoNotRender(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Spec.Services = suite.Spec.Services[:2]
+	suite.Spec.Services[1].Values = "retention: {{ .params.missing }}\n"
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.reconcile()
+	st.reconcile()
+	vm := serviceStatus(st.suite(), "c1", "victoriametrics")
+	assert.Equal(t, v1.SuiteServiceFailed, vm.Phase)
+	assert.Equal(t, v1.SuiteServiceInvalidValues, vm.Reason)
+	assert.Empty(t, vm.Version, "nothing deployed yet")
+	assert.Nil(t, st.addon("c1.dataplane.victoriametrics"))
+	assert.Empty(t, serviceStatus(st.suite(), "c1", "postgres").Reason, "no reason without a failure")
+}
+
+// A service that failed for another reason than a timeout waits afresh once the cause is gone.
+func TestSuiteValuesFailureDoesNotTurnIntoATimeout(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Spec.Services = suite.Spec.Services[:2]
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.reconcile()
+	st.reconcile()
+	require.Equal(t, v1.SuiteServiceInstalling, serviceStatus(st.suite(), "c1", "victoriametrics").Phase)
+
+	st.update(func(s *v1.AddonSuite) { s.Spec.Params = nil })
+	st.reconcile()
+	vm := serviceStatus(st.suite(), "c1", "victoriametrics")
+	assert.Equal(t, v1.SuiteServiceInvalidValues, vm.Reason)
+	assert.Nil(t, vm.StartedAt, "a values failure keeps no wait")
+
+	st.now = st.now.Add(suiteDefaultWaitTimeout + time.Minute)
+	st.update(func(s *v1.AddonSuite) { s.Spec.Params = map[string]string{"retention": "30"} })
+	st.reconcile()
+	vm = serviceStatus(st.suite(), "c1", "victoriametrics")
+	assert.Equal(t, v1.SuiteServiceInstalling, vm.Phase, "not failed at once for a timeout it has not had")
+	assert.True(t, st.now.Equal(vm.StartedAt.Time), "%v", vm.StartedAt)
+}
+
+// While helm reports the release failed, the version last seen deployed stands.
+func TestSuiteKeepsTheDeployedVersionWhileHelmFails(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Spec.Services = suite.Spec.Services[:1]
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.installAll()
+	require.Equal(t, "1.0.0", serviceStatus(st.suite(), "c1", "postgres").Version)
+
+	st.update(func(s *v1.AddonSuite) { s.Spec.Services[0].Chart.Version = "1.1.0" })
+	st.reconcile()
+	st.setAddonStatus("c1.dataplane.postgres", func(a *v1.Addon) {
+		a.Status.Phase = v1.AddonPhaseType(v1.AddonFailed)
+		a.Status.AddonSourceStatus.HelmRepositoryStatus.Status = v1.AddonFailed
+		a.Status.AddonSourceStatus.HelmRepositoryStatus.Template = a.Spec.AddonSource.HelmRepository.Template.DeepCopy()
+	})
+	st.reconcile()
+	pg := serviceStatus(st.suite(), "c1", "postgres")
+	assert.Equal(t, v1.SuiteServiceHelmFailed, pg.Reason)
+	assert.Equal(t, "1.0.0", pg.Version, "not the version helm failed to deploy")
+}
+
+func TestDeployedVersion(t *testing.T) {
+	deployed := func(template string) *v1.Addon {
+		a := &v1.Addon{}
+		a.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Status: v1.AddonDeployed,
+			Template: &corev1.ObjectReference{Name: template}}
+		return a
+	}
+	assert.Equal(t, "1.2.0", deployedVersion(deployed("dataplane-victoriametrics.1.2.0"), "dataplane", "victoriametrics"))
+	assert.Equal(t, "0.1.0-rc.1", deployedVersion(deployed("dataplane-vm.0.1.0-rc.1"), "dataplane", "vm"))
+	assert.Empty(t, deployedVersion(deployed("other-victoriametrics.1.2.0"), "dataplane", "victoriametrics"))
+	failed := deployed("dataplane-victoriametrics.1.3.0")
+	failed.Status.AddonSourceStatus.HelmRepositoryStatus.Status = v1.AddonFailed
+	assert.Empty(t, deployedVersion(failed, "dataplane", "victoriametrics"), "the template of a release helm did not deploy")
+	assert.Empty(t, deployedVersion(&v1.Addon{}, "dataplane", "victoriametrics"))
+	assert.Empty(t, deployedVersion(nil, "dataplane", "victoriametrics"))
 }
 
 func TestSuiteUsesTheHealthyCondition(t *testing.T) {
@@ -682,6 +770,7 @@ func TestSuiteDoesNotTakeOverAForeignAddon(t *testing.T) {
 	pg := serviceStatus(st.suite(), "c1", "postgres")
 	assert.Equal(t, v1.SuiteServiceFailed, pg.Phase)
 	assert.Equal(t, "Addon c1.dataplane.postgres already exists and does not belong to this suite", pg.Message)
+	assert.Equal(t, v1.SuiteServiceNameConflict, pg.Reason)
 	assert.Empty(t, st.addon("c1.dataplane.postgres").Labels)
 }
 
@@ -703,6 +792,7 @@ func TestSuiteDoesNotInstallOverAReleaseAnotherAddonDrives(t *testing.T) {
 	vm := serviceStatus(st.suite(), "c1", "victoriametrics")
 	assert.Equal(t, v1.SuiteServiceFailed, vm.Phase)
 	assert.Equal(t, "helm release primus-safe-dataplane/victoriametrics is driven by Addon c1.other.victoriametrics; the suite does not install over it", vm.Message)
+	assert.Equal(t, v1.SuiteServiceReleaseConflict, vm.Reason)
 	assert.NotContains(t, st.addonNames(), "c1.dataplane.victoriametrics")
 	assert.Contains(t, st.addonNames(), "c1.dataplane.postgres", "the same release on another cluster or in another namespace is free")
 

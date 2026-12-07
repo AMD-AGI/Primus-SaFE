@@ -27,7 +27,7 @@ func newHelmAddon() *v1.Addon {
 		},
 		Status: v1.AddonStatus{
 			AddonSourceStatus: v1.AddonSourceStatus{
-				HelmRepositoryStatus: &v1.HelmRepositoryStatus{},
+				HelmRepositoryStatus: &v1.HelmRepositoryStatus{Version: 1},
 			},
 		},
 	}
@@ -42,6 +42,14 @@ func TestIsStatusReady(t *testing.T) {
 	// Nil status -> ready.
 	addon2 := &v1.Addon{}
 	assert.True(t, isStatusReady(addon2))
+
+	// Only the error of a failed first install -> no release to compare with.
+	errorOnly := newHelmAddon()
+	errorOnly.Spec.AddonSource.HelmRepository.Template = &corev1.ObjectReference{Name: "tmpl.0.1.0"}
+	errorOnly.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Status: v1.AddonFailed, Description: "boom"}
+	assert.True(t, isStatusReady(errorOnly))
+	assert.True(t, isTemplateVersionEqual(errorOnly))
+	assert.True(t, isChartVersionEqual(errorOnly))
 }
 
 func TestAreValuesEqual(t *testing.T) {

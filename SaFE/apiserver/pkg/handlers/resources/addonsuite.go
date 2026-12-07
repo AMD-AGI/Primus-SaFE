@@ -114,8 +114,15 @@ func (h *Handler) retryAddonSuite(c *gin.Context) (interface{}, error) {
 	if pending := v1.GetAnnotation(suite, v1.AddonSuiteRetryAnnotation); pending != "" {
 		return nil, commonerrors.NewConflict(fmt.Sprintf("a retry of cluster %s is already waiting to be picked up", pending))
 	}
-	if !slices.ContainsFunc(progress.Services, func(s v1.SuiteServiceStatus) bool { return s.Phase == v1.SuiteServiceFailed }) {
-		return nil, commonerrors.NewConflict(fmt.Sprintf("AddonSuite %s has no failed service on cluster %s", suite.Name, req.Cluster))
+	if progress.Phase != v1.SuiteClusterFailed {
+		// A cluster that is not ready is Pending with the service states it had: the controller does not read the
+		// retry there, and removes it.
+		return nil, commonerrors.NewConflict(fmt.Sprintf("AddonSuite %s is %s on cluster %s, not Failed; "+
+			"a retry applies to a failed cluster", suite.Name, progress.Phase, req.Cluster))
+	}
+	if !slices.ContainsFunc(progress.Services, retryable) {
+		return nil, commonerrors.NewConflict(fmt.Sprintf("AddonSuite %s has no service on cluster %s that timed out; "+
+			"other failures clear by themselves once their cause is gone", suite.Name, req.Cluster))
 	}
 	// The lock keeps a retry for another cluster, requested at the same time, from being overwritten.
 	patch := client.MergeFromWithOptions(suite.DeepCopy(), client.MergeFromWithOptimisticLock{})
@@ -127,6 +134,12 @@ func (h *Handler) retryAddonSuite(c *gin.Context) (interface{}, error) {
 	}
 	klog.Infof("retry of AddonSuite %s on cluster %s requested by user %s", suite.Name, req.Cluster, c.GetString(common.UserId))
 	return nil, nil
+}
+
+// retryable reports whether a retry acts on the service: one that timed out. A failure without a reason was written
+// before the controller recorded reasons.
+func retryable(s v1.SuiteServiceStatus) bool {
+	return s.Phase == v1.SuiteServiceFailed && (s.Reason == v1.SuiteServiceTimeout || s.Reason == "")
 }
 
 // suiteCluster returns the progress the suite reports for a cluster, or nil.
@@ -211,7 +224,7 @@ func cvtToAddonSuiteResponse(suite *v1.AddonSuite, cluster string) view.AddonSui
 			RetryPending: retry == cs.Name, Services: make([]view.AddonSuiteServiceProgress, 0, len(cs.Services))}
 		for _, s := range cs.Services {
 			p := view.AddonSuiteServiceProgress{Name: s.Name, Phase: string(s.Phase), Addon: s.Addon, Version: s.Version,
-				Healthy: s.Healthy, Message: s.Message}
+				Healthy: s.Healthy, Reason: string(s.Reason), Message: s.Message}
 			if s.StartedAt != nil {
 				p.StartedAt = timeutil.FormatRFC3339(s.StartedAt.Time)
 			}
