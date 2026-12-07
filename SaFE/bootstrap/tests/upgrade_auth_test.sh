@@ -110,10 +110,25 @@ EOF
 # FAKE_NAMESPACES lists the namespaces that `kubectl get namespace` finds; unset, it finds none.
 # FAKE_SANDBOX_CLIENT_ID is the client_id of the sandbox control plane identity Secret; unset, the Secret is missing.
 # FAKE_SANDBOX_SECRET_FORBIDDEN refuses the read of that Secret.
+# FAKE_SANDBOX_SECRET_NAME names that Secret; unset, agent-sandbox-identity-client.
+# FAKE_CONTROLPLANE_SECRET_REF is the Secret the control plane Deployment names in IDENTITY_CLIENT_ID: "-" names
+# none, "forbidden" refuses the read; unset, the Deployment is missing.
 cat > "$W/bin/kubectl" <<'EOF'
 #!/bin/bash
 echo "kubectl $*" >> "$FAKE_LOG"
-if [[ " $* " == *" get secret agent-sandbox-identity-client "* ]]; then
+if [[ " $* " == *" get deployment agent-sandbox-controlplane "* ]]; then
+  case "${FAKE_CONTROLPLANE_SECRET_REF:-}" in
+    "") echo 'Error from server (NotFound): deployments.apps "agent-sandbox-controlplane" not found' >&2; exit 1 ;;
+    forbidden) echo 'Error from server (Forbidden): deployments.apps "agent-sandbox-controlplane" is forbidden' >&2; exit 1 ;;
+    -) exit 0 ;;
+    *) printf '%s' "$FAKE_CONTROLPLANE_SECRET_REF"; exit 0 ;;
+  esac
+fi
+if [[ " $* " == *" get secret "* && " $* " != *" get secret ${FAKE_SANDBOX_SECRET_NAME:-agent-sandbox-identity-client} "* ]]; then
+  echo 'Error from server (NotFound): secrets not found' >&2
+  exit 1
+fi
+if [[ " $* " == *" get secret ${FAKE_SANDBOX_SECRET_NAME:-agent-sandbox-identity-client} "* ]]; then
   if [[ -n "${FAKE_SANDBOX_SECRET_FORBIDDEN:-}" ]]; then
     echo 'Error from server (Forbidden): secrets "agent-sandbox-identity-client" is forbidden' >&2
     exit 1
@@ -896,6 +911,22 @@ run_upgrade "" "sandbox_admission_enabled=false"
 expect "sandbox admission secret refused, turned off: applied" applied
 expect "sandbox admission secret refused, turned off: stays off" admission_has 'enabled: false'
 unset FAKE_SANDBOX_SECRET_FORBIDDEN
+
+# The control plane Deployment names the identity client Secret; one that names none keeps admission off.
+export FAKE_SANDBOX_CLIENT_ID=svc-renamed FAKE_SANDBOX_SECRET_NAME=claw-identity FAKE_CONTROLPLANE_SECRET_REF=claw-identity
+run_upgrade "" ""
+expect "sandbox admission renamed secret: applied" applied
+expect "sandbox admission renamed secret: enabled" admission_has 'enabled: true'
+expect "sandbox admission renamed secret: actor" admission_has 'actor: "svc-renamed"'
+FAKE_CONTROLPLANE_SECRET_REF=-
+run_upgrade "" ""
+expect "sandbox admission no identity client: applied" applied
+expect "sandbox admission no identity client: stays off" admission_has 'enabled: false'
+expect "sandbox admission no identity client: no secret read" bash -c '! grep -q "get secret" "$1"' _ "$FAKE_LOG"
+FAKE_CONTROLPLANE_SECRET_REF=forbidden
+run_upgrade "" ""
+expect "sandbox admission deployment refused: stopped" upgrade_stopped
+unset FAKE_SANDBOX_CLIENT_ID FAKE_SANDBOX_SECRET_NAME FAKE_CONTROLPLANE_SECRET_REF
 
 # The chart reads enabled as a string too, and a change of the webhooks config rolls the webhooks pods.
 chart_admission() { "$REAL_HELM" template t "$W/charts/primus-safe" -n primus-safe "$@" > "$W/chart.yaml"; }
