@@ -55,6 +55,8 @@ const (
 
 	sandboxAuthPublicKeyEnvName = "ENVD_AUTH_PUBLIC_KEY"
 	sandboxSecretPublicPemKey   = "public.pem"
+	// sandboxEgressOnDemandEnvName turns on envd's on-demand outbound traffic control.
+	sandboxEgressOnDemandEnvName = "EGRESS_ON_DEMAND"
 	// grantIDLabel is the Agent Sandbox grant that owns this Workload.
 	grantIDLabel = "agent-sandbox.io/grant-id"
 	// sandboxIDLabel is the sandbox id the Router puts in the envd JWT.
@@ -3234,6 +3236,19 @@ func injectSandboxEnvdAuthPublicKey(ctx context.Context, clientSets *syncer.Clus
 	return nil
 }
 
+// injectSandboxEgressOnDemand sets EGRESS_ON_DEMAND=true in the workload env of a Sandbox
+// whose Pod does not go to a virtual-kubelet node, so envd offers outbound traffic control.
+// A value the workload already sets is kept.
+func injectSandboxEgressOnDemand(adminWorkload *v1.Workload) {
+	if sandboxRunsOnVirtualKubelet(adminWorkload) || adminWorkload.GetEnv(sandboxEgressOnDemandEnvName) != "" {
+		return
+	}
+	if adminWorkload.Spec.Env == nil {
+		adminWorkload.Spec.Env = make(map[string]string)
+	}
+	adminWorkload.Spec.Env[sandboxEgressOnDemandEnvName] = v1.TrueStr
+}
+
 // updateSandbox updates the sandbox-job configuration by sandbox template (legacy compatibility)
 func (r *DispatcherReconciler) updateSandbox(ctx context.Context, clientSets *syncer.ClusterClientSets,
 	obj *unstructured.Unstructured, adminWorkload *v1.Workload, workspace *v1.Workspace, rt *v1.ResourceTemplate) error {
@@ -3241,6 +3256,7 @@ func (r *DispatcherReconciler) updateSandbox(ctx context.Context, clientSets *sy
 	if err := injectSandboxEnvdAuthPublicKey(ctx, clientSets, adminWorkload); err != nil {
 		return err
 	}
+	injectSandboxEgressOnDemand(adminWorkload)
 
 	v1.SetLabel(adminWorkload, "runtime.agent-sandbox.io/user.id", v1.GetUserId(adminWorkload))
 	v1.SetLabel(adminWorkload, "runtime.agent-sandbox.io/sandbox-name", adminWorkload.Name)

@@ -20,8 +20,8 @@ import (
 )
 
 // assertSandboxContainerSecurity checks the container posture the sandbox-pod-guardrails
-// admission policy admits.
-func assertSandboxContainerSecurity(t *testing.T, name string, raw interface{}) {
+// admission policy admits. The main container also keeps NET_ADMIN and NET_RAW.
+func assertSandboxContainerSecurity(t *testing.T, name string, raw interface{}, main bool) {
 	t.Helper()
 	container := raw.(map[string]interface{})
 	sc, ok := container["securityContext"].(map[string]interface{})
@@ -32,10 +32,14 @@ func assertSandboxContainerSecurity(t *testing.T, name string, raw interface{}) 
 	assert.Assert(t, !hasProfile, "%s overrides the Pod's seccomp profile", name)
 	caps := sc["capabilities"].(map[string]interface{})
 	assert.DeepEqual(t, caps["drop"], []interface{}{"ALL"})
-	assert.DeepEqual(t, caps["add"], []interface{}{
+	want := []interface{}{
 		"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL",
 		"NET_BIND_SERVICE", "SETGID", "SETUID",
-	})
+	}
+	if main {
+		want = append(want, "NET_ADMIN", "NET_RAW")
+	}
+	assert.DeepEqual(t, caps["add"], want)
 }
 
 // sandboxPodObject puts podSpec where the Sandbox resource template keeps the pod spec.
@@ -47,9 +51,10 @@ func sandboxPodObject(t *testing.T, w *v1.Workload, podSpec map[string]interface
 	return obj, &spec
 }
 
-func assertSandboxPodSecurity(t *testing.T, obj *unstructured.Unstructured) {
+// assertSandboxPodSecurity checks the posture of a Sandbox Pod whose main container is main.
+func assertSandboxPodSecurity(t *testing.T, obj *unstructured.Unstructured, main string) {
 	t.Helper()
-	assertSandboxPodPosture(t, obj, false)
+	assertSandboxPodPosture(t, obj, main, false)
 }
 
 // assertVirtualKubeletSandboxPodSecurity checks the posture of a Sandbox Pod bound for
@@ -58,7 +63,7 @@ func assertSandboxPodSecurity(t *testing.T, obj *unstructured.Unstructured) {
 // refuses a manifest with either.
 func assertVirtualKubeletSandboxPodSecurity(t *testing.T, obj *unstructured.Unstructured) {
 	t.Helper()
-	assertSandboxPodPosture(t, obj, true)
+	assertSandboxPodPosture(t, obj, "", true)
 }
 
 // assertVirtualKubeletContainerSecurity is assertSandboxContainerSecurity for a
@@ -77,7 +82,7 @@ func assertVirtualKubeletContainerSecurity(t *testing.T, name string, raw interf
 	assert.Assert(t, !hasCaps, "%s has capabilities the virtual-kubelet backend refuses", name)
 }
 
-func assertSandboxPodPosture(t *testing.T, obj *unstructured.Unstructured, onVirtualKubelet bool) {
+func assertSandboxPodPosture(t *testing.T, obj *unstructured.Unstructured, main string, onVirtualKubelet bool) {
 	t.Helper()
 	sandbox := &v1.Workload{}
 	sandbox.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
@@ -100,25 +105,29 @@ func assertSandboxPodPosture(t *testing.T, obj *unstructured.Unstructured, onVir
 	inits, _ := spec["initContainers"].([]interface{})
 	assert.Assert(t, len(containers) > 0)
 	assert.Assert(t, len(inits) > 0, "the envd injector should be rendered")
-	for _, c := range append(append([]interface{}{}, containers...), inits...) {
+	for i, c := range append(append([]interface{}{}, containers...), inits...) {
 		name := c.(map[string]interface{})["name"].(string)
 		if onVirtualKubelet {
 			assertVirtualKubeletContainerSecurity(t, name, c)
 		} else {
-			assertSandboxContainerSecurity(t, name, c)
+			assertSandboxContainerSecurity(t, name, c, i < len(containers) && name == main)
 		}
+	}
+	if !onVirtualKubelet {
+		assert.Assert(t, hasNamedItem(containers, main), "main container %q not found", main)
 	}
 }
 
 // A Sandbox rendered from the chart template, with the envd injector and a template
 // layer, carries the posture on the Pod, the main container and every init container.
+// Only the main container keeps NET_ADMIN and NET_RAW.
 func TestSandboxPodSecurityDefaults(t *testing.T) {
 	obj, err := renderAgentSandbox(t, func(w *v1.Workload) {
 		v1.SetAnnotation(w, sandboxLayersAnnotation,
 			`[{"image":"`+testLayerImage+`","from":"/layer","mount":"/opt/host","readOnly":true}]`)
 	})
 	assert.NilError(t, err)
-	assertSandboxPodSecurity(t, obj)
+	assertSandboxPodSecurity(t, obj, "codeinterpreter")
 	inits := podItems(t, obj, "initContainers")
 	_, hasLayer := inits["as-layer-0"]
 	assert.Assert(t, hasLayer)
@@ -169,6 +178,7 @@ func TestSandboxPodSecurityPrivilegedAnnotation(t *testing.T) {
 func TestSandboxPodSecurityReplacesTemplateCapabilities(t *testing.T) {
 	w := &v1.Workload{}
 	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
+	v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
 	obj, spec := sandboxPodObject(t, w, map[string]interface{}{
 		"hostNetwork":                  true,
 		"automountServiceAccountToken": true,
@@ -184,10 +194,38 @@ func TestSandboxPodSecurityReplacesTemplateCapabilities(t *testing.T) {
 		"initContainers": []interface{}{map[string]interface{}{"name": "init"}},
 	})
 	assert.NilError(t, applySandboxPodSecurity(obj, w, spec))
-	assertSandboxPodSecurity(t, obj)
+	assertSandboxPodSecurity(t, obj, "main")
 	runAsUser, _, _ := unstructured.NestedInt64(obj.Object,
 		append(podSpecPath(w, spec), "securityContext", "runAsUser")...)
 	assert.Equal(t, runAsUser, int64(0), "the Pod's other securityContext fields are kept")
+}
+
+// NET_ADMIN and NET_RAW go to the main container only, wherever it is in the list; a
+// sidecar container and the init containers keep the plain allow-list.
+func TestSandboxPodSecurityNetworkCapabilitiesOnMainContainerOnly(t *testing.T) {
+	w := &v1.Workload{}
+	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
+	v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
+	obj, spec := sandboxPodObject(t, w, map[string]interface{}{
+		"containers": []interface{}{
+			map[string]interface{}{"name": "sidecar"},
+			map[string]interface{}{"name": "main"},
+		},
+		"initContainers": []interface{}{
+			map[string]interface{}{"name": envdInjectorName},
+			map[string]interface{}{"name": "main"},
+		},
+	})
+	assert.NilError(t, applySandboxPodSecurity(obj, w, spec))
+	containers, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(w, spec, "containers"))
+	assert.NilError(t, err)
+	assertSandboxContainerSecurity(t, "sidecar", containers[0], false)
+	assertSandboxContainerSecurity(t, "main", containers[1], true)
+	inits, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(w, spec, "initContainers"))
+	assert.NilError(t, err)
+	for _, c := range inits {
+		assertSandboxContainerSecurity(t, "init", c, false)
+	}
 }
 
 // Other kinds keep what they had.
@@ -207,6 +245,7 @@ func TestSandboxPodSecuritySkipsOtherKinds(t *testing.T) {
 func TestSandboxPodSecurityToleratesMissingAndOddEntries(t *testing.T) {
 	w := &v1.Workload{}
 	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
+	v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
 	obj, spec := sandboxPodObject(t, w, map[string]interface{}{
 		"containers": []interface{}{"not-a-container", map[string]interface{}{"name": "main"}},
 	})
@@ -214,7 +253,7 @@ func TestSandboxPodSecurityToleratesMissingAndOddEntries(t *testing.T) {
 	containers, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(w, spec, "containers"))
 	assert.NilError(t, err)
 	assert.Equal(t, containers[0], "not-a-container")
-	assertSandboxContainerSecurity(t, "main", containers[1])
+	assertSandboxContainerSecurity(t, "main", containers[1], true)
 	_, found, _ := jobutils.NestedSlice(obj.Object, podSpecPath(w, spec, "initContainers"))
 	assert.Assert(t, !found)
 }
@@ -319,7 +358,7 @@ func TestSandboxPodSecuritySurvivesSync(t *testing.T) {
 				assert.Assert(t, commonworkload.IsEnabledHostNetwork(w, 0), "the fixture must ask for hostNetwork")
 				created, err := r.generateK8sObject(context.Background(), w, nil)
 				assert.NilError(t, err)
-				assertSandboxPodSecurity(t, created)
+				assertSandboxPodSecurity(t, created, v1.GetMainContainer(w))
 
 				tc.change(w)
 				cs, read := proxyDynamicClient(t, created)
@@ -327,7 +366,7 @@ func TestSandboxPodSecuritySurvivesSync(t *testing.T) {
 				assert.NilError(t, r.syncWorkloadToObject(context.Background(), w, cs, current))
 				synced, updates := read()
 				assert.Equal(t, updates, 1, "the sync must write the object")
-				assertSandboxPodSecurity(t, synced)
+				assertSandboxPodSecurity(t, synced, v1.GetMainContainer(w))
 				tc.landed(t, podItems(t, synced, "containers")[v1.GetMainContainer(w)])
 			})
 		}
@@ -416,11 +455,14 @@ func TestSandboxPodSecurityRemovesSeccompAndCapabilitiesForVirtualKubelet(t *tes
 		assert func(*testing.T, *unstructured.Unstructured)
 	}{
 		"virtual-kubelet": {mutate: externalSandbox, assert: assertVirtualKubeletSandboxPodSecurity},
-		"elsewhere":       {mutate: func(*v1.Workload) {}, assert: assertSandboxPodSecurity},
+		"elsewhere": {mutate: func(*v1.Workload) {}, assert: func(t *testing.T, obj *unstructured.Unstructured) {
+			assertSandboxPodSecurity(t, obj, "main")
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := jobutils.TestWorkloadData.DeepCopy()
 			w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
+			v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
 			tc.mutate(w)
 			obj, spec := sandboxPodObject(t, w, template())
 			assert.NilError(t, applySandboxPodSecurity(obj, w, spec))
@@ -450,7 +492,7 @@ func TestSandboxPodSecurityRefusesMalformedSecurityContextForVirtualKubelet(t *t
 func TestSandboxPodSecurityEnforceFollowsBackend(t *testing.T) {
 	created, err := renderAgentSandbox(t, func(*v1.Workload) {})
 	assert.NilError(t, err)
-	assertSandboxPodSecurity(t, created)
+	assertSandboxPodSecurity(t, created, "codeinterpreter")
 
 	_, w := agentSandboxFixture(t, externalSandbox)
 	rt := jobutils.TestSandboxResourceTemplate
@@ -460,7 +502,7 @@ func TestSandboxPodSecurityEnforceFollowsBackend(t *testing.T) {
 
 	w.Status.ExternalExecution = nil
 	assert.NilError(t, enforceSandboxPodSecurity(obj, w, rt))
-	assertSandboxPodSecurity(t, obj)
+	assertSandboxPodSecurity(t, obj, v1.GetMainContainer(w))
 }
 
 // A spec sync does not rewrite an external Sandbox (its claim fixed the image and

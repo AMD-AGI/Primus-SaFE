@@ -28,6 +28,11 @@ var sandboxCapabilities = []interface{}{
 	"NET_BIND_SERVICE", "SETGID", "SETUID",
 }
 
+// sandboxMainContainerCapabilities is what the main container keeps on top of
+// sandboxCapabilities. envd installs and removes the sandbox's outbound traffic rules
+// on request (NET_ADMIN, NET_RAW) and drops both from every process it starts.
+var sandboxMainContainerCapabilities = []interface{}{"NET_ADMIN", "NET_RAW"}
+
 // SandboxPrivilegedPodLabel marks a privileged Sandbox Pod. The sandbox-pod-guardrails
 // admission policy exempts a Pod with it from the privileged, privilege escalation and
 // capability checks in the namespaces its parameters list.
@@ -37,7 +42,7 @@ const SandboxPrivilegedPodLabel = "primus-safe.sandbox.privileged"
 // sandbox-pod-guardrails admission policy requires, whoever asked for the Sandbox:
 // no ServiceAccount token, no host namespaces, RuntimeDefault seccomp, and on every
 // container and init container no privilege, no privilege escalation and only
-// sandboxCapabilities. It is the last Pod spec write on both paths that write one:
+// sandboxCapabilities, plus sandboxMainContainerCapabilities on the main container. It is the last Pod spec write on both paths that write one:
 // last in initializeObject on create, so the privileged annotation, the external
 // path, the envd injector and template layers cannot widen it, and last in
 // applyWorkloadSpecToObject (through enforceSandboxPodSecurity) on sync, so
@@ -146,8 +151,9 @@ func removeSandboxPodSeccomp(obj *unstructured.Unstructured, seccompPath []strin
 }
 
 // hardenSandboxContainers sets the container-level part of applySandboxPodSecurity
-// on one container list. A missing list is a no-op. On a virtual-kubelet node the
-// containers carry no capabilities at all instead of drop ALL plus the allow-list.
+// on one container list. A missing list is a no-op. Each container drops ALL and adds
+// sandboxCapabilities; the main container also adds sandboxMainContainerCapabilities.
+// On a virtual-kubelet node the containers carry no capabilities at all instead.
 // Privileged containers run privileged with privilege escalation and no capabilities field.
 func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Workload,
 	resourceSpec *v1.ResourceSpec, field string, onVirtualKubelet, privileged bool) error {
@@ -158,6 +164,10 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 	}
 	if !found || len(containers) == 0 {
 		return nil
+	}
+	mainContainer := ""
+	if field == "containers" {
+		mainContainer = commonworkload.GetMainContainer(workload, workload.SpecKind(), 0)
 	}
 	for i := range containers {
 		container, ok := containers[i].(map[string]interface{})
@@ -173,9 +183,13 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 		if onVirtualKubelet || privileged {
 			delete(sc, "capabilities")
 		} else {
+			add := append([]interface{}{}, sandboxCapabilities...)
+			if mainContainer != "" && container["name"] == mainContainer {
+				add = append(add, sandboxMainContainerCapabilities...)
+			}
 			sc["capabilities"] = map[string]interface{}{
 				"drop": []interface{}{"ALL"},
-				"add":  append([]interface{}{}, sandboxCapabilities...),
+				"add":  add,
 			}
 		}
 		// A container-level profile would override the Pod's RuntimeDefault.
