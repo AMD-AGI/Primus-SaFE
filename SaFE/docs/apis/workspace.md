@@ -494,7 +494,7 @@ The fields other than `teamsUnavailable` are always arrays. Team members who nev
 
 ### 9. Set or Clear an Important User
 
-Mark a member of a workspace as an important user of it, or clear the mark. In the workspaces where a user is an important user, the `important-user` role applies in addition to the user's roles and grants creating a workload with high priority and raising an existing workload to high priority, and setting a timeout above the workspace qos runtime limit (the `workload/long-runtime` grant). The low utilization policy of a workspace does not check the workloads of its important users, nor those of the managers its `managers` list or the user records name. This exemption follows the mark, not current membership; a manager through a team binding or group mapping is exempt once marked.
+Mark a member of a workspace as an important user of it, or clear the mark. In the workspaces where a user is an important user, the `important-user` role applies in addition to the user's roles and grants creating a workload with high priority and raising an existing workload to high priority. The low utilization policy of a workspace does not check the workloads of its important users, nor those of the managers its `managers` list or the user records name. This exemption follows the mark, not current membership; a manager through a team binding or group mapping is exempt once marked.
 
 **Endpoint**:
 - `PUT /api/v1/workspaces/{WorkspaceId}/members/{UserId}/important`
