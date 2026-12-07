@@ -26,6 +26,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -48,7 +49,10 @@ type SyncerReconciler struct {
 	// the pod cache to tell whether a disruption caused it, see
 	// awaitSuccessVerdict.
 	successVerdictWaits sync.Map
-	podStatusLocks      [256]sync.Mutex
+	// externalPodCounts holds the pods the safe_external_* pod counters have
+	// counted, see podCountSet.
+	externalPodCounts podCountSet
+	podStatusLocks    [256]sync.Mutex
 	*controller.KeyedController[*resourceMessage]
 }
 
@@ -77,12 +81,25 @@ func resourceMessageKey(m *resourceMessage) string {
 
 // mergeResourceMessage keeps the latest event for a key, except that a pending
 // delete is never overwritten by a non-delete: once an object is known deleted,
-// a late add/update event must not resurrect its processing.
+// a late add/update event must not resurrect its processing. The message kept
+// carries the earliest deletion request of the two.
 func mergeResourceMessage(existing *resourceMessage, existingOK bool, incoming *resourceMessage) *resourceMessage {
+	kept := incoming
 	if existingOK && existing.action == ResourceDel && incoming.action != ResourceDel {
-		return existing
+		kept = existing
 	}
-	return incoming
+	if existingOK {
+		kept.deleteRequestedAt = earlierNonZero(existing.deleteRequestedAt, incoming.deleteRequestedAt)
+	}
+	return kept
+}
+
+// earlierNonZero returns the earlier of a and b, ignoring a zero time.
+func earlierNonZero(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
 }
 
 // lockPodStatus serializes hydrate-then-write of the same workload's pod status.
@@ -123,6 +140,11 @@ func SetupSyncerController(ctx context.Context, mgr manager.Manager) error {
 	}
 	if err := mgr.Add(&clusterClientSetsMaintainer{r: r}); err != nil {
 		return err
+	}
+	if commonconfig.IsExternalExecutionEnable() {
+		if err := mgr.Add(newExternalReconciler(r)); err != nil {
+			return err
+		}
 	}
 
 	err := ctrlruntime.NewControllerManagedBy(mgr).
@@ -203,7 +225,7 @@ func (r *SyncerReconciler) ensureClusterClientSets(ctx context.Context, cluster 
 	}
 	clientSets, err := GetClusterClientSets(r.clusterClientSets, cluster.Name)
 	if err != nil {
-		clientSets, err = newClusterClientSets(r.ctx, cluster, r.Client, r.Add)
+		clientSets, err = newClusterClientSets(r.ctx, cluster, r.Client, r.addResourceMessage)
 		if err != nil {
 			klog.ErrorS(err, "failed to new cluster clientSets", "cluster", cluster.Name)
 			return true
@@ -216,6 +238,7 @@ func (r *SyncerReconciler) ensureClusterClientSets(ctx context.Context, cluster 
 			return true
 		}
 	}
+	jmmetrics.SetClusterClientValid(cluster.Name, clientSets.ClientFactory().IsValid())
 	for i := range rtList.Items {
 		if err := clientSets.addResourceTemplate(rtList.Items[i].ToSchemaGVK()); err != nil {
 			klog.ErrorS(err, "failed to add resource template",
@@ -282,6 +305,8 @@ func (r *SyncerReconciler) deleteClusterClientSet(clusterId string) {
 	if r.clusterClientSets.Delete(clusterId) == nil {
 		klog.Infof("delete cluster client set, name: %s", clusterId)
 	}
+	jmmetrics.DeleteClusterSeries(clusterId)
+	r.externalPodCounts.forgetCluster(clusterId)
 }
 
 // start implements the Runnable interface in controller runtime package.

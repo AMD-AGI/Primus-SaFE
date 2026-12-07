@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -27,6 +28,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
 )
@@ -66,6 +68,8 @@ type resourceInformer struct {
 	context  context.Context
 	cancel   context.CancelFunc
 	isExited bool
+	// resource is the plural resource name the informer watches.
+	resource string
 }
 
 // resourceMessage represents a resource event message containing details about the event
@@ -95,6 +99,13 @@ type resourceMessage struct {
 	// podStartTime), "" when unset: a delete tells by it whether the pod is
 	// later than the one a record of its name describes.
 	startTime string
+	// podReason is a pod's status.reason as read from the event's object.
+	podReason string
+	// deleteRequestedAt is when the deletion of a pod was requested, as read
+	// from the event's object (see podDeleteRequestedAt); zero when it was not.
+	deleteRequestedAt time.Time
+	// goneAt is when the delete event of a pod arrived.
+	goneAt time.Time
 }
 
 // newClusterClientSets creates and initializes a new ClusterClientSets instance.
@@ -115,6 +126,7 @@ func newClusterClientSets(ctx context.Context, cluster *v1.Cluster,
 	}
 	klog.Infof("create cluster client sets, cluster: %s, endpoint: %s, selected: %s",
 		cluster.Name, endpoint, clientFactory.Endpoint())
+	jmmetrics.SetClusterClient(cluster.Name, clientFactory.Endpoint(), clientFactory.IsValid())
 	return &ClusterClientSets{
 		ctx:               ctx,
 		name:              cluster.Name,
@@ -203,19 +215,26 @@ func (r *ClusterClientSets) addResourceTemplate(gvk schema.GroupVersionKind) err
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
 
+	resource := mapper.Resource.Resource
 	informer := &resourceInformer{
 		GenericInformer: r.dataClientFactory.DynamicSharedInformerFactory().ForResource(mapper.Resource),
 		context:         ctx,
 		cancel:          cancel,
+		resource:        resource,
 	}
 	_, err = informer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
+			r.noteInformerEvent(ctx, resource)
 			r.handleResource(ctx, nil, obj, ResourceAdd)
 		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
+			if !isResync(oldObj, newObj) {
+				r.noteInformerEvent(ctx, resource)
+			}
 			r.handleResource(ctx, oldObj, newObj, ResourceUpdate)
 		},
 		DeleteFunc: func(obj interface{}) {
+			r.noteInformerEvent(ctx, resource)
 			r.handleResource(ctx, obj, obj, ResourceDel)
 		},
 	})
@@ -224,7 +243,7 @@ func (r *ClusterClientSets) addResourceTemplate(gvk schema.GroupVersionKind) err
 			"cluster", r.name, "gvk", gvk)
 		return err
 	}
-	if err = informer.Informer().SetWatchErrorHandler(commonclient.WatchErrorHandler(r.ctx, r.dataClientFactory)); err != nil {
+	if err = informer.Informer().SetWatchErrorHandler(r.watchErrorHandler(ctx, resource)); err != nil {
 		klog.ErrorS(err, "failed to set watch error handler", "cluster", r.name, "gvk", gvk)
 		return err
 	}
@@ -235,6 +254,45 @@ func (r *ClusterClientSets) addResourceTemplate(gvk schema.GroupVersionKind) err
 			r.name, mapper.Resource.String(), gvk.Kind)
 	}
 	return nil
+}
+
+// watchErrorHandler counts the watch errors of the informer of resource, then
+// lets commonclient.WatchErrorHandler decide whether the client is invalid.
+// Once the informer is stopped (ctx is done) it records nothing, so a late
+// error does not bring back the series of a removed informer or cluster.
+func (r *ClusterClientSets) watchErrorHandler(ctx context.Context, resource string) cache.WatchErrorHandler {
+	factory := r.dataClientFactory
+	handle := commonclient.WatchErrorHandler(r.ctx, factory)
+	return func(reflector *cache.Reflector, err error) {
+		live := ctx.Err() == nil
+		if live {
+			jmmetrics.IncClusterWatchError(r.name, resource)
+		}
+		handle(reflector, err)
+		if live && factory != nil {
+			jmmetrics.SetClusterClientValid(r.name, factory.IsValid())
+		}
+	}
+}
+
+// noteInformerEvent records that the informer of resource delivered an event,
+// unless the informer is stopped (ctx is done) and the event is a late one.
+func (r *ClusterClientSets) noteInformerEvent(ctx context.Context, resource string) {
+	if ctx.Err() != nil {
+		return
+	}
+	jmmetrics.SetClusterInformerLastEvent(r.name, resource, time.Now())
+}
+
+// isResync reports whether an update event is a resync of the cache rather
+// than a change the watch delivered: the object's resourceVersion is unchanged.
+func isResync(oldObj, newObj interface{}) bool {
+	oldU, ok := toUnstructured(oldObj)
+	if !ok {
+		return false
+	}
+	newU, ok := toUnstructured(newObj)
+	return ok && oldU.GetResourceVersion() != "" && oldU.GetResourceVersion() == newU.GetResourceVersion()
 }
 
 // toUnstructured extracts an unstructured object from an informer event payload.
@@ -303,6 +361,11 @@ func (r *ClusterClientSets) handleResource(_ context.Context, oldObj, newObj int
 		msg.phase = podPhaseOf(newUnstructured)
 		msg.disruption = disruptionTargetOf(newUnstructured)
 		msg.startTime = podStartTimeOf(newUnstructured)
+		msg.podReason = podReasonOf(newUnstructured)
+		msg.deleteRequestedAt = podDeleteRequestedAt(newUnstructured)
+		if msg.action == ResourceDel {
+			msg.goneAt = time.Now()
+		}
 	}
 
 	switch msg.action {
@@ -452,8 +515,13 @@ func (r *ClusterClientSets) syncGithubAnnotations(newObj *unstructured.Unstructu
 func (r *ClusterClientSets) delResourceTemplate(gvk schema.GroupVersionKind) {
 	r.templateMu.Lock()
 	defer r.templateMu.Unlock()
+	informer := r.getResourceInformer(gvk)
 	if err := r.resourceInformers.Delete(gvk.String()); err != nil {
 		klog.ErrorS(err, "failed to delete resource informer", "gvk", gvk)
+	}
+	// After the informer is stopped, so a late event cannot record again.
+	if informer != nil {
+		jmmetrics.DeleteClusterResourceSeries(r.name, informer.resource)
 	}
 	klog.Infof("delete resource informer, cluster: %s, gvk: %s", r.name, gvk.String())
 }
@@ -502,6 +570,7 @@ func (r *ClusterClientSets) recreateClientFactory(ctx context.Context, cluster *
 	}
 	r.dataClientFactory = factory
 	r.resourceInformers.Clear()
+	jmmetrics.SetClusterClient(r.name, factory.Endpoint(), factory.IsValid())
 	klog.Infof("recreated cluster client factory, cluster: %s, endpoint: %s", r.name, factory.Endpoint())
 	return nil
 }
