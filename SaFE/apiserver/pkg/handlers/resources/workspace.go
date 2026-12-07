@@ -263,6 +263,9 @@ func (h *Handler) patchWorkspace(c *gin.Context) (interface{}, error) {
 	if err = refuseDelegatedTeamsChange(c, req.Teams != nil || req.AccessPolicy != nil); err != nil {
 		return nil, err
 	}
+	if err = h.transcribeWorkspacePolicy(ctx, workspace, requestUser, req); err != nil {
+		return nil, err
+	}
 
 	if err = backoff.ConflictRetry(func() error {
 		var innerError error

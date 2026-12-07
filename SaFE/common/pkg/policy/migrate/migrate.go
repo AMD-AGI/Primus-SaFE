@@ -43,7 +43,7 @@ func PhaseA(ws *v1.Workspace) ([]*v1.WorkloadPolicy, []string) {
 			notes = append(notes, fmt.Sprintf("lowUtilization[%s]: unknown scope, skipped", scope))
 			continue
 		}
-		lu := normalizeLowUtil(ws.Spec.LowUtilization[scope])
+		lu := NormalizeLowUtil(ws.Spec.LowUtilization[scope])
 		policies = append(policies, NewPolicy(policy.RuleLowUtilization, kinds, v1.PolicyRules{LowUtilization: &lu}))
 	}
 	for _, scope := range sortedScopes(ws.Spec.IdleTime) {
@@ -73,8 +73,8 @@ func NewPolicy(rule string, kinds []string, rules v1.PolicyRules) *v1.WorkloadPo
 	}
 }
 
-// normalizeLowUtil turns the legacy single threshold and window into a rule.
-func normalizeLowUtil(lu v1.LowUtilizationPolicy) v1.LowUtilizationPolicy {
+// NormalizeLowUtil turns the legacy single threshold and window into a rule.
+func NormalizeLowUtil(lu v1.LowUtilizationPolicy) v1.LowUtilizationPolicy {
 	out := *lu.DeepCopy()
 	if len(out.Rules) == 0 && out.Window != "" {
 		out.Rules = []v1.LowUtilizationRule{{Threshold: out.Threshold, Window: out.Window}}
@@ -264,7 +264,7 @@ func SetScope(c *v1.WorkloadPolicyConfig, policies map[string]*v1.WorkloadPolicy
 	}
 	rules := *value.DeepCopy()
 	if rules.LowUtilization != nil {
-		lu := normalizeLowUtil(*rules.LowUtilization)
+		lu := NormalizeLowUtil(*rules.LowUtilization)
 		rules.LowUtilization = &lu
 	}
 	change.Upsert = &v1.WorkloadPolicy{

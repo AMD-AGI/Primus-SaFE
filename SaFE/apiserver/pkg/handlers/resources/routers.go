@@ -96,6 +96,7 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			workspaces.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workspace"), h.DeleteWorkspace)
 			workspaces.PATCH(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workspace"), h.PatchWorkspace)
 			workspaces.GET(fmt.Sprintf("/:%s", common.Name), h.GetWorkspace)
+			workspaces.GET(fmt.Sprintf("/:%s/effective-policy", common.Name), h.GetEffectivePolicy)
 			workspaces.GET("", h.ListWorkspace)
 			workspaces.PUT(fmt.Sprintf("/:%s/teams", common.Name), middleware.Audit("workspace", "teams"), h.UpdateWorkspaceTeams)
 			workspaces.GET(fmt.Sprintf("/:%s/members", common.Name), h.ListWorkspaceMembers)
@@ -178,6 +179,26 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			qosGroup.POST(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.CreateQos)
 			qosGroup.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.UpdateQos)
 			qosGroup.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.DeleteQos)
+		}
+
+		// ==================== Workload Policies ====================
+		workloadPolicies := authGroup.Group("/workloadpolicies")
+		{
+			workloadPolicies.GET("", h.ListWorkloadPolicy)
+			workloadPolicies.GET(fmt.Sprintf("/:%s", common.Name), h.GetWorkloadPolicy)
+			workloadPolicies.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workloadpolicy"), h.PutWorkloadPolicy)
+			workloadPolicies.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workloadpolicy"), h.DeleteWorkloadPolicy)
+		}
+		workloadPolicyConfigs := authGroup.Group("/workloadpolicyconfigs")
+		{
+			workloadPolicyConfigs.GET("", h.ListWorkloadPolicyConfig)
+			workloadPolicyConfigs.GET(fmt.Sprintf("/:%s", common.Name), h.GetWorkloadPolicyConfig)
+			workloadPolicyConfigs.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workloadpolicyconfig"), h.PutWorkloadPolicyConfig)
+			workloadPolicyConfigs.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workloadpolicyconfig"), h.DeleteWorkloadPolicyConfig)
+			workloadPolicyConfigs.POST(fmt.Sprintf("/:%s/bindings", common.Name),
+				middleware.Audit("workloadpolicyconfig", "bind"), h.BindWorkloadPolicy)
+			workloadPolicyConfigs.DELETE(fmt.Sprintf("/:%s/bindings", common.Name),
+				middleware.Audit("workloadpolicyconfig", "unbind"), h.UnbindWorkloadPolicy)
 		}
 
 		// ==================== Users ====================
