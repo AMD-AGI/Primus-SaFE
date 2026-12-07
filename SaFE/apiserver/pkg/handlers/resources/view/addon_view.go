@@ -54,6 +54,22 @@ type AddonResponseBody struct {
 	Cluster      string            `json:"cluster"`
 	Phase        v1.AddonPhaseType `json:"phase,omitempty"`
 	Status       AddonStatus       `json:"status,omitempty"`
+	// Suite is the AddonSuite that generated the Addon; empty for default and user Addons, which the suite does not own.
+	Suite string `json:"suite,omitempty"`
+	// Service is the service of the suite the Addon installs; empty without Suite.
+	Service string `json:"service,omitempty"`
+	// Health is the Addon's Healthy condition; absent before the first probe.
+	Health *AddonHealth `json:"health,omitempty"`
+}
+
+// AddonHealth is what the health probe found for an Addon.
+type AddonHealth struct {
+	// Status is True, False or Unknown. It is Unknown too while the probe has not looked at the Addon's current
+	// generation yet.
+	Status             string `json:"status"`
+	Reason             string `json:"reason"`
+	Message            string `json:"message,omitempty"`
+	LastTransitionTime string `json:"lastTransitionTime"`
 }
 
 type CreateAddonRequestBody struct {
