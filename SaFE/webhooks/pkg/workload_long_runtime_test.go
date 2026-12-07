@@ -150,8 +150,21 @@ func TestValidateTimeoutSkipsCheckedSandboxCreate(t *testing.T) {
 // A workload with no qos ceiling has no limit to exceed.
 func TestSandboxCreatorTimeoutWithoutCeiling(t *testing.T) {
 	e := newLongRuntimeEnv(t)
-	e.workload.Labels[v1.WorkspaceIdLabel] = "ws-other"
+	require.NoError(t, e.validator.Delete(context.Background(), &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "ws-1"}}))
 	require.NoError(t, e.update(pointer.Int(3600), pointer.Int(12*3600)))
+}
+
+// The ceiling of a sandbox workload comes from spec.workspace, which is immutable and asserted, so a
+// workspace label naming a workspace without a qos ceiling does not lift it.
+func TestSandboxCreatorWorkspaceLabelDoesNotLiftCeiling(t *testing.T) {
+	e := newLongRuntimeEnv(t)
+	e.workload.Labels[v1.WorkspaceIdLabel] = "ws-other"
+	require.ErrorContains(t, e.update(pointer.Int(3600), pointer.Int(12*3600)), "long-runtime")
+
+	create := e.workload.DeepCopy()
+	create.Spec.Timeout = pointer.Int(12 * 3600)
+	require.ErrorContains(t, e.validator.validateSandboxIdentity(context.Background(), e.request, create, nil),
+		"long-runtime")
 }
 
 // The authorization marks stand for checks the apiserver made, so the sandbox creator may not add or change

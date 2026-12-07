@@ -31,6 +31,8 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
 const (
@@ -188,17 +190,19 @@ func (v *WorkloadValidator) checkHighPriority(ctx context.Context, claims *ident
 
 // checkRuntimeExtension checks, for a create with a timeout above the qos runtime limit or an update that
 // raises the timeout above it, that the asserted user holds long-runtime in the workspace. An update that
-// keeps or lowers the timeout, and a timeout within the limit, need no grant.
+// keeps or lowers the timeout, and a timeout within the limit, need no grant. The limit is resolved from
+// spec.workspace, which is immutable and matches the assertion, not from the workspace label.
 func (v *WorkloadValidator) checkRuntimeExtension(ctx context.Context, claims *identityClaims,
 	workload, oldWorkload *v1.Workload) error {
 	if oldWorkload != nil && runtimeSeconds(workload) <= runtimeSeconds(oldWorkload) {
 		return nil
 	}
-	workspace, _ := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
-	ceiling, err := runtimeCeiling(ctx, v.Client, workload, workspace)
+	limits, err := commonqos.Ceiling(ctx, v.Client, v1.GetUserId(workload), workload.Spec.Workspace,
+		string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return err
 	}
+	ceiling := limits.RuntimeSeconds
 	if ceiling <= 0 || (!isUnlimitedRuntime(workload) && workload.GetTimeout() <= ceiling) {
 		return nil
 	}
