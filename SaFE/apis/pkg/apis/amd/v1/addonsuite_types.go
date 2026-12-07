@@ -25,11 +25,13 @@ const (
 type SuiteWaitTarget string
 
 const (
-	// SuiteWaitPods waits until every Pod of the release is ready.
+	// SuiteWaitPods waits until every Pod the release manifest defines itself is ready. The Pods of a workload are
+	// covered by SuiteWaitWorkloads.
 	SuiteWaitPods SuiteWaitTarget = "pods"
-	// SuiteWaitCRDs waits until every CRD of the release is established.
+	// SuiteWaitCRDs waits until every CRD of the release manifest is established.
 	SuiteWaitCRDs SuiteWaitTarget = "crds"
-	// SuiteWaitWorkloads waits until every Deployment, StatefulSet and DaemonSet of the release is ready.
+	// SuiteWaitWorkloads waits until every Deployment, StatefulSet, DaemonSet, ReplicaSet and ReplicationController of
+	// the release manifest is ready and every Job has succeeded, as helm's --wait judges them.
 	SuiteWaitWorkloads SuiteWaitTarget = "workloads"
 )
 

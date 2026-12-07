@@ -10,11 +10,11 @@ import (
 	"fmt"
 	"text/template"
 
-	"github.com/Masterminds/sprig/v3"
 	"helm.sh/helm/v3/pkg/chartutil"
 	sigsyaml "sigs.k8s.io/yaml"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
 // renderSuiteValues returns the helm values of a service on a cluster: the service's values and the cluster's
@@ -54,7 +54,7 @@ func renderValuesTemplate(name, text string, data map[string]interface{}) (map[s
 	if text == "" {
 		return values, nil
 	}
-	tmpl, err := template.New(name).Funcs(sprig.TxtFuncMap()).Option("missingkey=error").Parse(text)
+	tmpl, err := template.New(name).Funcs(commonutils.SuiteValuesFuncs()).Option("missingkey=error").Parse(text)
 	if err != nil {
 		return nil, fmt.Errorf("values of %s: %v", name, err)
 	}

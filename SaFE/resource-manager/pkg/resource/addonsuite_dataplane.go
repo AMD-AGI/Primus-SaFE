@@ -15,6 +15,7 @@ import (
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/kube"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/cli-runtime/pkg/resource"
 	"k8s.io/klog/v2"
@@ -137,19 +138,29 @@ type readyChecker interface {
 	IsReady(ctx context.Context, info *resource.Info) (bool, error)
 }
 
-// firstNotReady names the first object of the release, of a wanted kind, that is not ready, or "".
+// firstNotReady names the first object of the release, of a wanted kind, that is not ready, or "". helm's checker
+// answers some states of an object with an error, which are reasons here rather than a cluster that cannot be read:
+// a Job past its backoff limit, and an object that is gone. A Job that is gone counts as done, since it is most often
+// one that finished and was removed by ttlSecondsAfterFinished; helm's --wait never sees that, as it checks once.
 func firstNotReady(ctx context.Context, checker readyChecker, resources []*resource.Info, wanted map[string]bool) (string, error) {
 	for _, info := range resources {
 		kind := resourceKind(info)
 		if !wanted[kind] {
 			continue
 		}
+		object := strings.ToLower(kind) + " " + info.Name
 		ready, err := checker.IsReady(ctx, info)
-		if err != nil {
+		switch {
+		case apierrors.IsNotFound(err) && kind == "Job":
+			continue
+		case apierrors.IsNotFound(err):
+			return object + " is missing", nil
+		case err != nil && kind == "Job":
+			return fmt.Sprintf("%s failed: %v", object, err), nil
+		case err != nil:
 			return "", err
-		}
-		if !ready {
-			return fmt.Sprintf("%s %s is not ready", strings.ToLower(kind), info.Name), nil
+		case !ready:
+			return object + " is not ready", nil
 		}
 	}
 	return "", nil

@@ -6,7 +6,9 @@
 package utils
 
 import (
+	"strings"
 	"testing"
+	"text/template"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -29,5 +31,30 @@ func TestAddonRelease(t *testing.T) {
 	}
 	if got := AddonReleaseNamespace(&v1.Addon{}); got != "primus-safe" {
 		t.Fatalf("an Addon without a helm source: %q", got)
+	}
+}
+
+func TestSuiteValuesFuncs(t *testing.T) {
+	funcs := SuiteValuesFuncs()
+	for _, name := range []string{"quote", "toYaml", "default", "b64enc"} {
+		if _, ok := funcs[name]; !ok {
+			t.Errorf("%s is missing", name)
+		}
+	}
+	for _, name := range []string{"env", "expandenv"} {
+		if _, ok := funcs[name]; ok {
+			t.Errorf("%s would read the environment of resource-manager", name)
+		}
+	}
+	var out strings.Builder
+	tmpl := template.Must(template.New("v").Funcs(funcs).Parse("labels:\n  {{- toYaml .labels | nindent 2 }}\n"))
+	if err := tmpl.Execute(&out, map[string]interface{}{"labels": map[string]string{"tier": "store"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "labels:\n  tier: store\n" {
+		t.Fatalf("toYaml renders as helm's does: %q", got)
+	}
+	if _, err := template.New("v").Funcs(funcs).Parse(`{{ env "DB_PASSWORD" }}`); err == nil {
+		t.Fatal("a template reading the environment parses")
 	}
 }

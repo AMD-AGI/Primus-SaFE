@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -31,6 +32,8 @@ func releaseObject(kind, name string) *resource.Info {
 type notReady struct {
 	names map[string]bool
 	err   error
+	// errs answers the named objects with an error, as helm's checker does for some states.
+	errs  map[string]error
 	asked []string
 }
 
@@ -38,6 +41,9 @@ func (c *notReady) IsReady(_ context.Context, info *resource.Info) (bool, error)
 	c.asked = append(c.asked, resourceKind(info)+"/"+info.Name)
 	if c.err != nil {
 		return false, c.err
+	}
+	if err := c.errs[info.Name]; err != nil {
+		return false, err
 	}
 	return !c.names[info.Name], nil
 }
@@ -83,6 +89,37 @@ func TestFirstNotReady(t *testing.T) {
 	checker = &notReady{err: errors.New("cannot read the cluster")}
 	_, err = firstNotReady(context.Background(), checker, resources, wantedKinds(nil))
 	assert.Error(t, err, "a cluster that cannot be read is an error, not an unready service")
+}
+
+func TestFirstNotReadyTellsObjectStatesFromReadErrors(t *testing.T) {
+	gone := func(resource, name string) error {
+		return apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: resource}, name)
+	}
+	resources := []*resource.Info{releaseObject("Job", "migrate"), releaseObject("Deployment", "vmselect")}
+	cases := []struct {
+		name string
+		errs map[string]error
+		want string
+	}{
+		{name: "a Job removed after it finished counts as done",
+			errs: map[string]error{"migrate": gone("jobs", "migrate")}},
+		{name: "a Job past its backoff limit is a reason, not a cluster error",
+			errs: map[string]error{"migrate": errors.New("job is failed: ns/migrate")},
+			want: "job migrate failed: job is failed: ns/migrate"},
+		{name: "any other object that is gone is missing",
+			errs: map[string]error{"vmselect": gone("deployments", "vmselect")},
+			want: "deployment vmselect is missing"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			reason, err := firstNotReady(context.Background(), &notReady{errs: c.errs}, resources, wantedKinds(nil))
+			require.NoError(t, err)
+			assert.Equal(t, c.want, reason)
+		})
+	}
+	_, err := firstNotReady(context.Background(), &notReady{errs: map[string]error{"vmselect": errors.New("dial tcp: i/o timeout")}},
+		resources, wantedKinds(nil))
+	assert.EqualError(t, err, "dial tcp: i/o timeout", "reading a workload that fails is still an error")
 }
 
 func TestResourceKind(t *testing.T) {

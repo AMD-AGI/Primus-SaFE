@@ -157,8 +157,16 @@ func (r *AddonSuiteController) reconcileSuite(ctx context.Context, suite *v1.Add
 		selected[cluster.Name] = true
 		var cs v1.SuiteClusterStatus
 		if missing[cluster.Name] {
-			statuses = append(statuses, v1.SuiteClusterStatus{
-				Name: cluster.Name, Phase: v1.SuiteClusterPending, Message: "the cluster does not exist"})
+			cs := v1.SuiteClusterStatus{Name: cluster.Name, Phase: v1.SuiteClusterPending, Message: "the cluster does not exist"}
+			// Addons left from before the cluster went have nothing to run on; they are removed like those of an
+			// unselected cluster, and the Addon controller lets them go without helm.
+			if left := addons[cluster.Name]; len(left) > 0 {
+				if err := r.uninstall(ctx, suite, cluster.Name, left); err != nil {
+					return false, err
+				}
+				cs.Message = fmt.Sprintf("the cluster does not exist; %d Addons left to remove", len(left))
+			}
+			statuses = append(statuses, cs)
 			continue
 		}
 		cs, err = r.reconcileCluster(ctx, suite, order, cluster, addons[cluster.Name], previous[cluster.Name], blockedBy, retryCluster == cluster.Name)
@@ -275,13 +283,10 @@ func (r *AddonSuiteController) ensureTemplates(ctx context.Context, suite *v1.Ad
 			return nil, err
 		case !ownedBySuite(existing, suite.Name, svc.Name):
 			return nil, fmt.Errorf("AddonTemplate %s already exists and does not belong to this suite", name)
-		case existing.Spec.URL != want.URL || existing.Spec.HelmDefaultNamespace != want.HelmDefaultNamespace:
-			patch := client.MergeFrom(existing.DeepCopy())
-			existing.Spec.URL = want.URL
-			existing.Spec.HelmDefaultNamespace = want.HelmDefaultNamespace
-			if err := r.Patch(ctx, existing, patch); err != nil {
-				return nil, err
-			}
+		case existing.Spec.URL != want.URL:
+			// Patching the url would reach no Addon: the template name, and so the Addons, stay the same and helm
+			// is not run again. The webhook refuses such a change; this reports one that got past it.
+			return nil, fmt.Errorf("AddonTemplate %s is %s, not %s; a new chart url needs a new version", name, existing.Spec.URL, want.URL)
 		}
 		out = append(out, v1.SuiteTemplateStatus{Service: svc.Name, AddonTemplate: name, Version: svc.Chart.Version})
 	}

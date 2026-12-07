@@ -423,6 +423,41 @@ func TestSuiteWaitRestartsWhenTheClusterComesBack(t *testing.T) {
 	assert.True(t, st.now.Equal(pg.StartedAt.Time), "%v", pg.StartedAt)
 }
 
+func TestSuiteRemovesTheAddonsOfAClusterThatIsGone(t *testing.T) {
+	suite := testSuite("c1", "c2")
+	suite.Annotations = map[string]string{v1.AddonSuitePurgeDataAnnotation: "c1/postgres"}
+	st := newSuiteTest(t, suiteCluster("c1"), suiteCluster("c2"), suite)
+	st.installAll()
+
+	require.NoError(t, st.r.Delete(context.Background(), &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1"}}))
+	for i := 0; i < 5; i++ {
+		st.reconcile()
+	}
+	for _, name := range st.addonNames() {
+		assert.False(t, strings.HasPrefix(name, "c1."), "%s is left on a cluster that is gone", name)
+	}
+	assert.Len(t, st.addonNames(), 4, "the Addons of c2 stay")
+	assert.Equal(t, "the cluster does not exist", clusterStatus(st.suite(), "c1").Message)
+	assert.Empty(t, st.prober.purged, "there is no cluster left to purge data on")
+}
+
+func TestSuiteReportsATemplateWithAnotherURL(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Spec.Services = suite.Spec.Services[:1]
+	st := newSuiteTest(t, suiteCluster("c1"), suite)
+	st.installAll()
+
+	st.update(func(s *v1.AddonSuite) { s.Spec.Services[0].Chart.URL = "oci://r/postgres-fork" })
+	st.reconcile()
+	ready := meta.FindStatusCondition(st.suite().Status.Conditions, v1.AddonSuiteConditionReady)
+	require.NotNil(t, ready)
+	assert.Equal(t, "TemplateConflict", ready.Reason)
+	assert.Contains(t, ready.Message, "a new chart url needs a new version")
+	tmpl := &v1.AddonTemplate{}
+	require.NoError(t, st.r.Get(context.Background(), types.NamespacedName{Name: "dataplane-postgres.1.0.0"}, tmpl))
+	assert.Equal(t, "oci://r/postgres", tmpl.Spec.URL, "the template is not patched in place")
+}
+
 func TestSuiteRequeuesAfterAddingItsFinalizer(t *testing.T) {
 	st := newSuiteTest(t, suiteCluster("c1"), testSuite("c1"))
 	assert.True(t, st.reconcile().Requeue)
@@ -762,6 +797,12 @@ func TestRenderSuiteValuesQuotesParams(t *testing.T) {
 	got, err := renderSuiteValues(&spec, vm, "c1")
 	require.NoError(t, err)
 	assert.Equal(t, "url: 'http://x:8080 # prod'\n", got)
+
+	// helm removes env and expandenv, and so does the suite: they would copy resource-manager's environment into
+	// the values of an Addon.
+	vm.Values = "password: {{ env \"DB_PASSWORD\" }}\n"
+	_, err = renderSuiteValues(&spec, vm, "c2")
+	assert.ErrorContains(t, err, `function "env" not defined`)
 
 	vm.Values = "name: {{ .cluster.name | upper }}\n"
 	got, err = renderSuiteValues(&spec, vm, "c1")

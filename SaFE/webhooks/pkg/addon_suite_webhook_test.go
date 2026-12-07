@@ -70,6 +70,12 @@ func TestValidateAddonSuiteSpec(t *testing.T) {
 		{name: "broken values template", mutate: func(s *v1.AddonSuiteSpec) {
 			s.Services[1].Values = "retention: {{ .params.retention }"
 		}, want: "values of victoriametrics"},
+		{name: "values templates with the functions resource-manager renders with", mutate: func(s *v1.AddonSuiteSpec) {
+			s.Services[1].Values = "url: {{ .params.endpoint | quote }}\nlabels: {{ toYaml .params | nindent 2 }}\n"
+		}},
+		{name: "a values template reading the environment", mutate: func(s *v1.AddonSuiteSpec) {
+			s.Services[1].Values = "password: {{ env \"DB_PASSWORD\" }}"
+		}, want: `function "env" not defined`},
 		{name: "jobs", mutate: func(s *v1.AddonSuiteSpec) {
 			s.Services[0].Jobs = []v1.SuiteJob{{Name: "migrate", Image: "i", RunOn: []v1.SuiteJobTrigger{v1.SuiteJobOnInstall}}}
 		}, want: "jobs are not supported yet"},

@@ -322,7 +322,8 @@ func parseValuesTemplate(name, values string) error {
 	if values == "" {
 		return nil
 	}
-	if _, err := template.New(name).Option("missingkey=error").Parse(values); err != nil {
+	// The same functions as resource-manager renders with, so that a template using quote or toYaml is accepted.
+	if _, err := template.New(name).Funcs(commonutils.SuiteValuesFuncs()).Option("missingkey=error").Parse(values); err != nil {
 		return fmt.Errorf("values of %s: %v", name, err)
 	}
 	return nil

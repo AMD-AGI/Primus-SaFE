@@ -313,6 +313,9 @@ func (r *AddonController) createUpgradeClient(ctx context.Context, addon *v1.Add
 	upgradeClient.MaxHistory = MaxHistory
 	upgradeClient.InsecureSkipTLSverify = true
 	upgradeClient.DisableHooks = true // Disable pre-upgrade hooks and all other hooks
+	// A suite renders the complete values of its services. helm would otherwise carry the previous release's
+	// values over whenever the new ones are empty, and a service whose values were all removed would keep them.
+	upgradeClient.ResetValues = v1.HasLabel(addon, v1.AddonSuiteLabel)
 
 	if url != "" {
 		upgradeClient.RepoURL = url
