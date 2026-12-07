@@ -55,7 +55,7 @@ data:
     {{- end }}
     {{- $admissionEnabled := true }}
     {{- if hasKey $admission "enabled" }}
-    {{- $admissionEnabled = $admission.enabled }}
+    {{- $admissionEnabled = ne (toString $admission.enabled) "false" }}
     {{- end }}
     {{- $issuer := $admission.issuer }}
     {{- if and (not $issuer) $origin }}

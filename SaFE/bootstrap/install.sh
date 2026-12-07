@@ -470,12 +470,20 @@ fi
 # Client id of the sandbox control plane, the act.sub of the workload assertion: sandbox_admission_actor, else the
 # client_id of the control plane identity Secret agent-sandbox-system/agent-sandbox-identity-client. With an actor,
 # sandbox admission is on with the chart's assertion fields (charts/primus-safe/examples/agentsandbox-admission.yaml);
-# sandbox_admission_enabled=false turns it off. Without one it stays off. The key set URL and the issuer are the
-# cluster host and are not set here.
+# sandbox_admission_enabled=false turns it off. Without one, the Secret being absent, it stays off. A Secret that
+# cannot be read stops here, so an account without access never turns admission off. The key set URL and the issuer
+# are the cluster host and are not set here.
 admission_actor="${sandbox_admission_actor:-}"
-if [[ -z "$admission_actor" ]]; then
-  admission_actor=$(kubectl -n agent-sandbox-system get secret agent-sandbox-identity-client \
-    -o jsonpath='{.data.client_id}' 2>/dev/null | base64 -d 2>/dev/null) || admission_actor=""
+if [[ -z "$admission_actor" && "${sandbox_admission_enabled:-}" != "false" ]]; then
+  if admission_out=$(kubectl -n agent-sandbox-system get secret agent-sandbox-identity-client \
+    -o go-template='{{if .data.client_id}}{{.data.client_id | base64decode}}{{end}}' 2>&1); then
+    admission_actor="$admission_out"
+  elif [[ "$admission_out" != *"(NotFound)"* ]]; then
+    echo "Error: cannot read agent-sandbox-system/agent-sandbox-identity-client for the sandbox admission actor:" >&2
+    echo "$admission_out" >&2
+    echo "Set sandbox_admission_actor in .env, or sandbox_admission_enabled=false to keep sandbox admission off" >&2
+    exit 1
+  fi
 fi
 if [[ -n "$admission_actor" && ! "$admission_actor" =~ ^[A-Za-z0-9._:-]+$ ]]; then
   echo "Warning: the sandbox admission actor is not a client id; sandbox admission stays off" >&2
@@ -616,7 +624,7 @@ metrics_port=8000
 sandbox_extra_ca_secret=$sandbox_extra_ca_secret
 sandbox_env_secret=$sandbox_env_secret
 web_root_redirect=$web_root_redirect
-sandbox_admission_actor=$sandbox_admission_actor
+sandbox_admission_actor=$admission_actor
 sandbox_admission_enabled=$sandbox_admission_enabled
 workload_low_utilization_enable=$workload_low_utilization_enable
 robust_management_cluster=$robust_management_cluster

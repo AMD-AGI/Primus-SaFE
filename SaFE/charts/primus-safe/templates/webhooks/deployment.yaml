@@ -25,6 +25,7 @@ spec:
       labels:
         app: {{ .Release.Name }}-webhooks
       annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/webhooks/config.yaml") . | sha256sum }}
         prometheus.io/scrape: "true"
         prometheus.io/port: "{{ default 8000 (default .Values.job_manager).metrics_port }}"
         prometheus.io/path: "/metrics"

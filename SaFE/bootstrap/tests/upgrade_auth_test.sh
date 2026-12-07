@@ -109,12 +109,20 @@ EOF
 # FAKE_INGRESS_OWNER is the <release>/<namespace> that `kubectl get ingress` reports; unset, it reports none.
 # FAKE_NAMESPACES lists the namespaces that `kubectl get namespace` finds; unset, it finds none.
 # FAKE_SANDBOX_CLIENT_ID is the client_id of the sandbox control plane identity Secret; unset, the Secret is missing.
+# FAKE_SANDBOX_SECRET_FORBIDDEN refuses the read of that Secret.
 cat > "$W/bin/kubectl" <<'EOF'
 #!/bin/bash
 echo "kubectl $*" >> "$FAKE_LOG"
 if [[ " $* " == *" get secret agent-sandbox-identity-client "* ]]; then
-  [[ -n "${FAKE_SANDBOX_CLIENT_ID:-}" ]] || exit 1
-  printf '%s' "$FAKE_SANDBOX_CLIENT_ID" | base64
+  if [[ -n "${FAKE_SANDBOX_SECRET_FORBIDDEN:-}" ]]; then
+    echo 'Error from server (Forbidden): secrets "agent-sandbox-identity-client" is forbidden' >&2
+    exit 1
+  fi
+  if [[ -z "${FAKE_SANDBOX_CLIENT_ID:-}" ]]; then
+    echo 'Error from server (NotFound): secrets "agent-sandbox-identity-client" not found' >&2
+    exit 1
+  fi
+  printf '%s' "$FAKE_SANDBOX_CLIENT_ID"
   exit 0
 fi
 if [[ "$1 $2" == "get ingress" && -n "${FAKE_INGRESS_OWNER:-}" ]]; then
@@ -876,6 +884,31 @@ run_upgrade "" "sandbox_admission_actor=svc-test
 sandbox_admission_enabled=false"
 expect "sandbox admission turned off: applied" applied
 expect "sandbox admission turned off: stays off" admission_has 'enabled: false'
+# A refused read of the identity Secret stops the upgrade instead of turning admission off.
+export FAKE_SANDBOX_SECRET_FORBIDDEN=1
+run_upgrade "" ""
+upgrade_stopped() { [[ $RC -ne 0 ]] && ! grep -q 'helm upgrade' "$FAKE_LOG" && grep -q 'sandbox_admission_actor' "$OUT/log"; }
+expect "sandbox admission secret refused: stopped" upgrade_stopped
+run_upgrade "" "sandbox_admission_actor=svc-test"
+expect "sandbox admission secret refused, actor in .env: applied" applied
+expect "sandbox admission secret refused, actor in .env: enabled" admission_has 'enabled: true'
+run_upgrade "" "sandbox_admission_enabled=false"
+expect "sandbox admission secret refused, turned off: applied" applied
+expect "sandbox admission secret refused, turned off: stays off" admission_has 'enabled: false'
+unset FAKE_SANDBOX_SECRET_FORBIDDEN
+
+# The chart reads enabled as a string too, and a change of the webhooks config rolls the webhooks pods.
+chart_admission() { "$REAL_HELM" template t "$W/charts/primus-safe" -n primus-safe "$@" > "$W/chart.yaml"; }
+chart_has() { awk '/^      admission:$/ {f = 1; next} f && !/^        / {f = 0} f' "$W/chart.yaml" | grep -qxF -- "        $1"; }
+webhooks_checksum() { awk '/^# Source: primus-safe\/templates\/webhooks\/deployment.yaml$/ {f = 1} f && /checksum\/config:/ {print $2; exit}' "$W/chart.yaml"; }
+chart_admission --set sandbox.admission.actor=svc-x --set-string sandbox.admission.enabled=false
+expect "chart: enabled \"false\" string stays off" chart_has 'enabled: false'
+chart_admission
+OFF_SUM="$(webhooks_checksum)"
+chart_admission --set sandbox.admission.actor=svc-x
+ON_SUM="$(webhooks_checksum)"
+expect "chart: webhooks pods carry a config checksum" test -n "$OFF_SUM"
+expect "chart: an admission change changes the checksum" test "$OFF_SUM" != "$ON_SUM"
 
 echo
 if ((FAILS > 0)); then
