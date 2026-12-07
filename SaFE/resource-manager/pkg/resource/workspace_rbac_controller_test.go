@@ -109,7 +109,7 @@ func TestReconcileWorkspaceCreatesUpdatesAndDeletes(t *testing.T) {
 
 	importantRole := &rbacv1.ClusterRole{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantRoleName("lab")}, importantRole))
-	require.Equal(t, []string{"privileged", "high-priority", "long-runtime"}, importantRole.Rules[0].Verbs)
+	require.Equal(t, []string{"privileged", "high-priority"}, importantRole.Rules[0].Verbs)
 	require.Equal(t, []string{"lab"}, importantRole.Rules[0].ResourceNames)
 	importantBinding := &rbacv1.ClusterRoleBinding{}
 	require.NoError(t, r.Get(ctx, client.ObjectKey{Name: workspaceImportantBindingName("lab")}, importantBinding))

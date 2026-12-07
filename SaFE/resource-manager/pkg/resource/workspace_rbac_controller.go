@@ -294,7 +294,7 @@ func (r *WorkspaceRBACReconciler) reconcileWorkspace(ctx context.Context, name s
 		APIGroups:     []string{v1.SchemeGroupVersion.Group},
 		Resources:     []string{rbacWorkspaceResource},
 		ResourceNames: []string{name},
-		Verbs:         []string{rbacWorkspacePrivilegedVerb, rbacWorkspaceHighPriorityVerb, rbacWorkspaceLongRuntimeVerb},
+		Verbs:         []string{rbacWorkspacePrivilegedVerb, rbacWorkspaceHighPriorityVerb},
 	}}
 	if err = r.applyClusterRole(ctx, importantRole, importantRules, owner); err != nil {
 		return err

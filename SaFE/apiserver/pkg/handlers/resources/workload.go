@@ -887,8 +887,8 @@ func aboveRuntimeCeiling(timeout, ceiling int) bool {
 }
 
 // authWorkloadLongRuntime checks the workload/long-runtime grant in the workload's workspace for a
-// timeout above the runtime ceiling. Among the built-in roles the important-user role (important
-// users), workspace-admin (in the workspaces it manages) and system-admin hold it.
+// timeout above the runtime ceiling. Among the built-in roles workspace-admin (in the workspaces it
+// manages) and system-admin hold it.
 func (h *Handler) authWorkloadLongRuntime(c *gin.Context, workload *v1.Workload, verb v1.RoleVerb,
 	timeout, ceiling int, requestUser *v1.User, roles []*v1.Role) error {
 	err := h.authWorkloadAction(c, workload, verb, authority.WorkloadLongRuntimeKind, requestUser, roles)
