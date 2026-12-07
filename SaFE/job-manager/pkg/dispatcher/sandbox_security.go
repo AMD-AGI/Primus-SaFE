@@ -7,6 +7,7 @@ package dispatcher
 
 import (
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -28,10 +29,16 @@ var sandboxCapabilities = []interface{}{
 	"NET_BIND_SERVICE", "SETGID", "SETUID",
 }
 
-// sandboxMainContainerCapabilities is what the main container keeps on top of
-// sandboxCapabilities. envd installs and removes the sandbox's outbound traffic rules
-// on request (NET_ADMIN, NET_RAW) and drops both from every process it starts.
+// sandboxMainContainerCapabilities is what the main container of a Sandbox with
+// on-demand egress control keeps on top of sandboxCapabilities. Its command runs
+// through the envd egress launcher (sandboxEgressLauncher), which leaves NET_ADMIN and
+// NET_RAW only to a helper that changes the outbound traffic rules and drops both
+// before it starts the container's program.
 var sandboxMainContainerCapabilities = []interface{}{"NET_ADMIN", "NET_RAW"}
+
+// sandboxEgressLauncher prefixes the main container command of a Sandbox with
+// on-demand egress control.
+var sandboxEgressLauncher = []interface{}{envdBinMount + "/envd", "--egress-launch", "--"}
 
 // SandboxPrivilegedPodLabel marks a privileged Sandbox Pod. The sandbox-pod-guardrails
 // admission policy exempts a Pod with it from the privileged, privilege escalation and
@@ -42,7 +49,8 @@ const SandboxPrivilegedPodLabel = "primus-safe.sandbox.privileged"
 // sandbox-pod-guardrails admission policy requires, whoever asked for the Sandbox:
 // no ServiceAccount token, no host namespaces, RuntimeDefault seccomp, and on every
 // container and init container no privilege, no privilege escalation and only
-// sandboxCapabilities, plus sandboxMainContainerCapabilities on the main container.
+// sandboxCapabilities, plus sandboxMainContainerCapabilities on the main container
+// whose command runs through sandboxEgressLauncher.
 // It is the last Pod spec write on both paths that write one:
 // last in initializeObject on create, so the privileged annotation, the external
 // path, the envd injector and template layers cannot widen it, and last in
@@ -153,8 +161,11 @@ func removeSandboxPodSeccomp(obj *unstructured.Unstructured, seccompPath []strin
 
 // hardenSandboxContainers sets the container-level part of applySandboxPodSecurity
 // on one container list. A missing list is a no-op. Each container drops ALL and adds
-// sandboxCapabilities; the main container also adds sandboxMainContainerCapabilities.
-// On a virtual-kubelet node the containers carry no capabilities at all instead.
+// sandboxCapabilities. When the Workload turns on on-demand egress control, the main
+// container of an unprivileged Sandbox off virtual-kubelet nodes also adds
+// sandboxMainContainerCapabilities and its command is prefixed with
+// sandboxEgressLauncher; otherwise any such prefix is removed. On a virtual-kubelet
+// node the containers carry no capabilities at all instead.
 // Privileged containers run privileged with privilege escalation and no capabilities field.
 func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Workload,
 	resourceSpec *v1.ResourceSpec, field string, onVirtualKubelet, privileged bool) error {
@@ -170,10 +181,16 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 	if field == "containers" {
 		mainContainer = commonworkload.GetMainContainer(workload, workload.SpecKind(), 0)
 	}
+	egressOnDemand := !onVirtualKubelet && !privileged &&
+		strings.EqualFold(workload.GetEnv(sandboxEgressOnDemandEnvName), v1.TrueStr)
 	for i := range containers {
 		container, ok := containers[i].(map[string]interface{})
 		if !ok {
 			continue
+		}
+		launched := false
+		if mainContainer != "" && container["name"] == mainContainer {
+			launched = setSandboxEgressLauncher(container, egressOnDemand)
 		}
 		sc, _ := container["securityContext"].(map[string]interface{})
 		if sc == nil {
@@ -185,7 +202,7 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 			delete(sc, "capabilities")
 		} else {
 			add := append([]interface{}{}, sandboxCapabilities...)
-			if mainContainer != "" && container["name"] == mainContainer {
+			if launched {
 				add = append(add, sandboxMainContainerCapabilities...)
 			}
 			sc["capabilities"] = map[string]interface{}{
@@ -199,6 +216,28 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 		containers[i] = container
 	}
 	return jobutils.SetNestedField(obj.Object, containers, path)
+}
+
+// setSandboxEgressLauncher prefixes the container command with sandboxEgressLauncher
+// when want is set and the container has a command, and removes the prefix otherwise.
+// It reports whether the prefix is set.
+func setSandboxEgressLauncher(container map[string]interface{}, want bool) bool {
+	command, _ := container["command"].([]interface{})
+	n := len(sandboxEgressLauncher)
+	prefixed := len(command) >= n && fmt.Sprint(command[:n]) == fmt.Sprint(sandboxEgressLauncher)
+	if prefixed {
+		command = command[n:]
+	}
+	on := want && len(command) > 0
+	switch {
+	case on:
+		container["command"] = append(append([]interface{}{}, sandboxEgressLauncher...), command...)
+	case prefixed && len(command) > 0:
+		container["command"] = command
+	case prefixed:
+		delete(container, "command")
+	}
+	return on
 }
 
 // enforceSandboxPodSecurity applies applySandboxPodSecurity to every resource spec
