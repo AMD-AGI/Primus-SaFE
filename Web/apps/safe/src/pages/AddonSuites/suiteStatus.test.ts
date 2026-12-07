@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { AddonSuiteDetail } from '@/services'
+import type {
+  AddonSuiteDetail,
+  SuiteClusterPhase,
+  SuiteClusterStatus,
+  SuiteServiceFailure,
+} from '@/services'
 import {
   addonHealthView,
   buildSuiteMatrix,
@@ -10,6 +15,7 @@ import {
   serviceCellView,
   suiteProgress,
   summarizeCluster,
+  versionDrift,
 } from './suiteStatus'
 
 const detail = (): AddonSuiteDetail => ({
@@ -40,7 +46,7 @@ const detail = (): AddonSuiteDetail => ({
       phase: 'Failed',
       retryPending: false,
       services: [
-        { name: 'postgres', phase: 'Failed', addon: 'ccs300-postgres', retries: 3 },
+        { name: 'postgres', phase: 'Failed', addon: 'ccs300-postgres', reason: 'HelmFailed' },
         { name: 'telemetry-gateway', phase: 'Blocked', message: 'waiting for postgres' },
       ],
     },
@@ -173,7 +179,7 @@ describe('summarizeCluster', () => {
         {
           name: 'gpu-exporter',
           phase: 'Installing',
-          message: 'retrying (1 of 3)',
+          message: 'daemonset gpu-exporter is not ready',
           startedAt: 't0',
         },
         { name: 'fluent-bit', phase: 'Disabled' },
@@ -189,7 +195,7 @@ describe('summarizeCluster', () => {
     expect(s.issues.map((i) => [i.kind, i.services, i.text])).toEqual([
       ['failed', ['postgres'], 'helm reports the release as failed'],
       ['unhealthy', ['opensearch'], 'statefulset opensearch-master: 2/3 ready'],
-      ['working', ['gpu-exporter'], 'retrying (1 of 3)'],
+      ['working', ['gpu-exporter'], 'daemonset gpu-exporter is not ready'],
       ['blocked', ['telemetry-gateway', 'observability-api'], 'waiting for postgres'],
     ])
     expect(s.issues[2].since).toBe('t0')
@@ -228,10 +234,39 @@ describe('formatDuration', () => {
 })
 
 describe('canRetryCluster', () => {
-  it('allows retry only for a Failed cluster without a pending retry', () => {
-    expect(canRetryCluster({ name: 'a', phase: 'Failed', retryPending: false })).toBe(true)
-    expect(canRetryCluster({ name: 'a', phase: 'Failed', retryPending: true })).toBe(false)
+  const cluster = (
+    reason: SuiteServiceFailure,
+    phase: SuiteClusterPhase = 'Failed',
+  ): SuiteClusterStatus => ({
+    name: 'a',
+    phase,
+    retryPending: false,
+    services: [
+      { name: 'postgres', phase: 'Failed', reason },
+      { name: 'telemetry-gateway', phase: 'Blocked', message: 'waiting for postgres' },
+    ],
+  })
+
+  it('offers retry only when a failed service timed out', () => {
+    expect(canRetryCluster(cluster('Timeout'))).toBe(true)
+    const noRetry = ['HelmFailed', 'NameConflict', 'ReleaseConflict', 'InvalidValues'] as const
+    expect(noRetry.some((reason) => canRetryCluster(cluster(reason)))).toBe(false)
+  })
+
+  it('does not offer retry on a cluster that is not Failed, such as an unreachable one', () => {
+    expect(canRetryCluster(cluster('Timeout', 'Pending'))).toBe(false)
     expect(canRetryCluster({ name: 'a', phase: 'Degraded', retryPending: false })).toBe(false)
+  })
+})
+
+describe('versionDrift', () => {
+  it('lists the clusters whose deployed version is not the target', () => {
+    const d = detail()
+    d.clusters![0].services![0].version = '0.2.0'
+    d.clusters![1].services![0].version = '0.1.0'
+    const m = buildSuiteMatrix(d)
+    expect(versionDrift(m, 'postgres', '0.2.0')).toEqual([{ cluster: 'ccs300', version: '0.1.0' }])
+    expect(versionDrift(m, 'telemetry-gateway', '0.2.0')).toEqual([])
   })
 })
 

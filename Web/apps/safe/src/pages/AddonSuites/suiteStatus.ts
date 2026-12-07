@@ -4,6 +4,7 @@ import type {
   LabelSelector,
   SuiteClusterPhase,
   SuiteClusterStatus,
+  SuiteServiceFailure,
   SuiteServiceStatus,
 } from '@/services'
 
@@ -237,8 +238,42 @@ export const summarizeCluster = (
   return { reported: (cluster.services?.length ?? 0) > 0, enabled, ready, issues }
 }
 
-/** The suite controller retries a failed service this many times on its own (after 30s, 1m and 2m). */
-export const SUITE_MAX_RETRIES = 3
+export interface FailureView {
+  label: string
+  /** How the service gets out of Failed; empty for a reason this page does not know. */
+  recovery: string
+}
+
+const FAILURE_VIEW: Record<SuiteServiceFailure, FailureView> = {
+  Timeout: {
+    label: 'Timed out',
+    recovery:
+      'Turns Ready by itself if it gets ready later. Once the cause is fixed, Retry restarts the wait.',
+  },
+  HelmFailed: {
+    label: 'Helm failed',
+    recovery:
+      'The Addon controller keeps running helm again; the service recovers once helm succeeds.',
+  },
+  NameConflict: {
+    label: 'Name conflict',
+    recovery: 'Another Addon has this name. The service is installed once that Addon is removed.',
+  },
+  ReleaseConflict: {
+    label: 'Release conflict',
+    recovery:
+      'Another Addon drives this helm release. The service is installed once that Addon is removed.',
+  },
+  InvalidValues: {
+    label: 'Invalid values',
+    recovery: "The suite's values for this service do not render; the suite has to be changed.",
+  },
+}
+
+export const failureView = (reason?: string): FailureView | undefined =>
+  reason
+    ? (FAILURE_VIEW[reason as SuiteServiceFailure] ?? { label: reason, recovery: '' })
+    : undefined
 
 const parseTime = (raw: string) => Date.parse(/([zZ]|[+-]\d{2}:\d{2})$/.test(raw) ? raw : `${raw}Z`)
 
@@ -255,8 +290,29 @@ export const formatDuration = (startedAt?: string, finishedAt?: string): string 
   return `${s}s`
 }
 
+/**
+ * Retry only restarts the wait of failed services, so it helps only a service that timed out. An unreachable
+ * cluster is Pending and keeps its last service states, and the controller drops a retry for it.
+ */
 export const canRetryCluster = (cluster: SuiteClusterStatus): boolean =>
-  cluster.phase === 'Failed' && !cluster.retryPending
+  cluster.phase === 'Failed' &&
+  (cluster.services ?? []).some((s) => s.phase === 'Failed' && s.reason === 'Timeout')
+
+export interface VersionDrift {
+  cluster: string
+  version: string
+}
+
+/** Clusters whose deployed version of a service is not the suite's target, e.g. during an upgrade. */
+export const versionDrift = (
+  matrix: Pick<SuiteMatrix, 'rows' | 'cell'>,
+  service: string,
+  target: string,
+): VersionDrift[] =>
+  matrix.rows.flatMap((row) => {
+    const version = matrix.cell(row.name, service).version
+    return version && version !== target ? [{ cluster: row.name, version }] : []
+  })
 
 export const formatLabelSelector = (selector?: LabelSelector): string => {
   if (!selector) return '-'

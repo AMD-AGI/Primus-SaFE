@@ -110,14 +110,23 @@ export interface SuiteServiceSpec {
   enabled: boolean
 }
 
+/** Why a service failed; set only on Failed services. */
+export type SuiteServiceFailure =
+  | 'NameConflict'
+  | 'ReleaseConflict'
+  | 'HelmFailed'
+  | 'Timeout'
+  | 'InvalidValues'
+
 export interface SuiteServiceStatus {
   name: string
   phase: SuiteServicePhase
   addon?: string
+  /** Version deployed on this cluster; the target is the suite's services[].chart.version. */
   version?: string
   healthy?: boolean
   message?: string
-  retries?: number
+  reason?: SuiteServiceFailure
   startedAt?: string
   finishedAt?: string
 }

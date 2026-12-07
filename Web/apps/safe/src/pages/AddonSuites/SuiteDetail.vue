@@ -132,7 +132,10 @@
           </el-table-column>
           <el-table-column label="Needs attention" min-width="520">
             <template #default="{ row }">
-              <div v-if="!summaryOf(row).reported" class="issue issue--quiet">
+              <div
+                v-if="row.phase === 'Pending' || !summaryOf(row).reported"
+                class="issue issue--quiet"
+              >
                 {{ row.message || 'Waiting for the controller' }}
               </div>
               <div v-else-if="!summaryOf(row).issues.length" class="issue issue--quiet">
@@ -155,7 +158,12 @@
                       ><span v-if="j < line.services.length - 1">, </span>
                     </template>
                   </span>
-                  <el-tooltip :content="line.text" placement="top" :show-after="300">
+                  <el-tooltip
+                    :content="line.text"
+                    placement="top"
+                    :show-after="300"
+                    popper-class="max-w-120"
+                  >
                     <span class="issue__text">
                       {{ line.text
                       }}<template v-if="line.since"> · since {{ clock(line.since) }}</template>
@@ -176,11 +184,11 @@
           <el-table-column label="" width="120" align="right">
             <template #default="{ row }">
               <el-button
-                v-if="row.phase === 'Failed'"
+                v-if="canRetryCluster(row)"
                 link
                 type="primary"
                 :icon="RefreshRight"
-                :disabled="!canRetryCluster(row)"
+                :disabled="row.retryPending"
                 :loading="retrying === row.name"
                 @click="onRetry(row)"
               >
@@ -203,8 +211,27 @@
               <span class="break-all">{{ row.chart.url }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="Version" min-width="100">
-            <template #default="{ row }">{{ row.chart.version }}</template>
+          <el-table-column label="Version" min-width="180">
+            <template #default="{ row }">
+              <div>{{ row.chart.version }}</div>
+              <el-tooltip
+                v-if="driftOf(row.name).length"
+                :content="
+                  driftOf(row.name)
+                    .map((d) => `${d.cluster} ${d.version}`)
+                    .join(', ')
+                "
+                placement="top"
+              >
+                <span class="text-[12px]" :style="{ color: toneColor('warn') }">
+                  {{
+                    driftOf(row.name).length === 1
+                      ? '1 cluster on another version'
+                      : `${driftOf(row.name).length} clusters on other versions`
+                  }}
+                </span>
+              </el-tooltip>
+            </template>
           </el-table-column>
           <el-table-column label="Depends On" min-width="200">
             <template #default="{ row }">{{ row.dependsOn?.join(', ') || '-' }}</template>
@@ -235,12 +262,18 @@
         </div>
 
         <div
-          v-if="drawer.cell.message"
+          v-if="drawer.cell.message || failure"
           class="cell-drawer__reason"
           :style="{ borderColor: toneColor(serviceCellView(drawer.cell).tone) }"
         >
-          <div class="cell-drawer__label">Reason</div>
-          <div class="break-words">{{ drawer.cell.message }}</div>
+          <div class="cell-drawer__label">{{ failure?.label ?? 'Reason' }}</div>
+          <div class="break-words whitespace-pre-wrap">{{ drawer.cell.message }}</div>
+          <div
+            v-if="failure?.recovery"
+            class="mt-2 text-[12px] text-[var(--el-text-color-secondary)]"
+          >
+            {{ failure.recovery }}
+          </div>
         </div>
 
         <dl class="cell-drawer__facts">
@@ -260,7 +293,15 @@
           </div>
           <div>
             <dt class="cell-drawer__label">Version</dt>
-            <dd>{{ drawer.cell.version || '-' }}</dd>
+            <dd>
+              {{ drawer.cell.version || '-' }}
+              <span
+                v-if="drawer.cell.version && drawerTarget && drawer.cell.version !== drawerTarget"
+                :style="{ color: toneColor('warn') }"
+              >
+                (target {{ drawerTarget }})
+              </span>
+            </dd>
           </div>
           <div>
             <dt class="cell-drawer__label">Health</dt>
@@ -279,27 +320,28 @@
             <dd>{{ formatTimeStr(drawer.cell.startedAt) }}</dd>
           </div>
           <div>
-            <dt class="cell-drawer__label">Finished</dt>
+            <dt class="cell-drawer__label">
+              {{ FINISHED_LABEL[drawer.cell.phase] ?? 'Finished' }}
+            </dt>
             <dd>{{ formatTimeStr(drawer.cell.finishedAt) }}</dd>
           </div>
           <div>
             <dt class="cell-drawer__label">Duration</dt>
             <dd>{{ formatDuration(drawer.cell.startedAt, drawer.cell.finishedAt) }}</dd>
           </div>
-          <div>
-            <dt class="cell-drawer__label">Automatic retries</dt>
-            <dd>{{ drawer.cell.retries ?? 0 }} / {{ SUITE_MAX_RETRIES }}</dd>
-          </div>
         </dl>
 
-        <div v-if="drawer.cluster.phase === 'Failed'" class="cell-drawer__footer">
+        <div
+          v-if="drawer.cell.reason === 'Timeout' && canRetryCluster(drawer.cluster)"
+          class="cell-drawer__footer"
+        >
           <span class="text-[12px] text-[var(--el-text-color-secondary)]">
-            Retries the failed services of {{ drawer.cluster.name }}.
+            Restarts the wait of the timed-out services on {{ drawer.cluster.name }}.
           </span>
           <el-button
             type="primary"
             :icon="RefreshRight"
-            :disabled="!canRetryCluster(drawer.cluster)"
+            :disabled="drawer.cluster.retryPending"
             :loading="retrying === drawer.cluster.name"
             @click="onRetry(drawer.cluster)"
           >
@@ -320,6 +362,7 @@ import {
   retryAddonSuiteCluster,
   type AddonSuiteDetail,
   type SuiteClusterStatus,
+  type SuiteServicePhase,
   type SuiteServiceStatus,
 } from '@/services'
 import { copyText, formatTimeStr } from '@/utils'
@@ -329,15 +372,16 @@ import {
   canRetryCluster,
   clusterPhaseTone,
   countClusterPhases,
+  failureView,
   formatDuration,
   formatLabelSelector,
   serviceCellView,
-  SUITE_MAX_RETRIES,
   summarizeCluster,
   URGENCY,
   type IssueKind,
   TONE_COLOR,
   type Tone,
+  versionDrift,
 } from './suiteStatus'
 
 const route = useRoute()
@@ -370,6 +414,16 @@ const summaries = computed(
   () => new Map(matrix.value.rows.map((r) => [r.name, summarizeCluster(r, matrix.value)])),
 )
 const summaryOf = (row: SuiteClusterStatus) => summaries.value.get(row.name)!
+const drifts = computed(
+  () =>
+    new Map(
+      (detail.value?.services ?? []).map((s) => [
+        s.name,
+        versionDrift(matrix.value, s.name, s.chart.version),
+      ]),
+    ),
+)
+const driftOf = (service: string) => drifts.value.get(service) ?? []
 const phaseOptions = computed<{ label: string; value: string; tone?: Tone }[]>(() => [
   { label: `All ${matrix.value.rows.length}`, value: '' },
   ...URGENCY.filter((p) => clusterPhases.value[p]).map((phase) => ({
@@ -393,6 +447,14 @@ const drawer = reactive<{
   service: string
   cell?: SuiteServiceStatus
 }>({ visible: false, service: '' })
+const failure = computed(() => failureView(drawer.cell?.reason))
+const drawerTarget = computed(
+  () => detail.value?.services.find((s) => s.name === drawer.service)?.chart.version,
+)
+const FINISHED_LABEL: Partial<Record<SuiteServicePhase, string>> = {
+  Ready: 'Ready at',
+  Failed: 'Failed at',
+}
 
 const openCell = (cluster: SuiteClusterStatus, service: string) => {
   drawer.cluster = cluster
@@ -418,7 +480,7 @@ const fetchDetail = async () => {
 
 const onRetry = async (row: SuiteClusterStatus) => {
   await ElMessageBox.confirm(
-    `Retry the failed services of suite ${suiteName.value} on cluster ${row.name}? Fix the cause of the failure first.`,
+    `Restart the wait for the services of suite ${suiteName.value} that timed out on cluster ${row.name}? The timeout counts from now, and helm is not run again. Fix the cause first.`,
     'Retry cluster',
     { confirmButtonText: 'Retry', cancelButtonText: 'Cancel', type: 'warning' },
   )
