@@ -7,6 +7,7 @@ package resources
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
@@ -146,7 +148,37 @@ func TestAddonSuiteForEveryUser(t *testing.T) {
 	assert.Equal(t, http.StatusOK, call(t, h.GetAddonSuite, member, http.MethodGet, "dataplane", "", nil, nil).Code)
 	retry := view.RetryAddonSuiteRequest{Cluster: "ccs300"}
 	assert.Equal(t, http.StatusForbidden, call(t, h.RetryAddonSuite, member, http.MethodPost, "dataplane", "", nil, retry).Code)
+	assert.Equal(t, http.StatusForbidden, call(t, h.RetryAddonSuite, member, http.MethodPost, "missing", "", nil, retry).Code,
+		"the answer does not tell which suites exist")
 	assert.Equal(t, http.StatusOK, call(t, h.RetryAddonSuite, admin, http.MethodPost, "dataplane", "", nil, retry).Code)
+}
+
+func TestChangeAddonOfAnotherCluster(t *testing.T) {
+	h, user := newAdminHandlerWithObjects(addonOn("c2-gpu-operator", "c2", nil))
+	params := gin.Params{{Key: common.AddonName, Value: "c2-gpu-operator"}}
+	desc := "mine now"
+	assert.Equal(t, http.StatusNotFound,
+		call(t, h.PatchAddon, user, http.MethodPatch, "c1", "", params, view.PatchAddonRequest{Description: &desc}).Code)
+	assert.Equal(t, http.StatusNotFound, call(t, h.DeleteAddon, user, http.MethodDelete, "c1", "", params, nil).Code)
+	stored := &v1.Addon{}
+	require.NoError(t, h.Get(t.Context(), client.ObjectKey{Name: "c2-gpu-operator"}, stored), "still there")
+	assert.Empty(t, v1.GetDescription(stored))
+}
+
+func TestHealthWithoutObservedGeneration(t *testing.T) {
+	addon := addonOn("c1-gpu-operator", "c1", nil)
+	addon.Generation = 1
+	meta.SetStatusCondition(&addon.Status.Conditions, metav1.Condition{Type: v1.AddonConditionHealthy,
+		Status: metav1.ConditionTrue, Reason: v1.AddonHealthyReasonHealthy})
+	got := cvtToAddonResponseBody(addon)
+	require.NotNil(t, got.Health)
+	assert.Equal(t, "True", got.Health.Status, "no recorded generation is not a stale one")
+}
+
+func TestListAddonOfAnInvalidSuite(t *testing.T) {
+	h, user := newAdminHandlerWithObjects()
+	rsp := call(t, h.ListAddon, user, http.MethodGet, "c1", "suite=a%20b", nil, nil)
+	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
 }
 
 var testSuiteTime = metav1.NewTime(time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC))
@@ -241,11 +273,13 @@ func TestRetryAddonSuite(t *testing.T) {
 	cases := []struct {
 		name    string
 		pending string
+		paused  bool
 		suite   string
 		cluster string
 		want    int
 	}{
 		{name: "no cluster", suite: "dataplane", want: http.StatusBadRequest},
+		{name: "a paused suite", suite: "dataplane", cluster: "ccs300", paused: true, want: http.StatusConflict},
 		{name: "a cluster the suite does not select", suite: "dataplane", cluster: "c9", want: http.StatusBadRequest},
 		{name: "no suite", suite: "missing", cluster: "ccs300", want: http.StatusNotFound},
 		{name: "no failed service on the cluster", suite: "dataplane", cluster: "global", want: http.StatusConflict},
@@ -258,6 +292,7 @@ func TestRetryAddonSuite(t *testing.T) {
 			if c.pending != "" {
 				suite.Annotations = map[string]string{v1.AddonSuiteRetryAnnotation: c.pending}
 			}
+			suite.Spec.Paused = c.paused
 			h, user := newAdminHandlerWithObjects(suite)
 			rsp := call(t, h.RetryAddonSuite, user, http.MethodPost, c.suite, "", nil, view.RetryAddonSuiteRequest{Cluster: c.cluster})
 			assert.Equal(t, c.want, rsp.Code, rsp.Body.String())
@@ -268,5 +303,51 @@ func TestRetryAddonSuite(t *testing.T) {
 			require.NoError(t, h.Get(t.Context(), client.ObjectKey{Name: "dataplane"}, got))
 			assert.Equal(t, "ccs300", got.Annotations[v1.AddonSuiteRetryAnnotation])
 		})
+	}
+}
+
+// A retry for another cluster that lands between the read and the patch is not overwritten.
+func TestRetryAddonSuiteRacingAnotherRetry(t *testing.T) {
+	admin := sandboxEnvUser("sys-admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil)
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	var patched string
+	cli := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(append(chartRoles(t), admin, testSuiteObject("dataplane"))...).
+		WithInterceptorFuncs(interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			data, err := patch.Data(obj)
+			require.NoError(t, err)
+			patched = string(data)
+			other := &v1.AddonSuite{}
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(obj), other))
+			v1.SetAnnotation(other, v1.AddonSuiteRetryAnnotation, "global")
+			require.NoError(t, c.Update(ctx, other))
+			return c.Patch(ctx, obj, patch, opts...)
+		}}).Build()
+	h := &Handler{Client: cli, accessController: &authority.AccessController{Client: cli}}
+
+	rsp := call(t, h.RetryAddonSuite, admin, http.MethodPost, "dataplane", "", nil, view.RetryAddonSuiteRequest{Cluster: "ccs300"})
+	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
+	assert.Contains(t, patched, `"resourceVersion"`)
+	got := &v1.AddonSuite{}
+	require.NoError(t, cli.Get(t.Context(), client.ObjectKey{Name: "dataplane"}, got))
+	assert.Equal(t, "global", got.Annotations[v1.AddonSuiteRetryAnnotation], "the other retry is kept")
+}
+
+// A suite that selects clusters by label is listed for a matching cluster before it reports there.
+func TestListAddonSuiteSelectedByLabels(t *testing.T) {
+	bySelector := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "prod"}, Spec: v1.AddonSuiteSpec{
+		Clusters: v1.SuiteClusterSelector{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "prod"}}},
+		Services: []v1.SuiteService{{Name: "puller"}}}}
+	c1 := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Labels: map[string]string{"env": "prod"}}}
+	c2 := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c2", Labels: map[string]string{"env": "dev"}}}
+	h, user := newAdminHandlerWithObjects(bySelector, c1, c2)
+
+	for cluster, want := range map[string]int{"c1": 1, "c2": 0, "c9": 0} {
+		rsp := call(t, h.ListAddonSuite, user, http.MethodGet, "", "cluster="+cluster, nil, nil)
+		require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+		list := view.ListAddonSuiteResponse{}
+		require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &list))
+		assert.Equal(t, want, list.TotalCount, cluster)
 	}
 }

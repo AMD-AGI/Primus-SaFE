@@ -11,12 +11,14 @@ import (
 	"sort"
 
 	"github.com/gin-gonic/gin"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -49,10 +51,19 @@ func (h *Handler) listAddonSuite(c *gin.Context) (interface{}, error) {
 	}
 	sort.Slice(suites.Items, func(i, j int) bool { return suites.Items[i].Name < suites.Items[j].Name })
 	cluster := c.Query("cluster")
+	var clusterObj *v1.Cluster
+	if cluster != "" {
+		clusterObj = &v1.Cluster{}
+		if err := h.Get(c.Request.Context(), client.ObjectKey{Name: cluster}, clusterObj); apierrors.IsNotFound(err) {
+			clusterObj = nil
+		} else if err != nil {
+			return nil, err
+		}
+	}
 	result := view.ListAddonSuiteResponse{Items: []view.AddonSuiteItem{}}
 	for i := range suites.Items {
 		suite := &suites.Items[i]
-		if cluster != "" && !suiteSelects(suite, cluster) {
+		if cluster != "" && !suiteSelects(suite, cluster, clusterObj) {
 			continue
 		}
 		result.Items = append(result.Items, cvtToAddonSuiteItem(suite, cluster))
@@ -77,16 +88,11 @@ func (h *Handler) getAddonSuite(c *gin.Context) (interface{}, error) {
 func (h *Handler) retryAddonSuite(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
 	name := c.GetString(common.Name)
-	suite := &v1.AddonSuite{}
-	if err := h.Get(ctx, client.ObjectKey{Name: name}, suite); err != nil {
+	if err := h.authorizeKind(c, v1.AddonSuiteKind, name, v1.UpdateVerb); err != nil {
 		return nil, err
 	}
-	if err := h.accessController.Authorize(authority.AccessInput{
-		Context:  ctx,
-		Resource: suite,
-		Verb:     v1.UpdateVerb,
-		UserId:   c.GetString(common.UserId),
-	}); err != nil {
+	suite := &v1.AddonSuite{}
+	if err := h.Get(ctx, client.ObjectKey{Name: name}, suite); err != nil {
 		return nil, err
 	}
 	req := &view.RetryAddonSuiteRequest{}
@@ -96,6 +102,10 @@ func (h *Handler) retryAddonSuite(c *gin.Context) (interface{}, error) {
 	}
 	if req.Cluster == "" {
 		return nil, commonerrors.NewBadRequest("cluster is required")
+	}
+	if suite.Spec.Paused {
+		// The controller skips a paused suite, so the retry would wait there and hold off every other cluster's.
+		return nil, commonerrors.NewConflict(fmt.Sprintf("AddonSuite %s is paused; resume it before retrying", suite.Name))
 	}
 	progress := suiteCluster(suite, req.Cluster)
 	if progress == nil {
@@ -107,9 +117,12 @@ func (h *Handler) retryAddonSuite(c *gin.Context) (interface{}, error) {
 	if !slices.ContainsFunc(progress.Services, func(s v1.SuiteServiceStatus) bool { return s.Phase == v1.SuiteServiceFailed }) {
 		return nil, commonerrors.NewConflict(fmt.Sprintf("AddonSuite %s has no failed service on cluster %s", suite.Name, req.Cluster))
 	}
-	patch := client.MergeFrom(suite.DeepCopy())
+	// The lock keeps a retry for another cluster, requested at the same time, from being overwritten.
+	patch := client.MergeFromWithOptions(suite.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	v1.SetAnnotation(suite, v1.AddonSuiteRetryAnnotation, req.Cluster)
-	if err := h.Patch(ctx, suite, patch); err != nil {
+	if err := h.Patch(ctx, suite, patch); apierrors.IsConflict(err) {
+		return nil, commonerrors.NewConflict(fmt.Sprintf("AddonSuite %s changed while the retry was requested; try again", suite.Name))
+	} else if err != nil {
 		return nil, err
 	}
 	klog.Infof("retry of AddonSuite %s on cluster %s requested by user %s", suite.Name, req.Cluster, c.GetString(common.UserId))
@@ -126,10 +139,17 @@ func suiteCluster(suite *v1.AddonSuite, cluster string) *v1.SuiteClusterStatus {
 	return nil
 }
 
-// suiteSelects reports whether the suite selects a cluster: it reports progress there, or names it and has not
-// reported yet.
-func suiteSelects(suite *v1.AddonSuite, cluster string) bool {
-	return suiteCluster(suite, cluster) != nil || slices.Contains(suite.Spec.Clusters.Names, cluster)
+// suiteSelects reports whether the suite selects a cluster: it reports progress there, or names it or its labels
+// match the suite's selector and it has not reported yet. clusterObj is nil when the Cluster does not exist.
+func suiteSelects(suite *v1.AddonSuite, cluster string, clusterObj *v1.Cluster) bool {
+	if suiteCluster(suite, cluster) != nil || slices.Contains(suite.Spec.Clusters.Names, cluster) {
+		return true
+	}
+	if suite.Spec.Clusters.Selector == nil || clusterObj == nil {
+		return false
+	}
+	selector, err := metav1.LabelSelectorAsSelector(suite.Spec.Clusters.Selector)
+	return err == nil && selector.Matches(labels.Set(clusterObj.Labels))
 }
 
 func suiteReady(suite *v1.AddonSuite) bool {

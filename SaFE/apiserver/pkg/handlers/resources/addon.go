@@ -9,11 +9,13 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -203,6 +205,9 @@ func (h *Handler) listAddon(c *gin.Context) (interface{}, error) {
 	}
 	opts := []client.ListOption{}
 	if suite := c.Query("suite"); suite != "" {
+		if errs := validation.IsValidLabelValue(suite); len(errs) > 0 {
+			return nil, commonerrors.NewBadRequest(fmt.Sprintf("invalid suite %q: %s", suite, strings.Join(errs, "; ")))
+		}
 		opts = append(opts, client.MatchingLabels{v1.AddonSuiteLabel: suite})
 	}
 	addonList := &v1.AddonList{}
@@ -235,6 +240,15 @@ func (h *Handler) getAddon(c *gin.Context) (interface{}, error) {
 	if err := h.authorizeKind(c, v1.AddonKind, c.Param(common.AddonName), v1.GetVerb); err != nil {
 		return nil, err
 	}
+	addon, err := h.getClusterAddon(c)
+	if err != nil {
+		return nil, err
+	}
+	return cvtToAddonResponseBody(addon), nil
+}
+
+// getClusterAddon gets the Addon named in the path, as not found when it is on another cluster than the path's.
+func (h *Handler) getClusterAddon(c *gin.Context) (*v1.Addon, error) {
 	addon, err := h.getAdminAddon(c.Request.Context(), c.Param(common.AddonName))
 	if err != nil {
 		return nil, err
@@ -242,7 +256,7 @@ func (h *Handler) getAddon(c *gin.Context) (interface{}, error) {
 	if cluster := c.GetString(common.Name); cluster != "" && !addonOnCluster(addon, cluster) {
 		return nil, commonerrors.NewNotFoundWithMessage(fmt.Sprintf("addon %s is not on cluster %s", addon.Name, cluster))
 	}
-	return cvtToAddonResponseBody(addon), nil
+	return addon, nil
 }
 
 // refuseSuiteAddon refuses a change to an Addon an AddonSuite generated: the suite owns it, and would put back
@@ -258,7 +272,7 @@ func refuseSuiteAddon(addon *v1.Addon) error {
 // It performs authorization checks and deletes the addon from the cluster.
 func (h *Handler) deleteAddon(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
-	addon, err := h.getAdminAddon(ctx, c.Param(common.AddonName))
+	addon, err := h.getClusterAddon(c)
 	if err != nil {
 		klog.ErrorS(err, "failed to get admin addon")
 		return nil, err
@@ -287,7 +301,7 @@ func (h *Handler) deleteAddon(c *gin.Context) (interface{}, error) {
 // Parses the patch request and applies specified changes to the addon.
 func (h *Handler) patchAddon(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
-	addon, err := h.getAdminAddon(ctx, c.Param(common.AddonName))
+	addon, err := h.getClusterAddon(c)
 	if err != nil {
 		klog.ErrorS(err, "failed to get admin addon")
 		return nil, err
@@ -497,8 +511,9 @@ func cvtToAddonResponseBody(addon *v1.Addon) view.AddonResponseBody {
 	if cond := meta.FindStatusCondition(addon.Status.Conditions, v1.AddonConditionHealthy); cond != nil {
 		health := &view.AddonHealth{Status: string(cond.Status), Reason: cond.Reason, Message: cond.Message,
 			LastTransitionTime: timeutil.FormatRFC3339(cond.LastTransitionTime.Time)}
-		if cond.ObservedGeneration != addon.Generation {
-			// The probe saw an earlier generation: what it found may no longer hold.
+		if cond.ObservedGeneration != 0 && cond.ObservedGeneration != addon.Generation {
+			// The probe saw an earlier generation: what it found may no longer hold. A condition that records no
+			// generation is taken as current.
 			health.Status = string(metav1.ConditionUnknown)
 		}
 		result.Health = health
