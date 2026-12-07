@@ -42,7 +42,8 @@ const SandboxPrivilegedPodLabel = "primus-safe.sandbox.privileged"
 // sandbox-pod-guardrails admission policy requires, whoever asked for the Sandbox:
 // no ServiceAccount token, no host namespaces, RuntimeDefault seccomp, and on every
 // container and init container no privilege, no privilege escalation and only
-// sandboxCapabilities, plus sandboxMainContainerCapabilities on the main container. It is the last Pod spec write on both paths that write one:
+// sandboxCapabilities, plus sandboxMainContainerCapabilities on the main container.
+// It is the last Pod spec write on both paths that write one:
 // last in initializeObject on create, so the privileged annotation, the external
 // path, the envd injector and template layers cannot widen it, and last in
 // applyWorkloadSpecToObject (through enforceSandboxPodSecurity) on sync, so
