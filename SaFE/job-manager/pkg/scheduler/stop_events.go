@@ -31,12 +31,21 @@ const (
 	stopEventComponent = "primus-safe-job-manager"
 )
 
+const (
+	// stopReasonDeleted is the stop reason of a workload deleted before its phase ended without a stop reason.
+	stopReasonDeleted jobutils.StopReason = "deleted"
+	// stopReasonEnded is the stop reason of a workload deleted after its phase ended without a stop reason.
+	stopReasonEnded jobutils.StopReason = "ended"
+)
+
 // stopEventReasons maps a stop reason to the reason of its stop events.
 var stopEventReasons = map[jobutils.StopReason]string{
 	jobutils.StopReasonLowUtilization: "LowUtilizationReclaimed",
 	jobutils.StopReasonTimeout:        "TimedOut",
 	jobutils.StopReasonManual:         "StoppedByUser",
 	jobutils.StopReasonOwnerCascade:   "OwnerEnded",
+	stopReasonDeleted:                 "WorkloadDeleted",
+	stopReasonEnded:                   "WorkloadEnded",
 }
 
 // eventReasonOf returns the event reason of a stop reason, or stopEventReason for one without its own.
@@ -51,17 +60,24 @@ func eventReasonOf(reason string) string {
 // request cannot hold the deletion. It is a variable so that tests can shorten it.
 var stopEventsTimeout = 10 * time.Second
 
-// recordStopEvents writes one event on each data plane pod of a workload that SaFE stopped, stating the stop
+// recordStopEvents writes one event on each data plane pod of a workload that SaFE removes, stating the stop
 // reason, the stop message and the workload, so that the cause outlives the pod. A workload without a stop
-// reason annotation was not stopped by SaFE and gets none. The pods are listed again on every call, across
-// all namespaces, and an event that exists already is kept, so a pod created after an earlier call is covered.
+// reason annotation gets stopReasonDeleted, or stopReasonEnded once its phase has ended, and then only its pods
+// that have not terminated get an event. The pods are listed again on every call, across all namespaces, and an
+// event that exists already is kept, so a pod created after an earlier call is covered.
 // It is best effort: a failure or a timeout is logged and never blocks the removal of the workload.
 func (r *SchedulerReconciler) recordStopEvents(ctx context.Context, clientSets *syncer.ClusterClientSets,
 	workload *v1.Workload) {
-	reason := v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation)
-	if reason == "" || clientSets == nil || clientSets.ClientFactory() == nil ||
-		clientSets.ClientFactory().ClientSet() == nil {
+	if clientSets == nil || clientSets.ClientFactory() == nil || clientSets.ClientFactory().ClientSet() == nil {
 		return
+	}
+	reason := v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation)
+	inferred := reason == ""
+	if inferred {
+		reason = string(stopReasonDeleted)
+		if v1.IsWorkloadPhaseEnded(workload.Status.Phase) {
+			reason = string(stopReasonEnded)
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, stopEventsTimeout)
 	defer cancel()
@@ -79,6 +95,9 @@ func (r *SchedulerReconciler) recordStopEvents(ctx context.Context, clientSets *
 		message += ": " + cond.Message
 	}
 	for i := range pods.Items {
+		if inferred && (pods.Items[i].Status.Phase == corev1.PodSucceeded || pods.Items[i].Status.Phase == corev1.PodFailed) {
+			continue
+		}
 		event := newStopEvent(&pods.Items[i], eventReasonOf(reason), message)
 		_, err = clientSet.CoreV1().Events(event.Namespace).Create(ctx, event, metav1.CreateOptions{})
 		if err != nil && !apierrors.IsAlreadyExists(err) {
