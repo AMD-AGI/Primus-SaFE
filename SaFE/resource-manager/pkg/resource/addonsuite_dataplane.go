@@ -18,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/cli-runtime/pkg/resource"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -61,10 +62,19 @@ type dataPlaneProber struct {
 
 	mu      sync.Mutex
 	getters map[string]*RESTClientGetter
+
+	// callHealth GETs a Service's health path through the data-plane apiserver's service proxy.
+	callHealth func(ctx context.Context, kube kubernetes.Interface, namespace, service, port, path string) error
 }
 
 func newDataPlaneProber() *dataPlaneProber {
-	return &dataPlaneProber{clients: commonutils.NewObjectManagerSingleton(), getters: map[string]*RESTClientGetter{}}
+	return &dataPlaneProber{clients: commonutils.NewObjectManagerSingleton(), getters: map[string]*RESTClientGetter{},
+		callHealth: proxyGetHealth}
+}
+
+func proxyGetHealth(ctx context.Context, kube kubernetes.Interface, namespace, service, port, path string) error {
+	_, err := kube.CoreV1().Services(namespace).ProxyGet("http", service, port, path, nil).DoRaw(ctx)
+	return err
 }
 
 func (p *dataPlaneProber) clientsFor(cluster *v1.Cluster) (*commonclient.ClientFactory, error) {
@@ -95,28 +105,46 @@ func (p *dataPlaneProber) helmConfig(factory *commonclient.ClientFactory, namesp
 
 func (p *dataPlaneProber) probe(ctx context.Context, cluster *v1.Cluster, namespace, release string,
 	targets []v1.SuiteWaitTarget) (bool, string, error) {
-	factory, err := p.clientsFor(cluster)
+	factory, resources, err := p.releaseObjects(cluster, namespace, release)
+	if errors.Is(err, driver.ErrReleaseNotFound) {
+		return false, releaseNotFoundMessage(namespace, release), nil
+	}
 	if err != nil {
 		return false, "", err
+	}
+	reason, err := firstNotReady(ctx, newReadyChecker(factory), resources, wantedKinds(targets))
+	return reason == "" && err == nil, reason, err
+}
+
+// releaseObjects returns the cluster's client factory and the objects of the release manifest helm deployed there.
+// The error wraps driver.ErrReleaseNotFound when helm has no such release.
+func (p *dataPlaneProber) releaseObjects(cluster *v1.Cluster, namespace, release string) (*commonclient.ClientFactory, kube.ResourceList, error) {
+	factory, err := p.clientsFor(cluster)
+	if err != nil {
+		return nil, nil, err
 	}
 	actionConfig, err := p.helmConfig(factory, namespace)
 	if err != nil {
-		return false, "", err
+		return nil, nil, err
 	}
 	rel, err := action.NewGet(actionConfig).Run(release)
 	if err != nil {
-		if errors.Is(err, driver.ErrReleaseNotFound) {
-			return false, fmt.Sprintf("helm has no release %s in namespace %s", release, namespace), nil
-		}
-		return false, "", err
+		return nil, nil, err
 	}
 	resources, err := actionConfig.KubeClient.Build(strings.NewReader(rel.Manifest), false)
 	if err != nil {
-		return false, "", fmt.Errorf("read the objects of release %s: %w", release, err)
+		return nil, nil, fmt.Errorf("read the objects of release %s: %w", release, err)
 	}
+	return factory, resources, nil
+}
+
+func releaseNotFoundMessage(namespace, release string) string {
+	return fmt.Sprintf("helm has no release %s in namespace %s", release, namespace)
+}
+
+func newReadyChecker(factory *commonclient.ClientFactory) readyChecker {
 	checker := kube.NewReadyChecker(factory.ClientSet(), klog.V(4).Infof, kube.CheckJobs(true), kube.PausedAsReady(true))
-	reason, err := firstNotReady(ctx, &checker, resources, wantedKinds(targets))
-	return reason == "" && err == nil, reason, err
+	return &checker
 }
 
 // wantedKinds is the set of kinds the given targets cover.

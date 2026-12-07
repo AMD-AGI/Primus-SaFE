@@ -454,6 +454,11 @@ const (
 	// their persistent volume claims. Without it, uninstalling keeps the data.
 	AddonSuitePurgeDataAnnotation = AddonPrefix + "suite.purge-data"
 	AddonSuiteFinalizer           = AddonPrefix + "suite.finalizer"
+	// Set by a chart on a Service of its release manifest: the Addon health probe
+	// GETs this path through the data-plane apiserver's service proxy, on the port named or numbered by
+	// AddonHealthPortAnnotation (the Service's first port when absent). Any 2xx answer counts as healthy.
+	AddonHealthPathAnnotation = AddonPrefix + "health-path"
+	AddonHealthPortAnnotation = AddonPrefix + "health-port"
 
 	// model
 	ModelPrefix              = PrimusSafePrefix + "model."
