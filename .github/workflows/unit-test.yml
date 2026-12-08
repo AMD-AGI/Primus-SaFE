@@ -24,6 +24,7 @@ jobs:
           - apiserver
           - common
           - dataplane/container-event-exporter
+          - dataplane/telemetry-gateway
           - job-manager
           - node-agent
           - resource-manager
@@ -51,6 +52,21 @@ jobs:
             race: false
           - module: resource-manager
             race: false
+          # Database-backed tests run against the Postgres service below.
+          - module: dataplane/container-event-exporter
+            postgres: true
+          - module: dataplane/telemetry-gateway
+            postgres: true
+    # A service with an empty image is skipped, so only modules with postgres get one.
+    services:
+      postgres:
+        image: ${{ matrix.postgres && 'postgres:17' || '' }}
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -71,6 +87,8 @@ jobs:
         working-directory: SaFE/${{ matrix.module }}
         id: test
         continue-on-error: true
+        env:
+          DATAPLANE_TEST_DSN: ${{ matrix.postgres && 'host=localhost port=5432 user=postgres dbname=postgres sslmode=disable' || '' }}
         run: |
           echo "🧪 Testing ${{ matrix.module }}..."
           # job-manager and resource-manager use gomonkey for function patching,

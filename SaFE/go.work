@@ -5,6 +5,7 @@ use (
 	./apiserver
 	./common
 	./dataplane/container-event-exporter
+	./dataplane/telemetry-gateway
 	./job-manager
 	./node-agent
 	./resource-manager
