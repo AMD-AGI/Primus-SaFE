@@ -1617,12 +1617,17 @@ func TestChartRendersHostedRunnerRuntime(t *testing.T) {
 	testifyassert.False(t, runner.Spec.Template.Spec.Containers[0].SecurityContext.Privileged)
 	testifyassert.Equal(t, 1001, runner.Spec.Template.Spec.Containers[0].SecurityContext.RunAsUser)
 
-	testifyrequire.Len(t, runner.Spec.Template.Spec.InitContainers, 1)
-	testifyassert.Equal(t, "proxy-relay", runner.Spec.Template.Spec.InitContainers[0].Name)
-	testifyassert.False(t, runner.Spec.Template.Spec.InitContainers[0].SecurityContext.Privileged)
-	for _, env := range runner.Spec.Template.Spec.Containers[0].Env {
-		testifyassert.NotEqual(t, "DOCKER_HOST", env.Name)
+	// The Docker parts are always rendered; the dispatcher removes them for a workspace that disables
+	// Docker, and the ConfigMap records the cluster default that a workspace inherits.
+	defaultInits := map[string]container{}
+	for _, current := range runner.Spec.Template.Spec.InitContainers {
+		defaultInits[current.Name] = current
 	}
+	testifyrequire.Len(t, defaultInits, 3)
+	testifyassert.False(t, defaultInits["proxy-relay"].SecurityContext.Privileged)
+	testifyassert.True(t, defaultInits["dind"].SecurityContext.Privileged)
+	testifyassert.Contains(t, defaultInits, "init-dind-externals")
+	testifyassert.Equal(t, "false", renderHostedRunnerDockerDefault(t))
 
 	withDocker := renderConfigMapData(t, "github-hosted-runner-template", "template",
 		"--show-only", "templates/configmap/github_hosted_runner_template.yaml",
@@ -1649,6 +1654,26 @@ func TestChartRendersHostedRunnerRuntime(t *testing.T) {
 		}
 	}
 	testifyassert.Equal(t, "unix:///var/run/docker.sock", dockerHost)
+	testifyassert.Equal(t, "true", renderHostedRunnerDockerDefault(t, "--set", "cicd.docker_enabled=true"))
+}
+
+// renderHostedRunnerDockerDefault returns the Docker default recorded on the hosted runner template ConfigMap.
+func renderHostedRunnerDockerDefault(t *testing.T, values ...string) string {
+	t.Helper()
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is not installed")
+	}
+	args := append([]string{"template", chartPath,
+		"--show-only", "templates/configmap/github_hosted_runner_template.yaml"}, values...)
+	out, err := exec.Command("helm", args...).Output()
+	testifyrequire.NoError(t, err)
+	var doc struct {
+		Metadata struct {
+			Annotations map[string]string `yaml:"annotations"`
+		} `yaml:"metadata"`
+	}
+	testifyrequire.NoError(t, yaml.Unmarshal(out, &doc))
+	return doc.Metadata.Annotations["primus-safe.cicd.docker-enabled"]
 }
 
 // sandboxPod is the part of the rendered sandbox template the extra CA touches.

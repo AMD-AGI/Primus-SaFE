@@ -311,7 +311,12 @@
                     <el-icon class="ml-1"><InfoFilled /></el-icon>
                   </el-tooltip>
                 </template>
-                <el-switch v-model="form.cicdDockerEnabled" @change="cicdDockerTouched = true" />
+                <el-select v-if="!isEdit" v-model="cicdDockerMode" style="width: 100%">
+                  <el-option label="Cluster default" value="default" />
+                  <el-option label="Enabled" value="on" />
+                  <el-option label="Disabled" value="off" />
+                </el-select>
+                <el-switch v-else v-model="form.cicdDockerEnabled" />
               </el-form-item>
             </el-col>
           </el-row>
@@ -640,10 +645,13 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
     const lowUtilization = buildLowUtilization(form.lowUtilization, lowUtilConfiguredScopes.value)
 
     const { managers, teams, cicdDockerEnabled, ...payload } = form
-    // Sent only when the user changed it, so an untouched workspace keeps following the cluster default
-    const cicdDockerPayload =
-      cicdDockerTouched.value && (!isEdit.value || cicdDockerEnabled !== cicdDockerBaseline.value)
+    // Sent only when set explicitly or changed, so an untouched workspace keeps following the cluster default
+    const cicdDockerPayload = isEdit.value
+      ? cicdDockerEnabled !== cicdDockerBaseline.value
         ? { cicdDockerEnabled }
+        : {}
+      : cicdDockerMode.value !== 'default'
+        ? { cicdDockerEnabled: cicdDockerMode.value === 'on' }
         : {}
 
     if (!isEdit.value) {
@@ -837,6 +845,7 @@ const onOpen = async () => {
   } else {
     ruleFormRef.value?.resetFields()
     Object.assign(form, initialForm)
+    cicdDockerMode.value = 'default'
     form.teams = []
     initSelectOptions()
     loadTeams()
@@ -862,9 +871,9 @@ const removeIdleTimeScope = (scope: string) => {
 
 // The loaded policies, to leave them out of an edit that did not change them
 const lowUtilBaseline = ref('')
-// The switch value loaded in edit mode, and whether the user has touched the switch
+// The switch value loaded in edit mode, and the choice made on create
 const cicdDockerBaseline = ref(false)
-const cicdDockerTouched = ref(false)
+const cicdDockerMode = ref<'default' | 'on' | 'off'>('default')
 const lowUtilConfiguredScopes = computed(() =>
   selectedScopes.value.filter((s) => s in form.lowUtilization),
 )
