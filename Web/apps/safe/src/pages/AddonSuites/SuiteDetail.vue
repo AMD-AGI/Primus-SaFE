@@ -436,6 +436,9 @@ const phaseOptions = computed<{ label: string; value: string; tone?: Tone }[]>((
     tone: clusterPhaseTone(phase),
   })),
 ])
+watch(phaseOptions, (options) => {
+  if (!options.some((o) => o.value === phaseFilter.value)) phaseFilter.value = ''
+})
 const visibleRows = computed(() =>
   phaseFilter.value
     ? matrix.value.rows.filter((r) => r.phase === phaseFilter.value)
