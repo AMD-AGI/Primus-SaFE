@@ -35,7 +35,7 @@ const SandboxPrivilegedPodLabel = "primus-safe.sandbox.privileged"
 
 const (
 	// egressControlAnnotation on a Sandbox Workload asks for the egress sidecar.
-	egressControlAnnotation = "agent-sandbox.io/egress-control"
+	egressControlAnnotation = v1.WorkloadEgressControlAnnotation
 	// egressSidecarName is the native sidecar that owns the Pod's egress rules.
 	egressSidecarName = "egress-sidecar"
 	// egressSidecarEnvName tells envd in the other containers where the sidecar listens.
@@ -126,7 +126,9 @@ func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Worklo
 // virtual-kubelet node, and the Pod has envd-injector, whose image the sidecar runs, the
 // session identity volume and the Router public key. The sidecar mounts no volume another
 // container can write. In a privileged Sandbox every container, the sidecar included, runs
-// privileged. Otherwise it removes both. It reports whether the sidecar is present.
+// privileged: the other containers hold NET_ADMIN and the node filesystem as well, so the
+// sidecar's rules do not bind them. Otherwise it removes both. It reports whether the
+// sidecar is present.
 func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
 	resourceSpec *v1.ResourceSpec, onVirtualKubelet bool) (bool, error) {
 	initPath := podSpecPath(workload, resourceSpec, "initContainers")
