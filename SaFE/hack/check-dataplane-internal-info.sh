@@ -33,7 +33,8 @@ for dir in "${DIRS[@]}"; do
   for check in "cluster name:$CLUSTERS" "amd.com host:$HOSTS" "private address:$PRIVATE_IPV4"; do
     what="${check%%:*}"
     pattern="${check#*:}"
-    hits=$(grep -rnIE "$pattern" "$dir" 2>/dev/null | grep -v 'internal-scan: allow' || true)
+    # crds/ holds upstream CRDs vendored unchanged; their field docs carry example addresses.
+    hits=$(grep -rnIE --exclude-dir=crds "$pattern" "$dir" 2>/dev/null | grep -v 'internal-scan: allow' || true)
     if [[ -n "$hits" ]]; then
       echo "Error: $what in $dir:" >&2
       echo "$hits" >&2

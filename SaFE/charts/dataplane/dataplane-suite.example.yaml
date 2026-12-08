@@ -1,0 +1,131 @@
+# The data plane as one AddonSuite: operators, the three stores, ingest and collection, installed on
+# every selected cluster in primus-safe-dataplane, layer by layer through dependsOn. Apply on the
+# management cluster after adjusting the selector, the parameters and the overrides.
+#
+# A cluster that still runs Robust (step 1 of the cutover) gets the stores side by side with
+# Robust's, with ingest and collection installed at zero replicas and fluent-bit off: Robust's
+# fluent operator reconciles cluster-scoped inputs and outputs, so this suite's fluent operator
+# waits until Robust's is removed. The operators of the stores watch only primus-safe-dataplane and
+# coexist with Robust's, which watch only primus-robust.
+apiVersion: amd.com/v1
+kind: AddonSuite
+metadata:
+  name: dataplane
+spec:
+  clusters:
+    selector:
+      matchLabels:
+        primus-safe.dataplane: "true"
+  namespace: primus-safe-dataplane
+  params:
+    storageClass: ""
+    metricsRetention: 30d
+  services:
+  # Operators.
+  - name: pgo
+    chart:
+      url: oci://registry-1.docker.io/primussafe/primus-pgo
+      version: 5.8.2
+    values: |
+      singleNamespace: true
+  - name: vm-operator
+    chart:
+      url: oci://registry-1.docker.io/primussafe/vm-operator
+      version: 0.1.0
+  - name: opensearch-operator
+    chart:
+      url: oci://registry-1.docker.io/primussafe/opensearch-operator
+      version: 0.1.0
+  - name: fluent-operator
+    chart:
+      url: oci://registry-1.docker.io/primussafe/fluent-operator
+      version: 0.1.0
+  # Stores.
+  - name: postgres
+    chart:
+      url: oci://registry-1.docker.io/primussafe/postgres
+      version: 0.1.0
+    dependsOn: [pgo]
+    values: |
+      global:
+        storageClass: {{ .params.storageClass | quote }}
+  - name: victoriametrics
+    chart:
+      url: oci://registry-1.docker.io/primussafe/victoriametrics
+      version: 0.1.0
+    dependsOn: [vm-operator]
+    values: |
+      global:
+        storageClass: {{ .params.storageClass | quote }}
+      victoriametrics:
+        retentionPeriod: {{ .params.metricsRetention | quote }}
+  - name: opensearch
+    chart:
+      url: oci://registry-1.docker.io/primussafe/opensearch
+      version: 0.1.0
+    dependsOn: [opensearch-operator]
+    values: |
+      global:
+        storageClass: {{ .params.storageClass | quote }}
+  # Ingest.
+  - name: telemetry-gateway
+    chart:
+      url: oci://registry-1.docker.io/primussafe/telemetry-gateway
+      version: 0.1.0
+    dependsOn: [postgres, victoriametrics]
+    values: |
+      metrics:
+        forwardUrl: http://vminsert-dataplane.primus-safe-dataplane.svc:8480/insert/0/prometheus/api/v1/write
+        # vmagent writes the raw series to VictoriaMetrics itself.
+        forwardRaw: false
+  - name: container-event-exporter
+    chart:
+      url: oci://registry-1.docker.io/primussafe/container-event-exporter
+      version: 0.1.0
+    dependsOn: [postgres]
+    values: |
+      config:
+        clusterName: {{ .cluster.name | quote }}
+  # Collection.
+  - name: vmagent
+    chart:
+      url: oci://registry-1.docker.io/primussafe/vmagent
+      version: 0.1.0
+    dependsOn: [victoriametrics, telemetry-gateway]
+    values: |
+      global:
+        clusterName: {{ .cluster.name | quote }}
+  - name: kube-state-metrics
+    chart:
+      url: oci://registry-1.docker.io/primussafe/kube-state-metrics
+      version: 0.1.0
+    dependsOn: [vm-operator]
+  - name: fluent-bit
+    chart:
+      url: oci://registry-1.docker.io/primussafe/fluent-bit
+      version: 0.1.0
+    dependsOn: [opensearch, fluent-operator, telemetry-gateway]
+    values: |
+      # Container logs also go to the gateway's log parser, which attributes training logs to workloads.
+      telemetryGateway:
+        enabled: true
+  clusterOverrides:
+  # Step 1 on a cluster that still runs Robust: stores only, nothing ingested or collected yet.
+  - cluster: cluster-with-robust
+    services:
+    - name: fluent-operator
+      enabled: false
+    - name: fluent-bit
+      enabled: false
+    - name: kube-state-metrics
+      enabled: false
+    - name: telemetry-gateway
+      values: |
+        replicaCount: 0
+    - name: container-event-exporter
+      values: |
+        replicaCount: 0
+    - name: vmagent
+      values: |
+        vmagent:
+          replicas: 0

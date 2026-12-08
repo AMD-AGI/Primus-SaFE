@@ -1,0 +1,48 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+# The CRDs ship in crds/: helm installs them when they are missing and never upgrades or deletes them.
+# The operator reconciles cluster-scoped inputs and outputs, so a cluster runs one of them; see the
+# dataplane suite for clusters that still run Robust's.
+global:
+  imageRegistry: ""
+
+containerRuntime: containerd
+
+operator:
+  container:
+    repository: kubesphere/fluent-operator
+    tag: "v3.1.0"
+  initcontainer:
+    repository: library/docker
+    tag: "20.10"
+    resources:
+      limits:
+        cpu: 100m
+        memory: 64Mi
+  resources:
+    limits:
+      cpu: 200m
+      memory: 200Mi
+    requests:
+      cpu: 50m
+      memory: 100Mi
+  logPath:
+    containerd: /var/log
+    crio: /var/log
+  annotations: {}
+  labels: {}
+  priorityClassName: ""
+  imagePullSecrets: []
+  tolerations: []
+  nodeSelector: {}
+  podSecurityContext: {}
+  securityContext: {}
+  disableComponentControllers: ""
+  extraArgs: []
+
+serviceAccount:
+  create: true
+  name: ""

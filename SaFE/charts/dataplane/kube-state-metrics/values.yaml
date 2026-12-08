@@ -1,0 +1,50 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+# Nothing in this chart used to scrape kube-state-metrics; see the template for
+# what that costs. The port is the upstream chart's own name for 8080, so it
+# tracks whatever that chart calls it rather than a number repeated here.
+vmServiceScrape:
+  enabled: true
+  port: http
+  interval: 30s
+  # Deliberately well above the exporters' 10s. Each shard builds its response
+  # from a full informer cache, and a 37 MiB body split four ways is still large
+  # enough that a tight timeout turns a slow scrape into no metrics at all.
+  scrapeTimeout: 25s
+  labels: {}
+
+kube-state-metrics:
+  # A single instance returns a 37 MiB /metrics body on this cluster, over
+  # vmagent's 16 MiB scrape limit, so the target fails every scrape and takes
+  # every kube_* metric with it. That is what silently disabled node-not-ready,
+  # node-unreachable, pod-crashloop, pod-oomkilled and pod-unschedulable: their
+  # series had simply stopped arriving.
+  #
+  # Sharding splits the body without dropping any metric. Each shard exposes the
+  # objects whose UID hashes to it, so 4 shards put each response near 9 MiB with
+  # room for the cluster to keep growing. 3 would fit today at ~12.4 MiB, but
+  # 92% of the body is pod metrics and pod count is the thing that grows.
+  #
+  # Worth being clear about what this does not do: sharding reduces the size of
+  # each scrape, not the number of samples stored. The series count in VM is
+  # unchanged. Trimming metric families (metricDenylist) is the lever for that,
+  # and is a separate decision from making the target scrapeable again.
+  autosharding:
+    enabled: true
+  replicas: 4
+
+  # Every shard runs a full informer cache over all objects — sharding splits
+  # what is exposed, not what is watched — so per-shard memory is the same as the
+  # single instance's, and total memory scales with the shard count. Measured
+  # working set for the unsharded instance was 155 MiB, so the previous 4Gi limit
+  # was overprovisioned about 26x and would have multiplied badly here.
+  resources:
+    limits:
+      cpu: "1"
+      memory: 1Gi
+    requests:
+      cpu: 200m
+      memory: 256Mi

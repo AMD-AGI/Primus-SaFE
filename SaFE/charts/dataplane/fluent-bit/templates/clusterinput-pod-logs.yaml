@@ -1,0 +1,26 @@
+{{- if .Values.inputs.containerLogs.enabled }}
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterInput
+metadata:
+  name: dataplane-pod-logs
+  labels:
+    primus-safe.dataplane/fluentbit: "true"
+spec:
+  tail:
+    tag: kube-log.*
+    path: {{ .Values.inputs.containerLogs.path }}
+    excludePath: {{ .Values.inputs.containerLogs.excludePath }}
+    parser: cri
+    # Persist read offsets so a restart resumes at the last position instead of
+    # re-reading (duplicates) or skipping (loss). Backed by the fluentbit-tail
+    # hostPath volume (see fluentbit.yaml).
+    db: /fluent-bit/tail/containers.db
+    dbSync: Normal
+    memBufLimit: {{ .Values.inputs.containerLogs.memBufLimit }}
+    skipLongLines: true
+    # skipEmptyLines is deliberately absent: the fluent-operator CRD installed
+    # by this repo's operator chart does not define it, and a strict-decoding
+    # API server rejects the whole object, which makes the release unupgradable.
+    refreshIntervalSeconds: {{ .Values.inputs.containerLogs.refreshIntervalSeconds }}
+    disableInotifyWatcher: {{ .Values.inputs.containerLogs.disableInotifyWatcher }}
+{{- end }}

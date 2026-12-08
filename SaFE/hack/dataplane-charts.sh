@@ -11,8 +11,11 @@
 # version exists (network error, rate limit, auth failure), both modes fail for that chart.
 # Every chart is processed; the exit status is non-zero if any of them failed.
 #
+# PINNED_CHARTS names charts whose version follows an upstream release, as primus-pgo's follows PGO's: they are
+# linted without the new-version check, and a change to one is published with the next upstream version.
+#
 # Usage: dataplane-charts.sh lint|publish <chart dir> ...
-# Environment: CHART_REGISTRY (default oci://registry-1.docker.io/primussafe), REQUIRE_NEW_VERSION
+# Environment: CHART_REGISTRY (default oci://registry-1.docker.io/primussafe), REQUIRE_NEW_VERSION, PINNED_CHARTS
 
 set -uo pipefail
 
@@ -61,7 +64,9 @@ for dir in "$@"; do
   if [[ "$MODE" == "lint" ]]; then
     helm lint "$dir" || failed=1
     helm template "$name" "$dir" >/dev/null || failed=1
-    if [[ "${REQUIRE_NEW_VERSION:-false}" == "true" ]]; then
+    if [[ " ${PINNED_CHARTS:-} " == *" $name "* ]]; then
+      echo "$name keeps its upstream version; no new-version check."
+    elif [[ "${REQUIRE_NEW_VERSION:-false}" == "true" ]]; then
       state=$(published "$name" "$version") || { failed=1; continue; }
       if [[ "$state" == "yes" ]]; then
         echo "Error: $REGISTRY/$name:$version is already published; bump version in $dir/Chart.yaml." >&2

@@ -1,0 +1,177 @@
+{{- if .Values.vmagent.enabled }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAgent
+metadata:
+  name: {{ .Values.vmagent.name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicaCount: {{ .Values.vmagent.replicas }}
+  {{- if .Values.vmagent.rbac.create }}
+  serviceAccountName: {{ include "vmagent.serviceAccountName" . }}
+  {{- end }}
+  scrapeInterval: {{ .Values.vmagent.scrapeInterval | quote }}
+
+  selectAllByDefault: true
+  {{- with .Values.vmagent.serviceScrapeNamespaceSelector }}
+  serviceScrapeNamespaceSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+
+  remoteWrite:
+  {{- if .Values.vmagent.remoteWrite.urls }}
+  {{- range .Values.vmagent.remoteWrite.urls }}
+  - url: {{ . | quote }}
+  {{- end }}
+  {{- else }}
+  - url: {{ .Values.vmagent.remoteWrite.url | quote }}
+  {{- end }}
+  {{- with .Values.vmagent.extraRemoteWrites }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+
+  externalLabels:
+    cluster: {{ .Values.global.clusterName | quote }}
+
+  resources:
+    {{- toYaml .Values.vmagent.resources | nindent 4 }}
+
+  {{- with .Values.vmagent.volumes }}
+  volumes:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.vmagent.volumeMounts }}
+  volumeMounts:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+
+  {{- with (.Values.global | default dict).affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+
+  {{- if or .Values.vmagent.kubeletCadvisor.enabled .Values.vmagent.kubeletResource.enabled .Values.vmagent.safeSelfHealth.enabled .Values.vmagent.extraScrapeConfigs }}
+  inlineScrapeConfig: |
+    {{- if .Values.vmagent.kubeletCadvisor.enabled }}
+    - job_name: kubelet-cadvisor
+      honor_labels: true
+      scrape_interval: {{ .Values.vmagent.kubeletCadvisor.interval | quote }}
+      scrape_timeout: {{ .Values.vmagent.kubeletCadvisor.scrapeTimeout | quote }}
+      scheme: https
+      bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+      tls_config:
+        insecure_skip_verify: true
+      kubernetes_sd_configs:
+        - role: node
+      relabel_configs:
+        # Proxy through the API server instead of requiring a separately
+        # managed kubelet Service or direct network access to every node.
+        - target_label: __address__
+          replacement: kubernetes.default.svc:443
+        - source_labels:
+            - __meta_kubernetes_node_name
+          regex: (.+)
+          target_label: __metrics_path__
+          replacement: /api/v1/nodes/$1/proxy/metrics/cadvisor
+        - source_labels:
+            - __meta_kubernetes_node_name
+          target_label: node
+      metric_relabel_configs:
+        # Full cAdvisor output is high-cardinality. Keep only the series needed
+        # to diagnose workload CPU, memory-limit and cgroup-OOM failures.
+        - action: keep
+          source_labels:
+            - __name__
+          regex: {{ .Values.vmagent.kubeletCadvisor.metricKeepRegex | quote }}
+        - action: drop
+          source_labels:
+            - container
+          regex: "^$"
+        - action: drop
+          source_labels:
+            - namespace
+          regex: "^$"
+        - action: labeldrop
+          regex: "id|image|name"
+    {{- end }}
+    {{- if .Values.vmagent.kubeletResource.enabled }}
+    # kubelet's /metrics/resource, for node_memory_working_set_bytes — the only
+    # source in this cluster for a node's own memory usage, and what
+    # node-memory-high evaluates. Same API-server proxy and node discovery as
+    # the cAdvisor job above, for the same reason.
+    #
+    # The keep must run before anything else: this endpoint also exports
+    # container_memory_working_set_bytes and container_cpu_usage_seconds_total
+    # under names the cAdvisor job already publishes, from a different
+    # collection path and at a different resolution. Letting both through would
+    # put two disagreeing series behind one name.
+    - job_name: kubelet-resource
+      honor_labels: true
+      scrape_interval: {{ .Values.vmagent.kubeletResource.interval | quote }}
+      scrape_timeout: {{ .Values.vmagent.kubeletResource.scrapeTimeout | quote }}
+      scheme: https
+      bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+      tls_config:
+        insecure_skip_verify: true
+      kubernetes_sd_configs:
+        - role: node
+      relabel_configs:
+        - target_label: __address__
+          replacement: kubernetes.default.svc:443
+        - source_labels:
+            - __meta_kubernetes_node_name
+          regex: (.+)
+          target_label: __metrics_path__
+          replacement: /api/v1/nodes/$1/proxy/metrics/resource
+        - source_labels:
+            - __meta_kubernetes_node_name
+          target_label: node
+      metric_relabel_configs:
+        - action: keep
+          source_labels:
+            - __name__
+          regex: {{ .Values.vmagent.kubeletResource.metricKeepRegex | quote }}
+    {{- end }}
+    {{- if .Values.vmagent.safeSelfHealth.enabled }}
+    # primus-safe's resource-manager exports the safe_* series, reporting on the
+    # SaFE components of its own cluster.
+    #
+    # Inline rather than a VMPodScrape: the operator watches only its own
+    # namespace and rewrites a scrape object's namespaceSelector to it, so a
+    # VMPodScrape asking for primus-safe would discover nothing, with no error.
+    # inlineScrapeConfig is passed through verbatim, and vmagent's RBAC is
+    # cluster-wide on pods.
+    #
+    # Stamps no labels of its own beyond job. This exporter reports about other
+    # objects, so its pod, container and namespace are the reporter's identity,
+    # not the subject's, and a target label would override a metric label of the
+    # same name. honor_labels keeps the metric's own labels winning.
+    - job_name: {{ .Values.vmagent.safeSelfHealth.job | quote }}
+      honor_labels: true
+      scrape_interval: {{ .Values.vmagent.safeSelfHealth.interval | quote }}
+      scrape_timeout: {{ .Values.vmagent.safeSelfHealth.scrapeTimeout | quote }}
+      kubernetes_sd_configs:
+        - role: pod
+          namespaces:
+            names:
+              - {{ .Values.vmagent.safeSelfHealth.namespace | quote }}
+      relabel_configs:
+        - action: keep
+          source_labels:
+            - __meta_kubernetes_pod_label_app
+          regex: {{ .Values.vmagent.safeSelfHealth.podLabelApp | quote }}
+        # role: pod yields one target per declared container port, so without
+        # this the non-metrics ports are scraped too and fail.
+        - action: keep
+          source_labels:
+            - __meta_kubernetes_pod_container_port_name
+          regex: {{ .Values.vmagent.safeSelfHealth.portName | quote }}
+        - action: drop
+          source_labels:
+            - __meta_kubernetes_pod_phase
+          regex: "(Failed|Succeeded)"
+    {{- end }}
+    {{- with .Values.vmagent.extraScrapeConfigs }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,16 @@
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterFluentBitConfig
+metadata:
+  name: dataplane-fluentbit-config
+  labels:
+    app.kubernetes.io/name: fluentbit
+spec:
+  filterSelector:
+    matchLabels:
+      primus-safe.dataplane/fluentbit: "true"
+  inputSelector:
+    matchLabels:
+      primus-safe.dataplane/fluentbit: "true"
+  outputSelector:
+    matchLabels:
+      primus-safe.dataplane/fluentbit: "true"

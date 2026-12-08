@@ -1,0 +1,15 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+apiVersion: v2
+name: vm-operator
+description: VictoriaMetrics operator for the data plane, watching its own namespace
+type: application
+version: 0.1.0
+appVersion: "0.48.3"
+dependencies:
+  - name: victoria-metrics-operator
+    version: "0.35.2"
+    repository: https://victoriametrics.github.io/helm-charts/

@@ -1,0 +1,75 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+global:
+  imageRegistry: ""
+
+# fluent-operator's fluent-bit build. It bundles the `cri` parser, the
+# SERVICE/parsers config and an entrypoint that loads the operator-generated
+# config from /fluent-bit/config. The plain docker.io/fluent/fluent-bit image
+# does NOT — it boots its built-in demo (cpu -> stdout) and ships nothing.
+image:
+  repository: kubesphere/fluent-bit
+  tag: "v3.1.5"
+
+opensearch:
+  # The opensearch chart's cluster dataplane-logs in the dataplane suite's namespace.
+  host: "dataplane-logs-nodes.primus-safe-dataplane.svc"
+  port: 9200
+  adminSecretName: "dataplane-logs-admin-password"
+  tls:
+    verify: false
+
+# Live per-line log path into telemetry-gateway, which attributes each line to its
+# workload and forwards training logs to the training log parser.
+#
+# Off by default because the host has to exist: an HTTP output pointed at nothing
+# is what stalled ingestion before. The dataplane suite, which deploys the
+# gateway, decides.
+#
+# retryLimit and connectTimeoutSeconds are deliberately below what the opensearch
+# output uses: this stream is best-effort matching, so losing a batch costs a
+# missed match, while hoarding one costs the whole pipeline.
+telemetryGateway:
+  enabled: false
+  host: "telemetry-gateway.primus-safe-dataplane.svc"
+  port: 8084
+  uri: "/api/v1/logs"
+  retryLimit: 2
+  connectTimeoutSeconds: 2
+
+# fluent-bit pod resources. Busy control-plane nodes tail many container log
+# files; 256Mi then 512Mi were both too tight and got OOMKilled (100+ restarts
+# on busy control-plane nodes), so the limit is 1Gi.
+resources:
+  limits:
+    cpu: 500m
+    memory: 1Gi
+  requests:
+    cpu: 50m
+    memory: 256Mi
+
+inputs:
+  containerLogs:
+    enabled: true
+    path: "/var/log/containers/*.log"
+    excludePath: "/var/log/containers/fluent-bit*"
+    memBufLimit: "50MB"
+    refreshIntervalSeconds: 3
+    # Use stat-based polling instead of inotify. On busy nodes the per-user
+    # inotify instance/fd budget is exhausted and fluent-bit dies with
+    # "failed to open event watcher: too many open files". Polling avoids it.
+    disableInotifyWatcher: true
+
+  dmesg:
+    enabled: true
+    journalPath: "/var/log/journal"
+
+  systemd:
+    enabled: true
+    journalPath: "/var/log/journal"
+    units:
+      - "containerd.service"
+      - "kubelet.service"

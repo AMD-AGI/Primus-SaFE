@@ -1,5 +1,5 @@
 # Checks the dataplane services and charts moved in from Robust, and publishes the charts under
-# SaFE/charts/dataplane to Docker Hub from main.
+# SaFE/charts/dataplane, and the shared primus-pgo, to Docker Hub from main.
 name: Dataplane
 
 # Pull requests, forks included, get the checks and the lint of the charts they change; main lints
@@ -50,11 +50,20 @@ jobs:
         id: charts
         run: |
           set -euo pipefail
+          # primus-pgo is shared with the management plane's own databases; the dataplane suite installs
+          # it from the registry too.
+          SHARED="SaFE/charts/primus-pgo"
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            DIRS=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD -- SaFE/charts/dataplane \
+            # A pull request is checked out as its merge into the current base branch, whose tip is the first
+            # parent. base.sha can be older, and the charts merged since would count as this request's.
+            BASE=$(git rev-parse HEAD^1)
+            DIRS=$(git diff --name-only "$BASE" HEAD -- SaFE/charts/dataplane \
               | awk -F/ 'NF > 4 { print $1"/"$2"/"$3"/"$4 }' | sort -u)
+            for dir in $SHARED; do
+              git diff --quiet "$BASE" HEAD -- "$dir" || DIRS+=" $dir"
+            done
           else
-            DIRS=$(ls -d SaFE/charts/dataplane/*/ 2>/dev/null || true)
+            DIRS="$(ls -d SaFE/charts/dataplane/*/ 2>/dev/null || true) $SHARED"
           fi
           CHARTS=""
           for dir in $DIRS; do
@@ -76,11 +85,13 @@ jobs:
             echo "$DOCKER_PASSWORD" | helm registry login registry-1.docker.io -u "$DOCKER_USERNAME" --password-stdin
           fi
 
-      # helm is on the runner image. A pull request must come with a version that is not published.
+      # helm is on the runner image. A pull request must come with a version that is not published, except for a
+      # chart whose version is an upstream release's.
       - name: Lint charts
         if: steps.charts.outputs.charts != ''
         env:
           REQUIRE_NEW_VERSION: ${{ github.event_name == 'pull_request' }}
+          PINNED_CHARTS: primus-pgo
         run: bash SaFE/hack/dataplane-charts.sh lint ${{ steps.charts.outputs.charts }}
 
       - name: Publish charts
