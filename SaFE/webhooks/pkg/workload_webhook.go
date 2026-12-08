@@ -2598,6 +2598,11 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 	if v1.IsWorkspaceStorageReadOnly(newWorkload) != v1.IsWorkspaceStorageReadOnly(oldWorkload) {
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkspaceStorageReadOnlyAnnotation), "immutable")
 	}
+	// The egress sidecar is part of the Pod spec, which a running Pod cannot change.
+	if (v1.GetAnnotation(newWorkload, v1.WorkloadEgressControlAnnotation) == v1.TrueStr) !=
+		(v1.GetAnnotation(oldWorkload, v1.WorkloadEgressControlAnnotation) == v1.TrueStr) {
+		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadEgressControlAnnotation), "immutable")
+	}
 	// The creator's id is what an external Pod's user id label carries, and with it the one user
 	// directory the provider lets the Pod mount; changing it would hand the workload another
 	// user's directory on its next dispatch.

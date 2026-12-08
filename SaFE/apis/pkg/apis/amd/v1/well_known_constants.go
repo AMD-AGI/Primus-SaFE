@@ -389,7 +389,10 @@ const (
 	// directory out of it. It only takes write access away: a workload that does not use workspace
 	// storage mounts nothing either way.
 	WorkspaceStorageReadOnlyAnnotation = WorkloadPrefix + "workspace.storage.readonly"
-	ForceHostNetworkAnnotation         = WorkloadPrefix + "force.host.network"
+	// WorkloadEgressControlAnnotation set to "true" on a Sandbox gives its Pod the egress sidecar.
+	// It is set on create and cannot be changed afterwards.
+	WorkloadEgressControlAnnotation = "agent-sandbox.io/egress-control"
+	ForceHostNetworkAnnotation      = WorkloadPrefix + "force.host.network"
 	// For full-GPU jobs with required affinity, the system reserves a node during retries to ensure reuse.
 	// Note: This feature is disabled when preemption is enabled
 	RetryOnOriginalNodesAnnotation = PrimusSafePrefix + "retry.on.original.nodes"
