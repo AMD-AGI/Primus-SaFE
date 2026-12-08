@@ -98,14 +98,20 @@ func (b *Builder) rebuild(ctx context.Context) error {
 		edges[e.from+"|"+e.to+"|"+e.rel] = e
 	}
 
+	// A failed collector leaves its edges unrefreshed, so pruning would delete them; the cycle then
+	// upserts what it has and skips the prune.
+	complete := true
 	if err := b.collectDeviceEdges(ctx, add); err != nil {
-		klog.V(1).Infof("[topology] device edges: %v", err)
+		klog.Warningf("[topology] device edges: %v", err)
+		complete = false
 	}
 	if err := b.collectPodDeviceEdges(ctx, add); err != nil {
-		klog.V(1).Infof("[topology] workload_instance_device edges: %v", err)
+		klog.Warningf("[topology] workload_instance_device edges: %v", err)
+		complete = false
 	}
 	if err := b.collectWorkloadEdges(ctx, add); err != nil {
-		klog.V(1).Infof("[topology] workload edges: %v", err)
+		klog.Warningf("[topology] workload edges: %v", err)
+		complete = false
 	}
 
 	if len(edges) == 0 {
@@ -116,6 +122,10 @@ func (b *Builder) rebuild(ctx context.Context) error {
 	upserted, err := b.upsert(ctx, edges)
 	if err != nil {
 		return fmt.Errorf("upsert edges: %w", err)
+	}
+	if !complete {
+		klog.Warningf("[topology] upserted %d edges; prune skipped because a collector failed", upserted)
+		return nil
 	}
 	pruned, err := b.prune(ctx, cutoff)
 	if err != nil {

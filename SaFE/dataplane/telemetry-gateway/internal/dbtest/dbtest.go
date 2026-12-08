@@ -42,6 +42,13 @@ func Open(t testing.TB) *sql.DB {
 // Scratch returns a database whose search path is a new, empty schema.
 func Scratch(t testing.TB) *sql.DB {
 	t.Helper()
+	return ScratchAs(t, "")
+}
+
+// ScratchAs is Scratch connected as user, a login role without attributes that owns the schema; it is
+// created when missing. An empty user is the DSN's own.
+func ScratchAs(t testing.TB, user string) *sql.DB {
+	t.Helper()
 	dsn := os.Getenv(EnvVar)
 	if dsn == "" {
 		t.Skipf("%s not set; skipping database-backed test", EnvVar)
@@ -53,7 +60,15 @@ func Scratch(t testing.TB) *sql.DB {
 		t.Fatalf("open %s: %v", EnvVar, err)
 	}
 	ctx := context.Background()
-	if _, err := admin.ExecContext(ctx, `CREATE SCHEMA `+schema); err != nil {
+	create := `CREATE SCHEMA ` + schema
+	if user != "" {
+		if _, err := admin.ExecContext(ctx, `DO $$ BEGIN CREATE ROLE `+user+` LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$`); err != nil {
+			admin.Close()
+			t.Fatalf("create role %s: %v", user, err)
+		}
+		create += " AUTHORIZATION " + user
+	}
+	if _, err := admin.ExecContext(ctx, create); err != nil {
 		admin.Close()
 		t.Fatalf("create schema: %v", err)
 	}
@@ -64,7 +79,7 @@ func Scratch(t testing.TB) *sql.DB {
 		admin.Close()
 	})
 
-	scoped, err := withSearchPath(dsn, schema)
+	scoped, err := withParams(dsn, schema, user)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +91,9 @@ func Scratch(t testing.TB) *sql.DB {
 	return db
 }
 
-// withSearchPath adds search_path to a URL or keyword/value DSN; lib/pq sends it as a run-time parameter.
-func withSearchPath(dsn, schema string) (string, error) {
+// withParams sets search_path, and the user when one is given, on a URL or keyword/value DSN; lib/pq sends
+// search_path as a run-time parameter.
+func withParams(dsn, schema, user string) (string, error) {
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		u, err := url.Parse(dsn)
 		if err != nil {
@@ -86,7 +102,13 @@ func withSearchPath(dsn, schema string) (string, error) {
 		q := u.Query()
 		q.Set("search_path", schema)
 		u.RawQuery = q.Encode()
+		if user != "" {
+			u.User = url.User(user)
+		}
 		return u.String(), nil
+	}
+	if user != "" {
+		dsn += " user=" + user
 	}
 	return dsn + " search_path=" + schema, nil
 }

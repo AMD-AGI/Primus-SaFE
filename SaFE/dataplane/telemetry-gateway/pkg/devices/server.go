@@ -19,8 +19,8 @@ import (
 type GRPCServer struct {
 	pb.UnimplementedDeviceServiceServer
 	store *Store
-	// onBindingsChanged is invoked after a successful workload_instance_device reconcile so
-	// the join cache can refresh its address->workload map. May be nil.
+	// onBindingsChanged is invoked after a reconcile that opened, changed or closed a binding or a
+	// container, so the join cache can refresh its address->workload map. May be nil.
 	onBindingsChanged func()
 }
 
@@ -102,14 +102,14 @@ func (s *GRPCServer) ReportPodDevices(ctx context.Context, req *pb.ReportPodDevi
 		return &pb.ReportPodDevicesResponse{}, nil
 	}
 
-	accepted, closed, err := s.store.ReconcilePodDevices(ctx, nodeName, bindings)
+	accepted, opened, closed, err := s.store.ReconcilePodDevices(ctx, nodeName, bindings)
 	if err != nil {
 		klog.Errorf("[devices] ReportPodDevices node=%s: %v", nodeName, err)
 		return nil, err
 	}
-	klog.V(2).Infof("[devices] ReportPodDevices node=%s upserted=%d closed=%d", nodeName, accepted, closed)
+	klog.V(2).Infof("[devices] ReportPodDevices node=%s upserted=%d opened=%d closed=%d", nodeName, accepted, opened, closed)
 
-	if s.onBindingsChanged != nil && (accepted > 0 || closed > 0) {
+	if s.onBindingsChanged != nil && (opened > 0 || closed > 0) {
 		s.onBindingsChanged()
 	}
 	return &pb.ReportPodDevicesResponse{Accepted: int32(accepted), Closed: int32(closed)}, nil
@@ -140,14 +140,14 @@ func (s *GRPCServer) ReportContainers(ctx context.Context, req *pb.ReportContain
 		return &pb.ReportContainersResponse{}, nil
 	}
 
-	accepted, closed, err := s.store.ReconcileContainers(ctx, nodeName, containers)
+	accepted, changed, closed, err := s.store.ReconcileContainers(ctx, nodeName, containers)
 	if err != nil {
 		klog.Errorf("[devices] ReportContainers node=%s: %v", nodeName, err)
 		return nil, err
 	}
-	klog.V(2).Infof("[devices] ReportContainers node=%s upserted=%d closed=%d", nodeName, accepted, closed)
+	klog.V(2).Infof("[devices] ReportContainers node=%s upserted=%d changed=%d closed=%d", nodeName, accepted, changed, closed)
 
-	if s.onBindingsChanged != nil && (accepted > 0 || closed > 0) {
+	if s.onBindingsChanged != nil && (changed > 0 || closed > 0) {
 		s.onBindingsChanged()
 	}
 	return &pb.ReportContainersResponse{Accepted: int32(accepted), Closed: int32(closed)}, nil

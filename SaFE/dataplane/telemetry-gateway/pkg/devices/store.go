@@ -191,20 +191,24 @@ WHERE node_name = $1
 // snapshot: bindings present are upserted (and re-opened if previously closed),
 // active bindings absent from the snapshot are closed (end_at = NOW()).
 // device_id is resolved from (node_name, device_type, address); bindings whose
-// device is unknown are skipped.
-func (s *Store) ReconcilePodDevices(ctx context.Context, nodeName string, bindings []PodDevice) (accepted, closed int, err error) {
+// device is unknown are skipped. opened counts the bindings that were not active before.
+func (s *Store) ReconcilePodDevices(ctx context.Context, nodeName string, bindings []PodDevice) (accepted, opened, closed int, err error) {
 	if strings.TrimSpace(nodeName) == "" {
-		return 0, 0, nil
+		return 0, 0, 0, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, fmt.Errorf("begin tx: %w", err)
+		return 0, 0, 0, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after commit
 
 	deviceIDs, err := loadDeviceIDs(ctx, tx, nodeName)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
+	}
+	active, err := loadActiveBindings(ctx, tx, nodeName)
+	if err != nil {
+		return 0, 0, 0, err
 	}
 
 	// The whole snapshot goes up as one statement. Every node in the fleet
@@ -238,6 +242,10 @@ ON CONFLICT (instance_id, device_id) DO UPDATE SET
 			klog.V(3).Infof("[devices] no device for binding pod=%s %s@%s on %s, skipping", b.PodUID, b.DeviceType, b.Address, nodeName)
 			continue
 		}
+		if key := bindingKey(b.PodUID, devID); !active[key] {
+			active[key] = true
+			opened++
+		}
 		keepInstances = append(keepInstances, b.PodUID)
 		keepDevices = append(keepDevices, devID)
 		containerIDs = append(containerIDs, b.ContainerID)
@@ -249,33 +257,39 @@ ON CONFLICT (instance_id, device_id) DO UPDATE SET
 		if _, err := tx.ExecContext(ctx, upsert,
 			pq.Array(keepInstances), pq.Array(containerIDs), nodeName, pq.Array(keepDevices), pq.Array(addresses),
 		); err != nil {
-			return accepted, 0, fmt.Errorf("upsert workload_instance_device node=%s: %w", nodeName, err)
+			return accepted, 0, 0, fmt.Errorf("upsert workload_instance_device node=%s: %w", nodeName, err)
 		}
 	}
 
 	closed, err = closeStaleBindings(ctx, tx, nodeName, keepInstances, keepDevices)
 	if err != nil {
-		return accepted, 0, err
+		return accepted, 0, 0, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return accepted, closed, fmt.Errorf("commit workload_instance_device reconcile: %w", err)
+		return accepted, opened, closed, fmt.Errorf("commit workload_instance_device reconcile: %w", err)
 	}
-	return accepted, closed, nil
+	return accepted, opened, closed, nil
 }
 
 // ReconcileContainers makes the active container rows for a node match the
 // snapshot: containers present are upserted (and re-opened if previously
 // closed), active containers absent from the snapshot are closed (end_at set).
-func (s *Store) ReconcileContainers(ctx context.Context, nodeName string, containers []Container) (accepted, closed int, err error) {
+// changed counts the containers that were not active before or whose job, GPU flag or addresses
+// differ, which is what the address map is built from.
+func (s *Store) ReconcileContainers(ctx context.Context, nodeName string, containers []Container) (accepted, changed, closed int, err error) {
 	if strings.TrimSpace(nodeName) == "" {
-		return 0, 0, nil
+		return 0, 0, 0, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, fmt.Errorf("begin tx: %w", err)
+		return 0, 0, 0, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after commit
+	active, err := loadActiveContainers(ctx, tx, nodeName)
+	if err != nil {
+		return 0, 0, 0, err
+	}
 
 	const upsert = `
 INSERT INTO container (container_id, node_name, name, image, state, pid, job_id, gpu, addresses, inspect, start_at, end_at, updated_at)
@@ -294,7 +308,7 @@ ON CONFLICT (node_name, container_id) DO UPDATE SET
 
 	stmt, err := tx.PrepareContext(ctx, upsert)
 	if err != nil {
-		return 0, 0, fmt.Errorf("prepare container upsert: %w", err)
+		return 0, 0, 0, fmt.Errorf("prepare container upsert: %w", err)
 	}
 	defer stmt.Close()
 
@@ -311,7 +325,10 @@ ON CONFLICT (node_name, container_id) DO UPDATE SET
 		if _, err := stmt.ExecContext(ctx,
 			c.ContainerID, nodeName, c.Name, c.Image, c.State, c.PID, c.JobID, c.GPU, string(addrs), inspect,
 		); err != nil {
-			return accepted, 0, fmt.Errorf("upsert container %s on %s: %w", c.ContainerID, nodeName, err)
+			return accepted, 0, 0, fmt.Errorf("upsert container %s on %s: %w", c.ContainerID, nodeName, err)
+		}
+		if prev, ok := active[c.ContainerID]; !ok || !prev.sameMapping(c) {
+			changed++
 		}
 		keep = append(keep, c.ContainerID)
 		accepted++
@@ -319,13 +336,13 @@ ON CONFLICT (node_name, container_id) DO UPDATE SET
 
 	closed, err = closeStaleContainers(ctx, tx, nodeName, keep)
 	if err != nil {
-		return accepted, 0, err
+		return accepted, 0, 0, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return accepted, closed, fmt.Errorf("commit container reconcile: %w", err)
+		return accepted, changed, closed, fmt.Errorf("commit container reconcile: %w", err)
 	}
-	return accepted, closed, nil
+	return accepted, changed, closed, nil
 }
 
 // closeStaleContainers closes active containers for the node whose container_id
@@ -478,6 +495,70 @@ func closeStaleBindings(ctx context.Context, tx *sql.Tx, nodeName string, keepIn
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nil
+}
+
+func bindingKey(instanceID string, deviceID int64) string {
+	return fmt.Sprintf("%s|%d", instanceID, deviceID)
+}
+
+// loadActiveBindings returns the node's open (instance, device) pairs.
+func loadActiveBindings(ctx context.Context, tx *sql.Tx, nodeName string) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT instance_id, device_id FROM workload_instance_device WHERE node_name = $1 AND end_at IS NULL`, nodeName)
+	if err != nil {
+		return nil, fmt.Errorf("load active bindings: %w", err)
+	}
+	defer rows.Close()
+	active := map[string]bool{}
+	for rows.Next() {
+		var instanceID string
+		var deviceID int64
+		if err := rows.Scan(&instanceID, &deviceID); err != nil {
+			return nil, fmt.Errorf("scan active binding: %w", err)
+		}
+		active[bindingKey(instanceID, deviceID)] = true
+	}
+	return active, rows.Err()
+}
+
+// containerMapping is what the workload cache reads from a container row.
+type containerMapping struct {
+	jobID     string
+	gpu       bool
+	addresses []string
+}
+
+func (m containerMapping) sameMapping(c Container) bool {
+	if m.jobID != c.JobID || m.gpu != c.GPU || len(m.addresses) != len(c.Addresses) {
+		return false
+	}
+	for i := range m.addresses {
+		if m.addresses[i] != c.Addresses[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// loadActiveContainers returns the node's open containers by id.
+func loadActiveContainers(ctx context.Context, tx *sql.Tx, nodeName string) (map[string]containerMapping, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT container_id, COALESCE(job_id, ''), gpu, COALESCE(addresses, '[]'::jsonb)
+		FROM container WHERE node_name = $1 AND end_at IS NULL`, nodeName)
+	if err != nil {
+		return nil, fmt.Errorf("load active containers: %w", err)
+	}
+	defer rows.Close()
+	active := map[string]containerMapping{}
+	for rows.Next() {
+		var id string
+		var m containerMapping
+		var addrs []byte
+		if err := rows.Scan(&id, &m.jobID, &m.gpu, &addrs); err != nil {
+			return nil, fmt.Errorf("scan active container: %w", err)
+		}
+		_ = json.Unmarshal(addrs, &m.addresses)
+		active[id] = m
+	}
+	return active, rows.Err()
 }
 
 func deviceKey(deviceType, address string) string {

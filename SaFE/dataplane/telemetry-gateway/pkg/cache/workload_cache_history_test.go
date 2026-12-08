@@ -47,8 +47,8 @@ func TestSlurmTasksMapNodesToTheLiveRowOnly(t *testing.T) {
 	jobMap := map[string]*WorkloadInfo{}
 	nodeMap := map[string][]*WorkloadInfo{}
 	deviceMap := map[string]*WorkloadInfo{}
-	if n := c.loadSlurmTasks(ctx, jobMap, nodeMap, deviceMap); n != 2 {
-		t.Fatalf("loaded %d tasks, want 2", n)
+	if n, err := c.loadSlurmTasks(ctx, jobMap, nodeMap, deviceMap); err != nil || n != 2 {
+		t.Fatalf("loaded %d tasks, %v; want 2", n, err)
 	}
 
 	uids := func(infos []*WorkloadInfo) []string {

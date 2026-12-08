@@ -102,6 +102,32 @@ func TestRebuildDerivesTheGraphAndPrunesWhatIsGone(t *testing.T) {
 	}
 }
 
+func TestAFailedCollectorKeepsItsEdges(t *testing.T) {
+	db := dbtest.Open(t)
+	exec(t, db,
+		`INSERT INTO device (node_name, device_type, address, attributes) VALUES ('node-a', 'gpu', 'gpu-0', '{"index":"0"}')`,
+		`INSERT INTO workload_instance_device (instance_id, container_id, node_name, device_id, address, start_at)
+		   SELECT 'pod-1', 'c-1', 'node-a', id, address, NOW() FROM device`,
+	)
+	b := NewBuilder(db, time.Minute)
+	if err := b.rebuild(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// The bindings query fails from now on; the device edge still refreshes.
+	exec(t, db, `ALTER TABLE workload_instance_device RENAME TO workload_instance_device_away`)
+	if err := b.rebuild(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"gpu:node-a/0 on_node node:node-a",
+		"pod:pod-1 on_node node:node-a",
+		"pod:pod-1 uses gpu:node-a/0",
+	}
+	if got := edges(t, db); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("edges after a failed collector:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestRebuildOfAnEmptyInventoryKeepsTheGraph(t *testing.T) {
 	db := dbtest.Open(t)
 	exec(t, db, `INSERT INTO subject_relation (from_uid, to_uid, relation_type, source, observed_at, updated_at)

@@ -25,7 +25,9 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/cache"
 )
 
-var slurmFileRe = regexp.MustCompile(`slurm[_-].*?[_-](\d+)\.(?:log|out)$`)
+// slurmFileRe takes the job id from Slurm's default output name, slurm-%j.out, and from named ones such
+// as slurm-training-test-280.log.
+var slurmFileRe = regexp.MustCompile(`slurm(?:[_-].*?)?[_-](\d+)\.(?:log|out)$`)
 
 // spurLinkRe matches the symlink names the workload-manager's log-link
 // reconciler drops into the shallow watch dir that Spur's Fluent-bit tails:

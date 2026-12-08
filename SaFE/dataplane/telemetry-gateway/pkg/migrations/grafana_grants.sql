@@ -14,9 +14,15 @@ BEGIN
         RAISE NOTICE 'role robust-grafana not found, skipping Grafana grants';
         RETURN;
     END IF;
-    ALTER ROLE "robust-grafana" NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-    ALTER ROLE "robust-grafana" SET default_transaction_read_only = on;
-    ALTER ROLE "robust-grafana" SET statement_timeout = '60s';
+    -- Role attributes and session defaults need a superuser; the table grants below only need the
+    -- tables' owner.
+    IF (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+        ALTER ROLE "robust-grafana" NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+        ALTER ROLE "robust-grafana" SET default_transaction_read_only = on;
+        ALTER ROLE "robust-grafana" SET statement_timeout = '60s';
+    ELSE
+        RAISE NOTICE 'not a superuser: the attributes and session defaults of robust-grafana are left as they are';
+    END IF;
     REVOKE ALL ON ALL TABLES IN SCHEMA public FROM "robust-grafana";
     GRANT USAGE ON SCHEMA public TO "robust-grafana";
     GRANT SELECT ON ALL TABLES IN SCHEMA public TO "robust-grafana";

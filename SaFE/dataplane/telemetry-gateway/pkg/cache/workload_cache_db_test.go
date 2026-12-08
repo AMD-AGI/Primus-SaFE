@@ -117,6 +117,56 @@ func TestTwoSlurmJobsOnANodeLeaveAnUnlabelledContainerAlone(t *testing.T) {
 	}
 }
 
+func TestAFailedQueryKeepsTheLastMaps(t *testing.T) {
+	db := scratchInstanceDB(t)
+	seedFleet(t, db)
+	c := NewWorkloadCache(db, time.Hour)
+	c.refresh(context.Background())
+	pod := c.LookupByPodUID("pod-1")
+	if pod == nil || c.LookupByAddress("node-a", "gpu-0") != pod {
+		t.Fatal("the first refresh did not index pod-1")
+	}
+
+	seed(t, db, `ALTER TABLE workload_instance_device RENAME TO workload_instance_device_away`)
+	c.refresh(context.Background())
+	c.ReloadAddressMappings(context.Background())
+	if c.LookupByPodUID("pod-1") != pod || c.LookupByAddress("node-a", "gpu-0") != pod {
+		t.Error("a failed query emptied the maps")
+	}
+
+	seed(t, db, `ALTER TABLE workload_instance_device_away RENAME TO workload_instance_device`,
+		`ALTER TABLE workload_instances RENAME TO workload_instances_away`)
+	c.refresh(context.Background())
+	if c.LookupByPodUID("pod-1") != pod || c.LookupByJobID("7001") == nil {
+		t.Error("a failed instance query emptied the maps")
+	}
+}
+
+func TestAddressReloadRequestsShareReloads(t *testing.T) {
+	db := scratchInstanceDB(t)
+	seedFleet(t, db)
+	c := NewWorkloadCache(db, time.Hour)
+	c.reloadDelay = 20 * time.Millisecond
+	c.refresh(context.Background())
+	seed(t, db, `UPDATE workload_instance_device SET end_at = NOW()`)
+	for i := 0; i < 50; i++ {
+		c.RequestAddressReload()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c.reloadMu.Lock()
+		idle := !c.reloadRunning && !c.reloadPending
+		c.reloadMu.Unlock()
+		if idle && c.LookupByAddress("node-a", "gpu-0") == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the requested reload never ran, or never finished")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestStartRefreshesUntilCancelled(t *testing.T) {
 	db := scratchInstanceDB(t)
 	seedFleet(t, db)
@@ -140,13 +190,20 @@ func TestStartRefreshesUntilCancelled(t *testing.T) {
 
 func TestSplitNodes(t *testing.T) {
 	for in, want := range map[string]string{
-		"":                "",
-		"node-a":          "node-a",
-		"node-a, node-b,": "node-a node-b",
-		"gpu[6-8,12]":     "gpu6 gpu7 gpu8 gpu12",
-		"gpu[x-y]":        "",
-		"broken[1-2":      "broken[1-2",
-		"broken]1[":       "broken]1[",
+		"":                 "",
+		"node-a":           "node-a",
+		"node-a, node-b,":  "node-a node-b",
+		"gpu[6-8,12]":      "gpu6 gpu7 gpu8 gpu12",
+		"node[01-03]":      "node01 node02 node03",
+		"node[08-10]":      "node08 node09 node10",
+		"a[1-2],b[5]":      "a1 a2 b5",
+		"x1,y[2-3]":        "x1 y2 y3",
+		"rack[1-2]-n[1-2]": "rack1-n1 rack1-n2 rack2-n1 rack2-n2",
+		"gpu[3]-ib":        "gpu3-ib",
+		"gpu[x-y]":         "gpu[x-y]",
+		"gpu[5-2]":         "gpu[5-2]",
+		"broken[1-2":       "broken[1-2",
+		"broken]1[":        "broken]1[",
 	} {
 		got := ""
 		for i, n := range splitNodes(in) {

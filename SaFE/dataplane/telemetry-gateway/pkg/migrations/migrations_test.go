@@ -174,6 +174,27 @@ func TestApplyLocksDownTheGrafanaRole(t *testing.T) {
 	}
 }
 
+// The database user may be the schema's owner without being a superuser; then the role attributes are
+// left alone and the gateway still starts.
+func TestApplyAsANonSuperuserWithTheGrafanaRolePresent(t *testing.T) {
+	admin := dbtest.Scratch(t)
+	if _, err := admin.Exec(`DO $$ BEGIN CREATE ROLE "robust-grafana" LOGIN CREATEDB;
+	  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	db := dbtest.ScratchAs(t, "dataplane_test_owner")
+	var super bool
+	if err := db.QueryRow(`SELECT rolsuper FROM pg_roles WHERE rolname = current_user`).Scan(&super); err != nil || super {
+		t.Fatalf("connected as a superuser (%v, %v)", super, err)
+	}
+	if err := migrations.Apply(context.Background(), db); err != nil {
+		t.Fatalf("Apply as a non-superuser: %v", err)
+	}
+	if !tableExists(t, db, "device") {
+		t.Error("the schema was not built")
+	}
+}
+
 func TestApplyFailsWithoutADatabase(t *testing.T) {
 	db, err := sql.Open("postgres", "host=127.0.0.1 port=1 sslmode=disable")
 	if err != nil {

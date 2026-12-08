@@ -13,6 +13,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -83,6 +84,16 @@ type WorkloadCache struct {
 
 	// bindings is nil unless EnableBindings was called.
 	bindings *bindingSource
+
+	// rebuildMu runs one rebuild at a time, full or address-only, so a slow one cannot swap in maps
+	// built from an older snapshot than the ones it replaces.
+	rebuildMu sync.Mutex
+
+	// Address reload requests within reloadDelay of each other are served by one reload.
+	reloadMu      sync.Mutex
+	reloadPending bool
+	reloadRunning bool
+	reloadDelay   time.Duration
 }
 
 // NewWorkloadCache creates a new workload cache.
@@ -90,6 +101,7 @@ func NewWorkloadCache(db *sql.DB, refreshInterval time.Duration) *WorkloadCache 
 	return &WorkloadCache{
 		db:                    db,
 		refreshInterval:       refreshInterval,
+		reloadDelay:           time.Second,
 		podWorkloadMap:        make(map[string]*WorkloadInfo),
 		podUIDWorkloadMap:     make(map[string]*WorkloadInfo),
 		addressWorkloadMap:    make(map[string]*WorkloadInfo),
@@ -205,8 +217,15 @@ func (c *WorkloadCache) Stats() map[string]int {
 	}
 }
 
+// refresh rebuilds every map. When a query fails the previous maps stay: swapping in partial ones would
+// strip the workload from every metric and log line until the next refresh.
 func (c *WorkloadCache) refresh(ctx context.Context) {
+	c.rebuildMu.Lock()
+	defer c.rebuildMu.Unlock()
 	start := time.Now()
+	keep := func(what string, err error) {
+		klog.Errorf("WorkloadCache refresh keeps the previous maps: %s: %v", what, err)
+	}
 
 	podMap := make(map[string]*WorkloadInfo)
 	uidMap := make(map[string]*WorkloadInfo)
@@ -218,14 +237,38 @@ func (c *WorkloadCache) refresh(ctx context.Context) {
 	// workloadID → *WorkloadInfo for cross-referencing (K8s: pod uid).
 	infoMap := make(map[string]*WorkloadInfo)
 
-	count := c.loadK8sInstances(ctx, infoMap, uidMap, nodeMap)
-	count += c.loadSlurmTasks(ctx, jobMap, nodeMap, deviceMap)
-
-	c.loadK8sPodMappings(ctx, infoMap, podMap, uidMap)
-	c.loadAddressMappings(ctx, uidMap, addressMap)
-	c.loadContainerMappings(ctx, jobMap, nodeMap, deviceMap, addressMap)
-	c.loadAncestorReferences(ctx, uidMap)
-	overlay := c.loadBindings(ctx, uidMap)
+	count, err := c.loadK8sInstances(ctx, infoMap, uidMap, nodeMap)
+	if err != nil {
+		keep("kubernetes instances", err)
+		return
+	}
+	tasks, err := c.loadSlurmTasks(ctx, jobMap, nodeMap, deviceMap)
+	if err != nil {
+		keep("slurm tasks", err)
+		return
+	}
+	count += tasks
+	if err := c.loadK8sPodMappings(ctx, infoMap, podMap, uidMap); err != nil {
+		keep("pods", err)
+		return
+	}
+	if err := c.loadAddressMappings(ctx, uidMap, addressMap); err != nil {
+		keep("device bindings", err)
+		return
+	}
+	if err := c.loadContainerMappings(ctx, jobMap, nodeMap, deviceMap, addressMap); err != nil {
+		keep("containers", err)
+		return
+	}
+	if err := c.loadAncestorReferences(ctx, uidMap); err != nil {
+		keep("ancestor references", err)
+		return
+	}
+	overlay, err := c.loadBindings(ctx, uidMap)
+	if err != nil {
+		keep("autopilot bindings", err)
+		return
+	}
 	overlay.apply(addressMap, deviceMap)
 
 	c.mu.Lock()
@@ -247,7 +290,7 @@ func (c *WorkloadCache) loadK8sInstances(
 	ctx context.Context,
 	infoMap, uidMap map[string]*WorkloadInfo,
 	nodeMap map[string][]*WorkloadInfo,
-) int {
+) (int, error) {
 	rows, err := c.db.QueryContext(ctx, `
 		SELECT wi.instance_id, w.infra_type, COALESCE(w.name, ''),
 		       COALESCE(w.namespace, ''), COALESCE(w.user_name, ''), w.uid,
@@ -262,8 +305,7 @@ func (c *WorkloadCache) loadK8sInstances(
 		  AND wi.state IN ('RUNNING', 'PENDING')
 	`)
 	if err != nil {
-		klog.Errorf("WorkloadCache k8s instance query failed: %v", err)
-		return 0
+		return 0, err
 	}
 	defer rows.Close()
 
@@ -289,7 +331,7 @@ func (c *WorkloadCache) loadK8sInstances(
 		}
 		count++
 	}
-	return count
+	return count, rows.Err()
 }
 
 // loadSlurmTasks loads active Slurm/Spur workloads at TASK granularity: the
@@ -303,12 +345,12 @@ func (c *WorkloadCache) loadSlurmTasks(
 	jobMap map[string]*WorkloadInfo,
 	nodeMap map[string][]*WorkloadInfo,
 	deviceMap map[string]*WorkloadInfo,
-) int {
+) (int, error) {
 	rows, err := c.db.QueryContext(ctx, `
 		SELECT w.uid, w.infra_type, COALESCE(w.name,''), COALESCE(w.namespace,''),
 		       COALESCE(w.user_name,''), COALESCE(w.kind,''),
 		       COALESCE(NULLIF(wi.parent_id,''), wi.instance_id) AS job_id,
-		       COALESCE(wi.nodes,''), wi.gpu_allocated
+		       COALESCE(wi.nodes,''), COALESCE(wi.gpu_allocated, 0)
 		FROM workload w
 		JOIN workload_instance_reference r ON r.workload_uid = w.uid
 		JOIN workload_instances wi
@@ -319,8 +361,7 @@ func (c *WorkloadCache) loadSlurmTasks(
 		  AND wi.state IN ('RUNNING','PENDING')
 	`)
 	if err != nil {
-		klog.Errorf("WorkloadCache slurm task query failed: %v", err)
-		return 0
+		return 0, err
 	}
 	defer rows.Close()
 
@@ -358,7 +399,7 @@ func (c *WorkloadCache) loadSlurmTasks(
 			}
 		}
 	}
-	return len(seen)
+	return len(seen), rows.Err()
 }
 
 // loadK8sPodMappings builds pod-name → workload and pod-uid → workload mappings
@@ -371,15 +412,14 @@ func (c *WorkloadCache) loadK8sPodMappings(
 	infoMap map[string]*WorkloadInfo,
 	podMap map[string]*WorkloadInfo,
 	uidMap map[string]*WorkloadInfo,
-) {
+) error {
 	podRows, err := c.db.QueryContext(ctx, `
 		SELECT instance_id, name
 		FROM workload_instances
 		WHERE infra_type = 'kubernetes' AND state IN ('RUNNING', 'PENDING')
 	`)
 	if err != nil {
-		klog.Errorf("WorkloadCache load pods failed: %v", err)
-		return
+		return err
 	}
 	defer podRows.Close()
 
@@ -395,6 +435,7 @@ func (c *WorkloadCache) loadK8sPodMappings(
 		podMap[podName] = info
 		uidMap[podUID] = info
 	}
+	return podRows.Err()
 }
 
 // loadAddressMappings builds device-address → workload from persisted
@@ -404,15 +445,14 @@ func (c *WorkloadCache) loadAddressMappings(
 	ctx context.Context,
 	uidMap map[string]*WorkloadInfo,
 	addressMap map[string]*WorkloadInfo,
-) {
+) error {
 	rows, err := c.db.QueryContext(ctx, `
 		SELECT instance_id, node_name, address
 		FROM workload_instance_device
 		WHERE end_at IS NULL
 	`)
 	if err != nil {
-		klog.Errorf("WorkloadCache load workload_instance_device failed: %v", err)
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -428,6 +468,7 @@ func (c *WorkloadCache) loadAddressMappings(
 			addressMap[AddressKey(nodeName, address)] = info
 		}
 	}
+	return rows.Err()
 }
 
 // loadContainerMappings builds the AUTHORITATIVE Slurm/Spur device->workload
@@ -447,9 +488,12 @@ func (c *WorkloadCache) loadContainerMappings(
 	nodeMap map[string][]*WorkloadInfo,
 	deviceMap map[string]*WorkloadInfo,
 	addressMap map[string]*WorkloadInfo,
-) {
+) error {
 	// node|address -> gpu index (for the node:index Strategy-2 fallback).
-	addrIndex := c.loadGPUIndex(ctx)
+	addrIndex, err := c.loadGPUIndex(ctx)
+	if err != nil {
+		return err
+	}
 
 	rows, err := c.db.QueryContext(ctx, `
 		SELECT node_name, COALESCE(job_id, ''), COALESCE(addresses, '[]'::jsonb)
@@ -457,8 +501,7 @@ func (c *WorkloadCache) loadContainerMappings(
 		WHERE end_at IS NULL AND gpu = TRUE
 	`)
 	if err != nil {
-		klog.V(2).Infof("WorkloadCache load container failed: %v", err)
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -485,6 +528,10 @@ func (c *WorkloadCache) loadContainerMappings(
 		coveredNodes[node] = struct{}{}
 	}
 
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
 	// Drop the positional guess for nodes we now have authoritative data for.
 	for key := range deviceMap {
 		if i := strings.LastIndex(key, ":"); i > 0 {
@@ -506,6 +553,7 @@ func (c *WorkloadCache) loadContainerMappings(
 			}
 		}
 	}
+	return nil
 }
 
 // resolveContainerWorkload maps a container to its owning workload: by spur job
@@ -525,8 +573,9 @@ func (c *WorkloadCache) resolveContainerWorkload(
 		if !isSlurmLike(w.InfraType) {
 			continue
 		}
-		if only != nil {
-			return nil // ambiguous: more than one Slurm/Spur workload on the node
+		// A task has one entry per instance row on the node; only another task makes it ambiguous.
+		if only != nil && w != only {
+			return nil
 		}
 		only = w
 	}
@@ -543,7 +592,7 @@ func isSlurmLike(infraType string) bool {
 // loadAncestorReferences reads workload_instance_reference and appends every
 // ancestor workload UID onto the cached WorkloadInfo for that instance (pod
 // UID). Populated by workload-manager; empty during the compat window.
-func (c *WorkloadCache) loadAncestorReferences(ctx context.Context, uidMap map[string]*WorkloadInfo) {
+func (c *WorkloadCache) loadAncestorReferences(ctx context.Context, uidMap map[string]*WorkloadInfo) error {
 	// uidMap only holds live instances, so bound the scan to those rather than
 	// shipping the whole table over and discarding most of it. Reference rows
 	// outlive the pod, so the table grows with history.
@@ -555,8 +604,7 @@ func (c *WorkloadCache) loadAncestorReferences(ctx context.Context, uidMap map[s
 		WHERE wi.state IN ('RUNNING', 'PENDING')
 	`)
 	if err != nil {
-		klog.V(2).Infof("WorkloadCache load workload_instance_reference failed: %v", err)
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -569,18 +617,18 @@ func (c *WorkloadCache) loadAncestorReferences(ctx context.Context, uidMap map[s
 			info.addAncestor(workloadUID)
 		}
 	}
+	return rows.Err()
 }
 
 // loadGPUIndex reads node|address -> GPU index for every known GPU.
-func (c *WorkloadCache) loadGPUIndex(ctx context.Context) map[string]string {
+func (c *WorkloadCache) loadGPUIndex(ctx context.Context) (map[string]string, error) {
 	addrIndex := map[string]string{}
 	rows, err := c.db.QueryContext(ctx, `
 		SELECT node_name, address, COALESCE(attributes->>'index', '')
 		FROM device WHERE device_type = 'gpu'
 	`)
 	if err != nil {
-		klog.V(2).Infof("WorkloadCache load device index failed: %v", err)
-		return addrIndex
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -590,21 +638,21 @@ func (c *WorkloadCache) loadGPUIndex(ctx context.Context) map[string]string {
 		}
 		addrIndex[AddressKey(node, addr)] = idx
 	}
-	return addrIndex
+	return addrIndex, rows.Err()
 }
 
 // loadBindings queries the Autopilot bindings and resolves them to workloads.
 // A binding naming a workload resolves through the workload table, which SaFE
 // fills, so it works without any workload_instances row; one naming only a pod
 // resolves through uidMap.
-func (c *WorkloadCache) loadBindings(ctx context.Context, uidMap map[string]*WorkloadInfo) bindingOverlay {
+func (c *WorkloadCache) loadBindings(ctx context.Context, uidMap map[string]*WorkloadInfo) (bindingOverlay, error) {
 	if c.bindings == nil {
-		return bindingOverlay{}
+		return bindingOverlay{}, nil
 	}
 	bindings := c.bindings.current(ctx)
 	if len(bindings) == 0 {
 		bindingEntries.Store(0)
-		return bindingOverlay{}
+		return bindingOverlay{}, nil
 	}
 	seen := map[string]bool{}
 	var uids []string
@@ -614,18 +662,26 @@ func (c *WorkloadCache) loadBindings(ctx context.Context, uidMap map[string]*Wor
 			uids = append(uids, b.workloadUID)
 		}
 	}
-	overlay, used := buildBindingOverlay(bindings, c.loadBindingWorkloads(ctx, uids), uidMap, c.loadGPUIndex(ctx))
+	workloads, err := c.loadBindingWorkloads(ctx, uids)
+	if err != nil {
+		return bindingOverlay{}, err
+	}
+	index, err := c.loadGPUIndex(ctx)
+	if err != nil {
+		return bindingOverlay{}, err
+	}
+	overlay, used := buildBindingOverlay(bindings, workloads, uidMap, index)
 	bindingEntries.Store(int64(used))
-	return overlay
+	return overlay, nil
 }
 
 // loadBindingWorkloads reads the live workloads named by bindings, keyed by
 // the bound uid. Each is attributed to its root, like the Kubernetes
 // instances, with the bound workload and its parent as ancestors.
-func (c *WorkloadCache) loadBindingWorkloads(ctx context.Context, uids []string) map[string]*WorkloadInfo {
+func (c *WorkloadCache) loadBindingWorkloads(ctx context.Context, uids []string) (map[string]*WorkloadInfo, error) {
 	out := map[string]*WorkloadInfo{}
 	if len(uids) == 0 {
-		return out
+		return out, nil
 	}
 	rows, err := c.db.QueryContext(ctx, `
 		SELECT w.uid, COALESCE(NULLIF(w.root_uid, ''), w.uid), COALESCE(w.parent_uid, ''),
@@ -637,8 +693,7 @@ func (c *WorkloadCache) loadBindingWorkloads(ctx context.Context, uids []string)
 		WHERE w.uid = ANY($1) AND w.deleted_at IS NULL
 	`, pq.Array(uids))
 	if err != nil {
-		klog.Errorf("WorkloadCache binding workload query failed: %v", err)
-		return out
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -659,13 +714,48 @@ func (c *WorkloadCache) loadBindingWorkloads(ctx context.Context, uids []string)
 		info.addAncestor(parent)
 		out[uid] = info
 	}
-	return out
+	return out, rows.Err()
+}
+
+// RequestAddressReload asks for an address reload without waiting for it. Requests that arrive while
+// one is pending or running are served by one more reload after it, so a fleet of nodes pushing at
+// once costs one reload at a time, not one per push.
+func (c *WorkloadCache) RequestAddressReload() {
+	c.reloadMu.Lock()
+	c.reloadPending = true
+	if c.reloadRunning {
+		c.reloadMu.Unlock()
+		return
+	}
+	c.reloadRunning = true
+	c.reloadMu.Unlock()
+	go c.runAddressReloads()
+}
+
+func (c *WorkloadCache) runAddressReloads() {
+	for {
+		time.Sleep(c.reloadDelay)
+		c.reloadMu.Lock()
+		if !c.reloadPending {
+			c.reloadRunning = false
+			c.reloadMu.Unlock()
+			return
+		}
+		c.reloadPending = false
+		c.reloadMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		c.ReloadAddressMappings(ctx)
+		cancel()
+	}
 }
 
 // ReloadAddressMappings rebuilds only the address -> workload map from
-// workload_instance_device, reusing the current pod-uid -> workload snapshot. Cheap enough to
-// run on every device-exporter push (ADR D8 onBindingsChanged hook).
+// workload_instance_device, reusing the current pod-uid -> workload snapshot. A failed query
+// keeps the current maps.
 func (c *WorkloadCache) ReloadAddressMappings(ctx context.Context) {
+	c.rebuildMu.Lock()
+	defer c.rebuildMu.Unlock()
 	c.mu.RLock()
 	uidMap := c.podUIDWorkloadMap
 	nodeMap := c.nodeWorkloadMap
@@ -680,11 +770,17 @@ func (c *WorkloadCache) ReloadAddressMappings(ctx context.Context) {
 	c.mu.RUnlock()
 
 	addressMap := make(map[string]*WorkloadInfo)
-	c.loadAddressMappings(ctx, uidMap, addressMap)
+	if err := c.loadAddressMappings(ctx, uidMap, addressMap); err != nil {
+		klog.Errorf("WorkloadCache address reload keeps the previous maps: device bindings: %v", err)
+		return
+	}
 	// Slurm/Spur container-derived addresses (device-exporter docker mode) must
 	// be rebuilt on this hook too; otherwise a container push wipes them until
 	// the next full refresh, leaving addressWorkloadMap flapping to empty.
-	c.loadContainerMappings(ctx, jobMap, nodeMap, deviceMap, addressMap)
+	if err := c.loadContainerMappings(ctx, jobMap, nodeMap, deviceMap, addressMap); err != nil {
+		klog.Errorf("WorkloadCache address reload keeps the previous maps: containers: %v", err)
+		return
+	}
 	overlay.apply(addressMap, deviceMap)
 
 	c.mu.Lock()
@@ -700,38 +796,79 @@ func splitNodes(nodes string) []string {
 		return nil
 	}
 
-	bracketStart := strings.Index(nodes, "[")
-	if bracketStart == -1 {
-		var result []string
-		for _, n := range strings.Split(nodes, ",") {
-			if n = strings.TrimSpace(n); n != "" {
-				result = append(result, n)
-			}
-		}
-		return result
-	}
-
-	bracketEnd := strings.Index(nodes, "]")
-	if bracketEnd == -1 || bracketEnd <= bracketStart {
-		return []string{nodes}
-	}
-
-	prefix := nodes[:bracketStart]
-	rangeSpec := nodes[bracketStart+1 : bracketEnd]
-
 	var result []string
-	for _, part := range strings.Split(rangeSpec, ",") {
-		part = strings.TrimSpace(part)
-		if dashIdx := strings.Index(part, "-"); dashIdx != -1 {
-			var lo, hi int
-			if _, err := fmt.Sscanf(part, "%d-%d", &lo, &hi); err == nil {
-				for i := lo; i <= hi; i++ {
-					result = append(result, fmt.Sprintf("%s%d", prefix, i))
-				}
-			}
-		} else {
-			result = append(result, prefix+part)
+	for _, item := range splitTopLevel(nodes) {
+		if item = strings.TrimSpace(item); item != "" {
+			result = append(result, expandHostlist(item)...)
 		}
 	}
 	return result
+}
+
+// splitTopLevel splits a Slurm hostlist at the commas outside brackets.
+func splitTopLevel(s string) []string {
+	var parts []string
+	depth, start := 0, 0
+	for i, r := range s {
+		switch r {
+		case '[':
+			depth++
+		case ']':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(parts, s[start:])
+}
+
+// expandHostlist expands one hostlist item, prefix[ranges]suffix, where the suffix may hold more bracket
+// groups. A range keeps the zero padding of its bounds: node[08-10] is node08, node09, node10. An item
+// that does not parse is returned as it is.
+func expandHostlist(item string) []string {
+	open := strings.Index(item, "[")
+	if open < 0 {
+		return []string{item}
+	}
+	end := strings.Index(item[open:], "]")
+	if end < 0 {
+		return []string{item}
+	}
+	end += open
+	prefix, spec, rest := item[:open], item[open+1:end], item[end+1:]
+
+	var heads []string
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		lo, hi, ok := strings.Cut(part, "-")
+		if !ok {
+			heads = append(heads, prefix+part)
+			continue
+		}
+		from, err1 := strconv.Atoi(lo)
+		to, err2 := strconv.Atoi(hi)
+		if err1 != nil || err2 != nil || to < from {
+			return []string{item}
+		}
+		width := 0
+		if len(lo) > 1 && lo[0] == '0' {
+			width = len(lo)
+		}
+		for i := from; i <= to; i++ {
+			heads = append(heads, fmt.Sprintf("%s%0*d", prefix, width, i))
+		}
+	}
+	tails := expandHostlist(rest)
+	var out []string
+	for _, head := range heads {
+		for _, tail := range tails {
+			out = append(out, head+tail)
+		}
+	}
+	return out
 }

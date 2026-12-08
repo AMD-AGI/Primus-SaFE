@@ -7,20 +7,21 @@ package dbtest
 
 import "testing"
 
-func TestWithSearchPath(t *testing.T) {
-	for dsn, want := range map[string]string{
-		"host=db user=u sslmode=disable":         "host=db user=u sslmode=disable search_path=s1",
-		"postgres://u@db:5432/d?sslmode=disable": "postgres://u@db:5432/d?search_path=s1&sslmode=disable",
+func TestWithParams(t *testing.T) {
+	for _, c := range []struct{ dsn, user, want string }{
+		{"host=db user=u sslmode=disable", "", "host=db user=u sslmode=disable search_path=s1"},
+		{"host=db user=u sslmode=disable", "owner", "host=db user=u sslmode=disable user=owner search_path=s1"},
+		{"postgres://u@db:5432/d?sslmode=disable", "", "postgres://u@db:5432/d?search_path=s1&sslmode=disable"},
+		{"postgres://u@db:5432/d?sslmode=disable", "owner", "postgres://owner@db:5432/d?search_path=s1&sslmode=disable"},
 	} {
-		if got, err := withSearchPath(dsn, "s1"); err != nil || got != want {
-			t.Errorf("withSearchPath(%q) = %q, %v; want %q", dsn, got, err, want)
+		if got, err := withParams(c.dsn, "s1", c.user); err != nil || got != c.want {
+			t.Errorf("withParams(%q, %q) = %q, %v; want %q", c.dsn, c.user, got, err, c.want)
 		}
 	}
-	if _, err := withSearchPath("postgres://u@db:bad-port/d", "s1"); err == nil {
+	if _, err := withParams("postgres://u@db:bad-port/d", "s1", ""); err == nil {
 		t.Error("a malformed URL was accepted")
 	}
 }
-
 func TestOpenGivesAMigratedSchemaOfItsOwn(t *testing.T) {
 	a, b := Open(t), Open(t)
 	if _, err := a.Exec(`INSERT INTO nodes (node_name) VALUES ('only-in-a')`); err != nil {

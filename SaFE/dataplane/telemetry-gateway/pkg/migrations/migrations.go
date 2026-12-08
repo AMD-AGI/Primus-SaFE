@@ -131,8 +131,9 @@ func apply(ctx context.Context, db *sql.DB, ms []Migration) error {
 		klog.Infof("Schema at version %d", latest)
 	}
 
+	// Grafana's read access is a convenience; the gateway serves without it.
 	if _, err := conn.ExecContext(ctx, grafanaGrants); err != nil {
-		return fmt.Errorf("grant the Grafana role: %w", err)
+		klog.Warningf("Granting the Grafana role failed, continuing without it: %v", err)
 	}
 	return nil
 }

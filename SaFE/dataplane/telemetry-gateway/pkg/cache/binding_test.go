@@ -164,8 +164,8 @@ func TestEnableBindingsWithoutURLIsANoOp(t *testing.T) {
 	if c.bindings != nil {
 		t.Fatal("bindings enabled without a query URL")
 	}
-	if got := c.loadBindings(context.Background(), nil); got.address != nil || got.device != nil {
-		t.Errorf("overlay = %+v, want empty", got)
+	if got, err := c.loadBindings(context.Background(), nil); err != nil || got.address != nil || got.device != nil {
+		t.Errorf("overlay = %+v, %v; want empty", got, err)
 	}
 }
 

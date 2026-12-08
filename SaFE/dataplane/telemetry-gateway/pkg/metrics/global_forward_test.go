@@ -45,6 +45,29 @@ func TestGlobalForwardSendsOnlyTheListedEnrichedSeries(t *testing.T) {
 	}
 }
 
+// vmagent keeps and retries a batch only when the write is refused.
+func TestAFailedForwardIsRefusedSoTheSenderRetries(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "restarting", http.StatusServiceUnavailable)
+	}))
+	defer down.Close()
+	for _, raw := range []bool{true, false} {
+		h := NewHandler(attributedTo("uid-1"), Options{ForwardURL: down.URL, ForwardRaw: raw})
+		rec := httptest.NewRecorder()
+		h.HandleRemoteWrite(rec, writeRequest(gpuSeries("node-1", "0")))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("forwardRaw=%v: status = %d, want 503", raw, rec.Code)
+		}
+	}
+	// Nothing attributed and raw off: nothing to forward, nothing failed.
+	h := NewHandler(stubLookup{}, Options{ForwardURL: down.URL})
+	rec := httptest.NewRecorder()
+	h.HandleRemoteWrite(rec, writeRequest(gpuSeries("node-1", "0")))
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("nothing to forward: status = %d, want 204", rec.Code)
+	}
+}
+
 func TestFilterByNameKeepsListedNamesOnly(t *testing.T) {
 	h := NewHandler(stubLookup{}, Options{GlobalForwardURL: "http://global", GlobalForwardMetrics: []string{"a"}})
 	got := h.filterByName([]prompb.TimeSeries{

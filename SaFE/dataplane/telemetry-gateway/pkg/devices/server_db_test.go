@@ -87,6 +87,17 @@ func TestReportPodDevicesOpensAndClosesBindings(t *testing.T) {
 		t.Errorf("closed pod-1 bindings = %d, want 2", n)
 	}
 
+	// The same snapshot again changes nothing and asks for no reload.
+	if _, err = s.ReportPodDevices(ctx, &pb.ReportPodDevicesRequest{NodeName: "node-a", Bindings: []*pb.PodDevice{
+		{PodUid: "pod-2", ContainerId: "c-2", DeviceType: "rdma", Address: "nic-0"},
+		{PodUid: "pod-2", ContainerId: "c-2", DeviceType: "gpu", Address: "gpu-1"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if changed != 2 {
+		t.Errorf("onBindingsChanged ran %d times after an unchanged push, want 2", changed)
+	}
+
 	// An empty snapshot closes everything left on the node.
 	resp, err = s.ReportPodDevices(ctx, &pb.ReportPodDevicesRequest{NodeName: "node-a"})
 	if err != nil || resp.GetClosed() != 2 {
@@ -94,6 +105,34 @@ func TestReportPodDevicesOpensAndClosesBindings(t *testing.T) {
 	}
 	if changed != 3 {
 		t.Errorf("onBindingsChanged ran %d times, want 3", changed)
+	}
+}
+
+func TestOnlyAChangedContainerAsksForAReload(t *testing.T) {
+	db := dbtest.Open(t)
+	ctx := context.Background()
+	reloads := 0
+	s := NewGRPCServer(NewStore(db), func() { reloads++ })
+	snapshot := func(addrs ...string) *pb.ReportContainersRequest {
+		return &pb.ReportContainersRequest{NodeName: "node-a", Containers: []*pb.Container{
+			{ContainerId: "c-1", Name: "job-1", State: "running", JobId: "7001", Gpu: true, Addresses: addrs},
+		}}
+	}
+	for i, step := range []struct {
+		req  *pb.ReportContainersRequest
+		want int
+	}{
+		{snapshot("gpu-0"), 1},          // new container
+		{snapshot("gpu-0"), 1},          // unchanged
+		{snapshot("gpu-0", "gpu-1"), 2}, // addresses changed
+		{snapshot("gpu-0", "gpu-1"), 2}, // unchanged
+	} {
+		if _, err := s.ReportContainers(ctx, step.req); err != nil {
+			t.Fatal(err)
+		}
+		if reloads != step.want {
+			t.Errorf("step %d: %d reloads, want %d", i, reloads, step.want)
+		}
 	}
 }
 

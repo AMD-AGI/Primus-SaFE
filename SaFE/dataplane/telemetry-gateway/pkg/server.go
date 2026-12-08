@@ -182,11 +182,9 @@ func (s *Server) startDeviceGRPC() error {
 
 	s.grpcServer = grpc.NewServer()
 	store := devices.NewStore(s.pool.DB())
-	// On each workload_instance_device push, rebuild the address->workload join map so metric
-	// attribution reflects new bindings without waiting for the periodic refresh.
-	onBindingsChanged := func() {
-		go s.cache.ReloadAddressMappings(context.Background())
-	}
+	// When a push changes the bindings, rebuild the address->workload join map so metric attribution
+	// follows without waiting for the periodic refresh; pushes close together share one rebuild.
+	onBindingsChanged := s.cache.RequestAddressReload
 	pb.RegisterDeviceServiceServer(s.grpcServer, devices.NewGRPCServer(store, onBindingsChanged))
 
 	s.wg.Add(1)

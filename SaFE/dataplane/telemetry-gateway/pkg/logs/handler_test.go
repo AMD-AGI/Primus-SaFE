@@ -201,11 +201,19 @@ func TestThePlaceholderIsNotAWorkload(t *testing.T) {
 func TestTheLegacySlurmNameStillResolves(t *testing.T) {
 	h := NewHandler(emptyCache(), "")
 
-	entry := LogEntry{Message: "hello", FilePath: "/home/user/slurm-training-test-280.log"}
-	got := h.enrichLogEntry(&entry)
-
-	if got.WorkloadUID != "280" {
-		t.Errorf("WorkloadUID = %q, want %q", got.WorkloadUID, "280")
+	// Slurm's default output name, slurm-%j.out, and a named one.
+	for path, want := range map[string]string{
+		"/home/user/slurm-280.out":               "280",
+		"/home/user/slurm_281.log":               "281",
+		"/home/user/slurm-training-test-282.log": "282",
+		"/home/user/slurm-train_283.out":         "283",
+		"/home/user/slurm-.out":                  "",
+		"/home/user/myslurm-284.txt":             "",
+	} {
+		entry := LogEntry{Message: "hello", FilePath: path}
+		if got := h.enrichLogEntry(&entry); got.WorkloadUID != want {
+			t.Errorf("%s: WorkloadUID = %q, want %q", path, got.WorkloadUID, want)
+		}
 	}
 }
 

@@ -135,19 +135,25 @@ func (h *Handler) HandleRemoteWrite(w http.ResponseWriter, r *http.Request) {
 	h.received.Add(int64(len(writeReq.Timeseries)))
 
 	if h.forwardURL != "" {
+		// A failed write to the primary store answers 503, so vmagent keeps the batch in its queue
+		// and retries it rather than dropping it. A retried batch may write some samples twice, which
+		// the store deduplicates.
+		failed := false
 		// Raw first, so storage keeps the original names (gpu_utilization etc.)
 		// and not just the enriched copies: relabel drops every series it cannot
 		// tie to a workload, which is most of them.
 		if h.forwardRaw {
 			if err := h.forward(writeReq.Timeseries); err != nil {
-				klog.V(1).Infof("Forward raw failed: %v", err)
+				klog.Warningf("Forward raw failed: %v", err)
+				failed = true
 			}
 		}
 
 		relabeled := h.relabel(writeReq.Timeseries)
 		if len(relabeled) > 0 {
 			if err := h.forward(relabeled); err != nil {
-				klog.V(1).Infof("Forward relabeled failed: %v", err)
+				klog.Warningf("Forward relabeled failed: %v", err)
+				failed = true
 			}
 
 			// Secondary: push only the allow-listed enriched series (e.g.
@@ -159,6 +165,10 @@ func (h *Handler) HandleRemoteWrite(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+		}
+		if failed {
+			http.Error(w, "forward to the metric store failed", http.StatusServiceUnavailable)
+			return
 		}
 	}
 
