@@ -218,10 +218,18 @@ func (r *SyncerReconciler) updateAdminWorkloadByPod(ctx context.Context, clientS
 		adminWorkload.Status.Message = ""
 		extraStatusFields["message"] = ""
 	}
+	stageChange, staged := advanceExternalStageByPod(adminWorkload, pod, message)
+	if staged {
+		if extraStatusFields == nil {
+			extraStatusFields = map[string]any{}
+		}
+		extraStatusFields["externalExecution"] = jobutils.ExternalStagePatch(adminWorkload.Status.ExternalExecution)
+	}
 	if err = r.patchWorkloadPodStatus(ctx, adminWorkload, extraStatusFields); err != nil {
 		klog.ErrorS(err, "failed to update admin workload status", "name", adminWorkload.Name)
 		return ctrlruntime.Result{}, err
 	}
+	jobutils.ObserveExternalStageChange(adminWorkload, stageChange)
 	if oldPodPhase != podInfo.Phase {
 		if commonworkload.IsRayJob(adminWorkload) && podInfo.ResourceId == 0 && v1.IsPodTerminated(&podInfo) {
 			return ctrlruntime.Result{RequeueAfter: MaxRayJobWaitTime * time.Second}, nil
@@ -717,19 +725,60 @@ func (r *SyncerReconciler) removePodOf(ctx context.Context, clientSets *ClusterC
 	if id >= 0 && markPodEnded(adminWorkload, id, message.phase) {
 		noted = true
 	}
+	stageChange, staged := r.releaseExternalStage(ctx, clientSets, adminWorkload)
+	var extraStatusFields map[string]any
+	cleared := false
+	if staged {
+		extraStatusFields = map[string]any{
+			"externalExecution": jobutils.ExternalStagePatch(adminWorkload.Status.ExternalExecution),
+		}
+		cleared = adminWorkload.Status.ExternalExecution.Stage == ""
+	}
 	if id < 0 || (!r.applyPodGone(adminWorkload, id) && !noted) {
 		// A prior attempt may have written the DB (Stopped or dropped the row)
 		// and then lost the etcd CAS. Hydration already shows the pod gone, so
 		// there is no pod field to patch; the aggregate still needs publishing.
-		_, err = r.repairNodeUsage(ctx, adminWorkload)
-		return err
+		if _, err = r.repairNodeUsage(ctx, adminWorkload); err != nil {
+			return err
+		}
+		// Only the removal of the stage is written on its own: it happens once, after the
+		// last pod, and a stage the stored object cannot hold is never removed again.
+		if cleared {
+			if err = jobutils.PatchWorkloadStatusFields(ctx, r.Client, adminWorkload, extraStatusFields); err != nil {
+				return err
+			}
+			jobutils.ObserveExternalStageChange(adminWorkload, stageChange)
+		}
+		return nil
 	}
 
-	if err = r.patchWorkloadPodStatus(ctx, adminWorkload, nil); err != nil {
+	if err = r.patchWorkloadPodStatus(ctx, adminWorkload, extraStatusFields); err != nil {
 		klog.ErrorS(err, "failed to update workload status", "name", adminWorkload.Name)
 		return err
 	}
+	jobutils.ObserveExternalStageChange(adminWorkload, stageChange)
 	return nil
+}
+
+// releaseExternalStage moves a workload on the external path that has ended, or is being
+// deleted, to releasing while pods of it remain in the informer cache, and removes its
+// stage once none remains. It reports whether the stage changed; nothing changes when the
+// cache cannot tell which pods remain.
+func (r *SyncerReconciler) releaseExternalStage(ctx context.Context, clientSets *ClusterClientSets,
+	adminWorkload *v1.Workload) (jobutils.ExternalStageChange, bool) {
+	state := adminWorkload.Status.ExternalExecution
+	if state == nil || state.PlacementMode != v1.ExternalPlacementKubeScheduler || !adminWorkload.IsEnd() {
+		return jobutils.ExternalStageChange{}, false
+	}
+	objs, _, ok := listCachedWorkloadPods(ctx, clientSets, adminWorkload)
+	if !ok {
+		return jobutils.ExternalStageChange{}, false
+	}
+	now := time.Now().UTC()
+	if len(objs) > 0 {
+		return jobutils.AdvanceExternalStage(state, v1.ExternalStageReleasing, "", now, false)
+	}
+	return jobutils.ClearExternalStage(state, now)
 }
 
 // isLaterPodsDelete reports whether a pod delete event is of a pod of the
@@ -2195,6 +2244,54 @@ func allExpectedPodsRecorded(workload *v1.Workload) bool {
 		return len(workload.Status.Pods) == commonworkload.GetTotalReplica(workload)+1
 	}
 	return len(workload.Status.Pods) == commonworkload.GetTotalReplica(workload)
+}
+
+// advanceExternalStageByPod moves a dispatched workload on the external path to the stage
+// its pods show after an event of pod, and reports whether the stage changed. An event of
+// a pod of an earlier dispatch changes nothing.
+func advanceExternalStageByPod(workload *v1.Workload, pod *corev1.Pod,
+	message *resourceMessage) (jobutils.ExternalStageChange, bool) {
+	state := workload.Status.ExternalExecution
+	if state == nil || state.PlacementMode != v1.ExternalPlacementKubeScheduler || pod == nil ||
+		!v1.IsWorkloadDispatched(workload) {
+		return jobutils.ExternalStageChange{}, false
+	}
+	if message != nil && message.dispatchCount > 0 && message.dispatchCount < v1.GetWorkloadDispatchCnt(workload) {
+		return jobutils.ExternalStageChange{}, false
+	}
+	stage, reason := externalStageByPod(workload, pod)
+	return jobutils.AdvanceExternalStage(state, stage, reason, time.Now().UTC(), false)
+}
+
+// externalStageByPod returns the stage the pods of a dispatched workload show, with its
+// waiting reason, after an event of pod, which still exists:
+//   - releasing once the workload has ended or is being deleted;
+//   - while a pod has no node, waiting_node, or node_bootstrapping when pod is told
+//     by its NodeProvisioning condition that its node is coming up. A pod that waits gives
+//     the reason; a pod that does not wait keeps the waiting stage and reason recorded;
+//   - starting once every pod has a node, and running once every pod runs.
+func externalStageByPod(workload *v1.Workload, pod *corev1.Pod) (string, string) {
+	if workload.IsEnd() {
+		return v1.ExternalStageReleasing, ""
+	}
+	waiting := pod.Status.Phase == corev1.PodPending && !isPodBound(pod)
+	if waiting || !allExpectedPodsRecorded(workload) || anySiblingAwaitingNode(workload, pod.Name) {
+		if wait, told := commonworkload.NodeProvisioningWaitOf(pod); told {
+			if wait.Reason == commonworkload.NodeBootstrapping {
+				return v1.ExternalStageNodeBootstrapping, string(wait.Reason)
+			}
+			return v1.ExternalStageWaitingNode, string(wait.Reason)
+		}
+		state := workload.Status.ExternalExecution
+		if !waiting && (state.Stage == v1.ExternalStageWaitingNode || state.Stage == v1.ExternalStageNodeBootstrapping) {
+			return state.Stage, state.StageReason
+		}
+		return v1.ExternalStageWaitingNode, ""
+	}
+	if isAllPodRunning(workload) {
+		return v1.ExternalStageRunning, ""
+	}
+	return v1.ExternalStageStarting, ""
 }
 
 // isAllPodsAssigned checks if all pods in the workload are in Running or Termination phase

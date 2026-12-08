@@ -16,6 +16,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
 // Unschedulable reason keys (bounded cardinality).
@@ -241,7 +243,66 @@ var (
 		Name: "safe_external_node_idle_oldest_seconds",
 		Help: "Seconds the longest idle virtual node of an external workspace has carried no workload pod.",
 	}, []string{"cluster", "workspace"})
+
+	// ExternalStageSeconds measures how long the workloads of an external workspace
+	// stayed in a stage, observed once when a workload leaves it.
+	ExternalStageSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "safe_external_stage_seconds",
+		Help:    "Seconds an external workload spent in a stage, observed when it left the stage.",
+		Buckets: []float64{5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200, 14400, 28800, 86400},
+	}, []string{"cluster", "workspace", "stage"})
+
+	// ExternalProvisioningTotal counts the outcomes of the ProvisioningRequests of
+	// external gangs, each outcome of a request once.
+	ExternalProvisioningTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_external_provisioning_total",
+		Help: "Total outcomes of the ProvisioningRequests of external gangs, by result.",
+	}, []string{"cluster", "workspace", "result"})
 )
+
+// Values of the result label of safe_external_provisioning_total.
+const (
+	ProvisioningProvisioned     = "provisioned"
+	ProvisioningFailed          = "failed"
+	ProvisioningBookingExpired  = "booking_expired"
+	ProvisioningCapacityRevoked = "capacity_revoked"
+)
+
+// Value of the stage label of safe_external_workloads for a workload whose stage is
+// empty or not one of the stages, as on an object written before stages were recorded.
+const StageUnknown = "unknown"
+
+var provisioningResults = []string{
+	ProvisioningProvisioned, ProvisioningFailed, ProvisioningBookingExpired, ProvisioningCapacityRevoked,
+}
+
+// externalStages are the values of the stage label, in the order of a dispatch generation.
+var externalStages = []string{
+	v1.ExternalStageQueued, v1.ExternalStageProvisioning, v1.ExternalStageWaitingNode,
+	v1.ExternalStageNodeBootstrapping, v1.ExternalStageStarting, v1.ExternalStageRunning,
+	v1.ExternalStageReleasing,
+}
+
+// ObserveExternalStage records that a workload of an external workspace spent d in
+// stage. A stage outside the enumeration is not recorded.
+func ObserveExternalStage(cluster, workspace, stage string, d time.Duration) {
+	if !contains(externalStages, stage) {
+		return
+	}
+	if d < 0 {
+		d = 0
+	}
+	ExternalStageSeconds.WithLabelValues(cluster, workspace, stage).Observe(d.Seconds())
+}
+
+// IncExternalProvisioning counts one outcome of a ProvisioningRequest. A result outside
+// the enumeration is not counted.
+func IncExternalProvisioning(cluster, workspace, result string) {
+	if !contains(provisioningResults, result) {
+		return
+	}
+	ExternalProvisioningTotal.WithLabelValues(cluster, workspace, result).Inc()
+}
 
 // Values of the kind label of safe_external_pod_state_mismatch.
 const (
@@ -399,6 +460,8 @@ func DeleteExternalWorkspaceSeries(cluster, workspace string) {
 	ExternalIdleNodes.DeletePartialMatch(labels)
 	ExternalNodeIdleOldestSeconds.DeletePartialMatch(labels)
 	ExternalDisruptionTotal.DeletePartialMatch(labels)
+	ExternalStageSeconds.DeletePartialMatch(labels)
+	ExternalProvisioningTotal.DeletePartialMatch(labels)
 }
 
 // DeleteExternalReconcileSeries removes every reconciliation series of a cluster.
@@ -581,6 +644,8 @@ func DeleteClusterSeries(cluster string) {
 	ExternalDisruptionTotal.DeletePartialMatch(labels)
 	ExternalPodDeleteSeconds.DeletePartialMatch(labels)
 	ExternalPodForceDeleteTotal.DeletePartialMatch(labels)
+	ExternalStageSeconds.DeletePartialMatch(labels)
+	ExternalProvisioningTotal.DeletePartialMatch(labels)
 	DeleteExternalReconcileSeries(cluster)
 }
 
@@ -627,5 +692,7 @@ func init() {
 		ExternalBudgetGPU,
 		ExternalIdleNodes,
 		ExternalNodeIdleOldestSeconds,
+		ExternalStageSeconds,
+		ExternalProvisioningTotal,
 	)
 }

@@ -46,6 +46,8 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 	SetExternalClusterReport("c1", NewExternalClusterReport(map[string]struct{}{"dev": {}}), time.Now())
 	IncExternalReconcileFailure("c1", StageRecords, ReasonTimeout)
 	IncExternalReconcileFailure("c1", "unknown", "unknown")
+	ObserveExternalStage("c1", "dev", "queued", time.Minute)
+	IncExternalProvisioning("c1", "dev", ProvisioningProvisioned)
 	if got := testutil.ToFloat64(ExternalReconcileFailuresTotal.WithLabelValues("c1", StageDataplane, ReasonError)); got < 1 {
 		t.Errorf("a failure outside the enumerations = %v, want counted as dataplane/error", got)
 	}
@@ -81,6 +83,8 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 		"safe_external_budget_gpu":                               false,
 		"safe_external_idle_nodes":                               false,
 		"safe_external_node_idle_oldest_seconds":                 false,
+		"safe_external_stage_seconds":                            false,
+		"safe_external_provisioning_total":                       false,
 	}
 	mfs, err := ctrlmetrics.Registry.Gather()
 	if err != nil {

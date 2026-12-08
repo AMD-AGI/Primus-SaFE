@@ -1,0 +1,330 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package syncer
+
+import (
+	"context"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/agiledragon/gomonkey/v2"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+	"gotest.tools/assert"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/cache"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
+)
+
+func stageLeft(t *testing.T, cluster, stage string) uint64 {
+	t.Helper()
+	h := jmmetrics.ExternalStageSeconds.WithLabelValues(cluster, "team-a", stage).(prometheus.Histogram)
+	var pb dto.Metric
+	assert.NilError(t, h.Write(&pb))
+	return pb.GetHistogram().GetSampleCount()
+}
+
+// stagedPodWorkload is a dispatched workload on the external path with replicas pods.
+func stagedPodWorkload(cluster string, replicas int, stage string) *v1.Workload {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{
+		Name: "w-1",
+		Labels: map[string]string{
+			v1.ClusterIdLabel:           cluster,
+			v1.WorkloadDispatchCntLabel: "1",
+		},
+		Annotations: map[string]string{v1.WorkloadDispatchedAnnotation: "true"},
+	}}
+	w.Spec.Workspace = "team-a"
+	w.Spec.Resources = []v1.WorkloadResource{{Replica: replicas}}
+	w.Status.Phase = v1.WorkloadPending
+	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode:      v1.ExternalPlacementKubeScheduler,
+		DispatchGeneration: 1,
+	}
+	if stage != "" {
+		since := metav1.NewTime(time.Now().Add(-time.Second))
+		w.Status.ExternalExecution.Stage = stage
+		w.Status.ExternalExecution.StageSince = &since
+	}
+	return w
+}
+
+func waitingPod(name string, reason commonworkload.NodeProvisioningReason) *corev1.Pod {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a"}}
+	pod.Status.Phase = corev1.PodPending
+	if reason != "" {
+		pod.Status.Conditions = []corev1.PodCondition{{
+			Type: commonworkload.NodeProvisioningConditionType, Status: corev1.ConditionFalse, Reason: string(reason),
+		}}
+	}
+	return pod
+}
+
+func boundPod(name string, phase corev1.PodPhase) *corev1.Pod {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a"}}
+	pod.Spec.NodeName = "node-" + name
+	pod.Status.Phase = phase
+	pod.Status.HostIP = "192.0.2.1"
+	return pod
+}
+
+func TestExternalStageByPod(t *testing.T) {
+	waitingRecord := v1.WorkloadPod{PodId: "pod-2", Phase: corev1.PodPending}
+	boundRecord := v1.WorkloadPod{PodId: "pod-2", Phase: corev1.PodPending, AdminNodeName: "node-pod-2"}
+	runningRecord := v1.WorkloadPod{PodId: "pod-2", Phase: corev1.PodRunning, AdminNodeName: "node-pod-2"}
+	cases := []struct {
+		name       string
+		replicas   int
+		recorded   string
+		recordedBy string
+		records    []v1.WorkloadPod
+		pod        *corev1.Pod
+		ended      bool
+		stage      string
+		reason     string
+	}{
+		{name: "single pod queued at the site", replicas: 1, pod: waitingPod("pod-1", commonworkload.QueuedAtSite),
+			stage: v1.ExternalStageWaitingNode, reason: "QueuedAtSite"},
+		{name: "single pod whose node comes up", replicas: 1, pod: waitingPod("pod-1", commonworkload.NodeBootstrapping),
+			stage: v1.ExternalStageNodeBootstrapping, reason: "NodeBootstrapping"},
+		{name: "single pod not told", replicas: 1, pod: waitingPod("pod-1", ""),
+			stage: v1.ExternalStageWaitingNode},
+		{name: "single pod bound", replicas: 1, pod: boundPod("pod-1", corev1.PodPending),
+			stage: v1.ExternalStageStarting},
+		{name: "single pod running", replicas: 1, pod: boundPod("pod-1", corev1.PodRunning),
+			stage: v1.ExternalStageRunning},
+		{name: "gang member bound while another waits keeps the recorded wait", replicas: 2,
+			recorded: v1.ExternalStageWaitingNode, recordedBy: "AccountLimit",
+			records: []v1.WorkloadPod{waitingRecord}, pod: boundPod("pod-1", corev1.PodPending),
+			stage: v1.ExternalStageWaitingNode, reason: "AccountLimit"},
+		{name: "gang member bound before the other is seen", replicas: 2,
+			pod: boundPod("pod-1", corev1.PodPending), stage: v1.ExternalStageWaitingNode},
+		{name: "gang member waits, its node comes up", replicas: 2, records: []v1.WorkloadPod{boundRecord},
+			pod:   waitingPod("pod-1", commonworkload.NodeBootstrapping),
+			stage: v1.ExternalStageNodeBootstrapping, reason: "NodeBootstrapping"},
+		{name: "gang all bound, one starting", replicas: 2, records: []v1.WorkloadPod{boundRecord},
+			pod: boundPod("pod-1", corev1.PodRunning), stage: v1.ExternalStageStarting},
+		{name: "gang all running", replicas: 2, records: []v1.WorkloadPod{runningRecord},
+			pod: boundPod("pod-1", corev1.PodRunning), stage: v1.ExternalStageRunning},
+		{name: "ended with a pod left", replicas: 1, pod: boundPod("pod-1", corev1.PodRunning), ended: true,
+			stage: v1.ExternalStageReleasing},
+	}
+	for _, c := range cases {
+		w := stagedPodWorkload("cluster-a", c.replicas, c.recorded)
+		w.Status.ExternalExecution.StageReason = c.recordedBy
+		if c.ended {
+			w.Status.Phase = v1.WorkloadStopped
+		}
+		w.Status.Pods = append([]v1.WorkloadPod{{
+			PodId: c.pod.Name, Phase: c.pod.Status.Phase, HostIp: c.pod.Status.HostIP,
+			AdminNodeName: c.pod.Spec.NodeName,
+		}}, c.records...)
+		stage, reason := externalStageByPod(w, c.pod)
+		assert.Equal(t, stage, c.stage, c.name)
+		assert.Equal(t, reason, c.reason, c.name)
+	}
+}
+
+func TestAdvanceExternalStageByPodSkips(t *testing.T) {
+	pod := boundPod("pod-1", corev1.PodRunning)
+	running := []v1.WorkloadPod{{PodId: "pod-1", Phase: corev1.PodRunning, AdminNodeName: "node-pod-1"}}
+
+	native := stagedPodWorkload("cluster-a", 1, "")
+	native.Status.ExternalExecution = nil
+	native.Status.Pods = running
+	_, ok := advanceExternalStageByPod(native, pod, &resourceMessage{})
+	assert.Assert(t, !ok, "a workload not on the external path has no stage")
+
+	claim := stagedPodWorkload("cluster-a", 1, "")
+	claim.Status.ExternalExecution.PlacementMode = v1.ExternalPlacementClaim
+	claim.Status.Pods = running
+	_, ok = advanceExternalStageByPod(claim, pod, &resourceMessage{})
+	assert.Assert(t, !ok)
+
+	notDispatched := stagedPodWorkload("cluster-a", 1, v1.ExternalStageQueued)
+	notDispatched.Annotations = nil
+	notDispatched.Status.Pods = running
+	_, ok = advanceExternalStageByPod(notDispatched, pod, &resourceMessage{})
+	assert.Assert(t, !ok, "a pod of a workload back in the queue moves nothing")
+
+	redispatched := stagedPodWorkload("cluster-a", 1, v1.ExternalStageWaitingNode)
+	redispatched.Labels[v1.WorkloadDispatchCntLabel] = "2"
+	redispatched.Status.Pods = running
+	_, ok = advanceExternalStageByPod(redispatched, pod, &resourceMessage{dispatchCount: 1})
+	assert.Assert(t, !ok, "a pod of an earlier dispatch moves nothing")
+
+	// A late event of a pod still waiting does not move a running workload back.
+	late := stagedPodWorkload("cluster-a", 1, v1.ExternalStageRunning)
+	late.Status.Pods = []v1.WorkloadPod{{PodId: "pod-1", Phase: corev1.PodPending}}
+	_, ok = advanceExternalStageByPod(late, waitingPod("pod-1", commonworkload.QueuedAtSite), &resourceMessage{dispatchCount: 1})
+	assert.Assert(t, !ok)
+	assert.Equal(t, late.Status.ExternalExecution.Stage, v1.ExternalStageRunning)
+}
+
+func podObject(t *testing.T, pod *corev1.Pod) *unstructured.Unstructured {
+	t.Helper()
+	pod = pod.DeepCopy()
+	pod.APIVersion, pod.Kind = "v1", "Pod"
+	raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pod)
+	assert.NilError(t, err)
+	return &unstructured.Unstructured{Object: raw}
+}
+
+// A single pod's events move its workload through each stage once, written with the pod
+// status, and a late event of an earlier stage moves nothing.
+func TestUpdateAdminWorkloadByPodWritesStages(t *testing.T) {
+	const cluster = "cluster-stage-pod"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	w := stagedPodWorkload(cluster, 1, v1.ExternalStageQueued)
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).Build()
+	r := &SyncerReconciler{Client: cl}
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SyncerReconciler{}), "getAdminWorkloadAndSyncPod",
+		func(_ *SyncerReconciler, ctx context.Context, _ *ClusterClientSets, _ *corev1.Pod, _ *resourceMessage) (*v1.Workload, error) {
+			got := &v1.Workload{}
+			return got, cl.Get(ctx, ctrlclient.ObjectKey{Name: "w-1"}, got)
+		})
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SyncerReconciler{}), "getK8sNode",
+		func(_ *SyncerReconciler, _ context.Context, _ *ClusterClientSets, name string) (*corev1.Node, error) {
+			if name == "" {
+				return &corev1.Node{}, nil
+			}
+			return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.NodeIdLabel: name}}}, nil
+		})
+
+	sets := clientSetsWith()
+	step := func(pod *corev1.Pod, stage, reason string) {
+		t.Helper()
+		_, err := r.updateAdminWorkloadByPod(context.Background(), sets, podObject(t, pod),
+			&resourceMessage{workloadId: "w-1", name: pod.Name, dispatchCount: 1})
+		assert.NilError(t, err)
+		got := &v1.Workload{}
+		assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "w-1"}, got))
+		assert.Equal(t, got.Status.ExternalExecution.Stage, stage)
+		assert.Equal(t, got.Status.ExternalExecution.StageReason, reason)
+		assert.Equal(t, got.Status.ExternalExecution.PlacementMode, v1.ExternalPlacementKubeScheduler)
+	}
+	step(waitingPod("pod-1", commonworkload.QueuedAtSite), v1.ExternalStageWaitingNode, "QueuedAtSite")
+	step(waitingPod("pod-1", commonworkload.AccountLimit), v1.ExternalStageWaitingNode, "AccountLimit")
+	step(waitingPod("pod-1", commonworkload.NodeBootstrapping), v1.ExternalStageNodeBootstrapping, "NodeBootstrapping")
+	step(boundPod("pod-1", corev1.PodPending), v1.ExternalStageStarting, "")
+	step(boundPod("pod-1", corev1.PodRunning), v1.ExternalStageRunning, "")
+	step(waitingPod("pod-1", commonworkload.QueuedAtSite), v1.ExternalStageRunning, "")
+
+	for _, stage := range []string{v1.ExternalStageQueued, v1.ExternalStageWaitingNode,
+		v1.ExternalStageNodeBootstrapping, v1.ExternalStageStarting} {
+		assert.Equal(t, stageLeft(t, cluster, stage), uint64(1), stage)
+	}
+	assert.Equal(t, stageLeft(t, cluster, v1.ExternalStageRunning), uint64(0))
+}
+
+// cachedPods makes the informer cache of the workload's pods hold n pods, or report that
+// it cannot tell when n is negative.
+func cachedPods(patches *gomonkey.Patches, n *int) {
+	patches.ApplyFunc(listCachedWorkloadPods,
+		func(_ context.Context, _ *ClusterClientSets, _ *v1.Workload) ([]runtime.Object, cache.GenericLister, bool) {
+			if *n < 0 {
+				return nil, nil, false
+			}
+			objs := make([]runtime.Object, *n)
+			for i := range objs {
+				objs[i] = &unstructured.Unstructured{}
+			}
+			return objs, nil, true
+		})
+}
+
+// An ended workload is releasing while its pods go, and its stage is removed once the
+// last one is gone.
+func TestRemovePodOfReleasesExternalStage(t *testing.T) {
+	const cluster = "cluster-stage-release"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	w := stagedPodWorkload(cluster, 2, v1.ExternalStageRunning)
+	w.Status.Phase = v1.WorkloadSucceeded
+	w.Status.Pods = []v1.WorkloadPod{
+		{PodId: "pod-1", Phase: corev1.PodRunning, AdminNodeName: "node-1"},
+		{PodId: "pod-2", Phase: corev1.PodRunning, AdminNodeName: "node-2"},
+	}
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).Build()
+	r := &SyncerReconciler{Client: cl}
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	remaining := -1
+	cachedPods(patches, &remaining)
+	stored := func() *v1.WorkloadExternalExecution {
+		got := &v1.Workload{}
+		assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "w-1"}, got))
+		return got.Status.ExternalExecution
+	}
+	remove := func(pod string) {
+		t.Helper()
+		assert.NilError(t, r.removeWorkloadPod(context.Background(), nil,
+			&resourceMessage{workloadId: "w-1", name: pod, dispatchCount: 1}))
+	}
+
+	// The cache cannot tell which pods remain: nothing changes.
+	remove("pod-1")
+	assert.Equal(t, stored().Stage, v1.ExternalStageRunning)
+
+	remaining = 2
+	remove("pod-2")
+	assert.Equal(t, stored().Stage, v1.ExternalStageReleasing)
+	assert.Equal(t, stageLeft(t, cluster, v1.ExternalStageRunning), uint64(1))
+
+	// Both records are already stopped; the last pod's delete removes the stage alone.
+	remaining = 0
+	remove("pod-2")
+	state := stored()
+	assert.Equal(t, state.Stage, "")
+	assert.Assert(t, state.StageSince == nil)
+	assert.Equal(t, state.PlacementMode, v1.ExternalPlacementKubeScheduler)
+	assert.Equal(t, stageLeft(t, cluster, v1.ExternalStageReleasing), uint64(1))
+
+	remove("pod-2")
+	assert.Equal(t, stageLeft(t, cluster, v1.ExternalStageReleasing), uint64(1))
+}
+
+// A pod that goes while its workload has not ended moves no stage, and a workload not on
+// the external path gets none.
+func TestRemovePodOfKeepsStageOfLiveWorkload(t *testing.T) {
+	live := stagedPodWorkload("cluster-a", 1, v1.ExternalStageRunning)
+	live.Status.Pods = []v1.WorkloadPod{{PodId: "pod-1", Phase: corev1.PodRunning, AdminNodeName: "node-1"}}
+	native := stagedPodWorkload("cluster-a", 1, "")
+	native.Name = "w-native"
+	native.Status.Phase = v1.WorkloadSucceeded
+	native.Status.ExternalExecution = nil
+	native.Status.Pods = live.Status.Pods
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(live, native).
+		WithStatusSubresource(&v1.Workload{}).Build()
+	r := &SyncerReconciler{Client: cl}
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	remaining := 0
+	cachedPods(patches, &remaining)
+
+	for _, name := range []string{"w-1", "w-native"} {
+		assert.NilError(t, r.removeWorkloadPod(context.Background(), nil,
+			&resourceMessage{workloadId: name, name: "pod-1", dispatchCount: 1}))
+	}
+	got := &v1.Workload{}
+	assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "w-1"}, got))
+	assert.Equal(t, got.Status.ExternalExecution.Stage, v1.ExternalStageRunning)
+	assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "w-native"}, got))
+	assert.Assert(t, got.Status.ExternalExecution == nil)
+}

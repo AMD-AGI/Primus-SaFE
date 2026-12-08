@@ -19,6 +19,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
 // Waiting reasons surfaced for workloads in an external workspace.
@@ -158,13 +159,21 @@ func (r *SchedulerReconciler) reconcileExternalRelease(ctx context.Context,
 // The test operation gives the same optimistic concurrency the merge path had through
 // metadata.resourceVersion. A failed test returns 422 Invalid (not Conflict); concurrent
 // status writers return Conflict. Both are retried after a fresh Get.
+//
+// The syncer records the stage of the workload in the same object. When state carries the
+// stage the caller read, a retry takes the stage of the fresh object, so that a stage the
+// syncer wrote in between is not written back to an older one.
 func (r *SchedulerReconciler) patchExternalState(ctx context.Context, workload *v1.Workload,
 	state *v1.WorkloadExternalExecution) error {
+	keepStage := jobutils.SameExternalStage(workload.Status.ExternalExecution, state)
 	var err error
 	for attempt := 0; attempt < externalStatePatchAttempts; attempt++ {
 		if attempt > 0 {
 			if getErr := r.Get(ctx, client.ObjectKey{Name: workload.Name}, workload); getErr != nil {
 				return getErr
+			}
+			if keepStage {
+				jobutils.CopyExternalStage(state, workload.Status.ExternalExecution)
 			}
 		}
 		var raw []byte

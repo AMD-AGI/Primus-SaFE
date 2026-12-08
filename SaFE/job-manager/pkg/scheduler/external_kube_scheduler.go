@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -26,7 +27,9 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
+	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
 const (
@@ -91,10 +94,30 @@ func (r *SchedulerReconciler) ensureExternalSchedulerState(ctx context.Context,
 		PlacementMode:      v1.ExternalPlacementKubeScheduler,
 		DispatchGeneration: generation,
 	}
+	change := leaveExternalQueue(workload, current, state)
 	if err := r.patchExternalState(ctx, workload, state); err != nil {
 		return nil, err
 	}
+	jobutils.ObserveExternalStageChange(workload, change)
 	return state, nil
+}
+
+// leaveExternalQueue sets on state, the bookkeeping of a new dispatch generation, the
+// stage the workload enters on leaving the SaFE queue: provisioning for a gang that
+// waits for its ProvisioningRequest, otherwise waiting_node, as the dispatcher
+// creates its pods next. A new generation starts its stages again. A first dispatch
+// whose queue wait was not recorded is taken to have waited from its creation.
+func leaveExternalQueue(workload *v1.Workload, current, state *v1.WorkloadExternalExecution) jobutils.ExternalStageChange {
+	jobutils.CopyExternalStage(state, current)
+	if state.Stage == "" && v1.GetWorkloadDispatchCnt(workload) == 0 {
+		jobutils.AdvanceExternalStage(state, v1.ExternalStageQueued, "", workload.CreationTimestamp.Time, false)
+	}
+	next := v1.ExternalStageWaitingNode
+	if commonworkload.IsExternalRDMAGang(workload) {
+		next = v1.ExternalStageProvisioning
+	}
+	change, _ := jobutils.AdvanceExternalStage(state, next, "", time.Now().UTC(), true)
+	return change
 }
 
 // ensureExternalProvisioning creates PodTemplate + ProvisioningRequest and admits once
@@ -147,10 +170,23 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	if outcome.condition != "" && outcome.condition != state.ProvisioningCondition {
 		updated := state.DeepCopy()
 		updated.ProvisioningCondition = outcome.condition
+		var change jobutils.ExternalStageChange
+		switch outcome.action {
+		case prAdmit:
+			change, _ = jobutils.AdvanceExternalStage(updated, v1.ExternalStageWaitingNode, "",
+				time.Now().UTC(), false)
+		case prWait:
+			jobutils.AdvanceExternalStage(updated, v1.ExternalStageProvisioning, outcome.waitReason,
+				time.Now().UTC(), false)
+		}
 		if patchErr := r.patchExternalState(ctx, workload, updated); patchErr != nil {
 			klog.ErrorS(patchErr, "failed to record PR condition", "workload", workload.Name)
 		} else {
 			state = updated
+			// The condition is recorded once per change, so each outcome of a request
+			// is counted once.
+			jmmetrics.IncExternalProvisioning(v1.GetClusterId(workload), workload.Spec.Workspace, outcome.result)
+			jobutils.ObserveExternalStageChange(workload, change)
 		}
 	}
 
@@ -195,6 +231,11 @@ type prOutcome struct {
 	action    prAction
 	reason    string
 	condition string
+	// result is the value of the result label of safe_external_provisioning_total, empty
+	// while the request has no outcome.
+	result string
+	// waitReason is the reason of a Provisioned condition that is not True.
+	waitReason string
 }
 
 // interpretProvisioningRequest maps PR conditions to admit / wait / fail / rebuild (R11).
@@ -236,16 +277,20 @@ func interpretProvisioningRequest(pr *unstructured.Unstructured) prOutcome {
 			action:    prFail,
 			reason:    ExternalPRFailedReason + " - " + msg,
 			condition: formatCondition(failed),
+			result:    jmmetrics.ProvisioningFailed,
 		}
 	}
 	if bookingExpired != nil && bookingExpired.Status == metav1.ConditionTrue {
-		return prOutcome{action: prRebuild, condition: formatCondition(bookingExpired)}
+		return prOutcome{action: prRebuild, condition: formatCondition(bookingExpired),
+			result: jmmetrics.ProvisioningBookingExpired}
 	}
 	if capacityRevoked != nil && capacityRevoked.Status == metav1.ConditionTrue {
-		return prOutcome{action: prRebuild, condition: formatCondition(capacityRevoked)}
+		return prOutcome{action: prRebuild, condition: formatCondition(capacityRevoked),
+			result: jmmetrics.ProvisioningCapacityRevoked}
 	}
 	if provisioned != nil && provisioned.Status == metav1.ConditionTrue {
-		return prOutcome{action: prAdmit, condition: formatCondition(provisioned)}
+		return prOutcome{action: prAdmit, condition: formatCondition(provisioned),
+			result: jmmetrics.ProvisioningProvisioned}
 	}
 	if provisioned != nil {
 		detail := conditionDetail(provisioned)
@@ -256,7 +301,8 @@ func interpretProvisioningRequest(pr *unstructured.Unstructured) prOutcome {
 		if detail != "" {
 			reason = reason + " - " + detail
 		}
-		return prOutcome{action: prWait, reason: reason, condition: formatCondition(provisioned)}
+		return prOutcome{action: prWait, reason: reason, condition: formatCondition(provisioned),
+			waitReason: strings.TrimSpace(provisioned.Reason)}
 	}
 	if unknown != nil {
 		detail := conditionDetail(unknown)

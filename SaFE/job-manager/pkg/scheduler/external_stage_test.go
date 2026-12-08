@@ -1,0 +1,372 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package scheduler
+
+import (
+	"context"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
+)
+
+// stageObservations returns how many times a stage was left, and the seconds spent.
+func stageObservations(t *testing.T, cluster, workspace, stage string) (uint64, float64) {
+	t.Helper()
+	h := jmmetrics.ExternalStageSeconds.WithLabelValues(cluster, workspace, stage).(prometheus.Histogram)
+	var pb dto.Metric
+	if err := h.Write(&pb); err != nil {
+		t.Fatal(err)
+	}
+	return pb.GetHistogram().GetSampleCount(), pb.GetHistogram().GetSampleSum()
+}
+
+func stageScheme() *runtime.Scheme {
+	sch := runtime.NewScheme()
+	_ = v1.AddToScheme(sch)
+	return sch
+}
+
+func stageDynamic() *dynamicfake.FakeDynamicClient {
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{
+			podTemplateGVR:         "PodTemplateList",
+			provisioningRequestGVR: "ProvisioningRequestList",
+		})
+}
+
+func storedState(t *testing.T, cli client.Client, name string) *v1.WorkloadExternalExecution {
+	t.Helper()
+	stored := &v1.Workload{}
+	if err := cli.Get(context.Background(), client.ObjectKey{Name: name}, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status.ExternalExecution == nil {
+		return &v1.WorkloadExternalExecution{}
+	}
+	return stored.Status.ExternalExecution
+}
+
+// A single-pod workload leaves the queue for waiting_node when it is admitted; its
+// first queue wait counts from its creation when it was not recorded.
+func TestAdmitSingleLeavesQueueForWaitingNode(t *testing.T) {
+	const cluster = "cluster-stage-single"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	w := gpuWorkload()
+	w.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
+	v1.SetLabel(w, v1.ClusterIdLabel, cluster)
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).WithStatusSubresource(w).WithObjects(w).Build()
+	r := &SchedulerReconciler{Client: cli}
+
+	ok, _, err := r.admitExternalViaScheduler(context.Background(), w, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: w.Spec.Workspace}})
+	if err != nil || !ok {
+		t.Fatalf("admit: ok=%v err=%v", ok, err)
+	}
+	state := storedState(t, cli, w.Name)
+	if state.Stage != v1.ExternalStageWaitingNode || state.StageSince == nil {
+		t.Fatalf("stage = %+v, want waiting_node", state)
+	}
+	n, sum := stageObservations(t, cluster, w.Spec.Workspace, v1.ExternalStageQueued)
+	if n != 1 || sum < 3500 {
+		t.Fatalf("queued observations = %d (%vs), want one of about an hour", n, sum)
+	}
+
+	// A second pass of the same generation changes nothing.
+	ok, _, err = r.admitExternalViaScheduler(context.Background(), w, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: w.Spec.Workspace}})
+	if err != nil || !ok {
+		t.Fatalf("second admit: ok=%v err=%v", ok, err)
+	}
+	if n, _ := stageObservations(t, cluster, w.Spec.Workspace, v1.ExternalStageQueued); n != 1 {
+		t.Fatalf("queued observed %d times, want 1", n)
+	}
+}
+
+// A redispatch starts a new generation: the stage of the earlier one is left and the
+// workload starts again.
+func TestAdmitRedispatchStartsAgain(t *testing.T) {
+	const cluster = "cluster-stage-redispatch"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	w := gpuWorkload()
+	v1.SetLabel(w, v1.ClusterIdLabel, cluster)
+	v1.SetLabel(w, v1.WorkloadDispatchCntLabel, "1")
+	since := metav1.NewTime(time.Now().Add(-10 * time.Minute))
+	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode:      v1.ExternalPlacementKubeScheduler,
+		DispatchGeneration: 1,
+		Stage:              v1.ExternalStageQueued,
+		StageSince:         &since,
+	}
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).WithStatusSubresource(w).WithObjects(w).Build()
+	r := &SchedulerReconciler{Client: cli, dataPlaneDynamicOverride: stageDynamic()}
+
+	if _, err := r.ensureExternalSchedulerState(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	state := storedState(t, cli, w.Name)
+	if state.DispatchGeneration != 2 || state.Stage != v1.ExternalStageWaitingNode {
+		t.Fatalf("state = %+v, want generation 2 in waiting_node", state)
+	}
+	if n, sum := stageObservations(t, cluster, w.Spec.Workspace, v1.ExternalStageQueued); n != 1 || sum < 590 {
+		t.Fatalf("queued observations = %d (%vs), want one of about ten minutes", n, sum)
+	}
+}
+
+func setPRConditions(t *testing.T, dyn *dynamicfake.FakeDynamicClient, ns, name string, conditions ...map[string]interface{}) {
+	t.Helper()
+	got, err := dyn.Resource(provisioningRequestGVR).Namespace(ns).Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := make([]interface{}, 0, len(conditions))
+	for _, c := range conditions {
+		items = append(items, c)
+	}
+	_ = unstructured.SetNestedSlice(got.Object, items, "status", "conditions")
+	if _, err = dyn.Resource(provisioningRequestGVR).Namespace(ns).Update(context.Background(), got, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type stageGang struct {
+	w   *v1.Workload
+	ws  *v1.Workspace
+	cli client.Client
+	dyn *dynamicfake.FakeDynamicClient
+	r   *SchedulerReconciler
+}
+
+func newStageGang(t *testing.T, cluster string) *stageGang {
+	w := gangWorkload()
+	w.UID = types.UID("gang-" + cluster)
+	w.Spec.Workspace = "team-a"
+	w.Spec.Images = []string{"registry.example.invalid/app:v1"}
+	v1.SetLabel(w, v1.ClusterIdLabel, cluster)
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).WithStatusSubresource(w).WithObjects(w).Build()
+	dyn := stageDynamic()
+	return &stageGang{w: w, ws: &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}, cli: cli, dyn: dyn,
+		r: &SchedulerReconciler{Client: cli, dataPlaneDynamicOverride: dyn}}
+}
+
+// admit runs one admission pass on the stored workload and returns the stored state.
+func (g *stageGang) admit(t *testing.T) (bool, *v1.WorkloadExternalExecution) {
+	t.Helper()
+	stored := &v1.Workload{}
+	if err := g.cli.Get(context.Background(), client.ObjectKey{Name: g.w.Name}, stored); err != nil {
+		t.Fatal(err)
+	}
+	ok, _, err := g.r.admitExternalViaScheduler(context.Background(), stored, g.ws)
+	if err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	return ok, storedState(t, g.cli, g.w.Name)
+}
+
+func provisioned(cluster, result string) float64 {
+	return testutil.ToFloat64(jmmetrics.ExternalProvisioningTotal.WithLabelValues(cluster, "team-a", result))
+}
+
+// A gang is provisioning while its request is not provisioned, carries the request's
+// waiting reason, and moves to waiting_node once it is; the outcome counts once.
+func TestGangProvisioningStageAndOutcomeCountedOnce(t *testing.T) {
+	const cluster = "cluster-stage-gang"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	g := newStageGang(t, cluster)
+
+	ok, state := g.admit(t)
+	if ok || state.Stage != v1.ExternalStageProvisioning || state.StageReason != "" {
+		t.Fatalf("first pass: ok=%v state=%+v, want provisioning", ok, state)
+	}
+	setPRConditions(t, g.dyn, "team-a", state.ProvisioningRequest,
+		map[string]interface{}{"type": "Provisioned", "status": "False", "reason": "CapacityUnavailable"})
+	ok, state = g.admit(t)
+	if ok || state.Stage != v1.ExternalStageProvisioning || state.StageReason != "CapacityUnavailable" {
+		t.Fatalf("waiting pass: ok=%v state=%+v, want provisioning/CapacityUnavailable", ok, state)
+	}
+	if n, _ := stageObservations(t, cluster, "team-a", v1.ExternalStageProvisioning); n != 0 {
+		t.Fatalf("a reason change observed the stage")
+	}
+
+	setPRConditions(t, g.dyn, "team-a", state.ProvisioningRequest,
+		map[string]interface{}{"type": "Provisioned", "status": "True", "reason": "Provisioned"})
+	for i := 0; i < 2; i++ {
+		ok, state = g.admit(t)
+		if !ok || state.Stage != v1.ExternalStageWaitingNode || state.StageReason != "" {
+			t.Fatalf("pass %d after Provisioned: ok=%v state=%+v", i, ok, state)
+		}
+	}
+	if got := provisioned(cluster, jmmetrics.ProvisioningProvisioned); got != 1 {
+		t.Fatalf("provisioned = %v, want 1", got)
+	}
+	if n, _ := stageObservations(t, cluster, "team-a", v1.ExternalStageProvisioning); n != 1 {
+		t.Fatalf("provisioning observed %d times, want 1", n)
+	}
+}
+
+func TestGangFailedOutcomeCountedOnce(t *testing.T) {
+	const cluster = "cluster-stage-failed"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	g := newStageGang(t, cluster)
+	_, state := g.admit(t)
+	setPRConditions(t, g.dyn, "team-a", state.ProvisioningRequest,
+		map[string]interface{}{"type": "Failed", "status": "True", "reason": "CapacityExceedsLimit"})
+	for i := 0; i < 2; i++ {
+		if ok, _ := g.admit(t); ok {
+			t.Fatal("a failed request admitted the gang")
+		}
+	}
+	if got := provisioned(cluster, jmmetrics.ProvisioningFailed); got != 1 {
+		t.Fatalf("failed = %v, want 1", got)
+	}
+}
+
+// A request that expires or loses capacity is rebuilt: each request's outcome counts once,
+// and the gang stays provisioning for the new request.
+func TestGangRebuildOutcomesCountedOncePerRequest(t *testing.T) {
+	for _, c := range []struct{ condition, result string }{
+		{"BookingExpired", jmmetrics.ProvisioningBookingExpired},
+		{"CapacityRevoked", jmmetrics.ProvisioningCapacityRevoked},
+	} {
+		cluster := "cluster-stage-" + c.result
+		g := newStageGang(t, cluster)
+		_, state := g.admit(t)
+		first := state.ProvisioningRequest
+		setPRConditions(t, g.dyn, "team-a", first,
+			map[string]interface{}{"type": c.condition, "status": "True", "reason": "Lost"})
+		if ok, _ := g.admit(t); ok {
+			t.Fatalf("%s: admitted", c.condition)
+		}
+		_, state = g.admit(t)
+		if state.ProvisioningRequest == first || state.ProvisioningAttempt != 2 ||
+			state.Stage != v1.ExternalStageProvisioning {
+			t.Fatalf("%s: state after rebuild = %+v", c.condition, state)
+		}
+		setPRConditions(t, g.dyn, "team-a", state.ProvisioningRequest,
+			map[string]interface{}{"type": c.condition, "status": "True", "reason": "LostAgain"})
+		g.admit(t)
+		g.admit(t)
+		if got := provisioned(cluster, c.result); got != 2 {
+			t.Fatalf("%s = %v, want one per request (2)", c.result, got)
+		}
+		jmmetrics.DeleteClusterSeries(cluster)
+	}
+}
+
+func unscheduledWorkload(name, cluster string, dispatchCount int) *v1.Workload {
+	w := gpuWorkload()
+	w.Name = name
+	w.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+	v1.SetLabel(w, v1.ClusterIdLabel, cluster)
+	if dispatchCount > 0 {
+		v1.SetLabel(w, v1.WorkloadDispatchCntLabel, strconv.Itoa(dispatchCount))
+	}
+	return w
+}
+
+// A workload waiting in the queue of an external workspace records queued with the
+// queue status; one of another workspace records no stage.
+func TestUpdateUnScheduledRecordsQueuedStage(t *testing.T) {
+	const cluster = "cluster-stage-queue"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	first := unscheduledWorkload("w-first", cluster, 0)
+	again := unscheduledWorkload("w-again", cluster, 1)
+	since := metav1.NewTime(time.Now().Add(-5 * time.Minute))
+	again.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode: v1.ExternalPlacementKubeScheduler, DispatchGeneration: 1,
+		Stage: v1.ExternalStageRunning, StageSince: &since,
+	}
+	native := unscheduledWorkload("w-native", cluster, 0)
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).
+		WithStatusSubresource(&v1.Workload{}).WithObjects(first, again, native).Build()
+	r := &SchedulerReconciler{Client: cli}
+	external := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: first.Spec.Workspace,
+		Labels: map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}}}
+	external.Spec.Cluster = cluster
+
+	r.updateUnScheduled(context.Background(), []*v1.Workload{first, again},
+		map[string]string{first.Name: "waiting", again.Name: "waiting"}, external)
+	state := storedState(t, cli, first.Name)
+	if state.Stage != v1.ExternalStageQueued || state.StageSince == nil ||
+		!state.StageSince.Time.Equal(first.CreationTimestamp.Time) || state.PlacementMode != "" {
+		t.Fatalf("first queue: %+v, want queued since creation", state)
+	}
+	// Back in the queue for a redispatch: queued again, from the stage it was in.
+	state = storedState(t, cli, again.Name)
+	if state.Stage != v1.ExternalStageQueued || state.DispatchGeneration != 1 {
+		t.Fatalf("redispatch: %+v, want queued", state)
+	}
+	if n, _ := stageObservations(t, cluster, first.Spec.Workspace, v1.ExternalStageRunning); n != 1 {
+		t.Fatalf("running observed %d times, want 1", n)
+	}
+
+	nativeWs := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: first.Spec.Workspace}}
+	r.updateUnScheduled(context.Background(), []*v1.Workload{native},
+		map[string]string{native.Name: "waiting"}, nativeWs)
+	stored := &v1.Workload{}
+	if err := cli.Get(context.Background(), client.ObjectKey{Name: native.Name}, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status.QueuePosition != 1 || stored.Status.ExternalExecution != nil {
+		t.Fatalf("native workload: position=%d external=%+v", stored.Status.QueuePosition, stored.Status.ExternalExecution)
+	}
+}
+
+// A retried state write keeps a stage the syncer recorded since the caller read the
+// workload, when the caller does not change the stage.
+func TestPatchExternalStateRetryKeepsNewerStage(t *testing.T) {
+	w := gpuWorkload()
+	since := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
+	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode: v1.ExternalPlacementKubeScheduler, DispatchGeneration: 1,
+		Stage: v1.ExternalStageRunning, StageSince: &since,
+	}
+	conflicted := false
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).WithStatusSubresource(w).WithObjects(w).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+				patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if conflicted {
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				}
+				conflicted = true
+				// The syncer records releasing before this write lands.
+				current := &v1.Workload{}
+				if err := c.Get(ctx, client.ObjectKey{Name: obj.GetName()}, current); err != nil {
+					return err
+				}
+				current.Status.ExternalExecution.Stage = v1.ExternalStageReleasing
+				if err := c.Status().Update(ctx, current); err != nil {
+					return err
+				}
+				return apierrors.NewConflict(schema.GroupResource{Resource: "workloads"}, obj.GetName(), nil)
+			},
+		}).Build()
+	r := &SchedulerReconciler{Client: cli}
+	updated := w.Status.ExternalExecution.DeepCopy()
+	updated.DispatchGeneration = 0
+	if err := r.patchExternalState(context.Background(), w, updated); err != nil {
+		t.Fatal(err)
+	}
+	state := storedState(t, cli, w.Name)
+	if state.DispatchGeneration != 0 || state.Stage != v1.ExternalStageReleasing {
+		t.Fatalf("state = %+v, want generation cleared and releasing kept", state)
+	}
+}
