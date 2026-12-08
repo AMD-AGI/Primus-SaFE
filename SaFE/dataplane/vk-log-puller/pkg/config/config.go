@@ -28,6 +28,7 @@ const (
 	DefaultRateLimitPerSec       = 2000
 	DefaultBatchMaxLines         = 500
 	DefaultBatchMaxWait          = 2 * time.Second
+	DefaultBatchMaxBytes         = 4 << 20
 	DefaultMetricsAddr           = ":9102"
 	DefaultVKNodeLabel           = "type=virtual-kubelet"
 )
@@ -46,8 +47,10 @@ type Config struct {
 	Namespaces []string `yaml:"namespaces"`
 	// RateLimitPerSec is the lines per second allowed for one container.
 	RateLimitPerSec int `yaml:"rateLimitPerSec"`
-	// BatchMaxLines and BatchMaxWait bound one request to the store.
+	// BatchMaxLines, BatchMaxBytes and BatchMaxWait bound one request to the store. BatchMaxBytes counts the text of
+	// the lines and their metadata, so it bounds the memory a batch takes whatever the length of the lines.
 	BatchMaxLines int           `yaml:"batchMaxLines"`
+	BatchMaxBytes int           `yaml:"batchMaxBytes"`
 	BatchMaxWait  time.Duration `yaml:"batchMaxWait"`
 	// CheckpointDir holds the last sent position of each container.
 	CheckpointDir string `yaml:"checkpointDir"`
@@ -95,6 +98,9 @@ func (c *Config) applyDefaults() {
 	if c.BatchMaxLines == 0 {
 		c.BatchMaxLines = DefaultBatchMaxLines
 	}
+	if c.BatchMaxBytes == 0 {
+		c.BatchMaxBytes = DefaultBatchMaxBytes
+	}
 	if c.BatchMaxWait == 0 {
 		c.BatchMaxWait = DefaultBatchMaxWait
 	}
@@ -114,8 +120,8 @@ func (c *Config) Validate() error {
 	if c.TokenFile == "" {
 		return fmt.Errorf("a token source is required: set tokenFile or $%s", TokenFileEnv)
 	}
-	if c.SpoolMaxBytes < 0 || c.RateLimitPerSec < 0 || c.BatchMaxLines < 0 || c.BatchMaxWait < 0 {
-		return errors.New("spoolMaxBytes, rateLimitPerSec, batchMaxLines and batchMaxWait must not be negative")
+	if c.SpoolMaxBytes < 0 || c.RateLimitPerSec < 0 || c.BatchMaxLines < 0 || c.BatchMaxBytes < 0 || c.BatchMaxWait < 0 {
+		return errors.New("spoolMaxBytes, rateLimitPerSec, batchMaxLines, batchMaxBytes and batchMaxWait must not be negative")
 	}
 	return nil
 }

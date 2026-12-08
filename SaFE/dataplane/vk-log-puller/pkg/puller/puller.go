@@ -36,7 +36,7 @@ import (
 
 const (
 	// maxLineBytes caps one log line; the rest of it is dropped.
-	maxLineBytes = 1 << 20
+	maxLineBytes = 64 << 10
 	// linesBuffer is the size of the channel between followers and batcher.
 	linesBuffer = 4096
 	// enqueueWait is how long a follower waits for room before it drops a line.
@@ -115,6 +115,9 @@ func New(cfg *config.Config, cs kubernetes.Interface, sp Sink, ck Checkpoints, m
 	}
 	if c.BatchMaxLines == 0 {
 		c.BatchMaxLines = config.DefaultBatchMaxLines
+	}
+	if c.BatchMaxBytes == 0 {
+		c.BatchMaxBytes = config.DefaultBatchMaxBytes
 	}
 	if c.BatchMaxWait == 0 {
 		c.BatchMaxWait = config.DefaultBatchMaxWait

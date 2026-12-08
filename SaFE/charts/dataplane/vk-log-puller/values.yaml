@@ -39,6 +39,8 @@ config:
   spoolMaxBytes: 536870912
   rateLimitPerSec: 2000
   batchMaxLines: 500
+  # Bytes of log text and metadata in one request; keeps a batch of very long lines within the memory limit.
+  batchMaxBytes: 4194304
   batchMaxWait: 2s
 
 # Spool and checkpoints live on an emptyDir: they survive a container restart, not the Pod's deletion,

@@ -28,7 +28,7 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.SpoolMaxBytes != 512<<20 || c.RateLimitPerSec != 2000 || c.BatchMaxLines != 500 ||
+	if c.SpoolMaxBytes != 512<<20 || c.RateLimitPerSec != 2000 || c.BatchMaxLines != 500 || c.BatchMaxBytes != 4<<20 ||
 		c.BatchMaxWait != 2*time.Second || c.MetricsAddr != ":9102" || c.VKNodeLabel != "type=virtual-kubelet" {
 		t.Errorf("defaults not applied: %+v", c)
 	}
@@ -50,6 +50,7 @@ spoolMaxBytes: 1024
 namespaces: [a, b]
 rateLimitPerSec: 10
 batchMaxLines: 5
+batchMaxBytes: 65536
 batchMaxWait: 500ms
 checkpointDir: /ckpt
 metricsAddr: ":9999"
@@ -61,7 +62,7 @@ insecureSkipVerify: true
 	}
 	want := Config{
 		StoreURL: "https://gw/store", TokenFile: "/t", SpoolDir: "/spool", SpoolMaxBytes: 1024,
-		Namespaces: []string{"a", "b"}, RateLimitPerSec: 10, BatchMaxLines: 5,
+		Namespaces: []string{"a", "b"}, RateLimitPerSec: 10, BatchMaxLines: 5, BatchMaxBytes: 65536,
 		BatchMaxWait: 500 * time.Millisecond, CheckpointDir: "/ckpt", MetricsAddr: ":9999", VKNodeLabel: "kind=vk",
 		InsecureSkipVerify: true,
 	}

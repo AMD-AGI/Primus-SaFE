@@ -18,6 +18,8 @@ const (
 	DropRate       = "rate"
 	DropSpoolFull  = "spool_full"
 	DropBadRequest = "bad_request"
+	// DropSpoolError counts the lines of a batch that could not be written to the spool.
+	DropSpoolError = "spool_error"
 )
 
 // Metrics is the set of puller metrics. Its methods are safe for concurrent use.
@@ -45,7 +47,7 @@ func New(reg prometheus.Registerer) *Metrics {
 		}),
 		Dropped: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "vk_log_puller_lines_dropped_total",
-			Help: "Log lines dropped, by reason (rate, spool_full, bad_request); spool_full counts dropped batches, not lines.",
+			Help: "Log lines dropped, by reason (rate, spool_full, bad_request, spool_error); spool_full counts dropped batches, not lines.",
 		}, []string{"reason"}),
 		BufferBytes: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "vk_log_puller_buffer_bytes",
@@ -69,7 +71,7 @@ func New(reg prometheus.Registerer) *Metrics {
 		m.gatherer = g
 	}
 	reg.MustRegister(m.Shipped, m.Dropped, m.BufferBytes, m.Followers, m.PushErrors, m.NoLog)
-	for _, r := range []string{DropRate, DropSpoolFull, DropBadRequest} {
+	for _, r := range []string{DropRate, DropSpoolFull, DropBadRequest, DropSpoolError} {
 		m.Dropped.WithLabelValues(r)
 	}
 	return m

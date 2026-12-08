@@ -8,11 +8,13 @@ package puller
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/vk-log-puller/pkg/checkpoint"
@@ -153,6 +155,20 @@ func TestBatchFlushesAtShutdown(t *testing.T) {
 	}
 }
 
+func TestBatchFlushesByBytes(t *testing.T) {
+	r := startBatcher(t, config.Config{BatchMaxLines: 100, BatchMaxBytes: 3000, BatchMaxWait: time.Hour})
+	long := strings.Repeat("x", 1000)
+	r.send("k", t0, long)
+	r.send("k", t0.Add(time.Second), long)
+	r.send("k", t0.Add(2*time.Second), "a")
+	r.send("k", t0.Add(3*time.Second), "b")
+	r.shutdown(t)
+	// Two long lines do not fit together; the short ones share the batch after them.
+	if got := r.batchSizes(); len(got) != 3 || got[0] != 1 || got[1] != 1 || got[2] != 2 {
+		t.Fatalf("batch sizes = %v, want [1 1 2]", got)
+	}
+}
+
 func TestBatchPutErrorKeepsCheckpoint(t *testing.T) {
 	r := startBatcher(t, config.Config{BatchMaxLines: 2, BatchMaxWait: time.Hour})
 	var notified int
@@ -175,6 +191,9 @@ func TestBatchPutErrorKeepsCheckpoint(t *testing.T) {
 	r.sink.mu.Unlock()
 	if _, sets, _ := r.ck.state(); sets != 0 {
 		t.Fatalf("checkpoint set %d times after a failed Put", sets)
+	}
+	if got := testutil.ToFloat64(r.p.m.Dropped.WithLabelValues(metrics.DropSpoolError)); got != 2 {
+		t.Fatalf("spool_error drops = %v, want the 2 lines of the failed batch", got)
 	}
 	mu.Lock()
 	if notified != 0 {

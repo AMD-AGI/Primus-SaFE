@@ -16,6 +16,7 @@ data:
     spoolMaxBytes: {{ .Values.config.spoolMaxBytes | int64 }}
     rateLimitPerSec: {{ .Values.config.rateLimitPerSec }}
     batchMaxLines: {{ .Values.config.batchMaxLines }}
+    batchMaxBytes: {{ .Values.config.batchMaxBytes | int64 }}
     batchMaxWait: {{ .Values.config.batchMaxWait }}
     metricsAddr: ":9102"
     vkNodeLabel: {{ .Values.config.vkNodeLabel | quote }}
