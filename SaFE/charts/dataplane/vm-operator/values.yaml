@@ -12,6 +12,10 @@ victoria-metrics-operator:
   # Only the data plane namespace: other operators on the cluster may watch their own namespaces.
   watchNamespaces:
     - primus-safe-dataplane
+  # Its validating webhook has no namespaceSelector and fails closed, so it would also judge, and block while the
+  # operator is away, the VM objects of every other operator on the cluster, Robust's included.
+  admissionWebhooks:
+    enabled: false
   operator:
     enable_converter_ownership: true
   resources:

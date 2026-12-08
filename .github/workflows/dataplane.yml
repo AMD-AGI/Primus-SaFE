@@ -83,11 +83,13 @@ jobs:
             echo "$DOCKER_PASSWORD" | helm registry login registry-1.docker.io -u "$DOCKER_USERNAME" --password-stdin
           fi
 
-      # helm is on the runner image. A pull request must come with a version that is not published.
+      # helm is on the runner image. A pull request must come with a version that is not published, except for a
+      # chart whose version is an upstream release's.
       - name: Lint charts
         if: steps.charts.outputs.charts != ''
         env:
           REQUIRE_NEW_VERSION: ${{ github.event_name == 'pull_request' }}
+          PINNED_CHARTS: primus-pgo
         run: bash SaFE/hack/dataplane-charts.sh lint ${{ steps.charts.outputs.charts }}
 
       - name: Publish charts

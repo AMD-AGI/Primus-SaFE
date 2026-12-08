@@ -1,0 +1,46 @@
+{{- if .Values.opensearch.enabled }}
+{{- /*
+The admin user the operator and the log writers sign in as, with a password generated on install. The operator
+applies internal_users.yml through its own securityconfig-update job, and the files left out take the security
+plugin's defaults, which define roles but no users. Both Secrets are read back on upgrade: a new password or hash
+would make the operator apply the securityconfig again and reset the users changed since.
+*/}}
+{{- $admin := include "opensearch.adminSecretName" . }}
+{{- $config := printf "%s-securityconfig" .Values.opensearch.name }}
+{{- $existingAdmin := lookup "v1" "Secret" .Release.Namespace $admin }}
+{{- $existingConfig := lookup "v1" "Secret" .Release.Namespace $config }}
+{{- $password := randAlphaNum 32 }}
+{{- $internalUsers := "" }}
+{{- if and $existingAdmin (hasKey ($existingAdmin.data | default dict) "password") }}
+{{- $password = index $existingAdmin.data "password" | b64dec }}
+{{- if and $existingConfig (hasKey ($existingConfig.data | default dict) "internal_users.yml") }}
+{{- $internalUsers = index $existingConfig.data "internal_users.yml" | b64dec }}
+{{- end }}
+{{- end }}
+{{- if not $internalUsers }}
+{{- $internalUsers = printf "_meta:\n  type: \"internalusers\"\n  config_version: 2\nadmin:\n  hash: %q\n  reserved: true\n  backend_roles:\n    - \"admin\"\n  description: \"Data plane admin user\"\n" (bcrypt $password) }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $admin }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    # The logs outlive an uninstall, and so must the password they are guarded by.
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  username: {{ "admin" | b64enc }}
+  password: {{ $password | b64enc }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $config }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  internal_users.yml: {{ $internalUsers | b64enc }}
+{{- end }}

@@ -14,6 +14,13 @@ vmagent:
   replicas: 1
   serviceScrapeNamespaceSelector: {}
 
+  # vmagent's own ServiceAccount with cluster-wide read of nodes, the kubelet proxy, pods and services: the
+  # operator watches only its namespace and would give vmagent a namespaced Role, under which node discovery and
+  # the kubelet jobs below find nothing. Turn it off only to bring an account with that access (serviceAccountName).
+  rbac:
+    create: true
+    serviceAccountName: ""
+
   remoteWrite:
     # Dual-write: vmagent fans every scraped sample out to all urls below.
     # By default it writes both to vminsert (raw storage) and to telemetry-gateway (workload_*), the

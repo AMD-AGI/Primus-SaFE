@@ -104,7 +104,11 @@ spec:
     chart:
       url: oci://registry-1.docker.io/primussafe/fluent-bit
       version: 0.1.0
-    dependsOn: [opensearch, fluent-operator]
+    dependsOn: [opensearch, fluent-operator, telemetry-gateway]
+    values: |
+      # Container logs also go to the gateway's log parser, which attributes training logs to workloads.
+      telemetryGateway:
+        enabled: true
   clusterOverrides:
   # Step 1 on a cluster that still runs Robust: stores only, nothing ingested or collected yet.
   - cluster: cluster-with-robust

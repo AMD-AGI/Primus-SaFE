@@ -10,8 +10,7 @@ global:
 
 opensearch:
   enabled: true
-  # The service is <name>:9200 (<name>-nodes for the node pool), the admin password Secret
-  # <name>-admin-password.
+  # The service is <name>:<httpPort> (<name>-nodes for the node pool).
   name: "dataplane-logs"
   version: "2.11.0"
   httpPort: 9200
@@ -20,6 +19,8 @@ opensearch:
     enabled: false
     replicas: 1
 
+  # The Secret (username, password) of the admin user, <name>-admin-password by default. The chart creates it with
+  # a generated password and keeps it across upgrades; fluent-bit and telemetry-gateway read it.
   adminSecretName: ""
 
   nodePools:

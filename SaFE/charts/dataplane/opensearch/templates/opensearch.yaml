@@ -56,7 +56,11 @@ spec:
   {{- end }}
 
   security:
-    config: {}
+    config:
+      adminCredentialsSecret:
+        name: {{ include "opensearch.adminSecretName" . }}
+      securityConfigSecret:
+        name: {{ .Values.opensearch.name }}-securityconfig
     tls:
       transport:
         generate: true

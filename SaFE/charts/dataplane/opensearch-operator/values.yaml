@@ -15,8 +15,9 @@ manager:
     tag: ""
     pullPolicy: IfNotPresent
   loglevel: info
-  # Only the data plane namespace: other operators on the cluster may watch their own namespaces.
-  watchNamespace: primus-safe-dataplane
+  # The one namespace it manages OpenSearchClusters in, the release's when empty: other operators on the cluster may
+  # watch their own namespaces.
+  watchNamespace: ""
   parallelRecoveryEnabled: false
   dnsBase: ""
   resources:

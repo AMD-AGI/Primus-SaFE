@@ -11,5 +11,5 @@ roleRef:
   name: fluent-operator
 subjects:
 - kind: ServiceAccount
-  name: fluent-operator
+  name: {{ include "fluent-operator.serviceAccountName" . }}
   namespace: {{ .Release.Namespace }}

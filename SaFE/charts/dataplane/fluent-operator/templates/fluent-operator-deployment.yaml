@@ -1,3 +1,6 @@
+{{- if not (has .Values.containerRuntime (list "docker" "containerd" "crio")) }}
+{{- fail (printf "containerRuntime must be docker, containerd or crio, not %q" .Values.containerRuntime) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -109,7 +112,7 @@ spec:
         volumeMounts:
         - name: env
           mountPath: /fluent-operator
-      serviceAccountName: fluent-operator
+      serviceAccountName: {{ include "fluent-operator.serviceAccountName" . }}
       {{- if .Values.operator.priorityClassName }}
       priorityClassName: {{ .Values.operator.priorityClassName | quote }}
       {{- end }}

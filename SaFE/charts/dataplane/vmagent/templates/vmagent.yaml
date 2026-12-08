@@ -6,6 +6,9 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   replicaCount: {{ .Values.vmagent.replicas }}
+  {{- if .Values.vmagent.rbac.create }}
+  serviceAccountName: {{ include "vmagent.serviceAccountName" . }}
+  {{- end }}
   scrapeInterval: {{ .Values.vmagent.scrapeInterval | quote }}
 
   selectAllByDefault: true

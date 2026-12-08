@@ -72,7 +72,7 @@ Create the name of the service account to use
 */}}
 {{- define "fluent-operator.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create }}
-{{- default (include "fluent-operator.fullname" .) .Values.serviceAccount.name }}
+{{- default "fluent-operator" .Values.serviceAccount.name }}
 {{- else }}
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
