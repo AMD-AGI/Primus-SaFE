@@ -1,0 +1,88 @@
+# Checks the dataplane services and charts moved in from Robust, and publishes the charts under
+# SaFE/charts/dataplane to Docker Hub from main.
+name: Dataplane
+
+# Pull requests, forks included, get the checks and the lint of the charts they change; main lints
+# every chart and publishes each version the registry does not have yet, so a failed publish is
+# retried by the next push.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CHART_REGISTRY: oci://registry-1.docker.io/primussafe
+
+jobs:
+  checks:
+    name: Dataplane source checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: No dependency on Primus-Robust-Internal
+        run: bash SaFE/hack/check-no-robust-imports.sh
+
+      - name: No internal cluster, host or address in dataplane code and charts
+        run: bash SaFE/hack/check-dataplane-internal-info.sh
+
+  charts:
+    name: Dataplane charts
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find charts
+        id: charts
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            DIRS=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD -- SaFE/charts/dataplane \
+              | awk -F/ 'NF > 4 { print $1"/"$2"/"$3"/"$4 }' | sort -u)
+          else
+            DIRS=$(ls -d SaFE/charts/dataplane/*/ 2>/dev/null || true)
+          fi
+          CHARTS=""
+          for dir in $DIRS; do
+            dir=${dir%/}
+            [[ -f "$dir/Chart.yaml" ]] && CHARTS+="$dir "
+          done
+          echo "Charts: ${CHARTS:-none}"
+          echo "charts=${CHARTS% }" >> $GITHUB_OUTPUT
+
+      # Secrets are not passed to pull requests from forks; the lint's version check then reads the
+      # registry anonymously.
+      - name: Login to Docker Hub
+        if: steps.charts.outputs.charts != ''
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+        run: |
+          if [[ -n "$DOCKER_USERNAME" ]]; then
+            echo "$DOCKER_PASSWORD" | helm registry login registry-1.docker.io -u "$DOCKER_USERNAME" --password-stdin
+          fi
+
+      # helm is on the runner image. A pull request must come with a version that is not published.
+      - name: Lint charts
+        if: steps.charts.outputs.charts != ''
+        env:
+          REQUIRE_NEW_VERSION: ${{ github.event_name == 'pull_request' }}
+        run: bash SaFE/hack/dataplane-charts.sh lint ${{ steps.charts.outputs.charts }}
+
+      - name: Publish charts
+        if: steps.charts.outputs.charts != '' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: bash SaFE/hack/dataplane-charts.sh publish ${{ steps.charts.outputs.charts }}
