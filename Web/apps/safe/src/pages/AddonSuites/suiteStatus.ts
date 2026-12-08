@@ -75,15 +75,13 @@ export interface SuiteProgress {
 
 export const suiteProgress = (
   phases: Partial<Record<SuiteClusterPhase, number>>,
-  total?: number,
 ): SuiteProgress => {
   const order: SuiteClusterPhase[] = ['Ready', ...URGENCY.filter((p) => p !== 'Ready')]
   const segments = order
     .map((phase) => ({ phase, count: phases[phase] ?? 0, tone: clusterPhaseTone(phase) }))
     .filter((s) => s.count > 0)
-  const sum = segments.reduce((n, s) => n + s.count, 0)
   return {
-    total: total ?? sum,
+    total: segments.reduce((n, s) => n + s.count, 0),
     ready: phases.Ready ?? 0,
     segments,
     problems: segments.filter((s) => s.phase === 'Failed' || s.phase === 'Degraded'),

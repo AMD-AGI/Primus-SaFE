@@ -100,7 +100,7 @@ describe('buildSuiteMatrix', () => {
 
 describe('suiteProgress', () => {
   it('puts Ready first, then the rest by urgency, and calls out only failed and degraded', () => {
-    const p = suiteProgress({ Pending: 1, Ready: 2, Installing: 1, Failed: 1, Degraded: 1 }, 6)
+    const p = suiteProgress({ Pending: 1, Ready: 2, Installing: 1, Failed: 1, Degraded: 1 })
     expect(p.total).toBe(6)
     expect(p.ready).toBe(2)
     expect(p.segments.map((s) => s.phase)).toEqual([
@@ -116,7 +116,7 @@ describe('suiteProgress', () => {
     ])
   })
 
-  it('takes the total from the counts when not given', () => {
+  it('takes the total from the counts', () => {
     expect(suiteProgress({ Ready: 2 }).total).toBe(2)
     expect(suiteProgress({}).segments).toEqual([])
   })

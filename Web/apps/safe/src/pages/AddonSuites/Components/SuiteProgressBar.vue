@@ -37,13 +37,12 @@ import { suiteProgress, TONE_COLOR } from '../suiteStatus'
 const props = withDefaults(
   defineProps<{
     phases: Partial<Record<SuiteClusterPhase, number>>
-    total?: number
     size?: 'small' | 'large'
   }>(),
   { size: 'small' },
 )
 
-const progress = computed(() => suiteProgress(props.phases, props.total))
+const progress = computed(() => suiteProgress(props.phases))
 </script>
 <style scoped>
 .suite-progress {

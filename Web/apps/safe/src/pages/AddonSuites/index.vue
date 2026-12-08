@@ -44,11 +44,7 @@
       </el-table-column>
       <el-table-column :label="clusterFilter ? `On ${clusterFilter}` : 'Clusters'" min-width="320">
         <template #default="{ row }">
-          <SuiteProgressBar
-            :phases="row.clusterPhases"
-            :total="row.clusterCount"
-            class="max-w-90"
-          />
+          <SuiteProgressBar :phases="row.clusterPhases" class="max-w-90" />
         </template>
       </el-table-column>
       <el-table-column label="Creation Time" min-width="170">
