@@ -1,0 +1,46 @@
+{{- if .Values.vmServiceScrape.enabled }}
+# The sharding in values.yaml exists to keep this scrape under vmagent's body
+# limit, so the chart was already written around being scraped while carrying
+# nothing that scrapes it. Where the VMServiceScrape was applied by hand that is
+# invisible; on a fresh cluster kube-state-metrics runs, serves a full /metrics,
+# and no series ever reach VM. node-not-ready, node-unreachable, pod-crashloop,
+# pod-oomkilled and pod-unschedulable are then enabled and permanently silent,
+# which is indistinguishable from a healthy cluster.
+#
+# honorLabels is for correctness, not tidiness. kube_pod_* and kube_node_*
+# describe some other object, but a target discovered through a Service is
+# stamped with the exporter's own pod, namespace and container, and by default
+# those target labels win while the metric's are renamed exported_*. A crashloop
+# alert would then name a kube-state-metrics shard as the offending pod, and
+# computeFingerprint — which hashes pod, container and namespace — would give
+# every alert the reporter's identity in place of the subject's. Letting the
+# metric's own labels win puts the real object back on the series.
+#
+# No `node` relabeling here, unlike the node-level DaemonSet exporters, whose
+# charts carry the full reasoning. This is a control-plane StatefulSet
+# whose node is incidental, and labelling it would let the gateway read a shard
+# outage as a node-scoped fault — with inhibition on, one such alert would
+# suppress every real alert on whatever node the shard happened to land on.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: {{ .Release.Name }}-kube-state-metrics
+  labels:
+    app.kubernetes.io/name: kube-state-metrics
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    {{- with .Values.vmServiceScrape.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kube-state-metrics
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  endpoints:
+    - port: {{ .Values.vmServiceScrape.port }}
+      path: /metrics
+      interval: {{ .Values.vmServiceScrape.interval }}
+      scrapeTimeout: {{ .Values.vmServiceScrape.scrapeTimeout }}
+      honorLabels: true
+{{- end }}

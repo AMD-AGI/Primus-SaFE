@@ -1,0 +1,47 @@
+{{- if .Values.telemetryGateway.enabled }}
+# Live per-line log path into telemetry-gateway, which attributes each line to its
+# workload and forwards training logs to the training log parser. The opensearch
+# output is storage, queried after the fact; this one sees a line while the
+# workload is still running.
+#
+# The hazard is the one that already bit a cluster once: an HTTP output whose
+# endpoint accepts connections but never answers leaves Fluent Bit holding the
+# chunk, the tail buffer fills, and the backpressure reaches the opensearch
+# output, taking the storage path down with it. Two guards, both required:
+#
+#   - the receiver answers 200 as soon as it has queued the batch, and drops
+#     rather than blocks when its queue is full, so it cannot fail to ack
+#   - retries and the connect timeout are capped low, well under the opensearch
+#     output's, so an unreachable gateway cannot occupy a flush
+#
+# Losing lines under pressure is expected and counted, on dropped_total at
+# /api/v1/logs/stats.
+#
+# The CRD exposes no response-timeout field, so http.response_timeout keeps its
+# 60s default. That only matters for an endpoint that connects and then goes
+# silent, which is exactly what the bounded queue rules out -- but it is why this
+# output must point at a gateway new enough to have it.
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterOutput
+metadata:
+  name: dataplane-telemetry-gateway
+  labels:
+    primus-safe.dataplane/fluentbit: "true"
+spec:
+  # Container logs only. Workload attribution comes from the kubernetes
+  # metadata, which dmesg and systemd records do not carry, so shipping them
+  # here would be volume the receiver could do nothing with.
+  match: kube-log.*
+  retry_limit: {{ .Values.telemetryGateway.retryLimit | quote }}
+  http:
+    host: {{ .Values.telemetryGateway.host }}
+    port: {{ .Values.telemetryGateway.port }}
+    uri: {{ .Values.telemetryGateway.uri }}
+    # A JSON array of records, which is what the receiver decodes. msgpack is
+    # the plugin default and would not be understood.
+    format: json
+    jsonDateKey: date
+    jsonDateFormat: double
+    networking:
+      connectTimeout: {{ .Values.telemetryGateway.connectTimeoutSeconds }}
+{{- end }}

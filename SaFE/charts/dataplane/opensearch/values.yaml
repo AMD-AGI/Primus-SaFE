@@ -1,0 +1,40 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+global:
+  storageClass: ""
+  imageRegistry: ""
+  affinity: {}
+
+opensearch:
+  enabled: true
+  # The service is <name>:9200 (<name>-nodes for the node pool), the admin password Secret
+  # <name>-admin-password.
+  name: "dataplane-logs"
+  version: "2.11.0"
+  httpPort: 9200
+
+  dashboards:
+    enabled: false
+    replicas: 1
+
+  adminSecretName: ""
+
+  nodePools:
+    - name: "nodes"
+      replicas: 3
+      roles:
+        - master
+        - data
+        - ingest
+      diskSize: "100Gi"
+      jvm: "-Xms2g -Xmx2g"
+      resources:
+        requests:
+          cpu: "500m"
+          memory: "4Gi"
+        limits:
+          cpu: "2000m"
+          memory: "8Gi"

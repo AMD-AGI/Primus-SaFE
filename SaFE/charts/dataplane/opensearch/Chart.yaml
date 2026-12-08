@@ -1,0 +1,11 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+apiVersion: v2
+name: opensearch
+description: OpenSearch cluster for the data plane's logs
+type: application
+version: 0.1.0
+appVersion: "2.11.0"

@@ -1,0 +1,11 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+apiVersion: v2
+name: fluent-bit
+description: Fluent Bit (through the fluent operator) shipping container, kernel and systemd logs to the data plane's OpenSearch
+type: application
+version: 0.1.0
+appVersion: "3.1.5"

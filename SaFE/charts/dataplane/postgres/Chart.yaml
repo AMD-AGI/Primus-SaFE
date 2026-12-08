@@ -1,0 +1,11 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+apiVersion: v2
+name: postgres
+description: The data plane's Postgres (a PGO PostgresCluster holding the robust database), backed up weekly by pgBackRest
+type: application
+version: 0.1.0
+appVersion: "17"

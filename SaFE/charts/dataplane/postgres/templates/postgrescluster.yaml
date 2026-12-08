@@ -1,0 +1,94 @@
+apiVersion: postgres-operator.crunchydata.com/v1beta1
+kind: PostgresCluster
+metadata:
+  name: {{ .Values.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/component: database
+    app.kubernetes.io/name: {{ .Values.name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  annotations:
+    # The database outlives an uninstall; the suite's purge-data annotation deletes it.
+    helm.sh/resource-policy: keep
+spec:
+  {{- with .Values.image }}
+  image: {{ . | quote }}
+  {{- end }}
+  postgresVersion: {{ .Values.postgresVersion }}
+  port: 5432
+  instances:
+  - name: instance1
+    replicas: 1
+    dataVolumeClaimSpec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: {{ .Values.storageSize }}
+      {{- with .Values.global.storageClass }}
+      storageClassName: {{ . }}
+      {{- end }}
+    resources:
+      {{- toYaml .Values.resources | nindent 6 }}
+    affinity:
+      {{- with .Values.global.affinity.nodeAffinity }}
+      nodeAffinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                postgres-operator.crunchydata.com/cluster: {{ .Values.name }}
+            topologyKey: kubernetes.io/hostname
+  backups:
+    pgbackrest:
+      {{- with .Values.pgbackrestImage }}
+      image: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.global.affinity }}
+      repoHost:
+        affinity:
+          {{- toYaml . | nindent 10 }}
+      jobs:
+        affinity:
+          {{- toYaml . | nindent 10 }}
+      {{- end }}
+      global:
+        repo1-retention-full: {{ .Values.backup.retention.full | toString | quote }}
+        repo1-retention-full-type: {{ .Values.backup.retention.fullType }}
+      repos:
+      - name: repo1
+        schedules:
+          full: {{ .Values.backup.fullSchedule | quote }}
+        volume:
+          volumeClaimSpec:
+            accessModes:
+            - ReadWriteOnce
+            resources:
+              requests:
+                storage: {{ .Values.backup.storageSize }}
+            {{- with .Values.global.storageClass }}
+            storageClassName: {{ . }}
+            {{- end }}
+  patroni:
+    dynamicConfiguration:
+      postgresql:
+        parameters:
+          max_connections: {{ .Values.database.maxConnections | quote }}
+          shared_buffers: 256MB
+          effective_cache_size: 1GB
+  users:
+  - name: {{ .Values.database.user }}
+    databases:
+    - {{ .Values.database.name }}
+    options: "SUPERUSER"
+    password:
+      type: AlphaNumeric
+  {{- if .Values.grafanaUser.enabled }}
+  - name: {{ .Values.grafanaUser.name }}
+    password:
+      type: AlphaNumeric
+  {{- end }}

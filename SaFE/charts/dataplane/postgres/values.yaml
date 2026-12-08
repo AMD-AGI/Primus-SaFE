@@ -1,0 +1,49 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+global:
+  storageClass: ""
+  affinity: {}
+
+# The PGO cluster. The primary is <name>-primary:5432, and PGO writes each user's credentials to the
+# Secret <name>-pguser-<user> (keys host, port, user, password, dbname, uri).
+name: dataplane-db
+postgresVersion: 17
+# Empty uses the images of the PGO that reconciles the cluster (primus-pgo).
+image: ""
+pgbackrestImage: ""
+
+# The services' database. It keeps Robust's name and owner: the cutover imports Robust's robust
+# database as it is, and telemetry-gateway's migrations and Grafana grants need a superuser.
+database:
+  name: robust
+  user: robust
+  maxConnections: 200
+
+# Grafana's read-only data source role. No database on purpose: PGO would grant ALL on it, and
+# Grafana may serve dashboards anonymously. telemetry-gateway grants it read access at every start.
+grafanaUser:
+  enabled: true
+  name: robust-grafana
+
+# A 7-node GPU test cluster needed 30Gi of data and 60Gi of backups: its WAL runs at about 13 GB a day.
+storageSize: 30Gi
+
+backup:
+  storageSize: 60Gi
+  # A full backup every Sunday at 03:00, kept as long as retention says.
+  fullSchedule: "0 3 * * 0"
+  retention:
+    full: 7
+    # time: full is in days; count: full is a number of backups.
+    fullType: time
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    cpu: "2"
+    memory: 4Gi

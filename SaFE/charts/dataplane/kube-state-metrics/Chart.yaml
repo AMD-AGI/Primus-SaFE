@@ -1,0 +1,15 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+apiVersion: v2
+name: kube-state-metrics
+description: kube-state-metrics, sharded, with a VMServiceScrape for the data plane's vmagent
+type: application
+version: 0.1.0
+appVersion: "2.14.0"
+dependencies:
+  - name: kube-state-metrics
+    version: "5.27.0"
+    repository: https://prometheus-community.github.io/helm-charts

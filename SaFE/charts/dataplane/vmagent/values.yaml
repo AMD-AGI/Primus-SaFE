@@ -1,0 +1,98 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+global:
+  # The cluster label on every series; the dataplane suite sets it to the cluster's name.
+  clusterName: ""
+  affinity: {}
+
+vmagent:
+  enabled: true
+  name: "dataplane"
+  replicas: 1
+  serviceScrapeNamespaceSelector: {}
+
+  remoteWrite:
+    # Dual-write: vmagent fans every scraped sample out to all urls below.
+    # By default it writes both to vminsert (raw storage) and to telemetry-gateway (workload_*), the
+    # dataplane suite's services; telemetry-gateway's forwardRaw is then off, or it writes every raw
+    # series a second time.
+    urls:
+      - "http://vminsert-dataplane.primus-safe-dataplane.svc:8480/insert/0/prometheus/api/v1/write"
+      - "http://telemetry-gateway.primus-safe-dataplane.svc:8084/api/v1/write"
+    # Single-target fallback, used only when urls is empty.
+    url: "http://telemetry-gateway.primus-safe-dataplane.svc:8084/api/v1/write"
+
+  # Additional remote-write targets rendered verbatim into the VMAgent CR's
+  # spec.remoteWrite list (appended after the urls above). Unlike `urls` (plain
+  # strings) each entry is a full VMAgent remoteWrite object, so it supports
+  # tlsConfig, inlineUrlRelabelConfig, etc. Used for cross-cluster push (e.g.
+  # forwarding a filtered subset of series to a global VictoriaMetrics).
+  # Example:
+  #   extraRemoteWrites:
+  #     - url: "https://remote.example.com/insert/0/prometheus/api/v1/write"
+  #       tlsConfig:
+  #         insecureSkipVerify: true
+  #       inlineUrlRelabelConfig:
+  #         - sourceLabels: [__name__]
+  #           regex: "workload_manager_.*gpu.*"
+  #           action: keep
+  extraRemoteWrites: []
+
+  scrapeInterval: "30s"
+
+  # Scrape kubelet's cAdvisor endpoint directly through Kubernetes node
+  # discovery. This supplies the real container CPU/memory usage that
+  # kube-state-metrics cannot provide. The metric allow-list keeps series
+  # volume bounded while retaining enough data to diagnose cgroup OOMs.
+  kubeletCadvisor:
+    enabled: true
+    interval: "30s"
+    scrapeTimeout: "10s"
+    metricKeepRegex: "container_(cpu_usage_seconds_total|memory_(usage_bytes|working_set_bytes|rss|cache|mapped_file)|oom_events_total|spec_memory_limit_bytes)"
+
+  # Scrape kubelet's resource endpoint for its node-level summary series.
+  # Nothing else in the cluster reports how much memory a node is using: there
+  # is no node-exporter, and the cAdvisor job above drops the root cgroup along
+  # with every other series that has no container label. The allow-list keeps
+  # only the node_* series, because this endpoint also exports container_* and
+  # pod_* metrics whose names collide with the cAdvisor job's own output.
+  kubeletResource:
+    enabled: true
+    interval: "30s"
+    scrapeTimeout: "10s"
+    metricKeepRegex: "node_(memory_working_set_bytes|cpu_usage_seconds_total)"
+
+  # Scrape primus-safe's resource-manager for the safe_* series. Off: the alert rules that read them
+  # move to the data plane with B.11, and a data plane cluster may not run the management plane.
+  safeSelfHealth:
+    enabled: false
+    namespace: "primus-safe"
+    podLabelApp: "primus-safe-resource-manager"
+    portName: "metrics"
+    job: "primus-safe"
+    interval: "30s"
+    scrapeTimeout: "10s"
+
+  # vmagent buffers and parses each scrape response in memory, so its footprint
+  # scales with the largest responses across all targets rather than with the
+  # target count. At 1Gi a few hundred nodes' worth of exporters was enough to
+  # OOMKill it in a crash loop, which stops every `up` series at once and makes
+  # every alert in the cluster flap. Keep headroom here, and keep exporter
+  # response sizes bounded at the source.
+  resources:
+    limits:
+      cpu: "1000m"
+      memory: "4Gi"
+    requests:
+      cpu: "200m"
+      memory: "1Gi"
+
+  extraScrapeConfigs: []
+
+  # Extra volumes for the vmagent pod, e.g. a bearer-token secret that an
+  # extraScrapeConfigs job reads through bearer_token_file.
+  volumes: []
+  volumeMounts: []

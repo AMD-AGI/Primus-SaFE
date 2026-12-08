@@ -1,0 +1,23 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+# The CRDs ship in crds/: helm installs them when they are missing and never upgrades or deletes them,
+# so a cluster that already has them (from another release) keeps its own, and uninstalling this chart
+# leaves every VMCluster and VMAgent in place.
+victoria-metrics-operator:
+  crd:
+    create: false
+  # Only the data plane namespace: other operators on the cluster may watch their own namespaces.
+  watchNamespaces:
+    - primus-safe-dataplane
+  operator:
+    enable_converter_ownership: true
+  resources:
+    limits:
+      cpu: 500m
+      memory: 1Gi
+    requests:
+      cpu: 100m
+      memory: 256Mi
