@@ -87,6 +87,7 @@ type NodeK8sReconciler struct {
 	nodeInformerMu       sync.Mutex
 	startedNodeInformers map[string]*commonclient.ClientFactory
 	nodeInformerGroup    singleflight.Group
+	externalNodes        *externalNodeReporter
 }
 
 // SetupNodeK8sController initializes and registers the NodeK8sReconciler with the controller manager.
@@ -106,6 +107,10 @@ func SetupNodeK8sController(ctx context.Context, mgr manager.Manager) error {
 	}
 	if r.clientManager == nil {
 		return fmt.Errorf("failed to new clientManager")
+	}
+	r.externalNodes = newExternalNodeReporter(r)
+	if err = mgr.Add(r.externalNodes); err != nil {
+		return err
 	}
 	r.Controller = commonctrl.NewControllerWithQueue[*nodeQueueMessage](r, r.queue, 1)
 	if err = r.start(ctx); err != nil {
