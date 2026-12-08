@@ -1772,11 +1772,15 @@ func applyWorkloadPatch(adminWorkload *v1.Workload, req *view.PatchWorkloadReque
 		for _, res := range *req.Resources {
 			reqCount += res.Replica
 		}
+		// A new runner pod has no registered identity and needs a fresh registration token, so a
+		// runner keeps its single resource entry and replica. Splitting the replica across entries
+		// keeps the total but the webhook then drops all entries except the first.
+		if commonworkload.IsCICDGithubRunner(adminWorkload) &&
+			(len(*req.Resources) != 1 || reqCount != commonworkload.GetTotalReplica(adminWorkload)) {
+			return commonerrors.NewBadRequest(
+				"cannot update replica of a github runner, create a new runner with the wanted replica instead")
+		}
 		if reqCount != commonworkload.GetTotalReplica(adminWorkload) {
-			// A new runner pod has no registered identity and needs a fresh registration token.
-			if commonworkload.IsCICDGithubRunner(adminWorkload) {
-				return commonerrors.NewBadRequest("cannot update replica of a github runner")
-			}
 			if len(commonworkload.GetSpecifiedNodes(adminWorkload)) > 0 {
 				return commonerrors.NewBadRequest("cannot update replica when specifying nodes")
 			}

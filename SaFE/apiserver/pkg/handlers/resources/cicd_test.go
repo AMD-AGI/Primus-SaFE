@@ -663,6 +663,42 @@ func Test_applyWorkloadPatch_GithubPATFiltered(t *testing.T) {
 	assert.Equal(t, workload.Spec.Env["NEW_VAR"], "new_var_value")
 }
 
+// Test_applyWorkloadPatch_GithubRunnerReplicaUnchanged verifies a github runner patch must keep
+// the stored replica, including when the total is preserved by splitting it into several entries.
+func Test_applyWorkloadPatch_GithubRunnerReplicaUnchanged(t *testing.T) {
+	newRunner := func() *v1.Workload {
+		w := genMockWorkload("test-cluster", "test-workspace")
+		w.Spec.Kind = common.CICDGithubRunnerKind
+		w.Spec.Resources = []v1.WorkloadResource{{Replica: 2, CPU: "1", Memory: "1Gi"}}
+		return w
+	}
+	cases := []struct {
+		name      string
+		resources []v1.WorkloadResource
+		wantErr   bool
+	}{
+		{"same replica", []v1.WorkloadResource{{Replica: 2, CPU: "2", Memory: "2Gi"}}, false},
+		{"scale up", []v1.WorkloadResource{{Replica: 3, CPU: "1", Memory: "1Gi"}}, true},
+		{"scale down", []v1.WorkloadResource{{Replica: 1, CPU: "1", Memory: "1Gi"}}, true},
+		{"split keeps total", []v1.WorkloadResource{{Replica: 1, CPU: "1", Memory: "1Gi"}, {Replica: 1, CPU: "1", Memory: "1Gi"}}, true},
+		{"empty", []v1.WorkloadResource{}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newRunner()
+			resources := tc.resources
+			err := applyWorkloadPatch(w, &view.PatchWorkloadRequest{Resources: &resources})
+			if tc.wantErr {
+				assert.Assert(t, err != nil)
+				assert.Equal(t, w.Spec.Resources[0].Replica, 2)
+				return
+			}
+			assert.NilError(t, err)
+			assert.Equal(t, w.Spec.Resources[0].CPU, "2")
+		})
+	}
+}
+
 // Test_updateCICDSecret_NoOldSecret tests updating when there's no old secret
 func Test_updateCICDSecret_NoOldSecret(t *testing.T) {
 	ctx := context.Background()
