@@ -1,0 +1,89 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: vk-log-puller
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  replicas: 1
+  # One pod owns the spool and the checkpoints, so the old pod stops first.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vk-log-puller
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vk-log-puller
+        app.kubernetes.io/instance: {{ .Release.Name }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: vk-log-puller
+          image: "{{ .Values.global.imageRegistry | default .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --config=/etc/vk-log-puller/config.yaml
+            - -v=2
+          ports:
+            - name: metrics
+              containerPort: 9102
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/vk-log-puller/config.yaml
+              subPath: config.yaml
+            - name: token
+              mountPath: /etc/vk-log-puller/token
+              readOnly: true
+            {{- if .Values.caSecret.name }}
+            - name: ca
+              mountPath: /etc/vk-log-puller/ca
+              readOnly: true
+            {{- end }}
+            - name: data
+              mountPath: /var/lib/vk-log-puller
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}
+        - name: token
+          secret:
+            secretName: {{ .Values.tokenSecret.name }}
+            defaultMode: 0440
+        {{- with .Values.caSecret.name }}
+        - name: ca
+          secret:
+            secretName: {{ . }}
+        {{- end }}
+        - name: data
+          emptyDir:
+            sizeLimit: {{ .Values.dataSizeLimit }}
