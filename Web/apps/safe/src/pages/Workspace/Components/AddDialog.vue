@@ -645,14 +645,17 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
     const lowUtilization = buildLowUtilization(form.lowUtilization, lowUtilConfiguredScopes.value)
 
     const { managers, teams, cicdDockerEnabled, ...payload } = form
-    // Sent only when set explicitly or changed, so an untouched workspace keeps following the cluster default
-    const cicdDockerPayload = isEdit.value
-      ? cicdDockerEnabled !== cicdDockerBaseline.value
-        ? { cicdDockerEnabled }
-        : {}
-      : cicdDockerMode.value !== 'default'
-        ? { cicdDockerEnabled: cicdDockerMode.value === 'on' }
-        : {}
+    // Sent only when the CICD scope is selected and the value is set explicitly or changed,
+    // so an untouched workspace keeps following the cluster default
+    const cicdDockerPayload = !selectedScopes.value.includes('CICD')
+      ? {}
+      : isEdit.value
+        ? cicdDockerEnabled !== cicdDockerBaseline.value
+          ? { cicdDockerEnabled }
+          : {}
+        : cicdDockerMode.value !== 'default'
+          ? { cicdDockerEnabled: cicdDockerMode.value === 'on' }
+          : {}
 
     if (!isEdit.value) {
       // A team id is a DNS-1123 label; teams are bound with the member role here
