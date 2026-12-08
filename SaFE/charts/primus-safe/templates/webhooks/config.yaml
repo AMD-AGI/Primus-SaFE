@@ -59,11 +59,12 @@ data:
     {{- if and (not $issuer) $origin }}
     {{- $issuer = $origin }}
     {{- end }}
-    {{- /* Key set: the oidc authenticator of the assertion's issuer (the same keys the apiserver trusts, in-cluster when set there), else the public origin. */}}
+    {{- /* Key set: the oidc authenticator of the assertion's issuer, when the webhook accepts its URL (https, or http to a .svc name), else the public origin. Matches validateJWKSURL. */}}
+    {{- $acceptedJWKS := "(?i)^(https://[^/@]+|http://[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?)(/|$)" }}
     {{- $jwksURL := $admission.jwks_url }}
     {{- if not $jwksURL }}
     {{- range $a := default (list) .Values.auth.authenticators }}
-    {{- if and (not $jwksURL) (eq (lower (default "" $a.type)) "oidc") $a.jwks_url (eq (default "" $a.issuer) (toString $issuer)) }}
+    {{- if and (not $jwksURL) (eq (lower (default "" $a.type)) "oidc") $a.jwks_url (eq (default "" $a.issuer) (toString $issuer)) (regexMatch $acceptedJWKS (toString $a.jwks_url)) }}
     {{- $jwksURL = $a.jwks_url }}
     {{- end }}
     {{- end }}
