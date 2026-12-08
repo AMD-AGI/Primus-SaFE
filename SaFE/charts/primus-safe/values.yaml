@@ -646,7 +646,8 @@ sandbox:
     creator: "system:serviceaccount:agent-sandbox-system:agent-sandbox-controlplane"
     # Identity provider key set, JSON text. Empty reads jwks_url instead.
     jwks: ""
-    # Empty: https://<global.sub_domain>.<global.domain>/.well-known/jwks.json.
+    # Empty: the jwks_url of the oidc authenticator in auth.authenticators whose issuer is the issuer above, when it is
+    # https or http to a .svc or .svc.cluster.local name; else https://<global.sub_domain>.<global.domain>/.well-known/jwks.json.
     jwks_url: ""
     # Empty: https://<global.sub_domain>.<global.domain>.
     issuer: ""

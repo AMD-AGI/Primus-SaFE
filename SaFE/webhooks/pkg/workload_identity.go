@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -67,10 +68,13 @@ var (
 	jwksClient = &http.Client{
 		Timeout: 5 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if req.URL.Scheme != "https" || len(via) >= 2 {
-				return fmt.Errorf("identity jwks url must be https")
+			if len(via) >= 2 {
+				return fmt.Errorf("identity jwks: too many redirects")
 			}
-			return nil
+			if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+				return fmt.Errorf("identity jwks: redirect from https to %s is refused", req.URL.Scheme)
+			}
+			return validateJWKSURL(req.URL.String())
 		},
 	}
 )
@@ -288,14 +292,13 @@ func admissionKeys(ctx context.Context, cfg commonconfig.SandboxAdmissionConfig,
 	return set, true, nil
 }
 
-// fetchJWKS reads the key set at raw. Only https is accepted, and the body is capped.
+// fetchJWKS reads the key set at raw, which must pass validateJWKSURL, and the body is capped.
 // caFile, when set, is a PEM bundle added to the system trust store. Verification stays on.
 func fetchJWKS(ctx context.Context, raw, caFile string) (jose.JSONWebKeySet, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-		return jose.JSONWebKeySet{}, fmt.Errorf("identity jwks url must be https")
+	if err := validateJWKSURL(raw); err != nil {
+		return jose.JSONWebKeySet{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return jose.JSONWebKeySet{}, err
 	}
@@ -320,6 +323,38 @@ func fetchJWKS(ctx context.Context, raw, caFile string) (jose.JSONWebKeySet, err
 		return jose.JSONWebKeySet{}, fmt.Errorf("identity jwks is not readable")
 	}
 	return keys, nil
+}
+
+// inClusterSuffixes are the DNS suffixes of Services inside the cluster.
+var inClusterSuffixes = []string{".svc", ".svc.cluster.local"}
+
+// validateJWKSURL reports an error when raw is not a URL the key set may be read from. https is accepted
+// anywhere; http only for an in-cluster Service name.
+func validateJWKSURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil {
+		return fmt.Errorf("identity jwks url is not valid")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Scheme == "http" && isInClusterHost(strings.ToLower(u.Hostname())) {
+		return nil
+	}
+	return fmt.Errorf("identity jwks url must be https, or http to an in-cluster service")
+}
+
+// isInClusterHost reports whether host is a Service DNS name. IP literals and zone identifiers are not.
+func isInClusterHost(host string) bool {
+	if strings.ContainsAny(host, ":%") || net.ParseIP(host) != nil {
+		return false
+	}
+	for _, suffix := range inClusterSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkAssertion checks one assertion against keys.
