@@ -306,25 +306,28 @@ const openDialog = (row: AddonsData) => {
   getAddonList()
 }
 
-const onDelete = (row: AddonsData) => {
+const onDelete = async (row: AddonsData) => {
   const msg = h('span', null, [
     'Are you sure you want to delete addon: ',
     h('span', { style: 'color: var(--el-color-primary); font-weight: 600' }, row.name),
     ' ?',
   ])
 
-  ElMessageBox.confirm(msg, 'Delete addon', {
-    confirmButtonText: 'Delete',
-    cancelButtonText: 'Cancel',
-    type: 'warning',
-  }).then(async () => {
-    await deleteAddon(row.cluster, row.name)
-    ElMessage({
-      type: 'success',
-      message: 'Delete completed',
+  try {
+    await ElMessageBox.confirm(msg, 'Delete addon', {
+      confirmButtonText: 'Delete',
+      cancelButtonText: 'Cancel',
+      type: 'warning',
     })
-    getAddonList()
+  } catch {
+    return
+  }
+  await deleteAddon(row.cluster, row.name)
+  ElMessage({
+    type: 'success',
+    message: 'Delete completed',
   })
+  getAddonList()
 }
 
 watch(() => clusterStore.currentClusterId, getAddonList)

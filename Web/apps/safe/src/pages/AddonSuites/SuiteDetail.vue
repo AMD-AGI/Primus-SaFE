@@ -483,11 +483,15 @@ const fetchDetail = async () => {
 }
 
 const onRetry = async (row: SuiteClusterStatus) => {
-  await ElMessageBox.confirm(
-    `Restart the wait for the services of suite ${suiteName.value} that timed out on cluster ${row.name}? The timeout counts from now, and helm is not run again. Fix the cause first.`,
-    'Retry cluster',
-    { confirmButtonText: 'Retry', cancelButtonText: 'Cancel', type: 'warning' },
-  )
+  try {
+    await ElMessageBox.confirm(
+      `Restart the wait for the services of suite ${suiteName.value} that timed out on cluster ${row.name}? The timeout counts from now, and helm is not run again. Fix the cause first.`,
+      'Retry cluster',
+      { confirmButtonText: 'Retry', cancelButtonText: 'Cancel', type: 'warning' },
+    )
+  } catch {
+    return
+  }
   retrying.value = row.name
   try {
     await retryAddonSuiteCluster(suiteName.value, row.name)
