@@ -218,7 +218,6 @@
                   v-model.number="form.resource.replica"
                   :min="1"
                   :step="1"
-                  :disabled="isEdit"
                   class="w-[160px]"
                 />
                 <el-input-number
@@ -470,6 +469,8 @@ const emit = defineEmits(['update:visible', 'success'])
 const isEdit = computed(() => props.action === 'Edit')
 const isResume = computed(() => props.action === 'Resume')
 const cachedUseWorkspaceStorage = ref<boolean | undefined>(undefined)
+// Runner count stored on the workload when the Edit dialog opened.
+const originalRunnerReplica = ref(0)
 
 const store = useWorkspaceStore()
 const TOLERATE_INFO = 'If enabled, workloads can be scheduled to nodes with taints'
@@ -666,6 +667,16 @@ const submitGithubRunner = async () => {
 
   if (isEdit.value) {
     if (!props.wlid) return false
+    const newReplica = Number(form.resource.replica)
+    if (newReplica < originalRunnerReplica.value) {
+      // Scaling down removes the highest-numbered runners, which may be running jobs.
+      await ElMessageBox.confirm(
+        `Runners will be reduced from ${originalRunnerReplica.value} to ${newReplica}. ` +
+          'The removed runners are terminated and any job running on them is interrupted.',
+        'Reduce runners?',
+        { confirmButtonText: 'OK', cancelButtonText: 'Cancel', type: 'warning' },
+      )
+    }
     const res = await getWorkloadDetail(props.wlid)
     await editWorkload(props.wlid, buildGithubRunnerEditPayload(runnerForm, res.env) as any)
     return true
@@ -1017,6 +1028,7 @@ const setInitialGithubRunnerValues = (res: any, envCopy: Record<string, string>)
 
   const firstResource = res.resources?.[0] ?? {}
   form.resource.replica = Number(firstResource.replica) || 1
+  originalRunnerReplica.value = form.resource.replica
   form.resource.cpu = String(firstResource.cpu ?? '')
   form.resource.gpu = String(firstResource.gpu ?? '0')
   form.resource.memory = String(firstResource.memory ?? '').replace(/Gi$/i, '')
