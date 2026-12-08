@@ -305,18 +305,18 @@
                 <template #label>
                   <span>CICD Docker</span>
                   <el-tooltip
-                    content="Run a Docker daemon sidecar in hosted GitHub runner pods of this workspace. Applies to runners created after the change."
+                    content="Run a privileged Docker daemon sidecar in hosted GitHub runner pods of this workspace. Applies to runners created after the change. Only system administrators can change it."
                     placement="top"
                   >
                     <el-icon class="ml-1"><InfoFilled /></el-icon>
                   </el-tooltip>
                 </template>
-                <el-select v-if="!isEdit" v-model="cicdDockerMode" style="width: 100%">
+                <el-select v-if="!isEdit" v-model="cicdDockerMode" :disabled="!canSetCicdDocker" style="width: 100%">
                   <el-option label="Cluster default" value="default" />
                   <el-option label="Enabled" value="on" />
                   <el-option label="Disabled" value="off" />
                 </el-select>
-                <el-switch v-else v-model="form.cicdDockerEnabled" />
+                <el-switch v-else v-model="form.cicdDockerEnabled" :disabled="!canSetCicdDocker" />
               </el-form-item>
             </el-col>
           </el-row>
@@ -502,7 +502,8 @@ import {
   SCOPES_KEYS,
 } from '@/services'
 import { getUserDataList } from '@/services/login'
-import { type FormInstance, type FormRules, ElMessage } from 'element-plus'
+import { type FormInstance, type FormRules, ElMessage, ElMessageBox } from 'element-plus'
+import { useUserStore } from '@/stores/user'
 import { InfoFilled } from '@element-plus/icons-vue'
 import { useClusterStore } from '@/stores/cluster'
 import { useTeams } from '@/composables/useTeams'
@@ -656,6 +657,14 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
         : cicdDockerMode.value !== 'default'
           ? { cicdDockerEnabled: cicdDockerMode.value === 'on' }
           : {}
+
+    if ((cicdDockerPayload as { cicdDockerEnabled?: boolean }).cicdDockerEnabled === true) {
+      await ElMessageBox.confirm(CICD_DOCKER_RISK_MESSAGE, 'Enable Docker for this workspace?', {
+        type: 'warning',
+        confirmButtonText: 'Enable Docker',
+        cancelButtonText: 'Cancel',
+      })
+    }
 
     if (!isEdit.value) {
       // A team id is a DNS-1123 label; teams are bound with the member role here
@@ -875,6 +884,13 @@ const removeIdleTimeScope = (scope: string) => {
 // The loaded policies, to leave them out of an edit that did not change them
 const lowUtilBaseline = ref('')
 // The switch value loaded in edit mode, and the choice made on create
+const userStore = useUserStore()
+// Only system administrators may change the privileged Docker sidecar of a workspace
+const canSetCicdDocker = computed(() => userStore.isManager)
+const CICD_DOCKER_RISK_MESSAGE =
+  'The Docker daemon sidecar runs as a privileged container in every hosted GitHub runner pod of this workspace. ' +
+  'GitHub workflow code in these runners can use it to gain root access to the node and reach other workloads on it. ' +
+  'Enable it only for a workspace whose repositories and workflows are fully trusted.'
 const cicdDockerBaseline = ref(false)
 const cicdDockerMode = ref<'default' | 'on' | 'off'>('default')
 const lowUtilConfiguredScopes = computed(() =>

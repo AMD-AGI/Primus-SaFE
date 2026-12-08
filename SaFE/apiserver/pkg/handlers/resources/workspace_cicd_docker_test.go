@@ -74,6 +74,24 @@ func TestWorkspaceCICDDockerEnabledPatchAndCreate(t *testing.T) {
 	assert.Nil(t, created.Spec.CICDDockerEnabled)
 }
 
+func TestWorkspaceCICDDockerEnabledNeedsSystemAdmin(t *testing.T) {
+	h, _ := newAdminHandlerWithObjects()
+	manager := genMockUser()
+	manager.Name = "manager"
+	manager.Spec.Roles = nil
+
+	ws := genMockWorkspace("cluster", "flavor")
+	err := h.applyWorkspacePatch(context.Background(), ws, manager,
+		&view.PatchWorkspaceRequest{CICDDockerEnabled: ptr.To(true)})
+	require.Error(t, err)
+	assert.Nil(t, ws.Spec.CICDDockerEnabled)
+
+	ws.Spec.CICDDockerEnabled = ptr.To(true)
+	require.NoError(t, h.applyWorkspacePatch(context.Background(), ws, manager,
+		&view.PatchWorkspaceRequest{CICDDockerEnabled: ptr.To(true)}), "an unchanged value needs no admin")
+	assert.Error(t, h.authorizeCICDDockerChange(context.Background(), manager))
+}
+
 func TestWorkspaceResponseCICDDockerEnabled(t *testing.T) {
 	tests := []struct {
 		name      string

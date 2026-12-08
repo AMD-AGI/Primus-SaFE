@@ -107,6 +107,11 @@ func (h *Handler) createWorkspace(c *gin.Context) (interface{}, error) {
 	if err = refuseDelegatedTeamsChange(c, len(req.Teams) > 0 || req.AccessPolicy != ""); err != nil {
 		return nil, err
 	}
+	if req.CICDDockerEnabled != nil {
+		if err = h.authorizeCICDDockerChange(c.Request.Context(), requestUser); err != nil {
+			return nil, err
+		}
+	}
 	workspace, err := h.generateWorkspace(c.Request.Context(), requestUser, req)
 	if err != nil {
 		return nil, err
@@ -328,6 +333,11 @@ func (h *Handler) applyWorkspacePatch(ctx context.Context,
 		workspace.Spec.EnablePreempt = *req.EnablePreempt
 	}
 	if req.CICDDockerEnabled != nil {
+		if workspace.Spec.CICDDockerEnabled == nil || *workspace.Spec.CICDDockerEnabled != *req.CICDDockerEnabled {
+			if err := h.authorizeCICDDockerChange(ctx, requestUser); err != nil {
+				return err
+			}
+		}
 		workspace.Spec.CICDDockerEnabled = req.CICDDockerEnabled
 	}
 	if req.Managers != nil {
@@ -385,6 +395,13 @@ func (h *Handler) applyWorkspaceTeamsPatch(ctx context.Context,
 		workspace.Spec.AccessPolicy = *req.AccessPolicy
 	}
 	return nil
+}
+
+// authorizeCICDDockerChange requires a system administrator to set the Docker sidecar of the
+// hosted GitHub runners, because the sidecar runs privileged.
+func (h *Handler) authorizeCICDDockerChange(ctx context.Context, requestUser *v1.User) error {
+	return h.accessController.AuthorizeSystemAdmin(
+		authority.AccessInput{Context: ctx, User: requestUser}, false)
 }
 
 // effectiveAccessPolicy returns the policy, closed when it is not set.

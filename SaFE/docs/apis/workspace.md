@@ -73,7 +73,7 @@ Create a new workspace in a cluster.
 | labels     | object   | No  | User-defined labels (key-value pairs). Keys cannot start with "primus-safe"   |
 | teams | []object | No | Teams of the identity service whose members access the workspace, see [Team Bindings](#team-bindings) |
 | accessPolicy | string | No | Whether users may request direct access: `closed` (default) or `approval`, see [Workspace Access Request API](./workspace-access-request.md) |
-| cicdDockerEnabled | bool | No | Whether the hosted GitHub runners (`GithubRunner`) of this workspace run a privileged Docker daemon sidecar. Not set follows the cluster default `cicd.docker_enabled`. It applies to runners created or dispatched after the setting changes |
+| cicdDockerEnabled | bool | No | Whether the hosted GitHub runners (`GithubRunner`) of this workspace run a privileged Docker daemon sidecar. Not set follows the cluster default `cicd.docker_enabled`. It applies to runners created or dispatched after the setting changes. Setting or changing it requires a system administrator |
 
 **Volume Configuration**:
 
