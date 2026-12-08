@@ -11,11 +11,17 @@ import (
 	"testing"
 
 	"gotest.tools/assert"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -481,4 +487,88 @@ func TestSandboxPodSecurityExternalSyncKeepsVirtualKubeletPosture(t *testing.T) 
 	synced, updates := read()
 	assert.Equal(t, updates, 0, "an external object is not synced in place")
 	assertVirtualKubeletSandboxPodSecurity(t, synced)
+}
+
+// A Sandbox Workload with egressControlAnnotation gets the egress sidecar right after
+// envd-injector: only that init container adds NET_ADMIN and NET_RAW, it mounts only the
+// session identity, it trusts the Router key from the Secret whatever key the Workload
+// brought, and the containers carry its address. The result is stable across passes, and
+// the sidecar and address go away with the annotation. Privileged and virtual-kubelet
+// Sandboxes get neither.
+func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
+	commonconfig.SetValue("sandbox.namespace", "agent-sandbox")
+	commonconfig.SetValue("sandbox.secret", "router-identity")
+	t.Cleanup(func() {
+		commonconfig.SetValue("sandbox.namespace", "")
+		commonconfig.SetValue("sandbox.secret", "")
+	})
+	routerKey := "-----BEGIN PUBLIC KEY-----\nrouter\n-----END PUBLIC KEY-----\n"
+	clientSets := &syncer.ClusterClientSets{}
+	clientSets.SetClientFactory(commonclient.NewClientFactoryWithOnlyClient(context.Background(), "test",
+		k8sfake.NewSimpleClientset(&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "agent-sandbox", Name: "router-identity"},
+			Data:       map[string][]byte{sandboxSecretPublicPemKey: []byte(routerKey)},
+		})))
+	annotate := func(w *v1.Workload) { v1.SetAnnotation(w, egressControlAnnotation, v1.TrueStr) }
+	r, w := agentSandboxFixture(t, annotate)
+	assert.Equal(t, w.Spec.Env[sandboxAuthPublicKeyEnvName], "test-public-key")
+	obj, err := r.generateK8sObject(context.Background(), w, clientSets)
+	assert.NilError(t, err)
+
+	inits, _, _ := unstructured.NestedSlice(obj.Object, "spec", "podTemplate", "spec", "initContainers")
+	assert.Assert(t, len(inits) >= 2)
+	assert.Equal(t, inits[0].(map[string]interface{})["name"], envdInjectorName)
+	sidecar := inits[1].(map[string]interface{})
+	assert.Equal(t, sidecar["name"], egressSidecarName)
+	assert.Equal(t, sidecar["restartPolicy"], "Always")
+	assert.Equal(t, sidecar["image"], inits[0].(map[string]interface{})["image"])
+	assert.DeepEqual(t, sidecar["command"], []interface{}{"sh", "-c", egressSidecarScript})
+	assert.Assert(t, strings.HasSuffix(egressSidecarScript, "\nexec /envd --egress-sidecar"))
+	assert.DeepEqual(t, sidecar["volumeMounts"], []interface{}{map[string]interface{}{
+		"name": sessionIdentityVolume, "mountPath": sessionIdentityMount, "readOnly": true,
+	}})
+	assert.Equal(t, envByName(sidecar["env"].([]interface{}))[sandboxAuthPublicKeyEnvName]["value"], routerKey)
+	sc := sidecar["securityContext"].(map[string]interface{})
+	assert.Equal(t, sc["privileged"], false)
+	assert.Equal(t, sc["allowPrivilegeEscalation"], false)
+	assert.DeepEqual(t, sc["capabilities"], map[string]interface{}{
+		"drop": []interface{}{"ALL"}, "add": []interface{}{"NET_ADMIN", "NET_RAW"},
+	})
+	for name, c := range podItems(t, obj, "initContainers") {
+		if name != egressSidecarName {
+			assertSandboxContainerSecurity(t, name, c)
+		}
+	}
+	for name, c := range podItems(t, obj, "containers") {
+		assertSandboxContainerSecurity(t, name, c)
+		assert.Equal(t, envByName(c["env"].([]interface{}))[egressSidecarEnvName]["value"], egressSidecarAddr)
+	}
+
+	resourceSpec := &jobutils.TestSandboxResourceTemplate.Spec.ResourceSpecs[0]
+	again := obj.DeepCopy()
+	assert.NilError(t, applySandboxPodSecurity(again, w, resourceSpec))
+	assert.DeepEqual(t, again.Object, obj.Object)
+
+	delete(w.Annotations, egressControlAnnotation)
+	assert.NilError(t, applySandboxPodSecurity(again, w, resourceSpec))
+	assertSandboxPodSecurity(t, again)
+	_, has := podItems(t, again, "initContainers")[egressSidecarName]
+	assert.Assert(t, !has, "the sidecar outlives the annotation")
+	for name, c := range podItems(t, again, "containers") {
+		_, has := envByName(c["env"].([]interface{}))[egressSidecarEnvName]
+		assert.Assert(t, !has, "%s keeps the sidecar address", name)
+	}
+
+	for name, mutate := range map[string]func(*v1.Workload){
+		"privileged": func(w *v1.Workload) { v1.SetAnnotation(w, v1.WorkloadPrivilegedAnnotation, v1.TrueStr) },
+		"external":   externalSandbox,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, w := agentSandboxFixture(t, func(w *v1.Workload) { annotate(w); mutate(w) })
+			obj, err := r.generateK8sObject(context.Background(), w, clientSets)
+			assert.NilError(t, err)
+			_, has := podItems(t, obj, "initContainers")[egressSidecarName]
+			assert.Assert(t, !has, "a %s Sandbox gets the egress sidecar", name)
+		})
+	}
 }

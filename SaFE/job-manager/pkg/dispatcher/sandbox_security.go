@@ -33,6 +33,34 @@ var sandboxCapabilities = []interface{}{
 // capability checks in the namespaces its parameters list.
 const SandboxPrivilegedPodLabel = "primus-safe.sandbox.privileged"
 
+const (
+	// egressControlAnnotation on a Sandbox Workload asks for the egress sidecar.
+	egressControlAnnotation = "agent-sandbox.io/egress-control"
+	// egressSidecarName is the native sidecar that owns the Pod's egress rules.
+	egressSidecarName = "egress-sidecar"
+	// egressSidecarEnvName tells envd in the other containers where the sidecar listens.
+	egressSidecarEnvName = "AGENT_SANDBOX_EGRESS_SIDECAR"
+	egressSidecarAddr    = "127.0.0.1:18081"
+	// egressSidecarScript runs envd from the envd-injector image. The binaries are copied
+	// into the sidecar's own root filesystem, which no other container can write;
+	// the iptables binaries load their musl loader from envdBinMount and lock /run/xtables.lock.
+	egressSidecarScript = `set -e
+mkdir -p /run ` + envdBinMount + `
+cp /iptables ` + envdBinMount + `/iptables
+cp /iptables ` + envdBinMount + `/ip6tables
+ln -sf iptables ` + envdBinMount + `/iptables-legacy
+ln -sf ip6tables ` + envdBinMount + `/ip6tables-legacy
+cp /musl-ld.so ` + envdBinMount + `/ld-musl-x86_64.so.1
+ln -sf ld-musl-x86_64.so.1 ` + envdBinMount + `/libc.musl-x86_64.so.1
+export PATH=` + envdBinMount + `
+exec /envd --egress-sidecar`
+)
+
+// egressSidecarCapabilities is everything the egress sidecar keeps after dropping ALL:
+// it installs iptables rules (NET_ADMIN) and marks its upstream sockets (NET_ADMIN, NET_RAW).
+// The sandbox-pod-guardrails admission policy allows them only on this init container.
+var egressSidecarCapabilities = []interface{}{"NET_ADMIN", "NET_RAW"}
+
 // applySandboxPodSecurity gives every Sandbox Pod the security posture the
 // sandbox-pod-guardrails admission policy requires, whoever asked for the Sandbox:
 // no ServiceAccount token, no host namespaces, RuntimeDefault seccomp, and on every
@@ -81,12 +109,112 @@ func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Worklo
 		seccompPath); err != nil {
 		return err
 	}
+	egress, err := setEgressSidecar(obj, workload, resourceSpec, onVirtualKubelet, privileged)
+	if err != nil {
+		return err
+	}
 	for _, field := range []string{"containers", "initContainers"} {
-		if err := hardenSandboxContainers(obj, workload, resourceSpec, field, onVirtualKubelet, privileged); err != nil {
+		if err := hardenSandboxContainers(obj, workload, resourceSpec, field, onVirtualKubelet, privileged, egress); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// setEgressSidecar adds the egress sidecar after envd-injector, and points the containers'
+// envd at it, when the Workload carries egressControlAnnotation, the Sandbox is neither
+// privileged nor on a virtual-kubelet node, and the Pod has envd-injector, whose image
+// the sidecar runs, the session identity volume and the Router public key. The sidecar
+// mounts no volume another container can write. Otherwise it removes both.
+// It reports whether the sidecar is present.
+func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
+	resourceSpec *v1.ResourceSpec, onVirtualKubelet, privileged bool) (bool, error) {
+	initPath := podSpecPath(workload, resourceSpec, "initContainers")
+	inits, _, err := jobutils.NestedSlice(obj.Object, initPath)
+	if err != nil {
+		return false, err
+	}
+	volumes, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(workload, resourceSpec, "volumes"))
+	if err != nil {
+		return false, err
+	}
+	publicKey := workload.GetEnv(sandboxAuthPublicKeyEnvName)
+	injector := -1
+	kept := make([]interface{}, 0, len(inits)+1)
+	for _, item := range inits {
+		if init, ok := item.(map[string]interface{}); ok {
+			if init["name"] == egressSidecarName {
+				continue
+			}
+			if init["name"] == envdInjectorName {
+				injector = len(kept)
+			}
+		}
+		kept = append(kept, item)
+	}
+	want := v1.GetAnnotation(workload, egressControlAnnotation) == v1.TrueStr &&
+		!onVirtualKubelet && !privileged && injector >= 0 && publicKey != "" &&
+		hasNamedItem(volumes, sessionIdentityVolume)
+	if want {
+		image, _ := kept[injector].(map[string]interface{})["image"].(string)
+		sidecar := map[string]interface{}{
+			"name":            egressSidecarName,
+			"image":           image,
+			"imagePullPolicy": "IfNotPresent",
+			"restartPolicy":   "Always",
+			"command":         []interface{}{"sh", "-c", egressSidecarScript},
+			"env": []interface{}{
+				map[string]interface{}{"name": sandboxAuthPublicKeyEnvName, "value": publicKey},
+			},
+			"volumeMounts": []interface{}{
+				map[string]interface{}{"name": sessionIdentityVolume, "mountPath": sessionIdentityMount, "readOnly": true},
+			},
+			"resources": map[string]interface{}{
+				"requests": map[string]interface{}{"cpu": "50m", "memory": "64Mi"},
+				"limits":   map[string]interface{}{"memory": "256Mi"},
+			},
+		}
+		kept = append(kept[:injector+1], append([]interface{}{sidecar}, kept[injector+1:]...)...)
+	}
+	if len(kept) > 0 || len(inits) > 0 {
+		if err = jobutils.SetNestedField(obj.Object, kept, initPath); err != nil {
+			return false, err
+		}
+	}
+	path := podSpecPath(workload, resourceSpec, "containers")
+	containers, found, err := jobutils.NestedSlice(obj.Object, path)
+	if err != nil || !found {
+		return want, err
+	}
+	for i := range containers {
+		container, ok := containers[i].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if want {
+			setEnvValue(container, egressSidecarEnvName, egressSidecarAddr)
+		} else {
+			removeEnvValue(container, egressSidecarEnvName)
+		}
+		containers[i] = container
+	}
+	return want, jobutils.SetNestedField(obj.Object, containers, path)
+}
+
+// removeEnvValue removes one container env entry if present.
+func removeEnvValue(container map[string]interface{}, name string) {
+	envs, ok := container["env"].([]interface{})
+	if !ok || !hasEnvName(envs, name) {
+		return
+	}
+	kept := make([]interface{}, 0, len(envs))
+	for _, item := range envs {
+		if env, ok := item.(map[string]interface{}); ok && env["name"] == name {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	container["env"] = kept
 }
 
 // sandboxRunsPrivileged reports whether a Sandbox's containers run privileged: the
@@ -149,8 +277,9 @@ func removeSandboxPodSeccomp(obj *unstructured.Unstructured, seccompPath []strin
 // on one container list. A missing list is a no-op. On a virtual-kubelet node the
 // containers carry no capabilities at all instead of drop ALL plus the allow-list.
 // Privileged containers run privileged with privilege escalation and no capabilities field.
+// When egress is true the egress sidecar init container gets egressSidecarCapabilities.
 func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Workload,
-	resourceSpec *v1.ResourceSpec, field string, onVirtualKubelet, privileged bool) error {
+	resourceSpec *v1.ResourceSpec, field string, onVirtualKubelet, privileged, egress bool) error {
 	path := podSpecPath(workload, resourceSpec, field)
 	containers, found, err := jobutils.NestedSlice(obj.Object, path)
 	if err != nil {
@@ -172,6 +301,11 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 		sc["allowPrivilegeEscalation"] = privileged
 		if onVirtualKubelet || privileged {
 			delete(sc, "capabilities")
+		} else if egress && field == "initContainers" && container["name"] == egressSidecarName {
+			sc["capabilities"] = map[string]interface{}{
+				"drop": []interface{}{"ALL"},
+				"add":  append([]interface{}{}, egressSidecarCapabilities...),
+			}
 		} else {
 			sc["capabilities"] = map[string]interface{}{
 				"drop": []interface{}{"ALL"},
