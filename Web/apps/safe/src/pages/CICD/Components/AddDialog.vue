@@ -218,6 +218,7 @@
                   v-model.number="form.resource.replica"
                   :min="1"
                   :step="1"
+                  :disabled="isEdit"
                   class="w-[160px]"
                 />
                 <el-input-number
@@ -229,10 +230,6 @@
                 <el-text size="small" type="info">
                   <el-icon class="mr-1"><InfoFilled /></el-icon>
                   {{ MAX_RUNNERS_INFO }}
-                </el-text>
-                <el-text v-if="isGithubRunner && isEdit" size="small" type="info">
-                  <el-icon class="mr-1"><InfoFilled /></el-icon>
-                  {{ SCALE_UP_TOKEN_INFO }}
                 </el-text>
               </el-form-item>
             </el-col>
@@ -473,16 +470,12 @@ const emit = defineEmits(['update:visible', 'success'])
 const isEdit = computed(() => props.action === 'Edit')
 const isResume = computed(() => props.action === 'Resume')
 const cachedUseWorkspaceStorage = ref<boolean | undefined>(undefined)
-// Runner count stored on the workload when the Edit dialog opened.
-const originalRunnerReplica = ref(0)
 
 const store = useWorkspaceStore()
 const TOLERATE_INFO = 'If enabled, workloads can be scheduled to nodes with taints'
 const RETRY_TIMES_INFO = 'Maximum retries:50'
 const FORCE_HOST_NETWORK_INFO = 'Force host network (default: auto-based on resources)'
 const RUNNER_LABELS_INFO = 'Also used as the runner label your workflows target with runs-on'
-const SCALE_UP_TOKEN_INFO =
-  'New runners register with the stored token. If it has expired, use Update Token first.'
 const MAX_RUNNERS_INFO = 'Default concurrency. Each runner takes one job at a time.'
 // Matches cicd.max_runners in the chart. Display only for AutoscalingRunnerSet.
 const SCALE_SET_MAX_RUNNERS = 1024
@@ -673,16 +666,6 @@ const submitGithubRunner = async () => {
 
   if (isEdit.value) {
     if (!props.wlid) return false
-    const newReplica = Number(form.resource.replica) || 1
-    if (newReplica < originalRunnerReplica.value) {
-      // Scaling down removes the highest-numbered runners, which may be running jobs.
-      await ElMessageBox.confirm(
-        `Runners will be reduced from ${originalRunnerReplica.value} to ${newReplica}. ` +
-          'The removed runners are terminated and any job running on them is interrupted.',
-        'Reduce runners?',
-        { confirmButtonText: 'OK', cancelButtonText: 'Cancel', type: 'warning' },
-      )
-    }
     const res = await getWorkloadDetail(props.wlid)
     await editWorkload(props.wlid, buildGithubRunnerEditPayload(runnerForm, res.env) as any)
     return true
@@ -1034,7 +1017,6 @@ const setInitialGithubRunnerValues = (res: any, envCopy: Record<string, string>)
 
   const firstResource = res.resources?.[0] ?? {}
   form.resource.replica = Number(firstResource.replica) || 1
-  originalRunnerReplica.value = form.resource.replica
   form.resource.cpu = String(firstResource.cpu ?? '')
   form.resource.gpu = String(firstResource.gpu ?? '0')
   form.resource.memory = String(firstResource.memory ?? '').replace(/Gi$/i, '')
