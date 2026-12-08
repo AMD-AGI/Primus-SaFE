@@ -23,6 +23,7 @@ jobs:
         module:
           - apiserver
           - common
+          - dataplane/container-event-exporter
           - job-manager
           - node-agent
           - resource-manager

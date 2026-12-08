@@ -1,0 +1,69 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+replicaCount: 1
+
+global:
+  # Replaces image.registry, e.g. for a pull-through cache.
+  imageRegistry: ""
+
+image:
+  registry: docker.io
+  repository: primussafe/container-event-exporter
+  pullPolicy: IfNotPresent
+  # CI pushes latest and a YYYYmmddHHMM tag; pin the timestamp in a deployment.
+  tag: latest
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+
+podAnnotations: {}
+podSecurityContext: {}
+securityContext: {}
+
+service:
+  port: 8085
+
+config:
+  clusterName: "default"
+  namespaces: []
+  buffer:
+    maxSize: 500
+    flushIntervalSeconds: 10
+  # container_event rows last seen longer ago than maxAgeDays are deleted
+  # every intervalMinutes; 0 keeps every event.
+  retention:
+    maxAgeDays: 30
+    intervalMinutes: 60
+
+# The robust database on the dataplane Postgres: the PGO cluster dataplane-db in primus-safe-dataplane.
+database:
+  host: "dataplane-db-primary.primus-safe-dataplane.svc"
+  port: 5432
+  user: "robust"
+  dbname: "robust"
+  sslmode: "require"
+  # Read from the release namespace. The default is PGO's Secret in primus-safe-dataplane, so install
+  # there, as the dataplane suite does, or point this at a copy in the release namespace.
+  existingSecret: "dataplane-db-pguser-robust"
+  password: ""
+
+resources:
+  requests:
+    cpu: "100m"
+    memory: "128Mi"
+  limits:
+    cpu: "500m"
+    memory: "256Mi"
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
