@@ -12,7 +12,9 @@
 # it by hand with an administrator kubeconfig, instead of binding cluster-admin:
 #   kubectl apply -f SaFE/bootstrap/cd-installer-rbac.yaml
 # A console deployment stops before it changes the cluster when a ClusterRole, ClusterRoleBinding,
-# admission policy or webhook configuration of the chart is missing or not updatable by this account.
+# admission policy or webhook configuration of the chart is missing or not updatable by this account,
+# or when this account cannot update a CRD of the chart. A chart that adds a CRD therefore needs this
+# file applied before its first console deployment.
 #
 # Adjust it when your install differs from the chart defaults:
 # - the release namespace is primus-safe;
@@ -44,7 +46,8 @@ metadata:
     app.kubernetes.io/part-of: primus-safe-cd
 rules:
   # kubectl replace -f crds/; create is the fallback for a CRD that does not exist yet. Every CRD in
-  # charts/primus-safe/crds must be listed, or only the first deployment that creates it succeeds.
+  # charts/primus-safe/crds must be listed, or a console deployment stops at the preflight check of
+  # upgrade.sh.
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
     verbs: ["get", "update", "patch"]
@@ -117,10 +120,6 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
-  # upgrade.sh prints the report of the policy-migrate Job with kubectl logs.
-  - apiGroups: [""]
-    resources: ["pods/log"]
-    verbs: ["get"]
   # The pre-install/pre-upgrade hook Role and RoleBinding secret-manager. This account holds every
   # right that Role grants, so it may create and bind it without escalate or bind.
   - apiGroups: ["rbac.authorization.k8s.io"]

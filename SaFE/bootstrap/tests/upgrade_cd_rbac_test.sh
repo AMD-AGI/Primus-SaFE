@@ -8,7 +8,8 @@
 # the cluster-scoped objects of the chart:
 #   - a console deployment (CALLED_BY_CD=true) stops before it changes the cluster when a
 #     ClusterRole, ClusterRoleBinding, admission policy or webhook configuration of the chart is
-#     missing or cannot be updated by the deployment account, and names those objects;
+#     missing or cannot be updated by the deployment account, or when the account cannot update a
+#     CRD of the chart, and names those objects;
 #   - an administrator upgrade applies bootstrap/cd-installer-rbac.yaml after the chart, and
 #     bootstrap/cd-installer-rbac-sandbox.yaml when the namespace agent-sandbox-system exists;
 #   - bootstrap/cd-installer-rbac.yaml lets the deployment account replace every CRD of the chart and
@@ -126,6 +127,7 @@ sandbox_rbac_applied() { grep -q '^kubectl apply -f .*cd-installer-rbac-sandbox.
 run_upgrade true "" ""
 expect "cd, objects present: applied" applied
 expect "cd, objects present: checks the rendered ClusterRoles" grep -q '^kubectl get clusterrole primus-safe-resource-manager' "$FAKE_LOG"
+expect "cd, objects present: checks the CRDs" grep -q '^kubectl auth can-i update customresourcedefinitions.apiextensions.k8s.io/policies.amd.com' "$FAKE_LOG"
 expect "cd, objects present: does not apply cd-installer-rbac.yaml" bash -c '! grep -q cd-installer-rbac.yaml "$1"' _ "$FAKE_LOG"
 expect "cd, objects present: does not apply cd-installer-rbac-sandbox.yaml" bash -c '! grep -q cd-installer-rbac-sandbox.yaml "$1"' _ "$FAKE_LOG"
 
@@ -139,6 +141,13 @@ expect "cd, ClusterRole missing: says what to do" grep -q 'cd-installer-rbac.yam
 run_upgrade true "" "validatingadmissionpolicybindings.admissionregistration.k8s.io/primus-safe-rbac-projection"
 expect "cd, binding not updatable: refused" refused
 expect "cd, binding not updatable: names it" grep -q 'validatingadmissionpolicybinding/primus-safe-rbac-projection' "$OUT/log"
+
+# 3b. A CRD exists but the deployment account cannot update it (a CRD added after cd-installer-rbac.yaml
+# was last applied): refused before any CRD is replaced, named, with the administrator steps.
+run_upgrade true "" "customresourcedefinitions.apiextensions.k8s.io/policies.amd.com"
+expect "cd, crd not updatable: refused" refused
+expect "cd, crd not updatable: names it" grep -q 'customresourcedefinition/policies.amd.com' "$OUT/log"
+expect "cd, crd not updatable: says what to do" grep -q 'cd-installer-rbac.yaml' "$OUT/log"
 
 # 4. Administrator upgrade: no preflight, cd-installer-rbac.yaml applied after the chart.
 run_upgrade false "clusterrole/primus-safe-resource-manager" ""
@@ -181,18 +190,11 @@ while read -r name; do
     grep -q "\"$name\"" "$SAFE_DIR/bootstrap/cd-installer-rbac.yaml"
 done <<< "$POLICIES"
 
-# 8. upgrade.sh prints the report of the policy migration Job with kubectl logs, which needs get on
-# pods/log in the namespace.
-role_grants() { # role_grants <resource> <verb>: the namespaced Role grants the verb on the resource
-  awk -v res="\"$1\"" -v verb="\"$2\"" '
-    /^kind:/ { role = ($2 == "Role") }
-    role && /resources:/ { hit = index($0, res) > 0; next }
-    role && hit && /verbs:/ { if (index($0, verb)) found = 1; hit = 0 }
-    END { exit !found }
-  ' "$SAFE_DIR/bootstrap/cd-installer-rbac.yaml"
-}
-expect "upgrade.sh: prints the policy migration report" grep -q 'logs "job/$job"' "$SAFE_DIR/bootstrap/upgrade.sh"
-expect "cd rbac: may read the logs of the policy migration Job" role_grants pods/log get
+# 8. Policies are migrated by hand: no upgrade starts the policy-migrate Job.
+run_upgrade false "" ""
+expect "admin: does not start the policy migration" bash -c '! grep -q policy-migrate "$1"' _ "$FAKE_LOG"
+run_upgrade true "" ""
+expect "cd: does not start the policy migration" bash -c '! grep -q policy-migrate "$1"' _ "$FAKE_LOG"
 
 echo
 if [[ $FAILS -eq 0 ]]; then
