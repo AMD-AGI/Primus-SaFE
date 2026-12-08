@@ -20,8 +20,10 @@ import (
 	ctrlruntime "sigs.k8s.io/controller-runtime"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	rmmetrics "github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/utils"
 )
 
@@ -65,6 +67,7 @@ func (r *WorkspaceReconciler) syncExternalWorkspace(ctx context.Context, workspa
 	if err != nil {
 		return err
 	}
+	rmmetrics.SetExternalBudget(workspace.Spec.Cluster, workspace.Name, budgetGPU(budget), time.Now())
 	if budget == nil {
 		message := fmt.Sprintf("no ResourceQuota %q in namespace %q on cluster %q; "+
 			"the workspace budget is treated as zero and nothing will be dispatched",
@@ -116,6 +119,23 @@ func readExternalBudget(ctx context.Context, clientSet kubernetes.Interface, nam
 		return nil, fmt.Errorf("failed to read ResourceQuota %s/%s: %w", namespace, v1.ExternalBudgetQuotaName, err)
 	}
 	return quotaHardToResources(quota.Spec.Hard), nil
+}
+
+// budgetGPU returns the GPUs a budget allows, summed over the GPU resources.
+func budgetGPU(budget corev1.ResourceList) int64 {
+	var total int64
+	for _, name := range []corev1.ResourceName{common.AmdGpu, common.NvidiaGpu} {
+		if q, ok := budget[name]; ok {
+			total += q.Value()
+		}
+	}
+	return total
+}
+
+// forgetExternalBudget removes the budget series of a workspace that is gone, being deleted,
+// or not external.
+func forgetExternalBudget(workspace string) {
+	rmmetrics.DeleteExternalBudgetSeries(workspace)
 }
 
 // quotaHardToResources maps a quota's spec.hard onto the resource names a workspace status

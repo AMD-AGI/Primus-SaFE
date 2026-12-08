@@ -253,6 +253,21 @@ var (
 		Name: "safe_external_node_lease_remaining_min_seconds",
 		Help: "Smallest remaining lease in seconds among the virtual kubelet nodes of an external workspace; negative once expired.",
 	}, []string{"cluster", "workspace"})
+
+	// ExternalBudgetGPU is the GPU limit of the budget quota of an external workspace, as
+	// state="hard". job-manager exports the running and waiting states of the same metric
+	// from its own process; the two never set the same state.
+	ExternalBudgetGPU = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_budget_gpu",
+		Help: "GPU limit of the budget quota of an external workspace, by state (hard).",
+	}, []string{"cluster", "workspace", "state"})
+
+	// ExternalBudgetSyncTimestamp is when the budget quota of an external workspace was last
+	// read. A quota that does not exist is a successful read of a zero budget.
+	ExternalBudgetSyncTimestamp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_budget_sync_timestamp_seconds",
+		Help: "Unix time of the last successful read of the budget quota of an external workspace.",
+	}, []string{"cluster", "workspace"})
 )
 
 // Values of the state label of safe_external_nodes.
@@ -309,6 +324,32 @@ func DeleteExternalNodeClusterSeries(cluster string) {
 	ExternalNodeLeaseRemainingMin.DeletePartialMatch(labels)
 }
 
+// BudgetHard is the value of the state label of safe_external_budget_gpu set here.
+const BudgetHard = "hard"
+
+// SetExternalBudget publishes the GPU limit of the budget quota of an external workspace and
+// the time it was read.
+func SetExternalBudget(cluster, workspace string, hardGPU int64, at time.Time) {
+	ExternalBudgetGPU.WithLabelValues(cluster, workspace, BudgetHard).Set(float64(hardGPU))
+	ExternalBudgetSyncTimestamp.WithLabelValues(cluster, workspace).Set(float64(at.Unix()))
+}
+
+// DeleteExternalBudgetSeries removes the budget series of a workspace that is gone or no
+// longer external, on any cluster.
+func DeleteExternalBudgetSeries(workspace string) {
+	labels := prometheus.Labels{"workspace": workspace}
+	ExternalBudgetGPU.DeletePartialMatch(labels)
+	ExternalBudgetSyncTimestamp.DeletePartialMatch(labels)
+}
+
+// DeleteClusterSeries removes every series of a data-plane cluster that is removed.
+func DeleteClusterSeries(cluster string) {
+	labels := prometheus.Labels{"cluster": cluster}
+	DeleteExternalNodeClusterSeries(cluster)
+	ExternalBudgetGPU.DeletePartialMatch(labels)
+	ExternalBudgetSyncTimestamp.DeletePartialMatch(labels)
+}
+
 func init() {
 	ctrlmetrics.Registry.MustRegister(
 		ClusterProvisionTotal,
@@ -347,5 +388,7 @@ func init() {
 		ExternalNodes,
 		ExternalNodeCRMismatch,
 		ExternalNodeLeaseRemainingMin,
+		ExternalBudgetGPU,
+		ExternalBudgetSyncTimestamp,
 	)
 }

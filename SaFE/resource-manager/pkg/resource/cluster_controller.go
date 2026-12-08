@@ -282,6 +282,9 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrlruntime.Reque
 	cluster := new(v1.Cluster)
 	err := r.Get(ctx, req.NamespacedName, cluster)
 	if err != nil {
+		if apierrors.IsNotFound(err) {
+			rmmetrics.DeleteClusterSeries(req.Name)
+		}
 		return ctrlruntime.Result{}, client.IgnoreNotFound(err)
 	}
 	if !cluster.GetDeletionTimestamp().IsZero() && v1.IsAdoptedCluster(cluster) {
@@ -421,6 +424,7 @@ func (r *ClusterReconciler) delete(ctx context.Context, cluster *v1.Cluster) err
 		klog.ErrorS(err, "failed to delete cluster clients", "cluster", cluster.Name)
 		// During deletion, if the client is not found, the error will be ignored.
 	}
+	rmmetrics.DeleteClusterSeries(cluster.Name)
 	if err := utils.RemoveFinalizer(ctx, r.Client, cluster, v1.ClusterFinalizer); err != nil {
 		klog.ErrorS(err, "failed to remove finalizer")
 		return err

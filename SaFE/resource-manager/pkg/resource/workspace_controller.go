@@ -376,8 +376,14 @@ func keepAlive(result ctrlruntime.Result) ctrlruntime.Result {
 func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrlruntime.Request) (ctrlruntime.Result, error) {
 	workspace := new(v1.Workspace)
 	if err := r.Get(ctx, req.NamespacedName, workspace); err != nil {
+		if apierrors.IsNotFound(err) {
+			forgetExternalBudget(req.Name)
+		}
 		// Nothing to keep alive: the object is gone, or the work queue is retrying the error.
 		return ctrlruntime.Result{}, client.IgnoreNotFound(err)
+	}
+	if !v1.IsExternalWorkspace(workspace) || !workspace.GetDeletionTimestamp().IsZero() {
+		forgetExternalBudget(workspace.Name)
 	}
 	if !workspace.GetDeletionTimestamp().IsZero() {
 		// Nor here: delete ends by removing the finalizer, so a successful pass is the last
