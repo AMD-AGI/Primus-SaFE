@@ -96,26 +96,32 @@
 
       <el-table-column label="Actions" width="120" fixed="right">
         <template #default="{ row }">
-          <el-tooltip :content="row.suite ? suiteManagedTip(row) : 'Delete'" placement="top">
-            <el-button
-              circle
-              size="default"
-              class="btn-danger-plain"
-              :icon="Delete"
-              :disabled="!!row.suite"
-              @click="onDelete(row)"
-            />
-          </el-tooltip>
-          <el-tooltip :content="row.suite ? suiteManagedTip(row) : 'Edit'" placement="top">
-            <el-button
-              circle
-              class="btn-primary-plain"
-              :icon="Edit"
-              size="default"
-              :disabled="!!row.suite"
-              @click="openDialog(row)"
-            />
-          </el-tooltip>
+          <div class="flex items-center gap-3">
+            <el-tooltip :content="row.suite ? suiteManagedTip(row) : 'Delete'" placement="top">
+              <span>
+                <el-button
+                  circle
+                  size="default"
+                  class="btn-danger-plain"
+                  :icon="Delete"
+                  :disabled="!!row.suite"
+                  @click="onDelete(row)"
+                />
+              </span>
+            </el-tooltip>
+            <el-tooltip :content="row.suite ? suiteManagedTip(row) : 'Edit'" placement="top">
+              <span>
+                <el-button
+                  circle
+                  class="btn-primary-plain"
+                  :icon="Edit"
+                  size="default"
+                  :disabled="!!row.suite"
+                  @click="openDialog(row)"
+                />
+              </span>
+            </el-tooltip>
+          </div>
         </template>
       </el-table-column>
     </el-table>
