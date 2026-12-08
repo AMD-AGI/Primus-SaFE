@@ -154,6 +154,31 @@ func TestDetectOutboundIP(t *testing.T) {
 	}
 }
 
+func TestNodeAddressPrefersNodeIP(t *testing.T) {
+	t.Setenv(NodeIPEnv, "192.0.2.7")
+	if got := nodeAddress("127.0.0.1:8085"); got != "192.0.2.7" {
+		t.Errorf("nodeAddress = %q, want NODE_IP", got)
+	}
+	g := &gateway{}
+	s, err := NewGRPCSink(serve(t, g), "node-a", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.PublishDevices(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.devices.GetNodeAddress() != "192.0.2.7" {
+		t.Errorf("reported node address = %q", g.devices.GetNodeAddress())
+	}
+	t.Setenv(NodeIPEnv, "")
+	if got := nodeAddress("127.0.0.1:8085"); got != "127.0.0.1" {
+		t.Errorf("nodeAddress without NODE_IP = %q, want the outbound address", got)
+	}
+}
+
 func TestLogSinkAcceptsEverything(t *testing.T) {
 	var s Sink = LogSink{}
 	ctx := context.Background()

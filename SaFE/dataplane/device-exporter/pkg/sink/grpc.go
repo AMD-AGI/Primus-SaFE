@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"time"
 
 	"google.golang.org/grpc"
@@ -49,6 +50,18 @@ func detectOutboundIP(endpoint string) string {
 	return ""
 }
 
+// NodeIPEnv names the node's IP. The DaemonSet sets it from status.hostIP: its pods are not on the host network, so
+// the outbound address would be the pod's. The systemd install on Slurm/Spur nodes leaves it unset and detects it.
+const NodeIPEnv = "NODE_IP"
+
+// nodeAddress is NODE_IP when set, else the outbound IP towards the gateway.
+func nodeAddress(endpoint string) string {
+	if ip := os.Getenv(NodeIPEnv); ip != "" {
+		return ip
+	}
+	return detectOutboundIP(endpoint)
+}
+
 // NewGRPCSink dials the telemetry-gateway device gRPC endpoint. The connection
 // is lazy (grpc.NewClient); the first RPC establishes it.
 func NewGRPCSink(endpoint, nodeName string, timeout time.Duration) (*GRPCSink, error) {
@@ -58,11 +71,11 @@ func NewGRPCSink(endpoint, nodeName string, timeout time.Duration) (*GRPCSink, e
 	if err != nil {
 		return nil, fmt.Errorf("dial telemetry-gateway %s: %w", endpoint, err)
 	}
-	addr := detectOutboundIP(endpoint)
+	addr := nodeAddress(endpoint)
 	if addr == "" {
 		slog.Warn("could not detect node outbound IP; scrape targets will fall back to node name", "node", nodeName)
 	} else {
-		slog.Info("detected node outbound IP for scrape targets", "node", nodeName, "address", addr)
+		slog.Info("node address for scrape targets", "node", nodeName, "address", addr)
 	}
 	return &GRPCSink{
 		conn:     conn,

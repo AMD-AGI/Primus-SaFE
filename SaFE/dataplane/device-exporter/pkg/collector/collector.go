@@ -210,8 +210,9 @@ func (c *Collector) snapshotMounts(ctx context.Context) {
 }
 
 func (c *Collector) refreshInventory(ctx context.Context) {
-	inv := collectInventory(c.executor, c.nodeName, c.cfg.DriByPath)
+	inv := collectInventory(ctx, c.executor, c.nodeName, c.cfg.DriByPath)
 	c.mu.Lock()
+	inv.keepFailedFrom(c.inventory)
 	c.inventory = inv
 	c.mu.Unlock()
 
@@ -229,8 +230,10 @@ func (c *Collector) snapshotBindings(ctx context.Context) {
 	}
 
 	if c.cfg.Mode == ModeDocker {
-		containers := collectContainers(ctx, c.docker, c.executor, inv, c.nodeName)
-		if err := c.sink.PublishContainers(ctx, containers); err != nil {
+		// A snapshot that could not be taken is not sent: the gateway would end every container missing from it.
+		if containers, err := collectContainers(ctx, c.docker, c.executor, inv, c.nodeName); err != nil {
+			slog.Error("container snapshot failed, not publishing it", "error", err)
+		} else if err := c.sink.PublishContainers(ctx, containers); err != nil {
 			slog.Error("failed to publish containers", "error", err)
 		}
 		if c.cfg.SpurPluginEnabled {
@@ -242,7 +245,11 @@ func (c *Collector) snapshotBindings(ctx context.Context) {
 		return
 	}
 
-	bindings := collectPodDevices(ctx, c.cri, inv, c.nodeName)
+	bindings, err := collectPodDevices(ctx, c.cri, inv, c.nodeName)
+	if err != nil {
+		slog.Error("pod-device snapshot failed, not publishing it", "error", err)
+		return
+	}
 	if err := c.sink.PublishPodDevices(ctx, bindings); err != nil {
 		slog.Error("failed to publish pod-device bindings", "error", err)
 	}

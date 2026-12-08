@@ -17,7 +17,7 @@ import (
 
 func TestCollectInventoryReadsGPUsAndRDMA(t *testing.T) {
 	byPath := fakeNode(t)
-	inv := collectInventory(NewCommandExecutor(), "node-a", byPath)
+	inv := collectInventory(context.Background(), NewCommandExecutor(), "node-a", byPath)
 
 	var got []string
 	for _, d := range inv.Devices {
@@ -48,11 +48,11 @@ func TestCollectInventoryReadsGPUsAndRDMA(t *testing.T) {
 
 func TestInventoryWithoutToolsIsEmpty(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	inv := collectInventory(NewCommandExecutor(), "node-a", t.TempDir())
+	inv := collectInventory(context.Background(), NewCommandExecutor(), "node-a", t.TempDir())
 	if len(inv.Devices) != 0 {
 		t.Errorf("devices = %+v, want none", inv.Devices)
 	}
-	if _, err := GetGPUStaticInfo(NewCommandExecutor()); err == nil {
+	if _, err := GetGPUStaticInfo(context.Background(), NewCommandExecutor()); err == nil {
 		t.Error("GetGPUStaticInfo succeeded without amd-smi")
 	}
 }
@@ -60,14 +60,17 @@ func TestInventoryWithoutToolsIsEmpty(t *testing.T) {
 func TestCollectPodDevicesBindsEachPodDeviceOnce(t *testing.T) {
 	byPath := fakeNode(t)
 	sock := serveCRI(t)
-	inv := collectInventory(NewCommandExecutor(), "node-a", byPath)
+	inv := collectInventory(context.Background(), NewCommandExecutor(), "node-a", byPath)
 	cri, err := NewCRIClient(context.Background(), sock)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cri.Close()
 
-	bindings := collectPodDevices(context.Background(), cri, inv, "node-a")
+	bindings, err := collectPodDevices(context.Background(), cri, inv, "node-a")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var got []string
 	for _, b := range bindings {
 		got = append(got, b.PodUID+" "+b.PodNamespace+"/"+b.PodName+" "+b.ContainerID+" "+b.DeviceType+"@"+b.Address)
@@ -85,8 +88,8 @@ func TestCollectPodDevicesWithoutARuntimeIsEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cri.Close()
-	if got := collectPodDevices(context.Background(), cri, &Inventory{}, "node-a"); got != nil {
-		t.Errorf("bindings = %+v, want none", got)
+	if got, err := collectPodDevices(context.Background(), cri, &Inventory{}, "node-a"); err == nil || got != nil {
+		t.Errorf("bindings = %+v, %v; want an error, since an empty list would end every binding", got, err)
 	}
 }
 
@@ -94,9 +97,12 @@ func TestCollectContainersAttributesGPUsAndJobs(t *testing.T) {
 	byPath := fakeNode(t)
 	sock := serveDocker(t)
 	ex := NewCommandExecutor()
-	inv := collectInventory(ex, "node-a", byPath)
+	inv := collectInventory(context.Background(), ex, "node-a", byPath)
 
-	got := collectContainers(context.Background(), newDockerClient(sock), ex, inv, "node-a")
+	got, err := collectContainers(context.Background(), newDockerClient(sock), ex, inv, "node-a")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 2 {
 		t.Fatalf("containers = %+v, want A and B", got)
 	}
@@ -113,8 +119,8 @@ func TestCollectContainersAttributesGPUsAndJobs(t *testing.T) {
 		t.Errorf("container B = %+v", b)
 	}
 
-	if got := collectContainers(context.Background(), newDockerClient(filepath.Join(t.TempDir(), "none.sock")), ex, inv, "node-a"); got != nil {
-		t.Errorf("containers without docker = %+v", got)
+	if got, err := collectContainers(context.Background(), newDockerClient(filepath.Join(t.TempDir(), "none.sock")), ex, inv, "node-a"); err == nil || got != nil {
+		t.Errorf("containers without docker = %+v, %v; want an error", got, err)
 	}
 }
 
@@ -225,10 +231,10 @@ func TestCommandExecutor(t *testing.T) {
 	if e.IsNsenterEnabled() || e.nsenterTarget != 7 {
 		t.Errorf("executor = %+v", e)
 	}
-	if out, err := e.Execute("sh", "-c", "echo hello"); err != nil || strings.TrimSpace(string(out)) != "hello" {
+	if out, err := e.Execute(context.Background(), "sh", "-c", "echo hello"); err != nil || strings.TrimSpace(string(out)) != "hello" {
 		t.Errorf("Execute = %q, %v", out, err)
 	}
-	if _, err := e.Execute("sh", "-c", "echo broken >&2; exit 3"); err == nil || !strings.Contains(err.Error(), "broken") {
+	if _, err := e.Execute(context.Background(), "sh", "-c", "echo broken >&2; exit 3"); err == nil || !strings.Contains(err.Error(), "broken") {
 		t.Errorf("a failing command returned %v", err)
 	}
 
@@ -237,7 +243,7 @@ func TestCommandExecutor(t *testing.T) {
 		t.Error("nsenter not enabled")
 	} else {
 		// Without the rights to enter PID 1's namespaces this fails; either way it must not hang or panic.
-		_, _ = e.Execute("true")
+		_, _ = e.Execute(context.Background(), "true")
 	}
 	t.Setenv("DEVICE_EXPORTER_USE_NSENTER", "auto")
 	e = NewCommandExecutor()
@@ -251,7 +257,7 @@ func TestGPUIndexToAddressSkipsOtherDevices(t *testing.T) {
 		t.Errorf("nil inventory = %v", got)
 	}
 	byPath := fakeNode(t)
-	got := gpuIndexToAddress(collectInventory(NewCommandExecutor(), "node-a", byPath))
+	got := gpuIndexToAddress(collectInventory(context.Background(), NewCommandExecutor(), "node-a", byPath))
 	if len(got) != 2 || got[0] != "0000:05:00.0" || got[1] != "0000:15:00.0" {
 		t.Errorf("gpuIndexToAddress = %v", got)
 	}

@@ -47,6 +47,11 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            # The pod is not on the host network; the gateway needs the node's address for scrape targets.
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
             # Bind where the port and the probe above say, so the three cannot
             # disagree about which port this is.
             - name: DEVICE_EXPORTER_PORT

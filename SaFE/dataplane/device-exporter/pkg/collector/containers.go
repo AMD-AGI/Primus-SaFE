@@ -7,6 +7,7 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strconv"
 
@@ -37,14 +38,18 @@ func gpuIndexToAddress(inv *Inventory) map[int]string {
 // collectContainers snapshots the node's Docker containers and, for GPU
 // containers, the physical device addresses their processes occupy. The node
 // reports facts only; telemetry-gateway correlates container -> job -> workload.
-func collectContainers(ctx context.Context, docker *dockerClient, executor *CommandExecutor, inv *Inventory, nodeName string) []model.Container {
+// A failed list, or a failed GPU occupancy on a GPU node, is an error: the
+// gateway takes the containers as the full set, with their addresses.
+func collectContainers(ctx context.Context, docker *dockerClient, executor *CommandExecutor, inv *Inventory, nodeName string) ([]model.Container, error) {
 	containers, err := docker.ListContainers(ctx)
 	if err != nil {
-		slog.Error("failed to list docker containers", "error", err)
-		return nil
+		return nil, fmt.Errorf("list docker containers: %w", err)
 	}
 
-	occByContainer := gpuOccupancyByContainer(executor, gpuIndexToAddress(inv))
+	occByContainer, err := gpuOccupancyByContainer(ctx, executor, gpuIndexToAddress(inv))
+	if err != nil {
+		return nil, err
+	}
 
 	out := make([]model.Container, 0, len(containers))
 	for _, c := range containers {
@@ -71,5 +76,5 @@ func collectContainers(ctx context.Context, docker *dockerClient, executor *Comm
 	}
 
 	slog.Debug("container snapshot complete", "containers", len(out))
-	return out
+	return out, nil
 }

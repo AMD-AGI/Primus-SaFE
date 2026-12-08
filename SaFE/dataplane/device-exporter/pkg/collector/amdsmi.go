@@ -6,6 +6,7 @@
 package collector
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -14,8 +15,8 @@ import (
 
 // GetGPUStaticInfo returns per-GPU static facts (BDF, serial, model, vram) from
 // `amd-smi static --json`.
-func GetGPUStaticInfo(executor *CommandExecutor) ([]model.GPUInfo, error) {
-	output, err := executor.Execute("amd-smi", "static", "--json")
+func GetGPUStaticInfo(ctx context.Context, executor *CommandExecutor) ([]model.GPUInfo, error) {
+	output, err := executor.Execute(ctx, "amd-smi", "static", "--json")
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute amd-smi static: %w", err)
 	}

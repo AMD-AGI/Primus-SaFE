@@ -7,13 +7,22 @@ package collector
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// commandTimeout bounds one external command. amd-smi can hang on a wedged GPU or a driver reset, and every
+// collection runs on one goroutine, so a command without a deadline would stop all of them while /health stays up.
+const commandTimeout = 30 * time.Second
+
+// commandWaitDelay is how long a killed command may hold its output pipes open, through a child it started.
+const commandWaitDelay = 5 * time.Second
 
 // CommandExecutor handles command execution with optional nsenter support.
 type CommandExecutor struct {
@@ -70,8 +79,10 @@ func (e *CommandExecutor) detectContainerEnvironment() bool {
 	return false
 }
 
-// Execute runs a command, optionally wrapped in nsenter.
-func (e *CommandExecutor) Execute(cmdName string, args ...string) ([]byte, error) {
+// Execute runs a command, optionally wrapped in nsenter. It is killed when ctx ends or after commandTimeout.
+func (e *CommandExecutor) Execute(ctx context.Context, cmdName string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
 	var cmd *exec.Cmd
 	if e.useNsenter {
 		nsenterArgs := []string{
@@ -80,15 +91,19 @@ func (e *CommandExecutor) Execute(cmdName string, args ...string) ([]byte, error
 			cmdName,
 		}
 		nsenterArgs = append(nsenterArgs, args...)
-		cmd = exec.Command("nsenter", nsenterArgs...)
+		cmd = exec.CommandContext(ctx, "nsenter", nsenterArgs...)
 	} else {
-		cmd = exec.Command(cmdName, args...)
+		cmd = exec.CommandContext(ctx, cmdName, args...)
 	}
+	cmd.WaitDelay = commandWaitDelay
 
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("command %s stopped: %w, stderr: %s", cmdName, ctx.Err(), errBuf.String())
+		}
 		return nil, fmt.Errorf("command failed: %w, stderr: %s", err, errBuf.String())
 	}
 	return outBuf.Bytes(), nil

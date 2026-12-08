@@ -6,6 +6,7 @@
 package collector
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -22,8 +23,8 @@ var (
 )
 
 // GetRDMADevices lists RDMA devices via `rdma dev show -j`.
-func GetRDMADevices(executor *CommandExecutor) ([]model.RDMADevice, error) {
-	output, err := executor.Execute("rdma", "dev", "show", "-j")
+func GetRDMADevices(ctx context.Context, executor *CommandExecutor) ([]model.RDMADevice, error) {
+	output, err := executor.Execute(ctx, "rdma", "dev", "show", "-j")
 	if err != nil {
 		return nil, fmt.Errorf("failed to run rdma dev show: %w", err)
 	}

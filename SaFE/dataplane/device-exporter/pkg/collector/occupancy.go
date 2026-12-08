@@ -7,8 +7,9 @@ package collector
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
-	"log/slog"
+	"fmt"
 	"os"
 	"regexp"
 	"sort"
@@ -64,26 +65,27 @@ type containerOccupancy struct {
 
 // gpuOccupancyByContainer maps container id -> occupancy by intersecting the
 // GPU-using pids reported by amd-smi with each pid's docker cgroup. gpuAddr
-// resolves an amd-smi GPU index to its BDF (from the device inventory).
-func gpuOccupancyByContainer(executor *CommandExecutor, gpuAddr map[int]string) map[string]*containerOccupancy {
+// resolves an amd-smi GPU index to its BDF (from the device inventory). A node
+// without GPUs has no occupancy, and amd-smi is not run there.
+func gpuOccupancyByContainer(ctx context.Context, executor *CommandExecutor, gpuAddr map[int]string) (map[string]*containerOccupancy, error) {
 	out := map[string]*containerOccupancy{}
+	if len(gpuAddr) == 0 {
+		return out, nil
+	}
 
-	raw, err := executor.Execute("amd-smi", "process", "--json")
+	raw, err := executor.Execute(ctx, "amd-smi", "process", "--json")
 	if err != nil {
-		slog.Debug("amd-smi process unavailable, no GPU occupancy", "error", err)
-		return out
+		return nil, fmt.Errorf("amd-smi process: %w", err)
 	}
 
 	jsonStr := model.ExtractJSON(string(raw))
 	if jsonStr == "" {
-		slog.Debug("no JSON array found in amd-smi process output")
-		return out
+		return nil, fmt.Errorf("no JSON array found in amd-smi process output")
 	}
 
 	var entries []amdSmiProcEntry
 	if err := json.Unmarshal([]byte(jsonStr), &entries); err != nil {
-		slog.Debug("failed to parse amd-smi process json", "error", err)
-		return out
+		return nil, fmt.Errorf("parse amd-smi process json: %w", err)
 	}
 
 	for _, e := range entries {
@@ -111,7 +113,7 @@ func gpuOccupancyByContainer(executor *CommandExecutor, gpuAddr map[int]string) 
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // containerAndJobOfPID reads /proc/<pid>/cgroup and extracts the docker

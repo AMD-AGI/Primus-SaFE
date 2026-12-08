@@ -28,7 +28,7 @@ type dockerContainer struct {
 	PID   int64
 	// GPU is true when the container mounts /dev/kfd (an AMD GPU container).
 	GPU bool
-	// InspectJSON is the full, unparsed `docker inspect` response body.
+	// InspectJSON is the `docker inspect` response body with the values of Config.Env removed (see redactInspect).
 	InspectJSON string
 }
 
@@ -143,6 +143,32 @@ func (c *dockerClient) inspect(ctx context.Context, id string) (dockerContainer,
 		State:       raw.State.Status,
 		PID:         raw.State.Pid,
 		GPU:         gpu,
-		InspectJSON: string(body),
+		InspectJSON: redactInspect(body),
 	}, nil
+}
+
+// redactInspect keeps only the names of a container's environment variables. Jobs get their tokens and passwords as
+// environment variables, and the inspect body is stored as it is in the gateway's database.
+func redactInspect(body []byte) string {
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return "null"
+	}
+	if cfg, ok := doc["Config"].(map[string]any); ok {
+		if env, ok := cfg["Env"].([]any); ok {
+			names := make([]any, 0, len(env))
+			for _, e := range env {
+				if s, ok := e.(string); ok {
+					name, _, _ := strings.Cut(s, "=")
+					names = append(names, name)
+				}
+			}
+			cfg["Env"] = names
+		}
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return "null"
+	}
+	return string(out)
 }

@@ -96,18 +96,27 @@ func fakeNode(t *testing.T) string {
 	return byPath
 }
 
-// fakeRuntime is a CRI RuntimeService serving a fixed set of containers.
+// fakeRuntime is a CRI RuntimeService serving a fixed set of containers. listErr fails the list; statusErr fails the
+// status of the containers it names.
 type fakeRuntime struct {
 	runtimeapi.UnimplementedRuntimeServiceServer
 	containers []*runtimeapi.Container
 	statuses   map[string]*runtimeapi.ContainerStatusResponse
+	listErr    error
+	statusErr  map[string]error
 }
 
 func (f *fakeRuntime) ListContainers(context.Context, *runtimeapi.ListContainersRequest) (*runtimeapi.ListContainersResponse, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	return &runtimeapi.ListContainersResponse{Containers: f.containers}, nil
 }
 
 func (f *fakeRuntime) ContainerStatus(_ context.Context, req *runtimeapi.ContainerStatusRequest) (*runtimeapi.ContainerStatusResponse, error) {
+	if err := f.statusErr[req.ContainerId]; err != nil {
+		return nil, err
+	}
 	if s, ok := f.statuses[req.ContainerId]; ok {
 		return s, nil
 	}
@@ -130,6 +139,11 @@ func podContainer(podUID string, devices ...string) *runtimeapi.ContainerStatusR
 // serveCRI serves a pod whose two containers share card1, plus containers the collector must skip.
 func serveCRI(t *testing.T) string {
 	t.Helper()
+	return serveRuntime(t, criRuntime())
+}
+
+// criRuntime is the runtime serveCRI serves, for a test to break before serving it.
+func criRuntime() *fakeRuntime {
 	rt := &fakeRuntime{statuses: map[string]*runtimeapi.ContainerStatusResponse{
 		"c1": podContainer("pod-1", "/dev/dri/card1", "/dev/infiniband/uverbs3", "/dev/null"),
 		"c2": podContainer("pod-1", "/dev/dri/renderD128"),
@@ -142,6 +156,11 @@ func serveCRI(t *testing.T) string {
 	for _, id := range []string{"c1", "c2", "c3", "c4", "c5", "c6", "c7", "gone"} {
 		rt.containers = append(rt.containers, &runtimeapi.Container{Id: id})
 	}
+	return rt
+}
+
+func serveRuntime(t *testing.T, rt *fakeRuntime) string {
+	t.Helper()
 	sock := filepath.Join(t.TempDir(), "cri.sock")
 	lis, err := net.Listen("unix", sock)
 	if err != nil {
@@ -166,7 +185,7 @@ func serveDocker(t *testing.T) string {
 		switch id {
 		case containerA:
 			_, _ = w.Write([]byte(`{"Id":"` + containerA + `","Name":"/train","State":{"Status":"running","Pid":4242},
-				"Config":{"Image":"train:1"},"HostConfig":{"Devices":[{"PathOnHost":"/dev/kfd"}]}}`))
+				"Config":{"Image":"train:1","Env":["HF_TOKEN=hf_secret","PATH=/usr/bin","EMPTY="]},"HostConfig":{"Devices":[{"PathOnHost":"/dev/kfd"}]}}`))
 		case containerB:
 			_, _ = w.Write([]byte(`{"Id":"` + containerB + `","Name":"/etl","State":{"Status":"running","Pid":5151},
 				"Config":{"Image":"etl:1"},"HostConfig":{"Devices":[]}}`))

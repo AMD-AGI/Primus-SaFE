@@ -8,10 +8,13 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/device-exporter/pkg/model"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 // containerInfo is the JSON shape of the CRI verbose status "info" blob; we only
@@ -24,11 +27,11 @@ type containerInfo struct {
 // them to stable device addresses via the inventory. The result is deduplicated
 // per (pod_uid, address): a pod that mounts the same device into multiple
 // containers yields a single binding (first container wins).
-func collectPodDevices(ctx context.Context, cri *CRIClient, inv *Inventory, nodeName string) []model.PodDevice {
+// A failed list is an error, not an empty node: the gateway takes the bindings as the full set.
+func collectPodDevices(ctx context.Context, cri *CRIClient, inv *Inventory, nodeName string) ([]model.PodDevice, error) {
 	containers, err := cri.ListContainers(ctx)
 	if err != nil {
-		slog.Error("failed to list containers", "error", err)
-		return nil
+		return nil, fmt.Errorf("list containers: %w", err)
 	}
 
 	seen := map[string]struct{}{} // pod_uid + "|" + address
@@ -36,9 +39,12 @@ func collectPodDevices(ctx context.Context, cri *CRIClient, inv *Inventory, node
 
 	for _, ctr := range containers {
 		status, err := cri.ContainerStatus(ctx, ctr.GetId())
-		if err != nil {
-			slog.Debug("failed to get container status", "container", ctr.GetId(), "error", err)
+		if grpcstatus.Code(err) == codes.NotFound {
+			// Removed between the list and the status.
 			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("status of container %s: %w", ctr.GetId(), err)
 		}
 		st := status.GetStatus()
 		if st == nil {
@@ -86,5 +92,5 @@ func collectPodDevices(ctx context.Context, cri *CRIClient, inv *Inventory, node
 	}
 
 	slog.Debug("pod device snapshot complete", "bindings", len(bindings))
-	return bindings
+	return bindings, nil
 }

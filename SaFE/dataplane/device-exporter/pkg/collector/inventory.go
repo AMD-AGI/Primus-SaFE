@@ -6,6 +6,7 @@
 package collector
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -32,6 +33,8 @@ type Inventory struct {
 	// pathIndex maps a host device path (e.g. /dev/dri/card1,
 	// /dev/infiniband/uverbs3) to the device it belongs to.
 	pathIndex map[string]devMatch
+	// failed holds the device types whose collection failed this time.
+	failed map[string]bool
 }
 
 // Match resolves a container device path to a device address + type.
@@ -43,20 +46,51 @@ func (inv *Inventory) Match(devPath string) (devMatch, bool) {
 // collectInventory builds a fresh device inventory from amd-smi static,
 // /dev/dri/by-path and `rdma dev show`. GPU failures and RDMA failures are
 // independent: a node may have only one device class.
-func collectInventory(executor *CommandExecutor, nodeName, driByPath string) *Inventory {
-	inv := &Inventory{pathIndex: map[string]devMatch{}}
+func collectInventory(ctx context.Context, executor *CommandExecutor, nodeName, driByPath string) *Inventory {
+	inv := &Inventory{pathIndex: map[string]devMatch{}, failed: map[string]bool{}}
 
-	collectGPUInventory(inv, executor, nodeName, driByPath)
-	collectRDMAInventory(inv, executor, nodeName)
+	if err := collectGPUInventory(ctx, inv, executor, nodeName, driByPath); err != nil {
+		slog.Debug("amd-smi static unavailable, skipping GPU inventory", "error", err)
+		inv.failed[deviceTypeGPU] = true
+	}
+	if err := collectRDMAInventory(ctx, inv, executor, nodeName); err != nil {
+		slog.Debug("rdma dev show unavailable, skipping RDMA inventory", "error", err)
+		inv.failed[deviceTypeRDMA] = true
+	}
 
 	return inv
 }
 
-func collectGPUInventory(inv *Inventory, executor *CommandExecutor, nodeName, driByPath string) {
-	gpus, err := GetGPUStaticInfo(executor)
-	if err != nil {
-		slog.Debug("amd-smi static unavailable, skipping GPU inventory", "error", err)
+// keepFailedFrom takes the devices of the types that failed this time from the previous inventory. The gateway
+// takes every report as the full set, so a single failed amd-smi run would otherwise drop the node's GPUs, and every
+// binding to them, until the next inventory.
+func (inv *Inventory) keepFailedFrom(prev *Inventory) {
+	if prev == nil {
 		return
+	}
+	for t := range inv.failed {
+		kept := 0
+		for _, d := range prev.Devices {
+			if d.DeviceType == t {
+				inv.Devices = append(inv.Devices, d)
+				kept++
+			}
+		}
+		for path, m := range prev.pathIndex {
+			if m.DeviceType == t {
+				inv.pathIndex[path] = m
+			}
+		}
+		if kept > 0 {
+			slog.Warn("device collection failed, keeping the previous devices", "type", t, "devices", kept)
+		}
+	}
+}
+
+func collectGPUInventory(ctx context.Context, inv *Inventory, executor *CommandExecutor, nodeName, driByPath string) error {
+	gpus, err := GetGPUStaticInfo(ctx, executor)
+	if err != nil {
+		return err
 	}
 	driMap := loadDriDevices(driByPath)
 
@@ -98,13 +132,13 @@ func collectGPUInventory(inv *Inventory, executor *CommandExecutor, nodeName, dr
 			slog.Warn("no /dev/dri entry for GPU BDF; pod binding will miss it", "bdf", bdf)
 		}
 	}
+	return nil
 }
 
-func collectRDMAInventory(inv *Inventory, executor *CommandExecutor, nodeName string) {
-	rdmas, err := GetRDMADevices(executor)
+func collectRDMAInventory(ctx context.Context, inv *Inventory, executor *CommandExecutor, nodeName string) error {
+	rdmas, err := GetRDMADevices(ctx, executor)
 	if err != nil {
-		slog.Debug("rdma dev show unavailable, skipping RDMA inventory", "error", err)
-		return
+		return err
 	}
 
 	addrByIfname := make(map[string]string, len(rdmas))
@@ -139,6 +173,7 @@ func collectRDMAInventory(inv *Inventory, executor *CommandExecutor, nodeName st
 		}
 		inv.pathIndex["/dev/infiniband/uverbs"+idx] = devMatch{Address: addr, DeviceType: deviceTypeRDMA}
 	}
+	return nil
 }
 
 // nodeNameFromEnv resolves the node name from NODE_NAME or the hostname.

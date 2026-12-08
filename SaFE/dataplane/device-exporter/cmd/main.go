@@ -73,8 +73,9 @@ func main() {
 
 	go func() {
 		if err := c.Start(ctx); err != nil {
+			// Exit so the kubelet restarts the pod: the HTTP server would keep it ready while nothing is collected.
 			slog.Error("collector stopped with error", "error", err)
-			cancel()
+			os.Exit(1)
 		}
 	}()
 
