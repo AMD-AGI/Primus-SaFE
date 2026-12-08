@@ -1,0 +1,88 @@
+# Checks the dataplane services and charts moved in from Robust, and publishes the changed charts
+# under SaFE/charts/dataplane to Docker Hub once they reach main.
+name: Dataplane
+
+on:
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CHART_REGISTRY: oci://registry-1.docker.io/primussafe
+
+jobs:
+  checks:
+    name: Dataplane source checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: No dependency on Primus-Robust-Internal
+        run: bash SaFE/hack/check-no-robust-imports.sh
+
+      - name: No internal cluster, host or address in dataplane code and charts
+        run: bash SaFE/hack/check-dataplane-internal-info.sh
+
+  charts:
+    name: Dataplane charts
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # A new branch is compared with its merge base on main, a later push with the previous head;
+      # a manual run takes every chart.
+      - name: Find changed charts
+        id: changed
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            CHANGED=$(ls -d SaFE/charts/dataplane/*/ 2>/dev/null || true)
+          else
+            BEFORE="${{ github.event.before }}"
+            if [[ -z "$BEFORE" || "$BEFORE" == 0000000000000000000000000000000000000000 ]]; then
+              BEFORE=$(git merge-base origin/main "${{ github.sha }}")
+            fi
+            CHANGED=$(git diff --name-only "$BEFORE" "${{ github.sha }}" -- SaFE/charts/dataplane \
+              | awk -F/ 'NF > 4 { print $1"/"$2"/"$3"/"$4 }' | sort -u)
+          fi
+          CHARTS=""
+          for dir in $CHANGED; do
+            dir=${dir%/}
+            [[ -f "$dir/Chart.yaml" ]] && CHARTS+="$dir "
+          done
+          echo "Changed charts: ${CHARTS:-none}"
+          echo "charts=${CHARTS% }" >> $GITHUB_OUTPUT
+
+      - name: Login to Docker Hub
+        if: steps.changed.outputs.charts != ''
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+        run: |
+          if [[ -n "$DOCKER_USERNAME" ]]; then
+            echo "$DOCKER_PASSWORD" | helm registry login registry-1.docker.io -u "$DOCKER_USERNAME" --password-stdin
+          fi
+
+      # helm is on the runner image. A pushed change must come with a version that is not published.
+      - name: Lint charts
+        if: steps.changed.outputs.charts != '' && github.ref != 'refs/heads/main'
+        env:
+          REQUIRE_NEW_VERSION: ${{ github.event_name == 'push' }}
+        run: bash SaFE/hack/dataplane-charts.sh lint ${{ steps.changed.outputs.charts }}
+
+      - name: Publish charts
+        if: steps.changed.outputs.charts != '' && github.ref == 'refs/heads/main'
+        run: bash SaFE/hack/dataplane-charts.sh publish ${{ steps.changed.outputs.charts }}
