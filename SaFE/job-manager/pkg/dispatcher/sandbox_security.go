@@ -109,7 +109,7 @@ func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Worklo
 		seccompPath); err != nil {
 		return err
 	}
-	egress, err := setEgressSidecar(obj, workload, resourceSpec, onVirtualKubelet, privileged)
+	egress, err := setEgressSidecar(obj, workload, resourceSpec, onVirtualKubelet)
 	if err != nil {
 		return err
 	}
@@ -122,13 +122,13 @@ func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Worklo
 }
 
 // setEgressSidecar adds the egress sidecar after envd-injector, and points the containers'
-// envd at it, when the Workload carries egressControlAnnotation, the Sandbox is neither
-// privileged nor on a virtual-kubelet node, and the Pod has envd-injector, whose image
-// the sidecar runs, the session identity volume and the Router public key. The sidecar
-// mounts no volume another container can write. Otherwise it removes both.
-// It reports whether the sidecar is present.
+// envd at it, when the Workload carries egressControlAnnotation, the Sandbox is not on a
+// virtual-kubelet node, and the Pod has envd-injector, whose image the sidecar runs, the
+// session identity volume and the Router public key. The sidecar mounts no volume another
+// container can write. In a privileged Sandbox every container, the sidecar included, runs
+// privileged. Otherwise it removes both. It reports whether the sidecar is present.
 func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
-	resourceSpec *v1.ResourceSpec, onVirtualKubelet, privileged bool) (bool, error) {
+	resourceSpec *v1.ResourceSpec, onVirtualKubelet bool) (bool, error) {
 	initPath := podSpecPath(workload, resourceSpec, "initContainers")
 	inits, _, err := jobutils.NestedSlice(obj.Object, initPath)
 	if err != nil {
@@ -153,7 +153,7 @@ func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
 		kept = append(kept, item)
 	}
 	want := v1.GetAnnotation(workload, egressControlAnnotation) == v1.TrueStr &&
-		!onVirtualKubelet && !privileged && injector >= 0 && publicKey != "" &&
+		!onVirtualKubelet && injector >= 0 && publicKey != "" &&
 		hasNamedItem(volumes, sessionIdentityVolume)
 	if want {
 		image, _ := kept[injector].(map[string]interface{})["image"].(string)

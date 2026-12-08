@@ -493,8 +493,8 @@ func TestSandboxPodSecurityExternalSyncKeepsVirtualKubeletPosture(t *testing.T) 
 // envd-injector: only that init container adds NET_ADMIN and NET_RAW, it mounts only the
 // session identity, it trusts the Router key from the Secret whatever key the Workload
 // brought, and the containers carry its address. The result is stable across passes, and
-// the sidecar and address go away with the annotation. Privileged and virtual-kubelet
-// Sandboxes get neither.
+// the sidecar and address go away with the annotation. A privileged Sandbox gets both,
+// with the sidecar privileged like its other containers; a virtual-kubelet Sandbox gets neither.
 func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
 	commonconfig.SetValue("sandbox.namespace", "agent-sandbox")
 	commonconfig.SetValue("sandbox.secret", "router-identity")
@@ -559,16 +559,26 @@ func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
 		assert.Assert(t, !has, "%s keeps the sidecar address", name)
 	}
 
-	for name, mutate := range map[string]func(*v1.Workload){
-		"privileged": func(w *v1.Workload) { v1.SetAnnotation(w, v1.WorkloadPrivilegedAnnotation, v1.TrueStr) },
-		"external":   externalSandbox,
-	} {
-		t.Run(name, func(t *testing.T) {
-			r, w := agentSandboxFixture(t, func(w *v1.Workload) { annotate(w); mutate(w) })
-			obj, err := r.generateK8sObject(context.Background(), w, clientSets)
-			assert.NilError(t, err)
-			_, has := podItems(t, obj, "initContainers")[egressSidecarName]
-			assert.Assert(t, !has, "a %s Sandbox gets the egress sidecar", name)
+	t.Run("privileged", func(t *testing.T) {
+		r, w := agentSandboxFixture(t, func(w *v1.Workload) {
+			annotate(w)
+			v1.SetAnnotation(w, v1.WorkloadPrivilegedAnnotation, v1.TrueStr)
 		})
-	}
+		obj, err := r.generateK8sObject(context.Background(), w, clientSets)
+		assert.NilError(t, err)
+		sidecar, has := podItems(t, obj, "initContainers")[egressSidecarName]
+		assert.Assert(t, has, "a privileged Sandbox has no egress sidecar")
+		sc := sidecar["securityContext"].(map[string]interface{})
+		assert.Equal(t, sc["privileged"], true)
+		for name, c := range podItems(t, obj, "containers") {
+			assert.Equal(t, envByName(c["env"].([]interface{}))[egressSidecarEnvName]["value"], egressSidecarAddr, name)
+		}
+	})
+	t.Run("external", func(t *testing.T) {
+		r, w := agentSandboxFixture(t, func(w *v1.Workload) { annotate(w); externalSandbox(w) })
+		obj, err := r.generateK8sObject(context.Background(), w, clientSets)
+		assert.NilError(t, err)
+		_, has := podItems(t, obj, "initContainers")[egressSidecarName]
+		assert.Assert(t, !has, "a virtual-kubelet Sandbox gets the egress sidecar")
+	})
 }
