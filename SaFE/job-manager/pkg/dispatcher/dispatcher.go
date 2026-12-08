@@ -492,7 +492,7 @@ func (r *DispatcherReconciler) generateK8sObject(ctx context.Context,
 		return nil, err
 	}
 
-	result, err := r.getWorkloadTemplate(ctx, adminWorkload, workspace)
+	result, err := r.getWorkloadTemplate(ctx, adminWorkload)
 	if err != nil {
 		klog.Error(err.Error())
 		return nil, commonerrors.NewInternalError(err.Error())
@@ -580,9 +580,10 @@ func setK8sObjectMeta(result *unstructured.Unstructured, adminWorkload *v1.Workl
 }
 
 // getWorkloadTemplate retrieves the workload template configuration based on its version and kind.
-// A GithubRunner template loses its Docker sidecar parts when the workspace does not enable Docker.
+// A GithubRunner template loses its Docker sidecar parts unless the workload was authorized for Docker
+// or the cluster default enables it.
 func (r *DispatcherReconciler) getWorkloadTemplate(ctx context.Context,
-	adminWorkload *v1.Workload, workspace *v1.Workspace) (*unstructured.Unstructured, error) {
+	adminWorkload *v1.Workload) (*unstructured.Unstructured, error) {
 	templateConfig, err := commonworkload.GetWorkloadTemplate(ctx, r.Client, adminWorkload.ToSchemaGVK(), v1.GetClusterId(adminWorkload))
 	if err != nil {
 		return nil, err
@@ -596,7 +597,7 @@ func (r *DispatcherReconciler) getWorkloadTemplate(ctx context.Context,
 		return nil, fmt.Errorf("failed to parse template: %v", err.Error())
 	}
 	if commonworkload.IsCICDGithubRunner(adminWorkload) &&
-		!commonworkload.IsGithubRunnerDockerEnabled(workspace, templateConfig) {
+		!commonworkload.IsGithubRunnerDockerEnabled(adminWorkload, templateConfig) {
 		if err = removeGithubRunnerDocker(template); err != nil {
 			return nil, fmt.Errorf("failed to remove docker from template: %v", err.Error())
 		}

@@ -247,6 +247,20 @@ describe('GithubRunner create payload', () => {
     })
     expect(payload).not.toHaveProperty('proxyAuth')
   })
+
+  it('sends dockerEnabled only when it is on', () => {
+    const options = {
+      workspace: 'control-plan-hyperloom',
+      githubAuth: { type: 'registration_token' as const, token: 'token' },
+    }
+    expect(buildGithubRunnerCreatePayload(baseForm({ dockerEnabled: true }), options)).toMatchObject({
+      dockerEnabled: true,
+    })
+    expect(buildGithubRunnerCreatePayload(baseForm({ dockerEnabled: false }), options)).not.toHaveProperty(
+      'dockerEnabled',
+    )
+    expect(buildGithubRunnerCreatePayload(baseForm(), options)).not.toHaveProperty('dockerEnabled')
+  })
 })
 
 describe('GithubRunner edit payload', () => {

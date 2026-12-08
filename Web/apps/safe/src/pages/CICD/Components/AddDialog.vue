@@ -140,6 +140,15 @@
                 />
               </el-form-item>
             </template>
+            <el-form-item v-if="!isEdit" label="Docker">
+              <el-checkbox v-model="form.dockerEnabled">
+                Enable Docker in the runner pod (privileged)
+              </el-checkbox>
+              <el-text class="block" size="small" type="info">
+                Runs a privileged Docker daemon sidecar for this runner. It needs the
+                workload/privileged grant in the workspace.
+              </el-text>
+            </el-form-item>
           </template>
         </div>
 
@@ -547,6 +556,7 @@ const initialForm = () => ({
   isTolerateAll: true,
   secretIds: [] as string[],
   forceHostNetwork: false,
+  dockerEnabled: false,
   envList: [{ key: '', value: '' }] as { key: string; value: string }[],
 })
 const form = reactive({ ...initialForm() })
@@ -658,6 +668,11 @@ const rules: Record<string, FormItemRule[]> = reactive({
   proxyPassword: [{ validator: proxyFieldValidator('proxyPassword'), trigger: 'blur' }],
 })
 
+const DOCKER_RISK_MESSAGE =
+  'The Docker daemon sidecar runs as a privileged container in the runner pod. ' +
+  'GitHub workflow code in this runner can use it to gain root access to the node and reach other workloads on it. ' +
+  'Enable it only for repositories and workflows you fully trust.'
+
 // A GithubRunner sends its image, resources and env as the plain backend fields, so it
 // shares nothing with the AutoscalingRunnerSet payload beyond the workload basics.
 const submitGithubRunner = async () => {
@@ -669,6 +684,14 @@ const submitGithubRunner = async () => {
     const res = await getWorkloadDetail(props.wlid)
     await editWorkload(props.wlid, buildGithubRunnerEditPayload(runnerForm, res.env) as any)
     return true
+  }
+
+  if (runnerForm.dockerEnabled) {
+    await ElMessageBox.confirm(DOCKER_RISK_MESSAGE, 'Enable Docker for this runner?', {
+      type: 'warning',
+      confirmButtonText: 'Enable Docker',
+      cancelButtonText: 'Cancel',
+    })
   }
 
   const payload = buildGithubRunnerCreatePayload(runnerForm, {

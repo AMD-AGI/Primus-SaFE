@@ -55,9 +55,6 @@ type CreateWorkspaceRequest struct {
 	Teams []v1.WorkspaceTeam `json:"teams,omitempty"`
 	// Whether users may request direct access: closed (default) or approval. approval needs a system administrator
 	AccessPolicy v1.WorkspaceAccessPolicy `json:"accessPolicy,omitempty"`
-	// Whether the hosted GitHub runners (GithubRunner) of this workspace run a Docker daemon sidecar.
-	// Unset follows the cluster default (cicd.docker_enabled).
-	CICDDockerEnabled *bool `json:"cicdDockerEnabled,omitempty"`
 }
 
 type CreateWorkspaceResponse struct {
@@ -125,9 +122,6 @@ type WorkspaceResponseItem struct {
 	Teams []v1.WorkspaceTeam `json:"teams,omitempty"`
 	// Whether users may request direct access: closed (default) or approval
 	AccessPolicy v1.WorkspaceAccessPolicy `json:"accessPolicy,omitempty"`
-	// Whether the hosted GitHub runners (GithubRunner) of this workspace run a Docker daemon sidecar.
-	// It is the workspace setting when set, otherwise the cluster default (cicd.docker_enabled).
-	CICDDockerEnabled bool `json:"cicdDockerEnabled"`
 }
 
 type GetWorkspaceResponse struct {
@@ -177,9 +171,6 @@ type PatchWorkspaceRequest struct {
 	Teams *[]v1.WorkspaceTeam `json:"teams,omitempty"`
 	// Whether users may request direct access. System administrators only
 	AccessPolicy *v1.WorkspaceAccessPolicy `json:"accessPolicy,omitempty"`
-	// Whether the hosted GitHub runners (GithubRunner) of this workspace run a Docker daemon sidecar.
-	// It applies to runners created or dispatched after the change.
-	CICDDockerEnabled *bool `json:"cicdDockerEnabled,omitempty"`
 }
 
 type WorkspaceEntry struct {

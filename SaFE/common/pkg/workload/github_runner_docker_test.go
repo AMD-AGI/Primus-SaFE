@@ -11,7 +11,6 @@ import (
 	"gotest.tools/assert"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
@@ -24,26 +23,30 @@ func TestIsGithubRunnerDockerEnabled(t *testing.T) {
 		}
 		return cm
 	}
-	workspace := func(setting *bool) *v1.Workspace {
-		return &v1.Workspace{Spec: v1.WorkspaceSpec{CICDDockerEnabled: setting}}
+	workload := func(authorized bool) *v1.Workload {
+		w := &v1.Workload{}
+		if authorized {
+			v1.SetAnnotation(w, v1.WorkloadCICDDockerAnnotation, v1.TrueStr)
+		}
+		return w
 	}
 	tests := []struct {
-		name      string
-		workspace *v1.Workspace
-		template  *corev1.ConfigMap
-		want      bool
+		name     string
+		workload *v1.Workload
+		template *corev1.ConfigMap
+		want     bool
 	}{
-		{"unset follows true", workspace(nil), template("true"), true},
-		{"unset follows false", workspace(nil), template("false"), false},
-		{"unset without annotation is off", workspace(nil), template(""), false},
-		{"unset without template is off", workspace(nil), nil, false},
-		{"nil workspace follows the template", nil, template("true"), true},
-		{"workspace on wins", workspace(ptr.To(true)), template("false"), true},
-		{"workspace off wins", workspace(ptr.To(false)), template("true"), false},
+		{"default on", workload(false), template("true"), true},
+		{"default off", workload(false), template("false"), false},
+		{"no annotation is off", workload(false), template(""), false},
+		{"no template is off", workload(false), nil, false},
+		{"authorized wins over default off", workload(true), template("false"), true},
+		{"authorized without template", workload(true), nil, true},
+		{"nil workload follows the template", nil, template("true"), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, IsGithubRunnerDockerEnabled(tt.workspace, tt.template), tt.want)
+			assert.Equal(t, IsGithubRunnerDockerEnabled(tt.workload, tt.template), tt.want)
 		})
 	}
 }

@@ -48,6 +48,9 @@ type CreateWorkloadRequest struct {
 	Preheat bool `json:"preheat,omitempty"`
 	// Whether to run the workload in privileged mode. Creating one requires the workload/privileged grant.
 	Privileged bool `json:"privileged,omitempty"`
+	// Whether a GithubRunner runs the Docker sidecar, which is privileged. Creating one requires the
+	// workload/privileged grant. Not allowed for other kinds.
+	DockerEnabled bool `json:"dockerEnabled,omitempty"`
 	// The workload will be created using that specific user ID and name. This field is only accessible to administrators.
 	UserEntity *UserEntity `json:"userEntity,omitempty"`
 	// Whether to use the workspace storage for workload. default true

@@ -234,6 +234,8 @@ export interface SubmitWorkloadRequest {
   stickyNodes?: boolean | string[]
   nodesAffinity?: 'required' | 'preferred'
   privileged?: boolean
+  // GithubRunner only: run the privileged Docker sidecar. Needs the workload/privileged grant.
+  dockerEnabled?: boolean
   useWorkspaceStorage?: boolean
 }
 

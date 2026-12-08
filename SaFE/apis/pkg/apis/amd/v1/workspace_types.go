@@ -92,9 +92,6 @@ type WorkspaceSpec struct {
 	Teams []WorkspaceTeam `json:"teams,omitempty"`
 	// Whether users may request direct access: closed (default) or approval
 	AccessPolicy WorkspaceAccessPolicy `json:"accessPolicy,omitempty"`
-	// Whether the hosted GitHub runners (GithubRunner) of this workspace run a Docker daemon sidecar.
-	// Unset follows the cluster default (cicd.docker_enabled).
-	CICDDockerEnabled *bool `json:"cicdDockerEnabled,omitempty"`
 }
 
 // WorkspaceTeamRole is the role the members of a team hold in a workspace.

@@ -72,9 +72,6 @@
       <el-descriptions-item label="enablePreempt">{{
         detailData.enablePreempt
       }}</el-descriptions-item>
-      <el-descriptions-item v-if="detailData.scopes?.includes('CICD')" label="cicdDockerEnabled">{{
-        !!detailData.cicdDockerEnabled
-      }}</el-descriptions-item>
       <el-descriptions-item label="external">{{ detailData.external }}</el-descriptions-item>
 
       <el-descriptions-item :span="3">

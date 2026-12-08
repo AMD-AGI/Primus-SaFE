@@ -120,7 +120,8 @@ cicd:
   github_runner_image: "ghcr.io/actions/actions-runner:2.328.0"
   github_runner_dind_image: "docker:28.3.3-dind"
   # Run a Docker daemon sidecar in the hosted GitHub runner pod, shared with the runner for steps that start containers.
-  # It is the default of every workspace; a workspace overrides it with spec.cicdDockerEnabled
+  # It is the default of every hosted runner; a user with the workload/privileged grant can also turn it on
+  # for one runner with dockerEnabled in the create request. The sidecar runs privileged
   docker_enabled: false
   # Proxy bypass list added to the proxy settings of every CI/CD workload, for hosts such as package mirrors
   # and internal registries. In-cluster targets are always bypassed.

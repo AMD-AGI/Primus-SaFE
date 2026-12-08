@@ -154,6 +154,7 @@ func TestAdminWorkloadDropsGrantsOfAnotherOwner(t *testing.T) {
 	v1.SetAnnotation(local, v1.WorkloadHostPathAuthzAnnotation, v1.TrueStr)
 	v1.SetAnnotation(local, v1.WorkloadPrivilegedVolumesAuthzAnnotation, v1.TrueStr)
 	v1.SetAnnotation(local, v1.WorkloadCICDPrivilegedAuthzAnnotation, v1.TrueStr)
+	v1.SetAnnotation(local, v1.WorkloadCICDDockerAnnotation, v1.TrueStr)
 	v1.SetAnnotation(local, v1.WorkloadRuntimeExtendedByAnnotation, "local-id")
 
 	mapped := AdminWorkload(local, globalUser("global-id", "Wei, Lei"))

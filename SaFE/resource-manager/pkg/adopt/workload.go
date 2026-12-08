@@ -33,6 +33,7 @@ var grantAnnotations = []string{
 	v1.WorkloadHostPathAuthzAnnotation,
 	v1.WorkloadPrivilegedVolumesAuthzAnnotation,
 	v1.WorkloadCICDPrivilegedAuthzAnnotation,
+	v1.WorkloadCICDDockerAnnotation,
 	v1.WorkloadRuntimeExtendedByAnnotation,
 }
 

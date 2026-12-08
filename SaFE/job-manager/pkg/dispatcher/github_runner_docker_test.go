@@ -13,7 +13,6 @@ import (
 	"gotest.tools/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -97,22 +96,21 @@ func containsName(names []string, name string) bool {
 	return false
 }
 
-func TestGithubRunnerDockerFollowsWorkspace(t *testing.T) {
+func TestGithubRunnerDockerFollowsWorkload(t *testing.T) {
 	tests := []struct {
 		name           string
 		templateDocker string
-		workspace      *bool
+		authorized     bool
 		wantDocker     bool
 	}{
-		{"cluster default on", "true", nil, true},
-		{"cluster default off", "false", nil, false},
-		{"workspace enables over default off", "false", ptr.To(true), true},
-		{"workspace disables over default on", "true", ptr.To(false), false},
+		{"cluster default on", "true", false, true},
+		{"cluster default off", "false", false, false},
+		{"authorized workload over default off", "false", true, true},
+		{"authorized workload with default on", "true", true, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			workspace := jobutils.TestWorkspaceData.DeepCopy()
-			workspace.Spec.CICDDockerEnabled = tt.workspace
 			workload := jobutils.TestWorkloadData.DeepCopy()
 			workload.Spec.Kind = common.CICDGithubRunnerKind
 			workload.Spec.GroupVersionKind = v1.GroupVersionKind{Version: "v1", Kind: common.CICDGithubRunnerKind}
@@ -121,6 +119,9 @@ func TestGithubRunnerDockerFollowsWorkspace(t *testing.T) {
 			workload.Spec.Env[common.GithubConfigUrl] = "https://github.com/test/repo"
 			v1.SetAnnotation(workload, v1.GithubSecretIdAnnotation, "runner-secret")
 			v1.SetAnnotation(workload, v1.UseWorkspaceStorageAnnotation, v1.TrueStr)
+			if tt.authorized {
+				v1.SetAnnotation(workload, v1.WorkloadCICDDockerAnnotation, v1.TrueStr)
+			}
 
 			configmap, err := parseConfigmap(strings.ReplaceAll(githubRunnerDockerTemplate, "DOCKER_DEFAULT", tt.templateDocker))
 			assert.NilError(t, err)

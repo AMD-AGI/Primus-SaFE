@@ -300,25 +300,6 @@
                 />
               </el-form-item>
             </el-col>
-            <el-col v-if="selectedScopes.includes('CICD')" :span="12">
-              <el-form-item label-width="150px">
-                <template #label>
-                  <span>CICD Docker</span>
-                  <el-tooltip
-                    content="Run a privileged Docker daemon sidecar in hosted GitHub runner pods of this workspace. Applies to runners created after the change. Only system administrators can change it."
-                    placement="top"
-                  >
-                    <el-icon class="ml-1"><InfoFilled /></el-icon>
-                  </el-tooltip>
-                </template>
-                <el-select v-if="!isEdit" v-model="cicdDockerMode" :disabled="!canSetCicdDocker" style="width: 100%">
-                  <el-option label="Cluster default" value="default" />
-                  <el-option label="Enabled" value="on" />
-                  <el-option label="Disabled" value="off" />
-                </el-select>
-                <el-switch v-else v-model="form.cicdDockerEnabled" :disabled="!canSetCicdDocker" />
-              </el-form-item>
-            </el-col>
           </el-row>
         </div>
 
@@ -502,8 +483,7 @@ import {
   SCOPES_KEYS,
 } from '@/services'
 import { getUserDataList } from '@/services/login'
-import { type FormInstance, type FormRules, ElMessage, ElMessageBox } from 'element-plus'
-import { useUserStore } from '@/stores/user'
+import { type FormInstance, type FormRules, ElMessage } from 'element-plus'
 import { InfoFilled } from '@element-plus/icons-vue'
 import { useClusterStore } from '@/stores/cluster'
 import { useTeams } from '@/composables/useTeams'
@@ -534,7 +514,6 @@ const initialForm = reactive({
   replica: undefined as number | undefined,
   queuePolicy: 'fifo' as QueuePolicy,
   enablePreempt: false,
-  cicdDockerEnabled: false,
   external: false,
   isDefault: false,
   managers: [],
@@ -645,26 +624,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
 
     const lowUtilization = buildLowUtilization(form.lowUtilization, lowUtilConfiguredScopes.value)
 
-    const { managers, teams, cicdDockerEnabled, ...payload } = form
-    // Sent only when the CICD scope is selected and the value is set explicitly or changed,
-    // so an untouched workspace keeps following the cluster default
-    const cicdDockerPayload = !selectedScopes.value.includes('CICD')
-      ? {}
-      : isEdit.value
-        ? cicdDockerEnabled !== cicdDockerBaseline.value
-          ? { cicdDockerEnabled }
-          : {}
-        : cicdDockerMode.value !== 'default'
-          ? { cicdDockerEnabled: cicdDockerMode.value === 'on' }
-          : {}
-
-    if ((cicdDockerPayload as { cicdDockerEnabled?: boolean }).cicdDockerEnabled === true) {
-      await ElMessageBox.confirm(CICD_DOCKER_RISK_MESSAGE, 'Enable Docker for this workspace?', {
-        type: 'warning',
-        confirmButtonText: 'Enable Docker',
-        cancelButtonText: 'Cancel',
-      })
-    }
+    const { managers, teams, ...payload } = form
 
     if (!isEdit.value) {
       // A team id is a DNS-1123 label; teams are bound with the member role here
@@ -675,7 +635,6 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
       }
       await addWorkspace({
         ...payload,
-        ...cicdDockerPayload,
         ...(teams.length ? { teams: teams.map((name) => ({ name, role: 'member' as const })) } : {}),
         volumes: volumesPayload,
         idleTime,
@@ -683,12 +642,11 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
       })
       ElMessage({ message: 'Create successful', type: 'success' })
     } else {
-      const { name: _n, lowUtilization: _l, teams: _t, cicdDockerEnabled: _c, ...payload } = form
+      const { name: _n, lowUtilization: _l, teams: _t, ...payload } = form
       if (!props.wsid) return
       const lowUtilTouched = JSON.stringify(form.lowUtilization) !== lowUtilBaseline.value
       await editWorkspace(props.wsid, {
         ...payload,
-        ...cicdDockerPayload,
         volumes: volumesPayload,
         idleTime,
         ...(lowUtilTouched ? { lowUtilization } : {}),
@@ -743,8 +701,6 @@ const setInitialFormValues = async () => {
   form.replica = res.targetNodeCount
   form.queuePolicy = res.queuePolicy
   form.enablePreempt = res.enablePreempt
-  form.cicdDockerEnabled = !!res.cicdDockerEnabled
-  cicdDockerBaseline.value = form.cicdDockerEnabled
   form.external = !!res.external
   form.isDefault = res.isDefault
   form.managers = res.managers?.map((v: any) => v.id)
@@ -857,7 +813,6 @@ const onOpen = async () => {
   } else {
     ruleFormRef.value?.resetFields()
     Object.assign(form, initialForm)
-    cicdDockerMode.value = 'default'
     form.teams = []
     initSelectOptions()
     loadTeams()
@@ -883,16 +838,6 @@ const removeIdleTimeScope = (scope: string) => {
 
 // The loaded policies, to leave them out of an edit that did not change them
 const lowUtilBaseline = ref('')
-// The switch value loaded in edit mode, and the choice made on create
-const userStore = useUserStore()
-// Only system administrators may change the privileged Docker sidecar of a workspace
-const canSetCicdDocker = computed(() => userStore.isManager)
-const CICD_DOCKER_RISK_MESSAGE =
-  'The Docker daemon sidecar runs as a privileged container in every hosted GitHub runner pod of this workspace. ' +
-  'GitHub workflow code in these runners can use it to gain root access to the node and reach other workloads on it. ' +
-  'Enable it only for a workspace whose repositories and workflows are fully trusted.'
-const cicdDockerBaseline = ref(false)
-const cicdDockerMode = ref<'default' | 'on' | 'off'>('default')
 const lowUtilConfiguredScopes = computed(() =>
   selectedScopes.value.filter((s) => s in form.lowUtilization),
 )

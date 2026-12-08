@@ -373,6 +373,11 @@ const (
 	// apiserver drops every primus-safe annotation a request carries, and the check removes the mark
 	// before it decides.
 	WorkloadCICDPrivilegedAuthzAnnotation = WorkloadPrefix + "cicd.privileged.authorized"
+	// Set by the apiserver for a GithubRunner whose create request asks for the Docker sidecar, which runs
+	// privileged. The create check requires the workload/privileged grant for every workload that carries
+	// it, and the dispatcher then keeps the sidecar. Requests cannot set it directly: the apiserver drops
+	// every primus-safe annotation a request carries, and the webhook refuses a change to it.
+	WorkloadCICDDockerAnnotation = WorkloadPrefix + "cicd.docker"
 	// Set by the apiserver when a system administrator created the workload with userDirMounts false.
 	// An external workload with it mounts its hostPath volumes whole and refuses subPath entries, even
 	// when external_execution.user_dir_mounts is on. Requests cannot set it: the apiserver drops every

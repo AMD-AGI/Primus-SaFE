@@ -57,6 +57,8 @@ export interface GithubRunnerForm {
   forceHostNetwork: boolean
   excludedNodes: string[]
   secretIds: string[]
+  // Run the privileged Docker sidecar (docker in pod). Sent only when true, on create.
+  dockerEnabled?: boolean
   resource: GithubRunnerResourceForm
   // Extra container env. Managed keys are ignored. Absent means "leave stored env alone".
   extraEnv?: Record<string, string>
@@ -89,6 +91,7 @@ export interface GithubRunnerCreatePayload {
   maxRetry: number
   isTolerateAll: boolean
   forceHostNetwork: boolean
+  dockerEnabled?: true
   description?: string
   excludedNodes?: string[]
   secrets?: Array<{ id: string }>
@@ -282,6 +285,7 @@ export function buildGithubRunnerCreatePayload(
     maxRetry: form.maxRetry,
     isTolerateAll: form.isTolerateAll,
     forceHostNetwork: form.forceHostNetwork,
+    ...(form.dockerEnabled ? { dockerEnabled: true as const } : {}),
     ...(description ? { description } : {}),
     ...(excludedNodes.length ? { excludedNodes } : {}),
     ...(secrets.length ? { secrets } : {}),

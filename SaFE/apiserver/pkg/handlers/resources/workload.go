@@ -255,6 +255,13 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 		}
 		v1.SetAnnotation(workload, v1.WorkloadCICDPrivilegedAuthzAnnotation, v1.TrueStr)
 	}
+	if v1.GetAnnotation(workload, v1.WorkloadCICDDockerAnnotation) == v1.TrueStr {
+		if err = h.authWorkloadDocker(c, workload, v1.CreateVerb, requestUser, roles); err != nil {
+			klog.ErrorS(err, "failed to auth workload docker",
+				"workload", workload.Name, "user", c.GetString(common.UserName))
+			return nil, err
+		}
+	}
 	if err = h.authWorkloadStorage(c, workload, requestUser, roles); err != nil {
 		klog.ErrorS(err, "failed to auth workload storage", "workload", workload.Name,
 			"hostpath", workload.Spec.Hostpath, "user", c.GetString(common.UserName))
@@ -740,6 +747,12 @@ func (h *Handler) authWorkloadUpdate(c *gin.Context, adminWorkload *v1.Workload,
 			return nil, err
 		}
 	}
+	// A change to a workload that runs the privileged Docker sidecar takes the grant its creation took.
+	if v1.GetAnnotation(adminWorkload, v1.WorkloadCICDDockerAnnotation) == v1.TrueStr {
+		if err = h.authWorkloadDocker(c, adminWorkload, v1.UpdateVerb, requestUser, roles); err != nil {
+			return nil, err
+		}
+	}
 	// A change to a CI/CD workload whose template runs privileged containers takes the grant its
 	// creation took.
 	if commonworkload.HasPrivilegedTemplate(adminWorkload) {
@@ -917,6 +930,20 @@ func (h *Handler) runtimeCeiling(ctx context.Context, workload *v1.Workload) (in
 func (h *Handler) authWorkloadPrivileged(c *gin.Context, workload *v1.Workload, verb v1.RoleVerb,
 	requestUser *v1.User, roles []*v1.Role) error {
 	return h.authWorkloadAction(c, workload, verb, authority.WorkloadPrivilegedKind, requestUser, roles)
+}
+
+// authWorkloadDocker checks the workload/privileged grant in the workload's workspace for a
+// GithubRunner that runs the privileged Docker sidecar. Among the built-in roles important-user,
+// workspace-admin (in the workspaces it manages) and system-admin hold it.
+func (h *Handler) authWorkloadDocker(c *gin.Context, workload *v1.Workload, verb v1.RoleVerb,
+	requestUser *v1.User, roles []*v1.Role) error {
+	err := h.authWorkloadAction(c, workload, verb, authority.WorkloadPrivilegedKind, requestUser, roles)
+	if err != nil && apierrors.IsForbidden(err) {
+		return commonerrors.NewForbidden(fmt.Sprintf("the Docker sidecar of a %s runs privileged; to %s one "+
+			"in workspace %s requires the %s grant in the workspace", workload.SpecKind(), verb,
+			workload.Spec.Workspace, authority.WorkloadPrivilegedKind))
+	}
+	return err
 }
 
 // authWorkloadCICDPrivileged checks the workload/cicd-privileged grant in the workload's workspace for
@@ -1340,6 +1367,13 @@ func (h *Handler) generateWorkload(ctx context.Context,
 	}
 	if req.Privileged {
 		v1.SetAnnotation(workload, v1.WorkloadPrivilegedAnnotation, v1.TrueStr)
+	}
+	if req.DockerEnabled {
+		if !commonworkload.IsCICDGithubRunner(workload) {
+			return nil, commonerrors.NewBadRequest("dockerEnabled applies only to " + common.CICDGithubRunnerKind + " workloads")
+		}
+		// Kept only if authWorkloadDocker finds the workload/privileged grant behind the request.
+		v1.SetAnnotation(workload, v1.WorkloadCICDDockerAnnotation, v1.TrueStr)
 	}
 	if req.UseWorkspaceStorage != nil {
 		v1.SetAnnotation(workload, v1.UseWorkspaceStorageAnnotation, strconv.FormatBool(*req.UseWorkspaceStorage))

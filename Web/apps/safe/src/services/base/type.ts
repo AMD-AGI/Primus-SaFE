@@ -23,7 +23,6 @@ export interface WorkspaceItem {
   gpuProduct?: string
   volumes?: WorkspaceVolume[]
   external?: boolean
-  cicdDockerEnabled?: boolean
 }
 
 export const SCOPES_KEYS = ['Train', 'Infer', 'Authoring', 'CICD', 'Ray', 'Sandbox'] as const

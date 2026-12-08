@@ -31,8 +31,8 @@ metadata:
   annotations:
     # The main container name should match the configuration defined in the template below
     primus-safe.main.container: runner
-    # Docker default of this cluster. The dispatcher keeps the Docker sidecar parts below for a workspace
-    # that enables Docker (or inherits true here) and removes them otherwise.
+    # Docker default of this cluster. The dispatcher keeps the Docker sidecar parts below for a workload
+    # that asks for Docker (or when this is true) and removes them otherwise.
     primus-safe.cicd.docker-enabled: {{ $dockerDefault | quote }}
     meta.helm.sh/release-name: {{ .Release.Name }}
     meta.helm.sh/release-namespace: {{ .Release.Namespace }}

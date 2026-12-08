@@ -3498,11 +3498,6 @@ func (in *WorkspaceSpec) DeepCopyInto(out *WorkspaceSpec) {
 		*out = make([]WorkspaceTeam, len(*in))
 		copy(*out, *in)
 	}
-	if in.CICDDockerEnabled != nil {
-		in, out := &in.CICDDockerEnabled, &out.CICDDockerEnabled
-		*out = new(bool)
-		**out = **in
-	}
 	return
 }
 

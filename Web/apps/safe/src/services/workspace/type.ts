@@ -84,7 +84,6 @@ export interface BaseSubmitWsData {
   replica?: number
   queuePolicy?: QueuePolicy
   enablePreempt?: boolean
-  cicdDockerEnabled?: boolean
   external?: boolean
   isDefault?: boolean
   managers?: string[]
