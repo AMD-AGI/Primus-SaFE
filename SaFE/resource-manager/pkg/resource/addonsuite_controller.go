@@ -263,7 +263,7 @@ func (r *AddonSuiteController) ensureTemplates(ctx context.Context, suite *v1.Ad
 			URL:                  svc.Chart.URL,
 			Version:              svc.Chart.Version,
 			Description:          fmt.Sprintf("%s of AddonSuite %s", svc.Name, suite.Name),
-			HelmDefaultNamespace: suite.Spec.TargetNamespace(),
+			HelmDefaultNamespace: suite.Spec.ServiceNamespace(svc),
 		}
 		existing := &v1.AddonTemplate{}
 		err := r.Get(ctx, types.NamespacedName{Name: name}, existing)

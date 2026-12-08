@@ -84,7 +84,7 @@ func (v *AddonValidator) checkSuiteNames(ctx context.Context, addon *v1.Addon) e
 		for j := range suite.Spec.Services {
 			service := &suite.Spec.Services[j]
 			sameName := v1.SuiteAddonName(cluster, suite.Name, service.Name) == addon.Name
-			sameRelease := release != "" && release == v1.SuiteRelease(cluster, suite.Spec.TargetNamespace(), service.Name) &&
+			sameRelease := release != "" && release == v1.SuiteRelease(cluster, suite.Spec.ServiceNamespace(service), service.Name) &&
 				suite.Spec.EnabledOn(service, cluster)
 			if !sameName && !sameRelease {
 				continue
@@ -101,7 +101,7 @@ func (v *AddonValidator) checkSuiteNames(ctx context.Context, addon *v1.Addon) e
 					"Addon %s is the name AddonSuite %s generates for service %s on cluster %s", addon.Name, suite.Name, service.Name, cluster))
 			}
 			return commonerrors.NewBadRequest(fmt.Sprintf("Addon %s would drive helm release %s/%s on cluster %s, which AddonSuite %s installs",
-				addon.Name, suite.Spec.TargetNamespace(), service.Name, cluster, suite.Name))
+				addon.Name, suite.Spec.ServiceNamespace(service), service.Name, cluster, suite.Name))
 		}
 	}
 	return nil

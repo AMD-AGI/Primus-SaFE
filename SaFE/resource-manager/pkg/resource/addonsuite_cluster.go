@@ -122,9 +122,9 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 					return v1.SuiteClusterStatus{}, err
 				}
 			}
-			if by := held[v1.SuiteRelease(cluster.Name, spec.TargetNamespace(), name)]; by != "" {
+			if by := held[v1.SuiteRelease(cluster.Name, spec.ServiceNamespace(svc), name)]; by != "" {
 				s.fail(v1.SuiteServiceReleaseConflict, fmt.Sprintf("helm release %s/%s is driven by Addon %s; the suite does not install over it",
-					spec.TargetNamespace(), name, by), now)
+					spec.ServiceNamespace(svc), name, by), now)
 				continue
 			}
 			s.action = actionCreate
@@ -285,7 +285,7 @@ func (r *AddonSuiteController) evaluate(ctx context.Context, spec *v1.AddonSuite
 		s.wait(reason, timeout, now)
 		return
 	}
-	ok, reason, err := r.prober.probe(ctx, cluster, spec.TargetNamespace(), s.svc.Name, targets)
+	ok, reason, err := r.prober.probe(ctx, cluster, spec.ServiceNamespace(s.svc), s.svc.Name, targets)
 	if err != nil {
 		reason = "cannot read the cluster: " + err.Error()
 	}
@@ -400,7 +400,7 @@ func (r *AddonSuiteController) apply(ctx context.Context, suite *v1.AddonSuite, 
 		patch := client.MergeFrom(s.addon.DeepCopy())
 		h := s.addon.Spec.AddonSource.HelmRepository
 		if h == nil {
-			h = &v1.HelmRepository{ReleaseName: s.svc.Name, Namespace: suite.Spec.TargetNamespace()}
+			h = &v1.HelmRepository{ReleaseName: s.svc.Name, Namespace: suite.Spec.ServiceNamespace(s.svc)}
 			s.addon.Spec.AddonSource.HelmRepository = h
 		}
 		h.Template = &corev1.ObjectReference{Kind: v1.AddOnTemplateKind, APIVersion: v1.SchemeGroupVersion.String(), Name: s.template}
@@ -413,7 +413,7 @@ func (r *AddonSuiteController) apply(ctx context.Context, suite *v1.AddonSuite, 
 			Cluster: &corev1.ObjectReference{Kind: v1.ClusterKind, APIVersion: v1.SchemeGroupVersion.String(), Name: cluster.Name, UID: cluster.UID},
 			AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{
 				ReleaseName: s.svc.Name,
-				Namespace:   suite.Spec.TargetNamespace(),
+				Namespace:   suite.Spec.ServiceNamespace(s.svc),
 				Values:      s.values,
 				PlainHTTP:   s.svc.Chart.PlainHTTP,
 				Template:    &corev1.ObjectReference{Kind: v1.AddOnTemplateKind, APIVersion: v1.SchemeGroupVersion.String(), Name: s.template},

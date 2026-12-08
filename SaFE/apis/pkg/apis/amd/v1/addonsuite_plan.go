@@ -19,6 +19,14 @@ func (s *AddonSuiteSpec) TargetNamespace() string {
 	return DefaultDataplaneNamespace
 }
 
+// ServiceNamespace is the namespace of a service's release: its own namespace, or the suite's.
+func (s *AddonSuiteSpec) ServiceNamespace(service *SuiteService) string {
+	if service != nil && service.Namespace != "" {
+		return service.Namespace
+	}
+	return s.TargetNamespace()
+}
+
 // SuiteRelease names the helm release of a service on a cluster: <cluster>/<namespace>/<release>.
 func SuiteRelease(cluster, namespace, release string) string {
 	return cluster + "/" + namespace + "/" + release

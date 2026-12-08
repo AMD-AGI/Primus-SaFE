@@ -43,7 +43,9 @@ type AddonSuiteResponse struct {
 }
 
 type AddonSuiteService struct {
-	Name      string          `json:"name"`
+	Name string `json:"name"`
+	// Namespace of the service's release: its own, or the suite's.
+	Namespace string          `json:"namespace"`
 	Chart     AddonSuiteChart `json:"chart"`
 	DependsOn []string        `json:"dependsOn"`
 	Enabled   bool            `json:"enabled"`

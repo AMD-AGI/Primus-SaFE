@@ -127,13 +127,22 @@ func (r *AddonController) guaranteeHelmAddon(ctx context.Context, addon *v1.Addo
 		}
 		originalAddon := client.MergeFrom(addon.DeepCopy())
 		// While an adopted cluster is released, its helm releases stay installed; a cluster that is gone
-		// has nothing left to uninstall.
-		if !clusterGone && !v1.IsReleasingAdoptedCluster(cluster) {
+		// has nothing left to uninstall; and a release being handed over to another Addon stays.
+		handover := v1.GetAnnotation(addon, v1.AddonKeepReleaseAnnotation) == v1.TrueStr
+		switch {
+		case clusterGone || v1.IsReleasingAdoptedCluster(cluster):
+		case handover:
+			klog.Infof("addon %s is deleted with %s, so its helm release %s stays installed",
+				addon.Name, v1.AddonKeepReleaseAnnotation, commonutils.AddonRelease(addon))
+		default:
 			if err := r.helmUninstall(ctx, addon); err != nil {
 				return err
 			}
 		}
-		r.cleanupRobustGrafanaDatasources(ctx, addon)
+		// A release that stays still serves the datasources.
+		if !handover {
+			r.cleanupRobustGrafanaDatasources(ctx, addon)
+		}
 		addon.Status.Phase = v1.AddonDeleted
 		err := r.Status().Patch(ctx, addon, originalAddon)
 		if err != nil {

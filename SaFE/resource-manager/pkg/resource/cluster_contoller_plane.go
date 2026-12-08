@@ -36,6 +36,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	rmmetrics "github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/secure"
@@ -1263,6 +1264,7 @@ func (r *ClusterReconciler) guaranteeDefaultAddon(ctx context.Context, cluster *
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("list addon templates failed %+v", err)
 	}
+	var held map[string]string
 	for _, template := range templates.Items {
 		if isDefaultAddonSkipped(&template, cluster.Name) {
 			continue
@@ -1276,6 +1278,17 @@ func (r *ClusterReconciler) guaranteeDefaultAddon(ctx context.Context, cluster *
 				namespace := template.Spec.HelmDefaultNamespace
 				if namespace == "" {
 					namespace = "default"
+				}
+				if held == nil {
+					if held, err = clusterReleases(ctx, r.Client, cluster); err != nil {
+						return reconcile.Result{}, err
+					}
+				}
+				// The release was handed over, such as to an AddonSuite; two Addons on one release would upgrade
+				// it back and forth, and the webhook refuses an Addon on a suite's release.
+				if by := held[v1.SuiteRelease(cluster.Name, namespace, component)]; by != "" {
+					klog.V(4).Infof("default addon %s is not created: %s holds its release", name, by)
+					continue
 				}
 				addon = &v1.Addon{
 					TypeMeta: metav1.TypeMeta{},
@@ -1358,6 +1371,58 @@ func (r *ClusterReconciler) guaranteeDefaultAddon(ctx context.Context, cluster *
 		}
 	}
 	return reconcile.Result{}, nil
+}
+
+// clusterReleases returns the helm releases on a cluster that its Addons drive or that the AddonSuites selecting it
+// install, by release, with who holds each. A suite counts before it has created its Addon, so that a release handed
+// over to it is not taken back in between.
+func clusterReleases(ctx context.Context, c client.Client, cluster *v1.Cluster) (map[string]string, error) {
+	addons := &v1.AddonList{}
+	if err := c.List(ctx, addons); err != nil {
+		return nil, fmt.Errorf("list addons failed %+v", err)
+	}
+	held := map[string]string{}
+	for i := range addons.Items {
+		addon := &addons.Items[i]
+		if addon.Spec.Cluster == nil || addon.Spec.Cluster.Name != cluster.Name {
+			continue
+		}
+		if release := commonutils.AddonRelease(addon); release != "" {
+			held[release] = "Addon " + addon.Name
+		}
+	}
+	suites := &v1.AddonSuiteList{}
+	if err := c.List(ctx, suites); err != nil {
+		return nil, fmt.Errorf("list addon suites failed %+v", err)
+	}
+	for i := range suites.Items {
+		suite := &suites.Items[i]
+		if !suiteSelects(&suite.Spec.Clusters, cluster) {
+			continue
+		}
+		for j := range suite.Spec.Services {
+			s := &suite.Spec.Services[j]
+			release := v1.SuiteRelease(cluster.Name, suite.Spec.ServiceNamespace(s), s.Name)
+			if _, ok := held[release]; !ok && suite.Spec.EnabledOn(s, cluster.Name) {
+				held[release] = "AddonSuite " + suite.Name
+			}
+		}
+	}
+	return held, nil
+}
+
+// suiteSelects reports whether a suite's cluster selector selects the cluster.
+func suiteSelects(sel *v1.SuiteClusterSelector, cluster *v1.Cluster) bool {
+	if sel.Selector == nil {
+		for _, name := range sel.Names {
+			if name == cluster.Name {
+				return true
+			}
+		}
+		return false
+	}
+	selector, err := metav1.LabelSelectorAsSelector(sel.Selector)
+	return err == nil && selector.Matches(labels.Set(cluster.Labels))
 }
 
 // isDefaultAddonSkipped reports whether the template lists the cluster in its default skip annotation.

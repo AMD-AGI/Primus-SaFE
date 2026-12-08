@@ -209,6 +209,7 @@ func cvtToAddonSuiteResponse(suite *v1.AddonSuite, cluster string) view.AddonSui
 		s := &suite.Spec.Services[i]
 		result.Services = append(result.Services, view.AddonSuiteService{
 			Name:      s.Name,
+			Namespace: suite.Spec.ServiceNamespace(s),
 			Chart:     view.AddonSuiteChart{URL: s.Chart.URL, Version: s.Chart.Version},
 			DependsOn: append([]string{}, s.DependsOn...),
 			Enabled:   s.IsEnabled(),

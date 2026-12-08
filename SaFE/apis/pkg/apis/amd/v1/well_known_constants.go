@@ -447,6 +447,9 @@ const (
 	AddonDefaultSkipClustersAnnotation = AddonPrefix + "default.skip-clusters"
 	// Marks an Addon whose chart was already installed in an adopted cluster by another release.
 	AddonPreinstalledAnnotation = AddonPrefix + "preinstalled"
+	// Set to "true" on an Addon before deleting it to leave its helm release installed, so that another Addon, such
+	// as one of an AddonSuite, can take the release over.
+	AddonKeepReleaseAnnotation = AddonPrefix + "keep-release"
 	// Set on the AddonTemplates and Addons an AddonSuite generates: the suite and the service they belong to.
 	AddonSuiteLabel   = AddonPrefix + "suite"
 	AddonServiceLabel = AddonPrefix + "service"

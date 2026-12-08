@@ -104,6 +104,15 @@ const (
 // AddonTemplates and Addons that take a name the suite generates. Uninstalling a service keeps its persistent
 // volumes unless the annotation primus-safe.addon.suite.purge-data names it.
 //
+// A service whose release already exists on a cluster, driven by no other Addon, is taken over as it is: helm refuses
+// to install the name again, the Addon records the deployed release, and helm runs only once the service's chart
+// version or values change. That upgrade replaces the release's values with the suite's, so a suite taking over a
+// release carries the values the release was deployed with. Only a release helm reports deployed is taken over this
+// way. To hand a release over from another Addon: annotate that Addon with primus-safe.addon.keep-release=true, which
+// lets the suite be written while the Addon still exists; write the suite, whose service waits with ReleaseConflict;
+// then delete the Addon, which leaves the release installed. A default AddonTemplate does not create its Addon on a
+// release that an Addon drives or a suite selecting the cluster installs.
+//
 // Trust boundary: charts, values and job images, commands and args are free text rendered as templates, and all of
 // them run on every selected data-plane cluster with the permissions the charts and jobs ask for. Whoever can create
 // or update an AddonSuite can therefore run any image with any command there, so only platform administrators may
@@ -199,6 +208,13 @@ type SuiteService struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:MaxLength=40
 	Name string `json:"name"`
+	// Namespace of this service's release, in place of spec.namespace. It lets one suite take over releases that
+	// already live in namespaces of their own. Like spec.namespace, it cannot be changed afterwards: the webhook
+	// refuses an update that moves an existing service to another namespace.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	Namespace string `json:"namespace,omitempty"`
 	// Chart of the service. Changing the version upgrades the service.
 	Chart SuiteChart `json:"chart"`
 	// Values is the default helm values, a Go template over .params and the cluster.

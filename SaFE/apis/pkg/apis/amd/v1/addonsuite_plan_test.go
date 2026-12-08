@@ -97,6 +97,20 @@ func TestSuiteOverrides(t *testing.T) {
 	}
 }
 
+func TestServiceNamespace(t *testing.T) {
+	own := &SuiteService{Name: "lws", Namespace: "lws-system"}
+	plain := &SuiteService{Name: "postgres"}
+	spec := &AddonSuiteSpec{}
+	if spec.ServiceNamespace(own) != "lws-system" || spec.ServiceNamespace(plain) != DefaultDataplaneNamespace ||
+		spec.ServiceNamespace(nil) != DefaultDataplaneNamespace {
+		t.Fatal("namespaces in the default suite namespace")
+	}
+	spec.Namespace = "platform"
+	if spec.ServiceNamespace(own) != "lws-system" || spec.ServiceNamespace(plain) != "platform" {
+		t.Fatal("namespaces in a suite namespace")
+	}
+}
+
 func TestParseSuitePurgeData(t *testing.T) {
 	got, err := ParseSuitePurgeData(" c1/postgres, c2/opensearch ,")
 	if err != nil {
