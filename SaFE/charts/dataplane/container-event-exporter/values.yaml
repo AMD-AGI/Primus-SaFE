@@ -44,15 +44,14 @@ config:
     maxAgeDays: 30
     intervalMinutes: 60
 
-# The dataplane Postgres: the PGO cluster dataplane-db in primus-safe-dataplane, user and database
-# dataplane.
+# The robust database on the dataplane Postgres: the PGO cluster dataplane-db in primus-safe-dataplane.
 database:
   host: "dataplane-db-primary.primus-safe-dataplane.svc"
   port: 5432
-  user: "dataplane"
-  dbname: "dataplane"
+  user: "robust"
+  dbname: "robust"
   sslmode: "require"
-  existingSecret: "dataplane-db-pguser-dataplane"
+  existingSecret: "dataplane-db-pguser-robust"
   password: ""
 
 resources:
