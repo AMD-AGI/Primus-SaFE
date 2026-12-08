@@ -64,8 +64,10 @@ data:
     {{- $jwksURL := $admission.jwks_url }}
     {{- if not $jwksURL }}
     {{- range $a := default (list) .Values.auth.authenticators }}
+    {{- if kindIs "map" $a }}
     {{- if and (not $jwksURL) (eq (lower (default "" $a.type)) "oidc") $a.jwks_url (eq (default "" $a.issuer) (toString $issuer)) (regexMatch $acceptedJWKS (toString $a.jwks_url)) }}
     {{- $jwksURL = $a.jwks_url }}
+    {{- end }}
     {{- end }}
     {{- end }}
     {{- end }}
