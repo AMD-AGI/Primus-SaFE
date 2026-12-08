@@ -65,13 +65,21 @@ type DatabaseConfig struct {
 	MaxIdleConns int    `yaml:"max_idle_conns"`
 }
 
+// DSN quotes every value, so a password with a space, a quote or a backslash, as PGO may generate,
+// stays one value.
 func (d *DatabaseConfig) DSN() string {
 	password := d.Password
 	if password == "${DB_PASSWORD}" {
 		password = os.Getenv("DB_PASSWORD")
 	}
 	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		d.Host, d.Port, d.User, password, d.DBName, d.SSLMode)
+		dsnValue(d.Host), d.Port, dsnValue(d.User), dsnValue(password), dsnValue(d.DBName), dsnValue(d.SSLMode))
+}
+
+var dsnEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+func dsnValue(v string) string {
+	return "'" + dsnEscaper.Replace(v) + "'"
 }
 
 type MetricsConfig struct {

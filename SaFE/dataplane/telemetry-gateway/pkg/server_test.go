@@ -8,12 +8,14 @@ package pkg
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/lib/pq"
 
 	shareddb "github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/internal/db"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/internal/dbtest"
@@ -109,18 +111,20 @@ func TestNewServerFailsWithoutADatabase(t *testing.T) {
 	}
 }
 
-func TestDatabaseDSNTakesThePasswordFromTheEnvironment(t *testing.T) {
-	t.Setenv("DB_PASSWORD", "from-env")
+func TestDatabaseDSNQuotesEveryValue(t *testing.T) {
+	t.Setenv("DB_PASSWORD", `ab'c d\x`)
 	d := DatabaseConfig{Host: "db", Port: 5432, User: "robust", Password: "${DB_PASSWORD}", DBName: "robust", SSLMode: "require"}
-	if got, want := d.DSN(), "host=db port=5432 user=robust password=from-env dbname=robust sslmode=require"; got != want {
-		t.Errorf("DSN() = %q, want %q", got, want)
+	if got, want := d.DSN(), `host='db' port=5432 user='robust' password='ab\'c d\\x' dbname='robust' sslmode='require'`; got != want {
+		t.Errorf("DSN() = %s, want %s", got, want)
+	}
+	if _, err := pq.NewConnector(d.DSN()); err != nil {
+		t.Errorf("lib/pq rejected the DSN: %v", err)
 	}
 	d.Password = "literal"
-	if got := d.DSN(); got != fmt.Sprintf("host=db port=5432 user=robust password=literal dbname=robust sslmode=require") {
+	if got := d.DSN(); !strings.Contains(got, "password='literal' ") {
 		t.Errorf("DSN() = %q", got)
 	}
 }
-
 func TestCacheConfigCarriesTheBindingSettings(t *testing.T) {
 	c := CacheConfig{BindingQueryURL: "http://vm/api/v1/query", BindingMetric: "autopilot_gpu_pod_binding", BindingMaxStale: time.Minute}
 	b := c.bindingConfig()

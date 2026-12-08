@@ -82,6 +82,8 @@ database:
   # 10 allows: callers ended up blocked in BeginTx until their deadline expired.
   maxOpenConns: 80
   maxIdleConns: 15
+  # Read from the release namespace. The default is PGO's Secret in primus-safe-dataplane, so install
+  # there, as the dataplane suite does, or point this at a copy in the release namespace.
   existingSecret: "dataplane-db-pguser-robust"
   password: ""
 
