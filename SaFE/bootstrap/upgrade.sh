@@ -92,57 +92,6 @@ AUTH_ENV_KEYS=(auth_mode auth_login_url auth_logout_url auth_allow_oidc_only aut
 # carries an authenticator chain or group mappings loses them on the next upgrade whose .env leaves
 # those keys out. auth_mode=builtin is the explicit way back. Omitting auth_mode on a release that
 # is already external is refused: that omission would render builtin.
-# migrate_policies moves the low utilization and idle time fields of the workspaces into
-# Policies with a one-off Job on the new apiserver image, once the webhooks serve the new
-# resources. With workload.policy_max_runtime_enable in the apiserver config it moves each
-# workspace's Qos maxRuntime as well. A workspace already migrated is left alone, so a rerun is
-# harmless.
-migrate_policies() {
-  local job="policy-migrate" image secret sa
-  kubectl -n "$NAMESPACE" rollout status "deploy/$chart_name-webhooks" --timeout=300s || return 1
-  image=$(kubectl -n "$NAMESPACE" get deploy "$chart_name-apiserver" -o jsonpath='{.spec.template.spec.containers[0].image}') || return 1
-  [[ -n "$image" ]] || return 1
-  secret=$(kubectl -n "$NAMESPACE" get deploy "$chart_name-apiserver" -o jsonpath='{.spec.template.spec.imagePullSecrets[0].name}')
-  sa=$(kubectl -n "$NAMESPACE" get deploy "$chart_name-apiserver" -o jsonpath='{.spec.template.spec.serviceAccountName}')
-  kubectl -n "$NAMESPACE" delete job "$job" --ignore-not-found --wait=true
-  kubectl -n "$NAMESPACE" apply -f - <<EOF || return 1
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: $job
-spec:
-  backoffLimit: 0
-  ttlSecondsAfterFinished: 86400
-  template:
-    spec:
-      restartPolicy: Never
-      serviceAccountName: ${sa:-$chart_name}
-${secret:+      imagePullSecrets: [{name: $secret}]}
-      containers:
-        - name: migrate
-          image: $image
-          command: ["/opt/primus-safe/apiserver/policy-migrate", "--apply"]
-          volumeMounts:
-            - name: config
-              mountPath: /opt/primus-safe/apiserver/config
-              readOnly: true
-      volumes:
-        - name: config
-          configMap:
-            name: $chart_name-apiserver
-            optional: true
-EOF
-  local status=1 i result
-  for i in $(seq 1 120); do
-    result=$(kubectl -n "$NAMESPACE" get job "$job" -o jsonpath='{.status.succeeded}/{.status.failed}')
-    if [[ "$result" == 1/* ]]; then status=0; break; fi
-    if [[ "$result" == */1 ]]; then break; fi
-    sleep 5
-  done
-  kubectl -n "$NAMESPACE" logs "job/$job" || true
-  return $status
-}
-
 check_live_auth() {
   local releases live live_mode var key present test_expr unset_keys="" missing=""
   if ! releases=$(helm -n "$NAMESPACE" list); then
@@ -401,9 +350,19 @@ replace_or_create_each() {
 # check_cd_cluster_objects stops a console deployment before it changes the cluster when a
 # cluster-scoped RBAC, admission policy or webhook object of the chart does not exist, or cannot be
 # updated by the deployment account. The account updates such objects but does not create them;
-# an administrator upgrade does (see cd-installer-rbac.yaml).
+# an administrator upgrade does (see cd-installer-rbac.yaml). It also stops when the account cannot
+# update a CRD of the chart: the account may create a missing CRD, but every later deployment
+# replaces it and would stop halfway through the CRDs.
 check_cd_cluster_objects() {
-  local values_yaml="$1" extra=() kind name resource missing=()
+  local values_yaml="$1" extra=() kind name resource crd missing=()
+  for crd in "./$chart_name/crds/"*.yaml; do
+    [[ -f "$crd" ]] || continue
+    name=$(awk '/^metadata:/ { m = 1; next } m && /^  name:/ { print $2; exit } /^[a-zA-Z]/ { m = 0 }' "$crd")
+    [[ -n "$name" ]] || continue
+    if ! kubectl auth can-i update "customresourcedefinitions.apiextensions.k8s.io/$name" > /dev/null 2>&1; then
+      missing+=("customresourcedefinition/$name")
+    fi
+  done
   if [[ -n "$AUTH_VALUES_FILE" ]]; then
     extra=(-f "$AUTH_VALUES_FILE")
   fi
@@ -1290,7 +1249,6 @@ if [[ "${CALLED_BY_CD:-false}" != "true" ]]; then
   fi
 fi
 sleep 10
-migrate_policies || echo "Warning: the policy migration failed, see the report above; the upgrade goes on"
 
 echo
 echo "========================================="
