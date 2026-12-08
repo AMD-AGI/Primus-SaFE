@@ -6,6 +6,8 @@ import type {
   AddonsItemResp,
   AddonDetailData,
   AddonsTempItemResp,
+  AddonSuitesResp,
+  AddonSuiteDetail,
 } from './type'
 
 // addon temp
@@ -34,3 +36,16 @@ export function editAddon(clusterId: string, name: string, data: BaseAddonData) 
 
 export const deleteAddon = (clusterId: string, name: string) =>
   request.delete(`/clusters/${clusterId}/addons/${name}`)
+
+// addon suite: read-only in the console, apart from retrying a failed cluster
+
+export const getAddonSuites = (params?: { cluster?: string }): Promise<AddonSuitesResp> =>
+  request.get('/addonsuites', { params })
+
+export const getAddonSuiteDetail = (
+  name: string,
+  params?: { cluster?: string },
+): Promise<AddonSuiteDetail> => request.get(`/addonsuites/${name}`, { params })
+
+export const retryAddonSuiteCluster = (name: string, cluster: string) =>
+  request.post(`/addonsuites/${name}/retry`, { cluster })

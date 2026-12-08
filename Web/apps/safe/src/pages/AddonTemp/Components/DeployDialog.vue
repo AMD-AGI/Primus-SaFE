@@ -3,6 +3,7 @@
     :model-value="visible"
     :title="`${props.action} Addon`"
     width="800"
+    class="deploy-dialog"
     :close-on-click-modal="false"
     destroy-on-close
     @close="emit('update:visible', false)"
@@ -324,6 +325,10 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
 </script>
 
 <style scoped>
+.deploy-dialog :deep(.el-dialog__body) {
+  max-height: 65vh;
+  overflow-y: auto;
+}
 .dialog-footer {
   display: flex;
   justify-content: flex-end;
