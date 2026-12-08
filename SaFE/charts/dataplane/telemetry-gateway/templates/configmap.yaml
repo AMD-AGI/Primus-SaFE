@@ -1,0 +1,73 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "telemetry-gateway.fullname" . }}-config
+  labels:
+    {{- include "telemetry-gateway.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    server:
+      port: {{ .Values.service.port }}
+
+    database:
+      host: {{ .Values.database.host | quote }}
+      port: {{ .Values.database.port }}
+      user: {{ .Values.database.user | quote }}
+      password: "${DB_PASSWORD}"
+      dbname: {{ .Values.database.dbname | quote }}
+      sslmode: {{ .Values.database.sslmode | quote }}
+      max_open_conns: {{ .Values.database.maxOpenConns }}
+      max_idle_conns: {{ .Values.database.maxIdleConns }}
+
+    metrics:
+      enabled: {{ .Values.metrics.enabled }}
+      forward_url: {{ .Values.metrics.forwardUrl | quote }}
+      relabel_prefix: {{ .Values.metrics.relabelPrefix | quote }}
+      forward_raw: {{ .Values.metrics.forwardRaw }}
+      {{- if .Values.metrics.globalForwardUrl }}
+      global_forward_url: {{ .Values.metrics.globalForwardUrl | quote }}
+      global_forward_insecure: {{ .Values.metrics.globalForwardInsecure | default false }}
+      global_forward_metrics:
+        {{- range .Values.metrics.globalForwardMetrics }}
+        - {{ . | quote }}
+        {{- end }}
+      {{- end }}
+
+    logs:
+      enabled: {{ .Values.logs.enabled }}
+      forward_url: {{ .Values.logs.forwardUrl | quote }}
+      {{- $store := dig "store" (dict) .Values.logs }}
+      {{- if $store.enabled }}
+      # POST /api/v1/logs/store. Both secrets are placeholders resolved from
+      # the container env, never literals in this file.
+      store:
+        enabled: true
+        opensearch_url: {{ $store.opensearchUrl | default "" | quote }}
+        opensearch_username: {{ $store.opensearchUsername | default "" | quote }}
+        opensearch_password: "${OPENSEARCH_PASSWORD}"
+        opensearch_insecure_skip_verify: {{ $store.opensearchInsecureSkipVerify | default false }}
+        service_token: "${STORE_TOKEN}"
+        index_prefix: {{ $store.indexPrefix | default "node" | quote }}
+        max_body_bytes: {{ $store.maxBodyBytes | default 8388608 | int64 }}
+        max_in_flight: {{ $store.maxInFlight | default 4 }}
+        bulk_timeout: {{ $store.bulkTimeout | default "30s" | quote }}
+        offer_to_sinks: {{ $store.offerToSinks | default false }}
+      {{- end }}
+
+    events:
+      enabled: {{ .Values.events.enabled }}
+
+    cache:
+      refresh_interval: {{ .Values.cache.refreshInterval | quote }}
+      {{- with .Values.cache.bindingQueryUrl }}
+      binding_query_url: {{ . | quote }}
+      binding_max_stale: {{ $.Values.cache.bindingMaxStale | default "10m" | quote }}
+      {{- end }}
+
+    devices:
+      enabled: {{ .Values.devices.enabled }}
+      port: {{ .Values.devices.port }}
+
+    topology:
+      enabled: {{ .Values.topology.enabled }}
+      interval: {{ .Values.topology.interval | quote }}

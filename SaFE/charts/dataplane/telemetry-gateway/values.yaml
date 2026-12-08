@@ -1,0 +1,153 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+replicaCount: 1
+
+global:
+  # Replaces image.registry, e.g. for a pull-through cache.
+  imageRegistry: ""
+
+image:
+  registry: docker.io
+  repository: primussafe/telemetry-gateway
+  pullPolicy: IfNotPresent
+  # CI pushes latest and a YYYYmmddHHMM tag; pin the timestamp in a deployment.
+  tag: latest
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podSecurityContext: {}
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+
+service:
+  type: ClusterIP
+  port: 8084
+  # gRPC port that ingests device-exporter pushes (device inventory +
+  # workload_instance_device bindings). Must match devices.port below.
+  grpcPort: 8085
+
+# Device entity ingestion gRPC server (device-exporter -> gRPC -> postgres)
+devices:
+  enabled: true
+  port: 8085
+
+# subject_relation dependency-graph builder. fault-manager consults the graph to
+# aggregate by connected component and silently falls back to counting when it
+# is empty, so leaving this off costs topology-aware aggregation without saying
+# so. Interval is well above the rate inventory changes: every cycle rewrites
+# the whole derived edge set, so a short one buys nothing and costs write volume.
+topology:
+  enabled: true
+  interval: 5m
+
+# The gateway decodes, relabels and re-encodes every series vmagent scrapes. At
+# 500m it was throttled 94% of the time on a 7-node GPU cluster, vmagent's queue
+# to it stayed at its 1 GiB cap and dropped data, and workload_* arrived minutes
+# late with gaps.
+resources:
+  limits:
+    cpu: "2"
+    memory: 512Mi
+  requests:
+    cpu: 500m
+    memory: 128Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# The robust database on the dataplane Postgres: the PGO cluster dataplane-db in primus-safe-dataplane.
+# The gateway applies the schema migrations at start, so the user must own the schema.
+database:
+  host: "dataplane-db-primary.primus-safe-dataplane.svc"
+  port: 5432
+  user: "robust"
+  dbname: "robust"
+  sslmode: "require"
+  # Every node in the fleet pushes its device inventory and bindings here on a
+  # 15s cycle, so the gateway needs far more concurrent writers than a pool of
+  # 10 allows: callers ended up blocked in BeginTx until their deadline expired.
+  maxOpenConns: 80
+  maxIdleConns: 15
+  # Read from the release namespace. The default is PGO's Secret in primus-safe-dataplane, so install
+  # there, as the dataplane suite does, or point this at a copy in the release namespace.
+  existingSecret: "dataplane-db-pguser-robust"
+  password: ""
+
+# Metrics pipeline
+metrics:
+  enabled: true
+  forwardUrl: ""
+  relabelPrefix: "workload_"
+  # Re-send every received series to forwardUrl unchanged, besides the enriched
+  # workload_* copies. Needed when the vmagent in front writes to this gateway
+  # alone; turn it off when that vmagent also writes to forwardUrl itself (as in
+  # the dataplane suite), or every raw series is written twice and the gateway
+  # spends most of its CPU on the duplicate.
+  forwardRaw: true
+  # Optional secondary forward: in addition to forwardUrl, push ONLY the enriched
+  # series whose __name__ is in globalForwardMetrics to globalForwardUrl (e.g. a
+  # global VictoriaMetrics). Used for workload-level cross-cluster reporting —
+  # the enriched workload_* metrics carry workload_uid/name/namespace so a central
+  # store can roll up per-workload even for multi-pod workloads. Leave empty to
+  # disable. globalForwardInsecure skips TLS verification (self-signed ingress).
+  globalForwardUrl: ""
+  globalForwardMetrics: []
+  globalForwardInsecure: false
+
+# Logs pipeline
+logs:
+  enabled: true
+  # Enriched training log lines are additionally POSTed here, to
+  # training-analyzer's /api/v1/logs/training. This is the only path that feeds
+  # the log pattern parser on Kubernetes, so leaving it empty means
+  # training_performance never receives a row from logs. Empty disables
+  # forwarding; the rest of the log pipeline is unaffected either way.
+  forwardUrl: ""
+  # POST /api/v1/logs/store: writes log docs pushed by the VK log puller to
+  # OpenSearch. Off by default. The bearer token and the OpenSearch password
+  # reach the gateway as env from existing Secrets (STORE_TOKEN and
+  # OPENSEARCH_PASSWORD); the rendered config holds only the placeholders.
+  store:
+    enabled: false
+    opensearchUrl: ""
+    opensearchUsername: ""
+    # Accepts a self-signed OpenSearch certificate.
+    opensearchInsecureSkipVerify: false
+    indexPrefix: "node"
+    maxBodyBytes: 8388608
+    maxInFlight: 4
+    bulkTimeout: "30s"
+    offerToSinks: false
+    tokenSecret:
+      name: ""
+      key: "token"
+    opensearchPasswordSecret:
+      name: ""
+      key: "password"
+
+# Events pipeline
+events:
+  enabled: true
+
+# Cache settings
+cache:
+  refreshInterval: "20s"
+  # Instant-query endpoint serving Autopilot's autopilot_gpu_pod_binding, e.g.
+  # http://vmselect:8481/select/0/prometheus/api/v1/query. Empty disables it.
+  bindingQueryUrl: ""
+  # How long the last good binding result outlives failing queries.
+  bindingMaxStale: "10m"
