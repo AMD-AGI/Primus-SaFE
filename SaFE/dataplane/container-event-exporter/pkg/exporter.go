@@ -37,7 +37,10 @@ func NewExporter(cfg *Config) (*Exporter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("k8s client: %w", err)
 	}
+	return newExporter(cfg, store, k8sClient), nil
+}
 
+func newExporter(cfg *Config, store *Store, k8sClient kubernetes.Interface) *Exporter {
 	flushFn := func(events []ContainerEvent) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -70,7 +73,7 @@ func NewExporter(cfg *Config) (*Exporter, error) {
 		store:   store,
 		watcher: watcher,
 		server:  server,
-	}, nil
+	}
 }
 
 func (e *Exporter) Start(ctx context.Context) error {

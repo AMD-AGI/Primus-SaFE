@@ -3,6 +3,7 @@ module github.com/AMD-AIG-AIMA/SAFE/dataplane/container-event-exporter
 go 1.25.5
 
 require (
+	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/lib/pq v1.11.2
 	gopkg.in/yaml.v3 v3.0.1
 	k8s.io/api v0.35.1
