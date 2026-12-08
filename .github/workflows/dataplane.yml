@@ -54,7 +54,9 @@ jobs:
           # it from the registry too.
           SHARED="SaFE/charts/primus-pgo"
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            BASE="${{ github.event.pull_request.base.sha }}"
+            # A pull request is checked out as its merge into the current base branch, whose tip is the first
+            # parent. base.sha can be older, and the charts merged since would count as this request's.
+            BASE=$(git rev-parse HEAD^1)
             DIRS=$(git diff --name-only "$BASE" HEAD -- SaFE/charts/dataplane \
               | awk -F/ 'NF > 4 { print $1"/"$2"/"$3"/"$4 }' | sort -u)
             for dir in $SHARED; do
