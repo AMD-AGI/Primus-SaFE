@@ -11,6 +11,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -139,8 +140,59 @@ func mustParseJWKS(t *testing.T, body []byte) jose.JSONWebKeySet {
 	return set
 }
 
-// TestFetchJWKSRejectsPlaintext pins that a key set is not read over http.
+// TestFetchJWKSRejectsPlaintext pins that a key set is not read over http from outside the cluster.
 func TestFetchJWKSRejectsPlaintext(t *testing.T) {
 	_, err := fetchJWKS(context.Background(), "http://identity.example/.well-known/jwks.json", "")
 	testifyassert.ErrorContains(t, err, "https")
+}
+
+// TestFetchJWKSReadsInClusterHTTP pins that a key set is read over plain http from an in-cluster service name.
+func TestFetchJWKSReadsInClusterHTTP(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	testifyrequire.NoError(t, err)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(publicJWKS(key, "k1"))
+	}))
+	t.Cleanup(srv.Close)
+	target := srv.Listener.Addr().String()
+	jwksMu.Lock()
+	prev := jwksClient
+	jwksClient = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, target)
+		},
+	}}
+	jwksMu.Unlock()
+	t.Cleanup(func() {
+		jwksMu.Lock()
+		jwksClient = prev
+		jwksMu.Unlock()
+	})
+	set, err := fetchJWKS(context.Background(),
+		"http://primus-identity.primus-identity.svc.cluster.local/.well-known/jwks.json", "")
+	testifyrequire.NoError(t, err)
+	testifyassert.Len(t, set.Keys, 1)
+}
+
+// TestValidateJWKSURL pins which key set URLs are fetched: https anywhere, http only for in-cluster services.
+func TestValidateJWKSURL(t *testing.T) {
+	cases := map[string]bool{
+		"https://global.primus-safe.amd.com/.well-known/jwks.json":                            true,
+		"https://identity.example/.well-known/jwks.json":                                      true,
+		"http://primus-identity.primus-identity.svc.cluster.local/.well-known/jwks.json":      true,
+		"http://primus-identity.primus-identity.svc/.well-known/jwks.json":                    true,
+		"http://identity.example/.well-known/jwks.json":                                       false,
+		"http://svc.example.com/.well-known/jwks.json":                                        false,
+		"http://primus-identity.svc.cluster.local.example.com/.well-known/jwks.json":          false,
+		"http://user@primus-identity.primus-identity.svc.cluster.local/.well-known/jwks.json": false,
+		"ftp://primus-identity.primus-identity.svc.cluster.local/.well-known/jwks.json":       false,
+	}
+	for raw, ok := range cases {
+		err := validateJWKSURL(raw)
+		if ok {
+			testifyassert.NoError(t, err, raw)
+		} else {
+			testifyassert.Error(t, err, raw)
+		}
+	}
 }

@@ -51,10 +51,6 @@ data:
       {{- include "primus-safe.usersConfig" . | nindent 6 }}
     {{- $admission := default dict (default dict .Values.sandbox).admission }}
     {{- $origin := include "primus-safe.publicOrigin" . }}
-    {{- $jwksURL := $admission.jwks_url }}
-    {{- if and (not $jwksURL) $origin }}
-    {{- $jwksURL = printf "%s/.well-known/jwks.json" $origin }}
-    {{- end }}
     {{- $admissionEnabled := true }}
     {{- if hasKey $admission "enabled" }}
     {{- $admissionEnabled = ne (toString $admission.enabled) "false" }}
@@ -62,6 +58,18 @@ data:
     {{- $issuer := $admission.issuer }}
     {{- if and (not $issuer) $origin }}
     {{- $issuer = $origin }}
+    {{- end }}
+    {{- /* Key set: the oidc authenticator of the assertion's issuer (the same keys the apiserver trusts, in-cluster when set there), else the public origin. */}}
+    {{- $jwksURL := $admission.jwks_url }}
+    {{- if not $jwksURL }}
+    {{- range $a := default (list) .Values.auth.authenticators }}
+    {{- if and (not $jwksURL) (eq (lower (default "" $a.type)) "oidc") $a.jwks_url (eq (default "" $a.issuer) (toString $issuer)) }}
+    {{- $jwksURL = $a.jwks_url }}
+    {{- end }}
+    {{- end }}
+    {{- end }}
+    {{- if and (not $jwksURL) $origin }}
+    {{- $jwksURL = printf "%s/.well-known/jwks.json" $origin }}
     {{- end }}
     sandbox:
       admission:
