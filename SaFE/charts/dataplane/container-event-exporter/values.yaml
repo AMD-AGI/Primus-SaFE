@@ -51,6 +51,8 @@ database:
   user: "robust"
   dbname: "robust"
   sslmode: "require"
+  # Read from the release namespace. The default is PGO's Secret in primus-safe-dataplane, so install
+  # there, as the dataplane suite does, or point this at a copy in the release namespace.
   existingSecret: "dataplane-db-pguser-robust"
   password: ""
 

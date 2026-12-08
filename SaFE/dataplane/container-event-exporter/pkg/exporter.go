@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"k8s.io/client-go/kubernetes"
@@ -21,6 +22,9 @@ type Exporter struct {
 	store   *Store
 	watcher *EventWatcher
 	server  *http.Server
+
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
 }
 
 func NewExporter(cfg *Config) (*Exporter, error) {
@@ -41,14 +45,15 @@ func NewExporter(cfg *Config) (*Exporter, error) {
 }
 
 func newExporter(cfg *Config, store *Store, k8sClient kubernetes.Interface) *Exporter {
-	flushFn := func(events []ContainerEvent) {
+	flushFn := func(events []ContainerEvent) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := store.BatchInsert(ctx, events); err != nil {
-			klog.Errorf("Failed to flush %d events: %v", len(events), err)
-		} else {
-			klog.V(2).Infof("Flushed %d events to database", len(events))
+			klog.Errorf("Failed to flush %d events, keeping them for the next flush: %v", len(events), err)
+			return err
 		}
+		klog.V(2).Infof("Flushed %d events to database", len(events))
+		return nil
 	}
 
 	watcher := NewEventWatcher(k8sClient, cfg.Namespaces, cfg.Buffer.MaxSize, flushFn)
@@ -59,6 +64,10 @@ func newExporter(cfg *Config, store *Store, k8sClient kubernetes.Interface) *Exp
 		fmt.Fprint(w, "ok")
 	})
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if !watcher.Synced() {
+			http.Error(w, "listing events", http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, "ok")
 	})
@@ -76,16 +85,13 @@ func newExporter(cfg *Config, store *Store, k8sClient kubernetes.Interface) *Exp
 	}
 }
 
+// Start serves the health endpoints first, since the initial list of a large cluster's events can
+// outlast the liveness probe, then returns once that list is handled.
 func (e *Exporter) Start(ctx context.Context) error {
 	if err := e.store.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure schema: %w", err)
 	}
-
-	e.watcher.Start(ctx)
-
-	flushInterval := time.Duration(e.cfg.Buffer.FlushInterval) * time.Second
-	go e.watcher.StartPeriodicFlush(ctx, flushInterval)
-	go e.runRetention(ctx)
+	ctx, e.cancel = context.WithCancel(ctx)
 
 	go func() {
 		klog.Infof("Health server listening on :%d", e.cfg.Server.Port)
@@ -94,6 +100,18 @@ func (e *Exporter) Start(ctx context.Context) error {
 		}
 	}()
 
+	flushInterval := time.Duration(e.cfg.Buffer.FlushInterval) * time.Second
+	e.wg.Add(2)
+	go func() {
+		defer e.wg.Done()
+		e.watcher.StartPeriodicFlush(ctx, flushInterval)
+	}()
+	go func() {
+		defer e.wg.Done()
+		e.runRetention(ctx)
+	}()
+
+	e.watcher.Start(ctx)
 	return nil
 }
 
@@ -129,7 +147,14 @@ func (e *Exporter) runRetention(ctx context.Context) {
 	}
 }
 
+// Stop stops the informers and the background loops, writes what is still buffered, and only then
+// closes the database.
 func (e *Exporter) Stop() {
+	if e.cancel != nil {
+		e.cancel()
+	}
+	e.watcher.Stop()
+	e.wg.Wait()
 	e.watcher.Flush()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

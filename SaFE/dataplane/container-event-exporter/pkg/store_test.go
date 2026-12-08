@@ -76,7 +76,11 @@ VALUES ('team', 'old', 'Warning', NOW(), NOW())`); err != nil {
 	for _, batch := range [][]ContainerEvent{
 		{ev(1, 0, "0/8 nodes"), ev(2, time.Minute, "0/8 nodes available")},
 		{ev(28, 30*time.Minute, "0/8 nodes available: insufficient gpu")},
-		{ev(3, 2*time.Minute, "stale")},
+		{func() ContainerEvent {
+			e := ev(3, 2*time.Minute, "stale")
+			e.EventType, e.Reason = "Normal", "Scheduled"
+			return e
+		}()},
 	} {
 		if err := s.BatchInsert(ctx, batch); err != nil {
 			t.Fatal(err)
@@ -87,13 +91,15 @@ VALUES ('team', 'old', 'Warning', NOW(), NOW())`); err != nil {
 		count       int32
 		first, last time.Time
 		msg         string
+		typ, reason string
 	)
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), MAX(count), MIN(first_timestamp), MAX(last_timestamp), MAX(message)
-FROM container_event WHERE event_uid = 'ev-1'`).Scan(&rows, &count, &first, &last, &msg); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), MAX(count), MIN(first_timestamp), MAX(last_timestamp), MAX(message), MAX(event_type), MAX(reason)
+FROM container_event WHERE event_uid = 'ev-1'`).Scan(&rows, &count, &first, &last, &msg, &typ, &reason); err != nil {
 		t.Fatal(err)
 	}
-	if rows != 1 || count != 28 || !first.Equal(t0) || !last.Equal(t0.Add(30*time.Minute)) || msg != "0/8 nodes available: insufficient gpu" {
-		t.Errorf("rows %d count %d first %s last %s message %q", rows, count, first, last, msg)
+	if rows != 1 || count != 28 || !first.Equal(t0) || !last.Equal(t0.Add(30*time.Minute)) || msg != "0/8 nodes available: insufficient gpu" ||
+		typ != "Warning" || reason != "FailedScheduling" {
+		t.Errorf("rows %d count %d first %s last %s message %q type %s reason %s", rows, count, first, last, msg, typ, reason)
 	}
 
 	// Events without a uid insert as before; old rows stay.

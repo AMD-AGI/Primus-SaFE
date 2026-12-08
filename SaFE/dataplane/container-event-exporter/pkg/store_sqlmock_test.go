@@ -82,6 +82,28 @@ func TestBatchInsertWritesOneRowPerEvent(t *testing.T) {
 	}
 }
 
+func TestBatchInsertSplitsStatementsAtTheParameterLimit(t *testing.T) {
+	if rowsPerStatement*len(eventColumns) > 65535 || (rowsPerStatement+1)*len(eventColumns) <= 65535 {
+		t.Errorf("rowsPerStatement = %d is not the largest batch under 65535 parameters", rowsPerStatement)
+	}
+	s, mock := mockStore(t)
+	defer func(n int) { rowsPerStatement = n }(rowsPerStatement)
+	rowsPerStatement = 2
+	mock.ExpectExec(`INSERT INTO container_event`).WithArgs(anyArgs(2 * len(eventColumns))...).WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`INSERT INTO container_event`).WithArgs(anyArgs(2 * len(eventColumns))...).WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`INSERT INTO container_event`).WithArgs(anyArgs(len(eventColumns))...).WillReturnError(errors.New("disk full"))
+	var events []ContainerEvent
+	for _, uid := range []string{"a", "b", "c", "d", "e"} {
+		events = append(events, ContainerEvent{EventUID: uid})
+	}
+	if err := s.BatchInsert(context.Background(), events); err == nil {
+		t.Error("the failed third statement was not reported")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestBatchInsertReturnsTheDatabaseError(t *testing.T) {
 	s, mock := mockStore(t)
 	mock.ExpectExec(`INSERT INTO container_event`).WillReturnError(errors.New("connection reset"))

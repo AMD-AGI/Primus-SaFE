@@ -49,6 +49,7 @@ func NewStore(cfg DatabaseConfig) (*Store, error) {
 	db.SetConnMaxLifetime(5 * time.Minute)
 
 	if err := db.Ping(); err != nil {
+		db.Close()
 		return nil, fmt.Errorf("ping db: %w", err)
 	}
 	return &Store{db: db}, nil
@@ -101,25 +102,36 @@ var eventColumns = []string{
 
 // upsertSuffix keeps one row per event: a later state of the event moves
 // its last timestamp and count forward, and an older replay of it, as an
-// informer relist delivers, changes nothing it has already seen.
+// informer relist or a concurrent flush delivers, changes nothing it has
+// already seen.
 const upsertSuffix = ` ON CONFLICT (event_uid) DO UPDATE SET
     first_timestamp = LEAST(container_event.first_timestamp, EXCLUDED.first_timestamp),
     last_timestamp  = GREATEST(container_event.last_timestamp, EXCLUDED.last_timestamp),
     count           = GREATEST(container_event.count, EXCLUDED.count),
     message         = CASE WHEN EXCLUDED.last_timestamp >= container_event.last_timestamp
                            THEN EXCLUDED.message ELSE container_event.message END,
-    event_type      = EXCLUDED.event_type,
-    reason          = EXCLUDED.reason,
+    event_type      = CASE WHEN EXCLUDED.last_timestamp >= container_event.last_timestamp
+                           THEN EXCLUDED.event_type ELSE container_event.event_type END,
+    reason          = CASE WHEN EXCLUDED.last_timestamp >= container_event.last_timestamp
+                           THEN EXCLUDED.reason ELSE container_event.reason END,
     container_name  = COALESCE(NULLIF(EXCLUDED.container_name, ''), container_event.container_name),
     source_host     = COALESCE(NULLIF(EXCLUDED.source_host, ''), container_event.source_host)`
+
+// rowsPerStatement keeps one INSERT under Postgres's limit of 65535 bind parameters.
+var rowsPerStatement = 65535 / len(eventColumns)
 
 // BatchInsert writes events, one row per event uid.
 func (s *Store) BatchInsert(ctx context.Context, events []ContainerEvent) error {
 	events = latestPerEvent(events)
-	if len(events) == 0 {
-		return nil
+	for start := 0; start < len(events); start += rowsPerStatement {
+		if err := s.insert(ctx, events[start:min(start+rowsPerStatement, len(events))]); err != nil {
+			return err
+		}
 	}
+	return nil
+}
 
+func (s *Store) insert(ctx context.Context, events []ContainerEvent) error {
 	var (
 		valueStrings []string
 		args         []interface{}

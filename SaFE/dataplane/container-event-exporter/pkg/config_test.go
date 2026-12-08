@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lib/pq"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -76,11 +78,21 @@ func TestLoadConfigErrors(t *testing.T) {
 func TestDSNTakesThePasswordFromTheEnvironmentWhenUnset(t *testing.T) {
 	d := DatabaseConfig{Host: "db", Port: 5432, User: "u", DBName: "d", SSLMode: "require"}
 	t.Setenv("DB_PASSWORD", "from-env")
-	if got, want := d.DSN(), "host=db port=5432 user=u password=from-env dbname=d sslmode=require"; got != want {
+	if got, want := d.DSN(), "host='db' port=5432 user='u' password='from-env' dbname='d' sslmode='require'"; got != want {
 		t.Errorf("DSN() = %q, want %q", got, want)
 	}
 	d.Password = "from-config"
-	if got := d.DSN(); !strings.Contains(got, "password=from-config ") {
+	if got := d.DSN(); !strings.Contains(got, "password='from-config' ") {
 		t.Errorf("DSN() = %q, want the configured password", got)
+	}
+}
+
+func TestDSNQuotesAPasswordWithSpacesQuotesAndBackslashes(t *testing.T) {
+	d := DatabaseConfig{Host: "db", Port: 5432, User: "u", Password: `ab'c d\x`, DBName: "d", SSLMode: "disable"}
+	if got, want := d.DSN(), `host='db' port=5432 user='u' password='ab\'c d\\x' dbname='d' sslmode='disable'`; got != want {
+		t.Errorf("DSN() = %s, want %s", got, want)
+	}
+	if _, err := pq.NewConnector(d.DSN()); err != nil {
+		t.Errorf("lib/pq rejected the DSN: %v", err)
 	}
 }

@@ -8,6 +8,7 @@ package pkg
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -37,8 +38,7 @@ type DatabaseConfig struct {
 }
 
 type ServerConfig struct {
-	Port        int `yaml:"port"`
-	MetricsPort int `yaml:"metrics_port"`
+	Port int `yaml:"port"`
 }
 
 type BufferConfig struct {
@@ -46,13 +46,21 @@ type BufferConfig struct {
 	FlushInterval int `yaml:"flush_interval_seconds"`
 }
 
+// DSN quotes every value, so a password with a space, a quote or a backslash, as PGO may generate,
+// stays one value.
 func (d DatabaseConfig) DSN() string {
 	pw := d.Password
 	if pw == "" {
 		pw = os.Getenv("DB_PASSWORD")
 	}
 	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		d.Host, d.Port, d.User, pw, d.DBName, d.SSLMode)
+		dsnValue(d.Host), d.Port, dsnValue(d.User), dsnValue(pw), dsnValue(d.DBName), dsnValue(d.SSLMode))
+}
+
+var dsnEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+func dsnValue(v string) string {
+	return "'" + dsnEscaper.Replace(v) + "'"
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -61,7 +69,7 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
 	cfg := &Config{
-		Server:    ServerConfig{Port: 8085, MetricsPort: 9090},
+		Server:    ServerConfig{Port: 8085},
 		Buffer:    BufferConfig{MaxSize: 500, FlushInterval: 10},
 		Retention: RetentionConfig{MaxAgeDays: 30, IntervalMinutes: 60},
 		Database: DatabaseConfig{

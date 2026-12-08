@@ -7,6 +7,7 @@ package pkg
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -15,18 +16,32 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
-// flushes records what a watcher hands to its flush function.
+// flushes records what a watcher hands to its flush function, failing while err is set.
 type flushes struct {
 	mu      sync.Mutex
 	batches [][]ContainerEvent
+	calls   int
+	err     error
 }
 
-func (f *flushes) fn(events []ContainerEvent) {
+func (f *flushes) fn(events []ContainerEvent) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls++
+	if f.err != nil {
+		return f.err
+	}
 	f.batches = append(f.batches, events)
+	return nil
+}
+
+func (f *flushes) fail(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
 }
 
 func (f *flushes) events() []ContainerEvent {
@@ -73,15 +88,61 @@ func TestWatcherFlushesAtMaxSizeAndSkipsOtherNamespaces(t *testing.T) {
 		t.Errorf("flushed %+v, want the two events of namespace team", got)
 	}
 	w.Flush()
-	if len(f.batches) != 1 {
+	if f.calls != 1 {
 		t.Errorf("flushing an empty buffer called the flush function")
 	}
 }
 
 func TestWatcherWithoutNamespacesTakesEveryEvent(t *testing.T) {
-	w := NewEventWatcher(nil, nil, 10, func([]ContainerEvent) {})
+	w := NewEventWatcher(nil, nil, 10, func([]ContainerEvent) error { return nil })
 	if !w.shouldProcess(event("any", "a", "BackOff")) {
 		t.Error("a watcher without namespaces skipped an event")
+	}
+}
+
+func TestAFailedFlushKeepsTheBatchForTheNextOne(t *testing.T) {
+	var f flushes
+	w := NewEventWatcher(nil, nil, 2, f.fn)
+	f.fail(errors.New("failover"))
+	w.handleEvent(event("team", "a", "BackOff"))
+	w.handleEvent(event("team", "b", "BackOff"))
+	if f.calls != 1 {
+		t.Fatalf("flush calls = %d, want the size-triggered one", f.calls)
+	}
+	// While the database fails, new events wait for the periodic flush.
+	w.handleEvent(event("team", "c", "BackOff"))
+	w.handleEvent(event("team", "d", "BackOff"))
+	if f.calls != 1 {
+		t.Errorf("flush calls = %d; a failing database was hit once per event", f.calls)
+	}
+	f.fail(nil)
+	w.Flush()
+	got := f.events()
+	if len(got) != 4 || got[0].EventUID != "uid-a" || got[3].EventUID != "uid-d" {
+		t.Errorf("flushed %+v, want a, b, c, d in order", got)
+	}
+	// The next full buffer flushes on its own again.
+	w.handleEvent(event("team", "e", "BackOff"))
+	w.handleEvent(event("team", "f", "BackOff"))
+	if len(f.events()) != 6 {
+		t.Errorf("flushed %d events, want 6", len(f.events()))
+	}
+}
+
+func TestAFailingDatabaseDropsTheOldestEventsPastTheCap(t *testing.T) {
+	var f flushes
+	w := NewEventWatcher(nil, nil, 1, f.fn)
+	f.fail(errors.New("down"))
+	for i := 0; i < maxBufferedBatches+3; i++ {
+		w.handleEvent(event("team", string(rune('a'+i)), "BackOff"))
+		w.Flush()
+	}
+	w.mu.Lock()
+	kept := len(w.buffer)
+	first := w.buffer[0].EventUID
+	w.mu.Unlock()
+	if kept != maxBufferedBatches || first != "uid-"+string(rune('a'+3)) {
+		t.Errorf("kept %d events from %s, want the newest %d", kept, first, maxBufferedBatches)
 	}
 }
 
@@ -109,8 +170,13 @@ func TestWatcherStartFollowsAddedAndUpdatedEvents(t *testing.T) {
 	var f flushes
 	w := NewEventWatcher(client, nil, 1, f.fn)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	if w.Synced() {
+		t.Error("synced before Start")
+	}
 	w.Start(ctx)
+	if !w.Synced() {
+		t.Error("not synced after Start")
+	}
 
 	ev := event("team", "a", "FailedScheduling")
 	created, err := client.CoreV1().Events("team").Create(ctx, ev, metav1.CreateOptions{})
@@ -126,5 +192,25 @@ func TestWatcherStartFollowsAddedAndUpdatedEvents(t *testing.T) {
 	waitFor(t, "the updated event", func() bool { return len(f.events()) == 2 })
 	if got := f.events()[1]; got.EventUID != "uid-a" || got.Count != 5 || got.Reason != "FailedScheduling" {
 		t.Errorf("updated event = %+v", got)
+	}
+	cancel()
+	w.Stop()
+}
+
+func TestWatcherWithNamespacesListsOnlyThose(t *testing.T) {
+	client := fake.NewClientset(event("team-a", "a", "BackOff"), event("team-b", "b", "BackOff"), event("other", "c", "BackOff"))
+	var f flushes
+	w := NewEventWatcher(client, []string{"team-a", "team-b"}, 1, f.fn)
+	ctx, cancel := context.WithCancel(context.Background())
+	w.Start(ctx)
+	waitFor(t, "the two namespaces' events", func() bool { return len(f.events()) == 2 })
+	cancel()
+	w.Stop()
+	for _, a := range client.Actions() {
+		if l, ok := a.(k8stesting.ListAction); ok && l.GetResource().Resource == "events" {
+			if ns := l.GetNamespace(); ns != "team-a" && ns != "team-b" {
+				t.Errorf("listed events in namespace %q", ns)
+			}
+		}
 	}
 }
