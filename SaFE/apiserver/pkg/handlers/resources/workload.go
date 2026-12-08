@@ -1773,6 +1773,10 @@ func applyWorkloadPatch(adminWorkload *v1.Workload, req *view.PatchWorkloadReque
 			reqCount += res.Replica
 		}
 		if reqCount != commonworkload.GetTotalReplica(adminWorkload) {
+			// A new runner pod has no registered identity and needs a fresh registration token.
+			if commonworkload.IsCICDGithubRunner(adminWorkload) {
+				return commonerrors.NewBadRequest("cannot update replica of a github runner")
+			}
 			if len(commonworkload.GetSpecifiedNodes(adminWorkload)) > 0 {
 				return commonerrors.NewBadRequest("cannot update replica when specifying nodes")
 			}
