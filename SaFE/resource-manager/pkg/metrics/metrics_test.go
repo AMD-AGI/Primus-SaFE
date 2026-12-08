@@ -7,7 +7,9 @@ package metrics
 
 import (
 	"testing"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
@@ -76,5 +78,61 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 		if !seen {
 			t.Errorf("metric %s not registered on controller-runtime registry", n)
 		}
+	}
+}
+
+func TestExternalMetricsRegistered(t *testing.T) {
+	const cluster = "cluster-registered"
+	SetExternalNodes(cluster, "team-a", nil)
+	SetExternalNodeCRMismatch(cluster, MismatchVKWithoutCR, 0)
+	SetExternalNodeLeaseRemaining(cluster, "team-a", time.Hour, true)
+	SetExternalBudget(cluster, "team-a", 8, time.Now())
+	SetClusterClientCertExpiry(cluster, time.Now())
+	defer DeleteClusterSeries(cluster)
+
+	names := map[string]bool{
+		"safe_external_nodes":                               false,
+		"safe_external_node_cr_mismatch":                    false,
+		"safe_external_node_lease_remaining_min_seconds":    false,
+		"safe_external_budget_gpu":                          false,
+		"safe_external_budget_sync_timestamp_seconds":       false,
+		"safe_cluster_client_cert_expiry_timestamp_seconds": false,
+		"safe_cluster_client_cert_invalid":                  false,
+	}
+	mfs, err := ctrlmetrics.Registry.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, mf := range mfs {
+		if _, ok := names[mf.GetName()]; ok {
+			names[mf.GetName()] = true
+		}
+	}
+	for n, seen := range names {
+		if !seen {
+			t.Errorf("metric %s not registered on controller-runtime registry", n)
+		}
+	}
+}
+
+func TestDeleteClusterSeries(t *testing.T) {
+	SetExternalNodes("cluster-a", "team-a", map[string]int{ExternalNodeReady: 2})
+	SetExternalNodeCRMismatch("cluster-a", MismatchCRWithoutVK, 1)
+	SetExternalNodeLeaseRemaining("cluster-a", "team-a", time.Minute, true)
+	SetExternalBudget("cluster-a", "team-a", 8, time.Now())
+	SetClusterClientCertInvalid("cluster-a")
+	SetExternalBudget("cluster-b", "team-b", 4, time.Now())
+	defer DeleteClusterSeries("cluster-b")
+
+	DeleteClusterSeries("cluster-a")
+
+	for _, c := range []*prometheus.GaugeVec{ExternalNodes, ExternalNodeCRMismatch, ExternalNodeLeaseRemainingMin,
+		ExternalBudgetGPU, ExternalBudgetSyncTimestamp, ClusterClientCertExpiry, ClusterClientCertInvalid} {
+		if n := c.DeletePartialMatch(prometheus.Labels{"cluster": "cluster-a"}); n != 0 {
+			t.Errorf("%d series of cluster-a left", n)
+		}
+	}
+	if !ExternalBudgetGPU.DeleteLabelValues("cluster-b", "team-b", BudgetHard) {
+		t.Error("series of cluster-b must stay")
 	}
 }

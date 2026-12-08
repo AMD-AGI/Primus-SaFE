@@ -287,6 +287,7 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrlruntime.Reque
 		}
 		return ctrlruntime.Result{}, client.IgnoreNotFound(err)
 	}
+	reportClusterClientCert(cluster)
 	if !cluster.GetDeletionTimestamp().IsZero() && v1.IsAdoptedCluster(cluster) {
 		return r.releaseAdoptedCluster(ctx, cluster)
 	}

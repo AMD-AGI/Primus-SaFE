@@ -268,6 +268,23 @@ var (
 		Name: "safe_external_budget_sync_timestamp_seconds",
 		Help: "Unix time of the last successful read of the budget quota of an external workspace.",
 	}, []string{"cluster", "workspace"})
+
+	// --- cluster client ---
+
+	// ClusterClientCertExpiry is the NotAfter of the client certificate SaFE holds for a
+	// data-plane cluster. A certificate that does not parse has no series here and is 1 in
+	// ClusterClientCertInvalid.
+	ClusterClientCertExpiry = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_cluster_client_cert_expiry_timestamp_seconds",
+		Help: "Unix time at which the client certificate SaFE uses for a data-plane cluster expires.",
+	}, []string{"cluster"})
+
+	// ClusterClientCertInvalid is 1 when the client certificate of a ready data-plane cluster
+	// is missing or does not parse, and 0 when it parses.
+	ClusterClientCertInvalid = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_cluster_client_cert_invalid",
+		Help: "1 when the client certificate SaFE holds for a ready data-plane cluster is missing or does not parse, 0 when it parses.",
+	}, []string{"cluster"})
 )
 
 // Values of the state label of safe_external_nodes.
@@ -348,6 +365,26 @@ func DeleteClusterSeries(cluster string) {
 	DeleteExternalNodeClusterSeries(cluster)
 	ExternalBudgetGPU.DeletePartialMatch(labels)
 	ExternalBudgetSyncTimestamp.DeletePartialMatch(labels)
+	DeleteClusterClientCertSeries(cluster)
+}
+
+// SetClusterClientCertExpiry publishes the expiry of a client certificate that parsed.
+func SetClusterClientCertExpiry(cluster string, notAfter time.Time) {
+	ClusterClientCertExpiry.WithLabelValues(cluster).Set(float64(notAfter.Unix()))
+	ClusterClientCertInvalid.WithLabelValues(cluster).Set(0)
+}
+
+// SetClusterClientCertInvalid publishes a client certificate that is missing or does not
+// parse. Its expiry series is removed rather than set to a time it does not have.
+func SetClusterClientCertInvalid(cluster string) {
+	ClusterClientCertExpiry.DeleteLabelValues(cluster)
+	ClusterClientCertInvalid.WithLabelValues(cluster).Set(1)
+}
+
+// DeleteClusterClientCertSeries removes the certificate series of a cluster.
+func DeleteClusterClientCertSeries(cluster string) {
+	ClusterClientCertExpiry.DeleteLabelValues(cluster)
+	ClusterClientCertInvalid.DeleteLabelValues(cluster)
 }
 
 func init() {
@@ -390,5 +427,7 @@ func init() {
 		ExternalNodeLeaseRemainingMin,
 		ExternalBudgetGPU,
 		ExternalBudgetSyncTimestamp,
+		ClusterClientCertExpiry,
+		ClusterClientCertInvalid,
 	)
 }
