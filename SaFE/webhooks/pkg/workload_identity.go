@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -69,6 +70,9 @@ var (
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 2 {
 				return fmt.Errorf("identity jwks: too many redirects")
+			}
+			if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+				return fmt.Errorf("identity jwks: redirect from https to %s is refused", req.URL.Scheme)
 			}
 			return validateJWKSURL(req.URL.String())
 		},
@@ -331,18 +335,26 @@ func validateJWKSURL(raw string) error {
 	if err != nil || u.Host == "" || u.User != nil {
 		return fmt.Errorf("identity jwks url is not valid")
 	}
-	host := strings.ToLower(u.Hostname())
 	if u.Scheme == "https" {
 		return nil
 	}
-	if u.Scheme == "http" {
-		for _, suffix := range inClusterSuffixes {
-			if strings.HasSuffix(host, suffix) {
-				return nil
-			}
-		}
+	if u.Scheme == "http" && isInClusterHost(strings.ToLower(u.Hostname())) {
+		return nil
 	}
 	return fmt.Errorf("identity jwks url must be https, or http to an in-cluster service")
+}
+
+// isInClusterHost reports whether host is a Service DNS name. IP literals and zone identifiers are not.
+func isInClusterHost(host string) bool {
+	if strings.ContainsAny(host, ":%") || net.ParseIP(host) != nil {
+		return false
+	}
+	for _, suffix := range inClusterSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkAssertion checks one assertion against keys.

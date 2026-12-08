@@ -174,6 +174,29 @@ func TestFetchJWKSReadsInClusterHTTP(t *testing.T) {
 	testifyassert.Len(t, set.Keys, 1)
 }
 
+// TestFetchJWKSRefusesHTTPSToHTTPRedirect pins that a key set read over https is not redirected to plain http.
+func TestFetchJWKSRefusesHTTPSToHTTPRedirect(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://primus-identity.primus-identity.svc.cluster.local/.well-known/jwks.json",
+			http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	jwksMu.Lock()
+	prev := jwksClient
+	client := srv.Client()
+	client.Timeout = 5 * time.Second
+	client.CheckRedirect = prev.CheckRedirect
+	jwksClient = client
+	jwksMu.Unlock()
+	t.Cleanup(func() {
+		jwksMu.Lock()
+		jwksClient = prev
+		jwksMu.Unlock()
+	})
+	_, err := fetchJWKS(context.Background(), srv.URL+"/.well-known/jwks.json", "")
+	testifyassert.ErrorContains(t, err, "refused")
+}
+
 // TestValidateJWKSURL pins which key set URLs are fetched: https anywhere, http only for in-cluster services.
 func TestValidateJWKSURL(t *testing.T) {
 	cases := map[string]bool{
@@ -186,6 +209,8 @@ func TestValidateJWKSURL(t *testing.T) {
 		"http://primus-identity.svc.cluster.local.example.com/.well-known/jwks.json":          false,
 		"http://user@primus-identity.primus-identity.svc.cluster.local/.well-known/jwks.json": false,
 		"ftp://primus-identity.primus-identity.svc.cluster.local/.well-known/jwks.json":       false,
+		"http://[::ffff:127.0.0.1%25outside.svc]/.well-known/jwks.json":                       false,
+		"http://[::1%25lo.svc.cluster.local]/.well-known/jwks.json":                           false,
 	}
 	for raw, ok := range cases {
 		err := validateJWKSURL(raw)
