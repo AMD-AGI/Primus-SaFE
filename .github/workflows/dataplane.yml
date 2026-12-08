@@ -1,15 +1,19 @@
-# Checks the dataplane services and charts moved in from Robust, and publishes the changed charts
-# under SaFE/charts/dataplane to Docker Hub once they reach main.
+# Checks the dataplane services and charts moved in from Robust, and publishes the charts under
+# SaFE/charts/dataplane to Docker Hub from main.
 name: Dataplane
 
+# Pull requests, forks included, get the checks and the lint of the charts they change; main lints
+# every chart and publishes each version the registry does not have yet, so a failed publish is
+# retried by the next push.
 on:
+  pull_request:
   push:
     branches:
-      - '**'
+      - main
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -42,32 +46,28 @@ jobs:
         with:
           fetch-depth: 0
 
-      # A new branch is compared with its merge base on main, a later push with the previous head;
-      # a manual run takes every chart.
-      - name: Find changed charts
-        id: changed
+      - name: Find charts
+        id: charts
         run: |
           set -euo pipefail
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            CHANGED=$(ls -d SaFE/charts/dataplane/*/ 2>/dev/null || true)
-          else
-            BEFORE="${{ github.event.before }}"
-            if [[ -z "$BEFORE" || "$BEFORE" == 0000000000000000000000000000000000000000 ]]; then
-              BEFORE=$(git merge-base origin/main "${{ github.sha }}")
-            fi
-            CHANGED=$(git diff --name-only "$BEFORE" "${{ github.sha }}" -- SaFE/charts/dataplane \
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            DIRS=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD -- SaFE/charts/dataplane \
               | awk -F/ 'NF > 4 { print $1"/"$2"/"$3"/"$4 }' | sort -u)
+          else
+            DIRS=$(ls -d SaFE/charts/dataplane/*/ 2>/dev/null || true)
           fi
           CHARTS=""
-          for dir in $CHANGED; do
+          for dir in $DIRS; do
             dir=${dir%/}
             [[ -f "$dir/Chart.yaml" ]] && CHARTS+="$dir "
           done
-          echo "Changed charts: ${CHARTS:-none}"
+          echo "Charts: ${CHARTS:-none}"
           echo "charts=${CHARTS% }" >> $GITHUB_OUTPUT
 
+      # Secrets are not passed to pull requests from forks; the lint's version check then reads the
+      # registry anonymously.
       - name: Login to Docker Hub
-        if: steps.changed.outputs.charts != ''
+        if: steps.charts.outputs.charts != ''
         env:
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
@@ -76,13 +76,13 @@ jobs:
             echo "$DOCKER_PASSWORD" | helm registry login registry-1.docker.io -u "$DOCKER_USERNAME" --password-stdin
           fi
 
-      # helm is on the runner image. A pushed change must come with a version that is not published.
+      # helm is on the runner image. A pull request must come with a version that is not published.
       - name: Lint charts
-        if: steps.changed.outputs.charts != '' && github.ref != 'refs/heads/main'
+        if: steps.charts.outputs.charts != ''
         env:
-          REQUIRE_NEW_VERSION: ${{ github.event_name == 'push' }}
-        run: bash SaFE/hack/dataplane-charts.sh lint ${{ steps.changed.outputs.charts }}
+          REQUIRE_NEW_VERSION: ${{ github.event_name == 'pull_request' }}
+        run: bash SaFE/hack/dataplane-charts.sh lint ${{ steps.charts.outputs.charts }}
 
       - name: Publish charts
-        if: steps.changed.outputs.charts != '' && github.ref == 'refs/heads/main'
-        run: bash SaFE/hack/dataplane-charts.sh publish ${{ steps.changed.outputs.charts }}
+        if: steps.charts.outputs.charts != '' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: bash SaFE/hack/dataplane-charts.sh publish ${{ steps.charts.outputs.charts }}

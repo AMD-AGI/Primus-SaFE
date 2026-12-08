@@ -7,12 +7,14 @@
 
 # Lints and publishes the charts under SaFE/charts/dataplane. A published chart version is never
 # overwritten: with REQUIRE_NEW_VERSION=true "lint" fails when a chart keeps a version that the
-# registry already has, and "publish" skips such a chart.
+# registry already has, and "publish" skips such a chart. When the registry cannot say whether a
+# version exists (network error, rate limit, auth failure), both modes fail for that chart.
+# Every chart is processed; the exit status is non-zero if any of them failed.
 #
 # Usage: dataplane-charts.sh lint|publish <chart dir> ...
 # Environment: CHART_REGISTRY (default oci://registry-1.docker.io/primussafe), REQUIRE_NEW_VERSION
 
-set -euo pipefail
+set -uo pipefail
 
 MODE="${1:-}"
 shift || true
@@ -27,8 +29,19 @@ chart_field() {
   sed -n "s/^$2:[[:space:]]*['\"]\{0,1\}\([^'\"[:space:]]*\).*/\1/p" "$1/Chart.yaml" | head -n 1
 }
 
+# published prints "yes" or "no", or fails with the registry's answer when it cannot tell. A missing
+# tag is "not found"; Docker Hub answers a missing repository with 401 for the repository scope, which
+# an account that may push never gets for an existing one.
 published() {
-  helm show chart "$REGISTRY/$1" --version "$2" >/dev/null 2>&1
+  local err
+  if err=$(helm show chart "$REGISTRY/$1" --version "$2" 2>&1 >/dev/null); then
+    echo yes
+  elif grep -qiE ': not found$|manifest unknown|NAME_UNKNOWN|status code 404|status code 401: unauthorized: authentication required: .*Type:repository' <<<"$err"; then
+    echo no
+  else
+    echo "Error: cannot tell whether $REGISTRY/$1:$2 is published: $err" >&2
+    return 1
+  fi
 }
 
 failed=0
@@ -42,26 +55,33 @@ for dir in "$@"; do
   echo "== $name $version ($dir)"
 
   if grep -q '^dependencies:' "$dir/Chart.yaml"; then
-    helm dependency update "$dir"
+    helm dependency update "$dir" || { failed=1; continue; }
   fi
 
   if [[ "$MODE" == "lint" ]]; then
     helm lint "$dir" || failed=1
     helm template "$name" "$dir" >/dev/null || failed=1
-    if [[ "${REQUIRE_NEW_VERSION:-false}" == "true" ]] && published "$name" "$version"; then
-      echo "Error: $REGISTRY/$name:$version is already published; bump version in $dir/Chart.yaml." >&2
-      failed=1
+    if [[ "${REQUIRE_NEW_VERSION:-false}" == "true" ]]; then
+      state=$(published "$name" "$version") || { failed=1; continue; }
+      if [[ "$state" == "yes" ]]; then
+        echo "Error: $REGISTRY/$name:$version is already published; bump version in $dir/Chart.yaml." >&2
+        failed=1
+      fi
     fi
     continue
   fi
 
-  if published "$name" "$version"; then
+  state=$(published "$name" "$version") || { failed=1; continue; }
+  if [[ "$state" == "yes" ]]; then
     echo "Skip $name: $version is already published."
     continue
   fi
   pkgdir=$(mktemp -d)
-  helm package "$dir" --destination "$pkgdir"
-  helm push "$pkgdir/$name-$version.tgz" "$REGISTRY"
+  if helm package "$dir" --destination "$pkgdir" && helm push "$pkgdir/$name-$version.tgz" "$REGISTRY"; then
+    echo "Published $REGISTRY/$name:$version."
+  else
+    failed=1
+  fi
   rm -rf "$pkgdir"
 done
 exit $failed

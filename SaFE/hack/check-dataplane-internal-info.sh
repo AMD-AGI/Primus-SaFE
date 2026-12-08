@@ -24,7 +24,8 @@ fi
 
 CLUSTERS='\b(ccs300|crusoe|tw325|tw-[0-9]+)\b'
 HOSTS='[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.amd\.com\b'
-PRIVATE_IPV4='\b(10\.([0-9]{1,3}\.){2}[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3})\b'
+# Anchored on characters that cannot continue a dotted number, so versions and OIDs do not match.
+PRIVATE_IPV4='(^|[^0-9.])(10\.([0-9]{1,3}\.){2}[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3})([^0-9.]|$)'
 
 failed=0
 for dir in "${DIRS[@]}"; do

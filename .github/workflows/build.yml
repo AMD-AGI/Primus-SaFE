@@ -218,12 +218,13 @@ jobs:
           echo "web_changed=false" >> $GITHUB_OUTPUT
         fi
 
-        # dataplane services: SaFE/dataplane/<service>/** for every service with an installer/Dockerfile
+        # dataplane services: SaFE/dataplane/<service>/**, SaFE/apis/**, SaFE/common/**, SaFE/utils/**,
+        # SaFE/go.work* for every service with an installer/Dockerfile
         DATAPLANE_SERVICES=""
         for dockerfile in SaFE/dataplane/*/installer/Dockerfile; do
           [[ -f "$dockerfile" ]] || continue
           service=$(basename "$(dirname "$(dirname "$dockerfile")")")
-          if echo "$CHANGED_FILES" | grep -qE "^SaFE/dataplane/${service}/"; then
+          if echo "$CHANGED_FILES" | grep -qE "^SaFE/(dataplane/${service}|apis|common|utils)/|^SaFE/go\.work"; then
             DATAPLANE_SERVICES+="${service} "
           fi
         done
@@ -275,7 +276,13 @@ jobs:
         if [[ "${{ steps.detect-changes.outputs.web_changed }}" == "true" ]]; then
           MATRIX+='{"name":"web","image":"primus-safe-web","basepath":"Web","dockerfile_path":"Web/Dockerfile","context":"Web"},'
         fi
+        # A dataplane image is named after its directory, so it must not take the name of an image above.
+        RESERVED=" apiserver resource-manager job-manager preprocess model-prewarm monarch cicd-runner-proxy cicd-unified-job-proxy cicd-proxy-relay webhooks node-agent s3-downloader sync-image primus-safe-web "
         for service in ${{ steps.detect-changes.outputs.dataplane_services }}; do
+          if [[ "$RESERVED" == *" ${service} "* ]]; then
+            echo "::error::SaFE/dataplane/${service} would push over the existing image primussafe/${service}; rename the directory."
+            exit 1
+          fi
           MATRIX+="{\"name\":\"${service}\",\"basepath\":\"SaFE/dataplane/${service}\",\"dockerfile_path\":\"SaFE/dataplane/${service}/installer/Dockerfile\"},"
         done
         MATRIX=${MATRIX%,} # remove trailing comma
