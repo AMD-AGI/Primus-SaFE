@@ -1,0 +1,141 @@
+#
+# Copyright (C) 2025-2025, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: policyconfigs.amd.com
+spec:
+  group: amd.com
+  names:
+    kind: PolicyConfig
+    listKind: PolicyConfigList
+    plural: policyconfigs
+    singular: policyconfig
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.target.kind
+      name: Target
+      type: string
+    - jsonPath: .spec.target.name
+      name: Name
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          PolicyConfig binds Policies to the members of one cluster or workspace. A
+          workspace without its own config uses the config of its cluster.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              allOf:
+                description: |-
+                  Every matched policy that sets a rule must pass it, unless a matched policy in oneOf that
+                  sets the rule passes.
+                properties:
+                  default:
+                    description: Policies that match every member.
+                    items:
+                      type: string
+                    maxItems: 32
+                    type: array
+                  teams:
+                    additionalProperties:
+                      items:
+                        type: string
+                      type: array
+                    description: Workspace only. Policies that match the members of
+                      a team, keyed by team id.
+                    maxProperties: 100
+                    type: object
+                  users:
+                    additionalProperties:
+                      items:
+                        type: string
+                      type: array
+                    description: Workspace only. Policies that match one user, keyed
+                      by user id.
+                    maxProperties: 500
+                    type: object
+                type: object
+              oneOf:
+                description: Passing any one matched policy that sets a rule passes
+                  the rule.
+                properties:
+                  default:
+                    description: Policies that match every member.
+                    items:
+                      type: string
+                    maxItems: 32
+                    type: array
+                  teams:
+                    additionalProperties:
+                      items:
+                        type: string
+                      type: array
+                    description: Workspace only. Policies that match the members of
+                      a team, keyed by team id.
+                    maxProperties: 100
+                    type: object
+                  users:
+                    additionalProperties:
+                      items:
+                        type: string
+                      type: array
+                    description: Workspace only. Policies that match one user, keyed
+                      by user id.
+                    maxProperties: 500
+                    type: object
+                type: object
+              target:
+                description: The object name must be <lowercase kind>-<name>.
+                properties:
+                  kind:
+                    enum:
+                    - Cluster
+                    - Workspace
+                    type: string
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: target is immutable
+                  rule: self == oldSelf
+            required:
+            - target
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources: {}

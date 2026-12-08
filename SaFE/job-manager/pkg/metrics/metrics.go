@@ -95,21 +95,29 @@ var (
 	// LowUtilDetectedTotal counts workloads first found idle under a low GPU utilization policy.
 	LowUtilDetectedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "safe_low_util_detected_total",
-		Help: "Total workloads first found idle under a low GPU utilization policy, by cluster.",
-	}, []string{"cluster"})
+		Help: "Total workloads first found idle under a low GPU utilization policy, by cluster and workspace.",
+	}, []string{"cluster", "workspace"})
 
 	// LowUtilStoppedTotal counts workloads stopped by a low GPU utilization policy.
 	LowUtilStoppedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "safe_low_util_stopped_total",
-		Help: "Total workloads stopped by a low GPU utilization policy, by cluster.",
-	}, []string{"cluster"})
+		Help: "Total workloads stopped by a low GPU utilization policy, by cluster and workspace.",
+	}, []string{"cluster", "workspace"})
 
 	// LowUtilSkippedNoDataTotal counts evaluations left undecided because Robust
 	// returned too few samples, so the workload's state was not changed.
 	LowUtilSkippedNoDataTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "safe_low_util_skipped_no_data_total",
-		Help: "Total low GPU utilization evaluations skipped for missing samples, by cluster.",
-	}, []string{"cluster"})
+		Help: "Total low GPU utilization evaluations skipped for missing samples, by cluster and workspace.",
+	}, []string{"cluster", "workspace"})
+
+	// LowUtilEvaluatedTotal counts the evaluations of workloads under a low GPU utilization
+	// policy, decided or skipped for missing samples. With LowUtilSkippedNoDataTotal it gives
+	// the share of workloads the policy cannot judge.
+	LowUtilEvaluatedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_low_util_evaluated_total",
+		Help: "Total low GPU utilization evaluations, by cluster, workspace and policy source.",
+	}, []string{"cluster", "workspace", "source"})
 
 	// LowUtilClusterSkippedTotal counts evaluation rounds that skipped a whole cluster.
 	LowUtilClusterSkippedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -564,6 +572,7 @@ func DeleteClusterSeries(cluster string) {
 	LowUtilDetectedTotal.DeletePartialMatch(labels)
 	LowUtilStoppedTotal.DeletePartialMatch(labels)
 	LowUtilSkippedNoDataTotal.DeletePartialMatch(labels)
+	LowUtilEvaluatedTotal.DeletePartialMatch(labels)
 	LowUtilClusterSkippedTotal.DeletePartialMatch(labels)
 	deleteClusterClientInfo(cluster)
 	ClusterClientValid.DeletePartialMatch(labels)
@@ -600,6 +609,7 @@ func init() {
 		LowUtilDetectedTotal,
 		LowUtilStoppedTotal,
 		LowUtilSkippedNoDataTotal,
+		LowUtilEvaluatedTotal,
 		LowUtilClusterSkippedTotal,
 		ClusterClientInfo,
 		ClusterClientValid,

@@ -437,6 +437,54 @@ func TestWorkloadTimeoutExtendedMark(t *testing.T) {
 	assert.NilError(t, v.validateTimeout(ctx, unlimited))
 }
 
+// TestWorkloadTimeoutFromPolicies verifies that once the workspace's config holds the timeout
+// ceilings, they come from its policies per kind and the qos no longer applies.
+func TestWorkloadTimeoutFromPolicies(t *testing.T) {
+	commonconfig.SetValue("workload.policy_max_runtime_enable", "true")
+	defer commonconfig.UnsetValue("workload.policy_max_runtime_enable")
+	ctx := context.Background()
+	twelveHours, threeDays := 43200, 259200
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws1"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	qos := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "ws1"}, Spec: v1.QosSpec{MaxRuntime: map[string]int{string(v1.TrainScope): 10800}}}
+	cfg := &v1.PolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws1", Annotations: map[string]string{
+			v1.PolicyRuntimeMigratedAtAnnotation: "2026-12-28T08:00:00Z",
+		}},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws1"},
+			AllOf: &v1.PolicyBindings{Default: []string{"rt-12h"}},
+			OneOf: &v1.PolicyBindings{Default: []string{"pt-3d"}}},
+	}
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(ws, qos, cfg,
+		&v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "rt-12h"}, Spec: v1.PolicySpec{
+			Rules: v1.PolicyRules{MaxRuntime: &twelveHours}}},
+		&v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "pt-3d"}, Spec: v1.PolicySpec{
+			WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: &threeDays}}},
+	).Build()
+	v := &WorkloadValidator{Client: c}
+	m := &WorkloadMutator{Client: c}
+	workload := func(kind string, timeout *int) *v1.Workload {
+		return &v1.Workload{
+			ObjectMeta: metav1.ObjectMeta{Name: "w", Labels: map[string]string{v1.ClusterIdLabel: "c1"}},
+			Spec: v1.WorkloadSpec{
+				GroupVersionKind: v1.GroupVersionKind{Kind: kind},
+				Workspace:        "ws1",
+				Timeout:          timeout,
+			},
+		}
+	}
+
+	pytorch := workload(common.PytorchJobKind, nil)
+	assert.NilError(t, m.mutateTimeout(ctx, pytorch, ws))
+	assert.Equal(t, *pytorch.Spec.Timeout, threeDays)
+	deployment := workload(common.DeploymentKind, nil)
+	assert.NilError(t, m.mutateTimeout(ctx, deployment, ws))
+	assert.Equal(t, *deployment.Spec.Timeout, twelveHours)
+
+	assert.NilError(t, v.validateTimeout(ctx, workload(common.PytorchJobKind, pointer.Int(200000))))
+	err := v.validateTimeout(ctx, workload(common.DeploymentKind, pointer.Int(50000)))
+	assert.ErrorContains(t, err, "timeout 50000 exceeds the limit of 43200 seconds of Policy rt-12h")
+}
+
 func scaleQuotaWorkload(name, gpu string, scheduled bool) *v1.Workload {
 	w := &v1.Workload{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{

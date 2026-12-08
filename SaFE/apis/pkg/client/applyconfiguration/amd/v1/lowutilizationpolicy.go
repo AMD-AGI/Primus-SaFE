@@ -34,6 +34,8 @@ type LowUtilizationPolicyApplyConfiguration struct {
 	Cooldown *string `json:"cooldown,omitempty"`
 	// Detect and notify only, never stop the workload
 	DryRun *bool `json:"dryRun,omitempty"`
+	// Turns the inherited policy off. Only in a Policy, and alone.
+	Disabled *bool `json:"disabled,omitempty"`
 }
 
 // LowUtilizationPolicyApplyConfiguration constructs a declarative configuration of the LowUtilizationPolicy type for use with
@@ -108,5 +110,13 @@ func (b *LowUtilizationPolicyApplyConfiguration) WithCooldown(value string) *Low
 // If called multiple times, the DryRun field is set to the value of the last call.
 func (b *LowUtilizationPolicyApplyConfiguration) WithDryRun(value bool) *LowUtilizationPolicyApplyConfiguration {
 	b.DryRun = &value
+	return b
+}
+
+// WithDisabled sets the Disabled field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Disabled field is set to the value of the last call.
+func (b *LowUtilizationPolicyApplyConfiguration) WithDisabled(value bool) *LowUtilizationPolicyApplyConfiguration {
+	b.Disabled = &value
 	return b
 }

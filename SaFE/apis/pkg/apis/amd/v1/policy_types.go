@@ -1,0 +1,232 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package v1
+
+import (
+	"sort"
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+const (
+	PolicyKind       = "Policy"
+	PolicyConfigKind = "PolicyConfig"
+
+	// PolicyMigratedAtAnnotation marks a workspace PolicyConfig. The value is
+	// "<phase>:<RFC3339 time>". From phase a the workspace's legacy low utilization and idle time
+	// fields are no longer read; from phase b neither are its Qos and the users' ceilings.
+	PolicyMigratedAtAnnotation = PrimusSafePrefix + "policy.migrated-at"
+	PolicyMigratedPhaseA       = "a"
+	PolicyMigratedPhaseB       = "b"
+	// PolicyRuntimeMigratedAtAnnotation marks a workspace PolicyConfig that holds the workspace's
+	// timeout ceilings, with the RFC3339 time of the migration. From then on its Qos maxRuntime
+	// is no longer read.
+	PolicyRuntimeMigratedAtAnnotation = PrimusSafePrefix + "policy.runtime-migrated-at"
+
+	// WorkloadLowUtilPolicyAnnotation records, as JSON, the low utilization policy a workload was
+	// last judged under and where it came from. The owner's notice and other readers use this
+	// record instead of resolving the policy again.
+	WorkloadLowUtilPolicyAnnotation = "primus-safe.amd.com/low-util-policy"
+
+	// NoLimit is a numeric rule that always passes.
+	NoLimit = -1
+	// NoLimitStr is a quantity or duration rule that always passes.
+	NoLimitStr = "-1"
+)
+
+// +kubebuilder:validation:Enum=Cluster;Workspace
+type PolicyTargetKind string
+
+const (
+	PolicyTargetCluster   PolicyTargetKind = "Cluster"
+	PolicyTargetWorkspace PolicyTargetKind = "Workspace"
+)
+
+// PolicyRules is a set of rules. Each rule is evaluated on its own, and a policy that does not
+// set a rule takes no part in evaluating it.
+type PolicyRules struct {
+	// Low utilization reclaim. {disabled: true} always passes.
+	LowUtilization *LowUtilizationPolicy `json:"lowUtilization,omitempty"`
+	// Sandbox idle timeout as a duration of at least 1m, e.g. 2h. "-1" means no idle timeout.
+	IdleTime string `json:"idleTime,omitempty"`
+	// Timeout ceiling in seconds, 60 to 2592000. -1 always passes. Accepted once
+	// workload.policy_max_runtime_enable is on.
+	MaxRuntime *int `json:"maxRuntime,omitempty"`
+	// Ceiling of one user, summed over the user's workloads in the workspace. Each field is a
+	// quantity, or "-1" which always passes.
+	MaxResources *ResourceCap `json:"maxResources,omitempty"`
+	// Ceiling of one team, summed over all members' workloads in the workspace. Only for a policy
+	// bound under allOf.teams.
+	TeamMaxResources *ResourceCap `json:"teamMaxResources,omitempty"`
+}
+
+type PolicySpec struct {
+	// The workload kinds the rules apply to, e.g. PyTorchJob, Sandbox. Empty means every kind.
+	// +kubebuilder:validation:MaxItems=17
+	// +listType=set
+	WorkloadKinds []string    `json:"workloadKinds,omitempty"`
+	Rules         PolicyRules `json:"rules"`
+}
+
+// +genclient
+// +genclient:nonNamespaced
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
+// +kubebuilder:resource:scope=Cluster,path=policies,singular=policy
+// +kubebuilder:printcolumn:name="Kinds",type=string,JSONPath=`.spec.workloadKinds`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:rbac:groups=amd.com,resources=policies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:webhook:path=/validate-amd-primus-safe-v1-policy,mutating=false,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=policies,verbs=create;update;delete,versions=v1,name=vpolicy.kb.io,admissionReviewVersions={v1,v1beta1}
+
+// Policy is a reusable set of workload rules. A PolicyConfig binds it to the
+// members of a cluster or workspace.
+type Policy struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec PolicySpec `json:"spec,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
+
+// PolicyList is a list of Policy.
+type PolicyList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Policy `json:"items"`
+}
+
+// PolicyTarget is the cluster or workspace a config applies to.
+type PolicyTarget struct {
+	Kind PolicyTargetKind `json:"kind"`
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+}
+
+// PolicyBindings lists Policy names per level.
+type PolicyBindings struct {
+	// Policies that match every member.
+	// +kubebuilder:validation:MaxItems=32
+	Default []string `json:"default,omitempty"`
+	// Workspace only. Policies that match the members of a team, keyed by team id.
+	// +kubebuilder:validation:MaxProperties=100
+	Teams map[string][]string `json:"teams,omitempty"`
+	// Workspace only. Policies that match one user, keyed by user id.
+	// +kubebuilder:validation:MaxProperties=500
+	Users map[string][]string `json:"users,omitempty"`
+}
+
+type PolicyConfigSpec struct {
+	// The object name must be <lowercase kind>-<name>.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="target is immutable"
+	Target PolicyTarget `json:"target"`
+	// Every matched policy that sets a rule must pass it, unless a matched policy in oneOf that
+	// sets the rule passes.
+	AllOf *PolicyBindings `json:"allOf,omitempty"`
+	// Passing any one matched policy that sets a rule passes the rule.
+	OneOf *PolicyBindings `json:"oneOf,omitempty"`
+}
+
+// +genclient
+// +genclient:nonNamespaced
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
+// +kubebuilder:resource:scope=Cluster,path=policyconfigs,singular=policyconfig
+// +kubebuilder:printcolumn:name="Target",type=string,JSONPath=`.spec.target.kind`
+// +kubebuilder:printcolumn:name="Name",type=string,JSONPath=`.spec.target.name`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:rbac:groups=amd.com,resources=policyconfigs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:webhook:path=/mutate-amd-primus-safe-v1-policyconfig,mutating=true,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=policyconfigs,verbs=create;update,versions=v1,name=mpolicyconfig.kb.io,admissionReviewVersions={v1,v1beta1}
+// +kubebuilder:webhook:path=/validate-amd-primus-safe-v1-policyconfig,mutating=false,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=policyconfigs,verbs=create;update,versions=v1,name=vpolicyconfig.kb.io,admissionReviewVersions={v1,v1beta1}
+
+// PolicyConfig binds Policies to the members of one cluster or workspace. A
+// workspace without its own config uses the config of its cluster.
+type PolicyConfig struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec PolicyConfigSpec `json:"spec,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
+
+// PolicyConfigList is a list of PolicyConfig.
+type PolicyConfigList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []PolicyConfig `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(&Policy{}, &PolicyList{},
+		&PolicyConfig{}, &PolicyConfigList{})
+}
+
+// PolicyConfigName returns the object name of the config of a target.
+func PolicyConfigName(kind PolicyTargetKind, name string) string {
+	return strings.ToLower(string(kind)) + "-" + name
+}
+
+// MigratedPhase returns the phase recorded by PolicyMigratedAtAnnotation, or "".
+func (c *PolicyConfig) MigratedPhase() string {
+	if c == nil {
+		return ""
+	}
+	phase, _, ok := strings.Cut(GetAnnotation(c, PolicyMigratedAtAnnotation), ":")
+	if !ok {
+		return ""
+	}
+	return phase
+}
+
+// PolicyNames returns every policy name the bindings reference, in order and without repeats.
+func (b *PolicyBindings) PolicyNames() []string {
+	if b == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var names []string
+	add := func(list []string) {
+		for _, n := range list {
+			if !seen[n] {
+				seen[n] = true
+				names = append(names, n)
+			}
+		}
+	}
+	add(b.Default)
+	for _, k := range sortedKeys(b.Teams) {
+		add(b.Teams[k])
+	}
+	for _, k := range sortedKeys(b.Users) {
+		add(b.Users[k])
+	}
+	return names
+}
+
+// References reports whether the config binds the named policy anywhere.
+func (c *PolicyConfig) References(policy string) bool {
+	for _, b := range []*PolicyBindings{c.Spec.AllOf, c.Spec.OneOf} {
+		for _, n := range b.PolicyNames() {
+			if n == policy {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sortedKeys(m map[string][]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

@@ -25,6 +25,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
@@ -1123,4 +1124,174 @@ func TestLowUtilLegacyPolicyDescription(t *testing.T) {
 	assert.Assert(t, strings.HasPrefix(timeline[0].Message, fmt.Sprintf(
 		"low GPU utilization: mode %s, threshold 5%%, window 1h, observed max 1.0%%; ", v1.LowUtilizationAverage)),
 		timeline[0].Message)
+}
+
+func lowUtilRulesAsPolicy(name string, lu v1.LowUtilizationPolicy) *v1.Policy {
+	return &v1.Policy{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: v1.PolicySpec{
+			WorkloadKinds: []string{common.PytorchJobKind},
+			Rules:         v1.PolicyRules{LowUtilization: &lu},
+		},
+	}
+}
+
+func lowUtilConfig(kind v1.PolicyTargetKind, name string, allOf, oneOf []string) *v1.PolicyConfig {
+	c := &v1.PolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: v1.PolicyConfigName(kind, name)},
+		Spec:       v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: kind, Name: name}},
+	}
+	if len(allOf) > 0 {
+		c.Spec.AllOf = &v1.PolicyBindings{Default: allOf}
+	}
+	if len(oneOf) > 0 {
+		c.Spec.OneOf = &v1.PolicyBindings{Default: oneOf}
+	}
+	return c
+}
+
+// A workspace that configures nothing is checked under its cluster's config, the policy it was
+// checked under is recorded on the workload, and the record is what the notice reads.
+func TestLowUtilClusterDefaultAndRecord(t *testing.T) {
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	clusterRules := lowUtilRulesPolicy()
+	w := lowUtilTestWorkload("w", "a")
+	r, cl, _ := newLowUtilTestController(t, lowUtilRulesSource(3, 60, 50, 60), ws,
+		lowUtilRulesAsPolicy("train", clusterRules),
+		lowUtilConfig(v1.PolicyTargetCluster, "c1", []string{"train"}, nil), w)
+
+	r.runOnce(context.Background())
+
+	got, err := getLowUtilWorkload(t, cl, "w")
+	assert.NilError(t, err)
+	assert.Assert(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation) != "")
+	record := commonpolicy.ReadLowUtilRecord(got)
+	assert.Assert(t, record != nil)
+	assert.Equal(t, record.Source, commonpolicy.SourceCluster)
+	assert.Equal(t, record.Config, "cluster-c1")
+	assert.Equal(t, record.Policy, "train")
+	assert.Equal(t, record.Set, commonpolicy.SetAllOf)
+	assert.Equal(t, record.Level, "default")
+	assert.DeepEqual(t, record.Rules, clusterRules.Rules)
+	assert.DeepEqual(t, record.Matched, []int{0})
+	assert.Equal(t, record.ResolvedAt, lowUtilTestNow.Format(time.RFC3339))
+
+	// The same decision keeps the record as it is.
+	r.now = func() time.Time { return lowUtilTestNow.Add(time.Minute) }
+	r.runOnce(context.Background())
+	got, err = getLowUtilWorkload(t, cl, "w")
+	assert.NilError(t, err)
+	assert.Equal(t, commonpolicy.ReadLowUtilRecord(got).ResolvedAt, lowUtilTestNow.Format(time.RFC3339))
+
+	// The workspace's own config replaces the cluster's and turns the check off: the workload
+	// leaves the policy and loses the record.
+	off := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "off"},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{Disabled: true}}}}
+	assert.NilError(t, cl.Create(context.Background(), off))
+	assert.NilError(t, cl.Create(context.Background(),
+		lowUtilConfig(v1.PolicyTargetWorkspace, "ws", []string{"off"}, nil)))
+	r.runOnce(context.Background())
+	got, err = getLowUtilWorkload(t, cl, "w")
+	assert.NilError(t, err)
+	assert.Assert(t, commonpolicy.ReadLowUtilRecord(got) == nil)
+	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation), "")
+}
+
+// A workload idle under allOf passes when a policy in oneOf finds it active.
+func TestLowUtilOneOfRescues(t *testing.T) {
+	loose := v1.LowUtilizationPolicy{Rules: []v1.LowUtilizationRule{{Threshold: 2, Window: "30m"}},
+		Mode: v1.LowUtilizationAverage}
+	src := lowUtilRulesSource(3, 60, 50, 60)
+	r, cl, _ := newLowUtilTestController(t, src, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}},
+		lowUtilRulesAsPolicy("train", lowUtilRulesPolicy()), lowUtilRulesAsPolicy("loose", loose),
+		lowUtilConfig(v1.PolicyTargetWorkspace, "ws", []string{"train"}, []string{"loose"}),
+		lowUtilTestWorkload("w", "a"))
+
+	r.runOnce(context.Background())
+
+	got, err := getLowUtilWorkload(t, cl, "w")
+	assert.NilError(t, err)
+	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation), "")
+	assert.Equal(t, len(lowUtilTimeline(t, cl, "w")), 0)
+}
+
+// A workload of a workspace that does not exist is not checked, even when its cluster has a config.
+func TestLowUtilSkipsWorkloadsOfMissingWorkspaces(t *testing.T) {
+	src := lowUtilRulesSource(3, 60, 50, 60)
+	r, _, _ := newLowUtilTestController(t, src, lowUtilRulesAsPolicy("train", lowUtilRulesPolicy()),
+		lowUtilConfig(v1.PolicyTargetCluster, "c1", []string{"train"}, nil), lowUtilTestWorkload("w", "a"))
+	r.runOnce(context.Background())
+	assert.Equal(t, len(src.calls), 0)
+}
+
+func lowUtilWindowPolicy(threshold int, window string) v1.LowUtilizationPolicy {
+	return v1.LowUtilizationPolicy{Rules: []v1.LowUtilizationRule{{Threshold: threshold, Window: window}},
+		Mode: v1.LowUtilizationAverage}
+}
+
+// A policy in oneOf still in its grace period passes the workload, so allOf does not stop it early.
+func TestLowUtilOneOfInGracePeriodPasses(t *testing.T) {
+	young := lowUtilWindowPolicy(2, "30m")
+	young.GracePeriod = "3h"
+	src := lowUtilRulesSource(3, 60, 1, 60)
+	r, cl, _ := newLowUtilTestController(t, src, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}},
+		lowUtilRulesAsPolicy("train", lowUtilWindowPolicy(5, "1h")), lowUtilRulesAsPolicy("young", young),
+		lowUtilConfig(v1.PolicyTargetWorkspace, "ws", []string{"train"}, []string{"young"}),
+		lowUtilTestWorkload("w", "a"))
+
+	r.runOnce(context.Background())
+
+	assert.Equal(t, len(src.calls), 0)
+	got, err := getLowUtilWorkload(t, cl, "w")
+	assert.NilError(t, err)
+	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation), "")
+}
+
+// When several policies in allOf find the workload idle, the one that stops it soonest decides,
+// whatever the order they are bound in.
+func TestLowUtilEnforcedAllOfPolicyWinsOverDryRun(t *testing.T) {
+	dry := lowUtilWindowPolicy(5, "1h")
+	dry.DryRun = true
+	enforced := lowUtilWindowPolicy(5, "1h")
+	r, cl, _ := newLowUtilTestController(t, lowUtilRulesSource(1, 60, 1, 60),
+		&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}},
+		lowUtilRulesAsPolicy("dry", dry), lowUtilRulesAsPolicy("enforced", enforced),
+		lowUtilConfig(v1.PolicyTargetWorkspace, "ws", []string{"dry", "enforced"}, nil),
+		lowUtilTestWorkload("w", "a"))
+
+	r.runOnce(context.Background())
+
+	_, err := getLowUtilWorkload(t, cl, "w")
+	assert.Assert(t, apierrors.IsNotFound(err), err)
+	assert.Assert(t, stopsSooner(&enforced, &dry))
+	assert.Assert(t, !stopsSooner(&dry, &enforced))
+	short, long := lowUtilWindowPolicy(5, "1h"), lowUtilWindowPolicy(5, "1h")
+	short.NotifyBefore, long.NotifyBefore = "5m", "30m"
+	assert.Assert(t, stopsSooner(&short, &long))
+}
+
+// A countdown started under one policy starts again when another policy becomes the basis.
+func TestLowUtilCountdownRestartsUnderAnotherPolicy(t *testing.T) {
+	a := lowUtilWindowPolicy(2, "30m")
+	b := lowUtilWindowPolicy(5, "1h")
+	b.NotifyBefore = "30m"
+	w := lowUtilTestWorkload("w", "a")
+	lowUtilEnforced(w, 40*time.Minute)
+	set := &commonpolicy.LowUtilSet{Source: commonpolicy.SourceWorkspace, Config: "workspace-ws"}
+	prev := commonpolicy.NewLowUtilRecord(set, commonpolicy.Bound{
+		Policy: lowUtilRulesAsPolicy("a", a), Set: commonpolicy.SetAllOf, Level: commonpolicy.LevelDefault})
+	prev.Matched = []int{0}
+	v1.SetAnnotation(w, v1.WorkloadLowUtilPolicyAnnotation, prev.Encode())
+	// a recovered (3% over 30m), b is idle (1% over 1h).
+	r, cl, _ := newLowUtilTestController(t, lowUtilRulesSource(3, 60, 1, 60),
+		&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}},
+		lowUtilRulesAsPolicy("a", a), lowUtilRulesAsPolicy("b", b),
+		lowUtilConfig(v1.PolicyTargetWorkspace, "ws", []string{"a", "b"}, nil), w)
+
+	r.runOnce(context.Background())
+
+	got, err := getLowUtilWorkload(t, cl, "w")
+	assert.NilError(t, err, "b gives its own notifyBefore instead of stopping on a's countdown")
+	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilEnforcedAtAnnotation), lowUtilTestNow.Format(time.RFC3339))
+	assert.Equal(t, commonpolicy.ReadLowUtilRecord(got).Policy, "b")
 }

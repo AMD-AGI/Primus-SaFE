@@ -23,11 +23,17 @@ type QosResponse struct {
 	MaxRuntime   map[string]int  `json:"maxRuntime,omitempty"`
 	// Teams is the total resource ceiling of each team in this workspace, keyed by team id.
 	Teams map[string]v1.TeamQosScope `json:"teams,omitempty"`
+	// MaxRuntimeFromPolicies is set when the timeout ceilings of this workspace come from Policies:
+	// MaxRuntime does not apply and can only be sent back unchanged.
+	MaxRuntimeFromPolicies bool `json:"maxRuntimeFromPolicies,omitempty"`
 }
 
 // ListQosResponse is every default ceiling.
 type ListQosResponse struct {
 	Items []QosResponse `json:"items"`
+	// PolicyMaxRuntime is set when timeout ceilings are set through Policies: a new Qos or a
+	// user's own Qos cannot set maxRuntime.
+	PolicyMaxRuntime bool `json:"policyMaxRuntime"`
 }
 
 // PutQosRequest replaces one default ceiling. Empty fields clear that dimension.

@@ -12,7 +12,7 @@
         {{ item.workspaceName || item.workspaceId }}
       </el-radio-button>
     </el-radio-group>
-    <QosScopeForm v-if="drafts[target]" v-model="drafts[target]" />
+    <QosScopeForm v-if="drafts[target]" v-model="drafts[target]" :runtime-note="runtimeNote" />
     <template #footer>
       <el-button @click="emit('update:visible', false)">Cancel</el-button>
       <el-button type="primary" :loading="saving" @click="onSave">Save</el-button>
@@ -25,6 +25,7 @@ import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { editUser, type UserSelfData } from '@/services'
+import { listQos } from '@/services/qos'
 import {
   draftToScope,
   emptyDraft,
@@ -41,6 +42,8 @@ const workspaceStore = useWorkspaceStore()
 const workspaces = computed(() => workspaceStore.items.filter((item) => item.workspaceId))
 
 const saving = ref(false)
+/** runtimeNote is set when timeouts are set through Policies; personal timeouts are then read-only and sent back unchanged. */
+const runtimeNote = ref('')
 const target = ref('')
 const drafts = reactive<Record<string, ScopeDraft>>({})
 
@@ -62,6 +65,10 @@ const resetDrafts = () => {
 /** onOpen prepares the form when the dialog is shown. */
 const onOpen = async () => {
   if (!workspaceStore.isFetched) await workspaceStore.fetchWorkspace()
+  const res = await listQos()
+  runtimeNote.value = res.policyMaxRuntime
+    ? 'Personal timeouts are no longer supported. Timeouts are set for the workspace through Policies.'
+    : ''
   resetDrafts()
 }
 
@@ -69,7 +76,7 @@ const onOpen = async () => {
 const buildQos = (): UserQos => {
   const workspaces: UserQos['workspaces'] = {}
   for (const [name, draft] of Object.entries(drafts)) {
-    const scope = draftToScope(draft)
+    const scope = draftToScope(draft, !!runtimeNote.value)
     if (scope) workspaces[name] = scope
   }
   return Object.keys(workspaces).length ? { workspaces } : {}

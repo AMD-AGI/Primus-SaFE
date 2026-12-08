@@ -26,6 +26,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 )
 
 const (
@@ -72,10 +73,10 @@ func newLongRuntimeEnv(t *testing.T) *longRuntimeEnv {
 			Spec: v1.QosSpec{MaxRuntime: map[string]int{string(v1.SandboxScope): sandboxCeiling}}},
 		&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-1"}},
 	).Build(), interceptor.Funcs{
-		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			review, ok := obj.(*authorizationv1.SubjectAccessReview)
 			if !ok {
-				return nil
+				return c.Create(ctx, obj, opts...)
 			}
 			verb := review.Spec.ResourceAttributes.Verb
 			verbs = append(verbs, verb)
@@ -145,6 +146,36 @@ func TestValidateTimeoutSkipsCheckedSandboxCreate(t *testing.T) {
 	require.ErrorContains(t, e.validator.validateTimeout(context.Background(), wl), "exceeds the qos limit")
 	checked := context.WithValue(context.Background(), sandboxRuntimeCheckedKey{}, true)
 	require.NoError(t, e.validator.validateTimeout(checked, wl))
+}
+
+// Once the workspace's config holds the timeout ceilings, the sandbox creator is checked against the
+// policy ceiling of the workload kind, not the qos value kept for rollback.
+func TestSandboxCreatorTimeoutAbovePolicyCeilingNeedsLongRuntime(t *testing.T) {
+	e := newLongRuntimeEnv(t)
+	commonconfig.SetValue("workload.policy_max_runtime_enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("workload.policy_max_runtime_enable") })
+	ceiling := func(seconds int) {
+		ctx := context.Background()
+		p := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "sandbox-rt"},
+			Spec: v1.PolicySpec{WorkloadKinds: []string{e.workload.SpecKind()}, Rules: v1.PolicyRules{MaxRuntime: &seconds}}}
+		_ = e.validator.Delete(ctx, p)
+		require.NoError(t, e.validator.Create(ctx, p))
+	}
+	require.NoError(t, e.validator.Create(context.Background(), &v1.PolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws-1", Annotations: map[string]string{
+			v1.PolicyRuntimeMigratedAtAnnotation: "2026-12-28T08:00:00Z",
+		}},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws-1"},
+			AllOf: &v1.PolicyBindings{Default: []string{"sandbox-rt"}}},
+	}))
+
+	// A policy ceiling below the qos value.
+	ceiling(1800)
+	require.ErrorContains(t, e.update(pointer.Int(1800), pointer.Int(3000)), "above the limit of 1800 seconds")
+	// A policy ceiling above the qos value.
+	ceiling(6 * 3600)
+	require.NoError(t, e.update(pointer.Int(3600), pointer.Int(5*3600)))
+	require.ErrorContains(t, e.update(pointer.Int(3600), pointer.Int(7*3600)), "long-runtime")
 }
 
 // A workload with no qos ceiling has no limit to exceed.

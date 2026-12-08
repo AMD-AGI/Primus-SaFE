@@ -41,6 +41,7 @@ import (
 	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonnodes "github.com/AMD-AIG-AIMA/SAFE/common/pkg/nodes"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
@@ -901,15 +902,12 @@ func (h *Handler) authWorkloadLongRuntime(c *gin.Context, workload *v1.Workload,
 	return err
 }
 
-// runtimeCeiling is the qos timeout, in seconds, for the workload's workspace scope. Zero means
-// no timeout.
+// runtimeCeiling is the timeout ceiling, in seconds, of the workload: its qos value, or what the
+// Policies decide once workload.policy_max_runtime_enable is on. Zero means no timeout.
 func (h *Handler) runtimeCeiling(ctx context.Context, workload *v1.Workload) (int, error) {
-	limits, err := commonqos.Ceiling(ctx, h.Client, v1.GetUserId(workload), commonqos.WorkspaceID(workload),
-		string(commonworkload.GetScope(workload)))
-	if err != nil {
-		return 0, err
-	}
-	return limits.RuntimeSeconds, nil
+	ceiling, _, err := commonpolicy.RuntimeCeiling(ctx, h.Client, v1.GetUserId(workload),
+		commonqos.WorkspaceID(workload), workload.SpecKind())
+	return ceiling, err
 }
 
 // authWorkloadPrivileged checks the workload/privileged grant in the workload's workspace for a

@@ -26,6 +26,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonnodes "github.com/AMD-AIG-AIMA/SAFE/common/pkg/nodes"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/concurrent"
@@ -395,22 +396,7 @@ func toPodResourceLists(workload *v1.Workload) ([]corev1.ResourceList, error) {
 
 // GetScope determines the workspace scope based on workload kind.
 func GetScope(w *v1.Workload) v1.WorkspaceScope {
-	switch w.SpecKind() {
-	case common.PytorchJobKind, common.UnifiedJobKind, common.JobKind, common.TorchFTKind, common.MonarchJob:
-		return v1.TrainScope
-	case common.DeploymentKind, common.StatefulSetKind, common.DynamoDeploymentKind, common.InferaDeploymentKind, common.AtomKind, common.SGLangRouterKind:
-		return v1.InferScope
-	case common.AuthoringKind:
-		return v1.AuthoringScope
-	case common.CICDScaleRunnerSetKind, common.CICDEphemeralRunnerKind, common.CICDGithubRunnerKind:
-		return v1.CICDScope
-	case common.RayJobKind:
-		return v1.RayScope
-	case common.SandboxKind:
-		return v1.SandboxScope
-	default:
-		return ""
-	}
+	return policy.ScopeOfKind(w.SpecKind())
 }
 
 // IsApplication returns true if the workload follows the "create-once + sync update"

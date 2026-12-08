@@ -150,6 +150,8 @@ type LowUtilizationPolicy struct {
 	Cooldown string `json:"cooldown,omitempty"`
 	// Detect and notify only, never stop the workload
 	DryRun bool `json:"dryRun,omitempty"`
+	// Turns the inherited policy off. Only in a Policy, and alone.
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // LowUtilizationRule counts a workload as idle when its GPU utilization stays below the threshold for the window

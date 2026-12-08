@@ -29,7 +29,7 @@
         <el-text v-else>{{ form.workspace }}</el-text>
       </el-form-item>
     </el-form>
-    <QosScopeForm v-model="draft" />
+    <QosScopeForm v-model="draft" :runtime-note="runtimeNote" />
     <el-divider content-position="left">Team ceilings (sum of all members)</el-divider>
     <el-alert
       class="mb-3"
@@ -99,6 +99,8 @@ const rules: FormRules = {
 const taken = ref<string[]>([])
 const draft = ref<ScopeDraft>(emptyDraft())
 const teamRows = ref<TeamDraft[]>([])
+/** runtimeNote is set when the timeouts come from Policies; they are then read-only and sent back unchanged. */
+const runtimeNote = ref('')
 
 const availableWorkspaces = computed(() =>
   workspaceStore.items.filter((item) => item.workspaceId && !taken.value.includes(item.workspaceId)),
@@ -112,12 +114,13 @@ const load = async () => {
     if (isCreate.value) {
       const res = await listQos()
       taken.value = (res.items ?? []).map((item) => item.name)
+      runtimeNote.value = res.policyMaxRuntime ? 'Timeouts are set through Policies.' : ''
       form.workspace = ''
       teamRows.value = []
       draft.value = emptyDraft()
       if (cloneFrom.value) {
         const source = await getQos(cloneFrom.value)
-        draft.value = scopeToDraft(source)
+        draft.value = scopeToDraft(res.policyMaxRuntime ? { maxResources: source.maxResources } : source)
         teamRows.value = teamsToDrafts(source.teams)
       }
       if (!cloneFrom.value) form.workspace = availableWorkspaces.value[0]?.workspaceId ?? ''
@@ -130,6 +133,9 @@ const load = async () => {
     }
     form.workspace = name
     const current = await getQos(name)
+    runtimeNote.value = current.maxRuntimeFromPolicies
+      ? 'Timeouts of this workspace are set through Policies. The value shown no longer applies and is kept unchanged.'
+      : ''
     draft.value = scopeToDraft(current)
     teamRows.value = teamsToDrafts(current.teams)
   } finally {
@@ -151,7 +157,7 @@ const onSubmit = async () => {
   }
   saving.value = true
   try {
-    const body: QosBody = { ...(draftToScope(draft.value) ?? {}) }
+    const body: QosBody = { ...(draftToScope(draft.value, !!runtimeNote.value) ?? {}) }
     const teams = draftsToTeams(teamRows.value)
     if (teams) body.teams = teams
     if (isCreate.value) {

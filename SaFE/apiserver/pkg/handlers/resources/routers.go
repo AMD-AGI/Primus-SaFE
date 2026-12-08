@@ -96,6 +96,7 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			workspaces.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workspace"), h.DeleteWorkspace)
 			workspaces.PATCH(fmt.Sprintf("/:%s", common.Name), middleware.Audit("workspace"), h.PatchWorkspace)
 			workspaces.GET(fmt.Sprintf("/:%s", common.Name), h.GetWorkspace)
+			workspaces.GET(fmt.Sprintf("/:%s/effective-policy", common.Name), h.GetEffectivePolicy)
 			workspaces.GET("", h.ListWorkspace)
 			workspaces.PUT(fmt.Sprintf("/:%s/teams", common.Name), middleware.Audit("workspace", "teams"), h.UpdateWorkspaceTeams)
 			workspaces.GET(fmt.Sprintf("/:%s/members", common.Name), h.ListWorkspaceMembers)
@@ -178,6 +179,26 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			qosGroup.POST(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.CreateQos)
 			qosGroup.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.UpdateQos)
 			qosGroup.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.DeleteQos)
+		}
+
+		// ==================== Policies ====================
+		policies := authGroup.Group("/policies")
+		{
+			policies.GET("", h.ListPolicy)
+			policies.GET(fmt.Sprintf("/:%s", common.Name), h.GetPolicy)
+			policies.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policy"), h.PutPolicy)
+			policies.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policy"), h.DeletePolicy)
+		}
+		policyConfigs := authGroup.Group("/policyconfigs")
+		{
+			policyConfigs.GET("", h.ListPolicyConfig)
+			policyConfigs.GET(fmt.Sprintf("/:%s", common.Name), h.GetPolicyConfig)
+			policyConfigs.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policyconfig"), h.PutPolicyConfig)
+			policyConfigs.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policyconfig"), h.DeletePolicyConfig)
+			policyConfigs.POST(fmt.Sprintf("/:%s/bindings", common.Name),
+				middleware.Audit("policyconfig", "bind"), h.BindPolicy)
+			policyConfigs.DELETE(fmt.Sprintf("/:%s/bindings", common.Name),
+				middleware.Audit("policyconfig", "unbind"), h.UnbindPolicy)
 		}
 
 		// ==================== Users ====================

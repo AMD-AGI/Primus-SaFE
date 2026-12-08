@@ -32,6 +32,10 @@ type Interface interface {
 	NodeTemplates() NodeTemplateInformer
 	// OpsJobs returns a OpsJobInformer.
 	OpsJobs() OpsJobInformer
+	// Policies returns a PolicyInformer.
+	Policies() PolicyInformer
+	// PolicyConfigs returns a PolicyConfigInformer.
+	PolicyConfigs() PolicyConfigInformer
 	// Qoses returns a QosInformer.
 	Qoses() QosInformer
 	// ResourceTemplates returns a ResourceTemplateInformer.
@@ -105,6 +109,16 @@ func (v *version) NodeTemplates() NodeTemplateInformer {
 // OpsJobs returns a OpsJobInformer.
 func (v *version) OpsJobs() OpsJobInformer {
 	return &opsJobInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// Policies returns a PolicyInformer.
+func (v *version) Policies() PolicyInformer {
+	return &policyInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// PolicyConfigs returns a PolicyConfigInformer.
+func (v *version) PolicyConfigs() PolicyConfigInformer {
+	return &policyConfigInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // Qoses returns a QosInformer.

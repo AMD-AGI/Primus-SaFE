@@ -35,6 +35,8 @@ data:
       ttl_second: {{ default 3600 (default .Values.workload).ttl_second }}
       # The maximum percentage of ephemeral storage that can be used by a workload.
       max_ephemeral_store_percent: {{ default 0.6 (default .Values.workload).max_ephemeral_store_percent }}
+      # Whether the timeout ceiling of workloads comes from the maxRuntime rule of Policies.
+      policy_max_runtime_enable: {{ default false (default .Values.workload).policy_max_runtime_enable }}
     ssh:
       # Whether to enable ssh, Users can log in directly to their own pods.
       enable: {{ .Values.ssh.enable }}

@@ -76,6 +76,9 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 	if err := SetupGitHubWorkflowController(mgr); err != nil {
 		return fmt.Errorf("failed to set up github workflow controller: %v", err)
 	}
+	if err := SetupWorkspacePolicyWriteBack(mgr); err != nil {
+		return fmt.Errorf("failed to set up workspace policy write-back: %v", err)
+	}
 
 	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
 	discovery := robustclient.NewDiscovery(mgr.GetClient(), rc, 30*time.Second)

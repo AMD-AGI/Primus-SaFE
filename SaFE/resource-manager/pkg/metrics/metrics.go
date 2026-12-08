@@ -161,6 +161,15 @@ var (
 		Help: "Total workspace node expectations abandoned after the label round trip timed out.",
 	})
 
+	// WorkspacePolicyWriteBackFailuresTotal counts failed write-backs of PolicyConfig
+	// results into the legacy workspace fields. Each failure is retried by the next reconcile;
+	// until then the legacy fields lag behind. Unlabelled for the same reason as above; the
+	// workspace is in the error log.
+	WorkspacePolicyWriteBackFailuresTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "safe_workspace_policy_writeback_failures_total",
+		Help: "Total failed write-backs of PolicyConfig results into the legacy workspace fields.",
+	})
+
 	// --- github workflow sync ---
 
 	// GithubSyncBacklog reports the number of unsynced GitHub workflow runs picked
@@ -242,6 +251,7 @@ func init() {
 		WorkspacePhaseTotal,
 		WorkspaceNodeBindingTotal,
 		WorkspaceExpectationExpiredTotal,
+		WorkspacePolicyWriteBackFailuresTotal,
 		GithubSyncBacklog,
 		GithubSyncTotal,
 		AddonHealthy,

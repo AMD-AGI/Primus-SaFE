@@ -32,9 +32,10 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 	DispatchDuration.Observe(0.2)
 	WorkloadPhaseTotal.WithLabelValues("Running").Inc()
 	WorkloadRescheduleTotal.Inc()
-	LowUtilDetectedTotal.WithLabelValues("c1").Inc()
-	LowUtilStoppedTotal.WithLabelValues("c1").Inc()
-	LowUtilSkippedNoDataTotal.WithLabelValues("c1").Inc()
+	LowUtilDetectedTotal.WithLabelValues("c1", "ws1").Inc()
+	LowUtilStoppedTotal.WithLabelValues("c1", "ws1").Inc()
+	LowUtilSkippedNoDataTotal.WithLabelValues("c1", "ws1").Inc()
+	LowUtilEvaluatedTotal.WithLabelValues("c1", "ws1", "cluster.kind").Inc()
 	LowUtilClusterSkippedTotal.WithLabelValues("c1", "unsupported").Inc()
 	SetClusterClient("c1", "https://apiserver.c1.example:6443", true)
 	IncClusterWatchError("c1", "pods")
@@ -62,6 +63,7 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 		"safe_low_util_detected_total":                           false,
 		"safe_low_util_stopped_total":                            false,
 		"safe_low_util_skipped_no_data_total":                    false,
+		"safe_low_util_evaluated_total":                          false,
 		"safe_low_util_cluster_skipped_total":                    false,
 		"safe_cluster_client_info":                               false,
 		"safe_cluster_client_valid":                              false,
@@ -219,15 +221,16 @@ func TestSetClusterClientNeverLeavesClusterWithoutInfo(t *testing.T) {
 func TestDeleteClusterSeriesRemovesEveryClusterSeries(t *testing.T) {
 	const cluster = "cluster-gone-all"
 	DispatchTotal.WithLabelValues(cluster, "success").Inc()
-	LowUtilDetectedTotal.WithLabelValues(cluster).Inc()
-	LowUtilStoppedTotal.WithLabelValues(cluster).Inc()
-	LowUtilSkippedNoDataTotal.WithLabelValues(cluster).Inc()
+	LowUtilDetectedTotal.WithLabelValues(cluster, "ws1").Inc()
+	LowUtilStoppedTotal.WithLabelValues(cluster, "ws1").Inc()
+	LowUtilSkippedNoDataTotal.WithLabelValues(cluster, "ws1").Inc()
+	LowUtilEvaluatedTotal.WithLabelValues(cluster, "ws1", "cluster.kind").Inc()
 	LowUtilClusterSkippedTotal.WithLabelValues(cluster, "error").Inc()
 	DeleteClusterSeries(cluster)
 	labels := prometheus.Labels{"cluster": cluster}
 	for name, v := range map[string]*prometheus.CounterVec{
 		"dispatch": DispatchTotal, "detected": LowUtilDetectedTotal, "stopped": LowUtilStoppedTotal,
-		"no_data": LowUtilSkippedNoDataTotal, "skipped": LowUtilClusterSkippedTotal,
+		"no_data": LowUtilSkippedNoDataTotal, "evaluated": LowUtilEvaluatedTotal, "skipped": LowUtilClusterSkippedTotal,
 	} {
 		if n := v.DeletePartialMatch(labels); n != 0 {
 			t.Errorf("%s: %d series left", name, n)

@@ -27,6 +27,8 @@ rules:
   - nodes
   - nodetemplates
   - opsjobs
+  - policies
+  - policyconfigs
   - qos
   - resourcetemplates
   - roles

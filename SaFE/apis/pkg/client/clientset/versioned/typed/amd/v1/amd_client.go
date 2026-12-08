@@ -26,6 +26,8 @@ type AmdV1Interface interface {
 	NodeFlavorsGetter
 	NodeTemplatesGetter
 	OpsJobsGetter
+	PoliciesGetter
+	PolicyConfigsGetter
 	QosesGetter
 	ResourceTemplatesGetter
 	RolesGetter
@@ -77,6 +79,14 @@ func (c *AmdV1Client) NodeTemplates(namespace string) NodeTemplateInterface {
 
 func (c *AmdV1Client) OpsJobs(namespace string) OpsJobInterface {
 	return newOpsJobs(c, namespace)
+}
+
+func (c *AmdV1Client) Policies() PolicyInterface {
+	return newPolicies(c)
+}
+
+func (c *AmdV1Client) PolicyConfigs() PolicyConfigInterface {
+	return newPolicyConfigs(c)
 }
 
 func (c *AmdV1Client) Qoses() QosInterface {

@@ -75,6 +75,7 @@ func (t *Topic) BuildMessage(ctx context.Context, data map[string]interface{}) (
 			emailData.LowUtilWindow = notice.Window
 			emailData.LowUtilRules = notice.Rules
 			emailData.PlannedStopTime = notice.StopTime
+			emailData.LowUtilSource = notice.Source
 		}
 	}
 	emailContent, err := renderEmailTemplate(emailData)
@@ -112,6 +113,8 @@ type LowUtilizationNotice struct {
 	StopTime  string `json:"stopTime" yaml:"stopTime"`
 	// One description per idle rule; when set it is shown instead of Threshold and Window.
 	Rules []string `json:"rules,omitempty" yaml:"rules,omitempty"`
+	// The policy that stops the workload, e.g. "the default PyTorchJob policy of cluster c1".
+	Source string `json:"source,omitempty" yaml:"source,omitempty"`
 }
 
 type EmailData struct {
@@ -127,6 +130,7 @@ type EmailData struct {
 	LowUtilThreshold string
 	LowUtilWindow    string
 	LowUtilRules     []string
+	LowUtilSource    string
 	PlannedStopTime  string
 }
 

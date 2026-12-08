@@ -1,0 +1,241 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package webhooks
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	jsonpatchv5 "github.com/evanphx/json-patch/v5"
+	jsonpatch "gomodules.xyz/jsonpatch/v2"
+	"gotest.tools/assert"
+	admissionv1 "k8s.io/api/admission/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+)
+
+func policyWorkspace() *v1.Workspace {
+	return &v1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws", UID: types.UID("uid-ws")},
+		Spec: v1.WorkspaceSpec{
+			Cluster: "c1",
+			LowUtilization: map[v1.WorkspaceScope]v1.LowUtilizationPolicy{
+				v1.TrainScope: {Threshold: 5, Window: "1h", Mode: v1.LowUtilizationAverage},
+			},
+			IdleTime: map[v1.WorkspaceScope]string{v1.SandboxScope: "2h"},
+		},
+	}
+}
+
+func idlePolicy(name, idle string) *v1.Policy {
+	return &v1.Policy{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       v1.PolicySpec{WorkloadKinds: []string{common.SandboxKind}, Rules: v1.PolicyRules{IdleTime: idle}},
+	}
+}
+
+func policyConfig(kind v1.PolicyTargetKind, name string, allOf, oneOf *v1.PolicyBindings) *v1.PolicyConfig {
+	return &v1.PolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: v1.PolicyConfigName(kind, name)},
+		Spec: v1.PolicyConfigSpec{
+			Target: v1.PolicyTarget{Kind: kind, Name: name},
+			AllOf:  allOf,
+			OneOf:  oneOf,
+		},
+	}
+}
+
+func applyConfigPatches(t *testing.T, obj *v1.PolicyConfig, patches []jsonpatch.JsonPatchOperation) *v1.PolicyConfig {
+	t.Helper()
+	raw, err := json.Marshal(obj)
+	assert.NilError(t, err)
+	ops, err := json.Marshal(patches)
+	assert.NilError(t, err)
+	patch, err := jsonpatchv5.DecodePatch(ops)
+	assert.NilError(t, err)
+	raw, err = patch.Apply(raw)
+	assert.NilError(t, err)
+	out := &v1.PolicyConfig{}
+	assert.NilError(t, json.Unmarshal(raw, out))
+	return out
+}
+
+func TestPolicyConfigMutatorWorkspace(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).WithObjects(policyWorkspace()).Build()
+	now := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	m := &PolicyConfigMutator{Client: c, decoder: newDecoder(t), now: func() time.Time { return now }}
+
+	cfg := policyConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{Default: []string{"idle"}}, nil)
+	resp := m.Handle(context.Background(), newRequest(t, admissionv1.Create, cfg, nil))
+	assert.Assert(t, resp.Allowed)
+	assert.Equal(t, len(resp.Warnings), 1)
+	assert.Assert(t, strings.Contains(resp.Warnings[0], "fields of workspace ws no longer apply"))
+	got := applyConfigPatches(t, cfg, resp.Patches)
+	assert.Equal(t, v1.GetAnnotation(got, v1.PolicyMigratedAtAnnotation), "a:2026-12-15T08:00:00Z")
+	assert.Equal(t, v1.GetLabel(got, v1.WorkspaceIdLabel), "ws")
+	assert.Equal(t, v1.GetLabel(got, v1.ClusterIdLabel), "c1")
+	assert.Equal(t, len(got.OwnerReferences), 1)
+	assert.Equal(t, got.OwnerReferences[0].Kind, v1.WorkspaceKind)
+	assert.DeepEqual(t, got.Spec.AllOf.Default, []string{"idle"})
+
+	// An update that drops the mark gets it back, without a warning.
+	edited := got.DeepCopy()
+	delete(edited.Annotations, v1.PolicyMigratedAtAnnotation)
+	resp = m.Handle(context.Background(), newRequest(t, admissionv1.Update, edited, got))
+	assert.Assert(t, resp.Allowed)
+	assert.Equal(t, len(resp.Warnings), 0)
+	again := applyConfigPatches(t, edited, resp.Patches)
+	assert.Equal(t, v1.GetAnnotation(again, v1.PolicyMigratedAtAnnotation), "a:2026-12-15T08:00:00Z")
+
+	// So does the mark that the config holds the timeout ceilings.
+	v1.SetAnnotation(again, v1.PolicyRuntimeMigratedAtAnnotation, "2026-12-28T08:00:00Z")
+	edited = again.DeepCopy()
+	delete(edited.Annotations, v1.PolicyRuntimeMigratedAtAnnotation)
+	resp = m.Handle(context.Background(), newRequest(t, admissionv1.Update, edited, again))
+	assert.Assert(t, resp.Allowed)
+	again = applyConfigPatches(t, edited, resp.Patches)
+	assert.Equal(t, v1.GetAnnotation(again, v1.PolicyRuntimeMigratedAtAnnotation), "2026-12-28T08:00:00Z")
+}
+
+func TestPolicyValidatorMaxRuntimeSwitch(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).Build()
+	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
+	threeDays := 259200
+	p := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "pt-3d"}, Spec: v1.PolicySpec{
+		WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: &threeDays}}}
+
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, p, nil))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.rules.maxRuntime: not supported yet"))
+
+	commonconfig.SetValue("workload.policy_max_runtime_enable", "true")
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, p, nil))
+	commonconfig.UnsetValue("workload.policy_max_runtime_enable")
+	assert.Assert(t, resp.Allowed, resp.Result)
+
+	// Turned off again, a policy that sets it stays editable.
+	changed := p.DeepCopy()
+	twoDays := 172800
+	changed.Spec.Rules.MaxRuntime = &twoDays
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, changed, p))
+	assert.Assert(t, resp.Allowed, resp.Result)
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, p, idlePolicy("pt-3d", "1h")))
+	assert.Assert(t, !resp.Allowed, "a policy may not start setting it")
+}
+
+func TestPolicyConfigMutatorClusterTarget(t *testing.T) {
+	cluster := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", UID: types.UID("uid-c1")}}
+	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).WithObjects(cluster).Build()
+	m := &PolicyConfigMutator{Client: c, decoder: newDecoder(t), now: time.Now}
+	cfg := policyConfig(v1.PolicyTargetCluster, "c1", nil, nil)
+	warnings, err := m.mutate(context.Background(), cfg, nil)
+	assert.NilError(t, err)
+	assert.Equal(t, len(warnings), 0)
+	assert.Equal(t, v1.GetLabel(cfg, v1.ClusterIdLabel), "c1")
+	assert.Equal(t, cfg.OwnerReferences[0].Kind, v1.ClusterKind)
+	assert.Equal(t, v1.GetAnnotation(cfg, v1.PolicyMigratedAtAnnotation), "", "a cluster has no legacy fields")
+
+	// A missing target is left to the validator.
+	missing := policyConfig(v1.PolicyTargetWorkspace, "gone", nil, nil)
+	_, err = m.mutate(context.Background(), missing, nil)
+	assert.NilError(t, err)
+	assert.Equal(t, len(missing.OwnerReferences), 0)
+}
+
+func TestPolicyConfigValidator(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).
+		WithObjects(policyWorkspace(), idlePolicy("idle", "1h")).Build()
+	v := &PolicyConfigValidator{Client: c, decoder: newDecoder(t)}
+
+	ok := policyConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{Default: []string{"idle"}}, nil)
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, ok, nil))
+	assert.Assert(t, resp.Allowed, resp.Result)
+
+	missing := policyConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{Default: []string{"nope"}}, nil)
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, missing, ok))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "Policy nope does not exist"))
+
+	noTarget := policyConfig(v1.PolicyTargetCluster, "c9", &v1.PolicyBindings{Default: []string{"idle"}}, nil)
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, noTarget, nil))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.target: Cluster c9 does not exist"))
+}
+
+func TestPolicyValidator(t *testing.T) {
+	bound := policyConfig(v1.PolicyTargetWorkspace, "ws",
+		&v1.PolicyBindings{Default: []string{"idle"}}, &v1.PolicyBindings{Default: []string{"idle"}})
+	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).
+		WithObjects(idlePolicy("idle", "1h"), idlePolicy("free", "1h"), bound).Build()
+	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
+
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, idlePolicy("new", "2h"), nil))
+	assert.Assert(t, resp.Allowed, resp.Result)
+
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, idlePolicy("bad", "30s"), nil))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.rules.idleTime: must be at least 1m0s"))
+
+	changed := idlePolicy("idle", "1h")
+	changed.Spec.Rules.LowUtilization = &v1.LowUtilizationPolicy{Disabled: true}
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, changed, idlePolicy("idle", "1h")))
+	assert.Assert(t, resp.Allowed, resp.Result)
+
+	// An update may not add a rule that is not allowed where a config binds the policy.
+	saved := policyOptions
+	policyOptions.PhaseB = true
+	defer func() { policyOptions = saved }()
+	team := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "idle"},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{TeamMaxResources: &v1.ResourceCap{GPU: "8"}}}}
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, team, idlePolicy("idle", "1h")))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message,
+		"PolicyConfig workspace-ws allOf.default: Policy idle sets teamMaxResources"))
+	policyOptions = saved
+
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Delete, nil, idlePolicy("idle", "1h")))
+	assert.Assert(t, !resp.Allowed)
+	assert.Equal(t, resp.Result.Code, int32(http.StatusConflict))
+	assert.Assert(t, strings.Contains(resp.Result.Message, "bound by PolicyConfig workspace-ws"))
+
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Delete, nil, idlePolicy("free", "1h")))
+	assert.Assert(t, resp.Allowed, resp.Result)
+}
+
+func TestPolicyWebhooksReadLive(t *testing.T) {
+	scheme := newSchemeForWebhookTests(t)
+	bound := policyConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{Default: []string{"idle"}}, nil)
+	deleting := idlePolicy("going", "1h")
+	deleting.Finalizers = []string{"test/hold"}
+	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	// The cache has not seen the binding or the new policies yet.
+	cache := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policyWorkspace()).Build()
+	live := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(policyWorkspace(), idlePolicy("idle", "1h"), deleting, bound).Build()
+
+	pv := &PolicyValidator{Client: cache, apiReader: live, decoder: newDecoder(t)}
+	resp := pv.Handle(context.Background(), newRequest(t, admissionv1.Delete, nil, idlePolicy("idle", "1h")))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "bound by PolicyConfig workspace-ws"))
+
+	cv := &PolicyConfigValidator{Client: cache, apiReader: live, decoder: newDecoder(t)}
+	resp = cv.Handle(context.Background(), newRequest(t, admissionv1.Create, bound, nil))
+	assert.Assert(t, resp.Allowed, resp.Result)
+
+	binding := policyConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{Default: []string{"idle", "going"}}, nil)
+	resp = cv.Handle(context.Background(), newRequest(t, admissionv1.Update, binding, bound))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "Policy going is being deleted and cannot be bound"))
+}

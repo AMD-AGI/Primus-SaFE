@@ -82,6 +82,14 @@ type OpsJobListerExpansion interface{}
 // OpsJobNamespaceLister.
 type OpsJobNamespaceListerExpansion interface{}
 
+// PolicyListerExpansion allows custom methods to be added to
+// PolicyLister.
+type PolicyListerExpansion interface{}
+
+// PolicyConfigListerExpansion allows custom methods to be added to
+// PolicyConfigLister.
+type PolicyConfigListerExpansion interface{}
+
 // QosListerExpansion allows custom methods to be added to
 // QosLister.
 type QosListerExpansion interface{}

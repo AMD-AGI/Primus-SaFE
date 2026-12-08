@@ -209,4 +209,5 @@ func setUpWebhooks(mgr manager.Manager, server webhook.Server) {
 	AddOpsJobWebhook(mgr, &server, decoder)
 	AddUserWebhook(mgr, &server, decoder)
 	AddRoleWebhook(mgr, &server, decoder)
+	AddPolicyWebhook(mgr, &server, decoder)
 }

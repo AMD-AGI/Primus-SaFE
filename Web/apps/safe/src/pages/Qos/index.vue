@@ -47,7 +47,9 @@
         <template #default="{ row }">{{ row.maxResources?.gpu || '-' }}</template>
       </el-table-column>
       <el-table-column label="Timeout" min-width="240">
-        <template #default="{ row }">{{ formatRuntime(row.maxRuntime) || '-' }}</template>
+        <template #default="{ row }">
+          {{ row.maxRuntimeFromPolicies ? 'Set through Policies' : formatRuntime(row.maxRuntime) || '-' }}
+        </template>
       </el-table-column>
       <el-table-column label="Teams" min-width="160">
         <template #default="{ row }">{{ formatTeams(row.teams) || '-' }}</template>

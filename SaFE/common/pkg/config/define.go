@@ -73,6 +73,7 @@ const (
 	workloadRobustSyncRetention = workloadPrefix + "robust_sync_retention_day"
 	workloadRobustNodeSync      = workloadPrefix + "robust_node_sync_enable"
 	workloadLowUtilEnable       = workloadPrefix + "low_utilization_enable"
+	workloadPolicyMaxRuntime    = workloadPrefix + "policy_max_runtime_enable"
 	// How often workspace usage is sampled, and for how many days the samples
 	// and their hourly rollups are kept.
 	workloadUsageSampleInterval  = workloadPrefix + "usage_sample_interval_second"

@@ -136,8 +136,22 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.ParameterApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("PhaseExpression"):
 		return &amdv1.PhaseExpressionApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("Policy"):
+		return &amdv1.PolicyApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("PolicyBindings"):
+		return &amdv1.PolicyBindingsApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("PolicyConfig"):
+		return &amdv1.PolicyConfigApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("PolicyConfigSpec"):
+		return &amdv1.PolicyConfigSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("PolicyRule"):
 		return &amdv1.PolicyRuleApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("PolicyRules"):
+		return &amdv1.PolicyRulesApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("PolicySpec"):
+		return &amdv1.PolicySpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("PolicyTarget"):
+		return &amdv1.PolicyTargetApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Qos"):
 		return &amdv1.QosApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("QosSpec"):

@@ -21,6 +21,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 )
 
 func qosRequest(t *testing.T, h *Handler, user, method, name string, body any) *httptest.ResponseRecorder {
@@ -39,6 +40,8 @@ func qosRequest(t *testing.T, h *Handler, user, method, name string, body any) *
 		h.CreateQos(c)
 	case http.MethodPut:
 		h.UpdateQos(c)
+	case http.MethodDelete:
+		h.DeleteQos(c)
 	default:
 		h.GetQos(c)
 	}
@@ -282,4 +285,142 @@ func TestUserQosPatchKeepsWorkspacesOnly(t *testing.T) {
 		Qos: &v1.UserQos{MaxResources: &v1.ResourceCap{GPU: "4"}},
 	})
 	assert.Error(t, err)
+}
+
+// enablePolicyMaxRuntime turns workload.policy_max_runtime_enable on for one test.
+func enablePolicyMaxRuntime(t *testing.T) {
+	commonconfig.SetValue("workload.policy_max_runtime_enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("workload.policy_max_runtime_enable") })
+}
+
+func TestQosMaxRuntimeIsReadOnlyWithPolicies(t *testing.T) {
+	enablePolicyMaxRuntime(t)
+	twelveHours := map[string]int{string(v1.TrainScope): 43200}
+	workspace := func(name string) *v1.Workspace {
+		return &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	}
+	withQos := func(name string) *v1.Qos {
+		return &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.QosSpec{MaxRuntime: twelveHours}}
+	}
+	migrated := &v1.PolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "workspace-moved", Annotations: map[string]string{
+			v1.PolicyRuntimeMigratedAtAnnotation: "2026-12-28T08:00:00Z",
+		}},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "moved"}},
+	}
+	h, user := newAdminHandlerWithObjects(workspace("moved"), withQos("moved"), migrated,
+		workspace("pending"), withQos("pending"), workspace("fresh"), withQos("gone"))
+	fromPolicies := func(name string) bool {
+		rsp := qosRequest(t, h, user.Name, http.MethodGet, name, nil)
+		assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+		got := view.QosResponse{}
+		assert.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
+		return got.MaxRuntimeFromPolicies
+	}
+
+	// A migrated workspace: the other fields stay editable when maxRuntime is sent unchanged.
+	assert.True(t, fromPolicies("moved"))
+	rsp := qosRequest(t, h, user.Name, http.MethodPut, "moved", view.PutQosRequest{
+		MaxResources: &v1.ResourceCap{GPU: "8"}, MaxRuntime: twelveHours,
+	})
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	assert.Equal(t, "8", storedQos(t, h, "moved").Spec.MaxResources.GPU)
+	for _, body := range []view.PutQosRequest{
+		{MaxRuntime: map[string]int{string(v1.TrainScope): 3600}},
+		{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	} {
+		rsp = qosRequest(t, h, user.Name, http.MethodPut, "moved", body)
+		assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+		assert.Contains(t, rsp.Body.String(), "the timeout ceilings of workspace moved are set through Policies now")
+	}
+	rsp = qosRequest(t, h, user.Name, http.MethodDelete, "moved", nil)
+	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	assert.Equal(t, twelveHours, storedQos(t, h, "moved").Spec.MaxRuntime)
+
+	// A workspace not migrated yet keeps its Qos ceilings, which stay editable.
+	assert.False(t, fromPolicies("pending"))
+	rsp = qosRequest(t, h, user.Name, http.MethodPut, "pending", view.PutQosRequest{
+		MaxRuntime: map[string]int{string(v1.TrainScope): 7200},
+	})
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+
+	// A workspace without Qos ceilings takes them from Policies.
+	rsp = qosRequest(t, h, user.Name, http.MethodPost, "fresh", view.PutQosRequest{MaxRuntime: twelveHours})
+	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	rsp = qosRequest(t, h, user.Name, http.MethodPost, "fresh", view.PutQosRequest{MaxResources: &v1.ResourceCap{GPU: "8"}})
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	assert.True(t, fromPolicies("fresh"))
+
+	// The Qos of a workspace that is gone applies to nothing and can be deleted.
+	assert.False(t, fromPolicies("gone"))
+	rsp = qosRequest(t, h, user.Name, http.MethodDelete, "gone", nil)
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+
+	// The list tells the console that timeouts are set through Policies.
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Set(common.UserId, user.Name)
+	out, err := h.listQos(c)
+	assert.NoError(t, err)
+	assert.True(t, out.(*view.ListQosResponse).PolicyMaxRuntime)
+}
+
+func TestUserQosRejectsNewPersonalRuntimeWithPolicies(t *testing.T) {
+	enablePolicyMaxRuntime(t)
+	f := newAccessFixture(t)
+	target := &v1.User{}
+	assert.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: userDefault}, target))
+	_, err := f.h.authUserUpdate(f.ctx(userAdmin, userDefault, ""), target, &view.PatchUserRequest{
+		Qos: &v1.UserQos{Workspaces: map[string]v1.UserQosScope{
+			"ws1": {MaxRuntime: map[string]int{string(v1.TrainScope): 7200}},
+		}},
+	})
+	assert.ErrorContains(t, err, "qos.workspaces[ws1].maxRuntime[Train]: personal timeout ceilings are no longer supported")
+	changed, err := f.h.authUserUpdate(f.ctx(userAdmin, userDefault, ""), target, &view.PatchUserRequest{
+		Qos: &v1.UserQos{Workspaces: map[string]v1.UserQosScope{"ws1": {MaxResources: &v1.ResourceCap{GPU: "1"}}}},
+	})
+	assert.NoError(t, err)
+	assert.True(t, changed)
+}
+
+// TestWorkloadTimeoutAbovePolicyNeedsLongRuntime verifies that once the workspace's config holds
+// the timeout ceilings, the ceiling comes from its policies and no longer from its qos.
+func TestWorkloadTimeoutAbovePolicyNeedsLongRuntime(t *testing.T) {
+	enablePolicyMaxRuntime(t)
+	f := newAccessFixture(t)
+	oneHour := 3600
+	assert.NoError(t, f.cli.Create(t.Context(), &v1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws1"}, Spec: v1.WorkspaceSpec{Cluster: "c1"},
+	}))
+	assert.NoError(t, f.cli.Create(t.Context(), &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
+		Spec:       v1.QosSpec{MaxRuntime: map[string]int{string(v1.TrainScope): 43200}},
+	}))
+	assert.NoError(t, f.cli.Create(t.Context(), &v1.Policy{
+		ObjectMeta: metav1.ObjectMeta{Name: "pt-1h"},
+		Spec:       v1.PolicySpec{WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: &oneHour}},
+	}))
+	assert.NoError(t, f.cli.Create(t.Context(), &v1.PolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws1", Annotations: map[string]string{
+			v1.PolicyRuntimeMigratedAtAnnotation: "2026-12-28T08:00:00Z",
+		}},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws1"},
+			AllOf: &v1.PolicyBindings{Default: []string{"pt-1h"}}},
+	}))
+	requestUser := &v1.User{}
+	assert.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: userDefault}, requestUser))
+	workload := &v1.Workload{
+		ObjectMeta: metav1.ObjectMeta{Name: "w", Labels: map[string]string{
+			v1.WorkspaceIdLabel: "ws1", v1.UserIdLabel: userDefault,
+		}},
+		Spec: v1.WorkloadSpec{
+			GroupVersionKind: v1.GroupVersionKind{Kind: common.PytorchJobKind},
+			Timeout:          &[]int{1800}[0],
+		},
+	}
+	timeout := 5400
+	_, err := f.h.authWorkloadUpdate(f.ctx(userDefault, workload.Name, ""), workload, requestUser,
+		f.h.accessController.GetRoles(t.Context(), requestUser), &view.PatchWorkloadRequest{Timeout: &timeout})
+	assert.True(t, apierrors.IsForbidden(err), "%v", err)
+	assert.ErrorContains(t, err, "above the limit of 1h for Train workloads")
 }

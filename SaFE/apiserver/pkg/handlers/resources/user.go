@@ -8,6 +8,7 @@ package resources
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"sort"
@@ -549,6 +550,28 @@ func workspaceOnlyQos(qos *v1.UserQos) *v1.UserQos {
 	return copied
 }
 
+// rejectNewPersonalRuntime refuses a personal timeout ceiling that is not stored already once the
+// timeout ceilings come from Policies, which have none per user. Removing one is accepted.
+func rejectNewPersonalRuntime(current, requested *v1.UserQos) error {
+	if !commonconfig.IsWorkloadPolicyMaxRuntimeEnable() || requested == nil {
+		return nil
+	}
+	for _, workspace := range slices.Sorted(maps.Keys(requested.Workspaces)) {
+		var stored map[string]int
+		if current != nil {
+			stored = current.Workspaces[workspace].MaxRuntime
+		}
+		own := requested.Workspaces[workspace].MaxRuntime
+		for _, scope := range slices.Sorted(maps.Keys(own)) {
+			if own[scope] > 0 && stored[scope] != own[scope] {
+				return commonerrors.NewBadRequest(fmt.Sprintf("qos.workspaces[%s].maxRuntime[%s]: personal timeout "+
+					"ceilings are no longer supported; the workspace's Policies set the timeout ceiling", workspace, scope))
+			}
+		}
+	}
+	return nil
+}
+
 // grantDefaultForNewWorkspaces adds the default role to a user who holds an existing workspace that
 // the user did not hold in before. A patch that sets the roles keeps them as given.
 func (h *Handler) grantDefaultForNewWorkspaces(ctx context.Context, before []string,
@@ -657,6 +680,9 @@ func (h *Handler) authUserUpdate(c *gin.Context, targetUser *v1.User, req *view.
 			return false, err
 		}
 		if err = view.ValidateUserQos(req.Qos); err != nil {
+			return false, err
+		}
+		if err = rejectNewPersonalRuntime(targetUser.Spec.Qos, req.Qos); err != nil {
 			return false, err
 		}
 		isChanged = true

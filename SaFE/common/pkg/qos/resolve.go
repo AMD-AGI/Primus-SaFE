@@ -105,7 +105,7 @@ type TeamLimit struct {
 // Ceiling loads the user and the workspace Qos, then resolves the per-user ceiling.
 // A missing user or Qos is an empty contribution, not an error.
 func Ceiling(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, error) {
-	user, workspaceQos, err := loadUserAndQos(ctx, c, userID, workspaceID)
+	user, workspaceQos, err := LoadUserAndQos(ctx, c, userID, workspaceID)
 	if err != nil {
 		return Limits{}, err
 	}
@@ -115,7 +115,7 @@ func Ceiling(ctx context.Context, c client.Reader, userID, workspaceID, scope st
 // OwnCeilings resolves the per-user ceiling and the team totals that apply to the user.
 // Team members are not filled.
 func OwnCeilings(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, []TeamLimit, error) {
-	user, workspaceQos, err := loadUserAndQos(ctx, c, userID, workspaceID)
+	user, workspaceQos, err := LoadUserAndQos(ctx, c, userID, workspaceID)
 	if err != nil {
 		return Limits{}, nil, err
 	}
@@ -134,8 +134,8 @@ func Ceilings(ctx context.Context, c client.Reader, userID, workspaceID, scope s
 	return limits, teams, nil
 }
 
-// loadUserAndQos loads the user and the workspace Qos. A missing one is returned as nil.
-func loadUserAndQos(ctx context.Context, c client.Reader, userID, workspaceID string) (*v1.User, *v1.Qos, error) {
+// LoadUserAndQos loads the user and the workspace Qos. A missing one is returned as nil.
+func LoadUserAndQos(ctx context.Context, c client.Reader, userID, workspaceID string) (*v1.User, *v1.Qos, error) {
 	var user *v1.User
 	if userID != "" {
 		user = &v1.User{}

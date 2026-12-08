@@ -181,6 +181,19 @@ while read -r name; do
     grep -q "\"$name\"" "$SAFE_DIR/bootstrap/cd-installer-rbac.yaml"
 done <<< "$POLICIES"
 
+# 8. upgrade.sh prints the report of the policy migration Job with kubectl logs, which needs get on
+# pods/log in the namespace.
+role_grants() { # role_grants <resource> <verb>: the namespaced Role grants the verb on the resource
+  awk -v res="\"$1\"" -v verb="\"$2\"" '
+    /^kind:/ { role = ($2 == "Role") }
+    role && /resources:/ { hit = index($0, res) > 0; next }
+    role && hit && /verbs:/ { if (index($0, verb)) found = 1; hit = 0 }
+    END { exit !found }
+  ' "$SAFE_DIR/bootstrap/cd-installer-rbac.yaml"
+}
+expect "upgrade.sh: prints the policy migration report" grep -q 'logs "job/$job"' "$SAFE_DIR/bootstrap/upgrade.sh"
+expect "cd rbac: may read the logs of the policy migration Job" role_grants pods/log get
+
 echo
 if [[ $FAILS -eq 0 ]]; then
   echo "all passed"

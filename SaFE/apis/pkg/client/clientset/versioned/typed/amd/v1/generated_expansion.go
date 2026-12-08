@@ -26,6 +26,10 @@ type NodeTemplateExpansion interface{}
 
 type OpsJobExpansion interface{}
 
+type PolicyExpansion interface{}
+
+type PolicyConfigExpansion interface{}
+
 type QosExpansion interface{}
 
 type ResourceTemplateExpansion interface{}

@@ -604,6 +604,9 @@ workload:
   robust_node_sync_enable: true
   # Stop running workloads under their workspace's low GPU utilization policy
   low_utilization_enable: false
+  # Take the timeout ceiling of workloads from the maxRuntime rule of Policies instead of the Qos;
+  # the upgrade then moves each workspace's Qos maxRuntime into its PolicyConfig
+  policy_max_runtime_enable: false
   # Seconds between samples of each workspace's resource usage
   usage_sample_interval_second: 300
   # Days the usage samples are kept
