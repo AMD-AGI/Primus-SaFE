@@ -3198,8 +3198,10 @@ func convertContainersToMainContainer(slot map[string]interface{}) error {
 }
 
 // injectSandboxEnvdAuthPublicKey loads public PEM from a data-plane Secret (config: sandbox namespace/secret) into workload env.
+// A Workload with egressControlAnnotation always gets the Secret's key, since the egress sidecar trusts it.
 func injectSandboxEnvdAuthPublicKey(ctx context.Context, clientSets *syncer.ClusterClientSets, adminWorkload *v1.Workload) error {
-	if adminWorkload.GetEnv(sandboxAuthPublicKeyEnvName) != "" {
+	if adminWorkload.GetEnv(sandboxAuthPublicKeyEnvName) != "" &&
+		v1.GetAnnotation(adminWorkload, egressControlAnnotation) != v1.TrueStr {
 		return nil
 	}
 	ns := commonconfig.GetSandboxNamespace()

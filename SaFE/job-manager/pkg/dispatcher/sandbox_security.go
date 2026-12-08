@@ -41,6 +41,19 @@ const (
 	// egressSidecarEnvName tells envd in the other containers where the sidecar listens.
 	egressSidecarEnvName = "AGENT_SANDBOX_EGRESS_SIDECAR"
 	egressSidecarAddr    = "127.0.0.1:18081"
+	// egressSidecarScript runs envd from the envd-injector image. The binaries are copied
+	// into the sidecar's own root filesystem, which no other container can write;
+	// the iptables binaries load their musl loader from envdBinMount and lock /run/xtables.lock.
+	egressSidecarScript = `set -e
+mkdir -p /run ` + envdBinMount + `
+cp /iptables ` + envdBinMount + `/iptables
+cp /iptables ` + envdBinMount + `/ip6tables
+ln -sf iptables ` + envdBinMount + `/iptables-legacy
+ln -sf ip6tables ` + envdBinMount + `/ip6tables-legacy
+cp /musl-ld.so ` + envdBinMount + `/ld-musl-x86_64.so.1
+ln -sf ld-musl-x86_64.so.1 ` + envdBinMount + `/libc.musl-x86_64.so.1
+export PATH=` + envdBinMount + `
+exec /envd --egress-sidecar`
 )
 
 // egressSidecarCapabilities is everything the egress sidecar keeps after dropping ALL:
@@ -110,8 +123,9 @@ func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Worklo
 
 // setEgressSidecar adds the egress sidecar after envd-injector, and points the containers'
 // envd at it, when the Workload carries egressControlAnnotation, the Sandbox is neither
-// privileged nor on a virtual-kubelet node, and the Pod has envd-injector, the envd binary
-// volume, the session identity volume and the Router public key. Otherwise it removes both.
+// privileged nor on a virtual-kubelet node, and the Pod has envd-injector, whose image
+// the sidecar runs, the session identity volume and the Router public key. The sidecar
+// mounts no volume another container can write. Otherwise it removes both.
 // It reports whether the sidecar is present.
 func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
 	resourceSpec *v1.ResourceSpec, onVirtualKubelet, privileged bool) (bool, error) {
@@ -140,7 +154,7 @@ func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
 	}
 	want := v1.GetAnnotation(workload, egressControlAnnotation) == v1.TrueStr &&
 		!onVirtualKubelet && !privileged && injector >= 0 && publicKey != "" &&
-		hasNamedItem(volumes, envdBinVolume) && hasNamedItem(volumes, sessionIdentityVolume)
+		hasNamedItem(volumes, sessionIdentityVolume)
 	if want {
 		image, _ := kept[injector].(map[string]interface{})["image"].(string)
 		sidecar := map[string]interface{}{
@@ -148,13 +162,11 @@ func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
 			"image":           image,
 			"imagePullPolicy": "IfNotPresent",
 			"restartPolicy":   "Always",
-			"command":         []interface{}{envdBinMount + "/envd", "--egress-sidecar"},
+			"command":         []interface{}{"sh", "-c", egressSidecarScript},
 			"env": []interface{}{
-				map[string]interface{}{"name": "PATH", "value": envdBinMount},
 				map[string]interface{}{"name": sandboxAuthPublicKeyEnvName, "value": publicKey},
 			},
 			"volumeMounts": []interface{}{
-				map[string]interface{}{"name": envdBinVolume, "mountPath": envdBinMount, "readOnly": true},
 				map[string]interface{}{"name": sessionIdentityVolume, "mountPath": sessionIdentityMount, "readOnly": true},
 			},
 			"resources": map[string]interface{}{
