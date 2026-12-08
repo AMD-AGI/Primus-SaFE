@@ -42,6 +42,7 @@ const (
 	CICDScaleRunnerIdLabel           = PrimusSafePrefix + "scale.runner.id"
 	GithubSecretIdAnnotation         = PrimusSafePrefix + "github.secret.id"
 	GithubPreviousSecretIdAnnotation = PrimusSafePrefix + "github.previous.secret.id"
+	CICDDockerEnabledAnnotation      = PrimusSafePrefix + "cicd.docker-enabled"
 
 	// node
 	NodePrefix    = PrimusSafePrefix + "node."

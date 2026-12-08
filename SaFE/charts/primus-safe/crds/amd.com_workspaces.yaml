@@ -46,6 +46,11 @@ spec:
                 description: 'Whether users may request direct access: closed (default)
                   or approval'
                 type: string
+              cicdDockerEnabled:
+                description: |-
+                  Whether the hosted GitHub runners (GithubRunner) of this workspace run a Docker daemon sidecar.
+                  Unset follows the cluster default (cicd.docker_enabled).
+                type: boolean
               cluster:
                 description: The cluster that the workspace belongs to
                 type: string

@@ -3884,6 +3884,71 @@ func syncGithubRunnerExternalsImage(adminWorkload *v1.Workload, obj *unstructure
 	return jobutils.SetNestedField(obj.Object, initContainers, path)
 }
 
+var (
+	// githubRunnerDockerInitContainers are the init containers of the Docker sidecar.
+	githubRunnerDockerInitContainers = []string{githubRunnerDindExternalsInit, "dind"}
+	// githubRunnerDockerVolumes are the volumes shared by the Docker sidecar and the runner.
+	githubRunnerDockerVolumes = []string{"work", "dind-sock", "dind-externals"}
+	// githubRunnerDockerEnvs are the runner environment variables that point at the Docker sidecar.
+	githubRunnerDockerEnvs = []string{"DOCKER_HOST", "RUNNER_WAIT_FOR_DOCKER_IN_SECONDS"}
+)
+
+// removeGithubRunnerDocker removes the Docker sidecar, its volumes, and the runner's Docker
+// environment variables and volume mounts from a GithubRunner template.
+func removeGithubRunnerDocker(template *unstructured.Unstructured) error {
+	base := []string{"spec", "template", "spec"}
+	if err := dropNamedEntries(template.Object, append(base, "initContainers"),
+		githubRunnerDockerInitContainers); err != nil {
+		return err
+	}
+	if err := dropNamedEntries(template.Object, append(base, "volumes"), githubRunnerDockerVolumes); err != nil {
+		return err
+	}
+	path := append(base, "containers")
+	containers, found, err := jobutils.NestedSlice(template.Object, path)
+	if err != nil || !found {
+		return err
+	}
+	for i := range containers {
+		container, ok := containers[i].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if err = dropNamedEntries(container, []string{"env"}, githubRunnerDockerEnvs); err != nil {
+			return err
+		}
+		if err = dropNamedEntries(container, []string{"volumeMounts"}, githubRunnerDockerVolumes); err != nil {
+			return err
+		}
+	}
+	return jobutils.SetNestedField(template.Object, containers, path)
+}
+
+// dropNamedEntries removes the entries of the list at path whose name is in names,
+// and removes the list itself when no entry is left.
+func dropNamedEntries(obj map[string]interface{}, path []string, names []string) error {
+	entries, found, err := jobutils.NestedSlice(obj, path)
+	if err != nil || !found {
+		return err
+	}
+	drop := sets.NewSetByKeys(names...)
+	kept := make([]interface{}, 0, len(entries))
+	for _, entry := range entries {
+		item, ok := entry.(map[string]interface{})
+		if ok && drop.Has(jobutils.NestedStringSilently(item, []string{"name"})) {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if len(kept) == len(entries) {
+		return nil
+	}
+	if len(kept) == 0 {
+		return jobutils.RemoveNestedField(obj, path)
+	}
+	return jobutils.SetNestedField(obj, kept, path)
+}
+
 // updateContainerEnv updates environment variables in the container.
 func updateContainerEnv(envs map[string]string, container map[string]interface{}, toBeRemovedKeys []string) {
 	if len(envs) == 0 && len(toBeRemovedKeys) == 0 {

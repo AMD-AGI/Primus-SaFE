@@ -300,7 +300,7 @@ func (h *Handler) patchWorkspace(c *gin.Context) (interface{}, error) {
 
 // applyWorkspacePatch applies updates to a workspace based on the patch request.
 // Handles changes to description, flavor, replica count, queue policy, scopes,
-// volumes, preemption settings, managers, default status, and image secrets.
+// volumes, preemption settings, CICD Docker setting, managers, default status, and image secrets.
 func (h *Handler) applyWorkspacePatch(ctx context.Context,
 	workspace *v1.Workspace, requestUser *v1.User, req *view.PatchWorkspaceRequest) error {
 	if req.Description != nil {
@@ -326,6 +326,9 @@ func (h *Handler) applyWorkspacePatch(ctx context.Context,
 	}
 	if req.EnablePreempt != nil {
 		workspace.Spec.EnablePreempt = *req.EnablePreempt
+	}
+	if req.CICDDockerEnabled != nil {
+		workspace.Spec.CICDDockerEnabled = req.CICDDockerEnabled
 	}
 	if req.Managers != nil {
 		workspace.Spec.Managers = *req.Managers
@@ -646,6 +649,7 @@ func (h *Handler) generateWorkspace(ctx context.Context,
 			LowUtilization: req.LowUtilization,
 		},
 	}
+	workspace.Spec.CICDDockerEnabled = req.CICDDockerEnabled
 	if len(workspace.Spec.Scopes) == 0 {
 		workspace.Spec.Scopes = []v1.WorkspaceScope{v1.TrainScope, v1.InferScope, v1.AuthoringScope}
 	}
@@ -746,6 +750,7 @@ func (h *Handler) cvtToWorkspaceResponseItem(ctx context.Context, w *v1.Workspac
 		External:          v1.IsExternalWorkspace(w),
 		Teams:             w.Spec.Teams,
 		AccessPolicy:      w.Spec.AccessPolicy,
+		CICDDockerEnabled: commonworkload.ResolveGithubRunnerDocker(ctx, h.Client, w),
 	}
 	if result.External {
 		h.setExternalNodeCounts(ctx, w, &result)

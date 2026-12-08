@@ -119,7 +119,8 @@ cicd:
   controller_name: "gha-runner-scale-set-gha-rs-controller"
   github_runner_image: "ghcr.io/actions/actions-runner:2.328.0"
   github_runner_dind_image: "docker:28.3.3-dind"
-  # Run a Docker daemon sidecar in the hosted GitHub runner pod, shared with the runner for steps that start containers
+  # Run a Docker daemon sidecar in the hosted GitHub runner pod, shared with the runner for steps that start containers.
+  # It is the default of every workspace; a workspace overrides it with spec.cicdDockerEnabled
   docker_enabled: false
   # Proxy bypass list added to the proxy settings of every CI/CD workload, for hosts such as package mirrors
   # and internal registries. In-cluster targets are always bypassed.

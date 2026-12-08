@@ -11,6 +11,7 @@
 {{- end }}
 {{- $isDefault := or (not $cluster) (eq $cluster $defaultCluster) }}
 {{- with dict "Values" $values "Release" $.Release "Chart" $.Chart }}
+{{- $dockerDefault := (default false (default .Values.cicd).docker_enabled) }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -30,6 +31,9 @@ metadata:
   annotations:
     # The main container name should match the configuration defined in the template below
     primus-safe.main.container: runner
+    # Docker default of this cluster. The dispatcher keeps the Docker sidecar parts below for a workspace
+    # that enables Docker (or inherits true here) and removes them otherwise.
+    primus-safe.cicd.docker-enabled: {{ $dockerDefault | quote }}
     meta.helm.sh/release-name: {{ .Release.Name }}
     meta.helm.sh/release-namespace: {{ .Release.Namespace }}
 data:
@@ -43,10 +47,7 @@ data:
         dnsPolicy: ClusterFirst
         serviceAccountName: github-runner
 {{- $proxyRelay := (default "" (default .Values.cicd).proxy_relay_image) }}
-{{- $docker := (default false (default .Values.cicd).docker_enabled) }}
-{{- if or $proxyRelay $docker }}
         initContainers:
-{{- if $docker }}
         # Copies /home/runner/externals into the shared volume before dind starts.
         # Dispatcher overwrites this image with Spec.Images[0] so it stays aligned
         # with the runner container when the workload pins a different tag.
@@ -56,7 +57,6 @@ data:
           volumeMounts:
           - name: dind-externals
             mountPath: /home/runner/tmpDir
-{{- end }}
 {{- if $proxyRelay }}
         - name: proxy-relay
           image: {{ .Values.global.image_registry }}/primussafe/{{ .Values.cicd.proxy_relay_image }}
@@ -127,7 +127,6 @@ data:
               mountPath: /etc/secrets/proxy
               readOnly: true
 {{- end }}
-{{- if $docker }}
         - name: dind
           image: {{ default "docker:28.3.3-dind" (default .Values.cicd).github_runner_dind_image }}
           restartPolicy: Always
@@ -151,8 +150,6 @@ data:
             mountPath: /var/run
           - name: dind-externals
             mountPath: /home/runner/externals
-{{- end }}
-{{- end }}
         containers:
         - name: runner
           image: {{ default "ghcr.io/actions/actions-runner:2.328.0" (default .Values.cicd).github_runner_image }}
@@ -162,12 +159,10 @@ data:
               value: "1"
             - name: ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT
               value: "1"
-{{- if $docker }}
             - name: DOCKER_HOST
               value: unix:///var/run/docker.sock
             - name: RUNNER_WAIT_FOR_DOCKER_IN_SECONDS
               value: "120"
-{{- end }}
             - name: POD_NAME
               valueFrom:
                 fieldRef:
@@ -177,7 +172,6 @@ data:
             privileged: false
             runAsGroup: 123
             runAsUser: 1001
-{{- if $docker }}
           volumeMounts:
           - name: work
             mountPath: /home/runner/_work
@@ -185,22 +179,18 @@ data:
             mountPath: /var/run
           - name: dind-externals
             mountPath: /home/runner/externals
-{{- end }}
           # Dispatcher injects preStop (config.sh remove) for scale-down and
           # workload delete. Rolling restarts keep the ordinal and skip remove.
         terminationGracePeriodSeconds: 180
         restartPolicy: Always
         schedulerName: kube-scheduler-plugins
-{{- if or $proxyRelay $docker }}
         volumes:
-{{- if $docker }}
         - name: work
           emptyDir: {}
         - name: dind-sock
           emptyDir: {}
         - name: dind-externals
           emptyDir: {}
-{{- end }}
 {{- if $proxyRelay }}
         - name: proxy-credential
           secret:
@@ -210,7 +200,6 @@ data:
               path: username
             - key: password
               path: password
-{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

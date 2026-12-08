@@ -322,6 +322,7 @@ metadata:
     primus-safe.workload.default: "true"
   annotations:
     primus-safe.main.container: runner
+    primus-safe.cicd.docker-enabled: "true"
 data:
  template: |
   apiVersion: apps/v1

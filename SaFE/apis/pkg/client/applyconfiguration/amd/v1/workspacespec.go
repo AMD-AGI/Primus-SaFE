@@ -50,6 +50,9 @@ type WorkspaceSpecApplyConfiguration struct {
 	Teams []WorkspaceTeamApplyConfiguration `json:"teams,omitempty"`
 	// Whether users may request direct access: closed (default) or approval
 	AccessPolicy *amdv1.WorkspaceAccessPolicy `json:"accessPolicy,omitempty"`
+	// Whether the hosted GitHub runners (GithubRunner) of this workspace run a Docker daemon sidecar.
+	// Unset follows the cluster default (cicd.docker_enabled).
+	CICDDockerEnabled *bool `json:"cicdDockerEnabled,omitempty"`
 }
 
 // WorkspaceSpecApplyConfiguration constructs a declarative configuration of the WorkspaceSpec type for use with
@@ -195,5 +198,13 @@ func (b *WorkspaceSpecApplyConfiguration) WithTeams(values ...*WorkspaceTeamAppl
 // If called multiple times, the AccessPolicy field is set to the value of the last call.
 func (b *WorkspaceSpecApplyConfiguration) WithAccessPolicy(value amdv1.WorkspaceAccessPolicy) *WorkspaceSpecApplyConfiguration {
 	b.AccessPolicy = &value
+	return b
+}
+
+// WithCICDDockerEnabled sets the CICDDockerEnabled field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the CICDDockerEnabled field is set to the value of the last call.
+func (b *WorkspaceSpecApplyConfiguration) WithCICDDockerEnabled(value bool) *WorkspaceSpecApplyConfiguration {
+	b.CICDDockerEnabled = &value
 	return b
 }

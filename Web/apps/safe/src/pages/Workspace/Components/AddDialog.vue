@@ -300,6 +300,20 @@
                 />
               </el-form-item>
             </el-col>
+            <el-col v-if="selectedScopes.includes('CICD')" :span="12">
+              <el-form-item label-width="150px">
+                <template #label>
+                  <span>CICD Docker</span>
+                  <el-tooltip
+                    content="Run a Docker daemon sidecar in hosted GitHub runner pods of this workspace. Applies to runners created after the change."
+                    placement="top"
+                  >
+                    <el-icon class="ml-1"><InfoFilled /></el-icon>
+                  </el-tooltip>
+                </template>
+                <el-switch v-model="form.cicdDockerEnabled" @change="cicdDockerTouched = true" />
+              </el-form-item>
+            </el-col>
           </el-row>
         </div>
 
@@ -514,6 +528,7 @@ const initialForm = reactive({
   replica: undefined as number | undefined,
   queuePolicy: 'fifo' as QueuePolicy,
   enablePreempt: false,
+  cicdDockerEnabled: false,
   external: false,
   isDefault: false,
   managers: [],
@@ -624,7 +639,12 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
 
     const lowUtilization = buildLowUtilization(form.lowUtilization, lowUtilConfiguredScopes.value)
 
-    const { managers, teams, ...payload } = form
+    const { managers, teams, cicdDockerEnabled, ...payload } = form
+    // Sent only when the user changed it, so an untouched workspace keeps following the cluster default
+    const cicdDockerPayload =
+      cicdDockerTouched.value && (!isEdit.value || cicdDockerEnabled !== cicdDockerBaseline.value)
+        ? { cicdDockerEnabled }
+        : {}
 
     if (!isEdit.value) {
       // A team id is a DNS-1123 label; teams are bound with the member role here
@@ -635,6 +655,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
       }
       await addWorkspace({
         ...payload,
+        ...cicdDockerPayload,
         ...(teams.length ? { teams: teams.map((name) => ({ name, role: 'member' as const })) } : {}),
         volumes: volumesPayload,
         idleTime,
@@ -642,11 +663,12 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
       })
       ElMessage({ message: 'Create successful', type: 'success' })
     } else {
-      const { name: _n, lowUtilization: _l, teams: _t, ...payload } = form
+      const { name: _n, lowUtilization: _l, teams: _t, cicdDockerEnabled: _c, ...payload } = form
       if (!props.wsid) return
       const lowUtilTouched = JSON.stringify(form.lowUtilization) !== lowUtilBaseline.value
       await editWorkspace(props.wsid, {
         ...payload,
+        ...cicdDockerPayload,
         volumes: volumesPayload,
         idleTime,
         ...(lowUtilTouched ? { lowUtilization } : {}),
@@ -701,6 +723,8 @@ const setInitialFormValues = async () => {
   form.replica = res.targetNodeCount
   form.queuePolicy = res.queuePolicy
   form.enablePreempt = res.enablePreempt
+  form.cicdDockerEnabled = !!res.cicdDockerEnabled
+  cicdDockerBaseline.value = form.cicdDockerEnabled
   form.external = !!res.external
   form.isDefault = res.isDefault
   form.managers = res.managers?.map((v: any) => v.id)
@@ -838,6 +862,9 @@ const removeIdleTimeScope = (scope: string) => {
 
 // The loaded policies, to leave them out of an edit that did not change them
 const lowUtilBaseline = ref('')
+// The switch value loaded in edit mode, and whether the user has touched the switch
+const cicdDockerBaseline = ref(false)
+const cicdDockerTouched = ref(false)
 const lowUtilConfiguredScopes = computed(() =>
   selectedScopes.value.filter((s) => s in form.lowUtilization),
 )
