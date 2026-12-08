@@ -1,0 +1,17 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+apiVersion: v2
+name: device-exporter
+description: AMD device entity exporter - per-node device inventory and workload_instance_device bindings pushed to telemetry-gateway
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords:
+  - amd
+  - gpu
+  - rdma
+  - device
+  - inventory
