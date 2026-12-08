@@ -288,6 +288,25 @@ const (
 	// ExternalPlacementKubeScheduler places via kube-scheduler and ProvisioningRequest.
 	ExternalPlacementKubeScheduler = "kube-scheduler"
 
+	// Stages of a workload on the kube-scheduler external path, in the order a dispatch
+	// generation passes them (see ExternalStageRank).
+	// ExternalStageQueued: waiting in the SaFE queue before dispatch.
+	ExternalStageQueued = "queued"
+	// ExternalStageProvisioning: a gang's ProvisioningRequest is not provisioned yet.
+	ExternalStageProvisioning = "provisioning"
+	// ExternalStageWaitingNode: dispatched, a pod has no node and its node has not started
+	// coming up at the site, or the pod was not told why it waits.
+	ExternalStageWaitingNode = "waiting_node"
+	// ExternalStageNodeBootstrapping: dispatched, a pod has no node and is told its node is
+	// coming up.
+	ExternalStageNodeBootstrapping = "node_bootstrapping"
+	// ExternalStageStarting: every pod has a node, not all of them run.
+	ExternalStageStarting = "starting"
+	// ExternalStageRunning: every pod runs.
+	ExternalStageRunning = "running"
+	// ExternalStageReleasing: the workload has ended or is being deleted and pods remain.
+	ExternalStageReleasing = "releasing"
+
 	// ProvisioningRequestClassName is the upstream class for atomic gang scale-up.
 	ProvisioningRequestClassName = "best-effort-atomic-scale-up.autoscaling.x-k8s.io"
 	// ConsumeProvisioningRequestAnnotation marks a Pod as consuming a ProvisioningRequest.
