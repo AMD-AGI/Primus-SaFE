@@ -13,8 +13,10 @@ import (
 )
 
 // PodDevicesAnnotation lists the GPUs and NICs a Pod uses, as a JSON array of PodDevice.
-// device-exporter writes it on K8s nodes. VK nodes do not carry it: their Pods are attributed through Autopilot's
-// binding metrics, autopilot_gpu_pod_binding and autopilot_nic_pod_binding.
+// It is meant for K8s nodes, written by the binding source there; device-exporter does not write it yet and reports
+// the bindings to telemetry-gateway instead (B.16 decides the writer and may change the format). VK nodes do not
+// carry it: their Pods are attributed through Autopilot's binding metrics, autopilot_gpu_pod_binding and
+// autopilot_nic_pod_binding.
 //
 // Readers skip entries of a type they do not know, so a type can be added without breaking older readers.
 const PodDevicesAnnotation = "primus-safe.amd.com/devices"

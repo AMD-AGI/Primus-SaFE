@@ -1,0 +1,125 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+global:
+  # Replaces image.registry, e.g. for a pull-through cache.
+  imageRegistry: ""
+
+image:
+  registry: docker.io
+  repository: primussafe/device-exporter
+  pullPolicy: IfNotPresent
+  # CI pushes latest and a YYYYmmddHHMM tag; pin the timestamp in a deployment.
+  tag: latest
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podSecurityContext: {}
+
+# Needs /dev/dri + containerd socket access (and optionally nsenter into PID 1).
+securityContext:
+  privileged: true
+
+# health/readiness port (no Prometheus /metrics endpoint), also the binary's default. Kept off 9402, which
+# network-exporter holds on the hosts where both run on the host network.
+healthPort: 9403
+
+# The host's PID namespace. Docker mode reads /proc/<pid> of host PIDs (from amd-smi and docker) and nsenter
+# targets the host's PID 1, so the pod gets it whenever DEVICE_EXPORTER_MODE is docker or
+# DEVICE_EXPORTER_USE_NSENTER is true; set it to have it in any case.
+hostPID: false
+
+resources: {}
+
+# Device anchoring runs on GPU/RDMA nodes; mirror gpu-exporter placement.
+nodeSelector:
+  feature.node.kubernetes.io/amd-gpu: "true"
+
+tolerations:
+  - operator: Exists
+
+affinity: {}
+
+env:
+  DEVICE_EXPORTER_BINDING_INTERVAL: "15"
+  DEVICE_EXPORTER_INVENTORY_INTERVAL: "60"
+  DEVICE_EXPORTER_LOG_LEVEL: "info"
+  DEVICE_EXPORTER_USE_NSENTER: "false"
+  DEVICE_EXPORTER_CRI_ENDPOINT: "unix:///run/containerd/containerd.sock"
+  DEVICE_EXPORTER_DRI_BY_PATH: "/dev/dri/by-path"
+  # Where the node's root filesystem is reachable inside this pod; must match the
+  # host-root volumeMount below. Mount collection is off when unset.
+  DEVICE_EXPORTER_HOST_ROOT: "/host"
+  # gRPC endpoint of telemetry-gateway's device ingest server (host:port, no scheme).
+  DEVICE_EXPORTER_GATEWAY_ENDPOINT: "telemetry-gateway.primus-safe-dataplane.svc:8085"
+  # spur plugin (docker mode only): read+report on-disk spur launch scripts
+  # (/var/spool/spur/job<ID>/spur_job.sh, spur_ns.sh). Off by default. To enable
+  # in-cluster, also mount hostPath /var/spool/spur and the docker socket below.
+  DEVICE_EXPORTER_SPUR_PLUGIN_ENABLED: "false"
+  DEVICE_EXPORTER_SPUR_SPOOL_DIR: "/var/spool/spur"
+
+volumeMounts:
+  - name: dev-dri
+    mountPath: /dev/dri
+  - name: containerd-sock
+    mountPath: /run/containerd/containerd.sock
+  - name: dev
+    mountPath: /dev
+  - name: sys
+    mountPath: /sys
+  # Mount collection reads the node's mount table from /host/proc/1/mountinfo and
+  # probes capacity through /host/<mount point>. HostToContainer propagation makes
+  # filesystems mounted on the node after this pod started visible here; without it
+  # a newly mounted export would stay invisible until the pod restarts.
+  - name: host-root
+    mountPath: /host
+    readOnly: true
+    mountPropagation: HostToContainer
+  # Uncomment to enable the spur plugin in-cluster (needs docker mode):
+  # - name: spur-spool
+  #   mountPath: /var/spool/spur
+  #   readOnly: true
+  # - name: docker-sock
+  #   mountPath: /var/run/docker.sock
+
+volumes:
+  - name: host-root
+    hostPath:
+      path: /
+  - name: dev-dri
+    hostPath:
+      path: /dev/dri
+  - name: containerd-sock
+    hostPath:
+      path: /run/containerd/containerd.sock
+      type: Socket
+  - name: dev
+    hostPath:
+      path: /dev
+  - name: sys
+    hostPath:
+      path: /sys
+  # Uncomment together with the volumeMounts above to enable the spur plugin:
+  # - name: spur-spool
+  #   hostPath:
+  #     path: /var/spool/spur
+  # - name: docker-sock
+  #   hostPath:
+  #     path: /var/run/docker.sock
+  #     type: Socket
+
+# Rollout budget. Pods on NotReady nodes never become ready and count against
+# maxUnavailable, so a fleet-relative share keeps updates from being blocked by
+# nodes that have been down for weeks.
+updateStrategy:
+  maxUnavailable: 10%

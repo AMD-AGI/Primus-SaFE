@@ -1,0 +1,172 @@
+// Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+//
+// This is a copy of the proto definition shared between device-exporter and
+// telemetry-gateway. Source of truth:
+// tools/guardian/telemetry-gateway/pkg/proto/device.proto
+// Keep in sync when modifying the protocol.
+
+syntax = "proto3";
+package device;
+option go_package = "github.com/AMD-AIG-AIMA/SAFE/dataplane/device-exporter/pkg/proto";
+
+// DeviceService receives device entities and pod->device bindings pushed by the
+// node-side device-exporter (ADR 0003 D5). telemetry-gateway persists them into
+// the `device` / `workload_instance_device` tables and re-keys its metric->workload join map
+// on the stable device `address`.
+//
+// Both RPCs carry a FULL per-node snapshot so the gateway can reconcile: rows
+// for the node that are absent from the snapshot are deactivated / closed.
+service DeviceService {
+  rpc ReportDevices(ReportDevicesRequest) returns (ReportDevicesResponse);
+  rpc ReportPodDevices(ReportPodDevicesRequest) returns (ReportPodDevicesResponse);
+  // ReportContainers carries a full per-node snapshot of Docker containers and
+  // the physical device addresses their processes actually occupy (Slurm/Spur
+  // nodes have no CRI device bindings). The gateway persists them into `container`
+  // and resolves container->job->workload itself.
+  rpc ReportContainers(ReportContainersRequest) returns (ReportContainersResponse);
+  // ReportSpurJobs carries a per-node snapshot of on-disk spur launch scripts
+  // (/var/spool/spur/job<ID>/spur_job.sh, spur_ns.sh). Reported by the optional
+  // spur plugin so consumers can fingerprint container<->job and decide
+  // residual-container cleanup remotely.
+  rpc ReportSpurJobs(ReportSpurJobsRequest) returns (ReportSpurJobsResponse);
+  // ReportMounts carries a full per-node snapshot of the data-bearing
+  // filesystems mounted on the node. The node reports what it can see and how
+  // it identifies each filesystem; deduplicating the same shared export across
+  // every node that mounts it is the gateway's job.
+  rpc ReportMounts(ReportMountsRequest) returns (ReportMountsResponse);
+}
+
+// Device is a generic physical device fact anchored on a stable address
+// (PCIe BDF for gpu/rdma). Mirrors the `device` table.
+message Device {
+  string node_name   = 1;
+  string device_type = 2;  // "gpu" | "rdma" | ...
+  string address     = 3;  // PCIe BDF or device-class locator
+  string serial      = 4;
+  string uuid        = 5;
+  string model       = 6;
+  string vendor      = 7;
+  int32  numa_node   = 8;
+  map<string, string> attributes = 9;  // gpu{index,vram_mb} / rdma{ifname,guid,...}
+}
+
+message ReportDevicesRequest {
+  string node_name        = 1;
+  repeated Device devices = 2;  // full inventory snapshot for the node
+  // Reachable IP of this node for Prometheus scrape targets. The spur/slurm
+  // controller does not expose node IPs and in-cluster DNS cannot resolve node
+  // hostnames, so the exporter self-reports its outbound IP here.
+  string node_address     = 3;
+}
+
+message ReportDevicesResponse {
+  int32 accepted = 1;  // number of device rows upserted
+}
+
+// PodDevice is a pod->physical-device binding anchored on the device address.
+// device_id is resolved by the gateway from (node_name, device_type, address).
+// Mirrors the `workload_instance_device` table.
+message PodDevice {
+  string pod_uid       = 1;
+  string pod_name      = 2;
+  string pod_namespace = 3;
+  string container_id  = 4;
+  string node_name     = 5;
+  string device_type   = 6;
+  string address       = 7;
+}
+
+message ReportPodDevicesRequest {
+  string node_name           = 1;
+  repeated PodDevice bindings = 2;  // full active-binding snapshot for the node
+}
+
+message ReportPodDevicesResponse {
+  int32 accepted = 1;  // number of active bindings upserted
+  int32 closed   = 2;  // number of stale bindings closed (end_at set)
+}
+
+// Container is a Docker container fact observed on a Slurm/Spur node, plus the
+// physical GPU addresses (PCIe BDF) its processes currently occupy. The node
+// reports facts only; the gateway does container->job->workload correlation.
+message Container {
+  string node_name    = 1;
+  string container_id = 2;
+  string name         = 3;
+  string image        = 4;
+  string state        = 5;  // "running" | "exited" | ...
+  int64  pid          = 6;  // main process pid
+  string job_id       = 7;  // spur job id if resolvable node-side, else ""
+  bool   gpu          = 8;  // mounts /dev/kfd (GPU container)
+  repeated string addresses = 9;  // GPU BDFs the container's processes occupy
+  string inspect_json = 10; // full `docker inspect` JSON (raw), for remote rules
+}
+
+message ReportContainersRequest {
+  string node_name              = 1;
+  repeated Container containers = 2;  // full container snapshot for the node
+}
+
+message ReportContainersResponse {
+  int32 accepted = 1;  // number of container rows upserted
+  int32 closed   = 2;  // number of stale container rows closed (end_at set)
+}
+
+// SpurJob carries the on-disk spur launch scripts for a job present on this
+// node. The node reports facts only; consumers correlate job -> container and
+// decide residual-container cleanup themselves.
+message SpurJob {
+  string node_name   = 1;
+  string job_id      = 2;
+  string spur_job_sh = 3;  // contents of /var/spool/spur/job<ID>/spur_job.sh
+  string spur_ns_sh  = 4;  // contents of /var/spool/spur/job<ID>/spur_ns.sh
+  int64  spool_mtime = 5;  // unix seconds; mtime of the job spool directory
+}
+
+message ReportSpurJobsRequest {
+  string node_name      = 1;
+  repeated SpurJob jobs = 2;  // full spur-job snapshot for the node
+}
+
+message ReportSpurJobsResponse {
+  int32 accepted = 1;  // number of spur_job rows upserted
+  int32 closed   = 2;  // number of stale spur_job rows closed (end_at set)
+}
+
+// Mount is one data-bearing filesystem mounted on this node. Pseudo and
+// ephemeral filesystems (proc, sysfs, cgroup, tmpfs, overlay and the rest) are
+// filtered out at the node: a node carries thousands of them and none of them
+// hold workload data.
+//
+// identity is how the node names the storage behind the mount, canonicalised so
+// that the same export observed from any node produces the same string
+// (nfs://<server>/<export>, local://<node>/<fs-uuid>). It is what lets the
+// gateway collapse one export mounted on two hundred nodes into one volume.
+message Mount {
+  string node_name   = 1;
+  string mount_point = 2;
+  string identity    = 3;
+  string kind        = 4;  // nfs | lustre | gpfs | ceph | weka | local
+  string fs_type     = 5;
+  string source      = 6;
+  string options     = 7;
+  bool   read_only   = 8;
+  // responsive is false when statfs did not answer within its budget, which is
+  // how a hung mount reports itself. The capacity fields are meaningless then
+  // and are left zero rather than guessed.
+  bool   responsive   = 9;
+  int64  total_bytes  = 10;
+  int64  used_bytes   = 11;
+  int64  avail_bytes  = 12;
+  int64  inodes_total = 13;
+  int64  inodes_used  = 14;
+}
+
+message ReportMountsRequest {
+  string node_name      = 1;
+  repeated Mount mounts = 2;  // full mount snapshot for the node
+}
+
+message ReportMountsResponse {
+  int32 accepted = 1;  // number of storage_mount rows upserted
+}
