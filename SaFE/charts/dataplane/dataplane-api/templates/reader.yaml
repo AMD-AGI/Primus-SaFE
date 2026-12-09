@@ -1,0 +1,52 @@
+{{- if .Values.reader.enabled }}
+{{- /*
+The reader may reach dataplane-api through the service proxy and nothing else: get and create on
+services/proxy of this one Service. create is what the proxy checks for a POST, which the query
+routes use for their bodies.
+*/}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.reader.name }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Values.reader.name }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["services/proxy"]
+    resourceNames: [{{ include "dataplane-api.serviceName" . | quote }}]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Values.reader.name }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Values.reader.name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.reader.name }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.reader.tokenSecret.create }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.reader.name }}-token
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+  annotations:
+    kubernetes.io/service-account.name: {{ .Values.reader.name }}
+type: kubernetes.io/service-account-token
+{{- end }}
+{{- end }}

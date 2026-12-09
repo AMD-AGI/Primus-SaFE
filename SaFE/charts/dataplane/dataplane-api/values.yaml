@@ -1,0 +1,147 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+replicaCount: 2
+
+global:
+  # Replaces image.registry, e.g. for a pull-through cache.
+  imageRegistry: ""
+
+image:
+  registry: docker.io
+  repository: primussafe/dataplane-api
+  pullPolicy: IfNotPresent
+  # CI pushes latest and a YYYYmmddHHMM tag; pin the timestamp in a deployment.
+  tag: latest
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podSecurityContext: {}
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+service:
+  # Callers reach the service at
+  # /api/v1/namespaces/<release namespace>/services/<name>:http/proxy/dataplane/v1/..., so the name
+  # and the port name are part of the interface.
+  name: dataplane-api
+  type: ClusterIP
+  port: 8080
+
+resources:
+  limits:
+    cpu: "1"
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 128Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Every caller gets a token bucket: its entry under callers, else default.
+rateLimit:
+  default:
+    rps: 20
+    burst: 40
+  callers:
+    debug-agent:
+      rps: 5
+      burst: 10
+
+# Stores whose outage makes the pods unready. Empty keeps them ready, so a store that is down is
+# answered 503 naming the store; with a store listed, its outage leaves the service proxy without an
+# endpoint and callers get the proxy's own 503 for every route.
+readiness:
+  requiredStores: []
+
+# The robust database on the dataplane Postgres: the PGO cluster dataplane-db in primus-safe-dataplane.
+# Sessions are read-only whatever the user may do.
+postgres:
+  host: "dataplane-db-primary.primus-safe-dataplane.svc"
+  port: 5432
+  user: "robust"
+  dbname: "robust"
+  sslmode: "require"
+  maxOpenConns: 10
+  maxIdleConns: 3
+  # Below the 30s callers wait for an answer, so a slow store is answered 503 and not cut off.
+  timeout: 25s
+  # Read from the release namespace. The default is PGO's Secret in primus-safe-dataplane, so install
+  # there, as the dataplane suite does, or point this at a copy in the release namespace.
+  existingSecret: "dataplane-db-pguser-robust"
+  password: ""
+
+# The opensearch chart's cluster dataplane-logs, whose HTTP certificate the operator generates.
+opensearch:
+  url: "https://dataplane-logs.primus-safe-dataplane.svc:9200"
+  insecureSkipVerify: true
+  timeout: 25s
+  # The Secret (keys username and password) of the user to sign in as, in the release namespace.
+  existingSecret: "dataplane-logs-admin-password"
+  # Day suffix of the daily indices, as a Go time layout: fluent-bit's logstash format.
+  dateFormat: "2006.01.02"
+  # Index prefix of each kind of POST /logs/search, and the longest range one search reads.
+  indices:
+    container:
+      prefix: "node-"
+      maxRange: 30d
+    kernel:
+      prefix: "dmesg-"
+      maxRange: 30d
+    event:
+      prefix: "k8s-event-"
+      maxRange: 30d
+    service:
+      prefix: "service-"
+      maxRange: 30d
+    process:
+      prefix: "process-events-"
+      maxRange: 14d
+
+# vmselect of the victoriametrics chart's cluster dataplane, tenant 0.
+victoriametrics:
+  url: "http://vmselect-dataplane.primus-safe-dataplane.svc:8481/select/0/prometheus"
+  timeout: 25s
+
+gpuWindow:
+  # Per-GPU utilization in percent, labelled node, gpu_id and workload_uid.
+  metric: "workload_amd_gpu_gfx_activity"
+
+# How long each data class is kept, as GET /retention reports it. Set these to what the stores do;
+# dataplane-api does not delete anything. Empty is kept until deleted.
+retention:
+  metrics: 30d
+  containerLogs: 30d
+  kernelLogs: 30d
+  serviceLogs: 30d
+  processLogs: 14d
+  k8sEvents: 30d
+  workloadRecords: ""
+
+# A ServiceAccount that may only reach dataplane-api through the service proxy, for a client that
+# needs a fixed token, such as a Grafana data source.
+reader:
+  enabled: true
+  name: dataplane-api-reader
+  # A long-lived token Secret of type kubernetes.io/service-account-token for the reader, named
+  # <reader name>-token. Off when the token comes from elsewhere, e.g. TokenRequest.
+  tokenSecret:
+    create: true

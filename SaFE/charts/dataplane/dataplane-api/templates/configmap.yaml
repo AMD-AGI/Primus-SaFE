@@ -1,0 +1,68 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "dataplane-api.fullname" . }}-config
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    server:
+      port: {{ .Values.service.port }}
+
+    rate_limit:
+      default:
+        rps: {{ .Values.rateLimit.default.rps }}
+        burst: {{ .Values.rateLimit.default.burst }}
+      {{- with .Values.rateLimit.callers }}
+      callers:
+        {{- range $caller, $limit := . }}
+        {{ $caller }}:
+          rps: {{ $limit.rps }}
+          burst: {{ $limit.burst }}
+        {{- end }}
+      {{- end }}
+
+    readiness:
+      required_stores: {{ .Values.readiness.requiredStores | toJson }}
+
+    postgres:
+      host: {{ .Values.postgres.host | quote }}
+      port: {{ .Values.postgres.port }}
+      user: {{ .Values.postgres.user | quote }}
+      password: "${DB_PASSWORD}"
+      dbname: {{ .Values.postgres.dbname | quote }}
+      sslmode: {{ .Values.postgres.sslmode | quote }}
+      max_open_conns: {{ .Values.postgres.maxOpenConns }}
+      max_idle_conns: {{ .Values.postgres.maxIdleConns }}
+      timeout: {{ .Values.postgres.timeout | quote }}
+
+    opensearch:
+      url: {{ .Values.opensearch.url | quote }}
+      # Resolved from the container env, never literals in this file.
+      username: "${OPENSEARCH_USERNAME}"
+      password: "${OPENSEARCH_PASSWORD}"
+      insecure_skip_verify: {{ .Values.opensearch.insecureSkipVerify }}
+      timeout: {{ .Values.opensearch.timeout | quote }}
+      date_format: {{ .Values.opensearch.dateFormat | quote }}
+      indices:
+        {{- range $kind, $index := .Values.opensearch.indices }}
+        {{ $kind }}:
+          prefix: {{ $index.prefix | quote }}
+          max_range: {{ $index.maxRange | default "" | quote }}
+        {{- end }}
+
+    victoriametrics:
+      url: {{ .Values.victoriametrics.url | quote }}
+      timeout: {{ .Values.victoriametrics.timeout | quote }}
+
+    gpu_window:
+      metric: {{ .Values.gpuWindow.metric | quote }}
+
+    retention:
+      metrics: {{ .Values.retention.metrics | default "" | quote }}
+      container_logs: {{ .Values.retention.containerLogs | default "" | quote }}
+      kernel_logs: {{ .Values.retention.kernelLogs | default "" | quote }}
+      service_logs: {{ .Values.retention.serviceLogs | default "" | quote }}
+      process_logs: {{ .Values.retention.processLogs | default "" | quote }}
+      k8s_events: {{ .Values.retention.k8sEvents | default "" | quote }}
+      workload_records: {{ .Values.retention.workloadRecords | default "" | quote }}

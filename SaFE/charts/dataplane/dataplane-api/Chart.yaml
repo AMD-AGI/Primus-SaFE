@@ -1,0 +1,18 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+apiVersion: v2
+name: dataplane-api
+description: Read interface of the data plane over Postgres, OpenSearch and VictoriaMetrics, reached through the kube-apiserver service proxy
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - amd
+  - dataplane
+  - metrics
+  - logs
+maintainers:
+  - name: AMD
