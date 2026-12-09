@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+data:
+  config.yaml: |
+    storeURL: {{ .Values.storeURL | quote }}
+    tokenFile: /etc/vk-log-puller/token/{{ .Values.tokenSecret.key }}
+    insecureSkipVerify: {{ .Values.insecureSkipVerify }}
+    {{- if .Values.caSecret.name }}
+    caFile: /etc/vk-log-puller/ca/{{ .Values.caSecret.key }}
+    {{- end }}
+    spoolDir: /var/lib/vk-log-puller/spool
+    checkpointDir: /var/lib/vk-log-puller/checkpoints
+    spoolMaxBytes: {{ .Values.config.spoolMaxBytes | int64 }}
+    rateLimitPerSec: {{ .Values.config.rateLimitPerSec }}
+    batchMaxLines: {{ .Values.config.batchMaxLines }}
+    batchMaxBytes: {{ .Values.config.batchMaxBytes | int64 }}
+    batchMaxWait: {{ .Values.config.batchMaxWait }}
+    metricsAddr: ":9102"
+    vkNodeLabel: {{ .Values.config.vkNodeLabel | quote }}
+    {{- with .Values.config.namespaces }}
+    namespaces:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}

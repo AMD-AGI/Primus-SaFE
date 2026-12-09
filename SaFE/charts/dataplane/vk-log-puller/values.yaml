@@ -1,0 +1,64 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+# Installed in the virtual-kubelet cluster, not in the data plane cluster it pushes to.
+
+global:
+  # Replaces image.registry, e.g. for a registry the cluster can resolve.
+  imageRegistry: ""
+
+image:
+  registry: docker.io
+  repository: primussafe/vk-log-puller
+  pullPolicy: IfNotPresent
+  # CI pushes latest and a YYYYmmddHHMM tag; pin the timestamp in a deployment.
+  tag: latest
+
+# The gateway's base URL; the puller appends /api/v1/logs/store. It does not start without one.
+storeURL: ""
+
+# The Secret holding the store token, the same value as the gateway's store token, created beforehand in
+# the release namespace.
+tokenSecret:
+  name: vk-log-puller-token
+  key: token
+
+# The store route's certificate is verified. When an internal CA signed it, give that CA here (a Secret
+# in the release namespace with a PEM bundle) rather than turning verification off.
+caSecret:
+  name: ""
+  key: ca.crt
+insecureSkipVerify: false
+
+config:
+  # Empty follows workload Pods in every namespace.
+  namespaces: []
+  vkNodeLabel: type=virtual-kubelet
+  spoolMaxBytes: 536870912
+  rateLimitPerSec: 2000
+  batchMaxLines: 500
+  # Bytes of log text and metadata in one request; keeps a batch of very long lines within the memory limit.
+  batchMaxBytes: 4194304
+  batchMaxWait: 2s
+
+# Spool and checkpoints live on an emptyDir: they survive a container restart, not the Pod's deletion,
+# after which the puller backfills from the kubelet logs. Keep sizeLimit above spoolMaxBytes.
+dataSizeLimit: 1Gi
+
+# The nodes of a virtual-kubelet cluster that run real Pods may be its control plane only.
+nodeSelector:
+  node-role.kubernetes.io/control-plane: ""
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi

@@ -26,6 +26,7 @@ jobs:
           - dataplane/container-event-exporter
           - dataplane/device-exporter
           - dataplane/telemetry-gateway
+          - dataplane/vk-log-puller
           - job-manager
           - node-agent
           - resource-manager
