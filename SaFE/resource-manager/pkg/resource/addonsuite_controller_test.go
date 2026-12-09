@@ -70,7 +70,7 @@ func newSuiteTest(t *testing.T, objs ...client.Object) *suiteTest {
 		WithObjects(objs...).Build()
 	st := &suiteTest{t: t, prober: &fakeSuiteProber{notReady: map[string]string{}},
 		now: time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)}
-	st.r = &AddonSuiteController{Client: cl, scheme: scheme, prober: st.prober, now: func() time.Time { return st.now }}
+	st.r = &AddonSuiteController{Client: cl, apiReader: cl, scheme: scheme, prober: st.prober, now: func() time.Time { return st.now }}
 	return st
 }
 
@@ -332,6 +332,43 @@ func TestSuiteUpgradesOneClusterAtATime(t *testing.T) {
 	assert.True(t, meta.IsStatusConditionTrue(st.suite().Status.Conditions, v1.AddonSuiteConditionReady))
 	assert.NotContains(t, st.templateNames(), "dataplane-victoriametrics.1.0.0")
 	assert.Equal(t, "1.1.0", serviceStatus(st.suite(), "c1", "victoriametrics").Version)
+}
+
+// staleSuiteClient reads the suite as it was before the controller's last status write, as the informer cache can
+// right after that write. The rest is read as it is.
+type staleSuiteClient struct {
+	client.Client
+	stale *v1.AddonSuite
+}
+
+func (c *staleSuiteClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if s, ok := obj.(*v1.AddonSuite); ok {
+		c.stale.DeepCopyInto(s)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func TestSuiteDecidesFromTheStatusItLastWrote(t *testing.T) {
+	suite := testSuite("c1", "c2")
+	suite.Spec.Rollout = &v1.SuiteRollout{Order: []string{"c1", "c2"}}
+	st := newSuiteTest(t, suiteCluster("c1"), suiteCluster("c2"), suite)
+	st.installAll()
+	st.update(func(s *v1.AddonSuite) { s.Spec.Services[1].Chart.Version = "1.1.0" })
+	stale := st.suite()
+	st.reconcile()
+	require.Equal(t, v1.SuiteServiceInstalling, serviceStatus(st.suite(), "c1", "victoriametrics").Phase)
+
+	// The cache has the Addon the upgrade on c1 changed, but not the status that says the upgrade runs: there the
+	// service is still ready at the old version.
+	fresh := st.r.Client
+	st.r.Client = &staleSuiteClient{Client: fresh, stale: stale}
+	st.reconcile()
+	st.r.Client = fresh
+	vm := serviceStatus(st.suite(), "c1", "victoriametrics")
+	assert.Equal(t, v1.SuiteServiceInstalling, vm.Phase, "the upgrade on c1 was taken for ready: %+v", vm)
+	assert.Equal(t, "dataplane-victoriametrics.1.0.0", st.addon("c2.dataplane.victoriametrics").Spec.AddonSource.HelmRepository.Template.Name,
+		"the upgrade went on to c2 before c1 was done")
 }
 
 func TestSuiteFollowsTheAddonControllersRetries(t *testing.T) {

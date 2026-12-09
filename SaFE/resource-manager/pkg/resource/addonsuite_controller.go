@@ -43,18 +43,24 @@ const (
 // Progress lives in the suite's status, so every reconcile starts from what is there and a restart loses nothing.
 type AddonSuiteController struct {
 	client.Client
-	scheme *runtime.Scheme
-	prober suiteProber
-	now    func() time.Time
+	// apiReader reads the suite straight from the API server. Every step is decided from the status the last
+	// reconcile wrote, and the cache can lag behind that write: the Addon change an upgrade makes requeues the suite
+	// at once, and from the cached status the service would still be ready at the old version, so the next cluster
+	// would be upgraded before this one is done.
+	apiReader client.Reader
+	scheme    *runtime.Scheme
+	prober    suiteProber
+	now       func() time.Time
 }
 
 // SetupAddonSuiteController initializes and registers the AddonSuiteController with the controller manager.
 func SetupAddonSuiteController(mgr manager.Manager) error {
 	r := &AddonSuiteController{
-		Client: mgr.GetClient(),
-		scheme: mgr.GetScheme(),
-		prober: newDataPlaneProber(),
-		now:    time.Now,
+		Client:    mgr.GetClient(),
+		apiReader: mgr.GetAPIReader(),
+		scheme:    mgr.GetScheme(),
+		prober:    newDataPlaneProber(),
+		now:       time.Now,
 	}
 	return ctrlruntime.NewControllerManagedBy(mgr).
 		For(&v1.AddonSuite{}, builder.WithPredicates(predicate.Or(
@@ -80,8 +86,12 @@ func (r *AddonSuiteController) allSuites(ctx context.Context, _ client.Object) [
 
 // Reconcile moves an AddonSuite one step towards its spec on every selected cluster.
 func (r *AddonSuiteController) Reconcile(ctx context.Context, req ctrlruntime.Request) (ctrlruntime.Result, error) {
+	reader := r.apiReader
+	if reader == nil {
+		reader = r.Client
+	}
 	suite := &v1.AddonSuite{}
-	if err := r.Get(ctx, req.NamespacedName, suite); err != nil {
+	if err := reader.Get(ctx, req.NamespacedName, suite); err != nil {
 		return ctrlruntime.Result{}, client.IgnoreNotFound(err)
 	}
 	if !suite.DeletionTimestamp.IsZero() {
