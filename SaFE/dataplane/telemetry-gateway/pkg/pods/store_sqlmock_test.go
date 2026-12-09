@@ -166,7 +166,9 @@ func setColumns(stmt string) map[string]string {
 	return out
 }
 
-// The upsert of the workload SaFE's push also writes: the Pod's kind, name,
+// The upsert of the workload SaFE's push also writes: the kind of a pushed row
+// (kind 'Workload' or origin 'primus-safe') is kept, since robust-api tells its
+// rows by it, and the Pod's kind is written into any other; the Pod's name,
 // workspace and user win; nothing only the push has is written, so it fills
 // the display name (in labels) and the requested GPUs.
 func TestTheWorkloadUpsertLeavesThePushsFieldsAlone(t *testing.T) {
@@ -175,7 +177,8 @@ func TestTheWorkloadUpsertLeavesThePushsFieldsAlone(t *testing.T) {
 		t.Fatalf("parsed %d columns: %v", len(set), set)
 	}
 	for col, want := range map[string]string{
-		"kind":      "COALESCE(NULLIF(EXCLUDED.kind, ''), workload.kind)",
+		"kind": "CASE WHEN workload.kind = 'Workload' OR workload.origin = 'primus-safe' THEN workload.kind " +
+			"ELSE COALESCE(NULLIF(EXCLUDED.kind, ''), workload.kind) END",
 		"name":      "COALESCE(NULLIF(EXCLUDED.name, ''), workload.name)",
 		"namespace": "COALESCE(NULLIF(EXCLUDED.namespace, ''), workload.namespace)",
 		"user_name": "COALESCE(NULLIF(EXCLUDED.user_name, ''), workload.user_name)",

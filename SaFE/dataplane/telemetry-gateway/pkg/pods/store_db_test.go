@@ -89,10 +89,12 @@ func references(t *testing.T, db *sql.DB, podUID string) []string {
 	return out
 }
 
-// While SaFE's push still writes the workload row, what the Pod tells wins
-// and the push fills what the Pod lacks: the display name (in labels), the
-// requested GPUs and the phase. A push that writes its kind back is undone by
-// the next Pod write.
+// While SaFE's push still writes the workload row, the Pod's name, workspace
+// and user win and the push fills what the Pod lacks: the display name (in
+// labels), the requested GPUs and the phase. The kind of a pushed row stays
+// 'Workload', which robust-api tells its rows by, both when a Pod event follows
+// a push and when a push follows a Pod event; the Pod's kind is on the owner
+// row.
 func TestThePodWinsAndThePushFills(t *testing.T) {
 	db := dbtest.Open(t)
 	ctx := context.Background()
@@ -113,7 +115,8 @@ func TestThePodWinsAndThePushFills(t *testing.T) {
 		t.Fatalf("chain = %+v", chain)
 	}
 	got := readWorkload(t, db, "wl-uid-1")
-	want := workloadRow{Kind: "PyTorchJob", Name: "train-abc", Namespace: "team-a", Parent: "root-1", Root: "root-1", User: "alice",
+	// A Pod event after a push leaves the pushed row's kind.
+	want := workloadRow{Kind: "Workload", Name: "train-abc", Namespace: "team-a", Parent: "root-1", Root: "root-1", User: "alice",
 		Labels: `{"primus-safe.display.name": "Train"}`, Phase: "Running", Origin: "primus-safe", GPURequest: 8, SyncVersion: 5}
 	if got != want {
 		t.Errorf("workload after the Pod write = %+v\nwant %+v", got, want)
@@ -125,19 +128,19 @@ func TestThePodWinsAndThePushFills(t *testing.T) {
 		t.Errorf("references = %v", refs)
 	}
 
-	// The next push writes its kind back; the next Pod write wins again and the
-	// push's newer GPU request stays.
+	// A push after the Pod event leaves kind 'Workload' and brings its newer GPU
+	// request and display name; the next Pod event keeps all three.
 	if _, err := db.Exec(pushSQL, "wl-uid-1", "train-abc", "team-a", "root-1", `{"primus-safe.display.name":"Train v2"}`, "Running", 16, 6); err != nil {
 		t.Fatal(err)
 	}
-	if k := readWorkload(t, db, "wl-uid-1").Kind; k != "Workload" {
-		t.Fatalf("the push wrote kind %q", k)
+	if got := readWorkload(t, db, "wl-uid-1"); got.Kind != "Workload" || got.GPURequest != 16 {
+		t.Fatalf("after the push = %+v", got)
 	}
 	if _, err := s.Write(ctx, &d); err != nil {
 		t.Fatal(err)
 	}
 	got = readWorkload(t, db, "wl-uid-1")
-	if got.Kind != "PyTorchJob" || got.GPURequest != 16 || got.Labels != `{"primus-safe.display.name": "Train v2"}` {
+	if got.Kind != "Workload" || got.GPURequest != 16 || got.Labels != `{"primus-safe.display.name": "Train v2"}` {
 		t.Errorf("workload = %+v", got)
 	}
 
@@ -165,8 +168,11 @@ func TestThePodWinsAndThePushFills(t *testing.T) {
 	}
 }
 
-// A Pod whose workload SaFE has not pushed writes the row itself: its own root,
-// no parent, no labels and no GPU request until the push fills them.
+// A Pod whose workload SaFE has not pushed writes the row itself: the Pod's
+// kind, its own root, no parent, no labels and no GPU request until the push
+// fills them. The push then writes kind 'Workload' over the Pod's kind, as
+// robust-api does today, and from then on the row is a pushed row whose kind
+// Pod events leave alone.
 func TestThePodWritesAWorkloadThePushHasNot(t *testing.T) {
 	db := dbtest.Open(t)
 	ctx := context.Background()
@@ -199,13 +205,34 @@ func TestThePodWritesAWorkloadThePushHasNot(t *testing.T) {
 		t.Errorf("instance = %s %s %s %s %s %s %s %s %d %s %s %v %v %v", name, ns, kind, parent, user, image, state, nodes, gpus, ip, labels, start, end, created)
 	}
 
-	// The push fills the display name and the GPU request, and writes its kind.
+	// Before any push the row is the Pod's, so a later Pod event's kind wins.
+	pod.Labels[WorkloadKindLabel] = "PyTorchJob"
+	d = Derive(pod, pytorchChain(), tGPU, now)
+	if _, err := NewStore(db).Write(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	if k := readWorkload(t, db, "wl-uid-1").Kind; k != "PyTorchJob" {
+		t.Errorf("kind = %q before any push, want the Pod's", k)
+	}
+
+	// The push fills the display name and the GPU request, and its kind
+	// 'Workload' wins over the Pod's, as robust-api writes it today.
 	if _, err := db.Exec(pushSQL, "wl-uid-1", "train-abc", "team-a", "", `{"primus-safe.display.name":"Train"}`, "Running", 8, 1); err != nil {
 		t.Fatal(err)
 	}
 	got = readWorkload(t, db, "wl-uid-1")
-	if got.GPURequest != 8 || got.Labels == "" || got.User != "alice" {
+	if got.Kind != "Workload" || got.GPURequest != 8 || got.Labels == "" || got.User != "alice" {
 		t.Errorf("after the push = %+v", got)
+	}
+	// A Pod event after the push leaves kind 'Workload'.
+	if _, err := NewStore(db).Write(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	if got := readWorkload(t, db, "wl-uid-1"); got.Kind != "Workload" || got.GPURequest != 8 {
+		t.Errorf("after a Pod event following the push = %+v", got)
+	}
+	if k := readWorkload(t, db, "pj-1").Kind; k != "PyTorchJob" {
+		t.Errorf("owner kind = %q, want the cluster object's", k)
 	}
 
 	// The Pod ends: the instance keeps its end and exit code; a later close keeps them.

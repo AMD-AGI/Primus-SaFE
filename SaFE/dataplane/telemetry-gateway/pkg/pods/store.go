@@ -25,19 +25,22 @@ type Store struct {
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
 // upsertSafeWorkloadSQL writes the SaFE workload a Pod belongs to. SaFE's
-// workload push (robust-api's /api/v1/workloads/sync) writes the same row while
-// it still runs. What the Pod tells wins: kind, name, namespace (the
-// workspace) and user_name are overwritten whenever the Pod has them. What
-// only the push has is never written from here, so the push fills it: labels
-// (which hold the display name), annotations, gpu_request, phase, end_at,
-// origin, sync_version, created_at, parent_uid and deleted_at. root_uid is
-// set only when it is empty.
+// workload push (robust-api's /api/v1/workloads/sync) writes the same row, and
+// robust-api, which keeps running after a cluster's cutover, tells its pushed
+// rows by kind = 'Workload'. So the kind of a pushed row (kind 'Workload' or
+// origin 'primus-safe') is never changed from here; the Pod's kind goes into a
+// row the push has not written, and the owner rows and the pod index carry the
+// Pod's kind either way. name, namespace (the workspace) and user_name are
+// overwritten whenever the Pod has them. What only the push has is never
+// written from here, so the push fills it: labels (which hold the display
+// name), annotations, gpu_request, phase, end_at, origin, sync_version,
+// created_at, parent_uid and deleted_at. root_uid is set only when it is empty.
 const upsertSafeWorkloadSQL = `
 	INSERT INTO workload (uid, infra_type, kind, name, namespace, parent_uid, root_uid, user_name, updated_at)
 	VALUES ($1, 'kubernetes', $2, $3, $4, NULL, $1, $5, NOW())
 	ON CONFLICT (uid) DO UPDATE SET
 		infra_type = 'kubernetes',
-		kind       = COALESCE(NULLIF(EXCLUDED.kind, ''), workload.kind),
+		kind       = CASE WHEN workload.kind = 'Workload' OR workload.origin = 'primus-safe' THEN workload.kind ELSE COALESCE(NULLIF(EXCLUDED.kind, ''), workload.kind) END,
 		name       = COALESCE(NULLIF(EXCLUDED.name, ''), workload.name),
 		namespace  = COALESCE(NULLIF(EXCLUDED.namespace, ''), workload.namespace),
 		user_name  = COALESCE(NULLIF(EXCLUDED.user_name, ''), workload.user_name),
