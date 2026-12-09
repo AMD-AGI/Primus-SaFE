@@ -9,6 +9,8 @@
 package metrics
 
 import (
+	"time"
+
 	"github.com/prometheus/client_golang/prometheus"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 )
@@ -226,7 +228,164 @@ var (
 		Name: "safe_post_training_registry_load_failures_total",
 		Help: "Total rejected Post Training registry versions.",
 	})
+
+	// --- external workspaces ---
+
+	// ExternalNodes counts the virtual kubelet nodes of an external workspace, by state. The
+	// states do not overlap: a cordoned node is cordoned whatever its Ready condition says.
+	ExternalNodes = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_nodes",
+		Help: "Virtual kubelet nodes of an external workspace, by state (ready/not_ready/cordoned).",
+	}, []string{"cluster", "workspace", "state"})
+
+	// ExternalNodeCRMismatch counts the virtual kubelet nodes of the external workspaces of a
+	// cluster that have no SaFE Node, and the SaFE Nodes whose virtual kubelet is gone, once
+	// they have been so for longer than the settle time.
+	ExternalNodeCRMismatch = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_node_cr_mismatch",
+		Help: "Virtual kubelet nodes and SaFE Nodes of a cluster that have no counterpart, by kind (vk_without_cr/cr_without_vk).",
+	}, []string{"cluster", "kind"})
+
+	// ExternalNodeLeaseRemainingMin is the smallest remaining lease among the virtual kubelet
+	// nodes of an external workspace that carry a lease end. A workspace none of whose nodes
+	// carries one has no series.
+	ExternalNodeLeaseRemainingMin = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_node_lease_remaining_min_seconds",
+		Help: "Smallest remaining lease in seconds among the virtual kubelet nodes of an external workspace; negative once expired.",
+	}, []string{"cluster", "workspace"})
+
+	// ExternalBudgetGPU is the GPU limit of the budget quota of an external workspace, as
+	// state="hard". job-manager exports the running and waiting states of the same metric
+	// from its own process; the two never set the same state.
+	ExternalBudgetGPU = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_budget_gpu",
+		Help: "GPU limit of the budget quota of an external workspace, by state (hard).",
+	}, []string{"cluster", "workspace", "state"})
+
+	// ExternalBudgetSyncTimestamp is when the budget quota of an external workspace was last
+	// read. A quota that does not exist is a successful read of a zero budget.
+	ExternalBudgetSyncTimestamp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_budget_sync_timestamp_seconds",
+		Help: "Unix time of the last successful read of the budget quota of an external workspace.",
+	}, []string{"cluster", "workspace"})
+
+	// --- cluster client ---
+
+	// ClusterClientCertExpiry is the NotAfter of the client certificate SaFE holds for a
+	// data-plane cluster. A certificate that does not parse has no series here and is 1 in
+	// ClusterClientCertInvalid.
+	ClusterClientCertExpiry = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_cluster_client_cert_expiry_timestamp_seconds",
+		Help: "Unix time at which the client certificate SaFE uses for a data-plane cluster expires.",
+	}, []string{"cluster"})
+
+	// ClusterClientCertInvalid is 1 when the client certificate of a ready data-plane cluster
+	// is missing or does not parse, and 0 when it parses.
+	ClusterClientCertInvalid = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_cluster_client_cert_invalid",
+		Help: "1 when the client certificate SaFE holds for a ready data-plane cluster is missing or does not parse, 0 when it parses.",
+	}, []string{"cluster"})
 )
+
+// Values of the state label of safe_external_nodes.
+const (
+	ExternalNodeReady    = "ready"
+	ExternalNodeNotReady = "not_ready"
+	ExternalNodeCordoned = "cordoned"
+)
+
+// Values of the kind label of safe_external_node_cr_mismatch.
+const (
+	MismatchVKWithoutCR = "vk_without_cr"
+	MismatchCRWithoutVK = "cr_without_vk"
+)
+
+var externalNodeStates = []string{ExternalNodeReady, ExternalNodeNotReady, ExternalNodeCordoned}
+
+// SetExternalNodes publishes the node counts of an external workspace. Every state is set, to
+// zero when no node is in it, so a count that drops to zero is reported as zero.
+func SetExternalNodes(cluster, workspace string, counts map[string]int) {
+	for _, state := range externalNodeStates {
+		ExternalNodes.WithLabelValues(cluster, workspace, state).Set(float64(counts[state]))
+	}
+}
+
+// SetExternalNodeLeaseRemaining publishes the smallest remaining lease of an external
+// workspace, or removes its series when ok is false: no node of it carries a lease end.
+func SetExternalNodeLeaseRemaining(cluster, workspace string, remaining time.Duration, ok bool) {
+	if !ok {
+		ExternalNodeLeaseRemainingMin.DeleteLabelValues(cluster, workspace)
+		return
+	}
+	ExternalNodeLeaseRemainingMin.WithLabelValues(cluster, workspace).Set(remaining.Seconds())
+}
+
+// SetExternalNodeCRMismatch publishes the count of one mismatch kind of a cluster.
+func SetExternalNodeCRMismatch(cluster, kind string, n int) {
+	ExternalNodeCRMismatch.WithLabelValues(cluster, kind).Set(float64(n))
+}
+
+// DeleteExternalNodeWorkspaceSeries removes the node series of a workspace that is no longer
+// external on the cluster.
+func DeleteExternalNodeWorkspaceSeries(cluster, workspace string) {
+	labels := prometheus.Labels{"cluster": cluster, "workspace": workspace}
+	ExternalNodes.DeletePartialMatch(labels)
+	ExternalNodeLeaseRemainingMin.DeletePartialMatch(labels)
+}
+
+// DeleteExternalNodeClusterSeries removes every node series of a cluster.
+func DeleteExternalNodeClusterSeries(cluster string) {
+	labels := prometheus.Labels{"cluster": cluster}
+	ExternalNodes.DeletePartialMatch(labels)
+	ExternalNodeCRMismatch.DeletePartialMatch(labels)
+	ExternalNodeLeaseRemainingMin.DeletePartialMatch(labels)
+}
+
+// BudgetHard is the value of the state label of safe_external_budget_gpu set here.
+const BudgetHard = "hard"
+
+// SetExternalBudget publishes the GPU limit of the budget quota of an external workspace and
+// the time it was read.
+func SetExternalBudget(cluster, workspace string, hardGPU int64, at time.Time) {
+	ExternalBudgetGPU.WithLabelValues(cluster, workspace, BudgetHard).Set(float64(hardGPU))
+	ExternalBudgetSyncTimestamp.WithLabelValues(cluster, workspace).Set(float64(at.Unix()))
+}
+
+// DeleteExternalBudgetSeries removes the budget series of a workspace that is gone or no
+// longer external, on any cluster.
+func DeleteExternalBudgetSeries(workspace string) {
+	labels := prometheus.Labels{"workspace": workspace}
+	ExternalBudgetGPU.DeletePartialMatch(labels)
+	ExternalBudgetSyncTimestamp.DeletePartialMatch(labels)
+}
+
+// DeleteClusterSeries removes every series of a data-plane cluster that is removed.
+func DeleteClusterSeries(cluster string) {
+	labels := prometheus.Labels{"cluster": cluster}
+	DeleteExternalNodeClusterSeries(cluster)
+	ExternalBudgetGPU.DeletePartialMatch(labels)
+	ExternalBudgetSyncTimestamp.DeletePartialMatch(labels)
+	DeleteClusterClientCertSeries(cluster)
+}
+
+// SetClusterClientCertExpiry publishes the expiry of a client certificate that parsed.
+func SetClusterClientCertExpiry(cluster string, notAfter time.Time) {
+	ClusterClientCertExpiry.WithLabelValues(cluster).Set(float64(notAfter.Unix()))
+	ClusterClientCertInvalid.WithLabelValues(cluster).Set(0)
+}
+
+// SetClusterClientCertInvalid publishes a client certificate that is missing or does not
+// parse. Its expiry series is removed rather than set to a time it does not have.
+func SetClusterClientCertInvalid(cluster string) {
+	ClusterClientCertExpiry.DeleteLabelValues(cluster)
+	ClusterClientCertInvalid.WithLabelValues(cluster).Set(1)
+}
+
+// DeleteClusterClientCertSeries removes the certificate series of a cluster.
+func DeleteClusterClientCertSeries(cluster string) {
+	ClusterClientCertExpiry.DeleteLabelValues(cluster)
+	ClusterClientCertInvalid.DeleteLabelValues(cluster)
+}
 
 func init() {
 	ctrlmetrics.Registry.MustRegister(
@@ -263,5 +422,12 @@ func init() {
 		PostTrainingLogLinesSkippedTotal,
 		PostTrainingMetricGapsTotal,
 		PostTrainingRegistryLoadFailuresTotal,
+		ExternalNodes,
+		ExternalNodeCRMismatch,
+		ExternalNodeLeaseRemainingMin,
+		ExternalBudgetGPU,
+		ExternalBudgetSyncTimestamp,
+		ClusterClientCertExpiry,
+		ClusterClientCertInvalid,
 	)
 }

@@ -9,10 +9,13 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	apitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
@@ -21,6 +24,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	rmmetrics "github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/utils"
 )
 
@@ -226,6 +230,8 @@ func (r *NodeK8sReconciler) gcOrphanedExternalAdminNodes(ctx context.Context, cl
 	if err = r.List(ctx, list); err != nil {
 		return err
 	}
+	var orphans []*v1.Node
+	var lookupErr error
 	for i := range list.Items {
 		admin := &list.Items[i]
 		if !admin.IsExternal() || admin.GetSpecCluster() != clusterName {
@@ -239,8 +245,15 @@ func (r *NodeK8sReconciler) gcOrphanedExternalAdminNodes(ctx context.Context, cl
 			continue
 		}
 		if !apierrors.IsNotFound(err) {
-			return err
+			lookupErr = err
+			break
 		}
+		orphans = append(orphans, admin)
+	}
+	if lookupErr == nil && r.externalNodes != nil {
+		r.externalNodes.reportOrphanedAdminNodes(clusterName, orphans)
+	}
+	for _, admin := range orphans {
 		if err = r.Delete(ctx, admin); err != nil {
 			if apierrors.IsNotFound(err) {
 				continue
@@ -250,5 +263,272 @@ func (r *NodeK8sReconciler) gcOrphanedExternalAdminNodes(ctx context.Context, cl
 		klog.Infof("deleted orphaned external adminNode %s: virtual kubelet missing in cluster %s",
 			admin.Name, clusterName)
 	}
-	return nil
+	return lookupErr
+}
+
+const (
+	// externalNodeReportInterval is the period of the external node report.
+	externalNodeReportInterval = time.Minute
+	// externalNodeMismatchSettle is how long a virtual kubelet without its SaFE Node, or a
+	// SaFE Node without its virtual kubelet, must have been so before it counts: admission
+	// creates the SaFE Node, and the delete event removes it, within seconds.
+	externalNodeMismatchSettle = 30 * time.Second
+)
+
+// externalNodeReporter publishes, per external workspace, its virtual kubelet nodes by state
+// and their smallest remaining lease, and, per cluster, the virtual kubelets and SaFE Nodes
+// that have no counterpart. It reads the node informer cache of each cluster and the SaFE
+// Nodes from the manager's cache, so it sends no request to a data plane, and it only reads.
+type externalNodeReporter struct {
+	r   *NodeK8sReconciler
+	now func() time.Time
+	mu  sync.Mutex
+	// clusters holds, per cluster that has series, what passes carry to the next one.
+	clusters map[string]*externalNodeClusterState
+}
+
+// externalNodeClusterState is what the passes over one cluster remember.
+type externalNodeClusterState struct {
+	// workspaces are the workspaces the last pass reported.
+	workspaces map[string]struct{}
+	// missingSince is when each SaFE Node was first seen without its virtual kubelet.
+	missingSince map[string]time.Time
+}
+
+func newExternalNodeReporter(r *NodeK8sReconciler) *externalNodeReporter {
+	return &externalNodeReporter{
+		r:        r,
+		now:      time.Now,
+		clusters: map[string]*externalNodeClusterState{},
+	}
+}
+
+// Start implements manager.Runnable.
+func (e *externalNodeReporter) Start(ctx context.Context) error {
+	ticker := time.NewTicker(externalNodeReportInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			e.runOnce(ctx)
+		}
+	}
+}
+
+// NeedLeaderElection makes the reporter run only on the elected leader.
+func (e *externalNodeReporter) NeedLeaderElection() bool { return true }
+
+// runOnce reports every cluster that hosts an external workspace, and removes the series of a
+// cluster that no longer does.
+func (e *externalNodeReporter) runOnce(ctx context.Context) {
+	clusters := map[string]map[string]struct{}{}
+	if commonconfig.IsExternalExecutionEnable() {
+		workspaceList := &v1.WorkspaceList{}
+		if err := e.r.List(ctx, workspaceList); err != nil {
+			klog.ErrorS(err, "failed to list workspaces for the external node report")
+			return
+		}
+		for i := range workspaceList.Items {
+			ws := &workspaceList.Items[i]
+			if !v1.IsExternalWorkspace(ws) || ws.Spec.Cluster == "" {
+				continue
+			}
+			if clusters[ws.Spec.Cluster] == nil {
+				clusters[ws.Spec.Cluster] = map[string]struct{}{}
+			}
+			clusters[ws.Spec.Cluster][ws.Name] = struct{}{}
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for cluster := range e.clusters {
+		if _, ok := clusters[cluster]; !ok {
+			e.forgetCluster(cluster)
+		}
+	}
+	if len(clusters) == 0 {
+		return
+	}
+	adminList := &v1.NodeList{}
+	if err := e.r.List(ctx, adminList); err != nil {
+		klog.ErrorS(err, "failed to list nodes for the external node report")
+		return
+	}
+	for cluster, workspaces := range clusters {
+		e.reportCluster(cluster, workspaces, adminList.Items)
+	}
+}
+
+// forgetCluster removes the series and the state of a cluster.
+func (e *externalNodeReporter) forgetCluster(cluster string) {
+	rmmetrics.DeleteExternalNodeClusterSeries(cluster)
+	delete(e.clusters, cluster)
+}
+
+func (e *externalNodeReporter) state(cluster string) *externalNodeClusterState {
+	state := e.clusters[cluster]
+	if state == nil {
+		state = &externalNodeClusterState{}
+		e.clusters[cluster] = state
+	}
+	return state
+}
+
+// externalWorkspaceNodes is what one pass found for one external workspace.
+type externalWorkspaceNodes struct {
+	states   map[string]int
+	hasLease bool
+	leaseMin time.Duration
+}
+
+// reportCluster runs one pass over one cluster. A cluster whose node informer has not synced
+// publishes nothing, so its series keep the last pass; one that has no client any more was
+// removed, and its series go.
+func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[string]struct{}, adminNodes []v1.Node) {
+	k8sNodes, err := e.r.cachedK8sNodes(cluster)
+	if err != nil {
+		if _, clientErr := utils.GetK8sClientFactory(e.r.clientManager, cluster); clientErr != nil {
+			e.forgetCluster(cluster)
+		} else {
+			klog.V(4).Infof("skip external node report of cluster %s: %v", cluster, err)
+		}
+		return
+	}
+	now := e.now()
+	state := e.state(cluster)
+	found := make(map[string]*externalWorkspaceNodes, len(workspaces))
+	for ws := range workspaces {
+		found[ws] = &externalWorkspaceNodes{states: map[string]int{}}
+	}
+	admins := make(map[string]bool, len(adminNodes))
+	for i := range adminNodes {
+		admins[adminNodes[i].Name] = true
+	}
+	present := make(map[string]bool, len(k8sNodes))
+	vkWithoutCR := 0
+	for _, node := range k8sNodes {
+		present[node.Name] = true
+		if !isVirtualKubeletNode(node) || !node.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		ws := found[v1.ExternalWorkspaceIDFromLabels(node.Labels)]
+		if ws == nil {
+			continue
+		}
+		ws.states[externalNodeState(node)]++
+		if end, ok := externalLeaseEnd(node); ok {
+			if remaining := end.Sub(now); !ws.hasLease || remaining < ws.leaseMin {
+				ws.hasLease, ws.leaseMin = true, remaining
+			}
+		}
+		if !admins[node.Name] && now.Sub(node.CreationTimestamp.Time) >= externalNodeMismatchSettle {
+			vkWithoutCR++
+		}
+	}
+	missingSince := map[string]time.Time{}
+	crWithoutVK := 0
+	for i := range adminNodes {
+		admin := &adminNodes[i]
+		if !admin.IsExternal() || admin.GetSpecCluster() != cluster ||
+			!admin.GetDeletionTimestamp().IsZero() || present[admin.Name] {
+			continue
+		}
+		since := now
+		if at, ok := state.missingSince[admin.Name]; ok {
+			since = at
+		}
+		missingSince[admin.Name] = since
+		if created := admin.CreationTimestamp.Time; created.After(since) {
+			since = created
+		}
+		if now.Sub(since) >= externalNodeMismatchSettle {
+			crWithoutVK++
+		}
+	}
+	state.missingSince = missingSince
+
+	for ws, nodes := range found {
+		rmmetrics.SetExternalNodes(cluster, ws, nodes.states)
+		rmmetrics.SetExternalNodeLeaseRemaining(cluster, ws, nodes.leaseMin, nodes.hasLease)
+	}
+	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchVKWithoutCR, vkWithoutCR)
+	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchCRWithoutVK, crWithoutVK)
+	for ws := range state.workspaces {
+		if _, ok := workspaces[ws]; !ok {
+			rmmetrics.DeleteExternalNodeWorkspaceSeries(cluster, ws)
+		}
+	}
+	state.workspaces = workspaces
+}
+
+// reportOrphanedAdminNodes publishes the SaFE Nodes the orphan pass found without their
+// virtual kubelet, before it deletes them. The pass runs once the node informer has synced, so
+// a SaFE Node older than the settle time counts at once; the next report sees them gone.
+func (e *externalNodeReporter) reportOrphanedAdminNodes(cluster string, orphans []*v1.Node) {
+	now := e.now()
+	n := 0
+	for _, admin := range orphans {
+		if now.Sub(admin.CreationTimestamp.Time) >= externalNodeMismatchSettle {
+			n++
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.state(cluster)
+	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchCRWithoutVK, n)
+}
+
+// cachedK8sNodes returns the nodes of a cluster from its node informer cache, once the informer
+// that was started for the cluster's current client has synced.
+func (r *NodeK8sReconciler) cachedK8sNodes(cluster string) ([]*corev1.Node, error) {
+	r.nodeInformerMu.Lock()
+	started := r.startedNodeInformers[cluster]
+	r.nodeInformerMu.Unlock()
+	k8sClients, err := utils.GetK8sClientFactory(r.clientManager, cluster)
+	if err != nil {
+		return nil, err
+	}
+	if started == nil || started != k8sClients || !k8sClients.IsValid() || k8sClients.SharedInformerFactory() == nil {
+		return nil, fmt.Errorf("the node informer of cluster %s is not started", cluster)
+	}
+	nodes := k8sClients.SharedInformerFactory().Core().V1().Nodes()
+	if !nodes.Informer().HasSynced() {
+		return nil, fmt.Errorf("the node informer of cluster %s has not synced", cluster)
+	}
+	return nodes.Lister().List(labels.Everything())
+}
+
+// externalNodeState returns the state a virtual kubelet node is counted in. Cordoned comes
+// first: a cordoned node takes no new work whether it is ready or not, so not_ready counts only
+// the nodes that should take work and cannot.
+func externalNodeState(node *corev1.Node) string {
+	if node.Spec.Unschedulable {
+		return rmmetrics.ExternalNodeCordoned
+	}
+	for _, cond := range node.Status.Conditions {
+		if cond.Type == corev1.NodeReady && cond.Status == corev1.ConditionTrue {
+			return rmmetrics.ExternalNodeReady
+		}
+	}
+	return rmmetrics.ExternalNodeNotReady
+}
+
+// externalLeaseEnd reads the lease end of a virtual kubelet node, in unix seconds, from the
+// current label or, when that is not set, the legacy one. A value that does not parse is no
+// lease.
+func externalLeaseEnd(node *corev1.Node) (time.Time, bool) {
+	raw := node.Labels[v1.ExternalLeaseEndLabel]
+	if raw == "" {
+		raw = node.Labels[v1.ExternalLeaseEndLabelLegacy]
+	}
+	if raw == "" {
+		return time.Time{}, false
+	}
+	sec, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || sec <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(sec, 0), true
 }
