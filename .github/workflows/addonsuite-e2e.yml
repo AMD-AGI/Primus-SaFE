@@ -79,12 +79,10 @@ jobs:
         run: |
           set -euo pipefail
           testdata=SaFE/test/e2e/addonsuite/testdata
-          kind create cluster --name dp1 --config "$testdata/kind-dp1.yaml" --kubeconfig "$RUNNER_TEMP/dp1.kubeconfig" --wait 3m &
-          dp1=$!
-          kind create cluster --name dp2 --config "$testdata/kind-dp2.yaml" --kubeconfig "$RUNNER_TEMP/dp2.kubeconfig" --wait 3m &
-          dp2=$!
-          wait "$dp1"
-          wait "$dp2"
+          # One after the other: docker can refuse the second port 443 while it still sets up the first.
+          for c in dp1 dp2; do
+            kind create cluster --name "$c" --config "$testdata/kind-$c.yaml" --kubeconfig "$RUNNER_TEMP/$c.kubeconfig" --wait 3m
+          done
           mkdir -p ~/.kube
           KUBECONFIG="$RUNNER_TEMP/dp1.kubeconfig:$RUNNER_TEMP/dp2.kubeconfig" kubectl config view --flatten > ~/.kube/config
           # The Addon controller dials https://<Cluster name>.
