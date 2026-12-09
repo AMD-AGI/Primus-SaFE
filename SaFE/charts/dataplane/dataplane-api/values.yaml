@@ -136,8 +136,8 @@ retention:
   k8sEvents: 30d
   workloadRecords: ""
 
-# A ServiceAccount that may only reach dataplane-api through the service proxy, for a client that
-# needs a fixed token, such as a Grafana data source.
+# A ServiceAccount that may only send GET requests to dataplane-api through the service proxy, for
+# a client that needs a fixed token, such as a Grafana Prometheus data source set to use GET.
 reader:
   enabled: true
   name: dataplane-api-reader
