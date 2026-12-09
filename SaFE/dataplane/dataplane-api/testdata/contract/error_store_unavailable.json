@@ -1,0 +1,20 @@
+{
+  "description": "A store that cannot answer is 503 naming the store; it is not an empty result.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/events",
+    "query": "namespace=team-a",
+    "caller": "safe-apiserver"
+  },
+  "response": {
+    "status": 503,
+    "body": {
+      "error": {
+        "code": "store_unavailable",
+        "message": "postgres: dial tcp 192.0.2.10:5432: connect: connection refused",
+        "store": "postgres"
+      },
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "description": "The pods of a workload, oldest first. Times absent from the record are left out.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/workloads/train-x7k2p/instances",
+    "caller": "debug-agent"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "workload_uid": "c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84",
+      "items": [
+        {
+          "pod_uid": "0a1b2c3d-1111-4a2b-8c3d-4e5f6a7b8c9d",
+          "name": "train-x7k2p-master-0",
+          "namespace": "team-a",
+          "node": "node-01",
+          "ip": "198.51.100.11",
+          "phase": "RUNNING",
+          "image": "registry.example/train:1.0",
+          "created_at": "2026-12-09T06:00:05.000Z",
+          "started_at": "2026-12-09T06:00:40.000Z",
+          "updated_at": "2026-12-09T07:19:30.000Z"
+        },
+        {
+          "pod_uid": "0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d",
+          "name": "train-x7k2p-worker-0",
+          "namespace": "team-a",
+          "node": "node-02",
+          "ip": "198.51.100.12",
+          "phase": "FAILED",
+          "image": "registry.example/train:1.0",
+          "exit_code": 137,
+          "created_at": "2026-12-09T06:00:05.000Z",
+          "started_at": "2026-12-09T06:00:42.000Z",
+          "finished_at": "2026-12-09T07:02:13.000Z",
+          "updated_at": "2026-12-09T07:02:14.000Z"
+        }
+      ],
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

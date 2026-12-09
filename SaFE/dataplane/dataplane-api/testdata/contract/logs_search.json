@@ -1,0 +1,53 @@
+{
+  "description": "A _search over the daily indices of one kind of log. result is OpenSearch's answer unchanged; start, end and indices are what was searched.",
+  "request": {
+    "method": "POST",
+    "path": "/dataplane/v1/logs/search",
+    "caller": "debug-agent",
+    "body": {
+      "kind": "kernel",
+      "start": "2026-12-08T22:00:00Z",
+      "end": "2026-12-09T02:00:00Z",
+      "body": {
+        "size": 1,
+        "sort": [{"@timestamp": "desc"}],
+        "query": {"bool": {"filter": [{"term": {"_HOSTNAME": "node-01"}}]}}
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "kind": "kernel",
+      "start": "2026-12-08T22:00:00.000Z",
+      "end": "2026-12-09T02:00:00.000Z",
+      "indices": ["dmesg-2026.12.08", "dmesg-2026.12.09"],
+      "result": {
+        "took": 3,
+        "timed_out": false,
+        "_shards": {"total": 2, "successful": 2, "skipped": 0, "failed": 0},
+        "hits": {
+          "total": {"value": 1, "relation": "eq"},
+          "max_score": null,
+          "hits": [
+            {
+              "_index": "dmesg-2026.12.09",
+              "_id": "b7Kx3ZMBc1",
+              "_score": null,
+              "_source": {
+                "@timestamp": "2026-12-09T01:02:03.456Z",
+                "_HOSTNAME": "node-01",
+                "MESSAGE": "amdgpu 0000:05:00.0: amdgpu: GPU reset begin!",
+                "PRIORITY": "3",
+                "SYSLOG_IDENTIFIER": "kernel",
+                "_BOOT_ID": "3f2e1d0c9b8a47f6a5b4c3d2e1f0a9b8"
+              },
+              "sort": [1765242123456]
+            }
+          ]
+        }
+      },
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

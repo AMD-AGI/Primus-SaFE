@@ -1,0 +1,25 @@
+{
+  "description": "A Prometheus API read, forwarded to VictoriaMetrics and answered as it answers. The body is VictoriaMetrics'; server_time is in the X-Dataplane-Server-Time header.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/prometheus/api/v1/query",
+    "query": "query=workload_gpu_utilization%7Bworkload_uid%3D%22c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84%22%7D",
+    "caller": "grafana"
+  },
+  "response": {
+    "status": 200,
+    "headers": {"X-Dataplane-Server-Time": "2026-12-09T07:20:00.123Z"},
+    "body": {
+      "status": "success",
+      "data": {
+        "resultType": "vector",
+        "result": [
+          {
+            "metric": {"__name__": "workload_gpu_utilization", "node": "node-01", "gpu_id": "0", "workload_uid": "c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84"},
+            "value": [1765264800, "87.5"]
+          }
+        ]
+      }
+    }
+  }
+}

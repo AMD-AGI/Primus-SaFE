@@ -1,0 +1,51 @@
+{
+  "description": "Workloads, newest first. continue is opaque and empty on the last page; total counts every match.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/workloads",
+    "query": "limit=2&namespace=team-a",
+    "caller": "debug-agent"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "train-x7k2p",
+          "safe_uid": "5b8e2a10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+          "uid": "c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84",
+          "name": "train-x7k2p",
+          "namespace": "team-a",
+          "workspace": "team-a",
+          "kind": "PyTorchJob",
+          "infra_type": "kubernetes",
+          "phase": "",
+          "gpu_request": 0,
+          "parent_uid": "",
+          "created_at": "2026-12-09T06:00:00.000Z",
+          "updated_at": "2026-12-09T06:01:00.000Z"
+        },
+        {
+          "id": "",
+          "safe_uid": "",
+          "uid": "9f2d6c31-7a4b-4c8e-b1d0-5e6f7a8b9c0d",
+          "name": "notebook",
+          "namespace": "team-a",
+          "workspace": "",
+          "kind": "Deployment",
+          "infra_type": "kubernetes",
+          "phase": "",
+          "gpu_request": 0,
+          "parent_uid": "",
+          "created_at": "2026-12-08T09:00:00.123Z",
+          "updated_at": "2026-12-08T12:00:00.000Z",
+          "finished_at": "2026-12-08T11:30:00.000Z",
+          "deleted_at": "2026-12-08T11:30:00.000Z"
+        }
+      ],
+      "total": 5,
+      "continue": "eyJ0IjoiMjAyNi0xMi0wOFQwOTowMDowMC4xMjM0NTZaIiwiaWQiOiI5ZjJkNmMzMS03YTRiLTRjOGUtYjFkMC01ZTZmN2E4YjljMGQifQ",
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

@@ -5,6 +5,7 @@ use (
 	./apiserver
 	./common
 	./dataplane/container-event-exporter
+	./dataplane/dataplane-api
 	./dataplane/device-exporter
 	./dataplane/telemetry-gateway
 	./dataplane/vk-log-puller

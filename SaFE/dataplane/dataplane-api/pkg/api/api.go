@@ -1,0 +1,181 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+// Package api serves the read interface of the data plane under /dataplane/v1. It is reached
+// through the kube-apiserver service proxy, so it never redirects: a Location relative to this
+// server would point outside the proxy path.
+package api
+
+import (
+	"context"
+	"net/http"
+	"path"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
+)
+
+// Prefix is the path every read route is under.
+const Prefix = "/dataplane/v1"
+
+// Config is what the handlers need from the service configuration.
+type Config struct {
+	RateLimits RateLimits
+	// MaxBodyBytes bounds a request body.
+	MaxBodyBytes int64
+	// GPUWindowMetric is the per-GPU utilization series, in percent and labelled node, gpu_id and
+	// workload_uid, that the GPU utilization window reads.
+	GPUWindowMetric string
+	Logs            LogsConfig
+	// Retention is how long each data class is kept; 0 is until it is deleted.
+	Retention map[string]time.Duration
+	// RequiredStores fail /readyz while one of them does not answer. Empty keeps the pod ready
+	// whatever the stores do, so a store that is down is answered 503 naming it instead of the
+	// service proxy finding no endpoint.
+	RequiredStores []string
+}
+
+// Stores are the stores the handlers read; a nil one is not configured.
+type Stores struct {
+	Postgres   *store.PostgresDB
+	OpenSearch *store.OpenSearchClient
+	VM         *store.VMClient
+}
+
+// Options are the test seams.
+type Options struct {
+	// Now is the clock; time.Now when nil.
+	Now func() time.Time
+	// Registry receives the service metrics and serves /metrics; a new one when nil.
+	Registry *prometheus.Registry
+}
+
+// API is the HTTP handler of dataplane-api.
+type API struct {
+	cfg      Config
+	stores   Stores
+	now      func() time.Time
+	limiter  *limiter
+	metrics  *metrics
+	registry *prometheus.Registry
+	handler  http.Handler
+}
+
+// New builds the handler.
+func New(cfg Config, stores Stores, opts Options) *API {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Registry == nil {
+		opts.Registry = prometheus.NewRegistry()
+		opts.Registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	}
+	if cfg.MaxBodyBytes <= 0 {
+		cfg.MaxBodyBytes = 1 << 20
+	}
+	if cfg.GPUWindowMetric == "" {
+		cfg.GPUWindowMetric = DefaultGPUWindowMetric
+	}
+	a := &API{
+		cfg:      cfg,
+		stores:   stores,
+		now:      opts.Now,
+		limiter:  newLimiter(cfg.RateLimits),
+		metrics:  newMetrics(opts.Registry),
+		registry: opts.Registry,
+	}
+	a.handler = a.routes()
+	return a
+}
+
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.handler.ServeHTTP(w, r) }
+
+func (a *API) routes() http.Handler {
+	mux := http.NewServeMux()
+	read := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, a.guard(h)) }
+
+	read("POST "+Prefix+"/workloads/gpu-utilization/window", a.handleGPUWindow)
+	read("GET "+Prefix+"/workloads", a.handleListWorkloads)
+	read("GET "+Prefix+"/workloads/{uid}", a.handleGetWorkload)
+	read("GET "+Prefix+"/workloads/{uid}/instances", a.handleWorkloadInstances)
+	read("GET "+Prefix+"/events", a.handleListEvents)
+	read("POST "+Prefix+"/logs/search", a.handleLogSearch)
+	read("GET "+Prefix+"/retention", a.handleRetention)
+	for _, p := range prometheusPaths {
+		read("GET "+Prefix+"/prometheus"+p, a.handlePrometheus)
+		read("POST "+Prefix+"/prometheus"+p, a.handlePrometheus)
+	}
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /readyz", a.handleReady)
+	mux.Handle("GET /metrics", promhttp.HandlerFor(a.registry, promhttp.HandlerOpts{}))
+	mux.HandleFunc("/", a.handleNotFound)
+
+	return a.instrument(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// ServeMux answers an unclean path with a redirect to the clean one, and the redirect
+		// would leave the service proxy path; such a path is simply not a route.
+		if r.URL.Path != "/" && path.Clean(r.URL.Path) != r.URL.Path {
+			a.handleNotFound(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+}
+
+func (a *API) handleNotFound(w http.ResponseWriter, r *http.Request) {
+	a.writeError(w, r, notFound("no route %s %s", r.Method, r.URL.Path))
+}
+
+// ReadyResponse is the body of /readyz.
+type ReadyResponse struct {
+	Ready  bool              `json:"ready"`
+	Stores map[string]string `json:"stores"`
+	Meta
+}
+
+func (a *API) handleReady(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	checks := map[string]func(context.Context) error{
+		store.Postgres:        a.stores.Postgres.Ping,
+		store.OpenSearch:      a.stores.OpenSearch.Ping,
+		store.VictoriaMetrics: a.stores.VM.Ping,
+	}
+	resp := &ReadyResponse{Ready: true, Stores: map[string]string{}}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for name, ping := range checks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			state := "ok"
+			if err := ping(ctx); err != nil {
+				state = "unavailable: " + err.Error()
+			}
+			mu.Lock()
+			resp.Stores[name] = state
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	for _, name := range a.cfg.RequiredStores {
+		if resp.Stores[name] != "ok" {
+			resp.Ready = false
+		}
+	}
+	status := http.StatusOK
+	if !resp.Ready {
+		status = http.StatusServiceUnavailable
+	}
+	a.writeJSON(w, status, resp)
+}
