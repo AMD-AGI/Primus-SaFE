@@ -21,7 +21,7 @@ import (
 )
 
 func main() {
-	port := flag.String("port", getEnvOrDefault("DEVICE_EXPORTER_PORT", "9402"), "health/readiness port")
+	port := flag.String("port", getEnvOrDefault("DEVICE_EXPORTER_PORT", defaultPort), "health/readiness port")
 	bindInterval := flag.Int("binding-interval", getEnvOrDefaultInt("DEVICE_EXPORTER_BINDING_INTERVAL", 15), "pod-device snapshot interval in seconds")
 	invInterval := flag.Int("inventory-interval", getEnvOrDefaultInt("DEVICE_EXPORTER_INVENTORY_INTERVAL", 60), "device inventory refresh interval in seconds")
 	mountInterval := flag.Int("mount-interval", getEnvOrDefaultInt("DEVICE_EXPORTER_MOUNT_INTERVAL", 300), "mount snapshot interval in seconds")
@@ -31,9 +31,9 @@ func main() {
 	setupLogging(*logLevel)
 
 	cfg := collector.DefaultConfig()
-	cfg.BindingInterval = time.Duration(*bindInterval) * time.Second
-	cfg.InventoryInterval = time.Duration(*invInterval) * time.Second
-	cfg.MountInterval = time.Duration(*mountInterval) * time.Second
+	cfg.BindingInterval = intervalSeconds("binding-interval", *bindInterval, 15)
+	cfg.InventoryInterval = intervalSeconds("inventory-interval", *invInterval, 60)
+	cfg.MountInterval = intervalSeconds("mount-interval", *mountInterval, 300)
 
 	nodeName := resolveNodeName()
 
@@ -147,6 +147,19 @@ func getEnvOrDefault(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// defaultPort is the health port. 9402 is network-exporter's on the hosts where both run on the host network.
+const defaultPort = "9403"
+
+// intervalSeconds turns an interval flag into a duration. A ticker panics on an interval that is not positive, so
+// such a value falls back to the default.
+func intervalSeconds(name string, seconds, def int) time.Duration {
+	if seconds <= 0 {
+		slog.Warn("interval must be positive, using the default", "flag", name, "value", seconds, "default", def)
+		seconds = def
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 func getEnvOrDefaultInt(key string, def int) int {

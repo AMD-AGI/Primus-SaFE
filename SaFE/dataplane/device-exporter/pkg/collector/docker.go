@@ -8,6 +8,7 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +18,9 @@ import (
 )
 
 const defaultDockerSocket = "/var/run/docker.sock"
+
+// errDockerNotFound is a 404 from the Docker API: the container is gone.
+var errDockerNotFound = errors.New("not found")
 
 // dockerContainer is the subset of the Docker inspect response we need, plus
 // the full raw inspect JSON so consumers can evaluate any field remotely.
@@ -76,6 +80,9 @@ func (c *dockerClient) getRaw(ctx context.Context, path string) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("docker %s: %w", path, errDockerNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("docker %s: status %d: %s", path, resp.StatusCode, strings.TrimSpace(string(body[:min(len(body), 2048)])))
 	}
@@ -94,9 +101,13 @@ func (c *dockerClient) ListContainers(ctx context.Context) ([]dockerContainer, e
 	out := make([]dockerContainer, 0, len(summaries))
 	for _, s := range summaries {
 		dc, err := c.inspect(ctx, s.ID)
-		if err != nil {
-			// Container may have exited between list and inspect; skip it.
+		if errors.Is(err, errDockerNotFound) {
+			// Exited between the list and the inspect.
 			continue
+		}
+		if err != nil {
+			// Leaving it out would end a running container's row at the gateway.
+			return nil, fmt.Errorf("inspect %s: %w", s.ID, err)
 		}
 		out = append(out, dc)
 	}

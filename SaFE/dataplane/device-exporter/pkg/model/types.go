@@ -187,12 +187,22 @@ func (v ValueWithUnit) MegaBytes() int64 {
 	return int64(v.Value * mul)
 }
 
-// ExtractJSON extracts the JSON array from raw command output.
+// ExtractJSON extracts the JSON array from raw command output: the first array that
+// decodes, starting at a line that begins with '['. Tools print log lines such as
+// `[WARNING] ...` before the JSON, and their brackets are not where it starts.
 func ExtractJSON(raw string) string {
-	start := strings.Index(raw, "[")
-	end := strings.LastIndex(raw, "]")
-	if start != -1 && end != -1 && end > start {
-		return raw[start : end+1]
+	for off := 0; off < len(raw); {
+		line := raw[off:]
+		if i := strings.IndexByte(line, '\n'); i >= 0 {
+			line = line[:i+1]
+		}
+		if trimmed := strings.TrimLeft(line, " \t\r"); strings.HasPrefix(trimmed, "[") {
+			var v json.RawMessage
+			if json.NewDecoder(strings.NewReader(raw[off+len(line)-len(trimmed):])).Decode(&v) == nil && len(v) > 0 && v[0] == '[' {
+				return string(v)
+			}
+		}
+		off += len(line)
 	}
 	return ""
 }

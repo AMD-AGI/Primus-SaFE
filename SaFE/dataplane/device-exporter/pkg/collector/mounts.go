@@ -99,12 +99,13 @@ func NewMountCollector(hostRoot, nodeName string) *MountCollector {
 	}
 }
 
-// Collect returns the node's current data-bearing mounts with their capacity.
-func (c *MountCollector) Collect() []model.Mount {
+// Collect returns the node's current data-bearing mounts with their capacity:
+// an empty slice when it has none, and an error when the mount table cannot be
+// read, which must not be reported as a node without mounts.
+func (c *MountCollector) Collect() ([]model.Mount, error) {
 	entries, err := c.readMountInfo()
 	if err != nil {
-		slog.Warn("failed to read host mount table", "error", err)
-		return nil
+		return nil, fmt.Errorf("read host mount table: %w", err)
 	}
 
 	uuids := c.deviceUUIDs()
@@ -135,7 +136,7 @@ func (c *MountCollector) Collect() []model.Mount {
 			break
 		}
 	}
-	return out
+	return out, nil
 }
 
 // mountEntry is one line of the host's mount table.

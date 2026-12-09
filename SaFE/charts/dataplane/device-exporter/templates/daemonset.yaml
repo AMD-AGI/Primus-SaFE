@@ -30,6 +30,9 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "device-exporter.serviceAccountName" . }}
+      {{- if or .Values.hostPID (eq (lower (toString (.Values.env.DEVICE_EXPORTER_MODE | default "cri"))) "docker") (eq (lower (toString .Values.env.DEVICE_EXPORTER_USE_NSENTER)) "true") }}
+      hostPID: true
+      {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:

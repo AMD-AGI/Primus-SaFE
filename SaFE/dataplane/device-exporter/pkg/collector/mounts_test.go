@@ -10,7 +10,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/device-exporter/pkg/model"
 )
+
+// mustCollect collects the mounts, failing the test on an error.
+func mustCollect(t *testing.T, c *MountCollector) []model.Mount {
+	t.Helper()
+	got, err := c.Collect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
 
 // writeHostRoot lays out a fake host root containing the given mountinfo body.
 func writeHostRoot(t *testing.T, mountinfo string) string {
@@ -42,7 +54,7 @@ func TestCollectFiltersAndIdentifies(t *testing.T) {
 200 27 0:200 / /var/lib/containerd/io.containerd.runc/rootfs rw,relatime shared:80 - overlay overlay rw
 `
 	root := writeHostRoot(t, mountinfo)
-	got := NewMountCollector(root, "node-013").Collect()
+	got := mustCollect(t, NewMountCollector(root, "node-013"))
 
 	byPoint := map[string]string{} // mount point -> identity
 	for _, m := range got {
@@ -83,7 +95,7 @@ func TestCollectMarksReadOnlyAndProbesCapacity(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "ro-disk"), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	got := NewMountCollector(root, "node-a").Collect()
+	got := mustCollect(t, NewMountCollector(root, "node-a"))
 	if len(got) != 2 {
 		t.Fatalf("collected %d mounts, want 2", len(got))
 	}
@@ -131,7 +143,7 @@ func TestReadMountInfoUnescapesPaths(t *testing.T) {
 func TestUnreachableMountReportsNoCapacity(t *testing.T) {
 	root := writeHostRoot(t,
 		"28 27 259:3 / /ro-disk rw,relatime shared:2 - xfs /dev/nvme0n1p3 rw\n")
-	got := NewMountCollector(root, "node-a").Collect()
+	got := mustCollect(t, NewMountCollector(root, "node-a"))
 	if len(got) != 1 {
 		t.Fatalf("collected %d mounts, want 1", len(got))
 	}
@@ -184,7 +196,7 @@ func TestLocalIdentityDeduplicatesOneFilesystem(t *testing.T) {
 	}
 
 	byPoint := map[string]string{}
-	for _, m := range NewMountCollector(root, "node-a").Collect() {
+	for _, m := range mustCollect(t, NewMountCollector(root, "node-a")) {
 		byPoint[m.MountPoint] = m.Identity
 	}
 
@@ -212,7 +224,7 @@ func TestLocalIdentityFallsBackToDeviceNotMountPoint(t *testing.T) {
 		"36 27 259:2 /ubuntu /home/ubuntu rw,relatime shared:2 - ext4 /dev/vda1 rw\n")
 
 	byPoint := map[string]string{}
-	for _, m := range NewMountCollector(root, "node-a").Collect() {
+	for _, m := range mustCollect(t, NewMountCollector(root, "node-a")) {
 		byPoint[m.MountPoint] = m.Identity
 	}
 	if byPoint["/"] != byPoint["/home/ubuntu"] {
@@ -239,7 +251,7 @@ func TestKubeletTreeExcludedWhereverItsRootIs(t *testing.T) {
 		"152 44 259:1 / "+kubeletRoot+"/plugins/rbd.csi.ceph.com/mount rw,relatime shared:72 - ext4 /dev/rbd0 rw\n")
 
 	var points, identities []string
-	for _, m := range NewMountCollector(root, "node-a").Collect() {
+	for _, m := range mustCollect(t, NewMountCollector(root, "node-a")) {
 		points = append(points, m.MountPoint)
 		identities = append(identities, m.Identity)
 	}
@@ -268,7 +280,7 @@ func TestKubeletTreeExcludedWhereverItsRootIs(t *testing.T) {
 }
 
 func TestMissingHostRootDoesNotPanic(t *testing.T) {
-	if got := NewMountCollector("/nonexistent-host-root", "node-a").Collect(); got != nil {
-		t.Errorf("Collect() = %+v, want nil when the mount table is unreadable", got)
+	if got, err := NewMountCollector("/nonexistent-host-root", "node-a").Collect(); err == nil || got != nil {
+		t.Errorf("Collect() = %+v, want an error when the mount table is unreadable", got)
 	}
 }

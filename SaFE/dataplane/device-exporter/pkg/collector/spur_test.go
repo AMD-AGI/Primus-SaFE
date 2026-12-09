@@ -52,7 +52,10 @@ func TestCollectSpurJobs(t *testing.T) {
 	// non-job dir -> skipped.
 	mustMkdir(t, filepath.Join(spool, "misc"))
 
-	jobs := collectSpurJobs(spool, "node-a")
+	jobs, err := collectSpurJobs(spool, "node-a")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	byID := map[string]bool{}
 	for _, j := range jobs {
@@ -73,8 +76,17 @@ func TestCollectSpurJobs(t *testing.T) {
 }
 
 func TestCollectSpurJobsMissingDir(t *testing.T) {
-	if jobs := collectSpurJobs(filepath.Join(t.TempDir(), "nope"), "n"); jobs != nil {
-		t.Errorf("expected nil for missing spool dir, got %v", jobs)
+	if jobs, err := collectSpurJobs(filepath.Join(t.TempDir(), "nope"), "n"); err != nil || jobs == nil || len(jobs) != 0 {
+		t.Errorf("missing spool dir = %v, %v; want no jobs", jobs, err)
+	}
+}
+
+func TestCollectSpurJobsUnreadableDir(t *testing.T) {
+	// A file in place of the directory fails ReadDir, as EACCES or EIO would.
+	notADir := filepath.Join(t.TempDir(), "spool")
+	mustWrite(t, notADir, "x")
+	if jobs, err := collectSpurJobs(notADir, "n"); err == nil || jobs != nil {
+		t.Errorf("unreadable spool dir = %v, %v; want an error, not an empty node", jobs, err)
 	}
 }
 

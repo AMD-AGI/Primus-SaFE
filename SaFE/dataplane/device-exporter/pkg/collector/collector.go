@@ -200,8 +200,10 @@ func (c *Collector) snapshotMounts(ctx context.Context) {
 	if c.mounts == nil {
 		return
 	}
-	mounts := c.mounts.Collect()
-	if len(mounts) == 0 {
+	// An empty snapshot is sent too: the node has no data mounts left. One that could not be taken is not.
+	mounts, err := c.mounts.Collect()
+	if err != nil {
+		slog.Error("mount snapshot failed, not publishing it", "error", err)
 		return
 	}
 	if err := c.sink.PublishMounts(ctx, mounts); err != nil {
@@ -216,6 +218,10 @@ func (c *Collector) refreshInventory(ctx context.Context) {
 	c.inventory = inv
 	c.mu.Unlock()
 
+	if !inv.complete() {
+		slog.Error("device inventory lacks devices the node has, not publishing it", "failed", inv.missing)
+		return
+	}
 	if err := c.sink.PublishDevices(ctx, inv.Devices); err != nil {
 		slog.Error("failed to publish device inventory", "error", err)
 	}
@@ -231,20 +237,27 @@ func (c *Collector) snapshotBindings(ctx context.Context) {
 
 	if c.cfg.Mode == ModeDocker {
 		// A snapshot that could not be taken is not sent: the gateway would end every container missing from it.
-		if containers, err := collectContainers(ctx, c.docker, c.executor, inv, c.nodeName); err != nil {
+		if !inv.complete() {
+			slog.Error("device inventory incomplete, not publishing containers")
+		} else if containers, err := collectContainers(ctx, c.docker, c.executor, inv, c.nodeName); err != nil {
 			slog.Error("container snapshot failed, not publishing it", "error", err)
 		} else if err := c.sink.PublishContainers(ctx, containers); err != nil {
 			slog.Error("failed to publish containers", "error", err)
 		}
 		if c.cfg.SpurPluginEnabled {
-			jobs := collectSpurJobs(c.cfg.SpurSpoolDir, c.nodeName)
-			if err := c.sink.PublishSpurJobs(ctx, jobs); err != nil {
+			if jobs, err := collectSpurJobs(c.cfg.SpurSpoolDir, c.nodeName); err != nil {
+				slog.Error("spur job snapshot failed, not publishing it", "error", err)
+			} else if err := c.sink.PublishSpurJobs(ctx, jobs); err != nil {
 				slog.Error("failed to publish spur jobs", "error", err)
 			}
 		}
 		return
 	}
 
+	if !inv.complete() {
+		slog.Error("device inventory incomplete, not publishing pod-device bindings")
+		return
+	}
 	bindings, err := collectPodDevices(ctx, c.cri, inv, c.nodeName)
 	if err != nil {
 		slog.Error("pod-device snapshot failed, not publishing it", "error", err)

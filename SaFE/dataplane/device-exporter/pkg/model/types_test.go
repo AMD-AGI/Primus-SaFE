@@ -49,6 +49,14 @@ func TestExtractJSON(t *testing.T) {
 	if got := ExtractJSON(raw); got != `[{"gpu":0}]` {
 		t.Errorf("ExtractJSON = %q", got)
 	}
+	for _, raw := range []string{"[WARNING] Some GPUs are in a low power state\n[AMDSMI] init\n  [{\"gpu\":0}]\nbye [x]", "[{\"gpu\":0}]"} {
+		if got := ExtractJSON(raw); got != `[{"gpu":0}]` {
+			t.Errorf("ExtractJSON(%q) = %q", raw, got)
+		}
+	}
+	if got := ExtractJSON("[WARNING] only a log line\n"); got != "" {
+		t.Errorf("ExtractJSON(log only) = %q, want empty", got)
+	}
 	if got := ExtractJSON("no array here"); got != "" {
 		t.Errorf("ExtractJSON(no array) = %q, want empty", got)
 	}

@@ -3,8 +3,6 @@
 # See LICENSE for license information.
 #
 
-replicaCount: 1
-
 global:
   # Replaces image.registry, e.g. for a pull-through cache.
   imageRegistry: ""
@@ -32,10 +30,14 @@ podSecurityContext: {}
 securityContext:
   privileged: true
 
-# health/readiness port (no Prometheus /metrics endpoint). Kept off 9402, the
-# binary default, so the number stays consistent with the bare-metal install
-# where network-exporter holds 9402 on the host network.
+# health/readiness port (no Prometheus /metrics endpoint), also the binary's default. Kept off 9402, which
+# network-exporter holds on the hosts where both run on the host network.
 healthPort: 9403
+
+# The host's PID namespace. Docker mode reads /proc/<pid> of host PIDs (from amd-smi and docker) and nsenter
+# targets the host's PID 1, so the pod gets it whenever DEVICE_EXPORTER_MODE is docker or
+# DEVICE_EXPORTER_USE_NSENTER is true; set it to have it in any case.
+hostPID: false
 
 resources: {}
 

@@ -6,6 +6,8 @@
 package collector
 
 import (
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -27,17 +29,19 @@ const (
 // collectSpurJobs enumerates the spur spool directory (job<ID> subdirs) and
 // reads each job's launch scripts. It reports on-disk facts only; consumers
 // correlate job -> container and decide residual-container cleanup. This is the
-// optional spur plugin, gated by Config.SpurPluginEnabled.
-func collectSpurJobs(spoolDir, nodeName string) []model.SpurJob {
+// optional spur plugin, gated by Config.SpurPluginEnabled. A spool directory
+// that does not exist means no jobs; one that cannot be read is an error, since
+// the gateway takes the jobs as the node's full set.
+func collectSpurJobs(spoolDir, nodeName string) ([]model.SpurJob, error) {
 	if spoolDir == "" {
 		spoolDir = defaultSpurSpoolDir
 	}
 	entries, err := os.ReadDir(spoolDir)
+	if os.IsNotExist(err) {
+		return []model.SpurJob{}, nil
+	}
 	if err != nil {
-		if !os.IsNotExist(err) {
-			slog.Error("spur plugin: failed to read spool dir", "dir", spoolDir, "error", err)
-		}
-		return nil
+		return nil, fmt.Errorf("read spur spool dir %s: %w", spoolDir, err)
 	}
 
 	out := make([]model.SpurJob, 0, len(entries))
@@ -68,7 +72,7 @@ func collectSpurJobs(spoolDir, nodeName string) []model.SpurJob {
 	}
 
 	slog.Debug("spur plugin: snapshot complete", "jobs", len(out), "dir", spoolDir)
-	return out
+	return out, nil
 }
 
 // spurJobIDFromDir extracts the job id from a spool subdir named "job<ID>".
@@ -93,10 +97,10 @@ func readSpurScript(path string) string {
 	}
 	defer f.Close()
 
-	buf := make([]byte, spurScriptMaxBytes)
-	n, err := f.Read(buf)
-	if err != nil && n == 0 {
+	// A single Read may return less than the file holds, on NFS or FUSE in particular.
+	data, err := io.ReadAll(io.LimitReader(f, spurScriptMaxBytes))
+	if err != nil {
 		return ""
 	}
-	return string(buf[:n])
+	return string(data)
 }

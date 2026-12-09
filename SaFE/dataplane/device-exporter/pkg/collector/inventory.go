@@ -35,7 +35,15 @@ type Inventory struct {
 	pathIndex map[string]devMatch
 	// failed holds the device types whose collection failed this time.
 	failed map[string]bool
+	// missing holds the failed types the node has hardware of, with no previous devices to stand in for them:
+	// the inventory then lacks devices the node has.
+	missing map[string]bool
 }
+
+// complete reports whether the inventory holds every device the node has, as far as can be told. An incomplete
+// one is not published, and neither are the bindings or containers resolved against it: the gateway would end
+// every binding to the devices it lacks.
+func (inv *Inventory) complete() bool { return len(inv.missing) == 0 }
 
 // Match resolves a container device path to a device address + type.
 func (inv *Inventory) Match(devPath string) (devMatch, bool) {
@@ -47,15 +55,22 @@ func (inv *Inventory) Match(devPath string) (devMatch, bool) {
 // /dev/dri/by-path and `rdma dev show`. GPU failures and RDMA failures are
 // independent: a node may have only one device class.
 func collectInventory(ctx context.Context, executor *CommandExecutor, nodeName, driByPath string) *Inventory {
-	inv := &Inventory{pathIndex: map[string]devMatch{}, failed: map[string]bool{}}
+	inv := &Inventory{pathIndex: map[string]devMatch{}, failed: map[string]bool{}, missing: map[string]bool{}}
 
+	// A node without the hardware fails the tool too, and has nothing missing.
 	if err := collectGPUInventory(ctx, inv, executor, nodeName, driByPath); err != nil {
 		slog.Debug("amd-smi static unavailable, skipping GPU inventory", "error", err)
 		inv.failed[deviceTypeGPU] = true
+		if len(loadDriDevices(driByPath)) > 0 {
+			inv.missing[deviceTypeGPU] = true
+		}
 	}
 	if err := collectRDMAInventory(ctx, inv, executor, nodeName); err != nil {
 		slog.Debug("rdma dev show unavailable, skipping RDMA inventory", "error", err)
 		inv.failed[deviceTypeRDMA] = true
+		if entries, _ := os.ReadDir(sysfsInfinibandPath); len(entries) > 0 {
+			inv.missing[deviceTypeRDMA] = true
+		}
 	}
 
 	return inv
@@ -83,6 +98,7 @@ func (inv *Inventory) keepFailedFrom(prev *Inventory) {
 		}
 		if kept > 0 {
 			slog.Warn("device collection failed, keeping the previous devices", "type", t, "devices", kept)
+			delete(inv.missing, t)
 		}
 	}
 }

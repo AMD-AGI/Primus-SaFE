@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestEnvironmentHelpers(t *testing.T) {
@@ -39,5 +40,11 @@ func TestSetupLogging(t *testing.T) {
 		if !slog.Default().Enabled(context.Background(), want) || (want > slog.LevelDebug && slog.Default().Enabled(context.Background(), want-1)) {
 			t.Errorf("setupLogging(%q) did not set %v", level, want)
 		}
+	}
+}
+
+func TestIntervalSecondsRejectsNonPositive(t *testing.T) {
+	if intervalSeconds("x", 0, 15) != 15*time.Second || intervalSeconds("x", -3, 60) != time.Minute || intervalSeconds("x", 5, 15) != 5*time.Second {
+		t.Error("intervalSeconds")
 	}
 }
