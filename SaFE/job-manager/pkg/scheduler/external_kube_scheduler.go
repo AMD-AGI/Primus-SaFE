@@ -475,9 +475,12 @@ func buildGangPodTemplate(workload *v1.Workload, ns, name, prName string) (*unst
 	pt.SetName(name)
 	pt.SetLabels(map[string]string{v1.WorkloadIdLabel: workload.Name})
 	_ = unstructured.SetNestedMap(pt.Object, podSpec, "template", "spec")
-	_ = unstructured.SetNestedStringMap(pt.Object, map[string]string{
-		v1.WorkloadIdLabel: workload.Name,
-	}, "template", "metadata", "labels")
+	podLabels := map[string]string{v1.WorkloadIdLabel: workload.Name}
+	// The capacity provider groups the booked nodes by the workload uid, as it groups the real pods.
+	if workload.UID != "" {
+		podLabels[v1.WorkloadUidLabel] = string(workload.UID)
+	}
+	_ = unstructured.SetNestedStringMap(pt.Object, podLabels, "template", "metadata", "labels")
 	// The capacity provider runs the gang as the submitter's site account, read from the template.
 	if account := v1.GetUserAccount(workload); account != "" {
 		annotations := map[string]string{v1.UserAccountAnnotation: account}

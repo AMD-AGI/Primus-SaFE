@@ -295,6 +295,32 @@ func TestBuildGangPodTemplateUserAccount(t *testing.T) {
 	}
 }
 
+// TestBuildGangPodTemplateWorkloadUid checks that the pod template of the gang PodTemplate carries the
+// workload uid label that the gang's real pods carry, and no such label without a uid.
+func TestBuildGangPodTemplateWorkloadUid(t *testing.T) {
+	w := gangWorkload()
+	w.UID = types.UID("abcd1234")
+	w.Spec.Workspace = "ws-ext"
+	pt, err := buildGangPodTemplate(w, "ws-ext", "pt-1", "pr-1")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	labels, _, _ := unstructured.NestedStringMap(pt.Object, "template", "metadata", "labels")
+	if got := labels[v1.WorkloadUidLabel]; got != "abcd1234" {
+		t.Fatalf("template.metadata %s=%q want abcd1234", v1.WorkloadUidLabel, got)
+	}
+
+	w.UID = ""
+	pt, err = buildGangPodTemplate(w, "ws-ext", "pt-1", "pr-1")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	labels, _, _ = unstructured.NestedStringMap(pt.Object, "template", "metadata", "labels")
+	if _, ok := labels[v1.WorkloadUidLabel]; ok {
+		t.Fatalf("want no template.metadata %s without a workload uid", v1.WorkloadUidLabel)
+	}
+}
+
 // TestBuildProvisioningRequestUserAccount checks that the ProvisioningRequest carries the submitter account
 // annotation when one is given, and no such annotation otherwise.
 func TestBuildProvisioningRequestUserAccount(t *testing.T) {
