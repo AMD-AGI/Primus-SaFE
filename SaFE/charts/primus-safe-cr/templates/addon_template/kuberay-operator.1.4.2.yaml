@@ -40,3 +40,10 @@ spec:
       limits:
         cpu: "1000m"
         memory: "4Gi"
+    # Allow scheduling onto control-plane nodes, so the operator runs on
+    # clusters whose only untainted capacity is the control plane (e.g. data
+    # planes backed by virtual-kubelet nodes).
+    tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
