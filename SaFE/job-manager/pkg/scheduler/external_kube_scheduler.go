@@ -134,7 +134,7 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	if err = ensureUnstructured(ctx, dyn, podTemplateGVR, ns, template, workload.Name); err != nil {
 		return false, "", err
 	}
-	pr := buildProvisioningRequest(ns, prName, ptName, count, workload.Name)
+	pr := buildProvisioningRequest(ns, prName, ptName, count, workload.Name, v1.GetUserAccount(workload))
 	if err = ensureUnstructured(ctx, dyn, provisioningRequestGVR, ns, pr, workload.Name); err != nil {
 		return false, "", err
 	}
@@ -378,14 +378,19 @@ func ensureUnstructured(ctx context.Context, dyn dynamic.Interface, gvr schema.G
 	return nil
 }
 
+// buildProvisioningRequest returns the ProvisioningRequest of a gang, annotated with the submitter account
+// when one is given.
 func buildProvisioningRequest(ns, name, templateName string, count int64,
-	ownerWorkload string) *unstructured.Unstructured {
+	ownerWorkload, account string) *unstructured.Unstructured {
 	pr := &unstructured.Unstructured{}
 	pr.SetAPIVersion("autoscaling.x-k8s.io/v1")
 	pr.SetKind("ProvisioningRequest")
 	pr.SetNamespace(ns)
 	pr.SetName(name)
 	pr.SetLabels(map[string]string{v1.WorkloadIdLabel: ownerWorkload})
+	if account != "" {
+		pr.SetAnnotations(map[string]string{v1.UserAccountAnnotation: account})
+	}
 	_ = unstructured.SetNestedField(pr.Object, v1.ProvisioningRequestClassName,
 		"spec", "provisioningClassName")
 	podSets := []interface{}{
@@ -400,6 +405,8 @@ func buildProvisioningRequest(ns, name, templateName string, count int64,
 	return pr
 }
 
+// buildGangPodTemplate returns the booking PodTemplate of a gang, annotated with the submitter account
+// on both the PodTemplate and its pod template when the workload has one.
 func buildGangPodTemplate(workload *v1.Workload, ns, name, prName string) (*unstructured.Unstructured, error) {
 	res, err := maxGangBookingResource(workload)
 	if err != nil {
@@ -471,6 +478,12 @@ func buildGangPodTemplate(workload *v1.Workload, ns, name, prName string) (*unst
 	_ = unstructured.SetNestedStringMap(pt.Object, map[string]string{
 		v1.WorkloadIdLabel: workload.Name,
 	}, "template", "metadata", "labels")
+	// The capacity provider runs the gang as the submitter's site account, read from the template.
+	if account := v1.GetUserAccount(workload); account != "" {
+		annotations := map[string]string{v1.UserAccountAnnotation: account}
+		pt.SetAnnotations(annotations)
+		_ = unstructured.SetNestedStringMap(pt.Object, annotations, "template", "metadata", "annotations")
+	}
 	return pt, nil
 }
 
