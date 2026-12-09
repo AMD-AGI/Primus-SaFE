@@ -1,0 +1,206 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package dataplaneclient
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
+)
+
+// The GPU utilization window is robust-api's, so its types are robustclient's: a caller changes
+// the client it calls and nothing else.
+type (
+	GPUWindowRequest  = robustclient.GPUWindowRequest
+	GPUWindowOverall  = robustclient.GPUWindowOverall
+	GPUWindowNode     = robustclient.GPUWindowNode
+	WorkloadGPUWindow = robustclient.WorkloadGPUWindow
+)
+
+// GPUWindowResponse is the answer of POST /workloads/gpu-utilization/window.
+type GPUWindowResponse struct {
+	Workloads  []WorkloadGPUWindow `json:"workloads"`
+	ServerTime time.Time           `json:"server_time"`
+}
+
+// Workload is one workload record. ID and SafeUID are empty for a workload SaFE did not dispatch;
+// UID is the uid of the object in the cluster.
+type Workload struct {
+	ID         string     `json:"id"`
+	SafeUID    string     `json:"safe_uid"`
+	UID        string     `json:"uid"`
+	Name       string     `json:"name"`
+	Namespace  string     `json:"namespace"`
+	Workspace  string     `json:"workspace"`
+	Kind       string     `json:"kind"`
+	InfraType  string     `json:"infra_type"`
+	Phase      string     `json:"phase"`
+	GPURequest int        `json:"gpu_request"`
+	ParentUID  string     `json:"parent_uid"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	DeletedAt  *time.Time `json:"deleted_at,omitempty"`
+}
+
+// WorkloadResponse is the answer of GET /workloads/{uid}.
+type WorkloadResponse struct {
+	Workload
+	ServerTime time.Time `json:"server_time"`
+}
+
+// WorkloadList is a page of GET /workloads; Continue is empty on the last page.
+type WorkloadList struct {
+	Items      []Workload `json:"items"`
+	Total      int        `json:"total"`
+	Continue   string     `json:"continue"`
+	ServerTime time.Time  `json:"server_time"`
+}
+
+// ListWorkloadsOptions filter GET /workloads; zero values do not filter. Start and End select the
+// workloads whose run overlaps them.
+type ListWorkloadsOptions struct {
+	ID        string
+	Name      string
+	Namespace string
+	Workspace string
+	Kind      string
+	Phase     string
+	Start     time.Time
+	End       time.Time
+	Limit     int
+	Continue  string
+}
+
+// Instance is one pod of a workload.
+type Instance struct {
+	PodUID     string     `json:"pod_uid"`
+	Name       string     `json:"name"`
+	Namespace  string     `json:"namespace"`
+	Node       string     `json:"node"`
+	IP         string     `json:"ip"`
+	Phase      string     `json:"phase"`
+	Image      string     `json:"image"`
+	ExitCode   *int       `json:"exit_code,omitempty"`
+	CreatedAt  *time.Time `json:"created_at,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	UpdatedAt  *time.Time `json:"updated_at,omitempty"`
+}
+
+// InstanceList is the answer of GET /workloads/{uid}/instances.
+type InstanceList struct {
+	WorkloadUID string     `json:"workload_uid"`
+	Items       []Instance `json:"items"`
+	Truncated   bool       `json:"truncated,omitempty"`
+	ServerTime  time.Time  `json:"server_time"`
+}
+
+// EventObject is the object an event is about.
+type EventObject struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	UID  string `json:"uid"`
+}
+
+// EventSource is the component that reported an event.
+type EventSource struct {
+	Component string `json:"component"`
+	Host      string `json:"host"`
+}
+
+// Event is one Kubernetes event.
+type Event struct {
+	EventUID       string      `json:"event_uid"`
+	Namespace      string      `json:"namespace"`
+	PodName        string      `json:"pod_name"`
+	PodUID         string      `json:"pod_uid"`
+	ContainerName  string      `json:"container_name"`
+	Involved       EventObject `json:"involved"`
+	Type           string      `json:"type"`
+	Reason         string      `json:"reason"`
+	Message        string      `json:"message"`
+	FirstTimestamp time.Time   `json:"first_timestamp"`
+	LastTimestamp  time.Time   `json:"last_timestamp"`
+	Count          int         `json:"count"`
+	Source         EventSource `json:"source"`
+}
+
+// EventList is a page of GET /events, newest first; Continue is empty on the last page.
+type EventList struct {
+	Items      []Event   `json:"items"`
+	Continue   string    `json:"continue"`
+	ServerTime time.Time `json:"server_time"`
+}
+
+// ListEventsOptions filter GET /events; zero values do not filter. Start and End select the events
+// seen during them.
+type ListEventsOptions struct {
+	Namespace    string
+	PodUID       string
+	PodName      string
+	InvolvedKind string
+	InvolvedName string
+	Reason       string
+	Start        time.Time
+	End          time.Time
+	Limit        int
+	Continue     string
+}
+
+// Kinds of log search.
+const (
+	LogKindContainer = "container"
+	LogKindKernel    = "kernel"
+	LogKindEvent     = "event"
+	LogKindService   = "service"
+	LogKindProcess   = "process"
+)
+
+// LogSearchRequest is a _search body over one kind of log between Start and End.
+type LogSearchRequest struct {
+	Kind  string          `json:"kind"`
+	Start time.Time       `json:"start"`
+	End   time.Time       `json:"end"`
+	Body  json.RawMessage `json:"body"`
+}
+
+// LogSearchResponse is OpenSearch's _search answer in Result, with the range and the indices that
+// were searched; Start is later than asked when the range was longer than the kind allows.
+type LogSearchResponse struct {
+	Kind       string          `json:"kind"`
+	Start      time.Time       `json:"start"`
+	End        time.Time       `json:"end"`
+	Indices    []string        `json:"indices"`
+	Result     json.RawMessage `json:"result"`
+	ServerTime time.Time       `json:"server_time"`
+}
+
+// Status of a retention entry.
+const (
+	RetentionOK          = "ok"
+	RetentionUnavailable = "unavailable"
+	RetentionNotChecked  = "not_checked"
+)
+
+// RetentionItem is how long one data class is kept and its earliest data. Retention is empty for
+// data kept until deleted.
+type RetentionItem struct {
+	Class            string     `json:"class"`
+	Store            string     `json:"store"`
+	Retention        string     `json:"retention"`
+	RetentionSeconds int64      `json:"retention_seconds"`
+	Earliest         *time.Time `json:"earliest,omitempty"`
+	Status           string     `json:"status"`
+	Error            string     `json:"error,omitempty"`
+}
+
+// Retention is the answer of GET /retention.
+type Retention struct {
+	Items      []RetentionItem `json:"items"`
+	ServerTime time.Time       `json:"server_time"`
+}
