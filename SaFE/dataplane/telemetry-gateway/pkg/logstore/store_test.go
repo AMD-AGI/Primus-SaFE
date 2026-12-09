@@ -193,9 +193,10 @@ func TestBulkFailuresMapToStatus(t *testing.T) {
 	}{
 		{"item 429", 200, `{"errors":true,"items":[{"index":{"status":200}},{"index":{"status":429,"error":{"type":"es_rejected_execution_exception","reason":"queue full"}}}]}`, 503, "429"},
 		{"retryable wins over earlier hard error", 200, `{"errors":true,"items":[{"index":{"status":400,"error":{"type":"x","reason":"y"}}},{"index":{"status":429}}]}`, 503, "429"},
-		{"item 400", 200, `{"errors":true,"items":[{"index":{"status":200}},{"index":{"status":400,"error":{"type":"mapper_parsing_exception","reason":"bad field"}}},{"index":{"status":409,"error":{"type":"later","reason":"later"}}}]}`, 502, "mapper_parsing_exception: bad field"},
+		{"item 400", 200, `{"errors":true,"items":[{"index":{"status":200}},{"index":{"status":400,"error":{"type":"mapper_parsing_exception","reason":"bad field"}}},{"index":{"status":409,"error":{"type":"later","reason":"later"}}}]}`, 422, "mapper_parsing_exception: bad field"},
 		{"http 500", 500, `oops`, 503, "500"},
 		{"http 401", 401, `denied`, 502, "401"},
+		{"unreadable answer", 200, `not json`, 502, "parse bulk response"},
 	}
 	for _, tc := range cases {
 		f := newFake(t)

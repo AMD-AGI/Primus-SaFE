@@ -148,14 +148,15 @@ func (p *Pusher) send(ctx context.Context, id string, data []byte) (retryAfter t
 		}
 		p.m.AddShipped(lines)
 		return 0, nil
-	// 502 is the store route's answer when OpenSearch rejects a doc for a
+	// 422 is the store route's answer when OpenSearch rejected a doc for a
 	// non-retryable reason (for example a mapping error); the body carries the
 	// first error reason. A _bulk applies its items independently, so the good
-	// docs of the batch were already indexed, and the sender _id makes a re-send
-	// idempotent: dropping the whole batch loses only the rejected doc, while a
-	// retry would stall all shipping on it.
+	// docs of the batch were already indexed: dropping the whole batch loses only
+	// the rejected doc, while a retry would stall all shipping on it. A 502, from
+	// the gateway or a proxy in front of it, may mean nothing was written, so it
+	// is retried like the other 5xx.
 	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusRequestEntityTooLarge ||
-		resp.StatusCode == http.StatusBadGateway:
+		resp.StatusCode == http.StatusUnprocessableEntity:
 		klog.Warningf("log push: batch %s rejected with status %d, dropping %d lines: %q",
 			id, resp.StatusCode, lines, body)
 		if err := p.q.Ack(id); err != nil {
@@ -164,7 +165,7 @@ func (p *Pusher) send(ctx context.Context, id string, data []byte) (retryAfter t
 		p.m.AddDropped(metrics.DropBadRequest, lines)
 		return 0, nil
 	}
-	// 429, 503 and other 5xx, 401 and anything unexpected: keep the batch and retry.
+	// 429, 502, 503 and other 5xx, 401 and anything unexpected: keep the batch and retry.
 	if s := resp.Header.Get("Retry-After"); s != "" {
 		if n, perr := strconv.Atoi(strings.TrimSpace(s)); perr == nil && n > 0 {
 			retryAfter = time.Duration(n) * time.Second

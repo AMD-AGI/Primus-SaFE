@@ -154,3 +154,23 @@ func TestConcurrentUse(t *testing.T) {
 		t.Fatalf("Get = %v", got)
 	}
 }
+
+func TestPruneKeepsOnlyTheWantedPods(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Unix(100, 0)
+	s.Set(Key("live", "main", 0), ts)
+	s.Set(Key("gone", "main", 0), ts)
+	s.Set(Key("gone", "side", 2), ts)
+	if n := s.Prune(func(uid string) bool { return uid == "live" }); n != 2 {
+		t.Errorf("pruned %d, want 2", n)
+	}
+	if _, ok := s.Get(Key("live", "main", 0)); !ok {
+		t.Error("the live Pod's key was pruned")
+	}
+	if _, ok := s.Get(Key("gone", "side", 2)); ok {
+		t.Error("a gone Pod's key was kept")
+	}
+}

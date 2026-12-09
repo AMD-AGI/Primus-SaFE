@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -93,6 +94,21 @@ func (s *Store) Delete(key string) {
 	if _, ok := s.m[key]; ok {
 		delete(s.m, key)
 	}
+}
+
+// Prune deletes the keys of the Pods keep refuses, and returns how many it deleted.
+func (s *Store) Prune(keep func(podUID string) bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for key := range s.m {
+		podUID, _, _ := strings.Cut(key, "/")
+		if !keep(podUID) {
+			delete(s.m, key)
+			n++
+		}
+	}
+	return n
 }
 
 // Flush writes the store to its file atomically (tmp + rename).

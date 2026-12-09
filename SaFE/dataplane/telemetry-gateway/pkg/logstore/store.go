@@ -30,9 +30,12 @@
 // is not refused for good.
 //
 // Status codes: 200 written ({"indexed":N}), 400 invalid body, 401 bad token,
-// 413 body over the cap, 429 too many bulks in flight (Retry-After set),
-// 502 a document refused for a non-retryable reason, 503 OpenSearch
-// unreachable, timed out, or answered 429/5xx.
+// 413 body over the cap, 422 a document refused for a non-retryable reason
+// (the other documents were written), 429 too many bulks in flight (Retry-After
+// set), 502 the bulk failed as a whole for a non-retryable reason (OpenSearch
+// refused the request, or its answer could not be read), 503 OpenSearch
+// unreachable, timed out, or answered 429/5xx. A sender may drop a batch on 422
+// and must retry it on 502: nothing of it may have been written.
 package logstore
 
 import (
@@ -368,7 +371,7 @@ func (h *Handler) writeBulk(ctx context.Context, bulk *bytes.Buffer) (int, strin
 	if reason == "" {
 		reason = "opensearch reported bulk errors"
 	}
-	return http.StatusBadGateway, reason
+	return http.StatusUnprocessableEntity, reason
 }
 
 func retryable(status int) bool {

@@ -95,8 +95,10 @@ func (p *Puller) flush(buf []line) {
 	}
 	entries := make([]doc.Entry, len(buf))
 	latest := map[string]time.Time{}
+	podOf := map[string]string{}
 	for i, l := range buf {
 		entries[i] = l.entry
+		podOf[l.ckKey] = l.podUID
 		if l.ts.After(latest[l.ckKey]) {
 			latest[l.ckKey] = l.ts
 		}
@@ -112,7 +114,10 @@ func (p *Puller) flush(buf []line) {
 		return
 	}
 	for k, ts := range latest {
-		p.ck.Set(k, ts)
+		// A deleted Pod's checkpoints were deleted with it; lines read before the delete must not bring them back.
+		if p.checkpointable(podOf[k]) {
+			p.ck.Set(k, ts)
+		}
 	}
 	if p.Notify != nil {
 		p.Notify()
@@ -126,7 +131,8 @@ func (p *Puller) flushCheckpoints(stop <-chan struct{}) {
 	defer t.Stop()
 	for {
 		select {
-		case <-t.C:
+		case now := <-t.C:
+			p.forgetDeleted(now)
 			if err := p.ck.Flush(); err != nil {
 				klog.Warningf("checkpoint flush: %v", err)
 			}

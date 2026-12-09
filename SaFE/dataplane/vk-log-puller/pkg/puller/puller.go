@@ -46,6 +46,11 @@ const (
 	maxBackfillTries = 3
 	// podResync re-offers every Pod, so one seen before its Node is judged again.
 	podResync = time.Minute
+	// maxEndedTries bounds the reads of an instance that has ended after its stream failed: its log may be gone.
+	maxEndedTries = 3
+	// tombstoneTTL is how long the checkpoints of a deleted Pod stay refused: the lines its followers had read
+	// reach the batcher within a few seconds.
+	tombstoneTTL = time.Minute
 )
 
 // Sink takes one NDJSON batch; pkg/spool's Spool satisfies it.
@@ -58,6 +63,8 @@ type Checkpoints interface {
 	Get(key string) (time.Time, bool)
 	Set(key string, ts time.Time)
 	Delete(key string)
+	// Prune deletes the checkpoints of the Pods keep refuses and returns how many it deleted.
+	Prune(keep func(podUID string) bool) int
 	Flush() error
 }
 
@@ -77,9 +84,10 @@ type podState struct {
 
 // line is one entry on its way to the batcher.
 type line struct {
-	entry doc.Entry
-	ckKey string
-	ts    time.Time
+	entry  doc.Entry
+	ckKey  string
+	podUID string
+	ts     time.Time
 }
 
 // Puller follows the logs of the wanted Pods. Create it with New.
@@ -102,6 +110,7 @@ type Puller struct {
 	ctx     context.Context
 	closed  bool
 	pods    map[string]*podState // by Pod uid
+	deleted map[string]time.Time // Pod uids deleted lately, whose checkpoints are not set again
 	running int
 	wg      sync.WaitGroup
 }
@@ -128,6 +137,7 @@ func New(cfg *config.Config, cs kubernetes.Interface, sp Sink, ck Checkpoints, m
 		minBackoff: time.Second,
 		maxBackoff: 30 * time.Second,
 		pods:       map[string]*podState{},
+		deleted:    map[string]time.Time{},
 	}
 }
 
@@ -177,9 +187,14 @@ func (p *Puller) watch(ctx context.Context) error {
 	if len(namespaces) == 0 {
 		namespaces = []string{metav1.NamespaceAll}
 	}
+	var podStores []cache.Store
+	var synced []cache.InformerSynced
 	for _, ns := range namespaces {
 		f := informers.NewSharedInformerFactoryWithOptions(p.cs, podResync, informers.WithNamespace(ns))
-		_, err := f.Core().V1().Pods().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		inf := f.Core().V1().Pods().Informer()
+		podStores = append(podStores, inf.GetStore())
+		synced = append(synced, inf.HasSynced)
+		_, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
 			AddFunc:    p.onPod,
 			UpdateFunc: func(_, o any) { p.onPod(o) },
 			DeleteFunc: p.onPodDelete,
@@ -189,8 +204,41 @@ func (p *Puller) watch(ctx context.Context) error {
 		}
 		f.Start(ctx.Done())
 	}
+	// Pods deleted while the puller was down sent no delete event: their checkpoints go once the Pods are listed.
+	if cache.WaitForCacheSync(ctx.Done(), synced...) {
+		live := map[string]bool{}
+		for _, s := range podStores {
+			for _, o := range s.List() {
+				if pod, ok := o.(*corev1.Pod); ok {
+					live[string(pod.UID)] = true
+				}
+			}
+		}
+		if n := p.ck.Prune(func(uid string) bool { return live[uid] }); n > 0 {
+			klog.Infof("dropped the checkpoints of %d container runs of Pods that are gone", n)
+		}
+	}
 	<-ctx.Done()
 	return nil
+}
+
+// checkpointable reports whether the checkpoint of a line of the Pod may be set: not after the Pod was deleted.
+func (p *Puller) checkpointable(podUID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, gone := p.deleted[podUID]
+	return !gone
+}
+
+// forgetDeleted ends the tombstones older than tombstoneTTL.
+func (p *Puller) forgetDeleted(now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for uid, at := range p.deleted {
+		if now.Sub(at) > tombstoneTTL {
+			delete(p.deleted, uid)
+		}
+	}
 }
 
 func (p *Puller) onPod(obj any) {
@@ -271,6 +319,7 @@ func (p *Puller) onPodDelete(obj any) {
 	}
 	ps.cancel()
 	delete(p.pods, string(pod.UID))
+	p.deleted[string(pod.UID)] = time.Now()
 	for k := range ps.started {
 		p.ck.Delete(checkpoint.Key(string(pod.UID), k.container, k.restart))
 	}
@@ -303,6 +352,7 @@ func (p *Puller) followOne(ctx context.Context, src doc.Source, previous bool) {
 	}
 	f.last, _ = p.ck.Get(f.key)
 	backoff := p.minBackoff
+	endedTries := 0
 	for tries := 1; ; tries++ {
 		n, err := f.run(ctx)
 		if ctx.Err() != nil {
@@ -322,8 +372,20 @@ func (p *Puller) followOne(ctx context.Context, src doc.Source, previous bool) {
 		if previous && (err == nil || tries >= maxBackfillTries) {
 			return
 		}
-		if err == nil && p.finished(src) {
+		replaced, ended := p.instanceState(src)
+		if replaced {
+			// A new stream would be the next instance's, read under this restart. The next instance's follower
+			// reads the rest of this one with Previous.
 			return
+		}
+		if ended {
+			if err == nil {
+				return
+			}
+			if endedTries++; endedTries >= maxEndedTries {
+				klog.Warningf("log follow %s/%s/%s restart %d: the container ended and its log cannot be read, stopping", src.Namespace, src.Pod, src.Container, src.Restart)
+				return
+			}
 		}
 		if n > 0 {
 			backoff = p.minBackoff
@@ -351,21 +413,24 @@ func jitter(d time.Duration) time.Duration {
 	return d/2 + time.Duration(rand.Int63n(int64(d/2)+1))
 }
 
-// finished reports whether the container instance of src has ended, so a
-// stream that closed cleanly needs no new follower.
-func (p *Puller) finished(src doc.Source) bool {
+// instanceState reports whether the container instance of src was replaced by a restart (or its Pod or container
+// is gone), and whether it has ended. A replaced instance is never read again by its own follower.
+func (p *Puller) instanceState(src doc.Source) (replaced, ended bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ps := p.pods[src.PodUID]
 	if ps == nil {
-		return true
+		return true, true
 	}
 	for _, cs := range allStatuses(ps.pod) {
 		if cs.Name == src.Container {
-			return int(cs.RestartCount) > src.Restart || cs.State.Terminated != nil
+			if int(cs.RestartCount) > src.Restart {
+				return true, true
+			}
+			return false, cs.State.Terminated != nil
 		}
 	}
-	return true
+	return true, true
 }
 
 // stream is the reading state of one container instance.
@@ -405,7 +470,9 @@ func (f *stream) run(ctx context.Context) (int, error) {
 	br := bufio.NewReaderSize(rc, 64<<10)
 	for {
 		raw, err := readLine(br)
-		if raw != "" {
+		// Text cut off by a broken stream is left for the next stream, which reads the line whole: sending it would
+		// mark the line read.
+		if raw != "" && (err == nil || err == io.EOF) {
 			n++
 			ts, msg, perr := doc.ParseLine(raw)
 			if perr == nil && msg != "" {
@@ -446,7 +513,7 @@ func (f *stream) send(ctx context.Context, ts time.Time, msg string, seq int) {
 			return
 		}
 	}
-	l := line{entry: doc.Build(f.src, ts, msg, seq), ckKey: f.key, ts: ts}
+	l := line{entry: doc.Build(f.src, ts, msg, seq), ckKey: f.key, podUID: f.src.PodUID, ts: ts}
 	select {
 	case f.p.lines <- l:
 		return

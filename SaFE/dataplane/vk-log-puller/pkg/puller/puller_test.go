@@ -80,6 +80,10 @@ func (p testPods) GetLogs(name string, opts *corev1.PodLogOptions) *restclient.R
 			p.c.calls = append(p.c.calls, q)
 			p.c.mu.Unlock()
 			body, err := p.c.logs(q)
+			if errors.Is(err, errCut) {
+				// The body is sent, then the stream breaks.
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(io.MultiReader(strings.NewReader(body), cutReader{}))}, nil
+			}
 			if err != nil {
 				return nil, err
 			}

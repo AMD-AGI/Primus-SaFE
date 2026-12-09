@@ -25,6 +25,9 @@ import (
 const (
 	fileSuffix = ".batch"
 	tmpPrefix  = ".tmp-"
+	// maxReadFailures is how often the oldest batch may fail to be read before it is dropped, so that one
+	// unreadable file does not hold back every batch behind it.
+	maxReadFailures = 3
 )
 
 type entry struct {
@@ -42,6 +45,11 @@ type Spool struct {
 	items   []entry // oldest first
 	bytes   int64
 	nextSeq uint64
+	// inflight is the batch Peek handed out and Ack has not removed yet; eviction leaves it alone, so a batch is
+	// never counted as dropped and then as shipped.
+	inflight string
+	// readFailures counts the failed reads of the oldest batch.
+	readFailures int
 }
 
 // Open creates dir if needed and reloads the batches a previous run left in
@@ -116,8 +124,12 @@ func (s *Spool) Put(data []byte) error {
 }
 
 // Peek returns the oldest batch without removing it. ok is false when the
-// spool is empty.
+// spool is empty. A batch that fails to be read maxReadFailures times in a row
+// is dropped and reported, and the next one is returned.
 func (s *Spool) Peek() (id string, data []byte, ok bool, err error) {
+	var dropped int
+	var droppedBytes int64
+	defer func() { s.report(dropped, droppedBytes) }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for len(s.items) > 0 {
@@ -127,11 +139,23 @@ func (s *Spool) Peek() (id string, data []byte, ok bool, err error) {
 			// Removed behind our back: forget it and try the next one.
 			s.items = s.items[1:]
 			s.bytes -= e.size
+			s.readFailures = 0
 			continue
 		}
 		if err != nil {
-			return "", nil, false, fmt.Errorf("spool: read %s: %w", e.id, err)
+			if s.readFailures++; s.readFailures < maxReadFailures {
+				return "", nil, false, fmt.Errorf("spool: read %s: %w", e.id, err)
+			}
+			_ = os.Remove(filepath.Join(s.dir, e.id))
+			s.items = s.items[1:]
+			s.bytes -= e.size
+			s.readFailures = 0
+			dropped++
+			droppedBytes += e.size
+			continue
 		}
+		s.readFailures = 0
+		s.inflight = e.id
 		return e.id, data, true, nil
 	}
 	return "", nil, false, nil
@@ -151,6 +175,9 @@ func (s *Spool) Ack(id string) error {
 		}
 		s.items = append(s.items[:i], s.items[i+1:]...)
 		s.bytes -= e.size
+		if s.inflight == id {
+			s.inflight = ""
+		}
 		return nil
 	}
 	return nil
@@ -163,16 +190,24 @@ func (s *Spool) Bytes() int64 {
 	return s.bytes
 }
 
-// evict deletes the oldest batches until extra more bytes fit under the cap.
-// The caller holds s.mu, or owns s alone. It returns what it deleted, also on
-// error.
+// evict deletes the oldest batches until extra more bytes fit under the cap,
+// leaving the batch in flight, which may keep the spool over the cap by that
+// batch until it is acked. The caller holds s.mu, or owns s alone. It returns
+// what it deleted, also on error.
 func (s *Spool) evict(extra int64) (batches int, bytes int64, err error) {
-	for len(s.items) > 0 && s.bytes+extra > s.max {
-		e := s.items[0]
+	for s.bytes+extra > s.max {
+		i := 0
+		if i < len(s.items) && s.items[i].id == s.inflight {
+			i++
+		}
+		if i >= len(s.items) {
+			break
+		}
+		e := s.items[i]
 		if err := os.Remove(filepath.Join(s.dir, e.id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return batches, bytes, fmt.Errorf("spool: drop %s: %w", e.id, err)
 		}
-		s.items = s.items[1:]
+		s.items = append(s.items[:i], s.items[i+1:]...)
 		s.bytes -= e.size
 		batches++
 		bytes += e.size

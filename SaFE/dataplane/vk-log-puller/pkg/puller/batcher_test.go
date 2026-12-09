@@ -50,6 +50,8 @@ func (c *fakeCheckpoints) Set(key string, ts time.Time) {
 
 func (c *fakeCheckpoints) Delete(string) {}
 
+func (c *fakeCheckpoints) Prune(func(string) bool) int { return 0 }
+
 func (c *fakeCheckpoints) Flush() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

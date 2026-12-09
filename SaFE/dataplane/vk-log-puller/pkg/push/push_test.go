@@ -231,7 +231,7 @@ func TestBackoffGrowsToCap(t *testing.T) {
 }
 
 func TestBadRequestDrops(t *testing.T) {
-	for _, code := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusBadGateway} {
+	for _, code := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity} {
 		srv := newServer(code)
 		q := newFakeQueue("l1\nl2\n", "l3\n")
 		m := metrics.New(prometheus.NewRegistry())
@@ -252,29 +252,8 @@ func TestBadRequestDrops(t *testing.T) {
 	}
 }
 
-func TestBadGatewayDropsWithoutRetry(t *testing.T) {
-	srv := newServer(http.StatusBadGateway)
-	defer srv.Close()
-	q := newFakeQueue("l1\nl2\n", "l3\n")
-	m := metrics.New(prometheus.NewRegistry())
-	_, stop := start(t, srv, writeToken(t, "tok"), q, m)
-	defer stop()
-
-	waitFor(t, "both batches acked", func() bool { return len(q.ackedIDs()) == 2 })
-	reqs := srv.requests()
-	if len(reqs) != 2 || reqs[0].body != "l1\nl2\n" || reqs[1].body != "l3\n" {
-		t.Errorf("requests = %+v, want each batch once", reqs)
-	}
-	if got := testutil.ToFloat64(m.Dropped.WithLabelValues(metrics.DropBadRequest)); got != 2 {
-		t.Errorf("dropped = %v, want 2", got)
-	}
-	if got := testutil.ToFloat64(m.PushErrors); got != 0 {
-		t.Errorf("push errors = %v, want 0", got)
-	}
-}
-
 func TestRetryableStatusKeepsSameBatch(t *testing.T) {
-	for _, code := range []int{http.StatusServiceUnavailable, http.StatusInternalServerError} {
+	for _, code := range []int{http.StatusServiceUnavailable, http.StatusInternalServerError, http.StatusBadGateway} {
 		srv := newServer(code)
 		q := newFakeQueue("l1\nl2\n", "l3\n")
 		m := metrics.New(prometheus.NewRegistry())

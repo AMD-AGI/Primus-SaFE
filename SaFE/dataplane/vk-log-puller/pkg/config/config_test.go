@@ -29,7 +29,8 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.SpoolMaxBytes != 512<<20 || c.RateLimitPerSec != 2000 || c.BatchMaxLines != 500 || c.BatchMaxBytes != 4<<20 ||
-		c.BatchMaxWait != 2*time.Second || c.MetricsAddr != ":9102" || c.VKNodeLabel != "type=virtual-kubelet" {
+		c.BatchMaxWait != 2*time.Second || c.MetricsAddr != ":9102" || c.VKNodeLabel != "type=virtual-kubelet" ||
+		c.SpoolDir != DefaultSpoolDir || c.CheckpointDir != DefaultCheckpointDir {
 		t.Errorf("defaults not applied: %+v", c)
 	}
 	if len(c.Namespaces) != 0 {

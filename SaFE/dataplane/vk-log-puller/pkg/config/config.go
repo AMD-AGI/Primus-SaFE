@@ -31,6 +31,8 @@ const (
 	DefaultBatchMaxBytes         = 4 << 20
 	DefaultMetricsAddr           = ":9102"
 	DefaultVKNodeLabel           = "type=virtual-kubelet"
+	DefaultSpoolDir              = "/var/lib/vk-log-puller/spool"
+	DefaultCheckpointDir         = "/var/lib/vk-log-puller/checkpoints"
 )
 
 // Config is the puller's configuration.
@@ -109,6 +111,13 @@ func (c *Config) applyDefaults() {
 	}
 	if c.VKNodeLabel == "" {
 		c.VKNodeLabel = DefaultVKNodeLabel
+	}
+	// Without them the spool and the checkpoints would land in the working directory.
+	if c.SpoolDir == "" {
+		c.SpoolDir = DefaultSpoolDir
+	}
+	if c.CheckpointDir == "" {
+		c.CheckpointDir = DefaultCheckpointDir
 	}
 }
 
