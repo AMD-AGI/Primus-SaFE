@@ -262,6 +262,52 @@ func TestBuildGangPodTemplate(t *testing.T) {
 	}
 }
 
+// TestBuildGangPodTemplateUserAccount checks that the gang PodTemplate and its pod template carry the
+// submitter account annotation when the workload has one, and no such annotation otherwise.
+func TestBuildGangPodTemplateUserAccount(t *testing.T) {
+	w := gangWorkload()
+	w.UID = types.UID("abcd1234")
+	w.Spec.Workspace = "ws-ext"
+	v1.SetAnnotation(w, v1.UserAccountAnnotation, "jdoe")
+	pt, err := buildGangPodTemplate(w, "ws-ext", "pt-1", "pr-1")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if got := pt.GetAnnotations()[v1.UserAccountAnnotation]; got != "jdoe" {
+		t.Fatalf("metadata %s=%q want jdoe", v1.UserAccountAnnotation, got)
+	}
+	podAnnos, _, _ := unstructured.NestedStringMap(pt.Object, "template", "metadata", "annotations")
+	if got := podAnnos[v1.UserAccountAnnotation]; got != "jdoe" {
+		t.Fatalf("template.metadata %s=%q want jdoe", v1.UserAccountAnnotation, got)
+	}
+
+	v1.RemoveAnnotation(w, v1.UserAccountAnnotation)
+	pt, err = buildGangPodTemplate(w, "ws-ext", "pt-1", "pr-1")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if _, ok := pt.GetAnnotations()[v1.UserAccountAnnotation]; ok {
+		t.Fatalf("want no metadata %s without a submitter account", v1.UserAccountAnnotation)
+	}
+	podAnnos, _, _ = unstructured.NestedStringMap(pt.Object, "template", "metadata", "annotations")
+	if _, ok := podAnnos[v1.UserAccountAnnotation]; ok {
+		t.Fatalf("want no template.metadata %s without a submitter account", v1.UserAccountAnnotation)
+	}
+}
+
+// TestBuildProvisioningRequestUserAccount checks that the ProvisioningRequest carries the submitter account
+// annotation when one is given, and no such annotation otherwise.
+func TestBuildProvisioningRequestUserAccount(t *testing.T) {
+	pr := buildProvisioningRequest("ws-ext", "pr-1", "pt-1", 2, "w1", "jdoe")
+	if got := pr.GetAnnotations()[v1.UserAccountAnnotation]; got != "jdoe" {
+		t.Fatalf("%s=%q want jdoe", v1.UserAccountAnnotation, got)
+	}
+	pr = buildProvisioningRequest("ws-ext", "pr-1", "pt-1", 2, "w1", "")
+	if _, ok := pr.GetAnnotations()[v1.UserAccountAnnotation]; ok {
+		t.Fatalf("want no %s without a submitter account", v1.UserAccountAnnotation)
+	}
+}
+
 func TestExternalObjectKeyStableAndDistinct(t *testing.T) {
 	a := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w1", UID: "11111111-1111-1111-1111-111111111111"}}
 	b := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w2", UID: "11111111-1111-1111-1111-111111111111"}}
