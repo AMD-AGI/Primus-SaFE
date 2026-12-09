@@ -8,19 +8,7 @@ data:
   config.yaml: |
     server:
       port: {{ .Values.service.port }}
-
-    rate_limit:
-      default:
-        rps: {{ .Values.rateLimit.default.rps }}
-        burst: {{ .Values.rateLimit.default.burst }}
-      {{- with .Values.rateLimit.callers }}
-      callers:
-        {{- range $caller, $limit := . }}
-        {{ $caller }}:
-          rps: {{ $limit.rps }}
-          burst: {{ $limit.burst }}
-        {{- end }}
-      {{- end }}
+      max_in_flight: {{ .Values.maxInFlight }}
 
     readiness:
       required_stores: {{ .Values.readiness.requiredStores | toJson }}
@@ -54,9 +42,6 @@ data:
     victoriametrics:
       url: {{ .Values.victoriametrics.url | quote }}
       timeout: {{ .Values.victoriametrics.timeout | quote }}
-
-    gpu_window:
-      metric: {{ .Values.gpuWindow.metric | quote }}
 
     retention:
       metrics: {{ .Values.retention.metrics | default "" | quote }}

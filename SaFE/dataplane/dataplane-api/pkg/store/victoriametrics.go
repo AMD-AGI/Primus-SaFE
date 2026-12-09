@@ -10,10 +10,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -38,95 +36,6 @@ func NewVictoriaMetrics(cfg VMConfig) *VMClient {
 	}
 	cfg.URL = strings.TrimRight(cfg.URL, "/")
 	return &VMClient{cfg: cfg, http: &http.Client{}}
-}
-
-// Point is one sample of a series.
-type Point struct {
-	Time  time.Time
-	Value float64
-}
-
-// Series is one series of a range query.
-type Series struct {
-	Labels map[string]string
-	Points []Point
-}
-
-// RangeSeries evaluates query over [start, end] every step seconds. Samples that are not finite
-// numbers are dropped: a NaN is a gap, not a reading.
-func (v *VMClient) RangeSeries(ctx context.Context, query string, start, end time.Time, step int) ([]Series, error) {
-	if v == nil {
-		return nil, &Error{Store: VictoriaMetrics, Err: ErrNotConfigured}
-	}
-	ctx, cancel := withTimeout(ctx, v.cfg.Timeout)
-	defer cancel()
-	params := url.Values{}
-	params.Set("query", query)
-	params.Set("start", strconv.FormatInt(start.Unix(), 10))
-	params.Set("end", strconv.FormatInt(end.Unix(), 10))
-	params.Set("step", strconv.Itoa(step))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.URL+"/api/v1/query_range?"+params.Encode(), nil)
-	if err != nil {
-		return nil, wrap(VictoriaMetrics, err)
-	}
-	resp, err := v.http.Do(req)
-	if err != nil {
-		return nil, wrap(VictoriaMetrics, err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return nil, wrap(VictoriaMetrics, fmt.Errorf("read response: %w", err))
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, &Error{Store: VictoriaMetrics, Err: fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 500))}
-	}
-	var out struct {
-		Status    string `json:"status"`
-		Error     string `json:"error"`
-		ErrorType string `json:"errorType"`
-		Data      struct {
-			Result []struct {
-				Metric map[string]string    `json:"metric"`
-				Values [][2]json.RawMessage `json:"values"`
-			} `json:"result"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, &Error{Store: VictoriaMetrics, Err: fmt.Errorf("decode response: %w", err)}
-	}
-	if out.Status != "success" {
-		return nil, &Error{Store: VictoriaMetrics, Err: fmt.Errorf("query error: %s (%s)", out.Error, out.ErrorType)}
-	}
-	series := make([]Series, 0, len(out.Data.Result))
-	for _, r := range out.Data.Result {
-		s := Series{Labels: r.Metric, Points: make([]Point, 0, len(r.Values))}
-		for _, pair := range r.Values {
-			var ts float64
-			if err := json.Unmarshal(pair[0], &ts); err != nil {
-				continue
-			}
-			val, ok := parseSampleValue(pair[1])
-			if !ok {
-				continue
-			}
-			s.Points = append(s.Points, Point{Time: time.Unix(int64(ts), 0), Value: val})
-		}
-		series = append(series, s)
-	}
-	return series, nil
-}
-
-func parseSampleValue(raw json.RawMessage) (float64, bool) {
-	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return 0, false
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-		return 0, false
-	}
-	return f, true
 }
 
 // Forward sends a request to path under the Prometheus API (e.g. /api/v1/query) and returns the
@@ -155,14 +64,42 @@ func (v *VMClient) Forward(ctx context.Context, method, path, rawQuery string, h
 	return resp, nil
 }
 
-// Ping runs a constant query.
+// Ping runs a constant instant query.
 func (v *VMClient) Ping(ctx context.Context) error {
 	if v == nil {
 		return &Error{Store: VictoriaMetrics, Err: ErrNotConfigured}
 	}
-	now := time.Now()
-	_, err := v.RangeSeries(ctx, "vector(1)", now, now, 1)
-	return err
+	ctx, cancel := withTimeout(ctx, v.cfg.Timeout)
+	defer cancel()
+	query := url.Values{"query": {"vector(1)"}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.URL+"/api/v1/query?"+query, nil)
+	if err != nil {
+		return wrap(VictoriaMetrics, err)
+	}
+	resp, err := v.http.Do(req)
+	if err != nil {
+		return wrap(VictoriaMetrics, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return wrap(VictoriaMetrics, fmt.Errorf("read response: %w", err))
+	}
+	if resp.StatusCode != http.StatusOK {
+		return &Error{Store: VictoriaMetrics, Err: fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 500))}
+	}
+	var out struct {
+		Status    string `json:"status"`
+		Error     string `json:"error"`
+		ErrorType string `json:"errorType"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return &Error{Store: VictoriaMetrics, Err: fmt.Errorf("decode response: %w", err)}
+	}
+	if out.Status != "success" {
+		return &Error{Store: VictoriaMetrics, Err: fmt.Errorf("query error: %s (%s)", out.Error, out.ErrorType)}
+	}
+	return nil
 }
 
 type cancelOnClose struct {

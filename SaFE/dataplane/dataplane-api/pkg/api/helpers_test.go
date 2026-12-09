@@ -30,11 +30,6 @@ const day = 24 * time.Hour
 
 func testConfig() Config {
 	return Config{
-		RateLimits: RateLimits{
-			Default: RateLimit{RPS: 20, Burst: 40},
-			Callers: map[string]RateLimit{CallerDebugAgent: {RPS: 5, Burst: 10}},
-		},
-		GPUWindowMetric: "gpu_busy",
 		Logs: LogsConfig{Kinds: map[string]LogIndex{
 			LogKindContainer: {Prefix: "node-", MaxRange: 30 * day},
 			LogKindKernel:    {Prefix: "dmesg-", MaxRange: 30 * day},

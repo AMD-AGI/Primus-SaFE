@@ -3,7 +3,7 @@
   "request": {
     "method": "GET",
     "path": "/dataplane/v1/retention",
-    "caller": "debug-agent"
+    "caller": "safe-apiserver"
   },
   "response": {
     "status": 200,

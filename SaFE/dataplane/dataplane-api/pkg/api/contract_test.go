@@ -46,7 +46,6 @@ type contractSample struct {
 type contractFixture func(t *testing.T, s *contractSample) http.Handler
 
 var contractFixtures = map[string]contractFixture{
-	"gpu_window":              gpuWindowFixture,
 	"workloads_list":          workloadsListFixture,
 	"workload_get":            workloadGetFixture,
 	"workload_instances":      workloadInstancesFixture,
@@ -56,7 +55,7 @@ var contractFixtures = map[string]contractFixture{
 	"prometheus_query":        prometheusFixture,
 	"error_store_unavailable": storeUnavailableFixture,
 	"error_invalid_argument":  func(t *testing.T, _ *contractSample) http.Handler { return newTestAPI(t, testConfig(), Stores{}) },
-	"error_rate_limited":      rateLimitedFixture,
+	"error_overloaded":        overloadedFixture,
 }
 
 func TestContractSamples(t *testing.T) {
@@ -92,7 +91,9 @@ func TestContractSamples(t *testing.T) {
 				body = bytes.NewReader(s.Request.Body)
 			}
 			req := httptest.NewRequest(s.Request.Method, target, body)
-			req.Header.Set(CallerHeader, s.Request.Caller)
+			if s.Request.Caller != "" {
+				req.Header.Set(CallerHeader, s.Request.Caller)
+			}
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 
@@ -133,21 +134,6 @@ func at(s string) time.Time {
 		panic(err)
 	}
 	return t
-}
-
-func gpuWindowFixture(t *testing.T, _ *contractSample) http.Handler {
-	vm := fakeStore(t, func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		// 07:20:00.123 rounded down to the 1m step is 07:20 (1796800800); 29 steps before it is 06:51.
-		if r.URL.Path != "/api/v1/query_range" || r.Form.Get("start") != "1796799060" || r.Form.Get("end") != "1796800800" || r.Form.Get("step") != "60" {
-			http.Error(w, "unexpected query "+r.URL.String(), http.StatusBadRequest)
-			return
-		}
-		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[
-			{"metric":{"node":"node-01","workload_uid":"c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84"},"values":[[1796800740,"40"],[1796800800,"60"]]},
-			{"metric":{"node":"node-02","workload_uid":"c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84"},"values":[[1796800740,"20"],[1796800800,"40"]]}]}}`))
-	})
-	return newTestAPI(t, testConfig(), Stores{VM: newVM(vm)})
 }
 
 var (
@@ -279,12 +265,11 @@ func storeUnavailableFixture(t *testing.T, _ *contractSample) http.Handler {
 	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
 }
 
-func rateLimitedFixture(t *testing.T, s *contractSample) http.Handler {
-	cfg := testConfig()
-	cfg.RateLimits.Callers[CallerDebugAgent] = RateLimit{RPS: 5, Burst: 1}
-	a := newTestAPI(t, cfg, Stores{})
-	if rec := send(t, a, s.Request.Method, s.Request.Path, s.Request.Caller, ""); rec.Code != http.StatusOK {
-		t.Fatalf("the request that takes the only token: %d", rec.Code)
+// overloadedFixture is an API serving as many requests as it takes.
+func overloadedFixture(t *testing.T, _ *contractSample) http.Handler {
+	a := newTestAPI(t, testConfig(), Stores{})
+	for range cap(a.inFlight) {
+		a.inFlight <- struct{}{}
 	}
 	return a
 }
@@ -299,8 +284,11 @@ func TestContractSamplesAreCanonical(t *testing.T) {
 		if err := dec.Decode(&s); err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
-		if s.Request.Caller == "" || s.Response.Status == 0 || len(s.Response.Body) == 0 || s.Description == "" {
-			t.Errorf("%s: needs a description, a caller, a status and a body", f)
+		if s.Response.Status == 0 || len(s.Response.Body) == 0 || s.Description == "" {
+			t.Errorf("%s: needs a description, a status and a body", f)
+		}
+		if c := s.Request.Caller; c != "" && !knownCallers[c] {
+			t.Errorf("%s: caller %q is not a known caller", f, c)
 		}
 	}
 }

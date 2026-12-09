@@ -3,7 +3,7 @@
   "request": {
     "method": "POST",
     "path": "/dataplane/v1/logs/search",
-    "caller": "debug-agent",
+    "caller": "safe-apiserver",
     "body": {
       "kind": "kernel",
       "start": "2026-12-08T22:00:00Z",

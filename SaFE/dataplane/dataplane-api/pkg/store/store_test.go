@@ -20,34 +20,40 @@ import (
 )
 
 func vmServing(t *testing.T, status int, body string) *VMClient {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return vmHandling(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
-	}))
+	})
+}
+
+func vmHandling(t *testing.T, handler http.HandlerFunc) *VMClient {
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return NewVictoriaMetrics(VMConfig{URL: srv.URL + "/", Timeout: time.Second})
 }
 
-func TestRangeSeriesDropsSamplesThatAreNotReadings(t *testing.T) {
-	vm := vmServing(t, http.StatusOK, `{"status":"success","data":{"resultType":"matrix","result":[
-		{"metric":{"node":"n1"},"values":[[1,"1.5"],[2,"NaN"],[3,"+Inf"],[4,"x"],[5,"2"]]}]}}`)
-	got, err := vm.RangeSeries(context.Background(), "up", time.Unix(1, 0), time.Unix(5, 0), 1)
-	if err != nil {
+func TestPingRunsAConstantInstantQuery(t *testing.T) {
+	var got string
+	vm := vmHandling(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Method + " " + r.URL.Path + "?" + r.URL.Query().Get("query")
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	})
+	if err := vm.Ping(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || len(got[0].Points) != 2 || got[0].Points[0].Value != 1.5 || got[0].Points[1].Time.Unix() != 5 {
-		t.Errorf("series = %+v", got)
+	if got != "GET /api/v1/query?vector(1)" {
+		t.Errorf("request = %q", got)
 	}
 }
 
-func TestRangeSeriesFailuresNameTheStore(t *testing.T) {
+func TestPingFailuresNameTheStore(t *testing.T) {
 	for _, vm := range []*VMClient{
 		vmServing(t, http.StatusServiceUnavailable, "down"),
 		vmServing(t, http.StatusOK, `{"status":"error","errorType":"timeout","error":"deadline"}`),
 		vmServing(t, http.StatusOK, `not json`),
 		nil,
 	} {
-		_, err := vm.RangeSeries(context.Background(), "up", time.Unix(1, 0), time.Unix(2, 0), 1)
+		err := vm.Ping(context.Background())
 		var se *Error
 		if !errors.As(err, &se) || se.Store != VictoriaMetrics {
 			t.Errorf("error = %v, want a victoriametrics *Error", err)

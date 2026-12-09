@@ -6,23 +6,21 @@
 package api
 
 import (
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"golang.org/x/time/rate"
 	"k8s.io/klog/v2"
 )
 
-// CallerHeader names the component a request comes from. It is required on every /dataplane/v1
-// route; the kube-apiserver service proxy in front has already authenticated the request.
+// CallerHeader optionally names the component a request comes from. It labels the access log and
+// the metrics and nothing else: the kube-apiserver service proxy in front has authenticated the
+// request, and its API Priority and Fairness limits each ServiceAccount.
 const CallerHeader = "X-Dataplane-Caller"
 
-// Callers.
+// Callers a request may name.
 const (
 	CallerSaFEAPIServer       = "safe-apiserver"
 	CallerSaFEResourceManager = "safe-resource-manager"
@@ -30,6 +28,10 @@ const (
 	CallerDebugAgent          = "debug-agent"
 	CallerGrafana             = "grafana"
 )
+
+// CallerUnknown labels a request that names no caller or one not listed above, so the header's
+// value never becomes a label.
+const CallerUnknown = "unknown"
 
 var knownCallers = map[string]bool{
 	CallerSaFEAPIServer:       true,
@@ -39,63 +41,21 @@ var knownCallers = map[string]bool{
 	CallerGrafana:             true,
 }
 
-// callerLabel stands for a missing or unknown caller in logs and metrics, which must not take
-// the header's value.
-const callerLabel = "invalid"
-
-// RateLimit is a token bucket: RPS requests a second on average, Burst at once.
-type RateLimit struct {
-	RPS   float64
-	Burst int
-}
-
-// RateLimits gives every caller its own bucket: Callers' entry if it has one, else Default.
-type RateLimits struct {
-	Default RateLimit
-	Callers map[string]RateLimit
-}
-
-type limiter struct {
-	cfg     RateLimits
-	mu      sync.Mutex
-	buckets map[string]*rate.Limiter
-}
-
-func newLimiter(cfg RateLimits) *limiter {
-	return &limiter{cfg: cfg, buckets: map[string]*rate.Limiter{}}
-}
-
-// allow takes a token from caller's bucket, or says how long until one is there.
-func (l *limiter) allow(caller string, now time.Time) (bool, time.Duration) {
-	l.mu.Lock()
-	b := l.buckets[caller]
-	if b == nil {
-		limit, ok := l.cfg.Callers[caller]
-		if !ok {
-			limit = l.cfg.Default
-		}
-		burst := limit.Burst
-		if burst < 1 {
-			burst = max(1, int(math.Ceil(limit.RPS)))
-		}
-		b = rate.NewLimiter(rate.Limit(limit.RPS), burst)
-		l.buckets[caller] = b
+func callerOf(r *http.Request) string {
+	if c := r.Header.Get(CallerHeader); knownCallers[c] {
+		return c
 	}
-	l.mu.Unlock()
-	r := b.ReserveN(now, 1)
-	if !r.OK() {
-		return false, time.Second
-	}
-	if d := r.DelayFrom(now); d > 0 {
-		r.CancelAt(now)
-		return false, d
-	}
-	return true, 0
+	return CallerUnknown
 }
+
+// DefaultMaxInFlight is how many /dataplane/v1 requests are served at once when Config leaves
+// MaxInFlight 0.
+const DefaultMaxInFlight = 64
 
 type metrics struct {
 	requests    *prometheus.CounterVec
 	duration    *prometheus.HistogramVec
+	inFlight    prometheus.Gauge
 	storeErrors *prometheus.CounterVec
 }
 
@@ -110,13 +70,17 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 			Help:    "Time to answer a request, by caller and route template.",
 			Buckets: []float64{.01, .05, .1, .25, .5, 1, 2.5, 5, 10, 25, 30},
 		}, []string{"caller", "route"}),
+		inFlight: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "dataplane_api_requests_in_flight",
+			Help: "/dataplane/v1 requests being served.",
+		}),
 		storeErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "dataplane_api_store_errors_total",
 			Help: "Requests answered 503 because a store could not answer, by store and error code.",
 		}, []string{"store", "code"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.requests, m.duration, m.storeErrors)
+		reg.MustRegister(m.requests, m.duration, m.inFlight, m.storeErrors)
 	}
 	return m
 }
@@ -172,10 +136,7 @@ func (a *API) instrument(next http.Handler) http.Handler {
 		if rec.status == 0 {
 			rec.status = http.StatusOK
 		}
-		caller := r.Header.Get(CallerHeader)
-		if !knownCallers[caller] {
-			caller = callerLabel
-		}
+		caller := callerOf(r)
 		route := routeOf(r)
 		elapsed := a.now().Sub(start)
 		a.metrics.requests.WithLabelValues(caller, route, strconv.Itoa(rec.status)).Inc()
@@ -189,26 +150,23 @@ func (a *API) instrument(next http.Handler) http.Handler {
 	})
 }
 
-// guard admits a /dataplane/v1 request: a known caller within its rate limit.
+// guard admits a /dataplane/v1 request while fewer than MaxInFlight are being served, so that a
+// burst, whoever sends it, cannot pile up queries on the stores.
 func (a *API) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		caller := r.Header.Get(CallerHeader)
-		if caller == "" {
-			a.writeError(w, r, &apiError{status: http.StatusBadRequest, code: CodeInvalidCaller,
-				msg: "header " + CallerHeader + " is required"})
+		select {
+		case a.inFlight <- struct{}{}:
+		default:
+			w.Header().Set("Retry-After", "1")
+			a.writeError(w, r, &apiError{status: http.StatusTooManyRequests, code: CodeOverloaded,
+				msg: "too many requests in flight"})
 			return
 		}
-		if !knownCallers[caller] {
-			a.writeError(w, r, &apiError{status: http.StatusBadRequest, code: CodeInvalidCaller,
-				msg: "header " + CallerHeader + " names an unknown caller"})
-			return
-		}
-		if ok, wait := a.limiter.allow(caller, a.now()); !ok {
-			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
-			a.writeError(w, r, &apiError{status: http.StatusTooManyRequests, code: CodeRateLimited,
-				msg: "rate limit of caller " + caller + " exceeded"})
-			return
-		}
+		a.metrics.inFlight.Inc()
+		defer func() {
+			a.metrics.inFlight.Dec()
+			<-a.inFlight
+		}()
 		next.ServeHTTP(w, r)
 	})
 }

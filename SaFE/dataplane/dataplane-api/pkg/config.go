@@ -20,11 +20,9 @@ import (
 // Config is the YAML configuration of dataplane-api.
 type Config struct {
 	Server          ServerConfig          `yaml:"server"`
-	RateLimit       RateLimitConfig       `yaml:"rate_limit"`
 	Postgres        PostgresConfig        `yaml:"postgres"`
 	OpenSearch      OpenSearchConfig      `yaml:"opensearch"`
 	VictoriaMetrics VictoriaMetricsConfig `yaml:"victoriametrics"`
-	GPUWindow       GPUWindowConfig       `yaml:"gpu_window"`
 	// Retention is how long each data class is kept, as GET /retention reports it: metrics,
 	// container_logs, kernel_logs, service_logs, process_logs, k8s_events, workload_records. Empty
 	// is kept until deleted.
@@ -60,17 +58,9 @@ type ServerConfig struct {
 	ReadTimeout  Duration `yaml:"read_timeout"`
 	WriteTimeout Duration `yaml:"write_timeout"`
 	MaxBodyBytes int64    `yaml:"max_body_bytes"`
-}
-
-type RateLimit struct {
-	RPS   float64 `yaml:"rps"`
-	Burst int     `yaml:"burst"`
-}
-
-// RateLimitConfig gives each caller a token bucket: its entry in Callers, else Default.
-type RateLimitConfig struct {
-	Default RateLimit            `yaml:"default"`
-	Callers map[string]RateLimit `yaml:"callers"`
+	// MaxInFlight bounds the /dataplane/v1 requests served at once, whoever sends them; one more
+	// is answered 429. Callers are limited one by one by the kube-apiserver in front.
+	MaxInFlight int `yaml:"max_in_flight"`
 }
 
 type PostgresConfig struct {
@@ -125,10 +115,6 @@ type VictoriaMetricsConfig struct {
 	Timeout Duration `yaml:"timeout"`
 }
 
-type GPUWindowConfig struct {
-	Metric string `yaml:"metric"`
-}
-
 type ReadinessConfig struct {
 	// RequiredStores fail /readyz while one of them does not answer.
 	RequiredStores []string `yaml:"required_stores"`
@@ -168,10 +154,7 @@ func DefaultConfig() *Config {
 			ReadTimeout:  Duration(30 * time.Second),
 			WriteTimeout: Duration(40 * time.Second),
 			MaxBodyBytes: 1 << 20,
-		},
-		RateLimit: RateLimitConfig{
-			Default: RateLimit{RPS: 20, Burst: 40},
-			Callers: map[string]RateLimit{api.CallerDebugAgent: {RPS: 5, Burst: 10}},
+			MaxInFlight:  api.DefaultMaxInFlight,
 		},
 		Postgres: PostgresConfig{
 			Host:         "localhost",
@@ -198,7 +181,6 @@ func DefaultConfig() *Config {
 			},
 		},
 		VictoriaMetrics: VictoriaMetricsConfig{Timeout: defaultStoreTimeout},
-		GPUWindow:       GPUWindowConfig{Metric: api.DefaultGPUWindowMetric},
 		Retention: map[string]Duration{
 			api.ClassMetrics:         30 * day,
 			api.ClassContainerLogs:   30 * day,
@@ -221,16 +203,8 @@ func (c *Config) Validate() error {
 	if c.Server.Port <= 0 || c.Server.Port > 65535 {
 		return fmt.Errorf("server.port %d is not a port", c.Server.Port)
 	}
-	if m := c.GPUWindow.Metric; m != "" && !api.ValidMetricName(m) {
-		return fmt.Errorf("gpu_window.metric %q is not a metric name", m)
-	}
-	if c.RateLimit.Default.RPS <= 0 {
-		return fmt.Errorf("rate_limit.default.rps must be positive")
-	}
-	for caller, l := range c.RateLimit.Callers {
-		if l.RPS <= 0 {
-			return fmt.Errorf("rate_limit.callers.%s.rps must be positive", caller)
-		}
+	if c.Server.MaxInFlight <= 0 {
+		return fmt.Errorf("server.max_in_flight must be positive")
 	}
 	kinds := map[string]bool{}
 	for _, k := range api.LogKinds {
@@ -255,13 +229,6 @@ func (c *Config) Validate() error {
 }
 
 func (c *Config) apiConfig() api.Config {
-	limits := api.RateLimits{
-		Default: api.RateLimit{RPS: c.RateLimit.Default.RPS, Burst: c.RateLimit.Default.Burst},
-		Callers: map[string]api.RateLimit{},
-	}
-	for caller, l := range c.RateLimit.Callers {
-		limits.Callers[caller] = api.RateLimit{RPS: l.RPS, Burst: l.Burst}
-	}
 	logs := api.LogsConfig{DateFormat: c.OpenSearch.DateFormat, Kinds: map[string]api.LogIndex{}}
 	for kind, idx := range c.OpenSearch.Indices {
 		logs.Kinds[kind] = api.LogIndex{Prefix: idx.Prefix, MaxRange: idx.MaxRange.D()}
@@ -271,11 +238,10 @@ func (c *Config) apiConfig() api.Config {
 		retention[class] = d.D()
 	}
 	return api.Config{
-		RateLimits:      limits,
-		MaxBodyBytes:    c.Server.MaxBodyBytes,
-		GPUWindowMetric: c.GPUWindow.Metric,
-		Logs:            logs,
-		Retention:       retention,
-		RequiredStores:  c.Readiness.RequiredStores,
+		MaxInFlight:    c.Server.MaxInFlight,
+		MaxBodyBytes:   c.Server.MaxBodyBytes,
+		Logs:           logs,
+		Retention:      retention,
+		RequiredStores: c.Readiness.RequiredStores,
 	}
 }

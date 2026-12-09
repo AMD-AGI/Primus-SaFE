@@ -4,7 +4,7 @@
     "method": "GET",
     "path": "/dataplane/v1/events",
     "query": "end=2026-12-09T08%3A00%3A00Z&limit=50&namespace=team-a&pod_name=train-x7k2p-worker-0&start=2026-12-09T00%3A00%3A00Z",
-    "caller": "debug-agent"
+    "caller": "safe-apiserver"
   },
   "response": {
     "status": 200,

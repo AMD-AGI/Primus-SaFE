@@ -8,6 +8,7 @@ package api
 import (
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,21 +16,96 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
-func TestCallerIsRequired(t *testing.T) {
+func TestCallerIsOptional(t *testing.T) {
 	a := newTestAPI(t, testConfig(), Stores{})
-	for _, caller := range []string{"", "someone-else", "Grafana"} {
-		rec := send(t, a, http.MethodGet, "/dataplane/v1/retention", caller, "")
-		wantError(t, rec, http.StatusBadRequest, CodeInvalidCaller, "")
-	}
+	callers := []string{"", "someone-else", "Grafana"}
 	for caller := range knownCallers {
+		callers = append(callers, caller)
+	}
+	for _, caller := range callers {
 		if rec := send(t, a, http.MethodGet, "/dataplane/v1/retention", caller, ""); rec.Code != http.StatusOK {
-			t.Errorf("%s: status = %d, want 200", caller, rec.Code)
+			t.Errorf("caller %q: status = %d, want 200; body %s", caller, rec.Code, rec.Body.String())
 		}
 	}
 }
 
-func TestOutsideThePrefixNeedsNoCaller(t *testing.T) {
-	a := newTestAPI(t, testConfig(), Stores{})
+// blockingStores is a VictoriaMetrics that holds every request until release is closed, and
+// reports on arrived each one it holds.
+func blockingStores(t *testing.T) (stores Stores, arrived <-chan struct{}, release func()) {
+	t.Helper()
+	in := make(chan struct{}, 16)
+	done := make(chan struct{})
+	vm := fakeStore(t, func(w http.ResponseWriter, r *http.Request) {
+		in <- struct{}{}
+		select {
+		case <-done:
+		case <-r.Context().Done():
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	})
+	var once sync.Once
+	release = func() { once.Do(func() { close(done) }) }
+	t.Cleanup(release)
+	return Stores{VM: newVM(vm)}, in, release
+}
+
+func TestConcurrencyLimit(t *testing.T) {
+	stores, arrived, release := blockingStores(t)
+	cfg := testConfig()
+	cfg.MaxInFlight = 2
+	a := newTestAPI(t, cfg, stores)
+
+	var wg sync.WaitGroup
+	codes := make(chan int, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes <- send(t, a, http.MethodGet, "/dataplane/v1/prometheus/api/v1/query?query=up", CallerGrafana, "").Code
+		}()
+	}
+	for range 2 {
+		<-arrived
+	}
+	if got := testutil.ToFloat64(a.metrics.inFlight); got != 2 {
+		t.Errorf("in flight = %v, want 2", got)
+	}
+
+	// Whoever the caller, a third request is refused, and outside the prefix nothing is.
+	for _, caller := range []string{CallerSaFEAPIServer, ""} {
+		rec := send(t, a, http.MethodGet, "/dataplane/v1/retention", caller, "")
+		wantError(t, rec, http.StatusTooManyRequests, CodeOverloaded, "")
+		if got := rec.Header().Get("Retry-After"); got != "1" {
+			t.Errorf("Retry-After = %q, want 1", got)
+		}
+	}
+	for _, path := range []string{"/healthz", "/metrics"} {
+		if rec := send(t, a, http.MethodGet, path, "", ""); rec.Code != http.StatusOK {
+			t.Errorf("%s while full: status = %d, want 200", path, rec.Code)
+		}
+	}
+
+	release()
+	wg.Wait()
+	close(codes)
+	for code := range codes {
+		if code != http.StatusOK {
+			t.Errorf("an admitted request got %d", code)
+		}
+	}
+	if got := testutil.ToFloat64(a.metrics.inFlight); got != 0 {
+		t.Errorf("in flight after = %v, want 0", got)
+	}
+	if rec := send(t, a, http.MethodGet, "/dataplane/v1/retention", "", ""); rec.Code != http.StatusOK {
+		t.Errorf("after the requests ended: status = %d, want 200", rec.Code)
+	}
+}
+
+func TestOutsideThePrefixIsNotLimited(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxInFlight = 1
+	a := newTestAPI(t, cfg, Stores{})
+	a.inFlight <- struct{}{}
 	for _, path := range []string{"/healthz", "/readyz", "/metrics"} {
 		if rec := send(t, a, http.MethodGet, path, "", ""); rec.Code != http.StatusOK {
 			t.Errorf("%s: status = %d, want 200; body %s", path, rec.Code, rec.Body.String())
@@ -37,44 +113,9 @@ func TestOutsideThePrefixNeedsNoCaller(t *testing.T) {
 	}
 }
 
-func TestRateLimitPerCaller(t *testing.T) {
-	cfg := testConfig()
-	cfg.RateLimits = RateLimits{Default: RateLimit{RPS: 20, Burst: 3}, Callers: map[string]RateLimit{CallerDebugAgent: {RPS: 5, Burst: 2}}}
-	a := newTestAPI(t, cfg, Stores{})
-
-	// The clock stands still, so a bucket holds exactly its burst.
-	for i := 0; i < 2; i++ {
-		if rec := send(t, a, http.MethodGet, "/dataplane/v1/retention", CallerDebugAgent, ""); rec.Code != http.StatusOK {
-			t.Fatalf("request %d: status = %d", i, rec.Code)
-		}
-	}
-	rec := send(t, a, http.MethodGet, "/dataplane/v1/retention", CallerDebugAgent, "")
-	wantError(t, rec, http.StatusTooManyRequests, CodeRateLimited, "")
-	if got := rec.Header().Get("Retry-After"); got != "1" {
-		t.Errorf("Retry-After = %q, want 1 (a token every 200ms)", got)
-	}
-
-	// Another caller has its own bucket, of the default size.
-	for i := 0; i < 3; i++ {
-		if rec := send(t, a, http.MethodGet, "/dataplane/v1/retention", CallerGrafana, ""); rec.Code != http.StatusOK {
-			t.Fatalf("grafana request %d: status = %d", i, rec.Code)
-		}
-	}
-	wantError(t, send(t, a, http.MethodGet, "/dataplane/v1/retention", CallerGrafana, ""), http.StatusTooManyRequests, CodeRateLimited, "")
-}
-
-func TestRetryAfterRoundsUp(t *testing.T) {
-	l := newLimiter(RateLimits{Default: RateLimit{RPS: 0.25, Burst: 1}})
-	if ok, _ := l.allow("c", testNow); !ok {
-		t.Fatal("the first request was refused")
-	}
-	ok, wait := l.allow("c", testNow)
-	if ok || wait != 4*time.Second {
-		t.Errorf("allow = %v, %v; want refused for 4s", ok, wait)
-	}
-	// A refused request takes no token: the next one is due 4s after the first.
-	if ok, _ := l.allow("c", testNow.Add(4*time.Second)); !ok {
-		t.Error("the request after the wait was refused")
+func TestMaxInFlightDefault(t *testing.T) {
+	if got := cap(newTestAPI(t, testConfig(), Stores{}).inFlight); got != DefaultMaxInFlight {
+		t.Errorf("max in flight = %d, want %d", got, DefaultMaxInFlight)
 	}
 }
 
@@ -114,8 +155,16 @@ func TestEveryResponseCarriesServerTime(t *testing.T) {
 
 func TestErrorBodyShape(t *testing.T) {
 	a := newTestAPI(t, testConfig(), Stores{})
-	rec := send(t, a, http.MethodPost, "/dataplane/v1/workloads/gpu-utilization/window", CallerSaFEJobManager,
-		`{"workload_uids":["a"],"window":"30m","step":"1m"}`)
+	rec := send(t, a, http.MethodPost, "/dataplane/v1/logs/search", CallerSaFEAPIServer,
+		`{"kind":"kernel","start":"2026-12-09T06:00:00Z","end":"2026-12-09T07:00:00Z","body":{"size":1}}`)
+	jsonEqual(t, rec.Body.Bytes(), map[string]any{
+		"error":       map[string]any{"code": CodeStoreUnavailable, "message": "opensearch: not configured", "store": "opensearch"},
+		"server_time": testServerTime,
+	})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", rec.Code)
+	}
+	rec = send(t, a, http.MethodGet, "/dataplane/v1/prometheus/api/v1/query?query=up", CallerGrafana, "")
 	jsonEqual(t, rec.Body.Bytes(), map[string]any{
 		"error":       map[string]any{"code": CodeStoreUnavailable, "message": "victoriametrics: not configured", "store": "victoriametrics"},
 		"server_time": testServerTime,
@@ -128,16 +177,17 @@ func TestErrorBodyShape(t *testing.T) {
 func TestMetricsAreLabelledByCallerRouteAndStatus(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	a := New(testConfig(), Stores{}, Options{Now: func() time.Time { return testNow }, Registry: reg})
-	send(t, a, http.MethodGet, "/dataplane/v1/workloads/some-uid", CallerDebugAgent, "")
+	send(t, a, http.MethodGet, "/dataplane/v1/workloads/some-uid", CallerSaFEAPIServer, "")
 	send(t, a, http.MethodGet, "/dataplane/v1/retention", "", "")
+	send(t, a, http.MethodGet, "/dataplane/v1/retention", "made-up", "")
 	send(t, a, http.MethodGet, "/dataplane/v1/nope", "made-up", "")
 
 	want := `
 # HELP dataplane_api_requests_total Requests answered, by caller, route template and status code.
 # TYPE dataplane_api_requests_total counter
-dataplane_api_requests_total{caller="debug-agent",route="/dataplane/v1/workloads/{uid}",status="503"} 1
-dataplane_api_requests_total{caller="invalid",route="/dataplane/v1/retention",status="400"} 1
-dataplane_api_requests_total{caller="invalid",route="unmatched",status="404"} 1
+dataplane_api_requests_total{caller="safe-apiserver",route="/dataplane/v1/workloads/{uid}",status="503"} 1
+dataplane_api_requests_total{caller="unknown",route="/dataplane/v1/retention",status="200"} 2
+dataplane_api_requests_total{caller="unknown",route="unmatched",status="404"} 1
 `
 	if err := testutil.GatherAndCompare(reg, strings.NewReader(want), "dataplane_api_requests_total"); err != nil {
 		t.Error(err)

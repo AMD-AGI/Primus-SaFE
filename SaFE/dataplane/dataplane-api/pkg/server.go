@@ -51,7 +51,7 @@ func NewServer(cfg *Config) (*Server, error) {
 	}
 	stores.VM = store.NewVictoriaMetrics(store.VMConfig{URL: cfg.VictoriaMetrics.URL, Timeout: cfg.VictoriaMetrics.Timeout.D()})
 	if stores.VM == nil {
-		klog.Warning("victoriametrics.url is empty: the GPU window and the Prometheus API answer 503")
+		klog.Warning("victoriametrics.url is empty: the Prometheus API answers 503")
 	}
 
 	handler := api.New(cfg.apiConfig(), stores, api.Options{})

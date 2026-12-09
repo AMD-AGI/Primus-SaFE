@@ -8,24 +8,7 @@ package dataplaneclient
 import (
 	"encoding/json"
 	"time"
-
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 )
-
-// The GPU utilization window is robust-api's, so its types are robustclient's: a caller changes
-// the client it calls and nothing else.
-type (
-	GPUWindowRequest  = robustclient.GPUWindowRequest
-	GPUWindowOverall  = robustclient.GPUWindowOverall
-	GPUWindowNode     = robustclient.GPUWindowNode
-	WorkloadGPUWindow = robustclient.WorkloadGPUWindow
-)
-
-// GPUWindowResponse is the answer of POST /workloads/gpu-utilization/window.
-type GPUWindowResponse struct {
-	Workloads  []WorkloadGPUWindow `json:"workloads"`
-	ServerTime time.Time           `json:"server_time"`
-}
 
 // Workload is one workload record. ID and SafeUID are empty for a workload SaFE did not dispatch;
 // UID is the uid of the object in the cluster.

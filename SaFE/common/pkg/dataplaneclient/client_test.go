@@ -16,18 +16,28 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
 const proxyPrefix = "/api/v1/namespaces/primus-safe-dataplane/services/dataplane-api:http/proxy"
 
+// clientFor builds the client as a caller does, on the core REST client of a clientset for host,
+// as a cluster's client factory holds one.
+func clientFor(t *testing.T, host string, opts Options) *Client {
+	t.Helper()
+	cs, err := kubernetes.NewForConfig(&rest.Config{Host: host})
+	require.NoError(t, err)
+	c, err := New(cs.CoreV1().RESTClient(), opts)
+	require.NoError(t, err)
+	return c
+}
+
 func newTestClient(t *testing.T, caller string, handler http.HandlerFunc) *Client {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	c, err := NewForConfig(&rest.Config{Host: srv.URL}, Options{Caller: caller})
-	require.NoError(t, err)
-	return c
+	return clientFor(t, srv.URL, Options{Caller: caller})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body string) {
@@ -56,14 +66,26 @@ func TestRequestsGoThroughTheServiceProxy(t *testing.T) {
 	assert.NotNil(t, list.Items)
 }
 
-func TestNewRequiresACaller(t *testing.T) {
-	_, err := NewForConfig(&rest.Config{Host: "http://127.0.0.1:1"}, Options{})
+func TestNewRequiresARESTClient(t *testing.T) {
+	_, err := New(nil, Options{Caller: CallerAPIServer})
 	assert.Error(t, err)
+}
+
+func TestCallerIsOptional(t *testing.T) {
+	var got *http.Request
+	c := newTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
+		got = r.Clone(context.Background())
+		writeJSON(w, http.StatusOK, retentionBody)
+	})
+	_, err := c.GetRetention(context.Background())
+	require.NoError(t, err)
+	_, sent := got.Header[http.CanonicalHeaderKey(CallerHeader)]
+	assert.False(t, sent, "%s was sent without a caller", CallerHeader)
 }
 
 func TestRetriesOnceOnAServerError(t *testing.T) {
 	var calls atomic.Int32
-	c := newTestClient(t, CallerDebugAgent, func(w http.ResponseWriter, _ *http.Request) {
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
 		if calls.Add(1) == 1 {
 			writeJSON(w, http.StatusServiceUnavailable, `{"error":{"code":"store_unavailable","message":"x","store":"postgres"},"server_time":"2026-12-09T07:20:00.123Z"}`)
 			return
@@ -77,7 +99,7 @@ func TestRetriesOnceOnAServerError(t *testing.T) {
 
 func TestGivesUpAfterOneRetry(t *testing.T) {
 	var calls atomic.Int32
-	c := newTestClient(t, CallerDebugAgent, func(w http.ResponseWriter, _ *http.Request) {
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		writeJSON(w, http.StatusServiceUnavailable, `{"error":{"code":"store_timeout","message":"slow","store":"opensearch"},"server_time":"2026-12-09T07:20:00.123Z"}`)
 	})
@@ -92,7 +114,7 @@ func TestGivesUpAfterOneRetry(t *testing.T) {
 
 func TestRetriesOnceOnATransportError(t *testing.T) {
 	var calls atomic.Int32
-	c := newTestClient(t, CallerDebugAgent, func(w http.ResponseWriter, _ *http.Request) {
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
 		if calls.Add(1) == 1 {
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err == nil {
@@ -113,12 +135,12 @@ func TestDoesNotRetryARefusal(t *testing.T) {
 		header string
 		check  func(error) bool
 	}{
-		{http.StatusTooManyRequests, "3", IsRateLimited},
+		{http.StatusTooManyRequests, "3", IsTooManyRequests},
 		{http.StatusBadRequest, "", func(err error) bool { return !IsUnavailable(err) }},
 		{http.StatusNotFound, "", IsNotFound},
 	} {
 		var calls atomic.Int32
-		c := newTestClient(t, CallerDebugAgent, func(w http.ResponseWriter, _ *http.Request) {
+		c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
 			calls.Add(1)
 			if tc.header != "" {
 				w.Header().Set("Retry-After", tc.header)
@@ -138,7 +160,7 @@ func TestDoesNotRetryARefusal(t *testing.T) {
 }
 
 func TestReadsTheKubeAPIServersStatus(t *testing.T) {
-	c := newTestClient(t, CallerDebugAgent, func(w http.ResponseWriter, _ *http.Request) {
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusForbidden, `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"services \"dataplane-api\" is forbidden","reason":"Forbidden","code":403}`)
 	})
 	_, err := c.GetRetention(context.Background())
@@ -160,16 +182,15 @@ func TestTimeout(t *testing.T) {
 	t.Cleanup(srv.Close)
 	defer close(release)
 
-	c, err := NewForConfig(&rest.Config{Host: srv.URL}, Options{Caller: CallerDebugAgent, Timeout: 50 * time.Millisecond})
-	require.NoError(t, err)
+	c := clientFor(t, srv.URL, Options{Caller: CallerAPIServer, Timeout: 50 * time.Millisecond})
 	begin := time.Now()
-	_, err = c.GetRetention(context.Background())
+	_, err := c.GetRetention(context.Background())
 	assert.True(t, IsUnavailable(err), "%v", err)
 	assert.Less(t, time.Since(begin), 5*time.Second, "the default timeout did not apply")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	c, _ = NewForConfig(&rest.Config{Host: srv.URL}, Options{Caller: CallerDebugAgent, Timeout: time.Hour})
+	c = clientFor(t, srv.URL, Options{Caller: CallerAPIServer, Timeout: time.Hour})
 	begin = time.Now()
 	_, err = c.GetRetention(ctx)
 	assert.Error(t, err)
@@ -185,7 +206,7 @@ func TestIsUnavailable(t *testing.T) {
 }
 
 func TestWorkloadKeysStayOneSegment(t *testing.T) {
-	c := newTestClient(t, CallerDebugAgent, func(w http.ResponseWriter, _ *http.Request) {
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("an invalid key was sent")
 	})
 	for _, key := range []string{"", ".", "..", "a/b", "../retention", "a?b"} {
@@ -194,26 +215,4 @@ func TestWorkloadKeysStayOneSegment(t *testing.T) {
 		_, err = c.ListWorkloadInstances(context.Background(), key)
 		assert.Error(t, err, key)
 	}
-}
-
-func TestGPUWindowIsBatched(t *testing.T) {
-	var sizes []int
-	c := newTestClient(t, CallerJobManager, func(w http.ResponseWriter, r *http.Request) {
-		var req GPUWindowRequest
-		require.NoError(t, decodeJSON(r, &req))
-		sizes = append(sizes, len(req.WorkloadUIDs))
-		writeJSON(w, http.StatusOK, `{"workloads":[{"uid":"`+req.WorkloadUIDs[0]+`","overall":{"max":1,"avg":1,"samples":1,"expected_samples":30},"nodes":[]}],"server_time":"2026-12-09T07:20:00.123Z"}`)
-	})
-	uids := make([]string, 2*GPUWindowBatchSize+1)
-	for i := range uids {
-		uids[i] = "u" + string(rune('a'+i%26))
-	}
-	got, err := c.GetWorkloadGPUWindow(context.Background(), uids, "30m", "1m")
-	require.NoError(t, err)
-	assert.Equal(t, []int{GPUWindowBatchSize, GPUWindowBatchSize, 1}, sizes)
-	assert.Len(t, got, 3)
-
-	got, err = c.GetWorkloadGPUWindow(context.Background(), nil, "30m", "1m")
-	require.NoError(t, err)
-	assert.Empty(t, got)
 }

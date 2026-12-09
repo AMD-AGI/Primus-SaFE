@@ -27,9 +27,8 @@ const ServerTimeHeader = "X-Dataplane-Server-Time"
 // Error codes of the error body.
 const (
 	CodeInvalidArgument  = "invalid_argument"
-	CodeInvalidCaller    = "invalid_caller"
 	CodeNotFound         = "not_found"
-	CodeRateLimited      = "rate_limited"
+	CodeOverloaded       = "overloaded"
 	CodeStoreUnavailable = "store_unavailable"
 	CodeStoreTimeout     = "store_timeout"
 	CodeInternal         = "internal"

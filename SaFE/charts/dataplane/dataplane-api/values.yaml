@@ -56,15 +56,10 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
-# Every caller gets a token bucket: its entry under callers, else default.
-rateLimit:
-  default:
-    rps: 20
-    burst: 40
-  callers:
-    debug-agent:
-      rps: 5
-      burst: 10
+# The most /dataplane/v1 requests a pod serves at once, whoever sends them; one more is answered 429
+# with Retry-After: 1. It protects the stores. Each caller is limited by the data plane
+# kube-apiserver's API Priority and Fairness, by its ServiceAccount, not here.
+maxInFlight: 64
 
 # Stores whose outage makes the pods unready. Empty keeps them ready, so a store that is down is
 # answered 503 naming the store; with a store listed, its outage leaves the service proxy without an
@@ -120,10 +115,6 @@ opensearch:
 victoriametrics:
   url: "http://vmselect-dataplane.primus-safe-dataplane.svc:8481/select/0/prometheus"
   timeout: 25s
-
-gpuWindow:
-  # Per-GPU utilization in percent, labelled node, gpu_id and workload_uid.
-  metric: "workload_amd_gpu_gfx_activity"
 
 # How long each data class is kept, as GET /retention reports it. Set these to what the stores do;
 # dataplane-api does not delete anything. Empty is kept until deleted.

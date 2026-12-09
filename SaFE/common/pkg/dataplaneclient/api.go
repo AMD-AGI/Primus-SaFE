@@ -15,33 +15,6 @@ import (
 	"time"
 )
 
-// GPUWindowBatchSize is the most workload uids dataplane-api takes in one window request.
-const GPUWindowBatchSize = 200
-
-// GPUWindow sends one window request of at most GPUWindowBatchSize uids.
-func (c *Client) GPUWindow(ctx context.Context, req GPUWindowRequest) (*GPUWindowResponse, error) {
-	out := &GPUWindowResponse{}
-	if err := c.call(ctx, http.MethodPost, "/workloads/gpu-utilization/window", nil, req, out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// GetWorkloadGPUWindow returns the GPU utilization of uids over window, sampled every step, in
-// requests of at most GPUWindowBatchSize uids. Workloads without data are absent. It is
-// robustclient's method of the same name over dataplane-api.
-func (c *Client) GetWorkloadGPUWindow(ctx context.Context, uids []string, window, step string) ([]WorkloadGPUWindow, error) {
-	var out []WorkloadGPUWindow
-	for start := 0; start < len(uids); start += GPUWindowBatchSize {
-		resp, err := c.GPUWindow(ctx, GPUWindowRequest{WorkloadUIDs: uids[start:min(start+GPUWindowBatchSize, len(uids))], Window: window, Step: step})
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, resp.Workloads...)
-	}
-	return out, nil
-}
-
 // ListWorkloads returns one page of workloads, newest first.
 func (c *Client) ListWorkloads(ctx context.Context, opts ListWorkloadsOptions) (*WorkloadList, error) {
 	q := url.Values{}

@@ -24,9 +24,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/rest"
-
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 )
 
 // contractDir is dataplane-api's own samples, which its handler tests answer: read in place so
@@ -58,10 +55,6 @@ func at(s string) time.Time {
 
 // contractCalls make the request of each sample through the typed method.
 var contractCalls = map[string]func(ctx context.Context, c *Client) (any, error){
-	"gpu_window": func(ctx context.Context, c *Client) (any, error) {
-		return c.GPUWindow(ctx, GPUWindowRequest{WorkloadUIDs: []string{"c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84", "9f2d6c31-7a4b-4c8e-b1d0-5e6f7a8b9c0d"},
-			Window: "30m", Step: "1m"})
-	},
 	"workloads_list": func(ctx context.Context, c *Client) (any, error) {
 		return c.ListWorkloads(ctx, ListWorkloadsOptions{Namespace: "team-a", Limit: 2})
 	},
@@ -89,7 +82,7 @@ var contractCalls = map[string]func(ctx context.Context, c *Client) (any, error)
 		return c.SearchLogs(ctx, LogSearchRequest{Kind: "audit", Start: at("2026-12-09T00:00:00Z"), End: at("2026-12-09T01:00:00Z"),
 			Body: json.RawMessage(`{"size":10}`)})
 	},
-	"error_rate_limited": func(ctx context.Context, c *Client) (any, error) {
+	"error_overloaded": func(ctx context.Context, c *Client) (any, error) {
 		return c.GetRetention(ctx)
 	},
 }
@@ -122,6 +115,8 @@ func TestContractSamples(t *testing.T) {
 				wantQuery, _ := url.ParseQuery(s.Request.Query)
 				assert.Equal(t, wantQuery, r.URL.Query())
 				assert.Equal(t, s.Request.Caller, r.Header.Get(CallerHeader))
+				_, sent := r.Header[http.CanonicalHeaderKey(CallerHeader)]
+				assert.Equal(t, s.Request.Caller != "", sent, "%s sent", CallerHeader)
 				body, _ := io.ReadAll(r.Body)
 				if len(s.Request.Body) > 0 {
 					assert.Equal(t, normalized(t, s.Request.Body), normalized(t, body), "request body")
@@ -134,13 +129,15 @@ func TestContractSamples(t *testing.T) {
 				writeJSON(w, s.Response.Status, string(s.Response.Body))
 			}))
 			defer srv.Close()
-			c, err := NewForConfig(&rest.Config{Host: srv.URL}, Options{Caller: s.Request.Caller})
-			require.NoError(t, err)
+			c := clientFor(t, srv.URL, Options{Caller: s.Request.Caller})
 
 			got, err := call(context.Background(), c)
 			if s.Response.Status >= 400 {
 				var e *Error
 				require.True(t, errors.As(err, &e), "error = %v, want an *Error", err)
+				if s.Response.Status < 500 {
+					assert.EqualValues(t, 1, calls.Load(), "a %d was retried", s.Response.Status)
+				}
 				assert.Equal(t, normalized(t, s.Response.Body), normalized(t, mustJSON(t, errorAsBody(e))))
 				if ra := s.Response.Headers["Retry-After"]; ra != "" {
 					assert.Equal(t, ra, strconv.Itoa(int(e.RetryAfter/time.Second)), "Retry-After")
@@ -156,25 +153,6 @@ func TestContractSamples(t *testing.T) {
 	for name := range contractCalls {
 		assert.True(t, seen[name], "no sample for %s", name)
 	}
-}
-
-// The existing callers decode the window with robustclient; the new answer must decode the same.
-func TestGPUWindowSampleDecodesWithRobustClient(t *testing.T) {
-	s := readSample(t, filepath.Join(contractDir, "gpu_window.json"))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, string(s.Response.Body))
-	}))
-	defer srv.Close()
-	rc := robustclient.NewClient(robustclient.ClientConfig{Timeout: 5 * time.Second, ServiceToken: func() string { return "" }})
-	rc.RegisterCluster("c1", srv.URL)
-	got, err := rc.ForCluster("c1").GetWorkloadGPUWindow(context.Background(), []string{"c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84"}, "30m", "1m")
-	require.NoError(t, err)
-	want := []robustclient.WorkloadGPUWindow{{
-		UID:     "c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84",
-		Overall: robustclient.GPUWindowOverall{Max: 50, Avg: 40, Samples: 2, ExpectedSamples: 30},
-		Nodes:   []robustclient.GPUWindowNode{{Node: "node-01", Max: 60, Samples: 2}, {Node: "node-02", Max: 40, Samples: 2}},
-	}}
-	assert.Equal(t, want, got)
 }
 
 func readSample(t *testing.T, file string) *contractSample {
@@ -199,10 +177,6 @@ func mustJSON(t *testing.T, v any) []byte {
 	b, err := json.Marshal(v)
 	require.NoError(t, err)
 	return b
-}
-
-func decodeJSON(r *http.Request, v any) error {
-	return json.NewDecoder(r.Body).Decode(v)
 }
 
 // normalized decodes JSON and rewrites every RFC 3339 time to one form, so "06:00:00.000Z" and

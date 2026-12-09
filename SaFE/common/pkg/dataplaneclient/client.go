@@ -4,7 +4,10 @@
  */
 
 // Package dataplaneclient reads a data plane cluster's dataplane-api through that cluster's
-// kube-apiserver service proxy, with the credentials of the rest.Config it is built from.
+// kube-apiserver service proxy. It sends with the REST client the management plane already holds
+// for the cluster, so the kube-apiserver authenticates the caller and its API Priority and
+// Fairness limits it by ServiceAccount. The SaFE apiserver calls dataplane-api, and so does the
+// DumpLog OpsJob to search logs.
 package dataplaneclient
 
 import (
@@ -18,7 +21,6 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
@@ -29,13 +31,14 @@ const (
 	// DefaultTimeout bounds a call whose context has no deadline.
 	DefaultTimeout = 30 * time.Second
 
-	// CallerHeader names the calling component; dataplane-api requires it.
+	// CallerHeader names the calling component. It is optional and only labels dataplane-api's
+	// access log and metrics.
 	CallerHeader = "X-Dataplane-Caller"
 	// APIPrefix is the path of the version this client speaks.
 	APIPrefix = "/dataplane/v1"
 )
 
-// Callers dataplane-api knows.
+// Callers dataplane-api labels by name; any other is counted as unknown.
 const (
 	CallerAPIServer       = "safe-apiserver"
 	CallerResourceManager = "safe-resource-manager"
@@ -43,8 +46,9 @@ const (
 	CallerDebugAgent      = "debug-agent"
 )
 
-// Options configure a Client. Caller is required.
+// Options configure a Client.
 type Options struct {
+	// Caller is sent in CallerHeader when set.
 	Caller string
 	// Namespace and Service ("<name>:<port name>") of dataplane-api; the defaults when empty.
 	Namespace string
@@ -60,13 +64,12 @@ type Client struct {
 	opts Options
 }
 
-// New returns a client sending through rc, a REST client of the cluster's core API group.
+// New returns a client sending through rc, the core API group REST client of the cluster's
+// client factory, factory.ClientSet().CoreV1().RESTClient(). Calls share its transport,
+// credentials and client-side rate limiter; the client builds no HTTP stack of its own.
 func New(rc rest.Interface, opts Options) (*Client, error) {
 	if rc == nil {
 		return nil, errors.New("dataplaneclient: no REST client")
-	}
-	if opts.Caller == "" {
-		return nil, errors.New("dataplaneclient: Options.Caller is required")
 	}
 	if opts.Namespace == "" {
 		opts.Namespace = DefaultNamespace
@@ -80,15 +83,6 @@ func New(rc rest.Interface, opts Options) (*Client, error) {
 	return &Client{rest: rc, opts: opts}, nil
 }
 
-// NewForConfig returns a client for the cluster cfg reaches.
-func NewForConfig(cfg *rest.Config, opts Options) (*Client, error) {
-	cs, err := kubernetes.NewForConfig(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("dataplaneclient: %w", err)
-	}
-	return New(cs.CoreV1().RESTClient(), opts)
-}
-
 // Error is an answer of dataplane-api, or of the kube-apiserver in front of it, that is not a
 // success. Store names the store that could not answer when dataplane-api says so.
 type Error struct {
@@ -97,7 +91,7 @@ type Error struct {
 	Message    string
 	Store      string
 	ServerTime time.Time
-	// RetryAfter is the wait a 429 asks for.
+	// RetryAfter is the wait the answer asks for, e.g. a 429's.
 	RetryAfter time.Duration
 }
 
@@ -119,8 +113,9 @@ func (e *Error) Error() string {
 // IsNotFound tells whether err is a 404.
 func IsNotFound(err error) bool { return statusOf(err) == http.StatusNotFound }
 
-// IsRateLimited tells whether err is a 429.
-func IsRateLimited(err error) bool { return statusOf(err) == http.StatusTooManyRequests }
+// IsTooManyRequests tells whether err is a 429: dataplane-api serving as many requests as it
+// takes, or the kube-apiserver's API Priority and Fairness refusing the caller. Neither is retried.
+func IsTooManyRequests(err error) bool { return statusOf(err) == http.StatusTooManyRequests }
 
 // IsUnavailable tells whether the data could not be read: a 5xx, a store that is down, or no
 // answer at all. It is false for a request the server refused (4xx) and for a cancelled call.
@@ -173,7 +168,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	for attempt := 0; attempt < 2; attempt++ {
 		var status int
 		data, status, err = c.once(ctx, method, path, query, payload)
-		if err == nil || ctx.Err() != nil || (status != 0 && status < 500) {
+		if !retriable(err, status) || ctx.Err() != nil {
 			break
 		}
 	}
@@ -189,13 +184,22 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	return nil
 }
 
-// once sends the request; status is 0 when no HTTP answer came back.
+// retriable tells whether a failed attempt is retried: no answer at all, or a 5xx. A 429 asks the
+// caller to back off, so it is not.
+func retriable(err error, status int) bool {
+	return err != nil && (status == 0 || status >= 500)
+}
+
+// once sends the request; status is 0 when no HTTP answer came back. client-go's own retries,
+// which would follow a 429's Retry-After, are off.
 func (c *Client) once(ctx context.Context, method, path string, query url.Values, payload []byte) ([]byte, int, error) {
 	req := c.rest.Verb(method).
 		AbsPath("/api/v1/namespaces", c.opts.Namespace, "services", c.opts.Service, "proxy", APIPrefix, path).
-		SetHeader(CallerHeader, c.opts.Caller).
 		SetHeader("Accept", "application/json").
 		MaxRetries(0)
+	if c.opts.Caller != "" {
+		req = req.SetHeader(CallerHeader, c.opts.Caller)
+	}
 	for k, vs := range query {
 		for _, v := range vs {
 			req = req.Param(k, v)

@@ -4,8 +4,10 @@
  */
 
 // Package api serves the read interface of the data plane under /dataplane/v1. It is reached
-// through the kube-apiserver service proxy, so it never redirects: a Location relative to this
-// server would point outside the proxy path.
+// through the kube-apiserver service proxy, which authenticates and authorizes every request, so
+// it never redirects: a Location relative to this server would point outside the proxy path.
+// The SaFE apiserver calls it, and the DumpLog OpsJob searches logs with it; Grafana's data
+// sources read the Prometheus routes.
 package api
 
 import (
@@ -27,13 +29,12 @@ const Prefix = "/dataplane/v1"
 
 // Config is what the handlers need from the service configuration.
 type Config struct {
-	RateLimits RateLimits
+	// MaxInFlight bounds the /dataplane/v1 requests served at once; one more is answered 429.
+	// DefaultMaxInFlight when 0.
+	MaxInFlight int
 	// MaxBodyBytes bounds a request body.
 	MaxBodyBytes int64
-	// GPUWindowMetric is the per-GPU utilization series, in percent and labelled node, gpu_id and
-	// workload_uid, that the GPU utilization window reads.
-	GPUWindowMetric string
-	Logs            LogsConfig
+	Logs         LogsConfig
 	// Retention is how long each data class is kept; 0 is until it is deleted.
 	Retention map[string]time.Duration
 	// RequiredStores fail /readyz while one of them does not answer. Empty keeps the pod ready
@@ -62,7 +63,7 @@ type API struct {
 	cfg      Config
 	stores   Stores
 	now      func() time.Time
-	limiter  *limiter
+	inFlight chan struct{}
 	metrics  *metrics
 	registry *prometheus.Registry
 	handler  http.Handler
@@ -80,14 +81,14 @@ func New(cfg Config, stores Stores, opts Options) *API {
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = 1 << 20
 	}
-	if cfg.GPUWindowMetric == "" {
-		cfg.GPUWindowMetric = DefaultGPUWindowMetric
+	if cfg.MaxInFlight <= 0 {
+		cfg.MaxInFlight = DefaultMaxInFlight
 	}
 	a := &API{
 		cfg:      cfg,
 		stores:   stores,
 		now:      opts.Now,
-		limiter:  newLimiter(cfg.RateLimits),
+		inFlight: make(chan struct{}, cfg.MaxInFlight),
 		metrics:  newMetrics(opts.Registry),
 		registry: opts.Registry,
 	}
@@ -101,7 +102,6 @@ func (a *API) routes() http.Handler {
 	mux := http.NewServeMux()
 	read := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, a.guard(h)) }
 
-	read("POST "+Prefix+"/workloads/gpu-utilization/window", a.handleGPUWindow)
 	read("GET "+Prefix+"/workloads", a.handleListWorkloads)
 	read("GET "+Prefix+"/workloads/{uid}", a.handleGetWorkload)
 	read("GET "+Prefix+"/workloads/{uid}/instances", a.handleWorkloadInstances)

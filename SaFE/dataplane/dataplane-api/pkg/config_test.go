@@ -39,8 +39,8 @@ func TestDefaults(t *testing.T) {
 		t.Errorf("write timeout %v does not outlast the store timeouts", cfg.Server.WriteTimeout.D())
 	}
 	a := cfg.apiConfig()
-	if a.RateLimits.Default.RPS != 20 || a.RateLimits.Callers[api.CallerDebugAgent].RPS != 5 {
-		t.Errorf("rate limits = %+v", a.RateLimits)
+	if a.MaxInFlight != 64 {
+		t.Errorf("max in flight = %d, want 64", a.MaxInFlight)
 	}
 	want := map[string]string{"container": "node-", "kernel": "dmesg-", "event": "k8s-event-", "service": "service-", "process": "process-events-"}
 	for kind, prefix := range want {
@@ -51,9 +51,6 @@ func TestDefaults(t *testing.T) {
 	if a.Logs.Kinds["process"].MaxRange != 14*24*time.Hour || a.Retention[api.ClassWorkloadRecords] != 0 {
 		t.Errorf("process max range %v, workload records retention %v", a.Logs.Kinds["process"].MaxRange, a.Retention[api.ClassWorkloadRecords])
 	}
-	if a.GPUWindowMetric != api.DefaultGPUWindowMetric {
-		t.Errorf("metric = %q", a.GPUWindowMetric)
-	}
 }
 
 func TestLoadConfig(t *testing.T) {
@@ -61,10 +58,7 @@ func TestLoadConfig(t *testing.T) {
 server:
   port: 9000
   write_timeout: 1m
-rate_limit:
-  default: {rps: 50, burst: 100}
-  callers:
-    grafana: {rps: 2, burst: 4}
+  max_in_flight: 16
 postgres:
   host: db.example
   timeout: 10s
@@ -87,8 +81,8 @@ readiness:
 	if cfg.Server.Port != 9000 || cfg.Server.WriteTimeout.D() != time.Minute || cfg.Postgres.Timeout.D() != 10*time.Second {
 		t.Errorf("server %+v postgres timeout %v", cfg.Server, cfg.Postgres.Timeout.D())
 	}
-	if a.RateLimits.Default.RPS != 50 || a.RateLimits.Callers["grafana"].Burst != 4 || a.RateLimits.Callers[api.CallerDebugAgent].RPS != 5 {
-		t.Errorf("rate limits = %+v", a.RateLimits)
+	if a.MaxInFlight != 16 {
+		t.Errorf("max in flight = %d, want 16", a.MaxInFlight)
 	}
 	if c := a.Logs.Kinds["container"]; c.Prefix != "fluentbit-" || c.MaxRange != 7*24*time.Hour || a.Logs.Kinds["kernel"].Prefix != "dmesg-" {
 		t.Errorf("indices = %+v", a.Logs.Kinds)
@@ -103,9 +97,8 @@ readiness:
 
 func TestLoadConfigRejects(t *testing.T) {
 	for _, tc := range []struct{ yaml, want string }{
-		{"gpu_window: {metric: 'x{a=\"b\"}'}", "not a metric name"},
-		{"rate_limit: {default: {rps: 0}}", "rps must be positive"},
-		{"rate_limit: {callers: {grafana: {rps: -1}}}", "grafana.rps"},
+		{"server: {max_in_flight: 0}", "max_in_flight must be positive"},
+		{"server: {max_in_flight: -1}", "max_in_flight must be positive"},
 		{"opensearch: {indices: {audit: {prefix: a-}}}", "not a log kind"},
 		{"retention: {forever: 1d}", "not a data class"},
 		{"readiness: {required_stores: [mysql]}", "not a store"},

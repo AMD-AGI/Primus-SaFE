@@ -4,7 +4,7 @@
     "method": "GET",
     "path": "/dataplane/v1/workloads",
     "query": "limit=2&namespace=team-a",
-    "caller": "debug-agent"
+    "caller": "safe-apiserver"
   },
   "response": {
     "status": 200,
