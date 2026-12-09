@@ -340,6 +340,42 @@ func TestExternalNodeReportVKWithoutCRIgnoresOtherNodes(t *testing.T) {
 	require.Equal(t, float64(2), mismatchCount(t, cluster, rmmetrics.MismatchVKWithoutCR))
 }
 
+// Only a virtual kubelet that is not being deleted counts as present. The orphan pass still keeps
+// those SaFE Nodes, since a node of their name exists.
+func TestExternalNodeReportCRWithoutVKNeedsLiveVirtualKubelet(t *testing.T) {
+	const cluster = "cluster-cr-counterpart"
+	lostLabels := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Name:   "node-2",
+		Labels: map[string]string{v1.VirtualKubeletTypeLabelKey: v1.VirtualKubeletTypeLabelValue},
+	}}
+	deleting := testVirtualKubelet("node-4", "team-a")
+	deleting.DeletionTimestamp = &metav1.Time{Time: reportNow}
+	deleting.Finalizers = []string{"test/hold"}
+	e, _ := newExternalNodeReporterForTest(t, cluster,
+		[]*corev1.Node{
+			testVirtualKubelet("node-1", "team-a"),
+			lostLabels,
+			{ObjectMeta: metav1.ObjectMeta{Name: "node-3"}},
+			deleting,
+		},
+		externalTestWorkspace("team-a", cluster),
+		testExternalAdminNode("node-1", cluster, "team-a", time.Hour),
+		testExternalAdminNode("node-2", cluster, "team-a", time.Hour),
+		testExternalAdminNode("node-3", cluster, "team-a", time.Hour),
+		testExternalAdminNode("node-4", cluster, "team-a", time.Hour))
+
+	e.runOnce(context.Background())
+	e.now = func() time.Time { return reportNow.Add(externalNodeMismatchSettle) }
+	e.runOnce(context.Background())
+	require.Equal(t, float64(3), mismatchCount(t, cluster, rmmetrics.MismatchCRWithoutVK))
+
+	require.NoError(t, e.r.gcOrphanedExternalAdminNodes(context.Background(), cluster))
+	for _, name := range []string{"node-1", "node-2", "node-3", "node-4"} {
+		require.NoError(t, e.r.Get(context.Background(), client.ObjectKey{Name: name}, &v1.Node{}),
+			"%s should be kept", name)
+	}
+}
+
 func TestExternalNodeReportCRWithoutVKSettles(t *testing.T) {
 	const cluster = "cluster-cr-without-vk"
 	e, _ := newExternalNodeReporterForTest(t, cluster,

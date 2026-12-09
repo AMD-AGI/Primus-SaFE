@@ -408,13 +408,15 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 			admins[adminNodes[i].Name] = true
 		}
 	}
+	// Stricter than the orphan pass, which deletes a SaFE Node only once no node of its name
+	// exists: a node of that name that is not a live virtual kubelet is counted here and kept there.
 	present := make(map[string]bool, len(k8sNodes))
 	vkWithoutCR := 0
 	for _, node := range k8sNodes {
-		present[node.Name] = true
 		if !isVirtualKubeletNode(node) || !node.GetDeletionTimestamp().IsZero() {
 			continue
 		}
+		present[node.Name] = true
 		ws := found[v1.ExternalWorkspaceIDFromLabels(node.Labels)]
 		if ws == nil {
 			continue
