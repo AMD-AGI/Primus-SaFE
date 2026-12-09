@@ -1,0 +1,6 @@
+# A service that helm deploys but that never becomes ready: its Deployment's readiness probe never passes.
+apiVersion: v2
+name: notready
+description: AddonSuite e2e service whose Deployment never becomes ready
+type: application
+version: 0.0.0
