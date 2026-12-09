@@ -178,9 +178,10 @@ func (h *Handler) HandleRemoteWrite(w http.ResponseWriter, r *http.Request) {
 // HandleStats returns handler statistics.
 func (h *Handler) HandleStats(w http.ResponseWriter, r *http.Request) {
 	stats := h.cache.Stats()
-	fmt.Fprintf(w, "received_total: %d\nrelabeled_total: %d\nforwarded_total: %d\ncache_pods: %d\ncache_uids: %d\ncache_devices: %d\n",
+	fmt.Fprintf(w, "received_total: %d\nrelabeled_total: %d\nforwarded_total: %d\ncache_pods: %d\ncache_uids: %d\ncache_devices: %d\ncache_addresses: %d\ncache_jobs: %d\ncache_ambiguous_nodes: %d\n",
 		h.received.Load(), h.relabeled.Load(), h.forwarded.Load(),
-		stats["pod_workload"], stats["pod_uid_workload"], stats["node_device_workload"])
+		stats["pod_workload"], stats["pod_uid_workload"], stats["node_device_workload"],
+		stats["address_workload"], stats["job_workload"], stats["ambiguous_nodes"])
 }
 
 // relabel adds workload dimensions to time series that can be mapped to a workload.

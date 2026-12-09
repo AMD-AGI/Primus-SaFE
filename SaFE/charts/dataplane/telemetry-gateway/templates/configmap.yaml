@@ -58,11 +58,19 @@ data:
       enabled: {{ .Values.events.enabled }}
 
     cache:
-      refresh_interval: {{ .Values.cache.refreshInterval | quote }}
+      reconcile_interval: {{ .Values.cache.reconcileInterval | default "5m" | quote }}
+      poll_interval: {{ .Values.cache.pollInterval | default "30s" | quote }}
       {{- with .Values.cache.bindingQueryUrl }}
       binding_query_url: {{ . | quote }}
       binding_max_stale: {{ $.Values.cache.bindingMaxStale | default "10m" | quote }}
       {{- end }}
+
+    {{- $pods := .Values.pods | default dict }}
+    pods:
+      enabled: {{ $pods.enabled | default false }}
+      gpu_resource: {{ $pods.gpuResource | default "amd.com/gpu" | quote }}
+      workers: {{ $pods.workers | default 4 }}
+      reconcile_interval: {{ $pods.reconcileInterval | default "5m" | quote }}
 
     devices:
       enabled: {{ .Values.devices.enabled }}

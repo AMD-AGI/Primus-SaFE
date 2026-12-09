@@ -26,10 +26,13 @@ const (
 	bindingQueryTimeout    = 10 * time.Second
 )
 
-// BindingConfig points the cache at Autopilot's GPU-to-pod binding metric.
-// Autopilot is the allocator in SaFE clusters, so its binding is the ground
-// truth for which workload holds a GPU, ahead of what device-exporter infers
-// from containerd.
+// BindingConfig points the cache at one of Autopilot's device-to-pod binding
+// metrics, autopilot_gpu_pod_binding by default. Autopilot is the allocator in
+// SaFE clusters, so its binding is the ground truth for which workload holds a
+// GPU, ahead of what device-exporter infers from containerd. Another device
+// kind's binding, such as autopilot_nic_pod_binding, is one more BindingConfig
+// passed to EnableBindings with that metric and its labels: the overlay is
+// keyed by node and device address, which a NIC has as well.
 type BindingConfig struct {
 	// QueryURL is a Prometheus-compatible instant-query endpoint, e.g.
 	// http://vmselect:8481/select/0/prometheus/api/v1/query. Empty disables
@@ -98,8 +101,9 @@ type gpuBinding struct {
 	workloadUID string
 }
 
-// bindingSource queries the binding metric and keeps the last good result.
-// Only the refresh loop calls it, so it needs no lock.
+// bindingSource queries one binding metric and keeps the last good result.
+// Only the database loads call it, and they run one at a time, so it needs no
+// lock of its own.
 type bindingSource struct {
 	cfg    BindingConfig
 	client *http.Client
@@ -238,11 +242,12 @@ type bindingOverlay struct {
 	device  map[string]*WorkloadInfo // node + ":" + index
 }
 
-// buildBindingOverlay resolves each binding to a workload, by its workload uid
-// first and its pod uid second, and keys it by every address and index it
-// covers. gpuIndex (AddressKey -> GPU index) translates between the two, so a
-// binding that names only one still overrides an entry keyed by the other. It
-// also returns how many bindings resolved.
+// buildBindingOverlay resolves each binding to a workload, by its pod uid
+// first, whose index entry carries every ancestor of the pod, and its workload
+// uid second, and keys it by every address and index it covers. gpuIndex
+// (AddressKey -> GPU index) translates between the two, so a binding that
+// names only one still overrides an entry keyed by the other. It also returns
+// how many bindings resolved.
 func buildBindingOverlay(bindings []gpuBinding, byWorkload, byPod map[string]*WorkloadInfo, gpuIndex map[string]string) (bindingOverlay, int) {
 	o := bindingOverlay{address: map[string]*WorkloadInfo{}, device: map[string]*WorkloadInfo{}}
 	indexAddrs := map[string][]string{} // node:index -> addresses
@@ -256,9 +261,9 @@ func buildBindingOverlay(bindings []gpuBinding, byWorkload, byPod map[string]*Wo
 
 	used := 0
 	for _, b := range bindings {
-		info := byWorkload[b.workloadUID]
+		info := byPod[b.podUID]
 		if info == nil {
-			info = byPod[b.podUID]
+			info = byWorkload[b.workloadUID]
 		}
 		if info == nil {
 			continue

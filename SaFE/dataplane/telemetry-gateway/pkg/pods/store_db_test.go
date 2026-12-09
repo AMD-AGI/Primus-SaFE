@@ -1,0 +1,245 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package pods
+
+import (
+	"context"
+	"database/sql"
+	"reflect"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/internal/dbtest"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/cache"
+)
+
+func exec(t *testing.T, db *sql.DB, stmts ...string) {
+	t.Helper()
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+}
+
+// pushSQL is the statement robust-api's /api/v1/workloads/sync writes SaFE's
+// push with (UpsertSyncedWorkload), for a versioned push.
+const pushSQL = `
+	INSERT INTO workload
+		(uid, infra_type, kind, name, namespace, parent_uid, root_uid,
+		 labels, annotations, origin, phase, gpu_request, created_at, end_at,
+		 sync_version, updated_at, deleted_at)
+	VALUES
+		($1, 'kubernetes', 'Workload', $2, $3, $4,
+		 COALESCE((SELECT COALESCE(NULLIF(root_uid, ''), uid) FROM workload WHERE uid = $4), $1),
+		 $5, NULL, 'primus-safe', $6, $7, NOW(), NULL, $8, NOW(), NULL)
+	ON CONFLICT (uid) DO UPDATE SET
+		kind         = 'Workload',
+		name         = COALESCE(NULLIF(EXCLUDED.name, ''), workload.name),
+		namespace    = COALESCE(NULLIF(EXCLUDED.namespace, ''), workload.namespace),
+		parent_uid   = COALESCE(NULLIF(EXCLUDED.parent_uid, ''), workload.parent_uid),
+		root_uid     = COALESCE(NULLIF(EXCLUDED.root_uid, ''), workload.root_uid, workload.uid),
+		labels       = COALESCE(EXCLUDED.labels, workload.labels),
+		origin       = EXCLUDED.origin,
+		phase        = EXCLUDED.phase,
+		gpu_request  = EXCLUDED.gpu_request,
+		sync_version = GREATEST(workload.sync_version, EXCLUDED.sync_version),
+		deleted_at   = NULL,
+		updated_at   = NOW()
+	WHERE workload.sync_version < EXCLUDED.sync_version`
+
+type workloadRow struct {
+	Kind, Name, Namespace, Parent, Root, User, Labels, Phase, Origin string
+	GPURequest, SyncVersion                                          int
+}
+
+func readWorkload(t *testing.T, db *sql.DB, uid string) workloadRow {
+	t.Helper()
+	var r workloadRow
+	if err := db.QueryRow(`
+		SELECT COALESCE(kind,''), COALESCE(name,''), COALESCE(namespace,''), COALESCE(parent_uid,''), COALESCE(root_uid,''),
+		       COALESCE(user_name,''), COALESCE(labels::text,''), phase, origin, gpu_request, sync_version
+		FROM workload WHERE uid = $1`, uid).Scan(&r.Kind, &r.Name, &r.Namespace, &r.Parent, &r.Root, &r.User,
+		&r.Labels, &r.Phase, &r.Origin, &r.GPURequest, &r.SyncVersion); err != nil {
+		t.Fatalf("read workload %s: %v", uid, err)
+	}
+	return r
+}
+
+func references(t *testing.T, db *sql.DB, podUID string) []string {
+	t.Helper()
+	rows, err := db.Query(`SELECT workload_uid FROM workload_instance_reference WHERE infra_type = 'kubernetes' AND instance_id = $1`, podUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, u)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// While SaFE's push still writes the workload row, what the Pod tells wins
+// and the push fills what the Pod lacks: the display name (in labels), the
+// requested GPUs and the phase. A push that writes its kind back is undone by
+// the next Pod write.
+func TestThePodWinsAndThePushFills(t *testing.T) {
+	db := dbtest.Open(t)
+	ctx := context.Background()
+	s := NewStore(db)
+	if _, err := db.Exec(pushSQL, "root-1", "campaign", "team-a", "", `{"primus-safe.display.name":"Campaign"}`, "Running", 0, 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(pushSQL, "wl-uid-1", "train-abc", "team-a", "root-1", `{"primus-safe.display.name":"Train"}`, "Running", 8, 5); err != nil {
+		t.Fatal(err)
+	}
+
+	d := Derive(safePod(), pytorchChain(), tGPU, now)
+	chain, err := s.Write(ctx, &d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chain) != 2 || chain[0].UID != "wl-uid-1" || chain[1].UID != "root-1" {
+		t.Fatalf("chain = %+v", chain)
+	}
+	got := readWorkload(t, db, "wl-uid-1")
+	want := workloadRow{Kind: "PyTorchJob", Name: "train-abc", Namespace: "team-a", Parent: "root-1", Root: "root-1", User: "alice",
+		Labels: `{"primus-safe.display.name": "Train"}`, Phase: "Running", Origin: "primus-safe", GPURequest: 8, SyncVersion: 5}
+	if got != want {
+		t.Errorf("workload after the Pod write = %+v\nwant %+v", got, want)
+	}
+	if owner := readWorkload(t, db, "pj-1"); owner.Kind != "PyTorchJob" || owner.Parent != "wl-uid-1" || owner.Root != "root-1" || owner.Namespace != "team-a" {
+		t.Errorf("owner = %+v", owner)
+	}
+	if refs := references(t, db, "pod-1"); !reflect.DeepEqual(refs, []string{"pj-1", "root-1", "wl-uid-1"}) {
+		t.Errorf("references = %v", refs)
+	}
+
+	// The next push writes its kind back; the next Pod write wins again and the
+	// push's newer GPU request stays.
+	if _, err := db.Exec(pushSQL, "wl-uid-1", "train-abc", "team-a", "root-1", `{"primus-safe.display.name":"Train v2"}`, "Running", 16, 6); err != nil {
+		t.Fatal(err)
+	}
+	if k := readWorkload(t, db, "wl-uid-1").Kind; k != "Workload" {
+		t.Fatalf("the push wrote kind %q", k)
+	}
+	if _, err := s.Write(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	got = readWorkload(t, db, "wl-uid-1")
+	if got.Kind != "PyTorchJob" || got.GPURequest != 16 || got.Labels != `{"primus-safe.display.name": "Train v2"}` {
+		t.Errorf("workload = %+v", got)
+	}
+
+	// The database's own reconcile attributes the Pod as the event did: to the
+	// root, with the workload and its owner as ancestors.
+	wc := cache.NewWorkloadCache(db, time.Hour)
+	ctxStart, cancel := context.WithCancel(ctx)
+	go wc.Start(ctxStart)
+	defer cancel()
+	deadline := time.Now().Add(10 * time.Second)
+	for wc.LookupByPodUID("pod-1") == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	info := wc.LookupByPodUID("pod-1")
+	if info == nil || info.WorkloadUID != "root-1" || info.WorkloadName != "campaign" {
+		t.Fatalf("info = %+v", info)
+	}
+	ancestors := append([]string{}, info.AncestorUIDs...)
+	sort.Strings(ancestors)
+	if !reflect.DeepEqual(ancestors, []string{"pj-1", "wl-uid-1"}) {
+		t.Errorf("ancestors = %v", ancestors)
+	}
+	if fromEvent := d.Info(chain); fromEvent.WorkloadUID != info.WorkloadUID || fromEvent.WorkloadName != info.WorkloadName {
+		t.Errorf("the event's info %+v differs from the database's %+v", fromEvent, info)
+	}
+}
+
+// A Pod whose workload SaFE has not pushed writes the row itself: its own root,
+// no parent, no labels and no GPU request until the push fills them.
+func TestThePodWritesAWorkloadThePushHasNot(t *testing.T) {
+	db := dbtest.Open(t)
+	ctx := context.Background()
+	pod := safePod()
+	pod.Labels[WorkspaceIDLabel] = "team-a"
+	pod.Labels[WorkloadKindLabel] = "UnifiedJob"
+	d := Derive(pod, pytorchChain(), tGPU, now)
+	if _, err := NewStore(db).Write(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	got := readWorkload(t, db, "wl-uid-1")
+	if got != (workloadRow{Kind: "UnifiedJob", Name: "train-abc", Namespace: "team-a", Root: "wl-uid-1", User: "alice"}) {
+		t.Errorf("workload = %+v", got)
+	}
+
+	var name, ns, kind, parent, user, image, state, nodes, ip, labels string
+	var gpus int
+	var start, created time.Time
+	var end sql.NullTime
+	if err := db.QueryRow(`
+		SELECT name, namespace, kind, parent_id, user_name, image, state, nodes, gpu_allocated, ip, labels->>'primus-safe.workload.uid',
+		       start_time, end_time, created_at
+		FROM workload_instances WHERE infra_type = 'kubernetes' AND instance_id = 'pod-1'`).Scan(
+		&name, &ns, &kind, &parent, &user, &image, &state, &nodes, &gpus, &ip, &labels, &start, &end, &created); err != nil {
+		t.Fatal(err)
+	}
+	if name != "train-abc-master-0" || ns != "team-a" || kind != "PyTorchJob" || parent != "pj-1" || user != "alice" ||
+		image != "train:2" || state != "RUNNING" || nodes != "node-a" || gpus != 8 || ip != "192.0.2.7" || labels != "wl-uid-1" ||
+		!start.Equal(t0.Add(time.Minute)) || end.Valid || !created.Equal(t0) {
+		t.Errorf("instance = %s %s %s %s %s %s %s %s %d %s %s %v %v %v", name, ns, kind, parent, user, image, state, nodes, gpus, ip, labels, start, end, created)
+	}
+
+	// The push fills the display name and the GPU request, and writes its kind.
+	if _, err := db.Exec(pushSQL, "wl-uid-1", "train-abc", "team-a", "", `{"primus-safe.display.name":"Train"}`, "Running", 8, 1); err != nil {
+		t.Fatal(err)
+	}
+	got = readWorkload(t, db, "wl-uid-1")
+	if got.GPURequest != 8 || got.Labels == "" || got.User != "alice" {
+		t.Errorf("after the push = %+v", got)
+	}
+
+	// The Pod ends: the instance keeps its end and exit code; a later close keeps them.
+	pod.Status.Phase = "Failed"
+	d = Derive(pod, pytorchChain(), tGPU, now)
+	if _, err := NewStore(db).Write(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewStore(db).Close(ctx, "pod-1", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT state, end_time FROM workload_instances WHERE instance_id = 'pod-1'`).Scan(&state, &end); err != nil {
+		t.Fatal(err)
+	}
+	if state != "FAILED" || !end.Valid || !end.Time.Equal(now) {
+		t.Errorf("state %s end %v, want FAILED at %v", state, end, now)
+	}
+}
+
+func TestCloseMissingClosesOnlySafePodsThatAreGone(t *testing.T) {
+	db := dbtest.Open(t)
+	exec(t, db, `INSERT INTO workload_instances (instance_id, infra_type, name, state, labels, updated_at) VALUES
+		('gone', 'kubernetes', 'a', 'RUNNING', '{"primus-safe.workload.id":"w"}', NOW() - INTERVAL '10 minutes'),
+		('live', 'kubernetes', 'b', 'RUNNING', '{"primus-safe.workload.id":"w"}', NOW() - INTERVAL '10 minutes'),
+		('fresh', 'kubernetes', 'c', 'PENDING', '{"primus-safe.workload.id":"w"}', NOW()),
+		('not-safe', 'kubernetes', 'd', 'RUNNING', '{"app":"x"}', NOW() - INTERVAL '10 minutes'),
+		('slurm', 'slurm', 'e', 'RUNNING', '{"primus-safe.workload.id":"w"}', NOW() - INTERVAL '10 minutes')`)
+	n, err := NewStore(db).CloseMissing(context.Background(), []string{"live"})
+	if err != nil || n != 1 {
+		t.Fatalf("closed %d, %v", n, err)
+	}
+	var state string
+	var end sql.NullTime
+	if err := db.QueryRow(`SELECT state, end_time FROM workload_instances WHERE instance_id = 'gone'`).Scan(&state, &end); err != nil || state != "COMPLETED" || !end.Valid {
+		t.Errorf("gone = %s %v, %v", state, end, err)
+	}
+}

@@ -108,6 +108,40 @@ logs:
 	}
 }
 
+// The chart's cache and pods blocks load as written; a config without them
+// keeps the 5-minute reconcile, the 30-second poll and the informer off.
+func TestCacheAndPodsConfig(t *testing.T) {
+	cfg, err := LoadConfig(writeConfig(t, `
+cache:
+  reconcile_interval: "5m"
+  poll_interval: "0s"
+  binding_query_url: "http://vmselect-dataplane.primus-safe-dataplane.svc:8481/select/0/prometheus/api/v1/query"
+pods:
+  enabled: true
+  gpu_resource: "amd.com/gpu"
+  workers: 2
+  reconcile_interval: "1m"
+`))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Cache.ReconcileInterval != 5*time.Minute || cfg.Cache.PollInterval != 0 || cfg.Cache.bindingConfig().QueryURL == "" {
+		t.Errorf("cache = %+v", cfg.Cache)
+	}
+	if o := cfg.Pods.options(); !cfg.Pods.Enabled || o.GPUResource != "amd.com/gpu" || o.Workers != 2 || o.ReconcileInterval != time.Minute {
+		t.Errorf("pods = %+v", cfg.Pods)
+	}
+
+	cfg, err = LoadConfig(writeConfig(t, "metrics:\n  enabled: true\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Cache.ReconcileInterval != 5*time.Minute || cfg.Cache.PollInterval != 30*time.Second || cfg.Pods.Enabled ||
+		cfg.Cache.BindingQueryURL != "" {
+		t.Errorf("defaults: cache %+v pods %+v", cfg.Cache, cfg.Pods)
+	}
+}
+
 // A token written inline would end up in the ConfigMap; it counts as unset,
 // which keeps the route off.
 func TestLogsStoreIgnoresInlineToken(t *testing.T) {

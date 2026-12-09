@@ -145,9 +145,59 @@ events:
 
 # Cache settings
 cache:
-  refreshInterval: "20s"
-  # Instant-query endpoint serving Autopilot's autopilot_gpu_pod_binding, e.g.
-  # http://vmselect:8481/select/0/prometheus/api/v1/query. Empty disables it.
-  bindingQueryUrl: ""
+  # How often the whole workload index is reread from the database. Pod events
+  # and device reports update it in between, so this only catches what an
+  # event missed.
+  reconcileInterval: "5m"
+  # How often what no event reports is reread: the Autopilot bindings and the
+  # Slurm/Spur jobs. "0s" leaves them to device reports and the reconcile.
+  pollInterval: "30s"
+  # Instant-query endpoint serving Autopilot's autopilot_gpu_pod_binding, which
+  # attributes the GPUs of Pods on virtual-kubelet nodes. Defaults to the data
+  # plane's own vmselect (the victoriametrics chart's VMCluster "dataplane").
+  # Only the GPU binding is read. Empty disables it.
+  bindingQueryUrl: "http://vmselect-dataplane.primus-safe-dataplane.svc:8481/select/0/prometheus/api/v1/query"
   # How long the last good binding result outlives failing queries.
   bindingMaxStale: "10m"
+
+# The Pod informer records the Pods SaFE dispatches (those labelled
+# primus-safe.workload.id) as their workload, instance and owner links in the
+# robust database, and keeps the attribution index up to date as Pod events
+# arrive. It replaces Robust's workload-manager for these tables.
+pods:
+  enabled: true
+  # The resource a Pod's GPUs are counted from.
+  gpuResource: "amd.com/gpu"
+  workers: 4
+  # How often every Pod is recorded again and the instances of Pods that are
+  # gone are closed.
+  reconcileInterval: "5m"
+
+rbac:
+  # A ClusterRole and binding for the Pod informer: list and watch on pods, and
+  # get on the kinds a Pod's owner chain goes through, read as metadata only.
+  create: true
+  # The owner kinds: what SaFE dispatches and what their controllers create
+  # between them and the Pods. An owner of a kind not listed ends the chain
+  # there, and the Pod is recorded with the kind of the highest owner known.
+  ownerResources:
+    - apiGroups: ["apps"]
+      resources: ["replicasets", "deployments", "statefulsets"]
+    - apiGroups: ["batch"]
+      resources: ["jobs", "cronjobs"]
+    - apiGroups: ["kubeflow.org"]
+      resources: ["pytorchjobs"]
+    - apiGroups: ["leaderworkerset.x-k8s.io"]
+      resources: ["leaderworkersets"]
+    - apiGroups: ["ray.io"]
+      resources: ["rayjobs", "rayclusters"]
+    - apiGroups: ["actions.github.com"]
+      resources: ["autoscalingrunnersets", "ephemeralrunnersets", "ephemeralrunners"]
+    - apiGroups: ["nvidia.com"]
+      resources: ["dynamographdeployments", "dynamocomponentdeployments"]
+    - apiGroups: ["infera.amd.com"] # an API group, not a host; internal-scan: allow
+      resources: ["inferadeployments"]
+    - apiGroups: ["agents.x-k8s.io"]
+      resources: ["sandboxes"]
+    - apiGroups: ["monarch.pytorch.org"]
+      resources: ["monarchmeshes"]
