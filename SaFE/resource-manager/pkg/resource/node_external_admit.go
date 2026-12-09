@@ -404,7 +404,9 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 	}
 	admins := make(map[string]bool, len(adminNodes))
 	for i := range adminNodes {
-		admins[adminNodes[i].Name] = true
+		if adminNodes[i].IsExternal() && adminNodes[i].GetSpecCluster() == cluster {
+			admins[adminNodes[i].Name] = true
+		}
 	}
 	present := make(map[string]bool, len(k8sNodes))
 	vkWithoutCR := 0

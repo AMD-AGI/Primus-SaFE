@@ -315,6 +315,31 @@ func TestExternalNodeReportVKWithoutCRSettles(t *testing.T) {
 	require.Equal(t, float64(2), mismatchCount(t, cluster, rmmetrics.MismatchVKWithoutCR))
 }
 
+// A virtual kubelet is matched only by an external SaFE Node of its own cluster.
+func TestExternalNodeReportVKWithoutCRIgnoresOtherNodes(t *testing.T) {
+	const cluster = "cluster-vk-counterpart"
+	native := &v1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-2", CreationTimestamp: metav1.NewTime(reportNow.Add(-time.Hour))},
+		Spec:       v1.NodeSpec{Cluster: pointer.String(cluster)},
+	}
+	e, _ := newExternalNodeReporterForTest(t, cluster,
+		[]*corev1.Node{
+			testVirtualKubelet("node-1", "team-a"),
+			testVirtualKubelet("node-2", "team-a"),
+			testVirtualKubelet("node-3", "team-a"),
+		},
+		externalTestWorkspace("team-a", cluster),
+		// Same name, another cluster.
+		testExternalAdminNode("node-1", "cluster-other", "team-a", time.Hour),
+		// Same name, not external.
+		native,
+		testExternalAdminNode("node-3", cluster, "team-a", time.Hour))
+
+	e.runOnce(context.Background())
+
+	require.Equal(t, float64(2), mismatchCount(t, cluster, rmmetrics.MismatchVKWithoutCR))
+}
+
 func TestExternalNodeReportCRWithoutVKSettles(t *testing.T) {
 	const cluster = "cluster-cr-without-vk"
 	e, _ := newExternalNodeReporterForTest(t, cluster,
