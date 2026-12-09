@@ -42,7 +42,6 @@ export interface MenuIcons {
   tools: IconSet
   llmGateway: IconSet
   monarch: IconSet
-  sandbox: IconSet
   modelOptimization: IconSet
 }
 
@@ -87,6 +86,5 @@ export const menuIcons: MenuIcons = {
   tools: createIconSet('skill'), // Using addons icons as placeholder
   llmGateway: createIconSet('apikey'), // Using apikey icons as placeholder
   monarch: createIconSet('monarch'),
-  sandbox: createIconSet('sandbox'),
   modelOptimization: createIconSet('optimization'),
 }

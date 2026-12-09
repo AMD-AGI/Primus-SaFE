@@ -61,7 +61,7 @@ export const KindPathMap: Record<WorkloadKind, `/${string}`> = {
   [WorkloadKind.UnifiedJob]: '/cicd',
   [WorkloadKind.TorchFT]: '/torchft',
   [WorkloadKind.RayJob]: '/rayjob',
-  [WorkloadKind.Sandbox]: '/sandbox-workload',
+  [WorkloadKind.Sandbox]: '/training',
   [WorkloadKind.DynamoDeployment]: '/dynamo',
   [WorkloadKind.InferaDeployment]: '/infera',
   [WorkloadKind.Atom]: '/atom',

@@ -262,11 +262,10 @@ const workloadPermissions = {
   canCICD: hasWorkloadScope('CICD'),
   canInfer: hasWorkloadScope('Infer'),
   canRay: hasWorkloadScope('Ray'),
-  canSandbox: hasWorkloadScope('Sandbox'),
 }
 
 // Destructure specific permission variables (maintain backward compatibility)
-const { canTrain, canAuthoring, canCICD, canInfer, canRay, canSandbox } = workloadPermissions
+const { canTrain, canAuthoring, canCICD, canInfer, canRay } = workloadPermissions
 
 // Menu config type definition
 interface MenuItem {
@@ -417,13 +416,6 @@ watchEffect(() => {
       tooltip: 'Authoring has been disabled by the administrator.',
       icon: menuIcons.authoring,
       dataTour: 'menu-authoring',
-    },
-    {
-      index: '/sandbox-workload',
-      name: 'Sandbox',
-      canAccess: canSandbox.value,
-      tooltip: 'Sandbox has been disabled by the administrator.',
-      icon: menuIcons.sandbox,
     },
     {
       index: '/cicd',
