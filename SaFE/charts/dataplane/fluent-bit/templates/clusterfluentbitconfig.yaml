@@ -14,3 +14,7 @@ spec:
   outputSelector:
     matchLabels:
       primus-safe.dataplane/fluentbit: "true"
+  # Parsers of the image (cri among them) stay; these are added.
+  parserSelector:
+    matchLabels:
+      primus-safe.dataplane/fluentbit: "true"

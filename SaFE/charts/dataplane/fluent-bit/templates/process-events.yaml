@@ -1,0 +1,126 @@
+{{- if .Values.inputs.processEvents.enabled }}
+{{- /*
+Tetragon's process events: the export file each agent writes on its node, one JSON record a line, into the daily
+indices process-events-YYYY.MM.DD that dataplane-api's kind=process search reads. A node without Tetragon has no
+file, and the input reads nothing there.
+*/}}
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterParser
+metadata:
+  name: tetragon-json
+  labels:
+    primus-safe.dataplane/fluentbit: "true"
+spec:
+  json:
+    # The record's own time, the node's clock, names the day's index.
+    timeKey: time
+    timeFormat: "%Y-%m-%dT%H:%M:%S.%LZ"
+    timeKeep: true
+---
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterInput
+metadata:
+  name: process-events
+  labels:
+    primus-safe.dataplane/fluentbit: "true"
+spec:
+  tail:
+    tag: process-events
+    path: {{ .Values.inputs.processEvents.path }}
+    parser: tetragon-json
+    db: /fluent-bit/tail/process-events.db
+    dbSync: Normal
+    memBufLimit: {{ .Values.inputs.processEvents.memBufLimit }}
+    skipLongLines: true
+    refreshIntervalSeconds: {{ .Values.inputs.containerLogs.refreshIntervalSeconds }}
+    disableInotifyWatcher: {{ .Values.inputs.containerLogs.disableInotifyWatcher }}
+---
+{{- /*
+node_labels is the node's labels on every record, about three quarters of it, and Tetragon 1.8.0 cannot drop it
+(its field filters do not reach the envelope). Pod labels are kept only for the ones that place a process in its
+workload, so that the labels of every pod do not become fields of the index. An exit record gets workload_id from
+its process's pod; a signal record's process is the sender, whose pod is not the workload that was signalled.
+*/}}
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterFilter
+metadata:
+  name: process-events
+  labels:
+    primus-safe.dataplane/fluentbit: "true"
+spec:
+  match: process-events
+  filters:
+    - lua:
+        call: process_event
+        code: |
+          local kept_labels = {
+            ["training.kubeflow.org/replica-type"] = true,
+            ["training.kubeflow.org/replica-index"] = true,
+            ["leaderworkerset.sigs.k8s.io/worker-index"] = true,
+            ["app.kubernetes.io/name"] = true,
+          }
+
+          local function trim_labels(pod)
+            local labels = pod["pod_labels"]
+            if type(labels) ~= "table" then
+              return nil
+            end
+            local kept, any = {}, false
+            for k, v in pairs(labels) do
+              if kept_labels[k] or string.sub(k, 1, 12) == "primus-safe." then
+                kept[k], any = v, true
+              end
+            end
+            pod["pod_labels"] = any and kept or nil
+            return labels["primus-safe.workload.id"]
+          end
+
+          function process_event(tag, timestamp, record)
+            record["node_labels"] = nil
+            for _, kind in ipairs({"process_exit", "process_tracepoint"}) do
+              local event = record[kind]
+              if type(event) == "table" then
+                for _, who in ipairs({"process", "parent"}) do
+                  local p = event[who]
+                  if type(p) == "table" and type(p["pod"]) == "table" then
+                    local id = trim_labels(p["pod"])
+                    if kind == "process_exit" and who == "process" and id then
+                      record["workload_id"] = id
+                    end
+                  end
+                end
+              end
+            end
+            return 2, timestamp, record
+          end
+---
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterOutput
+metadata:
+  name: opensearch-process-events
+  labels:
+    primus-safe.dataplane/fluentbit: "true"
+spec:
+  match: process-events
+  opensearch:
+    host: {{ .Values.opensearch.host }}
+    port: {{ .Values.opensearch.port }}
+    tls:
+      verify: {{ .Values.opensearch.tls.verify }}
+    logstashFormat: true
+    logstashPrefix: process-events
+    suppressTypeName: true
+    traceError: true
+    replaceDots: true
+    timeKeyNanos: true
+    httpUser:
+      valueFrom:
+        secretKeyRef:
+          name: {{ .Values.opensearch.adminSecretName }}
+          key: username
+    httpPassword:
+      valueFrom:
+        secretKeyRef:
+          name: {{ .Values.opensearch.adminSecretName }}
+          key: password
+{{- end }}

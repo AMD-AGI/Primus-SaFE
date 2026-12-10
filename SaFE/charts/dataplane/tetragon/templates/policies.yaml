@@ -1,0 +1,36 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.policies.configMapName }}
+  labels:
+    app.kubernetes.io/name: tetragon
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+data:
+  {{- if .Values.policies.fatalSignals }}
+  # The fields of signal_generate after the common ones: sig (4), errno (5) skipped, code (6), the target's pid
+  # (8) and the result (10): 0 delivered, 1 ignored, 2 already pending.
+  fatal-signals.yaml: |
+    apiVersion: cilium.io/v1alpha1
+    kind: TracingPolicy
+    metadata:
+      name: fatal-signals
+    spec:
+      tracepoints:
+        - subsystem: signal
+          event: signal_generate
+          args:
+            - index: 4
+              type: int
+            - index: 6
+              type: int
+            - index: 8
+              type: int
+            - index: 10
+              type: int
+          selectors:
+            - matchArgs:
+                - index: 0
+                  operator: InMap
+                  values: ["6", "7", "9", "11", "15"]
+  {{- end }}

@@ -1,0 +1,83 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+# The tracing policies, as TracingPolicy files the agent loads from tetragon.tp.d when it starts; a change
+# reaches the agents when their pods restart. Policies come from these files only: the TracingPolicy custom
+# resources are off, so nobody adds a probe to every node by writing an object.
+policies:
+  configMapName: tetragon-policies
+  # SIGABRT, SIGBUS, SIGKILL, SIGSEGV and SIGTERM, filtered in the kernel on the signal_generate tracepoint:
+  # sender, signal, si_code, the target's pid and the delivery result.
+  fatalSignals: true
+
+# Tetragon's own metrics, among them the events it lost or did not export.
+vmServiceScrape:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+
+tetragon:
+  nodeSelector: {}
+
+  extraVolumes:
+    - name: tracing-policies
+      configMap:
+        name: tetragon-policies
+
+  # No sidecar copying the events to the container's stdout: fluent-bit reads the export file, and the copy
+  # would also land every record, about 11 KB each, among the container logs.
+  export:
+    mode: ""
+
+  # Policies come from files, so neither the operator nor its CRDs are installed.
+  crds:
+    installMethod: none
+  tetragonOperator:
+    enabled: false
+    tracingPolicy:
+      enabled: false
+
+  tetragon:
+    extraVolumeMounts:
+      - name: tracing-policies
+        mountPath: /etc/tetragon/tetragon.tp.d
+        readOnly: true
+
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+
+    # fluent-bit ships the file; what stays on the node is a buffer for when OpenSearch is away.
+    exportFileMaxSizeMB: 100
+    exportFileMaxBackups: 5
+    # A cap over the whole export, so a workload that keeps failing a command cannot flood the logs store.
+    exportRateLimit: 3000
+
+    # What is exported, as tried on a GPU node of a test cluster (primus-debug #7):
+    # - the exit of a pod process that a signal ended, or that exited non-zero, except short tools whose
+    #   failures are routine (a failed grep, a git that finds nothing);
+    # - the five fatal signals, whoever sent them, container runtimes included.
+    exportAllowList: |-
+      {"event_set":["PROCESS_EXIT"],"pod_regex":[".+"],"cel_expression":["process_exit.signal != '' || (process_exit.status != uint(0) && !process_exit.process.binary.matches('(^|/)(git|grep|egrep|fgrep|sed|awk|gawk|mawk|cut|tr|head|tail|wc|sort|uniq|which|find|xargs|cat|ls|expr|stat|readlink|dirname|basename|id|uname|hostname|tput|nproc|getconf|pgrep|pidof|ps|date|test)$'))"]}
+      {"event_set":["PROCESS_TRACEPOINT"],"policy_names":["fatal-signals"]}
+    # Left out: kube-system's exits (kube-proxy's iptables checks exit 1 several times a second), apt's helpers,
+    # which apt ends with SIGINT, the signals udev sends to its own workers, and those of host processes
+    # Tetragon has no binary for.
+    exportDenyList: |-
+      {"health_check":true}
+      {"event_set":["PROCESS_EXIT"],"namespace":["kube-system"]}
+      {"event_set":["PROCESS_EXIT"],"binary_regex":["^/usr/lib/apt/methods/"]}
+      {"event_set":["PROCESS_TRACEPOINT"],"binary_regex":["(^|/)(udevadm|systemd-udevd)$"]}
+      {"event_set":["PROCESS_TRACEPOINT"],"cel_expression":["process_tracepoint.process.binary == '' && !has(process_tracepoint.process.pod)"]}
+    # Passwords, tokens and the credentials of URLs in process arguments.
+    redactionFilters: '{"redact": ["(?i)(?:password|passwd|token|secret|api[_-]?key)[=:\\s]+(\\S+)", "://[^:/@\\s]+:([^@/\\s]+)@"]}'
+
+    prometheus:
+      # binary and pod would make a series per process name and per pod.
+      metricsLabelFilter: "namespace,workload"
