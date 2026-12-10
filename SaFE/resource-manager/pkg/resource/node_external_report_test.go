@@ -376,6 +376,36 @@ func TestExternalNodeReportCRWithoutVKNeedsLiveVirtualKubelet(t *testing.T) {
 	}
 }
 
+// The orphan pass publishes the count the report would: it adds its orphans and keeps what the
+// report counted, so the series does not flip between the two writers.
+func TestGCOrphanedExternalAdminNodesKeepsReportedCount(t *testing.T) {
+	const cluster = "cluster-one-writer"
+	lostLabels := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Name:   "node-2",
+		Labels: map[string]string{v1.VirtualKubeletTypeLabelKey: v1.VirtualKubeletTypeLabelValue},
+	}}
+	e, _ := newExternalNodeReporterForTest(t, cluster,
+		[]*corev1.Node{testVirtualKubelet("node-1", "team-a"), lostLabels},
+		externalTestWorkspace("team-a", cluster),
+		testExternalAdminNode("node-1", cluster, "team-a", time.Hour),
+		testExternalAdminNode("node-2", cluster, "team-a", time.Hour))
+
+	e.runOnce(context.Background())
+	e.now = func() time.Time { return reportNow.Add(externalNodeMismatchSettle) }
+	e.runOnce(context.Background())
+	require.Equal(t, float64(1), mismatchCount(t, cluster, rmmetrics.MismatchCRWithoutVK))
+
+	require.NoError(t, e.r.gcOrphanedExternalAdminNodes(context.Background(), cluster))
+	require.Equal(t, float64(1), mismatchCount(t, cluster, rmmetrics.MismatchCRWithoutVK))
+
+	require.NoError(t, e.r.Create(context.Background(), testExternalAdminNode("node-3", cluster, "team-a", time.Hour)))
+	require.NoError(t, e.r.gcOrphanedExternalAdminNodes(context.Background(), cluster))
+	require.Equal(t, float64(2), mismatchCount(t, cluster, rmmetrics.MismatchCRWithoutVK))
+
+	e.runOnce(context.Background())
+	require.Equal(t, float64(1), mismatchCount(t, cluster, rmmetrics.MismatchCRWithoutVK))
+}
+
 func TestExternalNodeReportCRWithoutVKSettles(t *testing.T) {
 	const cluster = "cluster-cr-without-vk"
 	e, _ := newExternalNodeReporterForTest(t, cluster,

@@ -293,6 +293,8 @@ type externalNodeClusterState struct {
 	workspaces map[string]struct{}
 	// missingSince is when each SaFE Node was first seen without its virtual kubelet.
 	missingSince map[string]time.Time
+	// crWithoutVK are the SaFE Nodes the last count of cr_without_vk took in.
+	crWithoutVK map[string]struct{}
 }
 
 func newExternalNodeReporter(r *NodeK8sReconciler) *externalNodeReporter {
@@ -432,7 +434,7 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 		}
 	}
 	missingSince := map[string]time.Time{}
-	crWithoutVK := 0
+	crWithoutVK := map[string]struct{}{}
 	for i := range adminNodes {
 		admin := &adminNodes[i]
 		if !admin.IsExternal() || admin.GetSpecCluster() != cluster ||
@@ -448,17 +450,18 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 			since = created
 		}
 		if now.Sub(since) >= externalNodeMismatchSettle {
-			crWithoutVK++
+			crWithoutVK[admin.Name] = struct{}{}
 		}
 	}
 	state.missingSince = missingSince
+	state.crWithoutVK = crWithoutVK
 
 	for ws, nodes := range found {
 		rmmetrics.SetExternalNodes(cluster, ws, nodes.states)
 		rmmetrics.SetExternalNodeLeaseRemaining(cluster, ws, nodes.leaseMin, nodes.hasLease)
 	}
 	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchVKWithoutCR, vkWithoutCR)
-	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchCRWithoutVK, crWithoutVK)
+	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchCRWithoutVK, len(crWithoutVK))
 	for ws := range state.workspaces {
 		if _, ok := workspaces[ws]; !ok {
 			rmmetrics.DeleteExternalNodeWorkspaceSeries(cluster, ws)
@@ -467,21 +470,26 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 	state.workspaces = workspaces
 }
 
-// reportOrphanedAdminNodes publishes the SaFE Nodes the orphan pass found without their
-// virtual kubelet, before it deletes them. The pass runs once the node informer has synced, so
-// a SaFE Node older than the settle time counts at once; the next report sees them gone.
+// reportOrphanedAdminNodes adds the SaFE Nodes the orphan pass found without any node of their
+// name to the last count of cr_without_vk, before the pass deletes them. Every orphan is one the
+// report counts too, and the SaFE Nodes the pass keeps stay counted as the report left them, so
+// both writers publish one definition. The pass runs once the node informer has synced, so an
+// orphan older than the settle time counts at once; the next report sees them gone.
 func (e *externalNodeReporter) reportOrphanedAdminNodes(cluster string, orphans []*v1.Node) {
 	now := e.now()
-	n := 0
-	for _, admin := range orphans {
-		if now.Sub(admin.CreationTimestamp.Time) >= externalNodeMismatchSettle {
-			n++
-		}
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.state(cluster)
-	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchCRWithoutVK, n)
+	state := e.state(cluster)
+	counted := make(map[string]struct{}, len(state.crWithoutVK)+len(orphans))
+	for name := range state.crWithoutVK {
+		counted[name] = struct{}{}
+	}
+	for _, admin := range orphans {
+		if now.Sub(admin.CreationTimestamp.Time) >= externalNodeMismatchSettle {
+			counted[admin.Name] = struct{}{}
+		}
+	}
+	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchCRWithoutVK, len(counted))
 }
 
 // cachedK8sNodes returns the nodes of a cluster from its node informer cache, once the informer
