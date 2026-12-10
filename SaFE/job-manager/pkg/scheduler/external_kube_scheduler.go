@@ -94,8 +94,11 @@ func (r *SchedulerReconciler) ensureExternalSchedulerState(ctx context.Context,
 		PlacementMode:      v1.ExternalPlacementKubeScheduler,
 		DispatchGeneration: generation,
 	}
-	change := leaveExternalQueue(workload, current, state)
-	if err := r.patchExternalState(ctx, workload, state); err != nil {
+	change, err := r.patchExternalStateStaged(ctx, workload, state,
+		func(current, state *v1.WorkloadExternalExecution) jobutils.ExternalStageChange {
+			return leaveExternalQueue(workload, current, state)
+		})
+	if err != nil {
 		return nil, err
 	}
 	jobutils.ObserveExternalStageChange(workload, change)
@@ -176,27 +179,38 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	if outcome.condition != "" && outcome.condition != state.ProvisioningCondition {
 		updated := state.DeepCopy()
 		updated.ProvisioningCondition = outcome.condition
-		var change jobutils.ExternalStageChange
-		switch outcome.action {
-		case prAdmit:
-			change, _ = jobutils.AdvanceExternalStage(updated, v1.ExternalStageWaitingNode, "",
-				time.Now().UTC(), false)
-		case prWait:
-			jobutils.AdvanceExternalStage(updated, v1.ExternalStageProvisioning, outcome.waitReason,
-				time.Now().UTC(), false)
-		}
-		// The outcome is acted on only once it is recorded: a rebuild carries the
-		// condition forward and an admission ends the passes over the request, so an
-		// outcome acted on before its write would never be counted.
-		if patchErr := r.patchExternalState(ctx, workload, updated); patchErr != nil {
+		change, patchErr := r.patchExternalStateStaged(ctx, workload, updated,
+			func(current, state *v1.WorkloadExternalExecution) jobutils.ExternalStageChange {
+				jobutils.CopyExternalStage(state, current)
+				var change jobutils.ExternalStageChange
+				switch outcome.action {
+				case prAdmit:
+					change, _ = jobutils.AdvanceExternalStage(state, v1.ExternalStageWaitingNode, "",
+						time.Now().UTC(), false)
+				case prWait:
+					jobutils.AdvanceExternalStage(state, v1.ExternalStageProvisioning, outcome.waitReason,
+						time.Now().UTC(), false)
+				}
+				return change
+			})
+		switch {
+		case patchErr == nil:
+			state = updated
+			// The condition is recorded once per change, so each outcome of a request
+			// is counted once.
+			jmmetrics.IncExternalProvisioning(v1.GetClusterId(workload), workload.Spec.Workspace, outcome.result)
+			jobutils.ObserveExternalStageChange(workload, change)
+		case outcome.action == prWait:
+			// A wait is not acted on; the next pass records it, and the workload keeps
+			// showing why it waits.
+			klog.ErrorS(patchErr, "failed to record PR condition", "workload", workload.Name)
+		default:
+			// The outcome is acted on only once it is recorded: a rebuild carries the
+			// condition forward and an admission ends the passes over the request, so an
+			// outcome acted on before its write would never be counted.
 			klog.ErrorS(patchErr, "failed to record PR condition", "workload", workload.Name)
 			return false, "", patchErr
 		}
-		state = updated
-		// The condition is recorded once per change, so each outcome of a request
-		// is counted once.
-		jmmetrics.IncExternalProvisioning(v1.GetClusterId(workload), workload.Spec.Workspace, outcome.result)
-		jobutils.ObserveExternalStageChange(workload, change)
 	}
 
 	switch outcome.action {

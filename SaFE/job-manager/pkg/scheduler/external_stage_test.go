@@ -8,6 +8,7 @@ package scheduler
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -357,6 +358,83 @@ func TestGangOutcomeActedOnOnlyOnceRecorded(t *testing.T) {
 			t.Fatalf("admitted pass: ok=%v state=%+v, want waiting_node", ok, state)
 		}
 		jmmetrics.DeleteClusterSeries(cluster)
+	}
+}
+
+// A wait whose write fails is not acted on, so the pass goes on and the workload keeps
+// showing why it waits; the next pass records it.
+func TestGangWaitShownWhenItsWriteFails(t *testing.T) {
+	const cluster = "cluster-stage-wait-lost"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	failures := 0
+	g := newStageGang(t, cluster, failStatusPatches(&failures))
+	_, state := g.admit(t)
+	setPRConditions(t, g.dyn, "team-a", state.ProvisioningRequest,
+		map[string]interface{}{"type": "Provisioned", "status": "False", "reason": "CapacityUnavailable"})
+
+	failures = 1
+	stored := &v1.Workload{}
+	if err := g.cli.Get(context.Background(), client.ObjectKey{Name: g.w.Name}, stored); err != nil {
+		t.Fatal(err)
+	}
+	ok, reason, err := g.r.admitExternalViaScheduler(context.Background(), stored, g.ws)
+	if err != nil || ok || !strings.HasPrefix(reason, ExternalCapacityUnavailableReason) {
+		t.Fatalf("pass with a lost wait write: ok=%v reason=%q err=%v, want the wait reason", ok, reason, err)
+	}
+	if _, state = g.admit(t); state.StageReason != "CapacityUnavailable" {
+		t.Fatalf("next pass: %+v, want the wait recorded", state)
+	}
+}
+
+// A retried write of a stage move computes the move again from the fresh object: a stage
+// written in between, as queued by a pass that read a stale cache, is left once and the
+// stage the stale object showed is not observed again.
+func TestEnsureExternalSchedulerStateRetryRestagesFromFreshObject(t *testing.T) {
+	const cluster = "cluster-stage-stale"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	w := gpuWorkload()
+	v1.SetLabel(w, v1.ClusterIdLabel, cluster)
+	v1.SetLabel(w, v1.WorkloadDispatchCntLabel, "1")
+	running := metav1.NewTime(time.Now().Add(-30 * time.Minute))
+	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode: v1.ExternalPlacementKubeScheduler, DispatchGeneration: 1,
+		Stage: v1.ExternalStageRunning, StageSince: &running,
+	}
+	written := false
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).WithStatusSubresource(w).WithObjects(w).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+				patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if written {
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				}
+				written = true
+				current := &v1.Workload{}
+				if err := c.Get(ctx, client.ObjectKey{Name: obj.GetName()}, current); err != nil {
+					return err
+				}
+				queued := metav1.NewTime(time.Now().Add(-5 * time.Minute))
+				current.Status.ExternalExecution.Stage = v1.ExternalStageQueued
+				current.Status.ExternalExecution.StageSince = &queued
+				if err := c.Status().Update(ctx, current); err != nil {
+					return err
+				}
+				return apierrors.NewConflict(schema.GroupResource{Resource: "workloads"}, obj.GetName(), nil)
+			},
+		}).Build()
+	r := &SchedulerReconciler{Client: cli, dataPlaneDynamicOverride: stageDynamic()}
+
+	if _, err := r.ensureExternalSchedulerState(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	if state := storedState(t, cli, w.Name); state.DispatchGeneration != 2 || state.Stage != v1.ExternalStageWaitingNode {
+		t.Fatalf("state = %+v, want generation 2 in waiting_node", state)
+	}
+	if n, _ := stageObservations(t, cluster, w.Spec.Workspace, v1.ExternalStageRunning); n != 0 {
+		t.Fatalf("running observed %d times from the stale object, want 0", n)
+	}
+	if n, sum := stageObservations(t, cluster, w.Spec.Workspace, v1.ExternalStageQueued); n != 1 || sum < 290 || sum > 400 {
+		t.Fatalf("queued observations = %d (%vs), want one of about five minutes", n, sum)
 	}
 }
 

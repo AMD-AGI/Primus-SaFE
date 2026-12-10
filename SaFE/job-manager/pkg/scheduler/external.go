@@ -165,36 +165,60 @@ func (r *SchedulerReconciler) reconcileExternalRelease(ctx context.Context,
 // syncer wrote in between is not written back to an older one.
 func (r *SchedulerReconciler) patchExternalState(ctx context.Context, workload *v1.Workload,
 	state *v1.WorkloadExternalExecution) error {
-	keepStage := jobutils.SameExternalStage(workload.Status.ExternalExecution, state)
+	var restage externalRestage
+	if jobutils.SameExternalStage(workload.Status.ExternalExecution, state) {
+		restage = keepExternalStage
+	}
+	_, err := r.patchExternalStateStaged(ctx, workload, state, restage)
+	return err
+}
+
+// externalRestage sets the stage fields of state from current, the external state of the
+// object a write attempt is tested against, and returns the stage change it makes.
+type externalRestage func(current, state *v1.WorkloadExternalExecution) jobutils.ExternalStageChange
+
+func keepExternalStage(current, state *v1.WorkloadExternalExecution) jobutils.ExternalStageChange {
+	jobutils.CopyExternalStage(state, current)
+	return jobutils.ExternalStageChange{}
+}
+
+// patchExternalStateStaged is patchExternalState for a caller that moves the stage: restage
+// computes the move again on every attempt from the object the attempt is tested against,
+// so that a retry after a fresh Get neither writes back a stage computed from a stale
+// object nor reports the time spent in a stage that was already left. It returns the
+// change of the attempt that was written. A nil restage writes the stage of state as is.
+func (r *SchedulerReconciler) patchExternalStateStaged(ctx context.Context, workload *v1.Workload,
+	state *v1.WorkloadExternalExecution, restage externalRestage) (jobutils.ExternalStageChange, error) {
 	var err error
 	for attempt := 0; attempt < externalStatePatchAttempts; attempt++ {
 		if attempt > 0 {
 			if getErr := r.Get(ctx, client.ObjectKey{Name: workload.Name}, workload); getErr != nil {
-				return getErr
+				return jobutils.ExternalStageChange{}, getErr
 			}
-			if keepStage {
-				jobutils.CopyExternalStage(state, workload.Status.ExternalExecution)
-			}
+		}
+		var change jobutils.ExternalStageChange
+		if restage != nil {
+			change = restage(workload.Status.ExternalExecution, state)
 		}
 		var raw []byte
 		raw, err = json.Marshal(externalStatePatch(workload, state))
 		if err != nil {
-			return err
+			return jobutils.ExternalStageChange{}, err
 		}
 		err = r.Status().Patch(ctx, workload, client.RawPatch(apitypes.JSONPatchType, raw))
 		if err == nil {
 			workload.Status.ExternalExecution = state
-			return nil
+			return change, nil
 		}
 		if !apierrors.IsConflict(err) && !apierrors.IsInvalid(err) {
 			klog.ErrorS(err, "failed to patch external execution state", "workload", workload.Name)
-			return err
+			return jobutils.ExternalStageChange{}, err
 		}
 		klog.V(2).InfoS("retrying external execution state patch",
 			"workload", workload.Name, "attempt", attempt+1, "err", err)
 	}
 	klog.ErrorS(err, "failed to patch external execution state", "workload", workload.Name)
-	return err
+	return jobutils.ExternalStageChange{}, err
 }
 
 // externalStatePatch builds the JSON patch for patchExternalState. A workload whose status
