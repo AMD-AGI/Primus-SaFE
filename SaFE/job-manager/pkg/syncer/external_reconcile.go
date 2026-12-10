@@ -197,12 +197,14 @@ type workloadView struct {
 }
 
 // timeoutEnd returns when the timeout of the workload ends, and false when
-// its timeout does not run: it has no timeout or no start time.
-func (v *workloadView) timeoutEnd() (time.Time, bool) {
+// its timeout does not run at now: it has no timeout or no start time, or it
+// has already ended and waits for the TTL controller to stop the workload.
+func (v *workloadView) timeoutEnd(now time.Time) (time.Time, bool) {
 	if v.timeout <= 0 || v.startTime.IsZero() {
 		return time.Time{}, false
 	}
-	return v.startTime.Add(v.timeout), true
+	end := v.startTime.Add(v.timeout)
+	return end, end.After(now)
 }
 
 // ofEarlierDispatch reports whether a pod was made by an earlier dispatch of
@@ -753,7 +755,7 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 		// A dispatched workload waits while none of its unfinished pods has a
 		// node: a pod waits for one, or there is no pod yet. One whose pods have
 		// all ended is finishing, not waiting.
-		if end, ok := view.timeoutEnd(); ok {
+		if end, ok := view.timeoutEnd(now); ok {
 			if !view.dispatched || !bound[workloadId] && (waitsForNode[workloadId] || !hasPod[workloadId]) {
 				ws.TimeoutWhileWaiting++
 			}

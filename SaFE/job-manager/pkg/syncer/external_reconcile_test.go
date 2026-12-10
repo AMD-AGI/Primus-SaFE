@@ -629,7 +629,8 @@ func queued(w *v1.Workload) *v1.Workload {
 // unfinished pod on a node: a pod waits for one, or there is no pod yet. Pods
 // of an earlier dispatch are not taken into account. A workload without a
 // timeout, or whose timeout has not started, counts in neither; a node with no
-// lease, or one that does not parse, gives none.
+// lease, or one that does not parse, gives none; nor does a workload whose
+// timeout has already passed.
 func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 	const cluster = "cluster-timeout"
 	jmmetrics.DeleteExternalReconcileSeries(cluster)
@@ -658,6 +659,8 @@ func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 			queued(timedWorkload("w-requeued-stale", cluster, timeout, started)),
 			withDispatchCount(2, timedWorkload("w-redispatched", cluster, timeout, started)),
 			withDispatchCount(1, timedWorkload("w-dispatching", cluster, timeout, started)),
+			queued(timedWorkload("w-elapsed-queued", cluster, timeout, reconcileT0.Add(-3*time.Hour))),
+			timedWorkload("w-elapsed-on-node", cluster, timeout, reconcileT0.Add(-3*time.Hour)),
 		},
 		leasedNode("vk-short", "team-a", map[string]string{v1.ExternalLeaseEndLabel: leaseAt(10 * time.Minute)}),
 		leasedNode("vk-long", "team-a", map[string]string{v1.ExternalLeaseEndLabel: leaseAt(10 * time.Hour)}),
@@ -666,6 +669,7 @@ func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 			v1.ExternalLeaseEndLabel: leaseAt(10 * time.Hour), v1.ExternalLeaseEndLabelLegacy: leaseAt(10 * time.Minute)}),
 		leasedNode("vk-unparsable", "team-a", map[string]string{v1.ExternalLeaseEndLabel: "soon"}),
 		leasedNode("vk-unlabelled", "team-a", nil),
+		leasedNode("vk-expired", "team-a", map[string]string{v1.ExternalLeaseEndLabel: leaseAt(-2 * time.Hour)}),
 		dataPod("pod-short", "team-a", "w-short", corev1.PodRunning, onNode("vk-short")),
 		dataPod("pod-long", "team-a", "w-long", corev1.PodRunning, onNode("vk-both")),
 		dataPod("pod-no-timeout", "team-a", "w-no-timeout", corev1.PodRunning, onNode("vk-short")),
@@ -686,6 +690,7 @@ func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 		dataPod("pod-requeued-stale", "team-a", "w-requeued-stale", corev1.PodRunning, onNode("vk-short")),
 		dataPod("pod-redispatched-old", "team-a", "w-redispatched", corev1.PodRunning, onNode("vk-short"), ofDispatch(1)),
 		dataPod("pod-dispatching", "team-a", "w-dispatching", corev1.PodRunning, onNode("vk-short"), ofDispatch(2)),
+		dataPod("pod-elapsed-on-node", "team-a", "w-elapsed-on-node", corev1.PodRunning, onNode("vk-expired")),
 	)
 	shortfall := func() float64 {
 		return gaugeValue(jmmetrics.ExternalWorkloadsLeaseShortfall, cluster, "team-a")
@@ -698,6 +703,7 @@ func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 	// is vk-short's in either order; vk-both reads the current label. The pods
 	// w-requeued-stale and w-redispatched left on vk-short are not where they
 	// run; the pod of w-dispatching, made before its dispatch was counted, is.
+	// w-elapsed-on-node and w-elapsed-queued are past their timeout.
 	assert.Equal(t, shortfall(), 5.0)
 	// w-requeued, w-requeued-stale, w-redispatched, w-no-node, w-no-pod and
 	// w-deleting-only; w-partial runs on a node while another pod waits for one.
