@@ -145,6 +145,15 @@ func TestPostgresFailuresThatAreNotTheStores(t *testing.T) {
 		t.Errorf("a caller that went away: %v, want a plain error", err)
 	}
 
+	mock.ExpectQuery("SELECT secret").WillReturnError(&pq.Error{Code: "42501", Message: "permission denied for table workload"})
+	err = pg.Do(context.Background(), func(ctx context.Context, db *sql.DB) error {
+		_, err := db.QueryContext(ctx, "SELECT secret")
+		return err
+	})
+	if !errors.As(err, &se) || se.Store != Postgres {
+		t.Errorf("SQLSTATE 42501: %v, want a postgres *Error, a store failure", err)
+	}
+
 	mock.ExpectQuery("SELECT 3").WillReturnRows(sqlmock.NewRows([]string{"x"}).AddRow(3))
 	if err := pg.Do(context.Background(), func(ctx context.Context, db *sql.DB) error {
 		var x int

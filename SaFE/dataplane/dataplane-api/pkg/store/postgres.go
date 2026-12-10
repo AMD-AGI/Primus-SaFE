@@ -15,6 +15,9 @@ import (
 	"github.com/lib/pq"
 )
 
+// insufficientPrivilege is SQLSTATE 42501.
+const insufficientPrivilege pq.ErrorCode = "42501"
+
 // PostgresDB is the robust database. A nil *PostgresDB is a store that is not configured.
 type PostgresDB struct {
 	db      *sql.DB
@@ -43,7 +46,7 @@ func NewPostgres(db *sql.DB, timeout time.Duration) *PostgresDB {
 // failure as the store's. A query cut by the timeout fails with the driver's cancellation error, so
 // the timeout is read off the context. A caller that went away and a query the database refuses as
 // malformed (SQLSTATE class 42, e.g. a missing column) are not the store failing, and come back as
-// they are.
+// they are; a refused privilege (42501) is, since a revoked grant or a wrong role is the store's.
 func (p *PostgresDB) Do(ctx context.Context, fn func(ctx context.Context, db *sql.DB) error) error {
 	if p == nil {
 		return &Error{Store: Postgres, Err: ErrNotConfigured}
@@ -61,7 +64,7 @@ func (p *PostgresDB) Do(ctx context.Context, fn func(ctx context.Context, db *sq
 		return err
 	}
 	var pqErr *pq.Error
-	if errors.As(err, &pqErr) && pqErr.Code.Class() == "42" {
+	if errors.As(err, &pqErr) && pqErr.Code.Class() == "42" && pqErr.Code != insufficientPrivilege {
 		return fmt.Errorf("postgres refused the query: %w", err)
 	}
 	return wrap(Postgres, err)

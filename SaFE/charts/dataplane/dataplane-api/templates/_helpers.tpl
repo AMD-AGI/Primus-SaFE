@@ -81,7 +81,9 @@ user, or the existing one.
 {{- define "dataplane-api.opensearchSecret" -}}
 {{- if .Values.opensearch.user.create }}
 {{- printf "%s-opensearch" (include "dataplane-api.fullname" .) }}
-{{- else }}
+{{- else if .Values.opensearch.existingSecret }}
 {{- .Values.opensearch.existingSecret }}
+{{- else if .Values.opensearch.url }}
+{{- fail "opensearch.user.create is false and opensearch.existingSecret is empty: dataplane-api would sign in to OpenSearch with no credentials" }}
 {{- end }}
 {{- end }}

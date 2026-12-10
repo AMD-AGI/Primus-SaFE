@@ -49,6 +49,72 @@ func TestCheckSearchBodyRefusesWhatReadsElsewhereOrRunsScripts(t *testing.T) {
 	}
 }
 
+func TestCheckSearchBodyAllowsOnlyTheListedQueryTypes(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"query":{"terms_set":{"f":{"terms":["a"],"minimum_should_match_script":{"source":"1"}}}}}`:   "scripts are not allowed",
+		`{"query":{"terms_set":{"f":{"terms":["a"],"minimum_should_match_field":"n"}}}}`:               "query type terms_set is not allowed",
+		`{"query":{"regexp":{"msg":{"value":"(.*a){20}","max_determinized_states":100000000}}}}`:       "the cost bound of a regular expression is not changed",
+		`{"query":{"query_string":{"query":"*a*","max_determinized_states":100000000}}}`:               "the cost bound of a regular expression is not changed",
+		`{"query":{"wildcard":{"msg":"*error"}}}`:                                                      "a pattern may not start with * or ?",
+		`{"query":{"wildcard":{"msg":{"value":"?rror"}}}}`:                                             "a pattern may not start with * or ?",
+		`{"query":{"wildcard":{"msg":{"wildcard":"*rror"}}}}`:                                          "a pattern may not start with * or ?",
+		`{"query":{"fuzzy":{"msg":"eror"}}}`:                                                           "query type fuzzy is not allowed",
+		`{"query":{"bool":{"must":[{"match_all":{}},{"function_score":{"query":{"match_all":{}}}}]}}}`: "body.query.bool.must[1]: query type function_score is not allowed",
+		`{"query":{"bool":{"filter":{"span_term":{"f":"x"}}}}}`:                                        "body.query.bool.filter: query type span_term is not allowed",
+		`{"query":{"nested":{"path":"p","query":{"simple_query_string":{"query":"*"}}}}}`:              "query type simple_query_string is not allowed",
+		`{"query":{"dis_max":{"queries":[{"distance_feature":{}}]}}}`:                                  "query type distance_feature is not allowed",
+		`{"query":{"boosting":{"positive":{"match_all":{}},"negative":{"geo_distance":{}}}}}`:          "query type geo_distance is not allowed",
+		`{"query":{"constant_score":{"filter":{"intervals":{}}}}}`:                                     "query type intervals is not allowed",
+		`{"query":{"bool":1}}`:                                             "body.query.bool must be an object",
+		`{"query":{"query_string":"x"}}`:                                   "body.query.query_string must be an object",
+		`{"query":{"wildcard":"x"}}`:                                       "body.query.wildcard must be an object",
+		`{"query":{"term":{"a":"b"},"match_all":{}}}`:                      "must be an object holding one query",
+		`{"query":[]}`:                                                     "must be an object holding one query",
+		`{"aggs":{"a":{"filter":{"fuzzy":{"f":"x"}}}}}`:                    "body.aggs.a.filter: query type fuzzy is not allowed",
+		`{"aggs":{"a":{"filters":{"filters":{"x":{"fuzzy":{"f":"x"}}}}}}}`: "body.aggs.a.filters.filters.x: query type fuzzy",
+		`{"aggs":{"a":{"filters":{"filters":[{"fuzzy":{"f":"x"}}]}}}}`:     "body.aggs.a.filters.filters[0]: query type fuzzy",
+		`{"aggs":{"a":{"filters":{"filters":1}}}}`:                         "filters must be an object or a list of queries",
+		`{"aggs":{"a":{"filters":1}}}`:                                     "body.aggs.a.filters must be an object",
+		`{"from":1,"size":9223372036854775807}`:                            "from + size must be between 0 and 10000",
+		`{"from":9223372036854775807,"size":1}`:                            "from + size must be between 0 and 10000",
+	} {
+		_, err := checkSearchBody([]byte(body), 0)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error %v, want %q", body, err, want)
+		}
+	}
+	deep := `{"query":` + strings.Repeat(`{"bool":{"must":`, 70) + `{"match_all":{}}` + strings.Repeat(`}}`, 70) + `}`
+	if err := checkQuery("body.query", mustDecode(t, deep)["query"], 0); err == nil || !strings.Contains(err.Error(), "nests deeper") {
+		t.Errorf("70 nested bools: %v", err)
+	}
+}
+
+func TestCheckSearchBodyAdmitsTheAllowedQueriesAndTurnsOffLeadingWildcards(t *testing.T) {
+	body := `{"query":{"bool":{"must":[{"match":{"log":"error"}},{"match_phrase":{"log":"out of memory"}}],
+		"should":{"multi_match":{"query":"x","fields":["a","b"]}},"must_not":[{"exists":{"field":"f"}}],
+		"filter":[{"range":{"@timestamp":{"gte":"now-1h"}}},{"prefix":{"pod":"train-"}},{"wildcard":{"pod":"train-*"}},
+		{"regexp":{"pod":"train-[0-9]+"}},{"ids":{"values":["1"]}},{"query_string":{"query":"error AND gpu"}},
+		{"nested":{"path":"p","query":{"term":{"p.a":1}}}},{"constant_score":{"filter":{"match_phrase_prefix":{"log":"cud"}}}},
+		{"dis_max":{"queries":[{"match_none":{}}]}},{"boosting":{"positive":{"match_all":{}},"negative":{"term":{"a":1}},"negative_boost":0.5}}]}},
+		"aggs":{"errors":{"filter":{"match":{"log":"error"}}},"split":{"filters":{"filters":{"gpu":{"match":{"log":"gpu"}}}}}}}`
+	out, err := checkSearchBody([]byte(body), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"query_string":{"allow_leading_wildcard":false,"query":"error AND gpu"}`) {
+		t.Errorf("query_string was not given allow_leading_wildcard false: %s", out)
+	}
+}
+
+func mustDecode(t *testing.T, s string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
 func TestCheckSearchBodyAdmitsLogQueriesAndSetsTheTimeout(t *testing.T) {
 	body := `{"query":{"bool":{"filter":[{"terms":{"kubernetes.pod_name.keyword":["a","b"]}},{"range":{"@timestamp":{"gte":"now-1h"}}}]}},
 		"sort":[{"@timestamp":"desc"}],"size":100,"from":0,"_source":["log"],"search_after":[1],"track_total_hits":true,"timeout":"1h",

@@ -26,6 +26,9 @@ spec:
       serviceAccountName: {{ include "dataplane-api.serviceAccountName" . }}
       # The service reads stores over the network only; it has no use for the API token.
       automountServiceAccountToken: false
+      # Above the request timeout and the 2s dataplane-api adds to it to drain, so a request in flight when the
+      # pod stops is still answered.
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:

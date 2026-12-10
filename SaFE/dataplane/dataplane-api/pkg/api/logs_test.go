@@ -148,13 +148,13 @@ func TestLogSearchRejectsBadRequests(t *testing.T) {
 }
 
 func TestLogSearchStoreAnswers(t *testing.T) {
-	req := `{"kind":"kernel","start":"2026-12-09T00:00:00Z","end":"2026-12-09T01:00:00Z","body":{"query":{"bogus":{}}}}`
+	req := `{"kind":"kernel","start":"2026-12-09T00:00:00Z","end":"2026-12-09T01:00:00Z","body":{"query":{"range":{"@timestamp":{"gte":"yesterday"}}}}}`
 	var calls []searchCall
 
-	bad := newOpenSearch(searchStore(t, http.StatusBadRequest, `{"error":{"type":"parsing_exception","reason":"unknown query [bogus]"},"status":400}`, &calls))
+	bad := newOpenSearch(searchStore(t, http.StatusBadRequest, `{"error":{"type":"parse_exception","reason":"failed to parse date field [yesterday]"},"status":400}`, &calls))
 	rec := send(t, newTestAPI(t, testConfig(), Stores{OpenSearch: bad}), http.MethodPost, "/dataplane/v1/logs/search", CallerDebugAgent, req)
 	e := wantError(t, rec, http.StatusBadRequest, CodeInvalidArgument, "opensearch")
-	if !strings.Contains(e["message"].(string), "unknown query [bogus]") {
+	if !strings.Contains(e["message"].(string), "failed to parse date field [yesterday]") {
 		t.Errorf("message = %v, want OpenSearch's reason", e["message"])
 	}
 

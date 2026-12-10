@@ -41,14 +41,34 @@ var searchAggTypes = map[string]bool{
 	"avg": true, "sum": true, "stats": true,
 }
 
-// searchForbiddenKeys may appear nowhere in the body: they run scripts or read documents of other indices.
+// searchForbiddenKeys may appear nowhere in the body: they run scripts, read documents of other indices, or lift the
+// bound on what a regular expression may cost. The query types are allowlisted too (searchCompoundQueries,
+// searchLeafQueries); this list is the second line, for scripts in sorts and in the parameters of an allowed type.
 var searchForbiddenKeys = map[string]string{
-	"script":           "scripts are not allowed",
-	"script_fields":    "scripts are not allowed",
-	"runtime_mappings": "runtime fields are not allowed",
-	"more_like_this":   "more_like_this reads other documents",
-	"percolate":        "percolate reads other documents",
-	"indexed_shape":    "an indexed shape reads other documents",
+	"script":                      "scripts are not allowed",
+	"script_fields":               "scripts are not allowed",
+	"minimum_should_match_script": "scripts are not allowed",
+	"runtime_mappings":            "runtime fields are not allowed",
+	"more_like_this":              "more_like_this reads other documents",
+	"percolate":                   "percolate reads other documents",
+	"indexed_shape":               "an indexed shape reads other documents",
+	"max_determinized_states":     "the cost bound of a regular expression is not changed",
+}
+
+// searchCompoundQueries are the query types that hold other queries, under the keys listed for each.
+var searchCompoundQueries = map[string][]string{
+	"bool":           {"must", "should", "filter", "must_not"},
+	"constant_score": {"filter"},
+	"dis_max":        {"queries"},
+	"boosting":       {"positive", "negative"},
+	"nested":         {"query"},
+}
+
+// searchLeafQueries are the other query types a log search may use: matching terms, text, ranges and patterns.
+var searchLeafQueries = map[string]bool{
+	"term": true, "terms": true, "match": true, "match_phrase": true, "match_phrase_prefix": true, "multi_match": true,
+	"range": true, "exists": true, "prefix": true, "wildcard": true, "regexp": true, "ids": true, "query_string": true,
+	"match_all": true, "match_none": true,
 }
 
 // checkSearchBody admits a _search body and returns it with OpenSearch's search timeout set to timeout, so a search
@@ -84,8 +104,14 @@ func checkSearchBody(raw []byte, timeout time.Duration) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if from < 0 || size < 0 || from+size > MaxSearchResults {
+	// Each is bounded first, so the sum cannot wrap.
+	if from < 0 || size < 0 || size > MaxSearchResults || from > MaxSearchResults-size {
 		return nil, invalidArgument("from + size must be between 0 and %d; page with search_after", MaxSearchResults)
+	}
+	if q, ok := body["query"]; ok {
+		if err := checkQuery("body.query", q, 0); err != nil {
+			return nil, err
+		}
 	}
 	for _, k := range []string{"aggs", "aggregations"} {
 		if aggs, ok := body[k]; ok {
@@ -177,11 +203,20 @@ func checkSearchAggs(path string, v any, depth int) error {
 				}
 			case k == "meta":
 			case searchAggTypes[k]:
-				if k == "terms" {
+				switch k {
+				case "terms":
 					if size, err := searchInt(body, "size", 10); err != nil {
 						return err
 					} else if size > MaxSearchAggSize {
 						return invalidArgument("%s.%s.terms.size must be at most %d", path, name, MaxSearchAggSize)
+					}
+				case "filter":
+					if err := checkQuery(path+"."+name+".filter", body, 0); err != nil {
+						return err
+					}
+				case "filters":
+					if err := checkFiltersAgg(path+"."+name+".filters", body); err != nil {
+						return err
 					}
 				}
 			default:
@@ -191,6 +226,116 @@ func checkSearchAggs(path string, v any, depth int) error {
 		}
 	}
 	return nil
+}
+
+// checkFiltersAgg checks the queries of a filters aggregation, named ({"filters": {"a": q}}) or not ([q, ...]).
+func checkFiltersAgg(path string, v any) error {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return invalidArgument("%s must be an object", path)
+	}
+	switch fs := m["filters"].(type) {
+	case map[string]any:
+		for name, q := range fs {
+			if err := checkQuery(path+".filters."+name, q, 0); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for i, q := range fs {
+			if err := checkQuery(fmt.Sprintf("%s.filters[%d]", path, i), q, 0); err != nil {
+				return err
+			}
+		}
+	default:
+		return invalidArgument("%s.filters must be an object or a list of queries", path)
+	}
+	return nil
+}
+
+// checkQuery admits a query whose every clause is one of the allowed types: the compound ones, whose inner queries
+// are checked the same way, and the leaf ones. It makes the pattern queries cheaper to run: query_string may not
+// start a term with a wildcard, and neither may a wildcard query.
+func checkQuery(path string, v any, depth int) error {
+	if depth > maxSearchNesting {
+		return invalidArgument("%s nests deeper than %d levels", path, maxSearchNesting)
+	}
+	clause, ok := v.(map[string]any)
+	if !ok || len(clause) != 1 {
+		return invalidArgument("%s must be an object holding one query", path)
+	}
+	for kind, body := range clause {
+		at := path + "." + kind
+		if inner, compound := searchCompoundQueries[kind]; compound {
+			b, ok := body.(map[string]any)
+			if !ok {
+				return invalidArgument("%s must be an object", at)
+			}
+			for _, key := range inner {
+				switch q := b[key].(type) {
+				case nil:
+				case []any:
+					for i, item := range q {
+						if err := checkQuery(fmt.Sprintf("%s.%s[%d]", at, key, i), item, depth+1); err != nil {
+							return err
+						}
+					}
+				default:
+					if err := checkQuery(at+"."+key, q, depth+1); err != nil {
+						return err
+					}
+				}
+			}
+			continue
+		}
+		if !searchLeafQueries[kind] {
+			return invalidArgument("%s: query type %s is not allowed; a log search may use %s", path, kind,
+				strings.Join(append(sortedKeys(searchLeafQueries), compoundQueryNames()...), ", "))
+		}
+		switch kind {
+		case "query_string":
+			b, ok := body.(map[string]any)
+			if !ok {
+				return invalidArgument("%s must be an object", at)
+			}
+			b["allow_leading_wildcard"] = false
+		case "wildcard":
+			if err := checkWildcard(at, body); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkWildcard refuses a wildcard pattern that starts with * or ?, which makes OpenSearch walk every term of the
+// field. The pattern is the field's value, or its value or wildcard parameter.
+func checkWildcard(path string, v any) error {
+	fields, ok := v.(map[string]any)
+	if !ok {
+		return invalidArgument("%s must be an object", path)
+	}
+	for field, spec := range fields {
+		patterns := []any{spec}
+		if m, ok := spec.(map[string]any); ok {
+			patterns = []any{m["value"], m["wildcard"]}
+		}
+		for _, p := range patterns {
+			if s, ok := p.(string); ok && (strings.HasPrefix(s, "*") || strings.HasPrefix(s, "?")) {
+				return invalidArgument("%s.%s: a pattern may not start with * or ?", path, field)
+			}
+		}
+	}
+	return nil
+}
+
+func compoundQueryNames() []string {
+	out := make([]string, 0, len(searchCompoundQueries))
+	for k := range searchCompoundQueries {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // searchInt reads an integer field of an object, or def when it is absent.

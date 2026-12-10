@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"k8s.io/klog/v2"
@@ -97,18 +98,32 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop drains the requests in flight and closes the stores.
+// Stop drains the requests in flight on both listeners at once, for as long as a request may take,
+// and closes the stores.
 func (s *Server) Stop() {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), s.drainTimeout())
 	defer cancel()
+	var wg sync.WaitGroup
 	for _, srv := range s.servers() {
-		if err := srv.Shutdown(ctx); err != nil {
-			klog.Warningf("shut down HTTP server on %s: %v", srv.Addr, err)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := srv.Shutdown(ctx); err != nil {
+				klog.Warningf("shut down HTTP server on %s: %v", srv.Addr, err)
+			}
+		}()
 	}
+	wg.Wait()
 	if err := s.stores.Postgres.Close(); err != nil {
 		klog.Warningf("close database: %v", err)
 	}
+}
+
+// drainTimeout is how long Stop waits for the requests in flight: the request timeout and a little
+// more, so a request that started just before is still answered. The pod's termination grace period
+// must be longer.
+func (s *Server) drainTimeout() time.Duration {
+	return s.cfg.Server.RequestTimeout.D() + 2*time.Second
 }
 
 func (s *Server) servers() []*http.Server {
