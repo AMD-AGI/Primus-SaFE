@@ -1,6 +1,12 @@
 import { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import { describe, expect, it } from 'vitest'
-import { NO_ACCESS_ERROR_CODE, isNoAccess, statusOf } from './httpStatus'
+import {
+  DATA_PLANE_SILENT_STATUSES,
+  NO_ACCESS_ERROR_CODE,
+  dataPlaneFailureOf,
+  isNoAccess,
+  statusOf,
+} from './httpStatus'
 
 // An error as axios raises it for a response with this status and body.
 const httpError = (status: number, data?: unknown) =>
@@ -57,6 +63,43 @@ describe('isNoAccess', () => {
     ['undefined', undefined],
   ])('is false for %s', (_label, error) => {
     expect(isNoAccess(error)).toBe(false)
+  })
+})
+
+describe('dataPlaneFailureOf', () => {
+  it.each([
+    [
+      '503 naming the store',
+      httpError(503, { errorCode: 'Primus.00052', errorMessage: 'down', store: 'opensearch' }),
+      { kind: 'unavailable', store: 'opensearch' },
+    ],
+    [
+      '503 from a gateway',
+      httpError(503, '<html>Service Unavailable</html>'),
+      { kind: 'unavailable' },
+    ],
+    [
+      '429 asking to wait',
+      httpError(429, { errorCode: 'Primus.00053', errorMessage: 'busy', retryAfter: 2 }),
+      { kind: 'busy', retryAfter: 2 },
+    ],
+    ['429 with no body', httpError(429), { kind: 'busy' }],
+  ])('classifies a %s', (_label, error, failure) => {
+    expect(dataPlaneFailureOf(error)).toEqual(failure)
+  })
+
+  // A silenced status the page cannot classify would fail with no message at all.
+  it.each(DATA_PLANE_SILENT_STATUSES)('classifies every silenced status (%i)', (status) => {
+    expect(dataPlaneFailureOf(httpError(status))).toBeDefined()
+  })
+
+  it.each([
+    ['500', httpError(500, { errorCode: 'Primus.00052', store: 'opensearch' })],
+    ['404', httpError(404)],
+    ['a network error', new AxiosError('Network Error', 'ERR_NETWORK')],
+    ['a string', 'Request failed.'],
+  ])('is undefined for %s', (_label, error) => {
+    expect(dataPlaneFailureOf(error)).toBeUndefined()
   })
 })
 

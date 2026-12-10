@@ -25,3 +25,60 @@ export const isNoAccess = (e: unknown): boolean => {
     (body as { errorCode?: unknown }).errorCode === NO_ACCESS_ERROR_CODE
   )
 }
+
+/**
+ * The statuses a read of a cluster's data plane answers when its data cannot be had right now:
+ * 503 when a store behind it is down (`Primus.00052`, with `store` naming it) and 429 when the
+ * cluster's read interface is at its limit (`Primus.00053`, with `retryAfter` in seconds). Pages
+ * show these in place, so their requests pass these as silentStatuses.
+ */
+export const DATA_PLANE_SILENT_STATUSES = [429, 503]
+
+export type DataPlaneFailure =
+  | { kind: 'unavailable'; store?: string }
+  | { kind: 'busy'; retryAfter?: number }
+
+/**
+ * Why a data-plane read failed, when the failure is one of DATA_PLANE_SILENT_STATUSES: a 503 is
+ * `unavailable` and a 429 is `busy`, carrying `store` or `retryAfter` when the body has them. A
+ * gateway's 503 has no such body and is still `unavailable`. Any other failure is undefined.
+ */
+export const dataPlaneFailureOf = (e: unknown): DataPlaneFailure | undefined => {
+  if (!axios.isAxiosError(e)) return undefined
+  const data: unknown = e.response?.data
+  const body = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {}
+  switch (e.response?.status) {
+    case 503:
+      return { kind: 'unavailable', store: typeof body.store === 'string' ? body.store : undefined }
+    case 429:
+      return {
+        kind: 'busy',
+        retryAfter: typeof body.retryAfter === 'number' ? body.retryAfter : undefined,
+      }
+    default:
+      return undefined
+  }
+}
+
+const STORE_NAMES: Record<string, string> = {
+  opensearch: 'log store (OpenSearch)',
+  victoriametrics: 'metrics store (VictoriaMetrics)',
+  postgres: 'database (PostgreSQL)',
+  'dataplane-api': 'data plane',
+}
+
+/** The title and sentence a page shows in place of data the data plane could not give. */
+export const describeDataPlaneFailure = (f: DataPlaneFailure) => {
+  if (f.kind === 'busy') {
+    const wait = f.retryAfter ? `in ${f.retryAfter} seconds` : 'shortly'
+    return {
+      title: 'Data plane busy',
+      detail: `The cluster's data plane is handling too many requests. Try again ${wait}.`,
+    }
+  }
+  const store = f.store ? (STORE_NAMES[f.store] ?? f.store) : 'data plane'
+  return {
+    title: 'Data unavailable',
+    detail: `The cluster's ${store} cannot be reached right now.`,
+  }
+}

@@ -19,7 +19,8 @@
         </el-link>
       </div>
     </div>
-    <WorkspaceUsagePanel :data="data" :loading="loading" :chart-height="240" />
+    <DataPlaneUnavailable v-if="failure" :failure="failure" @retry="load" />
+    <WorkspaceUsagePanel v-else :data="data" :loading="loading" :chart-height="240" />
   </section>
 </template>
 
@@ -27,10 +28,12 @@
 import { ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Right } from '@element-plus/icons-vue'
+import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
 import { getUsageWorkspace } from '@/services/usage'
 import type { GetUsageWorkspaceResp } from '@/services/usage/type'
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
+import { dataPlaneFailureOf, type DataPlaneFailure } from '@/utils/httpStatus'
 import UsageRangePicker from '../Usage/Components/UsageRangePicker.vue'
 import WorkspaceUsagePanel from '../Usage/Components/WorkspaceUsagePanel.vue'
 import { buildUsageQuery, rangeToQuery, type UsageRangeValue } from '../Usage/usageUtils'
@@ -45,12 +48,14 @@ const userStore = useUserStore()
 const range = ref<UsageRangeValue>({ key: '7d', custom: null })
 const data = ref<GetUsageWorkspaceResp | null>(null)
 const loading = ref(false)
+const failure = ref<DataPlaneFailure>()
 
 // Responses of an older request must not overwrite a newer one.
 let seq = 0
 
 async function load() {
   const id = store.currentWorkspaceId
+  failure.value = undefined
   if (!id) {
     data.value = null
     return
@@ -63,8 +68,11 @@ async function load() {
       limit: WORKLOAD_LIMIT,
     })
     if (mySeq === seq) data.value = res
-  } catch {
-    if (mySeq === seq) data.value = null
+  } catch (e) {
+    if (mySeq === seq) {
+      data.value = null
+      failure.value = dataPlaneFailureOf(e)
+    }
   } finally {
     if (mySeq === seq) loading.value = false
   }

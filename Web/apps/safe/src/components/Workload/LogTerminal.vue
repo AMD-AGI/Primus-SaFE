@@ -119,7 +119,13 @@
           </div>
         </el-col>
       </el-row>
-      <div class="log-terminal-wrapper mt-4">
+      <DataPlaneUnavailable
+        v-if="failure && !scrollRows.length"
+        class="mt-4"
+        :failure="failure"
+        @retry="doSearch"
+      />
+      <div v-else class="log-terminal-wrapper mt-4">
         <div class="log-terminal-toolbar">
           <el-switch v-model="wordWrap" size="small" active-text="Wrap" />
           <span v-if="pagination.total" class="term-stats">
@@ -137,6 +143,9 @@
             {{ displayOrder === 'asc' ? '── top ──' : '── end ──' }}
           </div>
           <div v-if="loadingMore" class="term-loading-bar">Loading...</div>
+          <div v-if="moreFailure && displayOrder === 'asc'" class="term-loading-bar">
+            {{ moreFailure }}. Scroll up to try again.
+          </div>
           <template v-for="row in scrollRows" :key="row.id">
             <div v-if="row._kind === 'header'" class="term-group-header">
               ━━━ host: {{ row.host }} │ pod: {{ row.pod_name }} │ dispatch: {{ row.count }} ━━━
@@ -151,6 +160,9 @@
               <span class="term-msg" v-html="highlightLog(row.log)"></span>
             </div>
           </template>
+          <div v-if="moreFailure && displayOrder !== 'asc'" class="term-loading-bar">
+            {{ moreFailure }}. Scroll down to try again.
+          </div>
         </div>
         <div
           class="log-terminal log-terminal--empty"
@@ -178,8 +190,10 @@
   <LogContextDialog
     :visible="ctxVisible"
     :loading="ctxLoading"
+    :failure="ctxFailure"
     :rows="ctxRows"
     @update:visible="(val) => (ctxVisible = val)"
+    @retry="retryContext"
     @closed="onCtxClosed"
   />
 </template>
@@ -188,8 +202,10 @@
 import { computed, nextTick, reactive, ref, toRef, watch } from 'vue'
 import { InfoFilled, Search, Download, Top, Bottom } from '@element-plus/icons-vue'
 import { useLogTable, type RowData } from '@/composables/useLogTable'
+import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
 import LogContextDialog from '@/components/Workload/LogContextDialog.vue'
 import { isLogDownloadEnabledForHost } from '@/utils'
+import { describeDataPlaneFailure } from '@/utils/httpStatus'
 
 const props = defineProps<{
   wlid: string
@@ -243,6 +259,7 @@ watch([nodeSearch, selectedGroup], () => {
 
 const {
   loading,
+  failure,
   rowData,
   searchParams,
   pagination,
@@ -255,8 +272,10 @@ const {
   downloadLogs,
   ctxVisible,
   ctxLoading,
+  ctxFailure,
   ctxRows,
   onFetchContext,
+  retryContext,
   onCtxClosed,
 } = useLogTable(
   props.wlid,
@@ -288,6 +307,10 @@ const loadedCount = computed(() =>
 )
 const initialLoading = computed(() => loading.value && !scrollRows.value.length)
 const loadingMore = computed(() => loading.value && scrollRows.value.length > 0)
+// A later page that failed keeps the rows already shown and says so where the page would go.
+const moreFailure = computed(() =>
+  failure.value && scrollRows.value.length ? describeDataPlaneFailure(failure.value).title : '',
+)
 
 const reverseWithinGroups = (rows: RowData[]): RowData[] => {
   const result: RowData[] = []

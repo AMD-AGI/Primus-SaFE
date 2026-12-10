@@ -9,6 +9,7 @@ import {
 } from '@/services/workload/index'
 import type { GetLogParams, LogTableRow } from '@/services'
 import { fmtTs } from '@/utils'
+import { dataPlaneFailureOf, type DataPlaneFailure } from '@/utils/httpStatus'
 
 export type RowData =
   | { _kind: 'header'; id: string; pod_name: string; host: string; count: number }
@@ -90,6 +91,7 @@ export function useLogTable(
 ) {
   // Log table data
   const loading = ref(false)
+  const failure = ref<DataPlaneFailure>()
   const rowData = ref<RowData[]>([])
   const searchParams = reactive({
     dateRange: '' as string | any[],
@@ -115,7 +117,9 @@ export function useLogTable(
   // Context dialog
   const ctxVisible = ref(false)
   const ctxLoading = ref(false)
+  const ctxFailure = ref<DataPlaneFailure>()
   const ctxRows = ref<LogContextRow[]>([])
+  let ctxLine: { id: string; ts: string; log: string } | undefined
 
   // Process logTable data and group
   const buildGroupedRows = (rows: LogTableRow[]): RowData[] => {
@@ -156,6 +160,7 @@ export function useLogTable(
   const getLogRowData = async (extraParams: Partial<GetLogParams> = {}) => {
     try {
       loading.value = true
+      failure.value = undefined
       const offset = (pagination.page - 1) * pagination.pageSize
       const limit = pagination.pageSize
       const [start, end] = searchParams.dateRange
@@ -178,7 +183,8 @@ export function useLogTable(
       rowData.value = buildGroupedRows(res?.rows)
       pagination.total = res?.total || 0
     } catch (err) {
-      if (err instanceof Error) throw err
+      failure.value = dataPlaneFailureOf(err)
+      if (!failure.value && err instanceof Error) throw err
     } finally {
       loading.value = false
     }
@@ -314,8 +320,10 @@ export function useLogTable(
     const selection = window.getSelection()?.toString()
     if (selection) return
 
+    ctxLine = { id, ts, log }
     ctxVisible.value = true
     ctxLoading.value = true
+    ctxFailure.value = undefined
     try {
       const res = await getLogContext(wlid, id, {
         limit: 100,
@@ -357,18 +365,27 @@ export function useLogTable(
           el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' })
         }
       })
+    } catch (err) {
+      ctxFailure.value = dataPlaneFailureOf(err)
+      if (!ctxFailure.value && err instanceof Error) throw err
     } finally {
       ctxLoading.value = false
     }
   }
 
+  const retryContext = () => {
+    if (ctxLine) onFetchContext(ctxLine.id, ctxLine.ts, ctxLine.log)
+  }
+
   const onCtxClosed = () => {
     ctxRows.value = []
+    ctxFailure.value = undefined
   }
 
   return {
     // Log table
     loading,
+    failure,
     rowData,
     searchParams,
     pagination,
@@ -387,8 +404,10 @@ export function useLogTable(
     // Context dialog
     ctxVisible,
     ctxLoading,
+    ctxFailure,
     ctxRows,
     onFetchContext,
+    retryContext,
     onCtxClosed,
   }
 }
