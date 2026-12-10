@@ -492,10 +492,12 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 }
 
 // reportOrphanedAdminNodes adds the SaFE Nodes the orphan pass found without any node of their
-// name to the last count of cr_without_vk, before the pass deletes them. Every orphan is one the
-// report counts too, and the SaFE Nodes the pass keeps stay counted as the report left them, so
-// both writers publish one definition. The pass runs once the node informer has synced, so an
-// orphan older than the settle time counts at once; the next report sees them gone.
+// name to the last count of cr_without_vk, before the pass deletes them. Every orphan lacks a
+// virtual kubelet as the report means it, and the SaFE Nodes the pass keeps stay counted as the
+// report left them. Only the settle time differs: the report waits until a SaFE Node has been
+// missing its virtual kubelet that long, while the pass, which cannot tell when the virtual
+// kubelet went, counts an orphan once the SaFE Node is that old. Such an orphan may count here
+// and never in the report, but the pass deletes it and the next report sees it gone.
 //
 // The last count can predate a rebuild of the informer, so of the SaFE Nodes it holds only those
 // the pass just found held by a node that is not a virtual kubelet (notVK) stay counted.
