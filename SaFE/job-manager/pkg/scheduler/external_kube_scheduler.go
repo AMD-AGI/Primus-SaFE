@@ -187,8 +187,14 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	if outcome.condition != "" && outcome.condition != state.ProvisioningCondition {
 		updated := state.DeepCopy()
 		updated.ProvisioningCondition = outcome.condition
-		change, _, patchErr := r.patchExternalStateStaged(ctx, workload, updated,
+		change, written, patchErr := r.patchExternalStateStaged(ctx, workload, updated,
 			func(current, state *v1.WorkloadExternalExecution) (jobutils.ExternalStageChange, bool) {
+				// A pass whose write the cache had not shown yet may have recorded the
+				// outcome already; it is counted once.
+				if current != nil && current.ProvisioningRequest == prName &&
+					current.ProvisioningCondition == outcome.condition {
+					return jobutils.ExternalStageChange{}, false
+				}
 				jobutils.CopyExternalStage(state, current)
 				var change jobutils.ExternalStageChange
 				switch outcome.action {
@@ -202,6 +208,8 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 				return change, true
 			})
 		switch {
+		case patchErr == nil && !written:
+			state = updated
 		case patchErr == nil:
 			state = updated
 			// The condition is recorded once per change, so each outcome of a request

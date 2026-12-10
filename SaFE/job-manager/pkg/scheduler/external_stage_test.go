@@ -497,6 +497,46 @@ func TestEnsureExternalSchedulerStateRetryKeepsStoredGeneration(t *testing.T) {
 	}
 }
 
+// An outcome that a pass read from a stale cache finds already recorded on its retry is not
+// counted again.
+func TestGangOutcomeFoundRecordedOnRetryCountedOnce(t *testing.T) {
+	const cluster = "cluster-stage-outcome-stale"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	armed := false
+	g := newStageGang(t, cluster, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+			patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if armed {
+				armed = false
+				return apierrors.NewConflict(schema.GroupResource{Resource: "workloads"}, obj.GetName(), nil)
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	_, state := g.admit(t)
+	stale := &v1.Workload{}
+	if err := g.cli.Get(context.Background(), client.ObjectKey{Name: g.w.Name}, stale); err != nil {
+		t.Fatal(err)
+	}
+	setPRConditions(t, g.dyn, "team-a", state.ProvisioningRequest,
+		map[string]interface{}{"type": "Provisioned", "status": "True", "reason": "Provisioned"})
+	if ok, _ := g.admit(t); !ok {
+		t.Fatal("not admitted once provisioned")
+	}
+	if got := provisioned(cluster, jmmetrics.ProvisioningProvisioned); got != 1 {
+		t.Fatalf("provisioned = %v after the first record, want 1", got)
+	}
+
+	armed = true
+	ok, _, err := g.r.admitExternalViaScheduler(context.Background(), stale, g.ws)
+	if err != nil || !ok {
+		t.Fatalf("pass from a stale object: ok=%v err=%v", ok, err)
+	}
+	if got := provisioned(cluster, jmmetrics.ProvisioningProvisioned); got != 1 {
+		t.Fatalf("provisioned = %v after a stale pass, want 1", got)
+	}
+}
+
 // A rebuilt request whose first observed outcome equals the earlier request's is counted:
 // the earlier request's condition is not taken as this one's.
 func TestGangRebuildCountsSameFirstOutcome(t *testing.T) {
