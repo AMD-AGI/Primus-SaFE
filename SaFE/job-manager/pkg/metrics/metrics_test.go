@@ -100,6 +100,17 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 	}
 }
 
+// The shortfall reads zero when the node list cannot be read, so its help must
+// point at the gauge that says so.
+func TestLeaseShortfallHelpNamesNodeListGauge(t *testing.T) {
+	ch := make(chan *prometheus.Desc, 1)
+	ExternalWorkloadsLeaseShortfall.Describe(ch)
+	if desc := (<-ch).String(); !strings.Contains(desc, "safe_external_reconcile_list_unavailable") ||
+		!strings.Contains(desc, ListNodes) {
+		t.Fatalf("help of the lease shortfall does not name the node list gauge: %s", desc)
+	}
+}
+
 func TestBoundedLabel(t *testing.T) {
 	b := newBoundedLabel(`^[A-Za-z][A-Za-z0-9]*$`, 3)
 	cases := []struct{ in, want string }{

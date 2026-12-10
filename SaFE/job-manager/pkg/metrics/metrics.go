@@ -242,12 +242,14 @@ var (
 		Help: "Seconds the longest idle virtual node of an external workspace has carried no workload pod.",
 	}, []string{"cluster", "workspace"})
 
-	// ExternalWorkloadsLeaseShortfall counts the workloads of an external
-	// workspace with a pod on a virtual node whose lease ends before the
-	// workload's timeout does.
+	// ExternalWorkloadsLeaseShortfall counts the dispatched workloads of an
+	// external workspace with a pod on a virtual node whose lease ends before
+	// the workload's timeout does. The leases come from the node list, so the
+	// gauge reads zero while that list is unavailable.
 	ExternalWorkloadsLeaseShortfall = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "safe_external_workloads_lease_shortfall",
-		Help: "Workloads of an external workspace whose remaining runtime exceeds the lease of a node they run on.",
+		Help: "Workloads of an external workspace whose remaining runtime exceeds the lease of a node they run on. " +
+			"Zero is not reliable while safe_external_reconcile_list_unavailable{resource=\"nodes\"} is 1.",
 	}, []string{"cluster", "workspace"})
 
 	// ExternalWorkloadsTimeoutWhileWaiting counts the workloads of an external
