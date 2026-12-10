@@ -1282,11 +1282,27 @@ func buildCommands(workload *v1.Workload, id int) []interface{} {
 	}
 	// Only launcher workloads: exec so launcher.sh becomes PID 1 (see launcher.sh). CICD and
 	// other raw shell entrypoints must stay plain -c without exec to preserve multi-command scripts.
-	if workload.SpecKind() == common.CICDScaleRunnerSetKind || workload.SpecKind() == common.CICDGithubRunnerKind {
+	if workload.SpecKind() == common.CICDGithubRunnerKind {
 		return []interface{}{"/bin/sh", "-c", entryPoint}
+	}
+	// A raw script runs under a stop signal forwarder. The entry point stays the last element,
+	// which isEntrypointChanged compares.
+	if workload.SpecKind() == common.CICDScaleRunnerSetKind {
+		return []interface{}{"/bin/sh", "-c", stopSignalForwarder, "sh", entryPoint}
 	}
 	return []interface{}{"/bin/sh", "-c", "exec " + entryPoint}
 }
+
+// stopSignalForwarder runs its first argument as a shell script in a child shell. A container's
+// PID 1 drops a signal it has no handler for, so a TERM is forwarded once to the process group
+// the script runs in; the forwarder then waits for the script and exits with its code.
+const stopSignalForwarder = `trap 'trap "" TERM; kill -s TERM 0 2>/dev/null' TERM
+/bin/sh -c "$1" &
+pid=$!
+wait "$pid"
+rc=$?
+while kill -0 "$pid" 2>/dev/null; do wait "$pid"; rc=$?; done
+exit "$rc"`
 
 // buildEntryPoint constructs the command entry point for a workload.
 func buildEntryPoint(workload *v1.Workload, id int) string {
