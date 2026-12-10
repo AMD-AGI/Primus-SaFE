@@ -81,6 +81,8 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 		"safe_external_budget_gpu":                               false,
 		"safe_external_idle_nodes":                               false,
 		"safe_external_node_idle_oldest_seconds":                 false,
+		"safe_external_workloads_lease_shortfall":                false,
+		"safe_external_workloads_timeout_while_waiting":          false,
 	}
 	mfs, err := ctrlmetrics.Registry.Gather()
 	if err != nil {

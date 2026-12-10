@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -186,6 +187,20 @@ type workloadView struct {
 	run *v1.Workload
 	// records are the pod records of a workload that has not ended.
 	records []v1.WorkloadPod
+	// timeout and startTime are the workload's timeout, zero when it has none,
+	// and the start its timeout counts from, zero before it is set; see
+	// WorkloadTTLController.
+	timeout   time.Duration
+	startTime time.Time
+}
+
+// timeoutEnd returns when the timeout of the workload ends, and false when
+// its timeout does not run: it has no timeout or no start time.
+func (v *workloadView) timeoutEnd() (time.Time, bool) {
+	if v.timeout <= 0 || v.startTime.IsZero() {
+		return time.Time{}, false
+	}
+	return v.startTime.Add(v.timeout), true
 }
 
 // owns reports whether an object made by the workload run workloadUid belongs
@@ -568,6 +583,10 @@ func (e *externalReconciler) viewOf(ctx context.Context, w *v1.Workload,
 	view := &workloadView{workspace: w.Spec.Workspace, ended: w.IsEnd(), run: &v1.Workload{},
 		dispatched: v1.IsWorkloadDispatched(w), rayJob: commonworkload.IsRayJob(w)}
 	view.run.UID = w.UID
+	view.timeout = time.Duration(w.GetTimeout()) * time.Second
+	if w.Status.StartTime != nil {
+		view.startTime = w.Status.StartTime.Time
+	}
 	if adopted := v1.GetAnnotation(w, v1.WorkloadAdoptUidAnnotation); adopted != "" {
 		v1.SetAnnotation(view.run, v1.WorkloadAdoptUidAnnotation, adopted)
 	}
@@ -624,6 +643,17 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 		lastEnd[node] = end
 	}
 	matched := map[string]map[string]bool{}
+	nodeLease := make(map[string]time.Time, len(objs.nodes))
+	for i := range objs.nodes {
+		if end, ok := externalLeaseEnd(&objs.nodes[i]); ok {
+			nodeLease[objs.nodes[i].Name] = end
+		}
+	}
+	// leaseEnd is, per workload, the earliest lease end of the nodes its
+	// unfinished pods run on; waitsForNode marks a workload with an unfinished
+	// pod that has no node.
+	leaseEnd := map[string]time.Time{}
+	waitsForNode := map[string]bool{}
 
 	for i := range objs.pods {
 		pod := &objs.pods[i]
@@ -666,6 +696,15 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 		if !pod.DeletionTimestamp.IsZero() {
 			continue
 		}
+		if !done {
+			if node := pod.Spec.NodeName; node == "" {
+				waitsForNode[workloadId] = true
+			} else if end, ok := nodeLease[node]; ok {
+				if at, seen := leaseEnd[workloadId]; !seen || end.Before(at) {
+					leaseEnd[workloadId] = end
+				}
+			}
+		}
 		key := pod.Namespace + "/" + pod.Name + "/" + string(pod.UID)
 		switch {
 		case record == nil && !view.recordsPod(pod):
@@ -683,8 +722,17 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 		if view == nil || view.ended {
 			continue
 		}
-		if _, ok := report.Workspaces[view.workspace]; !ok {
+		ws := report.Workspaces[view.workspace]
+		if ws == nil {
 			continue
+		}
+		if end, ok := view.timeoutEnd(); ok {
+			if !view.dispatched || waitsForNode[workloadId] {
+				ws.TimeoutWhileWaiting++
+			}
+			if lease, ok := leaseEnd[workloadId]; ok && end.After(lease) {
+				ws.LeaseShortfall++
+			}
 		}
 		for i := range view.records {
 			record := &view.records[i]
@@ -815,6 +863,24 @@ func podEndTime(pod *corev1.Pod) time.Time {
 		}
 	}
 	return end
+}
+
+// externalLeaseEnd reads the lease end of a virtual kubelet node, in unix
+// seconds, from the current label or, when that is not set, the legacy one, as
+// resource-manager reads it. A value that does not parse is no lease.
+func externalLeaseEnd(node *corev1.Node) (time.Time, bool) {
+	raw := node.Labels[v1.ExternalLeaseEndLabel]
+	if raw == "" {
+		raw = node.Labels[v1.ExternalLeaseEndLabelLegacy]
+	}
+	if raw == "" {
+		return time.Time{}, false
+	}
+	sec, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || sec <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(sec, 0), true
 }
 
 // podGPURequest returns the GPUs a pod requests: per GPU resource, the

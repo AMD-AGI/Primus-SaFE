@@ -8,6 +8,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -573,6 +574,145 @@ func mustClientSets(t *testing.T, env *reconcileEnv, cluster string) *ClusterCli
 	return clientSets
 }
 
+// leasedNode is a virtual node of workspace with the given lease labels.
+func leasedNode(name, workspace string, labels map[string]string) *corev1.Node {
+	n := virtualNode(name, workspace, reconcileT0.Add(-time.Hour))
+	for k, v := range labels {
+		n.Labels[k] = v
+	}
+	return n
+}
+
+func leaseAt(d time.Duration) string {
+	return strconv.FormatInt(reconcileT0.Add(d).Unix(), 10)
+}
+
+// timedWorkload is a workload whose timeout counts from started; a zero
+// timeout is none, and a zero started is no start time.
+func timedWorkload(name, cluster string, timeout time.Duration, started time.Time) *v1.Workload {
+	w := clusterWorkload(name, cluster, "team-a")
+	if timeout > 0 {
+		seconds := int(timeout.Seconds())
+		w.Spec.Timeout = &seconds
+	}
+	if !started.IsZero() {
+		w.Status.StartTime = &metav1.Time{Time: started}
+	}
+	return w
+}
+
+func queued(w *v1.Workload) *v1.Workload {
+	delete(w.Annotations, v1.WorkloadDispatchedAnnotation)
+	w.Status.Phase = v1.WorkloadPending
+	return w
+}
+
+// A workload counts as short of lease when its timeout ends after the earliest
+// lease of the nodes its pods run on, and as waiting while its timeout runs
+// when it is back in the queue or a pod of it has no node. A workload without
+// a timeout, or whose timeout has not started, counts in neither; a node with
+// no lease, or one that does not parse, gives none.
+func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
+	const cluster = "cluster-timeout"
+	jmmetrics.DeleteExternalReconcileSeries(cluster)
+	started := reconcileT0.Add(-time.Hour)
+	const timeout = 2 * time.Hour // ends an hour after reconcileT0
+	env := newReconcileEnv(t, cluster,
+		[]ctrlclient.Object{
+			clusterWorkspace("team-a", cluster, true),
+			timedWorkload("w-short", cluster, timeout, started),
+			timedWorkload("w-long", cluster, timeout, started),
+			timedWorkload("w-no-timeout", cluster, 0, started),
+			timedWorkload("w-legacy", cluster, timeout, started),
+			timedWorkload("w-unparsable", cluster, timeout, started),
+			timedWorkload("w-unlabelled", cluster, timeout, started),
+			timedWorkload("w-several", cluster, timeout, started),
+			timedWorkload("w-several-b", cluster, timeout, started),
+			queued(timedWorkload("w-requeued", cluster, timeout, started)),
+			queued(timedWorkload("w-queued-first", cluster, timeout, time.Time{})),
+			timedWorkload("w-no-node", cluster, timeout, started),
+			timedWorkload("w-no-node-no-timeout", cluster, 0, started),
+			timedWorkload("w-no-node-not-started", cluster, timeout, time.Time{}),
+		},
+		leasedNode("vk-short", "team-a", map[string]string{v1.ExternalLeaseEndLabel: leaseAt(10 * time.Minute)}),
+		leasedNode("vk-long", "team-a", map[string]string{v1.ExternalLeaseEndLabel: leaseAt(10 * time.Hour)}),
+		leasedNode("vk-legacy", "team-a", map[string]string{v1.ExternalLeaseEndLabelLegacy: leaseAt(10 * time.Minute)}),
+		leasedNode("vk-both", "team-a", map[string]string{
+			v1.ExternalLeaseEndLabel: leaseAt(10 * time.Hour), v1.ExternalLeaseEndLabelLegacy: leaseAt(10 * time.Minute)}),
+		leasedNode("vk-unparsable", "team-a", map[string]string{v1.ExternalLeaseEndLabel: "soon"}),
+		leasedNode("vk-unlabelled", "team-a", nil),
+		dataPod("pod-short", "team-a", "w-short", corev1.PodRunning, onNode("vk-short")),
+		dataPod("pod-long", "team-a", "w-long", corev1.PodRunning, onNode("vk-both")),
+		dataPod("pod-no-timeout", "team-a", "w-no-timeout", corev1.PodRunning, onNode("vk-short")),
+		dataPod("pod-legacy", "team-a", "w-legacy", corev1.PodRunning, onNode("vk-legacy")),
+		dataPod("pod-unparsable", "team-a", "w-unparsable", corev1.PodRunning, onNode("vk-unparsable")),
+		dataPod("pod-unlabelled", "team-a", "w-unlabelled", corev1.PodRunning, onNode("vk-unlabelled")),
+		dataPod("pod-several-0", "team-a", "w-several", corev1.PodRunning, onNode("vk-long")),
+		dataPod("pod-several-1", "team-a", "w-several", corev1.PodRunning, onNode("vk-short")),
+		dataPod("pod-several-b-0", "team-a", "w-several-b", corev1.PodRunning, onNode("vk-short")),
+		dataPod("pod-several-b-1", "team-a", "w-several-b", corev1.PodRunning, onNode("vk-long")),
+		dataPod("pod-no-node", "team-a", "w-no-node", corev1.PodPending),
+		dataPod("pod-no-node-no-timeout", "team-a", "w-no-node-no-timeout", corev1.PodPending),
+		dataPod("pod-no-node-not-started", "team-a", "w-no-node-not-started", corev1.PodPending),
+	)
+	shortfall := func() float64 {
+		return gaugeValue(jmmetrics.ExternalWorkloadsLeaseShortfall, cluster, "team-a")
+	}
+	waiting := func() float64 {
+		return gaugeValue(jmmetrics.ExternalWorkloadsTimeoutWhileWaiting, cluster, "team-a")
+	}
+	env.e.runOnce(context.Background())
+	// w-short, w-legacy, and w-several and w-several-b, whose earliest lease
+	// is vk-short's in either order; vk-both reads the current label.
+	assert.Equal(t, shortfall(), 4.0)
+	// w-requeued and w-no-node.
+	assert.Equal(t, waiting(), 2.0)
+
+	// A redispatch puts w-long back in the queue with its start time kept.
+	ctx := context.Background()
+	update := func(name string, change func(*v1.Workload)) {
+		w := &v1.Workload{}
+		assert.NilError(t, env.admin.Get(ctx, ctrlclient.ObjectKey{Name: name}, w))
+		change(w)
+		assert.NilError(t, env.admin.Update(ctx, w))
+	}
+	update("w-long", func(w *v1.Workload) { queued(w) })
+	assert.NilError(t, env.cs.CoreV1().Pods("team-a").Delete(ctx, "pod-long", metav1.DeleteOptions{}))
+	env.now = reconcileT0.Add(time.Minute)
+	env.e.runOnce(ctx)
+	assert.Equal(t, waiting(), 3.0)
+
+	// Dispatched again, its new pod waits for a node.
+	update("w-long", func(w *v1.Workload) {
+		v1.SetAnnotation(w, v1.WorkloadDispatchedAnnotation, reconcileT0.Format(time.RFC3339))
+	})
+	_, err := env.cs.CoreV1().Pods("team-a").Create(ctx,
+		dataPod("pod-long-2", "team-a", "w-long", corev1.PodPending), metav1.CreateOptions{})
+	assert.NilError(t, err)
+	env.now = reconcileT0.Add(2 * time.Minute)
+	env.e.runOnce(ctx)
+	assert.Equal(t, waiting(), 3.0)
+	assert.Equal(t, shortfall(), 4.0)
+
+	// Bound to a node whose lease ends first, it runs short of lease.
+	pod, err := env.cs.CoreV1().Pods("team-a").Get(ctx, "pod-long-2", metav1.GetOptions{})
+	assert.NilError(t, err)
+	pod.Spec.NodeName, pod.Status.Phase = "vk-short", corev1.PodRunning
+	_, err = env.cs.CoreV1().Pods("team-a").Update(ctx, pod, metav1.UpdateOptions{})
+	assert.NilError(t, err)
+	env.now = reconcileT0.Add(3 * time.Minute)
+	env.e.runOnce(ctx)
+	assert.Equal(t, waiting(), 2.0)
+	assert.Equal(t, shortfall(), 5.0)
+
+	// A failed pass keeps the last values.
+	assert.NilError(t, env.cs.CoreV1().Pods("team-a").Delete(ctx, "pod-short", metav1.DeleteOptions{}))
+	env.prErr = errors.New("connection refused")
+	env.now = reconcileT0.Add(4 * time.Minute)
+	env.e.runOnce(ctx)
+	assert.Equal(t, shortfall(), 5.0)
+}
+
 // A workspace that is no longer external takes its series with it, and so
 // does a cluster that no longer hosts an external workspace or is removed.
 func TestExternalReconcileRemovesSeries(t *testing.T) {
@@ -582,6 +722,8 @@ func TestExternalReconcileRemovesSeries(t *testing.T) {
 	})
 	env.e.runOnce(context.Background())
 	assert.Equal(t, gaugeValue(jmmetrics.ExternalIdleNodes, cluster, "team-c"), 0.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalWorkloadsLeaseShortfall, cluster, "team-c"), 0.0)
+	assert.Equal(t, gaugeValue(jmmetrics.ExternalWorkloadsTimeoutWhileWaiting, cluster, "team-c"), 0.0)
 
 	teamC := &v1.Workspace{}
 	assert.NilError(t, env.admin.Get(context.Background(), ctrlclient.ObjectKey{Name: "team-c"}, teamC))
@@ -590,6 +732,8 @@ func TestExternalReconcileRemovesSeries(t *testing.T) {
 	env.e.runOnce(context.Background())
 	assert.Equal(t, dropSeries(jmmetrics.ExternalIdleNodes, prometheus.Labels{"cluster": cluster, "workspace": "team-c"}), 0)
 	assert.Equal(t, dropSeries(jmmetrics.ExternalPodStateMismatch, prometheus.Labels{"cluster": cluster, "workspace": "team-c"}), 0)
+	assert.Equal(t, dropSeries(jmmetrics.ExternalWorkloadsLeaseShortfall, prometheus.Labels{"cluster": cluster, "workspace": "team-c"}), 0)
+	assert.Equal(t, dropSeries(jmmetrics.ExternalWorkloadsTimeoutWhileWaiting, prometheus.Labels{"cluster": cluster, "workspace": "team-c"}), 0)
 
 	teamA := &v1.Workspace{}
 	assert.NilError(t, env.admin.Get(context.Background(), ctrlclient.ObjectKey{Name: "team-a"}, teamA))
@@ -597,7 +741,8 @@ func TestExternalReconcileRemovesSeries(t *testing.T) {
 	env.e.runOnce(context.Background())
 	for _, v := range []seriesVec{jmmetrics.ExternalReconcileLastSuccess, jmmetrics.ExternalDataplanePods,
 		jmmetrics.ExternalPodStateMismatch, jmmetrics.ExternalOrphans, jmmetrics.ExternalBudgetGPU,
-		jmmetrics.ExternalIdleNodes, jmmetrics.ExternalNodeIdleOldestSeconds} {
+		jmmetrics.ExternalIdleNodes, jmmetrics.ExternalNodeIdleOldestSeconds,
+		jmmetrics.ExternalWorkloadsLeaseShortfall, jmmetrics.ExternalWorkloadsTimeoutWhileWaiting} {
 		assert.Equal(t, dropSeries(v, prometheus.Labels{"cluster": cluster}), 0)
 	}
 	assert.Equal(t, len(env.e.clusters), 0)
