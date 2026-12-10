@@ -1055,6 +1055,15 @@ func enterExternalQueue(w *v1.Workload) (jobutils.ExternalStageChange, bool) {
 	return jobutils.AdvanceExternalStage(w.Status.ExternalExecution, v1.ExternalStageQueued, "", at, true)
 }
 
+// lacksExternalQueueStage reports whether enterExternalQueue would change the stage of w,
+// without changing w.
+func lacksExternalQueueStage(w *v1.Workload) bool {
+	probe := *w
+	probe.Status.ExternalExecution = w.Status.ExternalExecution.DeepCopy()
+	_, staged := enterExternalQueue(&probe)
+	return staged
+}
+
 // requeueWorkspace schedules one later pass after a queue-status write is lost.
 // The same workspace is coalesced, so repeated calls do not stack reconciles.
 func (r *SchedulerReconciler) requeueWorkspace(workspace *v1.Workspace) {
@@ -1106,6 +1115,11 @@ func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 		}
 		// Timeline shows AdminScheduling before AdminScheduled; message may be empty.
 		if jobutils.SyncAdminSchedulingCondition(workloads[i], reason) {
+			isChanged = true
+		}
+		// A workload queued before its stage was recorded, as one queued across an
+		// upgrade, gets it without waiting for its position or message to change.
+		if !isChanged && v1.IsExternalWorkspace(workspace) && lacksExternalQueueStage(workloads[i]) {
 			isChanged = true
 		}
 		if isChanged {

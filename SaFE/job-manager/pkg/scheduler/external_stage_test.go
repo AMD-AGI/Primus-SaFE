@@ -28,6 +28,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
+	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
 // stageObservations returns how many times a stage was left, and the seconds spent.
@@ -561,6 +562,51 @@ func TestUpdateUnScheduledRecordsQueuedStage(t *testing.T) {
 	}
 	if stored.Status.QueuePosition != 1 || stored.Status.ExternalExecution != nil {
 		t.Fatalf("native workload: position=%d external=%+v", stored.Status.QueuePosition, stored.Status.ExternalExecution)
+	}
+}
+
+// A workload queued before its stage was recorded gets queued although its position and
+// message stay the same; once recorded, a pass with nothing changed writes nothing.
+func TestUpdateUnScheduledRecordsQueuedStageOfUnchangedWorkload(t *testing.T) {
+	const cluster = "cluster-stage-queue-kept"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	w := unscheduledWorkload("w-kept", cluster, 0)
+	w.Status.QueuePosition = 1
+	w.Status.Message = "waiting"
+	jobutils.SyncAdminSchedulingCondition(w, "waiting")
+	writes := 0
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).
+		WithStatusSubresource(&v1.Workload{}).WithObjects(w).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+				patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				writes++
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		}).Build()
+	r := &SchedulerReconciler{Client: cli}
+	external := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: w.Spec.Workspace,
+		Labels: map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}}}
+	external.Spec.Cluster = cluster
+	pass := func() {
+		stored := &v1.Workload{}
+		if err := cli.Get(context.Background(), client.ObjectKey{Name: w.Name}, stored); err != nil {
+			t.Fatal(err)
+		}
+		r.updateUnScheduled(context.Background(), []*v1.Workload{stored},
+			map[string]string{w.Name: "waiting"}, external)
+	}
+
+	pass()
+	if state := storedState(t, cli, w.Name); state == nil || state.Stage != v1.ExternalStageQueued {
+		t.Fatalf("state = %+v, want queued", state)
+	}
+	if writes != 1 {
+		t.Fatalf("writes = %d, want 1", writes)
+	}
+	pass()
+	if writes != 1 {
+		t.Fatalf("writes after an unchanged pass = %d, want 1", writes)
 	}
 }
 
