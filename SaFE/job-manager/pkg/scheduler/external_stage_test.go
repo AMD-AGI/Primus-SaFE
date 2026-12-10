@@ -539,6 +539,31 @@ func TestGangOutcomeFoundRecordedOnRetryCountedOnce(t *testing.T) {
 
 // A rebuilt request whose first observed outcome equals the earlier request's is counted:
 // the earlier request's condition is not taken as this one's.
+// The outcome of a rebuilt request still explains the wait until the next request reports
+// one of its own.
+func TestGangRebuildKeepsEarlierOutcomeShown(t *testing.T) {
+	const cluster = "cluster-stage-carried"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	g := newStageGang(t, cluster)
+	_, state := g.admit(t)
+	setPRConditions(t, g.dyn, "team-a", state.ProvisioningRequest,
+		map[string]interface{}{"type": "BookingExpired", "status": "True", "reason": "Lost"})
+	g.admit(t)
+
+	_, state = g.admit(t)
+	if state.ProvisioningAttempt != 2 || state.ProvisioningRequest == "" {
+		t.Fatalf("state after the next request = %+v", state)
+	}
+	if !strings.HasPrefix(state.ProvisioningCondition, "BookingExpired=True/Lost") {
+		t.Fatalf("condition = %q, want the earlier outcome kept", state.ProvisioningCondition)
+	}
+	setPRConditions(t, g.dyn, "team-a", state.ProvisioningRequest,
+		map[string]interface{}{"type": "Provisioned", "status": "False", "reason": "CapacityUnavailable"})
+	if _, state = g.admit(t); state.ProvisioningCondition != "Provisioned=False/CapacityUnavailable" {
+		t.Fatalf("condition = %q, want the next request's own outcome", state.ProvisioningCondition)
+	}
+}
+
 func TestGangRebuildCountsSameFirstOutcome(t *testing.T) {
 	const cluster = "cluster-stage-same-outcome"
 	defer jmmetrics.DeleteClusterSeries(cluster)

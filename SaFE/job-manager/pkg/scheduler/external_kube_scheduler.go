@@ -148,10 +148,10 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	ptName := externalPodTemplateName(workload, state.DispatchGeneration, attempt)
 	if state.ProvisioningRequest != prName || state.ProvisioningAttempt != attempt {
 		updated := state.DeepCopy()
-		// The condition of an earlier request is not this one's: kept, a first outcome
-		// equal to it would be taken as already recorded and not counted.
+		// The condition of an earlier request still explains the wait, but is not this
+		// one's: unmarked, a first outcome equal to it would be taken as already recorded.
 		if state.ProvisioningRequest != prName {
-			updated.ProvisioningCondition = ""
+			updated.ProvisioningCondition = earlierRequestCondition(state.ProvisioningCondition)
 		}
 		updated.ProvisioningRequest = prName
 		updated.ProvisioningAttempt = attempt
@@ -243,7 +243,7 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 		updated := state.DeepCopy()
 		updated.ProvisioningAttempt = attempt + 1
 		updated.ProvisioningRequest = ""
-		updated.ProvisioningCondition = outcome.condition
+		updated.ProvisioningCondition = earlierRequestCondition(outcome.condition)
 		if err = r.patchExternalState(ctx, workload, updated); err != nil {
 			return false, "", err
 		}
@@ -255,6 +255,18 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 		}
 		return false, reason, nil
 	}
+}
+
+// earlierRequestSuffix marks a condition carried from a rebuilt request to the next one. A
+// condition read from a request never ends with it.
+const earlierRequestSuffix = " (earlier request)"
+
+// earlierRequestCondition returns condition marked as one of an earlier request.
+func earlierRequestCondition(condition string) string {
+	if condition == "" || strings.HasSuffix(condition, earlierRequestSuffix) {
+		return condition
+	}
+	return condition + earlierRequestSuffix
 }
 
 type prAction int
