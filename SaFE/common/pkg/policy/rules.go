@@ -16,6 +16,7 @@ const (
 	RuleLowUtilization   = "lowUtilization"
 	RuleIdleTime         = "idleTime"
 	RuleMaxRuntime       = "maxRuntime"
+	RuleWorkloadMaxNodes = "workloadMaxNodes"
 	RuleMaxResources     = "maxResources"
 	RuleTeamMaxResources = "teamMaxResources"
 )
@@ -90,6 +91,14 @@ var rules = []Rule{
 		Levels:  []Level{LevelDefault, LevelUser},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return r.MaxRuntime != nil },
+	},
+	{
+		// No legacy field holds it. It mirrors a node limit of the scheduler behind the workspace,
+		// which binds every member alike, so only allOf.default.
+		Name:   RuleWorkloadMaxNodes,
+		Phase:  v1.PolicyMigratedPhaseA,
+		Levels: []Level{LevelDefault},
+		IsSet:  func(r *v1.PolicyRules) bool { return r.WorkloadMaxNodes != nil },
 	},
 	{
 		Name:     RuleMaxResources,

@@ -213,6 +213,32 @@ func TestDispatcherScaleCountsOlderPendingWork(t *testing.T) {
 	}
 }
 
+func TestDispatcherScaleCountsBookedWork(t *testing.T) {
+	scheme, err := genMockScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	booked := scaleWorkload("booked", "8", base.Add(time.Minute), 1)
+	delete(booked.Annotations, v1.WorkloadScheduledAnnotation)
+	delete(booked.Annotations, v1.QosRunningResourcesAnnotation)
+	booked.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode: v1.ExternalPlacementKubeScheduler, ProvisioningRequest: "booked-pr",
+	}
+	running := scaleWorkload("running", "4", base, 1)
+	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(qos, booked, running).Build()
+	r := &DispatcherReconciler{Client: cl}
+
+	clear, err := r.prepareScaleQuota(context.Background(), running)
+	if err != nil || clear || running.Spec.Resources[0].GPU != "1" {
+		t.Fatalf("a newer queued workload holding a booking counts, clear %v gpu %s err %v", clear, running.Spec.Resources[0].GPU, err)
+	}
+}
+
 func TestDispatcherScaleCountsTheTeamMembers(t *testing.T) {
 	commonconfig.SetValue("auth.mode", "external")
 	commonconfig.SetValue("auth.scim.enabled", "true")

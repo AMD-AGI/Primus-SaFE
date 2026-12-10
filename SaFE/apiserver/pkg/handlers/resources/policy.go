@@ -426,6 +426,9 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 	if value, b := e.IdleTime(userId, nil, kind); b != nil {
 		resp.IdleTime = view.EffectiveIdleTime{Value: value, Policy: b.Name()}
 	}
+	if nodes, b := e.WorkloadMaxNodes(userId, nil, kind); b != nil {
+		resp.WorkloadMaxNodes = &view.EffectiveWorkloadMaxNodes{Nodes: nodes, Policy: b.Name()}
+	}
 	seconds, b, err := commonpolicy.RuntimeCeiling(ctx, h.Client, userId, ws.Name, kind)
 	if err != nil {
 		return nil, err

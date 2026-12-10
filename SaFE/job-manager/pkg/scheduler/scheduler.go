@@ -487,7 +487,9 @@ func quotaBefore(a, b *v1.Workload) bool {
 
 // userQuotaReason reports when the user's ceiling or the total of one of the user's teams
 // cannot take the request of this workload.
-// Scheduled work counts. Queued work counts when it is admitted ahead of this workload.
+// Scheduled work counts, and so does work holding a ProvisioningRequest booking, queued or
+// ended, since its machines are bought or kept. Other queued work counts when it is admitted
+// ahead of this workload.
 // admitted is added by name, so a workload admitted in this pass counts before the cache
 // sees its scheduled flag. A request that is already larger than the ceiling stays pending.
 func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.Workload, admitted []*v1.Workload) (string, error) {
@@ -545,10 +547,11 @@ func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workl
 	}
 	for i := range held.Items {
 		item := &held.Items[i]
-		if item.Name == workload.Name || item.IsEnd() || !members[v1.GetUserId(item)] {
+		booked := commonworkload.HoldsExternalBooking(item)
+		if item.Name == workload.Name || (item.IsEnd() && !booked) || !members[v1.GetUserId(item)] {
 			continue
 		}
-		if !v1.IsWorkloadScheduled(item) {
+		if !v1.IsWorkloadScheduled(item) && !booked {
 			if !quotaBefore(item, workload) {
 				continue
 			}

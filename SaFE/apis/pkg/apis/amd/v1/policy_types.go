@@ -56,6 +56,9 @@ type PolicyRules struct {
 	// Timeout ceiling in seconds, 60 to 2592000. -1 always passes. Accepted once
 	// workload.policy_max_runtime_enable is on.
 	MaxRuntime *int `json:"maxRuntime,omitempty"`
+	// Ceiling of the nodes one workload takes, at least 1. The nodes are counted by packing the
+	// workload's pods onto nodes of the workspace's node flavor.
+	WorkloadMaxNodes *int `json:"workloadMaxNodes,omitempty"`
 	// Ceiling of one user, summed over the user's workloads in the workspace. Each field is a
 	// quantity, or "-1" which always passes.
 	MaxResources *ResourceCap `json:"maxResources,omitempty"`

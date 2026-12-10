@@ -108,6 +108,15 @@ type EffectivePolicyResponse struct {
 	LowUtilization EffectiveLowUtil    `json:"lowUtilization"`
 	IdleTime       EffectiveIdleTime   `json:"idleTime"`
 	MaxRuntime     EffectiveMaxRuntime `json:"maxRuntime"`
+	// Absent when no policy sets it.
+	WorkloadMaxNodes *EffectiveWorkloadMaxNodes `json:"workloadMaxNodes,omitempty"`
+}
+
+// EffectiveWorkloadMaxNodes is the ceiling of the nodes one workload takes and the policy it
+// comes from.
+type EffectiveWorkloadMaxNodes struct {
+	Nodes  int    `json:"nodes"`
+	Policy string `json:"policy"`
 }
 
 // EffectiveConfig names the config that applies. Name is empty for the legacy fields and none.

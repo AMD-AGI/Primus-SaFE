@@ -89,7 +89,8 @@ func (r *DispatcherReconciler) clearRunningResources(ctx context.Context, worklo
 
 // scaleUsage sums the sizes of the users' work that this scale must fit beside. Caller holds scaleMu.
 // A scale already accepted in this process counts at its new size. A queued workload
-// counts when it is admitted ahead of this one. A scale still waiting counts at its
+// counts when it is admitted ahead of this one or holds a ProvisioningRequest booking, and
+// an ended one while it still holds the booking. A scale still waiting counts at its
 // new size when it is ahead, and at its running size when it is behind.
 func (r *DispatcherReconciler) scaleUsage(ctx context.Context, workload *v1.Workload, users []string) (corev1.ResourceList, error) {
 	members := make(map[string]bool, len(users))
@@ -105,7 +106,8 @@ func (r *DispatcherReconciler) scaleUsage(ctx context.Context, workload *v1.Work
 	}
 	for i := range listed.Items {
 		item := &listed.Items[i]
-		if item.Name == workload.Name || item.IsEnd() || !members[v1.GetUserId(item)] {
+		if item.Name == workload.Name || (item.IsEnd() && !commonworkload.HoldsExternalBooking(item)) ||
+			!members[v1.GetUserId(item)] {
 			continue
 		}
 		resources, count, err := r.resourcesCountedForScale(item, workload)
@@ -132,7 +134,7 @@ func (r *DispatcherReconciler) resourcesCountedForScale(item, workload *v1.Workl
 		return held, true, nil
 	}
 	if !v1.IsWorkloadScheduled(item) {
-		if !commonqos.AdmissionBefore(item, workload) {
+		if !commonworkload.HoldsExternalBooking(item) && !commonqos.AdmissionBefore(item, workload) {
 			return nil, false, nil
 		}
 		return item.Spec.Resources, true, nil

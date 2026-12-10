@@ -1283,7 +1283,8 @@ type scaleReservation struct {
 }
 
 // scaleUsage sums the work of the users in the workspace, plus queued work admitted
-// ahead of candidate. A reserved new size stands in until the cache shows it.
+// ahead of candidate and work holding a ProvisioningRequest booking. A reserved new size
+// stands in until the cache shows it.
 // skip is compared separately. Caller holds scaleMu.
 func (v *WorkloadValidator) scaleUsage(ctx context.Context, users []string, workspaceID, skip string, candidate *v1.Workload) (corev1.ResourceList, error) {
 	used := corev1.ResourceList{}
@@ -1325,10 +1326,11 @@ func (v *WorkloadValidator) scaleUsage(ctx context.Context, users []string, work
 	}
 	for i := range held.Items {
 		item := &held.Items[i]
-		if item.Name == skip || covered[item.Name] || item.IsEnd() || !members[v1.GetUserId(item)] {
+		booked := commonworkload.HoldsExternalBooking(item)
+		if item.Name == skip || covered[item.Name] || (item.IsEnd() && !booked) || !members[v1.GetUserId(item)] {
 			continue
 		}
-		if !v1.IsWorkloadScheduled(item) && !commonqos.AdmissionBefore(item, candidate) {
+		if !v1.IsWorkloadScheduled(item) && !booked && !commonqos.AdmissionBefore(item, candidate) {
 			continue
 		}
 		part, err := commonworkload.GetTotalResourceList(item)
@@ -1480,6 +1482,38 @@ func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1
 	if err := v.validateCreateQuota(ctx, workload); err != nil {
 		return err
 	}
+	if err := v.validateWorkloadNodes(ctx, workload); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateWorkloadNodes rejects a workload whose pods, packed onto nodes of its node flavor,
+// take more nodes than the workloadMaxNodes rule of its workspace allows.
+func (v *WorkloadValidator) validateWorkloadNodes(ctx context.Context, workload *v1.Workload) error {
+	e, err := commonpolicy.Load(ctx, v.Client, commonqos.WorkspaceID(workload))
+	if err != nil {
+		return err
+	}
+	limit, bound := e.WorkloadMaxNodes(v1.GetUserId(workload), nil, workload.SpecKind())
+	if bound == nil {
+		return nil
+	}
+	flavorID := v1.GetNodeFlavorId(workload)
+	nf, err := getNodeFlavor(ctx, v.Client, flavorID)
+	if nf == nil {
+		return err
+	}
+	node := quantity.GetAvailableResource(nf.ToResourceList(commonconfig.GetRdmaName()))
+	count, err := commonworkload.NodeCount(workload, node, limit)
+	if err != nil {
+		return err
+	}
+	if count > limit {
+		return commonerrors.NewBadRequest(fmt.Sprintf(
+			"the workload needs more than %d nodes of node flavor %s; Policy %s allows at most %d nodes per workload",
+			limit, flavorID, bound.Name(), limit))
+	}
 	return nil
 }
 
@@ -1531,6 +1565,11 @@ func (v *WorkloadValidator) validateOnUpdate(ctx context.Context, newWorkload, o
 	}
 	if err := v.validateScaleQuota(ctx, newWorkload, oldWorkload, dryRun); err != nil {
 		return err
+	}
+	if !reflect.DeepEqual(newWorkload.Spec.Resources, oldWorkload.Spec.Resources) {
+		if err := v.validateWorkloadNodes(ctx, newWorkload); err != nil {
+			return err
+		}
 	}
 	if !reflect.DeepEqual(oldWorkload.Spec.CronJobs, newWorkload.Spec.CronJobs) {
 		if err := v.validateCronJobs(newWorkload); err != nil {
