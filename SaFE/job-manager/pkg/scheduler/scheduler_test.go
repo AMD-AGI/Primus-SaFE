@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
-	"github.com/spf13/viper"
 	testifyassert "github.com/stretchr/testify/assert"
 
 	"gotest.tools/assert"
@@ -490,33 +489,6 @@ func TestGetLeftTotalResourcesWithPendingWorkload(t *testing.T) {
 	avail, _, err := r.getLeftTotalResources(context.Background(), ws, []*v1.Workload{w})
 	assert.NilError(t, err)
 	assert.Assert(t, avail != nil)
-}
-
-// The budget of an external workspace is an enforced quota limit, not raw node capacity, so the
-// node reserve is taken off a native workspace's total only.
-func TestGetLeftTotalResourcesExternalSkipsReserve(t *testing.T) {
-	viper.Set("workspace.cpu_reserve_percent", 0.1)
-	t.Cleanup(func() { viper.Set("workspace.cpu_reserve_percent", nil) })
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).Build()
-	r := &SchedulerReconciler{Client: cl}
-
-	newWorkspace := func(external bool) *v1.Workspace {
-		ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}}
-		if external {
-			ws.Labels = map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}
-		}
-		ws.Status.AvailableResources = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100")}
-		ws.Status.TotalResources = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100")}
-		return ws
-	}
-
-	_, native, err := r.getLeftTotalResources(context.Background(), newWorkspace(false), nil)
-	assert.NilError(t, err)
-	assert.Equal(t, native.Cpu().Value(), int64(90))
-
-	_, external, err := r.getLeftTotalResources(context.Background(), newWorkspace(true), nil)
-	assert.NilError(t, err)
-	assert.Equal(t, external.Cpu().Value(), int64(100))
 }
 
 func TestGetUnfinishedWorkloadsEmpty(t *testing.T) {

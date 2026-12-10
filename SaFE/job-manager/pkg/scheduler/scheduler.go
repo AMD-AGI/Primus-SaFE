@@ -892,11 +892,7 @@ func (r *SchedulerReconciler) getLeftTotalResources(ctx context.Context,
 			leftAvailResource[key] = resource.Quantity{}
 		}
 	}
-	// The total of an external workspace is its budget quota limit, which no node reserve applies to.
-	totalResource := workspace.Status.TotalResources
-	if !v1.IsExternalWorkspace(workspace) {
-		totalResource = quantity.GetAvailableResource(totalResource)
-	}
+	totalResource := quantity.GetAvailableResource(workspace.Status.TotalResources)
 	leftTotalResource := quantity.SubResource(totalResource, usedTotalResource)
 	klog.Infof("workspace: %s, total resource: %v, total used: %v, total avail: %v, left total: %v, left avail: %v",
 		workspace.Name, totalResource, usedTotalResource, usedAvailableResource, leftTotalResource, leftAvailResource)
