@@ -10,6 +10,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,6 +21,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 )
 
@@ -188,4 +190,88 @@ func TestRecordStopEventsFailureIsRetried(t *testing.T) {
 	failing = false
 	r.recordStopEvents(context.Background(), sets, workload)
 	require.Len(t, listStopEvents(t, clientSet), 2)
+}
+
+// stopEventFixtureIn is stopEventFixture with the data plane named cluster, so that each test reads its own
+// series of the process-wide counters.
+func stopEventFixtureIn(cluster, reason string) (*v1.Workload, *k8sfake.Clientset, *syncer.ClusterClientSets) {
+	workload, clientSet, _ := stopEventFixture(reason)
+	sets := &syncer.ClusterClientSets{}
+	sets.SetClientFactory(commonclient.NewClientFactoryWithOnlyClient(context.Background(), cluster, clientSet))
+	return workload, clientSet, sets
+}
+
+func runsOf(cluster, outcome string) float64 {
+	return testutil.ToFloat64(jmmetrics.StopEventRunsTotal.WithLabelValues(cluster, outcome))
+}
+
+func eventsOf(cluster, reason, result string) float64 {
+	return testutil.ToFloat64(jmmetrics.StopEventsTotal.WithLabelValues(cluster, reason, result))
+}
+
+// Each pod is counted by result under the cluster and event reason, and the call once as recorded; recording
+// again counts the existing events, not new ones.
+func TestRecordStopEventsCountsPodsAndRuns(t *testing.T) {
+	workload, _, sets := stopEventFixtureIn("metrics-created", "timeout")
+	r := &SchedulerReconciler{}
+	r.recordStopEvents(context.Background(), sets, workload)
+	require.Equal(t, 2.0, eventsOf("metrics-created", "TimedOut", jmmetrics.StopEventCreated))
+	require.Equal(t, 1.0, runsOf("metrics-created", jmmetrics.StopEventRunRecorded))
+
+	r.recordStopEvents(context.Background(), sets, workload)
+	require.Equal(t, 2.0, eventsOf("metrics-created", "TimedOut", jmmetrics.StopEventCreated))
+	require.Equal(t, 2.0, eventsOf("metrics-created", "TimedOut", jmmetrics.StopEventExists))
+	require.Equal(t, 2.0, runsOf("metrics-created", jmmetrics.StopEventRunRecorded))
+}
+
+// Without a client the call is counted as no_client under the workload's cluster id, and does not panic.
+func TestRecordStopEventsCountsMissingClient(t *testing.T) {
+	workload, _, _ := stopEventFixture("manual")
+	v1.SetLabel(workload, v1.ClusterIdLabel, "metrics-no-client")
+	(&SchedulerReconciler{}).recordStopEvents(context.Background(), nil, workload)
+	require.Equal(t, 1.0, runsOf("metrics-no-client", jmmetrics.StopEventRunNoClient))
+	(&SchedulerReconciler{}).recordStopEvents(context.Background(), &syncer.ClusterClientSets{}, workload)
+	require.Equal(t, 2.0, runsOf("metrics-no-client", jmmetrics.StopEventRunNoClient))
+}
+
+// A workload with no pod left on the data plane is counted as no_pods, with no pod result.
+func TestRecordStopEventsCountsNoPods(t *testing.T) {
+	workload, _, sets := stopEventFixtureIn("metrics-no-pods", "manual")
+	workload.Name = "gone"
+	(&SchedulerReconciler{}).recordStopEvents(context.Background(), sets, workload)
+	require.Equal(t, 1.0, runsOf("metrics-no-pods", jmmetrics.StopEventRunNoPods))
+	require.Equal(t, 0.0, runsOf("metrics-no-pods", jmmetrics.StopEventRunRecorded))
+}
+
+// A failed pod list is counted as list_failed.
+func TestRecordStopEventsCountsListFailure(t *testing.T) {
+	workload, clientSet, sets := stopEventFixtureIn("metrics-list-failed", "manual")
+	clientSet.PrependReactor("list", "pods", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("apiserver unavailable")
+	})
+	(&SchedulerReconciler{}).recordStopEvents(context.Background(), sets, workload)
+	require.Equal(t, 1.0, runsOf("metrics-list-failed", jmmetrics.StopEventRunListFailed))
+}
+
+// A pod whose event cannot be written is counted as failed, and a terminated pod of a workload deleted without
+// a stop reason as skipped.
+func TestRecordStopEventsCountsFailedAndSkipped(t *testing.T) {
+	workload, clientSet, sets := stopEventFixtureIn("metrics-failed", "low_utilization")
+	clientSet.PrependReactor("create", "events", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("events unavailable")
+	})
+	(&SchedulerReconciler{}).recordStopEvents(context.Background(), sets, workload)
+	require.Equal(t, 2.0, eventsOf("metrics-failed", "LowUtilizationReclaimed", jmmetrics.StopEventFailed))
+	require.Equal(t, 1.0, runsOf("metrics-failed", jmmetrics.StopEventRunRecorded))
+
+	workload, clientSet, sets = stopEventFixtureIn("metrics-skipped", "")
+	workload.Status.Phase = v1.WorkloadSucceeded
+	done, err := clientSet.CoreV1().Pods("ws1").Get(context.Background(), "w1-1", metav1.GetOptions{})
+	require.NoError(t, err)
+	done.Status.Phase = corev1.PodSucceeded
+	_, err = clientSet.CoreV1().Pods("ws1").UpdateStatus(context.Background(), done, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	(&SchedulerReconciler{}).recordStopEvents(context.Background(), sets, workload)
+	require.Equal(t, 1.0, eventsOf("metrics-skipped", "WorkloadEnded", jmmetrics.StopEventSkipped))
+	require.Equal(t, 1.0, eventsOf("metrics-skipped", "WorkloadEnded", jmmetrics.StopEventCreated))
 }
