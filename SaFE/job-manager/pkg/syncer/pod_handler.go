@@ -2324,8 +2324,8 @@ func externalStageByPod(workload *v1.Workload, pod *corev1.Pod) (string, string)
 		return v1.ExternalStageReleasing, ""
 	}
 	state := workload.Status.ExternalExecution
-	waiting := pod.Status.Phase == corev1.PodPending && !isPodBound(pod)
-	if waiting || !stagePodsRecorded(workload) || anySiblingAwaitingNode(workload, pod.Name) {
+	waiting := pod.Status.Phase == corev1.PodPending && !isPodBound(pod) && isStagePod(workload, pod.Name)
+	if waiting || !stagePodsRecorded(workload) || anyStagePodAwaitingNode(workload, pod.Name) {
 		if wait, told := commonworkload.NodeProvisioningWaitOf(pod); told {
 			stage := v1.ExternalStageWaitingNode
 			if wait.Reason == commonworkload.NodeBootstrapping {
@@ -2370,6 +2370,21 @@ func stagePods(workload *v1.Workload) []v1.WorkloadPod {
 		pods = append(pods, *p)
 	}
 	return pods
+}
+
+// isStagePod says the stage of the workload follows the pod of the given name.
+func isStagePod(workload *v1.Workload, podName string) bool {
+	return !commonworkload.IsRayJob(workload) || getRayJobPodSlotKey(podName) != "submitter"
+}
+
+// anyStagePodAwaitingNode says another pod the stage follows is still Pending with no node.
+func anyStagePodAwaitingNode(workload *v1.Workload, podName string) bool {
+	for _, p := range stagePods(workload) {
+		if p.PodId != podName && p.Phase == corev1.PodPending && p.AdminNodeName == "" && p.HostIp == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // stagePodsRecorded says the workload has a live record for every pod its stage waits for.

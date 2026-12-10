@@ -544,3 +544,25 @@ func TestRemovePodOfEarlyReturnsReleaseExternalStage(t *testing.T) {
 	}
 	assert.Equal(t, stageLeft(t, cluster, v1.ExternalStageReleasing), uint64(2))
 }
+
+// A submitter waiting for a node does not hold back a RayJob whose cluster runs: neither
+// as the pod of the event nor as another pod of the workload.
+func TestExternalStageOfRayJobIgnoresWaitingSubmitter(t *testing.T) {
+	const (
+		head      = "w-1-raycluster-head-abcde"
+		worker    = "w-1-raycluster-worker-group-a"
+		submitter = "w-1-submitter-xyz"
+	)
+	w := stagedPodWorkload("cluster-a", 1, v1.ExternalStageStarting)
+	w.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.RayJobKind, Version: "v1"}
+	w.Spec.Resources = []v1.WorkloadResource{{}, {Replica: 1}, {Replica: 1}}
+	w.Status.Pods = []v1.WorkloadPod{
+		{PodId: head, Phase: corev1.PodRunning, AdminNodeName: "node-1"},
+		{PodId: worker, Phase: corev1.PodRunning, AdminNodeName: "node-2"},
+		{PodId: submitter, Phase: corev1.PodPending},
+	}
+	stage, _ := externalStageByPod(w, boundPod(worker, corev1.PodRunning))
+	assert.Equal(t, stage, v1.ExternalStageRunning, "event of a cluster pod")
+	stage, _ = externalStageByPod(w, waitingPod(submitter, commonworkload.QueuedAtSite))
+	assert.Equal(t, stage, v1.ExternalStageRunning, "event of the submitter")
+}
