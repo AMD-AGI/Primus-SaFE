@@ -8,3 +8,7 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["get", "list", "watch"]
+  # The pods' metadata, to find the uid of the pod a controller event names.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "watch"]
