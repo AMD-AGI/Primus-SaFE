@@ -47,17 +47,20 @@ type contractSample struct {
 type contractFixture func(t *testing.T, s *contractSample) http.Handler
 
 var contractFixtures = map[string]contractFixture{
-	"workloads_list":          workloadsListFixture,
-	"workload_get":            workloadGetFixture,
-	"workload_instances":      workloadInstancesFixture,
-	"events_list":             eventsListFixture,
-	"events_workload":         eventsWorkloadFixture,
-	"logs_search":             logsSearchFixture,
-	"retention":               retentionFixture,
-	"prometheus_query":        prometheusFixture,
-	"error_store_unavailable": storeUnavailableFixture,
-	"error_invalid_argument":  func(t *testing.T, _ *contractSample) http.Handler { return newTestAPI(t, testConfig(), Stores{}) },
-	"error_overloaded":        overloadedFixture,
+	"workloads_list":            workloadsListFixture,
+	"workload_get":              workloadGetFixture,
+	"workload_instances":        workloadInstancesFixture,
+	"events_list":               eventsListFixture,
+	"events_workload":           eventsWorkloadFixture,
+	"logs_search":               logsSearchFixture,
+	"retention":                 retentionFixture,
+	"prometheus_query":          prometheusFixture,
+	"gpu_hourly_stats_workload": hourlyWorkloadFixture,
+	"gpu_hourly_stats_node":     hourlyNodeFixture,
+	"gpu_overview":              overviewFixture,
+	"error_store_unavailable":   storeUnavailableFixture,
+	"error_invalid_argument":    func(t *testing.T, _ *contractSample) http.Handler { return newTestAPI(t, testConfig(), Stores{}) },
+	"error_overloaded":          overloadedFixture,
 }
 
 func TestContractSamples(t *testing.T) {

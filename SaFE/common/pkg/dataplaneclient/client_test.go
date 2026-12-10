@@ -322,3 +322,16 @@ func TestErrorKeepsTheRawBody(t *testing.T) {
 	assert.Equal(t, http.StatusUnprocessableEntity, e.StatusCode)
 	assert.Equal(t, raw, string(e.Body))
 }
+
+func TestHourlyStatsNeedADimensionAndARange(t *testing.T) {
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("an invalid request was sent")
+	})
+	start, end := time.Now().Add(-time.Hour), time.Now()
+	for _, dimension := range []string{"", "workloads", "label", "../overview"} {
+		_, err := c.GetGPUHourlyStats(context.Background(), dimension, HourlyStatsOptions{Start: start, End: end})
+		assert.Error(t, err, dimension)
+	}
+	_, err := c.GetGPUHourlyStats(context.Background(), DimensionCluster, HourlyStatsOptions{End: end})
+	assert.Error(t, err)
+}
