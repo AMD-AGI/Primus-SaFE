@@ -1,0 +1,10 @@
+Name:	python3
+Umask:	0022
+State:	S (sleeping)
+Tgid:	1001
+Ngid:	0
+Pid:	1001
+PPid:	990
+NStgid:	1001	7
+NSpid:	1001	7
+NSpgid:	990	1

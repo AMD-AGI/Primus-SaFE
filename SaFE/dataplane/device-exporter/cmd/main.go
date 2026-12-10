@@ -16,7 +16,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/device-exporter/pkg/collector"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/device-exporter/pkg/gpumem"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/device-exporter/pkg/sink"
 )
 
@@ -25,6 +29,7 @@ func main() {
 	bindInterval := flag.Int("binding-interval", getEnvOrDefaultInt("DEVICE_EXPORTER_BINDING_INTERVAL", 15), "pod-device snapshot interval in seconds")
 	invInterval := flag.Int("inventory-interval", getEnvOrDefaultInt("DEVICE_EXPORTER_INVENTORY_INTERVAL", 60), "device inventory refresh interval in seconds")
 	mountInterval := flag.Int("mount-interval", getEnvOrDefaultInt("DEVICE_EXPORTER_MOUNT_INTERVAL", 300), "mount snapshot interval in seconds")
+	gpuMemInterval := flag.Int("gpu-memory-interval", getEnvOrDefaultInt("DEVICE_EXPORTER_GPU_MEMORY_INTERVAL", 15), "GPU memory per container interval in seconds")
 	logLevel := flag.String("log-level", getEnvOrDefault("DEVICE_EXPORTER_LOG_LEVEL", "info"), "log level (debug, info, warn, error)")
 	flag.Parse()
 
@@ -34,6 +39,7 @@ func main() {
 	cfg.BindingInterval = intervalSeconds("binding-interval", *bindInterval, 15)
 	cfg.InventoryInterval = intervalSeconds("inventory-interval", *invInterval, 60)
 	cfg.MountInterval = intervalSeconds("mount-interval", *mountInterval, 300)
+	cfg.GPUMemoryInterval = intervalSeconds("gpu-memory-interval", *gpuMemInterval, 15)
 
 	nodeName := resolveNodeName()
 
@@ -66,6 +72,10 @@ func main() {
 		"dri_by_path", cfg.DriByPath,
 		"gateway_endpoint", gatewayEndpoint,
 		"use_nsenter", c.GetExecutor().IsNsenterEnabled(),
+		"gpu_memory_enabled", c.GPUMemory() != nil,
+		"gpu_memory_interval", cfg.GPUMemoryInterval.String(),
+		"kfd_root", cfg.KFDRoot,
+		"proc_root", cfg.ProcRoot,
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -79,15 +89,7 @@ func main() {
 		}
 	}()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("OK"))
-	})
-	mux.HandleFunc("/ready", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("Ready"))
-	})
+	mux := newMux(c.GPUMemory())
 
 	server := &http.Server{
 		Addr:         ":" + *port,
@@ -114,6 +116,25 @@ func main() {
 		os.Exit(1)
 	}
 	slog.Info("device-exporter stopped")
+}
+
+// newMux serves the probes, and on /metrics the GPU memory per container when it is on (nothing otherwise).
+func newMux(gpuMemory *gpumem.Store) *http.ServeMux {
+	reg := prometheus.NewRegistry()
+	if gpuMemory != nil {
+		reg.MustRegister(gpuMemory)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{ErrorHandling: promhttp.ContinueOnError}))
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	})
+	mux.HandleFunc("/ready", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("Ready"))
+	})
+	return mux
 }
 
 func setupLogging(level string) {
