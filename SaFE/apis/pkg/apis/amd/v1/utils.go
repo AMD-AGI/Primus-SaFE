@@ -383,6 +383,21 @@ func ExternalGenerationFromLabels(labels map[string]string) string {
 	return firstLabel(labels, ExternalGenerationLabel, ExternalGenerationLabelLegacy)
 }
 
+// ExternalLeaseEndFromLabels returns the lease end stamped on a VK node, in unix
+// seconds, from the current key or, when that is not set, the legacy one. A
+// value that is missing, does not parse or is not positive is no lease.
+func ExternalLeaseEndFromLabels(labels map[string]string) (time.Time, bool) {
+	raw := firstLabel(labels, ExternalLeaseEndLabel, ExternalLeaseEndLabelLegacy)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	sec, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || sec <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(sec, 0), true
+}
+
 // ExternalHostKeyFromAnnotations returns the host key from current or legacy keys.
 func ExternalHostKeyFromAnnotations(annotations map[string]string) string {
 	return firstLabel(annotations, ExternalHostKeyAnnotation, ExternalHostKeyAnnotationLegacy)

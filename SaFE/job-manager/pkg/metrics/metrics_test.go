@@ -85,6 +85,8 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 		"safe_external_node_idle_oldest_seconds":                 false,
 		"safe_external_stage_seconds":                            false,
 		"safe_external_provisioning_total":                       false,
+		"safe_external_workloads_lease_shortfall":                false,
+		"safe_external_workloads_timeout_while_waiting":          false,
 	}
 	mfs, err := ctrlmetrics.Registry.Gather()
 	if err != nil {
@@ -99,6 +101,17 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 		if !seen {
 			t.Errorf("metric %s not registered on controller-runtime registry", n)
 		}
+	}
+}
+
+// The shortfall reads zero when the node list cannot be read, so its help must
+// point at the gauge that says so.
+func TestLeaseShortfallHelpNamesNodeListGauge(t *testing.T) {
+	ch := make(chan *prometheus.Desc, 1)
+	ExternalWorkloadsLeaseShortfall.Describe(ch)
+	if desc := (<-ch).String(); !strings.Contains(desc, "safe_external_reconcile_list_unavailable") ||
+		!strings.Contains(desc, ListNodes) {
+		t.Fatalf("help of the lease shortfall does not name the node list gauge: %s", desc)
 	}
 }
 

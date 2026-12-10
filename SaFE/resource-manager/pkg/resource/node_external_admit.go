@@ -231,6 +231,8 @@ func (r *NodeK8sReconciler) gcOrphanedExternalAdminNodes(ctx context.Context, cl
 		return err
 	}
 	var orphans []*v1.Node
+	// notVK are the SaFE Nodes kept because a node of their name exists that is not a virtual kubelet.
+	notVK := map[string]struct{}{}
 	var lookupErr error
 	for i := range list.Items {
 		admin := &list.Items[i]
@@ -240,8 +242,12 @@ func (r *NodeK8sReconciler) gcOrphanedExternalAdminNodes(ctx context.Context, cl
 		if !admin.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		_, err = getNodeByInformer(ctx, k8sClients, admin.Name)
+		var node *corev1.Node
+		node, err = getNodeByInformer(ctx, k8sClients, admin.Name)
 		if err == nil {
+			if !isVirtualKubeletNode(node) {
+				notVK[admin.Name] = struct{}{}
+			}
 			continue
 		}
 		if !apierrors.IsNotFound(err) {
@@ -251,7 +257,7 @@ func (r *NodeK8sReconciler) gcOrphanedExternalAdminNodes(ctx context.Context, cl
 		orphans = append(orphans, admin)
 	}
 	if lookupErr == nil && r.externalNodes != nil {
-		r.externalNodes.reportOrphanedAdminNodes(clusterName, orphans)
+		r.externalNodes.reportOrphanedAdminNodes(clusterName, orphans, notVK)
 	}
 	for _, admin := range orphans {
 		if err = r.Delete(ctx, admin); err != nil {
@@ -293,6 +299,8 @@ type externalNodeClusterState struct {
 	workspaces map[string]struct{}
 	// missingSince is when each SaFE Node was first seen without its virtual kubelet.
 	missingSince map[string]time.Time
+	// crWithoutVK are the SaFE Nodes the last count of cr_without_vk took in.
+	crWithoutVK map[string]struct{}
 }
 
 func newExternalNodeReporter(r *NodeK8sReconciler) *externalNodeReporter {
@@ -402,15 +410,23 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 	for ws := range workspaces {
 		found[ws] = &externalWorkspaceNodes{states: map[string]int{}}
 	}
-	admins := make(map[string]bool, len(adminNodes))
+	admins := make(map[string]*v1.Node, len(adminNodes))
 	for i := range adminNodes {
-		admins[adminNodes[i].Name] = true
+		if adminNodes[i].IsExternal() && adminNodes[i].GetSpecCluster() == cluster {
+			admins[adminNodes[i].Name] = &adminNodes[i]
+		}
 	}
+	// Stricter than the orphan pass, which deletes a SaFE Node only once no node of its name
+	// exists: a node of that name that is not a virtual kubelet is counted here and kept there.
+	// A terminating virtual kubelet is present, since its SaFE Node goes only on the delete event.
 	present := make(map[string]bool, len(k8sNodes))
 	vkWithoutCR := 0
 	for _, node := range k8sNodes {
+		if !isVirtualKubeletNode(node) {
+			continue
+		}
 		present[node.Name] = true
-		if !isVirtualKubeletNode(node) || !node.GetDeletionTimestamp().IsZero() {
+		if !node.GetDeletionTimestamp().IsZero() {
 			continue
 		}
 		ws := found[v1.ExternalWorkspaceIDFromLabels(node.Labels)]
@@ -418,17 +434,28 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 			continue
 		}
 		ws.states[externalNodeState(node)]++
-		if end, ok := externalLeaseEnd(node); ok {
+		if end, ok := v1.ExternalLeaseEndFromLabels(node.Labels); ok {
 			if remaining := end.Sub(now); !ws.hasLease || remaining < ws.leaseMin {
 				ws.hasLease, ws.leaseMin = true, remaining
 			}
 		}
-		if !admins[node.Name] && now.Sub(node.CreationTimestamp.Time) >= externalNodeMismatchSettle {
+		// A SaFE Node being deleted is no counterpart; the settle time runs from its deletion.
+		since := node.CreationTimestamp.Time
+		if admin := admins[node.Name]; admin != nil {
+			deleted := admin.GetDeletionTimestamp()
+			if deleted.IsZero() {
+				continue
+			}
+			if deleted.After(since) {
+				since = deleted.Time
+			}
+		}
+		if now.Sub(since) >= externalNodeMismatchSettle {
 			vkWithoutCR++
 		}
 	}
 	missingSince := map[string]time.Time{}
-	crWithoutVK := 0
+	crWithoutVK := map[string]struct{}{}
 	for i := range adminNodes {
 		admin := &adminNodes[i]
 		if !admin.IsExternal() || admin.GetSpecCluster() != cluster ||
@@ -444,17 +471,18 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 			since = created
 		}
 		if now.Sub(since) >= externalNodeMismatchSettle {
-			crWithoutVK++
+			crWithoutVK[admin.Name] = struct{}{}
 		}
 	}
 	state.missingSince = missingSince
+	state.crWithoutVK = crWithoutVK
 
 	for ws, nodes := range found {
 		rmmetrics.SetExternalNodes(cluster, ws, nodes.states)
 		rmmetrics.SetExternalNodeLeaseRemaining(cluster, ws, nodes.leaseMin, nodes.hasLease)
 	}
 	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchVKWithoutCR, vkWithoutCR)
-	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchCRWithoutVK, crWithoutVK)
+	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchCRWithoutVK, len(crWithoutVK))
 	for ws := range state.workspaces {
 		if _, ok := workspaces[ws]; !ok {
 			rmmetrics.DeleteExternalNodeWorkspaceSeries(cluster, ws)
@@ -463,21 +491,34 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 	state.workspaces = workspaces
 }
 
-// reportOrphanedAdminNodes publishes the SaFE Nodes the orphan pass found without their
-// virtual kubelet, before it deletes them. The pass runs once the node informer has synced, so
-// a SaFE Node older than the settle time counts at once; the next report sees them gone.
-func (e *externalNodeReporter) reportOrphanedAdminNodes(cluster string, orphans []*v1.Node) {
+// reportOrphanedAdminNodes adds the SaFE Nodes the orphan pass found without any node of their
+// name to the last count of cr_without_vk, before the pass deletes them. Every orphan lacks a
+// virtual kubelet as the report means it, and the SaFE Nodes the pass keeps stay counted as the
+// report left them. Only the settle time differs: the report waits until a SaFE Node has been
+// missing its virtual kubelet that long, while the pass, which cannot tell when the virtual
+// kubelet went, counts an orphan once the SaFE Node is that old. Such an orphan may count here
+// and never in the report, but the pass deletes it and the next report sees it gone.
+//
+// The last count can predate a rebuild of the informer, so of the SaFE Nodes it holds only those
+// the pass just found held by a node that is not a virtual kubelet (notVK) stay counted.
+func (e *externalNodeReporter) reportOrphanedAdminNodes(cluster string, orphans []*v1.Node,
+	notVK map[string]struct{}) {
 	now := e.now()
-	n := 0
-	for _, admin := range orphans {
-		if now.Sub(admin.CreationTimestamp.Time) >= externalNodeMismatchSettle {
-			n++
-		}
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.state(cluster)
-	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchCRWithoutVK, n)
+	state := e.state(cluster)
+	counted := make(map[string]struct{}, len(state.crWithoutVK)+len(orphans))
+	for name := range state.crWithoutVK {
+		if _, ok := notVK[name]; ok {
+			counted[name] = struct{}{}
+		}
+	}
+	for _, admin := range orphans {
+		if now.Sub(admin.CreationTimestamp.Time) >= externalNodeMismatchSettle {
+			counted[admin.Name] = struct{}{}
+		}
+	}
+	rmmetrics.SetExternalNodeCRMismatch(cluster, rmmetrics.MismatchCRWithoutVK, len(counted))
 }
 
 // cachedK8sNodes returns the nodes of a cluster from its node informer cache, once the informer
@@ -513,22 +554,4 @@ func externalNodeState(node *corev1.Node) string {
 		}
 	}
 	return rmmetrics.ExternalNodeNotReady
-}
-
-// externalLeaseEnd reads the lease end of a virtual kubelet node, in unix seconds, from the
-// current label or, when that is not set, the legacy one. A value that does not parse is no
-// lease.
-func externalLeaseEnd(node *corev1.Node) (time.Time, bool) {
-	raw := node.Labels[v1.ExternalLeaseEndLabel]
-	if raw == "" {
-		raw = node.Labels[v1.ExternalLeaseEndLabelLegacy]
-	}
-	if raw == "" {
-		return time.Time{}, false
-	}
-	sec, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || sec <= 0 {
-		return time.Time{}, false
-	}
-	return time.Unix(sec, 0), true
 }
