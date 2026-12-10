@@ -100,7 +100,7 @@ func TestExternalStageByPod(t *testing.T) {
 		{name: "single pod queued at the site", replicas: 1, pod: waitingPod("pod-1", commonworkload.QueuedAtSite),
 			stage: v1.ExternalStageWaitingNode, reason: "QueuedAtSite"},
 		{name: "single pod whose node comes up", replicas: 1, pod: waitingPod("pod-1", commonworkload.NodeBootstrapping),
-			stage: v1.ExternalStageNodeBootstrapping, reason: "NodeBootstrapping"},
+			stage: v1.ExternalStageWaitingNode, reason: "NodeBootstrapping"},
 		{name: "single pod not told", replicas: 1, pod: waitingPod("pod-1", ""),
 			stage: v1.ExternalStageWaitingNode},
 		{name: "single pod bound", replicas: 1, pod: boundPod("pod-1", corev1.PodPending),
@@ -115,7 +115,7 @@ func TestExternalStageByPod(t *testing.T) {
 			pod: boundPod("pod-1", corev1.PodPending), stage: v1.ExternalStageWaitingNode},
 		{name: "gang member waits, its node comes up", replicas: 2, records: []v1.WorkloadPod{boundRecord},
 			pod:   waitingPod("pod-1", commonworkload.NodeBootstrapping),
-			stage: v1.ExternalStageNodeBootstrapping, reason: "NodeBootstrapping"},
+			stage: v1.ExternalStageWaitingNode, reason: "NodeBootstrapping"},
 		{name: "gang all bound, one starting", replicas: 2, records: []v1.WorkloadPod{boundRecord},
 			pod: boundPod("pod-1", corev1.PodRunning), stage: v1.ExternalStageStarting},
 		{name: "gang all running", replicas: 2, records: []v1.WorkloadPod{runningRecord},
@@ -223,13 +223,12 @@ func TestUpdateAdminWorkloadByPodWritesStages(t *testing.T) {
 	}
 	step(waitingPod("pod-1", commonworkload.QueuedAtSite), v1.ExternalStageWaitingNode, "QueuedAtSite")
 	step(waitingPod("pod-1", commonworkload.AccountLimit), v1.ExternalStageWaitingNode, "AccountLimit")
-	step(waitingPod("pod-1", commonworkload.NodeBootstrapping), v1.ExternalStageNodeBootstrapping, "NodeBootstrapping")
+	step(waitingPod("pod-1", commonworkload.NodeBootstrapping), v1.ExternalStageWaitingNode, "NodeBootstrapping")
 	step(boundPod("pod-1", corev1.PodPending), v1.ExternalStageStarting, "")
 	step(boundPod("pod-1", corev1.PodRunning), v1.ExternalStageRunning, "")
 	step(waitingPod("pod-1", commonworkload.QueuedAtSite), v1.ExternalStageRunning, "")
 
-	for _, stage := range []string{v1.ExternalStageQueued, v1.ExternalStageWaitingNode,
-		v1.ExternalStageNodeBootstrapping, v1.ExternalStageStarting} {
+	for _, stage := range []string{v1.ExternalStageQueued, v1.ExternalStageWaitingNode, v1.ExternalStageStarting} {
 		assert.Equal(t, stageLeft(t, cluster, stage), uint64(1), stage)
 	}
 	assert.Equal(t, stageLeft(t, cluster, v1.ExternalStageRunning), uint64(0))
@@ -470,15 +469,18 @@ func TestExternalStageReasonOfGangIsKept(t *testing.T) {
 		{PodId: "pod-1", Phase: corev1.PodPending},
 		{PodId: "pod-2", Phase: corev1.PodPending},
 	}
-	for _, reason := range []commonworkload.NodeProvisioningReason{commonworkload.AccountLimit, commonworkload.QueuedAtSite} {
+	for _, reason := range []commonworkload.NodeProvisioningReason{
+		commonworkload.AccountLimit, commonworkload.NodeBootstrapping, commonworkload.QueuedAtSite} {
 		_, ok := advanceExternalStageByPod(w, waitingPod("pod-2", reason), &resourceMessage{dispatchCount: 1})
 		assert.Assert(t, !ok, "reason %s", reason)
 		assert.Equal(t, w.Status.ExternalExecution.StageReason, "QueuedAtSite")
 	}
-	// The stage itself still moves forward on any pod.
-	_, ok := advanceExternalStageByPod(w, waitingPod("pod-2", commonworkload.NodeBootstrapping), &resourceMessage{dispatchCount: 1})
+	// The stage itself still moves forward once every pod has a node.
+	w.Status.Pods[0] = v1.WorkloadPod{PodId: "pod-1", Phase: corev1.PodPending, AdminNodeName: "node-1"}
+	w.Status.Pods[1] = v1.WorkloadPod{PodId: "pod-2", Phase: corev1.PodPending, AdminNodeName: "node-2"}
+	_, ok := advanceExternalStageByPod(w, boundPod("pod-2", corev1.PodPending), &resourceMessage{dispatchCount: 1})
 	assert.Assert(t, ok)
-	assert.Equal(t, w.Status.ExternalExecution.Stage, v1.ExternalStageNodeBootstrapping)
+	assert.Equal(t, w.Status.ExternalExecution.Stage, v1.ExternalStageStarting)
 
 	single := stagedPodWorkload("cluster-a", 1, v1.ExternalStageWaitingNode)
 	single.Status.ExternalExecution.StageReason = "QueuedAtSite"

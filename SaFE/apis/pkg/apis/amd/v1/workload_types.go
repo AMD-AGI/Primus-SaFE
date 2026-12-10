@@ -335,13 +335,12 @@ type WorkloadExternalExecution struct {
 
 // externalStageRanks orders the stages of a dispatch generation.
 var externalStageRanks = map[string]int{
-	ExternalStageQueued:            1,
-	ExternalStageProvisioning:      2,
-	ExternalStageWaitingNode:       3,
-	ExternalStageNodeBootstrapping: 4,
-	ExternalStageStarting:          5,
-	ExternalStageRunning:           6,
-	ExternalStageReleasing:         7,
+	ExternalStageQueued:       1,
+	ExternalStageProvisioning: 2,
+	ExternalStageWaitingNode:  3,
+	ExternalStageStarting:     4,
+	ExternalStageRunning:      5,
+	ExternalStageReleasing:    6,
 }
 
 // ExternalStageRank returns the position of a stage in a dispatch generation, from 1 for

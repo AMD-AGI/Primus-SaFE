@@ -279,8 +279,7 @@ var provisioningResults = []string{
 // externalStages are the values of the stage label, in the order of a dispatch generation.
 var externalStages = []string{
 	v1.ExternalStageQueued, v1.ExternalStageProvisioning, v1.ExternalStageWaitingNode,
-	v1.ExternalStageNodeBootstrapping, v1.ExternalStageStarting, v1.ExternalStageRunning,
-	v1.ExternalStageReleasing,
+	v1.ExternalStageStarting, v1.ExternalStageRunning, v1.ExternalStageReleasing,
 }
 
 // ObserveExternalStage records that a workload of an external workspace spent d in

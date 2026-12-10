@@ -294,12 +294,9 @@ const (
 	ExternalStageQueued = "queued"
 	// ExternalStageProvisioning: a gang's ProvisioningRequest is not provisioned yet.
 	ExternalStageProvisioning = "provisioning"
-	// ExternalStageWaitingNode: dispatched, a pod has no node and its node has not started
-	// coming up at the site, or the pod was not told why it waits.
+	// ExternalStageWaitingNode: dispatched, a pod has no node. The waiting reason, as
+	// NodeBootstrapping once a node is coming up, is recorded with the stage.
 	ExternalStageWaitingNode = "waiting_node"
-	// ExternalStageNodeBootstrapping: dispatched, a pod has no node and is told its node is
-	// coming up.
-	ExternalStageNodeBootstrapping = "node_bootstrapping"
 	// ExternalStageStarting: every pod has a node, not all of them run.
 	ExternalStageStarting = "starting"
 	// ExternalStageRunning: every pod runs.

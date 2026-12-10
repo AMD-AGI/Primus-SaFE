@@ -2321,11 +2321,11 @@ func advanceExternalStageByPod(workload *v1.Workload, pod *corev1.Pod,
 // externalStageByPod returns the stage the pods of a dispatched workload show, with its
 // waiting reason, after an event of pod, which still exists:
 //   - releasing once the workload has ended or is being deleted;
-//   - while a pod has no node, waiting_node, or node_bootstrapping when pod is told
-//     by its NodeProvisioning condition that its node is coming up. A pod that waits gives
-//     the reason; a pod that does not wait keeps the waiting stage and reason recorded.
-//     A workload of several pods keeps the reason recorded for its stage, so that pods
-//     waiting for different reasons do not move it back and forth;
+//   - waiting_node while a pod has no node, with the reason of the pod's NodeProvisioning
+//     condition, as NodeBootstrapping once its node is coming up. A pod that waits gives
+//     the reason; a pod that does not wait keeps the reason recorded. A workload of
+//     several pods keeps the reason recorded for the stage, so that pods waiting for
+//     different reasons do not move it back and forth;
 //   - starting once every pod has a node, and running once every pod runs.
 func externalStageByPod(workload *v1.Workload, pod *corev1.Pod) (string, string) {
 	if workload.IsEnd() {
@@ -2334,18 +2334,15 @@ func externalStageByPod(workload *v1.Workload, pod *corev1.Pod) (string, string)
 	state := workload.Status.ExternalExecution
 	waiting := pod.Status.Phase == corev1.PodPending && !isPodBound(pod) && isStagePod(workload, pod.Name)
 	if waiting || !stagePodsRecorded(workload) || anyStagePodAwaitingNode(workload, pod.Name) {
+		recorded := state.Stage == v1.ExternalStageWaitingNode && state.StageReason != ""
 		if wait, told := commonworkload.NodeProvisioningWaitOf(pod); told {
-			stage := v1.ExternalStageWaitingNode
-			if wait.Reason == commonworkload.NodeBootstrapping {
-				stage = v1.ExternalStageNodeBootstrapping
+			if recorded && !isSinglePodWorkload(workload) {
+				return v1.ExternalStageWaitingNode, state.StageReason
 			}
-			if stage == state.Stage && state.StageReason != "" && !isSinglePodWorkload(workload) {
-				return stage, state.StageReason
-			}
-			return stage, string(wait.Reason)
+			return v1.ExternalStageWaitingNode, string(wait.Reason)
 		}
-		if !waiting && (state.Stage == v1.ExternalStageWaitingNode || state.Stage == v1.ExternalStageNodeBootstrapping) {
-			return state.Stage, state.StageReason
+		if !waiting && state.Stage == v1.ExternalStageWaitingNode {
+			return v1.ExternalStageWaitingNode, state.StageReason
 		}
 		return v1.ExternalStageWaitingNode, ""
 	}

@@ -13,15 +13,15 @@ import (
 func TestExternalStageRank(t *testing.T) {
 	stages := []string{
 		ExternalStageQueued, ExternalStageProvisioning, ExternalStageWaitingNode,
-		ExternalStageNodeBootstrapping, ExternalStageStarting, ExternalStageRunning,
-		ExternalStageReleasing,
+		ExternalStageStarting, ExternalStageRunning, ExternalStageReleasing,
 	}
 	for i, s := range stages {
 		if got := ExternalStageRank(s); got != i+1 {
 			t.Errorf("ExternalStageRank(%q) = %d, want %d", s, got, i+1)
 		}
 	}
-	for _, s := range []string{"", "unknown", "Running"} {
+	// A node coming up is a reason of waiting_node, not a stage of its own.
+	for _, s := range []string{"", "unknown", "Running", "node_bootstrapping"} {
 		if got := ExternalStageRank(s); got != 0 {
 			t.Errorf("ExternalStageRank(%q) = %d, want 0", s, got)
 		}

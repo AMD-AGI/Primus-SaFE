@@ -99,7 +99,7 @@ func TestExternalWorkloadsCollectorCountsByStageAndReason(t *testing.T) {
 		stagedWorkload("w-site-1", "team-a", v1.ExternalStageWaitingNode, "QueuedAtSite", v1.WorkloadPending),
 		stagedWorkload("w-site-2", "team-a", v1.ExternalStageWaitingNode, "QueuedAtSite", v1.WorkloadPending),
 		stagedWorkload("w-untold", "team-a", v1.ExternalStageWaitingNode, "", v1.WorkloadPending),
-		stagedWorkload("w-boot", "team-a", v1.ExternalStageNodeBootstrapping, "NodeBootstrapping", v1.WorkloadPending),
+		stagedWorkload("w-boot", "team-a", v1.ExternalStageWaitingNode, "NodeBootstrapping", v1.WorkloadPending),
 		stagedWorkload("w-running", "team-a", v1.ExternalStageRunning, "", v1.WorkloadRunning),
 		// An object written before stages were recorded.
 		stagedWorkload("w-old", "team-a", "", "", v1.WorkloadRunning),
@@ -114,16 +114,15 @@ func TestExternalWorkloadsCollectorCountsByStageAndReason(t *testing.T) {
 	got := collected(t, NewExternalWorkloadsCollector(cli, closedChannel()))
 
 	want := map[string]float64{
-		"cluster-a/team-a/queued/none":                          1,
-		"cluster-a/team-a/provisioning/none":                    0,
-		"cluster-a/team-a/waiting_node/none":                    1,
-		"cluster-a/team-a/waiting_node/QueuedAtSite":            2,
-		"cluster-a/team-a/node_bootstrapping/none":              0,
-		"cluster-a/team-a/node_bootstrapping/NodeBootstrapping": 1,
-		"cluster-a/team-a/starting/none":                        0,
-		"cluster-a/team-a/running/none":                         1,
-		"cluster-a/team-a/releasing/none":                       2,
-		"cluster-a/team-a/unknown/none":                         2,
+		"cluster-a/team-a/queued/none":                    1,
+		"cluster-a/team-a/provisioning/none":              0,
+		"cluster-a/team-a/waiting_node/none":              1,
+		"cluster-a/team-a/waiting_node/QueuedAtSite":      2,
+		"cluster-a/team-a/waiting_node/NodeBootstrapping": 1,
+		"cluster-a/team-a/starting/none":                  0,
+		"cluster-a/team-a/running/none":                   1,
+		"cluster-a/team-a/releasing/none":                 2,
+		"cluster-a/team-a/unknown/none":                   2,
 	}
 	if len(got) != len(want) {
 		t.Errorf("series = %v, want %v", got, want)
