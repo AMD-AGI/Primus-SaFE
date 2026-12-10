@@ -23,6 +23,26 @@ opensearch:
   # a generated password and keeps it across upgrades; fluent-bit and telemetry-gateway read it.
   adminSecretName: ""
 
+  # How long each family of daily indices fluent-bit writes is kept, from the day its index is created; an empty
+  # deleteAfter keeps them until deleted by hand. Keep dataplane-api's retention values the same, since GET
+  # /retention reports them.
+  retention:
+    container-logs:
+      indexPattern: "node-*"
+      deleteAfter: 30d
+    kernel-logs:
+      indexPattern: "dmesg-*"
+      deleteAfter: 30d
+    k8s-events:
+      indexPattern: "k8s-event-*"
+      deleteAfter: 30d
+    service-logs:
+      indexPattern: "service-*"
+      deleteAfter: 30d
+    process-events:
+      indexPattern: "process-events-*"
+      deleteAfter: 14d
+
   nodePools:
     - name: "nodes"
       replicas: 3
