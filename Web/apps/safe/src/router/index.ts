@@ -305,6 +305,12 @@ const router = createRouter({
               component: () => import('../pages/Alerts/AlertSilences.vue'),
               meta: { tab: 'Silences' },
             },
+            {
+              path: 'rules',
+              name: 'AlertRules',
+              component: () => import('../pages/Alerts/AlertRules.vue'),
+              meta: { tab: 'Rules', requiresSystemAdmin: true },
+            },
           ],
         },
         {

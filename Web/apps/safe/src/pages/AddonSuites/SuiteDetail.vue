@@ -370,6 +370,7 @@ import {
   type SuiteServiceStatus,
 } from '@/services'
 import { copyText, formatTimeStr } from '@/utils'
+import { formatLabelSelector } from '@/utils/labelSelector'
 import SuiteProgressBar from './Components/SuiteProgressBar.vue'
 import {
   buildSuiteMatrix,
@@ -378,7 +379,6 @@ import {
   countClusterPhases,
   failureView,
   formatDuration,
-  formatLabelSelector,
   serviceCellView,
   summarizeCluster,
   URGENCY,

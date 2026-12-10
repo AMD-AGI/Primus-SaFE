@@ -1,0 +1,131 @@
+import type {
+  AlertRule,
+  AlertRuleSpec,
+  ClusterTarget,
+  LogRuleSpec,
+  LogSource,
+  MetricRuleSpec,
+} from '@/services/alert/type'
+import { formatLabelSelector } from '@/utils/labelSelector'
+
+/** The fields a log rule can match, fixed by the interface. */
+export const LOG_TARGET_FIELDS: Record<LogSource, string[]> = {
+  event: [
+    'message',
+    'reason',
+    'event_type',
+    'namespace',
+    'pod_name',
+    'container_name',
+    'involved_kind',
+    'involved_name',
+    'source_host',
+    'source_component',
+  ],
+  container: ['message'],
+}
+
+/**
+ * A rule without its sync status: what a PUT replaces it with. Fields the console does not know
+ * are kept, since a PUT drops whatever it leaves out.
+ */
+export const specOf = ({
+  clusterCount,
+  syncedCount,
+  clusterStatus,
+  creationTime,
+  ...spec
+}: AlertRule): AlertRuleSpec => spec
+
+export const describeCondition = (r: AlertRuleSpec): string => {
+  if (r.type === 'metric') return r.metric?.expr ?? '-'
+  if (!r.log) return '-'
+  const { source, targetField, patternType, pattern, threshold, window } = r.log
+  return `${source} ${targetField} ${patternType} "${pattern}", at least ${threshold} in ${window}`
+}
+
+export const describeClusters = (c: ClusterTarget): string =>
+  c.selector ? `labels ${formatLabelSelector(c.selector)}` : c.names?.join(', ') || '-'
+
+export interface KeyValue {
+  key: string
+  value: string
+}
+
+export const toPairs = (m?: Record<string, string>): KeyValue[] =>
+  Object.entries(m ?? {}).map(([key, value]) => ({ key, value }))
+
+/** Rows without a key are ones still being typed, and are left out. */
+export const fromPairs = (pairs: KeyValue[]): Record<string, string> =>
+  Object.fromEntries(pairs.filter((p) => p.key.trim()).map((p) => [p.key.trim(), p.value]))
+
+/** The editor's form: both condition blocks are kept, so switching the type loses nothing. */
+export interface RuleForm
+  extends Pick<AlertRuleSpec, 'name' | 'type' | 'severity' | 'clusters' | 'disabled'> {
+  metric: Required<MetricRuleSpec>
+  log: LogRuleSpec
+  subject: { key: string; title: string }
+  labels: KeyValue[]
+  annotations: KeyValue[]
+  notification: { channels: string[]; template: string }
+}
+
+export const ruleFormOf = (rule?: AlertRuleSpec): RuleForm => ({
+  name: rule?.name ?? '',
+  type: rule?.type ?? 'metric',
+  severity: rule?.severity ?? 'warning',
+  // A table row is a reactive proxy, which structuredClone refuses.
+  clusters: rule ? JSON.parse(JSON.stringify(rule.clusters)) : { names: [] },
+  disabled: rule?.disabled ?? false,
+  metric: { expr: '', for: '', keepFiringFor: '', ...rule?.metric },
+  log: {
+    source: 'event',
+    pattern: '',
+    patternType: 'contains',
+    targetField: 'message',
+    threshold: 1,
+    window: '5m',
+    ...rule?.log,
+  },
+  subject: { key: '', title: '', ...rule?.subject },
+  labels: toPairs(rule?.labels),
+  annotations: toPairs(rule?.annotations),
+  notification: {
+    channels: [...(rule?.notification?.channels ?? [])],
+    template: rule?.notification?.template ?? '',
+  },
+})
+
+/**
+ * What the editor sends. The interface refuses a rule carrying the other type's block, so only
+ * the block of its type goes, and parts left empty are left out.
+ */
+export const ruleSpecOf = (f: RuleForm): AlertRuleSpec => {
+  const { expr, for: pending, keepFiringFor } = f.metric
+  const subjectKey = f.subject.key.trim()
+  const { channels, template } = f.notification
+  return {
+    name: f.name.trim(),
+    type: f.type,
+    severity: f.severity,
+    clusters: f.clusters.selector
+      ? { selector: f.clusters.selector }
+      : { names: f.clusters.names ?? [] },
+    ...(f.type === 'metric'
+      ? {
+          metric: {
+            expr: expr.trim(),
+            ...(pending.trim() ? { for: pending.trim() } : {}),
+            ...(keepFiringFor.trim() ? { keepFiringFor: keepFiringFor.trim() } : {}),
+          },
+        }
+      : { log: f.log }),
+    ...(subjectKey
+      ? { subject: { key: subjectKey, title: f.subject.title.trim() || subjectKey } }
+      : {}),
+    labels: fromPairs(f.labels),
+    annotations: fromPairs(f.annotations),
+    ...(channels.length ? { notification: { channels, ...(template ? { template } : {}) } } : {}),
+    disabled: f.disabled,
+  }
+}
