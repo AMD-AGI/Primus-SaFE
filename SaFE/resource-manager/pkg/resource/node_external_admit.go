@@ -434,7 +434,7 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 			continue
 		}
 		ws.states[externalNodeState(node)]++
-		if end, ok := externalLeaseEnd(node); ok {
+		if end, ok := v1.ExternalLeaseEndFromLabels(node.Labels); ok {
 			if remaining := end.Sub(now); !ws.hasLease || remaining < ws.leaseMin {
 				ws.hasLease, ws.leaseMin = true, remaining
 			}
@@ -554,22 +554,4 @@ func externalNodeState(node *corev1.Node) string {
 		}
 	}
 	return rmmetrics.ExternalNodeNotReady
-}
-
-// externalLeaseEnd reads the lease end of a virtual kubelet node, in unix seconds, from the
-// current label or, when that is not set, the legacy one. A value that does not parse is no
-// lease.
-func externalLeaseEnd(node *corev1.Node) (time.Time, bool) {
-	raw := node.Labels[v1.ExternalLeaseEndLabel]
-	if raw == "" {
-		raw = node.Labels[v1.ExternalLeaseEndLabelLegacy]
-	}
-	if raw == "" {
-		return time.Time{}, false
-	}
-	sec, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || sec <= 0 {
-		return time.Time{}, false
-	}
-	return time.Unix(sec, 0), true
 }

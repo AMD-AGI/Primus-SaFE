@@ -119,6 +119,38 @@ func TestFitExternalBookingNameKeepsPairWithinLimit(t *testing.T) {
 	}
 }
 
+func TestExternalLeaseEndFromLabels(t *testing.T) {
+	cases := []struct {
+		name   string
+		labels map[string]string
+		want   int64
+		wantOk bool
+	}{
+		{name: "current", labels: map[string]string{ExternalLeaseEndLabel: "1700000000"}, want: 1700000000, wantOk: true},
+		{name: "legacy", labels: map[string]string{ExternalLeaseEndLabelLegacy: "1700000000"}, want: 1700000000, wantOk: true},
+		{name: "current before legacy", labels: map[string]string{
+			ExternalLeaseEndLabel: "1700000000", ExternalLeaseEndLabelLegacy: "1600000000"}, want: 1700000000, wantOk: true},
+		{name: "empty current falls back", labels: map[string]string{
+			ExternalLeaseEndLabel: "", ExternalLeaseEndLabelLegacy: "1600000000"}, want: 1600000000, wantOk: true},
+		{name: "unparsable current does not fall back", labels: map[string]string{
+			ExternalLeaseEndLabel: "soon", ExternalLeaseEndLabelLegacy: "1600000000"}},
+		{name: "not an integer", labels: map[string]string{ExternalLeaseEndLabel: "1.5e9"}},
+		{name: "zero", labels: map[string]string{ExternalLeaseEndLabel: "0"}},
+		{name: "negative", labels: map[string]string{ExternalLeaseEndLabel: "-1"}},
+		{name: "absent", labels: map[string]string{}},
+		{name: "nil", labels: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			end, ok := ExternalLeaseEndFromLabels(tc.labels)
+			if ok != tc.wantOk || (ok && end.Unix() != tc.want) {
+				t.Fatalf("ExternalLeaseEndFromLabels(%v) = (%v, %v), want (%d, %v)",
+					tc.labels, end, ok, tc.want, tc.wantOk)
+			}
+		})
+	}
+}
+
 func TestNodeMigrationPredicates(t *testing.T) {
 	node := &Node{}
 	SetNodeMigrateInfo(node, &NodeMigrateInfo{From: "ws-a", Target: "ws-b"})

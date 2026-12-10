@@ -241,6 +241,25 @@ var (
 		Name: "safe_external_node_idle_oldest_seconds",
 		Help: "Seconds the longest idle virtual node of an external workspace has carried no workload pod.",
 	}, []string{"cluster", "workspace"})
+
+	// ExternalWorkloadsLeaseShortfall counts the dispatched workloads of an
+	// external workspace with a pod on a virtual node whose lease ends before
+	// the workload's timeout does. The leases come from the node list, so the
+	// gauge reads zero while that list is unavailable.
+	ExternalWorkloadsLeaseShortfall = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_workloads_lease_shortfall",
+		Help: "Workloads of an external workspace whose remaining runtime exceeds the lease of a node they run on. " +
+			"Zero is not reliable while safe_external_reconcile_list_unavailable{resource=\"nodes\"} is 1.",
+	}, []string{"cluster", "workspace"})
+
+	// ExternalWorkloadsTimeoutWhileWaiting counts the workloads of an external
+	// workspace that wait, in the SaFE queue or dispatched with no unfinished
+	// pod on a node, while their timeout runs.
+	ExternalWorkloadsTimeoutWhileWaiting = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_external_workloads_timeout_while_waiting",
+		Help: "Workloads of an external workspace that wait while their timeout runs: queued, " +
+			"or dispatched with no unfinished pod on a node (a pod waits for a node, or there is no pod yet).",
+	}, []string{"cluster", "workspace"})
 )
 
 // Values of the kind label of safe_external_pod_state_mismatch.
@@ -309,6 +328,10 @@ type ExternalWorkspaceReport struct {
 	BudgetGPU  map[string]int64
 	IdleNodes  int
 	IdleOldest time.Duration
+	// LeaseShortfall and TimeoutWhileWaiting count workloads, see
+	// ExternalWorkloadsLeaseShortfall and ExternalWorkloadsTimeoutWhileWaiting.
+	LeaseShortfall      int
+	TimeoutWhileWaiting int
 }
 
 // ExternalClusterReport is what one reconciliation pass found for one external
@@ -353,6 +376,8 @@ func SetExternalClusterReport(cluster string, report *ExternalClusterReport, at 
 		}
 		ExternalIdleNodes.WithLabelValues(cluster, ws).Set(float64(r.IdleNodes))
 		ExternalNodeIdleOldestSeconds.WithLabelValues(cluster, ws).Set(r.IdleOldest.Seconds())
+		ExternalWorkloadsLeaseShortfall.WithLabelValues(cluster, ws).Set(float64(r.LeaseShortfall))
+		ExternalWorkloadsTimeoutWhileWaiting.WithLabelValues(cluster, ws).Set(float64(r.TimeoutWhileWaiting))
 	}
 	for _, kind := range orphanKinds {
 		ExternalOrphans.WithLabelValues(cluster, kind).Set(float64(report.Orphans[kind]))
@@ -398,6 +423,8 @@ func DeleteExternalWorkspaceSeries(cluster, workspace string) {
 	ExternalBudgetGPU.DeletePartialMatch(labels)
 	ExternalIdleNodes.DeletePartialMatch(labels)
 	ExternalNodeIdleOldestSeconds.DeletePartialMatch(labels)
+	ExternalWorkloadsLeaseShortfall.DeletePartialMatch(labels)
+	ExternalWorkloadsTimeoutWhileWaiting.DeletePartialMatch(labels)
 	ExternalDisruptionTotal.DeletePartialMatch(labels)
 }
 
@@ -413,6 +440,8 @@ func DeleteExternalReconcileSeries(cluster string) {
 	ExternalBudgetGPU.DeletePartialMatch(labels)
 	ExternalIdleNodes.DeletePartialMatch(labels)
 	ExternalNodeIdleOldestSeconds.DeletePartialMatch(labels)
+	ExternalWorkloadsLeaseShortfall.DeletePartialMatch(labels)
+	ExternalWorkloadsTimeoutWhileWaiting.DeletePartialMatch(labels)
 }
 
 // Values a bounded label takes when the value read from an object is empty or
@@ -670,5 +699,7 @@ func init() {
 		ExternalBudgetGPU,
 		ExternalIdleNodes,
 		ExternalNodeIdleOldestSeconds,
+		ExternalWorkloadsLeaseShortfall,
+		ExternalWorkloadsTimeoutWhileWaiting,
 	)
 }

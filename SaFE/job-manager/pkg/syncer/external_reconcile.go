@@ -186,6 +186,34 @@ type workloadView struct {
 	run *v1.Workload
 	// records are the pod records of a workload that has not ended.
 	records []v1.WorkloadPod
+	// timeout and startTime are the workload's timeout, zero when it has none,
+	// and the start its timeout counts from, zero before it is set; see
+	// WorkloadTTLController.
+	timeout   time.Duration
+	startTime time.Time
+	// dispatchCount is the number of the workload's current dispatch, which
+	// its pods carry in their labels.
+	dispatchCount int
+}
+
+// timeoutEnd returns when the timeout of the workload ends, and false when
+// its timeout does not run at now: it has no timeout or no start time, or it
+// has already ended and waits for the TTL controller to stop the workload.
+func (v *workloadView) timeoutEnd(now time.Time) (time.Time, bool) {
+	if v.timeout <= 0 || v.startTime.IsZero() {
+		return time.Time{}, false
+	}
+	end := v.startTime.Add(v.timeout)
+	return end, end.After(now)
+}
+
+// ofEarlierDispatch reports whether a pod was made by an earlier dispatch of
+// the workload. The dispatcher creates the objects of a dispatch before it
+// counts the dispatch on the workload, so a pod may carry a later count for a
+// moment; a pod without a count is taken as current.
+func (v *workloadView) ofEarlierDispatch(pod *corev1.Pod) bool {
+	n := v1.GetWorkloadDispatchCnt(pod)
+	return n > 0 && n < v.dispatchCount
 }
 
 // owns reports whether an object made by the workload run workloadUid belongs
@@ -568,6 +596,11 @@ func (e *externalReconciler) viewOf(ctx context.Context, w *v1.Workload,
 	view := &workloadView{workspace: w.Spec.Workspace, ended: w.IsEnd(), run: &v1.Workload{},
 		dispatched: v1.IsWorkloadDispatched(w), rayJob: commonworkload.IsRayJob(w)}
 	view.run.UID = w.UID
+	view.timeout = time.Duration(w.GetTimeout()) * time.Second
+	view.dispatchCount = v1.GetWorkloadDispatchCnt(w)
+	if w.Status.StartTime != nil {
+		view.startTime = w.Status.StartTime.Time
+	}
 	if adopted := v1.GetAnnotation(w, v1.WorkloadAdoptUidAnnotation); adopted != "" {
 		v1.SetAnnotation(view.run, v1.WorkloadAdoptUidAnnotation, adopted)
 	}
@@ -624,6 +657,20 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 		lastEnd[node] = end
 	}
 	matched := map[string]map[string]bool{}
+	nodeLease := make(map[string]time.Time, len(objs.nodes))
+	for i := range objs.nodes {
+		if end, ok := v1.ExternalLeaseEndFromLabels(objs.nodes[i].Labels); ok {
+			nodeLease[objs.nodes[i].Name] = end
+		}
+	}
+	// Per dispatched workload: leaseEnd is the earliest lease end of the nodes
+	// its unfinished pods run on, bound marks one with an unfinished pod on a
+	// node, waitsForNode one with an unfinished pod without a node, and hasPod
+	// one with any pod that is not being deleted.
+	leaseEnd := map[string]time.Time{}
+	bound := map[string]bool{}
+	waitsForNode := map[string]bool{}
+	hasPod := map[string]bool{}
 
 	for i := range objs.pods {
 		pod := &objs.pods[i]
@@ -666,6 +713,24 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 		if !pod.DeletionTimestamp.IsZero() {
 			continue
 		}
+		// Pods left over from before a workload went back to the queue, or
+		// from an earlier dispatch, are not where it runs.
+		current := view.dispatched && !view.ofEarlierDispatch(pod)
+		if current {
+			hasPod[workloadId] = true
+		}
+		if current && !done {
+			if node := pod.Spec.NodeName; node == "" {
+				waitsForNode[workloadId] = true
+			} else {
+				bound[workloadId] = true
+				if end, ok := nodeLease[node]; ok {
+					if at, seen := leaseEnd[workloadId]; !seen || end.Before(at) {
+						leaseEnd[workloadId] = end
+					}
+				}
+			}
+		}
 		key := pod.Namespace + "/" + pod.Name + "/" + string(pod.UID)
 		switch {
 		case record == nil && !view.recordsPod(pod):
@@ -683,8 +748,20 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 		if view == nil || view.ended {
 			continue
 		}
-		if _, ok := report.Workspaces[view.workspace]; !ok {
+		ws := report.Workspaces[view.workspace]
+		if ws == nil {
 			continue
+		}
+		// A dispatched workload waits while none of its unfinished pods has a
+		// node: a pod waits for one, or there is no pod yet. One whose pods have
+		// all ended is finishing, not waiting.
+		if end, ok := view.timeoutEnd(now); ok {
+			if !view.dispatched || !bound[workloadId] && (waitsForNode[workloadId] || !hasPod[workloadId]) {
+				ws.TimeoutWhileWaiting++
+			}
+			if lease, ok := leaseEnd[workloadId]; ok && end.After(lease) {
+				ws.LeaseShortfall++
+			}
 		}
 		for i := range view.records {
 			record := &view.records[i]
