@@ -6,6 +6,7 @@
 package api
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -63,6 +64,11 @@ func (a *API) handlePrometheus(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := a.stores.VM.Forward(r.Context(), r.Method, upstream, r.URL.RawQuery, header, body)
 	if err != nil {
+		// The body was cut while it was sent, which is the request's fault, not VictoriaMetrics'.
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			err = invalidArgument("the body is larger than %d bytes", tooLarge.Limit)
+		}
 		a.writeError(w, r, err)
 		return
 	}

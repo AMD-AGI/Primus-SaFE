@@ -66,3 +66,22 @@ The Service name, which callers put in the service proxy path.
 {{- define "dataplane-api.serviceName" -}}
 {{- .Values.service.name | default (include "dataplane-api.fullname" .) }}
 {{- end }}
+
+{{/*
+The Service of the Prometheus routes alone.
+*/}}
+{{- define "dataplane-api.prometheusServiceName" -}}
+{{- .Values.service.prometheus.name | default (printf "%s-prometheus" (include "dataplane-api.fullname" .)) }}
+{{- end }}
+
+{{/*
+The Secret (username, password) dataplane-api signs in to OpenSearch with: the generated one of the chart's own
+user, or the existing one.
+*/}}
+{{- define "dataplane-api.opensearchSecret" -}}
+{{- if .Values.opensearch.user.create }}
+{{- printf "%s-opensearch" (include "dataplane-api.fullname" .) }}
+{{- else }}
+{{- .Values.opensearch.existingSecret }}
+{{- end }}
+{{- end }}

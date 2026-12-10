@@ -83,33 +83,97 @@ func TestCallerIsOptional(t *testing.T) {
 	assert.False(t, sent, "%s was sent without a caller", CallerHeader)
 }
 
-func TestRetriesOnceOnAServerError(t *testing.T) {
-	var calls atomic.Int32
-	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
-		if calls.Add(1) == 1 {
-			writeJSON(w, http.StatusServiceUnavailable, `{"error":{"code":"store_unavailable","message":"x","store":"postgres"},"server_time":"2026-12-09T07:20:00.123Z"}`)
-			return
-		}
-		writeJSON(w, http.StatusOK, retentionBody)
-	})
-	_, err := c.GetRetention(context.Background())
-	require.NoError(t, err)
-	assert.EqualValues(t, 2, calls.Load())
+// proxyStatus is what the kube-apiserver answers when its service proxy cannot reach dataplane-api.
+const proxyStatus = `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"no endpoints available for service \"dataplane-api:http\"","reason":"ServiceUnavailable","code":503}`
+
+// recordWaits makes the client's waits before a retry instant and records them.
+func recordWaits(c *Client) *[]time.Duration {
+	var waits []time.Duration
+	c.sleep = func(_ context.Context, d time.Duration) bool {
+		waits = append(waits, d)
+		return true
+	}
+	return &waits
+}
+
+func TestRetriesOnceWhenTheProxyCannotReachDataplaneAPI(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		var calls atomic.Int32
+		c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
+			if calls.Add(1) == 1 {
+				writeJSON(w, status, proxyStatus)
+				return
+			}
+			writeJSON(w, http.StatusOK, retentionBody)
+		})
+		waits := recordWaits(c)
+		_, err := c.GetRetention(context.Background())
+		require.NoError(t, err, "HTTP %d", status)
+		assert.EqualValues(t, 2, calls.Load(), "HTTP %d", status)
+		require.Len(t, *waits, 1)
+		assert.GreaterOrEqual(t, (*waits)[0], retryBackoff)
+		assert.Less(t, (*waits)[0], 2*retryBackoff)
+	}
+}
+
+func TestDoesNotRetryDataplaneAPIsOwnErrors(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusServiceUnavailable, "store_timeout"},
+		{http.StatusServiceUnavailable, "store_unavailable"},
+		{http.StatusInternalServerError, "internal"},
+		{http.StatusInternalServerError, ""},
+		{http.StatusNotImplemented, ""},
+	} {
+		var calls atomic.Int32
+		c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			body := `{"message":"boom"}`
+			if tc.code != "" {
+				body = `{"error":{"code":"` + tc.code + `","message":"slow","store":"opensearch"},"server_time":"2026-12-09T07:20:00.123Z"}`
+			}
+			writeJSON(w, tc.status, body)
+		})
+		_, err := c.GetRetention(context.Background())
+		var e *Error
+		require.ErrorAs(t, err, &e, "%+v", tc)
+		assert.Equal(t, tc.status, e.StatusCode)
+		assert.Equal(t, tc.code, e.Code)
+		assert.True(t, IsUnavailable(err))
+		assert.EqualValues(t, 1, calls.Load(), "%+v is not retried", tc)
+	}
 }
 
 func TestGivesUpAfterOneRetry(t *testing.T) {
 	var calls atomic.Int32
 	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
-		writeJSON(w, http.StatusServiceUnavailable, `{"error":{"code":"store_timeout","message":"slow","store":"opensearch"},"server_time":"2026-12-09T07:20:00.123Z"}`)
+		writeJSON(w, http.StatusServiceUnavailable, proxyStatus)
 	})
+	recordWaits(c)
 	_, err := c.GetRetention(context.Background())
 	var e *Error
 	require.ErrorAs(t, err, &e)
-	assert.Equal(t, &Error{StatusCode: 503, Code: "store_timeout", Message: "slow", Store: "opensearch",
-		ServerTime: time.Date(2026, 12, 9, 7, 20, 0, 123e6, time.UTC)}, e)
+	assert.Equal(t, 503, e.StatusCode)
+	assert.Empty(t, e.Code)
+	assert.Contains(t, e.Message, "no endpoints available")
 	assert.True(t, IsUnavailable(err))
 	assert.EqualValues(t, 2, calls.Load())
+}
+
+func TestDoesNotRetryWhenTheCallEndsDuringTheWait(t *testing.T) {
+	var calls atomic.Int32
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		writeJSON(w, http.StatusServiceUnavailable, proxyStatus)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := c.GetRetention(ctx)
+	require.Error(t, err)
+	assert.EqualValues(t, 1, calls.Load(), "the real wait outlasts the call, so there is no retry")
 }
 
 func TestRetriesOnceOnATransportError(t *testing.T) {

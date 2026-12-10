@@ -19,11 +19,13 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
 )
 
-// Server is dataplane-api: the HTTP server and the stores it reads.
+// Server is dataplane-api: the HTTP servers and the stores they read.
 type Server struct {
 	cfg    *Config
 	stores api.Stores
 	http   *http.Server
+	// prometheus serves the Prometheus routes alone on server.prometheus_port; nil without one.
+	prometheus *http.Server
 }
 
 // NewServer opens the stores without connecting to them, so the service comes up, and answers
@@ -39,13 +41,19 @@ func NewServer(cfg *Config) (*Server, error) {
 	} else {
 		klog.Warning("postgres.host is empty: workloads, events and the Postgres retention entries answer 503")
 	}
-	stores.OpenSearch = store.NewOpenSearch(store.OpenSearchConfig{
+	logs, err := store.NewOpenSearch(store.OpenSearchConfig{
 		URL:                cfg.OpenSearch.URL,
 		Username:           resolveEnv(cfg.OpenSearch.Username),
 		Password:           resolveEnv(cfg.OpenSearch.Password),
+		CAFile:             cfg.OpenSearch.CAFile,
 		InsecureSkipVerify: cfg.OpenSearch.InsecureSkipVerify,
 		Timeout:            cfg.OpenSearch.Timeout.D(),
+		MaxSearchBytes:     cfg.OpenSearch.MaxResponseBytes,
 	})
+	if err != nil {
+		return nil, err
+	}
+	stores.OpenSearch = logs
 	if stores.OpenSearch == nil {
 		klog.Warning("opensearch.url is empty: log search answers 503")
 	}
@@ -55,31 +63,37 @@ func NewServer(cfg *Config) (*Server, error) {
 	}
 
 	handler := api.New(cfg.apiConfig(), stores, api.Options{})
-	return &Server{
-		cfg:    cfg,
-		stores: stores,
-		http: &http.Server{
-			Addr:              fmt.Sprintf(":%d", cfg.Server.Port),
-			Handler:           handler,
-			ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout:       cfg.Server.ReadTimeout.D(),
-			WriteTimeout:      cfg.Server.WriteTimeout.D(),
-		},
-	}, nil
+	s := &Server{cfg: cfg, stores: stores, http: newHTTPServer(cfg, cfg.Server.Port, handler)}
+	if cfg.Server.PrometheusPort > 0 {
+		s.prometheus = newHTTPServer(cfg, cfg.Server.PrometheusPort, handler.PrometheusHandler())
+	}
+	return s, nil
+}
+
+func newHTTPServer(cfg *Config, port int, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              fmt.Sprintf(":%d", port),
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       cfg.Server.ReadTimeout.D(),
+		WriteTimeout:      cfg.Server.WriteTimeout.D(),
+	}
 }
 
 // Start listens and serves in the background.
 func (s *Server) Start(ctx context.Context) error {
-	ln, err := net.Listen("tcp", s.http.Addr)
-	if err != nil {
-		return fmt.Errorf("listen on %s: %w", s.http.Addr, err)
-	}
-	s.http.BaseContext = func(net.Listener) context.Context { return ctx }
-	go func() {
-		if err := s.http.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			klog.Errorf("HTTP server: %v", err)
+	for _, srv := range s.servers() {
+		ln, err := net.Listen("tcp", srv.Addr)
+		if err != nil {
+			return fmt.Errorf("listen on %s: %w", srv.Addr, err)
 		}
-	}()
+		srv.BaseContext = func(net.Listener) context.Context { return ctx }
+		go func() {
+			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				klog.Errorf("HTTP server on %s: %v", srv.Addr, err)
+			}
+		}()
+	}
 	return nil
 }
 
@@ -87,10 +101,19 @@ func (s *Server) Start(ctx context.Context) error {
 func (s *Server) Stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := s.http.Shutdown(ctx); err != nil {
-		klog.Warningf("shut down HTTP server: %v", err)
+	for _, srv := range s.servers() {
+		if err := srv.Shutdown(ctx); err != nil {
+			klog.Warningf("shut down HTTP server on %s: %v", srv.Addr, err)
+		}
 	}
 	if err := s.stores.Postgres.Close(); err != nil {
 		klog.Warningf("close database: %v", err)
 	}
+}
+
+func (s *Server) servers() []*http.Server {
+	if s.prometheus == nil {
+		return []*http.Server{s.http}
+	}
+	return []*http.Server{s.http, s.prometheus}
 }

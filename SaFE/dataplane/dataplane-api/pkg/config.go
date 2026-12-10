@@ -54,10 +54,15 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 
 type ServerConfig struct {
 	Port int `yaml:"port"`
-	// WriteTimeout must exceed every store timeout, or a slow store's 503 never reaches the caller.
-	ReadTimeout  Duration `yaml:"read_timeout"`
-	WriteTimeout Duration `yaml:"write_timeout"`
-	MaxBodyBytes int64    `yaml:"max_body_bytes"`
+	// PrometheusPort serves the Prometheus routes alone, for a Service a metrics-only credential may
+	// reach. None when 0.
+	PrometheusPort int `yaml:"prometheus_port"`
+	// RequestTimeout bounds a request, all its store calls together. It must stay below
+	// WriteTimeout, or a slow request's 503 never reaches the caller.
+	RequestTimeout Duration `yaml:"request_timeout"`
+	ReadTimeout    Duration `yaml:"read_timeout"`
+	WriteTimeout   Duration `yaml:"write_timeout"`
+	MaxBodyBytes   int64    `yaml:"max_body_bytes"`
 	// MaxInFlight bounds the /dataplane/v1 requests served at once, whoever sends them; one more
 	// is answered 429. Callers are limited one by one by the kube-apiserver in front.
 	MaxInFlight int `yaml:"max_in_flight"`
@@ -93,10 +98,14 @@ func dsnValue(v string) string {
 type OpenSearchConfig struct {
 	URL string `yaml:"url"`
 	// Username and Password are literals or "${ENV}" placeholders.
-	Username           string   `yaml:"username"`
-	Password           string   `yaml:"password"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	// CAFile verifies the cluster's certificate, e.g. the ca.crt of the operator's <cluster>-http-cert.
+	CAFile             string   `yaml:"ca_file"`
 	InsecureSkipVerify bool     `yaml:"insecure_skip_verify"`
 	Timeout            Duration `yaml:"timeout"`
+	// MaxResponseBytes bounds a search answer; a larger one is answered 413 result_too_large.
+	MaxResponseBytes int64 `yaml:"max_response_bytes"`
 	// DateFormat is the day suffix of the daily indices, as a Go time layout.
 	DateFormat string `yaml:"date_format"`
 	// Indices maps each kind of POST /logs/search to its daily indices.
@@ -150,11 +159,12 @@ func DefaultConfig() *Config {
 	day := Duration(24 * time.Hour)
 	return &Config{
 		Server: ServerConfig{
-			Port:         8080,
-			ReadTimeout:  Duration(30 * time.Second),
-			WriteTimeout: Duration(40 * time.Second),
-			MaxBodyBytes: 1 << 20,
-			MaxInFlight:  api.DefaultMaxInFlight,
+			Port:           8080,
+			RequestTimeout: Duration(28 * time.Second),
+			ReadTimeout:    Duration(30 * time.Second),
+			WriteTimeout:   Duration(40 * time.Second),
+			MaxBodyBytes:   1 << 20,
+			MaxInFlight:    api.DefaultMaxInFlight,
 		},
 		Postgres: PostgresConfig{
 			Host:         "localhost",
@@ -168,10 +178,11 @@ func DefaultConfig() *Config {
 			Timeout:      defaultStoreTimeout,
 		},
 		OpenSearch: OpenSearchConfig{
-			Username:   "${OPENSEARCH_USERNAME}",
-			Password:   "${OPENSEARCH_PASSWORD}",
-			Timeout:    defaultStoreTimeout,
-			DateFormat: api.DefaultIndexDateFormat,
+			Username:         "${OPENSEARCH_USERNAME}",
+			Password:         "${OPENSEARCH_PASSWORD}",
+			Timeout:          defaultStoreTimeout,
+			MaxResponseBytes: store.DefaultMaxSearchBytes,
+			DateFormat:       api.DefaultIndexDateFormat,
 			Indices: map[string]LogIndexConfig{
 				api.LogKindContainer: {Prefix: "node-", MaxRange: 30 * day},
 				api.LogKindKernel:    {Prefix: "dmesg-", MaxRange: 30 * day},
@@ -206,13 +217,23 @@ func (c *Config) Validate() error {
 	if c.Server.MaxInFlight <= 0 {
 		return fmt.Errorf("server.max_in_flight must be positive")
 	}
+	if p := c.Server.PrometheusPort; p < 0 || p > 65535 || p == c.Server.Port {
+		return fmt.Errorf("server.prometheus_port %d is not a port other than server.port", p)
+	}
+	if c.Server.RequestTimeout <= 0 || (c.Server.WriteTimeout > 0 && c.Server.RequestTimeout >= c.Server.WriteTimeout) {
+		return fmt.Errorf("server.request_timeout %s must be positive and below server.write_timeout %s",
+			c.Server.RequestTimeout.D(), c.Server.WriteTimeout.D())
+	}
 	kinds := map[string]bool{}
 	for _, k := range api.LogKinds {
 		kinds[k] = true
 	}
-	for kind := range c.OpenSearch.Indices {
+	for kind, idx := range c.OpenSearch.Indices {
 		if !kinds[kind] {
 			return fmt.Errorf("opensearch.indices.%s is not a log kind (%s)", kind, strings.Join(api.LogKinds, ", "))
+		}
+		if idx.Prefix == "" || idx.MaxRange <= 0 {
+			return fmt.Errorf("opensearch.indices.%s needs a prefix and a positive max_range", kind)
 		}
 	}
 	for class := range c.Retention {
@@ -229,7 +250,8 @@ func (c *Config) Validate() error {
 }
 
 func (c *Config) apiConfig() api.Config {
-	logs := api.LogsConfig{DateFormat: c.OpenSearch.DateFormat, Kinds: map[string]api.LogIndex{}}
+	logs := api.LogsConfig{DateFormat: c.OpenSearch.DateFormat, Kinds: map[string]api.LogIndex{},
+		SearchTimeout: searchTimeout(c.OpenSearch.Timeout.D())}
 	for kind, idx := range c.OpenSearch.Indices {
 		logs.Kinds[kind] = api.LogIndex{Prefix: idx.Prefix, MaxRange: idx.MaxRange.D()}
 	}
@@ -240,8 +262,21 @@ func (c *Config) apiConfig() api.Config {
 	return api.Config{
 		MaxInFlight:    c.Server.MaxInFlight,
 		MaxBodyBytes:   c.Server.MaxBodyBytes,
+		RequestTimeout: c.Server.RequestTimeout.D(),
 		Logs:           logs,
 		Retention:      retention,
 		RequiredStores: c.Readiness.RequiredStores,
 	}
+}
+
+// searchTimeout is the timeout set in a search body: a little below the store timeout, so
+// OpenSearch stops the search and answers before dataplane-api gives up on it.
+func searchTimeout(storeTimeout time.Duration) time.Duration {
+	if storeTimeout <= 0 {
+		return 0
+	}
+	if t := storeTimeout - 5*time.Second; t >= time.Second {
+		return t
+	}
+	return storeTimeout
 }

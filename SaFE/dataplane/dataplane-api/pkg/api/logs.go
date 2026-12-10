@@ -42,7 +42,13 @@ type LogIndex struct {
 type LogsConfig struct {
 	DateFormat string
 	Kinds      map[string]LogIndex
+	// SearchTimeout is set as the timeout of every search body, so OpenSearch gives up on a
+	// search whose answer could no longer arrive; none when 0.
+	SearchTimeout time.Duration
 }
+
+// MaxLogRange bounds the range of a search of a kind whose MaxRange is 0.
+const MaxLogRange = 90 * 24 * time.Hour
 
 // LogSearchRequest is the body of POST /logs/search. Body is an OpenSearch _search body, sent as
 // it is.
@@ -61,7 +67,7 @@ type LogSearchResponse struct {
 	Start   string          `json:"start"`
 	End     string          `json:"end"`
 	Indices []string        `json:"indices"`
-	Result  json.RawMessage `json:"result"`
+	Result  json.RawMessage `json:"result,omitempty"`
 	Meta
 }
 
@@ -95,8 +101,17 @@ func (a *API) handleLogSearch(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, invalidArgument("body must be an OpenSearch _search body, a JSON object"))
 		return
 	}
-	if index.MaxRange > 0 && end.Sub(start) > index.MaxRange {
-		start = end.Add(-index.MaxRange)
+	body, err = checkSearchBody(body, a.cfg.Logs.SearchTimeout)
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	maxRange := index.MaxRange
+	if maxRange <= 0 {
+		maxRange = MaxLogRange
+	}
+	if end.Sub(start) > maxRange {
+		start = end.Add(-maxRange)
 	}
 	indices := DailyIndices(index.Prefix, a.dateFormat(), start, end)
 
@@ -109,9 +124,22 @@ func (a *API) handleLogSearch(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, &store.Error{Store: store.OpenSearch, Err: errInvalidJSON})
 		return
 	}
-	a.writeJSON(w, http.StatusOK, &LogSearchResponse{
-		Kind: req.Kind, Start: formatTime(start), End: formatTime(end), Indices: indices, Result: raw,
-	})
+	a.writeLogSearch(w, &LogSearchResponse{Kind: req.Kind, Start: formatTime(start), End: formatTime(end), Indices: indices}, raw)
+}
+
+// writeLogSearch answers a search with OpenSearch's answer spliced in as it is: encoding it again
+// as a json.RawMessage would copy the largest buffer of the request once more.
+func (a *API) writeLogSearch(w http.ResponseWriter, resp *LogSearchResponse, raw []byte) {
+	resp.stamp(a.serverTime())
+	resp.Result = nil
+	// Strings only: it always encodes.
+	head, _ := json.Marshal(resp)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(head[:len(head)-1])
+	_, _ = w.Write([]byte(`,"result":`))
+	_, _ = w.Write(raw)
+	_, _ = w.Write([]byte(`}`))
 }
 
 type constError string

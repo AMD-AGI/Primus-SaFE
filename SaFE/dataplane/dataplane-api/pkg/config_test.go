@@ -6,6 +6,10 @@
 package pkg
 
 import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +54,93 @@ func TestDefaults(t *testing.T) {
 	}
 	if a.Logs.Kinds["process"].MaxRange != 14*24*time.Hour || a.Retention[api.ClassWorkloadRecords] != 0 {
 		t.Errorf("process max range %v, workload records retention %v", a.Logs.Kinds["process"].MaxRange, a.Retention[api.ClassWorkloadRecords])
+	}
+	if a.RequestTimeout != 28*time.Second || a.RequestTimeout >= cfg.Server.WriteTimeout.D() {
+		t.Errorf("request timeout = %v, want 28s, under the write timeout", a.RequestTimeout)
+	}
+	if a.Logs.SearchTimeout != 20*time.Second {
+		t.Errorf("search timeout = %v, want 5s under the store timeout", a.Logs.SearchTimeout)
+	}
+	if cfg.OpenSearch.MaxResponseBytes != 16<<20 || cfg.Server.PrometheusPort != 0 {
+		t.Errorf("max response %d, prometheus port %d", cfg.OpenSearch.MaxResponseBytes, cfg.Server.PrometheusPort)
+	}
+}
+
+func TestSearchTimeout(t *testing.T) {
+	for store, want := range map[time.Duration]time.Duration{
+		0: 0, 3 * time.Second: 3 * time.Second, 6 * time.Second: time.Second, 25 * time.Second: 20 * time.Second,
+	} {
+		if got := searchTimeout(store); got != want {
+			t.Errorf("searchTimeout(%v) = %v, want %v", store, got, want)
+		}
+	}
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func TestServerStartsBothListenersAndStops(t *testing.T) {
+	port, prom := freePort(t), freePort(t)
+	cfg, err := LoadConfig(writeConfig(t, fmt.Sprintf("server: {port: %d, prometheus_port: %d}\n", port, prom)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for target, want := range map[string]int{
+		fmt.Sprintf("http://127.0.0.1:%d/healthz", port):                http.StatusOK,
+		fmt.Sprintf("http://127.0.0.1:%d/healthz", prom):                http.StatusOK,
+		fmt.Sprintf("http://127.0.0.1:%d/dataplane/v1/retention", prom): http.StatusNotFound,
+	} {
+		resp, err := http.Get(target)
+		if err != nil {
+			t.Fatalf("%s: %v", target, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: %d, want %d", target, resp.StatusCode, want)
+		}
+	}
+	again, err := NewServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := again.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "listen on") {
+		t.Errorf("a port in use: %v", err)
+	}
+	s.Stop()
+	if _, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/healthz", port)); err == nil {
+		t.Error("the server still answers after Stop")
+	}
+}
+
+func TestNewServerServesThePrometheusRoutesOnTheirOwnPort(t *testing.T) {
+	cfg, err := LoadConfig(writeConfig(t, "server: {port: 18080, prometheus_port: 18081}\nvictoriametrics: {url: http://vm.example}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(s.servers()); got != 2 || s.prometheus.Addr != ":18081" {
+		t.Errorf("%d servers, prometheus on %v", got, s.prometheus)
+	}
+	cfg.OpenSearch.URL, cfg.OpenSearch.CAFile = "https://logs.example", "/missing/ca.crt"
+	if _, err := NewServer(cfg); err == nil || !strings.Contains(err.Error(), "read the OpenSearch CA") {
+		t.Errorf("a CA that cannot be read: %v", err)
 	}
 }
 
@@ -104,6 +195,12 @@ func TestLoadConfigRejects(t *testing.T) {
 		{"readiness: {required_stores: [mysql]}", "not a store"},
 		{"postgres: {timeout: soon}", "duration"},
 		{"server: {port: 0}", "not a port"},
+		{"server: {prometheus_port: 8080}", "not a port other than server.port"},
+		{"server: {prometheus_port: 70000}", "not a port other than server.port"},
+		{"server: {request_timeout: 40s}", "must be positive and below server.write_timeout"},
+		{"server: {request_timeout: 0s}", "must be positive and below server.write_timeout"},
+		{"opensearch: {indices: {kernel: {prefix: dmesg-}}}", "opensearch.indices.kernel needs a prefix and a positive max_range"},
+		{"opensearch: {indices: {kernel: {max_range: 7d}}}", "opensearch.indices.kernel needs a prefix and a positive max_range"},
 	} {
 		_, err := LoadConfig(writeConfig(t, tc.yaml))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

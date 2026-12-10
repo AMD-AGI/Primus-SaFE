@@ -9,25 +9,35 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
 
-// maxResponseBytes bounds what is read back from OpenSearch and VictoriaMetrics.
-const maxResponseBytes = 64 << 20
+// DefaultMaxSearchBytes bounds a search answer read back from OpenSearch when the configuration leaves it 0. The
+// answer is held once, so a pod serving its in-flight limit of searches holds that many times this.
+const DefaultMaxSearchBytes = 16 << 20
+
+// maxErrorBytes bounds what is read of an answer that is not a success; only its start is reported.
+const maxErrorBytes = 64 << 10
 
 // OpenSearchConfig is one OpenSearch cluster.
 type OpenSearchConfig struct {
-	URL                string
-	Username           string
-	Password           string
+	URL      string
+	Username string
+	Password string
+	// CAFile verifies the cluster's certificate; InsecureSkipVerify skips the check instead.
+	CAFile             string
 	InsecureSkipVerify bool
 	Timeout            time.Duration
+	// MaxSearchBytes bounds a search answer; DefaultMaxSearchBytes when 0.
+	MaxSearchBytes int64
 }
 
 // OpenSearchClient reads the log indices. A nil *OpenSearchClient is a store that is not configured.
@@ -37,20 +47,34 @@ type OpenSearchClient struct {
 }
 
 // NewOpenSearch returns nil when cfg names no URL.
-func NewOpenSearch(cfg OpenSearchConfig) *OpenSearchClient {
+func NewOpenSearch(cfg OpenSearchConfig) (*OpenSearchClient, error) {
 	if cfg.URL == "" {
-		return nil
+		return nil, nil
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if cfg.InsecureSkipVerify {
+	switch {
+	case cfg.CAFile != "":
+		pem, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read the OpenSearch CA: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("the OpenSearch CA %s holds no PEM certificate", cfg.CAFile)
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	case cfg.InsecureSkipVerify:
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // self-signed in-cluster certificate, opted into
 	}
+	if cfg.MaxSearchBytes <= 0 {
+		cfg.MaxSearchBytes = DefaultMaxSearchBytes
+	}
 	cfg.URL = strings.TrimRight(cfg.URL, "/")
-	return &OpenSearchClient{cfg: cfg, http: &http.Client{Transport: transport}}
+	return &OpenSearchClient{cfg: cfg, http: &http.Client{Transport: transport}}, nil
 }
 
 // Search runs body as a _search over indices. Missing indices are not an error, so a day without
-// logs reads as no hits.
+// logs reads as no hits. An answer larger than MaxSearchBytes is a *TooLargeError.
 func (o *OpenSearchClient) Search(ctx context.Context, indices []string, body []byte) ([]byte, error) {
 	if o == nil {
 		return nil, &Error{Store: OpenSearch, Err: ErrNotConfigured}
@@ -119,16 +143,23 @@ func (o *OpenSearchClient) call(ctx context.Context, method, target string, body
 		return nil, wrap(OpenSearch, err)
 	}
 	defer resp.Body.Close()
-	out, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return nil, wrap(OpenSearch, fmt.Errorf("read response: %w", err))
-	}
-	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
-		return out, nil
-	case resp.StatusCode == http.StatusBadRequest:
-		return nil, &QueryError{Store: OpenSearch, Status: resp.StatusCode, Body: truncate(string(out), 1000)}
-	default:
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		out, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
+		if resp.StatusCode == http.StatusBadRequest {
+			return nil, &QueryError{Store: OpenSearch, Status: resp.StatusCode, Body: truncate(string(out), 1000)}
+		}
 		return nil, &Error{Store: OpenSearch, Err: fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(out), 500))}
 	}
+	limit := o.cfg.MaxSearchBytes
+	var buf bytes.Buffer
+	if n := resp.ContentLength; n > 0 && n <= limit {
+		buf.Grow(int(n))
+	}
+	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, limit+1)); err != nil {
+		return nil, wrap(OpenSearch, fmt.Errorf("read response: %w", err))
+	}
+	if int64(buf.Len()) > limit {
+		return nil, &TooLargeError{Store: OpenSearch, Limit: limit}
+	}
+	return buf.Bytes(), nil
 }

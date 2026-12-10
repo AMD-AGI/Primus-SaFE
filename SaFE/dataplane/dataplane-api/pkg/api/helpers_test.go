@@ -78,7 +78,20 @@ func newVM(url string) *store.VMClient {
 }
 
 func newOpenSearch(url string) *store.OpenSearchClient {
-	return store.NewOpenSearch(store.OpenSearchConfig{URL: url, Username: "reader", Password: "pw", Timeout: 5 * time.Second})
+	c, err := store.NewOpenSearch(store.OpenSearchConfig{URL: url, Username: "reader", Password: "pw", Timeout: 5 * time.Second})
+	if err != nil {
+		panic(err)
+	}
+	return c
+}
+
+func newOpenSearchLimited(t *testing.T, url string, maxBytes int64) *store.OpenSearchClient {
+	t.Helper()
+	c, err := store.NewOpenSearch(store.OpenSearchConfig{URL: url, Timeout: 5 * time.Second, MaxSearchBytes: maxBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func send(t *testing.T, a http.Handler, method, target, caller string, body string) *httptest.ResponseRecorder {

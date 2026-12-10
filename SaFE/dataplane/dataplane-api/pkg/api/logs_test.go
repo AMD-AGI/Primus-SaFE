@@ -92,10 +92,20 @@ func TestLogSearch(t *testing.T) {
 		"server_time": testServerTime,
 	})
 	want := searchCall{path: "/node-2026.12.08,node-2026.12.09/_search", query: "allow_no_indices=true&ignore_unavailable=true",
-		user: "reader", pass: "pw", body: `{"size":5,"query":{"match_all":{}}}`}
+		user: "reader", pass: "pw", body: `{"query":{"match_all":{}},"size":5}`}
 	if len(calls) != 1 || calls[0] != want {
 		t.Errorf("calls = %+v, want %+v", calls, want)
 	}
+}
+
+// canonicalJSON re-encodes a JSON document with its object keys sorted, as the search body is sent.
+func canonicalJSON(b []byte) string {
+	var v any
+	if err := json.Unmarshal(b, &v); err != nil {
+		return "invalid: " + string(b)
+	}
+	out, _ := json.Marshal(v)
+	return string(out)
 }
 
 func TestLogSearchCapsTheRangeAtTheKindsMax(t *testing.T) {

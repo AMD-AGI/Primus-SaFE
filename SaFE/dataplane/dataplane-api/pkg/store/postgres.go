@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // PostgresDB is the robust database. A nil *PostgresDB is a store that is not configured.
@@ -39,8 +39,11 @@ func NewPostgres(db *sql.DB, timeout time.Duration) *PostgresDB {
 	return &PostgresDB{db: db, timeout: timeout}
 }
 
-// Do runs fn under the store timeout and reports its failure as the store's. A query cut by the
-// timeout fails with the driver's cancellation error, so the timeout is read off the context.
+// Do runs fn under the store timeout, or the caller's deadline when that is earlier, and reports its
+// failure as the store's. A query cut by the timeout fails with the driver's cancellation error, so
+// the timeout is read off the context. A caller that went away and a query the database refuses as
+// malformed (SQLSTATE class 42, e.g. a missing column) are not the store failing, and come back as
+// they are.
 func (p *PostgresDB) Do(ctx context.Context, fn func(ctx context.Context, db *sql.DB) error) error {
 	if p == nil {
 		return &Error{Store: Postgres, Err: ErrNotConfigured}
@@ -48,8 +51,18 @@ func (p *PostgresDB) Do(ctx context.Context, fn func(ctx context.Context, db *sq
 	ctx, cancel := withTimeout(ctx, p.timeout)
 	defer cancel()
 	err := fn(ctx, p.db)
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return &Error{Store: Postgres, Timeout: true, Err: err}
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return err
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code.Class() == "42" {
+		return fmt.Errorf("postgres refused the query: %w", err)
 	}
 	return wrap(Postgres, err)
 }

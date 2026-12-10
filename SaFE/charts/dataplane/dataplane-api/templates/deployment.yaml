@@ -41,6 +41,9 @@ spec:
             - name: http
               containerPort: {{ .Values.service.port }}
               protocol: TCP
+            - name: prometheus
+              containerPort: {{ .Values.service.prometheus.port }}
+              protocol: TCP
           env:
             {{- if .Values.postgres.existingSecret }}
             - name: DB_PASSWORD
@@ -52,7 +55,7 @@ spec:
             - name: DB_PASSWORD
               value: {{ .Values.postgres.password | quote }}
             {{- end }}
-            {{- with .Values.opensearch.existingSecret }}
+            {{- with include "dataplane-api.opensearchSecret" . }}
             - name: OPENSEARCH_USERNAME
               valueFrom:
                 secretKeyRef:
@@ -82,10 +85,38 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /etc/dataplane-api
+            {{- if .Values.opensearch.caSecret.name }}
+            - name: opensearch-ca
+              mountPath: /etc/dataplane-api-opensearch-ca
+              readOnly: true
+            {{- end }}
       volumes:
         - name: config
           configMap:
             name: {{ include "dataplane-api.fullname" . }}-config
+        {{- with .Values.opensearch.caSecret }}
+        {{- if .name }}
+        # Only the CA certificate: the Secret also holds the cluster's private key.
+        - name: opensearch-ca
+          secret:
+            secretName: {{ .name }}
+            items:
+              - key: {{ .key }}
+                path: ca.crt
+        {{- end }}
+        {{- end }}
+      {{- if .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml .Values.topologySpreadConstraints | nindent 8 }}
+      {{- else if gt (int .Values.replicaCount) 1 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "dataplane-api.selectorLabels" . | nindent 14 }}
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

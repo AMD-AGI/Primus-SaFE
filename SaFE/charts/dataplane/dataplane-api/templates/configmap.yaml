@@ -8,6 +8,8 @@ data:
   config.yaml: |
     server:
       port: {{ .Values.service.port }}
+      prometheus_port: {{ .Values.service.prometheus.port }}
+      request_timeout: {{ .Values.requestTimeout | quote }}
       max_in_flight: {{ .Values.maxInFlight }}
 
     readiness:
@@ -29,8 +31,13 @@ data:
       # Resolved from the container env, never literals in this file.
       username: "${OPENSEARCH_USERNAME}"
       password: "${OPENSEARCH_PASSWORD}"
+      {{- if .Values.opensearch.caSecret.name }}
+      ca_file: /etc/dataplane-api-opensearch-ca/ca.crt
+      {{- else }}
       insecure_skip_verify: {{ .Values.opensearch.insecureSkipVerify }}
+      {{- end }}
       timeout: {{ .Values.opensearch.timeout | quote }}
+      max_response_bytes: {{ .Values.opensearch.maxResponseBytes | int64 }}
       date_format: {{ .Values.opensearch.dateFormat | quote }}
       indices:
         {{- range $kind, $index := .Values.opensearch.indices }}

@@ -6,6 +6,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -167,6 +168,11 @@ func (a *API) guard(next http.Handler) http.Handler {
 			a.metrics.inFlight.Dec()
 			<-a.inFlight
 		}()
+		if a.cfg.RequestTimeout > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
 		next.ServeHTTP(w, r)
 	})
 }

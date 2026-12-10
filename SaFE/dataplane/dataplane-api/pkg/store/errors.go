@@ -44,6 +44,17 @@ func (e *QueryError) Error() string {
 	return fmt.Sprintf("%s rejected the query (HTTP %d): %s", e.Store, e.Status, e.Body)
 }
 
+// TooLargeError is a store's answer larger than the service reads back: the query asked for too much, not a store
+// that is down.
+type TooLargeError struct {
+	Store string
+	Limit int64
+}
+
+func (e *TooLargeError) Error() string {
+	return fmt.Sprintf("the %s answer is larger than %d MiB", e.Store, e.Limit>>20)
+}
+
 // ErrNotConfigured is the cause of an *Error for a store the configuration leaves out.
 var ErrNotConfigured = errors.New("not configured")
 
@@ -53,7 +64,8 @@ func wrap(store string, err error) error {
 	}
 	var se *Error
 	var qe *QueryError
-	if errors.As(err, &se) || errors.As(err, &qe) {
+	var te *TooLargeError
+	if errors.As(err, &se) || errors.As(err, &qe) || errors.As(err, &te) {
 		return err
 	}
 	return &Error{Store: store, Timeout: isTimeout(err), Err: err}

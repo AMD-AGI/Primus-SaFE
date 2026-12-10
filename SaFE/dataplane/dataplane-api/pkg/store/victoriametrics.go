@@ -81,7 +81,7 @@ func (v *VMClient) Ping(ctx context.Context) error {
 		return wrap(VictoriaMetrics, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
 	if err != nil {
 		return wrap(VictoriaMetrics, fmt.Errorf("read response: %w", err))
 	}

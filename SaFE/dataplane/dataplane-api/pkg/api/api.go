@@ -35,7 +35,11 @@ type Config struct {
 	MaxInFlight int
 	// MaxBodyBytes bounds a request body.
 	MaxBodyBytes int64
-	Logs         LogsConfig
+	// RequestTimeout bounds a /dataplane/v1 request as a whole, all its store calls together, so a
+	// request making several is answered 503 store_timeout before the server's write timeout cuts
+	// it off without an answer. None when 0.
+	RequestTimeout time.Duration
+	Logs           LogsConfig
 	// Retention is how long each data class is kept; 0 is until it is deleted.
 	Retention map[string]time.Duration
 	// RequiredStores fail /readyz while one of them does not answer. Empty keeps the pod ready
@@ -68,6 +72,8 @@ type API struct {
 	metrics  *metrics
 	registry *prometheus.Registry
 	handler  http.Handler
+	// prometheus serves the Prometheus routes alone, for a listener of its own.
+	prometheus http.Handler
 	// schema is set once every column and table storeSchema looks for is known to be there.
 	schema atomic.Pointer[storeSchema]
 }
@@ -95,22 +101,29 @@ func New(cfg Config, stores Stores, opts Options) *API {
 		metrics:  newMetrics(opts.Registry),
 		registry: opts.Registry,
 	}
-	a.handler = a.routes()
+	a.handler = a.routes(true)
+	a.prometheus = a.routes(false)
 	return a
 }
 
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.handler.ServeHTTP(w, r) }
 
-func (a *API) routes() http.Handler {
+// PrometheusHandler serves the Prometheus routes and /healthz, and nothing else, so that a
+// credential allowed to reach its Service, such as a Grafana data source's, reads metrics only.
+func (a *API) PrometheusHandler() http.Handler { return a.prometheus }
+
+func (a *API) routes(all bool) http.Handler {
 	mux := http.NewServeMux()
 	read := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, a.guard(h)) }
 
-	read("GET "+Prefix+"/workloads", a.handleListWorkloads)
-	read("GET "+Prefix+"/workloads/{uid}", a.handleGetWorkload)
-	read("GET "+Prefix+"/workloads/{uid}/instances", a.handleWorkloadInstances)
-	read("GET "+Prefix+"/events", a.handleListEvents)
-	read("POST "+Prefix+"/logs/search", a.handleLogSearch)
-	read("GET "+Prefix+"/retention", a.handleRetention)
+	if all {
+		read("GET "+Prefix+"/workloads", a.handleListWorkloads)
+		read("GET "+Prefix+"/workloads/{uid}", a.handleGetWorkload)
+		read("GET "+Prefix+"/workloads/{uid}/instances", a.handleWorkloadInstances)
+		read("GET "+Prefix+"/events", a.handleListEvents)
+		read("POST "+Prefix+"/logs/search", a.handleLogSearch)
+		read("GET "+Prefix+"/retention", a.handleRetention)
+	}
 	for _, p := range prometheusPaths {
 		read("GET "+Prefix+"/prometheus"+p, a.handlePrometheus)
 		read("POST "+Prefix+"/prometheus"+p, a.handlePrometheus)
@@ -120,8 +133,10 @@ func (a *API) routes() http.Handler {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("ok"))
 	})
-	mux.HandleFunc("GET /readyz", a.handleReady)
-	mux.Handle("GET /metrics", promhttp.HandlerFor(a.registry, promhttp.HandlerOpts{}))
+	if all {
+		mux.HandleFunc("GET /readyz", a.handleReady)
+		mux.Handle("GET /metrics", promhttp.HandlerFor(a.registry, promhttp.HandlerOpts{}))
+	}
 	mux.HandleFunc("/", a.handleNotFound)
 
 	return a.instrument(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

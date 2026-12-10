@@ -295,7 +295,7 @@ func logsSearchFixture(t *testing.T, s *contractSample) http.Handler {
 	_ = json.Unmarshal(s.Request.Body, &req)
 	os := fakeStore(t, func(w http.ResponseWriter, r *http.Request) {
 		got, _ := io.ReadAll(r.Body)
-		if r.URL.Path != "/dmesg-2026.12.08,dmesg-2026.12.09/_search" || compact(got) != compact(req.Body) {
+		if r.URL.Path != "/dmesg-2026.12.08,dmesg-2026.12.09/_search" || canonicalJSON(got) != canonicalJSON(req.Body) {
 			http.Error(w, `{"error":"unexpected search `+r.URL.Path+`"}`, http.StatusBadRequest)
 			return
 		}

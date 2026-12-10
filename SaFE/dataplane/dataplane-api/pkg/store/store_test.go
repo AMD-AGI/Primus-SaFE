@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/lib/pq"
 )
 
 func vmServing(t *testing.T, status int, body string) *VMClient {
@@ -92,5 +93,72 @@ func TestPostgresTimeoutIsAStoreTimeout(t *testing.T) {
 	}
 	if err := (*PostgresDB)(nil).Ping(context.Background()); err == nil || !strings.Contains(err.Error(), "not configured") {
 		t.Errorf("nil store: %v", err)
+	}
+}
+
+func TestPostgresKeepsTheEarlierDeadlineOfTheCaller(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery("SELECT 1").WillDelayFor(time.Second).WillReturnRows(sqlmock.NewRows([]string{"x"}).AddRow(1))
+	pg := NewPostgres(db, time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err = pg.Do(ctx, func(ctx context.Context, db *sql.DB) error {
+		var x int
+		return db.QueryRowContext(ctx, "SELECT 1").Scan(&x)
+	})
+	var se *Error
+	if !errors.As(err, &se) || !se.Timeout {
+		t.Errorf("error = %#v, want a postgres timeout at the caller's deadline", err)
+	}
+}
+
+func TestPostgresFailuresThatAreNotTheStores(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pg := NewPostgres(db, time.Minute)
+
+	mock.ExpectQuery("SELECT missing").WillReturnError(&pq.Error{Code: "42703", Message: `column "missing" does not exist`})
+	err = pg.Do(context.Background(), func(ctx context.Context, db *sql.DB) error {
+		_, err := db.QueryContext(ctx, "SELECT missing")
+		return err
+	})
+	var se *Error
+	if err == nil || errors.As(err, &se) || !strings.Contains(err.Error(), "postgres refused the query") {
+		t.Errorf("SQLSTATE 42703: %v, want a plain error", err)
+	}
+
+	mock.ExpectQuery("SELECT 1").WillDelayFor(time.Second).WillReturnRows(sqlmock.NewRows([]string{"x"}).AddRow(1))
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+	err = pg.Do(ctx, func(ctx context.Context, db *sql.DB) error {
+		var x int
+		return db.QueryRowContext(ctx, "SELECT 1").Scan(&x)
+	})
+	if err == nil || errors.As(err, &se) {
+		t.Errorf("a caller that went away: %v, want a plain error", err)
+	}
+
+	mock.ExpectQuery("SELECT 3").WillReturnRows(sqlmock.NewRows([]string{"x"}).AddRow(3))
+	if err := pg.Do(context.Background(), func(ctx context.Context, db *sql.DB) error {
+		var x int
+		return db.QueryRowContext(ctx, "SELECT 3").Scan(&x)
+	}); err != nil {
+		t.Errorf("a query that works: %v", err)
+	}
+
+	mock.ExpectQuery("SELECT 2").WillReturnError(errors.New("connection reset"))
+	err = pg.Do(context.Background(), func(ctx context.Context, db *sql.DB) error {
+		_, err := db.QueryContext(ctx, "SELECT 2")
+		return err
+	})
+	if !errors.As(err, &se) || se.Timeout {
+		t.Errorf("a connection failure: %v, want a postgres *Error", err)
 	}
 }

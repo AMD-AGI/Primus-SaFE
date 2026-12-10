@@ -55,8 +55,10 @@ type RetentionResponse struct {
 }
 
 type retentionClass struct {
-	class    string
-	store    string
+	class string
+	store string
+	// kind is the log kind of a class kept in OpenSearch.
+	kind     string
 	earliest func(a *API, ctx context.Context) (*time.Time, error)
 }
 
@@ -90,10 +92,10 @@ func pgEarliest(query string) func(a *API, ctx context.Context) (*time.Time, err
 
 var retentionClasses = []retentionClass{
 	{class: ClassMetrics, store: store.VictoriaMetrics},
-	{class: ClassContainerLogs, store: store.OpenSearch, earliest: logEarliest(LogKindContainer)},
-	{class: ClassKernelLogs, store: store.OpenSearch, earliest: logEarliest(LogKindKernel)},
-	{class: ClassServiceLogs, store: store.OpenSearch, earliest: logEarliest(LogKindService)},
-	{class: ClassProcessLogs, store: store.OpenSearch, earliest: logEarliest(LogKindProcess)},
+	{class: ClassContainerLogs, store: store.OpenSearch, kind: LogKindContainer, earliest: logEarliest(LogKindContainer)},
+	{class: ClassKernelLogs, store: store.OpenSearch, kind: LogKindKernel, earliest: logEarliest(LogKindKernel)},
+	{class: ClassServiceLogs, store: store.OpenSearch, kind: LogKindService, earliest: logEarliest(LogKindService)},
+	{class: ClassProcessLogs, store: store.OpenSearch, kind: LogKindProcess, earliest: logEarliest(LogKindProcess)},
 	{class: ClassK8sEvents, store: store.Postgres, earliest: pgEarliest(`SELECT MIN(last_timestamp) FROM container_event`)},
 	{class: ClassWorkloadRecords, store: store.Postgres, earliest: pgEarliest(`SELECT MIN(created_at) FROM workload`)},
 }
@@ -108,7 +110,8 @@ func (a *API) handleRetention(w http.ResponseWriter, r *http.Request) {
 		item := &resp.Items[i]
 		*item = RetentionItem{Class: c.class, Store: c.store, Retention: FormatDuration(d),
 			RetentionSeconds: int64(d / time.Second), Status: RetentionNotChecked}
-		if c.earliest == nil {
+		// A log kind with no index prefix configured would list every index.
+		if c.earliest == nil || (c.kind != "" && a.cfg.Logs.Kinds[c.kind].Prefix == "") {
 			continue
 		}
 		wg.Add(1)

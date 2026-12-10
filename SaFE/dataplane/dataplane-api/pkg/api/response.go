@@ -31,8 +31,13 @@ const (
 	CodeOverloaded       = "overloaded"
 	CodeStoreUnavailable = "store_unavailable"
 	CodeStoreTimeout     = "store_timeout"
+	CodeResultTooLarge   = "result_too_large"
 	CodeInternal         = "internal"
 )
+
+// StatusClientClosedRequest answers a request whose caller went away before the answer; nobody reads
+// it, but it labels the request metrics apart from the server's own failures.
+const StatusClientClosedRequest = 499
 
 func formatTime(t time.Time) string { return t.UTC().Format(TimeLayout) }
 
@@ -101,16 +106,21 @@ func (a *API) writeJSON(w http.ResponseWriter, status int, body stamped) {
 }
 
 // writeError answers err: a store that could not answer is 503 naming the store, a query a store
-// rejected is 400, the request's own faults keep their status.
+// rejected is 400, an answer too large to read back is 413, the request's own faults keep their
+// status. A caller that went away is not a store failure and is neither counted nor logged as one.
 func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var (
 		ae *apiError
 		se *store.Error
 		qe *store.QueryError
+		te *store.TooLargeError
 	)
 	detail := ErrorDetail{Code: CodeInternal, Message: "internal error"}
 	status := http.StatusInternalServerError
 	switch {
+	case errors.Is(r.Context().Err(), context.Canceled):
+		klog.V(2).Infof("%s %s: the caller went away: %v", r.Method, r.URL.Path, err)
+		status, detail = StatusClientClosedRequest, ErrorDetail{Code: CodeInternal, Message: "the caller went away"}
 	case errors.As(err, &ae):
 		status, detail = ae.status, ErrorDetail{Code: ae.code, Message: ae.msg, Store: ae.store}
 	case errors.As(err, &se):
@@ -124,6 +134,10 @@ func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &qe):
 		status = http.StatusBadRequest
 		detail = ErrorDetail{Code: CodeInvalidArgument, Message: qe.Error(), Store: qe.Store}
+	case errors.As(err, &te):
+		status = http.StatusRequestEntityTooLarge
+		detail = ErrorDetail{Code: CodeResultTooLarge, Store: te.Store,
+			Message: te.Error() + "; ask for less: a shorter range, a smaller size or fewer fields in _source"}
 	default:
 		klog.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
 	}

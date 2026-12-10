@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -57,11 +58,14 @@ type Options struct {
 	Timeout time.Duration
 }
 
-// Client calls one cluster's dataplane-api. A read that fails in transport or with a 5xx is
-// retried once; a 429 or any other 4xx is not.
+// Client calls one cluster's dataplane-api. A read that gets no answer, or that the kube-apiserver
+// cannot deliver to dataplane-api (502, 503 or 504 without dataplane-api's error code), is retried
+// once after a short wait; dataplane-api's own errors are not.
 type Client struct {
 	rest rest.Interface
 	opts Options
+	// sleep replaces the wait before a retry in tests.
+	sleep func(ctx context.Context, d time.Duration) bool
 }
 
 // New returns a client sending through rc, the core API group REST client of the cluster's
@@ -166,9 +170,11 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 		err  error
 	)
 	for attempt := 0; attempt < 2; attempt++ {
-		var status int
-		data, status, err = c.once(ctx, method, path, query, payload)
-		if !retriable(err, status) || ctx.Err() != nil {
+		if attempt > 0 && !c.backoff(ctx) {
+			break
+		}
+		data, _, err = c.once(ctx, method, path, query, payload)
+		if !retriable(err) || ctx.Err() != nil {
 			break
 		}
 	}
@@ -184,10 +190,44 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	return nil
 }
 
-// retriable tells whether a failed attempt is retried: no answer at all, or a 5xx. A 429 asks the
-// caller to back off, so it is not.
-func retriable(err error, status int) bool {
-	return err != nil && (status == 0 || status >= 500)
+// retriable tells whether a failed attempt is retried: no answer at all, or a 502, 503 or 504 that
+// carries no error code of dataplane-api, which is the kube-apiserver's proxy failing to reach it.
+// dataplane-api's own answers are not: a store that timed out has used most of the call's time and
+// would only be asked again while it struggles, one that is not configured stays so, and a 429
+// asks the caller to back off.
+func retriable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var e *Error
+	if !errors.As(err, &e) {
+		return true
+	}
+	switch e.StatusCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return e.Code == ""
+	}
+	return false
+}
+
+// retryBackoff is the shortest wait before the retry; up to as much again is added at random, so
+// the callers of a dataplane-api that just came back do not all retry at once.
+const retryBackoff = 100 * time.Millisecond
+
+// backoff waits before a retry, and reports false when the call's time ends first.
+func (c *Client) backoff(ctx context.Context) bool {
+	wait := retryBackoff + time.Duration(rand.Int64N(int64(retryBackoff)))
+	if c.sleep != nil {
+		return c.sleep(ctx, wait)
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 // once sends the request; status is 0 when no HTTP answer came back. client-go's own retries,

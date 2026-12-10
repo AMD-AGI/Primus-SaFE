@@ -26,7 +26,10 @@ serviceAccount:
   name: ""
 
 podAnnotations: {}
-podSecurityContext: {}
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
 
 securityContext:
   runAsNonRoot: true
@@ -43,6 +46,12 @@ service:
   name: dataplane-api
   type: ClusterIP
   port: 8080
+  # The Prometheus routes alone, on a port of their own, for a credential that may read metrics and nothing
+  # else: the reader below, as a Grafana data source holds it. The service proxy passes any path through, so
+  # only a listener that serves nothing else keeps such a credential off the other routes.
+  prometheus:
+    name: dataplane-api-prometheus
+    port: 8081
 
 resources:
   limits:
@@ -55,6 +64,18 @@ resources:
 nodeSelector: {}
 tolerations: []
 affinity: {}
+# Spread over nodes, so one node going down or being drained leaves a pod serving. Empty gives each pod a
+# preference for a node of its own.
+topologySpreadConstraints: []
+
+# With more than one replica, a drain evicts one pod at a time.
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+# Bounds a /dataplane/v1 request as a whole, all its store calls together; below the server's 40s write
+# timeout and the 30s callers wait, so a slow request is answered 503 store_timeout.
+requestTimeout: 28s
 
 # The most /dataplane/v1 requests a pod serves at once, whoever sends them; one more is answered 429
 # with Retry-After: 1. It protects the stores. Each caller is limited by the data plane
@@ -87,10 +108,26 @@ postgres:
 # The opensearch chart's cluster dataplane-logs, whose HTTP certificate the operator generates.
 opensearch:
   url: "https://dataplane-logs.primus-safe-dataplane.svc:9200"
-  insecureSkipVerify: true
+  # The certificate is checked against this CA: the operator's <cluster>-http-cert in the release namespace, of
+  # which only the CA certificate is mounted. Empty name falls back to insecureSkipVerify.
+  caSecret:
+    name: "dataplane-logs-http-cert"
+    key: "ca.crt"
+  insecureSkipVerify: false
   timeout: 25s
-  # The Secret (keys username and password) of the user to sign in as, in the release namespace.
-  existingSecret: "dataplane-logs-admin-password"
+  # A search answer larger than this is answered 413 result_too_large rather than held in memory.
+  maxResponseBytes: 16777216
+  # A user of its own that may only read the indices below and list them, created through the operator with a
+  # generated password kept across upgrades. The log search body is checked, but the identity is what bounds
+  # what any body can read.
+  user:
+    create: true
+    name: dataplane-api
+    # The OpenSearchCluster in the release namespace.
+    cluster: "dataplane-logs"
+  # When user.create is false: the Secret (keys username and password) of the user to sign in as, in the
+  # release namespace.
+  existingSecret: ""
   # Day suffix of the daily indices, as a Go time layout: fluent-bit's logstash format.
   dateFormat: "2006.01.02"
   # Index prefix of each kind of POST /logs/search, and the longest range one search reads.
@@ -127,8 +164,9 @@ retention:
   k8sEvents: 30d
   workloadRecords: ""
 
-# A ServiceAccount that may only send GET requests to dataplane-api through the service proxy, for
-# a client that needs a fixed token, such as a Grafana Prometheus data source set to use GET.
+# A ServiceAccount that may only send GET requests through the service proxy to service.prometheus, so it
+# reads metrics and no other route, for a client that needs a fixed token, such as a Grafana Prometheus data
+# source set to use GET.
 reader:
   enabled: true
   name: dataplane-api-reader

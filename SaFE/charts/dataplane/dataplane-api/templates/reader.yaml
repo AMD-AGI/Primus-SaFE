@@ -1,12 +1,13 @@
 {{- if .Values.reader.enabled }}
 {{- /*
-The reader may reach dataplane-api through the service proxy and nothing else: get on
-services/proxy of this one Service, which allows GET requests only. A Grafana data source using
-this token must therefore send its queries with GET (the Prometheus data source's HTTP method
-setting). The proxy authorizes the name as written in the path, port and scheme included, so each
-form a caller may write is listed.
+The reader may reach dataplane-api's Prometheus routes through the service proxy and nothing else:
+get on services/proxy of the Service of those routes alone, which allows GET requests only. RBAC
+cannot restrict the path under the proxy, so the Service's port serves no other route. A Grafana
+data source using this token must therefore send its queries with GET (the Prometheus data source's
+HTTP method setting). The proxy authorizes the name as written in the path, port and scheme
+included, so each form a caller may write is listed.
 */}}
-{{- $svc := include "dataplane-api.serviceName" . }}
+{{- $svc := include "dataplane-api.prometheusServiceName" . }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
