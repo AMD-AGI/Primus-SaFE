@@ -47,6 +47,34 @@ func TestAnEarlierErrorDoesNotMakeAForeignFailedReleaseTheAddonsOwn(t *testing.T
 	require.Equal(t, 1, last.Version, "the foreign release is not upgraded")
 }
 
+// A helm install that fails before it checks the release name, such as on a cluster it cannot reach, returns no
+// release; that is no failed install of the Addon, so a foreign failed release of the name stays foreign.
+func TestAnInstallThatNeverCheckedTheNameDoesNotMakeAForeignReleaseTheAddonsOwn(t *testing.T) {
+	addon := takeoverAddon()
+	r := newHelmAddonController(t, testCluster("c1"), addon)
+	cfg := newMemActionConfig(t, "lws", 1)
+	setRelease(t, cfg.Releases, 1, func(rel *release.Release) {
+		rel.Chart = &chart.Chart{Metadata: testChartMetadata}
+		rel.Info.Status = release.StatusFailed
+	})
+	patches := patchAddonHelmWithChart(r, cfg, createTestChart(t))
+	defer patches.Reset()
+
+	unreachable := gomonkey.ApplyMethodReturn(&action.Install{}, "RunWithContext",
+		(*release.Release)(nil), errors.New("Kubernetes cluster unreachable"))
+	require.ErrorContains(t, r.guaranteeHelmAddon(context.Background(), addon), "Kubernetes cluster unreachable")
+	unreachable.Reset()
+	require.NotEqual(t, releaseInstallFailed, addon.Status.AddonSourceStatus.HelmRepositoryStatus.Status)
+
+	for i := 0; i < 2; i++ {
+		require.ErrorContains(t, r.guaranteeHelmAddon(context.Background(), addon), "exists in state failed; it is not taken over")
+	}
+	require.Equal(t, 0, addon.Status.AddonSourceStatus.HelmRepositoryStatus.Version)
+	last, err := cfg.Releases.Last("lws")
+	require.NoError(t, err)
+	require.Equal(t, 1, last.Version, "the foreign release is neither recorded nor upgraded")
+}
+
 // A helm install that runs and fails replaces the not-taken-over mark of an earlier refusal, so what it leaves is the
 // Addon's: recorded and upgraded, or removed when the Addon is deleted.
 func TestTheAddonsOwnFailedInstallReplacesTheNotTakenOverMark(t *testing.T) {
@@ -54,7 +82,7 @@ func TestTheAddonsOwnFailedInstallReplacesTheNotTakenOverMark(t *testing.T) {
 		addon := takeoverAddon()
 		addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Status: releaseNotTakenOver}
 		r := newHelmAddonController(t, testCluster("c1"), addon)
-		require.ErrorContains(t, r.handleInstallError(context.Background(), addon, false, errors.New("timed out")), "timed out")
+		require.ErrorContains(t, r.handleInstallError(context.Background(), addon, false, &release.Release{Name: "lws", Version: 1}, errors.New("timed out")), "timed out")
 		require.Equal(t, releaseInstallFailed, addon.Status.AddonSourceStatus.HelmRepositoryStatus.Status)
 		cfg := newMemActionConfig(t, "lws", 1)
 		setRelease(t, cfg.Releases, 1, func(rel *release.Release) {

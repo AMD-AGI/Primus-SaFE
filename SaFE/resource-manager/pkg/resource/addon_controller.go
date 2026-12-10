@@ -287,7 +287,7 @@ func (r *AddonController) helmInstall(ctx context.Context, addon *v1.Addon, adop
 		if err.Error() == installedMsg {
 			return r.takeOverRelease(ctx, addon, actionConfig, chart.Metadata)
 		}
-		return r.handleInstallError(ctx, addon, adopted, err)
+		return r.handleInstallError(ctx, addon, adopted, resp, err)
 	}
 	return r.updateAddonHelmStatus(ctx, addon, resp)
 }
@@ -394,10 +394,17 @@ func releaseChart(rel *release.Release) string {
 
 // handleInstallError records a failed helm install. In an adopted cluster, resources owned by
 // another release mean the chart is already installed there: the Addon is marked preinstalled
-// and running, and it is neither installed, upgraded nor uninstalled afterwards.
-func (r *AddonController) handleInstallError(ctx context.Context, addon *v1.Addon, adopted bool, err error) error {
+// and running, and it is neither installed, upgraded nor uninstalled afterwards. rel is what helm
+// returned: it is nil when helm stopped before it checked that the release name is free, such as on
+// a cluster it could not reach, and then a release of the name is not the Addon's, so the failure
+// is recorded without the install-failed mark.
+func (r *AddonController) handleInstallError(ctx context.Context, addon *v1.Addon, adopted bool, rel *release.Release, err error) error {
 	if !adopted || !strings.Contains(err.Error(), ownershipConflictMsg) {
-		return r.patchMarkedError(ctx, addon, releaseInstallFailed, fmt.Errorf("helm chart install %s", err))
+		err = fmt.Errorf("helm chart install %s", err)
+		if rel == nil {
+			return r.patchErrorStatus(ctx, addon, err)
+		}
+		return r.patchMarkedError(ctx, addon, releaseInstallFailed, err)
 	}
 	original := client.MergeFrom(addon.DeepCopy())
 	v1.SetAnnotation(addon, v1.AddonPreinstalledAnnotation, v1.TrueStr)
