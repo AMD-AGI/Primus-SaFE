@@ -53,6 +53,9 @@ import (
 const (
 	SharedMemoryVolume = "shared-memory"
 	Launcher           = "/bin/sh /shared-data/launcher.sh"
+	// RayGangSchedulingLabel makes KubeRay create a PodGroup for the RayCluster with
+	// minMember of the head plus all worker replicas and label its Pods with it.
+	RayGangSchedulingLabel = "ray.io/gang-scheduling-enabled"
 
 	sandboxAuthPublicKeyEnvName = "ENVD_AUTH_PUBLIC_KEY"
 	sandboxSecretPublicPemKey   = "public.pem"
@@ -2554,7 +2557,8 @@ func updateCICDScaleSetEnvs(obj *unstructured.Unstructured,
 	return nil
 }
 
-// updateRayJob updates the rayjob configuration
+// updateRayJob sets the rayjob submitter entrypoint and, for an externally executed
+// workload, enables KubeRay gang scheduling.
 func updateRayJob(obj *unstructured.Unstructured, adminWorkload *v1.Workload) error {
 	jobEntryPoint := adminWorkload.GetEnv(common.RayJobEntrypoint)
 	if jobEntryPoint == "" {
@@ -2574,6 +2578,15 @@ func updateRayJob(obj *unstructured.Unstructured, adminWorkload *v1.Workload) er
 	if err = jobutils.SetNestedField(obj.Object, specObject, path); err != nil {
 		return err
 	}
+	if !isExternalWorkload(adminWorkload) {
+		return nil
+	}
+	labels := obj.GetLabels()
+	if labels == nil {
+		labels = make(map[string]string)
+	}
+	labels[RayGangSchedulingLabel] = v1.TrueStr
+	obj.SetLabels(labels)
 	return nil
 }
 

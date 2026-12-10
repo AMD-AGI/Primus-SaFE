@@ -47,3 +47,6 @@ spec:
       - key: node-role.kubernetes.io/control-plane
         operator: Exists
         effect: NoSchedule
+    # Create a scheduler-plugins PodGroup for each gang-labeled RayCluster.
+    batchScheduler:
+      name: scheduler-plugins
