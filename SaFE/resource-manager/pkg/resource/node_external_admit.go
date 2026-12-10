@@ -231,6 +231,8 @@ func (r *NodeK8sReconciler) gcOrphanedExternalAdminNodes(ctx context.Context, cl
 		return err
 	}
 	var orphans []*v1.Node
+	// notVK are the SaFE Nodes kept because a node of their name exists that is not a virtual kubelet.
+	notVK := map[string]struct{}{}
 	var lookupErr error
 	for i := range list.Items {
 		admin := &list.Items[i]
@@ -240,8 +242,12 @@ func (r *NodeK8sReconciler) gcOrphanedExternalAdminNodes(ctx context.Context, cl
 		if !admin.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		_, err = getNodeByInformer(ctx, k8sClients, admin.Name)
+		var node *corev1.Node
+		node, err = getNodeByInformer(ctx, k8sClients, admin.Name)
 		if err == nil {
+			if !isVirtualKubeletNode(node) {
+				notVK[admin.Name] = struct{}{}
+			}
 			continue
 		}
 		if !apierrors.IsNotFound(err) {
@@ -251,7 +257,7 @@ func (r *NodeK8sReconciler) gcOrphanedExternalAdminNodes(ctx context.Context, cl
 		orphans = append(orphans, admin)
 	}
 	if lookupErr == nil && r.externalNodes != nil {
-		r.externalNodes.reportOrphanedAdminNodes(clusterName, orphans)
+		r.externalNodes.reportOrphanedAdminNodes(clusterName, orphans, notVK)
 	}
 	for _, admin := range orphans {
 		if err = r.Delete(ctx, admin); err != nil {
@@ -490,14 +496,20 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 // report counts too, and the SaFE Nodes the pass keeps stay counted as the report left them, so
 // both writers publish one definition. The pass runs once the node informer has synced, so an
 // orphan older than the settle time counts at once; the next report sees them gone.
-func (e *externalNodeReporter) reportOrphanedAdminNodes(cluster string, orphans []*v1.Node) {
+//
+// The last count can predate a rebuild of the informer, so of the SaFE Nodes it holds only those
+// the pass just found held by a node that is not a virtual kubelet (notVK) stay counted.
+func (e *externalNodeReporter) reportOrphanedAdminNodes(cluster string, orphans []*v1.Node,
+	notVK map[string]struct{}) {
 	now := e.now()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	state := e.state(cluster)
 	counted := make(map[string]struct{}, len(state.crWithoutVK)+len(orphans))
 	for name := range state.crWithoutVK {
-		counted[name] = struct{}{}
+		if _, ok := notVK[name]; ok {
+			counted[name] = struct{}{}
+		}
 	}
 	for _, admin := range orphans {
 		if now.Sub(admin.CreationTimestamp.Time) >= externalNodeMismatchSettle {

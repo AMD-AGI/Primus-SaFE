@@ -421,6 +421,33 @@ func TestGCOrphanedExternalAdminNodesKeepsReportedCount(t *testing.T) {
 	require.Equal(t, float64(1), mismatchCount(t, cluster, rmmetrics.MismatchCRWithoutVK))
 }
 
+// What the last report counted can predate a rebuild of the informer: the orphan pass drops a
+// SaFE Node whose virtual kubelet came back, and one that is gone, before it publishes.
+func TestGCOrphanedExternalAdminNodesDropsStaleReportedCount(t *testing.T) {
+	const cluster = "cluster-stale-count"
+	lostLabels := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Name:   "node-1",
+		Labels: map[string]string{v1.VirtualKubeletTypeLabelKey: v1.VirtualKubeletTypeLabelValue},
+	}}
+	e, cs := newExternalNodeReporterForTest(t, cluster,
+		[]*corev1.Node{lostLabels, {ObjectMeta: metav1.ObjectMeta{Name: "node-2"}}},
+		externalTestWorkspace("team-a", cluster),
+		testExternalAdminNode("node-1", cluster, "team-a", time.Hour),
+		testExternalAdminNode("node-2", cluster, "team-a", time.Hour))
+
+	e.runOnce(context.Background())
+	e.now = func() time.Time { return reportNow.Add(externalNodeMismatchSettle) }
+	e.runOnce(context.Background())
+	require.Equal(t, float64(2), mismatchCount(t, cluster, rmmetrics.MismatchCRWithoutVK))
+
+	_, err := cs.CoreV1().Nodes().Update(context.Background(), testVirtualKubelet("node-1", "team-a"), metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.NoError(t, e.r.Delete(context.Background(), &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-2"}}))
+	require.NoError(t, e.r.gcOrphanedExternalAdminNodes(context.Background(), cluster))
+
+	require.Equal(t, float64(0), mismatchCount(t, cluster, rmmetrics.MismatchCRWithoutVK))
+}
+
 // A SaFE Node held by a finalizer while its virtual kubelet stays live is no counterpart, once
 // its deletion is older than the settle time.
 func TestExternalNodeReportVKWithoutCRCountsDeletingCR(t *testing.T) {
