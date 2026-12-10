@@ -1283,7 +1283,8 @@ type scaleReservation struct {
 }
 
 // scaleUsage sums the work of the users in the workspace, plus queued work admitted
-// ahead of candidate and work holding a ProvisioningRequest booking. A reserved new size
+// ahead of candidate and work holding a ProvisioningRequest booking. When candidate holds a
+// booking too, queued booked work counts only when it is admitted ahead. A reserved new size
 // stands in until the cache shows it.
 // skip is compared separately. Caller holds scaleMu.
 func (v *WorkloadValidator) scaleUsage(ctx context.Context, users []string, workspaceID, skip string, candidate *v1.Workload) (corev1.ResourceList, error) {
@@ -1324,13 +1325,15 @@ func (v *WorkloadValidator) scaleUsage(ctx context.Context, users []string, work
 			covered[name] = true
 		}
 	}
+	candidateBooked := commonworkload.HoldsExternalBooking(candidate)
 	for i := range held.Items {
 		item := &held.Items[i]
 		booked := commonworkload.HoldsExternalBooking(item)
 		if item.Name == skip || covered[item.Name] || (item.IsEnd() && !booked) || !members[v1.GetUserId(item)] {
 			continue
 		}
-		if !v1.IsWorkloadScheduled(item) && !booked && !commonqos.AdmissionBefore(item, candidate) {
+		if !item.IsEnd() && !v1.IsWorkloadScheduled(item) && (candidateBooked || !booked) &&
+			!commonqos.AdmissionBefore(item, candidate) {
 			continue
 		}
 		part, err := commonworkload.GetTotalResourceList(item)
@@ -1563,13 +1566,15 @@ func (v *WorkloadValidator) validateOnUpdate(ctx context.Context, newWorkload, o
 	if err := v.validateCommon(ctx, newWorkload, oldWorkload); err != nil {
 		return err
 	}
-	if err := v.validateScaleQuota(ctx, newWorkload, oldWorkload, dryRun); err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(newWorkload.Spec.Resources, oldWorkload.Spec.Resources) {
+	// Before the scale quota check, which keeps the size it allows.
+	if !reflect.DeepEqual(newWorkload.Spec.Resources, oldWorkload.Spec.Resources) ||
+		v1.IsRequireNodeSpread(newWorkload) != v1.IsRequireNodeSpread(oldWorkload) {
 		if err := v.validateWorkloadNodes(ctx, newWorkload); err != nil {
 			return err
 		}
+	}
+	if err := v.validateScaleQuota(ctx, newWorkload, oldWorkload, dryRun); err != nil {
+		return err
 	}
 	if !reflect.DeepEqual(oldWorkload.Spec.CronJobs, newWorkload.Spec.CronJobs) {
 		if err := v.validateCronJobs(newWorkload); err != nil {

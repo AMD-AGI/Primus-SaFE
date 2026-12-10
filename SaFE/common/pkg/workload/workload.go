@@ -1190,13 +1190,17 @@ func IsExternalRDMAGang(workload *v1.Workload) bool {
 
 // HoldsExternalBooking reports whether a workload holds a ProvisioningRequest booking. Machines
 // are bought or kept for it from the booking until the scheduler releases it, which happens
-// after the workload has ended.
+// after the workload has ended. A workload that is rebuilding an expired or revoked booking
+// holds it too, though the name of the next request is not recorded yet.
 func HoldsExternalBooking(workload *v1.Workload) bool {
 	if workload == nil || workload.Status.ExternalExecution == nil {
 		return false
 	}
 	state := workload.Status.ExternalExecution
-	return state.PlacementMode == v1.ExternalPlacementKubeScheduler && state.ProvisioningRequest != ""
+	if state.PlacementMode != v1.ExternalPlacementKubeScheduler {
+		return false
+	}
+	return state.ProvisioningRequest != "" || (!workload.IsEnd() && state.ProvisioningAttempt > 1)
 }
 
 // HasRDMAResource reports whether a resource requests RDMA devices.

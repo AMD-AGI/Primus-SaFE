@@ -85,7 +85,12 @@ const externalStatePatchAttempts = 5
 // isExternalReclaiming reports whether a finished workload still holds a
 // ProvisioningRequest booking that must count against workspace quota until deleted.
 func isExternalReclaiming(workload *v1.Workload) bool {
-	return commonworkload.HoldsExternalBooking(workload)
+	if workload == nil || workload.Status.ExternalExecution == nil {
+		return false
+	}
+	state := workload.Status.ExternalExecution
+	return state.PlacementMode == v1.ExternalPlacementKubeScheduler &&
+		state.ProvisioningRequest != ""
 }
 
 // releaseBeforeDelete used to wait for an HTTP claim release. Kube-scheduler

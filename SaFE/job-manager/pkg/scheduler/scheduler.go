@@ -487,9 +487,10 @@ func quotaBefore(a, b *v1.Workload) bool {
 
 // userQuotaReason reports when the user's ceiling or the total of one of the user's teams
 // cannot take the request of this workload.
-// Scheduled work counts, and so does work holding a ProvisioningRequest booking, queued or
-// ended, since its machines are bought or kept. Other queued work counts when it is admitted
-// ahead of this workload.
+// Scheduled work counts, and so does ended work still holding a ProvisioningRequest booking,
+// since its machines are kept. For a workload without a booking, queued work holding one
+// counts, and other queued work counts when it is admitted ahead. For a booked workload,
+// only queued work that is booked and admitted ahead counts.
 // admitted is added by name, so a workload admitted in this pass counts before the cache
 // sees its scheduled flag. A request that is already larger than the ceiling stays pending.
 func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.Workload, admitted []*v1.Workload) (string, error) {
@@ -545,13 +546,19 @@ func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workl
 		counted[item.Name] = true
 		return nil
 	}
+	selfBooked := commonworkload.HoldsExternalBooking(workload)
 	for i := range held.Items {
 		item := &held.Items[i]
 		booked := commonworkload.HoldsExternalBooking(item)
 		if item.Name == workload.Name || (item.IsEnd() && !booked) || !members[v1.GetUserId(item)] {
 			continue
 		}
-		if !v1.IsWorkloadScheduled(item) && !booked {
+		// A booking goes ahead of queued work without one, so a booked workload is not held
+		// by it. Between two booked workloads the order decides, so one of them can start.
+		if !item.IsEnd() && !v1.IsWorkloadScheduled(item) && (selfBooked || !booked) {
+			if selfBooked && !booked {
+				continue
+			}
 			if !quotaBefore(item, workload) {
 				continue
 			}

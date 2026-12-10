@@ -125,3 +125,54 @@ func TestWorkloadNodesOnUpdateOnlyWhenResourcesChange(t *testing.T) {
 	big := gpuJob(4, "8")
 	assert.NilError(t, v.validateOnUpdate(ctx, big, gpuJob(4, "8"), false))
 }
+
+func TestWorkloadNodesOnUpdateWhenNodeSpreadTurnsOn(t *testing.T) {
+	v := &WorkloadValidator{Client: nodeCapClient(t, true)}
+	ctx := context.Background()
+	old := gpuJob(4, "4")
+	spread := gpuJob(4, "4")
+	v1.SetAnnotation(spread, v1.RequireNodeSpreadAnnotation, v1.TrueStr)
+	err := v.validateOnUpdate(ctx, spread, old, false)
+	assert.Assert(t, commonerrors.IsBadRequest(err), err)
+	assert.Assert(t, strings.Contains(err.Error(), "nodes per workload"), err)
+}
+
+func TestRejectedNodeUpdateKeepsNoScaleReservation(t *testing.T) {
+	ctx := context.Background()
+	c := nodeCapClient(t, true)
+	assert.NilError(t, c.Create(ctx, &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "64"}},
+	}))
+	v := &WorkloadValidator{Client: c}
+	old := gpuJob(3, "8")
+	v1.SetLabel(old, v1.WorkspaceIdLabel, "ws1")
+	v1.SetAnnotation(old, v1.WorkloadScheduledAnnotation, v1.TrueStr)
+	grown := old.DeepCopy()
+	grown.Spec.Resources[1].Replica = 4
+
+	err := v.validateOnUpdate(ctx, grown, old, false)
+	assert.Assert(t, commonerrors.IsBadRequest(err), err)
+	assert.Assert(t, strings.Contains(err.Error(), "nodes per workload"), err)
+	assert.Equal(t, len(v.scaleReserved), 0)
+}
+
+func TestScaleQuotaOrdersTwoBookedWorkloads(t *testing.T) {
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	booking := &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler, ProvisioningRequest: "pr"}
+	later := scaleQuotaWorkload("later", "4", false)
+	later.CreationTimestamp = metav1.Now()
+	later.Status.ExternalExecution = booking.DeepCopy()
+	mine := scaleQuotaWorkload("mine", "1", true)
+	mine.Status.ExternalExecution = booking.DeepCopy()
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(qos, later, mine.DeepCopy()).Build()
+	v := &WorkloadValidator{Client: c}
+
+	grown := scaleQuotaWorkload("mine", "8", true)
+	grown.Status.ExternalExecution = booking.DeepCopy()
+	assert.NilError(t, v.validateScaleQuota(context.Background(), grown, mine, true),
+		"a later booking does not count against a booked workload")
+}

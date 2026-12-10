@@ -243,6 +243,52 @@ func TestUserQuotaCountsBookedWorkRegardlessOfOrder(t *testing.T) {
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("a newer queued workload that holds a booking counts, reason %q", reason)
 	}
+	if reason := r.userQuotaHold(context.Background(), booked, nil); reason != "" {
+		t.Fatalf("a booked workload is not held by older queued work without a booking, reason %q", reason)
+	}
+}
+
+func TestUserQuotaAdmitsTheEarlierOfTwoBookedWorkloads(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	a := book(qosWorkload("a", "alice", "8"))
+	a.CreationTimestamp = metav1.NewTime(base)
+	b := book(qosWorkload("b", "alice", "8"))
+	b.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, a, b).Build()
+	r := &SchedulerReconciler{Client: cl}
+	ctx := context.Background()
+
+	if reason := r.userQuotaHold(ctx, a, nil); reason != "" {
+		t.Fatalf("the earlier booked workload starts, reason %q", reason)
+	}
+	reason := r.userQuotaHold(ctx, b, nil)
+	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+		t.Fatalf("the later booked workload waits, reason %q", reason)
+	}
+}
+
+func TestUserQuotaCountsWorkRebuildingItsBooking(t *testing.T) {
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	rebuilding := book(qosWorkload("rebuilding", "alice", "8"))
+	rebuilding.Status.ExternalExecution.ProvisioningRequest = ""
+	rebuilding.Status.ExternalExecution.ProvisioningAttempt = 2
+	rebuilding.CreationTimestamp = metav1.NewTime(time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC))
+	next := qosWorkload("next", "alice", "8")
+	next.CreationTimestamp = metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, rebuilding, next).Build()
+	r := &SchedulerReconciler{Client: cl}
+
+	reason := r.userQuotaHold(context.Background(), next, nil)
+	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+		t.Fatalf("a workload rebuilding its booking still holds it, reason %q", reason)
+	}
 }
 
 func TestUserQuotaCountsEndedWorkUntilItsBookingIsReleased(t *testing.T) {

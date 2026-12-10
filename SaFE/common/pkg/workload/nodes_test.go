@@ -59,6 +59,27 @@ func TestNodeCountStopsAboveTheLimit(t *testing.T) {
 	assert.Equal(t, got, 5)
 }
 
+func TestNodeCountDoesNotWalkEveryReplica(t *testing.T) {
+	got, err := NodeCount(groupWorkload(podGroup(1<<40, "1", "")), mi355Node(), 4)
+	assert.NilError(t, err)
+	assert.Equal(t, got, 5)
+	// 31 small pods fill the memory left beside the large one, then 32 fit on each node.
+	got, err = NodeCount(groupWorkload(podGroup(1000, "1", ""), podGroup(1, "100", "8")), mi355Node(), 0)
+	assert.NilError(t, err)
+	assert.Equal(t, got, 32)
+}
+
+func TestNodeCountGivesEachPodItsOwnNodeUnderNodeSpread(t *testing.T) {
+	w := groupWorkload(podGroup(8, "50", "4"))
+	w.Annotations = map[string]string{v1.RequireNodeSpreadAnnotation: v1.TrueStr}
+	got, err := NodeCount(w, mi355Node(), 0)
+	assert.NilError(t, err)
+	assert.Equal(t, got, 8)
+	got, err = NodeCount(w, mi355Node(), 4)
+	assert.NilError(t, err)
+	assert.Equal(t, got, 5)
+}
+
 func TestNodeCountIgnoresResourcesTheNodeDoesNotList(t *testing.T) {
 	group := podGroup(2, "100", "4")
 	group.EphemeralStorage = "50Gi"
@@ -81,4 +102,10 @@ func TestHoldsExternalBooking(t *testing.T) {
 	w.Status.ExternalExecution.ProvisioningRequest = "pr-1"
 	assert.Assert(t, HoldsExternalBooking(w))
 	assert.Assert(t, !HoldsExternalBooking(nil))
+
+	w.Status.ExternalExecution.ProvisioningRequest = ""
+	w.Status.ExternalExecution.ProvisioningAttempt = 2
+	assert.Assert(t, HoldsExternalBooking(w), "a rebuild holds the booking before the next request is named")
+	w.Status.Phase = v1.WorkloadFailed
+	assert.Assert(t, !HoldsExternalBooking(w), "an ended workload has nothing left to rebuild")
 }

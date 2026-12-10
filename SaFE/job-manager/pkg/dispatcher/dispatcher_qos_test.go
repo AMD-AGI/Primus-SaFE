@@ -237,6 +237,17 @@ func TestDispatcherScaleCountsBookedWork(t *testing.T) {
 	if err != nil || clear || running.Spec.Resources[0].GPU != "1" {
 		t.Fatalf("a newer queued workload holding a booking counts, clear %v gpu %s err %v", clear, running.Spec.Resources[0].GPU, err)
 	}
+
+	running = scaleWorkload("running", "4", base, 1)
+	running.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode: v1.ExternalPlacementKubeScheduler, ProvisioningRequest: "running-pr",
+	}
+	cl = ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(qos, booked, running).Build()
+	r = &DispatcherReconciler{Client: cl}
+	clear, err = r.prepareScaleQuota(context.Background(), running)
+	if err != nil || !clear || running.Spec.Resources[0].GPU != "4" {
+		t.Fatalf("a newer booking does not count against a booked workload, clear %v gpu %s err %v", clear, running.Spec.Resources[0].GPU, err)
+	}
 }
 
 func TestDispatcherScaleCountsTheTeamMembers(t *testing.T) {
