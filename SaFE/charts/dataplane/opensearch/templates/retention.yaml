@@ -1,0 +1,38 @@
+{{- if .Values.opensearch.enabled }}
+{{- /*
+How long each family of daily log indices is kept: an ISM policy per family, which the operator applies to the
+cluster, deletes an index once it is that old. The policy's ISM template attaches it to every index created
+after it whose name matches; an index created before is attached by hand, or expires with its old cluster.
+*/}}
+{{- range $family, $r := .Values.opensearch.retention }}
+{{- if $r.deleteAfter }}
+---
+apiVersion: opensearch.opster.io/v1
+kind: OpenSearchISMPolicy
+metadata:
+  name: {{ printf "%s-%s" $.Values.opensearch.name $family | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  opensearchCluster:
+    name: {{ $.Values.opensearch.name }}
+  policyId: {{ $family }}-retention
+  description: {{ printf "Delete %s indices %s after they are created" $r.indexPattern $r.deleteAfter | quote }}
+  defaultState: hot
+  states:
+    - name: hot
+      actions: []
+      transitions:
+        - stateName: delete
+          conditions:
+            minIndexAge: {{ $r.deleteAfter | quote }}
+    - name: delete
+      actions:
+        - delete: {}
+      transitions: []
+  ismTemplate:
+    indexPatterns:
+      - {{ $r.indexPattern | quote }}
+    priority: 100
+{{- end }}
+{{- end }}
+{{- end }}
