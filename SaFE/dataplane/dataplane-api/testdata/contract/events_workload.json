@@ -1,0 +1,48 @@
+{
+  "description": "The events of one workload, named by its SaFE id, SaFE uid or the uid of its object: those on its own objects (the rows sharing its SaFE identity and those below them) and those on its pods, in one list with the usual order, limit and continue. truncated is set when it has more than 200 objects or 5000 pods, of which the newest are covered.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/events",
+    "query": "start=2026-12-09T00%3A00%3A00Z&workload=train-x7k2p",
+    "caller": "safe-apiserver"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "event_uid": "7e6d5c4b-aaaa-4b3c-9d2e-1f0a9b8c7d6e",
+          "namespace": "team-a",
+          "pod_name": "train-x7k2p-worker-0",
+          "pod_uid": "0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d",
+          "container_name": "pytorch",
+          "involved": {"kind": "Pod", "name": "train-x7k2p-worker-0", "uid": "0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d"},
+          "type": "Warning",
+          "reason": "BackOff",
+          "message": "Back-off restarting failed container pytorch in pod train-x7k2p-worker-0",
+          "first_timestamp": "2026-12-09T07:02:20.000Z",
+          "last_timestamp": "2026-12-09T07:15:02.000Z",
+          "count": 12,
+          "source": {"component": "kubelet", "host": "node-02"}
+        },
+        {
+          "event_uid": "7e6d5c4b-cccc-4b3c-9d2e-1f0a9b8c7d6e",
+          "namespace": "team-a",
+          "pod_name": "train-x7k2p-worker-0",
+          "pod_uid": "",
+          "container_name": "",
+          "involved": {"kind": "PyTorchJob", "name": "train-x7k2p", "uid": "c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84"},
+          "type": "Normal",
+          "reason": "SuccessfulCreatePod",
+          "message": "Created pod: train-x7k2p-worker-0",
+          "first_timestamp": "2026-12-09T06:00:04.000Z",
+          "last_timestamp": "2026-12-09T06:00:04.000Z",
+          "count": 1,
+          "source": {"component": "pytorchjob-controller", "host": ""}
+        }
+      ],
+      "continue": "",
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

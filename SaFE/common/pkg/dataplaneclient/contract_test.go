@@ -68,6 +68,9 @@ var contractCalls = map[string]func(ctx context.Context, c *Client) (any, error)
 		return c.ListEvents(ctx, ListEventsOptions{Namespace: "team-a", PodName: "train-x7k2p-worker-0",
 			Start: at("2026-12-09T00:00:00Z"), End: at("2026-12-09T08:00:00Z"), Limit: 50})
 	},
+	"events_workload": func(ctx context.Context, c *Client) (any, error) {
+		return c.ListEvents(ctx, ListEventsOptions{Workload: "train-x7k2p", Start: at("2026-12-09T00:00:00Z")})
+	},
 	"logs_search": func(ctx context.Context, c *Client) (any, error) {
 		return c.SearchLogs(ctx, LogSearchRequest{Kind: LogKindKernel, Start: at("2026-12-08T22:00:00Z"), End: at("2026-12-09T02:00:00Z"),
 			Body: json.RawMessage(`{"size":1,"sort":[{"@timestamp":"desc"}],"query":{"bool":{"filter":[{"term":{"_HOSTNAME":"node-01"}}]}}}`)})

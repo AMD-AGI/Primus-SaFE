@@ -113,16 +113,21 @@ type Event struct {
 	Source         EventSource `json:"source"`
 }
 
-// EventList is a page of GET /events, newest first; Continue is empty on the last page.
+// EventList is a page of GET /events, newest first; Continue is empty on the last page. Truncated
+// says the workload asked for has more than 200 objects or 5000 pods, of which the newest are
+// covered.
 type EventList struct {
 	Items      []Event   `json:"items"`
 	Continue   string    `json:"continue"`
+	Truncated  bool      `json:"truncated,omitempty"`
 	ServerTime time.Time `json:"server_time"`
 }
 
 // ListEventsOptions filter GET /events; zero values do not filter. Start and End select the events
-// seen during them.
+// seen during them. Workload is the SaFE id, the SaFE uid or the uid of the object in the cluster:
+// the events of the workload's own objects and of its pods.
 type ListEventsOptions struct {
+	Workload     string
 	Namespace    string
 	PodUID       string
 	PodName      string

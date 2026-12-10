@@ -6,6 +6,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -56,6 +57,81 @@ func TestListEventsFiltersAndPages(t *testing.T) {
 		WithArgs(t0.Add(time.Hour), t0.Add(time.Hour), int64(42)).WillReturnRows(sqlmock.NewRows(eventColumnNames))
 	rec = send(t, a, http.MethodGet, "/dataplane/v1/events?continue="+token, CallerDebugAgent, "")
 	jsonEqual(t, rec.Body.Bytes(), map[string]any{"items": []any{}, "continue": "", "server_time": testServerTime})
+}
+
+// workload= takes any of the three keys, lists the events of the workload's own objects and of its
+// pods in one list, and combines with the other filters and the cursor.
+func TestListEventsOfAWorkload(t *testing.T) {
+	pg, mock := mockPostgres(t)
+	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
+	t0 := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+	resolve := `FROM workload w WHERE w\.uid = \$1 OR`
+	objects := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"uid", "kind", "name", "namespace"}).
+			AddRow("k-1", "PyTorchJob", "train-a", "team-a").
+			AddRow("rs-1", "ReplicaSet", "train-a-launcher", "team-a").
+			AddRow("s-1", "PyTorchJob", "train-a", "team-a").
+			AddRow("x-1", "", "unnamed", "team-a")
+	}
+	for _, key := range []string{"train-a", "s-1", "k-1"} {
+		mock.ExpectQuery(resolve).WithArgs(key).WillReturnRows(workloadRows(
+			workloadRow{id: "train-a", safeUID: "s-1", uid: "k-1", name: "train-a", namespace: "team-a", kind: "PyTorchJob", created: t0},
+			workloadRow{id: "train-a", safeUID: "s-1", uid: "s-1", name: "train-a", namespace: "team-a", kind: "Workload", origin: originSaFE, created: t0}))
+		mock.ExpectQuery(`^WITH RECURSIVE own`).WithArgs(`{"k-1","s-1"}`, "s-1", "train-a", MaxEventObjects+1).WillReturnRows(objects())
+		mock.ExpectQuery(`GROUP BY wi\.instance_id`).WithArgs(`{"k-1","rs-1","s-1","x-1"}`, MaxEventPods+1).
+			WillReturnRows(sqlmock.NewRows([]string{"instance_id"}).AddRow("p-2").AddRow("p-1"))
+		// The two rows of one object give one tuple; a row without a kind gives none.
+		mock.ExpectQuery(`FROM container_event WHERE reason = \$1 AND \(pod_uid = ANY\(\$2\) OR \(involved_kind, involved_name, namespace\) IN `+
+			`\(\(\$3, \$4, \$5\), \(\$6, \$7, \$8\)\)\) AND last_timestamp >= \$9 ORDER BY last_timestamp DESC, id DESC LIMIT 2$`).
+			WithArgs("BackOff", `{"p-2","p-1"}`, "PyTorchJob", "train-a", "team-a", "ReplicaSet", "train-a-launcher", "team-a", t0).
+			WillReturnRows(sqlmock.NewRows(eventColumnNames).
+				AddRow(42, "e-1", "team-a", "train-a-worker-0", "p-1", "main", "Pod", "train-a-worker-0", "p-1", "Warning", "BackOff",
+					"Back-off restarting failed container", t0, t0.Add(time.Hour), 12, "kubelet", "node-02").
+				AddRow(41, "e-0", "team-a", "train-a-launcher", "", "", "ReplicaSet", "train-a-launcher", "rs-1", "Warning", "BackOff",
+					"older", t0, t0, 1, "replicaset-controller", ""))
+
+		q := url.Values{"workload": {key}, "reason": {"BackOff"}, "start": {"2026-12-09T06:00:00Z"}, "limit": {"1"}}
+		rec := send(t, a, http.MethodGet, "/dataplane/v1/events?"+q.Encode(), CallerDebugAgent, "")
+		body := decode(t, rec)
+		if rec.Code != http.StatusOK || len(body["items"].([]any)) != 1 || body["continue"] == "" {
+			t.Fatalf("%s: status %d, body %s", key, rec.Code, rec.Body.String())
+		}
+		if _, ok := body["truncated"]; ok {
+			t.Errorf("%s: truncated without a bound reached", key)
+		}
+	}
+}
+
+// A workload with more pods than MaxEventPods lists the events of the newest MaxEventPods and says
+// so; one with no object or pod to match lists nothing without reading the events; an unknown key
+// is 404.
+func TestListEventsOfAWorkloadBounds(t *testing.T) {
+	pg, mock := mockPostgres(t)
+	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
+	t0 := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+	resolve := `FROM workload w WHERE w\.uid = \$1 OR`
+
+	mock.ExpectQuery(resolve).WithArgs("big").WillReturnRows(workloadRows(workloadRow{uid: "big", name: "big", kind: "Job", created: t0}))
+	mock.ExpectQuery(`^WITH RECURSIVE own`).WithArgs(`{"big"}`, "", "", MaxEventObjects+1).
+		WillReturnRows(sqlmock.NewRows([]string{"uid", "kind", "name", "namespace"}).AddRow("big", "Job", "big", "ns"))
+	pods := sqlmock.NewRows([]string{"instance_id"})
+	for i := 0; i <= MaxEventPods; i++ {
+		pods.AddRow(fmt.Sprintf("p-%d", i))
+	}
+	mock.ExpectQuery(`GROUP BY wi\.instance_id`).WithArgs(`{"big"}`, MaxEventPods+1).WillReturnRows(pods)
+	mock.ExpectQuery(`FROM container_event WHERE \(pod_uid = ANY\(\$1\) OR`).WithArgs(sqlmock.AnyArg(), "Job", "big", "ns").
+		WillReturnRows(sqlmock.NewRows(eventColumnNames))
+	rec := send(t, a, http.MethodGet, "/dataplane/v1/events?workload=big", CallerDebugAgent, "")
+	jsonEqual(t, rec.Body.Bytes(), map[string]any{"items": []any{}, "continue": "", "truncated": true, "server_time": testServerTime})
+
+	mock.ExpectQuery(resolve).WithArgs("bare").WillReturnRows(workloadRows(workloadRow{uid: "bare", created: t0}))
+	mock.ExpectQuery(`^WITH RECURSIVE own`).WillReturnRows(sqlmock.NewRows([]string{"uid", "kind", "name", "namespace"}).AddRow("bare", "", "", ""))
+	mock.ExpectQuery(`GROUP BY wi\.instance_id`).WillReturnRows(sqlmock.NewRows([]string{"instance_id"}))
+	rec = send(t, a, http.MethodGet, "/dataplane/v1/events?workload=bare", CallerDebugAgent, "")
+	jsonEqual(t, rec.Body.Bytes(), map[string]any{"items": []any{}, "continue": "", "server_time": testServerTime})
+
+	mock.ExpectQuery(resolve).WithArgs("gone").WillReturnRows(workloadRows())
+	wantError(t, send(t, a, http.MethodGet, "/dataplane/v1/events?workload=gone", CallerDebugAgent, ""), http.StatusNotFound, CodeNotFound, "")
 }
 
 func TestListEventsRejectsAForeignCursor(t *testing.T) {

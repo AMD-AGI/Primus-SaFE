@@ -50,6 +50,7 @@ var contractFixtures = map[string]contractFixture{
 	"workload_get":            workloadGetFixture,
 	"workload_instances":      workloadInstancesFixture,
 	"events_list":             eventsListFixture,
+	"events_workload":         eventsWorkloadFixture,
 	"logs_search":             logsSearchFixture,
 	"retention":               retentionFixture,
 	"prometheus_query":        prometheusFixture,
@@ -209,6 +210,28 @@ func eventsListFixture(t *testing.T, _ *contractSample) http.Handler {
 				"Back-off restarting failed container pytorch in pod "+pod, at("2026-12-09T07:02:20Z"), at("2026-12-09T07:15:02Z"), 12, "kubelet", "node-02").
 			AddRow(3, "7e6d5c4b-bbbb-4b3c-9d2e-1f0a9b8c7d6e", "team-a", pod, uid, "", "Pod", pod, uid, "Normal", "Scheduled",
 				"Successfully assigned team-a/"+pod+" to node-02", at("2026-12-09T06:00:05Z"), at("2026-12-09T06:00:05Z"), 1, "default-scheduler", ""))
+	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
+}
+
+func eventsWorkloadFixture(t *testing.T, _ *contractSample) http.Handler {
+	pg, mock := mockPostgres(t)
+	pod, uid := "train-x7k2p-worker-0", "0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d"
+	expectResolve(mock, "train-x7k2p")
+	array := func(s ...string) string { return `{"` + strings.Join(s, `","`) + `"}` }
+	mock.ExpectQuery(`^WITH RECURSIVE own`).WithArgs(array(sampleObject.uid, sampleObject.safeUID), sampleObject.safeUID, sampleObject.id, MaxEventObjects+1).
+		WillReturnRows(sqlmock.NewRows([]string{"uid", "kind", "name", "namespace"}).
+			AddRow(samplePushed.uid, "Workload", "train-x7k2p", "team-a").
+			AddRow(sampleObject.uid, "PyTorchJob", "train-x7k2p", "team-a"))
+	mock.ExpectQuery(`FROM workload_instance_reference r`).WithArgs(array(samplePushed.uid, sampleObject.uid), MaxEventPods+1).
+		WillReturnRows(sqlmock.NewRows([]string{"instance_id"}).AddRow(uid).AddRow("0a1b2c3d-1111-4a2b-8c3d-4e5f6a7b8c9d"))
+	mock.ExpectQuery(`FROM container_event WHERE \(pod_uid = ANY\(\$1\) OR \(involved_kind, involved_name, namespace\) IN \(\(\$2, \$3, \$4\), \(\$5, \$6, \$7\)\)\) AND last_timestamp >= \$8 ORDER BY last_timestamp DESC, id DESC LIMIT 101$`).
+		WithArgs(array(uid, "0a1b2c3d-1111-4a2b-8c3d-4e5f6a7b8c9d"), "Workload", "train-x7k2p", "team-a", "PyTorchJob", "train-x7k2p", "team-a",
+			at("2026-12-09T00:00:00Z")).
+		WillReturnRows(sqlmock.NewRows(eventColumnNames).
+			AddRow(9, "7e6d5c4b-aaaa-4b3c-9d2e-1f0a9b8c7d6e", "team-a", pod, uid, "pytorch", "Pod", pod, uid, "Warning", "BackOff",
+				"Back-off restarting failed container pytorch in pod "+pod, at("2026-12-09T07:02:20Z"), at("2026-12-09T07:15:02Z"), 12, "kubelet", "node-02").
+			AddRow(2, "7e6d5c4b-cccc-4b3c-9d2e-1f0a9b8c7d6e", "team-a", pod, "", "", "PyTorchJob", "train-x7k2p", sampleObject.uid, "Normal",
+				"SuccessfulCreatePod", "Created pod: "+pod, at("2026-12-09T06:00:04Z"), at("2026-12-09T06:00:04Z"), 1, "pytorchjob-controller", ""))
 	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
 }
 

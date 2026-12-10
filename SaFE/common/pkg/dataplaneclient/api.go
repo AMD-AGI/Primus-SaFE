@@ -60,6 +60,7 @@ func (c *Client) ListWorkloadInstances(ctx context.Context, key string) (*Instan
 // ListEvents returns one page of Kubernetes events, newest first.
 func (c *Client) ListEvents(ctx context.Context, opts ListEventsOptions) (*EventList, error) {
 	q := url.Values{}
+	set(q, "workload", opts.Workload)
 	set(q, "namespace", opts.Namespace)
 	set(q, "pod_uid", opts.PodUID)
 	set(q, "pod_name", opts.PodName)
