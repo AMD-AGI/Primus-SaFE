@@ -8,8 +8,10 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
@@ -58,14 +60,66 @@ func eventReasonOf(reason string) string {
 	return stopEventReason
 }
 
+const (
+	// stopActorPlatform is the actor of a stop that SaFE decided.
+	stopActorPlatform = "platform"
+	// stopActorUserPrefix prefixes the user name in the actor of a manual stop.
+	stopActorUserPrefix = "user:"
+)
+
+// stopActorOf returns who stopped the workload: user:<name> for a manual stop whose user is recorded, nothing
+// for a manual stop without one and for a workload deleted without a reason, whose actor is not known, and
+// platform for every other reason.
+func stopActorOf(workload *v1.Workload, reason string) string {
+	switch jobutils.StopReason(reason) {
+	case jobutils.StopReasonManual:
+		if user := v1.GetAnnotation(workload, v1.WorkloadStoppedByAnnotation); user != "" {
+			return stopActorUserPrefix + user
+		}
+		return ""
+	case stopReasonDeleted:
+		return ""
+	default:
+		return stopActorPlatform
+	}
+}
+
+// stopEventMessage returns the message of a stop event:
+//
+//	workload=<id> stopReason=<reason>[ actor=<actor>][: <message of the AdminStopped condition>]
+//
+// The fields before the first ": " are space separated key=value pairs. A value that holds a space, a quote, a
+// backslash or a character that is not printable is written as a Go quoted string.
+func stopEventMessage(workload *v1.Workload, reason string) string {
+	message := fmt.Sprintf("workload=%s stopReason=%s", workload.Name, reason)
+	if actor := stopActorOf(workload, reason); actor != "" {
+		message += " actor=" + quoteEventField(actor)
+	}
+	if cond := meta.FindStatusCondition(workload.Status.Conditions, string(v1.AdminStopped)); cond != nil &&
+		cond.Message != "" {
+		message += ": " + cond.Message
+	}
+	return message
+}
+
+// quoteEventField returns value as is, or Go quoted when it would not read back as one key=value field.
+func quoteEventField(value string) string {
+	if strings.IndexFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || r == '"' || r == '\\' || !unicode.IsPrint(r)
+	}) < 0 {
+		return value
+	}
+	return strconv.Quote(value)
+}
+
 // stopEventsTimeout bounds the whole recording of the stop events of one workload, so that a stalled
 // request cannot hold the deletion. It is a variable so that tests can shorten it.
 var stopEventsTimeout = 10 * time.Second
 
 // recordStopEvents writes one event on each data plane pod of a workload that SaFE removes, stating the stop
-// reason, the stop message and the workload, so that the cause outlives the pod. A workload without a stop
-// reason annotation gets stopReasonDeleted, or stopReasonEnded once its phase has ended, and then only its pods
-// that have not terminated get an event. The pods are listed again on every call, across all namespaces, and an
+// reason, who stopped it, the stop message and the workload (see stopEventMessage), so that the cause outlives
+// the pod. A workload without a stop reason annotation gets stopReasonDeleted, or stopReasonEnded once its phase
+// has ended, and then only its pods that have not terminated get an event. The pods are listed again on every call, across all namespaces, and an
 // event that exists already is kept, so a pod created after an earlier call is covered.
 // It is best effort: a failure or a timeout is logged and never blocks the removal of the workload.
 // Every call is counted by outcome and every pod by result (safe_stop_event_runs_total, safe_stop_events_total),
@@ -106,11 +160,7 @@ func (r *SchedulerReconciler) recordStopEvents(ctx context.Context, clientSets *
 			"cluster", cluster, "stopReason", reason)
 		return
 	}
-	message := fmt.Sprintf("workload=%s stopReason=%s", workload.Name, reason)
-	if cond := meta.FindStatusCondition(workload.Status.Conditions, string(v1.AdminStopped)); cond != nil &&
-		cond.Message != "" {
-		message += ": " + cond.Message
-	}
+	message := stopEventMessage(workload, reason)
 	eventReason := eventReasonOf(reason)
 	counts := map[string]int{}
 	for i := range pods.Items {

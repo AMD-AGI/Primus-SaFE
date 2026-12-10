@@ -71,7 +71,7 @@ func TestRecordStopEventsWritesOneEventPerPod(t *testing.T) {
 	for _, e := range events {
 		require.Equal(t, "Pod", e.InvolvedObject.Kind)
 		require.Equal(t, "TimedOut", e.Reason)
-		require.Equal(t, "workload=w1 stopReason=timeout: the workload has timed out", e.Message)
+		require.Equal(t, "workload=w1 stopReason=timeout actor=platform: the workload has timed out", e.Message)
 		require.Contains(t, []string{"w1-0", "w1-1"}, e.InvolvedObject.Name)
 	}
 }
@@ -93,6 +93,62 @@ func TestRecordStopEventsReasonPerStopReason(t *testing.T) {
 		for _, e := range events {
 			require.Equal(t, want, e.Reason, stopReason)
 		}
+	}
+}
+
+// A manual stop names the user who stopped the workload; one without a recorded user names nobody.
+func TestRecordStopEventsNamesTheStoppingUser(t *testing.T) {
+	for user, want := range map[string]string{
+		"alice":      "workload=w1 stopReason=manual actor=user:alice: the workload is stopped by alice",
+		"Alice Chen": `workload=w1 stopReason=manual actor="user:Alice Chen": the workload is stopped by alice`,
+		"":           "workload=w1 stopReason=manual: the workload is stopped by alice",
+	} {
+		workload, clientSet, sets := stopEventFixture("manual")
+		if user != "" {
+			v1.SetAnnotation(workload, v1.WorkloadStoppedByAnnotation, user)
+		}
+		workload.Status.Conditions[0].Message = "the workload is stopped by alice"
+		(&SchedulerReconciler{}).recordStopEvents(context.Background(), sets, workload)
+		events := listStopEvents(t, clientSet)
+		require.Len(t, events, 2, user)
+		for _, e := range events {
+			require.Equal(t, "StoppedByUser", e.Reason, user)
+			require.Equal(t, want, e.Message, user)
+		}
+	}
+}
+
+// The actor is the platform for every stop that SaFE decided, and absent for a workload deleted without a
+// reason; a stopped-by annotation on a stop that is not manual is not an actor.
+func TestStopEventMessageActor(t *testing.T) {
+	for reason, want := range map[string]string{
+		"timeout":         "workload=w1 stopReason=timeout actor=platform",
+		"low_utilization": "workload=w1 stopReason=low_utilization actor=platform",
+		"owner_cascade":   "workload=w1 stopReason=owner_cascade actor=platform",
+		"unspecified":     "workload=w1 stopReason=unspecified actor=platform",
+		"ended":           "workload=w1 stopReason=ended actor=platform",
+		"deleted":         "workload=w1 stopReason=deleted",
+		"manual":          "workload=w1 stopReason=manual",
+	} {
+		workload := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w1"}}
+		if reason != "manual" {
+			v1.SetAnnotation(workload, v1.WorkloadStoppedByAnnotation, "alice")
+		}
+		require.Equal(t, want, stopEventMessage(workload, reason), reason)
+	}
+}
+
+// A field value that would not read back as one key=value field is quoted.
+func TestQuoteEventField(t *testing.T) {
+	for value, want := range map[string]string{
+		"user:alice":      "user:alice",
+		"user:用户":         "user:用户",
+		"user:a.b@x":      "user:a.b@x",
+		"user:Alice Chen": `"user:Alice Chen"`,
+		`user:a"b`:        `"user:a\"b"`,
+		"user:a\tb":       `"user:a\tb"`,
+	} {
+		require.Equal(t, want, quoteEventField(value), value)
 	}
 }
 
