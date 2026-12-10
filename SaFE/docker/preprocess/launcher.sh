@@ -117,6 +117,48 @@ if [ -x /shared-data/save-image ]; then
     /shared-data/save-image mark "$run_path" ||
         echo "WARN: LAUNCHER: cannot record where the entry point is; this container cannot be saved as an image" >&2
 fi
+
+# A container's PID 1 drops a signal it has no handler for, and the entry point below runs as
+# this script's child, so TERM is forwarded once to the process group the entry point runs in.
+# The script then waits until every other process of the group has ended, since the exit of
+# PID 1 kills them, and exits with the entry point's code.
+stop_signal=""
+forward_stop() {
+    stop_signal=TERM
+    trap '' TERM
+    echo "=== LAUNCHER: forwarding SIGTERM to the entry point ===" >&2
+    kill -s TERM 0 2>/dev/null
+}
+if [ "$$" -eq 1 ]; then
+    trap 'forward_stop' TERM
+fi
+
+# group_alive tells whether a process of this script's process group other than itself, and
+# not a zombie, is still there.
+group_alive() {
+    read -r stat < "/proc/$$/stat" || return 1
+    set -- ${stat##*) }
+    group=$3
+    for stat_file in /proc/[0-9]*/stat; do
+        [ "$stat_file" = "/proc/$$/stat" ] && continue
+        read -r stat 2>/dev/null < "$stat_file" || continue
+        set -- ${stat##*) }
+        [ "$1" != Z ] && [ "$3" = "$group" ] && return 0
+    done
+    return 1
+}
+
+# exit_launcher exits with the given code, after the stopped process group has ended.
+exit_launcher() {
+    echo "=== LAUNCHER: run.sh exited with code $1 ===" >&2
+    if [ -n "$stop_signal" ]; then
+        while group_alive; do
+            sleep 0.2 2>/dev/null || sleep 1
+        done
+    fi
+    exit "$1"
+}
+
 if [ -x /usr/bin/bash ]; then
     /usr/bin/bash -o pipefail "$run_file" &
 elif [ -x /bin/bash ]; then
@@ -135,12 +177,10 @@ if [ "${ENABLE_SUPERVISE}" = "true" ]; then
         kill -0 $pid1 2>/dev/null
         if [ $? -ne 0 ]; then
             wait $pid1
-            exit_code=$?
-            echo "=== LAUNCHER: run.sh exited with code $exit_code ===" >&2
-            exit $exit_code
+            exit_launcher $?
         fi
 
-        if [ -n "$pid2" ]; then
+        if [ -n "$pid2" ] && [ -z "$stop_signal" ]; then
             kill -0 $pid2 2>/dev/null
             if [ $? -ne 0 ]; then
                 wait $pid2
@@ -158,6 +198,9 @@ if [ "${ENABLE_SUPERVISE}" = "true" ]; then
 else
     wait $pid1
     exit_code=$?
-    echo "=== LAUNCHER: run.sh exited with code $exit_code ===" >&2
-    exit $exit_code
+    while [ -n "$stop_signal" ] && kill -0 $pid1 2>/dev/null; do
+        wait $pid1
+        exit_code=$?
+    done
+    exit_launcher $exit_code
 fi

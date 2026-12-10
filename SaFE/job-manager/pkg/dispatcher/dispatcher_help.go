@@ -1282,11 +1282,44 @@ func buildCommands(workload *v1.Workload, id int) []interface{} {
 	}
 	// Only launcher workloads: exec so launcher.sh becomes PID 1 (see launcher.sh). CICD and
 	// other raw shell entrypoints must stay plain -c without exec to preserve multi-command scripts.
-	if workload.SpecKind() == common.CICDScaleRunnerSetKind || workload.SpecKind() == common.CICDGithubRunnerKind {
+	if workload.SpecKind() == common.CICDGithubRunnerKind {
 		return []interface{}{"/bin/sh", "-c", entryPoint}
+	}
+	// A raw script runs under a stop signal forwarder. The entry point stays the last element,
+	// which isEntrypointChanged compares.
+	if workload.SpecKind() == common.CICDScaleRunnerSetKind {
+		return []interface{}{"/bin/sh", "-c", stopSignalForwarder, "sh", entryPoint}
 	}
 	return []interface{}{"/bin/sh", "-c", "exec " + entryPoint}
 }
+
+// stopSignalForwarder runs its first argument as a shell script in a child shell. A container's
+// PID 1 drops a signal it has no handler for, so a TERM is forwarded once to the process group
+// the script runs in. The forwarder then waits until every other process of the group has
+// ended, since the exit of PID 1 kills them, and exits with the script's code.
+const stopSignalForwarder = `stopped=
+trap 'stopped=1; trap "" TERM; kill -s TERM 0 2>/dev/null' TERM
+/bin/sh -c "$1" &
+pid=$!
+wait "$pid"
+rc=$?
+while kill -0 "$pid" 2>/dev/null; do wait "$pid"; rc=$?; done
+group_alive() {
+  read -r s < "/proc/$$/stat" || return 1
+  set -- ${s##*) }
+  g=$3
+  for f in /proc/[0-9]*/stat; do
+    [ "$f" = "/proc/$$/stat" ] && continue
+    read -r s 2>/dev/null < "$f" || continue
+    set -- ${s##*) }
+    [ "$1" != Z ] && [ "$3" = "$g" ] && return 0
+  done
+  return 1
+}
+if [ -n "$stopped" ]; then
+  while group_alive; do sleep 0.2 2>/dev/null || sleep 1; done
+fi
+exit "$rc"`
 
 // buildEntryPoint constructs the command entry point for a workload.
 func buildEntryPoint(workload *v1.Workload, id int) string {
