@@ -153,15 +153,34 @@ func below(root, cleaned string) (string, bool) {
 	return "", false
 }
 
+// publicHostPaths are node paths every workload may mount. A workspace does not have to declare
+// them, and mounting one does not need the workload/privileged grant. Matching is exact.
+var publicHostPaths = map[string]struct{}{
+	"/var/run/docker.sock": {},
+	"/run/docker.sock":     {},
+}
+
+// publicHostPath reports whether hostpath is one of publicHostPaths. The path must be absolute and
+// have no ".." element. Comparison uses the cleaned path, so a trailing slash matches and a path
+// under the entry does not.
+func publicHostPath(hostpath string) bool {
+	if !filepath.IsAbs(hostpath) || hasDotDot(hostpath) {
+		return false
+	}
+	_, ok := publicHostPaths[filepath.Clean(hostpath)]
+	return ok
+}
+
 // UndeclaredHostPaths returns the entries of hostpaths that the workspace does not declare for
-// workloads of the given scope (DeclaredHostPathRoot), and the entries that reach a volume with
-// requiresPrivilegedGrant (PrivilegedVolumeOverlapping) even when another volume declares them.
-// Mounting such an entry gives a workload a node path nobody declared for its every user.
+// workloads of the given scope (DeclaredHostPathRoot) and that are not in publicHostPaths, and the
+// entries that reach a volume with requiresPrivilegedGrant (PrivilegedVolumeOverlapping) even when
+// another volume or publicHostPaths declares them. Mounting such an entry gives a workload a node
+// path nobody declared for its every user.
 func UndeclaredHostPaths(workspace *v1.Workspace, scope v1.WorkspaceScope, hostpaths []string) []string {
 	var undeclared []string
 	for _, hostpath := range hostpaths {
-		if DeclaredHostPathRoot(workspace, scope, hostpath).Root == "" ||
-			PrivilegedVolumeOverlapping(workspace, hostpath) != nil {
+		undeclaredPath := DeclaredHostPathRoot(workspace, scope, hostpath).Root == "" && !publicHostPath(hostpath)
+		if undeclaredPath || PrivilegedVolumeOverlapping(workspace, hostpath) != nil {
 			undeclared = append(undeclared, hostpath)
 		}
 	}

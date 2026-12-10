@@ -154,7 +154,7 @@ func TestMembersMountUndeclaredHostPaths(t *testing.T) {
 		annotations map[string]string
 	}{
 		{"node root", hpMember, common.PytorchJobKind, []string{"/"}, nil},
-		{"docker socket", hpMember, common.PytorchJobKind, []string{"/var/run/docker.sock"}, nil},
+		{"under the docker socket", hpMember, common.PytorchJobKind, []string{"/var/run/docker.sock/x"}, nil},
 		{"next to a declared path", hpMember, common.PytorchJobKind, []string{"/shared_nfs/a", "/etc"}, nil},
 		{"dot-dot out of a declared path", hpMember, common.PytorchJobKind, []string{"/shared_nfs/../etc"}, nil},
 		{"a training path in an inference workload", hpMember, common.DeploymentKind, []string{"/apps"}, nil},
@@ -194,6 +194,11 @@ func TestMembersMountDeclaredHostPaths(t *testing.T) {
 	// What a volume with a subPath declares: hostPath/subPath and directories under it; and what a
 	// volume with user directories declares: the directories under it but its user directories.
 	stored, err = f.create(t, hpMember, common.PytorchJobKind, []string{"/teams/a", "/teams/a/x", "/home/models"}, nil)
+	require.NoError(t, err)
+	require.False(t, v1.HasAnnotation(stored, v1.WorkloadHostPathAuthzAnnotation))
+
+	// The docker sockets are available to every workload without a declaration.
+	stored, err = f.create(t, hpMember, common.PytorchJobKind, []string{"/var/run/docker.sock", "/run/docker.sock"}, nil)
 	require.NoError(t, err)
 	require.False(t, v1.HasAnnotation(stored, v1.WorkloadHostPathAuthzAnnotation))
 }

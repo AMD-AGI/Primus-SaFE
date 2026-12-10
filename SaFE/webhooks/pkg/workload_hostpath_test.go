@@ -46,6 +46,7 @@ func TestValidateHostPathOfOtherKinds(t *testing.T) {
 		{"/shared_nfs/models/", "/shared_nfs/forge"},
 		{"/apps"},      // declared for Train and Authoring
 		{"/apps/data"}, // under it
+		{"/var/run/docker.sock", "/run/docker.sock"},
 	} {
 		assert.NilError(t, v.validateHostPath(ctx, jobWithHostPath(common.PytorchJobKind, allowed...), nil),
 			"hostpath %v", allowed)
@@ -56,7 +57,7 @@ func TestValidateHostPathOfOtherKinds(t *testing.T) {
 		{"/"},
 		{"/etc"},
 		{"/root/.ssh"},
-		{"/var/run/docker.sock"},
+		{"/var/run/docker.sock/x"},
 		{"/shared_nfs_other"},
 		{"/shared_nfs/../etc"},
 		{"/shared_nfs/models/.."},

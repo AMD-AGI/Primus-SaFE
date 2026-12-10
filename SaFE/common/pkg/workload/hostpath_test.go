@@ -69,6 +69,45 @@ func TestUndeclaredHostPaths(t *testing.T) {
 	assert.DeepEqual(t, UndeclaredHostPaths(nil, v1.TrainScope, []string{"/shared_nfs"}), []string{"/shared_nfs"})
 }
 
+// publicHostPaths are available to every workload without a workspace declaration. Matching is
+// exact after cleaning, so a trailing slash matches and a child path does not. An entry with ".."
+// stays undeclared. A volume with requiresPrivilegedGrant that overlaps the path still refuses it.
+// The entries stay outside DeclaredHostPathRoot.
+func TestPublicHostPaths(t *testing.T) {
+	assert.Assert(t, UndeclaredHostPaths(nil, v1.TrainScope, []string{
+		"/var/run/docker.sock",
+		"/var/run/docker.sock/",
+		"/run/docker.sock",
+		"/run/docker.sock/",
+	}) == nil)
+	assert.Equal(t, DeclaredHostPathRoot(nil, v1.TrainScope, "/var/run/docker.sock"), DeclaredHostPath{})
+	assert.Equal(t, DeclaredHostPathRoot(nil, v1.SandboxScope, "/run/docker.sock/"), DeclaredHostPath{})
+
+	got := UndeclaredHostPaths(nil, v1.SandboxScope, []string{
+		"/var/run/docker.sock/child",
+		"/run/docker.sock/child",
+		"/var/run/docker.sock/../../etc",
+		"/etc/../var/run/docker.sock",
+		"var/run/docker.sock",
+		"/var/run/containerd.sock",
+	})
+	assert.DeepEqual(t, got, []string{
+		"/var/run/docker.sock/child",
+		"/run/docker.sock/child",
+		"/var/run/docker.sock/../../etc",
+		"/etc/../var/run/docker.sock",
+		"var/run/docker.sock",
+		"/var/run/containerd.sock",
+	})
+
+	ws := &v1.Workspace{Spec: v1.WorkspaceSpec{Volumes: []v1.WorkspaceVolume{{
+		Type: v1.HOSTPATH, HostPath: "/var/run", RequiresPrivilegedGrant: true,
+	}}}}
+	assert.DeepEqual(t, UndeclaredHostPaths(ws, v1.TrainScope, []string{
+		"/var/run/docker.sock", "/run/docker.sock",
+	}), []string{"/var/run/docker.sock"})
+}
+
 // exposedPartWorkspace has a volume that shows only its subPath, read-only (hostpath-1), a volume
 // with user directories (hostpath-2) and one with a subPath (hostpath-9), volumes whose subPath
 // leaves hostPath (hostpath-3, -4), nested volumes with different access modes (hostpath-5 to -8),

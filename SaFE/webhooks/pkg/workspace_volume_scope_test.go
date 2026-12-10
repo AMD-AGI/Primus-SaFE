@@ -79,6 +79,7 @@ func TestValidateSandboxHostPath(t *testing.T) {
 		{"/shared_nfs"},
 		{"/shared_nfs/models"},
 		{"/shared_nfs/models/", "/shared_nfs/forge"},
+		{"/shared_nfs/ok", "/var/run/docker.sock"},
 	} {
 		assert.NilError(t, v.validateSandbox(ctx, sandboxWorkload(allowed...), nil), "hostpath %v", allowed)
 	}
@@ -92,7 +93,7 @@ func TestValidateSandboxHostPath(t *testing.T) {
 		{"/apps"},      // declared only for Train and Authoring
 		{"/apps/data"}, // under a volume of other scopes
 		{"/mnt/ceph"},  // a PFS volume is not a host path
-		{"/shared_nfs/ok", "/var/run/docker.sock"},
+		{"/shared_nfs/ok", "/var/run/docker.sock/x"},
 	} {
 		err := v.validateSandbox(ctx, sandboxWorkload(refused...), nil)
 		assert.ErrorContains(t, err, "is not declared by workspace ws1")
