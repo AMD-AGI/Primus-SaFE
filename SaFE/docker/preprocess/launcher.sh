@@ -117,6 +117,22 @@ if [ -x /shared-data/save-image ]; then
     /shared-data/save-image mark "$run_path" ||
         echo "WARN: LAUNCHER: cannot record where the entry point is; this container cannot be saved as an image" >&2
 fi
+
+# A container's PID 1 drops a signal it has no handler for, and the entry point below runs as
+# this script's child, so a stop signal is forwarded to the process group the entry point runs
+# in, once; the script then waits for the entry point and exits with its code.
+stop_signal=""
+forward_stop() {
+    stop_signal="$1"
+    trap '' TERM INT
+    echo "=== LAUNCHER: forwarding SIG$1 to the entry point ===" >&2
+    kill -s "$1" 0 2>/dev/null
+}
+if [ "$$" -eq 1 ]; then
+    trap 'forward_stop TERM' TERM
+    trap 'forward_stop INT' INT
+fi
+
 if [ -x /usr/bin/bash ]; then
     /usr/bin/bash -o pipefail "$run_file" &
 elif [ -x /bin/bash ]; then
@@ -140,7 +156,7 @@ if [ "${ENABLE_SUPERVISE}" = "true" ]; then
             exit $exit_code
         fi
 
-        if [ -n "$pid2" ]; then
+        if [ -n "$pid2" ] && [ -z "$stop_signal" ]; then
             kill -0 $pid2 2>/dev/null
             if [ $? -ne 0 ]; then
                 wait $pid2
@@ -158,6 +174,10 @@ if [ "${ENABLE_SUPERVISE}" = "true" ]; then
 else
     wait $pid1
     exit_code=$?
+    while [ -n "$stop_signal" ] && kill -0 $pid1 2>/dev/null; do
+        wait $pid1
+        exit_code=$?
+    done
     echo "=== LAUNCHER: run.sh exited with code $exit_code ===" >&2
     exit $exit_code
 fi
