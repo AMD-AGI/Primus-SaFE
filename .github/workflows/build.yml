@@ -22,6 +22,7 @@ jobs:
     outputs:
       matrix: ${{ steps.generate-matrix.outputs.matrix }}
       image_version: ${{ steps.get-image-version.outputs.image_version }}
+      push_date_tag: ${{ steps.get-image-version.outputs.push_date_tag }}
       date_time: ${{ steps.get-current-time.outputs.date_time }}
     steps:
     - name: Checkout Repository
@@ -34,8 +35,17 @@ jobs:
         if [[ $GITHUB_REF == refs/tags/* ]]; then
           TAG=${GITHUB_REF#refs/tags/}
           echo "image_version=$TAG" >> $GITHUB_OUTPUT
-        else
+          # Tag builds run in another concurrency group than main's, so a tag pushed in the minute of a
+          # merge would share main's date tag. The tag name is unique already.
+          echo "push_date_tag=false" >> $GITHUB_OUTPUT
+        elif [[ $GITHUB_REF == refs/heads/main ]]; then
           echo "image_version=latest" >> $GITHUB_OUTPUT
+          echo "push_date_tag=true" >> $GITHUB_OUTPUT
+        else
+          # latest and the date tag, which has only minute precision, belong to main: a branch build
+          # in the same minute as a main build would push over main's image.
+          echo "image_version=sha-${GITHUB_SHA::12}" >> $GITHUB_OUTPUT
+          echo "push_date_tag=false" >> $GITHUB_OUTPUT
         fi
     - name: Get Current Time
       id: get-current-time
@@ -323,6 +333,7 @@ jobs:
         env:
           DOCKERIO_REPOSITORY: docker.io/primussafe
           IMAGE_VERSION: ${{ needs.detect-changes.outputs.image_version }}
+          PUSH_DATE_TAG: ${{ needs.detect-changes.outputs.push_date_tag }}
           DATE_TIME: ${{ needs.detect-changes.outputs.date_time }}
           VITE_MCP_API_KEY: ${{ secrets.VITE_MCP_API_KEY }}
           IMAGE_NAME: ${{ matrix.image || matrix.name }}
@@ -353,6 +364,20 @@ jobs:
             EXTRA_ARGS+=" --build-arg AMD_ANP_PATH=./apps/amd-anp"
           fi
 
+          # Every image also gets its commit as a tag, so a running image can be traced to its source.
+          SHA_TAG="sha-${GITHUB_SHA::12}"
+          TAGS="${IMAGE_VERSION}"
+          if [[ "${PUSH_DATE_TAG}" == "true" ]]; then
+            TAGS+=" ${DATE_TIME}"
+          fi
+          if [[ "${IMAGE_VERSION}" != "${SHA_TAG}" ]]; then
+            TAGS+=" ${SHA_TAG}"
+          fi
+          TAG_ARGS=""
+          for tag in ${TAGS}; do
+            TAG_ARGS+=" -t ${IMAGE_NAME}:${tag}"
+          done
+
           buildah bud \
             --layers \
             --tls-verify=false \
@@ -364,18 +389,16 @@ jobs:
             --build-arg GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }} \
             --build-arg REGISTRY=${{ secrets.REGISTRY }} \
             $EXTRA_ARGS \
-            -t ${IMAGE_NAME}:${IMAGE_VERSION} \
-            -t ${IMAGE_NAME}:${DATE_TIME} \
+            ${TAG_ARGS} \
             -f ${{ matrix.dockerfile_path }} "$CONTEXT"
 
           for repo in ${DOCKERIO_REPOSITORY}; do
             echo "🚀 Pushing ${IMAGE_NAME} to $repo..."
-            buildah tag ${IMAGE_NAME}:${IMAGE_VERSION} ${repo}/${IMAGE_NAME}:${IMAGE_VERSION}
-            buildah tag ${IMAGE_NAME}:${DATE_TIME} ${repo}/${IMAGE_NAME}:${DATE_TIME}
-            echo "Pushing tags: ${repo}/${IMAGE_NAME}:${IMAGE_VERSION}"
-            buildah push --tls-verify=false ${repo}/${IMAGE_NAME}:${IMAGE_VERSION}
-            echo "Pushing tags: ${repo}/${IMAGE_NAME}:${DATE_TIME}"
-            buildah push --tls-verify=false ${repo}/${IMAGE_NAME}:${DATE_TIME}
+            for tag in ${TAGS}; do
+              buildah tag ${IMAGE_NAME}:${tag} ${repo}/${IMAGE_NAME}:${tag}
+              echo "Pushing tags: ${repo}/${IMAGE_NAME}:${tag}"
+              buildah push --tls-verify=false ${repo}/${IMAGE_NAME}:${tag}
+            done
           done
 
 
