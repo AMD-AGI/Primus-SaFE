@@ -421,6 +421,27 @@ func TestGCOrphanedExternalAdminNodesKeepsReportedCount(t *testing.T) {
 	require.Equal(t, float64(1), mismatchCount(t, cluster, rmmetrics.MismatchCRWithoutVK))
 }
 
+// A SaFE Node held by a finalizer while its virtual kubelet stays live is no counterpart, once
+// its deletion is older than the settle time.
+func TestExternalNodeReportVKWithoutCRCountsDeletingCR(t *testing.T) {
+	const cluster = "cluster-cr-deleting"
+	deleting := testExternalAdminNode("node-1", cluster, "team-a", time.Hour)
+	deleting.DeletionTimestamp = &metav1.Time{Time: reportNow.Add(-10 * time.Second)}
+	deleting.Finalizers = []string{"test/hold"}
+	e, _ := newExternalNodeReporterForTest(t, cluster,
+		[]*corev1.Node{testVirtualKubelet("node-1", "team-a")},
+		externalTestWorkspace("team-a", cluster),
+		deleting)
+
+	e.runOnce(context.Background())
+	require.Equal(t, float64(0), mismatchCount(t, cluster, rmmetrics.MismatchVKWithoutCR))
+
+	e.now = func() time.Time { return reportNow.Add(externalNodeMismatchSettle) }
+	e.runOnce(context.Background())
+	require.Equal(t, float64(1), mismatchCount(t, cluster, rmmetrics.MismatchVKWithoutCR))
+	require.Equal(t, float64(0), mismatchCount(t, cluster, rmmetrics.MismatchCRWithoutVK))
+}
+
 func TestExternalNodeReportCRWithoutVKSettles(t *testing.T) {
 	const cluster = "cluster-cr-without-vk"
 	e, _ := newExternalNodeReporterForTest(t, cluster,

@@ -404,10 +404,10 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 	for ws := range workspaces {
 		found[ws] = &externalWorkspaceNodes{states: map[string]int{}}
 	}
-	admins := make(map[string]bool, len(adminNodes))
+	admins := make(map[string]*v1.Node, len(adminNodes))
 	for i := range adminNodes {
 		if adminNodes[i].IsExternal() && adminNodes[i].GetSpecCluster() == cluster {
-			admins[adminNodes[i].Name] = true
+			admins[adminNodes[i].Name] = &adminNodes[i]
 		}
 	}
 	// Stricter than the orphan pass, which deletes a SaFE Node only once no node of its name
@@ -433,7 +433,18 @@ func (e *externalNodeReporter) reportCluster(cluster string, workspaces map[stri
 				ws.hasLease, ws.leaseMin = true, remaining
 			}
 		}
-		if !admins[node.Name] && now.Sub(node.CreationTimestamp.Time) >= externalNodeMismatchSettle {
+		// A SaFE Node being deleted is no counterpart; the settle time runs from its deletion.
+		since := node.CreationTimestamp.Time
+		if admin := admins[node.Name]; admin != nil {
+			deleted := admin.GetDeletionTimestamp()
+			if deleted.IsZero() {
+				continue
+			}
+			if deleted.After(since) {
+				since = deleted.Time
+			}
+		}
+		if now.Sub(since) >= externalNodeMismatchSettle {
 			vkWithoutCR++
 		}
 	}
