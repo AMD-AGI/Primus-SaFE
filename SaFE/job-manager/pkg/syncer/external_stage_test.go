@@ -438,3 +438,109 @@ func TestExternalStageOfRayJobFollowsClusterPods(t *testing.T) {
 	_, ok := advanceExternalStageByPod(w, waitingPod(submitter, ""), &resourceMessage{dispatchCount: 1})
 	assert.Assert(t, !ok, "a submitter waiting for a node does not move a running RayJob back")
 }
+
+// A late event of a pod of an ended workload whose stage was already removed does not
+// bring releasing back: only pod deletes, which read the pod cache, release a workload.
+func TestAdvanceExternalStageByPodKeepsRemovedStageOfEndedWorkload(t *testing.T) {
+	w := stagedPodWorkload("cluster-a", 1, "")
+	w.Status.Phase = v1.WorkloadSucceeded
+	w.Status.Pods = []v1.WorkloadPod{{PodId: "pod-1", Phase: corev1.PodSucceeded, AdminNodeName: "node-pod-1"}}
+	_, ok := advanceExternalStageByPod(w, boundPod("pod-1", corev1.PodSucceeded), &resourceMessage{dispatchCount: 1})
+	assert.Assert(t, !ok)
+	assert.Equal(t, w.Status.ExternalExecution.Stage, "")
+
+	// While the stage is still recorded, an ended workload with a pod left is releasing.
+	w = stagedPodWorkload("cluster-a", 1, v1.ExternalStageRunning)
+	w.Status.Phase = v1.WorkloadSucceeded
+	w.Status.Pods = []v1.WorkloadPod{{PodId: "pod-1", Phase: corev1.PodSucceeded, AdminNodeName: "node-pod-1"}}
+	_, ok = advanceExternalStageByPod(w, boundPod("pod-1", corev1.PodSucceeded), &resourceMessage{dispatchCount: 1})
+	assert.Assert(t, ok)
+	assert.Equal(t, w.Status.ExternalExecution.Stage, v1.ExternalStageReleasing)
+}
+
+// Pods of a gang waiting for different reasons do not move the recorded reason back and
+// forth; a single pod's reason still follows the pod.
+func TestExternalStageReasonOfGangIsKept(t *testing.T) {
+	w := stagedPodWorkload("cluster-a", 2, v1.ExternalStageWaitingNode)
+	w.Status.ExternalExecution.StageReason = "QueuedAtSite"
+	w.Status.Pods = []v1.WorkloadPod{
+		{PodId: "pod-1", Phase: corev1.PodPending},
+		{PodId: "pod-2", Phase: corev1.PodPending},
+	}
+	for _, reason := range []commonworkload.NodeProvisioningReason{commonworkload.AccountLimit, commonworkload.QueuedAtSite} {
+		_, ok := advanceExternalStageByPod(w, waitingPod("pod-2", reason), &resourceMessage{dispatchCount: 1})
+		assert.Assert(t, !ok, "reason %s", reason)
+		assert.Equal(t, w.Status.ExternalExecution.StageReason, "QueuedAtSite")
+	}
+	// The stage itself still moves forward on any pod.
+	_, ok := advanceExternalStageByPod(w, waitingPod("pod-2", commonworkload.NodeBootstrapping), &resourceMessage{dispatchCount: 1})
+	assert.Assert(t, ok)
+	assert.Equal(t, w.Status.ExternalExecution.Stage, v1.ExternalStageNodeBootstrapping)
+
+	single := stagedPodWorkload("cluster-a", 1, v1.ExternalStageWaitingNode)
+	single.Status.ExternalExecution.StageReason = "QueuedAtSite"
+	single.Status.Pods = []v1.WorkloadPod{{PodId: "pod-1", Phase: corev1.PodPending}}
+	_, ok = advanceExternalStageByPod(single, waitingPod("pod-1", commonworkload.AccountLimit), &resourceMessage{dispatchCount: 1})
+	assert.Assert(t, ok)
+	assert.Equal(t, single.Status.ExternalExecution.StageReason, "AccountLimit")
+}
+
+// The stage follows the live pods: records of ended pods kept as history do not hold a
+// workload in waiting_node, and a kind without a fixed number of pods follows the pods it
+// has.
+func TestExternalStageFollowsLivePods(t *testing.T) {
+	w := stagedPodWorkload("cluster-a", 2, v1.ExternalStageStarting)
+	w.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.PytorchJobKind, Version: "v1"}
+	w.Status.Pods = []v1.WorkloadPod{
+		{PodId: "pod-1", Phase: corev1.PodFailed, AdminNodeName: "node-1"},
+		{PodId: "pod-2", Phase: corev1.PodRunning, AdminNodeName: "node-2"},
+		{PodId: "pod-3", Phase: corev1.PodRunning, AdminNodeName: "node-3"},
+	}
+	stage, _ := externalStageByPod(w, boundPod("pod-3", corev1.PodRunning))
+	assert.Equal(t, stage, v1.ExternalStageRunning, "a replaced pod's record is history")
+
+	for _, kind := range []string{common.CICDScaleRunnerSetKind, common.DeploymentKind} {
+		scaled := stagedPodWorkload("cluster-a", 5, v1.ExternalStageStarting)
+		scaled.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: kind, Version: "v1"}
+		scaled.Status.Pods = []v1.WorkloadPod{
+			{PodId: "pod-1", Phase: corev1.PodRunning, AdminNodeName: "node-1"},
+			{PodId: "pod-2", Phase: corev1.PodRunning, AdminNodeName: "node-2"},
+		}
+		stage, _ = externalStageByPod(scaled, boundPod("pod-2", corev1.PodRunning))
+		assert.Equal(t, stage, v1.ExternalStageRunning, kind)
+	}
+}
+
+// The delete of the last pod of an ended workload removes its stage also when it takes an
+// early return: a pod of an earlier run of the workload, or an earlier pod of a name whose
+// replacement is recorded.
+func TestRemovePodOfEarlyReturnsReleaseExternalStage(t *testing.T) {
+	const cluster = "cluster-stage-release-early"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	for _, c := range []struct {
+		name    string
+		message resourceMessage
+	}{
+		{"earlier run", resourceMessage{workloadId: "w-1", name: "pod-1", dispatchCount: 1, workloadUid: "uid-earlier"}},
+		{"earlier pod of the name", resourceMessage{workloadId: "w-1", name: "pod-1", dispatchCount: 1, uid: "pod-uid-earlier"}},
+	} {
+		w := stagedPodWorkload(cluster, 1, v1.ExternalStageReleasing)
+		w.UID = "uid-current"
+		w.Status.Phase = v1.WorkloadSucceeded
+		w.Status.Pods = []v1.WorkloadPod{{PodId: "pod-1", PodUid: "pod-uid-current", Phase: corev1.PodSucceeded, AdminNodeName: "node-1"}}
+		cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(w).
+			WithStatusSubresource(&v1.Workload{}).Build()
+		r := &SyncerReconciler{Client: cl}
+		patches := gomonkey.NewPatches()
+		remaining := 0
+		cachedPods(patches, &remaining)
+
+		message := c.message
+		assert.NilError(t, r.removeWorkloadPod(context.Background(), nil, &message), c.name)
+		patches.Reset()
+		got := &v1.Workload{}
+		assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "w-1"}, got))
+		assert.Equal(t, got.Status.ExternalExecution.Stage, "", c.name)
+	}
+	assert.Equal(t, stageLeft(t, cluster, v1.ExternalStageReleasing), uint64(2))
+}
