@@ -53,7 +53,9 @@ var (
 		    service = :service,
 		    workload_uid = :workload_uid,
 		    is_privileged = :is_privileged,
-		    hostpath = :hostpath
+		    hostpath = :hostpath,
+		    stop_reason = :stop_reason,
+		    stopped_by = :stopped_by
 		WHERE workload_id = :workload_id`, TWorkload)
 )
 

@@ -160,6 +160,29 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 			return fmt.Errorf("dataplaneclient: encode request: %w", err)
 		}
 	}
+	data, err := c.send(ctx, method, path, query, payload)
+	if err != nil {
+		return err
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("dataplaneclient: decode %s %s: %w", method, path, err)
+	}
+	return nil
+}
+
+// Do sends method to path under APIPrefix with query and body as given, and returns the body of a
+// success as it is. A failure is an *Error as for the typed calls, and a failed attempt is retried
+// the same way. It serves callers that pass dataplane-api's answers on.
+func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body []byte) ([]byte, error) {
+	return c.send(ctx, method, path, query, body)
+}
+
+// send sends a request within the call's time, the client's timeout when ctx has no deadline, and
+// retries a retriable failure once after a backoff.
+func (c *Client) send(ctx context.Context, method, path string, query url.Values, payload []byte) ([]byte, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.opts.Timeout)
@@ -178,16 +201,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 			break
 		}
 	}
-	if err != nil {
-		return err
-	}
-	if out == nil {
-		return nil
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("dataplaneclient: decode %s %s: %w", method, path, err)
-	}
-	return nil
+	return data, err
 }
 
 // retriable tells whether a failed attempt is retried: no answer at all, or a 502, 503 or 504 that

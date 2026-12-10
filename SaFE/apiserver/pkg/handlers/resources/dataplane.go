@@ -1,0 +1,229 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package resources
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"time"
+
+	sqrl "github.com/Masterminds/squirrel"
+	"github.com/gin-gonic/gin"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+)
+
+// dataplanePathParam is the wildcard of the dataplane route: the path under /dataplane/v1.
+const dataplanePathParam = "path"
+
+// maxDataplaneBody bounds the body of a POST passed to dataplane-api.
+const maxDataplaneBody = 1 << 20
+
+var (
+	// dataplanePostPaths are the reads dataplane-api takes as POST.
+	dataplanePostPaths = regexp.MustCompile(`^/(logs/search|prometheus/api/v1/(query|query_range|series|labels))$`)
+	// dataplaneWorkloadList and dataplaneWorkloadGet are the answers whose workload stop is filled.
+	dataplaneWorkloadList = regexp.MustCompile(`^/workloads/?$`)
+	dataplaneWorkloadGet  = regexp.MustCompile(`^/workloads/[^/]+/?$`)
+)
+
+// ProxyDataplane passes a read of a cluster's dataplane-api through to system administrators.
+// A workload whose stop dataplane-api leaves null gets the stop SaFE recorded on the Workload.
+func (h *Handler) ProxyDataplane(c *gin.Context) {
+	handle(c, h.proxyDataplane)
+}
+
+// proxyDataplane sends the request to the cluster's dataplane-api through its service proxy and
+// returns the answer, with dataplane-api's status and error body on a failure.
+func (h *Handler) proxyDataplane(c *gin.Context) (interface{}, error) {
+	ctx := c.Request.Context()
+	if !h.isRequestSystemAdmin(ctx, c.GetString(common.UserId)) {
+		return nil, commonerrors.NewForbidden("only system administrators can read the data plane")
+	}
+	path := c.Param(dataplanePathParam)
+	var body []byte
+	switch c.Request.Method {
+	case http.MethodGet:
+	case http.MethodPost:
+		if !dataplanePostPaths.MatchString(path) {
+			return nil, commonerrors.NewBadRequest("POST is not allowed on " + path)
+		}
+		data, err := io.ReadAll(io.LimitReader(c.Request.Body, maxDataplaneBody+1))
+		if err != nil {
+			return nil, commonerrors.NewBadRequest("failed to read the request body")
+		}
+		if len(data) > maxDataplaneBody {
+			return nil, commonerrors.NewBadRequest("the request body is too large")
+		}
+		body = data
+	default:
+		return nil, commonerrors.NewBadRequest(c.Request.Method + " is not allowed")
+	}
+
+	factory, err := commonutils.GetK8sClientFactory(h.clientManager, c.GetString(common.Name))
+	if err != nil {
+		return nil, err
+	}
+	cli, err := dataplaneclient.New(factory.ClientSet().CoreV1().RESTClient(),
+		dataplaneclient.Options{Caller: dataplaneclient.CallerAPIServer})
+	if err != nil {
+		return nil, err
+	}
+	data, err := cli.Do(ctx, c.Request.Method, path, c.Request.URL.Query(), body)
+	if err != nil {
+		var dpErr *dataplaneclient.Error
+		if !errors.As(err, &dpErr) {
+			return nil, commonerrors.NewInternalError(err.Error())
+		}
+		return dataplaneErrorBody(c, dpErr), nil
+	}
+	if c.Request.Method == http.MethodGet {
+		switch {
+		case dataplaneWorkloadList.MatchString(path):
+			data = h.fillDataplaneStops(ctx, data, true)
+		case dataplaneWorkloadGet.MatchString(path):
+			data = h.fillDataplaneStops(ctx, data, false)
+		}
+	}
+	return data, nil
+}
+
+// dataplaneErrorBody sets the status of a failed dataplane-api call and returns its error body.
+func dataplaneErrorBody(c *gin.Context, e *dataplaneclient.Error) []byte {
+	if e.RetryAfter > 0 {
+		c.Header("Retry-After", strconv.Itoa(int(e.RetryAfter/time.Second)))
+	}
+	c.Status(e.StatusCode)
+	out := map[string]any{"error": map[string]string{"code": e.Code, "message": e.Message, "store": e.Store}}
+	if !e.ServerTime.IsZero() {
+		out["server_time"] = e.ServerTime
+	}
+	data, _ := json.Marshal(out)
+	return data
+}
+
+// fillDataplaneStops sets the null stop of each SaFE workload in a workload answer of dataplane-api
+// from the Workload's own record. The answer is returned unchanged when it cannot be read.
+func (h *Handler) fillDataplaneStops(ctx context.Context, data []byte, list bool) []byte {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var answer map[string]any
+	if err := dec.Decode(&answer); err != nil {
+		klog.ErrorS(err, "failed to read the workload answer of dataplane-api")
+		return data
+	}
+	var items []map[string]any
+	if list {
+		raw, _ := answer["items"].([]any)
+		for _, it := range raw {
+			if m, ok := it.(map[string]any); ok {
+				items = append(items, m)
+			}
+		}
+	} else {
+		items = []map[string]any{answer}
+	}
+	var ids []string
+	for _, it := range items {
+		if id, _ := it["id"].(string); id != "" && it["stop"] == nil {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return data
+	}
+	stops := h.recordedStops(ctx, ids)
+	if len(stops) == 0 {
+		return data
+	}
+	for _, it := range items {
+		if id, _ := it["id"].(string); id != "" && it["stop"] == nil {
+			if stop, ok := stops[id]; ok {
+				it["stop"] = stop
+			}
+		}
+	}
+	out, err := json.Marshal(answer)
+	if err != nil {
+		klog.ErrorS(err, "failed to write the workload answer of dataplane-api")
+		return data
+	}
+	return out
+}
+
+// recordedStops returns the stop SaFE recorded for each workload id that has one: from the live
+// Workload, else from its database row, which outlives the Workload.
+func (h *Handler) recordedStops(ctx context.Context, ids []string) map[string]*dataplaneclient.Stop {
+	stops := make(map[string]*dataplaneclient.Stop, len(ids))
+	var gone []string
+	for _, id := range ids {
+		workload := &v1.Workload{}
+		err := h.Get(ctx, client.ObjectKey{Name: id}, workload)
+		switch {
+		case err == nil:
+			if stop := commonworkload.StopFromWorkload(workload); stop != nil {
+				stops[id] = stop
+			}
+		case apierrors.IsNotFound(err):
+			gone = append(gone, id)
+		default:
+			klog.ErrorS(err, "failed to get the workload to fill its stop", "workload", id)
+		}
+	}
+	if len(gone) == 0 || !commonconfig.IsDBEnable() || h.dbClient == nil {
+		return stops
+	}
+	dbTags := dbclient.GetWorkloadFieldTags()
+	rows, err := h.dbClient.SelectWorkloads(ctx,
+		sqrl.Eq{dbclient.GetFieldTag(dbTags, "WorkloadId"): gone}, nil, len(gone), 0)
+	if err != nil {
+		klog.ErrorS(err, "failed to select the workloads to fill their stop", "count", len(gone))
+		return stops
+	}
+	for _, row := range rows {
+		if stop := stopFromDBWorkload(row); stop != nil {
+			stops[row.WorkloadId] = stop
+		}
+	}
+	return stops
+}
+
+// stopFromDBWorkload returns the stop recorded in a workload's database row.
+func stopFromDBWorkload(row *dbclient.Workload) *dataplaneclient.Stop {
+	if row == nil {
+		return nil
+	}
+	var conditions []metav1.Condition
+	if str := dbutils.ParseNullString(row.Conditions); str != "" {
+		if err := json.Unmarshal([]byte(str), &conditions); err != nil {
+			klog.ErrorS(err, "failed to read the conditions of a workload", "workload", row.WorkloadId)
+		}
+	}
+	var endTime *time.Time
+	if row.EndTime.Valid {
+		endTime = &row.EndTime.Time
+	}
+	return commonworkload.StopFromRecord(dbutils.ParseNullString(row.StopReason),
+		dbutils.ParseNullString(row.StoppedBy), conditions, endTime)
+}

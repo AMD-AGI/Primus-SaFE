@@ -75,6 +75,9 @@ type Workload struct {
 	NodesHistory sql.NullString `db:"nodes_history"`
 	// JSON-encoded spec.hostpath
 	Hostpath sql.NullString `db:"hostpath"`
+	// The workload's stop-reason and stopped-by annotations.
+	StopReason sql.NullString `db:"stop_reason"`
+	StoppedBy  sql.NullString `db:"stopped_by"`
 }
 
 // GetWorkloadFieldTags returns the WorkloadFieldTags value.

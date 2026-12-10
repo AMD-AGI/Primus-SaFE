@@ -82,6 +82,9 @@ data:
     alter table workload add column if not exists nodes_history TEXT;
     -- JSON array of the workload's spec.hostpath, so a clone or resume can keep it.
     alter table workload add column if not exists hostpath TEXT;
+    -- Why SaFE stopped the workload and who stopped it (the stop-reason and stopped-by annotations).
+    alter table workload add column if not exists stop_reason VARCHAR(32);
+    alter table workload add column if not exists stopped_by VARCHAR(128);
 
     create table if not exists fault
     (

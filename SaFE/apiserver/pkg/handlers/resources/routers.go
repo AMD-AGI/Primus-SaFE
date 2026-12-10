@@ -148,6 +148,8 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			clusters.DELETE(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), middleware.Audit("addon"), h.DeleteAddon)
 			clusters.PATCH(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), middleware.Audit("addon"), h.PatchAddon)
 			clusters.GET(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), h.GetAddon)
+			clusters.GET(fmt.Sprintf("/:%s/dataplane/v1/*%s", common.Name, dataplanePathParam), h.ProxyDataplane)
+			clusters.POST(fmt.Sprintf("/:%s/dataplane/v1/*%s", common.Name, dataplanePathParam), h.ProxyDataplane)
 		}
 
 		// ==================== Node Flavors ====================
