@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 	corev1 "k8s.io/api/core/v1"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -66,9 +68,16 @@ var stopEventsTimeout = 10 * time.Second
 // that have not terminated get an event. The pods are listed again on every call, across all namespaces, and an
 // event that exists already is kept, so a pod created after an earlier call is covered.
 // It is best effort: a failure or a timeout is logged and never blocks the removal of the workload.
+// Every call is counted by outcome and every pod by result (safe_stop_event_runs_total, safe_stop_events_total),
+// and a call that records or fails anything logs one summary line, so a cluster that stops getting its events
+// shows without reading each pod.
 func (r *SchedulerReconciler) recordStopEvents(ctx context.Context, clientSets *syncer.ClusterClientSets,
 	workload *v1.Workload) {
+	cluster := stopEventCluster(clientSets, workload)
 	if clientSets == nil || clientSets.ClientFactory() == nil || clientSets.ClientFactory().ClientSet() == nil {
+		jmmetrics.StopEventRunsTotal.WithLabelValues(cluster, jmmetrics.StopEventRunNoClient).Inc()
+		klog.ErrorS(nil, "no client for the data-plane cluster, the stop reason is not recorded",
+			"workload", workload.Name, "cluster", cluster)
 		return
 	}
 	reason := v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation)
@@ -86,7 +95,15 @@ func (r *SchedulerReconciler) recordStopEvents(ctx context.Context, clientSets *
 		LabelSelector: labels.SelectorFromSet(labels.Set{v1.WorkloadIdLabel: workload.Name}).String(),
 	})
 	if err != nil {
-		klog.ErrorS(err, "failed to list the pods to record the stop reason", "workload", workload.Name)
+		jmmetrics.StopEventRunsTotal.WithLabelValues(cluster, jmmetrics.StopEventRunListFailed).Inc()
+		klog.ErrorS(err, "failed to list the pods to record the stop reason", "workload", workload.Name,
+			"cluster", cluster)
+		return
+	}
+	if len(pods.Items) == 0 {
+		jmmetrics.StopEventRunsTotal.WithLabelValues(cluster, jmmetrics.StopEventRunNoPods).Inc()
+		klog.V(4).InfoS("no data-plane pod to record the stop reason on", "workload", workload.Name,
+			"cluster", cluster, "stopReason", reason)
 		return
 	}
 	message := fmt.Sprintf("workload=%s stopReason=%s", workload.Name, reason)
@@ -94,17 +111,54 @@ func (r *SchedulerReconciler) recordStopEvents(ctx context.Context, clientSets *
 		cond.Message != "" {
 		message += ": " + cond.Message
 	}
+	eventReason := eventReasonOf(reason)
+	counts := map[string]int{}
 	for i := range pods.Items {
-		if inferred && (pods.Items[i].Status.Phase == corev1.PodSucceeded || pods.Items[i].Status.Phase == corev1.PodFailed) {
-			continue
-		}
-		event := newStopEvent(&pods.Items[i], eventReasonOf(reason), message)
-		_, err = clientSet.CoreV1().Events(event.Namespace).Create(ctx, event, metav1.CreateOptions{})
-		if err != nil && !apierrors.IsAlreadyExists(err) {
-			klog.ErrorS(err, "failed to record the stop reason on a pod",
-				"workload", workload.Name, "pod", pods.Items[i].Name)
-		}
+		result := r.recordStopEvent(ctx, clientSet, workload, &pods.Items[i], inferred, eventReason, message)
+		counts[result]++
+		jmmetrics.StopEventsTotal.WithLabelValues(cluster, eventReason, result).Inc()
 	}
+	jmmetrics.StopEventRunsTotal.WithLabelValues(cluster, jmmetrics.StopEventRunRecorded).Inc()
+	// A call that only finds the events already there, as the retries of one removal do, is not worth a line.
+	verbosity := klog.Level(4)
+	if counts[jmmetrics.StopEventCreated] > 0 || counts[jmmetrics.StopEventFailed] > 0 {
+		verbosity = 0
+	}
+	klog.V(verbosity).InfoS("recorded the stop reason on the data-plane pods of a workload",
+		"workload", workload.Name, "cluster", cluster, "stopReason", reason, "inferred", inferred,
+		"pods", len(pods.Items), "created", counts[jmmetrics.StopEventCreated],
+		"exists", counts[jmmetrics.StopEventExists], "skipped", counts[jmmetrics.StopEventSkipped],
+		"failed", counts[jmmetrics.StopEventFailed])
+}
+
+// recordStopEvent writes the stop event of one pod and returns its result for the metric: skipped for a pod
+// that had terminated when the stop reason was inferred, created, exists when the event was written earlier,
+// or failed.
+func (r *SchedulerReconciler) recordStopEvent(ctx context.Context, clientSet kubernetes.Interface,
+	workload *v1.Workload, pod *corev1.Pod, inferred bool, eventReason, message string) string {
+	if inferred && (pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed) {
+		return jmmetrics.StopEventSkipped
+	}
+	event := newStopEvent(pod, eventReason, message)
+	_, err := clientSet.CoreV1().Events(event.Namespace).Create(ctx, event, metav1.CreateOptions{})
+	switch {
+	case err == nil:
+		return jmmetrics.StopEventCreated
+	case apierrors.IsAlreadyExists(err):
+		return jmmetrics.StopEventExists
+	default:
+		klog.ErrorS(err, "failed to record the stop reason on a pod", "workload", workload.Name, "pod", pod.Name)
+		return jmmetrics.StopEventFailed
+	}
+}
+
+// stopEventCluster is the data-plane cluster a workload's stop events are counted under: the name of the
+// client's cluster, or the workload's cluster id when there is no client.
+func stopEventCluster(clientSets *syncer.ClusterClientSets, workload *v1.Workload) string {
+	if clientSets != nil && clientSets.ClientFactory() != nil && clientSets.ClientFactory().Name() != "" {
+		return clientSets.ClientFactory().Name()
+	}
+	return v1.GetClusterId(workload)
 }
 
 // recordChildStopEvents records the stop reason on the pods of a child workload that was stopped without being
