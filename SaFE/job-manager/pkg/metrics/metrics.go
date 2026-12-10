@@ -251,11 +251,12 @@ var (
 	}, []string{"cluster", "workspace"})
 
 	// ExternalWorkloadsTimeoutWhileWaiting counts the workloads of an external
-	// workspace that wait again, in the SaFE queue or for a node, while their
-	// timeout runs.
+	// workspace that wait, in the SaFE queue or dispatched with no unfinished
+	// pod on a node, while their timeout runs.
 	ExternalWorkloadsTimeoutWhileWaiting = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "safe_external_workloads_timeout_while_waiting",
-		Help: "Workloads of an external workspace that wait (queued, or a pod without a node) while their timeout runs.",
+		Help: "Workloads of an external workspace that wait while their timeout runs: queued, " +
+			"or dispatched with no unfinished pod on a node (a pod waits for a node, or there is no pod yet).",
 	}, []string{"cluster", "workspace"})
 )
 

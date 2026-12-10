@@ -648,11 +648,14 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 			nodeLease[objs.nodes[i].Name] = end
 		}
 	}
-	// leaseEnd is, per workload, the earliest lease end of the nodes its
-	// unfinished pods run on; waitsForNode marks a workload with an unfinished
-	// pod that has no node.
+	// Per dispatched workload: leaseEnd is the earliest lease end of the nodes
+	// its unfinished pods run on, bound marks one with an unfinished pod on a
+	// node, waitsForNode one with an unfinished pod without a node, and hasPod
+	// one with any pod that is not being deleted.
 	leaseEnd := map[string]time.Time{}
+	bound := map[string]bool{}
 	waitsForNode := map[string]bool{}
+	hasPod := map[string]bool{}
 
 	for i := range objs.pods {
 		pod := &objs.pods[i]
@@ -695,12 +698,20 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 		if !pod.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if !done {
+		// Pods left over from before a workload went back to the queue are not
+		// where it runs.
+		if view.dispatched {
+			hasPod[workloadId] = true
+		}
+		if view.dispatched && !done {
 			if node := pod.Spec.NodeName; node == "" {
 				waitsForNode[workloadId] = true
-			} else if end, ok := nodeLease[node]; ok {
-				if at, seen := leaseEnd[workloadId]; !seen || end.Before(at) {
-					leaseEnd[workloadId] = end
+			} else {
+				bound[workloadId] = true
+				if end, ok := nodeLease[node]; ok {
+					if at, seen := leaseEnd[workloadId]; !seen || end.Before(at) {
+						leaseEnd[workloadId] = end
+					}
 				}
 			}
 		}
@@ -725,8 +736,11 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 		if ws == nil {
 			continue
 		}
+		// A dispatched workload waits while none of its unfinished pods has a
+		// node: a pod waits for one, or there is no pod yet. One whose pods have
+		// all ended is finishing, not waiting.
 		if end, ok := view.timeoutEnd(); ok {
-			if !view.dispatched || waitsForNode[workloadId] {
+			if !view.dispatched || !bound[workloadId] && (waitsForNode[workloadId] || !hasPod[workloadId]) {
 				ws.TimeoutWhileWaiting++
 			}
 			if lease, ok := leaseEnd[workloadId]; ok && end.After(lease) {
