@@ -29,13 +29,13 @@
   </div>
 
   <div class="usage-dashboard">
-    <div class="stat-grid">
+    <div class="stat-grid" :class="{ 'stat-grid--no-nodes': isExternal }">
       <el-card
-        v-for="(s, i) in statCards"
+        v-for="s in statCards"
         :key="s.key"
         shadow="never"
         class="stat-card safe-card"
-        :class="[{ 'stat-card--tall': i === 0 }, `stat-card--tone-${s.tone}`]"
+        :class="[{ 'stat-card--tall': s.key === 'nodes' }, `stat-card--tone-${s.tone}`]"
         :style="{
           '--accent': PIE_COLORS[0] || '#47b881',
           '--accent-bad': PIE_COLORS[1] || '#d65f68',
@@ -74,10 +74,10 @@
               <span class="stat-meter__bad" :style="{ width: s.abnormalPercent }"></span>
               <span class="stat-meter__used" :style="{ width: s.usedPercent }"></span>
             </div>
-            <div class="stat-caption" v-if="i === 0">{{ s.caption }}</div>
+            <div class="stat-caption" v-if="s.key === 'nodes'">{{ s.caption }}</div>
           </div>
 
-          <div v-if="i === 0" class="small-pie-box" :ref="(el) => (nodePieRef = el as any)" />
+          <div v-if="s.key === 'nodes'" class="small-pie-box" :ref="(el) => (nodePieRef = el as any)" />
         </div>
       </el-card>
     </div>
@@ -340,6 +340,9 @@ const buildNodePieOption = (): echarts.EChartsOption => {
   }
 }
 
+// External workspaces have no node count, only a resource quota, so the Nodes card is hidden.
+const isExternal = computed(() => store.isCurrentWorkspaceExternal)
+
 const nodePieRef = ref<HTMLElement | null>(null)
 let nodePieChart: echarts.ECharts | null = null
 let chartResizeObserver: ResizeObserver | null = null
@@ -363,9 +366,19 @@ function observeChartContainers() {
   })
 }
 
+function disposeNodePie() {
+  nodePieChart?.dispose()
+  nodePieChart = null
+  observedChartContainers.clear()
+}
+
 function renderAllCharts() {
   // Nodes pie chart
-  if (!nodePieChart && nodePieRef.value) {
+  if (!nodePieRef.value) {
+    disposeNodePie()
+    return
+  }
+  if (!nodePieChart) {
     nodePieChart = echarts.init(nodePieRef.value)
   }
   nodePieChart?.setOption(buildNodePieOption(), true)
@@ -419,6 +432,7 @@ const statCards = computed<StatCard[]>(() => {
   })
 
   const nodes = nodeNumbers.value
+  if (isExternal.value) return res
   res.unshift({
     key: 'nodes',
     tone: 'nodes',
@@ -466,8 +480,8 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  () => detailData.value,
-  async (v) => {
+  [() => detailData.value, isExternal],
+  async ([v]) => {
     if (!v) return
     await nextTick()
     renderAllCharts()
@@ -724,6 +738,13 @@ watch(
   }
   .stat-grid {
     grid-auto-rows: 188px;
+  }
+}
+
+/* No Nodes card: four quota cards fill a 2x2 grid */
+@media (min-width: 1025px) {
+  .stat-grid--no-nodes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
