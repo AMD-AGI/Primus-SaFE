@@ -156,13 +156,13 @@ func (v *AddonSuiteValidator) checkGeneratedNames(ctx context.Context, suite *v1
 			}
 		}
 	}
-	if err := v.checkReleases(ctx, suite, clusters); err != nil {
+	warnings, err := v.checkReleases(ctx, suite, clusters)
+	if err != nil {
 		return nil, err
 	}
 	if matched == nil {
-		return nil, nil
+		return warnings, nil
 	}
-	var warnings []string
 	for i := range suite.Spec.ClusterOverrides {
 		if c := suite.Spec.ClusterOverrides[i].Cluster; !matched[c] {
 			warnings = append(warnings, fmt.Sprintf("clusterOverrides: cluster %s is not matched by the selector now", c))
@@ -181,19 +181,25 @@ func (v *AddonSuiteValidator) checkGeneratedNames(ctx context.Context, suite *v1
 // checkReleases rejects a suite that would drive a helm release (<namespace>/<service> on a cluster) that is
 // already driven by an Addon the suite does not own, or that another suite selects: two Addons on one release
 // upgrade it back and forth, and uninstalling either removes the release and its data under the other. An Addon
-// annotated with primus-safe.addon.keep-release is handing its release over and does not count.
-func (v *AddonSuiteValidator) checkReleases(ctx context.Context, suite *v1.AddonSuite, clusters []string) error {
+// annotated with primus-safe.addon.keep-release is handing its release over and does not count; the service waits
+// for it, and a warning says so.
+func (v *AddonSuiteValidator) checkReleases(ctx context.Context, suite *v1.AddonSuite, clusters []string) ([]string, error) {
 	held := map[string]string{}
+	handing := map[string]string{}
 	addons := &v1.AddonList{}
 	if err := v.List(ctx, addons); err != nil {
-		return err
+		return nil, err
 	}
 	for i := range addons.Items {
 		addon := &addons.Items[i]
 		owner := v1.GetLabel(addon, v1.AddonSuiteLabel)
 		release := commonutils.AddonRelease(addon)
+		if owner == suite.Name || release == "" {
+			continue
+		}
 		// An Addon handing its release over is about to go; the controller waits for it before installing.
-		if owner == suite.Name || release == "" || v1.GetAnnotation(addon, v1.AddonKeepReleaseAnnotation) == v1.TrueStr {
+		if v1.GetAnnotation(addon, v1.AddonKeepReleaseAnnotation) == v1.TrueStr {
+			handing[release] = addon.Name
 			continue
 		}
 		held[release] = "Addon " + addon.Name
@@ -203,7 +209,7 @@ func (v *AddonSuiteValidator) checkReleases(ctx context.Context, suite *v1.Addon
 	}
 	suites := &v1.AddonSuiteList{}
 	if err := v.List(ctx, suites); err != nil {
-		return err
+		return nil, err
 	}
 	for i := range suites.Items {
 		other := &suites.Items[i]
@@ -212,7 +218,7 @@ func (v *AddonSuiteValidator) checkReleases(ctx context.Context, suite *v1.Addon
 		}
 		otherClusters, _, err := v.selectedClusters(ctx, &other.Spec)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, cluster := range otherClusters {
 			for j := range other.Spec.Services {
@@ -224,19 +230,26 @@ func (v *AddonSuiteValidator) checkReleases(ctx context.Context, suite *v1.Addon
 			}
 		}
 	}
+	var warnings []string
 	for _, cluster := range clusters {
 		for i := range suite.Spec.Services {
 			s := &suite.Spec.Services[i]
 			if !suite.Spec.EnabledOn(s, cluster) {
 				continue
 			}
-			if by := held[v1.SuiteRelease(cluster, suite.Spec.ServiceNamespace(s), s.Name)]; by != "" {
-				return commonerrors.NewBadRequest(fmt.Sprintf("service %s on cluster %s would drive helm release %s/%s, which %s drives",
+			release := v1.SuiteRelease(cluster, suite.Spec.ServiceNamespace(s), s.Name)
+			if by := held[release]; by != "" {
+				return nil, commonerrors.NewBadRequest(fmt.Sprintf("service %s on cluster %s would drive helm release %s/%s, which %s drives",
 					s.Name, cluster, suite.Spec.ServiceNamespace(s), s.Name, by))
+			}
+			if by := handing[release]; by != "" {
+				warnings = append(warnings, fmt.Sprintf(
+					"service %s on cluster %s waits for Addon %s, which hands its release over; delete it to complete the handover",
+					s.Name, cluster, by))
 			}
 		}
 	}
-	return nil
+	return warnings, nil
 }
 
 // selectedClusters returns the names of the clusters a suite selects. For a label selector it also returns them

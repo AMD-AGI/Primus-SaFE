@@ -7,8 +7,12 @@ package v1
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 )
 
 // TargetNamespace is the namespace the suite installs its services into.
@@ -25,6 +29,19 @@ func (s *AddonSuiteSpec) ServiceNamespace(service *SuiteService) string {
 		return service.Namespace
 	}
 	return s.TargetNamespace()
+}
+
+// Selects reports whether the selector selects a cluster, by its name in names or by its labels. An invalid label
+// selector is an error. Whether a missing cluster or one being deleted counts is the caller's to decide.
+func (s *SuiteClusterSelector) Selects(name string, clusterLabels map[string]string) (bool, error) {
+	if s.Selector == nil {
+		return slices.Contains(s.Names, name), nil
+	}
+	selector, err := metav1.LabelSelectorAsSelector(s.Selector)
+	if err != nil {
+		return false, err
+	}
+	return selector.Matches(labels.Set(clusterLabels)), nil
 }
 
 // SuiteRelease names the helm release of a service on a cluster: <cluster>/<namespace>/<release>.

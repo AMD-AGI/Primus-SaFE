@@ -13,8 +13,6 @@ import (
 	"github.com/gin-gonic/gin"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -161,8 +159,9 @@ func suiteSelects(suite *v1.AddonSuite, cluster string, clusterObj *v1.Cluster) 
 	if suite.Spec.Clusters.Selector == nil || clusterObj == nil {
 		return false
 	}
-	selector, err := metav1.LabelSelectorAsSelector(suite.Spec.Clusters.Selector)
-	return err == nil && selector.Matches(labels.Set(clusterObj.Labels))
+	// The webhook refuses an invalid selector; one that got in anyway selects nothing in a listing.
+	selected, err := suite.Spec.Clusters.Selects(cluster, clusterObj.Labels)
+	return err == nil && selected
 }
 
 func suiteReady(suite *v1.AddonSuite) bool {

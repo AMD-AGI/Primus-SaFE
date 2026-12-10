@@ -7,6 +7,8 @@ package webhooks
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -15,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
@@ -102,6 +105,125 @@ func TestAddonSuiteValidatorLetsAReleaseBeHandedOver(t *testing.T) {
 	holder.Annotations = map[string]string{v1.AddonKeepReleaseAnnotation: v1.TrueStr}
 	resp = suiteValidator(t, holder).Handle(context.Background(), newRequest(t, admissionv1.Create, suiteWithOwnNamespace(), nil))
 	assert.Assert(t, resp.Allowed, "an Addon handing its release over does not: %v", resp.Result)
+	assert.DeepEqual(t, resp.Warnings, []string{
+		"service postgres on cluster c1 waits for Addon c1-postgres, which hands its release over; delete it to complete the handover"})
+}
+
+// failingClient fails a List of the given type and a Get of a Cluster, and serves everything else from objs.
+func failingClient(t *testing.T, failList client.ObjectList, failClusterGet bool, objs ...client.Object) client.Client {
+	return fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if failList != nil && fmt.Sprintf("%T", list) == fmt.Sprintf("%T", failList) {
+				return errors.New("the apiserver is gone")
+			}
+			return c.List(ctx, list, opts...)
+		},
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*v1.Cluster); ok && failClusterGet {
+				return errors.New("the apiserver is gone")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+}
+
+func TestAddonSuiteValidatorReportsWhatItCannotReadAboutReleases(t *testing.T) {
+	badSelector := anotherSuite(v1.SuiteClusterSelector{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+		{Key: "edge", Operator: "Bogus", Values: []string{"true"}}}}}, "")
+	for name, c := range map[string]struct {
+		failList client.ObjectList
+		objs     []client.Object
+		want     string
+	}{
+		"addons":                       {failList: &v1.AddonList{}, want: "the apiserver is gone"},
+		"suites":                       {failList: &v1.AddonSuiteList{}, want: "the apiserver is gone"},
+		"another suite's bad selector": {objs: []client.Object{badSelector}, want: "clusters.selector"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := &AddonSuiteValidator{decoder: newDecoder(t), Client: failingClient(t, c.failList, false, c.objs...)}
+			resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, suiteWithOwnNamespace(), nil))
+			assert.Assert(t, !resp.Allowed)
+			assert.Assert(t, strings.Contains(resp.Result.Message, c.want), "message %q, want %q", resp.Result.Message, c.want)
+		})
+	}
+}
+
+func TestAddonValidatorReportsWhatItCannotReadAboutKeepRelease(t *testing.T) {
+	old := onRelease(addonOn("e1-vk", "e1", nil), v1.DefaultDataplaneNamespace, "vk-log-puller")
+	old.Annotations = map[string]string{v1.AddonKeepReleaseAnnotation: v1.TrueStr}
+	updated := old.DeepCopy()
+	updated.Annotations = nil
+	bySelector := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: v1.AddonSuiteSpec{
+		Clusters: v1.SuiteClusterSelector{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"edge": "true"}}},
+		Services: []v1.SuiteService{{Name: "vk-log-puller"}}}}
+	v := &AddonValidator{decoder: newDecoder(t), Client: failingClient(t, nil, false, bySelector)}
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Update, updated, old))
+	assert.Assert(t, resp.Allowed, "a selector selects no cluster that does not exist: %v", resp.Result)
+
+	for name, cl := range map[string]client.Client{
+		"suites":  failingClient(t, &v1.AddonSuiteList{}, false),
+		"cluster": failingClient(t, nil, true, bySelector),
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := &AddonValidator{decoder: newDecoder(t), Client: cl}
+			resp := v.Handle(context.Background(), newRequest(t, admissionv1.Update, updated, old))
+			assert.Assert(t, !resp.Allowed)
+			assert.Assert(t, strings.Contains(resp.Result.Message, "the apiserver is gone"), "message %q", resp.Result.Message)
+		})
+	}
+}
+
+func TestAddonValidatorKeepsKeepReleaseWhileASuiteWaits(t *testing.T) {
+	handing := func(release string) *v1.Addon {
+		a := onRelease(addonOn("c1-postgres", "c1", nil), release, "postgres")
+		a.Annotations = map[string]string{v1.AddonKeepReleaseAnnotation: v1.TrueStr}
+		return a
+	}
+	off := false
+	disabled := suiteWithOwnNamespace()
+	disabled.Spec.ClusterOverrides = []v1.SuiteClusterOverride{{Cluster: "c1", Services: []v1.SuiteServiceOverride{
+		{Name: "postgres", Enabled: &off}, {Name: "telemetry-gateway", Enabled: &off}, {Name: "rdma-exporter", Enabled: &off}}}}
+	cases := []struct {
+		name   string
+		suite  *v1.AddonSuite
+		ns     string
+		mutate func(a *v1.Addon)
+		want   string
+	}{
+		{name: "remove it while the suite waits", suite: suiteWithOwnNamespace(), ns: "pg-system",
+			mutate: func(a *v1.Addon) { delete(a.Annotations, v1.AddonKeepReleaseAnnotation) },
+			want:   "Addon c1-postgres hands helm release pg-system/postgres over to AddonSuite dataplane, which waits for it"},
+		{name: "set it to false while the suite waits", suite: suiteWithOwnNamespace(), ns: "pg-system",
+			mutate: func(a *v1.Addon) { a.Annotations[v1.AddonKeepReleaseAnnotation] = "false" },
+			want:   "primus-safe.addon.keep-release stays until the Addon is deleted"},
+		{name: "change another annotation", suite: suiteWithOwnNamespace(), ns: "pg-system",
+			mutate: func(a *v1.Addon) { a.Annotations["note"] = "x" }},
+		{name: "remove it with no suite waiting", ns: "pg-system",
+			mutate: func(a *v1.Addon) { delete(a.Annotations, v1.AddonKeepReleaseAnnotation) }},
+		{name: "remove it when the suite installs another release", suite: suiteWithOwnNamespace(), ns: "default",
+			mutate: func(a *v1.Addon) { delete(a.Annotations, v1.AddonKeepReleaseAnnotation) }},
+		{name: "remove it when the suite disables the service there", suite: disabled, ns: "pg-system",
+			mutate: func(a *v1.Addon) { delete(a.Annotations, v1.AddonKeepReleaseAnnotation) }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			builder := fake.NewClientBuilder().WithScheme(newScheme(t))
+			if c.suite != nil {
+				builder = builder.WithObjects(c.suite)
+			}
+			v := &AddonValidator{decoder: newDecoder(t), Client: builder.Build()}
+			old := handing(c.ns)
+			updated := old.DeepCopy()
+			c.mutate(updated)
+			resp := v.Handle(context.Background(), newRequest(t, admissionv1.Update, updated, old))
+			if c.want == "" {
+				assert.Assert(t, resp.Allowed, "%v", resp.Result)
+				return
+			}
+			assert.Assert(t, !resp.Allowed)
+			assert.Assert(t, strings.Contains(resp.Result.Message, c.want), "message %q, want %q", resp.Result.Message, c.want)
+		})
+	}
 }
 
 func TestAddonValidatorKeepsAServicesOwnNamespace(t *testing.T) {

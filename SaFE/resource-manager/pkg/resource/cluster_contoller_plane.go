@@ -1280,7 +1280,7 @@ func (r *ClusterReconciler) guaranteeDefaultAddon(ctx context.Context, cluster *
 					namespace = "default"
 				}
 				if held == nil {
-					if held, err = clusterReleases(ctx, r.Client, cluster); err != nil {
+					if held, err = clusterReleases(ctx, r.Client, cluster, ""); err != nil {
 						return reconcile.Result{}, err
 					}
 				}
@@ -1373,10 +1373,11 @@ func (r *ClusterReconciler) guaranteeDefaultAddon(ctx context.Context, cluster *
 	return reconcile.Result{}, nil
 }
 
-// clusterReleases returns the helm releases on a cluster that its Addons drive or that the AddonSuites selecting it
-// install, by release, with who holds each. A suite counts before it has created its Addon, so that a release handed
-// over to it is not taken back in between.
-func clusterReleases(ctx context.Context, c client.Client, cluster *v1.Cluster) (map[string]string, error) {
+// clusterReleases returns the helm releases on a cluster that its Addons, other than the one named except, drive or
+// that the AddonSuites selecting it install, by release, with who holds each. A suite counts before it has created
+// its Addon, so that a release handed over to it is not taken back in between. Like the suite controller, it counts
+// no suite on a cluster being deleted or released, and fails on a suite whose selector is invalid.
+func clusterReleases(ctx context.Context, c client.Client, cluster *v1.Cluster, except string) (map[string]string, error) {
 	addons := &v1.AddonList{}
 	if err := c.List(ctx, addons); err != nil {
 		return nil, fmt.Errorf("list addons failed %+v", err)
@@ -1384,12 +1385,15 @@ func clusterReleases(ctx context.Context, c client.Client, cluster *v1.Cluster) 
 	held := map[string]string{}
 	for i := range addons.Items {
 		addon := &addons.Items[i]
-		if addon.Spec.Cluster == nil || addon.Spec.Cluster.Name != cluster.Name {
+		if addon.Spec.Cluster == nil || addon.Spec.Cluster.Name != cluster.Name || addon.Name == except {
 			continue
 		}
 		if release := commonutils.AddonRelease(addon); release != "" {
 			held[release] = "Addon " + addon.Name
 		}
+	}
+	if clusterGoing(cluster) {
+		return held, nil
 	}
 	suites := &v1.AddonSuiteList{}
 	if err := c.List(ctx, suites); err != nil {
@@ -1397,7 +1401,11 @@ func clusterReleases(ctx context.Context, c client.Client, cluster *v1.Cluster) 
 	}
 	for i := range suites.Items {
 		suite := &suites.Items[i]
-		if !suiteSelects(&suite.Spec.Clusters, cluster) {
+		selected, err := suite.Spec.Clusters.Selects(cluster.Name, cluster.Labels)
+		if err != nil {
+			return nil, fmt.Errorf("AddonSuite %s: clusters.selector: %v", suite.Name, err)
+		}
+		if !selected {
 			continue
 		}
 		for j := range suite.Spec.Services {
@@ -1409,20 +1417,6 @@ func clusterReleases(ctx context.Context, c client.Client, cluster *v1.Cluster) 
 		}
 	}
 	return held, nil
-}
-
-// suiteSelects reports whether a suite's cluster selector selects the cluster.
-func suiteSelects(sel *v1.SuiteClusterSelector, cluster *v1.Cluster) bool {
-	if sel.Selector == nil {
-		for _, name := range sel.Names {
-			if name == cluster.Name {
-				return true
-			}
-		}
-		return false
-	}
-	selector, err := metav1.LabelSelectorAsSelector(sel.Selector)
-	return err == nil && selector.Matches(labels.Set(cluster.Labels))
 }
 
 // isDefaultAddonSkipped reports whether the template lists the cluster in its default skip annotation.
