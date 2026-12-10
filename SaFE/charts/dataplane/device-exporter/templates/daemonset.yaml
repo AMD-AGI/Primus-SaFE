@@ -42,7 +42,7 @@ spec:
           image: "{{ .Values.global.imageRegistry | default .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
-            - name: health
+            - name: http
               containerPort: {{ .Values.healthPort }}
               protocol: TCP
           env:
@@ -66,13 +66,13 @@ spec:
           livenessProbe:
             httpGet:
               path: /health
-              port: health
+              port: http
             initialDelaySeconds: 10
             periodSeconds: 30
           readinessProbe:
             httpGet:
               path: /ready
-              port: health
+              port: http
             initialDelaySeconds: 5
             periodSeconds: 10
           resources:
