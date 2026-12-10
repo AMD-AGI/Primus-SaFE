@@ -608,6 +608,15 @@ func timedWorkload(name, cluster string, timeout time.Duration, started time.Tim
 	return w
 }
 
+func withDispatchCount(n int, w *v1.Workload) *v1.Workload {
+	v1.SetLabel(w, v1.WorkloadDispatchCntLabel, strconv.Itoa(n))
+	return w
+}
+
+func ofDispatch(n int) podOpt {
+	return func(p *corev1.Pod) { p.Labels[v1.WorkloadDispatchCntLabel] = strconv.Itoa(n) }
+}
+
 func queued(w *v1.Workload) *v1.Workload {
 	delete(w.Annotations, v1.WorkloadDispatchedAnnotation)
 	w.Status.Phase = v1.WorkloadPending
@@ -617,9 +626,10 @@ func queued(w *v1.Workload) *v1.Workload {
 // A dispatched workload counts as short of lease when its timeout ends after
 // the earliest lease of the nodes its pods run on. A workload counts as waiting
 // while its timeout runs when it is back in the queue, or dispatched with no
-// unfinished pod on a node: a pod waits for one, or there is no pod yet. A
-// workload without a timeout, or whose timeout has not started, counts in
-// neither; a node with no lease, or one that does not parse, gives none.
+// unfinished pod on a node: a pod waits for one, or there is no pod yet. Pods
+// of an earlier dispatch are not taken into account. A workload without a
+// timeout, or whose timeout has not started, counts in neither; a node with no
+// lease, or one that does not parse, gives none.
 func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 	const cluster = "cluster-timeout"
 	jmmetrics.DeleteExternalReconcileSeries(cluster)
@@ -646,6 +656,8 @@ func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 			timedWorkload("w-deleting-only", cluster, timeout, started),
 			timedWorkload("w-finished", cluster, timeout, started),
 			queued(timedWorkload("w-requeued-stale", cluster, timeout, started)),
+			withDispatchCount(2, timedWorkload("w-redispatched", cluster, timeout, started)),
+			withDispatchCount(1, timedWorkload("w-dispatching", cluster, timeout, started)),
 		},
 		leasedNode("vk-short", "team-a", map[string]string{v1.ExternalLeaseEndLabel: leaseAt(10 * time.Minute)}),
 		leasedNode("vk-long", "team-a", map[string]string{v1.ExternalLeaseEndLabel: leaseAt(10 * time.Hour)}),
@@ -672,6 +684,8 @@ func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 		dataPod("pod-deleting-only", "team-a", "w-deleting-only", corev1.PodRunning, onNode("vk-short"), deleting()),
 		dataPod("pod-finished", "team-a", "w-finished", corev1.PodSucceeded, onNode("vk-short")),
 		dataPod("pod-requeued-stale", "team-a", "w-requeued-stale", corev1.PodRunning, onNode("vk-short")),
+		dataPod("pod-redispatched-old", "team-a", "w-redispatched", corev1.PodRunning, onNode("vk-short"), ofDispatch(1)),
+		dataPod("pod-dispatching", "team-a", "w-dispatching", corev1.PodRunning, onNode("vk-short"), ofDispatch(2)),
 	)
 	shortfall := func() float64 {
 		return gaugeValue(jmmetrics.ExternalWorkloadsLeaseShortfall, cluster, "team-a")
@@ -681,12 +695,13 @@ func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 	}
 	env.e.runOnce(context.Background())
 	// w-short, w-legacy, and w-several and w-several-b, whose earliest lease
-	// is vk-short's in either order; vk-both reads the current label. The pod
-	// w-requeued-stale left on vk-short is not where it runs.
-	assert.Equal(t, shortfall(), 4.0)
-	// w-requeued, w-requeued-stale, w-no-node, w-no-pod and w-deleting-only;
-	// w-partial runs on a node while another pod waits for one.
-	assert.Equal(t, waiting(), 5.0)
+	// is vk-short's in either order; vk-both reads the current label. The pods
+	// w-requeued-stale and w-redispatched left on vk-short are not where they
+	// run; the pod of w-dispatching, made before its dispatch was counted, is.
+	assert.Equal(t, shortfall(), 5.0)
+	// w-requeued, w-requeued-stale, w-redispatched, w-no-node, w-no-pod and
+	// w-deleting-only; w-partial runs on a node while another pod waits for one.
+	assert.Equal(t, waiting(), 6.0)
 
 	// A redispatch puts w-long back in the queue with its start time kept.
 	ctx := context.Background()
@@ -700,7 +715,7 @@ func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 	assert.NilError(t, env.cs.CoreV1().Pods("team-a").Delete(ctx, "pod-long", metav1.DeleteOptions{}))
 	env.now = reconcileT0.Add(time.Minute)
 	env.e.runOnce(ctx)
-	assert.Equal(t, waiting(), 6.0)
+	assert.Equal(t, waiting(), 7.0)
 
 	// Dispatched again, it waits before its new pod exists, and then while
 	// that pod waits for a node.
@@ -709,14 +724,14 @@ func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 	})
 	env.now = reconcileT0.Add(90 * time.Second)
 	env.e.runOnce(ctx)
-	assert.Equal(t, waiting(), 6.0)
+	assert.Equal(t, waiting(), 7.0)
 	_, err := env.cs.CoreV1().Pods("team-a").Create(ctx,
 		dataPod("pod-long-2", "team-a", "w-long", corev1.PodPending), metav1.CreateOptions{})
 	assert.NilError(t, err)
 	env.now = reconcileT0.Add(2 * time.Minute)
 	env.e.runOnce(ctx)
-	assert.Equal(t, waiting(), 6.0)
-	assert.Equal(t, shortfall(), 4.0)
+	assert.Equal(t, waiting(), 7.0)
+	assert.Equal(t, shortfall(), 5.0)
 
 	// Bound to a node whose lease ends first, it runs short of lease.
 	pod, err := env.cs.CoreV1().Pods("team-a").Get(ctx, "pod-long-2", metav1.GetOptions{})
@@ -726,8 +741,8 @@ func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 	assert.NilError(t, err)
 	env.now = reconcileT0.Add(3 * time.Minute)
 	env.e.runOnce(ctx)
-	assert.Equal(t, waiting(), 5.0)
-	assert.Equal(t, shortfall(), 5.0)
+	assert.Equal(t, waiting(), 6.0)
+	assert.Equal(t, shortfall(), 6.0)
 
 	// A failed pass keeps the last values of both, though w-short and
 	// w-partial lose their pods on a node.
@@ -737,14 +752,14 @@ func TestExternalReconcileWorkloadTimeouts(t *testing.T) {
 	env.prErr = errors.New("connection refused")
 	env.now = reconcileT0.Add(4 * time.Minute)
 	env.e.runOnce(ctx)
-	assert.Equal(t, shortfall(), 5.0)
-	assert.Equal(t, waiting(), 5.0)
+	assert.Equal(t, shortfall(), 6.0)
+	assert.Equal(t, waiting(), 6.0)
 
 	env.prErr = nil
 	env.now = reconcileT0.Add(5 * time.Minute)
 	env.e.runOnce(ctx)
-	assert.Equal(t, shortfall(), 4.0)
-	assert.Equal(t, waiting(), 7.0)
+	assert.Equal(t, shortfall(), 5.0)
+	assert.Equal(t, waiting(), 8.0)
 }
 
 // A workspace that is no longer external takes its series with it, and so

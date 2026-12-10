@@ -191,6 +191,9 @@ type workloadView struct {
 	// WorkloadTTLController.
 	timeout   time.Duration
 	startTime time.Time
+	// dispatchCount is the number of the workload's current dispatch, which
+	// its pods carry in their labels.
+	dispatchCount int
 }
 
 // timeoutEnd returns when the timeout of the workload ends, and false when
@@ -200,6 +203,15 @@ func (v *workloadView) timeoutEnd() (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return v.startTime.Add(v.timeout), true
+}
+
+// ofEarlierDispatch reports whether a pod was made by an earlier dispatch of
+// the workload. The dispatcher creates the objects of a dispatch before it
+// counts the dispatch on the workload, so a pod may carry a later count for a
+// moment; a pod without a count is taken as current.
+func (v *workloadView) ofEarlierDispatch(pod *corev1.Pod) bool {
+	n := v1.GetWorkloadDispatchCnt(pod)
+	return n > 0 && n < v.dispatchCount
 }
 
 // owns reports whether an object made by the workload run workloadUid belongs
@@ -583,6 +595,7 @@ func (e *externalReconciler) viewOf(ctx context.Context, w *v1.Workload,
 		dispatched: v1.IsWorkloadDispatched(w), rayJob: commonworkload.IsRayJob(w)}
 	view.run.UID = w.UID
 	view.timeout = time.Duration(w.GetTimeout()) * time.Second
+	view.dispatchCount = v1.GetWorkloadDispatchCnt(w)
 	if w.Status.StartTime != nil {
 		view.startTime = w.Status.StartTime.Time
 	}
@@ -698,12 +711,13 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 		if !pod.DeletionTimestamp.IsZero() {
 			continue
 		}
-		// Pods left over from before a workload went back to the queue are not
-		// where it runs.
-		if view.dispatched {
+		// Pods left over from before a workload went back to the queue, or
+		// from an earlier dispatch, are not where it runs.
+		current := view.dispatched && !view.ofEarlierDispatch(pod)
+		if current {
 			hasPod[workloadId] = true
 		}
-		if view.dispatched && !done {
+		if current && !done {
 			if node := pod.Spec.NodeName; node == "" {
 				waitsForNode[workloadId] = true
 			} else {
