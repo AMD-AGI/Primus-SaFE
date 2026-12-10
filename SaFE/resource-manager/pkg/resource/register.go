@@ -96,14 +96,21 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 		return fmt.Errorf("failed to set up node robust syncer: %v", err)
 	}
 	// One informer per data-plane cluster on its GPUUtilization objects, on the client factory the
-	// cluster controller keeps for it.
+	// cluster controller keeps for it, shared by the usage collector and the statistics sync.
 	clusterClients := commonutils.NewObjectManagerSingleton()
 	gpuReader := gpuutilization.NewReader(gpuutilization.FromFactories(func(cluster string) (*commonclient.ClientFactory, error) {
 		return commonutils.GetK8sClientFactory(clusterClients, cluster)
 	}))
 	var connectUsageStore func() workspaceUsageStore
+	var connectStatsStore func() statsStore
 	if commonconfig.IsDBEnable() {
 		connectUsageStore = func() workspaceUsageStore {
+			if db := dbclient.NewClient(); db != nil {
+				return db
+			}
+			return nil
+		}
+		connectStatsStore = func() statsStore {
 			if db := dbclient.NewClient(); db != nil {
 				return db
 			}
@@ -112,6 +119,9 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 	}
 	if err := SetupWorkspaceUsageCollector(mgr, rc, gpuReader, connectUsageStore); err != nil {
 		return fmt.Errorf("failed to set up workspace usage collector: %v", err)
+	}
+	if err := SetupStatsSyncer(mgr, gpuReader, connectStatsStore); err != nil {
+		return fmt.Errorf("failed to set up statistics sync: %v", err)
 	}
 	var connectAccessStore func() workspaceAccessStore
 	if commonconfig.IsDBEnable() {

@@ -7,6 +7,7 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -19,6 +20,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/gpuutilization"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 )
 
@@ -67,8 +69,11 @@ func TestSetupResourceControllersProbe(t *testing.T) {
 	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
 	run("workloadRobust", func() error { return SetupWorkloadRobustSyncer(mgr, rc) })
 	run("nodeRobust", func() error { return SetupNodeRobustSyncer(mgr, rc) })
-	run("statsRobustNil", func() error { return SetupStatsRobustSyncer(mgr, nil, nil) })
-	run("statsRobust", func() error { return SetupStatsRobustSyncer(mgr, rc, &stubStatsDBWriter{}) })
+	reader := gpuutilization.NewReader(func(string) (any, gpuutilization.Clients, error) {
+		return nil, gpuutilization.Clients{}, errors.New("no client")
+	})
+	run("statsNil", func() error { return SetupStatsSyncer(mgr, reader, nil) })
+	run("stats", func() error { return SetupStatsSyncer(mgr, reader, func() statsStore { return newFakeStatsStore() }) })
 }
 
 func TestSetupControllersProbe(t *testing.T) {
@@ -81,14 +86,4 @@ func TestSetupControllersProbe(t *testing.T) {
 	if err != nil {
 		t.Logf("SetupControllers returned error (acceptable in probe): %v", err)
 	}
-}
-
-type stubStatsDBWriter struct{}
-
-func (s *stubStatsDBWriter) UpsertWorkloadStatistic(ctx context.Context, cluster string, stats []WorkloadHourlyStats) error {
-	return nil
-}
-
-func (s *stubStatsDBWriter) UpsertNodeStatistic(ctx context.Context, cluster string, stats []NodeStats) error {
-	return nil
 }
