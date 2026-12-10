@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -102,11 +103,16 @@ func TestThePrometheusListenerServesNothingElse(t *testing.T) {
 }
 
 func TestRetentionDoesNotListEveryIndexForAKindWithoutPrefix(t *testing.T) {
-	var asked []string
+	var (
+		mu    sync.Mutex
+		asked []string
+	)
 	cfg := testConfig()
 	cfg.Logs.Kinds[LogKindService] = LogIndex{}
 	os := newOpenSearch(fakeStore(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		asked = append(asked, r.URL.Path)
+		mu.Unlock()
 		catIndices(map[string][]string{"node-": {"node-2026.12.09"}})(w, r)
 	}))
 	a := newTestAPI(t, cfg, Stores{OpenSearch: os})

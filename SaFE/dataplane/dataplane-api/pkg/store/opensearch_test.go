@@ -30,12 +30,16 @@ func openSearchFor(t *testing.T, url string, cfg OpenSearchConfig) *OpenSearchCl
 }
 
 func TestOpenSearchSearch(t *testing.T) {
-	var got *http.Request
-	var gotBody string
+	var (
+		mu      sync.Mutex
+		got     *http.Request
+		gotBody string
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r.Clone(context.Background())
 		b, _ := io.ReadAll(r.Body)
-		gotBody = string(b)
+		mu.Lock()
+		got, gotBody = r.Clone(context.Background()), string(b)
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"hits":{"hits":[]}}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -47,6 +51,8 @@ func TestOpenSearchSearch(t *testing.T) {
 	if string(out) != `{"hits":{"hits":[]}}` {
 		t.Errorf("answer = %s", out)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	user, pass, _ := got.BasicAuth()
 	if got.Method != http.MethodPost || got.URL.Path != "/node-2026.12.08,node-2026.12.09/_search" ||
 		got.URL.RawQuery != "allow_no_indices=true&ignore_unavailable=true" || user != "reader" || pass != "pw" ||
