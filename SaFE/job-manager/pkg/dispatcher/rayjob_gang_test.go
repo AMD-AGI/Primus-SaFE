@@ -18,9 +18,9 @@ import (
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
-// TestRayJobPodsShareOneGang verifies that a dispatched RayJob enables KubeRay gang
-// scheduling and that the submitter, head and every worker group template carry the
-// workload UID label.
+// TestRayJobPodsShareOneGang verifies that only an externally executed RayJob enables
+// KubeRay gang scheduling and that the submitter, head and worker group templates carry
+// the workload UID label.
 func TestRayJobPodsShareOneGang(t *testing.T) {
 	workspace := jobutils.TestWorkspaceData.DeepCopy()
 	workload := jobutils.TestRayWorkloadData.DeepCopy()
@@ -40,7 +40,12 @@ func TestRayJobPodsShareOneGang(t *testing.T) {
 	r := DispatcherReconciler{Client: adminClient}
 	obj, err := r.generateK8sObject(context.Background(), workload, nil)
 	assert.NilError(t, err)
+	_, found := obj.GetLabels()[RayGangSchedulingLabel]
+	assert.Assert(t, !found, "an internal RayJob must not enable gang scheduling")
 
+	workload.Status.ExternalExecution = &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler}
+	obj, err = r.generateK8sObject(context.Background(), workload, nil)
+	assert.NilError(t, err)
 	assert.Equal(t, obj.GetLabels()[RayGangSchedulingLabel], v1.TrueStr)
 	// Submitter, head and the worker group the test template defines.
 	for _, spec := range jobutils.TestRayJobResourceTemplate.Spec.ResourceSpecs[:3] {

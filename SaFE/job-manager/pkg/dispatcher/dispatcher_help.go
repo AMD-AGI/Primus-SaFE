@@ -2557,7 +2557,8 @@ func updateCICDScaleSetEnvs(obj *unstructured.Unstructured,
 	return nil
 }
 
-// updateRayJob sets the rayjob submitter entrypoint and enables KubeRay gang scheduling.
+// updateRayJob sets the rayjob submitter entrypoint and, for an externally executed
+// workload, enables KubeRay gang scheduling.
 func updateRayJob(obj *unstructured.Unstructured, adminWorkload *v1.Workload) error {
 	jobEntryPoint := adminWorkload.GetEnv(common.RayJobEntrypoint)
 	if jobEntryPoint == "" {
@@ -2576,6 +2577,9 @@ func updateRayJob(obj *unstructured.Unstructured, adminWorkload *v1.Workload) er
 	specObject["entrypoint"] = "exec " + Launcher + " '" + jobEntryPoint + "'"
 	if err = jobutils.SetNestedField(obj.Object, specObject, path); err != nil {
 		return err
+	}
+	if !isExternalWorkload(adminWorkload) {
+		return nil
 	}
 	labels := obj.GetLabels()
 	if labels == nil {
