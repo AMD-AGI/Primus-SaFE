@@ -10,6 +10,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -195,10 +196,19 @@ func TestRecordStopEventsFailureIsRetried(t *testing.T) {
 // stopEventFixtureIn is stopEventFixture with the data plane named cluster, so that each test reads its own
 // series of the process-wide counters.
 func stopEventFixtureIn(cluster, reason string) (*v1.Workload, *k8sfake.Clientset, *syncer.ClusterClientSets) {
+	resetStopEventSeries(cluster)
 	workload, clientSet, _ := stopEventFixture(reason)
 	sets := &syncer.ClusterClientSets{}
 	sets.SetClientFactory(commonclient.NewClientFactoryWithOnlyClient(context.Background(), cluster, clientSet))
 	return workload, clientSet, sets
+}
+
+// resetStopEventSeries clears the stop event series of a cluster, so that a test run again in the same process
+// (-count) starts from zero.
+func resetStopEventSeries(cluster string) {
+	labels := prometheus.Labels{"cluster": cluster}
+	jmmetrics.StopEventRunsTotal.DeletePartialMatch(labels)
+	jmmetrics.StopEventsTotal.DeletePartialMatch(labels)
 }
 
 func runsOf(cluster, outcome string) float64 {
@@ -226,6 +236,7 @@ func TestRecordStopEventsCountsPodsAndRuns(t *testing.T) {
 
 // Without a client the call is counted as no_client under the workload's cluster id, and does not panic.
 func TestRecordStopEventsCountsMissingClient(t *testing.T) {
+	resetStopEventSeries("metrics-no-client")
 	workload, _, _ := stopEventFixture("manual")
 	v1.SetLabel(workload, v1.ClusterIdLabel, "metrics-no-client")
 	(&SchedulerReconciler{}).recordStopEvents(context.Background(), nil, workload)
