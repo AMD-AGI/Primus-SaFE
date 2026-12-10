@@ -58,6 +58,10 @@ func TestListWorkloadsFiltersAndPages(t *testing.T) {
 		workloadRow{uid: "u-2", name: "plain", namespace: "team-a", kind: "Deployment", created: t2, finished: t2.Add(time.Hour), deleted: t2.Add(2 * time.Hour)},
 		workloadRow{uid: "u-3", name: "third", namespace: "team-a", kind: "Job", created: t2},
 	))
+	// The stops are read for the page only, not for the row that tells there is a next page.
+	expectSchema(mock, allSchema)
+	expectWorkloadStops(mock, []string{"u-1", "u-2"},
+		[]any{"u-2", "workload=plain stopReason=timeout: the workload ran out of time", t2.Add(30 * time.Minute)})
 
 	q := url.Values{"namespace": {"team-a"}, "workspace": {"ws-a"}, "kind": {"PyTorchJob"}, "phase": {"Running"}, "start": {start},
 		"end": {end}, "limit": {"2"}}
@@ -83,6 +87,11 @@ func TestListWorkloadsFiltersAndPages(t *testing.T) {
 	if _, ok := items[0].(map[string]any)["finished_at"]; ok {
 		t.Error("a running workload has finished_at")
 	}
+	if stop, ok := items[0].(map[string]any)["stop"]; !ok || stop != nil {
+		t.Errorf("first stop = %v (present %v), want null", stop, ok)
+	}
+	jsonEqual(t, mustJSON(second["stop"]), map[string]any{"kind": "timeout", "actor": "platform", "time": "2026-12-08T09:30:00.123Z",
+		"message": "the workload ran out of time"})
 
 	token := body["continue"].(string)
 	after, err := parseCursor(url.Values{"continue": {token}})
@@ -179,14 +188,22 @@ func TestGetWorkloadResolvesAllThreeKeys(t *testing.T) {
 		)
 	}
 	resolve := regexp.QuoteMeta(`WHERE w.uid = $1 OR w.labels->>'primus-safe.workload.uid' = $1 OR w.labels->>'primus-safe.workload.id' = $1 OR (w.origin = 'primus-safe' AND w.name = $1)`)
-	for _, key := range []string{"train-a", "s-1", "k-1"} {
+	for i, key := range []string{"train-a", "s-1", "k-1"} {
 		mock.ExpectQuery(resolve).WithArgs(key).WillReturnRows(rows())
+		if i == 0 {
+			expectSchema(mock, allSchema)
+		}
+		expectWorkloadStops(mock, []string{"k-1"})
 		rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads/"+key, CallerDebugAgent, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d: %s", key, rec.Code, rec.Body.String())
 		}
-		if body := decode(t, rec); body["uid"] != "k-1" || body["id"] != "train-a" || body["safe_uid"] != "s-1" || body["server_time"] != testServerTime {
+		body := decode(t, rec)
+		if body["uid"] != "k-1" || body["id"] != "train-a" || body["safe_uid"] != "s-1" || body["server_time"] != testServerTime {
 			t.Errorf("%s resolved to %v, want the object k-1", key, body)
+		}
+		if stop, ok := body["stop"]; !ok || stop != nil {
+			t.Errorf("%s: stop = %v (present %v), want null", key, stop, ok)
 		}
 	}
 
@@ -195,7 +212,21 @@ func TestGetWorkloadResolvesAllThreeKeys(t *testing.T) {
 }
 
 var instanceColumnNames = []string{"instance_id", "name", "namespace", "nodes", "ip", "state", "image", "exit_code",
-	"created_at", "start_time", "end_time", "updated_at", "containers"}
+	"created_at", "start_time", "end_time", "updated_at", "containers", "pod_status", "fail_reason", "fail_detail"}
+
+// expectSchema expects the lookup of the optional columns and tables, answered with s.
+func expectSchema(mock sqlmock.Sqlmock, s storeSchema) {
+	mock.ExpectQuery(`attname = 'containers'`).WillReturnRows(sqlmock.NewRows([]string{"containers", "pod_status", "fail_detail", "container_event"}).
+		AddRow(s.containers, s.podStatus, s.failDetail, s.containerEvent))
+}
+
+var allSchema = storeSchema{true, true, true, true}
+
+// expectNoInstanceStopEvents expects the stop events of pods, of which there are none.
+func expectNoInstanceStopEvents(mock sqlmock.Sqlmock, pods ...string) {
+	mock.ExpectQuery(`^SELECT DISTINCT ON \(pod_uid\)`).WithArgs(pgArray(pods...), pgArray(stopEventReasons...)).
+		WillReturnRows(sqlmock.NewRows([]string{"pod_uid", "message", "first_timestamp"}))
+}
 
 func TestWorkloadInstances(t *testing.T) {
 	pg, mock := mockPostgres(t)
@@ -203,17 +234,19 @@ func TestWorkloadInstances(t *testing.T) {
 	t0 := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(`FROM workload w WHERE w.uid = \$1`).WithArgs("train-a").WillReturnRows(workloadRows(
 		workloadRow{id: "train-a", safeUID: "s-1", uid: "k-1", name: "train-a", created: t0}))
-	mock.ExpectQuery(`attname = 'containers'`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectQuery(`wi\.updated_at, wi\.containers\s+FROM workload_instance_reference r`).WithArgs("k-1", MaxInstances+1).WillReturnRows(
+	expectSchema(mock, allSchema)
+	mock.ExpectQuery(`wi\.updated_at, wi\.containers, wi\.pod_status,\s+COALESCE\(wi\.fail_reason, ''\), COALESCE\(wi\.fail_detail, ''\)\s+FROM workload_instance_reference r`).
+		WithArgs("k-1", MaxInstances+1).WillReturnRows(
 		sqlmock.NewRows(instanceColumnNames).
 			AddRow("p-1", "train-a-master-0", "team-a", "node-01", "198.51.100.7", "RUNNING", "img:1", nil, t0, t0.Add(time.Minute), nil, t0.Add(time.Hour),
 				[]byte(`[{"name":"main","image":"img:1","restart_count":2,"current":{"state":"running","started_at":"2026-12-09T06:30:00Z"},`+
 					`"last_termination":{"exit_code":137,"signal":9,"reason":"OOMKilled","started_at":"2026-12-09T06:01:00Z","finished_at":"2026-12-09T06:29:59.5Z"}},`+
-					`{"name":"sidecar","image":"side:1"}]`)).
+					`{"name":"sidecar","image":"side:1"}]`), nil, "", "").
 			AddRow("p-2", "train-a-worker-0", "team-a", "node-02", "", "FAILED", "img:1", 137, t0, nil, t0.Add(2*time.Hour), nil,
 				[]byte(`[{"name":"main","image":"img:1","current":{"state":"terminated","reason":"Error","message":"exit 1","exit_code":1,`+
-					`"started_at":"2026-12-09T06:01:00Z","finished_at":"2026-12-09T08:00:00Z"}}]`)).
-			AddRow("p-3", "train-a-worker-1", "team-a", "", "", "PENDING", "img:1", nil, t0, nil, nil, nil, nil))
+					`"started_at":"2026-12-09T06:01:00Z","finished_at":"2026-12-09T08:00:00Z"}}]`), nil, "", "").
+			AddRow("p-3", "train-a-worker-1", "team-a", "", "", "PENDING", "img:1", nil, t0, nil, nil, nil, nil, nil, "", ""))
+	expectNoInstanceStopEvents(mock, "p-1", "p-2", "p-3")
 
 	rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads/train-a/instances", CallerDebugAgent, "")
 	jsonEqual(t, rec.Body.Bytes(), map[string]any{
@@ -221,7 +254,7 @@ func TestWorkloadInstances(t *testing.T) {
 		"items": []any{
 			map[string]any{"pod_uid": "p-1", "name": "train-a-master-0", "namespace": "team-a", "node": "node-01", "ip": "198.51.100.7",
 				"phase": "RUNNING", "image": "img:1", "created_at": "2026-12-09T06:00:00.000Z", "started_at": "2026-12-09T06:01:00.000Z",
-				"updated_at": "2026-12-09T07:00:00.000Z",
+				"updated_at": "2026-12-09T07:00:00.000Z", "stop": nil,
 				"containers": []any{
 					map[string]any{"name": "main", "image": "img:1", "state": "running", "restart_count": 2, "started_at": "2026-12-09T06:30:00.000Z",
 						"last_termination": map[string]any{"exit_code": 137, "signal": 9, "reason": "OOMKilled",
@@ -230,38 +263,44 @@ func TestWorkloadInstances(t *testing.T) {
 				}},
 			map[string]any{"pod_uid": "p-2", "name": "train-a-worker-0", "namespace": "team-a", "node": "node-02", "ip": "",
 				"phase": "FAILED", "image": "img:1", "exit_code": 137, "created_at": "2026-12-09T06:00:00.000Z",
-				"finished_at": "2026-12-09T08:00:00.000Z",
+				"finished_at": "2026-12-09T08:00:00.000Z", "stop": nil,
 				"containers": []any{
 					map[string]any{"name": "main", "image": "img:1", "state": "terminated", "restart_count": 0, "exit_code": 1, "reason": "Error",
 						"message": "exit 1", "started_at": "2026-12-09T06:01:00.000Z", "finished_at": "2026-12-09T08:00:00.000Z"},
 				}},
 			map[string]any{"pod_uid": "p-3", "name": "train-a-worker-1", "namespace": "team-a", "node": "", "ip": "",
-				"phase": "PENDING", "image": "img:1", "created_at": "2026-12-09T06:00:00.000Z"},
+				"phase": "PENDING", "image": "img:1", "created_at": "2026-12-09T06:00:00.000Z", "stop": nil},
 		},
 		"server_time": testServerTime,
 	})
 
-	// The column is known now: it is not looked up again.
+	// The columns are known now: they are not looked up again.
 	mock.ExpectQuery(`FROM workload w WHERE w.uid = \$1`).WithArgs("train-a").WillReturnRows(workloadRows(
 		workloadRow{id: "train-a", safeUID: "s-1", uid: "k-1", name: "train-a", created: t0}))
-	mock.ExpectQuery(`wi\.containers\s+FROM workload_instance_reference r`).WillReturnRows(sqlmock.NewRows(instanceColumnNames))
+	mock.ExpectQuery(`wi\.containers, wi\.pod_status,\s+.*FROM workload_instance_reference r`).WillReturnRows(sqlmock.NewRows(instanceColumnNames))
 	send(t, a, http.MethodGet, "/dataplane/v1/workloads/train-a/instances", CallerDebugAgent, "")
 }
 
-// A robust database without the containers column (one telemetry-gateway has not migrated) lists
-// the instances without containers, and looks for the column again on the next request.
-func TestWorkloadInstancesWithoutTheContainersColumn(t *testing.T) {
+// A robust database without the columns telemetry-gateway's migration 0002 adds, nor Robust's
+// fail_reason and fail_detail, nor container_event, lists the instances without containers and
+// with a null stop, and looks for them again on the next request.
+func TestWorkloadInstancesWithoutTheOptionalColumns(t *testing.T) {
 	pg, mock := mockPostgres(t)
 	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
 	t0 := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
 	for range 2 {
 		mock.ExpectQuery(`FROM workload w WHERE w.uid = \$1`).WithArgs("k-1").WillReturnRows(workloadRows(workloadRow{uid: "k-1", created: t0}))
-		mock.ExpectQuery(`attname = 'containers'`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-		mock.ExpectQuery(`wi\.updated_at, NULL::jsonb\s+FROM workload_instance_reference r`).WithArgs("k-1", MaxInstances+1).WillReturnRows(
-			sqlmock.NewRows(instanceColumnNames).AddRow("p-1", "w-0", "ns", "", "", "RUNNING", "", nil, t0, nil, nil, nil, nil))
+		expectSchema(mock, storeSchema{})
+		mock.ExpectQuery(`wi\.updated_at, NULL::jsonb, NULL::jsonb,\s+COALESCE\(NULL::text, ''\), COALESCE\(NULL::text, ''\)\s+FROM workload_instance_reference r`).
+			WithArgs("k-1", MaxInstances+1).WillReturnRows(
+			sqlmock.NewRows(instanceColumnNames).AddRow("p-1", "w-0", "ns", "", "", "RUNNING", "", nil, t0, nil, nil, nil, nil, nil, "", ""))
 		rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads/k-1/instances", CallerDebugAgent, "")
-		if items := decode(t, rec)["items"].([]any); rec.Code != http.StatusOK || len(items) != 1 || items[0].(map[string]any)["containers"] != nil {
+		items := decode(t, rec)["items"].([]any)
+		if rec.Code != http.StatusOK || len(items) != 1 || items[0].(map[string]any)["containers"] != nil {
 			t.Errorf("status %d body %s", rec.Code, rec.Body.String())
+		}
+		if stop, ok := items[0].(map[string]any)["stop"]; !ok || stop != nil {
+			t.Errorf("stop = %v (present %v), want null", stop, ok)
 		}
 	}
 }

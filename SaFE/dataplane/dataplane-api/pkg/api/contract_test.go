@@ -7,6 +7,7 @@ package api
 
 import (
 	"bytes"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"io"
@@ -150,11 +151,34 @@ var (
 var sampleNotebook = workloadRow{uid: "9f2d6c31-7a4b-4c8e-b1d0-5e6f7a8b9c0d", name: "notebook", namespace: "team-a", kind: "Deployment",
 	user: "bob", phase: "Succeeded", created: at("2026-12-08T09:00:00.123456Z"), finished: at("2026-12-08T11:30:00Z"), deleted: at("2026-12-08T11:30:00Z")}
 
+// sampleStopped is a SaFE workload its user stopped.
+var sampleStopped = workloadRow{id: "eval-q4m8n", safeUID: "7d3f9b21-4e5a-4b6c-8d7e-9f0a1b2c3d4e", uid: "e2a4c6d8-1357-4a9b-8cde-f02468ace135",
+	name: "eval-q4m8n", namespace: "team-a", workspace: "team-a", kind: "PyTorchJob", user: "carol", phase: "Stopped",
+	created: at("2026-12-08T20:00:00Z"), finished: at("2026-12-08T21:05:12Z")}
+
 // sampleUpdated are the updated_at times of the samples; a row not listed was updated when created.
 var sampleUpdated = map[string]time.Time{
 	sampleObject.uid:   at("2026-12-09T06:01:00Z"),
 	sampleNotebook.uid: at("2026-12-08T12:00:00Z"),
+	sampleStopped.uid:  at("2026-12-08T21:05:12Z"),
 }
+
+// expectWorkloadStops expects the stop events of the workloads uids, answered with rows of
+// (workload uid, message, first_timestamp).
+func expectWorkloadStops(mock sqlmock.Sqlmock, uids []string, rows ...[]any) {
+	r := sqlmock.NewRows([]string{"workload_uid", "message", "first_timestamp"})
+	for _, row := range rows {
+		values := make([]driver.Value, len(row))
+		for i, v := range row {
+			values[i] = v
+		}
+		r.AddRow(values...)
+	}
+	mock.ExpectQuery(`^SELECT DISTINCT ON \(r\.workload_uid\)`).WithArgs(pgArray(uids...), pgArray(workloadStopEventReasons...)).WillReturnRows(r)
+}
+
+// pgArray is how lib/pq sends a text array.
+func pgArray(s ...string) string { return `{"` + strings.Join(s, `","`) + `"}` }
 
 func sampleRows(items ...workloadRow) *sqlmock.Rows {
 	r := sqlmock.NewRows(workloadColumnNames)
@@ -174,7 +198,10 @@ func workloadsListFixture(t *testing.T, _ *contractSample) http.Handler {
 	mock.ExpectQuery(`^SELECT COUNT\(\*\) FROM workload w WHERE w\.namespace = \$1$`).WithArgs("team-a").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(5))
 	third := workloadRow{uid: "1c2d3e4f-0000-4a5b-8c9d-0e1f2a3b4c5d", name: "older", namespace: "team-a", created: at("2026-12-08T08:00:00Z")}
-	mock.ExpectQuery(`LIMIT 3\) w`).WithArgs("team-a").WillReturnRows(sampleRows(sampleObject, sampleNotebook, third))
+	mock.ExpectQuery(`LIMIT 4\) w`).WithArgs("team-a").WillReturnRows(sampleRows(sampleObject, sampleStopped, sampleNotebook, third))
+	expectSchema(mock, storeSchema{true, true, true, true})
+	expectWorkloadStops(mock, []string{sampleObject.uid, sampleStopped.uid, sampleNotebook.uid},
+		[]any{sampleStopped.uid, "workload=eval-q4m8n stopReason=manual actor=user:carol: the workload is stopped by carol", at("2026-12-08T21:05:10Z")})
 	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
 }
 
@@ -185,24 +212,40 @@ func expectResolve(mock sqlmock.Sqlmock, key string) {
 func workloadGetFixture(t *testing.T, _ *contractSample) http.Handler {
 	pg, mock := mockPostgres(t)
 	expectResolve(mock, "train-x7k2p")
+	expectSchema(mock, storeSchema{true, true, true, true})
+	expectWorkloadStops(mock, []string{sampleObject.uid})
 	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
 }
 
 func workloadInstancesFixture(t *testing.T, _ *contractSample) http.Handler {
 	pg, mock := mockPostgres(t)
+	pods := []string{"0a1b2c3d-1111-4a2b-8c3d-4e5f6a7b8c9d", "0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d", "0a1b2c3d-3333-4a2b-8c3d-4e5f6a7b8c9d"}
 	expectResolve(mock, "train-x7k2p")
-	mock.ExpectQuery(`attname = 'containers'`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	expectSchema(mock, storeSchema{true, true, true, true})
 	mock.ExpectQuery(`FROM workload_instance_reference r`).WithArgs(sampleObject.uid, MaxInstances+1).WillReturnRows(
 		sqlmock.NewRows(instanceColumnNames).
-			AddRow("0a1b2c3d-1111-4a2b-8c3d-4e5f6a7b8c9d", "train-x7k2p-master-0", "team-a", "node-01", "198.51.100.11", "RUNNING",
+			AddRow(pods[0], "train-x7k2p-master-0", "team-a", "node-01", "198.51.100.11", "RUNNING",
 				"registry.example/train:1.0", nil, at("2026-12-09T06:00:05Z"), at("2026-12-09T06:00:40Z"), nil, at("2026-12-09T07:19:30Z"),
-				[]byte(`[{"name":"pytorch","image":"registry.example/train:1.0","current":{"state":"running","started_at":"2026-12-09T06:00:40Z"}}]`)).
-			AddRow("0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d", "train-x7k2p-worker-0", "team-a", "node-02", "198.51.100.12", "FAILED",
+				[]byte(`[{"name":"pytorch","image":"registry.example/train:1.0","current":{"state":"running","started_at":"2026-12-09T06:00:40Z"}}]`),
+				nil, "", "").
+			AddRow(pods[1], "train-x7k2p-worker-0", "team-a", "node-02", "198.51.100.12", "FAILED",
 				"registry.example/train:1.0", 137, at("2026-12-09T06:00:05Z"), at("2026-12-09T06:00:42Z"), at("2026-12-09T07:02:13Z"),
 				at("2026-12-09T07:02:14Z"),
 				[]byte(`[{"name":"pytorch","image":"registry.example/train:1.0","restart_count":1,`+
 					`"current":{"state":"terminated","reason":"OOMKilled","exit_code":137,"started_at":"2026-12-09T06:41:05Z","finished_at":"2026-12-09T07:02:13Z"},`+
-					`"last_termination":{"exit_code":1,"reason":"Error","started_at":"2026-12-09T06:00:42Z","finished_at":"2026-12-09T06:40:58Z"}}]`)))
+					`"last_termination":{"exit_code":1,"reason":"Error","started_at":"2026-12-09T06:00:42Z","finished_at":"2026-12-09T06:40:58Z"}}]`),
+				nil, "", "").
+			AddRow(pods[2], "train-x7k2p-worker-1", "team-a", "node-03", "198.51.100.13", "FAILED",
+				"registry.example/train:1.0", 143, at("2026-12-09T06:00:05Z"), at("2026-12-09T06:00:41Z"), at("2026-12-09T06:30:31Z"),
+				at("2026-12-09T06:30:32Z"),
+				[]byte(`[{"name":"pytorch","image":"registry.example/train:1.0",`+
+					`"current":{"state":"terminated","reason":"Error","exit_code":143,"started_at":"2026-12-09T06:00:41Z","finished_at":"2026-12-09T06:30:31Z"}}]`),
+				[]byte(`{"disruption_target":{"type":"DisruptionTarget","status":"True","reason":"PreemptionByScheduler",`+
+					`"message":"default-scheduler: preempting to accommodate a higher priority pod","last_transition_time":"2026-12-09T06:30:00Z"},`+
+					`"deletion":{"requested_at":"2026-12-09T06:30:00Z","phase":"Running"}}`),
+				"", ""))
+	mock.ExpectQuery(`^SELECT DISTINCT ON \(pod_uid\)`).WithArgs(pgArray(pods...), pgArray(stopEventReasons...)).
+		WillReturnRows(sqlmock.NewRows([]string{"pod_uid", "message", "first_timestamp"}))
 	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
 }
 
@@ -223,7 +266,7 @@ func eventsWorkloadFixture(t *testing.T, _ *contractSample) http.Handler {
 	pg, mock := mockPostgres(t)
 	pod, uid := "train-x7k2p-worker-0", "0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d"
 	expectResolve(mock, "train-x7k2p")
-	array := func(s ...string) string { return `{"` + strings.Join(s, `","`) + `"}` }
+	array := pgArray
 	mock.ExpectQuery(`^WITH RECURSIVE own`).WithArgs(array(sampleObject.uid, sampleObject.safeUID), sampleObject.safeUID, sampleObject.id, MaxEventObjects+1).
 		WillReturnRows(sqlmock.NewRows([]string{"uid", "kind", "name", "namespace"}).
 			AddRow(samplePushed.uid, "Workload", "train-x7k2p", "team-a").

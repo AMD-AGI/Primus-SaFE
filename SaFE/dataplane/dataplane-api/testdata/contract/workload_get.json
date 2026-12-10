@@ -1,5 +1,5 @@
 {
-  "description": "One workload by the SaFE id, the SaFE uid or the uid of the object in the cluster; a SaFE key resolves to the newest object SaFE dispatched. user is the submitter. phase and finished_at are the stored ones; a row that stores none has them derived from its instances: Running when one is running, Failed when all have ended and one failed, Succeeded when all succeeded, Pending otherwise, and finished when all have ended, at the latest end (here the object stores no phase and its pods run).",
+  "description": "One workload by the SaFE id, the SaFE uid or the uid of the object in the cluster; a SaFE key resolves to the newest object SaFE dispatched. user is the submitter. phase and finished_at are the stored ones; a row that stores none has them derived from its instances: Running when one is running, Failed when all have ended and one failed, Succeeded when all succeeded, Pending otherwise, and finished when all have ended, at the latest end (here the object stores no phase and its pods run). stop is always present: the earliest stop event a user or SaFE stopped one of its pods with, {kind, actor, time, message} as for an instance, or null; the platform's clean-up after the workload ended and the pods' own disruptions and deletions are not the workload's stop. SaFE's apiserver fills a null stop from the Workload's own record (its stop reason annotation or AdminStopped condition), pending SaFE's owners; until then null reads as unknown, not as not stopped.",
   "request": {
     "method": "GET",
     "path": "/dataplane/v1/workloads/train-x7k2p",
@@ -22,6 +22,7 @@
       "parent_uid": "",
       "created_at": "2026-12-09T06:00:00.000Z",
       "updated_at": "2026-12-09T06:01:00.000Z",
+      "stop": null,
       "server_time": "2026-12-09T07:20:00.123Z"
     }
   }

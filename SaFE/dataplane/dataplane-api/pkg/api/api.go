@@ -68,8 +68,8 @@ type API struct {
 	metrics  *metrics
 	registry *prometheus.Registry
 	handler  http.Handler
-	// containersColumn is set once workload_instances is known to have the containers column.
-	containersColumn atomic.Bool
+	// schema is set once every column and table storeSchema looks for is known to be there.
+	schema atomic.Pointer[storeSchema]
 }
 
 // New builds the handler.

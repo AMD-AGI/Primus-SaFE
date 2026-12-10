@@ -305,6 +305,89 @@ func TestInstanceContainersOnPostgres(t *testing.T) {
 	}
 }
 
+// The stops of a workload's instances and of the workload, read from container_event, pod_status
+// and Robust's fail_reason and fail_detail:
+//
+//   - p-twice was stopped twice: the newest stop event is its stop, a stop reason's event that is not
+//     job-manager's and another pod's event are passed over;
+//   - p-both has a stop event and a DisruptionTarget condition: the event wins;
+//   - p-evicted has only the condition, p-deleted only a deletion while running, p-robust Robust's
+//     Deleted, p-done a deletion after it succeeded (null) and p-ended the clean-up after the end;
+//
+// the workload's stop is the earliest stop event but the clean-up's, and another workload whose pods
+// were not stopped has a null stop.
+func TestStopsOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	seedDB(t, db,
+		`ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS containers JSONB`,
+		`ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS pod_status JSONB`,
+		`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid, labels, created_at) VALUES
+		  ('k-1', 'kubernetes', 'PyTorchJob', 'train-a', 'ns', 'k-1', '{"primus-safe.workload.id":"train-a"}', '2026-12-09T05:00:00Z'),
+		  ('k-2', 'kubernetes', 'PyTorchJob', 'train-b', 'ns', 'k-2', '{"primus-safe.workload.id":"train-b"}', '2026-12-09T04:00:00Z')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, created_at, end_time, pod_status, fail_reason, fail_detail) VALUES
+		  ('p-twice', 'kubernetes', 'a-0', 'ns', 'COMPLETED', '2026-12-09T06:00:00Z', '2026-12-09T07:00:00Z', NULL, NULL, NULL),
+		  ('p-both', 'kubernetes', 'a-1', 'ns', 'FAILED', '2026-12-09T06:00:01Z', '2026-12-09T07:00:00Z',
+		   '{"disruption_target":{"type":"DisruptionTarget","status":"True","reason":"DeletionByTaintManager","message":"taint","last_transition_time":"2026-12-09T06:10:00Z"}}', NULL, NULL),
+		  ('p-evicted', 'kubernetes', 'a-2', 'ns', 'FAILED', '2026-12-09T06:00:02Z', '2026-12-09T07:00:00Z',
+		   '{"reason":"Evicted","disruption_target":{"type":"DisruptionTarget","status":"True","reason":"EvictionByEvictionAPI","message":"Eviction API: evicting","last_transition_time":"2026-12-09T06:20:00Z"}}', NULL, NULL),
+		  ('p-deleted', 'kubernetes', 'a-3', 'ns', 'COMPLETED', '2026-12-09T06:00:03Z', '2026-12-09T07:00:00Z',
+		   '{"deletion":{"requested_at":"2026-12-09T06:50:00Z","phase":"Running"}}', NULL, NULL),
+		  ('p-robust', 'kubernetes', 'a-4', 'ns', 'CANCELLED', '2026-12-09T06:00:04Z', '2026-12-09T07:00:00Z', NULL, 'Deleted', '{"deleted_at":"2026-12-09T06:55:00Z"}'),
+		  ('p-done', 'kubernetes', 'a-5', 'ns', 'COMPLETED', '2026-12-09T06:00:05Z', '2026-12-09T06:30:00Z',
+		   '{"deletion":{"requested_at":"2026-12-09T06:40:00Z","phase":"Succeeded"}}', NULL, NULL),
+		  ('p-ended', 'kubernetes', 'a-6', 'ns', 'COMPLETED', '2026-12-09T06:00:06Z', '2026-12-09T07:00:00Z', NULL, NULL, NULL),
+		  ('p-b', 'kubernetes', 'b-0', 'ns', 'COMPLETED', '2026-12-09T04:00:00Z', '2026-12-09T05:00:00Z', NULL, NULL, NULL)`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		  ('kubernetes', 'p-twice', 'k-1'), ('kubernetes', 'p-both', 'k-1'), ('kubernetes', 'p-evicted', 'k-1'),
+		  ('kubernetes', 'p-deleted', 'k-1'), ('kubernetes', 'p-robust', 'k-1'), ('kubernetes', 'p-done', 'k-1'),
+		  ('kubernetes', 'p-ended', 'k-1'), ('kubernetes', 'p-b', 'k-2')`,
+		`INSERT INTO container_event (namespace, pod_name, pod_uid, involved_kind, involved_name, involved_uid, event_type, reason, message,
+		   first_timestamp, last_timestamp, source_component, event_uid) VALUES
+		  ('ns', 'a-0', 'p-twice', 'Pod', 'a-0', 'p-twice', 'Normal', 'LowUtilizationReclaimed',
+		   'workload=train-a stopReason=low_utilization actor=platform: idle', '2026-12-09T06:05:00Z', '2026-12-09T06:05:00Z', 'primus-safe-job-manager', 'e-1'),
+		  ('ns', 'a-0', 'p-twice', 'Pod', 'a-0', 'p-twice', 'Normal', 'StoppedByUser',
+		   'workload=train-a stopReason=manual actor="user:Doe, Jane": the workload is stopped by Doe, Jane', '2026-12-09T06:45:00Z', '2026-12-09T06:45:00Z', 'primus-safe-job-manager', 'e-2'),
+		  ('ns', 'a-0', 'p-twice', 'Pod', 'a-0', 'p-twice', 'Warning', 'TimedOut', 'probe timed out', '2026-12-09T06:58:00Z', '2026-12-09T06:58:00Z', 'kubelet', 'e-3'),
+		  ('ns', 'a-0', 'p-twice', 'Pod', 'a-0', 'p-twice', 'Warning', 'BackOff', 'workload=x stopReason=y', '2026-12-09T06:59:00Z', '2026-12-09T06:59:00Z', 'kubelet', 'e-4'),
+		  ('ns', 'a-1', 'p-both', 'Pod', 'a-1', 'p-both', 'Normal', 'OwnerEnded',
+		   'workload=train-a stopReason=owner_cascade', '2026-12-09T06:15:00Z', '2026-12-09T06:15:00Z', 'primus-safe-job-manager', 'e-5'),
+		  ('ns', 'a-6', 'p-ended', 'Pod', 'a-6', 'p-ended', 'Normal', 'WorkloadEnded',
+		   'workload=train-a stopReason=ended actor=platform', '2026-12-09T06:01:00Z', '2026-12-09T06:01:00Z', 'primus-safe-job-manager', 'e-6'),
+		  ('ns', 'b-0', 'p-b', 'Pod', 'b-0', 'p-b', 'Normal', 'Pulled', 'pulled', '2026-12-09T04:01:00Z', '2026-12-09T04:01:00Z', 'kubelet', 'e-7')`,
+	)
+	a := dbAPI(t, db)
+	rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads/train-a/instances", CallerDebugAgent, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	stops := map[string]any{}
+	for _, it := range decode(t, rec)["items"].([]any) {
+		item := it.(map[string]any)
+		stops[item["pod_uid"].(string)] = item["stop"]
+	}
+	jsonEqual(t, mustJSON(stops), map[string]any{
+		"p-twice":   map[string]any{"kind": "manual", "actor": "user:Doe, Jane", "time": "2026-12-09T06:45:00.000Z", "message": "the workload is stopped by Doe, Jane"},
+		"p-both":    map[string]any{"kind": "owner_ended", "actor": "platform", "time": "2026-12-09T06:15:00.000Z", "message": ""},
+		"p-evicted": map[string]any{"kind": "evicted", "actor": "eviction-api", "time": "2026-12-09T06:20:00.000Z", "message": "Eviction API: evicting"},
+		"p-deleted": map[string]any{"kind": "deleted", "actor": "", "time": "2026-12-09T06:50:00.000Z", "message": ""},
+		"p-robust":  map[string]any{"kind": "deleted", "actor": "", "time": "2026-12-09T06:55:00.000Z", "message": ""},
+		"p-done":    nil,
+		"p-ended":   map[string]any{"kind": "ended", "actor": "platform", "time": "2026-12-09T06:01:00.000Z", "message": ""},
+	})
+
+	wantStop := map[string]any{"kind": "low_utilization", "actor": "platform", "time": "2026-12-09T06:05:00.000Z", "message": "idle"}
+	body := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/train-a", CallerDebugAgent, ""))
+	jsonEqual(t, mustJSON(body["stop"]), wantStop)
+	list := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads?namespace=ns", CallerDebugAgent, ""))["items"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("listed %d workloads", len(list))
+	}
+	jsonEqual(t, mustJSON(list[0].(map[string]any)["stop"]), wantStop)
+	if stop, ok := list[1].(map[string]any)["stop"]; !ok || stop != nil {
+		t.Errorf("train-b stop = %v (present %v), want null", stop, ok)
+	}
+}
+
 // A row that stores no phase or end has them derived from its instances; a stored one is never
 // replaced, and no end is derived while the stored phase is one of a running workload. The phase
 // filter and the start of the range read the derived ones.

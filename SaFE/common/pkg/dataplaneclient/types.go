@@ -14,7 +14,9 @@ import (
 // UID is the uid of the object in the cluster. Phase and FinishedAt are the stored ones; where the
 // record stores none they are derived from its instances: Running when one is running, Failed
 // when all have ended and one failed, Succeeded when all succeeded, Pending otherwise; finished
-// when all have ended, at the latest end.
+// when all have ended, at the latest end. Stop is the earliest stop event a user or SaFE stopped
+// one of its instances with, nil without one; the apiserver is to fill a nil one from the
+// Workload's own record, so until it does nil means unknown, not that nothing stopped it.
 type Workload struct {
 	ID         string     `json:"id"`
 	SafeUID    string     `json:"safe_uid"`
@@ -32,6 +34,35 @@ type Workload struct {
 	UpdatedAt  time.Time  `json:"updated_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	DeletedAt  *time.Time `json:"deleted_at,omitempty"`
+	Stop       *Stop      `json:"stop"`
+}
+
+// Kinds of Stop. A kind not listed is a stop reason SaFE or Kubernetes added since, as written.
+const (
+	StopManual         = "manual"
+	StopTimeout        = "timeout"
+	StopLowUtilization = "low_utilization"
+	StopOwnerEnded     = "owner_ended"
+	StopDeleted        = "deleted"
+	StopEnded          = "ended"
+	StopUnspecified    = "unspecified"
+	StopPreempted      = "preempted"
+	StopEvicted        = "evicted"
+	StopTaintEviction  = "taint_eviction"
+	StopNodeLost       = "node_lost"
+	StopNodeShutdown   = "node_shutdown"
+)
+
+// Stop says what stopped an instance or a workload. Kind is one of the Stop* kinds; Actor is
+// user:<name>, platform, scheduler, kubelet, eviction-api, taint-manager or pod-gc, empty when not
+// known; Time is nil when not known; Message is the stop's own message (the AdminStopped or the
+// DisruptionTarget condition's). An instance's stop is its newest stop event from job-manager, else
+// its DisruptionTarget condition, else deleted when its deletion was requested before it ended.
+type Stop struct {
+	Kind    string     `json:"kind"`
+	Actor   string     `json:"actor"`
+	Time    *time.Time `json:"time"`
+	Message string     `json:"message"`
 }
 
 // WorkloadResponse is the answer of GET /workloads/{uid}.
@@ -64,6 +95,7 @@ type ListWorkloadsOptions struct {
 }
 
 // Instance is one pod of a workload. Containers is empty until the pod's containers are recorded.
+// Stop is nil when nothing stopped the pod.
 type Instance struct {
 	PodUID     string      `json:"pod_uid"`
 	Name       string      `json:"name"`
@@ -77,6 +109,7 @@ type Instance struct {
 	StartedAt  *time.Time  `json:"started_at,omitempty"`
 	FinishedAt *time.Time  `json:"finished_at,omitempty"`
 	UpdatedAt  *time.Time  `json:"updated_at,omitempty"`
+	Stop       *Stop       `json:"stop"`
 	Containers []Container `json:"containers,omitempty"`
 }
 

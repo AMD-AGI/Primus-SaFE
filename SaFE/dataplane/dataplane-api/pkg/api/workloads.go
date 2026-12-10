@@ -87,6 +87,8 @@ func selectWorkloads(inner string) string {
 // Workload is one row of the workload table. ID and SafeUID are empty for a workload SaFE did not
 // dispatch; UID is the uid of the object in this cluster, or the SaFE uid for the row SaFE pushed.
 // Phase and FinishedAt are the stored ones, else derived from the instances (derivedLateral).
+// Stop is the earliest stop event a user or SaFE stopped one of its instances with, null without
+// one (see fillWorkloadStops); SaFE's apiserver fills a null one from the Workload's own record.
 type Workload struct {
 	ID         string  `json:"id"`
 	SafeUID    string  `json:"safe_uid"`
@@ -104,6 +106,7 @@ type Workload struct {
 	UpdatedAt  string  `json:"updated_at"`
 	FinishedAt *string `json:"finished_at,omitempty"`
 	DeletedAt  *string `json:"deleted_at,omitempty"`
+	Stop       *Stop   `json:"stop"`
 
 	origin    string
 	createdAt time.Time
@@ -232,7 +235,11 @@ func (a *API) handleListWorkloads(w http.ResponseWriter, r *http.Request) {
 			}
 			resp.Items = append(resp.Items, item)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		return a.fillWorkloadStops(ctx, db, resp.Items[:min(len(resp.Items), limit)])
 	})
 	if err != nil {
 		a.writeError(w, r, err)
@@ -324,11 +331,19 @@ func (a *API) handleGetWorkload(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, err)
 		return
 	}
-	a.writeJSON(w, http.StatusOK, &WorkloadResponse{Workload: *wl})
+	items := []Workload{*wl}
+	err = a.stores.Postgres.Do(r.Context(), func(ctx context.Context, db *sql.DB) error {
+		return a.fillWorkloadStops(ctx, db, items)
+	})
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, &WorkloadResponse{Workload: items[0]})
 }
 
 // Instance is one row of workload_instances: a pod on Kubernetes. Containers is left out until the
-// pod's containers are recorded.
+// pod's containers are recorded. Stop is what stopped the pod (see Stop), null when nothing did.
 type Instance struct {
 	PodUID     string      `json:"pod_uid"`
 	Name       string      `json:"name"`
@@ -342,6 +357,7 @@ type Instance struct {
 	StartedAt  *string     `json:"started_at,omitempty"`
 	FinishedAt *string     `json:"finished_at,omitempty"`
 	UpdatedAt  *string     `json:"updated_at,omitempty"`
+	Stop       *Stop       `json:"stop"`
 	Containers []Container `json:"containers,omitempty"`
 }
 
@@ -435,41 +451,61 @@ type InstanceList struct {
 // MaxInstances bounds the instances listed for one workload.
 const MaxInstances = 5000
 
-// containersColumnQuery tells whether workload_instances has the containers column, which
-// telemetry-gateway's migration 0002 adds: a robust database migrated otherwise lacks it.
-const containersColumnQuery = `SELECT EXISTS (SELECT 1 FROM pg_attribute
-WHERE attrelid = to_regclass('workload_instances') AND attname = 'containers' AND NOT attisdropped)`
+// storeSchema is which of the columns and tables that not every robust database has are there:
+// workload_instances' containers and pod_status (telemetry-gateway's migration 0002), its
+// fail_reason and fail_detail (Robust's workload-manager), and container_event (created by
+// container-event-exporter on its start).
+type storeSchema struct {
+	containers, podStatus, failDetail, containerEvent bool
+}
 
-// instancesQuery lists the instances of a workload; containers is NULL where the column is missing.
-func instancesQuery(withContainers bool) string {
-	containers := "NULL::jsonb"
-	if withContainers {
+func (s storeSchema) complete() bool {
+	return s.containers && s.podStatus && s.failDetail && s.containerEvent
+}
+
+const storeSchemaQuery = `SELECT
+  EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('workload_instances') AND attname = 'containers' AND NOT attisdropped),
+  EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('workload_instances') AND attname = 'pod_status' AND NOT attisdropped),
+  (SELECT COUNT(*) = 2 FROM pg_attribute WHERE attrelid = to_regclass('workload_instances') AND attname IN ('fail_reason', 'fail_detail') AND NOT attisdropped),
+  to_regclass('container_event') IS NOT NULL`
+
+// storeSchema looks up storeSchema. Columns and tables are only ever added, so once all are found
+// they are not looked up again.
+func (a *API) storeSchema(ctx context.Context, db *sql.DB) (storeSchema, error) {
+	if s := a.schema.Load(); s != nil {
+		return *s, nil
+	}
+	var s storeSchema
+	if err := db.QueryRowContext(ctx, storeSchemaQuery).Scan(&s.containers, &s.podStatus, &s.failDetail, &s.containerEvent); err != nil {
+		return s, err
+	}
+	if s.complete() {
+		a.schema.Store(&s)
+	}
+	return s, nil
+}
+
+// instancesQuery lists the instances of a workload; a column the database lacks reads NULL.
+func instancesQuery(s storeSchema) string {
+	containers, podStatus, failReason, failDetail := "NULL::jsonb", "NULL::jsonb", "NULL::text", "NULL::text"
+	if s.containers {
 		containers = "wi.containers"
+	}
+	if s.podStatus {
+		podStatus = "wi.pod_status"
+	}
+	if s.failDetail {
+		failReason, failDetail = "wi.fail_reason", "wi.fail_detail"
 	}
 	return `SELECT wi.instance_id, wi.name, COALESCE(wi.namespace, ''), COALESCE(wi.nodes, ''),
        COALESCE(wi.ip, ''), wi.state, COALESCE(wi.image, ''), wi.exit_code,
-       wi.created_at, wi.start_time, wi.end_time, wi.updated_at, ` + containers + `
+       wi.created_at, wi.start_time, wi.end_time, wi.updated_at, ` + containers + `, ` + podStatus + `,
+       COALESCE(` + failReason + `, ''), COALESCE(` + failDetail + `, '')
 FROM workload_instance_reference r
 JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
 WHERE r.workload_uid = $1
 ORDER BY wi.created_at ASC NULLS LAST, wi.instance_id ASC
 LIMIT $2`
-}
-
-// hasContainersColumn reports whether workload_instances has the containers column. Columns are only
-// ever added, so once it is found it is not looked up again.
-func (a *API) hasContainersColumn(ctx context.Context, db *sql.DB) (bool, error) {
-	if a.containersColumn.Load() {
-		return true, nil
-	}
-	var ok bool
-	if err := db.QueryRowContext(ctx, containersColumnQuery).Scan(&ok); err != nil {
-		return false, err
-	}
-	if ok {
-		a.containersColumn.Store(true)
-	}
-	return ok, nil
 }
 
 func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
@@ -480,24 +516,26 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := &InstanceList{WorkloadUID: wl.UID, Items: []Instance{}}
 	err = a.stores.Postgres.Do(r.Context(), func(ctx context.Context, db *sql.DB) error {
-		withContainers, err := a.hasContainersColumn(ctx, db)
+		schema, err := a.storeSchema(ctx, db)
 		if err != nil {
 			return err
 		}
-		rows, err := db.QueryContext(ctx, instancesQuery(withContainers), wl.UID, MaxInstances+1)
+		rows, err := db.QueryContext(ctx, instancesQuery(schema), wl.UID, MaxInstances+1)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
+		var signals []instanceSignals
 		for rows.Next() {
 			var (
 				in                                  Instance
 				exit                                sql.NullInt64
 				created, started, finished, updated sql.NullTime
-				containers                          []byte
+				containers, podStatus               []byte
+				failReason, failDetail              string
 			)
 			if err := rows.Scan(&in.PodUID, &in.Name, &in.Namespace, &in.Node, &in.IP, &in.Phase, &in.Image,
-				&exit, &created, &started, &finished, &updated, &containers); err != nil {
+				&exit, &created, &started, &finished, &updated, &containers, &podStatus, &failReason, &failDetail); err != nil {
 				return err
 			}
 			if exit.Valid {
@@ -508,15 +546,43 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 			in.FinishedAt, in.UpdatedAt = nullTime(finished), nullTime(updated)
 			in.Containers = decodeContainers(containers)
 			resp.Items = append(resp.Items, in)
+			sig := instanceSignals{pod: decodePodSignals(podStatus, failReason, failDetail)}
+			if finished.Valid {
+				sig.end = &finished.Time
+			}
+			signals = append(signals, sig)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		if len(resp.Items) > MaxInstances {
+			resp.Items, resp.Truncated, signals = resp.Items[:MaxInstances], true, signals[:MaxInstances]
+		}
+		events := map[string]*Stop{}
+		if schema.containerEvent {
+			pods := make([]string, len(resp.Items))
+			for i := range resp.Items {
+				pods[i] = resp.Items[i].PodUID
+			}
+			if events, err = instanceStopEvents(ctx, db, pods); err != nil {
+				return err
+			}
+		}
+		for i := range resp.Items {
+			resp.Items[i].Stop = instanceStop(events[resp.Items[i].PodUID], signals[i].pod, signals[i].end)
+		}
+		return nil
 	})
 	if err != nil {
 		a.writeError(w, r, err)
 		return
 	}
-	if len(resp.Items) > MaxInstances {
-		resp.Items, resp.Truncated = resp.Items[:MaxInstances], true
-	}
 	a.writeJSON(w, http.StatusOK, resp)
+}
+
+// instanceSignals is what an instance's stop is read from besides its stop event.
+type instanceSignals struct {
+	pod podSignals
+	end *time.Time
 }

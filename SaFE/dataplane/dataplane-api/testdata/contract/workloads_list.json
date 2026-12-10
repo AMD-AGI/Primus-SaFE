@@ -1,9 +1,9 @@
 {
-  "description": "Workloads, newest first. continue is opaque and empty on the last page; total counts every match. phase and finished_at are derived from the instances where a row stores none, as for one workload; the phase filter and the start of the range read the derived ones too.",
+  "description": "Workloads, newest first. continue is opaque and empty on the last page; total counts every match. phase and finished_at are derived from the instances where a row stores none, as for one workload; the phase filter and the start of the range read the derived ones too. stop is always present: the earliest stop event a user or SaFE stopped one of the workload's pods with (here eval-q4m8n, which its user stopped), or null; SaFE's apiserver fills a null stop from the Workload's own record (pending SaFE's owners), so until then null reads as unknown.",
   "request": {
     "method": "GET",
     "path": "/dataplane/v1/workloads",
-    "query": "limit=2&namespace=team-a",
+    "query": "limit=3&namespace=team-a",
     "caller": "safe-apiserver"
   },
   "response": {
@@ -24,7 +24,31 @@
           "gpu_request": 0,
           "parent_uid": "",
           "created_at": "2026-12-09T06:00:00.000Z",
-          "updated_at": "2026-12-09T06:01:00.000Z"
+          "updated_at": "2026-12-09T06:01:00.000Z",
+          "stop": null
+        },
+        {
+          "id": "eval-q4m8n",
+          "safe_uid": "7d3f9b21-4e5a-4b6c-8d7e-9f0a1b2c3d4e",
+          "uid": "e2a4c6d8-1357-4a9b-8cde-f02468ace135",
+          "name": "eval-q4m8n",
+          "namespace": "team-a",
+          "workspace": "team-a",
+          "kind": "PyTorchJob",
+          "user": "carol",
+          "infra_type": "kubernetes",
+          "phase": "Stopped",
+          "gpu_request": 0,
+          "parent_uid": "",
+          "created_at": "2026-12-08T20:00:00.000Z",
+          "updated_at": "2026-12-08T21:05:12.000Z",
+          "finished_at": "2026-12-08T21:05:12.000Z",
+          "stop": {
+            "kind": "manual",
+            "actor": "user:carol",
+            "time": "2026-12-08T21:05:10.000Z",
+            "message": "the workload is stopped by carol"
+          }
         },
         {
           "id": "",
@@ -42,7 +66,8 @@
           "created_at": "2026-12-08T09:00:00.123Z",
           "updated_at": "2026-12-08T12:00:00.000Z",
           "finished_at": "2026-12-08T11:30:00.000Z",
-          "deleted_at": "2026-12-08T11:30:00.000Z"
+          "deleted_at": "2026-12-08T11:30:00.000Z",
+          "stop": null
         }
       ],
       "total": 5,

@@ -56,7 +56,7 @@ func at(s string) time.Time {
 // contractCalls make the request of each sample through the typed method.
 var contractCalls = map[string]func(ctx context.Context, c *Client) (any, error){
 	"workloads_list": func(ctx context.Context, c *Client) (any, error) {
-		return c.ListWorkloads(ctx, ListWorkloadsOptions{Namespace: "team-a", Limit: 2})
+		return c.ListWorkloads(ctx, ListWorkloadsOptions{Namespace: "team-a", Limit: 3})
 	},
 	"workload_get": func(ctx context.Context, c *Client) (any, error) {
 		return c.GetWorkload(ctx, "train-x7k2p")
@@ -156,6 +156,32 @@ func TestContractSamples(t *testing.T) {
 	for name := range contractCalls {
 		assert.True(t, seen[name], "no sample for %s", name)
 	}
+}
+
+// The stop of an instance and of a workload decode into Stop, and "stop": null into nil.
+func TestContractSamplesDecodeStops(t *testing.T) {
+	var instances InstanceList
+	require.NoError(t, json.Unmarshal(readSample(t, filepath.Join(contractDir, "workload_instances.json")).Response.Body, &instances))
+	require.Len(t, instances.Items, 3)
+	assert.Nil(t, instances.Items[0].Stop)
+	ts := at("2026-12-09T06:30:00Z")
+	assert.Equal(t, &Stop{Kind: StopPreempted, Actor: "scheduler", Time: &ts,
+		Message: "default-scheduler: preempting to accommodate a higher priority pod"}, instances.Items[2].Stop)
+
+	var list WorkloadList
+	require.NoError(t, json.Unmarshal(readSample(t, filepath.Join(contractDir, "workloads_list.json")).Response.Body, &list))
+	require.Len(t, list.Items, 3)
+	assert.Nil(t, list.Items[0].Stop)
+	ts = at("2026-12-08T21:05:10Z")
+	assert.Equal(t, &Stop{Kind: StopManual, Actor: "user:carol", Time: &ts, Message: "the workload is stopped by carol"}, list.Items[1].Stop)
+
+	// A stop whose time is not known decodes with a nil Time, and an absent stop field as nil too.
+	var in Instance
+	require.NoError(t, json.Unmarshal([]byte(`{"pod_uid":"p","stop":{"kind":"deleted","actor":"","time":null,"message":""}}`), &in))
+	assert.Equal(t, &Stop{Kind: StopDeleted}, in.Stop)
+	b, err := json.Marshal(Instance{PodUID: "p"})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"stop":null`)
 }
 
 func readSample(t *testing.T, file string) *contractSample {
