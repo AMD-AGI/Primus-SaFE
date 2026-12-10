@@ -5,7 +5,16 @@
         <el-breadcrumb-item :to="{ path: '/alerts' }">Alerts</el-breadcrumb-item>
         <el-breadcrumb-item>{{ alert?.name ?? id }}</el-breadcrumb-item>
       </el-breadcrumb>
-      <el-button :icon="Refresh" @click="load">Refresh</el-button>
+      <div class="flex items-center gap-2">
+        <el-button
+          v-if="alert && userStore.isManager"
+          :icon="MuteNotification"
+          @click="silenceVisible = true"
+        >
+          Silence
+        </el-button>
+        <el-button :icon="Refresh" @click="load">Refresh</el-button>
+      </div>
     </div>
 
     <el-result
@@ -101,27 +110,43 @@
         <DeliveryTable :rows="alert.deliveries" />
       </el-card>
     </template>
+
+    <SilenceDialog v-model="silenceVisible" :from="silenceFrom" @created="load" />
   </div>
 </template>
 
 <script lang="ts" setup>
-import { ref, watch } from 'vue'
-import { Refresh } from '@element-plus/icons-vue'
+import { computed, ref, watch } from 'vue'
+import { MuteNotification, Refresh } from '@element-plus/icons-vue'
 import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
 import { getAlert } from '@/services/alert'
 import type { AlertDetail } from '@/services/alert/type'
+import { useUserStore } from '@/stores/user'
 import { formatTimeStr } from '@/utils'
 import { dataPlaneFailureOf, statusOf, type DataPlaneFailure } from '@/utils/httpStatus'
 import AlertSubjectLink from './Components/AlertSubjectLink.vue'
 import DeliveryTable from './Components/DeliveryTable.vue'
+import SilenceDialog from './Components/SilenceDialog.vue'
 import { SEVERITY_TAG, STATE_TAG } from './alertView'
 
 const props = defineProps<{ id: string }>()
+const userStore = useUserStore()
 
 const alert = ref<AlertDetail | null>(null)
 const failure = ref<DataPlaneFailure>()
 const notFound = ref(false)
 const loading = ref(false)
+
+const silenceVisible = ref(false)
+// Matching every label silences this alert alone; removing matchers in the dialog widens it.
+const silenceFrom = computed(() => ({
+  matchers: Object.entries(alert.value?.labels ?? {}).map(([name, value]) => ({
+    name,
+    value,
+    isRegex: false,
+  })),
+  comment: '',
+}))
 
 let seq = 0
 async function load() {

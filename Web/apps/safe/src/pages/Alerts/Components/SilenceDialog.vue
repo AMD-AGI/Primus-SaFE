@@ -65,7 +65,7 @@ import type { Silence, SilenceMatcher } from '@/services/alert/type'
 import { newSilenceForm, silenceSpecOf, type SilenceForm } from '../alertView'
 
 const visible = defineModel<boolean>({ required: true })
-const props = defineProps<{ from?: Silence }>()
+const props = defineProps<{ from?: Pick<Silence, 'matchers' | 'comment'> }>()
 const emit = defineEmits<{ created: [] }>()
 
 const formRef = ref<FormInstance>()
@@ -79,12 +79,13 @@ const reset = () => {
 
 const rules: Partial<Record<keyof SilenceForm, FormItemRule[]>> = {
   name: [{ required: true, whitespace: true, message: 'Enter a name' }],
+  // A silence without matchers would hold back every alert.
   matchers: [
     {
       validator: (_rule, v: SilenceMatcher[], cb) =>
-        v.every((m) => m.name.trim() && m.value)
+        v.length && v.every((m) => m.name.trim() && m.value)
           ? cb()
-          : cb(new Error('Every matcher needs a label and a value')),
+          : cb(new Error('Add at least one matcher, each with a label and a value')),
     },
   ],
   endsAt: [
