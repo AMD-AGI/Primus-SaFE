@@ -184,7 +184,7 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 		return false, "", err
 	}
 	outcome := interpretProvisioningRequest(got)
-	if outcome.condition != "" && outcome.condition != state.ProvisioningCondition {
+	if recordsCondition(outcome.condition, state.ProvisioningCondition) {
 		updated := state.DeepCopy()
 		updated.ProvisioningCondition = outcome.condition
 		change, written, patchErr := r.patchExternalStateStaged(ctx, workload, updated,
@@ -363,7 +363,20 @@ func interpretProvisioningRequest(pr *unstructured.Unstructured) prOutcome {
 		}
 		return prOutcome{action: prWait, reason: reason, condition: formatCondition(unknown)}
 	}
-	return prOutcome{action: prWait, reason: ExternalWaitingPRAcceptReason, condition: "pending"}
+	return prOutcome{action: prWait, reason: ExternalWaitingPRAcceptReason, condition: prPendingCondition}
+}
+
+// prPendingCondition is the condition recorded for a request that reports none yet.
+const prPendingCondition = "pending"
+
+// recordsCondition says whether condition, read from the current request, is to be
+// recorded over recorded: it differs, and it is not the pending read of a request that
+// would replace the outcome carried from a rebuilt one before reporting anything.
+func recordsCondition(condition, recorded string) bool {
+	if condition == "" || condition == recorded {
+		return false
+	}
+	return condition != prPendingCondition || !strings.HasSuffix(recorded, earlierRequestSuffix)
 }
 
 // conditionDetail joins reason and message for UI, omitting empty parts.
