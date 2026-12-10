@@ -581,6 +581,8 @@ func DeleteClusterSeries(cluster string) {
 	ExternalDisruptionTotal.DeletePartialMatch(labels)
 	ExternalPodDeleteSeconds.DeletePartialMatch(labels)
 	ExternalPodForceDeleteTotal.DeletePartialMatch(labels)
+	StopEventRunsTotal.DeletePartialMatch(labels)
+	StopEventsTotal.DeletePartialMatch(labels)
 	DeleteExternalReconcileSeries(cluster)
 }
 
@@ -594,8 +596,49 @@ func ObserveCICDFailureEnrichment(start time.Time, err *error) {
 	CICDFailureEnrichmentDuration.WithLabelValues(result).Observe(time.Since(start).Seconds())
 }
 
+// Outcomes of one recording of the stop events of a workload (StopEventRunsTotal).
+const (
+	// StopEventRunRecorded: the pods were listed and each got its event, or had it already, or failed.
+	StopEventRunRecorded = "recorded"
+	// StopEventRunNoPods: the workload had no pod on the data plane to record on.
+	StopEventRunNoPods = "no_pods"
+	// StopEventRunNoClient: there was no client for the workload's data-plane cluster.
+	StopEventRunNoClient = "no_client"
+	// StopEventRunListFailed: the pods of the workload could not be listed.
+	StopEventRunListFailed = "list_failed"
+)
+
+// Results of recording the stop event of one pod (StopEventsTotal).
+const (
+	StopEventCreated = "created"
+	StopEventExists  = "exists"
+	StopEventFailed  = "failed"
+	// StopEventSkipped: a pod that had terminated, for a workload deleted without a stop reason.
+	StopEventSkipped = "skipped"
+)
+
+var (
+	// StopEventRunsTotal counts the recordings of the stop events of a workload that job-manager removes, by
+	// data-plane cluster and outcome. A cluster whose workloads are removed while this shows no "recorded", or
+	// shows "no_client" or "list_failed", is not getting its stop events.
+	StopEventRunsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_stop_event_runs_total",
+		Help: "Recordings of the stop events of a removed workload, by data-plane cluster and outcome " +
+			"(recorded/no_pods/no_client/list_failed).",
+	}, []string{"cluster", "outcome"})
+
+	// StopEventsTotal counts the stop events of single pods, by data-plane cluster, event reason and result.
+	StopEventsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_stop_events_total",
+		Help: "Stop events of data-plane pods, by data-plane cluster, event reason and result " +
+			"(created/exists/failed/skipped).",
+	}, []string{"cluster", "reason", "result"})
+)
+
 func init() {
 	ctrlmetrics.Registry.MustRegister(
+		StopEventRunsTotal,
+		StopEventsTotal,
 		ScheduleCycleDuration,
 		SchedulerUnschedulableTotal,
 		SchedulerScheduledTotal,
