@@ -103,6 +103,39 @@ type Instance struct {
 	Annotations map[string]string
 	// Containers is every container of the Pod spec, in spec order.
 	Containers []Container
+	// Status is what the Pod itself says of how it is ending; nil when it says nothing.
+	Status *PodStatus
+}
+
+// PodStatus is the Pod's own part of workload_instances.pod_status: its status.reason and
+// status.message (Evicted, DeadlineExceeded, ...), its DisruptionTarget condition, and its
+// deletion. A field Kubernetes does not report is left out, so the stored value is kept (see
+// upsertInstanceSQL).
+type PodStatus struct {
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+	// DisruptionTarget is the condition the control plane sets on a Pod it is about to terminate:
+	// preemption, eviction, taint eviction, Pod garbage collection, kubelet termination.
+	DisruptionTarget *PodCondition `json:"disruption_target,omitempty"`
+	// Deletion is set once the Pod's deletion is requested; the first one recorded is kept.
+	Deletion *Deletion `json:"deletion,omitempty"`
+}
+
+// PodCondition is one condition of a Pod.
+type PodCondition struct {
+	Type               string     `json:"type"`
+	Status             string     `json:"status"`
+	Reason             string     `json:"reason,omitempty"`
+	Message            string     `json:"message,omitempty"`
+	LastTransitionTime *time.Time `json:"last_transition_time,omitempty"`
+}
+
+// Deletion is when a Pod's deletion was requested (the control plane's clock: metadata.deletionTimestamp
+// less the grace period) and the Pod's phase then, which tells a Pod deleted while it ran from one
+// deleted after it ended.
+type Deletion struct {
+	RequestedAt time.Time `json:"requested_at"`
+	Phase       string    `json:"phase,omitempty"`
 }
 
 // Container is one container of a Pod as workload_instances.containers keeps it. A field
@@ -214,8 +247,43 @@ func Derive(pod *corev1.Pod, chain Chain, gpuResource string, now time.Time) Der
 	}
 	inst.Labels = withIdentityLabels(inst.Labels, pod.Labels)
 	inst.Containers = podContainers(pod)
+	inst.Status = podStatus(pod)
 
 	return Derived{Workload: wl, Owners: chain.Owners, Instance: inst}
+}
+
+// podStatus is the Pod's reason, message, DisruptionTarget condition and deletion, nil when it
+// has none of them.
+func podStatus(pod *corev1.Pod) *PodStatus {
+	s := PodStatus{Reason: pod.Status.Reason, Message: pod.Status.Message}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.DisruptionTarget {
+			s.DisruptionTarget = &PodCondition{Type: string(c.Type), Status: string(c.Status), Reason: c.Reason,
+				Message: c.Message, LastTransitionTime: timePtr(c.LastTransitionTime)}
+			break
+		}
+	}
+	if t := deletionRequestedAt(pod); t != nil {
+		s.Deletion = &Deletion{RequestedAt: *t, Phase: string(pod.Status.Phase)}
+	}
+	if s == (PodStatus{}) {
+		return nil
+	}
+	return &s
+}
+
+// deletionRequestedAt is when the Pod's deletion was requested: metadata.deletionTimestamp is that
+// moment plus the grace period.
+func deletionRequestedAt(pod *corev1.Pod) *time.Time {
+	if pod.DeletionTimestamp == nil || pod.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	t := pod.DeletionTimestamp.Time
+	if pod.DeletionGracePeriodSeconds != nil {
+		t = t.Add(-time.Duration(*pod.DeletionGracePeriodSeconds) * time.Second)
+	}
+	t = t.UTC()
+	return &t
 }
 
 // podContainers is every container of the Pod spec with its reported status, in spec order.

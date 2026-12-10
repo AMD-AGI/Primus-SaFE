@@ -251,6 +251,79 @@ func TestTheContainersOfAnInstanceAreNeverErasedByLess(t *testing.T) {
 	}
 }
 
+func readPodStatus(t *testing.T, db *sql.DB, podUID string) string {
+	t.Helper()
+	var s sql.NullString
+	if err := db.QueryRow(`SELECT pod_status::text FROM workload_instances WHERE infra_type = 'kubernetes' AND instance_id = $1`, podUID).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s.String
+}
+
+func podStatusAs(t *testing.T, db *sql.DB, ps PodStatus) string {
+	t.Helper()
+	var s string
+	if err := db.QueryRow(`SELECT $1::jsonb::text`, string(mustJSON(t, ps))).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// The Pod's status is merged key by key: a Pod that no longer reports a reason or a condition
+// keeps the stored ones, a reported condition replaces the stored one as a whole, and the first
+// deletion recorded is kept when a later delete shortens the grace period.
+func TestThePodStatusOfAnInstanceIsNeverErasedByLess(t *testing.T) {
+	db := dbtest.Open(t)
+	ctx := context.Background()
+	s := NewStore(db)
+	write := func(pod *corev1.Pod) {
+		t.Helper()
+		d := Derive(pod, pytorchChain(), tGPU, now)
+		if _, err := s.Write(ctx, &d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pod := safePod()
+	write(pod)
+	if got := readPodStatus(t, db, "pod-1"); got != "" {
+		t.Fatalf("pod_status of a Pod that says nothing = %s", got)
+	}
+
+	preempted, requested := t0.Add(40*time.Minute), t0.Add(41*time.Minute)
+	grace := int64(30)
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue,
+		Reason: "PreemptionByScheduler", Message: "Preempted by a pod on node node-a", LastTransitionTime: metav1.NewTime(preempted)}}
+	pod.DeletionTimestamp, pod.DeletionGracePeriodSeconds = &metav1.Time{Time: requested.Add(30 * time.Second)}, &grace
+	write(pod)
+	want := PodStatus{
+		DisruptionTarget: &PodCondition{Type: "DisruptionTarget", Status: "True", Reason: "PreemptionByScheduler",
+			Message: "Preempted by a pod on node node-a", LastTransitionTime: &preempted},
+		Deletion: &Deletion{RequestedAt: requested, Phase: "Running"},
+	}
+	if got, w := readPodStatus(t, db, "pod-1"), podStatusAs(t, db, want); got != w {
+		t.Fatalf("pod_status = %s\nwant %s", got, w)
+	}
+
+	// The kubelet fails the Pod and a second delete shortens the grace period: the reason and the
+	// message come in, the first deletion stays.
+	zero := int64(0)
+	pod.Status.Phase, pod.Status.Reason, pod.Status.Message = corev1.PodFailed, "Preempted", "the pod was preempted"
+	pod.DeletionTimestamp, pod.DeletionGracePeriodSeconds = &metav1.Time{Time: t0.Add(45 * time.Minute)}, &zero
+	write(pod)
+	want.Reason, want.Message = "Preempted", "the pod was preempted"
+	if got, w := readPodStatus(t, db, "pod-1"), podStatusAs(t, db, want); got != w {
+		t.Errorf("after the second delete = %s\nwant %s", got, w)
+	}
+
+	// A status that says nothing leaves everything as it was.
+	pod.Status.Reason, pod.Status.Message, pod.Status.Conditions = "", "", nil
+	pod.DeletionTimestamp = nil
+	write(pod)
+	if got, w := readPodStatus(t, db, "pod-1"), podStatusAs(t, db, want); got != w {
+		t.Errorf("after an empty status = %s\nwant %s", got, w)
+	}
+}
+
 // A Pod whose workload SaFE has not pushed writes the row itself: the Pod's
 // kind, its own root, no parent, no labels and no GPU request until the push
 // fills them. The push then writes kind 'Workload' over the Pod's kind, as

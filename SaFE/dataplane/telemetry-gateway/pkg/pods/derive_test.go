@@ -223,6 +223,45 @@ func TestDeriveRecordsEachContainersStateAndLastTermination(t *testing.T) {
 	}
 }
 
+// The Pod's own reason and message, its DisruptionTarget condition and when its deletion was
+// requested (the deletion timestamp less the grace period) are recorded with its phase then; a
+// Pod that says none of them has no status, and other conditions are not recorded.
+func TestDeriveRecordsThePodsStatus(t *testing.T) {
+	pod := safePod()
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	if s := Derive(pod, pytorchChain(), tGPU, now).Instance.Status; s != nil {
+		t.Errorf("status of a Pod that says nothing = %s", mustJSON(t, s))
+	}
+
+	evicted, deletion := t0.Add(20*time.Minute), t0.Add(21*time.Minute)
+	grace := int64(30)
+	pod.Status.Phase, pod.Status.Reason, pod.Status.Message = corev1.PodFailed, "Evicted", "The node was low on resource: memory."
+	pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue,
+		Reason: "TerminationByKubelet", Message: "The node was low on resource: memory.", LastTransitionTime: metav1.NewTime(evicted)})
+	pod.DeletionTimestamp, pod.DeletionGracePeriodSeconds = &metav1.Time{Time: deletion.Add(30 * time.Second)}, &grace
+	got := Derive(pod, pytorchChain(), tGPU, now).Instance.Status
+	want := &PodStatus{Reason: "Evicted", Message: "The node was low on resource: memory.",
+		DisruptionTarget: &PodCondition{Type: "DisruptionTarget", Status: "True", Reason: "TerminationByKubelet",
+			Message: "The node was low on resource: memory.", LastTransitionTime: &evicted},
+		Deletion: &Deletion{RequestedAt: deletion, Phase: "Failed"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("status = %s\nwant     %s", mustJSON(t, got), mustJSON(t, want))
+	}
+	if b := string(mustJSON(t, got)); b != `{"reason":"Evicted","message":"The node was low on resource: memory.",`+
+		`"disruption_target":{"type":"DisruptionTarget","status":"True","reason":"TerminationByKubelet","message":"The node was low on resource: memory.","last_transition_time":"2026-12-09T08:20:00Z"},`+
+		`"deletion":{"requested_at":"2026-12-09T08:21:00Z","phase":"Failed"}}` {
+		t.Errorf("stored as %s", b)
+	}
+
+	// A deletion without a grace period is requested at its timestamp.
+	pod = safePod()
+	pod.DeletionTimestamp = &metav1.Time{Time: deletion}
+	if s := Derive(pod, pytorchChain(), tGPU, now).Instance.Status; s == nil || s.Deletion == nil ||
+		!s.Deletion.RequestedAt.Equal(deletion) || s.Deletion.Phase != "Running" || s.DisruptionTarget != nil {
+		t.Errorf("status = %s", mustJSON(t, s))
+	}
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	b, err := json.Marshal(v)

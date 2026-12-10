@@ -93,10 +93,12 @@ func TestApplyBuildsTheRobustSchemaOnceAndIsANoOpAfterwards(t *testing.T) {
 			t.Errorf("table %s missing", table)
 		}
 	}
-	var containers string
-	if err := db.QueryRow(`SELECT data_type FROM information_schema.columns
-		WHERE table_schema = current_schema() AND table_name = 'workload_instances' AND column_name = 'containers'`).Scan(&containers); err != nil || containers != "jsonb" {
-		t.Errorf("workload_instances.containers = %q, %v; want jsonb", containers, err)
+	for _, column := range []string{"containers", "pod_status"} {
+		var dataType string
+		if err := db.QueryRow(`SELECT data_type FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = 'workload_instances' AND column_name = $1`, column).Scan(&dataType); err != nil || dataType != "jsonb" {
+			t.Errorf("workload_instances.%s = %q, %v; want jsonb", column, dataType, err)
+		}
 	}
 }
 

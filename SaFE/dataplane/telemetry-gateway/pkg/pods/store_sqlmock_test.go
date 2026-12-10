@@ -63,7 +63,7 @@ func TestWriteRecordsThePodInOneTransaction(t *testing.T) {
 	mock.ExpectExec(upsertInstanceSQL).WithArgs("pod-1", "train-abc-master-0", "team-a", "PyTorchJob", "pj-1", "alice",
 		"train:2", "RUNNING", "node-a", int64(8), "bash -c python train.py", start, nil, nil,
 		`{"owner":"label","primus-safe.workload.id":"train-abc","primus-safe.workload.uid":"wl-uid-1"}`, nil, "192.0.2.7", t0,
-		`[{"name":"sidecar","image":"sidecar:1"},{"name":"pytorch","image":"train:2"}]`).
+		`[{"name":"sidecar","image":"sidecar:1"},{"name":"pytorch","image":"train:2"}]`, nil).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(upsertReferencesSQL).WithArgs("pod-1", textArray{"pj-1", "wl-uid-1", "root-1"}).
 		WillReturnResult(sqlmock.NewResult(0, 3))
@@ -207,7 +207,7 @@ func TestTheWorkloadUpsertLeavesThePushsFieldsAlone(t *testing.T) {
 // overwrites a stored value.
 func TestTheInstanceUpsertRules(t *testing.T) {
 	set := setColumns(upsertInstanceSQL)
-	if len(set) != 18 {
+	if len(set) != 19 {
 		t.Fatalf("parsed %d columns: %v", len(set), set)
 	}
 	if set["state"] != "EXCLUDED.state" {
