@@ -802,21 +802,21 @@ func (r *SyncerReconciler) writeExternalStageRelease(ctx context.Context, client
 }
 
 // releaseExternalStage moves a workload on the external path that has ended, or is being
-// deleted, to releasing while pods of it remain in the informer cache, and removes its
-// stage once none remains. It reports whether the stage changed; nothing changes when the
-// cache cannot tell which pods remain.
+// deleted, to releasing while pods of it remain, as livePodNames finds them, and removes its
+// stage once none remains. It reports whether the stage changed; nothing changes when it
+// cannot be told which pods remain.
 func (r *SyncerReconciler) releaseExternalStage(ctx context.Context, clientSets *ClusterClientSets,
 	adminWorkload *v1.Workload) (jobutils.ExternalStageChange, bool) {
 	state := adminWorkload.Status.ExternalExecution
 	if state == nil || state.PlacementMode != v1.ExternalPlacementKubeScheduler || !adminWorkload.IsEnd() {
 		return jobutils.ExternalStageChange{}, false
 	}
-	objs, _, ok := listCachedWorkloadPods(ctx, clientSets, adminWorkload)
+	live, ok := r.livePodNames(ctx, clientSets, adminWorkload)
 	if !ok {
 		return jobutils.ExternalStageChange{}, false
 	}
 	now := time.Now().UTC()
-	if len(objs) > 0 {
+	if len(live) > 0 {
 		return jobutils.AdvanceExternalStage(state, v1.ExternalStageReleasing, "", now, false)
 	}
 	return jobutils.ClearExternalStage(state, now)

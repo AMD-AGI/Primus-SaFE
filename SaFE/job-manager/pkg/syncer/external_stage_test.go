@@ -8,6 +8,7 @@ package syncer
 import (
 	"context"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -244,7 +245,9 @@ func cachedPods(patches *gomonkey.Patches, n *int) {
 			}
 			objs := make([]runtime.Object, *n)
 			for i := range objs {
-				objs[i] = &unstructured.Unstructured{}
+				pod := &unstructured.Unstructured{}
+				pod.SetName("cached-pod-" + strconv.Itoa(i))
+				objs[i] = pod
 			}
 			return objs, nil, true
 		})
@@ -565,4 +568,29 @@ func TestExternalStageOfRayJobIgnoresWaitingSubmitter(t *testing.T) {
 	assert.Equal(t, stage, v1.ExternalStageRunning, "event of a cluster pod")
 	stage, _ = externalStageByPod(w, waitingPod(submitter, commonworkload.QueuedAtSite))
 	assert.Equal(t, stage, v1.ExternalStageRunning, "event of the submitter")
+}
+
+// The pods of a Monarch mesh that do not carry the workload label yet still keep an ended
+// Monarch job releasing.
+func TestReleaseExternalStageSeesMonarchMeshPods(t *testing.T) {
+	w := stagedPodWorkload("c1", 1, v1.ExternalStageRunning)
+	w.Name = "mj"
+	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: "v1", Kind: common.MonarchJob}
+	w.Status.Phase = v1.WorkloadSucceeded
+	w.Status.Pods = []v1.WorkloadPod{{PodId: "mj-mesh-0-worker-0", Phase: corev1.PodSucceeded, AdminNodeName: "node-1"}}
+	meshPod := podInCache("team-a", "mj-mesh-0-worker-0", "")
+	meshPod.SetLabels(map[string]string{monarchMeshLabel: "mj-mesh-0"})
+	clientSets := clientSetsWithPodCache(t, true, meshPod)
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SyncerReconciler{}), "getMonarchMesh",
+		func(_ *SyncerReconciler, _ context.Context, _ *ClusterClientSets,
+			name, namespace string) (*unstructured.Unstructured, error) {
+			return podInCache(namespace, name, "mj"), nil
+		})
+
+	r := &SyncerReconciler{}
+	_, staged := r.releaseExternalStage(context.Background(), clientSets, w)
+	assert.Assert(t, staged)
+	assert.Equal(t, w.Status.ExternalExecution.Stage, v1.ExternalStageReleasing)
 }
