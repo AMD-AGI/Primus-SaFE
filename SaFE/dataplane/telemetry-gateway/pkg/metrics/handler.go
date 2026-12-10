@@ -230,6 +230,13 @@ func (h *Handler) relabel(timeseries []prompb.TimeSeries) []prompb.TimeSeries {
 		if info.Type != "" {
 			baseLabels = append(baseLabels, prompb.Label{Name: "workload_type", Value: info.Type})
 		}
+		// The SaFE id and workspace, so a ticket's workload id goes straight
+		// into PromQL. A label the series already carries is left as it is.
+		for _, l := range []prompb.Label{{Name: "workload_id", Value: info.WorkloadID}, {Name: "workspace", Value: info.Workspace}} {
+			if l.Value != "" && labelMap[l.Name] == "" {
+				baseLabels = append(baseLabels, l)
+			}
+		}
 
 		// Emit metrics for the workload UID plus every ancestor workload UID,
 		// so dashboards can roll up at any level.

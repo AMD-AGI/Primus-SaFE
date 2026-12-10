@@ -166,7 +166,11 @@ func TestThePodWinsAndThePushFills(t *testing.T) {
 	if !reflect.DeepEqual(ancestors, []string{"pj-1", "wl-uid-1"}) {
 		t.Errorf("ancestors = %v", ancestors)
 	}
-	if fromEvent := d.Info(chain); fromEvent.WorkloadUID != info.WorkloadUID || fromEvent.WorkloadName != info.WorkloadName {
+	if info.WorkloadID != "train-abc" || info.Workspace != "team-a" {
+		t.Errorf("SaFE id %q workspace %q from the database", info.WorkloadID, info.Workspace)
+	}
+	if fromEvent := d.Info(chain); fromEvent.WorkloadUID != info.WorkloadUID || fromEvent.WorkloadName != info.WorkloadName ||
+		fromEvent.WorkloadID != info.WorkloadID || fromEvent.Workspace != info.Workspace {
 		t.Errorf("the event's info %+v differs from the database's %+v", fromEvent, info)
 	}
 }

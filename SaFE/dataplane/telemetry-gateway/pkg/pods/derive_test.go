@@ -251,7 +251,8 @@ func TestInfoOfARootWorkloadIsThePods(t *testing.T) {
 	d := Derive(safePod(), pytorchChain(), tGPU, now)
 	info := d.Info([]AncestorRow{{UID: "wl-uid-1", Name: "stale", Kind: "Workload"}})
 	if info.WorkloadUID != "wl-uid-1" || info.WorkloadName != "train-abc" || info.Type != "PyTorchJob" ||
-		info.Namespace != "team-a" || info.User != "alice" || info.InfraType != "kubernetes" {
+		info.Namespace != "team-a" || info.User != "alice" || info.InfraType != "kubernetes" ||
+		info.WorkloadID != "train-abc" || info.Workspace != "team-a" {
 		t.Errorf("info = %+v", info)
 	}
 	if !reflect.DeepEqual(info.AncestorUIDs, []string{"pj-1"}) {
@@ -271,7 +272,9 @@ func TestInfoOfAChildWorkloadIsItsRoots(t *testing.T) {
 		{UID: "mid-1", Name: "mid"},
 		{UID: "root-1", Name: "campaign", Namespace: "team-a", User: "bob", Kind: "Workload"},
 	})
-	if info.WorkloadUID != "root-1" || info.WorkloadName != "campaign" || info.User != "bob" || info.Type != "Workload" {
+	// The SaFE id and workspace stay the Pod's own workload's, not the root's.
+	if info.WorkloadUID != "root-1" || info.WorkloadName != "campaign" || info.User != "bob" || info.Type != "Workload" ||
+		info.WorkloadID != "train-abc" || info.Workspace != "team-a" {
 		t.Errorf("info = %+v", info)
 	}
 	if !reflect.DeepEqual(info.AncestorUIDs, []string{"pj-1", "wl-uid-1", "mid-1"}) {

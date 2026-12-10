@@ -286,14 +286,15 @@ func timePtr(t metav1.Time) *time.Time {
 	return &u
 }
 
-// withIdentityLabels is labels with the Pod's workload id and uid labels where
-// labels lacks them, so the instance can be told a SaFE Pod by them.
+// withIdentityLabels is labels with the Pod's workload id, uid and workspace
+// labels where labels lacks them, so the instance can be told a SaFE Pod, and
+// its workload and workspace, by them.
 func withIdentityLabels(labels, podLabels map[string]string) map[string]string {
-	out := make(map[string]string, len(labels)+2)
+	out := make(map[string]string, len(labels)+3)
 	for k, v := range labels {
 		out[k] = v
 	}
-	for _, k := range []string{WorkloadIDLabel, WorkloadUIDLabel} {
+	for _, k := range []string{WorkloadIDLabel, WorkloadUIDLabel, WorkspaceIDLabel} {
 		if _, ok := out[k]; !ok && podLabels[k] != "" {
 			out[k] = podLabels[k]
 		}
@@ -434,6 +435,8 @@ func (d Derived) Info(safeChain []AncestorRow) *cache.WorkloadInfo {
 	own := cache.WorkloadInfo{
 		WorkloadName: d.Workload.Name,
 		WorkloadUID:  d.Workload.UID,
+		WorkloadID:   d.Workload.Name,
+		Workspace:    d.Workload.Workspace,
 		User:         d.Workload.User,
 		Namespace:    d.Workload.Workspace,
 		InfraType:    infraKubernetes,
@@ -458,6 +461,8 @@ func (d Derived) Info(safeChain []AncestorRow) *cache.WorkloadInfo {
 	return cache.NewWorkloadInfo(cache.WorkloadInfo{
 		WorkloadName: root.Name,
 		WorkloadUID:  root.UID,
+		WorkloadID:   own.WorkloadID,
+		Workspace:    own.Workspace,
 		User:         firstNonEmpty(root.User, own.User),
 		Namespace:    firstNonEmpty(root.Namespace, own.Namespace),
 		InfraType:    infraKubernetes,

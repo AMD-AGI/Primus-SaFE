@@ -102,6 +102,58 @@ func TestRefreshIndexesKubernetesAndSlurmWorkloads(t *testing.T) {
 	}
 }
 
+// Every attribution path carries the SaFE id and workspace of a workload SaFE
+// dispatched, and neither for any other: a Pod's from the identity labels on its
+// instance (the workspace falling back to the Pod's namespace), a workload a
+// binding names from its newest SaFE instance, else from the row SaFE pushed.
+func TestEveryPathCarriesTheSaFEIdAndWorkspace(t *testing.T) {
+	db := scratchInstanceDB(t)
+	seed(t, db,
+		`INSERT INTO workload (uid, infra_type, name, namespace, kind, root_uid, origin) VALUES
+		   ('safe-1', 'kubernetes', 'train-a', 'ws-a', 'Workload', 'safe-1', 'primus-safe'),
+		   ('pj-1', 'kubernetes', 'train-a', 'ws-a', 'PyTorchJob', 'safe-1', ''),
+		   ('safe-2', 'kubernetes', 'train-b', 'ws-b', 'Workload', 'safe-2', 'primus-safe'),
+		   ('safe-3', 'kubernetes', 'train-c', 'ws-c', 'Workload', 'safe-3', 'primus-safe'),
+		   ('dep-1', 'kubernetes', 'web', 'apps', 'Deployment', 'dep-1', '')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, nodes, labels, updated_at) VALUES
+		   ('pod-a', 'kubernetes', 'train-a-0', 'ws-a', 'RUNNING', 'node-a',
+		    '{"primus-safe.workload.id":"train-a","primus-safe.workspace.id":"ws-a-label"}', NOW()),
+		   ('pod-b-old', 'kubernetes', 'train-b-0', 'ws-b', 'COMPLETED', 'node-b', '{"primus-safe.workload.id":"train-b-old"}', NOW() - INTERVAL '1 hour'),
+		   ('pod-b', 'kubernetes', 'train-b-0', 'ws-b', 'RUNNING', 'node-b', '{"primus-safe.workload.id":"train-b"}', NOW()),
+		   ('pod-web', 'kubernetes', 'web-0', 'apps', 'RUNNING', 'node-c', '{"app":"web"}', NOW())`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		   ('kubernetes', 'pod-a', 'safe-1'), ('kubernetes', 'pod-a', 'pj-1'),
+		   ('kubernetes', 'pod-b-old', 'safe-2'), ('kubernetes', 'pod-b', 'safe-2'),
+		   ('kubernetes', 'pod-web', 'dep-1')`,
+	)
+	c := NewWorkloadCache(db, time.Hour)
+	c.refresh(context.Background())
+	for pod, want := range map[string][2]string{
+		"pod-a":   {"train-a", "ws-a-label"},
+		"pod-b":   {"train-b", "ws-b"},
+		"pod-web": {"", ""},
+	} {
+		info := c.LookupByPodUID(pod)
+		if info == nil || info.WorkloadID != want[0] || info.Workspace != want[1] {
+			t.Errorf("%s = %+v, want SaFE id %q and workspace %q", pod, info, want[0], want[1])
+		}
+	}
+
+	bound, err := c.loadBindingWorkloads(context.Background(), []string{"safe-2", "safe-3", "dep-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for uid, want := range map[string][2]string{
+		"safe-2": {"train-b", "ws-b"},
+		"safe-3": {"train-c", "ws-c"},
+		"dep-1":  {"", ""},
+	} {
+		if info := bound[uid]; info == nil || info.WorkloadID != want[0] || info.Workspace != want[1] {
+			t.Errorf("bound %s = %+v, want SaFE id %q and workspace %q", uid, info, want[0], want[1])
+		}
+	}
+}
+
 func TestTwoSlurmJobsOnANodeLeaveAnUnlabelledContainerAlone(t *testing.T) {
 	db := scratchInstanceDB(t)
 	seedFleet(t, db)

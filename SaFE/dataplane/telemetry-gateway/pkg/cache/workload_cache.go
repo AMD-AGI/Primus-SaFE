@@ -40,6 +40,11 @@ const (
 type WorkloadInfo struct {
 	WorkloadName string
 	WorkloadUID  string
+	// WorkloadID is the SaFE id (primus-safe.workload.id) and Workspace the SaFE
+	// workspace of a workload SaFE dispatched; both are empty for any other.
+	// They are emitted as the workload_id and workspace labels.
+	WorkloadID string
+	Workspace  string
 	// AncestorUIDs are the UIDs of every ancestor workload (immediate parent up
 	// to the root). Metrics are emitted once per ancestor so dashboards can
 	// filter/roll up at any workload level. Empty for a root-only workload.
@@ -532,6 +537,14 @@ func (c *WorkloadCache) loadK8sPods(ctx context.Context) (map[string]podEntry, e
 	return pods, nil
 }
 
+// safeIdentityColumns are the SaFE id and workspace of an instance (alias wi):
+// the identity labels the Pod informer keeps on it, and for the workspace the
+// Pod's namespace, which is named after it. Both are empty for an instance of a
+// workload SaFE did not dispatch.
+const safeIdentityColumns = `COALESCE(wi.labels->>'primus-safe.workload.id', ''),
+		       CASE WHEN COALESCE(wi.labels->>'primus-safe.workload.id', '') = '' THEN ''
+		            ELSE COALESCE(NULLIF(wi.labels->>'primus-safe.workspace.id', ''), wi.namespace, '') END`
+
 // loadK8sInstances indexes active Kubernetes instances by their root workload.
 // A pod is an instance, so its uid and name come off the instance row:
 // instance_id is the pod uid and name is the pod name.
@@ -539,7 +552,8 @@ func (c *WorkloadCache) loadK8sInstances(ctx context.Context, pods map[string]po
 	rows, err := c.db.QueryContext(ctx, `
 		SELECT wi.instance_id, COALESCE(wi.name, ''), w.infra_type, COALESCE(w.name, ''),
 		       COALESCE(w.namespace, ''), COALESCE(w.user_name, ''), w.uid,
-		       COALESCE(wi.nodes, ''), COALESCE(w.kind, '')
+		       COALESCE(wi.nodes, ''), COALESCE(w.kind, ''),
+		       `+safeIdentityColumns+`
 		FROM workload w
 		JOIN workload_instance_reference r ON r.workload_uid = w.uid
 		JOIN workload_instances wi
@@ -555,8 +569,9 @@ func (c *WorkloadCache) loadK8sInstances(ctx context.Context, pods map[string]po
 	defer rows.Close()
 
 	for rows.Next() {
-		var instanceID, podName, infraType, name, namespace, userName, workloadUID, nodes, kind string
-		if err := rows.Scan(&instanceID, &podName, &infraType, &name, &namespace, &userName, &workloadUID, &nodes, &kind); err != nil {
+		var instanceID, podName, infraType, name, namespace, userName, workloadUID, nodes, kind, safeID, workspace string
+		if err := rows.Scan(&instanceID, &podName, &infraType, &name, &namespace, &userName, &workloadUID, &nodes, &kind,
+			&safeID, &workspace); err != nil {
 			klog.V(2).Infof("WorkloadCache k8s row scan error: %v", err)
 			continue
 		}
@@ -566,6 +581,8 @@ func (c *WorkloadCache) loadK8sInstances(ctx context.Context, pods map[string]po
 			info: &WorkloadInfo{
 				WorkloadName: name,
 				WorkloadUID:  workloadUID,
+				WorkloadID:   safeID,
+				Workspace:    workspace,
 				User:         userName,
 				Namespace:    namespace,
 				InfraType:    infraType,
@@ -900,7 +917,9 @@ func (c *WorkloadCache) loadBindingSource(ctx context.Context) ([]gpuBinding, ma
 
 // loadBindingWorkloads reads the live workloads named by bindings, keyed by
 // the bound uid. Each is attributed to its root, like the Kubernetes
-// instances, with the bound workload and its parent as ancestors.
+// instances, with the bound workload and its parent as ancestors. Its SaFE id
+// and workspace are those of its newest SaFE instance, else those of the row
+// SaFE pushed for it.
 func (c *WorkloadCache) loadBindingWorkloads(ctx context.Context, uids []string) (map[string]*WorkloadInfo, error) {
 	out := map[string]*WorkloadInfo{}
 	if len(uids) == 0 {
@@ -910,9 +929,20 @@ func (c *WorkloadCache) loadBindingWorkloads(ctx context.Context, uids []string)
 		SELECT w.uid, COALESCE(NULLIF(w.root_uid, ''), w.uid), COALESCE(w.parent_uid, ''),
 		       COALESCE(r.name, w.name, ''), COALESCE(r.namespace, w.namespace, ''),
 		       COALESCE(r.user_name, w.user_name, ''), COALESCE(r.infra_type, w.infra_type),
-		       COALESCE(r.kind, w.kind, '')
+		       COALESCE(r.kind, w.kind, ''),
+		       COALESCE(NULLIF(wi.labels->>'primus-safe.workload.id', ''), NULLIF(w.labels->>'primus-safe.workload.id', ''),
+		                CASE WHEN w.origin = 'primus-safe' THEN w.name END, ''),
+		       COALESCE(NULLIF(wi.labels->>'primus-safe.workspace.id', ''), wi.namespace,
+		                NULLIF(w.labels->>'primus-safe.workspace.id', ''), CASE WHEN w.origin = 'primus-safe' THEN w.namespace END, '')
 		FROM workload w
 		LEFT JOIN workload r ON r.uid = NULLIF(w.root_uid, '') AND r.deleted_at IS NULL
+		LEFT JOIN LATERAL (
+			SELECT i.labels, i.namespace
+			FROM workload_instance_reference ref
+			JOIN workload_instances i ON i.infra_type = ref.infra_type AND i.instance_id = ref.instance_id
+			WHERE ref.workload_uid = w.uid AND i.labels ? 'primus-safe.workload.id'
+			ORDER BY i.updated_at DESC LIMIT 1
+		) wi ON TRUE
 		WHERE w.uid = ANY($1) AND w.deleted_at IS NULL
 	`, pq.Array(uids))
 	if err != nil {
@@ -920,14 +950,19 @@ func (c *WorkloadCache) loadBindingWorkloads(ctx context.Context, uids []string)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var uid, root, parent, name, namespace, user, infraType, kind string
-		if err := rows.Scan(&uid, &root, &parent, &name, &namespace, &user, &infraType, &kind); err != nil {
+		var uid, root, parent, name, namespace, user, infraType, kind, safeID, workspace string
+		if err := rows.Scan(&uid, &root, &parent, &name, &namespace, &user, &infraType, &kind, &safeID, &workspace); err != nil {
 			klog.V(2).Infof("WorkloadCache binding workload scan error: %v", err)
 			continue
+		}
+		if safeID == "" {
+			workspace = ""
 		}
 		info := &WorkloadInfo{
 			WorkloadName: name,
 			WorkloadUID:  root,
+			WorkloadID:   safeID,
+			Workspace:    workspace,
 			User:         user,
 			Namespace:    namespace,
 			InfraType:    infraType,
