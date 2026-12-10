@@ -181,9 +181,26 @@ func (r *SyncerReconciler) updateAdminWorkloadByPod(ctx context.Context, clientS
 		// This pod's detail is already current, but the aggregate built from the
 		// whole set may still be behind a lost patch race, and no other writer
 		// rebuilds it. Repair it alone rather than falling into the full status
-		// write, which would rewrite the DB from this snapshot.
-		_, err = r.repairNodeUsage(ctx, adminWorkload)
-		return ctrlruntime.Result{}, err
+		// write, which would rewrite the DB from this snapshot. The stage is repaired the
+		// same way: with status offload, the detail can be in the DB while the write of
+		// the stage it moved to was lost.
+		stageChange, staged := advanceExternalStageByPod(adminWorkload, pod, message)
+		var stagePatch map[string]any
+		if staged {
+			stagePatch = map[string]any{
+				"externalExecution": jobutils.ExternalStagePatch(adminWorkload.Status.ExternalExecution),
+			}
+		}
+		if _, err = r.repairNodeUsage(ctx, adminWorkload); err != nil {
+			return ctrlruntime.Result{}, err
+		}
+		if staged {
+			if err = jobutils.PatchWorkloadStatusFields(ctx, r.Client, adminWorkload, stagePatch); err != nil {
+				return ctrlruntime.Result{}, err
+			}
+			jobutils.ObserveExternalStageChange(adminWorkload, stageChange)
+		}
+		return ctrlruntime.Result{}, nil
 	}
 
 	if isAllPodsAssigned(adminWorkload) {
@@ -727,23 +744,20 @@ func (r *SyncerReconciler) removePodOf(ctx context.Context, clientSets *ClusterC
 	}
 	stageChange, staged := r.releaseExternalStage(ctx, clientSets, adminWorkload)
 	var extraStatusFields map[string]any
-	cleared := false
 	if staged {
 		extraStatusFields = map[string]any{
 			"externalExecution": jobutils.ExternalStagePatch(adminWorkload.Status.ExternalExecution),
 		}
-		cleared = adminWorkload.Status.ExternalExecution.Stage == ""
 	}
 	if id < 0 || (!r.applyPodGone(adminWorkload, id) && !noted) {
 		// A prior attempt may have written the DB (Stopped or dropped the row)
 		// and then lost the etcd CAS. Hydration already shows the pod gone, so
-		// there is no pod field to patch; the aggregate still needs publishing.
+		// there is no pod field to patch; the aggregate still needs publishing,
+		// and so does a stage change: releasing while pods remain, or its removal.
 		if _, err = r.repairNodeUsage(ctx, adminWorkload); err != nil {
 			return err
 		}
-		// Only the removal of the stage is written on its own: it happens once, after the
-		// last pod, and a stage the stored object cannot hold is never removed again.
-		if cleared {
+		if staged {
 			if err = jobutils.PatchWorkloadStatusFields(ctx, r.Client, adminWorkload, extraStatusFields); err != nil {
 				return err
 			}

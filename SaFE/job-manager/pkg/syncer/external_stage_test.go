@@ -328,3 +328,72 @@ func TestRemovePodOfKeepsStageOfLiveWorkload(t *testing.T) {
 	assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "w-native"}, got))
 	assert.Assert(t, got.Status.ExternalExecution == nil)
 }
+
+// A pod whose recorded detail is already current, as after a status write that reached the
+// DB but not the stored object, still moves the stage it was not written with.
+func TestUpdateAdminWorkloadByPodRepairsStageOfCurrentDetail(t *testing.T) {
+	const cluster = "cluster-stage-repair"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	pod := boundPod("pod-1", corev1.PodRunning)
+	started := metav1.NewTime(time.Now().Add(-time.Minute))
+	pod.Status.StartTime = &started
+	w := stagedPodWorkload(cluster, 1, v1.ExternalStageStarting)
+	w.Status.Pods = []v1.WorkloadPod{{
+		PodId: "pod-1", Phase: corev1.PodRunning, AdminNodeName: pod.Spec.NodeName,
+		HostIp: pod.Status.HostIP, StartTime: podStartTime(pod),
+	}}
+	w.Status.Nodes = [][]string{{pod.Spec.NodeName}}
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).Build()
+	r := &SyncerReconciler{Client: cl}
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SyncerReconciler{}), "getAdminWorkloadAndSyncPod",
+		func(_ *SyncerReconciler, ctx context.Context, _ *ClusterClientSets, _ *corev1.Pod, _ *resourceMessage) (*v1.Workload, error) {
+			got := &v1.Workload{}
+			return got, cl.Get(ctx, ctrlclient.ObjectKey{Name: "w-1"}, got)
+		})
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SyncerReconciler{}), "getK8sNode",
+		func(_ *SyncerReconciler, _ context.Context, _ *ClusterClientSets, name string) (*corev1.Node, error) {
+			return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.NodeIdLabel: name}}}, nil
+		})
+
+	for i := 0; i < 2; i++ {
+		_, err := r.updateAdminWorkloadByPod(context.Background(), clientSetsWith(), podObject(t, pod),
+			&resourceMessage{workloadId: "w-1", name: pod.Name, dispatchCount: 1})
+		assert.NilError(t, err)
+	}
+	got := &v1.Workload{}
+	assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "w-1"}, got))
+	assert.Equal(t, got.Status.ExternalExecution.Stage, v1.ExternalStageRunning)
+	assert.Equal(t, len(got.Status.Pods), 1)
+	assert.Equal(t, stageLeft(t, cluster, v1.ExternalStageStarting), uint64(1))
+}
+
+// The delete of a pod of an ended gang whose records have all ended writes releasing while
+// its other pods remain.
+func TestRemovePodOfReleasesGangWithEndedRecords(t *testing.T) {
+	const cluster = "cluster-stage-release-ended"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	w := stagedPodWorkload(cluster, 2, v1.ExternalStageRunning)
+	w.Status.Phase = v1.WorkloadFailed
+	w.Status.Pods = []v1.WorkloadPod{
+		{PodId: "pod-1", Phase: corev1.PodFailed, AdminNodeName: "node-1"},
+		{PodId: "pod-2", Phase: corev1.PodSucceeded, AdminNodeName: "node-2"},
+	}
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).Build()
+	r := &SyncerReconciler{Client: cl}
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	remaining := 1
+	cachedPods(patches, &remaining)
+
+	assert.NilError(t, r.removeWorkloadPod(context.Background(), nil,
+		&resourceMessage{workloadId: "w-1", name: "pod-1", dispatchCount: 1}))
+	got := &v1.Workload{}
+	assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "w-1"}, got))
+	assert.Equal(t, got.Status.ExternalExecution.Stage, v1.ExternalStageReleasing)
+	assert.Equal(t, stageLeft(t, cluster, v1.ExternalStageRunning), uint64(1))
+}
