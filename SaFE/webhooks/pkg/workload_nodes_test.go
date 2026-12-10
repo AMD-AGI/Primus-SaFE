@@ -157,7 +157,7 @@ func TestRejectedNodeUpdateKeepsNoScaleReservation(t *testing.T) {
 	assert.Equal(t, len(v.scaleReserved), 0)
 }
 
-func TestScaleQuotaOrdersTwoBookedWorkloads(t *testing.T) {
+func TestScaleQuotaOfARunningGangCountsLaterBookings(t *testing.T) {
 	qos := &v1.Qos{
 		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
 		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
@@ -171,8 +171,8 @@ func TestScaleQuotaOrdersTwoBookedWorkloads(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(qos, later, mine.DeepCopy()).Build()
 	v := &WorkloadValidator{Client: c}
 
-	grown := scaleQuotaWorkload("mine", "8", true)
+	grown := scaleQuotaWorkload("mine", "5", true)
 	grown.Status.ExternalExecution = booking.DeepCopy()
-	assert.NilError(t, v.validateScaleQuota(context.Background(), grown, mine, true),
-		"a later booking does not count against a booked workload")
+	err := v.validateScaleQuota(context.Background(), grown, mine, true)
+	assert.Assert(t, commonerrors.IsBadRequest(err), "a running gang keeps its request name and still counts later bookings: %v", err)
 }

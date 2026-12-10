@@ -6,6 +6,7 @@
 package workload
 
 import (
+	"fmt"
 	"math"
 	"sort"
 
@@ -17,10 +18,12 @@ import (
 // NodeCount returns how many nodes with the given capacity the pods of a workload take. The pods
 // are packed first fit, largest share of a node first, the way a scheduler sizes a group job.
 // Only the resources the node lists are packed. A workload that requires node spread takes one
-// node per pod. With a positive limit, counting stops at the first count above it.
-// Replicas are packed per resource group rather than one by one, so the work does not grow
-// with the replica count.
+// node per pod. Counting stops at the first count above limit, which must be positive, so the
+// work is bounded by the limit and not by the replica count.
 func NodeCount(workload *v1.Workload, node corev1.ResourceList, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, fmt.Errorf("the node limit must be positive, got %d", limit)
+	}
 	type group struct {
 		request corev1.ResourceList
 		share   float64
@@ -52,7 +55,7 @@ func NodeCount(workload *v1.Workload, node corev1.ResourceList, limit int) (int,
 		}
 		groups = append(groups, g)
 		total += res.Replica
-		if limit > 0 && total > limit {
+		if total > limit {
 			total = limit + 1
 		}
 	}
@@ -72,7 +75,7 @@ func NodeCount(workload *v1.Workload, node corev1.ResourceList, limit int) (int,
 			left -= n
 		}
 		for left > 0 {
-			if limit > 0 && len(free) >= limit {
+			if len(free) >= limit {
 				return limit + 1, nil
 			}
 			room := node.DeepCopy()

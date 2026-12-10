@@ -1283,8 +1283,8 @@ type scaleReservation struct {
 }
 
 // scaleUsage sums the work of the users in the workspace, plus queued work admitted
-// ahead of candidate and work holding a ProvisioningRequest booking. When candidate holds a
-// booking too, queued booked work counts only when it is admitted ahead. A reserved new size
+// ahead of candidate and work holding a ProvisioningRequest booking. When candidate is waiting
+// with a booking too, queued booked work counts only when it is admitted ahead. A reserved new size
 // stands in until the cache shows it.
 // skip is compared separately. Caller holds scaleMu.
 func (v *WorkloadValidator) scaleUsage(ctx context.Context, users []string, workspaceID, skip string, candidate *v1.Workload) (corev1.ResourceList, error) {
@@ -1325,7 +1325,8 @@ func (v *WorkloadValidator) scaleUsage(ctx context.Context, users []string, work
 			covered[name] = true
 		}
 	}
-	candidateBooked := commonworkload.HoldsExternalBooking(candidate)
+	// An admitted gang keeps its request name until it ends, so only a waiting one goes by order.
+	candidateBooked := commonworkload.HoldsExternalBooking(candidate) && !v1.IsWorkloadScheduled(candidate)
 	for i := range held.Items {
 		item := &held.Items[i]
 		booked := commonworkload.HoldsExternalBooking(item)

@@ -47,7 +47,7 @@ func TestNodeCountPacksPods(t *testing.T) {
 		{"no replica", []v1.WorkloadResource{podGroup(0, "200", "8")}, 0},
 	}
 	for _, c := range cases {
-		got, err := NodeCount(groupWorkload(c.groups...), mi355Node(), 0)
+		got, err := NodeCount(groupWorkload(c.groups...), mi355Node(), 1000)
 		assert.NilError(t, err, c.name)
 		assert.Equal(t, got, c.want, c.name)
 	}
@@ -64,7 +64,7 @@ func TestNodeCountDoesNotWalkEveryReplica(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, got, 5)
 	// 31 small pods fill the memory left beside the large one, then 32 fit on each node.
-	got, err = NodeCount(groupWorkload(podGroup(1000, "1", ""), podGroup(1, "100", "8")), mi355Node(), 0)
+	got, err = NodeCount(groupWorkload(podGroup(1000, "1", ""), podGroup(1, "100", "8")), mi355Node(), 1000)
 	assert.NilError(t, err)
 	assert.Equal(t, got, 32)
 }
@@ -72,7 +72,7 @@ func TestNodeCountDoesNotWalkEveryReplica(t *testing.T) {
 func TestNodeCountGivesEachPodItsOwnNodeUnderNodeSpread(t *testing.T) {
 	w := groupWorkload(podGroup(8, "50", "4"))
 	w.Annotations = map[string]string{v1.RequireNodeSpreadAnnotation: v1.TrueStr}
-	got, err := NodeCount(w, mi355Node(), 0)
+	got, err := NodeCount(w, mi355Node(), 1000)
 	assert.NilError(t, err)
 	assert.Equal(t, got, 8)
 	got, err = NodeCount(w, mi355Node(), 4)
@@ -84,13 +84,18 @@ func TestNodeCountIgnoresResourcesTheNodeDoesNotList(t *testing.T) {
 	group := podGroup(2, "100", "4")
 	group.EphemeralStorage = "50Gi"
 	group.RdmaResource = "1"
-	got, err := NodeCount(groupWorkload(group), mi355Node(), 0)
+	got, err := NodeCount(groupWorkload(group), mi355Node(), 1000)
 	assert.NilError(t, err)
 	assert.Equal(t, got, 1)
 }
 
+func TestNodeCountRequiresAPositiveLimit(t *testing.T) {
+	_, err := NodeCount(groupWorkload(podGroup(1, "100", "8")), mi355Node(), 0)
+	assert.Assert(t, err != nil)
+}
+
 func TestNodeCountRejectsABadQuantity(t *testing.T) {
-	_, err := NodeCount(groupWorkload(podGroup(1, "lots", "8")), mi355Node(), 0)
+	_, err := NodeCount(groupWorkload(podGroup(1, "lots", "8")), mi355Node(), 1000)
 	assert.Assert(t, err != nil)
 }
 

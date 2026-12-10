@@ -245,8 +245,8 @@ func TestDispatcherScaleCountsBookedWork(t *testing.T) {
 	cl = ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(qos, booked, running).Build()
 	r = &DispatcherReconciler{Client: cl}
 	clear, err = r.prepareScaleQuota(context.Background(), running)
-	if err != nil || !clear || running.Spec.Resources[0].GPU != "4" {
-		t.Fatalf("a newer booking does not count against a booked workload, clear %v gpu %s err %v", clear, running.Spec.Resources[0].GPU, err)
+	if err != nil || clear || running.Spec.Resources[0].GPU != "1" {
+		t.Fatalf("a running gang keeps its request name and still counts a newer booking, clear %v gpu %s err %v", clear, running.Spec.Resources[0].GPU, err)
 	}
 }
 
