@@ -7,6 +7,8 @@ package resource
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -14,6 +16,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
@@ -169,4 +173,76 @@ func TestGuaranteeDefaultAddonLeavesAHandedOverReleaseAlone(t *testing.T) {
 		require.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: cluster + "-lws"}, &v1.Addon{}),
 			"a default Addon on %s: %s", cluster, why)
 	}
+}
+
+func TestClusterReleasesSkipsOtherClustersAndBadSelectors(t *testing.T) {
+	cluster := testCluster("c1")
+	cluster.Labels = map[string]string{"platform": "true"}
+	lws := v1.SuiteService{Name: "lws", Namespace: "lws-system"}
+	vm := v1.SuiteService{Name: "victoriametrics"}
+	noCluster := &v1.Addon{
+		ObjectMeta: metav1.ObjectMeta{Name: "no-cluster"},
+		Spec:       v1.AddonSpec{AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{ReleaseName: "x", Namespace: "x"}}},
+	}
+	objs := []client.Object{
+		cluster, noCluster,
+		releaseAddon("c2-lws", "c2", "lws-system", "lws", nil),
+		releaseAddon("c1-lws", "c1", "lws-system", "lws", nil),
+		&v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "elsewhere"}, Spec: v1.AddonSuiteSpec{
+			Clusters: v1.SuiteClusterSelector{Names: []string{"c2"}}, Services: []v1.SuiteService{vm}}},
+		&v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "bad-selector"}, Spec: v1.AddonSuiteSpec{
+			Clusters: v1.SuiteClusterSelector{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "platform", Operator: "Bogus", Values: []string{"true"}}}}},
+			Services: []v1.SuiteService{vm}}},
+		&v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "platform"}, Spec: v1.AddonSuiteSpec{
+			Clusters: v1.SuiteClusterSelector{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"platform": "true"}}},
+			Services: []v1.SuiteService{lws}}},
+	}
+	r := newPlaneReconciler(t, objs...)
+	held, err := clusterReleases(context.Background(), r.Client, cluster)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{v1.SuiteRelease("c1", "lws-system", "lws"): "Addon c1-lws"}, held,
+		"only this cluster's Addon holds a release; it keeps it over a suite that would install the same one")
+}
+
+func TestClusterReleasesReportsListErrors(t *testing.T) {
+	template := &v1.AddonTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: "lws.0.8.0", Labels: map[string]string{v1.AddonDefaultLabel: ""}},
+		Spec:       v1.AddonTemplateSpec{Type: v1.AddonTemplateHelm, HelmDefaultNamespace: "lws-system"},
+	}
+	cluster := testCluster("c1")
+	for _, failing := range []client.ObjectList{&v1.AddonList{}, &v1.AddonSuiteList{}} {
+		scheme, err := genMockScheme()
+		require.NoError(t, err)
+		cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(template, cluster).
+			WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if fmt.Sprintf("%T", list) == fmt.Sprintf("%T", failing) {
+						return errors.New("the apiserver is gone")
+					}
+					return c.List(ctx, list, opts...)
+				},
+			}).Build()
+		_, err = clusterReleases(context.Background(), cl, cluster)
+		require.ErrorContains(t, err, "the apiserver is gone", "%T", failing)
+		r := &ClusterReconciler{ClusterBaseReconciler: &ClusterBaseReconciler{Client: cl}}
+		_, err = r.guaranteeDefaultAddon(context.Background(), cluster)
+		require.ErrorContains(t, err, "the apiserver is gone", "a default Addon is not created when its release cannot be checked")
+		require.True(t, apierrors.IsNotFound(cl.Get(context.Background(), client.ObjectKey{Name: "c1-lws"}, &v1.Addon{})))
+	}
+}
+
+func TestApplyGivesASuiteAddonWithoutHelmSourceTheServiceRelease(t *testing.T) {
+	suite := testSuite("c1")
+	suite.Spec.Services[0].Namespace = "pg-system"
+	addon := &v1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "c1.dataplane.postgres"}}
+	st := newSuiteTest(t, suiteCluster("c1"), suite, addon)
+	s := &serviceStep{svc: &suite.Spec.Services[0], template: "dataplane-postgres.1.0.0", values: "a: 1\n", addon: addon, action: actionUpdate}
+	require.NoError(t, st.r.apply(context.Background(), suite, suiteCluster("c1"), s))
+	h := st.addon("c1.dataplane.postgres").Spec.AddonSource.HelmRepository
+	require.NotNil(t, h)
+	require.Equal(t, "postgres", h.ReleaseName)
+	require.Equal(t, "pg-system", h.Namespace)
+	require.Equal(t, "dataplane-postgres.1.0.0", h.Template.Name)
+	require.Equal(t, "a: 1\n", h.Values)
 }
