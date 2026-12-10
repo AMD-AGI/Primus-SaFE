@@ -3096,6 +3096,10 @@ func (in *WorkloadExternalExecution) DeepCopyInto(out *WorkloadExternalExecution
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.StageSince != nil {
+		in, out := &in.StageSince, &out.StageSince
+		*out = (*in).DeepCopy()
+	}
 	return
 }
 

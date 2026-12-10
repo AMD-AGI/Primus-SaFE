@@ -232,6 +232,9 @@ func (r *SchedulerReconciler) Reconcile(ctx context.Context, req ctrlruntime.Req
 	if stillReclaiming {
 		return ctrlruntime.Result{RequeueAfter: externalReleaseRetry}, nil
 	}
+	if r.reconcileExternalStageRelease(ctx, workload) {
+		return ctrlruntime.Result{RequeueAfter: externalStageReleaseRetry}, nil
+	}
 	return ctrlruntime.Result{}, nil
 }
 
@@ -967,18 +970,30 @@ func workloadLeftQueue(w *v1.Workload) bool {
 // writeQueueStatus stores the queue position and wait message already applied to w.
 // On a status conflict it reloads the workload and writes those fields once.
 // queued is false when the latest object has left the queue and was not modified.
-func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Workload) (bool, error) {
+// For a workload of an external workspace the write also records the queued stage
+// when it is not recorded yet.
+func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Workload, external bool) (bool, error) {
 	position := w.Status.QueuePosition
 	message := w.Status.Message
+	var change jobutils.ExternalStageChange
+	staged := false
+	if external {
+		change, staged = enterExternalQueue(w)
+	}
 	fields := func(current *v1.Workload) map[string]any {
-		return map[string]any{
+		f := map[string]any{
 			"queuePosition": current.Status.QueuePosition,
 			"message":       current.Status.Message,
 			"conditions":    current.Status.Conditions,
 		}
+		if staged {
+			f["externalExecution"] = jobutils.ExternalStagePatch(current.Status.ExternalExecution)
+		}
+		return f
 	}
 	err := jobutils.PatchWorkloadStatusFields(ctx, r.Client, w, fields(w))
 	if err == nil {
+		jobutils.ObserveExternalStageChange(w, change)
 		return true, nil
 	}
 	if !apierrors.IsConflict(err) {
@@ -1007,13 +1022,49 @@ func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Worklo
 	if jobutils.SyncAdminSchedulingCondition(w, message) {
 		changed = true
 	}
+	if external {
+		if change, staged = enterExternalQueue(w); staged {
+			changed = true
+		}
+	}
 	if !changed {
 		return true, nil
 	}
 	if err = jobutils.PatchWorkloadStatusFields(ctx, r.Client, w, fields(w)); err != nil {
 		return true, err
 	}
+	jobutils.ObserveExternalStageChange(w, change)
 	return true, nil
+}
+
+// enterExternalQueue records on w that it waits in the SaFE queue, and reports whether
+// the stage changed. A workload back in the queue starts a new dispatch generation, so
+// its stage moves to queued from any other. A workload whose state already belongs to its
+// next dispatch generation has left the queue, as a gang waiting for its
+// ProvisioningRequest, and keeps its stage. A workload not dispatched yet has waited
+// since its creation.
+func enterExternalQueue(w *v1.Workload) (jobutils.ExternalStageChange, bool) {
+	if w.Status.ExternalExecution == nil {
+		w.Status.ExternalExecution = &v1.WorkloadExternalExecution{}
+	}
+	if state := w.Status.ExternalExecution; state.PlacementMode == v1.ExternalPlacementKubeScheduler &&
+		state.DispatchGeneration == int32(v1.GetWorkloadDispatchCnt(w)+1) {
+		return jobutils.ExternalStageChange{}, false
+	}
+	at := time.Now().UTC()
+	if v1.GetWorkloadDispatchCnt(w) == 0 && !w.CreationTimestamp.IsZero() {
+		at = w.CreationTimestamp.Time
+	}
+	return jobutils.AdvanceExternalStage(w.Status.ExternalExecution, v1.ExternalStageQueued, "", at, true)
+}
+
+// lacksExternalQueueStage reports whether enterExternalQueue would change the stage of w,
+// without changing w.
+func lacksExternalQueueStage(w *v1.Workload) bool {
+	probe := *w
+	probe.Status.ExternalExecution = w.Status.ExternalExecution.DeepCopy()
+	_, staged := enterExternalQueue(&probe)
+	return staged
 }
 
 // requeueWorkspace schedules one later pass after a queue-status write is lost.
@@ -1069,8 +1120,13 @@ func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 		if jobutils.SyncAdminSchedulingCondition(workloads[i], reason) {
 			isChanged = true
 		}
+		// A workload queued before its stage was recorded, as one queued across an
+		// upgrade, gets it without waiting for its position or message to change.
+		if !isChanged && v1.IsExternalWorkspace(workspace) && lacksExternalQueueStage(workloads[i]) {
+			isChanged = true
+		}
 		if isChanged {
-			queued, err := r.writeQueueStatus(ctx, workloads[i])
+			queued, err := r.writeQueueStatus(ctx, workloads[i], v1.IsExternalWorkspace(workspace))
 			if err != nil {
 				klog.ErrorS(err, "failed to patch workload status", "name", workloads[i].Name)
 				r.requeueWorkspace(workspace)

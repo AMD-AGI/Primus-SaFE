@@ -145,6 +145,10 @@ func SetupSyncerController(ctx context.Context, mgr manager.Manager) error {
 		if err := mgr.Add(newExternalReconciler(r)); err != nil {
 			return err
 		}
+		if err := jmmetrics.RegisterExternalWorkloadsCollector(
+			jmmetrics.NewExternalWorkloadsCollector(mgr.GetClient(), mgr.Elected())); err != nil {
+			return err
+		}
 	}
 
 	err := ctrlruntime.NewControllerManagedBy(mgr).
