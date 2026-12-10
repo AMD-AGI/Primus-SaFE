@@ -2289,7 +2289,7 @@ func externalStageByPod(workload *v1.Workload, pod *corev1.Pod) (string, string)
 		return v1.ExternalStageReleasing, ""
 	}
 	waiting := pod.Status.Phase == corev1.PodPending && !isPodBound(pod)
-	if waiting || !allExpectedPodsRecorded(workload) || anySiblingAwaitingNode(workload, pod.Name) {
+	if waiting || !stagePodsRecorded(workload) || anySiblingAwaitingNode(workload, pod.Name) {
 		if wait, told := commonworkload.NodeProvisioningWaitOf(pod); told {
 			if wait.Reason == commonworkload.NodeBootstrapping {
 				return v1.ExternalStageNodeBootstrapping, string(wait.Reason)
@@ -2306,6 +2306,22 @@ func externalStageByPod(workload *v1.Workload, pod *corev1.Pod) (string, string)
 		return v1.ExternalStageRunning, ""
 	}
 	return v1.ExternalStageStarting, ""
+}
+
+// stagePodsRecorded says the workload has a record for every pod its stage waits for. The
+// submitter of a RayJob is created only once its cluster is ready, so the stage of a RayJob
+// follows the pods of its cluster: the head and the workers.
+func stagePodsRecorded(workload *v1.Workload) bool {
+	if !commonworkload.IsRayJob(workload) {
+		return allExpectedPodsRecorded(workload)
+	}
+	n := 0
+	for _, p := range workload.Status.Pods {
+		if getRayJobPodSlotKey(p.PodId) != "submitter" {
+			n++
+		}
+	}
+	return n >= commonworkload.GetTotalReplica(workload)
 }
 
 // isAllPodsAssigned checks if all pods in the workload are in Running or Termination phase

@@ -24,6 +24,7 @@ import (
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 )
@@ -396,4 +397,44 @@ func TestRemovePodOfReleasesGangWithEndedRecords(t *testing.T) {
 	assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "w-1"}, got))
 	assert.Equal(t, got.Status.ExternalExecution.Stage, v1.ExternalStageReleasing)
 	assert.Equal(t, stageLeft(t, cluster, v1.ExternalStageRunning), uint64(1))
+}
+
+// The stage of a RayJob follows the pods of its cluster: its submitter is created only once
+// the cluster is ready, so a cluster whose head and workers run is running without it, and
+// a submitter waiting for a node later does not move the workload back.
+func TestExternalStageOfRayJobFollowsClusterPods(t *testing.T) {
+	const (
+		head    = "w-1-raycluster-head-abcde"
+		worker1 = "w-1-raycluster-worker-group-a"
+		worker2 = "w-1-raycluster-worker-group-b"
+	)
+	w := stagedPodWorkload("cluster-a", 1, v1.ExternalStageStarting)
+	w.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.RayJobKind, Version: "v1"}
+	w.Spec.Resources = []v1.WorkloadResource{{}, {Replica: 1}, {Replica: 2}}
+	record := func(name string, phase corev1.PodPhase, node string) v1.WorkloadPod {
+		return v1.WorkloadPod{PodId: name, Phase: phase, AdminNodeName: node}
+	}
+
+	w.Status.Pods = []v1.WorkloadPod{
+		record(head, corev1.PodRunning, "node-1"),
+		record(worker1, corev1.PodRunning, "node-2"),
+		record(worker2, corev1.PodPending, "node-3"),
+	}
+	stage, _ := externalStageByPod(w, boundPod(worker2, corev1.PodPending))
+	assert.Equal(t, stage, v1.ExternalStageStarting)
+
+	w.Status.Pods[2] = record(worker2, corev1.PodRunning, "node-3")
+	stage, _ = externalStageByPod(w, boundPod(worker2, corev1.PodRunning))
+	assert.Equal(t, stage, v1.ExternalStageRunning, "a running cluster without its submitter yet")
+
+	w.Status.Pods[1] = record(worker1, corev1.PodPending, "")
+	stage, _ = externalStageByPod(w, waitingPod(worker1, commonworkload.QueuedAtSite))
+	assert.Equal(t, stage, v1.ExternalStageWaitingNode)
+
+	w.Status.Pods[1] = record(worker1, corev1.PodRunning, "node-2")
+	w.Status.ExternalExecution.Stage = v1.ExternalStageRunning
+	submitter := "w-1-submitter-xyz"
+	w.Status.Pods = append(w.Status.Pods, record(submitter, corev1.PodPending, ""))
+	_, ok := advanceExternalStageByPod(w, waitingPod(submitter, ""), &resourceMessage{dispatchCount: 1})
+	assert.Assert(t, !ok, "a submitter waiting for a node does not move a running RayJob back")
 }
