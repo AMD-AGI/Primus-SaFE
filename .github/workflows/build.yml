@@ -35,7 +35,9 @@ jobs:
         if [[ $GITHUB_REF == refs/tags/* ]]; then
           TAG=${GITHUB_REF#refs/tags/}
           echo "image_version=$TAG" >> $GITHUB_OUTPUT
-          echo "push_date_tag=true" >> $GITHUB_OUTPUT
+          # Tag builds run in another concurrency group than main's, so a tag pushed in the minute of a
+          # merge would share main's date tag. The tag name is unique already.
+          echo "push_date_tag=false" >> $GITHUB_OUTPUT
         elif [[ $GITHUB_REF == refs/heads/main ]]; then
           echo "image_version=latest" >> $GITHUB_OUTPUT
           echo "push_date_tag=true" >> $GITHUB_OUTPUT
@@ -362,9 +364,14 @@ jobs:
             EXTRA_ARGS+=" --build-arg AMD_ANP_PATH=./apps/amd-anp"
           fi
 
+          # Every image also gets its commit as a tag, so a running image can be traced to its source.
+          SHA_TAG="sha-${GITHUB_SHA::12}"
           TAGS="${IMAGE_VERSION}"
           if [[ "${PUSH_DATE_TAG}" == "true" ]]; then
             TAGS+=" ${DATE_TIME}"
+          fi
+          if [[ "${IMAGE_VERSION}" != "${SHA_TAG}" ]]; then
+            TAGS+=" ${SHA_TAG}"
           fi
           TAG_ARGS=""
           for tag in ${TAGS}; do
