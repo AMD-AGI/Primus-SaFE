@@ -2171,6 +2171,11 @@ func (in *PolicyRules) DeepCopyInto(out *PolicyRules) {
 		*out = new(int)
 		**out = **in
 	}
+	if in.WorkloadMaxNodes != nil {
+		in, out := &in.WorkloadMaxNodes, &out.WorkloadMaxNodes
+		*out = new(int)
+		**out = **in
+	}
 	if in.MaxResources != nil {
 		in, out := &in.MaxResources, &out.MaxResources
 		*out = (*in).DeepCopy()

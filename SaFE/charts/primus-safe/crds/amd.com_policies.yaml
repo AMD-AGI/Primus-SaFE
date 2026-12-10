@@ -153,6 +153,11 @@ spec:
                       memory:
                         type: string
                     type: object
+                  workloadMaxNodes:
+                    description: |-
+                      Ceiling of the nodes one workload takes, at least 1. The nodes are counted by packing the
+                      workload's pods onto nodes of the workspace's node flavor.
+                    type: integer
                 type: object
               workloadKinds:
                 description: The workload kinds the rules apply to, e.g. PyTorchJob,

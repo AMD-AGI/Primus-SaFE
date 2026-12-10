@@ -19,6 +19,9 @@ type PolicyRulesApplyConfiguration struct {
 	// Timeout ceiling in seconds, 60 to 2592000. -1 always passes. Accepted once
 	// workload.policy_max_runtime_enable is on.
 	MaxRuntime *int `json:"maxRuntime,omitempty"`
+	// Ceiling of the nodes one workload takes, at least 1. The nodes are counted by packing the
+	// workload's pods onto nodes of the workspace's node flavor.
+	WorkloadMaxNodes *int `json:"workloadMaxNodes,omitempty"`
 	// Ceiling of one user, summed over the user's workloads in the workspace. Each field is a
 	// quantity, or "-1" which always passes.
 	MaxResources *ResourceCapApplyConfiguration `json:"maxResources,omitempty"`
@@ -54,6 +57,14 @@ func (b *PolicyRulesApplyConfiguration) WithIdleTime(value string) *PolicyRulesA
 // If called multiple times, the MaxRuntime field is set to the value of the last call.
 func (b *PolicyRulesApplyConfiguration) WithMaxRuntime(value int) *PolicyRulesApplyConfiguration {
 	b.MaxRuntime = &value
+	return b
+}
+
+// WithWorkloadMaxNodes sets the WorkloadMaxNodes field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the WorkloadMaxNodes field is set to the value of the last call.
+func (b *PolicyRulesApplyConfiguration) WithWorkloadMaxNodes(value int) *PolicyRulesApplyConfiguration {
+	b.WorkloadMaxNodes = &value
 	return b
 }
 

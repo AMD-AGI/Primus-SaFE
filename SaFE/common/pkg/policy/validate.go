@@ -25,6 +25,8 @@ const (
 	MinMaxRuntime  = 60
 	MaxMaxRuntime  = 30 * 24 * 3600
 	MinIdleTime    = time.Minute
+	// MaxWorkloadMaxNodes also bounds the packing work of one admission check.
+	MaxWorkloadMaxNodes = 10000
 )
 
 // ValidateOptions selects what may be used.
@@ -101,6 +103,10 @@ func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
 	if r.MaxRuntime != nil && *r.MaxRuntime != v1.NoLimit && (*r.MaxRuntime < MinMaxRuntime || *r.MaxRuntime > MaxMaxRuntime) {
 		errs = append(errs, fmt.Errorf("spec.rules.maxRuntime: must be between %d and %d seconds, or -1, got %d",
 			MinMaxRuntime, MaxMaxRuntime, *r.MaxRuntime))
+	}
+	if r.WorkloadMaxNodes != nil && (*r.WorkloadMaxNodes < 1 || *r.WorkloadMaxNodes > MaxWorkloadMaxNodes) {
+		errs = append(errs, fmt.Errorf("spec.rules.workloadMaxNodes: must be between 1 and %d, got %d",
+			MaxWorkloadMaxNodes, *r.WorkloadMaxNodes))
 	}
 	if opts.PhaseB {
 		if r.MaxResources != nil {
