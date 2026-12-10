@@ -19,6 +19,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -148,6 +149,36 @@ func (r *SchedulerReconciler) reconcileExternalRelease(ctx context.Context,
 		return true, nil
 	}
 	return false, nil
+}
+
+// externalStageReleaseRetry paces the check of an ended workload whose stage remains while
+// its pods go.
+const externalStageReleaseRetry = time.Minute
+
+// reconcileExternalStageRelease moves the stage of an ended workload to releasing, or removes
+// it, as the pod syncer does on a pod delete. It repairs a stage the syncer left behind, as
+// when pod deletes went unseen while job-manager was down or while the pod cache could not
+// answer. It reports whether to check again later: while the stage remains.
+func (r *SchedulerReconciler) reconcileExternalStageRelease(ctx context.Context, workload *v1.Workload) bool {
+	state := workload.Status.ExternalExecution
+	if state == nil || state.PlacementMode != v1.ExternalPlacementKubeScheduler || state.Stage == "" ||
+		!workload.IsEnd() || r.clusterClientSets == nil {
+		return false
+	}
+	clientSets, err := syncer.GetClusterClientSets(r.clusterClientSets, v1.GetClusterId(workload))
+	if err != nil {
+		klog.V(2).InfoS("cannot read the pods of an ended workload yet", "workload", workload.Name, "err", err)
+		return true
+	}
+	change, staged := syncer.ReleaseExternalStage(ctx, r.Client, clientSets, workload)
+	if staged {
+		if err = jobutils.PatchWorkloadStatusFields(ctx, r.Client, workload,
+			map[string]any{"externalExecution": jobutils.ExternalStagePatch(state)}); err != nil {
+			return true
+		}
+		jobutils.ObserveExternalStageChange(workload, change)
+	}
+	return state.Stage != ""
 }
 
 // patchExternalState writes the bookkeeping back to the workload status.

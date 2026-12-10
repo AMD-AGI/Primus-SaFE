@@ -801,6 +801,14 @@ func (r *SyncerReconciler) writeExternalStageRelease(ctx context.Context, client
 	return err
 }
 
+// ReleaseExternalStage is releaseExternalStage for the scheduler, which repairs the stage of
+// an ended workload whose pod deletes this syncer did not see. It reads the pods through cli
+// and clientSets only.
+func ReleaseExternalStage(ctx context.Context, cli ctrlclient.Client, clientSets *ClusterClientSets,
+	adminWorkload *v1.Workload) (jobutils.ExternalStageChange, bool) {
+	return (&SyncerReconciler{Client: cli}).releaseExternalStage(ctx, clientSets, adminWorkload)
+}
+
 // releaseExternalStage moves a workload on the external path that has ended, or is being
 // deleted, to releasing while pods of it remain, as livePodNames finds them, and removes its
 // stage once none remains. It reports whether the stage changed; nothing changes when it

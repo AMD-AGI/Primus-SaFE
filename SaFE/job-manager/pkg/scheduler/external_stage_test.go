@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
@@ -22,12 +23,15 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	ctrlruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -772,5 +776,58 @@ func TestPatchExternalStateRetryKeepsNewerStage(t *testing.T) {
 	state := storedState(t, cli, w.Name)
 	if state.DispatchGeneration != 0 || state.Stage != v1.ExternalStageReleasing {
 		t.Fatalf("state = %+v, want generation cleared and releasing kept", state)
+	}
+}
+
+// The scheduler repairs the stage of an ended workload that the pod syncer left: it is
+// checked again while pods remain, and removed once none does.
+func TestReconcileReleasesStageOfEndedWorkload(t *testing.T) {
+	const cluster = "cluster-stage-repair"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	w := gpuWorkload()
+	v1.SetLabel(w, v1.ClusterIdLabel, cluster)
+	w.Status.Phase = v1.WorkloadSucceeded
+	since := metav1.NewTime(time.Now().Add(-10 * time.Minute))
+	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode: v1.ExternalPlacementKubeScheduler,
+		Stage:         v1.ExternalStageReleasing, StageSince: &since,
+	}
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).WithStatusSubresource(w).WithObjects(w).
+		WithIndex(&v1.Workload{}, dependentIndex, func(client.Object) []string { return nil }).Build()
+	r := &SchedulerReconciler{Client: cli, clusterClientSets: commonutils.NewObjectManager(),
+		KeyedController: testSchedulerQueue(t)}
+	remaining := 1
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyFunc(syncer.GetClusterClientSets, func(*commonutils.ObjectManager, string) (*syncer.ClusterClientSets, error) {
+		return &syncer.ClusterClientSets{}, nil
+	})
+	patches.ApplyFunc(syncer.ReleaseExternalStage, func(_ context.Context, _ client.Client, _ *syncer.ClusterClientSets,
+		w *v1.Workload) (jobutils.ExternalStageChange, bool) {
+		if remaining > 0 {
+			return jobutils.AdvanceExternalStage(w.Status.ExternalExecution, v1.ExternalStageReleasing, "", time.Now(), false)
+		}
+		return jobutils.ClearExternalStage(w.Status.ExternalExecution, time.Now())
+	})
+	request := ctrlruntime.Request{NamespacedName: client.ObjectKey{Name: w.Name}}
+
+	result, err := r.Reconcile(context.Background(), request)
+	if err != nil || result.RequeueAfter != externalStageReleaseRetry {
+		t.Fatalf("with a pod left: result=%+v err=%v, want a later check", result, err)
+	}
+	if state := storedState(t, cli, w.Name); state.Stage != v1.ExternalStageReleasing {
+		t.Fatalf("stage = %q, want releasing", state.Stage)
+	}
+
+	remaining = 0
+	result, err = r.Reconcile(context.Background(), request)
+	if err != nil || result.RequeueAfter != 0 {
+		t.Fatalf("with no pod left: result=%+v err=%v", result, err)
+	}
+	if state := storedState(t, cli, w.Name); state.Stage != "" {
+		t.Fatalf("stage = %q, want it removed", state.Stage)
+	}
+	if n, _ := stageObservations(t, cluster, w.Spec.Workspace, v1.ExternalStageReleasing); n != 1 {
+		t.Fatalf("releasing observed %d times, want 1", n)
 	}
 }

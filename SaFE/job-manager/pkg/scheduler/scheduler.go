@@ -232,6 +232,9 @@ func (r *SchedulerReconciler) Reconcile(ctx context.Context, req ctrlruntime.Req
 	if stillReclaiming {
 		return ctrlruntime.Result{RequeueAfter: externalReleaseRetry}, nil
 	}
+	if r.reconcileExternalStageRelease(ctx, workload) {
+		return ctrlruntime.Result{RequeueAfter: externalStageReleaseRetry}, nil
+	}
 	return ctrlruntime.Result{}, nil
 }
 
