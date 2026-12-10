@@ -105,8 +105,10 @@ func (r *SchedulerReconciler) ensureExternalSchedulerState(ctx context.Context,
 // leaveExternalQueue sets on state, the bookkeeping of a new dispatch generation, the
 // stage the workload enters on leaving the SaFE queue: provisioning for a gang that
 // waits for its ProvisioningRequest, otherwise waiting_node, as the dispatcher
-// creates its pods next. A new generation starts its stages again. A first dispatch
-// whose queue wait was not recorded is taken to have waited from its creation.
+// creates its pods next. A new generation starts its stages again, also from a stage of
+// the same name left by a redispatch that was admitted before its queue wait was written.
+// A first dispatch whose queue wait was not recorded is taken to have waited from its
+// creation.
 func leaveExternalQueue(workload *v1.Workload, current, state *v1.WorkloadExternalExecution) jobutils.ExternalStageChange {
 	jobutils.CopyExternalStage(state, current)
 	if state.Stage == "" && v1.GetWorkloadDispatchCnt(workload) == 0 {
@@ -116,8 +118,7 @@ func leaveExternalQueue(workload *v1.Workload, current, state *v1.WorkloadExtern
 	if commonworkload.IsExternalRDMAGang(workload) {
 		next = v1.ExternalStageProvisioning
 	}
-	change, _ := jobutils.AdvanceExternalStage(state, next, "", time.Now().UTC(), true)
-	return change
+	return jobutils.RestartExternalStage(state, next, "", time.Now().UTC())
 }
 
 // ensureExternalProvisioning creates PodTemplate + ProvisioningRequest and admits once
@@ -136,6 +137,11 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	ptName := externalPodTemplateName(workload, state.DispatchGeneration, attempt)
 	if state.ProvisioningRequest != prName || state.ProvisioningAttempt != attempt {
 		updated := state.DeepCopy()
+		// The condition of an earlier request is not this one's: kept, a first outcome
+		// equal to it would be taken as already recorded and not counted.
+		if state.ProvisioningRequest != prName {
+			updated.ProvisioningCondition = ""
+		}
 		updated.ProvisioningRequest = prName
 		updated.ProvisioningAttempt = attempt
 		if err := r.patchExternalState(ctx, workload, updated); err != nil {
@@ -179,15 +185,18 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 			jobutils.AdvanceExternalStage(updated, v1.ExternalStageProvisioning, outcome.waitReason,
 				time.Now().UTC(), false)
 		}
+		// The outcome is acted on only once it is recorded: a rebuild carries the
+		// condition forward and an admission ends the passes over the request, so an
+		// outcome acted on before its write would never be counted.
 		if patchErr := r.patchExternalState(ctx, workload, updated); patchErr != nil {
 			klog.ErrorS(patchErr, "failed to record PR condition", "workload", workload.Name)
-		} else {
-			state = updated
-			// The condition is recorded once per change, so each outcome of a request
-			// is counted once.
-			jmmetrics.IncExternalProvisioning(v1.GetClusterId(workload), workload.Spec.Workspace, outcome.result)
-			jobutils.ObserveExternalStageChange(workload, change)
+			return false, "", patchErr
 		}
+		state = updated
+		// The condition is recorded once per change, so each outcome of a request
+		// is counted once.
+		jmmetrics.IncExternalProvisioning(v1.GetClusterId(workload), workload.Spec.Workspace, outcome.result)
+		jobutils.ObserveExternalStageChange(workload, change)
 	}
 
 	switch outcome.action {

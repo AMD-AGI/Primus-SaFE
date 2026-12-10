@@ -154,13 +154,17 @@ type stageGang struct {
 	r   *SchedulerReconciler
 }
 
-func newStageGang(t *testing.T, cluster string) *stageGang {
+func newStageGang(t *testing.T, cluster string, funcs ...interceptor.Funcs) *stageGang {
 	w := gangWorkload()
 	w.UID = types.UID("gang-" + cluster)
 	w.Spec.Workspace = "team-a"
 	w.Spec.Images = []string{"registry.example.invalid/app:v1"}
 	v1.SetLabel(w, v1.ClusterIdLabel, cluster)
-	cli := fake.NewClientBuilder().WithScheme(stageScheme()).WithStatusSubresource(w).WithObjects(w).Build()
+	builder := fake.NewClientBuilder().WithScheme(stageScheme()).WithStatusSubresource(w).WithObjects(w)
+	if len(funcs) > 0 {
+		builder = builder.WithInterceptorFuncs(funcs[0])
+	}
+	cli := builder.Build()
 	dyn := stageDynamic()
 	return &stageGang{w: w, ws: &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}, cli: cli, dyn: dyn,
 		r: &SchedulerReconciler{Client: cli, dataPlaneDynamicOverride: dyn}}
@@ -267,6 +271,159 @@ func TestGangRebuildOutcomesCountedOncePerRequest(t *testing.T) {
 			t.Fatalf("%s = %v, want one per request (2)", c.result, got)
 		}
 		jmmetrics.DeleteClusterSeries(cluster)
+	}
+}
+
+// A redispatch admitted before its queue wait was written starts its stage again, also
+// when the earlier dispatch left the workload in the stage it enters.
+func TestAdmitRedispatchRestartsStageOfSameName(t *testing.T) {
+	const cluster = "cluster-stage-restart"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	w := gpuWorkload()
+	v1.SetLabel(w, v1.ClusterIdLabel, cluster)
+	v1.SetLabel(w, v1.WorkloadDispatchCntLabel, "1")
+	since := metav1.NewTime(time.Now().Add(-20 * time.Minute))
+	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode:      v1.ExternalPlacementKubeScheduler,
+		DispatchGeneration: 1,
+		Stage:              v1.ExternalStageWaitingNode,
+		StageSince:         &since,
+		StageReason:        "QueuedAtSite",
+	}
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).WithStatusSubresource(w).WithObjects(w).Build()
+	r := &SchedulerReconciler{Client: cli, dataPlaneDynamicOverride: stageDynamic()}
+
+	if _, err := r.ensureExternalSchedulerState(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	state := storedState(t, cli, w.Name)
+	if state.DispatchGeneration != 2 || state.Stage != v1.ExternalStageWaitingNode || state.StageReason != "" ||
+		state.StageSince == nil || time.Since(state.StageSince.Time) > time.Minute {
+		t.Fatalf("state = %+v, want generation 2 in waiting_node from now", state)
+	}
+	if n, sum := stageObservations(t, cluster, w.Spec.Workspace, v1.ExternalStageWaitingNode); n != 1 || sum < 1190 {
+		t.Fatalf("waiting_node observations = %d (%vs), want one of about twenty minutes", n, sum)
+	}
+}
+
+// failStatusPatches makes the next n status writes fail as an unreachable API server would.
+func failStatusPatches(n *int) interceptor.Funcs {
+	return interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+			patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if *n > 0 {
+				*n--
+				return apierrors.NewServiceUnavailable("unavailable")
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	}
+}
+
+// An outcome whose write fails is not acted on: the pass fails, and the next one records
+// and counts it before the gang is admitted or its request rebuilt.
+func TestGangOutcomeActedOnOnlyOnceRecorded(t *testing.T) {
+	for _, c := range []struct {
+		condition, status, result string
+	}{
+		{"Provisioned", "True", jmmetrics.ProvisioningProvisioned},
+		{"BookingExpired", "True", jmmetrics.ProvisioningBookingExpired},
+	} {
+		cluster := "cluster-stage-lost-" + c.result
+		failures := 0
+		g := newStageGang(t, cluster, failStatusPatches(&failures))
+		_, state := g.admit(t)
+		first := state.ProvisioningRequest
+		setPRConditions(t, g.dyn, "team-a", first,
+			map[string]interface{}{"type": c.condition, "status": c.status, "reason": "Done"})
+
+		failures = 1
+		stored := &v1.Workload{}
+		if err := g.cli.Get(context.Background(), client.ObjectKey{Name: g.w.Name}, stored); err != nil {
+			t.Fatal(err)
+		}
+		if ok, _, err := g.r.admitExternalViaScheduler(context.Background(), stored, g.ws); err == nil || ok {
+			t.Fatalf("%s: a pass whose outcome was not recorded returned ok=%v err=%v", c.condition, ok, err)
+		}
+		if state = storedState(t, g.cli, g.w.Name); state.ProvisioningRequest != first {
+			t.Fatalf("%s: request acted on before its outcome was recorded: %+v", c.condition, state)
+		}
+
+		ok, state := g.admit(t)
+		if got := provisioned(cluster, c.result); got != 1 {
+			t.Fatalf("%s: %s = %v, want 1", c.condition, c.result, got)
+		}
+		if c.result == jmmetrics.ProvisioningProvisioned && (!ok || state.Stage != v1.ExternalStageWaitingNode) {
+			t.Fatalf("admitted pass: ok=%v state=%+v, want waiting_node", ok, state)
+		}
+		jmmetrics.DeleteClusterSeries(cluster)
+	}
+}
+
+// A rebuilt request whose first observed outcome equals the earlier request's is counted:
+// the earlier request's condition is not taken as this one's.
+func TestGangRebuildCountsSameFirstOutcome(t *testing.T) {
+	const cluster = "cluster-stage-same-outcome"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	g := newStageGang(t, cluster)
+	_, state := g.admit(t)
+	expired := map[string]interface{}{"type": "BookingExpired", "status": "True", "reason": "Lost"}
+	setPRConditions(t, g.dyn, "team-a", state.ProvisioningRequest, expired)
+	g.admit(t)
+	state = storedState(t, g.cli, g.w.Name)
+	if state.ProvisioningAttempt != 2 || state.ProvisioningCondition == "" {
+		t.Fatalf("state after rebuild = %+v", state)
+	}
+
+	// The next request already reports the same outcome when it is first read.
+	next, err := externalProvisioningRequestName(g.w, state.DispatchGeneration, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := buildProvisioningRequest("team-a", next, "pt", 2, g.w.Name, "")
+	_ = unstructured.SetNestedSlice(pr.Object, []interface{}{expired}, "status", "conditions")
+	if _, err = g.dyn.Resource(provisioningRequestGVR).Namespace("team-a").Create(context.Background(), pr, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	g.admit(t)
+	if got := provisioned(cluster, jmmetrics.ProvisioningBookingExpired); got != 2 {
+		t.Fatalf("booking_expired = %v, want one per request (2)", got)
+	}
+}
+
+// A gang waiting for its ProvisioningRequest is not in the SaFE queue any more: the queue
+// status written for its wait keeps its stage.
+func TestUpdateUnScheduledKeepsStageOfNextGeneration(t *testing.T) {
+	const cluster = "cluster-stage-waiting-pr"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	g := newStageGang(t, cluster)
+	_, state := g.admit(t)
+	if state.Stage != v1.ExternalStageProvisioning {
+		t.Fatalf("stage = %+v, want provisioning", state)
+	}
+	stored := &v1.Workload{}
+	if err := g.cli.Get(context.Background(), client.ObjectKey{Name: g.w.Name}, stored); err != nil {
+		t.Fatal(err)
+	}
+	external := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "team-a",
+		Labels: map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}}}
+	external.Spec.Cluster = cluster
+	g.r.updateUnScheduled(context.Background(), []*v1.Workload{stored},
+		map[string]string{stored.Name: ExternalWaitingPRReason}, external)
+
+	after := storedState(t, g.cli, g.w.Name)
+	if after.Stage != v1.ExternalStageProvisioning || !after.StageSince.Equal(state.StageSince) {
+		t.Fatalf("stage after the queue write = %+v, want provisioning kept", after)
+	}
+	if n, _ := stageObservations(t, cluster, "team-a", v1.ExternalStageProvisioning); n != 0 {
+		t.Fatalf("provisioning observed %d times, want 0", n)
+	}
+	got := &v1.Workload{}
+	if err := g.cli.Get(context.Background(), client.ObjectKey{Name: g.w.Name}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Message != ExternalWaitingPRReason {
+		t.Fatalf("message = %q, want the queue status written", got.Status.Message)
 	}
 }
 

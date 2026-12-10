@@ -1036,11 +1036,17 @@ func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Worklo
 
 // enterExternalQueue records on w that it waits in the SaFE queue, and reports whether
 // the stage changed. A workload back in the queue starts a new dispatch generation, so
-// its stage moves to queued from any other. A workload not dispatched yet has waited
+// its stage moves to queued from any other. A workload whose state already belongs to its
+// next dispatch generation has left the queue, as a gang waiting for its
+// ProvisioningRequest, and keeps its stage. A workload not dispatched yet has waited
 // since its creation.
 func enterExternalQueue(w *v1.Workload) (jobutils.ExternalStageChange, bool) {
 	if w.Status.ExternalExecution == nil {
 		w.Status.ExternalExecution = &v1.WorkloadExternalExecution{}
+	}
+	if state := w.Status.ExternalExecution; state.PlacementMode == v1.ExternalPlacementKubeScheduler &&
+		state.DispatchGeneration == int32(v1.GetWorkloadDispatchCnt(w)+1) {
+		return jobutils.ExternalStageChange{}, false
 	}
 	at := time.Now().UTC()
 	if v1.GetWorkloadDispatchCnt(w) == 0 && !w.CreationTimestamp.IsZero() {

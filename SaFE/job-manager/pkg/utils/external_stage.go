@@ -51,6 +51,21 @@ func AdvanceExternalStage(state *v1.WorkloadExternalExecution, stage, reason str
 	return change, true
 }
 
+// RestartExternalStage leaves the recorded stage and enters stage at, even when the two
+// have the same name, for a workload that starts a new dispatch generation.
+func RestartExternalStage(state *v1.WorkloadExternalExecution, stage, reason string,
+	at time.Time) ExternalStageChange {
+	if state == nil || v1.ExternalStageRank(stage) == 0 {
+		return ExternalStageChange{}
+	}
+	change := leaveExternalStage(state, at)
+	since := metav1.NewTime(at)
+	state.Stage = stage
+	state.StageSince = &since
+	state.StageReason = reason
+	return change
+}
+
 // ClearExternalStage removes the stage of a workload that has left the last one, and
 // reports whether there was one to remove.
 func ClearExternalStage(state *v1.WorkloadExternalExecution, at time.Time) (ExternalStageChange, bool) {

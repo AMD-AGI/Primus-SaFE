@@ -93,6 +93,20 @@ func TestAdvanceExternalStageFromObjectWithoutStage(t *testing.T) {
 	assert.Equal(t, change, ExternalStageChange{})
 }
 
+func TestRestartExternalStageLeavesStageOfSameName(t *testing.T) {
+	since := metav1.NewTime(stageT0)
+	state := &v1.WorkloadExternalExecution{Stage: v1.ExternalStageWaitingNode, StageSince: &since, StageReason: "QueuedAtSite"}
+	change := RestartExternalStage(state, v1.ExternalStageWaitingNode, "", stageT0.Add(time.Hour))
+	assert.Equal(t, change, ExternalStageChange{Left: v1.ExternalStageWaitingNode, Spent: time.Hour})
+	assert.Equal(t, state.Stage, v1.ExternalStageWaitingNode)
+	assert.Assert(t, state.StageSince.Time.Equal(stageT0.Add(time.Hour)))
+	assert.Equal(t, state.StageReason, "")
+
+	assert.Equal(t, RestartExternalStage(state, "unknown-stage", "", stageT0), ExternalStageChange{})
+	assert.Equal(t, RestartExternalStage(nil, v1.ExternalStageQueued, "", stageT0), ExternalStageChange{})
+	assert.Equal(t, state.Stage, v1.ExternalStageWaitingNode)
+}
+
 func TestClearExternalStage(t *testing.T) {
 	_, ok := ClearExternalStage(&v1.WorkloadExternalExecution{}, stageT0)
 	assert.Assert(t, !ok)
