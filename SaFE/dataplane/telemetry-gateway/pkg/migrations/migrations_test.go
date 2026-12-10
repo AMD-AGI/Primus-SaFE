@@ -93,6 +93,11 @@ func TestApplyBuildsTheRobustSchemaOnceAndIsANoOpAfterwards(t *testing.T) {
 			t.Errorf("table %s missing", table)
 		}
 	}
+	var containers string
+	if err := db.QueryRow(`SELECT data_type FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'workload_instances' AND column_name = 'containers'`).Scan(&containers); err != nil || containers != "jsonb" {
+		t.Errorf("workload_instances.containers = %q, %v; want jsonb", containers, err)
+	}
 }
 
 func TestApplyRunsOnlyMigrationsNewerThanTheDatabase(t *testing.T) {

@@ -101,7 +101,49 @@ type Instance struct {
 	ExitCode    *int32
 	Labels      map[string]string
 	Annotations map[string]string
+	// Containers is every container of the Pod spec, in spec order.
+	Containers []Container
 }
+
+// Container is one container of a Pod as workload_instances.containers keeps it. A field
+// Kubernetes does not report is left out, so the stored value is kept (see upsertInstanceSQL).
+type Container struct {
+	Name         string `json:"name"`
+	Image        string `json:"image,omitempty"`
+	RestartCount int32  `json:"restart_count,omitempty"`
+	// Current is the container's state now; nil before the kubelet reports it.
+	Current *ContainerState `json:"current,omitempty"`
+	// LastTermination is how the previous run of a restarted container ended.
+	LastTermination *Termination `json:"last_termination,omitempty"`
+}
+
+// ContainerState is a container's state: waiting (Reason and Message), running (StartedAt) or
+// terminated (all but Reason may be set).
+type ContainerState struct {
+	State      string     `json:"state"`
+	Reason     string     `json:"reason,omitempty"`
+	Message    string     `json:"message,omitempty"`
+	ExitCode   *int32     `json:"exit_code,omitempty"`
+	Signal     *int32     `json:"signal,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// Termination is how a container run ended. Signal is set only when the kubelet reports one.
+type Termination struct {
+	ExitCode   int32      `json:"exit_code"`
+	Signal     *int32     `json:"signal,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// Container states.
+const (
+	ContainerWaiting    = "waiting"
+	ContainerRunning    = "running"
+	ContainerTerminated = "terminated"
+)
 
 // Live reports whether the instance holds its node: running or pending.
 func (i Instance) Live() bool {
@@ -171,8 +213,77 @@ func Derive(pod *corev1.Pod, chain Chain, gpuResource string, now time.Time) Der
 		inst.Labels, inst.Annotations = chain.Owners[n-1].Labels, chain.Owners[n-1].Annotations
 	}
 	inst.Labels = withIdentityLabels(inst.Labels, pod.Labels)
+	inst.Containers = podContainers(pod)
 
 	return Derived{Workload: wl, Owners: chain.Owners, Instance: inst}
+}
+
+// podContainers is every container of the Pod spec with its reported status, in spec order.
+func podContainers(pod *corev1.Pod) []Container {
+	statuses := make(map[string]*corev1.ContainerStatus, len(pod.Status.ContainerStatuses))
+	for i := range pod.Status.ContainerStatuses {
+		statuses[pod.Status.ContainerStatuses[i].Name] = &pod.Status.ContainerStatuses[i]
+	}
+	var out []Container
+	for _, c := range pod.Spec.Containers {
+		ct := Container{Name: c.Name, Image: c.Image}
+		if cs := statuses[c.Name]; cs != nil {
+			if ct.Image == "" {
+				ct.Image = cs.Image
+			}
+			ct.RestartCount = cs.RestartCount
+			ct.Current = containerState(cs.State)
+			if t := cs.LastTerminationState.Terminated; t != nil {
+				ct.LastTermination = &Termination{
+					ExitCode:   t.ExitCode,
+					Signal:     nonZero(t.Signal),
+					Reason:     t.Reason,
+					StartedAt:  timePtr(t.StartedAt),
+					FinishedAt: timePtr(t.FinishedAt),
+				}
+			}
+		}
+		out = append(out, ct)
+	}
+	return out
+}
+
+// containerState is s as stored, nil when the kubelet reports no state.
+func containerState(s corev1.ContainerState) *ContainerState {
+	switch {
+	case s.Terminated != nil:
+		t := s.Terminated
+		code := t.ExitCode
+		return &ContainerState{
+			State:      ContainerTerminated,
+			Reason:     t.Reason,
+			Message:    t.Message,
+			ExitCode:   &code,
+			Signal:     nonZero(t.Signal),
+			StartedAt:  timePtr(t.StartedAt),
+			FinishedAt: timePtr(t.FinishedAt),
+		}
+	case s.Running != nil:
+		return &ContainerState{State: ContainerRunning, StartedAt: timePtr(s.Running.StartedAt)}
+	case s.Waiting != nil:
+		return &ContainerState{State: ContainerWaiting, Reason: s.Waiting.Reason, Message: s.Waiting.Message}
+	}
+	return nil
+}
+
+func nonZero(v int32) *int32 {
+	if v == 0 {
+		return nil
+	}
+	return &v
+}
+
+func timePtr(t metav1.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	u := t.UTC()
+	return &u
 }
 
 // withIdentityLabels is labels with the Pod's workload id and uid labels where

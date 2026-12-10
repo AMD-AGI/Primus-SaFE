@@ -94,15 +94,19 @@ const upsertOwnerSQL = `
 // kind the top owner's kind, parent_id the immediate owner's uid, labels and
 // annotations the top owner's. state is always the Pod's; an empty or NULL
 // value never overwrites a stored one; created_at is the Pod's creation time
-// and is written only with the row.
+// and is written only with the row. containers is merged by container name:
+// each key the Pod reports replaces the stored one, a key it leaves out (an
+// unreported state, no last termination) keeps the stored one, and a container
+// it no longer reports is kept after the reported ones.
 const upsertInstanceSQL = `
 	INSERT INTO workload_instances (
 		instance_id, infra_type, name, namespace, kind, parent_id, user_name, image,
 		state, nodes, gpu_allocated, command, start_time, end_time, exit_code,
-		labels, annotations, ip, created_at, updated_at
+		labels, annotations, ip, created_at, containers, updated_at
 	) VALUES ($1, 'kubernetes', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-		COALESCE($18, NOW()), NOW())
+		COALESCE($18, NOW()), $19, NOW())
 	ON CONFLICT (infra_type, instance_id) DO UPDATE SET
+		containers    = CASE WHEN EXCLUDED.containers IS NULL OR workload_instances.containers IS NULL THEN COALESCE(EXCLUDED.containers, workload_instances.containers) ELSE (SELECT jsonb_agg(COALESCE(o.c, '{}'::jsonb) || COALESCE(n.c, '{}'::jsonb) ORDER BY n.i NULLS LAST, o.i) FROM jsonb_array_elements(EXCLUDED.containers) WITH ORDINALITY AS n(c, i) FULL JOIN jsonb_array_elements(workload_instances.containers) WITH ORDINALITY AS o(c, i) ON n.c->>'name' = o.c->>'name') END,
 		name          = COALESCE(NULLIF(EXCLUDED.name, ''), workload_instances.name),
 		namespace     = COALESCE(EXCLUDED.namespace, workload_instances.namespace),
 		kind          = COALESCE(EXCLUDED.kind, workload_instances.kind),
@@ -206,7 +210,7 @@ func (s *Store) Write(ctx context.Context, d *Derived) ([]AncestorRow, error) {
 	if _, err := tx.ExecContext(ctx, upsertInstanceSQL, in.UID, in.Name, nullString(in.Namespace), nullString(in.Kind),
 		nullString(in.ParentID), nullString(in.User), nullString(in.Image), in.State, nullString(in.Node), in.GPUs,
 		nullString(in.Command), in.StartTime, in.EndTime, nullInt32(in.ExitCode), jsonOrNil(in.Labels),
-		jsonOrNil(in.Annotations), nullString(in.IP), nullTime(in.CreatedAt)); err != nil {
+		jsonOrNil(in.Annotations), nullString(in.IP), nullTime(in.CreatedAt), containersJSON(in.Containers)); err != nil {
 		return nil, fmt.Errorf("upsert instance %s: %w", in.UID, err)
 	}
 	if len(refs) > 0 {
@@ -262,6 +266,19 @@ func jsonOrNil(m map[string]string) interface{} {
 		return nil
 	}
 	b, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return string(b)
+}
+
+// containersJSON is cs as workload_instances.containers keeps it, NULL when
+// the Pod has no containers.
+func containersJSON(cs []Container) interface{} {
+	if len(cs) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(cs)
 	if err != nil {
 		return nil
 	}

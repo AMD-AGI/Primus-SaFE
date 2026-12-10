@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/internal/dbtest"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/cache"
 )
@@ -165,6 +168,82 @@ func TestThePodWinsAndThePushFills(t *testing.T) {
 	}
 	if fromEvent := d.Info(chain); fromEvent.WorkloadUID != info.WorkloadUID || fromEvent.WorkloadName != info.WorkloadName {
 		t.Errorf("the event's info %+v differs from the database's %+v", fromEvent, info)
+	}
+}
+
+func readContainers(t *testing.T, db *sql.DB, podUID string) string {
+	t.Helper()
+	var s sql.NullString
+	if err := db.QueryRow(`SELECT containers::text FROM workload_instances WHERE infra_type = 'kubernetes' AND instance_id = $1`, podUID).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s.String
+}
+
+func containersAs(t *testing.T, db *sql.DB, cs []Container) string {
+	t.Helper()
+	var s string
+	if err := db.QueryRow(`SELECT $1::jsonb::text`, string(mustJSON(t, cs))).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// The containers a Pod reports replace what is stored key by key: a state the
+// kubelet has not reported, a last termination the status no longer carries and
+// a container the Pod no longer lists keep what was recorded.
+func TestTheContainersOfAnInstanceAreNeverErasedByLess(t *testing.T) {
+	db := dbtest.Open(t)
+	ctx := context.Background()
+	s := NewStore(db)
+	write := func(pod *corev1.Pod) {
+		t.Helper()
+		d := Derive(pod, pytorchChain(), tGPU, now)
+		if _, err := s.Write(ctx, &d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	running, prevStart, prevEnd := t0.Add(30*time.Minute), t0.Add(2*time.Minute), t0.Add(29*time.Minute)
+	pod := safePod()
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{Name: "sidecar", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(prevStart)}}},
+		{Name: "pytorch", RestartCount: 1,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(running)}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				ExitCode: 137, Reason: "OOMKilled", StartedAt: metav1.NewTime(prevStart), FinishedAt: metav1.NewTime(prevEnd)}}},
+	}
+	write(pod)
+	first := Derive(pod, pytorchChain(), tGPU, now).Instance.Containers
+	if got, want := readContainers(t, db, "pod-1"), containersAs(t, db, first); got != want {
+		t.Fatalf("containers = %s\nwant %s", got, want)
+	}
+
+	// A status without containers leaves them as they were.
+	pod.Status.ContainerStatuses = nil
+	write(pod)
+	if got, want := readContainers(t, db, "pod-1"), containersAs(t, db, first); got != want {
+		t.Errorf("after an empty status = %s\nwant %s", got, want)
+	}
+
+	// The main container ends: its state now replaces the stored one as a whole
+	// (no started_at of the running state is left behind), its last termination
+	// stays although the status no longer carries one, and the sidecar, which the
+	// Pod no longer lists, is kept after it.
+	ended := t0.Add(50 * time.Minute)
+	pod.Spec.Containers = pod.Spec.Containers[1:]
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "pytorch", RestartCount: 1,
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error",
+			StartedAt: metav1.NewTime(running), FinishedAt: metav1.NewTime(ended)}}}}
+	write(pod)
+	one := int32(1)
+	want := []Container{
+		{Name: "pytorch", Image: "train:2", RestartCount: 1,
+			Current:         &ContainerState{State: ContainerTerminated, Reason: "Error", ExitCode: &one, StartedAt: &running, FinishedAt: &ended},
+			LastTermination: first[1].LastTermination},
+		first[0],
+	}
+	if got, want := readContainers(t, db, "pod-1"), containersAs(t, db, want); got != want {
+		t.Errorf("after the end = %s\nwant %s", got, want)
 	}
 }
 

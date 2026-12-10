@@ -6,6 +6,7 @@
 package pods
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
@@ -134,6 +135,7 @@ func TestDeriveInstanceOfARunningPod(t *testing.T) {
 		IP: "192.0.2.7", GPUs: 8, CreatedAt: t0, StartTime: &start,
 		Labels:      map[string]string{WorkloadIDLabel: "train-abc", WorkloadUIDLabel: "wl-uid-1", "owner": "label"},
 		Annotations: nil,
+		Containers:  []Container{{Name: "sidecar", Image: "sidecar:1"}, {Name: "pytorch", Image: "train:2"}},
 	}
 	if !reflect.DeepEqual(in, want) {
 		t.Errorf("instance = %+v\nwant       %+v", in, want)
@@ -173,6 +175,61 @@ func TestDeriveInstanceOfATerminalPod(t *testing.T) {
 	if in := Derive(pod, pytorchChain(), tGPU, now).Instance; in.State != "PENDING" || !in.Live() || in.EndTime != nil {
 		t.Errorf("pending Pod = %+v", in)
 	}
+}
+
+// Each container of the spec is recorded with its state now and, once it has
+// restarted, how its previous run ended (lastState.terminated); a container the
+// kubelet has not reported yet has its name and image only.
+func TestDeriveRecordsEachContainersStateAndLastTermination(t *testing.T) {
+	pod := safePod()
+	started, prevStart, prevEnd := t0.Add(30*time.Minute), t0.Add(2*time.Minute), t0.Add(29*time.Minute)
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: "pytorch", Image: "registry.example/train@sha256:1", RestartCount: 2,
+		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(started)}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			ExitCode: 137, Signal: 9, Reason: "OOMKilled", Message: "not kept",
+			StartedAt: metav1.NewTime(prevStart), FinishedAt: metav1.NewTime(prevEnd),
+		}},
+	}}
+	nine := int32(9)
+	want := []Container{
+		{Name: "sidecar", Image: "sidecar:1"},
+		{Name: "pytorch", Image: "train:2", RestartCount: 2,
+			Current:         &ContainerState{State: ContainerRunning, StartedAt: &started},
+			LastTermination: &Termination{ExitCode: 137, Signal: &nine, Reason: "OOMKilled", StartedAt: &prevStart, FinishedAt: &prevEnd}},
+	}
+	if got := Derive(pod, pytorchChain(), tGPU, now).Instance.Containers; !reflect.DeepEqual(got, want) {
+		t.Errorf("containers = %s\nwant         %s", mustJSON(t, got), mustJSON(t, want))
+	}
+
+	// Waiting and terminated states; an exit code of 0 is kept, a signal of 0 is none.
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{Name: "sidecar", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			ExitCode: 0, Reason: "Completed", StartedAt: metav1.NewTime(prevStart), FinishedAt: metav1.NewTime(prevEnd)}}},
+		{Name: "pytorch", RestartCount: 3, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+			Reason: "CrashLoopBackOff", Message: "back-off 40s restarting failed container"}}},
+	}
+	zero := int32(0)
+	got := Derive(pod, pytorchChain(), tGPU, now).Instance.Containers
+	if want := (&ContainerState{State: ContainerTerminated, Reason: "Completed", ExitCode: &zero, StartedAt: &prevStart, FinishedAt: &prevEnd}); !reflect.DeepEqual(got[0].Current, want) {
+		t.Errorf("sidecar = %s", mustJSON(t, got[0]))
+	}
+	if want := (&ContainerState{State: ContainerWaiting, Reason: "CrashLoopBackOff", Message: "back-off 40s restarting failed container"}); !reflect.DeepEqual(got[1].Current, want) ||
+		got[1].LastTermination != nil || got[1].RestartCount != 3 {
+		t.Errorf("pytorch = %s", mustJSON(t, got[1]))
+	}
+	if b := string(mustJSON(t, got[0])); b != `{"name":"sidecar","image":"sidecar:1","current":{"state":"terminated","reason":"Completed","exit_code":0,"started_at":"2026-12-09T08:02:00Z","finished_at":"2026-12-09T08:29:00Z"}}` {
+		t.Errorf("stored as %s", b)
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func TestPodGPUCountPrefersLimits(t *testing.T) {
