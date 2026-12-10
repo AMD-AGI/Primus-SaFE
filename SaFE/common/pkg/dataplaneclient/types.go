@@ -63,23 +63,52 @@ type ListWorkloadsOptions struct {
 	Continue  string
 }
 
-// Instance is one pod of a workload.
+// Instance is one pod of a workload. Containers is empty until the pod's containers are recorded.
 type Instance struct {
-	PodUID     string     `json:"pod_uid"`
-	Name       string     `json:"name"`
-	Namespace  string     `json:"namespace"`
-	Node       string     `json:"node"`
-	IP         string     `json:"ip"`
-	Phase      string     `json:"phase"`
-	Image      string     `json:"image"`
-	ExitCode   *int       `json:"exit_code,omitempty"`
-	CreatedAt  *time.Time `json:"created_at,omitempty"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	UpdatedAt  *time.Time `json:"updated_at,omitempty"`
+	PodUID     string      `json:"pod_uid"`
+	Name       string      `json:"name"`
+	Namespace  string      `json:"namespace"`
+	Node       string      `json:"node"`
+	IP         string      `json:"ip"`
+	Phase      string      `json:"phase"`
+	Image      string      `json:"image"`
+	ExitCode   *int        `json:"exit_code,omitempty"`
+	CreatedAt  *time.Time  `json:"created_at,omitempty"`
+	StartedAt  *time.Time  `json:"started_at,omitempty"`
+	FinishedAt *time.Time  `json:"finished_at,omitempty"`
+	UpdatedAt  *time.Time  `json:"updated_at,omitempty"`
+	Containers []Container `json:"containers,omitempty"`
 }
 
-// InstanceList is the answer of GET /workloads/{uid}/instances.
+// Container is one container of a pod. State is waiting, running or terminated, empty before the
+// kubelet reports one; ExitCode, Signal, Reason, Message, StartedAt and FinishedAt are that state's.
+// LastTermination is how the previous run of a container that restarted ended.
+type Container struct {
+	Name            string       `json:"name"`
+	Image           string       `json:"image"`
+	State           string       `json:"state"`
+	RestartCount    int          `json:"restart_count"`
+	ExitCode        *int         `json:"exit_code,omitempty"`
+	Signal          *int         `json:"signal,omitempty"`
+	Reason          string       `json:"reason,omitempty"`
+	Message         string       `json:"message,omitempty"`
+	StartedAt       *time.Time   `json:"started_at,omitempty"`
+	FinishedAt      *time.Time   `json:"finished_at,omitempty"`
+	LastTermination *Termination `json:"last_termination,omitempty"`
+}
+
+// Termination is how a container run ended (Kubernetes' lastState.terminated). Signal is set only
+// when the kubelet reports one.
+type Termination struct {
+	ExitCode   int        `json:"exit_code"`
+	Signal     *int       `json:"signal,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// InstanceList is the answer of GET /workloads/{uid}/instances: every pod, oldest first, at most
+// 5000; Truncated says there were more.
 type InstanceList struct {
 	WorkloadUID string     `json:"workload_uid"`
 	Items       []Instance `json:"items"`

@@ -249,6 +249,62 @@ func TestEventsOfAWorkloadOnPostgres(t *testing.T) {
 	}
 }
 
+// The instances of a workload, oldest first, read from a robust database without the containers
+// column and then, once telemetry-gateway's migration 0002 has added it, with each pod's containers
+// as the Pod informer writes them.
+func TestInstanceContainersOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	seedDB(t, db,
+		`ALTER TABLE workload_instances DROP COLUMN IF EXISTS containers`,
+		`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid) VALUES ('k-1', 'kubernetes', 'PyTorchJob', 'train-a', 'ns', 'k-1')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, created_at) VALUES
+		  ('p-2', 'kubernetes', 'train-a-worker-0', 'ns', 'RUNNING', '2026-12-09T06:00:05Z'),
+		  ('p-1', 'kubernetes', 'train-a-master-0', 'ns', 'RUNNING', '2026-12-09T06:00:05Z'),
+		  ('p-0', 'kubernetes', 'train-a-master-0', 'ns', 'FAILED', '2026-12-09T05:00:00Z')`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		  ('kubernetes', 'p-2', 'k-1'), ('kubernetes', 'p-1', 'k-1'), ('kubernetes', 'p-0', 'k-1')`,
+	)
+	a := dbAPI(t, db)
+	get := func() []any {
+		t.Helper()
+		rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads/k-1/instances", CallerDebugAgent, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		items := decode(t, rec)["items"].([]any)
+		var order []string
+		for _, it := range items {
+			order = append(order, it.(map[string]any)["pod_uid"].(string))
+		}
+		if !reflect.DeepEqual(order, []string{"p-0", "p-1", "p-2"}) {
+			t.Errorf("order = %v, want oldest first, then by pod uid", order)
+		}
+		return items
+	}
+	for _, it := range get() {
+		if c, ok := it.(map[string]any)["containers"]; ok {
+			t.Errorf("containers %v without the column", c)
+		}
+	}
+
+	seedDB(t, db,
+		`ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS containers JSONB`,
+		`UPDATE workload_instances SET containers = '[{"name":"pytorch","image":"train:1","restart_count":1,
+		   "current":{"state":"running","started_at":"2026-12-09T06:41:05Z"},
+		   "last_termination":{"exit_code":137,"signal":9,"reason":"OOMKilled","started_at":"2026-12-09T06:00:42Z","finished_at":"2026-12-09T06:40:58Z"}}]'
+		 WHERE instance_id = 'p-1'`,
+	)
+	items := get()
+	jsonEqual(t, mustJSON(items[1].(map[string]any)["containers"]), []any{map[string]any{
+		"name": "pytorch", "image": "train:1", "state": "running", "restart_count": 1, "started_at": "2026-12-09T06:41:05.000Z",
+		"last_termination": map[string]any{"exit_code": 137, "signal": 9, "reason": "OOMKilled",
+			"started_at": "2026-12-09T06:00:42.000Z", "finished_at": "2026-12-09T06:40:58.000Z"},
+	}})
+	if c, ok := items[0].(map[string]any)["containers"]; ok {
+		t.Errorf("containers %v of a pod without a record", c)
+	}
+}
+
 // A row that stores no phase or end has them derived from its instances; a stored one is never
 // replaced, and no end is derived while the stored phase is one of a running workload. The phase
 // filter and the start of the range read the derived ones.

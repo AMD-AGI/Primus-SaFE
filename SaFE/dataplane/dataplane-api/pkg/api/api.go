@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"path"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -67,6 +68,8 @@ type API struct {
 	metrics  *metrics
 	registry *prometheus.Registry
 	handler  http.Handler
+	// containersColumn is set once workload_instances is known to have the containers column.
+	containersColumn atomic.Bool
 }
 
 // New builds the handler.

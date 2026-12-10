@@ -8,6 +8,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -326,23 +327,103 @@ func (a *API) handleGetWorkload(w http.ResponseWriter, r *http.Request) {
 	a.writeJSON(w, http.StatusOK, &WorkloadResponse{Workload: *wl})
 }
 
-// Instance is one row of workload_instances: a pod on Kubernetes.
+// Instance is one row of workload_instances: a pod on Kubernetes. Containers is left out until the
+// pod's containers are recorded.
 type Instance struct {
-	PodUID     string  `json:"pod_uid"`
-	Name       string  `json:"name"`
-	Namespace  string  `json:"namespace"`
-	Node       string  `json:"node"`
-	IP         string  `json:"ip"`
-	Phase      string  `json:"phase"`
-	Image      string  `json:"image"`
-	ExitCode   *int    `json:"exit_code,omitempty"`
-	CreatedAt  *string `json:"created_at,omitempty"`
-	StartedAt  *string `json:"started_at,omitempty"`
-	FinishedAt *string `json:"finished_at,omitempty"`
-	UpdatedAt  *string `json:"updated_at,omitempty"`
+	PodUID     string      `json:"pod_uid"`
+	Name       string      `json:"name"`
+	Namespace  string      `json:"namespace"`
+	Node       string      `json:"node"`
+	IP         string      `json:"ip"`
+	Phase      string      `json:"phase"`
+	Image      string      `json:"image"`
+	ExitCode   *int        `json:"exit_code,omitempty"`
+	CreatedAt  *string     `json:"created_at,omitempty"`
+	StartedAt  *string     `json:"started_at,omitempty"`
+	FinishedAt *string     `json:"finished_at,omitempty"`
+	UpdatedAt  *string     `json:"updated_at,omitempty"`
+	Containers []Container `json:"containers,omitempty"`
 }
 
-// InstanceList is the body of GET /workloads/{uid}/instances. Truncated says there were more than
+// Container is one container of a pod as telemetry-gateway's Pod informer last saw it, from
+// workload_instances.containers. State is waiting, running or terminated, empty before the kubelet
+// reports one; ExitCode, Signal, Reason, Message, StartedAt and FinishedAt are that state's.
+// LastTermination is how the previous run of a container that restarted ended. Times are the
+// node's kubelet's.
+type Container struct {
+	Name            string       `json:"name"`
+	Image           string       `json:"image"`
+	State           string       `json:"state"`
+	RestartCount    int          `json:"restart_count"`
+	ExitCode        *int         `json:"exit_code,omitempty"`
+	Signal          *int         `json:"signal,omitempty"`
+	Reason          string       `json:"reason,omitempty"`
+	Message         string       `json:"message,omitempty"`
+	StartedAt       *string      `json:"started_at,omitempty"`
+	FinishedAt      *string      `json:"finished_at,omitempty"`
+	LastTermination *Termination `json:"last_termination,omitempty"`
+}
+
+// Termination is how a container run ended: Kubernetes' lastState.terminated. Signal is set only
+// when the kubelet reports one.
+type Termination struct {
+	ExitCode   int     `json:"exit_code"`
+	Signal     *int    `json:"signal,omitempty"`
+	Reason     string  `json:"reason,omitempty"`
+	StartedAt  *string `json:"started_at,omitempty"`
+	FinishedAt *string `json:"finished_at,omitempty"`
+}
+
+// storedContainer is one element of workload_instances.containers as telemetry-gateway writes it.
+type storedContainer struct {
+	Name         string `json:"name"`
+	Image        string `json:"image"`
+	RestartCount int    `json:"restart_count"`
+	Current      *struct {
+		State      string     `json:"state"`
+		Reason     string     `json:"reason"`
+		Message    string     `json:"message"`
+		ExitCode   *int       `json:"exit_code"`
+		Signal     *int       `json:"signal"`
+		StartedAt  *time.Time `json:"started_at"`
+		FinishedAt *time.Time `json:"finished_at"`
+	} `json:"current"`
+	LastTermination *struct {
+		ExitCode   int        `json:"exit_code"`
+		Signal     *int       `json:"signal"`
+		Reason     string     `json:"reason"`
+		StartedAt  *time.Time `json:"started_at"`
+		FinishedAt *time.Time `json:"finished_at"`
+	} `json:"last_termination"`
+}
+
+// decodeContainers reads workload_instances.containers; nil when it is empty or not as written.
+func decodeContainers(raw []byte) []Container {
+	if len(raw) == 0 {
+		return nil
+	}
+	var stored []storedContainer
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return nil
+	}
+	out := make([]Container, 0, len(stored))
+	for _, s := range stored {
+		c := Container{Name: s.Name, Image: s.Image, RestartCount: s.RestartCount}
+		if cur := s.Current; cur != nil {
+			c.State, c.Reason, c.Message, c.ExitCode, c.Signal = cur.State, cur.Reason, cur.Message, cur.ExitCode, cur.Signal
+			c.StartedAt, c.FinishedAt = formatTimePtr(cur.StartedAt), formatTimePtr(cur.FinishedAt)
+		}
+		if lt := s.LastTermination; lt != nil {
+			c.LastTermination = &Termination{ExitCode: lt.ExitCode, Signal: lt.Signal, Reason: lt.Reason,
+				StartedAt: formatTimePtr(lt.StartedAt), FinishedAt: formatTimePtr(lt.FinishedAt)}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// InstanceList is the body of GET /workloads/{uid}/instances: every instance of the workload, oldest
+// first (by creation, then pod uid), without paging. Truncated says there were more than
 // MaxInstances, of which the oldest are listed.
 type InstanceList struct {
 	WorkloadUID string     `json:"workload_uid"`
@@ -354,14 +435,42 @@ type InstanceList struct {
 // MaxInstances bounds the instances listed for one workload.
 const MaxInstances = 5000
 
-const instancesQuery = `SELECT wi.instance_id, wi.name, COALESCE(wi.namespace, ''), COALESCE(wi.nodes, ''),
+// containersColumnQuery tells whether workload_instances has the containers column, which
+// telemetry-gateway's migration 0002 adds: a robust database migrated otherwise lacks it.
+const containersColumnQuery = `SELECT EXISTS (SELECT 1 FROM pg_attribute
+WHERE attrelid = to_regclass('workload_instances') AND attname = 'containers' AND NOT attisdropped)`
+
+// instancesQuery lists the instances of a workload; containers is NULL where the column is missing.
+func instancesQuery(withContainers bool) string {
+	containers := "NULL::jsonb"
+	if withContainers {
+		containers = "wi.containers"
+	}
+	return `SELECT wi.instance_id, wi.name, COALESCE(wi.namespace, ''), COALESCE(wi.nodes, ''),
        COALESCE(wi.ip, ''), wi.state, COALESCE(wi.image, ''), wi.exit_code,
-       wi.created_at, wi.start_time, wi.end_time, wi.updated_at
+       wi.created_at, wi.start_time, wi.end_time, wi.updated_at, ` + containers + `
 FROM workload_instance_reference r
 JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
 WHERE r.workload_uid = $1
 ORDER BY wi.created_at ASC NULLS LAST, wi.instance_id ASC
 LIMIT $2`
+}
+
+// hasContainersColumn reports whether workload_instances has the containers column. Columns are only
+// ever added, so once it is found it is not looked up again.
+func (a *API) hasContainersColumn(ctx context.Context, db *sql.DB) (bool, error) {
+	if a.containersColumn.Load() {
+		return true, nil
+	}
+	var ok bool
+	if err := db.QueryRowContext(ctx, containersColumnQuery).Scan(&ok); err != nil {
+		return false, err
+	}
+	if ok {
+		a.containersColumn.Store(true)
+	}
+	return ok, nil
+}
 
 func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 	wl, err := a.resolveWorkload(r.Context(), r.PathValue("uid"))
@@ -371,7 +480,11 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := &InstanceList{WorkloadUID: wl.UID, Items: []Instance{}}
 	err = a.stores.Postgres.Do(r.Context(), func(ctx context.Context, db *sql.DB) error {
-		rows, err := db.QueryContext(ctx, instancesQuery, wl.UID, MaxInstances+1)
+		withContainers, err := a.hasContainersColumn(ctx, db)
+		if err != nil {
+			return err
+		}
+		rows, err := db.QueryContext(ctx, instancesQuery(withContainers), wl.UID, MaxInstances+1)
 		if err != nil {
 			return err
 		}
@@ -381,9 +494,10 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 				in                                  Instance
 				exit                                sql.NullInt64
 				created, started, finished, updated sql.NullTime
+				containers                          []byte
 			)
 			if err := rows.Scan(&in.PodUID, &in.Name, &in.Namespace, &in.Node, &in.IP, &in.Phase, &in.Image,
-				&exit, &created, &started, &finished, &updated); err != nil {
+				&exit, &created, &started, &finished, &updated, &containers); err != nil {
 				return err
 			}
 			if exit.Valid {
@@ -392,6 +506,7 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 			}
 			in.CreatedAt, in.StartedAt = nullTime(created), nullTime(started)
 			in.FinishedAt, in.UpdatedAt = nullTime(finished), nullTime(updated)
+			in.Containers = decodeContainers(containers)
 			resp.Items = append(resp.Items, in)
 		}
 		return rows.Err()

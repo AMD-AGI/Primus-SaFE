@@ -194,17 +194,26 @@ func TestGetWorkloadResolvesAllThreeKeys(t *testing.T) {
 	wantError(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/gone", CallerDebugAgent, ""), http.StatusNotFound, CodeNotFound, "")
 }
 
+var instanceColumnNames = []string{"instance_id", "name", "namespace", "nodes", "ip", "state", "image", "exit_code",
+	"created_at", "start_time", "end_time", "updated_at", "containers"}
+
 func TestWorkloadInstances(t *testing.T) {
 	pg, mock := mockPostgres(t)
 	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
 	t0 := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(`FROM workload w WHERE w.uid = \$1`).WithArgs("train-a").WillReturnRows(workloadRows(
 		workloadRow{id: "train-a", safeUID: "s-1", uid: "k-1", name: "train-a", created: t0}))
-	mock.ExpectQuery(`FROM workload_instance_reference r`).WithArgs("k-1", MaxInstances+1).WillReturnRows(
-		sqlmock.NewRows([]string{"instance_id", "name", "namespace", "nodes", "ip", "state", "image", "exit_code",
-			"created_at", "start_time", "end_time", "updated_at"}).
-			AddRow("p-1", "train-a-master-0", "team-a", "node-01", "198.51.100.7", "RUNNING", "img:1", nil, t0, t0.Add(time.Minute), nil, t0.Add(time.Hour)).
-			AddRow("p-2", "train-a-worker-0", "team-a", "node-02", "", "FAILED", "img:1", 137, t0, nil, t0.Add(2*time.Hour), nil))
+	mock.ExpectQuery(`attname = 'containers'`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectQuery(`wi\.updated_at, wi\.containers\s+FROM workload_instance_reference r`).WithArgs("k-1", MaxInstances+1).WillReturnRows(
+		sqlmock.NewRows(instanceColumnNames).
+			AddRow("p-1", "train-a-master-0", "team-a", "node-01", "198.51.100.7", "RUNNING", "img:1", nil, t0, t0.Add(time.Minute), nil, t0.Add(time.Hour),
+				[]byte(`[{"name":"main","image":"img:1","restart_count":2,"current":{"state":"running","started_at":"2026-12-09T06:30:00Z"},`+
+					`"last_termination":{"exit_code":137,"signal":9,"reason":"OOMKilled","started_at":"2026-12-09T06:01:00Z","finished_at":"2026-12-09T06:29:59.5Z"}},`+
+					`{"name":"sidecar","image":"side:1"}]`)).
+			AddRow("p-2", "train-a-worker-0", "team-a", "node-02", "", "FAILED", "img:1", 137, t0, nil, t0.Add(2*time.Hour), nil,
+				[]byte(`[{"name":"main","image":"img:1","current":{"state":"terminated","reason":"Error","message":"exit 1","exit_code":1,`+
+					`"started_at":"2026-12-09T06:01:00Z","finished_at":"2026-12-09T08:00:00Z"}}]`)).
+			AddRow("p-3", "train-a-worker-1", "team-a", "", "", "PENDING", "img:1", nil, t0, nil, nil, nil, nil))
 
 	rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads/train-a/instances", CallerDebugAgent, "")
 	jsonEqual(t, rec.Body.Bytes(), map[string]any{
@@ -212,11 +221,47 @@ func TestWorkloadInstances(t *testing.T) {
 		"items": []any{
 			map[string]any{"pod_uid": "p-1", "name": "train-a-master-0", "namespace": "team-a", "node": "node-01", "ip": "198.51.100.7",
 				"phase": "RUNNING", "image": "img:1", "created_at": "2026-12-09T06:00:00.000Z", "started_at": "2026-12-09T06:01:00.000Z",
-				"updated_at": "2026-12-09T07:00:00.000Z"},
+				"updated_at": "2026-12-09T07:00:00.000Z",
+				"containers": []any{
+					map[string]any{"name": "main", "image": "img:1", "state": "running", "restart_count": 2, "started_at": "2026-12-09T06:30:00.000Z",
+						"last_termination": map[string]any{"exit_code": 137, "signal": 9, "reason": "OOMKilled",
+							"started_at": "2026-12-09T06:01:00.000Z", "finished_at": "2026-12-09T06:29:59.500Z"}},
+					map[string]any{"name": "sidecar", "image": "side:1", "state": "", "restart_count": 0},
+				}},
 			map[string]any{"pod_uid": "p-2", "name": "train-a-worker-0", "namespace": "team-a", "node": "node-02", "ip": "",
 				"phase": "FAILED", "image": "img:1", "exit_code": 137, "created_at": "2026-12-09T06:00:00.000Z",
-				"finished_at": "2026-12-09T08:00:00.000Z"},
+				"finished_at": "2026-12-09T08:00:00.000Z",
+				"containers": []any{
+					map[string]any{"name": "main", "image": "img:1", "state": "terminated", "restart_count": 0, "exit_code": 1, "reason": "Error",
+						"message": "exit 1", "started_at": "2026-12-09T06:01:00.000Z", "finished_at": "2026-12-09T08:00:00.000Z"},
+				}},
+			map[string]any{"pod_uid": "p-3", "name": "train-a-worker-1", "namespace": "team-a", "node": "", "ip": "",
+				"phase": "PENDING", "image": "img:1", "created_at": "2026-12-09T06:00:00.000Z"},
 		},
 		"server_time": testServerTime,
 	})
+
+	// The column is known now: it is not looked up again.
+	mock.ExpectQuery(`FROM workload w WHERE w.uid = \$1`).WithArgs("train-a").WillReturnRows(workloadRows(
+		workloadRow{id: "train-a", safeUID: "s-1", uid: "k-1", name: "train-a", created: t0}))
+	mock.ExpectQuery(`wi\.containers\s+FROM workload_instance_reference r`).WillReturnRows(sqlmock.NewRows(instanceColumnNames))
+	send(t, a, http.MethodGet, "/dataplane/v1/workloads/train-a/instances", CallerDebugAgent, "")
+}
+
+// A robust database without the containers column (one telemetry-gateway has not migrated) lists
+// the instances without containers, and looks for the column again on the next request.
+func TestWorkloadInstancesWithoutTheContainersColumn(t *testing.T) {
+	pg, mock := mockPostgres(t)
+	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
+	t0 := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+	for range 2 {
+		mock.ExpectQuery(`FROM workload w WHERE w.uid = \$1`).WithArgs("k-1").WillReturnRows(workloadRows(workloadRow{uid: "k-1", created: t0}))
+		mock.ExpectQuery(`attname = 'containers'`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectQuery(`wi\.updated_at, NULL::jsonb\s+FROM workload_instance_reference r`).WithArgs("k-1", MaxInstances+1).WillReturnRows(
+			sqlmock.NewRows(instanceColumnNames).AddRow("p-1", "w-0", "ns", "", "", "RUNNING", "", nil, t0, nil, nil, nil, nil))
+		rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads/k-1/instances", CallerDebugAgent, "")
+		if items := decode(t, rec)["items"].([]any); rec.Code != http.StatusOK || len(items) != 1 || items[0].(map[string]any)["containers"] != nil {
+			t.Errorf("status %d body %s", rec.Code, rec.Body.String())
+		}
+	}
 }

@@ -191,14 +191,18 @@ func workloadGetFixture(t *testing.T, _ *contractSample) http.Handler {
 func workloadInstancesFixture(t *testing.T, _ *contractSample) http.Handler {
 	pg, mock := mockPostgres(t)
 	expectResolve(mock, "train-x7k2p")
+	mock.ExpectQuery(`attname = 'containers'`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	mock.ExpectQuery(`FROM workload_instance_reference r`).WithArgs(sampleObject.uid, MaxInstances+1).WillReturnRows(
-		sqlmock.NewRows([]string{"instance_id", "name", "namespace", "nodes", "ip", "state", "image", "exit_code",
-			"created_at", "start_time", "end_time", "updated_at"}).
+		sqlmock.NewRows(instanceColumnNames).
 			AddRow("0a1b2c3d-1111-4a2b-8c3d-4e5f6a7b8c9d", "train-x7k2p-master-0", "team-a", "node-01", "198.51.100.11", "RUNNING",
-				"registry.example/train:1.0", nil, at("2026-12-09T06:00:05Z"), at("2026-12-09T06:00:40Z"), nil, at("2026-12-09T07:19:30Z")).
+				"registry.example/train:1.0", nil, at("2026-12-09T06:00:05Z"), at("2026-12-09T06:00:40Z"), nil, at("2026-12-09T07:19:30Z"),
+				[]byte(`[{"name":"pytorch","image":"registry.example/train:1.0","current":{"state":"running","started_at":"2026-12-09T06:00:40Z"}}]`)).
 			AddRow("0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d", "train-x7k2p-worker-0", "team-a", "node-02", "198.51.100.12", "FAILED",
 				"registry.example/train:1.0", 137, at("2026-12-09T06:00:05Z"), at("2026-12-09T06:00:42Z"), at("2026-12-09T07:02:13Z"),
-				at("2026-12-09T07:02:14Z")))
+				at("2026-12-09T07:02:14Z"),
+				[]byte(`[{"name":"pytorch","image":"registry.example/train:1.0","restart_count":1,`+
+					`"current":{"state":"terminated","reason":"OOMKilled","exit_code":137,"started_at":"2026-12-09T06:41:05Z","finished_at":"2026-12-09T07:02:13Z"},`+
+					`"last_termination":{"exit_code":1,"reason":"Error","started_at":"2026-12-09T06:00:42Z","finished_at":"2026-12-09T06:40:58Z"}}]`)))
 	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
 }
 
