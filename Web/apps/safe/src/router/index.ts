@@ -311,6 +311,12 @@ const router = createRouter({
               component: () => import('../pages/Alerts/AlertRules.vue'),
               meta: { tab: 'Rules', requiresSystemAdmin: true },
             },
+            {
+              path: 'channels',
+              name: 'AlertChannels',
+              component: () => import('../pages/Alerts/AlertChannels.vue'),
+              meta: { tab: 'Channels', requiresSystemAdmin: true },
+            },
           ],
         },
         {

@@ -125,13 +125,14 @@
 
 <script lang="ts" setup>
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { CopyDocument, Delete, Edit, Plus, Refresh } from '@element-plus/icons-vue'
 import { deleteAlertRule, listAlertRules, replaceAlertRule } from '@/services/alert'
 import type { AlertRule, AlertRuleSpec, AlertRuleType, AlertSeverity } from '@/services/alert/type'
 import { useUserStore } from '@/stores/user'
 import RuleDrawer from './Components/RuleDrawer.vue'
 import { SEVERITIES, SEVERITY_TAG } from './alertView'
+import { confirmDelete } from './confirmDelete'
 import { describeClusters, describeCondition, specOf } from './ruleForm'
 
 const userStore = useUserStore()
@@ -200,18 +201,8 @@ const onToggle = async (row: AlertRule, enabled: boolean) => {
 }
 
 const onDelete = async (row: AlertRule) => {
-  try {
-    await ElMessageBox.confirm(
-      `Delete rule ${row.name}? It is removed from every cluster it runs on.`,
-      'Delete rule',
-      { confirmButtonText: 'Delete', cancelButtonText: 'Cancel', type: 'warning' },
-    )
-  } catch {
-    return
-  }
-  await deleteAlertRule(row.name)
-  ElMessage.success('Rule deleted')
-  load()
+  const consequence = 'It is removed from every cluster it runs on.'
+  if (await confirmDelete('rule', row.name, () => deleteAlertRule(row.name), consequence)) load()
 }
 
 onMounted(load)

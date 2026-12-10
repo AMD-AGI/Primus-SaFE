@@ -85,3 +85,13 @@ export const describeDataPlaneFailure = (f: DataPlaneFailure) => {
     detail: `The cluster's ${store} cannot be reached right now.`,
   }
 }
+
+/**
+ * What still references an object whose DELETE was refused with 409 (`Primus.00012`): the
+ * `references` of the body. A 409 without them is an empty list; any other failure is undefined.
+ */
+export const referencesOf = (e: unknown): string[] | undefined => {
+  if (!axios.isAxiosError(e) || e.response?.status !== 409) return undefined
+  const refs: unknown = (e.response.data as { references?: unknown } | null)?.references
+  return Array.isArray(refs) ? refs.map(String) : []
+}

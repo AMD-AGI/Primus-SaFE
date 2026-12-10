@@ -113,6 +113,7 @@ import { useUserStore } from '@/stores/user'
 import { formatTimeStr } from '@/utils'
 import SilenceDialog from './Components/SilenceDialog.vue'
 import { SILENCE_STATE_TAG, formatMatcher } from './alertView'
+import { confirmDelete } from './confirmDelete'
 
 const router = useRouter()
 const userStore = useUserStore()
@@ -155,32 +156,23 @@ const openCreate = (from?: Silence) => {
   dialogVisible.value = true
 }
 
-const confirmed = async (message: string, title: string, confirmButtonText: string) => {
-  try {
-    await ElMessageBox.confirm(message, title, {
-      confirmButtonText,
-      cancelButtonText: 'Cancel',
-      type: 'warning',
-    })
-    return true
-  } catch {
-    return false
-  }
-}
-
 const onExpire = async (row: Silence) => {
-  const message = `End silence ${row.name} now? The alerts it holds back will notify again.`
-  if (!(await confirmed(message, 'End silence', 'End now'))) return
+  try {
+    await ElMessageBox.confirm(
+      `End silence ${row.name} now? The alerts it holds back will notify again.`,
+      'End silence',
+      { confirmButtonText: 'End now', cancelButtonText: 'Cancel', type: 'warning' },
+    )
+  } catch {
+    return
+  }
   await expireSilence(row.name)
   ElMessage.success('Silence ended')
   load()
 }
 
 const onDelete = async (row: Silence) => {
-  if (!(await confirmed(`Delete silence ${row.name}?`, 'Delete silence', 'Delete'))) return
-  await deleteSilence(row.name)
-  ElMessage.success('Silence deleted')
-  load()
+  if (await confirmDelete('silence', row.name, () => deleteSilence(row.name))) load()
 }
 
 onMounted(load)

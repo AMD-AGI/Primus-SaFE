@@ -92,8 +92,9 @@ export const createChannel = (data: ChannelSpec): Promise<unknown> =>
 export const replaceChannel = (data: ChannelSpec): Promise<unknown> =>
   request.put(path('/notification-channels', data.name), data)
 
+/** A channel that rules still reference answers 409, which the page shows with the rules. */
 export const deleteChannel = (name: string): Promise<unknown> =>
-  request.delete(path('/notification-channels', name))
+  request.delete(path('/notification-channels', name), { silentStatuses: [409] })
 
 /** Sends a fixed test message and answers once it is sent or has failed. */
 export const testChannel = (name: string): Promise<ChannelTestResp> =>
@@ -113,8 +114,9 @@ export const createTemplate = (data: TemplateSpec): Promise<unknown> =>
 export const replaceTemplate = (data: TemplateSpec): Promise<unknown> =>
   request.put(path('/notification-templates', data.name), data)
 
+/** A template that channels or rules still reference answers 409, which the page shows with them. */
 export const deleteTemplate = (name: string): Promise<unknown> =>
-  request.delete(path('/notification-templates', name))
+  request.delete(path('/notification-templates', name), { silentStatuses: [409] })
 
 /** Renders an unsaved template. */
 export const previewTemplate = (data: PreviewTemplateReq): Promise<PreviewTemplateResp> =>
