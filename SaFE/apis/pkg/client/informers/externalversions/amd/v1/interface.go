@@ -22,6 +22,8 @@ type Interface interface {
 	Clusters() ClusterInformer
 	// Faults returns a FaultInformer.
 	Faults() FaultInformer
+	// GPUUtilizations returns a GPUUtilizationInformer.
+	GPUUtilizations() GPUUtilizationInformer
 	// Models returns a ModelInformer.
 	Models() ModelInformer
 	// Nodes returns a NodeInformer.
@@ -84,6 +86,11 @@ func (v *version) Clusters() ClusterInformer {
 // Faults returns a FaultInformer.
 func (v *version) Faults() FaultInformer {
 	return &faultInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// GPUUtilizations returns a GPUUtilizationInformer.
+func (v *version) GPUUtilizations() GPUUtilizationInformer {
+	return &gPUUtilizationInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
 // Models returns a ModelInformer.

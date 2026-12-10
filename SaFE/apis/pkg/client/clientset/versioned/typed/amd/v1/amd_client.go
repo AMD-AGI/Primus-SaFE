@@ -21,6 +21,7 @@ type AmdV1Interface interface {
 	AddonTemplatesGetter
 	ClustersGetter
 	FaultsGetter
+	GPUUtilizationsGetter
 	ModelsGetter
 	NodesGetter
 	NodeFlavorsGetter
@@ -59,6 +60,10 @@ func (c *AmdV1Client) Clusters(namespace string) ClusterInterface {
 
 func (c *AmdV1Client) Faults(namespace string) FaultInterface {
 	return newFaults(c, namespace)
+}
+
+func (c *AmdV1Client) GPUUtilizations(namespace string) GPUUtilizationInterface {
+	return newGPUUtilizations(c, namespace)
 }
 
 func (c *AmdV1Client) Models(namespace string) ModelInterface {

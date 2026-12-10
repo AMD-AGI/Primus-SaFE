@@ -51,6 +51,8 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Clusters().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("faults"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Faults().Informer()}, nil
+	case v1.SchemeGroupVersion.WithResource("gpuutilizations"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().GPUUtilizations().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("models"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Models().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("nodes"):

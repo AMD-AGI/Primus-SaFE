@@ -16,6 +16,8 @@ type ClusterExpansion interface{}
 
 type FaultExpansion interface{}
 
+type GPUUtilizationExpansion interface{}
+
 type ModelExpansion interface{}
 
 type NodeExpansion interface{}
