@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { filterFromQuery, unavailableText, workloadRoute } from './alertView'
+import {
+  filterFromQuery,
+  newSilenceForm,
+  silenceSpecOf,
+  unavailableText,
+  workloadRoute,
+} from './alertView'
 
 const NOW = new Date('2026-12-10T12:00:00Z')
 
@@ -66,6 +72,35 @@ describe('workloadRoute', () => {
 
   it('has no page for an unknown kind', () => {
     expect(workloadRoute(undefined, 'csl-z66vd')).toBeUndefined()
+  })
+})
+
+describe('silence form', () => {
+  // The interface has no update: a silence changes by ending it and creating one from it.
+  it('copies the matchers and comment of the silence it is made from', () => {
+    const from = {
+      matchers: [{ name: 'node', value: 'gpu94.*', isRegex: true }],
+      comment: 'maintenance',
+    }
+    const form = newSilenceForm(from, NOW)
+    form.matchers[0].value = 'gpu942b'
+
+    expect(from.matchers[0].value).toBe('gpu94.*')
+    expect(form).toMatchObject({ name: '', comment: 'maintenance' })
+  })
+
+  it('sends a two-hour silence from now in UTC', () => {
+    const form = newSilenceForm(undefined, NOW)
+    Object.assign(form, { name: ' maint ', comment: ' gpu swap ' })
+    form.matchers[0].value = 'gpu-hang'
+
+    expect(silenceSpecOf(form)).toEqual({
+      name: 'maint',
+      matchers: [{ name: 'alertname', value: 'gpu-hang', isRegex: false }],
+      startsAt: '2026-12-10T12:00:00.000Z',
+      endsAt: '2026-12-10T14:00:00.000Z',
+      comment: 'gpu swap',
+    })
   })
 })
 

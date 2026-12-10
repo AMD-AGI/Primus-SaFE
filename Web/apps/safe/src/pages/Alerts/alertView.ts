@@ -4,6 +4,10 @@ import type {
   AlertSeverity,
   AlertState,
   DeliveryStatus,
+  Silence,
+  SilenceMatcher,
+  SilenceSpec,
+  SilenceState,
   UnavailableCluster,
 } from '@/services/alert/type'
 import { KindPathMap, type WorkloadKind } from '@/services/workload/type'
@@ -27,6 +31,50 @@ export const DELIVERY_STATUS_TAG: Record<DeliveryStatus, 'success' | 'danger' | 
   failed: 'danger',
   pending: 'warning',
 }
+
+export const SILENCE_STATE_TAG: Record<SilenceState, 'primary' | 'warning' | 'info'> = {
+  active: 'primary',
+  pending: 'warning',
+  expired: 'info',
+}
+
+export const formatMatcher = (m: SilenceMatcher) => `${m.name}${m.isRegex ? '=~' : '='}${m.value}`
+
+/** The create dialog's form, with the picker's dates. */
+export interface SilenceForm {
+  name: string
+  matchers: SilenceMatcher[]
+  startsAt: Date
+  endsAt: Date
+  comment: string
+}
+
+const NEW_SILENCE_MS = 2 * 3_600_000
+
+/**
+ * A new silence runs from now for two hours. One made from an existing silence copies its
+ * matchers and comment, which is how a silence is changed: the interface has no update.
+ */
+export const newSilenceForm = (
+  from?: Pick<Silence, 'matchers' | 'comment'>,
+  now = new Date(),
+): SilenceForm => ({
+  name: '',
+  matchers: from
+    ? from.matchers.map((m) => ({ ...m }))
+    : [{ name: 'alertname', value: '', isRegex: false }],
+  startsAt: now,
+  endsAt: new Date(now.getTime() + NEW_SILENCE_MS),
+  comment: from?.comment ?? '',
+})
+
+export const silenceSpecOf = (f: SilenceForm): SilenceSpec => ({
+  name: f.name.trim(),
+  matchers: f.matchers.map((m) => ({ ...m, name: m.name.trim() })),
+  startsAt: f.startsAt.toISOString(),
+  endsAt: f.endsAt.toISOString(),
+  comment: f.comment.trim(),
+})
 
 /** The list's time windows in days; the interface reads at most 30. */
 export const WINDOW_DAYS = { '24h': 1, '7d': 7, '30d': 30 } as const

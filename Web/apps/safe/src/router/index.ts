@@ -299,6 +299,12 @@ const router = createRouter({
               component: () => import('../pages/Alerts/AlertList.vue'),
               meta: { tab: 'Alerts' },
             },
+            {
+              path: 'silences',
+              name: 'AlertSilences',
+              component: () => import('../pages/Alerts/AlertSilences.vue'),
+              meta: { tab: 'Silences' },
+            },
           ],
         },
         {
