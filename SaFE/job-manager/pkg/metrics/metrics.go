@@ -124,7 +124,7 @@ var (
 	// LowUtilClusterSkippedTotal counts evaluation rounds that skipped a whole cluster.
 	LowUtilClusterSkippedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "safe_low_util_cluster_skipped_total",
-		Help: "Total low GPU utilization rounds that skipped a cluster, by reason (unsupported/no_client/error).",
+		Help: "Total low GPU utilization rounds that skipped a cluster, by reason (unsupported/no_client/stale/window_pending/error).",
 	}, []string{"cluster", "reason"})
 
 	// ClusterClientInfo maps a data-plane cluster to the apiserver host its client

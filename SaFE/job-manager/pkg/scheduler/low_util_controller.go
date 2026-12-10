@@ -23,10 +23,14 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/gpuutilization"
+	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -67,28 +71,46 @@ func (s robustGPUWindowSource) GetWorkloadGPUWindow(ctx context.Context, cluster
 	return cc.GetWorkloadGPUWindow(ctx, uids, window, step)
 }
 
+// windowsWriter writes the windows a cluster is asked for into its gpu-utilization-windows ConfigMap.
+type windowsWriter interface {
+	Write(ctx context.Context, cluster string, windows []string) error
+}
+
 // LowUtilizationController stops running workloads whose GPU utilization stays
 // below the low utilization policy that resolves for their workspace and kind.
 type LowUtilizationController struct {
 	client.Client
 	source   gpuWindowSource
+	windows  windowsWriter
 	recorder record.EventRecorder
 	now      func() time.Time
 }
 
-// SetupLowUtilizationController registers the controller when it is enabled in the config.
+// SetupLowUtilizationController registers the controller when it is enabled in the config. A
+// cluster's windows are read from its GPUUtilization objects, watched through the client factory
+// the syncer keeps for it, and from Robust while the cluster has none.
 func SetupLowUtilizationController(mgr manager.Manager) error {
 	if !commonconfig.IsWorkloadLowUtilizationEnable() {
 		return nil
 	}
 	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
+	clusterSets := commonutils.NewObjectManagerSingleton()
+	reader := gpuutilization.NewReader(gpuutilization.FromFactories(func(cluster string) (*commonclient.ClientFactory, error) {
+		sets, err := syncer.GetClusterClientSets(clusterSets, cluster)
+		if err != nil {
+			return nil, err
+		}
+		return sets.ClientFactory(), nil
+	}))
 	r := &LowUtilizationController{
 		Client:   mgr.GetClient(),
-		source:   robustGPUWindowSource{rc: rc},
+		source:   &gpuutilization.WindowSource{Reader: reader, Fallback: robustGPUWindowSource{rc: rc}},
+		windows:  gpuutilization.NewWindowsWriter(reader, "job-manager"),
 		recorder: mgr.GetEventRecorderFor("low-utilization-controller"),
 		now:      time.Now,
 	}
 	err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		defer reader.Close()
 		robustclient.NewDiscovery(mgr.GetClient(), rc, 30*time.Second).Start(ctx)
 		ticker := time.NewTicker(lowUtilInterval)
 		defer ticker.Stop()
@@ -143,6 +165,7 @@ type lowUtilDecision struct {
 }
 
 func (r *LowUtilizationController) runOnce(ctx context.Context) {
+	r.writeWindows(ctx)
 	candidates, err := r.collectCandidates(ctx)
 	if err != nil {
 		klog.ErrorS(err, "[low-util] failed to collect workloads")
@@ -195,6 +218,53 @@ func (r *LowUtilizationController) runOnce(ctx context.Context) {
 		}
 		if err = r.apply(ctx, c.cluster, c, d); err != nil {
 			klog.ErrorS(err, "[low-util] failed to apply the decision", "workload", c.workload.Name)
+		}
+	}
+}
+
+// writeWindows writes, for each cluster, every distinct rule window of the low utilization
+// policies that apply to its workspaces, so its data plane computes them before they are asked for.
+func (r *LowUtilizationController) writeWindows(ctx context.Context) {
+	if r.windows == nil {
+		return
+	}
+	index, err := commonpolicy.LoadIndex(ctx, r)
+	if err != nil {
+		klog.ErrorS(err, "[low-util] failed to load the policies; windows not written this round")
+		return
+	}
+	workspaces := &v1.WorkspaceList{}
+	if err := r.List(ctx, workspaces); err != nil {
+		klog.ErrorS(err, "[low-util] failed to list workspaces; windows not written this round")
+		return
+	}
+	byCluster := map[string]map[string]bool{}
+	for i := range workspaces.Items {
+		cluster := workspaces.Items[i].Spec.Cluster
+		if cluster == "" {
+			continue
+		}
+		if byCluster[cluster] == nil {
+			byCluster[cluster] = map[string]bool{}
+		}
+		for _, p := range index.For(workspaces.Items[i].Name).Policies {
+			lu := p.Spec.Rules.LowUtilization
+			if lu == nil || lu.Disabled {
+				continue
+			}
+			for _, rule := range lu.EffectiveRules() {
+				byCluster[cluster][rule.Window] = true
+			}
+		}
+	}
+	for cluster, set := range byCluster {
+		windows := make([]string, 0, len(set))
+		for w := range set {
+			windows = append(windows, w)
+		}
+		slices.Sort(windows)
+		if err := r.windows.Write(ctx, cluster, windows); err != nil {
+			klog.ErrorS(err, "[low-util] failed to write the windows", "cluster", cluster)
 		}
 	}
 }
@@ -285,8 +355,9 @@ func (r *LowUtilizationController) addExemptedCondition(ctx context.Context, w *
 			v1.GetUserId(w), w.Spec.Workspace)))
 }
 
-// queryGPUWindows asks Robust once per cluster and distinct rule window for the
-// candidates with a rule on that window. A query that failed has no entry.
+// queryGPUWindows asks the cluster's source once per cluster and distinct rule window
+// for the candidates with a rule on that window. A query that failed has no entry, as
+// does a cluster whose GPUUtilization objects are stale or lack the window yet.
 func (r *LowUtilizationController) queryGPUWindows(ctx context.Context,
 	candidates []lowUtilCandidate) map[lowUtilQuery]map[string]*robustclient.WorkloadGPUWindow {
 	var queries []lowUtilQuery
@@ -311,7 +382,7 @@ func (r *LowUtilizationController) queryGPUWindows(ctx context.Context,
 	for _, q := range queries {
 		windows, err := r.source.GetWorkloadGPUWindow(ctx, q.cluster, uids[q], q.window, lowUtilStep)
 		if err != nil {
-			reason := "error"
+			reason := gpuutilization.SkipReason(err)
 			switch {
 			case robustclient.IsNotSupported(err):
 				reason = "unsupported"
