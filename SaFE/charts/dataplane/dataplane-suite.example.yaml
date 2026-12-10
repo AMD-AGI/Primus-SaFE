@@ -81,7 +81,7 @@ spec:
   - name: container-event-exporter
     chart:
       url: oci://registry-1.docker.io/primussafe/container-event-exporter
-      version: 0.1.0
+      version: 0.1.1
     dependsOn: [postgres]
     values: |
       config:
