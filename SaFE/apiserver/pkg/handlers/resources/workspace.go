@@ -847,8 +847,9 @@ func (h *Handler) getWorkspaceUsedQuota(ctx context.Context, workspace *v1.Works
 // setExternalNodeCounts reports the nodes an external workspace really holds. Its status
 // replica counters are pinned to zero because its capacity is the budget quota, and a count
 // derived from the budget divided by one flavor's GPU count would be wrong for virtual nodes
-// that are sized per Pod. There is no target: capacity is supplied on demand, so the target
-// equals the nodes held now. A failed read leaves the counters as the status has them.
+// that are sized per Pod. The target is the node budget the capacity supplier publishes on the
+// budget quota; without one, capacity is supplied on demand and the target equals the nodes
+// held now. A failed read leaves the counters as the status has them.
 func (h *Handler) setExternalNodeCounts(ctx context.Context, w *v1.Workspace, item *view.WorkspaceResponseItem) {
 	nodes, err := commonnodes.GetNodesOfWorkspaces(ctx, h.Client, []string{w.Name},
 		commonnodes.FilterUnclaimedNode(w.Name))
@@ -864,6 +865,9 @@ func (h *Handler) setExternalNodeCounts(ctx context.Context, w *v1.Workspace, it
 	item.CurrentNodeCount = len(nodes)
 	item.AbnormalNodeCount = abnormal
 	item.TargetNodeCount = len(nodes)
+	if budgetNodes, ok := v1.GetExternalBudgetNodes(w); ok {
+		item.TargetNodeCount = budgetNodes
+	}
 }
 
 // getWorkspaceAvailQuota computes the workspace available quota as the sum of

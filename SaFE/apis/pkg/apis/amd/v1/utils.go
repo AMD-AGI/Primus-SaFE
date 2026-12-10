@@ -356,6 +356,22 @@ func IsExternalWorkspace(obj metav1.Object) bool {
 	return GetLabel(obj, WorkspaceExternalLabel) == TrueStr
 }
 
+// GetExternalBudgetNodes returns the node budget mirrored onto an external workspace.
+// The bool is false when the budget is not set or is not a non-negative integer.
+func GetExternalBudgetNodes(obj metav1.Object) (int, bool) {
+	return ParseExternalBudgetNodes(GetAnnotation(obj, WorkspaceExternalBudgetNodes))
+}
+
+// ParseExternalBudgetNodes parses a node budget value. The bool is false for an empty value
+// or one that is not a non-negative integer.
+func ParseExternalBudgetNodes(val string) (int, bool) {
+	n, err := strconv.Atoi(val)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
 // IsKubeSchedulerPlacement reports whether a workspace places via kube-scheduler.
 // External workspaces always use that path; the legacy label switch is ignored.
 func IsKubeSchedulerPlacement(obj metav1.Object) bool {

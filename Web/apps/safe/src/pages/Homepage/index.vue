@@ -291,7 +291,11 @@ const legends = ['Available', 'Abnormal', 'Used']
 
 // Nodes pie chart option
 const nodeNumbers = computed(() => {
-  const total = Number(detailData.value?.currentNodeCount ?? 0)
+  const current = Number(detailData.value?.currentNodeCount ?? 0)
+  // An external workspace is capped by its node budget, which can exceed the nodes it holds now.
+  const total = detailData.value?.external
+    ? Math.max(current, Number(detailData.value?.targetNodeCount ?? 0))
+    : current
   const used = Number(detailData.value?.usedNodeCount ?? 0)
   const abnormal = Number(detailData.value?.abnormalNodeCount ?? 0)
   const avail = Math.max(total - used - abnormal, 0)

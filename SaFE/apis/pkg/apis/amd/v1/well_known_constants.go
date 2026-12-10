@@ -152,6 +152,13 @@ const (
 	ExternalBudgetQuotaName = "external-budget"
 	WorkspaceNodesAction    = WorkspacePrefix + "nodes.action"
 	WorkspaceForcedAction   = WorkspacePrefix + "forced.action"
+	// ExternalBudgetNodesAnnotation is the annotation on the budget ResourceQuota that carries
+	// the node budget of the workspace as a non-negative integer. It is maintained by whoever
+	// supplies the capacity; SaFE only reads it.
+	ExternalBudgetNodesAnnotation = "autopilot.amd.com/budget-nodes"
+	// WorkspaceExternalBudgetNodes mirrors the node budget onto an external workspace, so that
+	// the apiserver, which does not reach the data plane, can report it.
+	WorkspaceExternalBudgetNodes = WorkspacePrefix + "external.budget-nodes"
 	// WorkspaceNodesActionError carries why entries of a nodes.action request were
 	// dropped instead of applied. Written by the controller when it gives up on a request that
 	// cannot succeed on a retry, cleared by the mutating webhook when the next request is

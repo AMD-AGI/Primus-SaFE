@@ -8,6 +8,7 @@ package resource
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -63,8 +65,11 @@ func (r *WorkspaceReconciler) syncExternalWorkspace(ctx context.Context, workspa
 	if err != nil {
 		return err
 	}
-	budget, err := readExternalBudget(ctx, k8sClients.ClientSet(), workspace.Name)
+	budget, budgetNodes, err := readExternalBudget(ctx, k8sClients.ClientSet(), workspace.Name)
 	if err != nil {
+		return err
+	}
+	if err = r.syncExternalBudgetNodes(ctx, workspace, budgetNodes); err != nil {
 		return err
 	}
 	rmmetrics.SetExternalBudget(workspace.Spec.Cluster, workspace.Name, budgetGPU(budget), time.Now())
@@ -108,17 +113,39 @@ func (r *WorkspaceReconciler) syncExternalWorkspace(ctx context.Context, workspa
 	return nil
 }
 
-// readExternalBudget returns the budget quota's spec.hard as workspace resource names, or nil
-// when the quota does not exist.
-func readExternalBudget(ctx context.Context, clientSet kubernetes.Interface, namespace string) (corev1.ResourceList, error) {
+// readExternalBudget returns the budget quota's spec.hard as workspace resource names and its
+// node budget annotation, or nil and empty when the quota does not exist. The node budget is
+// empty when the annotation is absent or is not a non-negative integer.
+func readExternalBudget(ctx context.Context, clientSet kubernetes.Interface,
+	namespace string) (corev1.ResourceList, string, error) {
 	quota, err := clientSet.CoreV1().ResourceQuotas(namespace).Get(ctx, v1.ExternalBudgetQuotaName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to read ResourceQuota %s/%s: %w", namespace, v1.ExternalBudgetQuotaName, err)
+		return nil, "", fmt.Errorf("failed to read ResourceQuota %s/%s: %w", namespace, v1.ExternalBudgetQuotaName, err)
 	}
-	return quotaHardToResources(quota.Spec.Hard), nil
+	budgetNodes := ""
+	if n, ok := v1.ParseExternalBudgetNodes(quota.Annotations[v1.ExternalBudgetNodesAnnotation]); ok {
+		budgetNodes = strconv.Itoa(n)
+	}
+	return quotaHardToResources(quota.Spec.Hard), budgetNodes, nil
+}
+
+// syncExternalBudgetNodes mirrors the node budget onto the workspace annotation, and removes
+// the annotation when the quota carries none, so readers fall back to the nodes it holds.
+func (r *WorkspaceReconciler) syncExternalBudgetNodes(ctx context.Context,
+	workspace *v1.Workspace, budgetNodes string) error {
+	if v1.GetAnnotation(workspace, v1.WorkspaceExternalBudgetNodes) == budgetNodes {
+		return nil
+	}
+	patch := client.MergeFrom(workspace.DeepCopy())
+	if budgetNodes == "" {
+		v1.RemoveAnnotation(workspace, v1.WorkspaceExternalBudgetNodes)
+	} else {
+		v1.SetAnnotation(workspace, v1.WorkspaceExternalBudgetNodes, budgetNodes)
+	}
+	return r.Patch(ctx, workspace, patch)
 }
 
 // budgetGPU returns the GPUs a budget allows, summed over the GPU resources.
