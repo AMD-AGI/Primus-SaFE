@@ -30,7 +30,7 @@
         ref="menuRef"
         class="ws-menu relative flex-1 overflow-y-auto p-2"
         :ellipsis="false"
-        :default-active="route.path"
+        :default-active="activeMenu"
         router
         active-text-color="var(--safe-primary)"
         :default-openeds="defaultOpeneds"
@@ -246,6 +246,11 @@ const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 const wsStore = useWorkspaceStore()
+
+// A page under a menu entry names the entry in its route's `meta.menu`.
+const activeMenu = computed(() =>
+  typeof route.meta.menu === 'string' ? route.meta.menu : route.path,
+)
 const hasManagerAccess = computed(() => userStore.hasManagerAccess)
 const isManager = computed(() => userStore.isManager)
 const menuRef = ref()
@@ -584,6 +589,12 @@ watchEffect(() => {
       name: 'Faults',
       icon: menuIcons.fault,
       canAccess: hasManagerAccess.value, // Admin only
+    },
+    {
+      index: '/alerts',
+      name: 'Alerts',
+      icon: menuIcons.fault,
+      canAccess: true, // Members see the alerts of their own workspaces
     },
     {
       index: '/preflight',

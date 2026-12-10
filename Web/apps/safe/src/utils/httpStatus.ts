@@ -34,6 +34,9 @@ export const isNoAccess = (e: unknown): boolean => {
  */
 export const DATA_PLANE_SILENT_STATUSES = [429, 503]
 
+/** The error code of the 429; lists that read several clusters report it per cluster too. */
+export const DATA_PLANE_BUSY_ERROR_CODE = 'Primus.00053'
+
 export type DataPlaneFailure =
   | { kind: 'unavailable'; store?: string }
   | { kind: 'busy'; retryAfter?: number }

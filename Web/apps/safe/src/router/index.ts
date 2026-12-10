@@ -289,6 +289,26 @@ const router = createRouter({
           meta: { requiresSystemAdmin: true },
         },
         {
+          path: '/alerts',
+          component: () => import('../pages/Alerts/index.vue'),
+          meta: { menu: '/alerts' },
+          children: [
+            {
+              path: '',
+              name: 'Alerts',
+              component: () => import('../pages/Alerts/AlertList.vue'),
+              meta: { tab: 'Alerts' },
+            },
+          ],
+        },
+        {
+          path: '/alerts/:id',
+          name: 'AlertDetail',
+          component: () => import('../pages/Alerts/AlertDetail.vue'),
+          props: true,
+          meta: { menu: '/alerts' },
+        },
+        {
           path: '/nodeflavor',
           name: 'NodeFlavor',
           component: () => import('../pages/NodeFlavor/index.vue'),
