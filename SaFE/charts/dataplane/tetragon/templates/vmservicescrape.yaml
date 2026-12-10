@@ -1,0 +1,26 @@
+{{- if .Values.vmServiceScrape.enabled }}
+# The agent runs on the host network, so its target carries the node's address; node names the node, as the
+# other node-level exporters' series do.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: {{ .Release.Name }}-tetragon
+  labels:
+    app.kubernetes.io/name: tetragon
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tetragon
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: agent
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.vmServiceScrape.interval }}
+      scrapeTimeout: {{ .Values.vmServiceScrape.scrapeTimeout }}
+      relabelConfigs:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+{{- end }}
