@@ -178,7 +178,11 @@ func (r *AddonController) handsReleaseOver(ctx context.Context, addon *v1.Addon,
 		return false, nil
 	}
 	release := commonutils.AddonRelease(addon)
-	held, err := clusterReleases(ctx, r.Client, cluster, addon.Name)
+	// The Addon's own suite is no taker: it deleted the Addon, either to uninstall the service or because it is
+	// being deleted itself. A suite whose selector cannot be read fails the deletion rather than guess, since a wrong
+	// guess uninstalls a release someone was to take over.
+	held, err := clusterReleases(ctx, r.Client, cluster, releaseHolders{
+		exceptAddon: addon.Name, exceptSuite: v1.GetLabel(addon, v1.AddonSuiteLabel), strict: true})
 	if err != nil {
 		return false, err
 	}
@@ -288,14 +292,19 @@ func (r *AddonController) helmInstall(ctx context.Context, addon *v1.Addon, adop
 	return r.updateAddonHelmStatus(ctx, addon, resp)
 }
 
-// takeOverRelease handles a first install that finds the release name taken. A release that this Addon's own failed
-// first install left is recorded as before, so that the next reconcile upgrades it. Any other release is taken over
-// only when helm reports it deployed: a pending or failed one is not, and the Addon records an error and no version,
-// so it neither upgrades nor, when deleted, uninstalls a release it never deployed. A deployed release that runs
-// another chart or another version than the Addon's is upgraded to the Addon's chart and values at once, rather than
-// recorded as if it ran them.
+// takeOverRelease handles a first install that finds the release name taken. An Addon outside a suite records the
+// release as it is, as it always did; on an adopted cluster that release may be the customer's, and is not run. A
+// suite's Addon takes it over by these rules. A release that this Addon's own failed first install left is recorded,
+// so that the next reconcile upgrades it. Any other release is taken over only when helm reports it deployed: a
+// pending or failed one is not, and the Addon records an error and no version, so it neither upgrades nor, when
+// deleted, uninstalls a release it never deployed. A deployed release that runs another chart or another version than
+// the Addon's is recorded as taken over and upgraded to the Addon's chart and values at once, so a failed upgrade is
+// retried as an upgrade of the Addon's own release.
 func (r *AddonController) takeOverRelease(ctx context.Context, addon *v1.Addon, actionConfig *action.Configuration,
 	want *chart.Metadata) error {
+	if !v1.HasLabel(addon, v1.AddonSuiteLabel) {
+		return r.helmStatus(ctx, addon)
+	}
 	name := addon.Spec.AddonSource.HelmRepository.ReleaseName
 	rel, err := action.NewStatus(actionConfig).Run(name)
 	if err != nil {
@@ -303,7 +312,7 @@ func (r *AddonController) takeOverRelease(ctx context.Context, addon *v1.Addon, 
 			GetReleaseNamespace(addon), name, err))
 	}
 	hs := addon.Status.AddonSourceStatus.HelmRepositoryStatus
-	ownFailedInstall := hs != nil && hs.Status != releaseNotTakenOver && rel.Version == 1 &&
+	ownFailedInstall := hs != nil && hs.Status == releaseInstallFailed && rel.Version == 1 &&
 		rel.Info != nil && rel.Info.Status == release.StatusFailed
 	if ownFailedInstall {
 		return r.updateAddonHelmStatus(ctx, addon, rel)
@@ -321,26 +330,53 @@ func (r *AddonController) takeOverRelease(ctx context.Context, addon *v1.Addon, 
 	if !sameChart {
 		klog.Infof("addon %s takes over helm release %s/%s, which runs %s; it is upgraded to %s %s",
 			addon.Name, GetReleaseNamespace(addon), name, releaseChart(rel), want.Name, want.Version)
+		if err := r.recordTakenOver(ctx, addon, rel); err != nil {
+			return err
+		}
 		return r.runUpgrade(ctx, addon)
 	}
 	return r.updateAddonHelmStatus(ctx, addon, rel)
 }
 
-// releaseNotTakenOver is the release status of an Addon that found its release name taken by a release it did not
-// take over. It tells that release from what a failed first install of the Addon itself left, which is the Addon's
-// to upgrade or remove.
-const releaseNotTakenOver = "not-taken-over"
+// recordTakenOver records a release the Addon takes over before upgrading it: its version, so the Addon owns it from
+// now on, but neither the Addon's template nor its values, which the release does not run yet. A failed upgrade then
+// leaves an Addon whose next reconcile upgrades its release again.
+func (r *AddonController) recordTakenOver(ctx context.Context, addon *v1.Addon, rel *release.Release) error {
+	original := client.MergeFrom(addon.DeepCopy())
+	if addon.Status.AddonSourceStatus.HelmRepositoryStatus == nil {
+		addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{}
+	}
+	hs := addon.Status.AddonSourceStatus.HelmRepositoryStatus
+	hs.Version, hs.Status, hs.Template, hs.Values = rel.Version, string(rel.Info.Status), nil, ""
+	hs.FirstDeployed = metav1.NewTime(rel.Info.FirstDeployed.Time)
+	hs.LastDeployed = metav1.NewTime(rel.Info.LastDeployed.Time)
+	return r.Status().Patch(ctx, addon, original)
+}
+
+// Marks in the release status of an Addon whose first install recorded no release. releaseNotTakenOver: the release
+// name is taken by a release the Addon did not take over. releaseInstallFailed: helm install ran for the Addon and
+// failed, so a revision-1 release left by it is the Addon's to upgrade or remove. Each replaces the other, since
+// only the last attempt says whose a release of the name is.
+const (
+	releaseNotTakenOver  = "not-taken-over"
+	releaseInstallFailed = "install-failed"
+)
 
 // refuseTakeover records that the Addon does not take over the release that holds its name, as an error with no
 // release version.
 func (r *AddonController) refuseTakeover(ctx context.Context, addon *v1.Addon, err error) error {
+	return r.patchMarkedError(ctx, addon, releaseNotTakenOver, err)
+}
+
+// patchMarkedError records err as patchErrorStatus does, with mark as the release status.
+func (r *AddonController) patchMarkedError(ctx context.Context, addon *v1.Addon, mark string, err error) error {
 	klog.Errorf("addon %s: %v", addon.Name, err)
 	original := client.MergeFrom(addon.DeepCopy())
 	addon.Status.Phase = v1.AddonError
 	if addon.Status.AddonSourceStatus.HelmRepositoryStatus == nil {
 		addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{}
 	}
-	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Status = releaseNotTakenOver
+	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Status = mark
 	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Description = helmErrorSummary(err.Error())
 	if patchErr := r.Status().Patch(ctx, addon, original); patchErr != nil {
 		return patchErr
@@ -361,7 +397,7 @@ func releaseChart(rel *release.Release) string {
 // and running, and it is neither installed, upgraded nor uninstalled afterwards.
 func (r *AddonController) handleInstallError(ctx context.Context, addon *v1.Addon, adopted bool, err error) error {
 	if !adopted || !strings.Contains(err.Error(), ownershipConflictMsg) {
-		return r.patchErrorStatus(ctx, addon, fmt.Errorf("helm chart install %s", err))
+		return r.patchMarkedError(ctx, addon, releaseInstallFailed, fmt.Errorf("helm chart install %s", err))
 	}
 	original := client.MergeFrom(addon.DeepCopy())
 	v1.SetAnnotation(addon, v1.AddonPreinstalledAnnotation, v1.TrueStr)

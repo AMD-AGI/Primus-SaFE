@@ -1280,7 +1280,7 @@ func (r *ClusterReconciler) guaranteeDefaultAddon(ctx context.Context, cluster *
 					namespace = "default"
 				}
 				if held == nil {
-					if held, err = clusterReleases(ctx, r.Client, cluster, ""); err != nil {
+					if held, err = clusterReleases(ctx, r.Client, cluster, releaseHolders{}); err != nil {
 						return reconcile.Result{}, err
 					}
 				}
@@ -1373,11 +1373,19 @@ func (r *ClusterReconciler) guaranteeDefaultAddon(ctx context.Context, cluster *
 	return reconcile.Result{}, nil
 }
 
-// clusterReleases returns the helm releases on a cluster that its Addons, other than the one named except, drive or
-// that the AddonSuites selecting it install, by release, with who holds each. A suite counts before it has created
-// its Addon, so that a release handed over to it is not taken back in between. Like the suite controller, it counts
-// no suite on a cluster being deleted or released, and fails on a suite whose selector is invalid.
-func clusterReleases(ctx context.Context, c client.Client, cluster *v1.Cluster, except string) (map[string]string, error) {
+// releaseHolders narrows clusterReleases.
+type releaseHolders struct {
+	// exceptAddon and exceptSuite are left out: the Addon being deleted and the suite it belongs to.
+	exceptAddon, exceptSuite string
+	// strict fails on a suite whose selector is invalid; otherwise such a suite is logged and left out.
+	strict bool
+}
+
+// clusterReleases returns the helm releases on a cluster that its Addons drive or that the AddonSuites selecting it
+// install, by release, with who holds each. A suite counts before it has created its Addon, so that a release handed
+// over to it is not taken back in between. Like the suite controller, it counts no suite on a cluster being deleted
+// or released, and no suite being deleted, which uninstalls rather than installs.
+func clusterReleases(ctx context.Context, c client.Client, cluster *v1.Cluster, opts releaseHolders) (map[string]string, error) {
 	addons := &v1.AddonList{}
 	if err := c.List(ctx, addons); err != nil {
 		return nil, fmt.Errorf("list addons failed %+v", err)
@@ -1385,7 +1393,7 @@ func clusterReleases(ctx context.Context, c client.Client, cluster *v1.Cluster, 
 	held := map[string]string{}
 	for i := range addons.Items {
 		addon := &addons.Items[i]
-		if addon.Spec.Cluster == nil || addon.Spec.Cluster.Name != cluster.Name || addon.Name == except {
+		if addon.Spec.Cluster == nil || addon.Spec.Cluster.Name != cluster.Name || addon.Name == opts.exceptAddon {
 			continue
 		}
 		if release := commonutils.AddonRelease(addon); release != "" {
@@ -1401,9 +1409,17 @@ func clusterReleases(ctx context.Context, c client.Client, cluster *v1.Cluster, 
 	}
 	for i := range suites.Items {
 		suite := &suites.Items[i]
+		if suite.Name == opts.exceptSuite || !suite.DeletionTimestamp.IsZero() {
+			continue
+		}
 		selected, err := suite.Spec.Clusters.Selects(cluster.Name, cluster.Labels)
 		if err != nil {
-			return nil, fmt.Errorf("AddonSuite %s: clusters.selector: %v", suite.Name, err)
+			err = fmt.Errorf("AddonSuite %s: clusters.selector: %v", suite.Name, err)
+			if opts.strict {
+				return nil, err
+			}
+			klog.Warningf("%v; it is left out of the releases held on cluster %s", err, cluster.Name)
+			continue
 		}
 		if !selected {
 			continue

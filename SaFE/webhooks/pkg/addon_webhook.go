@@ -124,8 +124,14 @@ func (v *AddonValidator) checkKeepRelease(ctx context.Context, old, addon *v1.Ad
 		return err
 	}
 	selects := clusterSelection(v.Client, cluster)
+	owner := v1.GetLabel(old, v1.AddonSuiteLabel)
 	for i := range suites.Items {
 		suite := &suites.Items[i]
+		// The Addon's own suite installs the release through this Addon and waits for nothing; a suite being deleted
+		// takes nothing over.
+		if suite.Name == owner || !suite.DeletionTimestamp.IsZero() {
+			continue
+		}
 		for j := range suite.Spec.Services {
 			service := &suite.Spec.Services[j]
 			if release != v1.SuiteRelease(cluster, suite.Spec.ServiceNamespace(service), service.Name) ||

@@ -173,6 +173,26 @@ func TestAddonValidatorReportsWhatItCannotReadAboutKeepRelease(t *testing.T) {
 	}
 }
 
+// checkKeepRelease is reached only for Addons outside a suite through Handle; called directly, it leaves out the
+// Addon's own suite and a suite being deleted, neither of which waits for the release.
+func TestCheckKeepReleaseLeavesOutTheOwnSuiteAndASuiteBeingDeleted(t *testing.T) {
+	old := onRelease(addonOn("c1.dataplane.postgres", "c1", map[string]string{v1.AddonSuiteLabel: "dataplane"}), "pg-system", "postgres")
+	old.Annotations = map[string]string{v1.AddonKeepReleaseAnnotation: v1.TrueStr}
+	updated := old.DeepCopy()
+	updated.Annotations = nil
+	deleting := suiteWithOwnNamespace()
+	deleting.Name = "other"
+	now := metav1.Now()
+	deleting.DeletionTimestamp, deleting.Finalizers = &now, []string{"test"}
+	v := &AddonValidator{decoder: newDecoder(t),
+		Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(suiteWithOwnNamespace(), deleting).Build()}
+	assert.NilError(t, v.checkKeepRelease(context.Background(), old, updated))
+
+	old.Labels = nil
+	err := v.checkKeepRelease(context.Background(), old, updated)
+	assert.ErrorContains(t, err, "over to AddonSuite dataplane, which waits for it")
+}
+
 func TestAddonValidatorKeepsKeepReleaseWhileASuiteWaits(t *testing.T) {
 	handing := func(release string) *v1.Addon {
 		a := onRelease(addonOn("c1-postgres", "c1", nil), release, "postgres")

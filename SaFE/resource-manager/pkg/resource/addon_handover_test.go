@@ -331,7 +331,7 @@ func TestReleaseChart(t *testing.T) {
 // What the Addon's own failed first install left is still its own: it is recorded, and the next reconcile upgrades it.
 func TestAnAddonsOwnFailedFirstInstallIsRecoveredByAnUpgrade(t *testing.T) {
 	addon := takeoverAddon()
-	addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Description: "helm chart install timed out"}
+	addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Status: releaseInstallFailed, Description: "helm chart install timed out"}
 	r := newHelmAddonController(t, testCluster("c1"), addon)
 	cfg := newMemActionConfig(t, "lws", 1)
 	setRelease(t, cfg.Releases, 1, func(rel *release.Release) {
@@ -467,19 +467,19 @@ func TestClusterReleasesSkipsOtherClustersAndTheExceptedAddon(t *testing.T) {
 			Services: []v1.SuiteService{lws}}},
 	}
 	r := newPlaneReconciler(t, objs...)
-	held, err := clusterReleases(context.Background(), r.Client, cluster, "")
+	held, err := clusterReleases(context.Background(), r.Client, cluster, releaseHolders{strict: true})
 	require.NoError(t, err)
 	release := v1.SuiteRelease("c1", "lws-system", "lws")
 	require.Equal(t, map[string]string{release: "Addon c1-lws"}, held,
 		"only this cluster's Addon holds a release; it keeps it over a suite that would install the same one")
 
-	held, err = clusterReleases(context.Background(), r.Client, cluster, "c1-lws")
+	held, err = clusterReleases(context.Background(), r.Client, cluster, releaseHolders{exceptAddon: "c1-lws"})
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{release: "AddonSuite platform"}, held, "without the excepted Addon the suite holds it")
 
 	now := metav1.Now()
 	cluster.DeletionTimestamp = &now
-	held, err = clusterReleases(context.Background(), r.Client, cluster, "c1-lws")
+	held, err = clusterReleases(context.Background(), r.Client, cluster, releaseHolders{exceptAddon: "c1-lws"})
 	require.NoError(t, err)
 	require.Empty(t, held, "no suite counts on a cluster being deleted, as in the suite controller")
 }
@@ -491,7 +491,7 @@ func TestClusterReleasesFailsOnAnInvalidSelector(t *testing.T) {
 			{Key: "platform", Operator: "Bogus", Values: []string{"true"}}}}},
 		Services: []v1.SuiteService{{Name: "victoriametrics"}}}}
 	r := newPlaneReconciler(t, cluster, bad)
-	_, err := clusterReleases(context.Background(), r.Client, cluster, "")
+	_, err := clusterReleases(context.Background(), r.Client, cluster, releaseHolders{strict: true})
 	require.ErrorContains(t, err, "AddonSuite bad-selector: clusters.selector")
 }
 
@@ -513,7 +513,7 @@ func TestClusterReleasesReportsListErrors(t *testing.T) {
 					return c.List(ctx, list, opts...)
 				},
 			}).Build()
-		_, err = clusterReleases(context.Background(), cl, cluster, "")
+		_, err = clusterReleases(context.Background(), cl, cluster, releaseHolders{})
 		require.ErrorContains(t, err, "the apiserver is gone", "%T", failing)
 		r := &ClusterReconciler{ClusterBaseReconciler: &ClusterBaseReconciler{Client: cl}}
 		_, err = r.guaranteeDefaultAddon(context.Background(), cluster)
