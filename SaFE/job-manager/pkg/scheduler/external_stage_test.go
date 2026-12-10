@@ -439,6 +439,64 @@ func TestEnsureExternalSchedulerStateRetryRestagesFromFreshObject(t *testing.T) 
 	}
 }
 
+// conflictOnce fails the first status patch with a conflict and lets the others through.
+func conflictOnce() interceptor.Funcs {
+	conflicted := false
+	return interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+			patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if conflicted {
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			}
+			conflicted = true
+			return apierrors.NewConflict(schema.GroupResource{Resource: "workloads"}, obj.GetName(), nil)
+		},
+	}
+}
+
+// A generation that a pass read from a stale cache finds already stored on its retry is
+// taken as it is: its stage is not restarted and its request is kept.
+func TestEnsureExternalSchedulerStateRetryKeepsStoredGeneration(t *testing.T) {
+	const cluster = "cluster-stage-stored-generation"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	stored := gpuWorkload()
+	v1.SetLabel(stored, v1.ClusterIdLabel, cluster)
+	v1.SetLabel(stored, v1.WorkloadDispatchCntLabel, "1")
+	since := metav1.NewTime(time.Now().Add(-2 * time.Minute).Truncate(time.Second))
+	stored.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode: v1.ExternalPlacementKubeScheduler, DispatchGeneration: 2,
+		ProvisioningRequest: "pr-1", ProvisioningAttempt: 1,
+		Stage: v1.ExternalStageWaitingNode, StageSince: &since,
+	}
+	stale := stored.DeepCopy()
+	running := metav1.NewTime(time.Now().Add(-30 * time.Minute))
+	stale.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode: v1.ExternalPlacementKubeScheduler, DispatchGeneration: 1,
+		Stage: v1.ExternalStageRunning, StageSince: &running,
+	}
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).WithStatusSubresource(stored).WithObjects(stored).
+		WithInterceptorFuncs(conflictOnce()).Build()
+	r := &SchedulerReconciler{Client: cli, dataPlaneDynamicOverride: stageDynamic()}
+
+	state, err := r.ensureExternalSchedulerState(context.Background(), stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.DispatchGeneration != 2 || state.ProvisioningRequest != "pr-1" {
+		t.Fatalf("returned state = %+v, want the stored one", state)
+	}
+	after := storedState(t, cli, stored.Name)
+	if after.ProvisioningRequest != "pr-1" || after.Stage != v1.ExternalStageWaitingNode ||
+		!after.StageSince.Equal(&since) {
+		t.Fatalf("stored state = %+v, want it kept", after)
+	}
+	for _, stage := range []string{v1.ExternalStageRunning, v1.ExternalStageWaitingNode} {
+		if n, _ := stageObservations(t, cluster, stored.Spec.Workspace, stage); n != 0 {
+			t.Fatalf("%s observed %d times, want 0", stage, n)
+		}
+	}
+}
+
 // A rebuilt request whose first observed outcome equals the earlier request's is counted:
 // the earlier request's condition is not taken as this one's.
 func TestGangRebuildCountsSameFirstOutcome(t *testing.T) {

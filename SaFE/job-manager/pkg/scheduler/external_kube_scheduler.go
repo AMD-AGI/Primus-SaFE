@@ -94,14 +94,22 @@ func (r *SchedulerReconciler) ensureExternalSchedulerState(ctx context.Context,
 		PlacementMode:      v1.ExternalPlacementKubeScheduler,
 		DispatchGeneration: generation,
 	}
-	change, err := r.patchExternalStateStaged(ctx, workload, state,
-		func(current, state *v1.WorkloadExternalExecution) jobutils.ExternalStageChange {
-			return leaveExternalQueue(workload, current, state)
+	change, written, err := r.patchExternalStateStaged(ctx, workload, state,
+		func(current, state *v1.WorkloadExternalExecution) (jobutils.ExternalStageChange, bool) {
+			// The generation may be stored already, by a pass whose write the cache had not
+			// shown yet: writing it again would restart the stage and drop its request.
+			if current != nil && current.PlacementMode == v1.ExternalPlacementKubeScheduler &&
+				current.DispatchGeneration == generation {
+				return jobutils.ExternalStageChange{}, false
+			}
+			return leaveExternalQueue(workload, current, state), true
 		})
 	if err != nil {
 		return nil, err
 	}
-	jobutils.ObserveExternalStageChange(workload, change)
+	if written {
+		jobutils.ObserveExternalStageChange(workload, change)
+	}
 	return state, nil
 }
 
@@ -179,8 +187,8 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	if outcome.condition != "" && outcome.condition != state.ProvisioningCondition {
 		updated := state.DeepCopy()
 		updated.ProvisioningCondition = outcome.condition
-		change, patchErr := r.patchExternalStateStaged(ctx, workload, updated,
-			func(current, state *v1.WorkloadExternalExecution) jobutils.ExternalStageChange {
+		change, _, patchErr := r.patchExternalStateStaged(ctx, workload, updated,
+			func(current, state *v1.WorkloadExternalExecution) (jobutils.ExternalStageChange, bool) {
 				jobutils.CopyExternalStage(state, current)
 				var change jobutils.ExternalStageChange
 				switch outcome.action {
@@ -191,7 +199,7 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 					jobutils.AdvanceExternalStage(state, v1.ExternalStageProvisioning, outcome.waitReason,
 						time.Now().UTC(), false)
 				}
-				return change
+				return change, true
 			})
 		switch {
 		case patchErr == nil:
