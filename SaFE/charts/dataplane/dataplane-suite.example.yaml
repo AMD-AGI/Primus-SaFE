@@ -86,6 +86,15 @@ spec:
     values: |
       config:
         clusterName: {{ .cluster.name | quote }}
+  # Read interface, reached through the service proxy as services/dataplane-api:http.
+  - name: dataplane-api
+    chart:
+      url: oci://registry-1.docker.io/primussafe/dataplane-api
+      version: 0.1.0
+    dependsOn: [postgres, victoriametrics, opensearch]
+    values: |
+      retention:
+        metrics: {{ .params.metricsRetention | quote }}
   # Collection.
   - name: vmagent
     chart:

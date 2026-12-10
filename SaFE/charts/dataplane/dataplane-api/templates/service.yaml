@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "dataplane-api.serviceName" . }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "dataplane-api.selectorLabels" . | nindent 4 }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+---
+{{- /* The Prometheus routes alone; the reader may reach this Service and no other. */}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "dataplane-api.prometheusServiceName" . }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "dataplane-api.selectorLabels" . | nindent 4 }}
+  ports:
+    - port: {{ .Values.service.prometheus.port }}
+      targetPort: prometheus
+      protocol: TCP
+      name: http

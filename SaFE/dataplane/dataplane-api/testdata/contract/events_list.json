@@ -1,0 +1,48 @@
+{
+  "description": "Kubernetes events from container_event, newest last_timestamp first; an event counts when it was seen during [start, end].",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/events",
+    "query": "end=2026-12-09T08%3A00%3A00Z&limit=50&namespace=team-a&pod_name=train-x7k2p-worker-0&start=2026-12-09T00%3A00%3A00Z",
+    "caller": "safe-apiserver"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "event_uid": "7e6d5c4b-aaaa-4b3c-9d2e-1f0a9b8c7d6e",
+          "namespace": "team-a",
+          "pod_name": "train-x7k2p-worker-0",
+          "pod_uid": "0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d",
+          "container_name": "pytorch",
+          "involved": {"kind": "Pod", "name": "train-x7k2p-worker-0", "uid": "0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d"},
+          "type": "Warning",
+          "reason": "BackOff",
+          "message": "Back-off restarting failed container pytorch in pod train-x7k2p-worker-0",
+          "first_timestamp": "2026-12-09T07:02:20.000Z",
+          "last_timestamp": "2026-12-09T07:15:02.000Z",
+          "count": 12,
+          "source": {"component": "kubelet", "host": "node-02"}
+        },
+        {
+          "event_uid": "7e6d5c4b-bbbb-4b3c-9d2e-1f0a9b8c7d6e",
+          "namespace": "team-a",
+          "pod_name": "train-x7k2p-worker-0",
+          "pod_uid": "0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d",
+          "container_name": "",
+          "involved": {"kind": "Pod", "name": "train-x7k2p-worker-0", "uid": "0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d"},
+          "type": "Normal",
+          "reason": "Scheduled",
+          "message": "Successfully assigned team-a/train-x7k2p-worker-0 to node-02",
+          "first_timestamp": "2026-12-09T06:00:05.000Z",
+          "last_timestamp": "2026-12-09T06:00:05.000Z",
+          "count": 1,
+          "source": {"component": "default-scheduler", "host": ""}
+        }
+      ],
+      "continue": "",
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}
