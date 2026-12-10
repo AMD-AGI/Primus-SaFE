@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -645,7 +644,7 @@ func (s *externalClusterState) compare(now time.Time, workspaces map[string]stru
 	matched := map[string]map[string]bool{}
 	nodeLease := make(map[string]time.Time, len(objs.nodes))
 	for i := range objs.nodes {
-		if end, ok := externalLeaseEnd(&objs.nodes[i]); ok {
+		if end, ok := v1.ExternalLeaseEndFromLabels(objs.nodes[i].Labels); ok {
 			nodeLease[objs.nodes[i].Name] = end
 		}
 	}
@@ -863,24 +862,6 @@ func podEndTime(pod *corev1.Pod) time.Time {
 		}
 	}
 	return end
-}
-
-// externalLeaseEnd reads the lease end of a virtual kubelet node, in unix
-// seconds, from the current label or, when that is not set, the legacy one, as
-// resource-manager reads it. A value that does not parse is no lease.
-func externalLeaseEnd(node *corev1.Node) (time.Time, bool) {
-	raw := node.Labels[v1.ExternalLeaseEndLabel]
-	if raw == "" {
-		raw = node.Labels[v1.ExternalLeaseEndLabelLegacy]
-	}
-	if raw == "" {
-		return time.Time{}, false
-	}
-	sec, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || sec <= 0 {
-		return time.Time{}, false
-	}
-	return time.Unix(sec, 0), true
 }
 
 // podGPURequest returns the GPUs a pod requests: per GPU resource, the
