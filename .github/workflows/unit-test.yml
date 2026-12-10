@@ -58,6 +58,8 @@ jobs:
           # Database-backed tests run against the Postgres service below.
           - module: dataplane/container-event-exporter
             postgres: true
+          - module: dataplane/dataplane-api
+            postgres: true
           - module: dataplane/telemetry-gateway
             postgres: true
     # A service with an empty image is skipped, so only modules with postgres get one.

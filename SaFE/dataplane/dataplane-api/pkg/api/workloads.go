@@ -26,24 +26,66 @@ const (
 // the SaFE uid, name the SaFE id and namespace the workspace.
 const originSaFE = "primus-safe"
 
-// Column expressions of the workload table (alias w). A filter on a value the row does not carry
-// matches nothing, so workspace and kind filters narrow only rows that have them.
+// derivedLateral derives the phase and the end of a workload row (alias w) from its instances, as
+// d.phase and d.finished_at, for a row that does not store them. The rule, first match wins:
+//
+//   - no instance: neither;
+//   - Running: an instance is RUNNING and has not ended;
+//   - Failed: every instance has ended and one is FAILED, CANCELLED or TIMEOUT;
+//   - Succeeded: every instance is COMPLETED;
+//   - Pending: otherwise.
+//
+// An instance has ended when it has an end_time or a terminal state (COMPLETED, FAILED, CANCELLED,
+// TIMEOUT). d.finished_at is the latest end_time once every instance has ended.
+const derivedLateral = ` LEFT JOIN LATERAL (
+	SELECT CASE
+	         WHEN COUNT(*) = 0 THEN NULL
+	         WHEN BOOL_OR(i.state = 'RUNNING' AND NOT i.ended) THEN 'Running'
+	         WHEN BOOL_AND(i.ended) AND BOOL_OR(i.state IN ('FAILED', 'CANCELLED', 'TIMEOUT')) THEN 'Failed'
+	         WHEN BOOL_AND(i.state = 'COMPLETED') THEN 'Succeeded'
+	         ELSE 'Pending'
+	       END AS phase,
+	       CASE WHEN BOOL_AND(i.ended) THEN MAX(i.end_time) END AS finished_at
+	FROM (
+		SELECT wi.state, wi.end_time,
+		       wi.end_time IS NOT NULL OR wi.state IN ('COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT') AS ended
+		FROM workload_instance_reference r
+		JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
+		WHERE r.workload_uid = w.uid
+	) i
+) d ON TRUE`
+
+// Column expressions of the workload table (alias w, with derivedLateral as d). A filter on a
+// value the row does not carry matches nothing, so workspace and kind filters narrow only rows that
+// have them. The phase and the end are the stored ones; derived ones (derivedLateral) only stand in
+// for a row that has none, and an end is derived only while the stored phase is empty or one that
+// ends a workload (Succeeded, Failed, Stopped), so a row SaFE reports running is never ended.
 var (
 	exprID        = `COALESCE(NULLIF(w.labels->>'` + LabelWorkloadID + `', ''), CASE WHEN w.origin = '` + originSaFE + `' THEN w.name END, '')`
 	exprSafeUID   = `COALESCE(NULLIF(w.labels->>'` + LabelWorkloadUID + `', ''), CASE WHEN w.origin = '` + originSaFE + `' THEN w.uid END, '')`
 	exprWorkspace = `COALESCE(NULLIF(w.labels->>'` + LabelWorkspaceID + `', ''), CASE WHEN w.origin = '` + originSaFE + `' THEN w.namespace END, '')`
 	exprKind      = `COALESCE(NULLIF(w.labels->>'` + LabelWorkloadKind + `', ''), w.kind, '')`
-	exprFinished  = `COALESCE(w.end_at, w.deleted_at)`
+	exprPhase     = `COALESCE(NULLIF(w.phase, ''), d.phase, '')`
+	exprEnd       = `COALESCE(w.end_at, CASE WHEN w.phase IN ('', 'Succeeded', 'Failed', 'Stopped') THEN d.finished_at END)`
+	exprFinished  = `COALESCE(` + exprEnd + `, w.deleted_at)`
 )
 
 var workloadColumns = strings.Join([]string{
 	exprID, exprSafeUID, "w.uid", "COALESCE(w.name, '')", "COALESCE(w.namespace, '')", exprWorkspace, exprKind,
-	"w.infra_type", "w.phase", "w.gpu_request", "COALESCE(w.parent_uid, '')", "w.origin",
-	"w.created_at", "w.updated_at", "w.end_at", "w.deleted_at",
+	"COALESCE(w.user_name, '')", "w.infra_type", exprPhase, "w.gpu_request", "COALESCE(w.parent_uid, '')", "w.origin",
+	"w.created_at", "w.updated_at", exprEnd, "w.deleted_at",
 }, ", ")
+
+// selectWorkloads reads the rows inner selects, newest first, with their phase and end derived
+// where they store none. inner selects w.* from the workload table, ordered and limited, so the
+// phase and end are derived for the rows returned only.
+func selectWorkloads(inner string) string {
+	return "SELECT " + workloadColumns + " FROM (" + inner + ") w" + derivedLateral + " ORDER BY w.created_at DESC, w.uid ASC"
+}
 
 // Workload is one row of the workload table. ID and SafeUID are empty for a workload SaFE did not
 // dispatch; UID is the uid of the object in this cluster, or the SaFE uid for the row SaFE pushed.
+// Phase and FinishedAt are the stored ones, else derived from the instances (derivedLateral).
 type Workload struct {
 	ID         string  `json:"id"`
 	SafeUID    string  `json:"safe_uid"`
@@ -52,6 +94,7 @@ type Workload struct {
 	Namespace  string  `json:"namespace"`
 	Workspace  string  `json:"workspace"`
 	Kind       string  `json:"kind"`
+	User       string  `json:"user"`
 	InfraType  string  `json:"infra_type"`
 	Phase      string  `json:"phase"`
 	GPURequest int     `json:"gpu_request"`
@@ -72,7 +115,7 @@ func scanWorkload(rows *sql.Rows) (Workload, error) {
 		finished, deleted sql.NullTime
 	)
 	err := rows.Scan(&w.ID, &w.SafeUID, &w.UID, &w.Name, &w.Namespace, &w.Workspace, &w.Kind,
-		&w.InfraType, &w.Phase, &w.GPURequest, &w.ParentUID, &w.origin,
+		&w.User, &w.InfraType, &w.Phase, &w.GPURequest, &w.ParentUID, &w.origin,
 		&created, &updated, &finished, &deleted)
 	if err != nil {
 		return w, err
@@ -149,7 +192,7 @@ func (a *API) handleListWorkloads(w http.ResponseWriter, r *http.Request) {
 	f.eq("w.namespace", q.Get("namespace"))
 	f.eq(exprWorkspace, q.Get("workspace"))
 	f.eq(exprKind, q.Get("kind"))
-	f.eq("w.phase", q.Get("phase"))
+	f.eq(exprPhase, q.Get("phase"))
 	// Runs overlapping [start, end]: created by end, and not finished before start.
 	if !end.IsZero() {
 		f.add("w.created_at <= ?", end)
@@ -157,13 +200,19 @@ func (a *API) handleListWorkloads(w http.ResponseWriter, r *http.Request) {
 	if !start.IsZero() {
 		f.add("("+exprFinished+" IS NULL OR "+exprFinished+" >= ?)", start)
 	}
-	count := "SELECT COUNT(*) FROM workload w" + f.sql()
+	// The phase and start filters read the derived phase and end, so only they derive them for
+	// every row they look at.
+	from := " FROM workload w"
+	if q.Get("phase") != "" || !start.IsZero() {
+		from += derivedLateral
+	}
+	count := "SELECT COUNT(*)" + from + f.sql()
 	countArgs := append([]any(nil), f.args...)
 	if after != nil {
 		f.add("(w.created_at < ? OR (w.created_at = ? AND w.uid > ?))", after.T, after.T, after.ID)
 	}
-	list := "SELECT " + workloadColumns + " FROM workload w" + f.sql() +
-		fmt.Sprintf(" ORDER BY w.created_at DESC, w.uid ASC LIMIT %d", limit+1)
+	list := selectWorkloads("SELECT w.*" + from + f.sql() +
+		fmt.Sprintf(" ORDER BY w.created_at DESC, w.uid ASC LIMIT %d", limit+1))
 
 	resp := &WorkloadList{Items: []Workload{}}
 	err = a.stores.Postgres.Do(r.Context(), func(ctx context.Context, db *sql.DB) error {
@@ -203,10 +252,10 @@ const maxWorkloadCandidates = 50
 // resolveWorkload finds the workload a key names: the SaFE id, the SaFE uid or the uid of the
 // object in this cluster.
 func (a *API) resolveWorkload(ctx context.Context, key string) (*Workload, error) {
-	query := "SELECT " + workloadColumns + " FROM workload w WHERE w.uid = $1 OR " +
+	query := selectWorkloads("SELECT w.* FROM workload w WHERE w.uid = $1 OR " +
 		"w.labels->>'" + LabelWorkloadUID + "' = $1 OR w.labels->>'" + LabelWorkloadID + "' = $1 OR " +
 		"(w.origin = '" + originSaFE + "' AND w.name = $1) " +
-		fmt.Sprintf("ORDER BY w.created_at DESC, w.uid ASC LIMIT %d", maxWorkloadCandidates)
+		fmt.Sprintf("ORDER BY w.created_at DESC, w.uid ASC LIMIT %d", maxWorkloadCandidates))
 	var candidates []Workload
 	err := a.stores.Postgres.Do(ctx, func(ctx context.Context, db *sql.DB) error {
 		rows, err := db.QueryContext(ctx, query, key)

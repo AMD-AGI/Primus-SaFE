@@ -17,20 +17,20 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
-var workloadColumnNames = []string{"id", "safe_uid", "uid", "name", "namespace", "workspace", "kind",
+var workloadColumnNames = []string{"id", "safe_uid", "uid", "name", "namespace", "workspace", "kind", "user_name",
 	"infra_type", "phase", "gpu_request", "parent_uid", "origin", "created_at", "updated_at", "end_at", "deleted_at"}
 
 type workloadRow struct {
-	id, safeUID, uid, name, namespace, workspace, kind, phase, origin string
-	gpus                                                              int
-	created                                                           time.Time
-	finished, deleted                                                 any
+	id, safeUID, uid, name, namespace, workspace, kind, user, phase, origin string
+	gpus                                                                    int
+	created                                                                 time.Time
+	finished, deleted                                                       any
 }
 
 func workloadRows(rows ...workloadRow) *sqlmock.Rows {
 	r := sqlmock.NewRows(workloadColumnNames)
 	for _, w := range rows {
-		r.AddRow(w.id, w.safeUID, w.uid, w.name, w.namespace, w.workspace, w.kind, "kubernetes", w.phase, w.gpus, "",
+		r.AddRow(w.id, w.safeUID, w.uid, w.name, w.namespace, w.workspace, w.kind, w.user, "kubernetes", w.phase, w.gpus, "",
 			w.origin, w.created, w.created.Add(time.Minute), w.finished, w.deleted)
 	}
 	return r
@@ -44,18 +44,23 @@ func TestListWorkloadsFiltersAndPages(t *testing.T) {
 
 	start, end := "2026-12-08T00:00:00Z", "2026-12-09T00:00:00Z"
 	ts := func(s string) time.Time { v, _ := time.Parse(time.RFC3339, s); return v }
-	filterArgs := []driver.Value{"team-a", "ws-a", "PyTorchJob", ts(end), ts(start)}
-	mock.ExpectQuery(`^SELECT COUNT\(\*\) FROM workload w WHERE w\.namespace = \$1 AND ` + regexp.QuoteMeta(exprWorkspace) + ` = \$2 AND ` +
-		regexp.QuoteMeta(exprKind) + ` = \$3 AND w\.created_at <= \$4 AND \(` + regexp.QuoteMeta(exprFinished) + ` IS NULL OR ` +
-		regexp.QuoteMeta(exprFinished) + ` >= \$5\)$`).
+	filterArgs := []driver.Value{"team-a", "ws-a", "PyTorchJob", "Running", ts(end), ts(start)}
+	// The phase and start filters read the derived phase and end.
+	mock.ExpectQuery(`^SELECT COUNT\(\*\) FROM workload w` + regexp.QuoteMeta(derivedLateral) + ` WHERE w\.namespace = \$1 AND ` +
+		regexp.QuoteMeta(exprWorkspace) + ` = \$2 AND ` + regexp.QuoteMeta(exprKind) + ` = \$3 AND ` + regexp.QuoteMeta(exprPhase) +
+		` = \$4 AND w\.created_at <= \$5 AND \(` + regexp.QuoteMeta(exprFinished) + ` IS NULL OR ` +
+		regexp.QuoteMeta(exprFinished) + ` >= \$6\)$`).
 		WithArgs(filterArgs...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(7))
-	mock.ExpectQuery(`ORDER BY w\.created_at DESC, w\.uid ASC LIMIT 3$`).WithArgs(filterArgs...).WillReturnRows(workloadRows(
-		workloadRow{id: "train-a", safeUID: "s-1", uid: "u-1", name: "train-a", namespace: "team-a", workspace: "ws-a", kind: "PyTorchJob", created: t1},
+	mock.ExpectQuery(`^SELECT .* FROM \(SELECT w\.\* FROM workload w` + regexp.QuoteMeta(derivedLateral) + ` WHERE .* ORDER BY w\.created_at DESC, w\.uid ASC LIMIT 3\) w` +
+		regexp.QuoteMeta(derivedLateral) + ` ORDER BY w\.created_at DESC, w\.uid ASC$`).WithArgs(filterArgs...).WillReturnRows(workloadRows(
+		workloadRow{id: "train-a", safeUID: "s-1", uid: "u-1", name: "train-a", namespace: "team-a", workspace: "ws-a", kind: "PyTorchJob",
+			user: "alice", phase: "Running", created: t1},
 		workloadRow{uid: "u-2", name: "plain", namespace: "team-a", kind: "Deployment", created: t2, finished: t2.Add(time.Hour), deleted: t2.Add(2 * time.Hour)},
 		workloadRow{uid: "u-3", name: "third", namespace: "team-a", kind: "Job", created: t2},
 	))
 
-	q := url.Values{"namespace": {"team-a"}, "workspace": {"ws-a"}, "kind": {"PyTorchJob"}, "start": {start}, "end": {end}, "limit": {"2"}}
+	q := url.Values{"namespace": {"team-a"}, "workspace": {"ws-a"}, "kind": {"PyTorchJob"}, "phase": {"Running"}, "start": {start},
+		"end": {end}, "limit": {"2"}}
 	rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads?"+q.Encode(), CallerDebugAgent, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -72,6 +77,9 @@ func TestListWorkloadsFiltersAndPages(t *testing.T) {
 	if second["finished_at"] != "2026-12-08T10:00:00.123Z" || second["deleted_at"] != "2026-12-08T11:00:00.123Z" || second["id"] != "" {
 		t.Errorf("second item = %v", second)
 	}
+	if first := items[0].(map[string]any); first["user"] != "alice" || first["phase"] != "Running" || second["user"] != "" {
+		t.Errorf("user and phase = %v / %v", first, second)
+	}
 	if _, ok := items[0].(map[string]any)["finished_at"]; ok {
 		t.Error("a running workload has finished_at")
 	}
@@ -82,9 +90,10 @@ func TestListWorkloadsFiltersAndPages(t *testing.T) {
 		t.Fatalf("continue = %q decodes to %+v, %v; want the last item's created_at with microseconds and uid", token, after, err)
 	}
 
-	// The next page continues after the last item, and has the same total.
+	// The next page continues after the last item, and has the same total. Without the phase and
+	// start filters only the rows returned have their phase and end derived.
 	mock.ExpectQuery(`^SELECT COUNT\(\*\) FROM workload w$`).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(7))
-	mock.ExpectQuery(`WHERE \(w\.created_at < \$1 OR \(w\.created_at = \$2 AND w\.uid > \$3\)\) ORDER BY`).
+	mock.ExpectQuery(`FROM \(SELECT w\.\* FROM workload w WHERE \(w\.created_at < \$1 OR \(w\.created_at = \$2 AND w\.uid > \$3\)\) ORDER BY`).
 		WithArgs(t2, t2, "u-2").WillReturnRows(workloadRows())
 	rec = send(t, a, http.MethodGet, "/dataplane/v1/workloads?continue="+token, CallerDebugAgent, "")
 	body = decode(t, rec)
@@ -97,9 +106,9 @@ func TestListWorkloadsLimit(t *testing.T) {
 	pg, mock := mockPostgres(t)
 	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
 	mock.ExpectQuery(`COUNT`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-	mock.ExpectQuery(`LIMIT 101$`).WillReturnRows(workloadRows())
+	mock.ExpectQuery(`LIMIT 101\) w`).WillReturnRows(workloadRows())
 	mock.ExpectQuery(`COUNT`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-	mock.ExpectQuery(`LIMIT 501$`).WillReturnRows(workloadRows())
+	mock.ExpectQuery(`LIMIT 501\) w`).WillReturnRows(workloadRows())
 
 	rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads", CallerDebugAgent, "")
 	jsonEqual(t, rec.Body.Bytes(), map[string]any{"items": []any{}, "total": 0, "continue": "", "server_time": testServerTime})

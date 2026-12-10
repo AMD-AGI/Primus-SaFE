@@ -137,16 +137,18 @@ func at(s string) time.Time {
 	return t
 }
 
+// sampleObject stores no phase; "Running" is what its pods give (derivedLateral).
 var (
 	sampleObject = workloadRow{id: "train-x7k2p", safeUID: "5b8e2a10-3c4d-4e5f-8a9b-0c1d2e3f4a5b", uid: "c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84",
-		name: "train-x7k2p", namespace: "team-a", workspace: "team-a", kind: "PyTorchJob", created: at("2026-12-09T06:00:00Z")}
+		name: "train-x7k2p", namespace: "team-a", workspace: "team-a", kind: "PyTorchJob", user: "alice", phase: "Running",
+		created: at("2026-12-09T06:00:00Z")}
 	samplePushed = workloadRow{id: "train-x7k2p", safeUID: "5b8e2a10-3c4d-4e5f-8a9b-0c1d2e3f4a5b", uid: "5b8e2a10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
-		name: "train-x7k2p", namespace: "team-a", workspace: "team-a", kind: "Workload", phase: "Running", gpus: 16, origin: originSaFE,
+		name: "train-x7k2p", namespace: "team-a", workspace: "team-a", kind: "Workload", user: "alice", phase: "Running", gpus: 16, origin: originSaFE,
 		created: at("2026-12-09T05:59:30Z")}
 )
 
 var sampleNotebook = workloadRow{uid: "9f2d6c31-7a4b-4c8e-b1d0-5e6f7a8b9c0d", name: "notebook", namespace: "team-a", kind: "Deployment",
-	created: at("2026-12-08T09:00:00.123456Z"), finished: at("2026-12-08T11:30:00Z"), deleted: at("2026-12-08T11:30:00Z")}
+	user: "bob", phase: "Succeeded", created: at("2026-12-08T09:00:00.123456Z"), finished: at("2026-12-08T11:30:00Z"), deleted: at("2026-12-08T11:30:00Z")}
 
 // sampleUpdated are the updated_at times of the samples; a row not listed was updated when created.
 var sampleUpdated = map[string]time.Time{
@@ -161,7 +163,7 @@ func sampleRows(items ...workloadRow) *sqlmock.Rows {
 		if !ok {
 			u = w.created
 		}
-		r.AddRow(w.id, w.safeUID, w.uid, w.name, w.namespace, w.workspace, w.kind, "kubernetes", w.phase, w.gpus, "",
+		r.AddRow(w.id, w.safeUID, w.uid, w.name, w.namespace, w.workspace, w.kind, w.user, "kubernetes", w.phase, w.gpus, "",
 			w.origin, w.created, u, w.finished, w.deleted)
 	}
 	return r
@@ -172,7 +174,7 @@ func workloadsListFixture(t *testing.T, _ *contractSample) http.Handler {
 	mock.ExpectQuery(`^SELECT COUNT\(\*\) FROM workload w WHERE w\.namespace = \$1$`).WithArgs("team-a").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(5))
 	third := workloadRow{uid: "1c2d3e4f-0000-4a5b-8c9d-0e1f2a3b4c5d", name: "older", namespace: "team-a", created: at("2026-12-08T08:00:00Z")}
-	mock.ExpectQuery(`LIMIT 3$`).WithArgs("team-a").WillReturnRows(sampleRows(sampleObject, sampleNotebook, third))
+	mock.ExpectQuery(`LIMIT 3\) w`).WithArgs("team-a").WillReturnRows(sampleRows(sampleObject, sampleNotebook, third))
 	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
 }
 

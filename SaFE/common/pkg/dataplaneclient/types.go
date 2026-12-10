@@ -11,7 +11,10 @@ import (
 )
 
 // Workload is one workload record. ID and SafeUID are empty for a workload SaFE did not dispatch;
-// UID is the uid of the object in the cluster.
+// UID is the uid of the object in the cluster. Phase and FinishedAt are the stored ones; where the
+// record stores none they are derived from its instances: Running when one is running, Failed
+// when all have ended and one failed, Succeeded when all succeeded, Pending otherwise; finished
+// when all have ended, at the latest end.
 type Workload struct {
 	ID         string     `json:"id"`
 	SafeUID    string     `json:"safe_uid"`
@@ -20,6 +23,7 @@ type Workload struct {
 	Namespace  string     `json:"namespace"`
 	Workspace  string     `json:"workspace"`
 	Kind       string     `json:"kind"`
+	User       string     `json:"user"`
 	InfraType  string     `json:"infra_type"`
 	Phase      string     `json:"phase"`
 	GPURequest int        `json:"gpu_request"`

@@ -1,0 +1,324 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package api
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	_ "github.com/lib/pq"
+
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
+)
+
+// testDSNVar names the Postgres the database-backed tests use, as in telemetry-gateway.
+const testDSNVar = "DATAPLANE_TEST_DSN"
+
+// gatewayMigrations are the migrations that build the robust schema dataplane-api reads, and
+// migrationLockKey the advisory lock telemetry-gateway applies them under.
+const (
+	gatewayMigrations       = "../../../telemetry-gateway/pkg/migrations/sql"
+	migrationLockKey  int64 = 0x5afeda7a0001
+)
+
+// containerEventDDL is container_event as container-event-exporter's EnsureSchema creates it.
+const containerEventDDL = `
+CREATE TABLE IF NOT EXISTS container_event (
+    id              BIGSERIAL PRIMARY KEY,
+    namespace       VARCHAR(256) NOT NULL,
+    pod_name        VARCHAR(256) NOT NULL,
+    pod_uid         VARCHAR(128),
+    container_name  VARCHAR(256),
+    event_type      VARCHAR(32) NOT NULL,
+    reason          VARCHAR(128),
+    message         TEXT,
+    first_timestamp TIMESTAMPTZ NOT NULL,
+    last_timestamp  TIMESTAMPTZ NOT NULL,
+    count           INT DEFAULT 1,
+    source_host     VARCHAR(256),
+    source_component VARCHAR(128),
+    involved_uid    VARCHAR(128),
+    involved_kind   VARCHAR(64),
+    involved_name   VARCHAR(256),
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+ALTER TABLE container_event ADD COLUMN IF NOT EXISTS event_uid VARCHAR(128);
+CREATE INDEX IF NOT EXISTS idx_container_event_ns ON container_event (namespace, last_timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_container_event_pod_uid ON container_event (pod_uid, last_timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_container_event_reason ON container_event (reason, last_timestamp DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_container_event_event_uid ON container_event (event_uid);
+CREATE INDEX IF NOT EXISTS idx_container_event_last_ts ON container_event (last_timestamp);
+`
+
+var schemaSeq atomic.Int64
+
+// postgresDB is a database whose search path is a new schema holding the robust schema and
+// container_event, dropped afterwards. It skips unless DATAPLANE_TEST_DSN names a Postgres.
+func postgresDB(t *testing.T) *sql.DB {
+	t.Helper()
+	dsn := os.Getenv(testDSNVar)
+	if dsn == "" {
+		t.Skipf("%s not set; skipping database-backed test", testDSNVar)
+	}
+	schema := fmt.Sprintf("dataplane_api_%d_%d", time.Now().UnixNano(), schemaSeq.Add(1))
+	admin, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
+		admin.Close()
+		t.Fatalf("create schema: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); err != nil {
+			t.Logf("drop schema %s: %v", schema, err)
+		}
+		admin.Close()
+	})
+
+	scoped := dsn + " search_path=" + schema
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		q.Set("search_path", schema)
+		u.RawQuery = q.Encode()
+		scoped = u.String()
+	}
+	db, err := sql.Open("postgres", scoped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	files, err := filepath.Glob(filepath.Join(gatewayMigrations, "*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no migrations in %s: %v", gatewayMigrations, err)
+	}
+	sort.Strings(files)
+	// Schemas built at once in one database collide on the objects they share, so the build holds
+	// telemetry-gateway's migration lock, as its own tests do.
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, migrationLockKey); err != nil {
+		t.Fatalf("take the migration lock: %v", err)
+	}
+	defer func() { _, _ = conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, migrationLockKey) }()
+	for _, f := range files {
+		ddl, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, string(ddl)); err != nil {
+			t.Fatalf("%s: %v", filepath.Base(f), err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, containerEventDDL); err != nil {
+		t.Fatalf("container_event: %v", err)
+	}
+	return db
+}
+
+func seedDB(t *testing.T, db *sql.DB, stmts ...string) {
+	t.Helper()
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+}
+
+func dbAPI(t *testing.T, db *sql.DB) *API {
+	return newTestAPI(t, testConfig(), Stores{Postgres: store.NewPostgres(db, 10*time.Second)})
+}
+
+func eventUIDs(t *testing.T, body map[string]any) []string {
+	t.Helper()
+	out := []string{}
+	for _, it := range body["items"].([]any) {
+		out = append(out, it.(map[string]any)["event_uid"].(string))
+	}
+	return out
+}
+
+// A SaFE workload dispatched twice (k-0, then k-1 under the row SaFE pushed, with a ReplicaSet
+// below it): any of its keys lists the events of all its objects and pods, newest first, and pages
+// through them; another workload's in the same namespace are left out. The events query is
+// answered from the pod_uid and namespace indexes.
+func TestEventsOfAWorkloadOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	seedDB(t, db,
+		`INSERT INTO workload (uid, infra_type, kind, name, namespace, parent_uid, root_uid, labels, origin, created_at) VALUES
+		  ('s-1', 'kubernetes', 'Workload', 'train-a', 'team-a', NULL, 's-1', NULL, 'primus-safe', NOW() - INTERVAL '2 hours'),
+		  ('k-1', 'kubernetes', 'PyTorchJob', 'train-a', 'team-a', 's-1', 's-1', '{"primus-safe.workload.id":"train-a","primus-safe.workload.uid":"s-1"}', '', NOW() - INTERVAL '1 hour'),
+		  ('k-0', 'kubernetes', 'PyTorchJob', 'train-a', 'team-a', NULL, 'k-0', '{"primus-safe.workload.id":"train-a"}', '', NOW() - INTERVAL '90 minutes'),
+		  ('rs-1', 'kubernetes', 'ReplicaSet', 'train-a-x', 'team-a', 'k-1', 's-1', NULL, '', NOW()),
+		  ('o-1', 'kubernetes', 'PyTorchJob', 'other', 'team-a', NULL, 'o-1', NULL, '', NOW())`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, created_at) VALUES
+		  ('p-1', 'kubernetes', 'train-a-worker-0', 'team-a', 'RUNNING', NOW() - INTERVAL '50 minutes'),
+		  ('p-0', 'kubernetes', 'train-a-worker-0', 'team-a', 'FAILED', NOW() - INTERVAL '80 minutes'),
+		  ('p-9', 'kubernetes', 'other-0', 'team-a', 'RUNNING', NOW())`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		  ('kubernetes', 'p-1', 'k-1'), ('kubernetes', 'p-1', 's-1'), ('kubernetes', 'p-0', 'k-0'), ('kubernetes', 'p-9', 'o-1')`,
+		`INSERT INTO container_event (namespace, pod_name, pod_uid, involved_kind, involved_name, involved_uid, event_type, reason, message,
+		   first_timestamp, last_timestamp, event_uid)
+		 SELECT 'team-' || (g % 50), 'pod-' || g, 'uid-' || g, 'Pod', 'pod-' || g, 'uid-' || g, 'Normal', 'Pulled', 'x',
+		   NOW() - g * INTERVAL '1 second', NOW() - g * INTERVAL '1 second', 'bulk-' || g
+		 FROM generate_series(1, 20000) g`,
+		`INSERT INTO container_event (namespace, pod_name, pod_uid, involved_kind, involved_name, involved_uid, event_type, reason, message,
+		   first_timestamp, last_timestamp, event_uid) VALUES
+		  ('team-a', 'train-a-worker-0', 'p-1', 'Pod', 'train-a-worker-0', 'p-1', 'Warning', 'BackOff', 'b', NOW() - INTERVAL '10 minutes', NOW() - INTERVAL '5 minutes', 'e-p1'),
+		  ('team-a', 'train-a-worker-0', 'p-0', 'Pod', 'train-a-worker-0', 'p-0', 'Warning', 'Failed', 'f', NOW() - INTERVAL '70 minutes', NOW() - INTERVAL '70 minutes', 'e-p0'),
+		  ('team-a', 'train-a-worker-0', '', 'PyTorchJob', 'train-a', 'k-1', 'Normal', 'SuccessfulCreatePod', 'c', NOW() - INTERVAL '55 minutes', NOW() - INTERVAL '55 minutes', 'e-k1'),
+		  ('team-a', 'train-a-x-abc', '', 'ReplicaSet', 'train-a-x', 'rs-1', 'Normal', 'SuccessfulCreate', 'c', NOW() - INTERVAL '1 minute', NOW() - INTERVAL '1 minute', 'e-rs1'),
+		  ('team-a', 'other-0', 'p-9', 'Pod', 'other-0', 'p-9', 'Normal', 'Started', 's', NOW(), NOW(), 'e-p9'),
+		  ('team-a', 'other', '', 'PyTorchJob', 'other', 'o-1', 'Normal', 'Created', 'o', NOW(), NOW(), 'e-o1')`,
+		`ANALYZE`,
+	)
+	a := dbAPI(t, db)
+	want := []string{"e-rs1", "e-p1", "e-k1", "e-p0"}
+	for _, key := range []string{"train-a", "s-1", "k-1", "k-0"} {
+		rec := send(t, a, http.MethodGet, "/dataplane/v1/events?workload="+key, CallerDebugAgent, "")
+		if got := eventUIDs(t, decode(t, rec)); rec.Code != http.StatusOK || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %d %v, want %v", key, rec.Code, got, want)
+		}
+	}
+	rec := send(t, a, http.MethodGet, "/dataplane/v1/events?workload=train-a&reason=Failed", CallerDebugAgent, "")
+	if got := eventUIDs(t, decode(t, rec)); !reflect.DeepEqual(got, []string{"e-p0"}) {
+		t.Errorf("with reason=Failed: %v", got)
+	}
+
+	var paged []string
+	next := "/dataplane/v1/events?workload=train-a&limit=3"
+	for i := 0; next != "" && i < 5; i++ {
+		body := decode(t, send(t, a, http.MethodGet, next, CallerDebugAgent, ""))
+		paged = append(paged, eventUIDs(t, body)...)
+		next = ""
+		if c, _ := body["continue"].(string); c != "" {
+			next = "/dataplane/v1/events?workload=train-a&limit=3&continue=" + url.QueryEscape(c)
+		}
+	}
+	if !reflect.DeepEqual(paged, want) {
+		t.Errorf("paged = %v, want %v", paged, want)
+	}
+
+	scope := &workloadEventScope{pods: []string{"p-1", "p-0"}, objects: []eventObject{{"PyTorchJob", "train-a", "team-a"}, {"ReplicaSet", "train-a-x", "team-a"}}}
+	var f where
+	cond, args := scope.cond()
+	f.add(cond, args...)
+	rows, err := db.Query("EXPLAIN SELECT id FROM container_event"+f.sql()+" ORDER BY last_timestamp DESC, id DESC LIMIT 101", f.args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(line + "\n")
+	}
+	for _, index := range []string{"idx_container_event_pod_uid", "idx_container_event_ns"} {
+		if !strings.Contains(plan.String(), index) {
+			t.Errorf("the plan does not use %s:\n%s", index, plan.String())
+		}
+	}
+	if strings.Contains(plan.String(), "Seq Scan") {
+		t.Errorf("the plan scans container_event:\n%s", plan.String())
+	}
+}
+
+// A row that stores no phase or end has them derived from its instances; a stored one is never
+// replaced, and no end is derived while the stored phase is one of a running workload. The phase
+// filter and the start of the range read the derived ones.
+func TestDerivedPhaseAndEndOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	seedDB(t, db,
+		`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid, user_name, phase, end_at, created_at) VALUES
+		  ('w-run', 'kubernetes', 'Job', 'run', 'ns', 'w-run', 'alice', '', NULL, '2026-12-01T00:00:00Z'),
+		  ('w-fail', 'kubernetes', 'Job', 'fail', 'ns', 'w-fail', NULL, '', NULL, '2026-12-01T00:01:00Z'),
+		  ('w-ok', 'kubernetes', 'Job', 'ok', 'ns', 'w-ok', 'bob', '', NULL, '2026-12-01T00:02:00Z'),
+		  ('w-pend', 'kubernetes', 'Job', 'pend', 'ns', 'w-pend', NULL, '', NULL, '2026-12-01T00:03:00Z'),
+		  ('w-none', 'kubernetes', 'Job', 'none', 'ns', 'w-none', NULL, '', NULL, '2026-12-01T00:04:00Z'),
+		  ('w-stored', 'kubernetes', 'Workload', 'stored', 'ns', 'w-stored', NULL, 'Running', NULL, '2026-12-01T00:05:00Z'),
+		  ('w-ended', 'kubernetes', 'Job', 'ended', 'ns', 'w-ended', NULL, '', '2026-12-01T09:00:00Z', '2026-12-01T00:06:00Z'),
+		  ('w-stopped', 'kubernetes', 'Workload', 'stopped', 'ns', 'w-stopped', NULL, 'Stopped', NULL, '2026-12-01T00:07:00Z')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, state, end_time) VALUES
+		  ('p1', 'kubernetes', 'p1', 'RUNNING', NULL), ('p2', 'kubernetes', 'p2', 'COMPLETED', '2026-12-01T01:00:00Z'),
+		  ('p3', 'kubernetes', 'p3', 'FAILED', '2026-12-01T02:00:00Z'), ('p4', 'kubernetes', 'p4', 'COMPLETED', '2026-12-01T03:00:00Z'),
+		  ('p5', 'kubernetes', 'p5', 'COMPLETED', '2026-12-01T04:00:00Z'), ('p6', 'kubernetes', 'p6', 'COMPLETED', NULL),
+		  ('p7', 'kubernetes', 'p7', 'PENDING', NULL),
+		  ('p8', 'kubernetes', 'p8', 'COMPLETED', '2026-12-01T05:00:00Z'),
+		  ('p9', 'kubernetes', 'p9', 'RUNNING', NULL),
+		  ('p10', 'kubernetes', 'p10', 'FAILED', '2026-12-01T06:00:00Z')`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		  ('kubernetes', 'p1', 'w-run'), ('kubernetes', 'p2', 'w-run'),
+		  ('kubernetes', 'p3', 'w-fail'), ('kubernetes', 'p4', 'w-fail'),
+		  ('kubernetes', 'p5', 'w-ok'), ('kubernetes', 'p6', 'w-ok'),
+		  ('kubernetes', 'p7', 'w-pend'),
+		  ('kubernetes', 'p8', 'w-stored'),
+		  ('kubernetes', 'p9', 'w-ended'),
+		  ('kubernetes', 'p10', 'w-stopped')`,
+	)
+	a := dbAPI(t, db)
+	for uid, want := range map[string][3]string{
+		"w-run":     {"Running", "", "alice"},
+		"w-fail":    {"Failed", "2026-12-01T03:00:00.000Z", ""},
+		"w-ok":      {"Succeeded", "2026-12-01T04:00:00.000Z", "bob"},
+		"w-pend":    {"Pending", "", ""},
+		"w-none":    {"", "", ""},
+		"w-stored":  {"Running", "", ""},
+		"w-ended":   {"Running", "2026-12-01T09:00:00.000Z", ""},
+		"w-stopped": {"Stopped", "2026-12-01T06:00:00.000Z", ""},
+	} {
+		body := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/"+uid, CallerDebugAgent, ""))
+		finished, _ := body["finished_at"].(string)
+		if body["phase"] != want[0] || finished != want[1] || body["user"] != want[2] {
+			t.Errorf("%s: phase %v finished_at %q user %v, want %v", uid, body["phase"], finished, body["user"], want)
+		}
+	}
+
+	list := func(query string) []string {
+		t.Helper()
+		body := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads?"+query, CallerDebugAgent, ""))
+		var uids []string
+		for _, it := range body["items"].([]any) {
+			uids = append(uids, it.(map[string]any)["uid"].(string))
+		}
+		if int(body["total"].(float64)) != len(uids) {
+			t.Errorf("%s: total %v for %d items", query, body["total"], len(uids))
+		}
+		return uids
+	}
+	if got := list("phase=Running"); !reflect.DeepEqual(got, []string{"w-ended", "w-stored", "w-run"}) {
+		t.Errorf("phase=Running = %v", got)
+	}
+	if got := list("phase=Failed"); !reflect.DeepEqual(got, []string{"w-fail"}) {
+		t.Errorf("phase=Failed = %v", got)
+	}
+	// Finished before 05:30: w-fail (03:00) and w-ok (04:00) are out; w-stopped ended at 06:00.
+	if got := list("start=2026-12-01T05:30:00Z"); !reflect.DeepEqual(got, []string{"w-stopped", "w-ended", "w-stored", "w-none", "w-pend", "w-run"}) {
+		t.Errorf("start = %v", got)
+	}
+}
