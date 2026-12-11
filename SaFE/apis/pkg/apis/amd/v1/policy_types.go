@@ -50,6 +50,9 @@ const (
 	// PolicyTierGenerationAnnotation records, on a personal policy, the generation of the tier it
 	// was created from or last aligned with.
 	PolicyTierGenerationAnnotation = "primus-safe.amd.com/tier-generation"
+	// PolicyTeamCountedAnnotation marks, with "true", a personal policy a workspace manager set: its
+	// values still count against the totals of the user's teams.
+	PolicyTeamCountedAnnotation = "primus-safe.amd.com/team-counted"
 
 	// The values of PolicyTypeLabel.
 	PolicyTypeTier             = "tier"

@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 
@@ -620,10 +622,20 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 			return nil, err
 		}
 	}
+	// Personal values a workspace manager sets stay within the workspace's hard limits and still
+	// count against the team totals; values kept from before keep how they count.
 	personal := before.Personal
+	counted := slices.ContainsFunc(current.personal, func(name string) bool {
+		return v1.GetAnnotation(s.policies[name], v1.PolicyTeamCountedAnnotation) == v1.TrueStr
+	})
 	if change.Personal != nil {
 		if personal, err = normalizePersonal(change.Personal); err != nil {
 			return nil, err
+		}
+		if counted = !writer.systemAdmin; counted {
+			if err = s.checkHardLimits(personal); err != nil {
+				return nil, err
+			}
 		}
 	}
 	base := s.tierName(next.tier)
@@ -633,7 +645,7 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 	if base == "" {
 		base = migrate.DefaultTierName(ws.Name)
 	}
-	desired := personalPolicies(ws, member, base, personal)
+	desired := personalPolicies(ws, member, base, personal, counted)
 	next.personal = nil
 	var changed []*v1.Policy
 	for _, p := range desired {
@@ -641,7 +653,8 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 			return nil, err
 		}
 		next.personal = append(next.personal, p.Name)
-		if old := s.policies[p.Name]; old == nil || !equality.Semantic.DeepEqual(old.Spec, p.Spec) || !maps.Equal(old.Labels, p.Labels) {
+		if old := s.policies[p.Name]; old == nil || !equality.Semantic.DeepEqual(old.Spec, p.Spec) ||
+			!maps.Equal(old.Labels, p.Labels) || teamCounted(old) != teamCounted(p) {
 			changed = append(changed, p)
 		}
 	}
@@ -831,8 +844,9 @@ func idleKinds(idle *commonpolicy.Rule, scope v1.WorkspaceScope) []string {
 }
 
 // personalPolicies returns the personal policies holding a member's personal values, as tier base:
-// one for the resource ceiling and one per scope for each timeout and idle time.
-func personalPolicies(ws *v1.Workspace, member, base string, personal *view.MemberPersonal) []*v1.Policy {
+// one for the resource ceiling and one per scope for each timeout and idle time. counted marks them
+// with PolicyTeamCountedAnnotation.
+func personalPolicies(ws *v1.Workspace, member, base string, personal *view.MemberPersonal, counted bool) []*v1.Policy {
 	if personal == nil {
 		return nil
 	}
@@ -844,6 +858,9 @@ func personalPolicies(ws *v1.Workspace, member, base string, personal *view.Memb
 		v1.SetLabel(p, v1.PolicyWorkspaceLabel, ws.Name)
 		v1.SetLabel(p, v1.PolicyUserLabel, member)
 		v1.SetLabel(p, v1.PolicyTierNameLabel, base)
+		if counted {
+			v1.SetAnnotation(p, v1.PolicyTeamCountedAnnotation, v1.TrueStr)
+		}
 		return p
 	}
 	var out []*v1.Policy
@@ -867,6 +884,85 @@ func personalPolicies(ws *v1.Workspace, member, base string, personal *view.Memb
 	return out
 }
 
+// teamCounted reports whether a personal policy's values count against the team totals.
+func teamCounted(p *v1.Policy) bool {
+	return v1.GetAnnotation(p, v1.PolicyTeamCountedAnnotation) == v1.TrueStr
+}
+
+// checkHardLimits refuses personal values above the workspace's hard limits: the policies bound at
+// allOf.default that are not tiers. No limit, -1, is above any limit.
+func (s *memberPolicyState) checkHardLimits(personal *view.MemberPersonal) error {
+	if personal == nil || s.config.Spec.AllOf == nil {
+		return nil
+	}
+	var hard []*v1.Policy
+	for _, name := range s.config.Spec.AllOf.Default {
+		if p := s.policies[name]; p != nil && !p.IsTier() {
+			hard = append(hard, p)
+		}
+	}
+	var errs []string
+	above := func(field, value, limit, policy string) {
+		errs = append(errs, fmt.Sprintf("personal.%s: %s is above the workspace limit %s of Policy %s", field, value, limit, policy))
+	}
+	for _, p := range hard {
+		r := &p.Spec.Rules
+		if c := personal.MaxResources; c != nil && r.MaxResources != nil {
+			for _, d := range []struct{ name, value, limit string }{
+				{"gpu", c.GPU, r.MaxResources.GPU}, {"cpu", c.CPU, r.MaxResources.CPU}, {"memory", c.Memory, r.MaxResources.Memory},
+			} {
+				if quantityAbove(d.value, d.limit) {
+					above("maxResources."+d.name, d.value, d.limit, p.Name)
+				}
+			}
+		}
+		for _, scope := range memberScopes {
+			kinds := commonpolicy.KindsOfScope(scope)
+			if seconds, ok := personal.MaxRuntime[string(scope)]; ok && r.MaxRuntime != nil && *r.MaxRuntime != v1.NoLimit &&
+				appliesToAny(p, kinds) && (seconds == v1.NoLimit || seconds > *r.MaxRuntime) {
+				above(fmt.Sprintf("maxRuntime[%s]", scope), strconv.Itoa(seconds), strconv.Itoa(*r.MaxRuntime), p.Name)
+			}
+			idle := idleKinds(commonpolicy.RuleOf(commonpolicy.RuleIdleTime), scope)
+			if value, ok := personal.IdleTime[string(scope)]; ok && r.IdleTime != "" && r.IdleTime != v1.NoLimitStr &&
+				appliesToAny(p, idle) && durationAbove(value, r.IdleTime) {
+				above(fmt.Sprintf("idleTime[%s]", scope), value, r.IdleTime, p.Name)
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return commonerrors.NewBadRequest(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// quantityAbove reports whether a ceiling lets more through than a limit; "" and -1 are no limit.
+func quantityAbove(value, limit string) bool {
+	if value == "" || limit == "" || limit == v1.NoLimitStr {
+		return false
+	}
+	if value == v1.NoLimitStr {
+		return true
+	}
+	v, errV := resource.ParseQuantity(value)
+	l, errL := resource.ParseQuantity(limit)
+	return errV == nil && errL == nil && v.Cmp(l) > 0
+}
+
+// durationAbove reports whether an idle time is longer than a limit; -1 is no limit.
+func durationAbove(value, limit string) bool {
+	if value == v1.NoLimitStr {
+		return true
+	}
+	v, errV := time.ParseDuration(value)
+	l, errL := time.ParseDuration(limit)
+	return errV == nil && errL == nil && v > l
+}
+
+// appliesToAny reports whether a policy applies to one of the kinds.
+func appliesToAny(p *v1.Policy, kinds []string) bool {
+	return slices.ContainsFunc(kinds, func(kind string) bool { return commonpolicy.AppliesToKind(p, kind) })
+}
+
 // writePersonalPolicy creates or updates a personal policy checked by checkPersonal and keeps the
 // state's copy current.
 func (h *Handler) writePersonalPolicy(ctx context.Context, s *memberPolicyState, p *v1.Policy) error {
@@ -882,6 +978,11 @@ func (h *Handler) writePersonalPolicy(ctx context.Context, s *memberPolicyState,
 	updated.Spec = p.Spec
 	for k, v := range p.Labels {
 		v1.SetLabel(updated, k, v)
+	}
+	if teamCounted(p) {
+		v1.SetAnnotation(updated, v1.PolicyTeamCountedAnnotation, v1.TrueStr)
+	} else {
+		v1.RemoveAnnotation(updated, v1.PolicyTeamCountedAnnotation)
 	}
 	if err := h.Update(ctx, updated); err != nil {
 		return err
@@ -906,7 +1007,7 @@ func (h *Handler) undoPersonalPolicies(ctx context.Context, s *memberPolicyState
 			}
 		} else {
 			restored := cur.DeepCopy()
-			restored.Spec, restored.Labels = old.Spec, old.Labels
+			restored.Spec, restored.Labels, restored.Annotations = old.Spec, old.Labels, old.Annotations
 			if err = h.Update(ctx, restored); err == nil {
 				s.policies[old.Name] = restored
 			}

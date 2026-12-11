@@ -40,6 +40,7 @@ func effectiveOf(allOf, oneOf *v1.PolicyBindings, policies ...*v1.Policy) *Effec
 
 // The tier of the most specific level applies: a team over the default, the most generous of several
 // teams, the one at oneOf.users over both, lower or higher. Policies that are not tiers still stack.
+// Only personal policies make a dimension the user's own.
 func TestMaxResourcesTierOverride(t *testing.T) {
 	policies := []*v1.Policy{
 		gpuTier("basic", "Basic", false, "8"), gpuTier("adv1", "Advanced-1", false, "16"),
@@ -64,7 +65,7 @@ func TestMaxResourcesTierOverride(t *testing.T) {
 		{"carol", []string{"t1", "t2"}, "32", "adv2", false},
 		{"dan", []string{"t2"}, "4", "ws-dan", true},
 		{"eve", nil, "48", "hard", true},
-		{"fay", nil, "32", "adv2", true},
+		{"fay", nil, "32", "adv2", false},
 	} {
 		got := e.MaxResources(c.user, c.teams)
 		assert.Equal(t, c.gpu, got.GPU, c.user)
@@ -143,6 +144,14 @@ func TestTeamTotals(t *testing.T) {
 	got = e.TeamTotals("dan", []string{"t1", "t2"}, own)
 	require.Len(t, got, 1)
 	assert.Equal(t, TeamTotal{Team: "t1", CPU: "1000"}, stripBounds(got[0]))
+
+	// Personal values a workspace manager set still count against the team totals.
+	v1.SetAnnotation(e.Policies["ws-dan"], v1.PolicyTeamCountedAnnotation, v1.TrueStr)
+	own = e.MaxResources("dan", []string{"t1", "t2"})
+	assert.False(t, own.OwnGPU)
+	got = e.TeamTotals("dan", []string{"t1", "t2"}, own)
+	require.Len(t, got, 2)
+	assert.Equal(t, TeamTotal{Team: "t1", GPU: "48", CPU: "1000"}, stripBounds(got[0]))
 
 	limits, teams := e.Quota("bob", []string{"t2"}, string(v1.TrainScope))
 	assert.Equal(t, qos.Limits{GPU: "8"}, limits)

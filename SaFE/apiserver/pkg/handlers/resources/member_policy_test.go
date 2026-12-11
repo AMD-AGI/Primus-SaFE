@@ -408,3 +408,47 @@ func TestPutWorkspaceTiers(t *testing.T) {
 	assert.Equal(t, []string{"basic"}, cfg.Spec.AllOf.Default)
 	assert.Equal(t, []string{"adv", "adv-rt"}, cfg.Spec.AllOf.Teams["t1"])
 }
+
+// A workspace manager's personal values stay within the workspace's hard limits and count against
+// the team totals; a system administrator's do neither, and a tier change keeps how they count.
+func TestPutMemberPolicyManagerLimits(t *testing.T) {
+	h := memberPolicyFixture(t)
+	runtime := 7200
+	hard := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "hard"}, Spec: v1.PolicySpec{
+		Rules: v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16"}, MaxRuntime: &runtime}}}
+	require.NoError(t, h.Create(t.Context(), hard))
+	cfg := storedConfig(t, h, "workspace-ws-a")
+	cfg.Spec.AllOf.Default = append(cfg.Spec.AllOf.Default, "hard")
+	require.NoError(t, h.Update(t.Context(), cfg))
+	set := func(user string, personal view.MemberPersonal) *httptest.ResponseRecorder {
+		return callMemberPolicy(h, user, "ws-a", "member", view.PutMemberPolicyRequest{
+			MemberPolicyChange: view.MemberPolicyChange{Personal: &personal}})
+	}
+	counted := func() bool {
+		p, err := h.getPolicyObject(t.Context(), "ws-a-member")
+		require.NoError(t, err)
+		return v1.GetAnnotation(p, v1.PolicyTeamCountedAnnotation) == v1.TrueStr
+	}
+
+	for _, over := range []view.MemberPersonal{
+		{MaxResources: &v1.ResourceCap{GPU: "32"}},
+		{MaxResources: &v1.ResourceCap{GPU: v1.NoLimitStr}},
+		{MaxRuntime: map[string]int{"Train": 86400}},
+		{MaxRuntime: map[string]int{"Train": v1.NoLimit}},
+	} {
+		rsp := set("manager", over)
+		assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+		assert.Contains(t, rsp.Body.String(), "above the workspace limit")
+	}
+	rsp := set("manager", view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "8"}, MaxRuntime: map[string]int{"Train": 3600}})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	assert.True(t, counted())
+
+	rsp = set("admin", view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "32"}})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	assert.False(t, counted())
+	rsp = callMemberPolicy(h, "manager", "ws-a", "member", view.PutMemberPolicyRequest{
+		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("Advanced")}})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	assert.False(t, counted(), "a tier change keeps how the values count")
+}
