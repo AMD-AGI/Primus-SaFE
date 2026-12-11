@@ -62,6 +62,7 @@ type fakeVMServer struct {
 	empty   bool
 	values  []float64
 	queries []string
+	ends    []string
 }
 
 func (f *fakeVMServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +70,7 @@ func (f *fakeVMServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.queries = append(f.queries, r.Form.Get("query"))
+	f.ends = append(f.ends, r.Form.Get("end"))
 	w.Header().Set("Content-Type", "application/json")
 	if f.empty || len(f.values) == 0 {
 		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
@@ -123,6 +125,13 @@ func state(t *testing.T, db *sql.DB, key string) string {
 		t.Fatal(err)
 	}
 	return v
+}
+
+func setLastHourDone(t *testing.T, db *sql.DB, hour time.Time) {
+	t.Helper()
+	if err := (&store{db: db}).setState(context.Background(), lastHourDoneKey, hour.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAnHourWithoutSamplesIsWrittenCountedAndDone(t *testing.T) {
@@ -284,6 +293,11 @@ func TestWorkloadStatisticKeepsCurrentAndRunAverageApart(t *testing.T) {
 
 	exec(t, db, `UPDATE workload_instances SET state = 'COMPLETED', end_time = $1`, hour0)
 	job.scan(ctx)
+	if avg, _, _ := read(); avg.Valid {
+		t.Fatal("an ended workload got the statistics of its run before the hourly job did its last hour")
+	}
+	setLastHourDone(t, db, hour0.Add(-time.Hour))
+	job.scan(ctx)
 	avg, current, end := read()
 	if !avg.Valid || avg.Float64 != 30 || current.Valid || !end.Valid {
 		t.Errorf("after the end: avg %v, current %v, end %v; want 30, cleared, set", avg, current, end)
@@ -300,6 +314,7 @@ func TestWorkloadStatisticKeepsCurrentAndRunAverageApart(t *testing.T) {
 		VALUES ('p2', 'kubernetes', 'quiet-0', 'FAILED', 1, $1, $2)`, hour0, hour0.Add(time.Minute))
 	exec(t, db, `INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', 'p2', 'w2')`)
 	vm.empty = true
+	setLastHourDone(t, db, hour0)
 	job.scan(ctx)
 	var quietAvg sql.NullFloat64
 	var quietEnd sql.NullTime

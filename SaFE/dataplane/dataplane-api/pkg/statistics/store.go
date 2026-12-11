@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/lib/pq"
@@ -106,25 +107,124 @@ func (s *store) gpuCapacityByNode(ctx context.Context) (map[string]int, error) {
 	return scanCounts(rows)
 }
 
-// allocatedGPUByNode is the distinct GPUs bound to a workload on each node at some time in
-// [start, end), or now when both are zero; the same bindings telemetry is attributed by.
+// allocatedGPUByNode is the GPUs allocated on each node at some time in [start, end), or now when
+// both are zero. A Kubernetes workload's are the distinct GPUs bound to it, the same bindings
+// telemetry is attributed by. A Slurm or Spur job has no bindings: its gpu_allocated, the job's
+// total, is spread evenly over its nodes. Callers cap a node's count at its capacity.
 func (s *store) allocatedGPUByNode(ctx context.Context, start, end time.Time) (map[string]int, error) {
 	q := `SELECT b.node_name, COUNT(DISTINCT b.device_id)
 		FROM workload_instance_device b
 		JOIN device d ON d.id = b.device_id AND d.device_type = 'gpu'
 		WHERE `
+	jobs := `SELECT COALESCE(wi.nodes, ''), wi.gpu_allocated FROM workload_instances wi
+		WHERE wi.infra_type IN ('slurm', 'spur') AND wi.gpu_allocated > 0 AND `
 	var args []any
 	if start.IsZero() && end.IsZero() {
 		q += `b.end_at IS NULL`
+		jobs += `wi.state = 'RUNNING'`
 	} else {
 		q += `b.start_at < $2 AND (b.end_at IS NULL OR b.end_at > $1)`
+		jobs += `wi.start_time < $2 AND (wi.end_time IS NULL OR wi.end_time > $1)`
 		args = append(args, start, end)
 	}
 	rows, err := s.db.QueryContext(ctx, q+` GROUP BY b.node_name`, args...)
 	if err != nil {
 		return nil, err
 	}
-	return scanCounts(rows)
+	out, err := scanCounts(rows)
+	if err != nil {
+		return nil, err
+	}
+	if rows, err = s.db.QueryContext(ctx, jobs, args...); err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var nodes string
+		var gpus int
+		if err := rows.Scan(&nodes, &gpus); err != nil {
+			return nil, err
+		}
+		spreadGPUs(out, splitNodes(nodes), gpus)
+	}
+	return out, rows.Err()
+}
+
+// heldInterval is the part of [start, end) in which an instance held gpus.
+type heldInterval struct {
+	gpus     int
+	from, to time.Time
+}
+
+// gpuUse is what a set of instances held in an hour: the most GPUs at one time, which an instance
+// and its replacement do not add up to, and the GPU hours.
+type gpuUse struct {
+	peak  int
+	hours float64
+}
+
+func usageOf(intervals []heldInterval) gpuUse {
+	type edge struct {
+		at    time.Time
+		delta int
+	}
+	var u gpuUse
+	edges := make([]edge, 0, 2*len(intervals))
+	for _, iv := range intervals {
+		if iv.gpus <= 0 || !iv.to.After(iv.from) {
+			continue
+		}
+		u.hours += float64(iv.gpus) * iv.to.Sub(iv.from).Hours()
+		edges = append(edges, edge{iv.from, iv.gpus}, edge{iv.to, -iv.gpus})
+	}
+	// An instance ending when its replacement starts does not overlap it: ends sort first.
+	sort.Slice(edges, func(i, k int) bool {
+		if !edges[i].at.Equal(edges[k].at) {
+			return edges[i].at.Before(edges[k].at)
+		}
+		return edges[i].delta < edges[k].delta
+	})
+	held := 0
+	for _, e := range edges {
+		held += e.delta
+		u.peak = max(u.peak, held)
+	}
+	return u
+}
+
+// heldGPUs is the GPUs the top workloads held in [start, end), by key, an expression of the
+// workload w such as w.uid; filter further selects the instances, wi.
+func (s *store) heldGPUs(ctx context.Context, key, filter string, start, end time.Time) (map[string]gpuUse, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT `+key+`, COALESCE(wi.gpu_allocated, 0),
+		       GREATEST(wi.start_time, $2), LEAST(COALESCE(wi.end_time, $1), $1)
+		FROM workload w
+		JOIN workload_instance_reference r ON r.workload_uid = w.uid
+		JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
+		WHERE `+rootFilter+` AND `+filter+`
+		  AND wi.start_time < $1
+		  AND (wi.end_time IS NULL OR wi.end_time > $2)`, end, start)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	intervals := map[string][]heldInterval{}
+	for rows.Next() {
+		var k string
+		var iv heldInterval
+		if err := rows.Scan(&k, &iv.gpus, &iv.from, &iv.to); err != nil {
+			return nil, err
+		}
+		intervals[k] = append(intervals[k], iv)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make(map[string]gpuUse, len(intervals))
+	for k, ivs := range intervals {
+		out[k] = usageOf(ivs)
+	}
+	return out, nil
 }
 
 func scanCounts(rows *sql.Rows) (map[string]int, error) {

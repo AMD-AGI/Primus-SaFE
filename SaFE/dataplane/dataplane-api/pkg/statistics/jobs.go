@@ -133,25 +133,44 @@ func (j *workloadStatsJob) run(ctx context.Context) {
 	runEvery(ctx, j.cfg.Interval, j.scan)
 }
 
-// scan does at most 20 ended workloads a run. A SUPERSEDED instance is an earlier run of a Slurm
-// job: it is closed, so it does not hold the workload back, and it widens the window to the job's
-// first start, but its GPUs are those of the run that replaced it.
+// scan does at most 20 ended workloads a run, once the hourly job has done the hour each ended in,
+// so their hourly rows cover the whole run. A workload has ended when every instance that started
+// has an end and a final state. A SUPERSEDED instance is an earlier run of a Slurm job: it is
+// closed, so it does not hold the workload back, and it widens the window to the job's first start,
+// but its GPUs are those of the run that replaced it. GPU hours are each instance's GPUs times its
+// own run, so an instance and its replacement are not counted over each other's time.
 func (j *workloadStatsJob) scan(ctx context.Context) {
+	done, ok, err := j.store.state(ctx, lastHourDoneKey)
+	if err != nil {
+		j.metrics.jobErrors.WithLabelValues(jobWorkloadStats).Inc()
+		klog.Errorf("[statistics/workloads] read the hourly progress: %v", err)
+		return
+	}
+	lastHour, perr := time.Parse(time.RFC3339, done)
+	if !ok || perr != nil {
+		klog.V(2).Infof("[statistics/workloads] waiting for the first hour of the hourly statistics")
+		return
+	}
 	rows, err := j.store.db.QueryContext(ctx, `
 		SELECT w.uid, MIN(wi.start_time), MAX(wi.end_time),
-		       COALESCE(SUM(wi.gpu_allocated) FILTER (WHERE wi.state <> 'SUPERSEDED'), 0)
+		       (COALESCE(SUM(wi.gpu_allocated * EXTRACT(EPOCH FROM wi.end_time - wi.start_time))
+		                     FILTER (WHERE wi.state <> 'SUPERSEDED'), 0)
+		        + COALESCE(MAX(wi.gpu_allocated) FILTER (WHERE wi.state <> 'SUPERSEDED'), 0)
+		          * COALESCE(SUM(EXTRACT(EPOCH FROM wi.end_time - wi.start_time))
+		                     FILTER (WHERE wi.state = 'SUPERSEDED'), 0)) / 3600.0
 		FROM workload w
 		JOIN workload_instance_reference r ON r.workload_uid = w.uid
 		JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
 		LEFT JOIN workload_statistic s ON s.workload_id = w.uid
 		WHERE `+rootFilter+`
 		  AND wi.start_time IS NOT NULL
-		  AND wi.end_time IS NOT NULL
 		  AND (s.workload_id IS NULL OR s.stat_end IS NULL)
 		GROUP BY w.uid
-		HAVING BOOL_AND(wi.state IN ('COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED', 'SUPERSEDED'))
+		HAVING BOOL_AND(wi.end_time IS NOT NULL
+		                AND wi.state IN ('COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED', 'SUPERSEDED'))
 		   AND BOOL_OR(wi.state <> 'SUPERSEDED')
-		LIMIT 20`)
+		   AND MAX(wi.end_time) <= $1
+		LIMIT 20`, lastHour.Add(time.Hour))
 	if err != nil {
 		j.metrics.jobErrors.WithLabelValues(jobWorkloadStats).Inc()
 		klog.Errorf("[statistics/workloads] list ended workloads: %v", err)
@@ -160,12 +179,12 @@ func (j *workloadStatsJob) scan(ctx context.Context) {
 	type pending struct {
 		uid        string
 		start, end time.Time
-		gpus       int
+		gpuHours   float64
 	}
 	var todo []pending
 	for rows.Next() {
 		var p pending
-		if err := rows.Scan(&p.uid, &p.start, &p.end, &p.gpus); err != nil {
+		if err := rows.Scan(&p.uid, &p.start, &p.end, &p.gpuHours); err != nil {
 			continue
 		}
 		todo = append(todo, p)
@@ -173,7 +192,7 @@ func (j *workloadStatsJob) scan(ctx context.Context) {
 	rows.Close()
 	failed := false
 	for _, p := range todo {
-		if err := j.computeAndStore(ctx, p.uid, p.start, p.end, p.gpus); err != nil {
+		if err := j.computeAndStore(ctx, p.uid, p.start, p.end, p.gpuHours); err != nil {
 			failed = true
 			klog.V(2).Infof("[statistics/workloads] %s: %v", p.uid, err)
 		}
@@ -185,17 +204,24 @@ func (j *workloadStatsJob) scan(ctx context.Context) {
 	j.metrics.lastSuccess.WithLabelValues(jobWorkloadStats).SetToCurrentTime()
 }
 
-// computeAndStore averages the workload's hourly rows, or reads VictoriaMetrics for its last 24
-// hours without them. A run without a sample is written with stat_end and no utilization, so it is
-// not tried again. current_utilization is cleared: the workload is no longer running.
-func (j *workloadStatsJob) computeAndStore(ctx context.Context, uid string, start, end time.Time, gpus int) error {
-	vals, err := j.hourlyValues(ctx, uid)
-	if err != nil || len(vals) == 0 {
-		if vals, err = j.vmValues(ctx, uid, start, end); err != nil {
+// computeAndStore reads the workload's hourly rows, or VictoriaMetrics for its last 24 hours
+// without them. The average weighs each hour by the part of the run it covers, so a partial first or
+// last hour counts for that part; the percentiles are those of the hourly averages. A run without a
+// sample is written with stat_end and no utilization, so it is not tried again.
+// current_utilization is cleared: the workload is no longer running.
+func (j *workloadStatsJob) computeAndStore(ctx context.Context, uid string, start, end time.Time, gpuHours float64) error {
+	hours, err := j.hourlyValues(ctx, uid)
+	if err != nil {
+		return err
+	}
+	stats := weightedStats(hours, start, end)
+	if stats == nil {
+		vals, err := j.vmValues(ctx, uid, start, end)
+		if err != nil {
 			return err
 		}
+		stats = statsOf(vals)
 	}
-	stats := statsOf(vals)
 	var avg, p50, p90, p95 any
 	if stats != nil {
 		avg, p50, p90, p95 = stats.avg, stats.p50, stats.p90, stats.p95
@@ -215,28 +241,70 @@ func (j *workloadStatsJob) computeAndStore(ctx context.Context, uid string, star
 			stat_end = EXCLUDED.stat_end,
 			current_utilization = NULL,
 			updated_at = NOW()`,
-		uid, avg, p50, p90, p95, float64(gpus)*end.Sub(start).Hours(), start, end)
+		uid, avg, p50, p90, p95, gpuHours, start, end)
 	return err
 }
 
-func (j *workloadStatsJob) hourlyValues(ctx context.Context, uid string) ([]float64, error) {
+// hourValue is the average of one hourly row.
+type hourValue struct {
+	hour time.Time
+	avg  float64
+}
+
+func (j *workloadStatsJob) hourlyValues(ctx context.Context, uid string) ([]hourValue, error) {
 	rows, err := j.store.db.QueryContext(ctx, `
-		SELECT avg_utilization FROM gpu_hourly_stats
+		SELECT stat_hour, avg_utilization FROM gpu_hourly_stats
 		WHERE dimension_type = 'workload' AND dimension_value = $1 AND NOT no_data AND avg_utilization IS NOT NULL
 		ORDER BY stat_hour`, uid)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var vals []float64
+	var vals []hourValue
 	for rows.Next() {
-		var v float64
-		if err := rows.Scan(&v); err != nil {
+		var v hourValue
+		if err := rows.Scan(&v.hour, &v.avg); err != nil {
 			return nil, err
 		}
 		vals = append(vals, v)
 	}
 	return vals, rows.Err()
+}
+
+// weightedStats is the statistics of the hours that overlap [start, end], the average weighted by
+// the overlap; nil when none does.
+func weightedStats(hours []hourValue, start, end time.Time) *hourStats {
+	var vals []float64
+	var sum, weight float64
+	for _, h := range hours {
+		from, to := maxTime(h.hour, start), minTime(h.hour.Add(time.Hour), end)
+		if !to.After(from) {
+			continue
+		}
+		w := to.Sub(from).Seconds()
+		sum += h.avg * w
+		weight += w
+		vals = append(vals, h.avg)
+	}
+	stats := statsOf(vals)
+	if stats != nil {
+		stats.avg = sum / weight
+	}
+	return stats
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 func (j *workloadStatsJob) vmValues(ctx context.Context, uid string, start, end time.Time) ([]float64, error) {

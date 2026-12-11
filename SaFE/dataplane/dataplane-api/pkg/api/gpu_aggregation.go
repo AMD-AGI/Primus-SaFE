@@ -21,7 +21,9 @@ var hourlyDimensions = map[string]bool{"cluster": true, "workspace": true, "name
 const (
 	DefaultHourlyPageSize = 50
 	MaxHourlyPageSize     = 10000
-	lensCodeOK            = 2000
+	// MaxHourlyOffset bounds the rows a page may skip.
+	MaxHourlyOffset = 1_000_000
+	lensCodeOK      = 2000
 )
 
 // LensMeta is the meta object of the envelope robust-api answered in and lens-compat passed to the
@@ -131,6 +133,9 @@ func parseHourlyQuery(r *http.Request) (hourlyQuery, error) {
 	}
 	if h.size <= 0 || h.size > MaxHourlyPageSize {
 		h.size = DefaultHourlyPageSize
+	}
+	if h.page-1 > MaxHourlyOffset/h.size {
+		return h, invalidArgument("page %d of %d rows skips more than %d rows", h.page, h.size, MaxHourlyOffset)
 	}
 	switch q.Get("order_by") {
 	case "utilization":

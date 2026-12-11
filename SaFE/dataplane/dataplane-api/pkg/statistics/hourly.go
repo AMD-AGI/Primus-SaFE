@@ -31,6 +31,8 @@ const (
 	clusterDimensionValue = "default"
 	// hoursPerTick bounds the hours one tick catches up, so an outage is made up over a few ticks.
 	hoursPerTick = 6
+	// namespaceIdleAfter is how long after its last workload a namespace stops getting rows.
+	namespaceIdleAfter = 7 * 24 * time.Hour
 )
 
 // Dimensions are the dimensions of gpu_hourly_stats, in the order they are computed.
@@ -202,8 +204,12 @@ func (j *hourlyJob) publishStreak(d string) {
 
 func (j *hourlyJob) stepSeconds() int { return int(j.cfg.Step / time.Second) }
 
+// lastStep is the last sample time of the hour ending at end: a range query includes its end, which
+// belongs to the next hour.
+func (j *hourlyJob) lastStep(end time.Time) time.Time { return end.Add(-j.cfg.Step) }
+
 func (j *hourlyJob) rangeValues(ctx context.Context, query string, start, end time.Time) ([]float64, error) {
-	points, err := j.vm.RangeQuery(ctx, query, start, end, j.stepSeconds())
+	points, err := j.vm.RangeQuery(ctx, query, start, j.lastStep(end), j.stepSeconds())
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +228,7 @@ func (j *hourlyJob) aggregateCluster(ctx context.Context, start, end time.Time, 
 	if stats != nil {
 		r.measured = 1
 	}
-	return r, j.upsertHourly(ctx, start, DimensionCluster, clusterDimensionValue, total, alloc, rate(alloc, total), stats)
+	return r, j.upsertHourly(ctx, start, DimensionCluster, clusterDimensionValue, total, alloc, rate(alloc, total), float64(alloc), stats)
 }
 
 // aggregateWorkspaces averages the GPUs of each workspace's nodes. A workspace whose nodes have GPUs
@@ -259,43 +265,33 @@ func (j *hourlyJob) aggregateWorkspaces(ctx context.Context, start, end time.Tim
 		} else if total == 0 {
 			continue
 		}
-		if err := j.upsertHourly(ctx, start, DimensionWorkspace, ws, total, alloc, rate(alloc, total), stats); err != nil {
+		if err := j.upsertHourly(ctx, start, DimensionWorkspace, ws, total, alloc, rate(alloc, total), float64(alloc), stats); err != nil {
 			return r, err
 		}
 	}
 	return r, nil
 }
 
-// aggregateNamespaces writes a row for every namespace a workload ever ran in, so an idle one still
-// has a continuous time axis: zero utilization when nothing was allocated, no_data when GPUs were
-// allocated but nothing was attributed.
+// aggregateNamespaces writes a row for every namespace a workload ran in during the last
+// namespaceIdleAfter, so an idle one still has a continuous time axis: zero utilization when
+// nothing was allocated, no_data when GPUs were allocated but nothing was attributed.
 func (j *hourlyJob) aggregateNamespaces(ctx context.Context, start, end time.Time, _, _ map[string]int) (dimensionResult, error) {
+	const kubernetesNamespace = `COALESCE(w.namespace, '') <> '' AND w.infra_type = 'kubernetes'`
+	held, err := j.store.heldGPUs(ctx, "w.namespace", kubernetesNamespace, start, end)
+	if err != nil {
+		return dimensionResult{}, fmt.Errorf("active namespaces: %w", err)
+	}
 	rows, err := j.store.db.QueryContext(ctx, `
-		SELECT w.namespace, COALESCE(SUM(wi.gpu_allocated), 0)
-		FROM workload w
+		SELECT DISTINCT w.namespace FROM workload w
 		JOIN workload_instance_reference ref ON ref.workload_uid = w.uid
 		JOIN workload_instances wi ON wi.infra_type = ref.infra_type AND wi.instance_id = ref.instance_id
-		WHERE `+rootFilter+`
-		  AND COALESCE(w.namespace, '') <> ''
-		  AND w.infra_type = 'kubernetes'
-		  AND wi.start_time < $1
-		  AND (wi.end_time IS NULL OR wi.end_time > $2)
-		GROUP BY w.namespace`, end, start)
-	if err != nil {
-		return dimensionResult{}, fmt.Errorf("active namespaces: %w", err)
-	}
-	allocByNS, err := scanCounts(rows)
-	if err != nil {
-		return dimensionResult{}, fmt.Errorf("active namespaces: %w", err)
-	}
-	rows, err = j.store.db.QueryContext(ctx, `
-		SELECT DISTINCT w.namespace FROM workload w
-		WHERE `+rootFilter+` AND COALESCE(w.namespace, '') <> '' AND w.infra_type = 'kubernetes'`)
+		WHERE `+rootFilter+` AND `+kubernetesNamespace+`
+		  AND (wi.end_time IS NULL OR wi.end_time > $1)`, start.Add(-namespaceIdleAfter))
 	if err != nil {
 		return dimensionResult{}, fmt.Errorf("namespaces: %w", err)
 	}
 	set := map[string]bool{}
-	for ns := range allocByNS {
+	for ns := range held {
 		set[ns] = true
 	}
 	for rows.Next() {
@@ -320,18 +316,18 @@ func (j *hourlyJob) aggregateNamespaces(ctx context.Context, start, end time.Tim
 		if err != nil {
 			return r, fmt.Errorf("namespace %s: %w", ns, err)
 		}
-		alloc := allocByNS[ns]
+		use := held[ns]
 		stats := statsOf(vals)
-		if alloc > 0 {
+		if use.peak > 0 {
 			r.expected++
 		}
 		switch {
 		case stats != nil:
 			r.measured++
-		case alloc == 0:
+		case use.peak == 0:
 			stats = &hourStats{}
 		}
-		if err := j.upsertHourly(ctx, start, DimensionNamespace, ns, 0, alloc, 0, stats); err != nil {
+		if err := j.upsertHourly(ctx, start, DimensionNamespace, ns, 0, use.peak, 0, use.hours, stats); err != nil {
 			return r, err
 		}
 	}
@@ -343,7 +339,7 @@ func (j *hourlyJob) aggregateNamespaces(ctx context.Context, start, end time.Tim
 func (j *hourlyJob) aggregateNodes(ctx context.Context, start, end time.Time, capacity, allocated map[string]int) (dimensionResult, error) {
 	label := j.cfg.Metrics.NodeLabel
 	series, err := j.vm.RangeQueryMulti(ctx, fmt.Sprintf(`avg by (%s) (%s)`, label, j.cfg.Metrics.GPUUtilization),
-		start, end, j.stepSeconds(), label)
+		start, j.lastStep(end), j.stepSeconds(), label)
 	if err != nil {
 		return dimensionResult{}, fmt.Errorf("range query: %w", err)
 	}
@@ -373,7 +369,7 @@ func (j *hourlyJob) aggregateNodes(ctx context.Context, start, end time.Time, ca
 		if stats != nil {
 			r.measured++
 		}
-		if err := j.upsertHourly(ctx, start, DimensionNode, node, total, alloc, rate(alloc, total), stats); err != nil {
+		if err := j.upsertHourly(ctx, start, DimensionNode, node, total, alloc, rate(alloc, total), float64(alloc), stats); err != nil {
 			return r, err
 		}
 	}
@@ -383,25 +379,13 @@ func (j *hourlyJob) aggregateNodes(ctx context.Context, start, end time.Time, ca
 // aggregateWorkloads writes each top workload that ran in the hour; one that held GPUs but has no
 // attributed sample is written as no_data, one without GPUs and samples not at all.
 func (j *hourlyJob) aggregateWorkloads(ctx context.Context, start, end time.Time, _, _ map[string]int) (dimensionResult, error) {
-	rows, err := j.store.db.QueryContext(ctx, `
-		SELECT w.uid, COALESCE(SUM(wi.gpu_allocated), 0)
-		FROM workload w
-		JOIN workload_instance_reference r ON r.workload_uid = w.uid
-		JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
-		WHERE `+rootFilter+`
-		  AND wi.state IN ('RUNNING', 'COMPLETED', 'FAILED', 'TIMEOUT')
-		  AND wi.start_time < $1
-		  AND (wi.end_time IS NULL OR wi.end_time > $2)
-		GROUP BY w.uid`, end, start)
+	held, err := j.store.heldGPUs(ctx, "w.uid",
+		`wi.state IN ('RUNNING', 'COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED')`, start, end)
 	if err != nil {
 		return dimensionResult{}, fmt.Errorf("list workloads: %w", err)
 	}
-	gpus, err := scanCounts(rows)
-	if err != nil {
-		return dimensionResult{}, fmt.Errorf("list workloads: %w", err)
-	}
-	uids := make([]string, 0, len(gpus))
-	for uid := range gpus {
+	uids := make([]string, 0, len(held))
+	for uid := range held {
 		uids = append(uids, uid)
 	}
 	sort.Strings(uids)
@@ -413,15 +397,16 @@ func (j *hourlyJob) aggregateWorkloads(ctx context.Context, start, end time.Time
 			return r, fmt.Errorf("workload %s: %w", uid, err)
 		}
 		stats := statsOf(vals)
-		if gpus[uid] > 0 {
+		use := held[uid]
+		if use.peak > 0 {
 			r.expected++
 		}
 		if stats != nil {
 			r.measured++
-		} else if gpus[uid] == 0 {
+		} else if use.peak == 0 {
 			continue
 		}
-		if err := j.upsertHourly(ctx, start, DimensionWorkload, uid, 0, gpus[uid], 0, stats); err != nil {
+		if err := j.upsertHourly(ctx, start, DimensionWorkload, uid, 0, use.peak, 0, use.hours, stats); err != nil {
 			return r, err
 		}
 	}
@@ -429,9 +414,9 @@ func (j *hourlyJob) aggregateWorkloads(ctx context.Context, start, end time.Time
 }
 
 // upsertHourly writes one row; nil stats is an hour without samples, written with no_data set and
-// no utilization. total_gpu_hours is the allocated GPUs times the hour the row covers.
+// no utilization.
 func (j *hourlyJob) upsertHourly(ctx context.Context, hour time.Time, dimension, value string,
-	total, allocated int, allocationRate float64, stats *hourStats) error {
+	total, allocated int, allocationRate, gpuHours float64, stats *hourStats) error {
 	var avg, p50, p90, p95 any
 	if stats != nil {
 		avg, p50, p90, p95 = stats.avg, stats.p50, stats.p90, stats.p95
@@ -451,8 +436,7 @@ func (j *hourlyJob) upsertHourly(ctx context.Context, hour time.Time, dimension,
 			p95_utilization = EXCLUDED.p95_utilization,
 			total_gpu_hours = EXCLUDED.total_gpu_hours,
 			no_data = EXCLUDED.no_data`,
-		dimension, value, hour, total, allocated, allocationRate, avg, p50, p90, p95,
-		float64(allocated)*time.Hour.Hours(), stats == nil)
+		dimension, value, hour, total, allocated, allocationRate, avg, p50, p90, p95, gpuHours, stats == nil)
 	if err != nil {
 		return fmt.Errorf("upsert %s %s: %w", dimension, value, err)
 	}

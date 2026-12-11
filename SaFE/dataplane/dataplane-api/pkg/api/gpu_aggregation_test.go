@@ -60,13 +60,15 @@ func TestHourlyStatsRejectsWhatLensCompatRejected(t *testing.T) {
 	a := newTestAPI(t, testConfig(), Stores{})
 	const base = "/dataplane/v1/gpu-aggregation/"
 	for target, want := range map[string]int{
-		base + "workload/hourly-stats?end_time=2026-12-09T07:00:00Z":                                       http.StatusBadRequest,
-		base + "workload/hourly-stats?start_time=2026-12-09T05:00:00Z":                                     http.StatusBadRequest,
-		base + "workload/hourly-stats?start_time=yesterday&end_time=2026-12-09T07:00:00Z":                  http.StatusBadRequest,
-		base + "cluster/hourly-stats?start_time=2026-12-09T08:00:00Z&end_time=2026-12-09T07:00:00Z":        http.StatusBadRequest,
-		base + "cluster/hourly-stats?start_time=2026-12-09T05:00:00Z&end_time=2026-12-09T07:00:00Z&page=x": http.StatusBadRequest,
-		base + "workloads/hourly-stats?start_time=2026-12-09T05:00:00Z&end_time=2026-12-09T07:00:00Z":      http.StatusNotFound,
-		base + "label/hourly-stats?start_time=2026-12-09T05:00:00Z&end_time=2026-12-09T07:00:00Z":          http.StatusNotFound,
+		base + "workload/hourly-stats?end_time=2026-12-09T07:00:00Z":                                                         http.StatusBadRequest,
+		base + "workload/hourly-stats?start_time=2026-12-09T05:00:00Z":                                                       http.StatusBadRequest,
+		base + "workload/hourly-stats?start_time=yesterday&end_time=2026-12-09T07:00:00Z":                                    http.StatusBadRequest,
+		base + "cluster/hourly-stats?start_time=2026-12-09T08:00:00Z&end_time=2026-12-09T07:00:00Z":                          http.StatusBadRequest,
+		base + "cluster/hourly-stats?start_time=2026-12-09T05:00:00Z&end_time=2026-12-09T07:00:00Z&page=x":                   http.StatusBadRequest,
+		base + "cluster/hourly-stats?start_time=2026-12-09T05:00:00Z&end_time=2026-12-09T07:00:00Z&page=9223372036854775807": http.StatusBadRequest,
+		base + "cluster/hourly-stats?start_time=2026-12-09T05:00:00Z&end_time=2026-12-09T07:00:00Z&page=102&page_size=10000": http.StatusBadRequest,
+		base + "workloads/hourly-stats?start_time=2026-12-09T05:00:00Z&end_time=2026-12-09T07:00:00Z":                        http.StatusNotFound,
+		base + "label/hourly-stats?start_time=2026-12-09T05:00:00Z&end_time=2026-12-09T07:00:00Z":                            http.StatusNotFound,
 	} {
 		code := CodeInvalidArgument
 		if want == http.StatusNotFound {

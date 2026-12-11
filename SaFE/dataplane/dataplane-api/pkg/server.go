@@ -101,11 +101,14 @@ func newHTTPServer(cfg *Config, port int, handler http.Handler) *http.Server {
 	}
 }
 
+// inClusterConfig is the pod's ServiceAccount credentials.
+var inClusterConfig = rest.InClusterConfig
+
 // newStatistics builds the statistics module on its own pool, whose sessions may write, and on
 // the in-cluster credentials of the pod's ServiceAccount.
 func (s *Server) newStatistics(registry prometheus.Registerer) error {
 	cfg := s.cfg
-	restCfg, err := rest.InClusterConfig()
+	restCfg, err := inClusterConfig()
 	if err != nil {
 		return fmt.Errorf("in-cluster config: %w", err)
 	}

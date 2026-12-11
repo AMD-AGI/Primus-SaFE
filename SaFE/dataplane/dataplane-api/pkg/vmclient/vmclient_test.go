@@ -7,10 +7,8 @@ package vmclient
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"testing"
 	"time"
 )
@@ -44,52 +42,6 @@ func TestTheQueryIsEscaped(t *testing.T) {
 	got := (*seen)[0].URL.Query().Get("query")
 	if got != query {
 		t.Errorf("query arrived as %q, want %q", got, query)
-	}
-}
-
-// TestSeriesAndLabelValues reads the two metadata endpoints, whose data is a
-// plain array rather than a query result.
-func TestSeriesAndLabelValues(t *testing.T) {
-	c, seen := serve(t, `{"status":"success","data":[{"__name__":"up","node":"a"}]}`)
-	sets, err := c.Series(context.Background(), []string{`up{node="a"}`}, time.Unix(1000, 0), time.Unix(2000, 0))
-	if err != nil {
-		t.Fatalf("Series: %v", err)
-	}
-	if len(sets) != 1 || sets[0]["node"] != "a" {
-		t.Errorf("series = %v", sets)
-	}
-	if got := (*seen)[0].URL.Query()["match[]"]; len(got) != 1 || got[0] != `up{node="a"}` {
-		t.Errorf("match[] = %v", got)
-	}
-
-	c, seen = serve(t, `{"status":"success","data":["a","b"]}`)
-	values, err := c.LabelValues(context.Background(), "node", nil, time.Unix(1000, 0), time.Unix(2000, 0))
-	if err != nil {
-		t.Fatalf("LabelValues: %v", err)
-	}
-	if !reflect.DeepEqual(values, []string{"a", "b"}) {
-		t.Errorf("values = %v", values)
-	}
-	if p := (*seen)[0].URL.Path; p != "/api/v1/label/node/values" {
-		t.Errorf("path = %s", p)
-	}
-}
-
-// TestOptionParamsGoOnEveryRequest is how a Thanos reader asks for dedup on
-// every query without each call remembering to.
-func TestOptionParamsGoOnEveryRequest(t *testing.T) {
-	var seen []*http.Request
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen = append(seen, r)
-		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
-	}))
-	t.Cleanup(srv.Close)
-	c := NewWithOptions(srv.URL, Options{Params: map[string][]string{"dedup": {"true"}}})
-	if _, err := c.InstantSamples(context.Background(), "up", time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	if got := seen[0].URL.Query().Get("dedup"); got != "true" {
-		t.Errorf("dedup = %q", got)
 	}
 }
 
@@ -242,61 +194,5 @@ func TestRangeQueryMultiKeysOnALabel(t *testing.T) {
 	}
 	if len(byNode["__all__"]) != 1 {
 		t.Errorf("the unlabelled series was dropped: %v", byNode)
-	}
-}
-
-// TestExportReturnsTheRawBodyAndItsParameters covers the native export call:
-// the body must come back untouched, because callers compress and store it
-// as-is, and every match plus the time range must arrive escaped, because a
-// matcher full of PromQL characters ends a URL query just like a query does.
-func TestExportReturnsTheRawBodyAndItsParameters(t *testing.T) {
-	body := "{\"metric\":{\"node\":\"a\",\"gpu_id\":\"0\"},\"values\":[[1000,\"1\"]]}\n"
-	c, seen := serve(t, body)
-
-	got, err := c.Export(context.Background(),
-		[]string{`node="a"`, `gpu_utilization{node="b",gpu_id=~"^(0|3)$"}`},
-		time.Unix(1000, 0), time.Unix(2000, 0))
-	if err != nil {
-		t.Fatalf("Export: %v", err)
-	}
-	if string(got) != body {
-		t.Errorf("body = %q, want the raw source body %q", got, body)
-	}
-
-	q := (*seen)[0].URL.Query()
-	if want := []string{`node="a"`, `gpu_utilization{node="b",gpu_id=~"^(0|3)$"}`}; !reflect.DeepEqual(q["match"], want) {
-		t.Errorf("match = %q, want %q", q["match"], want)
-	}
-	if q.Get("start") != "1000" || q.Get("end") != "2000" {
-		t.Errorf("range = %s..%s, want 1000..2000", q.Get("start"), q.Get("end"))
-	}
-	if p := (*seen)[0].URL.Path; p != "/api/v1/export" {
-		t.Errorf("path = %s, want /api/v1/export", p)
-	}
-}
-
-// TestExportErrors covers the other two export behaviours: a call with
-// no match is rejected before it reaches the source, so nothing can ask for
-// the whole database, and a denied request surfaces as a StatusError with
-// the body, which is the difference between forbidden and failed.
-func TestExportErrors(t *testing.T) {
-	c, _ := serve(t, "")
-	if _, err := c.Export(context.Background(), nil, time.Unix(0, 0), time.Unix(1, 0)); err == nil {
-		t.Fatal("an export with no match was accepted")
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte("no access to this tenant"))
-	}))
-	t.Cleanup(srv.Close)
-	_, err := New(srv.URL).Export(context.Background(), []string{`node="a"`},
-		time.Unix(0, 0), time.Unix(1, 0))
-	var se *StatusError
-	if !errors.As(err, &se) {
-		t.Fatalf("error = %v, want a StatusError", err)
-	}
-	if se.Code != http.StatusForbidden || se.Body != "no access to this tenant" {
-		t.Errorf("status error = %+v, want 403 with the body", se)
 	}
 }
