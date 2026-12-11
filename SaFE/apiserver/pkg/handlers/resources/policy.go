@@ -147,12 +147,20 @@ func (h *Handler) putPolicy(c *gin.Context) (interface{}, error) {
 		ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: req.ResourceVersion},
 		Spec:       v1.PolicySpec{WorkloadKinds: req.WorkloadKinds, Rules: req.Rules},
 	}
+	var before *v1.PolicySpec
 	if err := h.putObject(c.Request.Context(), p, &v1.Policy{}, func(existing client.Object) {
+		before = existing.(*v1.Policy).Spec.DeepCopy()
 		p.ObjectMeta = existing.(*v1.Policy).ObjectMeta
 		p.ResourceVersion = req.ResourceVersion
 	}); err != nil {
 		return nil, err
 	}
+	action := auditCreatePolicy
+	if before != nil {
+		action = auditUpdatePolicy
+	}
+	h.recordPolicyAudit(c, policyAuditEntry{action: action, kind: auditKindPolicy, name: name,
+		before: before, after: p.Spec})
 	return view.NewPolicyResponse(p), nil
 }
 
@@ -164,7 +172,12 @@ func (h *Handler) deletePolicy(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	return nil, h.Delete(c.Request.Context(), p)
+	if err = h.Delete(c.Request.Context(), p); err != nil {
+		return nil, err
+	}
+	h.recordPolicyAudit(c, policyAuditEntry{action: auditDeletePolicy, kind: auditKindPolicy, name: p.Name,
+		before: p.Spec})
+	return nil, nil
 }
 
 func (h *Handler) listPolicyConfig(c *gin.Context) (interface{}, error) {
@@ -235,12 +248,21 @@ func (h *Handler) putPolicyConfig(c *gin.Context) (interface{}, error) {
 		ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: req.ResourceVersion},
 		Spec:       v1.PolicyConfigSpec{Target: req.Target, AllOf: req.AllOf, OneOf: req.OneOf},
 	}
+	var before *v1.PolicyConfigSpec
 	if err := h.putObject(c.Request.Context(), cfg, &v1.PolicyConfig{}, func(existing client.Object) {
+		before = existing.(*v1.PolicyConfig).Spec.DeepCopy()
 		cfg.ObjectMeta = existing.(*v1.PolicyConfig).ObjectMeta
 		cfg.ResourceVersion = req.ResourceVersion
 	}); err != nil {
 		return nil, err
 	}
+	action := auditCreatePolicyConfig
+	if before != nil {
+		action = auditUpdatePolicyConfig
+	}
+	cluster, workspace := configAuditScope(cfg.Spec.Target)
+	h.recordPolicyAudit(c, policyAuditEntry{action: action, kind: auditKindPolicyConfig, name: name,
+		cluster: cluster, workspace: workspace, before: before, after: cfg.Spec})
 	return view.NewPolicyConfigResponse(cfg), nil
 }
 
@@ -252,7 +274,13 @@ func (h *Handler) deletePolicyConfig(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	return nil, h.Delete(c.Request.Context(), cfg)
+	if err = h.Delete(c.Request.Context(), cfg); err != nil {
+		return nil, err
+	}
+	cluster, workspace := configAuditScope(cfg.Spec.Target)
+	h.recordPolicyAudit(c, policyAuditEntry{action: auditDeletePolicyConfig, kind: auditKindPolicyConfig,
+		name: cfg.Name, cluster: cluster, workspace: workspace, before: cfg.Spec})
+	return nil, nil
 }
 
 // putObject creates obj when it does not exist, with no resourceVersion, or replaces the spec
@@ -289,13 +317,15 @@ func (h *Handler) changeBinding(c *gin.Context, bind bool) (interface{}, error) 
 	ctx := c.Request.Context()
 	name := c.GetString(common.Name)
 	var cfg *v1.PolicyConfig
+	var before *v1.PolicyConfigSpec
+	changed := false
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var err error
 		if cfg, err = h.getPolicyConfigObject(ctx, name); err != nil {
 			return err
 		}
-		changed, err := changePolicyBinding(cfg, req, bind)
-		if err != nil || !changed {
+		before = cfg.Spec.DeepCopy()
+		if changed, err = changePolicyBinding(cfg, req, bind); err != nil || !changed {
 			return err
 		}
 		return h.Update(ctx, cfg)
@@ -303,7 +333,32 @@ func (h *Handler) changeBinding(c *gin.Context, bind bool) (interface{}, error) 
 	if err != nil {
 		return nil, err
 	}
+	if changed {
+		h.recordPolicyAudit(c, bindingAuditEntry(cfg, before, req, bind))
+	}
 	return view.NewPolicyConfigResponse(cfg), nil
+}
+
+// bindingAuditEntry describes binding or unbinding one policy in a config.
+func bindingAuditEntry(cfg *v1.PolicyConfig, before *v1.PolicyConfigSpec,
+	req *view.PolicyBindingRequest, bind bool) policyAuditEntry {
+	cluster, workspace := configAuditScope(cfg.Spec.Target)
+	e := policyAuditEntry{action: auditUnbindPolicy, kind: auditKindPolicyConfig, name: cfg.Name,
+		cluster: cluster, workspace: workspace, before: before, after: cfg.Spec}
+	verb, place := "unbind", fmt.Sprintf("%s.%s", req.Set, req.Level)
+	if bind {
+		e.action, verb = auditBindPolicy, "bind"
+	}
+	switch commonpolicy.Level(req.Level) {
+	case commonpolicy.LevelTeam:
+		e.team = req.Key
+		place += "[" + req.Key + "]"
+	case commonpolicy.LevelUser:
+		e.subjects = []string{req.Key}
+		place += "[" + req.Key + "]"
+	}
+	e.summary = fmt.Sprintf("%s Policy %s at %s", verb, req.Policy, place)
+	return e
 }
 
 // changePolicyBinding binds or unbinds a policy at one place of a config and reports whether

@@ -1139,3 +1139,31 @@ data:
     create index if not exists idx_war_user_id on workspace_access_request (user_id);
     create index if not exists idx_war_status_created_at on workspace_access_request (status, created_at);
     alter table workspace_access_request owner to "primus-safe";
+
+    -- One row per business action on policies, policy configs, qos and the users' limits.
+    create table if not exists policy_audit
+    (
+        id            bigserial    primary key,
+        create_time   timestamptz  not null default now(),
+        actor_id      varchar(64)  not null,
+        actor_name    varchar(128),
+        actor_role    varchar(32)  not null,
+        source        varchar(16)  not null,
+        action        varchar(32)  not null,
+        resource_kind varchar(32)  not null,
+        resource_name varchar(253) not null,
+        cluster_id    varchar(64),
+        workspace_id  varchar(64),
+        team_id       varchar(64),
+        subject_users text[],
+        before_value  jsonb,
+        after_value   jsonb,
+        summary       text,
+        trace_id      varchar(64)
+    );
+    create index if not exists idx_policy_audit_time on policy_audit (create_time desc);
+    create index if not exists idx_policy_audit_workspace on policy_audit (workspace_id, create_time desc);
+    create index if not exists idx_policy_audit_resource on policy_audit (resource_kind, resource_name, create_time desc);
+    create index if not exists idx_policy_audit_actor on policy_audit (actor_id, create_time desc);
+    create index if not exists idx_policy_audit_subject on policy_audit using gin (subject_users);
+    alter table policy_audit owner to "primus-safe";

@@ -202,6 +202,11 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			policyConfigs.DELETE(fmt.Sprintf("/:%s/bindings", common.Name),
 				middleware.Audit("policyconfig", "unbind"), h.UnbindPolicy)
 		}
+		policyAudits := authGroup.Group("/policy-audits")
+		{
+			policyAudits.GET("", h.ListPolicyAudit)
+			policyAudits.GET(fmt.Sprintf("/:%s", common.Name), h.GetPolicyAudit)
+		}
 
 		// ==================== Users ====================
 		// Creating and deleting accounts is served here when auth.mode is builtin.
