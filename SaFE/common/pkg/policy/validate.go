@@ -199,7 +199,7 @@ func validateList(prefix string, names []string, set Set, level Level, lookup fu
 			continue
 		}
 		errs = append(errs, PlacementErrors(path, p, set, level)...)
-		if set == SetAllOf && p.IsTier() {
+		if p.IsTier() {
 			tiers = append(tiers, name)
 		}
 	}
