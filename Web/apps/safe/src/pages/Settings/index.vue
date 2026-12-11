@@ -41,6 +41,8 @@
         </div>
       </el-card>
 
+      <MyPolicies />
+
       <!-- Notifications -->
       <el-card class="safe-card" shadow="never">
         <template #header>
@@ -197,6 +199,7 @@ import { editUser, getUserSettings, updateUserSettings } from '@/services'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Edit, Check, Close, Refresh } from '@element-plus/icons-vue'
 import { formatTimeStr } from '@/utils'
+import MyPolicies from './Components/MyPolicies.vue'
 
 defineOptions({ name: 'UserSettings' })
 
