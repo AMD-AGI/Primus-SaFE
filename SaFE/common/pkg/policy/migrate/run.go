@@ -18,6 +18,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -35,7 +36,10 @@ type Options struct {
 	// Also moves the maxRuntime of workspaces where users have their own, dropping those. Without
 	// it such workspaces keep their Qos maxRuntime.
 	DropPersonalRuntime bool
-	Now                 func() time.Time
+	// Also moves the workspaces' Qos resource ceilings and team totals and the users' own
+	// resource ceilings into their configs and marks the configs for phase b, see PhaseB.
+	Quota bool
+	Now   func() time.Time
 }
 
 // Result is what a run does to one workspace.
@@ -61,8 +65,10 @@ type Plan struct {
 // workspace that has none and has legacy low utilization or idle time, binding one policy per
 // scope. Workspaces without legacy fields keep falling back to their cluster's config. With
 // MaxRuntime, the Qos maxRuntime of each workspace is bound in its config too and the config is
-// marked as holding the timeout ceilings. A config created only for that starts from the
-// bindings of the cluster config the workspace fell back to.
+// marked as holding the timeout ceilings. With Quota, the resource ceilings and team totals of
+// each workspace are bound too and the config is marked for phase b. A config created only for
+// those starts from the bindings of the cluster config the workspace fell back to. A Qos whose
+// workspace is gone is not moved and is reported.
 func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -89,7 +95,7 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 	}
 	qosByName := map[string]*v1.Qos{}
 	users := &v1.UserList{}
-	if opts.MaxRuntime {
+	if opts.MaxRuntime || opts.Quota {
 		qosList := &v1.QosList{}
 		if err := c.List(ctx, qosList); err != nil {
 			return nil, err
@@ -105,6 +111,18 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 	sort.Slice(workspaces.Items, func(i, j int) bool { return workspaces.Items[i].Name < workspaces.Items[j].Name })
 
 	plan := &Plan{}
+	if opts.Quota {
+		live := map[string]bool{}
+		for i := range workspaces.Items {
+			live[workspaces.Items[i].Name] = true
+		}
+		for _, name := range slices.Sorted(maps.Keys(qosByName)) {
+			if !live[name] && qos.HasLegacyQuota(nil, qosByName[name], name) {
+				plan.Results = append(plan.Results, &Result{Workspace: name, Action: "skip",
+					Notes: []string{"the workspace is gone, its Qos is not moved; delete it once confirmed"}})
+			}
+		}
+	}
 	planned := map[string]bool{}
 	clusterDefault := func(ws *v1.Workspace) []string {
 		cfg := existingConfigs[v1.PolicyConfigName(v1.PolicyTargetCluster, ws.Spec.Cluster)]
@@ -131,17 +149,29 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 		}
 		return r.Error == ""
 	}
-	// setsRuntime returns the named policies that set maxRuntime.
-	setsRuntime := func(names ...[]string) []string {
+	// setting returns the named policies that set a rule.
+	setting := func(isSet func(*v1.PolicyRules) bool, names ...[]string) []string {
 		var found []string
 		for _, list := range names {
 			for _, name := range list {
-				if p := existingPolicies[name]; p != nil && p.Spec.Rules.MaxRuntime != nil {
+				if p := existingPolicies[name]; p != nil && isSet(&p.Spec.Rules) && !slices.Contains(found, name) {
 					found = append(found, name)
 				}
 			}
 		}
 		return found
+	}
+	setsRuntime := func(names ...[]string) []string {
+		return setting(func(r *v1.PolicyRules) bool { return r.MaxRuntime != nil }, names...)
+	}
+	setsQuota := func(names ...[]string) []string {
+		return setting(func(r *v1.PolicyRules) bool { return r.MaxResources != nil || r.TeamMaxResources != nil }, names...)
+	}
+	// keepQuota leaves the resource ceilings of a workspace in its Qos when moving them would
+	// combine them with policies that already set them and so change them.
+	keepQuota := func(r *Result, config string, names []string) {
+		r.Notes = append(r.Notes, fmt.Sprintf("resource ceilings kept in the Qos: %s binds %s, which set "+
+			"maxResources or teamMaxResources and would change them; move them by hand", config, strings.Join(names, ", ")))
 	}
 	// keepRuntime leaves the timeout ceilings of a workspace in its Qos when moving them would
 	// combine them with policies that already set maxRuntime and so change them.
@@ -171,6 +201,18 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 				r.Notes = append(r.Notes, "dropped personal timeout ceilings: "+strings.Join(personal, ", "))
 			}
 		}
+		var quota []Binding
+		moveQuota := opts.Quota && HasPhaseB(qosByName[ws.Name], users.Items, ws.Name)
+		if moveQuota {
+			var notes []string
+			var err error
+			quota, notes, err = PhaseB(qosByName[ws.Name], users.Items, ws.Name)
+			r.Notes = append(r.Notes, notes...)
+			if err != nil {
+				r.Action, r.Error = "skip", err.Error()
+				continue
+			}
+		}
 		if cfg := existingConfigs[r.Config]; cfg != nil {
 			updated := cfg.DeepCopy()
 			changed := false
@@ -194,6 +236,21 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 				MarkRuntimeMigrated(updated, opts.Now())
 				changed = true
 			}
+			if moveQuota && cfg.MigratedPhase() != v1.PolicyMigratedPhaseB {
+				if bound := setsQuota(boundNames(cfg)...); len(bound) > 0 {
+					keepQuota(r, cfg.Name, bound)
+				} else {
+					if !add(r, policiesOf(quota)) {
+						r.Action = "skip"
+						continue
+					}
+					for _, b := range quota {
+						Bind(updated, b)
+					}
+					MarkMigrated(updated, v1.PolicyMigratedPhaseB, opts.Now())
+					changed = true
+				}
+			}
 			if !changed {
 				r.Action = "skip"
 				r.Notes = append(r.Notes, "has a config")
@@ -205,18 +262,29 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 		}
 		made, notes := PhaseA(ws)
 		r.Notes = append(r.Notes, notes...)
-		onlyRuntime := len(made) == 0 && moveRuntime && legacyRuntime
 		inherited := clusterBindings(existingConfigs, ws)
-		if onlyRuntime && inherited != nil {
-			if bound := setsRuntime(inherited.allOf, inherited.oneOf); len(bound) > 0 {
-				keepRuntime(r, inherited.config, bound)
-				r.Action = "skip"
-				continue
+		kept := false
+		if len(made) == 0 && inherited != nil {
+			if moveRuntime && legacyRuntime {
+				if bound := setsRuntime(boundNames(inherited)...); len(bound) > 0 {
+					keepRuntime(r, inherited.Name, bound)
+					runtime, moveRuntime, kept = nil, false, true
+				}
+			}
+			if moveQuota {
+				if bound := setsQuota(boundNames(inherited)...); len(bound) > 0 {
+					keepQuota(r, inherited.Name, bound)
+					quota, moveQuota, kept = nil, false, true
+				}
 			}
 		}
+		onlyMoved := len(made) == 0 && (moveRuntime && legacyRuntime || moveQuota)
 		made = append(made, runtime...)
-		if len(made) == 0 && !onlyRuntime {
+		if len(made) == 0 && !onlyMoved {
 			r.Action = "skip"
+			if kept {
+				continue
+			}
 			if opts.MaxRuntime {
 				r.Notes = append(r.Notes, "no legacy low utilization, idle time or Qos maxRuntime, the cluster config applies")
 			} else {
@@ -225,57 +293,82 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 			continue
 		}
 		r.Action = "create"
-		if !add(r, made) {
+		if !add(r, made) || !add(r, policiesOf(quota)) {
 			r.Action = "skip"
 			continue
 		}
-		cfg := NewWorkspaceConfig(ws, r.Policies)
-		if onlyRuntime {
+		cfg := NewWorkspaceConfig(ws, namesOf(made))
+		if onlyMoved {
 			// The workspace fell back to its cluster's config, so its own config keeps those bindings.
 			if inherited != nil {
-				r.Notes = append(r.Notes, "keeps a copy of the bindings of "+inherited.config+
+				r.Notes = append(r.Notes, "keeps a copy of the bindings of "+inherited.Name+
 					"; later changes to it no longer reach this workspace")
-				AttachDefault(cfg, inherited.allOf...)
-				if len(inherited.oneOf) > 0 {
-					cfg.Spec.OneOf = &v1.PolicyBindings{Default: slices.Clone(inherited.oneOf)}
-				}
+				copyBindings(cfg, inherited)
 			}
 		} else if names := clusterDefault(ws); AttachDefault(cfg, names...) {
-			r.Policies = cfg.Spec.AllOf.Default
+			r.Policies = append(slices.Clone(cfg.Spec.AllOf.Default), namesOf(policiesOf(quota))...)
+		}
+		for _, b := range quota {
+			Bind(cfg, b)
 		}
 		MarkMigrated(cfg, v1.PolicyMigratedPhaseA, opts.Now())
 		if moveRuntime {
 			MarkRuntimeMigrated(cfg, opts.Now())
+		}
+		if moveQuota {
+			MarkMigrated(cfg, v1.PolicyMigratedPhaseB, opts.Now())
 		}
 		plan.Create = append(plan.Create, cfg)
 	}
 	return plan, nil
 }
 
-// inheritedBindings are the default bindings of a cluster config.
-type inheritedBindings struct {
-	config       string
-	allOf, oneOf []string
+// policiesOf returns the policies of bindings, each once.
+func policiesOf(bindings []Binding) []*v1.Policy {
+	var out []*v1.Policy
+	for _, b := range bindings {
+		if !slices.ContainsFunc(out, func(p *v1.Policy) bool { return p.Name == b.Policy.Name }) {
+			out = append(out, b.Policy)
+		}
+	}
+	return out
 }
 
-// clusterBindings returns the default bindings of the config of a workspace's cluster, nil
-// when there is none.
-func clusterBindings(configs map[string]*v1.PolicyConfig, ws *v1.Workspace) *inheritedBindings {
+func namesOf(policies []*v1.Policy) []string {
+	names := make([]string, 0, len(policies))
+	for _, p := range policies {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+// clusterBindings returns the config of a workspace's cluster, nil when there is none.
+func clusterBindings(configs map[string]*v1.PolicyConfig, ws *v1.Workspace) *v1.PolicyConfig {
 	if ws.Spec.Cluster == "" {
 		return nil
 	}
-	cfg := configs[v1.PolicyConfigName(v1.PolicyTargetCluster, ws.Spec.Cluster)]
-	if cfg == nil {
-		return nil
+	return configs[v1.PolicyConfigName(v1.PolicyTargetCluster, ws.Spec.Cluster)]
+}
+
+// copyBindings binds in a config everything another config binds, after what it binds already.
+func copyBindings(dst, src *v1.PolicyConfig) {
+	for _, set := range []struct {
+		name     policy.Set
+		bindings *v1.PolicyBindings
+	}{{policy.SetAllOf, src.Spec.AllOf}, {policy.SetOneOf, src.Spec.OneOf}} {
+		if set.bindings == nil {
+			continue
+		}
+		for _, name := range set.bindings.Default {
+			Bind(dst, Binding{Set: set.name, Level: policy.LevelDefault, Policy: &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: name}}})
+		}
+		for _, team := range slices.Sorted(maps.Keys(set.bindings.Teams)) {
+			for _, name := range set.bindings.Teams[team] {
+				Bind(dst, Binding{Set: set.name, Level: policy.LevelTeam, Key: team,
+					Policy: &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: name}}})
+			}
+		}
 	}
-	b := &inheritedBindings{config: cfg.Name}
-	if cfg.Spec.AllOf != nil {
-		b.allOf = cfg.Spec.AllOf.Default
-	}
-	if cfg.Spec.OneOf != nil {
-		b.oneOf = cfg.Spec.OneOf.Default
-	}
-	return b
 }
 
 // defaultBindings returns the policy names bound at every level of a config.
@@ -396,7 +489,8 @@ type Difference struct {
 // before the policies, and with the configs and policies, and returns where they differ. With
 // maxRuntime it compares the timeout ceilings too: the Qos values alone against what
 // policy.ResolveRuntime decides, for every user with an own ceiling in the workspace as well.
-func Compare(ctx context.Context, c client.Reader, maxRuntime bool) ([]Difference, error) {
+// With quota it compares the resource ceilings and team totals the same way, see compareQuota.
+func Compare(ctx context.Context, c client.Reader, maxRuntime, quota bool) ([]Difference, error) {
 	workspaces := &v1.WorkspaceList{}
 	if err := c.List(ctx, workspaces); err != nil {
 		return nil, err
@@ -409,7 +503,7 @@ func Compare(ctx context.Context, c client.Reader, maxRuntime bool) ([]Differenc
 	legacy := policy.NewIndex(workspaces.Items, nil, nil)
 	qosByName := map[string]*v1.Qos{}
 	users := &v1.UserList{}
-	if maxRuntime {
+	if maxRuntime || quota {
 		qosList := &v1.QosList{}
 		if err := c.List(ctx, qosList); err != nil {
 			return nil, err
@@ -439,6 +533,9 @@ func Compare(ctx context.Context, c client.Reader, maxRuntime bool) ([]Differenc
 			if maxRuntime {
 				diffs = append(diffs, compareRuntime(after, qosByName[name], users.Items, name, kind)...)
 			}
+		}
+		if quota {
+			diffs = append(diffs, compareQuota(after, qosByName[name], users.Items, name)...)
 		}
 	}
 	return diffs, nil

@@ -3,9 +3,10 @@
  * See LICENSE for license information.
  */
 
-// Command policy-migrate moves the low utilization and idle time fields of workspaces, and their
-// Qos maxRuntime once workload.policy_max_runtime_enable is on, into Policies bound by
-// PolicyConfigs, and compares the decisions before and after.
+// Command policy-migrate moves the low utilization and idle time fields of workspaces, their
+// Qos maxRuntime once workload.policy_max_runtime_enable is on, and with --quota their resource
+// ceilings and team totals, into Policies bound by PolicyConfigs, and compares the decisions
+// before and after.
 package main
 
 import (
@@ -37,6 +38,8 @@ func main() {
 	maxRuntime := flag.String("max-runtime", "", "true or false: overrides workload.policy_max_runtime_enable of --config")
 	dropPersonal := flag.Bool("drop-personal-runtime", false,
 		"also move the maxRuntime of workspaces where users have their own, dropping those")
+	quota := flag.Bool("quota", false,
+		"phase b: also move the Qos resource ceilings and team totals and the users' own resource ceilings")
 	flag.Parse()
 	if *apply && (*dryRun || *compare) {
 		fmt.Fprintln(os.Stderr, "--apply cannot be combined with --dry-run or --compare")
@@ -47,32 +50,32 @@ func main() {
 		fmt.Fprintln(os.Stderr, "policy-migrate:", err)
 		os.Exit(2)
 	}
-	opts := migrate.Options{AttachClusterDefault: *attach, MaxRuntime: moveRuntime, DropPersonalRuntime: *dropPersonal}
+	opts := migrate.Options{AttachClusterDefault: *attach, MaxRuntime: moveRuntime, DropPersonalRuntime: *dropPersonal,
+		Quota: *quota}
 	if err := run(*apply, *compare, opts, *timeout); err != nil {
 		fmt.Fprintln(os.Stderr, "policy-migrate:", err)
 		os.Exit(1)
 	}
 }
 
-// maxRuntimeEnabled reads workload.policy_max_runtime_enable from the config file when it exists,
+// maxRuntimeEnabled loads the config file when it exists, which also tells whether the teams the
+// identity service records are in use, and returns workload.policy_max_runtime_enable from it
 // unless the flag value overrides it.
 func maxRuntimeEnabled(path, override string) (bool, error) {
-	switch override {
-	case "true":
-		return true, nil
-	case "false":
-		return false, nil
-	case "":
-	default:
+	if override != "" && override != "true" && override != "false" {
 		return false, fmt.Errorf("--max-runtime must be true or false, got %q", override)
 	}
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return false, nil
+	loaded := false
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		if err = commonconfig.LoadConfig(path); err != nil {
+			return false, fmt.Errorf("config %s: %v", path, err)
+		}
+		loaded = true
 	}
-	if err := commonconfig.LoadConfig(path); err != nil {
-		return false, fmt.Errorf("config %s: %v", path, err)
+	if override != "" {
+		return override == "true", nil
 	}
-	return commonconfig.IsWorkloadPolicyMaxRuntimeEnable(), nil
+	return loaded && commonconfig.IsWorkloadPolicyMaxRuntimeEnable(), nil
 }
 
 func run(apply, compare bool, opts migrate.Options, timeout time.Duration) error {
@@ -91,7 +94,7 @@ func run(apply, compare bool, opts migrate.Options, timeout time.Duration) error
 		return err
 	}
 	if compare {
-		diffs, err := migrate.Compare(ctx, c, opts.MaxRuntime)
+		diffs, err := migrate.Compare(ctx, c, opts.MaxRuntime, opts.Quota)
 		if err != nil {
 			return err
 		}
@@ -111,7 +114,7 @@ func run(apply, compare bool, opts migrate.Options, timeout time.Duration) error
 	if failures > 0 {
 		return fmt.Errorf("%d workspaces failed", failures)
 	}
-	diffs, err := migrate.Compare(ctx, c, opts.MaxRuntime)
+	diffs, err := migrate.Compare(ctx, c, opts.MaxRuntime, opts.Quota)
 	if err != nil {
 		return err
 	}

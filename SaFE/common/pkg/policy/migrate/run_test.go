@@ -55,7 +55,7 @@ func TestPlanApplyCompare(t *testing.T) {
 	plan.Write(out)
 	assert.Contains(t, out.String(), "workspaces: 2 create, 0 attach, 1 skip; 4 new policies")
 
-	diffs, err := Compare(ctx, c, false)
+	diffs, err := Compare(ctx, c, false, false)
 	require.NoError(t, err)
 	assert.Empty(t, diffs)
 
@@ -88,7 +88,7 @@ func TestPlanAttachClusterDefault(t *testing.T) {
 	plan, err := NewPlan(ctx, c, Options{})
 	require.NoError(t, err)
 	require.Zero(t, plan.Apply(ctx, c))
-	diffs, err := Compare(ctx, c, false)
+	diffs, err := Compare(ctx, c, false, false)
 	require.NoError(t, err)
 	assert.Empty(t, diffs)
 
@@ -98,7 +98,7 @@ func TestPlanAttachClusterDefault(t *testing.T) {
 	require.Len(t, plan.Update, 1)
 	assert.Equal(t, "workspace-a", plan.Update[0].Name)
 	require.Zero(t, plan.Apply(ctx, c))
-	diffs, err = Compare(ctx, c, false)
+	diffs, err = Compare(ctx, c, false, false)
 	require.NoError(t, err)
 	require.Len(t, diffs, 1)
 	assert.Equal(t, Difference{Workspace: "a", Kind: common.RayJobKind, Rule: policy.RuleLowUtilization,
@@ -147,7 +147,7 @@ func TestCompareIndexesWorkspacesListedOutOfOrder(t *testing.T) {
 			return nil
 		},
 	}).Build()
-	diffs, err := Compare(context.Background(), c, false)
+	diffs, err := Compare(context.Background(), c, false, false)
 	require.NoError(t, err)
 	assert.Empty(t, diffs, "each workspace is compared with its own legacy fields")
 }
@@ -189,7 +189,7 @@ func TestPlanMovesQosMaxRuntime(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, plan.Apply(ctx, c))
 	// The Qos values keep applying until the configs hold them.
-	diffs, err := Compare(ctx, c, true)
+	diffs, err := Compare(ctx, c, true, false)
 	require.NoError(t, err)
 	assert.Empty(t, diffs)
 
@@ -210,7 +210,7 @@ func TestPlanMovesQosMaxRuntime(t *testing.T) {
 	assert.Equal(t, "skip", actions["plain"].Action)
 	require.Len(t, plan.Policies, 1)
 	require.Zero(t, plan.Apply(ctx, c))
-	diffs, err = Compare(ctx, c, true)
+	diffs, err = Compare(ctx, c, true, false)
 	require.NoError(t, err)
 	assert.Empty(t, diffs)
 
@@ -233,7 +233,7 @@ func TestPlanMovesQosMaxRuntime(t *testing.T) {
 	assert.Equal(t, []string{"mine"}, cfg.Spec.AllOf.Default)
 
 	// Only the dropped personal ceiling decides differently.
-	diffs, err = Compare(ctx, c, true)
+	diffs, err = Compare(ctx, c, true, false)
 	require.NoError(t, err)
 	require.Len(t, diffs, len(policy.KindsOfScope(v1.TrainScope)))
 	for _, diff := range diffs {
@@ -324,7 +324,7 @@ func TestPlanKeepsQosMaxRuntimeNextToPolicyCeilings(t *testing.T) {
 	assert.Empty(t, plan.Policies)
 	assert.Empty(t, plan.Create)
 	assert.Empty(t, plan.Update)
-	diffs, err := Compare(ctx, c, true)
+	diffs, err := Compare(ctx, c, true, false)
 	require.NoError(t, err)
 	for _, diff := range diffs {
 		assert.NotEqual(t, policy.RuleMaxRuntime, diff.Rule)

@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"sort"
 
 	"github.com/gin-gonic/gin"
@@ -25,6 +26,7 @@ import (
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
+	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 )
 
 // ListQos returns every default ceiling. System administrators only.
@@ -135,6 +137,9 @@ func (h *Handler) createQos(c *gin.Context) (interface{}, error) {
 	if err = h.rejectQosRuntimeChange(c.Request.Context(), name, nil, req.MaxRuntime); err != nil {
 		return nil, err
 	}
+	if err = h.rejectQosQuotaChange(c.Request.Context(), name, nil, req.MaxResources, req.Teams); err != nil {
+		return nil, err
+	}
 	qos := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	applyQosSpec(qos, req)
 	if err = h.Create(c.Request.Context(), qos); err != nil {
@@ -153,6 +158,9 @@ func (h *Handler) updateQos(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	if err = h.rejectQosRuntimeChange(c.Request.Context(), name, qos.Spec.MaxRuntime, req.MaxRuntime); err != nil {
+		return nil, err
+	}
+	if err = h.rejectQosQuotaChange(c.Request.Context(), name, qos, req.MaxResources, req.Teams); err != nil {
 		return nil, err
 	}
 	applyQosSpec(qos, req)
@@ -174,6 +182,9 @@ func (h *Handler) deleteQos(c *gin.Context) (interface{}, error) {
 	if err = h.rejectQosRuntimeChange(c.Request.Context(), qos.Name, qos.Spec.MaxRuntime, nil); err != nil {
 		return nil, err
 	}
+	if err = h.rejectQosQuotaChange(c.Request.Context(), qos.Name, qos, nil, nil); err != nil {
+		return nil, err
+	}
 	if err = h.Delete(c.Request.Context(), qos); err != nil {
 		return nil, err
 	}
@@ -183,9 +194,55 @@ func (h *Handler) deleteQos(c *gin.Context) (interface{}, error) {
 // qosResponse is the API response of a Qos.
 func (h *Handler) qosResponse(ctx context.Context, qos *v1.Qos) (view.QosResponse, error) {
 	resp := view.NewQosResponse(qos)
-	fromPolicies, err := h.qosRuntimeFromPolicies(ctx, qos.Name, qos.Spec.MaxRuntime)
-	resp.MaxRuntimeFromPolicies = fromPolicies
+	var err error
+	if resp.MaxRuntimeFromPolicies, err = h.qosRuntimeFromPolicies(ctx, qos.Name, qos.Spec.MaxRuntime); err != nil {
+		return resp, err
+	}
+	resp.ResourcesFromPolicies, err = h.quotaFromPolicies(ctx, qos.Name, nil, qos)
 	return resp, err
+}
+
+// quotaFromPolicies reports whether the resource ceilings and team totals of a user in a
+// workspace come from Policies, so the workspace's Qos and the user's own ceiling in it do not
+// apply: the workspace's config is marked for phase b, or neither sets one, see
+// policy.QuotaOf. user may be nil. A workspace that is gone has none.
+func (h *Handler) quotaFromPolicies(ctx context.Context, workspace string, user *v1.User, qos *v1.Qos) (bool, error) {
+	if err := h.Get(ctx, client.ObjectKey{Name: workspace}, &v1.Workspace{}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !commonqos.HasLegacyQuota(user, qos, workspace) {
+		return true, nil
+	}
+	e, err := commonpolicy.Load(ctx, h.Client, workspace)
+	if err != nil {
+		return false, err
+	}
+	return commonpolicy.QuotaMigrated(e), nil
+}
+
+// rejectQosQuotaChange refuses to change or delete the resource ceiling or team totals of a Qos,
+// current is nil on create, once they come from Policies. The unchanged values are accepted, so
+// the other fields stay editable.
+func (h *Handler) rejectQosQuotaChange(ctx context.Context, name string, current *v1.Qos,
+	maxResources *v1.ResourceCap, teams map[string]v1.TeamQosScope) error {
+	var currentMax *v1.ResourceCap
+	var currentTeams map[string]v1.TeamQosScope
+	if current != nil {
+		currentMax = view.NormalizeQosResources(current.Spec.MaxResources)
+		currentTeams, _ = view.NormalizeQosTeams(current.Spec.Teams)
+	}
+	if reflect.DeepEqual(currentMax, maxResources) && reflect.DeepEqual(currentTeams, teams) {
+		return nil
+	}
+	fromPolicies, err := h.quotaFromPolicies(ctx, name, nil, current)
+	if err != nil || !fromPolicies {
+		return err
+	}
+	return commonerrors.NewBadRequest(fmt.Sprintf("the resource ceilings of workspace %s are set through Policies now; "+
+		"send the current maxResources and teams of the qos unchanged and set them through /api/v1/policies", name))
 }
 
 // qosRuntimeFromPolicies reports whether, with workload.policy_max_runtime_enable on, the timeout

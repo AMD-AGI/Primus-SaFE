@@ -26,6 +26,9 @@ type QosResponse struct {
 	// MaxRuntimeFromPolicies is set when the timeout ceilings of this workspace come from Policies:
 	// MaxRuntime does not apply and can only be sent back unchanged.
 	MaxRuntimeFromPolicies bool `json:"maxRuntimeFromPolicies,omitempty"`
+	// ResourcesFromPolicies is set when the resource ceilings and team totals of this workspace
+	// come from Policies: MaxResources and Teams do not apply and can only be sent back unchanged.
+	ResourcesFromPolicies bool `json:"resourcesFromPolicies,omitempty"`
 }
 
 // ListQosResponse is every default ceiling.

@@ -300,7 +300,8 @@ func TestQosMaxRuntimeIsReadOnlyWithPolicies(t *testing.T) {
 		return &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
 	}
 	withQos := func(name string) *v1.Qos {
-		return &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.QosSpec{MaxRuntime: twelveHours}}
+		return &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: v1.QosSpec{MaxRuntime: twelveHours, MaxResources: &v1.ResourceCap{GPU: "4"}}}
 	}
 	migrated := &v1.PolicyConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: "workspace-moved", Annotations: map[string]string{
@@ -347,7 +348,7 @@ func TestQosMaxRuntimeIsReadOnlyWithPolicies(t *testing.T) {
 	// A workspace without Qos ceilings takes them from Policies.
 	rsp = qosRequest(t, h, user.Name, http.MethodPost, "fresh", view.PutQosRequest{MaxRuntime: twelveHours})
 	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
-	rsp = qosRequest(t, h, user.Name, http.MethodPost, "fresh", view.PutQosRequest{MaxResources: &v1.ResourceCap{GPU: "8"}})
+	rsp = qosRequest(t, h, user.Name, http.MethodPost, "fresh", view.PutQosRequest{})
 	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	assert.True(t, fromPolicies("fresh"))
 
@@ -423,4 +424,81 @@ func TestWorkloadTimeoutAbovePolicyNeedsLongRuntime(t *testing.T) {
 		f.h.accessController.GetRoles(t.Context(), requestUser), &view.PatchWorkloadRequest{Timeout: &timeout})
 	assert.True(t, apierrors.IsForbidden(err), "%v", err)
 	assert.ErrorContains(t, err, "above the limit of 1h for Train workloads")
+}
+
+func TestQosResourcesAreReadOnlyWithPolicies(t *testing.T) {
+	gpu := func(n string) *v1.ResourceCap { return &v1.ResourceCap{GPU: n} }
+	workspace := func(name string) *v1.Workspace {
+		return &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	}
+	withQos := func(name string) *v1.Qos {
+		return &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.QosSpec{MaxResources: gpu("4")}}
+	}
+	config := func(name, mark string) *v1.PolicyConfig {
+		return &v1.PolicyConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "workspace-" + name,
+				Annotations: map[string]string{v1.PolicyMigratedAtAnnotation: mark}},
+			Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: name}},
+		}
+	}
+	h, admin := newAdminHandlerWithObjects(workspace("moved"), withQos("moved"), config("moved", "b:2027-01-18T08:00:00Z"),
+		workspace("pending"), withQos("pending"), config("pending", "a:2026-12-15T08:00:00Z"),
+		workspace("fresh"), withQos("gone"))
+	fromPolicies := func(name string) bool {
+		rsp := qosRequest(t, h, admin.Name, http.MethodGet, name, nil)
+		assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+		got := view.QosResponse{}
+		assert.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
+		return got.ResourcesFromPolicies
+	}
+
+	// A migrated workspace: the other fields stay editable when the ceilings are sent unchanged.
+	assert.True(t, fromPolicies("moved"))
+	rsp := qosRequest(t, h, admin.Name, http.MethodPut, "moved", view.PutQosRequest{
+		MaxResources: gpu("4"), MaxRuntime: map[string]int{string(v1.TrainScope): 7200}})
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	for _, body := range []view.PutQosRequest{
+		{MaxResources: gpu("8")},
+		{MaxResources: gpu("4"), Teams: map[string]v1.TeamQosScope{"t1": {MaxResources: gpu("16")}}},
+	} {
+		rsp = qosRequest(t, h, admin.Name, http.MethodPut, "moved", body)
+		assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+		assert.Contains(t, rsp.Body.String(), "the resource ceilings of workspace moved are set through Policies now")
+	}
+	rsp = qosRequest(t, h, admin.Name, http.MethodDelete, "moved", nil)
+	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	assert.Equal(t, "4", storedQos(t, h, "moved").Spec.MaxResources.GPU)
+
+	// A workspace not migrated yet keeps its Qos ceilings, which stay editable.
+	assert.False(t, fromPolicies("pending"))
+	rsp = qosRequest(t, h, admin.Name, http.MethodPut, "pending", view.PutQosRequest{MaxResources: gpu("8")})
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+
+	// A workspace without Qos ceilings takes them from Policies.
+	rsp = qosRequest(t, h, admin.Name, http.MethodPost, "fresh", view.PutQosRequest{MaxResources: gpu("8")})
+	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+
+	// The Qos of a workspace that is gone applies to nothing and can be deleted.
+	assert.False(t, fromPolicies("gone"))
+	rsp = qosRequest(t, h, admin.Name, http.MethodDelete, "gone", nil)
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+
+	// The users' own ceilings follow their workspace.
+	target := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "target"}, Spec: v1.UserSpec{Qos: &v1.UserQos{
+		Workspaces: map[string]v1.UserQosScope{"moved": {MaxResources: gpu("32")}}}}}
+	assert.NoError(t, h.Create(t.Context(), target))
+	own := func(caps map[string]string) error {
+		q := &v1.UserQos{Workspaces: map[string]v1.UserQosScope{}}
+		for ws, n := range caps {
+			q.Workspaces[ws] = v1.UserQosScope{MaxResources: gpu(n)}
+		}
+		return h.rejectPersonalQuotaChange(t.Context(), target, q)
+	}
+	assert.NoError(t, own(map[string]string{"moved": "32"}))
+	assert.NoError(t, own(map[string]string{"moved": "32", "pending": "2"}))
+	assert.ErrorContains(t, own(map[string]string{"moved": "64"}),
+		"qos.workspaces[moved].maxResources: the resource ceilings of the workspace are set through Policies now")
+	assert.ErrorContains(t, own(map[string]string{}), "qos.workspaces[moved].maxResources")
+	assert.ErrorContains(t, own(map[string]string{"moved": "32", "fresh": "2"}), "qos.workspaces[fresh].maxResources")
+	assert.NoError(t, own(map[string]string{"moved": "32", "gone": "2"}))
 }

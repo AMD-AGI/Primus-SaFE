@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"reflect"
 	"slices"
 	"sort"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/backoff"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
@@ -572,6 +574,50 @@ func rejectNewPersonalRuntime(current, requested *v1.UserQos) error {
 	return nil
 }
 
+// rejectPersonalQuotaChange refuses to change or remove a user's own resource ceiling in a
+// workspace whose resource ceilings come from Policies, which hold the users' own ones too.
+func (h *Handler) rejectPersonalQuotaChange(ctx context.Context, user *v1.User, requested *v1.UserQos) error {
+	ceilings := func(q *v1.UserQos) map[string]*v1.ResourceCap {
+		out := map[string]*v1.ResourceCap{}
+		if q == nil {
+			return out
+		}
+		for workspace, scope := range q.Workspaces {
+			if c := view.NormalizeQosResources(scope.MaxResources); c != nil {
+				out[workspace] = c
+			}
+		}
+		return out
+	}
+	current, wanted := ceilings(user.Spec.Qos), ceilings(requested)
+	workspaces := slices.Sorted(maps.Keys(current))
+	for workspace := range wanted {
+		if _, ok := current[workspace]; !ok {
+			workspaces = append(workspaces, workspace)
+		}
+	}
+	slices.Sort(workspaces)
+	for _, workspace := range workspaces {
+		if reflect.DeepEqual(current[workspace], wanted[workspace]) {
+			continue
+		}
+		qos, err := commonqos.Load(ctx, h.Client, workspace)
+		if err != nil {
+			return err
+		}
+		fromPolicies, err := h.quotaFromPolicies(ctx, workspace, user, qos)
+		if err != nil {
+			return err
+		}
+		if fromPolicies {
+			return commonerrors.NewBadRequest(fmt.Sprintf("qos.workspaces[%s].maxResources: the resource ceilings of "+
+				"the workspace are set through Policies now; bind a policy under oneOf.users and allOf.users of its "+
+				"config instead", workspace))
+		}
+	}
+	return nil
+}
+
 // grantDefaultForNewWorkspaces adds the default role to a user who holds an existing workspace that
 // the user did not hold in before. A patch that sets the roles keeps them as given.
 func (h *Handler) grantDefaultForNewWorkspaces(ctx context.Context, before []string,
@@ -683,6 +729,9 @@ func (h *Handler) authUserUpdate(c *gin.Context, targetUser *v1.User, req *view.
 			return false, err
 		}
 		if err = rejectNewPersonalRuntime(targetUser.Spec.Qos, req.Qos); err != nil {
+			return false, err
+		}
+		if err = h.rejectPersonalQuotaChange(c.Request.Context(), targetUser, req.Qos); err != nil {
 			return false, err
 		}
 		isChanged = true

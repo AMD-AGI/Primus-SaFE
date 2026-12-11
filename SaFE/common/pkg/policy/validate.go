@@ -7,6 +7,7 @@ package policy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -321,6 +322,12 @@ func validateLowUtilizationRule(prefix string, rule v1.LowUtilizationRule) (time
 
 // validateCap checks a resource ceiling: each field is a positive quantity, a whole number of
 // GPUs, or "-1" when noLimit allows it.
+// ValidateResourceCap checks a ceiling as maxResources holds it, or teamMaxResources without
+// noLimit.
+func ValidateResourceCap(prefix string, c *v1.ResourceCap, noLimit bool) error {
+	return errors.Join(validateCap(prefix, c, noLimit)...)
+}
+
 func validateCap(prefix string, c *v1.ResourceCap, noLimit bool) []error {
 	if c == nil || *c == (v1.ResourceCap{}) {
 		return []error{fmt.Errorf("%s: empty, remove it to inherit", prefix)}
