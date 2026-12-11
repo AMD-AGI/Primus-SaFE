@@ -1,0 +1,36 @@
+{{- $pods := .Values.pods | default dict }}
+{{- $rbac := .Values.rbac | default dict }}
+{{- if and $pods.enabled $rbac.create }}
+# The Pod informer lists and watches the Pods SaFE dispatches and reads the
+# metadata of their owners to walk each Pod's owner chain.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ include "telemetry-gateway.fullname" . }}
+  labels:
+    {{- include "telemetry-gateway.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "watch"]
+  {{- range $rbac.ownerResources }}
+  - apiGroups: {{ toJson .apiGroups }}
+    resources: {{ toJson .resources }}
+    verbs: ["get"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ include "telemetry-gateway.fullname" . }}
+  labels:
+    {{- include "telemetry-gateway.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ include "telemetry-gateway.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "telemetry-gateway.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -178,9 +178,10 @@ func (h *Handler) HandleRemoteWrite(w http.ResponseWriter, r *http.Request) {
 // HandleStats returns handler statistics.
 func (h *Handler) HandleStats(w http.ResponseWriter, r *http.Request) {
 	stats := h.cache.Stats()
-	fmt.Fprintf(w, "received_total: %d\nrelabeled_total: %d\nforwarded_total: %d\ncache_pods: %d\ncache_uids: %d\ncache_devices: %d\n",
+	fmt.Fprintf(w, "received_total: %d\nrelabeled_total: %d\nforwarded_total: %d\ncache_pods: %d\ncache_uids: %d\ncache_devices: %d\ncache_addresses: %d\ncache_jobs: %d\ncache_ambiguous_nodes: %d\n",
 		h.received.Load(), h.relabeled.Load(), h.forwarded.Load(),
-		stats["pod_workload"], stats["pod_uid_workload"], stats["node_device_workload"])
+		stats["pod_workload"], stats["pod_uid_workload"], stats["node_device_workload"],
+		stats["address_workload"], stats["job_workload"], stats["ambiguous_nodes"])
 }
 
 // relabel adds workload dimensions to time series that can be mapped to a workload.
@@ -228,6 +229,13 @@ func (h *Handler) relabel(timeseries []prompb.TimeSeries) []prompb.TimeSeries {
 		}
 		if info.Type != "" {
 			baseLabels = append(baseLabels, prompb.Label{Name: "workload_type", Value: info.Type})
+		}
+		// The SaFE id and workspace, so a ticket's workload id goes straight
+		// into PromQL. A label the series already carries is left as it is.
+		for _, l := range []prompb.Label{{Name: "workload_id", Value: info.WorkloadID}, {Name: "workspace", Value: info.Workspace}} {
+			if l.Value != "" && labelMap[l.Name] == "" {
+				baseLabels = append(baseLabels, l)
+			}
 		}
 
 		// Emit metrics for the workload UID plus every ancestor workload UID,

@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sort"
 	"testing"
 
@@ -154,6 +155,50 @@ func TestAnUnattributedSeriesStillReachesStorageWithRawOn(t *testing.T) {
 	want := []string{"gpu_utilization"}
 	if got := c.sorted(); !equal(got, want) {
 		t.Errorf("forwarded %v, want %v", got, want)
+	}
+}
+
+func labelsOf(ts prompb.TimeSeries) map[string]string {
+	out := map[string]string{}
+	for _, l := range ts.Labels {
+		out[l.Name] = l.Value
+	}
+	return out
+}
+
+// Every copy of an enriched series carries the SaFE id and workspace as
+// workload_id and workspace, next to the labels it had before; a workload SaFE
+// did not dispatch gets neither, and a label the series already has is kept.
+func TestEnrichedSeriesCarryTheSaFEIdAndWorkspace(t *testing.T) {
+	h := NewHandler(stubLookup{nodeDevice: map[string]*cache.WorkloadInfo{
+		"node-1:0": cache.NewWorkloadInfo(cache.WorkloadInfo{WorkloadUID: "safe-1", WorkloadName: "train-a", WorkloadID: "train-a",
+			Workspace: "ws-a", User: "alice", Namespace: "ws-a", Type: "PyTorchJob"}, "pj-1"),
+		"node-1:1": {WorkloadUID: "dep-1", WorkloadName: "web", Namespace: "apps"},
+	}}, Options{RelabelPrefix: "workload_"})
+
+	got := h.relabel([]prompb.TimeSeries{gpuSeries("node-1", "0")})
+	if len(got) != 2 {
+		t.Fatalf("%d copies, want one per uid", len(got))
+	}
+	for i, uid := range []string{"safe-1", "pj-1"} {
+		want := map[string]string{"__name__": "workload_gpu_utilization", "node": "node-1", "gpu_id": "0",
+			"workload_name": "train-a", "workload_user": "alice", "workload_namespace": "ws-a", "workload_type": "PyTorchJob",
+			"workload_id": "train-a", "workspace": "ws-a", "workload_uid": uid}
+		if l := labelsOf(got[i]); !reflect.DeepEqual(l, want) {
+			t.Errorf("copy %d = %v\nwant     %v", i, l, want)
+		}
+	}
+
+	got = h.relabel([]prompb.TimeSeries{gpuSeries("node-1", "1")})
+	if l := labelsOf(got[0]); l["workload_id"] != "" || l["workspace"] != "" || len(got[0].Labels) != 6 {
+		t.Errorf("a workload SaFE did not dispatch = %v", l)
+	}
+
+	own := gpuSeries("node-1", "0")
+	own.Labels = append(own.Labels, prompb.Label{Name: "workspace", Value: "from-the-exporter"})
+	got = h.relabel([]prompb.TimeSeries{own})
+	if n, l := len(got[0].Labels), labelsOf(got[0]); l["workspace"] != "from-the-exporter" || l["workload_id"] != "train-a" || n != len(l) {
+		t.Errorf("a series with its own workspace label = %v (%d labels)", l, n)
 	}
 }
 

@@ -26,7 +26,7 @@ func testServerConfig(t *testing.T) *Config {
 	cfg := DefaultConfig()
 	cfg.Server.Port = 0
 	cfg.Devices.Port = 0
-	cfg.Cache.RefreshInterval = time.Hour
+	cfg.Cache.ReconcileInterval = time.Hour
 	cfg.Topology.Enabled = true
 	cfg.Topology.Interval = time.Hour
 	cfg.Metrics.ForwardURL = "http://127.0.0.1:1/api/v1/write"
