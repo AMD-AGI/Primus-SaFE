@@ -79,9 +79,19 @@ jobs:
         run: |
           set -euo pipefail
           testdata=SaFE/test/e2e/addonsuite/testdata
-          # One after the other: docker can refuse the second port 443 while it still sets up the first.
+          # One after the other, and again after a failure: docker can refuse the second port 443 for a while after it
+          # set up the first.
           for c in dp1 dp2; do
-            kind create cluster --name "$c" --config "$testdata/kind-$c.yaml" --kubeconfig "$RUNNER_TEMP/$c.kubeconfig" --wait 3m
+            for attempt in 1 2 3; do
+              if kind create cluster --name "$c" --config "$testdata/kind-$c.yaml" --kubeconfig "$RUNNER_TEMP/$c.kubeconfig" --wait 3m; then
+                break
+              fi
+              kind delete cluster --name "$c"
+              if [ "$attempt" = 3 ]; then
+                exit 1
+              fi
+              sleep 10
+            done
           done
           mkdir -p ~/.kube
           KUBECONFIG="$RUNNER_TEMP/dp1.kubeconfig:$RUNNER_TEMP/dp2.kubeconfig" kubectl config view --flatten > ~/.kube/config
