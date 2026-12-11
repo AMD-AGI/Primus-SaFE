@@ -188,6 +188,7 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 		{
 			policies.GET("", h.ListPolicy)
 			policies.GET(fmt.Sprintf("/:%s", common.Name), h.GetPolicy)
+			policies.GET(fmt.Sprintf("/:%s/references", common.Name), h.GetPolicyReferences)
 			policies.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policy"), h.PutPolicy)
 			policies.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policy"), h.DeletePolicy)
 		}
