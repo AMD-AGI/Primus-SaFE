@@ -64,6 +64,9 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 	if err := SetupAddonSuiteController(mgr); err != nil {
 		return fmt.Errorf("failed to set up addon suite controller: %+v", err)
 	}
+	if err := SetupStorageClusterController(mgr); err != nil {
+		return fmt.Errorf("failed to set up storage cluster controller: %v", err)
+	}
 	if err := SetupImageImportJobReconciler(mgr); err != nil {
 		return fmt.Errorf("failed to set up image import job controller: %v", err)
 	}

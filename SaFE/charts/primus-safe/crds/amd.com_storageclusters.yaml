@@ -1,0 +1,239 @@
+#
+# Copyright (C) 2025-2025, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: storageclusters.amd.com
+spec:
+  group: amd.com
+  names:
+    kind: StorageCluster
+    listKind: StorageClusterList
+    plural: storageclusters
+    singular: storagecluster
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.cluster
+      name: Cluster
+      type: string
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.health
+      name: Health
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: StorageClusterSpec defines the desired state of StorageCluster
+            properties:
+              ceph:
+                description: Ceph backend settings, used when type is ceph
+                properties:
+                  name:
+                    description: Name of the CephCluster on the hosting cluster
+                    type: string
+                  namespace:
+                    description: Namespace of the CephCluster on the hosting cluster
+                    type: string
+                  provision:
+                    description: |-
+                      When set, the Rook operator, the CephCluster, its default pools and storage classes are installed on
+                      the nodes of the spec. When unset, the CephCluster already exists and is taken over.
+                    properties:
+                      objectStore:
+                        description: Whether an object store is created besides the
+                          block pool and the filesystem. Defaults to true.
+                        type: boolean
+                      replicaSize:
+                        description: |-
+                          Number of copies the default pools keep of the data, each on a different node.
+                          Defaults to the number of nodes, at most 3.
+                        type: integer
+                    type: object
+                type: object
+              cluster:
+                description: The SaFE cluster that hosts the storage
+                type: string
+              deletionPolicy:
+                description: What happens to the backing storage when the StorageCluster
+                  is deleted
+                type: string
+              nodes:
+                description: |-
+                  Nodes that contribute data disks. The storage keeps exactly the listed number of data disks on each
+                  of them; nodes of the backing storage that are not listed are added to the list.
+                items:
+                  description: StorageNode is a node that contributes data disks to
+                    the storage.
+                  properties:
+                    diskCount:
+                      description: |-
+                        Number of data disks of the node given to the storage, at most the dataDisk count of its node flavor.
+                        Lowering it removes the data disks listed last for the node; 0 removes the node from the storage.
+                      type: integer
+                    name:
+                      description: Name of the SaFE node
+                      type: string
+                  required:
+                  - diskCount
+                  - name
+                  type: object
+                type: array
+              type:
+                description: Storage backend type
+                type: string
+              wipeRemovedDisks:
+                description: |-
+                  Whether a data disk removed from the storage is erased. A disk that is not erased keeps the data of
+                  its storage daemon and is not selected as a blank data disk again.
+                type: boolean
+            required:
+            - cluster
+            - type
+            type: object
+          status:
+            description: StorageClusterStatus defines the observed state of StorageCluster
+            properties:
+              capacity:
+                description: Raw capacity reported by the backend
+                properties:
+                  bytesAvailable:
+                    format: int64
+                    type: integer
+                  bytesTotal:
+                    format: int64
+                    type: integer
+                  bytesUsed:
+                    format: int64
+                    type: integer
+                  lastUpdated:
+                    type: string
+                type: object
+              health:
+                description: Health reported by the backend, e.g. HEALTH_OK
+                type: string
+              imported:
+                description: Whether the nodes of an existing backend have been imported
+                  into the spec
+                type: boolean
+              message:
+                description: Description of the current phase
+                type: string
+              nodes:
+                description: Observed state of each node
+                items:
+                  description: StorageNodeStatus is the observed state of a node of
+                    the storage.
+                  properties:
+                    devices:
+                      description: Device paths of the data disks given to the storage
+                      items:
+                        type: string
+                      type: array
+                    flavor:
+                      description: Node flavor of the node
+                      type: string
+                    name:
+                      description: Name of the SaFE node
+                      type: string
+                    osds:
+                      description: Storage daemons running on the node
+                      items:
+                        description: StorageOsd is a storage daemon serving one data
+                          disk.
+                        properties:
+                          id:
+                            description: Daemon id
+                            type: string
+                          ready:
+                            description: Whether the daemon is running
+                            type: boolean
+                        required:
+                        - id
+                        - ready
+                        type: object
+                      type: array
+                  required:
+                  - name
+                  type: object
+                type: array
+              phase:
+                type: string
+              provisioned:
+                description: Whether the pools and storage classes of a storage installed
+                  by the StorageCluster have been set up
+                type: boolean
+              removals:
+                description: Data disks leaving the storage, handled one at a time
+                  in the listed order
+                items:
+                  description: StorageDiskRemoval is a data disk that is leaving the
+                    storage.
+                  properties:
+                    device:
+                      description: Device path of the data disk
+                      type: string
+                    message:
+                      description: Reason the removal is waiting or was refused
+                      type: string
+                    node:
+                      description: Name of the SaFE node
+                      type: string
+                    osdId:
+                      description: Id of the storage daemon serving the disk, empty
+                        when the disk has none
+                      type: string
+                    phase:
+                      type: string
+                    wipe:
+                      description: Whether the disk is erased once its storage daemon
+                        is removed
+                      type: boolean
+                  required:
+                  - device
+                  - node
+                  - phase
+                  type: object
+                type: array
+              updateTime:
+                format: date-time
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

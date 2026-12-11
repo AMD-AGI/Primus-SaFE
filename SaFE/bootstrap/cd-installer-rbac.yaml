@@ -67,6 +67,7 @@ rules:
       - qos.amd.com
       - resourcetemplates.amd.com
       - roles.amd.com
+      - storageclusters.amd.com
       - users.amd.com
       - workloads.amd.com
       - workspaces.amd.com

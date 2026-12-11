@@ -76,6 +76,10 @@ func (c *FakeAmdV1) Roles(namespace string) v1.RoleInterface {
 	return newFakeRoles(c, namespace)
 }
 
+func (c *FakeAmdV1) StorageClusters() v1.StorageClusterInterface {
+	return newFakeStorageClusters(c)
+}
+
 func (c *FakeAmdV1) Users(namespace string) v1.UserInterface {
 	return newFakeUsers(c, namespace)
 }

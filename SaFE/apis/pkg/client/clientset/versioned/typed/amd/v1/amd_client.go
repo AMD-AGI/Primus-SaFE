@@ -31,6 +31,7 @@ type AmdV1Interface interface {
 	QosesGetter
 	ResourceTemplatesGetter
 	RolesGetter
+	StorageClustersGetter
 	UsersGetter
 	WorkloadsGetter
 	WorkspacesGetter
@@ -99,6 +100,10 @@ func (c *AmdV1Client) ResourceTemplates(namespace string) ResourceTemplateInterf
 
 func (c *AmdV1Client) Roles(namespace string) RoleInterface {
 	return newRoles(c, namespace)
+}
+
+func (c *AmdV1Client) StorageClusters() StorageClusterInterface {
+	return newStorageClusters(c)
 }
 
 func (c *AmdV1Client) Users(namespace string) UserInterface {

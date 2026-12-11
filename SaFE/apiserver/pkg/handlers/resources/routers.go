@@ -150,6 +150,17 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			clusters.GET(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), h.GetAddon)
 			clusters.GET(fmt.Sprintf("/:%s/dataplane/v1/*%s", common.Name, dataplanePathParam), h.ProxyDataplane)
 			clusters.POST(fmt.Sprintf("/:%s/dataplane/v1/*%s", common.Name, dataplanePathParam), h.ProxyDataplane)
+			clusters.GET(fmt.Sprintf("/:%s/storagenodes", common.Name), h.ListStorageNode)
+		}
+
+		// ==================== Storage Clusters ====================
+		storageClusters := authGroup.Group("/storageclusters")
+		{
+			storageClusters.POST("", middleware.Audit("storagecluster"), h.CreateStorageCluster)
+			storageClusters.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("storagecluster"), h.DeleteStorageCluster)
+			storageClusters.PATCH(fmt.Sprintf("/:%s", common.Name), middleware.Audit("storagecluster"), h.PatchStorageCluster)
+			storageClusters.GET("", h.ListStorageCluster)
+			storageClusters.GET(fmt.Sprintf("/:%s", common.Name), h.GetStorageCluster)
 		}
 
 		// ==================== Node Flavors ====================
