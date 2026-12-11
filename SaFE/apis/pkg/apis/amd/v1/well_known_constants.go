@@ -326,11 +326,14 @@ const (
 	WorkloadScheduledAnnotation  = WorkloadPrefix + "scheduled"
 	// WorkloadStopReasonAnnotation records why SaFE stopped the workload: low_utilization, timeout,
 	// owner_cascade or manual. It is written before the workload is stopped and read when the pods
-	// of the workload are removed.
+	// of the workload are removed. The sandbox control plane writes manual before an E2B kill deletes
+	// the Workload.
 	WorkloadStopReasonAnnotation = WorkloadPrefix + "stop-reason"
 	// WorkloadStoppedByAnnotation is the id of the user who stopped the workload: the name of the User,
 	// which, unlike the display name, is unique and does not change. It is written together with the
-	// manual stop reason and read when the pods of the workload are removed.
+	// manual stop reason and read when the pods of the workload are removed: by the apiserver for a
+	// stop through its API, and by the workload webhook, as the sandbox's user, when the sandbox control
+	// plane records a manual stop before it deletes the Workload (an E2B kill).
 	WorkloadStoppedByAnnotation = WorkloadPrefix + "stopped-by"
 	// "true" keeps the workload out of its workspace's low GPU utilization policy.
 	WorkloadLowUtilExemptAnnotation = "primus-safe.amd.com/low-util-exempt"

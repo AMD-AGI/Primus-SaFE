@@ -103,10 +103,16 @@ func (m *WorkloadMutator) Handle(ctx context.Context, req admission.Request) adm
 	switch req.Operation {
 	case admissionv1.Create:
 		err = m.mutateOnCreation(ctx, workload)
+		if err == nil && isSandboxCreator(req) {
+			mutateSandboxStop(nil, workload)
+		}
 	case admissionv1.Update:
 		oldObj := &v1.Workload{}
 		if m.decoder.DecodeRaw(req.OldObject, oldObj) == nil {
 			err = m.mutateOnUpdate(ctx, oldObj, workload)
+			if err == nil && isSandboxCreator(req) {
+				mutateSandboxStop(oldObj, workload)
+			}
 		}
 	}
 	if err != nil {
