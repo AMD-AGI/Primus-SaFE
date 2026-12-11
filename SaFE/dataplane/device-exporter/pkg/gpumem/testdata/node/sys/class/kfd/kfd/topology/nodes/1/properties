@@ -1,0 +1,17 @@
+cpu_cores_count 0
+simd_count 1216
+mem_banks_count 1
+caches_count 434
+io_links_count 1
+p2p_links_count 7
+max_waves_per_simd 8
+lds_size_in_kb 64
+wave_front_size 64
+gfx_target_version 90402
+vendor_id 4098
+device_id 29857
+location_id 1280
+domain 0
+drm_render_minor 128
+hive_id 0
+num_sdma_engines 2

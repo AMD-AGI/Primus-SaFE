@@ -1,0 +1,5 @@
+cpu_cores_count 96
+simd_count 0
+mem_banks_count 1
+location_id 0
+domain 0

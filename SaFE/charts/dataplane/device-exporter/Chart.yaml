@@ -5,9 +5,9 @@
 
 apiVersion: v2
 name: device-exporter
-description: AMD device entity exporter - per-node device inventory and workload_instance_device bindings pushed to telemetry-gateway
+description: AMD device entity exporter - per-node device inventory and workload_instance_device bindings pushed to telemetry-gateway, GPU memory per container scraped by vmagent
 type: application
-version: 0.1.0
+version: 0.2.0
 appVersion: "1.0.0"
 keywords:
   - amd

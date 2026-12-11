@@ -1,0 +1,36 @@
+{{- if .Values.vmPodScrape.enabled }}
+# A pod scrape rather than a service scrape: the targets are the DaemonSet's pods, one per node, and nothing else
+# needs a Service in front of them.
+#
+# honorLabels because pod, namespace and container on gpu_container_vram_bytes and gpu_process_vram_bytes name the
+# container holding the GPU memory; the target's labels of the same names, this exporter's own pod, would otherwise
+# win and rename them exported_*. The target's pod, namespace and container are dropped too: on the series that do
+# not carry them (gpu_unattributed_vram_bytes, the collection gauges) they would name this exporter as the holder.
+# node, relabeled from the pod's node as for the other node-level DaemonSet exporters, and instance identify the
+# target.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: {{ include "device-exporter.fullname" . }}
+  labels:
+    {{- include "device-exporter.labels" . | nindent 4 }}
+    {{- with .Values.vmPodScrape.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "device-exporter.selectorLabels" . | nindent 6 }}
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.vmPodScrape.interval }}
+      scrapeTimeout: {{ .Values.vmPodScrape.scrapeTimeout }}
+      honorLabels: true
+      relabelConfigs:
+        - action: replace
+          sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+        - action: labeldrop
+          regex: "pod|namespace|container"
+{{- end }}
