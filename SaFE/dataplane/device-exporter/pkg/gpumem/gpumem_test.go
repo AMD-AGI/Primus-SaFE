@@ -106,7 +106,7 @@ func TestReadProcInfo(t *testing.T) {
 		{4001, ProcInfo{ContainerID: ctrC, ContainerPID: 3, Binary: "orphan"}},          // container not listed
 	} {
 		got, err := ReadProcInfo(fixtureProc, tc.pid)
-		if err != nil || got != tc.want {
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("ReadProcInfo(%d) = %+v, %v; want %+v", tc.pid, got, err, tc.want)
 		}
 	}
@@ -120,8 +120,50 @@ func TestReadProcInfoWithoutNSpidKeepsTheHostPid(t *testing.T) {
 	writeFile(t, filepath.Join(proc, "42", "cgroup"), "0::/docker/"+ctrA+"\n")
 	writeFile(t, filepath.Join(proc, "42", "status"), "Name:\tpython\nPid:\t42\n")
 	got, err := ReadProcInfo(proc, 42)
-	if err != nil || got != (ProcInfo{ContainerID: ctrA, ContainerPID: 42, Binary: "python"}) {
+	if err != nil || !reflect.DeepEqual(got, ProcInfo{ContainerID: ctrA, ContainerPID: 42, Binary: "python"}) {
 		t.Errorf("ReadProcInfo = %+v, %v", got, err)
+	}
+}
+
+// On a node that is itself a container (kind, docker-in-docker) the cgroup path holds the node's id before the
+// container's, and in a pod that runs its own containers the pod container's before one the node's runtime does not
+// know. The process goes to the innermost id the runtime lists, whichever position it has.
+func TestANestedCgroupPathGoesToTheContainerTheRuntimeLists(t *testing.T) {
+	node := strings.Repeat("d", 64)
+	inner := strings.Repeat("e", 64)
+	proc := t.TempDir()
+	// kind: the node container, then the pod's container; cgroup v1 repeats the path per controller.
+	kind := "/system.slice/docker-" + node + ".scope/kubelet.slice/kubelet-kubepods.slice/kubepods-pod0f3c.slice/cri-containerd-" + ctrA + ".scope"
+	writeFile(t, filepath.Join(proc, "10", "cgroup"), "12:memory:"+kind+"\n11:cpu:"+kind+"\n0::"+kind+"\n")
+	writeFile(t, filepath.Join(proc, "10", "status"), "Name:\tpython\nNSpid:\t10\t5\n")
+	// A GPU pod running docker inside: the pod's container, then the inner one.
+	writeFile(t, filepath.Join(proc, "20", "cgroup"), "0::/kubepods/pod7d1e/"+ctrB+"/docker/"+inner+"\n")
+	writeFile(t, filepath.Join(proc, "20", "status"), "Name:\tpython\nNSpid:\t20\t9\t1\n")
+
+	kindInfo, err := ReadProcInfo(proc, 10)
+	if err != nil || !reflect.DeepEqual(kindInfo, ProcInfo{ContainerID: node, Nested: []string{node, ctrA}, ContainerPID: 5, Binary: "python"}) {
+		t.Fatalf("kind: %+v, %v", kindInfo, err)
+	}
+	dindInfo, err := ReadProcInfo(proc, 20)
+	if err != nil || !reflect.DeepEqual(dindInfo, ProcInfo{ContainerID: ctrB, Nested: []string{ctrB, inner}, ContainerPID: 1, Binary: "python"}) {
+		t.Fatalf("docker in a pod: %+v, %v", dindInfo, err)
+	}
+
+	containers, _ := fixtureContainers()
+	snap := Aggregate([]Sample{
+		{Process: Process{PID: 10, VRAM: map[string]uint64{"0000:05:00.0": 3 * gib}}, Info: kindInfo},
+		{Process: Process{PID: 20, VRAM: map[string]uint64{"0000:15:00.0": 5 * gib}}, Info: dindInfo},
+		{Process: Process{PID: 30, VRAM: map[string]uint64{"0000:15:00.0": gib}}, Info: ProcInfo{ContainerID: node, Nested: []string{node, inner}}},
+	}, containers, 0)
+	got := map[string]uint64{}
+	for _, u := range snap.Containers {
+		got[u.Container.Pod+"@"+u.Address] = u.Bytes
+	}
+	if want := map[string]uint64{"train-0@0000:05:00.0": 3 * gib, "ray-head-0@0000:15:00.0": 5 * gib}; !reflect.DeepEqual(got, want) {
+		t.Errorf("usage = %v, want %v", got, want)
+	}
+	if snap.Unattributed["0000:15:00.0"] != gib {
+		t.Errorf("a path with no listed id is unattributed: %v", snap.Unattributed)
 	}
 }
 

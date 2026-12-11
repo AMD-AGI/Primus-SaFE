@@ -26,8 +26,12 @@ var containerIDRe = regexp.MustCompile(`[0-9a-f]{64}`)
 
 // ProcInfo is what /proc says about a process that holds GPU memory.
 type ProcInfo struct {
-	// ContainerID is empty for a process outside any container.
+	// ContainerID is the first container id in the process's cgroup path, empty for a process outside any container.
 	ContainerID string
+	// Nested is every container id in the cgroup path, outermost first, when there is more than one: on a node that
+	// is itself a container (kind, docker-in-docker) the first is the node's, and in a pod that runs its own
+	// containers the last is one the runtime of the node does not know.
+	Nested []string
 	// ContainerPID is the pid in the process's innermost PID namespace, the pid seen inside its container.
 	ContainerPID int64
 	// Binary is the process name (comm).
@@ -46,7 +50,21 @@ func ReadProcInfo(procRoot string, pid int64) (ProcInfo, error) {
 	if err != nil {
 		return ProcInfo{}, err
 	}
-	info := ProcInfo{ContainerID: containerIDRe.FindString(string(cgroup)), ContainerPID: pid}
+	info := ProcInfo{ContainerPID: pid}
+	// cgroup v1 repeats the path once per controller.
+	seen := map[string]bool{}
+	for _, id := range containerIDRe.FindAllString(string(cgroup), -1) {
+		if !seen[id] {
+			seen[id] = true
+			info.Nested = append(info.Nested, id)
+		}
+	}
+	if len(info.Nested) > 0 {
+		info.ContainerID = info.Nested[0]
+	}
+	if len(info.Nested) < 2 {
+		info.Nested = nil
+	}
 	sc := bufio.NewScanner(bytes.NewReader(status))
 	for sc.Scan() {
 		key, value, ok := strings.Cut(sc.Text(), ":")
@@ -66,6 +84,18 @@ func ReadProcInfo(procRoot string, pid int64) (ProcInfo, error) {
 		}
 	}
 	return info, nil
+}
+
+// containerIn is the process's container among containers, which the runtime lists: the innermost id of its cgroup
+// path that it lists, else its first id.
+func (i ProcInfo) containerIn(containers map[string]Container) (Container, bool) {
+	for j := len(i.Nested) - 1; j >= 0; j-- {
+		if c, ok := containers[i.Nested[j]]; ok {
+			return c, true
+		}
+	}
+	c, ok := containers[i.ContainerID]
+	return c, ok
 }
 
 // boundLabel makes s a valid UTF-8 label value of at most maxBinaryLen bytes.

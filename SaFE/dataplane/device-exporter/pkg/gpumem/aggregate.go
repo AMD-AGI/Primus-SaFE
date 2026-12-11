@@ -115,7 +115,7 @@ func Aggregate(samples []Sample, containers map[string]Container, maxContainers 
 	byKey := map[usageKey]*acc{}
 	snap := Snapshot{Unattributed: map[string]uint64{}}
 	for _, s := range samples {
-		ctr, ok := containers[s.Info.ContainerID]
+		ctr, ok := s.Info.containerIn(containers)
 		for addr, bytes := range s.VRAM {
 			if !ok {
 				snap.Unattributed[addr] += bytes
