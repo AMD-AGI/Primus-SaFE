@@ -424,3 +424,59 @@ func TestWorkloadTimeoutAbovePolicyNeedsLongRuntime(t *testing.T) {
 	assert.True(t, apierrors.IsForbidden(err), "%v", err)
 	assert.ErrorContains(t, err, "above the limit of 1h for Train workloads")
 }
+
+func TestQuotaWritesConflictOncePoliciesDecide(t *testing.T) {
+	migrated := &v1.PolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "workspace-done", Annotations: map[string]string{
+			v1.PolicyMigratedAtAnnotation: "b:2027-01-05T08:00:00Z",
+		}},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "done"}},
+	}
+	h, user := newAdminHandlerWithObjects(migrated,
+		&v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "done"}, Spec: v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}}})
+	body := view.PutQosRequest{MaxResources: &v1.ResourceCap{GPU: "16"}}
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		rsp := qosRequest(t, h, user.Name, method, "done", body)
+		assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
+		assert.Contains(t, rsp.Body.String(), "the quotas of workspace done are set through Policies now")
+	}
+	assert.Equal(t, "8", storedQos(t, h, "done").Spec.MaxResources.GPU)
+	rsp := qosRequest(t, h, user.Name, http.MethodPost, "other", body)
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+
+	commonconfig.SetValue("workload.policy_quota_enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("workload.policy_quota_enable") })
+	rsp = qosRequest(t, h, user.Name, http.MethodPut, "other", body)
+	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
+}
+
+func TestUserQosConflictsInMigratedWorkspaces(t *testing.T) {
+	f := newAccessFixture(t)
+	assert.NoError(t, f.cli.Create(t.Context(), &v1.PolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws1", Annotations: map[string]string{
+			v1.PolicyMigratedAtAnnotation: "b:2027-01-05T08:00:00Z",
+		}},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws1"}},
+	}))
+	target := &v1.User{}
+	assert.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: userDefault}, target))
+	_, err := f.h.authUserUpdate(f.ctx(userAdmin, userDefault, ""), target, &view.PatchUserRequest{
+		Qos: &v1.UserQos{Workspaces: map[string]v1.UserQosScope{"ws1": {MaxResources: &v1.ResourceCap{GPU: "1"}}}},
+	})
+	assert.ErrorContains(t, err, "the quotas of workspace ws1 are set through Policies now")
+	changed, err := f.h.authUserUpdate(f.ctx(userAdmin, userDefault, ""), target, &view.PatchUserRequest{
+		Qos: &v1.UserQos{Workspaces: map[string]v1.UserQosScope{"ws2": {MaxResources: &v1.ResourceCap{GPU: "1"}}}},
+	})
+	assert.NoError(t, err)
+	assert.True(t, changed)
+}
+
+func TestChangedQosWorkspaces(t *testing.T) {
+	gpu := func(v string) v1.UserQosScope { return v1.UserQosScope{MaxResources: &v1.ResourceCap{GPU: v}} }
+	current := &v1.UserQos{Workspaces: map[string]v1.UserQosScope{"a": gpu("1"), "b": gpu("2"), "c": gpu("3")}}
+	requested := &v1.UserQos{Workspaces: map[string]v1.UserQosScope{
+		"a": {MaxResources: &v1.ResourceCap{GPU: "1"}, MaxRuntime: map[string]int{}}, "b": gpu("4"), "d": gpu("5")}}
+	assert.Equal(t, []string{"b", "c", "d"}, changedQosWorkspaces(current, requested))
+	assert.Equal(t, []string{"a", "b", "c"}, changedQosWorkspaces(current, nil))
+	assert.Empty(t, changedQosWorkspaces(nil, nil))
+}
