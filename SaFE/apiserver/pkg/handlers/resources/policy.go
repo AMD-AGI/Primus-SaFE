@@ -24,8 +24,10 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
 
@@ -533,6 +535,9 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 	if nodes, b := e.WorkloadMaxNodes(userId, teams, kind); b != nil {
 		resp.WorkloadMaxNodes = &view.EffectiveWorkloadMaxNodes{Nodes: nodes, Policy: b.Name()}
 	}
+	if resp.MaxResources, resp.TeamTotals, err = effectiveResources(ctx, h.Client, e, userId, teams, ws.Name, kind); err != nil {
+		return nil, err
+	}
 	seconds, b, err := commonpolicy.RuntimeCeiling(ctx, h.Client, userId, ws.Name, kind)
 	if err != nil {
 		return nil, err
@@ -544,6 +549,32 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 		resp.MaxRuntime = view.EffectiveMaxRuntime{Seconds: seconds, Source: view.MaxRuntimeFromQos}
 	}
 	return resp, nil
+}
+
+// effectiveResources returns the resource ceiling of a user and the totals of the user's teams: from
+// the policies with workload.policy_quota_enable, else from the Qos.
+func effectiveResources(ctx context.Context, c client.Reader, e *commonpolicy.Effective, userId string, teams []string,
+	workspace, kind string) (view.EffectiveResources, []view.EffectiveTeamTotal, error) {
+	var out view.EffectiveResources
+	var totals []view.EffectiveTeamTotal
+	if commonconfig.IsWorkloadPolicyQuotaEnable() {
+		own := e.MaxResources(userId, teams)
+		out = view.EffectiveResources{CPU: own.CPU, Memory: own.Memory, GPU: own.GPU, CPUPolicy: boundName(own.CPUBy),
+			MemoryPolicy: boundName(own.MemoryBy), GPUPolicy: boundName(own.GPUBy), Source: view.MaxRuntimeFromPolicy}
+		for _, t := range e.TeamTotals(userId, teams, own) {
+			totals = append(totals, view.EffectiveTeamTotal{Team: t.Team, CPU: t.CPU, Memory: t.Memory, GPU: t.GPU})
+		}
+		return out, totals, nil
+	}
+	limits, teamLimits, err := qos.OwnCeilings(ctx, c, userId, workspace, string(commonpolicy.ScopeOfKind(kind)))
+	if err != nil {
+		return out, nil, err
+	}
+	out = view.EffectiveResources{CPU: limits.CPU, Memory: limits.Memory, GPU: limits.GPU, Source: view.MaxRuntimeFromQos}
+	for _, t := range teamLimits {
+		totals = append(totals, view.EffectiveTeamTotal{Team: t.Team, CPU: t.CPU, Memory: t.Memory, GPU: t.GPU})
+	}
+	return out, totals, nil
 }
 
 func lowUtilValue(b commonpolicy.Bound) view.LowUtilPolicyValue {

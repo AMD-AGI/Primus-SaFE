@@ -159,6 +159,11 @@ func TestTierReferences(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	require.Len(t, items, 1)
 	assert.Equal(t, "no-idle", items[0].Name)
-	_, code = list(userDefault, "type=tier")
+	items, code = list(userDefault, "type=tier&cluster=c1")
+	require.Equal(t, http.StatusOK, code, "a manager lists the tiers to choose from")
+	require.Len(t, items, 1)
+	_, code = list(userDefault, "type=privilege")
 	assert.Equal(t, http.StatusForbidden, code, "a manager lists only grantable privileges")
+	_, code = list(userDefault, "")
+	assert.Equal(t, http.StatusForbidden, code)
 }

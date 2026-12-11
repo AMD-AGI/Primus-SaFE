@@ -100,6 +100,11 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			workspaces.GET("", h.ListWorkspace)
 			workspaces.PUT(fmt.Sprintf("/:%s/teams", common.Name), middleware.Audit("workspace", "teams"), h.UpdateWorkspaceTeams)
 			workspaces.GET(fmt.Sprintf("/:%s/members", common.Name), h.ListWorkspaceMembers)
+			workspaces.GET(fmt.Sprintf("/:%s/member-policies", common.Name), h.ListMemberPolicies)
+			workspaces.POST(fmt.Sprintf("/:%s/member-policies/batch", common.Name),
+				middleware.Audit("workspace", "member-policy"), h.BatchMemberPolicies)
+			workspaces.PUT(fmt.Sprintf("/:%s/members/:%s/policy", common.Name, memberParam),
+				middleware.Audit("workspace", "member-policy"), h.PutMemberPolicy)
 			workspaces.PUT(fmt.Sprintf("/:%s/members/:%s/important", common.Name, memberParam),
 				middleware.Audit("workspace", "important-user"), h.SetWorkspaceImportantUser)
 			workspaces.DELETE(fmt.Sprintf("/:%s/members/:%s/important", common.Name, memberParam),

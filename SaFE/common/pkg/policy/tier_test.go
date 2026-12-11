@@ -95,6 +95,9 @@ func TestValidateKindPlacement(t *testing.T) {
 	assert.Contains(t, errorText(TierPositionErrors(testConfig(v1.PolicyTargetWorkspace, "ws",
 		nil, &v1.PolicyBindings{Users: map[string][]string{"bob": {"adv", "basic"}}}), lookup)),
 		"spec.oneOf.users[bob]: binds more than one tier")
+	// Personal policies may override the tier they are based on.
+	assert.Empty(t, TierPositionErrors(testConfig(v1.PolicyTargetWorkspace, "ws",
+		nil, &v1.PolicyBindings{Users: map[string][]string{"alice": {"basic", "ws-alice"}}}), lookup))
 }
 
 // The type label follows the spec; tier names clash within the same cluster or with a tier of every cluster.

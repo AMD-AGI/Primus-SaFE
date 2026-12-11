@@ -149,12 +149,18 @@ func (f *policyListFilter) matches(p *v1.Policy) bool {
 	return true
 }
 
-// grantableReader reports whether the caller, not a system administrator, may list the privileges the
-// filter asks for: the privileges a workspace manager may grant, to a manager of a workspace.
+// grantableReader reports whether the caller, not a system administrator, may list the policies the
+// filter asks for: the shared tiers and the privileges a workspace manager may grant, to a manager of
+// a workspace.
 func (h *Handler) grantableReader(c *gin.Context, f *policyListFilter) bool {
-	if f.kind != policyFilterPrivilege || !f.grantable {
+	if (f.kind != policyFilterPrivilege || !f.grantable) && f.kind != policyFilterTier {
 		return false
 	}
+	return h.managesAnyWorkspace(c)
+}
+
+// managesAnyWorkspace reports whether the caller manages a workspace.
+func (h *Handler) managesAnyWorkspace(c *gin.Context) bool {
 	u, err := h.accessController.GetRequestUser(c.Request.Context(), c.GetString(common.UserId))
 	return err == nil && len(commonuser.GetManagedWorkspace(u)) > 0
 }

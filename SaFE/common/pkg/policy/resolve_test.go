@@ -89,6 +89,25 @@ func TestMaxResourcesPerDimension(t *testing.T) {
 	assert.False(t, got.OwnCPU)
 }
 
+// A user's personal policies sit on top of the tier the user is given at oneOf.users: what they set
+// overrides it, per dimension, and the rest comes from that tier.
+func TestPersonalOverChosenTier(t *testing.T) {
+	adv := tierPolicy("adv", "Advanced", false, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16", CPU: "200"},
+		MaxRuntime: ptrInt(7200)})
+	e := effectiveOf(&v1.PolicyBindings{Default: []string{"basic"}},
+		&v1.PolicyBindings{Users: map[string][]string{"dan": {"adv", "ws-dan"}}},
+		tierPolicy("basic", "Basic", false, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8", CPU: "100"}}),
+		adv, gpuTier("ws-dan", "Advanced", true, "4"))
+	got := e.MaxResources("dan", nil)
+	assert.Equal(t, "4", got.GPU)
+	assert.Equal(t, "ws-dan", got.GPUBy.Name())
+	assert.Equal(t, "200", got.CPU)
+	assert.Equal(t, "adv", got.CPUBy.Name())
+	seconds, by := e.MaxRuntime("dan", nil, common.PytorchJobKind)
+	assert.Equal(t, 7200, seconds)
+	assert.Equal(t, "adv", by.Name())
+}
+
 // A policy of oneOf that is not a tier raises the ceiling of allOf and -1 lifts it.
 func TestMaxResourcesOneOfRaises(t *testing.T) {
 	e := effectiveOf(&v1.PolicyBindings{Default: []string{"basic"}},
