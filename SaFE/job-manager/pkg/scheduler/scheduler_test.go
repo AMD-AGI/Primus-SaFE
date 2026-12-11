@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/spf13/viper"
 	testifyassert "github.com/stretchr/testify/assert"
 
@@ -329,6 +330,61 @@ func TestScheduleWorkloadsFullPath(t *testing.T) {
 
 	err := r.scheduleWorkloads(context.Background(), &SchedulerMessage{WorkspaceId: "ws"})
 	assert.NilError(t, err)
+}
+
+// A pass that schedules every queued workload, or finds the queue empty, reports an empty queue.
+func TestScheduleWorkloadsResetsQueueDepth(t *testing.T) {
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "workspace-a"}}
+	ws.Spec.Cluster = "cluster-1"
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(ws).Build()
+	r := &SchedulerReconciler{Client: cl}
+	defer jmmetrics.DeleteSchedulerWorkspaceSeries(ws.Name)
+	depth := func() float64 { return testutil.ToFloat64(jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name)) }
+
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "workload-1"}}
+	w.Spec.Resources = []v1.WorkloadResource{{Replica: 1, CPU: "1", Memory: "1Gi"}}
+	patches := gomonkey.NewPatches()
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SchedulerReconciler{}), "getUnfinishedWorkloads",
+		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workspace) ([]*v1.Workload, []*v1.Workload, error) {
+			return []*v1.Workload{w}, nil, nil
+		})
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SchedulerReconciler{}), "getLeftTotalResources",
+		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workspace, _ []*v1.Workload) (corev1.ResourceList, corev1.ResourceList, error) {
+			return corev1.ResourceList{}, corev1.ResourceList{}, nil
+		})
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SchedulerReconciler{}), "canScheduleWorkload",
+		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workload, _ *v1.Workspace, _ []*v1.Workload, _, _ corev1.ResourceList) (bool, queueWait, error) {
+			return true, queueWait{}, nil
+		})
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SchedulerReconciler{}), "markAsScheduled",
+		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workload) error { return nil })
+	jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name).Set(3)
+	assert.NilError(t, r.scheduleWorkloads(context.Background(), &SchedulerMessage{WorkspaceId: ws.Name}))
+	patches.Reset()
+	assert.Equal(t, depth(), 0.0)
+
+	jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name).Set(3)
+	assert.NilError(t, r.scheduleWorkloads(context.Background(), &SchedulerMessage{WorkspaceId: ws.Name}))
+	assert.Equal(t, depth(), 0.0)
+}
+
+// The queue series of a workspace go with it: on its delete event, and on a later pass
+// that no longer finds it.
+func TestQueueSeriesRemovedWithWorkspace(t *testing.T) {
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "workspace-gone"}}
+	ws.Spec.Cluster = "cluster-1"
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).Build()
+	r := &SchedulerReconciler{Client: cl, KeyedController: testSchedulerQueue(t)}
+	defer jmmetrics.DeleteSchedulerWorkspaceSeries(ws.Name)
+
+	jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name).Set(2)
+	r.handleWorkspaceEvent().Delete(context.Background(), event.DeleteEvent{Object: ws}, nil)
+	assert.Equal(t, jmmetrics.SchedulerQueueDepth.DeleteLabelValues(ws.Name), false)
+	assert.Equal(t, r.GetQueueSize(), 1)
+
+	jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name).Set(2)
+	assert.NilError(t, r.scheduleWorkloads(context.Background(), &SchedulerMessage{WorkspaceId: ws.Name}))
+	assert.Equal(t, jmmetrics.SchedulerQueueDepth.DeleteLabelValues(ws.Name), false)
 }
 
 // --- merged from scheduler_predicate_test.go ---

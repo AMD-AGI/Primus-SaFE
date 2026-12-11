@@ -184,7 +184,21 @@ func (r *SchedulerReconciler) handleWorkspaceEvent() handler.EventHandler {
 				})
 			}
 		},
-		DeleteFunc: func(ctx context.Context, evt event.DeleteEvent, q v1.RequestWorkQueue) {},
+		DeleteFunc: func(ctx context.Context, evt event.DeleteEvent, q v1.RequestWorkQueue) {
+			workspace, ok := evt.Object.(*v1.Workspace)
+			if !ok {
+				return
+			}
+			jmmetrics.DeleteSchedulerWorkspaceSeries(workspace.Name)
+			// A pass that read the workspace before it was deleted may set its series again;
+			// the pass queued here runs after it, finds no workspace and removes them.
+			if r.KeyedController != nil {
+				r.Add(&SchedulerMessage{
+					ClusterId:   workspace.Spec.Cluster,
+					WorkspaceId: workspace.Name,
+				})
+			}
+		},
 	}
 }
 
@@ -361,12 +375,19 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 	defer func() { jmmetrics.ScheduleCycleDuration.Observe(time.Since(start).Seconds()) }()
 	workspace, err := r.getWorkspace(ctx, message.WorkspaceId)
 	if workspace == nil {
+		if err == nil {
+			jmmetrics.DeleteSchedulerWorkspaceSeries(message.WorkspaceId)
+		}
 		return err
 	}
 
 	schedulingWorkloads, scheduledWorkloads, err := r.getUnfinishedWorkloads(ctx, workspace)
-	if err != nil || len(schedulingWorkloads) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(schedulingWorkloads) == 0 {
+		jmmetrics.SchedulerQueueDepth.WithLabelValues(workspace.Name).Set(0)
+		return nil
 	}
 	leftAvailResources, leftTotalResources, err := r.getLeftTotalResources(ctx, workspace, scheduledWorkloads)
 	if err != nil {
@@ -454,6 +475,8 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 	}
 	if scheduledCount != len(schedulingWorkloads) {
 		r.updateUnScheduled(ctx, schedulingWorkloads, unScheduledReasons, workspace)
+	} else {
+		jmmetrics.SchedulerQueueDepth.WithLabelValues(workspace.Name).Set(0)
 	}
 	if userQuotaHeld {
 		// A raised ceiling does not reach this workspace, so a held workload is checked again later.
