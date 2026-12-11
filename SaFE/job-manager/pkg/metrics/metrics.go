@@ -521,6 +521,12 @@ func contains(values []string, v string) bool {
 	return false
 }
 
+// DeleteSchedulerWorkspaceSeries removes the scheduling queue series of a workspace that
+// no longer exists.
+func DeleteSchedulerWorkspaceSeries(workspace string) {
+	SchedulerQueueDepth.DeleteLabelValues(workspace)
+}
+
 // DeleteExternalWorkspaceSeries removes the series of a workspace that is no
 // longer external on the cluster: those of the reconciliation, and its
 // disruption counts.
