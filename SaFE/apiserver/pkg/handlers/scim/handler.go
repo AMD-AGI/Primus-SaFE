@@ -637,13 +637,12 @@ func writeError(c *gin.Context, code int, detail string) {
 	})
 }
 
-// writeAPIError maps a Kubernetes error onto a SCIM status: a record the API server or the admission webhook
-// refuses is 400. detail is used for other failures.
+// writeAPIError maps a Kubernetes error onto a SCIM status. detail is used for other failures.
 func writeAPIError(c *gin.Context, err error, detail string) {
 	switch {
 	case apierrors.IsNotFound(err):
 		writeError(c, http.StatusNotFound, "user not found")
-	case apierrors.IsBadRequest(err), apierrors.IsInvalid(err), apierrors.IsForbidden(err):
+	case apierrors.IsBadRequest(err), apierrors.IsInvalid(err):
 		writeError(c, http.StatusBadRequest, err.Error())
 	default:
 		writeError(c, http.StatusInternalServerError, detail)

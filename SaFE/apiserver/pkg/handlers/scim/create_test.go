@@ -23,6 +23,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/identity"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
 
 // strictDecoding refuses unknown JSON fields in bound bodies for the test, as the apiserver does.
@@ -121,27 +122,38 @@ func TestSCIMCreateExistingUser(t *testing.T) {
 	require.Equal(t, v1.TrueStr, v1.GetAnnotation(user, identity.DeactivatedAnnotation))
 }
 
-// A create the admission webhook refuses, such as a reserved id, is 400; another failure is 500.
+// A create with a reserved id is 400 and reaches no record. A create the API server refuses for another reason,
+// a missing permission of the apiserver included, is 500.
 func TestSCIMCreateReportsAPIErrors(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1.AddToScheme(scheme))
 	var createErr error
+	creates := 0
 	cli := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).Build(), interceptor.Funcs{
 		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+			creates++
 			return createErr
 		},
 	})
 	engine := gin.New()
 	Mount(engine, &resources.Handler{Client: cli}, NewToken("secret"))
 
-	createErr = apierrors.NewForbidden(schema.GroupResource{Resource: "users"}, "self", context.Canceled)
-	rsp := scimDo(engine, http.MethodPost, "/scim/v2/Users", `{"id":"self","userName":"self@example.com"}`, "secret")
-	require.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	for _, id := range []string{common.UserSelf, common.UserSystem} {
+		rsp := scimDo(engine, http.MethodPost, "/scim/v2/Users", `{"id":"`+id+`","userName":"reserved@example.com"}`, "secret")
+		require.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	}
+	require.Zero(t, creates)
 
-	createErr = apierrors.NewInternalError(context.Canceled)
-	rsp = scimDo(engine, http.MethodPost, "/scim/v2/Users", `{"id":"u-1","userName":"a@example.com"}`, "secret")
-	require.Equal(t, http.StatusInternalServerError, rsp.Code)
+	for _, err := range []error{
+		apierrors.NewForbidden(schema.GroupResource{Group: "amd.com", Resource: "users"}, "u-1", context.Canceled),
+		apierrors.NewInternalError(context.Canceled),
+	} {
+		createErr = err
+		rsp := scimDo(engine, http.MethodPost, "/scim/v2/Users", `{"id":"u-1","userName":"a@example.com"}`, "secret")
+		require.Equal(t, http.StatusInternalServerError, rsp.Code, rsp.Body.String())
+	}
+	require.Equal(t, 2, creates)
 }
 
 // A displayName replace renames an SSO user and the new name is answered by the patch, a read and a list.

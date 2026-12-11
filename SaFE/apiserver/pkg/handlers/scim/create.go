@@ -17,6 +17,7 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
 
 // createRequest is the attributes of a SCIM User that a create stores. preferredName and userType are extension
@@ -36,8 +37,8 @@ type createRequest struct {
 
 // createUser creates the user record of an identity as its first sign-in would: the id, name, e-mail and preferred
 // name are recorded, and the admission webhook adds the base roles and labels. Attributes of the SCIM User schema
-// that are not stored, such as schemas, externalId, name and meta, are ignored. An id that exists already is 409 and
-// the record is left as it is.
+// that are not stored, such as schemas, externalId, name and meta, are ignored. A reserved id is 400. An id that
+// exists already is 409 and the record is left as it is.
 func (s *server) createUser(c *gin.Context) {
 	var req createRequest
 	if err := json.NewDecoder(c.Request.Body).Decode(&req); err != nil {
@@ -47,6 +48,10 @@ func (s *server) createUser(c *gin.Context) {
 	req.ID = strings.TrimSpace(req.ID)
 	if len(validation.IsDNS1123Subdomain(req.ID)) > 0 {
 		writeError(c, http.StatusBadRequest, "the user id is invalid")
+		return
+	}
+	if req.ID == common.UserSelf || req.ID == common.UserSystem {
+		writeError(c, http.StatusBadRequest, "the user id is reserved")
 		return
 	}
 	userType, ok := userTypeOf(req.UserType)
