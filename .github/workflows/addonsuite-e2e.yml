@@ -1,0 +1,143 @@
+# End-to-end test of AddonSuite on kind: resource-manager's AddonSuite and Addon controllers and the AddonSuite
+# webhook run in-process (SaFE/test/e2e/addonsuite) against two kind clusters, installing charts from a local OCI
+# registry. It covers installing a suite in dependency order and onto a newly selected cluster, upgrading one service
+# cluster by cluster and stopping at a failure, and keeping or purging the stores' volumes on uninstall.
+name: AddonSuite E2E
+
+on:
+  pull_request:
+    paths:
+      - 'SaFE/resource-manager/pkg/resource/addon*'
+      - 'SaFE/resource-manager/pkg/metrics/**'
+      - 'SaFE/resource-manager/go.mod'
+      - 'SaFE/resource-manager/go.sum'
+      - 'SaFE/webhooks/pkg/addon*'
+      - 'SaFE/webhooks/go.mod'
+      - 'SaFE/webhooks/go.sum'
+      - 'SaFE/apis/**'
+      - 'SaFE/common/**'
+      - 'SaFE/utils/**'
+      - 'SaFE/charts/primus-safe/crds/**'
+      - 'SaFE/test/e2e/**'
+      - '.github/workflows/addonsuite-e2e.yml'
+  # Branches are covered by pull_request and workflow_dispatch; a push to every branch would run it twice per PR.
+  push:
+    branches:
+      - main
+    paths:
+      - 'SaFE/resource-manager/pkg/resource/addon*'
+      - 'SaFE/resource-manager/pkg/metrics/**'
+      - 'SaFE/resource-manager/go.mod'
+      - 'SaFE/resource-manager/go.sum'
+      - 'SaFE/webhooks/pkg/addon*'
+      - 'SaFE/webhooks/go.mod'
+      - 'SaFE/webhooks/go.sum'
+      - 'SaFE/apis/**'
+      - 'SaFE/common/**'
+      - 'SaFE/utils/**'
+      - 'SaFE/charts/primus-safe/crds/**'
+      - 'SaFE/test/e2e/**'
+      - '.github/workflows/addonsuite-e2e.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.25.5'
+
+jobs:
+  e2e:
+    name: AddonSuite e2e on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      registry:
+        image: registry:2
+        ports:
+          - 5000:5000
+    env:
+      # The first cluster is also the management cluster. Each name resolves to its apiserver (see kind-dp*.yaml).
+      E2E_CLUSTERS: dp1=kind-dp1,dp2=kind-dp2
+      E2E_REGISTRY: localhost:5000
+      E2E_LOG_DIR: ${{ github.workspace }}/e2e-logs
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: SaFE/test/e2e/go.sum
+
+      - name: Build the e2e test
+        working-directory: SaFE/test/e2e
+        env:
+          GOWORK: 'off'
+        run: go test -tags e2e -c -o "$RUNNER_TEMP/addonsuite.test" ./addonsuite
+
+      - name: Install kind
+        uses: helm/kind-action@v1
+        with:
+          install_only: true
+
+      - name: Create the kind clusters
+        run: |
+          set -euo pipefail
+          testdata=SaFE/test/e2e/addonsuite/testdata
+          for c in dp1 dp2; do
+            kind create cluster --name "$c" --config "$testdata/kind-$c.yaml" --kubeconfig "$RUNNER_TEMP/$c.kubeconfig" --wait 3m
+          done
+          # dp2's apiserver is on 127.0.0.2:8443 (see kind-dp2.yaml); the Addon controller dials port 443.
+          sudo iptables -t nat -I OUTPUT -p tcp -d 127.0.0.2 --dport 443 -j DNAT --to-destination 127.0.0.2:8443
+          mkdir -p ~/.kube
+          KUBECONFIG="$RUNNER_TEMP/dp1.kubeconfig:$RUNNER_TEMP/dp2.kubeconfig" kubectl config view --flatten > ~/.kube/config
+          # The Addon controller dials https://<Cluster name>.
+          echo "127.0.0.1 dp1" | sudo tee -a /etc/hosts
+          echo "127.0.0.2 dp2" | sudo tee -a /etc/hosts
+          kubectl --context kind-dp1 get nodes
+          kubectl --context kind-dp2 get nodes
+          curl -fsSk --max-time 10 https://dp1/livez
+          curl -fsSk --max-time 10 https://dp2/livez
+
+      - name: Install the SaFE CRDs
+        run: |
+          set -euo pipefail
+          kubectl --context kind-dp1 apply --server-side -f SaFE/charts/primus-safe/crds/
+          kubectl --context kind-dp1 wait --for condition=established --timeout=60s crd --all
+
+      - name: Find the address the apiserver reaches the webhook on
+        run: |
+          set -euo pipefail
+          # The kind nodes reach the runner at the gateway of their docker network.
+          gateway=$(docker network inspect kind --format '{{range .IPAM.Config}}{{.Gateway}} {{end}}' | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -n1)
+          echo "E2E_WEBHOOK_HOST=$gateway" >> "$GITHUB_ENV"
+
+      - name: Run the e2e
+        working-directory: SaFE/test/e2e/addonsuite
+        run: |
+          mkdir -p "$E2E_LOG_DIR"
+          "$RUNNER_TEMP/addonsuite.test" -test.v -test.timeout 20m
+
+      - name: Dump the clusters
+        if: failure()
+        run: |
+          # Not the Clusters: their status holds the client keys.
+          kubectl --context kind-dp1 get addonsuites,addons,addontemplates -o yaml > "$E2E_LOG_DIR/management.yaml" || true
+          for c in dp1 dp2; do
+            kubectl --context "kind-$c" get all,configmaps,pvc,events -A -o wide > "$E2E_LOG_DIR/$c-objects.txt" 2>&1 || true
+            kubectl --context "kind-$c" get pv -o wide >> "$E2E_LOG_DIR/$c-objects.txt" 2>&1 || true
+          done
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: addonsuite-e2e-logs
+          path: e2e-logs
+          if-no-files-found: ignore

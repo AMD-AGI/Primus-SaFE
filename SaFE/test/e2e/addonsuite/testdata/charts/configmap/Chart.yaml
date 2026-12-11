@@ -1,0 +1,6 @@
+# A service that holds only a ConfigMap. The e2e pushes it under the name and version of each service it stands for.
+apiVersion: v2
+name: configmap
+description: AddonSuite e2e service with a single ConfigMap
+type: application
+version: 0.0.0
