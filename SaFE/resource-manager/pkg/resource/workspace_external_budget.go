@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -34,6 +35,9 @@ const (
 
 	quotaRequestsPrefix = "requests."
 )
+
+// externalBudgetMissingLogged holds the workspaces whose missing budget quota has been logged.
+var externalBudgetMissingLogged sync.Map
 
 // externalBudgetResync is how often an external workspace re-reads its budget quota.
 // The quota lives on the data-plane cluster, which this controller does not watch, so a
@@ -72,10 +76,17 @@ func (r *WorkspaceReconciler) syncExternalWorkspace(ctx context.Context, workspa
 		message := fmt.Sprintf("no ResourceQuota %q in namespace %q on cluster %q; "+
 			"the workspace budget is treated as zero and nothing will be dispatched",
 			v1.ExternalBudgetQuotaName, workspace.Name, workspace.Spec.Cluster)
-		klog.Warningf("workspace %s: %s", workspace.Name, message)
+		// Logged once per absence: the event repeats every pass, and the recorder folds it.
+		if _, logged := externalBudgetMissingLogged.LoadOrStore(workspace.Name, struct{}{}); logged {
+			klog.V(4).Infof("workspace %s: %s", workspace.Name, message)
+		} else {
+			klog.Warningf("workspace %s: %s", workspace.Name, message)
+		}
 		if r.recorder != nil {
 			r.recorder.Event(workspace, corev1.EventTypeWarning, ExternalBudgetMissingReason, message)
 		}
+	} else {
+		externalBudgetMissingLogged.Delete(workspace.Name)
 	}
 
 	isChanged := false
@@ -136,6 +147,7 @@ func budgetGPU(budget corev1.ResourceList) int64 {
 // or not external.
 func forgetExternalBudget(workspace string) {
 	rmmetrics.DeleteExternalBudgetSeries(workspace)
+	externalBudgetMissingLogged.Delete(workspace)
 }
 
 // quotaHardToResources maps a quota's spec.hard onto the resource names a workspace status
