@@ -7,6 +7,7 @@ package pkg
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net"
@@ -14,19 +15,31 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 
+	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/api"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/statistics"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/vmclient"
 )
 
-// Server is dataplane-api: the HTTP servers and the stores they read.
+// Server is dataplane-api: the HTTP servers, the stores they read, and the statistics module.
 type Server struct {
 	cfg    *Config
 	stores api.Stores
 	http   *http.Server
 	// prometheus serves the Prometheus routes alone on server.prometheus_port; nil without one.
 	prometheus *http.Server
+
+	statistics   *statistics.Module
+	statsDB      *sql.DB
+	stopStats    context.CancelFunc
+	statsStopped sync.WaitGroup
 }
 
 // NewServer opens the stores without connecting to them, so the service comes up, and answers
@@ -63,10 +76,17 @@ func NewServer(cfg *Config) (*Server, error) {
 		klog.Warning("victoriametrics.url is empty: the Prometheus API answers 503")
 	}
 
-	handler := api.New(cfg.apiConfig(), stores, api.Options{})
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	handler := api.New(cfg.apiConfig(), stores, api.Options{Registry: registry})
 	s := &Server{cfg: cfg, stores: stores, http: newHTTPServer(cfg, cfg.Server.Port, handler)}
 	if cfg.Server.PrometheusPort > 0 {
 		s.prometheus = newHTTPServer(cfg, cfg.Server.PrometheusPort, handler.PrometheusHandler())
+	}
+	if cfg.Statistics.Enabled {
+		if err := s.newStatistics(registry); err != nil {
+			return nil, fmt.Errorf("statistics: %w", err)
+		}
 	}
 	return s, nil
 }
@@ -81,7 +101,46 @@ func newHTTPServer(cfg *Config, port int, handler http.Handler) *http.Server {
 	}
 }
 
-// Start listens and serves in the background.
+// inClusterConfig is the pod's ServiceAccount credentials.
+var inClusterConfig = rest.InClusterConfig
+
+// newStatistics builds the statistics module on its own pool, whose sessions may write, and on
+// the in-cluster credentials of the pod's ServiceAccount.
+func (s *Server) newStatistics(registry prometheus.Registerer) error {
+	cfg := s.cfg
+	restCfg, err := inClusterConfig()
+	if err != nil {
+		return fmt.Errorf("in-cluster config: %w", err)
+	}
+	restCfg.QPS, restCfg.Burst = cfg.Statistics.KubeQPS, cfg.Statistics.KubeBurst
+	restCfg.UserAgent = "dataplane-api/" + Version
+	kube, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return err
+	}
+	amd, err := versioned.NewForConfig(restCfg)
+	if err != nil {
+		return err
+	}
+	db, err := sql.Open("postgres", cfg.Postgres.WritableDSN())
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	db.SetMaxOpenConns(cfg.Statistics.MaxOpenConns)
+	db.SetMaxIdleConns(cfg.Statistics.MaxOpenConns)
+	db.SetConnMaxLifetime(30 * time.Minute)
+	vm := vmclient.NewWithTimeout(cfg.VictoriaMetrics.URL, cfg.VictoriaMetrics.Timeout.D())
+	module, err := statistics.New(cfg.Statistics.moduleConfig(), db, vm, kube, amd, registry)
+	if err != nil {
+		db.Close()
+		return err
+	}
+	s.statistics, s.statsDB = module, db
+	return nil
+}
+
+// Start listens and serves in the background, and starts the statistics module's campaign for its
+// Lease.
 func (s *Server) Start(ctx context.Context) error {
 	for _, srv := range s.servers() {
 		ln, err := net.Listen("tcp", srv.Addr)
@@ -95,12 +154,25 @@ func (s *Server) Start(ctx context.Context) error {
 			}
 		}()
 	}
+	if s.statistics != nil {
+		statsCtx, cancel := context.WithCancel(ctx)
+		s.stopStats = cancel
+		s.statsStopped.Add(1)
+		go func() {
+			defer s.statsStopped.Done()
+			s.statistics.Run(statsCtx)
+		}()
+	}
 	return nil
 }
 
-// Stop drains the requests in flight on both listeners at once, for as long as a request may take,
-// and closes the stores.
+// Stop stops the statistics module, which gives up its Lease, drains the requests in flight on both
+// listeners at once, for as long as a request may take, and closes the stores.
 func (s *Server) Stop() {
+	if s.stopStats != nil {
+		s.stopStats()
+		s.statsStopped.Wait()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.drainTimeout())
 	defer cancel()
 	var wg sync.WaitGroup
@@ -116,6 +188,11 @@ func (s *Server) Stop() {
 	wg.Wait()
 	if err := s.stores.Postgres.Close(); err != nil {
 		klog.Warningf("close database: %v", err)
+	}
+	if s.statsDB != nil {
+		if err := s.statsDB.Close(); err != nil {
+			klog.Warningf("close the statistics database: %v", err)
+		}
 	}
 }
 

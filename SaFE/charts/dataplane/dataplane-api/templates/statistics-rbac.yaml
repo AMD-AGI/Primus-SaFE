@@ -1,0 +1,69 @@
+{{- if .Values.statistics.enabled }}
+{{- $name := printf "%s-statistics" (include "dataplane-api.fullname" .) }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+rules:
+  # The Lease electing the replica that runs the statistics jobs. create cannot be limited to a name.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: [{{ .Values.statistics.leaseName | quote }}]
+    verbs: ["get", "update"]
+  # The GPUUtilization objects, which only the statistics module writes, by server-side apply.
+  - apiGroups: ["amd.com"]
+    resources: ["gpuutilizations"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  # The windows to compute, which the management plane writes.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ .Values.statistics.windowsConfigMap | quote }}]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "dataplane-api.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Nodes, for the workspace each belongs to (its workspace label) and whether it is Ready.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "dataplane-api.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

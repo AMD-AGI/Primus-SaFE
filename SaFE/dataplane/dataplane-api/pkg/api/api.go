@@ -123,6 +123,8 @@ func (a *API) routes(all bool) http.Handler {
 		read("GET "+Prefix+"/events", a.handleListEvents)
 		read("POST "+Prefix+"/logs/search", a.handleLogSearch)
 		read("GET "+Prefix+"/retention", a.handleRetention)
+		read("GET "+Prefix+"/gpu-aggregation/{dimension}/hourly-stats", a.handleHourlyStats)
+		read("GET "+Prefix+"/gpu-aggregation/overview", a.handleOverview)
 	}
 	for _, p := range prometheusPaths {
 		read("GET "+Prefix+"/prometheus"+p, a.handlePrometheus)

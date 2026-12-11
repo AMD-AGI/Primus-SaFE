@@ -258,3 +258,88 @@ type Retention struct {
 	Items      []RetentionItem `json:"items"`
 	ServerTime time.Time       `json:"server_time"`
 }
+
+// Dimensions of the hourly GPU statistics.
+const (
+	DimensionCluster   = "cluster"
+	DimensionWorkspace = "workspace"
+	DimensionNamespace = "namespace"
+	DimensionNode      = "node"
+	DimensionWorkload  = "workload"
+)
+
+// LensMeta is the meta object of the answers lens-compat passed to the console as they were.
+type LensMeta struct {
+	Code    int    `json:"code"`
+	Message string `json:"message,omitempty"`
+}
+
+// HourlyStatsRow is one hour of one dimension value. Utilization is in percent, 0 to 100, and nil
+// with NoData set for an hour that had GPUs to measure but no sample.
+type HourlyStatsRow struct {
+	DimensionValue string    `json:"dimension_value"`
+	StatHour       time.Time `json:"stat_hour"`
+	AvgUtilization *float64  `json:"avg_utilization"`
+	P50Utilization *float64  `json:"p50_utilization"`
+	P90Utilization *float64  `json:"p90_utilization"`
+	P95Utilization *float64  `json:"p95_utilization"`
+	TotalGpus      int       `json:"total_gpus"`
+	AllocatedGpus  int       `json:"allocated_gpus"`
+	AllocationRate float64   `json:"allocation_rate"`
+	TotalGpuHours  float64   `json:"total_gpu_hours"`
+	NoData         bool      `json:"no_data"`
+}
+
+// HourlyStatsPage is a page of hourly statistics.
+type HourlyStatsPage struct {
+	Total      int              `json:"total"`
+	Page       int              `json:"page"`
+	PageSize   int              `json:"page_size"`
+	TotalPages int              `json:"total_pages"`
+	Data       []HourlyStatsRow `json:"data"`
+}
+
+// HourlyStatsResponse is the answer of GET /gpu-aggregation/{dimension}/hourly-stats, the body
+// lens-compat's hourly-stats had, which the console reads as data.data.
+type HourlyStatsResponse struct {
+	Meta       LensMeta        `json:"meta"`
+	Data       HourlyStatsPage `json:"data"`
+	ServerTime time.Time       `json:"server_time"`
+}
+
+// HourlyStatsOptions select the hourly statistics between Start and End, both required. Namespace
+// is a workspace id; WorkloadName, the SaFE workload id, selects a workload's hours, narrowed to
+// Namespace when it is set; Workspace and Node select the value of their dimension. OrderBy is
+// "utilization", "allocated_gpu_count" or the hour; OrderDirection "asc" or newest first.
+type HourlyStatsOptions struct {
+	Namespace      string
+	Workspace      string
+	Node           string
+	WorkloadName   string
+	Start          time.Time
+	End            time.Time
+	Page           int
+	PageSize       int
+	OrderBy        string
+	OrderDirection string
+}
+
+// GPUOverview is the cluster overview the data plane keeps every 5 minutes.
+type GPUOverview struct {
+	TotalNodes       int       `json:"total_nodes"`
+	TotalGpus        int       `json:"total_gpus"`
+	AllocatedGpus    int       `json:"allocated_gpus"`
+	RunningWorkloads int       `json:"running_workloads"`
+	HealthyNodes     int       `json:"healthy_nodes"`
+	FaultedNodes     int       `json:"faulted_nodes"`
+	AvgUtilization   float64   `json:"avg_utilization"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// GPUOverviewResponse is the answer of GET /gpu-aggregation/overview; Data is nil before the first
+// overview.
+type GPUOverviewResponse struct {
+	Meta       LensMeta     `json:"meta"`
+	Data       *GPUOverview `json:"data"`
+	ServerTime time.Time    `json:"server_time"`
+}

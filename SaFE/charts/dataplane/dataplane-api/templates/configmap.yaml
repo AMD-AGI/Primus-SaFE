@@ -58,3 +58,31 @@ data:
       process_logs: {{ .Values.retention.processLogs | default "" | quote }}
       k8s_events: {{ .Values.retention.k8sEvents | default "" | quote }}
       workload_records: {{ .Values.retention.workloadRecords | default "" | quote }}
+
+    {{- with .Values.statistics }}
+
+    statistics:
+      enabled: {{ .enabled }}
+      lease_name: {{ .leaseName | quote }}
+      windows_configmap: {{ .windowsConfigMap | quote }}
+      interval: {{ .interval | quote }}
+      object_interval: {{ .objectInterval | quote }}
+      slow_object_interval: {{ .slowObjectInterval | quote }}
+      slow_above: {{ .slowAbove }}
+      delete_after: {{ .deleteAfter | quote }}
+      max_backfill: {{ .maxBackfill | quote }}
+      empty_hour_alert: {{ .emptyHourAlert }}
+      write_concurrency: {{ .writeConcurrency }}
+      kube_qps: {{ .kubeQPS }}
+      kube_burst: {{ .kubeBurst }}
+      max_open_conns: {{ .maxOpenConns }}
+      workspace_node_label: {{ .workspaceNodeLabel | quote }}
+      metrics:
+        gpu_utilization: {{ .metrics.gpuUtilization | quote }}
+        workload_gpu_utilization: {{ .metrics.workloadGpuUtilization | quote }}
+        window: {{ .metrics.window | quote }}
+        node_label: {{ .metrics.nodeLabel | quote }}
+        gpu_label: {{ .metrics.gpuLabel | quote }}
+        workload_uid_label: {{ .metrics.workloadUidLabel | quote }}
+        workload_namespace_label: {{ .metrics.workloadNamespaceLabel | quote }}
+    {{- end }}

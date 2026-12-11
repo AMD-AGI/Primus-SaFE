@@ -88,12 +88,13 @@ spec:
     values: |
       config:
         clusterName: {{ .cluster.name | quote }}
-  # Read interface, reached through the service proxy as services/dataplane-api:http.
+  # Read interface, reached through the service proxy as services/dataplane-api:http, and the
+  # statistics module, which writes tables telemetry-gateway's migrations create.
   - name: dataplane-api
     chart:
       url: oci://registry-1.docker.io/primussafe/dataplane-api
-      version: 0.1.0
-    dependsOn: [postgres, victoriametrics, opensearch]
+      version: 0.2.0
+    dependsOn: [postgres, victoriametrics, opensearch, telemetry-gateway]
     values: |
       retention:
         metrics: {{ .params.metricsRetention | quote }}
