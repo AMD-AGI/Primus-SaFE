@@ -41,9 +41,10 @@ var searchAggTypes = map[string]bool{
 	"avg": true, "sum": true, "stats": true,
 }
 
-// searchForbiddenKeys may appear nowhere in the body: they run scripts, read documents of other indices, or lift the
-// bound on what a regular expression may cost. The query types are allowlisted too (searchCompoundQueries,
-// searchLeafQueries); this list is the second line, for scripts in sorts and in the parameters of an allowed type.
+// searchForbiddenKeys may appear nowhere in the body: they run scripts, read documents of other indices, lift the
+// bound on what a regular expression may cost, or carry queries that the checks below would not see. The query types
+// are allowlisted too (searchCompoundQueries, searchLeafQueries); this list is the second line, for scripts in sorts
+// and in the parameters of an allowed type.
 var searchForbiddenKeys = map[string]string{
 	"script":                      "scripts are not allowed",
 	"script_fields":               "scripts are not allowed",
@@ -53,6 +54,8 @@ var searchForbiddenKeys = map[string]string{
 	"percolate":                   "percolate reads other documents",
 	"indexed_shape":               "an indexed shape reads other documents",
 	"max_determinized_states":     "the cost bound of a regular expression is not changed",
+	"wrapper":                     "a wrapper query hides its query from the check",
+	"inner_hits":                  "inner hits are not allowed",
 }
 
 // searchCompoundQueries are the query types that hold other queries, under the keys listed for each.
@@ -110,6 +113,11 @@ func checkSearchBody(raw []byte, timeout time.Duration) ([]byte, error) {
 	}
 	if q, ok := body["query"]; ok {
 		if err := checkQuery("body.query", q, 0); err != nil {
+			return nil, err
+		}
+	}
+	if s, ok := body["sort"]; ok {
+		if err := checkSort("body.sort", s); err != nil {
 			return nil, err
 		}
 	}
@@ -226,6 +234,54 @@ func checkSearchAggs(path string, v any, depth int) error {
 		}
 	}
 	return nil
+}
+
+// checkSort checks the queries a sort holds: the filter of a sort on a nested field, which picks the nested
+// documents a sort value comes from, at every level of nested, and nested_filter, its older form. A sort is a field
+// name, an object of fields, or a list of either.
+func checkSort(path string, v any) error {
+	switch s := v.(type) {
+	case []any:
+		for i, item := range s {
+			if err := checkSort(fmt.Sprintf("%s[%d]", path, i), item); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for field, spec := range s {
+			opts, ok := spec.(map[string]any)
+			if !ok {
+				continue
+			}
+			if f, ok := opts["nested_filter"]; ok {
+				if err := checkQuery(path+"."+field+".nested_filter", f, 0); err != nil {
+					return err
+				}
+			}
+			if err := checkSortNested(path+"."+field+".nested", opts["nested"]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkSortNested checks the filter of a sort's nested option and of the nested options inside it. checkSearchValue
+// has bounded how deep they nest.
+func checkSortNested(path string, v any) error {
+	if v == nil {
+		return nil
+	}
+	nested, ok := v.(map[string]any)
+	if !ok {
+		return invalidArgument("%s must be an object", path)
+	}
+	if f, ok := nested["filter"]; ok {
+		if err := checkQuery(path+".filter", f, 0); err != nil {
+			return err
+		}
+	}
+	return checkSortNested(path+".nested", nested["nested"])
 }
 
 // checkFiltersAgg checks the queries of a filters aggregation, named ({"filters": {"a": q}}) or not ([q, ...]).
