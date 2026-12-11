@@ -46,6 +46,7 @@ type Server struct {
 	pool       *shareddb.Pool
 	cache      *cache.WorkloadCache
 	pods       *pods.Watcher
+	newPods    func(pods.Writer, pods.Index, pods.Options) (*pods.Watcher, error)
 	httpServer *http.Server
 	grpcServer *grpc.Server
 	wg         sync.WaitGroup
@@ -68,9 +69,10 @@ func newServer(cfg *Config, pool *shareddb.Pool) *Server {
 	wc.SetPollInterval(cfg.Cache.PollInterval)
 	wc.EnableBindings(cfg.Cache.bindingConfig())
 	return &Server{
-		config: cfg,
-		pool:   pool,
-		cache:  wc,
+		config:  cfg,
+		pool:    pool,
+		cache:   wc,
+		newPods: pods.NewInCluster,
 	}
 }
 
@@ -88,7 +90,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// The Pod informer records SaFE's Pods and feeds the cache's pod index.
 	if s.config.Pods.Enabled {
-		w, err := pods.NewInCluster(pods.NewStore(s.pool.DB()), s.cache, s.config.Pods.options())
+		w, err := s.newPods(pods.NewStore(s.pool.DB()), s.cache, s.config.Pods.options())
 		if err != nil {
 			return fmt.Errorf("start the Pod informer: %w", err)
 		}

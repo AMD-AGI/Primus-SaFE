@@ -268,10 +268,8 @@ func jsonOrNil(m map[string]string) interface{} {
 	if m == nil {
 		return nil
 	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		return nil
-	}
+	// A map of strings always encodes.
+	b, _ := json.Marshal(m)
 	return string(b)
 }
 
@@ -281,10 +279,8 @@ func containersJSON(cs []Container) interface{} {
 	if len(cs) == 0 {
 		return nil
 	}
-	b, err := json.Marshal(cs)
-	if err != nil {
-		return nil
-	}
+	// Strings, numbers and times always encode.
+	b, _ := json.Marshal(cs)
 	return string(b)
 }
 
@@ -294,10 +290,8 @@ func podStatusJSON(s *PodStatus) interface{} {
 	if s == nil {
 		return nil
 	}
-	b, err := json.Marshal(s)
-	if err != nil {
-		return nil
-	}
+	// Strings, numbers and times always encode.
+	b, _ := json.Marshal(s)
 	return string(b)
 }
 

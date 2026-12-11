@@ -240,6 +240,43 @@ func TestStartRefreshesUntilCancelled(t *testing.T) {
 	<-done
 }
 
+// A running cache picks up a Pod on the reconcile interval and a Slurm job on the poll interval.
+func TestStartReconcilesAndPolls(t *testing.T) {
+	db := scratchInstanceDB(t)
+	seedFleet(t, db)
+	c := NewWorkloadCache(db, 20*time.Millisecond)
+	c.SetPollInterval(10 * time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		c.Start(ctx)
+		close(done)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for c.LookupByPodUID("pod-1") == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the cache never refreshed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	seed(t, db,
+		`INSERT INTO workload (uid, infra_type, name, root_uid) VALUES ('slurm:8002', 'slurm', 'eval-2', 'slurm:8002')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, state, nodes, gpu_allocated) VALUES
+		   ('8002', 'slurm', 'eval-2', 'RUNNING', 'node-d', 1),
+		   ('pod-2', 'kubernetes', 'train-master-1', 'RUNNING', 'node-a', 1)`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		   ('slurm', '8002', 'slurm:8002'), ('kubernetes', 'pod-2', 'w-1')`,
+	)
+	for c.LookupByJobID("8002") == nil || c.LookupByPodUID("pod-2") == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the cache never picked up the new job and Pod")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+}
+
 func TestSplitNodes(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                 "",

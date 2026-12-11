@@ -100,6 +100,10 @@ func NewInCluster(store Writer, index Index, opts Options) (*Watcher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("in-cluster config: %w", err)
 	}
+	return newForConfig(cfg, store, index, opts)
+}
+
+func newForConfig(cfg *rest.Config, store Writer, index Index, opts Options) (*Watcher, error) {
 	// The first walk of every Pod's owners after a start reads each owner once.
 	cfg.QPS, cfg.Burst = 50, 100
 	client, err := kubernetes.NewForConfig(cfg)
