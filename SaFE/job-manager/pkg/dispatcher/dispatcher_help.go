@@ -1502,6 +1502,88 @@ func buildPodLabels(workload *v1.Workload) map[string]interface{} {
 	return result
 }
 
+// buildPodIdentityLabels returns the labels that tell the workspace and the kind of a Pod's
+// workload. Unlike buildPodLabels they are written only when the object is created
+// (addPodIdentityLabels): the sync path keeps the Pod template a running object has, since
+// adding labels to it would restart its Pods.
+func buildPodIdentityLabels(workload *v1.Workload) map[string]interface{} {
+	result := make(map[string]interface{}, 2)
+	if workload.Spec.Workspace != "" {
+		result[v1.WorkspaceIdLabel] = workload.Spec.Workspace
+	}
+	if kind := workload.SpecKind(); kind != "" {
+		result[v1.WorkloadKindLabel] = kind
+	}
+	return result
+}
+
+// addPodIdentityLabels adds buildPodIdentityLabels to the Pod templates of an object that is
+// about to be created, wherever buildPodLabels went: the template metadata updateMetadata
+// writes, a DynamoGraphDeployment service's labels and an InferaDeployment role's podLabels.
+// A label already there keeps its value; selectors are not touched. A MonarchMesh has no Pod
+// template: its Pods take the object's labels, which are left as they are.
+func addPodIdentityLabels(obj *unstructured.Unstructured, workload *v1.Workload, rt *v1.ResourceTemplate) error {
+	identity := buildPodIdentityLabels(workload)
+	if len(identity) == 0 || commonworkload.IsMonarchMesh(workload) {
+		return nil
+	}
+	if commonworkload.IsInferaDeployment(workload) {
+		for i := range commonworkload.GetInferaServiceRoles(workload) {
+			slotPath := []string{"spec", "services", "role" + strconv.Itoa(i)}
+			if err := addMissingLabels(obj, slotPath, append(slotPath, "podLabels"), identity); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if commonworkload.IsDynamoDeployment(workload) {
+		for i := range commonworkload.GetDynamoServiceRoles(workload) {
+			slotPath := []string{"spec", "services", "role" + strconv.Itoa(i)}
+			if err := addMissingLabels(obj, slotPath, append(slotPath, "labels"), identity); err != nil {
+				return err
+			}
+		}
+	}
+	if rt == nil {
+		return nil
+	}
+	for i, t := range rt.Spec.ResourceSpecs {
+		if i >= len(workload.Spec.Resources) {
+			break
+		}
+		templatePath := t.TemplatePath()
+		labelsPath := append(append([]string{}, templatePath...), "metadata", "labels")
+		if err := addMissingLabels(obj, templatePath, labelsPath, identity); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addMissingLabels sets the labels missing from the map at labelsPath, when the object has
+// parentPath (an empty parentPath is the object itself).
+func addMissingLabels(obj *unstructured.Unstructured, parentPath, labelsPath []string, labels map[string]interface{}) error {
+	if len(parentPath) > 0 {
+		_, found, err := jobutils.NestedMap(obj.Object, parentPath)
+		if err != nil || !found {
+			return err
+		}
+	}
+	existing, _, err := jobutils.NestedMap(obj.Object, labelsPath)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		existing = make(map[string]interface{}, len(labels))
+	}
+	for k, v := range labels {
+		if _, ok := existing[k]; !ok {
+			existing[k] = v
+		}
+	}
+	return jobutils.SetNestedField(obj.Object, existing, labelsPath)
+}
+
 // buildPodAnnotations creates a map of annotations for pod of k8s object.
 func buildPodAnnotations(workload *v1.Workload, resourceId int) map[string]interface{} {
 	result := buildObjectAnnotations(workload)
