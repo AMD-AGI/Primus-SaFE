@@ -23,17 +23,30 @@ import (
 func (e *Effective) RuleBounds(user string, teams []string, kind, rule string) (allOf, oneOf []Bound) {
 	matchedAllOf, matchedOneOf := e.Matched(user, teams, kind)
 	matchedAllOf, matchedOneOf = WithRule(matchedAllOf, rule, kind), WithRule(matchedOneOf, rule, kind)
+	return tierOverride(matchedAllOf, matchedOneOf, func(*Bound) bool { return true },
+		func(a, b *Bound) bool { return moreGenerous(&a.Policy.Spec.Rules, &b.Policy.Spec.Rules, rule) })
+}
+
+// tierOverride keeps, of the matched policies that set a value (has), those that decide it: in allOf
+// the policies that are not tiers and the one tier the user gets, in oneOf the policies that are not
+// tiers. See RuleBounds. generous reports whether a lets more through than b.
+func tierOverride(matchedAllOf, matchedOneOf []Bound, has func(*Bound) bool,
+	generous func(a, b *Bound) bool) (allOf, oneOf []Bound) {
 	var personal, defaults, teamTiers []Bound
-	for _, b := range matchedOneOf {
+	for i := range matchedOneOf {
+		b := matchedOneOf[i]
 		switch {
+		case !has(&b):
 		case b.Policy.IsTier() && b.Level == LevelUser:
 			personal = append(personal, b)
 		case !b.Policy.IsTier():
 			oneOf = append(oneOf, b)
 		}
 	}
-	for _, b := range matchedAllOf {
+	for i := range matchedAllOf {
+		b := matchedAllOf[i]
 		switch {
+		case !has(&b):
 		case !b.Policy.IsTier():
 			allOf = append(allOf, b)
 		case b.Level == LevelTeam:
@@ -46,23 +59,17 @@ func (e *Effective) RuleBounds(user string, teams []string, kind, rule string) (
 	case len(personal) > 0:
 		allOf = append(allOf, personal...)
 	case len(teamTiers) > 0:
-		allOf = append(allOf, mostGenerous(teamTiers, rule))
+		best := teamTiers[0]
+		for _, b := range teamTiers[1:] {
+			if generous(&b, &best) {
+				best = b
+			}
+		}
+		allOf = append(allOf, best)
 	default:
 		allOf = append(allOf, defaults...)
 	}
 	return allOf, oneOf
-}
-
-// mostGenerous returns the bound whose value of the rule lets the most through. Of equal values, and
-// for low utilization rules that all check, the first wins.
-func mostGenerous(bounds []Bound, rule string) Bound {
-	best := bounds[0]
-	for _, b := range bounds[1:] {
-		if moreGenerous(&b.Policy.Spec.Rules, &best.Policy.Spec.Rules, rule) {
-			best = b
-		}
-	}
-	return best
 }
 
 // moreGenerous reports whether rule a lets more through than rule b.
@@ -154,11 +161,14 @@ type ResourceCeiling struct {
 	OwnCPU, OwnMemory, OwnGPU bool
 }
 
-// MaxResources returns the resource ceiling of a user: per dimension the smallest in allOf, raised
-// to the largest in oneOf, see RuleBounds; -1 in oneOf lifts it. A dimension set by the user's own
-// tier at oneOf.users is marked own: the team totals leave it to that ceiling, as with the Qos.
+// MaxResources returns the resource ceiling of a user. Each dimension is decided on its own, as with
+// the Qos: the tier override of RuleBounds applies per dimension, then the smallest in allOf, raised
+// to the largest in oneOf; -1 in oneOf lifts it. A dimension set by the user's tier at oneOf.users is
+// marked own: the team totals leave it to that ceiling, as with a personal Qos.
 func (e *Effective) MaxResources(user string, teams []string) ResourceCeiling {
-	allOf, oneOf := e.RuleBounds(user, teams, "", RuleMaxResources)
+	matchedAllOf, matchedOneOf := e.Matched(user, teams, "")
+	matchedAllOf = WithRule(matchedAllOf, RuleMaxResources, "")
+	matchedOneOf = WithRule(matchedOneOf, RuleMaxResources, "")
 	var out ResourceCeiling
 	for _, d := range []struct {
 		name  string
@@ -170,16 +180,20 @@ func (e *Effective) MaxResources(user string, teams []string) ResourceCeiling {
 		{"memory", &out.Memory, &out.MemoryBy, &out.OwnMemory},
 		{"gpu", &out.GPU, &out.GPUBy, &out.OwnGPU},
 	} {
+		field := func(b *Bound) string { return capField(b.Policy.Spec.Rules.MaxResources, d.name) }
+		allOf, oneOf := tierOverride(matchedAllOf, matchedOneOf,
+			func(b *Bound) bool { return field(b) != "" },
+			func(a, b *Bound) bool { return compareCap(field(a), field(b)) > 0 })
 		var smallest *Bound
 		for i := range allOf {
-			v := capField(allOf[i].Policy.Spec.Rules.MaxResources, d.name)
-			if v != "" && allOf[i].Policy.IsTier() && allOf[i].Set == SetOneOf {
+			v := field(&allOf[i])
+			if allOf[i].Policy.IsTier() && allOf[i].Set == SetOneOf {
 				*d.own = true
 			}
-			if v == "" || v == v1.NoLimitStr {
+			if v == v1.NoLimitStr {
 				continue
 			}
-			if smallest == nil || compareCap(v, capField(smallest.Policy.Spec.Rules.MaxResources, d.name)) < 0 {
+			if smallest == nil || compareCap(v, field(smallest)) < 0 {
 				smallest = &allOf[i]
 			}
 		}
@@ -188,22 +202,18 @@ func (e *Effective) MaxResources(user string, teams []string) ResourceCeiling {
 		}
 		best := smallest
 		for i := range oneOf {
-			v := capField(oneOf[i].Policy.Spec.Rules.MaxResources, d.name)
-			if v == "" {
-				continue
-			}
+			v := field(&oneOf[i])
 			if v == v1.NoLimitStr {
 				best = nil
 				break
 			}
-			if compareCap(v, capField(best.Policy.Spec.Rules.MaxResources, d.name)) > 0 {
+			if compareCap(v, field(best)) > 0 {
 				best = &oneOf[i]
 			}
 		}
-		if best == nil {
-			continue
+		if best != nil {
+			*d.value, *d.by = field(best), best
 		}
-		*d.value, *d.by = capField(best.Policy.Spec.Rules.MaxResources, d.name), best
 	}
 	return out
 }

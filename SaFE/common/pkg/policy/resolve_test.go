@@ -75,6 +75,20 @@ func TestMaxResourcesTierOverride(t *testing.T) {
 	}
 }
 
+// Each dimension is overridden on its own: a personal tier that sets only the GPU keeps the CPU of the
+// default tier, and only the GPU is the user's own.
+func TestMaxResourcesPerDimension(t *testing.T) {
+	basic := tierPolicy("basic", "Basic", false, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8", CPU: "100"}})
+	e := effectiveOf(&v1.PolicyBindings{Default: []string{"basic"}},
+		&v1.PolicyBindings{Users: map[string][]string{"dan": {"ws-dan"}}}, basic, gpuTier("ws-dan", "Basic", true, "4"))
+	got := e.MaxResources("dan", nil)
+	assert.Equal(t, "4", got.GPU)
+	assert.Equal(t, "100", got.CPU)
+	assert.Equal(t, "basic", got.CPUBy.Name())
+	assert.True(t, got.OwnGPU)
+	assert.False(t, got.OwnCPU)
+}
+
 // A policy of oneOf that is not a tier raises the ceiling of allOf and -1 lifts it.
 func TestMaxResourcesOneOfRaises(t *testing.T) {
 	e := effectiveOf(&v1.PolicyBindings{Default: []string{"basic"}},
