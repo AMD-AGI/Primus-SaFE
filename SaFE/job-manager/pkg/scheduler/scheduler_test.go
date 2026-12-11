@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/spf13/viper"
 	testifyassert "github.com/stretchr/testify/assert"
 
@@ -36,6 +38,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -320,14 +323,119 @@ func TestScheduleWorkloadsFullPath(t *testing.T) {
 			return corev1.ResourceList{}, corev1.ResourceList{}, nil
 		})
 	patches.ApplyPrivateMethod(reflect.TypeOf(&SchedulerReconciler{}), "canScheduleWorkload",
-		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workload, _ *v1.Workspace, _ []*v1.Workload, _, _ corev1.ResourceList) (bool, string, error) {
-			return true, "", nil
+		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workload, _ *v1.Workspace, _ []*v1.Workload, _, _ corev1.ResourceList) (bool, queueWait, error) {
+			return true, queueWait{}, nil
 		})
 	patches.ApplyPrivateMethod(reflect.TypeOf(&SchedulerReconciler{}), "markAsScheduled",
 		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workload) error { return nil })
 
 	err := r.scheduleWorkloads(context.Background(), &SchedulerMessage{WorkspaceId: "ws"})
 	assert.NilError(t, err)
+}
+
+// A pass that schedules every queued workload, or finds the queue empty, reports an empty queue.
+func TestScheduleWorkloadsResetsQueueDepth(t *testing.T) {
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "workspace-a"}}
+	ws.Spec.Cluster = "cluster-1"
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(ws).Build()
+	r := &SchedulerReconciler{Client: cl}
+	defer jmmetrics.DeleteSchedulerWorkspaceSeries(ws.Name)
+	depth := func() float64 { return testutil.ToFloat64(jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name)) }
+
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "workload-1"}}
+	w.Spec.Resources = []v1.WorkloadResource{{Replica: 1, CPU: "1", Memory: "1Gi"}}
+	patches := gomonkey.NewPatches()
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SchedulerReconciler{}), "getUnfinishedWorkloads",
+		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workspace) ([]*v1.Workload, []*v1.Workload, error) {
+			return []*v1.Workload{w}, nil, nil
+		})
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SchedulerReconciler{}), "getLeftTotalResources",
+		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workspace, _ []*v1.Workload) (corev1.ResourceList, corev1.ResourceList, error) {
+			return corev1.ResourceList{}, corev1.ResourceList{}, nil
+		})
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SchedulerReconciler{}), "canScheduleWorkload",
+		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workload, _ *v1.Workspace, _ []*v1.Workload, _, _ corev1.ResourceList) (bool, queueWait, error) {
+			return true, queueWait{}, nil
+		})
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SchedulerReconciler{}), "markAsScheduled",
+		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workload) error { return nil })
+	behind := func() float64 {
+		return testutil.ToFloat64(jmmetrics.SchedulerQueuedWorkloads.WithLabelValues(ws.Name, jmmetrics.QueueReasonQueuedBehind))
+	}
+	jmmetrics.SetSchedulerQueue(ws.Name, map[string]int{jmmetrics.QueueReasonQueuedBehind: 3})
+	assert.NilError(t, r.scheduleWorkloads(context.Background(), &SchedulerMessage{WorkspaceId: ws.Name}))
+	patches.Reset()
+	assert.Equal(t, depth(), 0.0)
+	assert.Equal(t, behind(), 0.0)
+
+	jmmetrics.SetSchedulerQueue(ws.Name, map[string]int{jmmetrics.QueueReasonQueuedBehind: 3})
+	assert.NilError(t, r.scheduleWorkloads(context.Background(), &SchedulerMessage{WorkspaceId: ws.Name}))
+	assert.Equal(t, depth(), 0.0)
+	assert.Equal(t, behind(), 0.0)
+}
+
+// The workloads that stay queued are counted by queue reason, for a workspace that is not
+// external too; a reason that cleared reads zero on the next pass.
+func TestUpdateUnScheduledCountsQueuedByReason(t *testing.T) {
+	first := schedWorkload("workload-1")
+	first.Spec.Workspace = "workspace-reasons"
+	first.Status.Phase = v1.WorkloadPending
+	second := schedWorkload("workload-2")
+	second.Spec.Workspace = first.Spec.Workspace
+	second.Status.Phase = v1.WorkloadPending
+	cli := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithStatusSubresource(first, second).
+		WithObjects(first, second).Build()
+	r := &SchedulerReconciler{Client: cli}
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: first.Spec.Workspace}}
+	defer jmmetrics.DeleteSchedulerWorkspaceSeries(ws.Name)
+	queued := func(reason string) float64 {
+		return testutil.ToFloat64(jmmetrics.SchedulerQueuedWorkloads.WithLabelValues(ws.Name, reason))
+	}
+
+	r.updateUnScheduled(context.Background(), []*v1.Workload{first, second},
+		map[string]queueWait{first.Name: {message: InsufficientReason + ", no gpu available",
+			reason: jmmetrics.QueueReasonInsufficientResources}}, ws)
+	assert.Equal(t, queued(jmmetrics.QueueReasonInsufficientResources), 1.0)
+	assert.Equal(t, queued(jmmetrics.QueueReasonQueuedBehind), 1.0)
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name)), 2.0)
+	stored := &v1.Workload{}
+	assert.NilError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(first), stored))
+	assert.Assert(t, stored.Status.ExternalExecution == nil)
+
+	r.updateUnScheduled(context.Background(), []*v1.Workload{first, second},
+		map[string]queueWait{
+			first.Name:  {message: DependencyReason, reason: jmmetrics.QueueReasonDependency},
+			second.Name: {message: "waiting"},
+		}, ws)
+	assert.Equal(t, queued(jmmetrics.QueueReasonInsufficientResources), 0.0)
+	assert.Equal(t, queued(jmmetrics.QueueReasonQueuedBehind), 0.0)
+	assert.Equal(t, queued(jmmetrics.QueueReasonDependency), 1.0)
+	assert.Equal(t, queued(jmmetrics.QueueReasonOther), 1.0)
+}
+
+// The queue series of a workspace go with it: on its delete event, and on a later pass
+// that no longer finds it.
+func TestQueueSeriesRemovedWithWorkspace(t *testing.T) {
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "workspace-gone"}}
+	ws.Spec.Cluster = "cluster-1"
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).Build()
+	r := &SchedulerReconciler{Client: cl, KeyedController: testSchedulerQueue(t)}
+	defer jmmetrics.DeleteSchedulerWorkspaceSeries(ws.Name)
+
+	left := func() int {
+		return jmmetrics.SchedulerQueuedWorkloads.DeletePartialMatch(prometheus.Labels{"workspace": ws.Name})
+	}
+
+	jmmetrics.SetSchedulerQueue(ws.Name, map[string]int{jmmetrics.QueueReasonDependency: 2})
+	r.handleWorkspaceEvent().Delete(context.Background(), event.DeleteEvent{Object: ws}, nil)
+	assert.Equal(t, jmmetrics.SchedulerQueueDepth.DeleteLabelValues(ws.Name), false)
+	assert.Equal(t, left(), 0)
+	assert.Equal(t, r.GetQueueSize(), 1)
+
+	jmmetrics.SetSchedulerQueue(ws.Name, map[string]int{jmmetrics.QueueReasonDependency: 2})
+	assert.NilError(t, r.scheduleWorkloads(context.Background(), &SchedulerMessage{WorkspaceId: ws.Name}))
+	assert.Equal(t, jmmetrics.SchedulerQueueDepth.DeleteLabelValues(ws.Name), false)
+	assert.Equal(t, left(), 0)
 }
 
 // --- merged from scheduler_predicate_test.go ---
@@ -541,13 +649,13 @@ func TestSchedulerMessage_DoesNotEraseConcurrentFailure(t *testing.T) {
 	assert.NilError(t, jobutils.SetWorkloadFailed(context.Background(), cli, w, "registration failed"))
 	r := &SchedulerReconciler{Client: cli}
 	assert.Assert(t, apierrors.IsConflict(r.updateStatus(context.Background(), stale)))
-	r.updateUnScheduled(context.Background(), []*v1.Workload{stale}, map[string]string{w.Name: "capacity unavailable"}, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: w.Spec.Workspace}})
+	r.updateUnScheduled(context.Background(), []*v1.Workload{stale}, map[string]queueWait{w.Name: {message: "capacity unavailable"}}, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: w.Spec.Workspace}})
 	fresh := &v1.Workload{}
 	assert.NilError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(w), fresh))
 	assert.Equal(t, fresh.Status.Phase, v1.WorkloadFailed)
 	assert.Equal(t, fresh.Status.Message, "registration failed")
 	assert.NilError(t, r.updateStatus(context.Background(), fresh))
-	r.updateUnScheduled(context.Background(), []*v1.Workload{fresh}, map[string]string{}, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: w.Spec.Workspace}})
+	r.updateUnScheduled(context.Background(), []*v1.Workload{fresh}, map[string]queueWait{}, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: w.Spec.Workspace}})
 	assert.NilError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(w), fresh))
 	assert.Equal(t, fresh.Status.Message, "registration failed")
 }
@@ -565,7 +673,7 @@ func TestUpdateUnScheduledRetriesQueuePositionAfterConflict(t *testing.T) {
 	r := &SchedulerReconciler{Client: cli}
 	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-q"}}
 	reason := "In queue - waiting for earlier or higher priority workloads"
-	r.updateUnScheduled(context.Background(), []*v1.Workload{stale}, map[string]string{w.Name: reason}, ws)
+	r.updateUnScheduled(context.Background(), []*v1.Workload{stale}, map[string]queueWait{w.Name: {message: reason}}, ws)
 	fresh := &v1.Workload{}
 	assert.NilError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(w), fresh))
 	assert.Equal(t, fresh.Status.Phase, v1.WorkloadPending)
@@ -596,9 +704,9 @@ func TestUpdateUnScheduledConflictWithScheduledStatusKeepsItOutOfQueue(t *testin
 	assert.NilError(t, r.updateStatus(context.Background(), first))
 	assert.Assert(t, !v1.IsWorkloadScheduled(first))
 	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-q"}}
-	r.updateUnScheduled(context.Background(), []*v1.Workload{stale, second}, map[string]string{
-		first.Name:  "In queue - waiting for external capacity",
-		second.Name: "In queue - waiting for earlier or higher priority workloads",
+	r.updateUnScheduled(context.Background(), []*v1.Workload{stale, second}, map[string]queueWait{
+		first.Name:  {message: "In queue - waiting for external capacity"},
+		second.Name: {message: "In queue - waiting for earlier or higher priority workloads"},
 	}, ws)
 
 	storedFirst := &v1.Workload{}
@@ -652,7 +760,7 @@ func TestWriteQueueStatusNonConflictErrorRequeues(t *testing.T) {
 		}}),
 		KeyedController: testSchedulerQueue(t),
 	}
-	r.updateUnScheduled(context.Background(), []*v1.Workload{w}, map[string]string{w.Name: "In queue - waiting"}, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-q"}, Spec: v1.WorkspaceSpec{Cluster: "cluster-1"}})
+	r.updateUnScheduled(context.Background(), []*v1.Workload{w}, map[string]queueWait{w.Name: {message: "In queue - waiting"}}, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-q"}, Spec: v1.WorkspaceSpec{Cluster: "cluster-1"}})
 	stored := &v1.Workload{}
 	assert.NilError(t, base.Get(context.Background(), client.ObjectKeyFromObject(w), stored))
 	assert.Equal(t, stored.Status.QueuePosition, 0)
@@ -675,9 +783,9 @@ func TestWriteQueueStatusGoneAfterConflict(t *testing.T) {
 		}
 		return cli.SubResource(sub).Patch(ctx, obj, patch, opts...)
 	}})}
-	r.updateUnScheduled(context.Background(), []*v1.Workload{w, waiting}, map[string]string{
-		w.Name:       "In queue - waiting",
-		waiting.Name: "In queue - waiting for earlier or higher priority workloads",
+	r.updateUnScheduled(context.Background(), []*v1.Workload{w, waiting}, map[string]queueWait{
+		w.Name:       {message: "In queue - waiting"},
+		waiting.Name: {message: "In queue - waiting for earlier or higher priority workloads"},
 	}, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-q"}})
 	err := base.Get(context.Background(), client.ObjectKeyFromObject(w), &v1.Workload{})
 	assert.Assert(t, apierrors.IsNotFound(err))
@@ -703,7 +811,7 @@ func TestWriteQueueStatusGetFailureRequeues(t *testing.T) {
 		}),
 		KeyedController: testSchedulerQueue(t),
 	}
-	r.updateUnScheduled(context.Background(), []*v1.Workload{w}, map[string]string{w.Name: "In queue - waiting"}, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-q"}, Spec: v1.WorkspaceSpec{Cluster: "cluster-1"}})
+	r.updateUnScheduled(context.Background(), []*v1.Workload{w}, map[string]queueWait{w.Name: {message: "In queue - waiting"}}, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-q"}, Spec: v1.WorkspaceSpec{Cluster: "cluster-1"}})
 	stored := &v1.Workload{}
 	assert.NilError(t, base.Get(context.Background(), client.ObjectKeyFromObject(w), stored))
 	assert.Equal(t, stored.Status.QueuePosition, 0)
@@ -726,7 +834,7 @@ func TestWriteQueueStatusSecondPatchErrorRequeues(t *testing.T) {
 		}}),
 		KeyedController: testSchedulerQueue(t),
 	}
-	r.updateUnScheduled(context.Background(), []*v1.Workload{w}, map[string]string{w.Name: "In queue - waiting"}, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-q"}, Spec: v1.WorkspaceSpec{Cluster: "cluster-1"}})
+	r.updateUnScheduled(context.Background(), []*v1.Workload{w}, map[string]queueWait{w.Name: {message: "In queue - waiting"}}, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-q"}, Spec: v1.WorkspaceSpec{Cluster: "cluster-1"}})
 	assert.Equal(t, patches, 2)
 	stored := &v1.Workload{}
 	assert.NilError(t, base.Get(context.Background(), client.ObjectKeyFromObject(w), stored))
@@ -743,8 +851,8 @@ func TestWriteQueueStatusReloadAlreadyCurrent(t *testing.T) {
 	r := &SchedulerReconciler{Client: base}
 	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-q"}}
 	reason := "In queue - waiting for earlier or higher priority workloads"
-	r.updateUnScheduled(context.Background(), []*v1.Workload{w}, map[string]string{w.Name: reason}, ws)
-	r.updateUnScheduled(context.Background(), []*v1.Workload{stale}, map[string]string{w.Name: reason}, ws)
+	r.updateUnScheduled(context.Background(), []*v1.Workload{w}, map[string]queueWait{w.Name: {message: reason}}, ws)
+	r.updateUnScheduled(context.Background(), []*v1.Workload{stale}, map[string]queueWait{w.Name: {message: reason}}, ws)
 	stored := &v1.Workload{}
 	assert.NilError(t, base.Get(context.Background(), client.ObjectKeyFromObject(w), stored))
 	assert.Equal(t, stored.Status.QueuePosition, 1)
@@ -767,7 +875,7 @@ func TestUpdateUnScheduledWritesAdminScheduling(t *testing.T) {
 	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-q"}}
 
 	r.updateUnScheduled(context.Background(), []*v1.Workload{w},
-		map[string]string{w.Name: "In queue - waiting for external capacity"}, ws)
+		map[string]queueWait{w.Name: {message: "In queue - waiting for external capacity"}}, ws)
 	stored := &v1.Workload{}
 	assert.NilError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(w), stored))
 	assert.Equal(t, stored.Status.Message, "In queue - waiting for external capacity")
@@ -783,7 +891,7 @@ func TestUpdateUnScheduledWritesAdminScheduling(t *testing.T) {
 
 	// Idempotent: same inputs must not invent a second AdminScheduling entry.
 	r.updateUnScheduled(context.Background(), []*v1.Workload{stored},
-		map[string]string{w.Name: "In queue - waiting for external capacity"}, ws)
+		map[string]queueWait{w.Name: {message: "In queue - waiting for external capacity"}}, ws)
 	assert.NilError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(w), stored))
 	count := 0
 	for _, c := range stored.Status.Conditions {
@@ -803,10 +911,10 @@ func TestCanScheduleWorkloadEnoughQuota(t *testing.T) {
 	request := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
 	left := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10")}
 
-	ok, reason, err := r.canScheduleWorkload(context.Background(), w, ws, nil, request, left)
+	ok, wait, err := r.canScheduleWorkload(context.Background(), w, ws, nil, request, left)
 	assert.NilError(t, err)
 	assert.Equal(t, ok, true)
-	assert.Equal(t, reason, "")
+	assert.Equal(t, wait, queueWait{})
 }
 
 func TestCanScheduleWorkloadInsufficientNoPreempt(t *testing.T) {
@@ -818,8 +926,70 @@ func TestCanScheduleWorkloadInsufficientNoPreempt(t *testing.T) {
 	request := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("20")}
 	left := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}
 
-	ok, reason, err := r.canScheduleWorkload(context.Background(), w, ws, nil, request, left)
+	ok, wait, err := r.canScheduleWorkload(context.Background(), w, ws, nil, request, left)
 	assert.NilError(t, err)
 	assert.Equal(t, ok, false)
-	assert.Assert(t, reason != "")
+	assert.Assert(t, wait.message != "")
+	assert.Equal(t, wait.reason, jmmetrics.QueueReasonInsufficientResources)
+}
+
+// Each wait canScheduleWorkload decides carries its queue reason next to its message.
+func TestCanScheduleWorkloadQueueReason(t *testing.T) {
+	source := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "workload-source"}}
+	source.Status.Phase = v1.WorkloadRunning
+	dependency := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "workload-dependency"}}
+	dependency.Status.Phase = v1.WorkloadRunning
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithStatusSubresource(&v1.Workload{}).
+		WithObjects(source, dependency).Build()
+	r := &SchedulerReconciler{Client: cl}
+	enough := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}
+
+	sourceWs := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "workspace-a"}}
+	v1.SetLabel(sourceWs, v1.SourceWorkloadIdLabel, source.Name)
+	cron := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "workload-cron"}}
+	cron.Spec.CronJobs = []v1.CronJob{{Schedule: futureSchedule(), Action: v1.CronStart}}
+	dependent := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "workload-dependent"}}
+	dependent.Spec.Dependencies = []string{dependency.Name}
+	externalWs := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "workspace-b",
+		Labels: map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}}}
+	externalWs.Status.TotalResources = enough
+	plainWs := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "workspace-c"}}
+
+	cases := []struct {
+		name      string
+		workload  *v1.Workload
+		workspace *v1.Workspace
+		request   corev1.ResourceList
+		want      queueWait
+	}{
+		{"source workload", schedWorkload("workload-1"), sourceWs, enough,
+			queueWait{message: SourceWorkloadReason, reason: jmmetrics.QueueReasonSourceWorkload}},
+		{"cron start", cron, plainWs, enough,
+			queueWait{message: CronjobReason, reason: jmmetrics.QueueReasonScheduledStart}},
+		{"dependency", dependent, plainWs, enough,
+			queueWait{message: DependencyReason, reason: jmmetrics.QueueReasonDependency}},
+		{"budget missing", schedWorkload("workload-2"), externalWs,
+			corev1.ResourceList{common.AmdGpu: resource.MustParse("1")},
+			queueWait{message: ExternalBudgetMissingReason + " - gpu", reason: jmmetrics.QueueReasonExternalBudgetMissing}},
+	}
+	for _, c := range cases {
+		ok, wait, err := r.canScheduleWorkload(context.Background(), c.workload, c.workspace, nil, c.request, enough)
+		assert.NilError(t, err, c.name)
+		assert.Equal(t, ok, false, c.name)
+		assert.Equal(t, wait, c.want, c.name)
+	}
+}
+
+// A failed external exchange with no wait of its own waits for external capacity.
+func TestExternalOutcomeErrorWaitsForCapacity(t *testing.T) {
+	r := &SchedulerReconciler{KeyedController: testSchedulerQueue(t)}
+	w := schedWorkload("workload-1")
+	ok, wait, err := r.externalOutcome(w, false, queueWait{}, errors.New("connection refused"))
+	assert.NilError(t, err)
+	assert.Equal(t, ok, false)
+	assert.Equal(t, wait, queueWait{message: ExternalUnavailableReason, reason: jmmetrics.QueueReasonExternalCapacity})
+
+	given := queueWait{message: ExternalUnsupportedReason}
+	_, wait, _ = r.externalOutcome(w, false, given, errors.New("bad template"))
+	assert.Equal(t, wait, given)
 }

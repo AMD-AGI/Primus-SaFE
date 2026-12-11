@@ -26,7 +26,59 @@ const (
 	ReasonDependency   = "dependency"
 	ReasonCronjob      = "cronjob"
 	ReasonSource       = "source"
+	// ReasonUserQuota: the ceiling of the user or of one of the user's teams holds the
+	// workload, or could not be checked.
+	ReasonUserQuota = "user_quota"
 )
+
+// Queue reasons: why a workload waits in the scheduling queue, set by the scheduler where
+// it decides the wait, next to the message it shows. They are the values of the reason
+// label of safe_scheduler_queued_workloads and the stageReason of an external workload
+// whose stage is queued, so they are CamelCase tokens as the other waiting reasons in
+// stageReason. The set is fixed: a wait the scheduler gives no reason for is
+// QueueReasonOther.
+const (
+	// QueueReasonUserQuota: the ceiling of the user, or the total of one of the user's
+	// teams, cannot take the request.
+	QueueReasonUserQuota = "UserQuota"
+	// QueueReasonUserQuotaCheckFailed: the ceilings of the user could not be checked.
+	QueueReasonUserQuotaCheckFailed = "UserQuotaCheckFailed"
+	// QueueReasonInsufficientResources: the workspace has not enough resources left.
+	QueueReasonInsufficientResources = "InsufficientResources"
+	// QueueReasonExternalBudgetMissing: the request names a resource the budget of an
+	// external workspace does not list.
+	QueueReasonExternalBudgetMissing = "ExternalBudgetMissing"
+	// QueueReasonQueuedBehind: no reason of its own, the workload waits behind earlier or
+	// higher priority workloads.
+	QueueReasonQueuedBehind = "QueuedBehind"
+	// QueueReasonDependency: a workload it depends on has not completed.
+	QueueReasonDependency = "Dependency"
+	// QueueReasonScheduledStart: the start time of its cron schedule has not come.
+	QueueReasonScheduledStart = "ScheduledStart"
+	// QueueReasonSourceWorkload: the source workload of the workspace is still running.
+	QueueReasonSourceWorkload = "SourceWorkload"
+	// QueueReasonExternalCapacity: the workload waits for external capacity.
+	QueueReasonExternalCapacity = "ExternalCapacity"
+	// QueueReasonOther: any other wait.
+	QueueReasonOther = "Other"
+)
+
+// QueueReasons lists every queue reason.
+var QueueReasons = []string{
+	QueueReasonUserQuota, QueueReasonUserQuotaCheckFailed, QueueReasonInsufficientResources,
+	QueueReasonExternalBudgetMissing, QueueReasonQueuedBehind, QueueReasonDependency,
+	QueueReasonScheduledStart, QueueReasonSourceWorkload, QueueReasonExternalCapacity,
+	QueueReasonOther,
+}
+
+// QueueReasonLabel returns reason when it is a queue reason, and QueueReasonOther for any
+// other value, an empty one included.
+func QueueReasonLabel(reason string) string {
+	if contains(QueueReasons, reason) {
+		return reason
+	}
+	return QueueReasonOther
+}
 
 var (
 	// ScheduleCycleDuration measures one full scheduleWorkloads cycle.
@@ -53,6 +105,13 @@ var (
 		Name: "safe_scheduler_queue_depth",
 		Help: "Number of workloads waiting in the scheduling queue, by workspace.",
 	}, []string{"workspace"})
+
+	// SchedulerQueuedWorkloads reports the queued workloads of a workspace by queue
+	// reason; summed over reason it equals SchedulerQueueDepth.
+	SchedulerQueuedWorkloads = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_scheduler_queued_workloads",
+		Help: "Number of workloads waiting in the scheduling queue, by workspace and queue reason.",
+	}, []string{"workspace", "reason"})
 
 	// SchedulerPreemptionsTotal counts preemptions performed to free resources.
 	SchedulerPreemptionsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -472,6 +531,30 @@ func contains(values []string, v string) bool {
 	return false
 }
 
+// SetSchedulerQueue records the workloads waiting in the scheduling queue of a workspace,
+// counted by queue reason. Every queue reason is set, to zero when no workload has it, so
+// a reason that cleared does not keep its last value. A key outside QueueReasons counts
+// as QueueReasonOther.
+func SetSchedulerQueue(workspace string, queued map[string]int) {
+	byReason := make(map[string]int, len(QueueReasons))
+	depth := 0
+	for reason, n := range queued {
+		byReason[QueueReasonLabel(reason)] += n
+		depth += n
+	}
+	for _, reason := range QueueReasons {
+		SchedulerQueuedWorkloads.WithLabelValues(workspace, reason).Set(float64(byReason[reason]))
+	}
+	SchedulerQueueDepth.WithLabelValues(workspace).Set(float64(depth))
+}
+
+// DeleteSchedulerWorkspaceSeries removes the scheduling queue series of a workspace that
+// no longer exists.
+func DeleteSchedulerWorkspaceSeries(workspace string) {
+	SchedulerQueueDepth.DeleteLabelValues(workspace)
+	SchedulerQueuedWorkloads.DeletePartialMatch(prometheus.Labels{"workspace": workspace})
+}
+
 // DeleteExternalWorkspaceSeries removes the series of a workspace that is no
 // longer external on the cluster: those of the reconciliation, and its
 // disruption counts.
@@ -735,6 +818,7 @@ func init() {
 		SchedulerUnschedulableTotal,
 		SchedulerScheduledTotal,
 		SchedulerQueueDepth,
+		SchedulerQueuedWorkloads,
 		SchedulerPreemptionsTotal,
 		DispatchTotal,
 		DispatchDuration,

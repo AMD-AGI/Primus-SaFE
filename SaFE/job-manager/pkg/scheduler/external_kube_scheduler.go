@@ -55,10 +55,10 @@ var (
 // immediately, and unschedulable pods trigger scale-up. An RDMA PyTorch gang still
 // waits for a ProvisioningRequest before the Job is created (see ensureExternalProvisioning).
 func (r *SchedulerReconciler) admitExternalViaScheduler(ctx context.Context,
-	workload *v1.Workload, workspace *v1.Workspace) (bool, string, error) {
+	workload *v1.Workload, workspace *v1.Workspace) (bool, queueWait, error) {
 	state, err := r.ensureExternalSchedulerState(ctx, workload)
 	if err != nil {
-		return false, "", err
+		return false, queueWait{}, err
 	}
 	if commonworkload.IsExternalRDMAGang(workload) {
 		return r.ensureExternalProvisioning(ctx, workload, workspace, state)
@@ -66,7 +66,7 @@ func (r *SchedulerReconciler) admitExternalViaScheduler(ctx context.Context,
 	klog.V(2).InfoS("admitted external workload via kube-scheduler path",
 		"workload", workload.Name, "workspace", workspace.Name,
 		"generation", state.DispatchGeneration)
-	return true, "", nil
+	return true, queueWait{}, nil
 }
 
 // ensureExternalSchedulerState persists PlacementMode=kube-scheduler and a dispatch
@@ -136,14 +136,14 @@ func leaveExternalQueue(workload *v1.Workload, current, state *v1.WorkloadExtern
 // Provisioned=True. Failed is terminal; BookingExpired/CapacityRevoked rebuild a new attempt.
 func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	workload *v1.Workload, workspace *v1.Workspace,
-	state *v1.WorkloadExternalExecution) (bool, string, error) {
+	state *v1.WorkloadExternalExecution) (bool, queueWait, error) {
 	attempt := state.ProvisioningAttempt
 	if attempt < 1 {
 		attempt = 1
 	}
 	prName, nameErr := externalProvisioningRequestName(workload, state.DispatchGeneration, attempt)
 	if nameErr != nil {
-		return false, ExternalInvalidReason + " - " + nameErr.Error(), nil
+		return false, queueWait{message: ExternalInvalidReason + " - " + nameErr.Error()}, nil
 	}
 	ptName := externalPodTemplateName(workload, state.DispatchGeneration, attempt)
 	if state.ProvisioningRequest != prName || state.ProvisioningAttempt != attempt {
@@ -156,32 +156,32 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 		updated.ProvisioningRequest = prName
 		updated.ProvisioningAttempt = attempt
 		if err := r.patchExternalState(ctx, workload, updated); err != nil {
-			return false, "", err
+			return false, queueWait{}, err
 		}
 		state = updated
 	}
 
 	dyn, err := r.dataPlaneDynamic(workload)
 	if err != nil {
-		return false, "", err
+		return false, queueWait{}, err
 	}
 	ns := workspace.Name
 	count := externalGangMemberCount(workload)
 	template, err := buildGangPodTemplate(workload, ns, ptName, prName)
 	if err != nil {
-		return false, ExternalUnsupportedReason, err
+		return false, queueWait{message: ExternalUnsupportedReason}, err
 	}
 	if err = ensureUnstructured(ctx, dyn, podTemplateGVR, ns, template, workload.Name); err != nil {
-		return false, "", err
+		return false, queueWait{}, err
 	}
 	pr := buildProvisioningRequest(ns, prName, ptName, count, workload.Name, v1.GetUserAccount(workload))
 	if err = ensureUnstructured(ctx, dyn, provisioningRequestGVR, ns, pr, workload.Name); err != nil {
-		return false, "", err
+		return false, queueWait{}, err
 	}
 
 	got, err := dyn.Resource(provisioningRequestGVR).Namespace(ns).Get(ctx, prName, metav1.GetOptions{})
 	if err != nil {
-		return false, "", err
+		return false, queueWait{}, err
 	}
 	outcome := interpretProvisioningRequest(got)
 	if recordsCondition(outcome.condition, state.ProvisioningCondition) {
@@ -225,7 +225,7 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 			// condition forward and an admission ends the passes over the request, so an
 			// outcome acted on before its write would never be counted.
 			klog.ErrorS(patchErr, "failed to record PR condition", "workload", workload.Name)
-			return false, "", patchErr
+			return false, queueWait{}, patchErr
 		}
 	}
 
@@ -233,27 +233,27 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	case prAdmit:
 		klog.V(2).InfoS("external gang ProvisioningRequest is Provisioned",
 			"workload", workload.Name, "pr", prName)
-		return true, "", nil
+		return true, queueWait{}, nil
 	case prFail:
-		return false, outcome.reason, nil
+		return false, queueWait{message: outcome.reason}, nil
 	case prRebuild:
 		if err = deleteProvisioningObjects(ctx, dyn, ns, prName, ptName); err != nil {
-			return false, "", err
+			return false, queueWait{}, err
 		}
 		updated := state.DeepCopy()
 		updated.ProvisioningAttempt = attempt + 1
 		updated.ProvisioningRequest = ""
 		updated.ProvisioningCondition = earlierRequestCondition(outcome.condition)
 		if err = r.patchExternalState(ctx, workload, updated); err != nil {
-			return false, "", err
+			return false, queueWait{}, err
 		}
-		return false, ExternalPRExpiredReason, nil
+		return false, queueWait{message: ExternalPRExpiredReason, reason: jmmetrics.QueueReasonExternalCapacity}, nil
 	default:
 		reason := ExternalWaitingPRReason
 		if outcome.reason != "" {
 			reason = outcome.reason
 		}
-		return false, reason, nil
+		return false, queueWait{message: reason, reason: jmmetrics.QueueReasonExternalCapacity}, nil
 	}
 }
 

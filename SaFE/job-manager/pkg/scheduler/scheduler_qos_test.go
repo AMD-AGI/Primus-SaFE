@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -20,6 +23,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 )
 
 // qosWorkload returns a queued workload of one user that asks for gpus cards in workspace c1.
@@ -69,13 +73,89 @@ func TestUserQuotaCountsWorkloadsAdmittedThisPass(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, later).Build()
 	r := &SchedulerReconciler{Client: cl}
 
-	reason := r.userQuotaHold(context.Background(), older, []*v1.Workload{later})
+	reason := r.userQuotaHold(context.Background(), older, []*v1.Workload{later}).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("a workload admitted earlier in this pass must count, reason %q", reason)
 	}
-	reason = r.userQuotaHold(context.Background(), older, []*v1.Workload{qosWorkload("bob-job", "bob", "8")})
+	reason = r.userQuotaHold(context.Background(), older, []*v1.Workload{qosWorkload("bob-job", "bob", "8")}).message
 	if reason != "" {
 		t.Fatalf("a later pending workload and another user's admission do not count, reason %q", reason)
+	}
+}
+
+// A held ceiling and a failed check carry their own queue reasons; a workload that fits
+// gets an empty wait.
+func TestUserQuotaHoldQueueReason(t *testing.T) {
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	running := qosWorkload("workload-1", "user-a", "8")
+	held := qosWorkload("workload-2", "user-a", "8")
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, running, held).Build()
+	r := &SchedulerReconciler{Client: cl}
+	wait := r.userQuotaHold(context.Background(), held, []*v1.Workload{running})
+	if !strings.HasPrefix(wait.message, commonqos.UserQuotaReasonPrefix) || wait.reason != jmmetrics.QueueReasonUserQuota {
+		t.Fatalf("held: %+v", wait)
+	}
+	if wait = r.userQuotaHold(context.Background(), qosWorkload("workload-4", "user-c", "1"), nil); wait != (queueWait{}) {
+		t.Fatalf("fits: %+v", wait)
+	}
+
+	bad := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{CPU: "abc"}},
+	}
+	w := qosWorkload("workload-3", "user-b", "1")
+	r = &SchedulerReconciler{Client: ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(bad, w).Build()}
+	wait = r.userQuotaHold(context.Background(), w, nil)
+	if !strings.HasPrefix(wait.message, commonqos.UserQuotaCheckFailedPrefix) ||
+		wait.reason != jmmetrics.QueueReasonUserQuotaCheckFailed {
+		t.Fatalf("failed check: %+v", wait)
+	}
+}
+
+// A held ceiling is counted under its own unschedulable reason, apart from a short
+// workspace budget.
+func TestUserQuotaHoldCountedApartFromInsufficient(t *testing.T) {
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	running := qosWorkload("workload-1", "user-a", "8")
+	held := qosWorkload("workload-2", "user-a", "8")
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, running, held).Build()
+	r := &SchedulerReconciler{Client: cl}
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "c1"}}
+	count := func(reason string) float64 {
+		return testutil.ToFloat64(jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(reason))
+	}
+	quota, insufficient := count(jmmetrics.ReasonUserQuota), count(jmmetrics.ReasonInsufficient)
+
+	ok, wait, err := r.canScheduleWorkload(context.Background(), held, ws, []*v1.Workload{running},
+		corev1.ResourceList{}, corev1.ResourceList{})
+	if err != nil || ok || wait.reason != jmmetrics.QueueReasonUserQuota {
+		t.Fatalf("ok=%v wait=%+v err=%v, want held by the ceiling", ok, wait, err)
+	}
+	if got := count(jmmetrics.ReasonUserQuota); got != quota+1 {
+		t.Fatalf("user_quota = %v, want %v", got, quota+1)
+	}
+	if got := count(jmmetrics.ReasonInsufficient); got != insufficient {
+		t.Fatalf("insufficient = %v, want %v", got, insufficient)
+	}
+
+	short := qosWorkload("workload-3", "user-b", "8")
+	ok, _, err = r.canScheduleWorkload(context.Background(), short, ws, nil,
+		corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+		corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")})
+	if err != nil || ok {
+		t.Fatalf("ok=%v err=%v, want a short budget", ok, err)
+	}
+	if got := count(jmmetrics.ReasonInsufficient); got != insufficient+1 {
+		t.Fatalf("insufficient = %v, want %v", got, insufficient+1)
+	}
+	if got := count(jmmetrics.ReasonUserQuota); got != quota+1 {
+		t.Fatalf("user_quota after a short budget = %v, want %v", got, quota+1)
 	}
 }
 
@@ -88,7 +168,7 @@ func TestUserQuotaErrorHoldsOnlyThatWorkload(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, w).Build()
 	r := &SchedulerReconciler{Client: cl}
 
-	reason := r.userQuotaHold(context.Background(), w, nil)
+	reason := r.userQuotaHold(context.Background(), w, nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaCheckFailedPrefix) {
 		t.Fatalf("a bad qos value holds this workload with a reason, got %q", reason)
 	}
@@ -109,11 +189,11 @@ func TestUserQuotaCountsOlderPendingWork(t *testing.T) {
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 
-	reason := r.userQuotaHold(ctx, newer, nil)
+	reason := r.userQuotaHold(ctx, newer, nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("an older pending workload must count, reason %q", reason)
 	}
-	if reason := r.userQuotaHold(ctx, older, nil); reason != "" {
+	if reason := r.userQuotaHold(ctx, older, nil).message; reason != "" {
 		t.Fatalf("a newer pending workload must not block the older one, reason %q", reason)
 	}
 }
@@ -131,7 +211,7 @@ func TestUserQuotaSkipsQueuedWorkAboveTheCeiling(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, newer).Build()
 	r := &SchedulerReconciler{Client: cl}
 
-	if reason := r.userQuotaHold(context.Background(), newer, nil); reason != "" {
+	if reason := r.userQuotaHold(context.Background(), newer, nil).message; reason != "" {
 		t.Fatalf("a queued workload above the ceiling by itself must not count, reason %q", reason)
 	}
 }
@@ -150,7 +230,7 @@ func TestUserQuotaCountsAnOlderCron(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, cron, later).Build()
 	r := &SchedulerReconciler{Client: cl}
 
-	reason := r.userQuotaHold(context.Background(), later, nil)
+	reason := r.userQuotaHold(context.Background(), later, nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("an older cron workload counts toward the ceiling, reason %q", reason)
 	}
@@ -171,10 +251,10 @@ func TestUserQuotaSameTimeKeepsHigherPriorityThenName(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, high, low).Build()
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
-	if reason := r.userQuotaHold(ctx, high, nil); reason != "" {
+	if reason := r.userQuotaHold(ctx, high, nil).message; reason != "" {
 		t.Fatalf("the higher priority keeps the quota, reason %q", reason)
 	}
-	reason := r.userQuotaHold(ctx, low, nil)
+	reason := r.userQuotaHold(ctx, low, nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("the lower priority waits, reason %q", reason)
 	}
@@ -187,10 +267,10 @@ func TestUserQuotaSameTimeKeepsHigherPriorityThenName(t *testing.T) {
 	right.Spec.Priority = 5
 	cl = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, left, right).Build()
 	r = &SchedulerReconciler{Client: cl}
-	if reason := r.userQuotaHold(ctx, left, nil); reason != "" {
+	if reason := r.userQuotaHold(ctx, left, nil).message; reason != "" {
 		t.Fatalf("the earlier name keeps the quota, reason %q", reason)
 	}
-	reason = r.userQuotaHold(ctx, right, nil)
+	reason = r.userQuotaHold(ctx, right, nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("the later name waits, reason %q", reason)
 	}
@@ -210,7 +290,7 @@ func TestUserQuotaCountsScheduledWorkRegardlessOfOrder(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, running).Build()
 	r := &SchedulerReconciler{Client: cl}
 
-	reason := r.userQuotaHold(context.Background(), older, nil)
+	reason := r.userQuotaHold(context.Background(), older, nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("a running workload counts even when it is newer, reason %q", reason)
 	}
@@ -239,11 +319,11 @@ func TestUserQuotaCountsBookedWorkRegardlessOfOrder(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, booked).Build()
 	r := &SchedulerReconciler{Client: cl}
 
-	reason := r.userQuotaHold(context.Background(), older, nil)
+	reason := r.userQuotaHold(context.Background(), older, nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("a newer queued workload that holds a booking counts, reason %q", reason)
 	}
-	if reason := r.userQuotaHold(context.Background(), booked, nil); reason != "" {
+	if reason := r.userQuotaHold(context.Background(), booked, nil).message; reason != "" {
 		t.Fatalf("a booked workload is not held by older queued work without a booking, reason %q", reason)
 	}
 }
@@ -262,10 +342,10 @@ func TestUserQuotaAdmitsTheEarlierOfTwoBookedWorkloads(t *testing.T) {
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 
-	if reason := r.userQuotaHold(ctx, a, nil); reason != "" {
+	if reason := r.userQuotaHold(ctx, a, nil).message; reason != "" {
 		t.Fatalf("the earlier booked workload starts, reason %q", reason)
 	}
-	reason := r.userQuotaHold(ctx, b, nil)
+	reason := r.userQuotaHold(ctx, b, nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("the later booked workload waits, reason %q", reason)
 	}
@@ -285,7 +365,7 @@ func TestUserQuotaCountsWorkRebuildingItsBooking(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, rebuilding, next).Build()
 	r := &SchedulerReconciler{Client: cl}
 
-	reason := r.userQuotaHold(context.Background(), next, nil)
+	reason := r.userQuotaHold(context.Background(), next, nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("a workload rebuilding its booking still holds it, reason %q", reason)
 	}
@@ -304,7 +384,7 @@ func TestUserQuotaCountsEndedWorkUntilItsBookingIsReleased(t *testing.T) {
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 
-	reason := r.userQuotaHold(ctx, next, nil)
+	reason := r.userQuotaHold(ctx, next, nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("an ended workload counts while its booking is held, reason %q", reason)
 	}
@@ -312,7 +392,7 @@ func TestUserQuotaCountsEndedWorkUntilItsBookingIsReleased(t *testing.T) {
 	if err := cl.Update(ctx, ended); err != nil {
 		t.Fatal(err)
 	}
-	if reason := r.userQuotaHold(ctx, next, nil); reason != "" {
+	if reason := r.userQuotaHold(ctx, next, nil).message; reason != "" {
 		t.Fatalf("an ended workload leaves the quota once its booking is released, reason %q", reason)
 	}
 }
@@ -335,7 +415,7 @@ func TestConcurrentQuotaChecksAdmitTheEarlierWorkload(t *testing.T) {
 		go func(i int, w *v1.Workload) {
 			defer wg.Done()
 			<-start
-			reasons[i] = r.userQuotaHold(context.Background(), w, nil)
+			reasons[i] = r.userQuotaHold(context.Background(), w, nil).message
 		}(i, w)
 	}
 	close(start)
@@ -362,13 +442,13 @@ func TestUserQuotaDropsWhenWorkloadIsGone(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, newer).Build()
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
-	if reason := r.userQuotaHold(ctx, newer, nil); !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+	if reason := r.userQuotaHold(ctx, newer, nil).message; !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("the older workload holds the quota, reason %q", reason)
 	}
 	if err := cl.Delete(ctx, older); err != nil {
 		t.Fatal(err)
 	}
-	if reason := r.userQuotaHold(ctx, newer, nil); reason != "" {
+	if reason := r.userQuotaHold(ctx, newer, nil).message; reason != "" {
 		t.Fatalf("a deleted workload must leave the quota, reason %q", reason)
 	}
 }
@@ -378,11 +458,11 @@ func TestUserQuotaHoldEdges(t *testing.T) {
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 	plain := qosWorkload("plain", "alice", "1")
-	if reason := r.userQuotaHold(ctx, plain, nil); reason != "" {
+	if reason := r.userQuotaHold(ctx, plain, nil).message; reason != "" {
 		t.Fatalf("no qos means no ceiling, reason %q", reason)
 	}
 	plain.Labels[v1.UserIdLabel] = ""
-	if reason := r.userQuotaHold(ctx, plain, nil); reason != "" {
+	if reason := r.userQuotaHold(ctx, plain, nil).message; reason != "" {
 		t.Fatalf("a workload without a user is not counted, reason %q", reason)
 	}
 	bad := &v1.Qos{
@@ -391,7 +471,7 @@ func TestUserQuotaHoldEdges(t *testing.T) {
 	}
 	cl = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(bad, qosWorkload("w", "alice", "1")).Build()
 	r = &SchedulerReconciler{Client: cl}
-	reason := r.userQuotaHold(ctx, qosWorkload("w", "alice", "1"), nil)
+	reason := r.userQuotaHold(ctx, qosWorkload("w", "alice", "1"), nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaCheckFailedPrefix) {
 		t.Fatalf("a bad ceiling holds the workload, reason %q", reason)
 	}
@@ -414,12 +494,12 @@ func TestUserQuotaIgnoresAnotherWorkspace(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, otherQos, running, other).Build()
 	r := &SchedulerReconciler{Client: cl}
 
-	if reason := r.userQuotaHold(context.Background(), other, nil); reason != "" {
+	if reason := r.userQuotaHold(context.Background(), other, nil).message; reason != "" {
 		t.Fatalf("usage in another workspace does not count, reason %q", reason)
 	}
 	same := qosWorkload("same", "alice", "1")
 	same.Labels[v1.WorkspaceIdLabel] = "ws1"
-	if reason := r.userQuotaHold(context.Background(), same, nil); !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+	if reason := r.userQuotaHold(context.Background(), same, nil).message; !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("the same workspace counts, reason %q", reason)
 	}
 }
@@ -463,13 +543,13 @@ func TestTeamQuotaCountsAllMembers(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(objects...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
-	reason := r.userQuotaHold(context.Background(), mine, nil)
+	reason := r.userQuotaHold(context.Background(), mine, nil).message
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) || !strings.Contains(reason, "team infra") {
 		t.Fatalf("a teammate's running work counts toward the team total, reason %q", reason)
 	}
 	small := qosWorkload("alice-small", "alice", "2")
 	small.CreationTimestamp = metav1.NewTime(mine.CreationTimestamp.Add(-time.Minute))
-	if reason = r.userQuotaHold(context.Background(), small, nil); reason != "" {
+	if reason = r.userQuotaHold(context.Background(), small, nil).message; reason != "" {
 		t.Fatalf("6 + 2 fits a total of 8 and another team's work does not count, reason %q", reason)
 	}
 }
@@ -491,7 +571,7 @@ func TestTeamQuotaYieldsToTheUsersOwnCeiling(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(objects...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
-	if reason := r.userQuotaHold(context.Background(), mine, nil); reason != "" {
+	if reason := r.userQuotaHold(context.Background(), mine, nil).message; reason != "" {
 		t.Fatalf("a user with an own ceiling is not held by the team total, reason %q", reason)
 	}
 }
@@ -515,7 +595,7 @@ func TestTeamQuotaSkipsQueuedWorkAboveItsOwnersCeiling(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(objects...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
-	if reason := r.userQuotaHold(context.Background(), mine, nil); reason != "" {
+	if reason := r.userQuotaHold(context.Background(), mine, nil).message; reason != "" {
 		t.Fatalf("a queued request above its owner's own ceiling can never start and must not count, reason %q", reason)
 	}
 }
