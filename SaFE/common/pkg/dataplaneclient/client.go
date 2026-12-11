@@ -37,6 +37,9 @@ const (
 	CallerHeader = "X-Dataplane-Caller"
 	// APIPrefix is the path of the version this client speaks.
 	APIPrefix = "/dataplane/v1"
+
+	// jsonContentType labels the bodies of the typed calls.
+	jsonContentType = "application/json"
 )
 
 // Callers dataplane-api labels by name; any other is counted as unknown.
@@ -97,6 +100,8 @@ type Error struct {
 	ServerTime time.Time
 	// RetryAfter is the wait the answer asks for, e.g. a 429's.
 	RetryAfter time.Duration
+	// Body is the answer's body as it came, for callers that pass dataplane-api's answers on.
+	Body []byte
 }
 
 func (e *Error) Error() string {
@@ -160,6 +165,51 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 			return fmt.Errorf("dataplaneclient: encode request: %w", err)
 		}
 	}
+	data, err := c.send(ctx, method, path, query, payload, jsonContentType)
+	if err != nil {
+		return err
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("dataplaneclient: decode %s %s: %w", method, path, err)
+	}
+	return nil
+}
+
+// Do sends method to path under APIPrefix with query and body as given, the body labelled
+// contentType when it is set, and returns the body of a success as it is. A failure is an *Error
+// as for the typed calls, with the answer's body in Body, and a failed attempt is retried the same
+// way. A path that is not a ValidPath is refused before anything is sent. It serves callers that
+// pass dataplane-api's answers on.
+func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body []byte,
+	contentType string) ([]byte, error) {
+	if !ValidPath(path) {
+		return nil, fmt.Errorf("dataplaneclient: invalid path %q", path)
+	}
+	return c.send(ctx, method, path, query, body, contentType)
+}
+
+// ValidPath reports whether path stays under APIPrefix: it starts with "/" and has no empty, "."
+// or ".." segment, which the request's path joining would otherwise resolve out of the service
+// proxy.
+func ValidPath(path string) bool {
+	if !strings.HasPrefix(path, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(path[1:], "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// send sends a request within the call's time, the client's timeout when ctx has no deadline, and
+// retries a retriable failure once after a backoff.
+func (c *Client) send(ctx context.Context, method, path string, query url.Values, payload []byte,
+	contentType string) ([]byte, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.opts.Timeout)
@@ -173,21 +223,12 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 		if attempt > 0 && !c.backoff(ctx) {
 			break
 		}
-		data, _, err = c.once(ctx, method, path, query, payload)
+		data, _, err = c.once(ctx, method, path, query, payload, contentType)
 		if !retriable(err) || ctx.Err() != nil {
 			break
 		}
 	}
-	if err != nil {
-		return err
-	}
-	if out == nil {
-		return nil
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("dataplaneclient: decode %s %s: %w", method, path, err)
-	}
-	return nil
+	return data, err
 }
 
 // retriable tells whether a failed attempt is retried: no answer at all, or a 502, 503 or 504 that
@@ -232,7 +273,8 @@ func (c *Client) backoff(ctx context.Context) bool {
 
 // once sends the request; status is 0 when no HTTP answer came back. client-go's own retries,
 // which would follow a 429's Retry-After, are off.
-func (c *Client) once(ctx context.Context, method, path string, query url.Values, payload []byte) ([]byte, int, error) {
+func (c *Client) once(ctx context.Context, method, path string, query url.Values, payload []byte,
+	contentType string) ([]byte, int, error) {
 	req := c.rest.Verb(method).
 		AbsPath("/api/v1/namespaces", c.opts.Namespace, "services", c.opts.Service, "proxy", APIPrefix, path).
 		SetHeader("Accept", "application/json").
@@ -246,7 +288,10 @@ func (c *Client) once(ctx context.Context, method, path string, query url.Values
 		}
 	}
 	if payload != nil {
-		req = req.SetHeader("Content-Type", "application/json").Body(payload)
+		if contentType != "" {
+			req = req.SetHeader("Content-Type", contentType)
+		}
+		req = req.Body(payload)
 	}
 	res := req.Do(ctx)
 	var status int
@@ -269,7 +314,7 @@ func (c *Client) once(ctx context.Context, method, path string, query url.Values
 
 // decodeError reads dataplane-api's error body, or else the kube-apiserver's Status.
 func decodeError(status int, data []byte, restErr error) error {
-	e := &Error{StatusCode: status}
+	e := &Error{StatusCode: status, Body: data}
 	var body errorBody
 	if json.Unmarshal(data, &body) == nil && body.Error.Code != "" {
 		e.Code, e.Message, e.Store, e.ServerTime = body.Error.Code, body.Error.Message, body.Error.Store, body.ServerTime
