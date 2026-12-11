@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
@@ -85,6 +86,9 @@ func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) adm
 				break
 			}
 		}
+		if err = validatePersonalWriter(p, req.UserInfo.Username); err != nil {
+			break
+		}
 		err = v.validate(ctx, p, old)
 	case admissionv1.Delete:
 		if err = v.decoder.DecodeRaw(req.OldObject, p); err != nil {
@@ -105,14 +109,15 @@ func (v *PolicyValidator) validate(ctx context.Context, p, old *v1.Policy) error
 	if old != nil && old.Spec.Rules.MaxRuntime != nil {
 		opts.MaxRuntime = true
 	}
-	if errs := commonpolicy.ValidatePolicy(p, opts); len(errs) > 0 {
+	errs := commonpolicy.ValidatePolicy(p, opts)
+	errs = append(errs, commonpolicy.LabelErrors(p)...)
+	if len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
 	}
 	referrers, err := v.referrers(ctx, p.Name)
 	if err != nil {
 		return err
 	}
-	var errs []error
 	for i := range referrers {
 		for _, place := range commonpolicy.Placements(&referrers[i], p.Name) {
 			errs = append(errs, commonpolicy.PlacementErrors(
@@ -120,10 +125,56 @@ func (v *PolicyValidator) validate(ctx context.Context, p, old *v1.Policy) error
 				p, place.Set, place.Level)...)
 		}
 	}
+	if p.IsTier() {
+		tierErrs, err := v.validateTier(ctx, p, referrers)
+		if err != nil {
+			return err
+		}
+		errs = append(errs, tierErrs...)
+	}
 	if len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
 	}
 	return nil
+}
+
+// validateTier checks that a shared tier's name is not taken by another tier offered in the same
+// cluster, and that no position binding the tier holds another tier.
+func (v *PolicyValidator) validateTier(ctx context.Context, p *v1.Policy, referrers []v1.PolicyConfig) ([]error, error) {
+	list := &v1.PolicyList{}
+	if err := liveReader(v.apiReader, v.Client).List(ctx, list); err != nil {
+		return nil, err
+	}
+	policies := make(map[string]*v1.Policy, len(list.Items)+1)
+	var errs []error
+	for i := range list.Items {
+		other := &list.Items[i]
+		policies[other.Name] = other
+		if commonpolicy.TierNameClash(p, other) {
+			errs = append(errs, fmt.Errorf("spec.tier.name: %s is already the name of tier %s in the same cluster",
+				p.Spec.Tier.Name, other.Name))
+		}
+	}
+	policies[p.Name] = p
+	lookup := func(name string) *v1.Policy { return policies[name] }
+	for i := range referrers {
+		for _, err := range commonpolicy.TierPositionErrors(&referrers[i], lookup) {
+			errs = append(errs, fmt.Errorf("PolicyConfig %s %v", referrers[i].Name, err))
+		}
+	}
+	return errs, nil
+}
+
+// platformUserPrefix is the user name prefix of the service accounts of the platform's namespace,
+// which the apiserver runs as.
+const platformUserPrefix = "system:serviceaccount:" + common.PrimusSafeNamespace + ":"
+
+// validatePersonalWriter refuses a personal policy written by anyone but the platform.
+func validatePersonalWriter(p *v1.Policy, username string) error {
+	if !p.IsPersonal() || strings.HasPrefix(username, platformUserPrefix) {
+		return nil
+	}
+	return commonerrors.NewForbidden(fmt.Sprintf("Policy %s: personal policies are written by the platform only", p.Name))
 }
 
 // validateDelete rejects deleting a policy that a config still binds.

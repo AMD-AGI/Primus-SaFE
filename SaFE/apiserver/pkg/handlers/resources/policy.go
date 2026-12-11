@@ -89,18 +89,35 @@ func (h *Handler) GetEffectivePolicy(c *gin.Context) {
 }
 
 func (h *Handler) listPolicy(c *gin.Context) (interface{}, error) {
-	if err := h.requireSystemAdminRead(c); err != nil {
+	filter, err := parsePolicyListFilter(c)
+	if err != nil {
 		return nil, err
 	}
+	if err = h.requireSystemAdminRead(c); err != nil && !h.grantableReader(c, filter) {
+		return nil, err
+	}
+	ctx := c.Request.Context()
 	list := &v1.PolicyList{}
-	if err := h.List(c.Request.Context(), list); err != nil {
+	if err = h.List(ctx, list); err != nil {
 		return nil, err
 	}
+	configs := &v1.PolicyConfigList{}
+	if err = h.List(ctx, configs); err != nil {
+		return nil, err
+	}
+	counts := referenceCounts(configs.Items)
 	items := make([]view.PolicyResponse, 0, len(list.Items))
 	for i := range list.Items {
-		items = append(items, view.NewPolicyResponse(&list.Items[i]))
+		p := &list.Items[i]
+		if !filter.matches(p) {
+			continue
+		}
+		item := view.NewPolicyResponse(p)
+		refs := counts[p.Name]
+		item.References = &refs
+		items = append(items, item)
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+	sortPolicies(items)
 	return &view.ListPolicyResponse{Items: items}, nil
 }
 
@@ -143,24 +160,52 @@ func (h *Handler) putPolicy(c *gin.Context) (interface{}, error) {
 	if _, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
 		return nil, err
 	}
+	if req.Tier != nil && req.Tier.Personal {
+		return nil, commonerrors.NewBadRequest("tier.personal: personal policies are written by the platform only")
+	}
+	ctx := c.Request.Context()
+	existing, err := h.findPolicy(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if existing.IsPersonal() {
+		return nil, commonerrors.NewBadRequest(fmt.Sprintf("Policy %s is a personal policy, written by the platform only", name))
+	}
 	p := &v1.Policy{
 		ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: req.ResourceVersion},
-		Spec:       v1.PolicySpec{WorkloadKinds: req.WorkloadKinds, Rules: req.Rules},
+		Spec: v1.PolicySpec{WorkloadKinds: req.WorkloadKinds, Rules: req.Rules,
+			Tier: req.Tier, Privilege: req.Privilege},
 	}
+	labels, annotations, err := policyMeta(existing, p, req)
+	if err != nil {
+		return nil, err
+	}
+	refs := 0
+	if existing != nil && req.ResourceVersion != "" {
+		if refs, err = h.checkExpectReferences(ctx, existing, p, req.ExpectReferences); err != nil {
+			return nil, err
+		}
+	}
+	p.Labels, p.Annotations = labels, annotations
 	var before *v1.PolicySpec
-	if err := h.putObject(c.Request.Context(), p, &v1.Policy{}, func(existing client.Object) {
+	if err = h.putObject(ctx, p, &v1.Policy{}, func(existing client.Object) {
 		before = existing.(*v1.Policy).Spec.DeepCopy()
 		p.ObjectMeta = existing.(*v1.Policy).ObjectMeta
 		p.ResourceVersion = req.ResourceVersion
+		p.Labels, p.Annotations = labels, annotations
 	}); err != nil {
 		return nil, err
 	}
-	action := auditCreatePolicy
+	kind, action, update, _ := policyAuditActions(p)
+	entry := policyAuditEntry{kind: kind, name: name, before: before, after: p.Spec}
 	if before != nil {
-		action = auditUpdatePolicy
+		action = update
+		if kind != auditKindPolicy {
+			entry.summary = fmt.Sprintf("references: %d", refs)
+		}
 	}
-	h.recordPolicyAudit(c, policyAuditEntry{action: action, kind: auditKindPolicy, name: name,
-		before: before, after: p.Spec})
+	entry.action = action
+	h.recordPolicyAudit(c, entry)
 	return view.NewPolicyResponse(p), nil
 }
 
@@ -175,8 +220,8 @@ func (h *Handler) deletePolicy(c *gin.Context) (interface{}, error) {
 	if err = h.Delete(c.Request.Context(), p); err != nil {
 		return nil, err
 	}
-	h.recordPolicyAudit(c, policyAuditEntry{action: auditDeletePolicy, kind: auditKindPolicy, name: p.Name,
-		before: p.Spec})
+	kind, _, _, action := policyAuditActions(p)
+	h.recordPolicyAudit(c, policyAuditEntry{action: action, kind: kind, name: p.Name, before: p.Spec})
 	return nil, nil
 }
 

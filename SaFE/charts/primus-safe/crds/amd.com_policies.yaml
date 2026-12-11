@@ -52,6 +52,16 @@ spec:
             type: object
           spec:
             properties:
+              privilege:
+                description: Set on a privilege.
+                properties:
+                  name:
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
               rules:
                 description: |-
                   PolicyRules is a set of rules. Each rule is evaluated on its own, and a policy that does not
@@ -159,6 +169,22 @@ spec:
                       workload's pods onto nodes of the workspace's node flavor.
                     type: integer
                 type: object
+              tier:
+                description: Set on a tier.
+                properties:
+                  name:
+                    description: The tier name. A personal policy holds the name of
+                      the tier it is based on, or "" for none.
+                    maxLength: 63
+                    type: string
+                  personal:
+                    description: |-
+                      Marks the personal policy of one user in one workspace. Only the platform writes it, and it
+                      may only be bound at allOf.users.
+                    type: boolean
+                required:
+                - name
+                type: object
               workloadKinds:
                 description: The workload kinds the rules apply to, e.g. PyTorchJob,
                   Sandbox. Empty means every kind.
@@ -170,6 +196,9 @@ spec:
             required:
             - rules
             type: object
+            x-kubernetes-validations:
+            - message: tier and privilege are mutually exclusive
+              rule: '!(has(self.tier) && has(self.privilege))'
         type: object
     served: true
     storage: true

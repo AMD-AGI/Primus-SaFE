@@ -239,3 +239,51 @@ func TestPolicyWebhooksReadLive(t *testing.T) {
 	assert.Assert(t, !resp.Allowed)
 	assert.Assert(t, strings.Contains(resp.Result.Message, "Policy going is being deleted and cannot be bound"))
 }
+
+func idleTier(name, tier, cluster string) *v1.Policy {
+	p := idlePolicy(name, "1h")
+	p.Spec.Tier = &v1.PolicyTier{Name: tier}
+	if cluster != "" {
+		p.Labels = map[string]string{v1.PolicyTierClusterLabel: cluster}
+	}
+	return p
+}
+
+// A tier name is unique among the tiers offered in a cluster, a position binds at most one tier, the labels
+// follow the spec, and only the platform writes a personal policy.
+func TestPolicyValidatorTiers(t *testing.T) {
+	bound := policyConfig(v1.PolicyTargetWorkspace, "ws",
+		&v1.PolicyBindings{Default: []string{"basic", "idle"}}, &v1.PolicyBindings{Default: []string{"idle"}})
+	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).
+		WithObjects(idleTier("basic", "Basic", "c1"), idlePolicy("idle", "1h"), bound).Build()
+	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
+
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, idleTier("basic-c2", "Basic", "c2"), nil))
+	assert.Assert(t, resp.Allowed, resp.Result)
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, idleTier("basic-all", "Basic", ""), nil))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.tier.name: Basic is already the name of tier basic"))
+
+	// idle is bound in oneOf and next to the tier basic, so it cannot become a tier.
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, idleTier("idle", "Other", ""), idlePolicy("idle", "1h")))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "Policy idle is a tier, which may only be bound in allOf"))
+	assert.Assert(t, strings.Contains(resp.Result.Message, "binds more than one tier (basic, idle)"))
+
+	mislabeled := idleTier("new", "New", "")
+	mislabeled.Labels = map[string]string{v1.PolicyTypeLabel: v1.PolicyTypePrivilege}
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, mislabeled, nil))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "does not match the spec"))
+
+	personal := idlePolicy("ws-alice", "1h")
+	personal.Spec.Tier = &v1.PolicyTier{Name: "Basic", Personal: true}
+	req := newRequest(t, admissionv1.Create, personal, nil)
+	req.UserInfo.Username = "kubernetes-admin"
+	resp = v.Handle(context.Background(), req)
+	assert.Assert(t, !resp.Allowed)
+	assert.Equal(t, resp.Result.Code, int32(http.StatusForbidden))
+	req.UserInfo.Username = "system:serviceaccount:primus-safe:primus-safe"
+	resp = v.Handle(context.Background(), req)
+	assert.Assert(t, resp.Allowed, resp.Result)
+}
