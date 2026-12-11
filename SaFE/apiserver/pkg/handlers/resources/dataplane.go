@@ -42,7 +42,8 @@ const maxDataplaneBody = 1 << 20
 
 var (
 	// dataplanePostPaths are the reads dataplane-api takes as POST.
-	dataplanePostPaths = regexp.MustCompile(`^/(logs/search|prometheus/api/v1/(query|query_range|series|labels))$`)
+	dataplanePostPaths = regexp.MustCompile(
+		`^/(logs/search|prometheus/api/v1/(query|query_range|series|labels|label/[a-zA-Z_][a-zA-Z0-9_]*/values))$`)
 	// dataplaneWorkloadList and dataplaneWorkloadGet are the answers whose workload stop is filled.
 	dataplaneWorkloadList = regexp.MustCompile(`^/workloads/?$`)
 	dataplaneWorkloadGet  = regexp.MustCompile(`^/workloads/[^/]+/?$`)
@@ -62,13 +63,11 @@ func (h *Handler) proxyDataplane(c *gin.Context) (interface{}, error) {
 		return nil, commonerrors.NewForbidden("only system administrators can read the data plane")
 	}
 	path := c.Param(dataplanePathParam)
+	if err := checkDataplaneRequest(c.Request.Method, path); err != nil {
+		return nil, err
+	}
 	var body []byte
-	switch c.Request.Method {
-	case http.MethodGet:
-	case http.MethodPost:
-		if !dataplanePostPaths.MatchString(path) {
-			return nil, commonerrors.NewBadRequest("POST is not allowed on " + path)
-		}
+	if c.Request.Method == http.MethodPost {
 		data, err := io.ReadAll(io.LimitReader(c.Request.Body, maxDataplaneBody+1))
 		if err != nil {
 			return nil, commonerrors.NewBadRequest("failed to read the request body")
@@ -77,8 +76,6 @@ func (h *Handler) proxyDataplane(c *gin.Context) (interface{}, error) {
 			return nil, commonerrors.NewBadRequest("the request body is too large")
 		}
 		body = data
-	default:
-		return nil, commonerrors.NewBadRequest(c.Request.Method + " is not allowed")
 	}
 
 	factory, err := commonutils.GetK8sClientFactory(h.clientManager, c.GetString(common.Name))
@@ -90,7 +87,7 @@ func (h *Handler) proxyDataplane(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := cli.Do(ctx, c.Request.Method, path, c.Request.URL.Query(), body)
+	data, err := cli.Do(ctx, c.Request.Method, path, c.Request.URL.Query(), body, c.GetHeader("Content-Type"))
 	if err != nil {
 		var dpErr *dataplaneclient.Error
 		if !errors.As(err, &dpErr) {
@@ -109,12 +106,35 @@ func (h *Handler) proxyDataplane(c *gin.Context) (interface{}, error) {
 	return data, nil
 }
 
-// dataplaneErrorBody sets the status of a failed dataplane-api call and returns its error body.
+// checkDataplaneRequest admits the reads passed to dataplane-api: a GET of a path that stays under
+// /dataplane/v1, or a POST of one of the reads dataplane-api takes as POST.
+func checkDataplaneRequest(method, path string) error {
+	if !dataplaneclient.ValidPath(path) {
+		return commonerrors.NewBadRequest("invalid data plane path " + strconv.Quote(path))
+	}
+	switch method {
+	case http.MethodGet:
+		return nil
+	case http.MethodPost:
+		if !dataplanePostPaths.MatchString(path) {
+			return commonerrors.NewBadRequest("POST is not allowed on " + path)
+		}
+		return nil
+	default:
+		return commonerrors.NewBadRequest(method + " is not allowed")
+	}
+}
+
+// dataplaneErrorBody sets the status of a failed dataplane-api call and returns its error body: the
+// answer's own body when it has one, such as a Prometheus error, else one in dataplane-api's form.
 func dataplaneErrorBody(c *gin.Context, e *dataplaneclient.Error) []byte {
 	if e.RetryAfter > 0 {
 		c.Header("Retry-After", strconv.Itoa(int(e.RetryAfter/time.Second)))
 	}
 	c.Status(e.StatusCode)
+	if len(e.Body) > 0 {
+		return e.Body
+	}
 	out := map[string]any{"error": map[string]string{"code": e.Code, "message": e.Message, "store": e.Store}}
 	if !e.ServerTime.IsZero() {
 		out["server_time"] = e.ServerTime
@@ -124,7 +144,9 @@ func dataplaneErrorBody(c *gin.Context, e *dataplaneclient.Error) []byte {
 }
 
 // fillDataplaneStops sets the null stop of each SaFE workload in a workload answer of dataplane-api
-// from the Workload's own record. The answer is returned unchanged when it cannot be read.
+// from the Workload's own record, when that record is of the same run: a resumed workload keeps its
+// id under a new uid, so a row whose safe_uid differs from the record's uid is left alone. The
+// answer is returned unchanged when it cannot be read.
 func (h *Handler) fillDataplaneStops(ctx context.Context, data []byte, list bool) []byte {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -145,8 +167,10 @@ func (h *Handler) fillDataplaneStops(ctx context.Context, data []byte, list bool
 		items = []map[string]any{answer}
 	}
 	var ids []string
+	seen := map[string]bool{}
 	for _, it := range items {
-		if id, _ := it["id"].(string); id != "" && it["stop"] == nil {
+		if id, _ := it["id"].(string); id != "" && it["stop"] == nil && !seen[id] {
+			seen[id] = true
 			ids = append(ids, id)
 		}
 	}
@@ -157,12 +181,21 @@ func (h *Handler) fillDataplaneStops(ctx context.Context, data []byte, list bool
 	if len(stops) == 0 {
 		return data
 	}
+	filled := false
 	for _, it := range items {
-		if id, _ := it["id"].(string); id != "" && it["stop"] == nil {
-			if stop, ok := stops[id]; ok {
-				it["stop"] = stop
-			}
+		id, _ := it["id"].(string)
+		if id == "" || it["stop"] != nil {
+			continue
 		}
+		rec, ok := stops[id]
+		if safeUID, _ := it["safe_uid"].(string); !ok || (safeUID != "" && safeUID != rec.uid) {
+			continue
+		}
+		it["stop"] = rec.stop
+		filled = true
+	}
+	if !filled {
+		return data
 	}
 	out, err := json.Marshal(answer)
 	if err != nil {
@@ -172,10 +205,16 @@ func (h *Handler) fillDataplaneStops(ctx context.Context, data []byte, list bool
 	return out
 }
 
+// recordedStop is the stop SaFE recorded for a workload and the uid of the run it was recorded on.
+type recordedStop struct {
+	uid  string
+	stop *dataplaneclient.Stop
+}
+
 // recordedStops returns the stop SaFE recorded for each workload id that has one: from the live
 // Workload, else from its database row, which outlives the Workload.
-func (h *Handler) recordedStops(ctx context.Context, ids []string) map[string]*dataplaneclient.Stop {
-	stops := make(map[string]*dataplaneclient.Stop, len(ids))
+func (h *Handler) recordedStops(ctx context.Context, ids []string) map[string]recordedStop {
+	stops := make(map[string]recordedStop, len(ids))
 	var gone []string
 	for _, id := range ids {
 		workload := &v1.Workload{}
@@ -183,7 +222,7 @@ func (h *Handler) recordedStops(ctx context.Context, ids []string) map[string]*d
 		switch {
 		case err == nil:
 			if stop := commonworkload.StopFromWorkload(workload); stop != nil {
-				stops[id] = stop
+				stops[id] = recordedStop{uid: string(workload.UID), stop: stop}
 			}
 		case apierrors.IsNotFound(err):
 			gone = append(gone, id)
@@ -203,7 +242,7 @@ func (h *Handler) recordedStops(ctx context.Context, ids []string) map[string]*d
 	}
 	for _, row := range rows {
 		if stop := stopFromDBWorkload(row); stop != nil {
-			stops[row.WorkloadId] = stop
+			stops[row.WorkloadId] = recordedStop{uid: dbutils.ParseNullString(row.WorkloadUId), stop: stop}
 		}
 	}
 	return stops

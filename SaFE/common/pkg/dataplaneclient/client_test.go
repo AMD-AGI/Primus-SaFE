@@ -8,6 +8,7 @@ package dataplaneclient
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -279,4 +280,45 @@ func TestWorkloadKeysStayOneSegment(t *testing.T) {
 		_, err = c.ListWorkloadInstances(context.Background(), key)
 		assert.Error(t, err, key)
 	}
+}
+
+func TestDoRefusesDotSegments(t *testing.T) {
+	var hits atomic.Int32
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		writeJSON(w, http.StatusOK, `{}`)
+	})
+	for _, p := range []string{"/../../../../../../../api/v1/secrets", "/workloads/..", "/./workloads", "workloads", ""} {
+		_, err := c.Do(context.Background(), http.MethodGet, p, nil, nil, "")
+		assert.Error(t, err, p)
+	}
+	assert.Zero(t, hits.Load())
+}
+
+func TestDoForwardsTheContentType(t *testing.T) {
+	var got *http.Request
+	var body []byte
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Clone(context.Background())
+		body, _ = io.ReadAll(r.Body)
+		writeJSON(w, http.StatusOK, `{"status":"success","data":[]}`)
+	})
+	_, err := c.Do(context.Background(), http.MethodPost, "/prometheus/api/v1/query", nil,
+		[]byte("query=up"), "application/x-www-form-urlencoded")
+	require.NoError(t, err)
+	assert.Equal(t, proxyPrefix+"/dataplane/v1/prometheus/api/v1/query", got.URL.Path)
+	assert.Equal(t, "application/x-www-form-urlencoded", got.Header.Get("Content-Type"))
+	assert.Equal(t, "query=up", string(body))
+}
+
+func TestErrorKeepsTheRawBody(t *testing.T) {
+	raw := `{"status":"error","errorType":"bad_data","error":"1:5: parse error: unexpected end of input"}`
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusUnprocessableEntity, raw)
+	})
+	_, err := c.Do(context.Background(), http.MethodGet, "/prometheus/api/v1/query", nil, nil, "")
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, http.StatusUnprocessableEntity, e.StatusCode)
+	assert.Equal(t, raw, string(e.Body))
 }
