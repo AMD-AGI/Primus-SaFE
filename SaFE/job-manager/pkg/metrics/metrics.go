@@ -227,7 +227,7 @@ var (
 	// ones hold budget while they wait for one.
 	ExternalBudgetGPU = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "safe_external_budget_gpu",
-		Help: "GPUs requested by the unfinished pods of an external workspace, by state (running/waiting).",
+		Help: "GPUs of an external workspace by state: hard is the limit of its budget quota, running and waiting are requested by its unfinished pods.",
 	}, []string{"cluster", "workspace", "state"})
 
 	// ExternalIdleNodes counts the virtual nodes of an external workspace that
