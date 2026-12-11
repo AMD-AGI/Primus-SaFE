@@ -6,6 +6,7 @@
 package scim
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -18,14 +19,15 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
-// createRequest is the SCIM User a create carries. preferredName and userType are extension attributes named as the
-// identity service sends them.
+// createRequest is the attributes of a SCIM User that a create stores. preferredName and userType are extension
+// attributes named as the identity service sends them. active is true unless the body says false.
 type createRequest struct {
 	ID            string `json:"id"`
 	UserName      string `json:"userName"`
 	DisplayName   string `json:"displayName"`
 	PreferredName string `json:"preferredName"`
 	UserType      string `json:"userType"`
+	Active        *bool  `json:"active"`
 	Emails        []struct {
 		Value   string `json:"value"`
 		Primary bool   `json:"primary"`
@@ -33,11 +35,12 @@ type createRequest struct {
 }
 
 // createUser creates the user record of an identity as its first sign-in would: the id, name, e-mail and preferred
-// name are recorded, and the admission webhook adds the base roles and labels. An id that exists already is 409 and
+// name are recorded, and the admission webhook adds the base roles and labels. Attributes of the SCIM User schema
+// that are not stored, such as schemas, externalId, name and meta, are ignored. An id that exists already is 409 and
 // the record is left as it is.
 func (s *server) createUser(c *gin.Context) {
 	var req createRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := json.NewDecoder(c.Request.Body).Decode(&req); err != nil {
 		writeError(c, http.StatusBadRequest, "the body is not valid JSON")
 		return
 	}
@@ -67,6 +70,9 @@ func (s *server) createUser(c *gin.Context) {
 		if value != "" {
 			user.Annotations[key] = value
 		}
+	}
+	if req.Active != nil && !*req.Active {
+		applyActive(user, false)
 	}
 	if err := s.h.Create(c.Request.Context(), user); err != nil {
 		if apierrors.IsAlreadyExists(err) {

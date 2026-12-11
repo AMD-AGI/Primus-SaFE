@@ -377,3 +377,30 @@ func TestUserMutateOnUpdateClearsRemovedImportantWorkspaces(t *testing.T) {
 	m.mutateOnUpdate(context.Background(), oldUser, user)
 	assert.DeepEqual(t, commonuser.GetImportantWorkspace(user), []string{"ws-b", "ws-team"})
 }
+
+// TestUserCreatedWithoutRolesIsAdmitted verifies that a record created with only its type and identity
+// annotations, as a SCIM create writes it, gets its labels and base roles and passes validation in external mode.
+func TestUserCreatedWithoutRolesIsAdmitted(t *testing.T) {
+	commonconfig.SetValue("auth.mode", "external")
+	t.Cleanup(func() { commonconfig.UnsetValue("auth.mode") })
+	scheme := newScheme(t)
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(defaultRole()).Build()
+	m := &UserMutator{Client: k8sClient}
+	v := &UserValidator{Client: k8sClient}
+	for _, userType := range []v1.UserType{v1.SSOUserType, v1.DefaultUserType} {
+		user := &v1.User{
+			ObjectMeta: metav1.ObjectMeta{Name: "u-" + string(userType), Annotations: map[string]string{
+				v1.UserNameAnnotation:  "Byron, Ada",
+				v1.UserEmailAnnotation: "ada.byron@example.com",
+			}},
+			Spec: v1.UserSpec{Type: userType},
+		}
+		m.mutateOnCreation(context.Background(), user)
+		assert.Equal(t, v1.GetLabel(user, v1.UserIdLabel), user.Name)
+		assert.Equal(t, v1.GetLabel(user, v1.UserTypeLabel), string(userType))
+		assert.Assert(t, v1.GetLabel(user, v1.UserEmailMd5Label) != "")
+		assert.Assert(t, v1.GetLabel(user, v1.UserNameMd5Label) != "")
+		assert.DeepEqual(t, user.Spec.Roles, []v1.UserRole{v1.DefaultRole})
+		assert.NilError(t, v.validateOnCreation(context.Background(), user))
+	}
+}
