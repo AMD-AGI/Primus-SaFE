@@ -23,12 +23,16 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 )
 
-const auditSetMemberPolicy = "set-member-policy"
+const (
+	auditSetMemberPolicy   = "set-member-policy"
+	auditSetWorkspaceTiers = "set-workspace-tiers"
+)
 
 // maxBatchMembers bounds the users of one batch.
 const maxBatchMembers = 200
@@ -308,15 +312,165 @@ func (h *Handler) listMemberPolicies(c *gin.Context) (interface{}, error) {
 		}
 	}
 	slices.Sort(users)
+	resp := s.workspaceView()
 	e := s.effective()
-	resp := &view.ListMemberPolicyResponse{Workspace: ws.Name, Items: []view.MemberPolicy{}}
-	if s.exists {
-		resp.Config, resp.ResourceVersion = s.config.Name, s.config.ResourceVersion
-	}
 	for _, u := range users {
 		resp.Items = append(resp.Items, s.memberView(e, u))
 	}
 	return resp, nil
+}
+
+// workspaceView returns what the workspace config binds at allOf.default and allOf.teams, without
+// members.
+func (s *memberPolicyState) workspaceView() *view.ListMemberPolicyResponse {
+	resp := &view.ListMemberPolicyResponse{Workspace: s.ws.Name, Cluster: s.ws.Spec.Cluster,
+		Teams: []view.WorkspaceTeamPolicy{}, QuotaFromPolicies: commonconfig.IsWorkloadPolicyQuotaEnable(),
+		Items: []view.MemberPolicy{}}
+	if s.exists {
+		resp.Config, resp.ResourceVersion = s.config.Name, s.config.ResourceVersion
+		resp.MigratedAt = v1.GetAnnotation(s.config, v1.PolicyMigratedAtAnnotation)
+	}
+	allOf := s.config.Spec.AllOf
+	if allOf == nil {
+		return resp
+	}
+	resp.DefaultTier = s.tierName(allOf.Default)
+	for _, team := range slices.Sorted(maps.Keys(allOf.Teams)) {
+		t := view.WorkspaceTeamPolicy{Team: team, Tier: s.tierName(allOf.Teams[team])}
+		for _, name := range allOf.Teams[team] {
+			p := s.policies[name]
+			switch {
+			case p != nil && p.IsTier():
+			case p != nil && p.Spec.Rules.TeamMaxResources != nil && t.Total == nil:
+				t.Total = p.Spec.Rules.TeamMaxResources.DeepCopy()
+			default:
+				t.Others = append(t.Others, name)
+			}
+		}
+		resp.Teams = append(resp.Teams, t)
+	}
+	return resp
+}
+
+// PutWorkspaceTiers handles PUT /workspaces/:name/tiers: the shared tiers bound at allOf.default
+// and allOf.teams. System administrators only.
+func (h *Handler) PutWorkspaceTiers(c *gin.Context) {
+	handle(c, h.putWorkspaceTiers)
+}
+
+// workspaceTiersAuditValue is what an audit records of the tiers of a workspace.
+type workspaceTiersAuditValue struct {
+	Default string            `json:"default,omitempty"`
+	Teams   map[string]string `json:"teams,omitempty"`
+}
+
+func (h *Handler) putWorkspaceTiers(c *gin.Context) (interface{}, error) {
+	if err := h.requireSystemAdmin(c); err != nil {
+		return nil, err
+	}
+	ctx := c.Request.Context()
+	ws, err := h.getAdminWorkspace(ctx, c.GetString(common.Name))
+	if err != nil {
+		return nil, err
+	}
+	req := &view.PutWorkspaceTiersRequest{}
+	if _, err = apiutils.ParseRequestBody(c.Request, req); err != nil {
+		return nil, err
+	}
+	s, err := h.loadMemberPolicyState(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	if req.ResourceVersion != "" && s.exists && s.config.ResourceVersion != req.ResourceVersion {
+		return nil, commonerrors.NewConflict(fmt.Sprintf("PolicyConfig %s changed since it was read; reload and retry",
+			s.config.Name))
+	}
+	cfg := s.config.DeepCopy()
+	if cfg.Spec.AllOf == nil {
+		cfg.Spec.AllOf = &v1.PolicyBindings{}
+	}
+	before := s.workspaceTiers(cfg.Spec.AllOf)
+	retier := func(names []string, tier string) ([]string, error) {
+		kept := slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+			p := s.policies[name]
+			return p != nil && p.IsTier()
+		})
+		if tier = strings.TrimSpace(tier); tier == "" {
+			return kept, nil
+		}
+		policies := s.sharedTierPolicies(tier)
+		if len(policies) == 0 {
+			return nil, commonerrors.NewBadRequest(fmt.Sprintf("no tier %s is offered in cluster %s", tier, ws.Spec.Cluster))
+		}
+		return append(policies, kept...), nil
+	}
+	if req.Default != nil {
+		if cfg.Spec.AllOf.Default, err = retier(cfg.Spec.AllOf.Default, *req.Default); err != nil {
+			return nil, err
+		}
+	}
+	for team, tier := range req.Teams {
+		if team = strings.TrimSpace(team); team == "" {
+			return nil, commonerrors.NewBadRequest("a team id is empty")
+		}
+		if cfg.Spec.AllOf.Teams == nil {
+			cfg.Spec.AllOf.Teams = map[string][]string{}
+		}
+		names, err := retier(cfg.Spec.AllOf.Teams[team], tier)
+		if err != nil {
+			return nil, err
+		}
+		if len(names) == 0 {
+			delete(cfg.Spec.AllOf.Teams, team)
+		} else {
+			cfg.Spec.AllOf.Teams[team] = names
+		}
+	}
+	if len(cfg.Spec.AllOf.Teams) == 0 {
+		cfg.Spec.AllOf.Teams = nil
+	}
+	if s.exists && equality.Semantic.DeepEqual(cfg.Spec, s.config.Spec) {
+		return s.workspaceView(), nil
+	}
+	if s.exists {
+		err = h.Update(ctx, cfg)
+	} else {
+		err = h.Create(ctx, cfg)
+	}
+	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+		return nil, commonerrors.NewConflict(fmt.Sprintf("PolicyConfig %s changed meanwhile; reload and retry", cfg.Name))
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.config, s.exists = cfg, true
+	after := s.workspaceTiers(cfg.Spec.AllOf)
+	var teams []string
+	for team := range req.Teams {
+		teams = append(teams, team)
+	}
+	slices.Sort(teams)
+	entry := policyAuditEntry{action: auditSetWorkspaceTiers, kind: auditKindWorkspace, name: ws.Name,
+		cluster: ws.Spec.Cluster, workspace: ws.Name, before: before, after: after}
+	if len(teams) == 1 && req.Default == nil {
+		entry.team = teams[0]
+	}
+	h.recordPolicyAudit(c, entry)
+	return s.workspaceView(), nil
+}
+
+// workspaceTiers returns the tiers bound at allOf.default and allOf.teams.
+func (s *memberPolicyState) workspaceTiers(allOf *v1.PolicyBindings) workspaceTiersAuditValue {
+	out := workspaceTiersAuditValue{Default: s.tierName(allOf.Default)}
+	for team, names := range allOf.Teams {
+		if tier := s.tierName(names); tier != "" {
+			if out.Teams == nil {
+				out.Teams = map[string]string{}
+			}
+			out.Teams[team] = tier
+		}
+	}
+	return out
 }
 
 // memberWriter is who changes a member's policies.

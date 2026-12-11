@@ -105,6 +105,8 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 				middleware.Audit("workspace", "member-policy"), h.BatchMemberPolicies)
 			workspaces.PUT(fmt.Sprintf("/:%s/members/:%s/policy", common.Name, memberParam),
 				middleware.Audit("workspace", "member-policy"), h.PutMemberPolicy)
+			workspaces.PUT(fmt.Sprintf("/:%s/tiers", common.Name),
+				middleware.Audit("workspace", "tiers"), h.PutWorkspaceTiers)
 			workspaces.PUT(fmt.Sprintf("/:%s/members/:%s/important", common.Name, memberParam),
 				middleware.Audit("workspace", "important-user"), h.SetWorkspaceImportantUser)
 			workspaces.DELETE(fmt.Sprintf("/:%s/members/:%s/important", common.Name, memberParam),

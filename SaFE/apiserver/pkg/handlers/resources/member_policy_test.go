@@ -218,6 +218,9 @@ func TestListMemberPolicies(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
 	assert.Equal(t, "workspace-ws-a", got.Config)
 	assert.NotEmpty(t, got.ResourceVersion)
+	assert.Equal(t, "Basic", got.DefaultTier)
+	assert.Equal(t, []view.WorkspaceTeamPolicy{}, got.Teams)
+	assert.False(t, got.QuotaFromPolicies)
 	require.Len(t, got.Items, 2)
 	assert.Equal(t, "member", got.Items[0].User)
 	assert.Equal(t, "Advanced", got.Items[0].Tier)
@@ -249,4 +252,60 @@ func TestBatchMemberPolicies(t *testing.T) {
 	assert.Contains(t, got.Results[1].Error, "may not change their own")
 	assert.Contains(t, got.Results[2].Error, "not a member")
 	assert.Equal(t, []string{"adv", "adv-rt"}, storedConfig(t, h, "workspace-ws-a").Spec.OneOf.Users["member"])
+}
+
+func callWorkspaceTiers(h *Handler, userId, workspace string, body any) *httptest.ResponseRecorder {
+	raw, _ := json.Marshal(body)
+	rsp := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rsp)
+	c.Request = httptest.NewRequest(http.MethodPut, "/", strings.NewReader(string(raw)))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(common.UserId, userId)
+	c.Set(common.Name, workspace)
+	h.PutWorkspaceTiers(c)
+	return rsp
+}
+
+func TestPutWorkspaceTiers(t *testing.T) {
+	h := memberPolicyFixture(t)
+	total := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "team-total"},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{TeamMaxResources: &v1.ResourceCap{GPU: "64"}}}}
+	require.NoError(t, h.Create(t.Context(), total))
+	cfg := storedConfig(t, h, "workspace-ws-a")
+	cfg.Spec.AllOf.Teams = map[string][]string{"t1": {"team-total"}}
+	require.NoError(t, h.Update(t.Context(), cfg))
+
+	rsp := callWorkspaceTiers(h, "manager", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr("Advanced")})
+	assert.Equal(t, http.StatusForbidden, rsp.Code, rsp.Body.String())
+
+	rsp = callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{
+		Default: strPtr("Advanced"), Teams: map[string]string{"t1": "Basic", "t2": "Advanced"}})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	got := view.ListMemberPolicyResponse{}
+	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
+	assert.Equal(t, "Advanced", got.DefaultTier)
+	assert.Equal(t, "c1", got.Cluster)
+	assert.Equal(t, []view.WorkspaceTeamPolicy{
+		{Team: "t1", Tier: "Basic", Total: &v1.ResourceCap{GPU: "64"}},
+		{Team: "t2", Tier: "Advanced"},
+	}, got.Teams)
+	cfg = storedConfig(t, h, "workspace-ws-a")
+	assert.Equal(t, []string{"adv", "adv-rt"}, cfg.Spec.AllOf.Default)
+	assert.Equal(t, []string{"basic", "team-total"}, cfg.Spec.AllOf.Teams["t1"])
+
+	rsp = callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{Teams: map[string]string{"t1": "", "t2": ""}})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	cfg = storedConfig(t, h, "workspace-ws-a")
+	assert.Equal(t, map[string][]string{"t1": {"team-total"}}, cfg.Spec.AllOf.Teams)
+
+	rsp = callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr("Missing")})
+	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	rsp = callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr("Basic"), ResourceVersion: "1"})
+	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
+
+	rsp = callWorkspaceTiers(h, "admin", "ws-b", view.PutWorkspaceTiersRequest{Teams: map[string]string{"t1": "Advanced"}})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	cfg = storedConfig(t, h, "workspace-ws-b")
+	assert.Equal(t, []string{"basic"}, cfg.Spec.AllOf.Default)
+	assert.Equal(t, []string{"adv", "adv-rt"}, cfg.Spec.AllOf.Teams["t1"])
 }

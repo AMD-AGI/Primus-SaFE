@@ -64,13 +64,44 @@ type MemberPolicy struct {
 	TeamTotals   []EffectiveTeamTotal `json:"teamTotals,omitempty"`
 }
 
+// WorkspaceTeamPolicy is what the workspace config binds for one team at allOf.teams.
+type WorkspaceTeamPolicy struct {
+	Team string `json:"team"`
+	// The tier of the team's members; empty when they get the default tier.
+	Tier string `json:"tier,omitempty"`
+	// The total ceiling of the team's members, nil for none.
+	Total *v1.ResourceCap `json:"total,omitempty"`
+	// Other policies bound for the team.
+	Others []string `json:"others,omitempty"`
+}
+
 // ListMemberPolicyResponse is the response of GET /workspaces/:name/member-policies.
 type ListMemberPolicyResponse struct {
 	Workspace string `json:"workspace"`
+	Cluster   string `json:"cluster"`
 	// The workspace config and its resourceVersion, empty when the workspace has none yet.
-	Config          string         `json:"config,omitempty"`
-	ResourceVersion string         `json:"resourceVersion,omitempty"`
-	Items           []MemberPolicy `json:"items"`
+	Config          string `json:"config,omitempty"`
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+	// The tier bound at allOf.default, empty for none.
+	DefaultTier string `json:"defaultTier,omitempty"`
+	// Every team the config binds something for at allOf.teams.
+	Teams []WorkspaceTeamPolicy `json:"teams"`
+	// Whether resource and timeout ceilings come from the policies (workload.policy_quota_enable);
+	// otherwise the Qos still decides them.
+	QuotaFromPolicies bool `json:"quotaFromPolicies"`
+	// The migration mark of the workspace config, e.g. b:2026-12-15T08:00:00Z.
+	MigratedAt string         `json:"migratedAt,omitempty"`
+	Items      []MemberPolicy `json:"items"`
+}
+
+// PutWorkspaceTiersRequest is the body of PUT /workspaces/:name/tiers. A nil field is left as it is.
+type PutWorkspaceTiersRequest struct {
+	// The shared tier bound at allOf.default; "" unbinds it.
+	Default *string `json:"default,omitempty"`
+	// The shared tier of each named team at allOf.teams; "" unbinds it.
+	Teams map[string]string `json:"teams,omitempty"`
+	// The resourceVersion of the workspace config the change was made on; a newer one is a conflict.
+	ResourceVersion string `json:"resourceVersion,omitempty"`
 }
 
 // MemberPolicyChange changes what is bound for a member. A nil field is left as it is.
