@@ -103,6 +103,13 @@ var (
 		Help: "Number of workloads waiting in the scheduling queue, by workspace.",
 	}, []string{"workspace"})
 
+	// SchedulerQueuedWorkloads reports the queued workloads of a workspace by queue
+	// reason; summed over reason it equals SchedulerQueueDepth.
+	SchedulerQueuedWorkloads = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_scheduler_queued_workloads",
+		Help: "Number of workloads waiting in the scheduling queue, by workspace and queue reason.",
+	}, []string{"workspace", "reason"})
+
 	// SchedulerPreemptionsTotal counts preemptions performed to free resources.
 	SchedulerPreemptionsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "safe_scheduler_preemptions_total",
@@ -521,10 +528,28 @@ func contains(values []string, v string) bool {
 	return false
 }
 
+// SetSchedulerQueue records the workloads waiting in the scheduling queue of a workspace,
+// counted by queue reason. Every queue reason is set, to zero when no workload has it, so
+// a reason that cleared does not keep its last value. A key outside QueueReasons counts
+// as QueueReasonOther.
+func SetSchedulerQueue(workspace string, queued map[string]int) {
+	byReason := make(map[string]int, len(QueueReasons))
+	depth := 0
+	for reason, n := range queued {
+		byReason[QueueReasonLabel(reason)] += n
+		depth += n
+	}
+	for _, reason := range QueueReasons {
+		SchedulerQueuedWorkloads.WithLabelValues(workspace, reason).Set(float64(byReason[reason]))
+	}
+	SchedulerQueueDepth.WithLabelValues(workspace).Set(float64(depth))
+}
+
 // DeleteSchedulerWorkspaceSeries removes the scheduling queue series of a workspace that
 // no longer exists.
 func DeleteSchedulerWorkspaceSeries(workspace string) {
 	SchedulerQueueDepth.DeleteLabelValues(workspace)
+	SchedulerQueuedWorkloads.DeletePartialMatch(prometheus.Labels{"workspace": workspace})
 }
 
 // DeleteExternalWorkspaceSeries removes the series of a workspace that is no
@@ -790,6 +815,7 @@ func init() {
 		SchedulerUnschedulableTotal,
 		SchedulerScheduledTotal,
 		SchedulerQueueDepth,
+		SchedulerQueuedWorkloads,
 		SchedulerPreemptionsTotal,
 		DispatchTotal,
 		DispatchDuration,

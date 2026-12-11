@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/spf13/viper"
 	testifyassert "github.com/stretchr/testify/assert"
@@ -358,14 +359,58 @@ func TestScheduleWorkloadsResetsQueueDepth(t *testing.T) {
 		})
 	patches.ApplyPrivateMethod(reflect.TypeOf(&SchedulerReconciler{}), "markAsScheduled",
 		func(_ *SchedulerReconciler, _ context.Context, _ *v1.Workload) error { return nil })
-	jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name).Set(3)
+	behind := func() float64 {
+		return testutil.ToFloat64(jmmetrics.SchedulerQueuedWorkloads.WithLabelValues(ws.Name, jmmetrics.QueueReasonQueuedBehind))
+	}
+	jmmetrics.SetSchedulerQueue(ws.Name, map[string]int{jmmetrics.QueueReasonQueuedBehind: 3})
 	assert.NilError(t, r.scheduleWorkloads(context.Background(), &SchedulerMessage{WorkspaceId: ws.Name}))
 	patches.Reset()
 	assert.Equal(t, depth(), 0.0)
+	assert.Equal(t, behind(), 0.0)
 
-	jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name).Set(3)
+	jmmetrics.SetSchedulerQueue(ws.Name, map[string]int{jmmetrics.QueueReasonQueuedBehind: 3})
 	assert.NilError(t, r.scheduleWorkloads(context.Background(), &SchedulerMessage{WorkspaceId: ws.Name}))
 	assert.Equal(t, depth(), 0.0)
+	assert.Equal(t, behind(), 0.0)
+}
+
+// The workloads that stay queued are counted by queue reason, for a workspace that is not
+// external too; a reason that cleared reads zero on the next pass.
+func TestUpdateUnScheduledCountsQueuedByReason(t *testing.T) {
+	first := schedWorkload("workload-1")
+	first.Spec.Workspace = "workspace-reasons"
+	first.Status.Phase = v1.WorkloadPending
+	second := schedWorkload("workload-2")
+	second.Spec.Workspace = first.Spec.Workspace
+	second.Status.Phase = v1.WorkloadPending
+	cli := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithStatusSubresource(first, second).
+		WithObjects(first, second).Build()
+	r := &SchedulerReconciler{Client: cli}
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: first.Spec.Workspace}}
+	defer jmmetrics.DeleteSchedulerWorkspaceSeries(ws.Name)
+	queued := func(reason string) float64 {
+		return testutil.ToFloat64(jmmetrics.SchedulerQueuedWorkloads.WithLabelValues(ws.Name, reason))
+	}
+
+	r.updateUnScheduled(context.Background(), []*v1.Workload{first, second},
+		map[string]queueWait{first.Name: {message: InsufficientReason + ", no gpu available",
+			reason: jmmetrics.QueueReasonInsufficientResources}}, ws)
+	assert.Equal(t, queued(jmmetrics.QueueReasonInsufficientResources), 1.0)
+	assert.Equal(t, queued(jmmetrics.QueueReasonQueuedBehind), 1.0)
+	assert.Equal(t, testutil.ToFloat64(jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name)), 2.0)
+	stored := &v1.Workload{}
+	assert.NilError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(first), stored))
+	assert.Assert(t, stored.Status.ExternalExecution == nil)
+
+	r.updateUnScheduled(context.Background(), []*v1.Workload{first, second},
+		map[string]queueWait{
+			first.Name:  {message: DependencyReason, reason: jmmetrics.QueueReasonDependency},
+			second.Name: {message: "waiting"},
+		}, ws)
+	assert.Equal(t, queued(jmmetrics.QueueReasonInsufficientResources), 0.0)
+	assert.Equal(t, queued(jmmetrics.QueueReasonQueuedBehind), 0.0)
+	assert.Equal(t, queued(jmmetrics.QueueReasonDependency), 1.0)
+	assert.Equal(t, queued(jmmetrics.QueueReasonOther), 1.0)
 }
 
 // The queue series of a workspace go with it: on its delete event, and on a later pass
@@ -377,14 +422,20 @@ func TestQueueSeriesRemovedWithWorkspace(t *testing.T) {
 	r := &SchedulerReconciler{Client: cl, KeyedController: testSchedulerQueue(t)}
 	defer jmmetrics.DeleteSchedulerWorkspaceSeries(ws.Name)
 
-	jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name).Set(2)
+	left := func() int {
+		return jmmetrics.SchedulerQueuedWorkloads.DeletePartialMatch(prometheus.Labels{"workspace": ws.Name})
+	}
+
+	jmmetrics.SetSchedulerQueue(ws.Name, map[string]int{jmmetrics.QueueReasonDependency: 2})
 	r.handleWorkspaceEvent().Delete(context.Background(), event.DeleteEvent{Object: ws}, nil)
 	assert.Equal(t, jmmetrics.SchedulerQueueDepth.DeleteLabelValues(ws.Name), false)
+	assert.Equal(t, left(), 0)
 	assert.Equal(t, r.GetQueueSize(), 1)
 
-	jmmetrics.SchedulerQueueDepth.WithLabelValues(ws.Name).Set(2)
+	jmmetrics.SetSchedulerQueue(ws.Name, map[string]int{jmmetrics.QueueReasonDependency: 2})
 	assert.NilError(t, r.scheduleWorkloads(context.Background(), &SchedulerMessage{WorkspaceId: ws.Name}))
 	assert.Equal(t, jmmetrics.SchedulerQueueDepth.DeleteLabelValues(ws.Name), false)
+	assert.Equal(t, left(), 0)
 }
 
 // --- merged from scheduler_predicate_test.go ---
