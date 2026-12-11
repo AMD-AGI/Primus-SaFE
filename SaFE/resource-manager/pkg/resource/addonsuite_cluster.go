@@ -130,6 +130,12 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 			s.action = actionCreate
 		case !s.addon.DeletionTimestamp.IsZero():
 			s.wait("waiting for the previous Addon to be removed", suiteDefaultWaitTimeout, now)
+		case addonNamespace(s.addon) != "" && addonNamespace(s.addon) != spec.ServiceNamespace(svc):
+			// An update keeps the Addon's release namespace, so the release would stay where it is while the probe
+			// and the release checks looked for it in the new one.
+			s.fail(v1.SuiteServiceNamespaceMoved, fmt.Sprintf(
+				"Addon %s runs helm release %s in namespace %s, not %s; set the namespace back, or remove the service and add it again once the Addon is gone",
+				s.addon.Name, name, addonNamespace(s.addon), spec.ServiceNamespace(svc)), now)
 		case addonSpecDiffers(s.addon, s.template, s.values, svc.Chart.PlainHTTP):
 			s.action = actionUpdate
 		default:
@@ -378,6 +384,14 @@ func firstUnready(svc *v1.SuiteService, steps map[string]*serviceStep) string {
 		if dep := steps[d]; dep == nil || !dep.ready {
 			return d
 		}
+	}
+	return ""
+}
+
+// addonNamespace is the namespace the Addon's helm release runs in, empty when the Addon names none.
+func addonNamespace(addon *v1.Addon) string {
+	if h := addon.Spec.AddonSource.HelmRepository; h != nil {
+		return h.Namespace
 	}
 	return ""
 }

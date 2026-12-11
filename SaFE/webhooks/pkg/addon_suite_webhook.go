@@ -149,10 +149,19 @@ func (v *AddonSuiteValidator) checkGeneratedNames(ctx context.Context, suite *v1
 				continue
 			}
 			name := v1.SuiteAddonName(cluster, suite.Name, s.Name)
-			if taken, err := v.takenBy(ctx, &v1.Addon{}, name, suite.Name); err != nil {
+			addon := &v1.Addon{}
+			if taken, err := v.takenBy(ctx, addon, name, suite.Name); err != nil {
 				return nil, err
 			} else if taken != "" {
 				return nil, commonerrors.NewBadRequest(fmt.Sprintf("service %s on cluster %s would generate Addon %s, %s", s.Name, cluster, name, taken))
+			}
+			// The old spec may no longer name a service that was removed and added back, but its Addon can still
+			// run the release in the old namespace. One being deleted is waited for.
+			if h := addon.Spec.AddonSource.HelmRepository; addon.Name == name && addon.DeletionTimestamp.IsZero() && h != nil &&
+				h.Namespace != "" && h.Namespace != suite.Spec.ServiceNamespace(s) {
+				return nil, commonerrors.NewBadRequest(fmt.Sprintf(
+					"service %s on cluster %s is installed in namespace %s by Addon %s and cannot move to %s; remove the service and add it again once the Addon is gone",
+					s.Name, cluster, h.Namespace, name, suite.Spec.ServiceNamespace(s)))
 			}
 		}
 	}

@@ -260,3 +260,24 @@ func TestAddonValidatorKeepsAServicesOwnNamespace(t *testing.T) {
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, suiteNamespace, nil))
 	assert.Assert(t, resp.Allowed, "%v", resp.Result)
 }
+
+// A service removed and added back in another namespace is refused while its Addon still runs the release in the old
+// one, though the old spec no longer names the service; an Addon being deleted is waited for.
+func TestAddonSuiteValidatorRefusesAServiceAddedBackInAnotherNamespace(t *testing.T) {
+	removed := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "dataplane"}, Spec: validSuiteSpec()}
+	removed.Spec.Services = removed.Spec.Services[1:]
+	addon := releaseAddon("c1.dataplane.postgres", "c1", v1.DefaultDataplaneNamespace, "postgres",
+		map[string]string{v1.AddonSuiteLabel: "dataplane"})
+
+	resp := suiteValidator(t, addon).Handle(context.Background(), newRequest(t, admissionv1.Update, suiteWithOwnNamespace(), removed))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message,
+		"service postgres on cluster c1 is installed in namespace primus-safe-dataplane by Addon c1.dataplane.postgres and cannot move to pg-system"),
+		resp.Result.Message)
+
+	going := addon.DeepCopy()
+	now := metav1.Now()
+	going.DeletionTimestamp, going.Finalizers = &now, []string{v1.AddonFinalizer}
+	resp = suiteValidator(t, going).Handle(context.Background(), newRequest(t, admissionv1.Update, suiteWithOwnNamespace(), removed))
+	assert.Assert(t, resp.Allowed, "%v", resp.Result)
+}

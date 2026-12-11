@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
@@ -155,17 +156,27 @@ func setRelease(t *testing.T, cfg interface {
 // The test chart of createTestChart.
 var testChartMetadata = &chart.Metadata{Name: "testchart", Version: "0.1.0"}
 
-// A suite's Addon on a release that is already deployed with the suite's chart records it and leaves it as it is until
-// the suite changes the chart version or the values, whatever values the release was deployed with.
+// patchAddonHelmWithValues is patchAddonHelmWithChart, with helm given the Addon's values.
+func patchAddonHelmWithValues(r *AddonController, cfg *action.Configuration, chartPath string) *gomonkey.Patches {
+	p := patchAddonHelm(r, cfg)
+	p.ApplyPrivateMethod(r, "getHelm",
+		func(_ *AddonController, _ context.Context, addon *v1.Addon) (string, string, string, string, error) {
+			return chartPath, "", "", addon.Spec.AddonSource.HelmRepository.Values, nil
+		})
+	return p
+}
+
+// A suite's Addon on a release that is already deployed with the suite's chart and values records it and leaves it as
+// it is until the suite changes the chart version or the values.
 func TestAnAddonTakesOverADeployedReleaseWithoutRunningHelm(t *testing.T) {
 	addon := takeoverAddon()
 	r := newHelmAddonController(t, testCluster("c1"), addon)
 	cfg := newMemActionConfig(t, "lws", 1)
 	deployed := setRelease(t, cfg.Releases, 1, func(rel *release.Release) {
 		rel.Chart = &chart.Chart{Metadata: testChartMetadata}
-		rel.Config = map[string]interface{}{"image": map[string]interface{}{"repository": "mirror/lws"}}
+		rel.Config = map[string]interface{}{"image": map[string]interface{}{"tag": "v0.8.0"}}
 	})
-	patches := patchAddonHelmWithChart(r, cfg, createTestChart(t))
+	patches := patchAddonHelmWithValues(r, cfg, createTestChart(t))
 	defer patches.Reset()
 
 	for i := 0; i < 4; i++ {
@@ -189,19 +200,27 @@ func TestAnAddonTakesOverADeployedReleaseWithoutRunningHelm(t *testing.T) {
 	require.Equal(t, 2, last.Version)
 }
 
-// A deployed release of another chart, or of another version of the chart, is upgraded to the Addon's at once rather
-// than recorded as if it ran the Addon's template.
+// A deployed release of another chart, of another version of the chart, or with other values, is upgraded to the
+// Addon's at once rather than recorded as if it ran the Addon's template and values.
 func TestATakeoverOfAnotherChartOrVersionUpgradesTheRelease(t *testing.T) {
-	for name, running := range map[string]*chart.Metadata{
-		"another version": {Name: "testchart", Version: "0.0.9"},
-		"another chart":   {Name: "lws", Version: "0.1.0"},
+	suiteValues := map[string]interface{}{"image": map[string]interface{}{"tag": "v0.8.0"}}
+	for name, running := range map[string]struct {
+		chart  *chart.Metadata
+		values map[string]interface{}
+	}{
+		"another version": {&chart.Metadata{Name: "testchart", Version: "0.0.9"}, suiteValues},
+		"another chart":   {&chart.Metadata{Name: "lws", Version: "0.1.0"}, suiteValues},
+		"other values":    {testChartMetadata, map[string]interface{}{"image": map[string]interface{}{"repository": "mirror/lws"}}},
+		"no values":       {testChartMetadata, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			addon := takeoverAddon()
 			r := newHelmAddonController(t, testCluster("c1"), addon)
 			cfg := newMemActionConfig(t, "lws", 1)
-			setRelease(t, cfg.Releases, 1, func(rel *release.Release) { rel.Chart = &chart.Chart{Metadata: running} })
-			patches := patchAddonHelmWithChart(r, cfg, createTestChart(t))
+			setRelease(t, cfg.Releases, 1, func(rel *release.Release) {
+				rel.Chart, rel.Config = &chart.Chart{Metadata: running.chart}, running.values
+			})
+			patches := patchAddonHelmWithValues(r, cfg, createTestChart(t))
 			defer patches.Reset()
 
 			require.NoError(t, r.guaranteeHelmAddon(context.Background(), addon))
@@ -210,6 +229,7 @@ func TestATakeoverOfAnotherChartOrVersionUpgradesTheRelease(t *testing.T) {
 			require.Equal(t, 2, last.Version, "the release is upgraded on the takeover")
 			require.Equal(t, "testchart", last.Chart.Metadata.Name)
 			require.Equal(t, "0.1.0", last.Chart.Metadata.Version)
+			require.Equal(t, suiteValues, last.Config, "the release runs the Addon's values")
 			hs := addon.Status.AddonSourceStatus.HelmRepositoryStatus
 			require.Equal(t, 2, hs.Version)
 			require.Equal(t, "platform-lws.v0.8.0", hs.Template.Name, "recorded once the release runs the template")

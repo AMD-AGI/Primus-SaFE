@@ -73,7 +73,8 @@ type AddonSuiteServiceProgress struct {
 	Addon   string `json:"addon,omitempty"`
 	Version string `json:"version,omitempty"`
 	Healthy *bool  `json:"healthy,omitempty"`
-	// Reason says why a failed service failed: NameConflict, ReleaseConflict, HelmFailed, Timeout or InvalidValues.
+	// Reason says why a failed service failed: NameConflict, ReleaseConflict, HelmFailed, Timeout, InvalidValues or
+	// NamespaceMoved.
 	// A retry acts only on Timeout.
 	Reason     string `json:"reason,omitempty"`
 	Message    string `json:"message,omitempty"`

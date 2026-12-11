@@ -465,6 +465,7 @@ spec:
                             - HelmFailed
                             - Timeout
                             - InvalidValues
+                            - NamespaceMoved
                             type: string
                           startedAt:
                             description: StartedAt is when the current install, upgrade

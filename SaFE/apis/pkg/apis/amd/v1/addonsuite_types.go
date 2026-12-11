@@ -72,7 +72,7 @@ const (
 )
 
 // SuiteServiceReason says why a service failed.
-// +kubebuilder:validation:Enum=NameConflict;ReleaseConflict;HelmFailed;Timeout;InvalidValues
+// +kubebuilder:validation:Enum=NameConflict;ReleaseConflict;HelmFailed;Timeout;InvalidValues;NamespaceMoved
 type SuiteServiceReason string
 
 const (
@@ -87,6 +87,9 @@ const (
 	SuiteServiceTimeout SuiteServiceReason = "Timeout"
 	// SuiteServiceInvalidValues: the service's values do not render.
 	SuiteServiceInvalidValues SuiteServiceReason = "InvalidValues"
+	// SuiteServiceNamespaceMoved: the service's Addon on the cluster runs its release in another namespace than the
+	// suite now names, as when a service is removed and added back in another namespace before its Addon is gone.
+	SuiteServiceNamespaceMoved SuiteServiceReason = "NamespaceMoved"
 )
 
 // +kubebuilder:rbac:groups=amd.com,resources=addonsuites,verbs=get;list;watch;create;update;patch;delete

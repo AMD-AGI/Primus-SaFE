@@ -6,6 +6,7 @@
 package resource
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	stderrors "errors"
@@ -285,7 +286,7 @@ func (r *AddonController) helmInstall(ctx context.Context, addon *v1.Addon, adop
 	resp, err := installClient.RunWithContext(ctx, chart, valuesMap)
 	if err != nil {
 		if err.Error() == installedMsg {
-			return r.takeOverRelease(ctx, addon, actionConfig, chart.Metadata)
+			return r.takeOverRelease(ctx, addon, actionConfig, chart.Metadata, valuesMap)
 		}
 		return r.handleInstallError(ctx, addon, adopted, resp, err)
 	}
@@ -298,10 +299,10 @@ func (r *AddonController) helmInstall(ctx context.Context, addon *v1.Addon, adop
 // so that the next reconcile upgrades it. Any other release is taken over only when helm reports it deployed: a
 // pending or failed one is not, and the Addon records an error and no version, so it neither upgrades nor, when
 // deleted, uninstalls a release it never deployed. A deployed release that runs another chart or another version than
-// the Addon's is recorded as taken over and upgraded to the Addon's chart and values at once, so a failed upgrade is
-// retried as an upgrade of the Addon's own release.
+// the Addon's, or other values, is recorded as taken over and upgraded to the Addon's chart and values at once, so a
+// failed upgrade is retried as an upgrade of the Addon's own release.
 func (r *AddonController) takeOverRelease(ctx context.Context, addon *v1.Addon, actionConfig *action.Configuration,
-	want *chart.Metadata) error {
+	want *chart.Metadata, values map[string]interface{}) error {
 	if !v1.HasLabel(addon, v1.AddonSuiteLabel) {
 		return r.helmStatus(ctx, addon)
 	}
@@ -327,9 +328,14 @@ func (r *AddonController) takeOverRelease(ctx context.Context, addon *v1.Addon, 
 	}
 	sameChart := rel.Chart != nil && rel.Chart.Metadata != nil && want != nil &&
 		rel.Chart.Metadata.Name == want.Name && rel.Chart.Metadata.Version == want.Version
-	if !sameChart {
-		klog.Infof("addon %s takes over helm release %s/%s, which runs %s; it is upgraded to %s %s",
-			addon.Name, GetReleaseNamespace(addon), name, releaseChart(rel), want.Name, want.Version)
+	sameValues := sameHelmValues(rel.Config, values)
+	if !sameChart || !sameValues {
+		runs := releaseChart(rel)
+		if sameChart {
+			runs += " with other values"
+		}
+		klog.Infof("addon %s takes over helm release %s/%s, which runs %s; it is upgraded to %s %s with the Addon's values",
+			addon.Name, GetReleaseNamespace(addon), name, runs, want.Name, want.Version)
 		if err := r.recordTakenOver(ctx, addon, rel); err != nil {
 			return err
 		}
@@ -362,6 +368,18 @@ const (
 	releaseInstallFailed = "install-failed"
 )
 
+// ownsRelease reports whether the release of the Addon's name is the Addon's own: it recorded the release and did not
+// refuse to take it over, or its first install ran helm and failed, which may have left one. helmUninstall also
+// removes a failed first install that was recorded before these marks were kept, after asking helm for it; what
+// cannot ask helm, such as purging the release's volume claims, takes this.
+func ownsRelease(addon *v1.Addon) bool {
+	hs := addon.Status.AddonSourceStatus.HelmRepositoryStatus
+	if hs == nil {
+		return false
+	}
+	return hs.Version > 0 && hs.Status != releaseNotTakenOver || hs.Status == releaseInstallFailed
+}
+
 // refuseTakeover records that the Addon does not take over the release that holds its name, as an error with no
 // release version.
 func (r *AddonController) refuseTakeover(ctx context.Context, addon *v1.Addon, err error) error {
@@ -382,6 +400,17 @@ func (r *AddonController) patchMarkedError(ctx context.Context, addon *v1.Addon,
 		return patchErr
 	}
 	return err
+}
+
+// sameHelmValues reports whether a release's values are the given ones. Both are compared as JSON, which is how helm
+// stores a release's values, so a number parsed from YAML equals the one helm read back; no values equal empty ones.
+func sameHelmValues(deployed, values map[string]interface{}) bool {
+	if len(deployed) == 0 || len(values) == 0 {
+		return len(deployed) == len(values)
+	}
+	a, errA := json.Marshal(deployed)
+	b, errB := json.Marshal(values)
+	return errA == nil && errB == nil && bytes.Equal(a, b)
 }
 
 // releaseChart names the chart and version a release runs.
