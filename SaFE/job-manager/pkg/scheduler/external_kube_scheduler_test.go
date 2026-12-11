@@ -24,6 +24,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 )
 
 func gangWorkload() *v1.Workload {
@@ -62,12 +63,12 @@ func TestAdmitExternalViaSchedulerSingle(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(sch).WithStatusSubresource(w).WithObjects(w).Build()
 	r := &SchedulerReconciler{Client: cli}
 
-	ok, reason, err := r.admitExternalViaScheduler(context.Background(), w, ws)
+	ok, wait, err := r.admitExternalViaScheduler(context.Background(), w, ws)
 	if err != nil {
 		t.Fatalf("admit: %v", err)
 	}
-	if !ok || reason != "" {
-		t.Fatalf("want admitted, got ok=%v reason=%q", ok, reason)
+	if !ok || wait != (queueWait{}) {
+		t.Fatalf("want admitted, got ok=%v wait=%+v", ok, wait)
 	}
 	stored := &v1.Workload{}
 	if err := cli.Get(context.Background(), client.ObjectKeyFromObject(w), stored); err != nil {
@@ -165,12 +166,12 @@ func TestEnsureExternalProvisioningProvisioned(t *testing.T) {
 	r := &SchedulerReconciler{Client: cli, dataPlaneDynamicOverride: dyn}
 	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-ext"}}
 
-	ok, reason, err := r.admitExternalViaScheduler(context.Background(), w, ws)
+	ok, wait, err := r.admitExternalViaScheduler(context.Background(), w, ws)
 	if err != nil {
 		t.Fatalf("first admit: %v", err)
 	}
-	if ok {
-		t.Fatalf("want wait before Provisioned, got admitted reason=%q", reason)
+	if ok || wait.reason != jmmetrics.QueueReasonExternalCapacity {
+		t.Fatalf("want an external capacity wait before Provisioned, got ok=%v wait=%+v", ok, wait)
 	}
 
 	stored := &v1.Workload{}
@@ -194,12 +195,12 @@ func TestEnsureExternalProvisioningProvisioned(t *testing.T) {
 		t.Fatalf("update pr: %v", err)
 	}
 
-	ok, reason, err = r.admitExternalViaScheduler(context.Background(), stored, ws)
+	ok, wait, err = r.admitExternalViaScheduler(context.Background(), stored, ws)
 	if err != nil {
 		t.Fatalf("second admit: %v", err)
 	}
-	if !ok || reason != "" {
-		t.Fatalf("want admitted after Provisioned, got ok=%v reason=%q", ok, reason)
+	if !ok || wait != (queueWait{}) {
+		t.Fatalf("want admitted after Provisioned, got ok=%v wait=%+v", ok, wait)
 	}
 }
 
