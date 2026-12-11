@@ -82,7 +82,9 @@ func kindPlacementErrors(path string, p *v1.Policy, set Set, level Level) []erro
 
 // tierPositionError reports a position whose tier policies are not one tier: a position takes the
 // policies of at most one tier, and two of them may not set the same rule for the same kind. A tier
-// may thus be split by kind, e.g. a timeout ceiling for some kinds next to a resource ceiling.
+// may thus be split by kind, e.g. a timeout ceiling for some kinds next to a resource ceiling. At
+// oneOf.users the user's personal policies may sit next to the tier they are based on; what they
+// set overrides the tier, see RuleBounds.
 func tierPositionError(prefix string, tiers []*v1.Policy) error {
 	if len(tiers) <= 1 {
 		return nil
@@ -93,13 +95,16 @@ func tierPositionError(prefix string, tiers []*v1.Policy) error {
 	}
 	first := tiers[0].Spec.Tier
 	for _, p := range tiers[1:] {
-		if p.Spec.Tier.Name != first.Name || p.Spec.Tier.Personal != first.Personal {
+		if p.Spec.Tier.Name != first.Name {
 			return fmt.Errorf("%s: binds more than one tier (%s); a position takes at most one",
 				prefix, strings.Join(names, ", "))
 		}
 	}
 	for i := range tiers {
 		for j := i + 1; j < len(tiers); j++ {
+			if tiers[i].IsPersonal() != tiers[j].IsPersonal() {
+				continue
+			}
 			if rule := overlappingRule(tiers[i], tiers[j]); rule != "" {
 				return fmt.Errorf("%s: %s and %s of the same tier both set %s for a workload kind",
 					prefix, tiers[i].Name, tiers[j].Name, rule)
@@ -109,7 +114,6 @@ func tierPositionError(prefix string, tiers []*v1.Policy) error {
 	return nil
 }
 
-// overlappingRule returns a rule both policies set for some kind, or "".
 func overlappingRule(a, b *v1.Policy) string {
 	for _, rule := range SetRules(&a.Spec.Rules) {
 		if !rule.IsSet(&b.Spec.Rules) {

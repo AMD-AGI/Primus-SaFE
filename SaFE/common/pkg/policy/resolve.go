@@ -17,8 +17,9 @@ import (
 // kind, split by set.
 //
 // allOf holds every policy of allOf that sets the rule and is not a tier, plus the one tier the user
-// gets for the rule: the tier bound at oneOf.users when it sets the rule, else the tier of allOf at
-// the most specific level that sets it, a team over the default, the most generous of several teams.
+// gets for the rule: the user's personal policies when they set the rule, else the tier bound at
+// oneOf.users when it sets the rule, else the tier of allOf at the most specific level that sets it,
+// a team over the default, the most generous of several teams.
 // oneOf holds the policies of oneOf that set the rule and are not tiers, e.g. privileges.
 func (e *Effective) RuleBounds(user string, teams []string, kind, rule string) (allOf, oneOf []Bound) {
 	matchedAllOf, matchedOneOf := e.Matched(user, teams, kind)
@@ -32,13 +33,15 @@ func (e *Effective) RuleBounds(user string, teams []string, kind, rule string) (
 // tiers. See RuleBounds. generous reports whether a lets more through than b.
 func tierOverride(matchedAllOf, matchedOneOf []Bound, has func(*Bound) bool,
 	generous func(a, b *Bound) bool) (allOf, oneOf []Bound) {
-	var personal, defaults, teamTiers []Bound
+	var personal, chosen, defaults, teamTiers []Bound
 	for i := range matchedOneOf {
 		b := matchedOneOf[i]
 		switch {
 		case !has(&b):
-		case b.Policy.IsTier() && b.Level == LevelUser:
+		case b.Policy.IsPersonal() && b.Level == LevelUser:
 			personal = append(personal, b)
+		case b.Policy.IsTier() && b.Level == LevelUser:
+			chosen = append(chosen, b)
 		case !b.Policy.IsTier():
 			oneOf = append(oneOf, b)
 		}
@@ -58,6 +61,8 @@ func tierOverride(matchedAllOf, matchedOneOf []Bound, has func(*Bound) bool,
 	switch {
 	case len(personal) > 0:
 		allOf = append(allOf, personal...)
+	case len(chosen) > 0:
+		allOf = append(allOf, chosen...)
 	case len(teamTiers) > 0:
 		best := teamTiers[0]
 		for _, b := range teamTiers[1:] {

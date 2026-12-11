@@ -174,6 +174,9 @@ type EffectivePolicyResponse struct {
 	MaxRuntime     EffectiveMaxRuntime `json:"maxRuntime"`
 	// Absent when no policy sets it.
 	WorkloadMaxNodes *EffectiveWorkloadMaxNodes `json:"workloadMaxNodes,omitempty"`
+	// The resource ceiling of the user's concurrent workloads and the totals of the user's teams.
+	MaxResources EffectiveResources   `json:"maxResources"`
+	TeamTotals   []EffectiveTeamTotal `json:"teamTotals,omitempty"`
 }
 
 // EffectiveWorkloadMaxNodes is the ceiling of the nodes one workload takes and the policy it
