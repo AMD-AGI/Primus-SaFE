@@ -211,6 +211,13 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 		return nil, err
 	}
 	exempt := r.listUserExemptions(ctx)
+	var teams map[string][]string
+	users := &v1.UserList{}
+	if err := r.List(ctx, users); err != nil {
+		klog.ErrorS(err, "[low-util] failed to list the teams of users, deciding without team policies")
+	} else {
+		teams = commonpolicy.TeamsByUser(users.Items)
+	}
 
 	var candidates []lowUtilCandidate
 	for i := range workloads.Items {
@@ -220,7 +227,7 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 		}
 		var set *commonpolicy.LowUtilSet
 		if index.Workspace(w.Spec.Workspace) != nil {
-			set = index.For(w.Spec.Workspace).LowUtilization(v1.GetUserId(w), nil, w.SpecKind())
+			set = index.For(w.Spec.Workspace).LowUtilization(v1.GetUserId(w), teams[v1.GetUserId(w)], w.SpecKind())
 		}
 		annotated := v1.GetAnnotation(w, v1.WorkloadLowUtilExemptAnnotation) == v1.TrueStr
 		userExempt := !annotated && exempt[v1.GetUserId(w)][w.Spec.Workspace]

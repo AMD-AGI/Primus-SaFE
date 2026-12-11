@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
@@ -49,7 +50,7 @@ func (r *DispatcherReconciler) prepareScaleQuota(ctx context.Context, workload *
 	}
 	r.scaleMu.Lock()
 	defer r.scaleMu.Unlock()
-	limits, teams, err := commonqos.Ceilings(ctx, r.workloadReader(), userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonpolicy.Ceilings(ctx, r.workloadReader(), userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return false, err
 	}

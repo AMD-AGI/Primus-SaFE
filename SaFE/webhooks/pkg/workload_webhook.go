@@ -1253,7 +1253,7 @@ func (v *WorkloadValidator) validateScaleQuota(ctx context.Context, newWorkload,
 	defer v.scaleMu.Unlock()
 	userID := v1.GetUserId(newWorkload)
 	workspaceID := commonqos.WorkspaceID(newWorkload)
-	limits, teams, err := commonqos.Ceilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(newWorkload)))
+	limits, teams, err := commonpolicy.Ceilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(newWorkload)))
 	if err != nil {
 		return err
 	}
@@ -1544,7 +1544,7 @@ func (v *WorkloadValidator) validateCreateQuota(ctx context.Context, workload *v
 	if userID == "" || workspaceID == "" {
 		return nil
 	}
-	limits, teams, err := commonqos.OwnCeilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonpolicy.OwnCeilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return err
 	}

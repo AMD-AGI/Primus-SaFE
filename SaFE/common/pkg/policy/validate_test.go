@@ -104,9 +104,10 @@ func TestValidatePolicyRejects(t *testing.T) {
 
 func TestValidateConfig(t *testing.T) {
 	policies := map[string]*v1.Policy{
-		"lt":   testPolicy("lt", nil, v1.PolicyRules{LowUtilization: testLowUtil(10)}),
-		"idle": testPolicy("idle", nil, v1.PolicyRules{IdleTime: "1h"}),
-		"team": testPolicy("team", nil, v1.PolicyRules{TeamMaxResources: &v1.ResourceCap{GPU: "64"}}),
+		"lt":    testPolicy("lt", nil, v1.PolicyRules{LowUtilization: testLowUtil(10)}),
+		"idle":  testPolicy("idle", nil, v1.PolicyRules{IdleTime: "1h"}),
+		"team":  testPolicy("team", nil, v1.PolicyRules{TeamMaxResources: &v1.ResourceCap{GPU: "64"}}),
+		"nodes": testPolicy("nodes", nil, v1.PolicyRules{WorkloadMaxNodes: ptrInt(4)}),
 	}
 	lookup := func(name string) *v1.Policy { return policies[name] }
 	ok := testConfig(v1.PolicyTargetWorkspace, "ws",
@@ -137,9 +138,9 @@ func TestValidateConfig(t *testing.T) {
 		{"users on a cluster", testConfig(v1.PolicyTargetCluster, "c1",
 			&v1.PolicyBindings{Users: map[string][]string{"u1": {"idle"}}}, nil), phaseB,
 			"spec.allOf.users: not allowed in a cluster config"},
-		{"low utilization per user", testConfig(v1.PolicyTargetWorkspace, "ws",
-			&v1.PolicyBindings{Users: map[string][]string{"u1": {"lt"}}}, nil), phaseB,
-			"spec.allOf.users[u1][0]: Policy lt sets lowUtilization, which may not be bound at user in allOf"},
+		{"node ceiling per user", testConfig(v1.PolicyTargetWorkspace, "ws",
+			&v1.PolicyBindings{Users: map[string][]string{"u1": {"nodes"}}}, nil), phaseB,
+			"spec.allOf.users[u1][0]: Policy nodes sets workloadMaxNodes, which may not be bound at user in allOf"},
 		{"team total in default", testConfig(v1.PolicyTargetWorkspace, "ws",
 			&v1.PolicyBindings{Default: []string{"team"}}, nil), phaseB,
 			"Policy team sets teamMaxResources, which may not be bound at default in allOf"},
@@ -158,6 +159,10 @@ func TestValidateConfig(t *testing.T) {
 	team := testConfig(v1.PolicyTargetWorkspace, "ws",
 		&v1.PolicyBindings{Teams: map[string][]string{"t1": {"team"}}}, nil)
 	assert.Empty(t, ValidateConfig(team, lookup, phaseB))
+	perPerson := testConfig(v1.PolicyTargetWorkspace, "ws",
+		&v1.PolicyBindings{Teams: map[string][]string{"t1": {"lt", "idle"}}, Users: map[string][]string{"u1": {"lt"}}},
+		&v1.PolicyBindings{Users: map[string][]string{"u2": {"lt", "idle"}}})
+	assert.Empty(t, ValidateConfig(perPerson, lookup, phaseB))
 }
 
 func TestValidateConfigSize(t *testing.T) {

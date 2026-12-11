@@ -184,7 +184,7 @@ func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy, opts Val
 // validateList checks one list of policy names bound at a level of a set.
 func validateList(prefix string, names []string, set Set, level Level, lookup func(string) *v1.Policy) []error {
 	var errs []error
-	var tiers []string
+	var tiers []*v1.Policy
 	seen := map[string]bool{}
 	for i, name := range names {
 		path := fmt.Sprintf("%s[%d]", prefix, i)
@@ -200,11 +200,11 @@ func validateList(prefix string, names []string, set Set, level Level, lookup fu
 		}
 		errs = append(errs, PlacementErrors(path, p, set, level)...)
 		if p.IsTier() {
-			tiers = append(tiers, name)
+			tiers = append(tiers, p)
 		}
 	}
-	if len(tiers) > 1 {
-		errs = append(errs, tierCountError(prefix, tiers))
+	if err := tierPositionError(prefix, tiers); err != nil {
+		errs = append(errs, err)
 	}
 	return errs
 }

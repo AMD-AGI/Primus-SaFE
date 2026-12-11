@@ -80,24 +80,64 @@ func kindPlacementErrors(path string, p *v1.Policy, set Set, level Level) []erro
 	return nil
 }
 
-// tierCountError reports a position that binds more than one tier: a position takes at most one.
-func tierCountError(prefix string, tiers []string) error {
-	return fmt.Errorf("%s: binds more than one tier (%s); a position takes at most one",
-		prefix, strings.Join(tiers, ", "))
-}
-
-// tierCountErrors checks one position with tierCountError.
-func tierCountErrors(prefix string, names []string, lookup func(string) *v1.Policy) []error {
-	var tiers []string
-	for _, name := range names {
-		if p := lookup(name); p.IsTier() && !slices.Contains(tiers, name) {
-			tiers = append(tiers, name)
-		}
-	}
+// tierPositionError reports a position whose tier policies are not one tier: a position takes the
+// policies of at most one tier, and two of them may not set the same rule for the same kind. A tier
+// may thus be split by kind, e.g. a timeout ceiling for some kinds next to a resource ceiling.
+func tierPositionError(prefix string, tiers []*v1.Policy) error {
 	if len(tiers) <= 1 {
 		return nil
 	}
-	return []error{tierCountError(prefix, tiers)}
+	var names []string
+	for _, p := range tiers {
+		names = append(names, p.Name)
+	}
+	first := tiers[0].Spec.Tier
+	for _, p := range tiers[1:] {
+		if p.Spec.Tier.Name != first.Name || p.Spec.Tier.Personal != first.Personal {
+			return fmt.Errorf("%s: binds more than one tier (%s); a position takes at most one",
+				prefix, strings.Join(names, ", "))
+		}
+	}
+	for i := range tiers {
+		for j := i + 1; j < len(tiers); j++ {
+			if rule := overlappingRule(tiers[i], tiers[j]); rule != "" {
+				return fmt.Errorf("%s: %s and %s of the same tier both set %s for a workload kind",
+					prefix, tiers[i].Name, tiers[j].Name, rule)
+			}
+		}
+	}
+	return nil
+}
+
+// overlappingRule returns a rule both policies set for some kind, or "".
+func overlappingRule(a, b *v1.Policy) string {
+	for _, rule := range SetRules(&a.Spec.Rules) {
+		if !rule.IsSet(&b.Spec.Rules) {
+			continue
+		}
+		for _, kind := range Kinds() {
+			if rule.AppliesTo(kind) && AppliesToKind(a, kind) && AppliesToKind(b, kind) {
+				return rule.Name
+			}
+		}
+	}
+	return ""
+}
+
+// tierCountErrors checks one position with tierPositionError.
+func tierCountErrors(prefix string, names []string, lookup func(string) *v1.Policy) []error {
+	var tiers []*v1.Policy
+	seen := map[string]bool{}
+	for _, name := range names {
+		if p := lookup(name); p.IsTier() && !seen[name] {
+			seen[name] = true
+			tiers = append(tiers, p)
+		}
+	}
+	if err := tierPositionError(prefix, tiers); err != nil {
+		return []error{err}
+	}
+	return nil
 }
 
 // TierPositionErrors checks that no position of the config binds more than one tier.

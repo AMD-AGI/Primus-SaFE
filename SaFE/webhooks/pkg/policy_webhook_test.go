@@ -24,6 +24,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 )
 
 func policyWorkspace() *v1.Workspace {
@@ -110,6 +111,9 @@ func TestPolicyConfigMutatorWorkspace(t *testing.T) {
 }
 
 func TestPolicyValidatorMaxRuntimeSwitch(t *testing.T) {
+	saved := policyOptions
+	policyOptions = commonpolicy.ValidateOptions{}
+	defer func() { policyOptions = saved }()
 	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).Build()
 	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
 	threeDays := 259200
