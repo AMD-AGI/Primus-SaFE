@@ -85,6 +85,8 @@ func TestValidatePolicyRejects(t *testing.T) {
 			ValidateOptions{}, "window must be between 5m and 24h"},
 		{"runtime switched off", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{},
 			"spec.rules.maxRuntime: not supported yet"},
+		{"runtime in phase b with the switch off", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}),
+			ValidateOptions{PhaseB: true}, "spec.rules.maxRuntime: not supported yet"},
 		{"runtime range", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{MaxRuntime: true},
 			"spec.rules.maxRuntime: must be between 60 and 2592000"},
 		{"resources with the runtime switch", testPolicy("p", nil, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8"}}),
@@ -137,9 +139,9 @@ func TestValidateConfig(t *testing.T) {
 		{"users on a cluster", testConfig(v1.PolicyTargetCluster, "c1",
 			&v1.PolicyBindings{Users: map[string][]string{"u1": {"idle"}}}, nil), phaseB,
 			"spec.allOf.users: not allowed in a cluster config"},
-		{"low utilization per user", testConfig(v1.PolicyTargetWorkspace, "ws",
-			&v1.PolicyBindings{Users: map[string][]string{"u1": {"lt"}}}, nil), phaseB,
-			"spec.allOf.users[u1][0]: Policy lt sets lowUtilization, which may not be bound at user in allOf"},
+		{"idle time per team", testConfig(v1.PolicyTargetWorkspace, "ws",
+			&v1.PolicyBindings{Teams: map[string][]string{"t1": {"idle"}}}, nil), phaseB,
+			"spec.allOf.teams[t1][0]: Policy idle sets idleTime, which may not be bound at team in allOf"},
 		{"team total in default", testConfig(v1.PolicyTargetWorkspace, "ws",
 			&v1.PolicyBindings{Default: []string{"team"}}, nil), phaseB,
 			"Policy team sets teamMaxResources, which may not be bound at default in allOf"},
@@ -156,7 +158,8 @@ func TestValidateConfig(t *testing.T) {
 		})
 	}
 	team := testConfig(v1.PolicyTargetWorkspace, "ws",
-		&v1.PolicyBindings{Teams: map[string][]string{"t1": {"team"}}}, nil)
+		&v1.PolicyBindings{Teams: map[string][]string{"t1": {"team", "lt"}}, Users: map[string][]string{"u1": {"lt"}}},
+		&v1.PolicyBindings{Users: map[string][]string{"u1": {"idle"}}})
 	assert.Empty(t, ValidateConfig(team, lookup, phaseB))
 }
 

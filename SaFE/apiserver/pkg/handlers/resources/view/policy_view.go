@@ -110,6 +110,33 @@ type EffectivePolicyResponse struct {
 	MaxRuntime     EffectiveMaxRuntime `json:"maxRuntime"`
 	// Absent when no policy sets it.
 	WorkloadMaxNodes *EffectiveWorkloadMaxNodes `json:"workloadMaxNodes,omitempty"`
+	// Absent when nothing limits the user's resources.
+	Quota *EffectiveQuota `json:"quota,omitempty"`
+}
+
+const (
+	QuotaFromPolicy = "policy"
+	QuotaFromQos    = "qos"
+)
+
+// EffectiveQuota is what the user's requests are checked against and where it comes from: the
+// policies, or the qos of the workspace and the user's own qos in it before the workspace's
+// quotas move into its config. A request that fits one ceiling of OneOf passes; otherwise it
+// must fit every ceiling of Users and every total of Teams.
+type EffectiveQuota struct {
+	Source string       `json:"source"`
+	Users  []QuotaValue `json:"users"`
+	Teams  []QuotaValue `json:"teams"`
+	OneOf  []QuotaValue `json:"oneOf"`
+}
+
+// QuotaValue is one ceiling, with the policy it comes from when Source is policy, and the team
+// of a team total.
+type QuotaValue struct {
+	Policy string         `json:"policy,omitempty"`
+	Level  string         `json:"level,omitempty"`
+	Team   string         `json:"team,omitempty"`
+	Value  v1.ResourceCap `json:"value"`
 }
 
 // EffectiveWorkloadMaxNodes is the ceiling of the nodes one workload takes and the policy it

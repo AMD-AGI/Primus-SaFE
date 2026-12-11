@@ -71,7 +71,7 @@ var rules = []Rule{
 	{
 		Name:    RuleLowUtilization,
 		Phase:   v1.PolicyMigratedPhaseA,
-		Levels:  []Level{LevelDefault},
+		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return r.LowUtilization != nil },
 	},

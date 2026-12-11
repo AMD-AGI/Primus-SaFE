@@ -1247,17 +1247,17 @@ func (v *WorkloadValidator) validateScaleQuota(ctx context.Context, newWorkload,
 	defer v.scaleMu.Unlock()
 	userID := v1.GetUserId(newWorkload)
 	workspaceID := commonqos.WorkspaceID(newWorkload)
-	limits, teams, err := commonqos.Ceilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(newWorkload)))
+	quota, _, err := commonpolicy.QuotaOf(ctx, v.Client, userID, workspaceID, true)
 	if err != nil {
 		return err
 	}
-	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" && len(teams) == 0 {
+	if quota.Empty() {
 		return nil
 	}
 	usage := func(users []string) (corev1.ResourceList, error) {
 		return v.scaleUsage(ctx, users, workspaceID, newWorkload.Name, oldWorkload)
 	}
-	reason, err := commonqos.CheckQuota(userID, workspaceID, newTotal, limits, teams, usage, cpu, memory, gpu)
+	reason, err := commonqos.CheckQuota(userID, workspaceID, newTotal, quota, usage, cpu, memory, gpu)
 	if err != nil {
 		return err
 	}
@@ -1521,8 +1521,7 @@ func (v *WorkloadValidator) validateWorkloadNodes(ctx context.Context, workload 
 	return nil
 }
 
-// validateCreateQuota rejects a create whose own request is already larger than the user ceiling
-// or a team total.
+// validateCreateQuota rejects a create whose own request already does not fit the user's quota.
 // Other workloads' usage is left to the scheduler. A cron workload that fits is accepted and
 // counts toward the ceiling while it waits.
 func (v *WorkloadValidator) validateCreateQuota(ctx context.Context, workload *v1.Workload) error {
@@ -1538,18 +1537,18 @@ func (v *WorkloadValidator) validateCreateQuota(ctx context.Context, workload *v
 	if userID == "" || workspaceID == "" {
 		return nil
 	}
-	limits, teams, err := commonqos.OwnCeilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
+	quota, _, err := commonpolicy.QuotaOf(ctx, v.Client, userID, workspaceID, false)
 	if err != nil {
 		return err
 	}
-	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" && len(teams) == 0 {
+	if quota.Empty() {
 		return nil
 	}
 	request, err := commonworkload.GetTotalResourceList(workload)
 	if err != nil {
 		return err
 	}
-	reason, err := commonqos.CheckQuota(userID, workspaceID, request, limits, teams, commonqos.NoUsage, true, true, true)
+	reason, err := commonqos.CheckQuota(userID, workspaceID, request, quota, commonqos.NoUsage, true, true, true)
 	if err != nil {
 		return err
 	}

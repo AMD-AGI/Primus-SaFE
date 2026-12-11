@@ -24,6 +24,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
+	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
@@ -210,7 +211,7 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 	if err := r.List(ctx, workloads); err != nil {
 		return nil, err
 	}
-	exempt := r.listUserExemptions(ctx)
+	exempt, teams := r.listUsers(ctx)
 
 	var candidates []lowUtilCandidate
 	for i := range workloads.Items {
@@ -220,7 +221,7 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 		}
 		var set *commonpolicy.LowUtilSet
 		if index.Workspace(w.Spec.Workspace) != nil {
-			set = index.For(w.Spec.Workspace).LowUtilization(v1.GetUserId(w), nil, w.SpecKind())
+			set = index.For(w.Spec.Workspace).LowUtilization(v1.GetUserId(w), teams[v1.GetUserId(w)], w.SpecKind())
 		}
 		annotated := v1.GetAnnotation(w, v1.WorkloadLowUtilExemptAnnotation) == v1.TrueStr
 		userExempt := !annotated && exempt[v1.GetUserId(w)][w.Spec.Workspace]
@@ -248,18 +249,23 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 	return candidates, nil
 }
 
-// listUserExemptions returns, per user id, the workspaces where the user is exempt from the
-// low utilization policy: the workspaces where the user is an important user or a manager. A
-// failed list exempts nobody for the round.
-func (r *LowUtilizationController) listUserExemptions(ctx context.Context) map[string]map[string]bool {
+// listUsers returns, per user id, the workspaces where the user is exempt from the
+// low utilization policy: the workspaces where the user is an important user or a manager; and
+// the teams recorded for the user, which teams bindings match. A failed list exempts nobody and
+// puts nobody in a team for the round.
+func (r *LowUtilizationController) listUsers(ctx context.Context) (map[string]map[string]bool, map[string][]string) {
 	users := &v1.UserList{}
 	if err := r.List(ctx, users); err != nil {
-		klog.ErrorS(err, "[low-util] failed to list users, no owner is exempt this round")
-		return nil
+		klog.ErrorS(err, "[low-util] failed to list users, no owner is exempt or in a team this round")
+		return nil, nil
 	}
 	exempt := make(map[string]map[string]bool)
+	teams := make(map[string][]string)
 	for i := range users.Items {
 		u := &users.Items[i]
+		if recorded := commonqos.RecordedTeams(u); len(recorded) > 0 {
+			teams[u.Name] = recorded
+		}
 		for _, workspace := range append(commonuser.GetImportantWorkspace(u), commonuser.GetManagedWorkspace(u)...) {
 			if exempt[u.Name] == nil {
 				exempt[u.Name] = make(map[string]bool)
@@ -267,7 +273,7 @@ func (r *LowUtilizationController) listUserExemptions(ctx context.Context) map[s
 			exempt[u.Name][workspace] = true
 		}
 	}
-	return exempt
+	return exempt, teams
 }
 
 // addExemptedCondition closes the open episode of a detected workload whose owner is exempt

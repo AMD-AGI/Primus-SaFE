@@ -396,12 +396,16 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	teams, err := commonpolicy.UserTeams(ctx, h.Client, userId)
+	if err != nil {
+		return nil, err
+	}
 	resp := &view.EffectivePolicyResponse{
 		Workspace:    ws.Name,
 		Cluster:      ws.Spec.Cluster,
 		WorkloadKind: kind,
 		User:         userId,
-		Teams:        []string{},
+		Teams:        append([]string{}, teams...),
 		Config:       view.EffectiveConfig{Name: e.ConfigName(), Source: string(e.Source)},
 		Matched:      []view.MatchedPolicy{},
 		Missing:      e.Missing,
@@ -410,11 +414,11 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 			OneOf: []view.LowUtilPolicyValue{},
 		},
 	}
-	allOf, oneOf := e.Matched(userId, nil, kind)
+	allOf, oneOf := e.Matched(userId, teams, kind)
 	for _, b := range append(allOf, oneOf...) {
 		resp.Matched = append(resp.Matched, view.MatchedPolicy{Policy: b.Name(), Set: string(b.Set), Level: b.LevelName()})
 	}
-	if set := e.LowUtilization(userId, nil, kind); set != nil {
+	if set := e.LowUtilization(userId, teams, kind); set != nil {
 		for _, b := range set.AllOf {
 			resp.LowUtilization.AllOf = append(resp.LowUtilization.AllOf, lowUtilValue(b))
 		}
@@ -423,10 +427,10 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 		}
 	}
 	resp.LowUtilization.Exempt = h.lowUtilExempt(ctx, userId, ws.Name)
-	if value, b := e.IdleTime(userId, nil, kind); b != nil {
+	if value, b := e.IdleTime(userId, teams, kind); b != nil {
 		resp.IdleTime = view.EffectiveIdleTime{Value: value, Policy: b.Name()}
 	}
-	if nodes, b := e.WorkloadMaxNodes(userId, nil, kind); b != nil {
+	if nodes, b := e.WorkloadMaxNodes(userId, teams, kind); b != nil {
 		resp.WorkloadMaxNodes = &view.EffectiveWorkloadMaxNodes{Nodes: nodes, Policy: b.Name()}
 	}
 	seconds, b, err := commonpolicy.RuntimeCeiling(ctx, h.Client, userId, ws.Name, kind)
@@ -439,7 +443,48 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 	case seconds > 0:
 		resp.MaxRuntime = view.EffectiveMaxRuntime{Seconds: seconds, Source: view.MaxRuntimeFromQos}
 	}
+	if resp.Quota, err = h.effectiveQuota(ctx, e, userId, ws.Name, teams); err != nil {
+		return nil, err
+	}
 	return resp, nil
+}
+
+// effectiveQuota returns what the user's requests in the workspace are checked against, or nil
+// when nothing limits them.
+func (h *Handler) effectiveQuota(ctx context.Context, e *commonpolicy.Effective, userId, workspace string,
+	teams []string) (*view.EffectiveQuota, error) {
+	quota, fromPolicies, err := commonpolicy.QuotaOf(ctx, h.Client, userId, workspace, false)
+	if err != nil || quota.Empty() {
+		return nil, err
+	}
+	out := &view.EffectiveQuota{Users: []view.QuotaValue{}, Teams: []view.QuotaValue{}, OneOf: []view.QuotaValue{}}
+	if !fromPolicies {
+		out.Source = view.QuotaFromQos
+		for _, l := range quota.Users {
+			out.Users = append(out.Users, view.QuotaValue{Value: v1.ResourceCap{CPU: l.CPU, Memory: l.Memory, GPU: l.GPU}})
+		}
+		for _, t := range quota.Teams {
+			out.Teams = append(out.Teams, view.QuotaValue{Team: t.Team, Value: v1.ResourceCap{CPU: t.CPU, Memory: t.Memory, GPU: t.GPU}})
+		}
+		return out, nil
+	}
+	out.Source = view.QuotaFromPolicy
+	users, teamTotals, oneOf := e.QuotaBounds(userId, teams)
+	value := func(b commonpolicy.Bound, c *v1.ResourceCap) view.QuotaValue {
+		return view.QuotaValue{Policy: b.Name(), Level: b.LevelName(), Value: *c}
+	}
+	for _, b := range users {
+		out.Users = append(out.Users, value(b, b.Policy.Spec.Rules.MaxResources))
+	}
+	for _, b := range teamTotals {
+		v := value(b, b.Policy.Spec.Rules.TeamMaxResources)
+		v.Team = b.Key
+		out.Teams = append(out.Teams, v)
+	}
+	for _, b := range oneOf {
+		out.OneOf = append(out.OneOf, value(b, b.Policy.Spec.Rules.MaxResources))
+	}
+	return out, nil
 }
 
 func lowUtilValue(b commonpolicy.Bound) view.LowUtilPolicyValue {

@@ -33,6 +33,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -502,34 +503,28 @@ func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.
 	if userID == "" || workspaceID == "" {
 		return "", nil
 	}
-	limits, teams, err := commonqos.Ceilings(ctx, r.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
+	quota, _, err := commonpolicy.QuotaOf(ctx, r.Client, userID, workspaceID, true)
 	if err != nil {
 		return "", err
 	}
-	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" && len(teams) == 0 {
+	if quota.Empty() {
 		return "", nil
 	}
 	request, err := commonworkload.GetTotalResourceList(workload)
 	if err != nil {
 		return "", err
 	}
-	owners := map[string]ownerCeilings{userID: {limits: limits, teams: teams}}
+	owners := map[string]commonqos.Quota{userID: quota}
 	usage := func(users []string) (corev1.ResourceList, error) {
 		return r.quotaUsage(ctx, workload, admitted, workspaceID, users, owners)
 	}
-	return commonqos.CheckQuota(userID, workspaceID, request, limits, teams, usage, true, true, true)
-}
-
-// ownerCeilings is the per-user ceiling and the team totals of one workload owner.
-type ownerCeilings struct {
-	limits commonqos.Limits
-	teams  []commonqos.TeamLimit
+	return commonqos.CheckQuota(userID, workspaceID, request, quota, usage, true, true, true)
 }
 
 // quotaUsage sums the resources of the users in the workspace that count against workload.
-// owners caches the ceilings of workload owners, keyed by user id.
+// owners caches the quotas of workload owners, keyed by user id.
 func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workload, admitted []*v1.Workload,
-	workspaceID string, users []string, owners map[string]ownerCeilings) (corev1.ResourceList, error) {
+	workspaceID string, users []string, owners map[string]commonqos.Quota) (corev1.ResourceList, error) {
 	members := make(map[string]bool, len(users))
 	for _, user := range users {
 		members[user] = true
@@ -589,26 +584,24 @@ func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workl
 	return used, nil
 }
 
-// aboveOwnerCeiling reports whether a workload's own request already exceeds the per-user ceiling
-// or a team total of its owner. Such a queued workload can never start and does not count toward later work.
+// aboveOwnerCeiling reports whether a workload's own request already exceeds the quota of its
+// owner. Such a queued workload can never start and does not count toward later work.
 func (r *SchedulerReconciler) aboveOwnerCeiling(ctx context.Context, workspaceID string, workload *v1.Workload,
-	owners map[string]ownerCeilings) (bool, error) {
+	owners map[string]commonqos.Quota) (bool, error) {
 	owner := v1.GetUserId(workload)
-	ceilings, ok := owners[owner]
+	quota, ok := owners[owner]
 	if !ok {
-		limits, teams, err := commonqos.OwnCeilings(ctx, r.Client, owner, workspaceID, string(commonworkload.GetScope(workload)))
-		if err != nil {
+		var err error
+		if quota, _, err = commonpolicy.QuotaOf(ctx, r.Client, owner, workspaceID, false); err != nil {
 			return false, err
 		}
-		ceilings = ownerCeilings{limits: limits, teams: teams}
-		owners[owner] = ceilings
+		owners[owner] = quota
 	}
 	request, err := commonworkload.GetTotalResourceList(workload)
 	if err != nil {
 		return false, err
 	}
-	reason, err := commonqos.CheckQuota(owner, workspaceID, request, ceilings.limits, ceilings.teams,
-		commonqos.NoUsage, true, true, true)
+	reason, err := commonqos.CheckQuota(owner, workspaceID, request, quota, commonqos.NoUsage, true, true, true)
 	return reason != "", err
 }
 

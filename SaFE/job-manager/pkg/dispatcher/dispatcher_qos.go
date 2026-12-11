@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
@@ -49,18 +50,18 @@ func (r *DispatcherReconciler) prepareScaleQuota(ctx context.Context, workload *
 	}
 	r.scaleMu.Lock()
 	defer r.scaleMu.Unlock()
-	limits, teams, err := commonqos.Ceilings(ctx, r.workloadReader(), userID, workspaceID, string(commonworkload.GetScope(workload)))
+	quota, _, err := commonpolicy.QuotaOf(ctx, r.workloadReader(), userID, workspaceID, true)
 	if err != nil {
 		return false, err
 	}
-	if limits.CPU == "" && limits.Memory == "" && limits.GPU == "" && len(teams) == 0 {
+	if quota.Empty() {
 		r.rememberScaleHeld(workload)
 		return true, nil
 	}
 	usage := func(users []string) (corev1.ResourceList, error) {
 		return r.scaleUsage(ctx, workload, users)
 	}
-	reason, err := commonqos.CheckQuota(userID, workspaceID, requested, limits, teams, usage, cpu, memory, gpu)
+	reason, err := commonqos.CheckQuota(userID, workspaceID, requested, quota, usage, cpu, memory, gpu)
 	if err != nil {
 		return false, err
 	}

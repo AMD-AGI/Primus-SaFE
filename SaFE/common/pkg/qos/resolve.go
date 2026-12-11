@@ -102,6 +102,51 @@ type TeamLimit struct {
 	Members []string
 }
 
+// Quota is what the request of one user in one workspace is checked against.
+type Quota struct {
+	// Ceilings of the user, each checked against the user's usage.
+	Users []Limits
+	// Team totals, each checked against the usage of all the team's members.
+	Teams []TeamLimit
+	// Ceilings of the user any one of which, when the request fits it, lets the request pass
+	// without checking Users and Teams.
+	OneOf []Limits
+}
+
+// Empty reports whether nothing limits the request.
+func (q Quota) Empty() bool {
+	return len(q.Users) == 0 && len(q.Teams) == 0 && len(q.OneOf) == 0
+}
+
+// LegacyQuota is the quota of a user from the user's own Qos in the workspace and the workspace
+// Qos, see Resolve and ResolveTeams. Team members are not filled.
+func LegacyQuota(user *v1.User, workspaceQos *v1.Qos, workspaceID string) Quota {
+	var q Quota
+	if limits := Resolve(user, workspaceQos, workspaceID, ""); limits.HasResource() {
+		q.Users = []Limits{{CPU: limits.CPU, Memory: limits.Memory, GPU: limits.GPU}}
+	}
+	q.Teams = ResolveTeams(user, workspaceQos, workspaceID)
+	return q
+}
+
+// HasLegacyQuota reports whether the workspace Qos, or the user's own Qos in the workspace, sets
+// a resource ceiling or a team total.
+func HasLegacyQuota(user *v1.User, workspaceQos *v1.Qos, workspaceID string) bool {
+	if workspaceQos != nil {
+		if (Limits{CPU: capCPU(specCap(workspaceQos)), Memory: capMemory(specCap(workspaceQos)),
+			GPU: capGPU(specCap(workspaceQos))}).HasResource() || len(workspaceQos.Spec.Teams) > 0 {
+			return true
+		}
+	}
+	own := userScope(user, workspaceID).MaxResources
+	return (Limits{CPU: capCPU(own), Memory: capMemory(own), GPU: capGPU(own)}).HasResource()
+}
+
+// HasResource reports whether a CPU, memory or GPU ceiling is set.
+func (l Limits) HasResource() bool {
+	return firstSet(l.CPU) != "" || firstSet(l.Memory) != "" || firstSet(l.GPU) != ""
+}
+
 // Ceiling loads the user and the workspace Qos, then resolves the per-user ceiling.
 // A missing user or Qos is an empty contribution, not an error.
 func Ceiling(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, error) {
@@ -110,28 +155,6 @@ func Ceiling(ctx context.Context, c client.Reader, userID, workspaceID, scope st
 		return Limits{}, err
 	}
 	return Resolve(user, workspaceQos, workspaceID, scope), nil
-}
-
-// OwnCeilings resolves the per-user ceiling and the team totals that apply to the user.
-// Team members are not filled.
-func OwnCeilings(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, []TeamLimit, error) {
-	user, workspaceQos, err := LoadUserAndQos(ctx, c, userID, workspaceID)
-	if err != nil {
-		return Limits{}, nil, err
-	}
-	return Resolve(user, workspaceQos, workspaceID, scope), ResolveTeams(user, workspaceQos, workspaceID), nil
-}
-
-// Ceilings is OwnCeilings with the members of each team filled.
-func Ceilings(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, []TeamLimit, error) {
-	limits, teams, err := OwnCeilings(ctx, c, userID, workspaceID, scope)
-	if err != nil || len(teams) == 0 {
-		return limits, teams, err
-	}
-	if err = fillMembers(ctx, c, userID, teams); err != nil {
-		return Limits{}, nil, err
-	}
-	return limits, teams, nil
 }
 
 // LoadUserAndQos loads the user and the workspace Qos. A missing one is returned as nil.
@@ -177,7 +200,7 @@ func ResolveTeams(user *v1.User, workspaceQos *v1.Qos, workspaceID string) []Tea
 	own := userScope(user, workspaceID).MaxResources
 	ownCPU, ownMemory, ownGPU := firstSet(capCPU(own)) != "", firstSet(capMemory(own)) != "", firstSet(capGPU(own)) != ""
 	var result []TeamLimit
-	for _, team := range recordedTeams(user) {
+	for _, team := range RecordedTeams(user) {
 		scope, ok := workspaceQos.Spec.Teams[team]
 		if !ok {
 			continue
@@ -207,8 +230,11 @@ func userScope(user *v1.User, workspaceID string) v1.UserQosScope {
 	return user.Spec.Qos.Workspaces[workspaceID]
 }
 
-// fillMembers lists the users recorded as members of each team. The requesting user is always a member.
-func fillMembers(ctx context.Context, c client.Reader, userID string, teams []TeamLimit) error {
+// FillMembers lists the users recorded as members of each team. The requesting user is always a member.
+func FillMembers(ctx context.Context, c client.Reader, userID string, teams []TeamLimit) error {
+	if len(teams) == 0 {
+		return nil
+	}
 	users := &v1.UserList{}
 	if err := c.List(ctx, users); err != nil {
 		return err
@@ -219,7 +245,7 @@ func fillMembers(ctx context.Context, c client.Reader, userID string, teams []Te
 			members[userID] = true
 		}
 		for j := range users.Items {
-			if slices.Contains(recordedTeams(&users.Items[j]), teams[i].Team) {
+			if slices.Contains(RecordedTeams(&users.Items[j]), teams[i].Team) {
 				members[users.Items[j].Name] = true
 			}
 		}
@@ -237,9 +263,9 @@ func identityTeamsInUse() bool {
 	return commonconfig.GetAuthMode() == commonconfig.AuthModeExternal && commonconfig.IsSCIMEnabled()
 }
 
-// recordedTeams returns the team ids the identity service pushed to the user, or nil when
+// RecordedTeams returns the team ids the identity service pushed to the user, or nil when
 // they are not in use, not recorded or cannot be read.
-func recordedTeams(user *v1.User) []string {
+func RecordedTeams(user *v1.User) []string {
 	if user == nil || !identityTeamsInUse() {
 		return nil
 	}
@@ -258,13 +284,44 @@ func recordedTeams(user *v1.User) []string {
 type UsageFunc func(users []string) (corev1.ResourceList, error)
 
 // CheckQuota reports the first ceiling that used plus request passes, or empty when the request fits.
-// The per-user ceiling is checked against the user's usage. Each team total is checked against the
-// usage of all its members. The ceilings have no order: any one of them can hold the request.
+// When the request fits one ceiling of q.OneOf it fits. Otherwise each ceiling of q.Users is
+// checked against the user's usage and each team total against the usage of all its members.
+// These ceilings have no order: any one of them can hold the request.
 // cpu, memory and gpu select which dimensions are checked.
-func CheckQuota(userID, workspaceID string, request corev1.ResourceList, limits Limits, teams []TeamLimit,
+func CheckQuota(userID, workspaceID string, request corev1.ResourceList, q Quota,
 	usage UsageFunc, cpu, memory, gpu bool) (string, error) {
-	if limits.CPU != "" || limits.Memory != "" || limits.GPU != "" {
+	var own corev1.ResourceList
+	ownUsage := func() (corev1.ResourceList, error) {
+		if own != nil {
+			return own, nil
+		}
 		used, err := usage([]string{userID})
+		if err != nil {
+			return nil, err
+		}
+		if own = used; own == nil {
+			own = corev1.ResourceList{}
+		}
+		return own, nil
+	}
+	for _, limits := range q.OneOf {
+		used, err := ownUsage()
+		if err != nil {
+			return "", err
+		}
+		reason, err := Exceeded(userID, workspaceID, used, request, limits, cpu, memory, gpu)
+		if err != nil {
+			return "", err
+		}
+		if reason == "" {
+			return "", nil
+		}
+	}
+	for _, limits := range q.Users {
+		if !limits.HasResource() {
+			continue
+		}
+		used, err := ownUsage()
 		if err != nil {
 			return "", err
 		}
@@ -273,7 +330,7 @@ func CheckQuota(userID, workspaceID string, request corev1.ResourceList, limits 
 			return reason, err
 		}
 	}
-	for _, team := range teams {
+	for _, team := range q.Teams {
 		teamLimits := Limits{CPU: team.CPU, Memory: team.Memory, GPU: team.GPU}
 		if !(cpu && team.CPU != "") && !(memory && team.Memory != "") && !(gpu && team.GPU != "") {
 			continue
@@ -330,7 +387,7 @@ func exceeded(subject, workspaceID string, used, request corev1.ResourceList, li
 		{"gpu", gpu, limits.GPU, gpuQuantity(used), gpuQuantity(request)},
 	}
 	for _, check := range checks {
-		if !check.on || strings.TrimSpace(check.limit) == "" {
+		if limit := strings.TrimSpace(check.limit); !check.on || limit == "" || limit == v1.NoLimitStr {
 			continue
 		}
 		ceiling, err := resource.ParseQuantity(check.limit)

@@ -29,7 +29,7 @@ import (
 )
 
 // policyOptions selects what Policies and configs may use in this release.
-var policyOptions = commonpolicy.ValidateOptions{}
+var policyOptions = commonpolicy.ValidateOptions{PhaseB: true}
 
 // currentPolicyOptions is policyOptions with the switches of the config.
 func currentPolicyOptions() commonpolicy.ValidateOptions {

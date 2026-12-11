@@ -41,7 +41,7 @@ type ValidateOptions struct {
 func (o ValidateOptions) allows(rule *Rule) bool {
 	switch {
 	case rule.Name == RuleMaxRuntime:
-		return o.MaxRuntime || o.PhaseB
+		return o.MaxRuntime
 	case rule.Phase == v1.PolicyMigratedPhaseB:
 		return o.PhaseB
 	default:

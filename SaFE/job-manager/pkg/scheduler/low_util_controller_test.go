@@ -25,6 +25,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
@@ -1213,6 +1214,37 @@ func TestLowUtilOneOfRescues(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation), "")
 	assert.Equal(t, len(lowUtilTimeline(t, cl, "w")), 0)
+}
+
+// A policy bound in oneOf to a team the owner is recorded in rescues the workload; another
+// owner's workload stays under allOf.
+func TestLowUtilTeamBindingMatchesRecordedTeams(t *testing.T) {
+	commonconfig.SetValue("auth.mode", "external")
+	commonconfig.SetValue("auth.scim.enabled", "true")
+	defer commonconfig.UnsetValue("auth.mode")
+	defer commonconfig.UnsetValue("auth.scim.enabled")
+	loose := v1.LowUtilizationPolicy{Rules: []v1.LowUtilizationRule{{Threshold: 2, Window: "30m"}},
+		Mode: v1.LowUtilizationAverage}
+	cfg := lowUtilConfig(v1.PolicyTargetWorkspace, "ws", []string{"train"}, nil)
+	cfg.Spec.OneOf = &v1.PolicyBindings{Teams: map[string][]string{"team-a": {"loose"}}}
+	member := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "alice"}}
+	v1.SetAnnotation(member, v1.ScimTeamsAnnotation, `["team-a"]`)
+	other := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "bob"}}
+	src := lowUtilRulesSource(3, 60, 50, 60)
+	src.byWindow["30m"]["bob-w-uid"] = gpuWindow("bob-w-uid", 3, 60)
+	src.byWindow["1h"]["bob-w-uid"] = gpuWindow("bob-w-uid", 50, 60)
+	r, cl, _ := newLowUtilTestController(t, src, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}},
+		lowUtilRulesAsPolicy("train", lowUtilRulesPolicy()), lowUtilRulesAsPolicy("loose", loose), cfg,
+		member, other, lowUtilOwnedWorkload("w", "alice", "ws"), lowUtilOwnedWorkload("bob-w", "bob", "ws"))
+
+	r.runOnce(context.Background())
+
+	got, err := getLowUtilWorkload(t, cl, "w")
+	assert.NilError(t, err)
+	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation), "")
+	got, err = getLowUtilWorkload(t, cl, "bob-w")
+	assert.NilError(t, err)
+	assert.Assert(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation) != "")
 }
 
 // A workload of a workspace that does not exist is not checked, even when its cluster has a config.

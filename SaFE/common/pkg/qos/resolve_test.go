@@ -267,7 +267,7 @@ func TestResolveTeamsInvalidQuantityIsKept(t *testing.T) {
 	}
 }
 
-func TestCeilingsListsTheMembersOfEachTeam(t *testing.T) {
+func TestFillMembersListsTheMembersOfEachTeam(t *testing.T) {
 	useIdentityTeams(t, "external", "true")
 	scheme := runtime.NewScheme()
 	if err := v1.AddToScheme(scheme); err != nil {
@@ -284,9 +284,9 @@ func TestCeilingsListsTheMembersOfEachTeam(t *testing.T) {
 		member("alice", `["a","b"]`), member("bob", `["a"]`), member("carol", `["b"]`), member("dave", `["z"]`),
 	).Build()
 
-	limits, teams, err := Ceilings(context.Background(), c, "alice", "ws1", string(v1.TrainScope))
-	if err != nil || limits.GPU != "8" {
-		t.Fatalf("per-user ceiling: %+v %v", limits, err)
+	teams := ResolveTeams(member("alice", `["a","b"]`), qos, "ws1")
+	if err := FillMembers(context.Background(), c, "alice", teams); err != nil {
+		t.Fatal(err)
 	}
 	a, _ := teamByName(teams, "a")
 	b, _ := teamByName(teams, "b")
@@ -312,16 +312,16 @@ func TestCheckQuotaSumsTheTeamMembers(t *testing.T) {
 	teams := []TeamLimit{{Team: "a", GPU: "8", Members: []string{"alice", "bob"}}}
 	usage := usageOf(map[string]string{"alice": "1", "bob": "5"})
 
-	reason, err := CheckQuota("alice", "ws1", request, Limits{}, teams, usage, true, true, true)
+	reason, err := CheckQuota("alice", "ws1", request, Quota{Teams: teams}, usage, true, true, true)
 	if err != nil || reason != "" {
 		t.Fatalf("6 used + 2 fits a total of 8: %q %v", reason, err)
 	}
 	usage = usageOf(map[string]string{"alice": "1", "bob": "6"})
-	reason, err = CheckQuota("alice", "ws1", request, Limits{}, teams, usage, true, true, true)
+	reason, err = CheckQuota("alice", "ws1", request, Quota{Teams: teams}, usage, true, true, true)
 	if err != nil || !strings.HasPrefix(reason, UserQuotaReasonPrefix) || !strings.Contains(reason, "team a") {
 		t.Fatalf("7 used + 2 passes a total of 8: %q %v", reason, err)
 	}
-	if reason, err = CheckQuota("alice", "ws1", request, Limits{}, teams, usage, true, true, false); err != nil || reason != "" {
+	if reason, err = CheckQuota("alice", "ws1", request, Quota{Teams: teams}, usage, true, true, false); err != nil || reason != "" {
 		t.Fatalf("an unchecked dimension is not held: %q %v", reason, err)
 	}
 }
@@ -330,23 +330,77 @@ func TestCheckQuotaHoldsOnEitherCeiling(t *testing.T) {
 	request := corev1.ResourceList{common.AmdGpu: resource.MustParse("2")}
 	usage := usageOf(map[string]string{"alice": "3", "bob": "1"})
 
-	reason, err := CheckQuota("alice", "ws1", request, Limits{GPU: "4"},
-		[]TeamLimit{{Team: "a", GPU: "100", Members: []string{"alice", "bob"}}}, usage, true, true, true)
+	reason, err := CheckQuota("alice", "ws1", request, Quota{
+		Users: []Limits{{GPU: "4"}},
+		Teams: []TeamLimit{{Team: "a", GPU: "100", Members: []string{"alice", "bob"}}},
+	}, usage, true, true, true)
 	if err != nil || !strings.Contains(reason, "user alice") {
 		t.Fatalf("the per-user ceiling holds while the team has room: %q %v", reason, err)
 	}
-	reason, err = CheckQuota("alice", "ws1", request, Limits{GPU: "100"},
-		[]TeamLimit{{Team: "a", GPU: "5", Members: []string{"alice", "bob"}}}, usage, true, true, true)
+	reason, err = CheckQuota("alice", "ws1", request, Quota{
+		Users: []Limits{{GPU: "100"}},
+		Teams: []TeamLimit{{Team: "a", GPU: "5", Members: []string{"alice", "bob"}}},
+	}, usage, true, true, true)
 	if err != nil || !strings.Contains(reason, "team a") {
 		t.Fatalf("the team total holds while the user has room: %q %v", reason, err)
 	}
-	reason, err = CheckQuota("alice", "ws1", request, Limits{GPU: "100"},
-		[]TeamLimit{{Team: "a", GPU: "100", Members: []string{"alice", "bob"}}}, usage, true, true, true)
+	reason, err = CheckQuota("alice", "ws1", request, Quota{
+		Users: []Limits{{GPU: "100"}},
+		Teams: []TeamLimit{{Team: "a", GPU: "100", Members: []string{"alice", "bob"}}},
+	}, usage, true, true, true)
 	if err != nil || reason != "" {
 		t.Fatalf("both have room: %q %v", reason, err)
 	}
-	if _, err = CheckQuota("alice", "ws1", request, Limits{},
-		[]TeamLimit{{Team: "a", GPU: "bad", Members: []string{"alice"}}}, usage, true, true, true); err == nil {
+	if _, err = CheckQuota("alice", "ws1", request, Quota{
+		Users: []Limits{{}},
+		Teams: []TeamLimit{{Team: "a", GPU: "bad", Members: []string{"alice"}}},
+	}, usage, true, true, true); err == nil {
 		t.Fatal("an invalid team quantity must fail the check")
+	}
+}
+
+func TestCheckQuotaPassesOnAnyOneOfCeiling(t *testing.T) {
+	request := corev1.ResourceList{common.AmdGpu: resource.MustParse("4")}
+	usage := usageOf(map[string]string{"alice": "20", "bob": "40"})
+	q := Quota{
+		Users: []Limits{{GPU: "16"}},
+		Teams: []TeamLimit{{Team: "a", GPU: "64", Members: []string{"alice", "bob"}}},
+		OneOf: []Limits{{GPU: "8"}, {GPU: "32"}},
+	}
+	if reason, err := CheckQuota("alice", "ws1", request, q, usage, true, true, true); err != nil || reason != "" {
+		t.Fatalf("fitting 32 passes the user ceiling and the team total: %q %v", reason, err)
+	}
+	q.OneOf = []Limits{{GPU: "8"}}
+	reason, err := CheckQuota("alice", "ws1", request, q, usage, true, true, true)
+	if err != nil || !strings.Contains(reason, "user alice") || !strings.Contains(reason, "limit 16") {
+		t.Fatalf("fitting no oneOf ceiling checks the others: %q %v", reason, err)
+	}
+	q = Quota{Users: []Limits{{GPU: "16"}}, OneOf: []Limits{{GPU: v1.NoLimitStr}}}
+	if reason, err := CheckQuota("alice", "ws1", request, q, usage, true, true, true); err != nil || reason != "" {
+		t.Fatalf("-1 always passes: %q %v", reason, err)
+	}
+}
+
+func TestLegacyQuota(t *testing.T) {
+	useIdentityTeams(t, "external", "true")
+	if q := LegacyQuota(nil, nil, "ws1"); !q.Empty() || HasLegacyQuota(nil, nil, "ws1") {
+		t.Fatalf("no qos: %+v", q)
+	}
+	q := LegacyQuota(teamUser(`["a"]`), teamWorkspaceQos(), "ws1")
+	if len(q.Users) != 1 || q.Users[0] != (Limits{CPU: "64", GPU: "8"}) || len(q.Teams) != 1 || len(q.OneOf) != 0 {
+		t.Fatalf("legacy quota: %+v", q)
+	}
+	if !HasLegacyQuota(nil, &v1.Qos{Spec: v1.QosSpec{Teams: map[string]v1.TeamQosScope{"a": {}}}}, "ws1") {
+		t.Fatal("a team total is a legacy quota")
+	}
+	runtimeOnly := &v1.Qos{Spec: v1.QosSpec{MaxRuntime: map[string]int{string(v1.TrainScope): 600}}}
+	if HasLegacyQuota(nil, runtimeOnly, "ws1") {
+		t.Fatal("a timeout ceiling alone is not a quota")
+	}
+	user := &v1.User{Spec: v1.UserSpec{Qos: &v1.UserQos{Workspaces: map[string]v1.UserQosScope{
+		"ws1": {MaxResources: &v1.ResourceCap{GPU: "2"}},
+	}}}}
+	if !HasLegacyQuota(user, nil, "ws1") || HasLegacyQuota(user, nil, "ws2") {
+		t.Fatal("an own ceiling is a legacy quota of its workspace only")
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	apimetrics "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
@@ -191,6 +192,56 @@ func TestEffectivePolicy(t *testing.T) {
 	require.NoError(t, f.cli.Update(t.Context(), u))
 	got, _ = get(userOther, "workloadKind="+common.PytorchJobKind)
 	assert.Equal(t, &view.LowUtilExempt{User: true, Reason: "important"}, got.LowUtilization.Exempt)
+}
+
+func TestEffectivePolicyQuota(t *testing.T) {
+	commonconfig.SetValue("auth.mode", "external")
+	commonconfig.SetValue("auth.scim.enabled", "true")
+	defer commonconfig.UnsetValue("auth.mode")
+	defer commonconfig.UnsetValue("auth.scim.enabled")
+	f := policyFixture(t)
+	ctx := t.Context()
+	get := func() *view.EffectivePolicyResponse {
+		c := f.ctx(userDefault, "ws1", "")
+		c.Request.URL.RawQuery = "workloadKind=" + common.PytorchJobKind
+		res, err := f.h.getEffectivePolicy(c)
+		require.NoError(t, err)
+		return res.(*view.EffectivePolicyResponse)
+	}
+	got := get()
+	assert.Equal(t, []string{}, got.Teams)
+	assert.Nil(t, got.Quota)
+
+	u := &v1.User{}
+	require.NoError(t, f.cli.Get(ctx, client.ObjectKey{Name: userDefault}, u))
+	v1.SetAnnotation(u, v1.ScimTeamsAnnotation, `["team-a"]`)
+	require.NoError(t, f.cli.Update(ctx, u))
+	require.NoError(t, f.cli.Create(ctx, &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "gpu-16"},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16"}}}}))
+	require.NoError(t, f.cli.Create(ctx, &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "team-64"},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{TeamMaxResources: &v1.ResourceCap{GPU: "64"}}}}))
+	cfg := &v1.PolicyConfig{}
+	require.NoError(t, f.cli.Get(ctx, client.ObjectKey{Name: "cluster-c1"}, cfg))
+	cfg.Spec.AllOf = &v1.PolicyBindings{Default: []string{"lt", "gpu-16"},
+		Teams: map[string][]string{"team-a": {"team-64"}}}
+	require.NoError(t, f.cli.Update(ctx, cfg))
+
+	got = get()
+	assert.Equal(t, []string{"team-a"}, got.Teams)
+	assert.Contains(t, got.Matched, view.MatchedPolicy{Policy: "team-64", Set: "allOf", Level: "team:team-a"})
+	assert.Equal(t, &view.EffectiveQuota{Source: view.QuotaFromPolicy,
+		Users: []view.QuotaValue{{Policy: "gpu-16", Level: "default", Value: v1.ResourceCap{GPU: "16"}}},
+		Teams: []view.QuotaValue{{Policy: "team-64", Level: "team:team-a", Team: "team-a", Value: v1.ResourceCap{GPU: "64"}}},
+		OneOf: []view.QuotaValue{},
+	}, got.Quota)
+
+	// The workspace's Qos decides until its config is marked for phase b.
+	require.NoError(t, f.cli.Create(ctx, &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
+		Spec: v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}}}))
+	got = get()
+	assert.Equal(t, &view.EffectiveQuota{Source: view.QuotaFromQos,
+		Users: []view.QuotaValue{{Value: v1.ResourceCap{GPU: "8"}}}, Teams: []view.QuotaValue{}, OneOf: []view.QuotaValue{},
+	}, got.Quota)
 }
 
 func TestGetPolicyAsMember(t *testing.T) {
