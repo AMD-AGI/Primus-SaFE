@@ -100,6 +100,7 @@ func Mount(e *gin.Engine, h *resources.Handler, token *Token) {
 	g.Use(s.authenticate)
 	g.GET("/Users", s.listUsers)
 	g.GET("/Users/:id", s.getUser)
+	g.POST("/Users", s.createUser)
 	g.PATCH("/Users/:id", s.patchUser)
 	g.DELETE("/Users/:id", s.deleteUser)
 	g.DELETE("/Teams/:id", s.deleteTeam)
@@ -168,7 +169,7 @@ func (s *server) getUser(c *gin.Context) {
 	writeJSON(c, http.StatusOK, toSCIMUser(user))
 }
 
-// patchUser applies replace operations on active, on groups and on teams.
+// patchUser applies replace operations on active, on displayName of an SSO user, on groups and on teams.
 // groups is the identity's platform groups; spec.roles is rewritten from auth.group_mappings and
 // the groups are recorded on the user (identity.GroupsAnnotation). teams is the ids of the user's
 // teams; they are recorded on the user (identity.TeamsAnnotation).
@@ -190,6 +191,10 @@ func (s *server) patchUser(c *gin.Context) {
 			if applyActive(user, active) {
 				changed = true
 			}
+		}
+		if plan.name != nil && user.Spec.Type == v1.SSOUserType && v1.GetAnnotation(user, v1.UserNameAnnotation) != *plan.name {
+			v1.SetAnnotation(user, v1.UserNameAnnotation, *plan.name)
+			changed = true
 		}
 		deactivated := v1.GetAnnotation(user, identity.DeactivatedAnnotation) != ""
 		if plan.groups != nil {
@@ -398,6 +403,8 @@ type parsedPatch struct {
 	groups *[]string
 	// teams is set when the patch replaces teams, including with an empty list.
 	teams *[]string
+	// name is set when the patch replaces displayName.
+	name *string
 }
 
 // parsePatch reads a PatchOp or a single replace operation. active, groups and teams are accepted; anything else is refused.
@@ -423,9 +430,13 @@ func parsePatch(c *gin.Context) (parsedPatch, error) {
 			plan.teams = &teams
 			continue
 		}
+		if name, ok := displayNameOf(op); ok {
+			plan.name = &name
+			continue
+		}
 		groups, ok := groupsOf(op)
 		if !ok {
-			return parsedPatch{}, queryError("only replace of active, groups or teams is supported")
+			return parsedPatch{}, queryError("only replace of active, displayName, groups or teams is supported")
 		}
 		plan.groups = &groups
 	}
@@ -454,6 +465,19 @@ func teamsOf(op patchOp) ([]string, bool) {
 	}
 	sort.Strings(teams)
 	return slices.Compact(teams), true
+}
+
+// displayNameOf reads a replace of displayName, a non-empty JSON string.
+func displayNameOf(op patchOp) (string, bool) {
+	if !strings.EqualFold(strings.TrimSpace(op.Op), "replace") || !strings.EqualFold(strings.TrimSpace(op.Path), "displayName") {
+		return "", false
+	}
+	var name string
+	if err := json.Unmarshal(op.Value, &name); err != nil {
+		return "", false
+	}
+	name = strings.TrimSpace(name)
+	return name, name != ""
 }
 
 // namesOf reads a replace of the attribute path whose value is a JSON array of strings.
