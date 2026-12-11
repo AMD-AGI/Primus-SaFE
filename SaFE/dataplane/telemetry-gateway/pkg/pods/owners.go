@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/discovery/cached/memory"
+	listersv1 "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
@@ -153,6 +154,24 @@ func (r *OwnerResolver) Prune() {
 			delete(r.entries, uid)
 		}
 	}
+}
+
+// podsFirst reads an owner that is a Pod from the Pods the informer holds, and any other owner, or a Pod it does not
+// hold, through next. A LeaderWorkerSet's worker Pods are owned by a StatefulSet whose owner is the leader Pod, which
+// carries the same labels, so the walk goes on through it without get on pods.
+type podsFirst struct {
+	pods listersv1.PodLister
+	next MetadataGetter
+}
+
+func (g podsFirst) Get(ctx context.Context, apiVersion, kind, namespace, name string) (*metav1.PartialObjectMetadata, error) {
+	if apiVersion == "v1" && kind == "Pod" {
+		if pod, err := g.pods.Pods(namespace).Get(name); err == nil {
+			return &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
+				ObjectMeta: *pod.ObjectMeta.DeepCopy()}, nil
+		}
+	}
+	return g.next.Get(ctx, apiVersion, kind, namespace, name)
 }
 
 // clusterMetadata reads object metadata with the metadata client, mapping

@@ -29,13 +29,17 @@ import (
 )
 
 const (
-	// DefaultReconcileInterval is how often every Pod is written again and the
-	// instances of Pods that are gone are closed.
+	// DefaultReconcileInterval is how often every Pod is checked again, and
+	// written when it changed or its last write fell short, and the instances
+	// of Pods that are gone are closed.
 	DefaultReconcileInterval = 5 * time.Minute
 	// DefaultGPUResource is the resource a Pod's GPUs are counted from.
 	DefaultGPUResource = "amd.com/gpu"
 	defaultWorkers     = 4
 )
+
+// syncWarnAfter is how long the informer may take to list the Pods before a warning says so.
+var syncWarnAfter = 2 * time.Minute
 
 // Index is the pod index Pod events keep up to date: the workload cache.
 type Index interface {
@@ -70,7 +74,7 @@ func (o Options) withDefaults() Options {
 }
 
 // Watcher watches the Pods that carry primus-safe.workload.id and records each
-// as its events arrive, and all of them again every reconcile interval.
+// as its events arrive, and checks all of them again every reconcile interval.
 type Watcher struct {
 	opts   Options
 	owners *OwnerResolver
@@ -84,9 +88,10 @@ type Watcher struct {
 	queue    workqueue.TypedRateLimitingInterface[string]
 
 	mu sync.Mutex
-	// known is the uid of the Pod last recorded under each key, so a Pod that
-	// is gone, or replaced by one of the same name, can be closed.
-	known map[string]string
+	// known is the Pod last recorded under each key, so a Pod that is gone, or
+	// replaced by one of the same name, can be closed, and one that has not
+	// changed is not written again.
+	known map[string]recorded
 
 	synced   atomic.Bool
 	writes   atomic.Uint64
@@ -127,14 +132,15 @@ func New(client kubernetes.Interface, owners *OwnerResolver, store Writer, index
 		index:  index,
 		now:    time.Now,
 		queue:  workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
-		known:  map[string]string{},
+		known:  map[string]recorded{},
 	}
 	w.factory = informers.NewSharedInformerFactoryWithOptions(client, 0,
 		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = WorkloadIDLabel }))
 	pods := w.factory.Core().V1().Pods()
 	w.informer = pods.Informer()
 	w.lister = pods.Lister()
-	_ = w.informer.SetTransform(stripManagedFields)
+	owners.get = podsFirst{pods: w.lister, next: owners.get}
+	_ = w.informer.SetTransform(trimPod)
 	_, _ = w.informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
 		AddFunc:    w.enqueue,
 		UpdateFunc: func(_, obj interface{}) { w.enqueue(obj) },
@@ -143,12 +149,24 @@ func New(client kubernetes.Interface, owners *OwnerResolver, store Writer, index
 	return w
 }
 
-// stripManagedFields drops what the informer does not need from every Pod it keeps.
-func stripManagedFields(obj interface{}) (interface{}, error) {
-	if pod, ok := obj.(*corev1.Pod); ok {
-		pod.ManagedFields = nil
+// trimPod keeps of every Pod the informer holds only what Derive reads, and the metadata: the volumes, env, probes,
+// init containers and managed fields of every Pod would otherwise stay in memory. Whatever Derive reads next has
+// to be kept here too.
+func trimPod(obj interface{}) (interface{}, error) {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok {
+		return obj, nil
 	}
-	return obj, nil
+	pod.ManagedFields = nil
+	containers := make([]corev1.Container, len(pod.Spec.Containers))
+	for i, c := range pod.Spec.Containers {
+		containers[i] = corev1.Container{Name: c.Name, Image: c.Image, Command: c.Command, Args: c.Args, Resources: c.Resources}
+	}
+	pod.Spec = corev1.PodSpec{NodeName: pod.Spec.NodeName, Containers: containers}
+	s := pod.Status
+	pod.Status = corev1.PodStatus{Phase: s.Phase, Reason: s.Reason, Message: s.Message, Conditions: s.Conditions,
+		StartTime: s.StartTime, PodIP: s.PodIP, PodIPs: s.PodIPs, ContainerStatuses: s.ContainerStatuses}
+	return pod, nil
 }
 
 func (w *Watcher) enqueue(obj interface{}) {
@@ -166,7 +184,12 @@ func (w *Watcher) Run(ctx context.Context) {
 	defer w.queue.ShutDown()
 	w.factory.Start(ctx.Done())
 	defer w.factory.Shutdown()
-	if !toolscache.WaitForCacheSync(ctx.Done(), w.informer.HasSynced) {
+	slow := time.AfterFunc(syncWarnAfter, func() {
+		klog.Warningf("The Pod informer has not listed the Pods after %v: it needs list and watch on pods (rbac.create)", syncWarnAfter)
+	})
+	synced := toolscache.WaitForCacheSync(ctx.Done(), w.informer.HasSynced)
+	slow.Stop()
+	if !synced {
 		return
 	}
 	w.synced.Store(true)
@@ -216,8 +239,9 @@ func (w *Watcher) processNext(ctx context.Context) bool {
 }
 
 // reconcile queues every Pod the informer holds and every Pod recorded since
-// that it no longer holds, so a missed event is made up for, and closes the
-// open instances of SaFE Pods that no longer exist.
+// that it no longer holds, so a missed event or a failed write is made up for,
+// and closes the open instances of SaFE Pods that no longer exist. A queued Pod
+// that is as last recorded is not written again.
 func (w *Watcher) reconcile(ctx context.Context) {
 	pods, err := w.lister.List(labels.Everything())
 	if err != nil {
@@ -270,13 +294,19 @@ func (w *Watcher) sync(ctx context.Context, key string) error {
 	if err := w.forget(ctx, key, string(pod.UID)); err != nil {
 		return err
 	}
+	w.mu.Lock()
+	last := w.known[key]
+	w.mu.Unlock()
+	if last.done && last.uid == string(pod.UID) && pod.ResourceVersion != "" && last.resourceVersion == pod.ResourceVersion {
+		return nil
+	}
 	return w.record(ctx, key, pod)
 }
 
 // forget closes the Pod last recorded under key unless it is keep.
 func (w *Watcher) forget(ctx context.Context, key, keep string) error {
 	w.mu.Lock()
-	uid := w.known[key]
+	uid := w.known[key].uid
 	w.mu.Unlock()
 	if uid == "" || uid == keep {
 		return nil
@@ -286,7 +316,7 @@ func (w *Watcher) forget(ctx context.Context, key, keep string) error {
 		return fmt.Errorf("close the instance of Pod %s: %w", uid, err)
 	}
 	w.mu.Lock()
-	if w.known[key] == uid {
+	if w.known[key].uid == uid {
 		delete(w.known, key)
 	}
 	w.mu.Unlock()
@@ -306,9 +336,18 @@ func (w *Watcher) record(ctx context.Context, key string, pod *corev1.Pod) error
 	}
 	w.index.SetPod(d.Instance.UID, d.Instance.Name, d.Instance.Node, info)
 	w.mu.Lock()
-	w.known[key] = d.Instance.UID
+	w.known[key] = recorded{uid: d.Instance.UID, resourceVersion: pod.ResourceVersion, done: err == nil && chain.Resolved}
 	w.mu.Unlock()
 	return err
+}
+
+// recorded is a Pod as last recorded. done: the write succeeded with the whole owner chain, so the Pod at
+// resourceVersion needs no write again, and the reconcile writes only the Pods that changed or whose last write fell
+// short.
+type recorded struct {
+	uid             string
+	resourceVersion string
+	done            bool
 }
 
 // WriteMetrics writes the watcher's metrics in the Prometheus text format.

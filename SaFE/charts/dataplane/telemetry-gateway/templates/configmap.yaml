@@ -58,7 +58,9 @@ data:
       enabled: {{ .Values.events.enabled }}
 
     cache:
-      reconcile_interval: {{ .Values.cache.reconcileInterval | default "5m" | quote }}
+      {{- with .Values.cache.reconcileInterval }}
+      reconcile_interval: {{ . | quote }}
+      {{- end }}
       poll_interval: {{ .Values.cache.pollInterval | default "30s" | quote }}
       {{- with .Values.cache.bindingQueryUrl }}
       binding_query_url: {{ . | quote }}

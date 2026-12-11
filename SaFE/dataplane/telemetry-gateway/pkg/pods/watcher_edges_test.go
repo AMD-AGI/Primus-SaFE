@@ -146,11 +146,11 @@ func TestSyncFailures(t *testing.T) {
 
 	writer := &closingWriter{fakeWriter: &fakeWriter{}, closeErr: errors.New("database down")}
 	w = newTestWatcher(t, writer, cache.NewWorkloadCache(nil, time.Hour))
-	w.known["team-a/gone"] = "uid-gone"
+	w.known["team-a/gone"] = recorded{uid: "uid-gone"}
 	if err := w.sync(ctx, "team-a/gone"); err == nil || !strings.Contains(err.Error(), "uid-gone") {
 		t.Fatalf("error %v", err)
 	}
-	if w.known["team-a/gone"] != "uid-gone" {
+	if w.known["team-a/gone"].uid != "uid-gone" {
 		t.Error("a Pod whose close failed was forgotten")
 	}
 
@@ -159,7 +159,7 @@ func TestSyncFailures(t *testing.T) {
 	if err := w.informer.GetIndexer().Add(pod); err != nil {
 		t.Fatal(err)
 	}
-	w.known["team-a/train-abc-master-0"] = "uid-before"
+	w.known["team-a/train-abc-master-0"] = recorded{uid: "uid-before"}
 	if err := w.sync(ctx, "team-a/train-abc-master-0"); err == nil || !strings.Contains(err.Error(), "uid-before") {
 		t.Fatalf("error %v", err)
 	}

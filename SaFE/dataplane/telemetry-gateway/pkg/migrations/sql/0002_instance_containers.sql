@@ -25,5 +25,9 @@
 -- details stays the owner's spec subset workload-manager writes. Both are NULL for Slurm and Spur
 -- instances. Columns only.
 
+-- Adding a column takes an exclusive lock on workload_instances, which robust-api and the push read and
+-- write all the time. Waiting for it behind a long reader would queue every later query on the table, so
+-- the migration gives up instead, and the gateway tries again when it restarts.
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS containers JSONB;
 ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS pod_status JSONB;

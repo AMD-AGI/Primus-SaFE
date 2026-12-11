@@ -26,8 +26,11 @@ import (
 )
 
 const (
-	// DefaultReconcileInterval is how often the whole index is reread from the database.
+	// DefaultReconcileInterval is how often the whole index is reread from the database while Pod
+	// events keep it up to date in between.
 	DefaultReconcileInterval = 5 * time.Minute
+	// RefreshInterval is how often it is reread without Pod events, as it always was before them.
+	RefreshInterval = 20 * time.Second
 	// DefaultPollInterval is how often the Autopilot bindings and the Slurm/Spur jobs are reread. A
 	// new Pod on a virtual-kubelet node is attributed through its binding, so this bounds how long
 	// its GPU series go without a workload.
@@ -200,6 +203,10 @@ type WorkloadCache struct {
 	// Pod events within rebuildDelay of each other are served by one rebuild.
 	rebuild      coalescer
 	rebuildDelay time.Duration
+
+	// eventsSynced reports whether Pod events flow; until then the database is reread every unsyncedInterval.
+	eventsSynced     func() bool
+	unsyncedInterval time.Duration
 }
 
 // NewWorkloadCache creates a new workload cache that rereads the database
@@ -262,6 +269,12 @@ func (c *WorkloadCache) Start(ctx context.Context) {
 		defer t.Stop()
 		poll = t.C
 	}
+	var unsynced <-chan time.Time
+	if c.eventsSynced != nil {
+		t := time.NewTicker(c.unsyncedInterval)
+		defer t.Stop()
+		unsynced = t.C
+	}
 
 	for {
 		select {
@@ -272,8 +285,19 @@ func (c *WorkloadCache) Start(ctx context.Context) {
 			c.refresh(ctx)
 		case <-poll:
 			c.poll(ctx)
+		case <-unsynced:
+			if !c.eventsSynced() {
+				c.refresh(ctx)
+			}
 		}
 	}
+}
+
+// RefreshWhileUnsynced rereads the database every interval for as long as synced reports false: until the Pod
+// events that fill in between reconciles flow, a new Pod would otherwise wait for the next reconcile. Call before
+// Start.
+func (c *WorkloadCache) RefreshWhileUnsynced(synced func() bool, interval time.Duration) {
+	c.eventsSynced, c.unsyncedInterval = synced, interval
 }
 
 // SetPod records what an event says about a Kubernetes pod: info is the

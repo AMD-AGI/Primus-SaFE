@@ -65,7 +65,7 @@ func NewServer(cfg *Config) (*Server, error) {
 }
 
 func newServer(cfg *Config, pool *shareddb.Pool) *Server {
-	wc := cache.NewWorkloadCache(pool.DB(), cfg.Cache.ReconcileInterval)
+	wc := cache.NewWorkloadCache(pool.DB(), cfg.Cache.reconcileInterval(cfg.Pods.Enabled))
 	wc.SetPollInterval(cfg.Cache.PollInterval)
 	wc.EnableBindings(cfg.Cache.bindingConfig())
 	return &Server{
@@ -81,13 +81,6 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("migrate the robust database: %w", err)
 	}
 
-	// Start workload cache refresh
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		s.cache.Start(ctx)
-	}()
-
 	// The Pod informer records SaFE's Pods and feeds the cache's pod index.
 	if s.config.Pods.Enabled {
 		w, err := s.newPods(pods.NewStore(s.pool.DB()), s.cache, s.config.Pods.options())
@@ -95,10 +88,20 @@ func (s *Server) Start(ctx context.Context) error {
 			return fmt.Errorf("start the Pod informer: %w", err)
 		}
 		s.pods = w
+		s.cache.RefreshWhileUnsynced(w.Synced, cache.RefreshInterval)
+	}
+
+	// Start workload cache refresh
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.cache.Start(ctx)
+	}()
+	if s.pods != nil {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			w.Run(ctx)
+			s.pods.Run(ctx)
 		}()
 		klog.Info("Pod informer enabled")
 	}

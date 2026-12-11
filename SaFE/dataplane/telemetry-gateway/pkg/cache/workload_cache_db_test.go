@@ -8,6 +8,7 @@ package cache
 import (
 	"context"
 	"database/sql"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -275,6 +276,52 @@ func TestStartReconcilesAndPolls(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// Until Pod events flow the database is reread at the short interval; once they do, only the reconcile rereads it.
+func TestStartRefreshesWhilePodEventsAreNotSynced(t *testing.T) {
+	db := scratchInstanceDB(t)
+	seedFleet(t, db)
+	c := NewWorkloadCache(db, time.Hour)
+	var synced atomic.Bool
+	c.RefreshWhileUnsynced(synced.Load, 10*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		c.Start(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for c.LookupByPodUID("pod-1") == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the cache never refreshed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	addPod := func(uid string) {
+		seed(t, db,
+			`INSERT INTO workload_instances (instance_id, infra_type, name, state, nodes, gpu_allocated) VALUES ('`+uid+`', 'kubernetes', '`+uid+`', 'RUNNING', 'node-a', 1)`,
+			`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', '`+uid+`', 'w-1')`)
+	}
+	addPod("pod-2")
+	for c.LookupByPodUID("pod-2") == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("unsynced, the cache was not reread")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	synced.Store(true)
+	time.Sleep(50 * time.Millisecond)
+	addPod("pod-3")
+	time.Sleep(100 * time.Millisecond)
+	if c.LookupByPodUID("pod-3") != nil {
+		t.Error("synced, the cache was still reread at the short interval")
+	}
 }
 
 func TestSplitNodes(t *testing.T) {

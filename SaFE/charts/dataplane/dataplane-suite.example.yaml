@@ -78,6 +78,8 @@ spec:
         forwardUrl: http://vminsert-dataplane.primus-safe-dataplane.svc:8480/insert/0/prometheus/api/v1/write
         # vmagent writes the raw series to VictoriaMetrics itself.
         forwardRaw: false
+      cache:
+        bindingQueryUrl: http://vmselect-dataplane.primus-safe-dataplane.svc:8481/select/0/prometheus/api/v1/query
   - name: container-event-exporter
     chart:
       url: oci://registry-1.docker.io/primussafe/container-event-exporter
