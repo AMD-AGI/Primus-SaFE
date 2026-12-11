@@ -96,12 +96,13 @@ func TestRecordStopEventsReasonPerStopReason(t *testing.T) {
 	}
 }
 
-// A manual stop names the user who stopped the workload; one without a recorded user names nobody.
+// A manual stop names the id of the user who stopped the workload; one without a recorded user names nobody. A
+// value holding ": " is quoted, so the fields still end at the first ": " outside quotes.
 func TestRecordStopEventsNamesTheStoppingUser(t *testing.T) {
 	for user, want := range map[string]string{
-		"alice":      "workload=w1 stopReason=manual actor=user:alice: the workload is stopped by alice",
-		"Alice Chen": `workload=w1 stopReason=manual actor="user:Alice Chen": the workload is stopped by alice`,
-		"":           "workload=w1 stopReason=manual: the workload is stopped by alice",
+		"9f2c41d07ab3": "workload=w1 stopReason=manual actor=user:9f2c41d07ab3: the workload is stopped by alice",
+		"a: b":         `workload=w1 stopReason=manual actor="user:a: b": the workload is stopped by alice`,
+		"":             "workload=w1 stopReason=manual: the workload is stopped by alice",
 	} {
 		workload, clientSet, sets := stopEventFixture("manual")
 		if user != "" {
@@ -118,15 +119,16 @@ func TestRecordStopEventsNamesTheStoppingUser(t *testing.T) {
 	}
 }
 
-// The actor is the platform for every stop that SaFE decided, and absent for a workload deleted without a
-// reason; a stopped-by annotation on a stop that is not manual is not an actor.
+// The actor is the platform for every stop that SaFE decided, and absent where it is not known: a workload
+// deleted without a reason, and one that ended by itself before it was deleted. A stopped-by annotation on a stop
+// that is not manual is not an actor.
 func TestStopEventMessageActor(t *testing.T) {
 	for reason, want := range map[string]string{
 		"timeout":         "workload=w1 stopReason=timeout actor=platform",
 		"low_utilization": "workload=w1 stopReason=low_utilization actor=platform",
 		"owner_cascade":   "workload=w1 stopReason=owner_cascade actor=platform",
 		"unspecified":     "workload=w1 stopReason=unspecified actor=platform",
-		"ended":           "workload=w1 stopReason=ended actor=platform",
+		"ended":           "workload=w1 stopReason=ended",
 		"deleted":         "workload=w1 stopReason=deleted",
 		"manual":          "workload=w1 stopReason=manual",
 	} {

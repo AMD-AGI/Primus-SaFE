@@ -501,7 +501,7 @@ func (h *Handler) deleteWorkloadImpl(c *gin.Context, name string, requestUser *v
 			return nil, err
 		}
 		message := fmt.Sprintf("the workload is deleted by %s", c.GetString(common.UserName))
-		if err = h.deleteAdminWorkload(c.Request.Context(), adminWorkload, requestUserName(c, requestUser), message); err != nil {
+		if err = h.deleteAdminWorkload(c.Request.Context(), adminWorkload, requestUserId(c, requestUser), message); err != nil {
 			return nil, err
 		}
 	}
@@ -526,9 +526,9 @@ func (h *Handler) deleteWorkloadImpl(c *gin.Context, name string, requestUser *v
 
 // deleteAdminWorkload removes a workload from the Kubernetes cluster.
 // Sets the workload phase to stopped and deletes the resource from etcd.
-// userName is the user who stops the workload.
-func (h *Handler) deleteAdminWorkload(ctx context.Context, adminWorkload *v1.Workload, userName, message string) error {
-	h.recordManualStop(ctx, adminWorkload, userName)
+// userId is the id of the user who stops the workload.
+func (h *Handler) deleteAdminWorkload(ctx context.Context, adminWorkload *v1.Workload, userId, message string) error {
+	h.recordManualStop(ctx, adminWorkload, userId)
 	cond := &metav1.Condition{
 		Type:               string(v1.AdminStopped),
 		Status:             metav1.ConditionTrue,
@@ -599,7 +599,7 @@ func (h *Handler) stopWorkloadImpl(c *gin.Context, name string, requestUser *v1.
 			return nil, err
 		}
 		message := fmt.Sprintf("the workload is stopped by %s", c.GetString(common.UserName))
-		if err = h.deleteAdminWorkload(c.Request.Context(), adminWorkload, requestUserName(c, requestUser), message); err != nil {
+		if err = h.deleteAdminWorkload(c.Request.Context(), adminWorkload, requestUserId(c, requestUser), message); err != nil {
 			return nil, err
 		}
 	}
@@ -608,11 +608,11 @@ func (h *Handler) stopWorkloadImpl(c *gin.Context, name string, requestUser *v1.
 	return nil, nil
 }
 
-// recordManualStop records on a workload that is stopped by a user the manual stop reason and the user, so that
-// the removal of its pods can state both (see commonworkload.RecordManualStop). A failure is logged and does not
-// block the stop.
-func (h *Handler) recordManualStop(ctx context.Context, workload *v1.Workload, userName string) {
-	if err := commonworkload.RecordManualStop(ctx, h.Client, workload, userName); err != nil {
+// recordManualStop records on a workload that is stopped by a user the manual stop reason and the user's id, so
+// that the removal of its pods can state both (see commonworkload.RecordManualStop). A failure is logged and does
+// not block the stop.
+func (h *Handler) recordManualStop(ctx context.Context, workload *v1.Workload, userId string) {
+	if err := commonworkload.RecordManualStop(ctx, h.Client, workload, userId); err != nil {
 		klog.ErrorS(err, "failed to record the stop reason", "workload", workload.Name)
 	}
 }
@@ -796,6 +796,17 @@ func (h *Handler) authWorkloadCreateRuntime(c *gin.Context, workload *v1.Workloa
 func requestUserName(c *gin.Context, requestUser *v1.User) string {
 	if name := c.GetString(common.UserName); name != "" {
 		return name
+	}
+	if requestUser == nil {
+		return ""
+	}
+	return requestUser.Name
+}
+
+// requestUserId is the id of the requesting user, or empty when it is not known.
+func requestUserId(c *gin.Context, requestUser *v1.User) string {
+	if id := c.GetString(common.UserId); id != "" {
+		return id
 	}
 	if requestUser == nil {
 		return ""

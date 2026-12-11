@@ -197,7 +197,7 @@ func (h *Handler) StopRun(c *gin.Context) {
 		return
 	}
 	message := fmt.Sprintf("Stopped by %s", c.GetString(common.UserName))
-	if err := h.stopWorkload(c.Request.Context(), run.WorkloadID, c.GetString(common.UserName), message); err != nil {
+	if err := h.stopWorkload(c.Request.Context(), run.WorkloadID, c.GetString(common.UserId), message); err != nil {
 		apiutils.AbortWithApiError(c, err)
 		return
 	}
@@ -272,9 +272,9 @@ func (h *Handler) checkModelDelete(c *gin.Context, run *dbclient.PostTrainingRun
 }
 
 // stopWorkload marks a run's training workload Stopped and deletes it, the way the workload stop API does,
-// recording that userName stopped it; the controller then records the run. A missing or finished workload is
-// left alone.
-func (h *Handler) stopWorkload(ctx context.Context, name, userName, message string) error {
+// recording that the user userId stopped it; the controller then records the run. A missing or finished workload
+// is left alone.
+func (h *Handler) stopWorkload(ctx context.Context, name, userId, message string) error {
 	w := &v1.Workload{}
 	if err := h.client.Get(ctx, ctrlclient.ObjectKey{Name: name}, w); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -285,7 +285,7 @@ func (h *Handler) stopWorkload(ctx context.Context, name, userName, message stri
 	if w.IsEnd() {
 		return nil
 	}
-	if err := commonworkload.RecordManualStop(ctx, h.client, w, userName); err != nil {
+	if err := commonworkload.RecordManualStop(ctx, h.client, w, userId); err != nil {
 		klog.ErrorS(err, "failed to record the stop reason", "workload", name)
 	}
 	patch := ctrlclient.MergeFrom(w.DeepCopy())
@@ -335,7 +335,7 @@ func (h *Handler) deleteRun(c *gin.Context, run *dbclient.PostTrainingRun, delet
 		}
 	}
 	message := fmt.Sprintf("Deleted by %s", c.GetString(common.UserName))
-	if err := h.stopWorkload(ctx, run.WorkloadID, c.GetString(common.UserName), message); err != nil {
+	if err := h.stopWorkload(ctx, run.WorkloadID, c.GetString(common.UserId), message); err != nil {
 		return err
 	}
 	if deleteModel && run.OutputModelID != "" {

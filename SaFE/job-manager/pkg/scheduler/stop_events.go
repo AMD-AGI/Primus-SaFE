@@ -63,13 +63,14 @@ func eventReasonOf(reason string) string {
 const (
 	// stopActorPlatform is the actor of a stop that SaFE decided.
 	stopActorPlatform = "platform"
-	// stopActorUserPrefix prefixes the user name in the actor of a manual stop.
+	// stopActorUserPrefix prefixes the user id in the actor of a manual stop.
 	stopActorUserPrefix = "user:"
 )
 
-// stopActorOf returns who stopped the workload: user:<name> for a manual stop whose user is recorded, nothing
-// for a manual stop without one and for a workload deleted without a reason, whose actor is not known, and
-// platform for every other reason.
+// stopActorOf returns who stopped the workload: user:<user id> for a manual stop whose user is recorded, and
+// platform for a stop SaFE decided. It returns nothing when the actor is not known: a manual stop without a
+// user, a workload deleted without a reason, and one that ended by itself before it was deleted, whether a user
+// or the TTL cleanup deleted it.
 func stopActorOf(workload *v1.Workload, reason string) string {
 	switch jobutils.StopReason(reason) {
 	case jobutils.StopReasonManual:
@@ -77,7 +78,7 @@ func stopActorOf(workload *v1.Workload, reason string) string {
 			return stopActorUserPrefix + user
 		}
 		return ""
-	case stopReasonDeleted:
+	case stopReasonDeleted, stopReasonEnded:
 		return ""
 	default:
 		return stopActorPlatform
@@ -88,8 +89,9 @@ func stopActorOf(workload *v1.Workload, reason string) string {
 //
 //	workload=<id> stopReason=<reason>[ actor=<actor>][: <message of the AdminStopped condition>]
 //
-// The fields before the first ": " are space separated key=value pairs. A value that holds a space, a quote, a
-// backslash or a character that is not printable is written as a Go quoted string.
+// The fields are space separated key=value pairs, and end at the first ": " that is not inside a quoted value. A
+// value that holds a space, a quote, a backslash or a character that is not printable is written as a Go quoted
+// string, so a ": " in a value is always inside quotes.
 func stopEventMessage(workload *v1.Workload, reason string) string {
 	message := fmt.Sprintf("workload=%s stopReason=%s", workload.Name, reason)
 	if actor := stopActorOf(workload, reason); actor != "" {

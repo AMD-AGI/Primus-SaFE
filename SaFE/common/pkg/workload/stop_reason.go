@@ -18,17 +18,17 @@ import (
 // StopReasonManual is the stop reason recorded for a workload that a user stops or deletes.
 const StopReasonManual = "manual"
 
-// RecordManualStop records on a workload that a user stops that it was stopped by hand, and by whom, so that the
-// removal of its pods can state both. A workload that has already ended was not stopped by the user, and gets
-// nothing. The first reason recorded is kept, and the write is guarded by the resource version of the workload.
-// An empty user name records the reason alone.
-func RecordManualStop(ctx context.Context, cli client.Client, workload *v1.Workload, userName string) error {
+// RecordManualStop records on a workload that a user stops that it was stopped by hand, and the id of that user, so
+// that the removal of its pods can state both. A workload that has already ended was not stopped by the user, and
+// gets nothing. The first reason recorded is kept, and the write is guarded by the resource version of the
+// workload. An empty user id records the reason alone.
+func RecordManualStop(ctx context.Context, cli client.Client, workload *v1.Workload, userId string) error {
 	if workload.IsEnd() || v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation) != "" {
 		return nil
 	}
 	annotations := map[string]string{v1.WorkloadStopReasonAnnotation: StopReasonManual}
-	if userName != "" {
-		annotations[v1.WorkloadStoppedByAnnotation] = userName
+	if userId != "" {
+		annotations[v1.WorkloadStoppedByAnnotation] = userId
 	}
 	patch := map[string]any{"metadata": map[string]any{
 		"resourceVersion": workload.ResourceVersion,

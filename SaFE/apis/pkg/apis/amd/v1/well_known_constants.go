@@ -312,8 +312,9 @@ const (
 	// owner_cascade or manual. It is written before the workload is stopped and read when the pods
 	// of the workload are removed.
 	WorkloadStopReasonAnnotation = WorkloadPrefix + "stop-reason"
-	// WorkloadStoppedByAnnotation names the user who stopped the workload. It is written together with
-	// the manual stop reason and read when the pods of the workload are removed.
+	// WorkloadStoppedByAnnotation is the id of the user who stopped the workload: the name of the User,
+	// which, unlike the display name, is unique and does not change. It is written together with the
+	// manual stop reason and read when the pods of the workload are removed.
 	WorkloadStoppedByAnnotation = WorkloadPrefix + "stopped-by"
 	// "true" keeps the workload out of its workspace's low GPU utilization policy.
 	WorkloadLowUtilExemptAnnotation = "primus-safe.amd.com/low-util-exempt"
