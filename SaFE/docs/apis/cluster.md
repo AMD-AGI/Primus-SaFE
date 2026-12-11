@@ -242,7 +242,7 @@ Update cluster configuration.
 
 Delete a specific cluster.
 
-**Endpoint**: `DELETE /api/custom/clusters/{ClusterId}`
+**Endpoint**: `DELETE /api/v1/clusters/{ClusterId}`
 
 **Authentication Required**: Yes
 

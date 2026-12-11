@@ -10,7 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/viper"
 	"gotest.tools/assert"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -105,6 +107,72 @@ func TestWorkloadNodesWithinThePolicy(t *testing.T) {
 
 	// 30 cards, but two 5-card pods never share a node of 8.
 	err = v.validateWorkloadNodes(ctx, gpuJob(5, "5"))
+	assert.Assert(t, commonerrors.IsBadRequest(err), err)
+}
+
+// An external workspace may request the whole flavor. The CPU and memory reserve stays on a native workspace.
+func TestExternalFlavorKeepsNodeReserveOff(t *testing.T) {
+	viper.Set("workspace.cpu_reserve_percent", 0.1)
+	viper.Set("workspace.mem_reserve_percent", 0.2)
+	t.Cleanup(func() {
+		viper.Set("workspace.cpu_reserve_percent", nil)
+		viper.Set("workspace.mem_reserve_percent", nil)
+	})
+	one := 1
+	flavor := &v1.NodeFlavor{
+		ObjectMeta: metav1.ObjectMeta{Name: "mi355x"},
+		Spec: v1.NodeFlavorSpec{
+			Cpu:    v1.CpuChip{Quantity: resource.MustParse("100")},
+			Memory: resource.MustParse("100Gi"),
+		},
+	}
+	workspace := func(name string, external bool) *v1.Workspace {
+		ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if external {
+			ws.Labels = map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}
+		}
+		return ws
+	}
+	policy := &v1.Policy{
+		ObjectMeta: metav1.ObjectMeta{Name: "one-node"},
+		Spec:       v1.PolicySpec{Rules: v1.PolicyRules{WorkloadMaxNodes: &one}},
+	}
+	config := func(name string) *v1.PolicyConfig {
+		return &v1.PolicyConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: v1.PolicyConfigName(v1.PolicyTargetWorkspace, name)},
+			Spec: v1.PolicyConfigSpec{
+				Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: name},
+				AllOf:  &v1.PolicyBindings{Default: []string{"one-node"}},
+			},
+		}
+	}
+	job := func(name, cpu string, replica int) *v1.Workload {
+		w := &v1.Workload{
+			ObjectMeta: metav1.ObjectMeta{Name: "job"},
+			Spec: v1.WorkloadSpec{
+				Workspace:        name,
+				GroupVersionKind: v1.GroupVersionKind{Kind: common.PytorchJobKind, Version: "v1"},
+				Resources:        []v1.WorkloadResource{{Replica: replica, CPU: cpu, Memory: "1Gi"}},
+			},
+		}
+		v1.SetLabel(w, v1.NodeFlavorIdLabel, flavor.Name)
+		v1.SetLabel(w, v1.UserIdLabel, "alice")
+		return w
+	}
+	clientFor := func(name string, external bool) client.Client {
+		return fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(
+			flavor.DeepCopy(), workspace(name, external), policy.DeepCopy(), config(name)).Build()
+	}
+
+	ctx := context.Background()
+	external := &WorkloadValidator{Client: clientFor("ext", true)}
+	assert.NilError(t, external.validateResourceEnough(ctx, job("ext", "100", 1)))
+	assert.NilError(t, external.validateWorkloadNodes(ctx, job("ext", "50", 2)))
+	assert.Assert(t, external.validateResourceEnough(ctx, job("ext", "101", 1)) != nil)
+
+	native := &WorkloadValidator{Client: clientFor("native", false)}
+	assert.Assert(t, native.validateResourceEnough(ctx, job("native", "100", 1)) != nil)
+	err := native.validateWorkloadNodes(ctx, job("native", "50", 2))
 	assert.Assert(t, commonerrors.IsBadRequest(err), err)
 }
 
