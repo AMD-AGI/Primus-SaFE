@@ -86,12 +86,8 @@ func (r *AddonSuiteController) allSuites(ctx context.Context, _ client.Object) [
 
 // Reconcile moves an AddonSuite one step towards its spec on every selected cluster.
 func (r *AddonSuiteController) Reconcile(ctx context.Context, req ctrlruntime.Request) (ctrlruntime.Result, error) {
-	reader := r.apiReader
-	if reader == nil {
-		reader = r.Client
-	}
 	suite := &v1.AddonSuite{}
-	if err := reader.Get(ctx, req.NamespacedName, suite); err != nil {
+	if err := r.apiReader.Get(ctx, req.NamespacedName, suite); err != nil {
 		return ctrlruntime.Result{}, client.IgnoreNotFound(err)
 	}
 	if !suite.DeletionTimestamp.IsZero() {
