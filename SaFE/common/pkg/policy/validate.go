@@ -316,6 +316,10 @@ func validateLowUtilizationRule(prefix string, rule v1.LowUtilizationRule) (time
 	if window < 5*time.Minute || window > 24*time.Hour {
 		return 0, append(errs, fmt.Errorf("%s: window must be between 5m and 24h, got %s", prefix, rule.Window))
 	}
+	// A data plane reads utilization at a 1-minute step and drops a window of part minutes.
+	if window%time.Minute != 0 {
+		return 0, append(errs, fmt.Errorf("%s: window must be whole minutes, got %s", prefix, rule.Window))
+	}
 	return window, errs
 }
 
