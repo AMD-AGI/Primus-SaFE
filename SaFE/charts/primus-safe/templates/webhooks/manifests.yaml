@@ -38,6 +38,27 @@ webhooks:
   sideEffects: None
 - admissionReviewVersions:
   - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
+      path: /mutate-amd-primus-safe-v1-alertsilence
+  failurePolicy: Fail
+  name: malertsilence.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - alertsilences
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
   clientConfig:
     service:
       name: {{ .Release.Name }}-webhooks
@@ -342,6 +363,48 @@ webhooks:
   sideEffects: None
 - admissionReviewVersions:
   - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
+      path: /validate-amd-primus-safe-v1-alertrule
+  failurePolicy: Fail
+  name: valertrule.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - alertrules
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
+      path: /validate-amd-primus-safe-v1-alertsilence
+  failurePolicy: Fail
+  name: valertsilence.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - alertsilences
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
   clientConfig:
     service:
       name: {{ .Release.Name }}-webhooks
@@ -422,6 +485,50 @@ webhooks:
     - UPDATE
     resources:
     - nodeflavors
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
+      path: /validate-amd-primus-safe-v1-notificationchannel
+  failurePolicy: Fail
+  name: vnotificationchannel.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - notificationchannels
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
+      path: /validate-amd-primus-safe-v1-notificationtemplate
+  failurePolicy: Fail
+  name: vnotificationtemplate.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - notificationtemplates
   sideEffects: None
 - admissionReviewVersions:
   - v1

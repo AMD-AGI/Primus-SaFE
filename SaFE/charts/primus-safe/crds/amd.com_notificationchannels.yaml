@@ -1,0 +1,146 @@
+#
+# Copyright (C) 2025-2025, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: notificationchannels.amd.com
+spec:
+  group: amd.com
+  names:
+    kind: NotificationChannel
+    listKind: NotificationChannelList
+    plural: notificationchannels
+    singular: notificationchannel
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .spec.disabled
+      name: Disabled
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          NotificationChannel is where alerts are sent: a Teams or webhook address, which is only referenced in a Secret
+          and never written in the channel, or a list of e-mail addresses, sent through SaFE's notification framework.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              defaultTemplate:
+                description: |-
+                  DefaultTemplate is the NotificationTemplate used when a rule names none; the built-in template of the type
+                  when left out.
+                type: string
+              disabled:
+                type: boolean
+              email:
+                properties:
+                  recipients:
+                    items:
+                      type: string
+                    maxItems: 100
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                required:
+                - recipients
+                type: object
+              teams:
+                description: URLChannel is a channel that posts to an address kept
+                  in a Secret.
+                properties:
+                  urlSecretRef:
+                    description: |-
+                      SecretKeyReference names one key of a Secret. The channel is cluster-scoped, so the reference names the Secret's
+                      namespace too.
+                    properties:
+                      key:
+                        minLength: 1
+                        type: string
+                      name:
+                        minLength: 1
+                        type: string
+                      namespace:
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    - namespace
+                    type: object
+                required:
+                - urlSecretRef
+                type: object
+              type:
+                description: NotificationChannelType is how a channel delivers.
+                enum:
+                - teams
+                - webhook
+                - email
+                type: string
+              webhook:
+                description: URLChannel is a channel that posts to an address kept
+                  in a Secret.
+                properties:
+                  urlSecretRef:
+                    description: |-
+                      SecretKeyReference names one key of a Secret. The channel is cluster-scoped, so the reference names the Secret's
+                      namespace too.
+                    properties:
+                      key:
+                        minLength: 1
+                        type: string
+                      name:
+                        minLength: 1
+                        type: string
+                      namespace:
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    - namespace
+                    type: object
+                required:
+                - urlSecretRef
+                type: object
+            required:
+            - type
+            type: object
+            x-kubernetes-validations:
+            - message: a channel has the block of its type and no other
+              rule: (self.type == 'teams') == has(self.teams) && (self.type == 'webhook')
+                == has(self.webhook) && (self.type == 'email') == has(self.email)
+        type: object
+    served: true
+    storage: true
+    subresources: {}

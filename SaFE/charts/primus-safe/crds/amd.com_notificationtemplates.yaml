@@ -1,0 +1,85 @@
+#
+# Copyright (C) 2025-2025, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: notificationtemplates.amd.com
+spec:
+  group: amd.com
+  names:
+    kind: NotificationTemplate
+    listKind: NotificationTemplateList
+    plural: notificationtemplates
+    singular: notificationtemplate
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.channelType
+      name: Channel
+      type: string
+    - jsonPath: .spec.format
+      name: Format
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          NotificationTemplate is the body of a notification, a Go text/template over the alert's variables (Title,
+          AlertName, Severity, Labels and the others of the alert center's interface document), for one channel type.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              body:
+                maxLength: 65536
+                minLength: 1
+                type: string
+              channelType:
+                description: NotificationChannelType is how a channel delivers.
+                enum:
+                - teams
+                - webhook
+                - email
+                type: string
+              format:
+                default: text
+                description: |-
+                  NotificationTemplateFormat is what a template renders: JSON, whose variables are escaped as JSON strings and whose
+                  result must be valid JSON, or text.
+                enum:
+                - json
+                - text
+                type: string
+            required:
+            - body
+            - channelType
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources: {}

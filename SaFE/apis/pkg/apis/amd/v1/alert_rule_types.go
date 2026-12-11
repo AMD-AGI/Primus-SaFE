@@ -1,0 +1,209 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package v1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+const (
+	AlertRuleKind = "AlertRule"
+
+	// AlertManagedByLabel marks what the alert controller renders into a data plane from the rules (a VMRule, the
+	// log rules ConfigMap); it is not edited by hand there.
+	AlertManagedByLabel = "primus-safe.amd.com/managed-by"
+	// AlertControllerName is the value of AlertManagedByLabel.
+	AlertControllerName = "alert-controller"
+)
+
+// AlertRuleType says how a rule is evaluated: a metric rule by vmalert on the data plane, a log rule by
+// dataplane-api's log rule module.
+// +kubebuilder:validation:Enum=metric;log
+type AlertRuleType string
+
+const (
+	AlertRuleMetric AlertRuleType = "metric"
+	AlertRuleLog    AlertRuleType = "log"
+)
+
+// AlertSeverity is how severe an alert is.
+// +kubebuilder:validation:Enum=info;warning;critical
+type AlertSeverity string
+
+const (
+	AlertSeverityInfo     AlertSeverity = "info"
+	AlertSeverityWarning  AlertSeverity = "warning"
+	AlertSeverityCritical AlertSeverity = "critical"
+)
+
+// LogRuleSource is what a log rule counts.
+// +kubebuilder:validation:Enum=event;container
+type LogRuleSource string
+
+const (
+	// LogRuleEvent counts Kubernetes events (the container_event table).
+	LogRuleEvent LogRuleSource = "event"
+	// LogRuleContainer counts container log lines.
+	LogRuleContainer LogRuleSource = "container"
+)
+
+// LogPatternType is how a log rule's pattern matches.
+// +kubebuilder:validation:Enum=contains;regex
+type LogPatternType string
+
+const (
+	LogPatternContains LogPatternType = "contains"
+	LogPatternRegex    LogPatternType = "regex"
+)
+
+// LogRuleFields are the fields a log rule may match, by source; the first of each is the default.
+var LogRuleFields = map[LogRuleSource][]string{
+	LogRuleEvent: {"message", "reason", "event_type", "namespace", "pod_name", "container_name", "involved_kind",
+		"involved_name", "source_host", "source_component"},
+	LogRuleContainer: {"message"},
+}
+
+// +kubebuilder:rbac:groups=amd.com,resources=alertrules,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=amd.com,resources=alertrules/status,verbs=get;update;patch
+// +kubebuilder:webhook:path=/validate-amd-primus-safe-v1-alertrule,mutating=false,failurePolicy=fail,sideEffects=None,groups=amd.com,resources=alertrules,verbs=create;update,versions=v1,name=valertrule.kb.io,admissionReviewVersions={v1,v1beta1}
+
+// AlertRule is a metric or log rule, written by platform administrators in the management cluster. The alert
+// controller renders it into each data-plane cluster its selector picks: a metric rule as a VMRule for vmalert, a
+// log rule into the ConfigMap dataplane-api's log rule module reads. Alerts it raises are recorded on the data
+// plane; the management plane decides whether, and to whom, they are sent.
+// +genclient
+// +genclient:nonNamespaced
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster
+// +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.spec.type`
+// +kubebuilder:printcolumn:name="Severity",type=string,JSONPath=`.spec.severity`
+// +kubebuilder:printcolumn:name="Disabled",type=boolean,JSONPath=`.spec.disabled`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="the rule name must be a DNS label of at most 63 characters, since it names the VMRule group and the alerts' rule label on the data plane"
+type AlertRule struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   AlertRuleSpec   `json:"spec,omitempty"`
+	Status AlertRuleStatus `json:"status,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
+
+// AlertRuleList contains a list of AlertRule.
+type AlertRuleList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []AlertRule `json:"items"`
+}
+
+// +kubebuilder:validation:XValidation:rule="self.type == 'metric' ? (has(self.metric) && !has(self.log)) : (has(self.log) && !has(self.metric))",message="a metric rule has a metric block and no log block, a log rule a log block and no metric block"
+type AlertRuleSpec struct {
+	Type AlertRuleType `json:"type"`
+	// Clusters are the data-plane clusters the rule runs on: a list of names, or a label selector, as in AddonSuite.
+	Clusters SuiteClusterSelector `json:"clusters"`
+	Severity AlertSeverity        `json:"severity"`
+	// +optional
+	Metric *MetricRule `json:"metric,omitempty"`
+	// +optional
+	Log *LogRule `json:"log,omitempty"`
+	// Subject says which object the alert is about, by the alert label that holds it, for example node.
+	// +optional
+	Subject *AlertRuleSubject `json:"subject,omitempty"`
+	// Labels are added to every alert of the rule.
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+	// Annotations are added to every alert of the rule, for example summary; they may use the alert's labels as
+	// vmalert templates do ({{ $labels.node }}).
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
+	// +optional
+	Notification *AlertNotification `json:"notification,omitempty"`
+	// Disabled rules are not rendered into the data planes; their alerts stop.
+	// +optional
+	Disabled bool `json:"disabled,omitempty"`
+}
+
+type MetricRule struct {
+	// Expr is a MetricsQL expression, which vmalert evaluates; every series it returns is an alert.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=4096
+	Expr string `json:"expr"`
+	// For is how long the expression must hold before the alert fires.
+	// +optional
+	For *metav1.Duration `json:"for,omitempty"`
+	// KeepFiringFor keeps the alert firing for this long after the expression stops holding.
+	// +optional
+	KeepFiringFor *metav1.Duration `json:"keepFiringFor,omitempty"`
+}
+
+type LogRule struct {
+	Source LogRuleSource `json:"source"`
+	// Pattern is matched against TargetField of each event or log line.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
+	Pattern string `json:"pattern"`
+	// +optional
+	// +kubebuilder:default=contains
+	PatternType LogPatternType `json:"patternType,omitempty"`
+	// TargetField is one of LogRuleFields for the source; message when left out.
+	// +optional
+	TargetField string `json:"targetField,omitempty"`
+	// Threshold is how many matches within Window raise the alert.
+	// +optional
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=1
+	Threshold int32 `json:"threshold,omitempty"`
+	// Window is the period the matches are counted over.
+	Window metav1.Duration `json:"window"`
+}
+
+type AlertRuleSubject struct {
+	// Key is the alert label that names the subject, for example node.
+	// +kubebuilder:validation:MinLength=1
+	Key string `json:"key"`
+	// Title is how the console names the subject, for example Node.
+	// +optional
+	Title string `json:"title,omitempty"`
+}
+
+type AlertNotification struct {
+	// Channels are the NotificationChannels the rule's alerts are sent to, besides the workload's owner and the
+	// workspace managers for an alert about a workload.
+	// +optional
+	// +listType=set
+	Channels []string `json:"channels,omitempty"`
+	// Template is the NotificationTemplate used instead of each channel's own.
+	// +optional
+	Template string `json:"template,omitempty"`
+}
+
+type AlertRuleStatus struct {
+	// Clusters is the result of rendering the rule into each selected cluster.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Clusters []AlertRuleClusterStatus `json:"clusters,omitempty"`
+	// ObservedGeneration is the generation the status was written for.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+type AlertRuleClusterStatus struct {
+	Name string `json:"name"`
+	// Synced is true once the cluster holds the rule as it is now.
+	Synced bool `json:"synced"`
+	// Message says why the rule is not synced.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+func init() {
+	SchemeBuilder.Register(&AlertRule{}, &AlertRuleList{})
+}
