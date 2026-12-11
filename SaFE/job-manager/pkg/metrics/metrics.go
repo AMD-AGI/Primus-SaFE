@@ -26,6 +26,9 @@ const (
 	ReasonDependency   = "dependency"
 	ReasonCronjob      = "cronjob"
 	ReasonSource       = "source"
+	// ReasonUserQuota: the ceiling of the user or of one of the user's teams holds the
+	// workload, or could not be checked.
+	ReasonUserQuota = "user_quota"
 )
 
 // Queue reasons: why a workload waits in the scheduling queue, set by the scheduler where

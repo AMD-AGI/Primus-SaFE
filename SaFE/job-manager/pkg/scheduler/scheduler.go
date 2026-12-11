@@ -645,7 +645,7 @@ func (r *SchedulerReconciler) canScheduleWorkload(ctx context.Context, requestWo
 	workspace *v1.Workspace, scheduledWorkloads []*v1.Workload, requestResources, leftResources corev1.ResourceList) (bool, queueWait, error) {
 	if wait := r.userQuotaHold(ctx, requestWorkload, scheduledWorkloads); wait.message != "" {
 		klog.Infof("the workload(%s) is not scheduled, reason: %s", requestWorkload.Name, wait.message)
-		jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(jmmetrics.ReasonInsufficient).Inc()
+		jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(jmmetrics.ReasonUserQuota).Inc()
 		return false, wait, nil
 	}
 	var reason string

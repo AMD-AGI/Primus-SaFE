@@ -24,6 +24,7 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 	SchedulerUnschedulableTotal.WithLabelValues(ReasonDependency).Inc()
 	SchedulerUnschedulableTotal.WithLabelValues(ReasonCronjob).Inc()
 	SchedulerUnschedulableTotal.WithLabelValues(ReasonSource).Inc()
+	SchedulerUnschedulableTotal.WithLabelValues(ReasonUserQuota).Inc()
 	SchedulerScheduledTotal.WithLabelValues("dev").Inc()
 	SchedulerQueueDepth.WithLabelValues("dev").Set(3)
 	SetSchedulerQueue("dev", map[string]int{QueueReasonQueuedBehind: 3})

@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -109,6 +112,50 @@ func TestUserQuotaHoldQueueReason(t *testing.T) {
 	if !strings.HasPrefix(wait.message, commonqos.UserQuotaCheckFailedPrefix) ||
 		wait.reason != jmmetrics.QueueReasonUserQuotaCheckFailed {
 		t.Fatalf("failed check: %+v", wait)
+	}
+}
+
+// A held ceiling is counted under its own unschedulable reason, apart from a short
+// workspace budget.
+func TestUserQuotaHoldCountedApartFromInsufficient(t *testing.T) {
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	running := qosWorkload("workload-1", "user-a", "8")
+	held := qosWorkload("workload-2", "user-a", "8")
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, running, held).Build()
+	r := &SchedulerReconciler{Client: cl}
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "c1"}}
+	count := func(reason string) float64 {
+		return testutil.ToFloat64(jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(reason))
+	}
+	quota, insufficient := count(jmmetrics.ReasonUserQuota), count(jmmetrics.ReasonInsufficient)
+
+	ok, wait, err := r.canScheduleWorkload(context.Background(), held, ws, []*v1.Workload{running},
+		corev1.ResourceList{}, corev1.ResourceList{})
+	if err != nil || ok || wait.reason != jmmetrics.QueueReasonUserQuota {
+		t.Fatalf("ok=%v wait=%+v err=%v, want held by the ceiling", ok, wait, err)
+	}
+	if got := count(jmmetrics.ReasonUserQuota); got != quota+1 {
+		t.Fatalf("user_quota = %v, want %v", got, quota+1)
+	}
+	if got := count(jmmetrics.ReasonInsufficient); got != insufficient {
+		t.Fatalf("insufficient = %v, want %v", got, insufficient)
+	}
+
+	short := qosWorkload("workload-3", "user-b", "8")
+	ok, _, err = r.canScheduleWorkload(context.Background(), short, ws, nil,
+		corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+		corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")})
+	if err != nil || ok {
+		t.Fatalf("ok=%v err=%v, want a short budget", ok, err)
+	}
+	if got := count(jmmetrics.ReasonInsufficient); got != insufficient+1 {
+		t.Fatalf("insufficient = %v, want %v", got, insufficient+1)
+	}
+	if got := count(jmmetrics.ReasonUserQuota); got != quota+1 {
+		t.Fatalf("user_quota after a short budget = %v, want %v", got, quota+1)
 	}
 }
 
