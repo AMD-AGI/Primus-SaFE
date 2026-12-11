@@ -263,7 +263,7 @@ func (r *AddonSuiteController) ensureTemplates(ctx context.Context, suite *v1.Ad
 			URL:                  svc.Chart.URL,
 			Version:              svc.Chart.Version,
 			Description:          fmt.Sprintf("%s of AddonSuite %s", svc.Name, suite.Name),
-			HelmDefaultNamespace: suite.Spec.TargetNamespace(),
+			HelmDefaultNamespace: suite.Spec.ServiceNamespace(svc),
 		}
 		existing := &v1.AddonTemplate{}
 		err := r.Get(ctx, types.NamespacedName{Name: name}, existing)
@@ -438,9 +438,17 @@ func (r *AddonSuiteController) uninstall(ctx context.Context, suite *v1.AddonSui
 
 // deleteAddon uninstalls one service from a cluster and keeps its data, unless the suite names the service in
 // AddonSuitePurgeDataAnnotation. Then the release's volume claims are deleted first, so that a failure is retried
-// while the Addon still exists to mark the work.
+// while the Addon still exists to mark the work. A release the Addon does not own, such as one it refused to take
+// over, is not uninstalled, and its data is kept too.
 func (r *AddonSuiteController) deleteAddon(ctx context.Context, suite *v1.AddonSuite, clusterName string, addon *v1.Addon) error {
-	if h := addon.Spec.AddonSource.HelmRepository; h != nil && suite.PurgesData(clusterName, v1.GetLabel(addon, v1.AddonServiceLabel)) {
+	h := addon.Spec.AddonSource.HelmRepository
+	purge := h != nil && suite.PurgesData(clusterName, v1.GetLabel(addon, v1.AddonServiceLabel))
+	if purge && !ownsRelease(addon) {
+		klog.Infof("[addonsuite] %s: Addon %s does not own helm release %s, so its volume claims are kept",
+			suite.Name, addon.Name, h.ReleaseName)
+		purge = false
+	}
+	if purge {
 		cluster := &v1.Cluster{}
 		switch err := r.Get(ctx, types.NamespacedName{Name: clusterName}, cluster); {
 		case apierrors.IsNotFound(err):

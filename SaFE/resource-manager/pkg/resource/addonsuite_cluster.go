@@ -122,14 +122,20 @@ func (r *AddonSuiteController) reconcileCluster(ctx context.Context, suite *v1.A
 					return v1.SuiteClusterStatus{}, err
 				}
 			}
-			if by := held[v1.SuiteRelease(cluster.Name, spec.TargetNamespace(), name)]; by != "" {
+			if by := held[v1.SuiteRelease(cluster.Name, spec.ServiceNamespace(svc), name)]; by != "" {
 				s.fail(v1.SuiteServiceReleaseConflict, fmt.Sprintf("helm release %s/%s is driven by Addon %s; the suite does not install over it",
-					spec.TargetNamespace(), name, by), now)
+					spec.ServiceNamespace(svc), name, by), now)
 				continue
 			}
 			s.action = actionCreate
 		case !s.addon.DeletionTimestamp.IsZero():
 			s.wait("waiting for the previous Addon to be removed", suiteDefaultWaitTimeout, now)
+		case addonNamespace(s.addon) != "" && addonNamespace(s.addon) != spec.ServiceNamespace(svc):
+			// An update keeps the Addon's release namespace, so the release would stay where it is while the probe
+			// and the release checks looked for it in the new one.
+			s.fail(v1.SuiteServiceNamespaceMoved, fmt.Sprintf(
+				"Addon %s runs helm release %s in namespace %s, not %s; set the namespace back, or remove the service and add it again once the Addon is gone",
+				s.addon.Name, name, addonNamespace(s.addon), spec.ServiceNamespace(svc)), now)
 		case addonSpecDiffers(s.addon, s.template, s.values, svc.Chart.PlainHTTP):
 			s.action = actionUpdate
 		default:
@@ -285,7 +291,7 @@ func (r *AddonSuiteController) evaluate(ctx context.Context, spec *v1.AddonSuite
 		s.wait(reason, timeout, now)
 		return
 	}
-	ok, reason, err := r.prober.probe(ctx, cluster, spec.TargetNamespace(), s.svc.Name, targets)
+	ok, reason, err := r.prober.probe(ctx, cluster, spec.ServiceNamespace(s.svc), s.svc.Name, targets)
 	if err != nil {
 		reason = "cannot read the cluster: " + err.Error()
 	}
@@ -382,6 +388,14 @@ func firstUnready(svc *v1.SuiteService, steps map[string]*serviceStep) string {
 	return ""
 }
 
+// addonNamespace is the namespace the Addon's helm release runs in, empty when the Addon names none.
+func addonNamespace(addon *v1.Addon) string {
+	if h := addon.Spec.AddonSource.HelmRepository; h != nil {
+		return h.Namespace
+	}
+	return ""
+}
+
 func addonSpecDiffers(addon *v1.Addon, template, values string, plainHTTP bool) bool {
 	h := addon.Spec.AddonSource.HelmRepository
 	return h == nil || h.Template == nil || h.Template.Name != template || h.Values != values || h.PlainHTTP != plainHTTP
@@ -400,7 +414,7 @@ func (r *AddonSuiteController) apply(ctx context.Context, suite *v1.AddonSuite, 
 		patch := client.MergeFrom(s.addon.DeepCopy())
 		h := s.addon.Spec.AddonSource.HelmRepository
 		if h == nil {
-			h = &v1.HelmRepository{ReleaseName: s.svc.Name, Namespace: suite.Spec.TargetNamespace()}
+			h = &v1.HelmRepository{ReleaseName: s.svc.Name, Namespace: suite.Spec.ServiceNamespace(s.svc)}
 			s.addon.Spec.AddonSource.HelmRepository = h
 		}
 		h.Template = &corev1.ObjectReference{Kind: v1.AddOnTemplateKind, APIVersion: v1.SchemeGroupVersion.String(), Name: s.template}
@@ -413,7 +427,7 @@ func (r *AddonSuiteController) apply(ctx context.Context, suite *v1.AddonSuite, 
 			Cluster: &corev1.ObjectReference{Kind: v1.ClusterKind, APIVersion: v1.SchemeGroupVersion.String(), Name: cluster.Name, UID: cluster.UID},
 			AddonSource: v1.AddonSource{HelmRepository: &v1.HelmRepository{
 				ReleaseName: s.svc.Name,
-				Namespace:   suite.Spec.TargetNamespace(),
+				Namespace:   suite.Spec.ServiceNamespace(s.svc),
 				Values:      s.values,
 				PlainHTTP:   s.svc.Chart.PlainHTTP,
 				Template:    &corev1.ObjectReference{Kind: v1.AddOnTemplateKind, APIVersion: v1.SchemeGroupVersion.String(), Name: s.template},

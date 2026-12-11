@@ -72,7 +72,7 @@ const (
 )
 
 // SuiteServiceReason says why a service failed.
-// +kubebuilder:validation:Enum=NameConflict;ReleaseConflict;HelmFailed;Timeout;InvalidValues
+// +kubebuilder:validation:Enum=NameConflict;ReleaseConflict;HelmFailed;Timeout;InvalidValues;NamespaceMoved
 type SuiteServiceReason string
 
 const (
@@ -87,6 +87,9 @@ const (
 	SuiteServiceTimeout SuiteServiceReason = "Timeout"
 	// SuiteServiceInvalidValues: the service's values do not render.
 	SuiteServiceInvalidValues SuiteServiceReason = "InvalidValues"
+	// SuiteServiceNamespaceMoved: the service's Addon on the cluster runs its release in another namespace than the
+	// suite now names, as when a service is removed and added back in another namespace before its Addon is gone.
+	SuiteServiceNamespaceMoved SuiteServiceReason = "NamespaceMoved"
 )
 
 // +kubebuilder:rbac:groups=amd.com,resources=addonsuites,verbs=get;list;watch;create;update;patch;delete
@@ -103,6 +106,18 @@ const (
 // through the suite: the webhook refuses edits to them by anyone but the suite controller, and refuses default
 // AddonTemplates and Addons that take a name the suite generates. Uninstalling a service keeps its persistent
 // volumes unless the annotation primus-safe.addon.suite.purge-data names it.
+//
+// A service whose release already exists on a cluster, driven by no other Addon, is taken over as it is: helm refuses
+// to install the name again, the Addon records the deployed release, and helm runs only once the service's chart
+// version or values change. That upgrade replaces the release's values with the suite's, so a suite taking over a
+// release carries the values the release was deployed with. Only a release helm reports deployed is taken over: one
+// that is pending or failed leaves the service failed, and is neither upgraded nor uninstalled by it. A deployed
+// release of another chart or chart version than the service's is upgraded to the service's at once. To hand a release
+// over from another Addon: annotate that Addon with primus-safe.addon.keep-release=true, which lets the suite be
+// written while the Addon still exists; write the suite, whose service waits with ReleaseConflict; then delete the
+// Addon, which leaves the release installed. The annotation cannot be removed while a suite waits for the release,
+// and an Addon deleted with it while nobody takes the release over uninstalls it as usual. A default AddonTemplate
+// does not create its Addon on a release that an Addon drives or a suite selecting the cluster installs.
 //
 // Trust boundary: charts, values and job images, commands and args are free text rendered as templates, and all of
 // them run on every selected data-plane cluster with the permissions the charts and jobs ask for. Whoever can create
@@ -199,6 +214,13 @@ type SuiteService struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:MaxLength=40
 	Name string `json:"name"`
+	// Namespace of this service's release, in place of spec.namespace. It lets one suite take over releases that
+	// already live in namespaces of their own. Like spec.namespace, it cannot be changed afterwards: the webhook
+	// refuses an update that moves an existing service to another namespace.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	Namespace string `json:"namespace,omitempty"`
 	// Chart of the service. Changing the version upgrades the service.
 	Chart SuiteChart `json:"chart"`
 	// Values is the default helm values, a Go template over .params and the cluster.

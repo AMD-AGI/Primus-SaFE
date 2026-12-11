@@ -161,8 +161,12 @@ func (st *suiteTest) deploy(name string) {
 	require.NotNil(st.t, a, name)
 	h := a.Spec.AddonSource.HelmRepository
 	a.Status.Phase = v1.AddonRunning
+	version := 1
+	if hs := a.Status.AddonSourceStatus.HelmRepositoryStatus; hs != nil && hs.Version > 0 {
+		version = hs.Version + 1
+	}
 	a.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{
-		Status: v1.AddonDeployed, Template: h.Template.DeepCopy(), Values: h.Values,
+		Status: v1.AddonDeployed, Template: h.Template.DeepCopy(), Values: h.Values, Version: version,
 	}
 	require.NoError(st.t, st.r.Status().Update(context.Background(), a))
 }

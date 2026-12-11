@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func suiteServices(deps map[string][]string) []SuiteService {
@@ -97,6 +99,20 @@ func TestSuiteOverrides(t *testing.T) {
 	}
 }
 
+func TestServiceNamespace(t *testing.T) {
+	own := &SuiteService{Name: "lws", Namespace: "lws-system"}
+	plain := &SuiteService{Name: "postgres"}
+	spec := &AddonSuiteSpec{}
+	if spec.ServiceNamespace(own) != "lws-system" || spec.ServiceNamespace(plain) != DefaultDataplaneNamespace ||
+		spec.ServiceNamespace(nil) != DefaultDataplaneNamespace {
+		t.Fatal("namespaces in the default suite namespace")
+	}
+	spec.Namespace = "platform"
+	if spec.ServiceNamespace(own) != "lws-system" || spec.ServiceNamespace(plain) != "platform" {
+		t.Fatal("namespaces in a suite namespace")
+	}
+}
+
 func TestParseSuitePurgeData(t *testing.T) {
 	got, err := ParseSuitePurgeData(" c1/postgres, c2/opensearch ,")
 	if err != nil {
@@ -118,5 +134,31 @@ func TestParseSuitePurgeData(t *testing.T) {
 	s.Annotations[AddonSuitePurgeDataAnnotation] = "broken"
 	if s.PurgesData("c1", "postgres") {
 		t.Fatal("a value that does not parse purged data")
+	}
+}
+
+func TestSuiteClusterSelectorSelects(t *testing.T) {
+	byName := &SuiteClusterSelector{Names: []string{"c1", "c2"}}
+	byLabels := &SuiteClusterSelector{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"dataplane": "true"}}}
+	for _, tc := range []struct {
+		sel    *SuiteClusterSelector
+		name   string
+		labels map[string]string
+		want   bool
+	}{
+		{byName, "c1", nil, true},
+		{byName, "c3", map[string]string{"dataplane": "true"}, false},
+		{byLabels, "c3", map[string]string{"dataplane": "true"}, true},
+		{byLabels, "c1", nil, false},
+	} {
+		got, err := tc.sel.Selects(tc.name, tc.labels)
+		if err != nil || got != tc.want {
+			t.Errorf("%+v selects %s with labels %v: %v, %v; want %v", tc.sel, tc.name, tc.labels, got, err, tc.want)
+		}
+	}
+	bad := &SuiteClusterSelector{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+		{Key: "dataplane", Operator: "Bogus", Values: []string{"true"}}}}}
+	if _, err := bad.Selects("c1", map[string]string{"dataplane": "true"}); err == nil {
+		t.Fatal("an invalid selector was not an error")
 	}
 }
