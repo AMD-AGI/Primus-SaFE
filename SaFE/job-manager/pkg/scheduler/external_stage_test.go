@@ -382,9 +382,9 @@ func TestGangWaitShownWhenItsWriteFails(t *testing.T) {
 	if err := g.cli.Get(context.Background(), client.ObjectKey{Name: g.w.Name}, stored); err != nil {
 		t.Fatal(err)
 	}
-	ok, reason, err := g.r.admitExternalViaScheduler(context.Background(), stored, g.ws)
-	if err != nil || ok || !strings.HasPrefix(reason, ExternalCapacityUnavailableReason) {
-		t.Fatalf("pass with a lost wait write: ok=%v reason=%q err=%v, want the wait reason", ok, reason, err)
+	ok, wait, err := g.r.admitExternalViaScheduler(context.Background(), stored, g.ws)
+	if err != nil || ok || !strings.HasPrefix(wait.message, ExternalCapacityUnavailableReason) {
+		t.Fatalf("pass with a lost wait write: ok=%v reason=%q err=%v, want the wait reason", ok, wait.message, err)
 	}
 	if _, state = g.admit(t); state.StageReason != "CapacityUnavailable" {
 		t.Fatalf("next pass: %+v, want the wait recorded", state)
@@ -615,7 +615,7 @@ func TestUpdateUnScheduledKeepsStageOfNextGeneration(t *testing.T) {
 		Labels: map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}}}
 	external.Spec.Cluster = cluster
 	g.r.updateUnScheduled(context.Background(), []*v1.Workload{stored},
-		map[string]string{stored.Name: ExternalWaitingPRReason}, external)
+		map[string]queueWait{stored.Name: {message: ExternalWaitingPRReason}}, external)
 
 	after := storedState(t, g.cli, g.w.Name)
 	if after.Stage != v1.ExternalStageProvisioning || !after.StageSince.Equal(state.StageSince) {
@@ -665,7 +665,7 @@ func TestUpdateUnScheduledRecordsQueuedStage(t *testing.T) {
 	external.Spec.Cluster = cluster
 
 	r.updateUnScheduled(context.Background(), []*v1.Workload{first, again},
-		map[string]string{first.Name: "waiting", again.Name: "waiting"}, external)
+		map[string]queueWait{first.Name: {message: "waiting"}, again.Name: {message: "waiting"}}, external)
 	state := storedState(t, cli, first.Name)
 	if state.Stage != v1.ExternalStageQueued || state.StageSince == nil ||
 		!state.StageSince.Time.Equal(first.CreationTimestamp.Time) || state.PlacementMode != "" {
@@ -682,7 +682,7 @@ func TestUpdateUnScheduledRecordsQueuedStage(t *testing.T) {
 
 	nativeWs := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: first.Spec.Workspace}}
 	r.updateUnScheduled(context.Background(), []*v1.Workload{native},
-		map[string]string{native.Name: "waiting"}, nativeWs)
+		map[string]queueWait{native.Name: {message: "waiting"}}, nativeWs)
 	stored := &v1.Workload{}
 	if err := cli.Get(context.Background(), client.ObjectKey{Name: native.Name}, stored); err != nil {
 		t.Fatal(err)
@@ -721,7 +721,7 @@ func TestUpdateUnScheduledRecordsQueuedStageOfUnchangedWorkload(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.updateUnScheduled(context.Background(), []*v1.Workload{stored},
-			map[string]string{w.Name: "waiting"}, external)
+			map[string]queueWait{w.Name: {message: "waiting"}}, external)
 	}
 
 	pass()

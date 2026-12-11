@@ -115,6 +115,19 @@ func TestLeaseShortfallHelpNamesNodeListGauge(t *testing.T) {
 	}
 }
 
+func TestQueueReasonLabel(t *testing.T) {
+	for _, reason := range QueueReasons {
+		if got := QueueReasonLabel(reason); got != reason {
+			t.Errorf("QueueReasonLabel(%q) = %q", reason, got)
+		}
+	}
+	for _, v := range []string{"", "QueuedAtSite", "In queue - insufficient resources"} {
+		if got := QueueReasonLabel(v); got != QueueReasonOther {
+			t.Errorf("QueueReasonLabel(%q) = %q, want %q", v, got, QueueReasonOther)
+		}
+	}
+}
+
 func TestBoundedLabel(t *testing.T) {
 	b := newBoundedLabel(`^[A-Za-z][A-Za-z0-9]*$`, 3)
 	cases := []struct{ in, want string }{
