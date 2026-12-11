@@ -33,6 +33,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -502,7 +503,7 @@ func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.
 	if userID == "" || workspaceID == "" {
 		return "", nil
 	}
-	limits, teams, err := commonqos.Ceilings(ctx, r.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonpolicy.Ceilings(ctx, r.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return "", err
 	}
@@ -596,7 +597,7 @@ func (r *SchedulerReconciler) aboveOwnerCeiling(ctx context.Context, workspaceID
 	owner := v1.GetUserId(workload)
 	ceilings, ok := owners[owner]
 	if !ok {
-		limits, teams, err := commonqos.OwnCeilings(ctx, r.Client, owner, workspaceID, string(commonworkload.GetScope(workload)))
+		limits, teams, err := commonpolicy.OwnCeilings(ctx, r.Client, owner, workspaceID, string(commonworkload.GetScope(workload)))
 		if err != nil {
 			return false, err
 		}

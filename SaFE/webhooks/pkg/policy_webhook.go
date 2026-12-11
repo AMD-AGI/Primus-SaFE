@@ -29,8 +29,9 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 )
 
-// policyOptions selects what Policies and configs may use in this release.
-var policyOptions = commonpolicy.ValidateOptions{}
+// policyOptions selects what Policies and configs may use in this release. The rules and levels of
+// phase b are accepted so the Qos can be migrated before workload.policy_quota_enable reads them.
+var policyOptions = commonpolicy.ValidateOptions{PhaseB: true}
 
 // currentPolicyOptions is policyOptions with the switches of the config.
 func currentPolicyOptions() commonpolicy.ValidateOptions {

@@ -133,7 +133,7 @@ func Ceilings(ctx context.Context, c client.Reader, userID, workspaceID, scope s
 	if err != nil || len(teams) == 0 {
 		return limits, teams, err
 	}
-	if err = fillMembers(ctx, c, userID, teams); err != nil {
+	if err = FillMembers(ctx, c, userID, teams); err != nil {
 		return Limits{}, nil, err
 	}
 	return limits, teams, nil
@@ -182,7 +182,7 @@ func ResolveTeams(user *v1.User, workspaceQos *v1.Qos, workspaceID string) []Tea
 	own := userScope(user, workspaceID).MaxResources
 	ownCPU, ownMemory, ownGPU := firstSet(capCPU(own)) != "", firstSet(capMemory(own)) != "", firstSet(capGPU(own)) != ""
 	var result []TeamLimit
-	for _, team := range recordedTeams(user) {
+	for _, team := range RecordedTeams(user) {
 		scope, ok := workspaceQos.Spec.Teams[team]
 		if !ok {
 			continue
@@ -212,8 +212,8 @@ func userScope(user *v1.User, workspaceID string) v1.UserQosScope {
 	return user.Spec.Qos.Workspaces[workspaceID]
 }
 
-// fillMembers lists the users recorded as members of each team. The requesting user is always a member.
-func fillMembers(ctx context.Context, c client.Reader, userID string, teams []TeamLimit) error {
+// FillMembers lists the users recorded as members of each team. The requesting user is always a member.
+func FillMembers(ctx context.Context, c client.Reader, userID string, teams []TeamLimit) error {
 	users := &v1.UserList{}
 	if err := c.List(ctx, users); err != nil {
 		return err
@@ -224,7 +224,7 @@ func fillMembers(ctx context.Context, c client.Reader, userID string, teams []Te
 			members[userID] = true
 		}
 		for j := range users.Items {
-			if slices.Contains(recordedTeams(&users.Items[j]), teams[i].Team) {
+			if slices.Contains(RecordedTeams(&users.Items[j]), teams[i].Team) {
 				members[users.Items[j].Name] = true
 			}
 		}
@@ -242,9 +242,9 @@ func identityTeamsInUse() bool {
 	return commonconfig.GetAuthMode() == commonconfig.AuthModeExternal && commonconfig.IsSCIMEnabled()
 }
 
-// recordedTeams returns the team ids the identity service pushed to the user, or nil when
+// RecordedTeams returns the team ids the identity service pushed to the user, or nil when
 // they are not in use, not recorded or cannot be read.
-func recordedTeams(user *v1.User) []string {
+func RecordedTeams(user *v1.User) []string {
 	if user == nil || !identityTeamsInUse() {
 		return nil
 	}

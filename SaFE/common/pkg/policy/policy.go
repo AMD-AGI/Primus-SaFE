@@ -370,13 +370,12 @@ type LowUtilSet struct {
 	OneOf  []Bound
 }
 
-// LowUtilization returns the policies that decide the low utilization of a workload, or nil
+// LowUtilization returns the policies that decide the low utilization of a workload, see RuleBounds, or nil
 // when the workload is not checked: no policy in allOf checks it, or a policy in oneOf is
 // disabled. Disabled policies in allOf always pass and are dropped. The exemptions of important
 // users, managers and annotated workloads are applied by the caller.
 func (e *Effective) LowUtilization(user string, teams []string, kind string) *LowUtilSet {
-	allOf, oneOf := e.Matched(user, teams, kind)
-	allOf, oneOf = WithRule(allOf, RuleLowUtilization, kind), WithRule(oneOf, RuleLowUtilization, kind)
+	allOf, oneOf := e.RuleBounds(user, teams, kind, RuleLowUtilization)
 	for _, b := range oneOf {
 		if b.Policy.Spec.Rules.LowUtilization.Disabled {
 			return nil
@@ -395,12 +394,11 @@ func (e *Effective) LowUtilization(user string, teams []string, kind string) *Lo
 }
 
 // IdleTime returns the sandbox idle timeout of a workload and the policy it comes from: the
-// longest in oneOf when oneOf matches, else the shortest in allOf. "-1" is the longest and
+// longest in oneOf when oneOf matches, else the shortest in allOf, see RuleBounds. "-1" is the longest and
 // takes no part in the shortest. "" means no idle timeout; the policy is then the one that sets
 // "-1", or nil when no policy sets an idle time.
 func (e *Effective) IdleTime(user string, teams []string, kind string) (string, *Bound) {
-	allOf, oneOf := e.Matched(user, teams, kind)
-	allOf, oneOf = WithRule(allOf, RuleIdleTime, kind), WithRule(oneOf, RuleIdleTime, kind)
+	allOf, oneOf := e.RuleBounds(user, teams, kind, RuleIdleTime)
 	if len(oneOf) > 0 {
 		var best *Bound
 		var longest time.Duration

@@ -83,14 +83,14 @@ func TestResolveRuntime(t *testing.T) {
 	e := testIndex(ws, []*v1.PolicyConfig{cfg}, rt).For("ws")
 
 	// Until the config is marked, a Qos that sets a ceiling decides every kind, 0 included.
-	seconds, b := ResolveRuntime(e, 43200, true, "u", common.DeploymentKind)
+	seconds, b := ResolveRuntime(e, 43200, true, "u", nil, common.DeploymentKind)
 	assert.Equal(t, 43200, seconds)
 	assert.Nil(t, b)
-	seconds, b = ResolveRuntime(e, 0, true, "u", common.DeploymentKind)
+	seconds, b = ResolveRuntime(e, 0, true, "u", nil, common.DeploymentKind)
 	assert.Zero(t, seconds)
 	assert.Nil(t, b)
 	// Without a Qos ceiling the policies decide.
-	seconds, b = ResolveRuntime(e, 0, false, "u", common.DeploymentKind)
+	seconds, b = ResolveRuntime(e, 0, false, "u", nil, common.DeploymentKind)
 	assert.Equal(t, 10800, seconds)
 	assert.Equal(t, "rt-3h", boundName(b))
 
@@ -98,7 +98,7 @@ func TestResolveRuntime(t *testing.T) {
 	v1.SetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation, "2026-12-28T08:00:00Z")
 	e = testIndex(ws, []*v1.PolicyConfig{cfg}, rt).For("ws")
 	assert.True(t, RuntimeMigrated(e))
-	seconds, b = ResolveRuntime(e, 43200, true, "u", common.DeploymentKind)
+	seconds, b = ResolveRuntime(e, 43200, true, "u", nil, common.DeploymentKind)
 	assert.Equal(t, 10800, seconds)
 	assert.Equal(t, "rt-3h", boundName(b))
 
@@ -106,7 +106,7 @@ func TestResolveRuntime(t *testing.T) {
 	e = testIndex(ws, []*v1.PolicyConfig{testConfig(v1.PolicyTargetCluster, "c1",
 		&v1.PolicyBindings{Default: []string{"rt-3h"}}, nil)}, rt).For("ws")
 	assert.False(t, RuntimeMigrated(e))
-	seconds, _ = ResolveRuntime(e, 43200, true, "u", common.DeploymentKind)
+	seconds, _ = ResolveRuntime(e, 43200, true, "u", nil, common.DeploymentKind)
 	assert.Equal(t, 43200, seconds)
 }
 

@@ -3425,7 +3425,11 @@ func (r *DispatcherReconciler) setSandboxIdleTimeout(ctx context.Context, w *v1.
 	if err != nil {
 		return err
 	}
-	switch idle, bound := effective.IdleTime(v1.GetUserId(w), nil, w.SpecKind()); {
+	teams, err := commonpolicy.UserTeams(ctx, r.Client, v1.GetUserId(w))
+	if err != nil {
+		return err
+	}
+	switch idle, bound := effective.IdleTime(v1.GetUserId(w), teams, w.SpecKind()); {
 	case idle != "":
 		v1.SetAnnotation(w, sandboxIdleTimeoutAnnotation, idle)
 	case bound != nil:
