@@ -41,7 +41,8 @@ func TestListPolicyAudits(t *testing.T) {
 		`AND subject_users @> \$3 AND actor_id = \$4 AND action IN \(\$5,\$6\) AND source = \$7 AND create_time >= \$8`).
 		WithArgs("ws1", "t1", sqlmock.AnyArg(), "admin", "set-tier", "reset", PolicyAuditSourceConsole, since).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
-	mock.ExpectQuery(`SELECT \* FROM "policy_audit" WHERE .* ORDER BY create_time DESC,id DESC LIMIT \$9 OFFSET \$10`).
+	mock.ExpectQuery(`SELECT "id","create_time",.*"subject_users","summary","trace_id" FROM "policy_audit" WHERE .* `+
+		`ORDER BY create_time DESC,id DESC LIMIT \$9 OFFSET \$10`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "action", "subject_users"}).
 			AddRow(3, "reset", "{alice}").AddRow(2, "set-tier", "{alice,bob}"))
 	got, total, err := c.ListPolicyAudits(context.Background(), PolicyAuditFilter{

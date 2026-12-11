@@ -65,7 +65,11 @@ func (h *Handler) setWorkspaceImportantUser(c *gin.Context, important bool) (int
 	if commonuser.IsWorkspaceImportant(target, workspace.Name) == important {
 		return nil, nil
 	}
+	changed := false
 	err = backoff.ConflictRetry(func() error {
+		if changed = commonuser.IsWorkspaceImportant(target, workspace.Name) != important; !changed {
+			return nil
+		}
 		if important {
 			if !h.mayBeWorkspaceMember(ctx, target, workspace.Name) {
 				return commonerrors.NewBadRequest(
@@ -86,6 +90,9 @@ func (h *Handler) setWorkspaceImportantUser(c *gin.Context, important bool) (int
 	if err != nil {
 		klog.ErrorS(err, "failed to update the important user", "user", targetId, "workspace", workspace.Name)
 		return nil, err
+	}
+	if !changed {
+		return nil, nil
 	}
 	klog.Infof("set the important user, user: %s, workspace: %s, important: %t, request.user: %s",
 		targetId, workspace.Name, important, c.GetString(common.UserName))

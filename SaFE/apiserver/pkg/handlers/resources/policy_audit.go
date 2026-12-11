@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -154,6 +155,10 @@ func (h *Handler) getPolicyAudit(c *gin.Context) (interface{}, error) {
 	return view.NewPolicyAuditItem(audit, true), nil
 }
 
+// maxPolicyAuditOffset bounds the offset of a page of policy audits; narrow the filter or the time
+// range to reach older ones.
+const maxPolicyAuditOffset = 10000
+
 // parsePolicyAuditQuery reads the filter of GET /policy-audits. action takes a comma-separated list.
 func parsePolicyAuditQuery(c *gin.Context) (*dbclient.PolicyAuditFilter, error) {
 	filter := &dbclient.PolicyAuditFilter{
@@ -180,10 +185,11 @@ func parsePolicyAuditQuery(c *gin.Context) (*dbclient.PolicyAuditFilter, error) 
 	for _, n := range []struct {
 		name string
 		dst  *int
-	}{{"offset", &filter.Offset}, {"limit", &filter.Limit}} {
+		max  int
+	}{{"offset", &filter.Offset, maxPolicyAuditOffset}, {"limit", &filter.Limit, 0}} {
 		if v := c.Query(n.name); v != "" {
 			parsed, err := strconv.Atoi(v)
-			if err != nil || parsed < 0 {
+			if err != nil || parsed < 0 || (n.max > 0 && parsed > n.max) {
 				return nil, commonerrors.NewBadRequest(fmt.Sprintf("invalid %s %q", n.name, v))
 			}
 			*n.dst = parsed
@@ -230,9 +236,9 @@ func (h *Handler) recordPolicyAudit(c *gin.Context, entries ...policyAuditEntry)
 	if t := c.GetString(common.UserType); t == authority.UserTypeApiKey || t == authority.UserTypeDelegated {
 		source = dbclient.PolicyAuditSourceAPI
 	}
-	traceId := c.Writer.Header().Get("X-Trace-Id")
-	if strings.Trim(traceId, "0") == "" {
-		traceId = ""
+	traceId := ""
+	if sc := oteltrace.SpanContextFromContext(c.Request.Context()); sc.IsValid() {
+		traceId = sc.TraceID().String()
 	}
 	clusters := map[string]string{}
 	for _, e := range entries {

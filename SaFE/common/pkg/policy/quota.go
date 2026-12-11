@@ -71,18 +71,29 @@ func (e *Effective) Quota(user string, teams []string, scope string) (qos.Limits
 	return limits, totals
 }
 
+// QuotaFromPolicies reports whether the policies decide the resource and timeout ceilings of a
+// workspace instead of its Qos: workload.policy_quota_enable is on and the workspace's own config
+// is marked as migrated in phase b. A workspace not migrated yet keeps its Qos.
+func QuotaFromPolicies(e *Effective) bool {
+	return commonconfig.IsWorkloadPolicyQuotaEnable() && e != nil && e.Source == SourceWorkspace &&
+		e.Config.MigratedPhase() == v1.PolicyMigratedPhaseB
+}
+
 // OwnCeilings returns the resource ceiling of a user in a workspace and the totals of the user's
-// teams, without their members. With workload.policy_quota_enable they come from the policies,
-// otherwise from the Qos, see qos.OwnCeilings.
+// teams, without their members. They come from the policies when QuotaFromPolicies, otherwise
+// from the Qos, see qos.OwnCeilings.
 func OwnCeilings(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (qos.Limits, []qos.TeamLimit, error) {
 	if !commonconfig.IsWorkloadPolicyQuotaEnable() {
 		return qos.OwnCeilings(ctx, c, userID, workspaceID, scope)
 	}
-	user, err := loadUser(ctx, c, userID)
+	e, err := Load(ctx, c, workspaceID)
 	if err != nil {
 		return qos.Limits{}, nil, err
 	}
-	e, err := Load(ctx, c, workspaceID)
+	if !QuotaFromPolicies(e) {
+		return qos.OwnCeilings(ctx, c, userID, workspaceID, scope)
+	}
+	user, err := loadUser(ctx, c, userID)
 	if err != nil {
 		return qos.Limits{}, nil, err
 	}

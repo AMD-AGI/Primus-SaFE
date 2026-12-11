@@ -26,6 +26,10 @@ const (
 	// timeout ceilings, with the RFC3339 time of the migration. From then on its Qos maxRuntime
 	// is no longer read.
 	PolicyRuntimeMigratedAtAnnotation = PrimusSafePrefix + "policy.runtime-migrated-at"
+	// PolicyMembersChangedAtAnnotation records, on a workspace PolicyConfig, the RFC3339 time the
+	// apiserver last changed a member's policies, so the config's resourceVersion moves even when
+	// only the member's personal policies change.
+	PolicyMembersChangedAtAnnotation = PrimusSafePrefix + "policy.members-changed-at"
 
 	// WorkloadLowUtilPolicyAnnotation records, as JSON, the low utilization policy a workload was
 	// last judged under and where it came from. The owner's notice and other readers use this

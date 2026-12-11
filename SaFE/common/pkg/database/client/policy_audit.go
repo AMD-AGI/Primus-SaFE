@@ -20,12 +20,10 @@ const (
 	// The roles a policy audit records the actor with.
 	PolicyAuditRoleSystemAdmin    = "system-admin"
 	PolicyAuditRoleWorkspaceAdmin = "workspace-admin"
-	PolicyAuditRoleMigration      = "migration"
 
 	// Where the action came from.
-	PolicyAuditSourceConsole   = "console"
-	PolicyAuditSourceAPI       = "api"
-	PolicyAuditSourceMigration = "migration"
+	PolicyAuditSourceConsole = "console"
+	PolicyAuditSourceAPI     = "api"
 )
 
 // PolicyAudit is one business action on policies, policy configs, qos or the limits of users.
@@ -95,8 +93,14 @@ func (c *Client) GetPolicyAudit(ctx context.Context, id int64) (*PolicyAudit, er
 	return &audit, nil
 }
 
+// policyAuditListColumns are the columns a list reads: every one but the snapshots, which only
+// GetPolicyAudit returns.
+var policyAuditListColumns = []string{"id", "create_time", "actor_id", "actor_name", "actor_role", "source",
+	"action", "resource_kind", "resource_name", "cluster_id", "workspace_id", "team_id", "subject_users",
+	"summary", "trace_id"}
+
 // ListPolicyAudits returns one page of the audits matching filter, newest first, and the number of
-// all audits matching it.
+// all audits matching it, without their snapshots.
 func (c *Client) ListPolicyAudits(ctx context.Context, filter PolicyAuditFilter) ([]*PolicyAudit, int64, error) {
 	db, err := c.GetGormDB()
 	if err != nil {
@@ -131,7 +135,7 @@ func (c *Client) ListPolicyAudits(ctx context.Context, filter PolicyAuditFilter)
 	if err = query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	query = query.Order("create_time DESC").Order("id DESC")
+	query = query.Select(policyAuditListColumns).Order("create_time DESC").Order("id DESC")
 	if filter.Limit > 0 {
 		query = query.Limit(filter.Limit)
 	}

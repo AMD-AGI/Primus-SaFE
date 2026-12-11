@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
 
 func tierPolicy(name, tier string, personal bool, rules v1.PolicyRules) *v1.Policy {
@@ -100,7 +101,8 @@ func TestValidateKindPlacement(t *testing.T) {
 		nil, &v1.PolicyBindings{Users: map[string][]string{"alice": {"basic", "ws-alice"}}}), lookup))
 }
 
-// The type label follows the spec; tier names clash within the same cluster or with a tier of every cluster.
+// The type label follows the spec; tier names clash within the same cluster or with a tier of every cluster,
+// unless the policies are components of one tier that set different rules or kinds.
 func TestPolicyTypeAndLabels(t *testing.T) {
 	basic := tierPolicy("basic", "Basic", false, v1.PolicyRules{IdleTime: "1h"})
 	assert.Equal(t, v1.PolicyTypeTier, PolicyType(basic, ""))
@@ -126,4 +128,11 @@ func TestPolicyTypeAndLabels(t *testing.T) {
 	other.Labels[v1.PolicyTierClusterLabel] = "c1"
 	assert.True(t, TierNameClash(basic, other))
 	assert.False(t, TierNameClash(basic, tierPolicy("ws-alice", "Basic", true, v1.PolicyRules{})))
+	runtime := 3600
+	assert.False(t, TierNameClash(basic, tierPolicy("basic-rt", "Basic", false, v1.PolicyRules{MaxRuntime: &runtime})))
+	sandbox := tierPolicy("basic-idle", "Basic", false, v1.PolicyRules{IdleTime: "2h"})
+	sandbox.Spec.WorkloadKinds = []string{common.SandboxKind}
+	assert.True(t, TierNameClash(basic, sandbox))
+	basic.Spec.WorkloadKinds = []string{common.PytorchJobKind}
+	assert.False(t, TierNameClash(basic, sandbox))
 }

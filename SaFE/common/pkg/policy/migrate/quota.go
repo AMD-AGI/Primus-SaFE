@@ -234,18 +234,25 @@ func NewQuotaPlan(ctx context.Context, c client.Reader, now func() time.Time) (*
 	}
 	plan := &QuotaPlan{}
 	planned := map[string]bool{}
+	// The policies of a workspace are planned once all of them pass: a workspace left for a person
+	// leaves no policy behind.
+	var pending []*v1.Policy
 	add := func(r *Result, p *v1.Policy) {
 		r.Policies = append(r.Policies, p.Name)
+		if errs := policy.ValidatePolicy(p, policy.ValidateOptions{PhaseB: true}); len(errs) > 0 && r.Error == "" {
+			msgs := make([]string, 0, len(errs))
+			for _, err := range errs {
+				msgs = append(msgs, err.Error())
+			}
+			r.Error = fmt.Sprintf("Policy %s would be refused: %s; change the Qos by hand", p.Name, strings.Join(msgs, "; "))
+		}
 		if existing := in.policies[p.Name]; existing != nil {
 			if !equality.Semantic.DeepEqual(existing.Spec, p.Spec) && r.Error == "" {
 				r.Error = fmt.Sprintf("Policy %s exists with other content", p.Name)
 			}
 			return
 		}
-		if !planned[p.Name] {
-			planned[p.Name] = true
-			plan.Policies = append(plan.Policies, p)
-		}
+		pending = append(pending, p)
 	}
 	for i := range in.workspaces {
 		ws := &in.workspaces[i]
@@ -254,6 +261,7 @@ func NewQuotaPlan(ctx context.Context, c client.Reader, now func() time.Time) (*
 		}
 		r := &Result{Workspace: ws.Name, Config: v1.PolicyConfigName(v1.PolicyTargetWorkspace, ws.Name)}
 		plan.Results = append(plan.Results, r)
+		pending = nil
 		cfg := in.configs[r.Config]
 		if cfg.MigratedPhase() == v1.PolicyMigratedPhaseB {
 			r.Action = "skip"
@@ -346,6 +354,12 @@ func NewQuotaPlan(ctx context.Context, c client.Reader, now func() time.Time) (*
 			r.Action = "skip"
 			continue
 		}
+		for _, p := range pending {
+			if !planned[p.Name] {
+				planned[p.Name] = true
+				plan.Policies = append(plan.Policies, p)
+			}
+		}
 		MarkMigrated(updated, v1.PolicyMigratedPhaseB, now())
 		if r.Action == "create" {
 			plan.Create = append(plan.Create, updated)
@@ -412,8 +426,9 @@ func (p *QuotaPlan) Apply(ctx context.Context, c client.Client) int {
 	return p.Plan.Apply(ctx, c)
 }
 
-// CompareQuota resolves the ceilings of every workspace scope for every user that has own Qos
-// ceilings in the workspace or is in one of its teams with a total, and for a user without either,
+// CompareQuota resolves the resource ceilings of every workspace scope and the timeout ceiling of
+// every workload kind for every user that has own Qos ceilings in the workspace or is in one of its
+// teams with a total, and for a user without either,
 // once as they apply now and once from the policies alone, and returns where they differ. With a
 // plan the policies are taken as if it were applied. policyRuntime tells that the timeout ceilings
 // now apply as with workload.policy_max_runtime_enable, see ResolveRuntime.
@@ -451,12 +466,18 @@ func CompareQuota(ctx context.Context, c client.Reader, plan *QuotaPlan, policyR
 			for _, scope := range scopes {
 				teams := policy.TeamsOf(user)
 				before := qos.Resolve(user, q, ws, string(scope))
-				if kinds := policy.KindsOfScope(scope); policyRuntime && len(kinds) > 0 {
-					before.RuntimeSeconds, _ = policy.ResolveRuntime(current.For(ws), before.RuntimeSeconds,
-						policy.LegacyRuntime(q, user, ws), id, teams, kinds[0])
+				for _, kind := range policy.KindsOfScope(scope) {
+					b := before.RuntimeSeconds
+					if policyRuntime {
+						b, _ = policy.ResolveRuntime(current.For(ws), b, policy.LegacyRuntime(q, user, ws), id, teams, kind)
+					}
+					if a, _ := e.MaxRuntime(id, teams, kind); seconds(b) != seconds(a) {
+						diffs = append(diffs, Difference{subject, kind, policy.RuleMaxRuntime, seconds(b), seconds(a)})
+					}
 				}
 				beforeTeams := qos.ResolveTeams(user, q, ws)
 				after, afterTeams := e.Quota(id, teams, string(scope))
+				before.RuntimeSeconds, after.RuntimeSeconds = 0, 0
 				if b, a := describeLimits(before), describeLimits(after); b != a {
 					diffs = append(diffs, Difference{subject, string(scope), policy.RuleMaxResources, b, a})
 				}
@@ -507,8 +528,7 @@ func describeLimits(l qos.Limits) string {
 		}
 		return v
 	}
-	return fmt.Sprintf("cpu=%s memory=%s gpu=%s runtime=%s",
-		orNone(norm(l.CPU)), orNone(norm(l.Memory)), orNone(norm(l.GPU)), seconds(l.RuntimeSeconds))
+	return fmt.Sprintf("cpu=%s memory=%s gpu=%s", orNone(norm(l.CPU)), orNone(norm(l.Memory)), orNone(norm(l.GPU)))
 }
 
 func describeTeams(teams []qos.TeamLimit) string {
@@ -520,11 +540,12 @@ func describeTeams(teams []qos.TeamLimit) string {
 	return orNone(strings.Join(parts, " "))
 }
 
-// QuotaWritable reports whether the Qos of a workspace and the users' ceilings in it may still be
-// written: not once the policies decide the quotas, nor once the workspace is migrated.
+// QuotaWritable reports whether the Qos of a workspace and the users' ceilings in it may be written:
+// not while the policies decide the quotas, that is with workload.policy_quota_enable on and the
+// workspace migrated.
 func QuotaWritable(ctx context.Context, c client.Reader, workspace string, quotaFromPolicies bool) (bool, error) {
-	if quotaFromPolicies {
-		return false, nil
+	if !quotaFromPolicies {
+		return true, nil
 	}
 	cfg := &v1.PolicyConfig{}
 	if err := c.Get(ctx, client.ObjectKey{Name: v1.PolicyConfigName(v1.PolicyTargetWorkspace, workspace)}, cfg); err != nil {

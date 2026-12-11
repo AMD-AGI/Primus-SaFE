@@ -23,22 +23,15 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
-	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 )
 
-// policyOptions selects what Policies and configs may use in this release. The rules and levels of
-// phase b are accepted so the Qos can be migrated before workload.policy_quota_enable reads them.
+// policyOptions selects what Policies and configs may use in this release. Every rule and level is
+// accepted, maxRuntime included, so the Qos can be migrated before workload.policy_quota_enable reads
+// the policies; the switches decide what is read, not what is admitted.
 var policyOptions = commonpolicy.ValidateOptions{PhaseB: true}
-
-// currentPolicyOptions is policyOptions with the switches of the config.
-func currentPolicyOptions() commonpolicy.ValidateOptions {
-	opts := policyOptions
-	opts.MaxRuntime = opts.MaxRuntime || commonconfig.IsWorkloadPolicyMaxRuntimeEnable()
-	return opts
-}
 
 // AddPolicyWebhook registers the Policy and PolicyConfig webhooks.
 func AddPolicyWebhook(mgr ctrlruntime.Manager, server *webhook.Server, decoder admission.Decoder) {
@@ -87,10 +80,10 @@ func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) adm
 				break
 			}
 		}
-		if err = validatePersonalWriter(p, req.UserInfo.Username); err != nil {
+		if err = validatePersonalWriter(p, old, req.UserInfo.Username); err != nil {
 			break
 		}
-		err = v.validate(ctx, p, old)
+		err = v.validate(ctx, p)
 	case admissionv1.Delete:
 		if err = v.decoder.DecodeRaw(req.OldObject, p); err != nil {
 			break
@@ -103,14 +96,9 @@ func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) adm
 	return admission.Allowed("")
 }
 
-// validate checks a new or updated policy. A policy that already set maxRuntime may keep it
-// after workload.policy_max_runtime_enable is turned off, so it stays editable on a rollback.
-func (v *PolicyValidator) validate(ctx context.Context, p, old *v1.Policy) error {
-	opts := currentPolicyOptions()
-	if old != nil && old.Spec.Rules.MaxRuntime != nil {
-		opts.MaxRuntime = true
-	}
-	errs := commonpolicy.ValidatePolicy(p, opts)
+// validate checks a new or updated policy.
+func (v *PolicyValidator) validate(ctx context.Context, p *v1.Policy) error {
+	errs := commonpolicy.ValidatePolicy(p, policyOptions)
 	errs = append(errs, commonpolicy.LabelErrors(p)...)
 	if len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
@@ -170,9 +158,10 @@ func (v *PolicyValidator) validateTier(ctx context.Context, p *v1.Policy, referr
 // which the apiserver runs as.
 const platformUserPrefix = "system:serviceaccount:" + common.PrimusSafeNamespace + ":"
 
-// validatePersonalWriter refuses a personal policy written by anyone but the platform.
-func validatePersonalWriter(p *v1.Policy, username string) error {
-	if !p.IsPersonal() || strings.HasPrefix(username, platformUserPrefix) {
+// validatePersonalWriter refuses a personal policy written by anyone but the platform, and so an
+// update that makes a personal policy an ordinary one.
+func validatePersonalWriter(p, old *v1.Policy, username string) error {
+	if (!p.IsPersonal() && (old == nil || !old.IsPersonal())) || strings.HasPrefix(username, platformUserPrefix) {
 		return nil
 	}
 	return commonerrors.NewForbidden(fmt.Sprintf("Policy %s: personal policies are written by the platform only", p.Name))
@@ -342,7 +331,7 @@ func (v *PolicyConfigValidator) validate(ctx context.Context, c *v1.PolicyConfig
 		}
 		return p
 	}
-	errs := commonpolicy.ValidateConfig(c, lookup, currentPolicyOptions())
+	errs := commonpolicy.ValidateConfig(c, lookup, policyOptions)
 	if getErr != nil {
 		return getErr
 	}

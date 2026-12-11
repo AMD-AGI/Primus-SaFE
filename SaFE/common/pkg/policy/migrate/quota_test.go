@@ -110,15 +110,15 @@ func TestQuotaPlanApplyCompare(t *testing.T) {
 	assert.Empty(t, plan.Update)
 	assert.Equal(t, []string{"already migrated"}, resultsByWorkspace(plan)["a"].Notes)
 
-	writable, err := QuotaWritable(ctx, c, "a", false)
+	writable, err := QuotaWritable(ctx, c, "a", true)
 	require.NoError(t, err)
 	assert.False(t, writable)
-	writable, err = QuotaWritable(ctx, c, "plain", false)
+	writable, err = QuotaWritable(ctx, c, "a", false)
 	require.NoError(t, err)
 	assert.True(t, writable)
 	writable, err = QuotaWritable(ctx, c, "plain", true)
 	require.NoError(t, err)
-	assert.False(t, writable)
+	assert.True(t, writable)
 }
 
 // TestQuotaPlanRetiersMigratedRuntime verifies a workspace whose timeout ceilings moved to shared
@@ -167,6 +167,22 @@ func TestQuotaPlanRetiersMigratedRuntime(t *testing.T) {
 	diffs, err = CompareQuota(ctx, c, nil, true)
 	require.NoError(t, err)
 	assert.Empty(t, diffs)
+}
+
+// A Qos value the Qos API accepted but a policy may not hold leaves the workspace to a person, with no
+// policy planned for it.
+func TestQuotaPlanRefusesInvalidValues(t *testing.T) {
+	a := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+	qosA := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1.QosSpec{
+		MaxResources: &v1.ResourceCap{GPU: "16"}, MaxRuntime: map[string]int{string(v1.TrainScope): 30}}}
+	c := runClient(t, a, qosA)
+	plan, err := NewQuotaPlan(context.Background(), c, nil)
+	require.NoError(t, err)
+	r := resultsByWorkspace(plan)["a"]
+	assert.Equal(t, "skip", r.Action)
+	assert.Contains(t, r.Error, "a-default-rt-train would be refused")
+	assert.Empty(t, plan.Policies)
+	assert.Empty(t, plan.Create)
 }
 
 func TestQuotaPlanLeavesConflictsToPeople(t *testing.T) {

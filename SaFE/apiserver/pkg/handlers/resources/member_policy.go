@@ -64,6 +64,9 @@ type memberPolicyState struct {
 	configs  []v1.PolicyConfig
 	policies map[string]*v1.Policy
 	users    map[string]*v1.User
+	// The workspace has no config and still holds legacy low utilization or idle time fields, which
+	// a config made here would stop reading.
+	legacy bool
 }
 
 func (h *Handler) loadMemberPolicyState(ctx context.Context, ws *v1.Workspace) (*memberPolicyState, error) {
@@ -85,6 +88,8 @@ func (h *Handler) loadMemberPolicyState(ctx context.Context, ws *v1.Workspace) (
 	}
 	if !s.exists {
 		s.config = migrate.NewInheritingConfig(ws, cluster)
+		legacy, _ := migrate.PhaseA(ws)
+		s.legacy = len(legacy) > 0
 	}
 	policies := &v1.PolicyList{}
 	if err := h.List(ctx, policies); err != nil {
@@ -101,6 +106,16 @@ func (h *Handler) loadMemberPolicyState(ctx context.Context, ws *v1.Workspace) (
 		s.users[users.Items[i].Name] = &users.Items[i]
 	}
 	return s, nil
+}
+
+// writable refuses a write that would make the workspace's config while the workspace still holds
+// legacy low utilization or idle time fields.
+func (s *memberPolicyState) writable() error {
+	if !s.legacy {
+		return nil
+	}
+	return commonerrors.NewConflict(fmt.Sprintf("workspace %s still sets lowUtilization or idleTime in its spec; "+
+		"migrate them to Policies first (policy-migrate)", s.ws.Name))
 }
 
 // effective resolves the workspace with the state's config.
@@ -178,12 +193,11 @@ func (s *memberPolicyState) inheritedTier(teams []string) string {
 	return s.tierName(allOf.Default)
 }
 
-// sharedTierPolicies returns the policies of a shared tier offered in the workspace's cluster, sorted.
+// sharedTierPolicies returns the policies of a shared tier offered to the workspace, sorted.
 func (s *memberPolicyState) sharedTierPolicies(tier string) []string {
 	var names []string
 	for name, p := range s.policies {
-		if p.IsSharedTier() && p.Spec.Tier.Name == tier &&
-			(commonpolicy.TierCluster(p) == "" || commonpolicy.TierCluster(p) == s.ws.Spec.Cluster) {
+		if p.IsSharedTier() && p.Spec.Tier.Name == tier && commonpolicy.TierOfferedIn(p, s.ws) {
 			names = append(names, name)
 		}
 	}
@@ -307,9 +321,12 @@ func (h *Handler) listMemberPolicies(c *gin.Context) (interface{}, error) {
 		users = slices.Collect(maps.Keys(s.config.Spec.OneOf.Users))
 	}
 	for _, u := range strings.Split(c.Query("users"), ",") {
-		if u = strings.TrimSpace(u); u != "" && !slices.Contains(users, u) {
-			users = append(users, u)
+		u = strings.TrimSpace(u)
+		if u == "" || slices.Contains(users, u) || s.users[u] == nil ||
+			!h.mayBeWorkspaceMember(c.Request.Context(), s.users[u], ws.Name) {
+			continue
 		}
+		users = append(users, u)
 	}
 	slices.Sort(users)
 	resp := s.workspaceView()
@@ -324,11 +341,12 @@ func (h *Handler) listMemberPolicies(c *gin.Context) (interface{}, error) {
 // members.
 func (s *memberPolicyState) workspaceView() *view.ListMemberPolicyResponse {
 	resp := &view.ListMemberPolicyResponse{Workspace: s.ws.Name, Cluster: s.ws.Spec.Cluster,
-		Teams: []view.WorkspaceTeamPolicy{}, QuotaFromPolicies: commonconfig.IsWorkloadPolicyQuotaEnable(),
-		Items: []view.MemberPolicy{}}
+		Teams: []view.WorkspaceTeamPolicy{}, Items: []view.MemberPolicy{}}
 	if s.exists {
 		resp.Config, resp.ResourceVersion = s.config.Name, s.config.ResourceVersion
 		resp.MigratedAt = v1.GetAnnotation(s.config, v1.PolicyMigratedAtAnnotation)
+		resp.QuotaFromPolicies = commonconfig.IsWorkloadPolicyQuotaEnable() &&
+			s.config.MigratedPhase() == v1.PolicyMigratedPhaseB
 	}
 	allOf := s.config.Spec.AllOf
 	if allOf == nil {
@@ -379,6 +397,9 @@ func (h *Handler) putWorkspaceTiers(c *gin.Context) (interface{}, error) {
 	}
 	s, err := h.loadMemberPolicyState(ctx, ws)
 	if err != nil {
+		return nil, err
+	}
+	if err = s.writable(); err != nil {
 		return nil, err
 	}
 	if req.ResourceVersion != "" && s.exists && s.config.ResourceVersion != req.ResourceVersion {
@@ -432,18 +453,9 @@ func (h *Handler) putWorkspaceTiers(c *gin.Context) (interface{}, error) {
 	if s.exists && equality.Semantic.DeepEqual(cfg.Spec, s.config.Spec) {
 		return s.workspaceView(), nil
 	}
-	if s.exists {
-		err = h.Update(ctx, cfg)
-	} else {
-		err = h.Create(ctx, cfg)
-	}
-	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
-		return nil, commonerrors.NewConflict(fmt.Sprintf("PolicyConfig %s changed meanwhile; reload and retry", cfg.Name))
-	}
-	if err != nil {
+	if err = h.storeConfig(ctx, s, cfg); err != nil {
 		return nil, err
 	}
-	s.config, s.exists = cfg, true
 	after := s.workspaceTiers(cfg.Spec.AllOf)
 	var teams []string
 	for team := range req.Teams {
@@ -503,8 +515,12 @@ func (h *Handler) putMemberPolicy(c *gin.Context) (interface{}, error) {
 	if _, err = apiutils.ParseRequestBody(c.Request, req); err != nil {
 		return nil, err
 	}
+	s, err := h.loadMemberPolicyState(c.Request.Context(), ws)
+	if err != nil {
+		return nil, err
+	}
 	member := strings.TrimSpace(c.Param(memberParam))
-	item, err := h.setMemberPolicy(c, ws, writer, member, &req.MemberPolicyChange, req.ResourceVersion)
+	item, err := h.setMemberPolicy(c, s, writer, member, &req.MemberPolicyChange, req.ResourceVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -523,11 +539,22 @@ func (h *Handler) batchMemberPolicies(c *gin.Context) (interface{}, error) {
 	if len(req.Users) == 0 || len(req.Users) > maxBatchMembers {
 		return nil, commonerrors.NewBadRequest(fmt.Sprintf("users must name 1 to %d users", maxBatchMembers))
 	}
+	if req.Change.Personal != nil {
+		return nil, commonerrors.NewBadRequest("personal values replace a member's own; set them one member at a time")
+	}
+	ctx := c.Request.Context()
+	s, err := h.loadMemberPolicyState(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
 	resp := &view.BatchMemberPolicyResponse{}
 	for _, u := range req.Users {
 		r := view.BatchMemberPolicyResult{User: u}
-		if _, err := h.setMemberPolicy(c, ws, writer, strings.TrimSpace(u), &req.Change, ""); err != nil {
+		if _, err := h.setMemberPolicy(c, s, writer, strings.TrimSpace(u), &req.Change, ""); err != nil {
 			r.Error = err.Error()
+			if s, err = h.loadMemberPolicyState(ctx, ws); err != nil {
+				return nil, err
+			}
 		}
 		resp.Results = append(resp.Results, r)
 	}
@@ -543,18 +570,24 @@ type memberAuditValue struct {
 
 // setMemberPolicy applies a change to what the workspace config binds for a member at oneOf.users:
 // the policies of the chosen shared tier, the member's personal policies, which the apiserver
-// writes, and privileges. Other policies bound for the member are kept.
-func (h *Handler) setMemberPolicy(c *gin.Context, ws *v1.Workspace, writer memberWriter, member string,
+// writes, and privileges. Other policies bound for the member are kept. s is the state read for the
+// workspace; it is kept current.
+//
+// Every personal policy is checked before anything is written. When personal policies change, the
+// config is touched first, so a change of it since it was read is a conflict before anything is
+// written; then the personal policies are written and the bindings last. A failed write undoes the
+// personal policies written.
+func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer memberWriter, member string,
 	change *view.MemberPolicyChange, resourceVersion string) (*view.MemberPolicy, error) {
 	ctx := c.Request.Context()
+	ws := s.ws
 	if member == "" {
 		return nil, commonerrors.NewBadRequest("the member is empty")
 	}
 	if !writer.systemAdmin && member == writer.id {
 		return nil, commonerrors.NewForbidden("a workspace manager may not change their own policies")
 	}
-	s, err := h.loadMemberPolicyState(ctx, ws)
-	if err != nil {
+	if err := s.writable(); err != nil {
 		return nil, err
 	}
 	target := s.users[member]
@@ -572,6 +605,7 @@ func (h *Handler) setMemberPolicy(c *gin.Context, ws *v1.Workspace, writer membe
 	before := memberAuditValue{Tier: s.tierName(current.tier), Personal: s.personalOf(current.personal),
 		Privileges: current.privileges}
 
+	var err error
 	next := current
 	if change.Tier != nil {
 		next.tier = nil
@@ -601,17 +635,47 @@ func (h *Handler) setMemberPolicy(c *gin.Context, ws *v1.Workspace, writer membe
 	}
 	desired := personalPolicies(ws, member, base, personal)
 	next.personal = nil
+	var changed []*v1.Policy
 	for _, p := range desired {
+		if err = s.checkPersonal(p); err != nil {
+			return nil, err
+		}
 		next.personal = append(next.personal, p.Name)
+		if old := s.policies[p.Name]; old == nil || !equality.Semantic.DeepEqual(old.Spec, p.Spec) || !maps.Equal(old.Labels, p.Labels) {
+			changed = append(changed, p)
+		}
+	}
+	var stale []string
+	for _, name := range current.personal {
+		if !slices.Contains(next.personal, name) {
+			stale = append(stale, name)
+		}
+	}
+	if len(changed) == 0 && len(stale) == 0 && slices.Equal(current.names(), next.names()) {
+		item := s.memberView(s.effective(), member)
+		return &item, nil
 	}
 
+	if len(changed) > 0 {
+		if err = h.claimConfig(ctx, s); err != nil {
+			return nil, err
+		}
+	}
 	// A personal policy bound now that moves to another tier would, for a moment, sit next to a tier
 	// of another name, which the webhook refuses: unbind the personal policies first.
 	retier := false
-	for _, p := range desired {
-		if old := s.policies[p.Name]; old != nil && old.IsPersonal() && old.Spec.Tier.Name != base &&
-			slices.Contains(current.personal, p.Name) {
+	for _, p := range changed {
+		if old := s.policies[p.Name]; old != nil && old.Spec.Tier.Name != base && slices.Contains(current.personal, p.Name) {
 			retier = true
+		}
+	}
+	var written []*v1.Policy
+	undo := func() {
+		h.undoPersonalPolicies(ctx, s, written)
+		if retier {
+			if err := h.writeMemberBindings(ctx, s, member, current.names()); err != nil {
+				klog.ErrorS(err, "failed to restore a member's bindings", "workspace", ws.Name, "member", member)
+			}
 		}
 	}
 	if retier {
@@ -621,18 +685,22 @@ func (h *Handler) setMemberPolicy(c *gin.Context, ws *v1.Workspace, writer membe
 			return nil, err
 		}
 	}
-	for _, p := range desired {
+	for _, p := range changed {
+		prev := s.policies[p.Name]
+		if prev == nil {
+			prev = &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: p.Name}}
+		}
 		if err = h.writePersonalPolicy(ctx, s, p); err != nil {
+			undo()
 			return nil, err
 		}
+		written = append(written, prev)
 	}
 	if err = h.writeMemberBindings(ctx, s, member, next.names()); err != nil {
+		undo()
 		return nil, err
 	}
-	for _, name := range current.personal {
-		if slices.Contains(next.personal, name) {
-			continue
-		}
+	for _, name := range stale {
 		if err := h.Delete(ctx, s.policies[name]); err != nil && !apierrors.IsNotFound(err) {
 			klog.ErrorS(err, "failed to delete a personal policy no longer bound", "policy", name)
 		}
@@ -647,6 +715,28 @@ func (h *Handler) setMemberPolicy(c *gin.Context, ws *v1.Workspace, writer membe
 	}
 	item := s.memberView(s.effective(), member)
 	return &item, nil
+}
+
+// checkPersonal checks a personal policy before it is written: its rules and labels, and that a
+// policy of its name, if any, is the same member's personal policy in the same workspace.
+func (s *memberPolicyState) checkPersonal(p *v1.Policy) error {
+	errs := append(commonpolicy.ValidatePolicy(p, commonpolicy.ValidateOptions{PhaseB: true}), commonpolicy.LabelErrors(p)...)
+	if len(errs) > 0 {
+		msgs := make([]string, 0, len(errs))
+		for _, err := range errs {
+			msgs = append(msgs, err.Error())
+		}
+		return commonerrors.NewBadRequest(fmt.Sprintf("personal policy %s: %s", p.Name, strings.Join(msgs, "; ")))
+	}
+	old := s.policies[p.Name]
+	if old == nil {
+		return nil
+	}
+	if !old.IsPersonal() || v1.GetLabel(old, v1.PolicyUserLabel) != v1.GetLabel(p, v1.PolicyUserLabel) ||
+		v1.GetLabel(old, v1.PolicyWorkspaceLabel) != v1.GetLabel(p, v1.PolicyWorkspaceLabel) {
+		return commonerrors.NewConflict(fmt.Sprintf("Policy %s exists and is not the member's personal policy", p.Name))
+	}
+	return nil
 }
 
 // privilegeChange checks a requested list of privileges. A workspace manager may only grant and
@@ -777,7 +867,8 @@ func personalPolicies(ws *v1.Workspace, member, base string, personal *view.Memb
 	return out
 }
 
-// writePersonalPolicy creates or updates a personal policy and keeps the state's copy current.
+// writePersonalPolicy creates or updates a personal policy checked by checkPersonal and keeps the
+// state's copy current.
 func (h *Handler) writePersonalPolicy(ctx context.Context, s *memberPolicyState, p *v1.Policy) error {
 	old := s.policies[p.Name]
 	if old == nil {
@@ -785,12 +876,6 @@ func (h *Handler) writePersonalPolicy(ctx context.Context, s *memberPolicyState,
 			return err
 		}
 		s.policies[p.Name] = p
-		return nil
-	}
-	if !old.IsPersonal() || v1.GetLabel(old, v1.PolicyUserLabel) != v1.GetLabel(p, v1.PolicyUserLabel) {
-		return commonerrors.NewConflict(fmt.Sprintf("Policy %s exists and is not the member's personal policy", p.Name))
-	}
-	if equality.Semantic.DeepEqual(old.Spec, p.Spec) && maps.Equal(old.Labels, p.Labels) {
 		return nil
 	}
 	updated := old.DeepCopy()
@@ -802,6 +887,60 @@ func (h *Handler) writePersonalPolicy(ctx context.Context, s *memberPolicyState,
 		return err
 	}
 	s.policies[p.Name] = updated
+	return nil
+}
+
+// undoPersonalPolicies restores personal policies as they were before they were written, newest
+// first: a policy that did not exist, given by its name alone, is deleted. Failures are logged.
+func (h *Handler) undoPersonalPolicies(ctx context.Context, s *memberPolicyState, prev []*v1.Policy) {
+	for i := len(prev) - 1; i >= 0; i-- {
+		old, cur := prev[i], s.policies[prev[i].Name]
+		if cur == nil {
+			continue
+		}
+		var err error
+		if old.ResourceVersion == "" {
+			if err = h.Delete(ctx, cur); err == nil || apierrors.IsNotFound(err) {
+				delete(s.policies, old.Name)
+				err = nil
+			}
+		} else {
+			restored := cur.DeepCopy()
+			restored.Spec, restored.Labels = old.Spec, old.Labels
+			if err = h.Update(ctx, restored); err == nil {
+				s.policies[old.Name] = restored
+			}
+		}
+		if err != nil {
+			klog.ErrorS(err, "failed to undo a personal policy write", "policy", old.Name)
+		}
+	}
+}
+
+// claimConfig touches the workspace config, creating it when it has none, so that a change of it
+// since it was read is a conflict and its resourceVersion moves.
+func (h *Handler) claimConfig(ctx context.Context, s *memberPolicyState) error {
+	cfg := s.config.DeepCopy()
+	v1.SetAnnotation(cfg, v1.PolicyMembersChangedAtAnnotation, time.Now().UTC().Format(time.RFC3339Nano))
+	return h.storeConfig(ctx, s, cfg)
+}
+
+// storeConfig creates or updates the workspace config and keeps the state's copy current. A config
+// changed meanwhile is a conflict.
+func (h *Handler) storeConfig(ctx context.Context, s *memberPolicyState, cfg *v1.PolicyConfig) error {
+	var err error
+	if s.exists {
+		err = h.Update(ctx, cfg)
+	} else {
+		err = h.Create(ctx, cfg)
+	}
+	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+		return commonerrors.NewConflict(fmt.Sprintf("PolicyConfig %s changed meanwhile; reload and retry", cfg.Name))
+	}
+	if err != nil {
+		return err
+	}
+	s.config, s.exists = cfg, true
 	return nil
 }
 
@@ -829,18 +968,5 @@ func (h *Handler) writeMemberBindings(ctx context.Context, s *memberPolicyState,
 	if s.exists && equality.Semantic.DeepEqual(cfg.Spec, s.config.Spec) {
 		return nil
 	}
-	var err error
-	if s.exists {
-		err = h.Update(ctx, cfg)
-	} else {
-		err = h.Create(ctx, cfg)
-	}
-	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
-		return commonerrors.NewConflict(fmt.Sprintf("PolicyConfig %s changed meanwhile; reload and retry", cfg.Name))
-	}
-	if err != nil {
-		return err
-	}
-	s.config, s.exists = cfg, true
-	return nil
+	return h.storeConfig(ctx, s, cfg)
 }

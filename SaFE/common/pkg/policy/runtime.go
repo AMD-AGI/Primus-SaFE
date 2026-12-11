@@ -86,21 +86,24 @@ func ResolveRuntime(e *Effective, qosSeconds int, legacy bool, user string, team
 }
 
 // RuntimeCeiling returns the timeout ceiling in seconds of a workload kind of a user in a
-// workspace, 0 for none, and the policy it comes from, nil when it comes from the Qos. With
-// workload.policy_quota_enable it comes from the policies alone. Otherwise, with
+// workspace, 0 for none, and the policy it comes from, nil when it comes from the Qos. When
+// QuotaFromPolicies it comes from the policies alone. Otherwise, with
 // workload.policy_max_runtime_enable off it is the Qos value alone.
 func RuntimeCeiling(ctx context.Context, c client.Reader, user, workspaceID, kind string) (int, *Bound, error) {
+	var e *Effective
 	if commonconfig.IsWorkloadPolicyQuotaEnable() {
-		u, err := loadUser(ctx, c, user)
-		if err != nil {
+		var err error
+		if e, err = Load(ctx, c, workspaceID); err != nil {
 			return 0, nil, err
 		}
-		e, err := Load(ctx, c, workspaceID)
-		if err != nil {
-			return 0, nil, err
+		if QuotaFromPolicies(e) {
+			u, err := loadUser(ctx, c, user)
+			if err != nil {
+				return 0, nil, err
+			}
+			seconds, b := e.MaxRuntime(user, TeamsOf(u), kind)
+			return seconds, b, nil
 		}
-		seconds, b := e.MaxRuntime(user, TeamsOf(u), kind)
-		return seconds, b, nil
 	}
 	u, q, err := qos.LoadUserAndQos(ctx, c, user, workspaceID)
 	if err != nil {
@@ -110,9 +113,10 @@ func RuntimeCeiling(ctx context.Context, c client.Reader, user, workspaceID, kin
 	if !commonconfig.IsWorkloadPolicyMaxRuntimeEnable() {
 		return seconds, nil, nil
 	}
-	e, err := Load(ctx, c, workspaceID)
-	if err != nil {
-		return 0, nil, err
+	if e == nil {
+		if e, err = Load(ctx, c, workspaceID); err != nil {
+			return 0, nil, err
+		}
 	}
 	seconds, b := ResolveRuntime(e, seconds, LegacyRuntime(q, u, workspaceID), user, TeamsOf(u), kind)
 	return seconds, b, nil

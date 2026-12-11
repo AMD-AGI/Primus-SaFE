@@ -24,7 +24,6 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
-	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
@@ -189,9 +188,9 @@ func (h *Handler) putPolicy(c *gin.Context) (interface{}, error) {
 		}
 	}
 	p.Labels, p.Annotations = labels, annotations
-	var before *v1.PolicySpec
+	var before *policyAuditValue
 	if err = h.putObject(ctx, p, &v1.Policy{}, func(existing client.Object) {
-		before = existing.(*v1.Policy).Spec.DeepCopy()
+		before = newPolicyAuditValue(existing.(*v1.Policy).DeepCopy())
 		p.ObjectMeta = existing.(*v1.Policy).ObjectMeta
 		p.ResourceVersion = req.ResourceVersion
 		p.Labels, p.Annotations = labels, annotations
@@ -199,7 +198,7 @@ func (h *Handler) putPolicy(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	kind, action, update, _ := policyAuditActions(p)
-	entry := policyAuditEntry{kind: kind, name: name, before: before, after: p.Spec}
+	entry := policyAuditEntry{kind: kind, name: name, before: before, after: newPolicyAuditValue(p)}
 	if before != nil {
 		action = update
 		if kind != auditKindPolicy {
@@ -223,8 +222,20 @@ func (h *Handler) deletePolicy(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	kind, _, _, action := policyAuditActions(p)
-	h.recordPolicyAudit(c, policyAuditEntry{action: action, kind: kind, name: p.Name, before: p.Spec})
+	h.recordPolicyAudit(c, policyAuditEntry{action: action, kind: kind, name: p.Name, before: newPolicyAuditValue(p)})
 	return nil, nil
+}
+
+// policyAuditValue is what an audit records of a policy: the spec and the labels and annotations,
+// which hold the tier order, the cluster a tier is offered in and who may grant a privilege.
+type policyAuditValue struct {
+	v1.PolicySpec
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+}
+
+func newPolicyAuditValue(p *v1.Policy) *policyAuditValue {
+	return &policyAuditValue{PolicySpec: p.Spec, Labels: p.Labels, Annotations: p.Annotations}
 }
 
 func (h *Handler) listPolicyConfig(c *gin.Context) (interface{}, error) {
@@ -552,12 +563,12 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 }
 
 // effectiveResources returns the resource ceiling of a user and the totals of the user's teams: from
-// the policies with workload.policy_quota_enable, else from the Qos.
+// the policies when they decide the workspace's quotas, else from the Qos.
 func effectiveResources(ctx context.Context, c client.Reader, e *commonpolicy.Effective, userId string, teams []string,
 	workspace, kind string) (view.EffectiveResources, []view.EffectiveTeamTotal, error) {
 	var out view.EffectiveResources
 	var totals []view.EffectiveTeamTotal
-	if commonconfig.IsWorkloadPolicyQuotaEnable() {
+	if commonpolicy.QuotaFromPolicies(e) {
 		own := e.MaxResources(userId, teams)
 		out = view.EffectiveResources{CPU: own.CPU, Memory: own.Memory, GPU: own.GPU, CPUPolicy: boundName(own.CPUBy),
 			MemoryPolicy: boundName(own.MemoryBy), GPUPolicy: boundName(own.GPUBy), Source: view.MaxRuntimeFromPolicy}

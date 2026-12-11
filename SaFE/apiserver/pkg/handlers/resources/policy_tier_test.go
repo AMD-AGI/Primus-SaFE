@@ -88,6 +88,14 @@ func TestPutPolicySyncsLabels(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, code, "a personal policy is not edited here: "+msg)
 }
 
+func policyNames(items []view.PolicyResponse) []string {
+	out := []string{}
+	for _, item := range items {
+		out = append(out, item.Name)
+	}
+	return out
+}
+
 // Updating a bound tier needs the count of its references; a stale count is a conflict. The references
 // endpoint lists the places, and the list filters tiers and privileges with their counts.
 func TestTierReferences(t *testing.T) {
@@ -150,6 +158,14 @@ func TestTierReferences(t *testing.T) {
 
 	_, code = list(userDefault, "type=privilege&grantable=true")
 	assert.Equal(t, http.StatusForbidden, code, "a member manages no workspace")
+	require.NoError(t, f.cli.Create(ctx, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
+		Spec: v1.WorkspaceSpec{Cluster: "c1"}}))
+	for _, ws := range []string{"ws1", "ws2"} {
+		require.NoError(t, f.cli.Create(ctx, &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: ws + "-default",
+			Labels: map[string]string{v1.PolicyTypeLabel: v1.PolicyTypeWorkspaceDefault, v1.PolicyWorkspaceLabel: ws,
+				v1.PolicyTierClusterLabel: "c1"}},
+			Spec: v1.PolicySpec{Rules: v1.PolicyRules{IdleTime: "1h"}, Tier: &v1.PolicyTier{Name: ws + "-default"}}}))
+	}
 	u := &v1.User{}
 	require.NoError(t, f.cli.Get(ctx, client.ObjectKey{Name: userDefault}, u))
 	commonuser.AssignWorkspace(u, "ws1")
@@ -159,9 +175,10 @@ func TestTierReferences(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	require.Len(t, items, 1)
 	assert.Equal(t, "no-idle", items[0].Name)
-	items, code = list(userDefault, "type=tier&cluster=c1")
+	items, code = list(userDefault, "type=tier")
 	require.Equal(t, http.StatusOK, code, "a manager lists the tiers to choose from")
-	require.Len(t, items, 1)
+	assert.Equal(t, []string{"adv", "ws1-default"}, policyNames(items),
+		"not the tiers of other clusters nor the default tiers of other workspaces")
 	_, code = list(userDefault, "type=privilege")
 	assert.Equal(t, http.StatusForbidden, code, "a manager lists only grantable privileges")
 	_, code = list(userDefault, "")

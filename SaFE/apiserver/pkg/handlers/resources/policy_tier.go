@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -113,6 +114,9 @@ type policyListFilter struct {
 	kind      string
 	cluster   string
 	grantable bool
+	// The workspaces a caller who is not a system administrator manages; the tiers listed are the
+	// ones offered to them.
+	managed []*v1.Workspace
 }
 
 // parsePolicyListFilter reads type, cluster and grantable.
@@ -145,24 +149,34 @@ func (f *policyListFilter) matches(p *v1.Policy) bool {
 		return false
 	case f.grantable && v1.GetLabel(p, v1.PolicyPrivilegeGrantableLabel) != v1.PolicyGrantableWorkspaceAdmin:
 		return false
+	case f.managed != nil && p.IsTier() &&
+		!slices.ContainsFunc(f.managed, func(ws *v1.Workspace) bool { return commonpolicy.TierOfferedIn(p, ws) }):
+		return false
 	}
 	return true
 }
 
 // grantableReader reports whether the caller, not a system administrator, may list the policies the
 // filter asks for: the shared tiers and the privileges a workspace manager may grant, to a manager of
-// a workspace.
+// a workspace. It records the workspaces the caller manages in the filter.
 func (h *Handler) grantableReader(c *gin.Context, f *policyListFilter) bool {
 	if (f.kind != policyFilterPrivilege || !f.grantable) && f.kind != policyFilterTier {
 		return false
 	}
-	return h.managesAnyWorkspace(c)
-}
-
-// managesAnyWorkspace reports whether the caller manages a workspace.
-func (h *Handler) managesAnyWorkspace(c *gin.Context) bool {
-	u, err := h.accessController.GetRequestUser(c.Request.Context(), c.GetString(common.UserId))
-	return err == nil && len(commonuser.GetManagedWorkspace(u)) > 0
+	ctx := c.Request.Context()
+	u, err := h.accessController.GetRequestUser(ctx, c.GetString(common.UserId))
+	if err != nil {
+		return false
+	}
+	for _, name := range commonuser.GetManagedWorkspace(u) {
+		ws := &v1.Workspace{}
+		if err := h.Get(ctx, client.ObjectKey{Name: name}, ws); err == nil {
+			f.managed = append(f.managed, ws)
+		} else if !apierrors.IsNotFound(err) {
+			klog.ErrorS(err, "failed to get a managed workspace", "workspace", name)
+		}
+	}
+	return len(f.managed) > 0
 }
 
 // tierOrder is the sort key of a policy: tiers by their order label, then everything by name.

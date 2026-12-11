@@ -252,8 +252,39 @@ func TestOwnCeilingsSwitch(t *testing.T) {
 	defer commonconfig.UnsetValue("workload.policy_quota_enable")
 	limits, _, err = OwnCeilings(ctx, c, "bob", "ws", string(v1.TrainScope))
 	require.NoError(t, err)
+	assert.Equal(t, "2", limits.GPU, "a workspace not migrated keeps its Qos")
+
+	v1.SetAnnotation(cfg, v1.PolicyMigratedAtAnnotation, v1.PolicyMigratedPhaseB+":2026-12-15T08:00:00Z")
+	require.NoError(t, c.Update(ctx, cfg))
+	limits, _, err = OwnCeilings(ctx, c, "bob", "ws", string(v1.TrainScope))
+	require.NoError(t, err)
 	assert.Equal(t, "16", limits.GPU)
 	limits, _, err = OwnCeilings(ctx, c, "nobody", "ws", string(v1.TrainScope))
 	require.NoError(t, err)
 	assert.Equal(t, "8", limits.GPU)
+}
+
+// The low utilization checks of several teams cannot be ordered: one stays in allOf and the others go
+// to oneOf, so a workload is idle only when every team's tier finds it idle. A disabled one wins.
+func TestLowUtilizationOfSeveralTeams(t *testing.T) {
+	check := func(name string, threshold int) *v1.Policy {
+		return tierPolicy(name, name, false, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
+			Rules: []v1.LowUtilizationRule{{Threshold: threshold, Window: "1h"}}}})
+	}
+	off := tierPolicy("off", "off", false, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{Disabled: true}})
+	e := effectiveOf(&v1.PolicyBindings{
+		Default: []string{"basic"},
+		Teams:   map[string][]string{"t1": {"a20"}, "t2": {"b5"}, "t3": {"off"}},
+	}, nil, check("basic", 30), check("a20", 20), check("b5", 5), off)
+
+	set := e.LowUtilization("bob", []string{"t1", "t2"}, common.PytorchJobKind)
+	require.NotNil(t, set)
+	require.Len(t, set.AllOf, 1)
+	require.Len(t, set.OneOf, 1)
+	assert.ElementsMatch(t, []string{"a20", "b5"}, []string{set.AllOf[0].Name(), set.OneOf[0].Name()})
+	assert.Nil(t, e.LowUtilization("carol", []string{"t1", "t3"}, common.PytorchJobKind))
+	set = e.LowUtilization("alice", nil, common.PytorchJobKind)
+	require.NotNil(t, set)
+	assert.Equal(t, "basic", set.AllOf[0].Name())
+	assert.Empty(t, set.OneOf)
 }

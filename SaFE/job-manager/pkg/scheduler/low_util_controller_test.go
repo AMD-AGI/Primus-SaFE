@@ -655,7 +655,9 @@ func TestLowUtilAnnotationAndUserExemptionBothSkip(t *testing.T) {
 	assert.DeepEqual(t, lowUtilReasons(lowUtilTimeline(t, cl, "owner")), []string{"Detected_1", "Exempted_1"})
 }
 
-func TestLowUtilUserListErrorKeepsPolicy(t *testing.T) {
+// A failed list of users skips the round: without it neither the team policies nor the exempt owners
+// are known.
+func TestLowUtilUserListErrorSkipsRound(t *testing.T) {
 	w := lowUtilOwnedWorkload("w", "alice", "ws")
 	cl := ctrlfake.NewClientBuilder().
 		WithScheme(ttlScheme(t)).
@@ -678,10 +680,10 @@ func TestLowUtilUserListErrorKeepsPolicy(t *testing.T) {
 
 	r.runOnce(context.Background())
 
-	assert.Equal(t, len(src.calls), 1)
+	assert.Equal(t, len(src.calls), 0)
 	got, err := getLowUtilWorkload(t, cl, "w")
 	assert.NilError(t, err)
-	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation), lowUtilTestNow.Format(time.RFC3339))
+	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation), "")
 }
 
 func TestLowUtilSkipsUnsupportedCluster(t *testing.T) {

@@ -23,8 +23,6 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
-	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
-	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 )
 
 func policyWorkspace() *v1.Workspace {
@@ -108,35 +106,6 @@ func TestPolicyConfigMutatorWorkspace(t *testing.T) {
 	assert.Assert(t, resp.Allowed)
 	again = applyConfigPatches(t, edited, resp.Patches)
 	assert.Equal(t, v1.GetAnnotation(again, v1.PolicyRuntimeMigratedAtAnnotation), "2026-12-28T08:00:00Z")
-}
-
-func TestPolicyValidatorMaxRuntimeSwitch(t *testing.T) {
-	saved := policyOptions
-	policyOptions = commonpolicy.ValidateOptions{}
-	defer func() { policyOptions = saved }()
-	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).Build()
-	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
-	threeDays := 259200
-	p := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "pt-3d"}, Spec: v1.PolicySpec{
-		WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: &threeDays}}}
-
-	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, p, nil))
-	assert.Assert(t, !resp.Allowed)
-	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.rules.maxRuntime: not supported yet"))
-
-	commonconfig.SetValue("workload.policy_max_runtime_enable", "true")
-	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, p, nil))
-	commonconfig.UnsetValue("workload.policy_max_runtime_enable")
-	assert.Assert(t, resp.Allowed, resp.Result)
-
-	// Turned off again, a policy that sets it stays editable.
-	changed := p.DeepCopy()
-	twoDays := 172800
-	changed.Spec.Rules.MaxRuntime = &twoDays
-	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, changed, p))
-	assert.Assert(t, resp.Allowed, resp.Result)
-	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, p, idlePolicy("pt-3d", "1h")))
-	assert.Assert(t, !resp.Allowed, "a policy may not start setting it")
 }
 
 func TestPolicyConfigMutatorClusterTarget(t *testing.T) {
@@ -267,6 +236,11 @@ func TestPolicyValidatorTiers(t *testing.T) {
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, idleTier("basic-all", "Basic", ""), nil))
 	assert.Assert(t, !resp.Allowed)
 	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.tier.name: Basic is already the name of tier basic"))
+	runtime := 7200
+	component := idleTier("basic-rt", "Basic", "c1")
+	component.Spec.Rules = v1.PolicyRules{MaxRuntime: &runtime}
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, component, nil))
+	assert.Assert(t, resp.Allowed, "a component of the tier that sets another rule: %v", resp.Result)
 
 	// idle is bound at oneOf.default and next to the tier basic, so it cannot become a tier.
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, idleTier("idle", "Other", ""), idlePolicy("idle", "1h")))
@@ -290,4 +264,9 @@ func TestPolicyValidatorTiers(t *testing.T) {
 	req.UserInfo.Username = "system:serviceaccount:primus-safe:primus-safe"
 	resp = v.Handle(context.Background(), req)
 	assert.Assert(t, resp.Allowed, resp.Result)
+
+	req = newRequest(t, admissionv1.Update, idlePolicy("ws-alice", "1h"), personal)
+	req.UserInfo.Username = "kubernetes-admin"
+	resp = v.Handle(context.Background(), req)
+	assert.Equal(t, resp.Result.Code, int32(http.StatusForbidden), "a personal policy may not be made an ordinary one")
 }

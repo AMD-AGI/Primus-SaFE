@@ -435,6 +435,8 @@ func TestQuotaWritesConflictOncePoliciesDecide(t *testing.T) {
 	h, user := newAdminHandlerWithObjects(migrated,
 		&v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "done"}, Spec: v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}}})
 	body := view.PutQosRequest{MaxResources: &v1.ResourceCap{GPU: "16"}}
+	commonconfig.SetValue("workload.policy_quota_enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("workload.policy_quota_enable") })
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		rsp := qosRequest(t, h, user.Name, method, "done", body)
 		assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
@@ -442,15 +444,16 @@ func TestQuotaWritesConflictOncePoliciesDecide(t *testing.T) {
 	}
 	assert.Equal(t, "8", storedQos(t, h, "done").Spec.MaxResources.GPU)
 	rsp := qosRequest(t, h, user.Name, http.MethodPost, "other", body)
-	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String(), "a workspace not migrated keeps its Qos")
 
-	commonconfig.SetValue("workload.policy_quota_enable", "true")
-	t.Cleanup(func() { commonconfig.UnsetValue("workload.policy_quota_enable") })
-	rsp = qosRequest(t, h, user.Name, http.MethodPut, "other", body)
-	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
+	commonconfig.SetValue("workload.policy_quota_enable", "false")
+	rsp = qosRequest(t, h, user.Name, http.MethodPut, "done", body)
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String(), "with the switch off the Qos applies again")
 }
 
 func TestUserQosConflictsInMigratedWorkspaces(t *testing.T) {
+	commonconfig.SetValue("workload.policy_quota_enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("workload.policy_quota_enable") })
 	f := newAccessFixture(t)
 	assert.NoError(t, f.cli.Create(t.Context(), &v1.PolicyConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws1", Annotations: map[string]string{

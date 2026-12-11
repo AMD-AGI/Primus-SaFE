@@ -21,18 +21,27 @@ import (
 // oneOf.users when it sets the rule, else the tier of allOf at the most specific level that sets it,
 // a team over the default, the most generous of several teams.
 // oneOf holds the policies of oneOf that set the rule and are not tiers, e.g. privileges.
+//
+// Low utilization checks of several teams cannot be ordered in general: when none of them is
+// disabled, one stays in allOf and the others go to oneOf, so a workload is idle only when every
+// team's tier finds it idle.
 func (e *Effective) RuleBounds(user string, teams []string, kind, rule string) (allOf, oneOf []Bound) {
 	matchedAllOf, matchedOneOf := e.Matched(user, teams, kind)
 	matchedAllOf, matchedOneOf = WithRule(matchedAllOf, rule, kind), WithRule(matchedOneOf, rule, kind)
+	var alternatives func(best *Bound) bool
+	if rule == RuleLowUtilization {
+		alternatives = func(best *Bound) bool { return !best.Policy.Spec.Rules.LowUtilization.Disabled }
+	}
 	return tierOverride(matchedAllOf, matchedOneOf, func(*Bound) bool { return true },
-		func(a, b *Bound) bool { return moreGenerous(&a.Policy.Spec.Rules, &b.Policy.Spec.Rules, rule) })
+		func(a, b *Bound) bool { return moreGenerous(&a.Policy.Spec.Rules, &b.Policy.Spec.Rules, rule) }, alternatives)
 }
 
 // tierOverride keeps, of the matched policies that set a value (has), those that decide it: in allOf
 // the policies that are not tiers and the one tier the user gets, in oneOf the policies that are not
-// tiers. See RuleBounds. generous reports whether a lets more through than b.
+// tiers. See RuleBounds. generous reports whether a lets more through than b. When alternatives,
+// if not nil, holds for the most generous of several team tiers, the other team tiers go to oneOf.
 func tierOverride(matchedAllOf, matchedOneOf []Bound, has func(*Bound) bool,
-	generous func(a, b *Bound) bool) (allOf, oneOf []Bound) {
+	generous func(a, b *Bound) bool, alternatives func(best *Bound) bool) (allOf, oneOf []Bound) {
 	var personal, chosen, defaults, teamTiers []Bound
 	for i := range matchedOneOf {
 		b := matchedOneOf[i]
@@ -64,13 +73,20 @@ func tierOverride(matchedAllOf, matchedOneOf []Bound, has func(*Bound) bool,
 	case len(chosen) > 0:
 		allOf = append(allOf, chosen...)
 	case len(teamTiers) > 0:
-		best := teamTiers[0]
-		for _, b := range teamTiers[1:] {
-			if generous(&b, &best) {
-				best = b
+		best := 0
+		for i := 1; i < len(teamTiers); i++ {
+			if generous(&teamTiers[i], &teamTiers[best]) {
+				best = i
 			}
 		}
-		allOf = append(allOf, best)
+		allOf = append(allOf, teamTiers[best])
+		if alternatives != nil && alternatives(&teamTiers[best]) {
+			for i := range teamTiers {
+				if i != best {
+					oneOf = append(oneOf, teamTiers[i])
+				}
+			}
+		}
 	default:
 		allOf = append(allOf, defaults...)
 	}
@@ -188,7 +204,7 @@ func (e *Effective) MaxResources(user string, teams []string) ResourceCeiling {
 		field := func(b *Bound) string { return capField(b.Policy.Spec.Rules.MaxResources, d.name) }
 		allOf, oneOf := tierOverride(matchedAllOf, matchedOneOf,
 			func(b *Bound) bool { return field(b) != "" },
-			func(a, b *Bound) bool { return compareCap(field(a), field(b)) > 0 })
+			func(a, b *Bound) bool { return compareCap(field(a), field(b)) > 0 }, nil)
 		var smallest *Bound
 		for i := range allOf {
 			v := field(&allOf[i])

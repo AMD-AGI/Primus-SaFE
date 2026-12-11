@@ -207,11 +207,26 @@ func TierCluster(p *v1.Policy) string {
 	return p.GetLabels()[v1.PolicyTierClusterLabel]
 }
 
-// TierNameClash reports whether two shared tiers have the same name in overlapping clusters.
+// TierOfferedIn reports whether a shared tier is offered to a workspace: in the workspace's cluster,
+// and for the default tier of a workspace made by the migration, to that workspace alone.
+func TierOfferedIn(p *v1.Policy, ws *v1.Workspace) bool {
+	if !p.IsSharedTier() {
+		return false
+	}
+	if cluster := TierCluster(p); cluster != "" && cluster != ws.Spec.Cluster {
+		return false
+	}
+	return v1.GetLabel(p, v1.PolicyTypeLabel) != v1.PolicyTypeWorkspaceDefault ||
+		v1.GetLabel(p, v1.PolicyWorkspaceLabel) == ws.Name
+}
+
+// TierNameClash reports whether two shared tiers have the same name in overlapping clusters and set
+// the same rule for a workload kind. Policies of one name that set different rules or kinds are the
+// components of one tier, e.g. a resource ceiling and a timeout ceiling for training kinds.
 func TierNameClash(a, b *v1.Policy) bool {
 	if !a.IsSharedTier() || !b.IsSharedTier() || a.Name == b.Name || a.Spec.Tier.Name != b.Spec.Tier.Name {
 		return false
 	}
 	ca, cb := TierCluster(a), TierCluster(b)
-	return ca == "" || cb == "" || ca == cb
+	return (ca == "" || cb == "" || ca == cb) && overlappingRule(a, b) != ""
 }

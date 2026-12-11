@@ -6,7 +6,9 @@
 package resources
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,6 +50,12 @@ func memberPrivilege(name string, grantable bool, rules v1.PolicyRules) *v1.Poli
 // and an outsider of ws-a; the tiers Basic and Advanced and two privileges.
 func memberPolicyFixture(t *testing.T) *Handler {
 	t.Helper()
+	return memberPolicyFixtureWith(t, interceptor.Funcs{})
+}
+
+// memberPolicyFixtureWith is memberPolicyFixture with the client calls passing through funcs.
+func memberPolicyFixtureWith(t *testing.T, funcs interceptor.Funcs) *Handler {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	manager := redactUser("manager", v1.DefaultRole)
 	commonuser.AssignWorkspace(manager, "ws-a")
@@ -74,7 +82,7 @@ func memberPolicyFixture(t *testing.T) *Handler {
 			Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetCluster, Name: "c1"},
 				AllOf: &v1.PolicyBindings{Default: []string{"basic"}}}},
 	}
-	return newChartTeamsHandler(t, interceptor.Funcs{}, objs...)
+	return newChartTeamsHandler(t, funcs, objs...)
 }
 
 func callMemberPolicy(h *Handler, userId, workspace, member string, body any) *httptest.ResponseRecorder {
@@ -212,7 +220,7 @@ func TestListMemberPolicies(t *testing.T) {
 	require.Equal(t, http.StatusOK, callMemberPolicy(h, "admin", "ws-a", "member", view.PutMemberPolicyRequest{
 		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("Advanced")}}).Code)
 
-	rsp := listMemberPolicies(h, "manager", "ws-a", "outsider")
+	rsp := listMemberPolicies(h, "manager", "ws-a", "outsider,admin,member")
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	got := view.ListMemberPolicyResponse{}
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
@@ -221,13 +229,19 @@ func TestListMemberPolicies(t *testing.T) {
 	assert.Equal(t, "Basic", got.DefaultTier)
 	assert.Equal(t, []view.WorkspaceTeamPolicy{}, got.Teams)
 	assert.False(t, got.QuotaFromPolicies)
-	require.Len(t, got.Items, 2)
+	require.Len(t, got.Items, 1, "the users query names members only")
 	assert.Equal(t, "member", got.Items[0].User)
 	assert.Equal(t, "Advanced", got.Items[0].Tier)
 	assert.Equal(t, "16", got.Items[0].MaxResources.GPU)
-	assert.Equal(t, "outsider", got.Items[1].User)
-	assert.Empty(t, got.Items[1].Tier)
-	assert.Equal(t, "8", got.Items[1].MaxResources.GPU)
+
+	rsp = listMemberPolicies(h, "manager", "ws-a", "manager")
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	got = view.ListMemberPolicyResponse{}
+	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
+	require.Len(t, got.Items, 2)
+	assert.Equal(t, "manager", got.Items[0].User)
+	assert.Empty(t, got.Items[0].Tier)
+	assert.Equal(t, "8", got.Items[0].MaxResources.GPU)
 
 	assert.Equal(t, http.StatusForbidden, listMemberPolicies(h, "member", "ws-a", "").Code)
 	assert.Equal(t, http.StatusForbidden, listMemberPolicies(h, "manager", "ws-b", "").Code)
@@ -252,6 +266,91 @@ func TestBatchMemberPolicies(t *testing.T) {
 	assert.Contains(t, got.Results[1].Error, "may not change their own")
 	assert.Contains(t, got.Results[2].Error, "not a member")
 	assert.Equal(t, []string{"adv", "adv-rt"}, storedConfig(t, h, "workspace-ws-a").Spec.OneOf.Users["member"])
+
+	raw, _ = json.Marshal(view.BatchMemberPolicyRequest{Users: []string{"member"},
+		Change: view.MemberPolicyChange{Personal: &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "4"}}}})
+	rsp = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rsp)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(raw)))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(common.UserId, "manager")
+	c.Set(common.Name, "ws-a")
+	h.BatchMemberPolicies(c)
+	assert.Equal(t, http.StatusBadRequest, rsp.Code, "personal values are not set in a batch: "+rsp.Body.String())
+}
+
+// A workspace without a config that still sets legacy low utilization or idle time is not given one
+// here, which would stop reading them.
+func TestMemberPolicyWritesWaitForPhaseA(t *testing.T) {
+	h := memberPolicyFixture(t)
+	ws := &v1.Workspace{}
+	require.NoError(t, h.Get(t.Context(), client.ObjectKey{Name: "ws-b"}, ws))
+	ws.Spec.IdleTime = map[v1.WorkspaceScope]string{v1.SandboxScope: "2h"}
+	require.NoError(t, h.Update(t.Context(), ws))
+	change := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("Advanced")}}
+	rsp := callMemberPolicy(h, "admin", "ws-b", "member", change)
+	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
+	rsp = callWorkspaceTiers(h, "admin", "ws-b", view.PutWorkspaceTiersRequest{Default: strPtr("Advanced")})
+	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
+	assert.True(t, apierrors.IsNotFound(h.Get(t.Context(), client.ObjectKey{Name: "workspace-ws-b"}, &v1.PolicyConfig{})))
+}
+
+// The default tier the migration made for another workspace is not offered.
+func TestMemberPolicyRefusesOtherWorkspaceDefaultTier(t *testing.T) {
+	h := memberPolicyFixture(t)
+	other := memberTier("ws-b-default", "ws-b-default", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "64"}})
+	other.Labels = map[string]string{v1.PolicyTypeLabel: v1.PolicyTypeWorkspaceDefault, v1.PolicyWorkspaceLabel: "ws-b",
+		v1.PolicyTierClusterLabel: "c1"}
+	require.NoError(t, h.Create(t.Context(), other))
+	change := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("ws-b-default")}}
+	assert.Equal(t, http.StatusBadRequest, callMemberPolicy(h, "admin", "ws-a", "member", change).Code)
+	assert.Equal(t, http.StatusOK, callMemberPolicy(h, "admin", "ws-b", "member", change).Code)
+	rsp := callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr("ws-b-default")})
+	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+}
+
+// Personal policies are checked before anything is written; a change of personal values alone moves
+// the config's resourceVersion; a failed binding write undoes the personal policies written.
+func TestPutMemberPolicyWritesSafely(t *testing.T) {
+	failBindings := false
+	h := memberPolicyFixtureWith(t, interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if cfg, ok := obj.(*v1.PolicyConfig); ok && failBindings && cfg.Spec.OneOf != nil && cfg.Spec.OneOf.Users["other"] != nil {
+				return apierrors.NewInternalError(errors.New("injected"))
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	taken := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "ws-a-member-rt-train"},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{IdleTime: "1h"}}}
+	require.NoError(t, h.Create(t.Context(), taken))
+	personal := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{
+		Personal: &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "4"}, MaxRuntime: map[string]int{"Train": 3600}}}}
+	assert.Equal(t, http.StatusConflict, callMemberPolicy(h, "admin", "ws-a", "member", personal).Code)
+	_, err := h.getPolicyObject(t.Context(), "ws-a-member")
+	assert.Error(t, err, "nothing is written before every personal policy is checked")
+	require.NoError(t, h.Delete(t.Context(), taken))
+
+	tooShort := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{
+		Personal: &view.MemberPersonal{MaxRuntime: map[string]int{"Train": 1}}}}
+	assert.Equal(t, http.StatusBadRequest, callMemberPolicy(h, "admin", "ws-a", "member", tooShort).Code)
+
+	require.Equal(t, http.StatusOK, callMemberPolicy(h, "admin", "ws-a", "member", personal).Code)
+	version := storedConfig(t, h, "workspace-ws-a").ResourceVersion
+	personal.Personal.MaxResources.GPU = "6"
+	require.Equal(t, http.StatusOK, callMemberPolicy(h, "admin", "ws-a", "member", personal).Code)
+	assert.NotEqual(t, version, storedConfig(t, h, "workspace-ws-a").ResourceVersion)
+
+	failBindings = true
+	other := redactUser("other", v1.DefaultRole)
+	commonuser.AssignWorkspace(other, "ws-a")
+	require.NoError(t, h.Create(t.Context(), other))
+	rsp := callMemberPolicy(h, "admin", "ws-a", "other", personal)
+	assert.Equal(t, http.StatusInternalServerError, rsp.Code, rsp.Body.String())
+	_, err = h.getPolicyObject(t.Context(), "ws-a-other")
+	assert.Error(t, err, "the personal policy written is undone")
+	_, err = h.getPolicyObject(t.Context(), "ws-a-other-rt-train")
+	assert.Error(t, err, "the personal policy written is undone")
 }
 
 func callWorkspaceTiers(h *Handler, userId, workspace string, body any) *httptest.ResponseRecorder {

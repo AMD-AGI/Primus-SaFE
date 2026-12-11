@@ -200,7 +200,9 @@ func (r *LowUtilizationController) runOnce(ctx context.Context) {
 }
 
 // collectCandidates selects the started workloads under a policy. Workloads
-// that left their policy lose the detected mark and the policy record.
+// that left their policy lose the detected mark and the policy record. The users are listed once:
+// their teams pick the team policies and their roles the owners exempt, so a failed list skips the
+// round.
 func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]lowUtilCandidate, error) {
 	index, err := commonpolicy.LoadIndex(ctx, r)
 	if err != nil {
@@ -210,14 +212,12 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 	if err := r.List(ctx, workloads); err != nil {
 		return nil, err
 	}
-	exempt := r.listUserExemptions(ctx)
-	var teams map[string][]string
 	users := &v1.UserList{}
 	if err := r.List(ctx, users); err != nil {
-		klog.ErrorS(err, "[low-util] failed to list the teams of users, deciding without team policies")
-	} else {
-		teams = commonpolicy.TeamsByUser(users.Items)
+		return nil, err
 	}
+	exempt := userExemptions(users.Items)
+	teams := commonpolicy.TeamsByUser(users.Items)
 
 	var candidates []lowUtilCandidate
 	for i := range workloads.Items {
@@ -255,18 +255,12 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 	return candidates, nil
 }
 
-// listUserExemptions returns, per user id, the workspaces where the user is exempt from the
-// low utilization policy: the workspaces where the user is an important user or a manager. A
-// failed list exempts nobody for the round.
-func (r *LowUtilizationController) listUserExemptions(ctx context.Context) map[string]map[string]bool {
-	users := &v1.UserList{}
-	if err := r.List(ctx, users); err != nil {
-		klog.ErrorS(err, "[low-util] failed to list users, no owner is exempt this round")
-		return nil
-	}
+// userExemptions returns, per user id, the workspaces where the user is exempt from the low
+// utilization policy: the workspaces where the user is an important user or a manager.
+func userExemptions(users []v1.User) map[string]map[string]bool {
 	exempt := make(map[string]map[string]bool)
-	for i := range users.Items {
-		u := &users.Items[i]
+	for i := range users {
+		u := &users[i]
 		for _, workspace := range append(commonuser.GetImportantWorkspace(u), commonuser.GetManagedWorkspace(u)...) {
 			if exempt[u.Name] == nil {
 				exempt[u.Name] = make(map[string]bool)

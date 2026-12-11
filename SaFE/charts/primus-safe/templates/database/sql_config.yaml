@@ -1163,7 +1163,7 @@ data:
     );
     create index if not exists idx_policy_audit_time on policy_audit (create_time desc);
     create index if not exists idx_policy_audit_workspace on policy_audit (workspace_id, create_time desc);
-    create index if not exists idx_policy_audit_resource on policy_audit (resource_kind, resource_name, create_time desc);
+    create index if not exists idx_policy_audit_team on policy_audit (team_id, create_time desc);
     create index if not exists idx_policy_audit_actor on policy_audit (actor_id, create_time desc);
     create index if not exists idx_policy_audit_subject on policy_audit using gin (subject_users);
     alter table policy_audit owner to "primus-safe";

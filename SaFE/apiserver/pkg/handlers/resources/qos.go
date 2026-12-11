@@ -244,9 +244,9 @@ func (h *Handler) rejectQosRuntimeChange(ctx context.Context, name string, curre
 		"send the current maxRuntime of the qos unchanged and set them through /api/v1/policies", name))
 }
 
-// rejectQuotaWrite refuses to write the Qos of a workspace, or the users' own ceilings in it, once
-// its quotas are set through Policies: with workload.policy_quota_enable, or once the workspace is
-// migrated.
+// rejectQuotaWrite refuses to write the Qos of a workspace, or the users' own ceilings in it, while
+// its quotas are set through Policies: workload.policy_quota_enable is on and the workspace is
+// migrated. With the switch off the Qos applies again and may be written.
 func (h *Handler) rejectQuotaWrite(ctx context.Context, workspace string) error {
 	writable, err := migrate.QuotaWritable(ctx, h.Client, workspace, commonconfig.IsWorkloadPolicyQuotaEnable())
 	if err != nil || writable {
