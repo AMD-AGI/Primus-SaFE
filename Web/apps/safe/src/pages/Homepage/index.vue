@@ -369,6 +369,7 @@ function observeChartContainers() {
 function disposeNodePie() {
   nodePieChart?.dispose()
   nodePieChart = null
+  chartResizeObserver?.disconnect()
   observedChartContainers.clear()
 }
 
