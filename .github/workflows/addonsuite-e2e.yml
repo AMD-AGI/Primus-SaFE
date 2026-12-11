@@ -79,20 +79,11 @@ jobs:
         run: |
           set -euo pipefail
           testdata=SaFE/test/e2e/addonsuite/testdata
-          # One after the other, and again after a failure: docker can refuse the second port 443 for a while after it
-          # set up the first.
           for c in dp1 dp2; do
-            for attempt in 1 2 3; do
-              if kind create cluster --name "$c" --config "$testdata/kind-$c.yaml" --kubeconfig "$RUNNER_TEMP/$c.kubeconfig" --wait 3m; then
-                break
-              fi
-              kind delete cluster --name "$c"
-              if [ "$attempt" = 3 ]; then
-                exit 1
-              fi
-              sleep 10
-            done
+            kind create cluster --name "$c" --config "$testdata/kind-$c.yaml" --kubeconfig "$RUNNER_TEMP/$c.kubeconfig" --wait 3m
           done
+          # dp2's apiserver is on 127.0.0.2:8443 (see kind-dp2.yaml); the Addon controller dials port 443.
+          sudo iptables -t nat -I OUTPUT -p tcp -d 127.0.0.2 --dport 443 -j DNAT --to-destination 127.0.0.2:8443
           mkdir -p ~/.kube
           KUBECONFIG="$RUNNER_TEMP/dp1.kubeconfig:$RUNNER_TEMP/dp2.kubeconfig" kubectl config view --flatten > ~/.kube/config
           # The Addon controller dials https://<Cluster name>.
@@ -100,6 +91,8 @@ jobs:
           echo "127.0.0.2 dp2" | sudo tee -a /etc/hosts
           kubectl --context kind-dp1 get nodes
           kubectl --context kind-dp2 get nodes
+          curl -fsSk --max-time 10 https://dp1/livez
+          curl -fsSk --max-time 10 https://dp2/livez
 
       - name: Install the SaFE CRDs
         run: |

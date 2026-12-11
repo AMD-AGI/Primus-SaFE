@@ -1,5 +1,5 @@
-# The Addon controller reaches a data plane at https://<Cluster name>, so each kind apiserver listens on port 443 of
-# a loopback address of its own, which the workflow maps the Cluster name to in /etc/hosts.
+# The Addon controller reaches a data plane at https://<Cluster name>, so each kind apiserver is reached on port 443
+# of a loopback address of its own, which the workflow maps the Cluster name to in /etc/hosts.
 # dp1 is also the management cluster: the SaFE CRDs and the suite's objects live there.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
