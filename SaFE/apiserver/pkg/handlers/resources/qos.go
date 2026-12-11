@@ -26,7 +26,6 @@ import (
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 )
 
 // ListQos returns every default ceiling. System administrators only.
@@ -198,23 +197,20 @@ func (h *Handler) qosResponse(ctx context.Context, qos *v1.Qos) (view.QosRespons
 	if resp.MaxRuntimeFromPolicies, err = h.qosRuntimeFromPolicies(ctx, qos.Name, qos.Spec.MaxRuntime); err != nil {
 		return resp, err
 	}
-	resp.ResourcesFromPolicies, err = h.quotaFromPolicies(ctx, qos.Name, nil, qos)
+	resp.ResourcesFromPolicies, err = h.quotaFromPolicies(ctx, qos.Name)
 	return resp, err
 }
 
-// quotaFromPolicies reports whether the resource ceilings and team totals of a user in a
-// workspace come from Policies, so the workspace's Qos and the user's own ceiling in it do not
-// apply: the workspace's config is marked for phase b, or neither sets one, see
-// policy.QuotaOf. user may be nil. A workspace that is gone has none.
-func (h *Handler) quotaFromPolicies(ctx context.Context, workspace string, user *v1.User, qos *v1.Qos) (bool, error) {
+// quotaFromPolicies reports whether the migration moved the resource ceilings and team totals of
+// a workspace into its config, so its Qos and the users' own ceilings in it no longer apply, see
+// policy.QuotaMigrated. Until then they stay editable, whatever the release. A workspace that is
+// gone has none.
+func (h *Handler) quotaFromPolicies(ctx context.Context, workspace string) (bool, error) {
 	if err := h.Get(ctx, client.ObjectKey{Name: workspace}, &v1.Workspace{}); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
 		}
 		return false, err
-	}
-	if !commonqos.HasLegacyQuota(user, qos, workspace) {
-		return true, nil
 	}
 	e, err := commonpolicy.Load(ctx, h.Client, workspace)
 	if err != nil {
@@ -237,7 +233,7 @@ func (h *Handler) rejectQosQuotaChange(ctx context.Context, name string, current
 	if reflect.DeepEqual(currentMax, maxResources) && reflect.DeepEqual(currentTeams, teams) {
 		return nil
 	}
-	fromPolicies, err := h.quotaFromPolicies(ctx, name, nil, current)
+	fromPolicies, err := h.quotaFromPolicies(ctx, name)
 	if err != nil || !fromPolicies {
 		return err
 	}

@@ -33,7 +33,6 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/backoff"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
@@ -575,7 +574,8 @@ func rejectNewPersonalRuntime(current, requested *v1.UserQos) error {
 }
 
 // rejectPersonalQuotaChange refuses to change or remove a user's own resource ceiling in a
-// workspace whose resource ceilings come from Policies, which hold the users' own ones too.
+// workspace whose resource ceilings the migration moved into Policies, which hold the users' own
+// ones too.
 func (h *Handler) rejectPersonalQuotaChange(ctx context.Context, user *v1.User, requested *v1.UserQos) error {
 	ceilings := func(q *v1.UserQos) map[string]*v1.ResourceCap {
 		out := map[string]*v1.ResourceCap{}
@@ -601,11 +601,7 @@ func (h *Handler) rejectPersonalQuotaChange(ctx context.Context, user *v1.User, 
 		if reflect.DeepEqual(current[workspace], wanted[workspace]) {
 			continue
 		}
-		qos, err := commonqos.Load(ctx, h.Client, workspace)
-		if err != nil {
-			return err
-		}
-		fromPolicies, err := h.quotaFromPolicies(ctx, workspace, user, qos)
+		fromPolicies, err := h.quotaFromPolicies(ctx, workspace)
 		if err != nil {
 			return err
 		}

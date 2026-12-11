@@ -300,8 +300,7 @@ func TestQosMaxRuntimeIsReadOnlyWithPolicies(t *testing.T) {
 		return &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
 	}
 	withQos := func(name string) *v1.Qos {
-		return &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: v1.QosSpec{MaxRuntime: twelveHours, MaxResources: &v1.ResourceCap{GPU: "4"}}}
+		return &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.QosSpec{MaxRuntime: twelveHours}}
 	}
 	migrated := &v1.PolicyConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: "workspace-moved", Annotations: map[string]string{
@@ -348,7 +347,7 @@ func TestQosMaxRuntimeIsReadOnlyWithPolicies(t *testing.T) {
 	// A workspace without Qos ceilings takes them from Policies.
 	rsp = qosRequest(t, h, user.Name, http.MethodPost, "fresh", view.PutQosRequest{MaxRuntime: twelveHours})
 	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
-	rsp = qosRequest(t, h, user.Name, http.MethodPost, "fresh", view.PutQosRequest{})
+	rsp = qosRequest(t, h, user.Name, http.MethodPost, "fresh", view.PutQosRequest{MaxResources: &v1.ResourceCap{GPU: "8"}})
 	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	assert.True(t, fromPolicies("fresh"))
 
@@ -474,9 +473,11 @@ func TestQosResourcesAreReadOnlyWithPolicies(t *testing.T) {
 	rsp = qosRequest(t, h, admin.Name, http.MethodPut, "pending", view.PutQosRequest{MaxResources: gpu("8")})
 	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 
-	// A workspace without Qos ceilings takes them from Policies.
+	// So does a workspace without Qos ceilings until it is migrated, so the release alone changes
+	// nothing for the console.
 	rsp = qosRequest(t, h, admin.Name, http.MethodPost, "fresh", view.PutQosRequest{MaxResources: gpu("8")})
-	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	assert.False(t, fromPolicies("fresh"))
 
 	// The Qos of a workspace that is gone applies to nothing and can be deleted.
 	assert.False(t, fromPolicies("gone"))
@@ -499,6 +500,6 @@ func TestQosResourcesAreReadOnlyWithPolicies(t *testing.T) {
 	assert.ErrorContains(t, own(map[string]string{"moved": "64"}),
 		"qos.workspaces[moved].maxResources: the resource ceilings of the workspace are set through Policies now")
 	assert.ErrorContains(t, own(map[string]string{}), "qos.workspaces[moved].maxResources")
-	assert.ErrorContains(t, own(map[string]string{"moved": "32", "fresh": "2"}), "qos.workspaces[fresh].maxResources")
+	assert.NoError(t, own(map[string]string{"moved": "32", "fresh": "2"}))
 	assert.NoError(t, own(map[string]string{"moved": "32", "gone": "2"}))
 }
