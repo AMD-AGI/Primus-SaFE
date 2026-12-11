@@ -38,20 +38,25 @@ func IsUserQuotaReason(reason string) bool {
 }
 
 // AdmissionBefore reports whether a is admitted ahead of b.
-// An earlier creation time goes first. The same time keeps the higher priority.
-// The same priority keeps the name that sorts first.
+// A workload whose dependencies have not all ended goes after one whose dependencies have,
+// as in the scheduling queue, so a dependent never holds quota ahead of the work it waits for.
+// Then a higher priority goes first. The same priority keeps the earlier creation time.
+// The same time keeps the name that sorts first.
 func AdmissionBefore(a, b *v1.Workload) bool {
 	if a == nil || b == nil {
 		return false
+	}
+	if aReady, bReady := a.IsDependenciesEnd(), b.IsDependenciesEnd(); aReady != bReady {
+		return aReady
+	}
+	if a.Spec.Priority != b.Spec.Priority {
+		return a.Spec.Priority > b.Spec.Priority
 	}
 	if a.CreationTimestamp.Time.Before(b.CreationTimestamp.Time) {
 		return true
 	}
 	if b.CreationTimestamp.Time.Before(a.CreationTimestamp.Time) {
 		return false
-	}
-	if a.Spec.Priority != b.Spec.Priority {
-		return a.Spec.Priority > b.Spec.Priority
 	}
 	return a.Name < b.Name
 }

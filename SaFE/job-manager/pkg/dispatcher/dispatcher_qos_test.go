@@ -80,14 +80,14 @@ func TestDispatcherRevertsTheLaterScale(t *testing.T) {
 	ctx := context.Background()
 
 	clear, err := r.prepareScaleQuota(ctx, earlier)
-	if err != nil || !clear || earlier.Spec.Resources[0].GPU != "8" {
-		t.Fatalf("the earlier scale is applied, clear %v gpu %s err %v", clear, earlier.Spec.Resources[0].GPU, err)
+	if err != nil || clear || earlier.Spec.Resources[0].GPU != "1" {
+		t.Fatalf("the lower priority scale is restored, clear %v gpu %s err %v", clear, earlier.Spec.Resources[0].GPU, err)
 	}
 	clear, err = r.prepareScaleQuota(ctx, later)
-	if err != nil || clear || later.Spec.Resources[0].GPU != "1" {
-		t.Fatalf("the later scale is restored, clear %v gpu %s err %v", clear, later.Spec.Resources[0].GPU, err)
+	if err != nil || !clear || later.Spec.Resources[0].GPU != "8" {
+		t.Fatalf("the higher priority scale is applied, clear %v gpu %s err %v", clear, later.Spec.Resources[0].GPU, err)
 	}
-	if v1.GetAnnotation(later, v1.QosRunningResourcesAnnotation) != "" {
+	if v1.GetAnnotation(earlier, v1.QosRunningResourcesAnnotation) != "" {
 		t.Fatal("the restored scale drops the running-size annotation")
 	}
 }

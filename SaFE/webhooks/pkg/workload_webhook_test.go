@@ -671,10 +671,15 @@ func TestScaleCountsQueuedWorkAheadOfIt(t *testing.T) {
 	queued.CreationTimestamp = metav1.NewTime(base)
 	running := scaleQuotaWorkload("running", "1", true)
 	running.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
-	running.Spec.Priority = 100
+	running.Spec.Priority = common.HighPriorityInt
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(qos, queued, running).Build()
 	v := &WorkloadValidator{Client: c}
 	ctx := context.Background()
+	assert.NilError(t, v.validateScaleQuota(ctx, scaleQuotaWorkload("running", "4", true), running, false))
+
+	running.Spec.Priority = queued.Spec.Priority
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(qos, queued, running).Build()
+	v = &WorkloadValidator{Client: c}
 	err := v.validateScaleQuota(ctx, scaleQuotaWorkload("running", "4", true), running, false)
 	assert.Assert(t, err != nil)
 
