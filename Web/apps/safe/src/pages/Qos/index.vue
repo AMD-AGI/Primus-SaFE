@@ -13,6 +13,13 @@
       own ceiling in
       <el-link type="primary" class="qos-hint-link" v-route="{ path: '/usermanage' }">User Management</el-link>.
     </div>
+    <el-alert
+      class="m-t-3"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="QoS is being replaced by policies. Once a workspace is migrated, its QoS is kept but no longer read and cannot be changed here: set tiers and per-member limits on the Policies tab of the workspace."
+    />
   </div>
   <el-card class="mt-6 safe-card" shadow="never">
     <div class="qos-example">

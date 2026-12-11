@@ -359,6 +359,16 @@
         <MembersTab :workspace-id="wsId" :access-policy="detailData?.accessPolicy" @changed="getDetail" />
       </el-card>
     </el-tab-pane>
+    <el-tab-pane v-if="wsId && canSeePolicies" label="Policies" name="policies" lazy>
+      <el-card class="mt-4 safe-card" shadow="never">
+        <PolicyTab :workspace-id="wsId" @history="showHistory" />
+      </el-card>
+    </el-tab-pane>
+    <el-tab-pane v-if="wsId && canSeePolicies" label="Changes" name="changes" lazy>
+      <el-card class="mt-4 safe-card" shadow="never">
+        <PolicyChanges :workspace-id="wsId" :subject="historySubject" />
+      </el-card>
+    </el-tab-pane>
   </el-tabs>
   <BindDialog
     v-model:visible="bindVisible"
@@ -390,12 +400,28 @@ import BindDialog from '@/pages/Nodes/Components/BindDialog.vue'
 import ManageDialog from '@/pages/Nodes/Components/ManageDialog.vue'
 import { useNodeRetry } from '@/composables/useNodeRetry'
 import MembersTab from './Components/MembersTab.vue'
+import PolicyTab from './Components/PolicyTab.vue'
+import PolicyChanges from './Components/PolicyChanges.vue'
+import { useUserStore } from '@/stores/user'
 
 const route = useRoute()
 const store = useClusterStore()
 const wsId = computed(() => route.query.id as string | undefined)
 
 const activeTab = ref('overview')
+const userStore = useUserStore()
+// System administrators, read-only ones included, and managers of the workspace.
+const canSeePolicies = computed(
+  () =>
+    userStore.hasManagerAccess ||
+    (userStore.profile?.managedWorkspaces ?? []).some((ws) => ws.id === wsId.value),
+)
+const historySubject = ref('')
+// Opens the changes of one member.
+const showHistory = (user: string) => {
+  historySubject.value = user
+  activeTab.value = 'changes'
+}
 const detailData = ref()
 const detailLoading = ref(false)
 
