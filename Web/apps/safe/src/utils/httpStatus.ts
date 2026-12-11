@@ -34,6 +34,9 @@ export const isNoAccess = (e: unknown): boolean => {
  */
 export const DATA_PLANE_SILENT_STATUSES = [429, 503]
 
+/** The error code of the 429; lists that read several clusters report it per cluster too. */
+export const DATA_PLANE_BUSY_ERROR_CODE = 'Primus.00053'
+
 export type DataPlaneFailure =
   | { kind: 'unavailable'; store?: string }
   | { kind: 'busy'; retryAfter?: number }
@@ -81,4 +84,14 @@ export const describeDataPlaneFailure = (f: DataPlaneFailure) => {
     title: 'Data unavailable',
     detail: `The cluster's ${store} cannot be reached right now.`,
   }
+}
+
+/**
+ * What still references an object whose DELETE was refused with 409 (`Primus.00012`): the
+ * `references` of the body. A 409 without them is an empty list; any other failure is undefined.
+ */
+export const referencesOf = (e: unknown): string[] | undefined => {
+  if (!axios.isAxiosError(e) || e.response?.status !== 409) return undefined
+  const refs: unknown = (e.response.data as { references?: unknown } | null)?.references
+  return Array.isArray(refs) ? refs.map(String) : []
 }

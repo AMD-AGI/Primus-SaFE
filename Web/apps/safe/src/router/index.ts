@@ -289,6 +289,56 @@ const router = createRouter({
           meta: { requiresSystemAdmin: true },
         },
         {
+          path: '/alerts',
+          component: () => import('../pages/Alerts/index.vue'),
+          meta: { menu: '/alerts' },
+          children: [
+            {
+              path: '',
+              name: 'Alerts',
+              component: () => import('../pages/Alerts/AlertList.vue'),
+              meta: { tab: 'Alerts' },
+            },
+            {
+              path: 'silences',
+              name: 'AlertSilences',
+              component: () => import('../pages/Alerts/AlertSilences.vue'),
+              meta: { tab: 'Silences' },
+            },
+            {
+              path: 'rules',
+              name: 'AlertRules',
+              component: () => import('../pages/Alerts/AlertRules.vue'),
+              meta: { tab: 'Rules', requiresSystemAdmin: true },
+            },
+            {
+              path: 'channels',
+              name: 'AlertChannels',
+              component: () => import('../pages/Alerts/AlertChannels.vue'),
+              meta: { tab: 'Channels', requiresSystemAdmin: true },
+            },
+            {
+              path: 'templates',
+              name: 'AlertTemplates',
+              component: () => import('../pages/Alerts/AlertTemplates.vue'),
+              meta: { tab: 'Templates', requiresSystemAdmin: true },
+            },
+            {
+              path: 'deliveries',
+              name: 'AlertDeliveries',
+              component: () => import('../pages/Alerts/AlertDeliveries.vue'),
+              meta: { tab: 'Deliveries', requiresSystemAdmin: true },
+            },
+          ],
+        },
+        {
+          path: '/alerts/:id',
+          name: 'AlertDetail',
+          component: () => import('../pages/Alerts/AlertDetail.vue'),
+          props: true,
+          meta: { menu: '/alerts' },
+        },
+        {
           path: '/nodeflavor',
           name: 'NodeFlavor',
           component: () => import('../pages/NodeFlavor/index.vue'),

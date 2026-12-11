@@ -1,0 +1,280 @@
+import type { LabelSelector } from '@/services/addon/type'
+
+/** `limit` is 100 by default and at most 500. */
+export interface ListParams {
+  limit?: number
+  offset?: number
+}
+
+export interface ListResp<T> {
+  totalCount: number
+  items: T[]
+}
+
+// Alerts
+
+export type AlertSeverity = 'critical' | 'warning' | 'info'
+export type AlertState = 'firing' | 'resolved'
+
+export type AlertSubject =
+  | { kind: 'node' | 'cluster'; name: string; cluster: string }
+  | {
+      kind: 'workload'
+      /** The object's name in the cluster. */
+      name: string
+      cluster: string
+      workloadId: string
+      workspace: string
+    }
+
+/** A cluster that could not be read; the answer still carries the other clusters. */
+export interface UnavailableCluster {
+  cluster: string
+  errorCode: string
+  store?: string
+}
+
+export interface AlertItem {
+  /** `<cluster>.<fingerprint>` */
+  id: string
+  cluster: string
+  fingerprint: string
+  rule: string
+  name: string
+  severity: AlertSeverity
+  state: AlertState
+  silenced: boolean
+  /** The silences holding it back. */
+  silences: string[]
+  subject: AlertSubject
+  summary: string
+  startsAt: string
+  lastSeenAt: string
+  endsAt: string | null
+  count: number
+}
+
+export interface AlertFilter {
+  cluster?: string
+  state?: AlertState
+  /** Several separated by commas. */
+  severity?: string
+  silenced?: boolean
+  silence?: string
+  node?: string
+  workloadId?: string
+  workspace?: string
+  rule?: string
+  /** The alert's time overlaps since..until; the last 7 days by default, at most 30. */
+  since?: string
+  until?: string
+}
+
+export type AlertQuery = AlertFilter & ListParams
+
+export interface ListAlertsResp extends ListResp<AlertItem> {
+  unavailableClusters: UnavailableCluster[]
+}
+
+export interface AlertEvent {
+  state: AlertState
+  time: string
+}
+
+export interface AlertDetail extends AlertItem {
+  labels: Record<string, string>
+  annotations: Record<string, string>
+  /** Newest first, at most 100. */
+  events: AlertEvent[]
+  /** At most 50. */
+  deliveries: DeliveryItem[]
+}
+
+export type SeverityCounts = Record<AlertSeverity, number>
+
+export interface AlertSummary {
+  firing: SeverityCounts
+  resolved: SeverityCounts
+  silenced: number
+  unavailableClusters: UnavailableCluster[]
+}
+
+// Rules
+
+export type AlertRuleType = 'metric' | 'log'
+
+/** Exactly one of the two is set. */
+export interface ClusterTarget {
+  names?: string[]
+  selector?: LabelSelector
+}
+
+export interface MetricRuleSpec {
+  expr: string
+  for?: string
+  keepFiringFor?: string
+}
+
+export type LogSource = 'event' | 'container'
+export type LogPatternType = 'contains' | 'regex'
+
+export interface LogRuleSpec {
+  source: LogSource
+  pattern: string
+  patternType: LogPatternType
+  targetField: string
+  threshold: number
+  window: string
+}
+
+export interface AlertRuleSpec {
+  name: string
+  type: AlertRuleType
+  severity: AlertSeverity
+  clusters: ClusterTarget
+  metric?: MetricRuleSpec
+  log?: LogRuleSpec
+  subject?: { key: string; title: string }
+  labels?: Record<string, string>
+  annotations?: Record<string, string>
+  notification?: { channels: string[]; template?: string }
+  disabled: boolean
+}
+
+export interface RuleClusterStatus {
+  name: string
+  synced: boolean
+  message: string
+}
+
+export interface AlertRule extends AlertRuleSpec {
+  clusterCount: number
+  syncedCount: number
+  clusterStatus: RuleClusterStatus[]
+  creationTime: string
+}
+
+export interface AlertRuleQuery extends ListParams {
+  type?: AlertRuleType
+  severity?: AlertSeverity
+  disabled?: boolean
+}
+
+export interface ValidateRuleResp {
+  valid: boolean
+  errors: string[]
+  sampleMatched?: boolean
+}
+
+// Silences
+
+export type SilenceState = 'active' | 'pending' | 'expired'
+
+export interface SilenceMatcher {
+  name: string
+  value: string
+  isRegex: boolean
+}
+
+export interface SilenceSpec {
+  name: string
+  matchers: SilenceMatcher[]
+  startsAt: string
+  endsAt: string
+  comment: string
+}
+
+export interface Silence extends SilenceSpec {
+  state: SilenceState
+  createdBy: string
+  creationTime: string
+}
+
+export interface SilenceQuery extends ListParams {
+  state?: SilenceState
+}
+
+// Notification channels
+
+export type ChannelType = 'teams' | 'webhook' | 'email'
+
+export interface ChannelSpec {
+  name: string
+  type: ChannelType
+  /** Write-only: sent to set or replace the address, never returned. Leaving it out of a PUT keeps the old one. */
+  url?: string
+  /** E-mail channels only. */
+  recipients?: string[]
+  defaultTemplate?: string
+  disabled: boolean
+}
+
+export interface NotificationChannel extends Omit<ChannelSpec, 'url'> {
+  urlSet: boolean
+  /** The rules that reference it. */
+  references: string[]
+  creationTime: string
+}
+
+export interface ChannelTestResp {
+  delivered: boolean
+  statusCode: number
+  error: string
+}
+
+// Notification templates
+
+export type TemplateFormat = 'json' | 'text'
+
+export interface TemplateSpec {
+  name: string
+  channelType: ChannelType
+  format: TemplateFormat
+  body: string
+}
+
+export interface NotificationTemplate extends TemplateSpec {
+  /** The channels and rules that reference it. */
+  references: string[]
+  creationTime: string
+}
+
+export interface PreviewTemplateReq extends Omit<TemplateSpec, 'name'> {
+  /** Fields that override the built-in sample alert. */
+  alert?: Record<string, unknown>
+}
+
+export interface PreviewTemplateResp {
+  rendered: string
+  valid: boolean
+  errors: string[]
+}
+
+// Sending records
+
+export type DeliveryStatus = 'sent' | 'failed' | 'pending'
+export type DeliveryKind = 'alert' | 'test'
+
+export interface DeliveryItem {
+  id: string
+  alertId: string
+  kind: DeliveryKind
+  channel: string
+  /** E-mail only: one record per recipient. */
+  recipient: string
+  state: AlertState
+  status: DeliveryStatus
+  statusCode: number
+  attempts: number
+  error: string
+  time: string
+}
+
+export interface DeliveryQuery extends ListParams {
+  alertId?: string
+  channel?: string
+  status?: DeliveryStatus
+  kind?: DeliveryKind
+  since?: string
+  until?: string
+}
