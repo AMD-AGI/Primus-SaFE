@@ -1508,7 +1508,7 @@ func (v *WorkloadValidator) validateWorkloadNodes(ctx context.Context, workload 
 	if nf == nil {
 		return err
 	}
-	node := quantity.GetAvailableResource(nf.ToResourceList(commonconfig.GetRdmaName()))
+	node := v.nodeCapacity(ctx, workload, nf)
 	count, err := commonworkload.NodeCount(workload, node, limit)
 	if err != nil {
 		return err
@@ -2545,18 +2545,39 @@ func (v *WorkloadValidator) validateResourceEnough(ctx context.Context, workload
 	if nf == nil {
 		return err
 	}
+	external := v.externalWorkspace(ctx, workload)
 	for _, res := range workload.Spec.Resources {
-		if err = validateResourceEnough(nf, &res); err != nil {
+		if err = validateFlavorResource(nf, &res, external); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// externalWorkspace reports whether the workload's workspace draws capacity from an external pool.
+func (v *WorkloadValidator) externalWorkspace(ctx context.Context, workload *v1.Workload) bool {
+	ws, err := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
+	if err != nil || ws == nil {
+		return false
+	}
+	return v1.IsExternalWorkspace(ws)
+}
+
+// nodeCapacity returns the resources one node of the flavor can give this workload.
+func (v *WorkloadValidator) nodeCapacity(ctx context.Context, workload *v1.Workload, nf *v1.NodeFlavor) corev1.ResourceList {
+	return quantity.GetFlavorCapacity(nf.ToResourceList(commonconfig.GetRdmaName()), v.externalWorkspace(ctx, workload))
+}
+
 // validateResourceEnough checks if requested resources exceed per-node limits and configured thresholds.
 func validateResourceEnough(nf *v1.NodeFlavor, res *v1.WorkloadResource) error {
+	return validateFlavorResource(nf, res, false)
+}
+
+// validateFlavorResource checks one pod request against the node flavor.
+// external leaves the CPU and memory reserve in the flavor capacity.
+func validateFlavorResource(nf *v1.NodeFlavor, res *v1.WorkloadResource, external bool) error {
 	nodeResources := nf.ToResourceList(commonconfig.GetRdmaName())
-	availNodeResourceList := quantity.GetAvailableResource(nodeResources)
+	availNodeResourceList := quantity.GetFlavorCapacity(nodeResources, external)
 
 	// Validate if the request resource requests exceed the per-node resource limits
 	podResourceList, err := commonworkload.GetPodResourceList(res)

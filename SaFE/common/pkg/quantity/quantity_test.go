@@ -311,6 +311,34 @@ func TestGetAvailableResource(t *testing.T) {
 	testifyassert.Less(t, qval(out, corev1.ResourceCPU), int64(10))
 }
 
+func TestGetFlavorCapacitySkipsNodeReserve(t *testing.T) {
+	viper.Set("workspace.cpu_reserve_percent", 0.1)
+	viper.Set("workspace.mem_reserve_percent", 0.2)
+	viper.Set("workspace.ephemeral_store_reserve_percent", 0.25)
+	t.Cleanup(func() {
+		viper.Set("workspace.cpu_reserve_percent", nil)
+		viper.Set("workspace.mem_reserve_percent", nil)
+		viper.Set("workspace.ephemeral_store_reserve_percent", nil)
+	})
+	in := corev1.ResourceList{
+		corev1.ResourceCPU:              resource.MustParse("100"),
+		corev1.ResourceMemory:           resource.MustParse("100Gi"),
+		corev1.ResourceEphemeralStorage: resource.MustParse("100Gi"),
+	}
+	mem := resource.MustParse("100Gi")
+	store := resource.MustParse("75Gi")
+	reservedMem := resource.MustParse("80Gi")
+	external := GetFlavorCapacity(in, true)
+	assert.Equal(t, int64(100), qval(external, corev1.ResourceCPU))
+	assert.Equal(t, mem.Value(), qval(external, corev1.ResourceMemory))
+	assert.Equal(t, store.Value(), qval(external, corev1.ResourceEphemeralStorage))
+
+	native := GetFlavorCapacity(in, false)
+	assert.Equal(t, int64(90), qval(native, corev1.ResourceCPU))
+	assert.Equal(t, reservedMem.Value(), qval(native, corev1.ResourceMemory))
+	assert.Equal(t, store.Value(), qval(native, corev1.ResourceEphemeralStorage))
+}
+
 func TestGetMaxEphemeralStoreQuantity(t *testing.T) {
 	viper.Reset()
 	_, err := GetMaxEphemeralStoreQuantity(rl("1", ""))

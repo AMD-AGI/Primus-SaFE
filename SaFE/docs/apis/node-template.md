@@ -6,7 +6,7 @@ Node template defines the software environment configuration for nodes, includin
 
 ### 1. Create Node Template
 
-**Endpoint**: `POST /api/custom/nodetemplates`
+**Endpoint**: `POST /api/v1/nodetemplates`
 
 **Authentication Required**: Yes
 
