@@ -112,6 +112,35 @@ FROM container_event WHERE event_uid = 'ev-1'`).Scan(&rows, &count, &first, &las
 	}
 }
 
+// TestUpsertFillsThePodColumnsOnce: a controller event first written without its pod uid gets it from a later
+// state of the event, and a pod column once set is never replaced.
+func TestUpsertFillsThePodColumnsOnce(t *testing.T) {
+	s := scratchStore(t)
+	ctx := context.Background()
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	ev := func(count int32, podName, podUID string) ContainerEvent {
+		return ContainerEvent{EventUID: "ev-sts", Namespace: "team", PodName: podName, PodUID: podUID, EventType: "Normal",
+			Reason: "SuccessfulCreate", Message: "create Pod web-0 in StatefulSet web successful", InvolvedKind: "StatefulSet",
+			InvolvedName: "web", FirstTimestamp: t0, LastTimestamp: t0.Add(time.Duration(count) * time.Minute), Count: count}
+	}
+	for _, e := range []ContainerEvent{ev(1, "web-0", ""), ev(2, "web-0", "uid-1"), ev(3, "web-0", "uid-2"), ev(4, "", "")} {
+		if err := s.BatchInsert(ctx, []ContainerEvent{e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var podName, podUID string
+	if err := s.db.QueryRowContext(ctx, `SELECT pod_name, pod_uid FROM container_event WHERE event_uid = 'ev-sts'`).
+		Scan(&podName, &podUID); err != nil {
+		t.Fatal(err)
+	}
+	if podName != "web-0" || podUID != "uid-1" {
+		t.Errorf("pod_name %q pod_uid %q, want web-0 and the first uid", podName, podUID)
+	}
+}
+
 func TestDeleteOlderThan(t *testing.T) {
 	s := scratchStore(t)
 	ctx := context.Background()

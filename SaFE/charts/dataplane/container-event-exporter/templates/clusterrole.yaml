@@ -8,3 +8,9 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["get", "list", "watch"]
+  {{- if ne ((.Values.config.pods | default dict).enabled | toString) "false" }}
+  # The pods' metadata, to find the uid of the pod a controller event names.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "watch"]
+  {{- end }}

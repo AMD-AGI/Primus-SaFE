@@ -43,6 +43,15 @@ config:
   retention:
     maxAgeDays: 30
     intervalMinutes: 60
+  # A watch of the pods' metadata in the same namespaces fills the pod of the events that a controller
+  # records (FailedCreate, SuccessfulDelete, ...). Off, those events are stored without a pod uid. The
+  # watch's first list holds the full metadata of every pod in scope before it is trimmed: about 5.5 KB
+  # of JSON per pod (measured on two clusters, most of it managedFields), so roughly 150 to 200 MiB
+  # at the start per 10,000 pods unless the apiserver streams the list (client-go WatchListClient, on by
+  # default). Afterwards it keeps about 1 KB per pod. On a cluster of tens of thousands of pods, raise
+  # resources.limits.memory or turn it off.
+  pods:
+    enabled: true
 
 # The robust database on the dataplane Postgres: the PGO cluster dataplane-db in primus-safe-dataplane.
 database:

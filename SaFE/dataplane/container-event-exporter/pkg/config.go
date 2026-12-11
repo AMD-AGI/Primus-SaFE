@@ -19,6 +19,15 @@ type Config struct {
 	Server     ServerConfig    `yaml:"server"`
 	Buffer     BufferConfig    `yaml:"buffer"`
 	Retention  RetentionConfig `yaml:"retention"`
+	Pods       PodsConfig      `yaml:"pods"`
+}
+
+// PodsConfig controls the watch of the pods' metadata that fills the pod of a controller event. Off, those events
+// are stored without a pod uid, as before. The informer's first list holds the full metadata of every pod in scope
+// before it is trimmed, about 5.5 KB of JSON per pod (most of it managedFields), so a cluster of tens of thousands
+// of pods may need it off, or a higher memory limit.
+type PodsConfig struct {
+	Enabled bool `yaml:"enabled"`
 }
 
 // RetentionConfig bounds how long container_event keeps an event after it
@@ -72,6 +81,7 @@ func LoadConfig(path string) (*Config, error) {
 		Server:    ServerConfig{Port: 8085},
 		Buffer:    BufferConfig{MaxSize: 500, FlushInterval: 10},
 		Retention: RetentionConfig{MaxAgeDays: 30, IntervalMinutes: 60},
+		Pods:      PodsConfig{Enabled: true},
 		Database: DatabaseConfig{
 			Port:    5432,
 			SSLMode: "require",
