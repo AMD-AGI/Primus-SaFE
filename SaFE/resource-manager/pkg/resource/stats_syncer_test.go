@@ -101,9 +101,10 @@ func TestStatsSyncerWritesFreshClustersAndKeepsTheOthers(t *testing.T) {
 	store := newFakeStatsStore()
 	store.workloads["old-1"] = &model.WorkloadStatistic{ID: 100, WorkloadID: "old-1", Cluster: "c-stale", AvgGpuUsage3H: 12}
 	store.nodes["c-stale/admin-n9"] = &model.NodeStatistic{Cluster: "c-stale", NodeName: "admin-n9", GpuUtilization: 5}
+	snapshots := &retainRecorder{snapshotSource: testReader(t, clusters)}
 	s := &StatsSyncer{
 		Client:    ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build(),
-		snapshots: testReader(t, clusters), store: store, interval: time.Minute, now: time.Now,
+		snapshots: snapshots, store: store, interval: time.Minute, now: time.Now,
 	}
 	staleBefore := testutil.ToFloat64(statsSyncSkipped.WithLabelValues("c-stale", "stale"))
 	absentBefore := testutil.ToFloat64(statsSyncSkipped.WithLabelValues("c-absent", "absent"))
@@ -124,11 +125,24 @@ func TestStatsSyncerWritesFreshClustersAndKeepsTheOthers(t *testing.T) {
 	assert.Equal(t, 5.0, store.nodes["c-stale/admin-n9"].GpuUtilization)
 	assert.Equal(t, staleBefore+1, testutil.ToFloat64(statsSyncSkipped.WithLabelValues("c-stale", "stale")))
 	assert.Equal(t, absentBefore+1, testutil.ToFloat64(statsSyncSkipped.WithLabelValues("c-absent", "absent")))
+	assert.ElementsMatch(t, []string{"c-fresh", "c-stale", "c-absent", "c-no-client"}, snapshots.retained,
+		"the reader keeps the informers of existing clusters only")
 
 	// The next round updates the same row.
 	s.syncOnce(context.Background())
 	assert.Equal(t, 1, store.updates)
 	assert.Equal(t, train.ID, store.workloads["train-1"].ID)
+}
+
+// retainRecorder records the clusters the syncer retains.
+type retainRecorder struct {
+	snapshotSource
+	retained []string
+}
+
+func (r *retainRecorder) Retain(clusters []string) {
+	r.retained = clusters
+	r.snapshotSource.Retain(clusters)
 }
 
 func TestSetupStatsSyncerWithoutADatabase(t *testing.T) {

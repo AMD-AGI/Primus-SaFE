@@ -18,21 +18,23 @@ import (
 // and are not to be changed.
 type Snapshot struct {
 	byName map[string]*v1.GPUUtilization
-	now    time.Time
+	// newest is the newest observedAt of the cluster's objects.
+	newest time.Time
 }
 
-func newSnapshot(objects []*v1.GPUUtilization, now time.Time) *Snapshot {
-	s := &Snapshot{byName: make(map[string]*v1.GPUUtilization, len(objects)), now: now}
+func newSnapshot(objects []*v1.GPUUtilization, newest time.Time) *Snapshot {
+	s := &Snapshot{byName: make(map[string]*v1.GPUUtilization, len(objects)), newest: newest}
 	for _, o := range objects {
 		s.byName[o.Name] = o
 	}
 	return s
 }
 
-// current reports whether an object was updated within StaleAfter: a workload that ended, or a
-// node that left, keeps its last object for a while.
+// current reports whether an object lags the cluster's newest by at most StaleAfter: a workload
+// that ended, or a node that left, keeps its last object for a while. Both times are the data
+// plane's, so the management plane's clock does not enter.
 func (s *Snapshot) current(o *v1.GPUUtilization) bool {
-	return o != nil && s.now.Sub(o.Status.ObservedAt.Time) <= StaleAfter
+	return o != nil && s.newest.Sub(o.Status.ObservedAt.Time) <= StaleAfter
 }
 
 // Windows answers as robustclient's GetWorkloadGPUWindow did: the window of each workload by its

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1apply "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/klog/v2"
@@ -97,10 +99,12 @@ func (w *WindowsWriter) Write(ctx context.Context, cluster string, windows []str
 		return nil
 	}
 	cm := corev1apply.ConfigMap(v1.GPUUtilizationWindowsConfigMap, v1.GPUUtilizationNamespace).WithData(map[string]string{w.Key: value})
-	if _, err := clients.Kube.CoreV1().ConfigMaps(v1.GPUUtilizationNamespace).Apply(ctx, cm,
-		metav1.ApplyOptions{FieldManager: "safe-" + w.Key, Force: true}); err != nil {
+	applied, err := clients.Kube.CoreV1().ConfigMaps(v1.GPUUtilizationNamespace).Apply(ctx, cm,
+		metav1.ApplyOptions{FieldManager: "safe-" + w.Key, Force: true})
+	if err != nil {
 		return fmt.Errorf("write %s of ConfigMap %s on cluster %s: %w", w.Key, v1.GPUUtilizationWindowsConfigMap, cluster, err)
 	}
+	checkMergedWindows(cluster, applied.Data)
 	w.mu.Lock()
 	w.written[cluster] = writtenValue{value: value, at: w.now()}
 	w.mu.Unlock()
@@ -108,6 +112,37 @@ func (w *WindowsWriter) Write(ctx context.Context, cluster string, windows []str
 		klog.Infof("[gpu-utilization] cluster %s: %s windows %q", cluster, w.Key, value)
 	}
 	return nil
+}
+
+// MaxWindows is the most windows dataplane-api computes for a cluster, the shortest of the union of
+// every writer's; it drops the others.
+const MaxWindows = 8
+
+var windowsDropped = promauto.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "safe_gpu_utilization_windows_dropped",
+	Help: "Windows past the first 8 of a cluster's gpu-utilization-windows ConfigMap, which its data plane does not compute.",
+}, []string{"cluster"})
+
+// checkMergedWindows reports the windows of every writer that the data plane drops for being past
+// the first MaxWindows: the rules asking for them stay window_pending.
+func checkMergedWindows(cluster string, data map[string]string) {
+	seen := map[time.Duration]bool{}
+	var ds []time.Duration
+	for _, value := range data {
+		for _, s := range strings.Split(value, ",") {
+			if d, err := time.ParseDuration(strings.TrimSpace(s)); err == nil && d > 0 && !seen[d] {
+				seen[d] = true
+				ds = append(ds, d)
+			}
+		}
+	}
+	dropped := max(len(ds)-MaxWindows, 0)
+	windowsDropped.WithLabelValues(cluster).Set(float64(dropped))
+	if dropped > 0 {
+		sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
+		klog.Warningf("[gpu-utilization] cluster %s asks for %d windows; its data plane computes the first %d and drops %v",
+			cluster, len(ds), MaxWindows, ds[MaxWindows:])
+	}
 }
 
 // FormatWindows writes windows as dataplane-api reads them: distinct, shortest first, as "30m,2h".

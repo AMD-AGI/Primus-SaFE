@@ -83,6 +83,9 @@ func TestValidatePolicyRejects(t *testing.T) {
 		{"short window", testPolicy("p", nil, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
 			Mode: v1.LowUtilizationAverage, Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "1m"}}}}),
 			ValidateOptions{}, "window must be between 5m and 24h"},
+		{"window of part minutes", testPolicy("p", nil, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
+			Mode: v1.LowUtilizationAverage, Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "5m30s"}}}}),
+			ValidateOptions{}, "window must be whole minutes, got 5m30s"},
 		{"runtime switched off", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{},
 			"spec.rules.maxRuntime: not supported yet"},
 		{"runtime range", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{MaxRuntime: true},

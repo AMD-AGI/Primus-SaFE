@@ -13,11 +13,14 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 
@@ -29,28 +32,39 @@ import (
 )
 
 const (
-	// StaleAfter is how long objects may go without an update before their cluster's data is
-	// unavailable.
-	StaleAfter = 3 * time.Minute
+	// StaleAfter is how long a cluster's newest object may go without an update before the
+	// cluster's data is unavailable, and how far an object may lag the newest and still be current.
+	// dataplane-api starts a round of a large cluster every 2 minutes and stamps the round's objects
+	// with its start, writing them one batch after another; two rounds and a minute leave room for
+	// the last objects of a round.
+	StaleAfter = 5 * time.Minute
+	// AbsentAfter is how long a cluster's objects may go without an update before they are taken
+	// for what a data plane left when it stopped writing them, such as one whose statistics module
+	// was turned off. The cluster's data then comes from where it came from before.
+	AbsentAfter = time.Hour
 
 	resource = "gpuutilizations"
 	// recheck is how long a cluster found without the GPUUtilization kind is not asked again.
 	recheck = 5 * time.Minute
-	// syncTimeout bounds the wait for a new informer's first list.
-	syncTimeout = 10 * time.Second
+	// discoveryTimeout bounds asking a cluster whether it serves the kind.
+	discoveryTimeout = 10 * time.Second
 )
+
+// syncTimeout bounds the one wait for a new informer's first list.
+var syncTimeout = 10 * time.Second
 
 // State says what a cluster's objects can be used for.
 type State int
 
 const (
-	// Absent: the cluster has no objects, does not serve the kind, or its informer has not listed
-	// yet. Its data comes from where it came from before.
+	// Absent: the cluster has no objects, does not serve the kind, its informer has not listed,
+	// or its objects were not updated within AbsentAfter. Its data comes from where it came from
+	// before.
 	Absent State = iota
 	// Fresh: the newest object was updated within StaleAfter.
 	Fresh
-	// Stale: the cluster has objects, but none was updated within StaleAfter; its data is
-	// unavailable this round.
+	// Stale: the newest object was updated within AbsentAfter but not within StaleAfter; the
+	// cluster's data is unavailable this round.
 	Stale
 )
 
@@ -66,10 +80,18 @@ func (s State) String() string {
 }
 
 // Clients are a data-plane cluster's clients: Kube writes the windows ConfigMap, AMD reads the
-// objects.
+// objects, and Discovery, or AMD's without it, tells whether the cluster serves the kind.
 type Clients struct {
-	Kube kubernetes.Interface
-	AMD  versioned.Interface
+	Kube      kubernetes.Interface
+	AMD       versioned.Interface
+	Discovery discovery.DiscoveryInterface
+}
+
+func (c Clients) discovery() discovery.DiscoveryInterface {
+	if c.Discovery != nil {
+		return c.Discovery
+	}
+	return c.AMD.Discovery()
 }
 
 // ClientsGetter returns a cluster's clients, with a key that changes when they are rebuilt, such
@@ -77,12 +99,14 @@ type Clients struct {
 type ClientsGetter func(cluster string) (key any, clients Clients, err error)
 
 // FromFactories gets each cluster's clients from its client factory: the factory's own clientset,
-// and a GPUUtilization clientset on its REST config, built once per factory.
+// and a GPUUtilization clientset and a discovery client on its REST config, built once per
+// factory. Only the discovery client has a timeout; the informer's watch must not.
 func FromFactories(factory func(cluster string) (*commonclient.ClientFactory, error)) ClientsGetter {
 	var mu sync.Mutex
 	type built struct {
-		factory *commonclient.ClientFactory
-		amd     versioned.Interface
+		factory   *commonclient.ClientFactory
+		amd       versioned.Interface
+		discovery discovery.DiscoveryInterface
 	}
 	byCluster := map[string]built{}
 	return func(cluster string) (any, Clients, error) {
@@ -101,10 +125,16 @@ func FromFactories(factory func(cluster string) (*commonclient.ClientFactory, er
 			if err != nil {
 				return nil, Clients{}, err
 			}
-			b = built{factory: f, amd: amd}
+			cfg := rest.CopyConfig(f.RestConfig())
+			cfg.Timeout = discoveryTimeout
+			disc, err := discovery.NewDiscoveryClientForConfig(cfg)
+			if err != nil {
+				return nil, Clients{}, err
+			}
+			b = built{factory: f, amd: amd, discovery: disc}
 			byCluster[cluster] = b
 		}
-		return f, Clients{Kube: f.ClientSet(), AMD: b.amd}, nil
+		return f, Clients{Kube: f.ClientSet(), AMD: b.amd, Discovery: b.discovery}, nil
 	}
 }
 
@@ -116,7 +146,17 @@ type Reader struct {
 	now     func() time.Time
 
 	mu       sync.Mutex
-	clusters map[string]*clusterInformer
+	clusters map[string]*clusterSlot
+}
+
+// clusterSlot holds one cluster's informer. Its lock is held while the cluster is asked whether
+// it serves the kind, so a slow cluster holds up only its own callers.
+type clusterSlot struct {
+	mu sync.Mutex
+	ci *clusterInformer
+	// removed is set when the slot left the reader; a caller that got it before then takes the
+	// new one.
+	removed bool
 }
 
 type clusterInformer struct {
@@ -126,12 +166,14 @@ type clusterInformer struct {
 	missingAt time.Time
 	lister    amdlisters.GPUUtilizationNamespaceLister
 	synced    cache.InformerSynced
-	stop      chan struct{}
+	// waited is set once a caller has waited for the first list; later callers do not wait.
+	waited atomic.Bool
+	stop   chan struct{}
 }
 
 // NewReader builds a reader on clients.
 func NewReader(clients ClientsGetter) *Reader {
-	return &Reader{clients: clients, now: time.Now, clusters: map[string]*clusterInformer{}}
+	return &Reader{clients: clients, now: time.Now, clusters: map[string]*clusterSlot{}}
 }
 
 // Snapshot returns the cluster's objects and what they can be used for. Only a Fresh cluster has
@@ -141,7 +183,7 @@ func (r *Reader) Snapshot(ctx context.Context, cluster string) (*Snapshot, State
 	if ci == nil || ci.lister == nil {
 		return nil, Absent
 	}
-	if !ci.synced() && !waitForSync(ctx, ci.synced) {
+	if !ci.synced() && (ci.waited.Swap(true) || !waitForSync(ctx, ci.synced)) {
 		klog.V(2).Infof("[gpu-utilization] the informer of cluster %s has not listed yet", cluster)
 		return nil, Absent
 	}
@@ -149,17 +191,20 @@ func (r *Reader) Snapshot(ctx context.Context, cluster string) (*Snapshot, State
 	if err != nil || len(objects) == 0 {
 		return nil, Absent
 	}
-	now := r.now()
 	var newest time.Time
 	for _, o := range objects {
 		if o.Status.ObservedAt.After(newest) {
 			newest = o.Status.ObservedAt.Time
 		}
 	}
-	if now.Sub(newest) > StaleAfter {
+	switch age := r.now().Sub(newest); {
+	case age > AbsentAfter:
+		klog.V(2).Infof("[gpu-utilization] the objects of cluster %s were last updated %s ago; reading the old source", cluster, age.Round(time.Minute))
+		return nil, Absent
+	case age > StaleAfter:
 		return nil, Stale
 	}
-	return newSnapshot(objects, now), Fresh
+	return newSnapshot(objects, newest), Fresh
 }
 
 // Serves reports whether the cluster serves the GPUUtilization kind, so it can be asked for
@@ -178,17 +223,62 @@ func (r *Reader) Clients(ctx context.Context, cluster string) (Clients, bool) {
 	return ci.clients, true
 }
 
+// Retain stops the informers of the clusters not in clusters, such as deleted ones, which nothing
+// asks about any more.
+func (r *Reader) Retain(clusters []string) {
+	keep := make(map[string]bool, len(clusters))
+	for _, c := range clusters {
+		keep[c] = true
+	}
+	r.mu.Lock()
+	var gone []*clusterSlot
+	for name, slot := range r.clusters {
+		if !keep[name] {
+			gone = append(gone, slot)
+			delete(r.clusters, name)
+		}
+	}
+	r.mu.Unlock()
+	for _, slot := range gone {
+		slot.mu.Lock()
+		slot.removed = true
+		if slot.ci != nil {
+			slot.ci.close()
+			slot.ci = nil
+		}
+		slot.mu.Unlock()
+	}
+}
+
+// lockSlot returns the cluster's slot, locked.
+func (r *Reader) lockSlot(cluster string) *clusterSlot {
+	for {
+		r.mu.Lock()
+		slot := r.clusters[cluster]
+		if slot == nil {
+			slot = &clusterSlot{}
+			r.clusters[cluster] = slot
+		}
+		r.mu.Unlock()
+		slot.mu.Lock()
+		if !slot.removed {
+			return slot
+		}
+		slot.mu.Unlock()
+	}
+}
+
 // informer returns the cluster's informer, starting it when the cluster serves the kind; one
 // whose lister is nil is a cluster that does not. nil means the cluster has no clients.
-func (r *Reader) informer(ctx context.Context, cluster string) *clusterInformer {
+func (r *Reader) informer(_ context.Context, cluster string) *clusterInformer {
 	key, clients, err := r.clients(cluster)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	ci := r.clusters[cluster]
+	slot := r.lockSlot(cluster)
+	defer slot.mu.Unlock()
+	ci := slot.ci
 	if err != nil {
 		if ci != nil {
 			ci.close()
-			delete(r.clusters, cluster)
+			slot.ci = nil
 		}
 		return nil
 	}
@@ -200,8 +290,8 @@ func (r *Reader) informer(ctx context.Context, cluster string) *clusterInformer 
 		return ci
 	}
 	ci = &clusterInformer{key: key, clients: clients}
-	r.clusters[cluster] = ci
-	served, err := serves(clients.AMD)
+	slot.ci = ci
+	served, err := serves(clients.discovery())
 	if err != nil || !served {
 		if err != nil {
 			klog.V(2).Infof("[gpu-utilization] cannot tell whether cluster %s serves %s: %v", cluster, resource, err)
@@ -227,8 +317,8 @@ func (ci *clusterInformer) close() {
 }
 
 // serves asks the cluster's discovery whether it serves gpuutilizations in amd.com/v1.
-func serves(amd versioned.Interface) (bool, error) {
-	list, err := amd.Discovery().ServerResourcesForGroupVersion(v1.SchemeGroupVersion.String())
+func serves(d discovery.DiscoveryInterface) (bool, error) {
+	list, err := d.ServerResourcesForGroupVersion(v1.SchemeGroupVersion.String())
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
@@ -250,14 +340,7 @@ func waitForSync(ctx context.Context, synced cache.InformerSynced) bool {
 }
 
 // Close stops every informer.
-func (r *Reader) Close() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for name, ci := range r.clusters {
-		ci.close()
-		delete(r.clusters, name)
-	}
-}
+func (r *Reader) Close() { r.Retain(nil) }
 
 // ErrStale is the error of a cluster whose objects were not updated within StaleAfter.
 var ErrStale = errors.New("the cluster's GPUUtilization objects are stale")
