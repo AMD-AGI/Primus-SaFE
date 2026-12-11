@@ -58,8 +58,8 @@ func TestValidateKindSpec(t *testing.T) {
 	assert.Contains(t, errorText(ValidatePolicy(p, ValidateOptions{PhaseB: true})), "spec.rules.maxResources: a privilege may only set")
 }
 
-// A tier is bound only in allOf and at most one per position; a personal policy only at allOf.users;
-// a privilege only at oneOf.users.
+// A shared tier is bound at allOf.default, allOf.teams or oneOf.users, at most one per position; a
+// personal policy and a privilege only at oneOf.users.
 func TestValidateKindPlacement(t *testing.T) {
 	basic := tierPolicy("basic", "Basic", false, v1.PolicyRules{IdleTime: "1h"})
 	adv := tierPolicy("adv", "Advanced", false, v1.PolicyRules{IdleTime: "2h"})
@@ -73,8 +73,7 @@ func TestValidateKindPlacement(t *testing.T) {
 
 	ok := testConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{
 		Default: []string{"basic", "plain"},
-		Users:   map[string][]string{"alice": {"ws-alice"}, "bob": {"adv"}},
-	}, &v1.PolicyBindings{Users: map[string][]string{"erin": {"no-idle"}}})
+	}, &v1.PolicyBindings{Users: map[string][]string{"alice": {"ws-alice", "no-idle"}, "bob": {"adv"}, "erin": {"no-idle"}}})
 	assert.Empty(t, ValidateConfig(ok, lookup, opts))
 
 	for name, c := range map[string]struct {
@@ -82,8 +81,11 @@ func TestValidateKindPlacement(t *testing.T) {
 		want         string
 	}{
 		"two tiers at default":     {&v1.PolicyBindings{Default: []string{"basic", "adv"}}, nil, "spec.allOf.default: binds more than one tier (basic, adv)"},
-		"tier in oneOf":            {nil, &v1.PolicyBindings{Default: []string{"basic"}}, "Policy basic is a tier, which may only be bound in allOf"},
+		"tier at oneOf.default":    {nil, &v1.PolicyBindings{Default: []string{"basic"}}, "Policy basic is a tier, which may only be bound at"},
+		"tier at allOf.users":      {&v1.PolicyBindings{Users: map[string][]string{"bob": {"adv"}}}, nil, "Policy adv is a tier, which may only be bound at"},
 		"personal at default":      {&v1.PolicyBindings{Default: []string{"ws-alice"}}, nil, "Policy ws-alice is a personal policy"},
+		"personal in allOf.users":  {&v1.PolicyBindings{Users: map[string][]string{"alice": {"ws-alice"}}}, nil, "Policy ws-alice is a personal policy"},
+		"two tiers at oneOf.users": {nil, &v1.PolicyBindings{Users: map[string][]string{"alice": {"ws-alice", "adv"}}}, "spec.oneOf.users[alice]: binds more than one tier"},
 		"privilege in allOf":       {&v1.PolicyBindings{Users: map[string][]string{"erin": {"no-idle"}}}, nil, "Policy no-idle is a privilege"},
 		"privilege at oneOf.teams": {nil, &v1.PolicyBindings{Teams: map[string][]string{"t": {"no-idle"}}}, "Policy no-idle is a privilege"},
 	} {
@@ -91,8 +93,8 @@ func TestValidateKindPlacement(t *testing.T) {
 		assert.Contains(t, errorText(ValidateConfig(cfg, lookup, opts)), c.want, name)
 	}
 	assert.Contains(t, errorText(TierPositionErrors(testConfig(v1.PolicyTargetWorkspace, "ws",
-		&v1.PolicyBindings{Users: map[string][]string{"bob": {"adv", "basic"}}}, nil), lookup)),
-		"spec.allOf.users[bob]: binds more than one tier")
+		nil, &v1.PolicyBindings{Users: map[string][]string{"bob": {"adv", "basic"}}}), lookup)),
+		"spec.oneOf.users[bob]: binds more than one tier")
 }
 
 // The type label follows the spec; tier names clash within the same cluster or with a tier of every cluster.

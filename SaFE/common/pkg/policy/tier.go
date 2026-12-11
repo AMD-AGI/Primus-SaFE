@@ -18,8 +18,8 @@ import (
 var (
 	// tierRules are the rules of one person, the only ones a tier may set.
 	tierRules = []string{RuleMaxResources, RuleMaxRuntime, RuleLowUtilization, RuleIdleTime}
-	// privilegeRules are the rules a privilege may relax. A resource ceiling in oneOf would let its
-	// holder pass every allOf ceiling of the rule, team totals included.
+	// privilegeRules are the rules a privilege may relax. The resource ceiling of a person comes
+	// from the tier bound to the person, so a privilege never carries one.
 	privilegeRules = []string{RuleLowUtilization, RuleIdleTime, RuleMaxRuntime}
 )
 
@@ -62,15 +62,17 @@ func validateKindSpec(p *v1.Policy) []error {
 	return errs
 }
 
-// kindPlacementErrors reports a tier or privilege bound where its kind may not be: a tier only in
-// allOf, a personal policy only at allOf.users, a privilege only at oneOf.users.
+// kindPlacementErrors reports a tier or privilege bound where its kind may not be: a shared tier at
+// allOf.default, allOf.teams or oneOf.users; a personal policy and a privilege only at oneOf.users.
 func kindPlacementErrors(path string, p *v1.Policy, set Set, level Level) []error {
+	personalPosition := set == SetOneOf && level == LevelUser
 	switch {
-	case p.IsPersonal() && (set != SetAllOf || level != LevelUser):
+	case p.IsPersonal() && !personalPosition:
 		return []error{fmt.Errorf("%s: Policy %s is a personal policy, which may only be bound at %s.users",
-			path, p.Name, SetAllOf)}
-	case p.IsTier() && set != SetAllOf:
-		return []error{fmt.Errorf("%s: Policy %s is a tier, which may only be bound in %s", path, p.Name, SetAllOf)}
+			path, p.Name, SetOneOf)}
+	case p.IsTier() && !personalPosition && (set != SetAllOf || level == LevelUser):
+		return []error{fmt.Errorf("%s: Policy %s is a tier, which may only be bound at %s.default, %s.teams or %s.users",
+			path, p.Name, SetAllOf, SetAllOf, SetOneOf)}
 	case p.IsPrivilege() && (set != SetOneOf || level != LevelUser):
 		return []error{fmt.Errorf("%s: Policy %s is a privilege, which may only be bound at %s.users",
 			path, p.Name, SetOneOf)}
@@ -78,13 +80,13 @@ func kindPlacementErrors(path string, p *v1.Policy, set Set, level Level) []erro
 	return nil
 }
 
-// tierCountError reports a list of allOf that binds more than one tier: a position takes at most one.
+// tierCountError reports a position that binds more than one tier: a position takes at most one.
 func tierCountError(prefix string, tiers []string) error {
 	return fmt.Errorf("%s: binds more than one tier (%s); a position takes at most one",
 		prefix, strings.Join(tiers, ", "))
 }
 
-// tierCountErrors checks one list of allOf with tierCountError.
+// tierCountErrors checks one position with tierCountError.
 func tierCountErrors(prefix string, names []string, lookup func(string) *v1.Policy) []error {
 	var tiers []string
 	for _, name := range names {
@@ -98,19 +100,24 @@ func tierCountErrors(prefix string, names []string, lookup func(string) *v1.Poli
 	return []error{tierCountError(prefix, tiers)}
 }
 
-// TierPositionErrors checks that no position of the config's allOf binds more than one tier.
+// TierPositionErrors checks that no position of the config binds more than one tier.
 func TierPositionErrors(c *v1.PolicyConfig, lookup func(string) *v1.Policy) []error {
-	b := c.Spec.AllOf
-	if b == nil {
-		return nil
-	}
-	prefix := "spec." + string(SetAllOf)
-	errs := tierCountErrors(prefix+".default", b.Default, lookup)
-	for _, key := range sortedKeys(b.Teams) {
-		errs = append(errs, tierCountErrors(fmt.Sprintf("%s.teams[%s]", prefix, key), b.Teams[key], lookup)...)
-	}
-	for _, key := range sortedKeys(b.Users) {
-		errs = append(errs, tierCountErrors(fmt.Sprintf("%s.users[%s]", prefix, key), b.Users[key], lookup)...)
+	var errs []error
+	for _, s := range []struct {
+		set Set
+		b   *v1.PolicyBindings
+	}{{SetAllOf, c.Spec.AllOf}, {SetOneOf, c.Spec.OneOf}} {
+		if s.b == nil {
+			continue
+		}
+		prefix := "spec." + string(s.set)
+		errs = append(errs, tierCountErrors(prefix+".default", s.b.Default, lookup)...)
+		for _, key := range sortedKeys(s.b.Teams) {
+			errs = append(errs, tierCountErrors(fmt.Sprintf("%s.teams[%s]", prefix, key), s.b.Teams[key], lookup)...)
+		}
+		for _, key := range sortedKeys(s.b.Users) {
+			errs = append(errs, tierCountErrors(fmt.Sprintf("%s.users[%s]", prefix, key), s.b.Users[key], lookup)...)
+		}
 	}
 	return errs
 }

@@ -180,7 +180,7 @@ spec:
                   personal:
                     description: |-
                       Marks the personal policy of one user in one workspace. Only the platform writes it, and it
-                      may only be bound at allOf.users.
+                      may only be bound at oneOf.users.
                     type: boolean
                 required:
                 - name

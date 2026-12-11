@@ -92,14 +92,14 @@ type PolicyRules struct {
 	TeamMaxResources *ResourceCap `json:"teamMaxResources,omitempty"`
 }
 
-// PolicyTier makes a policy a tier: a reusable set of the rules of one person, bound in allOf
-// at the default, team or user level.
+// PolicyTier makes a policy a tier: a reusable set of the rules of one person, bound at
+// allOf.default, allOf.teams or oneOf.users.
 type PolicyTier struct {
 	// The tier name. A personal policy holds the name of the tier it is based on, or "" for none.
 	// +kubebuilder:validation:MaxLength=63
 	Name string `json:"name"`
 	// Marks the personal policy of one user in one workspace. Only the platform writes it, and it
-	// may only be bound at allOf.users.
+	// may only be bound at oneOf.users.
 	Personal bool `json:"personal,omitempty"`
 }
 

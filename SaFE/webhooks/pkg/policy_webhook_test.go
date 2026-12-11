@@ -264,10 +264,10 @@ func TestPolicyValidatorTiers(t *testing.T) {
 	assert.Assert(t, !resp.Allowed)
 	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.tier.name: Basic is already the name of tier basic"))
 
-	// idle is bound in oneOf and next to the tier basic, so it cannot become a tier.
+	// idle is bound at oneOf.default and next to the tier basic, so it cannot become a tier.
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, idleTier("idle", "Other", ""), idlePolicy("idle", "1h")))
 	assert.Assert(t, !resp.Allowed)
-	assert.Assert(t, strings.Contains(resp.Result.Message, "Policy idle is a tier, which may only be bound in allOf"))
+	assert.Assert(t, strings.Contains(resp.Result.Message, "Policy idle is a tier, which may only be bound at allOf.default, allOf.teams or oneOf.users"))
 	assert.Assert(t, strings.Contains(resp.Result.Message, "binds more than one tier (basic, idle)"))
 
 	mislabeled := idleTier("new", "New", "")
