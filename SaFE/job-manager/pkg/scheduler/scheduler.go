@@ -989,15 +989,16 @@ func workloadLeftQueue(w *v1.Workload) bool {
 // writeQueueStatus stores the queue position and wait message already applied to w.
 // On a status conflict it reloads the workload and writes those fields once.
 // queued is false when the latest object has left the queue and was not modified.
-// For a workload of an external workspace the write also records the queued stage
-// when it is not recorded yet.
-func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Workload, external bool) (bool, error) {
+// For a workload of an external workspace the write also records the queued stage and
+// its queue reason when they are not recorded yet.
+func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Workload, external bool,
+	reason string) (bool, error) {
 	position := w.Status.QueuePosition
 	message := w.Status.Message
 	var change jobutils.ExternalStageChange
 	staged := false
 	if external {
-		change, staged = enterExternalQueue(w)
+		change, staged = enterExternalQueue(w, reason)
 	}
 	fields := func(current *v1.Workload) map[string]any {
 		f := map[string]any{
@@ -1042,7 +1043,7 @@ func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Worklo
 		changed = true
 	}
 	if external {
-		if change, staged = enterExternalQueue(w); staged {
+		if change, staged = enterExternalQueue(w, reason); staged {
 			changed = true
 		}
 	}
@@ -1056,13 +1057,14 @@ func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Worklo
 	return true, nil
 }
 
-// enterExternalQueue records on w that it waits in the SaFE queue, and reports whether
-// the stage changed. A workload back in the queue starts a new dispatch generation, so
-// its stage moves to queued from any other. A workload whose state already belongs to its
-// next dispatch generation has left the queue, as a gang waiting for its
-// ProvisioningRequest, and keeps its stage. A workload not dispatched yet has waited
-// since its creation.
-func enterExternalQueue(w *v1.Workload) (jobutils.ExternalStageChange, bool) {
+// enterExternalQueue records on w that it waits in the SaFE queue with the queue reason
+// reason, and reports whether the stage fields changed. A queued workload whose queue
+// reason changes keeps its stage start time. A workload back in the queue starts a new
+// dispatch generation, so its stage moves to queued from any other. A workload whose state
+// already belongs to its next dispatch generation has left the queue, as a gang waiting
+// for its ProvisioningRequest, and keeps its stage. A workload not dispatched yet has
+// waited since its creation.
+func enterExternalQueue(w *v1.Workload, reason string) (jobutils.ExternalStageChange, bool) {
 	if w.Status.ExternalExecution == nil {
 		w.Status.ExternalExecution = &v1.WorkloadExternalExecution{}
 	}
@@ -1074,15 +1076,15 @@ func enterExternalQueue(w *v1.Workload) (jobutils.ExternalStageChange, bool) {
 	if v1.GetWorkloadDispatchCnt(w) == 0 && !w.CreationTimestamp.IsZero() {
 		at = w.CreationTimestamp.Time
 	}
-	return jobutils.AdvanceExternalStage(w.Status.ExternalExecution, v1.ExternalStageQueued, "", at, true)
+	return jobutils.AdvanceExternalStage(w.Status.ExternalExecution, v1.ExternalStageQueued, reason, at, true)
 }
 
 // lacksExternalQueueStage reports whether enterExternalQueue would change the stage of w,
 // without changing w.
-func lacksExternalQueueStage(w *v1.Workload) bool {
+func lacksExternalQueueStage(w *v1.Workload, reason string) bool {
 	probe := *w
 	probe.Status.ExternalExecution = w.Status.ExternalExecution.DeepCopy()
-	_, staged := enterExternalQueue(&probe)
+	_, staged := enterExternalQueue(&probe, reason)
 	return staged
 }
 
@@ -1131,6 +1133,9 @@ func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 					len(pendingWorkloads), pendingWorkloads[0].Name)
 			}
 		}
+		if wait.reason == "" {
+			wait.reason = jmmetrics.QueueReasonOther
+		}
 		reason := wait.message
 		if reason != workloads[i].Status.Message {
 			workloads[i].Status.Message = reason
@@ -1140,13 +1145,13 @@ func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 		if jobutils.SyncAdminSchedulingCondition(workloads[i], reason) {
 			isChanged = true
 		}
-		// A workload queued before its stage was recorded, as one queued across an
-		// upgrade, gets it without waiting for its position or message to change.
-		if !isChanged && v1.IsExternalWorkspace(workspace) && lacksExternalQueueStage(workloads[i]) {
+		// A workload queued before its stage or queue reason was recorded, as one queued
+		// across an upgrade, gets them without waiting for its position or message to change.
+		if !isChanged && v1.IsExternalWorkspace(workspace) && lacksExternalQueueStage(workloads[i], wait.reason) {
 			isChanged = true
 		}
 		if isChanged {
-			queued, err := r.writeQueueStatus(ctx, workloads[i], v1.IsExternalWorkspace(workspace))
+			queued, err := r.writeQueueStatus(ctx, workloads[i], v1.IsExternalWorkspace(workspace), wait.reason)
 			if err != nil {
 				klog.ErrorS(err, "failed to patch workload status", "name", workloads[i].Name)
 				r.requeueWorkspace(workspace)

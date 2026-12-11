@@ -618,7 +618,8 @@ func TestUpdateUnScheduledKeepsStageOfNextGeneration(t *testing.T) {
 		map[string]queueWait{stored.Name: {message: ExternalWaitingPRReason}}, external)
 
 	after := storedState(t, g.cli, g.w.Name)
-	if after.Stage != v1.ExternalStageProvisioning || !after.StageSince.Equal(state.StageSince) {
+	if after.Stage != v1.ExternalStageProvisioning || !after.StageSince.Equal(state.StageSince) ||
+		after.StageReason != state.StageReason {
 		t.Fatalf("stage after the queue write = %+v, want provisioning kept", after)
 	}
 	if n, _ := stageObservations(t, cluster, "team-a", v1.ExternalStageProvisioning); n != 0 {
@@ -734,6 +735,120 @@ func TestUpdateUnScheduledRecordsQueuedStageOfUnchangedWorkload(t *testing.T) {
 	pass()
 	if writes != 1 {
 		t.Fatalf("writes after an unchanged pass = %d, want 1", writes)
+	}
+}
+
+// The queue reason of a queued external workload is written with its queue status, once:
+// a pass that leaves it unchanged writes nothing, and a new reason keeps the stage start.
+// The reason comes from the wait, not from its message; a wait without one is Other.
+func TestUpdateUnScheduledRecordsQueueReason(t *testing.T) {
+	const cluster = "cluster-stage-queue-reason"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	w := unscheduledWorkload("workload-1", cluster, 0)
+	writes := 0
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).
+		WithStatusSubresource(&v1.Workload{}).WithObjects(w).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+				patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				writes++
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		}).Build()
+	r := &SchedulerReconciler{Client: cli}
+	external := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: w.Spec.Workspace,
+		Labels: map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}}}
+	external.Spec.Cluster = cluster
+	pass := func(wait queueWait) {
+		stored := &v1.Workload{}
+		if err := cli.Get(context.Background(), client.ObjectKey{Name: w.Name}, stored); err != nil {
+			t.Fatal(err)
+		}
+		r.updateUnScheduled(context.Background(), []*v1.Workload{stored},
+			map[string]queueWait{w.Name: wait}, external)
+	}
+
+	short := queueWait{message: "waiting for gpu", reason: jmmetrics.QueueReasonInsufficientResources}
+	pass(short)
+	state := storedState(t, cli, w.Name)
+	if state.Stage != v1.ExternalStageQueued || state.StageReason != jmmetrics.QueueReasonInsufficientResources {
+		t.Fatalf("state = %+v, want queued with %s", state, jmmetrics.QueueReasonInsufficientResources)
+	}
+	since := state.StageSince
+	if writes != 1 {
+		t.Fatalf("writes = %d, want 1", writes)
+	}
+	pass(short)
+	if writes != 1 {
+		t.Fatalf("writes after an unchanged pass = %d, want 1", writes)
+	}
+
+	pass(queueWait{message: "waiting for gpu", reason: jmmetrics.QueueReasonUserQuota})
+	state = storedState(t, cli, w.Name)
+	if state.StageReason != jmmetrics.QueueReasonUserQuota || !state.StageSince.Equal(since) {
+		t.Fatalf("state = %+v, want %s since %v", state, jmmetrics.QueueReasonUserQuota, since)
+	}
+	if writes != 2 {
+		t.Fatalf("writes after a new reason = %d, want 2", writes)
+	}
+
+	pass(queueWait{message: InsufficientReason + ", no gpu available"})
+	if state = storedState(t, cli, w.Name); state.StageReason != jmmetrics.QueueReasonOther {
+		t.Fatalf("state = %+v, want %s for a wait without a reason", state, jmmetrics.QueueReasonOther)
+	}
+	if n, _ := stageObservations(t, cluster, w.Spec.Workspace, v1.ExternalStageQueued); n != 0 {
+		t.Fatalf("queued observed %d times, want 0", n)
+	}
+}
+
+// A workload queued before its queue reason was recorded gets it although its position
+// and message stay the same.
+func TestUpdateUnScheduledRecordsQueueReasonOfOldObject(t *testing.T) {
+	const cluster = "cluster-stage-queue-reason-old"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	w := unscheduledWorkload("workload-1", cluster, 0)
+	since := metav1.NewTime(w.CreationTimestamp.Time)
+	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{Stage: v1.ExternalStageQueued, StageSince: &since}
+	w.Status.QueuePosition = 1
+	w.Status.Message = DependencyReason
+	jobutils.SyncAdminSchedulingCondition(w, DependencyReason)
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).
+		WithStatusSubresource(&v1.Workload{}).WithObjects(w).Build()
+	r := &SchedulerReconciler{Client: cli}
+	external := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: w.Spec.Workspace,
+		Labels: map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}}}
+	external.Spec.Cluster = cluster
+
+	stored := &v1.Workload{}
+	if err := cli.Get(context.Background(), client.ObjectKey{Name: w.Name}, stored); err != nil {
+		t.Fatal(err)
+	}
+	r.updateUnScheduled(context.Background(), []*v1.Workload{stored},
+		map[string]queueWait{w.Name: {message: DependencyReason, reason: jmmetrics.QueueReasonDependency}}, external)
+	state := storedState(t, cli, w.Name)
+	if state.StageReason != jmmetrics.QueueReasonDependency || !state.StageSince.Equal(&since) {
+		t.Fatalf("state = %+v, want %s since creation", state, jmmetrics.QueueReasonDependency)
+	}
+}
+
+// A workload with no reason of its own behind another is recorded as QueuedBehind.
+func TestUpdateUnScheduledRecordsQueuedBehind(t *testing.T) {
+	const cluster = "cluster-stage-queued-behind"
+	defer jmmetrics.DeleteClusterSeries(cluster)
+	first := unscheduledWorkload("workload-1", cluster, 0)
+	second := unscheduledWorkload("workload-2", cluster, 0)
+	cli := fake.NewClientBuilder().WithScheme(stageScheme()).
+		WithStatusSubresource(&v1.Workload{}).WithObjects(first, second).Build()
+	r := &SchedulerReconciler{Client: cli}
+	external := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: first.Spec.Workspace,
+		Labels: map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}}}
+	external.Spec.Cluster = cluster
+
+	r.updateUnScheduled(context.Background(), []*v1.Workload{first, second}, map[string]queueWait{
+		first.Name: {message: CronjobReason, reason: jmmetrics.QueueReasonScheduledStart},
+	}, external)
+	if state := storedState(t, cli, second.Name); state.StageReason != jmmetrics.QueueReasonQueuedBehind {
+		t.Fatalf("state = %+v, want %s", state, jmmetrics.QueueReasonQueuedBehind)
 	}
 }
 
