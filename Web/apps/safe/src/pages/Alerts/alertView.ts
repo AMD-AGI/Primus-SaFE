@@ -76,10 +76,15 @@ export const silenceSpecOf = (f: SilenceForm): SilenceSpec => ({
   comment: f.comment.trim(),
 })
 
-/** The list's time windows in days; the interface reads at most 30. */
+/** The lists' time windows in days; the alert list reads at most 30. */
 export const WINDOW_DAYS = { '24h': 1, '7d': 7, '30d': 30 } as const
 export type AlertWindow = keyof typeof WINDOW_DAYS
 export const DEFAULT_WINDOW: AlertWindow = '7d'
+export const WINDOW_LABEL: Record<AlertWindow, string> = {
+  '24h': 'Last 24 hours',
+  '7d': 'Last 7 days',
+  '30d': 'Last 30 days',
+}
 
 /** Filters a link or a page sets rather than the filter bar; the list shows them as tags. */
 export const SCOPE_FILTERS = {
@@ -92,6 +97,11 @@ export const SCOPE_FILTERS = {
 export type ScopeKey = keyof typeof SCOPE_FILTERS
 
 const DAY_MS = 86_400_000
+
+export const windowRange = (w: AlertWindow, now = new Date()) => ({
+  since: new Date(now.getTime() - WINDOW_DAYS[w] * DAY_MS).toISOString(),
+  until: now.toISOString(),
+})
 
 const text = (v: LocationQuery[string]) => (typeof v === 'string' && v ? v : undefined)
 
@@ -123,8 +133,7 @@ export const filterFromQuery = (q: LocationQuery, now = new Date()): AlertFilter
     workloadId: text(q.workloadId),
     workspace: text(q.workspace),
     silence: text(q.silence),
-    since: new Date(now.getTime() - WINDOW_DAYS[windowOf(q)] * DAY_MS).toISOString(),
-    until: now.toISOString(),
+    ...windowRange(windowOf(q), now),
   }
 }
 

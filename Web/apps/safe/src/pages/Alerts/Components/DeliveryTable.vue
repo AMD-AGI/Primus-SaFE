@@ -3,6 +3,7 @@
     <el-table-column label="Time" width="170">
       <template #default="{ row }">{{ formatTimeStr(row.time) }}</template>
     </el-table-column>
+    <slot />
     <el-table-column label="Channel" prop="channel" min-width="140" />
     <el-table-column label="Recipient" min-width="160">
       <template #default="{ row }">{{ row.recipient || '-' }}</template>

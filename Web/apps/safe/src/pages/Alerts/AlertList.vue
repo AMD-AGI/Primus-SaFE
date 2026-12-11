@@ -67,9 +67,7 @@
         (v: AlertWindow) => setQuery({ window: v === DEFAULT_WINDOW ? undefined : v })
       "
     >
-      <el-option label="Last 24 hours" value="24h" />
-      <el-option label="Last 7 days" value="7d" />
-      <el-option label="Last 30 days" value="30d" />
+      <el-option v-for="(label, w) in WINDOW_LABEL" :key="w" :label="label" :value="w" />
     </el-select>
     <el-tag
       v-for="s in scopes"
@@ -186,6 +184,7 @@ import {
   SEVERITIES,
   SEVERITY_TAG,
   STATE_TAG,
+  WINDOW_LABEL,
   filterFromQuery,
   severitiesOf,
   unavailableText,
