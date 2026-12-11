@@ -102,19 +102,33 @@ func TestUserQuotaCountsOlderPendingWork(t *testing.T) {
 	}
 	older := qosWorkload("older", "alice", "8")
 	older.CreationTimestamp = metav1.NewTime(base)
+	older.Spec.Priority = common.MedPriorityInt
 	newer := qosWorkload("newer", "alice", "8")
 	newer.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
-	newer.Spec.Priority = 100
+	newer.Spec.Priority = common.MedPriorityInt
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, newer).Build()
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 
 	reason := r.userQuotaHold(ctx, newer, nil)
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
-		t.Fatalf("an older pending workload must count, reason %q", reason)
+		t.Fatalf("an older pending workload of the same priority must count, reason %q", reason)
 	}
 	if reason := r.userQuotaHold(ctx, older, nil); reason != "" {
-		t.Fatalf("a newer pending workload must not block the older one, reason %q", reason)
+		t.Fatalf("a newer pending workload of the same priority must not block the older one, reason %q", reason)
+	}
+
+	high := qosWorkload("high", "alice", "8")
+	high.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
+	high.Spec.Priority = common.HighPriorityInt
+	cl = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, high).Build()
+	r = &SchedulerReconciler{Client: cl}
+	if reason := r.userQuotaHold(ctx, high, nil); reason != "" {
+		t.Fatalf("a later higher priority must take the quota ahead of an earlier lower one, reason %q", reason)
+	}
+	reason = r.userQuotaHold(ctx, older, nil)
+	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+		t.Fatalf("an earlier lower priority waits behind a later higher one, reason %q", reason)
 	}
 }
 
