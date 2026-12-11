@@ -260,7 +260,11 @@ func (r *AddonSuiteController) evaluate(ctx context.Context, spec *v1.AddonSuite
 		return
 	}
 	if !addonDeployed(s.addon, s.template, s.values) {
-		if wasReady {
+		// An Addon whose recorded release is of another template or values is being upgraded, even when the suite's
+		// status does not say so: the status written after the upgrade was applied can have been lost.
+		hs := s.addon.Status.AddonSourceStatus.HelmRepositoryStatus
+		changing := hs != nil && hs.Template != nil && (hs.Template.Name != s.template || hs.Values != s.values)
+		if wasReady && !changing {
 			// A ready service whose Addon briefly left running (its status was reset, say) is degraded, not a new
 			// install with a timeout.
 			s.markReady(false, "waiting for helm to report the release again", true, now)

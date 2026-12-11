@@ -8,22 +8,33 @@ on:
   pull_request:
     paths:
       - 'SaFE/resource-manager/pkg/resource/addon*'
+      - 'SaFE/resource-manager/pkg/metrics/**'
       - 'SaFE/resource-manager/go.mod'
       - 'SaFE/resource-manager/go.sum'
       - 'SaFE/webhooks/pkg/addon*'
+      - 'SaFE/webhooks/go.mod'
+      - 'SaFE/webhooks/go.sum'
       - 'SaFE/apis/**'
+      - 'SaFE/common/**'
+      - 'SaFE/utils/**'
       - 'SaFE/charts/primus-safe/crds/**'
       - 'SaFE/test/e2e/**'
       - '.github/workflows/addonsuite-e2e.yml'
+  # Branches are covered by pull_request and workflow_dispatch; a push to every branch would run it twice per PR.
   push:
     branches:
-      - '**'
+      - main
     paths:
       - 'SaFE/resource-manager/pkg/resource/addon*'
+      - 'SaFE/resource-manager/pkg/metrics/**'
       - 'SaFE/resource-manager/go.mod'
       - 'SaFE/resource-manager/go.sum'
       - 'SaFE/webhooks/pkg/addon*'
+      - 'SaFE/webhooks/go.mod'
+      - 'SaFE/webhooks/go.sum'
       - 'SaFE/apis/**'
+      - 'SaFE/common/**'
+      - 'SaFE/utils/**'
       - 'SaFE/charts/primus-safe/crds/**'
       - 'SaFE/test/e2e/**'
       - '.github/workflows/addonsuite-e2e.yml'
