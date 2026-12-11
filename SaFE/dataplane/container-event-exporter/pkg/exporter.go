@@ -42,12 +42,14 @@ func NewExporter(cfg *Config) (*Exporter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("k8s client: %w", err)
 	}
-	metadataClient, err := metadata.NewForConfig(k8sCfg)
-	if err != nil {
-		return nil, fmt.Errorf("k8s metadata client: %w", err)
-	}
 	e := newExporter(cfg, store, k8sClient)
-	e.watcher.WatchPods(metadataClient)
+	if cfg.Pods.Enabled {
+		metadataClient, err := metadata.NewForConfig(k8sCfg)
+		if err != nil {
+			return nil, fmt.Errorf("k8s metadata client: %w", err)
+		}
+		e.watcher.WatchPods(metadataClient)
+	}
 	return e, nil
 }
 
