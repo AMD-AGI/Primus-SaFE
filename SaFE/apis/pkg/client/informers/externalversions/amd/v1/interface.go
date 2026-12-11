@@ -18,6 +18,10 @@ type Interface interface {
 	AddonSuites() AddonSuiteInformer
 	// AddonTemplates returns a AddonTemplateInformer.
 	AddonTemplates() AddonTemplateInformer
+	// AlertRules returns a AlertRuleInformer.
+	AlertRules() AlertRuleInformer
+	// AlertSilences returns a AlertSilenceInformer.
+	AlertSilences() AlertSilenceInformer
 	// Clusters returns a ClusterInformer.
 	Clusters() ClusterInformer
 	// Faults returns a FaultInformer.
@@ -30,6 +34,10 @@ type Interface interface {
 	NodeFlavors() NodeFlavorInformer
 	// NodeTemplates returns a NodeTemplateInformer.
 	NodeTemplates() NodeTemplateInformer
+	// NotificationChannels returns a NotificationChannelInformer.
+	NotificationChannels() NotificationChannelInformer
+	// NotificationTemplates returns a NotificationTemplateInformer.
+	NotificationTemplates() NotificationTemplateInformer
 	// OpsJobs returns a OpsJobInformer.
 	OpsJobs() OpsJobInformer
 	// Policies returns a PolicyInformer.
@@ -76,6 +84,16 @@ func (v *version) AddonTemplates() AddonTemplateInformer {
 	return &addonTemplateInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
+// AlertRules returns a AlertRuleInformer.
+func (v *version) AlertRules() AlertRuleInformer {
+	return &alertRuleInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// AlertSilences returns a AlertSilenceInformer.
+func (v *version) AlertSilences() AlertSilenceInformer {
+	return &alertSilenceInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
 // Clusters returns a ClusterInformer.
 func (v *version) Clusters() ClusterInformer {
 	return &clusterInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
@@ -104,6 +122,16 @@ func (v *version) NodeFlavors() NodeFlavorInformer {
 // NodeTemplates returns a NodeTemplateInformer.
 func (v *version) NodeTemplates() NodeTemplateInformer {
 	return &nodeTemplateInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// NotificationChannels returns a NotificationChannelInformer.
+func (v *version) NotificationChannels() NotificationChannelInformer {
+	return &notificationChannelInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// NotificationTemplates returns a NotificationTemplateInformer.
+func (v *version) NotificationTemplates() NotificationTemplateInformer {
+	return &notificationTemplateInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // OpsJobs returns a OpsJobInformer.

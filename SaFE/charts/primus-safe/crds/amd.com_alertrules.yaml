@@ -1,0 +1,296 @@
+#
+# Copyright (C) 2025-2025, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: alertrules.amd.com
+spec:
+  group: amd.com
+  names:
+    kind: AlertRule
+    listKind: AlertRuleList
+    plural: alertrules
+    singular: alertrule
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .spec.severity
+      name: Severity
+      type: string
+    - jsonPath: .spec.disabled
+      name: Disabled
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          AlertRule is a metric or log rule, written by platform administrators in the management cluster. The alert
+          controller renders it into each data-plane cluster its selector picks: a metric rule as a VMRule for vmalert, a
+          log rule into the ConfigMap dataplane-api's log rule module reads. Alerts it raises are recorded on the data
+          plane; the management plane decides whether, and to whom, they are sent.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              annotations:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Annotations are added to every alert of the rule, for example summary; they may use the alert's labels as
+                  vmalert templates do ({{ $labels.node }}).
+                type: object
+              clusters:
+                description: 'Clusters are the data-plane clusters the rule runs on:
+                  a list of names, or a label selector, as in AddonSuite.'
+                properties:
+                  names:
+                    items:
+                      maxLength: 63
+                      type: string
+                    maxItems: 200
+                    type: array
+                    x-kubernetes-list-type: set
+                  selector:
+                    description: |-
+                      A label selector is a label query over a set of resources. The result of matchLabels and
+                      matchExpressions are ANDed. An empty label selector matches all objects. A null
+                      label selector matches no objects.
+                    properties:
+                      matchExpressions:
+                        description: matchExpressions is a list of label selector
+                          requirements. The requirements are ANDed.
+                        items:
+                          description: |-
+                            A label selector requirement is a selector that contains values, a key, and an operator that
+                            relates the key and values.
+                          properties:
+                            key:
+                              description: key is the label key that the selector
+                                applies to.
+                              type: string
+                            operator:
+                              description: |-
+                                operator represents a key's relationship to a set of values.
+                                Valid operators are In, NotIn, Exists and DoesNotExist.
+                              type: string
+                            values:
+                              description: |-
+                                values is an array of string values. If the operator is In or NotIn,
+                                the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                the values array must be empty. This array is replaced during a strategic
+                                merge patch.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - key
+                          - operator
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      matchLabels:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                          map is equivalent to an element of matchExpressions, whose key field is "key", the
+                          operator is "In", and the values array contains only "value". The requirements are ANDed.
+                        type: object
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
+                x-kubernetes-validations:
+                - message: set exactly one of names and selector
+                  rule: has(self.names) != has(self.selector)
+              disabled:
+                description: Disabled rules are not rendered into the data planes;
+                  their alerts stop.
+                type: boolean
+              labels:
+                additionalProperties:
+                  type: string
+                description: Labels are added to every alert of the rule.
+                type: object
+              log:
+                properties:
+                  pattern:
+                    description: Pattern is matched against TargetField of each event
+                      or log line.
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                  patternType:
+                    default: contains
+                    description: LogPatternType is how a log rule's pattern matches.
+                    enum:
+                    - contains
+                    - regex
+                    type: string
+                  source:
+                    description: LogRuleSource is what a log rule counts.
+                    enum:
+                    - event
+                    - container
+                    type: string
+                  targetField:
+                    description: TargetField is one of LogRuleFields for the source;
+                      message when left out.
+                    type: string
+                  threshold:
+                    default: 1
+                    description: Threshold is how many matches within Window raise
+                      the alert.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  window:
+                    description: Window is the period the matches are counted over.
+                    type: string
+                required:
+                - pattern
+                - source
+                - window
+                type: object
+              metric:
+                properties:
+                  expr:
+                    description: Expr is a MetricsQL expression, which vmalert evaluates;
+                      every series it returns is an alert.
+                    maxLength: 4096
+                    minLength: 1
+                    type: string
+                  for:
+                    description: For is how long the expression must hold before the
+                      alert fires.
+                    type: string
+                  keepFiringFor:
+                    description: KeepFiringFor keeps the alert firing for this long
+                      after the expression stops holding.
+                    type: string
+                required:
+                - expr
+                type: object
+              notification:
+                properties:
+                  channels:
+                    description: |-
+                      Channels are the NotificationChannels the rule's alerts are sent to, besides the workload's owner and the
+                      workspace managers for an alert about a workload.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  template:
+                    description: Template is the NotificationTemplate used instead
+                      of each channel's own.
+                    type: string
+                type: object
+              severity:
+                description: AlertSeverity is how severe an alert is.
+                enum:
+                - info
+                - warning
+                - critical
+                type: string
+              subject:
+                description: Subject says which object the alert is about, by the
+                  alert label that holds it, for example node.
+                properties:
+                  key:
+                    description: Key is the alert label that names the subject, for
+                      example node.
+                    minLength: 1
+                    type: string
+                  title:
+                    description: Title is how the console names the subject, for example
+                      Node.
+                    type: string
+                required:
+                - key
+                type: object
+              type:
+                description: |-
+                  AlertRuleType says how a rule is evaluated: a metric rule by vmalert on the data plane, a log rule by
+                  dataplane-api's log rule module.
+                enum:
+                - metric
+                - log
+                type: string
+            required:
+            - clusters
+            - severity
+            - type
+            type: object
+            x-kubernetes-validations:
+            - message: a metric rule has a metric block and no log block, a log rule
+                a log block and no metric block
+              rule: 'self.type == ''metric'' ? (has(self.metric) && !has(self.log))
+                : (has(self.log) && !has(self.metric))'
+          status:
+            properties:
+              clusters:
+                description: Clusters is the result of rendering the rule into each
+                  selected cluster.
+                items:
+                  properties:
+                    message:
+                      description: Message says why the rule is not synced.
+                      type: string
+                    name:
+                      type: string
+                    synced:
+                      description: Synced is true once the cluster holds the rule
+                        as it is now.
+                      type: boolean
+                  required:
+                  - name
+                  - synced
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: ObservedGeneration is the generation the status was written
+                  for.
+                format: int64
+                type: integer
+            type: object
+        type: object
+        x-kubernetes-validations:
+        - message: the rule name must be a DNS label of at most 63 characters, since
+            it names the VMRule group and the alerts' rule label on the data plane
+          rule: self.metadata.name.size() <= 63 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+    served: true
+    storage: true
+    subresources:
+      status: {}
