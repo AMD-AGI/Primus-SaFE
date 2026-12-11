@@ -184,8 +184,9 @@ func (w *Watcher) Run(ctx context.Context) {
 	defer w.queue.ShutDown()
 	w.factory.Start(ctx.Done())
 	defer w.factory.Shutdown()
-	slow := time.AfterFunc(syncWarnAfter, func() {
-		klog.Warningf("The Pod informer has not listed the Pods after %v: it needs list and watch on pods (rbac.create)", syncWarnAfter)
+	warnAfter := syncWarnAfter
+	slow := time.AfterFunc(warnAfter, func() {
+		klog.Warningf("The Pod informer has not listed the Pods after %v: it needs list and watch on pods (rbac.create)", warnAfter)
 	})
 	synced := toolscache.WaitForCacheSync(ctx.Done(), w.informer.HasSynced)
 	slow.Stop()
