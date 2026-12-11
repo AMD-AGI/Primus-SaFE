@@ -386,7 +386,7 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 		return err
 	}
 	if len(schedulingWorkloads) == 0 {
-		jmmetrics.SchedulerQueueDepth.WithLabelValues(workspace.Name).Set(0)
+		jmmetrics.SetSchedulerQueue(workspace.Name, nil)
 		return nil
 	}
 	leftAvailResources, leftTotalResources, err := r.getLeftTotalResources(ctx, workspace, scheduledWorkloads)
@@ -476,7 +476,7 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 	if scheduledCount != len(schedulingWorkloads) {
 		r.updateUnScheduled(ctx, schedulingWorkloads, unScheduledReasons, workspace)
 	} else {
-		jmmetrics.SchedulerQueueDepth.WithLabelValues(workspace.Name).Set(0)
+		jmmetrics.SetSchedulerQueue(workspace.Name, nil)
 	}
 	if userQuotaHeld {
 		// A raised ceiling does not reach this workspace, so a held workload is checked again later.
@@ -1127,10 +1127,12 @@ func (r *SchedulerReconciler) requeueWorkspace(workspace *v1.Workspace) {
 // Status-only patches here do not re-enter this controller: relevantChangePredicate ignores
 // them and generation is unchanged. Only write when queuePosition, message, or the
 // AdminScheduling condition actually differs. A conflict reloads the workload and writes
-// the queue fields once; a lost write requeues the workspace.
+// the queue fields once; a lost write requeues the workspace. The workloads that stay
+// queued are reported by queue reason.
 func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 	workloads []*v1.Workload, unScheduledReasons map[string]queueWait, workspace *v1.Workspace) {
 	position := 1
+	queuedByReason := make(map[string]int)
 	for i, w := range workloads {
 		if workloadLeftQueue(w) {
 			continue
@@ -1184,8 +1186,9 @@ func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 			}
 		}
 		position++
+		queuedByReason[wait.reason]++
 	}
-	jmmetrics.SchedulerQueueDepth.WithLabelValues(workspace.Name).Set(float64(position - 1))
+	jmmetrics.SetSchedulerQueue(workspace.Name, queuedByReason)
 }
 
 // updateDependentsPhase finds all workloads that depend on the given workload and updates their dependency status
