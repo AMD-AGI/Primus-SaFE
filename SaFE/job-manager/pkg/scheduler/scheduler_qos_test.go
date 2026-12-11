@@ -533,3 +533,29 @@ func TestTeamQuotaSkipsQueuedWorkAboveItsOwnersCeiling(t *testing.T) {
 		t.Fatalf("a queued request above its owner's own ceiling can never start and must not count, reason %q", reason)
 	}
 }
+
+func TestUserQuotaDependentDoesNotHoldQuotaAheadOfItsDependency(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	dependency := qosWorkload("a", "alice", "8")
+	dependency.CreationTimestamp = metav1.NewTime(base)
+	dependency.Spec.Priority = common.LowPriorityInt
+	dependent := qosWorkload("b", "alice", "8")
+	dependent.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
+	dependent.Spec.Priority = common.HighPriorityInt
+	dependent.Spec.Dependencies = []string{"a"}
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, dependency, dependent).Build()
+	r := &SchedulerReconciler{Client: cl}
+	ctx := context.Background()
+
+	if reason := r.userQuotaHold(ctx, dependency, nil); reason != "" {
+		t.Fatalf("a dependent that waits for its dependency must not hold quota ahead of it, reason %q", reason)
+	}
+	reason := r.userQuotaHold(ctx, dependent, nil)
+	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+		t.Fatalf("the dependent waits behind its dependency, reason %q", reason)
+	}
+}
