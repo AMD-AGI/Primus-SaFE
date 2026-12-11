@@ -25,6 +25,7 @@ import (
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 )
 
 // ListQos returns every default ceiling. System administrators only.
@@ -132,6 +133,9 @@ func (h *Handler) createQos(c *gin.Context) (interface{}, error) {
 	if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
+	if err = h.rejectQuotaWrite(c.Request.Context(), name); err != nil {
+		return nil, err
+	}
 	if err = h.rejectQosRuntimeChange(c.Request.Context(), name, nil, req.MaxRuntime); err != nil {
 		return nil, err
 	}
@@ -154,6 +158,9 @@ func (h *Handler) updateQos(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = h.rejectQuotaWrite(c.Request.Context(), name); err != nil {
+		return nil, err
+	}
 	if err = h.rejectQosRuntimeChange(c.Request.Context(), name, qos.Spec.MaxRuntime, req.MaxRuntime); err != nil {
 		return nil, err
 	}
@@ -174,6 +181,9 @@ func (h *Handler) deleteQos(c *gin.Context) (interface{}, error) {
 	}
 	qos, err := h.getQosObject(c, c.GetString(common.Name))
 	if err != nil {
+		return nil, err
+	}
+	if err = h.rejectQuotaWrite(c.Request.Context(), qos.Name); err != nil {
 		return nil, err
 	}
 	if err = h.rejectQosRuntimeChange(c.Request.Context(), qos.Name, qos.Spec.MaxRuntime, nil); err != nil {
@@ -232,6 +242,18 @@ func (h *Handler) rejectQosRuntimeChange(ctx context.Context, name string, curre
 	}
 	return commonerrors.NewBadRequest(fmt.Sprintf("the timeout ceilings of workspace %s are set through Policies now; "+
 		"send the current maxRuntime of the qos unchanged and set them through /api/v1/policies", name))
+}
+
+// rejectQuotaWrite refuses to write the Qos of a workspace, or the users' own ceilings in it, once
+// its quotas are set through Policies: with workload.policy_quota_enable, or once the workspace is
+// migrated.
+func (h *Handler) rejectQuotaWrite(ctx context.Context, workspace string) error {
+	writable, err := migrate.QuotaWritable(ctx, h.Client, workspace, commonconfig.IsWorkloadPolicyQuotaEnable())
+	if err != nil || writable {
+		return err
+	}
+	return commonerrors.NewConflict(fmt.Sprintf("the quotas of workspace %s are set through Policies now; "+
+		"set them through /api/v1/policies", workspace))
 }
 
 // requireSystemAdmin rejects every caller that is not a system administrator.
