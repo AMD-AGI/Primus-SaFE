@@ -89,6 +89,14 @@ func (h *Handler) setWorkspaceImportantUser(c *gin.Context, important bool) (int
 	}
 	klog.Infof("set the important user, user: %s, workspace: %s, important: %t, request.user: %s",
 		targetId, workspace.Name, important, c.GetString(common.UserName))
+	action := auditUnsetImportantUser
+	if important {
+		action = auditSetImportantUser
+	}
+	h.recordPolicyAudit(c, policyAuditEntry{action: action, kind: auditKindMember,
+		name: workspace.Name + "/" + targetId, cluster: workspace.Spec.Cluster, workspace: workspace.Name,
+		subjects: []string{targetId}, before: map[string]bool{"important": !important},
+		after: map[string]bool{"important": important}})
 	return nil, nil
 }
 

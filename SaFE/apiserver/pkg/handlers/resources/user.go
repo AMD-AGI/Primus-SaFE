@@ -512,8 +512,10 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 
+	var beforeQos *v1.UserQos
 	if err = backoff.ConflictRetry(func() error {
 		held := slices.Clone(commonuser.GetWorkspace(targetUser))
+		beforeQos = targetUser.Spec.Qos.DeepCopy()
 		applyUserPatch(targetUser, req)
 		h.grantDefaultForNewWorkspaces(c.Request.Context(), held, targetUser, req)
 		if innerError := h.Update(c.Request.Context(), targetUser); innerError == nil {
@@ -533,6 +535,9 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 	}
 	klog.Infof("patch user, target.user: %s, request.user: %s, request: %s",
 		targetUserId, c.GetString(common.UserName), string(jsonutils.MarshalSilently(req)))
+	if req.Qos != nil {
+		h.recordPolicyAudit(c, userQosAuditEntries(targetUserId, beforeQos, targetUser.Spec.Qos)...)
+	}
 	return nil, nil
 }
 

@@ -140,6 +140,8 @@ func (h *Handler) createQos(c *gin.Context) (interface{}, error) {
 	if err = h.Create(c.Request.Context(), qos); err != nil {
 		return nil, err
 	}
+	h.recordPolicyAudit(c, policyAuditEntry{action: auditCreateQos, kind: auditKindQos, name: name, workspace: name,
+		after: qos.Spec})
 	return h.qosResponse(c.Request.Context(), qos)
 }
 
@@ -155,11 +157,14 @@ func (h *Handler) updateQos(c *gin.Context) (interface{}, error) {
 	if err = h.rejectQosRuntimeChange(c.Request.Context(), name, qos.Spec.MaxRuntime, req.MaxRuntime); err != nil {
 		return nil, err
 	}
+	before := qos.Spec.DeepCopy()
 	applyQosSpec(qos, req)
 	if err = h.Update(c.Request.Context(), qos); err != nil {
 		klog.ErrorS(err, "failed to update qos", "name", name)
 		return nil, err
 	}
+	h.recordPolicyAudit(c, policyAuditEntry{action: auditUpdateQos, kind: auditKindQos, name: name, workspace: name,
+		before: before, after: qos.Spec})
 	return h.qosResponse(c.Request.Context(), qos)
 }
 
@@ -177,6 +182,8 @@ func (h *Handler) deleteQos(c *gin.Context) (interface{}, error) {
 	if err = h.Delete(c.Request.Context(), qos); err != nil {
 		return nil, err
 	}
+	h.recordPolicyAudit(c, policyAuditEntry{action: auditDeleteQos, kind: auditKindQos, name: qos.Name,
+		workspace: qos.Name, before: qos.Spec})
 	return nil, nil
 }
 
