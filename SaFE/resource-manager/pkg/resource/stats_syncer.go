@@ -45,9 +45,10 @@ type statsStore interface {
 	UpsertNodeStatistic(ctx context.Context, stat *model.NodeStatistic) error
 }
 
-// snapshotSource returns a cluster's GPUUtilization objects.
+// snapshotSource returns a cluster's GPUUtilization objects, and forgets the clusters that are gone.
 type snapshotSource interface {
 	Snapshot(ctx context.Context, cluster string) (*gpuutilization.Snapshot, gpuutilization.State)
+	Retain(clusters []string)
 }
 
 // StatsSyncer writes, every 60 seconds, the GPU utilization of each cluster's running SaFE
@@ -109,6 +110,8 @@ func (s *StatsSyncer) Start(ctx context.Context) error {
 	}
 }
 
+// syncOnce syncs every cluster, and stops the reader's informers of deleted ones; the reader is
+// shared with the usage collector, which asks only about existing clusters too.
 func (s *StatsSyncer) syncOnce(ctx context.Context) {
 	clusters := &v1.ClusterList{}
 	if err := s.List(ctx, clusters); err != nil {
@@ -116,9 +119,12 @@ func (s *StatsSyncer) syncOnce(ctx context.Context) {
 		klog.ErrorS(err, "[stats-syncer] failed to list clusters")
 		return
 	}
+	names := make([]string, 0, len(clusters.Items))
 	for i := range clusters.Items {
+		names = append(names, clusters.Items[i].Name)
 		s.syncCluster(ctx, clusters.Items[i].Name)
 	}
+	s.snapshots.Retain(names)
 }
 
 func (s *StatsSyncer) syncCluster(ctx context.Context, cluster string) {

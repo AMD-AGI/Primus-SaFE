@@ -89,7 +89,7 @@ func TestTheSourceIsChosenPerCluster(t *testing.T) {
 		"no-objects": {AMD: amdClients(true), Kube: kubefake.NewClientset()},
 		"fresh": {AMD: amdClients(true, workload("w1", now.Add(-time.Minute), window30m), workload("ended", now.Add(-time.Minute), window30m),
 			workload("gone", now.Add(-10*time.Minute), window30m), node("n1", now.Add(-time.Minute))), Kube: kubefake.NewClientset()},
-		"stale": {AMD: amdClients(true, workload("w1", now.Add(-4*time.Minute), window30m)), Kube: kubefake.NewClientset()},
+		"stale": {AMD: amdClients(true, workload("w1", now.Add(-6*time.Minute), window30m)), Kube: kubefake.NewClientset()},
 	}
 	ended := clusters["fresh"].AMD.(*amdfake.Clientset)
 	obj, _ := ended.Tracker().Get(v1.SchemeGroupVersion.WithResource("gpuutilizations"), v1.GPUUtilizationNamespace, "workload-ended")
@@ -132,17 +132,25 @@ func TestTheSourceIsChosenPerCluster(t *testing.T) {
 }
 
 func TestStalenessGoesByTheNewestObject(t *testing.T) {
+	newest := now.Add(-290 * time.Second)
 	clusters := fakeClusters{"c": {AMD: amdClients(true,
-		workload("ended-long-ago", now.Add(-50*time.Minute), window30m), node("n1", now.Add(-170*time.Second))), Kube: kubefake.NewClientset()}}
+		workload("ended-long-ago", now.Add(-50*time.Minute), window30m),
+		workload("tail-of-the-round", newest.Add(-4*time.Minute), window30m),
+		node("n1", newest)), Kube: kubefake.NewClientset()}}
 	r := newTestReader(t, clusters)
 	snapshot, state := r.Snapshot(context.Background(), "c")
-	require.Equal(t, Fresh, state, "one object updated within 3 minutes keeps the cluster fresh")
-	assert.Empty(t, snapshot.Workloads(), "an object not updated for 50 minutes is no longer a running workload")
+	require.Equal(t, Fresh, state, "one object updated within 5 minutes keeps the cluster fresh")
+	assert.Len(t, snapshot.Workloads(), 1, "an object 4 minutes behind the newest is current; one 45 minutes behind is not")
+	assert.Equal(t, v1.GPUUtilizationWorkloadName("tail-of-the-round"), snapshot.Workloads()[0].Name)
 	assert.Len(t, snapshot.Nodes(), 1)
 
 	r.now = func() time.Time { return now.Add(11 * time.Second) }
 	_, state = r.Snapshot(context.Background(), "c")
 	assert.Equal(t, Stale, state)
+
+	r.now = func() time.Time { return newest.Add(AbsentAfter + time.Second) }
+	_, state = r.Snapshot(context.Background(), "c")
+	assert.Equal(t, Absent, state, "objects not updated for an hour are left behind; the old source answers")
 }
 
 func TestTheInformerIsRebuiltWithTheClients(t *testing.T) {
