@@ -9,9 +9,7 @@
   <el-card class="mt-4 safe-card" shadow="never">
     <el-table :data="rows" v-loading="loading" :element-loading-text="$loadingText">
       <el-table-column label="Name" prop="name" min-width="160" />
-      <el-table-column label="Type" width="100">
-        <template #default="{ row }">{{ typeLabel(row.type) }}</template>
-      </el-table-column>
+      <el-table-column label="Type" prop="type" width="100" />
       <el-table-column label="Sends To" min-width="200" show-overflow-tooltip>
         <template #default="{ row }">
           <template v-if="row.type === 'email'">{{ row.recipients?.join(', ') || '-' }}</template>
@@ -81,12 +79,12 @@ import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete, Edit, Plus, Promotion, Refresh } from '@element-plus/icons-vue'
 import { deleteChannel, listChannels, replaceChannel, testChannel } from '@/services/alert'
-import type { ChannelType, NotificationChannel } from '@/services/alert/type'
+import type { NotificationChannel } from '@/services/alert/type'
 import { useUserStore } from '@/stores/user'
 import { formatTimeStr } from '@/utils'
 import ChannelDialog from './Components/ChannelDialog.vue'
 import { confirmDelete } from './confirmDelete'
-import { CHANNEL_TYPES, channelSpecOf } from './notification'
+import { channelSpecOf } from './notification'
 
 const userStore = useUserStore()
 
@@ -100,8 +98,6 @@ const testing = ref('')
 
 const dialogVisible = ref(false)
 const editing = ref<NotificationChannel>()
-
-const typeLabel = (t: ChannelType) => CHANNEL_TYPES.find((c) => c.value === t)?.label ?? t
 
 let seq = 0
 async function load() {
