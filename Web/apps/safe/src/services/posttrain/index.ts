@@ -1,4 +1,5 @@
 import request from '@/services/request'
+import { DATA_PLANE_SILENT_STATUSES } from '@/utils/httpStatus'
 import type {
   PostTrainRunItem,
   PostTrainListParams,
@@ -17,7 +18,9 @@ export function getPostTrainRunDetail(id: string) {
 }
 
 export function getPostTrainRunMetrics(id: string) {
-  return request.get<PostTrainMetricsResp>(`/posttrain/runs/${id}/metrics`)
+  return request.get<PostTrainMetricsResp>(`/posttrain/runs/${id}/metrics`, {
+    silentStatuses: DATA_PLANE_SILENT_STATUSES,
+  })
 }
 
 export function deletePostTrainRun(id: string) {
