@@ -114,12 +114,24 @@ spec:
   - name: fluent-bit
     chart:
       url: oci://registry-1.docker.io/primussafe/fluent-bit
-      version: 0.1.0
+      version: 0.1.1
     dependsOn: [opensearch, fluent-operator, telemetry-gateway]
     values: |
       # Container logs also go to the gateway's log parser, which attributes training logs to workloads.
       telemetryGateway:
         enabled: true
+  # Process exits and fatal signals of pod processes, which fluent-bit ships into process-events-*. Its
+  # ClusterRole and ClusterRoleBinding are named tetragon: a Tetragon installed on the cluster by hand is
+  # removed first.
+  - name: tetragon
+    chart:
+      url: oci://registry-1.docker.io/primussafe/tetragon
+      version: 0.1.0
+    dependsOn: [fluent-bit]
+    values: |
+      # The GPU nodes only, for example; empty is every node.
+      tetragon:
+        nodeSelector: {}
   clusterOverrides:
   # Step 1 on a cluster that still runs Robust: stores only, nothing ingested or collected yet.
   - cluster: cluster-with-robust
@@ -127,6 +139,8 @@ spec:
     - name: fluent-operator
       enabled: false
     - name: fluent-bit
+      enabled: false
+    - name: tetragon
       enabled: false
     - name: kube-state-metrics
       enabled: false

@@ -67,6 +67,12 @@ inputs:
     enabled: true
     journalPath: "/var/log/journal"
 
+  # Tetragon's export file on each node (the tetragon chart), into process-events-YYYY.MM.DD.
+  processEvents:
+    enabled: true
+    path: "/var/log/tetragon/tetragon.log"
+    memBufLimit: "20MB"
+
   systemd:
     enabled: true
     journalPath: "/var/log/journal"
