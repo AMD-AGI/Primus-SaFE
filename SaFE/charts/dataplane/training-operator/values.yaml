@@ -1,0 +1,17 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+image: ghcr.io/kubeflow/training-v1/training-operator
+tag: v1-3f15cb8
+
+# Webhook certificates issued by cert-manager. The webhook caBundle is injected from the CA. The CA
+# keeps its private key on renewal, and renews at least one serving duration before it expires.
+cert:
+  ca:
+    duration: 87600h
+    renewBefore: 8760h
+  serving:
+    duration: 8760h
+    renewBefore: 720h
