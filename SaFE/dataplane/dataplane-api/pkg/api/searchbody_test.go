@@ -77,6 +77,15 @@ func TestCheckSearchBodyAllowsOnlyTheListedQueryTypes(t *testing.T) {
 		`{"aggs":{"a":{"filters":1}}}`:                                     "body.aggs.a.filters must be an object",
 		`{"from":1,"size":9223372036854775807}`:                            "from + size must be between 0 and 10000",
 		`{"from":9223372036854775807,"size":1}`:                            "from + size must be between 0 and 10000",
+		// A sort on a nested field holds a query, at every level of nested, and in nested_filter, its older form.
+		`{"sort":[{"p.n":{"order":"asc","nested":{"path":"p","filter":{"fuzzy":{"p.a":"x"}}}}}]}`:      "body.sort[0].p.n.nested.filter: query type fuzzy is not allowed",
+		`{"sort":{"p.q.n":{"nested":{"path":"p","nested":{"path":"p.q","filter":{"span_term":{}}}}}}}`: "body.sort.p.q.n.nested.nested.filter: query type span_term is not allowed",
+		`{"sort":[{"p.n":{"nested_filter":{"fuzzy":{"p.a":"x"}}}}]}`:                                   "body.sort[0].p.n.nested_filter: query type fuzzy is not allowed",
+		`{"sort":[{"p.n":{"nested":"p"}}]}`:                                                            "body.sort[0].p.n.nested must be an object",
+		// Queries the checks would not see: one encoded in a wrapper, and the sorts and highlights of inner hits.
+		`{"query":{"wrapper":{"query":"eyJtYXRjaF9hbGwiOnt9fQ=="}}}`:                                     "a wrapper query hides its query from the check",
+		`{"sort":[{"p.n":{"nested":{"path":"p","filter":{"wrapper":{"query":"e30="}}}}}]}`:               "a wrapper query hides its query from the check",
+		`{"query":{"nested":{"path":"p","query":{"match_all":{}},"inner_hits":{"sort":[{"x":"asc"}]}}}}`: "inner hits are not allowed",
 	} {
 		_, err := checkSearchBody([]byte(body), 0)
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -103,6 +112,15 @@ func TestCheckSearchBodyAdmitsTheAllowedQueriesAndTurnsOffLeadingWildcards(t *te
 	}
 	if !strings.Contains(string(out), `"query_string":{"allow_leading_wildcard":false,"query":"error AND gpu"}`) {
 		t.Errorf("query_string was not given allow_leading_wildcard false: %s", out)
+	}
+}
+
+// Sorts on plain and nested fields whose filters are allowed queries pass.
+func TestCheckSearchBodyAdmitsSortsWithAllowedNestedFilters(t *testing.T) {
+	body := `{"sort":["_score",{"@timestamp":"desc"},{"p.n":{"order":"asc","nested":{"path":"p","filter":{"term":{"p.a":1}},
+		"nested":{"path":"p.q","filter":{"range":{"p.q.t":{"gte":1}}}}}}},{"p.m":{"nested_filter":{"match":{"p.a":"x"}}}}]}`
+	if _, err := checkSearchBody([]byte(body), 0); err != nil {
+		t.Fatal(err)
 	}
 }
 
