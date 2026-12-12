@@ -205,6 +205,7 @@ func setUpWebhooks(mgr manager.Manager, server webhook.Server) {
 	AddResourceTemplateWebhook(mgr, &server, decoder)
 	AddAddOnTemplateWebhook(mgr, &server, decoder)
 	AddAddonSuiteWebhook(mgr, &server, decoder)
+	AddAlertWebhooks(mgr, &server, decoder)
 	AddAddonWebhook(mgr, &server, decoder)
 	AddOpsJobWebhook(mgr, &server, decoder)
 	AddUserWebhook(mgr, &server, decoder)

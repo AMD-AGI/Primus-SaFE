@@ -19,12 +19,16 @@ type AmdV1Interface interface {
 	AddonsGetter
 	AddonSuitesGetter
 	AddonTemplatesGetter
+	AlertRulesGetter
+	AlertSilencesGetter
 	ClustersGetter
 	FaultsGetter
 	ModelsGetter
 	NodesGetter
 	NodeFlavorsGetter
 	NodeTemplatesGetter
+	NotificationChannelsGetter
+	NotificationTemplatesGetter
 	OpsJobsGetter
 	PoliciesGetter
 	PolicyConfigsGetter
@@ -53,6 +57,14 @@ func (c *AmdV1Client) AddonTemplates(namespace string) AddonTemplateInterface {
 	return newAddonTemplates(c, namespace)
 }
 
+func (c *AmdV1Client) AlertRules() AlertRuleInterface {
+	return newAlertRules(c)
+}
+
+func (c *AmdV1Client) AlertSilences() AlertSilenceInterface {
+	return newAlertSilences(c)
+}
+
 func (c *AmdV1Client) Clusters(namespace string) ClusterInterface {
 	return newClusters(c, namespace)
 }
@@ -75,6 +87,14 @@ func (c *AmdV1Client) NodeFlavors(namespace string) NodeFlavorInterface {
 
 func (c *AmdV1Client) NodeTemplates(namespace string) NodeTemplateInterface {
 	return newNodeTemplates(c, namespace)
+}
+
+func (c *AmdV1Client) NotificationChannels() NotificationChannelInterface {
+	return newNotificationChannels(c)
+}
+
+func (c *AmdV1Client) NotificationTemplates() NotificationTemplateInterface {
+	return newNotificationTemplates(c)
 }
 
 func (c *AmdV1Client) OpsJobs(namespace string) OpsJobInterface {

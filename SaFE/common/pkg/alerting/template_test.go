@@ -1,0 +1,91 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package alerting
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+)
+
+// A json template that prints its variables with | json renders valid JSON from the sample, whose values hold quotes,
+// newlines and non-ASCII characters; one that prints them raw is refused, and the error says where.
+func TestRenderJSONEscapesTheVariables(t *testing.T) {
+	good := `{"type":"AdaptiveCard","body":[{"type":"TextBlock","text":{{ .Title | json }}},` +
+		`{"type":"TextBlock","text":{{ .Message | json }},"color":{{ .SeverityColor | json }}},` +
+		`{"type":"TextBlock","text":{{ index .Labels "node" | json }}}]}`
+	out, err := Render(v1.NotificationTemplateJSON, good, SampleData())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var card struct {
+		Body []struct{ Text, Color string } `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(out), &card); err != nil || len(card.Body) != 3 ||
+		card.Body[0].Text != SampleData().Title || card.Body[1].Text != SampleData().Message ||
+		card.Body[1].Color != "attention" || card.Body[2].Text != "gpu942b" {
+		t.Fatalf("rendered %s: %+v, %v", out, card, err)
+	}
+
+	_, err = Render(v1.NotificationTemplateJSON, `{"text":"{{ .Message }}"}`, SampleData())
+	if err == nil || !strings.Contains(err.Error(), "not valid JSON at line 1, column") {
+		t.Fatalf("a raw variable in a json template: %v", err)
+	}
+	_, err = Render(v1.NotificationTemplateJSON, "{\n\"a\": 1,\n}", SampleData())
+	if err == nil || !strings.Contains(err.Error(), "line 3, column 1") {
+		t.Fatalf("the position of the error: %v", err)
+	}
+}
+
+func TestRenderText(t *testing.T) {
+	out, err := Render(v1.NotificationTemplateText, "{{ .AlertName }} on {{ .NodeName }}: {{ .Missing }}", SampleData())
+	if err == nil || !strings.Contains(err.Error(), "does not render") {
+		t.Fatalf("an unknown field: %q, %v", out, err)
+	}
+	out, err = Render(v1.NotificationTemplateText, `{{ .AlertName }} on {{ index .Labels "nope" }}.`, SampleData())
+	if err != nil || out != "gpu-hang on ." {
+		t.Fatalf("text: %q, %v", out, err)
+	}
+}
+
+func TestRenderRefusesWhatDoesNotParseOrGrowsTooLarge(t *testing.T) {
+	if _, err := Render(v1.NotificationTemplateText, "{{ .AlertName ", SampleData()); err == nil ||
+		!strings.Contains(err.Error(), "does not parse") {
+		t.Errorf("unparsable: %v", err)
+	}
+	huge := `{{ range $i := .Labels }}` + strings.Repeat("x", 100<<10) + `{{ end }}`
+	if _, err := Render(v1.NotificationTemplateText, huge, SampleData()); err == nil ||
+		!strings.Contains(err.Error(), "renders more than") {
+		t.Errorf("too large: %v", err)
+	}
+	out, err := Render(v1.NotificationTemplateText, `{{ json .Labels.gpu }} {{ json .Annotations }}`, SampleData())
+	if err != nil || out != `"3" {"summary":"GPU hang on \"gpu942b\""}` {
+		t.Errorf("json of a label and a map: %q, %v", out, err)
+	}
+}
+
+func TestSeverityColor(t *testing.T) {
+	for _, c := range []struct{ severity, status, want string }{
+		{"critical", "firing", "attention"},
+		{"warning", "firing", "warning"},
+		{"info", "firing", "accent"},
+		{"critical", "resolved", "good"},
+	} {
+		if got := SeverityColor(c.severity, c.status); got != c.want {
+			t.Errorf("SeverityColor(%s, %s) = %s, want %s", c.severity, c.status, got, c.want)
+		}
+	}
+}
+
+func TestPosition(t *testing.T) {
+	for _, c := range []struct{ i, line, col int }{{99, 2, 3}, {-1, 1, 1}, {0, 1, 1}, {3, 2, 1}} {
+		if l, col := position("ab\ncd", c.i); l != c.line || col != c.col {
+			t.Errorf("position(%d) = %d:%d, want %d:%d", c.i, l, col, c.line, c.col)
+		}
+	}
+}

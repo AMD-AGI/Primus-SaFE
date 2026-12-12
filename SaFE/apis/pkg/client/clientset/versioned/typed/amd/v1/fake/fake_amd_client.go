@@ -28,6 +28,14 @@ func (c *FakeAmdV1) AddonTemplates(namespace string) v1.AddonTemplateInterface {
 	return newFakeAddonTemplates(c, namespace)
 }
 
+func (c *FakeAmdV1) AlertRules() v1.AlertRuleInterface {
+	return newFakeAlertRules(c)
+}
+
+func (c *FakeAmdV1) AlertSilences() v1.AlertSilenceInterface {
+	return newFakeAlertSilences(c)
+}
+
 func (c *FakeAmdV1) Clusters(namespace string) v1.ClusterInterface {
 	return newFakeClusters(c, namespace)
 }
@@ -50,6 +58,14 @@ func (c *FakeAmdV1) NodeFlavors(namespace string) v1.NodeFlavorInterface {
 
 func (c *FakeAmdV1) NodeTemplates(namespace string) v1.NodeTemplateInterface {
 	return newFakeNodeTemplates(c, namespace)
+}
+
+func (c *FakeAmdV1) NotificationChannels() v1.NotificationChannelInterface {
+	return newFakeNotificationChannels(c)
+}
+
+func (c *FakeAmdV1) NotificationTemplates() v1.NotificationTemplateInterface {
+	return newFakeNotificationTemplates(c)
 }
 
 func (c *FakeAmdV1) OpsJobs(namespace string) v1.OpsJobInterface {

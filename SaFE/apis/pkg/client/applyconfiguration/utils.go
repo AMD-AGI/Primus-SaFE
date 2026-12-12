@@ -44,6 +44,24 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.AddonTemplateSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AddonTemplateStatus"):
 		return &amdv1.AddonTemplateStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertMatcher"):
+		return &amdv1.AlertMatcherApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertNotification"):
+		return &amdv1.AlertNotificationApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertRule"):
+		return &amdv1.AlertRuleApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertRuleClusterStatus"):
+		return &amdv1.AlertRuleClusterStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertRuleSpec"):
+		return &amdv1.AlertRuleSpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertRuleStatus"):
+		return &amdv1.AlertRuleStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertRuleSubject"):
+		return &amdv1.AlertRuleSubjectApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertSilence"):
+		return &amdv1.AlertSilenceApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertSilenceSpec"):
+		return &amdv1.AlertSilenceSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Cluster"):
 		return &amdv1.ClusterApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("ClusterSpec"):
@@ -64,6 +82,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.CronJobApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("DiskFlavor"):
 		return &amdv1.DiskFlavorApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("EmailChannel"):
+		return &amdv1.EmailChannelApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("ErasureCodedSpec"):
 		return &amdv1.ErasureCodedSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Fault"):
@@ -88,12 +108,16 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.HelmStatusApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("HybridStorageSpec"):
 		return &amdv1.HybridStorageSpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("LogRule"):
+		return &amdv1.LogRuleApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("LowUtilizationPolicy"):
 		return &amdv1.LowUtilizationPolicyApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("LowUtilizationRule"):
 		return &amdv1.LowUtilizationRuleApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("MachineStatus"):
 		return &amdv1.MachineStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("MetricRule"):
+		return &amdv1.MetricRuleApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Model"):
 		return &amdv1.ModelApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("ModelConfig"):
@@ -126,6 +150,14 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.NodeTemplateApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("NodeTemplateSpec"):
 		return &amdv1.NodeTemplateSpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("NotificationChannel"):
+		return &amdv1.NotificationChannelApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("NotificationChannelSpec"):
+		return &amdv1.NotificationChannelSpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("NotificationTemplate"):
+		return &amdv1.NotificationTemplateApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("NotificationTemplateSpec"):
+		return &amdv1.NotificationTemplateSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("OpsJob"):
 		return &amdv1.OpsJobApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("OpsJobSpec"):
@@ -176,6 +208,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.RoleApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("SecretEntity"):
 		return &amdv1.SecretEntityApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("SecretKeyReference"):
+		return &amdv1.SecretKeyReferenceApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Service"):
 		return &amdv1.ServiceApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Storage"):
@@ -208,6 +242,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.SuiteWaitApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("TeamQosScope"):
 		return &amdv1.TeamQosScopeApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("URLChannel"):
+		return &amdv1.URLChannelApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("User"):
 		return &amdv1.UserApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("UserQos"):

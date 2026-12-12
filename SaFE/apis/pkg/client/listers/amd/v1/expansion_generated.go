@@ -26,6 +26,14 @@ type AddonTemplateListerExpansion interface{}
 // AddonTemplateNamespaceLister.
 type AddonTemplateNamespaceListerExpansion interface{}
 
+// AlertRuleListerExpansion allows custom methods to be added to
+// AlertRuleLister.
+type AlertRuleListerExpansion interface{}
+
+// AlertSilenceListerExpansion allows custom methods to be added to
+// AlertSilenceLister.
+type AlertSilenceListerExpansion interface{}
+
 // ClusterListerExpansion allows custom methods to be added to
 // ClusterLister.
 type ClusterListerExpansion interface{}
@@ -73,6 +81,14 @@ type NodeTemplateListerExpansion interface{}
 // NodeTemplateNamespaceListerExpansion allows custom methods to be added to
 // NodeTemplateNamespaceLister.
 type NodeTemplateNamespaceListerExpansion interface{}
+
+// NotificationChannelListerExpansion allows custom methods to be added to
+// NotificationChannelLister.
+type NotificationChannelListerExpansion interface{}
+
+// NotificationTemplateListerExpansion allows custom methods to be added to
+// NotificationTemplateLister.
+type NotificationTemplateListerExpansion interface{}
 
 // OpsJobListerExpansion allows custom methods to be added to
 // OpsJobLister.
