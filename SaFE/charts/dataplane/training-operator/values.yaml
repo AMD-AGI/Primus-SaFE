@@ -1,0 +1,2 @@
+image: ghcr.io/kubeflow/training-v1/training-operator
+tag: v1-3f15cb8
