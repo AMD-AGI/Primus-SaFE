@@ -11,17 +11,34 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
+// PolicyLabelKeys are the labels of a Policy the API reads and writes.
+var PolicyLabelKeys = []string{
+	v1.PolicyTypeLabel, v1.PolicyTierNameLabel, v1.PolicyTierOrderLabel, v1.PolicyTierClusterLabel,
+	v1.PolicyPrivilegeGrantableLabel, v1.PolicyWorkspaceLabel, v1.PolicyUserLabel,
+}
+
+// PolicyAnnotationKeys are the annotations of a Policy the API reads and writes.
+var PolicyAnnotationKeys = []string{v1.PolicyDisplayNameAnnotation, v1.PolicyTierGenerationAnnotation}
+
 // PolicyResponse is one Policy.
 type PolicyResponse struct {
 	Name            string    `json:"name"`
 	ResourceVersion string    `json:"resourceVersion"`
+	Generation      int64     `json:"generation"`
 	CreationTime    time.Time `json:"creationTime"`
 	// Empty means every workload kind.
-	WorkloadKinds []string       `json:"workloadKinds,omitempty"`
-	Rules         v1.PolicyRules `json:"rules"`
+	WorkloadKinds []string            `json:"workloadKinds,omitempty"`
+	Rules         v1.PolicyRules      `json:"rules"`
+	Tier          *v1.PolicyTier      `json:"tier,omitempty"`
+	Privilege     *v1.PolicyPrivilege `json:"privilege,omitempty"`
+	// The labels and annotations of PolicyLabelKeys and PolicyAnnotationKeys the policy has.
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	// The number of places configs bind the policy at. Only set in lists.
+	References *int `json:"references,omitempty"`
 }
 
-// ListPolicyResponse is every Policy.
+// ListPolicyResponse is every Policy that matches the filter.
 type ListPolicyResponse struct {
 	Items []PolicyResponse `json:"items"`
 }
@@ -29,9 +46,19 @@ type ListPolicyResponse struct {
 // PutPolicyRequest writes a whole Policy. ResourceVersion is required to update
 // one that exists and must be empty to create one.
 type PutPolicyRequest struct {
-	ResourceVersion string         `json:"resourceVersion,omitempty"`
-	WorkloadKinds   []string       `json:"workloadKinds,omitempty"`
-	Rules           v1.PolicyRules `json:"rules"`
+	ResourceVersion string              `json:"resourceVersion,omitempty"`
+	WorkloadKinds   []string            `json:"workloadKinds,omitempty"`
+	Rules           v1.PolicyRules      `json:"rules"`
+	Tier            *v1.PolicyTier      `json:"tier,omitempty"`
+	Privilege       *v1.PolicyPrivilege `json:"privilege,omitempty"`
+	// Labels of PolicyLabelKeys. Nil keeps the display labels the policy has. The type and tier name
+	// labels follow the spec and the owner labels are written by the platform, whatever is sent.
+	Labels map[string]string `json:"labels,omitempty"`
+	// Annotations of PolicyAnnotationKeys. Nil keeps the display name the policy has.
+	Annotations map[string]string `json:"annotations,omitempty"`
+	// The number of places configs bind the policy at, as the caller saw it. Required to update a tier
+	// or privilege that is bound; a different count fails with a conflict.
+	ExpectReferences *int `json:"expectReferences,omitempty"`
 }
 
 // NewPolicyResponse copies a Policy into the API response.
@@ -39,10 +66,47 @@ func NewPolicyResponse(p *v1.Policy) PolicyResponse {
 	return PolicyResponse{
 		Name:            p.Name,
 		ResourceVersion: p.ResourceVersion,
+		Generation:      p.Generation,
 		CreationTime:    p.CreationTimestamp.Time,
 		WorkloadKinds:   p.Spec.WorkloadKinds,
 		Rules:           p.Spec.Rules,
+		Tier:            p.Spec.Tier,
+		Privilege:       p.Spec.Privilege,
+		Labels:          pick(p.GetLabels(), PolicyLabelKeys),
+		Annotations:     pick(p.GetAnnotations(), PolicyAnnotationKeys),
 	}
+}
+
+func pick(m map[string]string, keys []string) map[string]string {
+	var out map[string]string
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// PolicyReference is one place a config binds a policy at.
+type PolicyReference struct {
+	Config     string              `json:"config"`
+	TargetKind v1.PolicyTargetKind `json:"targetKind"`
+	TargetName string              `json:"targetName"`
+	Set        string              `json:"set"`
+	// default, team or user.
+	Level string `json:"level"`
+	// The team id or user id; empty for default.
+	Key string `json:"key,omitempty"`
+}
+
+// PolicyReferencesResponse is every place configs bind a policy at.
+type PolicyReferencesResponse struct {
+	Policy     string            `json:"policy"`
+	Count      int               `json:"count"`
+	References []PolicyReference `json:"references"`
 }
 
 // PolicyConfigResponse is one PolicyConfig.
@@ -110,6 +174,9 @@ type EffectivePolicyResponse struct {
 	MaxRuntime     EffectiveMaxRuntime `json:"maxRuntime"`
 	// Absent when no policy sets it.
 	WorkloadMaxNodes *EffectiveWorkloadMaxNodes `json:"workloadMaxNodes,omitempty"`
+	// The resource ceiling of the user's concurrent workloads and the totals of the user's teams.
+	MaxResources EffectiveResources   `json:"maxResources"`
+	TeamTotals   []EffectiveTeamTotal `json:"teamTotals,omitempty"`
 }
 
 // EffectiveWorkloadMaxNodes is the ceiling of the nodes one workload takes and the policy it

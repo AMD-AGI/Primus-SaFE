@@ -100,6 +100,13 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			workspaces.GET("", h.ListWorkspace)
 			workspaces.PUT(fmt.Sprintf("/:%s/teams", common.Name), middleware.Audit("workspace", "teams"), h.UpdateWorkspaceTeams)
 			workspaces.GET(fmt.Sprintf("/:%s/members", common.Name), h.ListWorkspaceMembers)
+			workspaces.GET(fmt.Sprintf("/:%s/member-policies", common.Name), h.ListMemberPolicies)
+			workspaces.POST(fmt.Sprintf("/:%s/member-policies/batch", common.Name),
+				middleware.Audit("workspace", "member-policy"), h.BatchMemberPolicies)
+			workspaces.PUT(fmt.Sprintf("/:%s/members/:%s/policy", common.Name, memberParam),
+				middleware.Audit("workspace", "member-policy"), h.PutMemberPolicy)
+			workspaces.PUT(fmt.Sprintf("/:%s/tiers", common.Name),
+				middleware.Audit("workspace", "tiers"), h.PutWorkspaceTiers)
 			workspaces.PUT(fmt.Sprintf("/:%s/members/:%s/important", common.Name, memberParam),
 				middleware.Audit("workspace", "important-user"), h.SetWorkspaceImportantUser)
 			workspaces.DELETE(fmt.Sprintf("/:%s/members/:%s/important", common.Name, memberParam),
@@ -188,6 +195,7 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 		{
 			policies.GET("", h.ListPolicy)
 			policies.GET(fmt.Sprintf("/:%s", common.Name), h.GetPolicy)
+			policies.GET(fmt.Sprintf("/:%s/references", common.Name), h.GetPolicyReferences)
 			policies.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policy"), h.PutPolicy)
 			policies.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policy"), h.DeletePolicy)
 		}
@@ -201,6 +209,11 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 				middleware.Audit("policyconfig", "bind"), h.BindPolicy)
 			policyConfigs.DELETE(fmt.Sprintf("/:%s/bindings", common.Name),
 				middleware.Audit("policyconfig", "unbind"), h.UnbindPolicy)
+		}
+		policyAudits := authGroup.Group("/policy-audits")
+		{
+			policyAudits.GET("", h.ListPolicyAudit)
+			policyAudits.GET(fmt.Sprintf("/:%s", common.Name), h.GetPolicyAudit)
 		}
 
 		// ==================== Users ====================

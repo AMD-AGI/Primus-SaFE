@@ -65,6 +65,7 @@ func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
 		}
 		seen[kind] = true
 	}
+	errs = append(errs, validateKindSpec(p)...)
 	set := SetRules(&spec.Rules)
 	if len(set) == 0 {
 		errs = append(errs, fmt.Errorf("spec.rules: set at least one rule"))
@@ -183,6 +184,7 @@ func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy, opts Val
 // validateList checks one list of policy names bound at a level of a set.
 func validateList(prefix string, names []string, set Set, level Level, lookup func(string) *v1.Policy) []error {
 	var errs []error
+	var tiers []*v1.Policy
 	seen := map[string]bool{}
 	for i, name := range names {
 		path := fmt.Sprintf("%s[%d]", prefix, i)
@@ -197,13 +199,19 @@ func validateList(prefix string, names []string, set Set, level Level, lookup fu
 			continue
 		}
 		errs = append(errs, PlacementErrors(path, p, set, level)...)
+		if p.IsTier() {
+			tiers = append(tiers, p)
+		}
+	}
+	if err := tierPositionError(prefix, tiers); err != nil {
+		errs = append(errs, err)
 	}
 	return errs
 }
 
 // PlacementErrors reports the rules of a policy that may not be bound at a level of a set.
 func PlacementErrors(path string, p *v1.Policy, set Set, level Level) []error {
-	var errs []error
+	errs := kindPlacementErrors(path, p, set, level)
 	for _, rule := range SetRules(&p.Spec.Rules) {
 		if !rule.Allows(set, level) {
 			errs = append(errs, fmt.Errorf("%s: Policy %s sets %s, which may not be bound at %s in %s",

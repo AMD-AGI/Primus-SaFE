@@ -22,21 +22,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 )
 
-// policyOptions selects what Policies and configs may use in this release.
-var policyOptions = commonpolicy.ValidateOptions{}
-
-// currentPolicyOptions is policyOptions with the switches of the config.
-func currentPolicyOptions() commonpolicy.ValidateOptions {
-	opts := policyOptions
-	opts.MaxRuntime = opts.MaxRuntime || commonconfig.IsWorkloadPolicyMaxRuntimeEnable()
-	return opts
-}
+// policyOptions selects what Policies and configs may use in this release. Every rule and level is
+// accepted, maxRuntime included, so the Qos can be migrated before workload.policy_quota_enable reads
+// the policies; the switches decide what is read, not what is admitted.
+var policyOptions = commonpolicy.ValidateOptions{PhaseB: true}
 
 // AddPolicyWebhook registers the Policy and PolicyConfig webhooks.
 func AddPolicyWebhook(mgr ctrlruntime.Manager, server *webhook.Server, decoder admission.Decoder) {
@@ -85,7 +80,10 @@ func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) adm
 				break
 			}
 		}
-		err = v.validate(ctx, p, old)
+		if err = validatePersonalWriter(p, old, req.UserInfo.Username); err != nil {
+			break
+		}
+		err = v.validate(ctx, p)
 	case admissionv1.Delete:
 		if err = v.decoder.DecodeRaw(req.OldObject, p); err != nil {
 			break
@@ -98,21 +96,17 @@ func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) adm
 	return admission.Allowed("")
 }
 
-// validate checks a new or updated policy. A policy that already set maxRuntime may keep it
-// after workload.policy_max_runtime_enable is turned off, so it stays editable on a rollback.
-func (v *PolicyValidator) validate(ctx context.Context, p, old *v1.Policy) error {
-	opts := currentPolicyOptions()
-	if old != nil && old.Spec.Rules.MaxRuntime != nil {
-		opts.MaxRuntime = true
-	}
-	if errs := commonpolicy.ValidatePolicy(p, opts); len(errs) > 0 {
+// validate checks a new or updated policy.
+func (v *PolicyValidator) validate(ctx context.Context, p *v1.Policy) error {
+	errs := commonpolicy.ValidatePolicy(p, policyOptions)
+	errs = append(errs, commonpolicy.LabelErrors(p)...)
+	if len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
 	}
 	referrers, err := v.referrers(ctx, p.Name)
 	if err != nil {
 		return err
 	}
-	var errs []error
 	for i := range referrers {
 		for _, place := range commonpolicy.Placements(&referrers[i], p.Name) {
 			errs = append(errs, commonpolicy.PlacementErrors(
@@ -120,10 +114,57 @@ func (v *PolicyValidator) validate(ctx context.Context, p, old *v1.Policy) error
 				p, place.Set, place.Level)...)
 		}
 	}
+	if p.IsTier() {
+		tierErrs, err := v.validateTier(ctx, p, referrers)
+		if err != nil {
+			return err
+		}
+		errs = append(errs, tierErrs...)
+	}
 	if len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
 	}
 	return nil
+}
+
+// validateTier checks that a shared tier's name is not taken by another tier offered in the same
+// cluster, and that no position binding the tier holds another tier.
+func (v *PolicyValidator) validateTier(ctx context.Context, p *v1.Policy, referrers []v1.PolicyConfig) ([]error, error) {
+	list := &v1.PolicyList{}
+	if err := liveReader(v.apiReader, v.Client).List(ctx, list); err != nil {
+		return nil, err
+	}
+	policies := make(map[string]*v1.Policy, len(list.Items)+1)
+	var errs []error
+	for i := range list.Items {
+		other := &list.Items[i]
+		policies[other.Name] = other
+		if commonpolicy.TierNameClash(p, other) {
+			errs = append(errs, fmt.Errorf("spec.tier.name: %s is already the name of tier %s in the same cluster",
+				p.Spec.Tier.Name, other.Name))
+		}
+	}
+	policies[p.Name] = p
+	lookup := func(name string) *v1.Policy { return policies[name] }
+	for i := range referrers {
+		for _, err := range commonpolicy.TierPositionErrors(&referrers[i], lookup) {
+			errs = append(errs, fmt.Errorf("PolicyConfig %s %v", referrers[i].Name, err))
+		}
+	}
+	return errs, nil
+}
+
+// platformUserPrefix is the user name prefix of the service accounts of the platform's namespace,
+// which the apiserver runs as.
+const platformUserPrefix = "system:serviceaccount:" + common.PrimusSafeNamespace + ":"
+
+// validatePersonalWriter refuses a personal policy written by anyone but the platform, and so an
+// update that makes a personal policy an ordinary one.
+func validatePersonalWriter(p, old *v1.Policy, username string) error {
+	if (!p.IsPersonal() && (old == nil || !old.IsPersonal())) || strings.HasPrefix(username, platformUserPrefix) {
+		return nil
+	}
+	return commonerrors.NewForbidden(fmt.Sprintf("Policy %s: personal policies are written by the platform only", p.Name))
 }
 
 // validateDelete rejects deleting a policy that a config still binds.
@@ -290,7 +331,7 @@ func (v *PolicyConfigValidator) validate(ctx context.Context, c *v1.PolicyConfig
 		}
 		return p
 	}
-	errs := commonpolicy.ValidateConfig(c, lookup, currentPolicyOptions())
+	errs := commonpolicy.ValidateConfig(c, lookup, policyOptions)
 	if getErr != nil {
 		return getErr
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
 
@@ -89,18 +90,35 @@ func (h *Handler) GetEffectivePolicy(c *gin.Context) {
 }
 
 func (h *Handler) listPolicy(c *gin.Context) (interface{}, error) {
-	if err := h.requireSystemAdminRead(c); err != nil {
+	filter, err := parsePolicyListFilter(c)
+	if err != nil {
 		return nil, err
 	}
+	if err = h.requireSystemAdminRead(c); err != nil && !h.grantableReader(c, filter) {
+		return nil, err
+	}
+	ctx := c.Request.Context()
 	list := &v1.PolicyList{}
-	if err := h.List(c.Request.Context(), list); err != nil {
+	if err = h.List(ctx, list); err != nil {
 		return nil, err
 	}
+	configs := &v1.PolicyConfigList{}
+	if err = h.List(ctx, configs); err != nil {
+		return nil, err
+	}
+	counts := referenceCounts(configs.Items)
 	items := make([]view.PolicyResponse, 0, len(list.Items))
 	for i := range list.Items {
-		items = append(items, view.NewPolicyResponse(&list.Items[i]))
+		p := &list.Items[i]
+		if !filter.matches(p) {
+			continue
+		}
+		item := view.NewPolicyResponse(p)
+		refs := counts[p.Name]
+		item.References = &refs
+		items = append(items, item)
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+	sortPolicies(items)
 	return &view.ListPolicyResponse{Items: items}, nil
 }
 
@@ -143,16 +161,52 @@ func (h *Handler) putPolicy(c *gin.Context) (interface{}, error) {
 	if _, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
 		return nil, err
 	}
+	if req.Tier != nil && req.Tier.Personal {
+		return nil, commonerrors.NewBadRequest("tier.personal: personal policies are written by the platform only")
+	}
+	ctx := c.Request.Context()
+	existing, err := h.findPolicy(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if existing.IsPersonal() {
+		return nil, commonerrors.NewBadRequest(fmt.Sprintf("Policy %s is a personal policy, written by the platform only", name))
+	}
 	p := &v1.Policy{
 		ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: req.ResourceVersion},
-		Spec:       v1.PolicySpec{WorkloadKinds: req.WorkloadKinds, Rules: req.Rules},
+		Spec: v1.PolicySpec{WorkloadKinds: req.WorkloadKinds, Rules: req.Rules,
+			Tier: req.Tier, Privilege: req.Privilege},
 	}
-	if err := h.putObject(c.Request.Context(), p, &v1.Policy{}, func(existing client.Object) {
+	labels, annotations, err := policyMeta(existing, p, req)
+	if err != nil {
+		return nil, err
+	}
+	refs := 0
+	if existing != nil && req.ResourceVersion != "" {
+		if refs, err = h.checkExpectReferences(ctx, existing, p, req.ExpectReferences); err != nil {
+			return nil, err
+		}
+	}
+	p.Labels, p.Annotations = labels, annotations
+	var before *policyAuditValue
+	if err = h.putObject(ctx, p, &v1.Policy{}, func(existing client.Object) {
+		before = newPolicyAuditValue(existing.(*v1.Policy).DeepCopy())
 		p.ObjectMeta = existing.(*v1.Policy).ObjectMeta
 		p.ResourceVersion = req.ResourceVersion
+		p.Labels, p.Annotations = labels, annotations
 	}); err != nil {
 		return nil, err
 	}
+	kind, action, update, _ := policyAuditActions(p)
+	entry := policyAuditEntry{kind: kind, name: name, before: before, after: newPolicyAuditValue(p)}
+	if before != nil {
+		action = update
+		if kind != auditKindPolicy {
+			entry.summary = fmt.Sprintf("references: %d", refs)
+		}
+	}
+	entry.action = action
+	h.recordPolicyAudit(c, entry)
 	return view.NewPolicyResponse(p), nil
 }
 
@@ -164,7 +218,24 @@ func (h *Handler) deletePolicy(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	return nil, h.Delete(c.Request.Context(), p)
+	if err = h.Delete(c.Request.Context(), p); err != nil {
+		return nil, err
+	}
+	kind, _, _, action := policyAuditActions(p)
+	h.recordPolicyAudit(c, policyAuditEntry{action: action, kind: kind, name: p.Name, before: newPolicyAuditValue(p)})
+	return nil, nil
+}
+
+// policyAuditValue is what an audit records of a policy: the spec and the labels and annotations,
+// which hold the tier order, the cluster a tier is offered in and who may grant a privilege.
+type policyAuditValue struct {
+	v1.PolicySpec
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+}
+
+func newPolicyAuditValue(p *v1.Policy) *policyAuditValue {
+	return &policyAuditValue{PolicySpec: p.Spec, Labels: p.Labels, Annotations: p.Annotations}
 }
 
 func (h *Handler) listPolicyConfig(c *gin.Context) (interface{}, error) {
@@ -235,12 +306,21 @@ func (h *Handler) putPolicyConfig(c *gin.Context) (interface{}, error) {
 		ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: req.ResourceVersion},
 		Spec:       v1.PolicyConfigSpec{Target: req.Target, AllOf: req.AllOf, OneOf: req.OneOf},
 	}
+	var before *v1.PolicyConfigSpec
 	if err := h.putObject(c.Request.Context(), cfg, &v1.PolicyConfig{}, func(existing client.Object) {
+		before = existing.(*v1.PolicyConfig).Spec.DeepCopy()
 		cfg.ObjectMeta = existing.(*v1.PolicyConfig).ObjectMeta
 		cfg.ResourceVersion = req.ResourceVersion
 	}); err != nil {
 		return nil, err
 	}
+	action := auditCreatePolicyConfig
+	if before != nil {
+		action = auditUpdatePolicyConfig
+	}
+	cluster, workspace := configAuditScope(cfg.Spec.Target)
+	h.recordPolicyAudit(c, policyAuditEntry{action: action, kind: auditKindPolicyConfig, name: name,
+		cluster: cluster, workspace: workspace, before: before, after: cfg.Spec})
 	return view.NewPolicyConfigResponse(cfg), nil
 }
 
@@ -252,7 +332,13 @@ func (h *Handler) deletePolicyConfig(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	return nil, h.Delete(c.Request.Context(), cfg)
+	if err = h.Delete(c.Request.Context(), cfg); err != nil {
+		return nil, err
+	}
+	cluster, workspace := configAuditScope(cfg.Spec.Target)
+	h.recordPolicyAudit(c, policyAuditEntry{action: auditDeletePolicyConfig, kind: auditKindPolicyConfig,
+		name: cfg.Name, cluster: cluster, workspace: workspace, before: cfg.Spec})
+	return nil, nil
 }
 
 // putObject creates obj when it does not exist, with no resourceVersion, or replaces the spec
@@ -289,13 +375,15 @@ func (h *Handler) changeBinding(c *gin.Context, bind bool) (interface{}, error) 
 	ctx := c.Request.Context()
 	name := c.GetString(common.Name)
 	var cfg *v1.PolicyConfig
+	var before *v1.PolicyConfigSpec
+	changed := false
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var err error
 		if cfg, err = h.getPolicyConfigObject(ctx, name); err != nil {
 			return err
 		}
-		changed, err := changePolicyBinding(cfg, req, bind)
-		if err != nil || !changed {
+		before = cfg.Spec.DeepCopy()
+		if changed, err = changePolicyBinding(cfg, req, bind); err != nil || !changed {
 			return err
 		}
 		return h.Update(ctx, cfg)
@@ -303,7 +391,32 @@ func (h *Handler) changeBinding(c *gin.Context, bind bool) (interface{}, error) 
 	if err != nil {
 		return nil, err
 	}
+	if changed {
+		h.recordPolicyAudit(c, bindingAuditEntry(cfg, before, req, bind))
+	}
 	return view.NewPolicyConfigResponse(cfg), nil
+}
+
+// bindingAuditEntry describes binding or unbinding one policy in a config.
+func bindingAuditEntry(cfg *v1.PolicyConfig, before *v1.PolicyConfigSpec,
+	req *view.PolicyBindingRequest, bind bool) policyAuditEntry {
+	cluster, workspace := configAuditScope(cfg.Spec.Target)
+	e := policyAuditEntry{action: auditUnbindPolicy, kind: auditKindPolicyConfig, name: cfg.Name,
+		cluster: cluster, workspace: workspace, before: before, after: cfg.Spec}
+	verb, place := "unbind", fmt.Sprintf("%s.%s", req.Set, req.Level)
+	if bind {
+		e.action, verb = auditBindPolicy, "bind"
+	}
+	switch commonpolicy.Level(req.Level) {
+	case commonpolicy.LevelTeam:
+		e.team = req.Key
+		place += "[" + req.Key + "]"
+	case commonpolicy.LevelUser:
+		e.subjects = []string{req.Key}
+		place += "[" + req.Key + "]"
+	}
+	e.summary = fmt.Sprintf("%s Policy %s at %s", verb, req.Policy, place)
+	return e
 }
 
 // changePolicyBinding binds or unbinds a policy at one place of a config and reports whether
@@ -396,12 +509,16 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	teams, err := commonpolicy.UserTeams(ctx, h.Client, userId)
+	if err != nil {
+		return nil, err
+	}
 	resp := &view.EffectivePolicyResponse{
 		Workspace:    ws.Name,
 		Cluster:      ws.Spec.Cluster,
 		WorkloadKind: kind,
 		User:         userId,
-		Teams:        []string{},
+		Teams:        append([]string{}, teams...),
 		Config:       view.EffectiveConfig{Name: e.ConfigName(), Source: string(e.Source)},
 		Matched:      []view.MatchedPolicy{},
 		Missing:      e.Missing,
@@ -410,11 +527,11 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 			OneOf: []view.LowUtilPolicyValue{},
 		},
 	}
-	allOf, oneOf := e.Matched(userId, nil, kind)
+	allOf, oneOf := e.Matched(userId, teams, kind)
 	for _, b := range append(allOf, oneOf...) {
 		resp.Matched = append(resp.Matched, view.MatchedPolicy{Policy: b.Name(), Set: string(b.Set), Level: b.LevelName()})
 	}
-	if set := e.LowUtilization(userId, nil, kind); set != nil {
+	if set := e.LowUtilization(userId, teams, kind); set != nil {
 		for _, b := range set.AllOf {
 			resp.LowUtilization.AllOf = append(resp.LowUtilization.AllOf, lowUtilValue(b))
 		}
@@ -423,11 +540,14 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 		}
 	}
 	resp.LowUtilization.Exempt = h.lowUtilExempt(ctx, userId, ws.Name)
-	if value, b := e.IdleTime(userId, nil, kind); b != nil {
+	if value, b := e.IdleTime(userId, teams, kind); b != nil {
 		resp.IdleTime = view.EffectiveIdleTime{Value: value, Policy: b.Name()}
 	}
-	if nodes, b := e.WorkloadMaxNodes(userId, nil, kind); b != nil {
+	if nodes, b := e.WorkloadMaxNodes(userId, teams, kind); b != nil {
 		resp.WorkloadMaxNodes = &view.EffectiveWorkloadMaxNodes{Nodes: nodes, Policy: b.Name()}
+	}
+	if resp.MaxResources, resp.TeamTotals, err = effectiveResources(ctx, h.Client, e, userId, teams, ws.Name, kind); err != nil {
+		return nil, err
 	}
 	seconds, b, err := commonpolicy.RuntimeCeiling(ctx, h.Client, userId, ws.Name, kind)
 	if err != nil {
@@ -440,6 +560,32 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 		resp.MaxRuntime = view.EffectiveMaxRuntime{Seconds: seconds, Source: view.MaxRuntimeFromQos}
 	}
 	return resp, nil
+}
+
+// effectiveResources returns the resource ceiling of a user and the totals of the user's teams: from
+// the policies when they decide the workspace's quotas, else from the Qos.
+func effectiveResources(ctx context.Context, c client.Reader, e *commonpolicy.Effective, userId string, teams []string,
+	workspace, kind string) (view.EffectiveResources, []view.EffectiveTeamTotal, error) {
+	var out view.EffectiveResources
+	var totals []view.EffectiveTeamTotal
+	if commonpolicy.QuotaFromPolicies(e) {
+		own := e.MaxResources(userId, teams)
+		out = view.EffectiveResources{CPU: own.CPU, Memory: own.Memory, GPU: own.GPU, CPUPolicy: boundName(own.CPUBy),
+			MemoryPolicy: boundName(own.MemoryBy), GPUPolicy: boundName(own.GPUBy), Source: view.MaxRuntimeFromPolicy}
+		for _, t := range e.TeamTotals(userId, teams, own) {
+			totals = append(totals, view.EffectiveTeamTotal{Team: t.Team, CPU: t.CPU, Memory: t.Memory, GPU: t.GPU})
+		}
+		return out, totals, nil
+	}
+	limits, teamLimits, err := qos.OwnCeilings(ctx, c, userId, workspace, string(commonpolicy.ScopeOfKind(kind)))
+	if err != nil {
+		return out, nil, err
+	}
+	out = view.EffectiveResources{CPU: limits.CPU, Memory: limits.Memory, GPU: limits.GPU, Source: view.MaxRuntimeFromQos}
+	for _, t := range teamLimits {
+		totals = append(totals, view.EffectiveTeamTotal{Team: t.Team, CPU: t.CPU, Memory: t.Memory, GPU: t.GPU})
+	}
+	return out, totals, nil
 }
 
 func lowUtilValue(b commonpolicy.Bound) view.LowUtilPolicyValue {

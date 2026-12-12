@@ -62,6 +62,13 @@ var (
 		Name: "safe_apiserver_workspace_policy_conflicts_total",
 		Help: "Total workspace policy field updates refused with a conflict because the PolicyConfig cannot express them.",
 	})
+
+	// PolicyAuditWriteFailuresTotal counts policy audits that could not be stored after the change
+	// they record was written.
+	PolicyAuditWriteFailuresTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "safe_apiserver_policy_audit_write_failures_total",
+		Help: "Total policy audits that could not be stored after the change they record was written.",
+	})
 )
 
 func init() {
@@ -73,6 +80,7 @@ func init() {
 		StreamConnectionsActive,
 		DependencyDuration,
 		WorkspacePolicyConflictsTotal,
+		PolicyAuditWriteFailuresTotal,
 	)
 }
 

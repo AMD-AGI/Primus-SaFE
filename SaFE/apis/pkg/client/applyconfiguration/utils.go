@@ -144,6 +144,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.PolicyConfigApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("PolicyConfigSpec"):
 		return &amdv1.PolicyConfigSpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("PolicyPrivilege"):
+		return &amdv1.PolicyPrivilegeApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("PolicyRule"):
 		return &amdv1.PolicyRuleApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("PolicyRules"):
@@ -152,6 +154,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.PolicySpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("PolicyTarget"):
 		return &amdv1.PolicyTargetApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("PolicyTier"):
+		return &amdv1.PolicyTierApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Qos"):
 		return &amdv1.QosApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("QosSpec"):
