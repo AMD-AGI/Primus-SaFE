@@ -229,6 +229,7 @@ import {
   Moon,
   Tickets,
   DocumentChecked,
+  Coin,
 } from '@element-plus/icons-vue'
 
 import { toggleDark } from '@/composables'
@@ -546,6 +547,12 @@ watchEffect(() => {
       name: 'Clusters',
       dataTour: 'menu-clusters',
       icon: menuIcons.cluster,
+      canAccess: hasManagerAccess.value, // Admin only
+    },
+    {
+      index: '/storage',
+      name: 'Storage',
+      elIcon: Coin,
       canAccess: hasManagerAccess.value, // Admin only
     },
     {

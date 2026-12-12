@@ -209,6 +209,27 @@ webhooks:
     service:
       name: {{ .Release.Name }}-webhooks
       namespace: {{ .Release.Namespace }}
+      path: /mutate-amd-primus-safe-v1-storagecluster
+  failurePolicy: Fail
+  name: mstoragecluster.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - storageclusters
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
       path: /mutate-amd-primus-safe-v1-user
   failurePolicy: Fail
   name: muser.kb.io
@@ -527,6 +548,27 @@ webhooks:
     - UPDATE
     resources:
     - roles
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
+      path: /validate-amd-primus-safe-v1-storagecluster
+  failurePolicy: Fail
+  name: vstoragecluster.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - storageclusters
   sideEffects: None
 - admissionReviewVersions:
   - v1

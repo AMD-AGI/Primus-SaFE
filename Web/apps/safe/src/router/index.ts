@@ -302,6 +302,19 @@ const router = createRouter({
           meta: { requiresSystemAdmin: true },
         },
         {
+          path: '/storage',
+          name: 'Storage',
+          component: () => import('../pages/Storage/index.vue'),
+          meta: { requiresSystemAdmin: true },
+        },
+        {
+          path: '/storage/:id',
+          name: 'storageDetail',
+          component: () => import('../pages/Storage/StorageDetail.vue'),
+          props: (route) => ({ id: route.params.id }),
+          meta: { requiresSystemAdmin: true },
+        },
+        {
           path: '/secrets',
           name: 'secrets',
           component: () => import('../pages/Secrets/index.vue'),
