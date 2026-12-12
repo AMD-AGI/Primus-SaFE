@@ -13,6 +13,10 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   isCA: true
+  duration: {{ .Values.cert.ca.duration }}
+  renewBefore: {{ .Values.cert.ca.renewBefore }}
+  privateKey:
+    rotationPolicy: Never
   commonName: primus-safe-ca
   subject:
     organizations:
@@ -40,6 +44,8 @@ metadata:
 spec:
   secretName: {{ .Release.Name }}-cert
   isCA: false
+  duration: {{ .Values.cert.serving.duration }}
+  renewBefore: {{ .Values.cert.serving.renewBefore }}
   dnsNames:
     - {{ .Release.Name }}
     - {{ .Release.Name }}.{{ .Release.Namespace }}
