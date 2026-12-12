@@ -291,6 +291,17 @@ func TestLowUtilizationOfSeveralTeams(t *testing.T) {
 	require.Len(t, set.AllOf, 1)
 	require.Len(t, set.OneOf, 1)
 	assert.ElementsMatch(t, []string{"a20", "b5"}, []string{set.AllOf[0].Name(), set.OneOf[0].Name()})
+
+	// The one in allOf acts on an idle workload: in dry run before enforced, then the longer notice,
+	// whatever the team names.
+	e.Policies["b5"].Spec.Rules.LowUtilization.DryRun = true
+	set = e.LowUtilization("bob", []string{"t1", "t2"}, common.PytorchJobKind)
+	assert.Equal(t, "b5", set.AllOf[0].Name())
+	e.Policies["b5"].Spec.Rules.LowUtilization.DryRun = false
+	e.Policies["a20"].Spec.Rules.LowUtilization.NotifyBefore = "2h"
+	e.Policies["b5"].Spec.Rules.LowUtilization.NotifyBefore = "4h"
+	set = e.LowUtilization("bob", []string{"t1", "t2"}, common.PytorchJobKind)
+	assert.Equal(t, "b5", set.AllOf[0].Name())
 	assert.Nil(t, e.LowUtilization("carol", []string{"t1", "t3"}, common.PytorchJobKind))
 	set = e.LowUtilization("alice", nil, common.PytorchJobKind)
 	require.NotNil(t, set)

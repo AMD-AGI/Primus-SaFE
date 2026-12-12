@@ -24,7 +24,8 @@ import (
 //
 // Low utilization checks of several teams cannot be ordered in general: when none of them is
 // disabled, one stays in allOf and the others go to oneOf, so a workload is idle only when every
-// team's tier finds it idle.
+// team's tier finds it idle. The one in allOf decides what happens to an idle workload, so it is the
+// one that acts last: in dry run before enforced, then the longer notice.
 func (e *Effective) RuleBounds(user string, teams []string, kind, rule string) (allOf, oneOf []Bound) {
 	matchedAllOf, matchedOneOf := e.Matched(user, teams, kind)
 	matchedAllOf, matchedOneOf = WithRule(matchedAllOf, rule, kind), WithRule(matchedOneOf, rule, kind)
@@ -103,7 +104,14 @@ func moreGenerous(a, b *v1.PolicyRules, rule string) bool {
 		db, errB := time.ParseDuration(b.IdleTime)
 		return compareNoLimit(a.IdleTime == v1.NoLimitStr, b.IdleTime == v1.NoLimitStr, errA == nil && (errB != nil || da > db))
 	case RuleLowUtilization:
-		return a.LowUtilization.Disabled && !b.LowUtilization.Disabled
+		la, lb := a.LowUtilization, b.LowUtilization
+		switch {
+		case la.Disabled != lb.Disabled:
+			return la.Disabled
+		case la.DryRun != lb.DryRun:
+			return la.DryRun
+		}
+		return noticeOf(la) > noticeOf(lb)
 	case RuleMaxResources:
 		for _, dim := range resourceDims {
 			va, vb := dim(a.MaxResources), dim(b.MaxResources)
@@ -113,6 +121,15 @@ func moreGenerous(a, b *v1.PolicyRules, rule string) bool {
 		}
 	}
 	return false
+}
+
+// noticeOf returns the notice a low utilization policy gives before stopping a workload, 0 for none.
+func noticeOf(p *v1.LowUtilizationPolicy) time.Duration {
+	d, err := time.ParseDuration(p.NotifyBefore)
+	if err != nil || d < 0 {
+		return 0
+	}
+	return d
 }
 
 // compareNoLimit decides between two values where either may be no limit, falling back to greater.

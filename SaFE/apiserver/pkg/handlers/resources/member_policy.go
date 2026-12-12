@@ -19,7 +19,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
@@ -565,9 +567,11 @@ func (h *Handler) batchMemberPolicies(c *gin.Context) (interface{}, error) {
 
 // memberAuditValue is what an audit records of a member's policies.
 type memberAuditValue struct {
-	Tier       string               `json:"tier,omitempty"`
-	Personal   *view.MemberPersonal `json:"personal,omitempty"`
-	Privileges []string             `json:"privileges,omitempty"`
+	Tier     string               `json:"tier,omitempty"`
+	Personal *view.MemberPersonal `json:"personal,omitempty"`
+	// The personal values count against the team totals, see PolicyTeamCountedAnnotation.
+	TeamCounted bool     `json:"teamCounted,omitempty"`
+	Privileges  []string `json:"privileges,omitempty"`
 }
 
 // setMemberPolicy applies a change to what the workspace config binds for a member at oneOf.users:
@@ -604,8 +608,9 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 			s.config.Name))
 	}
 	current := s.bindings(member)
+	counted := slices.ContainsFunc(current.personal, func(name string) bool { return teamCounted(s.policies[name]) })
 	before := memberAuditValue{Tier: s.tierName(current.tier), Personal: s.personalOf(current.personal),
-		Privileges: current.privileges}
+		TeamCounted: counted, Privileges: current.privileges}
 
 	var err error
 	next := current
@@ -622,19 +627,18 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 			return nil, err
 		}
 	}
-	// Personal values a workspace manager sets stay within the workspace's hard limits and still
-	// count against the team totals; values kept from before keep how they count.
+	// Personal values a workspace manager sets stay within the hard limits and still count against
+	// the team totals; values kept from before, sent again or not, keep how they count.
 	personal := before.Personal
-	counted := slices.ContainsFunc(current.personal, func(name string) bool {
-		return v1.GetAnnotation(s.policies[name], v1.PolicyTeamCountedAnnotation) == v1.TrueStr
-	})
 	if change.Personal != nil {
 		if personal, err = normalizePersonal(change.Personal); err != nil {
 			return nil, err
 		}
-		if counted = !writer.systemAdmin; counted {
-			if err = s.checkHardLimits(personal); err != nil {
-				return nil, err
+		if !equality.Semantic.DeepEqual(personal, before.Personal) {
+			if counted = !writer.systemAdmin; counted {
+				if err = s.checkHardLimits(personal, commonpolicy.TeamsOf(target)); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -686,7 +690,7 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 	undo := func() {
 		h.undoPersonalPolicies(ctx, s, written)
 		if retier {
-			if err := h.writeMemberBindings(ctx, s, member, current.names()); err != nil {
+			if err := h.restoreMemberBindings(ctx, s, member, current.names()); err != nil {
 				klog.ErrorS(err, "failed to restore a member's bindings", "workspace", ws.Name, "member", member)
 			}
 		}
@@ -720,7 +724,8 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 		delete(s.policies, name)
 	}
 
-	after := memberAuditValue{Tier: s.tierName(next.tier), Personal: s.personalOf(next.personal), Privileges: next.privileges}
+	after := memberAuditValue{Tier: s.tierName(next.tier), Personal: s.personalOf(next.personal),
+		TeamCounted: counted && len(next.personal) > 0, Privileges: next.privileges}
 	if !equality.Semantic.DeepEqual(before, after) {
 		h.recordPolicyAudit(c, policyAuditEntry{action: auditSetMemberPolicy, kind: auditKindMember,
 			name: ws.Name + "/" + member, cluster: ws.Spec.Cluster, workspace: ws.Name,
@@ -889,15 +894,21 @@ func teamCounted(p *v1.Policy) bool {
 	return v1.GetAnnotation(p, v1.PolicyTeamCountedAnnotation) == v1.TrueStr
 }
 
-// checkHardLimits refuses personal values above the workspace's hard limits: the policies bound at
-// allOf.default that are not tiers. No limit, -1, is above any limit.
-func (s *memberPolicyState) checkHardLimits(personal *view.MemberPersonal) error {
-	if personal == nil || s.config.Spec.AllOf == nil {
+// checkHardLimits refuses personal values above the hard limits of a member in the given teams: the
+// policies bound at allOf.default and at allOf.teams of those teams that are not tiers. No limit,
+// -1, is above any limit.
+func (s *memberPolicyState) checkHardLimits(personal *view.MemberPersonal, teams []string) error {
+	allOf := s.config.Spec.AllOf
+	if personal == nil || allOf == nil {
 		return nil
 	}
+	names := slices.Clone(allOf.Default)
+	for _, team := range teams {
+		names = append(names, allOf.Teams[team]...)
+	}
 	var hard []*v1.Policy
-	for _, name := range s.config.Spec.AllOf.Default {
-		if p := s.policies[name]; p != nil && !p.IsTier() {
+	for _, name := range names {
+		if p := s.policies[name]; p != nil && !p.IsTier() && !slices.Contains(hard, p) {
 			hard = append(hard, p)
 		}
 	}
@@ -1001,7 +1012,8 @@ func (h *Handler) undoPersonalPolicies(ctx context.Context, s *memberPolicyState
 		}
 		var err error
 		if old.ResourceVersion == "" {
-			if err = h.Delete(ctx, cur); err == nil || apierrors.IsNotFound(err) {
+			version := cur.ResourceVersion
+			if err = h.Delete(ctx, cur, client.Preconditions{ResourceVersion: &version}); err == nil || apierrors.IsNotFound(err) {
 				delete(s.policies, old.Name)
 				err = nil
 			}
@@ -1049,6 +1061,33 @@ func (h *Handler) storeConfig(ctx context.Context, s *memberPolicyState, cfg *v1
 // config when it has none. A config changed meanwhile is a conflict.
 func (h *Handler) writeMemberBindings(ctx context.Context, s *memberPolicyState, member string, names []string) error {
 	cfg := s.config.DeepCopy()
+	setMemberEntry(cfg, member, names)
+	if s.exists && equality.Semantic.DeepEqual(cfg.Spec, s.config.Spec) {
+		return nil
+	}
+	return h.storeConfig(ctx, s, cfg)
+}
+
+// restoreMemberBindings sets a member's entry at oneOf.users back to names on the config as stored
+// now, retrying on conflicts, so a concurrent change of other entries does not leave the member
+// without their policies.
+func (h *Handler) restoreMemberBindings(ctx context.Context, s *memberPolicyState, member string, names []string) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cfg := &v1.PolicyConfig{}
+		if err := h.Get(ctx, client.ObjectKey{Name: s.config.Name}, cfg); err != nil {
+			return err
+		}
+		setMemberEntry(cfg, member, names)
+		if err := h.Update(ctx, cfg); err != nil {
+			return err
+		}
+		s.config, s.exists = cfg, true
+		return nil
+	})
+}
+
+// setMemberEntry sets the names bound for a member at oneOf.users, dropping empty bindings.
+func setMemberEntry(cfg *v1.PolicyConfig, member string, names []string) {
 	if cfg.Spec.OneOf == nil {
 		cfg.Spec.OneOf = &v1.PolicyBindings{}
 	}
@@ -1066,8 +1105,4 @@ func (h *Handler) writeMemberBindings(ctx context.Context, s *memberPolicyState,
 	if len(cfg.Spec.OneOf.Default) == 0 && len(cfg.Spec.OneOf.Teams) == 0 && len(cfg.Spec.OneOf.Users) == 0 {
 		cfg.Spec.OneOf = nil
 	}
-	if s.exists && equality.Semantic.DeepEqual(cfg.Spec, s.config.Spec) {
-		return nil
-	}
-	return h.storeConfig(ctx, s, cfg)
 }

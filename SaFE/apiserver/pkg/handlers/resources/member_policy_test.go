@@ -25,6 +25,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
@@ -451,4 +452,47 @@ func TestPutMemberPolicyManagerLimits(t *testing.T) {
 		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("Advanced")}})
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	assert.False(t, counted(), "a tier change keeps how the values count")
+	rsp = callMemberPolicy(h, "manager", "ws-a", "member", view.PutMemberPolicyRequest{
+		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr(""),
+			Personal: &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "32"}}}})
+	require.Equal(t, http.StatusOK, rsp.Code, "the values sent again unchanged are not checked: "+rsp.Body.String())
+	assert.False(t, counted(), "the values sent again unchanged keep how they count")
+
+	// The hard limits of the member's teams apply too.
+	commonconfig.SetValue("auth.mode", string(commonconfig.AuthModeExternal))
+	commonconfig.SetValue("auth.scim.enabled", "true")
+	t.Cleanup(func() {
+		commonconfig.UnsetValue("auth.mode")
+		commonconfig.UnsetValue("auth.scim.enabled")
+	})
+	member := &v1.User{}
+	require.NoError(t, h.Get(t.Context(), client.ObjectKey{Name: "member"}, member))
+	v1.SetAnnotation(member, v1.ScimTeamsAnnotation, `["t1"]`)
+	require.NoError(t, h.Update(t.Context(), member))
+	teamHard := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "team-hard"}, Spec: v1.PolicySpec{
+		Rules: v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "4"}}}}
+	require.NoError(t, h.Create(t.Context(), teamHard))
+	cfg = storedConfig(t, h, "workspace-ws-a")
+	cfg.Spec.AllOf.Teams = map[string][]string{"t1": {"team-hard"}}
+	require.NoError(t, h.Update(t.Context(), cfg))
+	rsp = set("manager", view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "8"}})
+	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	assert.Contains(t, rsp.Body.String(), "Policy team-hard")
+}
+
+// Restoring a member's bindings works on the config as stored now and keeps what others changed.
+func TestRestoreMemberBindings(t *testing.T) {
+	h := memberPolicyFixture(t)
+	ws := &v1.Workspace{}
+	require.NoError(t, h.Get(t.Context(), client.ObjectKey{Name: "ws-a"}, ws))
+	s, err := h.loadMemberPolicyState(t.Context(), ws)
+	require.NoError(t, err)
+	cfg := storedConfig(t, h, "workspace-ws-a")
+	cfg.Spec.OneOf = &v1.PolicyBindings{Users: map[string][]string{"outsider": {"no-idle"}}}
+	require.NoError(t, h.Update(t.Context(), cfg))
+
+	require.NoError(t, h.restoreMemberBindings(t.Context(), s, "member", []string{"adv", "adv-rt"}))
+	cfg = storedConfig(t, h, "workspace-ws-a")
+	assert.Equal(t, map[string][]string{"outsider": {"no-idle"}, "member": {"adv", "adv-rt"}}, cfg.Spec.OneOf.Users)
+	assert.Equal(t, cfg.ResourceVersion, s.config.ResourceVersion)
 }
