@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -21,6 +22,8 @@ import (
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
@@ -56,6 +59,13 @@ const (
 type ClusterReconciler struct {
 	*ClusterBaseReconciler
 	clientManager *commonutils.ObjectManager
+	recorder      record.EventRecorder
+	// clientCertAttempts holds the time of the last client certificate refresh attempt by cluster name.
+	clientCertAttempts sync.Map
+	// readKubeConfig reads the provisioned kubeconfig from control planes; nil reads it over SSH.
+	readKubeConfig func(ctx context.Context, nodes []*v1.Node) (*rest.Config, error)
+	// probeCredentials checks that credentials reach the apiserver of a cluster; nil probes it.
+	probeCredentials func(ctx context.Context, cluster *v1.Cluster, certData, keyData, caData string) error
 }
 
 // SetupClusterController initializes and registers the ClusterReconciler with the controller manager.
@@ -67,6 +77,7 @@ func SetupClusterController(mgr manager.Manager) error {
 	r := &ClusterReconciler{
 		ClusterBaseReconciler: baseReconciler,
 		clientManager:         commonutils.NewObjectManagerSingleton(),
+		recorder:              mgr.GetEventRecorderFor("cluster-controller"),
 	}
 
 	if r.clientManager == nil {

@@ -6,16 +6,41 @@
 package resource
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commoncluster "github.com/AMD-AIG-AIMA/SAFE/common/pkg/cluster"
+	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	rmmetrics "github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/metrics"
+)
+
+const (
+	// clientCertRefreshInterval spaces the attempts to re-read the kubeconfig of a cluster whose
+	// client certificate is due.
+	clientCertRefreshInterval = time.Hour
+	// clientCertExpiringWindow is the remaining lifetime under which a client certificate that
+	// could not be refreshed is reported as expiring.
+	clientCertExpiringWindow = 30 * 24 * time.Hour
+	// clientCertProbeTimeout bounds the check that renewed credentials reach the apiserver.
+	clientCertProbeTimeout = 10 * time.Second
+)
+
+// Reasons of the events recorded on a Cluster about its client certificate.
+const (
+	clientCertRefreshedReason     = "ClientCertRefreshed"
+	clientCertRefreshFailedReason = "ClientCertRefreshFailed"
+	clientCertExpiringReason      = "ClientCertExpiring"
 )
 
 // reportClusterClientCert publishes when the client certificate in the status of a cluster
@@ -39,26 +64,160 @@ func reportClusterClientCert(cluster *v1.Cluster) {
 // clientCertNotAfter returns the NotAfter of the first certificate in base64-encoded PEM data,
 // the leaf of the chain a client presents.
 func clientCertNotAfter(certData string) (time.Time, error) {
+	cert, err := parseClientCert(certData)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return cert.NotAfter, nil
+}
+
+// parseClientCert returns the first certificate in base64-encoded PEM data.
+func parseClientCert(certData string) (*x509.Certificate, error) {
 	if certData == "" {
-		return time.Time{}, fmt.Errorf("no client certificate")
+		return nil, fmt.Errorf("no client certificate")
 	}
 	raw, err := base64.StdEncoding.DecodeString(certData)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("invalid base64: %w", err)
+		return nil, fmt.Errorf("invalid base64: %w", err)
 	}
 	for rest := raw; ; {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
 		if block == nil {
-			return time.Time{}, fmt.Errorf("no PEM certificate block")
+			return nil, fmt.Errorf("no PEM certificate block")
 		}
 		if block.Type != "CERTIFICATE" {
 			continue
 		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return time.Time{}, err
+		return x509.ParseCertificate(block.Bytes)
+	}
+}
+
+// clientCertDue reports whether a certificate has less than a third of its lifetime left at now.
+func clientCertDue(cert *x509.Certificate, now time.Time) bool {
+	return cert.NotAfter.Sub(now) < cert.NotAfter.Sub(cert.NotBefore)/3
+}
+
+// refreshClientCert re-reads the kubeconfig of a ready cluster from its control plane when the
+// client certificate in its status is due or unreadable, and stores the renewed credentials once
+// they reach the apiserver. Attempts are spaced by clientCertRefreshInterval. A failed attempt
+// changes nothing and is recorded as a Warning event, with another one when the certificate
+// expires within clientCertExpiringWindow.
+func (r *ClusterReconciler) refreshClientCert(ctx context.Context, cluster *v1.Cluster) {
+	if cluster.Status.ControlPlaneStatus.Phase != v1.ReadyPhase || !cluster.GetDeletionTimestamp().IsZero() {
+		return
+	}
+	now := time.Now()
+	current, err := parseClientCert(cluster.Status.ControlPlaneStatus.CertData)
+	if err == nil && !clientCertDue(current, now) {
+		return
+	}
+	if last, ok := r.clientCertAttempts.Load(cluster.Name); ok && now.Sub(last.(time.Time)) < clientCertRefreshInterval {
+		return
+	}
+	r.clientCertAttempts.Store(cluster.Name, now)
+
+	if err = r.renewClientCert(ctx, cluster, current); err == nil {
+		return
+	}
+	klog.Warningf("cluster %s: the client certificate is not refreshed: %v", cluster.Name, err)
+	r.recordClusterEvent(cluster, corev1.EventTypeWarning, clientCertRefreshFailedReason,
+		fmt.Sprintf("The client certificate is not refreshed: %v", err))
+	switch {
+	case current == nil:
+		r.recordClusterEvent(cluster, corev1.EventTypeWarning, clientCertExpiringReason,
+			"The client certificate cannot be read")
+	case current.NotAfter.Sub(now) < clientCertExpiringWindow:
+		r.recordClusterEvent(cluster, corev1.EventTypeWarning, clientCertExpiringReason,
+			fmt.Sprintf("The client certificate expires at %s", current.NotAfter.UTC().Format(time.RFC3339)))
+	}
+}
+
+// renewClientCert reads the kubeconfig from the control plane and stores its credentials in the
+// cluster status when its client certificate expires later than current and it reaches the
+// apiserver. A nil current accepts any readable certificate.
+func (r *ClusterReconciler) renewClientCert(ctx context.Context, cluster *v1.Cluster, current *x509.Certificate) error {
+	nodes, err := r.getControllerPlaneNodes(ctx, cluster)
+	if err != nil {
+		return err
+	}
+	if len(nodes) == 0 {
+		return fmt.Errorf("no control plane node")
+	}
+	config, err := r.readControlPlaneKubeConfig(ctx, nodes)
+	if err != nil {
+		return err
+	}
+	if config == nil {
+		return fmt.Errorf("the kubeconfig is not readable from any control plane")
+	}
+	certData := base64.StdEncoding.EncodeToString(config.CertData)
+	keyData := base64.StdEncoding.EncodeToString(config.KeyData)
+	caData := base64.StdEncoding.EncodeToString(config.CAData)
+	next, err := parseClientCert(certData)
+	if err != nil {
+		return fmt.Errorf("the kubeconfig client certificate cannot be read: %w", err)
+	}
+	if current != nil && !next.NotAfter.After(current.NotAfter) {
+		return fmt.Errorf("the kubeconfig on the control plane is not renewed: its client certificate expires at %s",
+			next.NotAfter.UTC().Format(time.RFC3339))
+	}
+	if err = r.probeClientCredentials(ctx, cluster, certData, keyData, caData); err != nil {
+		return fmt.Errorf("the renewed credentials are refused: %w", err)
+	}
+
+	original := client.MergeFrom(cluster.DeepCopy())
+	cluster.Status.ControlPlaneStatus.CertData = certData
+	cluster.Status.ControlPlaneStatus.KeyData = keyData
+	cluster.Status.ControlPlaneStatus.CAData = caData
+	if err = r.Status().Patch(ctx, cluster, original); err != nil {
+		return fmt.Errorf("store the renewed credentials: %w", err)
+	}
+	msg := fmt.Sprintf("The client certificate is refreshed; it expires at %s", next.NotAfter.UTC().Format(time.RFC3339))
+	klog.Infof("cluster %s: %s", cluster.Name, msg)
+	r.recordClusterEvent(cluster, corev1.EventTypeNormal, clientCertRefreshedReason, msg)
+	return nil
+}
+
+// readControlPlaneKubeConfig reads the provisioned kubeconfig from the control planes.
+func (r *ClusterReconciler) readControlPlaneKubeConfig(ctx context.Context, nodes []*v1.Node) (*rest.Config, error) {
+	if r.readKubeConfig != nil {
+		return r.readKubeConfig(ctx, nodes)
+	}
+	return r.fetchConfigFromControlPlane(ctx, nodes)
+}
+
+// probeClientCredentials checks that credentials are accepted by the apiserver of a cluster with
+// an authenticated request.
+func (r *ClusterReconciler) probeClientCredentials(ctx context.Context, cluster *v1.Cluster,
+	certData, keyData, caData string) error {
+	if r.probeCredentials != nil {
+		return r.probeCredentials(ctx, cluster, certData, keyData, caData)
+	}
+	endpoint, err := commoncluster.GetEndpoint(ctx, r.Client, cluster)
+	if err != nil {
+		return err
+	}
+	var fallbacks []string
+	if !commoncluster.UsesServiceEndpoint(ctx, r.Client, cluster) {
+		if all := commoncluster.GetFallbackEndpoints(cluster); len(all) > 0 {
+			endpoint, fallbacks = all[0], all[1:]
 		}
-		return cert.NotAfter, nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, clientCertProbeTimeout)
+	defer cancel()
+	clientSet, _, _, err := commonclient.NewClientSetWithProbe(probeCtx, endpoint, fallbacks,
+		certData, keyData, caData, true, commonclient.WithServerName(v1.GetApiserverServerName(cluster)))
+	if err != nil {
+		return err
+	}
+	_, err = clientSet.CoreV1().Nodes().List(probeCtx, metav1.ListOptions{Limit: 1})
+	return err
+}
+
+// recordClusterEvent records an event on a cluster when the reconciler has a recorder.
+func (r *ClusterReconciler) recordClusterEvent(cluster *v1.Cluster, eventType, reason, msg string) {
+	if r.recorder != nil {
+		r.recorder.Event(cluster, eventType, reason, msg)
 	}
 }
