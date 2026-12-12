@@ -750,6 +750,7 @@ func (r *ClusterReconciler) getControllerPlaneNodes(ctx context.Context, cluster
 // It connects via SSH to retrieve the config and validates it.
 func (r *ClusterReconciler) fetchProvisionedClusterKubeConfig(ctx context.Context, cluster *v1.Cluster) error {
 	if !r.shouldFetchKubeConfig(cluster) {
+		r.refreshClientCert(ctx, cluster)
 		return nil
 	}
 
