@@ -121,18 +121,19 @@ import { AUDIT_ACTIONS } from './policyFormat'
 const props = defineProps<{
   // Set to show the changes of one workspace only
   workspaceId?: string
-  // The member to filter by when the panel opens
-  subject?: string
+  // The member to filter by; each new seq resets the filters to that member
+  subject?: { user: string; seq: number }
 }>()
 
-const filters = reactive({
+const emptyFilters = () => ({
   workspace: '',
-  subject: props.subject ?? '',
+  subject: props.subject?.user ?? '',
   team: '',
   actor: '',
   actions: [] as string[],
   range: null as [Date, Date] | null,
 })
+const filters = reactive(emptyFilters())
 const items = ref<PolicyAuditItem[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -166,9 +167,9 @@ const onSearch = () => {
 }
 
 watch(
-  () => props.subject,
-  (v) => {
-    filters.subject = v ?? ''
+  () => props.subject?.seq,
+  () => {
+    Object.assign(filters, emptyFilters())
     onSearch()
   },
 )

@@ -416,10 +416,10 @@ const canSeePolicies = computed(
     userStore.hasManagerAccess ||
     (userStore.profile?.managedWorkspaces ?? []).some((ws) => ws.id === wsId.value),
 )
-const historySubject = ref('')
-// Opens the changes of one member.
+const historySubject = ref<{ user: string; seq: number }>()
+// Opens the changes of one member; a new seq makes a repeated click for the same member apply too.
 const showHistory = (user: string) => {
-  historySubject.value = user
+  historySubject.value = { user, seq: (historySubject.value?.seq ?? 0) + 1 }
   activeTab.value = 'changes'
 }
 const detailData = ref()

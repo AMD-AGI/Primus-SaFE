@@ -111,18 +111,22 @@ watch(
   { immediate: true },
 )
 
+// Only the response to the latest selection is shown; an earlier one that arrives later is dropped.
+let requestSeq = 0
 watch(
   [workspace, kind],
   async ([ws, k]) => {
     if (!ws) return
+    const seq = ++requestSeq
     loading.value = true
     try {
-      data.value = await getEffectivePolicy(ws, k)
+      const res = await getEffectivePolicy(ws, k)
+      if (seq === requestSeq) data.value = res
     } catch (err) {
-      data.value = undefined
+      if (seq === requestSeq) data.value = undefined
       console.error(err)
     } finally {
-      loading.value = false
+      if (seq === requestSeq) loading.value = false
     }
   },
   { immediate: true },

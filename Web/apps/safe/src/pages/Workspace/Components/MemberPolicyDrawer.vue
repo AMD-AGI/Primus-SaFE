@@ -136,6 +136,14 @@
         </el-descriptions-item>
       </el-descriptions>
       <el-alert
+        v-if="stale"
+        class="mt-3"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="Someone else changed this member's policy. Loading the latest values; review them and save again."
+      />
+      <el-alert
         v-if="!quotaFromPolicies"
         class="mt-3"
         type="info"
@@ -147,7 +155,7 @@
 
     <template #footer>
       <el-button @click="emit('update:visible', false)">Cancel</el-button>
-      <el-button type="primary" :loading="saving" @click="onSave">Save</el-button>
+      <el-button type="primary" :loading="saving" :disabled="stale" @click="onSave">Save</el-button>
     </template>
   </el-drawer>
 </template>
@@ -185,18 +193,22 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
   (e: 'saved', m: MemberPolicy): void
-  (e: 'conflict'): void
+  (e: 'conflict', user: string): void
 }>()
 
 const tier = ref('')
 const form = ref(toPersonalForm())
 const privileges = ref<string[]>([])
 const saving = ref(false)
+// Set after a conflict until the parent passes the member read again, so the values read before
+// the conflict are never saved over the other change.
+const stale = ref(false)
 
 watch(
   () => [props.visible, props.member] as const,
   ([visible, m]) => {
     if (!visible || !m) return
+    stale.value = false
     tier.value = m.tier ?? ''
     form.value = toPersonalForm(m.personal)
     privileges.value = [...m.privileges]
@@ -239,7 +251,7 @@ const resetPersonal = () => {
 }
 
 const onSave = async () => {
-  if (!props.member) return
+  if (!props.member || stale.value) return
   let personal
   try {
     personal = fromPersonalForm(form.value)
@@ -259,7 +271,10 @@ const onSave = async () => {
     emit('saved', saved)
     emit('update:visible', false)
   } catch (err) {
-    if (String(err).includes('409') || String(err).includes('changed')) emit('conflict')
+    if (String(err).includes('409') || String(err).includes('changed')) {
+      stale.value = true
+      emit('conflict', props.member.user)
+    }
     console.error(err)
   } finally {
     saving.value = false

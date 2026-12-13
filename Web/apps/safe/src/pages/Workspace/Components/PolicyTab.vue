@@ -184,11 +184,14 @@
       :privilege-policies="privilegePolicies"
       :is-admin="isAdmin"
       @saved="reload"
-      @conflict="reload"
+      @conflict="onConflict"
     />
 
     <el-dialog v-model="batchVisible" title="Set tier" width="440px">
-      <div class="mb-2 text-[13px]">{{ selected.length }} members</div>
+      <div class="mb-2 text-[13px]">
+        {{ selected.length }} members selected on this page. Members selected on other pages are not
+        included.
+      </div>
       <el-select v-model="batchTier" style="width: 100%">
         <el-option label="Inherit (team or default tier)" value="" />
         <el-option v-for="t in tiers" :key="t.name" :label="t.label" :value="t.name" />
@@ -352,9 +355,7 @@ const reload = async () => {
       ),
     ])
     state.value = { ...res, items: [] }
-    tiers.value = groupTiers(tierList?.items ?? []).filter(
-      (t) => !t.cluster || t.cluster === res.cluster,
-    )
+    tiers.value = groupTiers(tierList?.items ?? [], res.cluster ?? '')
     privilegePolicies.value = privilegeList?.items ?? []
     rows.value = (await loadMemberIds(res.items)).map((r) => ({
       ...r,
@@ -397,6 +398,15 @@ const drawerMember = ref<MemberPolicy | null>(null)
 const openDrawer = (row: MemberRow) => {
   drawerMember.value = row.policy ?? null
   drawerVisible.value = true
+}
+// After a conflict the drawer gets the member read again, so it shows the other change.
+const onConflict = async (user: string) => {
+  await reload()
+  let m = rows.value.find((r) => r.user === user)?.policy
+  if (!m)
+    m = (await getMemberPolicies(props.workspaceId, [user])).items.find((i) => i.user === user)
+  if (m) drawerMember.value = m
+  else drawerVisible.value = false
 }
 
 const batchVisible = ref(false)

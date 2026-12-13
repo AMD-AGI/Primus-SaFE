@@ -48,8 +48,43 @@ describe('groupTiers', () => {
     ])
     expect(tiers.map((t) => t.name)).toEqual(['Basic', 'Advanced'])
     expect(tiers[1].label).toBe('Advanced · 2 nodes')
-    expect(tiers[1].references).toBe(3)
+    expect(tiers[1].references).toBe(6)
     expect(tierSummary(tiers[1])).toBe('runtime 2d (Train) · GPU 16')
+  })
+
+  const clustered = [
+    policy('basic', {
+      tier: { name: 'basic' },
+      rules: { maxResources: { gpu: '8' } },
+      labels: { 'primus-safe.amd.com/tier-cluster': 'c1' },
+    }),
+    policy('basic-c2', {
+      tier: { name: 'basic' },
+      rules: { maxResources: { gpu: '4' } },
+      labels: { 'primus-safe.amd.com/tier-cluster': 'c2' },
+    }),
+    policy('basic-rt', {
+      tier: { name: 'basic' },
+      workloadKinds: ['PyTorchJob'],
+      rules: { maxRuntime: 3600 },
+    }),
+  ]
+
+  it('keeps the tiers of one name in different clusters apart', () => {
+    const tiers = groupTiers(clustered)
+    expect(tiers.map((t) => [t.key, t.cluster, t.policies.map((p) => p.name)])).toEqual([
+      ['basic', undefined, ['basic-rt']],
+      ['basic@c1', 'c1', ['basic']],
+      ['basic@c2', 'c2', ['basic-c2']],
+    ])
+  })
+
+  it('offers a workspace the policies of its cluster and of none', () => {
+    const tiers = groupTiers(clustered, 'c2')
+    expect(tiers).toHaveLength(1)
+    expect(tiers[0].cluster).toBe('c2')
+    expect(tiers[0].policies.map((p) => p.name)).toEqual(['basic-c2', 'basic-rt'])
+    expect(tierSummary(tiers[0])).toBe('GPU 4 · runtime 1h (PyTorchJob)')
   })
 })
 

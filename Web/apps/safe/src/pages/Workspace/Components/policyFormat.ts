@@ -55,38 +55,53 @@ export const kindsLabel = (kinds?: string[]) => {
 
 // A shared tier, made of one or more policies of the same tier name.
 export interface TierOption {
+  // Unique among the options: the tier name, with the cluster when grouped across clusters
+  key: string
   name: string
   label: string
   order: number
   cluster?: string
   policies: PolicyItem[]
+  // The places the tier's policies are bound at, summed over its policies
   references: number
 }
 
-/** groupTiers groups tier policies by tier name, sorted by tier order, then name. */
-export const groupTiers = (items: PolicyItem[]): TierOption[] => {
-  const byName = new Map<string, TierOption>()
+/**
+ * groupTiers groups tier policies into tiers, sorted by tier order, then name. Given the cluster of
+ * a workspace, it keeps the policies offered there, those of that cluster or of none, and groups
+ * them by tier name. Otherwise it groups by tier name and cluster, since one name may be a
+ * different tier in each cluster.
+ */
+export const groupTiers = (items: PolicyItem[], cluster?: string): TierOption[] => {
+  const byKey = new Map<string, TierOption>()
   for (const p of items) {
     if (!p.tier || p.tier.personal) continue
-    let t = byName.get(p.tier.name)
+    const own = p.labels?.[LABEL_TIER_CLUSTER] || undefined
+    if (cluster !== undefined && own && own !== cluster) continue
+    const key = cluster !== undefined || !own ? p.tier.name : `${p.tier.name}@${own}`
+    let t = byKey.get(key)
     if (!t) {
-      const order = Number(p.labels?.[LABEL_TIER_ORDER])
       t = {
+        key,
         name: p.tier.name,
         label: p.tier.name,
-        order: Number.isFinite(order) ? order : Number.MAX_SAFE_INTEGER,
-        cluster: p.labels?.[LABEL_TIER_CLUSTER],
+        order: Number.MAX_SAFE_INTEGER,
         policies: [],
         references: 0,
       }
-      byName.set(p.tier.name, t)
+      byKey.set(key, t)
     }
+    const order = Number(p.labels?.[LABEL_TIER_ORDER])
+    if (p.labels?.[LABEL_TIER_ORDER] && Number.isFinite(order)) t.order = Math.min(t.order, order)
+    if (own) t.cluster = own
     const display = p.annotations?.[ANNOTATION_DISPLAY_NAME]
     if (display && t.label === t.name) t.label = display
     t.policies.push(p)
-    t.references = Math.max(t.references, p.references ?? 0)
+    t.references += p.references ?? 0
   }
-  return [...byName.values()].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+  return [...byKey.values()].sort(
+    (a, b) => a.order - b.order || a.name.localeCompare(b.name) || a.key.localeCompare(b.key),
+  )
 }
 
 /** tierSummary describes the rules of a tier in one line. */

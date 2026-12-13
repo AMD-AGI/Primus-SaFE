@@ -11,7 +11,7 @@
       or choose it for a member, on the Policies tab of a workspace. Editing a tier changes it for
       everyone who has it; members' custom values stay.
     </div>
-    <el-table :data="tiers" row-key="name" size="default" empty-text="No tiers">
+    <el-table :data="tiers" row-key="key" size="default" empty-text="No tiers">
       <el-table-column label="Tier" min-width="200">
         <template #default="{ row }">
           <div class="flex flex-col">
@@ -47,7 +47,7 @@
             link
             type="primary"
             size="small"
-            @click="openEdit('tier', undefined, row.name)"
+            @click="openEdit('tier', undefined, row)"
           >
             Add a policy to this tier
           </el-button>
@@ -59,7 +59,7 @@
             v-if="userStore.hasManagerAccess"
             link
             type="primary"
-            @click="openReferences(row.policies[0].name)"
+            @click="openReferences(row.label, row.policies)"
           >
             {{ row.references }}
           </el-button>
@@ -99,7 +99,7 @@
             v-if="userStore.hasManagerAccess"
             link
             type="primary"
-            @click="openReferences(row.name)"
+            @click="openReferences(row.privilege?.name || row.name, [row])"
           >
             {{ row.references ?? 0 }}
           </el-button>
@@ -119,11 +119,13 @@
       :mode="editMode"
       :policy="editPolicy"
       :tier-name="editTierName"
+      :tier-cluster="editTierCluster"
       @saved="load"
     />
 
-    <el-dialog v-model="refVisible" :title="`Where ${refs?.policy ?? ''} is bound`" width="640px">
-      <el-table :data="refs?.references ?? []" size="small" empty-text="Not bound anywhere">
+    <el-dialog v-model="refVisible" :title="`Where ${refTitle} is bound`" width="720px">
+      <el-table :data="refs" size="small" empty-text="Not bound anywhere">
+        <el-table-column prop="policy" label="Policy" min-width="140" />
         <el-table-column prop="targetKind" label="Kind" width="110" />
         <el-table-column prop="targetName" label="Name" min-width="160" />
         <el-table-column prop="set" label="Set" width="80" />
@@ -146,7 +148,7 @@ import {
   getPolicyReferences,
   listPolicies,
   type PolicyItem,
-  type PolicyReferencesResp,
+  type PolicyReference,
 } from '@/services'
 import { useUserStore } from '@/stores/user'
 import PolicyEditDialog from './PolicyEditDialog.vue'
@@ -169,7 +171,7 @@ const privileges = ref<PolicyItem[]>([])
 const isGrantable = (p: PolicyItem) => p.labels?.[LABEL_GRANTABLE] === GRANTABLE_WORKSPACE_ADMIN
 
 const policySummary = (p: PolicyItem) =>
-  `${tierSummary({ name: '', label: '', order: 0, policies: [p], references: 0 })} · ${kindsLabel(p.workloadKinds)}`
+  `${tierSummary({ key: '', name: '', label: '', order: 0, policies: [p], references: 0 })} · ${kindsLabel(p.workloadKinds)}`
 
 const load = async () => {
   loading.value = true
@@ -191,10 +193,13 @@ const editVisible = ref(false)
 const editMode = ref<'tier' | 'privilege'>('tier')
 const editPolicy = ref<PolicyItem>()
 const editTierName = ref('')
-const openEdit = (mode: 'tier' | 'privilege', policy?: PolicyItem, tierName?: string) => {
+const editTierCluster = ref('')
+// A tier given without a policy opens a new policy of that tier, in the tier's cluster.
+const openEdit = (mode: 'tier' | 'privilege', policy?: PolicyItem, tier?: TierOption) => {
   editMode.value = mode
   editPolicy.value = policy
-  editTierName.value = tierName ?? ''
+  editTierName.value = tier?.name ?? ''
+  editTierCluster.value = tier?.cluster ?? ''
   editVisible.value = true
 }
 
@@ -218,9 +223,14 @@ const onDelete = async (p: PolicyItem) => {
 }
 
 const refVisible = ref(false)
-const refs = ref<PolicyReferencesResp>()
-const openReferences = async (name: string) => {
-  refs.value = await getPolicyReferences(name)
+const refTitle = ref('')
+const refs = ref<(PolicyReference & { policy: string })[]>([])
+const openReferences = async (title: string, policies: PolicyItem[]) => {
+  const lists = await Promise.all(policies.map((p) => getPolicyReferences(p.name)))
+  refTitle.value = title
+  refs.value = lists.flatMap((l, i) =>
+    (l?.references ?? []).map((r) => ({ ...r, policy: policies[i].name })),
+  )
   refVisible.value = true
 }
 

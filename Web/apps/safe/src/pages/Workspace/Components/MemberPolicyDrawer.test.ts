@@ -108,4 +108,39 @@ describe('MemberPolicyDrawer', () => {
     expect(wrapper.emitted('saved')).toHaveLength(1)
     wrapper.unmount()
   })
+
+  it('does not save the values read before a conflict until the member is read again', async () => {
+    putMemberPolicy.mockReset()
+    putMemberPolicy.mockRejectedValue(new Error('Request failed with status code 409'))
+    const wrapper = await mountDrawer(true)
+    const vm = wrapper.vm as unknown as {
+      tier: string
+      stale: boolean
+      onSave: () => Promise<void>
+    }
+    vm.tier = 'Advanced-2'
+    await vm.onSave()
+    expect(wrapper.emitted('conflict')).toEqual([['alice']])
+    expect(wrapper.emitted('update:visible')).toBeUndefined()
+    expect(vm.stale).toBe(true)
+
+    await vm.onSave()
+    expect(putMemberPolicy).toHaveBeenCalledTimes(1)
+
+    putMemberPolicy.mockResolvedValue(member)
+    await wrapper.setProps({
+      member: { ...member, tier: 'Advanced-2', privileges: [] },
+      resourceVersion: '43',
+    })
+    expect(vm.stale).toBe(false)
+    expect(vm.tier).toBe('Advanced-2')
+    await vm.onSave()
+    expect(putMemberPolicy).toHaveBeenLastCalledWith('ws-a', 'alice', {
+      tier: 'Advanced-2',
+      personal: {},
+      privileges: [],
+      resourceVersion: '43',
+    })
+    wrapper.unmount()
+  })
 })

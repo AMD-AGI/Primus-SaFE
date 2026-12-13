@@ -18,7 +18,8 @@
         <el-form-item label="Tier name" required>
           <el-input v-model="form.tierName" placeholder="e.g. Advanced-1" />
           <div class="hint">
-            Policies with the same tier name make up one tier, e.g. split by workload kind.
+            Policies with the same tier name in one cluster make up one tier, e.g. split by workload
+            kind. Two of them may not set the same rule for the same kind.
           </div>
         </el-form-item>
         <el-form-item label="Display name">
@@ -112,8 +113,9 @@ const props = defineProps<{
   visible: boolean
   mode: 'tier' | 'privilege'
   policy?: PolicyItem
-  // Prefills the tier name of a new policy
+  // Prefill the tier name and cluster of a new policy
   tierName?: string
+  tierCluster?: string
 }>()
 const emit = defineEmits<{ (e: 'update:visible', v: boolean): void; (e: 'saved'): void }>()
 
@@ -142,6 +144,7 @@ watch(
     const p = props.policy
     Object.assign(form, emptyForm())
     form.tierName = props.tierName ?? ''
+    form.cluster = props.tierCluster ?? ''
     if (!p) return
     const r = p.rules
     const order = Number(p.labels?.[LABEL_TIER_ORDER])
