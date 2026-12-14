@@ -55,12 +55,16 @@ rules:
       - addons.amd.com
       - addonsuites.amd.com
       - addontemplates.amd.com
+      - alertrules.amd.com
+      - alertsilences.amd.com
       - clusters.amd.com
       - faults.amd.com
       - models.amd.com
       - nodeflavors.amd.com
       - nodes.amd.com
       - nodetemplates.amd.com
+      - notificationchannels.amd.com
+      - notificationtemplates.amd.com
       - opsjobs.amd.com
       - policies.amd.com
       - policyconfigs.amd.com

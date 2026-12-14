@@ -20,12 +20,16 @@ rules:
   - addons
   - addonsuites
   - addontemplates
+  - alertrules
+  - alertsilences
   - clusters
   - faults
   - models
   - nodeflavors
   - nodes
   - nodetemplates
+  - notificationchannels
+  - notificationtemplates
   - opsjobs
   - policies
   - policyconfigs
@@ -49,6 +53,7 @@ rules:
   - addons/status
   - addonsuites/status
   - addontemplates/status
+  - alertrules/status
   - clusters/status
   - faults/status
   - models/status

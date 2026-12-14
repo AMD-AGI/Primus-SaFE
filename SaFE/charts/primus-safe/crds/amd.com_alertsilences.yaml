@@ -1,0 +1,103 @@
+#
+# Copyright (C) 2025-2025, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: alertsilences.amd.com
+spec:
+  group: amd.com
+  names:
+    kind: AlertSilence
+    listKind: AlertSilenceList
+    plural: alertsilences
+    singular: alertsilence
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.startsAt
+      name: Starts
+      type: date
+    - jsonPath: .spec.endsAt
+      name: Ends
+      type: date
+    - jsonPath: .spec.comment
+      name: Comment
+      type: string
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          AlertSilence holds back the notifications of the alerts its matchers all match, from StartsAt to EndsAt. The
+          alerts are still recorded on the data plane; only sending stops. Who created it is the user the apiserver
+          records (UserIdLabel and UserNameAnnotation), or, for a silence written directly, the Kubernetes user, which the
+          webhook records; neither can be changed afterwards. Ending a silence early sets EndsAt to now.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              comment:
+                maxLength: 1024
+                type: string
+              endsAt:
+                format: date-time
+                type: string
+              matchers:
+                description: Matchers must all match an alert's labels for the silence
+                  to hold it back.
+                items:
+                  properties:
+                    isRegex:
+                      type: boolean
+                    name:
+                      description: Name is the alert label, for example alertname
+                        or node.
+                      minLength: 1
+                      type: string
+                    value:
+                      description: Value is the label's value, or with IsRegex a regular
+                        expression the whole value must match.
+                      type: string
+                  required:
+                  - name
+                  - value
+                  type: object
+                maxItems: 32
+                minItems: 1
+                type: array
+              startsAt:
+                format: date-time
+                type: string
+            required:
+            - endsAt
+            - matchers
+            - startsAt
+            type: object
+            x-kubernetes-validations:
+            - message: endsAt must not be before startsAt
+              rule: self.endsAt >= self.startsAt
+        type: object
+    served: true
+    storage: true
+    subresources: {}
