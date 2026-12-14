@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
@@ -32,9 +33,13 @@ import (
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
 )
 
-// podTimeoutSyncTimeout bounds one pass over a workload's pods, so a stalled
-// data-plane request cannot hold the timeout reconcile.
-const podTimeoutSyncTimeout = 10 * time.Second
+const (
+	// podTimeoutSyncTimeout bounds one pass over a workload's pods, so a stalled
+	// data-plane request cannot hold the timeout reconcile.
+	podTimeoutSyncTimeout = 10 * time.Second
+	// podTimeoutSyncRetry is the delay before a pass that did not complete is repeated.
+	podTimeoutSyncRetry = 30 * time.Second
+)
 
 type WorkloadTTLController struct {
 	client.Client
@@ -114,14 +119,15 @@ func (r *WorkloadTTLController) Reconcile(ctx context.Context, req ctrlruntime.R
 
 // handle processes the TTL logic for workloads based on their state and TTL settings.
 func (r *WorkloadTTLController) handle(ctx context.Context, workload *v1.Workload) (ctrlruntime.Result, error) {
-	nowTime := time.Now().UTC()
 	var err error
 	result := ctrlruntime.Result{}
 
-	// Ended workloads are being removed; their pods keep the annotation they have.
-	if !workload.IsEnd() {
-		r.syncPodTimeouts(ctx, workload)
+	// A workload that has ended or timed out is being removed; its pods keep the
+	// annotation they have. A pass that did not complete is repeated.
+	if !workload.IsEnd() && !workload.IsTimeout() && !r.syncPodTimeouts(ctx, workload) {
+		result.RequeueAfter = podTimeoutSyncRetry
 	}
+	nowTime := time.Now().UTC()
 
 	switch {
 	case workload.IsEnd():
@@ -151,8 +157,11 @@ func (r *WorkloadTTLController) handle(ctx context.Context, workload *v1.Workloa
 		break
 	case workload.GetTimeout() > 0:
 		timeoutStamp := workload.Status.StartTime.Add(time.Duration(workload.GetTimeout()) * time.Second)
-		result.RequeueAfter = timeoutStamp.Sub(nowTime)
-		klog.Infof("the workload %s will time out in %d seconds", workload.Name, int(result.RequeueAfter.Seconds()))
+		remaining := timeoutStamp.Sub(nowTime)
+		if result.RequeueAfter <= 0 || remaining < result.RequeueAfter {
+			result.RequeueAfter = remaining
+		}
+		klog.Infof("the workload %s will time out in %d seconds", workload.Name, int(remaining.Seconds()))
 	}
 	return result, err
 }
@@ -167,20 +176,32 @@ func (r *WorkloadTTLController) deleteWorkload(ctx context.Context, workload *v1
 	return nil
 }
 
+// timeoutPodsWorkload returns the workload as its pods carrying the timeout were rendered:
+// a MonarchJob's client pods are rendered as MonarchClient, which runs to completion.
+func timeoutPodsWorkload(workload *v1.Workload) *v1.Workload {
+	if workload.SpecKind() != common.MonarchJob {
+		return workload
+	}
+	client := workload.DeepCopy()
+	client.Spec.Kind = common.MonarchClient
+	return client
+}
+
 // syncPodTimeouts rewrites WorkloadTimeoutSecondsAnnotation on the running pods of a
 // workload that runs to completion, so it states the workload's current timeout; the
-// annotation is removed when the workload has none. A failure is logged and does not
-// block the timeout.
-func (r *WorkloadTTLController) syncPodTimeouts(ctx context.Context, workload *v1.Workload) {
-	if r.clusterClientSets == nil || workload.Status.StartTime == nil || !commonworkload.RunsToCompletion(workload) {
-		return
+// annotation is removed when the workload has none. It reports whether the pass
+// completed; a failure is logged and does not block the timeout.
+func (r *WorkloadTTLController) syncPodTimeouts(ctx context.Context, workload *v1.Workload) bool {
+	rendered := timeoutPodsWorkload(workload)
+	if r.clusterClientSets == nil || workload.Status.StartTime == nil || !commonworkload.RunsToCompletion(rendered) {
+		return true
 	}
 	cluster := v1.GetClusterId(workload)
 	clientSets, err := syncer.GetClusterClientSets(r.clusterClientSets, cluster)
 	if err != nil || clientSets.ClientFactory() == nil || clientSets.ClientFactory().ClientSet() == nil {
 		klog.V(4).InfoS("no data-plane client, pod timeouts are not updated",
 			"workload", workload.Name, "cluster", cluster)
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, podTimeoutSyncTimeout)
 	defer cancel()
@@ -190,40 +211,53 @@ func (r *WorkloadTTLController) syncPodTimeouts(ctx context.Context, workload *v
 	})
 	if err != nil {
 		klog.ErrorS(err, "failed to list pods to update the timeout", "workload", workload.Name)
-		return
+		return false
 	}
-	desired, declared := commonworkload.DeclaredTimeoutSeconds(workload)
+	desired, declared := commonworkload.DeclaredTimeoutSeconds(rendered)
+	done := true
 	for i := range pods.Items {
-		r.syncPodTimeout(ctx, clientSet, workload, &pods.Items[i], desired, declared)
+		if !r.syncPodTimeout(ctx, clientSet, workload, &pods.Items[i], desired, declared) {
+			done = false
+		}
 	}
+	return done
 }
 
 // syncPodTimeout sets one running pod's WorkloadTimeoutSecondsAnnotation to desired, or
-// removes it when the workload declares no timeout.
+// removes it when the workload declares no timeout. A pod of a previous workload with
+// the same id, and a MonarchMesh pod, are left. It reports false when the update failed.
 func (r *WorkloadTTLController) syncPodTimeout(ctx context.Context, clientSet kubernetes.Interface,
-	workload *v1.Workload, pod *corev1.Pod, desired int64, declared bool) {
+	workload *v1.Workload, pod *corev1.Pod, desired int64, declared bool) bool {
 	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-		return
+		return true
+	}
+	if pod.Labels[syncer.MonarchMeshLabel] != "" ||
+		syncer.IsStaleWorkloadGeneration(workload, pod.Labels[v1.WorkloadUidLabel]) {
+		return true
 	}
 	current, has := pod.Annotations[v1.WorkloadTimeoutSecondsAnnotation]
 	var value any
 	switch {
 	case declared && has && current == strconv.FormatInt(desired, 10):
-		return
+		return true
 	case declared:
 		value = strconv.FormatInt(desired, 10)
 	case has:
 		value = nil
 	default:
-		return
+		return true
 	}
 	patch := map[string]any{"metadata": map[string]any{
 		"annotations": map[string]any{v1.WorkloadTimeoutSecondsAnnotation: value}}}
 	_, err := clientSet.CoreV1().Pods(pod.Namespace).Patch(
 		ctx, pod.Name, types.MergePatchType, jsonutils.MarshalSilently(patch), metav1.PatchOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
+	if apierrors.IsNotFound(err) {
+		return true
+	}
+	if err != nil {
 		klog.ErrorS(err, "failed to update a pod timeout", "workload", workload.Name, "pod", pod.Name)
-		return
+		return false
 	}
 	klog.InfoS("updated a pod timeout", "workload", workload.Name, "pod", pod.Name, "timeout", value)
+	return true
 }

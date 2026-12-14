@@ -1406,6 +1406,15 @@ func isStaleWorkloadGeneration(w *v1.Workload, workloadUid string) bool {
 	return workloadUid != string(w.UID)
 }
 
+// MonarchMeshLabel is the label a MonarchMesh sets on its pods, valued with the mesh name.
+const MonarchMeshLabel = monarchMeshLabel
+
+// IsStaleWorkloadGeneration reports whether a data-plane object carrying workloadUid
+// belongs to a previous CR that reused this workload id.
+func IsStaleWorkloadGeneration(w *v1.Workload, workloadUid string) bool {
+	return isStaleWorkloadGeneration(w, workloadUid)
+}
+
 // createReservedFaults creates fault to reserve nodes for the workload
 // This ensures that after failover, the workload can still use the same nodes
 func (r *SyncerReconciler) createStickyNodeFaults(ctx context.Context, adminWorkload *v1.Workload) error {

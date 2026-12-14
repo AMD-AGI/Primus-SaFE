@@ -7,6 +7,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -259,4 +261,69 @@ func TestSyncPodTimeoutsSkipsOtherCases(t *testing.T) {
 	r.syncPodTimeouts(context.Background(), pending)
 	v, _ = podTimeout(t, cs, "master-0")
 	assert.Equal(t, v, "2400")
+}
+
+// A MonarchJob's client pod follows the timeout; its mesh pods declare none.
+func TestSyncPodTimeoutsMonarchJobClientOnly(t *testing.T) {
+	mesh := timeoutPod("mesh-0", "")
+	mesh.Labels[syncer.MonarchMeshLabel] = "mesh-1"
+
+	r, cs := timeoutController(t, timeoutPod("client-0", "2400"), mesh)
+	assert.Equal(t, r.syncPodTimeouts(context.Background(), timeoutWorkload(common.MonarchJob, 224)), true)
+	v, _ := podTimeout(t, cs, "client-0")
+	assert.Equal(t, v, "224")
+	_, found := podTimeout(t, cs, "mesh-0")
+	assert.Equal(t, found, false)
+}
+
+// A pod of a previous workload with the same id is left; a pod carrying the adopted uid is updated.
+func TestSyncPodTimeoutsSkipsAnotherWorkloadUid(t *testing.T) {
+	stale := timeoutPod("stale", "2400")
+	stale.Labels[v1.WorkloadUidLabel] = "old-uid"
+	current := timeoutPod("current", "2400")
+	current.Labels[v1.WorkloadUidLabel] = "new-uid"
+	adopted := timeoutPod("adopted", "2400")
+	adopted.Labels[v1.WorkloadUidLabel] = "adopt-uid"
+
+	w := timeoutWorkload(common.PytorchJobKind, 224)
+	w.UID = "new-uid"
+	v1.SetAnnotation(w, v1.WorkloadAdoptUidAnnotation, "adopt-uid")
+	r, cs := timeoutController(t, stale, current, adopted)
+	assert.Equal(t, r.syncPodTimeouts(context.Background(), w), true)
+	for name, want := range map[string]string{"stale": "2400", "current": "224", "adopted": "224"} {
+		v, _ := podTimeout(t, cs, name)
+		assert.Equal(t, v, want, name)
+	}
+}
+
+// A pass that could not update a pod is repeated after podTimeoutSyncRetry, and no later than the timeout.
+func TestTTLHandleRetriesAnIncompleteSync(t *testing.T) {
+	r, cs := timeoutController(t, timeoutPod("master-0", "2400"))
+	cs.PrependReactor("patch", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("patch refused")
+	})
+
+	res, err := r.handle(context.Background(), timeoutWorkload(common.PytorchJobKind, 3600))
+	assert.NilError(t, err)
+	assert.Equal(t, res.RequeueAfter, podTimeoutSyncRetry)
+
+	res, err = r.handle(context.Background(), timeoutWorkload(common.PytorchJobKind, 70))
+	assert.NilError(t, err)
+	assert.Assert(t, res.RequeueAfter > 0 && res.RequeueAfter <= 10*time.Second)
+
+	res, err = r.handle(context.Background(), timeoutWorkload(common.PytorchJobKind, 0))
+	assert.NilError(t, err)
+	assert.Equal(t, res.RequeueAfter, podTimeoutSyncRetry)
+}
+
+// A workload whose timeout is already reached is stopped without a pass over its pods.
+func TestTTLHandleTimedOutSkipsTheSync(t *testing.T) {
+	w := timeoutWorkload(common.PytorchJobKind, 30)
+	r, cs := timeoutController(t, timeoutPod("master-0", "2400"))
+	r.Client = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).Build()
+
+	_, err := r.handle(context.Background(), w)
+	assert.NilError(t, err)
+	assert.Equal(t, len(cs.Actions()), 0)
 }
