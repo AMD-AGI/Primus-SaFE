@@ -8,6 +8,7 @@ use (
 	./dataplane/dataplane-api
 	./dataplane/device-exporter
 	./dataplane/telemetry-gateway
+	./dataplane/training-collector
 	./dataplane/vk-log-puller
 	./job-manager
 	./node-agent

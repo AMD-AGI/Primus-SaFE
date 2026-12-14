@@ -86,6 +86,16 @@ spec:
         forwardRaw: false
       cache:
         bindingQueryUrl: http://vmselect-dataplane.primus-safe-dataplane.svc:8481/select/0/prometheus/api/v1/query
+      logs:
+        # Training log lines go to training-collector's log parser.
+        forwardUrl: http://training-collector.primus-safe-dataplane.svc:8085/api/v1/logs/training
+  # Training and inference collection: the log lines the gateway forwards, W&B posts, and the serving
+  # metrics of inference workloads, into training_performance, which dataplane-api reads.
+  - name: training-collector
+    chart:
+      url: oci://registry-1.docker.io/primussafe/training-collector
+      version: 0.1.0
+    dependsOn: [postgres, vm-operator, telemetry-gateway]
   - name: container-event-exporter
     chart:
       url: oci://registry-1.docker.io/primussafe/container-event-exporter
@@ -160,6 +170,9 @@ spec:
       values: |
         replicaCount: 0
     - name: container-event-exporter
+      values: |
+        replicaCount: 0
+    - name: training-collector
       values: |
         replicaCount: 0
     - name: vmagent
