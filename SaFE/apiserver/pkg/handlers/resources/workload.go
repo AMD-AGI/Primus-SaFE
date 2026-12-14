@@ -906,8 +906,8 @@ func (h *Handler) authWorkloadLongRuntime(c *gin.Context, workload *v1.Workload,
 	return err
 }
 
-// runtimeCeiling is the timeout ceiling, in seconds, of the workload: its qos value, or what the
-// Policies decide once workload.policy_max_runtime_enable is on. Zero means no timeout.
+// runtimeCeiling is the timeout ceiling, in seconds, the Policies give the workload. Zero means no
+// timeout.
 func (h *Handler) runtimeCeiling(ctx context.Context, workload *v1.Workload) (int, error) {
 	ceiling, _, err := commonpolicy.RuntimeCeiling(ctx, h.Client, v1.GetUserId(workload),
 		commonqos.WorkspaceID(workload), workload.SpecKind())

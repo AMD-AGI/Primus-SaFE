@@ -34,6 +34,7 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mockclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/policytest"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/posttraining/registry"
 )
 
@@ -364,8 +365,9 @@ func TestTheRequestBodyIsBounded(t *testing.T) {
 func TestATimeoutAboveTheRuntimeCeilingNeedsTheGrant(t *testing.T) {
 	db := mockclient.NewMockInterface(gomock.NewController(t))
 	h, cli := submitHandler(t, db, nil)
-	require.NoError(t, cli.Create(context.Background(), &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
-		Spec: v1.QosSpec{MaxRuntime: map[string]int{string(v1.RayScope): 3600}}}))
+	for _, o := range policytest.Ceiling("ws1", v1.PolicyRules{MaxRuntime: map[string]int{string(v1.RayScope): 3600}})[1:] {
+		require.NoError(t, cli.Create(context.Background(), o))
+	}
 	req := submittable()
 	req.Resources.TimeoutSeconds = 7200
 	code, body := postAs(h.SubmitRun, req)

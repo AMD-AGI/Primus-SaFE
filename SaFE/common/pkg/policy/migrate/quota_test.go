@@ -125,16 +125,6 @@ func TestQuotaPlanApplyCompare(t *testing.T) {
 	assert.Empty(t, plan.Create)
 	assert.Empty(t, plan.Update)
 	assert.Equal(t, []string{"already migrated"}, resultsByWorkspace(plan)["a"].Notes)
-
-	writable, err := QuotaWritable(ctx, c, "a", true)
-	require.NoError(t, err)
-	assert.False(t, writable)
-	writable, err = QuotaWritable(ctx, c, "a", false)
-	require.NoError(t, err)
-	assert.True(t, writable)
-	writable, err = QuotaWritable(ctx, c, "plain", true)
-	require.NoError(t, err)
-	assert.True(t, writable)
 }
 
 // TestQuotaPlanKeepsMigratedRuntime verifies a workspace whose timeout ceilings moved to shared

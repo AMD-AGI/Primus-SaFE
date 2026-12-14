@@ -6,26 +6,18 @@
 package resources
 
 import (
-	"context"
 	"fmt"
-	"maps"
 	"sort"
 
 	"github.com/gin-gonic/gin"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
-	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
-	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
-	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 )
 
 // ListQos returns every default ceiling. System administrators only.
@@ -38,19 +30,19 @@ func (h *Handler) GetQos(c *gin.Context) {
 	handle(c, h.getQos)
 }
 
-// CreateQos creates one workspace ceiling. System administrators only.
+// CreateQos is refused: the Qos no longer applies.
 func (h *Handler) CreateQos(c *gin.Context) {
-	handle(c, h.createQos)
+	handle(c, h.writeQos)
 }
 
-// UpdateQos replaces one workspace ceiling. A timeout or resource left out of the request is cleared.
+// UpdateQos is refused: the Qos no longer applies.
 func (h *Handler) UpdateQos(c *gin.Context) {
-	handle(c, h.updateQos)
+	handle(c, h.writeQos)
 }
 
-// DeleteQos removes one default ceiling. System administrators only.
+// DeleteQos is refused: the Qos no longer applies.
 func (h *Handler) DeleteQos(c *gin.Context) {
-	handle(c, h.deleteQos)
+	handle(c, h.writeQos)
 }
 
 func (h *Handler) listQos(c *gin.Context) (interface{}, error) {
@@ -63,119 +55,13 @@ func (h *Handler) listQos(c *gin.Context) (interface{}, error) {
 	}
 	items := make([]view.QosResponse, 0, len(list.Items))
 	for i := range list.Items {
-		item, err := h.qosResponse(c.Request.Context(), &list.Items[i])
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
+		items = append(items, view.NewQosResponse(&list.Items[i]))
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-	return &view.ListQosResponse{Items: items, PolicyMaxRuntime: commonconfig.IsWorkloadPolicyMaxRuntimeEnable()}, nil
+	return &view.ListQosResponse{Items: items, PolicyMaxRuntime: true}, nil
 }
 
 func (h *Handler) getQos(c *gin.Context) (interface{}, error) {
-	if err := h.requireSystemAdmin(c); err != nil {
-		return nil, err
-	}
-	name := c.GetString(common.Name)
-	qos, err := h.getQosObject(c, name)
-	if err != nil {
-		return nil, err
-	}
-	return h.qosResponse(c.Request.Context(), qos)
-}
-
-// readQosRequest checks the caller and normalizes one create or update body.
-func (h *Handler) readQosRequest(c *gin.Context) (string, *view.PutQosRequest, error) {
-	if err := h.requireSystemAdmin(c); err != nil {
-		return "", nil, err
-	}
-	req := &view.PutQosRequest{}
-	if _, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
-		return "", nil, err
-	}
-	req.MaxResources = view.NormalizeQosResources(req.MaxResources)
-	if len(req.MaxRuntime) == 0 {
-		req.MaxRuntime = nil
-	}
-	if err := view.ValidateQosLimits(req.MaxResources, req.MaxRuntime); err != nil {
-		return "", nil, err
-	}
-	teams, err := view.NormalizeQosTeams(req.Teams)
-	if err != nil {
-		return "", nil, err
-	}
-	req.Teams = teams
-	name := c.GetString(common.Name)
-	if name == "" {
-		return "", nil, commonerrors.NewBadRequest("qos name is required")
-	}
-	return name, req, nil
-}
-
-// applyQosSpec copies a request onto a Qos. Nil fields clear that dimension.
-func applyQosSpec(qos *v1.Qos, req *view.PutQosRequest) {
-	qos.Spec.MaxResources = req.MaxResources
-	qos.Spec.MaxRuntime = req.MaxRuntime
-	qos.Spec.Teams = req.Teams
-}
-
-func (h *Handler) createQos(c *gin.Context) (interface{}, error) {
-	name, req, err := h.readQosRequest(c)
-	if err != nil {
-		return nil, err
-	}
-	existing := &v1.Qos{}
-	err = h.Get(c.Request.Context(), client.ObjectKey{Name: name}, existing)
-	if err == nil {
-		return nil, commonerrors.NewConflict(fmt.Sprintf("qos %s already exists", name))
-	}
-	if !apierrors.IsNotFound(err) {
-		return nil, err
-	}
-	if err = h.rejectQuotaWrite(c.Request.Context(), name); err != nil {
-		return nil, err
-	}
-	if err = h.rejectQosRuntimeChange(c.Request.Context(), name, nil, req.MaxRuntime); err != nil {
-		return nil, err
-	}
-	qos := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	applyQosSpec(qos, req)
-	if err = h.Create(c.Request.Context(), qos); err != nil {
-		return nil, err
-	}
-	h.recordPolicyAudit(c, policyAuditEntry{action: auditCreateQos, kind: auditKindQos, name: name, workspace: name,
-		after: qos.Spec})
-	return h.qosResponse(c.Request.Context(), qos)
-}
-
-func (h *Handler) updateQos(c *gin.Context) (interface{}, error) {
-	name, req, err := h.readQosRequest(c)
-	if err != nil {
-		return nil, err
-	}
-	qos, err := h.getQosObject(c, name)
-	if err != nil {
-		return nil, err
-	}
-	if err = h.rejectQuotaWrite(c.Request.Context(), name); err != nil {
-		return nil, err
-	}
-	if err = h.rejectQosRuntimeChange(c.Request.Context(), name, qos.Spec.MaxRuntime, req.MaxRuntime); err != nil {
-		return nil, err
-	}
-	before := qos.Spec.DeepCopy()
-	applyQosSpec(qos, req)
-	if err = h.Update(c.Request.Context(), qos); err != nil {
-		klog.ErrorS(err, "failed to update qos", "name", name)
-		return nil, err
-	}
-	h.recordPolicyAudit(c, policyAuditEntry{action: auditUpdateQos, kind: auditKindQos, name: name, workspace: name,
-		before: before, after: qos.Spec})
-	return h.qosResponse(c.Request.Context(), qos)
-}
-
-func (h *Handler) deleteQos(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
 	}
@@ -183,78 +69,19 @@ func (h *Handler) deleteQos(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = h.rejectQuotaWrite(c.Request.Context(), qos.Name); err != nil {
+	return view.NewQosResponse(qos), nil
+}
+
+func (h *Handler) writeQos(c *gin.Context) (interface{}, error) {
+	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
 	}
-	if err = h.rejectQosRuntimeChange(c.Request.Context(), qos.Name, qos.Spec.MaxRuntime, nil); err != nil {
-		return nil, err
-	}
-	if err = h.Delete(c.Request.Context(), qos); err != nil {
-		return nil, err
-	}
-	h.recordPolicyAudit(c, policyAuditEntry{action: auditDeleteQos, kind: auditKindQos, name: qos.Name,
-		workspace: qos.Name, before: qos.Spec})
-	return nil, nil
+	return nil, errQosRetired
 }
 
-// qosResponse is the API response of a Qos.
-func (h *Handler) qosResponse(ctx context.Context, qos *v1.Qos) (view.QosResponse, error) {
-	resp := view.NewQosResponse(qos)
-	fromPolicies, err := h.qosRuntimeFromPolicies(ctx, qos.Name, qos.Spec.MaxRuntime)
-	resp.MaxRuntimeFromPolicies = fromPolicies
-	return resp, err
-}
-
-// qosRuntimeFromPolicies reports whether, with workload.policy_max_runtime_enable on, the timeout
-// ceilings of the workspace a Qos is named after come from Policies, so its maxRuntime does not
-// apply. The Qos keeps them while it sets one and the workspace's config does not hold them yet,
-// see policy.ResolveRuntime. A Qos whose workspace is gone applies to nothing.
-func (h *Handler) qosRuntimeFromPolicies(ctx context.Context, name string, maxRuntime map[string]int) (bool, error) {
-	if !commonconfig.IsWorkloadPolicyMaxRuntimeEnable() {
-		return false, nil
-	}
-	if err := h.Get(ctx, client.ObjectKey{Name: name}, &v1.Workspace{}); err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	if !commonpolicy.HasRuntime(maxRuntime) {
-		return true, nil
-	}
-	e, err := commonpolicy.Load(ctx, h.Client, name)
-	if err != nil {
-		return false, err
-	}
-	return commonpolicy.RuntimeMigrated(e), nil
-}
-
-// rejectQosRuntimeChange refuses to change or delete the maxRuntime of a Qos once the timeout
-// ceilings of its workspace come from Policies. The unchanged value is accepted, so the other
-// fields stay editable.
-func (h *Handler) rejectQosRuntimeChange(ctx context.Context, name string, current, requested map[string]int) error {
-	if maps.Equal(current, requested) {
-		return nil
-	}
-	fromPolicies, err := h.qosRuntimeFromPolicies(ctx, name, current)
-	if err != nil || !fromPolicies {
-		return err
-	}
-	return commonerrors.NewBadRequest(fmt.Sprintf("the timeout ceilings of workspace %s are set through Policies now; "+
-		"send the current maxRuntime of the qos unchanged and set them through /api/v1/policies", name))
-}
-
-// rejectQuotaWrite refuses to write the Qos of a workspace, or the users' own ceilings in it, while
-// its quotas are set through Policies: workload.policy_quota_enable is on and the workspace is
-// migrated. With the switch off the Qos applies again and may be written.
-func (h *Handler) rejectQuotaWrite(ctx context.Context, workspace string) error {
-	writable, err := migrate.QuotaWritable(ctx, h.Client, workspace, commonconfig.IsWorkloadPolicyQuotaEnable())
-	if err != nil || writable {
-		return err
-	}
-	return commonerrors.NewConflict(fmt.Sprintf("the quotas of workspace %s are set through Policies now; "+
-		"set them through /api/v1/policies", workspace))
-}
+// errQosRetired refuses writes of the Qos and the users' own Qos, which no longer apply.
+var errQosRetired = commonerrors.NewBadRequest("the Qos no longer applies; set quotas through the tiers and " +
+	"the member policies of the workspace (/api/v1/workspaces/:name/member-policies)")
 
 // requireSystemAdmin rejects every caller that is not a system administrator.
 func (h *Handler) requireSystemAdmin(c *gin.Context) error {

@@ -36,8 +36,6 @@ type EffectiveResources struct {
 	CPUPolicy    string `json:"cpuPolicy,omitempty"`
 	MemoryPolicy string `json:"memoryPolicy,omitempty"`
 	GPUPolicy    string `json:"gpuPolicy,omitempty"`
-	// Where the ceiling comes from: the policies, or the Qos while workload.policy_quota_enable is off.
-	Source string `json:"source,omitempty"`
 }
 
 // EffectiveTeamTotal is the total ceiling of the members of one of the user's teams.
@@ -87,9 +85,6 @@ type ListMemberPolicyResponse struct {
 	DefaultTier string `json:"defaultTier,omitempty"`
 	// Every team the config binds something for at allOf.teams.
 	Teams []WorkspaceTeamPolicy `json:"teams"`
-	// Whether resource and timeout ceilings come from the policies (workload.policy_quota_enable);
-	// otherwise the Qos still decides them.
-	QuotaFromPolicies bool `json:"quotaFromPolicies"`
 	// The migration mark of the workspace config, e.g. b:2026-12-15T08:00:00Z.
 	MigratedAt string         `json:"migratedAt,omitempty"`
 	Items      []MemberPolicy `json:"items"`

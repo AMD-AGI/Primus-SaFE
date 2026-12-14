@@ -107,44 +107,6 @@ func TestGetPolicyAuditAccess(t *testing.T) {
 	assert.True(t, apierrors.IsBadRequest(err), "%v", err)
 }
 
-// Writing a qos records one audit with the values before and after, with the actor and the workspace's
-// cluster. A failure to store it is counted and the change stays.
-func TestQosWriteRecordsPolicyAudit(t *testing.T) {
-	f := newRuntimeFixture(t)
-	db := mock_client.NewMockInterface(gomock.NewController(t))
-	f.h.dbClient = db
-
-	var got *dbclient.PolicyAudit
-	db.EXPECT().InsertPolicyAudit(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ any, a *dbclient.PolicyAudit) error { got = a; return nil })
-	body := view.PutQosRequest{MaxResources: &v1.ResourceCap{GPU: "8"}, MaxRuntime: map[string]int{string(v1.TrainScope): 10800}}
-	rsp := qosCall(t, f.h, userAdmin, "ws1", http.MethodPut, body, f.h.UpdateQos)
-	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	require.NotNil(t, got)
-	assert.Equal(t, auditUpdateQos, got.Action)
-	assert.Equal(t, auditKindQos, got.ResourceKind)
-	assert.Equal(t, "ws1", got.WorkspaceID)
-	assert.Equal(t, "c1", got.ClusterID)
-	assert.Equal(t, userAdmin, got.ActorID)
-	assert.Equal(t, dbclient.PolicyAuditRoleSystemAdmin, got.ActorRole)
-	assert.Equal(t, dbclient.PolicyAuditSourceConsole, got.Source)
-	require.NotNil(t, got.BeforeValue)
-	assert.JSONEq(t, `{"maxRuntime":{"Train":10800}}`, *got.BeforeValue)
-	assert.JSONEq(t, `{"maxResources":{"gpu":"8"},"maxRuntime":{"Train":10800}}`, *got.AfterValue)
-
-	failures := testutil.ToFloat64(apimetrics.PolicyAuditWriteFailuresTotal)
-	db.EXPECT().InsertPolicyAudit(gomock.Any(), gomock.Any()).Return(errors.New("db down"))
-	body.MaxResources.GPU = "16"
-	rsp = qosCall(t, f.h, userAdmin, "ws1", http.MethodPut, body, f.h.UpdateQos)
-	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	assert.Equal(t, failures+1, testutil.ToFloat64(apimetrics.PolicyAuditWriteFailuresTotal))
-	var resp view.QosResponse
-	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &resp))
-
-	rsp = qosCall(t, f.h, userDefault, "ws1", http.MethodPut, body, f.h.UpdateQos)
-	assert.Equal(t, http.StatusForbidden, rsp.Code, "a refused write records nothing: %s", rsp.Body.String())
-}
-
 // A workspace manager marking an important user is recorded with the workspace-admin role.
 func TestImportantUserRecordsPolicyAudit(t *testing.T) {
 	h := importantFixture(t)
@@ -164,6 +126,12 @@ func TestImportantUserRecordsPolicyAudit(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, callImportant(h, true, "manager", "ws-a", "member"),
 		"marking again changes nothing and records nothing")
+
+	failures := testutil.ToFloat64(apimetrics.PolicyAuditWriteFailuresTotal)
+	db.EXPECT().InsertPolicyAudit(gomock.Any(), gomock.Any()).Return(errors.New("db down"))
+	require.Equal(t, http.StatusOK, callImportant(h, false, "manager", "ws-a", "member"),
+		"a failure to store the audit is counted and the change stays")
+	assert.Equal(t, failures+1, testutil.ToFloat64(apimetrics.PolicyAuditWriteFailuresTotal))
 }
 
 // Creating, updating and deleting a policy, and binding it, are recorded as such.
@@ -204,27 +172,6 @@ func TestPolicyWritesRecordPolicyAudit(t *testing.T) {
 	assert.NotNil(t, got[1].BeforeValue)
 	assert.Equal(t, "c1", got[3].ClusterID)
 	assert.Equal(t, "bind Policy p1 at allOf.default", got[3].Summary)
-}
-
-// A personal qos patch is recorded once per workspace whose ceiling changed.
-func TestUserQosAuditEntries(t *testing.T) {
-	before := &v1.UserQos{Workspaces: map[string]v1.UserQosScope{
-		"ws1": {MaxResources: &v1.ResourceCap{GPU: "8"}},
-		"ws2": {MaxResources: &v1.ResourceCap{GPU: "4"}},
-	}}
-	after := &v1.UserQos{Workspaces: map[string]v1.UserQosScope{
-		"ws2": {MaxResources: &v1.ResourceCap{GPU: "4"}},
-		"ws3": {MaxResources: &v1.ResourceCap{GPU: "2"}},
-	}}
-	entries := userQosAuditEntries("alice", before, after)
-	require.Len(t, entries, 2)
-	assert.Equal(t, "ws1", entries[0].workspace)
-	assert.NotNil(t, entries[0].before)
-	assert.Nil(t, entries[0].after)
-	assert.Equal(t, "ws3", entries[1].workspace)
-	assert.Nil(t, entries[1].before)
-	assert.Equal(t, []string{"alice"}, entries[1].subjects)
-	assert.Empty(t, userQosAuditEntries("alice", nil, nil))
 }
 
 func TestAuditJSON(t *testing.T) {

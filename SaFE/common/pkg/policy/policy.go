@@ -83,7 +83,7 @@ func (e *Effective) ConfigName() string {
 func Load(ctx context.Context, c client.Reader, workspaceID string) (*Effective, error) {
 	e, err := load(ctx, c, workspaceID)
 	if err != nil {
-		LoadErrorsTotal.Inc()
+		LoadErrorsTotal.WithLabelValues(workspaceID).Inc()
 	}
 	return e, err
 }
@@ -171,7 +171,7 @@ func resolve(ws *v1.Workspace, wsConfig, clusterConfig *v1.PolicyConfig,
 				e.Policies[name] = p
 			} else {
 				e.Missing = append(e.Missing, name)
-				MissingPolicyTotal.Inc()
+				MissingPolicyTotal.WithLabelValues(ws.Name).Inc()
 			}
 		}
 	}
@@ -247,7 +247,7 @@ type Index struct {
 func LoadIndex(ctx context.Context, c client.Reader) (*Index, error) {
 	x, err := loadIndex(ctx, c)
 	if err != nil {
-		LoadErrorsTotal.Inc()
+		LoadErrorsTotal.WithLabelValues("").Inc()
 	}
 	return x, err
 }

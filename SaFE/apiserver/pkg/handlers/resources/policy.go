@@ -26,7 +26,6 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
 
@@ -543,46 +542,23 @@ func (h *Handler) getEffectivePolicy(c *gin.Context) (interface{}, error) {
 	if nodes, b := e.WorkloadMaxNodes(userId, teams, kind); b != nil {
 		resp.WorkloadMaxNodes = &view.EffectiveWorkloadMaxNodes{Nodes: nodes, Policy: b.Name()}
 	}
-	if resp.MaxResources, resp.TeamTotals, err = effectiveResources(ctx, h.Client, e, userId, teams, ws.Name, kind); err != nil {
-		return nil, err
-	}
-	seconds, b, err := commonpolicy.RuntimeCeiling(ctx, h.Client, userId, ws.Name, kind)
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case b != nil:
-		resp.MaxRuntime = view.EffectiveMaxRuntime{Seconds: seconds, Source: view.MaxRuntimeFromPolicy, Policy: b.Name()}
-	case seconds > 0:
-		resp.MaxRuntime = view.EffectiveMaxRuntime{Seconds: seconds, Source: view.MaxRuntimeFromQos}
+	resp.MaxResources, resp.TeamTotals = effectiveResources(e, userId, teams)
+	if seconds, b := e.MaxRuntime(userId, teams, kind); b != nil {
+		resp.MaxRuntime = view.EffectiveMaxRuntime{Seconds: seconds, Policy: b.Name()}
 	}
 	return resp, nil
 }
 
-// effectiveResources returns the resource ceiling of a user and the totals of the user's teams: from
-// the policies when they decide the workspace's quotas, else from the Qos.
-func effectiveResources(ctx context.Context, c client.Reader, e *commonpolicy.Effective, userId string, teams []string,
-	workspace, kind string) (view.EffectiveResources, []view.EffectiveTeamTotal, error) {
-	var out view.EffectiveResources
+// effectiveResources returns the resource ceiling of a user and the totals of the user's teams.
+func effectiveResources(e *commonpolicy.Effective, userId string, teams []string) (view.EffectiveResources, []view.EffectiveTeamTotal) {
+	own := e.MaxResources(userId, teams)
+	out := view.EffectiveResources{CPU: own.CPU, Memory: own.Memory, GPU: own.GPU, CPUPolicy: boundName(own.CPUBy),
+		MemoryPolicy: boundName(own.MemoryBy), GPUPolicy: boundName(own.GPUBy)}
 	var totals []view.EffectiveTeamTotal
-	if commonpolicy.QuotaFromPolicies(e) {
-		own := e.MaxResources(userId, teams)
-		out = view.EffectiveResources{CPU: own.CPU, Memory: own.Memory, GPU: own.GPU, CPUPolicy: boundName(own.CPUBy),
-			MemoryPolicy: boundName(own.MemoryBy), GPUPolicy: boundName(own.GPUBy), Source: view.MaxRuntimeFromPolicy}
-		for _, t := range e.TeamTotals(userId, teams, own) {
-			totals = append(totals, view.EffectiveTeamTotal{Team: t.Team, CPU: t.CPU, Memory: t.Memory, GPU: t.GPU})
-		}
-		return out, totals, nil
-	}
-	limits, teamLimits, err := qos.OwnCeilings(ctx, c, userId, workspace, string(commonpolicy.ScopeOfKind(kind)))
-	if err != nil {
-		return out, nil, err
-	}
-	out = view.EffectiveResources{CPU: limits.CPU, Memory: limits.Memory, GPU: limits.GPU, Source: view.MaxRuntimeFromQos}
-	for _, t := range teamLimits {
+	for _, t := range e.TeamTotals(userId, teams, own) {
 		totals = append(totals, view.EffectiveTeamTotal{Team: t.Team, CPU: t.CPU, Memory: t.Memory, GPU: t.GPU})
 	}
-	return out, totals, nil
+	return out, totals
 }
 
 func lowUtilValue(b commonpolicy.Bound) view.LowUtilPolicyValue {
@@ -590,14 +566,11 @@ func lowUtilValue(b commonpolicy.Bound) view.LowUtilPolicyValue {
 }
 
 // lowUtilExempt tells whether the low utilization controller leaves the user's workloads in the
-// workspace alone: the user is an important user or a manager of it.
+// workspace alone whatever the policies say: the user is a manager of it.
 func (h *Handler) lowUtilExempt(ctx context.Context, userId, workspace string) *view.LowUtilExempt {
 	u := &v1.User{}
 	if err := h.Get(ctx, client.ObjectKey{Name: userId}, u); err != nil {
 		return nil
-	}
-	if slices.Contains(commonuser.GetImportantWorkspace(u), workspace) {
-		return &view.LowUtilExempt{User: true, Reason: "important"}
 	}
 	if slices.Contains(commonuser.GetManagedWorkspace(u), workspace) {
 		return &view.LowUtilExempt{User: true, Reason: "manager"}

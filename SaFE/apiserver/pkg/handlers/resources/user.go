@@ -513,10 +513,8 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 
-	var beforeQos *v1.UserQos
 	if err = backoff.ConflictRetry(func() error {
 		held := slices.Clone(commonuser.GetWorkspace(targetUser))
-		beforeQos = targetUser.Spec.Qos.DeepCopy()
 		applyUserPatch(targetUser, req)
 		h.grantDefaultForNewWorkspaces(c.Request.Context(), held, targetUser, req)
 		if innerError := h.Update(c.Request.Context(), targetUser); innerError == nil {
@@ -536,9 +534,6 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 	}
 	klog.Infof("patch user, target.user: %s, request.user: %s, request: %s",
 		targetUserId, c.GetString(common.UserName), string(jsonutils.MarshalSilently(req)))
-	if req.Qos != nil {
-		h.recordPolicyAudit(c, userQosAuditEntries(targetUserId, beforeQos, targetUser.Spec.Qos)...)
-	}
 	return nil, nil
 }
 
@@ -554,28 +549,6 @@ func workspaceOnlyQos(qos *v1.UserQos) *v1.UserQos {
 		copied.Workspaces[id] = scope
 	}
 	return copied
-}
-
-// rejectNewPersonalRuntime refuses a personal timeout ceiling that is not stored already once the
-// timeout ceilings come from Policies, which have none per user. Removing one is accepted.
-func rejectNewPersonalRuntime(current, requested *v1.UserQos) error {
-	if !commonconfig.IsWorkloadPolicyMaxRuntimeEnable() || requested == nil {
-		return nil
-	}
-	for _, workspace := range slices.Sorted(maps.Keys(requested.Workspaces)) {
-		var stored map[string]int
-		if current != nil {
-			stored = current.Workspaces[workspace].MaxRuntime
-		}
-		own := requested.Workspaces[workspace].MaxRuntime
-		for _, scope := range slices.Sorted(maps.Keys(own)) {
-			if own[scope] > 0 && stored[scope] != own[scope] {
-				return commonerrors.NewBadRequest(fmt.Sprintf("qos.workspaces[%s].maxRuntime[%s]: personal timeout "+
-					"ceilings are no longer supported; the workspace's Policies set the timeout ceiling", workspace, scope))
-			}
-		}
-	}
-	return nil
 }
 
 // changedQosWorkspaces returns, sorted, the workspaces whose own ceilings differ between two
@@ -710,18 +683,9 @@ func (h *Handler) authUserUpdate(c *gin.Context, targetUser *v1.User, req *view.
 		if err = h.requireSystemAdmin(c); err != nil {
 			return false, err
 		}
-		if err = view.ValidateUserQos(req.Qos); err != nil {
-			return false, err
+		if len(changedQosWorkspaces(targetUser.Spec.Qos, workspaceOnlyQos(req.Qos))) > 0 {
+			return false, errQosRetired
 		}
-		if err = rejectNewPersonalRuntime(targetUser.Spec.Qos, req.Qos); err != nil {
-			return false, err
-		}
-		for _, workspace := range changedQosWorkspaces(targetUser.Spec.Qos, workspaceOnlyQos(req.Qos)) {
-			if err = h.rejectQuotaWrite(c.Request.Context(), workspace); err != nil {
-				return false, err
-			}
-		}
-		isChanged = true
 	}
 
 	if req.Email != nil && *req.Email != v1.GetUserEmail(targetUser) ||

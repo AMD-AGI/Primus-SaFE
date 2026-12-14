@@ -17,7 +17,6 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
-	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 )
 
 // runtimeMap returns the same timeout for the scopes of the kinds, every scope for none.
@@ -171,39 +170,26 @@ func TestRuntimeCeiling(t *testing.T) {
 	qos := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "ws"},
 		Spec: v1.QosSpec{MaxRuntime: map[string]int{string(v1.TrainScope): 43200}}}
 	cfg := testConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{Default: []string{"rt-3d-pt"}}, nil)
-	v1.SetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation, "2026-12-28T08:00:00Z")
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1"), qos, cfg,
 		runtimePolicy("rt-3d-pt", []string{common.PytorchJobKind}, 259200)).Build()
 	ctx := context.Background()
 
-	// Off: the Qos value alone.
 	seconds, b, err := RuntimeCeiling(ctx, c, "u", "ws", common.PytorchJobKind)
-	require.NoError(t, err)
-	assert.Equal(t, 43200, seconds)
-	assert.Nil(t, b)
-
-	commonconfig.SetValue("workload.policy_max_runtime_enable", "true")
-	defer commonconfig.UnsetValue("workload.policy_max_runtime_enable")
-	seconds, b, err = RuntimeCeiling(ctx, c, "u", "ws", common.PytorchJobKind)
 	require.NoError(t, err)
 	assert.Equal(t, 259200, seconds)
 	assert.Equal(t, "rt-3d-pt", boundName(b))
-	// The migrated config sets nothing for other kinds of the scope.
+	// The Qos is not read: other kinds of the scope have no ceiling.
 	seconds, b, err = RuntimeCeiling(ctx, c, "u", "ws", common.TorchFTKind)
 	require.NoError(t, err)
 	assert.Zero(t, seconds)
 	assert.Nil(t, b)
 
-	// An unmigrated workspace whose Qos sets a ceiling keeps the Qos for every scope, so a cluster
-	// policy does not add a ceiling to a scope the Qos leaves open.
+	// A workspace without its own config takes the cluster's.
 	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1"), qos,
 		testConfig(v1.PolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"rt-3h"}}, nil),
 		runtimePolicy("rt-3h", nil, 10800)).Build()
 	seconds, b, err = RuntimeCeiling(ctx, c, "u", "ws", common.DeploymentKind)
 	require.NoError(t, err)
-	assert.Zero(t, seconds)
-	assert.Nil(t, b)
-	seconds, _, err = RuntimeCeiling(ctx, c, "u", "ws", common.PytorchJobKind)
-	require.NoError(t, err)
-	assert.Equal(t, 43200, seconds)
+	assert.Equal(t, 10800, seconds)
+	assert.Equal(t, "rt-3h", boundName(b))
 }

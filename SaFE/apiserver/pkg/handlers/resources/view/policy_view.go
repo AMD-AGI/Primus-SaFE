@@ -211,21 +211,14 @@ type LowUtilPolicyValue struct {
 // LowUtilExempt tells that the user's workloads are not checked whatever the rules say.
 type LowUtilExempt struct {
 	User bool `json:"user"`
-	// important or manager.
+	// Why: manager.
 	Reason string `json:"reason"`
 }
 
-const (
-	MaxRuntimeFromPolicy = "policy"
-	MaxRuntimeFromQos    = "qos"
-)
-
-// EffectiveMaxRuntime is the timeout ceiling and where it comes from: a Policy, or the qos of
-// the workspace before its timeout ceilings move into its config. Seconds is 0 when there is no
-// ceiling; the Policy is then the one that lifts it, if any.
+// EffectiveMaxRuntime is the timeout ceiling and the Policy it comes from. Seconds is 0 when there
+// is no ceiling; the Policy is then the one that lifts it, if any.
 type EffectiveMaxRuntime struct {
 	Seconds int    `json:"seconds"`
-	Source  string `json:"source"`
 	Policy  string `json:"policy"`
 }
 

@@ -192,13 +192,13 @@ func TestLoadReadsWhatApplies(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1"), lt,
 		testConfig(v1.PolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"lt", "gone"}}, nil)).Build()
 
-	missing := testutil.ToFloat64(MissingPolicyTotal)
+	missing := testutil.ToFloat64(MissingPolicyTotal.WithLabelValues("ws"))
 	e, err := Load(context.Background(), c, "ws")
 	require.NoError(t, err)
 	assert.Equal(t, e.Source, SourceCluster)
 	assert.Equal(t, e.Missing, []string{"gone"})
 	assert.True(t, e.Policies["lt"] != nil)
-	assert.Equal(t, testutil.ToFloat64(MissingPolicyTotal), missing+1)
+	assert.Equal(t, testutil.ToFloat64(MissingPolicyTotal.WithLabelValues("ws")), missing+1)
 
 	e, err = Load(context.Background(), c, "nope")
 	require.NoError(t, err)
@@ -222,17 +222,19 @@ func TestLoadErrorsAreCounted(t *testing.T) {
 			},
 		}).Build()
 
-	before := testutil.ToFloat64(LoadErrorsTotal)
+	ws, all := LoadErrorsTotal.WithLabelValues("ws"), LoadErrorsTotal.WithLabelValues("")
+	beforeWs, beforeAll := testutil.ToFloat64(ws), testutil.ToFloat64(all)
 	_, err := Load(context.Background(), c, "ws")
 	assert.ErrorIs(t, err, boom)
 	_, err = LoadIndex(context.Background(), c)
 	assert.ErrorIs(t, err, boom)
-	assert.Equal(t, testutil.ToFloat64(LoadErrorsTotal), before+2)
+	assert.Equal(t, testutil.ToFloat64(ws), beforeWs+1)
+	assert.Equal(t, testutil.ToFloat64(all), beforeAll+1)
 
 	// A workspace that does not exist is not a failure.
 	_, err = Load(context.Background(), c, "nope")
 	require.NoError(t, err)
-	assert.Equal(t, testutil.ToFloat64(LoadErrorsTotal), before+2)
+	assert.Zero(t, testutil.ToFloat64(LoadErrorsTotal.WithLabelValues("nope")))
 }
 
 func TestLowUtilRecordRoundTrip(t *testing.T) {

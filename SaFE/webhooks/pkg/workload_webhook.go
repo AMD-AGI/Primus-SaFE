@@ -1197,7 +1197,7 @@ func (m *WorkloadMutator) mutateStickNodes(ctx context.Context, workload *v1.Wor
 	}
 }
 
-// mutateTimeout fills an empty timeout from the qos ceiling for this user, workspace and scope.
+// mutateTimeout fills an empty timeout from the maxRuntime ceiling the policies give this user.
 // The workload kind is mapped to a scope first. A shorter explicit timeout is kept.
 // A longer one is left for the validator to reject. A workload the apiserver marked with
 // WorkloadRuntimeExtendedByAnnotation keeps its timeout, no timeout included.
@@ -1216,7 +1216,7 @@ func (m *WorkloadMutator) mutateTimeout(ctx context.Context, workload *v1.Worklo
 }
 
 // runtimeCeiling is the timeout ceiling, in seconds, of the workload and the Policy it comes
-// from, nil when it comes from the qos. Zero means no timeout.
+// from. Zero means no timeout.
 func runtimeCeiling(ctx context.Context, c client.Reader, workload *v1.Workload,
 	workspace *v1.Workspace) (int, *commonpolicy.Bound, error) {
 	workspaceID := commonqos.WorkspaceID(workload)
@@ -1268,6 +1268,7 @@ func (v *WorkloadValidator) validateScaleQuota(ctx context.Context, newWorkload,
 		return err
 	}
 	if reason != "" {
+		commonpolicy.RejectionsTotal.WithLabelValues(workspaceID, commonpolicy.RejectScale).Inc()
 		return commonerrors.NewBadRequest(reason)
 	}
 	// A dry-run must not keep the allowed size. The apiserver sends dry-run requests
@@ -1413,13 +1414,9 @@ func (v *WorkloadValidator) validateTimeout(ctx context.Context, workload *v1.Wo
 		return nil
 	}
 	if *workload.Spec.Timeout <= 0 || *workload.Spec.Timeout > ceiling {
-		if bound != nil {
-			return commonerrors.NewBadRequest(fmt.Sprintf("timeout %d exceeds the limit of %d seconds of Policy %s",
-				*workload.Spec.Timeout, ceiling, bound.Name()))
-		}
-		return commonerrors.NewBadRequest(fmt.Sprintf(
-			"timeout %d exceeds the qos limit of %d seconds for scope %s",
-			*workload.Spec.Timeout, ceiling, commonworkload.GetScope(workload)))
+		commonpolicy.RejectionsTotal.WithLabelValues(workload.Spec.Workspace, commonpolicy.RejectTimeout).Inc()
+		return commonerrors.NewBadRequest(fmt.Sprintf("timeout %d exceeds the limit of %d seconds of Policy %s",
+			*workload.Spec.Timeout, ceiling, bound.Name()))
 	}
 	return nil
 }
@@ -1568,6 +1565,7 @@ func (v *WorkloadValidator) validateCreateQuota(ctx context.Context, workload *v
 		return err
 	}
 	if reason != "" {
+		commonpolicy.RejectionsTotal.WithLabelValues(workspaceID, commonpolicy.RejectCreate).Inc()
 		return commonerrors.NewBadRequest(reason)
 	}
 	return nil

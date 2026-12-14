@@ -142,7 +142,6 @@ spec:
                     description: |-
                       Timeout ceiling in seconds keyed by workspace scope (Authoring, CICD, Infer, Ray, Sandbox,
                       Train), each 60 to 2592000 or -1 which always passes. A scope without an entry is not set.
-                      Accepted once workload.policy_max_runtime_enable is on.
                     maxProperties: 6
                     type: object
                   teamMaxResources:

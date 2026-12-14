@@ -260,18 +260,6 @@ func IsWorkloadLowUtilizationEnable() bool {
 	return getBool(workloadLowUtilEnable, false)
 }
 
-// IsWorkloadPolicyMaxRuntimeEnable reports whether the timeout ceiling of a workload comes from
-// the maxRuntime rule of Policies together with the Qos values, instead of the Qos values alone.
-func IsWorkloadPolicyMaxRuntimeEnable() bool {
-	return getBool(workloadPolicyMaxRuntime, false)
-}
-
-// IsWorkloadPolicyQuotaEnable reports whether the resource and timeout ceilings of users and the
-// team totals come from Policies alone. The Qos objects are then no longer read.
-func IsWorkloadPolicyQuotaEnable() bool {
-	return getBool(workloadPolicyQuota, false)
-}
-
 // GetWorkloadUsageSampleIntervalSecond returns how often, in seconds,
 // resource-manager samples each workspace's resource usage.
 func GetWorkloadUsageSampleIntervalSecond() int {
