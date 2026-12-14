@@ -56,6 +56,8 @@ type NotificationChannelList struct {
 
 // +kubebuilder:validation:XValidation:rule="(self.type == 'teams') == has(self.teams) && (self.type == 'webhook') == has(self.webhook) && (self.type == 'email') == has(self.email)",message="a channel has the block of its type and no other"
 type NotificationChannelSpec struct {
+	// Type cannot be changed, since the rules sending to the channel chose their templates for it.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="type cannot be changed; create another channel"
 	Type NotificationChannelType `json:"type"`
 	// +optional
 	Teams *URLChannel `json:"teams,omitempty"`

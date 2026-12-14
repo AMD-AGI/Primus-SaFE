@@ -115,6 +115,10 @@ func TestAlertRuleValidator(t *testing.T) {
 	annotated.Spec.Annotations = map[string]string{"summary": "GPU of {{ $labels.node }} at {{ $value | humanize }}"}
 	badAnnotation := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
 	badAnnotation.Spec.Annotations = map[string]string{"summary": "GPU of {{ $labels.node "}
+	templatedLabel := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
+	templatedLabel.Spec.Labels = map[string]string{"team": "infra", "host": "{{ $labels.node }}"}
+	badLabelValue := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
+	badLabelValue.Spec.Labels = map[string]string{"team": "{{ $labels.node "}
 	duration := func(d time.Duration) *metav1.Duration { return &metav1.Duration{Duration: d} }
 	negativeFor := metricRule("gpu-hot", "up == 0")
 	negativeFor.Spec.Metric.For = duration(-time.Minute)
@@ -167,6 +171,8 @@ func TestAlertRuleValidator(t *testing.T) {
 		{name: "a label the platform sets", rule: platformLabel, want: `spec.labels: "severity" is set by the platform`},
 		{name: "an annotation with vmalert's variables and functions", rule: annotated},
 		{name: "an annotation that does not parse", rule: badAnnotation, want: "spec.annotations[summary] is not a template"},
+		{name: "label values as literals and as templates", rule: templatedLabel},
+		{name: "a label value that does not parse", rule: badLabelValue, want: "spec.labels[team] is not a template"},
 		{name: "a negative for", rule: negativeFor, want: "spec.metric.for is negative"},
 		{name: "a negative keepFiringFor", rule: negativeKeep, want: "spec.metric.keepFiringFor is negative"},
 		{name: "a for and a keepFiringFor of zero or more", rule: positive},

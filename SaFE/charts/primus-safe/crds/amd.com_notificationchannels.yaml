@@ -101,12 +101,16 @@ spec:
                 - urlSecretRef
                 type: object
               type:
-                description: NotificationChannelType is how a channel delivers.
+                description: Type cannot be changed, since the rules sending to the
+                  channel chose their templates for it.
                 enum:
                 - teams
                 - webhook
                 - email
                 type: string
+                x-kubernetes-validations:
+                - message: type cannot be changed; create another channel
+                  rule: self == oldSelf
               webhook:
                 description: URLChannel is a channel that posts to an address kept
                   in a Secret.

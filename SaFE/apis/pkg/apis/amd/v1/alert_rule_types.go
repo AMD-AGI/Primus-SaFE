@@ -119,7 +119,8 @@ type AlertRuleSpec struct {
 	// +optional
 	Subject *AlertRuleSubject `json:"subject,omitempty"`
 	// Labels are added to every alert of the rule. alertname, cluster, rule and severity are set by the platform and
-	// refused here.
+	// refused here. vmalert expands each value as it does an annotation, so a value is a template too ({{ $labels.node }});
+	// a log rule's labels are expanded the same way. A value that does not parse is refused.
 	// +optional
 	Labels map[string]string `json:"labels,omitempty"`
 	// Annotations are added to every alert of the rule, for example summary. Each value is a Go template as vmalert

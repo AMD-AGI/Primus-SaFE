@@ -141,7 +141,8 @@ spec:
                   type: string
                 description: |-
                   Labels are added to every alert of the rule. alertname, cluster, rule and severity are set by the platform and
-                  refused here.
+                  refused here. vmalert expands each value as it does an annotation, so a value is a template too ({{ $labels.node }});
+                  a log rule's labels are expanded the same way. A value that does not parse is refused.
                 type: object
               log:
                 properties:

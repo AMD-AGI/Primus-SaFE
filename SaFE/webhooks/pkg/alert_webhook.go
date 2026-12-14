@@ -101,9 +101,12 @@ func (v *AlertRuleValidator) validate(ctx context.Context, spec *v1.AlertRuleSpe
 			return commonerrors.NewBadRequest(fmt.Sprintf("spec.labels: %q is set by the platform; one of %s",
 				k, strings.Join(reservedAlertLabels, ", ")))
 		}
+		if err := checkRuleTemplate(spec.Labels[k]); err != nil {
+			return commonerrors.NewBadRequest(fmt.Sprintf("spec.labels[%s] is not a template: %v", k, err))
+		}
 	}
 	for _, k := range sortedKeys(spec.Annotations) {
-		if err := checkAnnotationTemplate(spec.Annotations[k]); err != nil {
+		if err := checkRuleTemplate(spec.Annotations[k]); err != nil {
 			return commonerrors.NewBadRequest(fmt.Sprintf("spec.annotations[%s] is not a template: %v", k, err))
 		}
 	}
@@ -157,17 +160,17 @@ const maxLogRuleWindow = 24 * time.Hour
 // its severity and the cluster it fired on.
 var reservedAlertLabels = []string{"alertname", "cluster", "rule", "severity"}
 
-// annotationVariables are the variables vmalert defines for a rule's annotations, declared so that the
-// parse knows them.
-const annotationVariables = `{{$labels := .}}{{$value := .}}{{$expr := .}}{{$externalLabels := .}}{{$externalURL := .}}` +
+// templateVariables are the variables vmalert defines for a rule's labels and annotations, declared so that
+// the parse knows them.
+const templateVariables = `{{$labels := .}}{{$value := .}}{{$expr := .}}{{$externalLabels := .}}{{$externalURL := .}}` +
 	`{{$alertID := .}}{{$groupID := .}}{{$activeAt := .}}{{$for := .}}{{$isPartial := .}}`
 
-// checkAnnotationTemplate parses an annotation as the Go template vmalert renders it with, without
+// checkRuleTemplate parses a label or annotation value as the Go template vmalert expands it with, without
 // checking the names of the functions it calls, which vmalert defines.
-func checkAnnotationTemplate(value string) error {
-	t := parse.New("annotation")
+func checkRuleTemplate(value string) error {
+	t := parse.New("rule")
 	t.Mode = parse.SkipFuncCheck
-	_, err := t.Parse(annotationVariables+value, "", "", map[string]*parse.Tree{})
+	_, err := t.Parse(templateVariables+value, "", "", map[string]*parse.Tree{})
 	return err
 }
 
