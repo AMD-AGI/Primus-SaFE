@@ -186,7 +186,7 @@ type WorkloadSpec struct {
 	// PATCH may change it on a running workload; the new value is still counted
 	// from startTime, and a value that is already reached stops the workload.
 	// The pods of a workload that runs to completion carry the timeout in the
-	// annotation primus-safe.amd.com/timeout-seconds, which is rewritten when
+	// annotation autopilot.amd.com/timeout-seconds, which is rewritten when
 	// it changes; the pods have no activeDeadlineSeconds of their own.
 	Timeout *int `json:"timeout,omitempty"`
 	// The workload will run on nodes with the user-specified labels.
