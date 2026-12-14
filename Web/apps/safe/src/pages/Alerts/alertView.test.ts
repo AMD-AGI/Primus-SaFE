@@ -71,7 +71,7 @@ describe('workloadRoute', () => {
   })
 
   it('has no page for an unknown kind', () => {
-    expect(workloadRoute(undefined, 'csl-z66vd')).toBeUndefined()
+    expect(workloadRoute('CronJob', 'csl-z66vd')).toBeUndefined()
   })
 })
 

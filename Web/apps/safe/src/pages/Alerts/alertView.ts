@@ -142,11 +142,8 @@ export const nodeRoute = (name: string): RouteLocationRaw => ({
   query: { id: name },
 })
 
-/** A workload's detail page depends on its kind, which an alert's subject does not carry. */
-export const workloadRoute = (
-  kind: string | undefined,
-  workloadId: string,
-): RouteLocationRaw | undefined => {
+/** The detail page of a workload's kind; none for a kind the console has no page for. */
+export const workloadRoute = (kind: string, workloadId: string): RouteLocationRaw | undefined => {
   const base = KindPathMap[kind as WorkloadKind]
   return base ? { path: `${base}/detail`, query: { id: workloadId } } : undefined
 }

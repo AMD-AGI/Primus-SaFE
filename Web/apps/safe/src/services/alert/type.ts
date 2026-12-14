@@ -24,6 +24,8 @@ export type AlertSubject =
       name: string
       cluster: string
       workloadId: string
+      /** SaFE's workload kind, e.g. `PyTorchJob`; it decides which detail page opens. */
+      workloadKind: string
       workspace: string
     }
 
