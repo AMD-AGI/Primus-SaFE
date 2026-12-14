@@ -46,7 +46,12 @@ func splitTopLevel(s string) []string {
 	return append(parts, s[start:])
 }
 
-// expandHostlist expands the bracketed ranges of one item; an item it cannot read is kept as is.
+// maxHostlistNodes bounds what one item expands to, so a malformed list such as n[0-99999999]
+// cannot allocate without bound.
+const maxHostlistNodes = 4096
+
+// expandHostlist expands the bracketed ranges of one item; an item it cannot read, or that would
+// expand to more than maxHostlistNodes names, is kept as is.
 func expandHostlist(item string) []string {
 	open := strings.Index(item, "[")
 	if open < 0 {
@@ -68,7 +73,7 @@ func expandHostlist(item string) []string {
 		}
 		from, err1 := strconv.Atoi(lo)
 		to, err2 := strconv.Atoi(hi)
-		if err1 != nil || err2 != nil || to < from {
+		if err1 != nil || err2 != nil || to < from || to-from >= maxHostlistNodes-len(heads) {
 			return []string{item}
 		}
 		width := 0
@@ -79,9 +84,13 @@ func expandHostlist(item string) []string {
 			heads = append(heads, fmt.Sprintf("%s%0*d", prefix, width, i))
 		}
 	}
-	var out []string
+	tails := expandHostlist(rest)
+	if len(heads)*len(tails) > maxHostlistNodes {
+		return []string{item}
+	}
+	out := make([]string, 0, len(heads)*len(tails))
 	for _, head := range heads {
-		for _, tail := range expandHostlist(rest) {
+		for _, tail := range tails {
 			out = append(out, head+tail)
 		}
 	}

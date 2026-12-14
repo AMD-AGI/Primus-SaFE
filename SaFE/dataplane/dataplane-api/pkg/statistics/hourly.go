@@ -33,6 +33,8 @@ const (
 	hoursPerTick = 6
 	// namespaceIdleAfter is how long after its last workload a namespace stops getting rows.
 	namespaceIdleAfter = 7 * 24 * time.Hour
+	// heldStates are the states of an instance whose GPUs count in the workload and namespace hours.
+	heldStates = `wi.state IN ('RUNNING', 'COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED')`
 )
 
 // Dimensions are the dimensions of gpu_hourly_stats, in the order they are computed.
@@ -277,7 +279,7 @@ func (j *hourlyJob) aggregateWorkspaces(ctx context.Context, start, end time.Tim
 // nothing was allocated, no_data when GPUs were allocated but nothing was attributed.
 func (j *hourlyJob) aggregateNamespaces(ctx context.Context, start, end time.Time, _, _ map[string]int) (dimensionResult, error) {
 	const kubernetesNamespace = `COALESCE(w.namespace, '') <> '' AND w.infra_type = 'kubernetes'`
-	held, err := j.store.heldGPUs(ctx, "w.namespace", kubernetesNamespace, start, end)
+	held, err := j.store.heldGPUs(ctx, "w.namespace", kubernetesNamespace+" AND "+heldStates, start, end)
 	if err != nil {
 		return dimensionResult{}, fmt.Errorf("active namespaces: %w", err)
 	}
@@ -286,7 +288,8 @@ func (j *hourlyJob) aggregateNamespaces(ctx context.Context, start, end time.Tim
 		JOIN workload_instance_reference ref ON ref.workload_uid = w.uid
 		JOIN workload_instances wi ON wi.infra_type = ref.infra_type AND wi.instance_id = ref.instance_id
 		WHERE `+rootFilter+` AND `+kubernetesNamespace+`
-		  AND (wi.end_time IS NULL OR wi.end_time > $1)`, start.Add(-namespaceIdleAfter))
+		  AND wi.start_time < $2
+		  AND (wi.end_time IS NULL OR wi.end_time > $1)`, start.Add(-namespaceIdleAfter), end)
 	if err != nil {
 		return dimensionResult{}, fmt.Errorf("namespaces: %w", err)
 	}
@@ -379,8 +382,7 @@ func (j *hourlyJob) aggregateNodes(ctx context.Context, start, end time.Time, ca
 // aggregateWorkloads writes each top workload that ran in the hour; one that held GPUs but has no
 // attributed sample is written as no_data, one without GPUs and samples not at all.
 func (j *hourlyJob) aggregateWorkloads(ctx context.Context, start, end time.Time, _, _ map[string]int) (dimensionResult, error) {
-	held, err := j.store.heldGPUs(ctx, "w.uid",
-		`wi.state IN ('RUNNING', 'COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED')`, start, end)
+	held, err := j.store.heldGPUs(ctx, "w.uid", heldStates, start, end)
 	if err != nil {
 		return dimensionResult{}, fmt.Errorf("list workloads: %w", err)
 	}

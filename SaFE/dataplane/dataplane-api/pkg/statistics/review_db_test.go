@@ -77,6 +77,55 @@ func TestAWorkloadWithAnInstanceStillRunningIsNotFinalized(t *testing.T) {
 	}
 }
 
+func TestARetryNotYetStartedHoldsTheWorkloadBack(t *testing.T) {
+	db := dbtest.Open(t)
+	instance(t, db, "w10", "team-b", "t1", "FAILED", 4, hour0.Add(-time.Hour), ends(-30*time.Minute))
+	exec(t, db, `INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, gpu_allocated)
+		VALUES ('t2', 'kubernetes', 't2', 'team-b', 'PENDING', 4)`)
+	exec(t, db, `INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', 't2', 'w10')`)
+	// A workload whose only instance was cancelled before it started has no run.
+	exec(t, db, `INSERT INTO workload (uid, infra_type, name, namespace, root_uid) VALUES ('w11', 'kubernetes', 'w11', 'team-b', 'w11')`)
+	exec(t, db, `INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, gpu_allocated)
+		VALUES ('t3', 'kubernetes', 't3', 'team-b', 'CANCELLED', 4)`)
+	exec(t, db, `INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', 't3', 'w11')`)
+	setLastHourDone(t, db, hour0)
+	job := newWorkloadStatsJob(t, db, &fakeVMServer{values: []float64{50}})
+	ctx := context.Background()
+
+	job.scan(ctx)
+	if _, ok := runStatisticOf(t, db, "w10"); ok {
+		t.Fatal("finalized while its retry is pending")
+	}
+	if _, ok := runStatisticOf(t, db, "w11"); ok {
+		t.Error("a workload that never started got the statistics of a run")
+	}
+
+	// The retry is cancelled before it starts: the workload ended with its first pod.
+	exec(t, db, `UPDATE workload_instances SET state = 'CANCELLED' WHERE instance_id = 't2'`)
+	job.scan(ctx)
+	if r, ok := runStatisticOf(t, db, "w10"); !ok || !r.end.Valid || r.gpuHours != 2 {
+		t.Errorf("w10 = %+v (found %v), want finalized with 4 GPUs for half an hour", r, ok)
+	}
+}
+
+func TestSlurmJobsOneAfterAnotherOnANodeAreNotAddedUp(t *testing.T) {
+	db := dbtest.Open(t)
+	job := func(id string, gpus int, from, to time.Duration) {
+		exec(t, db, `INSERT INTO workload_instances (instance_id, infra_type, name, state, nodes, gpu_allocated, start_time, end_time)
+			VALUES ($1, 'spur', $1, 'COMPLETED', 'n9', $2, $3, $4)`, id, gpus, hour0.Add(from), hour0.Add(to))
+	}
+	job("a", 4, 0, 20*time.Minute)
+	job("b", 4, 30*time.Minute, 50*time.Minute)
+	got, err := (&store{db: db}).allocatedGPUByNode(context.Background(), hour0, hour0.Add(time.Hour))
+	if err != nil || got["n9"] != 4 {
+		t.Errorf("allocated = %v, %v; want 4 on n9 for two 4-GPU jobs one after another", got, err)
+	}
+	job("c", 2, 10*time.Minute, 40*time.Minute)
+	if got, _ := (&store{db: db}).allocatedGPUByNode(context.Background(), hour0, hour0.Add(time.Hour)); got["n9"] != 6 {
+		t.Errorf("allocated = %v; want 6 on n9 with a 2-GPU job overlapping each", got)
+	}
+}
+
 func TestTheRunAverageWaitsForTheLastHourAndWeighsIt(t *testing.T) {
 	db := dbtest.Open(t)
 	seed(t, db)
@@ -137,6 +186,10 @@ func TestTheHourlyDimensionsCountGPUsHeldAtOnce(t *testing.T) {
 	// Namespaces whose last workload ended long ago and recently.
 	instance(t, db, "w7", "old-ns", "o7", "COMPLETED", 1, hour0.Add(-9*24*time.Hour), ends(-8*24*time.Hour))
 	instance(t, db, "w8", "recent-ns", "o8", "COMPLETED", 1, hour0.Add(-2*24*time.Hour), ends(-24*time.Hour))
+	// A namespace whose first workload started after the hour.
+	instance(t, db, "w9", "later-ns", "o9", "RUNNING", 1, hour0.Add(2*time.Hour), nil)
+	// A started instance still PENDING counts for neither its workload nor its namespace.
+	instance(t, db, "w12", "team-d", "o12", "PENDING", 2, hour0.Add(10*time.Minute), nil)
 	// A Slurm job on n1 and n2, which has no device bindings.
 	exec(t, db, `INSERT INTO workload_instances (instance_id, infra_type, name, state, nodes, gpu_allocated, start_time)
 		VALUES ('s1', 'slurm', 'sbatch', 'RUNNING', 'n[1-2]', 8, $1)`, hour0.Add(-time.Hour))
@@ -163,6 +216,15 @@ func TestTheHourlyDimensionsCountGPUsHeldAtOnce(t *testing.T) {
 	}
 	if _, ok := hourly(t, db, "namespace", "recent-ns", hour0); !ok {
 		t.Error("a namespace idle for a day has no row")
+	}
+	if _, ok := hourly(t, db, "namespace", "later-ns", hour0); ok {
+		t.Error("a namespace gets a row for an hour before its first workload")
+	}
+	if r, _ := hourly(t, db, "namespace", "team-d", hour0); r.allocated != 0 {
+		t.Errorf("namespace team-d = %+v, want no GPUs for a PENDING instance", r)
+	}
+	if _, ok := hourly(t, db, "workload", "w12", hour0); ok {
+		t.Error("a PENDING instance's workload got a row")
 	}
 	if r, _ := hourly(t, db, "node", "n2", hour0); r.allocated != 4 {
 		t.Errorf("n2 = %+v, want half of the Slurm job's 8 GPUs", r)

@@ -31,6 +31,14 @@ func TestSplitNodesExpandsSlurmHostlists(t *testing.T) {
 			t.Errorf("splitNodes(%q) = %q, want %q", in, got, want)
 		}
 	}
+	if got := splitNodes("n[1-4096]"); len(got) != 4096 {
+		t.Errorf("n[1-4096] expands to %d names", len(got))
+	}
+	for _, in := range []string{"n[0-99999999]", "n[1-4096,5000]", "a[1-100]b[1-100]"} {
+		if got := splitNodes(in); !reflect.DeepEqual(got, []string{in}) {
+			t.Errorf("splitNodes(%q) = %d names, want the item kept as is", in, len(got))
+		}
+	}
 }
 
 func TestSpreadGPUsSplitsAJobEvenly(t *testing.T) {

@@ -134,8 +134,9 @@ func (j *workloadStatsJob) run(ctx context.Context) {
 }
 
 // scan does at most 20 ended workloads a run, once the hourly job has done the hour each ended in,
-// so their hourly rows cover the whole run. A workload has ended when every instance that started
-// has an end and a final state. A SUPERSEDED instance is an earlier run of a Slurm job: it is
+// so their hourly rows cover the whole run. A workload has ended when one of its instances started,
+// every instance has a final state, and every one that started has an end: a retry not yet
+// started, which telemetry-gateway writes without a start, holds it back. A SUPERSEDED instance is an earlier run of a Slurm job: it is
 // closed, so it does not hold the workload back, and it widens the window to the job's first start,
 // but its GPUs are those of the run that replaced it. GPU hours are each instance's GPUs times its
 // own run, so an instance and its replacement are not counted over each other's time.
@@ -163,12 +164,12 @@ func (j *workloadStatsJob) scan(ctx context.Context) {
 		JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
 		LEFT JOIN workload_statistic s ON s.workload_id = w.uid
 		WHERE `+rootFilter+`
-		  AND wi.start_time IS NOT NULL
 		  AND (s.workload_id IS NULL OR s.stat_end IS NULL)
 		GROUP BY w.uid
-		HAVING BOOL_AND(wi.end_time IS NOT NULL
-		                AND wi.state IN ('COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED', 'SUPERSEDED'))
+		HAVING BOOL_AND(wi.state IN ('COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED', 'SUPERSEDED')
+		                AND (wi.end_time IS NOT NULL OR wi.start_time IS NULL))
 		   AND BOOL_OR(wi.state <> 'SUPERSEDED')
+		   AND MIN(wi.start_time) IS NOT NULL
 		   AND MAX(wi.end_time) <= $1
 		LIMIT 20`, lastHour.Add(time.Hour))
 	if err != nil {

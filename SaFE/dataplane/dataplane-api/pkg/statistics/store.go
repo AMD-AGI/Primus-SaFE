@@ -110,21 +110,28 @@ func (s *store) gpuCapacityByNode(ctx context.Context) (map[string]int, error) {
 // allocatedGPUByNode is the GPUs allocated on each node at some time in [start, end), or now when
 // both are zero. A Kubernetes workload's are the distinct GPUs bound to it, the same bindings
 // telemetry is attributed by. A Slurm or Spur job has no bindings: its gpu_allocated, the job's
-// total, is spread evenly over its nodes. Callers cap a node's count at its capacity.
+// total, is spread evenly over its nodes, and a node counts the most its jobs held at one time,
+// so jobs run one after another are not added up. Callers cap a node's count at its capacity.
 func (s *store) allocatedGPUByNode(ctx context.Context, start, end time.Time) (map[string]int, error) {
 	q := `SELECT b.node_name, COUNT(DISTINCT b.device_id)
 		FROM workload_instance_device b
 		JOIN device d ON d.id = b.device_id AND d.device_type = 'gpu'
 		WHERE `
-	jobs := `SELECT COALESCE(wi.nodes, ''), wi.gpu_allocated FROM workload_instances wi
-		WHERE wi.infra_type IN ('slurm', 'spur') AND wi.gpu_allocated > 0 AND `
+	var jobs string
 	var args []any
 	if start.IsZero() && end.IsZero() {
 		q += `b.end_at IS NULL`
-		jobs += `wi.state = 'RUNNING'`
+		// The running jobs all hold their GPUs at one instant.
+		jobs = `SELECT COALESCE(wi.nodes, ''), wi.gpu_allocated, NOW(), NOW() + INTERVAL '1 second'
+			FROM workload_instances wi
+			WHERE wi.infra_type IN ('slurm', 'spur') AND wi.gpu_allocated > 0 AND wi.state = 'RUNNING'`
 	} else {
 		q += `b.start_at < $2 AND (b.end_at IS NULL OR b.end_at > $1)`
-		jobs += `wi.start_time < $2 AND (wi.end_time IS NULL OR wi.end_time > $1)`
+		jobs = `SELECT COALESCE(wi.nodes, ''), wi.gpu_allocated,
+				GREATEST(wi.start_time, $1), LEAST(COALESCE(wi.end_time, $2), $2)
+			FROM workload_instances wi
+			WHERE wi.infra_type IN ('slurm', 'spur') AND wi.gpu_allocated > 0
+			  AND wi.start_time < $2 AND (wi.end_time IS NULL OR wi.end_time > $1)`
 		args = append(args, start, end)
 	}
 	rows, err := s.db.QueryContext(ctx, q+` GROUP BY b.node_name`, args...)
@@ -139,15 +146,27 @@ func (s *store) allocatedGPUByNode(ctx context.Context, start, end time.Time) (m
 		return nil, err
 	}
 	defer rows.Close()
+	held := map[string][]heldInterval{}
 	for rows.Next() {
 		var nodes string
 		var gpus int
-		if err := rows.Scan(&nodes, &gpus); err != nil {
+		var from, to time.Time
+		if err := rows.Scan(&nodes, &gpus, &from, &to); err != nil {
 			return nil, err
 		}
-		spreadGPUs(out, splitNodes(nodes), gpus)
+		share := map[string]int{}
+		spreadGPUs(share, splitNodes(nodes), gpus)
+		for node, n := range share {
+			held[node] = append(held[node], heldInterval{gpus: n, from: from, to: to})
+		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for node, intervals := range held {
+		out[node] += usageOf(intervals).peak
+	}
+	return out, nil
 }
 
 // heldInterval is the part of [start, end) in which an instance held gpus.
