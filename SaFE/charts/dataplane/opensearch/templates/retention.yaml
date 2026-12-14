@@ -5,7 +5,9 @@ cluster, deletes an index once it is that old. The policy's ISM template attache
 after it whose name matches; an index created before is attached by hand, or expires with its old cluster.
 ISM keeps a copy of the policy on each index it manages and does not refresh it, so a changed deleteAfter only
 reaches the new indices; the existing ones take it with POST _plugins/_ism/change_policy/<indexPattern> and
-{"policy_id": "<family>-retention"}. The policies are kept on uninstall, as the cluster is.
+{"policy_id": "<family>-retention"}. The policies are kept on uninstall, as the cluster is, and also when a family
+or its deleteAfter is dropped on upgrade: turning retention off is deleting the policy by hand and removing it
+from the indices it manages (POST _plugins/_ism/remove/<indexPattern>).
 */}}
 {{- range $family, $r := .Values.opensearch.retention }}
 {{- if $r.deleteAfter }}
