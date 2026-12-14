@@ -24,6 +24,7 @@ import (
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	amdfake "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/fake"
@@ -69,6 +70,42 @@ func TestASlowClusterHoldsUpOnlyItsOwnCallers(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the slow cluster did not finish once released")
 	}
+}
+
+// TestTheLatestClientsWin calls a cluster from many goroutines while its clients change on every
+// call: the informer left is the one on the last clients handed out.
+func TestTheLatestClientsWin(t *testing.T) {
+	amd := amdClients(true)
+	var issued atomic.Int64
+	r := NewReader(func(string) (any, Clients, error) {
+		return issued.Add(1), Clients{AMD: amd, Kube: kubefake.NewClientset()}, nil
+	})
+	t.Cleanup(r.Close)
+	done := make(chan struct{})
+	for i := 0; i < 20; i++ {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			r.Serves(context.Background(), "c")
+		}()
+	}
+	for i := 0; i < 20; i++ {
+		<-done
+	}
+	r.mu.Lock()
+	slot := r.clusters["c"]
+	r.mu.Unlock()
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	assert.Equal(t, issued.Load(), slot.ci.key, "an earlier caller's clients replaced a later one's")
+}
+
+func TestADataPlaneClockAheadDoesNotHideTheOtherObjects(t *testing.T) {
+	clusters := fakeClusters{"c": {AMD: amdClients(true,
+		workload("ahead", now.Add(30*time.Minute), window30m),
+		workload("w1", now.Add(-time.Minute), window30m)), Kube: kubefake.NewClientset()}}
+	snapshot, state := newTestReader(t, clusters).Snapshot(context.Background(), "c")
+	require.Equal(t, Fresh, state)
+	assert.Len(t, snapshot.Workloads(), 2, "objects are judged against now when the newest is ahead of it")
 }
 
 func TestRetainStopsTheInformersOfOtherClusters(t *testing.T) {
@@ -214,6 +251,14 @@ func TestWindowsPastTheEighthOfAllWritersAreReported(t *testing.T) {
 
 	require.NoError(t, w.Write(ctx, "c", []string{"5m", "3h"}))
 	assert.Equal(t, 0.0, testutil.ToFloat64(windowsDropped.WithLabelValues("c")))
+
+	families, err := ctrlmetrics.Registry.Gather()
+	require.NoError(t, err)
+	found := false
+	for _, f := range families {
+		found = found || f.GetName() == "safe_gpu_utilization_windows_dropped"
+	}
+	assert.True(t, found, "the gauge is served with controller-runtime's registry, the one /metrics exposes")
 }
 
 func TestStatesReasonsAndBadArguments(t *testing.T) {

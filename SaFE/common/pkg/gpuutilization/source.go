@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1apply "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/klog/v2"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
@@ -118,10 +118,15 @@ func (w *WindowsWriter) Write(ctx context.Context, cluster string, windows []str
 // every writer's; it drops the others.
 const MaxWindows = 8
 
-var windowsDropped = promauto.NewGaugeVec(prometheus.GaugeOpts{
+// windowsDropped is served with controller-runtime's registry, the one the components expose.
+var windowsDropped = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "safe_gpu_utilization_windows_dropped",
 	Help: "Windows past the first 8 of a cluster's gpu-utilization-windows ConfigMap, which its data plane does not compute.",
 }, []string{"cluster"})
+
+func init() {
+	ctrlmetrics.Registry.MustRegister(windowsDropped)
+}
 
 // checkMergedWindows reports the windows of every writer that the data plane drops for being past
 // the first MaxWindows: the rules asking for them stay window_pending.

@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
@@ -27,15 +27,19 @@ const (
 )
 
 var (
-	statsSyncSkipped = promauto.NewCounterVec(prometheus.CounterOpts{
+	statsSyncSkipped = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "safe_stats_sync_skipped_total",
 		Help: "Rounds of the statistics sync that kept a cluster's last values, by why: absent (no GPUUtilization objects) or stale.",
 	}, []string{"cluster", "state"})
-	statsSyncErrors = promauto.NewCounterVec(prometheus.CounterOpts{
+	statsSyncErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "safe_stats_sync_errors_total",
 		Help: "Failed operations of the statistics sync, by stage.",
 	}, []string{"stage"})
 )
+
+func init() {
+	ctrlmetrics.Registry.MustRegister(statsSyncSkipped, statsSyncErrors)
+}
 
 // statsStore is the part of the management database the statistics sync writes.
 type statsStore interface {

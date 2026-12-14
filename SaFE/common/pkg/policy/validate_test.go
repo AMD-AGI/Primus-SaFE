@@ -83,9 +83,6 @@ func TestValidatePolicyRejects(t *testing.T) {
 		{"short window", testPolicy("p", nil, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
 			Mode: v1.LowUtilizationAverage, Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "1m"}}}}),
 			ValidateOptions{}, "window must be between 5m and 24h"},
-		{"window of part minutes", testPolicy("p", nil, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
-			Mode: v1.LowUtilizationAverage, Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "5m30s"}}}}),
-			ValidateOptions{}, "window must be whole minutes, got 5m30s"},
 		{"runtime switched off", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{},
 			"spec.rules.maxRuntime: not supported yet"},
 		{"runtime range", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{MaxRuntime: true},
@@ -103,6 +100,19 @@ func TestValidatePolicyRejects(t *testing.T) {
 			assert.Contains(t, errorText(ValidatePolicy(c.policy, c.opts)), c.want)
 		})
 	}
+}
+
+func TestValidateWholeMinutesKeepsWhatWasThere(t *testing.T) {
+	part := &v1.LowUtilizationPolicy{Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "5m30s"}, {Threshold: 5, Window: "1h"}}}
+	errs := ValidateWholeMinutes("p", part, nil)
+	if assert.Len(t, errs, 1) {
+		assert.Contains(t, errs[0].Error(), "p: window must be whole minutes, got 5m30s")
+	}
+	assert.Empty(t, ValidateWholeMinutes("p", part, part), "an update keeping a part-minute window is allowed")
+	assert.Empty(t, ValidateWholeMinutes("p", part, &v1.LowUtilizationPolicy{Window: "330s"}), "the same window written otherwise")
+	assert.Len(t, ValidateWholeMinutes("p", &v1.LowUtilizationPolicy{Window: "90s"}, part), 1, "a new part-minute window")
+	assert.Empty(t, ValidateWholeMinutes("p", nil, part))
+	assert.Empty(t, ValidateWholeMinutes("p", &v1.LowUtilizationPolicy{Window: "soon"}, nil), "an unparseable window is reported elsewhere")
 }
 
 func TestValidateConfig(t *testing.T) {

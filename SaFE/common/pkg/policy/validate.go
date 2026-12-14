@@ -324,11 +324,49 @@ func validateLowUtilizationRule(prefix string, rule v1.LowUtilizationRule) (time
 	if window < 5*time.Minute || window > 24*time.Hour {
 		return 0, append(errs, fmt.Errorf("%s: window must be between 5m and 24h, got %s", prefix, rule.Window))
 	}
-	// A data plane reads utilization at a 1-minute step and drops a window of part minutes.
-	if window%time.Minute != 0 {
-		return 0, append(errs, fmt.Errorf("%s: window must be whole minutes, got %s", prefix, rule.Window))
-	}
 	return window, errs
+}
+
+// ValidateWholeMinutes rejects the windows of p that are not whole minutes, which a data plane,
+// reading utilization at a 1-minute step, does not compute. A window old, the policy before the
+// change, already had is kept, so an object written before the rule can still be updated.
+func ValidateWholeMinutes(prefix string, p, old *v1.LowUtilizationPolicy) []error {
+	if p == nil {
+		return nil
+	}
+	kept := map[time.Duration]bool{}
+	for _, w := range lowUtilizationWindows(old) {
+		kept[w] = true
+	}
+	var errs []error
+	for _, w := range lowUtilizationWindows(p) {
+		if w%time.Minute != 0 && !kept[w] {
+			errs = append(errs, fmt.Errorf("%s: window must be whole minutes, got %s", prefix, w))
+		}
+	}
+	return errs
+}
+
+// lowUtilizationWindows is the windows of p that parse, the legacy one first.
+func lowUtilizationWindows(p *v1.LowUtilizationPolicy) []time.Duration {
+	if p == nil {
+		return nil
+	}
+	var out []time.Duration
+	for _, s := range append([]string{p.Window}, ruleWindows(p.Rules)...) {
+		if d, err := time.ParseDuration(s); err == nil {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func ruleWindows(rules []v1.LowUtilizationRule) []string {
+	out := make([]string, len(rules))
+	for i, r := range rules {
+		out[i] = r.Window
+	}
+	return out
 }
 
 // validateCap checks a resource ceiling: each field is a positive quantity, a whole number of

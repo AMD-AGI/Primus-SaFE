@@ -197,7 +197,13 @@ func (r *Reader) Snapshot(ctx context.Context, cluster string) (*Snapshot, State
 			newest = o.Status.ObservedAt.Time
 		}
 	}
-	switch age := r.now().Sub(newest); {
+	// A data plane whose clock runs ahead would otherwise stay fresh forever, and its other objects
+	// would lag a newest still to come.
+	now := r.now()
+	if newest.After(now) {
+		newest = now
+	}
+	switch age := now.Sub(newest); {
 	case age > AbsentAfter:
 		klog.V(2).Infof("[gpu-utilization] the objects of cluster %s were last updated %s ago; reading the old source", cluster, age.Round(time.Minute))
 		return nil, Absent
@@ -269,11 +275,13 @@ func (r *Reader) lockSlot(cluster string) *clusterSlot {
 }
 
 // informer returns the cluster's informer, starting it when the cluster serves the kind; one
-// whose lister is nil is a cluster that does not. nil means the cluster has no clients.
+// whose lister is nil is a cluster that does not. nil means the cluster has no clients. The clients
+// are taken under the slot's lock, so a caller holding an older factory cannot replace the
+// informer a newer one built.
 func (r *Reader) informer(_ context.Context, cluster string) *clusterInformer {
-	key, clients, err := r.clients(cluster)
 	slot := r.lockSlot(cluster)
 	defer slot.mu.Unlock()
+	key, clients, err := r.clients(cluster)
 	ci := slot.ci
 	if err != nil {
 		if ci != nil {
