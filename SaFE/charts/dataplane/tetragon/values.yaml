@@ -3,14 +3,13 @@
 # See LICENSE for license information.
 #
 
-# The tracing policies, as TracingPolicy files the agent loads from tetragon.tp.d when it starts; a change
-# reaches the agents when their pods restart. Policies come from these files only: the TracingPolicy custom
-# resources are off, so nobody adds a probe to every node by writing an object.
+# The tracing policies, as TracingPolicy files the agent loads from tetragon.tp.d when it starts. Policies come from
+# these files only: the TracingPolicy custom resources are off, so nobody adds a probe to every node by writing an
+# object. The agents read the files once, so the ConfigMap's name carries a revision: raise it with every change of
+# templates/policies.yaml, and the DaemonSet rolls its pods onto the new policies. The name is written once here and
+# referred to below.
 policies:
-  configMapName: tetragon-policies
-  # SIGABRT, SIGBUS, SIGKILL, SIGSEGV and SIGTERM, filtered in the kernel on the signal_generate tracepoint:
-  # sender, signal, si_code, the target's pid and the delivery result.
-  fatalSignals: true
+  configMapName: &policiesConfigMap tetragon-policies-r1
 
 # Tetragon's own metrics, among them the events it lost or did not export.
 vmServiceScrape:
@@ -24,7 +23,7 @@ tetragon:
   extraVolumes:
     - name: tracing-policies
       configMap:
-        name: tetragon-policies
+        name: *policiesConfigMap
 
   # No sidecar copying the events to the container's stdout: fluent-bit reads the export file, and the copy
   # would also land every record, about 11 KB each, among the container logs.
@@ -40,9 +39,13 @@ tetragon:
       enabled: false
 
   tetragon:
+    # Each policy file is mounted alone, with subPath: a ConfigMap volume holds the files twice, as a ..<timestamp>
+    # directory and as symlinks to it, and the agent's loader, which walks one level down, would load each policy
+    # twice and fail its start on the second.
     extraVolumeMounts:
       - name: tracing-policies
-        mountPath: /etc/tetragon/tetragon.tp.d
+        mountPath: /etc/tetragon/tetragon.tp.d/fatal-signals.yaml
+        subPath: fatal-signals.yaml
         readOnly: true
 
     resources:
@@ -53,7 +56,14 @@ tetragon:
         cpu: "1"
         memory: 1Gi
 
-    # fluent-bit ships the file; what stays on the node is a buffer for when OpenSearch is away.
+    # The agent runs on the host network on every node: 6789, the chart's health port, is also Ceph's monitor port,
+    # so the health server takes the one after metrics' 2112.
+    healthGrpc:
+      port: 2113
+
+    # fluent-bit follows tetragon.log only. A rotated file is read only for its last seconds (rotate_wait), so once
+    # fluent-bit falls a whole file behind, or is down across a rotation, the records of the backups are not shipped;
+    # the backups stay on the node, for a person to read, until they rotate out.
     exportFileMaxSizeMB: 100
     exportFileMaxBackups: 5
     # A cap over the whole export, so a workload that keeps failing a command cannot flood the logs store.
@@ -75,8 +85,11 @@ tetragon:
       {"event_set":["PROCESS_EXIT"],"binary_regex":["^/usr/lib/apt/methods/"]}
       {"event_set":["PROCESS_TRACEPOINT"],"binary_regex":["(^|/)(udevadm|systemd-udevd)$"]}
       {"event_set":["PROCESS_TRACEPOINT"],"cel_expression":["process_tracepoint.process.binary == '' && !has(process_tracepoint.process.pod)"]}
-    # Passwords, tokens and the credentials of URLs in process arguments.
-    redactionFilters: '{"redact": ["(?i)(?:password|passwd|token|secret|api[_-]?key)[=:\\s]+(\\S+)", "://[^:/@\\s]+:([^@/\\s]+)@"]}'
+    # Credentials in process arguments: the value after password, passwd, token, secret, secret-access-key, api-key
+    # or access-key and then =, : or spaces (HF_TOKEN=, AWS_SECRET_ACCESS_KEY=, --secret-access-key, --api-key); a
+    # bearer token; the password of a URL. A keyword is matched whole, so --tokenizer-path keeps its path. This is
+    # not every form: short flags such as curl -u user:pass or mysql -ppass carry no keyword and pass through.
+    redactionFilters: '{"redact": ["(?i)(?:password|passwd|token|secret(?:[_-]access[_-]key)?|api[_-]?key|access[_-]?key)[=:\\s]+(\\S+)", "(?i)bearer\\s+(\\S+)", "://[^:/@\\s]+:([^@/\\s]+)@"]}'
 
     prometheus:
       # binary and pod would make a series per process name and per pod.

@@ -14,7 +14,14 @@ spec:
   outputSelector:
     matchLabels:
       primus-safe.dataplane/fluentbit: "true"
-  # Parsers of the image (cri among them) stay; these are added.
+  # The operator writes the parsers it selects into /fluent-bit/config/parsers.conf, but names a parsers file to
+  # fluent-bit only from spec.service, and the image's main file only includes the generated config; so both
+  # files are named here, the image's (cri among them) and the generated one (tetragon-json). A parser defined
+  # twice is skipped with a warning, so naming the image's file is harmless where it is loaded already.
+  service:
+    parsersFiles:
+      - /fluent-bit/etc/parsers.conf
+      - /fluent-bit/config/parsers.conf
   parserSelector:
     matchLabels:
       primus-safe.dataplane/fluentbit: "true"

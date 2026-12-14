@@ -31,9 +31,13 @@ spec:
     db: /fluent-bit/tail/process-events.db
     dbSync: Normal
     memBufLimit: {{ .Values.inputs.processEvents.memBufLimit }}
+    # A record is about 11 KB before its arguments, most of it node_labels, which the filter drops only after the
+    # line is read: a line longer than bufferMaxSize is skipped, so it is set well above the default 32k.
+    bufferChunkSize: {{ .Values.inputs.processEvents.bufferChunkSize }}
+    bufferMaxSize: {{ .Values.inputs.processEvents.bufferMaxSize }}
     skipLongLines: true
-    refreshIntervalSeconds: {{ .Values.inputs.containerLogs.refreshIntervalSeconds }}
-    disableInotifyWatcher: {{ .Values.inputs.containerLogs.disableInotifyWatcher }}
+    refreshIntervalSeconds: {{ .Values.inputs.processEvents.refreshIntervalSeconds }}
+    disableInotifyWatcher: {{ .Values.inputs.processEvents.disableInotifyWatcher }}
 ---
 {{- /*
 node_labels is the node's labels on every record, about three quarters of it, and Tetragon 1.8.0 cannot drop it
