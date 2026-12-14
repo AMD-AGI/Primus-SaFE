@@ -17,7 +17,6 @@ import (
 	apimetrics "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
@@ -97,41 +96,22 @@ type lensTrainingPerformancePoint struct {
 	Timestamp int64   `json:"timestamp"`
 }
 
-// robustClientForCluster returns the robust-analyzer client for the given
-// data-plane cluster. cluster must be non-empty and registered in the
-// robustclient discovery (via Cluster CR annotation). Returns a typed error
-// when either the client or the cluster endpoint is missing so upstream
-// handlers can translate this into a 503 / clear user-facing message.
-func robustClientForCluster(cluster string) (*robustclient.ClusterClient, error) {
-	rc := GetRobustClient()
-	if rc == nil {
-		return nil, fmt.Errorf("robust-analyzer client is not configured; " +
-			"ensure apiserver is started with robustclient discovery and the " +
-			"target cluster has a registered robust-api endpoint")
-	}
-	cluster = strings.TrimSpace(cluster)
-	if cluster == "" {
-		return nil, fmt.Errorf("cluster is required to resolve workload metrics")
-	}
-	cc := rc.ForCluster(cluster)
-	if cc == nil {
-		return nil, fmt.Errorf("no robust-api endpoint registered for cluster %q; "+
-			"check Cluster CR annotation primus-safe.amd.com/robust-api-endpoint", cluster)
-	}
-	return cc, nil
-}
-
+// resolveLensWorkloadUID returns the key the cluster's training reader takes for a SaFE workload.
 func resolveLensWorkloadUID(ctx context.Context, workloadID, workspace, cluster, trainType string) (string, error) {
 	workloadID = strings.TrimSpace(workloadID)
 	if workloadID == "" {
 		return "", fmt.Errorf("workload id is empty")
 	}
-
-	cc, err := robustClientForCluster(cluster)
+	reader, err := trainingReaderFor(cluster)
 	if err != nil {
 		return "", err
 	}
+	return reader.workloadKey(ctx, workloadID, workspace, trainType)
+}
 
+// workloadKey looks the workload's uid up in robust-api by name, namespace and kind.
+func (r robustTrainingReader) workloadKey(ctx context.Context, workloadID, workspace, trainType string) (string, error) {
+	cc, cluster := r.cc, r.cluster
 	params := url.Values{}
 	params.Set("name", workloadID)
 	if workspace != "" {
@@ -284,64 +264,31 @@ func fetchLensTrainingPerformanceData(ctx context.Context, cluster, lensWorkload
 		return nil, nil, "", fmt.Errorf("start and end timestamps are required")
 	}
 
-	availableRows, err := fetchLensAvailableMetrics(ctx, cluster, lensWorkloadUID, dataSource)
+	reader, err := trainingReaderFor(cluster)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	availableRows, err := reader.availableMetrics(ctx, lensWorkloadUID, dataSource)
 	if err != nil {
 		availableRows = nil
 	}
 	selectedSource := chooseLensMetricDataSource(availableRows, dataSource)
 
-	cc, err := robustClientForCluster(cluster)
+	all, err := reader.points(ctx, lensWorkloadUID, selectedSource, start, end)
 	if err != nil {
 		return nil, nil, "", err
 	}
-
-	params := url.Values{}
-	// robust-api does not accept arbitrary start/end filters on this endpoint
-	// yet; we pass them via query for forward-compat but they are ignored by
-	// the current server, which paginates by iteration instead.
-	if start != "" {
-		params.Set("start", start)
-	}
-	if end != "" {
-		params.Set("end", end)
-	}
-	if selectedSource != "" {
-		params.Set("source", selectedSource)
-	}
-	params.Set("page_size", "1000")
-
-	var resp robustTrainingDataResponse
-	if err := lensObserve(func() error {
-		return cc.Get(ctx,
-			fmt.Sprintf(robustAPIPathTrainingDataRoot, url.PathEscape(lensWorkloadUID)),
-			params, &resp)
-	}); err != nil {
-		return nil, nil, "", err
-	}
-
-	// metricsExpr is a comma-separated allow-list from the caller. Keep it
-	// simple client-side since robust-api does not support metric filter yet.
+	// metricsExpr is a comma-separated allow-list from the caller.
 	allowed := parseMetricsAllowList(metricsExpr)
-	points := make([]PosttrainMetricPoint, 0, len(resp.Points)*4)
-	for _, row := range resp.Points {
-		ts := parseRobustTimestampMillis(row.Timestamp)
-		for name, value := range row.Metrics {
-			if name == "" {
-				continue
-			}
-			if len(allowed) > 0 {
-				if _, ok := allowed[name]; !ok {
-					continue
-				}
-			}
-			points = append(points, PosttrainMetricPoint{
-				MetricName: name,
-				Value:      value,
-				Timestamp:  ts,
-				Iteration:  row.Iteration,
-				DataSource: row.Source,
-			})
+	points := make([]PosttrainMetricPoint, 0, len(all))
+	for _, point := range all {
+		if point.MetricName == "" {
+			continue
 		}
+		if _, ok := allowed[point.MetricName]; len(allowed) > 0 && !ok {
+			continue
+		}
+		points = append(points, point)
 	}
 	sort.SliceStable(points, func(i, j int) bool {
 		if points[i].Timestamp == points[j].Timestamp {
@@ -368,12 +315,51 @@ func fetchLensTrainingPerformanceData(ctx context.Context, cluster, lensWorkload
 	return points, metrics, selectedSource, nil
 }
 
-func fetchLensAvailableMetrics(ctx context.Context, cluster, lensWorkloadUID, dataSource string) ([]lensAvailableMetricRow, error) {
-	cc, err := robustClientForCluster(cluster)
-	if err != nil {
+// points reads the first page of robust-api's training points: it pages by iteration and takes no
+// time range.
+func (r robustTrainingReader) points(ctx context.Context, lensWorkloadUID, selectedSource, start, end string) ([]PosttrainMetricPoint, error) {
+	cc := r.cc
+	params := url.Values{}
+	// robust-api does not accept arbitrary start/end filters on this endpoint
+	// yet; we pass them via query for forward-compat but they are ignored by
+	// the current server, which paginates by iteration instead.
+	if start != "" {
+		params.Set("start", start)
+	}
+	if end != "" {
+		params.Set("end", end)
+	}
+	if selectedSource != "" {
+		params.Set("source", selectedSource)
+	}
+	params.Set("page_size", "1000")
+
+	var resp robustTrainingDataResponse
+	if err := lensObserve(func() error {
+		return cc.Get(ctx,
+			fmt.Sprintf(robustAPIPathTrainingDataRoot, url.PathEscape(lensWorkloadUID)),
+			params, &resp)
+	}); err != nil {
 		return nil, err
 	}
+	points := make([]PosttrainMetricPoint, 0, len(resp.Points)*4)
+	for _, row := range resp.Points {
+		ts := parseRobustTimestampMillis(row.Timestamp)
+		for name, value := range row.Metrics {
+			points = append(points, PosttrainMetricPoint{
+				MetricName: name,
+				Value:      value,
+				Timestamp:  ts,
+				Iteration:  row.Iteration,
+				DataSource: row.Source,
+			})
+		}
+	}
+	return points, nil
+}
 
+func (r robustTrainingReader) availableMetrics(ctx context.Context, lensWorkloadUID, dataSource string) ([]lensAvailableMetricRow, error) {
+	cc := r.cc
 	params := url.Values{}
 	if s := strings.TrimSpace(dataSource); s != "" {
 		params.Set("source", s)

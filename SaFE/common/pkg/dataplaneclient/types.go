@@ -185,6 +185,54 @@ type InstanceList struct {
 	ServerTime  time.Time  `json:"server_time"`
 }
 
+// TrainingMetrics is what training-analyzer recorded for a workload, per data source.
+type TrainingMetrics struct {
+	WorkloadUID string           `json:"workload_uid"`
+	Sources     []TrainingSource `json:"sources"`
+	Truncated   bool             `json:"truncated,omitempty"`
+	ServerTime  time.Time        `json:"server_time"`
+}
+
+// TrainingSource is one data source of a workload's training points and the metric names that
+// have a number in at least one of them.
+type TrainingSource struct {
+	Source          string    `json:"source"`
+	Points          int64     `json:"points"`
+	FirstIteration  int       `json:"first_iteration"`
+	LastIteration   int       `json:"last_iteration"`
+	FirstRecordedAt time.Time `json:"first_recorded_at"`
+	LastRecordedAt  time.Time `json:"last_recorded_at"`
+	Metrics         []string  `json:"metrics"`
+}
+
+// TrainingPoints is one page of a workload's training points; Continue is empty on the last.
+type TrainingPoints struct {
+	WorkloadUID string          `json:"workload_uid"`
+	Items       []TrainingPoint `json:"items"`
+	Continue    string          `json:"continue"`
+	ServerTime  time.Time       `json:"server_time"`
+}
+
+// TrainingPoint is the numeric metrics one data source recorded for one iteration of one run.
+type TrainingPoint struct {
+	Source     string             `json:"source"`
+	Serial     int                `json:"serial"`
+	Iteration  int                `json:"iteration"`
+	Node       string             `json:"node,omitempty"`
+	RecordedAt time.Time          `json:"recorded_at"`
+	Metrics    map[string]float64 `json:"metrics"`
+}
+
+// MaxTrainingPoints is the largest page of training points dataplane-api returns.
+const MaxTrainingPoints = 5000
+
+// TrainingPointsOptions select a page of training points: of one source when Source is set.
+type TrainingPointsOptions struct {
+	Source   string
+	Limit    int
+	Continue string
+}
+
 // EventObject is the object an event is about.
 type EventObject struct {
 	Kind string `json:"kind"`

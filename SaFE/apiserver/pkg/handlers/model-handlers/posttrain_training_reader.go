@@ -1,0 +1,137 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package model_handlers
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+)
+
+// maxDataplaneTrainingPoints bounds the training points read for one run's chart.
+const maxDataplaneTrainingPoints = 20000
+
+// trainingReader reads the training points training-analyzer recorded for a cluster's workloads.
+type trainingReader interface {
+	// workloadKey is the key the other calls take for a SaFE workload.
+	workloadKey(ctx context.Context, workloadID, workspace, trainType string) (string, error)
+	availableMetrics(ctx context.Context, key, dataSource string) ([]lensAvailableMetricRow, error)
+	// points are the points of dataSource, or of every source when it is empty, one per metric.
+	points(ctx context.Context, key, dataSource, start, end string) ([]PosttrainMetricPoint, error)
+}
+
+// clusterClients returns the client factories the cluster controller keeps, by cluster name.
+var clusterClients = commonutils.NewObjectManagerSingleton
+
+// trainingReaderFor returns the training reader of a cluster: robust-api while the cluster has a
+// robust-api address, as its logs keep robust-api's log proxy, else its own dataplane-api.
+func trainingReaderFor(cluster string) (trainingReader, error) {
+	cluster = strings.TrimSpace(cluster)
+	if cluster == "" {
+		return nil, fmt.Errorf("cluster is required to resolve workload metrics")
+	}
+	if rc := GetRobustClient(); rc != nil {
+		if cc := rc.ForCluster(cluster); cc != nil {
+			return robustTrainingReader{cc: cc, cluster: cluster}, nil
+		}
+	}
+	factory, err := commonutils.GetK8sClientFactory(clusterClients(), cluster)
+	if err != nil {
+		return nil, fmt.Errorf("cluster %q has no robust-api address and no client: %w", cluster, err)
+	}
+	dp, err := dataplaneclient.New(factory.ClientSet().CoreV1().RESTClient(),
+		dataplaneclient.Options{Caller: dataplaneclient.CallerAPIServer})
+	if err != nil {
+		return nil, err
+	}
+	return dataplaneTrainingReader{dp: dp}, nil
+}
+
+// robustTrainingReader reads a cluster's robust-api.
+type robustTrainingReader struct {
+	cc      *robustclient.ClusterClient
+	cluster string
+}
+
+// dataplaneTrainingClient is the part of dataplaneclient.Client the training reader uses.
+type dataplaneTrainingClient interface {
+	GetTrainingMetrics(ctx context.Context, key string) (*dataplaneclient.TrainingMetrics, error)
+	ListTrainingPoints(ctx context.Context, key string, opts dataplaneclient.TrainingPointsOptions) (*dataplaneclient.TrainingPoints, error)
+}
+
+// dataplaneTrainingReader reads a cluster's dataplane-api, which resolves a SaFE workload id itself.
+type dataplaneTrainingReader struct {
+	dp dataplaneTrainingClient
+}
+
+func (dataplaneTrainingReader) workloadKey(_ context.Context, workloadID, _, _ string) (string, error) {
+	return workloadID, nil
+}
+
+// availableMetrics lists each metric once, with the sources that record it.
+func (r dataplaneTrainingReader) availableMetrics(ctx context.Context, key, dataSource string) ([]lensAvailableMetricRow, error) {
+	var resp *dataplaneclient.TrainingMetrics
+	if err := lensObserve(func() (err error) { resp, err = r.dp.GetTrainingMetrics(ctx, key); return }); err != nil {
+		return nil, err
+	}
+	dataSource = strings.TrimSpace(dataSource)
+	rows := map[string]*lensAvailableMetricRow{}
+	for _, source := range resp.Sources {
+		if dataSource != "" && !strings.EqualFold(source.Source, dataSource) {
+			continue
+		}
+		for _, name := range source.Metrics {
+			row, ok := rows[name]
+			if !ok {
+				row = &lensAvailableMetricRow{Name: name}
+				rows[name] = row
+			}
+			row.DataSource = append(row.DataSource, source.Source)
+			row.Count += int(source.Points)
+		}
+	}
+	out := make([]lensAvailableMetricRow, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, *row)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// points pages through the workload's points, at most maxDataplaneTrainingPoints of them; the run's
+// whole range is read, as the chart shows it.
+func (r dataplaneTrainingReader) points(ctx context.Context, key, dataSource, _, _ string) ([]PosttrainMetricPoint, error) {
+	var out []PosttrainMetricPoint
+	opts := dataplaneclient.TrainingPointsOptions{Source: strings.TrimSpace(dataSource), Limit: dataplaneclient.MaxTrainingPoints}
+	read := 0
+	for {
+		var page *dataplaneclient.TrainingPoints
+		if err := lensObserve(func() (err error) { page, err = r.dp.ListTrainingPoints(ctx, key, opts); return }); err != nil {
+			return nil, err
+		}
+		for _, p := range page.Items {
+			for name, value := range p.Metrics {
+				out = append(out, PosttrainMetricPoint{
+					MetricName: name,
+					Value:      value,
+					Timestamp:  p.RecordedAt.UnixMilli(),
+					Iteration:  int32(p.Iteration),
+					DataSource: p.Source,
+				})
+			}
+		}
+		read += len(page.Items)
+		if page.Continue == "" || read >= maxDataplaneTrainingPoints {
+			return out, nil
+		}
+		opts.Continue = page.Continue
+	}
+}

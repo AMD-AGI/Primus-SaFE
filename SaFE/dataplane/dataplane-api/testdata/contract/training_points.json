@@ -1,0 +1,35 @@
+{
+  "description": "One page of a workload's training points, by iteration and then by record, optionally of one source: per point the source, the run serial (0 for a workload that ran once), the iteration, the node when known, when it was first recorded, and its numeric metrics (other values are left out). limit is 1000 by default and at most 5000; continue is the token of the next page, empty on the last. The key is resolved as for GET /workloads/{uid}. Here limit=2 of the log source, with a next page.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/workloads/train-x7k2p/training/points",
+    "query": "source=log&limit=2",
+    "caller": "safe-apiserver"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "workload_uid": "c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84",
+      "items": [
+        {
+          "source": "log",
+          "serial": 0,
+          "iteration": 1,
+          "node": "node-01",
+          "recorded_at": "2026-12-09T06:05:00.000Z",
+          "metrics": {"iteration_time_ms": 1210, "lm_loss": 2.41, "tflops": 301.5}
+        },
+        {
+          "source": "log",
+          "serial": 0,
+          "iteration": 2,
+          "node": "node-01",
+          "recorded_at": "2026-12-09T06:05:36.000Z",
+          "metrics": {"iteration_time_ms": 1195, "lm_loss": 2.37, "tflops": 302}
+        }
+      ],
+      "continue": "eyJpIjoyLCJpZCI6NDJ9",
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}
