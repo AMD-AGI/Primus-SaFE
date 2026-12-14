@@ -17,10 +17,10 @@ import (
 // kind, split by set.
 //
 // allOf holds every policy of allOf that sets the rule and is not a tier, plus the one tier the user
-// gets for the rule: the user's personal policies when they set the rule, else the tier bound at
-// oneOf.users when it sets the rule, else the tier of allOf at the most specific level that sets it,
-// a team over the default, the most generous of several teams.
-// oneOf holds the policies of oneOf that set the rule and are not tiers, e.g. privileges.
+// gets for the rule: the tier at the most specific level that sets it, the user over a team over
+// the default, the most generous of several teams.
+// oneOf holds the policies of oneOf that set the rule, e.g. the user's personal policy; they can
+// only let more through than allOf.
 //
 // Low utilization checks of several teams cannot be ordered in general: when none of them is
 // disabled, one stays in allOf and the others go to oneOf, so a workload is idle only when every
@@ -39,20 +39,14 @@ func (e *Effective) RuleBounds(user string, teams []string, kind, rule string) (
 
 // tierOverride keeps, of the matched policies that set a value (has), those that decide it: in allOf
 // the policies that are not tiers and the one tier the user gets, in oneOf the policies that are not
-// tiers. See RuleBounds. generous reports whether a lets more through than b. When alternatives,
-// if not nil, holds for the most generous of several team tiers, the other team tiers go to oneOf.
+// tiers, since a tier only counts in allOf. See RuleBounds. generous reports whether a lets more
+// through than b. When alternatives, if not nil, holds for the most generous of several team tiers,
+// the other team tiers go to oneOf.
 func tierOverride(matchedAllOf, matchedOneOf []Bound, has func(*Bound) bool,
 	generous func(a, b *Bound) bool, alternatives func(best *Bound) bool) (allOf, oneOf []Bound) {
-	var personal, chosen, defaults, teamTiers []Bound
+	var chosen, defaults, teamTiers []Bound
 	for i := range matchedOneOf {
-		b := matchedOneOf[i]
-		switch {
-		case !has(&b):
-		case b.Policy.IsPersonal() && b.Level == LevelUser:
-			personal = append(personal, b)
-		case b.Policy.IsTier() && b.Level == LevelUser:
-			chosen = append(chosen, b)
-		case !b.Policy.IsTier():
+		if b := matchedOneOf[i]; has(&b) && !b.Policy.IsTier() {
 			oneOf = append(oneOf, b)
 		}
 	}
@@ -62,6 +56,8 @@ func tierOverride(matchedAllOf, matchedOneOf []Bound, has func(*Bound) bool,
 		case !has(&b):
 		case !b.Policy.IsTier():
 			allOf = append(allOf, b)
+		case b.Level == LevelUser:
+			chosen = append(chosen, b)
 		case b.Level == LevelTeam:
 			teamTiers = append(teamTiers, b)
 		case b.Level == LevelDefault:
@@ -69,8 +65,6 @@ func tierOverride(matchedAllOf, matchedOneOf []Bound, has func(*Bound) bool,
 		}
 	}
 	switch {
-	case len(personal) > 0:
-		allOf = append(allOf, personal...)
 	case len(chosen) > 0:
 		allOf = append(allOf, chosen...)
 	case len(teamTiers) > 0:
@@ -203,9 +197,9 @@ type ResourceCeiling struct {
 
 // MaxResources returns the resource ceiling of a user. Each dimension is decided on its own, as with
 // the Qos: the tier override of RuleBounds applies per dimension, then the smallest in allOf, raised
-// to the largest in oneOf; -1 in oneOf lifts it. A dimension set by the user's personal policies is
-// marked own, unless a workspace manager set them (PolicyTeamCountedAnnotation): the team totals
-// leave it to that ceiling, as with a personal Qos. A tier chosen at oneOf.users is not own.
+// to the largest in oneOf; -1 in oneOf lifts it. A dimension set by the user's personal policy is
+// marked own, unless a workspace manager set it (PolicyTeamCountedAnnotation): the team totals
+// leave it to that ceiling, as with a personal Qos. A tier bound at allOf.users is not own.
 func (e *Effective) MaxResources(user string, teams []string) ResourceCeiling {
 	matchedAllOf, matchedOneOf := e.Matched(user, teams, "")
 	matchedAllOf = WithRule(matchedAllOf, RuleMaxResources, "")
@@ -225,13 +219,14 @@ func (e *Effective) MaxResources(user string, teams []string) ResourceCeiling {
 		allOf, oneOf := tierOverride(matchedAllOf, matchedOneOf,
 			func(b *Bound) bool { return field(b) != "" },
 			func(a, b *Bound) bool { return compareCap(field(a), field(b)) > 0 }, nil)
+		for i := range oneOf {
+			if p := oneOf[i].Policy; p.IsPersonal() && v1.GetAnnotation(p, v1.PolicyTeamCountedAnnotation) != v1.TrueStr {
+				*d.own = true
+			}
+		}
 		var smallest *Bound
 		for i := range allOf {
 			v := field(&allOf[i])
-			if p := allOf[i].Policy; p.IsPersonal() && allOf[i].Set == SetOneOf &&
-				v1.GetAnnotation(p, v1.PolicyTeamCountedAnnotation) != v1.TrueStr {
-				*d.own = true
-			}
 			if v == v1.NoLimitStr {
 				continue
 			}

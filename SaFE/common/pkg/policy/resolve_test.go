@@ -21,8 +21,12 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 )
 
-func gpuTier(name, tier string, personal bool, gpu string) *v1.Policy {
-	return tierPolicy(name, tier, personal, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: gpu}})
+func gpuTier(name, gpu string) *v1.Policy {
+	return tierPolicy(name, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: gpu}})
+}
+
+func gpuPersonal(user, gpu string) *v1.Policy {
+	return personalTestPolicy("ws", user, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: gpu}})
 }
 
 func capPolicy(name string, c v1.ResourceCap) *v1.Policy {
@@ -38,19 +42,20 @@ func effectiveOf(allOf, oneOf *v1.PolicyBindings, policies ...*v1.Policy) *Effec
 	return testIndex([]v1.Workspace{*testWorkspace("ws", "c1")}, []*v1.PolicyConfig{cfg}, policies...).For("ws")
 }
 
-// The tier of the most specific level applies: a team over the default, the most generous of several
-// teams, the one at oneOf.users over both, lower or higher. Policies that are not tiers still stack.
-// Only personal policies make a dimension the user's own.
+// The tier of the most specific level of allOf applies: a team over the default, the most generous
+// of several teams, the one at allOf.users over both, lower or higher. Policies that are not tiers
+// still stack. A personal policy at oneOf.users raises the result, past the hard limits too, and
+// makes the dimensions it sets the user's own.
 func TestMaxResourcesTierOverride(t *testing.T) {
 	policies := []*v1.Policy{
-		gpuTier("basic", "Basic", false, "8"), gpuTier("adv1", "Advanced-1", false, "16"),
-		gpuTier("adv2", "Advanced-2", false, "32"), gpuTier("ws-dan", "Basic", true, "4"),
-		gpuTier("ws-eve", "Advanced-1", true, "64"), capPolicy("hard", v1.ResourceCap{GPU: "48", CPU: "512"}),
+		gpuTier("basic", "8"), gpuTier("adv1", "16"), gpuTier("adv2", "32"), gpuTier("low", "4"),
+		gpuPersonal("eve", "64"), capPolicy("hard", v1.ResourceCap{GPU: "48", CPU: "512"}),
 	}
 	e := effectiveOf(&v1.PolicyBindings{
 		Default: []string{"basic", "hard"},
 		Teams:   map[string][]string{"t1": {"adv1"}, "t2": {"adv2"}},
-	}, &v1.PolicyBindings{Users: map[string][]string{"dan": {"ws-dan"}, "eve": {"ws-eve"}, "fay": {"adv2"}}},
+		Users:   map[string][]string{"dan": {"low"}, "fay": {"adv2"}},
+	}, &v1.PolicyBindings{Users: map[string][]string{"eve": {"ws-eve"}}},
 		policies...)
 
 	for _, c := range []struct {
@@ -63,8 +68,8 @@ func TestMaxResourcesTierOverride(t *testing.T) {
 		{"alice", nil, "8", "basic", false},
 		{"bob", []string{"t1"}, "16", "adv1", false},
 		{"carol", []string{"t1", "t2"}, "32", "adv2", false},
-		{"dan", []string{"t2"}, "4", "ws-dan", true},
-		{"eve", nil, "48", "hard", true},
+		{"dan", []string{"t2"}, "4", "low", false},
+		{"eve", nil, "64", "ws-eve", true},
 		{"fay", nil, "32", "adv2", false},
 	} {
 		got := e.MaxResources(c.user, c.teams)
@@ -76,34 +81,34 @@ func TestMaxResourcesTierOverride(t *testing.T) {
 	}
 }
 
-// Each dimension is overridden on its own: a personal tier that sets only the GPU keeps the CPU of the
-// default tier, and only the GPU is the user's own.
+// Each dimension is decided on its own: a personal policy that sets only the GPU keeps the CPU of the
+// tier, and only the GPU is the user's own.
 func TestMaxResourcesPerDimension(t *testing.T) {
-	basic := tierPolicy("basic", "Basic", false, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8", CPU: "100"}})
+	basic := tierPolicy("basic", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8", CPU: "100"}})
 	e := effectiveOf(&v1.PolicyBindings{Default: []string{"basic"}},
-		&v1.PolicyBindings{Users: map[string][]string{"dan": {"ws-dan"}}}, basic, gpuTier("ws-dan", "Basic", true, "4"))
+		&v1.PolicyBindings{Users: map[string][]string{"dan": {"ws-dan"}}}, basic, gpuPersonal("dan", "16"))
 	got := e.MaxResources("dan", nil)
-	assert.Equal(t, "4", got.GPU)
+	assert.Equal(t, "16", got.GPU)
 	assert.Equal(t, "100", got.CPU)
 	assert.Equal(t, "basic", got.CPUBy.Name())
 	assert.True(t, got.OwnGPU)
 	assert.False(t, got.OwnCPU)
 }
 
-// A user's personal policies sit on top of the tier the user is given at oneOf.users: what they set
-// overrides it, per dimension, and the rest comes from that tier.
-func TestPersonalOverChosenTier(t *testing.T) {
-	adv := tierPolicy("adv", "Advanced", false, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16", CPU: "200"},
+// A personal policy only relaxes the tier bound for the user at allOf.users: a lower value does not
+// lower it.
+func TestPersonalOnlyRelaxes(t *testing.T) {
+	adv := tierPolicy("adv", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16", CPU: "200"},
 		MaxRuntime: runtimeMap(nil, 7200)})
-	e := effectiveOf(&v1.PolicyBindings{Default: []string{"basic"}},
-		&v1.PolicyBindings{Users: map[string][]string{"dan": {"adv", "ws-dan"}}},
-		tierPolicy("basic", "Basic", false, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8", CPU: "100"}}),
-		adv, gpuTier("ws-dan", "Advanced", true, "4"))
+	own := personalTestPolicy("ws", "dan", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "4"},
+		MaxRuntime: runtimeMap(nil, 3600)})
+	e := effectiveOf(&v1.PolicyBindings{Default: []string{"basic"}, Users: map[string][]string{"dan": {"adv"}}},
+		&v1.PolicyBindings{Users: map[string][]string{"dan": {"ws-dan"}}},
+		tierPolicy("basic", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8", CPU: "100"}}), adv, own)
 	got := e.MaxResources("dan", nil)
-	assert.Equal(t, "4", got.GPU)
-	assert.Equal(t, "ws-dan", got.GPUBy.Name())
+	assert.Equal(t, "16", got.GPU)
+	assert.Equal(t, "adv", got.GPUBy.Name())
 	assert.Equal(t, "200", got.CPU)
-	assert.Equal(t, "adv", got.CPUBy.Name())
 	seconds, by := e.MaxRuntime("dan", nil, common.PytorchJobKind)
 	assert.Equal(t, 7200, seconds)
 	assert.Equal(t, "adv", by.Name())
@@ -113,7 +118,7 @@ func TestPersonalOverChosenTier(t *testing.T) {
 func TestMaxResourcesOneOfRaises(t *testing.T) {
 	e := effectiveOf(&v1.PolicyBindings{Default: []string{"basic"}},
 		&v1.PolicyBindings{Users: map[string][]string{"u": {"more"}, "v": {"lift"}}},
-		gpuTier("basic", "Basic", false, "8"), capPolicy("more", v1.ResourceCap{GPU: "24"}),
+		gpuTier("basic", "8"), capPolicy("more", v1.ResourceCap{GPU: "24"}),
 		capPolicy("lift", v1.ResourceCap{GPU: v1.NoLimitStr}))
 	assert.Equal(t, "24", e.MaxResources("u", nil).GPU)
 	assert.Equal(t, "", e.MaxResources("v", nil).GPU)
@@ -129,7 +134,7 @@ func TestTeamTotals(t *testing.T) {
 			"t2": {"t2-total"},
 		},
 	}, &v1.PolicyBindings{Users: map[string][]string{"dan": {"ws-dan"}}},
-		gpuTier("basic", "Basic", false, "8"), gpuTier("ws-dan", "Basic", true, "4"),
+		gpuTier("basic", "8"), gpuPersonal("dan", "12"),
 		teamTotal("t1-total", v1.ResourceCap{GPU: "64", CPU: "1000"}), teamTotal("t1-gpu", v1.ResourceCap{GPU: "48"}),
 		teamTotal("t2-total", v1.ResourceCap{GPU: "16"}))
 
@@ -163,71 +168,47 @@ func stripBounds(t TeamTotal) TeamTotal {
 	return t
 }
 
-// The other per-person rules follow the same override: idle time and the timeout ceiling of a tier at
-// oneOf.users replace the tiers of allOf, and a privilege still raises them.
+// The other per-person rules follow the same override: the idle time and the timeout ceiling of a
+// tier at allOf.users replace the tiers of the default and the teams, and a personal policy raises
+// them, -1 lifting them.
 func TestRuleBoundsForOtherRules(t *testing.T) {
-	rt := func(name, tier string, personal bool, seconds int) *v1.Policy {
-		return tierPolicy(name, tier, personal, v1.PolicyRules{MaxRuntime: runtimeMap(nil, seconds)})
-	}
-	idle := func(name, tier, value string) *v1.Policy {
-		return tierPolicy(name, tier, false, v1.PolicyRules{IdleTime: value})
+	tier := func(name string, seconds int, idle string) *v1.Policy {
+		return tierPolicy(name, v1.PolicyRules{MaxRuntime: runtimeMap(nil, seconds), IdleTime: idle})
 	}
 	week := 7 * 24 * 3600
 	e := effectiveOf(&v1.PolicyBindings{
-		Default: []string{"basic-rt", "basic-idle"},
-		Teams:   map[string][]string{"t1": {"adv-rt", "adv-idle"}},
-	}, &v1.PolicyBindings{Users: map[string][]string{"dan": {"ws-dan"}, "eve": {"long"}}},
-		rt("basic-rt", "Basic", false, 86400), idle("basic-idle", "Basic", "1h"),
-		rt("adv-rt", "Advanced", false, 172800), idle("adv-idle", "Advanced", "4h"),
-		rt("ws-dan", "Basic", true, 3600),
-		privilegePolicy("long", v1.PolicyRules{MaxRuntime: runtimeMap(nil, week)}))
+		Default: []string{"basic"},
+		Teams:   map[string][]string{"t1": {"adv"}},
+		Users:   map[string][]string{"dan": {"short"}},
+	}, &v1.PolicyBindings{Users: map[string][]string{"eve": {"ws-eve"}, "fay": {"ws-fay"}}},
+		tier("basic", 86400, "1h"), tier("adv", 172800, "4h"), tier("short", 3600, "30m"),
+		personalTestPolicy("ws", "eve", v1.PolicyRules{MaxRuntime: runtimeMap(nil, week), IdleTime: v1.NoLimitStr}),
+		personalTestPolicy("ws", "fay", v1.PolicyRules{IdleTime: "10m"}))
 
 	kind := common.PytorchJobKind
 	seconds, b := e.MaxRuntime("alice", nil, kind)
 	assert.Equal(t, 86400, seconds)
-	assert.Equal(t, "basic-rt", b.Name())
+	assert.Equal(t, "basic", b.Name())
 	seconds, _ = e.MaxRuntime("bob", []string{"t1"}, kind)
 	assert.Equal(t, 172800, seconds)
 	seconds, b = e.MaxRuntime("dan", []string{"t1"}, kind)
 	assert.Equal(t, 3600, seconds)
-	assert.Equal(t, "ws-dan", b.Name())
+	assert.Equal(t, "short", b.Name())
 	seconds, b = e.MaxRuntime("eve", []string{"t1"}, kind)
 	assert.Equal(t, week, seconds)
-	assert.Equal(t, "long", b.Name())
+	assert.Equal(t, "ws-eve", b.Name())
 
-	value, _ := e.IdleTime("bob", []string{"t1"}, common.SandboxKind)
-	assert.Equal(t, "4h", value)
-	value, _ = e.IdleTime("alice", nil, common.SandboxKind)
-	assert.Equal(t, "1h", value)
-}
-
-// A tier is one policy: a position takes one shared tier, and a user's personal policies may sit
-// next to it as long as no two of them set the same rule for the same kind.
-func TestTierPosition(t *testing.T) {
-	adv := tierPolicy("adv", "Advanced", false, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16"},
-		MaxRuntime: map[string]int{string(v1.TrainScope): 172800}})
-	other := gpuTier("basic", "Basic", false, "8")
-	own := tierPolicy("ws-dan", "Advanced", true, v1.PolicyRules{MaxRuntime: map[string]int{string(v1.TrainScope): 3600}})
-	idle := tierPolicy("ws-dan-idle", "Advanced", true, v1.PolicyRules{IdleTime: "2h"})
-	idle.Spec.WorkloadKinds = []string{common.SandboxKind}
-	clash := tierPolicy("ws-dan-2", "Advanced", true, v1.PolicyRules{MaxRuntime: map[string]int{
-		string(v1.TrainScope): 7200, string(v1.InferScope): 7200}})
-	lookup := func(name string) *v1.Policy {
-		return map[string]*v1.Policy{"adv": adv, "basic": other, "ws-dan": own, "ws-dan-idle": idle, "ws-dan-2": clash}[name]
+	for _, c := range []struct {
+		user  string
+		teams []string
+		want  string
+	}{
+		{"alice", nil, "1h"}, {"bob", []string{"t1"}, "4h"}, {"dan", []string{"t1"}, "30m"},
+		{"eve", nil, ""}, {"fay", nil, "1h"},
+	} {
+		value, _ := e.IdleTime(c.user, c.teams, common.SandboxKind)
+		assert.Equal(t, c.want, value, c.user)
 	}
-	opts := ValidateOptions{PhaseB: true}
-	ok := testConfig(v1.PolicyTargetWorkspace, "ws", nil, &v1.PolicyBindings{
-		Users: map[string][]string{"dan": {"adv", "ws-dan", "ws-dan-idle"}},
-	})
-	assert.Empty(t, ValidateConfig(ok, lookup, opts))
-
-	overlap := testConfig(v1.PolicyTargetWorkspace, "ws", nil, &v1.PolicyBindings{
-		Users: map[string][]string{"dan": {"ws-dan", "ws-dan-2"}},
-	})
-	assert.Contains(t, errorText(ValidateConfig(overlap, lookup, opts)), "personal policies ws-dan and ws-dan-2 both set maxRuntime")
-
-	two := testConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{Teams: map[string][]string{"t": {"adv", "basic"}}}, nil)
-	assert.Contains(t, errorText(ValidateConfig(two, lookup, opts)), "binds more than one tier (adv, basic)")
 }
 
 // OwnCeilings reads the Qos until workload.policy_quota_enable, then the policies alone with the teams
@@ -248,7 +229,7 @@ func TestOwnCeilingsSwitch(t *testing.T) {
 		Teams:   map[string][]string{"t1": {"adv"}},
 	}, nil)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1"), user, q, cfg,
-		gpuTier("basic", "Basic", false, "8"), gpuTier("adv", "Advanced", false, "16")).Build()
+		gpuTier("basic", "8"), gpuTier("adv", "16")).Build()
 	ctx := context.Background()
 
 	limits, _, err := OwnCeilings(ctx, c, "bob", "ws", string(v1.TrainScope))
@@ -275,10 +256,10 @@ func TestOwnCeilingsSwitch(t *testing.T) {
 // to oneOf, so a workload is idle only when every team's tier finds it idle. A disabled one wins.
 func TestLowUtilizationOfSeveralTeams(t *testing.T) {
 	check := func(name string, threshold int) *v1.Policy {
-		return tierPolicy(name, name, false, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
+		return tierPolicy(name, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
 			Rules: []v1.LowUtilizationRule{{Threshold: threshold, Window: "1h"}}}})
 	}
-	off := tierPolicy("off", "off", false, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{Disabled: true}})
+	off := tierPolicy("off", v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{Disabled: true}})
 	e := effectiveOf(&v1.PolicyBindings{
 		Default: []string{"basic"},
 		Teams:   map[string][]string{"t1": {"a20"}, "t2": {"b5"}, "t3": {"off"}},
@@ -305,4 +286,11 @@ func TestLowUtilizationOfSeveralTeams(t *testing.T) {
 	require.NotNil(t, set)
 	assert.Equal(t, "basic", set.AllOf[0].Name())
 	assert.Empty(t, set.OneOf)
+
+	// A personal exemption at oneOf.users lifts the check.
+	e = effectiveOf(&v1.PolicyBindings{Default: []string{"basic"}},
+		&v1.PolicyBindings{Users: map[string][]string{"han": {"ws-han"}}}, check("basic", 30),
+		personalTestPolicy("ws", "han", v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{Disabled: true}}))
+	assert.Nil(t, e.LowUtilization("han", nil, common.PytorchJobKind))
+	assert.NotNil(t, e.LowUtilization("alice", nil, common.PytorchJobKind))
 }

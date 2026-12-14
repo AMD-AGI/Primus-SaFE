@@ -36,32 +36,24 @@ const (
 	// record instead of resolving the policy again.
 	WorkloadLowUtilPolicyAnnotation = "primus-safe.amd.com/low-util-policy"
 
-	// The labels of a Policy. The apiserver writes PolicyTypeLabel and PolicyTierNameLabel from the
-	// spec, and the owner labels PolicyWorkspaceLabel and PolicyUserLabel; they only serve filtering.
-	PolicyTypeLabel               = "primus-safe.amd.com/policy-type"
-	PolicyTierNameLabel           = "primus-safe.amd.com/tier-name"
-	PolicyTierOrderLabel          = "primus-safe.amd.com/tier-order"
-	PolicyTierClusterLabel        = "primus-safe.amd.com/tier-cluster"
-	PolicyPrivilegeGrantableLabel = "primus-safe.amd.com/privilege-grantable"
-	PolicyWorkspaceLabel          = "primus-safe.amd.com/policy-workspace"
-	PolicyUserLabel               = "primus-safe.amd.com/policy-user"
+	// PolicyTierLabel, set to "true", makes a policy a tier: a reusable quota of one person, bound
+	// at allOf.default, allOf.teams or allOf.users. The policy name is the tier name. Only system
+	// administrators write tiers.
+	PolicyTierLabel = "primus-safe.amd.com/tier"
+	// PolicyTierOrderLabel orders tiers for display; PolicyTierClusterLabel offers a tier in one
+	// cluster only, every cluster when absent.
+	PolicyTierOrderLabel   = "primus-safe.amd.com/tier-order"
+	PolicyTierClusterLabel = "primus-safe.amd.com/tier-cluster"
+	// PolicyWorkspaceLabel names the workspace a policy was made for. With PolicyUserLabel it makes
+	// a policy the personal policy of one user in that workspace: the special rules of that user,
+	// bound only at oneOf.users of that user in the workspace's config.
+	PolicyWorkspaceLabel = "primus-safe.amd.com/policy-workspace"
+	PolicyUserLabel      = "primus-safe.amd.com/policy-user"
 	// PolicyDisplayNameAnnotation is the name shown for a Policy; it may hold spaces.
 	PolicyDisplayNameAnnotation = "primus-safe.amd.com/display-name"
-	// PolicyTierGenerationAnnotation records, on a personal policy, the generation of the tier it
-	// was created from or last aligned with.
-	PolicyTierGenerationAnnotation = "primus-safe.amd.com/tier-generation"
 	// PolicyTeamCountedAnnotation marks, with "true", a personal policy a workspace manager set: its
 	// values still count against the totals of the user's teams.
 	PolicyTeamCountedAnnotation = "primus-safe.amd.com/team-counted"
-
-	// The values of PolicyTypeLabel.
-	PolicyTypeTier      = "tier"
-	PolicyTypePersonal  = "personal"
-	PolicyTypePrivilege = "privilege"
-	PolicyTypeMigrated  = "migrated"
-	// PolicyGrantableWorkspaceAdmin is the value of PolicyPrivilegeGrantableLabel on a privilege a
-	// workspace manager may grant to the members of the workspace.
-	PolicyGrantableWorkspaceAdmin = "workspace-admin"
 
 	// NoLimit is a numeric rule that always passes.
 	NoLimit = -1
@@ -100,56 +92,27 @@ type PolicyRules struct {
 	TeamMaxResources *ResourceCap `json:"teamMaxResources,omitempty"`
 }
 
-// PolicyTier makes a policy a tier: a reusable set of the rules of one person, bound at
-// allOf.default, allOf.teams or oneOf.users.
-type PolicyTier struct {
-	// The tier name. A personal policy holds the name of the tier it is based on, or "" for none.
-	// +kubebuilder:validation:MaxLength=63
-	Name string `json:"name"`
-	// Marks the personal policy of one user in one workspace. Only the platform writes it, and it
-	// may only be bound at oneOf.users.
-	Personal bool `json:"personal,omitempty"`
-}
-
-// PolicyPrivilege makes a policy a privilege of a person, bound at oneOf.users. It may only
-// relax lowUtilization, idleTime and maxRuntime.
-type PolicyPrivilege struct {
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=63
-	Name string `json:"name"`
-}
-
-// +kubebuilder:validation:XValidation:rule="!(has(self.tier) && has(self.privilege))",message="tier and privilege are mutually exclusive"
 type PolicySpec struct {
 	// The workload kinds the rules apply to, e.g. PyTorchJob, Sandbox. Empty means every kind.
 	// +kubebuilder:validation:MaxItems=17
 	// +listType=set
 	WorkloadKinds []string    `json:"workloadKinds,omitempty"`
 	Rules         PolicyRules `json:"rules"`
-	// Set on a tier.
-	Tier *PolicyTier `json:"tier,omitempty"`
-	// Set on a privilege.
-	Privilege *PolicyPrivilege `json:"privilege,omitempty"`
 }
 
-// IsTier reports whether the policy is a tier, personal or shared.
+// IsTier reports whether the policy is a tier, see PolicyTierLabel.
 func (p *Policy) IsTier() bool {
-	return p != nil && p.Spec.Tier != nil
+	return p != nil && GetLabel(p, PolicyTierLabel) == TrueStr
 }
 
-// IsSharedTier reports whether the policy is a tier that is not the personal policy of a user.
-func (p *Policy) IsSharedTier() bool {
-	return p.IsTier() && !p.Spec.Tier.Personal
-}
-
-// IsPersonal reports whether the policy is the personal policy of a user.
+// IsPersonal reports whether the policy is the personal policy of a user, see PolicyUserLabel.
 func (p *Policy) IsPersonal() bool {
-	return p.IsTier() && p.Spec.Tier.Personal
+	return p != nil && GetLabel(p, PolicyUserLabel) != "" && GetLabel(p, PolicyWorkspaceLabel) != ""
 }
 
-// IsPrivilege reports whether the policy is a privilege.
-func (p *Policy) IsPrivilege() bool {
-	return p != nil && p.Spec.Privilege != nil
+// PersonalOwner returns the workspace and user of a personal policy.
+func (p *Policy) PersonalOwner() (workspace, user string) {
+	return GetLabel(p, PolicyWorkspaceLabel), GetLabel(p, PolicyUserLabel)
 }
 
 // +genclient

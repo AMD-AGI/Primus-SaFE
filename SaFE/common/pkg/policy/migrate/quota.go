@@ -211,15 +211,13 @@ func mergeRuntime(own, ws map[string]int) map[string]int {
 	return out
 }
 
-// sharedTier returns the shared tier of a cluster holding the rules, named by its content.
+// sharedTier returns the tier of a cluster holding the rules, named by its content.
 func sharedTier(cluster string, rules v1.PolicyRules) *v1.Policy {
-	name := TierName(cluster, &rules)
 	p := &v1.Policy{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1.PolicySpec{Rules: rules, Tier: &v1.PolicyTier{Name: name}},
+		ObjectMeta: metav1.ObjectMeta{Name: TierName(cluster, &rules)},
+		Spec:       v1.PolicySpec{Rules: rules},
 	}
-	v1.SetLabel(p, v1.PolicyTypeLabel, v1.PolicyTypeTier)
-	v1.SetLabel(p, v1.PolicyTierNameLabel, name)
+	v1.SetLabel(p, v1.PolicyTierLabel, v1.TrueStr)
 	if cluster != "" {
 		v1.SetLabel(p, v1.PolicyTierClusterLabel, cluster)
 	}
@@ -227,31 +225,31 @@ func sharedTier(cluster string, rules v1.PolicyRules) *v1.Policy {
 	return p
 }
 
-// personalPolicy returns the personal policy of a user in a workspace based on a tier.
-func personalPolicy(ws *v1.Workspace, user, base string, rules v1.PolicyRules) *v1.Policy {
+// NewPersonalPolicy returns the personal policy of a user in a workspace holding the rules. counted
+// marks it with PolicyTeamCountedAnnotation.
+func NewPersonalPolicy(workspace, user string, rules v1.PolicyRules, counted bool) *v1.Policy {
 	p := &v1.Policy{
-		ObjectMeta: metav1.ObjectMeta{Name: PersonalPolicyName(ws.Name, user)},
-		Spec:       v1.PolicySpec{Rules: rules, Tier: &v1.PolicyTier{Name: base, Personal: true}},
+		ObjectMeta: metav1.ObjectMeta{Name: PersonalPolicyName(workspace, user)},
+		Spec:       v1.PolicySpec{Rules: rules},
 	}
-	v1.SetLabel(p, v1.PolicyTypeLabel, v1.PolicyTypePersonal)
-	v1.SetLabel(p, v1.PolicyWorkspaceLabel, ws.Name)
+	v1.SetLabel(p, v1.PolicyWorkspaceLabel, workspace)
 	v1.SetLabel(p, v1.PolicyUserLabel, user)
-	if base != "" {
-		v1.SetLabel(p, v1.PolicyTierNameLabel, base)
+	if counted {
+		v1.SetAnnotation(p, v1.PolicyTeamCountedAnnotation, v1.TrueStr)
 	}
 	return p
 }
 
 // quotaPolicies holds the Qos of one workspace as policies.
 type quotaPolicies struct {
-	// The shared tier of the workspace ceilings, bound at allOf.default; nil for none.
+	// The tier of the workspace ceilings, bound at allOf.default; nil for none.
 	defaultTier *v1.Policy
-	// The shared tier of each user with own ceilings, bound at oneOf.users: the workspace ceilings
-	// with the user's own in their place. A user whose tier is the default tier is left out.
+	// The tier of each user with own ceilings, bound at allOf.users: the workspace ceilings with the
+	// user's own in their place. A user whose tier is the default tier is left out.
 	users map[string]*v1.Policy
-	// The personal policy of each user with own resource ceilings who is in a team with a total.
-	// The own ceilings of such a user are left out of the team totals, which only a personal policy
-	// keeps, see policy.Effective.MaxResources.
+	// The personal policy, bound at oneOf.users, of each user with own resource ceilings who is in
+	// a team with a total: it holds the own ceilings, which marks them own, so they are left out of
+	// the team totals, see policy.Effective.MaxResources.
 	personal map[string]*v1.Policy
 	// The team totals, bound at allOf.teams.
 	teams map[string]*v1.Policy
@@ -280,11 +278,9 @@ func newQuotaPolicies(ws *v1.Workspace, q *v1.Qos, users []v1.User, runtimeInPol
 			}
 		}
 	}
-	base := ""
 	defaults := quotaRules(wsCap, wsRuntime)
 	if defaults != nil {
 		out.defaultTier = sharedTier(ws.Spec.Cluster, *defaults)
-		base = out.defaultTier.Spec.Tier.Name
 	}
 	for i := range users {
 		u := &users[i]
@@ -304,10 +300,7 @@ func newQuotaPolicies(ws *v1.Workspace, q *v1.Qos, users []v1.User, runtimeInPol
 			continue
 		}
 		if ownCap != nil && inTeamWithTotal(u, q) {
-			if r := quotaRules(ownCap, ownRuntime); r != nil {
-				out.personal[u.Name] = personalPolicy(ws, u.Name, base, *r)
-			}
-			continue
+			out.personal[u.Name] = NewPersonalPolicy(ws.Name, u.Name, v1.PolicyRules{MaxResources: ownCap}, false)
 		}
 		r := quotaRules(mergeCap(ownCap, wsCap), mergeRuntime(ownRuntime, wsRuntime))
 		if r == nil || (defaults != nil && equality.Semantic.DeepEqual(r, defaults)) {
@@ -348,7 +341,8 @@ func quotaConflicts(names [][]string, existing map[string]*v1.Policy) []string {
 
 // NewQuotaPlan reads every workspace, Qos, user, config and policy and plans moving the Qos into
 // policies: the workspace ceilings become the default tier of the workspace at allOf.default, the
-// own ceilings of a user in the workspace become the user's personal policies at oneOf.users, and
+// own ceilings of a user in the workspace a tier at allOf.users, kept own by a personal policy at
+// oneOf.users when the user is in a team with a total, and
 // the team totals become teamMaxResources at allOf.teams. The config is marked as migrated for phase
 // b. A workspace whose config already binds tiers or resource ceilings, or whose legacy low
 // utilization and idle time fields were not migrated yet, is left for a person to resolve.
@@ -378,7 +372,7 @@ func NewQuotaPlan(ctx context.Context, c client.Reader, now func() time.Time) (*
 			r.Error = fmt.Sprintf("Policy %s would be refused: %s; change the Qos by hand", p.Name, strings.Join(msgs, "; "))
 		}
 		if existing := in.policies[p.Name]; existing != nil {
-			if !equality.Semantic.DeepEqual(existing.Spec, p.Spec) && r.Error == "" {
+			if (!equality.Semantic.DeepEqual(existing.Spec, p.Spec) || existing.IsTier() != p.IsTier()) && r.Error == "" {
 				r.Error = fmt.Sprintf("Policy %s exists with other content", p.Name)
 			}
 			return
@@ -443,23 +437,24 @@ func NewQuotaPlan(ctx context.Context, c client.Reader, now func() time.Time) (*
 			add(r, p)
 			AttachDefault(updated, p.Name)
 		}
-		bindUser := func(user string, p *v1.Policy) {
+		bindUser := func(set **v1.PolicyBindings, user string, p *v1.Policy) {
 			add(r, p)
-			if updated.Spec.OneOf == nil {
-				updated.Spec.OneOf = &v1.PolicyBindings{}
+			if *set == nil {
+				*set = &v1.PolicyBindings{}
 			}
-			if updated.Spec.OneOf.Users == nil {
-				updated.Spec.OneOf.Users = map[string][]string{}
+			b := *set
+			if b.Users == nil {
+				b.Users = map[string][]string{}
 			}
-			if !slices.Contains(updated.Spec.OneOf.Users[user], p.Name) {
-				updated.Spec.OneOf.Users[user] = append(updated.Spec.OneOf.Users[user], p.Name)
+			if !slices.Contains(b.Users[user], p.Name) {
+				b.Users[user] = append(b.Users[user], p.Name)
 			}
 		}
 		for _, user := range slices.Sorted(maps.Keys(made.users)) {
-			bindUser(user, made.users[user])
+			bindUser(&updated.Spec.AllOf, user, made.users[user])
 		}
 		for _, user := range slices.Sorted(maps.Keys(made.personal)) {
-			bindUser(user, made.personal[user])
+			bindUser(&updated.Spec.OneOf, user, made.personal[user])
 			r.Notes = append(r.Notes, fmt.Sprintf("user %s keeps a personal policy: own ceilings outside the team totals", user))
 		}
 		for _, team := range slices.Sorted(maps.Keys(made.teams)) {

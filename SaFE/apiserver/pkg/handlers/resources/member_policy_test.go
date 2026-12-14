@@ -30,25 +30,15 @@ import (
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
 
-func memberTier(name, tier string, rules v1.PolicyRules) *v1.Policy {
-	p := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1.PolicySpec{Rules: rules, Tier: &v1.PolicyTier{Name: tier}}}
-	v1.SetLabel(p, v1.PolicyTypeLabel, v1.PolicyTypeTier)
+func memberTier(name string, rules v1.PolicyRules) *v1.Policy {
+	p := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.PolicySpec{Rules: rules}}
+	v1.SetLabel(p, v1.PolicyTierLabel, v1.TrueStr)
 	return p
 }
 
-func memberPrivilege(name string, grantable bool, rules v1.PolicyRules) *v1.Policy {
-	p := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1.PolicySpec{Rules: rules, Privilege: &v1.PolicyPrivilege{Name: name}}}
-	if grantable {
-		v1.SetLabel(p, v1.PolicyPrivilegeGrantableLabel, v1.PolicyGrantableWorkspaceAdmin)
-	}
-	return p
-}
-
-// memberPolicyFixture returns a handler with workspace ws-a, whose config binds the Basic tier by
+// memberPolicyFixture returns a handler with workspace ws-a, whose config binds the tier basic by
 // default, and ws-b without a config; a manager of ws-a, a system administrator, a member of both
-// and an outsider of ws-a; the tiers Basic and Advanced and two privileges.
+// and an outsider of ws-a; the tiers basic and adv.
 func memberPolicyFixture(t *testing.T) *Handler {
 	t.Helper()
 	return memberPolicyFixtureWith(t, interceptor.Funcs{})
@@ -69,11 +59,9 @@ func memberPolicyFixtureWith(t *testing.T, funcs interceptor.Funcs) *Handler {
 	objs := []client.Object{manager, admin, member, outsider,
 		&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-a"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}},
 		&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-b"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}},
-		memberTier("basic", "Basic", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8", CPU: "100"}}),
-		memberTier("adv", "Advanced", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16"},
+		memberTier("basic", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8", CPU: "100"}}),
+		memberTier("adv", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16"},
 			MaxRuntime: map[string]int{"Train": 7200, "CICD": 43200}}),
-		memberPrivilege("no-idle", true, v1.PolicyRules{IdleTime: v1.NoLimitStr}),
-		memberPrivilege("long-run", false, v1.PolicyRules{MaxRuntime: map[string]int{"Train": v1.NoLimit}}),
 		&v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws-a"},
 			Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws-a"},
 				AllOf: &v1.PolicyBindings{Default: []string{"basic"}}}},
@@ -126,51 +114,55 @@ func storedConfig(t *testing.T, h *Handler, name string) *v1.PolicyConfig {
 	return cfg
 }
 
-func TestPutMemberPolicyTierPersonalAndPrivileges(t *testing.T) {
+func setPersonal(personal view.MemberPersonal) view.PutMemberPolicyRequest {
+	return view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{Personal: &personal}}
+}
+
+// The tier goes to allOf.users and the personal values to one personal policy at oneOf.users.
+func TestPutMemberPolicyTierAndPersonal(t *testing.T) {
 	h := memberPolicyFixture(t)
 	rsp := callMemberPolicy(h, "manager", "ws-a", "member", view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{
-		Tier:       strPtr("Advanced"),
-		Personal:   &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "4"}, MaxRuntime: map[string]int{"Train": 3600}},
-		Privileges: &[]string{"no-idle"},
+		Tier: strPtr("adv"),
+		Personal: &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "32"}, MaxRuntime: map[string]int{"Train": 86400},
+			IdleTime: "4h", LowUtilizationExempt: true},
 	}})
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	got := view.MemberPolicy{}
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
-	assert.Equal(t, "Advanced", got.Tier)
-	assert.Equal(t, "Basic", got.InheritedTier)
-	assert.Equal(t, []string{"no-idle"}, got.Privileges)
-	assert.Equal(t, view.EffectiveResources{GPU: "4", GPUPolicy: "ws-a-member", CPU: "100", CPUPolicy: "basic"}, got.MaxResources)
-	assert.Equal(t, map[string]int{"Train": 3600}, got.Personal.MaxRuntime)
+	assert.Equal(t, "adv", got.Tier)
+	assert.Equal(t, "basic", got.InheritedTier)
+	assert.Equal(t, view.EffectiveResources{GPU: "32", GPUPolicy: "ws-a-member", CPU: "100", CPUPolicy: "basic"}, got.MaxResources)
+	assert.Equal(t, &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "32"}, MaxRuntime: map[string]int{"Train": 86400},
+		IdleTime: "4h", LowUtilizationExempt: true}, got.Personal)
 
 	cfg := storedConfig(t, h, "workspace-ws-a")
-	assert.Equal(t, []string{"adv", "ws-a-member", "no-idle"}, cfg.Spec.OneOf.Users["member"])
+	assert.Equal(t, map[string][]string{"member": {"adv"}}, cfg.Spec.AllOf.Users)
+	assert.Equal(t, map[string][]string{"member": {"ws-a-member"}}, cfg.Spec.OneOf.Users)
 	personal, err := h.getPolicyObject(t.Context(), "ws-a-member")
 	require.NoError(t, err)
-	assert.Equal(t, &v1.PolicyTier{Name: "Advanced", Personal: true}, personal.Spec.Tier)
-	assert.Equal(t, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "4"}, MaxRuntime: map[string]int{"Train": 3600}},
-		personal.Spec.Rules)
+	assert.True(t, personal.IsPersonal())
+	assert.Equal(t, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "32"}, MaxRuntime: map[string]int{"Train": 86400},
+		IdleTime: "4h", LowUtilization: &v1.LowUtilizationPolicy{Disabled: true}}, personal.Spec.Rules)
 	assert.Empty(t, personal.Spec.WorkloadKinds)
 	assert.Equal(t, "member", v1.GetLabel(personal, v1.PolicyUserLabel))
+	assert.Equal(t, "ws-a", v1.GetLabel(personal, v1.PolicyWorkspaceLabel))
+	assert.Equal(t, v1.TrueStr, v1.GetAnnotation(personal, v1.PolicyTeamCountedAnnotation))
 
-	// Back to the default tier: the personal policies follow it to Basic.
+	// Back to the default tier; the personal policy stays.
 	rsp = callMemberPolicy(h, "manager", "ws-a", "member", view.PutMemberPolicyRequest{
 		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("")}})
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	cfg = storedConfig(t, h, "workspace-ws-a")
-	assert.Equal(t, []string{"ws-a-member", "no-idle"}, cfg.Spec.OneOf.Users["member"])
-	personal, err = h.getPolicyObject(t.Context(), "ws-a-member")
-	require.NoError(t, err)
-	assert.Equal(t, "Basic", personal.Spec.Tier.Name)
+	assert.Nil(t, cfg.Spec.AllOf.Users)
+	assert.Equal(t, map[string][]string{"member": {"ws-a-member"}}, cfg.Spec.OneOf.Users)
 
-	// Dropping a personal value drops it from the policy; dropping all of them removes the member's entry.
-	rsp = callMemberPolicy(h, "manager", "ws-a", "member", view.PutMemberPolicyRequest{
-		MemberPolicyChange: view.MemberPolicyChange{Personal: &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "4"}}}})
+	// Dropping a personal value drops it from the policy; dropping all of them removes the policy.
+	rsp = callMemberPolicy(h, "manager", "ws-a", "member", setPersonal(view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "32"}}))
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	personal, err = h.getPolicyObject(t.Context(), "ws-a-member")
 	require.NoError(t, err)
-	assert.Empty(t, personal.Spec.Rules.MaxRuntime)
-	rsp = callMemberPolicy(h, "manager", "ws-a", "member", view.PutMemberPolicyRequest{
-		MemberPolicyChange: view.MemberPolicyChange{Personal: &view.MemberPersonal{}, Privileges: &[]string{}}})
+	assert.Equal(t, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "32"}}, personal.Spec.Rules)
+	rsp = callMemberPolicy(h, "manager", "ws-a", "member", setPersonal(view.MemberPersonal{}))
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	cfg = storedConfig(t, h, "workspace-ws-a")
 	assert.Nil(t, cfg.Spec.OneOf)
@@ -178,25 +170,45 @@ func TestPutMemberPolicyTierPersonalAndPrivileges(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// Personal values only relax the member's quota; a lower quota is a lower tier.
+func TestPutMemberPolicyPersonalOnlyRelaxes(t *testing.T) {
+	h := memberPolicyFixture(t)
+	require.Equal(t, http.StatusOK, callMemberPolicy(h, "admin", "ws-a", "member", view.PutMemberPolicyRequest{
+		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("adv")}}).Code)
+	for name, c := range map[string]struct {
+		personal view.MemberPersonal
+		want     string
+	}{
+		"gpu":     {view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "8"}}, "personal.maxResources.gpu: 8 does not relax the quota 16"},
+		"equal":   {view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "16"}}, "does not relax the quota 16"},
+		"runtime": {view.MemberPersonal{MaxRuntime: map[string]int{"Train": 3600}}, "personal.maxRuntime[Train]: 3600 does not relax the quota 7200"},
+		"idle":    {view.MemberPersonal{IdleTime: "abc"}, "personal.idleTime: invalid duration"},
+	} {
+		rsp := callMemberPolicy(h, "admin", "ws-a", "member", setPersonal(c.personal))
+		assert.Equal(t, http.StatusBadRequest, rsp.Code, name)
+		assert.Contains(t, rsp.Body.String(), c.want, name)
+	}
+	// Moving to a lower tier in the same change checks against that tier.
+	rsp := callMemberPolicy(h, "admin", "ws-a", "member", view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{
+		Tier: strPtr(""), Personal: &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "12"}}}})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	// A value with no quota from the policies, and -1, are accepted.
+	rsp = callMemberPolicy(h, "admin", "ws-a", "member", setPersonal(view.MemberPersonal{
+		MaxResources: &v1.ResourceCap{GPU: v1.NoLimitStr, Memory: "64"}, MaxRuntime: map[string]int{"Train": v1.NoLimit},
+		IdleTime: v1.NoLimitStr}))
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+}
+
+// A system administrator or a manager of the workspace changes any member, the manager included.
 func TestPutMemberPolicyPermissions(t *testing.T) {
 	h := memberPolicyFixture(t)
-	change := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("Advanced")}}
-	assert.Equal(t, http.StatusForbidden, callMemberPolicy(h, "manager", "ws-a", "manager", change).Code, "not themselves")
+	change := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("adv")}}
+	assert.Equal(t, http.StatusOK, callMemberPolicy(h, "manager", "ws-a", "manager", change).Code, "themselves too")
 	assert.Equal(t, http.StatusForbidden, callMemberPolicy(h, "manager", "ws-b", "member", change).Code, "only managed workspaces")
 	assert.Equal(t, http.StatusForbidden, callMemberPolicy(h, "member", "ws-a", "member", change).Code)
 	assert.Equal(t, http.StatusBadRequest, callMemberPolicy(h, "admin", "ws-a", "outsider", change).Code, "members only")
 	assert.Equal(t, http.StatusBadRequest, callMemberPolicy(h, "admin", "ws-a", "member", view.PutMemberPolicyRequest{
-		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("Missing")}}).Code)
-
-	// A manager grants and revokes only the privileges that admit it; the others stay.
-	grant := func(user string, names ...string) int {
-		return callMemberPolicy(h, user, "ws-a", "member", view.PutMemberPolicyRequest{
-			MemberPolicyChange: view.MemberPolicyChange{Privileges: &names}}).Code
-	}
-	assert.Equal(t, http.StatusForbidden, grant("manager", "long-run"))
-	assert.Equal(t, http.StatusOK, grant("admin", "long-run"))
-	assert.Equal(t, http.StatusOK, grant("manager", "no-idle"))
-	assert.Equal(t, []string{"no-idle", "long-run"}, storedConfig(t, h, "workspace-ws-a").Spec.OneOf.Users["member"])
+		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("missing")}}).Code)
 
 	// A config changed since it was read is a conflict.
 	stale := change
@@ -206,22 +218,22 @@ func TestPutMemberPolicyPermissions(t *testing.T) {
 
 func TestPutMemberPolicyCreatesInheritingConfig(t *testing.T) {
 	h := memberPolicyFixture(t)
-	rsp := callMemberPolicy(h, "admin", "ws-b", "member", view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{
-		Personal: &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "2", Memory: "64"}}}})
+	rsp := callMemberPolicy(h, "admin", "ws-b", "member", setPersonal(view.MemberPersonal{
+		MaxResources: &v1.ResourceCap{GPU: "32", Memory: "64"}}))
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	cfg := storedConfig(t, h, "workspace-ws-b")
 	assert.Equal(t, []string{"basic"}, cfg.Spec.AllOf.Default, "keeps what the cluster config binds")
 	assert.Equal(t, []string{"ws-b-member"}, cfg.Spec.OneOf.Users["member"])
 	personal, err := h.getPolicyObject(t.Context(), "ws-b-member")
 	require.NoError(t, err)
-	assert.Equal(t, "Basic", personal.Spec.Tier.Name)
 	assert.Equal(t, "64Gi", personal.Spec.Rules.MaxResources.Memory)
+	assert.Empty(t, v1.GetAnnotation(personal, v1.PolicyTeamCountedAnnotation))
 }
 
 func TestListMemberPolicies(t *testing.T) {
 	h := memberPolicyFixture(t)
 	require.Equal(t, http.StatusOK, callMemberPolicy(h, "admin", "ws-a", "member", view.PutMemberPolicyRequest{
-		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("Advanced")}}).Code)
+		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("adv")}}).Code)
 
 	rsp := listMemberPolicies(h, "manager", "ws-a", "outsider,admin,member")
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
@@ -229,12 +241,12 @@ func TestListMemberPolicies(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
 	assert.Equal(t, "workspace-ws-a", got.Config)
 	assert.NotEmpty(t, got.ResourceVersion)
-	assert.Equal(t, "Basic", got.DefaultTier)
+	assert.Equal(t, "basic", got.DefaultTier)
 	assert.Equal(t, []view.WorkspaceTeamPolicy{}, got.Teams)
 	assert.False(t, got.QuotaFromPolicies)
 	require.Len(t, got.Items, 1, "the users query names members only")
 	assert.Equal(t, "member", got.Items[0].User)
-	assert.Equal(t, "Advanced", got.Items[0].Tier)
+	assert.Equal(t, "adv", got.Items[0].Tier)
 	assert.Equal(t, "16", got.Items[0].MaxResources.GPU)
 
 	rsp = listMemberPolicies(h, "manager", "ws-a", "manager")
@@ -253,7 +265,7 @@ func TestListMemberPolicies(t *testing.T) {
 func TestBatchMemberPolicies(t *testing.T) {
 	h := memberPolicyFixture(t)
 	raw, _ := json.Marshal(view.BatchMemberPolicyRequest{Users: []string{"member", "manager", "outsider"},
-		Change: view.MemberPolicyChange{Tier: strPtr("Advanced")}})
+		Change: view.MemberPolicyChange{Tier: strPtr("adv")}})
 	rsp := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rsp)
 	c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(raw)))
@@ -266,12 +278,13 @@ func TestBatchMemberPolicies(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
 	require.Len(t, got.Results, 3)
 	assert.Empty(t, got.Results[0].Error)
-	assert.Contains(t, got.Results[1].Error, "may not change their own")
+	assert.Empty(t, got.Results[1].Error)
 	assert.Contains(t, got.Results[2].Error, "not a member")
-	assert.Equal(t, []string{"adv"}, storedConfig(t, h, "workspace-ws-a").Spec.OneOf.Users["member"])
+	assert.Equal(t, map[string][]string{"member": {"adv"}, "manager": {"adv"}},
+		storedConfig(t, h, "workspace-ws-a").Spec.AllOf.Users)
 
 	raw, _ = json.Marshal(view.BatchMemberPolicyRequest{Users: []string{"member"},
-		Change: view.MemberPolicyChange{Personal: &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "4"}}}})
+		Change: view.MemberPolicyChange{Personal: &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "32"}}}})
 	rsp = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(rsp)
 	c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(raw)))
@@ -290,34 +303,35 @@ func TestMemberPolicyWritesWaitForPhaseA(t *testing.T) {
 	require.NoError(t, h.Get(t.Context(), client.ObjectKey{Name: "ws-b"}, ws))
 	ws.Spec.IdleTime = map[v1.WorkspaceScope]string{v1.SandboxScope: "2h"}
 	require.NoError(t, h.Update(t.Context(), ws))
-	change := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("Advanced")}}
+	change := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("adv")}}
 	rsp := callMemberPolicy(h, "admin", "ws-b", "member", change)
 	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
-	rsp = callWorkspaceTiers(h, "admin", "ws-b", view.PutWorkspaceTiersRequest{Default: strPtr("Advanced")})
+	rsp = callWorkspaceTiers(h, "admin", "ws-b", view.PutWorkspaceTiersRequest{Default: strPtr("adv")})
 	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
 	assert.True(t, apierrors.IsNotFound(h.Get(t.Context(), client.ObjectKey{Name: "workspace-ws-b"}, &v1.PolicyConfig{})))
 }
 
-// A tier of another cluster is not offered, and a tier name held by two policies is refused.
+// A tier of another cluster and a policy that is not a tier are not offered.
 func TestMemberPolicyTierLookup(t *testing.T) {
 	h := memberPolicyFixture(t)
-	other := memberTier("c2-gpu64", "c2-gpu64", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "64"}})
+	other := memberTier("c2-gpu64", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "64"}})
 	v1.SetLabel(other, v1.PolicyTierClusterLabel, "c2")
 	require.NoError(t, h.Create(t.Context(), other))
-	change := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("c2-gpu64")}}
-	assert.Equal(t, http.StatusBadRequest, callMemberPolicy(h, "admin", "ws-a", "member", change).Code)
-	rsp := callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr("c2-gpu64")})
-	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
-
-	require.NoError(t, h.Create(t.Context(), memberTier("adv-2", "Advanced", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "24"}})))
-	change.Tier = strPtr("Advanced")
-	rsp = callMemberPolicy(h, "admin", "ws-a", "member", change)
-	assert.Equal(t, http.StatusBadRequest, rsp.Code)
-	assert.Contains(t, rsp.Body.String(), "tier Advanced is held by several policies (adv, adv-2)")
+	require.NoError(t, h.Create(t.Context(), &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "plain"},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "64"}}}}))
+	for _, name := range []string{"c2-gpu64", "plain"} {
+		change := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr(name)}}
+		rsp := callMemberPolicy(h, "admin", "ws-a", "member", change)
+		assert.Equal(t, http.StatusBadRequest, rsp.Code, name)
+		assert.Contains(t, rsp.Body.String(), "no tier "+name+" is offered in cluster c1")
+		rsp = callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr(name)})
+		assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	}
 }
 
-// Personal policies are checked before anything is written; a change of personal values alone moves
-// the config's resourceVersion; a failed binding write undoes the personal policies written.
+// The personal policy is checked before anything is written; a change of personal values alone moves
+// the config's resourceVersion; a failed binding write undoes the personal policy written, and
+// personal policies no longer bound are removed.
 func TestPutMemberPolicyWritesSafely(t *testing.T) {
 	failBindings := false
 	h := memberPolicyFixtureWith(t, interceptor.Funcs{
@@ -328,24 +342,21 @@ func TestPutMemberPolicyWritesSafely(t *testing.T) {
 			return c.Update(ctx, obj, opts...)
 		},
 	})
-	taken := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "ws-a-member-idle-sandbox"},
+	taken := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "ws-a-member"},
 		Spec: v1.PolicySpec{Rules: v1.PolicyRules{IdleTime: "1h"}}}
 	require.NoError(t, h.Create(t.Context(), taken))
-	personal := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{
-		Personal: &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "4"}, MaxRuntime: map[string]int{"Train": 3600},
-			IdleTime: map[string]string{"Sandbox": "2h"}}}}
+	personal := setPersonal(view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "32"},
+		MaxRuntime: map[string]int{"Train": 3600}, IdleTime: "2h"})
 	assert.Equal(t, http.StatusConflict, callMemberPolicy(h, "admin", "ws-a", "member", personal).Code)
-	_, err := h.getPolicyObject(t.Context(), "ws-a-member")
-	assert.Error(t, err, "nothing is written before every personal policy is checked")
+	assert.Nil(t, storedConfig(t, h, "workspace-ws-a").Spec.OneOf, "nothing is bound before the personal policy is checked")
 	require.NoError(t, h.Delete(t.Context(), taken))
 
-	tooShort := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{
-		Personal: &view.MemberPersonal{MaxRuntime: map[string]int{"Train": 1}}}}
+	tooShort := setPersonal(view.MemberPersonal{MaxRuntime: map[string]int{"Train": 1}})
 	assert.Equal(t, http.StatusBadRequest, callMemberPolicy(h, "admin", "ws-a", "member", tooShort).Code)
 
 	require.Equal(t, http.StatusOK, callMemberPolicy(h, "admin", "ws-a", "member", personal).Code)
 	version := storedConfig(t, h, "workspace-ws-a").ResourceVersion
-	personal.Personal.MaxResources.GPU = "6"
+	personal.Personal.MaxResources.GPU = "48"
 	require.Equal(t, http.StatusOK, callMemberPolicy(h, "admin", "ws-a", "member", personal).Code)
 	assert.NotEqual(t, version, storedConfig(t, h, "workspace-ws-a").ResourceVersion)
 
@@ -355,10 +366,23 @@ func TestPutMemberPolicyWritesSafely(t *testing.T) {
 	require.NoError(t, h.Create(t.Context(), other))
 	rsp := callMemberPolicy(h, "admin", "ws-a", "other", personal)
 	assert.Equal(t, http.StatusInternalServerError, rsp.Code, rsp.Body.String())
-	_, err = h.getPolicyObject(t.Context(), "ws-a-other")
+	_, err := h.getPolicyObject(t.Context(), "ws-a-other")
 	assert.Error(t, err, "the personal policy written is undone")
-	_, err = h.getPolicyObject(t.Context(), "ws-a-other-idle-sandbox")
-	assert.Error(t, err, "the personal policy written is undone")
+
+	// A personal policy of an older layout bound for the member is replaced and removed.
+	failBindings = false
+	old := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "ws-a-other-idle-sandbox",
+		Labels: map[string]string{v1.PolicyWorkspaceLabel: "ws-a", v1.PolicyUserLabel: "other"}},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{IdleTime: "3h"}}}
+	require.NoError(t, h.Create(t.Context(), old))
+	cfg := storedConfig(t, h, "workspace-ws-a")
+	cfg.Spec.OneOf.Users["other"] = []string{old.Name}
+	require.NoError(t, h.Update(t.Context(), cfg))
+	rsp = callMemberPolicy(h, "admin", "ws-a", "other", personal)
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	assert.Equal(t, []string{"ws-a-other"}, storedConfig(t, h, "workspace-ws-a").Spec.OneOf.Users["other"])
+	_, err = h.getPolicyObject(t.Context(), old.Name)
+	assert.Error(t, err, "the old personal policy is removed")
 }
 
 func callWorkspaceTiers(h *Handler, userId, workspace string, body any) *httptest.ResponseRecorder {
@@ -382,19 +406,19 @@ func TestPutWorkspaceTiers(t *testing.T) {
 	cfg.Spec.AllOf.Teams = map[string][]string{"t1": {"team-total"}}
 	require.NoError(t, h.Update(t.Context(), cfg))
 
-	rsp := callWorkspaceTiers(h, "manager", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr("Advanced")})
+	rsp := callWorkspaceTiers(h, "manager", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr("adv")})
 	assert.Equal(t, http.StatusForbidden, rsp.Code, rsp.Body.String())
 
 	rsp = callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{
-		Default: strPtr("Advanced"), Teams: map[string]string{"t1": "Basic", "t2": "Advanced"}})
+		Default: strPtr("adv"), Teams: map[string]string{"t1": "basic", "t2": "adv"}})
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	got := view.ListMemberPolicyResponse{}
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
-	assert.Equal(t, "Advanced", got.DefaultTier)
+	assert.Equal(t, "adv", got.DefaultTier)
 	assert.Equal(t, "c1", got.Cluster)
 	assert.Equal(t, []view.WorkspaceTeamPolicy{
-		{Team: "t1", Tier: "Basic", Total: &v1.ResourceCap{GPU: "64"}},
-		{Team: "t2", Tier: "Advanced"},
+		{Team: "t1", Tier: "basic", Total: &v1.ResourceCap{GPU: "64"}},
+		{Team: "t2", Tier: "adv"},
 	}, got.Teams)
 	cfg = storedConfig(t, h, "workspace-ws-a")
 	assert.Equal(t, []string{"adv"}, cfg.Spec.AllOf.Default)
@@ -405,20 +429,21 @@ func TestPutWorkspaceTiers(t *testing.T) {
 	cfg = storedConfig(t, h, "workspace-ws-a")
 	assert.Equal(t, map[string][]string{"t1": {"team-total"}}, cfg.Spec.AllOf.Teams)
 
-	rsp = callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr("Missing")})
+	rsp = callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr("missing")})
 	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
-	rsp = callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr("Basic"), ResourceVersion: "1"})
+	rsp = callWorkspaceTiers(h, "admin", "ws-a", view.PutWorkspaceTiersRequest{Default: strPtr("basic"), ResourceVersion: "1"})
 	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
 
-	rsp = callWorkspaceTiers(h, "admin", "ws-b", view.PutWorkspaceTiersRequest{Teams: map[string]string{"t1": "Advanced"}})
+	rsp = callWorkspaceTiers(h, "admin", "ws-b", view.PutWorkspaceTiersRequest{Teams: map[string]string{"t1": "adv"}})
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	cfg = storedConfig(t, h, "workspace-ws-b")
 	assert.Equal(t, []string{"basic"}, cfg.Spec.AllOf.Default)
 	assert.Equal(t, []string{"adv"}, cfg.Spec.AllOf.Teams["t1"])
 }
 
-// A workspace manager's personal values stay within the workspace's hard limits and count against
-// the team totals; a system administrator's do neither, and a tier change keeps how they count.
+// A workspace manager's personal values, their own included, stay within the workspace's hard limits
+// and count against the team totals; a system administrator's do neither, and a tier change keeps
+// how they count.
 func TestPutMemberPolicyManagerLimits(t *testing.T) {
 	h := memberPolicyFixture(t)
 	hard := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "hard"}, Spec: v1.PolicySpec{
@@ -427,9 +452,8 @@ func TestPutMemberPolicyManagerLimits(t *testing.T) {
 	cfg := storedConfig(t, h, "workspace-ws-a")
 	cfg.Spec.AllOf.Default = append(cfg.Spec.AllOf.Default, "hard")
 	require.NoError(t, h.Update(t.Context(), cfg))
-	set := func(user string, personal view.MemberPersonal) *httptest.ResponseRecorder {
-		return callMemberPolicy(h, user, "ws-a", "member", view.PutMemberPolicyRequest{
-			MemberPolicyChange: view.MemberPolicyChange{Personal: &personal}})
+	set := func(user, member string, personal view.MemberPersonal) *httptest.ResponseRecorder {
+		return callMemberPolicy(h, user, "ws-a", member, setPersonal(personal))
 	}
 	counted := func() bool {
 		p, err := h.getPolicyObject(t.Context(), "ws-a-member")
@@ -443,19 +467,23 @@ func TestPutMemberPolicyManagerLimits(t *testing.T) {
 		{MaxRuntime: map[string]int{"Train": 86400}},
 		{MaxRuntime: map[string]int{"Train": v1.NoLimit}},
 	} {
-		rsp := set("manager", over)
-		assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
-		assert.Contains(t, rsp.Body.String(), "above the workspace limit")
+		for _, member := range []string{"member", "manager"} {
+			rsp := set("manager", member, over)
+			assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+			assert.Contains(t, rsp.Body.String(), "above the workspace limit")
+		}
 	}
-	rsp := set("manager", view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "8"}, MaxRuntime: map[string]int{"Train": 3600}})
+	rsp := set("manager", "manager", view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "12"}})
+	require.Equal(t, http.StatusOK, rsp.Code, "a manager sets their own values within the limits: "+rsp.Body.String())
+	rsp = set("manager", "member", view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "12"}})
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	assert.True(t, counted())
 
-	rsp = set("admin", view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "32"}})
+	rsp = set("admin", "member", view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "32"}})
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	assert.False(t, counted())
 	rsp = callMemberPolicy(h, "manager", "ws-a", "member", view.PutMemberPolicyRequest{
-		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("Advanced")}})
+		MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("adv")}})
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	assert.False(t, counted(), "a tier change keeps how the values count")
 	rsp = callMemberPolicy(h, "manager", "ws-a", "member", view.PutMemberPolicyRequest{
@@ -463,6 +491,21 @@ func TestPutMemberPolicyManagerLimits(t *testing.T) {
 			Personal: &view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "32"}}}})
 	require.Equal(t, http.StatusOK, rsp.Code, "the values sent again unchanged are not checked: "+rsp.Body.String())
 	assert.False(t, counted(), "the values sent again unchanged keep how they count")
+
+	// Only a system administrator exempts a member from a low utilization reclaim of the workspace.
+	reclaim := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "reclaim"}, Spec: v1.PolicySpec{
+		Rules: v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
+			Rules: []v1.LowUtilizationRule{{Threshold: 10, Window: "1h"}}}}}}
+	require.NoError(t, h.Create(t.Context(), reclaim))
+	cfg = storedConfig(t, h, "workspace-ws-a")
+	cfg.Spec.AllOf.Default = append(cfg.Spec.AllOf.Default, "reclaim")
+	require.NoError(t, h.Update(t.Context(), cfg))
+	exempt := view.MemberPersonal{LowUtilizationExempt: true}
+	rsp = set("manager", "member", exempt)
+	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
+	assert.Contains(t, rsp.Body.String(), "only a system administrator exempts a member")
+	rsp = set("admin", "member", exempt)
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 
 	// The hard limits of the member's teams apply too.
 	commonconfig.SetValue("auth.mode", string(commonconfig.AuthModeExternal))
@@ -481,24 +524,7 @@ func TestPutMemberPolicyManagerLimits(t *testing.T) {
 	cfg = storedConfig(t, h, "workspace-ws-a")
 	cfg.Spec.AllOf.Teams = map[string][]string{"t1": {"team-hard"}}
 	require.NoError(t, h.Update(t.Context(), cfg))
-	rsp = set("manager", view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "8"}})
+	rsp = set("manager", "member", view.MemberPersonal{MaxResources: &v1.ResourceCap{GPU: "8"}})
 	assert.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
 	assert.Contains(t, rsp.Body.String(), "Policy team-hard")
-}
-
-// Restoring a member's bindings works on the config as stored now and keeps what others changed.
-func TestRestoreMemberBindings(t *testing.T) {
-	h := memberPolicyFixture(t)
-	ws := &v1.Workspace{}
-	require.NoError(t, h.Get(t.Context(), client.ObjectKey{Name: "ws-a"}, ws))
-	s, err := h.loadMemberPolicyState(t.Context(), ws)
-	require.NoError(t, err)
-	cfg := storedConfig(t, h, "workspace-ws-a")
-	cfg.Spec.OneOf = &v1.PolicyBindings{Users: map[string][]string{"outsider": {"no-idle"}}}
-	require.NoError(t, h.Update(t.Context(), cfg))
-
-	require.NoError(t, h.restoreMemberBindings(t.Context(), s, "member", []string{"adv"}))
-	cfg = storedConfig(t, h, "workspace-ws-a")
-	assert.Equal(t, map[string][]string{"outsider": {"no-idle"}, "member": {"adv"}}, cfg.Spec.OneOf.Users)
-	assert.Equal(t, cfg.ResourceVersion, s.config.ResourceVersion)
 }

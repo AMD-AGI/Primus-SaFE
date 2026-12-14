@@ -111,15 +111,15 @@ func (v *PolicyValidator) validate(ctx context.Context, p *v1.Policy) error {
 		for _, place := range commonpolicy.Placements(&referrers[i], p.Name) {
 			errs = append(errs, commonpolicy.PlacementErrors(
 				fmt.Sprintf("PolicyConfig %s %s.%s", referrers[i].Name, place.Set, place.LevelName()),
-				p, place.Set, place.Level)...)
+				p, place, referrers[i].Spec.Target)...)
 		}
 	}
-	if p.IsTier() {
-		tierErrs, err := v.validateTier(ctx, p, referrers)
+	if p.IsTier() || p.IsPersonal() {
+		positionErrs, err := v.validatePositions(ctx, p, referrers)
 		if err != nil {
 			return err
 		}
-		errs = append(errs, tierErrs...)
+		errs = append(errs, positionErrs...)
 	}
 	if len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
@@ -127,9 +127,9 @@ func (v *PolicyValidator) validate(ctx context.Context, p *v1.Policy) error {
 	return nil
 }
 
-// validateTier checks that no position binding the tier holds another tier. Tier names are not
-// checked for uniqueness; the administrators keep them apart.
-func (v *PolicyValidator) validateTier(ctx context.Context, p *v1.Policy, referrers []v1.PolicyConfig) ([]error, error) {
+// validatePositions checks that no position binding the policy, which just became a tier or a
+// personal policy, holds another of its kind.
+func (v *PolicyValidator) validatePositions(ctx context.Context, p *v1.Policy, referrers []v1.PolicyConfig) ([]error, error) {
 	if len(referrers) == 0 {
 		return nil, nil
 	}
@@ -145,7 +145,7 @@ func (v *PolicyValidator) validateTier(ctx context.Context, p *v1.Policy, referr
 	policies[p.Name] = p
 	lookup := func(name string) *v1.Policy { return policies[name] }
 	for i := range referrers {
-		for _, err := range commonpolicy.TierPositionErrors(&referrers[i], lookup) {
+		for _, err := range commonpolicy.PositionErrors(&referrers[i], lookup) {
 			errs = append(errs, fmt.Errorf("PolicyConfig %s %v", referrers[i].Name, err))
 		}
 	}

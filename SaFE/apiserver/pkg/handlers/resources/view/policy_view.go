@@ -13,12 +13,11 @@ import (
 
 // PolicyLabelKeys are the labels of a Policy the API reads and writes.
 var PolicyLabelKeys = []string{
-	v1.PolicyTypeLabel, v1.PolicyTierNameLabel, v1.PolicyTierOrderLabel, v1.PolicyTierClusterLabel,
-	v1.PolicyPrivilegeGrantableLabel, v1.PolicyWorkspaceLabel, v1.PolicyUserLabel,
+	v1.PolicyTierLabel, v1.PolicyTierOrderLabel, v1.PolicyTierClusterLabel, v1.PolicyWorkspaceLabel, v1.PolicyUserLabel,
 }
 
 // PolicyAnnotationKeys are the annotations of a Policy the API reads and writes.
-var PolicyAnnotationKeys = []string{v1.PolicyDisplayNameAnnotation, v1.PolicyTierGenerationAnnotation}
+var PolicyAnnotationKeys = []string{v1.PolicyDisplayNameAnnotation, v1.PolicyTeamCountedAnnotation}
 
 // PolicyResponse is one Policy.
 type PolicyResponse struct {
@@ -27,10 +26,8 @@ type PolicyResponse struct {
 	Generation      int64     `json:"generation"`
 	CreationTime    time.Time `json:"creationTime"`
 	// Empty means every workload kind.
-	WorkloadKinds []string            `json:"workloadKinds,omitempty"`
-	Rules         v1.PolicyRules      `json:"rules"`
-	Tier          *v1.PolicyTier      `json:"tier,omitempty"`
-	Privilege     *v1.PolicyPrivilege `json:"privilege,omitempty"`
+	WorkloadKinds []string       `json:"workloadKinds,omitempty"`
+	Rules         v1.PolicyRules `json:"rules"`
 	// The labels and annotations of PolicyLabelKeys and PolicyAnnotationKeys the policy has.
 	Labels      map[string]string `json:"labels,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty"`
@@ -46,18 +43,16 @@ type ListPolicyResponse struct {
 // PutPolicyRequest writes a whole Policy. ResourceVersion is required to update
 // one that exists and must be empty to create one.
 type PutPolicyRequest struct {
-	ResourceVersion string              `json:"resourceVersion,omitempty"`
-	WorkloadKinds   []string            `json:"workloadKinds,omitempty"`
-	Rules           v1.PolicyRules      `json:"rules"`
-	Tier            *v1.PolicyTier      `json:"tier,omitempty"`
-	Privilege       *v1.PolicyPrivilege `json:"privilege,omitempty"`
-	// Labels of PolicyLabelKeys. Nil keeps the display labels the policy has. The type and tier name
-	// labels follow the spec and the owner labels are written by the platform, whatever is sent.
-	Labels map[string]string `json:"labels,omitempty"`
+	ResourceVersion string         `json:"resourceVersion,omitempty"`
+	WorkloadKinds   []string       `json:"workloadKinds,omitempty"`
+	Rules           v1.PolicyRules `json:"rules"`
+	// Labels of PolicyLabelKeys: the tier label "true" makes the policy a tier. Nil keeps the tier
+	// labels the policy has, {} removes them. The owner labels are written by the platform only.
+	Labels map[string]string `json:"labels"`
 	// Annotations of PolicyAnnotationKeys. Nil keeps the display name the policy has.
-	Annotations map[string]string `json:"annotations,omitempty"`
+	Annotations map[string]string `json:"annotations"`
 	// The number of places configs bind the policy at, as the caller saw it. Required to update a tier
-	// or privilege that is bound; a different count fails with a conflict.
+	// that is bound; a different count fails with a conflict.
 	ExpectReferences *int `json:"expectReferences,omitempty"`
 }
 
@@ -70,8 +65,6 @@ func NewPolicyResponse(p *v1.Policy) PolicyResponse {
 		CreationTime:    p.CreationTimestamp.Time,
 		WorkloadKinds:   p.Spec.WorkloadKinds,
 		Rules:           p.Spec.Rules,
-		Tier:            p.Spec.Tier,
-		Privilege:       p.Spec.Privilege,
 		Labels:          pick(p.GetLabels(), PolicyLabelKeys),
 		Annotations:     pick(p.GetAnnotations(), PolicyAnnotationKeys),
 	}

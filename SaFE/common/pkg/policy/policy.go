@@ -394,27 +394,12 @@ func (e *Effective) LowUtilization(user string, teams []string, kind string) *Lo
 }
 
 // IdleTime returns the sandbox idle timeout of a workload and the policy it comes from: the
-// longest in oneOf when oneOf matches, else the shortest in allOf, see RuleBounds. "-1" is the longest and
-// takes no part in the shortest. "" means no idle timeout; the policy is then the one that sets
-// "-1", or nil when no policy sets an idle time.
+// shortest in allOf, raised to the longest in oneOf, see RuleBounds; "-1" in oneOf lifts it. "-1"
+// in allOf takes no part in the shortest, and with no other value in allOf there is no timeout.
+// "" means no idle timeout; the policy is then the one that lifts it, or nil when no policy sets
+// an idle time.
 func (e *Effective) IdleTime(user string, teams []string, kind string) (string, *Bound) {
 	allOf, oneOf := e.RuleBounds(user, teams, kind, RuleIdleTime)
-	if len(oneOf) > 0 {
-		var best *Bound
-		var longest time.Duration
-		for i := range oneOf {
-			value := oneOf[i].Policy.Spec.Rules.IdleTime
-			if value == v1.NoLimitStr {
-				return "", &oneOf[i]
-			}
-			if d, err := time.ParseDuration(value); err == nil && (best == nil || d > longest) {
-				best, longest = &oneOf[i], d
-			}
-		}
-		if best != nil {
-			return best.Policy.Spec.Rules.IdleTime, best
-		}
-	}
 	var best *Bound
 	var shortest time.Duration
 	for i := range allOf {
@@ -426,12 +411,21 @@ func (e *Effective) IdleTime(user string, teams []string, kind string) (string, 
 			best, shortest = &allOf[i], d
 		}
 	}
-	switch {
-	case best != nil:
-		return best.Policy.Spec.Rules.IdleTime, best
-	case len(allOf) > 0:
-		return "", &allOf[0]
-	default:
+	if best == nil {
+		if len(allOf) > 0 {
+			return "", &allOf[0]
+		}
 		return "", nil
 	}
+	longest := shortest
+	for i := range oneOf {
+		value := oneOf[i].Policy.Spec.Rules.IdleTime
+		if value == v1.NoLimitStr {
+			return "", &oneOf[i]
+		}
+		if d, err := time.ParseDuration(value); err == nil && d > longest {
+			best, longest = &oneOf[i], d
+		}
+	}
+	return best.Policy.Spec.Rules.IdleTime, best
 }

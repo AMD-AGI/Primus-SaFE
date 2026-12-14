@@ -76,12 +76,14 @@ func TestQuotaPlanApplyCompare(t *testing.T) {
 	require.NoError(t, err)
 	results := resultsByWorkspace(plan)
 	assert.Equal(t, "create", results["a"].Action)
-	// u5's own ceiling is the default tier; u1 is in a team with a total, so keeps a personal policy.
-	assert.Equal(t, []string{"c1-gpu16-cpu64-train1h", "c1-gpu32-cpu64-train1h", "a-u1", "a-team-t1"}, results["a"].Policies)
+	// u5's own ceiling is the default tier; u1 is in a team with a total, so also keeps a personal
+	// policy that leaves its own ceiling out of the team total.
+	assert.Equal(t, []string{"c1-gpu16-cpu64-train1h", "c1-gpu32-cpu64-train2h", "c1-gpu32-cpu64-train1h",
+		"a-u1", "a-team-t1"}, results["a"].Policies)
 	assert.Equal(t, "create", results["b"].Action)
 	assert.Equal(t, []string{"c1-cpu4"}, results["b"].Policies)
 	assert.Equal(t, "skip", results["plain"].Action)
-	assert.Len(t, plan.Policies, 5)
+	assert.Len(t, plan.Policies, 6)
 
 	diffs, err = CompareQuota(ctx, c, plan, false)
 	require.NoError(t, err)
@@ -93,24 +95,26 @@ func TestQuotaPlanApplyCompare(t *testing.T) {
 	assert.Equal(t, "b:2027-01-05T08:00:00Z", v1.GetAnnotation(cfg, v1.PolicyMigratedAtAnnotation))
 	assert.Equal(t, []string{"c1-gpu16-cpu64-train1h"}, cfg.Spec.AllOf.Default)
 	assert.Equal(t, map[string][]string{"t1": {"a-team-t1"}}, cfg.Spec.AllOf.Teams)
-	assert.Equal(t, map[string][]string{"u1": {"a-u1"}, "u4": {"c1-gpu32-cpu64-train1h"}}, cfg.Spec.OneOf.Users)
+	assert.Equal(t, map[string][]string{"u1": {"c1-gpu32-cpu64-train2h"}, "u4": {"c1-gpu32-cpu64-train1h"}},
+		cfg.Spec.AllOf.Users)
+	assert.Equal(t, map[string][]string{"u1": {"a-u1"}}, cfg.Spec.OneOf.Users)
 
 	tier := &v1.Policy{}
 	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: "c1-gpu32-cpu64-train1h"}, tier))
-	assert.Equal(t, &v1.PolicyTier{Name: "c1-gpu32-cpu64-train1h"}, tier.Spec.Tier)
+	assert.True(t, tier.IsTier())
 	assert.Empty(t, tier.Spec.WorkloadKinds)
 	assert.Equal(t, map[string]int{string(v1.TrainScope): 3600}, tier.Spec.Rules.MaxRuntime)
 	assert.Equal(t, "c1", v1.GetLabel(tier, v1.PolicyTierClusterLabel))
-	assert.Equal(t, v1.PolicyTypeTier, v1.GetLabel(tier, v1.PolicyTypeLabel))
 	assert.Equal(t, "GPU 32 · CPU 64 · Train 1h", v1.GetAnnotation(tier, v1.PolicyDisplayNameAnnotation))
 
 	personal := &v1.Policy{}
 	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: "a-u1"}, personal))
-	assert.Equal(t, &v1.PolicyTier{Name: "c1-gpu16-cpu64-train1h", Personal: true}, personal.Spec.Tier)
-	assert.Equal(t, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "32"},
-		MaxRuntime: map[string]int{string(v1.TrainScope): 7200}}, personal.Spec.Rules)
+	assert.True(t, personal.IsPersonal())
+	assert.False(t, personal.IsTier())
+	assert.Equal(t, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "32"}}, personal.Spec.Rules)
 	assert.Equal(t, "u1", v1.GetLabel(personal, v1.PolicyUserLabel))
-	assert.Equal(t, v1.PolicyTypePersonal, v1.GetLabel(personal, v1.PolicyTypeLabel))
+	assert.Equal(t, "a", v1.GetLabel(personal, v1.PolicyWorkspaceLabel))
+	assert.Empty(t, v1.GetAnnotation(personal, v1.PolicyTeamCountedAnnotation))
 
 	diffs, err = CompareQuota(ctx, c, nil, false)
 	require.NoError(t, err)
@@ -172,7 +176,8 @@ func TestQuotaPlanKeepsMigratedRuntime(t *testing.T) {
 	cfg := &v1.PolicyConfig{}
 	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: "workspace-a"}, cfg))
 	assert.Equal(t, []string{shared.Name, "c1-gpu16"}, cfg.Spec.AllOf.Default)
-	assert.Equal(t, map[string][]string{"u1": {"c1-gpu32"}}, cfg.Spec.OneOf.Users)
+	assert.Equal(t, map[string][]string{"u1": {"c1-gpu32"}}, cfg.Spec.AllOf.Users)
+	assert.Nil(t, cfg.Spec.OneOf)
 	diffs, err = CompareQuota(ctx, c, nil, true)
 	require.NoError(t, err)
 	assert.Empty(t, diffs)
