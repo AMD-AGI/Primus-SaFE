@@ -45,9 +45,6 @@ const (
 	QueueReasonUserQuotaCheckFailed = "UserQuotaCheckFailed"
 	// QueueReasonInsufficientResources: the workspace has not enough resources left.
 	QueueReasonInsufficientResources = "InsufficientResources"
-	// QueueReasonExternalBudgetMissing: the request names a resource the budget of an
-	// external workspace does not list.
-	QueueReasonExternalBudgetMissing = "ExternalBudgetMissing"
 	// QueueReasonQueuedBehind: no reason of its own, the workload waits behind earlier or
 	// higher priority workloads.
 	QueueReasonQueuedBehind = "QueuedBehind"
@@ -66,9 +63,8 @@ const (
 // QueueReasons lists every queue reason.
 var QueueReasons = []string{
 	QueueReasonUserQuota, QueueReasonUserQuotaCheckFailed, QueueReasonInsufficientResources,
-	QueueReasonExternalBudgetMissing, QueueReasonQueuedBehind, QueueReasonDependency,
-	QueueReasonScheduledStart, QueueReasonSourceWorkload, QueueReasonExternalCapacity,
-	QueueReasonOther,
+	QueueReasonQueuedBehind, QueueReasonDependency, QueueReasonScheduledStart,
+	QueueReasonSourceWorkload, QueueReasonExternalCapacity, QueueReasonOther,
 }
 
 // QueueReasonLabel returns reason when it is a queue reason, and QueueReasonOther for any

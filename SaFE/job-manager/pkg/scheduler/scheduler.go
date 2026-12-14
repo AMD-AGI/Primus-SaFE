@@ -703,7 +703,9 @@ func (r *SchedulerReconciler) canScheduleWorkload(ctx context.Context, requestWo
 					requestWorkload.Name, reason, string(jsonutils.MarshalSilently(requestResources)),
 					string(jsonutils.MarshalSilently(workspace.Status.TotalResources)))
 				jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(jmmetrics.ReasonInsufficient).Inc()
-				return false, queueWait{message: reason, reason: jmmetrics.QueueReasonExternalBudgetMissing}, nil
+				// A rejection, not a wait: scheduleWorkloads fails the workload on this
+				// terminal reason, so it carries no queue reason.
+				return false, queueWait{message: reason}, nil
 			}
 		}
 		// Preemption is not attempted on the external path. Marking a victim preempted

@@ -201,6 +201,26 @@ func TestExternalWorkloadsCollectorBoundsReason(t *testing.T) {
 	}
 }
 
+func TestExternalWorkloadsCollectorQueuedTakesNoBoundedSlot(t *testing.T) {
+	seen := func() int {
+		stageReasonLabel.mu.Lock()
+		defer stageReasonLabel.mu.Unlock()
+		return len(stageReasonLabel.seen)
+	}
+	before := seen()
+	cli := collectorClient(t, nil,
+		externalWorkspace("team-a", "cluster-a", true),
+		stagedWorkload("w-1", "team-a", v1.ExternalStageQueued, QueueReasonUserQuota, v1.WorkloadPending),
+		stagedWorkload("w-2", "team-a", v1.ExternalStageQueued, "NotAQueueReasonToken", v1.WorkloadPending))
+	got := collected(t, NewExternalWorkloadsCollector(cli, nil))
+	if got["cluster-a/team-a/queued/"+QueueReasonUserQuota] != 1 || got["cluster-a/team-a/queued/"+QueueReasonOther] != 1 {
+		t.Fatalf("queued workloads are not labelled by queue reason: %v", got)
+	}
+	if after := seen(); after != before {
+		t.Fatalf("queued workloads took %d slots of the bounded stage reason label", after-before)
+	}
+}
+
 func TestObserveExternalStageBoundsStage(t *testing.T) {
 	const cluster = "cluster-stage"
 	ObserveExternalStage(cluster, "team-a", "pod-1", time.Minute)

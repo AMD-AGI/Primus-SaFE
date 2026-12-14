@@ -121,10 +121,13 @@ func (c *ExternalWorkloadsCollector) count(ctx context.Context) (map[externalWor
 		if v1.ExternalStageRank(stage) == 0 {
 			stage, reason = StageUnknown, ""
 		}
-		label := stageReasonLabel.value(reason)
+		var label string
 		if stage == v1.ExternalStageQueued {
-			// A queued workload written before its queue reason was recorded reads as Other.
+			// Queue reasons are a fixed set and take none of the bounded label's slots. A
+			// queued workload written before its queue reason was recorded reads as Other.
 			label = QueueReasonLabel(reason)
+		} else {
+			label = stageReasonLabel.value(reason)
 		}
 		counts[externalWorkloadsKey{cluster, w.Spec.Workspace, stage, label}]++
 	}

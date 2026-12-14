@@ -968,9 +968,9 @@ func TestCanScheduleWorkloadQueueReason(t *testing.T) {
 			queueWait{message: CronjobReason, reason: jmmetrics.QueueReasonScheduledStart}},
 		{"dependency", dependent, plainWs, enough,
 			queueWait{message: DependencyReason, reason: jmmetrics.QueueReasonDependency}},
-		{"budget missing", schedWorkload("workload-2"), externalWs,
+		{"budget missing is a rejection without a queue reason", schedWorkload("workload-2"), externalWs,
 			corev1.ResourceList{common.AmdGpu: resource.MustParse("1")},
-			queueWait{message: ExternalBudgetMissingReason + " - gpu", reason: jmmetrics.QueueReasonExternalBudgetMissing}},
+			queueWait{message: ExternalBudgetMissingReason + " - gpu"}},
 	}
 	for _, c := range cases {
 		ok, wait, err := r.canScheduleWorkload(context.Background(), c.workload, c.workspace, nil, c.request, enough)
