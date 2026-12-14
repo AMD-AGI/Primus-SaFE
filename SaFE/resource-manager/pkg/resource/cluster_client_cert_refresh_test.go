@@ -19,7 +19,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
@@ -45,8 +47,10 @@ type refreshFixture struct {
 	mails    *certNotifications
 	reads    int
 	config   *rest.Config
+	configs  map[string]*rest.Config
 	readErr  error
 	probeErr error
+	storeErr error
 }
 
 // newRefreshFixture builds a ready cluster "c1" with control plane node "n1" holding certPEM.
@@ -63,15 +67,27 @@ func newRefreshFixture(t *testing.T, certPEM []byte) *refreshFixture {
 		CAData:   base64.StdEncoding.EncodeToString([]byte("old-ca")),
 	}
 	node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}
-	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1.Cluster{}).
-		WithObjects(cluster, node).Build()
 	f := &refreshFixture{events: record.NewFakeRecorder(16), mails: &certNotifications{}}
+	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1.Cluster{}).
+		WithObjects(cluster, node).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object,
+				patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if f.storeErr != nil {
+					return f.storeErr
+				}
+				return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			},
+		}).Build()
 	f.r = &ClusterReconciler{
 		ClusterBaseReconciler: &ClusterBaseReconciler{Client: cl},
 		recorder:              f.events,
 	}
-	f.r.readKubeConfig = func(context.Context, []*v1.Node) (*rest.Config, error) {
+	f.r.readKubeConfig = func(_ context.Context, node *v1.Node) (*rest.Config, error) {
 		f.reads++
+		if config, ok := f.configs[node.Name]; ok {
+			return config, nil
+		}
 		return f.config, f.readErr
 	}
 	f.r.probeCredentials = func(context.Context, *v1.Cluster, string, string, string) error {
@@ -91,6 +107,16 @@ func (f *refreshFixture) addUser(t *testing.T, name string, role v1.UserRole, re
 		user.Annotations = map[string]string{v1.UserEmailAnnotation: email}
 	}
 	require.NoError(t, f.r.Create(context.Background(), user))
+}
+
+// addControlPlane registers one more control plane node of the cluster.
+func (f *refreshFixture) addControlPlane(t *testing.T, name string) {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, f.r.Create(ctx, &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}))
+	cluster := f.cluster(t)
+	cluster.Spec.ControlPlane.Nodes = append(cluster.Spec.ControlPlane.Nodes, name)
+	require.NoError(t, f.r.Update(ctx, cluster))
 }
 
 // cluster returns the stored cluster.
@@ -218,6 +244,92 @@ func TestRefreshClientCertReplacesUnreadableCert(t *testing.T) {
 
 	f.r.refreshClientCert(context.Background(), f.cluster(t))
 	require.Equal(t, base64.StdEncoding.EncodeToString(f.config.CertData), f.cluster(t).Status.ControlPlaneStatus.CertData)
+}
+
+func TestRefreshClientCertUsesRenewedPeerControlPlane(t *testing.T) {
+	now := time.Now()
+	notAfter := now.Add(65 * 24 * time.Hour)
+	f := newRefreshFixture(t, testClientCertBetween(t, now.Add(-300*24*time.Hour), notAfter))
+	f.addControlPlane(t, "n2")
+	renewed := renewedConfig(t, now.Add(-time.Hour), now.Add(365*24*time.Hour))
+	f.configs = map[string]*rest.Config{
+		"n1": renewedConfig(t, now.Add(-300*24*time.Hour), notAfter),
+		"n2": renewed,
+	}
+
+	f.r.refreshClientCert(context.Background(), f.cluster(t))
+	require.Equal(t, 2, f.reads)
+	require.Equal(t, base64.StdEncoding.EncodeToString(renewed.CertData), f.cluster(t).Status.ControlPlaneStatus.CertData)
+	require.True(t, hasEvent(f.drainEvents(), "Normal", clientCertRefreshedReason))
+}
+
+func TestRefreshClientCertReportsEveryControlPlane(t *testing.T) {
+	now := time.Now()
+	f := newRefreshFixture(t, testClientCertBetween(t, now.Add(-300*24*time.Hour), now.Add(65*24*time.Hour)))
+	f.addControlPlane(t, "n2")
+	f.readErr = errors.New("ssh refused")
+
+	f.r.refreshClientCert(context.Background(), f.cluster(t))
+	require.Equal(t, 2, f.reads)
+	var failed string
+	for _, e := range f.drainEvents() {
+		if strings.HasPrefix(e, "Warning "+clientCertRefreshFailedReason+" ") {
+			failed = e
+		}
+	}
+	require.Contains(t, failed, "n1: ssh refused")
+	require.Contains(t, failed, "n2: ssh refused")
+}
+
+func TestRefreshClientCertDuringUpgrade(t *testing.T) {
+	now := time.Now()
+	for _, phase := range []v1.ClusterPhase{v1.UpgradingPhase, v1.UpgradeFailedPhase} {
+		f := newRefreshFixture(t, testClientCertBetween(t, now.Add(-300*24*time.Hour), now.Add(65*24*time.Hour)))
+		cluster := f.cluster(t)
+		cluster.Status.ControlPlaneStatus.Phase = phase
+		require.NoError(t, f.r.Status().Update(context.Background(), cluster))
+		f.config = renewedConfig(t, now.Add(-time.Hour), now.Add(365*24*time.Hour))
+
+		f.r.refreshClientCert(context.Background(), f.cluster(t))
+		cps := f.cluster(t).Status.ControlPlaneStatus
+		require.Equal(t, base64.StdEncoding.EncodeToString(f.config.CertData), cps.CertData, phase)
+		require.Equal(t, phase, cps.Phase)
+	}
+}
+
+func TestRefreshClientCertKeepsObjectWhenStoreFails(t *testing.T) {
+	now := time.Now()
+	f := newRefreshFixture(t, testClientCertBetween(t, now.Add(-300*24*time.Hour), now.Add(65*24*time.Hour)))
+	f.config = renewedConfig(t, now.Add(-time.Hour), now.Add(365*24*time.Hour))
+	f.storeErr = errors.New("apiserver unavailable")
+	cluster := f.cluster(t)
+	before := cluster.Status.ControlPlaneStatus
+
+	f.r.refreshClientCert(context.Background(), cluster)
+	require.Equal(t, before, cluster.Status.ControlPlaneStatus)
+	require.Equal(t, before, f.cluster(t).Status.ControlPlaneStatus)
+	require.True(t, hasEvent(f.drainEvents(), "Warning", clientCertRefreshFailedReason))
+}
+
+func TestRunBounded(t *testing.T) {
+	failed := errors.New("failed")
+	require.ErrorIs(t, runBounded(context.Background(), time.Minute, func() error { return failed }, func() {}), failed)
+
+	// blocked returns a function that waits for stop, and that stop.
+	blocked := func() (func() error, func()) {
+		release := make(chan struct{})
+		return func() error { <-release; return nil }, func() { close(release) }
+	}
+
+	// stop releases fn once the timeout passes.
+	fn, stop := blocked()
+	require.ErrorIs(t, runBounded(context.Background(), 10*time.Millisecond, fn, stop), errRunUnfinished)
+
+	// stop releases fn once the context is done.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fn, stop = blocked()
+	require.ErrorIs(t, runBounded(ctx, time.Minute, fn, stop), errRunUnfinished)
 }
 
 func TestRefreshClientCertNotifiesSystemAdmins(t *testing.T) {

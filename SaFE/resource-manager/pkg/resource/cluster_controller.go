@@ -63,8 +63,8 @@ type ClusterReconciler struct {
 	recorder      record.EventRecorder
 	// clientCertAttempts holds the time of the last client certificate refresh attempt by cluster name.
 	clientCertAttempts sync.Map
-	// readKubeConfig reads the provisioned kubeconfig from control planes; nil reads it over SSH.
-	readKubeConfig func(ctx context.Context, nodes []*v1.Node) (*rest.Config, error)
+	// readKubeConfig reads the provisioned kubeconfig of a control plane; nil reads it over SSH.
+	readKubeConfig func(ctx context.Context, node *v1.Node) (*rest.Config, error)
 	// probeCredentials checks that credentials reach the apiserver of a cluster; nil probes it.
 	probeCredentials func(ctx context.Context, cluster *v1.Cluster, certData, keyData, caData string) error
 	// connectNotifier returns the store of client certificate notifications, or nil while the

@@ -12,11 +12,11 @@ import (
 	"encoding/pem"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -113,7 +113,7 @@ func clientCertDue(cert *x509.Certificate, now time.Time) bool {
 // changes nothing and is recorded as a Warning event, with another one when the certificate
 // expires within clientCertExpiringWindow.
 func (r *ClusterReconciler) refreshClientCert(ctx context.Context, cluster *v1.Cluster) {
-	if cluster.Status.ControlPlaneStatus.Phase != v1.ReadyPhase || !cluster.GetDeletionTimestamp().IsZero() {
+	if !cluster.IsReady() || !cluster.GetDeletionTimestamp().IsZero() {
 		return
 	}
 	now := time.Now()
@@ -199,9 +199,15 @@ func (r *ClusterReconciler) systemAdminEmails(ctx context.Context) ([]string, er
 	return emails, nil
 }
 
-// renewClientCert reads the kubeconfig from the control plane and stores its credentials in the
-// cluster status when its client certificate expires later than current and it reaches the
-// apiserver. A nil current accepts any readable certificate.
+// clientCredentials are the credentials of a kubeconfig, base64-encoded as in the cluster status.
+type clientCredentials struct {
+	certData, keyData, caData string
+	notAfter                  time.Time
+}
+
+// renewClientCert reads the kubeconfig from the control planes in turn and stores the credentials
+// of the first one whose client certificate expires later than current and reaches the apiserver.
+// A nil current accepts any readable certificate.
 func (r *ClusterReconciler) renewClientCert(ctx context.Context, cluster *v1.Cluster, current *x509.Certificate) error {
 	nodes, err := r.getControllerPlaneNodes(ctx, cluster)
 	if err != nil {
@@ -210,47 +216,68 @@ func (r *ClusterReconciler) renewClientCert(ctx context.Context, cluster *v1.Clu
 	if len(nodes) == 0 {
 		return fmt.Errorf("no control plane node")
 	}
-	config, err := r.readControlPlaneKubeConfig(ctx, nodes)
+	reasons := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		creds, err := r.renewedCredentials(ctx, cluster, node, current)
+		if err != nil {
+			reasons = append(reasons, fmt.Sprintf("%s: %v", node.Name, err))
+			continue
+		}
+		return r.storeClientCredentials(ctx, cluster, creds)
+	}
+	return fmt.Errorf("no control plane holds renewed credentials: %s", strings.Join(reasons, "; "))
+}
+
+// renewedCredentials reads the kubeconfig of one control plane and returns its credentials when
+// the client certificate expires later than current and the apiserver accepts them.
+func (r *ClusterReconciler) renewedCredentials(ctx context.Context, cluster *v1.Cluster, node *v1.Node,
+	current *x509.Certificate) (*clientCredentials, error) {
+	read := r.readKubeConfig
+	if read == nil {
+		read = r.fetchConfigFromSSH
+	}
+	config, err := read(ctx, node)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if config == nil {
-		return fmt.Errorf("the kubeconfig is not readable from any control plane")
+		return nil, fmt.Errorf("the kubeconfig is not readable")
 	}
-	certData := base64.StdEncoding.EncodeToString(config.CertData)
-	keyData := base64.StdEncoding.EncodeToString(config.KeyData)
-	caData := base64.StdEncoding.EncodeToString(config.CAData)
-	next, err := parseClientCert(certData)
+	creds := &clientCredentials{
+		certData: base64.StdEncoding.EncodeToString(config.CertData),
+		keyData:  base64.StdEncoding.EncodeToString(config.KeyData),
+		caData:   base64.StdEncoding.EncodeToString(config.CAData),
+	}
+	next, err := parseClientCert(creds.certData)
 	if err != nil {
-		return fmt.Errorf("the kubeconfig client certificate cannot be read: %w", err)
+		return nil, fmt.Errorf("the kubeconfig client certificate cannot be read: %w", err)
 	}
 	if current != nil && !next.NotAfter.After(current.NotAfter) {
-		return fmt.Errorf("the kubeconfig on the control plane is not renewed: its client certificate expires at %s",
+		return nil, fmt.Errorf("the kubeconfig is not renewed: its client certificate expires at %s",
 			next.NotAfter.UTC().Format(time.RFC3339))
 	}
-	if err = r.probeClientCredentials(ctx, cluster, certData, keyData, caData); err != nil {
-		return fmt.Errorf("the renewed credentials are refused: %w", err)
+	if err = r.probeClientCredentials(ctx, cluster, creds.certData, creds.keyData, creds.caData); err != nil {
+		return nil, fmt.Errorf("the renewed credentials are refused: %w", err)
 	}
+	creds.notAfter = next.NotAfter
+	return creds, nil
+}
 
-	original := client.MergeFrom(cluster.DeepCopy())
-	cluster.Status.ControlPlaneStatus.CertData = certData
-	cluster.Status.ControlPlaneStatus.KeyData = keyData
-	cluster.Status.ControlPlaneStatus.CAData = caData
-	if err = r.Status().Patch(ctx, cluster, original); err != nil {
+// storeClientCredentials writes credentials to the cluster status. The given cluster is updated
+// only after the write succeeds.
+func (r *ClusterReconciler) storeClientCredentials(ctx context.Context, cluster *v1.Cluster, creds *clientCredentials) error {
+	updated := cluster.DeepCopy()
+	updated.Status.ControlPlaneStatus.CertData = creds.certData
+	updated.Status.ControlPlaneStatus.KeyData = creds.keyData
+	updated.Status.ControlPlaneStatus.CAData = creds.caData
+	if err := r.Status().Patch(ctx, updated, client.MergeFrom(cluster)); err != nil {
 		return fmt.Errorf("store the renewed credentials: %w", err)
 	}
-	msg := fmt.Sprintf("The client certificate is refreshed; it expires at %s", next.NotAfter.UTC().Format(time.RFC3339))
+	updated.DeepCopyInto(cluster)
+	msg := fmt.Sprintf("The client certificate is refreshed; it expires at %s", creds.notAfter.UTC().Format(time.RFC3339))
 	klog.Infof("cluster %s: %s", cluster.Name, msg)
 	r.recordClusterEvent(cluster, corev1.EventTypeNormal, clientCertRefreshedReason, msg)
 	return nil
-}
-
-// readControlPlaneKubeConfig reads the provisioned kubeconfig from the control planes.
-func (r *ClusterReconciler) readControlPlaneKubeConfig(ctx context.Context, nodes []*v1.Node) (*rest.Config, error) {
-	if r.readKubeConfig != nil {
-		return r.readKubeConfig(ctx, nodes)
-	}
-	return r.fetchConfigFromControlPlane(ctx, nodes)
 }
 
 // probeClientCredentials checks that credentials are accepted by the apiserver of a cluster with

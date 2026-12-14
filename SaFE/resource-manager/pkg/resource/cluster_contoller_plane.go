@@ -813,6 +813,31 @@ func (r *ClusterReconciler) shouldFetchKubeConfig(cluster *v1.Cluster) bool {
 	return !hasData
 }
 
+// kubeConfigReadTimeout bounds the read of the provisioned kubeconfig from a control plane.
+const kubeConfigReadTimeout = 30 * time.Second
+
+// errRunUnfinished is returned by runBounded when fn did not return in time.
+var errRunUnfinished = stderrors.New("not finished in time")
+
+// runBounded runs fn and returns its error. When fn has not returned within timeout or before ctx
+// is done, it calls stop, which must make fn return, and returns an error wrapping errRunUnfinished.
+func runBounded(ctx context.Context, timeout time.Duration, fn func() error, stop func()) error {
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		stop()
+		return fmt.Errorf("%w: %v", errRunUnfinished, ctx.Err())
+	case <-timer.C:
+		stop()
+		return fmt.Errorf("%w: no result after %s", errRunUnfinished, timeout)
+	}
+}
+
 // fetchConfigFromSSH retrieves and validates kubeconfig via SSH.
 func (r *ClusterReconciler) fetchConfigFromSSH(ctx context.Context, node *v1.Node) (*rest.Config, error) {
 	sshClient, err := utils.GetSSHClient(ctx, r.Client, node)
@@ -830,7 +855,13 @@ func (r *ClusterReconciler) fetchConfigFromSSH(ctx context.Context, node *v1.Nod
 	var b bytes.Buffer
 	session.Stdout = &b
 
-	if err = session.Run(fmt.Sprintf("sudo cat %s", ProvisionedKubeConfigPath)); err != nil {
+	err = runBounded(ctx, kubeConfigReadTimeout, func() error {
+		return session.Run(fmt.Sprintf("sudo cat %s", ProvisionedKubeConfigPath))
+	}, func() { _ = sshClient.Close() })
+	if stderrors.Is(err, errRunUnfinished) {
+		return nil, fmt.Errorf("read %s from node %s: %w", ProvisionedKubeConfigPath, node.Name, err)
+	}
+	if err != nil {
 		klog.ErrorS(err, "failed to get config", "path", ProvisionedKubeConfigPath)
 		return nil, nil
 	}
