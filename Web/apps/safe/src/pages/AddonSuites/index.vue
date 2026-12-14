@@ -36,7 +36,7 @@
             </div>
             <el-tooltip :content="row.services.join(', ')" placement="bottom-start">
               <span class="text-[12px] text-[var(--el-text-color-secondary)]">
-                {{ row.namespace }} · {{ row.services.length }} services
+                {{ row.services.length }} services
               </span>
             </el-tooltip>
           </div>
