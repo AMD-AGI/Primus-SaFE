@@ -37,12 +37,12 @@ const tiers = listTiers([
   },
 ])
 
-const mountDrawer = async (isAdmin: boolean) => {
+const mountDrawer = async (isAdmin: boolean, m: MemberPolicy = member) => {
   const wrapper = mount(MemberPolicyDrawer, {
     props: {
       visible: true,
       workspaceId: 'ws-a',
-      member,
+      member: m,
       resourceVersion: '42',
       defaultTier: 'Basic',
       quotaFromPolicies: true,
@@ -142,6 +142,40 @@ describe('MemberPolicyDrawer', () => {
     manager.unmount()
     const admin = await mountDrawer(true)
     expect(document.body.textContent).toContain('is not counted against team totals')
+    admin.unmount()
+  })
+
+  it('lets a workspace manager change personal exceptions but not the tier', async () => {
+    putMemberPolicy.mockReset()
+    putMemberPolicy.mockResolvedValue(member)
+    const wrapper = await mountDrawer(false)
+    expect(document.body.textContent).toContain('Only system administrators change tiers.')
+    expect(document.body.querySelector('.tier-group .el-radio-button.is-disabled')).not.toBeNull()
+    const vm = wrapper.vm as unknown as {
+      form: { resources: Record<string, { custom: boolean; value: string }> }
+      onSave: () => Promise<void>
+    }
+    vm.form.resources.gpu = { custom: true, value: '24' }
+    await vm.onSave()
+    expect(putMemberPolicy).toHaveBeenCalledWith('ws-a', 'alice', {
+      personal: { maxResources: { gpu: '24' } },
+      resourceVersion: '42',
+    })
+    wrapper.unmount()
+  })
+
+  it('shows a workspace manager the values a system administrator set as read only', async () => {
+    const byAdmin = { ...member, personal: { maxResources: { gpu: '32' } }, personalByAdmin: true }
+    const manager = await mountDrawer(false, byAdmin)
+    expect(document.body.textContent).toContain('A system administrator set these values.')
+    const save = [...document.body.querySelectorAll('.el-drawer__footer button')].find((b) =>
+      b.textContent?.includes('Save'),
+    )
+    expect(save?.hasAttribute('disabled')).toBe(true)
+    expect(document.body.querySelector('.value-grid .el-switch.is-disabled')).not.toBeNull()
+    manager.unmount()
+    const admin = await mountDrawer(true, byAdmin)
+    expect(document.body.textContent).not.toContain('A system administrator set these values.')
     admin.unmount()
   })
 })

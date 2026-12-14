@@ -34,7 +34,8 @@
     <div class="text-[12px] text-gray-400 mb-3">
       Applies to every member without a team tier or a tier of their own.
       <template v-if="!isAdmin"
-        >Only system administrators change the default and team tiers.</template
+        >Only system administrators change tiers; workspace managers set members' personal
+        exceptions.</template
       >
     </div>
 
@@ -71,7 +72,7 @@
       <h4 class="section-title m-0">Members</h4>
       <div class="flex items-center gap-2">
         <el-input v-model="search" placeholder="Search name or ID" clearable style="width: 220px" />
-        <el-button :disabled="!selected.length || !canEdit" @click="openBatch">
+        <el-button v-if="isAdmin" :disabled="!selected.length" @click="openBatch">
           Set tier for {{ selected.length || '' }} selected
         </el-button>
       </div>
@@ -83,7 +84,7 @@
       empty-text="No members"
       @selection-change="(rows: MemberRow[]) => (selected = rows)"
     >
-      <el-table-column v-if="canEdit" type="selection" width="48" :selectable="editable" />
+      <el-table-column v-if="isAdmin" type="selection" width="48" />
       <el-table-column label="Member" min-width="200">
         <template #default="{ row }">
           <div class="flex flex-col">

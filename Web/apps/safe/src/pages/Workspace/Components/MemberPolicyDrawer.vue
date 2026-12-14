@@ -24,8 +24,9 @@
       <h4 class="section-title">Tier</h4>
       <div class="text-[12px] text-gray-400 mb-2">
         The member's quota. To give someone less, choose a lower tier.
+        <template v-if="!isAdmin">Only system administrators change tiers.</template>
       </div>
-      <el-radio-group v-model="tier" class="tier-group">
+      <el-radio-group v-model="tier" class="tier-group" :disabled="!isAdmin">
         <el-radio-button value="">Inherit ({{ member.inheritedTier || 'none' }})</el-radio-button>
         <el-radio-button v-for="t in tiers" :key="t.name" :value="t.name">
           <el-tooltip :content="tierSummary(t)" placement="top">
@@ -36,8 +37,18 @@
 
       <div class="flex items-center justify-between mt-5">
         <h4 class="section-title m-0">Personal exceptions</h4>
-        <el-button link type="primary" @click="resetPersonal">Follow the tier for all</el-button>
+        <el-button link type="primary" :disabled="personalLocked" @click="resetPersonal"
+          >Follow the tier for all</el-button
+        >
       </div>
+      <el-alert
+        v-if="personalLocked"
+        class="mb-2"
+        type="info"
+        :closable="false"
+        show-icon
+        title="A system administrator set these values. They are not counted against team totals, and only a system administrator changes them."
+      />
       <div class="text-[12px] text-gray-400 mb-2">
         A custom value only lets the member have more than the tier, for that value only; the rest
         keeps following the tier.
@@ -47,7 +58,7 @@
             : 'A custom resource value counts against team totals and must stay within their limits.'
         }}
       </div>
-      <div class="value-grid">
+      <el-form class="value-grid" :disabled="personalLocked" @submit.prevent>
         <template v-for="d in RESOURCE_DIMS" :key="d">
           <span class="label">{{ DIM_LABELS[d] }}</span>
           <el-switch
@@ -116,7 +127,7 @@
               ? 'follows the tier'
               : 'follows the tier; exempting from a workspace reclaim takes a system admin'
         }}</span>
-      </div>
+      </el-form>
 
       <template v-if="member.others?.length">
         <h4 class="section-title mt-5">Other policies</h4>
@@ -159,7 +170,13 @@
 
     <template #footer>
       <el-button @click="emit('update:visible', false)">Cancel</el-button>
-      <el-button type="primary" :loading="saving" :disabled="stale" @click="onSave">Save</el-button>
+      <el-button
+        type="primary"
+        :loading="saving"
+        :disabled="stale || (!isAdmin && personalLocked)"
+        @click="onSave"
+        >Save</el-button
+      >
     </template>
   </el-drawer>
 </template>
@@ -215,6 +232,9 @@ watch(
   { immediate: true },
 )
 
+// A workspace manager reads, but does not change, personal values a system administrator set.
+const personalLocked = computed(() => !props.isAdmin && !!props.member?.personalByAdmin)
+
 const hasPersonal = computed(() => {
   try {
     return Object.keys(fromPersonalForm(form.value)).length > 0
@@ -248,7 +268,7 @@ const onSave = async () => {
   saving.value = true
   try {
     const saved = await putMemberPolicy(props.workspaceId, props.member.user, {
-      tier: tier.value,
+      ...(props.isAdmin ? { tier: tier.value } : {}),
       personal,
       resourceVersion: props.resourceVersion,
     })
