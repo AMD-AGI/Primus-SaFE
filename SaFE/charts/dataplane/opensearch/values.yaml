@@ -25,11 +25,15 @@ opensearch:
 
   # How long each family of daily indices fluent-bit writes is kept, from the day its index is created; an empty
   # deleteAfter keeps them until deleted by hand. Keep dataplane-api's retention values the same, since GET
-  # /retention reports them.
+  # /retention reports them. Only the age counts, not the disks: size them, or this, for the daily volume.
+  # Container logs take most: about 6Gi a day with the replica on a 14-node cluster, so 14 days are some 85Gi of
+  # the 300Gi below and 30 days would reach the flood stage on a busy month. A deleteAfter changed later reaches
+  # only the new indices; run POST _plugins/_ism/change_policy/<indexPattern> with {"policy_id":
+  # "<family>-retention"} for the existing ones.
   retention:
     container-logs:
       indexPattern: "node-*"
-      deleteAfter: 30d
+      deleteAfter: 14d
     kernel-logs:
       indexPattern: "dmesg-*"
       deleteAfter: 30d

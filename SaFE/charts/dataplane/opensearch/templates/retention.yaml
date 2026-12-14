@@ -3,6 +3,9 @@
 How long each family of daily log indices is kept: an ISM policy per family, which the operator applies to the
 cluster, deletes an index once it is that old. The policy's ISM template attaches it to every index created
 after it whose name matches; an index created before is attached by hand, or expires with its old cluster.
+ISM keeps a copy of the policy on each index it manages and does not refresh it, so a changed deleteAfter only
+reaches the new indices; the existing ones take it with POST _plugins/_ism/change_policy/<indexPattern> and
+{"policy_id": "<family>-retention"}. The policies are kept on uninstall, as the cluster is.
 */}}
 {{- range $family, $r := .Values.opensearch.retention }}
 {{- if $r.deleteAfter }}
@@ -12,6 +15,8 @@ kind: OpenSearchISMPolicy
 metadata:
   name: {{ printf "%s-%s" $.Values.opensearch.name $family | trunc 63 | trimSuffix "-" }}
   namespace: {{ $.Release.Namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   opensearchCluster:
     name: {{ $.Values.opensearch.name }}
