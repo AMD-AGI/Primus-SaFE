@@ -237,49 +237,50 @@ func TestPolicyWebhooksReadLive(t *testing.T) {
 	assert.Assert(t, strings.Contains(resp.Result.Message, "Policy going is being deleted and cannot be bound"))
 }
 
-func idleTier(name, tier, cluster string) *v1.Policy {
+func idleTier(name, cluster string) *v1.Policy {
 	p := idlePolicy(name, "1h")
-	p.Spec.Tier = &v1.PolicyTier{Name: tier}
+	p.Spec.WorkloadKinds = nil
+	v1.SetLabel(p, v1.PolicyTierLabel, v1.TrueStr)
 	if cluster != "" {
-		p.Labels = map[string]string{v1.PolicyTierClusterLabel: cluster}
+		v1.SetLabel(p, v1.PolicyTierClusterLabel, cluster)
 	}
 	return p
 }
 
-// A tier name is unique among the tiers offered in a cluster, a position binds at most one tier, the labels
-// follow the spec, and only the platform writes a personal policy.
+// A tier is one policy for every kind bound in allOf, a position binds at most one tier, the labels
+// agree, and only the platform writes a personal policy.
 func TestPolicyValidatorTiers(t *testing.T) {
 	bound := policyConfig(v1.PolicyTargetWorkspace, "ws",
 		&v1.PolicyBindings{Default: []string{"basic", "idle"}}, &v1.PolicyBindings{Default: []string{"idle"}})
 	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).
-		WithObjects(idleTier("basic", "Basic", "c1"), idlePolicy("idle", "1h"), bound).Build()
+		WithObjects(idleTier("basic", "c1"), idlePolicy("idle", "1h"), bound).Build()
 	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
 
-	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, idleTier("basic-c2", "Basic", "c2"), nil))
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, idleTier("basic-all", ""), nil))
 	assert.Assert(t, resp.Allowed, resp.Result)
-	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, idleTier("basic-all", "Basic", ""), nil))
+	byKind := idleTier("basic-rt", "c1")
+	byKind.Spec.WorkloadKinds = []string{common.PytorchJobKind}
+	byKind.Spec.Rules = v1.PolicyRules{MaxRuntime: map[string]int{string(v1.TrainScope): 7200}}
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, byKind, nil))
 	assert.Assert(t, !resp.Allowed)
-	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.tier.name: Basic is already the name of tier basic"))
-	runtime := 7200
-	component := idleTier("basic-rt", "Basic", "c1")
-	component.Spec.Rules = v1.PolicyRules{MaxRuntime: &runtime}
-	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, component, nil))
-	assert.Assert(t, resp.Allowed, "a component of the tier that sets another rule: %v", resp.Result)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.workloadKinds: a tier applies to every workload kind"))
 
 	// idle is bound at oneOf.default and next to the tier basic, so it cannot become a tier.
-	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, idleTier("idle", "Other", ""), idlePolicy("idle", "1h")))
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, idleTier("idle", ""), idlePolicy("idle", "1h")))
 	assert.Assert(t, !resp.Allowed)
-	assert.Assert(t, strings.Contains(resp.Result.Message, "Policy idle is a tier, which may only be bound at allOf.default, allOf.teams or oneOf.users"))
+	assert.Assert(t, strings.Contains(resp.Result.Message, "Policy idle is a tier, which may only be bound in allOf"))
 	assert.Assert(t, strings.Contains(resp.Result.Message, "binds more than one tier (basic, idle)"))
 
-	mislabeled := idleTier("new", "New", "")
-	mislabeled.Labels = map[string]string{v1.PolicyTypeLabel: v1.PolicyTypePrivilege}
+	mislabeled := idlePolicy("new", "1h")
+	mislabeled.Spec.WorkloadKinds = nil
+	mislabeled.Labels = map[string]string{v1.PolicyTierOrderLabel: "1"}
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, mislabeled, nil))
 	assert.Assert(t, !resp.Allowed)
-	assert.Assert(t, strings.Contains(resp.Result.Message, "does not match the spec"))
+	assert.Assert(t, strings.Contains(resp.Result.Message, "only on a tier"))
 
 	personal := idlePolicy("ws-alice", "1h")
-	personal.Spec.Tier = &v1.PolicyTier{Name: "Basic", Personal: true}
+	personal.Spec.WorkloadKinds = nil
+	personal.Labels = map[string]string{v1.PolicyWorkspaceLabel: "ws", v1.PolicyUserLabel: "alice"}
 	req := newRequest(t, admissionv1.Create, personal, nil)
 	req.UserInfo.Username = "kubernetes-admin"
 	resp = v.Handle(context.Background(), req)

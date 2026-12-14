@@ -456,9 +456,9 @@ func TestWorkloadTimeoutFromPolicies(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(ws, qos, cfg,
 		&v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "rt-12h"}, Spec: v1.PolicySpec{
-			Rules: v1.PolicyRules{MaxRuntime: &twelveHours}}},
+			Rules: v1.PolicyRules{MaxRuntime: map[string]int{string(v1.TrainScope): twelveHours, string(v1.InferScope): twelveHours}}}},
 		&v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "pt-3d"}, Spec: v1.PolicySpec{
-			WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: &threeDays}}},
+			WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: map[string]int{string(v1.TrainScope): threeDays}}}},
 	).Build()
 	v := &WorkloadValidator{Client: c}
 	m := &WorkloadMutator{Client: c}

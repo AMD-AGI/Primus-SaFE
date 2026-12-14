@@ -398,7 +398,8 @@ func TestWorkloadTimeoutAbovePolicyNeedsLongRuntime(t *testing.T) {
 	}))
 	assert.NoError(t, f.cli.Create(t.Context(), &v1.Policy{
 		ObjectMeta: metav1.ObjectMeta{Name: "pt-1h"},
-		Spec:       v1.PolicySpec{WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: &oneHour}},
+		Spec: v1.PolicySpec{WorkloadKinds: []string{common.PytorchJobKind},
+			Rules: v1.PolicyRules{MaxRuntime: map[string]int{string(v1.TrainScope): oneHour}}},
 	}))
 	assert.NoError(t, f.cli.Create(t.Context(), &v1.PolicyConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws1", Annotations: map[string]string{

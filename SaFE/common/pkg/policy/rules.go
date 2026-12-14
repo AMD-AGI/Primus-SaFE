@@ -55,6 +55,17 @@ type Rule struct {
 	InOneOf bool
 	// Reports whether the rule is set in a rule set.
 	IsSet func(r *v1.PolicyRules) bool
+	// Reports whether the rule is set for a workload kind, when only some entries of the rule
+	// apply to it. nil means IsSet.
+	IsSetForKind func(r *v1.PolicyRules, kind string) bool
+}
+
+// SetFor reports whether the rule is set in a rule set for a workload kind; "" asks for any kind.
+func (r *Rule) SetFor(rules *v1.PolicyRules, kind string) bool {
+	if kind == "" || r.IsSetForKind == nil {
+		return r.IsSet(rules)
+	}
+	return r.IsSetForKind(rules, kind)
 }
 
 // AppliesTo reports whether the rule applies to the workload kind.
@@ -90,7 +101,11 @@ var rules = []Rule{
 		Phase:   v1.PolicyMigratedPhaseA,
 		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf: true,
-		IsSet:   func(r *v1.PolicyRules) bool { return r.MaxRuntime != nil },
+		IsSet:   func(r *v1.PolicyRules) bool { return len(r.MaxRuntime) > 0 },
+		IsSetForKind: func(r *v1.PolicyRules, kind string) bool {
+			_, ok := RuntimeOf(r, kind)
+			return ok
+		},
 	},
 	{
 		// No legacy field holds it. It mirrors a node limit of the scheduler behind the workspace,

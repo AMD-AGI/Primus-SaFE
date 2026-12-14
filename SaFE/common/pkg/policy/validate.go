@@ -65,7 +65,7 @@ func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
 		}
 		seen[kind] = true
 	}
-	errs = append(errs, validateKindSpec(p)...)
+	errs = append(errs, validateKind(p)...)
 	set := SetRules(&spec.Rules)
 	if len(set) == 0 {
 		errs = append(errs, fmt.Errorf("spec.rules: set at least one rule"))
@@ -101,9 +101,20 @@ func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
 			errs = append(errs, fmt.Errorf("spec.rules.idleTime: must be at least %s, or -1, got %s", MinIdleTime, r.IdleTime))
 		}
 	}
-	if r.MaxRuntime != nil && *r.MaxRuntime != v1.NoLimit && (*r.MaxRuntime < MinMaxRuntime || *r.MaxRuntime > MaxMaxRuntime) {
-		errs = append(errs, fmt.Errorf("spec.rules.maxRuntime: must be between %d and %d seconds, or -1, got %d",
-			MinMaxRuntime, MaxMaxRuntime, *r.MaxRuntime))
+	for _, scope := range sortedKeys(r.MaxRuntime) {
+		path, seconds := fmt.Sprintf("spec.rules.maxRuntime[%s]", scope), r.MaxRuntime[scope]
+		kinds := KindsOfScope(v1.WorkspaceScope(scope))
+		switch {
+		case len(kinds) == 0:
+			errs = append(errs, fmt.Errorf("%s: unknown workload scope %q, supported: [%s]",
+				path, scope, strings.Join(RuntimeScopes(), ", ")))
+		case len(spec.WorkloadKinds) > 0 && !slices.ContainsFunc(kinds, func(k string) bool { return slices.Contains(spec.WorkloadKinds, k) }):
+			errs = append(errs, fmt.Errorf("%s: none of the kinds of %s is in workloadKinds", path, scope))
+		}
+		if seconds != v1.NoLimit && (seconds < MinMaxRuntime || seconds > MaxMaxRuntime) {
+			errs = append(errs, fmt.Errorf("%s: must be between %d and %d seconds, or -1, got %d",
+				path, MinMaxRuntime, MaxMaxRuntime, seconds))
+		}
 	}
 	if r.WorkloadMaxNodes != nil && (*r.WorkloadMaxNodes < 1 || *r.WorkloadMaxNodes > MaxWorkloadMaxNodes) {
 		errs = append(errs, fmt.Errorf("spec.rules.workloadMaxNodes: must be between 1 and %d, got %d",
@@ -147,7 +158,7 @@ func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy, opts Val
 			continue
 		}
 		prefix := "spec." + string(s.set)
-		errs = append(errs, validateList(prefix+".default", b.Default, s.set, LevelDefault, lookup)...)
+		errs = append(errs, validateList(prefix+".default", b.Default, Bound{Set: s.set, Level: LevelDefault}, spec.Target, lookup)...)
 		for _, level := range []struct {
 			name    string
 			level   Level
@@ -171,7 +182,8 @@ func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy, opts Val
 					errs = append(errs, fmt.Errorf("%s: empty, remove it", entryPath))
 					continue
 				}
-				errs = append(errs, validateList(entryPath, level.entries[key], s.set, level.level, lookup)...)
+				errs = append(errs, validateList(entryPath, level.entries[key],
+					Bound{Set: s.set, Level: level.level, Key: key}, spec.Target, lookup)...)
 			}
 		}
 	}
@@ -181,10 +193,11 @@ func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy, opts Val
 	return errs
 }
 
-// validateList checks one list of policy names bound at a level of a set.
-func validateList(prefix string, names []string, set Set, level Level, lookup func(string) *v1.Policy) []error {
+// validateList checks one list of policy names bound at a place, the set, level and key, of the
+// config of a target.
+func validateList(prefix string, names []string, place Bound, target v1.PolicyTarget, lookup func(string) *v1.Policy) []error {
 	var errs []error
-	var tiers []*v1.Policy
+	var bound []*v1.Policy
 	seen := map[string]bool{}
 	for i, name := range names {
 		path := fmt.Sprintf("%s[%d]", prefix, i)
@@ -198,24 +211,23 @@ func validateList(prefix string, names []string, set Set, level Level, lookup fu
 			errs = append(errs, fmt.Errorf("%s: Policy %s does not exist", path, name))
 			continue
 		}
-		errs = append(errs, PlacementErrors(path, p, set, level)...)
-		if p.IsTier() {
-			tiers = append(tiers, p)
-		}
+		errs = append(errs, PlacementErrors(path, p, place, target)...)
+		bound = append(bound, p)
 	}
-	if err := tierPositionError(prefix, tiers); err != nil {
+	if err := positionError(prefix, bound); err != nil {
 		errs = append(errs, err)
 	}
 	return errs
 }
 
-// PlacementErrors reports the rules of a policy that may not be bound at a level of a set.
-func PlacementErrors(path string, p *v1.Policy, set Set, level Level) []error {
-	errs := kindPlacementErrors(path, p, set, level)
+// PlacementErrors reports why a policy may not be bound at a place, the set, level and key, of the
+// config of a target.
+func PlacementErrors(path string, p *v1.Policy, place Bound, target v1.PolicyTarget) []error {
+	errs := kindPlacementErrors(path, p, place, target)
 	for _, rule := range SetRules(&p.Spec.Rules) {
-		if !rule.Allows(set, level) {
+		if !rule.Allows(place.Set, place.Level) {
 			errs = append(errs, fmt.Errorf("%s: Policy %s sets %s, which may not be bound at %s in %s",
-				path, p.Name, rule.Name, level, set))
+				path, p.Name, rule.Name, place.Level, place.Set))
 		}
 	}
 	return errs

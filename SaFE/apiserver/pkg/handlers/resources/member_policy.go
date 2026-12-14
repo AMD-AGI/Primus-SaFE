@@ -19,7 +19,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -42,20 +41,22 @@ const (
 const maxBatchMembers = 200
 
 // ListMemberPolicies handles GET /workspaces/:name/member-policies: what the workspace config binds
-// for each member at oneOf.users, for every member it binds something for and for the users named
-// by the users query. System administrators, read-only ones included, and managers of the workspace.
+// for each member at allOf.users and oneOf.users, for every member it binds something for and for
+// the users named by the users query. System administrators, read-only ones included, and managers
+// of the workspace.
 func (h *Handler) ListMemberPolicies(c *gin.Context) {
 	handle(c, h.listMemberPolicies)
 }
 
-// PutMemberPolicy handles PUT /workspaces/:name/members/:member/policy. A system administrator may
-// change any member; a manager of the workspace any other member, with the privileges that admit it.
+// PutMemberPolicy handles PUT /workspaces/:name/members/:member/policy. A system administrator or a
+// manager of the workspace may change any member, the manager included; only a system
+// administrator changes a member's tier.
 func (h *Handler) PutMemberPolicy(c *gin.Context) {
 	handle(c, h.putMemberPolicy)
 }
 
-// BatchMemberPolicies handles POST /workspaces/:name/member-policies/batch: one change for many
-// members, each written on its own.
+// BatchMemberPolicies handles POST /workspaces/:name/member-policies/batch: one tier for many
+// members, each written on its own. System administrators only.
 func (h *Handler) BatchMemberPolicies(c *gin.Context) {
 	handle(c, h.batchMemberPolicies)
 }
@@ -124,8 +125,13 @@ func (s *memberPolicyState) writable() error {
 
 // effective resolves the workspace with the state's config.
 func (s *memberPolicyState) effective() *commonpolicy.Effective {
-	configs := slices.DeleteFunc(slices.Clone(s.configs), func(c v1.PolicyConfig) bool { return c.Name == s.config.Name })
-	configs = append(configs, *s.config)
+	return s.effectiveWith(s.config)
+}
+
+// effectiveWith resolves the workspace with cfg in place of the state's config.
+func (s *memberPolicyState) effectiveWith(cfg *v1.PolicyConfig) *commonpolicy.Effective {
+	configs := slices.DeleteFunc(slices.Clone(s.configs), func(c v1.PolicyConfig) bool { return c.Name == cfg.Name })
+	configs = append(configs, *cfg)
 	policies := make([]v1.Policy, 0, len(s.policies))
 	for _, name := range slices.Sorted(maps.Keys(s.policies)) {
 		policies = append(policies, *s.policies[name])
@@ -133,52 +139,57 @@ func (s *memberPolicyState) effective() *commonpolicy.Effective {
 	return commonpolicy.NewIndex([]v1.Workspace{*s.ws}, configs, policies).For(s.ws.Name)
 }
 
-// memberBindings is what oneOf.users binds for a member, by kind of policy.
+// memberBindings is what the config binds for a member: at allOf.users the tier and other policies,
+// at oneOf.users the personal policies and other policies.
 type memberBindings struct {
-	tier       []string
-	personal   []string
-	privileges []string
-	others     []string
+	tier        []string
+	allOfOthers []string
+	personal    []string
+	oneOfOthers []string
 }
 
 func (s *memberPolicyState) bindings(user string) memberBindings {
 	var b memberBindings
-	if s.config.Spec.OneOf == nil {
-		return b
+	if allOf := s.config.Spec.AllOf; allOf != nil {
+		for _, name := range allOf.Users[user] {
+			if p := s.policies[name]; p != nil && p.IsTier() {
+				b.tier = append(b.tier, name)
+			} else {
+				b.allOfOthers = append(b.allOfOthers, name)
+			}
+		}
 	}
-	for _, name := range s.config.Spec.OneOf.Users[user] {
-		p := s.policies[name]
-		switch {
-		case p == nil:
-			b.others = append(b.others, name)
-		case p.IsPersonal():
-			b.personal = append(b.personal, name)
-		case p.IsTier():
-			b.tier = append(b.tier, name)
-		case p.IsPrivilege():
-			b.privileges = append(b.privileges, name)
-		default:
-			b.others = append(b.others, name)
+	if oneOf := s.config.Spec.OneOf; oneOf != nil {
+		for _, name := range oneOf.Users[user] {
+			if p := s.policies[name]; p != nil && p.IsPersonal() {
+				b.personal = append(b.personal, name)
+			} else {
+				b.oneOfOthers = append(b.oneOfOthers, name)
+			}
 		}
 	}
 	return b
 }
 
-func (b memberBindings) names() []string {
-	return slices.Concat(b.tier, b.personal, b.privileges, b.others)
+func (b memberBindings) allOfNames() []string {
+	return slices.Concat(b.tier, b.allOfOthers)
 }
 
-// tierName returns the tier name of the first of the named policies that is a tier, "" for none.
+func (b memberBindings) oneOfNames() []string {
+	return slices.Concat(b.personal, b.oneOfOthers)
+}
+
+// tierName returns the first of the named policies that is a tier, "" for none.
 func (s *memberPolicyState) tierName(names []string) string {
 	for _, name := range names {
 		if p := s.policies[name]; p != nil && p.IsTier() {
-			return p.Spec.Tier.Name
+			return name
 		}
 	}
 	return ""
 }
 
-// inheritedTier returns the tier a member gets without one chosen: the tiers of the member's teams,
+// inheritedTier returns the tier a member gets without one bound: the tiers of the member's teams,
 // else the default tier.
 func (s *memberPolicyState) inheritedTier(teams []string) string {
 	allOf := s.config.Spec.AllOf
@@ -197,40 +208,33 @@ func (s *memberPolicyState) inheritedTier(teams []string) string {
 	return s.tierName(allOf.Default)
 }
 
-// sharedTierPolicies returns the policies of a shared tier offered to the workspace, sorted.
-func (s *memberPolicyState) sharedTierPolicies(tier string) []string {
-	var names []string
-	for name, p := range s.policies {
-		if p.IsSharedTier() && p.Spec.Tier.Name == tier && commonpolicy.TierOfferedIn(p, s.ws) {
-			names = append(names, name)
-		}
+// tierPolicy returns the named tier when it is offered to the workspace.
+func (s *memberPolicyState) tierPolicy(name string) (string, error) {
+	if p := s.policies[name]; p != nil && commonpolicy.TierOfferedIn(p, s.ws) {
+		return name, nil
 	}
-	slices.Sort(names)
-	return names
+	return "", commonerrors.NewBadRequest(fmt.Sprintf("no tier %s is offered in cluster %s", name, s.ws.Spec.Cluster))
 }
 
 // personalOf reads the personal values from a member's personal policies.
 func (s *memberPolicyState) personalOf(names []string) *view.MemberPersonal {
 	out := &view.MemberPersonal{}
 	for _, name := range names {
-		p := s.policies[name]
-		r := &p.Spec.Rules
+		r := &s.policies[name].Spec.Rules
 		if r.MaxResources != nil {
 			out.MaxResources = r.MaxResources.DeepCopy()
 		}
-		for _, scope := range personalScopes(p) {
-			if r.MaxRuntime != nil {
-				if out.MaxRuntime == nil {
-					out.MaxRuntime = map[string]int{}
-				}
-				out.MaxRuntime[string(scope)] = *r.MaxRuntime
+		for scope, seconds := range r.MaxRuntime {
+			if out.MaxRuntime == nil {
+				out.MaxRuntime = map[string]int{}
 			}
-			if r.IdleTime != "" {
-				if out.IdleTime == nil {
-					out.IdleTime = map[string]string{}
-				}
-				out.IdleTime[string(scope)] = r.IdleTime
-			}
+			out.MaxRuntime[scope] = seconds
+		}
+		if r.IdleTime != "" {
+			out.IdleTime = r.IdleTime
+		}
+		if r.LowUtilization != nil && r.LowUtilization.Disabled {
+			out.LowUtilizationExempt = true
 		}
 	}
 	if out.IsEmpty() {
@@ -239,20 +243,7 @@ func (s *memberPolicyState) personalOf(names []string) *view.MemberPersonal {
 	return out
 }
 
-// personalScopes returns the workspace scopes a personal policy covers: every scope when it names no
-// kind, else the scopes of its kinds.
-func personalScopes(p *v1.Policy) []v1.WorkspaceScope {
-	var out []v1.WorkspaceScope
-	for _, scope := range memberScopes {
-		if len(p.Spec.WorkloadKinds) == 0 || slices.ContainsFunc(p.Spec.WorkloadKinds,
-			func(kind string) bool { return commonpolicy.ScopeOfKind(kind) == scope }) {
-			out = append(out, scope)
-		}
-	}
-	return out
-}
-
-// memberScopes are the workspace scopes a personal timeout or idle time may be keyed by.
+// memberScopes are the workspace scopes a personal timeout may be keyed by.
 var memberScopes = func() []v1.WorkspaceScope {
 	var out []v1.WorkspaceScope
 	for _, scope := range []v1.WorkspaceScope{v1.AuthoringScope, v1.CICDScope, v1.InferScope,
@@ -275,8 +266,7 @@ func (s *memberPolicyState) memberView(e *commonpolicy.Effective, user string) v
 		Tier:          s.tierName(b.tier),
 		InheritedTier: s.inheritedTier(teams),
 		Personal:      s.personalOf(b.personal),
-		Privileges:    append([]string{}, b.privileges...),
-		Others:        b.others,
+		Others:        slices.Concat(b.allOfOthers, b.oneOfOthers),
 	}
 	if u != nil {
 		item.UserName = v1.GetUserName(u)
@@ -321,8 +311,15 @@ func (h *Handler) listMemberPolicies(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	var users []string
-	if s.config.Spec.OneOf != nil {
-		users = slices.Collect(maps.Keys(s.config.Spec.OneOf.Users))
+	for _, b := range []*v1.PolicyBindings{s.config.Spec.AllOf, s.config.Spec.OneOf} {
+		if b == nil {
+			continue
+		}
+		for u := range b.Users {
+			if !slices.Contains(users, u) {
+				users = append(users, u)
+			}
+		}
 	}
 	for _, u := range strings.Split(c.Query("users"), ",") {
 		u = strings.TrimSpace(u)
@@ -423,11 +420,11 @@ func (h *Handler) putWorkspaceTiers(c *gin.Context) (interface{}, error) {
 		if tier = strings.TrimSpace(tier); tier == "" {
 			return kept, nil
 		}
-		policies := s.sharedTierPolicies(tier)
-		if len(policies) == 0 {
-			return nil, commonerrors.NewBadRequest(fmt.Sprintf("no tier %s is offered in cluster %s", tier, ws.Spec.Cluster))
+		name, err := s.tierPolicy(tier)
+		if err != nil {
+			return nil, err
 		}
-		return append(policies, kept...), nil
+		return append([]string{name}, kept...), nil
 	}
 	if req.Default != nil {
 		if cfg.Spec.AllOf.Default, err = retier(cfg.Spec.AllOf.Default, *req.Default); err != nil {
@@ -536,6 +533,9 @@ func (h *Handler) batchMemberPolicies(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !writer.systemAdmin {
+		return nil, commonerrors.NewForbidden("only a system administrator changes members' tiers")
+	}
 	req := &view.BatchMemberPolicyRequest{}
 	if _, err = apiutils.ParseRequestBody(c.Request, req); err != nil {
 		return nil, err
@@ -569,29 +569,21 @@ func (h *Handler) batchMemberPolicies(c *gin.Context) (interface{}, error) {
 type memberAuditValue struct {
 	Tier     string               `json:"tier,omitempty"`
 	Personal *view.MemberPersonal `json:"personal,omitempty"`
-	// The personal values count against the team totals, see PolicyTeamCountedAnnotation.
-	TeamCounted bool     `json:"teamCounted,omitempty"`
-	Privileges  []string `json:"privileges,omitempty"`
 }
 
-// setMemberPolicy applies a change to what the workspace config binds for a member at oneOf.users:
-// the policies of the chosen shared tier, the member's personal policies, which the apiserver
-// writes, and privileges. Other policies bound for the member are kept. s is the state read for the
-// workspace; it is kept current.
+// setMemberPolicy applies a change to what the workspace config binds for a member: the tier at
+// allOf.users and the member's personal policy at oneOf.users, which the apiserver writes. Other
+// policies bound for the member are kept. s is the state read for the workspace; it is kept current.
 //
-// Every personal policy is checked before anything is written. When personal policies change, the
-// config is touched first, so a change of it since it was read is a conflict before anything is
-// written; then the personal policies are written and the bindings last. A failed write undoes the
-// personal policies written.
+// The personal policy is checked before anything is written. When it changes, the config is touched
+// first, so a change of it since it was read is a conflict before anything is written; then the
+// personal policy is written and the bindings last. A failed write undoes the personal policy.
 func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer memberWriter, member string,
 	change *view.MemberPolicyChange, resourceVersion string) (*view.MemberPolicy, error) {
 	ctx := c.Request.Context()
 	ws := s.ws
 	if member == "" {
 		return nil, commonerrors.NewBadRequest("the member is empty")
-	}
-	if !writer.systemAdmin && member == writer.id {
-		return nil, commonerrors.NewForbidden("a workspace manager may not change their own policies")
 	}
 	if err := s.writable(); err != nil {
 		return nil, err
@@ -608,58 +600,51 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 			s.config.Name))
 	}
 	current := s.bindings(member)
-	counted := slices.ContainsFunc(current.personal, func(name string) bool { return teamCounted(s.policies[name]) })
-	before := memberAuditValue{Tier: s.tierName(current.tier), Personal: s.personalOf(current.personal),
-		TeamCounted: counted, Privileges: current.privileges}
+	before := memberAuditValue{Tier: s.tierName(current.tier), Personal: s.personalOf(current.personal)}
 
 	var err error
 	next := current
 	if change.Tier != nil {
 		next.tier = nil
 		if tier := strings.TrimSpace(*change.Tier); tier != "" {
-			if next.tier = s.sharedTierPolicies(tier); len(next.tier) == 0 {
-				return nil, commonerrors.NewBadRequest(fmt.Sprintf("no tier %s is offered in cluster %s", tier, ws.Spec.Cluster))
+			name, err := s.tierPolicy(tier)
+			if err != nil {
+				return nil, err
 			}
+			next.tier = []string{name}
+		}
+		if !writer.systemAdmin && !slices.Equal(current.tier, next.tier) {
+			return nil, commonerrors.NewForbidden("only a system administrator changes a member's tier")
 		}
 	}
-	if change.Privileges != nil {
-		if next.privileges, err = s.privilegeChange(writer, current.privileges, *change.Privileges); err != nil {
-			return nil, err
-		}
-	}
-	// Personal values a workspace manager sets stay within the hard limits and still count against
-	// the team totals; values kept from before, sent again or not, keep how they count.
+	// Personal values only relax the member's quota. They are not held to the hard limits and are
+	// not counted against the team totals: they are for the work a member does beyond the team's.
 	personal := before.Personal
 	if change.Personal != nil {
 		if personal, err = normalizePersonal(change.Personal); err != nil {
 			return nil, err
 		}
 		if !equality.Semantic.DeepEqual(personal, before.Personal) {
-			if counted = !writer.systemAdmin; counted {
-				if err = s.checkHardLimits(personal, commonpolicy.TeamsOf(target)); err != nil {
+			if err = s.checkRelaxes(member, next, personal, before.Personal); err != nil {
+				return nil, err
+			}
+			if !writer.systemAdmin && personal != nil && personal.LowUtilizationExempt &&
+				(before.Personal == nil || !before.Personal.LowUtilizationExempt) {
+				if err = s.checkReclaimExemption(commonpolicy.TeamsOf(target), next.allOfNames()); err != nil {
 					return nil, err
 				}
 			}
 		}
 	}
-	base := s.tierName(next.tier)
-	if base == "" && s.config.Spec.AllOf != nil {
-		base = s.tierName(s.config.Spec.AllOf.Default)
-	}
-	if base == "" {
-		base = migrate.DefaultTierName(ws.Name)
-	}
-	desired := personalPolicies(ws, member, base, personal, counted)
 	next.personal = nil
-	var changed []*v1.Policy
-	for _, p := range desired {
+	var changed *v1.Policy
+	if p := personalPolicy(ws, member, personal); p != nil {
 		if err = s.checkPersonal(p); err != nil {
 			return nil, err
 		}
-		next.personal = append(next.personal, p.Name)
-		if old := s.policies[p.Name]; old == nil || !equality.Semantic.DeepEqual(old.Spec, p.Spec) ||
-			!maps.Equal(old.Labels, p.Labels) || teamCounted(old) != teamCounted(p) {
-			changed = append(changed, p)
+		next.personal = []string{p.Name}
+		if old := s.policies[p.Name]; old == nil || !old.IsPersonal() || !equality.Semantic.DeepEqual(old.Spec, p.Spec) {
+			changed = p
 		}
 	}
 	var stale []string
@@ -668,53 +653,28 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 			stale = append(stale, name)
 		}
 	}
-	if len(changed) == 0 && len(stale) == 0 && slices.Equal(current.names(), next.names()) {
+	if changed == nil && len(stale) == 0 && slices.Equal(current.allOfNames(), next.allOfNames()) &&
+		slices.Equal(current.oneOfNames(), next.oneOfNames()) {
 		item := s.memberView(s.effective(), member)
 		return &item, nil
 	}
 
-	if len(changed) > 0 {
+	var written []*v1.Policy
+	if changed != nil {
 		if err = h.claimConfig(ctx, s); err != nil {
 			return nil, err
 		}
-	}
-	// A personal policy bound now that moves to another tier would, for a moment, sit next to a tier
-	// of another name, which the webhook refuses: unbind the personal policies first.
-	retier := false
-	for _, p := range changed {
-		if old := s.policies[p.Name]; old != nil && old.Spec.Tier.Name != base && slices.Contains(current.personal, p.Name) {
-			retier = true
-		}
-	}
-	var written []*v1.Policy
-	undo := func() {
-		h.undoPersonalPolicies(ctx, s, written)
-		if retier {
-			if err := h.restoreMemberBindings(ctx, s, member, current.names()); err != nil {
-				klog.ErrorS(err, "failed to restore a member's bindings", "workspace", ws.Name, "member", member)
-			}
-		}
-	}
-	if retier {
-		interim := next
-		interim.personal = nil
-		if err = h.writeMemberBindings(ctx, s, member, interim.names()); err != nil {
-			return nil, err
-		}
-	}
-	for _, p := range changed {
-		prev := s.policies[p.Name]
+		prev := s.policies[changed.Name]
 		if prev == nil {
-			prev = &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: p.Name}}
+			prev = &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: changed.Name}}
 		}
-		if err = h.writePersonalPolicy(ctx, s, p); err != nil {
-			undo()
+		if err = h.writePersonalPolicy(ctx, s, changed); err != nil {
 			return nil, err
 		}
 		written = append(written, prev)
 	}
-	if err = h.writeMemberBindings(ctx, s, member, next.names()); err != nil {
-		undo()
+	if err = h.writeMemberBindings(ctx, s, member, next); err != nil {
+		h.undoPersonalPolicies(ctx, s, written)
 		return nil, err
 	}
 	for _, name := range stale {
@@ -724,8 +684,7 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 		delete(s.policies, name)
 	}
 
-	after := memberAuditValue{Tier: s.tierName(next.tier), Personal: s.personalOf(next.personal),
-		TeamCounted: counted && len(next.personal) > 0, Privileges: next.privileges}
+	after := memberAuditValue{Tier: s.tierName(next.tier), Personal: s.personalOf(next.personal)}
 	if !equality.Semantic.DeepEqual(before, after) {
 		h.recordPolicyAudit(c, policyAuditEntry{action: auditSetMemberPolicy, kind: auditKindMember,
 			name: ws.Name + "/" + member, cluster: ws.Spec.Cluster, workspace: ws.Name,
@@ -757,40 +716,6 @@ func (s *memberPolicyState) checkPersonal(p *v1.Policy) error {
 	return nil
 }
 
-// privilegeChange checks a requested list of privileges. A workspace manager may only grant and
-// revoke the privileges that admit it; the others the member holds are kept.
-func (s *memberPolicyState) privilegeChange(writer memberWriter, current, requested []string) ([]string, error) {
-	var out []string
-	for _, name := range requested {
-		name = strings.TrimSpace(name)
-		p := s.policies[name]
-		if p == nil || !p.IsPrivilege() {
-			return nil, commonerrors.NewBadRequest(fmt.Sprintf("%s is not a privilege", name))
-		}
-		if !slices.Contains(out, name) {
-			out = append(out, name)
-		}
-	}
-	if writer.systemAdmin {
-		return out, nil
-	}
-	grantable := func(name string) bool {
-		p := s.policies[name]
-		return p != nil && v1.GetLabel(p, v1.PolicyPrivilegeGrantableLabel) == v1.PolicyGrantableWorkspaceAdmin
-	}
-	for _, name := range out {
-		if !slices.Contains(current, name) && !grantable(name) {
-			return nil, commonerrors.NewForbidden(fmt.Sprintf("privilege %s is granted by system administrators only", name))
-		}
-	}
-	for _, name := range current {
-		if !slices.Contains(out, name) && !grantable(name) {
-			out = append(out, name)
-		}
-	}
-	return out, nil
-}
-
 // normalizePersonal checks personal values and returns them in the form stored, nil for none.
 func normalizePersonal(in *view.MemberPersonal) (*view.MemberPersonal, error) {
 	if in.IsEmpty() {
@@ -817,131 +742,123 @@ func normalizePersonal(in *view.MemberPersonal) (*view.MemberPersonal, error) {
 		}
 		out.MaxRuntime[scope] = seconds
 	}
-	idle := commonpolicy.RuleOf(commonpolicy.RuleIdleTime)
-	for scope, value := range in.IdleTime {
-		if !slices.Contains(memberScopes, v1.WorkspaceScope(scope)) || len(idleKinds(idle, v1.WorkspaceScope(scope))) == 0 {
-			return nil, commonerrors.NewBadRequest(fmt.Sprintf("personal.idleTime: scope %q has no idle time", scope))
-		}
-		value = strings.TrimSpace(value)
+	if value := strings.TrimSpace(in.IdleTime); value != "" {
 		if _, err := time.ParseDuration(value); err != nil && value != v1.NoLimitStr {
-			return nil, commonerrors.NewBadRequest(fmt.Sprintf("personal.idleTime[%s]: invalid duration %q", scope, value))
+			return nil, commonerrors.NewBadRequest(fmt.Sprintf("personal.idleTime: invalid duration %q", value))
 		}
-		if out.IdleTime == nil {
-			out.IdleTime = map[string]string{}
-		}
-		out.IdleTime[scope] = value
+		out.IdleTime = value
 	}
+	out.LowUtilizationExempt = in.LowUtilizationExempt
 	if out.IsEmpty() {
 		return nil, nil
 	}
 	return out, nil
 }
 
-// idleKinds returns the kinds of a scope the idle time applies to.
-func idleKinds(idle *commonpolicy.Rule, scope v1.WorkspaceScope) []string {
-	var out []string
-	for _, kind := range commonpolicy.KindsOfScope(scope) {
-		if idle.AppliesTo(kind) {
-			out = append(out, kind)
-		}
-	}
-	return out
-}
-
-// personalPolicies returns the personal policies holding a member's personal values, as tier base:
-// one for the resource ceiling and one per scope for each timeout and idle time. counted marks them
-// with PolicyTeamCountedAnnotation.
-func personalPolicies(ws *v1.Workspace, member, base string, personal *view.MemberPersonal, counted bool) []*v1.Policy {
+// personalPolicy returns the personal policy holding a member's personal values, nil for none.
+func personalPolicy(ws *v1.Workspace, member string, personal *view.MemberPersonal) *v1.Policy {
 	if personal == nil {
 		return nil
 	}
-	tier := v1.PolicyTier{Name: base, Personal: true}
-	newPolicy := func(name string, kinds []string, rules v1.PolicyRules) *v1.Policy {
-		p := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: v1.PolicySpec{WorkloadKinds: kinds, Rules: rules, Tier: tier.DeepCopy()}}
-		v1.SetLabel(p, v1.PolicyTypeLabel, v1.PolicyTypePersonal)
-		v1.SetLabel(p, v1.PolicyWorkspaceLabel, ws.Name)
-		v1.SetLabel(p, v1.PolicyUserLabel, member)
-		v1.SetLabel(p, v1.PolicyTierNameLabel, base)
-		if counted {
-			v1.SetAnnotation(p, v1.PolicyTeamCountedAnnotation, v1.TrueStr)
-		}
-		return p
+	rules := v1.PolicyRules{MaxResources: personal.MaxResources.DeepCopy(), IdleTime: personal.IdleTime}
+	if len(personal.MaxRuntime) > 0 {
+		rules.MaxRuntime = maps.Clone(personal.MaxRuntime)
 	}
-	var out []*v1.Policy
-	if personal.MaxResources != nil {
-		out = append(out, newPolicy(migrate.PersonalPolicyName(ws.Name, member, ""), nil,
-			v1.PolicyRules{MaxResources: personal.MaxResources.DeepCopy()}))
+	if personal.LowUtilizationExempt {
+		rules.LowUtilization = &v1.LowUtilizationPolicy{Disabled: true}
 	}
-	for _, scope := range memberScopes {
-		if seconds, ok := personal.MaxRuntime[string(scope)]; ok {
-			out = append(out, newPolicy(migrate.PersonalPolicyName(ws.Name, member, scope),
-				commonpolicy.KindsOfScope(scope), v1.PolicyRules{MaxRuntime: &seconds}))
-		}
-	}
-	idle := commonpolicy.RuleOf(commonpolicy.RuleIdleTime)
-	for _, scope := range memberScopes {
-		if value, ok := personal.IdleTime[string(scope)]; ok {
-			out = append(out, newPolicy(migrate.PolicyName(ws.Name, member, "idle", string(scope)),
-				idleKinds(idle, scope), v1.PolicyRules{IdleTime: value}))
-		}
-	}
-	return out
+	return migrate.NewPersonalPolicy(ws.Name, member, rules)
 }
 
-// teamCounted reports whether a personal policy's values count against the team totals.
-func teamCounted(p *v1.Policy) bool {
-	return v1.GetAnnotation(p, v1.PolicyTeamCountedAnnotation) == v1.TrueStr
-}
-
-// checkHardLimits refuses personal values above the hard limits of a member in the given teams: the
-// policies bound at allOf.default and at allOf.teams of those teams that are not tiers. No limit,
-// -1, is above any limit.
-func (s *memberPolicyState) checkHardLimits(personal *view.MemberPersonal, teams []string) error {
-	allOf := s.config.Spec.AllOf
-	if personal == nil || allOf == nil {
+// checkRelaxes refuses personal values that do not let more through than the member's quota, which
+// the tiers and other policies give without the personal policy: a personal policy only relaxes,
+// a lower quota is a lower tier. A runtime or idle time no policy limits is refused, since it has
+// no effect; a resource value is not, as it also keeps the member out of the team totals. A value the same as in the stored personal values, given as old, is not
+// checked again, so the other values of a policy can change; the migration stores resource values
+// equal to the member's tier.
+func (s *memberPolicyState) checkRelaxes(member string, next memberBindings, personal, old *view.MemberPersonal) error {
+	if personal == nil {
 		return nil
 	}
-	names := slices.Clone(allOf.Default)
-	for _, team := range teams {
-		names = append(names, allOf.Teams[team]...)
+	if old == nil {
+		old = &view.MemberPersonal{}
 	}
-	var hard []*v1.Policy
-	for _, name := range names {
-		if p := s.policies[name]; p != nil && !p.IsTier() && !slices.Contains(hard, p) {
-			hard = append(hard, p)
-		}
+	oldCap := v1.ResourceCap{}
+	if old.MaxResources != nil {
+		oldCap = *old.MaxResources
 	}
+	cfg := s.config.DeepCopy()
+	setMemberEntry(cfg, member, next.allOfNames(), next.oneOfOthers)
+	e := s.effectiveWith(cfg)
+	teams := commonpolicy.TeamsOf(s.users[member])
 	var errs []string
-	above := func(field, value, limit, policy string) {
-		errs = append(errs, fmt.Sprintf("personal.%s: %s is above the workspace limit %s of Policy %s", field, value, limit, policy))
+	refuse := func(field, value, quota string) {
+		errs = append(errs, fmt.Sprintf("personal.%s: %s does not relax the quota %s; to tighten it, "+
+			"clear the personal value and bind a lower tier", field, value, quota))
 	}
-	for _, p := range hard {
-		r := &p.Spec.Rules
-		if c := personal.MaxResources; c != nil && r.MaxResources != nil {
-			for _, d := range []struct{ name, value, limit string }{
-				{"gpu", c.GPU, r.MaxResources.GPU}, {"cpu", c.CPU, r.MaxResources.CPU}, {"memory", c.Memory, r.MaxResources.Memory},
-			} {
-				if quantityAbove(d.value, d.limit) {
-					above("maxResources."+d.name, d.value, d.limit, p.Name)
-				}
+	unlimited := func(field, value string) {
+		errs = append(errs, fmt.Sprintf("personal.%s: %s has no effect, no policy limits it", field, value))
+	}
+	if c := personal.MaxResources; c != nil {
+		quota := e.MaxResources(member, teams)
+		for _, d := range []struct{ name, value, old, quota string }{
+			{"gpu", c.GPU, oldCap.GPU, quota.GPU}, {"cpu", c.CPU, oldCap.CPU, quota.CPU},
+			{"memory", c.Memory, oldCap.Memory, quota.Memory},
+		} {
+			if d.value != "" && d.value != d.old && d.quota != "" && !quantityAbove(d.value, d.quota) {
+				refuse("maxResources."+d.name, d.value, d.quota)
 			}
 		}
-		for _, scope := range memberScopes {
-			kinds := commonpolicy.KindsOfScope(scope)
-			if seconds, ok := personal.MaxRuntime[string(scope)]; ok && r.MaxRuntime != nil && *r.MaxRuntime != v1.NoLimit &&
-				appliesToAny(p, kinds) && (seconds == v1.NoLimit || seconds > *r.MaxRuntime) {
-				above(fmt.Sprintf("maxRuntime[%s]", scope), strconv.Itoa(seconds), strconv.Itoa(*r.MaxRuntime), p.Name)
-			}
-			idle := idleKinds(commonpolicy.RuleOf(commonpolicy.RuleIdleTime), scope)
-			if value, ok := personal.IdleTime[string(scope)]; ok && r.IdleTime != "" && r.IdleTime != v1.NoLimitStr &&
-				appliesToAny(p, idle) && durationAbove(value, r.IdleTime) {
-				above(fmt.Sprintf("idleTime[%s]", scope), value, r.IdleTime, p.Name)
-			}
+	}
+	for _, scope := range slices.Sorted(maps.Keys(personal.MaxRuntime)) {
+		seconds := personal.MaxRuntime[scope]
+		if was, ok := old.MaxRuntime[scope]; ok && was == seconds {
+			continue
+		}
+		field := fmt.Sprintf("maxRuntime[%s]", scope)
+		quota, _ := e.MaxRuntime(member, teams, commonpolicy.KindsOfScope(v1.WorkspaceScope(scope))[0])
+		switch {
+		case quota <= 0:
+			unlimited(field, strconv.Itoa(seconds))
+		case seconds != v1.NoLimit && seconds <= quota:
+			refuse(field, strconv.Itoa(seconds), strconv.Itoa(quota))
+		}
+	}
+	if value := personal.IdleTime; value != "" && value != old.IdleTime {
+		quota, _ := e.IdleTime(member, teams, common.SandboxKind)
+		switch {
+		case quota == "" || quota == v1.NoLimitStr:
+			unlimited("idleTime", value)
+		case !durationAbove(value, quota):
+			refuse("idleTime", value, quota)
 		}
 	}
 	if len(errs) > 0 {
 		return commonerrors.NewBadRequest(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// checkReclaimExemption refuses exempting a member from low utilization reclaim when a policy that
+// is not a tier reclaims it: one bound at allOf.default, at allOf.teams of the member's teams or at
+// the member's allOf.users entry, given as user. Only a system administrator exempts from those.
+func (s *memberPolicyState) checkReclaimExemption(teams, user []string) error {
+	names := slices.Clone(user)
+	if allOf := s.config.Spec.AllOf; allOf != nil {
+		names = append(names, allOf.Default...)
+		for _, team := range teams {
+			names = append(names, allOf.Teams[team]...)
+		}
+	}
+	for _, name := range names {
+		p := s.policies[name]
+		if p == nil || p.IsTier() {
+			continue
+		}
+		if r := p.Spec.Rules.LowUtilization; r != nil && !r.Disabled {
+			return commonerrors.NewBadRequest(fmt.Sprintf("personal.lowUtilizationExempt: Policy %s reclaims idle "+
+				"workloads of the workspace; only a system administrator exempts a member from it", p.Name))
+		}
 	}
 	return nil
 }
@@ -969,11 +886,6 @@ func durationAbove(value, limit string) bool {
 	return errV == nil && errL == nil && v > l
 }
 
-// appliesToAny reports whether a policy applies to one of the kinds.
-func appliesToAny(p *v1.Policy, kinds []string) bool {
-	return slices.ContainsFunc(kinds, func(kind string) bool { return commonpolicy.AppliesToKind(p, kind) })
-}
-
 // writePersonalPolicy creates or updates a personal policy checked by checkPersonal and keeps the
 // state's copy current.
 func (h *Handler) writePersonalPolicy(ctx context.Context, s *memberPolicyState, p *v1.Policy) error {
@@ -989,11 +901,6 @@ func (h *Handler) writePersonalPolicy(ctx context.Context, s *memberPolicyState,
 	updated.Spec = p.Spec
 	for k, v := range p.Labels {
 		v1.SetLabel(updated, k, v)
-	}
-	if teamCounted(p) {
-		v1.SetAnnotation(updated, v1.PolicyTeamCountedAnnotation, v1.TrueStr)
-	} else {
-		v1.RemoveAnnotation(updated, v1.PolicyTeamCountedAnnotation)
 	}
 	if err := h.Update(ctx, updated); err != nil {
 		return err
@@ -1057,52 +964,42 @@ func (h *Handler) storeConfig(ctx context.Context, s *memberPolicyState, cfg *v1
 	return nil
 }
 
-// writeMemberBindings stores the names bound for a member at oneOf.users, creating the workspace
-// config when it has none. A config changed meanwhile is a conflict.
-func (h *Handler) writeMemberBindings(ctx context.Context, s *memberPolicyState, member string, names []string) error {
+// writeMemberBindings stores what is bound for a member at allOf.users and oneOf.users in one
+// update, creating the workspace config when it has none. A config changed meanwhile is a conflict.
+func (h *Handler) writeMemberBindings(ctx context.Context, s *memberPolicyState, member string, b memberBindings) error {
 	cfg := s.config.DeepCopy()
-	setMemberEntry(cfg, member, names)
+	setMemberEntry(cfg, member, b.allOfNames(), b.oneOfNames())
 	if s.exists && equality.Semantic.DeepEqual(cfg.Spec, s.config.Spec) {
 		return nil
 	}
 	return h.storeConfig(ctx, s, cfg)
 }
 
-// restoreMemberBindings sets a member's entry at oneOf.users back to names on the config as stored
-// now, retrying on conflicts, so a concurrent change of other entries does not leave the member
-// without their policies.
-func (h *Handler) restoreMemberBindings(ctx context.Context, s *memberPolicyState, member string, names []string) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		cfg := &v1.PolicyConfig{}
-		if err := h.Get(ctx, client.ObjectKey{Name: s.config.Name}, cfg); err != nil {
-			return err
-		}
-		setMemberEntry(cfg, member, names)
-		if err := h.Update(ctx, cfg); err != nil {
-			return err
-		}
-		s.config, s.exists = cfg, true
-		return nil
-	})
+// setMemberEntry sets the names bound for a member at allOf.users and oneOf.users, dropping empty
+// bindings.
+func setMemberEntry(cfg *v1.PolicyConfig, member string, allOf, oneOf []string) {
+	cfg.Spec.AllOf = withUserEntry(cfg.Spec.AllOf, member, allOf)
+	cfg.Spec.OneOf = withUserEntry(cfg.Spec.OneOf, member, oneOf)
 }
 
-// setMemberEntry sets the names bound for a member at oneOf.users, dropping empty bindings.
-func setMemberEntry(cfg *v1.PolicyConfig, member string, names []string) {
-	if cfg.Spec.OneOf == nil {
-		cfg.Spec.OneOf = &v1.PolicyBindings{}
+// withUserEntry returns b with the names bound for a user set, nil when nothing is bound.
+func withUserEntry(b *v1.PolicyBindings, user string, names []string) *v1.PolicyBindings {
+	if b == nil {
+		b = &v1.PolicyBindings{}
 	}
-	if cfg.Spec.OneOf.Users == nil {
-		cfg.Spec.OneOf.Users = map[string][]string{}
+	if b.Users == nil {
+		b.Users = map[string][]string{}
 	}
 	if len(names) == 0 {
-		delete(cfg.Spec.OneOf.Users, member)
+		delete(b.Users, user)
 	} else {
-		cfg.Spec.OneOf.Users[member] = names
+		b.Users[user] = names
 	}
-	if len(cfg.Spec.OneOf.Users) == 0 {
-		cfg.Spec.OneOf.Users = nil
+	if len(b.Users) == 0 {
+		b.Users = nil
 	}
-	if len(cfg.Spec.OneOf.Default) == 0 && len(cfg.Spec.OneOf.Teams) == 0 && len(cfg.Spec.OneOf.Users) == 0 {
-		cfg.Spec.OneOf = nil
+	if len(b.Default) == 0 && len(b.Teams) == 0 && len(b.Users) == 0 {
+		return nil
 	}
+	return b
 }

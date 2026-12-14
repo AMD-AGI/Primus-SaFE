@@ -51,9 +51,6 @@ const (
 	auditCreateTier            = "create-tier"
 	auditUpdateTier            = "update-tier"
 	auditDeleteTier            = "delete-tier"
-	auditCreatePrivilege       = "create-privilege"
-	auditUpdatePrivilege       = "update-privilege"
-	auditDeletePrivilege       = "delete-privilege"
 )
 
 // The kinds of resources a policy audit records.
@@ -65,7 +62,6 @@ const (
 	auditKindMember       = "member"
 	auditKindWorkspace    = "workspace"
 	auditKindTier         = "tier"
-	auditKindPrivilege    = "privilege"
 )
 
 // policyAuditWriteTimeout bounds the write of one audit, which runs after the change is stored.

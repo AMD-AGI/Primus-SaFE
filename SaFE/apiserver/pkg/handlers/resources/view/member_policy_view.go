@@ -9,20 +9,22 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
-// MemberPersonal is what one member gets instead of the tier. Each value set overrides the tier
-// for that dimension or scope; the rest comes from the tier.
+// MemberPersonal is the special rules of one member, held by the member's personal policy at
+// oneOf.users. Each value set only lets more through than the member's quota.
 type MemberPersonal struct {
 	// The resource ceiling of the member's concurrent workloads; "-1" lifts a dimension.
 	MaxResources *v1.ResourceCap `json:"maxResources,omitempty"`
 	// The timeout ceiling in seconds keyed by workspace scope; -1 lifts it.
 	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
-	// The idle time keyed by workspace scope, e.g. "2h"; "-1" lifts it.
-	IdleTime map[string]string `json:"idleTime,omitempty"`
+	// The sandbox idle time, e.g. "4h"; "-1" lifts it.
+	IdleTime string `json:"idleTime,omitempty"`
+	// Exempts the member's workloads from low utilization reclaim.
+	LowUtilizationExempt bool `json:"lowUtilizationExempt,omitempty"`
 }
 
 // IsEmpty reports whether nothing is set.
 func (p *MemberPersonal) IsEmpty() bool {
-	return p == nil || (p.MaxResources == nil && len(p.MaxRuntime) == 0 && len(p.IdleTime) == 0)
+	return p == nil || (p.MaxResources == nil && len(p.MaxRuntime) == 0 && p.IdleTime == "" && !p.LowUtilizationExempt)
 }
 
 // EffectiveResources is the resource ceiling that applies and the policy each dimension comes from.
@@ -46,18 +48,17 @@ type EffectiveTeamTotal struct {
 	GPU    string `json:"gpu,omitempty"`
 }
 
-// MemberPolicy is what the workspace config binds for one member at oneOf.users, and the resource
-// ceiling that results.
+// MemberPolicy is what the workspace config binds for one member: the tier at allOf.users and the
+// personal policy at oneOf.users, and the resource ceiling that results.
 type MemberPolicy struct {
 	User     string   `json:"user"`
 	UserName string   `json:"userName,omitempty"`
 	Teams    []string `json:"teams"`
-	// The tier chosen for the member; empty when the member gets the tier of a team or the default.
+	// The tier bound for the member; empty when the member gets the tier of a team or the default.
 	Tier string `json:"tier,omitempty"`
-	// The tier the member gets without one chosen: of a team, else the default; empty for none.
+	// The tier the member gets without one bound: of a team, else the default; empty for none.
 	InheritedTier string          `json:"inheritedTier,omitempty"`
 	Personal      *MemberPersonal `json:"personal,omitempty"`
-	Privileges    []string        `json:"privileges"`
 	// Other policies bound for the member, which only a system administrator changes.
 	Others       []string             `json:"others,omitempty"`
 	MaxResources EffectiveResources   `json:"maxResources"`
@@ -96,9 +97,9 @@ type ListMemberPolicyResponse struct {
 
 // PutWorkspaceTiersRequest is the body of PUT /workspaces/:name/tiers. A nil field is left as it is.
 type PutWorkspaceTiersRequest struct {
-	// The shared tier bound at allOf.default; "" unbinds it.
+	// The tier bound at allOf.default; "" unbinds it.
 	Default *string `json:"default,omitempty"`
-	// The shared tier of each named team at allOf.teams; "" unbinds it.
+	// The tier of each named team at allOf.teams; "" unbinds it.
 	Teams map[string]string `json:"teams,omitempty"`
 	// The resourceVersion of the workspace config the change was made on; a newer one is a conflict.
 	ResourceVersion string `json:"resourceVersion,omitempty"`
@@ -106,12 +107,10 @@ type PutWorkspaceTiersRequest struct {
 
 // MemberPolicyChange changes what is bound for a member. A nil field is left as it is.
 type MemberPolicyChange struct {
-	// The shared tier to give the member; "" gives back the tier of a team or the default.
+	// The tier to bind for the member at allOf.users; "" gives back the tier of a team or the default.
 	Tier *string `json:"tier,omitempty"`
 	// Replaces the member's personal values; an empty value removes them.
 	Personal *MemberPersonal `json:"personal,omitempty"`
-	// Replaces the member's privileges.
-	Privileges *[]string `json:"privileges,omitempty"`
 }
 
 // PutMemberPolicyRequest is the body of PUT /workspaces/:name/members/:member/policy.

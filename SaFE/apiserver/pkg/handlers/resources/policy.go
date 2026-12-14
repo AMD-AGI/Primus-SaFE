@@ -161,9 +161,6 @@ func (h *Handler) putPolicy(c *gin.Context) (interface{}, error) {
 	if _, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
 		return nil, err
 	}
-	if req.Tier != nil && req.Tier.Personal {
-		return nil, commonerrors.NewBadRequest("tier.personal: personal policies are written by the platform only")
-	}
 	ctx := c.Request.Context()
 	existing, err := h.findPolicy(ctx, name)
 	if err != nil {
@@ -174,13 +171,13 @@ func (h *Handler) putPolicy(c *gin.Context) (interface{}, error) {
 	}
 	p := &v1.Policy{
 		ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: req.ResourceVersion},
-		Spec: v1.PolicySpec{WorkloadKinds: req.WorkloadKinds, Rules: req.Rules,
-			Tier: req.Tier, Privilege: req.Privilege},
+		Spec:       v1.PolicySpec{WorkloadKinds: req.WorkloadKinds, Rules: req.Rules},
 	}
-	labels, annotations, err := policyMeta(existing, p, req)
+	labels, annotations, err := policyMeta(existing, req)
 	if err != nil {
 		return nil, err
 	}
+	p.Labels = labels
 	refs := 0
 	if existing != nil && req.ResourceVersion != "" {
 		if refs, err = h.checkExpectReferences(ctx, existing, p, req.ExpectReferences); err != nil {
@@ -227,7 +224,7 @@ func (h *Handler) deletePolicy(c *gin.Context) (interface{}, error) {
 }
 
 // policyAuditValue is what an audit records of a policy: the spec and the labels and annotations,
-// which hold the tier order, the cluster a tier is offered in and who may grant a privilege.
+// which mark a tier and its order and cluster, the owner of a personal policy and its display name.
 type policyAuditValue struct {
 	v1.PolicySpec
 	Labels      map[string]string `json:"labels,omitempty"`

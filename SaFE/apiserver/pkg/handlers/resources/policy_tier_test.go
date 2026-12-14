@@ -30,57 +30,61 @@ func putTier(t *testing.T, f *accessFixture, name string, body view.PutPolicyReq
 	return got, rsp.Code, rsp.Body.String()
 }
 
-// PUT /policies writes the type and tier name labels from the spec, keeps the display labels, and refuses
-// owner labels a caller made up and personal policies.
+// tierLabels returns the labels of a tier with more labels added.
+func tierLabels(more map[string]string) map[string]string {
+	out := map[string]string{v1.PolicyTierLabel: v1.TrueStr}
+	for k, v := range more {
+		out[k] = v
+	}
+	return out
+}
+
+// PUT /policies writes the tier label and the display labels sent, and refuses owner labels a caller
+// made up and personal policies.
 func TestPutPolicySyncsLabels(t *testing.T) {
 	f := newAccessFixture(t)
 	body := view.PutPolicyRequest{
-		Rules: v1.PolicyRules{IdleTime: "2h"},
-		Tier:  &v1.PolicyTier{Name: "Basic"},
-		Labels: map[string]string{
-			v1.PolicyTypeLabel:        v1.PolicyTypePrivilege,
-			v1.PolicyTierOrderLabel:   "10",
-			v1.PolicyTierClusterLabel: "c1",
-		},
+		Rules:       v1.PolicyRules{IdleTime: "2h"},
+		Labels:      tierLabels(map[string]string{v1.PolicyTierOrderLabel: "10", v1.PolicyTierClusterLabel: "c1"}),
 		Annotations: map[string]string{v1.PolicyDisplayNameAnnotation: "Basic · 1 node"},
 	}
 	got, code, msg := putTier(t, f, "basic", body)
 	require.Equal(t, http.StatusOK, code, msg)
 	assert.Equal(t, map[string]string{
-		v1.PolicyTypeLabel:        v1.PolicyTypeTier,
-		v1.PolicyTierNameLabel:    "Basic",
+		v1.PolicyTierLabel:        v1.TrueStr,
 		v1.PolicyTierOrderLabel:   "10",
 		v1.PolicyTierClusterLabel: "c1",
 	}, got.Labels)
 	assert.Equal(t, "Basic · 1 node", got.Annotations[v1.PolicyDisplayNameAnnotation])
 
-	// Without labels the display labels stay; turning it into a plain policy drops the tier labels.
-	body = view.PutPolicyRequest{ResourceVersion: got.ResourceVersion, Rules: v1.PolicyRules{IdleTime: "3h"},
-		Tier: &v1.PolicyTier{Name: "Basic-2"}}
+	// Without labels the labels stay; labels without the tier label make it a plain policy, which
+	// drops the tier order and cluster.
+	body = view.PutPolicyRequest{ResourceVersion: got.ResourceVersion, Rules: v1.PolicyRules{IdleTime: "3h"}}
 	got, code, msg = putTier(t, f, "basic", body)
 	require.Equal(t, http.StatusOK, code, msg)
-	assert.Equal(t, "Basic-2", got.Labels[v1.PolicyTierNameLabel])
+	assert.Equal(t, v1.TrueStr, got.Labels[v1.PolicyTierLabel])
 	assert.Equal(t, "10", got.Labels[v1.PolicyTierOrderLabel])
-	body = view.PutPolicyRequest{ResourceVersion: got.ResourceVersion, Rules: v1.PolicyRules{IdleTime: "3h"}}
+	body = view.PutPolicyRequest{ResourceVersion: got.ResourceVersion, Rules: v1.PolicyRules{IdleTime: "3h"},
+		Labels: map[string]string{}}
 	got, code, msg = putTier(t, f, "basic", body)
 	require.Equal(t, http.StatusOK, code, msg)
 	assert.Nil(t, got.Labels)
 
 	for name, bad := range map[string]view.PutPolicyRequest{
-		"personal":          {Rules: v1.PolicyRules{IdleTime: "1h"}, Tier: &v1.PolicyTier{Name: "Basic", Personal: true}},
-		"owner label":       {Rules: v1.PolicyRules{IdleTime: "1h"}, Labels: map[string]string{v1.PolicyUserLabel: "alice"}},
-		"unknown label":     {Rules: v1.PolicyRules{IdleTime: "1h"}, Labels: map[string]string{"team": "x"}},
-		"order not a tier":  {Rules: v1.PolicyRules{IdleTime: "1h"}, Labels: map[string]string{v1.PolicyTierOrderLabel: "1"}},
-		"bad order":         {Rules: v1.PolicyRules{IdleTime: "1h"}, Tier: &v1.PolicyTier{Name: "X"}, Labels: map[string]string{v1.PolicyTierOrderLabel: "first"}},
-		"grantable on tier": {Rules: v1.PolicyRules{IdleTime: "1h"}, Tier: &v1.PolicyTier{Name: "X"}, Labels: map[string]string{v1.PolicyPrivilegeGrantableLabel: v1.PolicyGrantableWorkspaceAdmin}},
-		"generation":        {Rules: v1.PolicyRules{IdleTime: "1h"}, Annotations: map[string]string{v1.PolicyTierGenerationAnnotation: "3"}},
+		"tier label not true": {Rules: v1.PolicyRules{IdleTime: "1h"}, Labels: map[string]string{v1.PolicyTierLabel: "yes"}},
+		"owner label":         {Rules: v1.PolicyRules{IdleTime: "1h"}, Labels: map[string]string{v1.PolicyUserLabel: "alice"}},
+		"unknown label":       {Rules: v1.PolicyRules{IdleTime: "1h"}, Labels: map[string]string{"team": "x"}},
+		"order not a tier":    {Rules: v1.PolicyRules{IdleTime: "1h"}, Labels: map[string]string{v1.PolicyTierOrderLabel: "1"}},
+		"bad order":           {Rules: v1.PolicyRules{IdleTime: "1h"}, Labels: tierLabels(map[string]string{v1.PolicyTierOrderLabel: "first"})},
+		"unknown annotation":  {Rules: v1.PolicyRules{IdleTime: "1h"}, Annotations: map[string]string{"x": "3"}},
 	} {
 		_, code, msg = putTier(t, f, "other", bad)
 		assert.Equal(t, http.StatusBadRequest, code, name+": "+msg)
 	}
 
-	require.NoError(t, f.cli.Create(t.Context(), &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "ws1-alice"},
-		Spec: v1.PolicySpec{Rules: v1.PolicyRules{IdleTime: "1h"}, Tier: &v1.PolicyTier{Personal: true}}}))
+	require.NoError(t, f.cli.Create(t.Context(), &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "ws1-alice",
+		Labels: map[string]string{v1.PolicyWorkspaceLabel: "ws1", v1.PolicyUserLabel: "alice"}},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{IdleTime: "1h"}}}))
 	stored := &v1.Policy{}
 	require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: "ws1-alice"}, stored))
 	_, code, msg = putTier(t, f, "ws1-alice", view.PutPolicyRequest{ResourceVersion: stored.ResourceVersion,
@@ -97,27 +101,25 @@ func policyNames(items []view.PolicyResponse) []string {
 }
 
 // Updating a bound tier needs the count of its references; a stale count is a conflict. The references
-// endpoint lists the places, and the list filters tiers and privileges with their counts.
+// endpoint lists the places, and the list filters tiers and personal policies with their counts.
 func TestTierReferences(t *testing.T) {
 	f := newAccessFixture(t)
 	ctx := t.Context()
 	got, code, msg := putTier(t, f, "adv", view.PutPolicyRequest{Rules: v1.PolicyRules{IdleTime: "2h"},
-		Tier: &v1.PolicyTier{Name: "Advanced"}, Labels: map[string]string{v1.PolicyTierOrderLabel: "20"}})
+		Labels: tierLabels(map[string]string{v1.PolicyTierOrderLabel: "20"})})
 	require.Equal(t, http.StatusOK, code, msg)
 	_, code, msg = putTier(t, f, "basic", view.PutPolicyRequest{Rules: v1.PolicyRules{IdleTime: "1h"},
-		Tier: &v1.PolicyTier{Name: "Basic"}, Labels: map[string]string{v1.PolicyTierOrderLabel: "10", v1.PolicyTierClusterLabel: "c2"}})
+		Labels: tierLabels(map[string]string{v1.PolicyTierOrderLabel: "10", v1.PolicyTierClusterLabel: "c2"})})
 	require.Equal(t, http.StatusOK, code, msg)
-	_, code, msg = putTier(t, f, "no-idle", view.PutPolicyRequest{Rules: v1.PolicyRules{IdleTime: v1.NoLimitStr},
-		Privilege: &v1.PolicyPrivilege{Name: "No idle timeout"},
-		Labels:    map[string]string{v1.PolicyPrivilegeGrantableLabel: v1.PolicyGrantableWorkspaceAdmin}})
-	require.Equal(t, http.StatusOK, code, msg)
+	require.NoError(t, f.cli.Create(ctx, &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "ws1-erin",
+		Labels: map[string]string{v1.PolicyWorkspaceLabel: "ws1", v1.PolicyUserLabel: "erin"}},
+		Spec: v1.PolicySpec{Rules: v1.PolicyRules{IdleTime: v1.NoLimitStr}}}))
 	require.NoError(t, f.cli.Create(ctx, &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws1"},
 		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws1"},
 			AllOf: &v1.PolicyBindings{Default: []string{"adv"}, Users: map[string][]string{"alice": {"adv"}}},
-			OneOf: &v1.PolicyBindings{Users: map[string][]string{"erin": {"no-idle"}}}}}))
+			OneOf: &v1.PolicyBindings{Users: map[string][]string{"erin": {"ws1-erin"}}}}}))
 
-	update := view.PutPolicyRequest{ResourceVersion: got.ResourceVersion, Rules: v1.PolicyRules{IdleTime: "3h"},
-		Tier: &v1.PolicyTier{Name: "Advanced"}}
+	update := view.PutPolicyRequest{ResourceVersion: got.ResourceVersion, Rules: v1.PolicyRules{IdleTime: "3h"}}
 	_, code, msg = putTier(t, f, "adv", update)
 	assert.Equal(t, http.StatusBadRequest, code, "the count is required: "+msg)
 	one := 1
@@ -155,32 +157,28 @@ func TestTierReferences(t *testing.T) {
 	items, _ = list(userAdmin, "type=tier&cluster=c1")
 	require.Len(t, items, 1)
 	assert.Equal(t, "adv", items[0].Name)
+	items, _ = list(userAdmin, "type=personal")
+	assert.Equal(t, []string{"ws1-erin"}, policyNames(items))
 
-	_, code = list(userDefault, "type=privilege&grantable=true")
+	_, code = list(userDefault, "type=tier")
 	assert.Equal(t, http.StatusForbidden, code, "a member manages no workspace")
 	require.NoError(t, f.cli.Create(ctx, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
 		Spec: v1.WorkspaceSpec{Cluster: "c1"}}))
-	for _, ws := range []string{"ws1", "ws2"} {
-		require.NoError(t, f.cli.Create(ctx, &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: ws + "-default",
-			Labels: map[string]string{v1.PolicyTypeLabel: v1.PolicyTypeWorkspaceDefault, v1.PolicyWorkspaceLabel: ws,
-				v1.PolicyTierClusterLabel: "c1"}},
-			Spec: v1.PolicySpec{Rules: v1.PolicyRules{IdleTime: "1h"}, Tier: &v1.PolicyTier{Name: ws + "-default"}}}))
+	for name, cluster := range map[string]string{"c1-idle1h": "c1", "c2-idle1h": "c2"} {
+		require.NoError(t, f.cli.Create(ctx, &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: name,
+			Labels: tierLabels(map[string]string{v1.PolicyTierClusterLabel: cluster})},
+			Spec: v1.PolicySpec{Rules: v1.PolicyRules{IdleTime: "1h"}}}))
 	}
 	u := &v1.User{}
 	require.NoError(t, f.cli.Get(ctx, client.ObjectKey{Name: userDefault}, u))
 	commonuser.AssignWorkspace(u, "ws1")
 	commonuser.AssignManagedWorkspace(u, "ws1")
 	require.NoError(t, f.cli.Update(ctx, u))
-	items, code = list(userDefault, "type=privilege&grantable=true")
-	require.Equal(t, http.StatusOK, code)
-	require.Len(t, items, 1)
-	assert.Equal(t, "no-idle", items[0].Name)
 	items, code = list(userDefault, "type=tier")
 	require.Equal(t, http.StatusOK, code, "a manager lists the tiers to choose from")
-	assert.Equal(t, []string{"adv", "ws1-default"}, policyNames(items),
-		"not the tiers of other clusters nor the default tiers of other workspaces")
-	_, code = list(userDefault, "type=privilege")
-	assert.Equal(t, http.StatusForbidden, code, "a manager lists only grantable privileges")
+	assert.Equal(t, []string{"adv", "c1-idle1h"}, policyNames(items), "not the tiers of other clusters")
+	_, code = list(userDefault, "type=personal")
+	assert.Equal(t, http.StatusForbidden, code, "a manager lists only the tiers")
 	_, code = list(userDefault, "")
 	assert.Equal(t, http.StatusForbidden, code)
 }

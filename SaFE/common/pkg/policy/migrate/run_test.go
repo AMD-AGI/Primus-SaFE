@@ -216,8 +216,9 @@ func TestPlanMovesQosMaxRuntime(t *testing.T) {
 
 	plan, err = NewPlan(ctx, c, Options{MaxRuntime: true, DropPersonalRuntime: true, Now: func() time.Time { return now }})
 	require.NoError(t, err)
-	// Equal values share one policy per scope across workspaces; Train exists already.
-	assert.Len(t, plan.Policies, len(scopes)-1)
+	// The ceilings of every scope are one policy, named by content.
+	require.Len(t, plan.Policies, 1)
+	assert.Equal(t, everyScope, plan.Policies[0].Spec.Rules.MaxRuntime)
 	require.Len(t, plan.Results, 4)
 	assert.Equal(t, "attach", plan.Results[0].Action)
 	assert.Contains(t, plan.Results[0].Notes, "dropped personal timeout ceilings: user u1 maxRuntime[Train]=7200")
@@ -276,12 +277,10 @@ func TestPlanRuntimeOnlyConfig(t *testing.T) {
 	assert.Contains(t, notes, "maxRuntime[Train]=30: below 60, raised to it")
 	assert.Contains(t, notes, "maxRuntime[Infer]=3888000: above 2592000, no ceiling")
 	assert.Contains(t, notes, "keeps a copy of the bindings of cluster-c1; later changes to it no longer reach this workspace")
-	require.Len(t, plan.Policies, 2)
-	values := map[int]bool{}
-	for _, p := range plan.Policies {
-		values[*p.Spec.Rules.MaxRuntime] = true
-	}
-	assert.Equal(t, map[int]bool{60: true, v1.NoLimit: true}, values)
+	require.Len(t, plan.Policies, 1)
+	assert.Empty(t, plan.Policies[0].Spec.WorkloadKinds)
+	assert.Equal(t, map[string]int{string(v1.TrainScope): 60, string(v1.InferScope): v1.NoLimit},
+		plan.Policies[0].Spec.Rules.MaxRuntime)
 	require.Zero(t, plan.Apply(ctx, c))
 
 	for _, name := range []string{"workspace-b", "workspace-e"} {
@@ -299,9 +298,8 @@ func TestPlanKeepsQosMaxRuntimeNextToPolicyCeilings(t *testing.T) {
 	train := map[string]int{string(v1.TrainScope): 7200}
 	b := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "uid-b"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
 	d := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "d", UID: "uid-d"}, Spec: v1.WorkspaceSpec{Cluster: "c2"}}
-	oneHour := 3600
 	ptHour := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "pt-1h"}, Spec: v1.PolicySpec{
-		WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: &oneHour}}}
+		WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: map[string]int{string(v1.TrainScope): 3600}}}}
 	cluster := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "cluster-c1"},
 		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetCluster, Name: "c1"},
 			AllOf: &v1.PolicyBindings{Default: []string{"pt-1h"}}}}

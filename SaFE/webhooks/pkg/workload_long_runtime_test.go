@@ -157,7 +157,7 @@ func TestSandboxCreatorTimeoutAbovePolicyCeilingNeedsLongRuntime(t *testing.T) {
 	ceiling := func(seconds int) {
 		ctx := context.Background()
 		p := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "sandbox-rt"},
-			Spec: v1.PolicySpec{WorkloadKinds: []string{e.workload.SpecKind()}, Rules: v1.PolicyRules{MaxRuntime: &seconds}}}
+			Spec: v1.PolicySpec{Rules: v1.PolicyRules{MaxRuntime: map[string]int{string(v1.SandboxScope): seconds}}}}
 		_ = e.validator.Delete(ctx, p)
 		require.NoError(t, e.validator.Create(ctx, p))
 	}

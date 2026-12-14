@@ -30,9 +30,8 @@ import (
 
 // The values of the type filter of GET /policies.
 const (
-	policyFilterTier      = "tier"
-	policyFilterPrivilege = "privilege"
-	policyFilterPersonal  = "personal"
+	policyFilterTier     = "tier"
+	policyFilterPersonal = "personal"
 )
 
 // GetPolicyReferences handles GET /policies/:name/references. System administrators only.
@@ -111,29 +110,21 @@ func referenceCounts(configs []v1.PolicyConfig) map[string]int {
 
 // policyListFilter is the filter of GET /policies.
 type policyListFilter struct {
-	kind      string
-	cluster   string
-	grantable bool
+	kind    string
+	cluster string
 	// The workspaces a caller who is not a system administrator manages; the tiers listed are the
 	// ones offered to them.
 	managed []*v1.Workspace
 }
 
-// parsePolicyListFilter reads type, cluster and grantable.
+// parsePolicyListFilter reads type and cluster.
 func parsePolicyListFilter(c *gin.Context) (*policyListFilter, error) {
 	f := &policyListFilter{kind: c.Query("type"), cluster: c.Query("cluster")}
 	switch f.kind {
-	case "", policyFilterTier, policyFilterPrivilege, policyFilterPersonal:
+	case "", policyFilterTier, policyFilterPersonal:
 	default:
-		return nil, commonerrors.NewBadRequest(fmt.Sprintf("type must be one of [%s, %s, %s]",
-			policyFilterTier, policyFilterPrivilege, policyFilterPersonal))
-	}
-	if g := c.Query("grantable"); g != "" {
-		v, err := strconv.ParseBool(g)
-		if err != nil {
-			return nil, commonerrors.NewBadRequest(fmt.Sprintf("invalid grantable %q", g))
-		}
-		f.grantable = v
+		return nil, commonerrors.NewBadRequest(fmt.Sprintf("type must be one of [%s, %s]",
+			policyFilterTier, policyFilterPersonal))
 	}
 	return f, nil
 }
@@ -141,13 +132,10 @@ func parsePolicyListFilter(c *gin.Context) (*policyListFilter, error) {
 // matches reports whether a policy passes the filter. A tier without a cluster is offered in every cluster.
 func (f *policyListFilter) matches(p *v1.Policy) bool {
 	switch {
-	case f.kind == policyFilterTier && !p.IsSharedTier(),
-		f.kind == policyFilterPrivilege && !p.IsPrivilege(),
+	case f.kind == policyFilterTier && !p.IsTier(),
 		f.kind == policyFilterPersonal && !p.IsPersonal():
 		return false
 	case f.cluster != "" && commonpolicy.TierCluster(p) != "" && commonpolicy.TierCluster(p) != f.cluster:
-		return false
-	case f.grantable && v1.GetLabel(p, v1.PolicyPrivilegeGrantableLabel) != v1.PolicyGrantableWorkspaceAdmin:
 		return false
 	case f.managed != nil && p.IsTier() &&
 		!slices.ContainsFunc(f.managed, func(ws *v1.Workspace) bool { return commonpolicy.TierOfferedIn(p, ws) }):
@@ -157,10 +145,10 @@ func (f *policyListFilter) matches(p *v1.Policy) bool {
 }
 
 // grantableReader reports whether the caller, not a system administrator, may list the policies the
-// filter asks for: the shared tiers and the privileges a workspace manager may grant, to a manager of
-// a workspace. It records the workspaces the caller manages in the filter.
+// filter asks for: the tiers, to a manager of a workspace. It records the workspaces the caller
+// manages in the filter.
 func (h *Handler) grantableReader(c *gin.Context, f *policyListFilter) bool {
-	if (f.kind != policyFilterPrivilege || !f.grantable) && f.kind != policyFilterTier {
+	if f.kind != policyFilterTier {
 		return false
 	}
 	ctx := c.Request.Context()
@@ -216,15 +204,15 @@ func (h *Handler) findPolicy(ctx context.Context, name string) (*v1.Policy, erro
 }
 
 var (
-	// policyDisplayLabels are the labels a caller sets on a policy.
-	policyDisplayLabels = []string{v1.PolicyTierOrderLabel, v1.PolicyTierClusterLabel, v1.PolicyPrivilegeGrantableLabel}
+	// policyTierLabels are the labels a caller sets on a policy.
+	policyTierLabels = []string{v1.PolicyTierLabel, v1.PolicyTierOrderLabel, v1.PolicyTierClusterLabel}
 	// policyOwnerLabels are written by the platform; a caller may only send them back unchanged.
 	policyOwnerLabels = []string{v1.PolicyWorkspaceLabel, v1.PolicyUserLabel}
 )
 
 // policyMeta works out the labels and annotations of a policy written through PUT /policies from the
-// existing policy, nil when it is new, and the request. The type and tier name labels follow the spec.
-func policyMeta(existing, p *v1.Policy, req *view.PutPolicyRequest) (map[string]string, map[string]string, error) {
+// existing policy, nil when it is new, and the request.
+func policyMeta(existing *v1.Policy, req *view.PutPolicyRequest) (map[string]string, map[string]string, error) {
 	labels, annotations := map[string]string{}, map[string]string{}
 	if existing != nil {
 		maps.Copy(labels, existing.Labels)
@@ -233,10 +221,13 @@ func policyMeta(existing, p *v1.Policy, req *view.PutPolicyRequest) (map[string]
 	for _, k := range slices.Sorted(maps.Keys(req.Labels)) {
 		v := req.Labels[k]
 		switch {
-		case k == v1.PolicyTypeLabel || k == v1.PolicyTierNameLabel:
 		case slices.Contains(policyOwnerLabels, k):
 			if v != labels[k] {
 				return nil, nil, commonerrors.NewBadRequest(fmt.Sprintf("labels[%s]: written by the platform only", k))
+			}
+		case k == v1.PolicyTierLabel:
+			if v != v1.TrueStr {
+				return nil, nil, commonerrors.NewBadRequest(fmt.Sprintf("labels[%s]: must be %q", k, v1.TrueStr))
 			}
 		case k == v1.PolicyTierOrderLabel:
 			if _, err := strconv.Atoi(v); err != nil {
@@ -246,18 +237,13 @@ func policyMeta(existing, p *v1.Policy, req *view.PutPolicyRequest) (map[string]
 			if msgs := validation.IsValidLabelValue(v); v == "" || len(msgs) > 0 {
 				return nil, nil, commonerrors.NewBadRequest(fmt.Sprintf("labels[%s]: invalid cluster %q", k, v))
 			}
-		case k == v1.PolicyPrivilegeGrantableLabel:
-			if v != v1.PolicyGrantableWorkspaceAdmin {
-				return nil, nil, commonerrors.NewBadRequest(fmt.Sprintf("labels[%s]: must be %q",
-					k, v1.PolicyGrantableWorkspaceAdmin))
-			}
 		default:
 			return nil, nil, commonerrors.NewBadRequest(fmt.Sprintf("labels[%s]: not a label of a Policy, use one of [%s]",
 				k, strings.Join(view.PolicyLabelKeys, ", ")))
 		}
 	}
 	if req.Labels != nil {
-		for _, k := range policyDisplayLabels {
+		for _, k := range policyTierLabels {
 			if v, ok := req.Labels[k]; ok {
 				labels[k] = v
 			} else {
@@ -265,37 +251,18 @@ func policyMeta(existing, p *v1.Policy, req *view.PutPolicyRequest) (map[string]
 			}
 		}
 	}
-	for k, kinds := range map[string]bool{
-		v1.PolicyTierOrderLabel:          p.IsSharedTier(),
-		v1.PolicyTierClusterLabel:        p.IsSharedTier(),
-		v1.PolicyPrivilegeGrantableLabel: p.IsPrivilege(),
-	} {
-		if kinds {
-			continue
+	if labels[v1.PolicyTierLabel] != v1.TrueStr {
+		for _, k := range []string{v1.PolicyTierOrderLabel, v1.PolicyTierClusterLabel} {
+			if _, sent := req.Labels[k]; sent {
+				return nil, nil, commonerrors.NewBadRequest(fmt.Sprintf("labels[%s]: only on a tier", k))
+			}
+			delete(labels, k)
 		}
-		if _, sent := req.Labels[k]; sent {
-			return nil, nil, commonerrors.NewBadRequest(fmt.Sprintf("labels[%s]: does not apply to this kind of Policy", k))
-		}
-		delete(labels, k)
-	}
-	if t := commonpolicy.PolicyType(p, labels[v1.PolicyTypeLabel]); t != "" {
-		labels[v1.PolicyTypeLabel] = t
-	} else {
-		delete(labels, v1.PolicyTypeLabel)
-	}
-	if p.IsTier() && p.Spec.Tier.Name != "" {
-		labels[v1.PolicyTierNameLabel] = p.Spec.Tier.Name
-	} else {
-		delete(labels, v1.PolicyTierNameLabel)
 	}
 
 	for _, k := range slices.Sorted(maps.Keys(req.Annotations)) {
 		switch k {
 		case v1.PolicyDisplayNameAnnotation:
-		case v1.PolicyTierGenerationAnnotation:
-			if req.Annotations[k] != annotations[k] {
-				return nil, nil, commonerrors.NewBadRequest(fmt.Sprintf("annotations[%s]: written by the platform only", k))
-			}
 		default:
 			return nil, nil, commonerrors.NewBadRequest(fmt.Sprintf("annotations[%s]: not an annotation of a Policy, use one of [%s]",
 				k, strings.Join(view.PolicyAnnotationKeys, ", ")))
@@ -318,14 +285,14 @@ func policyMeta(existing, p *v1.Policy, req *view.PutPolicyRequest) (map[string]
 }
 
 // checkExpectReferences compares the number of places configs bind a policy at with the count the
-// caller confirmed, and returns it. Updating a bound tier or privilege needs the count.
+// caller confirmed, and returns it. Updating a bound tier needs the count.
 func (h *Handler) checkExpectReferences(ctx context.Context, existing, p *v1.Policy, expect *int) (int, error) {
 	configs := &v1.PolicyConfigList{}
 	if err := h.List(ctx, configs); err != nil {
 		return 0, err
 	}
 	refs := len(policyReferences(configs.Items, p.Name))
-	guarded := existing.IsTier() || existing.IsPrivilege() || p.IsTier() || p.IsPrivilege()
+	guarded := existing.IsTier() || p.IsTier()
 	switch {
 	case expect == nil && guarded && refs > 0:
 		return refs, commonerrors.NewBadRequest(fmt.Sprintf("Policy %s is bound at %d places; "+
@@ -339,11 +306,8 @@ func (h *Handler) checkExpectReferences(ctx context.Context, existing, p *v1.Pol
 
 // policyAuditActions returns the audit kind and the create, update and delete actions of a policy.
 func policyAuditActions(p *v1.Policy) (kind, create, update, del string) {
-	switch {
-	case p.IsTier():
+	if p.IsTier() {
 		return auditKindTier, auditCreateTier, auditUpdateTier, auditDeleteTier
-	case p.IsPrivilege():
-		return auditKindPrivilege, auditCreatePrivilege, auditUpdatePrivilege, auditDeletePrivilege
 	}
 	return auditKindPolicy, auditCreatePolicy, auditUpdatePolicy, auditDeletePolicy
 }

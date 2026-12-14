@@ -136,7 +136,7 @@ func NewPlan(ctx context.Context, c client.Reader, opts Options) (*Plan, error) 
 		var found []string
 		for _, list := range names {
 			for _, name := range list {
-				if p := existingPolicies[name]; p != nil && p.Spec.Rules.MaxRuntime != nil {
+				if p := existingPolicies[name]; p != nil && len(p.Spec.Rules.MaxRuntime) > 0 {
 					found = append(found, name)
 				}
 			}
