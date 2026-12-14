@@ -118,11 +118,11 @@ func quoteEventField(value string) string {
 	return strconv.Quote(value)
 }
 
-// markSandboxKilled adds the AdminStopped condition to a sandbox that is deleted with the manual stop reason and
-// has no such condition. A conflict is returned so that the deletion is retried; any other failure is logged and
-// does not block the deletion, and the condition is kept on the given workload.
+// markSandboxKilled adds the AdminStopped condition to a sandbox that is deleted with the manual stop reason, had
+// not ended, and has no such condition. A conflict is returned so that the deletion is retried; any other failure
+// is logged and does not block the deletion, and the condition is kept on the given workload.
 func (r *SchedulerReconciler) markSandboxKilled(ctx context.Context, workload *v1.Workload) error {
-	if !commonworkload.IsSandBox(workload) ||
+	if !commonworkload.IsSandBox(workload) || v1.IsWorkloadPhaseEnded(workload.Status.Phase) ||
 		v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation) != string(jobutils.StopReasonManual) ||
 		meta.FindStatusCondition(workload.Status.Conditions, string(v1.AdminStopped)) != nil {
 		return nil

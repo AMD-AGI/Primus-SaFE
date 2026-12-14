@@ -454,3 +454,16 @@ func TestMarkSandboxKilledKeepsMessageWhenWriteFails(t *testing.T) {
 			"workload=w1 stopReason=manual actor=user:9f2c41d07ab3: the sandbox is killed by its user", e.Message)
 	}
 }
+
+// A sandbox that had ended before it was deleted with the manual stop reason gets no condition.
+func TestMarkSandboxKilledSkipsEndedSandbox(t *testing.T) {
+	for _, phase := range []v1.WorkloadPhase{v1.WorkloadSucceeded, v1.WorkloadFailed, v1.WorkloadStopped} {
+		workload, r, _, _ := killedSandboxFixture(t, common.SandboxKind, "manual")
+		workload.Status.Phase = phase
+		require.NoError(t, r.markSandboxKilled(context.Background(), workload), phase)
+		require.Nil(t, meta.FindStatusCondition(workload.Status.Conditions, string(v1.AdminStopped)), phase)
+		stored := &v1.Workload{}
+		require.NoError(t, r.Get(context.Background(), ctrlclient.ObjectKey{Name: workload.Name}, stored), phase)
+		require.Nil(t, meta.FindStatusCondition(stored.Status.Conditions, string(v1.AdminStopped)), phase)
+	}
+}
