@@ -53,13 +53,22 @@ const maxHostlistNodes = 4096
 // expandHostlist expands the bracketed ranges of one item; an item it cannot read, or that would
 // expand to more than maxHostlistNodes names, is kept as is.
 func expandHostlist(item string) []string {
+	if out, ok := expandBounded(item); ok {
+		return out
+	}
+	return []string{item}
+}
+
+// expandBounded expands item; false when any part of it expands to more than maxHostlistNodes
+// names. A group it cannot read is kept as is.
+func expandBounded(item string) ([]string, bool) {
 	open := strings.Index(item, "[")
 	if open < 0 {
-		return []string{item}
+		return []string{item}, true
 	}
 	end := strings.Index(item[open:], "]")
 	if end < 0 {
-		return []string{item}
+		return []string{item}, true
 	}
 	end += open
 	prefix, spec, rest := item[:open], item[open+1:end], item[end+1:]
@@ -73,8 +82,11 @@ func expandHostlist(item string) []string {
 		}
 		from, err1 := strconv.Atoi(lo)
 		to, err2 := strconv.Atoi(hi)
-		if err1 != nil || err2 != nil || to < from || to-from >= maxHostlistNodes-len(heads) {
-			return []string{item}
+		if err1 != nil || err2 != nil || to < from {
+			return []string{item}, true
+		}
+		if to-from >= maxHostlistNodes-len(heads) {
+			return nil, false
 		}
 		width := 0
 		if len(lo) > 1 && lo[0] == '0' {
@@ -84,9 +96,9 @@ func expandHostlist(item string) []string {
 			heads = append(heads, fmt.Sprintf("%s%0*d", prefix, width, i))
 		}
 	}
-	tails := expandHostlist(rest)
-	if len(heads)*len(tails) > maxHostlistNodes {
-		return []string{item}
+	tails, ok := expandBounded(rest)
+	if !ok || len(heads)*len(tails) > maxHostlistNodes {
+		return nil, false
 	}
 	out := make([]string, 0, len(heads)*len(tails))
 	for _, head := range heads {
@@ -94,7 +106,7 @@ func expandHostlist(item string) []string {
 			out = append(out, head+tail)
 		}
 	}
-	return out
+	return out, true
 }
 
 // spreadGPUs adds a job's GPUs to its nodes, split evenly, the remainder to the first nodes.

@@ -33,8 +33,10 @@ const (
 	hoursPerTick = 6
 	// namespaceIdleAfter is how long after its last workload a namespace stops getting rows.
 	namespaceIdleAfter = 7 * 24 * time.Hour
-	// heldStates are the states of an instance whose GPUs count in the workload and namespace hours.
-	heldStates = `wi.state IN ('RUNNING', 'COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED')`
+	// heldStates are the states of an instance whose GPUs count in the workload and namespace hours:
+	// all but one still waiting and a Slurm run replaced by another, whose GPUs are the other's; a
+	// state telemetry-gateway does not name, such as Unknown for a pod on a lost node, counts.
+	heldStates = `wi.state NOT IN ('PENDING', 'SUPERSEDED')`
 )
 
 // Dimensions are the dimensions of gpu_hourly_stats, in the order they are computed.

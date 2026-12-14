@@ -108,6 +108,53 @@ func TestARetryNotYetStartedHoldsTheWorkloadBack(t *testing.T) {
 	}
 }
 
+func TestAWorkloadThatRunsAgainIsDoneAgain(t *testing.T) {
+	db := dbtest.Open(t)
+	instance(t, db, "w14", "team-b", "a1", "FAILED", 4, hour0.Add(-time.Hour), ends(-30*time.Minute))
+	setLastHourDone(t, db, hour0)
+	job := newWorkloadStatsJob(t, db, &fakeVMServer{values: []float64{50}})
+	ctx := context.Background()
+	job.scan(ctx)
+	if r, ok := runStatisticOf(t, db, "w14"); !ok || r.gpuHours != 2 {
+		t.Fatalf("first run = %+v (found %v), want 2 GPU hours", r, ok)
+	}
+
+	// Rescheduled under the same uid after the first run was done: it runs an hour and completes.
+	instance(t, db, "w14", "team-b", "a2", "RUNNING", 4, hour0.Add(2*time.Hour), nil)
+	if err := (&store{db: db}).upsertCurrentUtilization(ctx, map[string]float64{"w14": 70}); err != nil {
+		t.Fatal(err)
+	}
+	job.scan(ctx)
+	if r, _ := runStatisticOf(t, db, "w14"); r.gpuHours != 2 {
+		t.Errorf("redone while the second run runs: %+v", r)
+	}
+	exec(t, db, `UPDATE workload_instances SET state = 'COMPLETED', end_time = $1 WHERE instance_id = 'a2'`, hour0.Add(3*time.Hour))
+	setLastHourDone(t, db, hour0.Add(3*time.Hour))
+	job.scan(ctx)
+	r, _ := runStatisticOf(t, db, "w14")
+	if r.gpuHours != 6 || !r.end.Valid || !r.end.Time.Equal(hour0.Add(3*time.Hour)) {
+		t.Errorf("after the second run = %+v, want 6 GPU hours to the second run's end", r)
+	}
+	var current sql.NullFloat64
+	if err := db.QueryRow(`SELECT current_utilization FROM workload_statistic WHERE workload_id = 'w14'`).Scan(&current); err != nil || current.Valid {
+		t.Errorf("current utilization = %v, %v; want cleared once the workload ended again", current, err)
+	}
+}
+
+func TestAnInstanceThatNeverStartedDoesNotEndTheRun(t *testing.T) {
+	db := dbtest.Open(t)
+	instance(t, db, "w15", "team-b", "b1", "FAILED", 4, hour0.Add(-time.Hour), ends(-30*time.Minute))
+	// A retry deleted while pending, closed by telemetry-gateway with an end and no start.
+	exec(t, db, `INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, gpu_allocated, end_time)
+		VALUES ('b2', 'kubernetes', 'b2', 'team-b', 'COMPLETED', 4, $1)`, hour0.Add(30*time.Hour))
+	exec(t, db, `INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', 'b2', 'w15')`)
+	setLastHourDone(t, db, hour0)
+	newWorkloadStatsJob(t, db, &fakeVMServer{values: []float64{50}}).scan(context.Background())
+	if r, ok := runStatisticOf(t, db, "w15"); !ok || !r.end.Valid || !r.end.Time.Equal(hour0.Add(-30*time.Minute)) {
+		t.Errorf("w15 = %+v (found %v), want the run to end with b1", r, ok)
+	}
+}
+
 func TestSlurmJobsOneAfterAnotherOnANodeAreNotAddedUp(t *testing.T) {
 	db := dbtest.Open(t)
 	job := func(id string, gpus int, from, to time.Duration) {
@@ -190,6 +237,8 @@ func TestTheHourlyDimensionsCountGPUsHeldAtOnce(t *testing.T) {
 	instance(t, db, "w9", "later-ns", "o9", "RUNNING", 1, hour0.Add(2*time.Hour), nil)
 	// A started instance still PENDING counts for neither its workload nor its namespace.
 	instance(t, db, "w12", "team-d", "o12", "PENDING", 2, hour0.Add(10*time.Minute), nil)
+	// A pod on a lost node, in a state telemetry-gateway does not name, counts.
+	instance(t, db, "w13", "team-e", "o13", "Unknown", 2, hour0.Add(10*time.Minute), nil)
 	// A Slurm job on n1 and n2, which has no device bindings.
 	exec(t, db, `INSERT INTO workload_instances (instance_id, infra_type, name, state, nodes, gpu_allocated, start_time)
 		VALUES ('s1', 'slurm', 'sbatch', 'RUNNING', 'n[1-2]', 8, $1)`, hour0.Add(-time.Hour))
@@ -225,6 +274,9 @@ func TestTheHourlyDimensionsCountGPUsHeldAtOnce(t *testing.T) {
 	}
 	if _, ok := hourly(t, db, "workload", "w12", hour0); ok {
 		t.Error("a PENDING instance's workload got a row")
+	}
+	if r, ok := hourly(t, db, "workload", "w13", hour0); !ok || r.allocated != 2 {
+		t.Errorf("w13 = %+v (found %v), want the 2 GPUs of its Unknown pod", r, ok)
 	}
 	if r, _ := hourly(t, db, "node", "n2", hour0); r.allocated != 4 {
 		t.Errorf("n2 = %+v, want half of the Slurm job's 8 GPUs", r)

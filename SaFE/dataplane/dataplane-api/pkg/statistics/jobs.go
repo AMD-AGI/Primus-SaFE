@@ -136,10 +136,14 @@ func (j *workloadStatsJob) run(ctx context.Context) {
 // scan does at most 20 ended workloads a run, once the hourly job has done the hour each ended in,
 // so their hourly rows cover the whole run. A workload has ended when one of its instances started,
 // every instance has a final state, and every one that started has an end: a retry not yet
-// started, which telemetry-gateway writes without a start, holds it back. A SUPERSEDED instance is an earlier run of a Slurm job: it is
-// closed, so it does not hold the workload back, and it widens the window to the job's first start,
-// but its GPUs are those of the run that replaced it. GPU hours are each instance's GPUs times its
-// own run, so an instance and its replacement are not counted over each other's time.
+// started, which telemetry-gateway writes without a start, holds it back. The run ends with the
+// last instance that started; one deleted while pending has an end but no run. A workload already
+// done is done again, over all its instances, when an instance that started ended after it: SaFE
+// reschedules a Workload after a failover or a preemption under the same uid, possibly hours later.
+// A SUPERSEDED instance is an earlier run of a Slurm job: it is closed, so it does not hold the
+// workload back, and it widens the window to the job's first start, but its GPUs are those of the
+// run that replaced it. GPU hours are each instance's GPUs times its own run, so an instance and its
+// replacement are not counted over each other's time.
 func (j *workloadStatsJob) scan(ctx context.Context) {
 	done, ok, err := j.store.state(ctx, lastHourDoneKey)
 	if err != nil {
@@ -153,7 +157,7 @@ func (j *workloadStatsJob) scan(ctx context.Context) {
 		return
 	}
 	rows, err := j.store.db.QueryContext(ctx, `
-		SELECT w.uid, MIN(wi.start_time), MAX(wi.end_time),
+		SELECT w.uid, MIN(wi.start_time), MAX(wi.end_time) FILTER (WHERE wi.start_time IS NOT NULL),
 		       (COALESCE(SUM(wi.gpu_allocated * EXTRACT(EPOCH FROM wi.end_time - wi.start_time))
 		                     FILTER (WHERE wi.state <> 'SUPERSEDED'), 0)
 		        + COALESCE(MAX(wi.gpu_allocated) FILTER (WHERE wi.state <> 'SUPERSEDED'), 0)
@@ -164,13 +168,16 @@ func (j *workloadStatsJob) scan(ctx context.Context) {
 		JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
 		LEFT JOIN workload_statistic s ON s.workload_id = w.uid
 		WHERE `+rootFilter+`
-		  AND (s.workload_id IS NULL OR s.stat_end IS NULL)
+		  AND (s.workload_id IS NULL OR s.stat_end IS NULL OR EXISTS (
+		        SELECT 1 FROM workload_instance_reference r2
+		        JOIN workload_instances wi2 ON wi2.infra_type = r2.infra_type AND wi2.instance_id = r2.instance_id
+		        WHERE r2.workload_uid = w.uid AND wi2.start_time IS NOT NULL AND wi2.end_time > s.stat_end))
 		GROUP BY w.uid
 		HAVING BOOL_AND(wi.state IN ('COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED', 'SUPERSEDED')
 		                AND (wi.end_time IS NOT NULL OR wi.start_time IS NULL))
 		   AND BOOL_OR(wi.state <> 'SUPERSEDED')
 		   AND MIN(wi.start_time) IS NOT NULL
-		   AND MAX(wi.end_time) <= $1
+		   AND MAX(wi.end_time) FILTER (WHERE wi.start_time IS NOT NULL) <= $1
 		LIMIT 20`, lastHour.Add(time.Hour))
 	if err != nil {
 		j.metrics.jobErrors.WithLabelValues(jobWorkloadStats).Inc()
