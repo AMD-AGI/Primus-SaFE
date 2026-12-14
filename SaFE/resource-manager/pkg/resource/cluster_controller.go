@@ -40,6 +40,7 @@ import (
 	commoncluster "github.com/AMD-AIG-AIMA/SAFE/common/pkg/cluster"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -66,6 +67,9 @@ type ClusterReconciler struct {
 	readKubeConfig func(ctx context.Context, nodes []*v1.Node) (*rest.Config, error)
 	// probeCredentials checks that credentials reach the apiserver of a cluster; nil probes it.
 	probeCredentials func(ctx context.Context, cluster *v1.Cluster, certData, keyData, caData string) error
+	// connectNotifier returns the store of client certificate notifications, or nil while the
+	// database cannot be reached; it is nil when the database is not enabled.
+	connectNotifier func() clientCertNotifier
 }
 
 // SetupClusterController initializes and registers the ClusterReconciler with the controller manager.
@@ -78,6 +82,14 @@ func SetupClusterController(mgr manager.Manager) error {
 		ClusterBaseReconciler: baseReconciler,
 		clientManager:         commonutils.NewObjectManagerSingleton(),
 		recorder:              mgr.GetEventRecorderFor("cluster-controller"),
+	}
+	if commonconfig.IsDBEnable() {
+		r.connectNotifier = func() clientCertNotifier {
+			if db := dbclient.NewClient(); db != nil {
+				return db
+			}
+			return nil
+		}
 	}
 
 	if r.clientManager == nil {

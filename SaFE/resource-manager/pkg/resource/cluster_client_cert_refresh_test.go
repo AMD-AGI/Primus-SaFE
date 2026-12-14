@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -21,12 +22,27 @@ import (
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
+	nmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/model"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/clustercert"
 )
+
+// certNotifications keeps the notifications it is given.
+type certNotifications struct {
+	got []*dbmodel.Notification
+}
+
+// SubmitNotification records the notification.
+func (s *certNotifications) SubmitNotification(_ context.Context, data *dbmodel.Notification) error {
+	s.got = append(s.got, data)
+	return nil
+}
 
 // refreshFixture is a reconciler with one ready cluster, a fake kubeconfig reader and a fake probe.
 type refreshFixture struct {
 	r        *ClusterReconciler
 	events   *record.FakeRecorder
+	mails    *certNotifications
 	reads    int
 	config   *rest.Config
 	readErr  error
@@ -49,7 +65,7 @@ func newRefreshFixture(t *testing.T, certPEM []byte) *refreshFixture {
 	node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}
 	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1.Cluster{}).
 		WithObjects(cluster, node).Build()
-	f := &refreshFixture{events: record.NewFakeRecorder(16)}
+	f := &refreshFixture{events: record.NewFakeRecorder(16), mails: &certNotifications{}}
 	f.r = &ClusterReconciler{
 		ClusterBaseReconciler: &ClusterBaseReconciler{Client: cl},
 		recorder:              f.events,
@@ -61,7 +77,20 @@ func newRefreshFixture(t *testing.T, certPEM []byte) *refreshFixture {
 	f.r.probeCredentials = func(context.Context, *v1.Cluster, string, string, string) error {
 		return f.probeErr
 	}
+	f.r.connectNotifier = func() clientCertNotifier { return f.mails }
 	return f
+}
+
+// addUser stores a user with the given role, restriction and e-mail address.
+func (f *refreshFixture) addUser(t *testing.T, name string, role v1.UserRole, restricted v1.UserRestrictedType, email string) {
+	t.Helper()
+	user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	user.Spec.Roles = []v1.UserRole{role}
+	user.Spec.RestrictedType = restricted
+	if email != "" {
+		user.Annotations = map[string]string{v1.UserEmailAnnotation: email}
+	}
+	require.NoError(t, f.r.Create(context.Background(), user))
 }
 
 // cluster returns the stored cluster.
@@ -144,6 +173,7 @@ func TestRefreshClientCertKeepsCertNotRenewedOnControlPlane(t *testing.T) {
 	now := time.Now()
 	notAfter := now.Add(65 * 24 * time.Hour)
 	f := newRefreshFixture(t, testClientCertBetween(t, now.Add(-300*24*time.Hour), notAfter))
+	f.addUser(t, "admin", v1.SystemAdminRole, v1.UserNormal, "admin@example.com")
 	before := f.cluster(t).Status.ControlPlaneStatus
 	f.config = renewedConfig(t, now.Add(-300*24*time.Hour), notAfter)
 
@@ -152,6 +182,7 @@ func TestRefreshClientCertKeepsCertNotRenewedOnControlPlane(t *testing.T) {
 	events := f.drainEvents()
 	require.True(t, hasEvent(events, "Warning", clientCertRefreshFailedReason))
 	require.False(t, hasEvent(events, "Warning", clientCertExpiringReason))
+	require.Empty(t, f.mails.got)
 
 	f.r.refreshClientCert(context.Background(), f.cluster(t))
 	require.Equal(t, 1, f.reads, "a second attempt within the refresh interval must not read again")
@@ -187,4 +218,81 @@ func TestRefreshClientCertReplacesUnreadableCert(t *testing.T) {
 
 	f.r.refreshClientCert(context.Background(), f.cluster(t))
 	require.Equal(t, base64.StdEncoding.EncodeToString(f.config.CertData), f.cluster(t).Status.ControlPlaneStatus.CertData)
+}
+
+func TestRefreshClientCertNotifiesSystemAdmins(t *testing.T) {
+	viper.Set("notification.enable", true)
+	t.Cleanup(viper.Reset)
+	now := time.Now()
+	f := newRefreshFixture(t, testClientCertBetween(t, now.Add(-350*24*time.Hour), now.Add(10*24*time.Hour)))
+	f.addUser(t, "admin-b", v1.SystemAdminRole, v1.UserNormal, "b@example.com")
+	f.addUser(t, "admin-a", v1.SystemAdminRole, v1.UserNormal, "a@example.com")
+	f.addUser(t, "admin-dup", v1.SystemAdminRole, v1.UserNormal, "a@example.com")
+	f.addUser(t, "admin-no-mail", v1.SystemAdminRole, v1.UserNormal, "")
+	f.addUser(t, "admin-frozen", v1.SystemAdminRole, v1.UserFrozen, "frozen@example.com")
+	f.addUser(t, "member", v1.DefaultRole, v1.UserNormal, "member@example.com")
+	f.readErr = errors.New("ssh refused")
+
+	f.r.refreshClientCert(context.Background(), f.cluster(t))
+	require.Len(t, f.mails.got, 1)
+	n := f.mails.got[0]
+	require.Equal(t, nmodel.TopicClusterClientCert, n.Topic)
+	require.True(t, strings.HasPrefix(n.UID, "cluster-client-cert-c1-"), n.UID)
+
+	topic := &clustercert.Topic{}
+	require.True(t, topic.Filter(n.Data))
+	msgs, err := topic.BuildMessage(context.Background(), n.Data)
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	require.Equal(t, []string{"a@example.com", "b@example.com"}, msgs[0].Email.To)
+	require.Contains(t, msgs[0].Email.Content, "c1")
+	require.Contains(t, msgs[0].Email.Content, "ssh refused")
+}
+
+func TestRefreshClientCertNotifiesUnreadableCert(t *testing.T) {
+	f := newRefreshFixture(t, []byte("not a certificate"))
+	f.addUser(t, "admin", v1.SystemAdminRole, v1.UserNormal, "admin@example.com")
+	f.readErr = errors.New("ssh refused")
+
+	f.r.refreshClientCert(context.Background(), f.cluster(t))
+	require.Len(t, f.mails.got, 1)
+	require.Contains(t, f.mails.got[0].UID, "-unreadable-")
+}
+
+func TestRefreshClientCertNotificationSkipped(t *testing.T) {
+	now := time.Now()
+	expiring := func() *refreshFixture {
+		f := newRefreshFixture(t, testClientCertBetween(t, now.Add(-350*24*time.Hour), now.Add(10*24*time.Hour)))
+		f.readErr = errors.New("ssh refused")
+		return f
+	}
+
+	// No system administrator has an e-mail address.
+	f := expiring()
+	f.addUser(t, "admin-no-mail", v1.SystemAdminRole, v1.UserNormal, "")
+	f.addUser(t, "member", v1.DefaultRole, v1.UserNormal, "member@example.com")
+	f.r.refreshClientCert(context.Background(), f.cluster(t))
+	require.Empty(t, f.mails.got)
+
+	// The database is not enabled.
+	f = expiring()
+	f.addUser(t, "admin", v1.SystemAdminRole, v1.UserNormal, "admin@example.com")
+	f.r.connectNotifier = nil
+	f.r.refreshClientCert(context.Background(), f.cluster(t))
+	require.True(t, hasEvent(f.drainEvents(), "Warning", clientCertExpiringReason))
+
+	// The database cannot be reached.
+	f = expiring()
+	f.addUser(t, "admin", v1.SystemAdminRole, v1.UserNormal, "admin@example.com")
+	f.r.connectNotifier = func() clientCertNotifier { return nil }
+	f.r.refreshClientCert(context.Background(), f.cluster(t))
+	require.Empty(t, f.mails.got)
+
+	// Notifications are off.
+	viper.Set("notification.enable", false)
+	t.Cleanup(viper.Reset)
+	f = expiring()
+	f.addUser(t, "admin", v1.SystemAdminRole, v1.UserNormal, "admin@example.com")
+	f.r.refreshClientCert(context.Background(), f.cluster(t))
+	require.Empty(t, f.mails.got)
 }

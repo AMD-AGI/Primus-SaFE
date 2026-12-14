@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
+	"sort"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -21,7 +22,10 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commoncluster "github.com/AMD-AIG-AIMA/SAFE/common/pkg/cluster"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/clustercert"
 	rmmetrics "github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/metrics"
 )
 
@@ -31,10 +35,15 @@ const (
 	clientCertRefreshInterval = time.Hour
 	// clientCertExpiringWindow is the remaining lifetime under which a client certificate that
 	// could not be refreshed is reported as expiring.
-	clientCertExpiringWindow = 30 * 24 * time.Hour
+	clientCertExpiringWindow = clustercert.Window
 	// clientCertProbeTimeout bounds the check that renewed credentials reach the apiserver.
 	clientCertProbeTimeout = 10 * time.Second
 )
+
+// clientCertNotifier stores a notification for the notification manager to send.
+type clientCertNotifier interface {
+	SubmitNotification(ctx context.Context, data *dbmodel.Notification) error
+}
 
 // Reasons of the events recorded on a Cluster about its client certificate.
 const (
@@ -130,7 +139,64 @@ func (r *ClusterReconciler) refreshClientCert(ctx context.Context, cluster *v1.C
 	case current.NotAfter.Sub(now) < clientCertExpiringWindow:
 		r.recordClusterEvent(cluster, corev1.EventTypeWarning, clientCertExpiringReason,
 			fmt.Sprintf("The client certificate expires at %s", current.NotAfter.UTC().Format(time.RFC3339)))
+	default:
+		return
 	}
+	r.notifyClientCertExpiring(ctx, cluster, current, err, now)
+}
+
+// notifyClientCertExpiring submits an e-mail to the system administrators about a client
+// certificate that is not refreshed and is expiring or unreadable. clustercert.UID bounds how
+// often it is sent. It does nothing when notifications or the database are off; failures are only
+// logged.
+func (r *ClusterReconciler) notifyClientCertExpiring(ctx context.Context, cluster *v1.Cluster,
+	current *x509.Certificate, reason error, now time.Time) {
+	if r.connectNotifier == nil || !commonconfig.IsNotificationEnable() {
+		return
+	}
+	store := r.connectNotifier()
+	if store == nil {
+		return
+	}
+	to, err := r.systemAdminEmails(ctx)
+	if err != nil {
+		klog.ErrorS(err, "failed to list the system administrators", "cluster", cluster.Name)
+		return
+	}
+	if len(to) == 0 {
+		klog.Warningf("cluster %s: no system administrator has an e-mail address to notify", cluster.Name)
+		return
+	}
+	data := &clustercert.TopicData{Cluster: cluster.Name, Reason: reason.Error(), To: to}
+	if current != nil {
+		data.NotAfter = current.NotAfter
+	}
+	if err = clustercert.Submit(ctx, store, data, now); err != nil {
+		klog.ErrorS(err, "failed to submit the client certificate notification", "cluster", cluster.Name)
+	}
+}
+
+// systemAdminEmails returns the sorted e-mail addresses of the users that hold the system-admin
+// role and are not restricted.
+func (r *ClusterReconciler) systemAdminEmails(ctx context.Context) ([]string, error) {
+	users := &v1.UserList{}
+	if err := r.List(ctx, users); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var emails []string
+	for i := range users.Items {
+		user := &users.Items[i]
+		if !user.IsSystemAdmin() || user.IsRestricted() {
+			continue
+		}
+		if email := v1.GetUserEmail(user); email != "" && !seen[email] {
+			seen[email] = true
+			emails = append(emails, email)
+		}
+	}
+	sort.Strings(emails)
+	return emails, nil
 }
 
 // renewClientCert reads the kubeconfig from the control plane and stores its credentials in the
