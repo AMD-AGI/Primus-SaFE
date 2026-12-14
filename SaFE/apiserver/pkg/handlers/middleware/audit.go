@@ -287,11 +287,39 @@ func auditHandler(resourceType, explicitAction string) gin.HandlerFunc {
 	}
 }
 
+// AuditRead records every request of a route that reads, whatever its method, as
+// a lean record without request or response body: a data plane read returns logs
+// and metrics that do not belong in the audit table, and its POST is a query, not
+// a change.
+func AuditRead(resourceType string) gin.HandlerFunc {
+	if !commonconfig.IsDBEnable() {
+		return func(c *gin.Context) { c.Next() }
+	}
+	client := dbclient.NewClient()
+	if client == nil {
+		klog.Warning("audit middleware: database client not initialized")
+		return func(c *gin.Context) { c.Next() }
+	}
+	if auditBuffer == nil {
+		auditBuffer = initAuditBuffer(client)
+	}
+	action := "read " + resourceType
+	return func(c *gin.Context) {
+		start := time.Now()
+		c.Next()
+		recordRead(c, start, action, resourceType)
+	}
+}
+
 // auditDelegatedRead records a read request (GET) made with a delegated token.
 // Reads are not audited in general, but a party reading a user's data on their
 // behalf must leave a trace of who acted for whom. The record is deliberately
 // lean: no request or response body.
 func auditDelegatedRead(c *gin.Context, startTime time.Time) {
+	recordRead(c, startTime, "read", "")
+}
+
+func recordRead(c *gin.Context, startTime time.Time, action, resourceType string) {
 	if auditBuffer == nil {
 		return
 	}
@@ -310,7 +338,8 @@ func auditDelegatedRead(c *gin.Context, startTime time.Time) {
 		ClientIP:       toNullString(c.ClientIP()),
 		HttpMethod:     c.Request.Method,
 		RequestPath:    c.Request.URL.Path,
-		Action:         toNullString("read"),
+		ResourceType:   toNullString(resourceType),
+		Action:         toNullString(action),
 		ResponseStatus: c.Writer.Status(),
 		LatencyMs:      sql.NullInt64{Int64: latencyMs, Valid: true},
 		TraceId:        toNullString(traceId),

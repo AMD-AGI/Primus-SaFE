@@ -1322,6 +1322,21 @@ func GetAuthGroupMappings() ([]AuthGroupMapping, error) {
 // The list is empty by default, and then no delegated token may call it.
 func GetAuthKeyActors() []string { return getStringSlice(authKeyActors, nil) }
 
+// GetDataplaneDebugAgentUsers returns dataplane.debug_agent.users: the users that read every cluster's
+// data plane through the apiserver as the Debug Agent, read-only and rate limited. debug-agent by default;
+// an empty list lets only system administrators read.
+func GetDataplaneDebugAgentUsers() []string {
+	return getStringSlice(dataplaneDebugAgentUsers, []string{"debug-agent"})
+}
+
+// GetDataplaneDebugAgentRate returns dataplane.debug_agent.rate: the requests a second each of those users
+// may send to one cluster's data plane, 5 by default; 0 refuses them all.
+func GetDataplaneDebugAgentRate() float64 { return getFloat(dataplaneDebugAgentRate, 5) }
+
+// GetDataplaneDebugAgentBurst returns dataplane.debug_agent.burst: the requests each of those users may
+// send to one cluster at once above the rate, 5 by default.
+func GetDataplaneDebugAgentBurst() int { return getInt(dataplaneDebugAgentBurst, 5) }
+
 // GetAuthAPIKeysURL returns auth.api_keys_url: the path on the console's own origin (for example
 // /api/v1/apikeys) where the deployment routes API key creation, listing and revocation to the identity
 // provider when authentication is external. Empty (the default) means nothing is routed there and the
