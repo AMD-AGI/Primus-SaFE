@@ -556,6 +556,12 @@ watchEffect(() => {
       canAccess: hasManagerAccess.value, // Admin only
     },
     {
+      index: '/policy',
+      name: 'Policy',
+      icon: menuIcons.flavors,
+      canAccess: hasManagerAccess.value, // Admin only
+    },
+    {
       index: '/usage',
       name: 'Usage',
       icon: menuIcons.cluster,
@@ -637,7 +643,10 @@ watchEffect(() => {
 // administrator; Users for every member. Which users the page lists is decided by the server.
 const memberMenuItems = computed<MenuItem[]>(() => [
   ...(wsStore.isCurrentWorkspaceAdmin()
-    ? [{ index: '/workspace', name: 'Workspaces', icon: menuIcons.queue }]
+    ? [
+        { index: '/workspace', name: 'Workspaces', icon: menuIcons.queue },
+        { index: '/policy', name: 'Policy', icon: menuIcons.flavors },
+      ]
     : []),
   { index: '/usermanage', name: 'Users', icon: menuIcons.usermanage },
 ])

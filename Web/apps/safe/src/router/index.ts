@@ -222,6 +222,12 @@ const router = createRouter({
           meta: { requiresWorkspaceAdmin: true },
         },
         {
+          path: '/policy',
+          name: 'Policy',
+          component: () => import('../pages/Policy/index.vue'),
+          meta: { requiresWorkspaceAdmin: true },
+        },
+        {
           path: '/usermanage',
           name: 'UserManage',
           component: () => import('../pages/UserManage/index.vue'),
