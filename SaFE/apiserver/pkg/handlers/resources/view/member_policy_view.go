@@ -59,6 +59,9 @@ type MemberPolicy struct {
 	// The tier the member gets without one bound: of a team, else the default; empty for none.
 	InheritedTier string          `json:"inheritedTier,omitempty"`
 	Personal      *MemberPersonal `json:"personal,omitempty"`
+	// The personal values were set by a system administrator: they are not counted against the team
+	// totals and only a system administrator changes them.
+	PersonalByAdmin bool `json:"personalByAdmin,omitempty"`
 	// Other policies bound for the member, which only a system administrator changes.
 	Others       []string             `json:"others,omitempty"`
 	MaxResources EffectiveResources   `json:"maxResources"`

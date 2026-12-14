@@ -49,13 +49,14 @@ func (h *Handler) ListMemberPolicies(c *gin.Context) {
 }
 
 // PutMemberPolicy handles PUT /workspaces/:name/members/:member/policy. A system administrator or a
-// manager of the workspace may change any member, the manager included.
+// manager of the workspace may change any member, the manager included; only a system
+// administrator changes a member's tier.
 func (h *Handler) PutMemberPolicy(c *gin.Context) {
 	handle(c, h.putMemberPolicy)
 }
 
-// BatchMemberPolicies handles POST /workspaces/:name/member-policies/batch: one change for many
-// members, each written on its own.
+// BatchMemberPolicies handles POST /workspaces/:name/member-policies/batch: one tier for many
+// members, each written on its own. System administrators only.
 func (h *Handler) BatchMemberPolicies(c *gin.Context) {
 	handle(c, h.batchMemberPolicies)
 }
@@ -270,6 +271,8 @@ func (s *memberPolicyState) memberView(e *commonpolicy.Effective, user string) v
 	if u != nil {
 		item.UserName = v1.GetUserName(u)
 	}
+	item.PersonalByAdmin = item.Personal != nil &&
+		!slices.ContainsFunc(b.personal, func(name string) bool { return teamCounted(s.policies[name]) })
 	own := e.MaxResources(user, teams)
 	item.MaxResources = view.EffectiveResources{CPU: own.CPU, Memory: own.Memory, GPU: own.GPU,
 		CPUPolicy: boundName(own.CPUBy), MemoryPolicy: boundName(own.MemoryBy), GPUPolicy: boundName(own.GPUBy)}
@@ -532,6 +535,9 @@ func (h *Handler) batchMemberPolicies(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !writer.systemAdmin {
+		return nil, commonerrors.NewForbidden("only a system administrator changes members' tiers")
+	}
 	req := &view.BatchMemberPolicyRequest{}
 	if _, err = apiutils.ParseRequestBody(c.Request, req); err != nil {
 		return nil, err
@@ -613,17 +619,25 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 			}
 			next.tier = []string{name}
 		}
+		if !writer.systemAdmin && !slices.Equal(current.tier, next.tier) {
+			return nil, commonerrors.NewForbidden("only a system administrator changes a member's tier")
+		}
 	}
 	// Personal values only relax the member's quota. Those a workspace manager sets stay within the
 	// hard limits and still count against the team totals; values kept from before, sent again or
-	// not, keep how they count.
+	// not, keep how they count. A workspace manager does not change values a system administrator
+	// set: they would start counting against the team totals.
 	personal := before.Personal
 	if change.Personal != nil {
 		if personal, err = normalizePersonal(change.Personal); err != nil {
 			return nil, err
 		}
 		if !equality.Semantic.DeepEqual(personal, before.Personal) {
-			if err = s.checkRelaxes(member, next, personal); err != nil {
+			if !writer.systemAdmin && before.Personal != nil && !counted {
+				return nil, commonerrors.NewForbidden(fmt.Sprintf("the personal values of %s were set by a system "+
+					"administrator and are not counted against the team totals; only a system administrator changes them", member))
+			}
+			if err = s.checkRelaxes(member, next, personal, before.Personal); err != nil {
 				return nil, err
 			}
 			if counted = !writer.systemAdmin; counted {
@@ -774,10 +788,19 @@ func personalPolicy(ws *v1.Workspace, member string, personal *view.MemberPerson
 // the tiers and other policies give without the personal policy: a personal policy only relaxes,
 // a lower quota is a lower tier. A runtime or idle time no policy limits is refused, since it has
 // no effect; a resource value is not, as one a system administrator sets also keeps the member out
-// of the team totals.
-func (s *memberPolicyState) checkRelaxes(member string, next memberBindings, personal *view.MemberPersonal) error {
+// of the team totals. A value the same as in the stored personal values, given as old, is not
+// checked again, so the other values of a policy can change; the migration stores resource values
+// equal to the member's tier.
+func (s *memberPolicyState) checkRelaxes(member string, next memberBindings, personal, old *view.MemberPersonal) error {
 	if personal == nil {
 		return nil
+	}
+	if old == nil {
+		old = &view.MemberPersonal{}
+	}
+	oldCap := v1.ResourceCap{}
+	if old.MaxResources != nil {
+		oldCap = *old.MaxResources
 	}
 	cfg := s.config.DeepCopy()
 	setMemberEntry(cfg, member, next.allOfNames(), next.oneOfOthers)
@@ -793,16 +816,20 @@ func (s *memberPolicyState) checkRelaxes(member string, next memberBindings, per
 	}
 	if c := personal.MaxResources; c != nil {
 		quota := e.MaxResources(member, teams)
-		for _, d := range []struct{ name, value, quota string }{
-			{"gpu", c.GPU, quota.GPU}, {"cpu", c.CPU, quota.CPU}, {"memory", c.Memory, quota.Memory},
+		for _, d := range []struct{ name, value, old, quota string }{
+			{"gpu", c.GPU, oldCap.GPU, quota.GPU}, {"cpu", c.CPU, oldCap.CPU, quota.CPU},
+			{"memory", c.Memory, oldCap.Memory, quota.Memory},
 		} {
-			if d.value != "" && d.quota != "" && !quantityAbove(d.value, d.quota) {
+			if d.value != "" && d.value != d.old && d.quota != "" && !quantityAbove(d.value, d.quota) {
 				refuse("maxResources."+d.name, d.value, d.quota)
 			}
 		}
 	}
 	for _, scope := range slices.Sorted(maps.Keys(personal.MaxRuntime)) {
 		seconds := personal.MaxRuntime[scope]
+		if was, ok := old.MaxRuntime[scope]; ok && was == seconds {
+			continue
+		}
 		field := fmt.Sprintf("maxRuntime[%s]", scope)
 		quota, _ := e.MaxRuntime(member, teams, commonpolicy.KindsOfScope(v1.WorkspaceScope(scope))[0])
 		switch {
@@ -812,7 +839,7 @@ func (s *memberPolicyState) checkRelaxes(member string, next memberBindings, per
 			refuse(field, strconv.Itoa(seconds), strconv.Itoa(quota))
 		}
 	}
-	if value := personal.IdleTime; value != "" {
+	if value := personal.IdleTime; value != "" && value != old.IdleTime {
 		quota, _ := e.IdleTime(member, teams, common.SandboxKind)
 		switch {
 		case quota == "" || quota == v1.NoLimitStr:
