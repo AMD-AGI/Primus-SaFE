@@ -664,6 +664,21 @@ func TestDBTargetSessionAttrsHonoursAnExplicitEmpty(t *testing.T) {
 	viper.Reset()
 }
 
+func TestDataplaneDebugAgent(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+
+	testifyassert.Equal(t, []string{"debug-agent"}, GetDataplaneDebugAgentUsers())
+	testifyassert.Equal(t, 5.0, GetDataplaneDebugAgentRate())
+	testifyassert.Equal(t, 5, GetDataplaneDebugAgentBurst())
+	viper.Set("dataplane.debug_agent.users", []string{})
+	viper.Set("dataplane.debug_agent.rate", 0.5)
+	viper.Set("dataplane.debug_agent.burst", 2)
+	testifyassert.Empty(t, GetDataplaneDebugAgentUsers(), "an empty list leaves the reads to administrators")
+	testifyassert.Equal(t, 0.5, GetDataplaneDebugAgentRate())
+	testifyassert.Equal(t, 2, GetDataplaneDebugAgentBurst())
+}
+
 func TestAuthKeyActors(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)

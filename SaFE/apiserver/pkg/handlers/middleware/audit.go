@@ -303,6 +303,10 @@ func AuditRead(resourceType string) gin.HandlerFunc {
 	if auditBuffer == nil {
 		auditBuffer = initAuditBuffer(client)
 	}
+	return auditReadHandler(resourceType)
+}
+
+func auditReadHandler(resourceType string) gin.HandlerFunc {
 	action := "read " + resourceType
 	return func(c *gin.Context) {
 		start := time.Now()
