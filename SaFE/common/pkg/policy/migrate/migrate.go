@@ -60,8 +60,8 @@ func PhaseA(ws *v1.Workspace) ([]*v1.Policy, []string) {
 	return policies, notes
 }
 
-// PhaseARuntime returns the policies that hold a workspace's Qos maxRuntime, one per scope, in
-// the order to bind them under allOf.default, named by content like PhaseA's. A value the Qos API
+// PhaseARuntime returns the policy that holds a workspace's Qos maxRuntime, keyed by scope like the
+// Qos, to bind under allOf.default, named by content like PhaseA's. A value the Qos API
 // accepted outside the range of a policy is moved to the nearest one that keeps every timeout
 // allowed before: below the minimum to the minimum, above the maximum to no ceiling. The users'
 // own ceilings in the workspace are no longer supported; they are returned apart from the notes.
@@ -69,25 +69,10 @@ func PhaseARuntime(qos *v1.Qos, users []v1.User, workspace string) ([]*v1.Policy
 	var policies []*v1.Policy
 	var personal, notes []string
 	if qos != nil {
-		for _, scope := range sortedKeys(qos.Spec.MaxRuntime) {
-			seconds := qos.Spec.MaxRuntime[scope]
-			if seconds <= 0 {
-				continue
-			}
-			kinds := policy.KindsOfScope(v1.WorkspaceScope(scope))
-			if len(kinds) == 0 {
-				notes = append(notes, fmt.Sprintf("maxRuntime[%s]: unknown scope, skipped", scope))
-				continue
-			}
-			switch {
-			case seconds < policy.MinMaxRuntime:
-				notes = append(notes, fmt.Sprintf("maxRuntime[%s]=%d: below %d, raised to it", scope, seconds, policy.MinMaxRuntime))
-				seconds = policy.MinMaxRuntime
-			case seconds > policy.MaxMaxRuntime:
-				notes = append(notes, fmt.Sprintf("maxRuntime[%s]=%d: above %d, no ceiling", scope, seconds, policy.MaxMaxRuntime))
-				seconds = v1.NoLimit
-			}
-			policies = append(policies, NewPolicy(policy.RuleMaxRuntime, kinds, v1.PolicyRules{MaxRuntime: &seconds}))
+		var runtime map[string]int
+		runtime, notes = RuntimeOfQos(qos.Spec.MaxRuntime)
+		if len(runtime) > 0 {
+			policies = append(policies, NewPolicy(policy.RuleMaxRuntime, nil, v1.PolicyRules{MaxRuntime: runtime}))
 		}
 	}
 	for i := range users {
@@ -102,6 +87,38 @@ func PhaseARuntime(qos *v1.Qos, users []v1.User, workspace string) ([]*v1.Policy
 		}
 	}
 	return policies, personal, notes
+}
+
+// RuntimeOfQos returns the entries of a Qos maxRuntime that set a ceiling of a known scope, in the
+// form of a policy's maxRuntime, nil for none. A value outside the range of a policy is moved to
+// the nearest one that keeps every timeout allowed before: below the minimum to the minimum, above
+// the maximum to no ceiling. What was skipped or moved is returned as notes.
+func RuntimeOfQos(qos map[string]int) (map[string]int, []string) {
+	var out map[string]int
+	var notes []string
+	for _, scope := range sortedKeys(qos) {
+		seconds := qos[scope]
+		if seconds <= 0 {
+			continue
+		}
+		if len(policy.KindsOfScope(v1.WorkspaceScope(scope))) == 0 {
+			notes = append(notes, fmt.Sprintf("maxRuntime[%s]: unknown scope, skipped", scope))
+			continue
+		}
+		switch {
+		case seconds < policy.MinMaxRuntime:
+			notes = append(notes, fmt.Sprintf("maxRuntime[%s]=%d: below %d, raised to it", scope, seconds, policy.MinMaxRuntime))
+			seconds = policy.MinMaxRuntime
+		case seconds > policy.MaxMaxRuntime:
+			notes = append(notes, fmt.Sprintf("maxRuntime[%s]=%d: above %d, no ceiling", scope, seconds, policy.MaxMaxRuntime))
+			seconds = v1.NoLimit
+		}
+		if out == nil {
+			out = map[string]int{}
+		}
+		out[scope] = seconds
+	}
+	return out, notes
 }
 
 // NewPolicy returns a policy named migrated-<rule>-<hash of kinds and rules>.

@@ -31,6 +31,9 @@ func validateKindSpec(p *v1.Policy) []error {
 		errs = append(errs, fmt.Errorf("spec: tier and privilege are mutually exclusive"))
 	}
 	if t := spec.Tier; t != nil {
+		if !t.Personal && len(spec.WorkloadKinds) > 0 {
+			errs = append(errs, fmt.Errorf("spec.workloadKinds: a tier applies to every workload kind, key maxRuntime by scope instead"))
+		}
 		switch {
 		case t.Name == "" && !t.Personal:
 			errs = append(errs, fmt.Errorf("spec.tier.name: required"))
@@ -80,34 +83,39 @@ func kindPlacementErrors(path string, p *v1.Policy, set Set, level Level) []erro
 	return nil
 }
 
-// tierPositionError reports a position whose tier policies are not one tier: a position takes the
-// policies of at most one tier, and two of them may not set the same rule for the same kind. A tier
-// may thus be split by kind, e.g. a timeout ceiling for some kinds next to a resource ceiling. At
-// oneOf.users the user's personal policies may sit next to the tier they are based on; what they
-// set overrides the tier, see RuleBounds.
+// tierPositionError reports a position that binds more than one tier: a tier is one policy, so a
+// position takes at most one shared tier. At oneOf.users the user's personal policies may sit next
+// to the tier they are based on; what they set overrides the tier, see RuleBounds. Two personal
+// policies may not set the same rule for the same kind.
 func tierPositionError(prefix string, tiers []*v1.Policy) error {
-	if len(tiers) <= 1 {
-		return nil
-	}
-	var names []string
+	var shared, names []string
+	var personal []*v1.Policy
 	for _, p := range tiers {
 		names = append(names, p.Name)
-	}
-	first := tiers[0].Spec.Tier
-	for _, p := range tiers[1:] {
-		if p.Spec.Tier.Name != first.Name {
-			return fmt.Errorf("%s: binds more than one tier (%s); a position takes at most one",
-				prefix, strings.Join(names, ", "))
+		if p.IsPersonal() {
+			personal = append(personal, p)
+		} else {
+			shared = append(shared, p.Name)
 		}
 	}
-	for i := range tiers {
-		for j := i + 1; j < len(tiers); j++ {
-			if tiers[i].IsPersonal() != tiers[j].IsPersonal() {
-				continue
+	if len(shared) > 1 {
+		return fmt.Errorf("%s: binds more than one tier (%s); a position takes at most one",
+			prefix, strings.Join(shared, ", "))
+	}
+	if len(shared) == 1 {
+		base := tiers[slices.IndexFunc(tiers, func(p *v1.Policy) bool { return !p.IsPersonal() })].Spec.Tier.Name
+		for _, p := range personal {
+			if p.Spec.Tier.Name != base {
+				return fmt.Errorf("%s: binds more than one tier (%s); the personal policies must be based on the tier",
+					prefix, strings.Join(names, ", "))
 			}
-			if rule := overlappingRule(tiers[i], tiers[j]); rule != "" {
-				return fmt.Errorf("%s: %s and %s of the same tier both set %s for a workload kind",
-					prefix, tiers[i].Name, tiers[j].Name, rule)
+		}
+	}
+	for i := range personal {
+		for j := i + 1; j < len(personal); j++ {
+			if rule := overlappingRule(personal[i], personal[j]); rule != "" {
+				return fmt.Errorf("%s: personal policies %s and %s both set %s for a workload kind",
+					prefix, personal[i].Name, personal[j].Name, rule)
 			}
 		}
 	}
@@ -116,11 +124,9 @@ func tierPositionError(prefix string, tiers []*v1.Policy) error {
 
 func overlappingRule(a, b *v1.Policy) string {
 	for _, rule := range SetRules(&a.Spec.Rules) {
-		if !rule.IsSet(&b.Spec.Rules) {
-			continue
-		}
 		for _, kind := range Kinds() {
-			if rule.AppliesTo(kind) && AppliesToKind(a, kind) && AppliesToKind(b, kind) {
+			if rule.AppliesTo(kind) && AppliesToKind(a, kind) && AppliesToKind(b, kind) &&
+				rule.SetFor(&a.Spec.Rules, kind) && rule.SetFor(&b.Spec.Rules, kind) {
 				return rule.Name
 			}
 		}
@@ -167,7 +173,7 @@ func TierPositionErrors(c *v1.PolicyConfig, lookup func(string) *v1.Policy) []er
 }
 
 // PolicyType returns the value of v1.PolicyTypeLabel that matches the spec of a policy. current is
-// the label it has now: a shared tier keeps workspace-default, a policy of no kind keeps migrated.
+// the label it has now: a policy of no kind keeps migrated.
 func PolicyType(p *v1.Policy, current string) string {
 	switch {
 	case p.IsPrivilege():
@@ -175,9 +181,6 @@ func PolicyType(p *v1.Policy, current string) string {
 	case p.IsPersonal():
 		return v1.PolicyTypePersonal
 	case p.IsTier():
-		if current == v1.PolicyTypeWorkspaceDefault {
-			return current
-		}
 		return v1.PolicyTypeTier
 	case current == v1.PolicyTypeMigrated:
 		return current
@@ -207,26 +210,12 @@ func TierCluster(p *v1.Policy) string {
 	return p.GetLabels()[v1.PolicyTierClusterLabel]
 }
 
-// TierOfferedIn reports whether a shared tier is offered to a workspace: in the workspace's cluster,
-// and for the default tier of a workspace made by the migration, to that workspace alone.
+// TierOfferedIn reports whether a shared tier is offered to a workspace: every tier of the
+// workspace's cluster, and every tier that names no cluster.
 func TierOfferedIn(p *v1.Policy, ws *v1.Workspace) bool {
 	if !p.IsSharedTier() {
 		return false
 	}
-	if cluster := TierCluster(p); cluster != "" && cluster != ws.Spec.Cluster {
-		return false
-	}
-	return v1.GetLabel(p, v1.PolicyTypeLabel) != v1.PolicyTypeWorkspaceDefault ||
-		v1.GetLabel(p, v1.PolicyWorkspaceLabel) == ws.Name
-}
-
-// TierNameClash reports whether two shared tiers have the same name in overlapping clusters and set
-// the same rule for a workload kind. Policies of one name that set different rules or kinds are the
-// components of one tier, e.g. a resource ceiling and a timeout ceiling for training kinds.
-func TierNameClash(a, b *v1.Policy) bool {
-	if !a.IsSharedTier() || !b.IsSharedTier() || a.Name == b.Name || a.Spec.Tier.Name != b.Spec.Tier.Name {
-		return false
-	}
-	ca, cb := TierCluster(a), TierCluster(b)
-	return (ca == "" || cb == "" || ca == cb) && overlappingRule(a, b) != ""
+	cluster := TierCluster(p)
+	return cluster == "" || cluster == ws.Spec.Cluster
 }

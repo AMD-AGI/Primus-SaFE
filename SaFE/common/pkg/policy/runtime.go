@@ -21,7 +21,10 @@ import (
 // ceiling; the policy is then the one that lifts it, or nil when no policy sets a ceiling.
 func (e *Effective) MaxRuntime(user string, teams []string, kind string) (int, *Bound) {
 	allOf, oneOf := e.RuleBounds(user, teams, kind, RuleMaxRuntime)
-	value := func(b *Bound) int { return *b.Policy.Spec.Rules.MaxRuntime }
+	value := func(b *Bound) int {
+		v, _ := RuntimeOf(&b.Policy.Spec.Rules, kind)
+		return v
+	}
 	var shortest *Bound
 	for i := range allOf {
 		if v := value(&allOf[i]); v != v1.NoLimit && (shortest == nil || v < value(shortest)) {
@@ -45,6 +48,17 @@ func (e *Effective) MaxRuntime(user string, teams []string, kind string) (int, *
 		}
 	}
 	return value(best), best
+}
+
+// RuntimeOf returns the timeout ceiling a rule set gives a workload kind, the entry of the kind's
+// scope, and whether the rule set has that entry.
+func RuntimeOf(r *v1.PolicyRules, kind string) (int, bool) {
+	scope := ScopeOfKind(kind)
+	if r == nil || scope == "" {
+		return 0, false
+	}
+	seconds, ok := r.MaxRuntime[string(scope)]
+	return seconds, ok
 }
 
 // RuntimeMigrated reports whether the workspace's own config holds its timeout ceilings, so its

@@ -354,7 +354,7 @@ func WithRule(bounds []Bound, name, kind string) []Bound {
 	}
 	var kept []Bound
 	for _, b := range bounds {
-		if rule.IsSet(&b.Policy.Spec.Rules) {
+		if rule.SetFor(&b.Policy.Spec.Rules, kind) {
 			kept = append(kept, b)
 		}
 	}

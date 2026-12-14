@@ -34,7 +34,7 @@ func (e *Effective) RuleBounds(user string, teams []string, kind, rule string) (
 		alternatives = func(best *Bound) bool { return !best.Policy.Spec.Rules.LowUtilization.Disabled }
 	}
 	return tierOverride(matchedAllOf, matchedOneOf, func(*Bound) bool { return true },
-		func(a, b *Bound) bool { return moreGenerous(&a.Policy.Spec.Rules, &b.Policy.Spec.Rules, rule) }, alternatives)
+		func(a, b *Bound) bool { return moreGenerous(&a.Policy.Spec.Rules, &b.Policy.Spec.Rules, rule, kind) }, alternatives)
 }
 
 // tierOverride keeps, of the matched policies that set a value (has), those that decide it: in allOf
@@ -94,11 +94,13 @@ func tierOverride(matchedAllOf, matchedOneOf []Bound, has func(*Bound) bool,
 	return allOf, oneOf
 }
 
-// moreGenerous reports whether rule a lets more through than rule b.
-func moreGenerous(a, b *v1.PolicyRules, rule string) bool {
+// moreGenerous reports whether rule a lets more through than rule b for a workload kind.
+func moreGenerous(a, b *v1.PolicyRules, rule, kind string) bool {
 	switch rule {
 	case RuleMaxRuntime:
-		return compareNoLimit(*a.MaxRuntime == v1.NoLimit, *b.MaxRuntime == v1.NoLimit, *a.MaxRuntime > *b.MaxRuntime)
+		va, _ := RuntimeOf(a, kind)
+		vb, _ := RuntimeOf(b, kind)
+		return compareNoLimit(va == v1.NoLimit, vb == v1.NoLimit, va > vb)
 	case RuleIdleTime:
 		da, errA := time.ParseDuration(a.IdleTime)
 		db, errB := time.ParseDuration(b.IdleTime)

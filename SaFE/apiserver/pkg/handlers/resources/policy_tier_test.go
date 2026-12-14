@@ -160,11 +160,10 @@ func TestTierReferences(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, code, "a member manages no workspace")
 	require.NoError(t, f.cli.Create(ctx, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
 		Spec: v1.WorkspaceSpec{Cluster: "c1"}}))
-	for _, ws := range []string{"ws1", "ws2"} {
-		require.NoError(t, f.cli.Create(ctx, &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: ws + "-default",
-			Labels: map[string]string{v1.PolicyTypeLabel: v1.PolicyTypeWorkspaceDefault, v1.PolicyWorkspaceLabel: ws,
-				v1.PolicyTierClusterLabel: "c1"}},
-			Spec: v1.PolicySpec{Rules: v1.PolicyRules{IdleTime: "1h"}, Tier: &v1.PolicyTier{Name: ws + "-default"}}}))
+	for name, cluster := range map[string]string{"c1-idle1h": "c1", "c2-idle1h": "c2"} {
+		require.NoError(t, f.cli.Create(ctx, &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: name,
+			Labels: map[string]string{v1.PolicyTypeLabel: v1.PolicyTypeTier, v1.PolicyTierClusterLabel: cluster}},
+			Spec: v1.PolicySpec{Rules: v1.PolicyRules{IdleTime: "1h"}, Tier: &v1.PolicyTier{Name: name}}}))
 	}
 	u := &v1.User{}
 	require.NoError(t, f.cli.Get(ctx, client.ObjectKey{Name: userDefault}, u))
@@ -177,8 +176,7 @@ func TestTierReferences(t *testing.T) {
 	assert.Equal(t, "no-idle", items[0].Name)
 	items, code = list(userDefault, "type=tier")
 	require.Equal(t, http.StatusOK, code, "a manager lists the tiers to choose from")
-	assert.Equal(t, []string{"adv", "ws1-default"}, policyNames(items),
-		"not the tiers of other clusters nor the default tiers of other workspaces")
+	assert.Equal(t, []string{"adv", "c1-idle1h"}, policyNames(items), "not the tiers of other clusters")
 	_, code = list(userDefault, "type=privilege")
 	assert.Equal(t, http.StatusForbidden, code, "a manager lists only grantable privileges")
 	_, code = list(userDefault, "")

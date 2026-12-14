@@ -46,18 +46,93 @@ func PolicyName(parts ...string) string {
 	return name + suffix
 }
 
-// DefaultTierName returns the tier name of the default tier of a workspace.
-func DefaultTierName(workspace string) string {
-	return PolicyName(workspace, "default")
+// PersonalPolicyName returns the name of the personal policy of a user in a workspace that holds
+// the user's resource ceiling and timeouts.
+func PersonalPolicyName(workspace, user string) string {
+	return PolicyName(workspace, user)
 }
 
-// PersonalPolicyName returns the name of the personal policy of a user in a workspace; a runtime
-// scope names the policy holding the user's timeout ceiling of that scope.
-func PersonalPolicyName(workspace, user string, scope v1.WorkspaceScope) string {
-	if scope == "" {
-		return PolicyName(workspace, user)
+// TierName returns the name of the shared tier of a cluster that holds the rules: the cluster and
+// the content, e.g. crusoe-gpu8-rt6h-cicd12h, so tiers of the same content are one tier.
+func TierName(cluster string, r *v1.PolicyRules) string {
+	parts := []string{cluster}
+	if c := r.MaxResources; c != nil {
+		for _, f := range []struct{ name, value string }{{"gpu", c.GPU}, {"cpu", c.CPU}, {"mem", c.Memory}} {
+			if f.value != "" {
+				parts = append(parts, f.name+f.value)
+			}
+		}
 	}
-	return PolicyName(workspace, user, "rt", string(scope))
+	common, others := runtimeParts(r.MaxRuntime)
+	if common != "" {
+		parts = append(parts, "rt"+common)
+	}
+	for _, scope := range others {
+		parts = append(parts, strings.ToLower(scope)+formatSeconds(r.MaxRuntime[scope]))
+	}
+	return PolicyName(parts...)
+}
+
+// tierDisplayName describes the rules of a tier, e.g. "GPU 8 · runtime 6h, CICD 12h".
+func tierDisplayName(r *v1.PolicyRules) string {
+	var parts []string
+	if c := r.MaxResources; c != nil {
+		for _, f := range []struct{ name, value string }{{"GPU", c.GPU}, {"CPU", c.CPU}, {"Memory", c.Memory}} {
+			if f.value != "" {
+				parts = append(parts, f.name+" "+f.value)
+			}
+		}
+	}
+	common, others := runtimeParts(r.MaxRuntime)
+	var runtime []string
+	if common != "" {
+		runtime = append(runtime, "runtime "+common)
+	}
+	for _, scope := range others {
+		runtime = append(runtime, scope+" "+formatSeconds(r.MaxRuntime[scope]))
+	}
+	if len(runtime) > 0 {
+		parts = append(parts, strings.Join(runtime, ", "))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// runtimeParts splits timeouts by scope into the value most scopes share, "" when no value is
+// shared by two scopes or more, and the scopes with another value, sorted.
+func runtimeParts(m map[string]int) (string, []string) {
+	counts := map[int]int{}
+	for _, seconds := range m {
+		counts[seconds]++
+	}
+	common, best := 0, 1
+	for _, seconds := range slices.Sorted(maps.Keys(counts)) {
+		if counts[seconds] > best {
+			common, best = seconds, counts[seconds]
+		}
+	}
+	var others []string
+	for _, scope := range sortedKeys(m) {
+		if best == 1 || m[scope] != common {
+			others = append(others, scope)
+		}
+	}
+	if best == 1 {
+		return "", others
+	}
+	return formatSeconds(common), others
+}
+
+// formatSeconds writes a timeout in the largest whole unit, e.g. 6h, 90m; -1 is nolimit.
+func formatSeconds(seconds int) string {
+	switch {
+	case seconds == v1.NoLimit:
+		return "nolimit"
+	case seconds%3600 == 0:
+		return fmt.Sprintf("%dh", seconds/3600)
+	case seconds%60 == 0:
+		return fmt.Sprintf("%dm", seconds/60)
+	}
+	return fmt.Sprintf("%ds", seconds)
 }
 
 // QuotaPlan is what the Qos migration creates and updates.
@@ -82,55 +157,117 @@ func quotaCap(c *v1.ResourceCap) *v1.ResourceCap {
 	return out
 }
 
-// quotaRuntime returns the scopes of a timeout map that set a ceiling, sorted.
-func quotaRuntime(m map[string]int) []v1.WorkspaceScope {
-	var out []v1.WorkspaceScope
-	for _, scope := range scopes {
-		if m[string(scope)] > 0 && len(policy.KindsOfScope(scope)) > 0 {
-			out = append(out, scope)
+// quotaRules returns the rules of a tier from a resource ceiling and the Qos timeouts of the known
+// scopes that set a ceiling, nil when neither limits anything. A timeout outside the range of a
+// policy is kept, so the policy is refused and the workspace left to a person.
+func quotaRules(c *v1.ResourceCap, runtime map[string]int) *v1.PolicyRules {
+	r := &v1.PolicyRules{MaxResources: c}
+	for scope, seconds := range runtime {
+		if seconds <= 0 || len(policy.KindsOfScope(v1.WorkspaceScope(scope))) == 0 {
+			continue
+		}
+		if r.MaxRuntime == nil {
+			r.MaxRuntime = map[string]int{}
+		}
+		r.MaxRuntime[scope] = seconds
+	}
+	if r.MaxResources == nil && len(r.MaxRuntime) == 0 {
+		return nil
+	}
+	return r
+}
+
+// mergeCap returns the own ceiling with each dimension it leaves out taken from the workspace
+// ceiling, as qos.Resolve does.
+func mergeCap(own, ws *v1.ResourceCap) *v1.ResourceCap {
+	if own == nil {
+		return ws.DeepCopy()
+	}
+	out := own.DeepCopy()
+	if ws != nil {
+		for _, f := range []struct {
+			out *string
+			ws  string
+		}{{&out.CPU, ws.CPU}, {&out.Memory, ws.Memory}, {&out.GPU, ws.GPU}} {
+			if *f.out == "" {
+				*f.out = f.ws
+			}
 		}
 	}
 	return out
 }
 
-// tierPolicy returns a policy of a tier of a workspace.
-func tierPolicy(name string, ws *v1.Workspace, tier v1.PolicyTier, kinds []string, rules v1.PolicyRules) *v1.Policy {
+// mergeRuntime returns the workspace timeouts with each scope the own timeouts set taken from them,
+// as qos.Resolve does.
+func mergeRuntime(own, ws map[string]int) map[string]int {
+	out := map[string]int{}
+	for _, m := range []map[string]int{ws, own} {
+		for scope, seconds := range m {
+			if seconds > 0 {
+				out[scope] = seconds
+			}
+		}
+	}
+	return out
+}
+
+// sharedTier returns the shared tier of a cluster holding the rules, named by its content.
+func sharedTier(cluster string, rules v1.PolicyRules) *v1.Policy {
+	name := TierName(cluster, &rules)
 	p := &v1.Policy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1.PolicySpec{WorkloadKinds: slices.Clone(kinds), Rules: rules, Tier: &tier},
+		Spec:       v1.PolicySpec{Rules: rules, Tier: &v1.PolicyTier{Name: name}},
 	}
+	v1.SetLabel(p, v1.PolicyTypeLabel, v1.PolicyTypeTier)
+	v1.SetLabel(p, v1.PolicyTierNameLabel, name)
+	if cluster != "" {
+		v1.SetLabel(p, v1.PolicyTierClusterLabel, cluster)
+	}
+	v1.SetAnnotation(p, v1.PolicyDisplayNameAnnotation, tierDisplayName(&rules))
+	return p
+}
+
+// personalPolicy returns the personal policy of a user in a workspace based on a tier.
+func personalPolicy(ws *v1.Workspace, user, base string, rules v1.PolicyRules) *v1.Policy {
+	p := &v1.Policy{
+		ObjectMeta: metav1.ObjectMeta{Name: PersonalPolicyName(ws.Name, user)},
+		Spec:       v1.PolicySpec{Rules: rules, Tier: &v1.PolicyTier{Name: base, Personal: true}},
+	}
+	v1.SetLabel(p, v1.PolicyTypeLabel, v1.PolicyTypePersonal)
 	v1.SetLabel(p, v1.PolicyWorkspaceLabel, ws.Name)
-	v1.SetLabel(p, v1.PolicyTierNameLabel, tier.Name)
-	if tier.Personal {
-		v1.SetLabel(p, v1.PolicyTypeLabel, v1.PolicyTypePersonal)
-	} else {
-		v1.SetLabel(p, v1.PolicyTypeLabel, v1.PolicyTypeWorkspaceDefault)
-		if ws.Spec.Cluster != "" {
-			v1.SetLabel(p, v1.PolicyTierClusterLabel, ws.Spec.Cluster)
-		}
+	v1.SetLabel(p, v1.PolicyUserLabel, user)
+	if base != "" {
+		v1.SetLabel(p, v1.PolicyTierNameLabel, base)
 	}
 	return p
 }
 
-// quotaPolicies returns the policies holding the Qos of a workspace: the default tier from the
-// workspace ceilings, the personal policies of each user with own ceilings, and the team totals.
-// runtimeInPolicies tells that the timeout ceilings of the workspace already moved to policies, so
-// neither the workspace nor the users' Qos timeouts apply any more.
-func quotaPolicies(ws *v1.Workspace, q *v1.Qos, users []v1.User, runtimeInPolicies bool) (
-	defaults []*v1.Policy, personal map[string][]*v1.Policy, teams map[string]*v1.Policy) {
-	tier := v1.PolicyTier{Name: DefaultTierName(ws.Name)}
-	personal, teams = map[string][]*v1.Policy{}, map[string]*v1.Policy{}
+// quotaPolicies holds the Qos of one workspace as policies.
+type quotaPolicies struct {
+	// The shared tier of the workspace ceilings, bound at allOf.default; nil for none.
+	defaultTier *v1.Policy
+	// The shared tier of each user with own ceilings, bound at oneOf.users: the workspace ceilings
+	// with the user's own in their place. A user whose tier is the default tier is left out.
+	users map[string]*v1.Policy
+	// The personal policy of each user with own resource ceilings who is in a team with a total.
+	// The own ceilings of such a user are left out of the team totals, which only a personal policy
+	// keeps, see policy.Effective.MaxResources.
+	personal map[string]*v1.Policy
+	// The team totals, bound at allOf.teams.
+	teams map[string]*v1.Policy
+}
+
+// newQuotaPolicies returns the policies holding the Qos of a workspace. runtimeInPolicies tells that
+// the timeout ceilings of the workspace already moved to policies, so neither the workspace nor the
+// users' Qos timeouts apply any more.
+func newQuotaPolicies(ws *v1.Workspace, q *v1.Qos, users []v1.User, runtimeInPolicies bool) quotaPolicies {
+	out := quotaPolicies{users: map[string]*v1.Policy{}, personal: map[string]*v1.Policy{}, teams: map[string]*v1.Policy{}}
+	var wsCap *v1.ResourceCap
+	var wsRuntime map[string]int
 	if q != nil {
-		if c := quotaCap(q.Spec.MaxResources); c != nil {
-			defaults = append(defaults, tierPolicy(PolicyName(ws.Name, "default"), ws, tier, nil,
-				v1.PolicyRules{MaxResources: c}))
-		}
+		wsCap = quotaCap(q.Spec.MaxResources)
 		if !runtimeInPolicies {
-			for _, scope := range quotaRuntime(q.Spec.MaxRuntime) {
-				seconds := q.Spec.MaxRuntime[string(scope)]
-				defaults = append(defaults, tierPolicy(PolicyName(ws.Name, "default", "rt", string(scope)), ws, tier,
-					policy.KindsOfScope(scope), v1.PolicyRules{MaxRuntime: &seconds}))
-			}
+			wsRuntime = q.Spec.MaxRuntime
 		}
 		for _, team := range slices.Sorted(maps.Keys(q.Spec.Teams)) {
 			if c := quotaCap(q.Spec.Teams[team].MaxResources); c != nil {
@@ -139,11 +276,16 @@ func quotaPolicies(ws *v1.Workspace, q *v1.Qos, users []v1.User, runtimeInPolici
 					Spec:       v1.PolicySpec{Rules: v1.PolicyRules{TeamMaxResources: c}},
 				}
 				v1.SetLabel(p, v1.PolicyWorkspaceLabel, ws.Name)
-				teams[team] = p
+				out.teams[team] = p
 			}
 		}
 	}
-	own := v1.PolicyTier{Name: tier.Name, Personal: true}
+	base := ""
+	defaults := quotaRules(wsCap, wsRuntime)
+	if defaults != nil {
+		out.defaultTier = sharedTier(ws.Spec.Cluster, *defaults)
+		base = out.defaultTier.Spec.Tier.Name
+	}
 	for i := range users {
 		u := &users[i]
 		if u.Spec.Qos == nil {
@@ -153,51 +295,37 @@ func quotaPolicies(ws *v1.Workspace, q *v1.Qos, users []v1.User, runtimeInPolici
 		if !ok {
 			continue
 		}
-		var made []*v1.Policy
-		if c := quotaCap(scope.MaxResources); c != nil {
-			made = append(made, tierPolicy(PersonalPolicyName(ws.Name, u.Name, ""), ws, own, nil,
-				v1.PolicyRules{MaxResources: c}))
+		ownCap := quotaCap(scope.MaxResources)
+		var ownRuntime map[string]int
+		if !runtimeInPolicies {
+			ownRuntime = mergeRuntime(scope.MaxRuntime, nil)
 		}
-		for _, s := range quotaRuntime(scope.MaxRuntime) {
-			if runtimeInPolicies {
-				break
+		if ownCap == nil && len(ownRuntime) == 0 {
+			continue
+		}
+		if ownCap != nil && inTeamWithTotal(u, q) {
+			if r := quotaRules(ownCap, ownRuntime); r != nil {
+				out.personal[u.Name] = personalPolicy(ws, u.Name, base, *r)
 			}
-			seconds := scope.MaxRuntime[string(s)]
-			made = append(made, tierPolicy(PersonalPolicyName(ws.Name, u.Name, s), ws, own,
-				policy.KindsOfScope(s), v1.PolicyRules{MaxRuntime: &seconds}))
+			continue
 		}
-		for _, p := range made {
-			v1.SetLabel(p, v1.PolicyUserLabel, u.Name)
+		r := quotaRules(mergeCap(ownCap, wsCap), mergeRuntime(ownRuntime, wsRuntime))
+		if r == nil || (defaults != nil && equality.Semantic.DeepEqual(r, defaults)) {
+			continue
 		}
-		if len(made) > 0 {
-			personal[u.Name] = made
-		}
+		out.users[u.Name] = sharedTier(ws.Spec.Cluster, *r)
 	}
-	return defaults, personal, teams
+	return out
 }
 
-// retierRuntime returns, for the timeout policies an earlier migration bound in allOf.default of a
-// config, copies that belong to the default tier of the workspace. The originals may be shared
-// between workspaces, so they are left as they are and only unbound from this config.
-func retierRuntime(ws *v1.Workspace, cfg *v1.PolicyConfig, existing map[string]*v1.Policy) (replace map[string]*v1.Policy) {
-	replace = map[string]*v1.Policy{}
-	if cfg == nil || cfg.Spec.AllOf == nil {
-		return replace
+// inTeamWithTotal reports whether a user is in a team of the workspace Qos that has a total.
+func inTeamWithTotal(u *v1.User, q *v1.Qos) bool {
+	if q == nil {
+		return false
 	}
-	tier := v1.PolicyTier{Name: DefaultTierName(ws.Name)}
-	for _, name := range cfg.Spec.AllOf.Default {
-		p := existing[name]
-		if p == nil || p.IsTier() || !strings.HasPrefix(name, MigratedPolicyPrefix) || p.Spec.Rules.MaxRuntime == nil {
-			continue
-		}
-		if rules := policy.SetRules(&p.Spec.Rules); len(rules) != 1 {
-			continue
-		}
-		seconds := *p.Spec.Rules.MaxRuntime
-		replace[name] = tierPolicy(PolicyName(ws.Name, "default", strings.TrimPrefix(name, MigratedPolicyPrefix)), ws, tier,
-			p.Spec.WorkloadKinds, v1.PolicyRules{MaxRuntime: &seconds})
-	}
-	return replace
+	return slices.ContainsFunc(policy.TeamsOf(u), func(team string) bool {
+		return quotaCap(q.Spec.Teams[team].MaxResources) != nil
+	})
 }
 
 // quotaConflicts returns the bound policies a migration would combine with: tiers, and policies
@@ -238,6 +366,9 @@ func NewQuotaPlan(ctx context.Context, c client.Reader, now func() time.Time) (*
 	// leaves no policy behind.
 	var pending []*v1.Policy
 	add := func(r *Result, p *v1.Policy) {
+		if slices.Contains(r.Policies, p.Name) {
+			return
+		}
 		r.Policies = append(r.Policies, p.Name)
 		if errs := policy.ValidatePolicy(p, policy.ValidateOptions{PhaseB: true}); len(errs) > 0 && r.Error == "" {
 			msgs := make([]string, 0, len(errs))
@@ -269,12 +400,8 @@ func NewQuotaPlan(ctx context.Context, c client.Reader, now func() time.Time) (*
 			continue
 		}
 		runtimeInPolicies := cfg != nil && v1.GetAnnotation(cfg, v1.PolicyRuntimeMigratedAtAnnotation) != ""
-		defaults, personal, teams := quotaPolicies(ws, in.qos[ws.Name], in.users, runtimeInPolicies)
-		replace := map[string]*v1.Policy{}
-		if runtimeInPolicies {
-			replace = retierRuntime(ws, cfg, in.policies)
-		}
-		if len(defaults) == 0 && len(personal) == 0 && len(teams) == 0 && len(replace) == 0 {
+		made := newQuotaPolicies(ws, in.qos[ws.Name], in.users, runtimeInPolicies)
+		if made.defaultTier == nil && len(made.users) == 0 && len(made.personal) == 0 && len(made.teams) == 0 {
 			r.Action = "skip"
 			r.Notes = append(r.Notes, "no Qos ceilings")
 			continue
@@ -312,33 +439,31 @@ func NewQuotaPlan(ctx context.Context, c client.Reader, now func() time.Time) (*
 			}
 			r.Action = "create"
 		}
-		for _, old := range slices.Sorted(maps.Keys(replace)) {
-			p := replace[old]
-			add(r, p)
-			updated.Spec.AllOf.Default = slices.DeleteFunc(updated.Spec.AllOf.Default, func(n string) bool { return n == old })
-			AttachDefault(updated, p.Name)
-			r.Notes = append(r.Notes, fmt.Sprintf("%s replaced by %s in the default tier", old, p.Name))
-		}
-		for _, p := range defaults {
+		if p := made.defaultTier; p != nil {
 			add(r, p)
 			AttachDefault(updated, p.Name)
 		}
-		for _, user := range slices.Sorted(maps.Keys(personal)) {
+		bindUser := func(user string, p *v1.Policy) {
+			add(r, p)
 			if updated.Spec.OneOf == nil {
 				updated.Spec.OneOf = &v1.PolicyBindings{}
 			}
 			if updated.Spec.OneOf.Users == nil {
 				updated.Spec.OneOf.Users = map[string][]string{}
 			}
-			for _, p := range personal[user] {
-				add(r, p)
-				if !slices.Contains(updated.Spec.OneOf.Users[user], p.Name) {
-					updated.Spec.OneOf.Users[user] = append(updated.Spec.OneOf.Users[user], p.Name)
-				}
+			if !slices.Contains(updated.Spec.OneOf.Users[user], p.Name) {
+				updated.Spec.OneOf.Users[user] = append(updated.Spec.OneOf.Users[user], p.Name)
 			}
 		}
-		for _, team := range slices.Sorted(maps.Keys(teams)) {
-			p := teams[team]
+		for _, user := range slices.Sorted(maps.Keys(made.users)) {
+			bindUser(user, made.users[user])
+		}
+		for _, user := range slices.Sorted(maps.Keys(made.personal)) {
+			bindUser(user, made.personal[user])
+			r.Notes = append(r.Notes, fmt.Sprintf("user %s keeps a personal policy: own ceilings outside the team totals", user))
+		}
+		for _, team := range slices.Sorted(maps.Keys(made.teams)) {
+			p := made.teams[team]
 			add(r, p)
 			if updated.Spec.AllOf == nil {
 				updated.Spec.AllOf = &v1.PolicyBindings{}

@@ -55,6 +55,18 @@ func KindsOfScope(scope v1.WorkspaceScope) []string {
 	return kinds
 }
 
+// RuntimeScopes returns the workspace scopes a timeout ceiling may be keyed by, sorted.
+func RuntimeScopes() []string {
+	var scopes []string
+	for _, scope := range kindScopes {
+		if !slices.Contains(scopes, string(scope)) {
+			scopes = append(scopes, string(scope))
+		}
+	}
+	slices.Sort(scopes)
+	return scopes
+}
+
 // Kinds returns every workload kind a policy may name, sorted.
 func Kinds() []string {
 	kinds := make([]string, 0, len(kindScopes))

@@ -127,9 +127,12 @@ func (v *PolicyValidator) validate(ctx context.Context, p *v1.Policy) error {
 	return nil
 }
 
-// validateTier checks that a shared tier's name is not taken by another tier offered in the same
-// cluster, and that no position binding the tier holds another tier.
+// validateTier checks that no position binding the tier holds another tier. Tier names are not
+// checked for uniqueness; the administrators keep them apart.
 func (v *PolicyValidator) validateTier(ctx context.Context, p *v1.Policy, referrers []v1.PolicyConfig) ([]error, error) {
+	if len(referrers) == 0 {
+		return nil, nil
+	}
 	list := &v1.PolicyList{}
 	if err := liveReader(v.apiReader, v.Client).List(ctx, list); err != nil {
 		return nil, err
@@ -137,12 +140,7 @@ func (v *PolicyValidator) validateTier(ctx context.Context, p *v1.Policy, referr
 	policies := make(map[string]*v1.Policy, len(list.Items)+1)
 	var errs []error
 	for i := range list.Items {
-		other := &list.Items[i]
-		policies[other.Name] = other
-		if commonpolicy.TierNameClash(p, other) {
-			errs = append(errs, fmt.Errorf("spec.tier.name: %s is already the name of tier %s in the same cluster",
-				p.Spec.Tier.Name, other.Name))
-		}
+		policies[list.Items[i].Name] = &list.Items[i]
 	}
 	policies[p.Name] = p
 	lookup := func(name string) *v1.Policy { return policies[name] }

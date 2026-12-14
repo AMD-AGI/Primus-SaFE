@@ -215,6 +215,7 @@ func TestPolicyWebhooksReadLive(t *testing.T) {
 
 func idleTier(name, tier, cluster string) *v1.Policy {
 	p := idlePolicy(name, "1h")
+	p.Spec.WorkloadKinds = nil
 	p.Spec.Tier = &v1.PolicyTier{Name: tier}
 	if cluster != "" {
 		p.Labels = map[string]string{v1.PolicyTierClusterLabel: cluster}
@@ -222,8 +223,8 @@ func idleTier(name, tier, cluster string) *v1.Policy {
 	return p
 }
 
-// A tier name is unique among the tiers offered in a cluster, a position binds at most one tier, the labels
-// follow the spec, and only the platform writes a personal policy.
+// A tier is one policy for every kind, a position binds at most one tier, the labels follow the spec,
+// and only the platform writes a personal policy. Tier names are left to the administrators.
 func TestPolicyValidatorTiers(t *testing.T) {
 	bound := policyConfig(v1.PolicyTargetWorkspace, "ws",
 		&v1.PolicyBindings{Default: []string{"basic", "idle"}}, &v1.PolicyBindings{Default: []string{"idle"}})
@@ -231,16 +232,14 @@ func TestPolicyValidatorTiers(t *testing.T) {
 		WithObjects(idleTier("basic", "Basic", "c1"), idlePolicy("idle", "1h"), bound).Build()
 	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
 
-	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, idleTier("basic-c2", "Basic", "c2"), nil))
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, idleTier("basic-all", "Basic", ""), nil))
 	assert.Assert(t, resp.Allowed, resp.Result)
-	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, idleTier("basic-all", "Basic", ""), nil))
+	byKind := idleTier("basic-rt", "Basic", "c1")
+	byKind.Spec.WorkloadKinds = []string{common.PytorchJobKind}
+	byKind.Spec.Rules = v1.PolicyRules{MaxRuntime: map[string]int{string(v1.TrainScope): 7200}}
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, byKind, nil))
 	assert.Assert(t, !resp.Allowed)
-	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.tier.name: Basic is already the name of tier basic"))
-	runtime := 7200
-	component := idleTier("basic-rt", "Basic", "c1")
-	component.Spec.Rules = v1.PolicyRules{MaxRuntime: &runtime}
-	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, component, nil))
-	assert.Assert(t, resp.Allowed, "a component of the tier that sets another rule: %v", resp.Result)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.workloadKinds: a tier applies to every workload kind"))
 
 	// idle is bound at oneOf.default and next to the tier basic, so it cannot become a tier.
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, idleTier("idle", "Other", ""), idlePolicy("idle", "1h")))
@@ -254,8 +253,8 @@ func TestPolicyValidatorTiers(t *testing.T) {
 	assert.Assert(t, !resp.Allowed)
 	assert.Assert(t, strings.Contains(resp.Result.Message, "does not match the spec"))
 
-	personal := idlePolicy("ws-alice", "1h")
-	personal.Spec.Tier = &v1.PolicyTier{Name: "Basic", Personal: true}
+	personal := idleTier("ws-alice", "Basic", "")
+	personal.Spec.Tier.Personal = true
 	req := newRequest(t, admissionv1.Create, personal, nil)
 	req.UserInfo.Username = "kubernetes-admin"
 	resp = v.Handle(context.Background(), req)

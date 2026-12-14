@@ -101,9 +101,20 @@ func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
 			errs = append(errs, fmt.Errorf("spec.rules.idleTime: must be at least %s, or -1, got %s", MinIdleTime, r.IdleTime))
 		}
 	}
-	if r.MaxRuntime != nil && *r.MaxRuntime != v1.NoLimit && (*r.MaxRuntime < MinMaxRuntime || *r.MaxRuntime > MaxMaxRuntime) {
-		errs = append(errs, fmt.Errorf("spec.rules.maxRuntime: must be between %d and %d seconds, or -1, got %d",
-			MinMaxRuntime, MaxMaxRuntime, *r.MaxRuntime))
+	for _, scope := range sortedKeys(r.MaxRuntime) {
+		path, seconds := fmt.Sprintf("spec.rules.maxRuntime[%s]", scope), r.MaxRuntime[scope]
+		kinds := KindsOfScope(v1.WorkspaceScope(scope))
+		switch {
+		case len(kinds) == 0:
+			errs = append(errs, fmt.Errorf("%s: unknown workload scope %q, supported: [%s]",
+				path, scope, strings.Join(RuntimeScopes(), ", ")))
+		case len(spec.WorkloadKinds) > 0 && !slices.ContainsFunc(kinds, func(k string) bool { return slices.Contains(spec.WorkloadKinds, k) }):
+			errs = append(errs, fmt.Errorf("%s: none of the kinds of %s is in workloadKinds", path, scope))
+		}
+		if seconds != v1.NoLimit && (seconds < MinMaxRuntime || seconds > MaxMaxRuntime) {
+			errs = append(errs, fmt.Errorf("%s: must be between %d and %d seconds, or -1, got %d",
+				path, MinMaxRuntime, MaxMaxRuntime, seconds))
+		}
 	}
 	if r.WorkloadMaxNodes != nil && (*r.WorkloadMaxNodes < 1 || *r.WorkloadMaxNodes > MaxWorkloadMaxNodes) {
 		errs = append(errs, fmt.Errorf("spec.rules.workloadMaxNodes: must be between 1 and %d, got %d",

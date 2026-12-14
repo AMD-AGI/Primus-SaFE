@@ -2184,8 +2184,10 @@ func (in *PolicyRules) DeepCopyInto(out *PolicyRules) {
 	}
 	if in.MaxRuntime != nil {
 		in, out := &in.MaxRuntime, &out.MaxRuntime
-		*out = new(int)
-		**out = **in
+		*out = make(map[string]int, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
 	}
 	if in.WorkloadMaxNodes != nil {
 		in, out := &in.WorkloadMaxNodes, &out.WorkloadMaxNodes

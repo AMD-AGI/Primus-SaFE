@@ -37,9 +37,8 @@ func TestValidatePolicyAcceptsPhaseA(t *testing.T) {
 }
 
 func TestValidateMaxRuntimeSwitch(t *testing.T) {
-	threeDays, unlimited := 259200, v1.NoLimit
-	pt := testPolicy("pt-3d", []string{common.PytorchJobKind}, v1.PolicyRules{MaxRuntime: &threeDays})
-	inf := testPolicy("inf", nil, v1.PolicyRules{MaxRuntime: &unlimited})
+	pt := runtimePolicy("pt-3d", []string{common.PytorchJobKind}, 259200)
+	inf := runtimePolicy("inf", nil, v1.NoLimit)
 	opts := ValidateOptions{MaxRuntime: true}
 	assert.Empty(t, ValidatePolicy(pt, opts))
 	assert.Empty(t, ValidatePolicy(inf, opts))
@@ -57,7 +56,7 @@ func TestValidateMaxRuntimeSwitch(t *testing.T) {
 }
 
 func TestValidatePolicyRejects(t *testing.T) {
-	maxRuntime := 30
+	maxRuntime := map[string]int{string(v1.TrainScope): 30}
 	cases := []struct {
 		name   string
 		policy *v1.Policy
@@ -83,10 +82,15 @@ func TestValidatePolicyRejects(t *testing.T) {
 		{"short window", testPolicy("p", nil, v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
 			Mode: v1.LowUtilizationAverage, Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "1m"}}}}),
 			ValidateOptions{}, "window must be between 5m and 24h"},
-		{"runtime switched off", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{},
+		{"runtime switched off", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: maxRuntime}), ValidateOptions{},
 			"spec.rules.maxRuntime: not supported yet"},
-		{"runtime range", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: &maxRuntime}), ValidateOptions{MaxRuntime: true},
-			"spec.rules.maxRuntime: must be between 60 and 2592000"},
+		{"runtime range", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: maxRuntime}), ValidateOptions{MaxRuntime: true},
+			"spec.rules.maxRuntime[Train]: must be between 60 and 2592000"},
+		{"runtime unknown scope", testPolicy("p", nil, v1.PolicyRules{MaxRuntime: map[string]int{"Batch": 3600}}),
+			ValidateOptions{MaxRuntime: true}, `spec.rules.maxRuntime[Batch]: unknown workload scope "Batch"`},
+		{"runtime scope outside kinds", testPolicy("p", []string{common.PytorchJobKind},
+			v1.PolicyRules{MaxRuntime: map[string]int{string(v1.CICDScope): 3600}}), ValidateOptions{MaxRuntime: true},
+			"spec.rules.maxRuntime[CICD]: none of the kinds of CICD is in workloadKinds"},
 		{"resources with the runtime switch", testPolicy("p", nil, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8"}}),
 			ValidateOptions{MaxRuntime: true}, "spec.rules.maxResources: not supported yet"},
 		{"resources by kind", testPolicy("p", []string{common.PytorchJobKind},
@@ -100,6 +104,10 @@ func TestValidatePolicyRejects(t *testing.T) {
 			assert.Contains(t, errorText(ValidatePolicy(c.policy, c.opts)), c.want)
 		})
 	}
+}
+
+func ptrInt(v int) *int {
+	return &v
 }
 
 func TestValidateConfig(t *testing.T) {

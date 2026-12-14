@@ -197,8 +197,9 @@ func (s *memberPolicyState) inheritedTier(teams []string) string {
 	return s.tierName(allOf.Default)
 }
 
-// sharedTierPolicies returns the policies of a shared tier offered to the workspace, sorted.
-func (s *memberPolicyState) sharedTierPolicies(tier string) []string {
+// sharedTier returns the policy of the named shared tier offered to the workspace. Tier names are
+// kept apart by the administrators, so a name held by several such policies is refused.
+func (s *memberPolicyState) sharedTier(tier string) (string, error) {
 	var names []string
 	for name, p := range s.policies {
 		if p.IsSharedTier() && p.Spec.Tier.Name == tier && commonpolicy.TierOfferedIn(p, s.ws) {
@@ -206,7 +207,14 @@ func (s *memberPolicyState) sharedTierPolicies(tier string) []string {
 		}
 	}
 	slices.Sort(names)
-	return names
+	switch len(names) {
+	case 0:
+		return "", commonerrors.NewBadRequest(fmt.Sprintf("no tier %s is offered in cluster %s", tier, s.ws.Spec.Cluster))
+	case 1:
+		return names[0], nil
+	}
+	return "", commonerrors.NewBadRequest(fmt.Sprintf("tier %s is held by several policies (%s); rename all but one",
+		tier, strings.Join(names, ", ")))
 }
 
 // personalOf reads the personal values from a member's personal policies.
@@ -218,13 +226,13 @@ func (s *memberPolicyState) personalOf(names []string) *view.MemberPersonal {
 		if r.MaxResources != nil {
 			out.MaxResources = r.MaxResources.DeepCopy()
 		}
-		for _, scope := range personalScopes(p) {
-			if r.MaxRuntime != nil {
-				if out.MaxRuntime == nil {
-					out.MaxRuntime = map[string]int{}
-				}
-				out.MaxRuntime[string(scope)] = *r.MaxRuntime
+		for scope, seconds := range r.MaxRuntime {
+			if out.MaxRuntime == nil {
+				out.MaxRuntime = map[string]int{}
 			}
+			out.MaxRuntime[scope] = seconds
+		}
+		for _, scope := range personalScopes(p) {
 			if r.IdleTime != "" {
 				if out.IdleTime == nil {
 					out.IdleTime = map[string]string{}
@@ -423,11 +431,11 @@ func (h *Handler) putWorkspaceTiers(c *gin.Context) (interface{}, error) {
 		if tier = strings.TrimSpace(tier); tier == "" {
 			return kept, nil
 		}
-		policies := s.sharedTierPolicies(tier)
-		if len(policies) == 0 {
-			return nil, commonerrors.NewBadRequest(fmt.Sprintf("no tier %s is offered in cluster %s", tier, ws.Spec.Cluster))
+		name, err := s.sharedTier(tier)
+		if err != nil {
+			return nil, err
 		}
-		return append(policies, kept...), nil
+		return append([]string{name}, kept...), nil
 	}
 	if req.Default != nil {
 		if cfg.Spec.AllOf.Default, err = retier(cfg.Spec.AllOf.Default, *req.Default); err != nil {
@@ -617,9 +625,11 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 	if change.Tier != nil {
 		next.tier = nil
 		if tier := strings.TrimSpace(*change.Tier); tier != "" {
-			if next.tier = s.sharedTierPolicies(tier); len(next.tier) == 0 {
-				return nil, commonerrors.NewBadRequest(fmt.Sprintf("no tier %s is offered in cluster %s", tier, ws.Spec.Cluster))
+			name, err := s.sharedTier(tier)
+			if err != nil {
+				return nil, err
 			}
+			next.tier = []string{name}
 		}
 	}
 	if change.Privileges != nil {
@@ -645,9 +655,6 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 	base := s.tierName(next.tier)
 	if base == "" && s.config.Spec.AllOf != nil {
 		base = s.tierName(s.config.Spec.AllOf.Default)
-	}
-	if base == "" {
-		base = migrate.DefaultTierName(ws.Name)
 	}
 	desired := personalPolicies(ws, member, base, personal, counted)
 	next.personal = nil
@@ -849,8 +856,8 @@ func idleKinds(idle *commonpolicy.Rule, scope v1.WorkspaceScope) []string {
 }
 
 // personalPolicies returns the personal policies holding a member's personal values, as tier base:
-// one for the resource ceiling and one per scope for each timeout and idle time. counted marks them
-// with PolicyTeamCountedAnnotation.
+// one for the resource ceiling and the timeouts, and one per scope for each idle time. counted
+// marks them with PolicyTeamCountedAnnotation.
 func personalPolicies(ws *v1.Workspace, member, base string, personal *view.MemberPersonal, counted bool) []*v1.Policy {
 	if personal == nil {
 		return nil
@@ -869,15 +876,12 @@ func personalPolicies(ws *v1.Workspace, member, base string, personal *view.Memb
 		return p
 	}
 	var out []*v1.Policy
-	if personal.MaxResources != nil {
-		out = append(out, newPolicy(migrate.PersonalPolicyName(ws.Name, member, ""), nil,
-			v1.PolicyRules{MaxResources: personal.MaxResources.DeepCopy()}))
-	}
-	for _, scope := range memberScopes {
-		if seconds, ok := personal.MaxRuntime[string(scope)]; ok {
-			out = append(out, newPolicy(migrate.PersonalPolicyName(ws.Name, member, scope),
-				commonpolicy.KindsOfScope(scope), v1.PolicyRules{MaxRuntime: &seconds}))
+	if personal.MaxResources != nil || len(personal.MaxRuntime) > 0 {
+		rules := v1.PolicyRules{MaxResources: personal.MaxResources.DeepCopy()}
+		if len(personal.MaxRuntime) > 0 {
+			rules.MaxRuntime = maps.Clone(personal.MaxRuntime)
 		}
+		out = append(out, newPolicy(migrate.PersonalPolicyName(ws.Name, member), nil, rules))
 	}
 	idle := commonpolicy.RuleOf(commonpolicy.RuleIdleTime)
 	for _, scope := range memberScopes {
@@ -929,9 +933,10 @@ func (s *memberPolicyState) checkHardLimits(personal *view.MemberPersonal, teams
 		}
 		for _, scope := range memberScopes {
 			kinds := commonpolicy.KindsOfScope(scope)
-			if seconds, ok := personal.MaxRuntime[string(scope)]; ok && r.MaxRuntime != nil && *r.MaxRuntime != v1.NoLimit &&
-				appliesToAny(p, kinds) && (seconds == v1.NoLimit || seconds > *r.MaxRuntime) {
-				above(fmt.Sprintf("maxRuntime[%s]", scope), strconv.Itoa(seconds), strconv.Itoa(*r.MaxRuntime), p.Name)
+			seconds, ok := personal.MaxRuntime[string(scope)]
+			limit, limited := r.MaxRuntime[string(scope)]
+			if ok && limited && limit != v1.NoLimit && appliesToAny(p, kinds) && (seconds == v1.NoLimit || seconds > limit) {
+				above(fmt.Sprintf("maxRuntime[%s]", scope), strconv.Itoa(seconds), strconv.Itoa(limit), p.Name)
 			}
 			idle := idleKinds(commonpolicy.RuleOf(commonpolicy.RuleIdleTime), scope)
 			if value, ok := personal.IdleTime[string(scope)]; ok && r.IdleTime != "" && r.IdleTime != v1.NoLimitStr &&

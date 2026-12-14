@@ -94,7 +94,7 @@ func TestMaxResourcesPerDimension(t *testing.T) {
 // overrides it, per dimension, and the rest comes from that tier.
 func TestPersonalOverChosenTier(t *testing.T) {
 	adv := tierPolicy("adv", "Advanced", false, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16", CPU: "200"},
-		MaxRuntime: ptrInt(7200)})
+		MaxRuntime: runtimeMap(nil, 7200)})
 	e := effectiveOf(&v1.PolicyBindings{Default: []string{"basic"}},
 		&v1.PolicyBindings{Users: map[string][]string{"dan": {"adv", "ws-dan"}}},
 		tierPolicy("basic", "Basic", false, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8", CPU: "100"}}),
@@ -167,7 +167,7 @@ func stripBounds(t TeamTotal) TeamTotal {
 // oneOf.users replace the tiers of allOf, and a privilege still raises them.
 func TestRuleBoundsForOtherRules(t *testing.T) {
 	rt := func(name, tier string, personal bool, seconds int) *v1.Policy {
-		return tierPolicy(name, tier, personal, v1.PolicyRules{MaxRuntime: &seconds})
+		return tierPolicy(name, tier, personal, v1.PolicyRules{MaxRuntime: runtimeMap(nil, seconds)})
 	}
 	idle := func(name, tier, value string) *v1.Policy {
 		return tierPolicy(name, tier, false, v1.PolicyRules{IdleTime: value})
@@ -180,7 +180,7 @@ func TestRuleBoundsForOtherRules(t *testing.T) {
 		rt("basic-rt", "Basic", false, 86400), idle("basic-idle", "Basic", "1h"),
 		rt("adv-rt", "Advanced", false, 172800), idle("adv-idle", "Advanced", "4h"),
 		rt("ws-dan", "Basic", true, 3600),
-		privilegePolicy("long", v1.PolicyRules{MaxRuntime: &week}))
+		privilegePolicy("long", v1.PolicyRules{MaxRuntime: runtimeMap(nil, week)}))
 
 	kind := common.PytorchJobKind
 	seconds, b := e.MaxRuntime("alice", nil, kind)
@@ -201,35 +201,33 @@ func TestRuleBoundsForOtherRules(t *testing.T) {
 	assert.Equal(t, "1h", value)
 }
 
-// A tier may be split by kind, but its policies may not set the same rule for the same kind, and a
-// position takes one tier only.
-func TestTierSplitByKind(t *testing.T) {
-	gpu := gpuTier("adv", "Advanced", false, "16")
-	train := tierPolicy("adv-train", "Advanced", false, v1.PolicyRules{MaxRuntime: ptrInt(172800)})
-	train.Spec.WorkloadKinds = []string{common.PytorchJobKind}
-	trainAgain := tierPolicy("adv-train-2", "Advanced", false, v1.PolicyRules{MaxRuntime: ptrInt(3600)})
-	trainAgain.Spec.WorkloadKinds = []string{common.PytorchJobKind, common.DeploymentKind}
+// A tier is one policy: a position takes one shared tier, and a user's personal policies may sit
+// next to it as long as no two of them set the same rule for the same kind.
+func TestTierPosition(t *testing.T) {
+	adv := tierPolicy("adv", "Advanced", false, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16"},
+		MaxRuntime: map[string]int{string(v1.TrainScope): 172800}})
 	other := gpuTier("basic", "Basic", false, "8")
+	own := tierPolicy("ws-dan", "Advanced", true, v1.PolicyRules{MaxRuntime: map[string]int{string(v1.TrainScope): 3600}})
+	idle := tierPolicy("ws-dan-idle", "Advanced", true, v1.PolicyRules{IdleTime: "2h"})
+	idle.Spec.WorkloadKinds = []string{common.SandboxKind}
+	clash := tierPolicy("ws-dan-2", "Advanced", true, v1.PolicyRules{MaxRuntime: map[string]int{
+		string(v1.TrainScope): 7200, string(v1.InferScope): 7200}})
 	lookup := func(name string) *v1.Policy {
-		return map[string]*v1.Policy{"adv": gpu, "adv-train": train, "adv-train-2": trainAgain, "basic": other}[name]
+		return map[string]*v1.Policy{"adv": adv, "basic": other, "ws-dan": own, "ws-dan-idle": idle, "ws-dan-2": clash}[name]
 	}
 	opts := ValidateOptions{PhaseB: true}
-	ok := testConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{
-		Teams: map[string][]string{"t": {"adv", "adv-train"}},
-	}, nil)
+	ok := testConfig(v1.PolicyTargetWorkspace, "ws", nil, &v1.PolicyBindings{
+		Users: map[string][]string{"dan": {"adv", "ws-dan", "ws-dan-idle"}},
+	})
 	assert.Empty(t, ValidateConfig(ok, lookup, opts))
 
-	overlap := testConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{
-		Teams: map[string][]string{"t": {"adv-train", "adv-train-2"}},
-	}, nil)
-	assert.Contains(t, errorText(ValidateConfig(overlap, lookup, opts)), "adv-train and adv-train-2 of the same tier both set maxRuntime")
+	overlap := testConfig(v1.PolicyTargetWorkspace, "ws", nil, &v1.PolicyBindings{
+		Users: map[string][]string{"dan": {"ws-dan", "ws-dan-2"}},
+	})
+	assert.Contains(t, errorText(ValidateConfig(overlap, lookup, opts)), "personal policies ws-dan and ws-dan-2 both set maxRuntime")
 
 	two := testConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{Teams: map[string][]string{"t": {"adv", "basic"}}}, nil)
 	assert.Contains(t, errorText(ValidateConfig(two, lookup, opts)), "binds more than one tier (adv, basic)")
-}
-
-func ptrInt(v int) *int {
-	return &v
 }
 
 // OwnCeilings reads the Qos until workload.policy_quota_enable, then the policies alone with the teams

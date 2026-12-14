@@ -55,11 +55,10 @@ const (
 	PolicyTeamCountedAnnotation = "primus-safe.amd.com/team-counted"
 
 	// The values of PolicyTypeLabel.
-	PolicyTypeTier             = "tier"
-	PolicyTypePersonal         = "personal"
-	PolicyTypePrivilege        = "privilege"
-	PolicyTypeWorkspaceDefault = "workspace-default"
-	PolicyTypeMigrated         = "migrated"
+	PolicyTypeTier      = "tier"
+	PolicyTypePersonal  = "personal"
+	PolicyTypePrivilege = "privilege"
+	PolicyTypeMigrated  = "migrated"
 	// PolicyGrantableWorkspaceAdmin is the value of PolicyPrivilegeGrantableLabel on a privilege a
 	// workspace manager may grant to the members of the workspace.
 	PolicyGrantableWorkspaceAdmin = "workspace-admin"
@@ -85,9 +84,11 @@ type PolicyRules struct {
 	LowUtilization *LowUtilizationPolicy `json:"lowUtilization,omitempty"`
 	// Sandbox idle timeout as a duration of at least 1m, e.g. 2h. "-1" means no idle timeout.
 	IdleTime string `json:"idleTime,omitempty"`
-	// Timeout ceiling in seconds, 60 to 2592000. -1 always passes. Accepted once
-	// workload.policy_max_runtime_enable is on.
-	MaxRuntime *int `json:"maxRuntime,omitempty"`
+	// Timeout ceiling in seconds keyed by workspace scope (Authoring, CICD, Infer, Ray, Sandbox,
+	// Train), each 60 to 2592000 or -1 which always passes. A scope without an entry is not set.
+	// Accepted once workload.policy_max_runtime_enable is on.
+	// +kubebuilder:validation:MaxProperties=6
+	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
 	// Ceiling of the nodes one workload takes, at least 1. The nodes are counted by packing the
 	// workload's pods onto nodes of the workspace's node flavor.
 	WorkloadMaxNodes *int `json:"workloadMaxNodes,omitempty"`

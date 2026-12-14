@@ -28,11 +28,11 @@ func privilegePolicy(name string, rules v1.PolicyRules) *v1.Policy {
 
 // A tier sets only the rules of one person, a privilege only what it may relax, and not both kinds at once.
 func TestValidateKindSpec(t *testing.T) {
-	week, nodes := 604800, 2
+	week, nodes := runtimeMap(nil, 604800), 2
 	opts := ValidateOptions{MaxRuntime: true}
-	assert.Empty(t, ValidatePolicy(tierPolicy("basic", "Basic", false, v1.PolicyRules{MaxRuntime: &week}), opts))
-	assert.Empty(t, ValidatePolicy(tierPolicy("ws-alice", "", true, v1.PolicyRules{MaxRuntime: &week}), opts))
-	assert.Empty(t, ValidatePolicy(privilegePolicy("long", v1.PolicyRules{MaxRuntime: &week}), opts))
+	assert.Empty(t, ValidatePolicy(tierPolicy("basic", "Basic", false, v1.PolicyRules{MaxRuntime: week}), opts))
+	assert.Empty(t, ValidatePolicy(tierPolicy("ws-alice", "", true, v1.PolicyRules{MaxRuntime: week}), opts))
+	assert.Empty(t, ValidatePolicy(privilegePolicy("long", v1.PolicyRules{MaxRuntime: week}), opts))
 
 	cases := []struct {
 		name   string
@@ -50,6 +50,11 @@ func TestValidateKindSpec(t *testing.T) {
 			p.Spec.Privilege = &v1.PolicyPrivilege{Name: "x"}
 			return p
 		}(), "spec: tier and privilege are mutually exclusive"},
+		{"tier with kinds", func() *v1.Policy {
+			p := tierPolicy("t", "T", false, v1.PolicyRules{MaxRuntime: runtimeMap([]string{common.PytorchJobKind}, 3600)})
+			p.Spec.WorkloadKinds = []string{common.PytorchJobKind}
+			return p
+		}(), "spec.workloadKinds: a tier applies to every workload kind"},
 	}
 	for _, c := range cases {
 		assert.Contains(t, errorText(ValidatePolicy(c.policy, opts)), c.want, c.name)
@@ -101,12 +106,11 @@ func TestValidateKindPlacement(t *testing.T) {
 		nil, &v1.PolicyBindings{Users: map[string][]string{"alice": {"basic", "ws-alice"}}}), lookup))
 }
 
-// The type label follows the spec; tier names clash within the same cluster or with a tier of every cluster,
-// unless the policies are components of one tier that set different rules or kinds.
+// The type label follows the spec, and a shared tier is offered in its cluster.
 func TestPolicyTypeAndLabels(t *testing.T) {
 	basic := tierPolicy("basic", "Basic", false, v1.PolicyRules{IdleTime: "1h"})
 	assert.Equal(t, v1.PolicyTypeTier, PolicyType(basic, ""))
-	assert.Equal(t, v1.PolicyTypeWorkspaceDefault, PolicyType(basic, v1.PolicyTypeWorkspaceDefault))
+	assert.Equal(t, v1.PolicyTypeTier, PolicyType(basic, v1.PolicyTypeMigrated))
 	assert.Equal(t, v1.PolicyTypePersonal, PolicyType(tierPolicy("x", "", true, v1.PolicyRules{}), v1.PolicyTypeTier))
 	assert.Equal(t, v1.PolicyTypePrivilege, PolicyType(privilegePolicy("p", v1.PolicyRules{}), ""))
 	plain := testPolicy("plain", nil, v1.PolicyRules{IdleTime: "1h"})
@@ -120,19 +124,10 @@ func TestPolicyTypeAndLabels(t *testing.T) {
 	plain.Labels = map[string]string{v1.PolicyPrivilegeGrantableLabel: v1.PolicyGrantableWorkspaceAdmin}
 	assert.Len(t, LabelErrors(plain), 1)
 
-	other := tierPolicy("basic-2", "Basic", false, v1.PolicyRules{IdleTime: "1h"})
-	assert.True(t, TierNameClash(basic, other))
+	c1, c2 := testWorkspace("ws", "c1"), testWorkspace("ws2", "c2")
+	assert.True(t, TierOfferedIn(basic, c1))
 	basic.Labels[v1.PolicyTierClusterLabel] = "c1"
-	other.Labels = map[string]string{v1.PolicyTierClusterLabel: "c2"}
-	assert.False(t, TierNameClash(basic, other))
-	other.Labels[v1.PolicyTierClusterLabel] = "c1"
-	assert.True(t, TierNameClash(basic, other))
-	assert.False(t, TierNameClash(basic, tierPolicy("ws-alice", "Basic", true, v1.PolicyRules{})))
-	runtime := 3600
-	assert.False(t, TierNameClash(basic, tierPolicy("basic-rt", "Basic", false, v1.PolicyRules{MaxRuntime: &runtime})))
-	sandbox := tierPolicy("basic-idle", "Basic", false, v1.PolicyRules{IdleTime: "2h"})
-	sandbox.Spec.WorkloadKinds = []string{common.SandboxKind}
-	assert.True(t, TierNameClash(basic, sandbox))
-	basic.Spec.WorkloadKinds = []string{common.PytorchJobKind}
-	assert.False(t, TierNameClash(basic, sandbox))
+	assert.True(t, TierOfferedIn(basic, c1))
+	assert.False(t, TierOfferedIn(basic, c2))
+	assert.False(t, TierOfferedIn(tierPolicy("ws-alice", "Basic", true, v1.PolicyRules{}), c1))
 }
