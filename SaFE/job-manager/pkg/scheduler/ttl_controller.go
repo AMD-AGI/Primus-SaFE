@@ -12,8 +12,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
@@ -26,6 +29,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
@@ -43,6 +47,12 @@ const (
 	// long-running Deployment; its worker groups are numbered from 1.
 	torchFTLighthouseGroupId = "0"
 )
+
+// pyTorchJobGVK is the data-plane object whose pod templates state the timeout and can be
+// changed after the object is created.
+var pyTorchJobGVK = schema.GroupVersionKind{
+	Group: "kubeflow.org", Version: common.DefaultVersion, Kind: common.PytorchJobKind,
+}
 
 type WorkloadTTLController struct {
 	client.Client
@@ -191,9 +201,10 @@ func timeoutPodsWorkload(workload *v1.Workload) *v1.Workload {
 }
 
 // syncPodTimeouts rewrites WorkloadTimeoutSecondsAnnotation on the running pods of a
-// workload that runs to completion, so it states the workload's current timeout; the
-// annotation is removed when the workload has none. It reports whether the pass
-// completed; a failure is logged and does not block the timeout.
+// workload that runs to completion, and in the pod templates of its PyTorchJobs, so
+// they state the workload's current timeout; the annotation is removed when the
+// workload has none. It reports whether the pass completed; a failure is logged and
+// does not block the timeout.
 func (r *WorkloadTTLController) syncPodTimeouts(ctx context.Context, workload *v1.Workload) bool {
 	rendered := timeoutPodsWorkload(workload)
 	if r.clusterClientSets == nil || workload.Status.StartTime == nil || !commonworkload.RunsToCompletion(rendered) {
@@ -208,6 +219,9 @@ func (r *WorkloadTTLController) syncPodTimeouts(ctx context.Context, workload *v
 	}
 	ctx, cancel := context.WithTimeout(ctx, podTimeoutSyncTimeout)
 	defer cancel()
+	desired, declared := commonworkload.DeclaredTimeoutSeconds(rendered)
+	// The templates come first, so a pod created during the pass states the current timeout.
+	done := r.syncTemplateTimeouts(ctx, clientSets.ClientFactory(), workload, desired, declared)
 	clientSet := clientSets.ClientFactory().ClientSet()
 	pods, err := clientSet.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.SelectorFromSet(labels.Set{v1.WorkloadIdLabel: workload.Name}).String(),
@@ -216,8 +230,6 @@ func (r *WorkloadTTLController) syncPodTimeouts(ctx context.Context, workload *v
 		klog.ErrorS(err, "failed to list pods to update the timeout", "workload", workload.Name)
 		return false
 	}
-	desired, declared := commonworkload.DeclaredTimeoutSeconds(rendered)
-	done := true
 	for i := range pods.Items {
 		if !r.syncPodTimeout(ctx, clientSet, workload, &pods.Items[i], desired, declared) {
 			done = false
@@ -243,15 +255,8 @@ func (r *WorkloadTTLController) syncPodTimeout(ctx context.Context, clientSet ku
 		return true
 	}
 	current, has := pod.Annotations[v1.WorkloadTimeoutSecondsAnnotation]
-	var value any
-	switch {
-	case declared && has && current == strconv.FormatInt(desired, 10):
-		return true
-	case declared:
-		value = strconv.FormatInt(desired, 10)
-	case has:
-		value = nil
-	default:
+	value, changed := timeoutAnnotationValue(current, has, desired, declared)
+	if !changed {
 		return true
 	}
 	patch := map[string]any{"metadata": map[string]any{
@@ -267,4 +272,80 @@ func (r *WorkloadTTLController) syncPodTimeout(ctx context.Context, clientSet ku
 	}
 	klog.InfoS("updated a pod timeout", "workload", workload.Name, "pod", pod.Name, "timeout", value)
 	return true
+}
+
+// timeoutAnnotationValue returns the value WorkloadTimeoutSecondsAnnotation takes in a merge
+// patch, nil to remove it, and whether it differs from the current one.
+func timeoutAnnotationValue(current string, has bool, desired int64, declared bool) (any, bool) {
+	switch {
+	case declared && has && current == strconv.FormatInt(desired, 10):
+		return nil, false
+	case declared:
+		return strconv.FormatInt(desired, 10), true
+	case has:
+		return nil, true
+	}
+	return nil, false
+}
+
+// syncTemplateTimeouts rewrites WorkloadTimeoutSecondsAnnotation in the pod templates of the
+// workload's PyTorchJobs, so a pod created later states the workload's current timeout. A
+// PyTorchJob of a previous workload with the same id is left. It reports whether the pass
+// completed.
+func (r *WorkloadTTLController) syncTemplateTimeouts(ctx context.Context, factory *commonclient.ClientFactory,
+	workload *v1.Workload, desired int64, declared bool) bool {
+	selector := labels.SelectorFromSet(labels.Set{v1.WorkloadIdLabel: workload.Name}).String()
+	jobs, err := jobutils.ListObject(ctx, factory, selector, workload.Spec.Workspace, pyTorchJobGVK)
+	if meta.IsNoMatchError(err) {
+		return true
+	}
+	if err != nil {
+		klog.ErrorS(err, "failed to list PyTorchJobs to update the timeout", "workload", workload.Name)
+		return false
+	}
+	done := true
+	for i := range jobs {
+		job := &jobs[i]
+		if syncer.IsStaleWorkloadGeneration(workload, job.GetLabels()[v1.WorkloadUidLabel]) {
+			continue
+		}
+		patch := templateTimeoutPatch(job, desired, declared)
+		if patch == nil {
+			continue
+		}
+		job.SetGroupVersionKind(pyTorchJobGVK)
+		err = jobutils.PatchObject(ctx, factory, job, jsonutils.MarshalSilently(patch))
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			klog.ErrorS(err, "failed to update a pod template timeout", "workload", workload.Name, "job", job.GetName())
+			done = false
+			continue
+		}
+		klog.InfoS("updated a pod template timeout", "workload", workload.Name, "job", job.GetName())
+	}
+	return done
+}
+
+// templateTimeoutPatch builds the merge patch that sets WorkloadTimeoutSecondsAnnotation in each
+// pod template of a PyTorchJob to desired, or removes it when the workload declares no timeout.
+// It returns nil when every template already states it.
+func templateTimeoutPatch(job *unstructured.Unstructured, desired int64, declared bool) map[string]any {
+	replicaSpecs, _, _ := unstructured.NestedMap(job.Object, "spec", "pytorchReplicaSpecs")
+	patched := map[string]any{}
+	for replicaType := range replicaSpecs {
+		current, has, _ := unstructured.NestedString(job.Object, "spec", "pytorchReplicaSpecs", replicaType,
+			"template", "metadata", "annotations", v1.WorkloadTimeoutSecondsAnnotation)
+		value, changed := timeoutAnnotationValue(current, has, desired, declared)
+		if !changed {
+			continue
+		}
+		patched[replicaType] = map[string]any{"template": map[string]any{"metadata": map[string]any{
+			"annotations": map[string]any{v1.WorkloadTimeoutSecondsAnnotation: value}}}}
+	}
+	if len(patched) == 0 {
+		return nil
+	}
+	return map[string]any{"spec": map[string]any{"pytorchReplicaSpecs": patched}}
 }

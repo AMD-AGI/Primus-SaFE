@@ -7,14 +7,27 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"gotest.tools/assert"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -186,6 +199,7 @@ func timeoutPod(name, timeout string) *corev1.Pod {
 
 func timeoutWorkload(kind string, timeout int) *v1.Workload {
 	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "job-1"}}
+	w.Spec.Workspace = "ns"
 	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: "v1", Kind: kind}
 	w.Spec.Timeout = intPtr(timeout)
 	w.Status.StartTime = &metav1.Time{Time: time.Now().Add(-time.Minute)}
@@ -195,16 +209,130 @@ func timeoutWorkload(kind string, timeout int) *v1.Workload {
 
 func timeoutController(t *testing.T, pods ...*corev1.Pod) (*WorkloadTTLController, *k8sfake.Clientset) {
 	t.Helper()
+	r, cs, _ := timeoutControllerWithJobs(t, true, nil, pods...)
+	return r, cs
+}
+
+// timeoutJob is a PyTorchJob of workload job-1 whose Master and Worker pod templates carry the
+// timeout annotation set at create.
+func timeoutJob(name, timeout string) *unstructured.Unstructured {
+	template := func() map[string]interface{} {
+		metadata := map[string]interface{}{}
+		if timeout != "" {
+			metadata["annotations"] = map[string]interface{}{v1.WorkloadTimeoutSecondsAnnotation: timeout}
+		}
+		return map[string]interface{}{"template": map[string]interface{}{"metadata": metadata}}
+	}
+	job := &unstructured.Unstructured{Object: map[string]interface{}{
+		"spec": map[string]interface{}{"pytorchReplicaSpecs": map[string]interface{}{
+			"Master": template(), "Worker": template(),
+		}},
+	}}
+	job.SetGroupVersionKind(pyTorchJobGVK)
+	job.SetName(name)
+	job.SetNamespace("ns")
+	job.SetLabels(map[string]string{v1.WorkloadIdLabel: "job-1"})
+	return job
+}
+
+// mergeInto applies a JSON merge patch to dst.
+func mergeInto(dst, patch map[string]interface{}) {
+	for k, v := range patch {
+		child, isMap := v.(map[string]interface{})
+		switch {
+		case v == nil:
+			delete(dst, k)
+		case isMap:
+			current, ok := dst[k].(map[string]interface{})
+			if !ok {
+				current = map[string]interface{}{}
+				dst[k] = current
+			}
+			mergeInto(current, child)
+		default:
+			dst[k] = v
+		}
+	}
+}
+
+// timeoutControllerWithJobs is a controller whose data plane holds the pods and the PyTorchJobs.
+// Without served, the data plane has no PyTorchJob kind. The returned func reads a job's timeout
+// annotation in the pod template of a replica type.
+func timeoutControllerWithJobs(t *testing.T, served bool, jobs []*unstructured.Unstructured,
+	pods ...*corev1.Pod) (*WorkloadTTLController, *k8sfake.Clientset, func(name, replicaType string) (string, bool)) {
+	t.Helper()
 	objects := make([]runtime.Object, len(pods))
 	for i := range pods {
 		objects[i] = pods[i]
 	}
 	cs := k8sfake.NewSimpleClientset(objects...)
+
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == http.MethodGet {
+			selector, err := labels.Parse(req.URL.Query().Get("labelSelector"))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			list := &unstructured.UnstructuredList{}
+			list.SetGroupVersionKind(pyTorchJobGVK.GroupVersion().WithKind("PyTorchJobList"))
+			for _, job := range jobs {
+				if selector.Matches(labels.Set(job.GetLabels())) {
+					list.Items = append(list.Items, *job)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(list)
+			return
+		}
+		name := req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:]
+		for _, job := range jobs {
+			if job.GetName() != name {
+				continue
+			}
+			patch := map[string]interface{}{}
+			if err := json.NewDecoder(req.Body).Decode(&patch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mergeInto(job.Object, patch)
+			_ = json.NewEncoder(w).Encode(job)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(apierrors.NewNotFound(schema.GroupResource{Resource: "pytorchjobs"}, name).ErrStatus)
+	}))
+	t.Cleanup(server.Close)
+	dynamicClient, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	assert.NilError(t, err)
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{pyTorchJobGVK.GroupVersion()})
+	if served {
+		mapper.Add(pyTorchJobGVK, meta.RESTScopeNamespace)
+	}
+	factory := commonclient.NewClientFactoryForTestWithInformer("c1", cs)
+	factory.AttachDynamicClientForTest(dynamicClient)
+	factory.AttachMapperForTest(mapper)
 	sets := &syncer.ClusterClientSets{}
-	sets.SetClientFactory(commonclient.NewClientFactoryWithOnlyClient(context.Background(), "c1", cs))
+	sets.SetClientFactory(factory)
 	mgr := commonutils.NewObjectManager()
 	assert.NilError(t, mgr.Add("c1", sets))
-	return &WorkloadTTLController{clusterClientSets: mgr}, cs
+
+	templateTimeout := func(name, replicaType string) (string, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, job := range jobs {
+			if job.GetName() == name {
+				v, found, _ := unstructured.NestedString(job.Object, "spec", "pytorchReplicaSpecs", replicaType,
+					"template", "metadata", "annotations", v1.WorkloadTimeoutSecondsAnnotation)
+				return v, found
+			}
+		}
+		return "", false
+	}
+	return &WorkloadTTLController{clusterClientSets: mgr}, cs, templateTimeout
 }
 
 func podTimeout(t *testing.T, cs *k8sfake.Clientset, name string) (string, bool) {
@@ -341,4 +469,51 @@ func TestTTLHandleTimedOutSkipsTheSync(t *testing.T) {
 	_, err := r.handle(context.Background(), w)
 	assert.NilError(t, err)
 	assert.Equal(t, len(cs.Actions()), 0)
+}
+
+// A changed timeout is written to the pod templates of the workload's PyTorchJobs, so a pod created
+// later states it; a removed timeout is removed. A PyTorchJob of a previous workload with the same
+// id, and one of another workload, are left.
+func TestSyncPodTimeoutsRewritesThePodTemplates(t *testing.T) {
+	stale := timeoutJob("stale", "2400")
+	stale.SetLabels(map[string]string{v1.WorkloadIdLabel: "job-1", v1.WorkloadUidLabel: "old-uid"})
+	other := timeoutJob("other", "2400")
+	other.SetLabels(map[string]string{v1.WorkloadIdLabel: "job-2"})
+	jobs := []*unstructured.Unstructured{timeoutJob("job-1", "2400"), timeoutJob("bare", ""), stale, other}
+	r, _, templateTimeout := timeoutControllerWithJobs(t, true, jobs)
+
+	sync := func(timeout int) {
+		w := timeoutWorkload(common.PytorchJobKind, timeout)
+		w.UID = "new-uid"
+		assert.Equal(t, r.syncPodTimeouts(context.Background(), w), true)
+	}
+	for _, timeout := range []string{"224", "7200"} {
+		seconds, err := strconv.Atoi(timeout)
+		assert.NilError(t, err)
+		sync(seconds)
+		for _, name := range []string{"job-1", "bare"} {
+			for _, replicaType := range []string{"Master", "Worker"} {
+				v, _ := templateTimeout(name, replicaType)
+				assert.Equal(t, v, timeout, name+" "+replicaType)
+			}
+		}
+		for _, name := range []string{"stale", "other"} {
+			v, _ := templateTimeout(name, "Master")
+			assert.Equal(t, v, "2400", name)
+		}
+	}
+
+	sync(0)
+	for _, name := range []string{"job-1", "bare"} {
+		_, found := templateTimeout(name, "Worker")
+		assert.Equal(t, found, false, name)
+	}
+}
+
+// A data plane without the PyTorchJob kind has no pod template to rewrite, and the pass completes.
+func TestSyncPodTimeoutsWithoutThePyTorchJobKind(t *testing.T) {
+	r, cs, _ := timeoutControllerWithJobs(t, false, nil, timeoutPod("master-0", "2400"))
+	assert.Equal(t, r.syncPodTimeouts(context.Background(), timeoutWorkload(common.JobKind, 224)), true)
+	v, _ := podTimeout(t, cs, "master-0")
+	assert.Equal(t, v, "224")
 }
