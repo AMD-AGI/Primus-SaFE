@@ -112,6 +112,8 @@ export interface LabelSelector {
 
 export interface SuiteServiceSpec {
   name: string
+  /** Namespace of the service's release: its own, or the suite's when it names none. */
+  namespace: string
   chart: { url: string; version: string }
   dependsOn?: string[]
   enabled: boolean
@@ -124,6 +126,7 @@ export type SuiteServiceFailure =
   | 'HelmFailed'
   | 'Timeout'
   | 'InvalidValues'
+  | 'NamespaceMoved'
 
 export interface SuiteServiceStatus {
   name: string

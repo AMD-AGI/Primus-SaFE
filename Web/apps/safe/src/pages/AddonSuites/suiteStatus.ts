@@ -266,6 +266,11 @@ const FAILURE_VIEW: Record<SuiteServiceFailure, FailureView> = {
     label: 'Invalid values',
     recovery: "The suite's values for this service do not render; the suite has to be changed.",
   },
+  NamespaceMoved: {
+    label: 'Namespace moved',
+    recovery:
+      "The service's release still runs in its old namespace. An administrator sets the namespace back, or removes the service and adds it again once its Addon is gone.",
+  },
 }
 
 export const failureView = (reason?: string): FailureView | undefined =>
