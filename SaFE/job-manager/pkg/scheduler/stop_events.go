@@ -120,7 +120,7 @@ func quoteEventField(value string) string {
 
 // markSandboxKilled adds the AdminStopped condition to a sandbox that is deleted with the manual stop reason and
 // has no such condition. A conflict is returned so that the deletion is retried; any other failure is logged and
-// does not block the deletion.
+// does not block the deletion, and the condition is kept on the given workload.
 func (r *SchedulerReconciler) markSandboxKilled(ctx context.Context, workload *v1.Workload) error {
 	if !commonworkload.IsSandBox(workload) ||
 		v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation) != string(jobutils.StopReasonManual) ||
@@ -140,6 +140,7 @@ func (r *SchedulerReconciler) markSandboxKilled(ctx context.Context, workload *v
 	}
 	if err != nil {
 		klog.ErrorS(err, "failed to record the kill of the sandbox", "workload", workload.Name)
+		workload.Status.Conditions = conditions
 	}
 	return nil
 }

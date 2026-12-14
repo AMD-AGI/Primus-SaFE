@@ -431,3 +431,26 @@ func TestMarkSandboxKilledReturnsConflict(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, apierrors.IsConflict(err))
 }
+
+// A write that fails for another reason does not block the deletion, and the stop events still carry the
+// condition's message.
+func TestMarkSandboxKilledKeepsMessageWhenWriteFails(t *testing.T) {
+	workload, r, clientSet, sets := killedSandboxFixture(t, common.SandboxKind, "manual")
+	failures := 1
+	r.Client = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(workload).
+		WithStatusSubresource(&v1.Workload{}).WithInterceptorFuncs(failStatusPatches(&failures)).Build()
+
+	require.NoError(t, r.markSandboxKilled(context.Background(), workload))
+	require.Zero(t, failures)
+	stored := &v1.Workload{}
+	require.NoError(t, r.Get(context.Background(), ctrlclient.ObjectKey{Name: workload.Name}, stored))
+	require.Nil(t, meta.FindStatusCondition(stored.Status.Conditions, string(v1.AdminStopped)))
+
+	r.recordStopEvents(context.Background(), sets, workload)
+	events := listStopEvents(t, clientSet)
+	require.Len(t, events, 2)
+	for _, e := range events {
+		require.Equal(t,
+			"workload=w1 stopReason=manual actor=user:9f2c41d07ab3: the sandbox is killed by its user", e.Message)
+	}
+}
