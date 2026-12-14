@@ -221,10 +221,6 @@ func initializeObject(obj *unstructured.Unstructured,
 	if err = modifyHostAliases(obj, workload, path); err != nil {
 		return fmt.Errorf("failed to modify host aliases: %v", err.Error())
 	}
-	path = podSpecPath(workload, resourceSpec, "activeDeadlineSeconds")
-	if err = modifyActiveDeadline(obj, workload, path); err != nil {
-		return fmt.Errorf("failed to modify activeDeadlineSeconds: %v", err.Error())
-	}
 	if isExternalWorkload(workload) {
 		// External tasks normally need no execution-cluster credential. Infera's
 		// kubernetes discovery is the exception: workers patch their Pod annotation and
@@ -1168,75 +1164,6 @@ func modifyHostAliases(obj *unstructured.Unstructured, workload *v1.Workload, pa
 	return jobutils.SetNestedField(obj.Object, aliases, path)
 }
 
-// runsToCompletion reports whether the pods a workload of this kind renders
-// are meant to finish. Only those carry the workload timeout as a pod
-// activeDeadlineSeconds.
-//
-// Excluded on purpose:
-//   - Deployment, StatefulSet, GithubRunner (a StatefulSet): the API server
-//     refuses activeDeadlineSeconds in their pod templates, and their pods are
-//     long-running services that the controller would only recreate.
-//   - DynamoDeployment, InferaDeployment, MonarchMesh: serving pods owned by an
-//     operator; a pod deadline would kill a replica that is meant to stay up.
-//   - AutoscalingRunnerSet, EphemeralRunner: the runner controller owns the pod
-//     lifecycle.
-//   - RayJob: KubeRay recreates head and worker pods that fail, and RayJob has
-//     its own spec.activeDeadlineSeconds.
-func runsToCompletion(workload *v1.Workload) bool {
-	switch workload.SpecKind() {
-	case common.AuthoringKind, common.PytorchJobKind, common.UnifiedJobKind, common.TorchFTKind,
-		common.JobKind, common.MonarchClient, common.SandboxKind:
-		return true
-	}
-	return false
-}
-
-// modifyActiveDeadline declares the workload timeout on the pod spec as
-// activeDeadlineSeconds, so the pod states how long it needs to run and
-// anything scheduling it can account for that.
-//
-// The value is the workload timeout as written, on every dispatch including
-// failover: the workload timeout itself is fixed and counted from the first
-// start, so a redispatched pod never runs past it; the pod value is an upper
-// bound, never shorter than the time left. A smaller value already present in
-// the template is kept, because the pod cannot run longer than either.
-// For a batch Job this is the pod template field, not Job.spec.activeDeadlineSeconds:
-// only the pod field is visible on the pod.
-func modifyActiveDeadline(obj *unstructured.Unstructured, workload *v1.Workload, path []string) error {
-	if !runsToCompletion(workload) {
-		return nil
-	}
-	timeout := int64(workload.GetTimeout())
-	if timeout <= 0 {
-		return nil
-	}
-	if existing, found, _ := jobutils.NestedField(obj.Object, path); found {
-		if v, ok := toPositiveInt64(existing); ok && v <= timeout {
-			return nil
-		}
-	}
-	return jobutils.SetNestedField(obj.Object, timeout, path)
-}
-
-// toPositiveInt64 converts a number decoded from a template into int64,
-// reporting false for non-numbers and values that are not positive.
-func toPositiveInt64(v interface{}) (int64, bool) {
-	var n int64
-	switch x := v.(type) {
-	case int:
-		n = int64(x)
-	case int32:
-		n = int64(x)
-	case int64:
-		n = x
-	case float64:
-		n = int64(x)
-	default:
-		return 0, false
-	}
-	return n, n > 0
-}
-
 // modifyTolerations adds tolerations to tolerate all taints when IsTolerateAll is enabled or tolerate sticky node taints
 func modifyTolerations(obj *unstructured.Unstructured, workload *v1.Workload, path []string) error {
 	// External pods must not carry a keyless Exists toleration (R4). Match the webhook:
@@ -1476,10 +1403,12 @@ func buildObjectLabels(workload *v1.Workload) map[string]interface{} {
 }
 
 // buildObjectAnnotations creates a map of annotations for object tracking.
+// WorkloadTimeoutSecondsAnnotation is never copied from the workload: buildPodAnnotations
+// derives it from the workload's timeout.
 func buildObjectAnnotations(workload *v1.Workload) map[string]interface{} {
 	result := make(map[string]interface{})
 	for key, value := range workload.Annotations {
-		if !strings.HasPrefix(key, v1.PrimusSafePrefix) {
+		if !strings.HasPrefix(key, v1.PrimusSafePrefix) && key != v1.WorkloadTimeoutSecondsAnnotation {
 			result[key] = value
 		}
 	}
@@ -1588,6 +1517,11 @@ func addMissingLabels(obj *unstructured.Unstructured, parentPath, labelsPath []s
 func buildPodAnnotations(workload *v1.Workload, resourceId int) map[string]interface{} {
 	result := buildObjectAnnotations(workload)
 	result[v1.ResourceIdAnnotation] = strconv.Itoa(resourceId)
+	// States how long the pod needs to run, so capacity scheduling can place it on a node that lives
+	// that long. It is the timeout as written, on every dispatch including failover.
+	if seconds, ok := commonworkload.DeclaredTimeoutSeconds(workload); ok {
+		result[v1.WorkloadTimeoutSecondsAnnotation] = strconv.FormatInt(seconds, 10)
+	}
 	mainContainerName := commonworkload.GetMainContainer(workload, workload.SpecKind(), resourceId)
 	if mainContainerName != "" {
 		result[v1.MainContainerAnnotation] = mainContainerName
@@ -3858,6 +3792,8 @@ func updateMetadata(adminWorkload *v1.Workload,
 	if existingAnno == nil {
 		existingAnno = make(map[string]interface{})
 	}
+	// The template states the timeout only as buildPodAnnotations derives it now.
+	delete(existingAnno, v1.WorkloadTimeoutSecondsAnnotation)
 	for k, v := range buildPodAnnotations(adminWorkload, id) {
 		existingAnno[k] = v
 	}
@@ -4328,7 +4264,7 @@ func applyExternalVirtualKubeletToleration(obj *unstructured.Unstructured, workl
 // applyExternalSchedulerAffinity writes workspace In for the kube-scheduler path.
 // Current and legacy provider label keys stay OR'd so pods still match VK nodes
 // during the Autopilot rename window. Lease remaining is expressed via
-// activeDeadlineSeconds (Autopilot), not absolute lease-end affinity. When the
+// the pod's timeout-seconds annotation (Autopilot), not absolute lease-end affinity. When the
 // template already has nodeSelectorTerms, workspace constraints are ANDed into
 // every term so user specified_nodes / excluded_nodes / custom labels cannot be bypassed.
 func applyExternalSchedulerAffinity(obj *unstructured.Unstructured, workload *v1.Workload,

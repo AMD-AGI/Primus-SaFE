@@ -370,7 +370,7 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 | resources[].ephemeralStorageLimit | string | No | Ephemeral-storage limit for pod, e.g. "100Gi". Default: equal to ephemeralStorage. Must not be smaller than ephemeralStorage; the pod is scheduled on ephemeralStorage and evicted by the kubelet when its usage passes this limit |
 | resources[].replica          | int      | Yes      | Number of replicas. See below for special rules when `specifiedNodes` is provided.                                                                                                                        |
 | priority                     | int      | No       | Priority (0-2), default 0                                                                                                                                                                                 |
-| timeout                      | int      | No       | Timeout in seconds, 0 means no timeout, 	The timeout is calculated from the moment the workload is dispatched.                                                                                            |
+| timeout                      | int      | No       | Timeout in seconds. 0 means no timeout. Counted from the workload's startTime, once it is running; time spent queued does not count.                                                                                            |
 | maxRetry                     | int      | No       | Maximum retry count, default 0                                                                                                                                                                            |
 | env                          | object   | No       | Environment variable key-value pairs                                                                                                                                                                      |
 | githubAuth                   | object   | No       | CICD (`AutoscalingRunnerSet`) only: GitHub credentials. `type`=`pat` with `token`, or `type`=`github_app` with `appId`, `installationId`, `privateKey`. Preferred over `GITHUB_PAT` in `env`.                |
@@ -815,7 +815,7 @@ Partially update workload configuration (only when running).
 | images              | []string  | No | Image address             |
 | entryPoints         | []string  | No | Startup command/script (Base64 encoded)                          |
 | description         | string    | No | Workload description                                             |
-| timeout             | int       | No | Timeout in seconds; 0 means no timeout                           |
+| timeout             | int       | No | Timeout in seconds. 0 means no timeout. Allowed on a running workload, still counted from the workload's startTime for all replicas at once. A value already reached stops the workload at once. A value above the qos ceiling, or 0, requires the workload/long-runtime grant. The pods carry the timeout in the annotation `autopilot.amd.com/timeout-seconds`, which is rewritten when it changes. |
 | maxRetry            | int       | No | Failure retry limit                                              |
 | env                 | object    | No | Environment variable key-value pairs                             |
 | githubAuth          | object    | No | CICD (`AutoscalingRunnerSet`) only: new PAT (`type`/`token`) or GitHub App credentials; preferred over embedding `GITHUB_PAT` in `env` when rotating tokens |
@@ -1096,5 +1096,5 @@ Port fields:
 2. **Node Specification**: When `specifiedNodes` is set, `replica` will be automatically set to the number of nodes. Use `nodesAffinity` (`required` / `preferred`) to control whether those nodes, and any `excludedNodes`, are a hard or soft constraint; if omitted with non-empty `specifiedNodes`, the API defaults to `required`.
 3. **Resource Units**: CPU is in cores, memory format like "256Gi"
 4. **Priority**: 0 is low, 1 is med, 2 is high (requires appropriate permissions)
-5. **Timeout Setting**: timeout of 0 means no timeout, otherwise in seconds
+5. **Timeout Setting**: timeout of 0 means no timeout. A positive timeout is seconds counted from the workload's startTime. It can be changed on a running workload; see the update API.
 6. **Secrets**: User-defined secrets: image-type secrets are added to k8s imagePullSecrets, and default-type secrets are mounted under /etc/secrets/{secret.id}.

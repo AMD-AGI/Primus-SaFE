@@ -13,8 +13,8 @@ import (
 )
 
 // ExternalWorkspaceAffinityTerms builds OR nodeSelectorTerms for current and legacy
-// workspace label keys. Autopilot accounts for lease remaining from
-// activeDeadlineSeconds; SaFE does not write absolute lease-end affinity.
+// workspace label keys. Autopilot accounts for lease remaining from the pod's
+// WorkloadTimeoutSecondsAnnotation; SaFE does not write absolute lease-end affinity.
 func ExternalWorkspaceAffinityTerms(workspace string) []interface{} {
 	prefixes := []string{v1.ExternalWorkspaceLabel, v1.ExternalWorkspaceLabelLegacy}
 	terms := make([]interface{}, 0, len(prefixes))
@@ -137,10 +137,30 @@ func stripManagedMatchExpressions(raw interface{}, managed map[string]struct{}) 
 	return out
 }
 
-// ExternalActiveDeadlineSeconds returns the pod activeDeadlineSeconds for batch
-// workloads that declare a timeout, matching dispatcher modifyActiveDeadline.
-func ExternalActiveDeadlineSeconds(workload *v1.Workload) (int64, bool) {
-	if workload == nil || !runsToCompletionKind(workload.SpecKind()) {
+// RunsToCompletion reports whether the pods a workload of this kind renders are meant
+// to finish. Only those declare the workload timeout on the pod.
+//
+// Excluded on purpose: Deployment, StatefulSet and GithubRunner (long-running services),
+// DynamoDeployment, InferaDeployment and MonarchMesh (serving pods owned by an operator),
+// AutoscalingRunnerSet and EphemeralRunner (the runner controller owns the pod lifecycle),
+// and RayJob (KubeRay recreates failed pods).
+func RunsToCompletion(workload *v1.Workload) bool {
+	if workload == nil {
+		return false
+	}
+	switch workload.SpecKind() {
+	case common.AuthoringKind, common.PytorchJobKind, common.UnifiedJobKind, common.TorchFTKind,
+		common.JobKind, common.MonarchClient, common.SandboxKind:
+		return true
+	}
+	return false
+}
+
+// DeclaredTimeoutSeconds returns the timeout the pods of a run-to-completion workload
+// declare in WorkloadTimeoutSecondsAnnotation. It reports false for another kind, or
+// for a workload without a timeout.
+func DeclaredTimeoutSeconds(workload *v1.Workload) (int64, bool) {
+	if !RunsToCompletion(workload) {
 		return 0, false
 	}
 	timeout := int64(workload.GetTimeout())
@@ -148,15 +168,6 @@ func ExternalActiveDeadlineSeconds(workload *v1.Workload) (int64, bool) {
 		return 0, false
 	}
 	return timeout, true
-}
-
-func runsToCompletionKind(kind string) bool {
-	switch kind {
-	case common.AuthoringKind, common.PytorchJobKind, common.UnifiedJobKind, common.TorchFTKind,
-		common.JobKind, common.MonarchClient, common.SandboxKind:
-		return true
-	}
-	return false
 }
 
 // ExternalGangNodeSelectorTerms is the nodeAffinity used by ProvisioningRequest

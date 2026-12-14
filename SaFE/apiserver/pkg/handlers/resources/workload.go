@@ -1317,7 +1317,7 @@ func (h *Handler) generateWorkload(ctx context.Context,
 		}
 	}
 	for key, val := range req.Annotations {
-		if !strings.HasPrefix(key, v1.PrimusSafePrefix) {
+		if !strings.HasPrefix(key, v1.PrimusSafePrefix) && key != v1.WorkloadTimeoutSecondsAnnotation {
 			workload.Annotations[key] = val
 		}
 	}

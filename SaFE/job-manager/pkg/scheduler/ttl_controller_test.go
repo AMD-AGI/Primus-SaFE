@@ -7,6 +7,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -19,7 +20,14 @@ import (
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 )
 
 func ttlScheme(t *testing.T) *runtime.Scheme {
@@ -161,4 +169,176 @@ func TestTTLDeleteWorkloadNotFound(t *testing.T) {
 	// Deleting a non-existent workload is treated as success (IgnoreNotFound).
 	err := r.deleteWorkload(context.Background(), &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "ghost"}})
 	assert.NilError(t, err)
+}
+
+// timeoutPod is a running pod of workload job-1 carrying the timeout annotation set at create.
+func timeoutPod(name, timeout string) *corev1.Pod {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: name, Namespace: "ns",
+		Labels: map[string]string{v1.WorkloadIdLabel: "job-1"},
+	}}
+	if timeout != "" {
+		pod.Annotations = map[string]string{v1.WorkloadTimeoutSecondsAnnotation: timeout}
+	}
+	pod.Status.Phase = corev1.PodRunning
+	return pod
+}
+
+func timeoutWorkload(kind string, timeout int) *v1.Workload {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "job-1"}}
+	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: "v1", Kind: kind}
+	w.Spec.Timeout = intPtr(timeout)
+	w.Status.StartTime = &metav1.Time{Time: time.Now().Add(-time.Minute)}
+	v1.SetLabel(w, v1.ClusterIdLabel, "c1")
+	return w
+}
+
+func timeoutController(t *testing.T, pods ...*corev1.Pod) (*WorkloadTTLController, *k8sfake.Clientset) {
+	t.Helper()
+	objects := make([]runtime.Object, len(pods))
+	for i := range pods {
+		objects[i] = pods[i]
+	}
+	cs := k8sfake.NewSimpleClientset(objects...)
+	sets := &syncer.ClusterClientSets{}
+	sets.SetClientFactory(commonclient.NewClientFactoryWithOnlyClient(context.Background(), "c1", cs))
+	mgr := commonutils.NewObjectManager()
+	assert.NilError(t, mgr.Add("c1", sets))
+	return &WorkloadTTLController{clusterClientSets: mgr}, cs
+}
+
+func podTimeout(t *testing.T, cs *k8sfake.Clientset, name string) (string, bool) {
+	t.Helper()
+	got, err := cs.CoreV1().Pods("ns").Get(context.Background(), name, metav1.GetOptions{})
+	assert.NilError(t, err)
+	v, found := got.Annotations[v1.WorkloadTimeoutSecondsAnnotation]
+	return v, found
+}
+
+// A changed timeout, shorter or longer, is written to the running pods. A pod that has already
+// ended, and a pod of another workload, are left.
+func TestSyncPodTimeoutsRewritesRunningPods(t *testing.T) {
+	running := timeoutPod("master-0", "2400")
+	ended := timeoutPod("worker-failed", "2400")
+	ended.Status.Phase = corev1.PodFailed
+	other := timeoutPod("other", "2400")
+	other.Labels = map[string]string{v1.WorkloadIdLabel: "job-2"}
+
+	r, cs := timeoutController(t, running, ended, other)
+	r.syncPodTimeouts(context.Background(), timeoutWorkload(common.PytorchJobKind, 224))
+	v, _ := podTimeout(t, cs, "master-0")
+	assert.Equal(t, v, "224")
+	v, _ = podTimeout(t, cs, "worker-failed")
+	assert.Equal(t, v, "2400")
+	v, _ = podTimeout(t, cs, "other")
+	assert.Equal(t, v, "2400")
+
+	r.syncPodTimeouts(context.Background(), timeoutWorkload(common.PytorchJobKind, 7200))
+	v, _ = podTimeout(t, cs, "master-0")
+	assert.Equal(t, v, "7200")
+}
+
+// A workload whose timeout was removed no longer declares one, and a pod without the annotation
+// is not given one.
+func TestSyncPodTimeoutsRemovesTheAnnotation(t *testing.T) {
+	r, cs := timeoutController(t, timeoutPod("master-0", "2400"), timeoutPod("worker-0", ""))
+	r.syncPodTimeouts(context.Background(), timeoutWorkload(common.PytorchJobKind, 0))
+	_, found := podTimeout(t, cs, "master-0")
+	assert.Equal(t, found, false)
+	_, found = podTimeout(t, cs, "worker-0")
+	assert.Equal(t, found, false)
+}
+
+// A long-running kind declares no timeout, and a workload that has not started has no pods to update.
+func TestSyncPodTimeoutsSkipsOtherCases(t *testing.T) {
+	r, cs := timeoutController(t, timeoutPod("master-0", "2400"))
+	r.syncPodTimeouts(context.Background(), timeoutWorkload(common.DeploymentKind, 224))
+	v, _ := podTimeout(t, cs, "master-0")
+	assert.Equal(t, v, "2400")
+
+	pending := timeoutWorkload(common.PytorchJobKind, 224)
+	pending.Status.StartTime = nil
+	r.syncPodTimeouts(context.Background(), pending)
+	v, _ = podTimeout(t, cs, "master-0")
+	assert.Equal(t, v, "2400")
+}
+
+// A MonarchJob's client pod follows the timeout; its mesh pods declare none.
+func TestSyncPodTimeoutsMonarchJobClientOnly(t *testing.T) {
+	mesh := timeoutPod("mesh-0", "")
+	mesh.Labels[syncer.MonarchMeshLabel] = "mesh-1"
+
+	r, cs := timeoutController(t, timeoutPod("client-0", "2400"), mesh)
+	assert.Equal(t, r.syncPodTimeouts(context.Background(), timeoutWorkload(common.MonarchJob, 224)), true)
+	v, _ := podTimeout(t, cs, "client-0")
+	assert.Equal(t, v, "224")
+	_, found := podTimeout(t, cs, "mesh-0")
+	assert.Equal(t, found, false)
+}
+
+// A TorchFT lighthouse pod is a long-running Deployment and is given no timeout; a worker pod is.
+func TestSyncPodTimeoutsSkipsTheTorchFTLighthouse(t *testing.T) {
+	lighthouse := timeoutPod("lighthouse", "")
+	lighthouse.Labels[v1.GroupIdLabel] = torchFTLighthouseGroupId
+	worker := timeoutPod("worker", "")
+	worker.Labels[v1.GroupIdLabel] = "1"
+
+	r, cs := timeoutController(t, lighthouse, worker)
+	assert.Equal(t, r.syncPodTimeouts(context.Background(), timeoutWorkload(common.TorchFTKind, 224)), true)
+	_, found := podTimeout(t, cs, "lighthouse")
+	assert.Equal(t, found, false)
+	v, _ := podTimeout(t, cs, "worker")
+	assert.Equal(t, v, "224")
+}
+
+// A pod of a previous workload with the same id is left; a pod carrying the adopted uid is updated.
+func TestSyncPodTimeoutsSkipsAnotherWorkloadUid(t *testing.T) {
+	stale := timeoutPod("stale", "2400")
+	stale.Labels[v1.WorkloadUidLabel] = "old-uid"
+	current := timeoutPod("current", "2400")
+	current.Labels[v1.WorkloadUidLabel] = "new-uid"
+	adopted := timeoutPod("adopted", "2400")
+	adopted.Labels[v1.WorkloadUidLabel] = "adopt-uid"
+
+	w := timeoutWorkload(common.PytorchJobKind, 224)
+	w.UID = "new-uid"
+	v1.SetAnnotation(w, v1.WorkloadAdoptUidAnnotation, "adopt-uid")
+	r, cs := timeoutController(t, stale, current, adopted)
+	assert.Equal(t, r.syncPodTimeouts(context.Background(), w), true)
+	for name, want := range map[string]string{"stale": "2400", "current": "224", "adopted": "224"} {
+		v, _ := podTimeout(t, cs, name)
+		assert.Equal(t, v, want, name)
+	}
+}
+
+// A pass that could not update a pod is repeated after podTimeoutSyncRetry, and no later than the timeout.
+func TestTTLHandleRetriesAnIncompleteSync(t *testing.T) {
+	r, cs := timeoutController(t, timeoutPod("master-0", "2400"))
+	cs.PrependReactor("patch", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("patch refused")
+	})
+
+	res, err := r.handle(context.Background(), timeoutWorkload(common.PytorchJobKind, 3600))
+	assert.NilError(t, err)
+	assert.Equal(t, res.RequeueAfter, podTimeoutSyncRetry)
+
+	res, err = r.handle(context.Background(), timeoutWorkload(common.PytorchJobKind, 70))
+	assert.NilError(t, err)
+	assert.Assert(t, res.RequeueAfter > 0 && res.RequeueAfter <= 10*time.Second)
+
+	res, err = r.handle(context.Background(), timeoutWorkload(common.PytorchJobKind, 0))
+	assert.NilError(t, err)
+	assert.Equal(t, res.RequeueAfter, podTimeoutSyncRetry)
+}
+
+// A workload whose timeout is already reached is stopped without a pass over its pods.
+func TestTTLHandleTimedOutSkipsTheSync(t *testing.T) {
+	w := timeoutWorkload(common.PytorchJobKind, 30)
+	r, cs := timeoutController(t, timeoutPod("master-0", "2400"))
+	r.Client = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).Build()
+
+	_, err := r.handle(context.Background(), w)
+	assert.NilError(t, err)
+	assert.Equal(t, len(cs.Actions()), 0)
 }

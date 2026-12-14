@@ -181,8 +181,13 @@ type WorkloadSpec struct {
 	// The lifecycle of the workload after completion, in seconds. default 60.
 	TTLSecondsAfterFinished *int `json:"ttlSecondsAfterFinished,omitempty"`
 	// Workload timeout in seconds. default 0 (no timeout).
-	// The timeout is calculated from the moment the workload is dispatched.
-	// If the workload remains in the queue (not yet dispatched), the timeout is not considered.
+	// Counted from status.startTime, once the workload is running, for all
+	// replicas at once. Time spent queued, before startTime, does not count. A
+	// PATCH may change it on a running workload; the new value is still counted
+	// from startTime, and a value that is already reached stops the workload.
+	// The pods of a workload that runs to completion carry the timeout in the
+	// annotation autopilot.amd.com/timeout-seconds, which is rewritten when
+	// it changes; the pods have no activeDeadlineSeconds of their own.
 	Timeout *int `json:"timeout,omitempty"`
 	// The workload will run on nodes with the user-specified labels.
 	// If multiple labels are specified, all of them must be satisfied.

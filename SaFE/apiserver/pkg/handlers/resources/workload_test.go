@@ -313,6 +313,24 @@ func Test_generateWorkloadNodesAffinity(t *testing.T) {
 	}
 }
 
+// Test_generateWorkloadDropsTheTimeoutAnnotation tests that a request cannot set the pod timeout
+// annotation, which is derived from the workload's timeout.
+func Test_generateWorkloadDropsTheTimeoutAnnotation(t *testing.T) {
+	controlPlane := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "control-plane", Labels: map[string]string{common.KubernetesControlPlane: ""}},
+		Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{
+			{Type: corev1.NodeInternalIP, Address: "10.0.0.1"}}},
+	}
+	h := &Handler{Client: ctrlruntimefake.NewClientBuilder().WithObjects(controlPlane).Build()}
+	req := &view.CreateWorkloadRequest{DisplayName: "w"}
+	req.Annotations = map[string]string{v1.WorkloadTimeoutSecondsAnnotation: "999999", "note": "kept"}
+	workload, err := h.generateWorkload(context.Background(), req, []byte("{}"), nil)
+	assert.NilError(t, err)
+	_, found := workload.Annotations[v1.WorkloadTimeoutSecondsAnnotation]
+	assert.Equal(t, found, false)
+	assert.Equal(t, workload.Annotations["note"], "kept")
+}
+
 // Test_deleteWorkload tests deleting a workload through handler
 func Test_deleteWorkload(t *testing.T) {
 	ctrl := gomock.NewController(t)

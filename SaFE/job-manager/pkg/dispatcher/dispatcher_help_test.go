@@ -3179,22 +3179,24 @@ func TestModifyHostAliasesRefusesUnreadableSettings(t *testing.T) {
 	assert.Assert(t, modifyHostAliases(obj, workload, podSpecPath(workload, &spec, "hostAliases")) != nil)
 }
 
-// activeDeadlineCase renders a workload of one kind through generateK8sObject
-// and returns the pod spec activeDeadlineSeconds of its first resource spec.
-type activeDeadlineCase struct {
+// renderCase renders a workload of one kind through generateK8sObject.
+type renderCase struct {
 	kind     string
 	template string
 	rt       *v1.ResourceTemplate
 }
 
-var activeDeadlineCases = map[string]activeDeadlineCase{
+var renderCases = map[string]renderCase{
 	common.PytorchJobKind: {common.PytorchJobKind, TestPytorchJobTemplateConfig, jobutils.TestPytorchResourceTemplate},
 	common.JobKind:        {common.JobKind, TestJobTemplateConfig, jobutils.TestJobResourceTemplate},
 	common.SandboxKind:    {common.SandboxKind, TestSandboxConfig, jobutils.TestSandboxResourceTemplate},
 	common.DeploymentKind: {common.DeploymentKind, TestDeploymentTemplateConfig, jobutils.TestDeploymentResourceTemplate},
 }
 
-func renderActiveDeadline(t *testing.T, c activeDeadlineCase, mutate func(*v1.Workload)) (int64, bool) {
+// renderPodTemplate renders the workload of the case and returns the object with the path of its
+// first resource spec's pod spec and pod template annotations.
+func renderPodTemplate(t *testing.T, c renderCase, mutate func(*v1.Workload)) (*unstructured.Unstructured, []string,
+	[]string) {
 	t.Helper()
 	commonconfig.SetValue("net.rdma_name", "rdma/hca")
 	defer commonconfig.SetValue("net.rdma_name", "")
@@ -3224,13 +3226,22 @@ func renderActiveDeadline(t *testing.T, c activeDeadlineCase, mutate func(*v1.Wo
 	r := DispatcherReconciler{Client: adminClient}
 	obj, err := r.generateK8sObject(context.Background(), workload, nil)
 	assert.NilError(t, err)
-	path := podSpecPath(workload, &c.rt.Spec.ResourceSpecs[0], "activeDeadlineSeconds")
-	v, found, err := jobutils.NestedInt64(obj.Object, path)
+	spec := &c.rt.Spec.ResourceSpecs[0]
+	return obj, podSpecPath(workload, spec, "activeDeadlineSeconds"),
+		append(spec.TemplatePath(), "metadata", "annotations")
+}
+
+// renderTimeoutAnnotation returns the timeout annotation of the first resource spec's pod template.
+func renderTimeoutAnnotation(t *testing.T, c renderCase, mutate func(*v1.Workload)) (string, bool) {
+	t.Helper()
+	obj, _, annoPath := renderPodTemplate(t, c, mutate)
+	annotations, _, err := unstructured.NestedStringMap(obj.Object, annoPath...)
 	assert.NilError(t, err)
+	v, found := annotations[v1.WorkloadTimeoutSecondsAnnotation]
 	return v, found
 }
 
-func TestActiveDeadlineFromTimeoutPerKind(t *testing.T) {
+func TestTimeoutAnnotationPerKind(t *testing.T) {
 	tests := []struct {
 		kind string
 		want bool
@@ -3238,28 +3249,27 @@ func TestActiveDeadlineFromTimeoutPerKind(t *testing.T) {
 		{common.PytorchJobKind, true},
 		{common.JobKind, true},
 		{common.SandboxKind, true},
-		// A Deployment's pods are a long-running service, and the API server
-		// refuses activeDeadlineSeconds in its pod template.
+		// A Deployment's pods are a long-running service and declare no timeout.
 		{common.DeploymentKind, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.kind, func(t *testing.T) {
-			v, found := renderActiveDeadline(t, activeDeadlineCases[tt.kind], func(w *v1.Workload) {
+			v, found := renderTimeoutAnnotation(t, renderCases[tt.kind], func(w *v1.Workload) {
 				w.Spec.Timeout = pointer.Int(180000)
 			})
 			assert.Equal(t, found, tt.want)
 			if tt.want {
-				assert.Equal(t, v, int64(180000))
+				assert.Equal(t, v, "180000")
 			}
 		})
 	}
 }
 
-func TestActiveDeadlineAbsentWithoutTimeout(t *testing.T) {
+func TestTimeoutAnnotationAbsentWithoutTimeout(t *testing.T) {
 	for _, kind := range []string{common.PytorchJobKind, common.JobKind, common.SandboxKind} {
 		t.Run(kind, func(t *testing.T) {
 			for _, timeout := range []*int{nil, pointer.Int(0)} {
-				_, found := renderActiveDeadline(t, activeDeadlineCases[kind], func(w *v1.Workload) {
+				_, found := renderTimeoutAnnotation(t, renderCases[kind], func(w *v1.Workload) {
 					w.Spec.Timeout = timeout
 				})
 				assert.Equal(t, found, false)
@@ -3268,99 +3278,60 @@ func TestActiveDeadlineAbsentWithoutTimeout(t *testing.T) {
 	}
 }
 
-// A redispatched workload keeps the timeout as written: the workload timeout is
-// fixed and counted from the first start, so the pod value stays an upper bound.
-func TestActiveDeadlineOnFailoverKeepsTheTimeout(t *testing.T) {
-	v, found := renderActiveDeadline(t, activeDeadlineCases[common.PytorchJobKind], func(w *v1.Workload) {
+// The annotation is derived from the workload's timeout alone: a value written on the
+// workload reaches no pod, and a value the template already carries is replaced or removed.
+func TestTimeoutAnnotationIsNotTakenFromTheWorkload(t *testing.T) {
+	written := func(timeout int) func(*v1.Workload) {
+		return func(w *v1.Workload) {
+			w.Spec.Timeout = pointer.Int(timeout)
+			v1.SetAnnotation(w, v1.WorkloadTimeoutSecondsAnnotation, "999999")
+		}
+	}
+	_, found := renderTimeoutAnnotation(t, renderCases[common.DeploymentKind], written(3600))
+	assert.Equal(t, found, false)
+	_, found = renderTimeoutAnnotation(t, renderCases[common.PytorchJobKind], written(0))
+	assert.Equal(t, found, false)
+	v, _ := renderTimeoutAnnotation(t, renderCases[common.PytorchJobKind], written(3600))
+	assert.Equal(t, v, "3600")
+
+	annoPath := []string{"spec", "template", "metadata", "annotations"}
+	spec := v1.ResourceSpec{PrePaths: []string{"spec"}, TemplatePaths: []string{"template"}}
+	workload := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "pyt"}}
+	workload.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.PytorchJobKind, Version: common.DefaultVersion}
+	workload.Spec.Resources = []v1.WorkloadResource{{Replica: 1}}
+	obj := &unstructured.Unstructured{Object: map[string]interface{}{}}
+	assert.NilError(t, unstructured.SetNestedStringMap(obj.Object,
+		map[string]string{v1.WorkloadTimeoutSecondsAnnotation: "2400"}, annoPath...))
+	assert.NilError(t, updateMetadata(workload, obj, spec, 0))
+	annotations, _, err := unstructured.NestedStringMap(obj.Object, annoPath...)
+	assert.NilError(t, err)
+	_, found = annotations[v1.WorkloadTimeoutSecondsAnnotation]
+	assert.Equal(t, found, false)
+}
+
+// A redispatched workload keeps the timeout as written, which is counted from its first start.
+func TestTimeoutAnnotationOnFailoverKeepsTheTimeout(t *testing.T) {
+	v, found := renderTimeoutAnnotation(t, renderCases[common.PytorchJobKind], func(w *v1.Workload) {
 		w.Spec.Timeout = pointer.Int(86400)
 		v1.SetLabel(w, v1.WorkloadDispatchCntLabel, "3")
 		w.Status.StartTime = &metav1.Time{Time: time.Now().UTC().Add(-10 * time.Hour)}
 	})
 	assert.Equal(t, found, true)
-	assert.Equal(t, v, int64(86400))
+	assert.Equal(t, v, "86400")
 }
 
-func TestModifyActiveDeadlineKinds(t *testing.T) {
-	path := []string{"spec", "template", "spec", "activeDeadlineSeconds"}
-	tests := []struct {
-		kind string
-		want bool
-	}{
-		{common.AuthoringKind, true},
-		{common.PytorchJobKind, true},
-		{common.UnifiedJobKind, true},
-		{common.TorchFTKind, true},
-		{common.JobKind, true},
-		{common.MonarchClient, true},
-		{common.SandboxKind, true},
-		{common.DeploymentKind, false},
-		{common.StatefulSetKind, false},
-		{common.CICDGithubRunnerKind, false},
-		{common.CICDScaleRunnerSetKind, false},
-		{common.CICDEphemeralRunnerKind, false},
-		{common.DynamoDeploymentKind, false},
-		{common.InferaDeploymentKind, false},
-		{common.MonarchMesh, false},
-		{common.RayJobKind, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.kind, func(t *testing.T) {
-			w := &v1.Workload{}
-			w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: "v1", Kind: tt.kind}
-			w.Spec.Timeout = pointer.Int(3600)
-			obj := &unstructured.Unstructured{Object: map[string]interface{}{}}
-			assert.NilError(t, modifyActiveDeadline(obj, w, path))
-			v, found, err := jobutils.NestedInt64(obj.Object, path)
+// The timeout is declared on the pod template only; the pod spec carries no deadline of its own.
+func TestTimeoutIsNotWrittenAsActiveDeadline(t *testing.T) {
+	for _, kind := range []string{common.PytorchJobKind, common.JobKind, common.SandboxKind} {
+		t.Run(kind, func(t *testing.T) {
+			obj, deadlinePath, _ := renderPodTemplate(t, renderCases[kind], func(w *v1.Workload) {
+				w.Spec.Timeout = pointer.Int(3600)
+			})
+			_, found, err := jobutils.NestedInt64(obj.Object, deadlinePath)
 			assert.NilError(t, err)
-			assert.Equal(t, found, tt.want)
-			if tt.want {
-				assert.Equal(t, v, int64(3600))
-			}
+			assert.Equal(t, found, false)
 		})
 	}
-}
-
-func TestModifyActiveDeadlineExistingValue(t *testing.T) {
-	path := []string{"spec", "template", "spec", "activeDeadlineSeconds"}
-	tests := []struct {
-		name     string
-		existing interface{}
-		want     int64
-	}{
-		{"smaller int64 is kept", int64(600), 600},
-		{"smaller float from yaml is kept", float64(600), 600},
-		{"equal is kept", int64(3600), 3600},
-		{"larger is lowered to the timeout", int64(7200), 3600},
-		{"larger float from yaml is lowered", float64(7200), 3600},
-		{"zero is replaced", int64(0), 3600},
-		{"non-number is replaced", "600", 3600},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			w := &v1.Workload{}
-			w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: "v1", Kind: common.JobKind}
-			w.Spec.Timeout = pointer.Int(3600)
-			obj := &unstructured.Unstructured{Object: map[string]interface{}{}}
-			assert.NilError(t, jobutils.SetNestedField(obj.Object, tt.existing, path))
-			assert.NilError(t, modifyActiveDeadline(obj, w, path))
-			got, _, _ := jobutils.NestedField(obj.Object, path)
-			n, ok := toPositiveInt64(got)
-			assert.Equal(t, ok, true)
-			assert.Equal(t, n, tt.want)
-		})
-	}
-}
-
-// Without a timeout a value set by the template is left alone.
-func TestModifyActiveDeadlineNoTimeoutKeepsTemplateValue(t *testing.T) {
-	path := []string{"spec", "template", "spec", "activeDeadlineSeconds"}
-	w := &v1.Workload{}
-	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: "v1", Kind: common.JobKind}
-	obj := &unstructured.Unstructured{Object: map[string]interface{}{}}
-	assert.NilError(t, jobutils.SetNestedField(obj.Object, int64(600), path))
-	assert.NilError(t, modifyActiveDeadline(obj, w, path))
-	v, _, _ := jobutils.NestedInt64(obj.Object, path)
-	assert.Equal(t, v, int64(600))
 }
 
 var affinityTestPath = []string{"spec", "template", "spec", "affinity", "nodeAffinity",
