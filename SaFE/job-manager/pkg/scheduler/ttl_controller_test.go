@@ -513,7 +513,21 @@ func TestSyncPodTimeoutsRewritesThePodTemplates(t *testing.T) {
 // A data plane without the PyTorchJob kind has no pod template to rewrite, and the pass completes.
 func TestSyncPodTimeoutsWithoutThePyTorchJobKind(t *testing.T) {
 	r, cs, _ := timeoutControllerWithJobs(t, false, nil, timeoutPod("master-0", "2400"))
-	assert.Equal(t, r.syncPodTimeouts(context.Background(), timeoutWorkload(common.JobKind, 224)), true)
+	assert.Equal(t, r.syncPodTimeouts(context.Background(), timeoutWorkload(common.PytorchJobKind, 224)), true)
 	v, _ := podTimeout(t, cs, "master-0")
 	assert.Equal(t, v, "224")
+}
+
+// Only a workload whose pods are created from a PyTorchJob has its pod templates rewritten.
+func TestSyncPodTimeoutsTemplatesPerKind(t *testing.T) {
+	for kind, want := range map[string]string{
+		common.PytorchJobKind: "224", common.AuthoringKind: "224", common.UnifiedJobKind: "224",
+		common.TorchFTKind: "224", common.JobKind: "2400", common.SandboxKind: "2400", common.MonarchJob: "2400",
+	} {
+		jobs := []*unstructured.Unstructured{timeoutJob("job-1", "2400")}
+		r, _, templateTimeout := timeoutControllerWithJobs(t, true, jobs)
+		assert.Equal(t, r.syncPodTimeouts(context.Background(), timeoutWorkload(kind, 224)), true, kind)
+		v, _ := templateTimeout("job-1", "Master")
+		assert.Equal(t, v, want, kind)
+	}
 }

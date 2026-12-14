@@ -221,7 +221,10 @@ func (r *WorkloadTTLController) syncPodTimeouts(ctx context.Context, workload *v
 	defer cancel()
 	desired, declared := commonworkload.DeclaredTimeoutSeconds(rendered)
 	// The templates come first, so a pod created during the pass states the current timeout.
-	done := r.syncTemplateTimeouts(ctx, clientSets.ClientFactory(), workload, desired, declared)
+	done := true
+	if rendersPyTorchJob(workload) {
+		done = r.syncTemplateTimeouts(ctx, clientSets.ClientFactory(), workload, desired, declared)
+	}
 	clientSet := clientSets.ClientFactory().ClientSet()
 	pods, err := clientSet.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.SelectorFromSet(labels.Set{v1.WorkloadIdLabel: workload.Name}).String(),
@@ -286,6 +289,15 @@ func timeoutAnnotationValue(current string, has bool, desired int64, declared bo
 		return nil, true
 	}
 	return nil, false
+}
+
+// rendersPyTorchJob reports whether the workload's pods are created from a PyTorchJob.
+func rendersPyTorchJob(workload *v1.Workload) bool {
+	switch workload.SpecKind() {
+	case common.PytorchJobKind, common.AuthoringKind, common.UnifiedJobKind, common.TorchFTKind:
+		return true
+	}
+	return false
 }
 
 // syncTemplateTimeouts rewrites WorkloadTimeoutSecondsAnnotation in the pod templates of the
