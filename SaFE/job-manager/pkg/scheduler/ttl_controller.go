@@ -114,7 +114,7 @@ func (WorkloadTTLChangePredicate) Create(e event.CreateEvent) bool {
 	if !ok {
 		return false
 	}
-	if workload.IsEnd() || workload.GetTimeout() > 0 {
+	if workload.IsEnd() || workload.GetTimeout() > 0 || workload.GetPendingTimeout() > 0 {
 		return true
 	}
 	return false
@@ -133,7 +133,8 @@ func (WorkloadTTLChangePredicate) Update(e event.UpdateEvent) bool {
 	if !oldWorkload.IsTimeout() && newWorkload.IsTimeout() {
 		return true
 	}
-	if oldWorkload.GetTimeout() != newWorkload.GetTimeout() {
+	if oldWorkload.GetTimeout() != newWorkload.GetTimeout() ||
+		oldWorkload.GetPendingTimeout() != newWorkload.GetPendingTimeout() {
 		return true
 	}
 	if newWorkload.GetTimeout() > 0 && oldWorkload.Status.StartTime == nil && newWorkload.Status.StartTime != nil {
@@ -195,8 +196,20 @@ func (r *WorkloadTTLController) handle(ctx context.Context, workload *v1.Workloa
 			break
 		}
 		err = r.deleteWorkload(ctx, workload)
+	case workload.IsPendingTimeout():
+		klog.Infof("TTL controller stopping and deleting workload %s: pending timed out (pending timeout: %d seconds)",
+			workload.Name, workload.GetPendingTimeout())
+		if err = jobutils.MarkWorkloadStopped(
+			ctx, r.Client, workload,
+			jobutils.StopReasonPendingTimeout, "the workload has been pending longer than its pending timeout",
+		); err != nil {
+			break
+		}
+		err = r.deleteWorkload(ctx, workload)
 	case workload.Status.StartTime == nil:
-		break
+		if workload.GetPendingTimeout() > 0 && workload.IsPending() {
+			result.RequeueAfter = workload.PendingTimeoutRemaining()
+		}
 	case workload.GetTimeout() > 0:
 		timeoutStamp := workload.Status.StartTime.Add(time.Duration(workload.GetTimeout()) * time.Second)
 		remaining := timeoutStamp.Sub(nowTime)

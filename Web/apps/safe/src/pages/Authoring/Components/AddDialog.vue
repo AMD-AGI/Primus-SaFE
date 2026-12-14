@@ -240,6 +240,20 @@
                     </el-text>
                   </el-form-item>
                 </el-col>
+                <el-col :span="12" v-if="isEdit">
+                  <el-form-item label="pendingTimeout">
+                    <el-input-number
+                      v-model.number="form.pendingTimeout"
+                      :min="0"
+                      :step="1"
+                      class="w-[160px] mr-2"
+                    />
+                    <el-text size="small" type="info">
+                      <el-icon class="mr-1"><InfoFilled /></el-icon>
+                      {{ PENDING_TIMEOUT_INFO }}
+                    </el-text>
+                  </el-form-item>
+                </el-col>
                 <el-col :span="12" v-if="props.action === 'Clone'">
                   <el-form-item label="Workspace">
                     <el-select v-model="targetWorkspaceId" class="w-[200px]">
@@ -379,7 +393,9 @@ const { secretOptions, fetchSecrets } = useSecrets('image')
 const TOLERATE_INFO = 'If enabled, workloads can be scheduled to nodes with taints'
 const REPLICA_INFO = 'If a node is specified, the replica cannot be modified.'
 const PRIVILEGED_INFO = 'Whether to run in privileged mode'
-const TIMEOUT_INFO = 'timeout duration in seconds'
+const TIMEOUT_INFO =
+  'total timeout of the workload in seconds, counted from when it starts running (queue time excluded)'
+const PENDING_TIMEOUT_INFO = 'maximum time in seconds the workload may wait in the queue, 0 or empty means no limit'
 const FORCE_HOST_NETWORK_INFO = 'Force host network (default: auto-based on resources)'
 const NODES_AFFINITY_INFO = 'Node affinity: Required (strict) or Preferred (best-effort)'
 
@@ -431,6 +447,7 @@ const initialForm = () => ({
   secretIds: [] as string[],
   privileged: false,
   timeout: undefined as number | undefined,
+  pendingTimeout: undefined as number | undefined,
   nodesAffinity: '' as '' | 'required' | 'preferred',
   forceHostNetwork: false,
   hostpath: [] as string[],
@@ -501,7 +518,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
     await formEl.validate()
     submitting.value = true
 
-    const { envList, resourceType, nodeId, resource, excludedNodes, image, timeout, nodesAffinity: _nodesAffinity, hostpath, ...addPayload } = form
+    const { envList, resourceType, nodeId, resource, excludedNodes, image, timeout, pendingTimeout, nodesAffinity: _nodesAffinity, hostpath, ...addPayload } = form
 
     if (!flavorMaxVal.value?.['amd.com/gpu']) form.resource.gpu = ''
 
@@ -558,6 +575,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
         await editWorkload(props.wlid, {
           description: form.description,
           ...(form.timeout !== undefined ? { timeout: form.timeout } : {}),
+          ...(form.pendingTimeout !== undefined ? { pendingTimeout: form.pendingTimeout } : {}),
         })
       } else {
         await editWorkload(props.wlid, {
@@ -567,6 +585,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
           resources,
           env: convertListToKeyValueMap(form.envList),
           ...(form.timeout !== undefined ? { timeout: form.timeout } : {}),
+          ...(form.pendingTimeout !== undefined ? { pendingTimeout: form.pendingTimeout } : {}),
         })
       }
       ElMessage({ message: 'Edit successful', type: 'success' })
@@ -683,6 +702,7 @@ const setInitialFormValues = async () => {
   form.isTolerateAll = res.isTolerateAll ?? false
   form.privileged = res.privileged ?? false
   form.timeout = res.timeout
+  form.pendingTimeout = res.pendingTimeout
 
   form.envList = convertKeyValueMapToList(res.env)
 

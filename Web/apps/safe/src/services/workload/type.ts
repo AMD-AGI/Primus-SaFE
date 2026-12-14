@@ -156,6 +156,7 @@ export interface EditWorkloadRequest {
     multinodeRoles?: string[]
   }
   maxRetry?: number
+  pendingTimeout?: number
   excludedNodes?: string[]
   privileged?: boolean
 }
@@ -192,6 +193,7 @@ export interface SubmitWorkloadRequest {
   image?: string
   images?: string[]
   maxRetry?: number
+  pendingTimeout?: number
   priority?: number
   resources?: Array<{
     replica?: number

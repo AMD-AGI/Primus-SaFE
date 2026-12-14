@@ -1803,6 +1803,17 @@ func applyWorkloadPatch(adminWorkload *v1.Workload, req *view.PatchWorkloadReque
 	if req.Timeout != nil {
 		adminWorkload.Spec.Timeout = pointer.Int(*req.Timeout)
 	}
+	if req.PendingTimeout != nil {
+		if *req.PendingTimeout < 0 {
+			return commonerrors.NewBadRequest("pendingTimeout must not be negative")
+		}
+		if adminWorkload.GetPendingTimeout() != *req.PendingTimeout {
+			if !adminWorkload.IsPending() {
+				return commonerrors.NewBadRequest("pendingTimeout can only be changed while the workload is pending")
+			}
+			adminWorkload.Spec.PendingTimeout = pointer.Int(*req.PendingTimeout)
+		}
+	}
 	if req.LowUtilizationExempt != nil {
 		setLowUtilExempt(adminWorkload, *req.LowUtilizationExempt)
 	}
@@ -1920,6 +1931,9 @@ func (h *Handler) cvtDBWorkloadToResponseItem(ctx context.Context, dbWorkload *d
 		adminWorkload, err := h.getAdminWorkload(ctx, result.WorkloadId)
 		if err == nil {
 			result.Message = adminWorkload.Status.Message
+			if v := adminWorkload.GetPendingTimeout(); v > 0 && result.Phase == string(v1.WorkloadPending) {
+				result.PendingTimeout = pointer.Int(v)
+			}
 		}
 	}
 	if result.Phase == string(v1.WorkloadFailed) {

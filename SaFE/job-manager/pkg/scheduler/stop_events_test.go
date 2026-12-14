@@ -81,6 +81,7 @@ func TestRecordStopEventsReasonPerStopReason(t *testing.T) {
 	for stopReason, want := range map[string]string{
 		"low_utilization": "LowUtilizationReclaimed",
 		"timeout":         "TimedOut",
+		"pending_timeout": "PendingTimedOut",
 		"manual":          "StoppedByUser",
 		"owner_cascade":   "OwnerEnded",
 		"unspecified":     "WorkloadStopped",

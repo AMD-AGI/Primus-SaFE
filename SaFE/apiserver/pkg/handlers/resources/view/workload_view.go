@@ -244,6 +244,8 @@ type WorkloadResponseItem struct {
 	GroupVersionKind v1.GroupVersionKind `json:"groupVersionKind"`
 	// Timeout seconds (0 means no timeout)
 	Timeout *int `json:"timeout"`
+	// Maximum queue time in seconds (0 or absent means disabled). Only returned while the workload is pending
+	PendingTimeout *int `json:"pendingTimeout,omitempty"`
 	// Workload UID
 	WorkloadUid string `json:"workloadUid"`
 	// Average GPU usage in the last 3 hours. Returns -1 if no statistics available
@@ -355,6 +357,8 @@ type PatchWorkloadRequest struct {
 	Description *string `json:"description,omitempty"`
 	// Timeout seconds (0 means no timeout)
 	Timeout *int `json:"timeout,omitempty"`
+	// Maximum queue time in seconds (0 disables it). Only a pending workload accepts a change
+	PendingTimeout *int `json:"pendingTimeout,omitempty"`
 	// Failure retry limit
 	MaxRetry *int `json:"maxRetry,omitempty"`
 	// Cron Job configuration
