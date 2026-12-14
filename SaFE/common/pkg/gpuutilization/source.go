@@ -118,35 +118,55 @@ func (w *WindowsWriter) Write(ctx context.Context, cluster string, windows []str
 // every writer's; it drops the others.
 const MaxWindows = 8
 
+// Why a window is dropped, as the reason label of windowsDropped.
+const (
+	dropPartMinute = "part_minute"
+	dropPastEighth = "past_eighth"
+)
+
 // windowsDropped is served with controller-runtime's registry, the one the components expose.
 var windowsDropped = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "safe_gpu_utilization_windows_dropped",
-	Help: "Windows past the first 8 of a cluster's gpu-utilization-windows ConfigMap, which its data plane does not compute.",
-}, []string{"cluster"})
+	Help: "Windows of a cluster's gpu-utilization-windows ConfigMap its data plane does not compute, by reason: " +
+		"part_minute (not a whole number of its 1-minute steps) or past_eighth (past the first 8 of the others).",
+}, []string{"cluster", "reason"})
 
 func init() {
 	ctrlmetrics.Registry.MustRegister(windowsDropped)
 }
 
-// checkMergedWindows reports the windows of every writer that the data plane drops for being past
-// the first MaxWindows: the rules asking for them stay window_pending.
+// checkMergedWindows reports the windows of every writer the data plane drops, as it does: first
+// those of part minutes, then those past the first MaxWindows of the rest. The rules asking for
+// them stay window_pending.
 func checkMergedWindows(cluster string, data map[string]string) {
 	seen := map[time.Duration]bool{}
-	var ds []time.Duration
+	var ds, partMinute []time.Duration
 	for _, value := range data {
 		for _, s := range strings.Split(value, ",") {
-			if d, err := time.ParseDuration(strings.TrimSpace(s)); err == nil && d > 0 && !seen[d] {
-				seen[d] = true
+			d, err := time.ParseDuration(strings.TrimSpace(s))
+			if err != nil || d <= 0 || seen[d] {
+				continue
+			}
+			seen[d] = true
+			if d%time.Minute != 0 {
+				partMinute = append(partMinute, d)
+			} else {
 				ds = append(ds, d)
 			}
 		}
 	}
-	dropped := max(len(ds)-MaxWindows, 0)
-	windowsDropped.WithLabelValues(cluster).Set(float64(dropped))
-	if dropped > 0 {
-		sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
+	sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
+	sort.Slice(partMinute, func(i, j int) bool { return partMinute[i] < partMinute[j] })
+	pastEighth := ds[min(len(ds), MaxWindows):]
+	windowsDropped.WithLabelValues(cluster, dropPartMinute).Set(float64(len(partMinute)))
+	windowsDropped.WithLabelValues(cluster, dropPastEighth).Set(float64(len(pastEighth)))
+	if len(partMinute) > 0 {
+		klog.Warningf("[gpu-utilization] cluster %s asks for windows of part minutes, which its data plane does not compute: %v",
+			cluster, partMinute)
+	}
+	if len(pastEighth) > 0 {
 		klog.Warningf("[gpu-utilization] cluster %s asks for %d windows; its data plane computes the first %d and drops %v",
-			cluster, len(ds), MaxWindows, ds[MaxWindows:])
+			cluster, len(ds), MaxWindows, pastEighth)
 	}
 }
 

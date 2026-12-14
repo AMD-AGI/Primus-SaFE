@@ -93,7 +93,11 @@ func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) adm
 	if err != nil {
 		return handleError(v1.PolicyKind, err)
 	}
-	return admission.Allowed("")
+	resp := admission.Allowed("")
+	if req.Operation != admissionv1.Delete {
+		resp.Warnings = commonpolicy.WholeMinuteWarnings("spec.rules.lowUtilization", p.Spec.Rules.LowUtilization)
+	}
+	return resp
 }
 
 // validate checks a new or updated policy.

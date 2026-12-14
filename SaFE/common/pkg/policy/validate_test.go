@@ -102,17 +102,16 @@ func TestValidatePolicyRejects(t *testing.T) {
 	}
 }
 
-func TestValidateWholeMinutesKeepsWhatWasThere(t *testing.T) {
-	part := &v1.LowUtilizationPolicy{Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "5m30s"}, {Threshold: 5, Window: "1h"}}}
-	errs := ValidateWholeMinutes("p", part, nil)
-	if assert.Len(t, errs, 1) {
-		assert.Contains(t, errs[0].Error(), "p: window must be whole minutes, got 5m30s")
+func TestWholeMinuteWarnings(t *testing.T) {
+	part := &v1.LowUtilizationPolicy{Window: "330s", Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "5m30s"}, {Threshold: 5, Window: "1h"}}}
+	warnings := WholeMinuteWarnings("p", part)
+	if assert.Len(t, warnings, 2) {
+		assert.Contains(t, warnings[0], "p: window 5m30s is not whole minutes")
 	}
-	assert.Empty(t, ValidateWholeMinutes("p", part, part), "an update keeping a part-minute window is allowed")
-	assert.Empty(t, ValidateWholeMinutes("p", part, &v1.LowUtilizationPolicy{Window: "330s"}), "the same window written otherwise")
-	assert.Len(t, ValidateWholeMinutes("p", &v1.LowUtilizationPolicy{Window: "90s"}, part), 1, "a new part-minute window")
-	assert.Empty(t, ValidateWholeMinutes("p", nil, part))
-	assert.Empty(t, ValidateWholeMinutes("p", &v1.LowUtilizationPolicy{Window: "soon"}, nil), "an unparseable window is reported elsewhere")
+	assert.Empty(t, WholeMinuteWarnings("p", nil))
+	assert.Empty(t, WholeMinuteWarnings("p", &v1.LowUtilizationPolicy{Window: "soon"}), "an unparseable window is reported elsewhere")
+	assert.Empty(t, ValidateLowUtilization("p", &v1.LowUtilizationPolicy{Mode: v1.LowUtilizationAverage,
+		Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "5m30s"}}}, false), "a part-minute window is not an error")
 }
 
 func TestValidateConfig(t *testing.T) {

@@ -247,10 +247,16 @@ func TestWindowsPastTheEighthOfAllWritersAreReported(t *testing.T) {
 
 	w := NewWindowsWriter(r, "job-manager")
 	require.NoError(t, w.Write(ctx, "c", []string{"10m", "20m", "30m", "40m", "50m", "1h", "2h", "3h"}))
-	assert.Equal(t, 1.0, testutil.ToFloat64(windowsDropped.WithLabelValues("c")), "5m and eight more: the longest is dropped")
+	assert.Equal(t, 1.0, testutil.ToFloat64(windowsDropped.WithLabelValues("c", dropPastEighth)), "5m and eight more: the longest is dropped")
+
+	// The data plane rejects a part-minute window before it counts the eight.
+	require.NoError(t, w.Write(ctx, "c", []string{"330s", "10m", "15m", "20m", "30m", "1h", "2h", "4h"}))
+	assert.Equal(t, 1.0, testutil.ToFloat64(windowsDropped.WithLabelValues("c", dropPartMinute)))
+	assert.Equal(t, 0.0, testutil.ToFloat64(windowsDropped.WithLabelValues("c", dropPastEighth)), "5m and seven whole-minute windows fit")
 
 	require.NoError(t, w.Write(ctx, "c", []string{"5m", "3h"}))
-	assert.Equal(t, 0.0, testutil.ToFloat64(windowsDropped.WithLabelValues("c")))
+	assert.Equal(t, 0.0, testutil.ToFloat64(windowsDropped.WithLabelValues("c", dropPastEighth)))
+	assert.Equal(t, 0.0, testutil.ToFloat64(windowsDropped.WithLabelValues("c", dropPartMinute)))
 
 	families, err := ctrlmetrics.Registry.Gather()
 	require.NoError(t, err)

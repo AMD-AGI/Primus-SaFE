@@ -147,6 +147,30 @@ func TestPolicyConfigValidator(t *testing.T) {
 	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.target: Cluster c9 does not exist"))
 }
 
+// A part-minute window, such as one the migration carries over from a workspace in a create, is
+// allowed with a warning; a delete gets none.
+func TestPolicyValidatorWarnsOfAPartMinuteWindow(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).Build()
+	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
+	lowUtil := func(window string) *v1.Policy {
+		return &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "idle-gpus"}, Spec: v1.PolicySpec{
+			WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
+				Mode: v1.LowUtilizationAverage, Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: window}}}}}}
+	}
+	part := lowUtil("5m30s")
+
+	for _, op := range []admissionv1.Operation{admissionv1.Create, admissionv1.Update} {
+		resp := v.Handle(context.Background(), newRequest(t, op, part, lowUtil("30m")))
+		assert.Assert(t, resp.Allowed, resp.Result)
+		assert.Assert(t, len(resp.Warnings) == 1 && strings.Contains(resp.Warnings[0], "spec.rules.lowUtilization: window 5m30s is not whole minutes"),
+			"%s: warnings %q", op, resp.Warnings)
+	}
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, lowUtil("30m"), nil))
+	assert.Assert(t, resp.Allowed && len(resp.Warnings) == 0, "%v %q", resp.Result, resp.Warnings)
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Delete, nil, part))
+	assert.Assert(t, resp.Allowed && len(resp.Warnings) == 0, "%v %q", resp.Result, resp.Warnings)
+}
+
 func TestPolicyValidator(t *testing.T) {
 	bound := policyConfig(v1.PolicyTargetWorkspace, "ws",
 		&v1.PolicyBindings{Default: []string{"idle"}}, &v1.PolicyBindings{Default: []string{"idle"}})

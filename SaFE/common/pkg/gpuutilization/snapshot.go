@@ -32,7 +32,8 @@ func newSnapshot(objects []*v1.GPUUtilization, newest time.Time) *Snapshot {
 
 // current reports whether an object lags the cluster's newest by at most StaleAfter: a workload
 // that ended, or a node that left, keeps its last object for a while. Both times are the data
-// plane's, so the management plane's clock does not enter.
+// plane's, unless its clock runs ahead of the management plane's: newest is then the management
+// plane's now, and an object stays current for StaleAfter plus the data plane's lead.
 func (s *Snapshot) current(o *v1.GPUUtilization) bool {
 	return o != nil && s.newest.Sub(o.Status.ObservedAt.Time) <= StaleAfter
 }
