@@ -67,6 +67,18 @@ inputs:
     enabled: true
     journalPath: "/var/log/journal"
 
+  # Tetragon's export file on each node (the tetragon chart), into process-events-YYYY.MM.DD. Only the current file
+  # is followed: the rotated backups are not read (see the tetragon chart's values).
+  processEvents:
+    enabled: true
+    path: "/var/log/tetragon/tetragon.log"
+    memBufLimit: "20MB"
+    bufferChunkSize: "64k"
+    bufferMaxSize: "512k"
+    refreshIntervalSeconds: 3
+    # One file a node: inotify costs one watch here, and keeps the record's delay down.
+    disableInotifyWatcher: false
+
   systemd:
     enabled: true
     journalPath: "/var/log/journal"

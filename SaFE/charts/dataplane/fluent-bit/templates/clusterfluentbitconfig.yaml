@@ -14,3 +14,13 @@ spec:
   outputSelector:
     matchLabels:
       primus-safe.dataplane/fluentbit: "true"
+  # The operator writes the parsers it selects into /fluent-bit/config/parsers.conf, but names a parsers file to
+  # fluent-bit only from spec.service, and the image's main file only includes the generated config; so the
+  # generated file is named here, for tetragon-json. The image's /fluent-bit/etc/parsers.conf is not: its cri
+  # parser would move the container log line from log to message, the field every reader of node-* takes.
+  service:
+    parsersFiles:
+      - /fluent-bit/config/parsers.conf
+  parserSelector:
+    matchLabels:
+      primus-safe.dataplane/fluentbit: "true"

@@ -1,0 +1,96 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+# The tracing policies, as TracingPolicy files the agent loads from tetragon.tp.d when it starts. Policies come from
+# these files only: the TracingPolicy custom resources are off, so nobody adds a probe to every node by writing an
+# object. The agents read the files once, so the ConfigMap's name carries a revision: raise it with every change of
+# templates/policies.yaml, and the DaemonSet rolls its pods onto the new policies. The name is written once here and
+# referred to below.
+policies:
+  configMapName: &policiesConfigMap tetragon-policies-r1
+
+# Tetragon's own metrics, among them the events it lost or did not export.
+vmServiceScrape:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+
+tetragon:
+  nodeSelector: {}
+
+  extraVolumes:
+    - name: tracing-policies
+      configMap:
+        name: *policiesConfigMap
+
+  # No sidecar copying the events to the container's stdout: fluent-bit reads the export file, and the copy
+  # would also land every record, about 11 KB each, among the container logs.
+  export:
+    mode: ""
+
+  # Policies come from files, so neither the operator nor its CRDs are installed.
+  crds:
+    installMethod: none
+  tetragonOperator:
+    enabled: false
+    tracingPolicy:
+      enabled: false
+
+  tetragon:
+    # Each policy file is mounted alone, with subPath: a ConfigMap volume holds the files twice, as a ..<timestamp>
+    # directory and as symlinks to it, and the agent's loader, which walks one level down, would load each policy
+    # twice and fail its start on the second.
+    extraVolumeMounts:
+      - name: tracing-policies
+        mountPath: /etc/tetragon/tetragon.tp.d/fatal-signals.yaml
+        subPath: fatal-signals.yaml
+        readOnly: true
+
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+
+    # The agent runs on the host network on every node: 6789, the chart's health port, is also Ceph's monitor port,
+    # so the health server takes the one after metrics' 2112.
+    healthGrpc:
+      port: 2113
+
+    # fluent-bit follows tetragon.log only. A rotated file is read only for its last seconds (rotate_wait), so once
+    # fluent-bit falls a whole file behind, or is down across a rotation, the records of the backups are not shipped;
+    # the backups stay on the node, for a person to read, until they rotate out.
+    exportFileMaxSizeMB: 100
+    exportFileMaxBackups: 5
+    # A cap over the whole export, so a workload that keeps failing a command cannot flood the logs store.
+    exportRateLimit: 3000
+
+    # What is exported, as tried on a GPU node of a test cluster (primus-debug #7):
+    # - the exit of a pod process that a signal ended, or that exited non-zero, except short tools whose
+    #   failures are routine (a failed grep, a git that finds nothing);
+    # - the five fatal signals, whoever sent them, container runtimes included.
+    exportAllowList: |-
+      {"event_set":["PROCESS_EXIT"],"pod_regex":[".+"],"cel_expression":["process_exit.signal != '' || (process_exit.status != uint(0) && !process_exit.process.binary.matches('(^|/)(git|grep|egrep|fgrep|sed|awk|gawk|mawk|cut|tr|head|tail|wc|sort|uniq|which|find|xargs|cat|ls|expr|stat|readlink|dirname|basename|id|uname|hostname|tput|nproc|getconf|pgrep|pidof|ps|date|test)$'))"]}
+      {"event_set":["PROCESS_TRACEPOINT"],"policy_names":["fatal-signals"]}
+    # Left out: kube-system's exits (kube-proxy's iptables checks exit 1 several times a second), apt's helpers,
+    # which apt ends with SIGINT, the signals udev sends to its own workers, and those of host processes
+    # Tetragon has no binary for.
+    exportDenyList: |-
+      {"health_check":true}
+      {"event_set":["PROCESS_EXIT"],"namespace":["kube-system"]}
+      {"event_set":["PROCESS_EXIT"],"binary_regex":["^/usr/lib/apt/methods/"]}
+      {"event_set":["PROCESS_TRACEPOINT"],"binary_regex":["(^|/)(udevadm|systemd-udevd)$"]}
+      {"event_set":["PROCESS_TRACEPOINT"],"cel_expression":["process_tracepoint.process.binary == '' && !has(process_tracepoint.process.pod)"]}
+    # Credentials in process arguments: the value after password, passwd, token, secret, secret-access-key, api-key
+    # or access-key and then =, : or spaces (HF_TOKEN=, AWS_SECRET_ACCESS_KEY=, --secret-access-key, --api-key); a
+    # bearer token; the password of a URL. A keyword is matched whole, so --tokenizer-path keeps its path. This is
+    # not every form: short flags such as curl -u user:pass or mysql -ppass carry no keyword and pass through.
+    redactionFilters: '{"redact": ["(?i)(?:password|passwd|token|secret(?:[_-]access[_-]key)?|api[_-]?key|access[_-]?key)[=:\\s]+(\\S+)", "(?i)bearer\\s+(\\S+)", "://[^:/@\\s]+:([^@/\\s]+)@"]}'
+
+    prometheus:
+      # binary and pod would make a series per process name and per pod.
+      metricsLabelFilter: "namespace,workload"

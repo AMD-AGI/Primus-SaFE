@@ -10,6 +10,8 @@ spec:
     tag: kube-log.*
     path: {{ .Values.inputs.containerLogs.path }}
     excludePath: {{ .Values.inputs.containerLogs.excludePath }}
+    # Not registered (see clusterfluentbitconfig.yaml), so each record keeps the whole CRI line in log, which is
+    # what dataplane-api, telemetry-gateway and the platform read.
     parser: cri
     # Persist read offsets so a restart resumes at the last position instead of
     # re-reading (duplicates) or skipping (loss). Backed by the fluentbit-tail
