@@ -11,8 +11,8 @@ export interface PolicyRules {
   lowUtilization?: PolicyLowUtilization
   // A duration such as 2h, or "-1" for no idle timeout
   idleTime?: string
-  // Seconds, or -1 for no ceiling
-  maxRuntime?: number
+  // Seconds keyed by runtime scope, -1 for no ceiling; a scope left out is not set
+  maxRuntime?: Record<string, number>
   workloadMaxNodes?: number
   maxResources?: ResourceCap
   teamMaxResources?: ResourceCap

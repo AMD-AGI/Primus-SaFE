@@ -16,7 +16,7 @@ vi.mock('element-plus', async (importOriginal) => {
 })
 
 import MemberPolicyDrawer from './MemberPolicyDrawer.vue'
-import { groupTiers } from './policyFormat'
+import { listTiers } from './policyFormat'
 
 const member: MemberPolicy = {
   user: 'alice',
@@ -42,12 +42,12 @@ const privileges: PolicyItem[] = [
     resourceVersion: '1',
     generation: 1,
     creationTime: '',
-    rules: { maxRuntime: -1 },
+    rules: { maxRuntime: { Train: -1 } },
     privilege: { name: 'Long runtime' },
   },
 ]
 
-const tiers = groupTiers([
+const tiers = listTiers([
   {
     name: 'advanced-2',
     resourceVersion: '1',

@@ -3,7 +3,7 @@
     <div class="flex items-center justify-between mb-2">
       <h4 class="section-title m-0">Tiers</h4>
       <el-button v-if="isAdmin" type="primary" plain :icon="Plus" @click="openEdit('tier')"
-        >New tier policy</el-button
+        >New tier</el-button
       >
     </div>
     <div class="text-[12px] text-gray-400 mb-2">
@@ -30,28 +30,13 @@
       <el-table-column label="Cluster" width="120">
         <template #default="{ row }">{{ row.cluster || 'all' }}</template>
       </el-table-column>
-      <el-table-column label="Policies" min-width="380">
-        <template #default="{ row }">
-          <div v-for="p in row.policies" :key="p.name" class="flex items-center gap-2 py-1">
-            <code class="text-[12px]">{{ p.name }}</code>
-            <span class="text-[12px] text-gray-500">{{ policySummary(p) }}</span>
-            <template v-if="isAdmin">
-              <el-button link type="primary" size="small" @click="openEdit('tier', p)"
-                >Edit</el-button
-              >
-              <el-button link type="danger" size="small" @click="onDelete(p)">Delete</el-button>
-            </template>
-          </div>
-          <el-button
-            v-if="isAdmin"
-            link
-            type="primary"
-            size="small"
-            @click="openEdit('tier', undefined, row)"
-          >
-            Add a policy to this tier
-          </el-button>
-        </template>
+      <el-table-column label="Policy" min-width="160">
+        <template #default="{ row }"
+          ><code class="text-[12px]">{{ row.policy.name }}</code></template
+        >
+      </el-table-column>
+      <el-table-column label="Rules" min-width="320">
+        <template #default="{ row }">{{ tierSummary(row) }}</template>
       </el-table-column>
       <el-table-column label="Used at" width="110">
         <template #default="{ row }">
@@ -59,11 +44,17 @@
             v-if="userStore.hasManagerAccess"
             link
             type="primary"
-            @click="openReferences(row.label, row.policies)"
+            @click="openReferences(row.label, [row.policy])"
           >
             {{ row.references }}
           </el-button>
           <span v-else>{{ row.references }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="isAdmin" label="Actions" width="130" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="primary" @click="openEdit('tier', row.policy)">Edit</el-button>
+          <el-button link type="danger" @click="onDelete(row.policy)">Delete</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -118,8 +109,6 @@
       v-model:visible="editVisible"
       :mode="editMode"
       :policy="editPolicy"
-      :tier-name="editTierName"
-      :tier-cluster="editTierCluster"
       @saved="load"
     />
 
@@ -155,8 +144,9 @@ import PolicyEditDialog from './PolicyEditDialog.vue'
 import {
   GRANTABLE_WORKSPACE_ADMIN,
   LABEL_GRANTABLE,
-  groupTiers,
   kindsLabel,
+  listTiers,
+  rulesSummary,
   tierSummary,
   type TierOption,
 } from './policyFormat'
@@ -170,8 +160,7 @@ const privileges = ref<PolicyItem[]>([])
 
 const isGrantable = (p: PolicyItem) => p.labels?.[LABEL_GRANTABLE] === GRANTABLE_WORKSPACE_ADMIN
 
-const policySummary = (p: PolicyItem) =>
-  `${tierSummary({ key: '', name: '', label: '', order: 0, policies: [p], references: 0 })} · ${kindsLabel(p.workloadKinds)}`
+const policySummary = (p: PolicyItem) => `${rulesSummary(p.rules)} · ${kindsLabel(p.workloadKinds)}`
 
 const load = async () => {
   loading.value = true
@@ -182,7 +171,7 @@ const load = async () => {
         userStore.hasManagerAccess ? { type: 'privilege' } : { type: 'privilege', grantable: true },
       ),
     ])
-    tiers.value = groupTiers(tierList?.items ?? [])
+    tiers.value = listTiers(tierList?.items ?? [])
     privileges.value = privilegeList?.items ?? []
   } catch (err) {
     console.error(err)
@@ -194,14 +183,9 @@ const load = async () => {
 const editVisible = ref(false)
 const editMode = ref<'tier' | 'privilege'>('tier')
 const editPolicy = ref<PolicyItem>()
-const editTierName = ref('')
-const editTierCluster = ref('')
-// A tier given without a policy opens a new policy of that tier, in the tier's cluster.
-const openEdit = (mode: 'tier' | 'privilege', policy?: PolicyItem, tier?: TierOption) => {
+const openEdit = (mode: 'tier' | 'privilege', policy?: PolicyItem) => {
   editMode.value = mode
   editPolicy.value = policy
-  editTierName.value = tier?.name ?? ''
-  editTierCluster.value = tier?.cluster ?? ''
   editVisible.value = true
 }
 

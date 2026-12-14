@@ -99,20 +99,10 @@ const mountTab = async () => {
 beforeEach(() => {
   vi.clearAllMocks()
   getWorkspaceMembers.mockResolvedValue({ users: users.map((id) => ({ id, name: id })) })
-  const otherDefault = tier('ws-b-default', 'ws-b-default')
-  otherDefault.labels = {
-    'primus-safe.amd.com/policy-type': 'workspace-default',
-    'primus-safe.amd.com/policy-workspace': 'ws-b',
-  }
   listPolicies.mockImplementation(async (p: { type: string }) => ({
     items:
       p.type === 'tier'
-        ? [
-            tier('gold', 'gold', 'c1'),
-            tier('gold-c2', 'gold', 'c2'),
-            tier('silver', 'silver'),
-            otherDefault,
-          ]
+        ? [tier('gold', 'gold', 'c1'), tier('gold-c2', 'gold', 'c2'), tier('silver', 'silver')]
         : [],
   }))
   answerMembers()

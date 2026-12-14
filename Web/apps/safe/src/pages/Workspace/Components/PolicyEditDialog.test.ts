@@ -16,9 +16,13 @@ const policy = (rules: PolicyRules): PolicyItem => ({
   rules,
 })
 
-const buildRulesOf = async (mode: 'tier' | 'privilege', rules: PolicyRules) => {
+const buildRulesOf = async (
+  mode: 'tier' | 'privilege',
+  rules: PolicyRules,
+  workloadKinds?: string[],
+) => {
   const wrapper = mount(PolicyEditDialog, {
-    props: { visible: true, mode, policy: policy(rules) },
+    props: { visible: true, mode, policy: { ...policy(rules), workloadKinds } },
     global: { plugins: [ElementPlus] },
   })
   await flushPromises()
@@ -31,14 +35,25 @@ describe('PolicyEditDialog', () => {
   it('keeps the resource caps of a privilege, which its form does not show', async () => {
     const rules = await buildRulesOf('privilege', {
       maxResources: { gpu: '8' },
-      maxRuntime: -1,
+      maxRuntime: { Train: -1 },
     })
     expect(rules.maxResources).toEqual({ gpu: '8' })
-    expect(rules.maxRuntime).toBe(-1)
+    expect(rules.maxRuntime).toEqual({ Train: -1 })
   })
 
-  it('takes the resource caps of a tier from its form', async () => {
-    const rules = await buildRulesOf('tier', { maxResources: { gpu: '8', cpu: '64' } })
+  it('takes the resource caps and runtime of a tier from its form', async () => {
+    const rules = await buildRulesOf('tier', {
+      maxResources: { gpu: '8', cpu: '64' },
+      maxRuntime: { Train: 7200, CICD: 43200 },
+    })
     expect(rules.maxResources).toEqual({ gpu: '8', cpu: '64' })
+    expect(rules.maxRuntime).toEqual({ Train: 7200, CICD: 43200 })
+  })
+
+  it('drops the runtime of scopes outside the kinds of a privilege', async () => {
+    const rules = await buildRulesOf('privilege', { maxRuntime: { Sandbox: 3600, Train: 7200 } }, [
+      'Sandbox',
+    ])
+    expect(rules.maxRuntime).toEqual({ Sandbox: 3600 })
   })
 })

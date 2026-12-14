@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     :model-value="visible"
-    :title="`${policy ? 'Edit' : 'New'} ${mode === 'tier' ? 'tier policy' : 'privilege'}`"
+    :title="`${policy ? 'Edit' : 'New'} ${mode === 'tier' ? 'tier' : 'privilege'}`"
     width="620px"
     destroy-on-close
     @update:model-value="(v: boolean) => emit('update:visible', v)"
@@ -18,8 +18,8 @@
         <el-form-item label="Tier name" required>
           <el-input v-model="form.tierName" placeholder="e.g. Advanced-1" />
           <div class="hint">
-            Policies with the same tier name in one cluster make up one tier, e.g. split by workload
-            kind. Two of them may not set the same rule for the same kind.
+            Members are bound by tier name, so keep it unique in its cluster. A tier applies to
+            every workload kind; set max runtime per scope below.
           </div>
         </el-form-item>
         <el-form-item label="Display name">
@@ -40,7 +40,7 @@
           <el-switch v-model="form.grantable" active-text="may grant it" />
         </el-form-item>
       </template>
-      <el-form-item label="Workload kinds">
+      <el-form-item v-if="mode === 'privilege'" label="Workload kinds">
         <el-select
           v-model="form.kinds"
           multiple
@@ -59,17 +59,22 @@
           <el-input v-model="form.resources[d]" placeholder="empty: not set; -1: no limit" />
         </el-form-item>
       </template>
-      <el-form-item label="Max runtime">
+      <el-form-item v-for="s in runtimeScopes" :key="s" :label="`Max runtime · ${s}`">
         <div class="flex items-center gap-2">
-          <el-input-number
-            v-model="form.runtimeHours"
-            :min="1 / 60"
-            :max="720"
-            :disabled="form.runtimeUnlimited"
-            controls-position="right"
-          />
-          <span>hours</span>
-          <el-checkbox v-model="form.runtimeUnlimited">No limit</el-checkbox>
+          <el-switch v-model="form.runtime[s].custom" active-text="Set" inline-prompt />
+          <template v-if="form.runtime[s].custom">
+            <el-input-number
+              v-model="form.runtime[s].hours"
+              :min="1 / 60"
+              :max="720"
+              :disabled="form.runtime[s].unlimited"
+              controls-position="right"
+              style="width: 130px"
+            />
+            <span>hours</span>
+            <el-checkbox v-model="form.runtime[s].unlimited">No limit</el-checkbox>
+          </template>
+          <span v-else class="hint">not set</span>
         </div>
       </el-form-item>
       <el-form-item label="Idle timeout">
@@ -94,7 +99,7 @@
 </template>
 
 <script lang="ts" setup>
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { putPolicy, type PolicyItem, type PolicyRules, type PutPolicyReq } from '@/services'
 import {
@@ -107,15 +112,14 @@ import {
   RESOURCE_DIMS,
   SCOPES,
   SCOPE_KINDS,
+  fromRuntimeForm,
+  toRuntimeForm,
 } from './policyFormat'
 
 const props = defineProps<{
   visible: boolean
   mode: 'tier' | 'privilege'
   policy?: PolicyItem
-  // Prefill the tier name and cluster of a new policy
-  tierName?: string
-  tierCluster?: string
 }>()
 const emit = defineEmits<{ (e: 'update:visible', v: boolean): void; (e: 'saved'): void }>()
 
@@ -129,13 +133,19 @@ const emptyForm = () => ({
   grantable: false,
   kinds: [] as string[],
   resources: { gpu: '', cpu: '', memory: '' } as Record<string, string>,
-  runtimeHours: undefined as number | undefined,
-  runtimeUnlimited: false,
+  runtime: toRuntimeForm(),
   idleTime: '',
   lowUtilExempt: false,
 })
 const form = reactive(emptyForm())
 const saving = ref(false)
+
+// The server refuses a runtime scope none of whose kinds the policy applies to.
+const runtimeScopes = computed(() =>
+  props.mode === 'tier' || !form.kinds.length
+    ? SCOPES
+    : SCOPES.filter((s) => SCOPE_KINDS[s].some((k) => form.kinds.includes(k))),
+)
 
 watch(
   () => props.visible,
@@ -143,8 +153,6 @@ watch(
     if (!v) return
     const p = props.policy
     Object.assign(form, emptyForm())
-    form.tierName = props.tierName ?? ''
-    form.cluster = props.tierCluster ?? ''
     if (!p) return
     const r = p.rules
     const order = Number(p.labels?.[LABEL_TIER_ORDER])
@@ -162,8 +170,7 @@ watch(
         cpu: r.maxResources?.cpu ?? '',
         memory: r.maxResources?.memory ?? '',
       },
-      runtimeHours: r.maxRuntime && r.maxRuntime > 0 ? r.maxRuntime / 3600 : undefined,
-      runtimeUnlimited: r.maxRuntime === -1,
+      runtime: toRuntimeForm(r.maxRuntime),
       idleTime: r.idleTime ?? '',
       lowUtilExempt: !!r.lowUtilization?.disabled,
     })
@@ -172,6 +179,7 @@ watch(
 )
 
 // Builds the rules from the form, keeping rules the form does not show.
+// Throws an Error naming the first value that is incomplete.
 const buildRules = (): PolicyRules => {
   const rules: PolicyRules = { ...props.policy?.rules }
   if (props.mode === 'tier') {
@@ -180,8 +188,11 @@ const buildRules = (): PolicyRules => {
     for (const d of RESOURCE_DIMS) if (form.resources[d].trim()) caps[d] = form.resources[d].trim()
     if (Object.keys(caps).length) rules.maxResources = caps
   }
-  if (form.runtimeUnlimited) rules.maxRuntime = -1
-  else if (form.runtimeHours) rules.maxRuntime = Math.round(form.runtimeHours * 3600)
+  const shown = runtimeScopes.value
+  const runtime = fromRuntimeForm(
+    Object.fromEntries(Object.entries(form.runtime).filter(([s]) => shown.includes(s))),
+  )
+  if (runtime) rules.maxRuntime = runtime
   else delete rules.maxRuntime
   if (form.idleTime.trim()) rules.idleTime = form.idleTime.trim()
   else delete rules.idleTime
@@ -196,10 +207,17 @@ const onSave = async () => {
     ElMessage.error('Policy name: lowercase letters, digits, "-" and "."')
     return
   }
+  let rules: PolicyRules
+  try {
+    rules = buildRules()
+  } catch (err) {
+    ElMessage.error((err as Error).message)
+    return
+  }
   const body: PutPolicyReq = {
     resourceVersion: props.policy?.resourceVersion,
-    workloadKinds: form.kinds.length ? form.kinds : undefined,
-    rules: buildRules(),
+    workloadKinds: props.mode === 'privilege' && form.kinds.length ? form.kinds : undefined,
+    rules,
     expectReferences: props.policy?.references,
   }
   if (props.mode === 'tier') {

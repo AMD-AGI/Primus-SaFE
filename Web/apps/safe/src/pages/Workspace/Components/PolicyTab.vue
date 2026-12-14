@@ -233,8 +233,8 @@ import {
   RESOURCE_DIMS,
   formatCap,
   formatSeconds,
-  groupTiers,
   isOwnDimension,
+  listTiers,
   tierSummary,
   type ResourceDim,
   type TierOption,
@@ -378,10 +378,7 @@ const reload = async () => {
     ])
     if (seq !== reloadSeq) return
     state.value = { ...res, items: [] }
-    tiers.value = groupTiers(tierList?.items ?? [], {
-      name: res.workspace || props.workspaceId,
-      cluster: res.cluster ?? '',
-    })
+    tiers.value = listTiers(tierList?.items ?? [], { cluster: res.cluster ?? '' })
     privilegePolicies.value = privilegeList?.items ?? []
     const members = await loadMemberIds(res.items)
     if (seq !== reloadSeq) return

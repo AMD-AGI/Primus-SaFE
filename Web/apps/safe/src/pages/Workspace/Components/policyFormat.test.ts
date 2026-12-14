@@ -3,8 +3,8 @@ import type { PolicyItem } from '@/services'
 import {
   formatSeconds,
   fromPersonalForm,
-  groupTiers,
   kindsLabel,
+  listTiers,
   lowUtilSummary,
   tierSummary,
   toPersonalForm,
@@ -19,19 +19,12 @@ const policy = (name: string, over: Partial<PolicyItem>): PolicyItem => ({
   ...over,
 })
 
-describe('groupTiers', () => {
-  it('groups the policies of a tier and sorts by tier order', () => {
-    const tiers = groupTiers([
-      policy('adv-rt', {
-        tier: { name: 'Advanced' },
-        workloadKinds: ['Job', 'MonarchJob', 'PyTorchJob', 'TorchFT', 'UnifiedJob'],
-        rules: { maxRuntime: 172800 },
-        labels: { 'primus-safe.amd.com/tier-order': '20' },
-        references: 3,
-      }),
+describe('listTiers', () => {
+  it('lists one tier per policy, sorted by tier order', () => {
+    const tiers = listTiers([
       policy('adv', {
         tier: { name: 'Advanced' },
-        rules: { maxResources: { gpu: '16' } },
+        rules: { maxResources: { gpu: '16' }, maxRuntime: { CICD: 43200, Train: 172800 } },
         labels: { 'primus-safe.amd.com/tier-order': '20' },
         annotations: { 'primus-safe.amd.com/display-name': 'Advanced · 2 nodes' },
         references: 3,
@@ -49,8 +42,8 @@ describe('groupTiers', () => {
     ])
     expect(tiers.map((t) => t.name)).toEqual(['Basic', 'Advanced'])
     expect(tiers[1].label).toBe('Advanced · 2 nodes')
-    expect(tiers[1].references).toBe(6)
-    expect(tierSummary(tiers[1])).toBe('runtime 2d (Train) · GPU 16')
+    expect(tiers[1].references).toBe(3)
+    expect(tierSummary(tiers[1])).toBe('GPU 16 · runtime Train 2d, CICD 12h')
   })
 
   const clustered = [
@@ -64,57 +57,29 @@ describe('groupTiers', () => {
       rules: { maxResources: { gpu: '4' } },
       labels: { 'primus-safe.amd.com/tier-cluster': 'c2' },
     }),
-    policy('basic-rt', {
-      tier: { name: 'basic' },
-      workloadKinds: ['PyTorchJob'],
-      rules: { maxRuntime: 3600 },
-    }),
+    policy('long', { tier: { name: 'long' }, rules: { maxRuntime: { Train: -1 } } }),
   ]
 
-  it('keeps the tiers of one name in different clusters apart', () => {
-    const tiers = groupTiers(clustered)
-    expect(tiers.map((t) => [t.key, t.cluster, t.policies.map((p) => p.name)])).toEqual([
-      ['basic', undefined, ['basic-rt']],
-      ['basic@c1', 'c1', ['basic']],
-      ['basic@c2', 'c2', ['basic-c2']],
+  it('keys tiers by policy name across clusters', () => {
+    expect(listTiers(clustered).map((t) => [t.key, t.cluster])).toEqual([
+      ['basic', 'c1'],
+      ['basic-c2', 'c2'],
+      ['long', undefined],
     ])
   })
 
-  it('offers a workspace the policies of its cluster and of none', () => {
-    const tiers = groupTiers(clustered, { name: 'ws-b', cluster: 'c2' })
-    expect(tiers).toHaveLength(1)
-    expect(tiers[0].cluster).toBe('c2')
-    expect(tiers[0].policies.map((p) => p.name)).toEqual(['basic-c2', 'basic-rt'])
-    expect(tierSummary(tiers[0])).toBe('GPU 4 · runtime 1h (PyTorchJob)')
+  it('offers a workspace the tiers of its cluster and of none', () => {
+    const tiers = listTiers(clustered, { cluster: 'c2' })
+    expect(tiers.map((t) => [t.key, t.policy.name])).toEqual([
+      ['basic', 'basic-c2'],
+      ['long', 'long'],
+    ])
+    expect(tierSummary(tiers[1])).toBe('runtime Train no limit')
   })
 
-  const defaults = [
-    policy('ws-a-default', {
-      tier: { name: 'ws-a-default' },
-      rules: { maxResources: { gpu: '8' } },
-      labels: {
-        'primus-safe.amd.com/policy-type': 'workspace-default',
-        'primus-safe.amd.com/policy-workspace': 'ws-a',
-      },
-    }),
-    policy('ws-b-default', {
-      tier: { name: 'ws-b-default' },
-      rules: { maxResources: { gpu: '4' } },
-      labels: {
-        'primus-safe.amd.com/policy-type': 'workspace-default',
-        'primus-safe.amd.com/policy-workspace': 'ws-b',
-      },
-    }),
-  ]
-
-  it('offers the default tier the migration made for a workspace to that workspace alone', () => {
-    expect(groupTiers(defaults, { name: 'ws-a', cluster: 'c1' }).map((t) => t.name)).toEqual([
-      'ws-a-default',
-    ])
-    expect(groupTiers(defaults).map((t) => t.key)).toEqual([
-      'ws-a-default#ws-a',
-      'ws-b-default#ws-b',
-    ])
+  it('keeps the first of several policies holding one tier name in a workspace', () => {
+    const dup = [...clustered, policy('basic-2', { tier: { name: 'basic' } })]
+    expect(listTiers(dup, { cluster: 'c1' }).map((t) => t.policy.name)).toEqual(['basic', 'long'])
   })
 })
 
@@ -138,7 +103,7 @@ describe('lowUtilSummary', () => {
   })
 
   it('keeps a policy with only a low utilization rule from reading as having no rules', () => {
-    const [t] = groupTiers([
+    const [t] = listTiers([
       policy('reclaim', {
         tier: { name: 'reclaim' },
         rules: { lowUtilization: { mode: 'Average', rules: [{ threshold: 5, window: '30m' }] } },
