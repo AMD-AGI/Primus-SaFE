@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/model"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/clustercert"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/workspaceaccess"
 )
@@ -26,6 +27,8 @@ func NewTopics() map[string]Topic {
 	topics[workloadTopic.Name()] = workloadTopic
 	workspaceAccessTopic := &workspaceaccess.Topic{}
 	topics[workspaceAccessTopic.Name()] = workspaceAccessTopic
+	clusterCertTopic := &clustercert.Topic{}
+	topics[clusterCertTopic.Name()] = clusterCertTopic
 
 	return topics
 }

@@ -19,6 +19,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/stringutil"
 )
 
 // GetEndpoint retrieve the endpoint address of the given cluster.
@@ -162,10 +163,25 @@ func ClientFactoryNeedsRefresh(ctx context.Context, adminClient client.Client, c
 	if factory == nil || cluster == nil {
 		return true
 	}
+	if clientCredentialsChanged(cluster, factory) {
+		return true
+	}
 	if !clientFactoryOutdated(ctx, adminClient, cluster, factory) {
 		return false
 	}
 	return rebuildTargetReachable(ctx, adminClient, cluster, factory)
+}
+
+// clientCredentialsChanged reports whether the client certificate or key in the cluster status
+// differs from the one the factory was built with. A status without a certificate is not a change.
+func clientCredentialsChanged(cluster *v1.Cluster, factory *commonclient.ClientFactory) bool {
+	restCfg := factory.RestConfig()
+	cps := cluster.Status.ControlPlaneStatus
+	if restCfg == nil || cps.CertData == "" || cps.KeyData == "" {
+		return false
+	}
+	return string(restCfg.CertData) != stringutil.Base64Decode(cps.CertData) ||
+		string(restCfg.KeyData) != stringutil.Base64Decode(cps.KeyData)
 }
 
 // clientFactoryOutdated reports whether the factory no longer matches the desired apiserver target.

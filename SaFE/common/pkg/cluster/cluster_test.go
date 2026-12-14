@@ -437,6 +437,44 @@ func TestClientFactoryNeedsRefreshWhenBackendLookupFails(t *testing.T) {
 	assert.True(t, ClientFactoryNeedsRefresh(ctx, cl, cluster, factory))
 }
 
+func TestClientFactoryNeedsRefreshCredentialsChanged(t *testing.T) {
+	ctx := context.Background()
+	mockScheme := scheme.Scheme
+	_ = corev1.AddToScheme(mockScheme)
+	_ = v1.AddToScheme(mockScheme)
+
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: common.PrimusSafeNamespace},
+		Spec:       corev1.ServiceSpec{ClusterIP: "10.96.1.1", Ports: []corev1.ServicePort{{Port: 6443}}},
+	}
+	cl := fake.NewClientBuilder().WithScheme(mockScheme).WithObjects(service).Build()
+	cluster := &v1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Status: v1.ClusterStatus{ControlPlaneStatus: v1.ControlPlaneStatus{
+			Phase:    v1.ReadyPhase,
+			CertData: base64.StdEncoding.EncodeToString([]byte("cert")),
+			KeyData:  base64.StdEncoding.EncodeToString([]byte("key")),
+		}},
+	}
+	factory := commonclient.NewClientFactoryForTest("c1", "10.96.1.1:6443")
+	factory.AttachRestConfigForTest(&rest.Config{TLSClientConfig: rest.TLSClientConfig{
+		CertData: []byte("cert"), KeyData: []byte("key"),
+	}})
+	assert.False(t, ClientFactoryNeedsRefresh(ctx, cl, cluster, factory))
+
+	renewed := cluster.DeepCopy()
+	renewed.Status.ControlPlaneStatus.CertData = base64.StdEncoding.EncodeToString([]byte("renewed-cert"))
+	assert.True(t, ClientFactoryNeedsRefresh(ctx, cl, renewed, factory))
+
+	rekeyed := cluster.DeepCopy()
+	rekeyed.Status.ControlPlaneStatus.KeyData = base64.StdEncoding.EncodeToString([]byte("renewed-key"))
+	assert.True(t, ClientFactoryNeedsRefresh(ctx, cl, rekeyed, factory))
+
+	empty := cluster.DeepCopy()
+	empty.Status.ControlPlaneStatus.CertData = ""
+	assert.False(t, ClientFactoryNeedsRefresh(ctx, cl, empty, factory))
+}
+
 func TestClientFactoryNeedsRefreshDirectModeUnreachable(t *testing.T) {
 	ctx := context.Background()
 	cluster := &v1.Cluster{
