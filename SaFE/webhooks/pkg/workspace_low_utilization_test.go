@@ -89,6 +89,7 @@ func TestValidateLowUtilization(t *testing.T) {
 		{"rule window too long", v1.TrainScope, withRules(func(p *v1.LowUtilizationPolicy) { p.Rules[0].Window = "25h" }),
 			"lowUtilization[Train].rules[0]: window must be between 5m and 24h"},
 		{"rules without mode", v1.TrainScope, withRules(func(p *v1.LowUtilizationPolicy) { p.Mode = "" }), "invalid mode"},
+		{"window of part minutes", v1.TrainScope, with(func(p *v1.LowUtilizationPolicy) { p.Window = "5m30s" }), ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,5 +108,14 @@ func TestValidateLowUtilization(t *testing.T) {
 
 	if err := validateLowUtilization(&v1.Workspace{}); err != nil {
 		t.Fatalf("a workspace without policies must pass: %v", err)
+	}
+
+	part := lowUtilWorkspace(v1.TrainScope, with(func(p *v1.LowUtilizationPolicy) { p.Window = "330s" }))
+	warnings := lowUtilizationWarnings(part)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "lowUtilization[Train]: window 5m30s is not whole minutes") {
+		t.Errorf("warnings = %q", warnings)
+	}
+	if got := lowUtilizationWarnings(lowUtilWorkspace(v1.TrainScope, valid)); len(got) != 0 {
+		t.Errorf("warnings of whole minutes = %q", got)
 	}
 }
