@@ -1403,10 +1403,12 @@ func buildObjectLabels(workload *v1.Workload) map[string]interface{} {
 }
 
 // buildObjectAnnotations creates a map of annotations for object tracking.
+// WorkloadTimeoutSecondsAnnotation is never copied from the workload: buildPodAnnotations
+// derives it from the workload's timeout.
 func buildObjectAnnotations(workload *v1.Workload) map[string]interface{} {
 	result := make(map[string]interface{})
 	for key, value := range workload.Annotations {
-		if !strings.HasPrefix(key, v1.PrimusSafePrefix) {
+		if !strings.HasPrefix(key, v1.PrimusSafePrefix) && key != v1.WorkloadTimeoutSecondsAnnotation {
 			result[key] = value
 		}
 	}
@@ -3790,6 +3792,8 @@ func updateMetadata(adminWorkload *v1.Workload,
 	if existingAnno == nil {
 		existingAnno = make(map[string]interface{})
 	}
+	// The template states the timeout only as buildPodAnnotations derives it now.
+	delete(existingAnno, v1.WorkloadTimeoutSecondsAnnotation)
 	for k, v := range buildPodAnnotations(adminWorkload, id) {
 		existingAnno[k] = v
 	}

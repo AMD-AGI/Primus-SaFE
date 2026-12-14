@@ -39,6 +39,9 @@ const (
 	podTimeoutSyncTimeout = 10 * time.Second
 	// podTimeoutSyncRetry is the delay before a pass that did not complete is repeated.
 	podTimeoutSyncRetry = 30 * time.Second
+	// torchFTLighthouseGroupId is the group id of a TorchFT workload's lighthouse, a
+	// long-running Deployment; its worker groups are numbered from 1.
+	torchFTLighthouseGroupId = "0"
 )
 
 type WorkloadTTLController struct {
@@ -225,7 +228,8 @@ func (r *WorkloadTTLController) syncPodTimeouts(ctx context.Context, workload *v
 
 // syncPodTimeout sets one running pod's WorkloadTimeoutSecondsAnnotation to desired, or
 // removes it when the workload declares no timeout. A pod of a previous workload with
-// the same id, and a MonarchMesh pod, are left. It reports false when the update failed.
+// the same id, a MonarchMesh pod and a TorchFT lighthouse pod are left. It reports
+// false when the update failed.
 func (r *WorkloadTTLController) syncPodTimeout(ctx context.Context, clientSet kubernetes.Interface,
 	workload *v1.Workload, pod *corev1.Pod, desired int64, declared bool) bool {
 	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
@@ -233,6 +237,9 @@ func (r *WorkloadTTLController) syncPodTimeout(ctx context.Context, clientSet ku
 	}
 	if pod.Labels[syncer.MonarchMeshLabel] != "" ||
 		syncer.IsStaleWorkloadGeneration(workload, pod.Labels[v1.WorkloadUidLabel]) {
+		return true
+	}
+	if workload.SpecKind() == common.TorchFTKind && pod.Labels[v1.GroupIdLabel] == torchFTLighthouseGroupId {
 		return true
 	}
 	current, has := pod.Annotations[v1.WorkloadTimeoutSecondsAnnotation]

@@ -3278,6 +3278,37 @@ func TestTimeoutAnnotationAbsentWithoutTimeout(t *testing.T) {
 	}
 }
 
+// The annotation is derived from the workload's timeout alone: a value written on the
+// workload reaches no pod, and a value the template already carries is replaced or removed.
+func TestTimeoutAnnotationIsNotTakenFromTheWorkload(t *testing.T) {
+	written := func(timeout int) func(*v1.Workload) {
+		return func(w *v1.Workload) {
+			w.Spec.Timeout = pointer.Int(timeout)
+			v1.SetAnnotation(w, v1.WorkloadTimeoutSecondsAnnotation, "999999")
+		}
+	}
+	_, found := renderTimeoutAnnotation(t, renderCases[common.DeploymentKind], written(3600))
+	assert.Equal(t, found, false)
+	_, found = renderTimeoutAnnotation(t, renderCases[common.PytorchJobKind], written(0))
+	assert.Equal(t, found, false)
+	v, _ := renderTimeoutAnnotation(t, renderCases[common.PytorchJobKind], written(3600))
+	assert.Equal(t, v, "3600")
+
+	annoPath := []string{"spec", "template", "metadata", "annotations"}
+	spec := v1.ResourceSpec{PrePaths: []string{"spec"}, TemplatePaths: []string{"template"}}
+	workload := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "pyt"}}
+	workload.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.PytorchJobKind, Version: common.DefaultVersion}
+	workload.Spec.Resources = []v1.WorkloadResource{{Replica: 1}}
+	obj := &unstructured.Unstructured{Object: map[string]interface{}{}}
+	assert.NilError(t, unstructured.SetNestedStringMap(obj.Object,
+		map[string]string{v1.WorkloadTimeoutSecondsAnnotation: "2400"}, annoPath...))
+	assert.NilError(t, updateMetadata(workload, obj, spec, 0))
+	annotations, _, err := unstructured.NestedStringMap(obj.Object, annoPath...)
+	assert.NilError(t, err)
+	_, found = annotations[v1.WorkloadTimeoutSecondsAnnotation]
+	assert.Equal(t, found, false)
+}
+
 // A redispatched workload keeps the timeout as written, which is counted from its first start.
 func TestTimeoutAnnotationOnFailoverKeepsTheTimeout(t *testing.T) {
 	v, found := renderTimeoutAnnotation(t, renderCases[common.PytorchJobKind], func(w *v1.Workload) {

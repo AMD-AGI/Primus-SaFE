@@ -276,6 +276,21 @@ func TestSyncPodTimeoutsMonarchJobClientOnly(t *testing.T) {
 	assert.Equal(t, found, false)
 }
 
+// A TorchFT lighthouse pod is a long-running Deployment and is given no timeout; a worker pod is.
+func TestSyncPodTimeoutsSkipsTheTorchFTLighthouse(t *testing.T) {
+	lighthouse := timeoutPod("lighthouse", "")
+	lighthouse.Labels[v1.GroupIdLabel] = torchFTLighthouseGroupId
+	worker := timeoutPod("worker", "")
+	worker.Labels[v1.GroupIdLabel] = "1"
+
+	r, cs := timeoutController(t, lighthouse, worker)
+	assert.Equal(t, r.syncPodTimeouts(context.Background(), timeoutWorkload(common.TorchFTKind, 224)), true)
+	_, found := podTimeout(t, cs, "lighthouse")
+	assert.Equal(t, found, false)
+	v, _ := podTimeout(t, cs, "worker")
+	assert.Equal(t, v, "224")
+}
+
 // A pod of a previous workload with the same id is left; a pod carrying the adopted uid is updated.
 func TestSyncPodTimeoutsSkipsAnotherWorkloadUid(t *testing.T) {
 	stale := timeoutPod("stale", "2400")
