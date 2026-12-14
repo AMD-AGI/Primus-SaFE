@@ -21,7 +21,7 @@ all: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
 	@echo "Generating manifests..."
 	mkdir -p primus-safe/crds
-	$(CONTROLLER_GEN) rbac:roleName=primus-safe crd webhook paths="../apis/pkg/apis/..." \
+	$(CONTROLLER_GEN) rbac:roleName=primus-safe crd:allowDangerousTypes=true webhook paths="../apis/pkg/apis/..." \
         output:crd:artifacts:config=primus-safe/crds \
 		output:webhook:artifacts:config=primus-safe/templates/webhooks \
 		output:rbac:artifacts:config=primus-safe/templates/rbac
@@ -29,6 +29,9 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 	bash hack/webhooks.sh
 	bash hack/role.sh
 	bash hack/add-copyright.sh
+	# GPUUtilization lives on the data-plane clusters: the dataplane-api chart renders it from files/.
+	mkdir -p dataplane/dataplane-api/files/crds
+	mv primus-safe/crds/amd.com_gpuutilizations.yaml dataplane/dataplane-api/files/crds/
 
 clean:
 	rm -rf primus-safe/crds

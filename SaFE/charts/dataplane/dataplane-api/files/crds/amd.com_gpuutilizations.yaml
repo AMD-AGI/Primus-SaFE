@@ -1,0 +1,191 @@
+#
+# Copyright (C) 2025-2025, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: gpuutilizations.amd.com
+spec:
+  group: amd.com
+  names:
+    kind: GPUUtilization
+    listKind: GPUUtilizationList
+    plural: gpuutilizations
+    shortNames:
+    - gpuutil
+    singular: gpuutilization
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.subject.kind
+      name: Subject
+      type: string
+    - jsonPath: .status.current
+      name: Current
+      type: number
+    - jsonPath: .status.avg3h
+      name: Avg3h
+      type: number
+    - jsonPath: .status.observedAt
+      name: Observed
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUUtilization is the GPU utilization of one workload or one node of a data-plane cluster, written
+          every minute by dataplane-api and read by the management plane.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          status:
+            description: GPUUtilizationStatus is everything an object holds; there
+              is no spec.
+            properties:
+              avg3h:
+                description: Avg3h is the average over the last 3 hours, in percent;
+                  absent without a sample.
+                type: number
+              current:
+                description: Current is the average over the last 15 minutes, in percent;
+                  absent without a sample.
+                type: number
+              endedAt:
+                description: EndedAt is when the workload ended; its object is deleted
+                  an hour later and no longer updated.
+                format: date-time
+                type: string
+              gpus:
+                description: GPUs are a node's GPUs.
+                properties:
+                  allocated:
+                    type: integer
+                  total:
+                    type: integer
+                required:
+                - allocated
+                - total
+                type: object
+              observedAt:
+                description: |-
+                  ObservedAt is when the values were computed. A reader treats an object not updated for more
+                  than 3 minutes as unavailable.
+                format: date-time
+                type: string
+              step:
+                description: Step is the resolution the values are read at, such as
+                  "1m".
+                type: string
+              subject:
+                description: 'GPUUtilizationSubject is what an object measures: a
+                  workload or a node.'
+                properties:
+                  id:
+                    description: ID is the SaFE Workload's name.
+                    type: string
+                  kind:
+                    description: Kind is Workload or Node.
+                    type: string
+                  name:
+                    description: Name is the node's name, or the workload's name on
+                      the cluster.
+                    type: string
+                  namespace:
+                    description: Namespace of a workload.
+                    type: string
+                  safeUid:
+                    description: SafeUID is the SaFE Workload's uid; empty for a workload
+                      SaFE did not submit.
+                    type: string
+                  uid:
+                    description: UID is the uid of the object running on the cluster,
+                      such as a PyTorchJob.
+                    type: string
+                required:
+                - kind
+                type: object
+              windows:
+                description: Windows are the workload's windows listed in the gpu-utilization-windows
+                  ConfigMap.
+                items:
+                  description: |-
+                    GPUUtilizationWindow is a workload's utilization over one trailing window ending at observedAt,
+                    read every step. At each step the workload's value is the mean of its nodes reporting then, each
+                    node being the mean of its GPUs, so nodes weigh equally whatever their GPU count.
+                  properties:
+                    avg:
+                      description: Avg is the mean over the steps with a value, in
+                        percent.
+                      type: number
+                    expectedSamples:
+                      description: ExpectedSamples is window / step, the samples of
+                        a fully covered window.
+                      type: integer
+                    max:
+                      description: Max is the highest value over the steps with one,
+                        in percent.
+                      type: number
+                    nodes:
+                      items:
+                        description: GPUUtilizationNode is one node's peak over a
+                          window.
+                        properties:
+                          max:
+                            description: Max is the highest per-step average of the
+                              node's GPUs, in percent.
+                            type: number
+                          node:
+                            type: string
+                          samples:
+                            description: Samples is the number of steps the node reported
+                              in.
+                            type: integer
+                        required:
+                        - max
+                        - node
+                        - samples
+                        type: object
+                      type: array
+                    samples:
+                      description: Samples is the number of steps with a value.
+                      type: integer
+                    window:
+                      description: Window is the length, such as "30m" or "2h".
+                      type: string
+                  required:
+                  - avg
+                  - expectedSamples
+                  - max
+                  - samples
+                  - window
+                  type: object
+                type: array
+            required:
+            - observedAt
+            - step
+            - subject
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources: {}

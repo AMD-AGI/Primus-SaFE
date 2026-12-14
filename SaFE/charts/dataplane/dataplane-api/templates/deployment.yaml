@@ -24,8 +24,9 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "dataplane-api.serviceAccountName" . }}
-      # The service reads stores over the network only; it has no use for the API token.
-      automountServiceAccountToken: false
+      # Only the statistics module talks to the kube-apiserver: its Lease, the GPUUtilization objects,
+      # the windows ConfigMap and the Nodes. The read interface reads stores over the network only.
+      automountServiceAccountToken: {{ .Values.statistics.enabled }}
       # Above the request timeout and the 2s dataplane-api adds to it to drain, so a request in flight when the
       # pod stops is still answered.
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
@@ -48,6 +49,15 @@ spec:
               containerPort: {{ .Values.service.prometheus.port }}
               protocol: TCP
           env:
+            # The statistics module's Lease identity, and the namespace of its Lease, objects and ConfigMap.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             {{- if .Values.postgres.existingSecret }}
             - name: DB_PASSWORD
               valueFrom:

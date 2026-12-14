@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/api"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/statistics"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
 )
 
@@ -26,8 +27,85 @@ type Config struct {
 	// Retention is how long each data class is kept, as GET /retention reports it: metrics,
 	// container_logs, kernel_logs, service_logs, process_logs, k8s_events, workload_records. Empty
 	// is kept until deleted.
-	Retention map[string]Duration `yaml:"retention"`
-	Readiness ReadinessConfig     `yaml:"readiness"`
+	Retention  map[string]Duration `yaml:"retention"`
+	Readiness  ReadinessConfig     `yaml:"readiness"`
+	Statistics StatisticsConfig    `yaml:"statistics"`
+}
+
+// StatisticsConfig configures the statistics module, which runs on the replica holding its Lease.
+type StatisticsConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// Namespace holds the Lease, the GPUUtilization objects and the windows ConfigMap; empty is
+	// the pod's namespace, from POD_NAMESPACE.
+	Namespace          string   `yaml:"namespace"`
+	LeaseName          string   `yaml:"lease_name"`
+	WindowsConfigMap   string   `yaml:"windows_configmap"`
+	Interval           Duration `yaml:"interval"`
+	ObjectInterval     Duration `yaml:"object_interval"`
+	SlowObjectInterval Duration `yaml:"slow_object_interval"`
+	SlowAbove          int      `yaml:"slow_above"`
+	DeleteAfter        Duration `yaml:"delete_after"`
+	MaxBackfill        Duration `yaml:"max_backfill"`
+	EmptyHourAlert     int      `yaml:"empty_hour_alert"`
+	WriteConcurrency   int      `yaml:"write_concurrency"`
+	// KubeQPS and KubeBurst bound the module's requests to the kube-apiserver.
+	KubeQPS            float32 `yaml:"kube_qps"`
+	KubeBurst          int     `yaml:"kube_burst"`
+	MaxOpenConns       int     `yaml:"max_open_conns"`
+	WorkspaceNodeLabel string  `yaml:"workspace_node_label"`
+	Metrics            struct {
+		GPUUtilization         string `yaml:"gpu_utilization"`
+		WorkloadGPUUtilization string `yaml:"workload_gpu_utilization"`
+		Window                 string `yaml:"window"`
+		NodeLabel              string `yaml:"node_label"`
+		GPULabel               string `yaml:"gpu_label"`
+		WorkloadUIDLabel       string `yaml:"workload_uid_label"`
+		WorkloadNamespaceLabel string `yaml:"workload_namespace_label"`
+	} `yaml:"metrics"`
+}
+
+// moduleConfig is the statistics module's configuration: the defaults with what is set here.
+func (c StatisticsConfig) moduleConfig() statistics.Config {
+	out := statistics.DefaultConfig()
+	out.Namespace = c.Namespace
+	if out.Namespace == "" {
+		out.Namespace = os.Getenv("POD_NAMESPACE")
+	}
+	out.Identity = os.Getenv("POD_NAME")
+	if out.Identity == "" {
+		out.Identity, _ = os.Hostname()
+	}
+	setString(&out.LeaseName, c.LeaseName)
+	setString(&out.WindowsConfigMap, c.WindowsConfigMap)
+	setString(&out.WorkspaceNodeLabel, c.WorkspaceNodeLabel)
+	for dst, d := range map[*time.Duration]Duration{
+		&out.Interval: c.Interval, &out.ObjectInterval: c.ObjectInterval, &out.SlowObjectInterval: c.SlowObjectInterval,
+		&out.DeleteAfter: c.DeleteAfter, &out.MaxBackfill: c.MaxBackfill,
+	} {
+		if d > 0 {
+			*dst = d.D()
+		}
+	}
+	for dst, n := range map[*int]int{&out.SlowAbove: c.SlowAbove, &out.EmptyHourAlert: c.EmptyHourAlert, &out.WriteConcurrency: c.WriteConcurrency} {
+		if n > 0 {
+			*dst = n
+		}
+	}
+	m := &out.Metrics
+	setString(&m.GPUUtilization, c.Metrics.GPUUtilization)
+	setString(&m.WorkloadGPUUtilization, c.Metrics.WorkloadGPUUtilization)
+	setString(&m.Window, c.Metrics.Window)
+	setString(&m.NodeLabel, c.Metrics.NodeLabel)
+	setString(&m.GPULabel, c.Metrics.GPULabel)
+	setString(&m.WorkloadUIDLabel, c.Metrics.WorkloadUIDLabel)
+	setString(&m.WorkloadNamespaceLabel, c.Metrics.WorkloadNamespaceLabel)
+	return out
+}
+
+func setString(dst *string, v string) {
+	if v = strings.TrimSpace(v); v != "" {
+		*dst = v
+	}
 }
 
 // Duration is a duration as PromQL writes one ("25s", "30d") or a number of seconds.
@@ -82,11 +160,20 @@ type PostgresConfig struct {
 }
 
 // DSN quotes every value, so a password with a space, a quote or a backslash, as PGO may generate,
-// stays one value. Sessions are read-only: this service never writes.
+// stays one value. Sessions are read-only: the read interface never writes.
 func (d PostgresConfig) DSN() string {
-	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s application_name=%s default_transaction_read_only=%s",
+	return d.dsn("dataplane-api") + " default_transaction_read_only=" + dsnValue("on")
+}
+
+// WritableDSN is the statistics module's: the same database, sessions that may write.
+func (d PostgresConfig) WritableDSN() string {
+	return d.dsn("dataplane-api-statistics")
+}
+
+func (d PostgresConfig) dsn(application string) string {
+	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s application_name=%s",
 		dsnValue(d.Host), d.Port, dsnValue(d.User), dsnValue(resolveEnv(d.Password)), dsnValue(d.DBName),
-		dsnValue(d.SSLMode), dsnValue("dataplane-api"), dsnValue("on"))
+		dsnValue(d.SSLMode), dsnValue(application))
 }
 
 var dsnEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
@@ -201,6 +288,7 @@ func DefaultConfig() *Config {
 			api.ClassK8sEvents:       30 * day,
 			api.ClassWorkloadRecords: 0,
 		},
+		Statistics: StatisticsConfig{KubeQPS: 20, KubeBurst: 40, MaxOpenConns: 4},
 	}
 }
 
@@ -244,6 +332,17 @@ func (c *Config) Validate() error {
 	for _, s := range c.Readiness.RequiredStores {
 		if s != store.Postgres && s != store.OpenSearch && s != store.VictoriaMetrics {
 			return fmt.Errorf("readiness.required_stores: %q is not a store", s)
+		}
+	}
+	if c.Statistics.Enabled {
+		if c.Postgres.Host == "" || c.VictoriaMetrics.URL == "" {
+			return fmt.Errorf("statistics needs postgres.host and victoriametrics.url")
+		}
+		if c.Statistics.KubeQPS <= 0 || c.Statistics.KubeBurst <= 0 || c.Statistics.MaxOpenConns <= 0 {
+			return fmt.Errorf("statistics.kube_qps, kube_burst and max_open_conns must be positive")
+		}
+		if err := c.Statistics.moduleConfig().Validate(); err != nil {
+			return err
 		}
 	}
 	return nil

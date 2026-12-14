@@ -88,6 +88,17 @@ var contractCalls = map[string]func(ctx context.Context, c *Client) (any, error)
 	"error_overloaded": func(ctx context.Context, c *Client) (any, error) {
 		return c.GetRetention(ctx)
 	},
+	"gpu_hourly_stats_workload": func(ctx context.Context, c *Client) (any, error) {
+		return c.GetGPUHourlyStats(ctx, DimensionWorkload, HourlyStatsOptions{Namespace: "team-a", WorkloadName: "train-x7k2p",
+			Start: at("2026-12-09T05:00:00Z"), End: at("2026-12-09T07:00:00Z"), OrderBy: "time", OrderDirection: "desc"})
+	},
+	"gpu_hourly_stats_node": func(ctx context.Context, c *Client) (any, error) {
+		return c.GetGPUHourlyStats(ctx, DimensionNode, HourlyStatsOptions{Node: "node-01",
+			Start: at("2026-12-09T05:00:00Z"), End: at("2026-12-09T07:00:00Z"), OrderDirection: "asc", PageSize: 24})
+	},
+	"gpu_overview": func(ctx context.Context, c *Client) (any, error) {
+		return c.GetGPUOverview(ctx)
+	},
 }
 
 // serverOnly are the samples of routes this client has no method for: Grafana reads the

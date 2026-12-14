@@ -1,0 +1,50 @@
+{
+  "description": "A workload's hourly GPU statistics as lens-compat's workloads/hourly-stats answered them: workload_name is the SaFE workload id, namespace its workspace; the console reads data.data. Utilization is 0 to 100; an hour with allocated GPUs but no sample has no_data set and null utilization. total_gpu_hours is allocated_gpus times the hour.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/gpu-aggregation/workload/hourly-stats",
+    "query": "end_time=2026-12-09T07%3A00%3A00Z&namespace=team-a&order_by=time&order_direction=desc&start_time=2026-12-09T05%3A00%3A00Z&workload_name=train-x7k2p",
+    "caller": "safe-apiserver"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "meta": {"code": 2000},
+      "data": {
+        "total": 2,
+        "page": 1,
+        "page_size": 50,
+        "total_pages": 1,
+        "data": [
+          {
+            "dimension_value": "5b8e2a10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+            "stat_hour": "2026-12-09T06:00:00Z",
+            "avg_utilization": 41.25,
+            "p50_utilization": 40,
+            "p90_utilization": 63,
+            "p95_utilization": 70.5,
+            "total_gpus": 0,
+            "allocated_gpus": 16,
+            "allocation_rate": 0,
+            "total_gpu_hours": 16,
+            "no_data": false
+          },
+          {
+            "dimension_value": "5b8e2a10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+            "stat_hour": "2026-12-09T05:00:00Z",
+            "avg_utilization": null,
+            "p50_utilization": null,
+            "p90_utilization": null,
+            "p95_utilization": null,
+            "total_gpus": 0,
+            "allocated_gpus": 16,
+            "allocation_rate": 0,
+            "total_gpu_hours": 16,
+            "no_data": true
+          }
+        ]
+      },
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

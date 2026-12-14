@@ -231,4 +231,63 @@ func TestSecretsComeFromTheEnvironment(t *testing.T) {
 	if got := resolveEnv("literal"); got != "literal" {
 		t.Errorf("a literal resolved to %q", got)
 	}
+	writable, err := pq.NewConfig(cfg.Postgres.WritableDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ro := writable.Runtime["default_transaction_read_only"]; ro || writable.Password != `p a'ss\word` ||
+		writable.ApplicationName != "dataplane-api-statistics" {
+		t.Errorf("statistics driver config = application %q, runtime %v; want sessions that may write", writable.ApplicationName, writable.Runtime)
+	}
+}
+
+func TestStatisticsConfig(t *testing.T) {
+	t.Setenv("POD_NAMESPACE", "primus-safe-dataplane")
+	t.Setenv("POD_NAME", "dataplane-api-7c9d-x2")
+	cfg, err := LoadConfig(writeConfig(t, `
+postgres: {host: db.example}
+victoriametrics: {url: http://vm.example/select/0/prometheus}
+statistics:
+  enabled: true
+  interval: 10m
+  slow_above: 300
+  metrics:
+    window: workload_gpu_utilization
+    node_label: hostname
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := cfg.Statistics.moduleConfig()
+	if m.Namespace != "primus-safe-dataplane" || m.Identity != "dataplane-api-7c9d-x2" || m.LeaseName != "dataplane-api-statistics" ||
+		m.WindowsConfigMap != "gpu-utilization-windows" {
+		t.Errorf("module = %+v", m)
+	}
+	if m.Interval != 10*time.Minute || m.ObjectInterval != time.Minute || m.SlowObjectInterval != 2*time.Minute || m.SlowAbove != 300 ||
+		m.DeleteAfter != time.Hour || m.EmptyHourAlert != 3 {
+		t.Errorf("intervals = %+v", m)
+	}
+	if m.Metrics.Window != "workload_gpu_utilization" || m.Metrics.NodeLabel != "hostname" || m.Metrics.GPUUtilization != "gpu_utilization" ||
+		m.Metrics.WorkloadGPUUtilization != "workload_gpu_utilization" || m.Metrics.WorkloadUIDLabel != "workload_uid" {
+		t.Errorf("metrics = %+v", m.Metrics)
+	}
+	if cfg.Statistics.KubeQPS != 20 || cfg.Statistics.KubeBurst != 40 {
+		t.Errorf("kube client = %v/%v", cfg.Statistics.KubeQPS, cfg.Statistics.KubeBurst)
+	}
+
+	for _, tc := range []struct{ yaml, want string }{
+		{"statistics: {enabled: true}", "needs postgres.host and victoriametrics.url"},
+		{"postgres: {host: db}\nvictoriametrics: {url: http://vm}\nstatistics: {enabled: true, metrics: {window: 'a{b=\"c\"}'}}", "not a metric name"},
+		{"postgres: {host: db}\nvictoriametrics: {url: http://vm}\nstatistics: {enabled: true, metrics: {node_label: 'a-b'}}", "not a label name"},
+		{"postgres: {host: db}\nvictoriametrics: {url: http://vm}\nstatistics: {enabled: true, kube_qps: -1}", "must be positive"},
+	} {
+		if _, err := LoadConfig(writeConfig(t, tc.yaml)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error = %v, want one mentioning %q", tc.yaml, err, tc.want)
+		}
+	}
+	t.Setenv("POD_NAMESPACE", "")
+	if _, err := LoadConfig(writeConfig(t, "postgres: {host: db}\nvictoriametrics: {url: http://vm}\nstatistics: {enabled: true}")); err == nil ||
+		!strings.Contains(err.Error(), "namespace is empty") {
+		t.Errorf("without a namespace: %v", err)
+	}
 }

@@ -76,6 +76,18 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.FaultStatusApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("GpuChip"):
 		return &amdv1.GpuChipApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("GPUUtilization"):
+		return &amdv1.GPUUtilizationApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("GPUUtilizationGPUs"):
+		return &amdv1.GPUUtilizationGPUsApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("GPUUtilizationNode"):
+		return &amdv1.GPUUtilizationNodeApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("GPUUtilizationStatus"):
+		return &amdv1.GPUUtilizationStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("GPUUtilizationSubject"):
+		return &amdv1.GPUUtilizationSubjectApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("GPUUtilizationWindow"):
+		return &amdv1.GPUUtilizationWindowApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("GroupVersionKind"):
 		return &amdv1.GroupVersionKindApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("HealthCheck"):
