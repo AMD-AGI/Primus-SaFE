@@ -90,8 +90,6 @@ export interface EffectiveResources {
   cpuPolicy?: string
   memoryPolicy?: string
   gpuPolicy?: string
-  // qos while the ceilings are still read from the Qos
-  source?: string
 }
 
 export interface EffectiveTeamTotal {
@@ -132,8 +130,6 @@ export interface MemberPoliciesResp {
   resourceVersion?: string
   defaultTier?: string
   teams: WorkspaceTeamPolicy[]
-  // Whether ceilings come from the policies; otherwise the Qos still decides them
-  quotaFromPolicies: boolean
   migratedAt?: string
   items: MemberPolicy[]
 }
@@ -224,7 +220,7 @@ export interface EffectivePolicyResp {
     exempt?: { user: boolean; reason: string }
   }
   idleTime: { value: string; policy: string }
-  maxRuntime: { seconds: number; source: string; policy: string }
+  maxRuntime: { seconds: number; policy: string }
   workloadMaxNodes?: { nodes: number; policy: string }
   maxResources: EffectiveResources
   teamTotals?: EffectiveTeamTotal[]

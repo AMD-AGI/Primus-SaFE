@@ -44,9 +44,7 @@
         </el-descriptions-item>
         <el-descriptions-item label="Max runtime">
           {{ formatSeconds(data.maxRuntime.seconds) }}
-          <span class="src">{{
-            data.maxRuntime.source === 'qos' ? 'from Qos' : data.maxRuntime.policy
-          }}</span>
+          <span class="src">{{ data.maxRuntime.policy }}</span>
         </el-descriptions-item>
         <el-descriptions-item label="Idle timeout">
           {{
@@ -121,7 +119,6 @@ const errorText = (err: unknown) => {
 
 const resourceSource = (d: ResourceDim) => {
   if (!data.value) return ''
-  if (data.value.maxResources.source === 'qos') return 'from Qos'
   const key = `${d}Policy` as const
   return data.value.maxResources[key] ?? ''
 }
