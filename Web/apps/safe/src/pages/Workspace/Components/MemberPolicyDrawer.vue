@@ -37,28 +37,14 @@
 
       <div class="flex items-center justify-between mt-5">
         <h4 class="section-title m-0">Personal exceptions</h4>
-        <el-button link type="primary" :disabled="personalLocked" @click="resetPersonal"
-          >Follow the tier for all</el-button
-        >
+        <el-button link type="primary" @click="resetPersonal">Follow the tier for all</el-button>
       </div>
-      <el-alert
-        v-if="personalLocked"
-        class="mb-2"
-        type="info"
-        :closable="false"
-        show-icon
-        title="A system administrator set these values. They are not counted against team totals, and only a system administrator changes them."
-      />
       <div class="text-[12px] text-gray-400 mb-2">
-        A custom value only lets the member have more than the tier, for that value only; the rest
-        keeps following the tier.
-        {{
-          isAdmin
-            ? 'A custom resource value set by a system admin is not counted against team totals.'
-            : 'A custom resource value counts against team totals and must stay within their limits.'
-        }}
+        For work beyond the team's. A custom value only lets the member have more than the tier, for
+        that value only; the rest keeps following the tier. Custom resource values are not counted
+        against team totals and may go beyond the workspace limits.
       </div>
-      <el-form class="value-grid" :disabled="personalLocked" @submit.prevent>
+      <div class="value-grid">
         <template v-for="d in RESOURCE_DIMS" :key="d">
           <span class="label">{{ DIM_LABELS[d] }}</span>
           <el-switch
@@ -127,7 +113,7 @@
               ? 'follows the tier'
               : 'follows the tier; exempting from a workspace reclaim takes a system admin'
         }}</span>
-      </el-form>
+      </div>
 
       <template v-if="member.others?.length">
         <h4 class="section-title mt-5">Other policies</h4>
@@ -170,13 +156,7 @@
 
     <template #footer>
       <el-button @click="emit('update:visible', false)">Cancel</el-button>
-      <el-button
-        type="primary"
-        :loading="saving"
-        :disabled="stale || (!isAdmin && personalLocked)"
-        @click="onSave"
-        >Save</el-button
-      >
+      <el-button type="primary" :loading="saving" :disabled="stale" @click="onSave">Save</el-button>
     </template>
   </el-drawer>
 </template>
@@ -231,9 +211,6 @@ watch(
   },
   { immediate: true },
 )
-
-// A workspace manager reads, but does not change, personal values a system administrator set.
-const personalLocked = computed(() => !props.isAdmin && !!props.member?.personalByAdmin)
 
 const hasPersonal = computed(() => {
   try {

@@ -136,13 +136,10 @@ describe('MemberPolicyDrawer', () => {
     wrapper.unmount()
   })
 
-  it('tells a workspace manager that custom values count against team totals', async () => {
-    const manager = await mountDrawer(false)
-    expect(document.body.textContent).toContain('counts against team totals')
-    manager.unmount()
-    const admin = await mountDrawer(true)
-    expect(document.body.textContent).toContain('is not counted against team totals')
-    admin.unmount()
+  it('says custom resource values are outside team totals', async () => {
+    const wrapper = await mountDrawer(false)
+    expect(document.body.textContent).toContain('not counted against team totals')
+    wrapper.unmount()
   })
 
   it('lets a workspace manager change personal exceptions but not the tier', async () => {
@@ -162,20 +159,5 @@ describe('MemberPolicyDrawer', () => {
       resourceVersion: '42',
     })
     wrapper.unmount()
-  })
-
-  it('shows a workspace manager the values a system administrator set as read only', async () => {
-    const byAdmin = { ...member, personal: { maxResources: { gpu: '32' } }, personalByAdmin: true }
-    const manager = await mountDrawer(false, byAdmin)
-    expect(document.body.textContent).toContain('A system administrator set these values.')
-    const save = [...document.body.querySelectorAll('.el-drawer__footer button')].find((b) =>
-      b.textContent?.includes('Save'),
-    )
-    expect(save?.hasAttribute('disabled')).toBe(true)
-    expect(document.body.querySelector('.value-grid .el-switch.is-disabled')).not.toBeNull()
-    manager.unmount()
-    const admin = await mountDrawer(true, byAdmin)
-    expect(document.body.textContent).not.toContain('A system administrator set these values.')
-    admin.unmount()
   })
 })

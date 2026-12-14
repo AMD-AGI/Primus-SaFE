@@ -111,9 +111,6 @@ export interface MemberPolicy {
   tier?: string
   inheritedTier?: string
   personal?: MemberPersonal
-  // The personal values were set by a system administrator: not counted against the team totals,
-  // and only a system administrator changes them
-  personalByAdmin?: boolean
   others?: string[]
   maxResources: EffectiveResources
   teamTotals?: EffectiveTeamTotal[]
