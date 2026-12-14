@@ -71,7 +71,7 @@
       <h4 class="section-title m-0">Members</h4>
       <div class="flex items-center gap-2">
         <el-input v-model="search" placeholder="Search name or ID" clearable style="width: 220px" />
-        <el-button :disabled="!selected.length || !canEdit" @click="batchVisible = true">
+        <el-button :disabled="!selected.length || !canEdit" @click="openBatch">
           Set tier for {{ selected.length || '' }} selected
         </el-button>
       </div>
@@ -192,14 +192,20 @@
         {{ selected.length }} members selected on this page. Members selected on other pages are not
         included.
       </div>
-      <el-select v-model="batchTier" style="width: 100%">
+      <el-select v-model="batchTier" placeholder="Choose a tier" style="width: 100%">
         <el-option label="Inherit (team or default tier)" value="" />
         <el-option v-for="t in tiers" :key="t.name" :label="t.label" :value="t.name" />
       </el-select>
       <div class="text-[12px] text-gray-400 mt-2">Personal values and privileges are kept.</div>
       <template #footer>
         <el-button @click="batchVisible = false">Cancel</el-button>
-        <el-button type="primary" :loading="batchSaving" @click="onBatch">Apply</el-button>
+        <el-button
+          type="primary"
+          :loading="batchSaving"
+          :disabled="batchTier === undefined"
+          @click="onBatch"
+          >Apply</el-button
+        >
       </template>
     </el-dialog>
   </div>
@@ -332,14 +338,22 @@ const loadMemberIds = async (bound: MemberPolicy[]) => {
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
+// Only the latest read applies: an earlier one that arrives later would put older values and an
+// older version back. A reload starts a new read of its own, so it drops every read before it.
+let reloadSeq = 0
+let pageSeq = 0
+
 // Reads the policies of the members on the current page.
 const loadPage = async () => {
+  const seq = ++pageSeq
+  const target = rows.value
   const missing = pageRows.value.filter((r) => !r.policy).map((r) => r.user)
   if (!missing.length) return
   const res = await getMemberPolicies(props.workspaceId, missing)
+  if (seq !== pageSeq) return
   state.value = { ...res, items: [] }
   const byUser = new Map(res.items.map((m) => [m.user, m]))
-  for (const r of rows.value) {
+  for (const r of target) {
     const m = byUser.get(r.user)
     if (m) {
       r.policy = m
@@ -349,6 +363,8 @@ const loadPage = async () => {
 }
 
 const reload = async () => {
+  const seq = ++reloadSeq
+  ++pageSeq
   loading.value = true
   try {
     const [res, tierList, privilegeList] = await Promise.all([
@@ -360,19 +376,24 @@ const reload = async () => {
           : { type: 'privilege', grantable: true },
       ),
     ])
+    if (seq !== reloadSeq) return
     state.value = { ...res, items: [] }
     tiers.value = groupTiers(tierList?.items ?? [], {
       name: res.workspace || props.workspaceId,
       cluster: res.cluster ?? '',
     })
     privilegePolicies.value = privilegeList?.items ?? []
-    rows.value = (await loadMemberIds(res.items)).map((r) => {
+    const members = await loadMemberIds(res.items)
+    if (seq !== reloadSeq) return
+    rows.value = members.map((r) => {
       const policy = res.items.find((m) => m.user === r.user)
       return { ...r, policy, version: policy ? res.resourceVersion : undefined }
     })
     await loadPage()
+  } catch (err) {
+    console.error(err)
   } finally {
-    loading.value = false
+    if (seq === reloadSeq) loading.value = false
   }
 }
 
@@ -382,7 +403,7 @@ const onPageChange = (p: number) => {
 watch([page, search], () => {
   if (search.value && page.value > 1 && (page.value - 1) * pageSize >= filteredRows.value.length)
     page.value = 1
-  void loadPage()
+  loadPage().catch((err) => console.error(err))
 })
 
 const tierSaving = ref(false)
@@ -417,9 +438,14 @@ const onConflict = async (user: string) => {
   let m = row?.policy
   let version = row?.version
   if (!m) {
-    const res = await getMemberPolicies(props.workspaceId, [user])
-    m = res.items.find((i) => i.user === user)
-    version = res.resourceVersion
+    try {
+      const res = await getMemberPolicies(props.workspaceId, [user])
+      m = res.items.find((i) => i.user === user)
+      version = res.resourceVersion
+    } catch (err) {
+      console.error(err)
+      return
+    }
   }
   if (m) {
     drawerMember.value = m
@@ -428,9 +454,15 @@ const onConflict = async (user: string) => {
 }
 
 const batchVisible = ref(false)
-const batchTier = ref('')
+// Nothing is chosen when the dialog opens; '' is Inherit and clears the tier of every member.
+const batchTier = ref<string>()
 const batchSaving = ref(false)
+const openBatch = () => {
+  batchTier.value = undefined
+  batchVisible.value = true
+}
 const onBatch = async () => {
+  if (batchTier.value === undefined) return
   batchSaving.value = true
   try {
     const res = await batchMemberPolicies(props.workspaceId, {

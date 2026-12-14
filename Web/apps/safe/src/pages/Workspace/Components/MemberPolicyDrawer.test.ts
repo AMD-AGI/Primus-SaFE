@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
+import { AxiosError, type AxiosResponse } from 'axios'
 import type { MemberPolicy, PolicyItem } from '@/services'
 
 const putMemberPolicy = vi.fn()
@@ -111,7 +112,11 @@ describe('MemberPolicyDrawer', () => {
 
   it('does not save the values read before a conflict until the member is read again', async () => {
     putMemberPolicy.mockReset()
-    putMemberPolicy.mockRejectedValue(new Error('Request failed with status code 409'))
+    putMemberPolicy.mockRejectedValue(
+      new AxiosError('conflict', '409', undefined, undefined, {
+        status: 409,
+      } as AxiosResponse),
+    )
     const wrapper = await mountDrawer(true)
     const vm = wrapper.vm as unknown as {
       tier: string
@@ -142,5 +147,29 @@ describe('MemberPolicyDrawer', () => {
       resourceVersion: '43',
     })
     wrapper.unmount()
+  })
+
+  it('treats only a 409 as a conflict', async () => {
+    putMemberPolicy.mockReset()
+    putMemberPolicy.mockRejectedValue(
+      new AxiosError('bad request', '400', undefined, undefined, {
+        status: 400,
+      } as AxiosResponse),
+    )
+    const wrapper = await mountDrawer(true)
+    const vm = wrapper.vm as unknown as { stale: boolean; onSave: () => Promise<void> }
+    await vm.onSave()
+    expect(wrapper.emitted('conflict')).toBeUndefined()
+    expect(vm.stale).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('tells a workspace manager that custom values count against team totals', async () => {
+    const manager = await mountDrawer(false)
+    expect(document.body.textContent).toContain('counts against team totals')
+    manager.unmount()
+    const admin = await mountDrawer(true)
+    expect(document.body.textContent).toContain('is not counted against team totals')
+    admin.unmount()
   })
 })

@@ -182,8 +182,12 @@ watch(
 const detailVisible = ref(false)
 const detail = ref<PolicyAuditItem>()
 const openDetail = async (row: PolicyAuditItem) => {
-  detail.value = await getPolicyAudit(row.id)
-  detailVisible.value = true
+  try {
+    detail.value = await getPolicyAudit(row.id)
+    detailVisible.value = true
+  } catch (err) {
+    console.error(err)
+  }
 }
 
 const pretty = (v: unknown) => (v === undefined || v === null ? '—' : JSON.stringify(v, null, 2))

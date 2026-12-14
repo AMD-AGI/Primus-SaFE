@@ -174,8 +174,8 @@ watch(
 // Builds the rules from the form, keeping rules the form does not show.
 const buildRules = (): PolicyRules => {
   const rules: PolicyRules = { ...props.policy?.rules }
-  delete rules.maxResources
   if (props.mode === 'tier') {
+    delete rules.maxResources
     const caps: Record<string, string> = {}
     for (const d of RESOURCE_DIMS) if (form.resources[d].trim()) caps[d] = form.resources[d].trim()
     if (Object.keys(caps).length) rules.maxResources = caps

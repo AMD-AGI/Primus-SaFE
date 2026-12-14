@@ -15,6 +15,14 @@
           </el-option-group>
         </el-select>
       </div>
+      <el-alert
+        v-if="loadError"
+        :title="loadError"
+        type="error"
+        show-icon
+        :closable="false"
+        class="mb-3"
+      />
       <el-descriptions v-if="data" v-loading="loading" :column="1" border size="small">
         <el-descriptions-item label="Teams">{{
           data.teams.join(', ') || '—'
@@ -77,6 +85,7 @@
 
 <script lang="ts" setup>
 import { computed, ref, watch } from 'vue'
+import axios from 'axios'
 import { getEffectivePolicy, type EffectivePolicyResp } from '@/services'
 import { useUserStore } from '@/stores/user'
 import {
@@ -95,6 +104,13 @@ const workspace = ref('')
 const kind = ref('PyTorchJob')
 const data = ref<EffectivePolicyResp>()
 const loading = ref(false)
+const loadError = ref('')
+
+const errorText = (err: unknown) => {
+  const body = axios.isAxiosError(err) ? err.response?.data : undefined
+  const message = body?.errorMessage || body?.message
+  return `Could not read your policies${message ? `: ${message}` : '.'}`
+}
 
 const resourceSource = (d: ResourceDim) => {
   if (!data.value) return ''
@@ -119,11 +135,16 @@ watch(
     if (!ws) return
     const seq = ++requestSeq
     loading.value = true
+    loadError.value = ''
     try {
-      const res = await getEffectivePolicy(ws, k)
+      // Settings opens this card for every visit, so a failure is shown here rather than as a toast.
+      const res = await getEffectivePolicy(ws, k, undefined, true)
       if (seq === requestSeq) data.value = res
     } catch (err) {
-      if (seq === requestSeq) data.value = undefined
+      if (seq === requestSeq) {
+        data.value = undefined
+        loadError.value = errorText(err)
+      }
       console.error(err)
     } finally {
       if (seq === requestSeq) loading.value = false

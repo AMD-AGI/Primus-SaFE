@@ -36,8 +36,12 @@
         <el-button link type="primary" @click="resetPersonal">Follow the tier for all</el-button>
       </div>
       <div class="text-[12px] text-gray-400 mb-2">
-        A custom value overrides the tier for that value only; the rest keeps following the tier. A
-        custom resource value is not counted against team totals.
+        A custom value overrides the tier for that value only; the rest keeps following the tier.
+        {{
+          isAdmin
+            ? 'A custom resource value set by a system admin is not counted against team totals.'
+            : 'A custom resource value counts against team totals and must stay within their limits.'
+        }}
       </div>
       <div class="value-grid">
         <template v-for="d in RESOURCE_DIMS" :key="d">
@@ -164,6 +168,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { putMemberPolicy, type MemberPolicy, type PolicyItem } from '@/services'
+import { statusOf } from '@/utils/httpStatus'
 import {
   DIM_LABELS,
   GRANTABLE_WORKSPACE_ADMIN,
@@ -271,7 +276,7 @@ const onSave = async () => {
     emit('saved', saved)
     emit('update:visible', false)
   } catch (err) {
-    if (String(err).includes('409') || String(err).includes('changed')) {
+    if (statusOf(err) === 409) {
       stale.value = true
       emit('conflict', props.member.user)
     }

@@ -44,13 +44,18 @@ export const getMemberPolicies = (id: string, users?: string[]): Promise<MemberP
     params: users?.length ? { users: users.join(',') } : undefined,
   })
 
-/** putMemberPolicy changes the tier, personal values or privileges of one member. */
+/**
+ * putMemberPolicy changes the tier, personal values or privileges of one member. A 409 (the
+ * config changed since it was read) is left to the caller and shows no error message.
+ */
 export const putMemberPolicy = (
   id: string,
   member: string,
   data: PutMemberPolicyReq,
 ): Promise<MemberPolicy> =>
-  request.put(`${ws(id)}/members/${encodeURIComponent(member)}/policy`, data)
+  request.put(`${ws(id)}/members/${encodeURIComponent(member)}/policy`, data, {
+    silentStatuses: [409],
+  })
 
 /** batchMemberPolicies applies one change to many members, each on its own. */
 export const batchMemberPolicies = (
@@ -69,8 +74,9 @@ export const getEffectivePolicy = (
   id: string,
   workloadKind: string,
   user?: string,
+  silentErrors?: boolean,
 ): Promise<EffectivePolicyResp> =>
-  request.get(`${ws(id)}/effective-policy`, { params: { workloadKind, user } })
+  request.get(`${ws(id)}/effective-policy`, { params: { workloadKind, user }, silentErrors })
 
 /** listPolicyAudits lists policy changes; a workspace manager must name a workspace they manage. */
 export const listPolicyAudits = (params: ListPolicyAuditParams): Promise<ListPolicyAuditResp> =>

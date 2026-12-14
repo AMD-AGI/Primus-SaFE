@@ -76,11 +76,13 @@ type TabVm = {
   rows: { user: string; policy?: MemberPolicy; version?: string }[]
   page: number
   selected: { user: string }[]
-  batchTier: string
+  batchTier?: string
   drawerMember: MemberPolicy | null
   drawerVersion?: string
   drawerVisible: boolean
   openDrawer: (row: { user: string; policy?: MemberPolicy }) => void
+  openBatch: () => void
+  loadPage: () => Promise<void>
   onBatch: () => Promise<void>
   onConflict: (user: string) => Promise<void>
 }
@@ -168,6 +170,47 @@ describe('PolicyTab', () => {
     expect(vm.drawerVisible).toBe(true)
     expect(vm.drawerMember?.tier).toBe('silver')
     expect(vm.drawerVersion).toBe('2')
+    wrapper.unmount()
+  })
+
+  it('opens the batch dialog with no tier chosen and applies nothing until one is', async () => {
+    const { wrapper, vm } = await mountTab()
+    vm.batchTier = 'silver'
+    vm.openBatch()
+    expect(vm.batchTier).toBeUndefined()
+    await vm.onBatch()
+    expect(batchMemberPolicies).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps the newer read of a page when an earlier one arrives later', async () => {
+    const { wrapper, vm } = await mountTab()
+    const pending: ((r: MemberPoliciesResp) => void)[] = []
+    getMemberPolicies.mockImplementation(
+      () => new Promise<MemberPoliciesResp>((resolve) => pending.push(resolve)),
+    )
+    vm.page = 2
+    await flushPromises()
+    void vm.loadPage()
+    expect(pending).toHaveLength(2)
+
+    const page2 = users.slice(20)
+    pending[1](
+      resp(
+        page2.map((u) => memberOf(u, { tier: 'silver' })),
+        '3',
+      ),
+    )
+    await flushPromises()
+    pending[0](
+      resp(
+        page2.map((u) => memberOf(u, { tier: 'gold' })),
+        '2',
+      ),
+    )
+    await flushPromises()
+    expect(vm.rows[20].policy?.tier).toBe('silver')
+    expect(vm.rows[20].version).toBe('3')
     wrapper.unmount()
   })
 })

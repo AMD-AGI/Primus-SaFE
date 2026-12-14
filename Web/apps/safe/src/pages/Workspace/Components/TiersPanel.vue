@@ -184,6 +184,8 @@ const load = async () => {
     ])
     tiers.value = groupTiers(tierList?.items ?? [])
     privileges.value = privilegeList?.items ?? []
+  } catch (err) {
+    console.error(err)
   } finally {
     loading.value = false
   }
@@ -226,7 +228,13 @@ const refVisible = ref(false)
 const refTitle = ref('')
 const refs = ref<(PolicyReference & { policy: string })[]>([])
 const openReferences = async (title: string, policies: PolicyItem[]) => {
-  const lists = await Promise.all(policies.map((p) => getPolicyReferences(p.name)))
+  let lists
+  try {
+    lists = await Promise.all(policies.map((p) => getPolicyReferences(p.name)))
+  } catch (err) {
+    console.error(err)
+    return
+  }
   refTitle.value = title
   refs.value = lists.flatMap((l, i) =>
     (l?.references ?? []).map((r) => ({ ...r, policy: policies[i].name })),
