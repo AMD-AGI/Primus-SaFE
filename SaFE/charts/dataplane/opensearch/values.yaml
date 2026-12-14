@@ -23,6 +23,32 @@ opensearch:
   # a generated password and keeps it across upgrades; fluent-bit and telemetry-gateway read it.
   adminSecretName: ""
 
+  # How long each family of daily indices fluent-bit writes is kept, from the day its index is created; an empty
+  # deleteAfter on install keeps them until deleted by hand. Keep dataplane-api's retention values the same, since GET
+  # /retention reports them. Only the age counts, not the disks: size them, or this, for the daily volume.
+  # Container logs take most: about 6Gi a day with the replica on a 14-node cluster, so 14 days are some 85Gi of
+  # the 300Gi below and 30 days would reach the flood stage on a busy month. A deleteAfter changed later reaches
+  # only the new indices; run POST _plugins/_ism/change_policy/<indexPattern> with {"policy_id":
+  # "<family>-retention"} for the existing ones. The policies are kept by Helm, so emptying deleteAfter or removing
+  # a family on upgrade leaves its policy deleting indices; to stop it, delete the OpenSearchISMPolicy
+  # <name>-<family> by hand, then run POST _plugins/_ism/remove/<indexPattern> for the indices it already manages.
+  retention:
+    container-logs:
+      indexPattern: "node-*"
+      deleteAfter: 14d
+    kernel-logs:
+      indexPattern: "dmesg-*"
+      deleteAfter: 30d
+    k8s-events:
+      indexPattern: "k8s-event-*"
+      deleteAfter: 30d
+    service-logs:
+      indexPattern: "service-*"
+      deleteAfter: 30d
+    process-events:
+      indexPattern: "process-events-*"
+      deleteAfter: 14d
+
   nodePools:
     - name: "nodes"
       replicas: 3

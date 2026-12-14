@@ -140,7 +140,7 @@ opensearch:
   indices:
     container:
       prefix: "node-"
-      maxRange: 30d
+      maxRange: 14d
     kernel:
       prefix: "dmesg-"
       maxRange: 30d
@@ -163,7 +163,7 @@ victoriametrics:
 # dataplane-api does not delete anything. Empty is kept until deleted.
 retention:
   metrics: 30d
-  containerLogs: 30d
+  containerLogs: 14d
   kernelLogs: 30d
   serviceLogs: 30d
   processLogs: 14d

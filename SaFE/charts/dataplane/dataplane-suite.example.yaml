@@ -20,6 +20,8 @@ spec:
   params:
     storageClass: ""
     metricsRetention: 30d
+    # The largest family of log indices; size it to the OpenSearch disks.
+    containerLogsRetention: 14d
   services:
   # Operators.
   - name: pgo
@@ -62,11 +64,15 @@ spec:
   - name: opensearch
     chart:
       url: oci://registry-1.docker.io/primussafe/opensearch
-      version: 0.1.0
+      version: 0.1.1
     dependsOn: [opensearch-operator]
     values: |
       global:
         storageClass: {{ .params.storageClass | quote }}
+      opensearch:
+        retention:
+          container-logs:
+            deleteAfter: {{ .params.containerLogsRetention | quote }}
   # Ingest.
   - name: telemetry-gateway
     chart:
@@ -93,11 +99,16 @@ spec:
   - name: dataplane-api
     chart:
       url: oci://registry-1.docker.io/primussafe/dataplane-api
-      version: 0.2.0
+      version: 0.2.1
     dependsOn: [postgres, victoriametrics, opensearch, telemetry-gateway]
     values: |
       retention:
         metrics: {{ .params.metricsRetention | quote }}
+        containerLogs: {{ .params.containerLogsRetention | quote }}
+      opensearch:
+        indices:
+          container:
+            maxRange: {{ .params.containerLogsRetention | quote }}
   # Collection.
   - name: vmagent
     chart:
