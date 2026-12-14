@@ -117,7 +117,7 @@ data:
               volumeMounts:
                 - name: shared-data
                   mountPath: /shared-data
-          schedulerName: default-scheduler
+          schedulerName: kube-scheduler-plugins
           volumes:
             - name: shared-data
               emptyDir: {}
@@ -223,7 +223,7 @@ data:
                   - name: podinfo
                     mountPath: /etc/podinfo
                     readOnly: true
-              schedulerName: default-scheduler
+              schedulerName: kube-scheduler-plugins
               volumes:
                 - name: shared-data
                   emptyDir: {}
@@ -343,7 +343,7 @@ data:
                   - containerPort: 8090
                     name: metrics
                     protocol: TCP
-              schedulerName: default-scheduler
+              schedulerName: kube-scheduler-plugins
               volumes:
                 - name: shared-data
                   emptyDir: {}
@@ -458,7 +458,7 @@ data:
                   - name: podinfo
                     mountPath: /etc/podinfo
                     readOnly: true
-              schedulerName: default-scheduler
+              schedulerName: kube-scheduler-plugins
               volumes:
                 - name: shared-data
                   emptyDir: {}
