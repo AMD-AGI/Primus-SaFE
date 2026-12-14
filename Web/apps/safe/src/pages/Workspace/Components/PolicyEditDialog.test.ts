@@ -4,56 +4,56 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import type { PolicyItem, PolicyRules } from '@/services'
 
-vi.mock('@/services', () => ({ putPolicy: vi.fn() }))
+const putPolicy = vi.fn()
+vi.mock('@/services', () => ({ putPolicy: (...args: unknown[]) => putPolicy(...args) }))
 
 import PolicyEditDialog from './PolicyEditDialog.vue'
 
-const policy = (rules: PolicyRules): PolicyItem => ({
+const policy = (rules: PolicyRules, labels?: Record<string, string>): PolicyItem => ({
   name: 'p',
   resourceVersion: '1',
   generation: 1,
   creationTime: '',
   rules,
+  labels,
 })
 
-const buildRulesOf = async (
-  mode: 'tier' | 'privilege',
-  rules: PolicyRules,
-  workloadKinds?: string[],
-) => {
+const mountDialog = async (p: PolicyItem) => {
   const wrapper = mount(PolicyEditDialog, {
-    props: { visible: true, mode, policy: { ...policy(rules), workloadKinds } },
+    props: { visible: true, policy: p },
     global: { plugins: [ElementPlus] },
   })
   await flushPromises()
-  const out = (wrapper.vm as unknown as { buildRules: () => PolicyRules }).buildRules()
-  wrapper.unmount()
-  return out
+  return wrapper
 }
 
 describe('PolicyEditDialog', () => {
-  it('keeps the resource caps of a privilege, which its form does not show', async () => {
-    const rules = await buildRulesOf('privilege', {
-      maxResources: { gpu: '8' },
-      maxRuntime: { Train: -1 },
-    })
-    expect(rules.maxResources).toEqual({ gpu: '8' })
-    expect(rules.maxRuntime).toEqual({ Train: -1 })
-  })
-
   it('takes the resource caps and runtime of a tier from its form', async () => {
-    const rules = await buildRulesOf('tier', {
-      maxResources: { gpu: '8', cpu: '64' },
-      maxRuntime: { Train: 7200, CICD: 43200 },
-    })
+    const wrapper = await mountDialog(
+      policy({ maxResources: { gpu: '8', cpu: '64' }, maxRuntime: { Train: 7200, CICD: 43200 } }),
+    )
+    const rules = (wrapper.vm as unknown as { buildRules: () => PolicyRules }).buildRules()
+    wrapper.unmount()
     expect(rules.maxResources).toEqual({ gpu: '8', cpu: '64' })
     expect(rules.maxRuntime).toEqual({ Train: 7200, CICD: 43200 })
   })
 
-  it('drops the runtime of scopes outside the kinds of a privilege', async () => {
-    const rules = await buildRulesOf('privilege', { maxRuntime: { Sandbox: 3600, Train: 7200 } }, [
-      'Sandbox',
-    ])
-    expect(rules.maxRuntime).toEqual({ Sandbox: 3600 })
+  it('saves the tier label with the order and cluster', async () => {
+    putPolicy.mockResolvedValue({})
+    const wrapper = await mountDialog(
+      policy(
+        { idleTime: '2h' },
+        { 'primus-safe.amd.com/tier': 'true', 'primus-safe.amd.com/tier-order': '10' },
+      ),
+    )
+    await (wrapper.vm as unknown as { onSave: () => Promise<void> }).onSave()
+    wrapper.unmount()
+    expect(putPolicy).toHaveBeenCalledWith('p', {
+      resourceVersion: '1',
+      rules: { idleTime: '2h' },
+      labels: { 'primus-safe.amd.com/tier': 'true', 'primus-safe.amd.com/tier-order': '10' },
+      annotations: {},
+      expectReferences: undefined,
+    })
   })
 })

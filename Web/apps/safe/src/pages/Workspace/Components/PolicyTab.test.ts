@@ -43,7 +43,6 @@ const memberOf = (user: string, over: Partial<MemberPolicy> = {}): MemberPolicy 
   user,
   userName: user,
   teams: [],
-  privileges: [],
   maxResources: { gpu: '8' },
   ...over,
 })
@@ -55,14 +54,16 @@ const resp = (items: MemberPolicy[], resourceVersion = '1'): MemberPoliciesResp 
   quotaFromPolicies: true,
   items,
 })
-const tier = (name: string, tierName: string, cluster?: string): PolicyItem => ({
+const tier = (name: string, cluster?: string): PolicyItem => ({
   name,
   resourceVersion: '1',
   generation: 1,
   creationTime: '',
   rules: { maxResources: { gpu: '16' } },
-  tier: { name: tierName },
-  labels: cluster ? { 'primus-safe.amd.com/tier-cluster': cluster } : undefined,
+  labels: {
+    'primus-safe.amd.com/tier': 'true',
+    ...(cluster ? { 'primus-safe.amd.com/tier-cluster': cluster } : {}),
+  },
 })
 
 // Answers member-policies with the bound member u00 and, for named users, each of them.
@@ -100,10 +101,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   getWorkspaceMembers.mockResolvedValue({ users: users.map((id) => ({ id, name: id })) })
   listPolicies.mockImplementation(async (p: { type: string }) => ({
-    items:
-      p.type === 'tier'
-        ? [tier('gold', 'gold', 'c1'), tier('gold-c2', 'gold', 'c2'), tier('silver', 'silver')]
-        : [],
+    items: p.type === 'tier' ? [tier('gold', 'c1'), tier('gold-c2', 'c2'), tier('silver')] : [],
   }))
   answerMembers()
 })

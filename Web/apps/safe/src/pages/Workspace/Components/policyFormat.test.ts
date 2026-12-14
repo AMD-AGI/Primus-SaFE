@@ -10,6 +10,8 @@ import {
   toPersonalForm,
 } from './policyFormat'
 
+const TIER = { 'primus-safe.amd.com/tier': 'true' }
+
 const policy = (name: string, over: Partial<PolicyItem>): PolicyItem => ({
   name,
   resourceVersion: '1',
@@ -20,27 +22,29 @@ const policy = (name: string, over: Partial<PolicyItem>): PolicyItem => ({
 })
 
 describe('listTiers', () => {
-  it('lists one tier per policy, sorted by tier order', () => {
+  it('lists the policies labelled as tiers, sorted by tier order', () => {
     const tiers = listTiers([
       policy('adv', {
-        tier: { name: 'Advanced' },
         rules: { maxResources: { gpu: '16' }, maxRuntime: { CICD: 43200, Train: 172800 } },
-        labels: { 'primus-safe.amd.com/tier-order': '20' },
+        labels: { ...TIER, 'primus-safe.amd.com/tier-order': '20' },
         annotations: { 'primus-safe.amd.com/display-name': 'Advanced · 2 nodes' },
         references: 3,
       }),
       policy('basic', {
-        tier: { name: 'Basic' },
         rules: { maxResources: { gpu: '8' } },
-        labels: { 'primus-safe.amd.com/tier-order': '10' },
+        labels: { ...TIER, 'primus-safe.amd.com/tier-order': '10' },
       }),
       policy('ws-a-alice', {
-        tier: { name: 'Basic', personal: true },
         rules: { maxResources: { gpu: '24' } },
+        labels: {
+          'primus-safe.amd.com/policy-workspace': 'ws-a',
+          'primus-safe.amd.com/policy-user': 'alice',
+        },
       }),
-      policy('no-idle', { privilege: { name: 'No idle timeout' }, rules: { idleTime: '-1' } }),
+      policy('half', { rules: { idleTime: '-1' }, labels: { 'primus-safe.amd.com/tier': 'yes' } }),
     ])
-    expect(tiers.map((t) => t.name)).toEqual(['Basic', 'Advanced'])
+    expect(tiers.map((t) => t.name)).toEqual(['basic', 'adv'])
+    expect(tiers[0].label).toBe('basic')
     expect(tiers[1].label).toBe('Advanced · 2 nodes')
     expect(tiers[1].references).toBe(3)
     expect(tierSummary(tiers[1])).toBe('GPU 16 · runtime Train 2d, CICD 12h')
@@ -48,20 +52,18 @@ describe('listTiers', () => {
 
   const clustered = [
     policy('basic', {
-      tier: { name: 'basic' },
       rules: { maxResources: { gpu: '8' } },
-      labels: { 'primus-safe.amd.com/tier-cluster': 'c1' },
+      labels: { ...TIER, 'primus-safe.amd.com/tier-cluster': 'c1' },
     }),
     policy('basic-c2', {
-      tier: { name: 'basic' },
       rules: { maxResources: { gpu: '4' } },
-      labels: { 'primus-safe.amd.com/tier-cluster': 'c2' },
+      labels: { ...TIER, 'primus-safe.amd.com/tier-cluster': 'c2' },
     }),
-    policy('long', { tier: { name: 'long' }, rules: { maxRuntime: { Train: -1 } } }),
+    policy('long', { rules: { maxRuntime: { Train: -1 } }, labels: TIER }),
   ]
 
-  it('keys tiers by policy name across clusters', () => {
-    expect(listTiers(clustered).map((t) => [t.key, t.cluster])).toEqual([
+  it('lists the tiers of every cluster without a workspace', () => {
+    expect(listTiers(clustered).map((t) => [t.name, t.cluster])).toEqual([
       ['basic', 'c1'],
       ['basic-c2', 'c2'],
       ['long', undefined],
@@ -70,16 +72,8 @@ describe('listTiers', () => {
 
   it('offers a workspace the tiers of its cluster and of none', () => {
     const tiers = listTiers(clustered, { cluster: 'c2' })
-    expect(tiers.map((t) => [t.key, t.policy.name])).toEqual([
-      ['basic', 'basic-c2'],
-      ['long', 'long'],
-    ])
+    expect(tiers.map((t) => t.name)).toEqual(['basic-c2', 'long'])
     expect(tierSummary(tiers[1])).toBe('runtime Train no limit')
-  })
-
-  it('keeps the first of several policies holding one tier name in a workspace', () => {
-    const dup = [...clustered, policy('basic-2', { tier: { name: 'basic' } })]
-    expect(listTiers(dup, { cluster: 'c1' }).map((t) => t.policy.name)).toEqual(['basic', 'long'])
   })
 })
 
@@ -105,8 +99,8 @@ describe('lowUtilSummary', () => {
   it('keeps a policy with only a low utilization rule from reading as having no rules', () => {
     const [t] = listTiers([
       policy('reclaim', {
-        tier: { name: 'reclaim' },
         rules: { lowUtilization: { mode: 'Average', rules: [{ threshold: 5, window: '30m' }] } },
+        labels: TIER,
       }),
     ])
     expect(tierSummary(t)).toBe('low-util <5% 30m')
@@ -118,13 +112,15 @@ describe('personal form', () => {
     const personal = {
       maxResources: { gpu: '24' },
       maxRuntime: { Train: 259200, Ray: -1 },
-      idleTime: { Sandbox: '4h' },
+      idleTime: '4h',
+      lowUtilizationExempt: true,
     }
     const form = toPersonalForm(personal)
     expect(form.resources.gpu).toEqual({ custom: true, value: '24' })
     expect(form.resources.cpu.custom).toBe(false)
     expect(form.runtime.Train).toEqual({ custom: true, hours: 72, unlimited: false })
     expect(form.runtime.Ray).toEqual({ custom: true, hours: undefined, unlimited: true })
+    expect(form.idle).toEqual({ custom: true, value: '4h' })
     expect(fromPersonalForm(form)).toEqual(personal)
   })
 
@@ -136,6 +132,9 @@ describe('personal form', () => {
     const form = toPersonalForm()
     form.runtime.Train.custom = true
     expect(() => fromPersonalForm(form)).toThrow('Max runtime Train')
+    const idle = toPersonalForm()
+    idle.idle.custom = true
+    expect(() => fromPersonalForm(idle)).toThrow('Sandbox idle time')
   })
 })
 

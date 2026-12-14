@@ -18,15 +18,6 @@ export interface PolicyRules {
   teamMaxResources?: ResourceCap
 }
 
-export interface PolicyTier {
-  name: string
-  personal?: boolean
-}
-
-export interface PolicyPrivilege {
-  name: string
-}
-
 // GET /policies, GET /policies/:name
 export interface PolicyItem {
   name: string
@@ -36,8 +27,6 @@ export interface PolicyItem {
   // Empty means every workload kind
   workloadKinds?: string[]
   rules: PolicyRules
-  tier?: PolicyTier
-  privilege?: PolicyPrivilege
   labels?: Record<string, string>
   annotations?: Record<string, string>
   // The number of places configs bind the policy at; only set in lists
@@ -48,12 +37,11 @@ export interface ListPolicyResp {
   items: PolicyItem[]
 }
 
-export type PolicyListType = 'tier' | 'privilege' | 'personal'
+export type PolicyListType = 'tier' | 'personal'
 
 export interface ListPolicyParams {
   type?: PolicyListType
   cluster?: string
-  grantable?: boolean
 }
 
 // PUT /policies/:name
@@ -61,11 +49,10 @@ export interface PutPolicyReq {
   resourceVersion?: string
   workloadKinds?: string[]
   rules: PolicyRules
-  tier?: PolicyTier
-  privilege?: PolicyPrivilege
+  // Left out keeps the tier labels; {} removes them
   labels?: Record<string, string>
   annotations?: Record<string, string>
-  // The reference count the caller saw; required to update a bound tier or privilege
+  // The reference count the caller saw; required to update a bound tier
   expectReferences?: number
 }
 
@@ -85,13 +72,14 @@ export interface PolicyReferencesResp {
   references: PolicyReference[]
 }
 
-// What one member gets instead of the tier, value by value
+// The special rules of one member; each value only lets more through than the member's quota
 export interface MemberPersonal {
   maxResources?: ResourceCap
   // Seconds keyed by workspace scope; -1 for no ceiling
   maxRuntime?: Record<string, number>
-  // A duration keyed by workspace scope; "-1" for no idle timeout
-  idleTime?: Record<string, string>
+  // The sandbox idle time, e.g. 4h; "-1" for no idle timeout
+  idleTime?: string
+  lowUtilizationExempt?: boolean
 }
 
 // The resource ceiling that applies and the policy each dimension comes from
@@ -113,17 +101,16 @@ export interface EffectiveTeamTotal {
   gpu?: string
 }
 
-// What the workspace config binds for one member at oneOf.users
+// What the workspace config binds for one member: the tier at allOf.users and the personal policy
+// at oneOf.users
 export interface MemberPolicy {
   user: string
   userName?: string
   teams: string[]
-  // The tier chosen for the member; empty when the member gets a team's tier or the default
+  // The tier bound for the member; empty when the member gets a team's tier or the default
   tier?: string
   inheritedTier?: string
   personal?: MemberPersonal
-  // Names of the privilege policies
-  privileges: string[]
   others?: string[]
   maxResources: EffectiveResources
   teamTotals?: EffectiveTeamTotal[]
@@ -153,12 +140,10 @@ export interface MemberPoliciesResp {
 
 // A nil field is left as it is
 export interface MemberPolicyChange {
-  // "" gives back the tier of a team or the default
+  // The tier policy name; "" gives back the tier of a team or the default
   tier?: string
   // Replaces the personal values; {} removes them
   personal?: MemberPersonal
-  // Replaces the privileges
-  privileges?: string[]
 }
 
 export interface PutMemberPolicyReq extends MemberPolicyChange {

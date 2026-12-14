@@ -120,35 +120,14 @@
           </template>
         </template>
       </el-table-column>
-      <el-table-column label="Custom" min-width="160">
+      <el-table-column label="Personal exceptions" min-width="200">
         <template #default="{ row }">
           <span class="text-[12px]">{{ personalSummary(row.policy) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="Privileges" min-width="180">
-        <template #default="{ row }">
-          <el-tag
-            v-for="p in row.policy?.privileges ?? []"
-            :key="p"
-            size="small"
-            type="warning"
-            class="mr-1"
-          >
-            {{ privilegeLabel(p) }}
-          </el-tag>
-        </template>
-      </el-table-column>
       <el-table-column label="Actions" width="150" fixed="right">
         <template #default="{ row }">
-          <el-tooltip
-            :disabled="editable(row)"
-            :content="
-              row.user === userStore.userId
-                ? 'Workspace managers cannot change their own policies'
-                : 'Read only'
-            "
-            placement="top"
-          >
+          <el-tooltip :disabled="editable(row)" content="Read only" placement="top">
             <span>
               <el-button
                 link
@@ -181,7 +160,6 @@
       :default-tier="state?.defaultTier"
       :quota-from-policies="!!state?.quotaFromPolicies"
       :tiers="tiers"
-      :privilege-policies="privilegePolicies"
       :is-admin="isAdmin"
       @saved="reload"
       @conflict="onConflict"
@@ -196,7 +174,7 @@
         <el-option label="Inherit (team or default tier)" value="" />
         <el-option v-for="t in tiers" :key="t.name" :label="t.label" :value="t.name" />
       </el-select>
-      <div class="text-[12px] text-gray-400 mt-2">Personal values and privileges are kept.</div>
+      <div class="text-[12px] text-gray-400 mt-2">Personal exceptions are kept.</div>
       <template #footer>
         <el-button @click="batchVisible = false">Cancel</el-button>
         <el-button
@@ -223,7 +201,6 @@ import {
   putWorkspaceTiers,
   type MemberPoliciesResp,
   type MemberPolicy,
-  type PolicyItem,
   type PutWorkspaceTiersReq,
 } from '@/services'
 import { useUserStore } from '@/stores/user'
@@ -259,14 +236,12 @@ const canEdit = computed(
     isAdmin.value ||
     (userStore.profile?.managedWorkspaces ?? []).some((ws) => ws.id === props.workspaceId),
 )
-// A workspace manager edits every other member; a system administrator edits everyone.
-const editable = (row: MemberRow) =>
-  canEdit.value && (isAdmin.value || row.user !== userStore.userId)
+// A system administrator or a workspace manager edits every member, the manager included.
+const editable = (_row: MemberRow) => canEdit.value
 
 const loading = ref(false)
 const state = ref<MemberPoliciesResp>()
 const tiers = ref<TierOption[]>([])
-const privilegePolicies = ref<PolicyItem[]>([])
 const rows = ref<MemberRow[]>([])
 const search = ref('')
 const page = ref(1)
@@ -295,9 +270,6 @@ const pageRows = computed(() =>
   filteredRows.value.slice((page.value - 1) * pageSize, page.value * pageSize),
 )
 
-const privilegeLabel = (name: string) =>
-  privilegePolicies.value.find((p) => p.name === name)?.privilege?.name || name
-
 // Names where a member's ceiling of a dimension comes from.
 const sourcePolicy = (m: MemberPolicy, d: ResourceDim) => {
   if (m.maxResources.source === 'qos') return 'from Qos'
@@ -312,8 +284,8 @@ const personalSummary = (m?: MemberPolicy) => {
   for (const d of RESOURCE_DIMS)
     if (p.maxResources?.[d]) parts.push(`${DIM_LABELS[d]} ${formatCap(p.maxResources[d])}`)
   for (const [s, v] of Object.entries(p.maxRuntime ?? {})) parts.push(`${s} ${formatSeconds(v)}`)
-  for (const [s, v] of Object.entries(p.idleTime ?? {}))
-    parts.push(`idle ${s} ${v === '-1' ? 'none' : v}`)
+  if (p.idleTime) parts.push(`sandbox idle ${p.idleTime === '-1' ? 'none' : p.idleTime}`)
+  if (p.lowUtilizationExempt) parts.push('low-util exempt')
   return parts.join(' · ')
 }
 
@@ -367,19 +339,13 @@ const reload = async () => {
   ++pageSeq
   loading.value = true
   try {
-    const [res, tierList, privilegeList] = await Promise.all([
+    const [res, tierList] = await Promise.all([
       getMemberPolicies(props.workspaceId),
       listPolicies({ type: 'tier' }),
-      listPolicies(
-        isAdmin.value || userStore.isReadonlyManager
-          ? { type: 'privilege' }
-          : { type: 'privilege', grantable: true },
-      ),
     ])
     if (seq !== reloadSeq) return
     state.value = { ...res, items: [] }
     tiers.value = listTiers(tierList?.items ?? [], { cluster: res.cluster ?? '' })
-    privilegePolicies.value = privilegeList?.items ?? []
     const members = await loadMemberIds(res.items)
     if (seq !== reloadSeq) return
     rows.value = members.map((r) => {

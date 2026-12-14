@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { AxiosError, type AxiosResponse } from 'axios'
-import type { MemberPolicy, PolicyItem } from '@/services'
+import type { MemberPolicy } from '@/services'
 
 const putMemberPolicy = vi.fn()
 vi.mock('@/services', () => ({
@@ -22,30 +22,9 @@ const member: MemberPolicy = {
   user: 'alice',
   userName: 'Alice',
   teams: ['hyperloom'],
-  inheritedTier: 'Advanced-1',
-  privileges: ['long-run'],
+  inheritedTier: 'advanced-1',
   maxResources: { gpu: '16', gpuPolicy: 'advanced-1' },
 }
-
-const privileges: PolicyItem[] = [
-  {
-    name: 'no-idle',
-    resourceVersion: '1',
-    generation: 1,
-    creationTime: '',
-    rules: { idleTime: '-1' },
-    privilege: { name: 'No idle timeout' },
-    labels: { 'primus-safe.amd.com/privilege-grantable': 'workspace-admin' },
-  },
-  {
-    name: 'long-run',
-    resourceVersion: '1',
-    generation: 1,
-    creationTime: '',
-    rules: { maxRuntime: { Train: -1 } },
-    privilege: { name: 'Long runtime' },
-  },
-]
 
 const tiers = listTiers([
   {
@@ -54,7 +33,7 @@ const tiers = listTiers([
     generation: 1,
     creationTime: '',
     rules: { maxResources: { gpu: '32' } },
-    tier: { name: 'Advanced-2' },
+    labels: { 'primus-safe.amd.com/tier': 'true' },
   },
 ])
 
@@ -68,7 +47,6 @@ const mountDrawer = async (isAdmin: boolean) => {
       defaultTier: 'Basic',
       quotaFromPolicies: true,
       tiers,
-      privilegePolicies: privileges,
       isAdmin,
     },
     global: { plugins: [ElementPlus] },
@@ -78,32 +56,27 @@ const mountDrawer = async (isAdmin: boolean) => {
   return wrapper
 }
 
-const checkbox = (label: string) =>
-  [...document.body.querySelectorAll('.el-checkbox')].find((el) => el.textContent?.includes(label))
-
 describe('MemberPolicyDrawer', () => {
-  it('lets a workspace manager change grantable privileges only', async () => {
-    const wrapper = await mountDrawer(false)
-    expect(checkbox('No idle timeout')?.classList.contains('is-disabled')).toBe(false)
-    expect(checkbox('Long runtime')?.classList.contains('is-disabled')).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('saves the tier, the custom values only and the privileges', async () => {
+  it('saves the tier policy name and the personal exceptions only', async () => {
     putMemberPolicy.mockResolvedValue(member)
     const wrapper = await mountDrawer(true)
     const vm = wrapper.vm as unknown as {
       tier: string
-      form: { resources: Record<string, { custom: boolean; value: string }> }
+      form: {
+        resources: Record<string, { custom: boolean; value: string }>
+        idle: { custom: boolean; value: string }
+        lowUtilizationExempt: boolean
+      }
       onSave: () => Promise<void>
     }
-    vm.tier = 'Advanced-2'
-    vm.form.resources.gpu = { custom: true, value: '24' }
+    vm.tier = 'advanced-2'
+    vm.form.resources.gpu = { custom: true, value: '48' }
+    vm.form.idle = { custom: true, value: '-1' }
+    vm.form.lowUtilizationExempt = true
     await vm.onSave()
     expect(putMemberPolicy).toHaveBeenCalledWith('ws-a', 'alice', {
-      tier: 'Advanced-2',
-      personal: { maxResources: { gpu: '24' } },
-      privileges: ['long-run'],
+      tier: 'advanced-2',
+      personal: { maxResources: { gpu: '48' }, idleTime: '-1', lowUtilizationExempt: true },
       resourceVersion: '42',
     })
     expect(wrapper.emitted('saved')).toHaveLength(1)
@@ -123,7 +96,7 @@ describe('MemberPolicyDrawer', () => {
       stale: boolean
       onSave: () => Promise<void>
     }
-    vm.tier = 'Advanced-2'
+    vm.tier = 'advanced-2'
     await vm.onSave()
     expect(wrapper.emitted('conflict')).toEqual([['alice']])
     expect(wrapper.emitted('update:visible')).toBeUndefined()
@@ -134,16 +107,15 @@ describe('MemberPolicyDrawer', () => {
 
     putMemberPolicy.mockResolvedValue(member)
     await wrapper.setProps({
-      member: { ...member, tier: 'Advanced-2', privileges: [] },
+      member: { ...member, tier: 'advanced-2' },
       resourceVersion: '43',
     })
     expect(vm.stale).toBe(false)
-    expect(vm.tier).toBe('Advanced-2')
+    expect(vm.tier).toBe('advanced-2')
     await vm.onSave()
     expect(putMemberPolicy).toHaveBeenLastCalledWith('ws-a', 'alice', {
-      tier: 'Advanced-2',
+      tier: 'advanced-2',
       personal: {},
-      privileges: [],
       resourceVersion: '43',
     })
     wrapper.unmount()

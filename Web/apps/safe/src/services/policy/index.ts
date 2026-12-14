@@ -19,7 +19,7 @@ import type {
 
 const ws = (id: string) => `/workspaces/${encodeURIComponent(id)}`
 
-/** listPolicies lists policies; a workspace manager may list tiers and grantable privileges. */
+/** listPolicies lists policies; a workspace manager may list the tiers. */
 export const listPolicies = (params?: ListPolicyParams): Promise<ListPolicyResp> =>
   request.get('/policies', { params })
 
@@ -45,7 +45,7 @@ export const getMemberPolicies = (id: string, users?: string[]): Promise<MemberP
   })
 
 /**
- * putMemberPolicy changes the tier, personal values or privileges of one member. A 409 (the
+ * putMemberPolicy changes the tier or personal values of one member. A 409 (the
  * config changed since it was read) is left to the caller and shows no error message.
  */
 export const putMemberPolicy = (

@@ -17,11 +17,14 @@
         <span class="sep">→</span>
         <span class="chain-item" :class="{ active: !!tier || hasPersonal }">
           {{ member.userName || member.user }}: {{ tier || 'inherit'
-          }}{{ hasPersonal ? ' + custom' : '' }}
+          }}{{ hasPersonal ? ' + personal' : '' }}
         </span>
       </div>
 
       <h4 class="section-title">Tier</h4>
+      <div class="text-[12px] text-gray-400 mb-2">
+        The member's quota. To give someone less, choose a lower tier.
+      </div>
       <el-radio-group v-model="tier" class="tier-group">
         <el-radio-button value="">Inherit ({{ member.inheritedTier || 'none' }})</el-radio-button>
         <el-radio-button v-for="t in tiers" :key="t.name" :value="t.name">
@@ -32,11 +35,12 @@
       </el-radio-group>
 
       <div class="flex items-center justify-between mt-5">
-        <h4 class="section-title m-0">Personal values</h4>
+        <h4 class="section-title m-0">Personal exceptions</h4>
         <el-button link type="primary" @click="resetPersonal">Follow the tier for all</el-button>
       </div>
       <div class="text-[12px] text-gray-400 mb-2">
-        A custom value overrides the tier for that value only; the rest keeps following the tier.
+        A custom value only lets the member have more than the tier, for that value only; the rest
+        keeps following the tier.
         {{
           isAdmin
             ? 'A custom resource value set by a system admin is not counted against team totals.'
@@ -84,39 +88,35 @@
           </div>
           <span v-else class="follow">follows the tier</span>
         </template>
-        <template v-for="s in IDLE_SCOPES" :key="`idle-${s}`">
-          <span class="label">Idle timeout · {{ s }}</span>
-          <el-switch
-            v-model="form.idle[s].custom"
-            active-text="Custom"
-            inactive-text="Tier"
-            inline-prompt
-          />
-          <el-input
-            v-if="form.idle[s].custom"
-            v-model="form.idle[s].value"
-            placeholder="e.g. 4h, -1 for none"
-            style="width: 220px"
-          />
-          <span v-else class="follow">follows the tier</span>
-        </template>
+        <span class="label">Sandbox idle time</span>
+        <el-switch
+          v-model="form.idle.custom"
+          active-text="Custom"
+          inactive-text="Tier"
+          inline-prompt
+        />
+        <el-input
+          v-if="form.idle.custom"
+          v-model="form.idle.value"
+          placeholder="e.g. 4h, -1 for none"
+          style="width: 220px"
+        />
+        <span v-else class="follow">follows the tier</span>
+        <span class="label">Low utilization</span>
+        <el-switch
+          v-model="form.lowUtilizationExempt"
+          active-text="Exempt"
+          inactive-text="Tier"
+          inline-prompt
+        />
+        <span class="follow">{{
+          form.lowUtilizationExempt
+            ? 'not reclaimed when idle'
+            : isAdmin
+              ? 'follows the tier'
+              : 'follows the tier; exempting from a workspace reclaim takes a system admin'
+        }}</span>
       </div>
-
-      <h4 class="section-title mt-5">Privileges</h4>
-      <div v-if="!privilegeOptions.length" class="text-[12px] text-gray-400">No privileges.</div>
-      <el-checkbox-group v-model="privileges" class="flex flex-col">
-        <el-checkbox
-          v-for="p in privilegeOptions"
-          :key="p.name"
-          :value="p.name"
-          :disabled="!isAdmin && !p.grantable"
-        >
-          {{ p.label }}
-          <span v-if="!isAdmin && !p.grantable" class="text-[12px] text-gray-400">
-            (granted by system administrators)
-          </span>
-        </el-checkbox>
-      </el-checkbox-group>
 
       <template v-if="member.others?.length">
         <h4 class="section-title mt-5">Other policies</h4>
@@ -167,13 +167,10 @@
 <script lang="ts" setup>
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { putMemberPolicy, type MemberPolicy, type PolicyItem } from '@/services'
+import { putMemberPolicy, type MemberPolicy } from '@/services'
 import { statusOf } from '@/utils/httpStatus'
 import {
   DIM_LABELS,
-  GRANTABLE_WORKSPACE_ADMIN,
-  IDLE_SCOPES,
-  LABEL_GRANTABLE,
   RESOURCE_DIMS,
   SCOPES,
   formatCap,
@@ -192,7 +189,6 @@ const props = defineProps<{
   defaultTier?: string
   quotaFromPolicies: boolean
   tiers: TierOption[]
-  privilegePolicies: PolicyItem[]
   isAdmin: boolean
 }>()
 const emit = defineEmits<{
@@ -203,7 +199,6 @@ const emit = defineEmits<{
 
 const tier = ref('')
 const form = ref(toPersonalForm())
-const privileges = ref<string[]>([])
 const saving = ref(false)
 // Set after a conflict until the parent passes the member read again, so the values read before
 // the conflict are never saved over the other change.
@@ -216,7 +211,6 @@ watch(
     stale.value = false
     tier.value = m.tier ?? ''
     form.value = toPersonalForm(m.personal)
-    privileges.value = [...m.privileges]
   },
   { immediate: true },
 )
@@ -229,26 +223,13 @@ const hasPersonal = computed(() => {
   }
 })
 
-// Every privilege that can be offered, plus those the member holds that the list does not show.
-const privilegeOptions = computed(() => {
-  const opts = props.privilegePolicies.map((p) => ({
-    name: p.name,
-    label: p.privilege?.name || p.name,
-    grantable: p.labels?.[LABEL_GRANTABLE] === GRANTABLE_WORKSPACE_ADMIN,
-  }))
-  for (const name of props.member?.privileges ?? []) {
-    if (!opts.some((o) => o.name === name)) opts.push({ name, label: name, grantable: false })
-  }
-  return opts
-})
-
 const sourceOf = (d: ResourceDim) => {
   const m = props.member
   if (!m) return ''
   if (m.maxResources.source === 'qos') return 'from Qos'
   const policy = m.maxResources[`${d}Policy` as const]
   if (!policy) return ''
-  return m.personal?.maxResources?.[d] ? `custom (${policy})` : policy
+  return m.personal?.maxResources?.[d] ? `personal (${policy})` : policy
 }
 
 const resetPersonal = () => {
@@ -269,7 +250,6 @@ const onSave = async () => {
     const saved = await putMemberPolicy(props.workspaceId, props.member.user, {
       tier: tier.value,
       personal,
-      privileges: privileges.value,
       resourceVersion: props.resourceVersion,
     })
     ElMessage.success('Saved.')
