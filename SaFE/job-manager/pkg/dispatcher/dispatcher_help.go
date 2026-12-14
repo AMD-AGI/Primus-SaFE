@@ -1200,6 +1200,8 @@ func runsToCompletion(workload *v1.Workload) bool {
 // start, so a redispatched pod never runs past it; the pod value is an upper
 // bound, never shorter than the time left. A smaller value already present in
 // the template is kept, because the pod cannot run longer than either.
+// A shorter timeout set later is applied to pods that are already running by
+// the TTL controller. This value is what a pod dispatched from here starts with.
 // For a batch Job this is the pod template field, not Job.spec.activeDeadlineSeconds:
 // only the pod field is visible on the pod.
 func modifyActiveDeadline(obj *unstructured.Unstructured, workload *v1.Workload, path []string) error {

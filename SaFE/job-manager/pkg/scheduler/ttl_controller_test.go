@@ -19,7 +19,13 @@ import (
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 )
 
 func ttlScheme(t *testing.T) *runtime.Scheme {
@@ -161,4 +167,109 @@ func TestTTLDeleteWorkloadNotFound(t *testing.T) {
 	// Deleting a non-existent workload is treated as success (IgnoreNotFound).
 	err := r.deleteWorkload(context.Background(), &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "ghost"}})
 	assert.NilError(t, err)
+}
+
+func TestPodActiveDeadlineSeconds(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 34, 58, 0, time.UTC)
+	w := &v1.Workload{}
+	w.Spec.Timeout = intPtr(224)
+	w.Status.StartTime = &metav1.Time{Time: start}
+
+	pod := &corev1.Pod{}
+	pod.Status.StartTime = &metav1.Time{Time: start.Add(-2 * time.Second)}
+	assert.Equal(t, podActiveDeadlineSeconds(w, pod), int64(226))
+
+	pod.Status.StartTime = &metav1.Time{Time: start.Add(10 * time.Second)}
+	assert.Equal(t, podActiveDeadlineSeconds(w, pod), int64(214))
+
+	pod.Status.StartTime = &metav1.Time{Time: start.Add(time.Hour)}
+	assert.Equal(t, podActiveDeadlineSeconds(w, pod), int64(1))
+
+	pod.Status.StartTime = nil
+	assert.Equal(t, podActiveDeadlineSeconds(w, pod), int64(224))
+}
+
+// deadlinePod is a running pod of workload job-1 carrying the deadline set at create.
+func deadlinePod(name string, deadline int64, started time.Time) *corev1.Pod {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: name, Namespace: "ns",
+		Labels: map[string]string{v1.WorkloadIdLabel: "job-1"},
+	}}
+	pod.Spec.ActiveDeadlineSeconds = &deadline
+	pod.Status.StartTime = &metav1.Time{Time: started}
+	pod.Status.Phase = corev1.PodRunning
+	return pod
+}
+
+func deadlineWorkload(kind string, timeout int, start time.Time) *v1.Workload {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "job-1"}}
+	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: "v1", Kind: kind}
+	w.Spec.Timeout = intPtr(timeout)
+	w.Status.StartTime = &metav1.Time{Time: start}
+	v1.SetLabel(w, v1.ClusterIdLabel, "c1")
+	return w
+}
+
+func deadlineController(t *testing.T, pods ...*corev1.Pod) (*WorkloadTTLController, *k8sfake.Clientset) {
+	t.Helper()
+	objects := make([]runtime.Object, len(pods))
+	for i := range pods {
+		objects[i] = pods[i]
+	}
+	cs := k8sfake.NewSimpleClientset(objects...)
+	sets := &syncer.ClusterClientSets{}
+	sets.SetClientFactory(commonclient.NewClientFactoryWithOnlyClient(context.Background(), "c1", cs))
+	mgr := commonutils.NewObjectManager()
+	assert.NilError(t, mgr.Add("c1", sets))
+	return &WorkloadTTLController{clusterClientSets: mgr}, cs
+}
+
+func podDeadline(t *testing.T, cs *k8sfake.Clientset, name string) int64 {
+	t.Helper()
+	got, err := cs.CoreV1().Pods("ns").Get(context.Background(), name, metav1.GetOptions{})
+	assert.NilError(t, err)
+	assert.Assert(t, got.Spec.ActiveDeadlineSeconds != nil)
+	return *got.Spec.ActiveDeadlineSeconds
+}
+
+// A shorter timeout lowers the running pods to the workload's start plus the new
+// timeout. A pod that has already ended, and a pod of another workload, are left.
+func TestSyncPodDeadlinesLowersRunningPods(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 34, 58, 0, time.UTC)
+	podStart := start.Add(-2 * time.Second)
+	running := deadlinePod("master-0", 2400, podStart)
+	ended := deadlinePod("worker-failed", 2400, podStart)
+	ended.Status.Phase = corev1.PodFailed
+	other := deadlinePod("other", 2400, podStart)
+	other.Labels = map[string]string{v1.WorkloadIdLabel: "job-2"}
+
+	r, cs := deadlineController(t, running, ended, other)
+	r.syncPodDeadlines(context.Background(), deadlineWorkload(common.PytorchJobKind, 224, start))
+
+	assert.Equal(t, podDeadline(t, cs, "master-0"), int64(226))
+	assert.Equal(t, podDeadline(t, cs, "worker-failed"), int64(2400))
+	assert.Equal(t, podDeadline(t, cs, "other"), int64(2400))
+}
+
+// Kubernetes rejects a larger activeDeadlineSeconds, so a longer timeout is not written.
+func TestSyncPodDeadlinesDoesNotRaise(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 34, 58, 0, time.UTC)
+	running := deadlinePod("master-0", 100, start.Add(-2*time.Second))
+	r, cs := deadlineController(t, running)
+	r.syncPodDeadlines(context.Background(), deadlineWorkload(common.PytorchJobKind, 224, start))
+	assert.Equal(t, podDeadline(t, cs, "master-0"), int64(100))
+}
+
+// A long-running kind has no pod deadline, and neither does a timeout of 0.
+func TestSyncPodDeadlinesSkipsUnchanged(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 34, 58, 0, time.UTC)
+	running := deadlinePod("master-0", 2400, start)
+	r, cs := deadlineController(t, running)
+
+	r.syncPodDeadlines(context.Background(), deadlineWorkload(common.DeploymentKind, 224, start))
+	assert.Equal(t, podDeadline(t, cs, "master-0"), int64(2400))
+
+	unlimited := deadlineWorkload(common.PytorchJobKind, 0, start)
+	r.syncPodDeadlines(context.Background(), unlimited)
+	assert.Equal(t, podDeadline(t, cs, "master-0"), int64(2400))
 }

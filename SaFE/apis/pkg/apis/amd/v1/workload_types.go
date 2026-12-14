@@ -181,8 +181,14 @@ type WorkloadSpec struct {
 	// The lifecycle of the workload after completion, in seconds. default 60.
 	TTLSecondsAfterFinished *int `json:"ttlSecondsAfterFinished,omitempty"`
 	// Workload timeout in seconds. default 0 (no timeout).
-	// The timeout is calculated from the moment the workload is dispatched.
-	// If the workload remains in the queue (not yet dispatched), the timeout is not considered.
+	// Counted from status.startTime, once the workload is running. Time spent
+	// queued, before startTime, does not count. A PATCH may change it on a running
+	// workload; the new value is still counted from startTime, and a value that is
+	// already reached stops the workload. For a workload that runs to completion, a
+	// shorter value is also written to each running pod as activeDeadlineSeconds, so
+	// the kubelet ends the pod at startTime plus the new timeout. Kubernetes rejects
+	// raising or clearing that field, so a longer timeout, or no timeout, leaves a
+	// deadline the pods already have.
 	Timeout *int `json:"timeout,omitempty"`
 	// The workload will run on nodes with the user-specified labels.
 	// If multiple labels are specified, all of them must be satisfied.
