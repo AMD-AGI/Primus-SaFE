@@ -258,6 +258,9 @@ func (r *SchedulerReconciler) delete(ctx context.Context, adminWorkload *v1.Work
 	if err = r.deleteExternalProvisioningObjects(ctx, adminWorkload); err != nil {
 		return ctrlruntime.Result{}, err
 	}
+	if err = r.markSandboxKilled(ctx, adminWorkload); err != nil {
+		return ctrlruntime.Result{}, err
+	}
 	r.recordStopEvents(ctx, clientSets, adminWorkload)
 	if hasFound, err := jobutils.DeleteObjectsByWorkload(ctx, r.Client, clientSets.ClientFactory(), adminWorkload); err != nil {
 		return ctrlruntime.Result{}, err

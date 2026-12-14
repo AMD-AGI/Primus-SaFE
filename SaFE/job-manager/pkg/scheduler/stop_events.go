@@ -25,6 +25,7 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
 const (
@@ -41,6 +42,9 @@ const (
 	// stopReasonEnded is the stop reason of a workload deleted after its phase ended without a stop reason.
 	stopReasonEnded jobutils.StopReason = "ended"
 )
+
+// sandboxKilledMessage is the message of the AdminStopped condition of a sandbox that its user killed.
+const sandboxKilledMessage = "the sandbox is killed by its user"
 
 // stopEventReasons maps a stop reason to the reason of its stop events.
 var stopEventReasons = map[jobutils.StopReason]string{
@@ -112,6 +116,33 @@ func quoteEventField(value string) string {
 		return value
 	}
 	return strconv.Quote(value)
+}
+
+// markSandboxKilled adds the AdminStopped condition to a sandbox that is deleted with the manual stop reason, had
+// not ended, and has no such condition. A conflict is returned so that the deletion is retried; any other failure
+// is logged and does not block the deletion, and the condition is kept on the given workload.
+func (r *SchedulerReconciler) markSandboxKilled(ctx context.Context, workload *v1.Workload) error {
+	if !commonworkload.IsSandBox(workload) || v1.IsWorkloadPhaseEnded(workload.Status.Phase) ||
+		v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation) != string(jobutils.StopReasonManual) ||
+		meta.FindStatusCondition(workload.Status.Conditions, string(v1.AdminStopped)) != nil {
+		return nil
+	}
+	conditions := append([]metav1.Condition{}, workload.Status.Conditions...)
+	meta.SetStatusCondition(&conditions, metav1.Condition{
+		Type:    string(v1.AdminStopped),
+		Status:  metav1.ConditionTrue,
+		Reason:  commonworkload.GenerateDispatchReason(v1.GetWorkloadDispatchCnt(workload)),
+		Message: sandboxKilledMessage,
+	})
+	err := jobutils.PatchWorkloadStatusFields(ctx, r.Client, workload, map[string]any{"conditions": conditions})
+	if apierrors.IsConflict(err) {
+		return err
+	}
+	if err != nil {
+		klog.ErrorS(err, "failed to record the kill of the sandbox", "workload", workload.Name)
+		workload.Status.Conditions = conditions
+	}
+	return nil
 }
 
 // stopEventsTimeout bounds the whole recording of the stop events of one workload, so that a stalled
