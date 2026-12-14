@@ -55,6 +55,8 @@ type NotificationTemplateList struct {
 }
 
 type NotificationTemplateSpec struct {
+	// ChannelType cannot change: the channels and rules using the template were admitted for it.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="channelType cannot be changed; create another template"
 	ChannelType NotificationChannelType `json:"channelType"`
 	// +optional
 	// +kubebuilder:default=text

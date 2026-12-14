@@ -50,7 +50,9 @@ const (
 	LogRuleContainer LogRuleSource = "container"
 )
 
-// LogPatternType is how a log rule's pattern matches.
+// LogPatternType is how a log rule's pattern matches: contains, a substring; regex, a Go regular expression (RE2
+// syntax, unanchored). dataplane-api's log rule module applies it to the field itself, in Go, so the webhook and the
+// data plane read it with the same engine; it is never handed to OpenSearch as a Lucene regexp.
 // +kubebuilder:validation:Enum=contains;regex
 type LogPatternType string
 
@@ -116,11 +118,13 @@ type AlertRuleSpec struct {
 	// Subject says which object the alert is about, by the alert label that holds it, for example node.
 	// +optional
 	Subject *AlertRuleSubject `json:"subject,omitempty"`
-	// Labels are added to every alert of the rule.
+	// Labels are added to every alert of the rule. alertname, cluster, rule and severity are set by the platform and
+	// refused here.
 	// +optional
 	Labels map[string]string `json:"labels,omitempty"`
-	// Annotations are added to every alert of the rule, for example summary; they may use the alert's labels as
-	// vmalert templates do ({{ $labels.node }}).
+	// Annotations are added to every alert of the rule, for example summary. Each value is a Go template as vmalert
+	// renders it, with its variables ({{ $labels.node }}, {{ $value }}) and functions; a log rule's alerts are
+	// rendered with the same variables. A value that does not parse is refused.
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
 	// +optional
@@ -160,7 +164,7 @@ type LogRule struct {
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=1
 	Threshold int32 `json:"threshold,omitempty"`
-	// Window is the period the matches are counted over.
+	// Window is the period the matches are counted over, above zero and at most 24 hours.
 	Window metav1.Duration `json:"window"`
 }
 
@@ -173,13 +177,17 @@ type AlertRuleSubject struct {
 	Title string `json:"title,omitempty"`
 }
 
+// AlertNotification says where a rule's alerts are sent. The webhook checks that the channels and the template exist
+// when the rule is written, but they can be deleted or changed afterwards; the alert controller treats a missing
+// channel or template as a condition of the rule, not as an error of the whole controller.
 type AlertNotification struct {
 	// Channels are the NotificationChannels the rule's alerts are sent to, besides the workload's owner and the
 	// workspace managers for an alert about a workload.
 	// +optional
 	// +listType=set
 	Channels []string `json:"channels,omitempty"`
-	// Template is the NotificationTemplate used instead of each channel's own.
+	// Template is the NotificationTemplate used instead of each channel's own. Every channel of the rule must be of
+	// the template's channel type.
 	// +optional
 	Template string `json:"template,omitempty"`
 }

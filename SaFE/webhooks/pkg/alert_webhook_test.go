@@ -60,7 +60,11 @@ func metricRule(name, expr string) *v1.AlertRule {
 		Type: v1.AlertRuleMetric, Severity: v1.AlertSeverityWarning, Metric: &v1.MetricRule{Expr: expr}}}
 }
 
+// logRule is a log rule over a 5-minute window unless log names another.
 func logRule(name string, log v1.LogRule) *v1.AlertRule {
+	if log.Window.Duration == 0 {
+		log.Window = metav1.Duration{Duration: 5 * time.Minute}
+	}
 	return &v1.AlertRule{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.AlertRuleSpec{
 		Type: v1.AlertRuleLog, Severity: v1.AlertSeverityCritical, Log: &log}}
 }
@@ -87,7 +91,9 @@ func assertRefused(t *testing.T, resp admission.Response, want string) {
 }
 
 func TestAlertRuleValidator(t *testing.T) {
-	cli := alertClient(t, teamsChannel("oncall", ""), notificationTemplate("card", v1.NotificationChannelTeams, v1.NotificationTemplateJSON, `{}`))
+	mail := &v1.NotificationChannel{ObjectMeta: metav1.ObjectMeta{Name: "mail"}, Spec: v1.NotificationChannelSpec{
+		Type: v1.NotificationChannelEmail, Email: &v1.EmailChannel{Recipients: []string{"oncall@example.com"}}}}
+	cli := alertClient(t, teamsChannel("oncall", ""), mail, notificationTemplate("card", v1.NotificationChannelTeams, v1.NotificationTemplateJSON, `{}`))
 	v := &AlertRuleValidator{Client: cli, decoder: newDecoder(t)}
 	ctx := context.Background()
 
@@ -103,6 +109,24 @@ func TestAlertRuleValidator(t *testing.T) {
 	badSubject.Spec.Subject = &v1.AlertRuleSubject{Key: "node-name"}
 	badLabel := metricRule("gpu-hot", "max(gpu_temp) > 90")
 	badLabel.Spec.Labels = map[string]string{"team": "infra", "on call": "yes"}
+	platformLabel := metricRule("gpu-hot", "max(gpu_temp) > 90")
+	platformLabel.Spec.Labels = map[string]string{"team": "infra", "severity": "info"}
+	annotated := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
+	annotated.Spec.Annotations = map[string]string{"summary": "GPU of {{ $labels.node }} at {{ $value | humanize }}"}
+	badAnnotation := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
+	badAnnotation.Spec.Annotations = map[string]string{"summary": "GPU of {{ $labels.node "}
+	duration := func(d time.Duration) *metav1.Duration { return &metav1.Duration{Duration: d} }
+	negativeFor := metricRule("gpu-hot", "up == 0")
+	negativeFor.Spec.Metric.For = duration(-time.Minute)
+	negativeKeep := metricRule("gpu-hot", "up == 0")
+	negativeKeep.Spec.Metric.KeepFiringFor = duration(-time.Minute)
+	positive := metricRule("gpu-hot", "up == 0")
+	positive.Spec.Metric.For, positive.Spec.Metric.KeepFiringFor = duration(5*time.Minute), duration(0)
+	window := func(d time.Duration) *v1.AlertRule {
+		r := logRule("oom", v1.LogRule{Source: v1.LogRuleContainer, Pattern: "OOM"})
+		r.Spec.Log.Window.Duration = d
+		return r
+	}
 
 	cases := []struct {
 		name string
@@ -136,6 +160,20 @@ func TestAlertRuleValidator(t *testing.T) {
 		{name: "a template that does not exist",
 			rule: withNotification(metricRule("gpu-hot", "up == 0"), "plain", "oncall"),
 			want: "spec.notification.template: NotificationTemplate plain does not exist"},
+		{name: "a template for another type than a channel's",
+			rule: withNotification(metricRule("gpu-hot", "up == 0"), "card", "oncall", "mail"),
+			want: "NotificationTemplate card is for teams channels, and channel mail is email"},
+		{name: "channels of two types without a template", rule: withNotification(metricRule("gpu-hot", "up == 0"), "", "oncall", "mail")},
+		{name: "a label the platform sets", rule: platformLabel, want: `spec.labels: "severity" is set by the platform`},
+		{name: "an annotation with vmalert's variables and functions", rule: annotated},
+		{name: "an annotation that does not parse", rule: badAnnotation, want: "spec.annotations[summary] is not a template"},
+		{name: "a negative for", rule: negativeFor, want: "spec.metric.for is negative"},
+		{name: "a negative keepFiringFor", rule: negativeKeep, want: "spec.metric.keepFiringFor is negative"},
+		{name: "a for and a keepFiringFor of zero or more", rule: positive},
+		{name: "a window of zero", rule: window(0), want: "spec.log.window 0s is not in (0, 24h0m0s]"},
+		{name: "a negative window", rule: window(-time.Minute), want: "spec.log.window -1m0s"},
+		{name: "a window of a day", rule: window(24 * time.Hour)},
+		{name: "a window of more than a day", rule: window(25 * time.Hour), want: "spec.log.window 25h0m0s"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -233,10 +271,24 @@ func TestAlertSilenceMutatorRecordsTheCreator(t *testing.T) {
 		assert.Equal(t, v1.GetAnnotation(got, v1.UserNameAnnotation), kubeUser.Username)
 	})
 	t.Run("a silence the apiserver wrote keeps the signed-in user", func(t *testing.T) {
-		req := newRequest(t, admissionv1.Create, silence(map[string]string{v1.UserNameAnnotation: "alice"}, nil), nil)
-		req.UserInfo = kubeUser
+		req := newRequest(t, admissionv1.Create, silence(map[string]string{v1.UserNameAnnotation: "alice"}, map[string]string{v1.UserIdLabel: "u-1"}), nil)
+		req.UserInfo = authenticationv1.UserInfo{Username: "system:serviceaccount:primus-safe:apiserver"}
 		got := patched(t, req, m.Handle(ctx, req))
 		assert.Equal(t, v1.GetAnnotation(got, v1.UserNameAnnotation), "alice")
+		assert.Equal(t, v1.GetLabel(got, v1.UserIdLabel), "u-1")
+	})
+	t.Run("anyone else cannot name another creator", func(t *testing.T) {
+		req := newRequest(t, admissionv1.Create, silence(map[string]string{v1.UserNameAnnotation: "alice"}, map[string]string{v1.UserIdLabel: "u-1"}), nil)
+		req.UserInfo = kubeUser
+		got := patched(t, req, m.Handle(ctx, req))
+		assert.Equal(t, v1.GetAnnotation(got, v1.UserNameAnnotation), kubeUser.Username)
+		assert.Equal(t, v1.GetLabel(got, v1.UserIdLabel), "")
+	})
+	t.Run("the platform without a name records itself", func(t *testing.T) {
+		req := newRequest(t, admissionv1.Create, silence(nil, nil), nil)
+		req.UserInfo = authenticationv1.UserInfo{Username: "system:serviceaccount:primus-safe:apiserver"}
+		got := patched(t, req, m.Handle(ctx, req))
+		assert.Equal(t, v1.GetAnnotation(got, v1.UserNameAnnotation), "system:serviceaccount:primus-safe:apiserver")
 	})
 	t.Run("an update cannot change the creator", func(t *testing.T) {
 		old := silence(map[string]string{v1.UserNameAnnotation: "alice"}, map[string]string{v1.UserIdLabel: "u-1"})
@@ -328,6 +380,11 @@ func TestNotificationChannelValidator(t *testing.T) {
 		{name: "e-mail addresses", channel: email("oncall@amd.com", "SRE <sre@amd.com>")},
 		{name: "a recipient that is not an e-mail address", channel: email("oncall@amd.com", "sre team"),
 			want: `spec.email.recipients[1] "sre team"`},
+		{name: "a URL in a Secret of another namespace", channel: func() *v1.NotificationChannel {
+			ch := teamsChannel("oncall", "")
+			ch.Spec.Teams.URLSecretRef.Namespace = "kube-system"
+			return ch
+		}(), want: `spec.teams.urlSecretRef.namespace "kube-system": the Secret must be in primus-safe`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -385,7 +442,10 @@ func TestNotificationTemplateValidator(t *testing.T) {
 		{name: "a JSON template that escapes its values", tmpl: notificationTemplate("card", v1.NotificationChannelTeams,
 			v1.NotificationTemplateJSON, `{"title": {{ json .Title }}, "text": {{ json .Message }}}`)},
 		{name: "a JSON template that leaves a value unescaped", tmpl: notificationTemplate("card", v1.NotificationChannelTeams,
-			v1.NotificationTemplateJSON, `{"text": "{{ .Message }}"}`), want: "spec.body: the rendered template is not valid JSON"},
+			v1.NotificationTemplateJSON, `{"text": "{{ .Message }}"}`), want: "spec.body, rendered for a firing alert: the rendered template is not valid JSON"},
+		{name: "a JSON template that breaks only on a resolved alert without the label", tmpl: notificationTemplate("card", v1.NotificationChannelTeams,
+			v1.NotificationTemplateJSON, `{"text": {{ json .Message }}{{ if eq .Status "resolved" }}, "resolved": {{ .FiredAt }}{{ end }}, "gpu": {{ .Labels.gpu }}}`),
+			want: "spec.body, rendered for a resolved alert: the rendered template is not valid JSON"},
 		{name: "a template that does not parse", tmpl: notificationTemplate("plain", v1.NotificationChannelEmail,
 			v1.NotificationTemplateText, "{{ .Title "), want: "spec.body"},
 	}

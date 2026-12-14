@@ -42,6 +42,27 @@ func TestRenderJSONEscapesTheVariables(t *testing.T) {
 	}
 }
 
+// The resolved sample leaves every optional field empty: a template that prints a label raw renders from the
+// firing sample and not from it.
+func TestTheSamplesCoverBothStatusesAndEmptyFields(t *testing.T) {
+	samples := Samples()
+	if len(samples) != 2 || samples[0].Status != "firing" || samples[1].Status != "resolved" {
+		t.Fatalf("samples = %+v", samples)
+	}
+	r := samples[1]
+	if r.NodeName != "" || r.Message != "" || r.SubjectKey != "" || len(r.Labels) != 0 || len(r.Annotations) != 0 ||
+		r.SeverityColor != "good" {
+		t.Errorf("resolved sample = %+v", r)
+	}
+	body := `{"gpu": {{ .Labels.gpu }}}`
+	if _, err := Render(v1.NotificationTemplateJSON, body, samples[0]); err != nil {
+		t.Errorf("firing: %v", err)
+	}
+	if _, err := Render(v1.NotificationTemplateJSON, body, samples[1]); err == nil {
+		t.Error("a raw label rendered from the resolved sample")
+	}
+}
+
 func TestRenderText(t *testing.T) {
 	out, err := Render(v1.NotificationTemplateText, "{{ .AlertName }} on {{ .NodeName }}: {{ .Missing }}", SampleData())
 	if err == nil || !strings.Contains(err.Error(), "does not render") {

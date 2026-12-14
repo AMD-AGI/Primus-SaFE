@@ -60,12 +60,16 @@ spec:
                 minLength: 1
                 type: string
               channelType:
-                description: NotificationChannelType is how a channel delivers.
+                description: 'ChannelType cannot change: the channels and rules using
+                  the template were admitted for it.'
                 enum:
                 - teams
                 - webhook
                 - email
                 type: string
+                x-kubernetes-validations:
+                - message: channelType cannot be changed; create another template
+                  rule: self == oldSelf
               format:
                 default: text
                 description: |-

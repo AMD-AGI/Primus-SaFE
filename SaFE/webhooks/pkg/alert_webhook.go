@@ -14,6 +14,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"text/template/parse"
+	"time"
 
 	"github.com/VictoriaMetrics/metricsql"
 	admissionv1 "k8s.io/api/admission/v1"
@@ -26,6 +28,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 )
 
@@ -84,6 +87,9 @@ func (v *AlertRuleValidator) validate(ctx context.Context, spec *v1.AlertRuleSpe
 			return err
 		}
 	}
+	if err := validateDurations(spec); err != nil {
+		return err
+	}
 	if spec.Subject != nil && !alertLabelName.MatchString(spec.Subject.Key) {
 		return commonerrors.NewBadRequest(fmt.Sprintf("spec.subject.key %q is not a label name", spec.Subject.Key))
 	}
@@ -91,20 +97,78 @@ func (v *AlertRuleValidator) validate(ctx context.Context, spec *v1.AlertRuleSpe
 		if !alertLabelName.MatchString(k) {
 			return commonerrors.NewBadRequest(fmt.Sprintf("spec.labels: %q is not a label name", k))
 		}
+		if slices.Contains(reservedAlertLabels, k) {
+			return commonerrors.NewBadRequest(fmt.Sprintf("spec.labels: %q is set by the platform; one of %s",
+				k, strings.Join(reservedAlertLabels, ", ")))
+		}
+	}
+	for _, k := range sortedKeys(spec.Annotations) {
+		if err := checkAnnotationTemplate(spec.Annotations[k]); err != nil {
+			return commonerrors.NewBadRequest(fmt.Sprintf("spec.annotations[%s] is not a template: %v", k, err))
+		}
 	}
 	if n := spec.Notification; n != nil {
+		channels := make([]*v1.NotificationChannel, 0, len(n.Channels))
 		for _, name := range n.Channels {
-			if err := mustExist(ctx, v.Client, &v1.NotificationChannel{}, name, "spec.notification.channels"); err != nil {
+			ch := &v1.NotificationChannel{}
+			if err := mustExist(ctx, v.Client, ch, name, "spec.notification.channels"); err != nil {
 				return err
 			}
+			channels = append(channels, ch)
 		}
 		if n.Template != "" {
-			if err := mustExist(ctx, v.Client, &v1.NotificationTemplate{}, n.Template, "spec.notification.template"); err != nil {
+			tmpl := &v1.NotificationTemplate{}
+			if err := mustExist(ctx, v.Client, tmpl, n.Template, "spec.notification.template"); err != nil {
 				return err
+			}
+			for _, ch := range channels {
+				if ch.Spec.Type != tmpl.Spec.ChannelType {
+					return commonerrors.NewBadRequest(fmt.Sprintf("spec.notification.template: NotificationTemplate %s is for %s channels, "+
+						"and channel %s is %s; send a channel of another type with its own default template, in another rule",
+						tmpl.Name, tmpl.Spec.ChannelType, ch.Name, ch.Spec.Type))
+				}
 			}
 		}
 	}
 	return nil
+}
+
+// validateDurations checks a rule's windows: a log rule's window is positive and at most
+// maxLogRuleWindow, a metric rule's for and keepFiringFor are not negative.
+func validateDurations(spec *v1.AlertRuleSpec) error {
+	if m := spec.Metric; m != nil {
+		if m.For != nil && m.For.Duration < 0 {
+			return commonerrors.NewBadRequest("spec.metric.for is negative")
+		}
+		if m.KeepFiringFor != nil && m.KeepFiringFor.Duration < 0 {
+			return commonerrors.NewBadRequest("spec.metric.keepFiringFor is negative")
+		}
+	}
+	if l := spec.Log; l != nil && (l.Window.Duration <= 0 || l.Window.Duration > maxLogRuleWindow) {
+		return commonerrors.NewBadRequest(fmt.Sprintf("spec.log.window %s is not in (0, %s]", l.Window.Duration, maxLogRuleWindow))
+	}
+	return nil
+}
+
+// maxLogRuleWindow bounds how far back each evaluation of a log rule searches.
+const maxLogRuleWindow = 24 * time.Hour
+
+// reservedAlertLabels are the labels the alert controller sets on every alert of a rule: the rule's name,
+// its severity and the cluster it fired on.
+var reservedAlertLabels = []string{"alertname", "cluster", "rule", "severity"}
+
+// annotationVariables are the variables vmalert defines for a rule's annotations, declared so that the
+// parse knows them.
+const annotationVariables = `{{$labels := .}}{{$value := .}}{{$expr := .}}{{$externalLabels := .}}{{$externalURL := .}}` +
+	`{{$alertID := .}}{{$groupID := .}}{{$activeAt := .}}{{$for := .}}{{$isPartial := .}}`
+
+// checkAnnotationTemplate parses an annotation as the Go template vmalert renders it with, without
+// checking the names of the functions it calls, which vmalert defines.
+func checkAnnotationTemplate(value string) error {
+	t := parse.New("annotation")
+	t.Mode = parse.SkipFuncCheck
+	_, err := t.Parse(annotationVariables+value, "", "", map[string]*parse.Tree{})
+	return err
 }
 
 // validateLogRule checks a log rule's field and pattern.
@@ -143,8 +207,10 @@ func kindOf(obj client.Object) string {
 	}
 }
 
-// AlertSilenceMutator records who created a silence and keeps it: on create, the Kubernetes user when the apiserver
-// has not recorded the signed-in user; on update, the creator recorded on create.
+// AlertSilenceMutator records who created a silence and keeps it. On create, the platform's service accounts,
+// which the apiserver writes as on behalf of the signed-in user, set the creator's id label and name
+// annotation themselves; from anyone else the name is the Kubernetes user and the id label is removed. On
+// update, the creator recorded on create is kept.
 type AlertSilenceMutator struct {
 	decoder admission.Decoder
 }
@@ -156,7 +222,10 @@ func (m *AlertSilenceMutator) Handle(_ context.Context, req admission.Request) a
 	}
 	switch req.Operation {
 	case admissionv1.Create:
-		if v1.GetAnnotation(silence, v1.UserNameAnnotation) == "" {
+		if !strings.HasPrefix(req.UserInfo.Username, platformUserPrefix) {
+			v1.SetAnnotation(silence, v1.UserNameAnnotation, req.UserInfo.Username)
+			v1.RemoveLabel(silence, v1.UserIdLabel)
+		} else if v1.GetAnnotation(silence, v1.UserNameAnnotation) == "" {
 			v1.SetAnnotation(silence, v1.UserNameAnnotation, req.UserInfo.Username)
 		}
 	case admissionv1.Update:
@@ -259,6 +328,10 @@ func (v *NotificationChannelValidator) Handle(ctx context.Context, req admission
 			}
 		}
 	}
+	if ref := channel.Spec.URLSecretRef(); ref != nil && ref.Namespace != common.PrimusSafeNamespace {
+		return handleError(v1.NotificationChannelKind, commonerrors.NewBadRequest(fmt.Sprintf(
+			"spec.%s.urlSecretRef.namespace %q: the Secret must be in %s", channel.Spec.Type, ref.Namespace, common.PrimusSafeNamespace)))
+	}
 	if name := channel.Spec.DefaultTemplate; name != "" {
 		tmpl := &v1.NotificationTemplate{}
 		if err := mustExist(ctx, v.Client, tmpl, name, "spec.defaultTemplate"); err != nil {
@@ -272,8 +345,9 @@ func (v *NotificationChannelValidator) Handle(ctx context.Context, req admission
 	return admission.Allowed("")
 }
 
-// NotificationTemplateValidator renders a template from the sample alert, which for the json format must give
-// valid JSON, and refuses to delete a template that channels or rules still use.
+// NotificationTemplateValidator renders a template from two sample alerts, a firing one with every field and a
+// resolved one with the optional fields empty, which for the json format must both give valid JSON, and refuses
+// to delete a template that channels or rules still use. Its channel type cannot change (a rule of the CRD).
 type NotificationTemplateValidator struct {
 	client.Client
 	decoder admission.Decoder
@@ -291,8 +365,11 @@ func (v *NotificationTemplateValidator) Handle(ctx context.Context, req admissio
 	if err := v.decoder.Decode(req, tmpl); err != nil {
 		return handleError(v1.NotificationTemplateKind, err)
 	}
-	if _, err := alerting.Render(tmpl.Spec.Format, tmpl.Spec.Body, alerting.SampleData()); err != nil {
-		return handleError(v1.NotificationTemplateKind, commonerrors.NewBadRequest("spec.body: "+err.Error()))
+	for _, sample := range alerting.Samples() {
+		if _, err := alerting.Render(tmpl.Spec.Format, tmpl.Spec.Body, sample); err != nil {
+			return handleError(v1.NotificationTemplateKind, commonerrors.NewBadRequest(
+				fmt.Sprintf("spec.body, rendered for a %s alert: %v", sample.Status, err)))
+		}
 	}
 	return admission.Allowed("")
 }

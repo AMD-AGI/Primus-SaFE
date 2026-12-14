@@ -84,7 +84,7 @@ type EmailChannel struct {
 }
 
 // SecretKeyReference names one key of a Secret. The channel is cluster-scoped, so the reference names the Secret's
-// namespace too.
+// namespace too; it must be the platform's namespace, primus-safe, so the sender reads Secrets there only.
 type SecretKeyReference struct {
 	// +kubebuilder:validation:MinLength=1
 	Namespace string `json:"namespace"`

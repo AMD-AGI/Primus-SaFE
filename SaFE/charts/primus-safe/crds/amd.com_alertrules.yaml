@@ -64,8 +64,9 @@ spec:
                 additionalProperties:
                   type: string
                 description: |-
-                  Annotations are added to every alert of the rule, for example summary; they may use the alert's labels as
-                  vmalert templates do ({{ $labels.node }}).
+                  Annotations are added to every alert of the rule, for example summary. Each value is a Go template as vmalert
+                  renders it, with its variables ({{ $labels.node }}, {{ $value }}) and functions; a log rule's alerts are
+                  rendered with the same variables. A value that does not parse is refused.
                 type: object
               clusters:
                 description: 'Clusters are the data-plane clusters the rule runs on:
@@ -138,7 +139,9 @@ spec:
               labels:
                 additionalProperties:
                   type: string
-                description: Labels are added to every alert of the rule.
+                description: |-
+                  Labels are added to every alert of the rule. alertname, cluster, rule and severity are set by the platform and
+                  refused here.
                 type: object
               log:
                 properties:
@@ -150,7 +153,10 @@ spec:
                     type: string
                   patternType:
                     default: contains
-                    description: LogPatternType is how a log rule's pattern matches.
+                    description: |-
+                      LogPatternType is how a log rule's pattern matches: contains, a substring; regex, a Go regular expression (RE2
+                      syntax, unanchored). dataplane-api's log rule module applies it to the field itself, in Go, so the webhook and the
+                      data plane read it with the same engine; it is never handed to OpenSearch as a Lucene regexp.
                     enum:
                     - contains
                     - regex
@@ -173,7 +179,8 @@ spec:
                     minimum: 1
                     type: integer
                   window:
-                    description: Window is the period the matches are counted over.
+                    description: Window is the period the matches are counted over,
+                      above zero and at most 24 hours.
                     type: string
                 required:
                 - pattern
@@ -200,6 +207,10 @@ spec:
                 - expr
                 type: object
               notification:
+                description: |-
+                  AlertNotification says where a rule's alerts are sent. The webhook checks that the channels and the template exist
+                  when the rule is written, but they can be deleted or changed afterwards; the alert controller treats a missing
+                  channel or template as a condition of the rule, not as an error of the whole controller.
                 properties:
                   channels:
                     description: |-
@@ -210,8 +221,9 @@ spec:
                     type: array
                     x-kubernetes-list-type: set
                   template:
-                    description: Template is the NotificationTemplate used instead
-                      of each channel's own.
+                    description: |-
+                      Template is the NotificationTemplate used instead of each channel's own. Every channel of the rule must be of
+                      the template's channel type.
                     type: string
                 type: object
               severity:

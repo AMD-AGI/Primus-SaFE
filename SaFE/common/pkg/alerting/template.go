@@ -89,6 +89,26 @@ func SampleData() TemplateData {
 	}
 }
 
+// SampleResolvedData is the other end of what a template meets: a resolved alert of a rule with no subject,
+// on no node or workload, with no message, labels or annotations. A template that renders both samples
+// handles the branch on Status and the fields an alert may leave empty.
+func SampleResolvedData() TemplateData {
+	return TemplateData{
+		Title:         "[RESOLVED] disk-full",
+		AlertName:     "disk-full",
+		Severity:      string(v1.AlertSeverityWarning),
+		SeverityColor: SeverityColor(string(v1.AlertSeverityWarning), "resolved"),
+		Status:        "resolved",
+		Source:        "log rule",
+		Cluster:       "cluster-a",
+		FiredAt:       "2026-12-20T08:00:00Z",
+		SentAt:        "2026-12-20T09:00:00Z",
+	}
+}
+
+// Samples are the alerts a template is checked against before it is admitted.
+func Samples() []TemplateData { return []TemplateData{SampleData(), SampleResolvedData()} }
+
 // templateFuncs are the functions a template may call besides Go templates' own.
 var templateFuncs = template.FuncMap{"json": jsonString}
 
