@@ -175,6 +175,35 @@ func expectWorkloadStops(mock sqlmock.Sqlmock, uids []string, rows ...[]any) {
 		r.AddRow(values...)
 	}
 	mock.ExpectQuery(`^SELECT DISTINCT ON \(r\.workload_uid\)`).WithArgs(pgArray(uids...), pgArray(workloadStopEventReasons...)).WillReturnRows(r)
+	stopped := map[string]bool{}
+	for _, row := range rows {
+		if stop := stopFromEvent(row[1].(string), time.Time{}); stop != nil && stop.Kind != StopEnded {
+			stopped[row[0].(string)] = true
+		}
+	}
+	var rest []string
+	for _, uid := range uids {
+		if !stopped[uid] {
+			rest = append(rest, uid)
+		}
+	}
+	if len(rest) > 0 {
+		expectWorkloadDeadlines(mock, rest)
+	}
+}
+
+// expectWorkloadDeadlines expects the query of the workloads' pods the kubelet ended at their
+// deadline; each row is workload_uid, end_time, message.
+func expectWorkloadDeadlines(mock sqlmock.Sqlmock, uids []string, rows ...[]any) {
+	r := sqlmock.NewRows([]string{"workload_uid", "end_time", "message"})
+	for _, row := range rows {
+		values := make([]driver.Value, len(row))
+		for i, v := range row {
+			values[i] = v
+		}
+		r.AddRow(values...)
+	}
+	mock.ExpectQuery(`^SELECT DISTINCT ON \(r\.workload_uid\) r\.workload_uid, wi\.end_time`).WithArgs(pgArray(uids...)).WillReturnRows(r)
 }
 
 // pgArray is how lib/pq sends a text array.

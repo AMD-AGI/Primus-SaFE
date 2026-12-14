@@ -22,12 +22,15 @@ import (
 // when it was stopped, null when it is not known: a stop event's first_timestamp (job-manager's
 // clock), or the time of the Pod's condition or deletion (the control plane's). Message is the
 // message that came with the stop: the AdminStopped condition's for a SaFE stop, the
-// DisruptionTarget condition's for the control plane's.
+// DisruptionTarget condition's for the control plane's, the Pod's status.message for the kubelet's
+// deadline.
 //
 // Where it comes from, first match wins:
 //
 //  1. the newest stop event job-manager wrote on the pod before deleting it (container_event);
-//  2. the pod's DisruptionTarget condition, or its status.reason Evicted without one;
+//  2. the pod's DisruptionTarget condition, or its status.reason Evicted without one, or its
+//     status.reason DeadlineExceeded: the kubelet ended it at its activeDeadlineSeconds, which SaFE
+//     sets to the workload's timeout, so its kind is timeout and its actor kubelet;
 //  3. deleted: the pod's deletion was requested before it ended, and nothing above says why.
 //
 // An instance none of them applies to was not stopped, and its stop is null.
@@ -197,6 +200,7 @@ func stopFromEvent(message string, first time.Time) *Stop {
 // Robust's workload-manager kept in fail_reason and fail_detail before the cluster's cutover.
 type podSignals struct {
 	reason     string
+	message    string
 	disruption *podCondition
 	// deletedBeforeEnd says the pod's deletion was requested before it ended, at deletedAt.
 	deletedBeforeEnd bool
@@ -214,6 +218,7 @@ type podCondition struct {
 // storedPodStatus is workload_instances.pod_status as telemetry-gateway's Pod informer writes it.
 type storedPodStatus struct {
 	Reason           string        `json:"reason"`
+	Message          string        `json:"message"`
 	DisruptionTarget *podCondition `json:"disruption_target"`
 	Deletion         *struct {
 		RequestedAt *time.Time `json:"requested_at"`
@@ -236,6 +241,10 @@ type robustFailDetail struct {
 // robustFailReasonDeleted is Robust's fail_reason of a pod deleted before it ended on its own.
 const robustFailReasonDeleted = "Deleted"
 
+// podReasonDeadlineExceeded is the status.reason of a pod the kubelet ended at its
+// activeDeadlineSeconds, which SaFE sets from the workload's timeout when it creates the pods.
+const podReasonDeadlineExceeded = "DeadlineExceeded"
+
 // decodePodSignals reads pod_status, and Robust's fail_reason and fail_detail for what it lacks.
 // What cannot be read is left out.
 func decodePodSignals(podStatus []byte, failReason, failDetail string) podSignals {
@@ -243,7 +252,7 @@ func decodePodSignals(podStatus []byte, failReason, failDetail string) podSignal
 	var ps storedPodStatus
 	deletionRecorded := false
 	if len(podStatus) > 0 && json.Unmarshal(podStatus, &ps) == nil {
-		s.reason = ps.Reason
+		s.reason, s.message = ps.Reason, ps.Message
 		s.disruption = ps.DisruptionTarget
 		if d := ps.Deletion; d != nil && d.RequestedAt != nil {
 			deletionRecorded = true
@@ -299,7 +308,8 @@ func disruptionStop(c *podCondition, podReason string) *Stop {
 
 // instanceStop is an instance's stop: its stop event, else its DisruptionTarget condition, else its
 // status.reason Evicted (a kubelet eviction on a node that sets no condition; at the instance's
-// end), else deleted when its deletion was requested before it ended; nil when none applies.
+// end) or DeadlineExceeded, else deleted when its deletion was requested before it ended; nil when
+// none applies.
 func instanceStop(event *Stop, s podSignals, end *time.Time) *Stop {
 	if event != nil {
 		return event
@@ -307,8 +317,11 @@ func instanceStop(event *Stop, s podSignals, end *time.Time) *Stop {
 	if stop := disruptionStop(s.disruption, s.reason); stop != nil {
 		return stop
 	}
-	if s.reason == "Evicted" {
+	switch s.reason {
+	case "Evicted":
 		return &Stop{Kind: StopEvicted, Actor: ActorKubelet, Time: formatTimePtr(end)}
+	case podReasonDeadlineExceeded:
+		return &Stop{Kind: StopTimeout, Actor: ActorKubelet, Time: formatTimePtr(end), Message: s.message}
 	}
 	if s.deletedBeforeEnd {
 		return &Stop{Kind: StopDeleted, Time: formatTimePtr(s.deletedAt)}
@@ -357,29 +370,56 @@ JOIN container_event ce ON ce.pod_uid = r.instance_id
 WHERE r.infra_type = 'kubernetes' AND r.workload_uid = ANY($1) AND ce.reason = ANY($2) AND ce.message LIKE '` + stopMessagePattern + `'
 ORDER BY r.workload_uid, ce.first_timestamp ASC, ce.id ASC`
 
+// workloadDeadlinesQuery finds, among the pods of each workload, the first to end at its
+// activeDeadlineSeconds.
+const workloadDeadlinesQuery = `SELECT DISTINCT ON (r.workload_uid) r.workload_uid, wi.end_time, COALESCE(wi.pod_status->>'message', '')
+FROM workload_instance_reference r
+JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
+WHERE r.infra_type = 'kubernetes' AND r.workload_uid = ANY($1) AND wi.pod_status->>'reason' = '` + podReasonDeadlineExceeded + `'
+ORDER BY r.workload_uid, wi.end_time ASC NULLS LAST`
+
 // fillWorkloadStops sets the stop of each workload from its pods' stop events: the earliest one a
-// user or SaFE stopped it with, the pods' own disruptions and deletions aside. A workload whose pods
-// have none keeps a null stop. SaFE's apiserver fills a null stop from the Workload's own record
-// (its stop reason annotation or AdminStopped condition), pending the approval of SaFE's owners;
-// so here null reads as unknown, not as not stopped.
+// user or SaFE stopped it with, the pods' own disruptions and deletions aside. A workload without
+// one whose pod the kubelet ended at its deadline, the workload's timeout, was stopped by timeout,
+// with the kubelet as actor, when the first such pod ended. A workload whose pods have neither keeps
+// a null stop. SaFE's apiserver fills a null stop from the Workload's own record (its stop reason
+// annotation or AdminStopped condition), pending the approval of SaFE's owners; so here null reads
+// as unknown, not as not stopped.
 func (a *API) fillWorkloadStops(ctx context.Context, db *sql.DB, items []Workload) error {
 	if len(items) == 0 {
 		return nil
 	}
 	schema, err := a.storeSchema(ctx, db)
-	if err != nil || !schema.containerEvent {
+	if err != nil {
 		return err
 	}
 	uids := make([]string, len(items))
 	for i := range items {
 		uids[i] = items[i].UID
 	}
+	stops := map[string]*Stop{}
+	if schema.containerEvent {
+		if err := scanWorkloadStops(ctx, db, uids, stops); err != nil {
+			return err
+		}
+	}
+	if schema.podStatus {
+		if err := scanWorkloadDeadlines(ctx, db, uids, stops); err != nil {
+			return err
+		}
+	}
+	for i := range items {
+		items[i].Stop = stops[items[i].UID]
+	}
+	return nil
+}
+
+func scanWorkloadStops(ctx context.Context, db *sql.DB, uids []string, stops map[string]*Stop) error {
 	rows, err := db.QueryContext(ctx, workloadStopsQuery, pq.Array(uids), pq.Array(workloadStopEventReasons))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	stops := map[string]*Stop{}
 	for rows.Next() {
 		var (
 			uid, message string
@@ -392,11 +432,38 @@ func (a *API) fillWorkloadStops(ctx context.Context, db *sql.DB, items []Workloa
 			stops[uid] = stop
 		}
 	}
-	if err := rows.Err(); err != nil {
+	return rows.Err()
+}
+
+// scanWorkloadDeadlines sets the timeout of the workloads in uids that have no stop yet.
+func scanWorkloadDeadlines(ctx context.Context, db *sql.DB, uids []string, stops map[string]*Stop) error {
+	var rest []string
+	for _, uid := range uids {
+		if stops[uid] == nil {
+			rest = append(rest, uid)
+		}
+	}
+	if len(rest) == 0 {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, workloadDeadlinesQuery, pq.Array(rest))
+	if err != nil {
 		return err
 	}
-	for i := range items {
-		items[i].Stop = stops[items[i].UID]
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			uid, message string
+			end          sql.NullTime
+		)
+		if err := rows.Scan(&uid, &end, &message); err != nil {
+			return err
+		}
+		var at *time.Time
+		if end.Valid {
+			at = &end.Time
+		}
+		stops[uid] = &Stop{Kind: StopTimeout, Actor: ActorKubelet, Time: formatTimePtr(at), Message: message}
 	}
-	return nil
+	return rows.Err()
 }

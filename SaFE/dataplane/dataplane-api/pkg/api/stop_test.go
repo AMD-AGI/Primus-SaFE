@@ -166,7 +166,8 @@ func TestDecodePodSignals(t *testing.T) {
 }
 
 // The stop event wins over the DisruptionTarget condition, which wins over the pod's reason
-// Evicted, which wins over a deletion before the end; with none of them there is no stop.
+// Evicted or DeadlineExceeded, which wins over a deletion before the end; with none of them there
+// is no stop.
 func TestInstanceStopPrecedence(t *testing.T) {
 	since := time.Date(2026, 12, 9, 6, 30, 0, 0, time.UTC)
 	deleted := time.Date(2026, 12, 9, 6, 40, 0, 0, time.UTC)
@@ -188,7 +189,14 @@ func TestInstanceStopPrecedence(t *testing.T) {
 	if got := instanceStop(nil, noCondition, &end); !reflect.DeepEqual(got, want) {
 		t.Errorf("with the reason Evicted = %s", mustJSON(got))
 	}
-	deletion := podSignals{reason: "DeadlineExceeded", deletedBeforeEnd: true, deletedAt: &deleted}
+	deadline := podSignals{reason: "DeadlineExceeded", message: "Pod was active on the node longer than the specified deadline",
+		deletedBeforeEnd: true, deletedAt: &deleted}
+	want = &Stop{Kind: StopTimeout, Actor: ActorKubelet, Time: strPtr("2026-12-09T06:45:00.000Z"),
+		Message: "Pod was active on the node longer than the specified deadline"}
+	if got := instanceStop(nil, deadline, &end); !reflect.DeepEqual(got, want) {
+		t.Errorf("with the reason DeadlineExceeded = %s", mustJSON(got))
+	}
+	deletion := podSignals{reason: "UnexpectedAdmissionError", deletedBeforeEnd: true, deletedAt: &deleted}
 	want = &Stop{Kind: StopDeleted, Time: strPtr("2026-12-09T06:40:00.000Z")}
 	if got := instanceStop(nil, deletion, &end); !reflect.DeepEqual(got, want) {
 		t.Errorf("with a deletion = %s", mustJSON(got))
@@ -196,7 +204,7 @@ func TestInstanceStopPrecedence(t *testing.T) {
 	if got := instanceStop(nil, podSignals{deletedBeforeEnd: true}, nil); !reflect.DeepEqual(got, &Stop{Kind: StopDeleted}) {
 		t.Errorf("with a deletion at no known time = %s", mustJSON(got))
 	}
-	if got := instanceStop(nil, podSignals{reason: "DeadlineExceeded", deletedAt: &deleted}, &end); got != nil {
+	if got := instanceStop(nil, podSignals{reason: "UnexpectedAdmissionError", deletedAt: &deleted}, &end); got != nil {
 		t.Errorf("deleted after it ended = %s, want none", mustJSON(got))
 	}
 	// A condition that is not True is passed over.
@@ -265,12 +273,49 @@ func TestWorkloadInstanceStopsWithoutContainerEvent(t *testing.T) {
 	item := decode(t, rec)["items"].([]any)[0].(map[string]any)
 	jsonEqual(t, mustJSON(item["stop"]), map[string]any{"kind": "deleted", "actor": "", "time": "2026-12-09T06:50:00.000Z", "message": ""})
 
-	// Nor is the workload's stop read without it.
+	// Nor are stop events read for the workload's stop; the pods' deadlines are.
 	mock.ExpectQuery(`FROM workload w WHERE w.uid = \$1`).WithArgs("k-1").WillReturnRows(workloadRows(workloadRow{uid: "k-1", created: t0}))
 	expectSchema(mock, storeSchema{containers: true, podStatus: true, failDetail: true})
+	expectWorkloadDeadlines(mock, []string{"k-1"})
 	body := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/k-1", CallerDebugAgent, ""))
 	if stop, ok := body["stop"]; !ok || stop != nil {
 		t.Errorf("stop = %v (present %v), want null", stop, ok)
+	}
+}
+
+// A workload with no stop event whose pod the kubelet ended at its deadline was stopped by timeout,
+// at the first such pod's end; a stop event wins, and no deadline is read for a workload it stopped.
+func TestWorkloadStopFromTheKubeletsDeadline(t *testing.T) {
+	pg, mock := mockPostgres(t)
+	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
+	t0 := time.Date(2026, 12, 12, 3, 9, 51, 0, time.UTC)
+	resolve := func() {
+		mock.ExpectQuery(`FROM workload w WHERE w.uid = \$1`).WithArgs("k-1").WillReturnRows(workloadRows(workloadRow{uid: "k-1", created: t0}))
+	}
+	resolve()
+	expectSchema(mock, allSchema)
+	mock.ExpectQuery(`^SELECT DISTINCT ON \(r\.workload_uid\) r\.workload_uid, COALESCE\(ce\.message`).
+		WillReturnRows(sqlmock.NewRows([]string{"workload_uid", "message", "first_timestamp"}))
+	expectWorkloadDeadlines(mock, []string{"k-1"},
+		[]any{"k-1", t0.Add(10 * time.Minute), "Pod was active on the node longer than the specified deadline"})
+	body := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/k-1", CallerDebugAgent, ""))
+	jsonEqual(t, mustJSON(body["stop"]), map[string]any{"kind": "timeout", "actor": "kubelet", "time": "2026-12-12T03:19:51.000Z",
+		"message": "Pod was active on the node longer than the specified deadline"})
+
+	resolve()
+	expectWorkloadStops(mock, []string{"k-1"}, []any{"k-1", "workload=w stopReason=timeout actor=platform", t0.Add(9 * time.Minute)})
+	body = decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/k-1", CallerDebugAgent, ""))
+	jsonEqual(t, mustJSON(body["stop"]), map[string]any{"kind": "timeout", "actor": "platform", "time": "2026-12-12T03:18:51.000Z", "message": ""})
+
+	resolve()
+	mock.ExpectQuery(`^SELECT DISTINCT ON \(r\.workload_uid\) r\.workload_uid, COALESCE\(ce\.message`).
+		WillReturnRows(sqlmock.NewRows([]string{"workload_uid", "message", "first_timestamp"}))
+	mock.ExpectQuery(`^SELECT DISTINCT ON \(r\.workload_uid\) r\.workload_uid, wi\.end_time`).WillReturnRows(
+		sqlmock.NewRows([]string{"workload_uid", "end_time", "message"}).AddRow("k-1", nil, ""))
+	body = decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/k-1", CallerDebugAgent, ""))
+	jsonEqual(t, mustJSON(body["stop"]), map[string]any{"kind": "timeout", "actor": "kubelet", "time": nil, "message": ""})
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
 	}
 }
 

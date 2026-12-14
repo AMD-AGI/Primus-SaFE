@@ -1,5 +1,5 @@
 {
-  "description": "Workloads, newest first. continue is opaque and empty on the last page; total counts every match. phase and finished_at are derived from the instances where a row stores none, as for one workload; the phase filter and the start of the range read the derived ones too. stop is always present: the earliest stop event a user or SaFE stopped one of the workload's pods with (here eval-q4m8n, which its user stopped), or null; SaFE's apiserver fills a null stop from the Workload's own record (pending SaFE's owners), so until then null reads as unknown.",
+  "description": "Workloads, newest first. continue is opaque and empty on the last page; total counts every match. phase and finished_at are derived from the instances where a row stores none, as for one workload; the phase filter and the start of the range read the derived ones too. stop is always present: the earliest stop event a user or SaFE stopped one of the workload's pods with (here eval-q4m8n, which its user stopped), else timeout (kubelet) when the kubelet ended one of its pods at its deadline, as for one workload, or null; SaFE's apiserver fills a null stop from the Workload's own record (pending SaFE's owners), so until then null reads as unknown.",
   "request": {
     "method": "GET",
     "path": "/dataplane/v1/workloads",
