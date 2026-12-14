@@ -51,9 +51,6 @@ const (
 	PolicyUserLabel      = "primus-safe.amd.com/policy-user"
 	// PolicyDisplayNameAnnotation is the name shown for a Policy; it may hold spaces.
 	PolicyDisplayNameAnnotation = "primus-safe.amd.com/display-name"
-	// PolicyTeamCountedAnnotation marks, with "true", a personal policy a workspace manager set: its
-	// values still count against the totals of the user's teams.
-	PolicyTeamCountedAnnotation = "primus-safe.amd.com/team-counted"
 
 	// NoLimit is a numeric rule that always passes.
 	NoLimit = -1

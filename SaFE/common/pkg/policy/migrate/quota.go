@@ -230,18 +230,14 @@ func sharedTier(cluster string, rules v1.PolicyRules) *v1.Policy {
 	return p
 }
 
-// NewPersonalPolicy returns the personal policy of a user in a workspace holding the rules. counted
-// marks it with PolicyTeamCountedAnnotation.
-func NewPersonalPolicy(workspace, user string, rules v1.PolicyRules, counted bool) *v1.Policy {
+// NewPersonalPolicy returns the personal policy of a user in a workspace holding the rules.
+func NewPersonalPolicy(workspace, user string, rules v1.PolicyRules) *v1.Policy {
 	p := &v1.Policy{
 		ObjectMeta: metav1.ObjectMeta{Name: PersonalPolicyName(workspace, user)},
 		Spec:       v1.PolicySpec{Rules: rules},
 	}
 	v1.SetLabel(p, v1.PolicyWorkspaceLabel, workspace)
 	v1.SetLabel(p, v1.PolicyUserLabel, user)
-	if counted {
-		v1.SetAnnotation(p, v1.PolicyTeamCountedAnnotation, v1.TrueStr)
-	}
 	return p
 }
 
@@ -305,7 +301,7 @@ func newQuotaPolicies(ws *v1.Workspace, q *v1.Qos, users []v1.User, runtimeInPol
 			continue
 		}
 		if ownCap != nil && inTeamWithTotal(u, q) {
-			out.personal[u.Name] = NewPersonalPolicy(ws.Name, u.Name, v1.PolicyRules{MaxResources: ownCap}, false)
+			out.personal[u.Name] = NewPersonalPolicy(ws.Name, u.Name, v1.PolicyRules{MaxResources: ownCap})
 		}
 		r := quotaRules(mergeCap(ownCap, wsCap), mergeRuntime(ownRuntime, wsRuntime))
 		if r == nil || (defaults != nil && equality.Semantic.DeepEqual(r, defaults)) {

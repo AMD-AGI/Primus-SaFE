@@ -271,8 +271,6 @@ func (s *memberPolicyState) memberView(e *commonpolicy.Effective, user string) v
 	if u != nil {
 		item.UserName = v1.GetUserName(u)
 	}
-	item.PersonalByAdmin = item.Personal != nil &&
-		!slices.ContainsFunc(b.personal, func(name string) bool { return teamCounted(s.policies[name]) })
 	own := e.MaxResources(user, teams)
 	item.MaxResources = view.EffectiveResources{CPU: own.CPU, Memory: own.Memory, GPU: own.GPU,
 		CPUPolicy: boundName(own.CPUBy), MemoryPolicy: boundName(own.MemoryBy), GPUPolicy: boundName(own.GPUBy)}
@@ -571,8 +569,6 @@ func (h *Handler) batchMemberPolicies(c *gin.Context) (interface{}, error) {
 type memberAuditValue struct {
 	Tier     string               `json:"tier,omitempty"`
 	Personal *view.MemberPersonal `json:"personal,omitempty"`
-	// The personal values count against the team totals, see PolicyTeamCountedAnnotation.
-	TeamCounted bool `json:"teamCounted,omitempty"`
 }
 
 // setMemberPolicy applies a change to what the workspace config binds for a member: the tier at
@@ -604,9 +600,7 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 			s.config.Name))
 	}
 	current := s.bindings(member)
-	counted := slices.ContainsFunc(current.personal, func(name string) bool { return teamCounted(s.policies[name]) })
-	before := memberAuditValue{Tier: s.tierName(current.tier), Personal: s.personalOf(current.personal),
-		TeamCounted: counted}
+	before := memberAuditValue{Tier: s.tierName(current.tier), Personal: s.personalOf(current.personal)}
 
 	var err error
 	next := current
@@ -623,25 +617,20 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 			return nil, commonerrors.NewForbidden("only a system administrator changes a member's tier")
 		}
 	}
-	// Personal values only relax the member's quota. Those a workspace manager sets stay within the
-	// hard limits and still count against the team totals; values kept from before, sent again or
-	// not, keep how they count. A workspace manager does not change values a system administrator
-	// set: they would start counting against the team totals.
+	// Personal values only relax the member's quota. They are not held to the hard limits and are
+	// not counted against the team totals: they are for the work a member does beyond the team's.
 	personal := before.Personal
 	if change.Personal != nil {
 		if personal, err = normalizePersonal(change.Personal); err != nil {
 			return nil, err
 		}
 		if !equality.Semantic.DeepEqual(personal, before.Personal) {
-			if !writer.systemAdmin && before.Personal != nil && !counted {
-				return nil, commonerrors.NewForbidden(fmt.Sprintf("the personal values of %s were set by a system "+
-					"administrator and are not counted against the team totals; only a system administrator changes them", member))
-			}
 			if err = s.checkRelaxes(member, next, personal, before.Personal); err != nil {
 				return nil, err
 			}
-			if counted = !writer.systemAdmin; counted {
-				if err = s.checkHardLimits(personal, commonpolicy.TeamsOf(target), next.allOfNames()); err != nil {
+			if !writer.systemAdmin && personal != nil && personal.LowUtilizationExempt &&
+				(before.Personal == nil || !before.Personal.LowUtilizationExempt) {
+				if err = s.checkReclaimExemption(commonpolicy.TeamsOf(target), next.allOfNames()); err != nil {
 					return nil, err
 				}
 			}
@@ -649,13 +638,12 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 	}
 	next.personal = nil
 	var changed *v1.Policy
-	if p := personalPolicy(ws, member, personal, counted); p != nil {
+	if p := personalPolicy(ws, member, personal); p != nil {
 		if err = s.checkPersonal(p); err != nil {
 			return nil, err
 		}
 		next.personal = []string{p.Name}
-		if old := s.policies[p.Name]; old == nil || !old.IsPersonal() ||
-			!equality.Semantic.DeepEqual(old.Spec, p.Spec) || teamCounted(old) != teamCounted(p) {
+		if old := s.policies[p.Name]; old == nil || !old.IsPersonal() || !equality.Semantic.DeepEqual(old.Spec, p.Spec) {
 			changed = p
 		}
 	}
@@ -696,8 +684,7 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 		delete(s.policies, name)
 	}
 
-	after := memberAuditValue{Tier: s.tierName(next.tier), Personal: s.personalOf(next.personal),
-		TeamCounted: counted && len(next.personal) > 0}
+	after := memberAuditValue{Tier: s.tierName(next.tier), Personal: s.personalOf(next.personal)}
 	if !equality.Semantic.DeepEqual(before, after) {
 		h.recordPolicyAudit(c, policyAuditEntry{action: auditSetMemberPolicy, kind: auditKindMember,
 			name: ws.Name + "/" + member, cluster: ws.Spec.Cluster, workspace: ws.Name,
@@ -769,8 +756,7 @@ func normalizePersonal(in *view.MemberPersonal) (*view.MemberPersonal, error) {
 }
 
 // personalPolicy returns the personal policy holding a member's personal values, nil for none.
-// counted marks it with PolicyTeamCountedAnnotation.
-func personalPolicy(ws *v1.Workspace, member string, personal *view.MemberPersonal, counted bool) *v1.Policy {
+func personalPolicy(ws *v1.Workspace, member string, personal *view.MemberPersonal) *v1.Policy {
 	if personal == nil {
 		return nil
 	}
@@ -781,14 +767,13 @@ func personalPolicy(ws *v1.Workspace, member string, personal *view.MemberPerson
 	if personal.LowUtilizationExempt {
 		rules.LowUtilization = &v1.LowUtilizationPolicy{Disabled: true}
 	}
-	return migrate.NewPersonalPolicy(ws.Name, member, rules, counted)
+	return migrate.NewPersonalPolicy(ws.Name, member, rules)
 }
 
 // checkRelaxes refuses personal values that do not let more through than the member's quota, which
 // the tiers and other policies give without the personal policy: a personal policy only relaxes,
 // a lower quota is a lower tier. A runtime or idle time no policy limits is refused, since it has
-// no effect; a resource value is not, as one a system administrator sets also keeps the member out
-// of the team totals. A value the same as in the stored personal values, given as old, is not
+// no effect; a resource value is not, as it also keeps the member out of the team totals. A value the same as in the stored personal values, given as old, is not
 // checked again, so the other values of a policy can change; the migration stores resource values
 // equal to the member's tier.
 func (s *memberPolicyState) checkRelaxes(member string, next memberBindings, personal, old *view.MemberPersonal) error {
@@ -854,18 +839,10 @@ func (s *memberPolicyState) checkRelaxes(member string, next memberBindings, per
 	return nil
 }
 
-// teamCounted reports whether a personal policy's values count against the team totals.
-func teamCounted(p *v1.Policy) bool {
-	return v1.GetAnnotation(p, v1.PolicyTeamCountedAnnotation) == v1.TrueStr
-}
-
-// checkHardLimits refuses personal values above the hard limits of a member in the given teams: the
-// policies that are not tiers among those bound at allOf.default, at allOf.teams of those teams and
-// at the member's allOf.users entry, given as user. No limit, -1, is above any limit.
-func (s *memberPolicyState) checkHardLimits(personal *view.MemberPersonal, teams, user []string) error {
-	if personal == nil {
-		return nil
-	}
+// checkReclaimExemption refuses exempting a member from low utilization reclaim when a policy that
+// is not a tier reclaims it: one bound at allOf.default, at allOf.teams of the member's teams or at
+// the member's allOf.users entry, given as user. Only a system administrator exempts from those.
+func (s *memberPolicyState) checkReclaimExemption(teams, user []string) error {
 	names := slices.Clone(user)
 	if allOf := s.config.Spec.AllOf; allOf != nil {
 		names = append(names, allOf.Default...)
@@ -873,46 +850,15 @@ func (s *memberPolicyState) checkHardLimits(personal *view.MemberPersonal, teams
 			names = append(names, allOf.Teams[team]...)
 		}
 	}
-	var hard []*v1.Policy
 	for _, name := range names {
-		if p := s.policies[name]; p != nil && !p.IsTier() && !slices.Contains(hard, p) {
-			hard = append(hard, p)
+		p := s.policies[name]
+		if p == nil || p.IsTier() {
+			continue
 		}
-	}
-	var errs []string
-	above := func(field, value, limit, policy string) {
-		errs = append(errs, fmt.Sprintf("personal.%s: %s is above the limit %s of Policy %s", field, value, limit, policy))
-	}
-	for _, p := range hard {
-		r := &p.Spec.Rules
-		if c := personal.MaxResources; c != nil && r.MaxResources != nil {
-			for _, d := range []struct{ name, value, limit string }{
-				{"gpu", c.GPU, r.MaxResources.GPU}, {"cpu", c.CPU, r.MaxResources.CPU}, {"memory", c.Memory, r.MaxResources.Memory},
-			} {
-				if quantityAbove(d.value, d.limit) {
-					above("maxResources."+d.name, d.value, d.limit, p.Name)
-				}
-			}
+		if r := p.Spec.Rules.LowUtilization; r != nil && !r.Disabled {
+			return commonerrors.NewBadRequest(fmt.Sprintf("personal.lowUtilizationExempt: Policy %s reclaims idle "+
+				"workloads of the workspace; only a system administrator exempts a member from it", p.Name))
 		}
-		for _, scope := range memberScopes {
-			kinds := commonpolicy.KindsOfScope(scope)
-			seconds, ok := personal.MaxRuntime[string(scope)]
-			limit, limited := r.MaxRuntime[string(scope)]
-			if ok && limited && limit != v1.NoLimit && appliesToAny(p, kinds) && (seconds == v1.NoLimit || seconds > limit) {
-				above(fmt.Sprintf("maxRuntime[%s]", scope), strconv.Itoa(seconds), strconv.Itoa(limit), p.Name)
-			}
-		}
-		if value := personal.IdleTime; value != "" && r.IdleTime != "" && r.IdleTime != v1.NoLimitStr &&
-			appliesToAny(p, commonpolicy.RuleOf(commonpolicy.RuleIdleTime).Kinds) && durationAbove(value, r.IdleTime) {
-			above("idleTime", value, r.IdleTime, p.Name)
-		}
-		if personal.LowUtilizationExempt && r.LowUtilization != nil && !r.LowUtilization.Disabled {
-			errs = append(errs, fmt.Sprintf("personal.lowUtilizationExempt: Policy %s reclaims idle workloads of the workspace; "+
-				"only a system administrator exempts a member from it", p.Name))
-		}
-	}
-	if len(errs) > 0 {
-		return commonerrors.NewBadRequest(strings.Join(errs, "; "))
 	}
 	return nil
 }
@@ -940,11 +886,6 @@ func durationAbove(value, limit string) bool {
 	return errV == nil && errL == nil && v > l
 }
 
-// appliesToAny reports whether a policy applies to one of the kinds.
-func appliesToAny(p *v1.Policy, kinds []string) bool {
-	return slices.ContainsFunc(kinds, func(kind string) bool { return commonpolicy.AppliesToKind(p, kind) })
-}
-
 // writePersonalPolicy creates or updates a personal policy checked by checkPersonal and keeps the
 // state's copy current.
 func (h *Handler) writePersonalPolicy(ctx context.Context, s *memberPolicyState, p *v1.Policy) error {
@@ -960,11 +901,6 @@ func (h *Handler) writePersonalPolicy(ctx context.Context, s *memberPolicyState,
 	updated.Spec = p.Spec
 	for k, v := range p.Labels {
 		v1.SetLabel(updated, k, v)
-	}
-	if teamCounted(p) {
-		v1.SetAnnotation(updated, v1.PolicyTeamCountedAnnotation, v1.TrueStr)
-	} else {
-		v1.RemoveAnnotation(updated, v1.PolicyTeamCountedAnnotation)
 	}
 	if err := h.Update(ctx, updated); err != nil {
 		return err

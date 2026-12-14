@@ -150,14 +150,6 @@ func TestTeamTotals(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, TeamTotal{Team: "t1", CPU: "1000"}, stripBounds(got[0]))
 
-	// Personal values a workspace manager set still count against the team totals.
-	v1.SetAnnotation(e.Policies["ws-dan"], v1.PolicyTeamCountedAnnotation, v1.TrueStr)
-	own = e.MaxResources("dan", []string{"t1", "t2"})
-	assert.False(t, own.OwnGPU)
-	got = e.TeamTotals("dan", []string{"t1", "t2"}, own)
-	require.Len(t, got, 2)
-	assert.Equal(t, TeamTotal{Team: "t1", GPU: "48", CPU: "1000"}, stripBounds(got[0]))
-
 	limits, teams := e.Quota("bob", []string{"t2"}, string(v1.TrainScope))
 	assert.Equal(t, qos.Limits{GPU: "8"}, limits)
 	assert.Equal(t, []qos.TeamLimit{{Team: "t2", GPU: "16"}}, teams)

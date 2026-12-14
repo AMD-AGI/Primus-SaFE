@@ -114,7 +114,6 @@ func TestQuotaPlanApplyCompare(t *testing.T) {
 	assert.Equal(t, v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "32"}}, personal.Spec.Rules)
 	assert.Equal(t, "u1", v1.GetLabel(personal, v1.PolicyUserLabel))
 	assert.Equal(t, "a", v1.GetLabel(personal, v1.PolicyWorkspaceLabel))
-	assert.Empty(t, v1.GetAnnotation(personal, v1.PolicyTeamCountedAnnotation))
 
 	diffs, err = CompareQuota(ctx, c, nil, false)
 	require.NoError(t, err)

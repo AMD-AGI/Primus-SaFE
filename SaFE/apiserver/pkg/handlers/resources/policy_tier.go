@@ -263,10 +263,6 @@ func policyMeta(existing *v1.Policy, req *view.PutPolicyRequest) (map[string]str
 	for _, k := range slices.Sorted(maps.Keys(req.Annotations)) {
 		switch k {
 		case v1.PolicyDisplayNameAnnotation:
-		case v1.PolicyTeamCountedAnnotation:
-			if req.Annotations[k] != annotations[k] {
-				return nil, nil, commonerrors.NewBadRequest(fmt.Sprintf("annotations[%s]: written by the platform only", k))
-			}
 		default:
 			return nil, nil, commonerrors.NewBadRequest(fmt.Sprintf("annotations[%s]: not an annotation of a Policy, use one of [%s]",
 				k, strings.Join(view.PolicyAnnotationKeys, ", ")))

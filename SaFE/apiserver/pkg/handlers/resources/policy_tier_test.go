@@ -76,7 +76,6 @@ func TestPutPolicySyncsLabels(t *testing.T) {
 		"unknown label":       {Rules: v1.PolicyRules{IdleTime: "1h"}, Labels: map[string]string{"team": "x"}},
 		"order not a tier":    {Rules: v1.PolicyRules{IdleTime: "1h"}, Labels: map[string]string{v1.PolicyTierOrderLabel: "1"}},
 		"bad order":           {Rules: v1.PolicyRules{IdleTime: "1h"}, Labels: tierLabels(map[string]string{v1.PolicyTierOrderLabel: "first"})},
-		"team counted":        {Rules: v1.PolicyRules{IdleTime: "1h"}, Annotations: map[string]string{v1.PolicyTeamCountedAnnotation: v1.TrueStr}},
 		"unknown annotation":  {Rules: v1.PolicyRules{IdleTime: "1h"}, Annotations: map[string]string{"x": "3"}},
 	} {
 		_, code, msg = putTier(t, f, "other", bad)

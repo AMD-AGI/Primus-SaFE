@@ -198,8 +198,8 @@ type ResourceCeiling struct {
 // MaxResources returns the resource ceiling of a user. Each dimension is decided on its own, as with
 // the Qos: the tier override of RuleBounds applies per dimension, then the smallest in allOf, raised
 // to the largest in oneOf; -1 in oneOf lifts it. A dimension set by the user's personal policy is
-// marked own, unless a workspace manager set it (PolicyTeamCountedAnnotation): the team totals
-// leave it to that ceiling, as with a personal Qos. A tier bound at allOf.users is not own.
+// marked own: the team totals leave it to that ceiling, as with a personal Qos. A tier bound at
+// allOf.users is not own.
 func (e *Effective) MaxResources(user string, teams []string) ResourceCeiling {
 	matchedAllOf, matchedOneOf := e.Matched(user, teams, "")
 	matchedAllOf = WithRule(matchedAllOf, RuleMaxResources, "")
@@ -220,7 +220,7 @@ func (e *Effective) MaxResources(user string, teams []string) ResourceCeiling {
 			func(b *Bound) bool { return field(b) != "" },
 			func(a, b *Bound) bool { return compareCap(field(a), field(b)) > 0 }, nil)
 		for i := range oneOf {
-			if p := oneOf[i].Policy; p.IsPersonal() && v1.GetAnnotation(p, v1.PolicyTeamCountedAnnotation) != v1.TrueStr {
+			if oneOf[i].Policy.IsPersonal() {
 				*d.own = true
 			}
 		}

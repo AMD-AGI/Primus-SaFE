@@ -17,7 +17,7 @@ var PolicyLabelKeys = []string{
 }
 
 // PolicyAnnotationKeys are the annotations of a Policy the API reads and writes.
-var PolicyAnnotationKeys = []string{v1.PolicyDisplayNameAnnotation, v1.PolicyTeamCountedAnnotation}
+var PolicyAnnotationKeys = []string{v1.PolicyDisplayNameAnnotation}
 
 // PolicyResponse is one Policy.
 type PolicyResponse struct {
