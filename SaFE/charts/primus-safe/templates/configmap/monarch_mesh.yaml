@@ -39,7 +39,7 @@ data:
     spec:
       podTemplate:
         dnsPolicy: ClusterFirstWithHostNet
-        schedulerName: kube-scheduler-plugins
+        schedulerName: default-scheduler
         initContainers:
           - name: preprocess
             image: {{ .Values.global.image_registry }}/primussafe/{{ .Values.preprocess.image }}

@@ -103,6 +103,6 @@ data:
              emptyDir: {}
          terminationGracePeriodSeconds: 10
          restartPolicy: Always
-         schedulerName: kube-scheduler-plugins
+         schedulerName: default-scheduler
 {{- end }}
 {{- end }}

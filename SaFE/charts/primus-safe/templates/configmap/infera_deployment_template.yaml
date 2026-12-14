@@ -156,7 +156,7 @@ extraPodSpec:
         # the dispatcher's generic flow (modifyVolumeMounts + updateSharedMemory)
         # for every kind whose getPodSpec resolves extraPodSpec inline, so we do
         # NOT declare them here to avoid a duplicate /dev/shm mount.
-  schedulerName: kube-scheduler-plugins
+  schedulerName: default-scheduler
   volumes:
     - name: varlog
       hostPath:
