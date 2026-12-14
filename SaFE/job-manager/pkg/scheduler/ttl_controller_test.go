@@ -100,7 +100,7 @@ func TestWorkloadTTLChangePredicateUpdate(t *testing.T) {
 
 func TestTTLReconcileNotFound(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).Build()
-	r := &WorkloadTTLController{Client: cl}
+	r := newWorkloadTTLController(cl, nil)
 	_, err := r.Reconcile(context.Background(), ctrlruntime.Request{
 		NamespacedName: ctrlclient.ObjectKey{Name: "missing"},
 	})
@@ -113,7 +113,7 @@ func TestTTLHandleEndedExpiredDeletes(t *testing.T) {
 	w.Status.EndTime = &metav1.Time{Time: time.Now().Add(-100 * time.Second)}
 	w.Spec.TTLSecondsAfterFinished = intPtr(10)
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).Build()
-	r := &WorkloadTTLController{Client: cl}
+	r := newWorkloadTTLController(cl, nil)
 
 	res, err := r.handle(context.Background(), w)
 	assert.NilError(t, err)
@@ -131,7 +131,7 @@ func TestTTLHandleEndedNotExpiredRequeues(t *testing.T) {
 	w.Status.EndTime = &metav1.Time{Time: time.Now()}
 	w.Spec.TTLSecondsAfterFinished = intPtr(3600)
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).Build()
-	r := &WorkloadTTLController{Client: cl}
+	r := newWorkloadTTLController(cl, nil)
 
 	res, err := r.handle(context.Background(), w)
 	assert.NilError(t, err)
@@ -147,7 +147,7 @@ func TestTTLHandleTimeoutStopsAndDeletes(t *testing.T) {
 		WithObjects(w).
 		WithStatusSubresource(&v1.Workload{}).
 		Build()
-	r := &WorkloadTTLController{Client: cl}
+	r := newWorkloadTTLController(cl, nil)
 
 	_, err := r.handle(context.Background(), w)
 	assert.NilError(t, err)
@@ -157,7 +157,7 @@ func TestTTLHandleStartTimeNil(t *testing.T) {
 	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
 	w.Spec.Timeout = intPtr(60)
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).Build()
-	r := &WorkloadTTLController{Client: cl}
+	r := newWorkloadTTLController(cl, nil)
 
 	res, err := r.handle(context.Background(), w)
 	assert.NilError(t, err)
@@ -169,7 +169,7 @@ func TestTTLHandlePendingTimeoutRequeues(t *testing.T) {
 	w.Spec.Timeout = intPtr(3600)
 	w.Status.StartTime = &metav1.Time{Time: time.Now()}
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).Build()
-	r := &WorkloadTTLController{Client: cl}
+	r := newWorkloadTTLController(cl, nil)
 
 	res, err := r.handle(context.Background(), w)
 	assert.NilError(t, err)
@@ -178,7 +178,7 @@ func TestTTLHandlePendingTimeoutRequeues(t *testing.T) {
 
 func TestTTLDeleteWorkloadNotFound(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).Build()
-	r := &WorkloadTTLController{Client: cl}
+	r := newWorkloadTTLController(cl, nil)
 	// Deleting a non-existent workload is treated as success (IgnoreNotFound).
 	err := r.deleteWorkload(context.Background(), &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "ghost"}})
 	assert.NilError(t, err)
@@ -332,7 +332,7 @@ func timeoutControllerWithJobs(t *testing.T, served bool, jobs []*unstructured.U
 		}
 		return "", false
 	}
-	return &WorkloadTTLController{clusterClientSets: mgr}, cs, templateTimeout
+	return newWorkloadTTLController(nil, mgr), cs, templateTimeout
 }
 
 func podTimeout(t *testing.T, cs *k8sfake.Clientset, name string) (string, bool) {
@@ -439,7 +439,8 @@ func TestSyncPodTimeoutsSkipsAnotherWorkloadUid(t *testing.T) {
 	}
 }
 
-// A pass that could not update a pod is repeated after podTimeoutSyncRetry, and no later than the timeout.
+// A pass that could not update a pod hands the workload back to be reconciled again; the
+// reconcile itself is requeued for the timeout only.
 func TestTTLHandleRetriesAnIncompleteSync(t *testing.T) {
 	r, cs := timeoutController(t, timeoutPod("master-0", "2400"))
 	cs.PrependReactor("patch", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
@@ -448,15 +449,68 @@ func TestTTLHandleRetriesAnIncompleteSync(t *testing.T) {
 
 	res, err := r.handle(context.Background(), timeoutWorkload(common.PytorchJobKind, 3600))
 	assert.NilError(t, err)
-	assert.Equal(t, res.RequeueAfter, podTimeoutSyncRetry)
-
-	res, err = r.handle(context.Background(), timeoutWorkload(common.PytorchJobKind, 70))
-	assert.NilError(t, err)
-	assert.Assert(t, res.RequeueAfter > 0 && res.RequeueAfter <= 10*time.Second)
+	assert.Assert(t, res.RequeueAfter > podTimeoutSyncRetry)
+	select {
+	case e := <-r.syncRetries:
+		assert.Equal(t, e.Object.GetName(), "job-1")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the incomplete pass was not handed back")
+	}
 
 	res, err = r.handle(context.Background(), timeoutWorkload(common.PytorchJobKind, 0))
 	assert.NilError(t, err)
-	assert.Equal(t, res.RequeueAfter, podTimeoutSyncRetry)
+	assert.Equal(t, res.RequeueAfter, time.Duration(0))
+	select {
+	case <-r.syncRetries:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the incomplete pass was not handed back")
+	}
+}
+
+// The reconcile returns while the data plane has not answered, and the pods end at the timeout of
+// the latest reconcile.
+func TestTTLHandleDoesNotWaitForTheSync(t *testing.T) {
+	r, cs := timeoutController(t, timeoutPod("master-0", "2400"))
+	release := make(chan struct{})
+	cs.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
+		return false, nil, nil
+	})
+
+	for _, timeout := range []int{224, 300} {
+		_, err := r.handle(context.Background(), timeoutWorkload(common.PytorchJobKind, timeout))
+		assert.NilError(t, err)
+	}
+	r.syncMu.Lock()
+	_, running := r.syncing["job-1"]
+	r.syncMu.Unlock()
+	assert.Equal(t, running, true)
+
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if v, _ := podTimeout(t, cs, "master-0"); v == "300" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the pod does not state the latest timeout")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A cluster whose data-plane client is not valid is not requested, and the pass is incomplete.
+func TestSyncPodTimeoutsSkipsAnInvalidClient(t *testing.T) {
+	r, cs := timeoutController(t, timeoutPod("master-0", "2400"))
+	sets, err := syncer.GetClusterClientSets(r.clusterClientSets, "c1")
+	assert.NilError(t, err)
+	sets.ClientFactory().SetValid(false, "unreachable")
+
+	assert.Equal(t, r.syncPodTimeouts(context.Background(), timeoutWorkload(common.PytorchJobKind, 224)), false)
+	assert.Equal(t, len(cs.Actions()), 0)
 }
 
 // A workload whose timeout is already reached is stopped without a pass over its pods.

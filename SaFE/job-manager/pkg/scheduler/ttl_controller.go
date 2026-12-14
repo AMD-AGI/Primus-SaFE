@@ -8,6 +8,7 @@ package scheduler
 import (
 	"context"
 	"strconv"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -24,8 +25,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -38,11 +42,12 @@ import (
 )
 
 const (
-	// podTimeoutSyncTimeout bounds one pass over a workload's pods, so a stalled
-	// data-plane request cannot hold the timeout reconcile.
+	// podTimeoutSyncTimeout bounds one pass over a workload's pods.
 	podTimeoutSyncTimeout = 10 * time.Second
 	// podTimeoutSyncRetry is the delay before a pass that did not complete is repeated.
 	podTimeoutSyncRetry = 30 * time.Second
+	// podTimeoutSyncWorkers bounds the passes that run at the same time.
+	podTimeoutSyncWorkers = 5
 	// torchFTLighthouseGroupId is the group id of a TorchFT workload's lighthouse, a
 	// long-running Deployment; its worker groups are numbered from 1.
 	torchFTLighthouseGroupId = "0"
@@ -57,16 +62,40 @@ var pyTorchJobGVK = schema.GroupVersionKind{
 type WorkloadTTLController struct {
 	client.Client
 	clusterClientSets *commonutils.ObjectManager
+
+	// syncMu guards syncing.
+	syncMu sync.Mutex
+	// syncing holds the workloads that have a background pass over their pods, by name.
+	// The value is the workload state the pass has not taken yet, nil once it is taken.
+	syncing map[string]*v1.Workload
+	// syncSlots bounds the passes that run at the same time.
+	syncSlots chan struct{}
+	// syncRetries carries the workloads whose pass did not complete back to the reconcile queue.
+	syncRetries chan event.GenericEvent
+}
+
+// newWorkloadTTLController returns a WorkloadTTLController that reaches the data plane through
+// clusterClientSets.
+func newWorkloadTTLController(c client.Client, clusterClientSets *commonutils.ObjectManager) *WorkloadTTLController {
+	return &WorkloadTTLController{
+		Client:            c,
+		clusterClientSets: clusterClientSets,
+		syncing:           make(map[string]*v1.Workload),
+		syncSlots:         make(chan struct{}, podTimeoutSyncWorkers),
+		syncRetries:       make(chan event.GenericEvent, podTimeoutSyncWorkers),
+	}
 }
 
 // SetupWorkloadTTLController initializes and registers the WorkloadTTLController with the controller manager.
 func SetupWorkloadTTLController(mgr manager.Manager) error {
-	r := &WorkloadTTLController{
-		Client:            mgr.GetClient(),
-		clusterClientSets: commonutils.NewObjectManagerSingleton(),
-	}
+	r := newWorkloadTTLController(mgr.GetClient(), commonutils.NewObjectManagerSingleton())
 	err := ctrlruntime.NewControllerManagedBy(mgr).
 		For(&v1.Workload{}, builder.WithPredicates(WorkloadTTLChangePredicate{})).
+		WatchesRawSource(source.Channel(r.syncRetries, handler.Funcs{
+			GenericFunc: func(_ context.Context, e event.GenericEvent, q v1.RequestWorkQueue) {
+				q.AddAfter(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(e.Object)}, podTimeoutSyncRetry)
+			},
+		})).
 		Complete(r)
 	if err != nil {
 		return err
@@ -136,9 +165,9 @@ func (r *WorkloadTTLController) handle(ctx context.Context, workload *v1.Workloa
 	result := ctrlruntime.Result{}
 
 	// A workload that has ended or timed out is being removed; its pods keep the
-	// annotation they have. A pass that did not complete is repeated.
-	if !workload.IsEnd() && !workload.IsTimeout() && !r.syncPodTimeouts(ctx, workload) {
-		result.RequeueAfter = podTimeoutSyncRetry
+	// annotation they have.
+	if !workload.IsEnd() && !workload.IsTimeout() {
+		r.startPodTimeoutSync(ctx, workload)
 	}
 	nowTime := time.Now().UTC()
 
@@ -171,9 +200,7 @@ func (r *WorkloadTTLController) handle(ctx context.Context, workload *v1.Workloa
 	case workload.GetTimeout() > 0:
 		timeoutStamp := workload.Status.StartTime.Add(time.Duration(workload.GetTimeout()) * time.Second)
 		remaining := timeoutStamp.Sub(nowTime)
-		if result.RequeueAfter <= 0 || remaining < result.RequeueAfter {
-			result.RequeueAfter = remaining
-		}
+		result.RequeueAfter = remaining
 		klog.Infof("the workload %s will time out in %d seconds", workload.Name, int(remaining.Seconds()))
 	}
 	return result, err
@@ -200,11 +227,54 @@ func timeoutPodsWorkload(workload *v1.Workload) *v1.Workload {
 	return client
 }
 
+// startPodTimeoutSync runs syncPodTimeouts for the workload in the background and returns at
+// once. A workload has one pass at a time: a call made while its pass runs has the pass repeated
+// for the newer state. A workload whose last pass did not complete is reconciled again after
+// podTimeoutSyncRetry.
+func (r *WorkloadTTLController) startPodTimeoutSync(ctx context.Context, workload *v1.Workload) {
+	r.syncMu.Lock()
+	defer r.syncMu.Unlock()
+	_, running := r.syncing[workload.Name]
+	r.syncing[workload.Name] = workload
+	if !running {
+		go r.runPodTimeoutSync(context.WithoutCancel(ctx), workload.Name)
+	}
+}
+
+// runPodTimeoutSync passes over the pods of the named workload until no newer state is left.
+func (r *WorkloadTTLController) runPodTimeoutSync(ctx context.Context, name string) {
+	r.syncSlots <- struct{}{}
+	var last *v1.Workload
+	done := true
+	for workload := r.takePodTimeoutSync(name); workload != nil; workload = r.takePodTimeoutSync(name) {
+		last = workload
+		done = r.syncPodTimeouts(ctx, workload)
+	}
+	<-r.syncSlots
+	if !done {
+		r.syncRetries <- event.GenericEvent{Object: last}
+	}
+}
+
+// takePodTimeoutSync returns the state of the named workload that no pass has taken yet. When
+// there is none it returns nil and the workload has no background pass any more.
+func (r *WorkloadTTLController) takePodTimeoutSync(name string) *v1.Workload {
+	r.syncMu.Lock()
+	defer r.syncMu.Unlock()
+	workload := r.syncing[name]
+	if workload == nil {
+		delete(r.syncing, name)
+		return nil
+	}
+	r.syncing[name] = nil
+	return workload
+}
+
 // syncPodTimeouts rewrites WorkloadTimeoutSecondsAnnotation on the running pods of a
 // workload that runs to completion, and in the pod templates of its PyTorchJobs, so
 // they state the workload's current timeout; the annotation is removed when the
-// workload has none. It reports whether the pass completed; a failure is logged and
-// does not block the timeout.
+// workload has none. A cluster whose data-plane client is not valid is not requested.
+// It reports whether the pass completed; a failure is logged.
 func (r *WorkloadTTLController) syncPodTimeouts(ctx context.Context, workload *v1.Workload) bool {
 	rendered := timeoutPodsWorkload(workload)
 	if r.clusterClientSets == nil || workload.Status.StartTime == nil || !commonworkload.RunsToCompletion(rendered) {
@@ -212,8 +282,9 @@ func (r *WorkloadTTLController) syncPodTimeouts(ctx context.Context, workload *v
 	}
 	cluster := v1.GetClusterId(workload)
 	clientSets, err := syncer.GetClusterClientSets(r.clusterClientSets, cluster)
-	if err != nil || clientSets.ClientFactory() == nil || clientSets.ClientFactory().ClientSet() == nil {
-		klog.V(4).InfoS("no data-plane client, pod timeouts are not updated",
+	if err != nil || clientSets.ClientFactory() == nil || !clientSets.ClientFactory().IsValid() ||
+		clientSets.ClientFactory().ClientSet() == nil {
+		klog.V(4).InfoS("no valid data-plane client, pod timeouts are not updated",
 			"workload", workload.Name, "cluster", cluster)
 		return false
 	}
