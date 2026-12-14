@@ -544,7 +544,7 @@ const initialForm = () => ({
   ttlSecondsAfterFinished: 10,
   excludedNodes: [] as string[],
 
-  isTolerateAll: true,
+  isTolerateAll: false,
   secretIds: [] as string[],
   forceHostNetwork: false,
   envList: [{ key: '', value: '' }] as { key: string; value: string }[],
