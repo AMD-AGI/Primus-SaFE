@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
+import { AxiosError, type AxiosResponse } from 'axios'
 import type { PolicyItem, PolicyRules } from '@/services'
 
 const putPolicy = vi.fn()
@@ -55,5 +56,31 @@ describe('PolicyEditDialog', () => {
       annotations: {},
       expectReferences: undefined,
     })
+  })
+
+  it('does not save the version read before a conflict until the tier is read again', async () => {
+    putPolicy.mockReset()
+    putPolicy.mockRejectedValue(
+      new AxiosError('conflict', '409', undefined, undefined, { status: 409 } as AxiosResponse),
+    )
+    const p = { ...policy({ idleTime: '2h' }), references: 3 }
+    const wrapper = await mountDialog(p)
+    const vm = wrapper.vm as unknown as { stale: boolean; onSave: () => Promise<void> }
+    await vm.onSave()
+    expect(wrapper.emitted('conflict')).toEqual([['p']])
+    expect(wrapper.emitted('update:visible')).toBeUndefined()
+    expect(vm.stale).toBe(true)
+    await vm.onSave()
+    expect(putPolicy).toHaveBeenCalledTimes(1)
+
+    putPolicy.mockResolvedValue({})
+    await wrapper.setProps({ policy: { ...p, resourceVersion: '2', references: 4 } })
+    expect(vm.stale).toBe(false)
+    await vm.onSave()
+    expect(putPolicy).toHaveBeenLastCalledWith(
+      'p',
+      expect.objectContaining({ resourceVersion: '2', expectReferences: 4 }),
+    )
+    wrapper.unmount()
   })
 })

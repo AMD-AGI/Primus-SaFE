@@ -23,9 +23,13 @@ const ws = (id: string) => `/workspaces/${encodeURIComponent(id)}`
 export const listPolicies = (params?: ListPolicyParams): Promise<ListPolicyResp> =>
   request.get('/policies', { params })
 
-/** putPolicy creates or updates a policy. System administrators only. */
+/**
+ * putPolicy creates or updates a policy. System administrators only. A 409 (the policy or the
+ * number of places it is bound at changed since it was read) is left to the caller and shows no
+ * error message.
+ */
 export const putPolicy = (name: string, data: PutPolicyReq): Promise<PolicyItem> =>
-  request.put(`/policies/${encodeURIComponent(name)}`, data)
+  request.put(`/policies/${encodeURIComponent(name)}`, data, { silentStatuses: [409] })
 
 /** deletePolicy deletes a policy; a bound one is refused with 409. */
 export const deletePolicy = (name: string): Promise<unknown> =>

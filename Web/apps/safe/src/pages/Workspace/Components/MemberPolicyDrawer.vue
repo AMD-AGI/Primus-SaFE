@@ -3,20 +3,23 @@
     :model-value="visible"
     :title="`${member?.userName || member?.user || ''} · ${workspaceId}`"
     size="640px"
+    append-to-body
     destroy-on-close
     @update:model-value="(v: boolean) => emit('update:visible', v)"
   >
     <template v-if="member">
       <div class="chain mb-4">
-        <span class="chain-item">workspace: {{ defaultTier || 'none' }}</span>
+        <span class="chain-item"
+          >workspace: {{ defaultTier ? tierLabel(defaultTier) : 'none' }}</span
+        >
         <span class="sep">→</span>
         <span class="chain-item">
           {{ member.teams.length ? `team ${member.teams.join(', ')}` : 'no team' }}:
-          {{ member.inheritedTier || 'none' }}
+          {{ member.inheritedTier ? tierLabel(member.inheritedTier) : 'none' }}
         </span>
         <span class="sep">→</span>
         <span class="chain-item" :class="{ active: !!tier || hasPersonal }">
-          {{ member.userName || member.user }}: {{ tier || 'inherit'
+          {{ member.userName || member.user }}: {{ tier ? tierLabel(tier) : 'inherit'
           }}{{ hasPersonal ? ' + personal' : '' }}
         </span>
       </div>
@@ -27,7 +30,18 @@
         <template v-if="!isAdmin">Only system administrators change tiers.</template>
       </div>
       <el-radio-group v-model="tier" class="tier-group" :disabled="!isAdmin">
-        <el-radio-button value="">Inherit ({{ member.inheritedTier || 'none' }})</el-radio-button>
+        <el-radio-button value=""
+          >Inherit ({{
+            member.inheritedTier ? tierLabel(member.inheritedTier) : 'none'
+          }})</el-radio-button
+        >
+        <el-tooltip
+          v-if="member.tier && !offered(member.tier)"
+          content="Not offered in this workspace's cluster; choose another tier to change it."
+          placement="top"
+        >
+          <el-radio-button :value="member.tier" disabled>{{ member.tier }}</el-radio-button>
+        </el-tooltip>
         <el-radio-button v-for="t in tiers" :key="t.name" :value="t.name">
           <el-tooltip :content="tierSummary(t)" placement="top">
             <span>{{ t.label }}</span>
@@ -212,6 +226,9 @@ watch(
   { immediate: true },
 )
 
+const offered = (name: string) => props.tiers.some((t) => t.name === name)
+const tierLabel = (name: string) => props.tiers.find((t) => t.name === name)?.label ?? name
+
 const hasPersonal = computed(() => {
   try {
     return Object.keys(fromPersonalForm(form.value)).length > 0
@@ -245,7 +262,9 @@ const onSave = async () => {
   saving.value = true
   try {
     const saved = await putMemberPolicy(props.workspaceId, props.member.user, {
-      ...(props.isAdmin ? { tier: tier.value } : {}),
+      // Only a changed tier is sent: the apiserver checks every tier it is sent against the
+      // workspace's cluster, so resending one no longer offered there would refuse the save.
+      ...(props.isAdmin && tier.value !== (props.member.tier ?? '') ? { tier: tier.value } : {}),
       personal,
       resourceVersion: props.resourceVersion,
     })

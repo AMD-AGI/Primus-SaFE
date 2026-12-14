@@ -19,6 +19,7 @@
       <el-select
         v-if="isAdmin"
         :model-value="state?.defaultTier ?? ''"
+        :empty-values="TIER_EMPTY_VALUES"
         style="width: 260px"
         :loading="tierSaving"
         @change="(v: string) => saveTiers({ default: v })"
@@ -26,7 +27,9 @@
         <el-option label="None" value="" />
         <el-option v-for="t in tiers" :key="t.name" :label="t.label" :value="t.name" />
       </el-select>
-      <el-tag v-else type="info">{{ state?.defaultTier || 'None' }}</el-tag>
+      <el-tag v-else type="info">{{
+        state?.defaultTier ? tierLabel(state.defaultTier) : 'None'
+      }}</el-tag>
       <span v-if="defaultTierOption" class="text-[12px] text-gray-400">
         {{ tierSummary(defaultTierOption) }}
       </span>
@@ -47,6 +50,7 @@
           <el-select
             v-if="isAdmin"
             :model-value="row.tier ?? ''"
+            :empty-values="TIER_EMPTY_VALUES"
             style="width: 220px"
             :loading="tierSaving"
             @change="(v: string) => saveTiers({ teams: { [row.team]: v } })"
@@ -54,7 +58,7 @@
             <el-option label="Inherit the default" value="" />
             <el-option v-for="t in tiers" :key="t.name" :label="t.label" :value="t.name" />
           </el-select>
-          <span v-else>{{ row.tier || 'Inherit the default' }}</span>
+          <span v-else>{{ row.tier ? tierLabel(row.tier) : 'Inherit the default' }}</span>
         </template>
       </el-table-column>
       <el-table-column label="Team total" min-width="220">
@@ -102,9 +106,12 @@
       <el-table-column label="Tier" min-width="170">
         <template #default="{ row }">
           <template v-if="row.policy">
-            <el-tag v-if="row.policy.tier" type="primary">{{ row.policy.tier }}</el-tag>
+            <el-tag v-if="row.policy.tier" type="primary">{{ tierLabel(row.policy.tier) }}</el-tag>
             <span v-else class="text-gray-500"
-              >{{ row.policy.inheritedTier || 'none' }} (inherited)</span
+              >{{
+                row.policy.inheritedTier ? tierLabel(row.policy.inheritedTier) : 'none'
+              }}
+              (inherited)</span
             >
           </template>
           <span v-else>…</span>
@@ -166,12 +173,17 @@
       @conflict="onConflict"
     />
 
-    <el-dialog v-model="batchVisible" title="Set tier" width="440px">
+    <el-dialog v-model="batchVisible" title="Set tier" width="440px" append-to-body>
       <div class="mb-2 text-[13px]">
         {{ selected.length }} members selected on this page. Members selected on other pages are not
         included.
       </div>
-      <el-select v-model="batchTier" placeholder="Choose a tier" style="width: 100%">
+      <el-select
+        v-model="batchTier"
+        placeholder="Choose a tier"
+        :empty-values="TIER_EMPTY_VALUES"
+        style="width: 100%"
+      >
         <el-option label="Inherit (team or default tier)" value="" />
         <el-option v-for="t in tiers" :key="t.name" :label="t.label" :value="t.name" />
       </el-select>
@@ -255,6 +267,11 @@ const teamRows = computed(() => {
   return [...bound.values()].sort((a, b) => a.team.localeCompare(b.team))
 })
 const memberTeams = ref<string[]>([])
+
+// el-select treats '' as empty and shows its placeholder; here '' is "None" or "Inherit", a choice.
+const TIER_EMPTY_VALUES = [null, undefined]
+// The display name of a tier offered here, or its policy name.
+const tierLabel = (name: string) => tiers.value.find((t) => t.name === name)?.label ?? name
 
 const defaultTierOption = computed(() =>
   tiers.value.find((t) => t.name === state.value?.defaultTier),

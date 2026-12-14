@@ -88,6 +88,7 @@ import { computed, ref, watch } from 'vue'
 import axios from 'axios'
 import { getEffectivePolicy, type EffectivePolicyResp } from '@/services'
 import { useUserStore } from '@/stores/user'
+import { useWorkspaceStore } from '@/stores/workspace'
 import {
   DIM_LABELS,
   RESOURCE_DIMS,
@@ -99,7 +100,13 @@ import {
 } from '@/pages/Workspace/Components/policyFormat'
 
 const userStore = useUserStore()
-const workspaces = computed(() => userStore.profile?.workspaces ?? [])
+const wsStore = useWorkspaceStore()
+// System administrators have no workspace list of their own, so they pick from every workspace.
+const workspaces = computed(() => {
+  const own = userStore.profile?.workspaces ?? []
+  if (own.length || !userStore.hasManagerAccess) return own
+  return wsStore.items.map((w) => ({ id: w.workspaceId, name: w.workspaceName }))
+})
 const workspace = ref('')
 const kind = ref('PyTorchJob')
 const data = ref<EffectivePolicyResp>()
@@ -122,7 +129,9 @@ const resourceSource = (d: ResourceDim) => {
 watch(
   workspaces,
   (list) => {
-    if (!workspace.value && list.length) workspace.value = list[0].id
+    if (workspace.value || !list.length) return
+    const current = list.find((w) => w.id === wsStore.currentWorkspaceId)
+    workspace.value = (current ?? list[0]).id
   },
   { immediate: true },
 )

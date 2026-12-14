@@ -90,6 +90,7 @@
       v-model="detailVisible"
       :title="detail ? `${detail.action} · ${detail.resourceName}` : ''"
       width="900px"
+      append-to-body
     >
       <template v-if="detail">
         <div class="text-[13px] mb-3">

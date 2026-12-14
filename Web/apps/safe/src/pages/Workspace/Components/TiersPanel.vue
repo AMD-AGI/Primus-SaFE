@@ -54,9 +54,19 @@
       </el-table-column>
     </el-table>
 
-    <PolicyEditDialog v-model:visible="editVisible" :policy="editPolicy" @saved="load" />
+    <PolicyEditDialog
+      v-model:visible="editVisible"
+      :policy="editPolicy"
+      @saved="load"
+      @conflict="onConflict"
+    />
 
-    <el-dialog v-model="refVisible" :title="`Where ${refTitle} is bound`" width="720px">
+    <el-dialog
+      v-model="refVisible"
+      :title="`Where ${refTitle} is bound`"
+      width="720px"
+      append-to-body
+    >
       <el-table :data="refs" size="small" empty-text="Not bound anywhere">
         <el-table-column prop="targetKind" label="Kind" width="110" />
         <el-table-column prop="targetName" label="Name" min-width="160" />
@@ -109,6 +119,18 @@ const editPolicy = ref<PolicyItem>()
 const openEdit = (policy?: PolicyItem) => {
   editPolicy.value = policy
   editVisible.value = true
+}
+
+// After a conflict the dialog gets the tier read again, with its current version and reference
+// count; a tier deleted meanwhile closes the dialog.
+const onConflict = async (name: string) => {
+  await load()
+  const fresh = tiers.value.find((t) => t.policy.name === name)?.policy
+  if (fresh) editPolicy.value = fresh
+  else {
+    editVisible.value = false
+    ElMessage.warning(`Tier ${name} no longer exists.`)
+  }
 }
 
 const onDelete = async (p: PolicyItem) => {

@@ -161,6 +161,20 @@ describe('PolicyTab', () => {
     wrapper.unmount()
   })
 
+  it('sends Inherit as an empty tier and shows the option name, not the placeholder', async () => {
+    batchMemberPolicies.mockResolvedValue({ results: [{ user: 'u01' }] })
+    const { wrapper, vm } = await mountTab()
+    expect(wrapper.text()).toContain('Default tierNone')
+    vm.selected = [{ user: 'u01' }]
+    vm.batchTier = ''
+    await vm.onBatch()
+    expect(batchMemberPolicies).toHaveBeenCalledWith('ws-a', {
+      users: ['u01'],
+      change: { tier: '' },
+    })
+    wrapper.unmount()
+  })
+
   it('opens the batch dialog with no tier chosen and applies nothing until one is', async () => {
     const { wrapper, vm } = await mountTab()
     vm.batchTier = 'silver'

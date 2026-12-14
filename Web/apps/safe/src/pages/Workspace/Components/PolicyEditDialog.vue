@@ -3,6 +3,7 @@
     :model-value="visible"
     :title="`${policy ? 'Edit' : 'New'} tier`"
     width="620px"
+    append-to-body
     destroy-on-close
     @update:model-value="(v: boolean) => emit('update:visible', v)"
   >
@@ -56,6 +57,14 @@
       </el-form-item>
     </el-form>
     <el-alert
+      v-if="stale"
+      class="mb-2"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="Someone else changed this tier or where it is bound. Loading the latest values; review them and save again."
+    />
+    <el-alert
       v-if="policy?.references"
       type="warning"
       :closable="false"
@@ -64,15 +73,17 @@
     />
     <template #footer>
       <el-button @click="emit('update:visible', false)">Cancel</el-button>
-      <el-button type="primary" :loading="saving" @click="onSave">Save</el-button>
+      <el-button type="primary" :loading="saving" :disabled="stale" @click="onSave">Save</el-button>
     </template>
   </el-dialog>
 </template>
 
 <script lang="ts" setup>
 import { reactive, ref, watch } from 'vue'
+import axios from 'axios'
 import { ElMessage } from 'element-plus'
 import { putPolicy, type PolicyItem, type PolicyRules, type PutPolicyReq } from '@/services'
+import { statusOf } from '@/utils/httpStatus'
 import {
   ANNOTATION_DISPLAY_NAME,
   DIM_LABELS,
@@ -89,7 +100,11 @@ const props = defineProps<{
   visible: boolean
   policy?: PolicyItem
 }>()
-const emit = defineEmits<{ (e: 'update:visible', v: boolean): void; (e: 'saved'): void }>()
+const emit = defineEmits<{
+  (e: 'update:visible', v: boolean): void
+  (e: 'saved'): void
+  (e: 'conflict', name: string): void
+}>()
 
 const emptyForm = () => ({
   name: '',
@@ -103,11 +118,15 @@ const emptyForm = () => ({
 })
 const form = reactive(emptyForm())
 const saving = ref(false)
+// Set after a conflict until the parent passes the tier read again, so the values, version and
+// reference count read before the conflict are never saved over the other change.
+const stale = ref(false)
 
 watch(
-  () => props.visible,
-  (v) => {
+  () => [props.visible, props.policy] as const,
+  ([v]) => {
     if (!v) return
+    stale.value = false
     const p = props.policy
     Object.assign(form, emptyForm())
     if (!p) return
@@ -150,6 +169,7 @@ const buildRules = (): PolicyRules => {
 }
 
 const onSave = async () => {
+  if (stale.value) return
   const name = form.name.trim()
   if (!/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/.test(name)) {
     ElMessage.error('Tier name: lowercase letters, digits, "-" and "."')
@@ -181,6 +201,15 @@ const onSave = async () => {
     emit('saved')
     emit('update:visible', false)
   } catch (err) {
+    if (statusOf(err) === 409) {
+      if (props.policy) {
+        stale.value = true
+        emit('conflict', props.policy.name)
+      } else {
+        const body = axios.isAxiosError(err) ? err.response?.data : undefined
+        ElMessage.error(body?.errorMessage || body?.message || `Tier ${name} already exists.`)
+      }
+    }
     console.error(err)
   } finally {
     saving.value = false

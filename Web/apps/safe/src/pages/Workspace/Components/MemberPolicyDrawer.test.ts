@@ -114,7 +114,6 @@ describe('MemberPolicyDrawer', () => {
     expect(vm.tier).toBe('advanced-2')
     await vm.onSave()
     expect(putMemberPolicy).toHaveBeenLastCalledWith('ws-a', 'alice', {
-      tier: 'advanced-2',
       personal: {},
       resourceVersion: '43',
     })
@@ -158,6 +157,46 @@ describe('MemberPolicyDrawer', () => {
       personal: { maxResources: { gpu: '24' } },
       resourceVersion: '42',
     })
+    wrapper.unmount()
+  })
+
+  it('keeps a tier not offered in the cluster, shown disabled, and does not send it back', async () => {
+    putMemberPolicy.mockReset()
+    putMemberPolicy.mockResolvedValue(member)
+    const wrapper = await mountDrawer(true, { ...member, tier: 'other-cluster' })
+    const disabled = document.body.querySelector('.tier-group .el-radio-button.is-disabled')
+    expect(disabled?.textContent).toContain('other-cluster')
+    const vm = wrapper.vm as unknown as {
+      form: { resources: Record<string, { custom: boolean; value: string }> }
+      onSave: () => Promise<void>
+    }
+    vm.form.resources.gpu = { custom: true, value: '24' }
+    await vm.onSave()
+    expect(putMemberPolicy).toHaveBeenCalledWith('ws-a', 'alice', {
+      personal: { maxResources: { gpu: '24' } },
+      resourceVersion: '42',
+    })
+    wrapper.unmount()
+  })
+
+  it('names tiers by their display name in the chain', async () => {
+    const named = listTiers([
+      { ...tiers[0].policy, annotations: { 'primus-safe.amd.com/display-name': 'GPU 32' } },
+    ])
+    const wrapper = mount(MemberPolicyDrawer, {
+      props: {
+        visible: true,
+        workspaceId: 'ws-a',
+        member: { ...member, tier: 'advanced-2' },
+        quotaFromPolicies: true,
+        tiers: named,
+        isAdmin: true,
+      },
+      global: { plugins: [ElementPlus] },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    expect(document.body.querySelector('.chain')?.textContent).toContain('Alice: GPU 32')
     wrapper.unmount()
   })
 })
