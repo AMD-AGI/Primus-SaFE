@@ -17,11 +17,9 @@
       Create Workspace
     </el-button>
   </div>
-  <el-tabs v-model="listTab" class="mt-4">
-  <el-tab-pane label="Workspaces" name="workspaces">
-  <el-card class="mt-2 safe-card" shadow="never">
+  <el-card class="mt-6 safe-card" shadow="never">
     <el-table
-      :height="'calc(100vh / var(--zoom) - 260px)'"
+      :height="'calc(100vh / var(--zoom) - 200px)'"
       :data="items"
       size="large"
       class="m-t-2"
@@ -117,18 +115,6 @@
       </el-table-column>
     </el-table>
   </el-card>
-  </el-tab-pane>
-  <el-tab-pane label="Tiers" name="tiers" lazy>
-    <el-card class="mt-2 safe-card" shadow="never">
-      <TiersPanel />
-    </el-card>
-  </el-tab-pane>
-  <el-tab-pane v-if="userStore.hasManagerAccess" label="Changes" name="changes" lazy>
-    <el-card class="mt-2 safe-card" shadow="never">
-      <PolicyChanges />
-    </el-card>
-  </el-tab-pane>
-  </el-tabs>
   <!-- <el-pagination
     v-model:current-page="currentPage"
     :total="rawData.length"
@@ -152,8 +138,6 @@ import { useUserStore } from '@/stores/user'
 import { storeToRefs } from 'pinia'
 import dayjs from 'dayjs'
 import AddDialog from './Components/AddDialog.vue'
-import TiersPanel from './Components/TiersPanel.vue'
-import PolicyChanges from './Components/PolicyChanges.vue'
 
 const store = useWorkspaceStore()
 const userStore = useUserStore()
@@ -164,7 +148,6 @@ const addVisible = ref(false)
 const loading = ref(false)
 const curId = ref('')
 const curAction = ref<'Create' | 'Edit'>('Create')
-const listTab = ref('workspaces')
 
 type ManagerObj = { id: string; name: string }
 
