@@ -25,6 +25,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/logstore"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/migrations"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/pods"
 	pb "github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/proto"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/topology"
 )
@@ -44,6 +45,8 @@ type Server struct {
 	config     *Config
 	pool       *shareddb.Pool
 	cache      *cache.WorkloadCache
+	pods       *pods.Watcher
+	newPods    func(pods.Writer, pods.Index, pods.Options) (*pods.Watcher, error)
 	httpServer *http.Server
 	grpcServer *grpc.Server
 	wg         sync.WaitGroup
@@ -62,12 +65,14 @@ func NewServer(cfg *Config) (*Server, error) {
 }
 
 func newServer(cfg *Config, pool *shareddb.Pool) *Server {
-	wc := cache.NewWorkloadCache(pool.DB(), cfg.Cache.RefreshInterval)
+	wc := cache.NewWorkloadCache(pool.DB(), cfg.Cache.reconcileInterval(cfg.Pods.Enabled))
+	wc.SetPollInterval(cfg.Cache.PollInterval)
 	wc.EnableBindings(cfg.Cache.bindingConfig())
 	return &Server{
-		config: cfg,
-		pool:   pool,
-		cache:  wc,
+		config:  cfg,
+		pool:    pool,
+		cache:   wc,
+		newPods: pods.NewInCluster,
 	}
 }
 
@@ -76,12 +81,30 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("migrate the robust database: %w", err)
 	}
 
+	// The Pod informer records SaFE's Pods and feeds the cache's pod index.
+	if s.config.Pods.Enabled {
+		w, err := s.newPods(pods.NewStore(s.pool.DB()), s.cache, s.config.Pods.options())
+		if err != nil {
+			return fmt.Errorf("start the Pod informer: %w", err)
+		}
+		s.pods = w
+		s.cache.RefreshWhileUnsynced(w.Synced, cache.RefreshInterval)
+	}
+
 	// Start workload cache refresh
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		s.cache.Start(ctx)
 	}()
+	if s.pods != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.pods.Run(ctx)
+		}()
+		klog.Info("Pod informer enabled")
+	}
 
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
@@ -115,12 +138,17 @@ func (s *Server) Start(ctx context.Context) error {
 	// Cache debug endpoints
 	r.GET("/api/v1/cache/stats", func(c *gin.Context) {
 		stats := s.cache.Stats()
-		fmt.Fprintf(c.Writer, "pod_workload: %d\npod_uid_workload: %d\naddress_workload: %d\nnode_device_workload: %d\nnode_workload: %d\n",
-			stats["pod_workload"], stats["pod_uid_workload"], stats["address_workload"], stats["node_device_workload"], stats["node_workload"])
+		fmt.Fprintf(c.Writer, "pod_workload: %d\npod_uid_workload: %d\naddress_workload: %d\nnode_device_workload: %d\nnode_workload: %d\njob_workload: %d\nambiguous_nodes: %d\n",
+			stats["pod_workload"], stats["pod_uid_workload"], stats["address_workload"], stats["node_device_workload"], stats["node_workload"],
+			stats["job_workload"], stats["ambiguous_nodes"])
 	})
 	r.GET("/metrics", func(c *gin.Context) {
 		c.Header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		cache.WriteBindingMetrics(c.Writer)
+		s.cache.WriteCacheMetrics(c.Writer)
+		if s.pods != nil {
+			s.pods.WriteMetrics(c.Writer)
+		}
 	})
 
 	// Health

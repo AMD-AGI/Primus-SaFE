@@ -75,6 +75,15 @@ type WorkloadExternalExecutionApplyConfiguration struct {
 	// Set once the workload is finished but the provider has not confirmed release. The
 	// resources stay charged to the workspace while it is true.
 	Reclaiming *bool `json:"reclaiming,omitempty"`
+	// Stage is the stage of the workload on the kube-scheduler path (ExternalStage*). Empty
+	// when no stage has been recorded, as on objects written before the field existed.
+	Stage *string `json:"stage,omitempty"`
+	// StageSince is when the workload entered Stage.
+	StageSince *metav1.Time `json:"stageSince,omitempty"`
+	// StageReason is the waiting reason last read for Stage: the reason of the pod's
+	// NodeProvisioning condition while a pod waits for a node, or of the ProvisioningRequest's
+	// Provisioned condition while it is not provisioned. Empty when none was read.
+	StageReason *string `json:"stageReason,omitempty"`
 }
 
 // WorkloadExternalExecutionApplyConfiguration constructs a declarative configuration of the WorkloadExternalExecution type for use with
@@ -281,5 +290,29 @@ func (b *WorkloadExternalExecutionApplyConfiguration) WithPlacements(values ...*
 // If called multiple times, the Reclaiming field is set to the value of the last call.
 func (b *WorkloadExternalExecutionApplyConfiguration) WithReclaiming(value bool) *WorkloadExternalExecutionApplyConfiguration {
 	b.Reclaiming = &value
+	return b
+}
+
+// WithStage sets the Stage field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Stage field is set to the value of the last call.
+func (b *WorkloadExternalExecutionApplyConfiguration) WithStage(value string) *WorkloadExternalExecutionApplyConfiguration {
+	b.Stage = &value
+	return b
+}
+
+// WithStageSince sets the StageSince field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the StageSince field is set to the value of the last call.
+func (b *WorkloadExternalExecutionApplyConfiguration) WithStageSince(value metav1.Time) *WorkloadExternalExecutionApplyConfiguration {
+	b.StageSince = &value
+	return b
+}
+
+// WithStageReason sets the StageReason field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the StageReason field is set to the value of the last call.
+func (b *WorkloadExternalExecutionApplyConfiguration) WithStageReason(value string) *WorkloadExternalExecutionApplyConfiguration {
+	b.StageReason = &value
 	return b
 }

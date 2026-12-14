@@ -1,0 +1,19 @@
+{
+  "description": "A request the service cannot serve is 400 invalid_argument; nothing reaches a store.",
+  "request": {
+    "method": "POST",
+    "path": "/dataplane/v1/logs/search",
+    "caller": "safe-apiserver",
+    "body": {"kind": "audit", "start": "2026-12-09T00:00:00Z", "end": "2026-12-09T01:00:00Z", "body": {"size": 10}}
+  },
+  "response": {
+    "status": 400,
+    "body": {
+      "error": {
+        "code": "invalid_argument",
+        "message": "kind \"audit\" is not one of container, kernel, event, service, process"
+      },
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

@@ -454,7 +454,7 @@ func compareRuntime(after *policy.Effective, q *v1.Qos, users []v1.User, workspa
 			id = user.Name
 		}
 		b := qos.Resolve(user, q, workspace, scope).RuntimeSeconds
-		a, _ := policy.ResolveRuntime(after, b, policy.LegacyRuntime(q, user, workspace), id, kind)
+		a, _ := policy.ResolveRuntime(after, b, policy.LegacyRuntime(q, user, workspace), id, policy.TeamsOf(user), kind)
 		if a == b {
 			return nil
 		}

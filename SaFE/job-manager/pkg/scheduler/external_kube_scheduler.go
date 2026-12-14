@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -26,7 +27,9 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
+	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
 const (
@@ -91,10 +94,42 @@ func (r *SchedulerReconciler) ensureExternalSchedulerState(ctx context.Context,
 		PlacementMode:      v1.ExternalPlacementKubeScheduler,
 		DispatchGeneration: generation,
 	}
-	if err := r.patchExternalState(ctx, workload, state); err != nil {
+	change, written, err := r.patchExternalStateStaged(ctx, workload, state,
+		func(current, state *v1.WorkloadExternalExecution) (jobutils.ExternalStageChange, bool) {
+			// The generation may be stored already, by a pass whose write the cache had not
+			// shown yet: writing it again would restart the stage and drop its request.
+			if current != nil && current.PlacementMode == v1.ExternalPlacementKubeScheduler &&
+				current.DispatchGeneration == generation {
+				return jobutils.ExternalStageChange{}, false
+			}
+			return leaveExternalQueue(workload, current, state), true
+		})
+	if err != nil {
 		return nil, err
 	}
+	if written {
+		jobutils.ObserveExternalStageChange(workload, change)
+	}
 	return state, nil
+}
+
+// leaveExternalQueue sets on state, the bookkeeping of a new dispatch generation, the
+// stage the workload enters on leaving the SaFE queue: provisioning for a gang that
+// waits for its ProvisioningRequest, otherwise waiting_node, as the dispatcher
+// creates its pods next. A new generation starts its stages again, also from a stage of
+// the same name left by a redispatch that was admitted before its queue wait was written.
+// A first dispatch whose queue wait was not recorded is taken to have waited from its
+// creation.
+func leaveExternalQueue(workload *v1.Workload, current, state *v1.WorkloadExternalExecution) jobutils.ExternalStageChange {
+	jobutils.CopyExternalStage(state, current)
+	if state.Stage == "" && v1.GetWorkloadDispatchCnt(workload) == 0 {
+		jobutils.AdvanceExternalStage(state, v1.ExternalStageQueued, "", workload.CreationTimestamp.Time, false)
+	}
+	next := v1.ExternalStageWaitingNode
+	if commonworkload.IsExternalRDMAGang(workload) {
+		next = v1.ExternalStageProvisioning
+	}
+	return jobutils.RestartExternalStage(state, next, "", time.Now().UTC())
 }
 
 // ensureExternalProvisioning creates PodTemplate + ProvisioningRequest and admits once
@@ -113,6 +148,11 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	ptName := externalPodTemplateName(workload, state.DispatchGeneration, attempt)
 	if state.ProvisioningRequest != prName || state.ProvisioningAttempt != attempt {
 		updated := state.DeepCopy()
+		// The condition of an earlier request still explains the wait, but is not this
+		// one's: unmarked, a first outcome equal to it would be taken as already recorded.
+		if state.ProvisioningRequest != prName {
+			updated.ProvisioningCondition = earlierRequestCondition(state.ProvisioningCondition)
+		}
 		updated.ProvisioningRequest = prName
 		updated.ProvisioningAttempt = attempt
 		if err := r.patchExternalState(ctx, workload, updated); err != nil {
@@ -144,13 +184,48 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 		return false, "", err
 	}
 	outcome := interpretProvisioningRequest(got)
-	if outcome.condition != "" && outcome.condition != state.ProvisioningCondition {
+	if recordsCondition(outcome.condition, state.ProvisioningCondition) {
 		updated := state.DeepCopy()
 		updated.ProvisioningCondition = outcome.condition
-		if patchErr := r.patchExternalState(ctx, workload, updated); patchErr != nil {
-			klog.ErrorS(patchErr, "failed to record PR condition", "workload", workload.Name)
-		} else {
+		change, written, patchErr := r.patchExternalStateStaged(ctx, workload, updated,
+			func(current, state *v1.WorkloadExternalExecution) (jobutils.ExternalStageChange, bool) {
+				// A pass whose write the cache had not shown yet may have recorded the
+				// outcome already; it is counted once.
+				if current != nil && current.ProvisioningRequest == prName &&
+					current.ProvisioningCondition == outcome.condition {
+					return jobutils.ExternalStageChange{}, false
+				}
+				jobutils.CopyExternalStage(state, current)
+				var change jobutils.ExternalStageChange
+				switch outcome.action {
+				case prAdmit:
+					change, _ = jobutils.AdvanceExternalStage(state, v1.ExternalStageWaitingNode, "",
+						time.Now().UTC(), false)
+				case prWait:
+					jobutils.AdvanceExternalStage(state, v1.ExternalStageProvisioning, outcome.waitReason,
+						time.Now().UTC(), false)
+				}
+				return change, true
+			})
+		switch {
+		case patchErr == nil && !written:
 			state = updated
+		case patchErr == nil:
+			state = updated
+			// The condition is recorded once per change, so each outcome of a request
+			// is counted once.
+			jmmetrics.IncExternalProvisioning(v1.GetClusterId(workload), workload.Spec.Workspace, outcome.result)
+			jobutils.ObserveExternalStageChange(workload, change)
+		case outcome.action == prWait:
+			// A wait is not acted on; the next pass records it, and the workload keeps
+			// showing why it waits.
+			klog.ErrorS(patchErr, "failed to record PR condition", "workload", workload.Name)
+		default:
+			// The outcome is acted on only once it is recorded: a rebuild carries the
+			// condition forward and an admission ends the passes over the request, so an
+			// outcome acted on before its write would never be counted.
+			klog.ErrorS(patchErr, "failed to record PR condition", "workload", workload.Name)
+			return false, "", patchErr
 		}
 	}
 
@@ -168,7 +243,7 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 		updated := state.DeepCopy()
 		updated.ProvisioningAttempt = attempt + 1
 		updated.ProvisioningRequest = ""
-		updated.ProvisioningCondition = outcome.condition
+		updated.ProvisioningCondition = earlierRequestCondition(outcome.condition)
 		if err = r.patchExternalState(ctx, workload, updated); err != nil {
 			return false, "", err
 		}
@@ -180,6 +255,18 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 		}
 		return false, reason, nil
 	}
+}
+
+// earlierRequestSuffix marks a condition carried from a rebuilt request to the next one. A
+// condition read from a request never ends with it.
+const earlierRequestSuffix = " (earlier request)"
+
+// earlierRequestCondition returns condition marked as one of an earlier request.
+func earlierRequestCondition(condition string) string {
+	if condition == "" || strings.HasSuffix(condition, earlierRequestSuffix) {
+		return condition
+	}
+	return condition + earlierRequestSuffix
 }
 
 type prAction int
@@ -195,6 +282,11 @@ type prOutcome struct {
 	action    prAction
 	reason    string
 	condition string
+	// result is the value of the result label of safe_external_provisioning_total, empty
+	// while the request has no outcome.
+	result string
+	// waitReason is the reason of a Provisioned condition that is not True.
+	waitReason string
 }
 
 // interpretProvisioningRequest maps PR conditions to admit / wait / fail / rebuild (R11).
@@ -236,16 +328,20 @@ func interpretProvisioningRequest(pr *unstructured.Unstructured) prOutcome {
 			action:    prFail,
 			reason:    ExternalPRFailedReason + " - " + msg,
 			condition: formatCondition(failed),
+			result:    jmmetrics.ProvisioningFailed,
 		}
 	}
 	if bookingExpired != nil && bookingExpired.Status == metav1.ConditionTrue {
-		return prOutcome{action: prRebuild, condition: formatCondition(bookingExpired)}
+		return prOutcome{action: prRebuild, condition: formatCondition(bookingExpired),
+			result: jmmetrics.ProvisioningBookingExpired}
 	}
 	if capacityRevoked != nil && capacityRevoked.Status == metav1.ConditionTrue {
-		return prOutcome{action: prRebuild, condition: formatCondition(capacityRevoked)}
+		return prOutcome{action: prRebuild, condition: formatCondition(capacityRevoked),
+			result: jmmetrics.ProvisioningCapacityRevoked}
 	}
 	if provisioned != nil && provisioned.Status == metav1.ConditionTrue {
-		return prOutcome{action: prAdmit, condition: formatCondition(provisioned)}
+		return prOutcome{action: prAdmit, condition: formatCondition(provisioned),
+			result: jmmetrics.ProvisioningProvisioned}
 	}
 	if provisioned != nil {
 		detail := conditionDetail(provisioned)
@@ -256,7 +352,8 @@ func interpretProvisioningRequest(pr *unstructured.Unstructured) prOutcome {
 		if detail != "" {
 			reason = reason + " - " + detail
 		}
-		return prOutcome{action: prWait, reason: reason, condition: formatCondition(provisioned)}
+		return prOutcome{action: prWait, reason: reason, condition: formatCondition(provisioned),
+			waitReason: strings.TrimSpace(provisioned.Reason)}
 	}
 	if unknown != nil {
 		detail := conditionDetail(unknown)
@@ -266,7 +363,20 @@ func interpretProvisioningRequest(pr *unstructured.Unstructured) prOutcome {
 		}
 		return prOutcome{action: prWait, reason: reason, condition: formatCondition(unknown)}
 	}
-	return prOutcome{action: prWait, reason: ExternalWaitingPRAcceptReason, condition: "pending"}
+	return prOutcome{action: prWait, reason: ExternalWaitingPRAcceptReason, condition: prPendingCondition}
+}
+
+// prPendingCondition is the condition recorded for a request that reports none yet.
+const prPendingCondition = "pending"
+
+// recordsCondition says whether condition, read from the current request, is to be
+// recorded over recorded: it differs, and it is not the pending read of a request that
+// would replace the outcome carried from a rebuilt one before reporting anything.
+func recordsCondition(condition, recorded string) bool {
+	if condition == "" || condition == recorded {
+		return false
+	}
+	return condition != prPendingCondition || !strings.HasSuffix(recorded, earlierRequestSuffix)
 }
 
 // conditionDetail joins reason and message for UI, omitting empty parts.

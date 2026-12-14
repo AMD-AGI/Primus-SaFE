@@ -102,19 +102,33 @@ func TestUserQuotaCountsOlderPendingWork(t *testing.T) {
 	}
 	older := qosWorkload("older", "alice", "8")
 	older.CreationTimestamp = metav1.NewTime(base)
+	older.Spec.Priority = common.MedPriorityInt
 	newer := qosWorkload("newer", "alice", "8")
 	newer.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
-	newer.Spec.Priority = 100
+	newer.Spec.Priority = common.MedPriorityInt
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, newer).Build()
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 
 	reason := r.userQuotaHold(ctx, newer, nil)
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
-		t.Fatalf("an older pending workload must count, reason %q", reason)
+		t.Fatalf("an older pending workload of the same priority must count, reason %q", reason)
 	}
 	if reason := r.userQuotaHold(ctx, older, nil); reason != "" {
-		t.Fatalf("a newer pending workload must not block the older one, reason %q", reason)
+		t.Fatalf("a newer pending workload of the same priority must not block the older one, reason %q", reason)
+	}
+
+	high := qosWorkload("high", "alice", "8")
+	high.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
+	high.Spec.Priority = common.HighPriorityInt
+	cl = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, high).Build()
+	r = &SchedulerReconciler{Client: cl}
+	if reason := r.userQuotaHold(ctx, high, nil); reason != "" {
+		t.Fatalf("a later higher priority must take the quota ahead of an earlier lower one, reason %q", reason)
+	}
+	reason = r.userQuotaHold(ctx, older, nil)
+	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+		t.Fatalf("an earlier lower priority waits behind a later higher one, reason %q", reason)
 	}
 }
 
@@ -213,6 +227,107 @@ func TestUserQuotaCountsScheduledWorkRegardlessOfOrder(t *testing.T) {
 	reason := r.userQuotaHold(context.Background(), older, nil)
 	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
 		t.Fatalf("a running workload counts even when it is newer, reason %q", reason)
+	}
+}
+
+// book gives a workload a ProvisioningRequest booking.
+func book(w *v1.Workload) *v1.Workload {
+	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{
+		PlacementMode:       v1.ExternalPlacementKubeScheduler,
+		ProvisioningRequest: w.Name + "-pr",
+	}
+	return w
+}
+
+func TestUserQuotaCountsBookedWorkRegardlessOfOrder(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	older := qosWorkload("older", "alice", "8")
+	older.CreationTimestamp = metav1.NewTime(base)
+	booked := book(qosWorkload("booked", "alice", "8"))
+	booked.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
+	booked.Spec.Priority = 100
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, booked).Build()
+	r := &SchedulerReconciler{Client: cl}
+
+	reason := r.userQuotaHold(context.Background(), older, nil)
+	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+		t.Fatalf("a newer queued workload that holds a booking counts, reason %q", reason)
+	}
+	if reason := r.userQuotaHold(context.Background(), booked, nil); reason != "" {
+		t.Fatalf("a booked workload is not held by older queued work without a booking, reason %q", reason)
+	}
+}
+
+func TestUserQuotaAdmitsTheEarlierOfTwoBookedWorkloads(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	a := book(qosWorkload("a", "alice", "8"))
+	a.CreationTimestamp = metav1.NewTime(base)
+	b := book(qosWorkload("b", "alice", "8"))
+	b.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, a, b).Build()
+	r := &SchedulerReconciler{Client: cl}
+	ctx := context.Background()
+
+	if reason := r.userQuotaHold(ctx, a, nil); reason != "" {
+		t.Fatalf("the earlier booked workload starts, reason %q", reason)
+	}
+	reason := r.userQuotaHold(ctx, b, nil)
+	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+		t.Fatalf("the later booked workload waits, reason %q", reason)
+	}
+}
+
+func TestUserQuotaCountsWorkRebuildingItsBooking(t *testing.T) {
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	rebuilding := book(qosWorkload("rebuilding", "alice", "8"))
+	rebuilding.Status.ExternalExecution.ProvisioningRequest = ""
+	rebuilding.Status.ExternalExecution.ProvisioningAttempt = 2
+	rebuilding.CreationTimestamp = metav1.NewTime(time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC))
+	next := qosWorkload("next", "alice", "8")
+	next.CreationTimestamp = metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, rebuilding, next).Build()
+	r := &SchedulerReconciler{Client: cl}
+
+	reason := r.userQuotaHold(context.Background(), next, nil)
+	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+		t.Fatalf("a workload rebuilding its booking still holds it, reason %q", reason)
+	}
+}
+
+func TestUserQuotaCountsEndedWorkUntilItsBookingIsReleased(t *testing.T) {
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	ended := book(qosWorkload("ended", "alice", "8"))
+	ended.Annotations = map[string]string{v1.WorkloadScheduledAnnotation: "true"}
+	ended.Status.Phase = v1.WorkloadSucceeded
+	next := qosWorkload("next", "alice", "8")
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, ended, next).Build()
+	r := &SchedulerReconciler{Client: cl}
+	ctx := context.Background()
+
+	reason := r.userQuotaHold(ctx, next, nil)
+	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+		t.Fatalf("an ended workload counts while its booking is held, reason %q", reason)
+	}
+	ended.Status.ExternalExecution.ProvisioningRequest = ""
+	if err := cl.Update(ctx, ended); err != nil {
+		t.Fatal(err)
+	}
+	if reason := r.userQuotaHold(ctx, next, nil); reason != "" {
+		t.Fatalf("an ended workload leaves the quota once its booking is released, reason %q", reason)
 	}
 }
 
@@ -416,5 +531,31 @@ func TestTeamQuotaSkipsQueuedWorkAboveItsOwnersCeiling(t *testing.T) {
 
 	if reason := r.userQuotaHold(context.Background(), mine, nil); reason != "" {
 		t.Fatalf("a queued request above its owner's own ceiling can never start and must not count, reason %q", reason)
+	}
+}
+
+func TestUserQuotaDependentDoesNotHoldQuotaAheadOfItsDependency(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	qos := &v1.Qos{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
+	}
+	dependency := qosWorkload("a", "alice", "8")
+	dependency.CreationTimestamp = metav1.NewTime(base)
+	dependency.Spec.Priority = common.LowPriorityInt
+	dependent := qosWorkload("b", "alice", "8")
+	dependent.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
+	dependent.Spec.Priority = common.HighPriorityInt
+	dependent.Spec.Dependencies = []string{"a"}
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, dependency, dependent).Build()
+	r := &SchedulerReconciler{Client: cl}
+	ctx := context.Background()
+
+	if reason := r.userQuotaHold(ctx, dependency, nil); reason != "" {
+		t.Fatalf("a dependent that waits for its dependency must not hold quota ahead of it, reason %q", reason)
+	}
+	reason := r.userQuotaHold(ctx, dependent, nil)
+	if !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
+		t.Fatalf("the dependent waits behind its dependency, reason %q", reason)
 	}
 }

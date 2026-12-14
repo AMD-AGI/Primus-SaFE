@@ -276,34 +276,53 @@ func Format(key string, quantity resource.Quantity) string {
 
 // GetAvailableResource calculates available resources after reserves.
 func GetAvailableResource(resources corev1.ResourceList) corev1.ResourceList {
+	return availableAfterReserve(resources, true)
+}
+
+// GetFlavorCapacity returns the resources one node of a flavor can give a pod.
+// An external flavor is the NodeClass capacity the site already published, so the
+// CPU and memory reserve stays in that capacity. The ephemeral-storage reserve still applies.
+func GetFlavorCapacity(resources corev1.ResourceList, external bool) corev1.ResourceList {
+	return availableAfterReserve(resources, !external)
+}
+
+// availableAfterReserve subtracts configured reserves.
+// nodeReserve includes the CPU and memory reserve.
+func availableAfterReserve(resources corev1.ResourceList, nodeReserve bool) corev1.ResourceList {
 	if len(resources) == 0 {
 		return resources
 	}
-	if floatutil.FloatEqual(commonconfig.GetMemoryReservePercent(), 0) &&
-		floatutil.FloatEqual(commonconfig.GetCpuReservePercent(), 0) &&
-		floatutil.FloatEqual(commonconfig.GetEphemeralStoreReservePercent(), 0) {
+	memPercent := 0.0
+	cpuPercent := 0.0
+	if nodeReserve {
+		memPercent = commonconfig.GetMemoryReservePercent()
+		cpuPercent = commonconfig.GetCpuReservePercent()
+	}
+	storePercent := commonconfig.GetEphemeralStoreReservePercent()
+	if floatutil.FloatEqual(memPercent, 0) &&
+		floatutil.FloatEqual(cpuPercent, 0) &&
+		floatutil.FloatEqual(storePercent, 0) {
 		return resources
 	}
 	result := resources.DeepCopy()
-	if !floatutil.FloatEqual(commonconfig.GetMemoryReservePercent(), 0) {
+	if !floatutil.FloatEqual(memPercent, 0) {
 		memQuantity, ok := result[corev1.ResourceMemory]
 		if ok {
-			reserveQuantity := int64(math.Ceil(float64(memQuantity.Value()) * commonconfig.GetMemoryReservePercent()))
+			reserveQuantity := int64(math.Ceil(float64(memQuantity.Value()) * memPercent))
 			result[corev1.ResourceMemory] = *resource.NewQuantity(memQuantity.Value()-reserveQuantity, resource.BinarySI)
 		}
 	}
-	if !floatutil.FloatEqual(commonconfig.GetCpuReservePercent(), 0) {
+	if !floatutil.FloatEqual(cpuPercent, 0) {
 		cpuQuantity, ok := result[corev1.ResourceCPU]
 		if ok {
-			reserveQuantity := int64(math.Ceil(float64(cpuQuantity.Value()) * commonconfig.GetCpuReservePercent()))
+			reserveQuantity := int64(math.Ceil(float64(cpuQuantity.Value()) * cpuPercent))
 			result[corev1.ResourceCPU] = *resource.NewQuantity(cpuQuantity.Value()-reserveQuantity, resource.DecimalSI)
 		}
 	}
-	if !floatutil.FloatEqual(commonconfig.GetEphemeralStoreReservePercent(), 0) {
+	if !floatutil.FloatEqual(storePercent, 0) {
 		storeQuantity, ok := result[corev1.ResourceEphemeralStorage]
 		if ok {
-			reserveQuantity := int64(math.Ceil(float64(storeQuantity.Value()) *
-				commonconfig.GetEphemeralStoreReservePercent()))
+			reserveQuantity := int64(math.Ceil(float64(storeQuantity.Value()) * storePercent))
 			result[corev1.ResourceEphemeralStorage] = *resource.NewQuantity(
 				storeQuantity.Value()-reserveQuantity, resource.BinarySI)
 		}

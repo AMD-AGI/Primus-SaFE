@@ -545,6 +545,21 @@ spec:
                     items:
                       type: string
                     type: array
+                  stage:
+                    description: |-
+                      Stage is the stage of the workload on the kube-scheduler path (ExternalStage*). Empty
+                      when no stage has been recorded, as on objects written before the field existed.
+                    type: string
+                  stageReason:
+                    description: |-
+                      StageReason is the waiting reason last read for Stage: the reason of the pod's
+                      NodeProvisioning condition while a pod waits for a node, or of the ProvisioningRequest's
+                      Provisioned condition while it is not provisioned. Empty when none was read.
+                    type: string
+                  stageSince:
+                    description: StageSince is when the workload entered Stage.
+                    format: date-time
+                    type: string
                 type: object
               message:
                 description: Scheduling explanations for Pending workloads and diagnostics

@@ -12,6 +12,10 @@ type PolicySpecApplyConfiguration struct {
 	// The workload kinds the rules apply to, e.g. PyTorchJob, Sandbox. Empty means every kind.
 	WorkloadKinds []string                       `json:"workloadKinds,omitempty"`
 	Rules         *PolicyRulesApplyConfiguration `json:"rules,omitempty"`
+	// Set on a tier.
+	Tier *PolicyTierApplyConfiguration `json:"tier,omitempty"`
+	// Set on a privilege.
+	Privilege *PolicyPrivilegeApplyConfiguration `json:"privilege,omitempty"`
 }
 
 // PolicySpecApplyConfiguration constructs a declarative configuration of the PolicySpec type for use with
@@ -35,5 +39,21 @@ func (b *PolicySpecApplyConfiguration) WithWorkloadKinds(values ...string) *Poli
 // If called multiple times, the Rules field is set to the value of the last call.
 func (b *PolicySpecApplyConfiguration) WithRules(value *PolicyRulesApplyConfiguration) *PolicySpecApplyConfiguration {
 	b.Rules = value
+	return b
+}
+
+// WithTier sets the Tier field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Tier field is set to the value of the last call.
+func (b *PolicySpecApplyConfiguration) WithTier(value *PolicyTierApplyConfiguration) *PolicySpecApplyConfiguration {
+	b.Tier = value
+	return b
+}
+
+// WithPrivilege sets the Privilege field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Privilege field is set to the value of the last call.
+func (b *PolicySpecApplyConfiguration) WithPrivilege(value *PolicyPrivilegeApplyConfiguration) *PolicySpecApplyConfiguration {
+	b.Privilege = value
 	return b
 }

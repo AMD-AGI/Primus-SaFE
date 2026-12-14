@@ -37,6 +37,9 @@ func TestLoadConfigKeepsDefaultsForUnsetFields(t *testing.T) {
 	if cfg.Database.Host != "db" || cfg.Database.Port != 5432 || cfg.Database.SSLMode != "require" {
 		t.Errorf("database = %+v", cfg.Database)
 	}
+	if !cfg.Pods.Enabled {
+		t.Error("the pod watch is off by default")
+	}
 }
 
 func TestLoadConfigOverridesDefaults(t *testing.T) {
@@ -51,9 +54,14 @@ retention:
 database:
   port: 6432
   sslmode: disable
+pods:
+  enabled: false
 `))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.Pods.Enabled {
+		t.Error("pods.enabled: false is ignored")
 	}
 	if len(cfg.Namespaces) != 2 || cfg.Server.Port != 9000 || cfg.Buffer.MaxSize != 50 || cfg.Buffer.FlushInterval != 3 {
 		t.Errorf("config = %+v", cfg)

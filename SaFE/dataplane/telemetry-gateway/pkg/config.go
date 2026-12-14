@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"k8s.io/klog/v2"
 
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/cache"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/logstore"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/metrics"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/pods"
 )
 
 var Version = "dev"
@@ -28,6 +30,7 @@ type Config struct {
 	Logs     LogsConfig     `yaml:"logs"`
 	Events   EventsConfig   `yaml:"events"`
 	Cache    CacheConfig    `yaml:"cache"`
+	Pods     PodsConfig     `yaml:"pods"`
 	Devices  DevicesConfig  `yaml:"devices"`
 	Topology TopologyConfig `yaml:"topology"`
 }
@@ -192,14 +195,39 @@ type EventsConfig struct {
 }
 
 type CacheConfig struct {
+	// ReconcileInterval is how often the whole index is reread from the
+	// database, which catches whatever an event missed. Pod events and device
+	// reports update it in between. Unset, it is 5m with the Pod informer on and
+	// 20s without; with it on, the index is also reread every 20s until it syncs.
+	ReconcileInterval time.Duration `yaml:"reconcile_interval"`
+	// RefreshInterval is the name ReconcileInterval had, still read when that is unset.
 	RefreshInterval time.Duration `yaml:"refresh_interval"`
+	// PollInterval is how often what no event reports is reread: the Autopilot
+	// bindings and the Slurm/Spur jobs. Zero leaves them to device reports and
+	// the reconcile.
+	PollInterval time.Duration `yaml:"poll_interval"`
 	// BindingQueryURL turns on Autopilot GPU-to-pod bindings: an instant-query
-	// endpoint queried once per refresh (see cache.BindingConfig). Empty leaves
-	// them off; the other binding fields default when empty.
+	// endpoint queried once per poll and reconcile (see cache.BindingConfig).
+	// Empty leaves them off; the other binding fields default when empty.
 	BindingQueryURL string              `yaml:"binding_query_url"`
 	BindingMetric   string              `yaml:"binding_metric"`
 	BindingMaxStale time.Duration       `yaml:"binding_max_stale"`
 	BindingLabels   cache.BindingLabels `yaml:"binding_labels"`
+}
+
+// reconcileInterval is ReconcileInterval, or what it is when unset, with the Pod informer on or not.
+func (c CacheConfig) reconcileInterval(podEvents bool) time.Duration {
+	switch {
+	case c.ReconcileInterval > 0:
+		return c.ReconcileInterval
+	case c.RefreshInterval > 0:
+		klog.Warningf("cache.refresh_interval is deprecated; set cache.reconcile_interval instead")
+		return c.RefreshInterval
+	case podEvents:
+		return cache.DefaultReconcileInterval
+	default:
+		return cache.RefreshInterval
+	}
 }
 
 func (c CacheConfig) bindingConfig() cache.BindingConfig {
@@ -209,6 +237,25 @@ func (c CacheConfig) bindingConfig() cache.BindingConfig {
 		MaxStale: c.BindingMaxStale,
 		Labels:   c.BindingLabels,
 	}
+}
+
+// PodsConfig controls the Pod informer, which records the Pods SaFE dispatches
+// (those with primus-safe.workload.id) as their workload, instances and links,
+// and indexes them for attribution as their events arrive. It runs in the
+// cluster and needs list and watch on pods and get on their owners' kinds.
+type PodsConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// GPUResource is the resource a Pod's GPUs are counted from.
+	GPUResource string `yaml:"gpu_resource"`
+	Workers     int    `yaml:"workers"`
+	// ReconcileInterval is how often every Pod is checked again, and recorded
+	// when it changed or its last write fell short, and the instances of Pods
+	// that are gone are closed.
+	ReconcileInterval time.Duration `yaml:"reconcile_interval"`
+}
+
+func (p PodsConfig) options() pods.Options {
+	return pods.Options{GPUResource: p.GPUResource, Workers: p.Workers, ReconcileInterval: p.ReconcileInterval}
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -259,7 +306,11 @@ func DefaultConfig() *Config {
 			Enabled: true,
 		},
 		Cache: CacheConfig{
-			RefreshInterval: 20 * time.Second,
+			PollInterval: cache.DefaultPollInterval,
+		},
+		Pods: PodsConfig{
+			GPUResource:       pods.DefaultGPUResource,
+			ReconcileInterval: pods.DefaultReconcileInterval,
 		},
 		Devices: DevicesConfig{
 			Enabled: true,

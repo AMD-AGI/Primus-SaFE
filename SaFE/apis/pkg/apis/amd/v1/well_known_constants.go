@@ -288,6 +288,22 @@ const (
 	// ExternalPlacementKubeScheduler places via kube-scheduler and ProvisioningRequest.
 	ExternalPlacementKubeScheduler = "kube-scheduler"
 
+	// Stages of a workload on the kube-scheduler external path, in the order a dispatch
+	// generation passes them (see ExternalStageRank).
+	// ExternalStageQueued: waiting in the SaFE queue before dispatch.
+	ExternalStageQueued = "queued"
+	// ExternalStageProvisioning: a gang's ProvisioningRequest is not provisioned yet.
+	ExternalStageProvisioning = "provisioning"
+	// ExternalStageWaitingNode: dispatched, a pod has no node. The waiting reason, as
+	// NodeBootstrapping once a node is coming up, is recorded with the stage.
+	ExternalStageWaitingNode = "waiting_node"
+	// ExternalStageStarting: every pod has a node, not all of them run.
+	ExternalStageStarting = "starting"
+	// ExternalStageRunning: every pod runs.
+	ExternalStageRunning = "running"
+	// ExternalStageReleasing: the workload has ended or is being deleted and pods remain.
+	ExternalStageReleasing = "releasing"
+
 	// ProvisioningRequestClassName is the upstream class for atomic gang scale-up.
 	ProvisioningRequestClassName = "best-effort-atomic-scale-up.autoscaling.x-k8s.io"
 	// ConsumeProvisioningRequestAnnotation marks a Pod as consuming a ProvisioningRequest.
@@ -310,8 +326,15 @@ const (
 	WorkloadScheduledAnnotation  = WorkloadPrefix + "scheduled"
 	// WorkloadStopReasonAnnotation records why SaFE stopped the workload: low_utilization, timeout,
 	// owner_cascade or manual. It is written before the workload is stopped and read when the pods
-	// of the workload are removed.
+	// of the workload are removed. The sandbox control plane writes manual before an E2B kill deletes
+	// the Workload.
 	WorkloadStopReasonAnnotation = WorkloadPrefix + "stop-reason"
+	// WorkloadStoppedByAnnotation is the id of the user who stopped the workload: the name of the User,
+	// which, unlike the display name, is unique and does not change. It is written together with the
+	// manual stop reason and read when the pods of the workload are removed: by the apiserver for a
+	// stop through its API, and by the workload webhook, as the sandbox's user, when the sandbox control
+	// plane records a manual stop before it deletes the Workload (an E2B kill).
+	WorkloadStoppedByAnnotation = WorkloadPrefix + "stopped-by"
 	// "true" keeps the workload out of its workspace's low GPU utilization policy.
 	WorkloadLowUtilExemptAnnotation = "primus-safe.amd.com/low-util-exempt"
 	// RFC3339 time the workload was first found idle under the low GPU utilization policy.
@@ -447,6 +470,9 @@ const (
 	AddonDefaultSkipClustersAnnotation = AddonPrefix + "default.skip-clusters"
 	// Marks an Addon whose chart was already installed in an adopted cluster by another release.
 	AddonPreinstalledAnnotation = AddonPrefix + "preinstalled"
+	// Set to "true" on an Addon before deleting it to leave its helm release installed, so that another Addon, such
+	// as one of an AddonSuite, can take the release over.
+	AddonKeepReleaseAnnotation = AddonPrefix + "keep-release"
 	// Set on the AddonTemplates and Addons an AddonSuite generates: the suite and the service they belong to.
 	AddonSuiteLabel   = AddonPrefix + "suite"
 	AddonServiceLabel = AddonPrefix + "service"

@@ -1,0 +1,8 @@
+# A store: a StatefulSet with a claim from its volumeClaimTemplates, and a claim of the chart's own that helm keeps
+# on uninstall, like the CRs of the data-plane stores. Both carry app.kubernetes.io/instance, which is how the suite
+# finds the claims to delete when it is asked to purge the data.
+apiVersion: v2
+name: store
+description: AddonSuite e2e store with persistent volume claims
+type: application
+version: 0.0.0

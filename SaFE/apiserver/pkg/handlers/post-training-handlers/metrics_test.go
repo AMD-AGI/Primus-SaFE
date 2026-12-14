@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -116,12 +117,21 @@ func TestStopWorkload(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1.AddToScheme(scheme))
 	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "pt-x"}, Status: v1.WorkloadStatus{Phase: v1.WorkloadRunning}}
-	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(w).WithStatusSubresource(w).Build()
+	var reason, by string
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(w).WithStatusSubresource(w).
+		WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, cl ctrlclient.WithWatch,
+			obj ctrlclient.Object, opts ...ctrlclient.DeleteOption) error {
+			reason = v1.GetAnnotation(obj, v1.WorkloadStopReasonAnnotation)
+			by = v1.GetAnnotation(obj, v1.WorkloadStoppedByAnnotation)
+			return cl.Delete(ctx, obj, opts...)
+		}}).Build()
 	h := NewHandler(cli, nil)
-	require.NoError(t, h.stopWorkload(context.Background(), "pt-x", "stopped by alice"))
+	require.NoError(t, h.stopWorkload(context.Background(), "pt-x", "alice", "stopped by alice"))
 	err := cli.Get(context.Background(), ctrlclient.ObjectKey{Name: "pt-x"}, &v1.Workload{})
 	require.Error(t, err, "the workload is deleted")
-	require.NoError(t, h.stopWorkload(context.Background(), "missing", "x"), "a missing workload is fine")
+	require.Equal(t, "manual", reason)
+	require.Equal(t, "alice", by)
+	require.NoError(t, h.stopWorkload(context.Background(), "missing", "alice", "x"), "a missing workload is fine")
 }
 
 // runChildren returns the training workload of run pt-x in phase.

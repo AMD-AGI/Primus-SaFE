@@ -103,10 +103,16 @@ func (m *WorkloadMutator) Handle(ctx context.Context, req admission.Request) adm
 	switch req.Operation {
 	case admissionv1.Create:
 		err = m.mutateOnCreation(ctx, workload)
+		if err == nil && isSandboxCreator(req) {
+			mutateSandboxStop(nil, workload)
+		}
 	case admissionv1.Update:
 		oldObj := &v1.Workload{}
 		if m.decoder.DecodeRaw(req.OldObject, oldObj) == nil {
 			err = m.mutateOnUpdate(ctx, oldObj, workload)
+			if err == nil && isSandboxCreator(req) {
+				mutateSandboxStop(oldObj, workload)
+			}
 		}
 	}
 	if err != nil {
@@ -1247,7 +1253,7 @@ func (v *WorkloadValidator) validateScaleQuota(ctx context.Context, newWorkload,
 	defer v.scaleMu.Unlock()
 	userID := v1.GetUserId(newWorkload)
 	workspaceID := commonqos.WorkspaceID(newWorkload)
-	limits, teams, err := commonqos.Ceilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(newWorkload)))
+	limits, teams, err := commonpolicy.Ceilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(newWorkload)))
 	if err != nil {
 		return err
 	}
@@ -1283,7 +1289,9 @@ type scaleReservation struct {
 }
 
 // scaleUsage sums the work of the users in the workspace, plus queued work admitted
-// ahead of candidate. A reserved new size stands in until the cache shows it.
+// ahead of candidate and work holding a ProvisioningRequest booking. When candidate is waiting
+// with a booking too, queued booked work counts only when it is admitted ahead. A reserved new size
+// stands in until the cache shows it.
 // skip is compared separately. Caller holds scaleMu.
 func (v *WorkloadValidator) scaleUsage(ctx context.Context, users []string, workspaceID, skip string, candidate *v1.Workload) (corev1.ResourceList, error) {
 	used := corev1.ResourceList{}
@@ -1323,12 +1331,16 @@ func (v *WorkloadValidator) scaleUsage(ctx context.Context, users []string, work
 			covered[name] = true
 		}
 	}
+	// An admitted gang keeps its request name until it ends, so only a waiting one goes by order.
+	candidateBooked := commonworkload.HoldsExternalBooking(candidate) && !v1.IsWorkloadScheduled(candidate)
 	for i := range held.Items {
 		item := &held.Items[i]
-		if item.Name == skip || covered[item.Name] || item.IsEnd() || !members[v1.GetUserId(item)] {
+		booked := commonworkload.HoldsExternalBooking(item)
+		if item.Name == skip || covered[item.Name] || (item.IsEnd() && !booked) || !members[v1.GetUserId(item)] {
 			continue
 		}
-		if !v1.IsWorkloadScheduled(item) && !commonqos.AdmissionBefore(item, candidate) {
+		if !item.IsEnd() && !v1.IsWorkloadScheduled(item) && (candidateBooked || !booked) &&
+			!commonqos.AdmissionBefore(item, candidate) {
 			continue
 		}
 		part, err := commonworkload.GetTotalResourceList(item)
@@ -1480,6 +1492,38 @@ func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1
 	if err := v.validateCreateQuota(ctx, workload); err != nil {
 		return err
 	}
+	if err := v.validateWorkloadNodes(ctx, workload); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateWorkloadNodes rejects a workload whose pods, packed onto nodes of its node flavor,
+// take more nodes than the workloadMaxNodes rule of its workspace allows.
+func (v *WorkloadValidator) validateWorkloadNodes(ctx context.Context, workload *v1.Workload) error {
+	e, err := commonpolicy.Load(ctx, v.Client, commonqos.WorkspaceID(workload))
+	if err != nil {
+		return err
+	}
+	limit, bound := e.WorkloadMaxNodes(v1.GetUserId(workload), nil, workload.SpecKind())
+	if bound == nil {
+		return nil
+	}
+	flavorID := v1.GetNodeFlavorId(workload)
+	nf, err := getNodeFlavor(ctx, v.Client, flavorID)
+	if nf == nil {
+		return err
+	}
+	node := v.nodeCapacity(ctx, workload, nf)
+	count, err := commonworkload.NodeCount(workload, node, limit)
+	if err != nil {
+		return err
+	}
+	if count > limit {
+		return commonerrors.NewBadRequest(fmt.Sprintf(
+			"the workload needs more than %d nodes of node flavor %s; Policy %s allows at most %d nodes per workload",
+			limit, flavorID, bound.Name(), limit))
+	}
 	return nil
 }
 
@@ -1500,7 +1544,7 @@ func (v *WorkloadValidator) validateCreateQuota(ctx context.Context, workload *v
 	if userID == "" || workspaceID == "" {
 		return nil
 	}
-	limits, teams, err := commonqos.OwnCeilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonpolicy.OwnCeilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return err
 	}
@@ -1528,6 +1572,13 @@ func (v *WorkloadValidator) validateOnUpdate(ctx context.Context, newWorkload, o
 	}
 	if err := v.validateCommon(ctx, newWorkload, oldWorkload); err != nil {
 		return err
+	}
+	// Before the scale quota check, which keeps the size it allows.
+	if !reflect.DeepEqual(newWorkload.Spec.Resources, oldWorkload.Spec.Resources) ||
+		v1.IsRequireNodeSpread(newWorkload) != v1.IsRequireNodeSpread(oldWorkload) {
+		if err := v.validateWorkloadNodes(ctx, newWorkload); err != nil {
+			return err
+		}
 	}
 	if err := v.validateScaleQuota(ctx, newWorkload, oldWorkload, dryRun); err != nil {
 		return err
@@ -2500,18 +2551,39 @@ func (v *WorkloadValidator) validateResourceEnough(ctx context.Context, workload
 	if nf == nil {
 		return err
 	}
+	external := v.externalWorkspace(ctx, workload)
 	for _, res := range workload.Spec.Resources {
-		if err = validateResourceEnough(nf, &res); err != nil {
+		if err = validateFlavorResource(nf, &res, external); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// externalWorkspace reports whether the workload's workspace draws capacity from an external pool.
+func (v *WorkloadValidator) externalWorkspace(ctx context.Context, workload *v1.Workload) bool {
+	ws, err := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
+	if err != nil || ws == nil {
+		return false
+	}
+	return v1.IsExternalWorkspace(ws)
+}
+
+// nodeCapacity returns the resources one node of the flavor can give this workload.
+func (v *WorkloadValidator) nodeCapacity(ctx context.Context, workload *v1.Workload, nf *v1.NodeFlavor) corev1.ResourceList {
+	return quantity.GetFlavorCapacity(nf.ToResourceList(commonconfig.GetRdmaName()), v.externalWorkspace(ctx, workload))
+}
+
 // validateResourceEnough checks if requested resources exceed per-node limits and configured thresholds.
 func validateResourceEnough(nf *v1.NodeFlavor, res *v1.WorkloadResource) error {
+	return validateFlavorResource(nf, res, false)
+}
+
+// validateFlavorResource checks one pod request against the node flavor.
+// external leaves the CPU and memory reserve in the flavor capacity.
+func validateFlavorResource(nf *v1.NodeFlavor, res *v1.WorkloadResource, external bool) error {
 	nodeResources := nf.ToResourceList(commonconfig.GetRdmaName())
-	availNodeResourceList := quantity.GetAvailableResource(nodeResources)
+	availNodeResourceList := quantity.GetFlavorCapacity(nodeResources, external)
 
 	// Validate if the request resource requests exceed the per-node resource limits
 	podResourceList, err := commonworkload.GetPodResourceList(res)

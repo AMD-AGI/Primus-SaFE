@@ -62,6 +62,9 @@ func (v *AddonSuiteValidator) Handle(ctx context.Context, req admission.Request)
 		if err := v.decoder.DecodeRaw(req.OldObject, old); err != nil {
 			return handleError(v1.AddonSuiteKind, err)
 		}
+		if err := checkServiceNamespaces(&old.Spec, &suite.Spec); err != nil {
+			return handleError(v1.AddonSuiteKind, commonerrors.NewBadRequest(err.Error()))
+		}
 		if equality.Semantic.DeepEqual(old.Spec, suite.Spec) {
 			return admission.Allowed("")
 		}
@@ -88,6 +91,24 @@ func validateAddonSuite(suite *v1.AddonSuite) error {
 	for entry := range purge {
 		if _, service, _ := strings.Cut(entry, "/"); suite.Spec.Service(service) == nil {
 			return fmt.Errorf("%s: %s is not a service of the suite", v1.AddonSuitePurgeDataAnnotation, service)
+		}
+	}
+	return nil
+}
+
+// checkServiceNamespaces rejects an update that moves a service to another namespace: its installed releases would
+// stay where they are while the suite looked for them in the new one. A CEL transition rule on the service would say
+// the same, but its estimated cost over the list of services is beyond the apiserver's budget.
+func checkServiceNamespaces(old, updated *v1.AddonSuiteSpec) error {
+	for i := range updated.Services {
+		s := &updated.Services[i]
+		before := old.Service(s.Name)
+		if before == nil {
+			continue
+		}
+		if was, is := old.ServiceNamespace(before), updated.ServiceNamespace(s); was != is {
+			return fmt.Errorf("service %s is installed in namespace %s and cannot move to %s; uninstall it and install it again to move it",
+				s.Name, was, is)
 		}
 	}
 	return nil
@@ -128,20 +149,29 @@ func (v *AddonSuiteValidator) checkGeneratedNames(ctx context.Context, suite *v1
 				continue
 			}
 			name := v1.SuiteAddonName(cluster, suite.Name, s.Name)
-			if taken, err := v.takenBy(ctx, &v1.Addon{}, name, suite.Name); err != nil {
+			addon := &v1.Addon{}
+			if taken, err := v.takenBy(ctx, addon, name, suite.Name); err != nil {
 				return nil, err
 			} else if taken != "" {
 				return nil, commonerrors.NewBadRequest(fmt.Sprintf("service %s on cluster %s would generate Addon %s, %s", s.Name, cluster, name, taken))
 			}
+			// The old spec may no longer name a service that was removed and added back, but its Addon can still
+			// run the release in the old namespace. One being deleted is waited for.
+			if h := addon.Spec.AddonSource.HelmRepository; addon.Name == name && addon.DeletionTimestamp.IsZero() && h != nil &&
+				h.Namespace != "" && h.Namespace != suite.Spec.ServiceNamespace(s) {
+				return nil, commonerrors.NewBadRequest(fmt.Sprintf(
+					"service %s on cluster %s is installed in namespace %s by Addon %s and cannot move to %s; remove the service and add it again once the Addon is gone",
+					s.Name, cluster, h.Namespace, name, suite.Spec.ServiceNamespace(s)))
+			}
 		}
 	}
-	if err := v.checkReleases(ctx, suite, clusters); err != nil {
+	warnings, err := v.checkReleases(ctx, suite, clusters)
+	if err != nil {
 		return nil, err
 	}
 	if matched == nil {
-		return nil, nil
+		return warnings, nil
 	}
-	var warnings []string
 	for i := range suite.Spec.ClusterOverrides {
 		if c := suite.Spec.ClusterOverrides[i].Cluster; !matched[c] {
 			warnings = append(warnings, fmt.Sprintf("clusterOverrides: cluster %s is not matched by the selector now", c))
@@ -159,18 +189,26 @@ func (v *AddonSuiteValidator) checkGeneratedNames(ctx context.Context, suite *v1
 
 // checkReleases rejects a suite that would drive a helm release (<namespace>/<service> on a cluster) that is
 // already driven by an Addon the suite does not own, or that another suite selects: two Addons on one release
-// upgrade it back and forth, and uninstalling either removes the release and its data under the other.
-func (v *AddonSuiteValidator) checkReleases(ctx context.Context, suite *v1.AddonSuite, clusters []string) error {
+// upgrade it back and forth, and uninstalling either removes the release and its data under the other. An Addon
+// annotated with primus-safe.addon.keep-release is handing its release over and does not count; the service waits
+// for it, and a warning says so.
+func (v *AddonSuiteValidator) checkReleases(ctx context.Context, suite *v1.AddonSuite, clusters []string) ([]string, error) {
 	held := map[string]string{}
+	handing := map[string]string{}
 	addons := &v1.AddonList{}
 	if err := v.List(ctx, addons); err != nil {
-		return err
+		return nil, err
 	}
 	for i := range addons.Items {
 		addon := &addons.Items[i]
 		owner := v1.GetLabel(addon, v1.AddonSuiteLabel)
 		release := commonutils.AddonRelease(addon)
 		if owner == suite.Name || release == "" {
+			continue
+		}
+		// An Addon handing its release over is about to go; the controller waits for it before installing.
+		if v1.GetAnnotation(addon, v1.AddonKeepReleaseAnnotation) == v1.TrueStr {
+			handing[release] = addon.Name
 			continue
 		}
 		held[release] = "Addon " + addon.Name
@@ -180,7 +218,7 @@ func (v *AddonSuiteValidator) checkReleases(ctx context.Context, suite *v1.Addon
 	}
 	suites := &v1.AddonSuiteList{}
 	if err := v.List(ctx, suites); err != nil {
-		return err
+		return nil, err
 	}
 	for i := range suites.Items {
 		other := &suites.Items[i]
@@ -189,31 +227,38 @@ func (v *AddonSuiteValidator) checkReleases(ctx context.Context, suite *v1.Addon
 		}
 		otherClusters, _, err := v.selectedClusters(ctx, &other.Spec)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, cluster := range otherClusters {
 			for j := range other.Spec.Services {
 				s := &other.Spec.Services[j]
-				release := v1.SuiteRelease(cluster, other.Spec.TargetNamespace(), s.Name)
+				release := v1.SuiteRelease(cluster, other.Spec.ServiceNamespace(s), s.Name)
 				if _, ok := held[release]; !ok && other.Spec.EnabledOn(s, cluster) {
 					held[release] = "AddonSuite " + other.Name
 				}
 			}
 		}
 	}
+	var warnings []string
 	for _, cluster := range clusters {
 		for i := range suite.Spec.Services {
 			s := &suite.Spec.Services[i]
 			if !suite.Spec.EnabledOn(s, cluster) {
 				continue
 			}
-			if by := held[v1.SuiteRelease(cluster, suite.Spec.TargetNamespace(), s.Name)]; by != "" {
-				return commonerrors.NewBadRequest(fmt.Sprintf("service %s on cluster %s would drive helm release %s/%s, which %s drives",
-					s.Name, cluster, suite.Spec.TargetNamespace(), s.Name, by))
+			release := v1.SuiteRelease(cluster, suite.Spec.ServiceNamespace(s), s.Name)
+			if by := held[release]; by != "" {
+				return nil, commonerrors.NewBadRequest(fmt.Sprintf("service %s on cluster %s would drive helm release %s/%s, which %s drives",
+					s.Name, cluster, suite.Spec.ServiceNamespace(s), s.Name, by))
+			}
+			if by := handing[release]; by != "" {
+				warnings = append(warnings, fmt.Sprintf(
+					"service %s on cluster %s waits for Addon %s, which hands its release over; delete it to complete the handover",
+					s.Name, cluster, by))
 			}
 		}
 	}
-	return nil
+	return warnings, nil
 }
 
 // selectedClusters returns the names of the clusters a suite selects. For a label selector it also returns them

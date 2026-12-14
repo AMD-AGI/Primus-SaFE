@@ -16,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -512,8 +513,10 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 
+	var beforeQos *v1.UserQos
 	if err = backoff.ConflictRetry(func() error {
 		held := slices.Clone(commonuser.GetWorkspace(targetUser))
+		beforeQos = targetUser.Spec.Qos.DeepCopy()
 		applyUserPatch(targetUser, req)
 		h.grantDefaultForNewWorkspaces(c.Request.Context(), held, targetUser, req)
 		if innerError := h.Update(c.Request.Context(), targetUser); innerError == nil {
@@ -533,6 +536,9 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 	}
 	klog.Infof("patch user, target.user: %s, request.user: %s, request: %s",
 		targetUserId, c.GetString(common.UserName), string(jsonutils.MarshalSilently(req)))
+	if req.Qos != nil {
+		h.recordPolicyAudit(c, userQosAuditEntries(targetUserId, beforeQos, targetUser.Spec.Qos)...)
+	}
 	return nil, nil
 }
 
@@ -570,6 +576,31 @@ func rejectNewPersonalRuntime(current, requested *v1.UserQos) error {
 		}
 	}
 	return nil
+}
+
+// changedQosWorkspaces returns, sorted, the workspaces whose own ceilings differ between two
+// user ceilings.
+func changedQosWorkspaces(current, requested *v1.UserQos) []string {
+	scopes := func(q *v1.UserQos) map[string]v1.UserQosScope {
+		if q == nil {
+			return nil
+		}
+		return q.Workspaces
+	}
+	before, after := scopes(current), scopes(requested)
+	var changed []string
+	for workspace := range maps.Keys(before) {
+		if s, ok := after[workspace]; !ok || !equality.Semantic.DeepEqual(s, before[workspace]) {
+			changed = append(changed, workspace)
+		}
+	}
+	for workspace := range maps.Keys(after) {
+		if _, ok := before[workspace]; !ok {
+			changed = append(changed, workspace)
+		}
+	}
+	slices.Sort(changed)
+	return changed
 }
 
 // grantDefaultForNewWorkspaces adds the default role to a user who holds an existing workspace that
@@ -684,6 +715,11 @@ func (h *Handler) authUserUpdate(c *gin.Context, targetUser *v1.User, req *view.
 		}
 		if err = rejectNewPersonalRuntime(targetUser.Spec.Qos, req.Qos); err != nil {
 			return false, err
+		}
+		for _, workspace := range changedQosWorkspaces(targetUser.Spec.Qos, workspaceOnlyQos(req.Qos)) {
+			if err = h.rejectQuotaWrite(c.Request.Context(), workspace); err != nil {
+				return false, err
+			}
 		}
 		isChanged = true
 	}

@@ -1,0 +1,59 @@
+{{- if .Values.reader.enabled }}
+{{- /*
+The reader may reach dataplane-api's Prometheus routes through the service proxy and nothing else:
+get on services/proxy of the Service of those routes alone, which allows GET requests only. RBAC
+cannot restrict the path under the proxy, so the Service's port serves no other route. A Grafana
+data source using this token must therefore send its queries with GET (the Prometheus data source's
+HTTP method setting). The proxy authorizes the name as written in the path, port and scheme
+included, so each form a caller may write is listed.
+*/}}
+{{- $svc := include "dataplane-api.prometheusServiceName" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.reader.name }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Values.reader.name }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["services/proxy"]
+    resourceNames:
+      - {{ $svc | quote }}
+      - {{ printf "%s:http" $svc | quote }}
+      - {{ printf "http:%s:http" $svc | quote }}
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Values.reader.name }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Values.reader.name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.reader.name }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.reader.tokenSecret.create }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.reader.name }}-token
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+  annotations:
+    kubernetes.io/service-account.name: {{ .Values.reader.name }}
+type: kubernetes.io/service-account-token
+{{- end }}
+{{- end }}

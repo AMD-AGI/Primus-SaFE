@@ -8,9 +8,14 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/device-exporter/pkg/gpumem"
 )
 
 func TestEnvironmentHelpers(t *testing.T) {
@@ -40,6 +45,39 @@ func TestSetupLogging(t *testing.T) {
 		if !slog.Default().Enabled(context.Background(), want) || (want > slog.LevelDebug && slog.Default().Enabled(context.Background(), want-1)) {
 			t.Errorf("setupLogging(%q) did not set %v", level, want)
 		}
+	}
+}
+
+func TestMuxServesProbesAndMetrics(t *testing.T) {
+	get := func(mux *http.ServeMux, path string) (int, string) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec.Code, rec.Body.String()
+	}
+
+	store := gpumem.NewStore("node-a")
+	store.Set(gpumem.Snapshot{Containers: []gpumem.ContainerUsage{{
+		Address:   "0000:05:00.0",
+		Container: gpumem.Container{PodUID: "uid-1", Namespace: "team", Pod: "train-0", Name: "main"},
+		Bytes:     1 << 30,
+		Top:       []gpumem.ProcessUsage{{ContainerPID: 7, Binary: "python3", Bytes: 1 << 30}},
+	}}})
+	mux := newMux(store)
+	for path, want := range map[string]string{"/health": "OK", "/ready": "Ready"} {
+		if code, body := get(mux, path); code != http.StatusOK || body != want {
+			t.Errorf("%s = %d %q", path, code, body)
+		}
+	}
+	code, body := get(mux, "/metrics")
+	if code != http.StatusOK ||
+		!strings.Contains(body, `gpu_container_vram_bytes{address="0000:05:00.0",container="main",namespace="team",node="node-a",pod="train-0",pod_uid="uid-1"} 1.073741824e+09`) ||
+		!strings.Contains(body, `gpu_process_vram_bytes{address="0000:05:00.0",binary="python3",container="main",container_pid="7",namespace="team",node="node-a",pod="train-0",pod_uid="uid-1"} 1.073741824e+09`) {
+		t.Errorf("/metrics = %d\n%s", code, body)
+	}
+
+	// Off: /metrics answers, with nothing in it.
+	if code, body := get(newMux(nil), "/metrics"); code != http.StatusOK || strings.Contains(body, "gpu_") {
+		t.Errorf("/metrics when off = %d\n%s", code, body)
 	}
 }
 

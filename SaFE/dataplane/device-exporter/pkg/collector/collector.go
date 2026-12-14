@@ -9,10 +9,12 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/device-exporter/pkg/gpumem"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/device-exporter/pkg/model"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/device-exporter/pkg/sink"
 )
@@ -66,6 +68,18 @@ type Config struct {
 	// host's mount table and to reach the mount points themselves. Empty
 	// disables mount collection.
 	HostRoot string
+	// GPUMemoryEnabled turns on the GPU memory per container and its top processes, exported on /metrics (CRI mode
+	// only: the series are labelled with the pod).
+	GPUMemoryEnabled bool
+	// GPUMemoryInterval is how often the GPU memory per container is read.
+	GPUMemoryInterval time.Duration
+	// GPUMemoryMaxContainers bounds the container and GPU pairs exported; 0 is no bound.
+	GPUMemoryMaxContainers int
+	// KFDRoot is KFD's sysfs directory, with the topology and a directory per GPU process.
+	KFDRoot string
+	// ProcRoot is the host's /proc: "/host/proc" through the DaemonSet's host-root mount, so that the host's
+	// processes are readable without the host PID namespace, or "/proc" with it.
+	ProcRoot string
 }
 
 // DefaultConfig returns the config resolved from environment with sane defaults.
@@ -81,6 +95,12 @@ func DefaultConfig() Config {
 		SpurPluginEnabled: false,
 		SpurSpoolDir:      defaultSpurSpoolDir,
 		HostRoot:          defaultHostRoot,
+
+		GPUMemoryEnabled:       true,
+		GPUMemoryInterval:      15 * time.Second,
+		GPUMemoryMaxContainers: gpumem.DefaultMaxContainers,
+		KFDRoot:                gpumem.DefaultKFDRoot,
+		ProcRoot:               "/proc",
 	}
 	if v := os.Getenv("DEVICE_EXPORTER_DRI_BY_PATH"); v != "" {
 		cfg.DriByPath = v
@@ -102,6 +122,20 @@ func DefaultConfig() Config {
 	}
 	if v, ok := os.LookupEnv("DEVICE_EXPORTER_HOST_ROOT"); ok {
 		cfg.HostRoot = v
+	}
+	if v := os.Getenv("DEVICE_EXPORTER_GPU_MEMORY_ENABLED"); v != "" {
+		cfg.GPUMemoryEnabled = parseBool(v)
+	}
+	if v := os.Getenv("DEVICE_EXPORTER_GPU_MEMORY_MAX_CONTAINERS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			cfg.GPUMemoryMaxContainers = n
+		}
+	}
+	if v := os.Getenv("DEVICE_EXPORTER_KFD_ROOT"); v != "" {
+		cfg.KFDRoot = v
+	}
+	if v := os.Getenv("DEVICE_EXPORTER_PROC_ROOT"); v != "" {
+		cfg.ProcRoot = v
 	}
 	return cfg
 }
@@ -127,6 +161,8 @@ type Collector struct {
 	sink     sink.Sink
 	nodeName string
 	mounts   *MountCollector
+	// gpuMemory is nil when the GPU memory per container is off.
+	gpuMemory *gpumem.Store
 
 	mu        sync.RWMutex
 	inventory *Inventory
@@ -144,11 +180,24 @@ func New(cfg Config, s sink.Sink) *Collector {
 	if cfg.HostRoot != "" {
 		c.mounts = NewMountCollector(cfg.HostRoot, node)
 	}
+	if cfg.GPUMemoryEnabled {
+		if cfg.Mode == ModeDocker {
+			slog.Info("GPU memory per container needs the CRI runtime, off in docker mode")
+		} else {
+			if cfg.GPUMemoryInterval <= 0 {
+				c.cfg.GPUMemoryInterval = 15 * time.Second
+			}
+			c.gpuMemory = gpumem.NewStore(node)
+		}
+	}
 	return c
 }
 
 // GetExecutor exposes the command executor (used for preflight logging).
 func (c *Collector) GetExecutor() *CommandExecutor { return c.executor }
+
+// GPUMemory returns the exporter of the GPU memory per container, or nil when it is off.
+func (c *Collector) GPUMemory() *gpumem.Store { return c.gpuMemory }
 
 // NodeName returns the resolved node name.
 func (c *Collector) NodeName() string { return c.nodeName }
@@ -164,6 +213,15 @@ func (c *Collector) Start(ctx context.Context) error {
 		}
 		c.cri = cri
 		defer c.cri.Close()
+		if c.gpuMemory != nil {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				c.runGPUMemory(ctx)
+			}()
+			// Deferred after Close, so it runs before it: the loop stops before its runtime connection goes.
+			defer func() { <-done }()
+		}
 	}
 
 	c.refreshInventory(ctx)

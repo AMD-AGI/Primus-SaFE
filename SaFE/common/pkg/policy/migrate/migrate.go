@@ -145,6 +145,23 @@ func NewWorkspaceConfig(ws *v1.Workspace, names []string) *v1.PolicyConfig {
 	return c
 }
 
+// NewInheritingConfig returns a config for a workspace that has none, binding what the workspace
+// falls back to now: the default bindings of its cluster's config, which may be nil. Later changes
+// to the cluster config no longer reach the workspace.
+func NewInheritingConfig(ws *v1.Workspace, cluster *v1.PolicyConfig) *v1.PolicyConfig {
+	c := NewWorkspaceConfig(ws, nil)
+	if cluster == nil {
+		return c
+	}
+	if cluster.Spec.AllOf != nil {
+		AttachDefault(c, cluster.Spec.AllOf.Default...)
+	}
+	if cluster.Spec.OneOf != nil && len(cluster.Spec.OneOf.Default) > 0 {
+		c.Spec.OneOf = &v1.PolicyBindings{Default: slices.Clone(cluster.Spec.OneOf.Default)}
+	}
+	return c
+}
+
 // AttachDefault binds policies under allOf.default, keeping the ones already bound. It reports
 // whether the config changed.
 func AttachDefault(c *v1.PolicyConfig, names ...string) bool {

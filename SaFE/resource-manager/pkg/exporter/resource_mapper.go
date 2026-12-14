@@ -89,6 +89,8 @@ func workloadMapper(obj *unstructured.Unstructured) *dbclient.Workload {
 		UseWorkspaceStorage: v1.IsEnableWorkspaceStorage(workload),
 		ForceHostNetwork:    v1.IsForceHostNetwork(workload),
 		NodesAffinity:       dbutils.NullString(v1.GetNodesAffinity(workload)),
+		StopReason:          dbutils.NullString(v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation)),
+		StoppedBy:           dbutils.NullString(v1.GetAnnotation(workload, v1.WorkloadStoppedByAnnotation)),
 	}
 	if commonworkload.IsRayJob(workload) {
 		result.Resources = dbutils.NullString(string(jsonutils.MarshalSilently(workload.Spec.Resources[1:])))

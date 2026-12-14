@@ -130,7 +130,8 @@ sudo helm upgrade --install amd-gpu-operator oci://registry-1.docker.io/primussa
   --namespace kube-amd-gpu --create-namespace --no-hooks
  
 sudo helm upgrade --install network-operator oci://registry-1.docker.io/primussafe/network-operator --version 25.4.0 \
-  --namespace network-operator --create-namespace 
+  --namespace network-operator --create-namespace \
+  --set operator.resources.limits.memory=256Mi
 
 sudo helm upgrade --install kube-scheduler-plugins oci://registry-1.docker.io/primussafe/scheduler-plugins --version 0.31.8 \
   --namespace kube-system --create-namespace

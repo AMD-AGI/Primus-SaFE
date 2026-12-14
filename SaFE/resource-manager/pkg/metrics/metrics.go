@@ -259,7 +259,7 @@ var (
 	// from its own process; the two never set the same state.
 	ExternalBudgetGPU = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "safe_external_budget_gpu",
-		Help: "GPU limit of the budget quota of an external workspace, by state (hard).",
+		Help: "GPUs of an external workspace by state: hard is the limit of its budget quota, running and waiting are requested by its unfinished pods.",
 	}, []string{"cluster", "workspace", "state"})
 
 	// ExternalBudgetSyncTimestamp is when the budget quota of an external workspace was last

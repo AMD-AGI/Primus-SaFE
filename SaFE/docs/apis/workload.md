@@ -853,7 +853,7 @@ Delete a specific workload.
 
 Stop a running workload.
 
-**Endpoint**: `POST /api/custom/workloads/{WorkloadId}/stop`
+**Endpoint**: `POST /api/v1/workloads/{WorkloadId}/stop`
 
 **Authentication Required**: Yes
 
@@ -940,7 +940,7 @@ Clone existing workloads in batch.
 
 Get logs from a specific pod of the workload.
 
-**Endpoint**: `GET /api/custom/workloads/{WorkloadId}/pods/{PodId}/logs`
+**Endpoint**: `GET /api/v1/workloads/{WorkloadId}/pods/{PodId}/logs`
 
 **Authentication Required**: Yes
 
@@ -980,7 +980,7 @@ Get logs from a specific pod of the workload.
 
 Get container list and available shells for a workload pod.
 
-**Endpoint**: `GET /api/custom/workloads/{WorkloadId}/pods/{PodId}/containers`
+**Endpoint**: `GET /api/v1/workloads/{WorkloadId}/pods/{PodId}/containers`
 
 **Authentication Required**: Yes
 
@@ -1019,7 +1019,7 @@ Get container list and available shells for a workload pod.
 
 Get Service information associated with the workload.
 
-**Endpoint**: `GET /api/custom/workloads/:name/service`
+**Endpoint**: `GET /api/v1/workloads/{WorkloadId}/service`
 
 **Authentication Required**: Yes
 
@@ -1027,7 +1027,7 @@ Get Service information associated with the workload.
 
 | Parameter | Description |
 |-----------|-------------|
-| name | Workload ID |
+| WorkloadId | Workload ID |
 
 **Response Example**:
 

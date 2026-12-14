@@ -19,6 +19,8 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
+	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
 // Waiting reasons surfaced for workloads in an external workspace.
@@ -149,6 +151,36 @@ func (r *SchedulerReconciler) reconcileExternalRelease(ctx context.Context,
 	return false, nil
 }
 
+// externalStageReleaseRetry paces the check of an ended workload whose stage remains while
+// its pods go.
+const externalStageReleaseRetry = time.Minute
+
+// reconcileExternalStageRelease moves the stage of an ended workload to releasing, or removes
+// it, as the pod syncer does on a pod delete. It repairs a stage the syncer left behind, as
+// when pod deletes went unseen while job-manager was down or while the pod cache could not
+// answer. It reports whether to check again later: while the stage remains.
+func (r *SchedulerReconciler) reconcileExternalStageRelease(ctx context.Context, workload *v1.Workload) bool {
+	state := workload.Status.ExternalExecution
+	if state == nil || state.PlacementMode != v1.ExternalPlacementKubeScheduler || state.Stage == "" ||
+		!workload.IsEnd() || r.clusterClientSets == nil {
+		return false
+	}
+	clientSets, err := syncer.GetClusterClientSets(r.clusterClientSets, v1.GetClusterId(workload))
+	if err != nil {
+		klog.V(2).InfoS("cannot read the pods of an ended workload yet", "workload", workload.Name, "err", err)
+		return true
+	}
+	change, staged := syncer.ReleaseExternalStage(ctx, r.Client, clientSets, workload)
+	if staged {
+		if err = jobutils.PatchWorkloadStatusFields(ctx, r.Client, workload,
+			map[string]any{"externalExecution": jobutils.ExternalStagePatch(state)}); err != nil {
+			return true
+		}
+		jobutils.ObserveExternalStageChange(workload, change)
+	}
+	return state.Stage != ""
+}
+
 // patchExternalState writes the bookkeeping back to the workload status.
 //
 // A JSON patch, not a merge patch. Every field of the stored object is omitempty, so under
@@ -158,34 +190,74 @@ func (r *SchedulerReconciler) reconcileExternalRelease(ctx context.Context,
 // The test operation gives the same optimistic concurrency the merge path had through
 // metadata.resourceVersion. A failed test returns 422 Invalid (not Conflict); concurrent
 // status writers return Conflict. Both are retried after a fresh Get.
+//
+// The syncer records the stage of the workload in the same object. When state carries the
+// stage the caller read, a retry takes the stage of the fresh object, so that a stage the
+// syncer wrote in between is not written back to an older one.
 func (r *SchedulerReconciler) patchExternalState(ctx context.Context, workload *v1.Workload,
 	state *v1.WorkloadExternalExecution) error {
+	var restage externalRestage
+	if jobutils.SameExternalStage(workload.Status.ExternalExecution, state) {
+		restage = keepExternalStage
+	}
+	_, _, err := r.patchExternalStateStaged(ctx, workload, state, restage)
+	return err
+}
+
+// externalRestage sets the stage fields of state from current, the external state of the
+// object a write attempt is tested against, and returns the stage change it makes. It
+// returns write false when current already holds what the write is for, as when the object
+// read before the write was stale: nothing is written then, and state is set to current.
+type externalRestage func(current, state *v1.WorkloadExternalExecution) (change jobutils.ExternalStageChange, write bool)
+
+func keepExternalStage(current, state *v1.WorkloadExternalExecution) (jobutils.ExternalStageChange, bool) {
+	jobutils.CopyExternalStage(state, current)
+	return jobutils.ExternalStageChange{}, true
+}
+
+// patchExternalStateStaged is patchExternalState for a caller that moves the stage: restage
+// computes the move again on every attempt from the object the attempt is tested against,
+// so that a retry after a fresh Get neither writes back a stage computed from a stale
+// object nor reports the time spent in a stage that was already left. It returns the
+// change of the attempt that was written, and whether one was. A nil restage writes the
+// stage of state as is.
+func (r *SchedulerReconciler) patchExternalStateStaged(ctx context.Context, workload *v1.Workload,
+	state *v1.WorkloadExternalExecution, restage externalRestage) (jobutils.ExternalStageChange, bool, error) {
 	var err error
 	for attempt := 0; attempt < externalStatePatchAttempts; attempt++ {
 		if attempt > 0 {
 			if getErr := r.Get(ctx, client.ObjectKey{Name: workload.Name}, workload); getErr != nil {
-				return getErr
+				return jobutils.ExternalStageChange{}, false, getErr
+			}
+		}
+		var change jobutils.ExternalStageChange
+		if restage != nil {
+			current := workload.Status.ExternalExecution
+			var write bool
+			if change, write = restage(current, state); !write && current != nil {
+				*state = *current.DeepCopy()
+				return jobutils.ExternalStageChange{}, false, nil
 			}
 		}
 		var raw []byte
 		raw, err = json.Marshal(externalStatePatch(workload, state))
 		if err != nil {
-			return err
+			return jobutils.ExternalStageChange{}, false, err
 		}
 		err = r.Status().Patch(ctx, workload, client.RawPatch(apitypes.JSONPatchType, raw))
 		if err == nil {
 			workload.Status.ExternalExecution = state
-			return nil
+			return change, true, nil
 		}
 		if !apierrors.IsConflict(err) && !apierrors.IsInvalid(err) {
 			klog.ErrorS(err, "failed to patch external execution state", "workload", workload.Name)
-			return err
+			return jobutils.ExternalStageChange{}, false, err
 		}
 		klog.V(2).InfoS("retrying external execution state patch",
 			"workload", workload.Name, "attempt", attempt+1, "err", err)
 	}
 	klog.ErrorS(err, "failed to patch external execution state", "workload", workload.Name)
-	return err
+	return jobutils.ExternalStageChange{}, false, err
 }
 
 // externalStatePatch builds the JSON patch for patchExternalState. A workload whose status

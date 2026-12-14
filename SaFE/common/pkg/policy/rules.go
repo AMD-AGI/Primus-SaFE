@@ -16,6 +16,7 @@ const (
 	RuleLowUtilization   = "lowUtilization"
 	RuleIdleTime         = "idleTime"
 	RuleMaxRuntime       = "maxRuntime"
+	RuleWorkloadMaxNodes = "workloadMaxNodes"
 	RuleMaxResources     = "maxResources"
 	RuleTeamMaxResources = "teamMaxResources"
 )
@@ -70,7 +71,7 @@ var rules = []Rule{
 	{
 		Name:    RuleLowUtilization,
 		Phase:   v1.PolicyMigratedPhaseA,
-		Levels:  []Level{LevelDefault},
+		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return r.LowUtilization != nil },
 	},
@@ -79,7 +80,7 @@ var rules = []Rule{
 		Phase: v1.PolicyMigratedPhaseA,
 		// The dispatcher reads it for Sandboxes and for the PyTorchJobs of Agent Sandbox grants.
 		Kinds:   []string{common.SandboxKind, common.PytorchJobKind},
-		Levels:  []Level{LevelDefault, LevelUser},
+		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return r.IdleTime != "" },
 	},
@@ -87,15 +88,23 @@ var rules = []Rule{
 		Name: RuleMaxRuntime,
 		// Accepted once workload.policy_max_runtime_enable is on, see ValidateOptions.
 		Phase:   v1.PolicyMigratedPhaseA,
-		Levels:  []Level{LevelDefault, LevelUser},
+		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return r.MaxRuntime != nil },
+	},
+	{
+		// No legacy field holds it. It mirrors a node limit of the scheduler behind the workspace,
+		// which binds every member alike, so only allOf.default.
+		Name:   RuleWorkloadMaxNodes,
+		Phase:  v1.PolicyMigratedPhaseA,
+		Levels: []Level{LevelDefault},
+		IsSet:  func(r *v1.PolicyRules) bool { return r.WorkloadMaxNodes != nil },
 	},
 	{
 		Name:     RuleMaxResources,
 		Phase:    v1.PolicyMigratedPhaseB,
 		AllKinds: true,
-		Levels:   []Level{LevelDefault, LevelUser},
+		Levels:   []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf:  true,
 		IsSet:    func(r *v1.PolicyRules) bool { return r.MaxResources != nil },
 	},

@@ -33,6 +33,8 @@ type ContainerEvent struct {
 	InvolvedUID     string
 	InvolvedKind    string
 	InvolvedName    string
+	// podLookup is how the pod uid of an event on a controller is still to be found; not a column.
+	podLookup podAction
 }
 
 type Store struct {
@@ -103,7 +105,7 @@ var eventColumns = []string{
 // upsertSuffix keeps one row per event: a later state of the event moves
 // its last timestamp and count forward, and an older replay of it, as an
 // informer relist or a concurrent flush delivers, changes nothing it has
-// already seen.
+// already seen. The pod columns are filled when empty and never replaced.
 const upsertSuffix = ` ON CONFLICT (event_uid) DO UPDATE SET
     first_timestamp = LEAST(container_event.first_timestamp, EXCLUDED.first_timestamp),
     last_timestamp  = GREATEST(container_event.last_timestamp, EXCLUDED.last_timestamp),
@@ -115,6 +117,8 @@ const upsertSuffix = ` ON CONFLICT (event_uid) DO UPDATE SET
     reason          = CASE WHEN EXCLUDED.last_timestamp >= container_event.last_timestamp
                            THEN EXCLUDED.reason ELSE container_event.reason END,
     container_name  = COALESCE(NULLIF(EXCLUDED.container_name, ''), container_event.container_name),
+    pod_name        = COALESCE(NULLIF(container_event.pod_name, ''), EXCLUDED.pod_name),
+    pod_uid         = COALESCE(NULLIF(container_event.pod_uid, ''), EXCLUDED.pod_uid),
     source_host     = COALESCE(NULLIF(EXCLUDED.source_host, ''), container_event.source_host)`
 
 // rowsPerStatement keeps one INSERT under Postgres's limit of 65535 bind parameters.

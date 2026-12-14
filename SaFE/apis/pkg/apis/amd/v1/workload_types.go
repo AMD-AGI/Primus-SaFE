@@ -322,6 +322,31 @@ type WorkloadExternalExecution struct {
 	// Set once the workload is finished but the provider has not confirmed release. The
 	// resources stay charged to the workspace while it is true.
 	Reclaiming bool `json:"reclaiming,omitempty"`
+	// Stage is the stage of the workload on the kube-scheduler path (ExternalStage*). Empty
+	// when no stage has been recorded, as on objects written before the field existed.
+	Stage string `json:"stage,omitempty"`
+	// StageSince is when the workload entered Stage.
+	StageSince *metav1.Time `json:"stageSince,omitempty"`
+	// StageReason is the waiting reason last read for Stage: the reason of the pod's
+	// NodeProvisioning condition while a pod waits for a node, or of the ProvisioningRequest's
+	// Provisioned condition while it is not provisioned. Empty when none was read.
+	StageReason string `json:"stageReason,omitempty"`
+}
+
+// externalStageRanks orders the stages of a dispatch generation.
+var externalStageRanks = map[string]int{
+	ExternalStageQueued:       1,
+	ExternalStageProvisioning: 2,
+	ExternalStageWaitingNode:  3,
+	ExternalStageStarting:     4,
+	ExternalStageRunning:      5,
+	ExternalStageReleasing:    6,
+}
+
+// ExternalStageRank returns the position of a stage in a dispatch generation, from 1 for
+// queued, and 0 for an empty or unknown stage.
+func ExternalStageRank(stage string) int {
+	return externalStageRanks[stage]
 }
 
 // WorkloadExternalPlacement is one unit's approved seat in the provider's inventory.

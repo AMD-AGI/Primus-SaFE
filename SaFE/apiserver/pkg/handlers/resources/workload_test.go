@@ -2351,9 +2351,10 @@ func TestStopWorkloadWrapper(t *testing.T) {
 	testifyassert.Error(t, err)
 }
 
-// A workload that a user stops carries the manual stop reason when it is deleted, and an earlier reason is kept.
+// A workload that a user stops carries the manual stop reason and the user's id when it is deleted, and an
+// earlier reason is kept without a user.
 func TestDeleteAdminWorkloadRecordsManualStop(t *testing.T) {
-	var atDelete string
+	var atDelete, byAtDelete string
 	workload := genMockWorkload("c1", "ws1")
 	cli := ctrlruntimefake.NewClientBuilder().
 		WithScheme(scheme.Scheme).
@@ -2362,26 +2363,63 @@ func TestDeleteAdminWorkloadRecordsManualStop(t *testing.T) {
 		WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, cl client.WithWatch,
 			obj client.Object, opts ...client.DeleteOption) error {
 			atDelete = v1.GetAnnotation(obj, v1.WorkloadStopReasonAnnotation)
+			byAtDelete = v1.GetAnnotation(obj, v1.WorkloadStoppedByAnnotation)
 			return cl.Delete(ctx, obj, opts...)
 		}}).Build()
 	h := &Handler{Client: cli}
 	stored := &v1.Workload{}
 	assert.NilError(t, cli.Get(context.Background(), client.ObjectKey{Name: workload.Name}, stored))
-	assert.NilError(t, h.deleteAdminWorkload(context.Background(), stored, "the workload is stopped by u1"))
+	assert.NilError(t, h.deleteAdminWorkload(context.Background(), stored, "alice", "the workload is stopped by alice"))
 	assert.Equal(t, atDelete, "manual")
+	assert.Equal(t, byAtDelete, "alice")
 
 	kept := genMockWorkload("c1", "ws1")
 	v1.SetAnnotation(kept, v1.WorkloadStopReasonAnnotation, "timeout")
 	assert.NilError(t, cli.Create(context.Background(), kept))
-	h.recordManualStop(context.Background(), kept)
+	h.recordManualStop(context.Background(), kept, "alice")
 	assert.Equal(t, v1.GetAnnotation(kept, v1.WorkloadStopReasonAnnotation), "timeout")
+	assert.Equal(t, v1.GetAnnotation(kept, v1.WorkloadStoppedByAnnotation), "")
 
 	// A workload that has already ended was not stopped by the user, and gets no reason.
 	ended := genMockWorkload("c1", "ws1")
 	ended.Status.Phase = v1.WorkloadSucceeded
 	assert.NilError(t, cli.Create(context.Background(), ended))
-	h.recordManualStop(context.Background(), ended)
+	h.recordManualStop(context.Background(), ended, "alice")
 	assert.Equal(t, v1.GetAnnotation(ended, v1.WorkloadStopReasonAnnotation), "")
+	assert.Equal(t, v1.GetAnnotation(ended, v1.WorkloadStoppedByAnnotation), "")
+}
+
+// The stop and the delete APIs record the requesting user's id, not the display name, as the one who stopped the
+// workload.
+func TestStopAndDeleteWorkloadRecordStoppingUser(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	type impl func(h *Handler, c *gin.Context, name string, user *v1.User, roles []*v1.Role) (interface{}, error)
+	for name, call := range map[string]impl{"stop": (*Handler).stopWorkloadImpl, "delete": (*Handler).deleteWorkloadImpl} {
+		h, user, _ := newWorkloadMutateHandler("wl-by")
+		var by string
+		h.Client = interceptor.NewClient(h.Client.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context,
+			cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			by = v1.GetAnnotation(obj, v1.WorkloadStoppedByAnnotation)
+			return cl.Delete(ctx, obj, opts...)
+		}})
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+		c.Set(common.UserId, user.Name)
+		c.Set(common.UserName, "alice")
+		_, err := call(h, c, "wl-by", user, []*v1.Role{genMockRole()})
+		assert.NilError(t, err, name)
+		assert.Equal(t, by, user.Name, name)
+	}
+}
+
+func TestRequestUserId(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "9f2c41d07ab3"}}
+	assert.Equal(t, requestUserId(c, nil), "", "nothing known")
+	assert.Equal(t, requestUserId(c, user), "9f2c41d07ab3", "the User's name is its id")
+	c.Set(common.UserId, "from-context")
+	assert.Equal(t, requestUserId(c, user), "from-context")
 }
 
 func TestPatchWorkloadWrapper(t *testing.T) {

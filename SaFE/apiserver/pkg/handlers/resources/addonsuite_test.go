@@ -194,7 +194,7 @@ func testSuiteObject(name string) *v1.AddonSuite {
 			Services: []v1.SuiteService{
 				{Name: "postgres", Chart: v1.SuiteChart{URL: "oci://r/postgres", Version: "0.1.0"}},
 				{Name: "telemetry-gateway", Chart: v1.SuiteChart{URL: "oci://r/tg", Version: "0.1.0"}, DependsOn: []string{"postgres"}},
-				{Name: "opensearch", Chart: v1.SuiteChart{URL: "oci://r/os", Version: "0.1.0"}, Enabled: &off},
+				{Name: "opensearch", Namespace: "opensearch-system", Chart: v1.SuiteChart{URL: "oci://r/os", Version: "0.1.0"}, Enabled: &off},
 			},
 		},
 		Status: v1.AddonSuiteStatus{
@@ -251,8 +251,9 @@ func TestGetAddonSuite(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
 	assert.Equal(t, []string{"ccs300", "global", "test-1"}, got.ClusterSelector.Names)
 	require.Len(t, got.Services, 3)
-	assert.Equal(t, view.AddonSuiteService{Name: "postgres", Chart: view.AddonSuiteChart{URL: "oci://r/postgres", Version: "0.1.0"},
-		DependsOn: []string{}, Enabled: true}, got.Services[0])
+	assert.Equal(t, view.AddonSuiteService{Name: "postgres", Namespace: "primus-safe-dataplane",
+		Chart: view.AddonSuiteChart{URL: "oci://r/postgres", Version: "0.1.0"}, DependsOn: []string{}, Enabled: true}, got.Services[0])
+	assert.Equal(t, "opensearch-system", got.Services[2].Namespace, "a service in a namespace of its own")
 	assert.False(t, got.Services[2].Enabled)
 	require.Len(t, got.Clusters, 3)
 	assert.True(t, got.Clusters[0].RetryPending)

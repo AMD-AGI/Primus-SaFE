@@ -33,6 +33,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -231,6 +232,9 @@ func (r *SchedulerReconciler) Reconcile(ctx context.Context, req ctrlruntime.Req
 	r.Add(msg)
 	if stillReclaiming {
 		return ctrlruntime.Result{RequeueAfter: externalReleaseRetry}, nil
+	}
+	if r.reconcileExternalStageRelease(ctx, workload) {
+		return ctrlruntime.Result{RequeueAfter: externalStageReleaseRetry}, nil
 	}
 	return ctrlruntime.Result{}, nil
 }
@@ -487,7 +491,10 @@ func quotaBefore(a, b *v1.Workload) bool {
 
 // userQuotaReason reports when the user's ceiling or the total of one of the user's teams
 // cannot take the request of this workload.
-// Scheduled work counts. Queued work counts when it is admitted ahead of this workload.
+// Scheduled work counts, and so does ended work still holding a ProvisioningRequest booking,
+// since its machines are kept. For a workload without a booking, queued work holding one
+// counts, and other queued work counts when it is admitted ahead. For a booked workload,
+// only queued work that is booked and admitted ahead counts.
 // admitted is added by name, so a workload admitted in this pass counts before the cache
 // sees its scheduled flag. A request that is already larger than the ceiling stays pending.
 func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.Workload, admitted []*v1.Workload) (string, error) {
@@ -496,7 +503,7 @@ func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.
 	if userID == "" || workspaceID == "" {
 		return "", nil
 	}
-	limits, teams, err := commonqos.Ceilings(ctx, r.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonpolicy.Ceilings(ctx, r.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return "", err
 	}
@@ -543,12 +550,19 @@ func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workl
 		counted[item.Name] = true
 		return nil
 	}
+	selfBooked := commonworkload.HoldsExternalBooking(workload)
 	for i := range held.Items {
 		item := &held.Items[i]
-		if item.Name == workload.Name || item.IsEnd() || !members[v1.GetUserId(item)] {
+		booked := commonworkload.HoldsExternalBooking(item)
+		if item.Name == workload.Name || (item.IsEnd() && !booked) || !members[v1.GetUserId(item)] {
 			continue
 		}
-		if !v1.IsWorkloadScheduled(item) {
+		// A booking goes ahead of queued work without one, so a booked workload is not held
+		// by it. Between two booked workloads the order decides, so one of them can start.
+		if !item.IsEnd() && !v1.IsWorkloadScheduled(item) && (selfBooked || !booked) {
+			if selfBooked && !booked {
+				continue
+			}
 			if !quotaBefore(item, workload) {
 				continue
 			}
@@ -583,7 +597,7 @@ func (r *SchedulerReconciler) aboveOwnerCeiling(ctx context.Context, workspaceID
 	owner := v1.GetUserId(workload)
 	ceilings, ok := owners[owner]
 	if !ok {
-		limits, teams, err := commonqos.OwnCeilings(ctx, r.Client, owner, workspaceID, string(commonworkload.GetScope(workload)))
+		limits, teams, err := commonpolicy.OwnCeilings(ctx, r.Client, owner, workspaceID, string(commonworkload.GetScope(workload)))
 		if err != nil {
 			return false, err
 		}
@@ -892,7 +906,11 @@ func (r *SchedulerReconciler) getLeftTotalResources(ctx context.Context,
 			leftAvailResource[key] = resource.Quantity{}
 		}
 	}
-	totalResource := quantity.GetAvailableResource(workspace.Status.TotalResources)
+	// The total of an external workspace is its budget quota limit, which no node reserve applies to.
+	totalResource := workspace.Status.TotalResources
+	if !v1.IsExternalWorkspace(workspace) {
+		totalResource = quantity.GetAvailableResource(totalResource)
+	}
 	leftTotalResource := quantity.SubResource(totalResource, usedTotalResource)
 	klog.Infof("workspace: %s, total resource: %v, total used: %v, total avail: %v, left total: %v, left avail: %v",
 		workspace.Name, totalResource, usedTotalResource, usedAvailableResource, leftTotalResource, leftAvailResource)
@@ -967,18 +985,30 @@ func workloadLeftQueue(w *v1.Workload) bool {
 // writeQueueStatus stores the queue position and wait message already applied to w.
 // On a status conflict it reloads the workload and writes those fields once.
 // queued is false when the latest object has left the queue and was not modified.
-func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Workload) (bool, error) {
+// For a workload of an external workspace the write also records the queued stage
+// when it is not recorded yet.
+func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Workload, external bool) (bool, error) {
 	position := w.Status.QueuePosition
 	message := w.Status.Message
+	var change jobutils.ExternalStageChange
+	staged := false
+	if external {
+		change, staged = enterExternalQueue(w)
+	}
 	fields := func(current *v1.Workload) map[string]any {
-		return map[string]any{
+		f := map[string]any{
 			"queuePosition": current.Status.QueuePosition,
 			"message":       current.Status.Message,
 			"conditions":    current.Status.Conditions,
 		}
+		if staged {
+			f["externalExecution"] = jobutils.ExternalStagePatch(current.Status.ExternalExecution)
+		}
+		return f
 	}
 	err := jobutils.PatchWorkloadStatusFields(ctx, r.Client, w, fields(w))
 	if err == nil {
+		jobutils.ObserveExternalStageChange(w, change)
 		return true, nil
 	}
 	if !apierrors.IsConflict(err) {
@@ -1007,13 +1037,49 @@ func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Worklo
 	if jobutils.SyncAdminSchedulingCondition(w, message) {
 		changed = true
 	}
+	if external {
+		if change, staged = enterExternalQueue(w); staged {
+			changed = true
+		}
+	}
 	if !changed {
 		return true, nil
 	}
 	if err = jobutils.PatchWorkloadStatusFields(ctx, r.Client, w, fields(w)); err != nil {
 		return true, err
 	}
+	jobutils.ObserveExternalStageChange(w, change)
 	return true, nil
+}
+
+// enterExternalQueue records on w that it waits in the SaFE queue, and reports whether
+// the stage changed. A workload back in the queue starts a new dispatch generation, so
+// its stage moves to queued from any other. A workload whose state already belongs to its
+// next dispatch generation has left the queue, as a gang waiting for its
+// ProvisioningRequest, and keeps its stage. A workload not dispatched yet has waited
+// since its creation.
+func enterExternalQueue(w *v1.Workload) (jobutils.ExternalStageChange, bool) {
+	if w.Status.ExternalExecution == nil {
+		w.Status.ExternalExecution = &v1.WorkloadExternalExecution{}
+	}
+	if state := w.Status.ExternalExecution; state.PlacementMode == v1.ExternalPlacementKubeScheduler &&
+		state.DispatchGeneration == int32(v1.GetWorkloadDispatchCnt(w)+1) {
+		return jobutils.ExternalStageChange{}, false
+	}
+	at := time.Now().UTC()
+	if v1.GetWorkloadDispatchCnt(w) == 0 && !w.CreationTimestamp.IsZero() {
+		at = w.CreationTimestamp.Time
+	}
+	return jobutils.AdvanceExternalStage(w.Status.ExternalExecution, v1.ExternalStageQueued, "", at, true)
+}
+
+// lacksExternalQueueStage reports whether enterExternalQueue would change the stage of w,
+// without changing w.
+func lacksExternalQueueStage(w *v1.Workload) bool {
+	probe := *w
+	probe.Status.ExternalExecution = w.Status.ExternalExecution.DeepCopy()
+	_, staged := enterExternalQueue(&probe)
+	return staged
 }
 
 // requeueWorkspace schedules one later pass after a queue-status write is lost.
@@ -1069,8 +1135,13 @@ func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 		if jobutils.SyncAdminSchedulingCondition(workloads[i], reason) {
 			isChanged = true
 		}
+		// A workload queued before its stage was recorded, as one queued across an
+		// upgrade, gets it without waiting for its position or message to change.
+		if !isChanged && v1.IsExternalWorkspace(workspace) && lacksExternalQueueStage(workloads[i]) {
+			isChanged = true
+		}
 		if isChanged {
-			queued, err := r.writeQueueStatus(ctx, workloads[i])
+			queued, err := r.writeQueueStatus(ctx, workloads[i], v1.IsExternalWorkspace(workspace))
 			if err != nil {
 				klog.ErrorS(err, "failed to patch workload status", "name", workloads[i].Name)
 				r.requeueWorkspace(workspace)

@@ -1282,11 +1282,44 @@ func buildCommands(workload *v1.Workload, id int) []interface{} {
 	}
 	// Only launcher workloads: exec so launcher.sh becomes PID 1 (see launcher.sh). CICD and
 	// other raw shell entrypoints must stay plain -c without exec to preserve multi-command scripts.
-	if workload.SpecKind() == common.CICDScaleRunnerSetKind || workload.SpecKind() == common.CICDGithubRunnerKind {
+	if workload.SpecKind() == common.CICDGithubRunnerKind {
 		return []interface{}{"/bin/sh", "-c", entryPoint}
+	}
+	// A raw script runs under a stop signal forwarder. The entry point stays the last element,
+	// which isEntrypointChanged compares.
+	if workload.SpecKind() == common.CICDScaleRunnerSetKind {
+		return []interface{}{"/bin/sh", "-c", stopSignalForwarder, "sh", entryPoint}
 	}
 	return []interface{}{"/bin/sh", "-c", "exec " + entryPoint}
 }
+
+// stopSignalForwarder runs its first argument as a shell script in a child shell. A container's
+// PID 1 drops a signal it has no handler for, so a TERM is forwarded once to the process group
+// the script runs in. The forwarder then waits until every other process of the group has
+// ended, since the exit of PID 1 kills them, and exits with the script's code.
+const stopSignalForwarder = `stopped=
+trap 'stopped=1; trap "" TERM; kill -s TERM 0 2>/dev/null' TERM
+/bin/sh -c "$1" &
+pid=$!
+wait "$pid"
+rc=$?
+while kill -0 "$pid" 2>/dev/null; do wait "$pid"; rc=$?; done
+group_alive() {
+  read -r s < "/proc/$$/stat" || return 1
+  set -- ${s##*) }
+  g=$3
+  for f in /proc/[0-9]*/stat; do
+    [ "$f" = "/proc/$$/stat" ] && continue
+    read -r s 2>/dev/null < "$f" || continue
+    set -- ${s##*) }
+    [ "$1" != Z ] && [ "$3" = "$g" ] && return 0
+  done
+  return 1
+}
+if [ -n "$stopped" ]; then
+  while group_alive; do sleep 0.2 2>/dev/null || sleep 1; done
+fi
+exit "$rc"`
 
 // buildEntryPoint constructs the command entry point for a workload.
 func buildEntryPoint(workload *v1.Workload, id int) string {
@@ -1467,6 +1500,88 @@ func buildPodLabels(workload *v1.Workload) map[string]interface{} {
 		result[v1.ExternalExecutionLabel] = v1.TrueStr
 	}
 	return result
+}
+
+// buildPodIdentityLabels returns the labels that tell the workspace and the kind of a Pod's
+// workload. Unlike buildPodLabels they are written only when the object is created
+// (addPodIdentityLabels): the sync path keeps the Pod template a running object has, since
+// adding labels to it would restart its Pods.
+func buildPodIdentityLabels(workload *v1.Workload) map[string]interface{} {
+	result := make(map[string]interface{}, 2)
+	if workload.Spec.Workspace != "" {
+		result[v1.WorkspaceIdLabel] = workload.Spec.Workspace
+	}
+	if kind := workload.SpecKind(); kind != "" {
+		result[v1.WorkloadKindLabel] = kind
+	}
+	return result
+}
+
+// addPodIdentityLabels adds buildPodIdentityLabels to the Pod templates of an object that is
+// about to be created, wherever buildPodLabels went: the template metadata updateMetadata
+// writes, a DynamoGraphDeployment service's labels and an InferaDeployment role's podLabels.
+// A label already there keeps its value; selectors are not touched. A MonarchMesh has no Pod
+// template: its Pods take the object's labels, which are left as they are.
+func addPodIdentityLabels(obj *unstructured.Unstructured, workload *v1.Workload, rt *v1.ResourceTemplate) error {
+	identity := buildPodIdentityLabels(workload)
+	if len(identity) == 0 || commonworkload.IsMonarchMesh(workload) {
+		return nil
+	}
+	if commonworkload.IsInferaDeployment(workload) {
+		for i := range commonworkload.GetInferaServiceRoles(workload) {
+			slotPath := []string{"spec", "services", "role" + strconv.Itoa(i)}
+			if err := addMissingLabels(obj, slotPath, append(slotPath, "podLabels"), identity); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if commonworkload.IsDynamoDeployment(workload) {
+		for i := range commonworkload.GetDynamoServiceRoles(workload) {
+			slotPath := []string{"spec", "services", "role" + strconv.Itoa(i)}
+			if err := addMissingLabels(obj, slotPath, append(slotPath, "labels"), identity); err != nil {
+				return err
+			}
+		}
+	}
+	if rt == nil {
+		return nil
+	}
+	for i, t := range rt.Spec.ResourceSpecs {
+		if i >= len(workload.Spec.Resources) {
+			break
+		}
+		templatePath := t.TemplatePath()
+		labelsPath := append(append([]string{}, templatePath...), "metadata", "labels")
+		if err := addMissingLabels(obj, templatePath, labelsPath, identity); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addMissingLabels sets the labels missing from the map at labelsPath, when the object has
+// parentPath (an empty parentPath is the object itself).
+func addMissingLabels(obj *unstructured.Unstructured, parentPath, labelsPath []string, labels map[string]interface{}) error {
+	if len(parentPath) > 0 {
+		_, found, err := jobutils.NestedMap(obj.Object, parentPath)
+		if err != nil || !found {
+			return err
+		}
+	}
+	existing, _, err := jobutils.NestedMap(obj.Object, labelsPath)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		existing = make(map[string]interface{}, len(labels))
+	}
+	for k, v := range labels {
+		if _, ok := existing[k]; !ok {
+			existing[k] = v
+		}
+	}
+	return jobutils.SetNestedField(obj.Object, existing, labelsPath)
 }
 
 // buildPodAnnotations creates a map of annotations for pod of k8s object.
@@ -3310,7 +3425,11 @@ func (r *DispatcherReconciler) setSandboxIdleTimeout(ctx context.Context, w *v1.
 	if err != nil {
 		return err
 	}
-	switch idle, bound := effective.IdleTime(v1.GetUserId(w), nil, w.SpecKind()); {
+	teams, err := commonpolicy.UserTeams(ctx, r.Client, v1.GetUserId(w))
+	if err != nil {
+		return err
+	}
+	switch idle, bound := effective.IdleTime(v1.GetUserId(w), teams, w.SpecKind()); {
 	case idle != "":
 		v1.SetAnnotation(w, sandboxIdleTimeoutAnnotation, idle)
 	case bound != nil:

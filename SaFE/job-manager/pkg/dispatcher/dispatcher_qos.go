@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
@@ -49,7 +50,7 @@ func (r *DispatcherReconciler) prepareScaleQuota(ctx context.Context, workload *
 	}
 	r.scaleMu.Lock()
 	defer r.scaleMu.Unlock()
-	limits, teams, err := commonqos.Ceilings(ctx, r.workloadReader(), userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonpolicy.Ceilings(ctx, r.workloadReader(), userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return false, err
 	}
@@ -89,8 +90,10 @@ func (r *DispatcherReconciler) clearRunningResources(ctx context.Context, worklo
 
 // scaleUsage sums the sizes of the users' work that this scale must fit beside. Caller holds scaleMu.
 // A scale already accepted in this process counts at its new size. A queued workload
-// counts when it is admitted ahead of this one. A scale still waiting counts at its
-// new size when it is ahead, and at its running size when it is behind.
+// counts when it is admitted ahead of this one or holds a ProvisioningRequest booking, unless
+// this one is also waiting with a booking. An ended one counts while it still holds the booking.
+// A scale still waiting counts at its new size when it is ahead, and at its running size when
+// it is behind.
 func (r *DispatcherReconciler) scaleUsage(ctx context.Context, workload *v1.Workload, users []string) (corev1.ResourceList, error) {
 	members := make(map[string]bool, len(users))
 	for _, user := range users {
@@ -105,7 +108,8 @@ func (r *DispatcherReconciler) scaleUsage(ctx context.Context, workload *v1.Work
 	}
 	for i := range listed.Items {
 		item := &listed.Items[i]
-		if item.Name == workload.Name || item.IsEnd() || !members[v1.GetUserId(item)] {
+		if item.Name == workload.Name || (item.IsEnd() && !commonworkload.HoldsExternalBooking(item)) ||
+			!members[v1.GetUserId(item)] {
 			continue
 		}
 		resources, count, err := r.resourcesCountedForScale(item, workload)
@@ -132,7 +136,10 @@ func (r *DispatcherReconciler) resourcesCountedForScale(item, workload *v1.Workl
 		return held, true, nil
 	}
 	if !v1.IsWorkloadScheduled(item) {
-		if !commonqos.AdmissionBefore(item, workload) {
+		ahead := item.IsEnd() || commonqos.AdmissionBefore(item, workload)
+		// An admitted gang keeps its request name until it ends, so only a waiting one goes by order.
+		waitingBooked := commonworkload.HoldsExternalBooking(workload) && !v1.IsWorkloadScheduled(workload)
+		if !ahead && (!commonworkload.HoldsExternalBooking(item) || waitingBooked) {
 			return nil, false, nil
 		}
 		return item.Spec.Resources, true, nil

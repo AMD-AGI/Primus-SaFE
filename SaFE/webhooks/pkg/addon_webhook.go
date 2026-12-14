@@ -8,11 +8,9 @@ package webhooks
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,7 +37,8 @@ type AddonValidator struct {
 	decoder admission.Decoder
 }
 
-// Handle validates Addons on creation, and on an update that moves one onto another cluster or release.
+// Handle validates Addons on creation, on an update that moves one onto another cluster or release, and on one that
+// drops the keep-release annotation a suite relies on.
 func (v *AddonValidator) Handle(ctx context.Context, req admission.Request) admission.Response {
 	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
 		return admission.Allowed("")
@@ -54,6 +53,9 @@ func (v *AddonValidator) Handle(ctx context.Context, req admission.Request) admi
 	if req.Operation == admissionv1.Update {
 		old := &v1.Addon{}
 		if err := v.decoder.DecodeRaw(req.OldObject, old); err != nil {
+			return handleError(v1.AddonKind, err)
+		}
+		if err := v.checkKeepRelease(ctx, old, addon); err != nil {
 			return handleError(v1.AddonKind, err)
 		}
 		// Only a move matters: an Addon that already drives its release keeps it, and the status updates of
@@ -84,7 +86,7 @@ func (v *AddonValidator) checkSuiteNames(ctx context.Context, addon *v1.Addon) e
 		for j := range suite.Spec.Services {
 			service := &suite.Spec.Services[j]
 			sameName := v1.SuiteAddonName(cluster, suite.Name, service.Name) == addon.Name
-			sameRelease := release != "" && release == v1.SuiteRelease(cluster, suite.Spec.TargetNamespace(), service.Name) &&
+			sameRelease := release != "" && release == v1.SuiteRelease(cluster, suite.Spec.ServiceNamespace(service), service.Name) &&
 				suite.Spec.EnabledOn(service, cluster)
 			if !sameName && !sameRelease {
 				continue
@@ -101,7 +103,50 @@ func (v *AddonValidator) checkSuiteNames(ctx context.Context, addon *v1.Addon) e
 					"Addon %s is the name AddonSuite %s generates for service %s on cluster %s", addon.Name, suite.Name, service.Name, cluster))
 			}
 			return commonerrors.NewBadRequest(fmt.Sprintf("Addon %s would drive helm release %s/%s on cluster %s, which AddonSuite %s installs",
-				addon.Name, suite.Spec.TargetNamespace(), service.Name, cluster, suite.Name))
+				addon.Name, suite.Spec.ServiceNamespace(service), service.Name, cluster, suite.Name))
+		}
+	}
+	return nil
+}
+
+// checkKeepRelease refuses to drop primus-safe.addon.keep-release from an Addon whose release a suite selecting its
+// cluster waits to take over: the suite was admitted because of the annotation, and deleting the Addon without it
+// would uninstall the release the suite is about to adopt.
+func (v *AddonValidator) checkKeepRelease(ctx context.Context, old, addon *v1.Addon) error {
+	if v1.GetAnnotation(old, v1.AddonKeepReleaseAnnotation) != v1.TrueStr ||
+		v1.GetAnnotation(addon, v1.AddonKeepReleaseAnnotation) == v1.TrueStr || old.Spec.Cluster == nil {
+		return nil
+	}
+	cluster := old.Spec.Cluster.Name
+	release := commonutils.AddonRelease(old)
+	suites := &v1.AddonSuiteList{}
+	if err := v.List(ctx, suites); err != nil {
+		return err
+	}
+	selects := clusterSelection(v.Client, cluster)
+	owner := v1.GetLabel(old, v1.AddonSuiteLabel)
+	for i := range suites.Items {
+		suite := &suites.Items[i]
+		// The Addon's own suite installs the release through this Addon and waits for nothing; a suite being deleted
+		// takes nothing over.
+		if suite.Name == owner || !suite.DeletionTimestamp.IsZero() {
+			continue
+		}
+		for j := range suite.Spec.Services {
+			service := &suite.Spec.Services[j]
+			if release != v1.SuiteRelease(cluster, suite.Spec.ServiceNamespace(service), service.Name) ||
+				!suite.Spec.EnabledOn(service, cluster) {
+				continue
+			}
+			selected, err := selects(ctx, &suite.Spec.Clusters)
+			if err != nil {
+				return err
+			}
+			if selected {
+				return commonerrors.NewBadRequest(fmt.Sprintf(
+					"Addon %s hands helm release %s/%s over to AddonSuite %s, which waits for it; %s stays until the Addon is deleted or the suite no longer installs the release",
+					old.Name, suite.Spec.ServiceNamespace(service), service.Name, suite.Name, v1.AddonKeepReleaseAnnotation))
+			}
 		}
 	}
 	return nil
@@ -113,10 +158,7 @@ func clusterSelection(cli client.Client, cluster string) func(context.Context, *
 	var clusterLabels labels.Set
 	var missing bool
 	return func(ctx context.Context, sel *v1.SuiteClusterSelector) (bool, error) {
-		if sel.Selector == nil {
-			return slices.Contains(sel.Names, cluster), nil
-		}
-		if clusterLabels == nil && !missing {
+		if sel.Selector != nil && clusterLabels == nil && !missing {
 			c := &v1.Cluster{}
 			if err := cli.Get(ctx, client.ObjectKey{Name: cluster}, c); apierrors.IsNotFound(err) {
 				missing = true
@@ -125,13 +167,9 @@ func clusterSelection(cli client.Client, cluster string) func(context.Context, *
 			}
 			clusterLabels = labels.Set(c.Labels)
 		}
-		if missing {
+		if sel.Selector != nil && missing {
 			return false, nil
 		}
-		selector, err := metav1.LabelSelectorAsSelector(sel.Selector)
-		if err != nil {
-			return false, err
-		}
-		return selector.Matches(clusterLabels), nil
+		return sel.Selects(cluster, clusterLabels)
 	}
 }

@@ -590,7 +590,7 @@ func TestInstallConflictMarksAdoptedAddonPreinstalled(t *testing.T) {
 	addon := helmAddon("ccs300-primus-robust", "primus-robust")
 	addon.Status.AddonSourceStatus.HelmRepositoryStatus = nil
 	r := newHelmAddonController(t, addon)
-	testifyassert.NoError(t, r.handleInstallError(context.Background(), addon, true, fmt.Errorf(ownershipConflictErr)))
+	testifyassert.NoError(t, r.handleInstallError(context.Background(), addon, true, nil, fmt.Errorf(ownershipConflictErr)))
 	got := &v1.Addon{}
 	testifyassert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: addon.Name}, got))
 	assert.Equal(t, v1.TrueStr, v1.GetAnnotation(got, v1.AddonPreinstalledAnnotation))
@@ -602,7 +602,7 @@ func TestInstallConflictFailsOnManagedCluster(t *testing.T) {
 	addon := helmAddon("c1-primus-robust", "primus-robust")
 	addon.Status.AddonSourceStatus.HelmRepositoryStatus = nil
 	r := newHelmAddonController(t, addon)
-	testifyassert.Error(t, r.handleInstallError(context.Background(), addon, false, fmt.Errorf(ownershipConflictErr)))
+	testifyassert.Error(t, r.handleInstallError(context.Background(), addon, false, nil, fmt.Errorf(ownershipConflictErr)))
 	assert.Equal(t, v1.AddonPhaseType(v1.AddonError), addon.Status.Phase)
 	assert.Equal(t, "", v1.GetAnnotation(addon, v1.AddonPreinstalledAnnotation))
 }

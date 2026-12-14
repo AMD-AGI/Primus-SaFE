@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -348,5 +349,42 @@ func TestCheckQuotaHoldsOnEitherCeiling(t *testing.T) {
 	if _, err = CheckQuota("alice", "ws1", request, Limits{},
 		[]TeamLimit{{Team: "a", GPU: "bad", Members: []string{"alice"}}}, usage, true, true, true); err == nil {
 		t.Fatal("an invalid team quantity must fail the check")
+	}
+}
+
+func TestAdmissionBeforeOrder(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	item := func(name string, priority int, offset time.Duration, deps ...string) *v1.Workload {
+		w := &v1.Workload{
+			ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(base.Add(offset))},
+			Spec:       v1.WorkloadSpec{Priority: priority, Dependencies: deps},
+		}
+		return w
+	}
+	ended := func(w *v1.Workload, deps ...string) *v1.Workload {
+		for _, dep := range deps {
+			w.SetDependenciesPhase(dep, v1.WorkloadSucceeded)
+		}
+		return w
+	}
+
+	cases := []struct {
+		name string
+		a, b *v1.Workload
+		want bool
+	}{
+		{"higher priority goes first", item("a", 2, time.Minute), item("b", 1, 0), true},
+		{"lower priority goes after", item("a", 1, 0), item("b", 2, time.Minute), false},
+		{"same priority keeps the earlier time", item("a", 1, 0), item("b", 1, time.Minute), true},
+		{"same priority and time keeps the name", item("a", 1, 0), item("b", 1, 0), true},
+		{"unfinished dependencies go after a higher priority", item("a", 1, 0), item("b", 2, time.Minute, "a"), true},
+		{"unfinished dependencies lose to a lower priority", item("a", 2, time.Minute, "x"), item("b", 1, 0), false},
+		{"ended dependencies count as ready", ended(item("a", 2, time.Minute, "x"), "x"), item("b", 1, 0), true},
+		{"nil never goes first", nil, item("b", 1, 0), false},
+	}
+	for _, tc := range cases {
+		if got := AdmissionBefore(tc.a, tc.b); got != tc.want {
+			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
+		}
 	}
 }
