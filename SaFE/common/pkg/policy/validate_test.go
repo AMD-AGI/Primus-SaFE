@@ -110,6 +110,18 @@ func ptrInt(v int) *int {
 	return &v
 }
 
+func TestWholeMinuteWarnings(t *testing.T) {
+	part := &v1.LowUtilizationPolicy{Window: "330s", Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "5m30s"}, {Threshold: 5, Window: "1h"}}}
+	warnings := WholeMinuteWarnings("p", part)
+	if assert.Len(t, warnings, 2) {
+		assert.Contains(t, warnings[0], "p: window 5m30s is not whole minutes")
+	}
+	assert.Empty(t, WholeMinuteWarnings("p", nil))
+	assert.Empty(t, WholeMinuteWarnings("p", &v1.LowUtilizationPolicy{Window: "soon"}), "an unparseable window is reported elsewhere")
+	assert.Empty(t, ValidateLowUtilization("p", &v1.LowUtilizationPolicy{Mode: v1.LowUtilizationAverage,
+		Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "5m30s"}}}, false), "a part-minute window is not an error")
+}
+
 func TestValidateConfig(t *testing.T) {
 	policies := map[string]*v1.Policy{
 		"lt":    testPolicy("lt", nil, v1.PolicyRules{LowUtilization: testLowUtil(10)}),

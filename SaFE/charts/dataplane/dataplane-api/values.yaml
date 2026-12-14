@@ -91,7 +91,8 @@ readiness:
   requiredStores: []
 
 # The robust database on the dataplane Postgres: the PGO cluster dataplane-db in primus-safe-dataplane.
-# Sessions are read-only whatever the user may do.
+# The read interface's sessions are read-only whatever the user may do; the statistics module's write
+# the statistics tables.
 postgres:
   host: "dataplane-db-primary.primus-safe-dataplane.svc"
   port: 5432
@@ -168,6 +169,55 @@ retention:
   processLogs: 14d
   k8sEvents: 30d
   workloadRecords: ""
+
+# The statistics module, moved from Robust's aggregator: the hourly GPU statistics, the cluster
+# overview, the utilization cache and the statistics of ended workloads in the robust database, and
+# every minute one GPUUtilization per running GPU workload and per node, node_statistic and the
+# current utilization of workload_statistic. It runs on the replica holding the Lease leaseName, in
+# the release namespace, where the objects and the windows ConfigMap are too; the management plane
+# reads them in primus-safe-dataplane, so install there.
+statistics:
+  enabled: true
+  leaseName: dataplane-api-statistics
+  # Written by job-manager and resource-manager, each under its own key, as a list of durations:
+  # the union is computed, at most 8, each at most 24h; 5m and 3h without the ConfigMap.
+  windowsConfigMap: gpu-utilization-windows
+  # How often the overview, the hourly statistics and the ended workloads' statistics run.
+  interval: 5m
+  # How often the objects are written, and how often above slowAbove objects a round.
+  objectInterval: 1m
+  slowObjectInterval: 2m
+  slowAbove: 500
+  # A workload's object is deleted this long after the workload ended.
+  deleteAfter: 1h
+  # How far back the hourly statistics catch up after an outage.
+  maxBackfill: 7d
+  # Empty hours in a row after which dataplane_statistics_no_data is 1 for a dimension.
+  emptyHourAlert: 3
+  writeConcurrency: 8
+  kubeQPS: 20
+  kubeBurst: 40
+  # Connections of the module's own pool, whose sessions may write.
+  maxOpenConns: 4
+  # The Node label SaFE sets to the workspace a node belongs to.
+  workspaceNodeLabel: primus-safe.workspace.id
+  # The series read from VictoriaMetrics and their labels.
+  metrics:
+    # Per GPU, from the exporter: the cluster, workspace and node statistics and the node objects.
+    gpuUtilization: gpu_utilization
+    # Attributed to workloads by telemetry-gateway: the namespace and workload statistics.
+    workloadGpuUtilization: workload_gpu_utilization
+    # Attributed to workloads: the workload objects' windows, as robust-api's window endpoint read.
+    window: workload_amd_gpu_gfx_activity
+    nodeLabel: node
+    gpuLabel: gpu_id
+    workloadUidLabel: workload_uid
+    workloadNamespaceLabel: workload_namespace
+
+crds:
+  # Install and update the GPUUtilization CRD with the release; it is kept when the release is
+  # removed.
+  install: true
 
 # A ServiceAccount that may only send GET requests through the service proxy to service.prometheus, so it
 # reads metrics and no other route, for a client that needs a fixed token, such as a Grafana Prometheus data

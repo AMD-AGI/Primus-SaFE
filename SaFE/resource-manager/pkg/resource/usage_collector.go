@@ -23,6 +23,7 @@ import (
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/gpuutilization"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/usage"
 )
@@ -93,11 +94,18 @@ func (s robustUsageWindowSource) GetWorkloadGPUWindow(ctx context.Context, clust
 	return cc.GetWorkloadGPUWindow(ctx, uids, window, step)
 }
 
+// usageWindowsWriter writes the windows a cluster is asked for into its gpu-utilization-windows
+// ConfigMap.
+type usageWindowsWriter interface {
+	Write(ctx context.Context, cluster string, windows []string) error
+}
+
 // WorkspaceUsageCollector samples the quota, allocation, queue and GPU busy of every workspace,
 // rolls the samples up by hour and prunes both past their retention.
 type WorkspaceUsageCollector struct {
 	client.Client
 	source          usageGPUWindowSource
+	windows         usageWindowsWriter
 	store           workspaceUsageStore
 	connect         func() workspaceUsageStore
 	interval        time.Duration
@@ -116,8 +124,10 @@ type WorkspaceUsageCollector struct {
 
 // SetupWorkspaceUsageCollector registers the collector. It is skipped when the database is not
 // enabled, that is when connect is nil. connect returns the store, or nil while the database
-// cannot be reached.
-func SetupWorkspaceUsageCollector(mgr manager.Manager, rc *robustclient.Client, connect func() workspaceUsageStore) error {
+// cannot be reached. GPU utilization is read from a cluster's GPUUtilization objects through
+// reader, and from Robust while the cluster has none.
+func SetupWorkspaceUsageCollector(mgr manager.Manager, rc *robustclient.Client, reader *gpuutilization.Reader,
+	connect func() workspaceUsageStore) error {
 	if connect == nil {
 		klog.Info("[workspace-usage-collector] database not enabled, skipping")
 		return nil
@@ -128,7 +138,8 @@ func SetupWorkspaceUsageCollector(mgr manager.Manager, rc *robustclient.Client, 
 	}
 	c := &WorkspaceUsageCollector{
 		Client:          mgr.GetClient(),
-		source:          robustUsageWindowSource{rc: rc},
+		source:          &gpuutilization.WindowSource{Reader: reader, Fallback: robustUsageWindowSource{rc: rc}},
+		windows:         gpuutilization.NewWindowsWriter(reader, "resource-manager"),
 		connect:         connect,
 		interval:        interval,
 		sampleRetention: days(commonconfig.GetWorkloadUsageSampleRetentionDay()),
@@ -247,7 +258,7 @@ func (c *WorkspaceUsageCollector) sample(ctx context.Context, sampleTime time.Ti
 	return nil
 }
 
-// clusterUtilization asks Robust about every cluster of snapshot in parallel within
+// clusterUtilization asks the source of every cluster of snapshot in parallel within
 // robustTimeout. A cluster that has not answered by then has no entry, so its utilization is
 // unknown.
 func (c *WorkspaceUsageCollector) clusterUtilization(ctx context.Context, snapshot *usage.Snapshot) map[string]map[string]float64 {
@@ -285,14 +296,20 @@ func (c *WorkspaceUsageCollector) robustTimeout() time.Duration {
 }
 
 // gpuUtilization returns the average GPU utilization over the last interval of each workload
-// whose window is covered, or nil when Robust cannot be asked about the cluster.
+// whose window is covered, or nil when the cluster's source cannot be read. The window is written
+// into the cluster's windows ConfigMap first, so its data plane computes it.
 func (c *WorkspaceUsageCollector) gpuUtilization(ctx context.Context, cluster string, uids []string) map[string]float64 {
+	window := robustclient.WindowFor(c.interval)
+	if c.windows != nil {
+		if err := c.windows.Write(ctx, cluster, []string{window}); err != nil {
+			klog.Warningf("[workspace-usage-collector] failed to write the window of cluster %s: %v", cluster, err)
+		}
+	}
 	result := map[string]float64{}
 	if len(uids) == 0 {
 		return result
 	}
-	windows, err := c.source.GetWorkloadGPUWindow(ctx, cluster, uids,
-		robustclient.WindowFor(c.interval), robustclient.GPUWindowStep)
+	windows, err := c.source.GetWorkloadGPUWindow(ctx, cluster, uids, window, robustclient.GPUWindowStep)
 	if err != nil {
 		usageCollectorErrors.WithLabelValues(usageStageRobust).Inc()
 		klog.Warningf("[workspace-usage-collector] failed to get the GPU utilization of cluster %s: %v", cluster, err)

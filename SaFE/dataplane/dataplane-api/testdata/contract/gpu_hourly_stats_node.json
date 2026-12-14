@@ -1,0 +1,37 @@
+{
+  "description": "One node's hourly GPU statistics, oldest first, a page of 24: total_gpus and allocated_gpus are the node's, allocation_rate is allocated over total in percent.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/gpu-aggregation/node/hourly-stats",
+    "query": "end_time=2026-12-09T07%3A00%3A00Z&node=node-01&order_direction=asc&page_size=24&start_time=2026-12-09T05%3A00%3A00Z",
+    "caller": "safe-apiserver"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "meta": {"code": 2000},
+      "data": {
+        "total": 1,
+        "page": 1,
+        "page_size": 24,
+        "total_pages": 1,
+        "data": [
+          {
+            "dimension_value": "node-01",
+            "stat_hour": "2026-12-09T06:00:00Z",
+            "avg_utilization": 87.5,
+            "p50_utilization": 90,
+            "p90_utilization": 98,
+            "p95_utilization": 100,
+            "total_gpus": 8,
+            "allocated_gpus": 6,
+            "allocation_rate": 75,
+            "total_gpu_hours": 6,
+            "no_data": false
+          }
+        ]
+      },
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

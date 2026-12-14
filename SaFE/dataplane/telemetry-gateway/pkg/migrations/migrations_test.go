@@ -88,7 +88,7 @@ func TestApplyBuildsTheRobustSchemaOnceAndIsANoOpAfterwards(t *testing.T) {
 	if max, rows := version(t, db); max != ms[len(ms)-1].Version || rows != len(ms) {
 		t.Errorf("version %d with %d rows, want %d with %d", max, rows, ms[len(ms)-1].Version, len(ms))
 	}
-	for _, table := range []string{"device", "workload_instance_device", "subject_relation", "alert_events"} {
+	for _, table := range []string{"device", "workload_instance_device", "subject_relation", "alert_events", "node_statistic"} {
 		if !tableExists(t, db, table) {
 			t.Errorf("table %s missing", table)
 		}
@@ -98,6 +98,15 @@ func TestApplyBuildsTheRobustSchemaOnceAndIsANoOpAfterwards(t *testing.T) {
 		if err := db.QueryRow(`SELECT data_type FROM information_schema.columns
 			WHERE table_schema = current_schema() AND table_name = 'workload_instances' AND column_name = $1`, column).Scan(&dataType); err != nil || dataType != "jsonb" {
 			t.Errorf("workload_instances.%s = %q, %v; want jsonb", column, dataType, err)
+		}
+	}
+	for _, column := range [][2]string{
+		{"gpu_hourly_stats", "no_data"}, {"workload_statistic", "current_utilization"}, {"workload_statistic", "current_updated_at"},
+	} {
+		var ok bool
+		if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2)`, column[0], column[1]).Scan(&ok); err != nil || !ok {
+			t.Errorf("column %s.%s missing (%v)", column[0], column[1], err)
 		}
 	}
 }

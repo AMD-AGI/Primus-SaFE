@@ -814,7 +814,21 @@ func (v *WorkspaceValidator) Handle(ctx context.Context, req admission.Request) 
 	if err != nil {
 		return handleError(v1.WorkspaceKind, err)
 	}
-	return admission.Allowed("")
+	resp := admission.Allowed("")
+	if req.Operation == admissionv1.Create || req.Operation == admissionv1.Update {
+		resp.Warnings = lowUtilizationWarnings(workspace)
+	}
+	return resp
+}
+
+// lowUtilizationWarnings warns of every scope's windows that are not whole minutes.
+func lowUtilizationWarnings(workspace *v1.Workspace) []string {
+	var out []string
+	for _, scope := range sortedLowUtilizationScopes(workspace.Spec.LowUtilization) {
+		lowUtil := workspace.Spec.LowUtilization[scope]
+		out = append(out, commonpolicy.WholeMinuteWarnings(fmt.Sprintf("lowUtilization[%s]", scope), &lowUtil)...)
+	}
+	return out
 }
 
 // reservedWorkspaceCatalog is the path segment of GET /workspaces/catalog, which no new workspace may take as name.

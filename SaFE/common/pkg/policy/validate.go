@@ -339,6 +339,43 @@ func validateLowUtilizationRule(prefix string, rule v1.LowUtilizationRule) (time
 	return window, errs
 }
 
+// WholeMinuteWarnings warns of the windows of p that are not whole minutes, which a data plane,
+// reading utilization at a 1-minute step, does not compute. They are warnings, not errors: the
+// migration creates policies from workspaces' values and the policies are written back to other
+// workspaces, and an object holding such a window must stay writable.
+func WholeMinuteWarnings(prefix string, p *v1.LowUtilizationPolicy) []string {
+	var out []string
+	for _, w := range lowUtilizationWindows(p) {
+		if w%time.Minute != 0 {
+			out = append(out, fmt.Sprintf("%s: window %s is not whole minutes; a cluster that computes utilization "+
+				"from its GPUUtilization objects does not compute it, so the rule stays undecided there", prefix, w))
+		}
+	}
+	return out
+}
+
+// lowUtilizationWindows is the windows of p that parse, the legacy one first.
+func lowUtilizationWindows(p *v1.LowUtilizationPolicy) []time.Duration {
+	if p == nil {
+		return nil
+	}
+	var out []time.Duration
+	for _, s := range append([]string{p.Window}, ruleWindows(p.Rules)...) {
+		if d, err := time.ParseDuration(s); err == nil {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func ruleWindows(rules []v1.LowUtilizationRule) []string {
+	out := make([]string, len(rules))
+	for i, r := range rules {
+		out[i] = r.Window
+	}
+	return out
+}
+
 // validateCap checks a resource ceiling: each field is a positive quantity, a whole number of
 // GPUs, or "-1" when noLimit allows it.
 func validateCap(prefix string, c *v1.ResourceCap, noLimit bool) []error {

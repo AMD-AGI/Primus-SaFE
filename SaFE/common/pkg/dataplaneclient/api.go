@@ -94,6 +94,48 @@ func (c *Client) GetRetention(ctx context.Context) (*Retention, error) {
 	return out, nil
 }
 
+// GetGPUHourlyStats returns one page of the hourly GPU statistics of dimension: cluster, workspace,
+// namespace, node or workload.
+func (c *Client) GetGPUHourlyStats(ctx context.Context, dimension string, opts HourlyStatsOptions) (*HourlyStatsResponse, error) {
+	switch dimension {
+	case DimensionCluster, DimensionWorkspace, DimensionNamespace, DimensionNode, DimensionWorkload:
+	default:
+		return nil, fmt.Errorf("dataplaneclient: %q is not a dimension", dimension)
+	}
+	if opts.Start.IsZero() || opts.End.IsZero() {
+		return nil, fmt.Errorf("dataplaneclient: hourly statistics need a start and an end")
+	}
+	q := url.Values{}
+	q.Set("start_time", opts.Start.UTC().Format(time.RFC3339))
+	q.Set("end_time", opts.End.UTC().Format(time.RFC3339))
+	set(q, "namespace", opts.Namespace)
+	set(q, "workspace", opts.Workspace)
+	set(q, "node", opts.Node)
+	set(q, "workload_name", opts.WorkloadName)
+	set(q, "order_by", opts.OrderBy)
+	set(q, "order_direction", opts.OrderDirection)
+	if opts.Page > 0 {
+		q.Set("page", strconv.Itoa(opts.Page))
+	}
+	if opts.PageSize > 0 {
+		q.Set("page_size", strconv.Itoa(opts.PageSize))
+	}
+	out := &HourlyStatsResponse{}
+	if err := c.call(ctx, http.MethodGet, "/gpu-aggregation/"+dimension+"/hourly-stats", q, nil, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetGPUOverview returns the cluster overview.
+func (c *Client) GetGPUOverview(ctx context.Context) (*GPUOverviewResponse, error) {
+	out := &GPUOverviewResponse{}
+	if err := c.call(ctx, http.MethodGet, "/gpu-aggregation/overview", nil, nil, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func set(q url.Values, k, v string) {
 	if v != "" {
 		q.Set(k, v)
