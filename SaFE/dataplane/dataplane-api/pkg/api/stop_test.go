@@ -238,6 +238,7 @@ func TestWorkloadInstanceStops(t *testing.T) {
 	mock.ExpectQuery(`^SELECT DISTINCT ON \(pod_uid\)`).WithArgs(pgArray("p-event", "p-cond", "p-del", "p-robust", "p-done"), pgArray(stopEventReasons...)).
 		WillReturnRows(sqlmock.NewRows([]string{"pod_uid", "message", "first_timestamp"}).
 			AddRow("p-event", `workload=w stopReason=manual actor="user:Doe, Jane": the workload is stopped by Doe, Jane`, t0.Add(20*time.Minute)))
+	expectNoImagePulls(mock, "p-event", "p-cond", "p-del", "p-robust", "p-done")
 
 	rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads/k-1/instances", CallerDebugAgent, "")
 	if rec.Code != http.StatusOK {

@@ -8,6 +8,7 @@ package pods
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"reflect"
 	"sort"
 	"testing"
@@ -284,6 +285,7 @@ func TestThePodStatusOfAnInstanceIsNeverErasedByLess(t *testing.T) {
 		}
 	}
 	pod := safePod()
+	delete(pod.Labels, "training.kubeflow.org/replica-type")
 	write(pod)
 	if got := readPodStatus(t, db, "pod-1"); got != "" {
 		t.Fatalf("pod_status of a Pod that says nothing = %s", got)
@@ -321,6 +323,68 @@ func TestThePodStatusOfAnInstanceIsNeverErasedByLess(t *testing.T) {
 	write(pod)
 	if got, w := readPodStatus(t, db, "pod-1"), podStatusAs(t, db, want); got != w {
 		t.Errorf("after an empty status = %s\nwant %s", got, w)
+	}
+}
+
+// Each reason a Pod waits for is added once, with when it was first seen, in the order seen; the
+// first container start is kept when a later restart reports a later one.
+func TestTheWaitingReasonsAndTheFirstStartOfAnInstanceAccumulate(t *testing.T) {
+	db := dbtest.Open(t)
+	ctx := context.Background()
+	s := NewStore(db)
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	write := func(pod *corev1.Pod, clock time.Time) {
+		t.Helper()
+		d := Derive(pod, pytorchChain(), tGPU, clock)
+		if _, err := s.Write(ctx, &d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waiting := func(reason string) []corev1.ContainerStatus {
+		return []corev1.ContainerStatus{{Name: "pytorch", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}}}
+	}
+	pod := safePod()
+	pod.Status.Phase = corev1.PodPending
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable",
+		Message: "0/12 nodes are available", LastTransitionTime: metav1.NewTime(at(0))}}
+	write(pod, at(1))
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(at(3))}}
+	pod.Status.ContainerStatuses = waiting("ErrImagePull")
+	write(pod, at(4))
+	pod.Status.ContainerStatuses = waiting("ImagePullBackOff")
+	write(pod, at(5))
+	pod.Status.ContainerStatuses = waiting("ErrImagePull")
+	write(pod, at(6))
+	pod.Status.Phase = corev1.PodRunning
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "pytorch", State: corev1.ContainerState{
+		Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(at(9))}}}}
+	write(pod, at(10))
+	// The container restarts; the kubelet now reports only the new run.
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "pytorch", State: corev1.ContainerState{
+		Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(at(30))}}}}
+	write(pod, at(31))
+
+	var stored struct {
+		Waiting        []Waiting  `json:"waiting"`
+		FirstRunningAt *time.Time `json:"first_running_at"`
+		Scheduled      *Scheduled `json:"scheduled"`
+	}
+	if err := json.Unmarshal([]byte(readPodStatus(t, db, "pod-1")), &stored); err != nil {
+		t.Fatal(err)
+	}
+	want := []Waiting{
+		{Reason: "Unschedulable", Message: "0/12 nodes are available", Since: at(0)},
+		{Reason: "ErrImagePull", Since: at(4)},
+		{Reason: "ImagePullBackOff", Since: at(5)},
+	}
+	if !reflect.DeepEqual(stored.Waiting, want) {
+		t.Errorf("waiting = %+v\nwant      %+v", stored.Waiting, want)
+	}
+	if stored.FirstRunningAt == nil || !stored.FirstRunningAt.Equal(at(9)) {
+		t.Errorf("first running at = %v, want the first start kept", stored.FirstRunningAt)
+	}
+	if stored.Scheduled == nil || stored.Scheduled.Reason != "Scheduled" || !stored.Scheduled.Time.Equal(at(3)) {
+		t.Errorf("scheduled = %+v", stored.Scheduled)
 	}
 }
 

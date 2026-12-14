@@ -226,6 +226,16 @@ var allSchema = storeSchema{true, true, true, true}
 func expectNoInstanceStopEvents(mock sqlmock.Sqlmock, pods ...string) {
 	mock.ExpectQuery(`^SELECT DISTINCT ON \(pod_uid\)`).WithArgs(pgArray(pods...), pgArray(stopEventReasons...)).
 		WillReturnRows(sqlmock.NewRows([]string{"pod_uid", "message", "first_timestamp"}))
+	expectNoImagePulls(mock, pods...)
+}
+
+// imagePullsPattern matches imagePullsQuery; its second argument, the pods' first starts, is checked
+// on Postgres (TestInstanceStatusFieldsOnPostgres).
+const imagePullsPattern = `^WITH p AS \(\s+SELECT pod, NULLIF\(start, ''\)::timestamptz`
+
+func expectNoImagePulls(mock sqlmock.Sqlmock, pods ...string) {
+	mock.ExpectQuery(imagePullsPattern).WithArgs(pgArray(pods...), sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"pod_uid", "pulling", "pulled"}))
 }
 
 func TestWorkloadInstances(t *testing.T) {
@@ -254,7 +264,7 @@ func TestWorkloadInstances(t *testing.T) {
 		"items": []any{
 			map[string]any{"pod_uid": "p-1", "name": "train-a-master-0", "namespace": "team-a", "node": "node-01", "ip": "198.51.100.7",
 				"phase": "RUNNING", "image": "img:1", "created_at": "2026-12-09T06:00:00.000Z", "started_at": "2026-12-09T06:01:00.000Z",
-				"updated_at": "2026-12-09T07:00:00.000Z", "stop": nil,
+				"pending_seconds": 60, "updated_at": "2026-12-09T07:00:00.000Z", "stop": nil,
 				"containers": []any{
 					map[string]any{"name": "main", "image": "img:1", "state": "running", "restart_count": 2, "started_at": "2026-12-09T06:30:00.000Z",
 						"last_termination": map[string]any{"exit_code": 137, "signal": 9, "reason": "OOMKilled",
@@ -263,7 +273,7 @@ func TestWorkloadInstances(t *testing.T) {
 				}},
 			map[string]any{"pod_uid": "p-2", "name": "train-a-worker-0", "namespace": "team-a", "node": "node-02", "ip": "",
 				"phase": "FAILED", "image": "img:1", "exit_code": 137, "created_at": "2026-12-09T06:00:00.000Z",
-				"finished_at": "2026-12-09T08:00:00.000Z", "stop": nil,
+				"pending_seconds": 60, "finished_at": "2026-12-09T08:00:00.000Z", "stop": nil,
 				"containers": []any{
 					map[string]any{"name": "main", "image": "img:1", "state": "terminated", "restart_count": 0, "exit_code": 1, "reason": "Error",
 						"message": "exit 1", "started_at": "2026-12-09T06:01:00.000Z", "finished_at": "2026-12-09T08:00:00.000Z"},

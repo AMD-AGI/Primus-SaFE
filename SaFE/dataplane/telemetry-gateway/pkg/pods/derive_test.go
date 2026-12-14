@@ -136,6 +136,7 @@ func TestDeriveInstanceOfARunningPod(t *testing.T) {
 		Labels:      map[string]string{WorkloadIDLabel: "train-abc", WorkloadUIDLabel: "wl-uid-1", "owner": "label"},
 		Annotations: nil,
 		Containers:  []Container{{Name: "sidecar", Image: "sidecar:1"}, {Name: "pytorch", Image: "train:2"}},
+		Status:      &PodStatus{Role: "master"},
 	}
 	if !reflect.DeepEqual(in, want) {
 		t.Errorf("instance = %+v\nwant       %+v", in, want)
@@ -228,6 +229,7 @@ func TestDeriveRecordsEachContainersStateAndLastTermination(t *testing.T) {
 // Pod that says none of them has no status, and other conditions are not recorded.
 func TestDeriveRecordsThePodsStatus(t *testing.T) {
 	pod := safePod()
+	delete(pod.Labels, "training.kubeflow.org/replica-type")
 	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 	if s := Derive(pod, pytorchChain(), tGPU, now).Instance.Status; s != nil {
 		t.Errorf("status of a Pod that says nothing = %s", mustJSON(t, s))
@@ -259,6 +261,89 @@ func TestDeriveRecordsThePodsStatus(t *testing.T) {
 	if s := Derive(pod, pytorchChain(), tGPU, now).Instance.Status; s == nil || s.Deletion == nil ||
 		!s.Deletion.RequestedAt.Equal(deletion) || s.Deletion.Phase != "Running" || s.DisruptionTarget != nil {
 		t.Errorf("status = %s", mustJSON(t, s))
+	}
+}
+
+// The PodScheduled condition, the replica type and index of each job controller, the first start of
+// a container and the reason the Pod waits for now are recorded.
+func TestDeriveRecordsSchedulingRoleAndWaiting(t *testing.T) {
+	scheduledAt, firstRun := t0.Add(5*time.Second), t0.Add(4*time.Minute)
+	pod := safePod()
+	pod.Labels["training.kubeflow.org/replica-type"] = "Worker"
+	pod.Labels["training.kubeflow.org/replica-index"] = "3"
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(scheduledAt)}}
+	pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: "init", State: corev1.ContainerState{
+		Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "pull access denied"}}}}
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{Name: "sidecar", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(firstRun.Add(time.Minute))}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{StartedAt: metav1.NewTime(firstRun)}}},
+		{Name: "pytorch", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}},
+	}
+	in := Derive(pod, pytorchChain(), tGPU, now).Instance
+	three := 3
+	want := &PodStatus{Scheduled: &Scheduled{Reason: "Scheduled", Time: &scheduledAt}, Role: "worker", ReplicaIndex: &three,
+		FirstRunningAt: &firstRun, Waiting: []Waiting{{Reason: "Init:ErrImagePull", Message: "pull access denied", Since: now}}}
+	if !reflect.DeepEqual(in.Status, want) {
+		t.Errorf("status = %s\nwant     %s", mustJSON(t, in.Status), mustJSON(t, want))
+	}
+	if in.Waiting == nil || in.Waiting.Reason != "Init:ErrImagePull" {
+		t.Errorf("waiting now = %+v", in.Waiting)
+	}
+
+	// Unschedulable wins, at the condition's transition; then the main container over another.
+	unsched := t0.Add(time.Minute)
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable",
+		Message: "0/12 nodes are available", LastTransitionTime: metav1.NewTime(unsched)}}
+	if w := Derive(pod, pytorchChain(), tGPU, now).Instance.Waiting; w == nil || *w != (Waiting{Reason: "Unschedulable", Message: "0/12 nodes are available", Since: unsched}) {
+		t.Errorf("unschedulable waiting = %+v", w)
+	}
+	if s := Derive(pod, pytorchChain(), tGPU, now).Instance.Status.Scheduled; s == nil || s.Reason != "Unschedulable" {
+		t.Errorf("scheduled = %+v", s)
+	}
+	pod.Status.Conditions, pod.Status.InitContainerStatuses = nil, nil
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{Name: "sidecar", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}},
+		{Name: "pytorch", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}},
+	}
+	if w := Derive(pod, pytorchChain(), tGPU, now).Instance.Waiting; w == nil || w.Reason != "ImagePullBackOff" {
+		t.Errorf("waiting = %+v, want the main container's", w)
+	}
+	pod.Status.ContainerStatuses = pod.Status.ContainerStatuses[:1]
+	if w := Derive(pod, pytorchChain(), tGPU, now).Instance.Waiting; w == nil || w.Reason != "ContainerCreating" {
+		t.Errorf("waiting = %+v, want the other container's", w)
+	}
+	pod.Status.ContainerStatuses = nil
+	if w := Derive(pod, pytorchChain(), tGPU, now).Instance.Waiting; w != nil {
+		t.Errorf("waiting of a Pod that waits for nothing = %+v", w)
+	}
+}
+
+func TestPodRoleOfEachController(t *testing.T) {
+	cases := []struct {
+		labels map[string]string
+		role   string
+		index  int
+	}{
+		{map[string]string{"training.kubeflow.org/replica-type": "Master", "training.kubeflow.org/replica-index": "0"}, "master", 0},
+		{map[string]string{"training.kubeflow.org/replica-type": "worker"}, "worker", -1},
+		{map[string]string{"leaderworkerset.sigs.k8s.io/worker-index": "0"}, "leader", 0},
+		{map[string]string{"leaderworkerset.sigs.k8s.io/worker-index": "2"}, "worker", 2},
+		{map[string]string{"leaderworkerset.sigs.k8s.io/worker-index": "x"}, "worker", -1},
+		{map[string]string{"ray.io/node-type": "head"}, "head", -1},
+		{map[string]string{"batch.kubernetes.io/job-completion-index": "5"}, "", 5},
+		{map[string]string{"apps.kubernetes.io/pod-index": "1"}, "", 1},
+		{map[string]string{"apps.kubernetes.io/pod-index": "-1"}, "", -1},
+		{nil, "", -1},
+	}
+	for _, c := range cases {
+		role, index := podRole(c.labels)
+		got := -1
+		if index != nil {
+			got = *index
+		}
+		if role != c.role || got != c.index {
+			t.Errorf("%v: role %q index %d, want %q %d", c.labels, role, got, c.role, c.index)
+		}
 	}
 }
 
