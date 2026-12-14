@@ -9,12 +9,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"k8s.io/klog/v2"
 
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 )
@@ -27,9 +30,17 @@ type SearchClientConfig struct {
 	DefaultIndex string
 }
 
+// logSearcher is dataplane-api's log search, as dataplaneclient.Client sends it.
+type logSearcher interface {
+	SearchLogs(ctx context.Context, req dataplaneclient.LogSearchRequest) (*dataplaneclient.LogSearchResponse, error)
+}
+
+// SearchClient searches one cluster's logs: through the cluster's dataplane-api when it has one, else
+// through robust-api's log proxy.
 type SearchClient struct {
 	SearchClientConfig
 	clusterClient *robustclient.ClusterClient
+	dataplane     logSearcher
 	// searchFunc, when non-nil, overrides SearchByTimeRange. It is only set by
 	// test hooks (see testhook.go) and is always nil in production, so it has
 	// no effect on the real data-plane request path.
@@ -41,6 +52,27 @@ func NewClient(cfg SearchClientConfig, cc *robustclient.ClusterClient) *SearchCl
 		SearchClientConfig: cfg,
 		clusterClient:      cc,
 	}
+}
+
+// NewDataplaneClient returns a client that searches through dp, a cluster's dataplane-api.
+func NewDataplaneClient(cfg SearchClientConfig, dp *dataplaneclient.Client) *SearchClient {
+	return &SearchClient{SearchClientConfig: cfg, dataplane: dp}
+}
+
+// indexKinds maps the index prefixes callers search to dataplane-api's kinds of log; any other
+// prefix, the default index among them, is the container logs.
+var indexKinds = map[string]string{
+	"k8s-event-":      dataplaneclient.LogKindEvent,
+	"dmesg-":          dataplaneclient.LogKindKernel,
+	"service-":        dataplaneclient.LogKindService,
+	"process-events-": dataplaneclient.LogKindProcess,
+}
+
+func logKind(index string) string {
+	if kind, ok := indexKinds[index]; ok {
+		return kind
+	}
+	return dataplaneclient.LogKindContainer
 }
 
 type logRawProxyRequest struct {
@@ -76,6 +108,9 @@ func (c *SearchClient) SearchByTimeRangeContext(ctx context.Context, sinceTime, 
 	if index == "" {
 		index = c.DefaultIndex
 	}
+	if c.dataplane != nil {
+		return c.searchDataplane(ctx, sinceTime, untilTime, index, uri, body)
+	}
 	indexPattern, err := c.generateIndexPattern(index, sinceTime, untilTime)
 	if err != nil {
 		return nil, err
@@ -95,6 +130,106 @@ func (c *SearchClient) SearchByTimeRangeContext(ctx context.Context, sinceTime, 
 	}
 	uri = uri + sep + "ignore_unavailable=true&allow_no_indices=true"
 	return c.RequestContext(ctx, indexPattern+uri, "POST", body)
+}
+
+// searchDataplane runs body through dataplane-api's log search, over the daily indices of index's
+// kind from sinceTime to untilTime, and returns OpenSearch's answer. dataplane-api runs _search
+// only, with no URL parameters.
+func (c *SearchClient) searchDataplane(ctx context.Context, sinceTime, untilTime time.Time, index, uri string,
+	body []byte) ([]byte, error) {
+	if path := "/" + strings.TrimPrefix(uri, "/"); path != "/_search" {
+		return nil, commonerrors.NewInternalError("dataplane-api runs _search only, not " + uri)
+	}
+	resp, err := c.dataplane.SearchLogs(ctx, dataplaneclient.LogSearchRequest{
+		Kind: logKind(index), Start: sinceTime, End: untilTime, Body: body,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("dataplane-api log search: %w", err)
+	}
+	return resp.Result, nil
+}
+
+// SearchWindows searches [start, end) one window at a time, in time order, and calls fn with each
+// window's answer. body gives the search body of the window [from, to): its query must hold
+// @timestamp to that range (gte from, lt to), sort by @timestamp, ask for size documents and track
+// the total hits. A window holding more than size documents, or whose answer dataplane-api finds
+// too large, is split into windows aimed at 4/5 of size each, so no document is read twice or left
+// out; a window of one millisecond is not, and fn gets its first size documents. total is the count
+// of [start, end) when the caller has it, else 0.
+func (c *SearchClient) SearchWindows(ctx context.Context, start, end time.Time, index string, size, total int,
+	body func(from, to time.Time, size int) []byte, fn func(*OpenSearchLogResponse) error) error {
+	if size <= 0 || size > MaxDocsPerQuery {
+		size = MaxDocsPerQuery
+	}
+	perWindow := max(size*4/5, 1)
+	type window struct{ from, to time.Time }
+	var pending []window
+	// push queues the windows of [w.from, w.to) split for total documents, the earliest on top.
+	push := func(w window, total int) {
+		parts := total/perWindow + 1
+		if total <= 0 {
+			parts = 2
+		}
+		step := (w.to.Sub(w.from) / time.Duration(parts)).Truncate(time.Millisecond)
+		if step < time.Millisecond {
+			step = time.Millisecond
+		}
+		var ws []window
+		for from := w.from; from.Before(w.to); from = from.Add(step) {
+			to := from.Add(step)
+			if to.After(w.to) || w.to.Sub(to) < step/2 {
+				to = w.to
+			}
+			ws = append(ws, window{from, to})
+			if to.Equal(w.to) {
+				break
+			}
+		}
+		for i := len(ws) - 1; i >= 0; i-- {
+			pending = append(pending, ws[i])
+		}
+	}
+	whole := window{start, end}
+	if total > size && end.Sub(start) > time.Millisecond {
+		push(whole, total)
+	} else {
+		pending = append(pending, whole)
+	}
+	for len(pending) > 0 {
+		w := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		splittable := w.to.Sub(w.from) > time.Millisecond
+		raw, err := c.SearchByTimeRangeContext(ctx, w.from, w.to, index, "/_search", body(w.from, w.to, size))
+		if err != nil {
+			if splittable && isTooLarge(err) {
+				push(w, 0)
+				continue
+			}
+			return err
+		}
+		resp := &OpenSearchLogResponse{}
+		if err := json.Unmarshal(raw, resp); err != nil {
+			return fmt.Errorf("decode the search answer: %w", err)
+		}
+		if resp.Hits.Total.Value > size {
+			if splittable {
+				push(w, resp.Hits.Total.Value)
+				continue
+			}
+			klog.Warningf("[opensearch] %d documents at %s, more than the %d read", resp.Hits.Total.Value,
+				w.from.Format(time.RFC3339Nano), size)
+		}
+		if err := fn(resp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// isTooLarge tells whether dataplane-api refused to pass an answer on for its size.
+func isTooLarge(err error) bool {
+	var e *dataplaneclient.Error
+	return errors.As(err, &e) && e.StatusCode == http.StatusRequestEntityTooLarge
 }
 
 func (c *SearchClient) Request(uri, httpMethod string, body []byte) ([]byte, error) {

@@ -8,10 +8,14 @@ package ops_job
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -19,6 +23,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonctrl "github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 	commons3 "github.com/AMD-AIG-AIMA/SAFE/common/pkg/s3"
 )
@@ -53,9 +58,15 @@ func TestBuildSearchBody(t *testing.T) {
 		startTime:  time.Now().Add(-time.Hour),
 		endTime:    time.Now(),
 	}
-	body := buildSearchBody(job, wl)
-	assert.NotEmpty(t, body)
+	from := time.Date(2026, 12, 9, 6, 0, 0, 123e6, time.UTC)
+	body := buildSearchBody(job, wl, from, from.Add(time.Minute), 500)
 	assert.Contains(t, string(body), "wl1")
+	assert.Contains(t, string(body), "node1")
+	var req map[string]any
+	assert.NoError(t, json.Unmarshal(body, &req))
+	assert.EqualValues(t, 500, req["size"])
+	assert.Equal(t, true, req["track_total_hits"])
+	assert.Contains(t, string(body), `"gte":"2026-12-09T06:00:00.123Z","lt":"2026-12-09T06:01:00.123Z"`)
 }
 
 func TestSerializeSearchResponse(t *testing.T) {
@@ -106,28 +117,44 @@ func TestDumpLogGetInputWorkloadFromK8s(t *testing.T) {
 	assert.False(t, info.endTime.IsZero())
 }
 
-func TestDumpLogDoSearch(t *testing.T) {
-	respBody := `{"hits":{"total":{"value":1},"hits":[{"_id":"1","_source":{"@timestamp":"t1","message":"hello"}}]}}`
-	sc := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
-		return []byte(respBody), nil
+func TestDumpLogCount(t *testing.T) {
+	var body map[string]any
+	sc := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, uri string, b []byte) ([]byte, error) {
+		assert.Equal(t, "/_search", uri)
+		assert.NoError(t, json.Unmarshal(b, &body))
+		return []byte(`{"hits":{"total":{"value":12345},"hits":[]}}`), nil
 	})
 	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t)}
-	job := &v1.OpsJob{Spec: v1.OpsJobSpec{}}
 	wl := &workloadInfo{workloadId: "wl1", startTime: time.Now().Add(-time.Hour), endTime: time.Now()}
-	res, err := r.doSearch(sc, job, wl)
+	total, err := r.count(context.Background(), sc, &v1.OpsJob{}, wl)
 	assert.NoError(t, err)
-	assert.Equal(t, 1, res.Hits.Total.Value)
+	assert.Equal(t, 12345, total)
+	assert.EqualValues(t, 0, body["size"])
+	assert.Equal(t, true, body["track_total_hits"])
 }
 
-func TestDumpLogDoSearchEmpty(t *testing.T) {
+func TestDumpLogCountEmptyIsNotFound(t *testing.T) {
 	sc := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
 		return []byte(`{"hits":{"total":{"value":0},"hits":[]}}`), nil
 	})
 	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t)}
-	job := &v1.OpsJob{Spec: v1.OpsJobSpec{}}
+	_, err := r.count(context.Background(), sc, &v1.OpsJob{}, &workloadInfo{workloadId: "wl1"})
+	assert.True(t, commonerrors.IsNotFound(err), "err = %v", err)
+}
+
+func TestDumpLogCountFailures(t *testing.T) {
+	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t)}
 	wl := &workloadInfo{workloadId: "wl1"}
-	_, err := r.doSearch(sc, job, wl)
-	assert.Error(t, err) // not found
+	down := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		return nil, errors.New("down")
+	})
+	_, err := r.count(context.Background(), down, &v1.OpsJob{}, wl)
+	assert.ErrorContains(t, err, "down")
+	garbled := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		return []byte(`not json`), nil
+	})
+	_, err = r.count(context.Background(), garbled, &v1.OpsJob{}, wl)
+	assert.Error(t, err)
 }
 
 func TestDumpLogProcessSingleUpload(t *testing.T) {
@@ -165,53 +192,154 @@ func TestDumpLogDoFull(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestDumpLogSingleUpload(t *testing.T) {
-	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t), s3Client: stubS3{}}
-	job := &v1.OpsJob{Spec: v1.OpsJobSpec{TimeoutSecond: 60}}
-	wl := &workloadInfo{workloadId: "wl1"}
-	resp := &commonsearch.OpenSearchLogResponse{}
-	assert.NoError(t, r.singleUpload(context.Background(), job, wl, resp))
+// recordingS3 records what the dumplog upload writes.
+type recordingS3 struct {
+	commons3iface
+	put       []string
+	parts     []string
+	created   int
+	completed int
+	aborted   int
+	partErr   error
 }
 
-func TestDumpLogScroll(t *testing.T) {
-	respBody := `{"hits":{"total":{"value":1},"hits":[{"_id":"1","_source":{"@timestamp":"t1","message":"hello"}}]}}`
+func (s *recordingS3) PutObject(_ context.Context, _, value string, _ int64) (*awss3.PutObjectOutput, error) {
+	s.put = append(s.put, value)
+	return &awss3.PutObjectOutput{}, nil
+}
+func (s *recordingS3) CreateMultiPartUpload(_ context.Context, _ string, _ int64) (string, error) {
+	s.created++
+	return "upload-1", nil
+}
+func (s *recordingS3) MultiPartUpload(_ context.Context, param *commons3.MultiUploadParam, _ int64) error {
+	if s.partErr != nil {
+		return s.partErr
+	}
+	s.parts = append(s.parts, param.Value)
+	param.CompletedParts = append(param.CompletedParts, s3types.CompletedPart{PartNumber: &param.PartNumber})
+	return nil
+}
+func (s *recordingS3) CompleteMultiPartUpload(_ context.Context, _ *commons3.MultiUploadParam, _ int64) (*awss3.CompleteMultipartUploadOutput, error) {
+	s.completed++
+	return &awss3.CompleteMultipartUploadOutput{}, nil
+}
+func (s *recordingS3) AbortMultiPartUpload(_ context.Context, _ *commons3.MultiUploadParam, _ int64) error {
+	s.aborted++
+	return nil
+}
+
+// logPage answers a window search with docs documents whose message has n bytes, total of them in all.
+func logPage(docs, total, n int) []byte {
+	resp := commonsearch.OpenSearchLogResponse{}
+	resp.Hits.Total.Value = total
+	for i := 0; i < docs; i++ {
+		doc := commonsearch.OpenSearchLogDoc{Id: strconv.Itoa(i)}
+		doc.Source.Timestamp = "t"
+		doc.Source.Message = strings.Repeat("x", n)
+		resp.Hits.Hits = append(resp.Hits.Hits, doc)
+	}
+	out, _ := json.Marshal(resp)
+	return out
+}
+
+func TestDumpLogUploadSmallLogInOnePut(t *testing.T) {
 	sc := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
-		return []byte(respBody), nil
+		return logPage(2, 2, 5), nil
 	})
-	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t)}
-	job := &v1.OpsJob{Spec: v1.OpsJobSpec{TimeoutSecond: 600}}
-	logCh := make(chan *commonsearch.OpenSearchLogResponse, 8)
-	errCh := make(chan error, 8)
-	r.scroll(sc, job, "sid", logCh, errCh)
-	// At least one response plus a terminating nil were enqueued.
-	assert.Positive(t, len(logCh))
+	s3 := &recordingS3{}
+	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t), s3Client: s3}
+	wl := &workloadInfo{workloadId: "wl1", startTime: time.Now().Add(-time.Hour), endTime: time.Now()}
+	assert.NoError(t, r.upload(context.Background(), sc, &v1.OpsJob{}, wl, 2))
+	assert.Len(t, s3.put, 1)
+	assert.Equal(t, 2, strings.Count(s3.put[0], "xxxxx\n"))
+	assert.Zero(t, s3.created)
 }
 
-func TestDumpLogDump(t *testing.T) {
-	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t), s3Client: stubS3{}}
-	job := &v1.OpsJob{Spec: v1.OpsJobSpec{TimeoutSecond: 600}}
-	resp := &commonsearch.OpenSearchLogResponse{}
-	doc := commonsearch.OpenSearchLogDoc{Id: "1"}
-	doc.Source.Timestamp = "t1"
-	doc.Source.Message = "hello"
-	resp.Hits.Hits = []commonsearch.OpenSearchLogDoc{doc}
-	logCh := make(chan *commonsearch.OpenSearchLogResponse, 4)
-	errCh := make(chan error, 4)
-	stopCh := make(chan struct{})
-	logCh <- resp
-	logCh <- nil
-	param := &commons3.MultiUploadParam{Key: "k"}
-	r.dump(context.Background(), job, param, logCh, errCh, stopCh)
-	<-stopCh
-}
-
-func TestDumpLogClearScroll(t *testing.T) {
+func TestDumpLogUploadLargeLogInParts(t *testing.T) {
+	// Two windows of one document each, each larger than a part.
+	total := commonsearch.MaxDocsPerQuery + 1
+	var windows int
 	sc := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
-		return nil, nil
+		windows++
+		return logPage(1, 1, minBatchSize), nil
 	})
-	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t)}
-	// clusterClient nil -> Request logs error, no panic.
-	r.clearScroll(sc, "scroll-1")
+	s3 := &recordingS3{}
+	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t), s3Client: s3}
+	wl := &workloadInfo{workloadId: "wl1", startTime: time.Now().Add(-time.Hour), endTime: time.Now()}
+	assert.NoError(t, r.upload(context.Background(), sc, &v1.OpsJob{}, wl, total))
+	assert.Equal(t, 2, windows)
+	assert.Equal(t, 1, s3.created)
+	assert.Len(t, s3.parts, 2)
+	assert.Equal(t, 1, s3.completed)
+	assert.Empty(t, s3.put)
+}
+
+func TestDumpLogUploadSendsTheRemainderAsTheLastPart(t *testing.T) {
+	calls := 0
+	sc := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return logPage(1, 1, minBatchSize), nil
+		}
+		return logPage(1, 1, 10), nil
+	})
+	s3 := &recordingS3{}
+	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t), s3Client: s3}
+	wl := &workloadInfo{workloadId: "wl1", startTime: time.Now().Add(-time.Hour), endTime: time.Now()}
+	assert.NoError(t, r.upload(context.Background(), sc, &v1.OpsJob{}, wl,
+		commonsearch.MaxDocsPerQuery+1))
+	assert.Len(t, s3.parts, 2)
+	assert.Less(t, len(s3.parts[1]), 100)
+	assert.Equal(t, 1, s3.completed)
+}
+
+func TestDumpLogUploadAbortsOnAFailedPart(t *testing.T) {
+	sc := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		return logPage(1, 1, minBatchSize), nil
+	})
+	s3 := &recordingS3{partErr: errors.New("s3 down")}
+	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t), s3Client: s3}
+	wl := &workloadInfo{workloadId: "wl1", startTime: time.Now().Add(-time.Hour), endTime: time.Now()}
+	err := r.upload(context.Background(), sc, &v1.OpsJob{}, wl, 1)
+	assert.ErrorContains(t, err, "s3 down")
+	assert.Equal(t, 1, s3.aborted)
+	assert.Zero(t, s3.completed)
+}
+
+func TestDumpLogUploadStopsOnASearchFailureOrATimeout(t *testing.T) {
+	wl := &workloadInfo{workloadId: "wl1", startTime: time.Now().Add(-time.Hour), endTime: time.Now()}
+	down := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		return nil, errors.New("opensearch down")
+	})
+	s3 := &recordingS3{}
+	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t), s3Client: s3}
+	assert.ErrorContains(t, r.upload(context.Background(), down, &v1.OpsJob{}, wl, 1), "opensearch down")
+	assert.Empty(t, s3.put)
+
+	ok := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		return logPage(1, 1, 5), nil
+	})
+	timedOut := &v1.OpsJob{Spec: v1.OpsJobSpec{TimeoutSecond: 1}}
+	timedOut.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
+	assert.ErrorContains(t, r.upload(context.Background(), ok, timedOut, wl, 1), "timeout")
+	assert.Empty(t, s3.put)
+}
+
+func TestDumpLogUploadStopsAtTheLastPartS3Takes(t *testing.T) {
+	sc := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		return logPage(1, 1, minBatchSize), nil
+	})
+	s3 := &recordingS3{}
+	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t), s3Client: s3}
+	wl := &workloadInfo{workloadId: "wl1", startTime: time.Now().Add(-time.Hour), endTime: time.Now()}
+	// Three windows, each a full part, against a limit of two parts.
+	old := maxBatchNum
+	maxBatchNum = 2
+	defer func() { maxBatchNum = old }()
+	assert.NoError(t, r.upload(context.Background(), sc, &v1.OpsJob{}, wl,
+		3*commonsearch.MaxDocsPerQuery*4/5))
+	assert.Len(t, s3.parts, 2)
+	assert.Equal(t, 1, s3.completed)
 }
 
 func TestDumpLogReconcileEntry(t *testing.T) {

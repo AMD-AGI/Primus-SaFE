@@ -8,12 +8,11 @@ package ops_job
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
@@ -31,17 +30,17 @@ import (
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 	commons3 "github.com/AMD-AIG-AIMA/SAFE/common/pkg/s3"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/backoff"
-	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/channel"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
 const (
-	contextTTL        = "10m"
-	maxBatchNum       = 10000
 	minBatchSize      = 5 * 1024 * 1024
 	defaultConcurrent = 8
 )
+
+// maxBatchNum is the most parts of a multipart upload S3 takes.
+var maxBatchNum int32 = 10000
 
 type workloadInfo struct {
 	workloadId string
@@ -156,19 +155,11 @@ func (r *DumpLogJobReconciler) processDumpLogJob(ctx context.Context, job *v1.Op
 	if opensearchClient == nil {
 		return ctrlruntime.Result{}, commonerrors.NewInternalError("There is no OpenSearch in cluster " + workload.cluster)
 	}
-	searchResult, err := r.doSearch(opensearchClient, job, workload)
+	total, err := r.count(ctx, opensearchClient, job, workload)
 	if err != nil {
 		return ctrlruntime.Result{}, err
 	}
-
-	// If the total number of documents is below the per-query threshold, perform a single upload.
-	// Otherwise, split the data into multiple uploads
-	if searchResult.Hits.Total.Value <= commonsearch.MaxDocsPerQuery {
-		err = r.singleUpload(ctx, job, workload, searchResult)
-	} else {
-		err = r.multiUpload(ctx, opensearchClient, job, workload, searchResult)
-	}
-	r.clearScroll(opensearchClient, searchResult.ScrollId)
+	err = r.upload(ctx, opensearchClient, job, workload, total)
 	logName := buildLogName(workload.workloadId)
 	if err != nil {
 		if err2 := r.s3Client.DeleteObject(ctx, logName, 0); err2 != nil {
@@ -187,60 +178,69 @@ func (r *DumpLogJobReconciler) processDumpLogJob(ctx context.Context, job *v1.Op
 	}
 }
 
-// singleUpload uploads log data in a single S3 operation.
-func (r *DumpLogJobReconciler) singleUpload(ctx context.Context, job *v1.OpsJob,
-	workload *workloadInfo, searchResult *commonsearch.OpenSearchLogResponse) error {
-	content := serializeSearchResponse(searchResult)
-	logName := buildLogName(workload.workloadId)
-	_, err := r.s3Client.PutObject(ctx, logName, content, int64(job.Spec.TimeoutSecond))
-	if err != nil {
+// errEnoughParts ends the search once the upload has as many parts as S3 takes; the rest of the log
+// is left out.
+var errEnoughParts = errors.New("the upload has as many parts as S3 takes")
+
+// upload reads the workload's total log documents window by window, in time order, and writes them
+// to S3 as one object: in one put when they come to less than minBatchSize, else as a multipart
+// upload of parts of at least minBatchSize, the last excepted.
+func (r *DumpLogJobReconciler) upload(ctx context.Context, client *commonsearch.SearchClient, job *v1.OpsJob,
+	workload *workloadInfo, total int) error {
+	param := &commons3.MultiUploadParam{Key: buildLogName(workload.workloadId), PartNumber: 1}
+	sendPart := func() error {
+		if param.UploadId == "" {
+			id, err := r.s3Client.CreateMultiPartUpload(ctx, param.Key, job.GetLeftTime())
+			if err != nil {
+				return err
+			}
+			param.UploadId = id
+		}
+		if err := r.s3Client.MultiPartUpload(ctx, param, job.GetLeftTime()); err != nil {
+			klog.ErrorS(err, "failed to multi-upload", "partNumber", param.PartNumber)
+			return err
+		}
+		param.Value = ""
+		param.PartNumber++
+		return nil
+	}
+	var buf strings.Builder
+	err := client.SearchWindows(ctx, workload.startTime, workload.endTime.Add(time.Millisecond), "",
+		commonsearch.MaxDocsPerQuery, total,
+		func(from, to time.Time, size int) []byte { return buildSearchBody(job, workload, from, to, size) },
+		func(resp *commonsearch.OpenSearchLogResponse) error {
+			if job.IsTimeout() {
+				return fmt.Errorf("job is timeout")
+			}
+			buf.WriteString(serializeSearchResponse(resp))
+			if buf.Len() < minBatchSize {
+				return nil
+			}
+			if param.PartNumber >= maxBatchNum {
+				return errEnoughParts
+			}
+			param.Value = buf.String()
+			buf.Reset()
+			return sendPart()
+		})
+	if errors.Is(err, errEnoughParts) {
+		klog.Warningf("the log of workload %s is cut at %d parts", workload.workloadId, maxBatchNum)
+		err = nil
+	}
+	if err == nil && param.UploadId == "" {
+		_, err = r.s3Client.PutObject(ctx, param.Key, buf.String(), job.GetLeftTime())
 		return err
 	}
-	klog.Infof("uploaded %s log Successfully", logName)
-	return nil
-}
-
-// multiUpload uploads large log data using S3 multipart upload.
-func (r *DumpLogJobReconciler) multiUpload(
-	ctx context.Context,
-	client *commonsearch.SearchClient,
-	job *v1.OpsJob,
-	workload *workloadInfo, searchResult *commonsearch.OpenSearchLogResponse) error {
-
-	logName := buildLogName(workload.workloadId)
-	uploadId, err := r.s3Client.CreateMultiPartUpload(ctx, logName, job.GetLeftTime())
+	if err == nil && buf.Len() > 0 {
+		param.Value = buf.String()
+		err = sendPart()
+	}
 	if err != nil {
-		return err
-	}
-
-	logCh := make(chan *commonsearch.OpenSearchLogResponse, 10)
-	errCh := make(chan error, 10)
-	stopCh := make(chan struct{})
-	defer func() {
-		defer close(logCh)
-		defer close(errCh)
-		if !channel.IsChannelClosed(stopCh) {
-			close(stopCh)
+		if param.UploadId != "" {
+			if abortErr := r.s3Client.AbortMultiPartUpload(ctx, param, 0); abortErr != nil {
+				klog.ErrorS(abortErr, "failed to abort multi-part upload", "job", job.Name)
+			}
 		}
-	}()
-
-	param := &commons3.MultiUploadParam{
-		Key:      logName,
-		UploadId: uploadId,
-		CompletedParts: make([]types.CompletedPart, 0,
-			(searchResult.Hits.Total.Value/commonsearch.MaxDocsPerQuery)+1),
-	}
-	logCh <- searchResult
-	go r.scroll(client, job, searchResult.ScrollId, logCh, errCh)
-	go r.dump(ctx, job, param, logCh, errCh, stopCh)
-
-	<-stopCh
-	if len(errCh) > 0 {
-		err = r.s3Client.AbortMultiPartUpload(ctx, param, 0)
-		if err != nil {
-			klog.ErrorS(err, "failed to abort multi-part upload", "job", job.Name)
-		}
-		err = <-errCh
 		return err
 	}
 	output, err := r.s3Client.CompleteMultiPartUpload(ctx, param, job.GetLeftTime())
@@ -287,31 +287,33 @@ func (r *DumpLogJobReconciler) getInputWorkload(ctx context.Context, job *v1.Ops
 	return result, nil
 }
 
-// doSearch performs log search in OpenSearch based on job and workload parameters.
-func (r *DumpLogJobReconciler) doSearch(client *commonsearch.SearchClient, job *v1.OpsJob, workload *workloadInfo) (*commonsearch.OpenSearchLogResponse, error) {
-	body := buildSearchBody(job, workload)
-
-	data, err := client.SearchByTimeRange(workload.startTime, workload.endTime, "",
-		fmt.Sprintf("/_search?scroll=%s", contextTTL), body)
+// count returns how many log documents the workload has; none is a not-found error.
+func (r *DumpLogJobReconciler) count(ctx context.Context, client *commonsearch.SearchClient, job *v1.OpsJob,
+	workload *workloadInfo) (int, error) {
+	end := workload.endTime.Add(time.Millisecond)
+	data, err := client.SearchByTimeRangeContext(ctx, workload.startTime, end, "", "/_search",
+		buildSearchBody(job, workload, workload.startTime, end, 0))
 	if err != nil {
-		return nil, commonerrors.NewInternalError(err.Error())
+		return 0, commonerrors.NewInternalError(err.Error())
 	}
 	result := &commonsearch.OpenSearchLogResponse{}
 	if err = json.Unmarshal(data, result); err != nil {
-		return nil, commonerrors.NewInternalError(err.Error())
+		return 0, commonerrors.NewInternalError(err.Error())
 	}
 	if result.Hits.Total.Value == 0 {
-		return nil, commonerrors.NewNotFoundWithMessage(
+		return 0, commonerrors.NewNotFoundWithMessage(
 			fmt.Sprintf("the log of workload(%s) is not found", workload.workloadId))
 	}
 	klog.Infof("workload: %s, total log count: %d", workload.workloadId, result.Hits.Total.Value)
-	return result, nil
+	return result.Hits.Total.Value, nil
 }
 
-// buildSearchBody constructs the OpenSearch query body for log retrieval.
-func buildSearchBody(job *v1.OpsJob, workload *workloadInfo) []byte {
+// buildSearchBody constructs the OpenSearch query body for the workload's logs from from to to, to
+// excluded: size documents sorted by time, with every hit counted.
+func buildSearchBody(job *v1.OpsJob, workload *workloadInfo, from, to time.Time, size int) []byte {
 	searchRequest := &commonsearch.OpenSearchRequest{
-		Size: commonsearch.MaxDocsPerQuery,
+		Size:           size,
+		TrackTotalHits: true,
 		Sort: []commonsearch.OpenSearchField{{
 			"@timestamp": map[string]interface{}{
 				"order": "asc",
@@ -321,8 +323,8 @@ func buildSearchBody(job *v1.OpsJob, workload *workloadInfo) []byte {
 	searchRequest.Query.Bool.Must = []commonsearch.OpenSearchField{{
 		"range": map[string]interface{}{
 			"@timestamp": map[string]string{
-				"gte": workload.startTime.Format(timeutil.TimeRFC3339Milli),
-				"lte": workload.endTime.Format(timeutil.TimeRFC3339Milli),
+				"gte": from.UTC().Format(timeutil.TimeRFC3339Milli),
+				"lt":  to.UTC().Format(timeutil.TimeRFC3339Milli),
 			},
 		},
 	}}
@@ -361,106 +363,6 @@ func buildSearchBody(job *v1.OpsJob, workload *workloadInfo) []byte {
 	}
 
 	return jsonutils.MarshalSilently(searchRequest)
-}
-
-// scroll retrieves log data using OpenSearch scroll API.
-func (r *DumpLogJobReconciler) scroll(client *commonsearch.SearchClient, job *v1.OpsJob, scrollId string,
-	logCh chan<- *commonsearch.OpenSearchLogResponse, errCh chan<- error) {
-	request := &commonsearch.OpenSearchScrollRequest{
-		Scroll:   contextTTL,
-		ScrollId: scrollId,
-	}
-	body := jsonutils.MarshalSilently(request)
-
-	for {
-		data, err := client.Request("/_search/scroll", http.MethodPost, body)
-		response := new(commonsearch.OpenSearchLogResponse)
-		if err == nil {
-			err = json.Unmarshal(data, response)
-		}
-		if err != nil {
-			klog.ErrorS(err, "failed to scroll")
-			logCh <- nil
-			errCh <- err
-			break
-		}
-		if len(response.Hits.Hits) > 0 {
-			logCh <- response
-		}
-		// Reached the end of results. Exiting
-		if len(response.Hits.Hits) < commonsearch.MaxDocsPerQuery {
-			logCh <- nil
-			break
-		}
-		if job.IsTimeout() {
-			errCh <- fmt.Errorf("job is timeout")
-			logCh <- nil
-			break
-		}
-	}
-}
-
-// dump processes and uploads log data through S3 multipart upload.
-func (r *DumpLogJobReconciler) dump(ctx context.Context, job *v1.OpsJob, param *commons3.MultiUploadParam,
-	logCh <-chan *commonsearch.OpenSearchLogResponse, errCh chan<- error, stopCh chan struct{}) {
-	param.PartNumber = 1
-	param.Value = ""
-	hasError := false
-	defer close(stopCh)
-
-	for {
-		logContent := <-logCh
-		if logContent == nil {
-			break
-		}
-		if job.IsTimeout() {
-			errCh <- fmt.Errorf("job is timeout")
-			hasError = true
-			break
-		}
-		param.Value += serializeSearchResponse(logContent)
-		if len(param.Value) < minBatchSize {
-			continue
-		}
-		err := r.s3Client.MultiPartUpload(ctx, param, job.GetLeftTime())
-		if err != nil {
-			klog.ErrorS(err, "failed to multi-upload", "partNumber", param.PartNumber)
-			errCh <- err
-			hasError = true
-			break
-		}
-		param.Value = ""
-		param.PartNumber++
-		if param.PartNumber >= maxBatchNum {
-			break
-		}
-	}
-	if param.Value != "" && !hasError {
-		if param.PartNumber == 1 {
-			if _, err := r.s3Client.PutObject(ctx, param.Key, param.Value, job.GetLeftTime()); err != nil {
-				klog.ErrorS(err, "failed to put object")
-				errCh <- err
-			}
-		} else {
-			err := r.s3Client.MultiPartUpload(ctx, param, job.GetLeftTime())
-			if err != nil {
-				klog.ErrorS(err, "failed to multi-upload", "partNumber", param.PartNumber)
-				errCh <- err
-			}
-		}
-	}
-}
-
-// clearScroll cleans up OpenSearch scroll context.
-func (r *DumpLogJobReconciler) clearScroll(client *commonsearch.SearchClient, scrollId string) {
-	req := &commonsearch.OpenSearchScrollRequest{
-		ScrollId: scrollId,
-	}
-	body := jsonutils.MarshalSilently(req)
-	_, err := client.Request("/_search/scroll", http.MethodDelete, body)
-	if err != nil {
-		klog.ErrorS(err, "failed to clear scroll")
-	}
 }
 
 // setOutput updates job status with the S3 presigned URL for log access.

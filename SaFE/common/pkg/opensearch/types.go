@@ -44,6 +44,8 @@ type OpenSearchRequest struct {
 	Sort   []OpenSearchField `json:"sort,omitempty"`
 	From   int               `json:"from"`
 	Size   int               `json:"size"`
+	// TrackTotalHits counts every hit, not only the first 10000.
+	TrackTotalHits bool `json:"track_total_hits,omitempty"`
 }
 
 type OpenSearchScrollRequest struct {
