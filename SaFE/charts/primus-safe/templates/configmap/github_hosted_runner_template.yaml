@@ -190,7 +190,7 @@ data:
           # workload delete. Rolling restarts keep the ordinal and skip remove.
         terminationGracePeriodSeconds: 180
         restartPolicy: Always
-        schedulerName: kube-scheduler-plugins
+        schedulerName: default-scheduler
 {{- if or $proxyRelay $docker }}
         volumes:
 {{- if $docker }}

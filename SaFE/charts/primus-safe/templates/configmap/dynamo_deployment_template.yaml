@@ -133,7 +133,7 @@ extraPodSpec:
         - name: podinfo
           mountPath: /etc/podinfo
           readOnly: true
-  schedulerName: kube-scheduler-plugins
+  schedulerName: default-scheduler
   volumes:
     - name: varlog
       hostPath:

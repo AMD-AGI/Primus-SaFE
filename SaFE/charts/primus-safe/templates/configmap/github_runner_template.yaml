@@ -216,7 +216,7 @@ data:
       restartPolicy: Never
       dnsPolicy: ClusterFirst
       enableServiceLinks: true
-      schedulerName: kube-scheduler-plugins
+      schedulerName: default-scheduler
       serviceAccountName: "{{ .Values.cicd.role_name }}-no-permission"
       terminationGracePeriodSeconds: 30
       volumes:
