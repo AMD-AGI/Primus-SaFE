@@ -73,11 +73,12 @@ const answerMembers = (rv = '1', bound = memberOf('u00', { tier: 'gold' })) =>
 
 type TabVm = {
   tiers: { name: string }[]
-  rows: { user: string; policy?: MemberPolicy }[]
+  rows: { user: string; policy?: MemberPolicy; version?: string }[]
   page: number
   selected: { user: string }[]
   batchTier: string
   drawerMember: MemberPolicy | null
+  drawerVersion?: string
   drawerVisible: boolean
   openDrawer: (row: { user: string; policy?: MemberPolicy }) => void
   onBatch: () => Promise<void>
@@ -96,16 +97,39 @@ const mountTab = async () => {
 beforeEach(() => {
   vi.clearAllMocks()
   getWorkspaceMembers.mockResolvedValue({ users: users.map((id) => ({ id, name: id })) })
+  const otherDefault = tier('ws-b-default', 'ws-b-default')
+  otherDefault.labels = {
+    'primus-safe.amd.com/policy-type': 'workspace-default',
+    'primus-safe.amd.com/policy-workspace': 'ws-b',
+  }
   listPolicies.mockImplementation(async (p: { type: string }) => ({
     items:
       p.type === 'tier'
-        ? [tier('gold', 'gold', 'c1'), tier('gold-c2', 'gold', 'c2'), tier('silver', 'silver')]
+        ? [
+            tier('gold', 'gold', 'c1'),
+            tier('gold-c2', 'gold', 'c2'),
+            tier('silver', 'silver'),
+            otherDefault,
+          ]
         : [],
   }))
   answerMembers()
 })
 
 describe('PolicyTab', () => {
+  it('saves a member with the version it was read at, not a later one', async () => {
+    const { wrapper, vm } = await mountTab()
+    answerMembers('2')
+    vm.page = 2
+    await flushPromises()
+    expect(vm.rows[1].version).toBe('1')
+    expect(vm.rows[20].version).toBe('2')
+
+    vm.openDrawer(vm.rows[1])
+    expect(vm.drawerVersion).toBe('1')
+    wrapper.unmount()
+  })
+
   it('offers the tiers of the workspace cluster and reads members page by page', async () => {
     const { wrapper, vm } = await mountTab()
     expect(vm.tiers.map((t) => t.name)).toEqual(['gold', 'silver'])
@@ -143,6 +167,7 @@ describe('PolicyTab', () => {
     await vm.onConflict('u00')
     expect(vm.drawerVisible).toBe(true)
     expect(vm.drawerMember?.tier).toBe('silver')
+    expect(vm.drawerVersion).toBe('2')
     wrapper.unmount()
   })
 })

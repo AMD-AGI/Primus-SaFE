@@ -1,4 +1,4 @@
-import type { MemberPersonal, PolicyItem, ResourceCap } from '@/services'
+import type { MemberPersonal, PolicyItem, PolicyLowUtilization, ResourceCap } from '@/services'
 
 // The workspace scopes a personal timeout may be keyed by, and the workload kinds of each.
 export const SCOPE_KINDS: Record<string, string[]> = {
@@ -28,6 +28,9 @@ export const DIM_LABELS: Record<ResourceDim, string> = { gpu: 'GPU', cpu: 'CPU',
 export const LABEL_TIER_ORDER = 'primus-safe.amd.com/tier-order'
 export const LABEL_TIER_CLUSTER = 'primus-safe.amd.com/tier-cluster'
 export const LABEL_GRANTABLE = 'primus-safe.amd.com/privilege-grantable'
+export const LABEL_POLICY_TYPE = 'primus-safe.amd.com/policy-type'
+export const LABEL_POLICY_WORKSPACE = 'primus-safe.amd.com/policy-workspace'
+export const POLICY_TYPE_WORKSPACE_DEFAULT = 'workspace-default'
 export const ANNOTATION_DISPLAY_NAME = 'primus-safe.amd.com/display-name'
 export const GRANTABLE_WORKSPACE_ADMIN = 'workspace-admin'
 
@@ -66,19 +69,36 @@ export interface TierOption {
   references: number
 }
 
+// The workspace a tier policy is offered to alone, for the default tier the migration made for it.
+const ownerWorkspace = (p: PolicyItem) =>
+  p.labels?.[LABEL_POLICY_TYPE] === POLICY_TYPE_WORKSPACE_DEFAULT
+    ? (p.labels?.[LABEL_POLICY_WORKSPACE] ?? '')
+    : undefined
+
 /**
- * groupTiers groups tier policies into tiers, sorted by tier order, then name. Given the cluster of
- * a workspace, it keeps the policies offered there, those of that cluster or of none, and groups
- * them by tier name. Otherwise it groups by tier name and cluster, since one name may be a
- * different tier in each cluster.
+ * groupTiers groups tier policies into tiers, sorted by tier order, then name. Given a workspace,
+ * it keeps the policies offered there, as the server's TierOfferedIn does: those of its cluster or
+ * of none, leaving out the default tiers of other workspaces, and groups them by tier name.
+ * Otherwise it groups by tier name, cluster and owning workspace, since one name may be a
+ * different tier in each.
  */
-export const groupTiers = (items: PolicyItem[], cluster?: string): TierOption[] => {
+export const groupTiers = (
+  items: PolicyItem[],
+  workspace?: { name: string; cluster: string },
+): TierOption[] => {
   const byKey = new Map<string, TierOption>()
   for (const p of items) {
     if (!p.tier || p.tier.personal) continue
     const own = p.labels?.[LABEL_TIER_CLUSTER] || undefined
-    if (cluster !== undefined && own && own !== cluster) continue
-    const key = cluster !== undefined || !own ? p.tier.name : `${p.tier.name}@${own}`
+    const owner = ownerWorkspace(p)
+    let key = p.tier.name
+    if (workspace) {
+      if (own && own !== workspace.cluster) continue
+      if (owner !== undefined && owner !== workspace.name) continue
+    } else {
+      if (own) key += `@${own}`
+      if (owner !== undefined) key += `#${owner}`
+    }
     let t = byKey.get(key)
     if (!t) {
       t = {
@@ -116,9 +136,26 @@ export const tierSummary = (t: TierOption) => {
     if (r.maxRuntime)
       parts.push(`runtime ${formatSeconds(r.maxRuntime)} (${kindsLabel(p.workloadKinds)})`)
     if (r.idleTime) parts.push(`idle ${r.idleTime === '-1' ? 'none' : r.idleTime}`)
-    if (r.lowUtilization?.disabled) parts.push('low-util exempt')
+    if (r.lowUtilization) parts.push(lowUtilSummary(r.lowUtilization))
   }
   return parts.join(' · ') || 'no rules'
+}
+
+/** lowUtilSummary describes a low utilization rule, e.g. "low-util <6% 30m or <10% 1h". */
+export const lowUtilSummary = (lu: PolicyLowUtilization) => {
+  if (lu.disabled) return 'low-util exempt'
+  const rules = lu.rules?.length
+    ? lu.rules
+    : lu.threshold !== undefined && lu.window
+      ? [{ threshold: lu.threshold, window: lu.window }]
+      : []
+  const parts = [
+    `low-util ${rules.map((x) => `<${x.threshold}% ${x.window}`).join(' or ') || 'set'}`,
+  ]
+  if (lu.mode === 'Min') parts.push('least busy node')
+  if (lu.notifyBefore) parts.push(`notice ${lu.notifyBefore}`)
+  if (lu.dryRun) parts.push('dry run')
+  return parts.join(', ')
 }
 
 // The form of a member's personal values: each value follows the tier unless custom is set.

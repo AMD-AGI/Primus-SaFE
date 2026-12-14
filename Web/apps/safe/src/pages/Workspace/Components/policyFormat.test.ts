@@ -5,6 +5,7 @@ import {
   fromPersonalForm,
   groupTiers,
   kindsLabel,
+  lowUtilSummary,
   tierSummary,
   toPersonalForm,
 } from './policyFormat'
@@ -80,11 +81,70 @@ describe('groupTiers', () => {
   })
 
   it('offers a workspace the policies of its cluster and of none', () => {
-    const tiers = groupTiers(clustered, 'c2')
+    const tiers = groupTiers(clustered, { name: 'ws-b', cluster: 'c2' })
     expect(tiers).toHaveLength(1)
     expect(tiers[0].cluster).toBe('c2')
     expect(tiers[0].policies.map((p) => p.name)).toEqual(['basic-c2', 'basic-rt'])
     expect(tierSummary(tiers[0])).toBe('GPU 4 · runtime 1h (PyTorchJob)')
+  })
+
+  const defaults = [
+    policy('ws-a-default', {
+      tier: { name: 'ws-a-default' },
+      rules: { maxResources: { gpu: '8' } },
+      labels: {
+        'primus-safe.amd.com/policy-type': 'workspace-default',
+        'primus-safe.amd.com/policy-workspace': 'ws-a',
+      },
+    }),
+    policy('ws-b-default', {
+      tier: { name: 'ws-b-default' },
+      rules: { maxResources: { gpu: '4' } },
+      labels: {
+        'primus-safe.amd.com/policy-type': 'workspace-default',
+        'primus-safe.amd.com/policy-workspace': 'ws-b',
+      },
+    }),
+  ]
+
+  it('offers the default tier the migration made for a workspace to that workspace alone', () => {
+    expect(groupTiers(defaults, { name: 'ws-a', cluster: 'c1' }).map((t) => t.name)).toEqual([
+      'ws-a-default',
+    ])
+    expect(groupTiers(defaults).map((t) => t.key)).toEqual([
+      'ws-a-default#ws-a',
+      'ws-b-default#ws-b',
+    ])
+  })
+})
+
+describe('lowUtilSummary', () => {
+  it('describes the rules and the settings that change what happens', () => {
+    expect(lowUtilSummary({ disabled: true })).toBe('low-util exempt')
+    expect(
+      lowUtilSummary({
+        mode: 'Average',
+        rules: [
+          { threshold: 6, window: '30m' },
+          { threshold: 10, window: '1h' },
+        ],
+        notifyBefore: '15m',
+        dryRun: true,
+      }),
+    ).toBe('low-util <6% 30m or <10% 1h, notice 15m, dry run')
+    expect(lowUtilSummary({ mode: 'Min', threshold: 5, window: '2h' })).toBe(
+      'low-util <5% 2h, least busy node',
+    )
+  })
+
+  it('keeps a policy with only a low utilization rule from reading as having no rules', () => {
+    const [t] = groupTiers([
+      policy('reclaim', {
+        tier: { name: 'reclaim' },
+        rules: { lowUtilization: { mode: 'Average', rules: [{ threshold: 5, window: '30m' }] } },
+      }),
+    ])
+    expect(tierSummary(t)).toBe('low-util <5% 30m')
   })
 })
 

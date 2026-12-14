@@ -1,9 +1,9 @@
 import type { ResourceCap } from '../qos/type'
+import type { LowUtilizationPolicy } from '../workspace/type'
 
 // The low utilization rule of a Policy; {disabled: true} always passes
-export interface PolicyLowUtilization {
+export interface PolicyLowUtilization extends Partial<LowUtilizationPolicy> {
   disabled?: boolean
-  [key: string]: unknown
 }
 
 // The rules of a Policy; a rule that is not set takes no part in evaluating it

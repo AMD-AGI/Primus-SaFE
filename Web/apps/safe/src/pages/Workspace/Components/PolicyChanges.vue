@@ -140,7 +140,11 @@ const page = ref(1)
 const pageSize = ref(20)
 const loading = ref(false)
 
+// Only the response to the latest filters and page is shown; an earlier one that arrives later is
+// dropped.
+let requestSeq = 0
 const load = async () => {
+  const seq = ++requestSeq
   loading.value = true
   try {
     const res = await listPolicyAudits({
@@ -154,10 +158,11 @@ const load = async () => {
       offset: (page.value - 1) * pageSize.value,
       limit: pageSize.value,
     })
+    if (seq !== requestSeq) return
     items.value = res?.items ?? []
     total.value = res?.totalCount ?? 0
   } finally {
-    loading.value = false
+    if (seq === requestSeq) loading.value = false
   }
 }
 

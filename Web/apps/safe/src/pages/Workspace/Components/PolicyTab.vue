@@ -177,7 +177,7 @@
       v-model:visible="drawerVisible"
       :workspace-id="workspaceId"
       :member="drawerMember"
-      :resource-version="state?.resourceVersion"
+      :resource-version="drawerVersion"
       :default-tier="state?.defaultTier"
       :quota-from-policies="!!state?.quotaFromPolicies"
       :tiers="tiers"
@@ -238,6 +238,9 @@ interface MemberRow {
   user: string
   name: string
   policy?: MemberPolicy
+  // The config version the policy was read at; a save sends it, so a policy cached before another
+  // change is refused with 409 rather than written over it
+  version?: string
 }
 
 const props = defineProps<{ workspaceId: string }>()
@@ -338,7 +341,10 @@ const loadPage = async () => {
   const byUser = new Map(res.items.map((m) => [m.user, m]))
   for (const r of rows.value) {
     const m = byUser.get(r.user)
-    if (m) r.policy = m
+    if (m) {
+      r.policy = m
+      r.version = res.resourceVersion
+    }
   }
 }
 
@@ -355,12 +361,15 @@ const reload = async () => {
       ),
     ])
     state.value = { ...res, items: [] }
-    tiers.value = groupTiers(tierList?.items ?? [], res.cluster ?? '')
+    tiers.value = groupTiers(tierList?.items ?? [], {
+      name: res.workspace || props.workspaceId,
+      cluster: res.cluster ?? '',
+    })
     privilegePolicies.value = privilegeList?.items ?? []
-    rows.value = (await loadMemberIds(res.items)).map((r) => ({
-      ...r,
-      policy: res.items.find((m) => m.user === r.user),
-    }))
+    rows.value = (await loadMemberIds(res.items)).map((r) => {
+      const policy = res.items.find((m) => m.user === r.user)
+      return { ...r, policy, version: policy ? res.resourceVersion : undefined }
+    })
     await loadPage()
   } finally {
     loading.value = false
@@ -395,18 +404,27 @@ const saveTiers = async (change: Omit<PutWorkspaceTiersReq, 'resourceVersion'>) 
 
 const drawerVisible = ref(false)
 const drawerMember = ref<MemberPolicy | null>(null)
+const drawerVersion = ref<string>()
 const openDrawer = (row: MemberRow) => {
   drawerMember.value = row.policy ?? null
+  drawerVersion.value = row.version
   drawerVisible.value = true
 }
 // After a conflict the drawer gets the member read again, so it shows the other change.
 const onConflict = async (user: string) => {
   await reload()
-  let m = rows.value.find((r) => r.user === user)?.policy
-  if (!m)
-    m = (await getMemberPolicies(props.workspaceId, [user])).items.find((i) => i.user === user)
-  if (m) drawerMember.value = m
-  else drawerVisible.value = false
+  const row = rows.value.find((r) => r.user === user)
+  let m = row?.policy
+  let version = row?.version
+  if (!m) {
+    const res = await getMemberPolicies(props.workspaceId, [user])
+    m = res.items.find((i) => i.user === user)
+    version = res.resourceVersion
+  }
+  if (m) {
+    drawerMember.value = m
+    drawerVersion.value = version
+  } else drawerVisible.value = false
 }
 
 const batchVisible = ref(false)
