@@ -98,8 +98,13 @@ func tierDisplayName(r *v1.PolicyRules) string {
 }
 
 // runtimeParts splits timeouts by scope into the value most scopes share, "" when no value is
-// shared by two scopes or more, and the scopes with another value, sorted.
+// shared by two scopes or more, and the scopes with another value, sorted. A shared value is only
+// taken when every runtime scope is set: otherwise the name would not tell which scopes it covers,
+// and maps that differ by a scope would get the same name.
 func runtimeParts(m map[string]int) (string, []string) {
+	if len(m) < len(policy.RuntimeScopes()) {
+		return "", sortedKeys(m)
+	}
 	counts := map[int]int{}
 	for _, seconds := range m {
 		counts[seconds]++
@@ -359,7 +364,12 @@ func NewQuotaPlan(ctx context.Context, c client.Reader, now func() time.Time) (*
 	// The policies of a workspace are planned once all of them pass: a workspace left for a person
 	// leaves no policy behind.
 	var pending []*v1.Policy
+	byName := map[string]*v1.Policy{}
 	add := func(r *Result, p *v1.Policy) {
+		if prev := byName[p.Name]; prev != nil && !equality.Semantic.DeepEqual(prev.Spec, p.Spec) && r.Error == "" {
+			r.Error = fmt.Sprintf("Policy %s is made twice with other content; change the Qos by hand", p.Name)
+		}
+		byName[p.Name] = p
 		if slices.Contains(r.Policies, p.Name) {
 			return
 		}

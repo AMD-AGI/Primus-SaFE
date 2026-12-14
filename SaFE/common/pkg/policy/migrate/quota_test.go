@@ -232,6 +232,12 @@ func TestTierName(t *testing.T) {
 	r = &v1.PolicyRules{MaxRuntime: map[string]int{"Train": 5400, "CICD": v1.NoLimit}}
 	assert.Equal(t, "c-cicdnolimit-train90m", TierName("c", r))
 	assert.Equal(t, "CICD nolimit, Train 90m", tierDisplayName(r))
+
+	partial := &v1.PolicyRules{MaxRuntime: map[string]int{"Train": hours(1), "Infer": hours(1)}}
+	withCICD := &v1.PolicyRules{MaxRuntime: map[string]int{"Train": hours(1), "Infer": hours(1), "CICD": hours(1)}}
+	assert.Equal(t, "c1-infer1h-train1h", TierName("c1", partial))
+	assert.NotEqual(t, TierName("c1", partial), TierName("c1", withCICD))
+	assert.Equal(t, "CICD 1h, Infer 1h, Train 1h", tierDisplayName(withCICD))
 }
 
 func TestPolicyName(t *testing.T) {

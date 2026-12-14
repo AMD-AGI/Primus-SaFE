@@ -627,7 +627,7 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 				return nil, err
 			}
 			if counted = !writer.systemAdmin; counted {
-				if err = s.checkHardLimits(personal, commonpolicy.TeamsOf(target)); err != nil {
+				if err = s.checkHardLimits(personal, commonpolicy.TeamsOf(target), next.allOfNames()); err != nil {
 					return nil, err
 				}
 			}
@@ -772,7 +772,9 @@ func personalPolicy(ws *v1.Workspace, member string, personal *view.MemberPerson
 
 // checkRelaxes refuses personal values that do not let more through than the member's quota, which
 // the tiers and other policies give without the personal policy: a personal policy only relaxes,
-// a lower quota is a lower tier. A value with no quota from the policies is accepted.
+// a lower quota is a lower tier. A runtime or idle time no policy limits is refused, since it has
+// no effect; a resource value is not, as one a system administrator sets also keeps the member out
+// of the team totals.
 func (s *memberPolicyState) checkRelaxes(member string, next memberBindings, personal *view.MemberPersonal) error {
 	if personal == nil {
 		return nil
@@ -783,8 +785,11 @@ func (s *memberPolicyState) checkRelaxes(member string, next memberBindings, per
 	teams := commonpolicy.TeamsOf(s.users[member])
 	var errs []string
 	refuse := func(field, value, quota string) {
-		errs = append(errs, fmt.Sprintf("personal.%s: %s does not relax the quota %s; bind a lower tier to tighten it",
-			field, value, quota))
+		errs = append(errs, fmt.Sprintf("personal.%s: %s does not relax the quota %s; to tighten it, "+
+			"clear the personal value and bind a lower tier", field, value, quota))
+	}
+	unlimited := func(field, value string) {
+		errs = append(errs, fmt.Sprintf("personal.%s: %s has no effect, no policy limits it", field, value))
 	}
 	if c := personal.MaxResources; c != nil {
 		quota := e.MaxResources(member, teams)
@@ -798,13 +803,21 @@ func (s *memberPolicyState) checkRelaxes(member string, next memberBindings, per
 	}
 	for _, scope := range slices.Sorted(maps.Keys(personal.MaxRuntime)) {
 		seconds := personal.MaxRuntime[scope]
+		field := fmt.Sprintf("maxRuntime[%s]", scope)
 		quota, _ := e.MaxRuntime(member, teams, commonpolicy.KindsOfScope(v1.WorkspaceScope(scope))[0])
-		if quota > 0 && seconds != v1.NoLimit && seconds <= quota {
-			refuse(fmt.Sprintf("maxRuntime[%s]", scope), strconv.Itoa(seconds), strconv.Itoa(quota))
+		switch {
+		case quota <= 0:
+			unlimited(field, strconv.Itoa(seconds))
+		case seconds != v1.NoLimit && seconds <= quota:
+			refuse(field, strconv.Itoa(seconds), strconv.Itoa(quota))
 		}
 	}
 	if value := personal.IdleTime; value != "" {
-		if quota, _ := e.IdleTime(member, teams, common.SandboxKind); quota != "" && !durationAbove(value, quota) {
+		quota, _ := e.IdleTime(member, teams, common.SandboxKind)
+		switch {
+		case quota == "" || quota == v1.NoLimitStr:
+			unlimited("idleTime", value)
+		case !durationAbove(value, quota):
 			refuse("idleTime", value, quota)
 		}
 	}
@@ -820,16 +833,18 @@ func teamCounted(p *v1.Policy) bool {
 }
 
 // checkHardLimits refuses personal values above the hard limits of a member in the given teams: the
-// policies bound at allOf.default and at allOf.teams of those teams that are not tiers. No limit,
-// -1, is above any limit.
-func (s *memberPolicyState) checkHardLimits(personal *view.MemberPersonal, teams []string) error {
-	allOf := s.config.Spec.AllOf
-	if personal == nil || allOf == nil {
+// policies that are not tiers among those bound at allOf.default, at allOf.teams of those teams and
+// at the member's allOf.users entry, given as user. No limit, -1, is above any limit.
+func (s *memberPolicyState) checkHardLimits(personal *view.MemberPersonal, teams, user []string) error {
+	if personal == nil {
 		return nil
 	}
-	names := slices.Clone(allOf.Default)
-	for _, team := range teams {
-		names = append(names, allOf.Teams[team]...)
+	names := slices.Clone(user)
+	if allOf := s.config.Spec.AllOf; allOf != nil {
+		names = append(names, allOf.Default...)
+		for _, team := range teams {
+			names = append(names, allOf.Teams[team]...)
+		}
 	}
 	var hard []*v1.Policy
 	for _, name := range names {
@@ -839,7 +854,7 @@ func (s *memberPolicyState) checkHardLimits(personal *view.MemberPersonal, teams
 	}
 	var errs []string
 	above := func(field, value, limit, policy string) {
-		errs = append(errs, fmt.Sprintf("personal.%s: %s is above the workspace limit %s of Policy %s", field, value, limit, policy))
+		errs = append(errs, fmt.Sprintf("personal.%s: %s is above the limit %s of Policy %s", field, value, limit, policy))
 	}
 	for _, p := range hard {
 		r := &p.Spec.Rules
