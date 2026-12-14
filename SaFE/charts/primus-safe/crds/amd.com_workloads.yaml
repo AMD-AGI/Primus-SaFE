@@ -300,14 +300,13 @@ spec:
               timeout:
                 description: |-
                   Workload timeout in seconds. default 0 (no timeout).
-                  Counted from status.startTime, once the workload is running. Time spent
-                  queued, before startTime, does not count. A PATCH may change it on a running
-                  workload; the new value is still counted from startTime, and a value that is
-                  already reached stops the workload. For a workload that runs to completion, a
-                  shorter value is also written to each running pod as activeDeadlineSeconds, so
-                  the kubelet ends the pod at startTime plus the new timeout. Kubernetes rejects
-                  raising or clearing that field, so a longer timeout, or no timeout, leaves a
-                  deadline the pods already have.
+                  Counted from status.startTime, once the workload is running, for all
+                  replicas at once. Time spent queued, before startTime, does not count. A
+                  PATCH may change it on a running workload; the new value is still counted
+                  from startTime, and a value that is already reached stops the workload.
+                  The pods of a workload that runs to completion carry the timeout in the
+                  annotation primus-safe.amd.com/timeout-seconds, which is rewritten when
+                  it changes; the pods have no activeDeadlineSeconds of their own.
                 type: integer
               ttlSecondsAfterFinished:
                 description: The lifecycle of the workload after completion, in seconds.

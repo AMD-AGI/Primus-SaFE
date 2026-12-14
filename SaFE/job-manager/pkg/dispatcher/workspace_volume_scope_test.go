@@ -65,7 +65,7 @@ func renderWorkload(t *testing.T, kind string, workspace *v1.Workspace, hostpath
 func renderWorkloadErr(t *testing.T, kind string, workspace *v1.Workspace, hostpaths []string,
 	mutate func(*v1.Workload)) (*unstructured.Unstructured, *v1.Workload, v1.ResourceSpec, error) {
 	t.Helper()
-	c := activeDeadlineCases[kind]
+	c := renderCases[kind]
 	commonconfig.SetValue("net.rdma_name", "rdma/hca")
 	defer commonconfig.SetValue("net.rdma_name", "")
 	workload := jobutils.TestWorkloadData.DeepCopy()

@@ -169,48 +169,29 @@ func TestTTLDeleteWorkloadNotFound(t *testing.T) {
 	assert.NilError(t, err)
 }
 
-func TestPodActiveDeadlineSeconds(t *testing.T) {
-	start := time.Date(2026, 12, 12, 12, 34, 58, 0, time.UTC)
-	w := &v1.Workload{}
-	w.Spec.Timeout = intPtr(224)
-	w.Status.StartTime = &metav1.Time{Time: start}
-
-	pod := &corev1.Pod{}
-	pod.Status.StartTime = &metav1.Time{Time: start.Add(-2 * time.Second)}
-	assert.Equal(t, podActiveDeadlineSeconds(w, pod), int64(226))
-
-	pod.Status.StartTime = &metav1.Time{Time: start.Add(10 * time.Second)}
-	assert.Equal(t, podActiveDeadlineSeconds(w, pod), int64(214))
-
-	pod.Status.StartTime = &metav1.Time{Time: start.Add(time.Hour)}
-	assert.Equal(t, podActiveDeadlineSeconds(w, pod), int64(1))
-
-	pod.Status.StartTime = nil
-	assert.Equal(t, podActiveDeadlineSeconds(w, pod), int64(224))
-}
-
-// deadlinePod is a running pod of workload job-1 carrying the deadline set at create.
-func deadlinePod(name string, deadline int64, started time.Time) *corev1.Pod {
+// timeoutPod is a running pod of workload job-1 carrying the timeout annotation set at create.
+func timeoutPod(name, timeout string) *corev1.Pod {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 		Name: name, Namespace: "ns",
 		Labels: map[string]string{v1.WorkloadIdLabel: "job-1"},
 	}}
-	pod.Spec.ActiveDeadlineSeconds = &deadline
-	pod.Status.StartTime = &metav1.Time{Time: started}
+	if timeout != "" {
+		pod.Annotations = map[string]string{v1.WorkloadTimeoutSecondsAnnotation: timeout}
+	}
 	pod.Status.Phase = corev1.PodRunning
 	return pod
 }
 
-func deadlineWorkload(kind string, timeout int, start time.Time) *v1.Workload {
+func timeoutWorkload(kind string, timeout int) *v1.Workload {
 	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "job-1"}}
 	w.Spec.GroupVersionKind = v1.GroupVersionKind{Version: "v1", Kind: kind}
 	w.Spec.Timeout = intPtr(timeout)
-	w.Status.StartTime = &metav1.Time{Time: start}
+	w.Status.StartTime = &metav1.Time{Time: time.Now().Add(-time.Minute)}
 	v1.SetLabel(w, v1.ClusterIdLabel, "c1")
 	return w
 }
 
-func deadlineController(t *testing.T, pods ...*corev1.Pod) (*WorkloadTTLController, *k8sfake.Clientset) {
+func timeoutController(t *testing.T, pods ...*corev1.Pod) (*WorkloadTTLController, *k8sfake.Clientset) {
 	t.Helper()
 	objects := make([]runtime.Object, len(pods))
 	for i := range pods {
@@ -224,52 +205,58 @@ func deadlineController(t *testing.T, pods ...*corev1.Pod) (*WorkloadTTLControll
 	return &WorkloadTTLController{clusterClientSets: mgr}, cs
 }
 
-func podDeadline(t *testing.T, cs *k8sfake.Clientset, name string) int64 {
+func podTimeout(t *testing.T, cs *k8sfake.Clientset, name string) (string, bool) {
 	t.Helper()
 	got, err := cs.CoreV1().Pods("ns").Get(context.Background(), name, metav1.GetOptions{})
 	assert.NilError(t, err)
-	assert.Assert(t, got.Spec.ActiveDeadlineSeconds != nil)
-	return *got.Spec.ActiveDeadlineSeconds
+	v, found := got.Annotations[v1.WorkloadTimeoutSecondsAnnotation]
+	return v, found
 }
 
-// A shorter timeout lowers the running pods to the workload's start plus the new
-// timeout. A pod that has already ended, and a pod of another workload, are left.
-func TestSyncPodDeadlinesLowersRunningPods(t *testing.T) {
-	start := time.Date(2026, 12, 12, 12, 34, 58, 0, time.UTC)
-	podStart := start.Add(-2 * time.Second)
-	running := deadlinePod("master-0", 2400, podStart)
-	ended := deadlinePod("worker-failed", 2400, podStart)
+// A changed timeout, shorter or longer, is written to the running pods. A pod that has already
+// ended, and a pod of another workload, are left.
+func TestSyncPodTimeoutsRewritesRunningPods(t *testing.T) {
+	running := timeoutPod("master-0", "2400")
+	ended := timeoutPod("worker-failed", "2400")
 	ended.Status.Phase = corev1.PodFailed
-	other := deadlinePod("other", 2400, podStart)
+	other := timeoutPod("other", "2400")
 	other.Labels = map[string]string{v1.WorkloadIdLabel: "job-2"}
 
-	r, cs := deadlineController(t, running, ended, other)
-	r.syncPodDeadlines(context.Background(), deadlineWorkload(common.PytorchJobKind, 224, start))
+	r, cs := timeoutController(t, running, ended, other)
+	r.syncPodTimeouts(context.Background(), timeoutWorkload(common.PytorchJobKind, 224))
+	v, _ := podTimeout(t, cs, "master-0")
+	assert.Equal(t, v, "224")
+	v, _ = podTimeout(t, cs, "worker-failed")
+	assert.Equal(t, v, "2400")
+	v, _ = podTimeout(t, cs, "other")
+	assert.Equal(t, v, "2400")
 
-	assert.Equal(t, podDeadline(t, cs, "master-0"), int64(226))
-	assert.Equal(t, podDeadline(t, cs, "worker-failed"), int64(2400))
-	assert.Equal(t, podDeadline(t, cs, "other"), int64(2400))
+	r.syncPodTimeouts(context.Background(), timeoutWorkload(common.PytorchJobKind, 7200))
+	v, _ = podTimeout(t, cs, "master-0")
+	assert.Equal(t, v, "7200")
 }
 
-// Kubernetes rejects a larger activeDeadlineSeconds, so a longer timeout is not written.
-func TestSyncPodDeadlinesDoesNotRaise(t *testing.T) {
-	start := time.Date(2026, 12, 12, 12, 34, 58, 0, time.UTC)
-	running := deadlinePod("master-0", 100, start.Add(-2*time.Second))
-	r, cs := deadlineController(t, running)
-	r.syncPodDeadlines(context.Background(), deadlineWorkload(common.PytorchJobKind, 224, start))
-	assert.Equal(t, podDeadline(t, cs, "master-0"), int64(100))
+// A workload whose timeout was removed no longer declares one, and a pod without the annotation
+// is not given one.
+func TestSyncPodTimeoutsRemovesTheAnnotation(t *testing.T) {
+	r, cs := timeoutController(t, timeoutPod("master-0", "2400"), timeoutPod("worker-0", ""))
+	r.syncPodTimeouts(context.Background(), timeoutWorkload(common.PytorchJobKind, 0))
+	_, found := podTimeout(t, cs, "master-0")
+	assert.Equal(t, found, false)
+	_, found = podTimeout(t, cs, "worker-0")
+	assert.Equal(t, found, false)
 }
 
-// A long-running kind has no pod deadline, and neither does a timeout of 0.
-func TestSyncPodDeadlinesSkipsUnchanged(t *testing.T) {
-	start := time.Date(2026, 12, 12, 12, 34, 58, 0, time.UTC)
-	running := deadlinePod("master-0", 2400, start)
-	r, cs := deadlineController(t, running)
+// A long-running kind declares no timeout, and a workload that has not started has no pods to update.
+func TestSyncPodTimeoutsSkipsOtherCases(t *testing.T) {
+	r, cs := timeoutController(t, timeoutPod("master-0", "2400"))
+	r.syncPodTimeouts(context.Background(), timeoutWorkload(common.DeploymentKind, 224))
+	v, _ := podTimeout(t, cs, "master-0")
+	assert.Equal(t, v, "2400")
 
-	r.syncPodDeadlines(context.Background(), deadlineWorkload(common.DeploymentKind, 224, start))
-	assert.Equal(t, podDeadline(t, cs, "master-0"), int64(2400))
-
-	unlimited := deadlineWorkload(common.PytorchJobKind, 0, start)
-	r.syncPodDeadlines(context.Background(), unlimited)
-	assert.Equal(t, podDeadline(t, cs, "master-0"), int64(2400))
+	pending := timeoutWorkload(common.PytorchJobKind, 224)
+	pending.Status.StartTime = nil
+	r.syncPodTimeouts(context.Background(), pending)
+	v, _ = podTimeout(t, cs, "master-0")
+	assert.Equal(t, v, "2400")
 }

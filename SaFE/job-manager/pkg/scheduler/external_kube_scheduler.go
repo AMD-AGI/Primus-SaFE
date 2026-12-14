@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -574,10 +575,6 @@ func buildGangPodTemplate(workload *v1.Workload, ns, name, prName string) (*unst
 			},
 		},
 	}
-	if deadline, ok := commonworkload.ExternalActiveDeadlineSeconds(workload); ok {
-		podSpec["activeDeadlineSeconds"] = deadline
-	}
-
 	pt := &unstructured.Unstructured{}
 	pt.SetAPIVersion("v1")
 	pt.SetKind("PodTemplate")
@@ -591,9 +588,16 @@ func buildGangPodTemplate(workload *v1.Workload, ns, name, prName string) (*unst
 		podLabels[v1.WorkloadUidLabel] = string(workload.UID)
 	}
 	_ = unstructured.SetNestedStringMap(pt.Object, podLabels, "template", "metadata", "labels")
+	annotations := map[string]string{}
 	// The capacity provider runs the gang as the submitter's site account, read from the template.
 	if account := v1.GetUserAccount(workload); account != "" {
-		annotations := map[string]string{v1.UserAccountAnnotation: account}
+		annotations[v1.UserAccountAnnotation] = account
+	}
+	// The capacity provider prefers nodes that live as long as the pods need to run.
+	if seconds, ok := commonworkload.DeclaredTimeoutSeconds(workload); ok {
+		annotations[v1.WorkloadTimeoutSecondsAnnotation] = strconv.FormatInt(seconds, 10)
+	}
+	if len(annotations) > 0 {
 		pt.SetAnnotations(annotations)
 		_ = unstructured.SetNestedStringMap(pt.Object, annotations, "template", "metadata", "annotations")
 	}

@@ -226,8 +226,12 @@ func TestBuildGangPodTemplate(t *testing.T) {
 	if spec["priorityClassName"] != v1.ExternalPriorityClassHigh {
 		t.Fatalf("priorityClassName=%v", spec["priorityClassName"])
 	}
-	if spec["activeDeadlineSeconds"] != int64(3600) {
-		t.Fatalf("activeDeadlineSeconds=%v want 3600", spec["activeDeadlineSeconds"])
+	if _, found := spec["activeDeadlineSeconds"]; found {
+		t.Fatalf("activeDeadlineSeconds=%v want none", spec["activeDeadlineSeconds"])
+	}
+	annotations, _, _ := unstructured.NestedStringMap(pt.Object, "template", "metadata", "annotations")
+	if annotations[v1.WorkloadTimeoutSecondsAnnotation] != "3600" {
+		t.Fatalf("timeout annotation=%q want 3600", annotations[v1.WorkloadTimeoutSecondsAnnotation])
 	}
 	tols, _, _ := unstructured.NestedSlice(spec, "tolerations")
 	if len(tols) < 2 {

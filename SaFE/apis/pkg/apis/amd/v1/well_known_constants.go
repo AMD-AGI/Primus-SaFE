@@ -384,6 +384,10 @@ const (
 	// primus-safe annotation a request carries, and the create check removes the mark before it
 	// decides.
 	WorkloadRuntimeExtendedByAnnotation = PrimusSafePrefix + "amd.com/runtime-extended-by"
+	// Set on the pods of a workload that runs to completion, to the workload's timeout in seconds,
+	// counted from the workload's start. Capacity scheduling reads it to place the pod on a node that
+	// lives long enough. It is rewritten on running pods when the timeout changes.
+	WorkloadTimeoutSecondsAnnotation = PrimusSafePrefix + "amd.com/timeout-seconds"
 	// Set by the apiserver once the creator was authorized for workload/privileged (workload/cicd-privileged
 	// for a workload carrying WorkloadCICDPrivilegedAuthzAnnotation) in a workspace
 	// with a volume that has requiresPrivilegedGrant, so the dispatcher mounts such volumes into the
