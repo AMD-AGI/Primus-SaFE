@@ -177,6 +177,84 @@ func TestPoolHeldResourcesKeepsFractionalCPU(t *testing.T) {
 	assert.Equal(t, int64(383000), cpu.MilliValue())
 }
 
+// poolTestObjectHolding builds a resources GPUPool of the namespace that reports the amounts it holds.
+func poolTestObjectHolding(name, namespace string, held, limit int64,
+	amounts map[string]interface{}) *unstructured.Unstructured {
+	pool := poolTestObject(name, namespace, poolCapUnitResources, held, limit)
+	pool.Object["status"].(map[string]interface{})["heldResources"] = amounts
+	return pool
+}
+
+// TestReadPoolOccupancyReadsHeldResources checks that the amounts the pools report are summed, and left out
+// unless every pool of the namespace reports them as non-negative quantities.
+func TestReadPoolOccupancyReadsHeldResources(t *testing.T) {
+	gpu, cpu := string(common.AmdGpu), string(corev1.ResourceCPU)
+	tests := []struct {
+		name    string
+		pools   []runtime.Object
+		stated  bool
+		wantGpu int64
+		wantCpu int64
+	}{
+		{name: "a pool that reports amounts", pools: []runtime.Object{
+			poolTestObjectHolding("a", poolTestNamespace, 7, 18, map[string]interface{}{gpu: "57", cpu: "684500m"}),
+		}, stated: true, wantGpu: 57, wantCpu: 684500},
+		{name: "an amount that is a number", pools: []runtime.Object{
+			poolTestObjectHolding("a", poolTestNamespace, 7, 18, map[string]interface{}{gpu: int64(57)}),
+		}, stated: true, wantGpu: 57},
+		{name: "the amounts of the namespace are summed", pools: []runtime.Object{
+			poolTestObjectHolding("a", poolTestNamespace, 7, 18, map[string]interface{}{gpu: "57", cpu: "684"}),
+			poolTestObjectHolding("b", poolTestNamespace, 0, 2, map[string]interface{}{gpu: "3", cpu: "500m"}),
+			poolTestObjectHolding("c", "another", 1, 2, map[string]interface{}{gpu: "8"}),
+		}, stated: true, wantGpu: 60, wantCpu: 684500},
+		{name: "one of two pools does not report amounts", pools: []runtime.Object{
+			poolTestObjectHolding("a", poolTestNamespace, 7, 18, map[string]interface{}{gpu: "57"}),
+			poolTestObject("b", poolTestNamespace, poolCapUnitHosts, 1, 2),
+		}},
+		{name: "an amount that is not a quantity", pools: []runtime.Object{
+			poolTestObjectHolding("a", poolTestNamespace, 7, 18, map[string]interface{}{gpu: "many"}),
+		}},
+		{name: "a negative amount", pools: []runtime.Object{
+			poolTestObjectHolding("a", poolTestNamespace, 7, 18, map[string]interface{}{gpu: "-1"}),
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dynamicClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+				map[schema.GroupVersionResource]string{gpuPoolGVR: "GPUPoolList"}, tt.pools...)
+			got, ok := readPoolOccupancy(context.Background(), dynamicClient, poolTestNamespace)
+			assert.True(t, ok)
+			assert.Equal(t, tt.stated, got.resources != nil)
+			heldGpu, heldCpu := got.resources[common.AmdGpu], got.resources[corev1.ResourceCPU]
+			assert.Equal(t, tt.wantGpu, heldGpu.Value())
+			assert.Equal(t, tt.wantCpu, heldCpu.MilliValue())
+		})
+	}
+}
+
+// TestPoolHeldResourcesUsesReportedAmounts checks that a resource the pools report takes that amount, at most
+// the budget, and that any other resource of the budget takes the share of the held machines.
+func TestPoolHeldResourcesUsesReportedAmounts(t *testing.T) {
+	budget := poolTestBudget(18)
+	budget[corev1.ResourceEphemeralStorage] = resource.MustParse("18Gi")
+	occupancy := poolOccupancy{held: 7, limit: 18, resources: corev1.ResourceList{
+		common.AmdGpu:         resource.MustParse("57"),
+		corev1.ResourceCPU:    resource.MustParse("2000"),
+		corev1.ResourceMemory: resource.MustParse("64Gi"),
+	}}
+	held := poolHeldResources(budget, occupancy)
+	gpu, cpu, storage := held[common.AmdGpu], held[corev1.ResourceCPU], held[corev1.ResourceEphemeralStorage]
+	assert.Equal(t, int64(57), gpu.Value())
+	assert.Equal(t, int64(96*18), cpu.Value())
+	assert.Equal(t, int64(7<<30), storage.Value())
+	assert.NotContains(t, held, corev1.ResourceMemory)
+
+	avail := availAfterPoolHeld(budget, held, poolTestQuota(95, 96*18))
+	availGpu, availCpu := avail[common.AmdGpu], avail[corev1.ResourceCPU]
+	assert.Equal(t, int64(87), availGpu.Value())
+	assert.Equal(t, int64(0), availCpu.Value())
+}
+
 // TestAvailAfterPoolHeld checks that the available quota is the budget less the larger of the two counts.
 func TestAvailAfterPoolHeld(t *testing.T) {
 	budget := poolTestBudget(3)
