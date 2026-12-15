@@ -4,11 +4,13 @@
  */
 
 // Package logparser implements a DB-driven regex pattern registry for training log parsing.
-// Patterns are loaded from training_log_pattern table and hot-reloaded every 60s.
+// Patterns are read from the training_log_pattern table on every reload tick and recompiled when they
+// changed.
 package logparser
 
 import (
 	"context"
+	"reflect"
 	"regexp"
 	"sync"
 	"time"
@@ -62,8 +64,16 @@ type Registry struct {
 	// subtypes at random and ignore priority entirely.
 	trainingEventPatterns []*CompiledPattern
 	checkpointPatterns    []*CompiledPattern
-	lastLoadedAt          time.Time
+	// loaded is the rows the patterns were compiled from.
+	loaded []performance.PatternRow
+
+	hitsMu sync.Mutex
+	// hits are the matches by pattern id since the last tick wrote them to hit_count.
+	hits map[int64]int64
 }
+
+// flushTimeout bounds the write of the hits counted before shutdown.
+const flushTimeout = 5 * time.Second
 
 // NewRegistry creates and immediately loads a pattern registry.
 func NewRegistry(db *performance.DB, reloadInterval time.Duration) *Registry {
@@ -73,7 +83,9 @@ func NewRegistry(db *performance.DB, reloadInterval time.Duration) *Registry {
 	}
 }
 
-// Start loads patterns and runs periodic hot-reload. Blocks until ctx cancelled.
+// Start loads patterns, then on every tick writes the counted hits and reloads the patterns: the few
+// dozen rows are read whole, so a deleted or disabled pattern goes as an added or edited one comes,
+// whatever its updated_at. Blocks until ctx cancelled, and writes the hits counted until then.
 func (r *Registry) Start(ctx context.Context) {
 	if err := r.load(ctx); err != nil {
 		klog.Errorf("LogParser: initial pattern load failed: %v", err)
@@ -85,19 +97,45 @@ func (r *Registry) Start(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
+			r.flushHits(flushCtx)
+			cancel()
 			return
 		case <-ticker.C:
-			changed, err := r.db.HasPatternChanges(ctx, r.lastLoadedAt)
-			if err != nil {
-				klog.V(2).Infof("LogParser: pattern change check failed: %v", err)
-				continue
+			r.flushHits(ctx)
+			if err := r.load(ctx); err != nil {
+				klog.Errorf("LogParser: pattern reload failed: %v", err)
 			}
-			if changed {
-				klog.Infof("LogParser: pattern changes detected, reloading...")
-				if err := r.load(ctx); err != nil {
-					klog.Errorf("LogParser: pattern reload failed: %v", err)
-				}
+		}
+	}
+}
+
+// CountHit counts a match of a pattern, which the next tick adds to its hit_count.
+func (r *Registry) CountHit(patternID int64) {
+	r.hitsMu.Lock()
+	defer r.hitsMu.Unlock()
+	if r.hits == nil {
+		r.hits = make(map[int64]int64)
+	}
+	r.hits[patternID]++
+}
+
+// flushHits adds the counted hits to hit_count, one statement per pattern; the counts of a failed write
+// wait for the next tick.
+func (r *Registry) flushHits(ctx context.Context) {
+	r.hitsMu.Lock()
+	hits := r.hits
+	r.hits = nil
+	r.hitsMu.Unlock()
+	for id, n := range hits {
+		if err := r.db.AddPatternHits(ctx, id, n); err != nil {
+			klog.V(1).Infof("LogParser: hit count of pattern %d failed: %v", id, err)
+			r.hitsMu.Lock()
+			if r.hits == nil {
+				r.hits = make(map[int64]int64)
 			}
+			r.hits[id] += n
+			r.hitsMu.Unlock()
 		}
 	}
 }
@@ -106,6 +144,15 @@ func (r *Registry) load(ctx context.Context) error {
 	rows, err := r.db.ListEnabledPatterns(ctx)
 	if err != nil {
 		return err
+	}
+	if rows == nil {
+		rows = []performance.PatternRow{}
+	}
+	r.mu.RLock()
+	unchanged := r.loaded != nil && reflect.DeepEqual(rows, r.loaded)
+	r.mu.RUnlock()
+	if unchanged {
+		return nil
 	}
 
 	var perf, black, trainEvt, ckptEvt []*CompiledPattern
@@ -150,7 +197,7 @@ func (r *Registry) load(ctx context.Context) error {
 	r.blacklistPatterns = black
 	r.trainingEventPatterns = trainEvt
 	r.checkpointPatterns = ckptEvt
-	r.lastLoadedAt = time.Now()
+	r.loaded = rows
 	r.mu.Unlock()
 
 	klog.Infof("LogParser: loaded %d patterns (perf=%d black=%d train_evt=%d ckpt=%d)",

@@ -6,6 +6,9 @@ metadata:
     {{- include "dataplane-collector.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
+  # A rolling update would run two collectors for a while, each scraping and storing every target.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       {{- include "dataplane-collector.selectorLabels" . | nindent 6 }}

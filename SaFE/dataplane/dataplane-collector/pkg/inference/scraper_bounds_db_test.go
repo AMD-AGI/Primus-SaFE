@@ -55,7 +55,7 @@ func TestScraperStoresOnlyWhatATargetAnswersWithinBounds(t *testing.T) {
 	assignSerials(targets)
 	s := NewScraper(sqlDB, performance.NewDB(sqlDB), time.Hour, 5*time.Second)
 	for _, target := range targets {
-		s.RegisterTarget(target)
+		s.addTarget(target)
 	}
 	s.scrapeAll(context.Background())
 
@@ -87,6 +87,67 @@ func TestScraperStoresOnlyWhatATargetAnswersWithinBounds(t *testing.T) {
 	}
 }
 
+// An answer under the byte bound with a family per line, the shape that made the parse take hundreds of
+// MiB, parses only its mapped lines: unmapped families cost the scan alone, and past maxScrapeNames mapped
+// names nothing is stored.
+func TestScraperParsesOnlyTheMappedFamilies(t *testing.T) {
+	sqlDB := dbtest.Open(t)
+	var unmapped, mapped strings.Builder
+	for i := 0; unmapped.Len() < maxScrapeBytes-200; i++ {
+		fmt.Fprintf(&unmapped, "a%d 1\n", i)
+	}
+	unmapped.WriteString(vllmAnswer)
+	for i := 0; i <= maxScrapeNames; i++ {
+		fmt.Fprintf(&mapped, "vllm:num_requests_running_%d 1\n", i)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/unmapped" {
+			_, _ = io.WriteString(w, unmapped.String())
+			return
+		}
+		_, _ = io.WriteString(w, mapped.String())
+	}))
+	defer srv.Close()
+	s := NewScraper(sqlDB, performance.NewDB(sqlDB), time.Hour, 10*time.Second)
+	s.addTarget(&Target{WorkloadUID: "unmapped", InstanceID: "p", Framework: FrameworkVLLM, MetricsURL: srv.URL + "/unmapped"})
+	s.addTarget(&Target{WorkloadUID: "mapped", InstanceID: "p", Framework: FrameworkVLLM, MetricsURL: srv.URL + "/mapped"})
+	s.scrapeAll(context.Background())
+
+	var got []string
+	rows, err := sqlDB.Query(`SELECT workload_id, performance->>'inference_batch_size' FROM training_performance ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var workload, batch string
+		_ = rows.Scan(&workload, &batch)
+		got = append(got, workload+"="+batch)
+	}
+	if strings.Join(got, ",") != "unmapped=3" {
+		t.Errorf("stored %v, want only the unmapped answer's mapped value", got)
+	}
+}
+
+// What a target answered is served on /metrics also when the database does not take it, so its
+// last-scrape timestamp keeps moving.
+func TestScraperExportsWhenTheWriteFails(t *testing.T) {
+	resetExported()
+	sqlDB := dbtest.Open(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, vllmAnswer)
+	}))
+	defer srv.Close()
+	s := NewScraper(sqlDB, performance.NewDB(sqlDB), time.Hour, 2*time.Second)
+	s.addTarget(&Target{WorkloadUID: "w", InstanceID: "p", Framework: FrameworkVLLM, MetricsURL: srv.URL})
+	_ = sqlDB.Close()
+	s.scrapeAll(context.Background())
+	body := scrapeMetrics()
+	if !strings.Contains(body, `inference_batch_size{workload_uid="w"`) || !strings.Contains(body, `inference_last_scrape_timestamp_seconds{workload_uid="w"`) {
+		t.Errorf("exported with the database down:\n%s", body)
+	}
+}
+
 // Targets are scraped scrapeConcurrency at a time: slow ones do not add up past the interval.
 func TestScraperScrapesTargetsAtOnce(t *testing.T) {
 	sqlDB := dbtest.Open(t)
@@ -97,7 +158,7 @@ func TestScraperScrapesTargetsAtOnce(t *testing.T) {
 	defer srv.Close()
 	s := NewScraper(sqlDB, performance.NewDB(sqlDB), time.Hour, 2*time.Second)
 	for i := 0; i < scrapeConcurrency; i++ {
-		s.RegisterTarget(&Target{WorkloadUID: fmt.Sprintf("w%d", i), InstanceID: "p", Framework: FrameworkVLLM, MetricsURL: srv.URL})
+		s.addTarget(&Target{WorkloadUID: fmt.Sprintf("w%d", i), InstanceID: "p", Framework: FrameworkVLLM, MetricsURL: srv.URL})
 	}
 	start := time.Now()
 	s.scrapeAll(context.Background())

@@ -35,12 +35,37 @@ func TestLoadConfigOverridesTheDefaults(t *testing.T) {
 	}
 	if cfg.Database.Host != "db" || cfg.Database.Port != 5432 || cfg.Database.SSLMode != "require" || cfg.WandB.Enabled ||
 		!cfg.LogParser.Enabled || cfg.Inference.ScrapeInterval != time.Minute || cfg.Inference.SyncInterval != 30*time.Second ||
-		cfg.Server.MaxBodyBytes != 8<<20 {
+		cfg.Server.MaxBodyBytes != 8<<20 || cfg.Server.MaxConcurrentIngest != 4 || cfg.Inference.Retention != 7*24*time.Hour {
 		t.Errorf("config %+v", cfg)
 	}
 	for _, body := range []string{"database:\n  host: db\n", "database: [", ""} {
 		if _, err := LoadConfig(writeConfig(t, body)); err == nil {
 			t.Errorf("%q was accepted", body)
+		}
+	}
+	// A duration the workers cannot run with is refused, naming the field; a disabled worker's is not
+	// read, and a retention of 0 keeps the rows.
+	const db = "database:\n  host: db\n  user: tc\n  dbname: robust\n"
+	for body, field := range map[string]string{
+		db + "log_parser:\n  reload_interval: 0s\n":  "log_parser.reload_interval",
+		db + "inference:\n  scrape_interval: 0s\n":   "inference.scrape_interval",
+		db + "inference:\n  scrape_timeout: 0s\n":    "inference.scrape_timeout",
+		db + "inference:\n  sync_interval: -1s\n":    "inference.sync_interval",
+		db + "inference:\n  retention: -1h\n":        "inference.retention",
+		db + "server:\n  max_body_bytes: 0\n":        "server.max_body_bytes",
+		db + "server:\n  max_concurrent_ingest: 0\n": "server.max_concurrent_ingest",
+	} {
+		if _, err := LoadConfig(writeConfig(t, body)); err == nil || !strings.Contains(err.Error(), field) {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+	for _, body := range []string{
+		db + "log_parser:\n  enabled: false\n  reload_interval: 0s\n",
+		db + "inference:\n  enabled: false\n  scrape_interval: 0s\n",
+		db + "inference:\n  retention: \"0\"\n",
+	} {
+		if _, err := LoadConfig(writeConfig(t, body)); err != nil {
+			t.Errorf("%q: %v", body, err)
 		}
 	}
 	if _, err := LoadConfig(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
@@ -178,6 +203,30 @@ func TestNewServerNeedsAReachablePostgres(t *testing.T) {
 		s.Stop()
 	} else {
 		t.Logf("connecting with the test DSN's parts: %v", err)
+	}
+}
+
+// The ingest routes share max_concurrent_ingest slots; a request past them is answered 503 at once.
+func TestLimitConcurrentAnswers503PastTheSlots(t *testing.T) {
+	slots := make(chan struct{}, 1)
+	entered, release := make(chan struct{}), make(chan struct{})
+	h := limitConcurrent(slots, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+	}))
+	done := make(chan int)
+	go func() { done <- serve(h, http.MethodPost, "/", "").Code }()
+	<-entered
+	rec := serve(h, http.MethodPost, "/", "")
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("past the slots: %d %v", rec.Code, rec.Header())
+	}
+	close(release)
+	if code := <-done; code != http.StatusOK {
+		t.Errorf("the request in the slot: %d", code)
+	}
+	if len(slots) != 0 {
+		t.Error("the slot was not given back")
 	}
 }
 

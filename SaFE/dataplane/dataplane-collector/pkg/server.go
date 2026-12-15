@@ -28,7 +28,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-collector/pkg/wandb"
 )
 
-// Version is set at build time.
+// Version is set at build time, with -ldflags "-X <module>/pkg.Version=...", as the image's Dockerfile does.
 var Version = "dev"
 
 // Server runs dataplane-collector's ingest routes and workers.
@@ -88,8 +88,9 @@ func (s *Server) Start(ctx context.Context) error {
 func (s *Server) routes(ctx context.Context) http.Handler {
 	perfDB := performance.NewDB(s.db)
 	mux := http.NewServeMux()
+	slots := make(chan struct{}, max(s.cfg.Server.MaxConcurrentIngest, 1))
 	ingest := func(pattern string, h http.HandlerFunc) {
-		mux.Handle(pattern, http.MaxBytesHandler(h, s.cfg.Server.MaxBodyBytes))
+		mux.Handle(pattern, limitConcurrent(slots, http.MaxBytesHandler(h, s.cfg.Server.MaxBodyBytes)))
 	}
 
 	if s.cfg.LogParser.Enabled {
@@ -110,8 +111,12 @@ func (s *Server) routes(ctx context.Context) http.Handler {
 	if s.cfg.Inference.Enabled {
 		scraper := inference.NewScraper(s.db, perfDB, s.cfg.Inference.ScrapeInterval, s.cfg.Inference.ScrapeTimeout)
 		scraper.IntentTargets = s.cfg.Inference.IntentTargets
+		scraper.Retention = s.cfg.Inference.Retention
 		s.goRun(func() { syncTargets(ctx, scraper, s.cfg.Inference.SyncInterval) })
 		s.goRun(func() { scraper.Start(ctx) })
+		if scraper.Retention > 0 {
+			s.goRun(func() { scraper.RunRetention(ctx) })
+		}
 		// The scraped serving metrics, as inference_* series with workload labels, for vmagent.
 		mux.Handle("GET /metrics", inference.MetricsHandler())
 		klog.Info("inference scraper enabled")
@@ -128,6 +133,21 @@ func (s *Server) routes(ctx context.Context) http.Handler {
 		_, _ = w.Write([]byte("ready"))
 	})
 	return mux
+}
+
+// limitConcurrent serves at most cap(slots) requests at once across the handlers that share slots, and
+// answers one more 503 at once rather than queueing its body.
+func limitConcurrent(slots chan struct{}, h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+			h.ServeHTTP(w, r)
+		default:
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many ingest requests at once", http.StatusServiceUnavailable)
+		}
+	})
 }
 
 // targetSyncer is the part of the inference scraper the target sync drives.

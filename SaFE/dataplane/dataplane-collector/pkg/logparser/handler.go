@@ -45,6 +45,7 @@ type Handler struct {
 	perfDB   *performance.DB
 	received atomic.Int64
 	matched  atomic.Int64
+	failed   atomic.Int64
 }
 
 // NewHandler creates a log parser handler.
@@ -54,6 +55,9 @@ func NewHandler(registry *Registry, perfDB *performance.DB) *Handler {
 
 // HandleLogs processes a batch of training log lines.
 // Route: POST /api/v1/logs/training
+//
+// A write that fails stops the batch, and the lines from it on count as failed: the answer is 503, which a
+// sender may retry whole, since the points merge on their key and the events carry a fingerprint.
 func (h *Handler) HandleLogs(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -69,58 +73,55 @@ func (h *Handler) HandleLogs(w http.ResponseWriter, r *http.Request) {
 
 	h.received.Add(int64(len(req.Logs)))
 
-	matched := 0
-	for _, entry := range req.Logs {
-		if h.processLog(r.Context(), &entry) {
+	matched, failed := 0, 0
+	for i := range req.Logs {
+		ok, err := h.processLog(r.Context(), &req.Logs[i])
+		if err != nil {
+			klog.V(1).Infof("LogParser: %v; %d lines of the batch not stored", err, len(req.Logs)-i)
+			failed = len(req.Logs) - i
+			break
+		}
+		if ok {
 			matched++
 		}
 	}
 	h.matched.Add(int64(matched))
+	h.failed.Add(int64(failed))
 
-	w.WriteHeader(http.StatusOK)
-	fmt.Fprintf(w, `{"received":%d,"matched":%d}`, len(req.Logs), matched)
+	w.Header().Set("Content-Type", "application/json")
+	if failed > 0 {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	fmt.Fprintf(w, `{"received":%d,"matched":%d,"failed":%d}`, len(req.Logs), matched, failed)
 }
 
 // HandleStats returns processing stats.
 func (h *Handler) HandleStats(w http.ResponseWriter, r *http.Request) {
-	fmt.Fprintf(w, "received_total: %d\nmatched_total: %d\n",
-		h.received.Load(), h.matched.Load())
+	fmt.Fprintf(w, "received_total: %d\nmatched_total: %d\nfailed_total: %d\n",
+		h.received.Load(), h.matched.Load(), h.failed.Load())
 }
 
-// ProcessSingle processes a single log entry (called by NFS watcher and tests).
-func (h *Handler) ProcessSingle(ctx context.Context, entry *LogRequest) bool {
-	h.received.Add(1)
-	if matched := h.processLog(ctx, entry); matched {
-		h.matched.Add(1)
-		return true
-	}
-	return false
-}
-
-func (h *Handler) processLog(ctx context.Context, entry *LogRequest) bool {
+// processLog tells whether a line matched a pattern, and fails when what it matched was not stored.
+func (h *Handler) processLog(ctx context.Context, entry *LogRequest) (bool, error) {
 	if entry.WorkloadUID == "" || entry.Message == "" {
-		return false
+		return false, nil
 	}
 
 	msg := ansiEscape.ReplaceAllString(entry.Message, "")
 	msg = strings.TrimSpace(msg)
 
 	if h.registry.IsBlacklisted(msg) {
-		return false
+		return false, nil
 	}
 
 	// Check performance pattern
 	if m := h.registry.MatchPerformance(msg); m != nil {
 		perf := groupsToPerformance(m.Groups)
 		if len(perf) == 0 {
-			return false
+			return false, nil
 		}
 
 		iteration := extractIteration(m.Groups)
-		ts := extractTimestamp(m.Groups)
-		if ts.IsZero() {
-			ts = floatToTime(entry.Timestamp)
-		}
 		rec := &performance.Record{
 			WorkloadID:  entry.WorkloadUID,
 			NodeName:    entry.NodeName,
@@ -128,33 +129,30 @@ func (h *Handler) processLog(ctx context.Context, entry *LogRequest) bool {
 			Iteration:   iteration,
 			Serial:      1,
 			Performance: perf,
-			CreatedAt:   ts,
+			CreatedAt:   lineTime(m.Groups, entry.Timestamp, time.Now()),
 		}
 
 		if err := h.perfDB.Upsert(ctx, rec); err != nil {
-			klog.V(1).Infof("LogParser: failed to upsert performance: %v", err)
-		} else {
-			h.countHit(ctx, m.PatternID)
+			return true, err
 		}
+		h.registry.CountHit(m.PatternID)
 
 		klog.V(2).Infof("LogParser: matched performance for workload=%s iter=%d groups=%v",
 			entry.WorkloadUID, iteration, m.Groups)
-		return true
+		return true, nil
 	}
 
 	// Check training event patterns (start/end training)
 	if subtype, m := h.registry.MatchTrainingEvent(msg); m != nil {
-		h.recordEvent(ctx, entry, msg, subtype, m)
-		return true
+		return true, h.recordEvent(ctx, entry, msg, subtype, m)
 	}
 
 	// Check checkpoint event patterns
 	if subtype, m := h.registry.MatchCheckpointEvent(msg); m != nil {
-		h.recordEvent(ctx, entry, msg, subtype, m)
-		return true
+		return true, h.recordEvent(ctx, entry, msg, subtype, m)
 	}
 
-	return false
+	return false, nil
 }
 
 // eventTypes maps a pattern's subtype to the value stored in
@@ -166,22 +164,8 @@ var eventTypes = map[string]string{
 	"load":           performance.EventTypeCheckpointLoad,
 }
 
-// hitTimeout bounds a pattern's hit count update, which runs after the request is answered.
-const hitTimeout = 5 * time.Second
-
-// countHit increments the pattern's hit count in the background. The update outlives ctx, the
-// request's, which ends once the handler returns, and has its own short timeout.
-func (h *Handler) countHit(ctx context.Context, patternID int64) {
-	hitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hitTimeout)
-	go func() {
-		defer cancel()
-		h.perfDB.IncrementPatternHit(hitCtx, patternID)
-	}()
-}
-
-func (h *Handler) recordEvent(ctx context.Context, entry *LogRequest, msg, subtype string, m *MatchResult) {
-	h.countHit(ctx, m.PatternID)
-
+// recordEvent stores the event a line matched, and counts the pattern's hit when the event is new.
+func (h *Handler) recordEvent(ctx context.Context, entry *LogRequest, msg, subtype string, m *MatchResult) error {
 	// An operator can add a pattern with a subtype of their own; recording it
 	// verbatim is more useful than dropping the event for not being one of the
 	// four the built-in patterns produce.
@@ -190,31 +174,35 @@ func (h *Handler) recordEvent(ctx context.Context, entry *LogRequest, msg, subty
 		if subtype == "" {
 			klog.V(1).Infof("LogParser: pattern %d matched with no event subtype, workload=%s",
 				m.PatternID, entry.WorkloadUID)
-			return
+			return nil
 		}
 		eventType = subtype
 	}
 
-	ts := extractTimestamp(m.Groups)
-	if ts.IsZero() {
-		ts = floatToTime(entry.Timestamp)
+	ts, known := lineTimeKnown(m.Groups, entry.Timestamp, time.Now())
+	at := ts
+	if !known {
+		at = time.Time{}
 	}
-
 	ev := &performance.Event{
 		WorkloadID:  entry.WorkloadUID,
 		NodeName:    entry.NodeName,
 		EventType:   eventType,
 		Details:     m.Groups,
-		Fingerprint: performance.EventFingerprint(entry.WorkloadUID, entry.NodeName, eventType, msg),
+		Fingerprint: performance.EventFingerprint(entry.WorkloadUID, entry.NodeName, eventType, msg, at),
 		CreatedAt:   ts,
 	}
-	if err := h.perfDB.InsertEvent(ctx, ev); err != nil {
-		klog.V(1).Infof("LogParser: failed to insert training event: %v", err)
-		return
+	inserted, err := h.perfDB.InsertEvent(ctx, ev)
+	if err != nil {
+		return err
+	}
+	if inserted {
+		h.registry.CountHit(m.PatternID)
 	}
 
 	klog.V(2).Infof("LogParser: recorded %s for workload=%s details=%v",
 		eventType, entry.WorkloadUID, m.Groups)
+	return nil
 }
 
 // groupsToPerformance converts named regex groups to a performance map.
@@ -246,24 +234,52 @@ func extractIteration(groups map[string]string) int {
 	return 0
 }
 
-// extractTimestamp tries to parse a timestamp from the regex named group "timestamp".
-// Supports: Unix epoch (int/float), ISO 8601, and common datetime formats.
-// Returns zero time if no parseable timestamp found.
-func extractTimestamp(groups map[string]string) time.Time {
+// lineTime is when a matched line was written, as lineTimeKnown tells it.
+func lineTime(groups map[string]string, sent float64, now time.Time) time.Time {
+	t, _ := lineTimeKnown(groups, sent, now)
+	return t
+}
+
+// lineTimeKnown is when a matched line was written: its "timestamp" group when that is an epoch or carries
+// a zone; otherwise the time telemetry-gateway sent with it, which fluent-bit took as it read the line;
+// otherwise the group read as UTC; otherwise now, which it tells apart as not known.
+func lineTimeKnown(groups map[string]string, sent float64, now time.Time) (time.Time, bool) {
+	t, zoned := extractTimestamp(groups, now)
+	switch {
+	case !t.IsZero() && zoned:
+		return t, true
+	case sent > 0:
+		return floatToTime(sent), true
+	case !t.IsZero():
+		return t, true
+	default:
+		return now, false
+	}
+}
+
+// extractTimestamp tries to parse a timestamp from the regex named group "timestamp": a Unix epoch
+// (int/float), RFC 3339, or a common datetime layout, which carries no zone and is read as UTC. A layout
+// without a year takes the year that puts the time no more than a day after now, so a line of December 31
+// read on January 1 stays in December. It tells whether the time is absolute (an epoch or a zone), and
+// returns the zero time when there is no parseable timestamp.
+func extractTimestamp(groups map[string]string, now time.Time) (time.Time, bool) {
 	v, ok := groups["timestamp"]
 	if !ok || v == "" {
-		return time.Time{}
+		return time.Time{}, false
 	}
 
 	if f, err := strconv.ParseFloat(v, 64); err == nil && f > 1e9 {
 		sec := int64(f)
 		nsec := int64((f - float64(sec)) * 1e9)
-		return time.Unix(sec, nsec)
+		return time.Unix(sec, nsec), true
 	}
 
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t, true
+		}
+	}
 	for _, layout := range []string{
-		time.RFC3339Nano,
-		time.RFC3339,
 		"2006-01-02T15:04:05",
 		"2006-01-02 15:04:05.000000",
 		"2006-01-02 15:04:05.000",
@@ -273,13 +289,16 @@ func extractTimestamp(groups map[string]string) time.Time {
 	} {
 		if t, err := time.Parse(layout, v); err == nil {
 			if t.Year() == 0 {
-				t = t.AddDate(time.Now().Year(), 0, 0)
+				t = t.AddDate(now.Year(), 0, 0)
+				if t.After(now.Add(24 * time.Hour)) {
+					t = t.AddDate(-1, 0, 0)
+				}
 			}
-			return t
+			return t, false
 		}
 	}
 
-	return time.Time{}
+	return time.Time{}, false
 }
 
 func floatToTime(ts float64) time.Time {

@@ -29,6 +29,9 @@ type ServerConfig struct {
 	WriteTimeout time.Duration `yaml:"write_timeout"`
 	// MaxBodyBytes bounds the body of an ingest request.
 	MaxBodyBytes int64 `yaml:"max_body_bytes"`
+	// MaxConcurrentIngest bounds the ingest requests handled at once, each holding its body and its
+	// decoded form; one more is answered 503.
+	MaxConcurrentIngest int `yaml:"max_concurrent_ingest"`
 }
 
 type DatabaseConfig struct {
@@ -57,13 +60,15 @@ type WandBConfig struct {
 
 // InferenceConfig enables the scrape of the serving metrics of inference workloads, found every
 // SyncInterval: the running pods of the workloads that carry the primus-safe.inference.* annotations,
-// and, with IntentTargets, those of the inference workloads in Robust's workload_intent.
+// and, with IntentTargets, those of the inference workloads in Robust's workload_intent. The rows it
+// stores are deleted once older than Retention; 0 keeps them.
 type InferenceConfig struct {
 	Enabled        bool          `yaml:"enabled"`
 	ScrapeInterval time.Duration `yaml:"scrape_interval"`
 	ScrapeTimeout  time.Duration `yaml:"scrape_timeout"`
 	SyncInterval   time.Duration `yaml:"sync_interval"`
 	IntentTargets  bool          `yaml:"intent_targets"`
+	Retention      time.Duration `yaml:"retention"`
 }
 
 // DSN quotes every value, so a password with a space, a quote or a backslash, as PGO may generate,
@@ -87,10 +92,11 @@ func dsnValue(v string) string {
 func DefaultConfig() *Config {
 	return &Config{
 		Server: ServerConfig{
-			Port:         8085,
-			ReadTimeout:  30 * time.Second,
-			WriteTimeout: 30 * time.Second,
-			MaxBodyBytes: 8 << 20,
+			Port:                8085,
+			ReadTimeout:         30 * time.Second,
+			WriteTimeout:        30 * time.Second,
+			MaxBodyBytes:        8 << 20,
+			MaxConcurrentIngest: 4,
 		},
 		Database: DatabaseConfig{
 			Port:         5432,
@@ -106,6 +112,7 @@ func DefaultConfig() *Config {
 			ScrapeTimeout:  10 * time.Second,
 			SyncInterval:   30 * time.Second,
 			IntentTargets:  true,
+			Retention:      7 * 24 * time.Hour,
 		},
 	}
 }
@@ -123,5 +130,38 @@ func LoadConfig(path string) (*Config, error) {
 	if cfg.Database.Host == "" || cfg.Database.User == "" || cfg.Database.DBName == "" {
 		return nil, fmt.Errorf("database.host, database.user and database.dbname are required")
 	}
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
 	return cfg, nil
+}
+
+// validate refuses the values the workers cannot run with: a ticker panics on an interval that is not
+// positive, and a scrape timeout of 0 fails every scrape at once.
+func (c *Config) validate() error {
+	positive := []struct {
+		name string
+		on   bool
+		d    time.Duration
+	}{
+		{"log_parser.reload_interval", c.LogParser.Enabled, c.LogParser.ReloadInterval},
+		{"inference.scrape_interval", c.Inference.Enabled, c.Inference.ScrapeInterval},
+		{"inference.scrape_timeout", c.Inference.Enabled, c.Inference.ScrapeTimeout},
+		{"inference.sync_interval", c.Inference.Enabled, c.Inference.SyncInterval},
+	}
+	for _, p := range positive {
+		if p.on && p.d <= 0 {
+			return fmt.Errorf("%s must be positive, not %s", p.name, p.d)
+		}
+	}
+	if c.Inference.Retention < 0 {
+		return fmt.Errorf("inference.retention must not be negative, not %s", c.Inference.Retention)
+	}
+	if c.Server.MaxBodyBytes <= 0 {
+		return fmt.Errorf("server.max_body_bytes must be positive, not %d", c.Server.MaxBodyBytes)
+	}
+	if c.Server.MaxConcurrentIngest <= 0 {
+		return fmt.Errorf("server.max_concurrent_ingest must be positive, not %d", c.Server.MaxConcurrentIngest)
+	}
+	return nil
 }

@@ -3,6 +3,9 @@
 # See LICENSE for license information.
 #
 
+# Keep at 1. Nothing elects a leader: every replica would sync the same inference targets, scrape them,
+# store a row per scrape and serve the inference_* series, so the rows and the alerts would come in pairs.
+# The Deployment is replaced with strategy Recreate for the same reason.
 replicaCount: 1
 
 global:
@@ -48,15 +51,22 @@ config:
   # also takes the inference workloads Robust's intent analysis records in workload_intent, as long as it
   # does; turn it off when nothing writes that table. The metrics are stored in training_performance, one
   # row per replica and second (serial 1 to n by pod), and served on /metrics as inference_* series. At most
-  # 8 targets are scraped at once, and an answer over 8 MiB, or not 2xx, is not stored.
+  # 8 targets are scraped at once; an answer over 8 MiB, not 2xx, or with more than 1000 mapped metric
+  # names or 20000 mapped lines is not stored, and a redirect is not followed. The stored rows are deleted
+  # once older than retention ("0" keeps them); the /metrics series keep the full resolution in
+  # VictoriaMetrics.
   inference:
     enabled: true
     scrapeInterval: 30s
     scrapeTimeout: 10s
     syncInterval: 30s
     intentTargets: true
+    retention: 168h
   # The largest ingest request body; a larger one is answered 413.
   maxBodyBytes: 8388608
+  # The ingest requests handled at once; one more is answered 503. Each holds its body and its decoded
+  # form, so this times maxBodyBytes, several times over, has to fit in the memory limit.
+  maxConcurrentIngest: 4
 
 # The robust database on the dataplane Postgres: the PGO cluster dataplane-db in primus-safe-dataplane.
 database:

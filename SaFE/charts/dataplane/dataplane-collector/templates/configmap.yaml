@@ -9,6 +9,7 @@ data:
     server:
       port: {{ .Values.service.port }}
       max_body_bytes: {{ .Values.config.maxBodyBytes | int64 }}
+      max_concurrent_ingest: {{ .Values.config.maxConcurrentIngest | int }}
     log_parser:
       enabled: {{ .Values.config.logParser.enabled }}
       reload_interval: {{ .Values.config.logParser.reloadInterval | quote }}
@@ -20,6 +21,7 @@ data:
       scrape_timeout: {{ .Values.config.inference.scrapeTimeout | quote }}
       sync_interval: {{ .Values.config.inference.syncInterval | quote }}
       intent_targets: {{ .Values.config.inference.intentTargets }}
+      retention: {{ .Values.config.inference.retention | quote }}
     database:
       host: {{ .Values.database.host | quote }}
       port: {{ .Values.database.port | default 5432 }}

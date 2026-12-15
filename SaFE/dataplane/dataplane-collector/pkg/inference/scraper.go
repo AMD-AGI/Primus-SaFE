@@ -54,7 +54,8 @@ var DefaultPorts = map[Framework]int{
 }
 
 // Target represents an inference service to scrape. Serial tells the replicas of a workload apart in
-// its training_performance rows, 1 to n by instance; 0 is taken as 1.
+// its training_performance rows, 1 to n by instance; 0 is taken as 1. PodIP is the pod's address, which,
+// with the names under the workload's namespace, is all a discovery may be read from.
 type Target struct {
 	WorkloadUID string
 	InstanceID  string
@@ -64,19 +65,37 @@ type Target struct {
 	MetricNames map[string]string
 	Discovery   []DiscoveryCollection
 	Labels      map[string]string
+	PodIP       string
 }
 
 // The largest answers read from a target: any workload owner makes a pod a target with
 // FrameworkAnnotation, and the pod decides what it answers, so the collector, which runs every
-// workload's scrape and the ingest, reads no more than these.
+// workload's scrape and the ingest, reads no more than these. The parse takes tens of times the bytes
+// of a line, so only the lines of the mapped metrics are parsed, and of those at most maxScrapeNames
+// metric names and maxScrapeLines lines.
 const (
 	maxScrapeBytes    = 8 << 20
 	maxDiscoveryBytes = 1 << 20
+	maxScrapeNames    = 1000
+	maxScrapeLines    = 20000
 )
 
 // scrapeConcurrency bounds the targets scraped at once, so a few that do not answer do not hold the
 // others past the interval.
 const scrapeConcurrency = 8
+
+// queryTimeout bounds the target sync's queries and the retention's deletes.
+const queryTimeout = 15 * time.Second
+
+// The retention deletes the expired rows every pruneInterval, pruneBatch at a time.
+const (
+	pruneInterval = time.Hour
+	pruneBatch    = 10000
+)
+
+// lastScrapeMetric is the time of a target's last answer read, which a target that stops answering
+// keeps, so that its staleness shows.
+const lastScrapeMetric = "inference_last_scrape_timestamp_seconds"
 
 // readLimited reads r whole when it holds at most limit bytes, and fails otherwise.
 func readLimited(r io.Reader, limit int64) ([]byte, error) {
@@ -90,11 +109,17 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 	return body, nil
 }
 
-// MetricMapping defines how to transform a source metric to a unified name.
+// MetricMapping defines how a source metric becomes a unified one: the families with SourcePrefix, their
+// samples (one per label set: per model, per GPU) added up, or the largest taken with Max, then scaled by
+// Transform. A histogram or summary gives its mean over the interval since the last answer; a counter with
+// Per gives its increase over the increase of the counter Per names (Triton's cumulative durations over
+// its requests).
 type MetricMapping struct {
 	SourcePrefix string
 	UnifiedName  string
 	Transform    string // "divide_by_100", "microseconds_to_seconds", etc.
+	Max          bool
+	Per          string
 }
 
 // Scraper periodically scrapes inference service endpoints.
@@ -108,10 +133,21 @@ type Scraper struct {
 	mu      sync.RWMutex
 	targets map[string]*Target
 
+	// stateMu guards cumulative: by target, the sums and counts of its last answer that an interval's
+	// mean is taken against.
+	stateMu    sync.Mutex
+	cumulative map[string]map[string]cumulativePair
+
 	// IntentTargets also takes the inference workloads of workload_intent, which Robust's intent analysis
 	// writes, while they carry no inference annotations.
 	IntentTargets bool
+	// Retention is the age past which RunRetention deletes the stored rows.
+	Retention time.Duration
 }
+
+// cumulativePair is a cumulative sum and count: a histogram's or summary's, or a counter and the counter
+// it is divided by.
+type cumulativePair struct{ sum, count float64 }
 
 var exportedMetrics = struct {
 	sync.RWMutex
@@ -125,34 +161,21 @@ type exportedSample struct {
 	value  float64
 }
 
-// NewScraper creates an inference metrics scraper.
+// NewScraper creates an inference metrics scraper. Its client does not follow redirects: a target answers
+// for itself, and a 3xx is not 2xx.
 func NewScraper(db *sql.DB, perfDB *performance.DB, scrapeInterval, scrapeTimeout time.Duration) *Scraper {
 	return &Scraper{
 		db:             db,
 		perfDB:         perfDB,
 		scrapeInterval: scrapeInterval,
 		scrapeTimeout:  scrapeTimeout,
-		httpClient:     &http.Client{Timeout: scrapeTimeout},
-		targets:        make(map[string]*Target),
-	}
-}
-
-// RegisterTarget adds or updates an inference service target.
-func (s *Scraper) RegisterTarget(t *Target) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.targets[targetKey(t)] = t
-	klog.Infof("Inference: registered target workload=%s framework=%s url=%s", t.WorkloadUID, t.Framework, t.MetricsURL)
-}
-
-// RemoveTarget removes a target when its workload ends.
-func (s *Scraper) RemoveTarget(workloadUID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for key, target := range s.targets {
-		if target.WorkloadUID == workloadUID {
-			delete(s.targets, key)
-		}
+		httpClient: &http.Client{
+			Timeout: scrapeTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		targets: make(map[string]*Target),
 	}
 }
 
@@ -174,6 +197,51 @@ func (s *Scraper) Start(ctx context.Context) {
 	}
 }
 
+// RunRetention deletes the stored rows older than Retention now and every pruneInterval until ctx ends.
+func (s *Scraper) RunRetention(ctx context.Context) {
+	ticker := time.NewTicker(pruneInterval)
+	defer ticker.Stop()
+	for {
+		if n, err := s.pruneRows(ctx); err != nil {
+			klog.V(1).Infof("Inference: retention delete failed after %d rows: %v", n, err)
+		} else if n > 0 {
+			klog.Infof("Inference: deleted %d rows older than %s", n, s.Retention)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// pruneRows deletes the inference rows created before now less Retention, pruneBatch at a time, and
+// returns how many it deleted.
+func (s *Scraper) pruneRows(ctx context.Context) (int64, error) {
+	cutoff := time.Now().Add(-s.Retention)
+	var total int64
+	for {
+		deleteCtx, cancel := context.WithTimeout(ctx, queryTimeout)
+		res, err := s.db.ExecContext(deleteCtx, `
+			DELETE FROM training_performance WHERE id IN (
+				SELECT id FROM training_performance
+				WHERE data_source = 'inference' AND created_at < $1
+				LIMIT $2)`, cutoff, pruneBatch)
+		cancel()
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < pruneBatch {
+			return total, nil
+		}
+	}
+}
+
 // The annotations that make a workload an inference target, on the object SaFE dispatches, which the
 // pods' workload_instances rows carry, or on the pod of a workload without owner: the serving framework
 // (vllm, sglang, tgi, triton, trtllm, infera) and the metrics port, the framework's default when absent.
@@ -191,8 +259,11 @@ type targetRow struct {
 
 // SyncTargetsFromDB reconciles the targets: the running pods of the workloads that carry the inference
 // annotations, and, when IntentTargets is set, those of the inference workloads in workload_intent that
-// carry none. A failed query keeps the targets as they are.
+// carry none (a pod already annotated is taken once). A failed query keeps the targets as they are. A
+// framework without metric mappings, unless its plan names the metrics, gives no target.
 func (s *Scraper) SyncTargetsFromDB(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
 	rows, err := s.annotatedTargets(ctx)
 	if err != nil {
 		klog.V(1).Infof("Inference: annotated target query failed: %v", err)
@@ -206,62 +277,130 @@ func (s *Scraper) SyncTargetsFromDB(ctx context.Context) {
 		}
 		annotated := make(map[string]bool, len(rows))
 		for _, r := range rows {
-			annotated[r.workloadUID] = true
+			annotated[r.instanceID] = true
 		}
 		for _, r := range fromIntent {
-			if !annotated[r.workloadUID] {
+			if !annotated[r.instanceID] {
 				rows = append(rows, r)
 			}
 		}
 	}
 
+	var plans []frameworkPlan
 	next := make(map[string]*Target)
 	for _, r := range rows {
-		workloadUID, workloadName, namespace := r.workloadUID, r.workloadName, r.namespace
-		instanceID, instanceIP, instanceName, instanceCommand := r.instanceID, r.instanceIP, r.instanceName, r.instanceCommand
 		intent := r.intent
 		framework := Framework(strings.ToLower(intent.Inference.ServingFramework))
-		s.syncLogPatterns(ctx, framework, intent.Collection)
-		collections := metricCollections(&intent, framework)
-		for index, collection := range collections {
-			host := collection.Host
-			if host == "" {
-				host = instanceIP
-			}
-			if host == "" || collection.Port <= 0 {
+		if intent.Collection != nil {
+			plans = append(plans, frameworkPlan{framework, intent.Collection})
+		}
+		for index, collection := range metricCollections(&intent, framework) {
+			if len(getMappings(framework)) == 0 && len(collection.Names) == 0 {
+				klog.V(1).Infof("Inference: workload %s serves with %q, which has no metric mappings; not scraped",
+					r.workloadUID, framework)
 				continue
-			}
-			scheme := collection.Scheme
-			if scheme == "" {
-				scheme = "http"
 			}
 			path := collection.Path
 			if path == "" {
 				path = "/metrics"
 			}
+			metricsURL, err := collectionURL(collection.Scheme, collection.Host, collection.Port, path, r.instanceIP, r.namespace)
+			if err != nil {
+				klog.V(1).Infof("Inference: workload %s, pod %s: %v; not scraped", r.workloadUID, r.instanceName, err)
+				continue
+			}
 			target := &Target{
-				WorkloadUID: workloadUID,
-				InstanceID:  instanceID + ":" + strconv.Itoa(index),
+				WorkloadUID: r.workloadUID,
+				InstanceID:  r.instanceID + ":" + strconv.Itoa(index),
 				Framework:   framework,
-				MetricsURL:  fmt.Sprintf("%s://%s%s", scheme, net.JoinHostPort(host, strconv.Itoa(collection.Port)), path),
+				MetricsURL:  metricsURL,
 				MetricNames: collection.Names,
+				PodIP:       r.instanceIP,
 				Labels: map[string]string{
-					"workload_name": workloadName,
-					"namespace":     namespace,
-					"instance_name": instanceName,
-					"role":          servingRole(instanceCommand),
+					"workload_name": r.workloadName,
+					"namespace":     r.namespace,
+					"instance_name": r.instanceName,
+					"role":          servingRole(r.instanceCommand),
 				},
 			}
 			target.Discovery = plannedDiscovery(&intent, framework)
 			next[targetKey(target)] = target
 		}
 	}
+	s.syncLogPatterns(ctx, plans)
 	assignSerials(next)
 	s.mu.Lock()
 	s.targets = next
 	s.mu.Unlock()
+	s.pruneCumulative(next)
 	pruneExportedMetrics(next)
 	klog.V(2).Infof("Inference: reconciled %d scrape targets", len(next))
+}
+
+// collectionURL is where a collection is read. An intent's plan is derived from what the workload's owner
+// controls (its command line, its files), so the host is the pod's IP unless the plan names the pod's IP
+// or a name under the workload's namespace, which the owner reaches anyway; the scheme is http or https,
+// and the path starts at the root.
+func collectionURL(scheme, host string, port int, path, podIP, namespace string) (string, error) {
+	if scheme == "" {
+		scheme = "http"
+	}
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("scheme %q is not http or https", scheme)
+	}
+	if host == "" {
+		host = podIP
+	} else if host = strings.ToLower(strings.TrimSuffix(host, ".")); !allowedHost(host, podIP, namespace) {
+		return "", fmt.Errorf("host %q is neither the pod's address nor a name in namespace %q", host, namespace)
+	}
+	if host == "" || port <= 0 || port > 65535 {
+		return "", fmt.Errorf("host or port missing")
+	}
+	if !strings.HasPrefix(path, "/") {
+		return "", fmt.Errorf("path %q does not start with /", path)
+	}
+	u := url.URL{Scheme: scheme, Host: net.JoinHostPort(host, strconv.Itoa(port))}
+	ref, err := url.Parse(path)
+	if err != nil || ref.Scheme != "" || ref.Host != "" {
+		return "", fmt.Errorf("path %q is not a path", path)
+	}
+	u.Path, u.RawQuery = ref.Path, ref.RawQuery
+	return u.String(), nil
+}
+
+// allowedHost tells whether a host a plan names, in lowercase and without a trailing dot, is the pod's
+// address or a DNS name under the namespace's .svc domain.
+func allowedHost(host, podIP, namespace string) bool {
+	if podIP != "" && host == podIP {
+		return true
+	}
+	if namespace == "" {
+		return false
+	}
+	for _, suffix := range []string{".svc", ".svc.cluster.local"} {
+		if name, ok := strings.CutSuffix(host, "."+namespace+suffix); ok && dnsName(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// dnsName tells whether s is one or more DNS labels: lowercase letters, digits and inner hyphens.
+func dnsName(s string) bool {
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(s, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // annotatedTargets returns the running pods of the root workloads whose objects carry FrameworkAnnotation.
@@ -298,12 +437,16 @@ func (s *Scraper) annotatedTargets(ctx context.Context) ([]targetRow, error) {
 	return out, rows.Err()
 }
 
-// intentTargets returns the running pods of the inference workloads Robust's intent analysis found,
-// confirmed or still analyzing.
+// intentTargets returns the running pods of the root inference workloads Robust's intent analysis found,
+// confirmed or still analyzing; it records the intent of root workloads only. Of the result it reads the
+// category, the serving detail and the collection plan.
 func (s *Scraper) intentTargets(ctx context.Context) ([]targetRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT w.uid, COALESCE(w.name, ''), COALESCE(w.namespace, ''),
-		       wi.instance_id, COALESCE(wi.ip, ''), intent.result,
+		       wi.instance_id, COALESCE(wi.ip, ''),
+		       jsonb_build_object('category', intent.result->'category',
+		                          'inference', intent.result->'inference',
+		                          'collection', intent.result->'collection'),
 		       COALESCE(wi.name, ''), COALESCE(wi.command, '')
 		FROM workload w
 		JOIN workload_intent intent ON intent.workload_id = w.uid
@@ -311,9 +454,11 @@ func (s *Scraper) intentTargets(ctx context.Context) ([]targetRow, error) {
 		JOIN workload_instances wi
 		  ON wi.infra_type = ref.infra_type AND wi.instance_id = ref.instance_id
 		WHERE w.deleted_at IS NULL
+		  AND w.uid = COALESCE(NULLIF(w.root_uid, ''), w.uid)
 		  AND wi.state = 'RUNNING'
 		  AND intent.status IN ('confirmed', 'analyzing')
-		  AND intent.result IS NOT NULL`)
+		  AND intent.result->>'category' IN ($1, $2)
+		  AND jsonb_typeof(intent.result->'inference') = 'object'`, string(CategoryInference), string(CategoryServing))
 	if err != nil {
 		return nil, err
 	}
@@ -327,9 +472,6 @@ func (s *Scraper) intentTargets(ctx context.Context) ([]targetRow, error) {
 			return nil, err
 		}
 		if err := json.Unmarshal(raw, &r.intent); err != nil || r.intent.Inference == nil {
-			continue
-		}
-		if r.intent.Category != CategoryInference && r.intent.Category != CategoryServing {
 			continue
 		}
 		out = append(out, r)
@@ -379,11 +521,14 @@ func (s *Scraper) scrapeAll(ctx context.Context) {
 	wg.Wait()
 }
 
+// scrapeTarget reads a target, serves what it read on /metrics whether or not the database takes it, and
+// stores it.
 func (s *Scraper) scrapeTarget(ctx context.Context, t *Target) {
 	scrapeCtx, cancel := context.WithTimeout(ctx, s.scrapeTimeout)
 	defer cancel()
 
 	transformed := map[string]any{}
+	scraped := false
 	req, err := http.NewRequestWithContext(scrapeCtx, "GET", t.MetricsURL, nil)
 	if err != nil {
 		klog.V(2).Infof("Inference: scrape request for %s: %v", t.WorkloadUID, err)
@@ -396,11 +541,14 @@ func (s *Scraper) scrapeTarget(ctx context.Context, t *Target) {
 			defer resp.Body.Close()
 			if err := s.readMetrics(resp, t, transformed); err != nil {
 				klog.V(2).Infof("Inference: scrape of %s (%s): %v", t.WorkloadUID, t.MetricsURL, err)
+			} else {
+				scraped = true
 			}
 		}
 	}
 
 	s.applyDiscovery(scrapeCtx, t, transformed)
+	exportMetrics(t, transformed, scraped)
 	if len(transformed) == 0 {
 		return
 	}
@@ -423,14 +571,13 @@ func (s *Scraper) scrapeTarget(ctx context.Context, t *Target) {
 	if err := s.perfDB.Upsert(ctx, rec); err != nil {
 		klog.V(1).Infof("Inference: upsert failed for %s: %v", t.WorkloadUID, err)
 	} else {
-		exportMetrics(t, transformed)
 		klog.V(2).Infof("Inference: stored %d metrics for workload=%s", len(transformed), t.WorkloadUID)
 	}
 }
 
 // readMetrics puts the unified metrics of a target's answer into transformed: an answer of status
-// 2xx, of at most maxScrapeBytes; a value that is not finite (NaN, ±Inf), which JSON cannot hold,
-// is left out alone.
+// 2xx, of at most maxScrapeBytes, of which only the mapped metrics are parsed; a value that is not finite
+// (NaN, ±Inf), which JSON cannot hold, is left out alone.
 func (s *Scraper) readMetrics(resp *http.Response, t *Target, transformed map[string]any) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("status %d", resp.StatusCode)
@@ -439,17 +586,50 @@ func (s *Scraper) readMetrics(resp *http.Response, t *Target, transformed map[st
 	if err != nil {
 		return err
 	}
-	families, err := parsePrometheusMetrics(bytes.NewReader(body))
+	mappings := targetMappings(t.Framework, t.MetricNames)
+	selected, err := selectMappedLines(body, mappings)
+	if err != nil {
+		return err
+	}
+	families, err := parsePrometheusMetrics(bytes.NewReader(selected))
 	if err != nil {
 		return fmt.Errorf("parse: %w", err)
 	}
-	for name, value := range transformMetricsWithNames(families, t.Framework, t.MetricNames) {
+	key := targetKey(t)
+	values, next := transformFamilies(families, mappings, s.previousCumulative(key))
+	s.rememberCumulative(key, next)
+	for name, value := range values {
 		if f, ok := value.(float64); ok && (math.IsNaN(f) || math.IsInf(f, 0)) {
 			continue
 		}
 		transformed[name] = value
 	}
 	return nil
+}
+
+func (s *Scraper) previousCumulative(key string) map[string]cumulativePair {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.cumulative[key]
+}
+
+func (s *Scraper) rememberCumulative(key string, next map[string]cumulativePair) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.cumulative == nil {
+		s.cumulative = make(map[string]map[string]cumulativePair)
+	}
+	s.cumulative[key] = next
+}
+
+func (s *Scraper) pruneCumulative(active map[string]*Target) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	for key := range s.cumulative {
+		if _, ok := active[key]; !ok {
+			delete(s.cumulative, key)
+		}
+	}
 }
 
 func (s *Scraper) applyDiscovery(ctx context.Context, t *Target, transformed map[string]any) {
@@ -484,21 +664,23 @@ func (s *Scraper) applyDiscovery(ctx context.Context, t *Target, transformed map
 	}
 }
 
+// fetchDiscovery reads a discovery, from the hosts collectionURL allows.
 func (s *Scraper) fetchDiscovery(ctx context.Context, t *Target, discovery DiscoveryCollection) ([]byte, error) {
-	host := discoveryHost(t, discovery)
-	if host == "" || discovery.Port <= 0 {
-		return nil, fmt.Errorf("discovery host or port missing")
-	}
-	scheme := discovery.Scheme
-	if scheme == "" {
-		scheme = "http"
-	}
 	path := discovery.Path
 	if path == "" {
 		path = "/v1/workers"
 	}
-	url := fmt.Sprintf("%s://%s%s", scheme, net.JoinHostPort(host, strconv.Itoa(discovery.Port)), path)
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	podIP := t.PodIP
+	if podIP == "" {
+		if parsed, err := url.Parse(t.MetricsURL); err == nil {
+			podIP = parsed.Hostname()
+		}
+	}
+	discoveryURL, err := collectionURL(discovery.Scheme, discoveryHost(t, discovery), discovery.Port, path, podIP, t.Labels["namespace"])
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", discoveryURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -576,28 +758,32 @@ func metricCollections(intent *IntentResult, framework Framework) []MetricCollec
 	return []MetricCollection{{Scheme: "http", Port: port, Path: "/metrics"}}
 }
 
-func (s *Scraper) syncLogPatterns(ctx context.Context, framework Framework, plan *CollectionPlan) {
-	if plan == nil {
-		return
-	}
-	for _, collection := range plan.Logs {
-		for _, pattern := range collection.Patterns {
-			if pattern.Name == "" || pattern.Match == "" {
-				continue
-			}
-			subtype := "inference_" + strings.ReplaceAll(strings.ToLower(pattern.Name), "-", "_")
-			if _, err := s.db.ExecContext(ctx, `
-				INSERT INTO training_log_pattern
-					(name, pattern, pattern_type, event_subtype, framework, priority, confidence, source)
-				VALUES ($1, $2, 'training_event', $3, $4, 15, 0.95, 'inference-intent')
-				ON CONFLICT (pattern_type, pattern) DO UPDATE SET
-					name = EXCLUDED.name,
-					event_subtype = EXCLUDED.event_subtype,
-					framework = EXCLUDED.framework,
-					enabled = TRUE,
-					updated_at = NOW()`,
-				pattern.Name, pattern.Match, subtype, string(framework)); err != nil {
-				klog.V(1).Infof("Inference: sync log pattern %s failed: %v", pattern.Name, err)
+// frameworkPlan is the collection plan of an intent and the framework it serves with.
+type frameworkPlan struct {
+	framework Framework
+	plan      *CollectionPlan
+}
+
+// syncLogPatterns adds the log patterns of the sync's plans, each once. One already in the table is left
+// as it is: an operator may have disabled it, and its updated_at stays.
+func (s *Scraper) syncLogPatterns(ctx context.Context, plans []frameworkPlan) {
+	seen := map[string]bool{}
+	for _, p := range plans {
+		for _, collection := range p.plan.Logs {
+			for _, pattern := range collection.Patterns {
+				if pattern.Name == "" || pattern.Match == "" || seen[pattern.Match] {
+					continue
+				}
+				seen[pattern.Match] = true
+				subtype := "inference_" + strings.ReplaceAll(strings.ToLower(pattern.Name), "-", "_")
+				if _, err := s.db.ExecContext(ctx, `
+					INSERT INTO training_log_pattern
+						(name, pattern, pattern_type, event_subtype, framework, priority, confidence, source)
+					VALUES ($1, $2, 'training_event', $3, $4, 15, 0.95, 'inference-intent')
+					ON CONFLICT (pattern_type, pattern) DO NOTHING`,
+					pattern.Name, pattern.Match, subtype, string(p.framework)); err != nil {
+					klog.V(1).Infof("Inference: sync log pattern %s failed: %v", pattern.Name, err)
+				}
 			}
 		}
 	}
@@ -608,69 +794,226 @@ func parsePrometheusMetrics(r io.Reader) (map[string]*dto.MetricFamily, error) {
 	return parser.TextToMetricFamilies(r)
 }
 
-// transformMetrics applies framework-specific metric name mapping.
-func transformMetrics(families map[string]*dto.MetricFamily, fw Framework) map[string]any {
-	return transformMetricsWithNames(families, fw, nil)
-}
-
-func transformMetricsWithNames(families map[string]*dto.MetricFamily, fw Framework, names map[string]string) map[string]any {
+// targetMappings are a target's mappings: the names its plan gives first, then its framework's.
+func targetMappings(fw Framework, names map[string]string) []MetricMapping {
 	mappings := getMappings(fw)
 	for source, unified := range names {
 		mappings = append([]MetricMapping{{SourcePrefix: source, UnifiedName: unified}}, mappings...)
 	}
-	result := make(map[string]any)
-
-	for sourceName, family := range families {
-		unifiedName, transform := findMapping(sourceName, mappings)
-		if unifiedName == "" {
-			continue
-		}
-
-		for _, m := range family.GetMetric() {
-			var value float64
-			switch family.GetType() {
-			case dto.MetricType_GAUGE:
-				value = m.GetGauge().GetValue()
-			case dto.MetricType_COUNTER:
-				value = m.GetCounter().GetValue()
-			case dto.MetricType_HISTOGRAM:
-				histogram := m.GetHistogram()
-				if histogram.GetSampleCount() == 0 {
-					continue
-				}
-				value = histogram.GetSampleSum() / float64(histogram.GetSampleCount())
-			case dto.MetricType_SUMMARY:
-				summary := m.GetSummary()
-				if summary.GetSampleCount() == 0 {
-					continue
-				}
-				value = summary.GetSampleSum() / float64(summary.GetSampleCount())
-			default:
-				continue
-			}
-
-			// Apply transformation
-			switch transform {
-			case "divide_by_100":
-				value /= 100.0
-			case "divide_by_1000":
-				value /= 1000.0
-			case "microseconds_to_seconds":
-				value /= 1_000_000.0
-			case "milliseconds_to_seconds":
-				value /= 1000.0
-			}
-
-			result[unifiedName] = value
-		}
-	}
-	return result
+	return mappings
 }
 
-func exportMetrics(target *Target, values map[string]any) {
+// selectMappedLines keeps the lines of an answer the mappings read: the samples of the metrics whose name
+// has a mapped prefix (or is a counter a mapping divides by), with their # TYPE and # HELP lines. It fails
+// past maxScrapeNames names or maxScrapeLines lines.
+func selectMappedLines(body []byte, mappings []MetricMapping) ([]byte, error) {
+	var out bytes.Buffer
+	names := map[string]struct{}{}
+	lines := 0
+	for len(body) > 0 {
+		line := body
+		if i := bytes.IndexByte(body, '\n'); i >= 0 {
+			line, body = body[:i], body[i+1:]
+		} else {
+			body = nil
+		}
+		name := metricNameOf(line)
+		if name == "" || !selected(name, mappings) {
+			continue
+		}
+		if _, ok := names[name]; !ok {
+			if len(names) == maxScrapeNames {
+				return nil, fmt.Errorf("more than %d mapped metric names", maxScrapeNames)
+			}
+			names[name] = struct{}{}
+		}
+		if lines++; lines > maxScrapeLines {
+			return nil, fmt.Errorf("more than %d mapped lines", maxScrapeLines)
+		}
+		out.Write(line)
+		out.WriteByte('\n')
+	}
+	return out.Bytes(), nil
+}
+
+// metricNameOf is the metric a line of the text format is about: a sample's name, or the name a # TYPE or
+// # HELP line describes; other comments and blank lines have none.
+func metricNameOf(line []byte) string {
+	line = bytes.TrimLeft(line, " \t")
+	if len(line) == 0 {
+		return ""
+	}
+	if line[0] == '#' {
+		fields := strings.Fields(string(line[1:]))
+		if len(fields) >= 2 && (fields[0] == "TYPE" || fields[0] == "HELP") {
+			return fields[1]
+		}
+		return ""
+	}
+	if end := bytes.IndexAny(line, "{ \t"); end >= 0 {
+		line = line[:end]
+	}
+	return string(line)
+}
+
+func selected(name string, mappings []MetricMapping) bool {
+	for _, m := range mappings {
+		if strings.HasPrefix(name, m.SourcePrefix) || (m.Per != "" && strings.HasPrefix(name, m.Per)) {
+			return true
+		}
+	}
+	return false
+}
+
+// familyTotal is a family's samples taken together: the value of gauges and counters, added up or the
+// largest, or the sum and count of histograms and summaries, added up.
+type familyTotal struct {
+	value, sum, count float64
+	distribution      bool
+	samples           int
+}
+
+func addUp(family *dto.MetricFamily, largest bool) (familyTotal, bool) {
+	var t familyTotal
+	if family == nil {
+		return t, false
+	}
+	finite := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+	for _, m := range family.GetMetric() {
+		var v float64
+		switch family.GetType() {
+		case dto.MetricType_GAUGE:
+			v = m.GetGauge().GetValue()
+		case dto.MetricType_COUNTER:
+			v = m.GetCounter().GetValue()
+		case dto.MetricType_UNTYPED:
+			v = m.GetUntyped().GetValue()
+		case dto.MetricType_HISTOGRAM, dto.MetricType_SUMMARY:
+			sum, count := m.GetHistogram().GetSampleSum(), float64(m.GetHistogram().GetSampleCount())
+			if family.GetType() == dto.MetricType_SUMMARY {
+				sum, count = m.GetSummary().GetSampleSum(), float64(m.GetSummary().GetSampleCount())
+			}
+			if !finite(sum) {
+				continue
+			}
+			t.distribution = true
+			t.sum += sum
+			t.count += count
+			t.samples++
+			continue
+		default:
+			continue
+		}
+		if !finite(v) {
+			continue
+		}
+		if largest {
+			if t.samples == 0 || v > t.value {
+				t.value = v
+			}
+		} else {
+			t.value += v
+		}
+		t.samples++
+	}
+	return t, t.samples > 0
+}
+
+// intervalMean is the mean over the interval since the previous answer: the increase of the sum over that
+// of the count. On the first answer, or after a counter reset (a restart), it is the mean since the start;
+// with no increase of the count (nothing served) there is none.
+func intervalMean(prev cumulativePair, hadPrev bool, now cumulativePair) (float64, bool) {
+	if hadPrev && now.count >= prev.count && now.sum >= prev.sum {
+		if now.count == prev.count {
+			return 0, false
+		}
+		return (now.sum - prev.sum) / (now.count - prev.count), true
+	}
+	if now.count <= 0 {
+		return 0, false
+	}
+	return now.sum / now.count, true
+}
+
+// transformFamilies applies the mappings to an answer's families, the first mapping with a matching prefix
+// for each, in name order. It returns the unified values and the cumulative pairs the next answer's
+// interval means are taken against: this answer's, and the previous ones of the families it left out or
+// gave no usable value of.
+func transformFamilies(families map[string]*dto.MetricFamily, mappings []MetricMapping,
+	prev map[string]cumulativePair) (map[string]any, map[string]cumulativePair) {
+	names := make([]string, 0, len(families))
+	for name := range families {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	result := make(map[string]any)
+	next := make(map[string]cumulativePair, len(prev))
+	for name, pair := range prev {
+		next[name] = pair
+	}
+	for _, name := range names {
+		m := findMapping(name, mappings)
+		if m == nil {
+			continue
+		}
+		total, ok := addUp(families[name], m.Max)
+		if !ok {
+			continue
+		}
+		value := total.value
+		switch {
+		case total.distribution:
+			now := cumulativePair{total.sum, total.count}
+			next[name] = now
+			p, had := prev[name]
+			if value, ok = intervalMean(p, had, now); !ok {
+				continue
+			}
+		case m.Per != "":
+			per, ok := addUp(families[m.Per], false)
+			if !ok {
+				continue
+			}
+			now := cumulativePair{total.value, per.value}
+			next[name] = now
+			p, had := prev[name]
+			if value, ok = intervalMean(p, had, now); !ok {
+				continue
+			}
+		}
+
+		switch m.Transform {
+		case "divide_by_100":
+			value /= 100.0
+		case "divide_by_1000":
+			value /= 1000.0
+		case "microseconds_to_seconds":
+			value /= 1_000_000.0
+		case "milliseconds_to_seconds":
+			value /= 1000.0
+		}
+		result[m.UnifiedName] = value
+	}
+	return result, next
+}
+
+// exportMetrics replaces what /metrics serves of a target with values, and moves its last-scrape timestamp
+// when its metrics were read (scraped): a target that stops answering keeps only that timestamp, the time
+// it last answered.
+func exportMetrics(target *Target, values map[string]any, scraped bool) {
 	exportedMetrics.Lock()
 	defer exportedMetrics.Unlock()
 	key := targetKey(target)
+	for name, samples := range exportedMetrics.values {
+		if name == lastScrapeMetric {
+			continue
+		}
+		delete(samples, key)
+		if len(samples) == 0 {
+			delete(exportedMetrics.values, name)
+		}
+	}
 	for name, raw := range values {
 		value, ok := raw.(float64)
 		if ok {
@@ -680,11 +1023,13 @@ func exportMetrics(target *Target, values map[string]any) {
 			exportedMetrics.values[name][key] = exportedSample{target: target, value: value}
 		}
 	}
-	if exportedMetrics.values["inference_last_scrape_timestamp_seconds"] == nil {
-		exportedMetrics.values["inference_last_scrape_timestamp_seconds"] = make(map[string]exportedSample)
+	if !scraped {
+		return
 	}
-	exportedMetrics.values["inference_last_scrape_timestamp_seconds"][key] =
-		exportedSample{target: target, value: float64(time.Now().Unix())}
+	if exportedMetrics.values[lastScrapeMetric] == nil {
+		exportedMetrics.values[lastScrapeMetric] = make(map[string]exportedSample)
+	}
+	exportedMetrics.values[lastScrapeMetric][key] = exportedSample{target: target, value: float64(time.Now().Unix())}
 }
 
 func pruneExportedMetrics(active map[string]*Target) {
@@ -702,7 +1047,11 @@ func pruneExportedMetrics(active map[string]*Target) {
 	}
 }
 
-// MetricsHandler exposes normalized inference metrics in Prometheus text format.
+// labelEscaper escapes a label value as the text exposition format does.
+var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
+// MetricsHandler exposes normalized inference metrics in Prometheus text format: the *_total series as
+// counters (the sums of the targets' counters), the others as gauges.
 func MetricsHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -714,8 +1063,12 @@ func MetricsHandler() http.Handler {
 		}
 		sort.Strings(names)
 		for _, name := range names {
+			kind := "gauge"
+			if strings.HasSuffix(name, "_total") {
+				kind = "counter"
+			}
 			fmt.Fprintf(w, "# HELP %s Normalized inference metric collected from the serving workload.\n", name)
-			fmt.Fprintf(w, "# TYPE %s gauge\n", name)
+			fmt.Fprintf(w, "# TYPE %s %s\n", name, kind)
 			keys := make([]string, 0, len(exportedMetrics.values[name]))
 			for key := range exportedMetrics.values[name] {
 				keys = append(keys, key)
@@ -725,71 +1078,79 @@ func MetricsHandler() http.Handler {
 				sample := exportedMetrics.values[name][key]
 				target := sample.target
 				fmt.Fprintf(w,
-					"%s{workload_uid=%q,workload_name=%q,namespace=%q,framework=%q,instance=%q,instance_name=%q,role=%q} %g\n",
-					name, target.WorkloadUID, target.Labels["workload_name"],
-					target.Labels["namespace"], target.Framework, target.InstanceID,
-					target.Labels["instance_name"], target.Labels["role"], sample.value)
+					"%s{workload_uid=\"%s\",workload_name=\"%s\",namespace=\"%s\",framework=\"%s\",instance=\"%s\",instance_name=\"%s\",role=\"%s\"} %g\n",
+					name, labelEscaper.Replace(target.WorkloadUID), labelEscaper.Replace(target.Labels["workload_name"]),
+					labelEscaper.Replace(target.Labels["namespace"]), labelEscaper.Replace(string(target.Framework)),
+					labelEscaper.Replace(target.InstanceID), labelEscaper.Replace(target.Labels["instance_name"]),
+					labelEscaper.Replace(target.Labels["role"]), sample.value)
 			}
 		}
 	})
 }
 
-func findMapping(sourceName string, mappings []MetricMapping) (string, string) {
-	for _, m := range mappings {
-		if strings.HasPrefix(sourceName, m.SourcePrefix) {
-			return m.UnifiedName, m.Transform
+func findMapping(sourceName string, mappings []MetricMapping) *MetricMapping {
+	for i := range mappings {
+		if strings.HasPrefix(sourceName, mappings[i].SourcePrefix) {
+			return &mappings[i]
 		}
 	}
-	return "", ""
+	return nil
 }
 
+// getMappings is a framework's mappings. The KV cache usages are fractions of 1 (vLLM's
+// gpu_cache_usage_perc and kv_cache_usage_perc too, despite their names), the largest of the engines
+// taken; Triton's durations are
+// cumulative microseconds, divided by its successful requests over the interval.
 func getMappings(fw Framework) []MetricMapping {
 	switch fw {
 	case FrameworkVLLM:
 		return []MetricMapping{
-			{"vllm:time_to_first_token_seconds", "inference_time_to_first_token_seconds", ""},
-			{"vllm:time_per_output_token_seconds", "inference_time_per_output_token_seconds", ""},
-			{"vllm:generation_tokens_total", "inference_tokens_generated_total", ""},
-			{"vllm:prompt_tokens_total", "inference_prompt_tokens_total", ""},
-			{"vllm:e2e_request_latency_seconds", "inference_request_latency_seconds", ""},
-			{"vllm:num_requests_running", "inference_batch_size", ""},
-			{"vllm:num_requests_waiting", "inference_queue_depth", ""},
-			{"vllm:gpu_cache_usage_perc", "inference_kv_cache_utilization", "divide_by_100"},
+			{SourcePrefix: "vllm:time_to_first_token_seconds", UnifiedName: "inference_time_to_first_token_seconds"},
+			{SourcePrefix: "vllm:time_per_output_token_seconds", UnifiedName: "inference_time_per_output_token_seconds"},
+			{SourcePrefix: "vllm:generation_tokens_total", UnifiedName: "inference_tokens_generated_total"},
+			{SourcePrefix: "vllm:prompt_tokens_total", UnifiedName: "inference_prompt_tokens_total"},
+			{SourcePrefix: "vllm:e2e_request_latency_seconds", UnifiedName: "inference_request_latency_seconds"},
+			{SourcePrefix: "vllm:num_requests_running", UnifiedName: "inference_batch_size"},
+			{SourcePrefix: "vllm:num_requests_waiting", UnifiedName: "inference_queue_depth"},
+			{SourcePrefix: "vllm:gpu_cache_usage_perc", UnifiedName: "inference_kv_cache_utilization", Max: true},
+			{SourcePrefix: "vllm:kv_cache_usage_perc", UnifiedName: "inference_kv_cache_utilization", Max: true},
 		}
 	case FrameworkTGI:
 		return []MetricMapping{
-			{"tgi_request_duration_seconds", "inference_request_latency_seconds", ""},
-			{"tgi_request_count", "inference_requests_total", ""},
-			{"tgi_queue_size", "inference_queue_depth", ""},
-			{"tgi_batch_current_size", "inference_batch_size", ""},
-			{"tgi_request_generated_tokens_total", "inference_tokens_generated_total", ""},
-			{"tgi_time_per_token_seconds", "inference_time_per_output_token_seconds", ""},
+			{SourcePrefix: "tgi_request_duration_seconds", UnifiedName: "inference_request_latency_seconds"},
+			{SourcePrefix: "tgi_request_count", UnifiedName: "inference_requests_total"},
+			{SourcePrefix: "tgi_queue_size", UnifiedName: "inference_queue_depth"},
+			{SourcePrefix: "tgi_batch_current_size", UnifiedName: "inference_batch_size"},
+			{SourcePrefix: "tgi_request_generated_tokens_total", UnifiedName: "inference_tokens_generated_total"},
+			{SourcePrefix: "tgi_time_per_token_seconds", UnifiedName: "inference_time_per_output_token_seconds"},
 		}
 	case FrameworkTriton:
 		return []MetricMapping{
-			{"nv_inference_request_duration_us", "inference_request_latency_seconds", "microseconds_to_seconds"},
-			{"nv_inference_request_success", "inference_requests_success_total", ""},
-			{"nv_inference_request_failure", "inference_requests_failure_total", ""},
-			{"nv_inference_queue_duration_us", "inference_queue_latency_seconds", "microseconds_to_seconds"},
-			{"nv_inference_pending_request_count", "inference_queue_depth", ""},
-			{"nv_gpu_memory_used_bytes", "inference_gpu_memory_bytes", ""},
+			{SourcePrefix: "nv_inference_request_duration_us", UnifiedName: "inference_request_latency_seconds",
+				Transform: "microseconds_to_seconds", Per: "nv_inference_request_success"},
+			{SourcePrefix: "nv_inference_request_success", UnifiedName: "inference_requests_success_total"},
+			{SourcePrefix: "nv_inference_request_failure", UnifiedName: "inference_requests_failure_total"},
+			{SourcePrefix: "nv_inference_queue_duration_us", UnifiedName: "inference_queue_latency_seconds",
+				Transform: "microseconds_to_seconds", Per: "nv_inference_request_success"},
+			{SourcePrefix: "nv_inference_pending_request_count", UnifiedName: "inference_queue_depth"},
+			{SourcePrefix: "nv_gpu_memory_used_bytes", UnifiedName: "inference_gpu_memory_bytes"},
 		}
 	case FrameworkSGLang, FrameworkInfera:
 		return []MetricMapping{
-			{"sglang:num_running_reqs", "inference_batch_size", ""},
-			{"sglang:num_queue_reqs", "inference_queue_depth", ""},
-			{"sglang:token_usage", "inference_kv_cache_utilization", ""},
-			{"sglang:prompt_tokens_total", "inference_prompt_tokens_total", ""},
-			{"sglang:generation_tokens_total", "inference_tokens_generated_total", ""},
-			{"sglang:e2e_request_latency_seconds", "inference_request_latency_seconds", ""},
+			{SourcePrefix: "sglang:num_running_reqs", UnifiedName: "inference_batch_size"},
+			{SourcePrefix: "sglang:num_queue_reqs", UnifiedName: "inference_queue_depth"},
+			{SourcePrefix: "sglang:token_usage", UnifiedName: "inference_kv_cache_utilization", Max: true},
+			{SourcePrefix: "sglang:prompt_tokens_total", UnifiedName: "inference_prompt_tokens_total"},
+			{SourcePrefix: "sglang:generation_tokens_total", UnifiedName: "inference_tokens_generated_total"},
+			{SourcePrefix: "sglang:e2e_request_latency_seconds", UnifiedName: "inference_request_latency_seconds"},
 		}
 	case FrameworkTRTLLM:
 		return []MetricMapping{
-			{"trtllm_request_queue_size", "inference_queue_depth", ""},
-			{"trtllm_request_latency_seconds", "inference_request_latency_seconds", ""},
-			{"trtllm_request_success_total", "inference_requests_success_total", ""},
-			{"trtllm_request_failure_total", "inference_requests_failure_total", ""},
-			{"trtllm_kv_cache_utilization", "inference_kv_cache_utilization", ""},
+			{SourcePrefix: "trtllm_request_queue_size", UnifiedName: "inference_queue_depth"},
+			{SourcePrefix: "trtllm_request_latency_seconds", UnifiedName: "inference_request_latency_seconds"},
+			{SourcePrefix: "trtllm_request_success_total", UnifiedName: "inference_requests_success_total"},
+			{SourcePrefix: "trtllm_request_failure_total", UnifiedName: "inference_requests_failure_total"},
+			{SourcePrefix: "trtllm_kv_cache_utilization", UnifiedName: "inference_kv_cache_utilization", Max: true},
 		}
 	}
 	return nil
