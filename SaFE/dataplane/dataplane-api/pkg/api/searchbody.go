@@ -9,6 +9,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -44,6 +46,8 @@ var searchAggTypes = map[string]bool{
 // searchForbiddenKeys may appear nowhere in the body: they run scripts, read documents of other indices, or lift the
 // bound on what a regular expression may cost. The query types are allowlisted too (searchCompoundQueries,
 // searchLeafQueries); this list is the second line, for scripts in sorts and in the parameters of an allowed type.
+// Being any key, they cannot be field names either, so a query type is refused by the allowlist, not here: a wrapper
+// query, which would hide its query from the check, is a type no allowlist has.
 var searchForbiddenKeys = map[string]string{
 	"script":                      "scripts are not allowed",
 	"script_fields":               "scripts are not allowed",
@@ -55,14 +59,26 @@ var searchForbiddenKeys = map[string]string{
 	"max_determinized_states":     "the cost bound of a regular expression is not changed",
 }
 
-// searchCompoundQueries are the query types that hold other queries, under the keys listed for each.
-var searchCompoundQueries = map[string][]string{
-	"bool":           {"must", "should", "filter", "must_not"},
-	"constant_score": {"filter"},
-	"dis_max":        {"queries"},
-	"boosting":       {"positive", "negative"},
-	"nested":         {"query"},
+// compoundQuery is what a query type that holds other queries may have: the keys of its inner queries, which are
+// checked as queries, and its parameters. Any other key is refused, so an alias OpenSearch also parses as a query
+// key (bool's deprecated mustNot) or a key a later version adds is not skipped; so is nested's inner_hits, whose
+// sorts and highlights the checks would not see.
+type compoundQuery struct {
+	queries []string
+	params  []string
 }
+
+// searchCompoundQueries are the query types that hold other queries, with the keys OpenSearch 2.11 reads for each.
+var searchCompoundQueries = map[string]compoundQuery{
+	"bool":           {queries: []string{"must", "should", "filter", "must_not"}, params: []string{"minimum_should_match", "adjust_pure_negative"}},
+	"constant_score": {queries: []string{"filter"}},
+	"dis_max":        {queries: []string{"queries"}, params: []string{"tie_breaker"}},
+	"boosting":       {queries: []string{"positive", "negative"}, params: []string{"negative_boost"}},
+	"nested":         {queries: []string{"query"}, params: []string{"path", "score_mode", "ignore_unmapped"}},
+}
+
+// compoundQueryParams are the parameters every compound query takes.
+var compoundQueryParams = []string{"boost", "_name"}
 
 // searchLeafQueries are the other query types a log search may use: matching terms, text, ranges and patterns.
 var searchLeafQueries = map[string]bool{
@@ -110,6 +126,11 @@ func checkSearchBody(raw []byte, timeout time.Duration) ([]byte, error) {
 	}
 	if q, ok := body["query"]; ok {
 		if err := checkQuery("body.query", q, 0); err != nil {
+			return nil, err
+		}
+	}
+	if s, ok := body["sort"]; ok {
+		if err := checkSort("body.sort", s); err != nil {
 			return nil, err
 		}
 	}
@@ -228,6 +249,54 @@ func checkSearchAggs(path string, v any, depth int) error {
 	return nil
 }
 
+// checkSort checks the queries a sort holds: the filter of a sort on a nested field, which picks the nested
+// documents a sort value comes from, at every level of nested, and nested_filter, its older form. A sort is a field
+// name, an object of fields, or a list of either.
+func checkSort(path string, v any) error {
+	switch s := v.(type) {
+	case []any:
+		for i, item := range s {
+			if err := checkSort(fmt.Sprintf("%s[%d]", path, i), item); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for field, spec := range s {
+			opts, ok := spec.(map[string]any)
+			if !ok {
+				continue
+			}
+			if f, ok := opts["nested_filter"]; ok {
+				if err := checkQuery(path+"."+field+".nested_filter", f, 0); err != nil {
+					return err
+				}
+			}
+			if err := checkSortNested(path+"."+field+".nested", opts["nested"]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkSortNested checks the filter of a sort's nested option and of the nested options inside it. checkSearchValue
+// has bounded how deep they nest.
+func checkSortNested(path string, v any) error {
+	if v == nil {
+		return nil
+	}
+	nested, ok := v.(map[string]any)
+	if !ok {
+		return invalidArgument("%s must be an object", path)
+	}
+	if f, ok := nested["filter"]; ok {
+		if err := checkQuery(path+".filter", f, 0); err != nil {
+			return err
+		}
+	}
+	return checkSortNested(path+".nested", nested["nested"])
+}
+
 // checkFiltersAgg checks the queries of a filters aggregation, named ({"filters": {"a": q}}) or not ([q, ...]).
 func checkFiltersAgg(path string, v any) error {
 	m, ok := v.(map[string]any)
@@ -266,12 +335,15 @@ func checkQuery(path string, v any, depth int) error {
 	}
 	for kind, body := range clause {
 		at := path + "." + kind
-		if inner, compound := searchCompoundQueries[kind]; compound {
+		if def, compound := searchCompoundQueries[kind]; compound {
 			b, ok := body.(map[string]any)
 			if !ok {
 				return invalidArgument("%s must be an object", at)
 			}
-			for _, key := range inner {
+			if err := checkCompoundKeys(at, kind, def, b); err != nil {
+				return err
+			}
+			for _, key := range def.queries {
 				switch q := b[key].(type) {
 				case nil:
 				case []any:
@@ -303,6 +375,17 @@ func checkQuery(path string, v any, depth int) error {
 			if err := checkWildcard(at, body); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// checkCompoundKeys refuses a key of a compound query that is neither one of its query keys nor a parameter.
+func checkCompoundKeys(path, kind string, def compoundQuery, body map[string]any) error {
+	for _, k := range slices.Sorted(maps.Keys(body)) {
+		if !slices.Contains(def.queries, k) && !slices.Contains(def.params, k) && !slices.Contains(compoundQueryParams, k) {
+			allowed := slices.Concat(def.queries, def.params, compoundQueryParams)
+			return invalidArgument("%s.%s is not allowed; %s takes %s", path, k, kind, strings.Join(allowed, ", "))
 		}
 	}
 	return nil
