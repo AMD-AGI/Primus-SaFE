@@ -217,6 +217,30 @@ func TestGetUnit(t *testing.T) {
 			},
 			want: (2*3*4*5 + 7) / 8, // calculated unit
 		},
+		{
+			name: "pod whose counts give a unit of zero",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "test-pod",
+					Annotations: map[string]string{
+						TPCountAnnotation: "-1",
+					},
+				},
+			},
+			want: 1, // a unit is at least one node
+		},
+		{
+			name: "pod whose counts give a negative unit",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "test-pod",
+					Annotations: map[string]string{
+						TPCountAnnotation: "-24",
+					},
+				},
+			},
+			want: 1,
+		},
 	}
 
 	for _, tt := range tests {
@@ -911,8 +935,11 @@ func TestFilter(t *testing.T) {
 		count     int
 		want      string
 	}{
-		{"a rack smaller than the group is passed over", []rackNode{rack("a", 1, 3), rack("b", 11, 1)}, 1, 3, "a1 a2 a3"},
+		{"a rack too small for an exact fit is passed over", []rackNode{rack("a", 1, 3), rack("b", 11, 1)}, 1, 3, "a1 a2 a3"},
 		{"two racks of the same size hold the group", []rackNode{rack("a", 1, 2), rack("b", 11, 2)}, 1, 4, "a1 a2 b1 b2"},
+		{"two racks share the group evenly", []rackNode{rack("a", 1, 5), rack("b", 11, 3)}, 1, 6, "a1 a2 a3 b1 b2 b3"},
+		{"an exact fit does not use more racks than the group needs", []rackNode{rack("a", 1, 4), rack("b", 11, 3), rack("c", 21, 1)}, 1, 3, "a1 a2 a3"},
+		{"an exact fit is passed over when the racks before it hold the group exactly", []rackNode{rack("a", 1, 4), rack("b", 11, 2), rack("c", 21, 2)}, 1, 6, "a1 a2 a3 a4 b1 b2"},
 		{"whole units are taken from each rack", []rackNode{rack("a", 1, 5), rack("b", 11, 3)}, 2, 6, "a1 a2 a3 a4 b1 b2"},
 		{"fewer nodes than pods gives every node", []rackNode{rack("a", 1, 2), rack("b", 11, 1)}, 1, 5, "a1 a2 b1"},
 		{"no pods", []rackNode{rack("a", 1, 2)}, 1, 0, ""},
@@ -969,7 +996,7 @@ func (l *planLister) List() ([]fwk.NodeInfo, error) {
 }
 
 // TestRackNodeCache checks the plan of a pod group on nodes n1 to n8 with ascending IPs: a new plan, a plan
-// rebuilt after the first pod is bound, preferred nodes, and racks.
+// rebuilt while part of the group is placed, preferred nodes, and the order of the racks.
 func TestRackNodeCache(t *testing.T) {
 	const namespace, group = "default", "job"
 	racks := func(firstOfB int) map[string]string {
@@ -982,43 +1009,120 @@ func TestRackNodeCache(t *testing.T) {
 		}
 		return m
 	}
+	groupPod := func(name, podNamespace, podGroup string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: podNamespace, UID: types.UID(podNamespace + "/" + name),
+			Labels: map[string]string{v1alpha1.PodGroupLabel: podGroup},
+		}}
+	}
+	hostnames := func(operator corev1.NodeSelectorOperator, weight int32, values []string) corev1.PreferredSchedulingTerm {
+		return corev1.PreferredSchedulingTerm{
+			Weight: weight,
+			Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
+				Key: corev1.LabelHostname, Operator: operator, Values: values,
+			}}},
+		}
+	}
 	tests := []struct {
 		name string
 		// racks maps a node to its rack; nodes without an entry carry no rack label.
 		racks map[string]string
-		// reversed lists the nodes from n8 down to n1 in the snapshot.
-		reversed bool
 		// bound maps a pod of the group to the node it is bound to.
 		bound map[string]string
-		// stranger is a node that holds a pod of another group.
+		// assumed maps a pod of the group to the node it is assumed on: in the snapshot, with no node name yet.
+		assumed map[string]string
+		// stranger is a node that holds a pod of another group; foreign one that holds a pod of a group of the
+		// same name in another namespace; deleted one that still holds a pod of the group that is no longer listed.
 		stranger   string
+		foreign    string
+		deleted    string
 		infeasible []string
-		preferred  []string
-		pods       int
-		want       string
+		// reversed lists the nodes from n8 to n1.
+		reversed bool
+		// preferred and avoided are the hostnames of the pods' preferred In and NotIn terms; the In term weighs
+		// 100 and the NotIn term avoidedWeight, 100 when not set.
+		preferred     []string
+		avoided       []string
+		avoidedWeight int32
+		// unit is the number of nodes the pods' annotations ask for as one unit, 1 when not set.
+		unit int
+		pods int
+		want string
 	}{
 		{name: "a new group takes the lowest IPs", pods: 2, want: "n1=p0 n2=p1"},
 		{name: "a rebuilt plan passes over the node the group fills", pods: 2,
-			bound: map[string]string{"p0": "n1"}, infeasible: []string{"n1"}, want: "n2=p1"},
+			bound: map[string]string{"p0": "n1"}, infeasible: []string{"n1"}, want: "n1=p0 n2=p1"},
 		{name: "a rebuilt plan passes over a node the group shares", pods: 2,
-			bound: map[string]string{"p0": "n1"}, want: "n2=p1"},
+			bound: map[string]string{"p0": "n1"}, want: "n1=p0 n2=p1"},
+		{name: "a pod that is only assumed holds its node", pods: 2,
+			assumed: map[string]string{"p0": "n1"}, want: "n1=p0 n2=p1"},
+		{name: "a deleted pod that is still in the snapshot does not hold its node", pods: 2,
+			bound: map[string]string{"p0": "n1"}, deleted: "n2", want: "n1=p0 n2=p1"},
+		{name: "a pod bound to a node that is not listed is left out", pods: 2,
+			bound: map[string]string{"p0": "n9"}, want: "n1=p1"},
 		{name: "a rebuilt plan stays in the rack of the group", pods: 2, racks: racks(5),
-			bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5"}, want: "n6=p1"},
+			bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5"}, want: "n5=p0 n6=p1"},
+		{name: "a pod between its placed peers gets the node between them", pods: 3,
+			bound: map[string]string{"p0": "n1", "p2": "n3"}, infeasible: []string{"n1", "n3"}, want: "n1=p0 n2=p1 n3=p2"},
+		{name: "the plan holds one node per pod", pods: 3,
+			bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5"}, want: "n5=p0 n1=p1 n2=p2"},
+		{name: "a group whose rack lost a node stays in the rack", pods: 3, racks: racks(5),
+			bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5", "n8"}, want: "n5=p0 n6=p1 n7=p2"},
+		{name: "a group whose rack cannot hold it any more fills that rack and continues in another", pods: 3,
+			racks: racks(5), bound: map[string]string{"p0": "n1"}, infeasible: []string{"n1", "n3", "n4"},
+			want: "n1=p0 n2=p1 n5=p2"},
+		{name: "nodes of the group's rack and of another rack are assigned in IP order", pods: 3, racks: racks(5),
+			bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5", "n7", "n8"}, want: "n5=p0 n1=p1 n6=p2"},
+		{name: "a group that holds nodes in two racks fills both before it takes a third", pods: 5,
+			racks: map[string]string{"n1": "a", "n2": "a", "n3": "b", "n4": "b", "n5": "c", "n6": "c", "n7": "c", "n8": "c"},
+			bound: map[string]string{"p0": "n1", "p1": "n3"}, infeasible: []string{"n1", "n3"},
+			want: "n1=p0 n3=p1 n2=p2 n4=p3 n5=p4"},
+		{name: "a group that leaves its rack keeps its other pods in one rack", pods: 3,
+			racks: map[string]string{"n1": "a", "n2": "a", "n3": "b", "n4": "b", "n5": "c", "n6": "c"},
+			bound: map[string]string{"p0": "n1"}, infeasible: []string{"n1", "n2", "n7", "n8"},
+			want: "n1=p0 n3=p1 n4=p2"},
 		{name: "preferred nodes that can hold the group are used", pods: 2,
 			preferred: []string{"n5", "n6"}, want: "n5=p0 n6=p1"},
 		{name: "a rebuilt plan stays inside the preferred nodes", pods: 2, preferred: []string{"n5", "n6"},
-			bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5"}, want: "n6=p1"},
+			bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5"}, want: "n5=p0 n6=p1"},
 		{name: "one preferred node short, the group goes elsewhere", pods: 2,
 			preferred: []string{"n5", "n6"}, infeasible: []string{"n5"}, want: "n1=p0 n2=p1"},
-		{name: "a group that left its preferred nodes stays out of them", pods: 2, preferred: []string{"n5", "n6"},
-			bound: map[string]string{"p0": "n1"}, infeasible: []string{"n1"}, want: "n2=p1"},
+		{name: "a group that holds a node outside its preferred nodes is planned without them", pods: 2,
+			preferred: []string{"n5", "n6"}, bound: map[string]string{"p0": "n1"}, infeasible: []string{"n1"},
+			want: "n1=p0 n2=p1"},
+		{name: "nodes that match both preferred terms come first", pods: 2,
+			preferred: []string{"n5", "n6"}, avoided: []string{"n3"}, want: "n5=p0 n6=p1"},
+		{name: "avoided nodes are left out when the others can hold the group", pods: 2,
+			avoided: []string{"n1"}, want: "n2=p0 n3=p1"},
+		{name: "without enough nodes of both terms, the avoided nodes are still left out", pods: 2,
+			preferred: []string{"n5", "n6"}, avoided: []string{"n1"}, infeasible: []string{"n5"}, want: "n2=p0 n3=p1"},
+		{name: "the second set holds the nodes of both terms too", pods: 3,
+			preferred: []string{"n1", "n2"}, avoided: []string{"n8"}, want: "n1=p0 n2=p1 n3=p2"},
+		{name: "the nodes of both terms come first when the node list starts with them", pods: 2,
+			preferred: []string{"n7", "n8"}, avoided: []string{"n1"}, reversed: true, want: "n7=p0 n8=p1"},
+		{name: "a third set is tried when the first two cannot hold the group", pods: 3,
+			preferred: []string{"n7", "n8"}, avoided: []string{"n1", "n8"}, avoidedWeight: 50, want: "n2=p0 n3=p1 n4=p2"},
+		{name: "among its preferred nodes, a group whose rack lost a node stays in the rack", pods: 3, racks: racks(5),
+			avoided: []string{"n4"}, bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5", "n8"},
+			want: "n5=p0 n6=p1 n7=p2"},
 		{name: "a pod of another group does not hold a node", pods: 2, stranger: "n1", want: "n1=p0 n2=p1"},
+		{name: "a group of the same name in another namespace does not hold a node", pods: 2, foreign: "n1",
+			want: "n1=p0 n2=p1"},
 		{name: "fewer nodes than pods", pods: 2,
 			infeasible: []string{"n2", "n3", "n4", "n5", "n6", "n7", "n8"}, want: "n1=p0"},
-		{name: "a rack smaller than the group is passed over", pods: 3, racks: racks(2),
-			infeasible: []string{"n5", "n6", "n7", "n8"}, want: "n2=p0 n3=p1 n4=p2"},
-		{name: "racks of the same size are ordered by IP, whatever the order of the nodes", pods: 2,
+		{name: "a smaller rack does not come first", pods: 3, racks: racks(4),
+			infeasible: []string{"n5", "n6", "n7", "n8"}, want: "n1=p0 n2=p1 n3=p2"},
+		{name: "of two racks of the same size the one with the higher IPs comes first", pods: 2, racks: racks(5),
+			want: "n5=p0 n6=p1"},
+		{name: "the rack with the higher IPs comes first when the nodes are listed in reverse order", pods: 2,
 			racks: racks(5), reversed: true, want: "n5=p0 n6=p1"},
+		{name: "pods that come in units of two nodes take whole units from each rack", pods: 4, unit: 2,
+			racks: racks(4), infeasible: []string{"n7", "n8"}, want: "n1=p0 n2=p1 n4=p2 n5=p3"},
+		{name: "a group that fits in one rack is not spread over three", pods: 3,
+			racks: map[string]string{"n1": "a", "n2": "a", "n3": "a", "n4": "a", "n5": "b", "n6": "c", "n7": "c", "n8": "c"},
+			want:  "n1=p0 n2=p1 n3=p2"},
+		{name: "a rack too small for an exact fit is passed over", pods: 3, racks: racks(2),
+			infeasible: []string{"n5", "n6", "n7", "n8"}, want: "n2=p0 n3=p1 n4=p2"},
 	}
 
 	for _, tt := range tests {
@@ -1027,36 +1131,42 @@ func TestRackNodeCache(t *testing.T) {
 			var scored *corev1.Pod
 			onNode := map[string][]*corev1.Pod{}
 			for i := 0; i < tt.pods; i++ {
-				name := fmt.Sprintf("p%d", i)
-				pod := &corev1.Pod{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: name, Namespace: namespace, UID: types.UID(name),
-						Labels: map[string]string{v1alpha1.PodGroupLabel: group},
-					},
-					Spec: corev1.PodSpec{NodeName: tt.bound[name]},
+				pod := groupPod(fmt.Sprintf("p%d", i), namespace, group)
+				pod.Spec.NodeName = tt.bound[pod.Name]
+				if tt.unit > 0 {
+					pod.Annotations = map[string]string{TPCountAnnotation: fmt.Sprintf("%d", tt.unit*8)}
 				}
+				var terms []corev1.PreferredSchedulingTerm
 				if len(tt.preferred) > 0 {
+					terms = append(terms, hostnames(corev1.NodeSelectorOpIn, 100, tt.preferred))
+				}
+				if len(tt.avoided) > 0 {
+					weight := int32(100)
+					if tt.avoidedWeight > 0 {
+						weight = tt.avoidedWeight
+					}
+					terms = append(terms, hostnames(corev1.NodeSelectorOpNotIn, weight, tt.avoided))
+				}
+				if len(terms) > 0 {
 					pod.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-						PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{
-							Weight: 100,
-							Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
-								Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: tt.preferred,
-							}}},
-						}},
+						PreferredDuringSchedulingIgnoredDuringExecution: terms,
 					}}
 				}
 				pods = append(pods, pod)
-				if pod.Spec.NodeName != "" {
-					onNode[pod.Spec.NodeName] = append(onNode[pod.Spec.NodeName], pod)
+				if nodeName := tt.bound[pod.Name] + tt.assumed[pod.Name]; nodeName != "" {
+					onNode[nodeName] = append(onNode[nodeName], pod)
 				} else if scored == nil {
 					scored = pod
 				}
 			}
 			if tt.stranger != "" {
-				onNode[tt.stranger] = append(onNode[tt.stranger], &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-					Name: "stranger", Namespace: namespace, UID: types.UID("stranger"),
-					Labels: map[string]string{v1alpha1.PodGroupLabel: "other"},
-				}})
+				onNode[tt.stranger] = append(onNode[tt.stranger], groupPod("stranger", namespace, "other"))
+			}
+			if tt.foreign != "" {
+				onNode[tt.foreign] = append(onNode[tt.foreign], groupPod("p0", "elsewhere", group))
+			}
+			if tt.deleted != "" {
+				onNode[tt.deleted] = append(onNode[tt.deleted], groupPod("deleted", namespace, group))
 			}
 			handle := &planHandle{feasible: map[string]bool{}}
 			for i := 1; i <= 8; i++ {
