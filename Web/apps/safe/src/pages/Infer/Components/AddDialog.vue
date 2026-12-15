@@ -398,6 +398,7 @@
                       v-model.number="form.pendingTimeout"
                       :min="0"
                       :step="1"
+                      :disabled="isEdit && !workloadPending"
                       class="w-[160px] mr-2"
                     />
                     <el-text size="small" type="info">
@@ -525,6 +526,8 @@ const props = defineProps<{
 const emit = defineEmits(['update:visible', 'success'])
 
 const isEdit = computed(() => props.action === 'Edit')
+// pendingTimeout can only be changed while the workload is pending
+const workloadPending = ref(false)
 const isResume = computed(() => props.action === 'Resume')
 const cachedUseWorkspaceStorage = ref<boolean | undefined>(undefined)
 
@@ -872,7 +875,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
         entryPoints: [encodeToBase64String(form.entryPoint)],
         images: [form.image],
         ...(form.timeout !== undefined ? { timeout: form.timeout } : {}),
-        ...(form.pendingTimeout !== undefined ? { pendingTimeout: form.pendingTimeout } : {}),
+        ...(workloadPending.value ? { pendingTimeout: form.pendingTimeout ?? 0 } : {}),
         ...servicePayload,
       })
       ElMessage({ message: 'Edit successful', type: 'success' })
@@ -956,6 +959,7 @@ const setInitialFormValues = async () => {
   form.image = (Array.isArray(res.images) ? res.images[0] : undefined) ?? res.image ?? ''
   form.timeout = res.timeout
   form.pendingTimeout = res.pendingTimeout
+  workloadPending.value = res.phase === 'Pending'
 
   // Map groupVersionKind
   if (res.groupVersionKind) {

@@ -371,6 +371,7 @@
                       v-model.number="form.pendingTimeout"
                       :min="0"
                       :step="1"
+                      :disabled="isEdit && !workloadPending"
                       class="w-[160px] mr-2"
                     />
                     <el-text size="small" type="info">
@@ -578,6 +579,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits(['update:visible', 'success'])
 
 const isEdit = computed(() => props.action === 'Edit')
+// pendingTimeout can only be changed while the workload is pending
+const workloadPending = ref(false)
 const isLimited = computed(() => isEdit.value && props.limitedEdit)
 const isCustomNodes = ref(false) // Flag for custom nodes
 const cachedUseWorkspaceStorage = ref<boolean | undefined>(undefined)
@@ -884,7 +887,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
         await editWorkload(props.wlid, {
           description: form.description,
           ...(form.timeout !== undefined ? { timeout: form.timeout } : {}),
-          ...(form.pendingTimeout !== undefined ? { pendingTimeout: form.pendingTimeout } : {}),
+          ...(workloadPending.value ? { pendingTimeout: form.pendingTimeout ?? 0 } : {}),
         })
       } else {
         await editWorkload(props.wlid, {
@@ -899,7 +902,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
             ? { cronJobs: [{ schedule: form.schedulerTime, action: 'start' }] }
             : {}),
           ...(form.timeout !== undefined ? { timeout: form.timeout } : {}),
-          ...(form.pendingTimeout !== undefined ? { pendingTimeout: form.pendingTimeout } : {}),
+          ...(workloadPending.value ? { pendingTimeout: form.pendingTimeout ?? 0 } : {}),
         })
       }
       ElMessage({ message: 'Edit successful', type: 'success' })
@@ -1014,6 +1017,7 @@ const setInitialFormValues = async () => {
   form.maxRetry = res.maxRetry ?? 0
   form.timeout = res.timeout
   form.pendingTimeout = res.pendingTimeout
+  workloadPending.value = res.phase === 'Pending'
   form.nodesAffinity = res.nodesAffinity || ''
   form.privileged = res.privileged ?? false
   form.schedulerTime = decodeScheduleFromApi(res.cronJobs?.[0]?.schedule) ?? ''

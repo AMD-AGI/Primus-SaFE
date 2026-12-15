@@ -240,12 +240,13 @@
                     </el-text>
                   </el-form-item>
                 </el-col>
-                <el-col :span="12" v-if="isEdit">
+                <el-col :span="12">
                   <el-form-item label="pendingTimeout">
                     <el-input-number
                       v-model.number="form.pendingTimeout"
                       :min="0"
                       :step="1"
+                      :disabled="isEdit && !workloadPending"
                       class="w-[160px] mr-2"
                     />
                     <el-text size="small" type="info">
@@ -371,6 +372,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits(['update:visible', 'success'])
 
 const isEdit = computed(() => props.action === 'Edit')
+// pendingTimeout can only be changed while the workload is pending
+const workloadPending = ref(false)
 const isResume = computed(() => props.action === 'Resume')
 const isLimited = computed(() => isEdit.value && props.limitedEdit)
 const cachedUseWorkspaceStorage = ref<boolean | undefined>(undefined)
@@ -557,6 +560,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
         ...(secrets.length > 0 ? { secrets: secrets } : {}),
         ...(form.nodesAffinity ? { nodesAffinity: form.nodesAffinity as 'required' | 'preferred' } : {}),
         privileged: form.privileged,
+        ...(form.pendingTimeout ? { pendingTimeout: form.pendingTimeout } : {}),
         ...(cachedUseWorkspaceStorage.value !== undefined ? { useWorkspaceStorage: cachedUseWorkspaceStorage.value } : {}),
         ...hostPathPayload(hostpath),
       }
@@ -575,7 +579,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
         await editWorkload(props.wlid, {
           description: form.description,
           ...(form.timeout !== undefined ? { timeout: form.timeout } : {}),
-          ...(form.pendingTimeout !== undefined ? { pendingTimeout: form.pendingTimeout } : {}),
+          ...(workloadPending.value ? { pendingTimeout: form.pendingTimeout ?? 0 } : {}),
         })
       } else {
         await editWorkload(props.wlid, {
@@ -585,7 +589,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
           resources,
           env: convertListToKeyValueMap(form.envList),
           ...(form.timeout !== undefined ? { timeout: form.timeout } : {}),
-          ...(form.pendingTimeout !== undefined ? { pendingTimeout: form.pendingTimeout } : {}),
+          ...(workloadPending.value ? { pendingTimeout: form.pendingTimeout ?? 0 } : {}),
         })
       }
       ElMessage({ message: 'Edit successful', type: 'success' })
@@ -703,6 +707,7 @@ const setInitialFormValues = async () => {
   form.privileged = res.privileged ?? false
   form.timeout = res.timeout
   form.pendingTimeout = res.pendingTimeout
+  workloadPending.value = res.phase === 'Pending'
 
   form.envList = convertKeyValueMapToList(res.env)
 
