@@ -628,6 +628,8 @@ func buildImportLogSearchBody(jobName string, sinceTime, untilTime time.Time, li
 	req.Sort = []commonsearch.OpenSearchField{{
 		commonsearch.TimeField: map[string]interface{}{
 			"order": order,
+			// An index of the pattern without the field sorts as empty instead of failing its shards.
+			"unmapped_type": "date",
 		},
 	}}
 	req.Query.Bool.Must = []commonsearch.OpenSearchField{{

@@ -205,7 +205,15 @@ func (r *DumpLogJobReconciler) upload(ctx context.Context, client *commonsearch.
 		return nil
 	}
 	var buf strings.Builder
-	err := client.SearchWindows(ctx, workload.startTime, workload.endTime.Add(time.Millisecond), "",
+	// The searches end with the job: a run of timed-out windows does not reach fn, where the job's
+	// timeout is checked. The S3 calls keep ctx, so the abort after a failure still runs.
+	searchCtx := ctx
+	if left := job.GetLeftTime(); left > 0 {
+		var cancel context.CancelFunc
+		searchCtx, cancel = context.WithTimeout(ctx, time.Duration(left)*time.Second)
+		defer cancel()
+	}
+	err := client.SearchWindows(searchCtx, workload.startTime, workload.endTime.Add(time.Millisecond), "",
 		commonsearch.MaxDocsPerQuery, total,
 		func(from, to time.Time, size int) []byte { return buildSearchBody(job, workload, from, to, size) },
 		func(resp *commonsearch.OpenSearchLogResponse) error {
@@ -287,21 +295,29 @@ func (r *DumpLogJobReconciler) getInputWorkload(ctx context.Context, job *v1.Ops
 	return result, nil
 }
 
-// count returns how many log documents the workload has; none is a not-found error, and a count
-// OpenSearch cut at its timeout or with failed shards is an error, not a low count.
+// count returns how many log documents the workload has; none is a not-found error. A count
+// OpenSearch cut at its timeout after finding documents returns 0 without an error: the count runs
+// over the whole range in one search, and the windows of the upload find their own sizes. A
+// timed-out count that found none, and one with failed shards, are errors, not a count.
 func (r *DumpLogJobReconciler) count(ctx context.Context, client *commonsearch.SearchClient, job *v1.OpsJob,
 	workload *workloadInfo) (int, error) {
 	end := workload.endTime.Add(time.Millisecond)
 	data, err := client.SearchByTimeRangeContext(ctx, workload.startTime, end, "", "/_search",
 		buildSearchBody(job, workload, workload.startTime, end, 0))
-	if err != nil {
-		return 0, commonerrors.NewInternalError(err.Error())
-	}
 	result := &commonsearch.OpenSearchLogResponse{}
-	if err = json.Unmarshal(data, result); err != nil {
-		return 0, commonerrors.NewInternalError(err.Error())
+	if err == nil {
+		if err = json.Unmarshal(data, result); err != nil {
+			return 0, commonerrors.NewInternalError(err.Error())
+		}
+		err = result.Incomplete()
 	}
-	if err = result.Incomplete(); err != nil {
+	var partial *commonsearch.PartialAnswerError
+	if errors.As(err, &partial) && partial.TimedOut && partial.FailedShards == 0 && partial.Total > 0 {
+		klog.Warningf("workload: %s, the log count timed out after %d documents; reading it by windows",
+			workload.workloadId, partial.Total)
+		return 0, nil
+	}
+	if err != nil {
 		return 0, commonerrors.NewInternalError("count the log of workload(" + workload.workloadId + "): " + err.Error())
 	}
 	if result.Hits.Total.Value == 0 {
@@ -321,6 +337,8 @@ func buildSearchBody(job *v1.OpsJob, workload *workloadInfo, from, to time.Time,
 		Sort: []commonsearch.OpenSearchField{{
 			"@timestamp": map[string]interface{}{
 				"order": "asc",
+				// An index of the pattern without the field sorts as empty instead of failing its shards.
+				"unmapped_type": "date",
 			}},
 		},
 	}

@@ -134,7 +134,9 @@ func (c *SearchClient) SearchByTimeRangeContext(ctx context.Context, sinceTime, 
 
 // searchDataplane runs body through dataplane-api's log search, over the daily indices of index's
 // kind from sinceTime to untilTime, and returns OpenSearch's answer. dataplane-api runs _search
-// only, with no URL parameters.
+// only, with no URL parameters. dataplane-api puts a timeout in every body, and OpenSearch answers a
+// search cut at it, or one with failed shards, with status 200 and the hits it had; that answer is
+// returned as a *PartialAnswerError, so no caller takes it for the whole log.
 func (c *SearchClient) searchDataplane(ctx context.Context, sinceTime, untilTime time.Time, index, uri string,
 	body []byte) ([]byte, error) {
 	if path := "/" + strings.TrimPrefix(uri, "/"); path != "/_search" {
@@ -144,6 +146,9 @@ func (c *SearchClient) searchDataplane(ctx context.Context, sinceTime, untilTime
 		Kind: logKind(index), Start: sinceTime, End: untilTime, Body: body,
 	})
 	if err != nil {
+		return nil, fmt.Errorf("dataplane-api log search: %w", err)
+	}
+	if err := checkWholeAnswer(resp.Result); err != nil {
 		return nil, fmt.Errorf("dataplane-api log search: %w", err)
 	}
 	return resp.Result, nil
@@ -208,7 +213,7 @@ func (c *SearchClient) SearchWindows(ctx context.Context, start, end time.Time, 
 		pending = pending[:len(pending)-1]
 		raw, err := c.SearchByTimeRangeContext(ctx, w.from, w.to, index, "/_search", body(w.from, w.to, size))
 		if err != nil {
-			if isTooLarge(err) && push(w, 0) {
+			if (isTooLarge(err) || errors.Is(err, ErrSearchTimedOut)) && push(w, 0) {
 				continue
 			}
 			return err

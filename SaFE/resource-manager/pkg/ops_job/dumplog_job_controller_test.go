@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -155,9 +156,9 @@ func TestDumpLogCountFailures(t *testing.T) {
 	})
 	_, err = r.count(context.Background(), garbled, &v1.OpsJob{}, wl)
 	assert.Error(t, err)
-	// A count OpenSearch cut at its timeout, or with failed shards, is not taken as the count.
+	// A count with failed shards, or one cut at its timeout before it found anything, is not a count.
 	for answer, want := range map[string]string{
-		`{"timed_out":true,"hits":{"total":{"value":2},"hits":[]}}`:                                   "timed out",
+		`{"timed_out":true,"hits":{"total":{"value":0},"hits":[]}}`:                                   "timed out",
 		`{"timed_out":false,"_shards":{"total":5,"failed":2},"hits":{"total":{"value":2},"hits":[]}}`: "2 of 5 shards failed",
 	} {
 		partial := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
@@ -165,7 +166,49 @@ func TestDumpLogCountFailures(t *testing.T) {
 		})
 		_, err = r.count(context.Background(), partial, &v1.OpsJob{}, wl)
 		assert.ErrorContains(t, err, want)
+		assert.True(t, commonerrors.IsInternal(err), "err = %v", err)
 	}
+}
+
+// A count cut at its timeout after finding documents goes on with no total, whether the answer
+// came back as it was or as the dataplane path's error, so the windows of the upload size
+// themselves instead of the job failing.
+func TestDumpLogCountThatTimedOutAfterFindingDocumentsGoesOn(t *testing.T) {
+	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t)}
+	wl := &workloadInfo{workloadId: "wl1"}
+	for name, search := range map[string]func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error){
+		"answer": func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+			return []byte(`{"timed_out":true,"hits":{"total":{"value":2},"hits":[]}}`), nil
+		},
+		"error": func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+			return nil, fmt.Errorf("dataplane-api log search: %w", &commonsearch.PartialAnswerError{TimedOut: true, Total: 9})
+		},
+	} {
+		total, err := r.count(context.Background(), commonsearch.NewTestSearchClient(search), &v1.OpsJob{}, wl)
+		assert.NoError(t, err, name)
+		assert.Zero(t, total, name)
+	}
+}
+
+// The searches of an upload end with the job: windows that keep timing out stop at the job's
+// deadline instead of running on until the smallest window.
+func TestDumpLogUploadSearchesEndWithTheJob(t *testing.T) {
+	searches := 0
+	sc := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		searches++
+		time.Sleep(300 * time.Millisecond)
+		return []byte(`{"timed_out":true,"hits":{"total":{"value":2},"hits":[]}}`), nil
+	})
+	s3 := &recordingS3{}
+	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t), s3Client: s3}
+	now := time.Now()
+	wl := &workloadInfo{workloadId: "wl1", startTime: now.Add(-24 * time.Hour), endTime: now}
+	job := &v1.OpsJob{Spec: v1.OpsJobSpec{TimeoutSecond: 2}}
+	job.CreationTimestamp = metav1.NewTime(now)
+	err := r.upload(context.Background(), sc, job, wl, 0)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, searches, 10, "a 24 h range would take 27 searches to give up on its own")
+	assert.Empty(t, s3.put)
 }
 
 // A window OpenSearch cut at its timeout does not end the dump as a whole log: when it still times

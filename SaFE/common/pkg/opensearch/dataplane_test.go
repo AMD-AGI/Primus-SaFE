@@ -161,6 +161,60 @@ func TestDataplaneSearchPassesTheErrorOn(t *testing.T) {
 	assert.Contains(t, err.Error(), "dataplane-api log search")
 }
 
+// dataplane-api's answer that OpenSearch cut at its timeout, or with failed shards, is an error for
+// every caller, which says how many hits it had counted.
+func TestDataplaneSearchRefusesAPartialAnswer(t *testing.T) {
+	now := time.Now()
+	for result, check := range map[string]func(error){
+		`{"timed_out":true,"_shards":{"total":2,"successful":2},"hits":{"total":{"value":7},"hits":[{}]}}`: func(err error) {
+			assert.ErrorIs(t, err, ErrSearchTimedOut)
+			var partial *PartialAnswerError
+			require.ErrorAs(t, err, &partial)
+			assert.Equal(t, 7, partial.Total)
+			assert.ErrorContains(t, err, "7 hits counted by then")
+		},
+		`{"timed_out":false,"_shards":{"total":4,"failed":1},"hits":{"total":{"value":7},"hits":[]}}`: func(err error) {
+			assert.NotErrorIs(t, err, ErrSearchTimedOut)
+			assert.ErrorContains(t, err, "1 of 4 shards failed")
+		},
+	} {
+		srv, _ := dataplaneServer(t, found(result))
+		out, err := newDataplaneSearchClient(t, srv, "").SearchByTimeRange(now, now, "", "/_search", []byte(`{}`))
+		assert.Nil(t, out)
+		check(err)
+	}
+	srv, _ := dataplaneServer(t, found(`{"timed_out":false,"_shards":{"total":2,"successful":2},"hits":{"total":{"value":1},"hits":[]}}`))
+	_, err := newDataplaneSearchClient(t, srv, "").SearchByTimeRange(now, now, "", "/_search", []byte(`{}`))
+	assert.NoError(t, err, "a whole answer passes")
+}
+
+// SearchWindows splits a window whose search came back as a timed-out PartialAnswerError, as the
+// dataplane path returns it, and reads every document once.
+func TestSearchWindowsSplitsAWindowThatTimedOutAsAnError(t *testing.T) {
+	start := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+	times, want := evenTimes(start, 40, 25*time.Millisecond)
+	s := &windowStore{times: times}
+	searches := 0
+	sc := NewTestSearchClient(func(since, until time.Time, index, uri string, body []byte) ([]byte, error) {
+		searches++
+		if until.Sub(since) > 200*time.Millisecond {
+			return nil, fmt.Errorf("dataplane-api log search: %w", &PartialAnswerError{TimedOut: true, Total: 3})
+		}
+		return s.search(since, until, index, uri, body)
+	})
+	var got []string
+	require.NoError(t, sc.SearchWindows(context.Background(), start, start.Add(time.Second), "", 100, 0,
+		func(time.Time, time.Time, int) []byte { return []byte(`{"size":100}`) },
+		func(resp *OpenSearchLogResponse) error {
+			for _, h := range resp.Hits.Hits {
+				got = append(got, h.Source.Timestamp)
+			}
+			return nil
+		}))
+	assert.Equal(t, want, got)
+	assert.Greater(t, searches, 5)
+}
+
 func TestAClusterWithARobustAddressKeepsTheLogProxy(t *testing.T) {
 	dp, calls := dataplaneServer(t, found(`{"from":"dataplane"}`))
 	robust := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -405,7 +459,10 @@ func TestIncompleteAnswers(t *testing.T) {
 	assert.ErrorIs(t, (&OpenSearchLogResponse{TimedOut: true}).Incomplete(), ErrSearchTimedOut)
 	var resp OpenSearchLogResponse
 	require.NoError(t, json.Unmarshal([]byte(`{"timed_out":false,"_shards":{"total":5,"successful":3,"failed":2},"hits":{"total":{"value":2}}}`), &resp))
-	assert.ErrorContains(t, resp.Incomplete(), "2 of 5 shards failed")
+	err := resp.Incomplete()
+	assert.ErrorContains(t, err, "2 of 5 shards failed")
+	assert.NotErrorIs(t, err, ErrSearchTimedOut)
+	assert.NoError(t, checkWholeAnswer([]byte(`not json`)), "an answer that does not decode is left to the caller")
 }
 
 func TestSearchWindowsStopsOnAFailure(t *testing.T) {

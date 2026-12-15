@@ -131,19 +131,48 @@ type OpenSearchShards struct {
 	Failed     int `json:"failed"`
 }
 
-// ErrSearchTimedOut is the error of an answer OpenSearch cut at the search's timeout.
+// ErrSearchTimedOut matches, through errors.Is, the PartialAnswerError of a search OpenSearch cut at
+// its timeout.
 var ErrSearchTimedOut = errors.New("the search timed out and its answer is partial")
 
-// Incomplete returns an error when the answer is not whole: ErrSearchTimedOut when the search was
-// cut at its timeout, another when shards failed; nil otherwise.
+// PartialAnswerError is an answer OpenSearch gave with status 200 that is not whole: cut at the
+// search's timeout, or with failed shards. Total is the hit count it reported, itself partial.
+type PartialAnswerError struct {
+	TimedOut                  bool
+	FailedShards, TotalShards int
+	Total                     int
+}
+
+func (e *PartialAnswerError) Error() string {
+	if e.TimedOut {
+		return fmt.Sprintf("%s (%d hits counted by then)", ErrSearchTimedOut.Error(), e.Total)
+	}
+	return fmt.Sprintf("%d of %d shards failed and the answer is partial", e.FailedShards, e.TotalShards)
+}
+
+// Is makes a timed-out answer match ErrSearchTimedOut.
+func (e *PartialAnswerError) Is(target error) bool { return target == ErrSearchTimedOut && e.TimedOut }
+
+// Incomplete returns a *PartialAnswerError when the answer is not whole, nil otherwise.
 func (r *OpenSearchLogResponse) Incomplete() error {
-	if r.TimedOut {
-		return ErrSearchTimedOut
+	failed, total := 0, 0
+	if r.Shards != nil {
+		failed, total = r.Shards.Failed, r.Shards.Total
 	}
-	if r.Shards != nil && r.Shards.Failed > 0 {
-		return fmt.Errorf("%d of %d shards failed and the answer is partial", r.Shards.Failed, r.Shards.Total)
+	if !r.TimedOut && failed == 0 {
+		return nil
 	}
-	return nil
+	return &PartialAnswerError{TimedOut: r.TimedOut, FailedShards: failed, TotalShards: total, Total: r.Hits.Total.Value}
+}
+
+// checkWholeAnswer returns a *PartialAnswerError when the _search answer raw is not whole; an answer
+// that does not decode is left to the caller.
+func checkWholeAnswer(raw []byte) error {
+	var resp OpenSearchLogResponse
+	if json.Unmarshal(raw, &resp) != nil {
+		return nil
+	}
+	return resp.Incomplete()
 }
 
 // EffectiveMessage returns the canonical message body for a hit, falling back to
