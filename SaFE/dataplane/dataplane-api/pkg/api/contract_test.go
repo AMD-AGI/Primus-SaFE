@@ -276,7 +276,7 @@ func trainingPointsFixture(t *testing.T, _ *contractSample) http.Handler {
 	pg, mock := mockPostgres(t)
 	expectResolve(mock, "train-x7k2p")
 	expectTrainingRoot(mock)
-	mock.ExpectQuery(`WHERE workload_id = ANY\(\$1\) AND lower\(data_source\) = lower\(\$2\) ORDER BY iteration, id LIMIT \$3$`).
+	mock.ExpectQuery(`WHERE workload_id = u\.uid AND lower\(data_source\) = lower\(\$2\) ORDER BY iteration, id LIMIT \$3\) t`).
 		WithArgs(sampleTrainingUIDs, "log", 3).WillReturnRows(sqlmock.NewRows(trainingPointColumns).
 		AddRow(41, "log", 0, 1, "node-01", at("2026-12-09T06:05:00Z"), []byte(`{"lm_loss":2.41,"tflops":301.5,"iteration_time_ms":1210,"file":"x"}`)).
 		AddRow(42, "log", 0, 2, "node-01", at("2026-12-09T06:05:36Z"), []byte(`{"lm_loss":2.37,"tflops":302,"iteration_time_ms":1195}`)).

@@ -269,6 +269,8 @@ type lensTrainingData struct {
 	// truncated says the run has more points than were read; latestLoss is then read on its own.
 	truncated bool
 	reader    trainingReader
+	// allowed is the caller's allow-list of metrics, empty for all.
+	allowed map[string]struct{}
 }
 
 func fetchLensTrainingPerformanceData(ctx context.Context, cluster, lensWorkloadUID, start, end, metricsExpr, dataSource string) (*lensTrainingData, error) {
@@ -286,12 +288,17 @@ func fetchLensTrainingPerformanceData(ctx context.Context, cluster, lensWorkload
 	}
 	selectedSource := chooseLensMetricDataSource(availableRows, dataSource)
 
-	all, truncated, err := reader.points(ctx, lensWorkloadUID, selectedSource, start, end)
+	// metricsExpr is a comma-separated allow-list from the caller; dataplane-api applies it as well.
+	allowed := parseMetricsAllowList(metricsExpr)
+	allowedNames := make([]string, 0, len(allowed))
+	for name := range allowed {
+		allowedNames = append(allowedNames, name)
+	}
+	sort.Strings(allowedNames)
+	all, truncated, err := reader.points(ctx, lensWorkloadUID, selectedSource, start, end, allowedNames)
 	if err != nil {
 		return nil, err
 	}
-	// metricsExpr is a comma-separated allow-list from the caller.
-	allowed := parseMetricsAllowList(metricsExpr)
 	points := make([]PosttrainMetricPoint, 0, len(all))
 	for _, point := range all {
 		if point.MetricName == "" {
@@ -324,32 +331,34 @@ func fetchLensTrainingPerformanceData(ctx context.Context, cluster, lensWorkload
 	if selectedSource == "" {
 		selectedSource = inferMetricDataSourceFromPoints(points)
 	}
-	return &lensTrainingData{points: points, metrics: metrics, source: selectedSource, truncated: truncated, reader: reader}, nil
+	return &lensTrainingData{points: points, metrics: metrics, source: selectedSource, truncated: truncated, reader: reader,
+		allowed: allowed}, nil
 }
 
 // latestLoss is the run's latest loss: from the points read, or, when they were cut, from the
-// newest points.
+// newest points of the same source under the same allow-list.
 func (d *lensTrainingData) latestLoss(ctx context.Context, key string) *lossSummary {
 	if !d.truncated {
 		return latestLossSummaryFromPoints(d.points, d.metrics)
 	}
-	newest, err := d.reader.latest(ctx, key, d.source)
+	loss, _, err := newestLoss(ctx, d.reader, key, d.source, d.metrics, d.allowed)
 	if err != nil {
 		klog.V(4).Infof("failed to read the newest training points of %s: %v", key, err)
 		return nil
 	}
-	return latestLossSummaryFromPoints(newest, d.metrics)
+	return loss
 }
 
-// latest is the first page of robust-api's points, as robust-api has no order to ask for.
-func (r robustTrainingReader) latest(ctx context.Context, lensWorkloadUID, selectedSource string) ([]PosttrainMetricPoint, error) {
-	points, _, err := r.points(ctx, lensWorkloadUID, selectedSource, "", "")
-	return points, err
+// latest is the first page of robust-api's points, as robust-api has no order to ask for; there
+// is no next page.
+func (r robustTrainingReader) latest(ctx context.Context, lensWorkloadUID, selectedSource, _ string) ([]PosttrainMetricPoint, string, error) {
+	points, _, err := r.points(ctx, lensWorkloadUID, selectedSource, "", "", nil)
+	return points, "", err
 }
 
 // points reads the first page of robust-api's training points: it pages by iteration and takes no
-// time range. It does not tell whether the run has more.
-func (r robustTrainingReader) points(ctx context.Context, lensWorkloadUID, selectedSource, start, end string) ([]PosttrainMetricPoint, bool, error) {
+// time range nor metric names. It does not tell whether the run has more.
+func (r robustTrainingReader) points(ctx context.Context, lensWorkloadUID, selectedSource, start, end string, _ []string) ([]PosttrainMetricPoint, bool, error) {
 	cc := r.cc
 	params := url.Values{}
 	// robust-api does not accept arbitrary start/end filters on this endpoint
@@ -651,8 +660,8 @@ func latestLossSummaryFromPoints(points []PosttrainMetricPoint, metrics []string
 	}
 }
 
-// fetchLatestLossSummary reads the run's latest loss from its newest points only, and the metric
-// names of the source it read.
+// fetchLatestLossSummary reads the run's latest loss from its newest points only, back until a row
+// carries the loss (newestLoss), and the metric names of the points read.
 func fetchLatestLossSummary(ctx context.Context, cluster, lensWorkloadUID, start, end string) (*lossSummary, []string, error) {
 	if start == "" || end == "" {
 		return nil, nil, fmt.Errorf("start and end timestamps are required")
@@ -661,29 +670,9 @@ func fetchLatestLossSummary(ctx context.Context, cluster, lensWorkloadUID, start
 	if err != nil {
 		return nil, nil, err
 	}
-	availableRows, err := reader.availableMetrics(ctx, lensWorkloadUID, "")
-	if err != nil {
-		availableRows = nil
-	}
-	source := chooseLensMetricDataSource(availableRows, "")
-	newest, err := reader.latest(ctx, lensWorkloadUID, source)
-	if err != nil {
-		return nil, nil, err
-	}
-	metrics := availableMetricNamesForSource(availableRows, source)
-	if len(metrics) == 0 {
-		set := map[string]struct{}{}
-		for _, point := range newest {
-			if point.MetricName != "" {
-				set[point.MetricName] = struct{}{}
-			}
-		}
-		for metric := range set {
-			metrics = append(metrics, metric)
-		}
-		sort.Strings(metrics)
-	}
-	return latestLossSummaryFromPoints(newest, metrics), metrics, nil
+	// Every source, newest first: the names of the points read pick the loss metric, so the run's
+	// metric names, a read of every point, are not needed.
+	return newestLoss(ctx, reader, lensWorkloadUID, "", nil, nil)
 }
 
 func pickLossMetricName(metrics []string) string {

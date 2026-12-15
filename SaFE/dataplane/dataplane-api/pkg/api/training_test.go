@@ -20,7 +20,7 @@ func TestTrainingPointsPagesOnFromTheToken(t *testing.T) {
 	pg, mock := mockPostgres(t)
 	expectResolve(mock, "train-x7k2p")
 	expectTrainingRoot(mock)
-	mock.ExpectQuery(`WHERE workload_id = ANY\(\$1\) AND \(iteration, id\) > \(\$2, \$3\) ORDER BY iteration, id LIMIT \$4$`).
+	mock.ExpectQuery(`WHERE workload_id = u\.uid AND \(iteration, id\) > \(\$2, \$3\) ORDER BY iteration, id LIMIT \$4\) t\s+ORDER BY t\.iteration, t\.id LIMIT \$4$`).
 		WithArgs(sampleTrainingUIDs, 2, 42, MaxTrainingPoints+1).WillReturnRows(sqlmock.NewRows(trainingPointColumns).
 		AddRow(43, "wandb", 1, 3, "", at("2026-12-09T06:06:12Z"), []byte(`{"loss":2.3,"run_id":"r1"}`)))
 	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
@@ -49,13 +49,13 @@ func TestTrainingPointsNewestFirst(t *testing.T) {
 	pg, mock := mockPostgres(t)
 	expectResolve(mock, "train-x7k2p")
 	expectTrainingRoot(mock)
-	mock.ExpectQuery(`WHERE workload_id = ANY\(\$1\) AND lower\(data_source\) = lower\(\$2\) ORDER BY iteration DESC, id DESC LIMIT \$3$`).
+	mock.ExpectQuery(`WHERE workload_id = u\.uid AND lower\(data_source\) = lower\(\$2\) ORDER BY iteration DESC, id DESC LIMIT \$3\) t\s+ORDER BY t\.iteration DESC, t\.id DESC LIMIT \$3$`).
 		WithArgs(sampleTrainingUIDs, "Log", 2).WillReturnRows(sqlmock.NewRows(trainingPointColumns).
 		AddRow(43, "log", 0, 3, "", at("2026-12-09T06:06:12Z"), []byte(`{"loss":2.3}`)).
 		AddRow(42, "log", 0, 2, "", at("2026-12-09T06:05:36Z"), []byte(`{"loss":2.4}`)))
 	expectResolve(mock, "train-x7k2p")
 	expectTrainingRoot(mock)
-	mock.ExpectQuery(`AND \(iteration, id\) < \(\$2, \$3\) ORDER BY iteration DESC, id DESC LIMIT \$4$`).
+	mock.ExpectQuery(`AND \(iteration, id\) < \(\$2, \$3\) ORDER BY iteration DESC, id DESC LIMIT \$4\) t`).
 		WithArgs(sampleTrainingUIDs, 3, 43, 2).WillReturnRows(sqlmock.NewRows(trainingPointColumns))
 	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
 
@@ -74,6 +74,44 @@ func TestTrainingPointsNewestFirst(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Error(err)
 	}
+}
+
+// metrics= reads the points that carry one of the names and keeps only those in each; names=false
+// skips the names query of /training/metrics.
+func TestTrainingMetricFilterAndSourcesWithoutNames(t *testing.T) {
+	pg, mock := mockPostgres(t)
+	expectResolve(mock, "train-x7k2p")
+	expectTrainingRoot(mock)
+	mock.ExpectQuery(`WHERE workload_id = u\.uid AND jsonb_typeof\(performance\) = 'object' AND performance \?\| \$2::text\[\] ORDER BY iteration, id LIMIT \$3\) t`).
+		WithArgs(sampleTrainingUIDs, `{"loss","lr"}`, DefaultTrainingPoints+1).WillReturnRows(sqlmock.NewRows(trainingPointColumns).
+		AddRow(41, "log", 0, 1, "", at("2026-12-09T06:05:00Z"), []byte(`{"loss":2.4,"lr":0.1,"tflops":300}`)))
+	expectResolve(mock, "train-x7k2p")
+	expectTrainingRoot(mock)
+	mock.ExpectQuery(`^SELECT data_source, COUNT\(\*\)`).WithArgs(sampleTrainingUIDs).WillReturnRows(
+		sqlmock.NewRows([]string{"data_source", "count", "min", "max", "first", "last"}).
+			AddRow("log", 1, 1, 1, at("2026-12-09T06:05:00Z"), at("2026-12-09T06:05:00Z")))
+	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
+
+	var points TrainingPoints
+	rec := send(t, a, http.MethodGet, trainingPath+"points?metrics=loss,%20lr,", "", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &points); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(points.Items) != 1 || len(points.Items[0].Metrics) != 2 || points.Items[0].Metrics["tflops"] != 0 {
+		t.Errorf("metrics = %v", points.Items[0].Metrics)
+	}
+	var metrics TrainingMetrics
+	rec = send(t, a, http.MethodGet, trainingPath+"metrics?names=false", "", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &metrics); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(metrics.Sources) != 1 || len(metrics.Sources[0].Metrics) != 0 {
+		t.Errorf("sources = %+v", metrics.Sources)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+	wantError(t, send(t, a, http.MethodGet, trainingPath+"metrics?names=maybe", "", ""), http.StatusBadRequest, CodeInvalidArgument, "")
 }
 
 func TestTrainingPointsRefusesABadLimitOrderOrToken(t *testing.T) {

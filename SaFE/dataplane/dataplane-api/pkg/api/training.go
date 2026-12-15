@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lib/pq"
@@ -109,6 +110,15 @@ func trainingUIDs(ctx context.Context, db *sql.DB, wl *Workload) ([]string, erro
 }
 
 func (a *API) handleTrainingMetrics(w http.ResponseWriter, r *http.Request) {
+	withNames := true
+	switch v := r.URL.Query().Get("names"); v {
+	case "", "true":
+	case "false":
+		withNames = false
+	default:
+		a.writeError(w, r, invalidArgument("names %q is not true or false", v))
+		return
+	}
 	wl, err := a.resolveWorkload(r.Context(), r.PathValue("uid"))
 	if err != nil {
 		a.writeError(w, r, err)
@@ -142,7 +152,7 @@ func (a *API) handleTrainingMetrics(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		rows.Close()
-		if len(resp.Sources) == 0 {
+		if len(resp.Sources) == 0 || !withNames {
 			return nil
 		}
 		names, err := db.QueryContext(ctx, trainingMetricNamesQuery, pq.Array(uids), MaxTrainingMetricNames+1)
@@ -229,29 +239,30 @@ func (a *API) handleTrainingPoints(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, invalidArgument("continue was returned for the other order"))
 		return
 	}
+	var metrics []string
+	for _, m := range strings.Split(q.Get("metrics"), ",") {
+		if m = strings.TrimSpace(m); m != "" {
+			metrics = append(metrics, m)
+		}
+	}
 	wl, err := a.resolveWorkload(r.Context(), r.PathValue("uid"))
 	if err != nil {
 		a.writeError(w, r, err)
 		return
 	}
-	query := `SELECT id, data_source, serial, iteration, COALESCE(node_name, ''), created_at, performance
-FROM training_performance
-WHERE workload_id = ANY($1)`
+	source := q.Get("source")
+	query := trainingPointsQuery(source != "", len(metrics) > 0, cur != nil, desc)
 	args := []any{nil}
-	if source := q.Get("source"); source != "" {
+	if source != "" {
 		args = append(args, source)
-		query += " AND lower(data_source) = lower($" + strconv.Itoa(len(args)) + ")"
 	}
-	cmp, dir := ">", ""
-	if desc {
-		cmp, dir = "<", " DESC"
+	if len(metrics) > 0 {
+		args = append(args, pq.Array(metrics))
 	}
 	if cur != nil {
 		args = append(args, cur.Iteration, cur.ID)
-		query += " AND (iteration, id) " + cmp + " ($" + strconv.Itoa(len(args)-1) + ", $" + strconv.Itoa(len(args)) + ")"
 	}
 	args = append(args, limit+1)
-	query += " ORDER BY iteration" + dir + ", id" + dir + " LIMIT $" + strconv.Itoa(len(args))
 
 	resp := &TrainingPoints{WorkloadUID: wl.UID, Items: []TrainingPoint{}}
 	err = a.stores.Postgres.Do(r.Context(), func(ctx context.Context, db *sql.DB) error {
@@ -282,6 +293,13 @@ WHERE workload_id = ANY($1)`
 				break
 			}
 			p.RecordedAt, p.Metrics = formatTime(recordedAt), numericMetrics(performance)
+			if len(metrics) > 0 {
+				for name := range p.Metrics {
+					if !slices.Contains(metrics, name) {
+						delete(p.Metrics, name)
+					}
+				}
+			}
 			resp.Items = append(resp.Items, p)
 			last = trainingCursor{Iteration: p.Iteration, ID: id, Desc: desc}
 		}
@@ -292,6 +310,38 @@ WHERE workload_id = ANY($1)`
 		return
 	}
 	a.writeJSON(w, http.StatusOK, resp)
+}
+
+// trainingPointsQuery is the page query of /training/points: $1 the workload's uids, then the
+// source, the metric names, the cursor and the limit, as many as are used. Each uid is read on its
+// own, so its rows come from the (workload_id, iteration, id) index in order up to the limit, and
+// only those few are merged; one query over all the uids would sort every point of the workload.
+func trainingPointsQuery(source, metrics, cursor, desc bool) string {
+	n := 1
+	next := func() string { n++; return "$" + strconv.Itoa(n) }
+	cmp, dir := ">", ""
+	if desc {
+		cmp, dir = "<", " DESC"
+	}
+	inner := `SELECT id, data_source, serial, iteration, COALESCE(node_name, '') AS node_name, created_at, performance
+    FROM training_performance
+    WHERE workload_id = u.uid`
+	if source {
+		inner += " AND lower(data_source) = lower(" + next() + ")"
+	}
+	if metrics {
+		inner += " AND jsonb_typeof(performance) = 'object' AND performance ?| " + next() + "::text[]"
+	}
+	if cursor {
+		i, id := next(), next()
+		inner += " AND (iteration, id) " + cmp + " (" + i + ", " + id + ")"
+	}
+	limit := next()
+	inner += " ORDER BY iteration" + dir + ", id" + dir + " LIMIT " + limit
+	return `SELECT t.id, t.data_source, t.serial, t.iteration, t.node_name, t.created_at, t.performance
+FROM unnest($1::text[]) AS u(uid)
+CROSS JOIN LATERAL (` + inner + `) t
+ORDER BY t.iteration` + dir + `, t.id` + dir + ` LIMIT ` + limit
 }
 
 // numericMetrics returns the entries of a performance object whose values are numbers; others,

@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
 )
@@ -669,5 +669,34 @@ func TestTrainingRoutesReadTheSaFEUIDOnPostgres(t *testing.T) {
 	older := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/sft-abc/training/points?order=desc&limit=5&continue="+newest["continue"].(string), CallerDebugAgent, ""))
 	if items := older["items"].([]any); len(items) != 2 || items[0].(map[string]any)["iteration"] != float64(2) {
 		t.Errorf("older = %v", older)
+	}
+}
+
+// Each uid of a page is read from idx_tp_workload_iteration in order up to the limit, so a page is a
+// range of that index for every uid, not a sort of every point of the workload.
+func TestTrainingPointsPageReadsEachUidFromTheIndex(t *testing.T) {
+	db := postgresDB(t)
+	seedDB(t, db,
+		`INSERT INTO training_performance (workload_id, data_source, iteration, serial, performance)
+		 SELECT uid, 'log', g, 0, jsonb_build_object('loss', g) FROM unnest(ARRAY['plan-a', 'plan-b']) AS uid, generate_series(1, 2000) AS g`,
+		`ANALYZE training_performance`)
+	for _, desc := range []bool{false, true} {
+		var plan []string
+		rows, err := db.Query("EXPLAIN "+trainingPointsQuery(false, false, true, desc), pq.Array([]string{"plan-a", "plan-b"}), 1000, 1, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, line)
+		}
+		_ = rows.Close()
+		text := strings.Join(plan, "\n")
+		if !strings.Contains(text, "idx_tp_workload_iteration") {
+			t.Errorf("desc=%v: the page does not read the index:\n%s", desc, text)
+		}
 	}
 }

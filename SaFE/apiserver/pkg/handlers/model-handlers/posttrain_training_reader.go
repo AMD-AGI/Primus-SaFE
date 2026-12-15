@@ -18,11 +18,16 @@ import (
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
-// maxDataplaneTrainingPoints bounds the training points read for one run's chart.
-const maxDataplaneTrainingPoints = 20000
+// maxDataplaneTrainingPoints bounds the rows read for one run's chart, each a point of every
+// metric of its row; with metrics named, only those come back.
+const maxDataplaneTrainingPoints = dataplaneclient.MaxTrainingPoints
 
-// latestDataplaneTrainingPoints is how many of the newest points are read for a run's latest loss.
-const latestDataplaneTrainingPoints = 200
+// latestDataplaneTrainingPoints is the page of newest rows read for a run's latest loss, and
+// latestPages how many pages are read back for a row that carries the loss.
+const (
+	latestDataplaneTrainingPoints = 200
+	latestPages                   = 5
+)
 
 // trainingReader reads the training points training-analyzer recorded for a cluster's workloads.
 type trainingReader interface {
@@ -30,10 +35,11 @@ type trainingReader interface {
 	workloadKey(ctx context.Context, workloadID, workspace, trainType string) (string, error)
 	availableMetrics(ctx context.Context, key, dataSource string) ([]lensAvailableMetricRow, error)
 	// points are the points of dataSource, or of every source when it is empty, one per metric, by
-	// iteration; truncated says the run has more than were read.
-	points(ctx context.Context, key, dataSource, start, end string) (points []PosttrainMetricPoint, truncated bool, err error)
-	// latest are the newest points of dataSource, one per metric, enough for the latest value of each.
-	latest(ctx context.Context, key, dataSource string) ([]PosttrainMetricPoint, error)
+	// iteration, of metrics only when it is set; truncated says the run has more than were read.
+	points(ctx context.Context, key, dataSource, start, end string, metrics []string) (points []PosttrainMetricPoint, truncated bool, err error)
+	// latest is a page of the newest points of dataSource, or of every source, one per metric, from
+	// cont, and the token of the next older page, "" at the end.
+	latest(ctx context.Context, key, dataSource, cont string) (points []PosttrainMetricPoint, next string, err error)
 }
 
 // dataplaneObserve runs a dataplane-api call and records its dependency latency.
@@ -48,7 +54,9 @@ func dataplaneObserve(fn func() error) error {
 var clusterClients = commonutils.NewObjectManagerSingleton
 
 // trainingReaderFor returns the training reader of a cluster: robust-api while the cluster has a
-// robust-api address, as its logs keep robust-api's log proxy, else its own dataplane-api.
+// robust-api address, as its logs keep robust-api's log proxy, else its own dataplane-api. As for
+// the logs, a cluster without a robust-api client is read through dataplane-api only once robust
+// discovery has synced: before that, the missing client may only be one not registered yet.
 func trainingReaderFor(cluster string) (trainingReader, error) {
 	cluster = strings.TrimSpace(cluster)
 	if cluster == "" {
@@ -57,6 +65,9 @@ func trainingReaderFor(cluster string) (trainingReader, error) {
 	if rc := GetRobustClient(); rc != nil {
 		if cc := rc.ForCluster(cluster); cc != nil {
 			return robustTrainingReader{cc: cc, cluster: cluster}, nil
+		}
+		if !rc.Synced() {
+			return nil, fmt.Errorf("robust discovery has not synced yet; cluster %q may still get a robust-api address", cluster)
 		}
 	}
 	factory, err := commonutils.GetK8sClientFactory(clusterClients(), cluster)
@@ -132,11 +143,13 @@ func (r dataplaneTrainingReader) availableMetrics(ctx context.Context, key, data
 	return out, nil
 }
 
-// points pages through the workload's points by iteration, at most maxDataplaneTrainingPoints of
-// them; the run's whole range is read, as the chart shows it, and a longer run is reported cut.
-func (r dataplaneTrainingReader) points(ctx context.Context, key, dataSource, _, _ string) ([]PosttrainMetricPoint, bool, error) {
+// points pages through the workload's points by iteration, at most maxDataplaneTrainingPoints rows
+// of them, of metrics only when it is set; the run's whole range is read, as the chart shows it, and
+// a longer run is reported cut.
+func (r dataplaneTrainingReader) points(ctx context.Context, key, dataSource, _, _ string, metrics []string) ([]PosttrainMetricPoint, bool, error) {
 	var out []PosttrainMetricPoint
-	opts := dataplaneclient.TrainingPointsOptions{Source: strings.TrimSpace(dataSource), Limit: dataplaneclient.MaxTrainingPoints}
+	opts := dataplaneclient.TrainingPointsOptions{Source: strings.TrimSpace(dataSource), Metrics: metrics,
+		Limit: dataplaneclient.MaxTrainingPoints}
 	read := 0
 	for {
 		var page *dataplaneclient.TrainingPoints
@@ -155,15 +168,59 @@ func (r dataplaneTrainingReader) points(ctx context.Context, key, dataSource, _,
 	}
 }
 
-// latest reads one page of the newest points.
-func (r dataplaneTrainingReader) latest(ctx context.Context, key, dataSource string) ([]PosttrainMetricPoint, error) {
+// latest reads a page of the newest points from cont.
+func (r dataplaneTrainingReader) latest(ctx context.Context, key, dataSource, cont string) ([]PosttrainMetricPoint, string, error) {
 	opts := dataplaneclient.TrainingPointsOptions{Source: strings.TrimSpace(dataSource), Limit: latestDataplaneTrainingPoints,
-		Order: dataplaneclient.OrderDesc}
+		Order: dataplaneclient.OrderDesc, Continue: cont}
 	var page *dataplaneclient.TrainingPoints
 	if err := dataplaneObserve(func() (err error) { page, err = r.dp.ListTrainingPoints(ctx, key, opts); return }); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return appendTrainingPoints(nil, page.Items), nil
+	return appendTrainingPoints(nil, page.Items), page.Continue, nil
+}
+
+// newestLoss reads the newest points of source, a page at a time and at most latestPages, until
+// one carries the run's loss metric, picked from names and the names of the points read; allowed,
+// when set, keeps the points of those metrics only, as the chart's allow-list does.
+func newestLoss(ctx context.Context, reader trainingReader, key, source string, names []string,
+	allowed map[string]struct{}) (*lossSummary, []string, error) {
+	known := map[string]bool{}
+	for _, n := range names {
+		known[n] = true
+	}
+	var read []PosttrainMetricPoint
+	cont := ""
+	for page := 0; page < latestPages; page++ {
+		points, next, err := reader.latest(ctx, key, source, cont)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, p := range points {
+			if p.MetricName == "" {
+				continue
+			}
+			if _, ok := allowed[p.MetricName]; len(allowed) > 0 && !ok {
+				continue
+			}
+			read = append(read, p)
+			known[p.MetricName] = true
+		}
+		all := make([]string, 0, len(known))
+		for n := range known {
+			all = append(all, n)
+		}
+		sort.Strings(all)
+		if loss := latestLossSummaryFromPoints(read, all); loss != nil || next == "" {
+			return loss, all, nil
+		}
+		cont = next
+	}
+	all := make([]string, 0, len(known))
+	for n := range known {
+		all = append(all, n)
+	}
+	sort.Strings(all)
+	return nil, all, nil
 }
 
 func appendTrainingPoints(out []PosttrainMetricPoint, items []dataplaneclient.TrainingPoint) []PosttrainMetricPoint {

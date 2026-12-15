@@ -70,11 +70,18 @@ spec:
                   key: {{ dig "opensearchPasswordSecret" "key" "password" $store }}
             {{- end }}
             {{- end }}
+          # The gateway migrates the robust database before it serves, which can take minutes on a large
+          # table (an index build); the startup probe gives it that long before liveness counts.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            failureThreshold: {{ .Values.startupProbe.failureThreshold }}
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
-            initialDelaySeconds: 10
             periodSeconds: 15
           readinessProbe:
             httpGet:

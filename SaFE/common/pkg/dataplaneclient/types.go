@@ -227,9 +227,11 @@ type TrainingPoint struct {
 const MaxTrainingPoints = 5000
 
 // TrainingPointsOptions select a page of training points: of one source when Source is set (any
-// case), by iteration, the newest first with Order OrderDesc.
+// case), with those of Metrics only when it is set (a point carrying none of them is left out), by
+// iteration, the newest first with Order OrderDesc.
 type TrainingPointsOptions struct {
 	Source   string
+	Metrics  []string
 	Limit    int
 	Order    string
 	Continue string

@@ -53,6 +53,11 @@ topology:
   enabled: true
   interval: 5m
 
+# The gateway migrates the robust database before /healthz answers; failureThreshold x 10s is how
+# long a migration (an index build on a large table) may take before the container is restarted.
+startupProbe:
+  failureThreshold: 60
+
 # The gateway decodes, relabels and re-encodes every series vmagent scrapes. At
 # 500m it was throttled 94% of the time on a 7-node GPU cluster, vmagent's queue
 # to it stayed at its 1 GiB cap and dropped data, and workload_* arrived minutes

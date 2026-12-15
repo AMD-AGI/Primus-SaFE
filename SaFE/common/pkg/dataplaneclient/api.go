@@ -82,6 +82,7 @@ func (c *Client) ListTrainingPoints(ctx context.Context, key string, opts Traini
 		q.Set("limit", strconv.Itoa(opts.Limit))
 	}
 	set(q, "order", opts.Order)
+	set(q, "metrics", strings.Join(opts.Metrics, ","))
 	set(q, "continue", opts.Continue)
 	out := &TrainingPoints{}
 	if err := c.call(ctx, http.MethodGet, "/workloads/"+key+"/training/points", q, nil, out); err != nil {
