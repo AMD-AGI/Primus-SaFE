@@ -84,36 +84,6 @@ func TestGenerateWorkspace(t *testing.T) {
 	testifyassert.NotEmpty(t, ws.Spec.Scopes)
 }
 
-// The low-utilization policy is carried through create, patch and get.
-func TestWorkspaceLowUtilizationRoundTrip(t *testing.T) {
-	h, user := newAdminHandlerWithObjects()
-	policies := map[v1.WorkspaceScope]v1.LowUtilizationPolicy{
-		v1.TrainScope: {Threshold: 5, Window: "30m", Mode: v1.LowUtilizationMin, NotifyBefore: "15m", DryRun: true},
-	}
-	ws, err := h.generateWorkspace(context.Background(), user, &view.CreateWorkspaceRequest{
-		Name: "myws", ClusterId: "c1", LowUtilization: policies,
-	})
-	testifyassert.NoError(t, err)
-	assert.Equal(t, policies, ws.Spec.LowUtilization)
-	assert.Equal(t, policies, h.cvtToWorkspaceResponseItem(context.Background(), ws).LowUtilization)
-
-	// A patch without the field keeps it.
-	testifyassert.NoError(t, h.applyWorkspacePatch(context.Background(), ws, user, &view.PatchWorkspaceRequest{}))
-	assert.Equal(t, policies, ws.Spec.LowUtilization)
-
-	changed := map[v1.WorkspaceScope]v1.LowUtilizationPolicy{
-		v1.InferScope: {Threshold: 10, Window: "1h", Mode: v1.LowUtilizationAverage},
-	}
-	testifyassert.NoError(t, h.applyWorkspacePatch(context.Background(), ws, user,
-		&view.PatchWorkspaceRequest{LowUtilization: &changed}))
-	assert.Equal(t, changed, ws.Spec.LowUtilization)
-
-	empty := map[v1.WorkspaceScope]v1.LowUtilizationPolicy{}
-	testifyassert.NoError(t, h.applyWorkspacePatch(context.Background(), ws, user,
-		&view.PatchWorkspaceRequest{LowUtilization: &empty}))
-	testifyassert.Empty(t, ws.Spec.LowUtilization)
-}
-
 func TestGenerateWorkspaceExternalForcesReplicaZero(t *testing.T) {
 	h, user := newAdminHandlerWithObjects()
 	req := &view.CreateWorkspaceRequest{
@@ -317,6 +287,34 @@ func TestPatchWorkspaceHandler(t *testing.T) {
 	c.Set(common.Name, "ws-1")
 	h.PatchWorkspace(c)
 	assert.Equal(t, http.StatusOK, rsp.Code)
+}
+
+// A client built before the policies still sends idleTime, lowUtilization or qos; the request is
+// refused rather than answered as saved.
+func TestRemovedPolicyKeysAreRefused(t *testing.T) {
+	target := genWorkspaceUser("to-patch", nil, nil)
+	h, user := newAdminHandlerWithObjects(&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-1"}}, target)
+
+	for _, body := range []string{
+		`{"idleTime":{"Sandbox":"12h0m0s"}}`,
+		`{"lowUtilization":{}}`,
+		`{"description":"d","idleTime":{}}`,
+	} {
+		rsp := handlerCall(t, h, user.Name, "ws-1", http.MethodPatch, []byte(body), h.PatchWorkspace)
+		testifyassert.Equal(t, http.StatusBadRequest, rsp.Code, body)
+		testifyassert.Contains(t, rsp.Body.String(), "Policy tab", body)
+	}
+	rsp := handlerCall(t, h, user.Name, "", http.MethodPost,
+		[]byte(`{"name":"ws-2","cluster":"c1","idleTime":{"Sandbox":"1h0m0s"}}`), h.CreateWorkspace)
+	testifyassert.Equal(t, http.StatusBadRequest, rsp.Code)
+	rsp = handlerCall(t, h, user.Name, "to-patch", http.MethodPatch,
+		[]byte(`{"qos":{"workspaces":{}}}`), h.PatchUser)
+	testifyassert.Equal(t, http.StatusBadRequest, rsp.Code)
+	testifyassert.Contains(t, rsp.Body.String(), "personal policy")
+
+	rsp = handlerCall(t, h, user.Name, "ws-1", http.MethodPatch,
+		[]byte(`{"description":"d","idleTime":null,"lowUtilization":null}`), h.PatchWorkspace)
+	testifyassert.Equal(t, http.StatusOK, rsp.Code, "a null key is not sent")
 }
 
 func TestApplyWorkspacePatch(t *testing.T) {

@@ -20,16 +20,21 @@ import (
 func TestSetSandboxIdleTimeout(t *testing.T) {
 	scheme, err := genMockScheme()
 	assert.NilError(t, err)
-	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}, Spec: v1.WorkspaceSpec{
-		IdleTime: map[v1.WorkspaceScope]string{v1.SandboxScope: "2h", v1.TrainScope: "3h"},
-	}}
+	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}}
+	sandbox := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "sandbox-2h"},
+		Spec: v1.PolicySpec{WorkloadKinds: []string{common.SandboxKind}, Rules: v1.PolicyRules{IdleTime: "2h"}}}
+	pytorch := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "pytorch-3h"},
+		Spec: v1.PolicySpec{WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{IdleTime: "3h"}}}
+	wsCfg := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws"},
+		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws"},
+			AllOf: &v1.PolicyBindings{Default: []string{"sandbox-2h", "pytorch-3h"}}}}
 	off := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "off"},
 		Spec: v1.PolicySpec{WorkloadKinds: []string{common.SandboxKind}, Rules: v1.PolicyRules{IdleTime: v1.NoLimitStr}}}
 	cfg := &v1.PolicyConfig{ObjectMeta: metav1.ObjectMeta{Name: "workspace-off"},
 		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "off"},
 			AllOf: &v1.PolicyBindings{Default: []string{"off"}}}}
 	r := &DispatcherReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(ws, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "off"}}, off, cfg).Build()}
+		WithObjects(ws, sandbox, pytorch, wsCfg, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "off"}}, off, cfg).Build()}
 	workload := func(workspace, kind string) *v1.Workload {
 		w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
 		w.Spec.Workspace = workspace
@@ -42,7 +47,7 @@ func TestSetSandboxIdleTimeout(t *testing.T) {
 	assert.NilError(t, r.setSandboxIdleTimeout(ctx, w))
 	assert.Equal(t, v1.GetAnnotation(w, sandboxIdleTimeoutAnnotation), "2h")
 
-	// The PyTorchJob of an Agent Sandbox grant takes the Train idle time, as before the policies.
+	// The PyTorchJob of an Agent Sandbox grant takes its own idle time.
 	w = workload("ws", common.PytorchJobKind)
 	assert.NilError(t, r.setSandboxIdleTimeout(ctx, w))
 	assert.Equal(t, v1.GetAnnotation(w, sandboxIdleTimeoutAnnotation), "3h")

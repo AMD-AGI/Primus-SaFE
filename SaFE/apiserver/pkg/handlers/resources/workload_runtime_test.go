@@ -30,7 +30,7 @@ const userManager = "manager-user"
 
 var conditionReasonPattern = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
 
-// newRuntimeFixture adds a workspace ws1 on cluster c1, whose Qos lets Train workloads run 3h,
+// newRuntimeFixture adds a workspace ws1 on cluster c1, whose policy lets Train workloads run 3h,
 // and a default user who manages ws1.
 func newRuntimeFixture(t *testing.T) *accessFixture {
 	t.Helper()
@@ -72,7 +72,7 @@ func (f *accessFixture) roles(t *testing.T, userId string) (*v1.User, []*v1.Role
 	return requestUser, f.h.accessController.GetRoles(t.Context(), requestUser)
 }
 
-func TestWorkloadTimeoutPatchAboveQosLimit(t *testing.T) {
+func TestWorkloadTimeoutPatchAboveLimit(t *testing.T) {
 	f := newRuntimeFixture(t)
 	workload := runtimeWorkload(3600)
 	update := func(userId string, timeout int) (*runtimeChange, error) {
@@ -119,7 +119,7 @@ func TestWorkloadTimeoutPatchAboveQosLimit(t *testing.T) {
 	assert.Nil(t, change)
 }
 
-func TestWorkloadTimeoutCreateAboveQosLimit(t *testing.T) {
+func TestWorkloadTimeoutCreateAboveLimit(t *testing.T) {
 	f := newRuntimeFixture(t)
 	create := func(userId string, timeout int) (*v1.Workload, *metav1.Condition, error) {
 		requestUser, roles := f.roles(t, userId)

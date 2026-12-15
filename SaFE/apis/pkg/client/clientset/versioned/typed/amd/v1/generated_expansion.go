@@ -40,8 +40,6 @@ type PolicyExpansion interface{}
 
 type PolicyConfigExpansion interface{}
 
-type QosExpansion interface{}
-
 type ResourceTemplateExpansion interface{}
 
 type RoleExpansion interface{}

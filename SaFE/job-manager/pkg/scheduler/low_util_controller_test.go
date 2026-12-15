@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -63,16 +64,59 @@ func (f *fakeGPUWindow) GetWorkloadGPUWindow(_ context.Context, cluster string,
 }
 
 func lowUtilPolicy(mode v1.LowUtilizationMode) v1.LowUtilizationPolicy {
-	return v1.LowUtilizationPolicy{Threshold: 5, Window: "1h", Mode: mode, GracePeriod: "30m", NotifyBefore: "30m"}
+	return v1.LowUtilizationPolicy{Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "1h"}},
+		Mode: mode, GracePeriod: "30m", NotifyBefore: "30m"}
 }
 
-func lowUtilTestWorkspace(policy v1.LowUtilizationPolicy) *v1.Workspace {
-	return &v1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws"},
-		Spec: v1.WorkspaceSpec{
-			LowUtilization: map[v1.WorkspaceScope]v1.LowUtilizationPolicy{v1.TrainScope: policy},
-		},
+// lowUtilWorkspace is a workspace whose config binds one low utilization policy per scope at
+// allOf.default; newLowUtilTestController creates the policies and the config along with it.
+type lowUtilWorkspace struct {
+	*v1.Workspace
+	policies map[v1.WorkspaceScope]v1.LowUtilizationPolicy
+}
+
+func lowUtilTestWorkspace(policy v1.LowUtilizationPolicy) *lowUtilWorkspace {
+	return &lowUtilWorkspace{
+		Workspace: &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}},
+		policies:  map[v1.WorkspaceScope]v1.LowUtilizationPolicy{v1.TrainScope: policy},
 	}
+}
+
+func lowUtilScopePolicyName(workspace string, scope v1.WorkspaceScope) string {
+	return workspace + "-lowutil-" + strings.ToLower(string(scope))
+}
+
+// objects returns the workspace, its policies and its config.
+func (w *lowUtilWorkspace) objects() []ctrlclient.Object {
+	out := []ctrlclient.Object{w.Workspace}
+	scopes := make([]string, 0, len(w.policies))
+	for scope := range w.policies {
+		scopes = append(scopes, string(scope))
+	}
+	sort.Strings(scopes)
+	names := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		lu := w.policies[v1.WorkspaceScope(scope)]
+		name := lowUtilScopePolicyName(w.Name, v1.WorkspaceScope(scope))
+		out = append(out, &v1.Policy{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: v1.PolicySpec{
+				WorkloadKinds: commonpolicy.KindsOfScope(v1.WorkspaceScope(scope)),
+				Rules:         v1.PolicyRules{LowUtilization: &lu},
+			},
+		})
+		names = append(names, name)
+	}
+	return append(out, lowUtilConfig(v1.PolicyTargetWorkspace, w.Name, names, nil))
+}
+
+// setLowUtilPolicy replaces the policy of a scope of workspace ws.
+func setLowUtilPolicy(t *testing.T, cl ctrlclient.Client, scope v1.WorkspaceScope, lu v1.LowUtilizationPolicy) {
+	t.Helper()
+	p := &v1.Policy{}
+	assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: lowUtilScopePolicyName("ws", scope)}, p))
+	p.Spec.Rules.LowUtilization = &lu
+	assert.NilError(t, cl.Update(context.Background(), p))
 }
 
 // lowUtilTestWorkload is a training workload that started two hours ago on the given nodes.
@@ -103,9 +147,17 @@ func gpuWindow(uid string, max float64, samples int, nodes ...robustclient.GPUWi
 func newLowUtilTestController(t *testing.T, src gpuWindowSource,
 	objs ...ctrlclient.Object) (*LowUtilizationController, ctrlclient.Client, *record.FakeRecorder) {
 	t.Helper()
+	var all []ctrlclient.Object
+	for _, o := range objs {
+		if ws, ok := o.(*lowUtilWorkspace); ok {
+			all = append(all, ws.objects()...)
+		} else {
+			all = append(all, o)
+		}
+	}
 	cl := ctrlfake.NewClientBuilder().
 		WithScheme(ttlScheme(t)).
-		WithObjects(objs...).
+		WithObjects(all...).
 		WithStatusSubresource(&v1.Workload{}).
 		Build()
 	rec := record.NewFakeRecorder(10)
@@ -125,7 +177,7 @@ func getLowUtilWorkload(t *testing.T, cl ctrlclient.Client, name string) (*v1.Wo
 
 func TestDecideLowUtilAverage(t *testing.T) {
 	policy := lowUtilPolicy(v1.LowUtilizationAverage)
-	mode, rule := policy.Mode, policy.EffectiveRules()[0]
+	mode, rule := policy.Mode, policy.Rules[0]
 	idle := gpuWindow("u", 3, 60)
 	busy := gpuWindow("u", 40, 60)
 	sparse := gpuWindow("u", 3, 53)
@@ -149,7 +201,7 @@ func TestDecideLowUtilAverage(t *testing.T) {
 
 func TestDecideLowUtilMin(t *testing.T) {
 	policy := lowUtilPolicy(v1.LowUtilizationMin)
-	mode, rule := policy.Mode, policy.EffectiveRules()[0]
+	mode, rule := policy.Mode, policy.Rules[0]
 	n := func(name string, max float64, samples int) robustclient.GPUWindowNode {
 		return robustclient.GPUWindowNode{Node: name, Max: max, Samples: samples}
 	}
@@ -271,11 +323,8 @@ func TestLowUtilDryRunToEnforcementStartsFreshCountdown(t *testing.T) {
 	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilEnforcedAtAnnotation), "")
 	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilNotifiedAtAnnotation), "")
 
-	ws := &v1.Workspace{}
-	assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: "ws"}, ws))
 	policy.DryRun = false
-	ws.Spec.LowUtilization[v1.TrainScope] = policy
-	assert.NilError(t, cl.Update(context.Background(), ws))
+	setLowUtilPolicy(t, cl, v1.TrainScope, policy)
 	r.now = func() time.Time { return lowUtilTestNow }
 	r.runOnce(context.Background())
 
@@ -286,7 +335,7 @@ func TestLowUtilDryRunToEnforcementStartsFreshCountdown(t *testing.T) {
 	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilEnforcedAtAnnotation), now)
 	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilNotifiedAtAnnotation), now)
 	timeline := lowUtilTimeline(t, cl, "w")
-	assert.DeepEqual(t, lowUtilReasons(timeline), []string{"Detected_1", "DryRunWouldStop_1", "Enforced_1"})
+	assert.DeepEqual(t, lowUtilReasons(timeline), []string{"Detected_1_lt5_1h", "DryRunWouldStop_1", "Enforced_1"})
 	assert.Equal(t, timeline[2].Message, "the low utilization policy is enforced now; the workload will be stopped at "+
 		lowUtilTestNow.Add(30*time.Minute).Format(time.RFC3339)+" if it stays idle")
 
@@ -393,7 +442,7 @@ func TestLowUtilActiveResetsDetection(t *testing.T) {
 // A workload hovering around the threshold keeps one detection, one notice and one countdown.
 func TestLowUtilOscillationKeepsOneCountdown(t *testing.T) {
 	policy := lowUtilPolicy(v1.LowUtilizationAverage)
-	policy.Threshold = 10
+	policy.Rules[0].Threshold = 10
 	src := &fakeGPUWindow{}
 	r, cl, rec := newLowUtilTestController(t, src, lowUtilTestWorkspace(policy), lowUtilTestWorkload("w", "a"))
 
@@ -409,7 +458,7 @@ func TestLowUtilOscillationKeepsOneCountdown(t *testing.T) {
 	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation), first)
 	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilEnforcedAtAnnotation), first)
 	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilNotifiedAtAnnotation), first)
-	assert.DeepEqual(t, lowUtilReasons(lowUtilTimeline(t, cl, "w")), []string{"Detected_1"})
+	assert.DeepEqual(t, lowUtilReasons(lowUtilTimeline(t, cl, "w")), []string{"Detected_1_lt10_1h"})
 	assert.Equal(t, len(rec.Events), 1)
 
 	r.now = func() time.Time { return lowUtilTestNow.Add(40 * time.Minute) }
@@ -445,7 +494,7 @@ func TestLowUtilNoticeRateLimited(t *testing.T) {
 }
 
 func TestLowUtilCooldown(t *testing.T) {
-	assert.Equal(t, lowUtilCooldown(&v1.LowUtilizationPolicy{Threshold: 5, Window: "1h"}), time.Hour)
+	assert.Equal(t, lowUtilCooldown(&v1.LowUtilizationPolicy{Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: "1h"}}}), time.Hour)
 	rules := lowUtilRulesPolicy()
 	assert.Equal(t, lowUtilCooldown(&rules), 30*time.Minute)
 	rules.Cooldown = "2h"
@@ -662,7 +711,8 @@ func TestLowUtilUserListErrorSkipsRound(t *testing.T) {
 	w := lowUtilOwnedWorkload("w", "alice", "ws")
 	cl := ctrlfake.NewClientBuilder().
 		WithScheme(ttlScheme(t)).
-		WithObjects(lowUtilTestWorkspace(lowUtilPolicy(v1.LowUtilizationAverage)), lowUtilExemptUser("alice", "ws"), w).
+		WithObjects(append(lowUtilTestWorkspace(lowUtilPolicy(v1.LowUtilizationAverage)).objects(),
+			lowUtilExemptUser("alice", "ws"), w)...).
 		WithStatusSubresource(&v1.Workload{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			List: func(ctx context.Context, c ctrlclient.WithWatch, list ctrlclient.ObjectList, opts ...ctrlclient.ListOption) error {
@@ -704,8 +754,8 @@ func TestLowUtilSkipsUnsupportedCluster(t *testing.T) {
 func TestLowUtilGroupsRequestsByWindow(t *testing.T) {
 	ws := lowUtilTestWorkspace(lowUtilPolicy(v1.LowUtilizationAverage))
 	inferPolicy := lowUtilPolicy(v1.LowUtilizationAverage)
-	inferPolicy.Window = "2h"
-	ws.Spec.LowUtilization[v1.InferScope] = inferPolicy
+	inferPolicy.Rules = []v1.LowUtilizationRule{{Threshold: 5, Window: "2h"}}
+	ws.policies[v1.InferScope] = inferPolicy
 	train := lowUtilTestWorkload("train", "a")
 	infer := lowUtilTestWorkload("infer", "a")
 	infer.Spec.GroupVersionKind.Kind = common.DeploymentKind
@@ -775,8 +825,8 @@ func TestLowUtilDryRunDetectionAddsTimelineEntry(t *testing.T) {
 
 	timeline := lowUtilTimeline(t, cl, "w")
 	assert.Equal(t, len(timeline), 1)
-	assert.Equal(t, timeline[0].Reason, "Detected_1")
-	assert.Assert(t, strings.HasPrefix(timeline[0].Message, "low GPU utilization: "), timeline[0].Message)
+	assert.Equal(t, timeline[0].Reason, "Detected_1_lt5_1h")
+	assert.Assert(t, strings.HasPrefix(timeline[0].Message, "low GPU utilization below 5% for 1h: "), timeline[0].Message)
 	assert.Assert(t, strings.HasSuffix(timeline[0].Message, "; dry run, the workload will not be stopped"), timeline[0].Message)
 	assert.Assert(t, timeline[0].LastTransitionTime.Time.Equal(lowUtilTestNow))
 }
@@ -791,7 +841,7 @@ func TestLowUtilDetectionAddsTimelineEntryWithStopTime(t *testing.T) {
 
 	timeline := lowUtilTimeline(t, cl, "w")
 	assert.Equal(t, len(timeline), 1)
-	assert.Equal(t, timeline[0].Reason, "Detected_1")
+	assert.Equal(t, timeline[0].Reason, "Detected_1_lt5_1h")
 	want := "; the workload will be stopped at " + lowUtilTestNow.Add(30*time.Minute).Format(time.RFC3339) + " if it stays idle"
 	assert.Assert(t, strings.HasSuffix(timeline[0].Message, want), timeline[0].Message)
 }
@@ -801,7 +851,9 @@ func TestLowUtilDryRunWouldStopAddedOncePerEpisode(t *testing.T) {
 	policy.DryRun = true
 	w := lowUtilTestWorkload("w", "a")
 	v1.SetAnnotation(w, v1.WorkloadLowUtilDetectedAtAnnotation, lowUtilTestNow.Add(-2*time.Hour).Format(time.RFC3339))
-	w.Status.Conditions = []metav1.Condition{lowUtilDetectedCondition()}
+	detected := lowUtilDetectedCondition()
+	detected.Reason = "Detected_1_lt5_1h"
+	w.Status.Conditions = []metav1.Condition{detected}
 	src := &fakeGPUWindow{windows: map[string]robustclient.WorkloadGPUWindow{"w-uid": gpuWindow("w-uid", 1, 60)}}
 	r, cl, _ := newLowUtilTestController(t, src, lowUtilTestWorkspace(policy), w)
 
@@ -809,8 +861,8 @@ func TestLowUtilDryRunWouldStopAddedOncePerEpisode(t *testing.T) {
 	r.runOnce(context.Background())
 
 	timeline := lowUtilTimeline(t, cl, "w")
-	assert.DeepEqual(t, lowUtilReasons(timeline), []string{"Detected_1", "DryRunWouldStop_1"})
-	assert.Assert(t, strings.HasPrefix(timeline[1].Message, "dry run: the workload would be stopped now (low GPU utilization: "),
+	assert.DeepEqual(t, lowUtilReasons(timeline), []string{"Detected_1_lt5_1h", "DryRunWouldStop_1"})
+	assert.Assert(t, strings.HasPrefix(timeline[1].Message, "dry run: the workload would be stopped now (low GPU utilization below "),
 		timeline[1].Message)
 	got, err := getLowUtilWorkload(t, cl, "w")
 	assert.NilError(t, err)
@@ -864,7 +916,7 @@ func TestLowUtilEpisodesAddNewTimelineEntries(t *testing.T) {
 	r.runOnce(context.Background())
 
 	assert.DeepEqual(t, lowUtilReasons(lowUtilTimeline(t, cl, "w")), []string{
-		"Detected_1", "DryRunWouldStop_1", "Recovered_1", "Detected_2", "DryRunWouldStop_2"})
+		"Detected_1_lt5_1h", "DryRunWouldStop_1", "Recovered_1", "Detected_2_lt5_1h", "DryRunWouldStop_2"})
 }
 
 // With the first episode trimmed from the history, the next one still gets a new index.
@@ -880,7 +932,7 @@ func TestLowUtilEpisodeSurvivesTrimmedHistory(t *testing.T) {
 
 	r.runOnce(context.Background())
 
-	assert.DeepEqual(t, lowUtilReasons(lowUtilTimeline(t, cl, "w")), []string{"Detected_2", "Recovered_2", "Detected_3"})
+	assert.DeepEqual(t, lowUtilReasons(lowUtilTimeline(t, cl, "w")), []string{"Detected_2", "Recovered_2", "Detected_3_lt5_1h"})
 }
 
 // After the exemption is revoked, a detection whose mark was saved but whose entry was not
@@ -892,12 +944,6 @@ func TestLowUtilDetectionAfterExemptionRetriesNewEpisode(t *testing.T) {
 		src      *fakeGPUWindow
 		want     string
 	}{
-		"legacy": {
-			policy:   lowUtilPolicy(v1.LowUtilizationAverage),
-			detected: "Detected_1",
-			src:      &fakeGPUWindow{windows: map[string]robustclient.WorkloadGPUWindow{"w-uid": gpuWindow("w-uid", 1, 60)}},
-			want:     "Detected_2",
-		},
 		"rules": {
 			policy:   lowUtilRulesPolicy(),
 			detected: "Detected_1_lt11_30m",
@@ -1112,21 +1158,6 @@ func TestLowUtilRulesUnknownAndActiveIsUnknown(t *testing.T) {
 	assert.Equal(t, got.Status.Phase, v1.WorkloadRunning)
 	assert.Equal(t, v1.GetAnnotation(got, v1.WorkloadLowUtilDetectedAtAnnotation), detectedAt)
 	assert.DeepEqual(t, lowUtilReasons(lowUtilTimeline(t, cl, "w")), []string{"Detected_1"})
-}
-
-func TestLowUtilLegacyPolicyDescription(t *testing.T) {
-	src := &fakeGPUWindow{windows: map[string]robustclient.WorkloadGPUWindow{"w-uid": gpuWindow("w-uid", 1, 60)}}
-	r, cl, _ := newLowUtilTestController(t, src,
-		lowUtilTestWorkspace(lowUtilPolicy(v1.LowUtilizationAverage)), lowUtilTestWorkload("w", "a"))
-
-	r.runOnce(context.Background())
-
-	assert.DeepEqual(t, lowUtilCalls(src), []string{"c1/1h"})
-	timeline := lowUtilTimeline(t, cl, "w")
-	assert.Equal(t, len(timeline), 1)
-	assert.Assert(t, strings.HasPrefix(timeline[0].Message, fmt.Sprintf(
-		"low GPU utilization: mode %s, threshold 5%%, window 1h, observed max 1.0%%; ", v1.LowUtilizationAverage)),
-		timeline[0].Message)
 }
 
 func lowUtilRulesAsPolicy(name string, lu v1.LowUtilizationPolicy) *v1.Policy {

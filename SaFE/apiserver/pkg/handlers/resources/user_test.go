@@ -706,3 +706,13 @@ func TestGrantDefaultForNewWorkspaces(t *testing.T) {
 		testifyassert.Equal(t, tc.want, tc.user.Spec.Roles, tc.name)
 	}
 }
+
+// genPlainUser returns a user without system administrator roles.
+func genPlainUser() *v1.User {
+	user := genMockUser()
+	user.Name = "plain-user"
+	user.Labels[v1.UserIdLabel] = "plain-user"
+	user.Annotations[v1.UserNameAnnotation] = "plain-user"
+	user.Spec.Roles = nil
+	return user
+}

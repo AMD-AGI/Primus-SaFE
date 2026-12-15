@@ -70,13 +70,10 @@ func TestDispatcherRevertsTheLaterScale(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "10"}},
-	}
+	quota := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "10"}}
 	earlier := scaleWorkload("earlier", "8", base, 1)
 	later := scaleWorkload("later", "8", base.Add(time.Minute), 100)
-	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, earlier, later)...).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]ctrlclient.Object{earlier, later}, quota)...).Build()
 	r := &DispatcherReconciler{Client: cl}
 	ctx := context.Background()
 
@@ -99,13 +96,10 @@ func TestDispatcherScaleSameTimeKeepsHigherPriorityThenName(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "10"}},
-	}
+	quota := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "10"}}
 	high := scaleWorkload("z-high", "8", base, 10)
 	low := scaleWorkload("a-low", "8", base, 1)
-	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, high, low)...).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]ctrlclient.Object{high, low}, quota)...).Build()
 	r := &DispatcherReconciler{Client: cl}
 	ctx := context.Background()
 	if _, err = r.prepareScaleQuota(ctx, low); err != nil || low.Spec.Resources[0].GPU != "1" {
@@ -117,7 +111,7 @@ func TestDispatcherScaleSameTimeKeepsHigherPriorityThenName(t *testing.T) {
 
 	left := scaleWorkload("m-left", "8", base, 5)
 	right := scaleWorkload("m-right", "8", base, 5)
-	cl = ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, left, right)...).Build()
+	cl = ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]ctrlclient.Object{left, right}, quota)...).Build()
 	r = &DispatcherReconciler{Client: cl}
 	if _, err = r.prepareScaleQuota(ctx, right); err != nil || right.Spec.Resources[0].GPU != "1" {
 		t.Fatalf("the later name is restored, gpu %s err %v", right.Spec.Resources[0].GPU, err)
@@ -196,16 +190,13 @@ func TestDispatcherScaleCountsOlderPendingWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
-	}
+	quota := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "8"}}
 	queued := scaleWorkload("queued", "8", base, 1)
 	delete(queued.Annotations, v1.WorkloadScheduledAnnotation)
 	delete(queued.Annotations, v1.QosRunningResourcesAnnotation)
 	queued.Spec.Resources[0].GPU = "8"
 	running := scaleWorkload("running", "4", base.Add(time.Minute), 1)
-	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, queued, running)...).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]ctrlclient.Object{queued, running}, quota)...).Build()
 	r := &DispatcherReconciler{Client: cl}
 
 	clear, err := r.prepareScaleQuota(context.Background(), running)
@@ -220,10 +211,7 @@ func TestDispatcherScaleCountsBookedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
-	}
+	quota := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "8"}}
 	booked := scaleWorkload("booked", "8", base.Add(time.Minute), 1)
 	delete(booked.Annotations, v1.WorkloadScheduledAnnotation)
 	delete(booked.Annotations, v1.QosRunningResourcesAnnotation)
@@ -231,7 +219,7 @@ func TestDispatcherScaleCountsBookedWork(t *testing.T) {
 		PlacementMode: v1.ExternalPlacementKubeScheduler, ProvisioningRequest: "booked-pr",
 	}
 	running := scaleWorkload("running", "4", base, 1)
-	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, booked, running)...).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]ctrlclient.Object{booked, running}, quota)...).Build()
 	r := &DispatcherReconciler{Client: cl}
 
 	clear, err := r.prepareScaleQuota(context.Background(), running)
@@ -243,7 +231,7 @@ func TestDispatcherScaleCountsBookedWork(t *testing.T) {
 	running.Status.ExternalExecution = &v1.WorkloadExternalExecution{
 		PlacementMode: v1.ExternalPlacementKubeScheduler, ProvisioningRequest: "running-pr",
 	}
-	cl = ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, booked, running)...).Build()
+	cl = ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]ctrlclient.Object{booked, running}, quota)...).Build()
 	r = &DispatcherReconciler{Client: cl}
 	clear, err = r.prepareScaleQuota(context.Background(), running)
 	if err != nil || clear || running.Spec.Resources[0].GPU != "1" {
@@ -265,13 +253,10 @@ func TestDispatcherScaleCountsTheTeamMembers(t *testing.T) {
 		v1.SetAnnotation(user, v1.ScimTeamsAnnotation, `["infra"]`)
 		return user
 	}
-	qosOf := func(total string) *v1.Qos {
-		return &v1.Qos{
-			ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-			Spec: v1.QosSpec{Teams: map[string]v1.TeamQosScope{
-				"infra": {MaxResources: &v1.ResourceCap{GPU: total}},
-			}},
-		}
+	quotaOf := func(total string) policytest.Quota {
+		return policytest.Quota{Workspace: "c1", Teams: map[string]v1.ResourceCap{
+			"infra": {GPU: total},
+		}}
 	}
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	ctx := context.Background()
@@ -280,14 +265,14 @@ func TestDispatcherScaleCountsTheTeamMembers(t *testing.T) {
 	mate.Labels[v1.UserIdLabel] = "bob"
 	delete(mate.Annotations, v1.QosRunningResourcesAnnotation)
 	mine := scaleWorkload("mine", "4", base.Add(time.Minute), 1)
-	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qosOf("8"), teamUser("alice"), teamUser("bob"), mate, mine)...).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]ctrlclient.Object{teamUser("alice"), teamUser("bob"), mate, mine}, quotaOf("8"))...).Build()
 	r := &DispatcherReconciler{Client: cl}
 	if _, err = r.prepareScaleQuota(ctx, mine); err != nil || mine.Spec.Resources[0].GPU != "1" {
 		t.Fatalf("a scale past the team total is restored, gpu %s err %v", mine.Spec.Resources[0].GPU, err)
 	}
 
 	mine = scaleWorkload("mine", "4", base.Add(time.Minute), 1)
-	cl = ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qosOf("10"), teamUser("alice"), teamUser("bob"), mate, mine)...).Build()
+	cl = ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]ctrlclient.Object{teamUser("alice"), teamUser("bob"), mate, mine}, quotaOf("10"))...).Build()
 	r = &DispatcherReconciler{Client: cl}
 	if _, err = r.prepareScaleQuota(ctx, mine); err != nil || mine.Spec.Resources[0].GPU != "4" {
 		t.Fatalf("a scale within the team total is applied, gpu %s err %v", mine.Spec.Resources[0].GPU, err)

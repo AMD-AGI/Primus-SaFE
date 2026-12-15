@@ -40,9 +40,9 @@ import (
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonquantity "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/floatutil"
@@ -1219,7 +1219,7 @@ func (m *WorkloadMutator) mutateTimeout(ctx context.Context, workload *v1.Worklo
 // from. Zero means no timeout.
 func runtimeCeiling(ctx context.Context, c client.Reader, workload *v1.Workload,
 	workspace *v1.Workspace) (int, *commonpolicy.Bound, error) {
-	workspaceID := commonqos.WorkspaceID(workload)
+	workspaceID := commonquota.WorkspaceID(workload)
 	if workspaceID == "" && workspace != nil {
 		workspaceID = workspace.Name
 	}
@@ -1245,14 +1245,14 @@ func (v *WorkloadValidator) validateScaleQuota(ctx context.Context, newWorkload,
 	if err != nil {
 		return err
 	}
-	cpu, memory, gpu := commonqos.ResourceGrew(oldTotal, newTotal)
+	cpu, memory, gpu := commonquota.ResourceGrew(oldTotal, newTotal)
 	if !cpu && !memory && !gpu {
 		return nil
 	}
 	v.scaleMu.Lock()
 	defer v.scaleMu.Unlock()
 	userID := v1.GetUserId(newWorkload)
-	workspaceID := commonqos.WorkspaceID(newWorkload)
+	workspaceID := commonquota.WorkspaceID(newWorkload)
 	limits, teams, err := commonpolicy.Ceilings(ctx, v.Client, userID, workspaceID, string(commonworkload.GetScope(newWorkload)))
 	if err != nil {
 		return err
@@ -1263,7 +1263,7 @@ func (v *WorkloadValidator) validateScaleQuota(ctx context.Context, newWorkload,
 	usage := func(users []string) (corev1.ResourceList, error) {
 		return v.scaleUsage(ctx, users, workspaceID, newWorkload.Name, oldWorkload)
 	}
-	reason, err := commonqos.CheckQuota(userID, workspaceID, newTotal, limits, teams, usage, cpu, memory, gpu)
+	reason, err := commonquota.CheckQuota(userID, workspaceID, newTotal, limits, teams, usage, cpu, memory, gpu)
 	if err != nil {
 		return err
 	}
@@ -1341,7 +1341,7 @@ func (v *WorkloadValidator) scaleUsage(ctx context.Context, users []string, work
 			continue
 		}
 		if !item.IsEnd() && !v1.IsWorkloadScheduled(item) && (candidateBooked || !booked) &&
-			!commonqos.AdmissionBefore(item, candidate) {
+			!commonquota.AdmissionBefore(item, candidate) {
 			continue
 		}
 		part, err := commonworkload.GetTotalResourceList(item)
@@ -1381,7 +1381,7 @@ func (v *WorkloadValidator) rememberScale(workload *v1.Workload) {
 	if v.scaleReserved == nil {
 		v.scaleReserved = map[string]scaleReservation{}
 	}
-	v.scaleReserved[scaleReservationKey(v1.GetUserId(workload), commonqos.WorkspaceID(workload), workload.Name)] = scaleReservation{
+	v.scaleReserved[scaleReservationKey(v1.GetUserId(workload), commonquota.WorkspaceID(workload), workload.Name)] = scaleReservation{
 		at:        time.Now(),
 		resources: workload.DeepCopy().Spec.Resources,
 	}
@@ -1415,7 +1415,7 @@ func (v *WorkloadValidator) validateTimeout(ctx context.Context, workload *v1.Wo
 		return nil
 	}
 	if *workload.Spec.Timeout <= 0 || *workload.Spec.Timeout > ceiling {
-		commonpolicy.RejectionsTotal.WithLabelValues(commonqos.WorkspaceID(workload), commonpolicy.RejectTimeout).Inc()
+		commonpolicy.RejectionsTotal.WithLabelValues(commonquota.WorkspaceID(workload), commonpolicy.RejectTimeout).Inc()
 		return commonerrors.NewBadRequest(fmt.Sprintf("timeout %d exceeds the limit of %d seconds of Policy %s",
 			*workload.Spec.Timeout, ceiling, bound.Name()))
 	}
@@ -1507,7 +1507,7 @@ func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1
 // validateWorkloadNodes rejects a workload whose pods, packed onto nodes of its node flavor,
 // take more nodes than the workloadMaxNodes rule of its workspace allows.
 func (v *WorkloadValidator) validateWorkloadNodes(ctx context.Context, workload *v1.Workload) error {
-	e, err := commonpolicy.Load(ctx, v.Client, commonqos.WorkspaceID(workload))
+	e, err := commonpolicy.Load(ctx, v.Client, commonquota.WorkspaceID(workload))
 	if err != nil {
 		return err
 	}
@@ -1543,7 +1543,7 @@ func (v *WorkloadValidator) checkOwnRequest(ctx context.Context, workload *v1.Wo
 	}
 	workspace, _ := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
 	userID := v1.GetUserId(workload)
-	workspaceID := commonqos.WorkspaceID(workload)
+	workspaceID := commonquota.WorkspaceID(workload)
 	if workspaceID == "" && workspace != nil {
 		workspaceID = workspace.Name
 	}
@@ -1561,7 +1561,7 @@ func (v *WorkloadValidator) checkOwnRequest(ctx context.Context, workload *v1.Wo
 	if err != nil {
 		return err
 	}
-	reason, err := commonqos.CheckQuota(userID, workspaceID, request, limits, teams, commonqos.NoUsage, true, true, true)
+	reason, err := commonquota.CheckQuota(userID, workspaceID, request, limits, teams, commonquota.NoUsage, true, true, true)
 	if err != nil {
 		return err
 	}

@@ -31,10 +31,9 @@ func personalTestPolicy(workspace, user string, rules v1.PolicyRules) *v1.Policy
 // policy is not both.
 func TestValidateKindSpec(t *testing.T) {
 	week, nodes := runtimeMap(nil, 604800), 2
-	opts := ValidateOptions{MaxRuntime: true}
-	assert.Empty(t, ValidatePolicy(tierPolicy("basic", v1.PolicyRules{MaxRuntime: week, IdleTime: "1h"}), opts))
+	assert.Empty(t, ValidatePolicy(tierPolicy("basic", v1.PolicyRules{MaxRuntime: week, IdleTime: "1h"})))
 	assert.Empty(t, ValidatePolicy(personalTestPolicy("ws", "alice", v1.PolicyRules{MaxRuntime: week,
-		LowUtilization: &v1.LowUtilizationPolicy{Disabled: true}}), opts))
+		LowUtilization: &v1.LowUtilizationPolicy{Disabled: true}})))
 
 	cases := []struct {
 		name   string
@@ -57,7 +56,7 @@ func TestValidateKindSpec(t *testing.T) {
 		}(), "spec.workloadKinds: a tier applies to every workload kind"},
 	}
 	for _, c := range cases {
-		assert.Contains(t, errorText(ValidatePolicy(c.policy, opts)), c.want, c.name)
+		assert.Contains(t, errorText(ValidatePolicy(c.policy)), c.want, c.name)
 	}
 }
 
@@ -72,14 +71,13 @@ func TestValidateKindPlacement(t *testing.T) {
 	lookup := func(name string) *v1.Policy {
 		return map[string]*v1.Policy{"basic": basic, "adv": adv, own.Name: own, other.Name: other, "plain": plain}[name]
 	}
-	opts := ValidateOptions{PhaseB: true}
 
 	ok := testConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{
 		Default: []string{"basic", "plain"},
 		Teams:   map[string][]string{"t": {"adv"}},
 		Users:   map[string][]string{"bob": {"adv"}, "alice": {"adv"}},
 	}, &v1.PolicyBindings{Users: map[string][]string{"alice": {own.Name, "plain"}}})
-	assert.Empty(t, ValidateConfig(ok, lookup, opts))
+	assert.Empty(t, ValidateConfig(ok, lookup))
 
 	for name, c := range map[string]struct {
 		target       string
@@ -106,7 +104,7 @@ func TestValidateKindPlacement(t *testing.T) {
 			"spec.oneOf.users[alice]: binds more than one personal policy"},
 	} {
 		cfg := testConfig(v1.PolicyTargetWorkspace, c.target, c.allOf, c.oneOf)
-		assert.Contains(t, errorText(ValidateConfig(cfg, lookup, opts)), c.want, name)
+		assert.Contains(t, errorText(ValidateConfig(cfg, lookup)), c.want, name)
 	}
 	assert.Contains(t, errorText(PositionErrors(testConfig(v1.PolicyTargetWorkspace, "ws",
 		&v1.PolicyBindings{Users: map[string][]string{"bob": {"adv", "basic"}}}, nil), lookup)),

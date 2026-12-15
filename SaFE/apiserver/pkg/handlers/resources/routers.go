@@ -180,16 +180,6 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			opsJobs.GET(fmt.Sprintf("/:%s", common.Name), h.GetOpsJob)
 		}
 
-		// ==================== QoS ====================
-		qosGroup := authGroup.Group("/qos")
-		{
-			qosGroup.GET("", h.ListQos)
-			qosGroup.GET(fmt.Sprintf("/:%s", common.Name), h.GetQos)
-			qosGroup.POST(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.CreateQos)
-			qosGroup.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.UpdateQos)
-			qosGroup.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.DeleteQos)
-		}
-
 		// ==================== Policies ====================
 		policies := authGroup.Group("/policies")
 		{

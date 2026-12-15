@@ -33,7 +33,6 @@ type AmdV1Interface interface {
 	OpsJobsGetter
 	PoliciesGetter
 	PolicyConfigsGetter
-	QosesGetter
 	ResourceTemplatesGetter
 	RolesGetter
 	UsersGetter
@@ -112,10 +111,6 @@ func (c *AmdV1Client) Policies() PolicyInterface {
 
 func (c *AmdV1Client) PolicyConfigs() PolicyConfigInterface {
 	return newPolicyConfigs(c)
-}
-
-func (c *AmdV1Client) Qoses() QosInterface {
-	return newQoses(c)
 }
 
 func (c *AmdV1Client) ResourceTemplates(namespace string) ResourceTemplateInterface {

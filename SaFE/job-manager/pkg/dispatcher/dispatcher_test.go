@@ -1742,9 +1742,6 @@ func TestCreateSandboxWithResources(t *testing.T) {
 	commonconfig.SetValue("net.rdma_name", "rdma/hca")
 	defer commonconfig.SetValue("net.rdma_name", "")
 	workspace := jobutils.TestWorkspaceData.DeepCopy()
-	workspace.Spec.IdleTime = map[v1.WorkspaceScope]string{
-		common.SandboxKind: "12h0m0s",
-	}
 	workload := jobutils.TestWorkloadData.DeepCopy()
 	workload.Spec.Workspace = workspace.Name
 	workload.Spec.GroupVersionKind = v1.GroupVersionKind{

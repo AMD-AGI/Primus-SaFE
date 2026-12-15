@@ -6,6 +6,7 @@
 package view
 
 import (
+	"encoding/json"
 	"strings"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -67,8 +68,6 @@ type UserResponseItem struct {
 	RestrictedType v1.UserRestrictedType `json:"restrictedType"`
 	// User avatar URL
 	AvatarUrl string `json:"avatarUrl,omitempty"`
-	// Per-user resource and runtime ceilings.
-	Qos *v1.UserQos `json:"qos,omitempty"`
 	// How the user reaches the queried workspace: direct and team:<id>. Only set when the list is
 	// filtered by workspace.
 	Sources []string `json:"sources,omitempty"`
@@ -103,8 +102,8 @@ type PatchUserRequest struct {
 	RestrictedType *v1.UserRestrictedType `json:"restrictedType,omitempty"`
 	// User email
 	Email *string `json:"email,omitempty"`
-	// Per-user resource and runtime ceilings. System administrators only.
-	Qos *v1.UserQos `json:"qos,omitempty"`
+	// Removed, refused when sent: per-user ceilings are personal policies
+	Qos json.RawMessage `json:"qos,omitempty"`
 }
 
 type UserSettingsResponse struct {

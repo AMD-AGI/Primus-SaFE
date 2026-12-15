@@ -15,12 +15,6 @@ import (
 //
 // LowUtilizationPolicy stops workloads whose GPU utilization stays below a threshold
 type LowUtilizationPolicyApplyConfiguration struct {
-	// Legacy single rule: GPU utilization in percent (0-100) below which a workload counts as idle.
-	// Only used when rules is empty.
-	Threshold *int `json:"threshold,omitempty"`
-	// Legacy single rule: how long the utilization must stay below the threshold, e.g. 30m (5m to 24h).
-	// Only used when rules is empty.
-	Window *string `json:"window,omitempty"`
 	// A workload counts as idle when any rule matches (at most 5, each with its own window)
 	Rules []LowUtilizationRuleApplyConfiguration `json:"rules,omitempty"`
 	// Average compares the across-node average, Min the least busy node. Required with a rule.
@@ -42,22 +36,6 @@ type LowUtilizationPolicyApplyConfiguration struct {
 // apply.
 func LowUtilizationPolicy() *LowUtilizationPolicyApplyConfiguration {
 	return &LowUtilizationPolicyApplyConfiguration{}
-}
-
-// WithThreshold sets the Threshold field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Threshold field is set to the value of the last call.
-func (b *LowUtilizationPolicyApplyConfiguration) WithThreshold(value int) *LowUtilizationPolicyApplyConfiguration {
-	b.Threshold = &value
-	return b
-}
-
-// WithWindow sets the Window field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Window field is set to the value of the last call.
-func (b *LowUtilizationPolicyApplyConfiguration) WithWindow(value string) *LowUtilizationPolicyApplyConfiguration {
-	b.Window = &value
-	return b
 }
 
 // WithRules adds the given value to the Rules field in the declarative configuration

@@ -7,6 +7,7 @@ package resources
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -102,6 +103,9 @@ func (h *Handler) createWorkspace(c *gin.Context) (interface{}, error) {
 	body, err := apiutils.ParseRequestBody(c.Request, req)
 	if err != nil {
 		klog.ErrorS(err, "failed to parse request", string(body))
+		return nil, err
+	}
+	if err = refuseLegacyPolicyFields(req.IdleTime, req.LowUtilization); err != nil {
 		return nil, err
 	}
 	if err = refuseDelegatedTeamsChange(c, len(req.Teams) > 0 || req.AccessPolicy != ""); err != nil {
@@ -260,18 +264,12 @@ func (h *Handler) patchWorkspace(c *gin.Context) (interface{}, error) {
 		klog.ErrorS(err, "failed to parse request", "body", string(body))
 		return nil, err
 	}
+	if err = refuseLegacyPolicyFields(req.IdleTime, req.LowUtilization); err != nil {
+		return nil, err
+	}
 	if err = refuseDelegatedTeamsChange(c, req.Teams != nil || req.AccessPolicy != nil); err != nil {
 		return nil, err
 	}
-	policyAudit := workspacePolicyAuditEntry(workspace, req)
-	policyChanges, err := h.planWorkspacePolicy(ctx, workspace, requestUser, req)
-	if err != nil {
-		return nil, err
-	}
-	if len(policyChanges) == 0 && req.LowUtilization == nil && req.IdleTime == nil {
-		policyAudit = nil
-	}
-
 	if err = backoff.ConflictRetry(func() error {
 		var innerError error
 		if innerError = h.applyWorkspacePatch(ctx, workspace, requestUser, req); innerError != nil {
@@ -291,39 +289,9 @@ func (h *Handler) patchWorkspace(c *gin.Context) (interface{}, error) {
 		klog.ErrorS(err, "failed to update workspace", "name", workspace.Name)
 		return nil, err
 	}
-	if len(policyChanges) > 0 {
-		if err = h.applyScopeChanges(ctx, workspace.Name, policyChanges); err != nil {
-			klog.ErrorS(err, "failed to write the workspace policy changes", "name", workspace.Name)
-			return nil, err
-		}
-	}
 	klog.Infof("update workspace, name: %s, request: %s",
 		workspace.Name, string(jsonutils.MarshalSilently(*req)))
-	if policyAudit != nil {
-		h.recordPolicyAudit(c, *policyAudit)
-	}
 	return nil, nil
-}
-
-// workspacePolicyAuditEntry describes the lowUtilization and idleTime fields of a workspace patch,
-// or returns nil when the patch sets neither.
-func workspacePolicyAuditEntry(workspace *v1.Workspace, req *view.PatchWorkspaceRequest) *policyAuditEntry {
-	if req.LowUtilization == nil && req.IdleTime == nil {
-		return nil
-	}
-	type fields struct {
-		LowUtilization map[v1.WorkspaceScope]v1.LowUtilizationPolicy `json:"lowUtilization,omitempty"`
-		IdleTime       map[v1.WorkspaceScope]string                  `json:"idleTime,omitempty"`
-	}
-	before, after := fields{}, fields{}
-	if req.LowUtilization != nil {
-		before.LowUtilization, after.LowUtilization = workspace.Spec.LowUtilization, *req.LowUtilization
-	}
-	if req.IdleTime != nil {
-		before.IdleTime, after.IdleTime = workspace.Spec.IdleTime, *req.IdleTime
-	}
-	return &policyAuditEntry{action: auditUpdateWorkspacePolicy, kind: auditKindWorkspace, name: workspace.Name,
-		cluster: workspace.Spec.Cluster, workspace: workspace.Name, before: before, after: after}
 }
 
 // applyWorkspacePatch applies updates to a workspace based on the patch request.
@@ -365,12 +333,6 @@ func (h *Handler) applyWorkspacePatch(ctx context.Context,
 		if err := h.updateWorkspaceImageSecrets(ctx, workspace, requestUser, *req.ImageSecretIds); err != nil {
 			return err
 		}
-	}
-	if req.IdleTime != nil {
-		workspace.Spec.IdleTime = *req.IdleTime
-	}
-	if req.LowUtilization != nil {
-		workspace.Spec.LowUtilization = *req.LowUtilization
 	}
 	return h.applyWorkspaceTeamsPatch(ctx, workspace, requestUser, req)
 }
@@ -662,16 +624,14 @@ func (h *Handler) generateWorkspace(ctx context.Context,
 			},
 		},
 		Spec: v1.WorkspaceSpec{
-			Cluster:        req.ClusterId,
-			NodeFlavor:     req.FlavorId,
-			Replica:        req.Replica,
-			QueuePolicy:    v1.WorkspaceQueuePolicy(strings.ToLower(req.QueuePolicy)),
-			Volumes:        req.Volumes,
-			Scopes:         req.Scopes,
-			EnablePreempt:  req.EnablePreempt,
-			IsDefault:      req.IsDefault,
-			IdleTime:       req.IdleTime,
-			LowUtilization: req.LowUtilization,
+			Cluster:       req.ClusterId,
+			NodeFlavor:    req.FlavorId,
+			Replica:       req.Replica,
+			QueuePolicy:   v1.WorkspaceQueuePolicy(strings.ToLower(req.QueuePolicy)),
+			Volumes:       req.Volumes,
+			Scopes:        req.Scopes,
+			EnablePreempt: req.EnablePreempt,
+			IsDefault:     req.IsDefault,
 		},
 	}
 	if len(workspace.Spec.Scopes) == 0 {
@@ -768,8 +728,6 @@ func (h *Handler) cvtToWorkspaceResponseItem(ctx context.Context, w *v1.Workspac
 		Volumes:           w.Spec.Volumes,
 		EnablePreempt:     w.Spec.EnablePreempt,
 		IsDefault:         w.Spec.IsDefault,
-		IdleTime:          w.Spec.IdleTime,
-		LowUtilization:    w.Spec.LowUtilization,
 		GpuProduct:        v1.GetAnnotation(w, v1.GpuProductAnnotation),
 		External:          v1.IsExternalWorkspace(w),
 		Teams:             w.Spec.Teams,
@@ -982,4 +940,14 @@ func (h *Handler) getWorkspaceAvailQuota(ctx context.Context, workspace *v1.Work
 		availQuota = quantity.AddResource(availQuota, quantity.NonNegative(nodeAvail))
 	}
 	return availQuota, nil
+}
+
+// refuseLegacyPolicyFields refuses the idleTime and lowUtilization keys a client built before the
+// policies may still send, so the change it makes is not reported as saved.
+func refuseLegacyPolicyFields(idleTime, lowUtilization json.RawMessage) error {
+	if view.Sent(idleTime) || view.Sent(lowUtilization) {
+		return commonerrors.NewBadRequest("idleTime and lowUtilization are no longer accepted, " +
+			"set them in the Policy tab of the workspace")
+	}
+	return nil
 }

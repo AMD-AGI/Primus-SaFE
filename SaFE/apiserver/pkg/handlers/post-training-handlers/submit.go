@@ -36,8 +36,8 @@ import (
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/posttraining/registry"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/backoff"
@@ -502,7 +502,7 @@ func (h *Handler) authorizeRuntime(c *gin.Context, w *v1.Workload) (*metav1.Cond
 	}
 	ctx := c.Request.Context()
 	userID := c.GetString(common.UserId)
-	ceiling, _, err := commonpolicy.RuntimeCeiling(ctx, h.client, userID, commonqos.WorkspaceID(w), w.SpecKind())
+	ceiling, _, err := commonpolicy.RuntimeCeiling(ctx, h.client, userID, commonquota.WorkspaceID(w), w.SpecKind())
 	if err != nil {
 		return nil, commonerrors.NewInternalError("failed to read the runtime limit: " + err.Error())
 	}
@@ -512,7 +512,7 @@ func (h *Handler) authorizeRuntime(c *gin.Context, w *v1.Workload) (*metav1.Cond
 	if err := h.authorizeKinds(c, v1.CreateVerb, w.Spec.Workspace, "", w.Name,
 		authority.WorkloadLongRuntimeKind); err != nil {
 		if apierrors.IsForbidden(err) {
-			commonpolicy.RejectionsTotal.WithLabelValues(commonqos.WorkspaceID(w), commonpolicy.RejectTimeout).Inc()
+			commonpolicy.RejectionsTotal.WithLabelValues(commonquota.WorkspaceID(w), commonpolicy.RejectTimeout).Inc()
 			return nil, commonerrors.NewForbidden(fmt.Sprintf("resources.timeoutSeconds %d is above the limit of %d "+
 				"seconds in workspace %s; a longer timeout requires the %s grant in the workspace",
 				*w.Spec.Timeout, ceiling, w.Spec.Workspace, authority.WorkloadLongRuntimeKind))

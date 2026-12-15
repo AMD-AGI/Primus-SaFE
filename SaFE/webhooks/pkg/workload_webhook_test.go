@@ -366,8 +366,8 @@ func TestWorkloadMutateSecrets(t *testing.T) {
 // TestWorkloadMutateTimeout verifies an empty timeout is filled from the workspace ceiling.
 func TestWorkloadMutateTimeout(t *testing.T) {
 	scheme := newScheme(t)
-	qos := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "ws1"}, Spec: v1.QosSpec{MaxRuntime: map[string]int{string(v1.TrainScope): 7200}}}
-	m := &WorkloadMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos)...).Build()}
+	qos := policytest.Quota{Workspace: "ws1", MaxRuntime: map[string]int{string(v1.TrainScope): 7200}}
+	m := &WorkloadMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{}, qos)...).Build()}
 	w := &v1.Workload{Spec: v1.WorkloadSpec{GroupVersionKind: v1.GroupVersionKind{Kind: common.PytorchJobKind}}}
 	assert.NilError(t, m.mutateTimeout(context.Background(), w, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws1"}}))
 	assert.Assert(t, w.Spec.Timeout != nil)
@@ -400,8 +400,8 @@ func TestWorkloadTimeoutCeilingOnCreateOnly(t *testing.T) {
 func TestWorkloadTimeoutExtendedMark(t *testing.T) {
 	ctx := context.Background()
 	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws1"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
-	qos := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "ws1"}, Spec: v1.QosSpec{MaxRuntime: map[string]int{string(v1.TrainScope): 10800}}}
-	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(policytest.FromQos(t, newScheme(t), ws, qos)...).Build()
+	qos := policytest.Quota{Workspace: "ws1", MaxRuntime: map[string]int{string(v1.TrainScope): 10800}}
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(policytest.WithQuota([]client.Object{ws}, qos)...).Build()
 	v := &WorkloadValidator{Client: c}
 	m := &WorkloadMutator{Client: c}
 	workload := func(timeout *int, extended bool) *v1.Workload {
@@ -521,11 +521,8 @@ func TestCreateRejectsARequestLargerThanTheCeiling(t *testing.T) {
 			},
 		},
 	}
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, ws, flavor, rt, cm, qos)...).Build()
+	qos := policytest.Quota{Workspace: "ws1", MaxResources: &v1.ResourceCap{GPU: "8"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{ws, flavor, rt, cm}, qos)...).Build()
 	v := &WorkloadValidator{Client: c}
 
 	over := fullValidWorkload()
@@ -571,11 +568,8 @@ func TestDryRunUpdateDoesNotReserve(t *testing.T) {
 			},
 		},
 	}
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "10"}},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, ws, flavor, rt, cm, qos)...).Build()
+	qos := policytest.Quota{Workspace: "ws1", MaxResources: &v1.ResourceCap{GPU: "10"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{ws, flavor, rt, cm}, qos)...).Build()
 	v := &WorkloadValidator{Client: c}
 	oldWorkload := fullValidWorkload()
 	v1.SetLabel(oldWorkload, v1.UserIdLabel, "alice")
@@ -597,13 +591,10 @@ func TestDryRunUpdateDoesNotReserve(t *testing.T) {
 
 func TestScaleUpOverQuotaIsRejected(t *testing.T) {
 	scheme := newScheme(t)
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
-	}
+	qos := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "8"}}
 	running := scaleQuotaWorkload("running", "6", true)
 	self := scaleQuotaWorkload("self", "1", true)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, running, self)...).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{running, self}, qos)...).Build()
 	v := &WorkloadValidator{Client: c}
 	ctx := context.Background()
 
@@ -620,13 +611,10 @@ func TestScaleUpOverQuotaIsRejected(t *testing.T) {
 
 func TestConcurrentScaleReservesOne(t *testing.T) {
 	scheme := newScheme(t)
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "10"}},
-	}
+	qos := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "10"}}
 	first := scaleQuotaWorkload("first", "1", true)
 	second := scaleQuotaWorkload("second", "1", true)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, first, second)...).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{first, second}, qos)...).Build()
 	v := &WorkloadValidator{Client: c}
 	ctx := context.Background()
 
@@ -658,22 +646,19 @@ func TestConcurrentScaleReservesOne(t *testing.T) {
 func TestScaleCountsQueuedWorkAheadOfIt(t *testing.T) {
 	scheme := newScheme(t)
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
-	}
+	qos := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "8"}}
 	queued := scaleQuotaWorkload("queued", "6", false)
 	queued.CreationTimestamp = metav1.NewTime(base)
 	running := scaleQuotaWorkload("running", "1", true)
 	running.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
 	running.Spec.Priority = common.HighPriorityInt
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, queued, running)...).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{queued, running}, qos)...).Build()
 	v := &WorkloadValidator{Client: c}
 	ctx := context.Background()
 	assert.NilError(t, v.validateScaleQuota(ctx, scaleQuotaWorkload("running", "4", true), running, false))
 
 	running.Spec.Priority = queued.Spec.Priority
-	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, queued, running)...).Build()
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{queued, running}, qos)...).Build()
 	v = &WorkloadValidator{Client: c}
 	err := v.validateScaleQuota(ctx, scaleQuotaWorkload("running", "4", true), running, false)
 	assert.Assert(t, err != nil)
@@ -682,7 +667,7 @@ func TestScaleCountsQueuedWorkAheadOfIt(t *testing.T) {
 	later.CreationTimestamp = metav1.NewTime(base.Add(time.Hour))
 	older := scaleQuotaWorkload("older", "1", true)
 	older.CreationTimestamp = metav1.NewTime(base)
-	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, later, older)...).Build()
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{later, older}, qos)...).Build()
 	v = &WorkloadValidator{Client: c}
 	assert.NilError(t, v.validateScaleQuota(ctx, scaleQuotaWorkload("older", "4", true), older, false))
 
@@ -692,7 +677,7 @@ func TestScaleCountsQueuedWorkAheadOfIt(t *testing.T) {
 	low := scaleQuotaWorkload("a-low", "1", true)
 	low.CreationTimestamp = metav1.NewTime(base)
 	low.Spec.Priority = 1
-	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, high, low)...).Build()
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{high, low}, qos)...).Build()
 	v = &WorkloadValidator{Client: c}
 	err = v.validateScaleQuota(ctx, scaleQuotaWorkload("a-low", "4", true), low, false)
 	assert.Assert(t, err != nil)
@@ -703,7 +688,7 @@ func TestScaleCountsQueuedWorkAheadOfIt(t *testing.T) {
 	right := scaleQuotaWorkload("m-right", "1", true)
 	right.CreationTimestamp = metav1.NewTime(base)
 	right.Spec.Priority = 5
-	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, left, right)...).Build()
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{left, right}, qos)...).Build()
 	v = &WorkloadValidator{Client: c}
 	err = v.validateScaleQuota(ctx, scaleQuotaWorkload("m-right", "4", true), right, false)
 	assert.Assert(t, err != nil)
@@ -732,12 +717,9 @@ func TestRememberRunningResourcesKeepsTheOriginalSize(t *testing.T) {
 
 func TestQueuedResizeAboveCeilingIsRejected(t *testing.T) {
 	scheme := newScheme(t)
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
-	}
+	qos := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "8"}}
 	queued := scaleQuotaWorkload("queued", "1", false)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, queued)...).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{queued}, qos)...).Build()
 	v := &WorkloadValidator{Client: c}
 	ctx := context.Background()
 
@@ -751,13 +733,10 @@ func TestQueuedResizeAboveCeilingIsRejected(t *testing.T) {
 
 func TestUnscheduledScaleSkipsQuota(t *testing.T) {
 	scheme := newScheme(t)
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
-	}
+	qos := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "8"}}
 	running := scaleQuotaWorkload("running", "4", true)
 	queued := scaleQuotaWorkload("queued", "4", false)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, running, queued)...).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{running, queued}, qos)...).Build()
 	v := &WorkloadValidator{Client: c}
 	grown := scaleQuotaWorkload("queued", "8", false)
 	assert.NilError(t, v.validateScaleQuota(context.Background(), grown, queued, false))
@@ -765,13 +744,10 @@ func TestUnscheduledScaleSkipsQuota(t *testing.T) {
 
 func TestDryRunScaleDoesNotReserve(t *testing.T) {
 	scheme := newScheme(t)
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "10"}},
-	}
+	qos := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "10"}}
 	first := scaleQuotaWorkload("first", "1", true)
 	second := scaleQuotaWorkload("second", "1", true)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, first, second)...).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{first, second}, qos)...).Build()
 	v := &WorkloadValidator{Client: c}
 	ctx := context.Background()
 	assert.NilError(t, v.validateScaleQuota(ctx, scaleQuotaWorkload("first", "8", true), first, true))
@@ -3638,12 +3614,9 @@ func TestScaleQuotaCountsTheTeamMembers(t *testing.T) {
 	defer commonconfig.UnsetValue("auth.mode")
 	defer commonconfig.UnsetValue("auth.scim.enabled")
 	scheme := newScheme(t)
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec: v1.QosSpec{Teams: map[string]v1.TeamQosScope{
-			"infra": {MaxResources: &v1.ResourceCap{GPU: "8"}},
-		}},
-	}
+	qos := policytest.Quota{Workspace: "c1", Teams: map[string]v1.ResourceCap{
+		"infra": {GPU: "8"},
+	}}
 	teamUser := func(name string) *v1.User {
 		user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}}
 		v1.SetAnnotation(user, v1.ScimTeamsAnnotation, `["infra"]`)
@@ -3652,7 +3625,7 @@ func TestScaleQuotaCountsTheTeamMembers(t *testing.T) {
 	mate := scaleQuotaWorkload("mate", "6", true)
 	mate.Labels[v1.UserIdLabel] = "bob"
 	mine := scaleQuotaWorkload("mine", "1", true)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.FromQos(t, scheme, qos, teamUser("alice"), teamUser("bob"), mate, mine)...).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.WithQuota([]client.Object{teamUser("alice"), teamUser("bob"), mate, mine}, qos)...).Build()
 	v := &WorkloadValidator{Client: c}
 	ctx := context.Background()
 

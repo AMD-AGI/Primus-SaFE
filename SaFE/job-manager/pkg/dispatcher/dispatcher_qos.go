@@ -13,8 +13,8 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
@@ -39,12 +39,12 @@ func (r *DispatcherReconciler) prepareScaleQuota(ctx context.Context, workload *
 	if err != nil {
 		return false, err
 	}
-	cpu, memory, gpu := commonqos.ResourceGrew(runningTotal, requested)
+	cpu, memory, gpu := commonquota.ResourceGrew(runningTotal, requested)
 	if !cpu && !memory && !gpu {
 		return true, nil
 	}
 	userID := v1.GetUserId(workload)
-	workspaceID := commonqos.WorkspaceID(workload)
+	workspaceID := commonquota.WorkspaceID(workload)
 	if userID == "" || workspaceID == "" {
 		return true, nil
 	}
@@ -61,7 +61,7 @@ func (r *DispatcherReconciler) prepareScaleQuota(ctx context.Context, workload *
 	usage := func(users []string) (corev1.ResourceList, error) {
 		return r.scaleUsage(ctx, workload, users)
 	}
-	reason, err := commonqos.CheckQuota(userID, workspaceID, requested, limits, teams, usage, cpu, memory, gpu)
+	reason, err := commonquota.CheckQuota(userID, workspaceID, requested, limits, teams, usage, cpu, memory, gpu)
 	if err != nil {
 		return false, err
 	}
@@ -102,7 +102,7 @@ func (r *DispatcherReconciler) scaleUsage(ctx context.Context, workload *v1.Work
 	used := corev1.ResourceList{}
 	listed := &v1.WorkloadList{}
 	if err := r.workloadReader().List(ctx, listed, client.MatchingLabels{
-		v1.WorkspaceIdLabel: commonqos.WorkspaceID(workload),
+		v1.WorkspaceIdLabel: commonquota.WorkspaceID(workload),
 	}); err != nil {
 		return nil, err
 	}
@@ -131,12 +131,12 @@ func (r *DispatcherReconciler) scaleUsage(ctx context.Context, workload *v1.Work
 // resourcesCountedForScale returns the size of item that counts against workload.
 // Caller holds scaleMu.
 func (r *DispatcherReconciler) resourcesCountedForScale(item, workload *v1.Workload) ([]v1.WorkloadResource, bool, error) {
-	key := scaleHoldKey(v1.GetUserId(item), commonqos.WorkspaceID(item), item.Name)
+	key := scaleHoldKey(v1.GetUserId(item), commonquota.WorkspaceID(item), item.Name)
 	if held, ok := r.scaleHeld[key]; ok {
 		return held, true, nil
 	}
 	if !v1.IsWorkloadScheduled(item) {
-		ahead := item.IsEnd() || commonqos.AdmissionBefore(item, workload)
+		ahead := item.IsEnd() || commonquota.AdmissionBefore(item, workload)
 		// An admitted gang keeps its request name until it ends, so only a waiting one goes by order.
 		waitingBooked := commonworkload.HoldsExternalBooking(workload) && !v1.IsWorkloadScheduled(workload)
 		if !ahead && (!commonworkload.HoldsExternalBooking(item) || waitingBooked) {
@@ -145,7 +145,7 @@ func (r *DispatcherReconciler) resourcesCountedForScale(item, workload *v1.Workl
 		return item.Spec.Resources, true, nil
 	}
 	raw := v1.GetAnnotation(item, v1.QosRunningResourcesAnnotation)
-	if raw != "" && !commonqos.AdmissionBefore(item, workload) {
+	if raw != "" && !commonquota.AdmissionBefore(item, workload) {
 		running, err := decodeRunningResources(raw)
 		return running, true, err
 	}
@@ -169,7 +169,7 @@ func (r *DispatcherReconciler) rememberScaleHeld(workload *v1.Workload) {
 		r.scaleHeld = map[string][]v1.WorkloadResource{}
 	}
 	copied := workload.DeepCopy()
-	r.scaleHeld[scaleHoldKey(v1.GetUserId(workload), commonqos.WorkspaceID(workload), workload.Name)] = copied.Spec.Resources
+	r.scaleHeld[scaleHoldKey(v1.GetUserId(workload), commonquota.WorkspaceID(workload), workload.Name)] = copied.Spec.Resources
 }
 
 // dropScaleHeld forgets a scale decision.
@@ -179,7 +179,7 @@ func (r *DispatcherReconciler) dropScaleHeld(workload *v1.Workload) {
 	}
 	r.scaleMu.Lock()
 	defer r.scaleMu.Unlock()
-	delete(r.scaleHeld, scaleHoldKey(v1.GetUserId(workload), commonqos.WorkspaceID(workload), workload.Name))
+	delete(r.scaleHeld, scaleHoldKey(v1.GetUserId(workload), commonquota.WorkspaceID(workload), workload.Name))
 }
 
 func (r *DispatcherReconciler) workloadReader() client.Reader {

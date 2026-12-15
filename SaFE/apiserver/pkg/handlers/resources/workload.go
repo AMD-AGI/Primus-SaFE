@@ -42,7 +42,7 @@ import (
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonnodes "github.com/AMD-AIG-AIMA/SAFE/common/pkg/nodes"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
+	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/backoff"
@@ -898,7 +898,7 @@ func (h *Handler) authWorkloadLongRuntime(c *gin.Context, workload *v1.Workload,
 	timeout, ceiling int, requestUser *v1.User, roles []*v1.Role) error {
 	err := h.authWorkloadAction(c, workload, verb, authority.WorkloadLongRuntimeKind, requestUser, roles)
 	if err != nil && apierrors.IsForbidden(err) {
-		commonpolicy.RejectionsTotal.WithLabelValues(commonqos.WorkspaceID(workload), commonpolicy.RejectTimeout).Inc()
+		commonpolicy.RejectionsTotal.WithLabelValues(commonquota.WorkspaceID(workload), commonpolicy.RejectTimeout).Inc()
 		return commonerrors.NewForbidden(fmt.Sprintf("timeout %s is above the limit of %s for %s workloads "+
 			"in workspace %s; a longer or unlimited timeout requires the %s grant in the workspace",
 			commonworkload.FormatRuntime(timeout), commonworkload.FormatRuntime(ceiling),
@@ -911,7 +911,7 @@ func (h *Handler) authWorkloadLongRuntime(c *gin.Context, workload *v1.Workload,
 // timeout.
 func (h *Handler) runtimeCeiling(ctx context.Context, workload *v1.Workload) (int, error) {
 	ceiling, _, err := commonpolicy.RuntimeCeiling(ctx, h.Client, v1.GetUserId(workload),
-		commonqos.WorkspaceID(workload), workload.SpecKind())
+		commonquota.WorkspaceID(workload), workload.SpecKind())
 	return ceiling, err
 }
 

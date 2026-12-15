@@ -16,16 +16,6 @@ const (
 	PolicyKind       = "Policy"
 	PolicyConfigKind = "PolicyConfig"
 
-	// PolicyMigratedAtAnnotation marks a workspace PolicyConfig. The value is
-	// "<phase>:<RFC3339 time>". From phase a the workspace's legacy low utilization and idle time
-	// fields are no longer read; from phase b neither are its Qos and the users' ceilings.
-	PolicyMigratedAtAnnotation = PrimusSafePrefix + "policy.migrated-at"
-	PolicyMigratedPhaseA       = "a"
-	PolicyMigratedPhaseB       = "b"
-	// PolicyRuntimeMigratedAtAnnotation marks a workspace PolicyConfig that holds the workspace's
-	// timeout ceilings, with the RFC3339 time of the migration. From then on its Qos maxRuntime
-	// is no longer read.
-	PolicyRuntimeMigratedAtAnnotation = PrimusSafePrefix + "policy.runtime-migrated-at"
 	// PolicyMembersChangedAtAnnotation records, on a workspace PolicyConfig, the RFC3339 time the
 	// apiserver last changed a member's policies, so the config's resourceVersion moves even when
 	// only the member's personal policies change.
@@ -86,6 +76,28 @@ type PolicyRules struct {
 	// Ceiling of one team, summed over all members' workloads in the workspace. Only for a policy
 	// bound under allOf.teams.
 	TeamMaxResources *ResourceCap `json:"teamMaxResources,omitempty"`
+}
+
+// ResourceCap is a GPU, CPU and memory ceiling. An empty field is unset.
+type ResourceCap struct {
+	CPU    string `json:"cpu,omitempty"`
+	Memory string `json:"memory,omitempty"`
+	GPU    string `json:"gpu,omitempty"`
+}
+
+// DeepCopyInto copies a ResourceCap.
+func (in *ResourceCap) DeepCopyInto(out *ResourceCap) {
+	*out = *in
+}
+
+// DeepCopy copies a ResourceCap.
+func (in *ResourceCap) DeepCopy() *ResourceCap {
+	if in == nil {
+		return nil
+	}
+	out := new(ResourceCap)
+	in.DeepCopyInto(out)
+	return out
 }
 
 type PolicySpec struct {
@@ -210,18 +222,6 @@ func init() {
 // PolicyConfigName returns the object name of the config of a target.
 func PolicyConfigName(kind PolicyTargetKind, name string) string {
 	return strings.ToLower(string(kind)) + "-" + name
-}
-
-// MigratedPhase returns the phase recorded by PolicyMigratedAtAnnotation, or "".
-func (c *PolicyConfig) MigratedPhase() string {
-	if c == nil {
-		return ""
-	}
-	phase, _, ok := strings.Cut(GetAnnotation(c, PolicyMigratedAtAnnotation), ":")
-	if !ok {
-		return ""
-	}
-	return phase
 }
 
 // PolicyNames returns every policy name the bindings reference, in order and without repeats.

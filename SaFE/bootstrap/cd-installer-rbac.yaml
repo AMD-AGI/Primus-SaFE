@@ -68,6 +68,7 @@ rules:
       - opsjobs.amd.com
       - policies.amd.com
       - policyconfigs.amd.com
+      # No longer shipped; remove once the CRD is deleted from the clusters
       - qos.amd.com
       - resourcetemplates.amd.com
       - roles.amd.com

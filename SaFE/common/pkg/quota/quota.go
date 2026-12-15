@@ -3,7 +3,7 @@
  * See LICENSE for license information.
  */
 
-package qos
+package quota
 
 import (
 	"context"
@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -70,21 +69,6 @@ type Limits struct {
 	RuntimeSeconds int
 }
 
-// Load returns the named Qos, or nil when it does not exist.
-func Load(ctx context.Context, c client.Reader, name string) (*v1.Qos, error) {
-	if name == "" {
-		return nil, nil
-	}
-	qos := &v1.Qos{}
-	if err := c.Get(ctx, client.ObjectKey{Name: name}, qos); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return qos, nil
-}
-
 // WorkspaceID is the workspace whose ceiling applies to the workload.
 // The label is set when the workload is admitted. The spec is used before that.
 func WorkspaceID(workload *v1.Workload) string {
@@ -105,60 +89,6 @@ type TeamLimit struct {
 	Memory  string
 	GPU     string
 	Members []string
-}
-
-// Resolve picks each field independently. A set value stops the search.
-// Order: this user in the workspace, then the workspace per-user ceiling.
-// scope is a workspace scope such as Train or Infer.
-func Resolve(user *v1.User, workspaceQos *v1.Qos, workspaceID, scope string) Limits {
-	userWorkspace := userScope(user, workspaceID)
-	return Limits{
-		CPU:            firstSet(capCPU(userWorkspace.MaxResources), capCPU(specCap(workspaceQos))),
-		Memory:         firstSet(capMemory(userWorkspace.MaxResources), capMemory(specCap(workspaceQos))),
-		GPU:            firstSet(capGPU(userWorkspace.MaxResources), capGPU(specCap(workspaceQos))),
-		RuntimeSeconds: firstRuntime(scope, userWorkspace.MaxRuntime, specRuntime(workspaceQos)),
-	}
-}
-
-// ResolveTeams returns the team totals of the workspace that apply to the user.
-// A dimension for which the user has an own ceiling in the workspace is left to that ceiling,
-// so the team total does not apply to it. A team without any applicable dimension is dropped.
-// Members are not filled.
-func ResolveTeams(user *v1.User, workspaceQos *v1.Qos, workspaceID string) []TeamLimit {
-	if workspaceQos == nil || len(workspaceQos.Spec.Teams) == 0 {
-		return nil
-	}
-	own := userScope(user, workspaceID).MaxResources
-	ownCPU, ownMemory, ownGPU := firstSet(capCPU(own)) != "", firstSet(capMemory(own)) != "", firstSet(capGPU(own)) != ""
-	var result []TeamLimit
-	for _, team := range RecordedTeams(user) {
-		scope, ok := workspaceQos.Spec.Teams[team]
-		if !ok {
-			continue
-		}
-		item := TeamLimit{Team: team}
-		if !ownCPU {
-			item.CPU = firstSet(capCPU(scope.MaxResources))
-		}
-		if !ownMemory {
-			item.Memory = firstSet(capMemory(scope.MaxResources))
-		}
-		if !ownGPU {
-			item.GPU = firstSet(capGPU(scope.MaxResources))
-		}
-		if item.CPU != "" || item.Memory != "" || item.GPU != "" {
-			result = append(result, item)
-		}
-	}
-	return result
-}
-
-// userScope returns the user's own ceiling in the workspace, or an empty scope.
-func userScope(user *v1.User, workspaceID string) v1.UserQosScope {
-	if user == nil || user.Spec.Qos == nil {
-		return v1.UserQosScope{}
-	}
-	return user.Spec.Qos.Workspaces[workspaceID]
 }
 
 // FillMembers lists the users recorded as members of each team. The requesting user is always a member.
@@ -289,7 +219,7 @@ func exceeded(subject, workspaceID string, used, request corev1.ResourceList, li
 		}
 		ceiling, err := resource.ParseQuantity(check.limit)
 		if err != nil {
-			return "", fmt.Errorf("invalid %s qos limit %q: %w", check.name, check.limit, err)
+			return "", fmt.Errorf("invalid %s quota limit %q: %w", check.name, check.limit, err)
 		}
 		total := check.used.DeepCopy()
 		total.Add(check.ask)
@@ -303,66 +233,6 @@ func exceeded(subject, workspaceID string, used, request corev1.ResourceList, li
 	}
 	return fmt.Sprintf("%s: %s (%s, workspace %s)",
 		UserQuotaReasonPrefix, strings.Join(parts, "; "), subject, workspaceID), nil
-}
-
-// specCap returns the resource ceiling of a Qos, or nil when the object is absent.
-func specCap(qos *v1.Qos) *v1.ResourceCap {
-	if qos == nil {
-		return nil
-	}
-	return qos.Spec.MaxResources
-}
-
-// specRuntime returns the timeout map of a Qos, or nil when the object is absent.
-func specRuntime(qos *v1.Qos) map[string]int {
-	if qos == nil {
-		return nil
-	}
-	return qos.Spec.MaxRuntime
-}
-
-// capCPU returns the CPU ceiling, or empty when it is unset.
-func capCPU(cap *v1.ResourceCap) string {
-	if cap == nil {
-		return ""
-	}
-	return strings.TrimSpace(cap.CPU)
-}
-
-// capMemory returns the memory ceiling, or empty when it is unset.
-func capMemory(cap *v1.ResourceCap) string {
-	if cap == nil {
-		return ""
-	}
-	return strings.TrimSpace(cap.Memory)
-}
-
-// capGPU returns the GPU ceiling, or empty when it is unset.
-func capGPU(cap *v1.ResourceCap) string {
-	if cap == nil {
-		return ""
-	}
-	return strings.TrimSpace(cap.GPU)
-}
-
-// firstSet returns the first quantity that is set. Empty and "0" fall through.
-func firstSet(values ...string) string {
-	for _, value := range values {
-		if value != "" && value != "0" {
-			return value
-		}
-	}
-	return ""
-}
-
-// firstRuntime returns the first positive ceiling for a workspace scope.
-func firstRuntime(scope string, runtimes ...map[string]int) int {
-	for _, item := range runtimes {
-		if seconds, ok := item[scope]; ok && seconds > 0 {
-			return seconds
-		}
-	}
-	return 0
 }
 
 // quantityOf returns one resource, or zero when it is absent.

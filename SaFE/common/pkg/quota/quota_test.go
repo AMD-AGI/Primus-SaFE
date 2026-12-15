@@ -3,7 +3,7 @@
  * See LICENSE for license information.
  */
 
-package qos
+package quota
 
 import (
 	"context"
@@ -22,40 +22,6 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 )
-
-func TestResolveFallsThroughEachField(t *testing.T) {
-	user := &v1.User{Spec: v1.UserSpec{Qos: &v1.UserQos{
-		MaxResources: &v1.ResourceCap{CPU: "32"},
-		MaxRuntime:   map[string]int{string(v1.AuthoringScope): 86400},
-		Workspaces: map[string]v1.UserQosScope{
-			"ws1": {
-				MaxResources: &v1.ResourceCap{GPU: "2", CPU: "32"},
-				MaxRuntime:   map[string]int{string(v1.AuthoringScope): 3600},
-			},
-		},
-	}}}
-	cluster := &v1.Qos{Spec: v1.QosSpec{
-		MaxResources: &v1.ResourceCap{GPU: "8", Memory: "128Gi"},
-		MaxRuntime:   map[string]int{string(v1.TrainScope): 7200},
-	}}
-
-	got := Resolve(user, cluster, "ws1", string(v1.AuthoringScope))
-	if got.GPU != "2" || got.CPU != "32" || got.Memory != "128Gi" || got.RuntimeSeconds != 3600 {
-		t.Fatalf("ws1 authoring: %+v", got)
-	}
-	got = Resolve(user, cluster, "ws1", string(v1.TrainScope))
-	if got.RuntimeSeconds != 7200 {
-		t.Fatalf("ws1 train falls back to the workspace qos: %+v", got)
-	}
-	got = Resolve(user, nil, "ws2", string(v1.AuthoringScope))
-	if got != (Limits{}) {
-		t.Fatalf("a user-wide value does not apply: %+v", got)
-	}
-	got = Resolve(user, cluster, "c1", "PyTorchJob")
-	if got.RuntimeSeconds != 0 {
-		t.Fatalf("a workload kind is not a timeout key: %+v", got)
-	}
-}
 
 func TestQuotaReasonNamesTheExceededDimension(t *testing.T) {
 	used := corev1.ResourceList{common.AmdGpu: resource.MustParse("6")}
@@ -121,98 +87,28 @@ func useIdentityTeams(t *testing.T, mode, scim string) {
 	})
 }
 
-func teamWorkspaceQos() *v1.Qos {
-	return &v1.Qos{Spec: v1.QosSpec{
-		MaxResources: &v1.ResourceCap{GPU: "8", CPU: "64"},
-		Teams: map[string]v1.TeamQosScope{
-			"a": {MaxResources: &v1.ResourceCap{GPU: "4"}},
-			"b": {MaxResources: &v1.ResourceCap{GPU: "2", Memory: "32Gi"}},
-			"c": {},
-		},
-	}}
-}
-
-func teamByName(teams []TeamLimit, name string) (TeamLimit, bool) {
-	for _, team := range teams {
-		if team.Team == name {
-			return team, true
-		}
-	}
-	return TeamLimit{}, false
-}
-
-func TestResolveIgnoresTeamTotals(t *testing.T) {
-	useIdentityTeams(t, "external", "true")
-	got := Resolve(teamUser(`["a","b"]`), teamWorkspaceQos(), "ws1", string(v1.TrainScope))
-	if got != (Limits{CPU: "64", GPU: "8"}) {
-		t.Fatalf("a team total is not a per-user ceiling: %+v", got)
-	}
-}
-
-func TestResolveTeamsReturnsEveryTeamOfTheUser(t *testing.T) {
-	useIdentityTeams(t, "external", "true")
-	teams := ResolveTeams(teamUser(`["a","b","c","z"]`), teamWorkspaceQos(), "ws1")
-	if len(teams) != 2 {
-		t.Fatalf("only teams with a total apply: %+v", teams)
-	}
-	if a, ok := teamByName(teams, "a"); !ok || a.GPU != "4" || a.CPU != "" || a.Memory != "" {
-		t.Fatalf("team a: %+v", a)
-	}
-	if b, ok := teamByName(teams, "b"); !ok || b.GPU != "2" || b.Memory != "32Gi" {
-		t.Fatalf("team b: %+v", b)
-	}
-}
-
-func TestResolveTeamsYieldsToTheUsersOwnCeiling(t *testing.T) {
-	useIdentityTeams(t, "external", "true")
-	user := teamUser(`["a","b"]`)
-	user.Spec.Qos = &v1.UserQos{Workspaces: map[string]v1.UserQosScope{
-		"ws1": {MaxResources: &v1.ResourceCap{GPU: "6"}},
-	}}
-	teams := ResolveTeams(user, teamWorkspaceQos(), "ws1")
-	if len(teams) != 1 {
-		t.Fatalf("a team with only a gpu total is skipped for a user with an own gpu ceiling: %+v", teams)
-	}
-	if b, ok := teamByName(teams, "b"); !ok || b.GPU != "" || b.Memory != "32Gi" {
-		t.Fatalf("the memory total of team b still applies: %+v", b)
-	}
-}
-
-func TestResolveTeamsNeedsRecordedIdentity(t *testing.T) {
+func TestRecordedTeamsNeedRecordedIdentity(t *testing.T) {
 	useIdentityTeams(t, "builtin", "true")
-	if got := ResolveTeams(teamUser(`["a"]`), teamWorkspaceQos(), "ws1"); got != nil {
+	if got := RecordedTeams(teamUser(`["a"]`)); got != nil {
 		t.Fatalf("builtin auth ignores teams: %+v", got)
 	}
 	useIdentityTeams(t, "external", "false")
-	if got := ResolveTeams(teamUser(`["a"]`), teamWorkspaceQos(), "ws1"); got != nil {
+	if got := RecordedTeams(teamUser(`["a"]`)); got != nil {
 		t.Fatalf("SCIM off ignores teams: %+v", got)
 	}
 
 	useIdentityTeams(t, "external", "true")
 	for name, user := range map[string]*v1.User{
-		"nil user":        nil,
-		"no record":       {},
-		"unreadable":      teamUser(`not-json`),
-		"other team":      teamUser(`["z"]`),
-		"empty team list": teamUser(`[]`),
+		"nil user":   nil,
+		"no record":  {},
+		"unreadable": teamUser(`not-json`),
 	} {
-		if got := ResolveTeams(user, teamWorkspaceQos(), "ws1"); got != nil {
+		if got := RecordedTeams(user); got != nil {
 			t.Fatalf("%s: %+v", name, got)
 		}
 	}
-	if got := ResolveTeams(teamUser(`["a"]`), nil, "ws1"); got != nil {
-		t.Fatalf("no qos: %+v", got)
-	}
-}
-
-func TestResolveTeamsInvalidQuantityIsKept(t *testing.T) {
-	useIdentityTeams(t, "external", "true")
-	qos := &v1.Qos{Spec: v1.QosSpec{Teams: map[string]v1.TeamQosScope{
-		"a": {MaxResources: &v1.ResourceCap{GPU: "bad"}},
-	}}}
-	teams := ResolveTeams(teamUser(`["a"]`), qos, "ws1")
-	if len(teams) != 1 || teams[0].GPU != "bad" {
-		t.Fatalf("an invalid quantity stays visible to the check: %+v", teams)
+	if got := RecordedTeams(teamUser(`["a","b"]`)); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("recorded teams: %+v", got)
 	}
 }
 
@@ -227,20 +123,16 @@ func TestFillMembersListsTheMembersOfEachTeam(t *testing.T) {
 		user.Name = name
 		return user
 	}
-	qos := teamWorkspaceQos()
-	qos.Name = "ws1"
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(qos,
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		member("alice", `["a","b"]`), member("bob", `["a"]`), member("carol", `["b"]`), member("dave", `["z"]`),
 	).Build()
 
-	teams := ResolveTeams(member("alice", `["a","b"]`), qos, "ws1")
+	teams := []TeamLimit{{Team: "a", GPU: "4"}, {Team: "b", GPU: "2"}}
 	if err := FillMembers(context.Background(), c, "alice", teams); err != nil {
 		t.Fatal(err)
 	}
-	a, _ := teamByName(teams, "a")
-	b, _ := teamByName(teams, "b")
-	if !slices.Equal(a.Members, []string{"alice", "bob"}) || !slices.Equal(b.Members, []string{"alice", "carol"}) {
-		t.Fatalf("members: a=%v b=%v", a.Members, b.Members)
+	if !slices.Equal(teams[0].Members, []string{"alice", "bob"}) || !slices.Equal(teams[1].Members, []string{"alice", "carol"}) {
+		t.Fatalf("members: a=%v b=%v", teams[0].Members, teams[1].Members)
 	}
 }
 

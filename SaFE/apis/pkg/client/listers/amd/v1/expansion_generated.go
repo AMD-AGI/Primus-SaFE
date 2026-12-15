@@ -114,10 +114,6 @@ type PolicyListerExpansion interface{}
 // PolicyConfigLister.
 type PolicyConfigListerExpansion interface{}
 
-// QosListerExpansion allows custom methods to be added to
-// QosLister.
-type QosListerExpansion interface{}
-
 // ResourceTemplateListerExpansion allows custom methods to be added to
 // ResourceTemplateLister.
 type ResourceTemplateListerExpansion interface{}

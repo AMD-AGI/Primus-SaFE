@@ -34,8 +34,8 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
@@ -425,7 +425,7 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 			// Process scheduling workloads based on priority and policy
 			// If the scheduling policy is FIFO, or the priority is higher than subsequent queued workloads
 			// (excluding the workload which specified node), then break out of the queue directly and continue waiting.
-			if commonqos.IsUserQuotaReason(reason) {
+			if commonquota.IsUserQuotaReason(reason) {
 				userQuotaHeld = true
 			}
 			if isSkippableReason(reason) {
@@ -472,7 +472,7 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 // later workloads in the queue be scheduled.
 func isSkippableReason(reason string) bool {
 	return reason == CronjobReason || reason == DependencyReason || reason == SourceWorkloadReason ||
-		commonqos.IsUserQuotaReason(reason)
+		commonquota.IsUserQuotaReason(reason)
 }
 
 // userQuotaHold returns the pending reason from the user's ceiling, or empty when the workload fits.
@@ -482,14 +482,14 @@ func (r *SchedulerReconciler) userQuotaHold(ctx context.Context, workload *v1.Wo
 	reason, err := r.userQuotaReason(ctx, workload, admitted)
 	if err != nil {
 		klog.ErrorS(err, "failed to check the user quota", "workload", workload.Name)
-		return fmt.Sprintf("%s: %v", commonqos.UserQuotaCheckFailedPrefix, err)
+		return fmt.Sprintf("%s: %v", commonquota.UserQuotaCheckFailedPrefix, err)
 	}
 	return reason
 }
 
 // quotaBefore reports whether a is admitted ahead of b.
 func quotaBefore(a, b *v1.Workload) bool {
-	return commonqos.AdmissionBefore(a, b)
+	return commonquota.AdmissionBefore(a, b)
 }
 
 // userQuotaReason reports when the user's ceiling or the total of one of the user's teams
@@ -502,7 +502,7 @@ func quotaBefore(a, b *v1.Workload) bool {
 // sees its scheduled flag. A request that is already larger than the ceiling stays pending.
 func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.Workload, admitted []*v1.Workload) (string, error) {
 	userID := v1.GetUserId(workload)
-	workspaceID := commonqos.WorkspaceID(workload)
+	workspaceID := commonquota.WorkspaceID(workload)
 	if userID == "" || workspaceID == "" {
 		return "", nil
 	}
@@ -521,13 +521,13 @@ func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.
 	usage := func(users []string) (corev1.ResourceList, error) {
 		return r.quotaUsage(ctx, workload, admitted, workspaceID, users, owners)
 	}
-	return commonqos.CheckQuota(userID, workspaceID, request, limits, teams, usage, true, true, true)
+	return commonquota.CheckQuota(userID, workspaceID, request, limits, teams, usage, true, true, true)
 }
 
 // ownerCeilings is the per-user ceiling and the team totals of one workload owner.
 type ownerCeilings struct {
-	limits commonqos.Limits
-	teams  []commonqos.TeamLimit
+	limits commonquota.Limits
+	teams  []commonquota.TeamLimit
 }
 
 // quotaUsage sums the resources of the users in the workspace that count against workload.
@@ -583,7 +583,7 @@ func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workl
 	}
 	for _, item := range admitted {
 		if item == nil || item.Name == workload.Name || counted[item.Name] || item.IsEnd() ||
-			!members[v1.GetUserId(item)] || commonqos.WorkspaceID(item) != workspaceID {
+			!members[v1.GetUserId(item)] || commonquota.WorkspaceID(item) != workspaceID {
 			continue
 		}
 		if err := add(item); err != nil {
@@ -611,8 +611,8 @@ func (r *SchedulerReconciler) aboveOwnerCeiling(ctx context.Context, workspaceID
 	if err != nil {
 		return false, err
 	}
-	reason, err := commonqos.CheckQuota(owner, workspaceID, request, ceilings.limits, ceilings.teams,
-		commonqos.NoUsage, true, true, true)
+	reason, err := commonquota.CheckQuota(owner, workspaceID, request, ceilings.limits, ceilings.teams,
+		commonquota.NoUsage, true, true, true)
 	return reason != "", err
 }
 

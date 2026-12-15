@@ -33,7 +33,6 @@ rules:
   - opsjobs
   - policies
   - policyconfigs
-  - qos
   - resourcetemplates
   - roles
   - users

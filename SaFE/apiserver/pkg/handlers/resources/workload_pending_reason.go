@@ -28,7 +28,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
+	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
@@ -163,14 +163,14 @@ func (h *Handler) resolvePendingReason(ctx context.Context, w *v1.Workload, emai
 }
 
 // pendingReasonActionFor chooses how a Pending workload, or a NotReady application, is explained.
-// A qos hold is summarized from the scheduler message alone, without collecting other evidence.
+// A user quota hold is summarized from the scheduler message alone, without collecting other evidence.
 // A queue position of 1 or more keeps a non-empty scheduler message as written, since no pod exists yet.
 // Otherwise the pods are collected, and a non-empty message is included as one piece of evidence.
 func pendingReasonActionFor(phase v1.WorkloadPhase, application bool, queuePosition int, message string) pendingReasonAction {
 	if phase != v1.WorkloadPending && !(phase == v1.WorkloadNotReady && application) {
 		return pendingReasonNone
 	}
-	if commonqos.IsUserQuotaReason(strings.TrimSpace(message)) {
+	if commonquota.IsUserQuotaReason(strings.TrimSpace(message)) {
 		return pendingReasonQuota
 	}
 	if queuePosition >= 1 && strings.TrimSpace(message) != "" {

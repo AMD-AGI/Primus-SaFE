@@ -98,15 +98,14 @@ func (r recordedWindows) Write(_ context.Context, cluster string, windows []stri
 func TestLowUtilWritesEveryRuleWindowOfItsClustersWorkspaces(t *testing.T) {
 	train := lowUtilPolicy(v1.LowUtilizationAverage)
 	infer := lowUtilPolicy(v1.LowUtilizationAverage)
-	infer.Window = ""
 	infer.Rules = []v1.LowUtilizationRule{{Threshold: 5, Window: "30m"}, {Threshold: 10, Window: "2h"}}
 	ws1 := lowUtilTestWorkspace(train)
 	ws1.Spec.Cluster = "c1"
-	ws1.Spec.LowUtilization[v1.InferScope] = infer
+	ws1.policies[v1.InferScope] = infer
 	ws2 := lowUtilTestWorkspace(train)
 	ws2.Name, ws2.Spec.Cluster = "ws2", "c1"
 	disabled := lowUtilPolicy(v1.LowUtilizationAverage)
-	disabled.Window, disabled.Disabled = "6h", true
+	disabled.Rules, disabled.Disabled = []v1.LowUtilizationRule{{Threshold: 5, Window: "6h"}}, true
 	ws3 := lowUtilTestWorkspace(disabled)
 	ws3.Name, ws3.Spec.Cluster = "ws3", "c2"
 	ws4 := lowUtilTestWorkspace(train)

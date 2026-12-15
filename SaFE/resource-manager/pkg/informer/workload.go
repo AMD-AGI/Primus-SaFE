@@ -148,8 +148,6 @@ func describePolicySource(record *commonpolicy.LowUtilRecord, workload *v1.Workl
 	switch record.Source {
 	case commonpolicy.SourceWorkspace:
 		return fmt.Sprintf("policy %s of workspace %s", record.Policy, workload.Spec.Workspace)
-	case commonpolicy.SourceLegacy:
-		return fmt.Sprintf("the policy of workspace %s", workload.Spec.Workspace)
 	case commonpolicy.SourceCluster:
 		return fmt.Sprintf("policy %s of cluster %s", record.Policy, v1.GetClusterId(workload))
 	default:

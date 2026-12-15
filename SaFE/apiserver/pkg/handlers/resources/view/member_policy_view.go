@@ -85,9 +85,7 @@ type ListMemberPolicyResponse struct {
 	DefaultTier string `json:"defaultTier,omitempty"`
 	// Every team the config binds something for at allOf.teams.
 	Teams []WorkspaceTeamPolicy `json:"teams"`
-	// The migration mark of the workspace config, e.g. b:2026-12-15T08:00:00Z.
-	MigratedAt string         `json:"migratedAt,omitempty"`
-	Items      []MemberPolicy `json:"items"`
+	Items []MemberPolicy        `json:"items"`
 }
 
 // PutWorkspaceTiersRequest is the body of PUT /workspaces/:name/tiers. A nil field is left as it is.

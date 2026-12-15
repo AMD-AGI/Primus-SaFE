@@ -36,15 +36,6 @@ var (
 		Help: "Total resolutions that ignored a PolicyConfig binding to a Policy that does not exist.",
 	}, []string{"workspace"})
 
-	// UnmigratedTotal counts quota and timeout decisions in a workspace whose config is not marked
-	// migrated (phase b) while its Qos, or the user's own Qos in it, would still set a ceiling, by
-	// workspace. The Qos no longer applies, so such a workspace runs without those ceilings until
-	// policy-migrate --quota moves them.
-	UnmigratedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "safe_policy_unmigrated_total",
-		Help: "Total quota and timeout decisions that ignored Qos ceilings of a workspace not migrated to Policies.",
-	}, []string{"workspace"})
-
 	// RejectionsTotal counts workload creates and updates refused by the quota or timeout ceilings
 	// of the policies, by workspace and check (RejectCreate, RejectScale, RejectTimeout). A jump
 	// in one workspace points at a wrong tier or binding.
@@ -55,5 +46,5 @@ var (
 )
 
 func init() {
-	ctrlmetrics.Registry.MustRegister(LoadErrorsTotal, MissingPolicyTotal, UnmigratedTotal, RejectionsTotal)
+	ctrlmetrics.Registry.MustRegister(LoadErrorsTotal, MissingPolicyTotal, RejectionsTotal)
 }
