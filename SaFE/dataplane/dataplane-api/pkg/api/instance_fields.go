@@ -118,9 +118,11 @@ func (in *Instance) fillStatusFields(podStatus, containers []byte, created sql.N
 // pullBound is when the image pulls before an instance's start are over: the first start of the
 // container that started last, since the kubelet pulls a container's image just before starting
 // it, in spec order. A container's first start is its current run's when it has not restarted,
-// its previous run's after one restart, and podFirst, the instance's first start, after more,
-// since the records no longer hold it. nil while a container has not started, its image perhaps
-// still being pulled; podFirst when the containers are not recorded.
+// its previous run's after one restart; a container waiting between runs has none current, and
+// the kubelet keeps the run that just ended as the previous one, so that is the first only while
+// the count is 0. Otherwise it is podFirst, the instance's first start, since the records no
+// longer hold it. nil while a container has not started, its image perhaps still being pulled;
+// podFirst when the containers are not recorded.
 func pullBound(containers []byte, podFirst *time.Time) *time.Time {
 	var cs storedContainerStarts
 	if len(containers) == 0 || json.Unmarshal(containers, &cs) != nil || len(cs) == 0 {
@@ -139,9 +141,11 @@ func pullBound(containers []byte, podFirst *time.Time) *time.Time {
 		switch {
 		case current == nil && previous == nil:
 			return nil
-		case c.RestartCount == 0 && current != nil:
+		case current != nil && c.RestartCount == 0:
 			started = current
-		case c.RestartCount == 1 && previous != nil:
+		case current != nil && c.RestartCount == 1 && previous != nil:
+			started = previous
+		case current == nil && c.RestartCount == 0:
 			started = previous
 		case podFirst != nil:
 			started = podFirst
@@ -183,18 +187,23 @@ func earliestStart(containers []byte) *time.Time {
 // empty while it has none), on the (pod_uid, last_timestamp) index. An event object counts
 // from its first_timestamp: the exporter keeps one row per Event, whose last_timestamp a restart's
 // Pulled moves on. Event times and container starts are both the node kubelet's, to the second. A
-// Pulling later than the last Pulled is a pull still running, and then there is no end.
+// Pulling later than the last Pulled is a pull still running, and then there is no end. Without a
+// bound a Pulling in the same second counts as later too: the Pulled of an image on the node and
+// the next container's Pulling often share their second, and the events do not name containers,
+// so such a pull reads as running until a container that pulled within its second starts.
 const imagePullsQuery = `WITH p AS (
   SELECT pod, NULLIF(start, '')::timestamptz AS started FROM unnest($1::text[], $2::text[]) AS u(pod, start)
 ), pulls AS (
-  SELECT p.pod, MIN(ce.first_timestamp) FILTER (WHERE ce.reason = 'Pulling') AS pulling_first,
+  SELECT p.pod, p.started, MIN(ce.first_timestamp) FILTER (WHERE ce.reason = 'Pulling') AS pulling_first,
          MAX(CASE WHEN p.started IS NULL THEN ce.last_timestamp ELSE ce.first_timestamp END) FILTER (WHERE ce.reason = 'Pulling') AS pulling_last,
          MAX(CASE WHEN p.started IS NULL THEN ce.last_timestamp ELSE ce.first_timestamp END) FILTER (WHERE ce.reason = 'Pulled') AS pulled
   FROM p JOIN container_event ce ON ce.pod_uid = p.pod
   WHERE ce.reason IN ('Pulling', 'Pulled') AND (p.started IS NULL OR ce.first_timestamp <= p.started)
-  GROUP BY p.pod
+  GROUP BY p.pod, p.started
 )
-SELECT pod, pulling_first, CASE WHEN pulling_last > pulled THEN NULL ELSE pulled END FROM pulls`
+SELECT pod, pulling_first,
+       CASE WHEN pulling_last > pulled OR (started IS NULL AND pulling_last = pulled) THEN NULL ELSE pulled END
+FROM pulls`
 
 // imagePulls returns the image pulls of the pods that have a Pulling or Pulled event up to their
 // pull bound (starts[i] for pods[i], nil while it has none), by pod uid.

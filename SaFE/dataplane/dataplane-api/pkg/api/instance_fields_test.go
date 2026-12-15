@@ -70,6 +70,13 @@ func TestPullBound(t *testing.T) {
 			`"last_termination":{"started_at":"2026-12-12T03:02:00Z"}}]`, at("03:02:00")},
 		{"more restarts: the pod's first start", `[{"restart_count":5,"current":{"started_at":"2026-12-12T08:59:00Z"},` +
 			`"last_termination":{"started_at":"2026-12-12T08:54:00Z"}}]`, podFirst},
+		// Waiting between runs, the run that just ended is the previous one.
+		{"waiting after its first run", `[{"restart_count":0,"current":{"state":"waiting"},` +
+			`"last_termination":{"started_at":"2026-12-12T03:01:00Z"}}]`, at("03:01:00")},
+		{"waiting after its second run: the pod's first start", `[{"restart_count":1,"current":{"state":"waiting"},` +
+			`"last_termination":{"started_at":"2026-12-12T03:05:00Z"}}]`, podFirst},
+		{"waiting after more runs: the pod's first start", `[{"restart_count":2,"current":{"state":"waiting"},` +
+			`"last_termination":{"started_at":"2026-12-12T03:09:00Z"}}]`, podFirst},
 	} {
 		got := pullBound([]byte(c.containers), podFirst)
 		if (got == nil) != (c.want == nil) || (got != nil && !got.Equal(*c.want)) {
