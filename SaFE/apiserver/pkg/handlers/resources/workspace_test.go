@@ -289,6 +289,34 @@ func TestPatchWorkspaceHandler(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rsp.Code)
 }
 
+// A client built before the policies still sends idleTime, lowUtilization or qos; the request is
+// refused rather than answered as saved.
+func TestRemovedPolicyKeysAreRefused(t *testing.T) {
+	target := genWorkspaceUser("to-patch", nil, nil)
+	h, user := newAdminHandlerWithObjects(&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-1"}}, target)
+
+	for _, body := range []string{
+		`{"idleTime":{"Sandbox":"12h0m0s"}}`,
+		`{"lowUtilization":{}}`,
+		`{"description":"d","idleTime":{}}`,
+	} {
+		rsp := handlerCall(t, h, user.Name, "ws-1", http.MethodPatch, []byte(body), h.PatchWorkspace)
+		testifyassert.Equal(t, http.StatusBadRequest, rsp.Code, body)
+		testifyassert.Contains(t, rsp.Body.String(), "Policy tab", body)
+	}
+	rsp := handlerCall(t, h, user.Name, "", http.MethodPost,
+		[]byte(`{"name":"ws-2","cluster":"c1","idleTime":{"Sandbox":"1h0m0s"}}`), h.CreateWorkspace)
+	testifyassert.Equal(t, http.StatusBadRequest, rsp.Code)
+	rsp = handlerCall(t, h, user.Name, "to-patch", http.MethodPatch,
+		[]byte(`{"qos":{"workspaces":{}}}`), h.PatchUser)
+	testifyassert.Equal(t, http.StatusBadRequest, rsp.Code)
+	testifyassert.Contains(t, rsp.Body.String(), "personal policy")
+
+	rsp = handlerCall(t, h, user.Name, "ws-1", http.MethodPatch,
+		[]byte(`{"description":"d","idleTime":null,"lowUtilization":null}`), h.PatchWorkspace)
+	testifyassert.Equal(t, http.StatusOK, rsp.Code, "a null key is not sent")
+}
+
 func TestApplyWorkspacePatch(t *testing.T) {
 	h, user := newAdminHandlerWithObjects()
 	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-1"}}

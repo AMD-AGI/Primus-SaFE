@@ -467,6 +467,10 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 		klog.ErrorS(err, "fail to parse request data", "body", string(body))
 		return nil, err
 	}
+	if view.Sent(req.Qos) {
+		return nil, commonerrors.NewBadRequest("qos is no longer accepted, " +
+			"set a personal policy in the Policy tab of the workspace")
+	}
 
 	targetUserId := c.GetString(common.Name)
 	targetUser, err := h.getAdminUser(c.Request.Context(), targetUserId)

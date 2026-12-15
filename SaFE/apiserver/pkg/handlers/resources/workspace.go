@@ -7,6 +7,7 @@ package resources
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -102,6 +103,9 @@ func (h *Handler) createWorkspace(c *gin.Context) (interface{}, error) {
 	body, err := apiutils.ParseRequestBody(c.Request, req)
 	if err != nil {
 		klog.ErrorS(err, "failed to parse request", string(body))
+		return nil, err
+	}
+	if err = refuseLegacyPolicyFields(req.IdleTime, req.LowUtilization); err != nil {
 		return nil, err
 	}
 	if err = refuseDelegatedTeamsChange(c, len(req.Teams) > 0 || req.AccessPolicy != ""); err != nil {
@@ -258,6 +262,9 @@ func (h *Handler) patchWorkspace(c *gin.Context) (interface{}, error) {
 	body, err := apiutils.ParseRequestBody(c.Request, req)
 	if err != nil {
 		klog.ErrorS(err, "failed to parse request", "body", string(body))
+		return nil, err
+	}
+	if err = refuseLegacyPolicyFields(req.IdleTime, req.LowUtilization); err != nil {
 		return nil, err
 	}
 	if err = refuseDelegatedTeamsChange(c, req.Teams != nil || req.AccessPolicy != nil); err != nil {
@@ -922,4 +929,14 @@ func (h *Handler) getWorkspaceAvailQuota(ctx context.Context, workspace *v1.Work
 		availQuota = quantity.AddResource(availQuota, quantity.NonNegative(nodeAvail))
 	}
 	return availQuota, nil
+}
+
+// refuseLegacyPolicyFields refuses the idleTime and lowUtilization keys a client built before the
+// policies may still send, so the change it makes is not reported as saved.
+func refuseLegacyPolicyFields(idleTime, lowUtilization json.RawMessage) error {
+	if view.Sent(idleTime) || view.Sent(lowUtilization) {
+		return commonerrors.NewBadRequest("idleTime and lowUtilization are no longer accepted, " +
+			"set them in the Policy tab of the workspace")
+	}
+	return nil
 }

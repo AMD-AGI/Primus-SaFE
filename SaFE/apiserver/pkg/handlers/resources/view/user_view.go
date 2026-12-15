@@ -6,6 +6,7 @@
 package view
 
 import (
+	"encoding/json"
 	"strings"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -101,6 +102,8 @@ type PatchUserRequest struct {
 	RestrictedType *v1.UserRestrictedType `json:"restrictedType,omitempty"`
 	// User email
 	Email *string `json:"email,omitempty"`
+	// Removed, refused when sent: per-user ceilings are personal policies
+	Qos json.RawMessage `json:"qos,omitempty"`
 }
 
 type UserSettingsResponse struct {
