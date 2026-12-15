@@ -255,6 +255,59 @@ func TestWorkspaceUsedQuotaOnUnavailableNodes(t *testing.T) {
 	}
 }
 
+// TestExternalWorkspaceQuotaAddsUpToTheBudget checks that the used and the available quota of an external
+// workspace count the same Pods of a running workload, whether a Pod is on an available node, on a node that is
+// not available, or on no node yet.
+func TestExternalWorkspaceQuotaAddsUpToTheBudget(t *testing.T) {
+	const clusterId, flavor = "test-cluster", "vk-mi355x"
+	const readyNode, unavailableNode = "node-ready", "node-unavailable"
+	tests := []struct {
+		name      string
+		pods      []v1.WorkloadPod
+		nodeUsage []v1.NodePodUsage
+		wantUsed  int64
+	}{
+		{name: "a Pod on no node yet", wantUsed: 8,
+			pods: []v1.WorkloadPod{{AdminNodeName: readyNode}, {Phase: corev1.PodPending}}},
+		{name: "a Pod on no node yet, from the node usage", wantUsed: 8, nodeUsage: []v1.NodePodUsage{
+			{Node: readyNode, Running: map[string]int{"0": 1}, Active: map[string]int{"0": 1}},
+			{Active: map[string]int{"0": 1}},
+		}},
+		{name: "a Pod on a node that is not available", wantUsed: 8,
+			pods: []v1.WorkloadPod{{AdminNodeName: readyNode}, {AdminNodeName: unavailableNode}}},
+		{name: "a Pod on a node that is not available, from the node usage", wantUsed: 8, nodeUsage: []v1.NodePodUsage{
+			{Node: readyNode, Running: map[string]int{"0": 1}, Active: map[string]int{"0": 1}},
+			{Node: unavailableNode, Running: map[string]int{"0": 1}, Active: map[string]int{"0": 1}},
+		}},
+		{name: "a Pod that has terminated", wantUsed: 4,
+			pods: []v1.WorkloadPod{{AdminNodeName: readyNode}, {AdminNodeName: readyNode, Phase: corev1.PodSucceeded}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := genMockWorkspace(clusterId, flavor)
+			ws.Labels[v1.WorkspaceExternalLabel] = v1.TrueStr
+			ws.Status.TotalResources = poolTestBudget(3)
+			ready := genAvailableNode(readyNode, clusterId, ws.Name, flavor, genMockNodeResource(96, 1<<30, 8))
+			unavailable := genAvailableNode(unavailableNode, clusterId, ws.Name, flavor, genMockNodeResource(96, 1<<30, 8))
+			unavailable.Status.MachineStatus.Phase = ""
+			// A running workload of two replicas of 4 GPUs each.
+			wl := genMockWorkload(clusterId, ws.Name)
+			wl.Status.Pods, wl.Status.NodeUsage = tt.pods, tt.nodeUsage
+			fakeClient := fake.NewClientBuilder().WithObjects(ws, ready, unavailable, wl).WithStatusSubresource(wl).
+				WithScheme(scheme.Scheme).Build()
+			h := Handler{Client: fakeClient}
+
+			used, _, err := h.getWorkspaceUsedQuota(context.Background(), ws)
+			assert.NoError(t, err)
+			avail, err := h.getWorkspaceAvailQuota(context.Background(), ws)
+			assert.NoError(t, err)
+			usedGpu, availGpu := used[common.AmdGpu], avail[common.AmdGpu]
+			assert.Equal(t, tt.wantUsed, usedGpu.Value())
+			assert.Equal(t, 24-tt.wantUsed, availGpu.Value())
+		})
+	}
+}
+
 // TestWorkspaceQuotaCountsDispatchedWorkloads checks that a dispatched workload that is not running yet counts
 // its whole request in an external workspace, and nothing in any other workspace.
 func TestWorkspaceQuotaCountsDispatchedWorkloads(t *testing.T) {
