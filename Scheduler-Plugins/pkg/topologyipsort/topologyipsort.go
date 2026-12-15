@@ -107,64 +107,85 @@ func (t *TopologyIPSort) rackNodeCache(ctx context.Context, state fwk.CycleState
 	if err != nil {
 		return nil, err
 	}
-	feasible := []fwk.NodeInfo{}
-	preferredFeasible := []fwk.NodeInfo{}
+	held, placed := groupNodes(nodes, pod.Namespace, podGroup)
+	// The nodes the group already holds stay candidates, so a rebuilt plan selects the nodes and racks of the first one.
+	candidates := []fwk.NodeInfo{}
 	for _, n := range nodes {
-		if !t.handle.RunFilterPlugins(ctx, state, pod, n).IsSuccess() {
+		if _, ok := held[n.Node().Name]; ok || t.handle.RunFilterPlugins(ctx, state, pod, n).IsSuccess() {
+			candidates = append(candidates, n)
+		}
+	}
+	filters := planNodes(lh, candidates, held, preferred, getUnit(pod), len(pods))
+	// The selected nodes go to the pods that have no node yet, in order.
+	k := 0
+	for _, p := range pods {
+		if _, ok := placed[p.UID]; ok || p.Spec.NodeName != "" {
 			continue
 		}
-		feasible = append(feasible, n)
-		if preferred != nil && preferred.Score(n.Node()) > 0 {
-			preferredFeasible = append(preferredFeasible, n)
-		}
-	}
-	// Plan only for the pods of the group that have no node yet.
-	pending := []*corev1.Pod{}
-	for _, p := range pods {
-		if !isScheduled(p, nodes) {
-			pending = append(pending, p)
-		}
-	}
-	podCount := len(pending)
-	unit := getUnit(pod)
-
-	// Plan inside the preferred nodes when they can hold all pending pods.
-	filters := []node{}
-	if preferred != nil && len(preferredFeasible) >= podCount {
-		filters = filter(buildRackNodes(preferredFeasible), unit, podCount)
-	}
-	if preferred == nil || len(filters) < podCount {
-		rackNodes := buildRackNodes(feasible)
-		lh.V(4).Info("RackNodeCache", "rackNodes", fmt.Sprintf("%+v", rackNodes))
-		filters = filter(rackNodes, unit, podCount)
-	}
-	for k := range filters {
-		if k >= len(pending) {
+		if k == len(filters) {
 			break
 		}
-		filters[k].pod = pending[k].Name
+		filters[k].pod = p.Name
+		k++
 	}
 
 	return &nodeCache{
 		podGroup:  podGroup,
 		namespace: pod.Namespace,
-		nodes:     filters,
+		nodes:     filters[:k],
 	}, nil
 }
 
-// isScheduled reports whether the pod is bound or assumed on one of the nodes.
-func isScheduled(pod *corev1.Pod, nodes []fwk.NodeInfo) bool {
-	if pod.Spec.NodeName != "" {
-		return true
+// groupNodes returns the names of the nodes that hold a pod of the group, and the UIDs of those pods.
+func groupNodes(nodes []fwk.NodeInfo, namespace, podGroup string) (map[string]struct{}, map[types.UID]struct{}) {
+	held := map[string]struct{}{}
+	placed := map[types.UID]struct{}{}
+	if podGroup == "" {
+		return held, placed
 	}
 	for _, n := range nodes {
 		for _, p := range n.GetPods() {
-			if p.GetPod().UID == pod.UID {
-				return true
+			if gp := p.GetPod(); gp.Namespace == namespace && util.GetPodGroupLabel(gp) == podGroup {
+				held[n.Node().Name] = struct{}{}
+				placed[gp.UID] = struct{}{}
 			}
 		}
 	}
-	return false
+	return held, placed
+}
+
+// planNodes selects nodes for count pods among the candidates and returns those the group does not hold yet.
+// It selects inside the preferred nodes when they can hold the group and every node the group holds is one of them.
+func planNodes(lh klog.Logger, candidates []fwk.NodeInfo, held map[string]struct{}, preferred *nodeaffinity.PreferredSchedulingTerms, unit, count int) []node {
+	filters := []node{}
+	if preferred != nil {
+		inside := []fwk.NodeInfo{}
+		heldInside := 0
+		for _, n := range candidates {
+			if preferred.Score(n.Node()) == 0 {
+				continue
+			}
+			inside = append(inside, n)
+			if _, ok := held[n.Node().Name]; ok {
+				heldInside++
+			}
+		}
+		if heldInside == len(held) && len(inside) >= count {
+			filters = filter(buildRackNodes(inside), unit, count)
+		}
+	}
+	if preferred == nil || len(filters) < count {
+		rackNodes := buildRackNodes(candidates)
+		lh.V(4).Info("RackNodeCache", "rackNodes", fmt.Sprintf("%+v", rackNodes))
+		filters = filter(rackNodes, unit, count)
+	}
+	free := []node{}
+	for _, n := range filters {
+		if _, ok := held[n.name]; !ok {
+			free = append(free, n)
+		}
+	}
+	return free
 }
 
 // preferredTerms returns the pod's preferred node affinity terms, or nil when it has none.
@@ -347,6 +368,19 @@ func (t *TopologyIPSort) Permit(ctx context.Context, state fwk.CycleState, pod *
 		return fwk.NewStatus(fwk.Unschedulable, "SCHEDULE FAILED at plugin TopologyIPSort"), 0
 	}
 
+	scheduled := func(pre *corev1.Pod) bool {
+		if pre.Spec.NodeName != "" {
+			return true
+		}
+		for _, n := range nodes {
+			for _, p := range n.GetPods() {
+				if p.GetPod().UID == pre.UID {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	sort.Slice(pods, func(i, j int) bool {
 		if l := less(pods[i], pods[j]); l != nil {
 			return *l
@@ -355,7 +389,7 @@ func (t *TopologyIPSort) Permit(ctx context.Context, state fwk.CycleState, pod *
 	})
 	for i := 1; i < len(pods); i++ {
 		prePod := pods[i-1]
-		if pods[i].Name == pod.Name && !isScheduled(prePod, nodes) {
+		if pods[i].Name == pod.Name && !scheduled(prePod) {
 			lh.V(4).Info("PreviousPodUnscheduled", "Previous", prePod.Name, "Present", pod.Name)
 			return fwk.NewStatus(fwk.Pending, "SCHEDULE FAILED at plugin TopologyIPSort, Previous pod Unscheduled"), 0
 		}

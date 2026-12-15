@@ -1,11 +1,16 @@
 package topologyipsort
 
 import (
+	"context"
+	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
 	"k8s.io/kubernetes/pkg/scheduler/framework"
 	"k8s.io/utils/ptr"
@@ -885,6 +890,210 @@ func TestMin(t *testing.T) {
 			got := min(tt.a, tt.b)
 			if got != tt.want {
 				t.Errorf("min(%d, %d) = %d, want %d", tt.a, tt.b, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestFilter checks the nodes filter selects from racks of the same and of different sizes.
+func TestFilter(t *testing.T) {
+	rack := func(name string, firstIP, size int) rackNode {
+		r := rackNode{rack: name}
+		for i := 0; i < size; i++ {
+			r.nodes = append(r.nodes, node{name: fmt.Sprintf("%s%d", name, i+1), ip: firstIP + i})
+		}
+		return r
+	}
+	tests := []struct {
+		name      string
+		rackNodes []rackNode
+		unit      int
+		count     int
+		want      string
+	}{
+		{"a rack smaller than the group is passed over", []rackNode{rack("a", 1, 3), rack("b", 11, 1)}, 1, 3, "a1 a2 a3"},
+		{"two racks of the same size hold the group", []rackNode{rack("a", 1, 2), rack("b", 11, 2)}, 1, 4, "a1 a2 b1 b2"},
+		{"whole units are taken from each rack", []rackNode{rack("a", 1, 5), rack("b", 11, 3)}, 2, 6, "a1 a2 a3 a4 b1 b2"},
+		{"fewer nodes than pods gives every node", []rackNode{rack("a", 1, 2), rack("b", 11, 1)}, 1, 5, "a1 a2 b1"},
+		{"no pods", []rackNode{rack("a", 1, 2)}, 1, 0, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, n := range filter(tt.rackNodes, tt.unit, tt.count) {
+				got = append(got, n.name)
+			}
+			if strings.Join(got, " ") != tt.want {
+				t.Errorf("filter() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// planHandle is a framework handle with a fixed node snapshot; Filter passes on the nodes marked feasible.
+type planHandle struct {
+	fwk.Handle
+	nodes    []fwk.NodeInfo
+	feasible map[string]bool
+}
+
+// SnapshotSharedLister returns a lister of the fixed nodes.
+func (h *planHandle) SnapshotSharedLister() fwk.SharedLister {
+	return &planLister{nodes: h.nodes}
+}
+
+// RunFilterPlugins passes on the nodes marked feasible.
+func (h *planHandle) RunFilterPlugins(_ context.Context, _ fwk.CycleState, _ *corev1.Pod, nodeInfo fwk.NodeInfo) *fwk.Status {
+	if h.feasible[nodeInfo.Node().Name] {
+		return nil
+	}
+	return fwk.NewStatus(fwk.Unschedulable, "not feasible")
+}
+
+// planLister lists the nodes of a planHandle.
+type planLister struct {
+	fwk.SharedLister
+	fwk.NodeInfoLister
+	nodes []fwk.NodeInfo
+}
+
+// NodeInfos returns the lister itself.
+func (l *planLister) NodeInfos() fwk.NodeInfoLister {
+	return l
+}
+
+// List returns the fixed nodes.
+func (l *planLister) List() ([]fwk.NodeInfo, error) {
+	return l.nodes, nil
+}
+
+// TestRackNodeCache checks the plan of a pod group on nodes n1 to n8 with ascending IPs: a new plan, a plan
+// rebuilt after the first pod is bound, preferred nodes, and racks.
+func TestRackNodeCache(t *testing.T) {
+	const namespace, group = "default", "job"
+	racks := func(firstOfB int) map[string]string {
+		m := map[string]string{}
+		for i := 1; i <= 8; i++ {
+			m[fmt.Sprintf("n%d", i)] = "a"
+			if i >= firstOfB {
+				m[fmt.Sprintf("n%d", i)] = "b"
+			}
+		}
+		return m
+	}
+	tests := []struct {
+		name string
+		// racks maps a node to its rack; nodes without an entry carry no rack label.
+		racks map[string]string
+		// reversed lists the nodes from n8 down to n1 in the snapshot.
+		reversed bool
+		// bound maps a pod of the group to the node it is bound to.
+		bound map[string]string
+		// stranger is a node that holds a pod of another group.
+		stranger   string
+		infeasible []string
+		preferred  []string
+		pods       int
+		want       string
+	}{
+		{name: "a new group takes the lowest IPs", pods: 2, want: "n1=p0 n2=p1"},
+		{name: "a rebuilt plan passes over the node the group fills", pods: 2,
+			bound: map[string]string{"p0": "n1"}, infeasible: []string{"n1"}, want: "n2=p1"},
+		{name: "a rebuilt plan passes over a node the group shares", pods: 2,
+			bound: map[string]string{"p0": "n1"}, want: "n2=p1"},
+		{name: "a rebuilt plan stays in the rack of the group", pods: 2, racks: racks(5),
+			bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5"}, want: "n6=p1"},
+		{name: "preferred nodes that can hold the group are used", pods: 2,
+			preferred: []string{"n5", "n6"}, want: "n5=p0 n6=p1"},
+		{name: "a rebuilt plan stays inside the preferred nodes", pods: 2, preferred: []string{"n5", "n6"},
+			bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5"}, want: "n6=p1"},
+		{name: "one preferred node short, the group goes elsewhere", pods: 2,
+			preferred: []string{"n5", "n6"}, infeasible: []string{"n5"}, want: "n1=p0 n2=p1"},
+		{name: "a group that left its preferred nodes stays out of them", pods: 2, preferred: []string{"n5", "n6"},
+			bound: map[string]string{"p0": "n1"}, infeasible: []string{"n1"}, want: "n2=p1"},
+		{name: "a pod of another group does not hold a node", pods: 2, stranger: "n1", want: "n1=p0 n2=p1"},
+		{name: "fewer nodes than pods", pods: 2,
+			infeasible: []string{"n2", "n3", "n4", "n5", "n6", "n7", "n8"}, want: "n1=p0"},
+		{name: "a rack smaller than the group is passed over", pods: 3, racks: racks(2),
+			infeasible: []string{"n5", "n6", "n7", "n8"}, want: "n2=p0 n3=p1 n4=p2"},
+		{name: "racks of the same size are ordered by IP, whatever the order of the nodes", pods: 2,
+			racks: racks(5), reversed: true, want: "n5=p0 n6=p1"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var pods []*corev1.Pod
+			var scored *corev1.Pod
+			onNode := map[string][]*corev1.Pod{}
+			for i := 0; i < tt.pods; i++ {
+				name := fmt.Sprintf("p%d", i)
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: name, Namespace: namespace, UID: types.UID(name),
+						Labels: map[string]string{v1alpha1.PodGroupLabel: group},
+					},
+					Spec: corev1.PodSpec{NodeName: tt.bound[name]},
+				}
+				if len(tt.preferred) > 0 {
+					pod.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+						PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{
+							Weight: 100,
+							Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
+								Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: tt.preferred,
+							}}},
+						}},
+					}}
+				}
+				pods = append(pods, pod)
+				if pod.Spec.NodeName != "" {
+					onNode[pod.Spec.NodeName] = append(onNode[pod.Spec.NodeName], pod)
+				} else if scored == nil {
+					scored = pod
+				}
+			}
+			if tt.stranger != "" {
+				onNode[tt.stranger] = append(onNode[tt.stranger], &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+					Name: "stranger", Namespace: namespace, UID: types.UID("stranger"),
+					Labels: map[string]string{v1alpha1.PodGroupLabel: "other"},
+				}})
+			}
+			handle := &planHandle{feasible: map[string]bool{}}
+			for i := 1; i <= 8; i++ {
+				name := fmt.Sprintf("n%d", i)
+				labels := map[string]string{corev1.LabelHostname: name}
+				if rack := tt.racks[name]; rack != "" {
+					labels[NodeRackLabel] = rack
+				}
+				nodeInfo := framework.NewNodeInfo(onNode[name]...)
+				nodeInfo.SetNode(&corev1.Node{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
+					Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{
+						Type: corev1.NodeInternalIP, Address: fmt.Sprintf("10.0.0.%d", i),
+					}}},
+				})
+				if tt.reversed {
+					handle.nodes = append([]fwk.NodeInfo{nodeInfo}, handle.nodes...)
+				} else {
+					handle.nodes = append(handle.nodes, nodeInfo)
+				}
+				handle.feasible[name] = true
+			}
+			for _, name := range tt.infeasible {
+				handle.feasible[name] = false
+			}
+
+			plugin := &TopologyIPSort{handle: handle, cache: &nodeCache{}}
+			plan, err := plugin.rackNodeCache(context.Background(), nil, scored, pods, klog.Background())
+			if err != nil {
+				t.Fatalf("rackNodeCache() error = %v", err)
+			}
+			var got []string
+			for _, n := range plan.nodes {
+				got = append(got, n.name+"="+n.pod)
+			}
+			if strings.Join(got, " ") != tt.want {
+				t.Errorf("rackNodeCache() plan = %v, want %v", got, tt.want)
 			}
 		})
 	}
