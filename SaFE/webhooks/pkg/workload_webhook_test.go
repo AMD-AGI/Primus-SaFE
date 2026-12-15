@@ -32,6 +32,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/policytest"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
@@ -740,8 +741,11 @@ func TestQueuedResizeAboveCeilingIsRejected(t *testing.T) {
 	v := &WorkloadValidator{Client: c}
 	ctx := context.Background()
 
+	scale, create := policytest.Rejections("c1", commonpolicy.RejectScale), policytest.Rejections("c1", commonpolicy.RejectCreate)
 	err := v.validateScaleQuota(ctx, scaleQuotaWorkload("queued", "16", false), queued, false)
 	assert.Assert(t, err != nil)
+	assert.Equal(t, policytest.Rejections("c1", commonpolicy.RejectScale), scale+1)
+	assert.Equal(t, policytest.Rejections("c1", commonpolicy.RejectCreate), create)
 	assert.NilError(t, v.validateScaleQuota(ctx, scaleQuotaWorkload("queued", "8", false), queued, false))
 }
 

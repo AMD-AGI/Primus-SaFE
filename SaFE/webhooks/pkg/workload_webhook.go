@@ -1235,7 +1235,7 @@ func (v *WorkloadValidator) validateScaleQuota(ctx context.Context, newWorkload,
 		return nil
 	}
 	if !v1.IsWorkloadScheduled(oldWorkload) {
-		return v.validateCreateQuota(ctx, newWorkload)
+		return v.checkOwnRequest(ctx, newWorkload, commonpolicy.RejectScale)
 	}
 	oldTotal, err := commonworkload.GetTotalResourceList(oldWorkload)
 	if err != nil {
@@ -1395,7 +1395,8 @@ func scaleReservationKey(userID, workspaceID, name string) string {
 	return scaleReservationPrefix(userID, workspaceID) + name
 }
 
-// validateTimeout rejects a timeout above the qos ceiling for the workload's workspace scope.
+// validateTimeout rejects a timeout above the maxRuntime ceiling of the policies for the
+// workload's kind.
 // It runs on create. A timeout change on update is authorized by the apiserver. A workload the
 // apiserver marked with WorkloadRuntimeExtendedByAnnotation, which no request can set, was
 // authorized for workload/long-runtime and may have any timeout. The timeout of a workload from
@@ -1414,7 +1415,7 @@ func (v *WorkloadValidator) validateTimeout(ctx context.Context, workload *v1.Wo
 		return nil
 	}
 	if *workload.Spec.Timeout <= 0 || *workload.Spec.Timeout > ceiling {
-		commonpolicy.RejectionsTotal.WithLabelValues(workload.Spec.Workspace, commonpolicy.RejectTimeout).Inc()
+		commonpolicy.RejectionsTotal.WithLabelValues(commonqos.WorkspaceID(workload), commonpolicy.RejectTimeout).Inc()
 		return commonerrors.NewBadRequest(fmt.Sprintf("timeout %d exceeds the limit of %d seconds of Policy %s",
 			*workload.Spec.Timeout, ceiling, bound.Name()))
 	}
@@ -1494,7 +1495,7 @@ func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1
 	if err := v.validateCronJobs(workload); err != nil {
 		return err
 	}
-	if err := v.validateCreateQuota(ctx, workload); err != nil {
+	if err := v.checkOwnRequest(ctx, workload, commonpolicy.RejectCreate); err != nil {
 		return err
 	}
 	if err := v.validateWorkloadNodes(ctx, workload); err != nil {
@@ -1532,11 +1533,11 @@ func (v *WorkloadValidator) validateWorkloadNodes(ctx context.Context, workload 
 	return nil
 }
 
-// validateCreateQuota rejects a create whose own request is already larger than the user ceiling
-// or a team total.
+// checkOwnRequest rejects a create, or a resize of a workload not scheduled yet, whose own request
+// is already larger than the user ceiling or a team total; check labels the rejection.
 // Other workloads' usage is left to the scheduler. A cron workload that fits is accepted and
 // counts toward the ceiling while it waits.
-func (v *WorkloadValidator) validateCreateQuota(ctx context.Context, workload *v1.Workload) error {
+func (v *WorkloadValidator) checkOwnRequest(ctx context.Context, workload *v1.Workload, check string) error {
 	if workload == nil {
 		return nil
 	}
@@ -1565,7 +1566,7 @@ func (v *WorkloadValidator) validateCreateQuota(ctx context.Context, workload *v
 		return err
 	}
 	if reason != "" {
-		commonpolicy.RejectionsTotal.WithLabelValues(workspaceID, commonpolicy.RejectCreate).Inc()
+		commonpolicy.RejectionsTotal.WithLabelValues(workspaceID, check).Inc()
 		return commonerrors.NewBadRequest(reason)
 	}
 	return nil

@@ -7,8 +7,10 @@ package policy
 
 import (
 	"context"
+	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -81,8 +83,35 @@ func OwnCeilings(ctx context.Context, c client.Reader, userID, workspaceID, scop
 	if err != nil {
 		return qos.Limits{}, nil, err
 	}
+	noteUnmigrated(ctx, c, e, user, workspaceID, scope)
 	limits, teams := e.Quota(userID, TeamsOf(user), scope)
 	return limits, teams, nil
+}
+
+// unmigratedLogged holds the workspaces noteUnmigrated has logged.
+var unmigratedLogged sync.Map
+
+// noteUnmigrated counts a quota or timeout decision in a workspace whose config is not marked
+// migrated (phase b) while its Qos, or the user's own Qos in it, would set a ceiling for the
+// scope, and logs the first one of each workspace. The decision still ignores the Qos.
+func noteUnmigrated(ctx context.Context, c client.Reader, e *Effective, user *v1.User, workspaceID, scope string) {
+	if e == nil || e.Workspace == nil ||
+		e.Source == SourceWorkspace && e.Config.MigratedPhase() == v1.PolicyMigratedPhaseB {
+		return
+	}
+	q, err := qos.Load(ctx, c, workspaceID)
+	if err != nil {
+		klog.ErrorS(err, "failed to read the Qos to check the policy migration", "workspace", workspaceID)
+		return
+	}
+	if qos.Resolve(user, q, workspaceID, scope) == (qos.Limits{}) && len(qos.ResolveTeams(user, q, workspaceID)) == 0 {
+		return
+	}
+	UnmigratedTotal.WithLabelValues(workspaceID).Inc()
+	if _, logged := unmigratedLogged.LoadOrStore(workspaceID, true); !logged {
+		klog.Warningf("workspace %s is not migrated to policies, but its Qos sets ceilings that no longer apply; "+
+			"run policy-migrate --quota", workspaceID)
+	}
 }
 
 // Ceilings is OwnCeilings with the members of each team filled.

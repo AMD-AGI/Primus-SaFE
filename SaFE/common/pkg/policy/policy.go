@@ -372,8 +372,8 @@ type LowUtilSet struct {
 
 // LowUtilization returns the policies that decide the low utilization of a workload, see RuleBounds, or nil
 // when the workload is not checked: no policy in allOf checks it, or a policy in oneOf is
-// disabled. Disabled policies in allOf always pass and are dropped. The exemptions of important
-// users, managers and annotated workloads are applied by the caller.
+// disabled. Disabled policies in allOf always pass and are dropped. The exemptions of managers
+// and annotated workloads are applied by the caller.
 func (e *Effective) LowUtilization(user string, teams []string, kind string) *LowUtilSet {
 	allOf, oneOf := e.RuleBounds(user, teams, kind, RuleLowUtilization)
 	for _, b := range oneOf {

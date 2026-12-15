@@ -108,6 +108,7 @@ func RuntimeCeiling(ctx context.Context, c client.Reader, user, workspaceID, kin
 	if err != nil {
 		return 0, nil, err
 	}
+	noteUnmigrated(ctx, c, e, u, workspaceID, string(ScopeOfKind(kind)))
 	seconds, b := e.MaxRuntime(user, TeamsOf(u), kind)
 	return seconds, b, nil
 }

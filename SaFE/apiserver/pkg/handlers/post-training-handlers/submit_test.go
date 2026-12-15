@@ -399,7 +399,7 @@ func TestATimeoutAboveTheRuntimeCeilingNeedsTheGrant(t *testing.T) {
 	require.Equal(t, "admin", extendedBy("admin", 7200), "the webhook keeps an authorized timeout")
 	require.Len(t, extended, 1, "the timeline says who set the timeout above the ceiling, as for any workload")
 	require.Contains(t, extended[0].Message, "runtime set to 2h by")
-	require.Contains(t, extended[0].Message, "above the qos limit 1h")
+	require.Contains(t, extended[0].Message, "above the policy limit 1h")
 	require.Empty(t, extendedBy("u1", 1800), "a timeout within the ceiling needs no grant")
 	require.Empty(t, extended)
 }

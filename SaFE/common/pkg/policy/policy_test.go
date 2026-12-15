@@ -21,6 +21,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 )
 
 func testLowUtil(threshold int) *v1.LowUtilizationPolicy {
@@ -235,6 +236,45 @@ func TestLoadErrorsAreCounted(t *testing.T) {
 	_, err = Load(context.Background(), c, "nope")
 	require.NoError(t, err)
 	assert.Zero(t, testutil.ToFloat64(LoadErrorsTotal.WithLabelValues("nope")))
+}
+
+// A workspace whose Qos still sets ceilings is counted until its config is marked migrated; the
+// decision ignores the Qos either way.
+func TestUnmigratedQosIsCounted(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	qosOf := func(name string) *v1.Qos {
+		return &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.QosSpec{
+			MaxResources: &v1.ResourceCap{GPU: "8"}, MaxRuntime: map[string]int{string(v1.TrainScope): 3600}}}
+	}
+	migrated := testConfig(v1.PolicyTargetWorkspace, "done", &v1.PolicyBindings{}, nil)
+	v1.SetAnnotation(migrated, v1.PolicyMigratedAtAnnotation, v1.PolicyMigratedPhaseB+":2026-12-15T00:00:00Z")
+	phaseA := testConfig(v1.PolicyTargetWorkspace, "half", &v1.PolicyBindings{}, nil)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		testWorkspace("old", "c1"), qosOf("old"),
+		testWorkspace("half", "c1"), phaseA, qosOf("half"),
+		testWorkspace("done", "c1"), migrated, qosOf("done"),
+		testWorkspace("empty", "c1")).Build()
+	ctx := context.Background()
+
+	for _, ws := range []string{"old", "half"} {
+		before := testutil.ToFloat64(UnmigratedTotal.WithLabelValues(ws))
+		limits, teams, err := OwnCeilings(ctx, c, "u", ws, string(v1.TrainScope))
+		require.NoError(t, err)
+		assert.Equal(t, limits, qos.Limits{})
+		assert.Empty(t, teams)
+		seconds, _, err := RuntimeCeiling(ctx, c, "u", ws, common.PytorchJobKind)
+		require.NoError(t, err)
+		assert.Zero(t, seconds)
+		assert.Equal(t, testutil.ToFloat64(UnmigratedTotal.WithLabelValues(ws)), before+2, ws)
+	}
+	for _, ws := range []string{"done", "empty"} {
+		_, _, err := OwnCeilings(ctx, c, "u", ws, string(v1.TrainScope))
+		require.NoError(t, err)
+		_, _, err = RuntimeCeiling(ctx, c, "u", ws, common.PytorchJobKind)
+		require.NoError(t, err)
+		assert.Zero(t, testutil.ToFloat64(UnmigratedTotal.WithLabelValues(ws)), ws)
+	}
 }
 
 func TestLowUtilRecordRoundTrip(t *testing.T) {

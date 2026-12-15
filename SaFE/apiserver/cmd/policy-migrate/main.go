@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 )
 
@@ -31,6 +33,8 @@ func main() {
 	attach := flag.Bool("attach-cluster-default", false,
 		"also bind the cluster config's allOf.default in the workspace configs the migration made")
 	timeout := flag.Duration("timeout", 5*time.Minute, "give up after this long")
+	config := flag.String("config", "/opt/primus-safe/apiserver/config/config.yaml",
+		"the apiserver config; its auth settings decide which recorded teams a user is in")
 	maxRuntime := flag.Bool("max-runtime", false, "also move the Qos maxRuntime of workspaces")
 	dropPersonal := flag.Bool("drop-personal-runtime", false,
 		"also move the maxRuntime of workspaces where users have their own, dropping those")
@@ -41,11 +45,29 @@ func main() {
 		fmt.Fprintln(os.Stderr, "--apply cannot be combined with --dry-run or --compare")
 		os.Exit(2)
 	}
+	if err := loadConfig(*config); err != nil {
+		fmt.Fprintln(os.Stderr, "policy-migrate:", err)
+		os.Exit(2)
+	}
 	opts := migrate.Options{AttachClusterDefault: *attach, MaxRuntime: *maxRuntime, DropPersonalRuntime: *dropPersonal}
 	if err := run(*apply, *compare, *quota, opts, *timeout); err != nil {
 		fmt.Fprintln(os.Stderr, "policy-migrate:", err)
 		os.Exit(1)
 	}
+}
+
+// loadConfig reads the apiserver config when it exists. Without it the auth settings are the
+// defaults, so in an external deployment with SCIM the recorded teams are not read and the team
+// totals of the Qos are not moved as they apply.
+func loadConfig(path string) error {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "policy-migrate: %s not found, using the default auth settings\n", path)
+		return nil
+	}
+	if err := commonconfig.LoadConfig(path); err != nil {
+		return fmt.Errorf("config %s: %v", path, err)
+	}
+	return nil
 }
 
 func run(apply, compare, quota bool, opts migrate.Options, timeout time.Duration) error {

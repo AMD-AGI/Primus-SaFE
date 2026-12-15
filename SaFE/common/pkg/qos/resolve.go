@@ -107,57 +107,6 @@ type TeamLimit struct {
 	Members []string
 }
 
-// Ceiling loads the user and the workspace Qos, then resolves the per-user ceiling.
-// A missing user or Qos is an empty contribution, not an error.
-func Ceiling(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, error) {
-	user, workspaceQos, err := LoadUserAndQos(ctx, c, userID, workspaceID)
-	if err != nil {
-		return Limits{}, err
-	}
-	return Resolve(user, workspaceQos, workspaceID, scope), nil
-}
-
-// OwnCeilings resolves the per-user ceiling and the team totals that apply to the user.
-// Team members are not filled.
-func OwnCeilings(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, []TeamLimit, error) {
-	user, workspaceQos, err := LoadUserAndQos(ctx, c, userID, workspaceID)
-	if err != nil {
-		return Limits{}, nil, err
-	}
-	return Resolve(user, workspaceQos, workspaceID, scope), ResolveTeams(user, workspaceQos, workspaceID), nil
-}
-
-// Ceilings is OwnCeilings with the members of each team filled.
-func Ceilings(ctx context.Context, c client.Reader, userID, workspaceID, scope string) (Limits, []TeamLimit, error) {
-	limits, teams, err := OwnCeilings(ctx, c, userID, workspaceID, scope)
-	if err != nil || len(teams) == 0 {
-		return limits, teams, err
-	}
-	if err = FillMembers(ctx, c, userID, teams); err != nil {
-		return Limits{}, nil, err
-	}
-	return limits, teams, nil
-}
-
-// LoadUserAndQos loads the user and the workspace Qos. A missing one is returned as nil.
-func LoadUserAndQos(ctx context.Context, c client.Reader, userID, workspaceID string) (*v1.User, *v1.Qos, error) {
-	var user *v1.User
-	if userID != "" {
-		user = &v1.User{}
-		if err := c.Get(ctx, client.ObjectKey{Name: userID}, user); err != nil {
-			if !apierrors.IsNotFound(err) {
-				return nil, nil, err
-			}
-			user = nil
-		}
-	}
-	workspaceQos, err := Load(ctx, c, workspaceID)
-	if err != nil {
-		return nil, nil, err
-	}
-	return user, workspaceQos, nil
-}
-
 // Resolve picks each field independently. A set value stops the search.
 // Order: this user in the workspace, then the workspace per-user ceiling.
 // scope is a workspace scope such as Train or Infer.

@@ -191,7 +191,7 @@ func (v *WorkloadValidator) checkHighPriority(ctx context.Context, claims *ident
 	return nil
 }
 
-// checkRuntimeExtension checks, for a create with a timeout above the qos runtime limit or an update that
+// checkRuntimeExtension checks, for a create with a timeout above the policy runtime limit or an update that
 // raises the timeout above it, that the asserted user holds long-runtime in the workspace. An update that
 // keeps or lowers the timeout, and a timeout within the limit, need no grant. The limit is resolved from
 // spec.workspace, which is immutable and matches the assertion, not from the workspace label.
@@ -214,6 +214,7 @@ func (v *WorkloadValidator) checkRuntimeExtension(ctx context.Context, claims *i
 			"long-runtime grant of user %q could not be checked, retry later: %v", claims.Subject, err))
 	}
 	if !allowed {
+		commonpolicy.RejectionsTotal.WithLabelValues(workload.Spec.Workspace, commonpolicy.RejectTimeout).Inc()
 		return commonerrors.NewForbidden(fmt.Sprintf(
 			"timeout above the limit of %d seconds in workspace %q requires the workload/long-runtime grant, "+
 				"which user %q does not hold", ceiling, workload.Spec.Workspace, claims.Subject))

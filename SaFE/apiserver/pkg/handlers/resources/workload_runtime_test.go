@@ -160,7 +160,7 @@ func TestWorkloadTimeoutCreateAboveQosLimit(t *testing.T) {
 	assert.Equal(t, userManager, v1.GetAnnotation(workload, v1.WorkloadRuntimeExtendedByAnnotation))
 	require.NotNil(t, cond)
 	assert.Regexp(t, conditionReasonPattern, cond.Reason)
-	assert.Equal(t, "runtime set to 5h by manager-user, above the qos limit 3h", cond.Message)
+	assert.Equal(t, "runtime set to 5h by manager-user, above the policy limit 3h", cond.Message)
 
 	workload, _, err = create(userAdmin, 6*3600)
 	require.NoError(t, err)

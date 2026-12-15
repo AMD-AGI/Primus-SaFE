@@ -537,8 +537,23 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 	return nil, nil
 }
 
-// workspaceOnlyQos stores per-workspace ceilings. A qos without workspaces clears the user's ceilings.
-// Memory is stored the same way as a workspace Qos.
+// qosChanged reports whether a requested user Qos differs from the stored one, in a workspace or
+// in the top-level fields. The user Qos is kept but never written, so only an unchanged one passes.
+func qosChanged(current, requested *v1.UserQos) bool {
+	if len(changedQosWorkspaces(current, workspaceOnlyQos(requested))) > 0 {
+		return true
+	}
+	top := func(q *v1.UserQos) v1.UserQos {
+		if q == nil {
+			return v1.UserQos{}
+		}
+		return v1.UserQos{MaxResources: view.NormalizeQosResources(q.MaxResources), MaxRuntime: q.MaxRuntime}
+	}
+	return !equality.Semantic.DeepEqual(top(current), top(requested))
+}
+
+// workspaceOnlyQos returns the per-workspace ceilings of a user Qos, nil without workspaces.
+// Memory is normalized the same way as a workspace Qos.
 func workspaceOnlyQos(qos *v1.UserQos) *v1.UserQos {
 	if qos == nil || len(qos.Workspaces) == 0 {
 		return nil
@@ -627,9 +642,6 @@ func applyUserPatch(targetUser *v1.User, req *view.PatchUserRequest) {
 		v1.SetLabel(targetUser, v1.UserEmailMd5Label, stringutil.MD5(*req.Email))
 		v1.SetAnnotation(targetUser, v1.UserEmailAnnotation, *req.Email)
 	}
-	if req.Qos != nil {
-		targetUser.Spec.Qos = workspaceOnlyQos(req.Qos)
-	}
 }
 
 // authUserUpdate validates authorization for user patch operations.
@@ -683,7 +695,7 @@ func (h *Handler) authUserUpdate(c *gin.Context, targetUser *v1.User, req *view.
 		if err = h.requireSystemAdmin(c); err != nil {
 			return false, err
 		}
-		if len(changedQosWorkspaces(targetUser.Spec.Qos, workspaceOnlyQos(req.Qos))) > 0 {
+		if qosChanged(targetUser.Spec.Qos, req.Qos) {
 			return false, errQosRetired
 		}
 	}

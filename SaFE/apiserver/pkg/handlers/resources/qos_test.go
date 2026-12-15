@@ -21,6 +21,8 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/policytest"
 )
 
 func qosRequest(t *testing.T, h *Handler, user, method, name string, body any) *httptest.ResponseRecorder {
@@ -165,7 +167,9 @@ func TestWorkloadTimeoutAbovePolicyNeedsLongRuntime(t *testing.T) {
 	assert.NoError(t, update(userAdmin, 0))
 	assert.NoError(t, update(userAdmin, 9000))
 	assert.NoError(t, update(userDefault, 3000))
+	rejected := policytest.Rejections("ws1", commonpolicy.RejectTimeout)
 	err := update(userDefault, 5400)
+	assert.Equal(t, rejected+1, policytest.Rejections("ws1", commonpolicy.RejectTimeout))
 	assert.True(t, apierrors.IsForbidden(err), "%v", err)
 	assert.ErrorContains(t, err, "above the limit of 1h for Train workloads")
 	assert.ErrorContains(t, err, "workload/long-runtime")
@@ -191,6 +195,18 @@ func TestUserQosWritesAreRefused(t *testing.T) {
 	isChanged, err := f.h.authUserUpdate(f.ctx(userAdmin, userDefault, ""), target, unchanged)
 	assert.NoError(t, err)
 	assert.False(t, isChanged)
+
+	topLevel := unchanged.Qos.DeepCopy()
+	topLevel.MaxResources = &v1.ResourceCap{GPU: "64"}
+	topLevel.MaxRuntime = map[string]int{"Train": 999999}
+	email := "new@example.com"
+	_, err = f.h.authUserUpdate(f.ctx(userAdmin, userDefault, ""), target,
+		&view.PatchUserRequest{Qos: topLevel, Email: &email})
+	assert.ErrorContains(t, err, "the Qos no longer applies")
+
+	stored := target.Spec.Qos.DeepCopy()
+	applyUserPatch(target, &view.PatchUserRequest{Qos: topLevel})
+	assert.Equal(t, stored, target.Spec.Qos)
 }
 
 func TestChangedQosWorkspaces(t *testing.T) {

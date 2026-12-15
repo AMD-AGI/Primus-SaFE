@@ -394,8 +394,8 @@ type Difference struct {
 
 // Compare decides every workload kind of every workspace with the legacy fields alone, as
 // before the policies, and with the configs and policies, and returns where they differ. With
-// maxRuntime it compares the timeout ceilings too: the Qos values alone against what
-// policy.ResolveRuntime decides, for every user with an own ceiling in the workspace as well.
+// maxRuntime it compares the timeout ceilings too: the Qos values alone against the policies
+// alone, for every user with an own ceiling in the workspace as well.
 func Compare(ctx context.Context, c client.Reader, maxRuntime bool) ([]Difference, error) {
 	workspaces := &v1.WorkspaceList{}
 	if err := c.List(ctx, workspaces); err != nil {
@@ -454,7 +454,7 @@ func compareRuntime(after *policy.Effective, q *v1.Qos, users []v1.User, workspa
 			id = user.Name
 		}
 		b := qos.Resolve(user, q, workspace, scope).RuntimeSeconds
-		a, _ := policy.ResolveRuntime(after, b, policy.LegacyRuntime(q, user, workspace), id, policy.TeamsOf(user), kind)
+		a, _ := after.MaxRuntime(id, policy.TeamsOf(user), kind)
 		if a == b {
 			return nil
 		}
