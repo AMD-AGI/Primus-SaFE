@@ -275,11 +275,12 @@ auth:
 # Reads of the clusters' data planes through /api/v1/clusters/<cluster>/dataplane/v1/.
 dataplane:
   debug_agent:
-    # Users that read every cluster's data plane as the Debug Agent, read-only, besides system administrators.
-    # An empty list leaves the reads to system administrators.
-    users: ["debug-agent"]
+    # Ids of the users that read every cluster's data plane as the Debug Agent, read-only, besides system
+    # administrators: the id the deployment actually gave the Debug Agent's user (built-in users have md5(name),
+    # an external identity provider its id claim). Empty leaves the reads to system administrators.
+    users: []
     # Requests a second each of those users may send to one cluster (0 refuses them all), and how many at once
-    # above that.
+    # above that. Each apiserver replica keeps its own count, so the cluster sees up to replicas times these.
     rate: 5
     burst: 5
 # Projection of workspace membership into Kubernetes RBAC on the global cluster, by resource-manager.

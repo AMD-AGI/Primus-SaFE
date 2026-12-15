@@ -60,8 +60,11 @@ func (h *Handler) ProxyDataplane(c *gin.Context) {
 // proxyDataplane sends the request to the cluster's dataplane-api through its service proxy and
 // returns the answer, with dataplane-api's status and error body on a failure. A Debug Agent user
 // is sent as the debug-agent caller, so dataplane-api's quota and timeouts for it apply, and is
-// limited to dataplane.debug_agent.rate requests a second per cluster: a request over it gets 429
-// rate_limited with Retry-After. A cluster that cannot be reached gets 502 cluster_unreachable.
+// limited to dataplane.debug_agent.rate requests a second per cluster on each apiserver replica: a
+// request over it gets 429 rate_limited with Retry-After. Only a request that would be sent takes a
+// token: a refused request does not, and a cluster that does not exist gets 404 not_found first, so
+// the buckets are those of real clusters. A cluster that cannot be reached gets 502
+// cluster_unreachable.
 func (h *Handler) proxyDataplane(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
 	userID, cluster := c.GetString(common.UserId), c.GetString(common.Name)
@@ -72,13 +75,6 @@ func (h *Handler) proxyDataplane(c *gin.Context) (interface{}, error) {
 	switch {
 	case isDebugAgentUser(userID):
 		caller = dataplaneclient.CallerDebugAgent
-		wait := debugAgentLimits.reserve(userID, cluster, rate.Limit(commonconfig.GetDataplaneDebugAgentRate()),
-			commonconfig.GetDataplaneDebugAgentBurst(), time.Now())
-		if wait > 0 {
-			return dataplaneOwnError(c, http.StatusTooManyRequests, dataplaneCodeRateLimited,
-				"more than "+strconv.FormatFloat(commonconfig.GetDataplaneDebugAgentRate(), 'f', -1, 64)+
-					" requests a second to cluster "+cluster, wait), nil
-		}
 	case h.isRequestSystemAdmin(ctx, userID):
 	default:
 		return nil, commonerrors.NewForbidden("only system administrators and the Debug Agent can read the data plane")
@@ -97,6 +93,20 @@ func (h *Handler) proxyDataplane(c *gin.Context) (interface{}, error) {
 			return nil, commonerrors.NewBadRequest("the request body is too large")
 		}
 		body = data
+	}
+	if err := h.Get(ctx, client.ObjectKey{Name: cluster}, &v1.Cluster{}); apierrors.IsNotFound(err) {
+		return dataplaneOwnError(c, http.StatusNotFound, dataplaneCodeNotFound, "cluster "+strconv.Quote(cluster)+" does not exist", 0), nil
+	} else if err != nil {
+		return nil, err
+	}
+	if caller == dataplaneclient.CallerDebugAgent {
+		wait := debugAgentLimits.reserve(userID, cluster, rate.Limit(commonconfig.GetDataplaneDebugAgentRate()),
+			commonconfig.GetDataplaneDebugAgentBurst(), time.Now())
+		if wait > 0 {
+			return dataplaneOwnError(c, http.StatusTooManyRequests, dataplaneCodeRateLimited,
+				"more than "+strconv.FormatFloat(commonconfig.GetDataplaneDebugAgentRate(), 'f', -1, 64)+
+					" requests a second to cluster "+cluster+" on this apiserver replica", wait), nil
+		}
 	}
 
 	factory, err := commonutils.GetK8sClientFactory(h.clientManager, cluster)

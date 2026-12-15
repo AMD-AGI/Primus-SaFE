@@ -24,6 +24,7 @@ import (
 const (
 	dataplaneCodeRateLimited        = "rate_limited"
 	dataplaneCodeClusterUnreachable = "cluster_unreachable"
+	dataplaneCodeNotFound           = "not_found"
 )
 
 // isDebugAgentUser reports whether the user reads the data planes as the Debug Agent
@@ -33,7 +34,8 @@ func isDebugAgentUser(userID string) bool {
 }
 
 // dataplaneLimiter holds a token bucket for each user and cluster, at the rate and burst
-// configured for the Debug Agent, rebuilt when they change.
+// configured for the Debug Agent, rebuilt when they change. It lives in the process, so the limit
+// holds per apiserver replica.
 type dataplaneLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]*rate.Limiter

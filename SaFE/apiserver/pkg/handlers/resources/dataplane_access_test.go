@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -65,7 +66,9 @@ func dataplaneTestHandler(t *testing.T, answer http.HandlerFunc) (*Handler, *ato
 	require.NoError(t, om.Add("c1", commonclient.NewClientFactoryWithOnlyClient(context.Background(), "c1", cs)))
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1.AddToScheme(scheme))
-	ctrl := fake.NewClientBuilder().WithScheme(scheme).Build()
+	ctrl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1"}}).Build()
+	viper.Set("dataplane.debug_agent.users", []string{"debug-agent"})
+	t.Cleanup(func() { viper.Set("dataplane.debug_agent.users", []string{}) })
 	return &Handler{Client: ctrl, accessController: authority.NewAccessController(ctrl), clientManager: om}, &caller, &calls
 }
 
@@ -110,8 +113,29 @@ func TestTheDebugAgentReadsAsItselfWithinItsLimit(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &body))
 	assert.Equal(t, dataplaneCodeRateLimited, body.Error.Code)
-	assert.Contains(t, body.Error.Message, "cluster c1")
+	assert.Contains(t, body.Error.Message, "cluster c1 on this apiserver replica")
 	assert.EqualValues(t, 2, calls.Load(), "a limited request does not reach the data plane")
+}
+
+// Only a request that would be sent takes a token: a refused path and a cluster that does not exist
+// take none, and the unknown cluster gets 404 and no bucket.
+func TestARefusedRequestTakesNoToken(t *testing.T) {
+	withDebugAgentLimit(t, 0.001, 1)
+	h, _, calls := dataplaneTestHandler(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	})
+	assert.Equal(t, http.StatusBadRequest, readDataplane(h, "debug-agent", "c1", "/../x").Code)
+	for i := 0; i < 3; i++ {
+		rsp := readDataplane(h, "debug-agent", "no-such-cluster", "/retention")
+		require.Equal(t, http.StatusNotFound, rsp.Code, rsp.Body.String())
+		assert.Contains(t, rsp.Body.String(), dataplaneCodeNotFound)
+		assert.Contains(t, rsp.Body.String(), `cluster \"no-such-cluster\" does not exist`)
+	}
+	rsp := readDataplane(h, "debug-agent", "c1", "/retention")
+	assert.Equal(t, http.StatusOK, rsp.Code, "the one token is still there: %s", rsp.Body.String())
+	assert.EqualValues(t, 1, calls.Load())
+	assert.Len(t, debugAgentLimits.buckets, 1, "only the real cluster has a bucket")
 }
 
 func TestOnlyAdministratorsAndTheDebugAgentReadTheDataPlane(t *testing.T) {
@@ -122,8 +146,7 @@ func TestOnlyAdministratorsAndTheDebugAgentReadTheDataPlane(t *testing.T) {
 	assert.Zero(t, calls.Load())
 
 	viper.Set("dataplane.debug_agent.users", []string{})
-	t.Cleanup(func() { viper.Set("dataplane.debug_agent.users", []string{"debug-agent"}) })
-	assert.Equal(t, http.StatusForbidden, readDataplane(h, "debug-agent", "c1", "/retention").Code, "an empty list leaves it to administrators")
+	assert.Equal(t, http.StatusForbidden, readDataplane(h, "debug-agent", "c1", "/retention").Code, "by default nobody reads as the Debug Agent")
 }
 
 func TestAClusterThatCannotBeReachedIsABadGateway(t *testing.T) {
@@ -134,9 +157,7 @@ func TestAClusterThatCannotBeReachedIsABadGateway(t *testing.T) {
 		conn, _, _ := hj.Hijack()
 		_ = conn.Close()
 	})
-	for _, cluster := range []string{"c1", "unknown"} {
-		rsp := readDataplane(h, "debug-agent", cluster, "/retention")
-		assert.Equal(t, http.StatusBadGateway, rsp.Code, "%s: %s", cluster, rsp.Body.String())
-		assert.True(t, strings.Contains(rsp.Body.String(), dataplaneCodeClusterUnreachable), "%s: %s", cluster, rsp.Body.String())
-	}
+	rsp := readDataplane(h, "debug-agent", "c1", "/retention")
+	assert.Equal(t, http.StatusBadGateway, rsp.Code, rsp.Body.String())
+	assert.True(t, strings.Contains(rsp.Body.String(), dataplaneCodeClusterUnreachable), rsp.Body.String())
 }
