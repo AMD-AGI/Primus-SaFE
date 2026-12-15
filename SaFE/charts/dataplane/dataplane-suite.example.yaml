@@ -83,6 +83,9 @@ spec:
       version: 0.1.2
     dependsOn: [postgres, victoriametrics]
     values: |
+      logs:
+        # The container log lines, to dataplane-api's container log rules.
+        rulesUrl: http://dataplane-alert-intake.primus-safe-dataplane.svc:8082/api/v1/logs/lines
       metrics:
         forwardUrl: http://vminsert-dataplane.primus-safe-dataplane.svc:8480/insert/0/prometheus/api/v1/write
         # vmagent writes the raw series to VictoriaMetrics itself.
@@ -113,7 +116,7 @@ spec:
   - name: dataplane-api
     chart:
       url: oci://registry-1.docker.io/primussafe/dataplane-api
-      version: 0.3.0
+      version: 0.3.1
     dependsOn: [postgres, victoriametrics, opensearch, telemetry-gateway]
     values: |
       retention:

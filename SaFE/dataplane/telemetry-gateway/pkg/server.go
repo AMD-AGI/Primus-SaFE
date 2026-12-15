@@ -122,6 +122,7 @@ func (s *Server) Start(ctx context.Context) error {
 	var logHandler *logs.Handler
 	if s.config.Logs.Enabled {
 		logHandler = logs.NewHandler(s.cache, s.config.Logs.ForwardURL)
+		logHandler.SetRulesURL(s.config.Logs.RulesURL)
 		r.POST("/api/v1/logs", gin.WrapF(logHandler.HandleFluentbitLogs))
 		r.GET("/api/v1/logs/stats", gin.WrapF(logHandler.HandleStats))
 		klog.Info("Logs handler enabled")

@@ -264,6 +264,25 @@ alerts:
     existingSecret: ""
     key: token
 
+# The log rule module, with the alerts module: it runs the log rules the alert controller renders into
+# the ConfigMap configMap in the release namespace. An event rule counts the Kubernetes events of
+# container_event per pod; a container rule the container log lines telemetry-gateway sends to the
+# alert intake (its logs.rulesUrl), per workload and node. A group at or above the rule's threshold
+# within its window fires an alert at every evaluation while it is.
+logRules:
+  enabled: true
+  configMap: dataplane-log-rules
+  reloadInterval: 30s
+  # Below alerts.staleAfter, so an alert whose condition holds stays firing.
+  interval: 1m
+  # How often a replica writes the counts of the lines it matched to log_rule_matches.
+  flushInterval: 10s
+  # The newest events one evaluation of an event rule reads.
+  maxEventRows: 20000
+  # The groups a replica counts between two flushes; the matching lines of more are dropped.
+  maxGroups: 10000
+  maxBodyBytes: 8388608
+
 crds:
   # Install and update the GPUUtilization and Alert CRDs with the release; they are kept when the
   # release is removed.

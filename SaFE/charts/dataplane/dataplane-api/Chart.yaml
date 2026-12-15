@@ -5,9 +5,9 @@
 
 apiVersion: v2
 name: dataplane-api
-description: Read interface of the data plane over Postgres, OpenSearch and VictoriaMetrics, reached through the kube-apiserver service proxy, its statistics and GPUUtilization objects, and its alert intake and Alert objects
+description: Read interface of the data plane over Postgres, OpenSearch and VictoriaMetrics, reached through the kube-apiserver service proxy, its statistics and GPUUtilization objects, and its alert intake, log rules and Alert objects
 type: application
-version: 0.3.0
+version: 0.3.1
 appVersion: "0.1.0"
 keywords:
   - amd

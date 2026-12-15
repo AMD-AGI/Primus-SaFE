@@ -1,0 +1,186 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package logrules
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	amdv1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/alerts"
+)
+
+func equal(t *testing.T, got, want any, what string) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s = %#v, want %#v", what, got, want)
+	}
+}
+
+// rendered is a rule as the alert controller writes it into the ConfigMap.
+func rendered(name string, change func(*amdv1.RenderedLogRule)) string {
+	r := amdv1.RenderedLogRule{
+		Name:     name,
+		Severity: amdv1.AlertSeverityCritical,
+		LogRule: amdv1.LogRule{Source: amdv1.LogRuleEvent, Pattern: "OOMKilled", TargetField: "reason", Threshold: 1,
+			Window: metav1.Duration{Duration: 5 * time.Minute}},
+	}
+	if change != nil {
+		change(&r)
+	}
+	b, _ := json.Marshal(r)
+	return string(b)
+}
+
+func mustRule(t *testing.T, data string) *rule {
+	t.Helper()
+	r, err := compileRule("key", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestCompileRule(t *testing.T) {
+	r := mustRule(t, rendered("oom", nil))
+	equal(t, []any{r.name, r.severity, r.source, r.field, r.threshold, r.window}, []any{"oom", "critical", amdv1.LogRuleEvent, "reason", 1, 5 * time.Minute}, "rule")
+
+	r = mustRule(t, rendered("", func(r *amdv1.RenderedLogRule) {
+		r.Severity, r.TargetField, r.Threshold, r.Source = "", "", 0, amdv1.LogRuleContainer
+	}))
+	equal(t, []any{r.name, r.severity, r.field, r.threshold}, []any{"key", "warning", "message", 1}, "defaults")
+
+	for name, change := range map[string]func(*amdv1.RenderedLogRule){
+		"source":             func(r *amdv1.RenderedLogRule) { r.Source = "audit" },
+		"field of the other": func(r *amdv1.RenderedLogRule) { r.Source, r.TargetField = amdv1.LogRuleContainer, "reason" },
+		"no pattern":         func(r *amdv1.RenderedLogRule) { r.Pattern = "" },
+		"regex":              func(r *amdv1.RenderedLogRule) { r.PatternType, r.Pattern = amdv1.LogPatternRegex, "(" },
+		"pattern type":       func(r *amdv1.RenderedLogRule) { r.PatternType = "glob" },
+		"threshold":          func(r *amdv1.RenderedLogRule) { r.Threshold = -1 },
+		"no window":          func(r *amdv1.RenderedLogRule) { r.Window.Duration = 0 },
+		"window too long":    func(r *amdv1.RenderedLogRule) { r.Window.Duration = 25 * time.Hour },
+	} {
+		if _, err := compileRule("k", rendered("r", change)); err == nil {
+			t.Errorf("%s: compiled", name)
+		}
+	}
+	if _, err := compileRule("k", "{"); err == nil {
+		t.Error("a key that is not JSON compiled")
+	}
+}
+
+// A contains rule matches the substring in any case, as Robust's ILIKE; a regex rule is RE2, unanchored.
+func TestMatches(t *testing.T) {
+	contains := mustRule(t, rendered("c", func(r *amdv1.RenderedLogRule) { r.Pattern = "oomkilled" }))
+	equal(t, []bool{contains.matches("Reason: OOMKilled"), contains.matches("oom killed")}, []bool{true, false}, "contains")
+	percent := mustRule(t, rendered("p", func(r *amdv1.RenderedLogRule) { r.Pattern = "100%" }))
+	equal(t, []bool{percent.matches("disk 100% full"), percent.matches("disk 1000 full")}, []bool{true, false}, "contains with %")
+	regex := mustRule(t, rendered("r", func(r *amdv1.RenderedLogRule) {
+		r.PatternType, r.Pattern = amdv1.LogPatternRegex, `NCCL (WARN|ERROR)`
+	}))
+	equal(t, []bool{regex.matches("rank 3 NCCL ERROR timeout"), regex.matches("nccl error")}, []bool{true, false}, "regex")
+}
+
+func TestAlertRendersTheTemplates(t *testing.T) {
+	r := mustRule(t, rendered("oom", func(r *amdv1.RenderedLogRule) {
+		r.Labels = map[string]string{"team": "infra", "where": "{{ $labels.namespace }}", "severity": "info", "empty": "{{ .Missing }}"}
+		r.Annotations = map[string]string{
+			"summary":     "{{ $value | humanize }} OOMs in {{ $labels.pod }} ({{ $labels.where | toUpper }})",
+			"description": "{{ unknownFunc . }}",
+			"runbook":     "{{ index $labels 1 }}",
+		}
+	}))
+	a := r.alert(map[string]string{"namespace": "team-a", "pod": "p-0"}, "w-1", "n1", 3, "")
+	equal(t, a, alerts.LogAlert{
+		RuleName: "oom", Severity: "critical", NodeName: "n1", WorkloadID: "w-1", Namespace: "team-a", Pod: "p-0",
+		// A template that does not run is used as written.
+		Labels: map[string]string{"namespace": "team-a", "pod": "p-0", "team": "infra", "where": "team-a", "empty": "{{ .Missing }}"},
+		Annotations: map[string]string{"summary": "3 OOMs in p-0 (TEAM-A)", "description": "{{ unknownFunc . }}",
+			"runbook": "{{ index $labels 1 }}"},
+	}, "alert")
+
+	plain := mustRule(t, rendered("oom", nil))
+	a = plain.alert(map[string]string{"pod": "p"}, "", "", 2, "the last line")
+	equal(t, a.Message, "Log rule oom matched 2 times in 5m0s (threshold 1): the last line", "default message")
+}
+
+func TestTemplateFuncs(t *testing.T) {
+	r := mustRule(t, rendered("f", func(r *amdv1.RenderedLogRule) {
+		r.Annotations = map[string]string{
+			"a": `{{ "a b" | title }} {{ "X" | toLower }} {{ match "^n" "node" }} {{ reReplaceAll "-[0-9]+$" "" "pod-12" }}`,
+			"b": `{{ 0.25 | humanizePercentage }} {{ 90 | humanizeDuration }} {{ "say \"hi\"" | quotesEscape }} {{ "a\nb" | jsonEscape }} {{ "12" | humanize }}`,
+			"d": `{{ true | humanize }}`,
+			"c": `{{ "a b" | pathEscape }} {{ "a b" | queryEscape }} {{ "node-1:9100" | stripPort }} {{ "node-1.example.org" | stripDomain }} {{ "192.0.2.1" | stripDomain }} {{ "x" | stripPort }}`,
+		}
+	}))
+	got := r.render("annotation", r.annotations, templateData{})
+	equal(t, got, map[string]string{
+		"a": "A B x true pod",
+		"b": `25% 1m30s say \"hi\" a\nb 12`,
+		"c": "a%20b a+b node-1 node-1 192.0.2.1 x",
+		"d": `{{ true | humanize }}`,
+	}, "rendered")
+}
+
+func TestCompileRulesSplitsBySource(t *testing.T) {
+	s := compileRules("7", map[string]string{
+		"b-oom":   rendered("b-oom", nil),
+		"a-nccl":  rendered("a-nccl", func(r *amdv1.RenderedLogRule) { r.Source, r.TargetField = amdv1.LogRuleContainer, "" }),
+		"broken":  "{",
+		"c-error": rendered("c-error", func(r *amdv1.RenderedLogRule) { r.Pattern = "" }),
+	})
+	equal(t, []int{len(s.events), len(s.lines), len(s.invalid)}, []int{1, 1, 2}, "counts")
+	equal(t, s.version, "7", "version")
+	if _, ok := s.invalid["broken"]; !ok {
+		t.Error("broken is not invalid")
+	}
+}
+
+func TestGroupLabels(t *testing.T) {
+	equal(t, lineLabels(&Line{WorkloadUID: "w", NodeName: "n", Namespace: "ns", PodName: "p", ContainerName: "c"}),
+		map[string]string{"workload": "w", "node": "n"}, "a workload's line")
+	equal(t, lineLabels(&Line{Namespace: "ns", PodName: "p", ContainerName: "c"}),
+		map[string]string{"namespace": "ns", "pod": "p", "container": "c"}, "a line of no workload")
+	equal(t, eventGroup{namespace: "ns", pod: "p", podUID: "u", kind: "Pod", name: "p"}.labels(),
+		map[string]string{"namespace": "ns", "pod": "p", "pod_uid": "u"}, "a pod's event")
+	node := eventGroup{kind: "Node", name: "n1"}
+	equal(t, node.labels(), map[string]string{"involved_kind": "Node", "involved_name": "n1"}, "a node's event")
+	equal(t, node.node(), "n1", "node")
+	equal(t, eventGroup{kind: "Pod", name: "p"}.node(), "", "a pod's node")
+	if groupKey(map[string]string{"a": "1", "b": "2"}) != groupKey(map[string]string{"b": "2", "a": "1"}) ||
+		groupKey(map[string]string{"a": "1"}) == groupKey(map[string]string{"a": "2"}) {
+		t.Error("groupKey does not depend on the labels alone")
+	}
+}
+
+func TestConfigValidate(t *testing.T) {
+	ok := DefaultConfig()
+	ok.Namespace = "ns"
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*Config){
+		"namespace":      func(c *Config) { c.Namespace = "" },
+		"configmap":      func(c *Config) { c.ConfigMap = "" },
+		"interval":       func(c *Config) { c.Interval = 0 },
+		"flush too slow": func(c *Config) { c.FlushInterval = c.Interval },
+		"max rows":       func(c *Config) { c.MaxEventRows = 0 },
+	} {
+		c := ok
+		change(&c)
+		if c.Validate() == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if !strings.Contains(DefaultConfig().ConfigMap, "log-rules") {
+		t.Error("default ConfigMap")
+	}
+}

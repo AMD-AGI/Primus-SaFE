@@ -127,6 +127,9 @@ func (m MetricsConfig) handlerOptions() metrics.Options {
 type LogsConfig struct {
 	Enabled    bool   `yaml:"enabled"`
 	ForwardURL string `yaml:"forward_url"`
+	// RulesURL receives every container log line, for dataplane-api's container log rules
+	// (POST /api/v1/logs/lines on dataplane-alert-intake). Empty sends none.
+	RulesURL string `yaml:"rules_url"`
 	// Store is POST /api/v1/logs/store, which writes pushed log docs to
 	// OpenSearch. Off unless configured.
 	Store LogsStoreConfig `yaml:"store"`

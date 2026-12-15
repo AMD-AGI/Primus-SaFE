@@ -163,6 +163,18 @@ type Handler struct {
 	enriched   atomic.Int64
 	dropped    atomic.Int64
 	scanned    atomic.Int64
+
+	// rulesURL receives every line for the container log rules; rulesIdleUntil, read and written by the
+	// worker only, pauses it while there are no rules or it does not answer.
+	rulesURL       string
+	rulesIdleUntil time.Time
+	rulesSent      atomic.Int64
+	rulesFailed    atomic.Int64
+}
+
+// SetRulesURL sends every line to url, dataplane-api's container log rules. It must be called before Run.
+func (h *Handler) SetRulesURL(url string) {
+	h.rulesURL = url
 }
 
 // AddLineSink registers a per-line consumer. It must be called before Run; the
@@ -243,6 +255,83 @@ func (h *Handler) process(ctx context.Context, entries []LogEntry) {
 	if len(enriched) > 0 && h.forwardURL != "" {
 		h.forwardLogs(enriched)
 	}
+	if len(enriched) > 0 && h.rulesURL != "" {
+		h.forwardRuleLines(enriched, time.Now())
+	}
+}
+
+// ruleLine is a line as dataplane-api's container log rules take it.
+type ruleLine struct {
+	WorkloadUID   string `json:"workload_uid,omitempty"`
+	NodeName      string `json:"node_name,omitempty"`
+	Namespace     string `json:"namespace,omitempty"`
+	PodName       string `json:"pod_name,omitempty"`
+	ContainerName string `json:"container_name,omitempty"`
+	Message       string `json:"message"`
+}
+
+// Pauses of the rule line path, and the lines of one request.
+const (
+	rulesIdleNoRules = time.Minute
+	rulesIdleFailed  = 30 * time.Second
+	rulesChunk       = 1000
+)
+
+// forwardRuleLines sends every line, those of no workload too, to the container log rules. With no
+// container rule, which the answer says, nothing is sent for a minute; when the rules do not answer,
+// for 30 seconds, so a missing dataplane-api cannot hold the worker on every batch.
+func (h *Handler) forwardRuleLines(entries []EnrichedLogEntry, now time.Time) {
+	if now.Before(h.rulesIdleUntil) {
+		return
+	}
+	for start := 0; start < len(entries); start += rulesChunk {
+		chunk := entries[start:min(start+rulesChunk, len(entries))]
+		lines := make([]ruleLine, 0, len(chunk))
+		for i := range chunk {
+			e := &chunk[i]
+			l := ruleLine{WorkloadUID: e.WorkloadUID, NodeName: e.NodeName, Message: e.Message}
+			if k := e.Kubernetes; k != nil {
+				l.Namespace, l.PodName, l.ContainerName = k.NamespaceName, k.PodName, k.ContainerName
+			}
+			lines = append(lines, l)
+		}
+		rules, err := h.postRuleLines(lines)
+		if err != nil {
+			h.rulesFailed.Add(int64(len(lines)))
+			h.rulesIdleUntil = now.Add(rulesIdleFailed)
+			klog.V(1).Infof("Send log lines to the log rules: %v; pausing %s", err, rulesIdleFailed)
+			return
+		}
+		h.rulesSent.Add(int64(len(lines)))
+		if rules == 0 {
+			h.rulesIdleUntil = now.Add(rulesIdleNoRules)
+			return
+		}
+	}
+}
+
+func (h *Handler) postRuleLines(lines []ruleLine) (int, error) {
+	data, err := json.Marshal(struct {
+		Logs []ruleLine `json:"logs"`
+	}{lines})
+	if err != nil {
+		return 0, err
+	}
+	resp, err := h.httpClient.Post(h.rulesURL, "application/json", bytes.NewReader(data))
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	var out struct {
+		Rules int `json:"rules"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&out); err != nil {
+		return 0, fmt.Errorf("decode the answer: %v", err)
+	}
+	return out.Rules, nil
 }
 
 // feedSinks offers each line to every registered consumer.
@@ -315,8 +404,10 @@ func (h *Handler) HandleFluentbitLogs(w http.ResponseWriter, r *http.Request) {
 // the same question one step further in -- it separates "no sink is wired" from
 // "the sinks saw the lines and nothing matched".
 func (h *Handler) HandleStats(w http.ResponseWriter, r *http.Request) {
-	fmt.Fprintf(w, "received_total: %d\nenriched_total: %d\ndropped_total: %d\nscanned_total: %d\nqueued: %d\n",
-		h.received.Load(), h.enriched.Load(), h.dropped.Load(), h.scanned.Load(), h.queued.Load())
+	fmt.Fprintf(w, "received_total: %d\nenriched_total: %d\ndropped_total: %d\nscanned_total: %d\nqueued: %d\n"+
+		"rule_lines_sent_total: %d\nrule_lines_failed_total: %d\n",
+		h.received.Load(), h.enriched.Load(), h.dropped.Load(), h.scanned.Load(), h.queued.Load(),
+		h.rulesSent.Load(), h.rulesFailed.Load())
 }
 
 func (h *Handler) enrichLogEntry(entry *LogEntry) EnrichedLogEntry {

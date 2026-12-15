@@ -24,6 +24,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/alerts"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/api"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/logrules"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/statistics"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/vmclient"
@@ -44,8 +45,10 @@ type Server struct {
 	statsStopped sync.WaitGroup
 
 	// alerts receives alerts on intake, the listener of alerts.intake_port; nil when off.
-	alerts        *alerts.Module
-	alertsDB      *sql.DB
+	alerts   *alerts.Module
+	alertsDB *sql.DB
+	// logRules runs with alerts and on its pool; nil when off.
+	logRules      *logrules.Module
 	intake        *http.Server
 	stopAlerts    context.CancelFunc
 	alertsStopped sync.WaitGroup
@@ -175,14 +178,31 @@ func (s *Server) newAlerts(registry prometheus.Registerer) error {
 	db.SetMaxOpenConns(cfg.Alerts.MaxOpenConns)
 	db.SetMaxIdleConns(cfg.Alerts.MaxOpenConns)
 	db.SetConnMaxLifetime(30 * time.Minute)
-	module, err := alerts.New(cfg.Alerts.moduleConfig(), db, amd, registry)
+	alertsCfg := cfg.Alerts.moduleConfig()
+	module, err := alerts.New(alertsCfg, db, amd, registry)
 	if err != nil {
 		db.Close()
 		return err
 	}
+	var intake http.Handler = module.Handler()
+	if cfg.LogRules.Enabled {
+		kube, err := kubernetes.NewForConfig(restCfg)
+		if err != nil {
+			db.Close()
+			return err
+		}
+		rules, err := logrules.New(cfg.LogRules.moduleConfig(alertsCfg.Namespace), db, kube, module, registry)
+		if err != nil {
+			db.Close()
+			return fmt.Errorf("log rules: %w", err)
+		}
+		mux := http.NewServeMux()
+		mux.Handle("/", intake)
+		mux.HandleFunc("POST "+logrules.LinesPath, rules.HandleLines)
+		intake, s.logRules = mux, rules
+	}
 	s.alerts, s.alertsDB = module, db
-	s.intake = newHTTPServer(cfg, cfg.Alerts.IntakePort,
-		boundIntake(module.Handler(), cfg.Alerts.MaxInFlight, cfg.Server.RequestTimeout.D()))
+	s.intake = newHTTPServer(cfg, cfg.Alerts.IntakePort, boundIntake(intake, cfg.Alerts.MaxInFlight, cfg.Server.RequestTimeout.D()))
 	return nil
 }
 
@@ -238,6 +258,13 @@ func (s *Server) Start(ctx context.Context) error {
 			defer s.alertsStopped.Done()
 			s.alerts.Run(alertsCtx)
 		}()
+		if s.logRules != nil {
+			s.alertsStopped.Add(1)
+			go func() {
+				defer s.alertsStopped.Done()
+				s.logRules.Run(alertsCtx)
+			}()
+		}
 	}
 	return nil
 }

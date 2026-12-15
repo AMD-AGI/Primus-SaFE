@@ -15,6 +15,7 @@ import (
 
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/alerts"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/api"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/logrules"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/statistics"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
 )
@@ -32,6 +33,43 @@ type Config struct {
 	Readiness  ReadinessConfig     `yaml:"readiness"`
 	Statistics StatisticsConfig    `yaml:"statistics"`
 	Alerts     AlertsConfig        `yaml:"alerts"`
+	LogRules   LogRulesConfig      `yaml:"log_rules"`
+}
+
+// LogRulesConfig configures the log rule module, which runs with the alerts module: it reports into
+// it, takes container log lines on its intake listener and reads its ConfigMap in its namespace.
+type LogRulesConfig struct {
+	Enabled        bool     `yaml:"enabled"`
+	ConfigMap      string   `yaml:"configmap"`
+	ReloadInterval Duration `yaml:"reload_interval"`
+	Interval       Duration `yaml:"interval"`
+	FlushInterval  Duration `yaml:"flush_interval"`
+	MaxEventRows   int      `yaml:"max_event_rows"`
+	MaxGroups      int      `yaml:"max_groups"`
+	MaxBodyBytes   int64    `yaml:"max_body_bytes"`
+}
+
+// moduleConfig is the log rule module's configuration: the defaults with what is set here.
+func (c LogRulesConfig) moduleConfig(namespace string) logrules.Config {
+	out := logrules.DefaultConfig()
+	out.Namespace = namespace
+	setString(&out.ConfigMap, c.ConfigMap)
+	for dst, d := range map[*time.Duration]Duration{
+		&out.ReloadInterval: c.ReloadInterval, &out.Interval: c.Interval, &out.FlushInterval: c.FlushInterval,
+	} {
+		if d > 0 {
+			*dst = d.D()
+		}
+	}
+	for dst, n := range map[*int]int{&out.MaxEventRows: c.MaxEventRows, &out.MaxGroups: c.MaxGroups} {
+		if n > 0 {
+			*dst = n
+		}
+	}
+	if c.MaxBodyBytes > 0 {
+		out.MaxBodyBytes = c.MaxBodyBytes
+	}
+	return out
 }
 
 // AlertsConfig configures the alerts module, which every replica runs: the intake, alert_events
@@ -422,6 +460,20 @@ func (c *Config) Validate() error {
 		}
 		if err := a.moduleConfig().Validate(); err != nil {
 			return err
+		}
+	}
+	if c.LogRules.Enabled {
+		if !c.Alerts.Enabled {
+			return fmt.Errorf("log_rules needs alerts: its alerts go into the alerts module")
+		}
+		a := c.Alerts.moduleConfig()
+		r := c.LogRules.moduleConfig(a.Namespace)
+		if err := r.Validate(); err != nil {
+			return err
+		}
+		if r.Interval >= a.StaleAfter {
+			return fmt.Errorf("log_rules.interval %s must be below alerts.stale_after %s, or a firing alert resolves between two evaluations",
+				r.Interval, a.StaleAfter)
 		}
 	}
 	return nil

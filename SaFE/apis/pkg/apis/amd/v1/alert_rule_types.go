@@ -17,7 +17,24 @@ const (
 	AlertManagedByLabel = "primus-safe.amd.com/managed-by"
 	// AlertControllerName is the value of AlertManagedByLabel.
 	AlertControllerName = "alert-controller"
+
+	// LogRulesConfigMap is the ConfigMap, in primus-safe-dataplane on each data-plane cluster, into which the alert
+	// controller renders the log rules that select the cluster: one key per rule, named after it, holding the
+	// RenderedLogRule as JSON. dataplane-api's log rule module reads it.
+	LogRulesConfigMap = "dataplane-log-rules"
 )
+
+// RenderedLogRule is a log rule as the alert controller renders it into LogRulesConfigMap: the rule's log block
+// with its name, severity, labels and annotations. A disabled rule is left out.
+type RenderedLogRule struct {
+	Name     string        `json:"name"`
+	Severity AlertSeverity `json:"severity"`
+	LogRule
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
+}
 
 // AlertRuleType says how a rule is evaluated: a metric rule by vmalert on the data plane, a log rule by
 // dataplane-api's log rule module.
