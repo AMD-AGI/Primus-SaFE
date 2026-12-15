@@ -1,0 +1,183 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package view
+
+import (
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+)
+
+// AlertRuleSpec is the body of POST and PUT /alert-rules: an AlertRule's spec and its name.
+type AlertRuleSpec struct {
+	Name         string                  `json:"name"`
+	Type         v1.AlertRuleType        `json:"type"`
+	Severity     v1.AlertSeverity        `json:"severity"`
+	Clusters     v1.SuiteClusterSelector `json:"clusters"`
+	Metric       *AlertRuleMetric        `json:"metric,omitempty"`
+	Log          *AlertRuleLog           `json:"log,omitempty"`
+	Subject      *v1.AlertRuleSubject    `json:"subject,omitempty"`
+	Labels       map[string]string       `json:"labels,omitempty"`
+	Annotations  map[string]string       `json:"annotations,omitempty"`
+	Notification *v1.AlertNotification   `json:"notification,omitempty"`
+	Disabled     bool                    `json:"disabled"`
+}
+
+// AlertRuleMetric is a metric rule's block, with its durations as Go durations ("1m").
+type AlertRuleMetric struct {
+	Expr          string `json:"expr"`
+	For           string `json:"for,omitempty"`
+	KeepFiringFor string `json:"keepFiringFor,omitempty"`
+}
+
+// AlertRuleLog is a log rule's block.
+type AlertRuleLog struct {
+	Source      v1.LogRuleSource  `json:"source"`
+	Pattern     string            `json:"pattern"`
+	PatternType v1.LogPatternType `json:"patternType,omitempty"`
+	TargetField string            `json:"targetField,omitempty"`
+	Threshold   int32             `json:"threshold,omitempty"`
+	Window      string            `json:"window"`
+}
+
+// AlertRuleItem is a rule with its rendering into the clusters.
+type AlertRuleItem struct {
+	AlertRuleSpec
+	ClusterCount  int                         `json:"clusterCount"`
+	SyncedCount   int                         `json:"syncedCount"`
+	ClusterStatus []v1.AlertRuleClusterStatus `json:"clusterStatus"`
+	CreationTime  string                      `json:"creationTime"`
+}
+
+type ListAlertRuleResponse struct {
+	TotalCount int             `json:"totalCount"`
+	Items      []AlertRuleItem `json:"items"`
+}
+
+// ValidateAlertRuleRequest is a rule to check, and for a log rule a sample its pattern should match.
+type ValidateAlertRuleRequest struct {
+	AlertRuleSpec
+	Sample *string `json:"sample,omitempty"`
+}
+
+type ValidateAlertRuleResponse struct {
+	Valid         bool     `json:"valid"`
+	Errors        []string `json:"errors"`
+	SampleMatched *bool    `json:"sampleMatched,omitempty"`
+}
+
+// AlertSilenceRequest is the body of POST /alert-silences.
+type AlertSilenceRequest struct {
+	Name     string            `json:"name"`
+	Matchers []v1.AlertMatcher `json:"matchers"`
+	StartsAt string            `json:"startsAt"`
+	EndsAt   string            `json:"endsAt"`
+	Comment  string            `json:"comment,omitempty"`
+}
+
+// AlertSilenceItem is a silence; State is pending, active or expired.
+type AlertSilenceItem struct {
+	Name         string            `json:"name"`
+	Matchers     []v1.AlertMatcher `json:"matchers"`
+	StartsAt     string            `json:"startsAt"`
+	EndsAt       string            `json:"endsAt"`
+	Comment      string            `json:"comment"`
+	State        string            `json:"state"`
+	CreatedBy    string            `json:"createdBy"`
+	CreationTime string            `json:"creationTime"`
+}
+
+type ListAlertSilenceResponse struct {
+	TotalCount int                `json:"totalCount"`
+	Items      []AlertSilenceItem `json:"items"`
+}
+
+// NotificationChannelRequest is the body of POST and PUT /notification-channels. URL is the address of a Teams or
+// webhook channel; on PUT it is kept when left out.
+type NotificationChannelRequest struct {
+	Name            string                     `json:"name"`
+	Type            v1.NotificationChannelType `json:"type"`
+	URL             string                     `json:"url,omitempty"`
+	Recipients      []string                   `json:"recipients,omitempty"`
+	DefaultTemplate string                     `json:"defaultTemplate,omitempty"`
+	Disabled        bool                       `json:"disabled"`
+}
+
+// NotificationChannelItem is a channel, without its address: URLSet says one is set.
+type NotificationChannelItem struct {
+	Name            string                     `json:"name"`
+	Type            v1.NotificationChannelType `json:"type"`
+	URLSet          bool                       `json:"urlSet"`
+	Recipients      []string                   `json:"recipients,omitempty"`
+	DefaultTemplate string                     `json:"defaultTemplate"`
+	Disabled        bool                       `json:"disabled"`
+	References      []string                   `json:"references"`
+	CreationTime    string                     `json:"creationTime"`
+}
+
+type ListNotificationChannelResponse struct {
+	TotalCount int                       `json:"totalCount"`
+	Items      []NotificationChannelItem `json:"items"`
+}
+
+// TestNotificationChannelResponse is the outcome of a test message.
+type TestNotificationChannelResponse struct {
+	Delivered  bool   `json:"delivered"`
+	StatusCode int    `json:"statusCode"`
+	Error      string `json:"error"`
+}
+
+// NotificationTemplateRequest is the body of POST and PUT /notification-templates.
+type NotificationTemplateRequest struct {
+	Name        string                        `json:"name"`
+	ChannelType v1.NotificationChannelType    `json:"channelType"`
+	Format      v1.NotificationTemplateFormat `json:"format,omitempty"`
+	Body        string                        `json:"body"`
+}
+
+type NotificationTemplateItem struct {
+	NotificationTemplateRequest
+	References   []string `json:"references"`
+	CreationTime string   `json:"creationTime"`
+}
+
+type ListNotificationTemplateResponse struct {
+	TotalCount int                        `json:"totalCount"`
+	Items      []NotificationTemplateItem `json:"items"`
+}
+
+// PreviewNotificationTemplateRequest is a template to render, not saved, with the fields of the sample alert to
+// change.
+type PreviewNotificationTemplateRequest struct {
+	ChannelType v1.NotificationChannelType    `json:"channelType"`
+	Format      v1.NotificationTemplateFormat `json:"format,omitempty"`
+	Body        string                        `json:"body"`
+	Alert       map[string]string             `json:"alert,omitempty"`
+}
+
+type PreviewNotificationTemplateResponse struct {
+	Rendered string   `json:"rendered"`
+	Valid    bool     `json:"valid"`
+	Errors   []string `json:"errors"`
+}
+
+// NotificationDeliveryItem is one notification of an alert, or a test message, to one destination.
+type NotificationDeliveryItem struct {
+	ID         string `json:"id"`
+	AlertID    string `json:"alertId"`
+	Kind       string `json:"kind"`
+	Channel    string `json:"channel"`
+	Recipient  string `json:"recipient"`
+	State      string `json:"state"`
+	Status     string `json:"status"`
+	StatusCode int    `json:"statusCode"`
+	Attempts   int    `json:"attempts"`
+	Error      string `json:"error"`
+	Time       string `json:"time"`
+}
+
+type ListNotificationDeliveryResponse struct {
+	TotalCount int                        `json:"totalCount"`
+	Items      []NotificationDeliveryItem `json:"items"`
+}

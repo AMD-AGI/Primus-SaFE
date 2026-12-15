@@ -272,6 +272,45 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 		authGroup.GET(fmt.Sprintf("/addonsuites/:%s", common.Name), h.GetAddonSuite)
 		authGroup.POST(fmt.Sprintf("/addonsuites/:%s/retry", common.Name), middleware.Audit("addonsuite", "retry"), h.RetryAddonSuite)
 
+		// ==================== Alert Center ====================
+		// Rules, channels, templates and delivery records are for system administrators only.
+		byName := fmt.Sprintf("/:%s", common.Name)
+		alertRules := authGroup.Group("/alert-rules")
+		{
+			alertRules.GET("", h.ListAlertRule)
+			alertRules.GET(byName, h.GetAlertRule)
+			alertRules.POST("", middleware.Audit("alertrule", "create"), h.CreateAlertRule)
+			alertRules.POST("/validate", h.ValidateAlertRule)
+			alertRules.PUT(byName, middleware.Audit("alertrule", "update"), h.UpdateAlertRule)
+			alertRules.DELETE(byName, middleware.Audit("alertrule", "delete"), h.DeleteAlertRule)
+		}
+		alertSilences := authGroup.Group("/alert-silences")
+		{
+			alertSilences.GET("", h.ListAlertSilence)
+			alertSilences.POST("", middleware.Audit("alertsilence", "create"), h.CreateAlertSilence)
+			alertSilences.POST(byName+"/expire", middleware.Audit("alertsilence", "expire"), h.ExpireAlertSilence)
+			alertSilences.DELETE(byName, middleware.Audit("alertsilence", "delete"), h.DeleteAlertSilence)
+		}
+		channels := authGroup.Group("/notification-channels")
+		{
+			channels.GET("", h.ListNotificationChannel)
+			channels.GET(byName, h.GetNotificationChannel)
+			channels.POST("", middleware.Audit("notificationchannel", "create"), h.CreateNotificationChannel)
+			channels.PUT(byName, middleware.Audit("notificationchannel", "update"), h.UpdateNotificationChannel)
+			channels.DELETE(byName, middleware.Audit("notificationchannel", "delete"), h.DeleteNotificationChannel)
+			channels.POST(byName+"/test", middleware.Audit("notificationchannel", "test"), h.TestNotificationChannel)
+		}
+		templates := authGroup.Group("/notification-templates")
+		{
+			templates.GET("", h.ListNotificationTemplate)
+			templates.GET(byName, h.GetNotificationTemplate)
+			templates.POST("", middleware.Audit("notificationtemplate", "create"), h.CreateNotificationTemplate)
+			templates.POST("/preview", h.PreviewNotificationTemplate)
+			templates.PUT(byName, middleware.Audit("notificationtemplate", "update"), h.UpdateNotificationTemplate)
+			templates.DELETE(byName, middleware.Audit("notificationtemplate", "delete"), h.DeleteNotificationTemplate)
+		}
+		authGroup.GET("/notification-deliveries", h.ListNotificationDelivery)
+
 		// ==================== Service Logs (read-only, POST for complex query body) ====================
 		authGroup.POST(fmt.Sprintf("/service/:%s/logs", common.Name), h.GetServiceLog)
 

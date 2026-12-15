@@ -43,6 +43,49 @@ func (c *Client) UpdateNotification(ctx context.Context, data *model.Notificatio
 	return err
 }
 
+// DeliveryFilter selects delivery records: by name (the alert's id), channel, status (pending, sent or failed),
+// kind and creation time. Zero values do not filter.
+type DeliveryFilter struct {
+	Name    string
+	Channel string
+	Status  string
+	Kind    string
+	Since   time.Time
+	Until   time.Time
+	Offset  int
+	Limit   int
+}
+
+// ListDeliveries returns one page of the delivery records of topic, newest first, and how many match.
+func (c *Client) ListDeliveries(ctx context.Context, topic string, f DeliveryFilter) ([]*model.Notification, int64, error) {
+	db := c.gorm.WithContext(ctx).Model(&model.Notification{}).Where("topic = ?", topic)
+	for column, value := range map[string]string{"name": f.Name, "channel": f.Channel, "kind": f.Kind} {
+		if value != "" {
+			db = db.Where(column+" = ?", value)
+		}
+	}
+	switch f.Status {
+	case "":
+	case "pending":
+		db = db.Where("sent_at = ?", time.Time{})
+	default:
+		db = db.Where("status = ?", f.Status)
+	}
+	if !f.Since.IsZero() {
+		db = db.Where("created_at >= ?", f.Since)
+	}
+	if !f.Until.IsZero() {
+		db = db.Where("created_at < ?", f.Until)
+	}
+	var total int64
+	if err := db.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var out []*model.Notification
+	err := db.Order("created_at DESC").Order("id DESC").Offset(f.Offset).Limit(f.Limit).Find(&out).Error
+	return out, total, err
+}
+
 // NotificationExists reports whether a notification of topic with uid was submitted.
 func (c *Client) NotificationExists(ctx context.Context, topic, uid string) (bool, error) {
 	q := dal.Use(c.gorm).Notification

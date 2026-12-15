@@ -20,6 +20,8 @@ type PrimusApiError struct {
 	HttpCode     int    `json:"-"`
 	ErrorCode    string `json:"errorCode"`
 	ErrorMessage string `json:"errorMessage"`
+	// References lists the objects that keep a delete from going through, with 409.
+	References []string `json:"references,omitempty"`
 }
 
 // Error returns the error message string.
