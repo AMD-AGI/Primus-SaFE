@@ -465,9 +465,15 @@ func TestInstanceStatusFieldsOnPostgres(t *testing.T) {
 		   'Error', '{"pod_reason":"DeadlineExceeded"}'),
 		  ('f-2', 'kubernetes', 'f-worker-1', 'ns', 'RUNNING', '2026-12-12T03:00:00Z', NULL, NULL, '{"first_running_at":"2026-12-12T03:01:00Z"}', NULL, NULL),
 		  ('f-3', 'kubernetes', 'f-worker-2', 'ns', 'RUNNING', '2026-12-12T03:00:00Z', NULL, NULL, '{"first_running_at":"2026-12-12T03:01:00Z"}', NULL, NULL),
-		  ('f-4', 'kubernetes', 'f-worker-3', 'ns', 'PENDING', '2026-12-12T03:00:00Z', NULL, NULL, '{}', NULL, NULL)`,
+		  ('f-4', 'kubernetes', 'f-worker-3', 'ns', 'PENDING', '2026-12-12T03:00:00Z', NULL, NULL, '{}', NULL, NULL),
+		  ('f-5', 'kubernetes', 'f-worker-4', 'ns', 'RUNNING', '2026-12-12T03:00:00Z', NULL,
+		   '[{"name":"sidecar","restart_count":0,"current":{"state":"running","started_at":"2026-12-12T03:00:10Z"}},{"name":"main","restart_count":0,"current":{"state":"running","started_at":"2026-12-12T03:25:05Z"}}]',
+		   '{"first_running_at":"2026-12-12T03:00:10Z"}', NULL, NULL),
+		  ('f-6', 'kubernetes', 'f-worker-5', 'ns', 'PENDING', '2026-12-12T03:00:00Z', NULL,
+		   '[{"name":"sidecar","restart_count":0,"current":{"state":"running","started_at":"2026-12-12T03:00:10Z"}},{"name":"main","restart_count":0,"current":{"state":"waiting"}}]',
+		   '{"first_running_at":"2026-12-12T03:00:10Z"}', NULL, NULL)`,
 		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', 'f-0', 'k-f'), ('kubernetes', 'f-1', 'k-f'),
-		  ('kubernetes', 'f-2', 'k-f'), ('kubernetes', 'f-3', 'k-f'), ('kubernetes', 'f-4', 'k-f')`,
+		  ('kubernetes', 'f-2', 'k-f'), ('kubernetes', 'f-3', 'k-f'), ('kubernetes', 'f-4', 'k-f'), ('kubernetes', 'f-5', 'k-f'), ('kubernetes', 'f-6', 'k-f')`,
 		`INSERT INTO container_event (namespace, pod_name, pod_uid, involved_kind, involved_name, involved_uid, event_type, reason, message,
 		   first_timestamp, last_timestamp, source_component, event_uid) VALUES
 		  ('ns', 'f-master-0', 'f-0', 'Pod', 'f-master-0', 'f-0', 'Normal', 'Pulling', 'Pulling image "init:1"', '2026-12-12T03:00:05Z', '2026-12-12T03:00:05Z', 'kubelet', 'p-1'),
@@ -484,11 +490,18 @@ func TestInstanceStatusFieldsOnPostgres(t *testing.T) {
 		  ('ns', 'f-worker-2', 'f-3', 'Pod', 'f-worker-2', 'f-3', 'Normal', 'Pulled', 'Container image "train:1" already present on machine', '2026-12-12T06:00:00Z', '2026-12-12T09:00:00Z', 'kubelet', 'p-9'),
 		  -- f-4 has not started: it is still pulling, after a pull that failed.
 		  ('ns', 'f-worker-3', 'f-4', 'Pod', 'f-worker-3', 'f-4', 'Normal', 'Pulling', 'Pulling image "big:1"', '2026-12-12T03:00:05Z', '2026-12-12T03:30:00Z', 'kubelet', 'p-10'),
-		  ('ns', 'f-worker-3', 'f-4', 'Pod', 'f-worker-3', 'f-4', 'Normal', 'Pulled', 'Successfully pulled image "init:1"', '2026-12-12T03:00:20Z', '2026-12-12T03:00:30Z', 'kubelet', 'p-11')`,
+		  ('ns', 'f-worker-3', 'f-4', 'Pod', 'f-worker-3', 'f-4', 'Normal', 'Pulled', 'Successfully pulled image "init:1"', '2026-12-12T03:00:20Z', '2026-12-12T03:00:30Z', 'kubelet', 'p-11'),
+		  -- f-5 starts its sidecar, whose image is on the node, then pulls the main container's image
+		  -- for 25 minutes; f-6 is still pulling it.
+		  ('ns', 'f-worker-4', 'f-5', 'Pod', 'f-worker-4', 'f-5', 'Normal', 'Pulled', 'Container image "side:1" already present on machine', '2026-12-12T03:00:09Z', '2026-12-12T03:00:09Z', 'kubelet', 'p-12'),
+		  ('ns', 'f-worker-4', 'f-5', 'Pod', 'f-worker-4', 'f-5', 'Normal', 'Pulling', 'Pulling image "train:1"', '2026-12-12T03:00:11Z', '2026-12-12T03:00:11Z', 'kubelet', 'p-13'),
+		  ('ns', 'f-worker-4', 'f-5', 'Pod', 'f-worker-4', 'f-5', 'Normal', 'Pulled', 'Successfully pulled image "train:1"', '2026-12-12T03:25:00Z', '2026-12-12T03:25:00Z', 'kubelet', 'p-14'),
+		  ('ns', 'f-worker-5', 'f-6', 'Pod', 'f-worker-5', 'f-6', 'Normal', 'Pulled', 'Container image "side:1" already present on machine', '2026-12-12T03:00:09Z', '2026-12-12T03:00:09Z', 'kubelet', 'p-15'),
+		  ('ns', 'f-worker-5', 'f-6', 'Pod', 'f-worker-5', 'f-6', 'Normal', 'Pulling', 'Pulling image "train:1"', '2026-12-12T03:00:11Z', '2026-12-12T03:00:11Z', 'kubelet', 'p-16')`,
 	)
 	rec := send(t, dbAPI(t, db), http.MethodGet, "/dataplane/v1/workloads/train-f/instances", CallerDebugAgent, "")
 	items := decode(t, rec)["items"].([]any)
-	if len(items) != 5 {
+	if len(items) != 7 {
 		t.Fatalf("%d instances: %s", len(items), rec.Body.String())
 	}
 	pick := func(item any, keys ...string) map[string]any {
@@ -514,10 +527,16 @@ func TestInstanceStatusFieldsOnPostgres(t *testing.T) {
 		"image_pull":      map[string]any{"finished_at": "2026-12-12T03:00:50.000Z"},
 		"pending_seconds": 60,
 	})
-	// Restarts after the first start do not move the pull; a pod not started has every event so far.
+	// Restarts after the first start do not move the pull; a pod not started has every event so far,
+	// and no end while a pull runs after the last one done.
 	jsonEqual(t, mustJSON(items[2].(map[string]any)["image_pull"]), map[string]any{"started_at": "2026-12-12T03:00:05.000Z", "finished_at": "2026-12-12T03:00:55.000Z"})
 	jsonEqual(t, mustJSON(items[3].(map[string]any)["image_pull"]), map[string]any{"finished_at": "2026-12-12T03:00:50.000Z"})
-	jsonEqual(t, mustJSON(items[4].(map[string]any)["image_pull"]), map[string]any{"started_at": "2026-12-12T03:00:05.000Z", "finished_at": "2026-12-12T03:00:30.000Z"})
+	jsonEqual(t, mustJSON(items[4].(map[string]any)["image_pull"]), map[string]any{"started_at": "2026-12-12T03:00:05.000Z"})
+	// The main container's pull after the sidecar started counts, done or still running; the wait
+	// still ends at the first start.
+	jsonEqual(t, mustJSON(pick(items[5], "image_pull", "pending_seconds")), map[string]any{
+		"image_pull": map[string]any{"started_at": "2026-12-12T03:00:11.000Z", "finished_at": "2026-12-12T03:25:00.000Z"}, "pending_seconds": 10})
+	jsonEqual(t, mustJSON(items[6].(map[string]any)["image_pull"]), map[string]any{"started_at": "2026-12-12T03:00:11.000Z"})
 }
 
 // A row that stores no phase or end has them derived from its instances; a stored one is never

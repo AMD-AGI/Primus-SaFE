@@ -43,3 +43,45 @@ func TestFillStatusFieldsOfWhatCannotBeRead(t *testing.T) {
 		t.Errorf("pending = %v, want 120", in.PendingSeconds)
 	}
 }
+
+// The image pulls end at the first start of the container that started last, each container's
+// first start read as far as the records hold it.
+func TestPullBound(t *testing.T) {
+	at := func(s string) *time.Time {
+		v, err := time.Parse(time.RFC3339, "2026-12-12T"+s+"Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &v
+	}
+	podFirst := at("03:00:10")
+	for _, c := range []struct {
+		name       string
+		containers string
+		want       *time.Time
+	}{
+		{"not recorded", ``, podFirst},
+		{"unreadable", `not json`, podFirst},
+		{"no containers", `[]`, podFirst},
+		{"a sidecar, then the main container", `[{"restart_count":0,"current":{"started_at":"2026-12-12T03:00:10Z"}},` +
+			`{"restart_count":0,"current":{"started_at":"2026-12-12T03:25:05Z"}}]`, at("03:25:05")},
+		{"a container not started yet", `[{"restart_count":0,"current":{"started_at":"2026-12-12T03:00:10Z"}},{"restart_count":0}]`, nil},
+		{"one restart: the previous run", `[{"restart_count":1,"current":{"started_at":"2026-12-12T04:00:00Z"},` +
+			`"last_termination":{"started_at":"2026-12-12T03:02:00Z"}}]`, at("03:02:00")},
+		{"more restarts: the pod's first start", `[{"restart_count":5,"current":{"started_at":"2026-12-12T08:59:00Z"},` +
+			`"last_termination":{"started_at":"2026-12-12T08:54:00Z"}}]`, podFirst},
+	} {
+		got := pullBound([]byte(c.containers), podFirst)
+		if (got == nil) != (c.want == nil) || (got != nil && !got.Equal(*c.want)) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	// Without the pod's first start, a container that restarted more often gives what it still holds.
+	if got := pullBound([]byte(`[{"restart_count":3,"current":{"started_at":"2026-12-12T05:00:00Z"},`+
+		`"last_termination":{"started_at":"2026-12-12T04:00:00Z"}}]`), nil); got == nil || !got.Equal(*at("04:00:00")) {
+		t.Errorf("without the pod's first start: %v", got)
+	}
+	if got := pullBound([]byte(`[{"restart_count":3,"current":{"started_at":"2026-12-12T05:00:00Z"}}]`), nil); got == nil || !got.Equal(*at("05:00:00")) {
+		t.Errorf("only a current run: %v", got)
+	}
+}

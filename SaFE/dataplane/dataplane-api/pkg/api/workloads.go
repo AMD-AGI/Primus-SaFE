@@ -554,9 +554,9 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 			in.CreatedAt, in.StartedAt = nullTime(created), nullTime(started)
 			in.FinishedAt, in.UpdatedAt = nullTime(finished), nullTime(updated)
 			in.Containers = decodeContainers(containers)
-			first := in.fillStatusFields(podStatus, containers, created, failDetail)
+			bound := in.fillStatusFields(podStatus, containers, created, failDetail)
 			resp.Items = append(resp.Items, in)
-			sig := instanceSignals{pod: decodePodSignals(podStatus, failReason, failDetail), firstStart: first}
+			sig := instanceSignals{pod: decodePodSignals(podStatus, failReason, failDetail), pullBound: bound}
 			if finished.Valid {
 				sig.end = &finished.Time
 			}
@@ -573,7 +573,7 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 		if schema.containerEvent {
 			pods, starts := make([]string, len(resp.Items)), make([]*time.Time, len(resp.Items))
 			for i := range resp.Items {
-				pods[i], starts[i] = resp.Items[i].PodUID, signals[i].firstStart
+				pods[i], starts[i] = resp.Items[i].PodUID, signals[i].pullBound
 			}
 			if events, err = instanceStopEvents(ctx, db, pods); err != nil {
 				return err
@@ -595,10 +595,10 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 	a.writeJSON(w, http.StatusOK, resp)
 }
 
-// instanceSignals is what an instance's stop is read from besides its stop event, and its first
-// start, which bounds the image pulls read for it.
+// instanceSignals is what an instance's stop is read from besides its stop event, and pullBound,
+// which bounds the image pulls read for it.
 type instanceSignals struct {
-	pod        podSignals
-	end        *time.Time
-	firstStart *time.Time
+	pod       podSignals
+	end       *time.Time
+	pullBound *time.Time
 }
