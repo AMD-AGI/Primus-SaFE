@@ -84,10 +84,6 @@ func (c *FakeAmdV1) PolicyConfigs() v1.PolicyConfigInterface {
 	return newFakePolicyConfigs(c)
 }
 
-func (c *FakeAmdV1) Qoses() v1.QosInterface {
-	return newFakeQoses(c)
-}
-
 func (c *FakeAmdV1) ResourceTemplates(namespace string) v1.ResourceTemplateInterface {
 	return newFakeResourceTemplates(c, namespace)
 }

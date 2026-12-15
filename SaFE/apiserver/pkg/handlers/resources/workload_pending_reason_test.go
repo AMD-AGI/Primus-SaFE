@@ -43,7 +43,7 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mockdb "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
+	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
@@ -65,8 +65,8 @@ func TestPendingReasonActionFor(t *testing.T) {
 		{name: "dequeued with message collects pods", phase: v1.WorkloadPending, queue: 0, message: "waiting for scale up", want: pendingReasonCollect},
 		{name: "dequeued without message", phase: v1.WorkloadPending, queue: 0, message: "", want: pendingReasonCollect},
 		{name: "not ready application collects pods", phase: v1.WorkloadNotReady, app: true, message: "x", want: pendingReasonCollect},
-		{name: "qos hold", phase: v1.WorkloadPending, queue: 2, message: commonqos.UserQuotaReasonPrefix + ": gpu", want: pendingReasonQuota},
-		{name: "dequeued qos hold", phase: v1.WorkloadPending, queue: 0, message: commonqos.UserQuotaCheckFailedPrefix + ": bad", want: pendingReasonQuota},
+		{name: "qos hold", phase: v1.WorkloadPending, queue: 2, message: commonquota.UserQuotaReasonPrefix + ": gpu", want: pendingReasonQuota},
+		{name: "dequeued qos hold", phase: v1.WorkloadPending, queue: 0, message: commonquota.UserQuotaCheckFailedPrefix + ": bad", want: pendingReasonQuota},
 		{name: "not ready non application", phase: v1.WorkloadNotReady, message: "x", want: pendingReasonNone},
 	}
 	for _, tt := range tests {

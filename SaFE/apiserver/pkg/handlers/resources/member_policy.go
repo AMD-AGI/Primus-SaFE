@@ -28,7 +28,6 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 )
 
 const (
@@ -68,9 +67,6 @@ type memberPolicyState struct {
 	configs  []v1.PolicyConfig
 	policies map[string]*v1.Policy
 	users    map[string]*v1.User
-	// The workspace has no config and still holds legacy low utilization or idle time fields, which
-	// a config made here would stop reading.
-	legacy bool
 }
 
 func (h *Handler) loadMemberPolicyState(ctx context.Context, ws *v1.Workspace) (*memberPolicyState, error) {
@@ -91,9 +87,7 @@ func (h *Handler) loadMemberPolicyState(ctx context.Context, ws *v1.Workspace) (
 		}
 	}
 	if !s.exists {
-		s.config = migrate.NewInheritingConfig(ws, cluster)
-		legacy, _ := migrate.PhaseA(ws)
-		s.legacy = len(legacy) > 0
+		s.config = commonpolicy.NewInheritingConfig(ws, cluster)
 	}
 	policies := &v1.PolicyList{}
 	if err := h.List(ctx, policies); err != nil {
@@ -110,16 +104,6 @@ func (h *Handler) loadMemberPolicyState(ctx context.Context, ws *v1.Workspace) (
 		s.users[users.Items[i].Name] = &users.Items[i]
 	}
 	return s, nil
-}
-
-// writable refuses a write that would make the workspace's config while the workspace still holds
-// legacy low utilization or idle time fields.
-func (s *memberPolicyState) writable() error {
-	if !s.legacy {
-		return nil
-	}
-	return commonerrors.NewConflict(fmt.Sprintf("workspace %s still sets lowUtilization or idleTime in its spec; "+
-		"migrate them to Policies first (policy-migrate)", s.ws.Name))
 }
 
 // effective resolves the workspace with the state's config.
@@ -339,7 +323,6 @@ func (s *memberPolicyState) workspaceView() *view.ListMemberPolicyResponse {
 		Teams: []view.WorkspaceTeamPolicy{}, Items: []view.MemberPolicy{}}
 	if s.exists {
 		resp.Config, resp.ResourceVersion = s.config.Name, s.config.ResourceVersion
-		resp.MigratedAt = v1.GetAnnotation(s.config, v1.PolicyMigratedAtAnnotation)
 	}
 	allOf := s.config.Spec.AllOf
 	if allOf == nil {
@@ -390,9 +373,6 @@ func (h *Handler) putWorkspaceTiers(c *gin.Context) (interface{}, error) {
 	}
 	s, err := h.loadMemberPolicyState(ctx, ws)
 	if err != nil {
-		return nil, err
-	}
-	if err = s.writable(); err != nil {
 		return nil, err
 	}
 	if req.ResourceVersion != "" && s.exists && s.config.ResourceVersion != req.ResourceVersion {
@@ -577,9 +557,6 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 	if member == "" {
 		return nil, commonerrors.NewBadRequest("the member is empty")
 	}
-	if err := s.writable(); err != nil {
-		return nil, err
-	}
 	target := s.users[member]
 	if target == nil {
 		return nil, commonerrors.NewNotFoundWithMessage(fmt.Sprintf("user %s is not found", member))
@@ -689,7 +666,7 @@ func (h *Handler) setMemberPolicy(c *gin.Context, s *memberPolicyState, writer m
 // checkPersonal checks a personal policy before it is written: its rules and labels, and that a
 // policy of its name, if any, is the same member's personal policy in the same workspace.
 func (s *memberPolicyState) checkPersonal(p *v1.Policy) error {
-	errs := append(commonpolicy.ValidatePolicy(p, commonpolicy.ValidateOptions{PhaseB: true}), commonpolicy.LabelErrors(p)...)
+	errs := append(commonpolicy.ValidatePolicy(p), commonpolicy.LabelErrors(p)...)
 	if len(errs) > 0 {
 		msgs := make([]string, 0, len(errs))
 		for _, err := range errs {
@@ -716,7 +693,7 @@ func normalizePersonal(in *view.MemberPersonal) (*view.MemberPersonal, error) {
 	out := &view.MemberPersonal{}
 	if in.MaxResources != nil {
 		memory := strings.TrimSpace(in.MaxResources.Memory)
-		limits := view.NormalizeQosResources(in.MaxResources)
+		limits := view.NormalizeResources(in.MaxResources)
 		if limits != nil && memory == v1.NoLimitStr {
 			limits.Memory = v1.NoLimitStr
 		}
@@ -759,7 +736,7 @@ func personalPolicy(ws *v1.Workspace, member string, personal *view.MemberPerson
 	if personal.LowUtilizationExempt {
 		rules.LowUtilization = &v1.LowUtilizationPolicy{Disabled: true}
 	}
-	return migrate.NewPersonalPolicy(ws.Name, member, rules)
+	return commonpolicy.NewPersonalPolicy(ws.Name, member, rules)
 }
 
 // checkRelaxes refuses personal values that do not let more through than the member's quota, which

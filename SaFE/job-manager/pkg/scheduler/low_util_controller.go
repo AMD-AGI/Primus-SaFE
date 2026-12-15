@@ -181,7 +181,7 @@ func (r *LowUtilizationController) runOnce(ctx context.Context) {
 		withRules := false
 		for _, b := range c.set.AllOf {
 			lu := b.Policy.Spec.Rules.LowUtilization
-			if len(lu.EffectiveRules()) == 0 {
+			if len(lu.Rules) == 0 {
 				continue
 			}
 			withRules = true
@@ -252,7 +252,7 @@ func (r *LowUtilizationController) writeWindows(ctx context.Context) {
 			if lu == nil || lu.Disabled {
 				continue
 			}
-			for _, rule := range lu.EffectiveRules() {
+			for _, rule := range lu.Rules {
 				byCluster[cluster][rule.Window] = true
 			}
 		}
@@ -367,7 +367,7 @@ func (r *LowUtilizationController) queryGPUWindows(ctx context.Context,
 	for _, c := range candidates {
 		seen := map[lowUtilQuery]bool{}
 		for _, b := range append(slices.Clone(c.set.AllOf), c.set.OneOf...) {
-			for _, rule := range b.Policy.Spec.Rules.LowUtilization.EffectiveRules() {
+			for _, rule := range b.Policy.Spec.Rules.LowUtilization.Rules {
 				q := lowUtilQuery{cluster: c.cluster, window: rule.Window}
 				if seen[q] {
 					continue
@@ -473,7 +473,7 @@ func stopsSooner(a, b *v1.LowUtilizationPolicy) bool {
 // complete is false when the window of a rule could not be queried.
 func decideLowUtilRules(c lowUtilCandidate, policy *v1.LowUtilizationPolicy,
 	results map[lowUtilQuery]map[string]*robustclient.WorkloadGPUWindow) (lowUtilDecision, bool) {
-	rules := policy.EffectiveRules()
+	rules := policy.Rules
 	var idle []lowUtilDecision
 	var active lowUtilDecision
 	actives, complete := 0, true
@@ -652,20 +652,11 @@ func (r *LowUtilizationController) apply(ctx context.Context,
 	if !c.policy.DryRun {
 		outcome = fmt.Sprintf("the workload will be stopped at %s if it stays idle", stopAt.Format(time.RFC3339))
 	}
-	if len(c.policy.Rules) == 0 {
-		if newEpisode {
-			if err = r.addLowUtilCondition(ctx, w, lowUtilReasonDetected, episode,
-				description+"; "+outcome); err != nil {
-				return err
-			}
-		}
-	} else {
-		// Each rule gets its own entry the first time it is idle in the episode.
-		for _, idle := range d.idleRules {
-			if err = r.addCondition(ctx, w, jobutils.NewCondition(string(v1.AdminLowUtilization),
-				describeLowUtil(c.policy, idle)+"; "+outcome, lowUtilRuleReason(episode, idle.rule))); err != nil {
-				return err
-			}
+	// Each rule gets its own entry the first time it is idle in the episode.
+	for _, idle := range d.idleRules {
+		if err = r.addCondition(ctx, w, jobutils.NewCondition(string(v1.AdminLowUtilization),
+			describeLowUtil(c.policy, idle)+"; "+outcome, lowUtilRuleReason(episode, idle.rule))); err != nil {
+			return err
 		}
 	}
 	// Written after the Detected entries: the owner's notice fires on these marks and lists them.
@@ -702,12 +693,8 @@ func (r *LowUtilizationController) apply(ctx context.Context,
 }
 
 func describeLowUtil(policy *v1.LowUtilizationPolicy, d lowUtilDecision) string {
-	msg := fmt.Sprintf("low GPU utilization: mode %s, threshold %d%%, window %s, observed max %.1f%%",
-		policy.Mode, d.rule.Threshold, d.rule.Window, d.observed)
-	if len(policy.Rules) > 0 {
-		msg = fmt.Sprintf("low GPU utilization below %d%% for %s: mode %s, observed max %.1f%%",
-			d.rule.Threshold, d.rule.Window, policy.Mode, d.observed)
-	}
+	msg := fmt.Sprintf("low GPU utilization below %d%% for %s: mode %s, observed max %.1f%%",
+		d.rule.Threshold, d.rule.Window, policy.Mode, d.observed)
 	if d.node != "" {
 		msg += " on node " + d.node
 	}
@@ -838,7 +825,7 @@ func lowUtilCooldown(policy *v1.LowUtilizationPolicy) time.Duration {
 		return parseLowUtilDuration(policy.Cooldown)
 	}
 	var cooldown time.Duration
-	for _, rule := range policy.EffectiveRules() {
+	for _, rule := range policy.Rules {
 		if window := parseLowUtilDuration(rule.Window); window > 0 && (cooldown == 0 || window < cooldown) {
 			cooldown = window
 		}

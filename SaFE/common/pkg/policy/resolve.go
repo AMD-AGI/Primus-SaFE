@@ -195,11 +195,10 @@ type ResourceCeiling struct {
 	OwnCPU, OwnMemory, OwnGPU bool
 }
 
-// MaxResources returns the resource ceiling of a user. Each dimension is decided on its own, as with
-// the Qos: the tier override of RuleBounds applies per dimension, then the smallest in allOf, raised
-// to the largest in oneOf; -1 in oneOf lifts it. A dimension set by the user's personal policy is
-// marked own: the team totals leave it to that ceiling, as with a personal Qos. A tier bound at
-// allOf.users is not own.
+// MaxResources returns the resource ceiling of a user. Each dimension is decided on its own: the
+// tier override of RuleBounds applies per dimension, then the smallest in allOf, raised to the
+// largest in oneOf; -1 in oneOf lifts it. A dimension set by the user's personal policy is marked
+// own: the team totals leave it to that ceiling. A tier bound at allOf.users is not own.
 func (e *Effective) MaxResources(user string, teams []string) ResourceCeiling {
 	matchedAllOf, matchedOneOf := e.Matched(user, teams, "")
 	matchedAllOf = WithRule(matchedAllOf, RuleMaxResources, "")

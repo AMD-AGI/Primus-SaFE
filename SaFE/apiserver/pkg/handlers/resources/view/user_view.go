@@ -67,8 +67,6 @@ type UserResponseItem struct {
 	RestrictedType v1.UserRestrictedType `json:"restrictedType"`
 	// User avatar URL
 	AvatarUrl string `json:"avatarUrl,omitempty"`
-	// Per-user resource and runtime ceilings.
-	Qos *v1.UserQos `json:"qos,omitempty"`
 	// How the user reaches the queried workspace: direct and team:<id>. Only set when the list is
 	// filtered by workspace.
 	Sources []string `json:"sources,omitempty"`
@@ -103,8 +101,6 @@ type PatchUserRequest struct {
 	RestrictedType *v1.UserRestrictedType `json:"restrictedType,omitempty"`
 	// User email
 	Email *string `json:"email,omitempty"`
-	// Per-user resource and runtime ceilings. System administrators only.
-	Qos *v1.UserQos `json:"qos,omitempty"`
 }
 
 type UserSettingsResponse struct {

@@ -72,10 +72,7 @@ func gpuJob(workers int, gpus string) *v1.Workload {
 }
 
 func TestScaleQuotaCountsBookedAndReclaimingWork(t *testing.T) {
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
-	}
+	qos := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "8"}}
 	booking := &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler, ProvisioningRequest: "pr"}
 	booked := scaleQuotaWorkload("booked", "4", false)
 	booked.CreationTimestamp = metav1.Now()
@@ -87,7 +84,7 @@ func TestScaleQuotaCountsBookedAndReclaimingWork(t *testing.T) {
 	ctx := context.Background()
 
 	for _, held := range []*v1.Workload{booked, ended} {
-		c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(policytest.FromQos(t, newScheme(t), qos, held, mine.DeepCopy())...).Build()
+		c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(policytest.WithQuota([]client.Object{held, mine.DeepCopy()}, qos)...).Build()
 		v := &WorkloadValidator{Client: c}
 		if err := v.validateScaleQuota(ctx, scaleQuotaWorkload("mine", "5", true), mine, true); err == nil {
 			t.Fatalf("%s holds a booking and counts toward the ceiling", held.Name)
@@ -231,17 +228,14 @@ func TestRejectedNodeUpdateKeepsNoScaleReservation(t *testing.T) {
 }
 
 func TestScaleQuotaOfARunningGangCountsLaterBookings(t *testing.T) {
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
-	}
+	qos := policytest.Quota{Workspace: "c1", MaxResources: &v1.ResourceCap{GPU: "8"}}
 	booking := &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler, ProvisioningRequest: "pr"}
 	later := scaleQuotaWorkload("later", "4", false)
 	later.CreationTimestamp = metav1.Now()
 	later.Status.ExternalExecution = booking.DeepCopy()
 	mine := scaleQuotaWorkload("mine", "1", true)
 	mine.Status.ExternalExecution = booking.DeepCopy()
-	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(policytest.FromQos(t, newScheme(t), qos, later, mine.DeepCopy())...).Build()
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(policytest.WithQuota([]client.Object{later, mine.DeepCopy()}, qos)...).Build()
 	v := &WorkloadValidator{Client: c}
 
 	grown := scaleQuotaWorkload("mine", "5", true)

@@ -55,14 +55,6 @@ var (
 		Buckets: prometheus.DefBuckets,
 	}, []string{"dependency", "result"})
 
-	// WorkspacePolicyConflictsTotal counts workspace updates refused with 409 because a
-	// lowUtilization or idleTime change cannot be written into the workspace's
-	// PolicyConfig, e.g. a scope bound by more than one policy.
-	WorkspacePolicyConflictsTotal = prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "safe_apiserver_workspace_policy_conflicts_total",
-		Help: "Total workspace policy field updates refused with a conflict because the PolicyConfig cannot express them.",
-	})
-
 	// PolicyAuditWriteFailuresTotal counts policy audits that could not be stored after the change
 	// they record was written.
 	PolicyAuditWriteFailuresTotal = prometheus.NewCounter(prometheus.CounterOpts{
@@ -79,7 +71,6 @@ func init() {
 		AuditLogsDroppedTotal,
 		StreamConnectionsActive,
 		DependencyDuration,
-		WorkspacePolicyConflictsTotal,
 		PolicyAuditWriteFailuresTotal,
 	)
 }

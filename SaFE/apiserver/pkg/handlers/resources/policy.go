@@ -137,7 +137,7 @@ func (h *Handler) getPolicy(c *gin.Context) (interface{}, error) {
 		if err != nil {
 			return nil, err
 		}
-		if e.Config == nil || e.Source == commonpolicy.SourceLegacy || !e.Config.References(name) {
+		if e.Config == nil || !e.Config.References(name) {
 			return nil, commonerrors.NewForbidden(fmt.Sprintf("workspace %s does not bind Policy %s", workspace, name))
 		}
 	}
@@ -146,6 +146,14 @@ func (h *Handler) getPolicy(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	return view.NewPolicyResponse(p), nil
+}
+
+// requireSystemAdmin rejects every caller that is not a system administrator.
+func (h *Handler) requireSystemAdmin(c *gin.Context) error {
+	return h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
+		Context: c.Request.Context(),
+		UserId:  c.GetString(common.UserId),
+	}, false)
 }
 
 func (h *Handler) putPolicy(c *gin.Context) (interface{}, error) {

@@ -110,8 +110,6 @@ type PolicyConfigResponse struct {
 	Target          v1.PolicyTarget    `json:"target"`
 	AllOf           *v1.PolicyBindings `json:"allOf,omitempty"`
 	OneOf           *v1.PolicyBindings `json:"oneOf,omitempty"`
-	// The migration mark of a workspace config, e.g. a:2026-12-15T08:00:00Z.
-	MigratedAt string `json:"migratedAt,omitempty"`
 }
 
 // ListPolicyConfigResponse is every PolicyConfig that matches the filter.
@@ -137,7 +135,6 @@ func NewPolicyConfigResponse(c *v1.PolicyConfig) PolicyConfigResponse {
 		Target:          c.Spec.Target,
 		AllOf:           c.Spec.AllOf,
 		OneOf:           c.Spec.OneOf,
-		MigratedAt:      v1.GetAnnotation(c, v1.PolicyMigratedAtAnnotation),
 	}
 }
 
@@ -179,7 +176,7 @@ type EffectiveWorkloadMaxNodes struct {
 	Policy string `json:"policy"`
 }
 
-// EffectiveConfig names the config that applies. Name is empty for the legacy fields and none.
+// EffectiveConfig names the config that applies. Name is empty for none.
 type EffectiveConfig struct {
 	Name   string `json:"name"`
 	Source string `json:"source"`

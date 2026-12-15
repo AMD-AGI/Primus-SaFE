@@ -46,7 +46,7 @@ func TestListPolicyAuditAccess(t *testing.T) {
 	f.h.dbClient = db
 
 	db.EXPECT().ListPolicyAudits(gomock.Any(), dbclient.PolicyAuditFilter{Limit: view.DefaultQueryLimit}).
-		Return([]*dbclient.PolicyAudit{{ID: 1, Action: auditUpdateQos}}, int64(1), nil).Times(2)
+		Return([]*dbclient.PolicyAudit{{ID: 1, Action: auditUpdatePolicy}}, int64(1), nil).Times(2)
 	for _, user := range []string{userAdmin, userReadonly} {
 		c, _ := auditCtx(user, "", "")
 		res, err := f.h.listPolicyAudit(c)
@@ -145,22 +145,22 @@ func TestPolicyWritesRecordPolicyAudit(t *testing.T) {
 
 	body := view.PutPolicyRequest{WorkloadKinds: []string{common.PytorchJobKind},
 		Rules: v1.PolicyRules{LowUtilization: trainLowUtil(10)}}
-	rsp := qosCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutPolicy)
+	rsp := handlerCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutPolicy)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	var created view.PolicyResponse
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &created))
 	body.ResourceVersion = created.ResourceVersion
 	body.Rules.LowUtilization = trainLowUtil(20)
-	rsp = qosCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutPolicy)
+	rsp = handlerCall(t, f.h, userAdmin, "p1", http.MethodPut, body, f.h.PutPolicy)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 
 	cfg := view.PutPolicyConfigRequest{Target: v1.PolicyTarget{Kind: v1.PolicyTargetCluster, Name: "c1"}}
-	rsp = qosCall(t, f.h, userAdmin, "cluster-c1", http.MethodPut, cfg, f.h.PutPolicyConfig)
+	rsp = handlerCall(t, f.h, userAdmin, "cluster-c1", http.MethodPut, cfg, f.h.PutPolicyConfig)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	bind := view.PolicyBindingRequest{Set: "allOf", Level: "default", Policy: "p1"}
-	rsp = qosCall(t, f.h, userAdmin, "cluster-c1", http.MethodPost, bind, f.h.BindPolicy)
+	rsp = handlerCall(t, f.h, userAdmin, "cluster-c1", http.MethodPost, bind, f.h.BindPolicy)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	rsp = qosCall(t, f.h, userAdmin, "cluster-c1", http.MethodPost, bind, f.h.BindPolicy)
+	rsp = handlerCall(t, f.h, userAdmin, "cluster-c1", http.MethodPost, bind, f.h.BindPolicy)
 	require.Equal(t, http.StatusOK, rsp.Code, "binding again changes nothing: %s", rsp.Body.String())
 
 	actions := make([]string, 0, len(got))

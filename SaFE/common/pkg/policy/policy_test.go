@@ -21,7 +21,6 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 )
 
 func testLowUtil(threshold int) *v1.LowUtilizationPolicy {
@@ -77,9 +76,7 @@ func TestEffectiveConfigChoice(t *testing.T) {
 	lt := testPolicy("lt", []string{common.PytorchJobKind}, v1.PolicyRules{LowUtilization: testLowUtil(10)})
 	cluster := testConfig(v1.PolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"lt"}}, nil)
 	own := testConfig(v1.PolicyTargetWorkspace, "own", &v1.PolicyBindings{Default: []string{"missing"}}, nil)
-	legacy := testWorkspace("legacy", "c1")
-	legacy.Spec.LowUtilization = map[v1.WorkspaceScope]v1.LowUtilizationPolicy{v1.TrainScope: *testLowUtil(5)}
-	x := testIndex([]v1.Workspace{*testWorkspace("plain", "c1"), *testWorkspace("own", "c1"), *legacy,
+	x := testIndex([]v1.Workspace{*testWorkspace("plain", "c1"), *testWorkspace("own", "c1"),
 		*testWorkspace("lonely", "c2")}, []*v1.PolicyConfig{cluster, own}, lt)
 
 	e := x.For("plain")
@@ -92,15 +89,6 @@ func TestEffectiveConfigChoice(t *testing.T) {
 	assert.Equal(t, e.Source, SourceWorkspace)
 	assert.Equal(t, e.Missing, []string{"missing"})
 	assert.True(t, e.LowUtilization("u1", nil, common.PytorchJobKind) == nil)
-
-	// Legacy fields act as the workspace's config, also replacing the cluster's.
-	e = x.For("legacy")
-	assert.Equal(t, e.Source, SourceLegacy)
-	set := e.LowUtilization("u1", nil, common.UnifiedJobKind)
-	assert.True(t, set != nil)
-	assert.Equal(t, set.AllOf[0].Name(), "legacy-lowutilization-train")
-	assert.Equal(t, set.AllOf[0].Policy.Spec.Rules.LowUtilization.EffectiveRules()[0].Threshold, 5)
-	assert.True(t, e.LowUtilization("u1", nil, common.DeploymentKind) == nil)
 
 	assert.Equal(t, x.For("lonely").Source, SourceNone)
 	assert.Equal(t, x.For("gone").Source, SourceNone)
@@ -236,45 +224,6 @@ func TestLoadErrorsAreCounted(t *testing.T) {
 	_, err = Load(context.Background(), c, "nope")
 	require.NoError(t, err)
 	assert.Zero(t, testutil.ToFloat64(LoadErrorsTotal.WithLabelValues("nope")))
-}
-
-// A workspace whose Qos still sets ceilings is counted until its config is marked migrated; the
-// decision ignores the Qos either way.
-func TestUnmigratedQosIsCounted(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, v1.AddToScheme(scheme))
-	qosOf := func(name string) *v1.Qos {
-		return &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.QosSpec{
-			MaxResources: &v1.ResourceCap{GPU: "8"}, MaxRuntime: map[string]int{string(v1.TrainScope): 3600}}}
-	}
-	migrated := testConfig(v1.PolicyTargetWorkspace, "done", &v1.PolicyBindings{}, nil)
-	v1.SetAnnotation(migrated, v1.PolicyMigratedAtAnnotation, v1.PolicyMigratedPhaseB+":2026-12-15T00:00:00Z")
-	phaseA := testConfig(v1.PolicyTargetWorkspace, "half", &v1.PolicyBindings{}, nil)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		testWorkspace("old", "c1"), qosOf("old"),
-		testWorkspace("half", "c1"), phaseA, qosOf("half"),
-		testWorkspace("done", "c1"), migrated, qosOf("done"),
-		testWorkspace("empty", "c1")).Build()
-	ctx := context.Background()
-
-	for _, ws := range []string{"old", "half"} {
-		before := testutil.ToFloat64(UnmigratedTotal.WithLabelValues(ws))
-		limits, teams, err := OwnCeilings(ctx, c, "u", ws, string(v1.TrainScope))
-		require.NoError(t, err)
-		assert.Equal(t, limits, qos.Limits{})
-		assert.Empty(t, teams)
-		seconds, _, err := RuntimeCeiling(ctx, c, "u", ws, common.PytorchJobKind)
-		require.NoError(t, err)
-		assert.Zero(t, seconds)
-		assert.Equal(t, testutil.ToFloat64(UnmigratedTotal.WithLabelValues(ws)), before+2, ws)
-	}
-	for _, ws := range []string{"done", "empty"} {
-		_, _, err := OwnCeilings(ctx, c, "u", ws, string(v1.TrainScope))
-		require.NoError(t, err)
-		_, _, err = RuntimeCeiling(ctx, c, "u", ws, common.PytorchJobKind)
-		require.NoError(t, err)
-		assert.Zero(t, testutil.ToFloat64(UnmigratedTotal.WithLabelValues(ws)), ws)
-	}
 }
 
 func TestLowUtilRecordRoundTrip(t *testing.T) {

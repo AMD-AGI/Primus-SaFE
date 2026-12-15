@@ -8,7 +8,6 @@ package resources
 import (
 	"context"
 	"fmt"
-	"maps"
 	"net/url"
 	"slices"
 	"sort"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -302,7 +300,6 @@ func (h *Handler) listUser(c *gin.Context) (interface{}, error) {
 		sort.Sort(view.UserSlice(userList.Items))
 	}
 	roles := h.accessController.GetRoles(c.Request.Context(), requestUser)
-	adminView := h.isSystemAdminRequest(c.Request.Context(), requestUser)
 	var boundTeams []string
 	if query.WorkspaceId != "" {
 		boundTeams = h.boundTeamNames(c.Request.Context(), requestUser, query.WorkspaceId)
@@ -319,9 +316,6 @@ func (h *Handler) listUser(c *gin.Context) (interface{}, error) {
 		}
 		resp := h.cvtToUserResponseItem(c.Request.Context(), &item)
 		resp.Sources = sources
-		if !adminView && item.Name != requestUser.Name {
-			resp.Qos = nil
-		}
 		result.Items = append(result.Items, resp)
 	}
 	result.TotalCount = len(result.Items)
@@ -425,23 +419,7 @@ func (h *Handler) getUser(c *gin.Context) (interface{}, error) {
 	if err = h.authUserGet(c, "", requestUser, targetUser, roles, v1.GetVerb); err != nil {
 		return nil, err
 	}
-	resp := h.cvtToUserResponseItem(c.Request.Context(), targetUser)
-	if !h.isSystemAdminRequest(c.Request.Context(), requestUser) && targetUser.Name != requestUser.Name {
-		resp.Qos = nil
-	}
-	return resp, nil
-}
-
-// isSystemAdminRequest reports whether the request user is a system administrator.
-// Only system administrators may read other users' personal qos and low utilization settings.
-func (h *Handler) isSystemAdminRequest(ctx context.Context, requestUser *v1.User) bool {
-	if requestUser == nil {
-		return false
-	}
-	return h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
-		Context: ctx,
-		User:    requestUser,
-	}, false) == nil
+	return h.cvtToUserResponseItem(c.Request.Context(), targetUser), nil
 }
 
 // getSelfWorkspaces implements the lookup behind GET /users/self/workspaces.
@@ -535,60 +513,6 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 	klog.Infof("patch user, target.user: %s, request.user: %s, request: %s",
 		targetUserId, c.GetString(common.UserName), string(jsonutils.MarshalSilently(req)))
 	return nil, nil
-}
-
-// qosChanged reports whether a requested user Qos differs from the stored one, in a workspace or
-// in the top-level fields. The user Qos is kept but never written, so only an unchanged one passes.
-func qosChanged(current, requested *v1.UserQos) bool {
-	if len(changedQosWorkspaces(current, workspaceOnlyQos(requested))) > 0 {
-		return true
-	}
-	top := func(q *v1.UserQos) v1.UserQos {
-		if q == nil {
-			return v1.UserQos{}
-		}
-		return v1.UserQos{MaxResources: view.NormalizeQosResources(q.MaxResources), MaxRuntime: q.MaxRuntime}
-	}
-	return !equality.Semantic.DeepEqual(top(current), top(requested))
-}
-
-// workspaceOnlyQos returns the per-workspace ceilings of a user Qos, nil without workspaces.
-// Memory is normalized the same way as a workspace Qos.
-func workspaceOnlyQos(qos *v1.UserQos) *v1.UserQos {
-	if qos == nil || len(qos.Workspaces) == 0 {
-		return nil
-	}
-	copied := qos.DeepCopy()
-	for id, scope := range copied.Workspaces {
-		scope.MaxResources = view.NormalizeQosResources(scope.MaxResources)
-		copied.Workspaces[id] = scope
-	}
-	return copied
-}
-
-// changedQosWorkspaces returns, sorted, the workspaces whose own ceilings differ between two
-// user ceilings.
-func changedQosWorkspaces(current, requested *v1.UserQos) []string {
-	scopes := func(q *v1.UserQos) map[string]v1.UserQosScope {
-		if q == nil {
-			return nil
-		}
-		return q.Workspaces
-	}
-	before, after := scopes(current), scopes(requested)
-	var changed []string
-	for workspace := range maps.Keys(before) {
-		if s, ok := after[workspace]; !ok || !equality.Semantic.DeepEqual(s, before[workspace]) {
-			changed = append(changed, workspace)
-		}
-	}
-	for workspace := range maps.Keys(after) {
-		if _, ok := before[workspace]; !ok {
-			changed = append(changed, workspace)
-		}
-	}
-	slices.Sort(changed)
-	return changed
 }
 
 // grantDefaultForNewWorkspaces adds the default role to a user who holds an existing workspace that
@@ -689,15 +613,6 @@ func (h *Handler) authUserUpdate(c *gin.Context, targetUser *v1.User, req *view.
 		// Authorized on every named workspace; a granted-only addition is not stored.
 		dropGrantedAdditions(c.Request.Context(), targetUser, req)
 		isChanged = isChanged || workspaceDeltaChanges(targetUser, req)
-	}
-
-	if req.Qos != nil {
-		if err = h.requireSystemAdmin(c); err != nil {
-			return false, err
-		}
-		if qosChanged(targetUser.Spec.Qos, req.Qos) {
-			return false, errQosRetired
-		}
 	}
 
 	if req.Email != nil && *req.Email != v1.GetUserEmail(targetUser) ||
@@ -960,7 +875,6 @@ func (h *Handler) cvtToUserResponseItem(ctx context.Context, user *v1.User) view
 		CreationTime:   timeutil.FormatRFC3339(user.CreationTimestamp.Time),
 		RestrictedType: user.Spec.RestrictedType,
 		AvatarUrl:      v1.GetUserAvatarUrl(user),
-		Qos:            user.Spec.Qos,
 	}
 	result.Workspaces, result.ManagedWorkspaces = h.userWorkspaces(ctx, user, nil)
 	result.ImportantWorkspaces = importantWorkspaceIds(user, result.Workspaces)

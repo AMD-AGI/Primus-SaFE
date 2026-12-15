@@ -18,7 +18,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
@@ -169,13 +169,13 @@ func TestComputeWorkloadFromLegacyPods(t *testing.T) {
 
 func TestClassifyQueueReason(t *testing.T) {
 	for message, want := range map[string]string{
-		qos.UserQuotaReasonPrefix + ": gpu used 8 + request 8 > limit 8": ReasonUserQos,
-		qos.UserQuotaCheckFailedPrefix + ": invalid":                     ReasonUserQos,
-		"In queue - waiting for scale-up (2/4 pods bound)":               ReasonExternal,
-		"In queue - insufficient resources, no amd.com/gpu available":    ReasonQuota,
-		"In queue - waiting for earlier or higher priority workloads":    ReasonQuota,
-		"In queue - dependent workloads not yet complete":                ReasonOther,
-		"In queue - waiting for scheduled start time":                    ReasonOther,
+		quota.UserQuotaReasonPrefix + ": gpu used 8 + request 8 > limit 8": ReasonUserQos,
+		quota.UserQuotaCheckFailedPrefix + ": invalid":                     ReasonUserQos,
+		"In queue - waiting for scale-up (2/4 pods bound)":                 ReasonExternal,
+		"In queue - insufficient resources, no amd.com/gpu available":      ReasonQuota,
+		"In queue - waiting for earlier or higher priority workloads":      ReasonQuota,
+		"In queue - dependent workloads not yet complete":                  ReasonOther,
+		"In queue - waiting for scheduled start time":                      ReasonOther,
 		"": ReasonOther,
 
 		commonworkload.ExternalWaitingScaleUpReason + " - 0/2 nodes are available": ReasonExternal,
@@ -208,7 +208,7 @@ func TestComputeWorkloadReasonFromCondition(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ReasonQuota, u.Reason)
 
-	w.Status.Message = qos.UserQuotaReasonPrefix
+	w.Status.Message = quota.UserQuotaReasonPrefix
 	u, err = ComputeWorkload(&w)
 	require.NoError(t, err)
 	assert.Equal(t, ReasonUserQos, u.Reason, "the status message wins over the condition")

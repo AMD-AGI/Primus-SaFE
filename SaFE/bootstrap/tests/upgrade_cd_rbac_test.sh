@@ -163,10 +163,10 @@ expect "admin, no agent-sandbox-system: applied" applied
 expect "admin, no agent-sandbox-system: skips cd-installer-rbac-sandbox.yaml" bash -c '! grep -q cd-installer-rbac-sandbox.yaml "$1"' _ "$FAKE_LOG"
 
 # 5. One new CRD among CRDs that already exist: that file is created, the upgrade continues.
-run_upgrade true "" "" "amd.com_qos.yaml"
+run_upgrade true "" "" "amd.com_policyconfigs.yaml"
 expect "cd, new crd: applied" applied
 expect "cd, new crd: replaces an existing crd" grep -q 'kubectl replace -f primus-safe/crds/amd.com_users.yaml ' "$FAKE_LOG"
-expect "cd, new crd: creates the missing file" grep -q 'kubectl create -f primus-safe/crds/amd.com_qos.yaml ' "$FAKE_LOG"
+expect "cd, new crd: creates the missing file" grep -q 'kubectl create -f primus-safe/crds/amd.com_policyconfigs.yaml ' "$FAKE_LOG"
 expect "cd, new crd: does not apply the directory" bash -c '! grep -Eq "^kubectl (replace|create) -f primus-safe/crds/ " "$1"' _ "$FAKE_LOG"
 
 # 6. Every CRD of the chart can be replaced by the deployment account: once a CRD exists, replace is
@@ -189,12 +189,6 @@ while read -r name; do
   expect "cd rbac: may update admission policy $name" \
     grep -q "\"$name\"" "$SAFE_DIR/bootstrap/cd-installer-rbac.yaml"
 done <<< "$POLICIES"
-
-# 8. Policies are migrated by hand: no upgrade starts the policy-migrate Job.
-run_upgrade false "" ""
-expect "admin: does not start the policy migration" bash -c '! grep -q policy-migrate "$1"' _ "$FAKE_LOG"
-run_upgrade true "" ""
-expect "cd: does not start the policy migration" bash -c '! grep -q policy-migrate "$1"' _ "$FAKE_LOG"
 
 echo
 if [[ $FAILS -eq 0 ]]; then

@@ -39,10 +39,10 @@ func TestWorkloadMaxNodesTakesTheSmallestInAllOf(t *testing.T) {
 }
 
 func TestValidateWorkloadMaxNodes(t *testing.T) {
-	assert.Empty(t, ValidatePolicy(nodesPolicy("p", nil, 4), ValidateOptions{}))
-	assert.Empty(t, ValidatePolicy(nodesPolicy("p", []string{common.PytorchJobKind}, 1), ValidateOptions{}))
+	assert.Empty(t, ValidatePolicy(nodesPolicy("p", nil, 4)))
+	assert.Empty(t, ValidatePolicy(nodesPolicy("p", []string{common.PytorchJobKind}, 1)))
 	for _, bad := range []int{0, -1, MaxWorkloadMaxNodes + 1} {
-		assert.Contains(t, errorText(ValidatePolicy(nodesPolicy("p", nil, bad), ValidateOptions{})),
+		assert.Contains(t, errorText(ValidatePolicy(nodesPolicy("p", nil, bad))),
 			"spec.rules.workloadMaxNodes: must be between 1 and", bad)
 	}
 
@@ -50,12 +50,12 @@ func TestValidateWorkloadMaxNodes(t *testing.T) {
 	lookup := func(name string) *v1.Policy { return map[string]*v1.Policy{"four": p}[name] }
 	for _, target := range []v1.PolicyTargetKind{v1.PolicyTargetWorkspace, v1.PolicyTargetCluster} {
 		cfg := testConfig(target, "x", &v1.PolicyBindings{Default: []string{"four"}}, nil)
-		assert.Empty(t, ValidateConfig(cfg, lookup, ValidateOptions{}), target)
+		assert.Empty(t, ValidateConfig(cfg, lookup), target)
 	}
 	cfg := testConfig(v1.PolicyTargetWorkspace, "ws", nil, &v1.PolicyBindings{Default: []string{"four"}})
-	assert.Contains(t, errorText(ValidateConfig(cfg, lookup, ValidateOptions{})),
+	assert.Contains(t, errorText(ValidateConfig(cfg, lookup)),
 		"Policy four sets workloadMaxNodes, which may not be bound at default in oneOf")
 	cfg = testConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{Users: map[string][]string{"u1": {"four"}}}, nil)
-	assert.Contains(t, errorText(ValidateConfig(cfg, lookup, ValidateOptions{PhaseB: true})),
+	assert.Contains(t, errorText(ValidateConfig(cfg, lookup)),
 		"Policy four sets workloadMaxNodes, which may not be bound at user in allOf")
 }

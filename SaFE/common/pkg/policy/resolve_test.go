@@ -18,7 +18,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 )
 
 func gpuTier(name, gpu string) *v1.Policy {
@@ -125,7 +125,7 @@ func TestMaxResourcesOneOfRaises(t *testing.T) {
 	assert.Equal(t, "8", e.MaxResources("w", nil).GPU)
 }
 
-// A team total applies to its members except in the dimensions of their own ceiling, as with the Qos.
+// A team total applies to its members except in the dimensions of their own ceiling.
 func TestTeamTotals(t *testing.T) {
 	e := effectiveOf(&v1.PolicyBindings{
 		Default: []string{"basic"},
@@ -151,8 +151,8 @@ func TestTeamTotals(t *testing.T) {
 	assert.Equal(t, TeamTotal{Team: "t1", CPU: "1000"}, stripBounds(got[0]))
 
 	limits, teams := e.Quota("bob", []string{"t2"}, string(v1.TrainScope))
-	assert.Equal(t, qos.Limits{GPU: "8"}, limits)
-	assert.Equal(t, []qos.TeamLimit{{Team: "t2", GPU: "16"}}, teams)
+	assert.Equal(t, quota.Limits{GPU: "8"}, limits)
+	assert.Equal(t, []quota.TeamLimit{{Team: "t2", GPU: "16"}}, teams)
 }
 
 func stripBounds(t TeamTotal) TeamTotal {
@@ -203,8 +203,7 @@ func TestRuleBoundsForOtherRules(t *testing.T) {
 	}
 }
 
-// OwnCeilings takes the ceilings from the policies alone, with the teams recorded on the user; the
-// Qos is not read.
+// OwnCeilings takes the ceilings from the policies, with the teams recorded on the user.
 func TestOwnCeilings(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1.AddToScheme(scheme))
@@ -215,12 +214,11 @@ func TestOwnCeilings(t *testing.T) {
 
 	user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "bob"}}
 	v1.SetAnnotation(user, v1.ScimTeamsAnnotation, `["t1"]`)
-	q := &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "ws"}, Spec: v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "2"}}}
 	cfg := testConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{
 		Default: []string{"basic"},
 		Teams:   map[string][]string{"t1": {"adv"}},
 	}, nil)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1"), user, q, cfg,
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1"), user, cfg,
 		gpuTier("basic", "8"), gpuTier("adv", "16")).Build()
 	ctx := context.Background()
 

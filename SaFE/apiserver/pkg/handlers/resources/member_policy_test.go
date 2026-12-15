@@ -26,7 +26,6 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
 
@@ -110,7 +109,7 @@ func storedConfig(t *testing.T, h *Handler, name string) *v1.PolicyConfig {
 		}
 		return nil
 	}
-	assert.Empty(t, commonpolicy.ValidateConfig(cfg, lookup, commonpolicy.ValidateOptions{PhaseB: true}))
+	assert.Empty(t, commonpolicy.ValidateConfig(cfg, lookup))
 	return cfg
 }
 
@@ -323,22 +322,6 @@ func TestBatchMemberPolicies(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rsp.Code, "personal values are not set in a batch: "+rsp.Body.String())
 }
 
-// A workspace without a config that still sets legacy low utilization or idle time is not given one
-// here, which would stop reading them.
-func TestMemberPolicyWritesWaitForPhaseA(t *testing.T) {
-	h := memberPolicyFixture(t)
-	ws := &v1.Workspace{}
-	require.NoError(t, h.Get(t.Context(), client.ObjectKey{Name: "ws-b"}, ws))
-	ws.Spec.IdleTime = map[v1.WorkspaceScope]string{v1.SandboxScope: "2h"}
-	require.NoError(t, h.Update(t.Context(), ws))
-	change := view.PutMemberPolicyRequest{MemberPolicyChange: view.MemberPolicyChange{Tier: strPtr("adv")}}
-	rsp := callMemberPolicy(h, "admin", "ws-b", "member", change)
-	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
-	rsp = callWorkspaceTiers(h, "admin", "ws-b", view.PutWorkspaceTiersRequest{Default: strPtr("adv")})
-	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
-	assert.True(t, apierrors.IsNotFound(h.Get(t.Context(), client.ObjectKey{Name: "workspace-ws-b"}, &v1.PolicyConfig{})))
-}
-
 // A tier of another cluster and a policy that is not a tier are not offered.
 func TestMemberPolicyTierLookup(t *testing.T) {
 	h := memberPolicyFixture(t)
@@ -523,7 +506,7 @@ func TestPutMemberPolicyBeyondHardLimits(t *testing.T) {
 // equal to the member's tier, and the other values of such a policy can still change.
 func TestPutMemberPolicyKeepsUnchangedValues(t *testing.T) {
 	h := memberPolicyFixture(t)
-	migrated := migrate.NewPersonalPolicy("ws-a", "member", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16"}})
+	migrated := commonpolicy.NewPersonalPolicy("ws-a", "member", v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "16"}})
 	require.NoError(t, h.Create(t.Context(), migrated))
 	cfg := storedConfig(t, h, "workspace-ws-a")
 	cfg.Spec.AllOf.Users = map[string][]string{"member": {"adv"}}

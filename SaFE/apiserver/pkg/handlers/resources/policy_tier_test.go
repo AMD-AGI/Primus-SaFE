@@ -22,7 +22,7 @@ import (
 
 func putTier(t *testing.T, f *accessFixture, name string, body view.PutPolicyRequest) (view.PolicyResponse, int, string) {
 	t.Helper()
-	rsp := qosCall(t, f.h, userAdmin, name, http.MethodPut, body, f.h.PutPolicy)
+	rsp := handlerCall(t, f.h, userAdmin, name, http.MethodPut, body, f.h.PutPolicy)
 	var got view.PolicyResponse
 	if rsp.Code == http.StatusOK {
 		require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
@@ -131,14 +131,14 @@ func TestTierReferences(t *testing.T) {
 	_, code, msg = putTier(t, f, "adv", update)
 	require.Equal(t, http.StatusOK, code, msg)
 
-	rsp := qosCall(t, f.h, userReadonly, "adv", http.MethodGet, nil, f.h.GetPolicyReferences)
+	rsp := handlerCall(t, f.h, userReadonly, "adv", http.MethodGet, nil, f.h.GetPolicyReferences)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	var refs view.PolicyReferencesResponse
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &refs))
 	assert.Equal(t, 2, refs.Count)
 	assert.Equal(t, view.PolicyReference{Config: "workspace-ws1", TargetKind: v1.PolicyTargetWorkspace,
 		TargetName: "ws1", Set: "allOf", Level: "user", Key: "alice"}, refs.References[1])
-	rsp = qosCall(t, f.h, userDefault, "adv", http.MethodGet, nil, f.h.GetPolicyReferences)
+	rsp = handlerCall(t, f.h, userDefault, "adv", http.MethodGet, nil, f.h.GetPolicyReferences)
 	assert.Equal(t, http.StatusForbidden, rsp.Code)
 
 	list := func(user, query string) ([]view.PolicyResponse, int) {

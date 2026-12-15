@@ -46,8 +46,6 @@ type Interface interface {
 	Policies() PolicyInformer
 	// PolicyConfigs returns a PolicyConfigInformer.
 	PolicyConfigs() PolicyConfigInformer
-	// Qoses returns a QosInformer.
-	Qoses() QosInformer
 	// ResourceTemplates returns a ResourceTemplateInformer.
 	ResourceTemplates() ResourceTemplateInformer
 	// Roles returns a RoleInformer.
@@ -154,11 +152,6 @@ func (v *version) Policies() PolicyInformer {
 // PolicyConfigs returns a PolicyConfigInformer.
 func (v *version) PolicyConfigs() PolicyConfigInformer {
 	return &policyConfigInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
-}
-
-// Qoses returns a QosInformer.
-func (v *version) Qoses() QosInformer {
-	return &qosInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // ResourceTemplates returns a ResourceTemplateInformer.

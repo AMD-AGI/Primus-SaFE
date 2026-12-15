@@ -42,9 +42,6 @@ const (
 // query read this table, so a new rule is a new field plus one entry here.
 type Rule struct {
 	Name string
-	// The migration phase that moves the rule out of the legacy fields. Rules of phase b are
-	// rejected until phase b is enabled.
-	Phase string
 	// The workload kinds the rule applies to. Empty means every kind.
 	Kinds []string
 	// Whether a policy setting the rule must apply to every kind.
@@ -81,14 +78,12 @@ func (r *Rule) Allows(set Set, level Level) bool {
 var rules = []Rule{
 	{
 		Name:    RuleLowUtilization,
-		Phase:   v1.PolicyMigratedPhaseA,
 		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return r.LowUtilization != nil },
 	},
 	{
-		Name:  RuleIdleTime,
-		Phase: v1.PolicyMigratedPhaseA,
+		Name: RuleIdleTime,
 		// The dispatcher reads it for Sandboxes and for the PyTorchJobs of Agent Sandbox grants.
 		Kinds:   []string{common.SandboxKind, common.PytorchJobKind},
 		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
@@ -97,7 +92,6 @@ var rules = []Rule{
 	},
 	{
 		Name:    RuleMaxRuntime,
-		Phase:   v1.PolicyMigratedPhaseA,
 		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return len(r.MaxRuntime) > 0 },
@@ -107,16 +101,14 @@ var rules = []Rule{
 		},
 	},
 	{
-		// No legacy field holds it. It mirrors a node limit of the scheduler behind the workspace,
+		// It mirrors a node limit of the scheduler behind the workspace,
 		// which binds every member alike, so only allOf.default.
 		Name:   RuleWorkloadMaxNodes,
-		Phase:  v1.PolicyMigratedPhaseA,
 		Levels: []Level{LevelDefault},
 		IsSet:  func(r *v1.PolicyRules) bool { return r.WorkloadMaxNodes != nil },
 	},
 	{
 		Name:     RuleMaxResources,
-		Phase:    v1.PolicyMigratedPhaseB,
 		AllKinds: true,
 		Levels:   []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf:  true,
@@ -124,7 +116,6 @@ var rules = []Rule{
 	},
 	{
 		Name:     RuleTeamMaxResources,
-		Phase:    v1.PolicyMigratedPhaseB,
 		AllKinds: true,
 		Levels:   []Level{LevelTeam},
 		IsSet:    func(r *v1.PolicyRules) bool { return r.TeamMaxResources != nil },

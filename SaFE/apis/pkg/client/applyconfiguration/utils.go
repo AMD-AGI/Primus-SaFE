@@ -196,10 +196,6 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.PolicySpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("PolicyTarget"):
 		return &amdv1.PolicyTargetApplyConfiguration{}
-	case v1.SchemeGroupVersion.WithKind("Qos"):
-		return &amdv1.QosApplyConfiguration{}
-	case v1.SchemeGroupVersion.WithKind("QosSpec"):
-		return &amdv1.QosSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("ReplicatedSpec"):
 		return &amdv1.ReplicatedSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("ResourceCap"):
@@ -248,16 +244,10 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.SuiteTemplateStatusApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("SuiteWait"):
 		return &amdv1.SuiteWaitApplyConfiguration{}
-	case v1.SchemeGroupVersion.WithKind("TeamQosScope"):
-		return &amdv1.TeamQosScopeApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("URLChannel"):
 		return &amdv1.URLChannelApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("User"):
 		return &amdv1.UserApplyConfiguration{}
-	case v1.SchemeGroupVersion.WithKind("UserQos"):
-		return &amdv1.UserQosApplyConfiguration{}
-	case v1.SchemeGroupVersion.WithKind("UserQosScope"):
-		return &amdv1.UserQosScopeApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("UserSpec"):
 		return &amdv1.UserSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Workload"):

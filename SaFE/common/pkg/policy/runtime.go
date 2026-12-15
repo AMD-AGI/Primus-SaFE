@@ -59,44 +59,6 @@ func RuntimeOf(r *v1.PolicyRules, kind string) (int, bool) {
 	return seconds, ok
 }
 
-// RuntimeMigrated reports whether the workspace's own config holds its timeout ceilings, so its
-// Qos maxRuntime no longer applies.
-func RuntimeMigrated(e *Effective) bool {
-	return e != nil && e.Source == SourceWorkspace &&
-		v1.GetAnnotation(e.Config, v1.PolicyRuntimeMigratedAtAnnotation) != ""
-}
-
-// HasRuntime reports whether a Qos maxRuntime sets any timeout ceiling.
-func HasRuntime(maxRuntime map[string]int) bool {
-	for _, seconds := range maxRuntime {
-		if seconds > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// LegacyRuntime reports whether the workspace's Qos, or the user's own Qos in the workspace, sets
-// a timeout ceiling.
-func LegacyRuntime(q *v1.Qos, user *v1.User, workspace string) bool {
-	if q != nil && HasRuntime(q.Spec.MaxRuntime) {
-		return true
-	}
-	return user != nil && user.Spec.Qos != nil && HasRuntime(user.Spec.Qos.Workspaces[workspace].MaxRuntime)
-}
-
-// ResolveRuntime returns the timeout ceiling of a workload kind of a user in the given teams given
-// the Qos value that applied before the policies and whether the Qos sets any ceiling for the user
-// in the workspace, see LegacyRuntime. Such a Qos decides every kind, 0 included, until the
-// workspace's config holds the ceilings; otherwise the policies decide. The policy is nil when the
-// Qos value applies.
-func ResolveRuntime(e *Effective, qosSeconds int, legacy bool, user string, teams []string, kind string) (int, *Bound) {
-	if legacy && !RuntimeMigrated(e) {
-		return qosSeconds, nil
-	}
-	return e.MaxRuntime(user, teams, kind)
-}
-
 // RuntimeCeiling returns the timeout ceiling in seconds of a workload kind of a user in a
 // workspace, 0 for none, and the policy it comes from, nil when no policy sets one.
 func RuntimeCeiling(ctx context.Context, c client.Reader, user, workspaceID, kind string) (int, *Bound, error) {
@@ -108,7 +70,6 @@ func RuntimeCeiling(ctx context.Context, c client.Reader, user, workspaceID, kin
 	if err != nil {
 		return 0, nil, err
 	}
-	noteUnmigrated(ctx, c, e, u, workspaceID, string(ScopeOfKind(kind)))
 	seconds, b := e.MaxRuntime(user, TeamsOf(u), kind)
 	return seconds, b, nil
 }

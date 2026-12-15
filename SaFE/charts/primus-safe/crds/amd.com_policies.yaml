@@ -113,16 +113,6 @@ spec:
                           - window
                           type: object
                         type: array
-                      threshold:
-                        description: |-
-                          Legacy single rule: GPU utilization in percent (0-100) below which a workload counts as idle.
-                          Only used when rules is empty.
-                        type: integer
-                      window:
-                        description: |-
-                          Legacy single rule: how long the utilization must stay below the threshold, e.g. 30m (5m to 24h).
-                          Only used when rules is empty.
-                        type: string
                     type: object
                   maxResources:
                     description: |-
