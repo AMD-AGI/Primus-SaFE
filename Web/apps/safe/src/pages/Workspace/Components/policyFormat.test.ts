@@ -91,7 +91,7 @@ describe('lowUtilSummary', () => {
         dryRun: true,
       }),
     ).toBe('low-util <6% 30m or <10% 1h, notice 15m, dry run')
-    expect(lowUtilSummary({ mode: 'Min', threshold: 5, window: '2h' })).toBe(
+    expect(lowUtilSummary({ mode: 'Min', rules: [{ threshold: 5, window: '2h' }] })).toBe(
       'low-util <5% 2h, least busy node',
     )
   })

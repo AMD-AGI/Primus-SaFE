@@ -122,11 +122,7 @@ export const tierSummary = (t: TierOption) => rulesSummary(t.policy.rules)
 /** lowUtilSummary describes a low utilization rule, e.g. "low-util <6% 30m or <10% 1h". */
 export const lowUtilSummary = (lu: PolicyLowUtilization) => {
   if (lu.disabled) return 'low-util exempt'
-  const rules = lu.rules?.length
-    ? lu.rules
-    : lu.threshold !== undefined && lu.window
-      ? [{ threshold: lu.threshold, window: lu.window }]
-      : []
+  const rules = lu.rules ?? []
   const parts = [
     `low-util ${rules.map((x) => `<${x.threshold}% ${x.window}`).join(' or ') || 'set'}`,
   ]

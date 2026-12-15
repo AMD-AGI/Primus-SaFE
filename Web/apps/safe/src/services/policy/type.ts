@@ -1,5 +1,10 @@
-import type { ResourceCap } from '../qos/type'
 import type { LowUtilizationPolicy } from '../workspace/type'
+
+export interface ResourceCap {
+  cpu?: string
+  memory?: string
+  gpu?: string
+}
 
 // The low utilization rule of a Policy; {disabled: true} always passes
 export interface PolicyLowUtilization extends Partial<LowUtilizationPolicy> {
@@ -130,7 +135,6 @@ export interface MemberPoliciesResp {
   resourceVersion?: string
   defaultTier?: string
   teams: WorkspaceTeamPolicy[]
-  migratedAt?: string
   items: MemberPolicy[]
 }
 

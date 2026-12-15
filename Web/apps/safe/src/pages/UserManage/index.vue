@@ -74,7 +74,7 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="Actions" :width="(userStore.isManager ? 212 : 120) + (canViewEffective ? 44 : 0)" fixed="right">
+      <el-table-column label="Actions" :width="(userStore.isManager ? 168 : 120) + (canViewEffective ? 44 : 0)" fixed="right">
         <template #default="{ row }">
           <el-tooltip v-if="canViewEffective" content="View effective workspaces" placement="top">
             <el-button
@@ -86,15 +86,6 @@
             />
           </el-tooltip>
           <template v-if="userStore.isManager">
-            <el-tooltip content="QoS" placement="top">
-              <el-button
-                circle
-                class="btn-primary-plain"
-                :icon="Setting"
-                size="default"
-                @click="openQos(row)"
-              />
-            </el-tooltip>
             <el-tooltip v-if="creatable" content="Delete" placement="top">
               <el-button
                 circle
@@ -150,7 +141,6 @@
     @success="getUserList()"
   />
   <EffectiveWorkspacesDialog v-model:visible="effectiveVisible" :user="effectiveUser" />
-  <QosDialog v-model:visible="qosVisible" :user="qosUser" @success="getUserList()" />
   <el-dialog v-model="addWs.visible" title="Add to workspace" width="420px" destroy-on-close>
     <el-form label-position="top" @submit.prevent>
       <el-form-item label="Workspace">
@@ -202,7 +192,7 @@
 </template>
 <script lang="ts" setup>
 import { ref, onMounted, reactive, h, computed } from 'vue'
-import { Edit, Delete, Plus, Minus, Search, Setting, View } from '@element-plus/icons-vue'
+import { Edit, Delete, Plus, Minus, Search, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, type TableColumnCtx } from 'element-plus'
 import {
   getUserDataList,
@@ -213,7 +203,6 @@ import {
 } from '@/services'
 import UserCell from '@/components/Base/UserCell.vue'
 import AddDialog from './Components/AddDialog.vue'
-import QosDialog from './Components/QosDialog.vue'
 import EffectiveWorkspacesDialog from './Components/EffectiveWorkspacesDialog.vue'
 import { formatTimeStr } from '@/utils'
 import { useUserStore } from '@/stores/user'
@@ -223,8 +212,6 @@ import { useRouter } from 'vue-router'
 import { openIdentityConsole } from '@/utils/identityConsole'
 
 const searchName = ref('')
-const qosVisible = ref(false)
-const qosUser = ref<UserSelfData | null>(null)
 const effectiveVisible = ref(false)
 const effectiveUser = ref<UserSelfData | null>(null)
 const allUserData = ref<UserSelfData[]>([])
@@ -284,11 +271,6 @@ const onSearchChange = () => {
 const openEffective = (row: UserSelfData) => {
   effectiveUser.value = row
   effectiveVisible.value = true
-}
-
-const openQos = (row: UserSelfData) => {
-  qosUser.value = row
-  qosVisible.value = true
 }
 
 const openDialog = (row: UserSelfData) => {
