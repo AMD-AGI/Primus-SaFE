@@ -7,6 +7,7 @@ package scheduler
 
 import (
 	"context"
+	"reflect"
 	"strconv"
 	"sync"
 	"time"
@@ -139,6 +140,10 @@ func (WorkloadTTLChangePredicate) Update(e event.UpdateEvent) bool {
 		return true
 	}
 	if newWorkload.GetTimeout() > 0 && oldWorkload.Status.StartTime == nil && newWorkload.Status.StartTime != nil {
+		return true
+	}
+	// The queue deadline depends on the scheduled start, so a change to it is reconciled.
+	if newWorkload.GetPendingTimeout() > 0 && !reflect.DeepEqual(oldWorkload.Spec.CronJobs, newWorkload.Spec.CronJobs) {
 		return true
 	}
 	return false

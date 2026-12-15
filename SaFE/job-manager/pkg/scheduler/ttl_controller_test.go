@@ -103,6 +103,19 @@ func TestWorkloadTTLChangePredicateUpdate(t *testing.T) {
 	n3.Spec.PendingTimeout = intPtr(30)
 	assert.Equal(t, p.Update(event.UpdateEvent{ObjectOld: o3, ObjectNew: n3}), true)
 
+	// Scheduled start changed on a workload with a pending timeout -> true.
+	o4 := &v1.Workload{}
+	o4.Spec.PendingTimeout = intPtr(600)
+	n4 := o4.DeepCopy()
+	n4.Spec.CronJobs = []v1.CronJob{{Schedule: "2030-01-01T00:00:00.000Z", Action: v1.CronStart}}
+	assert.Equal(t, p.Update(event.UpdateEvent{ObjectOld: o4, ObjectNew: n4}), true)
+
+	// Scheduled start changed without a pending timeout -> false.
+	o5 := &v1.Workload{}
+	n5 := &v1.Workload{}
+	n5.Spec.CronJobs = []v1.CronJob{{Schedule: "2030-01-01T00:00:00.000Z", Action: v1.CronStart}}
+	assert.Equal(t, p.Update(event.UpdateEvent{ObjectOld: o5, ObjectNew: n5}), false)
+
 	// No relevant change -> false.
 	assert.Equal(t, p.Update(event.UpdateEvent{ObjectOld: &v1.Workload{}, ObjectNew: &v1.Workload{}}), false)
 
