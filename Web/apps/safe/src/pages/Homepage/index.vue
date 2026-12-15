@@ -63,17 +63,7 @@
                 <i class="dot" :style="{ background: PIE_COLORS[1] || '' }"></i>
                 <span class="badge-text">Abnormal {{ s.abnormal }}</span>
               </span>
-              <template v-if="s.poolUsed !== undefined">
-                <span class="badge badge--state badge--used" title="Used by workloads">
-                  <i class="dot" :style="{ background: PIE_COLORS[2] || '' }"></i>
-                  <span class="badge-text">Workloads {{ s.workloadUsed }}</span>
-                </span>
-                <span class="badge badge--state badge--used" title="Held by the GPU pool (Spur QoS)">
-                  <i class="dot" :style="{ background: PIE_COLORS[2] || '' }"></i>
-                  <span class="badge-text">Spur QoS {{ s.poolUsed }}</span>
-                </span>
-              </template>
-              <span class="badge badge--state badge--used" v-else-if="s.used !== undefined">
+              <span class="badge badge--state badge--used" v-if="s.used !== undefined">
                 <i class="dot" :style="{ background: PIE_COLORS[2] || '' }"></i>
                 <span class="badge-text">Used {{ s.used }}</span>
               </span>
@@ -83,6 +73,15 @@
               <span class="stat-meter__ok" :style="{ width: s.availPercent }"></span>
               <span class="stat-meter__bad" :style="{ width: s.abnormalPercent }"></span>
               <span class="stat-meter__used" :style="{ width: s.usedPercent }"></span>
+            </div>
+            <div class="stat-caption stat-caption--split" v-if="s.poolUsed !== undefined">
+              <span>Used is the larger of</span>
+              <span :title="WORKLOAD_USED_HINT">
+                Workloads <b>{{ s.workloadUsed }}</b>
+              </span>
+              <span :title="POOL_USED_HINT">
+                Spur QoS <b>{{ s.poolUsed }}</b>
+              </span>
             </div>
             <div class="stat-caption" v-if="s.key === 'nodes'">{{ s.caption }}</div>
           </div>
@@ -412,6 +411,11 @@ type StatCard = {
   usedPercent: string
   caption: string
 }
+// What each of the two counts behind Used of an external workspace measures.
+const WORKLOAD_USED_HINT =
+  'Requested by the workloads of this workspace that are running or dispatched'
+const POOL_USED_HINT =
+  'Held by the GPU pool of this workspace under its Spur QoS, including nodes that are starting or waiting for idle release'
 const fmt = (v: number, u: string) => (u ? `${v} ${u}` : String(v))
 const toPercent = (value: number, total: number) =>
   total > 0 ? `${Math.min(Math.max((value / total) * 100, 0), 100).toFixed(2)}%` : '0%'
@@ -1029,6 +1033,17 @@ watch(
   color: var(--el-text-color-secondary);
   font-size: calc(12px * var(--scale));
   line-height: 1.45;
+}
+
+.stat-caption--split {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.stat-caption--split b {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
 }
 
 .badge--ok {

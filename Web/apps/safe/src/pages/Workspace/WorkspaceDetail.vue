@@ -78,17 +78,16 @@
         <template #label>
           <div>
             <div class="font-bold">quota</div>
-            <div class="font-bold mt-1">
-              (abnormal / used / {{ hasPoolQuota ? 'spur qos / ' : '' }}avail)
-            </div>
+            <div class="font-bold mt-1">(abnormal / used / avail)</div>
+            <div v-if="hasPoolQuota" class="mt-1">used is the larger of workloads and spur qos</div>
           </div>
         </template>
         <div class="space-y-1">
           <div v-for="r in quotaRows" :key="r.key">
             <span class="mono">{{ r.label }}:</span>
-            <span>
-              {{ r.abnormal }} / {{ r.used }} /
-              <template v-if="hasPoolQuota">{{ r.pool }} / </template>{{ r.avail }}
+            <span> {{ r.abnormal }} / {{ r.used }} / {{ r.avail }} </span>
+            <span v-if="hasPoolQuota" class="text-gray-400 ml-2">
+              workloads {{ r.workload }} · spur qos {{ r.pool }}
             </span>
           </div>
         </div>
@@ -430,20 +429,29 @@ const showHistory = (user: string) => {
 const detailData = ref()
 const detailLoading = ref(false)
 
-// What the GPU pools of an external workspace hold is reported next to what its workloads use.
+// The used quota of an external workspace is the larger of what its workloads use and what its GPU pools hold.
 const hasPoolQuota = computed(
   () => !!detailData.value?.external && !!detailData.value?.poolUsedQuota,
 )
 
 const quotaRows = computed(() => {
-  return RESOURCE_KEYS.map(({ label, key }) => ({
-    key,
-    label,
-    abnormal: fmtVal(detailData.value.abnormalQuota?.[key], key),
-    used: fmtVal(detailData.value.usedQuota?.[key], key),
-    pool: fmtVal(detailData.value.poolUsedQuota?.[key], key),
-    avail: fmtVal(detailData.value.availQuota?.[key], key),
-  }))
+  return RESOURCE_KEYS.map(({ label, key }) => {
+    const workload = detailData.value.usedQuota?.[key]
+    const pool = detailData.value.poolUsedQuota?.[key]
+    const used =
+      hasPoolQuota.value && pool !== undefined
+        ? Math.max(Number(workload ?? 0), Number(pool))
+        : workload
+    return {
+      key,
+      label,
+      abnormal: fmtVal(detailData.value.abnormalQuota?.[key], key),
+      used: fmtVal(used, key),
+      workload: fmtVal(workload, key),
+      pool: fmtVal(pool, key),
+      avail: fmtVal(detailData.value.availQuota?.[key], key),
+    }
+  })
 })
 
 const getDetail = async () => {
