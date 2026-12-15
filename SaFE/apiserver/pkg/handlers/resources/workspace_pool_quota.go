@@ -9,6 +9,7 @@ import (
 	"context"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
@@ -86,12 +87,25 @@ func readPoolOccupancy(ctx context.Context, dynamicClient dynamic.Interface, nam
 }
 
 // poolHeldResources returns the share of the budget that the held machines take, at most the whole budget.
+// CPU is shared out in millicores and every other resource in whole units, rounded down.
 func poolHeldResources(budget corev1.ResourceList, occupancy poolOccupancy) corev1.ResourceList {
 	if occupancy.limit <= 0 {
 		return nil
 	}
 	held := min(occupancy.held, occupancy.limit)
-	return quantity.MultiResource(budget, float64(held)/float64(occupancy.limit))
+	// share returns value * held / limit, rounded down.
+	share := func(value int64) int64 {
+		return value/occupancy.limit*held + value%occupancy.limit*held/occupancy.limit
+	}
+	result := make(corev1.ResourceList, len(budget))
+	for name, total := range budget {
+		if name == corev1.ResourceCPU {
+			result[name] = *resource.NewMilliQuantity(share(total.MilliValue()), total.Format)
+		} else {
+			result[name] = *resource.NewQuantity(share(total.Value()), total.Format)
+		}
+	}
+	return result
 }
 
 // availAfterPoolHeld returns the available quota lowered to what the pools leave of the budget.

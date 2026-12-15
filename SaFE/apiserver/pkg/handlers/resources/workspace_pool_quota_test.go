@@ -130,6 +130,28 @@ func TestPoolHeldResources(t *testing.T) {
 	}
 }
 
+// TestPoolHeldResourcesKeepsFractionalCPU checks that a budget of a fraction of a CPU is shared out in millicores.
+func TestPoolHeldResourcesKeepsFractionalCPU(t *testing.T) {
+	budget := corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse("500m"),
+		corev1.ResourceMemory: resource.MustParse("3Gi"),
+	}
+	held := poolHeldResources(budget, poolOccupancy{held: 1, limit: 2})
+	cpu, memory := held[corev1.ResourceCPU], held[corev1.ResourceMemory]
+	assert.Equal(t, int64(250), cpu.MilliValue())
+	assert.Equal(t, int64(3<<29), memory.Value())
+
+	avail := availAfterPoolHeld(budget, held, budget)
+	availCpu := avail[corev1.ResourceCPU]
+	assert.Equal(t, int64(250), availCpu.MilliValue())
+
+	// Three machines of 191500m each, two of them held.
+	budget = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("574500m")}
+	held = poolHeldResources(budget, poolOccupancy{held: 2, limit: 3})
+	cpu = held[corev1.ResourceCPU]
+	assert.Equal(t, int64(383000), cpu.MilliValue())
+}
+
 // TestAvailAfterPoolHeld checks that the available quota is the budget less the larger of the two counts.
 func TestAvailAfterPoolHeld(t *testing.T) {
 	budget := poolTestBudget(3)
