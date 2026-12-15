@@ -18,9 +18,10 @@ import (
 )
 
 // systemDiskScriptBody bind-mounts each directory of $targets from the directory of the same
-// name under $base and records the bind mounts in /etc/fstab. A directory that is already bound
-// is left as it is. A directory under $base must be empty to be bound. kubelet and containerd are
-// stopped while a directory is mounted and started again afterwards if they were running.
+// name under $base and records the bind mounts in /etc/fstab, ordered after the mount of $base.
+// A directory that is already bound is left as it is. A directory under $base must be empty to
+// be bound. kubelet and containerd are stopped while a directory is mounted and started again
+// afterwards if they were running.
 const systemDiskScriptBody = `set -eu
 exec 2>&1
 started=""
@@ -65,7 +66,7 @@ for dst in $targets; do
   src="$base/$(basename "$dst")"
   mountpoint -q "$dst" || continue
   if ! awk -v s="$src" -v d="$dst" '$1 == s && $2 == d { found = 1 } END { exit !found }' /etc/fstab; then
-    echo "$src $dst none bind 0 0" >> /etc/fstab
+    echo "$src $dst none bind,x-systemd.requires-mounts-for=$base 0 0" >> /etc/fstab
   fi
 done
 `
