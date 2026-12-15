@@ -238,6 +238,34 @@ func expectNoImagePulls(mock sqlmock.Sqlmock, pods ...string) {
 		WillReturnRows(sqlmock.NewRows([]string{"pod_uid", "pulling", "pulled"}))
 }
 
+// A store that fails the image pulls query, or answers it with a row that cannot be read, fails the
+// instance list with 503, as for the stop events.
+func TestWorkloadInstancesFailWithTheImagePulls(t *testing.T) {
+	t0 := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+	for name, pulls := range map[string]func(*sqlmock.ExpectedQuery){
+		"query": func(q *sqlmock.ExpectedQuery) { q.WillReturnError(errors.New("connection refused")) },
+		"row": func(q *sqlmock.ExpectedQuery) {
+			q.WillReturnRows(sqlmock.NewRows([]string{"pod_uid", "pulling", "pulled"}).AddRow("p-1", "not a time", nil))
+		},
+	} {
+		pg, mock := mockPostgres(t)
+		a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
+		mock.ExpectQuery(`FROM workload w WHERE w.uid = \$1`).WithArgs("train-a").WillReturnRows(workloadRows(
+			workloadRow{id: "train-a", safeUID: "s-1", uid: "k-1", name: "train-a", created: t0}))
+		expectSchema(mock, allSchema)
+		mock.ExpectQuery(`FROM workload_instance_reference r`).WithArgs("k-1", MaxInstances+1).WillReturnRows(
+			sqlmock.NewRows(instanceColumnNames).
+				AddRow("p-1", "train-a-master-0", "team-a", "node-01", "", "RUNNING", "img:1", nil, t0, nil, nil, nil, nil, nil, "", ""))
+		mock.ExpectQuery(`^SELECT DISTINCT ON \(pod_uid\)`).WillReturnRows(sqlmock.NewRows([]string{"pod_uid", "message", "first_timestamp"}))
+		pulls(mock.ExpectQuery(imagePullsPattern).WithArgs(pgArray("p-1"), sqlmock.AnyArg()))
+		wantError(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/train-a/instances", CallerDebugAgent, ""),
+			http.StatusServiceUnavailable, CodeStoreUnavailable, "postgres")
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestWorkloadInstances(t *testing.T) {
 	pg, mock := mockPostgres(t)
 	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
