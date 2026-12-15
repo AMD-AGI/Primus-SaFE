@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clientscheme "k8s.io/client-go/kubernetes/scheme"
 	corev1helpers "k8s.io/component-helpers/scheduling/corev1"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 	"k8s.io/klog/v2"
 	"k8s.io/kubernetes/pkg/scheduler/framework"
 	"k8s.io/utils/pointer"
@@ -95,12 +97,172 @@ func (t *TopologyIPSort) Name() string {
 	return Name
 }
 
+// rackNodeCache builds the group's plan: the node each placed pod is on and the node chosen for each other pod.
 func (t *TopologyIPSort) rackNodeCache(ctx context.Context, state *framework.CycleState, pod *corev1.Pod, pods []*corev1.Pod, lh klog.Logger) (*nodeCache, error) {
 	podGroup := util.GetPodGroupLabel(pod)
 	nodes, err := t.handle.SnapshotSharedLister().NodeInfos().List()
 	if err != nil {
 		return nil, err
 	}
+	preferred, err := preferredTerms(pod)
+	if err != nil {
+		return nil, err
+	}
+	placed := groupNodes(nodes, pod.Namespace, podGroup)
+	// Only the listed pods hold nodes: the snapshot can still show a pod that was deleted.
+	held := map[string]struct{}{}
+	for _, p := range pods {
+		if n, ok := placed[p.UID]; ok {
+			held[n.name] = struct{}{}
+		}
+	}
+	// The nodes the group already holds stay candidates, so a rebuilt plan selects the nodes of the first one.
+	candidates := []*framework.NodeInfo{}
+	for _, n := range nodes {
+		if _, ok := held[n.Node().Name]; ok || t.handle.RunFilterPlugins(ctx, state, pod, n).IsSuccess() {
+			candidates = append(candidates, n)
+		}
+	}
+	free := planNodes(lh, candidates, held, preferred, getUnit(pod), len(pods))
+	// A placed pod keeps its node; the selected nodes go to the pods that have no node yet, in order.
+	plan := []node{}
+	for _, p := range pods {
+		if n, ok := placed[p.UID]; ok {
+			n.pod = p.Name
+			plan = append(plan, n)
+			continue
+		}
+		if p.Spec.NodeName != "" || len(free) == 0 {
+			continue
+		}
+		free[0].pod = p.Name
+		plan = append(plan, free[0])
+		free = free[1:]
+	}
+
+	return &nodeCache{
+		podGroup:  podGroup,
+		namespace: pod.Namespace,
+		nodes:     plan,
+	}, nil
+}
+
+// groupNodes returns, by pod UID, the node each placed pod of the group is on.
+func groupNodes(nodes []*framework.NodeInfo, namespace, podGroup string) map[types.UID]node {
+	placed := map[types.UID]node{}
+	if podGroup == "" {
+		return placed
+	}
+	for _, n := range nodes {
+		for _, p := range n.Pods {
+			if gp := p.Pod; gp.Namespace == namespace && util.GetPodGroupLabel(gp) == podGroup {
+				placed[gp.UID] = node{name: n.Node().Name, ip: getIPIndex(n)}
+			}
+		}
+	}
+	return placed
+}
+
+// planNodes selects nodes for count pods among the candidates and returns those the group does not hold yet.
+// It selects inside the nodes with the highest preferred score that include every node the group holds and can
+// hold the group, and among all candidates when no such set exists.
+func planNodes(lh klog.Logger, candidates []*framework.NodeInfo, held map[string]struct{}, preferred *nodeaffinity.PreferredSchedulingTerms, unit, count int) []node {
+	filters := []node{}
+	if preferred != nil {
+		scores := make([]int64, len(candidates))
+		levels := []int64{}
+		for i, n := range candidates {
+			scores[i] = preferred.Score(n.Node())
+			if scores[i] > 0 && !slices.Contains(levels, scores[i]) {
+				levels = append(levels, scores[i])
+			}
+		}
+		slices.Sort(levels)
+		for l := len(levels) - 1; l >= 0 && len(filters) < count; l-- {
+			inside := []*framework.NodeInfo{}
+			heldInside := 0
+			for i, n := range candidates {
+				if scores[i] < levels[l] {
+					continue
+				}
+				inside = append(inside, n)
+				if _, ok := held[n.Node().Name]; ok {
+					heldInside++
+				}
+			}
+			if heldInside == len(held) && len(inside) >= count {
+				filters = selectNodes(lh, inside, held, unit, count)
+			}
+		}
+	}
+	if len(filters) < count {
+		filters = selectNodes(lh, candidates, held, unit, count)
+	}
+	free := []node{}
+	for _, n := range filters {
+		if _, ok := held[n.name]; !ok {
+			free = append(free, n)
+		}
+	}
+	return free
+}
+
+// selectNodes selects count nodes among the candidates. A selection that leaves out a node the group holds is
+// made again inside the racks of the held nodes; when those cannot hold the group, all their candidates are
+// taken and the rest is selected in the other racks.
+func selectNodes(lh klog.Logger, candidates []*framework.NodeInfo, held map[string]struct{}, unit, count int) []node {
+	rackNodes := buildRackNodes(candidates)
+	lh.V(4).Info("RackNodeCache", "rackNodes", fmt.Sprintf("%+v", rackNodes))
+	filters := filter(rackNodes, unit, count)
+	selected := 0
+	for _, n := range filters {
+		if _, ok := held[n.name]; ok {
+			selected++
+		}
+	}
+	if selected == len(held) {
+		return filters
+	}
+	racks := map[string]struct{}{}
+	for _, n := range candidates {
+		if _, ok := held[n.Node().Name]; ok {
+			racks[n.Node().Labels[NodeRackLabel]] = struct{}{}
+		}
+	}
+	inside := []*framework.NodeInfo{}
+	outside := []*framework.NodeInfo{}
+	for _, n := range candidates {
+		if _, ok := racks[n.Node().Labels[NodeRackLabel]]; ok {
+			inside = append(inside, n)
+		} else {
+			outside = append(outside, n)
+		}
+	}
+	if len(inside) >= count {
+		return filter(buildRackNodes(inside), unit, count)
+	}
+	filters = filter(buildRackNodes(outside), unit, count-len(inside))
+	for _, n := range inside {
+		filters = append(filters, node{name: n.Node().Name, ip: getIPIndex(n)})
+	}
+	sort.Slice(filters, func(i, j int) bool {
+		return filters[i].ip < filters[j].ip
+	})
+	return filters
+}
+
+// preferredTerms returns the pod's preferred node affinity terms, or nil when it has none.
+func preferredTerms(pod *corev1.Pod) (*nodeaffinity.PreferredSchedulingTerms, error) {
+	affinity := pod.Spec.Affinity
+	if affinity == nil || affinity.NodeAffinity == nil ||
+		len(affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution) == 0 {
+		return nil, nil
+	}
+	return nodeaffinity.NewPreferredSchedulingTerms(affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution)
+}
+
+// buildRackNodes groups nodes by rack, sorts the nodes of each rack by IP and the racks by size, largest first.
+func buildRackNodes(nodes []*framework.NodeInfo) []rackNode {
 	rackNodes := []rackNode{}
 	insertRack := func(rack string, n node) {
 		insert := false
@@ -118,13 +280,10 @@ func (t *TopologyIPSort) rackNodeCache(ctx context.Context, state *framework.Cyc
 		}
 	}
 	for _, n := range nodes {
-		rack := n.Node().Labels[NodeRackLabel]
-		if t.handle.RunFilterPlugins(ctx, state, pod, n).IsSuccess() {
-			insertRack(rack, node{
-				name: n.Node().Name,
-				ip:   getIPIndex(n),
-			})
-		}
+		insertRack(n.Node().Labels[NodeRackLabel], node{
+			name: n.Node().Name,
+			ip:   getIPIndex(n),
+		})
 	}
 	for i := range rackNodes {
 		sort.Slice(rackNodes[i].nodes, func(j, k int) bool {
@@ -132,26 +291,12 @@ func (t *TopologyIPSort) rackNodeCache(ctx context.Context, state *framework.Cyc
 		})
 	}
 	sort.Slice(rackNodes, func(i, j int) bool {
-		if len(rackNodes[i].nodes) >= len(rackNodes[j].nodes) {
-			return true
+		if len(rackNodes[i].nodes) != len(rackNodes[j].nodes) {
+			return len(rackNodes[i].nodes) > len(rackNodes[j].nodes)
 		}
 		return rackNodes[i].nodes[0].ip > rackNodes[j].nodes[0].ip
 	})
-
-	lh.V(4).Info("RackNodeCache", "rackNodes", fmt.Sprintf("%+v", rackNodes))
-	podCount := len(pods)
-	unit := getUnit(pod)
-
-	filters := filter(rackNodes, unit, podCount)
-	for k := range filters {
-		filters[k].pod = pods[k].Name
-	}
-
-	return &nodeCache{
-		podGroup:  podGroup,
-		namespace: pod.Namespace,
-		nodes:     filters,
-	}, nil
+	return rackNodes
 }
 
 func (t *TopologyIPSort) Score(ctx context.Context, state *framework.CycleState, pod *corev1.Pod, nodeName string) (int64, *framework.Status) {
@@ -189,11 +334,17 @@ func (t *TopologyIPSort) Score(ctx context.Context, state *framework.CycleState,
 
 func filter(rackNodes []rackNode, unit int, count int) []node {
 	filters := []node{}
+	// An exact fit over the first racks is taken only while the racks before them cannot hold the group.
+	capacity := 0
 	for i := range rackNodes {
+		if capacity >= count {
+			break
+		}
 		length := len(rackNodes[i].nodes) / unit * unit
+		capacity += length
 		if count == length*(i+1) {
 			for j := len(rackNodes) - 1; j >= 0; j-- {
-				c := len(rackNodes[i].nodes) / unit * unit
+				c := len(rackNodes[j].nodes) / unit * unit
 				if c >= length {
 					filters = append(filters, rackNodes[j].nodes[:length]...)
 				}
@@ -433,7 +584,12 @@ func getUnit(pod *corev1.Pod) int {
 	ep := getPCount(pod, EPCountAnnotation)
 	cp := getPCount(pod, CPCountAnnotation)
 	pp := getPCount(pod, PPCountAnnotation)
-	return (tp*ep*cp*pp + 7) / 8
+	unit := (tp*ep*cp*pp + 7) / 8
+	// filter divides by the unit, so a unit below one node counts as one.
+	if unit < 1 {
+		return 1
+	}
+	return unit
 }
 
 func getPCount(obj metav1.Object, key string) int {
