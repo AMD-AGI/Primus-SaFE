@@ -126,7 +126,7 @@ helm upgrade --install cert-manager jetstack/cert-manager \
   --namespace cert-manager --create-namespace \
   --version v1.17.2 --set installCRDs=true
 
-sudo helm upgrade --install amd-gpu-operator oci://registry-1.docker.io/primussafe/gpu-operator-charts --version v1.4.0 \
+sudo helm upgrade --install amd-gpu-operator oci://registry-1.docker.io/primussafe/gpu-operator-charts --version v1.4.0-safe.1 \
   --namespace kube-amd-gpu --create-namespace --no-hooks
  
 sudo helm upgrade --install network-operator oci://registry-1.docker.io/primussafe/network-operator --version 25.4.0 \
