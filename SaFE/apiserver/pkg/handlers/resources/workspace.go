@@ -842,7 +842,8 @@ func (h *Handler) cvtToGetWorkspaceResponse(ctx context.Context, workspace *v1.W
 
 // getWorkspaceUsedQuota calculates the quota that has been used by the workspace.
 // Aggregates resource usage from running workloads in the workspace. The number of associated nodes are also returned.
-// In an external workspace a dispatched workload that is not running yet counts its whole request.
+// In an external workspace a dispatched workload that is not running yet counts its whole request, and a running
+// one counts every Pod, on available nodes or not.
 func (h *Handler) getWorkspaceUsedQuota(ctx context.Context, workspace *v1.Workspace) (corev1.ResourceList, int, error) {
 	filterNode := func(nodeName string) bool {
 		n, err := h.getAdminNode(ctx, nodeName)
@@ -864,13 +865,17 @@ func (h *Handler) getWorkspaceUsedQuota(ctx context.Context, workspace *v1.Works
 	nodeSet := sets.NewSet()
 	external := v1.IsExternalWorkspace(workspace)
 	for _, w := range workloads {
-		_, availableResource, availableNodes, err := commonworkload.GetWorkloadResourceUsage(w, filterNode)
+		totalResource, availableResource, availableNodes, err := commonworkload.GetWorkloadResourceUsage(w, filterNode)
 		if err != nil {
 			return nil, 0, err
 		}
-		if external && !w.IsRunning() {
-			if availableResource, err = commonworkload.GetTotalResourceList(w); err != nil {
-				return nil, 0, err
+		if external {
+			// The budget is charged for every Pod, whatever the state of its node.
+			availableResource = totalResource
+			if !w.IsRunning() {
+				if availableResource, err = commonworkload.GetTotalResourceList(w); err != nil {
+					return nil, 0, err
+				}
 			}
 		}
 		if availableResource != nil {

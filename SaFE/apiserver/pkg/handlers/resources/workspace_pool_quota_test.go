@@ -217,6 +217,44 @@ func TestExternalPoolHeldOnlyForExternalWorkspaces(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// TestWorkspaceUsedQuotaOnUnavailableNodes checks that a running Pod on a node that is not available counts in
+// the used quota of an external workspace, and not in that of any other workspace.
+func TestWorkspaceUsedQuotaOnUnavailableNodes(t *testing.T) {
+	const clusterId, flavor = "test-cluster", "vk-mi355x"
+	tests := []struct {
+		name        string
+		external    bool
+		wantUsedGpu int64
+	}{
+		{name: "external", external: true, wantUsedGpu: 8},
+		{name: "not external", wantUsedGpu: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := genMockWorkspace(clusterId, flavor)
+			if tt.external {
+				ws.Labels[v1.WorkspaceExternalLabel] = v1.TrueStr
+			}
+			ws.Status.TotalResources = poolTestBudget(3)
+			ready := genAvailableNode("node-ready", clusterId, ws.Name, flavor, genMockNodeResource(96, 1<<30, 8))
+			unavailable := genAvailableNode("node-unavailable", clusterId, ws.Name, flavor, genMockNodeResource(96, 1<<30, 8))
+			unavailable.Status.MachineStatus.Phase = ""
+			// Two running replicas of 4 GPUs each, one on each node.
+			wl := genMockWorkload(clusterId, ws.Name)
+			wl.Status.Pods = []v1.WorkloadPod{{AdminNodeName: ready.Name}, {AdminNodeName: unavailable.Name}}
+			fakeClient := fake.NewClientBuilder().WithObjects(ws, ready, unavailable, wl).WithStatusSubresource(wl).
+				WithScheme(scheme.Scheme).Build()
+			h := Handler{Client: fakeClient}
+
+			used, nodeCount, err := h.getWorkspaceUsedQuota(context.Background(), ws)
+			assert.NoError(t, err)
+			usedGpu := used[common.AmdGpu]
+			assert.Equal(t, tt.wantUsedGpu, usedGpu.Value())
+			assert.Equal(t, 1, nodeCount)
+		})
+	}
+}
+
 // TestWorkspaceQuotaCountsDispatchedWorkloads checks that a dispatched workload that is not running yet counts
 // its whole request in an external workspace, and nothing in any other workspace.
 func TestWorkspaceQuotaCountsDispatchedWorkloads(t *testing.T) {
