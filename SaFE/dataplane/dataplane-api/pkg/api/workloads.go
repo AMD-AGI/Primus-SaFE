@@ -345,20 +345,29 @@ func (a *API) handleGetWorkload(w http.ResponseWriter, r *http.Request) {
 // Instance is one row of workload_instances: a pod on Kubernetes. Containers is left out until the
 // pod's containers are recorded. Stop is what stopped the pod (see Stop), null when nothing did.
 type Instance struct {
-	PodUID     string      `json:"pod_uid"`
-	Name       string      `json:"name"`
-	Namespace  string      `json:"namespace"`
-	Node       string      `json:"node"`
-	IP         string      `json:"ip"`
-	Phase      string      `json:"phase"`
-	Image      string      `json:"image"`
-	ExitCode   *int        `json:"exit_code,omitempty"`
-	CreatedAt  *string     `json:"created_at,omitempty"`
-	StartedAt  *string     `json:"started_at,omitempty"`
-	FinishedAt *string     `json:"finished_at,omitempty"`
-	UpdatedAt  *string     `json:"updated_at,omitempty"`
-	Stop       *Stop       `json:"stop"`
-	Containers []Container `json:"containers,omitempty"`
+	PodUID         string      `json:"pod_uid"`
+	Name           string      `json:"name"`
+	Namespace      string      `json:"namespace"`
+	Node           string      `json:"node"`
+	IP             string      `json:"ip"`
+	Phase          string      `json:"phase"`
+	Image          string      `json:"image"`
+	ExitCode       *int        `json:"exit_code,omitempty"`
+	Reason         string      `json:"reason,omitempty"`
+	Message        string      `json:"message,omitempty"`
+	Role           string      `json:"role,omitempty"`
+	ReplicaIndex   *int        `json:"replica_index,omitempty"`
+	CreatedAt      *string     `json:"created_at,omitempty"`
+	Scheduled      *Scheduled  `json:"scheduled,omitempty"`
+	ImagePull      *ImagePull  `json:"image_pull,omitempty"`
+	StartedAt      *string     `json:"started_at,omitempty"`
+	PendingSeconds *float64    `json:"pending_seconds,omitempty"`
+	FinishedAt     *string     `json:"finished_at,omitempty"`
+	DeletedAt      *string     `json:"deleted_at,omitempty"`
+	UpdatedAt      *string     `json:"updated_at,omitempty"`
+	Waiting        []Waiting   `json:"waiting,omitempty"`
+	Stop           *Stop       `json:"stop"`
+	Containers     []Container `json:"containers,omitempty"`
 }
 
 // Container is one container of a pod as telemetry-gateway's Pod informer last saw it, from
@@ -545,8 +554,9 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 			in.CreatedAt, in.StartedAt = nullTime(created), nullTime(started)
 			in.FinishedAt, in.UpdatedAt = nullTime(finished), nullTime(updated)
 			in.Containers = decodeContainers(containers)
+			bound := in.fillStatusFields(podStatus, containers, created, failDetail)
 			resp.Items = append(resp.Items, in)
-			sig := instanceSignals{pod: decodePodSignals(podStatus, failReason, failDetail)}
+			sig := instanceSignals{pod: decodePodSignals(podStatus, failReason, failDetail), pullBound: bound}
 			if finished.Valid {
 				sig.end = &finished.Time
 			}
@@ -559,18 +569,22 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 		if len(resp.Items) > MaxInstances {
 			resp.Items, resp.Truncated, signals = resp.Items[:MaxInstances], true, signals[:MaxInstances]
 		}
-		events := map[string]*Stop{}
+		events, pulls := map[string]*Stop{}, map[string]*ImagePull{}
 		if schema.containerEvent {
-			pods := make([]string, len(resp.Items))
+			pods, starts := make([]string, len(resp.Items)), make([]*time.Time, len(resp.Items))
 			for i := range resp.Items {
-				pods[i] = resp.Items[i].PodUID
+				pods[i], starts[i] = resp.Items[i].PodUID, signals[i].pullBound
 			}
 			if events, err = instanceStopEvents(ctx, db, pods); err != nil {
+				return err
+			}
+			if pulls, err = imagePulls(ctx, db, pods, starts); err != nil {
 				return err
 			}
 		}
 		for i := range resp.Items {
 			resp.Items[i].Stop = instanceStop(events[resp.Items[i].PodUID], signals[i].pod, signals[i].end)
+			resp.Items[i].ImagePull = pulls[resp.Items[i].PodUID]
 		}
 		return nil
 	})
@@ -581,8 +595,10 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 	a.writeJSON(w, http.StatusOK, resp)
 }
 
-// instanceSignals is what an instance's stop is read from besides its stop event.
+// instanceSignals is what an instance's stop is read from besides its stop event, and pullBound,
+// which bounds the image pulls read for it.
 type instanceSignals struct {
-	pod podSignals
-	end *time.Time
+	pod       podSignals
+	end       *time.Time
+	pullBound *time.Time
 }

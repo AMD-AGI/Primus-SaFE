@@ -97,20 +97,56 @@ type ListWorkloadsOptions struct {
 // Instance is one pod of a workload. Containers is empty until the pod's containers are recorded.
 // Stop is nil when nothing stopped the pod.
 type Instance struct {
-	PodUID     string      `json:"pod_uid"`
-	Name       string      `json:"name"`
-	Namespace  string      `json:"namespace"`
-	Node       string      `json:"node"`
-	IP         string      `json:"ip"`
-	Phase      string      `json:"phase"`
-	Image      string      `json:"image"`
-	ExitCode   *int        `json:"exit_code,omitempty"`
-	CreatedAt  *time.Time  `json:"created_at,omitempty"`
-	StartedAt  *time.Time  `json:"started_at,omitempty"`
-	FinishedAt *time.Time  `json:"finished_at,omitempty"`
+	PodUID    string `json:"pod_uid"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Node      string `json:"node"`
+	IP        string `json:"ip"`
+	Phase     string `json:"phase"`
+	Image     string `json:"image"`
+	ExitCode  *int   `json:"exit_code,omitempty"`
+	// Reason and Message are the pod's own (status.reason, status.message), apart from each
+	// container's.
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+	// Role and ReplicaIndex are the pod's replica type and index in its job.
+	Role         string     `json:"role,omitempty"`
+	ReplicaIndex *int       `json:"replica_index,omitempty"`
+	CreatedAt    *time.Time `json:"created_at,omitempty"`
+	Scheduled    *Scheduled `json:"scheduled,omitempty"`
+	ImagePull    *ImagePull `json:"image_pull,omitempty"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	// PendingSeconds runs from CreatedAt to the first start of a container of the pod.
+	PendingSeconds *float64   `json:"pending_seconds,omitempty"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+	// DeletedAt is when the pod's deletion was requested.
+	DeletedAt  *time.Time  `json:"deleted_at,omitempty"`
 	UpdatedAt  *time.Time  `json:"updated_at,omitempty"`
+	Waiting    []Waiting   `json:"waiting,omitempty"`
 	Stop       *Stop       `json:"stop"`
 	Containers []Container `json:"containers,omitempty"`
+}
+
+// Scheduled is a pod's PodScheduled condition: reason Scheduled once a node took it, else why not.
+type Scheduled struct {
+	Reason  string     `json:"reason"`
+	Message string     `json:"message,omitempty"`
+	Time    *time.Time `json:"time,omitempty"`
+}
+
+// Waiting is one reason a pod waited for, with when it was first seen.
+type Waiting struct {
+	Reason  string     `json:"reason"`
+	Message string     `json:"message,omitempty"`
+	Since   *time.Time `json:"since,omitempty"`
+}
+
+// ImagePull is when a pod's image pulls ran before it started: the first Pulling event and the last
+// Pulled one up to the first start of the container that started last; while a container has not
+// started, every one so far. FinishedAt is nil while a pull is still running.
+type ImagePull struct {
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
 // Container is one container of a pod. State is waiting, running or terminated, empty before the

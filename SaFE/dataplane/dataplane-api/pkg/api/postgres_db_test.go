@@ -447,6 +447,116 @@ func TestDeadlineExceededStopsOnPostgres(t *testing.T) {
 	jsonEqual(t, mustJSON(body["stop"]), map[string]any{"kind": "timeout", "actor": "kubelet", "time": "2026-12-11T04:00:00.000Z", "message": ""})
 }
 
+// The fields an instance reads from pod_status, its containers and its image pull events, and the
+// reason of a row Robust's workload-manager wrote.
+func TestInstanceStatusFieldsOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	seedDB(t, db,
+		`ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS containers JSONB`,
+		`ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS pod_status JSONB`,
+		`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid, labels, created_at) VALUES
+		  ('k-f', 'kubernetes', 'PyTorchJob', 'train-f', 'ns', 'k-f', '{"primus-safe.workload.id":"train-f"}', '2026-12-12T03:00:00Z')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, created_at, start_time, containers, pod_status, fail_reason, fail_detail) VALUES
+		  ('f-0', 'kubernetes', 'f-master-0', 'ns', 'RUNNING', '2026-12-12T03:00:00Z', '2026-12-12T03:00:02Z', NULL,
+		   '{"reason":"","scheduled":{"reason":"Scheduled","time":"2026-12-12T03:00:01Z"},"role":"master","replica_index":0,"first_running_at":"2026-12-12T03:04:39.5Z","waiting":[{"reason":"Init:ImagePullBackOff","message":"back-off","since":"2026-12-12T03:00:10Z"}],"deletion":{"requested_at":"2026-12-12T03:20:00Z","phase":"Running"}}',
+		   NULL, NULL),
+		  ('f-1', 'kubernetes', 'f-worker-0', 'ns', 'FAILED', '2026-12-12T03:00:00Z', NULL,
+		   '[{"name":"main","current":{"state":"terminated","started_at":"2026-12-12T03:01:00Z"}}]', NULL,
+		   'Error', '{"pod_reason":"DeadlineExceeded"}'),
+		  ('f-2', 'kubernetes', 'f-worker-1', 'ns', 'RUNNING', '2026-12-12T03:00:00Z', NULL, NULL, '{"first_running_at":"2026-12-12T03:01:00Z"}', NULL, NULL),
+		  ('f-3', 'kubernetes', 'f-worker-2', 'ns', 'RUNNING', '2026-12-12T03:00:00Z', NULL, NULL, '{"first_running_at":"2026-12-12T03:01:00Z"}', NULL, NULL),
+		  ('f-4', 'kubernetes', 'f-worker-3', 'ns', 'PENDING', '2026-12-12T03:00:00Z', NULL, NULL, '{}', NULL, NULL),
+		  ('f-5', 'kubernetes', 'f-worker-4', 'ns', 'RUNNING', '2026-12-12T03:00:00Z', NULL,
+		   '[{"name":"sidecar","restart_count":0,"current":{"state":"running","started_at":"2026-12-12T03:00:10Z"}},{"name":"main","restart_count":0,"current":{"state":"running","started_at":"2026-12-12T03:25:05Z"}}]',
+		   '{"first_running_at":"2026-12-12T03:00:10Z"}', NULL, NULL),
+		  ('f-6', 'kubernetes', 'f-worker-5', 'ns', 'PENDING', '2026-12-12T03:00:00Z', NULL,
+		   '[{"name":"sidecar","restart_count":0,"current":{"state":"running","started_at":"2026-12-12T03:00:10Z"}},{"name":"main","restart_count":0,"current":{"state":"waiting"}}]',
+		   '{"first_running_at":"2026-12-12T03:00:10Z"}', NULL, NULL),
+		  ('f-7', 'kubernetes', 'f-worker-6', 'ns', 'RUNNING', '2026-12-12T03:00:00Z', NULL,
+		   '[{"name":"main","restart_count":1,"current":{"state":"waiting"},"last_termination":{"started_at":"2026-12-12T03:05:00Z"}}]',
+		   '{"first_running_at":"2026-12-12T03:01:00Z"}', NULL, NULL),
+		  ('f-8', 'kubernetes', 'f-worker-7', 'ns', 'PENDING', '2026-12-12T03:00:00Z', NULL,
+		   '[{"name":"sidecar","restart_count":0,"current":{"state":"running","started_at":"2026-12-12T03:00:10Z"}},{"name":"main","restart_count":0,"current":{"state":"waiting"}}]',
+		   '{"first_running_at":"2026-12-12T03:00:10Z"}', NULL, NULL)`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', 'f-0', 'k-f'), ('kubernetes', 'f-1', 'k-f'),
+		  ('kubernetes', 'f-2', 'k-f'), ('kubernetes', 'f-3', 'k-f'), ('kubernetes', 'f-4', 'k-f'), ('kubernetes', 'f-5', 'k-f'), ('kubernetes', 'f-6', 'k-f'),
+		  ('kubernetes', 'f-7', 'k-f'), ('kubernetes', 'f-8', 'k-f')`,
+		`INSERT INTO container_event (namespace, pod_name, pod_uid, involved_kind, involved_name, involved_uid, event_type, reason, message,
+		   first_timestamp, last_timestamp, source_component, event_uid) VALUES
+		  ('ns', 'f-master-0', 'f-0', 'Pod', 'f-master-0', 'f-0', 'Normal', 'Pulling', 'Pulling image "init:1"', '2026-12-12T03:00:05Z', '2026-12-12T03:00:05Z', 'kubelet', 'p-1'),
+		  ('ns', 'f-master-0', 'f-0', 'Pod', 'f-master-0', 'f-0', 'Normal', 'Pulling', 'Pulling image "train:1"', '2026-12-12T03:02:00Z', '2026-12-12T03:03:00Z', 'kubelet', 'p-2'),
+		  ('ns', 'f-master-0', 'f-0', 'Pod', 'f-master-0', 'f-0', 'Normal', 'Pulled', 'Successfully pulled image "train:1"', '2026-12-12T03:04:30Z', '2026-12-12T03:04:30Z', 'kubelet', 'p-3'),
+		  ('ns', 'f-worker-0', 'f-1', 'Pod', 'f-worker-0', 'f-1', 'Normal', 'Pulled', 'Container image "train:1" already present on machine', '2026-12-12T03:00:50Z', '2026-12-12T03:00:50Z', 'kubelet', 'p-4'),
+		  -- f-2 crash-loops after its first start at 03:01:00: the kubelet pulls and reports Pulled on
+		  -- every restart, in the same Event objects and in later ones.
+		  ('ns', 'f-worker-1', 'f-2', 'Pod', 'f-worker-1', 'f-2', 'Normal', 'Pulling', 'Pulling image "train:1"', '2026-12-12T03:00:05Z', '2026-12-12T08:59:58Z', 'kubelet', 'p-5'),
+		  ('ns', 'f-worker-1', 'f-2', 'Pod', 'f-worker-1', 'f-2', 'Normal', 'Pulled', 'Successfully pulled image "train:1"', '2026-12-12T03:00:55Z', '2026-12-12T09:00:00Z', 'kubelet', 'p-6'),
+		  ('ns', 'f-worker-1', 'f-2', 'Pod', 'f-worker-1', 'f-2', 'Normal', 'Pulled', 'Successfully pulled image "train:1"', '2026-12-12T05:00:00Z', '2026-12-12T09:00:00Z', 'kubelet', 'p-7'),
+		  -- f-3 restarts with its image on the node: only "already present", until 09:00.
+		  ('ns', 'f-worker-2', 'f-3', 'Pod', 'f-worker-2', 'f-3', 'Normal', 'Pulled', 'Container image "train:1" already present on machine', '2026-12-12T03:00:50Z', '2026-12-12T09:00:00Z', 'kubelet', 'p-8'),
+		  ('ns', 'f-worker-2', 'f-3', 'Pod', 'f-worker-2', 'f-3', 'Normal', 'Pulled', 'Container image "train:1" already present on machine', '2026-12-12T06:00:00Z', '2026-12-12T09:00:00Z', 'kubelet', 'p-9'),
+		  -- f-4 has not started: it is still pulling, after a pull that failed.
+		  ('ns', 'f-worker-3', 'f-4', 'Pod', 'f-worker-3', 'f-4', 'Normal', 'Pulling', 'Pulling image "big:1"', '2026-12-12T03:00:05Z', '2026-12-12T03:30:00Z', 'kubelet', 'p-10'),
+		  ('ns', 'f-worker-3', 'f-4', 'Pod', 'f-worker-3', 'f-4', 'Normal', 'Pulled', 'Successfully pulled image "init:1"', '2026-12-12T03:00:20Z', '2026-12-12T03:00:30Z', 'kubelet', 'p-11'),
+		  -- f-5 starts its sidecar, whose image is on the node, then pulls the main container's image
+		  -- for 25 minutes; f-6 is still pulling it.
+		  ('ns', 'f-worker-4', 'f-5', 'Pod', 'f-worker-4', 'f-5', 'Normal', 'Pulled', 'Container image "side:1" already present on machine', '2026-12-12T03:00:09Z', '2026-12-12T03:00:09Z', 'kubelet', 'p-12'),
+		  ('ns', 'f-worker-4', 'f-5', 'Pod', 'f-worker-4', 'f-5', 'Normal', 'Pulling', 'Pulling image "train:1"', '2026-12-12T03:00:11Z', '2026-12-12T03:00:11Z', 'kubelet', 'p-13'),
+		  ('ns', 'f-worker-4', 'f-5', 'Pod', 'f-worker-4', 'f-5', 'Normal', 'Pulled', 'Successfully pulled image "train:1"', '2026-12-12T03:25:00Z', '2026-12-12T03:25:00Z', 'kubelet', 'p-14'),
+		  ('ns', 'f-worker-5', 'f-6', 'Pod', 'f-worker-5', 'f-6', 'Normal', 'Pulled', 'Container image "side:1" already present on machine', '2026-12-12T03:00:09Z', '2026-12-12T03:00:09Z', 'kubelet', 'p-15'),
+		  ('ns', 'f-worker-5', 'f-6', 'Pod', 'f-worker-5', 'f-6', 'Normal', 'Pulling', 'Pulling image "train:1"', '2026-12-12T03:00:11Z', '2026-12-12T03:00:11Z', 'kubelet', 'p-16'),
+		  -- f-7 waits in its back-off after one restart, whose already-present Pulled is at 03:04:59.
+		  ('ns', 'f-worker-6', 'f-7', 'Pod', 'f-worker-6', 'f-7', 'Normal', 'Pulling', 'Pulling image "train:1"', '2026-12-12T03:00:05Z', '2026-12-12T03:00:05Z', 'kubelet', 'p-17'),
+		  ('ns', 'f-worker-6', 'f-7', 'Pod', 'f-worker-6', 'f-7', 'Normal', 'Pulled', 'Successfully pulled image "train:1"', '2026-12-12T03:00:50Z', '2026-12-12T03:00:50Z', 'kubelet', 'p-18'),
+		  ('ns', 'f-worker-6', 'f-7', 'Pod', 'f-worker-6', 'f-7', 'Normal', 'Pulled', 'Container image "train:1" already present on machine', '2026-12-12T03:04:59Z', '2026-12-12T03:04:59Z', 'kubelet', 'p-19'),
+		  -- f-8 is f-6 with the main container's Pulling in the second of the sidecar's Pulled.
+		  ('ns', 'f-worker-7', 'f-8', 'Pod', 'f-worker-7', 'f-8', 'Normal', 'Pulled', 'Container image "side:1" already present on machine', '2026-12-12T03:00:09Z', '2026-12-12T03:00:09Z', 'kubelet', 'p-20'),
+		  ('ns', 'f-worker-7', 'f-8', 'Pod', 'f-worker-7', 'f-8', 'Normal', 'Pulling', 'Pulling image "train:1"', '2026-12-12T03:00:09Z', '2026-12-12T03:00:09Z', 'kubelet', 'p-21')`,
+	)
+	rec := send(t, dbAPI(t, db), http.MethodGet, "/dataplane/v1/workloads/train-f/instances", CallerDebugAgent, "")
+	items := decode(t, rec)["items"].([]any)
+	if len(items) != 9 {
+		t.Fatalf("%d instances: %s", len(items), rec.Body.String())
+	}
+	pick := func(item any, keys ...string) map[string]any {
+		out := map[string]any{}
+		for _, k := range keys {
+			if v, ok := item.(map[string]any)[k]; ok {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	keys := []string{"reason", "role", "replica_index", "scheduled", "image_pull", "pending_seconds", "deleted_at", "waiting"}
+	jsonEqual(t, mustJSON(pick(items[0], keys...)), map[string]any{
+		"role": "master", "replica_index": 0,
+		"scheduled":       map[string]any{"reason": "Scheduled", "time": "2026-12-12T03:00:01.000Z"},
+		"image_pull":      map[string]any{"started_at": "2026-12-12T03:00:05.000Z", "finished_at": "2026-12-12T03:04:30.000Z"},
+		"pending_seconds": 279.5,
+		"deleted_at":      "2026-12-12T03:20:00.000Z",
+		"waiting":         []any{map[string]any{"reason": "Init:ImagePullBackOff", "message": "back-off", "since": "2026-12-12T03:00:10.000Z"}},
+	})
+	jsonEqual(t, mustJSON(pick(items[1], keys...)), map[string]any{
+		"reason":          "DeadlineExceeded",
+		"image_pull":      map[string]any{"finished_at": "2026-12-12T03:00:50.000Z"},
+		"pending_seconds": 60,
+	})
+	// Restarts after the first start do not move the pull; a pod not started has every event so far,
+	// and no end while a pull runs after the last one done.
+	jsonEqual(t, mustJSON(items[2].(map[string]any)["image_pull"]), map[string]any{"started_at": "2026-12-12T03:00:05.000Z", "finished_at": "2026-12-12T03:00:55.000Z"})
+	jsonEqual(t, mustJSON(items[3].(map[string]any)["image_pull"]), map[string]any{"finished_at": "2026-12-12T03:00:50.000Z"})
+	jsonEqual(t, mustJSON(items[4].(map[string]any)["image_pull"]), map[string]any{"started_at": "2026-12-12T03:00:05.000Z"})
+	// The main container's pull after the sidecar started counts, done or still running; the wait
+	// still ends at the first start.
+	jsonEqual(t, mustJSON(pick(items[5], "image_pull", "pending_seconds")), map[string]any{
+		"image_pull": map[string]any{"started_at": "2026-12-12T03:00:11.000Z", "finished_at": "2026-12-12T03:25:00.000Z"}, "pending_seconds": 10})
+	jsonEqual(t, mustJSON(items[6].(map[string]any)["image_pull"]), map[string]any{"started_at": "2026-12-12T03:00:11.000Z"})
+	// The back-off after a restart does not move the end; a Pulling in the second of the Pulled before
+	// it is a pull still running.
+	jsonEqual(t, mustJSON(items[7].(map[string]any)["image_pull"]), map[string]any{"started_at": "2026-12-12T03:00:05.000Z", "finished_at": "2026-12-12T03:00:50.000Z"})
+	jsonEqual(t, mustJSON(items[8].(map[string]any)["image_pull"]), map[string]any{"started_at": "2026-12-12T03:00:09.000Z"})
+}
+
 // A row that stores no phase or end has them derived from its instances; a stored one is never
 // replaced, and no end is derived while the stored phase is one of a running workload. The phase
 // filter and the start of the range read the derived ones.

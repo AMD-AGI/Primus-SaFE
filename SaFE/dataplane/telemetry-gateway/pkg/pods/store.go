@@ -98,7 +98,9 @@ const upsertOwnerSQL = `
 // each key the Pod reports replaces the stored one, a key it leaves out (an
 // unreported state, no last termination) keeps the stored one, and a container
 // it no longer reports is kept after the reported ones. pod_status is merged by
-// key the same way, except deletion: the first one recorded is kept.
+// key the same way, except deletion and first_running_at, of which the first
+// one recorded is kept, and waiting, to which the reason the Pod waits for now
+// ($21) is added unless a recorded one has its reason, up to 20 reasons.
 const upsertInstanceSQL = `
 	INSERT INTO workload_instances (
 		instance_id, infra_type, name, namespace, kind, parent_id, user_name, image,
@@ -108,7 +110,14 @@ const upsertInstanceSQL = `
 		COALESCE($18, NOW()), $19, $20, NOW())
 	ON CONFLICT (infra_type, instance_id) DO UPDATE SET
 		containers    = CASE WHEN EXCLUDED.containers IS NULL OR workload_instances.containers IS NULL THEN COALESCE(EXCLUDED.containers, workload_instances.containers) ELSE (SELECT jsonb_agg(COALESCE(o.c, '{}'::jsonb) || COALESCE(n.c, '{}'::jsonb) ORDER BY n.i NULLS LAST, o.i) FROM jsonb_array_elements(EXCLUDED.containers) WITH ORDINALITY AS n(c, i) FULL JOIN jsonb_array_elements(workload_instances.containers) WITH ORDINALITY AS o(c, i) ON n.c->>'name' = o.c->>'name') END,
-		pod_status    = CASE WHEN EXCLUDED.pod_status IS NULL OR workload_instances.pod_status IS NULL THEN COALESCE(EXCLUDED.pod_status, workload_instances.pod_status) ELSE workload_instances.pod_status || EXCLUDED.pod_status || jsonb_strip_nulls(jsonb_build_object('deletion', workload_instances.pod_status->'deletion')) END,
+		pod_status    = CASE WHEN EXCLUDED.pod_status IS NULL OR workload_instances.pod_status IS NULL THEN COALESCE(EXCLUDED.pod_status, workload_instances.pod_status) ELSE workload_instances.pod_status || EXCLUDED.pod_status
+			|| jsonb_strip_nulls(jsonb_build_object('deletion', workload_instances.pod_status->'deletion', 'first_running_at', workload_instances.pod_status->'first_running_at'))
+			|| jsonb_strip_nulls(jsonb_build_object('waiting', CASE
+				WHEN $21::jsonb IS NULL THEN workload_instances.pod_status->'waiting'
+				WHEN COALESCE(workload_instances.pod_status->'waiting', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('reason', $21::jsonb->>'reason'))
+				  OR jsonb_array_length(COALESCE(workload_instances.pod_status->'waiting', '[]'::jsonb)) >= 20
+				  THEN workload_instances.pod_status->'waiting'
+				ELSE COALESCE(workload_instances.pod_status->'waiting', '[]'::jsonb) || jsonb_build_array($21::jsonb) END)) END,
 		name          = COALESCE(NULLIF(EXCLUDED.name, ''), workload_instances.name),
 		namespace     = COALESCE(EXCLUDED.namespace, workload_instances.namespace),
 		kind          = COALESCE(EXCLUDED.kind, workload_instances.kind),
@@ -213,7 +222,7 @@ func (s *Store) Write(ctx context.Context, d *Derived) ([]AncestorRow, error) {
 		nullString(in.ParentID), nullString(in.User), nullString(in.Image), in.State, nullString(in.Node), in.GPUs,
 		nullString(in.Command), in.StartTime, in.EndTime, nullInt32(in.ExitCode), jsonOrNil(in.Labels),
 		jsonOrNil(in.Annotations), nullString(in.IP), nullTime(in.CreatedAt), containersJSON(in.Containers),
-		podStatusJSON(in.Status)); err != nil {
+		podStatusJSON(in.Status), waitingJSON(in.Waiting)); err != nil {
 		return nil, fmt.Errorf("upsert instance %s: %w", in.UID, err)
 	}
 	if len(refs) > 0 {
@@ -292,6 +301,14 @@ func podStatusJSON(s *PodStatus) interface{} {
 	}
 	// Strings, numbers and times always encode.
 	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func waitingJSON(w *Waiting) interface{} {
+	if w == nil {
+		return nil
+	}
+	b, _ := json.Marshal(w)
 	return string(b)
 }
 

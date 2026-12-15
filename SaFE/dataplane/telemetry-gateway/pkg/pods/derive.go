@@ -10,6 +10,7 @@
 package pods
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -105,11 +106,15 @@ type Instance struct {
 	Containers []Container
 	// Status is what the Pod itself says of how it is ending; nil when it says nothing.
 	Status *PodStatus
+	// Waiting is what the Pod waits for now, nil when it waits for nothing; the store adds it to
+	// the reasons recorded in pod_status.waiting.
+	Waiting *Waiting
 }
 
 // PodStatus is the Pod's own part of workload_instances.pod_status: its status.reason and
-// status.message (Evicted, DeadlineExceeded, ...), its DisruptionTarget condition, and its
-// deletion. A field Kubernetes does not report is left out, so the stored value is kept (see
+// status.message (Evicted, DeadlineExceeded, ...), its DisruptionTarget condition, its deletion,
+// its scheduling, its role in its job, when a container first ran, and the reasons it waited for.
+// A field Kubernetes does not report is left out, so the stored value is kept (see
 // upsertInstanceSQL).
 type PodStatus struct {
 	Reason  string `json:"reason,omitempty"`
@@ -119,6 +124,33 @@ type PodStatus struct {
 	DisruptionTarget *PodCondition `json:"disruption_target,omitempty"`
 	// Deletion is set once the Pod's deletion is requested; the first one recorded is kept.
 	Deletion *Deletion `json:"deletion,omitempty"`
+	// Scheduled is the PodScheduled condition: Scheduled once a node took the Pod, else why not.
+	Scheduled *Scheduled `json:"scheduled,omitempty"`
+	// Role and ReplicaIndex are the Pod's replica type and index in its job, from its labels.
+	Role         string `json:"role,omitempty"`
+	ReplicaIndex *int   `json:"replica_index,omitempty"`
+	// FirstRunningAt is the earliest start of a container of the Pod (the kubelet's clock); the
+	// first one recorded is kept.
+	FirstRunningAt *time.Time `json:"first_running_at,omitempty"`
+	// Waiting holds each reason the Pod waited for, with when it was first seen; only a new row
+	// gets it from here, the store adds to a stored one.
+	Waiting []Waiting `json:"waiting,omitempty"`
+}
+
+// Scheduled is the PodScheduled condition of a Pod.
+type Scheduled struct {
+	Reason  string     `json:"reason"`
+	Message string     `json:"message,omitempty"`
+	Time    *time.Time `json:"time,omitempty"`
+}
+
+// Waiting is one reason a Pod waited for: it was unschedulable, or a container waited (an init
+// container's reason prefixed Init:, as kubectl shows it). Since is when it was first seen:
+// the condition's transition for Unschedulable, the informer's clock for a container.
+type Waiting struct {
+	Reason  string    `json:"reason"`
+	Message string    `json:"message,omitempty"`
+	Since   time.Time `json:"since"`
 }
 
 // PodCondition is one condition of a Pod.
@@ -247,29 +279,141 @@ func Derive(pod *corev1.Pod, chain Chain, gpuResource string, now time.Time) Der
 	}
 	inst.Labels = withIdentityLabels(inst.Labels, pod.Labels)
 	inst.Containers = podContainers(pod)
-	inst.Status = podStatus(pod)
+	inst.Waiting = podWaiting(pod, now)
+	inst.Status = podStatus(pod, inst.Waiting)
 
 	return Derived{Workload: wl, Owners: chain.Owners, Instance: inst}
 }
 
-// podStatus is the Pod's reason, message, DisruptionTarget condition and deletion, nil when it
-// has none of them.
-func podStatus(pod *corev1.Pod) *PodStatus {
+// podStatus is the Pod's reason, message, DisruptionTarget condition, deletion, scheduling, role,
+// first container start and the reason it waits for now, nil when it has none of them.
+func podStatus(pod *corev1.Pod, waiting *Waiting) *PodStatus {
 	s := PodStatus{Reason: pod.Status.Reason, Message: pod.Status.Message}
 	for _, c := range pod.Status.Conditions {
-		if c.Type == corev1.DisruptionTarget {
+		switch c.Type {
+		case corev1.DisruptionTarget:
 			s.DisruptionTarget = &PodCondition{Type: string(c.Type), Status: string(c.Status), Reason: c.Reason,
 				Message: c.Message, LastTransitionTime: timePtr(c.LastTransitionTime)}
-			break
+		case corev1.PodScheduled:
+			s.Scheduled = &Scheduled{Reason: c.Reason, Message: c.Message, Time: timePtr(c.LastTransitionTime)}
+			if c.Status == corev1.ConditionTrue && c.Reason == "" {
+				s.Scheduled.Reason = "Scheduled"
+			}
 		}
 	}
 	if t := deletionRequestedAt(pod); t != nil {
 		s.Deletion = &Deletion{RequestedAt: *t, Phase: string(pod.Status.Phase)}
 	}
-	if s == (PodStatus{}) {
+	s.Role, s.ReplicaIndex = podRole(pod.Labels)
+	s.FirstRunningAt = firstRunningAt(pod)
+	if waiting != nil {
+		s.Waiting = []Waiting{*waiting}
+	}
+	if s.Reason == "" && s.Message == "" && s.DisruptionTarget == nil && s.Deletion == nil && s.Scheduled == nil &&
+		s.Role == "" && s.ReplicaIndex == nil && s.FirstRunningAt == nil && s.Waiting == nil {
 		return nil
 	}
 	return &s
+}
+
+// The labels the job controllers put on their Pods: the replica type and index of training-operator,
+// the worker index of a LeaderWorkerSet (0 is the leader), the node type of KubeRay, the completion
+// index of an indexed Job and the ordinal of a StatefulSet Pod.
+const (
+	kubeflowReplicaTypeLabel  = "training.kubeflow.org/replica-type"
+	kubeflowReplicaIndexLabel = "training.kubeflow.org/replica-index"
+	lwsWorkerIndexLabel       = "leaderworkerset.sigs.k8s.io/worker-index"
+	rayNodeTypeLabel          = "ray.io/node-type"
+	jobCompletionIndexLabel   = "batch.kubernetes.io/job-completion-index"
+	statefulSetPodIndexLabel  = "apps.kubernetes.io/pod-index"
+)
+
+// podRole is the Pod's role and replica index in its job, from the labels of its controller.
+func podRole(labels map[string]string) (string, *int) {
+	index := func(key string) *int {
+		if n, err := strconv.Atoi(labels[key]); err == nil && n >= 0 {
+			return &n
+		}
+		return nil
+	}
+	switch {
+	case labels[kubeflowReplicaTypeLabel] != "":
+		return strings.ToLower(labels[kubeflowReplicaTypeLabel]), index(kubeflowReplicaIndexLabel)
+	case labels[lwsWorkerIndexLabel] != "":
+		i := index(lwsWorkerIndexLabel)
+		if i != nil && *i == 0 {
+			return "leader", i
+		}
+		return "worker", i
+	case labels[rayNodeTypeLabel] != "":
+		return labels[rayNodeTypeLabel], nil
+	case labels[jobCompletionIndexLabel] != "":
+		return "", index(jobCompletionIndexLabel)
+	case labels[statefulSetPodIndexLabel] != "":
+		return "", index(statefulSetPodIndexLabel)
+	}
+	return "", nil
+}
+
+// firstRunningAt is the earliest start a container of the Pod reports, its current run's or its
+// previous one's; nil before one ran.
+func firstRunningAt(pod *corev1.Pod) *time.Time {
+	var first *time.Time
+	consider := func(t metav1.Time) {
+		if !t.IsZero() && (first == nil || t.Time.Before(*first)) {
+			first = timePtr(t)
+		}
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.State.Running != nil {
+			consider(cs.State.Running.StartedAt)
+		}
+		if cs.State.Terminated != nil {
+			consider(cs.State.Terminated.StartedAt)
+		}
+		if cs.LastTerminationState.Terminated != nil {
+			consider(cs.LastTerminationState.Terminated.StartedAt)
+		}
+	}
+	return first
+}
+
+// podWaiting is the first reason the Pod waits for now: unschedulable, else an init container's,
+// else the main container's, else another container's; nil when it waits for none.
+func podWaiting(pod *corev1.Pod, now time.Time) *Waiting {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason != "" {
+			since := now.UTC()
+			if t := timePtr(c.LastTransitionTime); t != nil {
+				since = *t
+			}
+			return &Waiting{Reason: c.Reason, Message: c.Message, Since: since}
+		}
+	}
+	for _, cs := range pod.Status.InitContainerStatuses {
+		if w := cs.State.Waiting; w != nil && w.Reason != "" {
+			return &Waiting{Reason: "Init:" + w.Reason, Message: w.Message, Since: now.UTC()}
+		}
+	}
+	mainName := ""
+	if c := mainContainer(pod); c != nil {
+		mainName = c.Name
+	}
+	var other *Waiting
+	for _, cs := range pod.Status.ContainerStatuses {
+		w := cs.State.Waiting
+		if w == nil || w.Reason == "" {
+			continue
+		}
+		entry := &Waiting{Reason: w.Reason, Message: w.Message, Since: now.UTC()}
+		if cs.Name == mainName {
+			return entry
+		}
+		if other == nil {
+			other = entry
+		}
+	}
+	return other
 }
 
 // deletionRequestedAt is when the Pod's deletion was requested: metadata.deletionTimestamp is that

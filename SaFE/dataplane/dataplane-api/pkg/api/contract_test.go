@@ -261,14 +261,17 @@ func workloadInstancesFixture(t *testing.T, _ *contractSample) http.Handler {
 			AddRow(pods[0], "train-x7k2p-master-0", "team-a", "node-01", "198.51.100.11", "RUNNING",
 				"registry.example/train:1.0", nil, at("2026-12-09T06:00:05Z"), at("2026-12-09T06:00:40Z"), nil, at("2026-12-09T07:19:30Z"),
 				[]byte(`[{"name":"pytorch","image":"registry.example/train:1.0","current":{"state":"running","started_at":"2026-12-09T06:00:40Z"}}]`),
-				nil, "", "").
+				[]byte(`{"scheduled":{"reason":"Scheduled","time":"2026-12-09T06:00:06Z"},"role":"master","replica_index":0,`+
+					`"first_running_at":"2026-12-09T06:00:40Z","waiting":[{"reason":"ContainerCreating","since":"2026-12-09T06:00:07Z"}]}`), "", "").
 			AddRow(pods[1], "train-x7k2p-worker-0", "team-a", "node-02", "198.51.100.12", "FAILED",
 				"registry.example/train:1.0", 137, at("2026-12-09T06:00:05Z"), at("2026-12-09T06:00:42Z"), at("2026-12-09T07:02:13Z"),
 				at("2026-12-09T07:02:14Z"),
 				[]byte(`[{"name":"pytorch","image":"registry.example/train:1.0","restart_count":1,`+
 					`"current":{"state":"terminated","reason":"OOMKilled","exit_code":137,"started_at":"2026-12-09T06:41:05Z","finished_at":"2026-12-09T07:02:13Z"},`+
 					`"last_termination":{"exit_code":1,"reason":"Error","started_at":"2026-12-09T06:00:42Z","finished_at":"2026-12-09T06:40:58Z"}}]`),
-				nil, "", "").
+				[]byte(`{"scheduled":{"reason":"Scheduled","time":"2026-12-09T06:00:06Z"},"role":"worker","replica_index":0,"waiting":[`+
+					`{"reason":"ErrImagePull","message":"rpc error: code = Unknown desc = failed to pull image","since":"2026-12-09T06:00:09Z"},`+
+					`{"reason":"ImagePullBackOff","message":"Back-off pulling image \"registry.example/train:1.0\"","since":"2026-12-09T06:00:20Z"}]}`), "", "").
 			AddRow(pods[2], "train-x7k2p-worker-1", "team-a", "node-03", "198.51.100.13", "FAILED",
 				"registry.example/train:1.0", 143, at("2026-12-09T06:00:05Z"), at("2026-12-09T06:00:41Z"), at("2026-12-09T06:30:31Z"),
 				at("2026-12-09T06:30:32Z"),
@@ -276,10 +279,16 @@ func workloadInstancesFixture(t *testing.T, _ *contractSample) http.Handler {
 					`"current":{"state":"terminated","reason":"Error","exit_code":143,"started_at":"2026-12-09T06:00:41Z","finished_at":"2026-12-09T06:30:31Z"}}]`),
 				[]byte(`{"disruption_target":{"type":"DisruptionTarget","status":"True","reason":"PreemptionByScheduler",`+
 					`"message":"default-scheduler: preempting to accommodate a higher priority pod","last_transition_time":"2026-12-09T06:30:00Z"},`+
-					`"deletion":{"requested_at":"2026-12-09T06:30:00Z","phase":"Running"}}`),
+					`"deletion":{"requested_at":"2026-12-09T06:30:00Z","phase":"Running"},`+
+					`"scheduled":{"reason":"Scheduled","time":"2026-12-09T06:00:06Z"},"role":"worker","replica_index":1,"first_running_at":"2026-12-09T06:00:41Z"}`),
 				"", ""))
 	mock.ExpectQuery(`^SELECT DISTINCT ON \(pod_uid\)`).WithArgs(pgArray(pods...), pgArray(stopEventReasons...)).
 		WillReturnRows(sqlmock.NewRows([]string{"pod_uid", "message", "first_timestamp"}))
+	mock.ExpectQuery(imagePullsPattern).WithArgs(pgArray(pods...), sqlmock.AnyArg()).WillReturnRows(
+		sqlmock.NewRows([]string{"pod_uid", "pulling", "pulled"}).
+			AddRow(pods[0], at("2026-12-09T06:00:08Z"), at("2026-12-09T06:00:38Z")).
+			AddRow(pods[1], at("2026-12-09T06:00:08Z"), at("2026-12-09T06:00:41Z")).
+			AddRow(pods[2], nil, at("2026-12-09T06:00:39Z")))
 	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
 }
 
