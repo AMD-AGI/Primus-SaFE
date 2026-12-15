@@ -28,8 +28,9 @@ import (
 // maxWindow bounds how far back a rule counts, as the AlertRule webhook does.
 const maxWindow = 24 * time.Hour
 
-// reservedLabels are set by the platform on every alert; a rule's own value is ignored.
-var reservedLabels = []string{"alertname", "cluster", "rule", "severity"}
+// reservedLabels are set here: alertname is the rule's name. cluster, rule and severity, which the webhook refuses
+// in a rule, are rendered by the alert controller and taken as they come.
+var reservedLabels = []string{"alertname"}
 
 // rule is a log rule ready to match.
 type rule struct {

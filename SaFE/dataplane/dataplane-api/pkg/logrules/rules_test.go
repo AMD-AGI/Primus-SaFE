@@ -91,7 +91,8 @@ func TestMatches(t *testing.T) {
 
 func TestAlertRendersTheTemplates(t *testing.T) {
 	r := mustRule(t, rendered("oom", func(r *amdv1.RenderedLogRule) {
-		r.Labels = map[string]string{"team": "infra", "where": "{{ $labels.namespace }}", "severity": "info", "empty": "{{ .Missing }}"}
+		r.Labels = map[string]string{"team": "infra", "where": "{{ $labels.namespace }}", "alertname": "other", "cluster": "c1",
+			"empty": "{{ .Missing }}"}
 		r.Annotations = map[string]string{
 			"summary":     "{{ $value | humanize }} OOMs in {{ $labels.pod }} ({{ $labels.where | toUpper }})",
 			"description": "{{ unknownFunc . }}",
@@ -102,7 +103,8 @@ func TestAlertRendersTheTemplates(t *testing.T) {
 	equal(t, a, alerts.LogAlert{
 		RuleName: "oom", Severity: "critical", NodeName: "n1", WorkloadID: "w-1", Namespace: "team-a", Pod: "p-0",
 		// A template that does not run is used as written.
-		Labels: map[string]string{"namespace": "team-a", "pod": "p-0", "team": "infra", "where": "team-a", "empty": "{{ .Missing }}"},
+		Labels: map[string]string{"namespace": "team-a", "pod": "p-0", "team": "infra", "where": "team-a", "cluster": "c1",
+			"empty": "{{ .Missing }}"},
 		Annotations: map[string]string{"summary": "3 OOMs in p-0 (TEAM-A)", "description": "{{ unknownFunc . }}",
 			"runbook": "{{ index $labels 1 }}"},
 	}, "alert")
