@@ -7,6 +7,7 @@ package resources
 
 import (
 	"context"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -24,6 +25,9 @@ const (
 	poolCapUnitHosts     = "hosts"
 	poolCapUnitResources = "resources"
 )
+
+// poolReadTimeout bounds the read of the GPUPools of a namespace.
+var poolReadTimeout = 3 * time.Second
 
 // poolOccupancy is the machines the GPUPools of one namespace hold and the machines they may run at once.
 type poolOccupancy struct {
@@ -54,12 +58,14 @@ func (h *Handler) externalPoolHeld(ctx context.Context, workspace *v1.Workspace)
 }
 
 // readPoolOccupancy sums status.actualRunning and spec.qos.maxRunning over the GPUPools whose spec.namespace is
-// the namespace. It is false when there is no such pool, or when one of them does not count machines or does not
-// report what it holds.
+// the namespace. It is false when there is no such pool, when one of them does not count machines or does not
+// report what it holds, or when the pools are not read within poolReadTimeout.
 func readPoolOccupancy(ctx context.Context, dynamicClient dynamic.Interface, namespace string) (poolOccupancy, bool) {
 	if dynamicClient == nil || namespace == "" {
 		return poolOccupancy{}, false
 	}
+	ctx, cancel := context.WithTimeout(ctx, poolReadTimeout)
+	defer cancel()
 	list, err := dynamicClient.Resource(gpuPoolGVR).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		klog.ErrorS(err, "failed to list gpu pools for the workspace quota", "namespace", namespace)

@@ -7,7 +7,10 @@ package resources
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
@@ -15,7 +18,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -105,6 +110,26 @@ func TestReadPoolOccupancy(t *testing.T) {
 	}
 	_, ok := readPoolOccupancy(context.Background(), nil, poolTestNamespace)
 	assert.False(t, ok)
+}
+
+// TestReadPoolOccupancyGivesUpAfterTheTimeout checks that a data plane that does not answer leaves the occupancy
+// unstated once poolReadTimeout has passed.
+func TestReadPoolOccupancyGivesUpAfterTheTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	dynamicClient, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	assert.NoError(t, err)
+
+	previous := poolReadTimeout
+	poolReadTimeout = 50 * time.Millisecond
+	defer func() { poolReadTimeout = previous }()
+
+	start := time.Now()
+	_, ok := readPoolOccupancy(context.Background(), dynamicClient, poolTestNamespace)
+	assert.False(t, ok)
+	assert.Less(t, time.Since(start), 2*time.Second)
 }
 
 // TestPoolHeldResources checks the share of the budget that the held machines take.
