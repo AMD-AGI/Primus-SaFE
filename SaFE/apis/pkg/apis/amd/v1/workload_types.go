@@ -190,7 +190,8 @@ type WorkloadSpec struct {
 	// it changes; the pods have no activeDeadlineSeconds of their own.
 	Timeout *int `json:"timeout,omitempty"`
 	// Maximum time in seconds the workload may wait in the queue. default 0 (disabled).
-	// Counted from the creation of the workload until status.startTime is set, that is,
+	// Counted from the creation of the workload, or from its scheduled start time when that is later,
+	// until status.startTime is set, that is,
 	// while the workload is pending. A workload that is still pending when it is reached
 	// is stopped. A PATCH may change it while the workload is pending.
 	PendingTimeout *int `json:"pendingTimeout,omitempty"`
@@ -529,17 +530,22 @@ func (w *Workload) IsTimeout() bool {
 }
 
 // IsPendingTimeout returns true if the workload has been queued for at least its pending timeout.
-func (w *Workload) IsPendingTimeout() bool {
+// The queue time is counted from the later of the creation time and notBefore.
+func (w *Workload) IsPendingTimeout(notBefore time.Time) bool {
 	if w.GetPendingTimeout() <= 0 || !w.IsPending() || w.Status.StartTime != nil {
 		return false
 	}
-	return w.PendingTimeoutRemaining() <= 0
+	return w.PendingTimeoutRemaining(notBefore) <= 0
 }
 
 // PendingTimeoutRemaining returns how long the workload may still wait in the queue.
-func (w *Workload) PendingTimeoutRemaining() time.Duration {
-	deadline := w.CreationTimestamp.Add(time.Duration(w.GetPendingTimeout()) * time.Second)
-	return time.Until(deadline)
+// The queue time is counted from the later of the creation time and notBefore.
+func (w *Workload) PendingTimeoutRemaining(notBefore time.Time) time.Duration {
+	since := w.CreationTimestamp.Time
+	if notBefore.After(since) {
+		since = notBefore
+	}
+	return time.Until(since.Add(time.Duration(w.GetPendingTimeout()) * time.Second))
 }
 
 // GetPendingTimeout returns the pending timeout value in seconds for the workload.

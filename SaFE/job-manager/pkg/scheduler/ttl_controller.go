@@ -39,6 +39,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
+	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
 const (
@@ -196,7 +197,7 @@ func (r *WorkloadTTLController) handle(ctx context.Context, workload *v1.Workloa
 			break
 		}
 		err = r.deleteWorkload(ctx, workload)
-	case workload.IsPendingTimeout():
+	case workload.IsPendingTimeout(scheduledStartTime(workload)):
 		klog.Infof("TTL controller stopping and deleting workload %s: pending timed out (pending timeout: %d seconds)",
 			workload.Name, workload.GetPendingTimeout())
 		if err = jobutils.MarkWorkloadStopped(
@@ -209,7 +210,7 @@ func (r *WorkloadTTLController) handle(ctx context.Context, workload *v1.Workloa
 	case workload.Status.StartTime == nil:
 		if workload.GetPendingTimeout() > 0 && workload.IsPending() {
 			// The deadline may pass after IsPendingTimeout was evaluated, so keep the delay positive.
-			result.RequeueAfter = max(workload.PendingTimeoutRemaining(), time.Second)
+			result.RequeueAfter = max(workload.PendingTimeoutRemaining(scheduledStartTime(workload)), time.Second)
 		}
 	case workload.GetTimeout() > 0:
 		timeoutStamp := workload.Status.StartTime.Add(time.Duration(workload.GetTimeout()) * time.Second)
@@ -218,6 +219,22 @@ func (r *WorkloadTTLController) handle(ctx context.Context, workload *v1.Workloa
 		klog.Infof("the workload %s will time out in %d seconds", workload.Name, int(remaining.Seconds()))
 	}
 	return result, err
+}
+
+// scheduledStartTime returns the latest start time among the workload's CronStart jobs, or the zero time
+// when it has none. The scheduler keeps the workload queued until that time.
+func scheduledStartTime(workload *v1.Workload) time.Time {
+	var latest time.Time
+	for _, job := range workload.Spec.CronJobs {
+		if job.Action != v1.CronStart {
+			continue
+		}
+		_, scheduleTime, err := timeutil.CvtTime3339ToCronStandard(job.Schedule)
+		if err == nil && scheduleTime.After(latest) {
+			latest = scheduleTime
+		}
+	}
+	return latest
 }
 
 // deleteWorkload deletes a workload that has exceeded its TTL.

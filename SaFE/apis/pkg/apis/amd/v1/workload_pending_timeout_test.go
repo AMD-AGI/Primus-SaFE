@@ -24,21 +24,25 @@ func TestIsPendingTimeout(t *testing.T) {
 		return w
 	}
 
-	assert.True(t, newWorkload().IsPendingTimeout())
+	assert.True(t, newWorkload().IsPendingTimeout(time.Time{}))
 
 	disabled := newWorkload()
 	disabled.Spec.PendingTimeout = nil
-	assert.False(t, disabled.IsPendingTimeout())
+	assert.False(t, disabled.IsPendingTimeout(time.Time{}))
 
 	fresh := newWorkload()
 	fresh.CreationTimestamp = metav1.Now()
-	assert.False(t, fresh.IsPendingTimeout())
+	assert.False(t, fresh.IsPendingTimeout(time.Time{}))
 
 	started := newWorkload()
 	started.Status.StartTime = &metav1.Time{Time: time.Now()}
-	assert.False(t, started.IsPendingTimeout())
+	assert.False(t, started.IsPendingTimeout(time.Time{}))
+
+	scheduled := newWorkload()
+	assert.False(t, scheduled.IsPendingTimeout(time.Now().Add(time.Hour)))
+	assert.True(t, scheduled.IsPendingTimeout(time.Now().Add(-time.Hour)))
 
 	running := newWorkload()
 	running.Status.Phase = WorkloadRunning
-	assert.False(t, running.IsPendingTimeout())
+	assert.False(t, running.IsPendingTimeout(time.Time{}))
 }

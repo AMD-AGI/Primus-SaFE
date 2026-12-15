@@ -41,6 +41,7 @@ import (
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
+	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
 func ttlScheme(t *testing.T) *runtime.Scheme {
@@ -192,6 +193,21 @@ func TestTTLHandleQueuedWithinPendingTimeoutRequeues(t *testing.T) {
 	res, err := r.handle(context.Background(), w)
 	assert.NilError(t, err)
 	assert.Assert(t, res.RequeueAfter > 0)
+	assert.Equal(t, w.Status.Phase, v1.WorkloadPhase(""))
+}
+
+func TestTTLHandlePendingTimeoutWaitsForScheduledStart(t *testing.T) {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{
+		Name: "w", CreationTimestamp: metav1.Time{Time: time.Now().Add(-10 * time.Minute)}}}
+	w.Spec.PendingTimeout = intPtr(600)
+	w.Spec.CronJobs = []v1.CronJob{{
+		Schedule: time.Now().UTC().Add(2 * time.Hour).Format(timeutil.TimeRFC3339Milli), Action: v1.CronStart}}
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).Build()
+	r := newWorkloadTTLController(cl, nil)
+
+	res, err := r.handle(context.Background(), w)
+	assert.NilError(t, err)
+	assert.Assert(t, res.RequeueAfter > time.Hour)
 	assert.Equal(t, w.Status.Phase, v1.WorkloadPhase(""))
 }
 
