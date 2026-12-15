@@ -67,6 +67,7 @@ NodeFlavor defines a node's hardware configuration, such as CPU, GPU, memory, st
 Note:
 - If the system disk (`rootDisk`, or `dataDisk` when `systemDisk` is "data") is provided and `extendedResources["ephemeral-storage"]` is absent, the server auto-fills `ephemeral-storage = quantity * count` of that disk.
 - When `systemDisk` is "data", a node of this flavor gets `<dataDisk.mountPath>/containerd` and `<dataDisk.mountPath>/kubelet` bind-mounted on `/var/lib/containerd` and `/var/lib/kubelet` when its cluster is created or when it is managed into a cluster. The data disk must already be mounted at `dataDisk.mountPath` on the node, and the two directories under it must be absent or empty. Nodes that are already managed keep their current directories.
+- When `systemDisk` is "root", the bind mounts that SaFE created for an earlier "data" selection are removed when the node is managed into a cluster again. Bind mounts that SaFE did not create are kept, and so is the data under `dataDisk.mountPath`.
 
 **Response**: `{ "flavorId": "gpu-large" }`
 
