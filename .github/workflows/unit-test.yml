@@ -25,9 +25,9 @@ jobs:
           - common
           - dataplane/container-event-exporter
           - dataplane/dataplane-api
+          - dataplane/dataplane-collector
           - dataplane/device-exporter
           - dataplane/telemetry-gateway
-          - dataplane/training-collector
           - dataplane/vk-log-puller
           - job-manager
           - node-agent
@@ -63,7 +63,7 @@ jobs:
             postgres: true
           - module: dataplane/telemetry-gateway
             postgres: true
-          - module: dataplane/training-collector
+          - module: dataplane/dataplane-collector
             postgres: true
     # A service with an empty image is skipped, so only modules with postgres get one.
     services:

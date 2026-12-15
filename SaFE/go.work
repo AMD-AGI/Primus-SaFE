@@ -6,9 +6,9 @@ use (
 	./common
 	./dataplane/container-event-exporter
 	./dataplane/dataplane-api
+	./dataplane/dataplane-collector
 	./dataplane/device-exporter
 	./dataplane/telemetry-gateway
-	./dataplane/training-collector
 	./dataplane/vk-log-puller
 	./job-manager
 	./node-agent

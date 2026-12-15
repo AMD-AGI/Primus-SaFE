@@ -1,0 +1,87 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+replicaCount: 1
+
+global:
+  # Replaces image.registry, e.g. for a pull-through cache.
+  imageRegistry: ""
+
+image:
+  registry: docker.io
+  repository: primussafe/dataplane-collector
+  pullPolicy: IfNotPresent
+  # CI pushes latest and a YYYYmmddHHMM tag; pin the timestamp in a deployment.
+  tag: latest
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+podAnnotations: {}
+podSecurityContext: {}
+securityContext: {}
+
+# telemetry-gateway's logs.forwardUrl points at http://<service>:<port>/api/v1/logs/training, and the
+# wandb-exporter library in a training container at /api/v1/wandb/logs.
+service:
+  port: 8085
+
+config:
+  # Training log lines telemetry-gateway forwards, matched against training_log_pattern, which the
+  # registry reloads every reloadInterval when a pattern changed.
+  logParser:
+    enabled: true
+    reloadInterval: 1m
+  wandb:
+    enabled: true
+  # The serving metrics of inference workloads, scraped every scrapeInterval from their running pods; the
+  # target list is reloaded every syncInterval. A workload is a target when the object SaFE dispatches (or a
+  # pod without owner) carries the annotation primus-safe.inference.framework (vllm, sglang, tgi, triton,
+  # trtllm or infera), with primus-safe.inference.port when it is not the framework's default. intentTargets
+  # also takes the inference workloads Robust's intent analysis records in workload_intent, as long as it
+  # does; turn it off when nothing writes that table. The metrics are stored in training_performance and
+  # served on /metrics as inference_* series.
+  inference:
+    enabled: true
+    scrapeInterval: 30s
+    scrapeTimeout: 10s
+    syncInterval: 30s
+    intentTargets: true
+  # The largest ingest request body.
+  maxBodyBytes: 8388608
+
+# The robust database on the dataplane Postgres: the PGO cluster dataplane-db in primus-safe-dataplane.
+database:
+  host: "dataplane-db-primary.primus-safe-dataplane.svc"
+  port: 5432
+  user: "robust"
+  dbname: "robust"
+  sslmode: "require"
+  # Read from the release namespace. The default is PGO's Secret in primus-safe-dataplane, so install
+  # there, as the dataplane suite does, or point this at a copy in the release namespace.
+  existingSecret: "dataplane-db-pguser-robust"
+  password: ""
+
+# vmagent scrapes the inference_* series on /metrics. honorLabels keeps their workload labels
+# (namespace among them) over the collector pod's own.
+vmServiceScrape:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+
+resources:
+  requests:
+    cpu: "100m"
+    memory: "128Mi"
+  limits:
+    cpu: "500m"
+    memory: "256Mi"
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
