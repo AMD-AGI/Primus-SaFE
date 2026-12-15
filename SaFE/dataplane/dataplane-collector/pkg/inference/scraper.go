@@ -8,11 +8,13 @@
 package inference
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -51,15 +53,41 @@ var DefaultPorts = map[Framework]int{
 	FrameworkInfera: 30000,
 }
 
-// Target represents an inference service to scrape.
+// Target represents an inference service to scrape. Serial tells the replicas of a workload apart in
+// its training_performance rows, 1 to n by instance; 0 is taken as 1.
 type Target struct {
 	WorkloadUID string
 	InstanceID  string
+	Serial      int
 	Framework   Framework
 	MetricsURL  string
 	MetricNames map[string]string
 	Discovery   []DiscoveryCollection
 	Labels      map[string]string
+}
+
+// The largest answers read from a target: any workload owner makes a pod a target with
+// FrameworkAnnotation, and the pod decides what it answers, so the collector, which runs every
+// workload's scrape and the ingest, reads no more than these.
+const (
+	maxScrapeBytes    = 8 << 20
+	maxDiscoveryBytes = 1 << 20
+)
+
+// scrapeConcurrency bounds the targets scraped at once, so a few that do not answer do not hold the
+// others past the interval.
+const scrapeConcurrency = 8
+
+// readLimited reads r whole when it holds at most limit bytes, and fails otherwise.
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("the answer is larger than %d bytes", limit)
+	}
+	return body, nil
 }
 
 // MetricMapping defines how to transform a source metric to a unified name.
@@ -228,6 +256,7 @@ func (s *Scraper) SyncTargetsFromDB(ctx context.Context) {
 			next[targetKey(target)] = target
 		}
 	}
+	assignSerials(next)
 	s.mu.Lock()
 	s.targets = next
 	s.mu.Unlock()
@@ -308,6 +337,22 @@ func (s *Scraper) intentTargets(ctx context.Context) ([]targetRow, error) {
 	return out, rows.Err()
 }
 
+// assignSerials numbers the targets of each workload 1 to n by instance, so its replicas, which are
+// scraped in the same second, keep a row each instead of replacing one another's.
+func assignSerials(targets map[string]*Target) {
+	byWorkload := map[string][]*Target{}
+	for _, t := range targets {
+		byWorkload[t.WorkloadUID] = append(byWorkload[t.WorkloadUID], t)
+	}
+	for _, ts := range byWorkload {
+		sort.Slice(ts, func(i, j int) bool { return ts[i].InstanceID < ts[j].InstanceID })
+		for i, t := range ts {
+			t.Serial = i + 1
+		}
+	}
+}
+
+// scrapeAll scrapes the targets, scrapeConcurrency at a time, until ctx ends.
 func (s *Scraper) scrapeAll(ctx context.Context) {
 	s.mu.RLock()
 	targets := make([]*Target, 0, len(s.targets))
@@ -316,14 +361,22 @@ func (s *Scraper) scrapeAll(ctx context.Context) {
 	}
 	s.mu.RUnlock()
 
+	slots := make(chan struct{}, scrapeConcurrency)
+	var wg sync.WaitGroup
 	for _, t := range targets {
 		select {
 		case <-ctx.Done():
-			return
-		default:
-			s.scrapeTarget(ctx, t)
+		case slots <- struct{}{}:
+			wg.Add(1)
+			go func(t *Target) {
+				defer func() { <-slots; wg.Done() }()
+				s.scrapeTarget(ctx, t)
+			}(t)
+			continue
 		}
+		break
 	}
+	wg.Wait()
 }
 
 func (s *Scraper) scrapeTarget(ctx context.Context, t *Target) {
@@ -341,13 +394,8 @@ func (s *Scraper) scrapeTarget(ctx context.Context, t *Target) {
 			klog.V(2).Infof("Inference: scrape failed for %s (%s): %v", t.WorkloadUID, t.MetricsURL, err)
 		} else {
 			defer resp.Body.Close()
-			families, err := parsePrometheusMetrics(resp.Body)
-			if err != nil {
-				klog.V(2).Infof("Inference: parse failed for %s: %v", t.WorkloadUID, err)
-			} else {
-				for name, value := range transformMetricsWithNames(families, t.Framework, t.MetricNames) {
-					transformed[name] = value
-				}
+			if err := s.readMetrics(resp, t, transformed); err != nil {
+				klog.V(2).Infof("Inference: scrape of %s (%s): %v", t.WorkloadUID, t.MetricsURL, err)
 			}
 		}
 	}
@@ -357,12 +405,20 @@ func (s *Scraper) scrapeTarget(ctx context.Context, t *Target) {
 		return
 	}
 
+	serial := max(t.Serial, 1)
+	stored := make(map[string]any, len(transformed)+1)
+	for name, value := range transformed {
+		stored[name] = value
+	}
+	if instance := t.Labels["instance_name"]; instance != "" {
+		stored["instance"] = instance
+	}
 	rec := &performance.Record{
 		WorkloadID:  t.WorkloadUID,
 		DataSource:  "inference",
 		Iteration:   int(time.Now().Unix()),
-		Serial:      1,
-		Performance: transformed,
+		Serial:      serial,
+		Performance: stored,
 	}
 	if err := s.perfDB.Upsert(ctx, rec); err != nil {
 		klog.V(1).Infof("Inference: upsert failed for %s: %v", t.WorkloadUID, err)
@@ -370,6 +426,30 @@ func (s *Scraper) scrapeTarget(ctx context.Context, t *Target) {
 		exportMetrics(t, transformed)
 		klog.V(2).Infof("Inference: stored %d metrics for workload=%s", len(transformed), t.WorkloadUID)
 	}
+}
+
+// readMetrics puts the unified metrics of a target's answer into transformed: an answer of status
+// 2xx, of at most maxScrapeBytes; a value that is not finite (NaN, ±Inf), which JSON cannot hold,
+// is left out alone.
+func (s *Scraper) readMetrics(resp *http.Response, t *Target, transformed map[string]any) error {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	body, err := readLimited(resp.Body, maxScrapeBytes)
+	if err != nil {
+		return err
+	}
+	families, err := parsePrometheusMetrics(bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("parse: %w", err)
+	}
+	for name, value := range transformMetricsWithNames(families, t.Framework, t.MetricNames) {
+		if f, ok := value.(float64); ok && (math.IsNaN(f) || math.IsInf(f, 0)) {
+			continue
+		}
+		transformed[name] = value
+	}
+	return nil
 }
 
 func (s *Scraper) applyDiscovery(ctx context.Context, t *Target, transformed map[string]any) {
@@ -430,7 +510,7 @@ func (s *Scraper) fetchDiscovery(ctx context.Context, t *Target, discovery Disco
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
-	return io.ReadAll(resp.Body)
+	return readLimited(resp.Body, maxDiscoveryBytes)
 }
 
 func discoveryHost(t *Target, discovery DiscoveryCollection) string {

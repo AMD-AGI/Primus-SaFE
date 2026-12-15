@@ -100,7 +100,11 @@ func TestRoutesServeTheEnabledCollection(t *testing.T) {
 		{http.MethodGet, "/healthz", "", http.StatusOK},
 		{http.MethodGet, "/readyz", "", http.StatusOK},
 		{http.MethodGet, "/api/v1/logs/training", "", http.StatusMethodNotAllowed},
-		{http.MethodPost, "/api/v1/logs/training", `{"logs":[{"message":"` + strings.Repeat("x", 2<<10) + `"}]}`, http.StatusBadRequest},
+		// A body over max_body_bytes is answered 413, on each ingest route.
+		{http.MethodPost, "/api/v1/logs/training", `{"logs":[{"message":"` + strings.Repeat("x", 2<<10) + `"}]}`, http.StatusRequestEntityTooLarge},
+		{http.MethodPost, "/api/v1/wandb/logs", `{"workload_uid":"w1","logs":[{"step":1,"data":{"x":"` + strings.Repeat("x", 2<<10) + `"}}]}`, http.StatusRequestEntityTooLarge},
+		{http.MethodPost, "/api/v1/wandb/metrics", `{"workload_uid":"w1","metrics":["` + strings.Repeat("x", 2<<10) + `"]}`, http.StatusRequestEntityTooLarge},
+		{http.MethodPost, "/api/v1/logs/training", `{"logs":`, http.StatusBadRequest},
 	} {
 		if rec := serve(h, tc.method, tc.path, tc.body); rec.Code != tc.status {
 			t.Errorf("%s %s: status %d, want %d (%s)", tc.method, tc.path, rec.Code, tc.status, rec.Body.String())

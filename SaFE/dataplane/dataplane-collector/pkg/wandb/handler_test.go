@@ -104,6 +104,11 @@ func TestHandlersRefuseABadBodyAndCountFailedWrites(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("unreadable body: status %d", rec.Code)
 		}
+		rec = httptest.NewRecorder()
+		http.MaxBytesHandler(fn, 8).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"workload_uid":"w"}`)))
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("a body over the limit: status %d", rec.Code)
+		}
 	}
 	_ = sqlDB.Close()
 	if rec := post(h.HandleLogs, `{"workload_uid":"w","logs":[{"step":1,"data":{"loss":1}}]}`); rec.Body.String() != `{"received":1,"stored":0}` {

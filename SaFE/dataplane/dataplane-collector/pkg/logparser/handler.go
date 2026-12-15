@@ -8,6 +8,7 @@ package logparser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -56,7 +57,7 @@ func NewHandler(registry *Registry, perfDB *performance.DB) *Handler {
 func (h *Handler) HandleLogs(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), bodyErrorStatus(err))
 		return
 	}
 
@@ -133,7 +134,7 @@ func (h *Handler) processLog(ctx context.Context, entry *LogRequest) bool {
 		if err := h.perfDB.Upsert(ctx, rec); err != nil {
 			klog.V(1).Infof("LogParser: failed to upsert performance: %v", err)
 		} else {
-			go h.perfDB.IncrementPatternHit(ctx, m.PatternID)
+			h.countHit(ctx, m.PatternID)
 		}
 
 		klog.V(2).Infof("LogParser: matched performance for workload=%s iter=%d groups=%v",
@@ -165,8 +166,21 @@ var eventTypes = map[string]string{
 	"load":           performance.EventTypeCheckpointLoad,
 }
 
+// hitTimeout bounds a pattern's hit count update, which runs after the request is answered.
+const hitTimeout = 5 * time.Second
+
+// countHit increments the pattern's hit count in the background. The update outlives ctx, the
+// request's, which ends once the handler returns, and has its own short timeout.
+func (h *Handler) countHit(ctx context.Context, patternID int64) {
+	hitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hitTimeout)
+	go func() {
+		defer cancel()
+		h.perfDB.IncrementPatternHit(hitCtx, patternID)
+	}()
+}
+
 func (h *Handler) recordEvent(ctx context.Context, entry *LogRequest, msg, subtype string, m *MatchResult) {
-	go h.perfDB.IncrementPatternHit(ctx, m.PatternID)
+	h.countHit(ctx, m.PatternID)
 
 	// An operator can add a pattern with a subtype of their own; recording it
 	// verbatim is more useful than dropping the event for not being one of the
@@ -275,4 +289,14 @@ func floatToTime(ts float64) time.Time {
 	sec := int64(ts)
 	nsec := int64((ts - float64(sec)) * 1e9)
 	return time.Unix(sec, nsec)
+}
+
+// bodyErrorStatus is the status of a failed read of a request body: 413 for one over the server's
+// max_body_bytes, 400 otherwise.
+func bodyErrorStatus(err error) int {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return http.StatusRequestEntityTooLarge
+	}
+	return http.StatusBadRequest
 }

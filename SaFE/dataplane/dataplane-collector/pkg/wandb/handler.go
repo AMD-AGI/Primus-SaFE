@@ -10,6 +10,7 @@ package wandb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -75,7 +76,7 @@ func NewHandler(perfDB *performance.DB) *Handler {
 func (h *Handler) HandleLogs(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), bodyErrorStatus(err))
 		return
 	}
 	var req LogsRequest
@@ -113,7 +114,7 @@ func (h *Handler) HandleLogs(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) HandleMetrics(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), bodyErrorStatus(err))
 		return
 	}
 	var req MetricsRequest
@@ -179,4 +180,14 @@ func (h *Handler) storeLogs(ctx context.Context, workloadUID, runID string, log 
 	}
 
 	return h.perfDB.Upsert(ctx, rec)
+}
+
+// bodyErrorStatus is the status of a failed read of a request body: 413 for one over the server's
+// max_body_bytes, 400 otherwise.
+func bodyErrorStatus(err error) int {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return http.StatusRequestEntityTooLarge
+	}
+	return http.StatusBadRequest
 }

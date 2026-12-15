@@ -26,7 +26,10 @@ podSecurityContext: {}
 securityContext: {}
 
 # telemetry-gateway's logs.forwardUrl points at http://<service>:<port>/api/v1/logs/training, and the
-# wandb-exporter library in a training container at /api/v1/wandb/logs.
+# wandb-exporter library in a training container at /api/v1/wandb/logs. The ingest routes take the
+# workload uid from the body without authenticating the sender, as training-analyzer's did: any pod that
+# reaches the Service can write training points and events for any workload uid. Limit who reaches it
+# with a NetworkPolicy where the senders are known.
 service:
   port: 8085
 
@@ -43,15 +46,16 @@ config:
   # pod without owner) carries the annotation primus-safe.inference.framework (vllm, sglang, tgi, triton,
   # trtllm or infera), with primus-safe.inference.port when it is not the framework's default. intentTargets
   # also takes the inference workloads Robust's intent analysis records in workload_intent, as long as it
-  # does; turn it off when nothing writes that table. The metrics are stored in training_performance and
-  # served on /metrics as inference_* series.
+  # does; turn it off when nothing writes that table. The metrics are stored in training_performance, one
+  # row per replica and second (serial 1 to n by pod), and served on /metrics as inference_* series. At most
+  # 8 targets are scraped at once, and an answer over 8 MiB, or not 2xx, is not stored.
   inference:
     enabled: true
     scrapeInterval: 30s
     scrapeTimeout: 10s
     syncInterval: 30s
     intentTargets: true
-  # The largest ingest request body.
+  # The largest ingest request body; a larger one is answered 413.
   maxBodyBytes: 8388608
 
 # The robust database on the dataplane Postgres: the PGO cluster dataplane-db in primus-safe-dataplane.

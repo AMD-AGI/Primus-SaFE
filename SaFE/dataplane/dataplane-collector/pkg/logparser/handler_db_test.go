@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,6 +80,52 @@ func TestHandleLogsStoresPerformanceAndEvents(t *testing.T) {
 	h.HandleStats(stats, httptest.NewRequest(http.MethodGet, "/api/v1/logs/stats", nil))
 	if !strings.Contains(stats.Body.String(), "received_total: 5\nmatched_total: 2") {
 		t.Errorf("stats %q", stats.Body.String())
+	}
+}
+
+// Lines posted over HTTP count their patterns' hits, after the request has been answered and its
+// context has ended; a body over the server's limit is answered 413.
+func TestHandleLogsOverHTTPCountsHitsAndRefusesALargeBody(t *testing.T) {
+	h, _, sqlDB := seededHandler(t)
+	srv := httptest.NewServer(http.MaxBytesHandler(http.HandlerFunc(h.HandleLogs), 4096))
+	defer srv.Close()
+	line := func(i int) string {
+		body, _ := json.Marshal(BatchLogRequest{Logs: []LogRequest{{WorkloadUID: "w1", Message: fmt.Sprintf(
+			" iteration %8d/    1000 | consumed samples:          160 | elapsed time per iteration (ms): 3162.6 | lm loss: 1.0E+01 |", i)}}})
+		return string(body)
+	}
+	for i := 1; i <= 3; i++ {
+		resp, err := http.Post(srv.URL, "application/json", strings.NewReader(line(i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var hits int
+		if err := sqlDB.QueryRow(`SELECT COALESCE(SUM(hit_count), 0) FROM training_log_pattern`).Scan(&hits); err != nil {
+			t.Fatal(err)
+		}
+		if hits == 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("hit_count total %d, want 3", hits)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	resp, err := http.Post(srv.URL, "application/json", strings.NewReader(`{"logs":[`+strings.Repeat(" ", 8192)+`]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("a body over the limit: status %d", resp.StatusCode)
 	}
 }
 
