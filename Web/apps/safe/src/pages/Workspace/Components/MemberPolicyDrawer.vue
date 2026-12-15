@@ -158,14 +158,6 @@
         show-icon
         title="Someone else changed this member's policy. Loading the latest values; review them and save again."
       />
-      <el-alert
-        v-if="!quotaFromPolicies"
-        class="mt-3"
-        type="info"
-        :closable="false"
-        show-icon
-        title="Resource and runtime limits are still read from Qos until the migration finishes. Saved values take effect once limits are read from policies."
-      />
     </template>
 
     <template #footer>
@@ -198,7 +190,6 @@ const props = defineProps<{
   member: MemberPolicy | null
   resourceVersion?: string
   defaultTier?: string
-  quotaFromPolicies: boolean
   tiers: TierOption[]
   isAdmin: boolean
 }>()
@@ -240,7 +231,6 @@ const hasPersonal = computed(() => {
 const sourceOf = (d: ResourceDim) => {
   const m = props.member
   if (!m) return ''
-  if (m.maxResources.source === 'qos') return 'from Qos'
   const policy = m.maxResources[`${d}Policy` as const]
   if (!policy) return ''
   return m.personal?.maxResources?.[d] ? `personal (${policy})` : policy

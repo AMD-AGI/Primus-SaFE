@@ -1,18 +1,5 @@
 <template>
   <div v-loading="loading" :element-loading-text="$loadingText">
-    <el-alert
-      v-if="state"
-      class="mb-3"
-      :type="state.quotaFromPolicies ? 'success' : 'info'"
-      :closable="false"
-      show-icon
-      :title="
-        state.quotaFromPolicies
-          ? 'All limits come from policies. The Qos is kept but no longer read.'
-          : 'Resource and runtime limits are still read from Qos until the migration finishes. Changes are saved to policies and take effect once limits are read from policies.'
-      "
-    />
-
     <h4 class="section-title">Workspace</h4>
     <div class="flex items-center gap-3 mb-1">
       <span class="text-[13px] text-gray-500 w-[120px]">Default tier</span>
@@ -166,7 +153,6 @@
       :member="drawerMember"
       :resource-version="drawerVersion"
       :default-tier="state?.defaultTier"
-      :quota-from-policies="!!state?.quotaFromPolicies"
       :tiers="tiers"
       :is-admin="isAdmin"
       @saved="reload"
@@ -290,7 +276,6 @@ const pageRows = computed(() =>
 
 // Names where a member's ceiling of a dimension comes from.
 const sourcePolicy = (m: MemberPolicy, d: ResourceDim) => {
-  if (m.maxResources.source === 'qos') return 'from Qos'
   const key = `${d}Policy` as const
   return m.maxResources[key] || 'no ceiling'
 }

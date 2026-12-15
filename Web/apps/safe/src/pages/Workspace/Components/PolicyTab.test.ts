@@ -51,7 +51,6 @@ const resp = (items: MemberPolicy[], resourceVersion = '1'): MemberPoliciesResp 
   cluster: 'c1',
   resourceVersion,
   teams: [],
-  quotaFromPolicies: true,
   items,
 })
 const tier = (name: string, cluster?: string): PolicyItem => ({
