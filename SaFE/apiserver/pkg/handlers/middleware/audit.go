@@ -319,8 +319,8 @@ func auditReadHandler(resourceType string) gin.HandlerFunc {
 	}
 }
 
-// maxAuditPathSize is the size of audit_log.request_path; a longer value would fail the batch it is
-// written in.
+// maxAuditPathSize is the size of audit_log.request_path; a longer value would fail its insert, and
+// the record would be lost.
 const maxAuditPathSize = 512
 
 // requestPathWithQuery is the path and the query string of a read, cut to maxAuditPathSize
