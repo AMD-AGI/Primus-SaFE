@@ -404,6 +404,23 @@ type RetentionItem struct {
 	Earliest         *time.Time `json:"earliest,omitempty"`
 	Status           string     `json:"status"`
 	Error            string     `json:"error,omitempty"`
+	// Nodes is, for process_logs, the nodes that wrote process records within the retention; nil when they could not
+	// be read.
+	Nodes *ProcessNodes `json:"nodes,omitempty"`
+}
+
+// ProcessNodes are the nodes that wrote process records: when each last did, and what it dropped at the export's
+// per-minute cap over Window. A node missing from Items wrote nothing within the retention.
+type ProcessNodes struct {
+	Window string            `json:"window"`
+	Items  []ProcessNodeItem `json:"items"`
+}
+
+type ProcessNodeItem struct {
+	Node          string     `json:"node"`
+	LastRecordAt  time.Time  `json:"last_record_at"`
+	Dropped       int64      `json:"dropped"`
+	LastDroppedAt *time.Time `json:"last_dropped_at,omitempty"`
 }
 
 // Retention is the answer of GET /retention.

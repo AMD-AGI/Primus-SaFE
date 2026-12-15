@@ -17,8 +17,47 @@ vmServiceScrape:
   interval: 30s
   scrapeTimeout: 10s
 
+global:
+  # Replaces processEnricher.image.registry, e.g. for a pull-through cache.
+  imageRegistry: ""
+
+# Adds to each signal record the process, container, pod and workload of its target, which Tetragon gives only as a
+# task id, and writes the records to process-events.log beside the export file. fluent-bit ships that file
+# (inputs.processEvents.path of the fluent-bit chart); with the enricher off, point fluent-bit back at the export
+# file itself.
+processEnricher:
+  enabled: true
+  image:
+    registry: docker.io
+    repository: primussafe/process-enricher
+    # CI pushes latest and a YYYYmmddHHMM tag; pin the timestamp in a deployment.
+    tag: latest
+    pullPolicy: IfNotPresent
+  imagePullSecrets: []
+  # How long a signal record whose target is already gone waits for the target's exit record.
+  wait: 1s
+  # The output is rotated at this size, keeping two backups.
+  outputMaxBytes: 104857600
+  containerdSocket: /run/containerd/containerd.sock
+  metricsPort: 9103
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  vmPodScrape:
+    enabled: true
+    interval: 30s
+    scrapeTimeout: 10s
+
 tetragon:
   nodeSelector: {}
+  # The upstream default, written here because process-enricher runs on the same nodes.
+  tolerations:
+    - operator: Exists
+  exportDirectory: /var/log/tetragon
 
   extraVolumes:
     - name: tracing-policies

@@ -1,0 +1,126 @@
+{{- if .Values.processEnricher.enabled }}
+{{- /*
+process-enricher, on the nodes Tetragon runs on: it follows Tetragon's export file and writes the records, with
+the targets of the signal records added, to process-events.log in the same directory, which fluent-bit ships. It
+reads the node's /proc for the targets and asks the container runtime for a container no record named.
+*/}}
+{{- $dir := .Values.tetragon.exportDirectory | default "/var/log/tetragon" }}
+{{- $input := .Values.tetragon.tetragon.exportFilename | default "tetragon.log" }}
+{{- $e := .Values.processEnricher }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ .Release.Name }}-process-enricher
+  labels:
+    app.kubernetes.io/name: process-enricher
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 10%
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: process-enricher
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: process-enricher
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      {{- with $e.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      {{- with .Values.tetragon.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tetragon.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: process-enricher
+          image: "{{ .Values.global.imageRegistry | default $e.image.registry }}/{{ $e.image.repository }}:{{ $e.image.tag }}"
+          imagePullPolicy: {{ $e.image.pullPolicy }}
+          args:
+            - --input={{ $dir }}/{{ $input }}
+            - --output={{ $dir }}/process-events.log
+            - --position={{ $dir }}/process-enricher.pos
+            - --proc-root=/host/proc
+            - --cri-endpoint=unix:///run/containerd/containerd.sock
+            - --wait={{ $e.wait }}
+            - --output-max-bytes={{ $e.outputMaxBytes | int64 }}
+            - --metrics-address=:{{ $e.metricsPort }}
+          ports:
+            - name: metrics
+              containerPort: {{ $e.metricsPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          securityContext:
+            # Root for the runtime's socket and every process's /proc entries, both readable by their owner, root;
+            # no capability is needed beyond that.
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $e.resources | nindent 12 }}
+          volumeMounts:
+            - name: export
+              mountPath: {{ $dir }}
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: containerd-sock
+              mountPath: /run/containerd/containerd.sock
+      volumes:
+        - name: export
+          hostPath:
+            path: {{ $dir }}
+            type: DirectoryOrCreate
+        - name: proc
+          hostPath:
+            path: /proc
+            type: Directory
+        - name: containerd-sock
+          hostPath:
+            path: {{ $e.containerdSocket }}
+            type: Socket
+{{- if $e.vmPodScrape.enabled }}
+---
+# node names the node, as on the other node-level exporters' series.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: {{ .Release.Name }}-process-enricher
+  labels:
+    app.kubernetes.io/name: process-enricher
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: process-enricher
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ $e.vmPodScrape.interval }}
+      scrapeTimeout: {{ $e.vmPodScrape.scrapeTimeout }}
+      relabelConfigs:
+        - action: replace
+          sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+{{- end }}
+{{- end }}
