@@ -7,6 +7,7 @@
 package v1
 
 import (
+	amdv1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	corev1 "k8s.io/api/core/v1"
 	resource "k8s.io/apimachinery/pkg/api/resource"
 )
@@ -26,6 +27,9 @@ type NodeFlavorSpecApplyConfiguration struct {
 	RootDisk *DiskFlavorApplyConfiguration `json:"rootDisk,omitempty"`
 	// data disk configuration, optional, Usually this refers to the disk size mounted on the node, e.g. an NVMe disk.
 	DataDisk *DiskFlavorApplyConfiguration `json:"dataDisk,omitempty"`
+	// Disk that holds the containerd and kubelet directories of the node: "root" or "data".
+	// Empty means "root". "data" requires dataDisk.mountPath.
+	SystemDisk *amdv1.SystemDiskSource `json:"systemDisk,omitempty"`
 	// Extra resources map: key:string -> value:resource.Quantity
 	ExtendResources *corev1.ResourceList `json:"extendedResources,omitempty"`
 }
@@ -73,6 +77,14 @@ func (b *NodeFlavorSpecApplyConfiguration) WithRootDisk(value *DiskFlavorApplyCo
 // If called multiple times, the DataDisk field is set to the value of the last call.
 func (b *NodeFlavorSpecApplyConfiguration) WithDataDisk(value *DiskFlavorApplyConfiguration) *NodeFlavorSpecApplyConfiguration {
 	b.DataDisk = value
+	return b
+}
+
+// WithSystemDisk sets the SystemDisk field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the SystemDisk field is set to the value of the last call.
+func (b *NodeFlavorSpecApplyConfiguration) WithSystemDisk(value amdv1.SystemDiskSource) *NodeFlavorSpecApplyConfiguration {
+	b.SystemDisk = &value
 	return b
 }
 

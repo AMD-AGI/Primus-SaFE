@@ -61,6 +61,14 @@
           <span>× {{ detailData.dataDisk?.count ?? '-' }}</span>
         </el-space>
       </el-descriptions-item>
+      <el-descriptions-item label="DataDisk Mount Path">
+        <code class="code">{{ detailData.dataDisk?.mountPath || '-' }}</code>
+      </el-descriptions-item>
+
+      <!-- System Disk -->
+      <el-descriptions-item label="System Disk">
+        {{ detailData.systemDisk === 'data' ? 'Data Disk' : 'Root Disk' }}
+      </el-descriptions-item>
 
       <!-- Extended Resources -->
       <el-descriptions-item label="ephemeral-storage">

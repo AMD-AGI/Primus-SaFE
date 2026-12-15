@@ -60,10 +60,13 @@ NodeFlavor defines a node's hardware configuration, such as CPU, GPU, memory, st
 | dataDisk.type | string | No | Data disk type, e.g. "nvme" |
 | dataDisk.quantity | string | Conditionally | Data disk size (resource.Quantity) when dataDisk is set |
 | dataDisk.count | int | Conditionally | Number of data disks when dataDisk is set |
+| dataDisk.mountPath | string | Conditionally | Path where the data disk is mounted on the node, e.g. "/nvme". Required when systemDisk is "data" |
+| systemDisk | string | No | Disk that holds the containerd and kubelet directories of the node: "root" (default) or "data" |
 | extendedResources | object | No | Extra resources map: key:string → value:resource.Quantity (e.g. "ephemeral-storage": "838Gi", "rdma/hca": "1k") |
 
 Note:
-- If `rootDisk` is provided and `extendedResources["ephemeral-storage"]` is absent, the server auto-fills `ephemeral-storage = rootDisk.quantity * rootDisk.count`.
+- If the system disk (`rootDisk`, or `dataDisk` when `systemDisk` is "data") is provided and `extendedResources["ephemeral-storage"]` is absent, the server auto-fills `ephemeral-storage = quantity * count` of that disk.
+- When `systemDisk` is "data", a node of this flavor gets `<dataDisk.mountPath>/containerd` and `<dataDisk.mountPath>/kubelet` bind-mounted on `/var/lib/containerd` and `/var/lib/kubelet` when its cluster is created or when it is managed into a cluster. The data disk must already be mounted at `dataDisk.mountPath` on the node, and the two directories under it must be absent or empty. Nodes that are already managed keep their current directories.
 
 **Response**: `{ "flavorId": "gpu-large" }`
 
