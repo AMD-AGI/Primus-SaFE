@@ -1,0 +1,224 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package resources
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/scheme"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+)
+
+const poolTestNamespace = "crusoe-oai"
+
+// poolTestObject builds a GPUPool of the namespace. A negative held leaves status.actualRunning out.
+func poolTestObject(name, namespace, capUnit string, held, limit int64) *unstructured.Unstructured {
+	spec := map[string]interface{}{
+		"namespace": namespace,
+		"qos":       map[string]interface{}{"maxRunning": limit},
+	}
+	if capUnit != "" {
+		spec["capUnit"] = capUnit
+	}
+	status := map[string]interface{}{"phase": "Ready"}
+	if held >= 0 {
+		status["actualRunning"] = held
+	}
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "autopilot.amd.com/v1alpha1",
+		"kind":       "GPUPool",
+		"metadata":   map[string]interface{}{"name": name},
+		"spec":       spec,
+		"status":     status,
+	}}
+}
+
+// poolTestBudget is the budget of machines of 8 GPUs and 96 CPUs each.
+func poolTestBudget(machines int64) corev1.ResourceList {
+	return corev1.ResourceList{
+		corev1.ResourceCPU: *resource.NewQuantity(96*machines, resource.DecimalSI),
+		common.AmdGpu:      *resource.NewQuantity(8*machines, resource.DecimalSI),
+	}
+}
+
+// poolTestQuota builds a resource list of GPUs and CPUs.
+func poolTestQuota(gpu, cpu int64) corev1.ResourceList {
+	return corev1.ResourceList{
+		corev1.ResourceCPU: *resource.NewQuantity(cpu, resource.DecimalSI),
+		common.AmdGpu:      *resource.NewQuantity(gpu, resource.DecimalSI),
+	}
+}
+
+// TestReadPoolOccupancy checks which pools of a namespace are summed and when the occupancy is not stated.
+func TestReadPoolOccupancy(t *testing.T) {
+	tests := []struct {
+		name  string
+		pools []runtime.Object
+		ok    bool
+		want  poolOccupancy
+	}{
+		{name: "a hosts pool", pools: []runtime.Object{poolTestObject("a", poolTestNamespace, "hosts", 2, 3)},
+			ok: true, want: poolOccupancy{held: 2, limit: 3}},
+		{name: "a resources pool that holds nothing",
+			pools: []runtime.Object{poolTestObject("a", poolTestNamespace, "resources", 0, 3)},
+			ok:    true, want: poolOccupancy{limit: 3}},
+		{name: "the pools of the namespace are summed", pools: []runtime.Object{
+			poolTestObject("a", poolTestNamespace, "hosts", 2, 3),
+			poolTestObject("b", poolTestNamespace, "resources", 1, 2),
+			poolTestObject("c", "another", "hosts", 5, 5),
+		}, ok: true, want: poolOccupancy{held: 3, limit: 5}},
+		{name: "no pool of the namespace", pools: []runtime.Object{poolTestObject("c", "another", "hosts", 5, 5)}},
+		{name: "a pool that counts jobs", pools: []runtime.Object{poolTestObject("a", poolTestNamespace, "jobs", 2, 3)}},
+		{name: "a pool of the default unit", pools: []runtime.Object{poolTestObject("a", poolTestNamespace, "", 2, 3)}},
+		{name: "a pool that does not report what it holds",
+			pools: []runtime.Object{poolTestObject("a", poolTestNamespace, "hosts", -1, 3)}},
+		{name: "one of two pools does not report what it holds", pools: []runtime.Object{
+			poolTestObject("a", poolTestNamespace, "hosts", 2, 3),
+			poolTestObject("b", poolTestNamespace, "hosts", -1, 2),
+		}},
+		{name: "a pool without a limit", pools: []runtime.Object{poolTestObject("a", poolTestNamespace, "hosts", 0, 0)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dynamicClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+				map[schema.GroupVersionResource]string{gpuPoolGVR: "GPUPoolList"}, tt.pools...)
+			got, ok := readPoolOccupancy(context.Background(), dynamicClient, poolTestNamespace)
+			assert.Equal(t, tt.ok, ok)
+			if tt.ok {
+				assert.Equal(t, tt.want, got)
+			}
+		})
+	}
+	_, ok := readPoolOccupancy(context.Background(), nil, poolTestNamespace)
+	assert.False(t, ok)
+}
+
+// TestPoolHeldResources checks the share of the budget that the held machines take.
+func TestPoolHeldResources(t *testing.T) {
+	tests := []struct {
+		name      string
+		occupancy poolOccupancy
+		wantGpu   int64
+		wantCpu   int64
+	}{
+		{name: "nothing held", occupancy: poolOccupancy{limit: 3}},
+		{name: "two of three machines", occupancy: poolOccupancy{held: 2, limit: 3}, wantGpu: 16, wantCpu: 192},
+		{name: "every machine", occupancy: poolOccupancy{held: 3, limit: 3}, wantGpu: 24, wantCpu: 288},
+		{name: "more than the limit is the whole budget", occupancy: poolOccupancy{held: 4, limit: 3}, wantGpu: 24, wantCpu: 288},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			held := poolHeldResources(poolTestBudget(3), tt.occupancy)
+			gpu, cpu := held[common.AmdGpu], held[corev1.ResourceCPU]
+			assert.Equal(t, tt.wantGpu, gpu.Value())
+			assert.Equal(t, tt.wantCpu, cpu.Value())
+		})
+	}
+}
+
+// TestBoundByPoolHeld checks that the larger of the two counts is the used quota and the rest is available.
+func TestBoundByPoolHeld(t *testing.T) {
+	budget := poolTestBudget(3)
+	tests := []struct {
+		name         string
+		heldMachines int64
+		used         corev1.ResourceList
+		avail        corev1.ResourceList
+		wantUsedGpu  int64
+		wantAvailGpu int64
+		wantUsedCpu  int64
+		wantAvailCpu int64
+	}{
+		{name: "the pool holds more than the workloads use", heldMachines: 3, used: nil, avail: poolTestQuota(24, 288),
+			wantUsedGpu: 24, wantAvailGpu: 0, wantUsedCpu: 288, wantAvailCpu: 0},
+		{name: "the pool holds whole machines of a small workload", heldMachines: 1,
+			used: poolTestQuota(1, 4), avail: poolTestQuota(23, 284),
+			wantUsedGpu: 8, wantAvailGpu: 16, wantUsedCpu: 96, wantAvailCpu: 192},
+		{name: "the workloads use more than the pool reports", heldMachines: 0,
+			used: poolTestQuota(7, 40), avail: poolTestQuota(17, 248),
+			wantUsedGpu: 7, wantAvailGpu: 17, wantUsedCpu: 40, wantAvailCpu: 248},
+		{name: "each resource takes its own larger count", heldMachines: 1,
+			used: poolTestQuota(4, 120), avail: poolTestQuota(20, 168),
+			wantUsedGpu: 8, wantAvailGpu: 16, wantUsedCpu: 120, wantAvailCpu: 168},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			held := poolHeldResources(budget, poolOccupancy{held: tt.heldMachines, limit: 3})
+			used, avail := boundByPoolHeld(budget, held, tt.used, tt.avail)
+			usedGpu, availGpu := used[common.AmdGpu], avail[common.AmdGpu]
+			usedCpu, availCpu := used[corev1.ResourceCPU], avail[corev1.ResourceCPU]
+			assert.Equal(t, tt.wantUsedGpu, usedGpu.Value())
+			assert.Equal(t, tt.wantAvailGpu, availGpu.Value())
+			assert.Equal(t, tt.wantUsedCpu, usedCpu.Value())
+			assert.Equal(t, tt.wantAvailCpu, availCpu.Value())
+		})
+	}
+}
+
+// TestExternalPoolHeldOnlyForExternalWorkspaces checks that a workspace without a readable pool keeps its quota.
+func TestExternalPoolHeldOnlyForExternalWorkspaces(t *testing.T) {
+	h := Handler{}
+	ws := genMockWorkspace("test-cluster", "vk-mi355x")
+	_, ok := h.externalPoolHeld(context.Background(), ws)
+	assert.False(t, ok)
+	ws.Labels[v1.WorkspaceExternalLabel] = v1.TrueStr
+	_, ok = h.externalPoolHeld(context.Background(), ws)
+	assert.False(t, ok)
+}
+
+// TestWorkspaceQuotaCountsDispatchedWorkloads checks that a dispatched workload that is not running yet counts
+// its whole request in an external workspace, and nothing in any other workspace.
+func TestWorkspaceQuotaCountsDispatchedWorkloads(t *testing.T) {
+	const clusterId, flavor = "test-cluster", "vk-mi355x"
+	tests := []struct {
+		name         string
+		external     bool
+		dispatched   bool
+		wantUsedGpu  int64
+		wantAvailGpu int64
+	}{
+		{name: "external and dispatched", external: true, dispatched: true, wantUsedGpu: 8, wantAvailGpu: 16},
+		{name: "external and not dispatched", external: true, wantUsedGpu: 0, wantAvailGpu: 24},
+		{name: "not external", dispatched: true, wantUsedGpu: 0, wantAvailGpu: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := genMockWorkspace(clusterId, flavor)
+			if tt.external {
+				ws.Labels[v1.WorkspaceExternalLabel] = v1.TrueStr
+			}
+			ws.Status.TotalResources = poolTestBudget(3)
+			// Two replicas of 4 GPUs each, with no Pod yet.
+			wl := genMockWorkload(clusterId, ws.Name)
+			wl.Status.Phase = v1.WorkloadPending
+			if !tt.dispatched {
+				delete(wl.Annotations, v1.WorkloadDispatchedAnnotation)
+			}
+			fakeClient := fake.NewClientBuilder().WithObjects(ws, wl).WithStatusSubresource(wl).
+				WithScheme(scheme.Scheme).Build()
+			h := Handler{Client: fakeClient}
+
+			used, _, err := h.getWorkspaceUsedQuota(context.Background(), ws)
+			assert.NoError(t, err)
+			avail, err := h.getWorkspaceAvailQuota(context.Background(), ws)
+			assert.NoError(t, err)
+			usedGpu, availGpu := used[common.AmdGpu], avail[common.AmdGpu]
+			assert.Equal(t, tt.wantUsedGpu, usedGpu.Value())
+			assert.Equal(t, tt.wantAvailGpu, availGpu.Value())
+		})
+	}
+}
