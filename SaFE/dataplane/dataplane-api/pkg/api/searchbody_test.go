@@ -83,9 +83,20 @@ func TestCheckSearchBodyAllowsOnlyTheListedQueryTypes(t *testing.T) {
 		`{"sort":[{"p.n":{"nested_filter":{"fuzzy":{"p.a":"x"}}}}]}`:                                   "body.sort[0].p.n.nested_filter: query type fuzzy is not allowed",
 		`{"sort":[{"p.n":{"nested":"p"}}]}`:                                                            "body.sort[0].p.n.nested must be an object",
 		// Queries the checks would not see: one encoded in a wrapper, and the sorts and highlights of inner hits.
-		`{"query":{"wrapper":{"query":"eyJtYXRjaF9hbGwiOnt9fQ=="}}}`:                                     "a wrapper query hides its query from the check",
-		`{"sort":[{"p.n":{"nested":{"path":"p","filter":{"wrapper":{"query":"e30="}}}}}]}`:               "a wrapper query hides its query from the check",
-		`{"query":{"nested":{"path":"p","query":{"match_all":{}},"inner_hits":{"sort":[{"x":"asc"}]}}}}`: "inner hits are not allowed",
+		`{"query":{"wrapper":{"query":"eyJtYXRjaF9hbGwiOnt9fQ=="}}}`:                                     "body.query: query type wrapper is not allowed",
+		`{"sort":[{"p.n":{"nested":{"path":"p","filter":{"wrapper":{"query":"e30="}}}}}]}`:               "body.sort[0].p.n.nested.filter: query type wrapper is not allowed",
+		`{"query":{"nested":{"path":"p","query":{"match_all":{}},"inner_hits":{"sort":[{"x":"asc"}]}}}}`: "body.query.nested.inner_hits is not allowed; nested takes query, path",
+		// A key of a compound query that is neither a query key nor a parameter: bool's deprecated alias mustNot,
+		// which OpenSearch parses as must_not, wherever a query is read, and any other.
+		`{"query":{"bool":{"mustNot":[{"fuzzy":{"message":"x"}}]}}}`:                                          "body.query.bool.mustNot is not allowed; bool takes must, should, filter, must_not",
+		`{"query":{"bool":{"mustNot":{"span_term":{"message":"x"}}}}}`:                                        "body.query.bool.mustNot is not allowed",
+		`{"query":{"bool":{"mustNot":{"wildcard":{"message":"*x"}}}}}`:                                        "body.query.bool.mustNot is not allowed",
+		`{"query":{"bool":{"mustNot":{"query_string":{"query":"*x","allow_leading_wildcard":true}}}}}`:        "body.query.bool.mustNot is not allowed",
+		`{"aggs":{"a":{"filter":{"bool":{"mustNot":{"fuzzy":{"message":"x"}}}}}}}`:                            "body.aggs.a.filter.bool.mustNot is not allowed",
+		`{"sort":[{"p.n":{"nested":{"path":"p","filter":{"bool":{"mustNot":{"fuzzy":{"p.a":"x"}}}}}}}]}`:      "body.sort[0].p.n.nested.filter.bool.mustNot is not allowed",
+		`{"query":{"constant_score":{"filter":{"match_all":{}},"query":{"fuzzy":{"message":"x"}}}}}`:          "body.query.constant_score.query is not allowed; constant_score takes filter, boost, _name",
+		`{"query":{"dis_max":{"queries":[{"match_all":{}}],"query":{"fuzzy":{"message":"x"}}}}}`:              "body.query.dis_max.query is not allowed",
+		`{"query":{"boosting":{"positive":{"match_all":{}},"negative":{"match_all":{}},"positive_boost":2}}}`: "body.query.boosting.positive_boost is not allowed",
 	} {
 		_, err := checkSearchBody([]byte(body), 0)
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -112,6 +123,26 @@ func TestCheckSearchBodyAdmitsTheAllowedQueriesAndTurnsOffLeadingWildcards(t *te
 	}
 	if !strings.Contains(string(out), `"query_string":{"allow_leading_wildcard":false,"query":"error AND gpu"}`) {
 		t.Errorf("query_string was not given allow_leading_wildcard false: %s", out)
+	}
+}
+
+// The parameters of each compound query pass, and wrapper and inner_hits, being query types or options only, are
+// field names like any other.
+func TestCheckSearchBodyAdmitsCompoundParametersAndFieldsNamedLikeQueries(t *testing.T) {
+	for _, body := range []string{
+		`{"query":{"bool":{"must":{"match_all":{}},"should":[{"term":{"a":1}}],"minimum_should_match":1,"adjust_pure_negative":true,"boost":2,"_name":"b"}}}`,
+		`{"query":{"constant_score":{"filter":{"term":{"a":1}},"boost":1.5,"_name":"c"}}}`,
+		`{"query":{"dis_max":{"queries":[{"term":{"a":1}}],"tie_breaker":0.3,"boost":1,"_name":"d"}}}`,
+		`{"query":{"boosting":{"positive":{"match_all":{}},"negative":{"term":{"a":1}},"negative_boost":0.5,"boost":1,"_name":"e"}}}`,
+		`{"query":{"nested":{"path":"p","query":{"term":{"p.a":1}},"score_mode":"max","ignore_unmapped":true,"boost":1,"_name":"n"}}}`,
+		`{"query":{"term":{"wrapper":"x"}}}`,
+		`{"query":{"match":{"inner_hits":"x"}}}`,
+		`{"sort":[{"wrapper":"asc"},{"inner_hits":{"order":"desc"}}]}`,
+		`{"aggs":{"w":{"terms":{"field":"wrapper"}}}}`,
+	} {
+		if _, err := checkSearchBody([]byte(body), 0); err != nil {
+			t.Errorf("%s: %v", body, err)
+		}
 	}
 }
 
