@@ -94,21 +94,14 @@ func poolHeldResources(budget corev1.ResourceList, occupancy poolOccupancy) core
 	return quantity.MultiResource(budget, float64(held)/float64(occupancy.limit))
 }
 
-// boundByPoolHeld returns the used quota raised to what the pools hold, and the available quota lowered to what
-// the pools leave of the budget.
-func boundByPoolHeld(budget, held, used, avail corev1.ResourceList) (corev1.ResourceList, corev1.ResourceList) {
-	usedResult, availResult := quantity.Copy(used), quantity.Copy(avail)
-	if usedResult == nil {
-		usedResult = corev1.ResourceList{}
-	}
+// availAfterPoolHeld returns the available quota lowered to what the pools leave of the budget.
+func availAfterPoolHeld(budget, held, avail corev1.ResourceList) corev1.ResourceList {
+	result := quantity.Copy(avail)
 	left := quantity.NonNegative(quantity.SubResource(budget, held))
-	for name, heldQuantity := range held {
-		if current := usedResult[name]; heldQuantity.Cmp(current) > 0 {
-			usedResult[name] = heldQuantity.DeepCopy()
-		}
-		if current, ok := availResult[name]; ok && current.Cmp(left[name]) > 0 {
-			availResult[name] = left[name].DeepCopy()
+	for name := range held {
+		if current, ok := result[name]; ok && current.Cmp(left[name]) > 0 {
+			result[name] = left[name].DeepCopy()
 		}
 	}
-	return usedResult, availResult
+	return result
 }

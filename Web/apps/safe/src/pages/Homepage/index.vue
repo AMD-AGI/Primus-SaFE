@@ -63,7 +63,17 @@
                 <i class="dot" :style="{ background: PIE_COLORS[1] || '' }"></i>
                 <span class="badge-text">Abnormal {{ s.abnormal }}</span>
               </span>
-              <span class="badge badge--state badge--used" v-if="s.used !== undefined">
+              <template v-if="s.poolUsed !== undefined">
+                <span class="badge badge--state badge--used" title="Used by workloads">
+                  <i class="dot" :style="{ background: PIE_COLORS[2] || '' }"></i>
+                  <span class="badge-text">Workloads {{ s.workloadUsed }}</span>
+                </span>
+                <span class="badge badge--state badge--used" title="Held by the GPU pool (Spur QoS)">
+                  <i class="dot" :style="{ background: PIE_COLORS[2] || '' }"></i>
+                  <span class="badge-text">Spur QoS {{ s.poolUsed }}</span>
+                </span>
+              </template>
+              <span class="badge badge--state badge--used" v-else-if="s.used !== undefined">
                 <i class="dot" :style="{ background: PIE_COLORS[2] || '' }"></i>
                 <span class="badge-text">Used {{ s.used }}</span>
               </span>
@@ -395,6 +405,8 @@ type StatCard = {
   avail?: string
   abnormal?: string
   used?: string
+  workloadUsed?: string
+  poolUsed?: string
   availPercent: string
   abnormalPercent: string
   usedPercent: string
@@ -409,14 +421,28 @@ const toneOf = (key: string) => {
   if (key === 'memory') return 'memory'
   return 'compute'
 }
+// The value of one resource in a quota group, with memory in Gi.
+const quotaValue = (group: Record<string, number> | undefined, k: string) => {
+  const raw = group?.[k] ?? 0
+  return k === 'memory' ? Number(byte2Gi(raw, 0, false)) : raw
+}
 const statCards = computed<StatCard[]>(() => {
+  // An external workspace reports what its GPU pools hold next to what its workloads use.
+  const poolQuota = isExternal.value ? detailData.value?.poolUsedQuota : undefined
   const res = RES_KEYS.map<StatCard>((k, i) => {
     const unit = unitOf(k)
     const total = normalized.value.total[i] ?? 0
     const avail = normalized.value.avail[i] ?? 0
     const abnormal = normalized.value.abnormal[i] ?? 0
     const used = usedNormal.value[i] ?? 0
+    const split = poolQuota
+      ? {
+          workloadUsed: fmt(quotaValue(detailData.value?.usedQuota, k), unit),
+          poolUsed: fmt(quotaValue(poolQuota, k), unit),
+        }
+      : {}
     return {
+      ...split,
       key: k as string,
       tone: toneOf(k),
       kicker: 'Resource Pool',

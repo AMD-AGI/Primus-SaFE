@@ -134,6 +134,8 @@ type GetWorkspaceResponse struct {
 	AbnormalQuota ResourceList `json:"abnormalQuota"`
 	// The used resources of workspace
 	UsedQuota ResourceList `json:"usedQuota"`
+	// The resources that the GPU pools of an external workspace hold
+	PoolUsedQuota ResourceList `json:"poolUsedQuota,omitempty"`
 	// The node currently in use has workloads running on it
 	UsedNodeCount int `json:"usedNodeCount"`
 	// Workspace image secret ID, used for downloading images

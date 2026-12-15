@@ -130,40 +130,30 @@ func TestPoolHeldResources(t *testing.T) {
 	}
 }
 
-// TestBoundByPoolHeld checks that the larger of the two counts is the used quota and the rest is available.
-func TestBoundByPoolHeld(t *testing.T) {
+// TestAvailAfterPoolHeld checks that the available quota is the budget less the larger of the two counts.
+func TestAvailAfterPoolHeld(t *testing.T) {
 	budget := poolTestBudget(3)
 	tests := []struct {
 		name         string
 		heldMachines int64
-		used         corev1.ResourceList
 		avail        corev1.ResourceList
-		wantUsedGpu  int64
 		wantAvailGpu int64
-		wantUsedCpu  int64
 		wantAvailCpu int64
 	}{
-		{name: "the pool holds more than the workloads use", heldMachines: 3, used: nil, avail: poolTestQuota(24, 288),
-			wantUsedGpu: 24, wantAvailGpu: 0, wantUsedCpu: 288, wantAvailCpu: 0},
-		{name: "the pool holds whole machines of a small workload", heldMachines: 1,
-			used: poolTestQuota(1, 4), avail: poolTestQuota(23, 284),
-			wantUsedGpu: 8, wantAvailGpu: 16, wantUsedCpu: 96, wantAvailCpu: 192},
-		{name: "the workloads use more than the pool reports", heldMachines: 0,
-			used: poolTestQuota(7, 40), avail: poolTestQuota(17, 248),
-			wantUsedGpu: 7, wantAvailGpu: 17, wantUsedCpu: 40, wantAvailCpu: 248},
-		{name: "each resource takes its own larger count", heldMachines: 1,
-			used: poolTestQuota(4, 120), avail: poolTestQuota(20, 168),
-			wantUsedGpu: 8, wantAvailGpu: 16, wantUsedCpu: 120, wantAvailCpu: 168},
+		{name: "the pool holds more than the workloads use", heldMachines: 3, avail: poolTestQuota(24, 288)},
+		{name: "the pool holds whole machines of a small workload", heldMachines: 1, avail: poolTestQuota(23, 284),
+			wantAvailGpu: 16, wantAvailCpu: 192},
+		{name: "the workloads use more than the pool reports", heldMachines: 0, avail: poolTestQuota(17, 248),
+			wantAvailGpu: 17, wantAvailCpu: 248},
+		{name: "each resource takes its own larger count", heldMachines: 1, avail: poolTestQuota(20, 168),
+			wantAvailGpu: 16, wantAvailCpu: 168},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			held := poolHeldResources(budget, poolOccupancy{held: tt.heldMachines, limit: 3})
-			used, avail := boundByPoolHeld(budget, held, tt.used, tt.avail)
-			usedGpu, availGpu := used[common.AmdGpu], avail[common.AmdGpu]
-			usedCpu, availCpu := used[corev1.ResourceCPU], avail[corev1.ResourceCPU]
-			assert.Equal(t, tt.wantUsedGpu, usedGpu.Value())
+			avail := availAfterPoolHeld(budget, held, tt.avail)
+			availGpu, availCpu := avail[common.AmdGpu], avail[corev1.ResourceCPU]
 			assert.Equal(t, tt.wantAvailGpu, availGpu.Value())
-			assert.Equal(t, tt.wantUsedCpu, usedCpu.Value())
 			assert.Equal(t, tt.wantAvailCpu, availCpu.Value())
 		})
 	}

@@ -78,13 +78,18 @@
         <template #label>
           <div>
             <div class="font-bold">quota</div>
-            <div class="font-bold mt-1">(abnormal / used / avail)</div>
+            <div class="font-bold mt-1">
+              (abnormal / used / {{ hasPoolQuota ? 'spur qos / ' : '' }}avail)
+            </div>
           </div>
         </template>
         <div class="space-y-1">
           <div v-for="r in quotaRows" :key="r.key">
             <span class="mono">{{ r.label }}:</span>
-            <span>{{ r.abnormal }} / {{ r.used }} / {{ r.avail }}</span>
+            <span>
+              {{ r.abnormal }} / {{ r.used }} /
+              <template v-if="hasPoolQuota">{{ r.pool }} / </template>{{ r.avail }}
+            </span>
           </div>
         </div>
       </el-descriptions-item>
@@ -425,12 +430,18 @@ const showHistory = (user: string) => {
 const detailData = ref()
 const detailLoading = ref(false)
 
+// What the GPU pools of an external workspace hold is reported next to what its workloads use.
+const hasPoolQuota = computed(
+  () => !!detailData.value?.external && !!detailData.value?.poolUsedQuota,
+)
+
 const quotaRows = computed(() => {
   return RESOURCE_KEYS.map(({ label, key }) => ({
     key,
     label,
     abnormal: fmtVal(detailData.value.abnormalQuota?.[key], key),
     used: fmtVal(detailData.value.usedQuota?.[key], key),
+    pool: fmtVal(detailData.value.poolUsedQuota?.[key], key),
     avail: fmtVal(detailData.value.availQuota?.[key], key),
   }))
 })

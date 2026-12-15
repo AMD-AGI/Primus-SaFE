@@ -830,8 +830,8 @@ func (h *Handler) cvtToGetWorkspaceResponse(ctx context.Context, workspace *v1.W
 		return nil, err
 	}
 	if held, ok := h.externalPoolHeld(ctx, workspace); ok {
-		usedQuota, availQuota = boundByPoolHeld(workspace.Status.TotalResources, held, usedQuota, availQuota)
-		result.UsedQuota = cvtToResourceList(usedQuota)
+		availQuota = availAfterPoolHeld(workspace.Status.TotalResources, held, availQuota)
+		result.PoolUsedQuota = cvtToResourceList(held)
 	}
 	result.AvailQuota = cvtToResourceList(availQuota)
 	for _, s := range workspace.Spec.ImageSecrets {
