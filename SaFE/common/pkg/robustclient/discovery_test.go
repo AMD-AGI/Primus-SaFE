@@ -81,6 +81,20 @@ func newTestDiscovery(t *testing.T, management string, objs ...client.Object) (*
 	return d, rc
 }
 
+// The client counts as synced only once a sync has listed the Cluster CRs: a
+// sync whose list fails leaves it unsynced.
+func TestSyncOnceMarksTheClientSynced(t *testing.T) {
+	rc := NewClient(ClientConfig{Timeout: time.Second})
+	failing := NewDiscovery(ctrlfake.NewClientBuilder().WithScheme(runtime.NewScheme()).Build(), rc, time.Minute)
+	failing.syncOnce(context.Background())
+	assert.False(t, rc.Synced(), "the list failed")
+
+	d, rc := newTestDiscovery(t, "mgmt", readyCluster("mgmt", nil))
+	assert.False(t, rc.Synced())
+	d.syncOnce(context.Background())
+	assert.True(t, rc.Synced())
+}
+
 // Only the management cluster may fall back to the in-cluster Robust; another
 // cluster without the annotation gets no client, even one registered before.
 func TestSyncOnceFallbackOnlyForTheManagementCluster(t *testing.T) {

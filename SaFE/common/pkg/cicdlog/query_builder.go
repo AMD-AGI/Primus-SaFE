@@ -28,6 +28,8 @@ func buildSearchRequest(query *Query, workloadId string) *commonsearch.OpenSearc
 	req.Sort = []commonsearch.OpenSearchField{{
 		commonsearch.TimeField: map[string]interface{}{
 			"order": query.Order,
+			// An index of the pattern without the field sorts as empty instead of failing its shards.
+			"unmapped_type": "date",
 		}},
 	}
 	req.Query.Bool.Must = []commonsearch.OpenSearchField{{

@@ -5,7 +5,11 @@
 
 package opensearch
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+)
 
 const (
 	TimeField    = "@timestamp"
@@ -44,6 +48,8 @@ type OpenSearchRequest struct {
 	Sort   []OpenSearchField `json:"sort,omitempty"`
 	From   int               `json:"from"`
 	Size   int               `json:"size"`
+	// TrackTotalHits counts every hit, not only the first 10000.
+	TrackTotalHits bool `json:"track_total_hits,omitempty"`
 }
 
 type OpenSearchScrollRequest struct {
@@ -107,9 +113,73 @@ type OpenSearchLogHits struct {
 type OpenSearchLogResponse struct {
 	// Query duration, in milliseconds
 	Took int64 `json:"took,omitempty"`
+	// TimedOut and Shards say whether the answer is whole: a search cut at the timeout in its body
+	// (dataplane-api sets one on every search), or one with failed shards, is answered 200 with the
+	// hits it had.
+	TimedOut bool              `json:"timed_out,omitempty"`
+	Shards   *OpenSearchShards `json:"_shards,omitempty"`
 	// Total number of returned documents
 	Hits     OpenSearchLogHits `json:"hits"`
 	ScrollId string            `json:"_scroll_id,omitempty"`
+}
+
+// OpenSearchShards is how many shards a search ran on and how many failed.
+type OpenSearchShards struct {
+	Total      int `json:"total"`
+	Successful int `json:"successful"`
+	Skipped    int `json:"skipped"`
+	Failed     int `json:"failed"`
+}
+
+// ErrSearchTimedOut matches, through errors.Is, the PartialAnswerError of a search OpenSearch cut at
+// its timeout with no shard failed: one a smaller search may answer whole.
+var ErrSearchTimedOut = errors.New("the search timed out and its answer is partial")
+
+// PartialAnswerError is an answer OpenSearch gave with status 200 that is not whole: cut at the
+// search's timeout, or with failed shards. Total is the hit count it reported, itself partial.
+type PartialAnswerError struct {
+	TimedOut                  bool
+	FailedShards, TotalShards int
+	Total                     int
+}
+
+func (e *PartialAnswerError) Error() string {
+	if e.FailedShards > 0 {
+		msg := fmt.Sprintf("%d of %d shards failed and the answer is partial", e.FailedShards, e.TotalShards)
+		if e.TimedOut {
+			msg += ", and the search timed out"
+		}
+		return msg
+	}
+	return fmt.Sprintf("%s (%d hits counted by then)", ErrSearchTimedOut.Error(), e.Total)
+}
+
+// Is makes an answer that timed out with no shard failed match ErrSearchTimedOut; failed shards are
+// not mended by a smaller search.
+func (e *PartialAnswerError) Is(target error) bool {
+	return target == ErrSearchTimedOut && e.TimedOut && e.FailedShards == 0
+}
+
+// Incomplete returns a *PartialAnswerError when the answer is not whole, nil otherwise.
+func (r *OpenSearchLogResponse) Incomplete() error {
+	failed, total := 0, 0
+	if r.Shards != nil {
+		failed, total = r.Shards.Failed, r.Shards.Total
+	}
+	if !r.TimedOut && failed == 0 {
+		return nil
+	}
+	return &PartialAnswerError{TimedOut: r.TimedOut, FailedShards: failed, TotalShards: total, Total: r.Hits.Total.Value}
+}
+
+// checkWholeAnswer returns a *PartialAnswerError when the _search answer raw is not whole; an answer
+// that does not decode is left to the caller.
+func checkWholeAnswer(raw []byte) error {
+	var resp OpenSearchLogResponse
+	if json.Unmarshal(raw, &resp) != nil {
+		return nil
+	}
+	return resp.Incomplete()
 }
 
 // EffectiveMessage returns the canonical message body for a hit, falling back to

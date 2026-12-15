@@ -13,6 +13,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/gpuutilization"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
@@ -88,6 +89,7 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 	discovery.Start(ctx)
 
 	opensearch.InitRobustClient(rc)
+	opensearch.InitDataplaneCaller(dataplaneclient.CallerResourceManager)
 
 	if err := SetupWorkloadRobustSyncer(mgr, rc); err != nil {
 		return fmt.Errorf("failed to set up workload robust syncer: %v", err)

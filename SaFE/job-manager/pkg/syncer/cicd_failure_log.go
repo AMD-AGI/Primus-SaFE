@@ -22,6 +22,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/cicdlog"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
@@ -51,6 +52,7 @@ func (worker *cicdFailureWorker) Start(ctx context.Context) error {
 	if commonconfig.IsOpenSearchEnable() {
 		rc := robustclient.NewClient(robustclient.DefaultClientConfig())
 		opensearch.InitRobustClient(rc)
+		opensearch.InitDataplaneCaller(dataplaneclient.CallerJobManager)
 		robustclient.NewDiscovery(r.Client, rc, 30*time.Second).Start(ctx)
 	}
 	for i := 0; i < 2; i++ {

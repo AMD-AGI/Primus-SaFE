@@ -192,6 +192,7 @@ func (d *Discovery) syncOnce(ctx context.Context) {
 			delete(d.caErrLogged, name)
 		}
 	}
+	d.rc.MarkSynced()
 }
 
 // clusterCA returns the PEM certificates under key ca.crt of the Secret ref

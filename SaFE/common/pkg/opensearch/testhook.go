@@ -22,16 +22,16 @@ func NewTestSearchClient(fn SearchFunc) *SearchClient {
 	return &SearchClient{searchFunc: fn}
 }
 
-// RegisterClientForTest installs sc as the cached OpenSearch client for the
-// given cluster name and returns a cleanup function that removes it again.
+// RegisterClientForTest installs sc as the OpenSearch client for the given
+// cluster name and returns a cleanup function that removes it again.
 // Intended for tests only.
 func RegisterClientForTest(clusterName string, sc *SearchClient) func() {
 	mu.Lock()
 	defer mu.Unlock()
-	multiClusterClients[clusterName] = sc
+	testClients[clusterName] = sc
 	return func() {
 		mu.Lock()
 		defer mu.Unlock()
-		delete(multiClusterClients, clusterName)
+		delete(testClients, clusterName)
 	}
 }
