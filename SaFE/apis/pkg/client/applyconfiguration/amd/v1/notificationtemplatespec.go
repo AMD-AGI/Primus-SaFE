@@ -13,6 +13,7 @@ import (
 // NotificationTemplateSpecApplyConfiguration represents a declarative configuration of the NotificationTemplateSpec type for use
 // with apply.
 type NotificationTemplateSpecApplyConfiguration struct {
+	// ChannelType cannot change: the channels and rules using the template were admitted for it.
 	ChannelType *amdv1.NotificationChannelType    `json:"channelType,omitempty"`
 	Format      *amdv1.NotificationTemplateFormat `json:"format,omitempty"`
 	Body        *string                           `json:"body,omitempty"`

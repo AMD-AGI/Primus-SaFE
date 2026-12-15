@@ -1,0 +1,207 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package alerts
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	k8stesting "k8s.io/client-go/testing"
+
+	amdv1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	amdfake "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/fake"
+)
+
+const (
+	testNamespace = "primus-safe-dataplane"
+	testToken     = "agent-token"
+)
+
+func testConfig() Config {
+	cfg := DefaultConfig()
+	cfg.Namespace = testNamespace
+	cfg.AgentToken = testToken
+	return cfg
+}
+
+// newAMDFake is a clientset whose server-side apply replaces the object: every apply of the module
+// carries the whole object. The generated fake cannot apply a kind it has no schema for.
+func newAMDFake(objects ...runtime.Object) *amdfake.Clientset {
+	amd := amdfake.NewSimpleClientset(objects...) //nolint:staticcheck
+	gvr := amdv1.SchemeGroupVersion.WithResource("alerts")
+	amd.PrependReactor("patch", "alerts", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		patch := action.(k8stesting.PatchAction)
+		if patch.GetPatchType() != types.ApplyPatchType {
+			return false, nil, nil
+		}
+		obj := &amdv1.Alert{}
+		if err := json.Unmarshal(patch.GetPatch(), obj); err != nil {
+			return true, nil, err
+		}
+		obj.Namespace = patch.GetNamespace()
+		if _, err := amd.Tracker().Get(gvr, obj.Namespace, obj.Name); apierrors.IsNotFound(err) {
+			return true, obj, amd.Tracker().Create(gvr, obj, obj.Namespace)
+		}
+		return true, obj, amd.Tracker().Update(gvr, obj, obj.Namespace)
+	})
+	return amd
+}
+
+func newTestModule(t *testing.T, cfg Config, db *sql.DB) (*Module, *amdfake.Clientset) {
+	t.Helper()
+	amd := newAMDFake()
+	m, err := New(cfg, db, amd, prometheus.NewRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.queue.ShutDown)
+	return m, amd
+}
+
+func post(t *testing.T, h http.Handler, path, body string, header ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestIntakeRejectsBadRequests(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxBodyBytes = 64
+	m, _ := newTestModule(t, cfg, nil)
+	h := m.Handler()
+	for _, tc := range []struct {
+		path, body string
+		status     int
+	}{
+		{"/api/v1/alerts/webhook", `{"alerts": [`, http.StatusBadRequest},
+		{"/api/v2/alerts", `[{"labels": 1}]`, http.StatusBadRequest},
+		{"/api/v1/alerts/log", `{"rule_name": `, http.StatusBadRequest},
+		{"/api/v1/alerts/webhook", `{"alerts": [` + strings.Repeat(" ", 64) + `]}`, http.StatusRequestEntityTooLarge},
+	} {
+		if rec := post(t, h, tc.path, tc.body); rec.Code != tc.status {
+			t.Errorf("%s %q: status %d, want %d", tc.path, tc.body, rec.Code, tc.status)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	equal(t, rec.Code, http.StatusOK, "healthz")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/alerts/webhook", nil))
+	equal(t, rec.Code, http.StatusMethodNotAllowed, "GET on the webhook")
+}
+
+// An alert without a name, or a value too long for its column, is counted and not recorded.
+func TestIntakeRejectsAlertsThatAreNot(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	rec := post(t, m.Handler(), "/api/v1/alerts/webhook",
+		`{"alerts": [{"labels": {"severity": "critical"}}, {"labels": {"alertname": "`+strings.Repeat("a", 300)+`"}}]}`)
+	equal(t, rec.Code, http.StatusOK, "status")
+	equal(t, strings.TrimSpace(rec.Body.String()), `{"accepted":0,"rejected":2}`, "body")
+	equal(t, testutil.ToFloat64(m.metrics.received.WithLabelValues(SourceMetric, resultRejected)), 2.0, "rejected")
+
+	rec = post(t, m.Handler(), "/api/v1/alerts/log", `[{"severity": "warning"}]`)
+	equal(t, strings.TrimSpace(rec.Body.String()), `{"accepted":0,"rejected":1}`, "log body")
+}
+
+// An alert the store could not record is answered 503, so the sender sends it again.
+func TestIntakeAnswers503WhenTheStoreFails(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectBegin().WillReturnError(errors.New("connection refused"))
+	mock.ExpectExec(`UPDATE alert_events SET status = 'resolved'`).WillReturnError(errors.New("connection refused"))
+	m, _ := newTestModule(t, testConfig(), db)
+	rec := post(t, m.Handler(), "/api/v1/alerts/webhook",
+		`{"alerts": [{"status": "firing", "labels": {"alertname": "A", "node": "n1"}}, {"status": "resolved", "labels": {"alertname": "B"}}]}`)
+	equal(t, rec.Code, http.StatusServiceUnavailable, "status")
+	equal(t, strings.TrimSpace(rec.Body.String()), `{"accepted":0,"failed":2}`, "body")
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAgentNeedsTheToken(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	body := `{"node_name": "n1", "results": []}`
+	for _, header := range [][]string{nil, {AgentTokenHeader, "wrong"}, {AgentTokenHeader, " "}} {
+		if rec := post(t, m.Handler(), "/api/v1/alerts/agent", body, header...); rec.Code != http.StatusUnauthorized {
+			t.Errorf("token %v: status %d", header, rec.Code)
+		}
+	}
+	rec := post(t, m.Handler(), "/api/v1/alerts/agent", body, AgentTokenHeader, testToken)
+	equal(t, rec.Code, http.StatusOK, "with the token")
+
+	closed := testConfig()
+	closed.AgentToken = ""
+	m, _ = newTestModule(t, closed, nil)
+	rec = post(t, m.Handler(), "/api/v1/alerts/agent", body, AgentTokenHeader, "")
+	equal(t, rec.Code, http.StatusUnauthorized, "no token configured")
+}
+
+func TestMetricEvent(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	base := alertmanagerAlert{
+		Labels:      map[string]string{"alertname": "A", "instance": "node-01:9100", "workload_uid": "w-1"},
+		Annotations: map[string]string{"summary": "s", "description": "d"},
+		StartsAt:    now.Add(-time.Minute),
+	}
+	ev := m.metricEvent(base)
+	equal(t, []string{ev.Status, ev.NodeName, ev.WorkloadID, ev.Message, ev.Source}, []string{"firing", "node-01", "w-1", "s — d", "metric"}, "event")
+
+	ended := base
+	ended.EndsAt = now.Add(-time.Second)
+	equal(t, m.metricEvent(ended).Status, "resolved", "ended in the past")
+	ending := base
+	ending.EndsAt = now.Add(time.Minute)
+	equal(t, m.metricEvent(ending).Status, "firing", "ends in the future")
+	explicit := ended
+	explicit.Status = "firing"
+	equal(t, m.metricEvent(explicit).Status, "firing", "explicit status")
+	labelled := base
+	labelled.Labels = map[string]string{"alertname": "A", "node": "n2", "instance": "node-01:9100"}
+	equal(t, m.metricEvent(labelled).NodeName, "n2", "node label over instance")
+}
+
+func TestLogEvent(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	ev := m.logEvent(LogAlert{RuleName: "OOMKilled", NodeName: "n1", WorkloadID: "w", Namespace: "ns", Pod: "p",
+		Labels: map[string]string{"reason": "OOMKilled", "source": "spoofed"}})
+	equal(t, ev.Labels, map[string]string{"alertname": "OOMKilled", "source": "log", "node": "n1", "workload": "w",
+		"namespace": "ns", "pod": "p", "reason": "OOMKilled"}, "labels")
+	equal(t, ev.Status, "firing", "status")
+}
+
+func TestAgentEvent(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	r := AgentCheckResult{ErrorCode: "GPU-001", Category: "gpu", CheckName: "xgmi", Severity: "critical"}
+	ev := m.agentEvent("n1", r, false)
+	equal(t, []string{ev.AlertName, ev.Severity, ev.Message}, []string{"agent-check-GPU-001", "critical", "check xgmi failed on n1"}, "fault")
+	ev = m.agentEvent("n1", r, true)
+	equal(t, []string{ev.AlertName, ev.Severity, ev.Message}, []string{AgentScriptErrorAlert, "warning", "check xgmi could not run on n1"}, "script error")
+	r.Output = "xgmi link 3 down"
+	equal(t, m.agentEvent("n1", r, false).Message, "xgmi link 3 down", "output")
+}

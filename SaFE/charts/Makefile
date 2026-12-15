@@ -29,9 +29,10 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 	bash hack/webhooks.sh
 	bash hack/role.sh
 	bash hack/add-copyright.sh
-	# GPUUtilization lives on the data-plane clusters: the dataplane-api chart renders it from files/.
+	# GPUUtilization and Alert live on the data-plane clusters: the dataplane-api chart renders them from files/.
 	mkdir -p dataplane/dataplane-api/files/crds
 	mv primus-safe/crds/amd.com_gpuutilizations.yaml dataplane/dataplane-api/files/crds/
+	mv primus-safe/crds/amd.com_alerts.yaml dataplane/dataplane-api/files/crds/
 	# The console deployment account is granted the CRDs of the chart by name.
 	bash hack/cd-installer-rbac.sh
 

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -294,6 +295,41 @@ func TestTrainingCallsPassTheErrorOn(t *testing.T) {
 	assert.True(t, IsNotFound(err), "%v", err)
 	_, err = c.ListTrainingPoints(context.Background(), "w1", TrainingPointsOptions{Continue: "tok"})
 	assert.True(t, IsNotFound(err), "%v", err)
+}
+
+func TestGetAlertRefusesIDsThatAreNot(t *testing.T) {
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("an invalid id was sent")
+	})
+	for _, id := range []int64{0, -1} {
+		_, err := c.GetAlert(context.Background(), id)
+		assert.Error(t, err, id)
+	}
+}
+
+func TestAlertCallsReturnTheServersError(t *testing.T) {
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusNotFound, `{"error":{"code":"not_found","message":"no alert 9"},"server_time":"2026-12-09T07:20:00.123Z"}`)
+	})
+	var e *Error
+	_, err := c.GetAlert(context.Background(), 9)
+	require.True(t, errors.As(err, &e), "GetAlert: %v", err)
+	assert.Equal(t, "not_found", e.Code)
+	_, err = c.ListAlerts(context.Background(), ListAlertsOptions{})
+	require.True(t, errors.As(err, &e), "ListAlerts: %v", err)
+}
+
+func TestListAlertsSendsEveryFilter(t *testing.T) {
+	var got url.Values
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query()
+		writeJSON(w, http.StatusOK, `{"items":[],"continue":"","server_time":"2026-12-09T07:20:00.123Z"}`)
+	})
+	_, err := c.ListAlerts(context.Background(), ListAlertsOptions{Status: AlertFiring, Severity: "critical", Source: "metric",
+		AlertName: "GPUHang", Node: "node-02", Workload: "w-1", Fingerprint: "fp-1", End: at("2026-12-09T08:00:00Z"), Continue: "c"})
+	require.NoError(t, err)
+	assert.Equal(t, url.Values{"status": {"firing"}, "severity": {"critical"}, "source": {"metric"}, "alert_name": {"GPUHang"},
+		"node": {"node-02"}, "workload": {"w-1"}, "fingerprint": {"fp-1"}, "end": {"2026-12-09T08:00:00Z"}, "continue": {"c"}}, got)
 }
 
 func TestDoRefusesDotSegments(t *testing.T) {

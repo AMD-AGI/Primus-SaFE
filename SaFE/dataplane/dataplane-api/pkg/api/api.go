@@ -123,6 +123,8 @@ func (a *API) routes(all bool) http.Handler {
 		read("GET "+Prefix+"/workloads/{uid}/training/metrics", a.handleTrainingMetrics)
 		read("GET "+Prefix+"/workloads/{uid}/training/points", a.handleTrainingPoints)
 		read("GET "+Prefix+"/events", a.handleListEvents)
+		read("GET "+Prefix+"/alerts", a.handleListAlerts)
+		read("GET "+Prefix+"/alerts/{id}", a.handleGetAlert)
 		read("POST "+Prefix+"/logs/search", a.handleLogSearch)
 		read("GET "+Prefix+"/retention", a.handleRetention)
 		read("GET "+Prefix+"/gpu-aggregation/{dimension}/hourly-stats", a.handleHourlyStats)

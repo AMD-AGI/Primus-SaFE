@@ -24,9 +24,10 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "dataplane-api.serviceAccountName" . }}
-      # Only the statistics module talks to the kube-apiserver: its Lease, the GPUUtilization objects,
-      # the windows ConfigMap and the Nodes. The read interface reads stores over the network only.
-      automountServiceAccountToken: {{ .Values.statistics.enabled }}
+      # Only the statistics and alerts modules talk to the kube-apiserver: the Lease, the GPUUtilization
+      # and Alert objects, the windows ConfigMap and the Nodes. The read interface reads stores over the
+      # network only.
+      automountServiceAccountToken: {{ or .Values.statistics.enabled .Values.alerts.enabled }}
       # Above the request timeout and the 2s dataplane-api adds to it to drain, so a request in flight when the
       # pod stops is still answered.
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
@@ -48,8 +49,14 @@ spec:
             - name: prometheus
               containerPort: {{ .Values.service.prometheus.port }}
               protocol: TCP
+            {{- if .Values.alerts.enabled }}
+            - name: intake
+              containerPort: {{ .Values.alerts.intake.port }}
+              protocol: TCP
+            {{- end }}
           env:
-            # The statistics module's Lease identity, and the namespace of its Lease, objects and ConfigMap.
+            # The statistics module's Lease identity, and the namespace of the modules' Lease, objects and
+            # ConfigMap.
             - name: POD_NAME
               valueFrom:
                 fieldRef:
@@ -79,6 +86,15 @@ spec:
                 secretKeyRef:
                   name: {{ . }}
                   key: password
+            {{- end }}
+            {{- with .Values.alerts.agentToken }}
+            {{- if and $.Values.alerts.enabled .existingSecret }}
+            - name: ALERT_AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret }}
+                  key: {{ .key }}
+            {{- end }}
             {{- end }}
           livenessProbe:
             httpGet:

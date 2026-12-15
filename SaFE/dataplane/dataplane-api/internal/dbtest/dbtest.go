@@ -31,6 +31,11 @@ const EnvVar = "DATAPLANE_TEST_DSN"
 
 var seq atomic.Int64
 
+// migrationLock is the advisory lock the migrations of a test schema run under: telemetry-gateway's,
+// which pkg/api's database tests take too, so the packages of this module that migrate a schema
+// at the same time wait for one another.
+const migrationLock int64 = 0x5afeda7a0001
+
 // MigrationsDir is telemetry-gateway's migration directory.
 func MigrationsDir() string {
 	_, file, _, _ := runtime.Caller(0)
@@ -75,6 +80,17 @@ func Open(t testing.TB) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	// Each package's tests run in a process of their own, all on one database; the migrations create
+	// objects of the whole database, such as extensions, which concurrent migrations conflict on.
+	lock, err := admin.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := lock.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, migrationLock); err != nil {
+		t.Fatalf("lock the migrations: %v", err)
+	}
+	defer func() { _, _ = lock.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, migrationLock) }()
 	for _, f := range files {
 		body, err := os.ReadFile(f)
 		if err != nil {

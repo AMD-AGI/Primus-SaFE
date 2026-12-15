@@ -13,6 +13,7 @@ import (
 // NotificationChannelSpecApplyConfiguration represents a declarative configuration of the NotificationChannelSpec type for use
 // with apply.
 type NotificationChannelSpecApplyConfiguration struct {
+	// Type cannot be changed, since the rules sending to the channel chose their templates for it.
 	Type    *amdv1.NotificationChannelType  `json:"type,omitempty"`
 	Teams   *URLChannelApplyConfiguration   `json:"teams,omitempty"`
 	Webhook *URLChannelApplyConfiguration   `json:"webhook,omitempty"`

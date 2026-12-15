@@ -22,13 +22,15 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/alerts"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/api"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/statistics"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/vmclient"
 )
 
-// Server is dataplane-api: the HTTP servers, the stores they read, and the statistics module.
+// Server is dataplane-api: the HTTP servers, the stores they read, and the statistics and alerts
+// modules.
 type Server struct {
 	cfg    *Config
 	stores api.Stores
@@ -40,6 +42,13 @@ type Server struct {
 	statsDB      *sql.DB
 	stopStats    context.CancelFunc
 	statsStopped sync.WaitGroup
+
+	// alerts receives alerts on intake, the listener of alerts.intake_port; nil when off.
+	alerts        *alerts.Module
+	alertsDB      *sql.DB
+	intake        *http.Server
+	stopAlerts    context.CancelFunc
+	alertsStopped sync.WaitGroup
 }
 
 // NewServer opens the stores without connecting to them, so the service comes up, and answers
@@ -86,6 +95,12 @@ func NewServer(cfg *Config) (*Server, error) {
 	if cfg.Statistics.Enabled {
 		if err := s.newStatistics(registry); err != nil {
 			return nil, fmt.Errorf("statistics: %w", err)
+		}
+	}
+	if cfg.Alerts.Enabled {
+		if err := s.newAlerts(registry); err != nil {
+			s.closeDBs()
+			return nil, fmt.Errorf("alerts: %w", err)
 		}
 	}
 	return s, nil
@@ -139,6 +154,37 @@ func (s *Server) newStatistics(registry prometheus.Registerer) error {
 	return nil
 }
 
+// newAlerts builds the alerts module on its own pool, whose sessions may write, and its intake
+// listener, with a body limit of its own: vmalert sends every alert of a group in one request.
+func (s *Server) newAlerts(registry prometheus.Registerer) error {
+	cfg := s.cfg
+	restCfg, err := inClusterConfig()
+	if err != nil {
+		return fmt.Errorf("in-cluster config: %w", err)
+	}
+	restCfg.QPS, restCfg.Burst = cfg.Alerts.KubeQPS, cfg.Alerts.KubeBurst
+	restCfg.UserAgent = "dataplane-api/" + Version
+	amd, err := versioned.NewForConfig(restCfg)
+	if err != nil {
+		return err
+	}
+	db, err := sql.Open("postgres", cfg.Postgres.AlertsDSN())
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	db.SetMaxOpenConns(cfg.Alerts.MaxOpenConns)
+	db.SetMaxIdleConns(cfg.Alerts.MaxOpenConns)
+	db.SetConnMaxLifetime(30 * time.Minute)
+	module, err := alerts.New(cfg.Alerts.moduleConfig(), db, amd, registry)
+	if err != nil {
+		db.Close()
+		return err
+	}
+	s.alerts, s.alertsDB = module, db
+	s.intake = newHTTPServer(cfg, cfg.Alerts.IntakePort, module.Handler())
+	return nil
+}
+
 // Start listens and serves in the background, and starts the statistics module's campaign for its
 // Lease.
 func (s *Server) Start(ctx context.Context) error {
@@ -161,6 +207,15 @@ func (s *Server) Start(ctx context.Context) error {
 		go func() {
 			defer s.statsStopped.Done()
 			s.statistics.Run(statsCtx)
+		}()
+	}
+	if s.alerts != nil {
+		alertsCtx, cancel := context.WithCancel(ctx)
+		s.stopAlerts = cancel
+		s.alertsStopped.Add(1)
+		go func() {
+			defer s.alertsStopped.Done()
+			s.alerts.Run(alertsCtx)
 		}()
 	}
 	return nil
@@ -186,12 +241,25 @@ func (s *Server) Stop() {
 		}()
 	}
 	wg.Wait()
+	// The intake is drained, so no request queues a write any more.
+	if s.stopAlerts != nil {
+		s.stopAlerts()
+		s.alertsStopped.Wait()
+	}
 	if err := s.stores.Postgres.Close(); err != nil {
 		klog.Warningf("close database: %v", err)
 	}
-	if s.statsDB != nil {
-		if err := s.statsDB.Close(); err != nil {
-			klog.Warningf("close the statistics database: %v", err)
+	s.closeDBs()
+}
+
+// closeDBs closes the modules' pools.
+func (s *Server) closeDBs() {
+	for name, db := range map[string]*sql.DB{"statistics": s.statsDB, "alerts": s.alertsDB} {
+		if db == nil {
+			continue
+		}
+		if err := db.Close(); err != nil {
+			klog.Warningf("close the %s database: %v", name, err)
 		}
 	}
 }
@@ -204,8 +272,11 @@ func (s *Server) drainTimeout() time.Duration {
 }
 
 func (s *Server) servers() []*http.Server {
-	if s.prometheus == nil {
-		return []*http.Server{s.http}
+	out := []*http.Server{s.http}
+	for _, srv := range []*http.Server{s.prometheus, s.intake} {
+		if srv != nil {
+			out = append(out, srv)
+		}
 	}
-	return []*http.Server{s.http, s.prometheus}
+	return out
 }

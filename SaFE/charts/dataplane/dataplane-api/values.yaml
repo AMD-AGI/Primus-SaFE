@@ -214,9 +214,45 @@ statistics:
     workloadUidLabel: workload_uid
     workloadNamespaceLabel: workload_namespace
 
+# The alerts module, moved from Robust's telemetry-gateway: it receives the data plane's alerts on the
+# Service intake.name, records each firing in alert_events, resolves an alert no source has reported
+# for staleAfter, and keeps one Alert object per alert firing or resolved within resolvedTTL, in the
+# release namespace, which the management plane watches to silence, group and send them. Every
+# replica runs it; what they write is the same whichever does it.
+alerts:
+  enabled: true
+  # vmalert's notifier, the log rules and the node agents post here. Only the cluster reaches it: no
+  # one is granted its service proxy.
+  intake:
+    name: dataplane-alert-intake
+    port: 8082
+  staleAfter: 3m
+  sweepInterval: 30s
+  # A firing alert's lastSeenAt is its last report rounded down to this, so its object is rewritten at
+  # most this often.
+  seenInterval: 5m
+  resolvedTTL: 24h
+  # Beyond this many objects the alerts are only in alert_events, and an alert says so.
+  maxObjects: 2000
+  # alert_events keeps the alerts that ended this long.
+  retention: 180d
+  # vmalert sends every alert of a group in one request.
+  maxBodyBytes: 4194304
+  writeWorkers: 2
+  kubeQPS: 10
+  kubeBurst: 20
+  # Connections of the module's own pool, whose sessions may write.
+  maxOpenConns: 4
+  # POST /api/v1/alerts/agent needs this token in X-Robust-Service-Token. Without a Secret it rejects
+  # every request: it is the one source that can name a node faulty without a rule.
+  agentToken:
+    # A Secret in the release namespace.
+    existingSecret: ""
+    key: token
+
 crds:
-  # Install and update the GPUUtilization CRD with the release; it is kept when the release is
-  # removed.
+  # Install and update the GPUUtilization and Alert CRDs with the release; they are kept when the
+  # release is removed.
   install: true
 
 # A ServiceAccount that may only send GET requests through the service proxy to service.prometheus, so it

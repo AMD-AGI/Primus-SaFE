@@ -1,0 +1,193 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package api
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// Alert is one firing of an alert as alert_events records it, from fired_at to resolved_at. The
+// firings of one alert share its fingerprint.
+type Alert struct {
+	ID          int64  `json:"id"`
+	Fingerprint string `json:"fingerprint"`
+	AlertName   string `json:"alert_name"`
+	Severity    string `json:"severity"`
+	// Status is firing or resolved.
+	Status string `json:"status"`
+	// Source is metric, log, agent or dataplane-api.
+	Source string `json:"source"`
+	// NodeName and WorkloadID are what the alert is about; WorkloadID is the uid of the top workload,
+	// SaFE's for a SaFE Workload.
+	NodeName    string            `json:"node_name"`
+	WorkloadID  string            `json:"workload_id"`
+	Message     string            `json:"message"`
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+	FiredAt     string            `json:"fired_at"`
+	ResolvedAt  *string           `json:"resolved_at"`
+	// LastSeen is when a source last reported the alert firing.
+	LastSeen string `json:"last_seen"`
+}
+
+// AlertList is the body of GET /alerts, newest fired_at first. Continue is empty on the last page.
+type AlertList struct {
+	Items    []Alert `json:"items"`
+	Continue string  `json:"continue"`
+	Meta
+}
+
+// AlertResponse is the body of GET /alerts/{id}.
+type AlertResponse struct {
+	Alert
+	Meta
+}
+
+const alertColumns = `id, COALESCE(fingerprint, ''), alert_name, COALESCE(severity, ''), status, COALESCE(source, ''),
+       COALESCE(node_name, ''), COALESCE(workload_id, ''), COALESCE(message, ''), labels, annotations,
+       fired_at, resolved_at, last_seen`
+
+func scanAlert(row interface{ Scan(...any) error }) (Alert, time.Time, error) {
+	var (
+		a                   Alert
+		labels, annotations []byte
+		fired, seen         time.Time
+		resolved            sql.NullTime
+	)
+	if err := row.Scan(&a.ID, &a.Fingerprint, &a.AlertName, &a.Severity, &a.Status, &a.Source, &a.NodeName,
+		&a.WorkloadID, &a.Message, &labels, &annotations, &fired, &resolved, &seen); err != nil {
+		return a, fired, err
+	}
+	a.Labels, a.Annotations = stringMap(labels), stringMap(annotations)
+	a.FiredAt, a.LastSeen = formatTime(fired), formatTime(seen)
+	if resolved.Valid {
+		a.ResolvedAt = formatTimePtr(&resolved.Time)
+	}
+	return a, fired, nil
+}
+
+// stringMap decodes a JSONB object of strings; an absent or unreadable one is empty.
+func stringMap(b []byte) map[string]string {
+	m := map[string]string{}
+	if len(b) > 0 {
+		_ = json.Unmarshal(b, &m)
+	}
+	return m
+}
+
+func (a *API) handleListAlerts(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, err := parseLimit(q)
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	start, end, err := parseRange(q)
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	after, err := parseCursor(q)
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	var afterID int64
+	if after != nil {
+		if afterID, err = strconv.ParseInt(after.ID, 10, 64); err != nil {
+			a.writeError(w, r, invalidArgument("continue is not a token this server returned"))
+			return
+		}
+	}
+	status := q.Get("status")
+	if status != "" && status != "firing" && status != "resolved" {
+		a.writeError(w, r, invalidArgument("status %q is not firing or resolved", status))
+		return
+	}
+
+	var f where
+	f.eq("status", status)
+	f.eq("severity", q.Get("severity"))
+	f.eq("source", q.Get("source"))
+	f.eq("alert_name", q.Get("alert_name"))
+	f.eq("node_name", q.Get("node"))
+	f.eq("workload_id", q.Get("workload"))
+	f.eq("fingerprint", q.Get("fingerprint"))
+	// Alerts firing during [start, end]: fired by end and not resolved before start.
+	if !end.IsZero() {
+		f.add("fired_at <= ?", end)
+	}
+	if !start.IsZero() {
+		f.add("(resolved_at IS NULL OR resolved_at >= ?)", start)
+	}
+	if after != nil {
+		f.add("(fired_at < ? OR (fired_at = ? AND id < ?))", after.T, after.T, afterID)
+	}
+	query := "SELECT " + alertColumns + " FROM alert_events" + f.sql() +
+		fmt.Sprintf(" ORDER BY fired_at DESC, id DESC LIMIT %d", limit+1)
+
+	resp := &AlertList{Items: []Alert{}}
+	var fired []time.Time
+	err = a.stores.Postgres.Do(r.Context(), func(ctx context.Context, db *sql.DB) error {
+		rows, err := db.QueryContext(ctx, query, f.args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			item, t, err := scanAlert(rows)
+			if err != nil {
+				return err
+			}
+			resp.Items = append(resp.Items, item)
+			fired = append(fired, t)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	if len(resp.Items) > limit {
+		resp.Items = resp.Items[:limit]
+		last := resp.Items[limit-1]
+		resp.Continue = cursor{T: fired[limit-1], ID: strconv.FormatInt(last.ID, 10)}.encode()
+	}
+	a.writeJSON(w, http.StatusOK, resp)
+}
+
+func (a *API) handleGetAlert(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		a.writeError(w, r, invalidArgument("alert id %q is not a positive integer", r.PathValue("id")))
+		return
+	}
+	resp := &AlertResponse{}
+	found := true
+	err = a.stores.Postgres.Do(r.Context(), func(ctx context.Context, db *sql.DB) error {
+		var err error
+		resp.Alert, _, err = scanAlert(db.QueryRowContext(ctx, "SELECT "+alertColumns+" FROM alert_events WHERE id = $1", id))
+		if errors.Is(err, sql.ErrNoRows) {
+			found, err = false, nil
+		}
+		return err
+	})
+	if err == nil && !found {
+		err = notFound("no alert %d", id)
+	}
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, resp)
+}

@@ -26,6 +26,14 @@ type AddonTemplateListerExpansion interface{}
 // AddonTemplateNamespaceLister.
 type AddonTemplateNamespaceListerExpansion interface{}
 
+// AlertListerExpansion allows custom methods to be added to
+// AlertLister.
+type AlertListerExpansion interface{}
+
+// AlertNamespaceListerExpansion allows custom methods to be added to
+// AlertNamespaceLister.
+type AlertNamespaceListerExpansion interface{}
+
 // AlertRuleListerExpansion allows custom methods to be added to
 // AlertRuleLister.
 type AlertRuleListerExpansion interface{}

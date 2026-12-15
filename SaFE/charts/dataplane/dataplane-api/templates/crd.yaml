@@ -1,12 +1,15 @@
 {{- if .Values.crds.install }}
 {{- /*
-GPUUtilization, generated into files/crds by the charts Makefile. It is a template rather than in
-crds/ so that an upgrade installs and updates it too, and it is kept when the release is removed,
-as deleting it would delete the objects the management plane reads.
+GPUUtilization and Alert, generated into files/crds by the charts Makefile. They are templates rather than
+in crds/ so that an upgrade installs and updates them too, and they are kept when the release is removed,
+as deleting them would delete the objects the management plane reads.
 */}}
-{{- $crd := .Files.Get "files/crds/amd.com_gpuutilizations.yaml" | fromYaml }}
+{{- range $path, $_ := .Files.Glob "files/crds/*.yaml" }}
+{{- $crd := $.Files.Get $path | fromYaml }}
 {{- $annotations := merge (dict "helm.sh/resource-policy" "keep") ($crd.metadata.annotations | default dict) }}
 {{- $_ := set $crd.metadata "annotations" $annotations }}
-{{- $_ := set $crd.metadata "labels" (include "dataplane-api.labels" . | fromYaml) }}
+{{- $_ := set $crd.metadata "labels" (include "dataplane-api.labels" $ | fromYaml) }}
+---
 {{ toYaml $crd }}
+{{- end }}
 {{- end }}

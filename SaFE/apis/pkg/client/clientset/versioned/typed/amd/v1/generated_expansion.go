@@ -12,6 +12,8 @@ type AddonSuiteExpansion interface{}
 
 type AddonTemplateExpansion interface{}
 
+type AlertExpansion interface{}
+
 type AlertRuleExpansion interface{}
 
 type AlertSilenceExpansion interface{}

@@ -109,6 +109,36 @@ func (c *Client) ListEvents(ctx context.Context, opts ListEventsOptions) (*Event
 	return out, nil
 }
 
+// ListAlerts returns one page of the firings of alerts, newest first.
+func (c *Client) ListAlerts(ctx context.Context, opts ListAlertsOptions) (*AlertList, error) {
+	q := url.Values{}
+	set(q, "status", opts.Status)
+	set(q, "severity", opts.Severity)
+	set(q, "source", opts.Source)
+	set(q, "alert_name", opts.AlertName)
+	set(q, "node", opts.Node)
+	set(q, "workload", opts.Workload)
+	set(q, "fingerprint", opts.Fingerprint)
+	setPage(q, opts.Start, opts.End, opts.Limit, opts.Continue)
+	out := &AlertList{}
+	if err := c.call(ctx, http.MethodGet, "/alerts", q, nil, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetAlert returns one firing of an alert by its id.
+func (c *Client) GetAlert(ctx context.Context, id int64) (*AlertResponse, error) {
+	if id <= 0 {
+		return nil, fmt.Errorf("dataplaneclient: %d is not an alert id", id)
+	}
+	out := &AlertResponse{}
+	if err := c.call(ctx, http.MethodGet, "/alerts/"+strconv.FormatInt(id, 10), nil, nil, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SearchLogs runs req.Body as an OpenSearch _search over the daily indices of req.Kind.
 func (c *Client) SearchLogs(ctx context.Context, req LogSearchRequest) (*LogSearchResponse, error) {
 	req.Start, req.End = req.Start.UTC(), req.End.UTC()

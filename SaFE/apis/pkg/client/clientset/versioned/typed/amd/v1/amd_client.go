@@ -19,6 +19,7 @@ type AmdV1Interface interface {
 	AddonsGetter
 	AddonSuitesGetter
 	AddonTemplatesGetter
+	AlertsGetter
 	AlertRulesGetter
 	AlertSilencesGetter
 	ClustersGetter
@@ -56,6 +57,10 @@ func (c *AmdV1Client) AddonSuites() AddonSuiteInterface {
 
 func (c *AmdV1Client) AddonTemplates(namespace string) AddonTemplateInterface {
 	return newAddonTemplates(c, namespace)
+}
+
+func (c *AmdV1Client) Alerts(namespace string) AlertInterface {
+	return newAlerts(c, namespace)
 }
 
 func (c *AmdV1Client) AlertRules() AlertRuleInterface {

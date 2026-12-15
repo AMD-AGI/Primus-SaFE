@@ -1,0 +1,407 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package alerts
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/tools/cache"
+
+	amdv1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	amdfake "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/fake"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/internal/dbtest"
+)
+
+// startedModule is a module on a migrated schema whose informer has synced.
+func startedModule(t *testing.T, cfg Config) (*Module, *amdfake.Clientset, *sql.DB) {
+	t.Helper()
+	db := dbtest.Open(t)
+	m, amd := newTestModule(t, cfg, db)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	m.factory.Start(ctx.Done())
+	if !cache.WaitForCacheSync(ctx.Done(), m.synced) {
+		t.Fatal("the informer did not sync")
+	}
+	return m, amd, db
+}
+
+// drain writes the objects of every alert queued.
+func drain(t *testing.T, m *Module) {
+	t.Helper()
+	for m.queue.Len() > 0 {
+		m.processNext(context.Background())
+	}
+}
+
+// objects are the Alert objects by rule.
+func objects(t *testing.T, amd *amdfake.Clientset) map[string]amdv1.Alert {
+	t.Helper()
+	list, err := amd.AmdV1().Alerts(testNamespace).List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]amdv1.Alert{}
+	for _, obj := range list.Items {
+		out[obj.Status.Rule] = obj
+	}
+	return out
+}
+
+// waitListed waits until the informer has n objects.
+func waitListed(t *testing.T, m *Module, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		all, _ := m.lister.List(labels.Everything())
+		if len(all) == n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the informer has %d objects, want %d", len(all), n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+type row struct {
+	status   string
+	resolved bool
+}
+
+func rows(t *testing.T, db *sql.DB, name string) []row {
+	t.Helper()
+	r, err := db.Query(`SELECT status, resolved_at IS NOT NULL FROM alert_events WHERE alert_name = $1 ORDER BY id`, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var out []row
+	for r.Next() {
+		var x row
+		if err := r.Scan(&x.status, &x.resolved); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+func exec(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+const gpuHang = `{"status": "firing", "labels": {"alertname": "GPUHang", "severity": "critical", "node": "node-02", "gpu_id": "3",
+	"instance": "192.0.2.7:9400", "job": "device-exporter"}, "annotations": {"summary": "GPU 3 on node-02 is hung"},
+	"startsAt": "2026-12-09T07:02:30.5Z"}`
+
+// One alert reported again and again is one row and one object; it resolves, and firing again is a
+// second firing of the same object.
+func TestWebhookFiresRefreshesAndResolves(t *testing.T) {
+	m, amd, db := startedModule(t, testConfig())
+	h := m.Handler()
+	for range 3 {
+		rec := post(t, h, "/api/v1/alerts/webhook", `{"alerts": [`+gpuHang+`]}`)
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"accepted":1}` {
+			t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
+		}
+	}
+	equal(t, rows(t, db, "GPUHang"), []row{{"firing", false}}, "rows")
+	drain(t, m)
+	obj, ok := objects(t, amd)["GPUHang"]
+	if !ok {
+		t.Fatal("no object")
+	}
+	ev := &Event{AlertName: "GPUHang", NodeName: "node-02", Labels: map[string]string{"gpu_id": "3", "instance": "x"}}
+	ev.normalize()
+	fp := ev.fingerprint()
+	equal(t, obj.Name, amdv1.AlertName(fp), "name")
+	equal(t, obj.Labels, map[string]string{managedByLabel: FieldManager, amdv1.AlertRuleLabel: "GPUHang", amdv1.AlertSeverityLabel: "critical"}, "labels")
+	st := obj.Status
+	equal(t, []string{st.Fingerprint, st.State, st.Severity, st.Source, st.Message}, []string{fp, "firing", "critical", "metric", "GPU 3 on node-02 is hung"}, "status")
+	equal(t, st.Subject, amdv1.AlertSubject{Kind: "node", Name: "node-02", Node: "node-02"}, "subject")
+	equal(t, st.Labels["entity_scope"], "gpu", "entity_scope")
+	equal(t, st.Annotations, map[string]string{"summary": "GPU 3 on node-02 is hung"}, "annotations")
+	equal(t, st.StartsAt.UTC(), time.Date(2026, 12, 9, 7, 2, 30, 0, time.UTC), "startsAt")
+	equal(t, st.Count, int64(1), "count")
+	if st.EndsAt != nil || st.LastSeenAt.Before(&st.StartsAt) {
+		t.Errorf("endsAt %v, lastSeenAt %v", st.EndsAt, st.LastSeenAt)
+	}
+
+	// Alertmanager's v2 body has no status: an alert whose end has passed is resolved.
+	resolved := strings.Replace(gpuHang, `"status": "firing", `, ``, 1)
+	resolved = strings.Replace(resolved, `"startsAt"`, `"endsAt": "2026-12-09T07:30:00Z", "startsAt"`, 1)
+	rec := post(t, h, "/api/v2/alerts", `[`+resolved+`]`)
+	equal(t, rec.Code, http.StatusOK, "resolve status")
+	equal(t, rows(t, db, "GPUHang"), []row{{"resolved", true}}, "rows after resolving")
+	drain(t, m)
+	st = objects(t, amd)["GPUHang"].Status
+	if st.State != "resolved" || st.EndsAt == nil {
+		t.Fatalf("after resolving: state %s, endsAt %v", st.State, st.EndsAt)
+	}
+	// Resolving again changes nothing.
+	post(t, h, "/api/v2/alerts", `[`+resolved+`]`)
+	equal(t, m.queue.Len(), 0, "queued after a second resolve")
+
+	post(t, h, "/api/v1/alerts/webhook", `{"alerts": [`+gpuHang+`]}`)
+	equal(t, rows(t, db, "GPUHang"), []row{{"resolved", true}, {"firing", false}}, "rows after firing again")
+	drain(t, m)
+	st = objects(t, amd)["GPUHang"].Status
+	if st.State != "firing" || st.EndsAt != nil || st.Count != 2 {
+		t.Errorf("firing again: state %s, endsAt %v, count %d", st.State, st.EndsAt, st.Count)
+	}
+}
+
+// The sweep resolves an alert no source reported for StaleAfter and deletes the rows of the alerts
+// that ended longer than Retention ago, and no firing one.
+func TestSweepResolvesStaleAlertsAndDeletesOldRows(t *testing.T) {
+	m, amd, db := startedModule(t, testConfig())
+	rec := post(t, m.Handler(), "/api/v1/alerts/log", `{"rule_name": "OOMKilled", "node_name": "node-03", "message": "killed"}`)
+	equal(t, rec.Code, http.StatusOK, "status")
+	post(t, m.Handler(), "/api/v1/alerts/log", `{"rule_name": "Fresh", "node_name": "node-03"}`)
+	exec(t, db, `UPDATE alert_events SET last_seen = NOW() - INTERVAL '10 minutes' WHERE alert_name = 'OOMKilled'`)
+	exec(t, db, `INSERT INTO alert_events (alert_name, status, fingerprint, fired_at, resolved_at, last_seen)
+		VALUES ('Old', 'resolved', 'fp-old', NOW() - INTERVAL '200 days', NOW() - INTERVAL '199 days', NOW() - INTERVAL '199 days'),
+		       ('OldFiring', 'firing', 'fp-old-firing', NOW() - INTERVAL '200 days', NULL, NOW())`)
+
+	m.sweep(context.Background())
+	equal(t, rows(t, db, "OOMKilled"), []row{{"resolved", true}}, "stale alert")
+	equal(t, rows(t, db, "Fresh"), []row{{"firing", false}}, "fresh alert")
+	equal(t, len(rows(t, db, "Old")), 0, "old resolved rows")
+	equal(t, len(rows(t, db, "OldFiring")), 1, "old firing rows")
+	got := objects(t, amd)
+	equal(t, got["OOMKilled"].Status.State, "resolved", "stale alert's object")
+	equal(t, got["Fresh"].Status.State, "firing", "fresh alert's object")
+	equal(t, got["OOMKilled"].Status.Source, "log", "source")
+	if _, ok := got["Old"]; ok {
+		t.Error("an object for a deleted row")
+	}
+
+	// Retention runs once an hour.
+	exec(t, db, `INSERT INTO alert_events (alert_name, status, fingerprint, fired_at, resolved_at, last_seen)
+		VALUES ('Old', 'resolved', 'fp-old', NOW() - INTERVAL '200 days', NOW() - INTERVAL '199 days', NOW() - INTERVAL '199 days')`)
+	m.sweep(context.Background())
+	equal(t, len(rows(t, db, "Old")), 1, "old rows within the hour")
+	m.retentionRan = m.retentionRan.Add(-retentionInterval)
+	m.sweep(context.Background())
+	equal(t, len(rows(t, db, "Old")), 0, "old rows an hour later")
+}
+
+func fire(t *testing.T, m *Module, name, severity, node string) {
+	t.Helper()
+	rec := post(t, m.Handler(), "/api/v1/alerts/webhook", fmt.Sprintf(
+		`{"alerts": [{"status": "firing", "labels": {"alertname": %q, "severity": %q, "node": %q}}]}`, name, severity, node))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fire %s: %d %s", name, rec.Code, rec.Body.String())
+	}
+}
+
+// Beyond MaxObjects the firing and more severe alerts keep an object, the overflow alert fires, and it
+// resolves once they fit again; an object resolved longer than ResolvedTTL ago is deleted.
+func TestReconcileKeepsMaxObjectsAndRaisesOverflow(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxObjects = 2
+	m, amd, db := startedModule(t, cfg)
+	fire(t, m, "Info", "info", "n1")
+	fire(t, m, "Critical", "critical", "n2")
+	fire(t, m, "Warning", "warning", "n3")
+	m.queue.ShutDown()
+
+	if err := m.reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := objects(t, amd)
+	if len(got) != 3 || got["Critical"].Name == "" || got["Warning"].Name == "" || got[OverflowAlert].Name == "" {
+		t.Fatalf("objects %v", keys(got))
+	}
+	overflow := got[OverflowAlert].Status
+	equal(t, []string{overflow.State, overflow.Source, overflow.Subject.Kind}, []string{"firing", SourceSelf, "cluster"}, "overflow")
+	equal(t, rows(t, db, OverflowAlert), []row{{"firing", false}}, "overflow rows")
+	equal(t, testutil.ToFloat64(m.metrics.overflow), 1.0, "overflow metric")
+
+	// The critical alert resolved a day and more ago: two alerts left, which fit.
+	exec(t, db, `UPDATE alert_events SET status = 'resolved', resolved_at = NOW() - INTERVAL '25 hours',
+		last_seen = NOW() - INTERVAL '25 hours' WHERE alert_name = 'Critical'`)
+	waitListed(t, m, 3)
+	if err := m.reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got = objects(t, amd)
+	equal(t, keys(got), []string{OverflowAlert, "Info", "Warning"}, "objects after the critical alert expired")
+	equal(t, got[OverflowAlert].Status.State, "resolved", "overflow state")
+	equal(t, rows(t, db, OverflowAlert), []row{{"resolved", true}}, "overflow rows")
+	equal(t, testutil.ToFloat64(m.metrics.overflow), 0.0, "overflow metric")
+
+	// Nothing changed: no write.
+	waitListed(t, m, 3)
+	before := len(amd.Actions())
+	if err := m.reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range amd.Actions()[before:] {
+		if a.GetVerb() != "list" && a.GetVerb() != "watch" {
+			t.Errorf("a reconcile without changes did %s %s", a.GetVerb(), a.GetResource().Resource)
+		}
+	}
+}
+
+// sync does not create an object beyond MaxObjects; the next sweep raises the overflow alert.
+func TestSyncStopsAtMaxObjects(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxObjects = 1
+	m, amd, _ := startedModule(t, cfg)
+	fire(t, m, "First", "warning", "n1")
+	drain(t, m)
+	waitListed(t, m, 1)
+	fire(t, m, "Second", "critical", "n2")
+	drain(t, m)
+	equal(t, keys(objects(t, amd)), []string{"First"}, "objects")
+}
+
+func keys(m map[string]amdv1.Alert) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	for i := range out {
+		for j := i + 1; j < len(out); j++ {
+			if out[j] < out[i] {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	return out
+}
+
+// An alert naming only a pod is about the pod's top workload, named by its SaFE identity.
+func TestWorkloadSubjectAndPodBackfill(t *testing.T) {
+	m, amd, db := startedModule(t, testConfig())
+	exec(t, db, `INSERT INTO workload (uid, infra_type, kind, name, namespace, origin) VALUES ('safe-1', 'kubernetes', 'Workload', 'train-a', 'team-a', 'primus-safe')`)
+	exec(t, db, `INSERT INTO workload (uid, infra_type, kind, name, namespace, parent_uid, root_uid) VALUES ('job-1', 'kubernetes', 'PyTorchJob', 'train-a', 'team-a', 'safe-1', 'safe-1')`)
+	exec(t, db, `INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', 'pod-1', 'safe-1'), ('kubernetes', 'pod-1', 'job-1')`)
+	exec(t, db, `INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state) VALUES ('pod-1', 'kubernetes', 'train-a-worker-0', 'team-a', 'RUNNING')`)
+
+	post(t, m.Handler(), "/api/v1/alerts/webhook", `{"alerts": [
+		{"status": "firing", "labels": {"alertname": "ByName", "pod": "train-a-worker-0", "namespace": "team-a", "node": "n1"}},
+		{"status": "firing", "labels": {"alertname": "ByUID", "pod_uid": "pod-1"}},
+		{"status": "firing", "labels": {"alertname": "Unknown", "pod": "other", "namespace": "team-a"}}]}`)
+	drain(t, m)
+	got := objects(t, amd)
+	want := amdv1.AlertSubject{Kind: "workload", Node: "n1", SafeUID: "safe-1", ID: "train-a", UID: "job-1", Namespace: "team-a"}
+	equal(t, got["ByName"].Status.Subject, want, "by name")
+	want.Node = ""
+	equal(t, got["ByUID"].Status.Subject, want, "by uid")
+	equal(t, got["ByUID"].Status.Labels["workload"], "safe-1", "workload label")
+	equal(t, got["Unknown"].Status.Subject, amdv1.AlertSubject{Kind: "cluster"}, "unknown pod")
+}
+
+// A fault fires the check's alert, a script error the script-error alert, a pass resolves both and a
+// skip changes nothing.
+func TestAgentReports(t *testing.T) {
+	m, _, db := startedModule(t, testConfig())
+	report := func(body string) string {
+		rec := post(t, m.Handler(), "/api/v1/alerts/agent", body, AgentTokenHeader, testToken)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
+		}
+		return strings.TrimSpace(rec.Body.String())
+	}
+	equal(t, report(`{"node_name": "n1", "results": [
+		{"error_code": "G1", "check_name": "xgmi", "severity": "critical", "exit_code": 1},
+		{"error_code": "G2", "check_name": "pcie", "exit_code": 3},
+		{"error_code": "G3", "check_name": "ras", "exit_code": 2},
+		{"error_code": "", "exit_code": 1}]}`), `{"accepted":2,"fired":2}`, "faults")
+	equal(t, rows(t, db, "agent-check-G1"), []row{{"firing", false}}, "fault rows")
+	equal(t, rows(t, db, AgentScriptErrorAlert), []row{{"firing", false}}, "script error rows")
+	equal(t, len(rows(t, db, "agent-check-G3")), 0, "skip rows")
+
+	equal(t, report(`{"node_name": "n1", "results": [{"error_code": "G1", "check_name": "xgmi", "exit_code": 0}]}`),
+		`{"accepted":2,"resolved":1}`, "G1 passes")
+	equal(t, rows(t, db, "agent-check-G1"), []row{{"resolved", true}}, "fault rows after the pass")
+	equal(t, report(`{"node_name": "n1", "results": [{"error_code": "G2", "check_name": "pcie", "exit_code": 0}]}`),
+		`{"accepted":2,"resolved":1}`, "G2 passes")
+	equal(t, rows(t, db, AgentScriptErrorAlert), []row{{"resolved", true}}, "script error rows after the pass")
+	equal(t, report(`{"node_name": " ", "results": [{"error_code": "G1", "exit_code": 1}]}`), `{"accepted":0}`, "no node")
+}
+
+// Run writes the objects of the alerts that change and sweeps until its context ends.
+func TestRunWritesObjectsUntilStopped(t *testing.T) {
+	cfg := testConfig()
+	cfg.SweepInterval = 50 * time.Millisecond
+	db := dbtest.Open(t)
+	m, amd := newTestModule(t, cfg, db)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		m.Run(ctx)
+		close(done)
+	}()
+	fire(t, m, "Running", "warning", "n1")
+	deadline := time.Now().Add(10 * time.Second)
+	for objects(t, amd)["Running"].Name == "" {
+		if time.Now().After(deadline) {
+			t.Fatal("no object written")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for testutil.ToFloat64(m.metrics.lastSweep) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no sweep completed")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return")
+	}
+}
+
+// The object of an alert whose rows are gone is deleted.
+func TestSyncDeletesTheObjectOfAnAlertWithoutRows(t *testing.T) {
+	m, amd, db := startedModule(t, testConfig())
+	fire(t, m, "Gone", "warning", "n1")
+	drain(t, m)
+	waitListed(t, m, 1)
+	fp := objects(t, amd)["Gone"].Status.Fingerprint
+	exec(t, db, `DELETE FROM alert_events WHERE alert_name = 'Gone'`)
+	m.queue.Add(fp)
+	drain(t, m)
+	equal(t, len(objects(t, amd)), 0, "objects")
+	// Nothing to delete twice.
+	waitListed(t, m, 0)
+	m.queue.Add(fp)
+	drain(t, m)
+}
+
+// Two reports of a new alert at once insert one row.
+func TestConcurrentReportsInsertOneRow(t *testing.T) {
+	m, _, db := startedModule(t, testConfig())
+	done := make(chan struct{})
+	for range 8 {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			post(t, m.Handler(), "/api/v1/alerts/webhook", `{"alerts": [`+gpuHang+`]}`)
+		}()
+	}
+	for range 8 {
+		<-done
+	}
+	equal(t, rows(t, db, "GPUHang"), []row{{"firing", false}}, "rows")
+}

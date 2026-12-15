@@ -297,6 +297,62 @@ type ListEventsOptions struct {
 	Continue     string
 }
 
+// Alert states.
+const (
+	AlertFiring   = "firing"
+	AlertResolved = "resolved"
+)
+
+// Alert is one firing of an alert, from FiredAt to ResolvedAt; the firings of one alert share its
+// Fingerprint. NodeName and WorkloadID are what it is about; WorkloadID is the uid of the top
+// workload, SaFE's for a SaFE Workload.
+type Alert struct {
+	ID          int64             `json:"id"`
+	Fingerprint string            `json:"fingerprint"`
+	AlertName   string            `json:"alert_name"`
+	Severity    string            `json:"severity"`
+	Status      string            `json:"status"`
+	Source      string            `json:"source"`
+	NodeName    string            `json:"node_name"`
+	WorkloadID  string            `json:"workload_id"`
+	Message     string            `json:"message"`
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+	FiredAt     time.Time         `json:"fired_at"`
+	ResolvedAt  *time.Time        `json:"resolved_at"`
+	// LastSeen is when a source last reported the alert firing.
+	LastSeen time.Time `json:"last_seen"`
+}
+
+// AlertResponse is the body of GET /alerts/{id}.
+type AlertResponse struct {
+	Alert
+	ServerTime time.Time `json:"server_time"`
+}
+
+// AlertList is a page of GET /alerts, newest FiredAt first; Continue is empty on the last page.
+type AlertList struct {
+	Items      []Alert   `json:"items"`
+	Continue   string    `json:"continue"`
+	ServerTime time.Time `json:"server_time"`
+}
+
+// ListAlertsOptions filter GET /alerts; zero values do not filter. Start and End select the alerts
+// firing during them.
+type ListAlertsOptions struct {
+	Status      string
+	Severity    string
+	Source      string
+	AlertName   string
+	Node        string
+	Workload    string
+	Fingerprint string
+	Start       time.Time
+	End         time.Time
+	Limit       int
+	Continue    string
+}
+
 // Kinds of log search.
 const (
 	LogKindContainer = "container"
