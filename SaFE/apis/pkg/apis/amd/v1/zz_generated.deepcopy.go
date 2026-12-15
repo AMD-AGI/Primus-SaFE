@@ -3969,6 +3969,11 @@ func (in *WorkloadSpec) DeepCopyInto(out *WorkloadSpec) {
 		*out = new(int)
 		**out = **in
 	}
+	if in.PendingTimeout != nil {
+		in, out := &in.PendingTimeout, &out.PendingTimeout
+		*out = new(int)
+		**out = **in
+	}
 	if in.CustomerLabels != nil {
 		in, out := &in.CustomerLabels, &out.CustomerLabels
 		*out = make(map[string]string, len(*in))

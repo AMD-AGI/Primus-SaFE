@@ -1424,6 +1424,14 @@ func (v *WorkloadValidator) validateTimeout(ctx context.Context, workload *v1.Wo
 	return nil
 }
 
+// validatePendingTimeout rejects a negative pending timeout.
+func validatePendingTimeout(workload *v1.Workload) error {
+	if workload.GetPendingTimeout() < 0 {
+		return commonerrors.NewBadRequest("pendingTimeout must not be negative")
+	}
+	return nil
+}
+
 // WorkloadValidator validates Workload resources on create and update operations.
 type WorkloadValidator struct {
 	client.Client
@@ -1597,6 +1605,9 @@ func (v *WorkloadValidator) validateOnUpdate(ctx context.Context, newWorkload, o
 // validateCommon validates required params, workspace, service, health check, resources, template and display name.
 func (v *WorkloadValidator) validateCommon(ctx context.Context, newWorkload, oldWorkload *v1.Workload) error {
 	var err error
+	if err = validatePendingTimeout(newWorkload); err != nil {
+		return err
+	}
 	switch newWorkload.SpecKind() {
 	case common.AuthoringKind:
 		err = v.validateAuthoring(newWorkload)

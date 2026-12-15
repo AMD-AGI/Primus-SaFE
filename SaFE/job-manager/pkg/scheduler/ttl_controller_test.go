@@ -41,6 +41,7 @@ import (
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
+	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
 func ttlScheme(t *testing.T) *runtime.Scheme {
@@ -70,6 +71,11 @@ func TestWorkloadTTLChangePredicateCreate(t *testing.T) {
 	tw.Spec.Timeout = intPtr(60)
 	assert.Equal(t, p.Create(event.CreateEvent{Object: tw}), true)
 
+	// Pending timeout set -> true.
+	pw := &v1.Workload{}
+	pw.Spec.PendingTimeout = intPtr(60)
+	assert.Equal(t, p.Create(event.CreateEvent{Object: pw}), true)
+
 	// Neither -> false.
 	assert.Equal(t, p.Create(event.CreateEvent{Object: &v1.Workload{}}), false)
 
@@ -90,6 +96,25 @@ func TestWorkloadTTLChangePredicateUpdate(t *testing.T) {
 	n2 := &v1.Workload{}
 	n2.Spec.Timeout = intPtr(30)
 	assert.Equal(t, p.Update(event.UpdateEvent{ObjectOld: o2, ObjectNew: n2}), true)
+
+	// Pending timeout value changed -> true.
+	o3 := &v1.Workload{}
+	n3 := &v1.Workload{}
+	n3.Spec.PendingTimeout = intPtr(30)
+	assert.Equal(t, p.Update(event.UpdateEvent{ObjectOld: o3, ObjectNew: n3}), true)
+
+	// Scheduled start changed on a workload with a pending timeout -> true.
+	o4 := &v1.Workload{}
+	o4.Spec.PendingTimeout = intPtr(600)
+	n4 := o4.DeepCopy()
+	n4.Spec.CronJobs = []v1.CronJob{{Schedule: "2030-01-01T00:00:00.000Z", Action: v1.CronStart}}
+	assert.Equal(t, p.Update(event.UpdateEvent{ObjectOld: o4, ObjectNew: n4}), true)
+
+	// Scheduled start changed without a pending timeout -> false.
+	o5 := &v1.Workload{}
+	n5 := &v1.Workload{}
+	n5.Spec.CronJobs = []v1.CronJob{{Schedule: "2030-01-01T00:00:00.000Z", Action: v1.CronStart}}
+	assert.Equal(t, p.Update(event.UpdateEvent{ObjectOld: o5, ObjectNew: n5}), false)
 
 	// No relevant change -> false.
 	assert.Equal(t, p.Update(event.UpdateEvent{ObjectOld: &v1.Workload{}, ObjectNew: &v1.Workload{}}), false)
@@ -151,6 +176,67 @@ func TestTTLHandleTimeoutStopsAndDeletes(t *testing.T) {
 
 	_, err := r.handle(context.Background(), w)
 	assert.NilError(t, err)
+}
+
+func TestTTLHandleQueuedPastPendingTimeoutStopsAndDeletes(t *testing.T) {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{
+		Name: "w", CreationTimestamp: metav1.Time{Time: time.Now().Add(-10 * time.Second)}}}
+	w.Spec.PendingTimeout = intPtr(1)
+	cl := ctrlfake.NewClientBuilder().
+		WithScheme(ttlScheme(t)).
+		WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).
+		Build()
+	r := newWorkloadTTLController(cl, nil)
+
+	_, err := r.handle(context.Background(), w)
+	assert.NilError(t, err)
+	assert.Equal(t, w.Status.Phase, v1.WorkloadStopped)
+	assert.Equal(t, v1.GetAnnotation(w, v1.WorkloadStopReasonAnnotation), "pending_timeout")
+	err = cl.Get(context.Background(), ctrlclient.ObjectKeyFromObject(w), &v1.Workload{})
+	assert.Assert(t, apierrors.IsNotFound(err))
+}
+
+func TestTTLHandleQueuedWithinPendingTimeoutRequeues(t *testing.T) {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w", CreationTimestamp: metav1.Now()}}
+	w.Spec.PendingTimeout = intPtr(3600)
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).Build()
+	r := newWorkloadTTLController(cl, nil)
+
+	res, err := r.handle(context.Background(), w)
+	assert.NilError(t, err)
+	assert.Assert(t, res.RequeueAfter > 0)
+	assert.Equal(t, w.Status.Phase, v1.WorkloadPhase(""))
+}
+
+func TestTTLHandlePendingTimeoutWaitsForScheduledStart(t *testing.T) {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{
+		Name: "w", CreationTimestamp: metav1.Time{Time: time.Now().Add(-10 * time.Minute)}}}
+	w.Spec.PendingTimeout = intPtr(600)
+	w.Spec.CronJobs = []v1.CronJob{{
+		Schedule: time.Now().UTC().Add(2 * time.Hour).Format(timeutil.TimeRFC3339Milli), Action: v1.CronStart}}
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).Build()
+	r := newWorkloadTTLController(cl, nil)
+
+	res, err := r.handle(context.Background(), w)
+	assert.NilError(t, err)
+	assert.Assert(t, res.RequeueAfter > time.Hour)
+	assert.Equal(t, w.Status.Phase, v1.WorkloadPhase(""))
+}
+
+func TestTTLHandleStartedIgnoresPendingTimeout(t *testing.T) {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{
+		Name: "w", CreationTimestamp: metav1.Time{Time: time.Now().Add(-time.Hour)}}}
+	w.Spec.PendingTimeout = intPtr(1)
+	w.Status.Phase = v1.WorkloadRunning
+	w.Status.StartTime = &metav1.Time{Time: time.Now()}
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).Build()
+	r := newWorkloadTTLController(cl, nil)
+
+	res, err := r.handle(context.Background(), w)
+	assert.NilError(t, err)
+	assert.Equal(t, res.RequeueAfter, time.Duration(0))
+	assert.Equal(t, w.Status.Phase, v1.WorkloadRunning)
 }
 
 func TestTTLHandleStartTimeNil(t *testing.T) {

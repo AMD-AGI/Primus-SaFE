@@ -50,6 +50,7 @@ const sandboxKilledMessage = "the sandbox is killed by its user"
 var stopEventReasons = map[jobutils.StopReason]string{
 	jobutils.StopReasonLowUtilization: "LowUtilizationReclaimed",
 	jobutils.StopReasonTimeout:        "TimedOut",
+	jobutils.StopReasonPendingTimeout: "PendingTimedOut",
 	jobutils.StopReasonManual:         "StoppedByUser",
 	jobutils.StopReasonOwnerCascade:   "OwnerEnded",
 	stopReasonDeleted:                 "WorkloadDeleted",

@@ -7,6 +7,7 @@ package scheduler
 
 import (
 	"context"
+	"reflect"
 	"strconv"
 	"sync"
 	"time"
@@ -39,6 +40,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
+	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
 const (
@@ -114,7 +116,7 @@ func (WorkloadTTLChangePredicate) Create(e event.CreateEvent) bool {
 	if !ok {
 		return false
 	}
-	if workload.IsEnd() || workload.GetTimeout() > 0 {
+	if workload.IsEnd() || workload.GetTimeout() > 0 || workload.GetPendingTimeout() > 0 {
 		return true
 	}
 	return false
@@ -133,10 +135,15 @@ func (WorkloadTTLChangePredicate) Update(e event.UpdateEvent) bool {
 	if !oldWorkload.IsTimeout() && newWorkload.IsTimeout() {
 		return true
 	}
-	if oldWorkload.GetTimeout() != newWorkload.GetTimeout() {
+	if oldWorkload.GetTimeout() != newWorkload.GetTimeout() ||
+		oldWorkload.GetPendingTimeout() != newWorkload.GetPendingTimeout() {
 		return true
 	}
 	if newWorkload.GetTimeout() > 0 && oldWorkload.Status.StartTime == nil && newWorkload.Status.StartTime != nil {
+		return true
+	}
+	// The queue deadline depends on the scheduled start, so a change to it is reconciled.
+	if newWorkload.GetPendingTimeout() > 0 && !reflect.DeepEqual(oldWorkload.Spec.CronJobs, newWorkload.Spec.CronJobs) {
 		return true
 	}
 	return false
@@ -195,8 +202,21 @@ func (r *WorkloadTTLController) handle(ctx context.Context, workload *v1.Workloa
 			break
 		}
 		err = r.deleteWorkload(ctx, workload)
+	case workload.IsPendingTimeout(scheduledStartTime(workload)):
+		klog.Infof("TTL controller stopping and deleting workload %s: pending timed out (pending timeout: %d seconds)",
+			workload.Name, workload.GetPendingTimeout())
+		if err = jobutils.MarkWorkloadStopped(
+			ctx, r.Client, workload,
+			jobutils.StopReasonPendingTimeout, "the workload has been pending longer than its pending timeout",
+		); err != nil {
+			break
+		}
+		err = r.deleteWorkload(ctx, workload)
 	case workload.Status.StartTime == nil:
-		break
+		if workload.GetPendingTimeout() > 0 && workload.IsPending() {
+			// The deadline may pass after IsPendingTimeout was evaluated, so keep the delay positive.
+			result.RequeueAfter = max(workload.PendingTimeoutRemaining(scheduledStartTime(workload)), time.Second)
+		}
 	case workload.GetTimeout() > 0:
 		timeoutStamp := workload.Status.StartTime.Add(time.Duration(workload.GetTimeout()) * time.Second)
 		remaining := timeoutStamp.Sub(nowTime)
@@ -204,6 +224,22 @@ func (r *WorkloadTTLController) handle(ctx context.Context, workload *v1.Workloa
 		klog.Infof("the workload %s will time out in %d seconds", workload.Name, int(remaining.Seconds()))
 	}
 	return result, err
+}
+
+// scheduledStartTime returns the latest start time among the workload's CronStart jobs, or the zero time
+// when it has none. The scheduler keeps the workload queued until that time.
+func scheduledStartTime(workload *v1.Workload) time.Time {
+	var latest time.Time
+	for _, job := range workload.Spec.CronJobs {
+		if job.Action != v1.CronStart {
+			continue
+		}
+		_, scheduleTime, err := timeutil.CvtTime3339ToCronStandard(job.Schedule)
+		if err == nil && scheduleTime.After(latest) {
+			latest = scheduleTime
+		}
+	}
+	return latest
 }
 
 // deleteWorkload deletes a workload that has exceeded its TTL.

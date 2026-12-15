@@ -56,6 +56,7 @@ func workloadCreateSchema() map[string]any {
 			"description":                prop("string", "Workload description"),
 			"priority":                   prop("integer", "Priority level (0-2), default 0"),
 			"timeout":                    prop("integer", "Timeout in seconds, default 0 (no timeout)"),
+			"pending_timeout":            prop("integer", "Maximum queue time in seconds, default 0 (disabled)"),
 			"max_retry":                  prop("integer", "Maximum retry count, default 0"),
 			"env":                        propObject(map[string]any{}, "Environment variables as key-value pairs. For RayJob: RAY_JOB_ENTRYPOINT is required (the main training command submitted to Ray cluster, e.g. 'bash my-train-job.sh')."),
 			"specified_nodes":            propArray(prop("string", ""), "List of node IDs to run on"),
@@ -110,6 +111,11 @@ func buildWorkloadCreateBody(p map[string]any) (map[string]any, error) {
 	if _, ok := p["timeout"]; ok {
 		if n, ok := getInt(p, "timeout"); ok {
 			body["timeout"] = n
+		}
+	}
+	if _, ok := p["pending_timeout"]; ok {
+		if n, ok := getInt(p, "pending_timeout"); ok {
+			body["pendingTimeout"] = n
 		}
 	}
 	if _, ok := p["max_retry"]; ok {
@@ -263,15 +269,16 @@ func workloadUpdate() *mcpserver.MCPTool {
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"workload_id":  prop("string", "Workload ID to update"),
-				"priority":     prop("integer", "New priority level (0-2)"),
-				"images":       propArray(prop("string", ""), "New container image URLs array (must provide complete array)"),
-				"entry_points": propArray(prop("string", ""), "New startup commands (Base64 encoded) array (must provide complete array)"),
-				"description":  prop("string", "New description"),
-				"timeout":      prop("integer", "New timeout in seconds"),
-				"max_retry":    prop("integer", "New maximum retry count"),
-				"env":          propObject(map[string]any{}, "New environment variables (must provide complete object)"),
-				"service":      propObject(map[string]any{}, "New service configuration"),
+				"workload_id":     prop("string", "Workload ID to update"),
+				"priority":        prop("integer", "New priority level (0-2)"),
+				"images":          propArray(prop("string", ""), "New container image URLs array (must provide complete array)"),
+				"entry_points":    propArray(prop("string", ""), "New startup commands (Base64 encoded) array (must provide complete array)"),
+				"description":     prop("string", "New description"),
+				"timeout":         prop("integer", "New timeout in seconds"),
+				"pending_timeout": prop("integer", "New maximum queue time in seconds, 0 disables it. Only a pending workload accepts a change"),
+				"max_retry":       prop("integer", "New maximum retry count"),
+				"env":             propObject(map[string]any{}, "New environment variables (must provide complete object)"),
+				"service":         propObject(map[string]any{}, "New service configuration"),
 				"resources": propArray(map[string]any{
 					"type": "object",
 				}, "New resources array (must provide complete array)"),
@@ -305,6 +312,11 @@ func workloadUpdate() *mcpserver.MCPTool {
 			if _, ok := p["timeout"]; ok {
 				if n, ok := getInt(p, "timeout"); ok {
 					body["timeout"] = n
+				}
+			}
+			if _, ok := p["pending_timeout"]; ok {
+				if n, ok := getInt(p, "pending_timeout"); ok {
+					body["pendingTimeout"] = n
 				}
 			}
 			if _, ok := p["max_retry"]; ok {

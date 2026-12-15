@@ -133,6 +133,7 @@ type StopReason string
 
 const (
 	StopReasonTimeout        StopReason = "timeout"
+	StopReasonPendingTimeout StopReason = "pending_timeout"
 	StopReasonOwnerCascade   StopReason = "owner_cascade"
 	StopReasonManual         StopReason = "manual"
 	StopReasonLowUtilization StopReason = "low_utilization"
