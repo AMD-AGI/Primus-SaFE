@@ -326,12 +326,13 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 }
 
 // userExemptions returns, per user id, the workspaces where the user is exempt from the low
-// utilization policy: the workspaces where the user is an important user or a manager.
+// utilization policy: the workspaces the user manages. Other members are exempted by a personal
+// policy that disables it.
 func userExemptions(users []v1.User) map[string]map[string]bool {
 	exempt := make(map[string]map[string]bool)
 	for i := range users {
 		u := &users[i]
-		for _, workspace := range append(commonuser.GetImportantWorkspace(u), commonuser.GetManagedWorkspace(u)...) {
+		for _, workspace := range commonuser.GetManagedWorkspace(u) {
 			if exempt[u.Name] == nil {
 				exempt[u.Name] = make(map[string]bool)
 			}

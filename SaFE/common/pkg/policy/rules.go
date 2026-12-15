@@ -96,8 +96,7 @@ var rules = []Rule{
 		IsSet:   func(r *v1.PolicyRules) bool { return r.IdleTime != "" },
 	},
 	{
-		Name: RuleMaxRuntime,
-		// Accepted once workload.policy_max_runtime_enable is on, see ValidateOptions.
+		Name:    RuleMaxRuntime,
 		Phase:   v1.PolicyMigratedPhaseA,
 		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf: true,

@@ -787,7 +787,7 @@ func (h *Handler) authWorkloadCreateRuntime(c *gin.Context, workload *v1.Workloa
 		return nil, err
 	}
 	v1.SetAnnotation(workload, v1.WorkloadRuntimeExtendedByAnnotation, requestUser.Name)
-	return commonworkload.NewRuntimeExtendedCondition(fmt.Sprintf("runtime set to %s by %s, above the qos limit %s",
+	return commonworkload.NewRuntimeExtendedCondition(fmt.Sprintf("runtime set to %s by %s, above the policy limit %s",
 		commonworkload.FormatRuntime(*workload.Spec.Timeout), requestUserName(c, requestUser),
 		commonworkload.FormatRuntime(ceiling))), nil
 }
@@ -898,6 +898,7 @@ func (h *Handler) authWorkloadLongRuntime(c *gin.Context, workload *v1.Workload,
 	timeout, ceiling int, requestUser *v1.User, roles []*v1.Role) error {
 	err := h.authWorkloadAction(c, workload, verb, authority.WorkloadLongRuntimeKind, requestUser, roles)
 	if err != nil && apierrors.IsForbidden(err) {
+		commonpolicy.RejectionsTotal.WithLabelValues(commonqos.WorkspaceID(workload), commonpolicy.RejectTimeout).Inc()
 		return commonerrors.NewForbidden(fmt.Sprintf("timeout %s is above the limit of %s for %s workloads "+
 			"in workspace %s; a longer or unlimited timeout requires the %s grant in the workspace",
 			commonworkload.FormatRuntime(timeout), commonworkload.FormatRuntime(ceiling),
@@ -906,8 +907,8 @@ func (h *Handler) authWorkloadLongRuntime(c *gin.Context, workload *v1.Workload,
 	return err
 }
 
-// runtimeCeiling is the timeout ceiling, in seconds, of the workload: its qos value, or what the
-// Policies decide once workload.policy_max_runtime_enable is on. Zero means no timeout.
+// runtimeCeiling is the timeout ceiling, in seconds, the Policies give the workload. Zero means no
+// timeout.
 func (h *Handler) runtimeCeiling(ctx context.Context, workload *v1.Workload) (int, error) {
 	ceiling, _, err := commonpolicy.RuntimeCeiling(ctx, h.Client, v1.GetUserId(workload),
 		commonqos.WorkspaceID(workload), workload.SpecKind())

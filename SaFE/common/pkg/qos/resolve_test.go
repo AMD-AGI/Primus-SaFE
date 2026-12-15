@@ -57,38 +57,6 @@ func TestResolveFallsThroughEachField(t *testing.T) {
 	}
 }
 
-func TestCeilingUsesOnlyTheWorkspaceQos(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := v1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	namedDefault := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "default"},
-		Spec: v1.QosSpec{
-			MaxResources: &v1.ResourceCap{GPU: "1"},
-			MaxRuntime:   map[string]int{string(v1.TrainScope): 600},
-		},
-	}
-	workspace := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "8"}},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(namedDefault, workspace).Build()
-
-	got, err := Ceiling(context.Background(), c, "", "ws2", string(v1.TrainScope))
-	if err != nil || got != (Limits{}) {
-		t.Fatalf("a workspace without qos has no ceiling: %+v %v", got, err)
-	}
-	got, err = Ceiling(context.Background(), c, "", "ws1", string(v1.TrainScope))
-	if err != nil || got != (Limits{GPU: "8"}) {
-		t.Fatalf("ws1 uses its own qos only: %+v %v", got, err)
-	}
-	got, err = Ceiling(context.Background(), c, "", "default", string(v1.TrainScope))
-	if err != nil || got != (Limits{GPU: "1", RuntimeSeconds: 600}) {
-		t.Fatalf("a qos named default applies only to that workspace: %+v %v", got, err)
-	}
-}
-
 func TestQuotaReasonNamesTheExceededDimension(t *testing.T) {
 	used := corev1.ResourceList{common.AmdGpu: resource.MustParse("6")}
 	ask := corev1.ResourceList{common.AmdGpu: resource.MustParse("4")}
@@ -133,26 +101,6 @@ func TestIsUserQuotaReasonAndResourceGrew(t *testing.T) {
 	_, err := Exceeded("alice", "c1", nil, nil, Limits{CPU: "nope"}, true, false, false)
 	if err == nil {
 		t.Fatal("a limit that is not a quantity must fail")
-	}
-}
-
-func TestCeilingIgnoresAMissingUser(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := v1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	workspace := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{CPU: "4"}},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
-	got, err := Ceiling(context.Background(), c, "missing-user", "ws1", string(v1.TrainScope))
-	if err != nil || got.CPU != "4" {
-		t.Fatalf("a missing user leaves the workspace ceiling: %+v %v", got, err)
-	}
-	got, err = Ceiling(context.Background(), c, "", "", string(v1.TrainScope))
-	if err != nil || got != (Limits{}) {
-		t.Fatalf("no workspace has no ceiling: %+v %v", got, err)
 	}
 }
 
@@ -268,7 +216,7 @@ func TestResolveTeamsInvalidQuantityIsKept(t *testing.T) {
 	}
 }
 
-func TestCeilingsListsTheMembersOfEachTeam(t *testing.T) {
+func TestFillMembersListsTheMembersOfEachTeam(t *testing.T) {
 	useIdentityTeams(t, "external", "true")
 	scheme := runtime.NewScheme()
 	if err := v1.AddToScheme(scheme); err != nil {
@@ -285,9 +233,9 @@ func TestCeilingsListsTheMembersOfEachTeam(t *testing.T) {
 		member("alice", `["a","b"]`), member("bob", `["a"]`), member("carol", `["b"]`), member("dave", `["z"]`),
 	).Build()
 
-	limits, teams, err := Ceilings(context.Background(), c, "alice", "ws1", string(v1.TrainScope))
-	if err != nil || limits.GPU != "8" {
-		t.Fatalf("per-user ceiling: %+v %v", limits, err)
+	teams := ResolveTeams(member("alice", `["a","b"]`), qos, "ws1")
+	if err := FillMembers(context.Background(), c, "alice", teams); err != nil {
+		t.Fatal(err)
 	}
 	a, _ := teamByName(teams, "a")
 	b, _ := teamByName(teams, "b")

@@ -26,7 +26,6 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
-	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
@@ -271,12 +270,7 @@ func (s *memberPolicyState) memberView(e *commonpolicy.Effective, user string) v
 	if u != nil {
 		item.UserName = v1.GetUserName(u)
 	}
-	own := e.MaxResources(user, teams)
-	item.MaxResources = view.EffectiveResources{CPU: own.CPU, Memory: own.Memory, GPU: own.GPU,
-		CPUPolicy: boundName(own.CPUBy), MemoryPolicy: boundName(own.MemoryBy), GPUPolicy: boundName(own.GPUBy)}
-	for _, t := range e.TeamTotals(user, teams, own) {
-		item.TeamTotals = append(item.TeamTotals, view.EffectiveTeamTotal{Team: t.Team, CPU: t.CPU, Memory: t.Memory, GPU: t.GPU})
-	}
+	item.MaxResources, item.TeamTotals = effectiveResources(e, user, teams)
 	return item
 }
 
@@ -346,8 +340,6 @@ func (s *memberPolicyState) workspaceView() *view.ListMemberPolicyResponse {
 	if s.exists {
 		resp.Config, resp.ResourceVersion = s.config.Name, s.config.ResourceVersion
 		resp.MigratedAt = v1.GetAnnotation(s.config, v1.PolicyMigratedAtAnnotation)
-		resp.QuotaFromPolicies = commonconfig.IsWorkloadPolicyQuotaEnable() &&
-			s.config.MigratedPhase() == v1.PolicyMigratedPhaseB
 	}
 	allOf := s.config.Spec.AllOf
 	if allOf == nil {

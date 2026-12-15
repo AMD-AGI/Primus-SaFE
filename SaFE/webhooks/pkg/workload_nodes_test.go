@@ -20,6 +20,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/policytest"
 )
 
 // nodeCapClient returns the workload environment with a flavor mi of 8 GPUs per node, and, when
@@ -86,7 +87,7 @@ func TestScaleQuotaCountsBookedAndReclaimingWork(t *testing.T) {
 	ctx := context.Background()
 
 	for _, held := range []*v1.Workload{booked, ended} {
-		c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(qos, held, mine.DeepCopy()).Build()
+		c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(policytest.FromQos(t, newScheme(t), qos, held, mine.DeepCopy())...).Build()
 		v := &WorkloadValidator{Client: c}
 		if err := v.validateScaleQuota(ctx, scaleQuotaWorkload("mine", "5", true), mine, true); err == nil {
 			t.Fatalf("%s holds a booking and counts toward the ceiling", held.Name)
@@ -208,10 +209,14 @@ func TestWorkloadNodesOnUpdateWhenNodeSpreadTurnsOn(t *testing.T) {
 func TestRejectedNodeUpdateKeepsNoScaleReservation(t *testing.T) {
 	ctx := context.Background()
 	c := nodeCapClient(t, true)
-	assert.NilError(t, c.Create(ctx, &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{GPU: "64"}},
+	assert.NilError(t, c.Create(ctx, &v1.Policy{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-64"},
+		Spec:       v1.PolicySpec{Rules: v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "64"}}},
 	}))
+	cfg := &v1.PolicyConfig{}
+	assert.NilError(t, c.Get(ctx, client.ObjectKey{Name: v1.PolicyConfigName(v1.PolicyTargetWorkspace, "ws1")}, cfg))
+	cfg.Spec.AllOf.Default = append(cfg.Spec.AllOf.Default, "gpu-64")
+	assert.NilError(t, c.Update(ctx, cfg))
 	v := &WorkloadValidator{Client: c}
 	old := gpuJob(3, "8")
 	v1.SetLabel(old, v1.WorkspaceIdLabel, "ws1")
@@ -236,7 +241,7 @@ func TestScaleQuotaOfARunningGangCountsLaterBookings(t *testing.T) {
 	later.Status.ExternalExecution = booking.DeepCopy()
 	mine := scaleQuotaWorkload("mine", "1", true)
 	mine.Status.ExternalExecution = booking.DeepCopy()
-	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(qos, later, mine.DeepCopy()).Build()
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(policytest.FromQos(t, newScheme(t), qos, later, mine.DeepCopy())...).Build()
 	v := &WorkloadValidator{Client: c}
 
 	grown := scaleQuotaWorkload("mine", "5", true)

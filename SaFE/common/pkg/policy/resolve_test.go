@@ -203,9 +203,9 @@ func TestRuleBoundsForOtherRules(t *testing.T) {
 	}
 }
 
-// OwnCeilings reads the Qos until workload.policy_quota_enable, then the policies alone with the teams
-// recorded on the user.
-func TestOwnCeilingsSwitch(t *testing.T) {
+// OwnCeilings takes the ceilings from the policies alone, with the teams recorded on the user; the
+// Qos is not read.
+func TestOwnCeilings(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1.AddToScheme(scheme))
 	commonconfig.SetValue("auth.mode", string(commonconfig.AuthModeExternal))
@@ -226,22 +226,13 @@ func TestOwnCeilingsSwitch(t *testing.T) {
 
 	limits, _, err := OwnCeilings(ctx, c, "bob", "ws", string(v1.TrainScope))
 	require.NoError(t, err)
-	assert.Equal(t, "2", limits.GPU)
-
-	commonconfig.SetValue("workload.policy_quota_enable", "true")
-	defer commonconfig.UnsetValue("workload.policy_quota_enable")
-	limits, _, err = OwnCeilings(ctx, c, "bob", "ws", string(v1.TrainScope))
-	require.NoError(t, err)
-	assert.Equal(t, "2", limits.GPU, "a workspace not migrated keeps its Qos")
-
-	v1.SetAnnotation(cfg, v1.PolicyMigratedAtAnnotation, v1.PolicyMigratedPhaseB+":2026-12-15T08:00:00Z")
-	require.NoError(t, c.Update(ctx, cfg))
-	limits, _, err = OwnCeilings(ctx, c, "bob", "ws", string(v1.TrainScope))
-	require.NoError(t, err)
 	assert.Equal(t, "16", limits.GPU)
 	limits, _, err = OwnCeilings(ctx, c, "nobody", "ws", string(v1.TrainScope))
 	require.NoError(t, err)
 	assert.Equal(t, "8", limits.GPU)
+	limits, _, err = OwnCeilings(ctx, c, "bob", "gone", string(v1.TrainScope))
+	require.NoError(t, err)
+	assert.Empty(t, limits.GPU)
 }
 
 // The low utilization checks of several teams cannot be ordered: one stays in allOf and the others go

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -557,7 +556,7 @@ func (p *QuotaPlan) Apply(ctx context.Context, c client.Client) int {
 // teams with a total, and for a user without either,
 // once as they apply now and once from the policies alone, and returns where they differ. With a
 // plan the policies are taken as if it were applied. policyRuntime tells that the timeout ceilings
-// now apply as with workload.policy_max_runtime_enable, see ResolveRuntime.
+// are taken from the policies, see ResolveRuntime.
 func CompareQuota(ctx context.Context, c client.Reader, plan *QuotaPlan, policyRuntime bool) ([]Difference, error) {
 	in, err := loadQuotaInputs(ctx, c)
 	if err != nil {
@@ -664,21 +663,4 @@ func describeTeams(teams []qos.TeamLimit) string {
 	}
 	sort.Strings(parts)
 	return orNone(strings.Join(parts, " "))
-}
-
-// QuotaWritable reports whether the Qos of a workspace and the users' ceilings in it may be written:
-// not while the policies decide the quotas, that is with workload.policy_quota_enable on and the
-// workspace migrated.
-func QuotaWritable(ctx context.Context, c client.Reader, workspace string, quotaFromPolicies bool) (bool, error) {
-	if !quotaFromPolicies {
-		return true, nil
-	}
-	cfg := &v1.PolicyConfig{}
-	if err := c.Get(ctx, client.ObjectKey{Name: v1.PolicyConfigName(v1.PolicyTargetWorkspace, workspace)}, cfg); err != nil {
-		if apierrors.IsNotFound(err) {
-			return true, nil
-		}
-		return false, err
-	}
-	return cfg.MigratedPhase() != v1.PolicyMigratedPhaseB, nil
 }

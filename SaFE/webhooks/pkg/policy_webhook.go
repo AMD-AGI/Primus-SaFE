@@ -28,9 +28,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 )
 
-// policyOptions selects what Policies and configs may use in this release. Every rule and level is
-// accepted, maxRuntime included, so the Qos can be migrated before workload.policy_quota_enable reads
-// the policies; the switches decide what is read, not what is admitted.
+// policyOptions selects what Policies and configs may use in this release: every rule and level.
 var policyOptions = commonpolicy.ValidateOptions{PhaseB: true}
 
 // AddPolicyWebhook registers the Policy and PolicyConfig webhooks.

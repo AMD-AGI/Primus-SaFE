@@ -19,6 +19,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/policytest"
 	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 )
 
@@ -66,7 +67,7 @@ func TestUserQuotaCountsWorkloadsAdmittedThisPass(t *testing.T) {
 	older.CreationTimestamp = metav1.NewTime(base)
 	later := qosWorkload("later", "alice", "8")
 	later.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, later).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, older, later)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	reason := r.userQuotaHold(context.Background(), older, []*v1.Workload{later})
@@ -80,12 +81,9 @@ func TestUserQuotaCountsWorkloadsAdmittedThisPass(t *testing.T) {
 }
 
 func TestUserQuotaErrorHoldsOnlyThatWorkload(t *testing.T) {
-	qos := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{CPU: "abc"}},
-	}
 	w := qosWorkload("w", "alice", "1")
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, w).Build()
+	objects := append(policytest.Ceiling("c1", v1.PolicyRules{MaxResources: &v1.ResourceCap{CPU: "abc"}}), w)
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(objects...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	reason := r.userQuotaHold(context.Background(), w, nil)
@@ -106,7 +104,7 @@ func TestUserQuotaCountsOlderPendingWork(t *testing.T) {
 	newer := qosWorkload("newer", "alice", "8")
 	newer.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
 	newer.Spec.Priority = common.MedPriorityInt
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, newer).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, older, newer)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 
@@ -121,7 +119,7 @@ func TestUserQuotaCountsOlderPendingWork(t *testing.T) {
 	high := qosWorkload("high", "alice", "8")
 	high.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
 	high.Spec.Priority = common.HighPriorityInt
-	cl = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, high).Build()
+	cl = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, older, high)...).Build()
 	r = &SchedulerReconciler{Client: cl}
 	if reason := r.userQuotaHold(ctx, high, nil); reason != "" {
 		t.Fatalf("a later higher priority must take the quota ahead of an earlier lower one, reason %q", reason)
@@ -142,7 +140,7 @@ func TestUserQuotaSkipsQueuedWorkAboveTheCeiling(t *testing.T) {
 	older.CreationTimestamp = metav1.NewTime(base)
 	newer := qosWorkload("newer", "alice", "2")
 	newer.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, newer).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, older, newer)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	if reason := r.userQuotaHold(context.Background(), newer, nil); reason != "" {
@@ -161,7 +159,7 @@ func TestUserQuotaCountsAnOlderCron(t *testing.T) {
 	cron.Spec.CronJobs = []v1.CronJob{{Action: v1.CronStart, Schedule: "2026-06-01T00:00:00Z"}}
 	later := qosWorkload("later", "alice", "1")
 	later.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, cron, later).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, cron, later)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	reason := r.userQuotaHold(context.Background(), later, nil)
@@ -182,7 +180,7 @@ func TestUserQuotaSameTimeKeepsHigherPriorityThenName(t *testing.T) {
 	low := qosWorkload("a-low", "alice", "8")
 	low.CreationTimestamp = metav1.NewTime(base)
 	low.Spec.Priority = 1
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, high, low).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, high, low)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 	if reason := r.userQuotaHold(ctx, high, nil); reason != "" {
@@ -199,7 +197,7 @@ func TestUserQuotaSameTimeKeepsHigherPriorityThenName(t *testing.T) {
 	right := qosWorkload("m-right", "alice", "8")
 	right.CreationTimestamp = metav1.NewTime(base)
 	right.Spec.Priority = 5
-	cl = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, left, right).Build()
+	cl = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, left, right)...).Build()
 	r = &SchedulerReconciler{Client: cl}
 	if reason := r.userQuotaHold(ctx, left, nil); reason != "" {
 		t.Fatalf("the earlier name keeps the quota, reason %q", reason)
@@ -221,7 +219,7 @@ func TestUserQuotaCountsScheduledWorkRegardlessOfOrder(t *testing.T) {
 	running := qosWorkload("running", "alice", "8")
 	running.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
 	running.Annotations = map[string]string{v1.WorkloadScheduledAnnotation: "true"}
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, running).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, older, running)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	reason := r.userQuotaHold(context.Background(), older, nil)
@@ -250,7 +248,7 @@ func TestUserQuotaCountsBookedWorkRegardlessOfOrder(t *testing.T) {
 	booked := book(qosWorkload("booked", "alice", "8"))
 	booked.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
 	booked.Spec.Priority = 100
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, booked).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, older, booked)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	reason := r.userQuotaHold(context.Background(), older, nil)
@@ -272,7 +270,7 @@ func TestUserQuotaAdmitsTheEarlierOfTwoBookedWorkloads(t *testing.T) {
 	a.CreationTimestamp = metav1.NewTime(base)
 	b := book(qosWorkload("b", "alice", "8"))
 	b.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, a, b).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, a, b)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 
@@ -296,7 +294,7 @@ func TestUserQuotaCountsWorkRebuildingItsBooking(t *testing.T) {
 	rebuilding.CreationTimestamp = metav1.NewTime(time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC))
 	next := qosWorkload("next", "alice", "8")
 	next.CreationTimestamp = metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, rebuilding, next).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, rebuilding, next)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	reason := r.userQuotaHold(context.Background(), next, nil)
@@ -314,7 +312,7 @@ func TestUserQuotaCountsEndedWorkUntilItsBookingIsReleased(t *testing.T) {
 	ended.Annotations = map[string]string{v1.WorkloadScheduledAnnotation: "true"}
 	ended.Status.Phase = v1.WorkloadSucceeded
 	next := qosWorkload("next", "alice", "8")
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, ended, next).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, ended, next)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 
@@ -338,7 +336,7 @@ func TestConcurrentQuotaChecksAdmitTheEarlierWorkload(t *testing.T) {
 	}
 	first := qosWorkload("first", "alice", "8")
 	second := qosWorkload("second", "alice", "8")
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, first, second).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, first, second)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	start := make(chan struct{})
@@ -373,7 +371,7 @@ func TestUserQuotaDropsWhenWorkloadIsGone(t *testing.T) {
 	older.CreationTimestamp = metav1.NewTime(base)
 	newer := qosWorkload("newer", "alice", "8")
 	newer.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, older, newer).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, older, newer)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 	if reason := r.userQuotaHold(ctx, newer, nil); !strings.HasPrefix(reason, commonqos.UserQuotaReasonPrefix) {
@@ -399,11 +397,8 @@ func TestUserQuotaHoldEdges(t *testing.T) {
 	if reason := r.userQuotaHold(ctx, plain, nil); reason != "" {
 		t.Fatalf("a workload without a user is not counted, reason %q", reason)
 	}
-	bad := &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.QosSpec{MaxResources: &v1.ResourceCap{CPU: "abc"}},
-	}
-	cl = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(bad, qosWorkload("w", "alice", "1")).Build()
+	bad := append(policytest.Ceiling("c1", v1.PolicyRules{MaxResources: &v1.ResourceCap{CPU: "abc"}}), qosWorkload("w", "alice", "1"))
+	cl = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(bad...).Build()
 	r = &SchedulerReconciler{Client: cl}
 	reason := r.userQuotaHold(ctx, qosWorkload("w", "alice", "1"), nil)
 	if !strings.HasPrefix(reason, commonqos.UserQuotaCheckFailedPrefix) {
@@ -425,7 +420,7 @@ func TestUserQuotaIgnoresAnotherWorkspace(t *testing.T) {
 	running.Annotations = map[string]string{v1.WorkloadScheduledAnnotation: "true"}
 	other := qosWorkload("other", "alice", "8")
 	other.Labels[v1.WorkspaceIdLabel] = "ws2"
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, otherQos, running, other).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, otherQos, running, other)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	if reason := r.userQuotaHold(context.Background(), other, nil); reason != "" {
@@ -474,7 +469,7 @@ func TestTeamQuotaCountsAllMembers(t *testing.T) {
 	objects := append(teamQuotaObjects("8", map[string]string{
 		"alice": `["infra"]`, "bob": `["infra"]`, "carol": `["other"]`,
 	}), running, mine, outsider)
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(objects...).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), objects...)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	reason := r.userQuotaHold(context.Background(), mine, nil)
@@ -502,7 +497,7 @@ func TestTeamQuotaYieldsToTheUsersOwnCeiling(t *testing.T) {
 			}}
 		}
 	}
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(objects...).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), objects...)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	if reason := r.userQuotaHold(context.Background(), mine, nil); reason != "" {
@@ -526,7 +521,7 @@ func TestTeamQuotaSkipsQueuedWorkAboveItsOwnersCeiling(t *testing.T) {
 			}}
 		}
 	}
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(objects...).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), objects...)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 
 	if reason := r.userQuotaHold(context.Background(), mine, nil); reason != "" {
@@ -547,7 +542,7 @@ func TestUserQuotaDependentDoesNotHoldQuotaAheadOfItsDependency(t *testing.T) {
 	dependent.CreationTimestamp = metav1.NewTime(base.Add(time.Minute))
 	dependent.Spec.Priority = common.HighPriorityInt
 	dependent.Spec.Dependencies = []string{"a"}
-	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(qos, dependency, dependent).Build()
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(policytest.FromQos(t, ttlScheme(t), qos, dependency, dependent)...).Build()
 	r := &SchedulerReconciler{Client: cl}
 	ctx := context.Background()
 

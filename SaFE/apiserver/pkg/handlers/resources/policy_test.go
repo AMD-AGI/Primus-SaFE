@@ -190,7 +190,11 @@ func TestEffectivePolicy(t *testing.T) {
 	commonuser.AssignImportantWorkspace(u, "ws1")
 	require.NoError(t, f.cli.Update(t.Context(), u))
 	got, _ = get(userOther, "workloadKind="+common.PytorchJobKind)
-	assert.Equal(t, &view.LowUtilExempt{User: true, Reason: "important"}, got.LowUtilization.Exempt)
+	assert.Nil(t, got.LowUtilization.Exempt, "an important user is exempt only by a personal policy")
+	commonuser.AssignManagedWorkspace(u, "ws1")
+	require.NoError(t, f.cli.Update(t.Context(), u))
+	got, _ = get(userOther, "workloadKind="+common.PytorchJobKind)
+	assert.Equal(t, &view.LowUtilExempt{User: true, Reason: "manager"}, got.LowUtilization.Exempt)
 }
 
 func TestGetPolicyAsMember(t *testing.T) {

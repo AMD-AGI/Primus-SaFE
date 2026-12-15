@@ -263,7 +263,6 @@ func TestListMemberPolicies(t *testing.T) {
 	assert.NotEmpty(t, got.ResourceVersion)
 	assert.Equal(t, "basic", got.DefaultTier)
 	assert.Equal(t, []view.WorkspaceTeamPolicy{}, got.Teams)
-	assert.False(t, got.QuotaFromPolicies)
 	require.Len(t, got.Items, 1, "the users query names members only")
 	assert.Equal(t, "member", got.Items[0].User)
 	assert.Equal(t, "adv", got.Items[0].Tier)

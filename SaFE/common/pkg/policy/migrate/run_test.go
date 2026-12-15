@@ -188,10 +188,14 @@ func TestPlanMovesQosMaxRuntime(t *testing.T) {
 	plan, err := NewPlan(ctx, c, Options{})
 	require.NoError(t, err)
 	require.Zero(t, plan.Apply(ctx, c))
-	// The Qos values keep applying until the configs hold them.
+	// The policies alone decide, so every Qos timeout ceiling not moved yet is a difference.
 	diffs, err := Compare(ctx, c, true)
 	require.NoError(t, err)
-	assert.Empty(t, diffs)
+	require.NotEmpty(t, diffs)
+	for _, diff := range diffs {
+		assert.Equal(t, policy.RuleMaxRuntime, diff.Rule)
+		assert.Equal(t, "none", diff.Policies)
+	}
 
 	now := time.Date(2026, 12, 28, 8, 0, 0, 0, time.UTC)
 	// Without --drop-personal-runtime, a workspace where a user has an own ceiling keeps its Qos.
@@ -210,9 +214,13 @@ func TestPlanMovesQosMaxRuntime(t *testing.T) {
 	assert.Equal(t, "skip", actions["plain"].Action)
 	require.Len(t, plan.Policies, 1)
 	require.Zero(t, plan.Apply(ctx, c))
+	// Only the workspace whose ceilings stayed in the Qos still differs.
 	diffs, err = Compare(ctx, c, true)
 	require.NoError(t, err)
-	assert.Empty(t, diffs)
+	require.NotEmpty(t, diffs)
+	for _, diff := range diffs {
+		assert.True(t, diff.Workspace == "a" || diff.Workspace == "a user u1", diff.Workspace)
+	}
 
 	plan, err = NewPlan(ctx, c, Options{MaxRuntime: true, DropPersonalRuntime: true, Now: func() time.Time { return now }})
 	require.NoError(t, err)
@@ -322,9 +330,15 @@ func TestPlanKeepsQosMaxRuntimeNextToPolicyCeilings(t *testing.T) {
 	assert.Empty(t, plan.Policies)
 	assert.Empty(t, plan.Create)
 	assert.Empty(t, plan.Update)
+	// The ceilings kept in the Qos no longer apply, so the comparison shows them.
 	diffs, err := Compare(ctx, c, true)
 	require.NoError(t, err)
+	seen := map[string]bool{}
 	for _, diff := range diffs {
-		assert.NotEqual(t, policy.RuleMaxRuntime, diff.Rule)
+		if diff.Rule == policy.RuleMaxRuntime && diff.Kind == common.PytorchJobKind {
+			seen[diff.Workspace] = true
+			assert.Equal(t, "7200s", diff.Legacy)
+		}
 	}
+	assert.Equal(t, map[string]bool{"b": true, "d": true}, seen)
 }

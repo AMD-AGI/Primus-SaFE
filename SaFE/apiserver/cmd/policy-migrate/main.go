@@ -4,9 +4,9 @@
  */
 
 // Command policy-migrate moves the low utilization and idle time fields of workspaces, and their
-// Qos maxRuntime once workload.policy_max_runtime_enable is on, into Policies bound by
-// PolicyConfigs, and compares the decisions before and after. With --quota it moves the Qos of
-// workspaces and the users' own ceilings instead, before workload.policy_quota_enable is turned on.
+// Qos maxRuntime with --max-runtime, into Policies bound by PolicyConfigs, and compares the
+// decisions before and after. With --quota it moves the Qos of workspaces and the users' own
+// ceilings instead; the Qos is no longer read once they are moved.
 package main
 
 import (
@@ -34,8 +34,8 @@ func main() {
 		"also bind the cluster config's allOf.default in the workspace configs the migration made")
 	timeout := flag.Duration("timeout", 5*time.Minute, "give up after this long")
 	config := flag.String("config", "/opt/primus-safe/apiserver/config/config.yaml",
-		"the apiserver config; workload.policy_max_runtime_enable in it moves the Qos maxRuntime too")
-	maxRuntime := flag.String("max-runtime", "", "true or false: overrides workload.policy_max_runtime_enable of --config")
+		"the apiserver config; its auth settings decide which recorded teams a user is in")
+	maxRuntime := flag.Bool("max-runtime", false, "also move the Qos maxRuntime of workspaces")
 	dropPersonal := flag.Bool("drop-personal-runtime", false,
 		"also move the maxRuntime of workspaces where users have their own, dropping those")
 	quota := flag.Bool("quota", false,
@@ -45,37 +45,29 @@ func main() {
 		fmt.Fprintln(os.Stderr, "--apply cannot be combined with --dry-run or --compare")
 		os.Exit(2)
 	}
-	moveRuntime, err := maxRuntimeEnabled(*config, *maxRuntime)
-	if err != nil {
+	if err := loadConfig(*config); err != nil {
 		fmt.Fprintln(os.Stderr, "policy-migrate:", err)
 		os.Exit(2)
 	}
-	opts := migrate.Options{AttachClusterDefault: *attach, MaxRuntime: moveRuntime, DropPersonalRuntime: *dropPersonal}
+	opts := migrate.Options{AttachClusterDefault: *attach, MaxRuntime: *maxRuntime, DropPersonalRuntime: *dropPersonal}
 	if err := run(*apply, *compare, *quota, opts, *timeout); err != nil {
 		fmt.Fprintln(os.Stderr, "policy-migrate:", err)
 		os.Exit(1)
 	}
 }
 
-// maxRuntimeEnabled reads workload.policy_max_runtime_enable from the config file when it exists,
-// unless the flag value overrides it.
-func maxRuntimeEnabled(path, override string) (bool, error) {
-	switch override {
-	case "true":
-		return true, nil
-	case "false":
-		return false, nil
-	case "":
-	default:
-		return false, fmt.Errorf("--max-runtime must be true or false, got %q", override)
-	}
+// loadConfig reads the apiserver config when it exists. Without it the auth settings are the
+// defaults, so in an external deployment with SCIM the recorded teams are not read and the team
+// totals of the Qos are not moved as they apply.
+func loadConfig(path string) error {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		fmt.Fprintf(os.Stderr, "policy-migrate: %s not found, using the default auth settings\n", path)
+		return nil
 	}
 	if err := commonconfig.LoadConfig(path); err != nil {
-		return false, fmt.Errorf("config %s: %v", path, err)
+		return fmt.Errorf("config %s: %v", path, err)
 	}
-	return commonconfig.IsWorkloadPolicyMaxRuntimeEnable(), nil
+	return nil
 }
 
 func run(apply, compare, quota bool, opts migrate.Options, timeout time.Duration) error {

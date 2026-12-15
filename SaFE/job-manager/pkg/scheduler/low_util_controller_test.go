@@ -539,12 +539,12 @@ func TestLowUtilSkipsExemptAndUnmatchedWorkloads(t *testing.T) {
 	assert.Assert(t, !marked)
 }
 
-// lowUtilExemptUser is an important user, and so exempt from the low utilization policy, in the
-// given workspaces.
+// lowUtilExemptUser is a manager, and so exempt from the low utilization policy, in the given
+// workspaces.
 func lowUtilExemptUser(name string, workspaces ...string) *v1.User {
 	u := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	commonuser.AssignWorkspace(u, workspaces...)
-	commonuser.AssignImportantWorkspace(u, workspaces...)
+	commonuser.AssignManagedWorkspace(u, workspaces...)
 	return u
 }
 
@@ -560,25 +560,26 @@ func TestLowUtilSkipsUserExemptOwnerOnlyInThatWorkspace(t *testing.T) {
 	ws2.Name = "ws2"
 	notExempt := lowUtilExemptUser("bob")
 	commonuser.AssignWorkspace(notExempt, "ws")
-	manager := lowUtilExemptUser("carol")
-	commonuser.AssignManagedWorkspace(manager, "ws")
+	important := lowUtilExemptUser("carol")
+	commonuser.AssignWorkspace(important, "ws")
+	commonuser.AssignImportantWorkspace(important, "ws")
 	src := &fakeGPUWindow{windows: map[string]robustclient.WorkloadGPUWindow{
 		"exempt-uid":     gpuWindow("exempt-uid", 1, 60),
 		"other-ws-uid":   gpuWindow("other-ws-uid", 1, 60),
 		"other-user-uid": gpuWindow("other-user-uid", 1, 60),
-		"manager-uid":    gpuWindow("manager-uid", 1, 60),
+		"important-uid":  gpuWindow("important-uid", 1, 60),
 	}}
 	r, cl, _ := newLowUtilTestController(t, src,
 		lowUtilTestWorkspace(lowUtilPolicy(v1.LowUtilizationAverage)), ws2,
-		lowUtilExemptUser("alice", "ws"), notExempt, manager,
+		lowUtilExemptUser("alice", "ws"), notExempt, important,
 		lowUtilOwnedWorkload("exempt", "alice", "ws"),
 		lowUtilOwnedWorkload("other-ws", "alice", "ws2"),
 		lowUtilOwnedWorkload("other-user", "bob", "ws"),
-		lowUtilOwnedWorkload("manager", "carol", "ws"))
+		lowUtilOwnedWorkload("important", "carol", "ws"))
 
 	r.runOnce(context.Background())
 
-	for name, detected := range map[string]bool{"exempt": false, "other-ws": true, "other-user": true, "manager": false} {
+	for name, detected := range map[string]bool{"exempt": false, "other-ws": true, "other-user": true, "important": true} {
 		got, err := getLowUtilWorkload(t, cl, name)
 		assert.NilError(t, err)
 		_, marked := got.Annotations[v1.WorkloadLowUtilDetectedAtAnnotation]

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -322,43 +321,4 @@ func configAuditScope(target v1.PolicyTarget) (cluster, workspace string) {
 		return target.Name, ""
 	}
 	return "", target.Name
-}
-
-// userQosAuditEntries returns one entry per workspace whose personal ceiling of the user changed.
-func userQosAuditEntries(userId string, before, after *v1.UserQos) []policyAuditEntry {
-	scopes := func(q *v1.UserQos) map[string]v1.UserQosScope {
-		if q == nil {
-			return nil
-		}
-		return q.Workspaces
-	}
-	b, a := scopes(before), scopes(after)
-	var workspaces []string
-	for ws := range b {
-		workspaces = append(workspaces, ws)
-	}
-	for ws := range a {
-		if _, ok := b[ws]; !ok {
-			workspaces = append(workspaces, ws)
-		}
-	}
-	slices.Sort(workspaces)
-	var entries []policyAuditEntry
-	for _, ws := range workspaces {
-		old, hadOld := b[ws]
-		cur, hasCur := a[ws]
-		if hadOld == hasCur && reflect.DeepEqual(old, cur) {
-			continue
-		}
-		e := policyAuditEntry{action: auditSetUserQos, kind: auditKindUserQos, name: userId, workspace: ws,
-			subjects: []string{userId}}
-		if hadOld {
-			e.before = old
-		}
-		if hasCur {
-			e.after = cur
-		}
-		entries = append(entries, e)
-	}
-	return entries
 }

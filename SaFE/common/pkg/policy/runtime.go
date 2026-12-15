@@ -11,8 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 )
 
 // MaxRuntime returns the timeout ceiling in seconds of a workload and the policy it comes from:
@@ -100,38 +98,17 @@ func ResolveRuntime(e *Effective, qosSeconds int, legacy bool, user string, team
 }
 
 // RuntimeCeiling returns the timeout ceiling in seconds of a workload kind of a user in a
-// workspace, 0 for none, and the policy it comes from, nil when it comes from the Qos. When
-// QuotaFromPolicies it comes from the policies alone. Otherwise, with
-// workload.policy_max_runtime_enable off it is the Qos value alone.
+// workspace, 0 for none, and the policy it comes from, nil when no policy sets one.
 func RuntimeCeiling(ctx context.Context, c client.Reader, user, workspaceID, kind string) (int, *Bound, error) {
-	var e *Effective
-	if commonconfig.IsWorkloadPolicyQuotaEnable() {
-		var err error
-		if e, err = Load(ctx, c, workspaceID); err != nil {
-			return 0, nil, err
-		}
-		if QuotaFromPolicies(e) {
-			u, err := loadUser(ctx, c, user)
-			if err != nil {
-				return 0, nil, err
-			}
-			seconds, b := e.MaxRuntime(user, TeamsOf(u), kind)
-			return seconds, b, nil
-		}
-	}
-	u, q, err := qos.LoadUserAndQos(ctx, c, user, workspaceID)
+	e, err := Load(ctx, c, workspaceID)
 	if err != nil {
 		return 0, nil, err
 	}
-	seconds := qos.Resolve(u, q, workspaceID, string(ScopeOfKind(kind))).RuntimeSeconds
-	if !commonconfig.IsWorkloadPolicyMaxRuntimeEnable() {
-		return seconds, nil, nil
+	u, err := loadUser(ctx, c, user)
+	if err != nil {
+		return 0, nil, err
 	}
-	if e == nil {
-		if e, err = Load(ctx, c, workspaceID); err != nil {
-			return 0, nil, err
-		}
-	}
-	seconds, b := ResolveRuntime(e, seconds, LegacyRuntime(q, u, workspaceID), user, TeamsOf(u), kind)
+	noteUnmigrated(ctx, c, e, u, workspaceID, string(ScopeOfKind(kind)))
+	seconds, b := e.MaxRuntime(user, TeamsOf(u), kind)
 	return seconds, b, nil
 }

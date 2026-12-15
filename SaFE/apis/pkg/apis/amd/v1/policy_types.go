@@ -75,7 +75,6 @@ type PolicyRules struct {
 	IdleTime string `json:"idleTime,omitempty"`
 	// Timeout ceiling in seconds keyed by workspace scope (Authoring, CICD, Infer, Ray, Sandbox,
 	// Train), each 60 to 2592000 or -1 which always passes. A scope without an entry is not set.
-	// Accepted once workload.policy_max_runtime_enable is on.
 	// +kubebuilder:validation:MaxProperties=6
 	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
 	// Ceiling of the nodes one workload takes, at least 1. The nodes are counted by packing the

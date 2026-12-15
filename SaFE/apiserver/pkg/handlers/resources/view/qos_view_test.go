@@ -13,30 +13,6 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
-func TestValidateUserQosAcceptsWorkspacesOnly(t *testing.T) {
-	workspaces := map[string]v1.UserQosScope{"ws1": {MaxResources: &v1.ResourceCap{GPU: "8"}}}
-	if err := ValidateUserQos(&v1.UserQos{Workspaces: workspaces}); err != nil {
-		t.Fatalf("per-workspace values are accepted: %v", err)
-	}
-	if err := ValidateUserQos(&v1.UserQos{MaxResources: &v1.ResourceCap{GPU: "8"}, Workspaces: workspaces}); err == nil {
-		t.Fatal("top-level maxResources must be rejected")
-	}
-	if err := ValidateUserQos(&v1.UserQos{MaxRuntime: map[string]int{string(v1.TrainScope): 3600}}); err == nil {
-		t.Fatal("top-level maxRuntime must be rejected")
-	}
-	if err := ValidateUserQos(&v1.UserQos{Workspaces: map[string]v1.UserQosScope{"": {}}}); err == nil {
-		t.Fatal("an empty workspace id must be rejected")
-	}
-	if err := ValidateUserQos(&v1.UserQos{Workspaces: map[string]v1.UserQosScope{
-		"ws1": {MaxRuntime: map[string]int{"Nope": 1}},
-	}}); err == nil {
-		t.Fatal("an unknown scope must be rejected")
-	}
-	if err := ValidateUserQos(nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestQosResponseAndNormalization(t *testing.T) {
 	empty := NewQosResponse(nil)
 	if empty.Name != "" || empty.MaxResources != nil || empty.MaxRuntime != nil {
@@ -63,40 +39,5 @@ func TestQosResponseAndNormalization(t *testing.T) {
 	kept := NormalizeQosResources(&v1.ResourceCap{Memory: "512Gi"})
 	if kept == nil || kept.Memory != "512Gi" {
 		t.Fatalf("a unit is kept: %+v", kept)
-	}
-	if err := ValidateQosLimits(&v1.ResourceCap{CPU: "nope"}, nil); err == nil {
-		t.Fatal("a bad quantity must be rejected")
-	}
-}
-
-func TestNormalizeQosTeamsKeepsOnlyCeilings(t *testing.T) {
-	got, err := NormalizeQosTeams(nil)
-	if err != nil || got != nil {
-		t.Fatalf("no teams stay nil: %v %v", got, err)
-	}
-	got, err = NormalizeQosTeams(map[string]v1.TeamQosScope{
-		"empty": {MaxResources: &v1.ResourceCap{CPU: " "}},
-	})
-	if err != nil || got != nil {
-		t.Fatalf("a team without a ceiling is dropped: %v %v", got, err)
-	}
-	got, err = NormalizeQosTeams(map[string]v1.TeamQosScope{
-		"infra": {MaxResources: &v1.ResourceCap{Memory: "64", GPU: " 2 "}},
-	})
-	if err != nil || got["infra"].MaxResources.Memory != "64Gi" || got["infra"].MaxResources.GPU != "2" {
-		t.Fatalf("a team ceiling is normalized: %+v %v", got, err)
-	}
-}
-
-func TestNormalizeQosTeamsRejectsBadEntries(t *testing.T) {
-	if _, err := NormalizeQosTeams(map[string]v1.TeamQosScope{
-		"Bad_Team": {MaxResources: &v1.ResourceCap{GPU: "1"}},
-	}); err == nil {
-		t.Fatal("a team id that is not a DNS-1123 label must be rejected")
-	}
-	if _, err := NormalizeQosTeams(map[string]v1.TeamQosScope{
-		"infra": {MaxResources: &v1.ResourceCap{GPU: "0"}},
-	}); err == nil {
-		t.Fatal("a non-positive team quantity must be rejected")
 	}
 }

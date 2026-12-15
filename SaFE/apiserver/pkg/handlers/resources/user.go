@@ -513,10 +513,8 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 
-	var beforeQos *v1.UserQos
 	if err = backoff.ConflictRetry(func() error {
 		held := slices.Clone(commonuser.GetWorkspace(targetUser))
-		beforeQos = targetUser.Spec.Qos.DeepCopy()
 		applyUserPatch(targetUser, req)
 		h.grantDefaultForNewWorkspaces(c.Request.Context(), held, targetUser, req)
 		if innerError := h.Update(c.Request.Context(), targetUser); innerError == nil {
@@ -536,14 +534,26 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 	}
 	klog.Infof("patch user, target.user: %s, request.user: %s, request: %s",
 		targetUserId, c.GetString(common.UserName), string(jsonutils.MarshalSilently(req)))
-	if req.Qos != nil {
-		h.recordPolicyAudit(c, userQosAuditEntries(targetUserId, beforeQos, targetUser.Spec.Qos)...)
-	}
 	return nil, nil
 }
 
-// workspaceOnlyQos stores per-workspace ceilings. A qos without workspaces clears the user's ceilings.
-// Memory is stored the same way as a workspace Qos.
+// qosChanged reports whether a requested user Qos differs from the stored one, in a workspace or
+// in the top-level fields. The user Qos is kept but never written, so only an unchanged one passes.
+func qosChanged(current, requested *v1.UserQos) bool {
+	if len(changedQosWorkspaces(current, workspaceOnlyQos(requested))) > 0 {
+		return true
+	}
+	top := func(q *v1.UserQos) v1.UserQos {
+		if q == nil {
+			return v1.UserQos{}
+		}
+		return v1.UserQos{MaxResources: view.NormalizeQosResources(q.MaxResources), MaxRuntime: q.MaxRuntime}
+	}
+	return !equality.Semantic.DeepEqual(top(current), top(requested))
+}
+
+// workspaceOnlyQos returns the per-workspace ceilings of a user Qos, nil without workspaces.
+// Memory is normalized the same way as a workspace Qos.
 func workspaceOnlyQos(qos *v1.UserQos) *v1.UserQos {
 	if qos == nil || len(qos.Workspaces) == 0 {
 		return nil
@@ -554,28 +564,6 @@ func workspaceOnlyQos(qos *v1.UserQos) *v1.UserQos {
 		copied.Workspaces[id] = scope
 	}
 	return copied
-}
-
-// rejectNewPersonalRuntime refuses a personal timeout ceiling that is not stored already once the
-// timeout ceilings come from Policies, which have none per user. Removing one is accepted.
-func rejectNewPersonalRuntime(current, requested *v1.UserQos) error {
-	if !commonconfig.IsWorkloadPolicyMaxRuntimeEnable() || requested == nil {
-		return nil
-	}
-	for _, workspace := range slices.Sorted(maps.Keys(requested.Workspaces)) {
-		var stored map[string]int
-		if current != nil {
-			stored = current.Workspaces[workspace].MaxRuntime
-		}
-		own := requested.Workspaces[workspace].MaxRuntime
-		for _, scope := range slices.Sorted(maps.Keys(own)) {
-			if own[scope] > 0 && stored[scope] != own[scope] {
-				return commonerrors.NewBadRequest(fmt.Sprintf("qos.workspaces[%s].maxRuntime[%s]: personal timeout "+
-					"ceilings are no longer supported; the workspace's Policies set the timeout ceiling", workspace, scope))
-			}
-		}
-	}
-	return nil
 }
 
 // changedQosWorkspaces returns, sorted, the workspaces whose own ceilings differ between two
@@ -654,9 +642,6 @@ func applyUserPatch(targetUser *v1.User, req *view.PatchUserRequest) {
 		v1.SetLabel(targetUser, v1.UserEmailMd5Label, stringutil.MD5(*req.Email))
 		v1.SetAnnotation(targetUser, v1.UserEmailAnnotation, *req.Email)
 	}
-	if req.Qos != nil {
-		targetUser.Spec.Qos = workspaceOnlyQos(req.Qos)
-	}
 }
 
 // authUserUpdate validates authorization for user patch operations.
@@ -710,18 +695,9 @@ func (h *Handler) authUserUpdate(c *gin.Context, targetUser *v1.User, req *view.
 		if err = h.requireSystemAdmin(c); err != nil {
 			return false, err
 		}
-		if err = view.ValidateUserQos(req.Qos); err != nil {
-			return false, err
+		if qosChanged(targetUser.Spec.Qos, req.Qos) {
+			return false, errQosRetired
 		}
-		if err = rejectNewPersonalRuntime(targetUser.Spec.Qos, req.Qos); err != nil {
-			return false, err
-		}
-		for _, workspace := range changedQosWorkspaces(targetUser.Spec.Qos, workspaceOnlyQos(req.Qos)) {
-			if err = h.rejectQuotaWrite(c.Request.Context(), workspace); err != nil {
-				return false, err
-			}
-		}
-		isChanged = true
 	}
 
 	if req.Email != nil && *req.Email != v1.GetUserEmail(targetUser) ||
