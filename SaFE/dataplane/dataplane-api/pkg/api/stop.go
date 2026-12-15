@@ -22,15 +22,15 @@ import (
 // when it was stopped, null when it is not known: a stop event's first_timestamp (job-manager's
 // clock), or the time of the Pod's condition or deletion (the control plane's). Message is the
 // message that came with the stop: the AdminStopped condition's for a SaFE stop, the
-// DisruptionTarget condition's for the control plane's, the Pod's status.message for the kubelet's
-// deadline.
+// DisruptionTarget condition's for the control plane's, the Pod's status.message for the end at its
+// own activeDeadlineSeconds.
 //
 // Where it comes from, first match wins:
 //
 //  1. the newest stop event job-manager wrote on the pod before deleting it (container_event);
 //  2. the pod's DisruptionTarget condition, or its status.reason Evicted without one, or its
-//     status.reason DeadlineExceeded: the kubelet ended it at its activeDeadlineSeconds, which SaFE
-//     sets to the workload's timeout, so its kind is timeout and its actor kubelet;
+//     status.reason DeadlineExceeded: the kubelet ended it at the pod's own activeDeadlineSeconds,
+//     so its kind is timeout and its actor kubelet;
 //  3. deleted: the pod's deletion was requested before it ended, and nothing above says why.
 //
 // An instance none of them applies to was not stopped, and its stop is null.
@@ -241,8 +241,8 @@ type robustFailDetail struct {
 // robustFailReasonDeleted is Robust's fail_reason of a pod deleted before it ended on its own.
 const robustFailReasonDeleted = "Deleted"
 
-// podReasonDeadlineExceeded is the status.reason of a pod the kubelet ended at its
-// activeDeadlineSeconds, which SaFE sets from the workload's timeout when it creates the pods.
+// podReasonDeadlineExceeded is the status.reason of a pod the kubelet ended at its own
+// activeDeadlineSeconds.
 const podReasonDeadlineExceeded = "DeadlineExceeded"
 
 // decodePodSignals reads pod_status, and Robust's fail_reason and fail_detail for what it lacks.
@@ -370,19 +370,34 @@ JOIN container_event ce ON ce.pod_uid = r.instance_id
 WHERE r.infra_type = 'kubernetes' AND r.workload_uid = ANY($1) AND ce.reason = ANY($2) AND ce.message LIKE '` + stopMessagePattern + `'
 ORDER BY r.workload_uid, ce.first_timestamp ASC, ce.id ASC`
 
-// workloadDeadlinesQuery finds, among the pods of each workload, the first to end at its
-// activeDeadlineSeconds.
-const workloadDeadlinesQuery = `SELECT DISTINCT ON (r.workload_uid) r.workload_uid, wi.end_time, COALESCE(wi.pod_status->>'message', '')
+// workloadDeadlinesQuery lists, among the pods of each workload, those whose record may say they
+// ended at their activeDeadlineSeconds, in pod_status or in Robust's fail_detail, earliest end first.
+// fail_detail is text and not always JSON, so it is only narrowed here; decodePodSignals reads both,
+// as for the instances. A column the database lacks reads NULL.
+func workloadDeadlinesQuery(s storeSchema) string {
+	podStatus, failReason, failDetail := "NULL::jsonb", "NULL::text", "NULL::text"
+	var may []string
+	if s.podStatus {
+		podStatus = "wi.pod_status"
+		may = append(may, `wi.pod_status->>'reason' = '`+podReasonDeadlineExceeded+`'`)
+	}
+	if s.failDetail {
+		failReason, failDetail = "wi.fail_reason", "wi.fail_detail"
+		may = append(may, `wi.fail_detail LIKE '%`+podReasonDeadlineExceeded+`%'`)
+	}
+	return `SELECT r.workload_uid, wi.end_time, ` + podStatus + `, COALESCE(` + failReason + `, ''), COALESCE(` + failDetail + `, '')
 FROM workload_instance_reference r
 JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
-WHERE r.infra_type = 'kubernetes' AND r.workload_uid = ANY($1) AND wi.pod_status->>'reason' = '` + podReasonDeadlineExceeded + `'
+WHERE r.infra_type = 'kubernetes' AND r.workload_uid = ANY($1) AND (` + strings.Join(may, " OR ") + `)
 ORDER BY r.workload_uid, wi.end_time ASC NULLS LAST`
+}
 
 // fillWorkloadStops sets the stop of each workload from its pods' stop events: the earliest one a
 // user or SaFE stopped it with, the pods' own disruptions and deletions aside. A workload without
-// one whose pod the kubelet ended at its deadline, the workload's timeout, was stopped by timeout,
-// with the kubelet as actor, when the first such pod ended. A workload whose pods have neither keeps
-// a null stop. SaFE's apiserver fills a null stop from the Workload's own record (its stop reason
+// one whose pod the kubelet ended at the pod's own activeDeadlineSeconds was stopped by timeout,
+// with the kubelet as actor, when the first such pod ended; the pod's reason is read from pod_status,
+// else Robust's fail_detail, as an instance's is. A workload whose pods have neither keeps a null
+// stop. SaFE's apiserver fills a null stop from the Workload's own record (its stop reason
 // annotation or AdminStopped condition), pending the approval of SaFE's owners; so here null reads
 // as unknown, not as not stopped.
 func (a *API) fillWorkloadStops(ctx context.Context, db *sql.DB, items []Workload) error {
@@ -403,8 +418,8 @@ func (a *API) fillWorkloadStops(ctx context.Context, db *sql.DB, items []Workloa
 			return err
 		}
 	}
-	if schema.podStatus {
-		if err := scanWorkloadDeadlines(ctx, db, uids, stops); err != nil {
+	if schema.podStatus || schema.failDetail {
+		if err := scanWorkloadDeadlines(ctx, db, schema, uids, stops); err != nil {
 			return err
 		}
 	}
@@ -436,7 +451,7 @@ func scanWorkloadStops(ctx context.Context, db *sql.DB, uids []string, stops map
 }
 
 // scanWorkloadDeadlines sets the timeout of the workloads in uids that have no stop yet.
-func scanWorkloadDeadlines(ctx context.Context, db *sql.DB, uids []string, stops map[string]*Stop) error {
+func scanWorkloadDeadlines(ctx context.Context, db *sql.DB, schema storeSchema, uids []string, stops map[string]*Stop) error {
 	var rest []string
 	for _, uid := range uids {
 		if stops[uid] == nil {
@@ -446,24 +461,32 @@ func scanWorkloadDeadlines(ctx context.Context, db *sql.DB, uids []string, stops
 	if len(rest) == 0 {
 		return nil
 	}
-	rows, err := db.QueryContext(ctx, workloadDeadlinesQuery, pq.Array(rest))
+	rows, err := db.QueryContext(ctx, workloadDeadlinesQuery(schema), pq.Array(rest))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var (
-			uid, message string
-			end          sql.NullTime
+			uid, failReason, failDetail string
+			end                         sql.NullTime
+			podStatus                   []byte
 		)
-		if err := rows.Scan(&uid, &end, &message); err != nil {
+		if err := rows.Scan(&uid, &end, &podStatus, &failReason, &failDetail); err != nil {
 			return err
+		}
+		if stops[uid] != nil {
+			continue
+		}
+		sig := decodePodSignals(podStatus, failReason, failDetail)
+		if sig.reason != podReasonDeadlineExceeded {
+			continue
 		}
 		var at *time.Time
 		if end.Valid {
 			at = &end.Time
 		}
-		stops[uid] = &Stop{Kind: StopTimeout, Actor: ActorKubelet, Time: formatTimePtr(at), Message: message}
+		stops[uid] = &Stop{Kind: StopTimeout, Actor: ActorKubelet, Time: formatTimePtr(at), Message: sig.message}
 	}
 	return rows.Err()
 }

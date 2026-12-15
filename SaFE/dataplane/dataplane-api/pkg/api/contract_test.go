@@ -192,19 +192,21 @@ func expectWorkloadStops(mock sqlmock.Sqlmock, uids []string, rows ...[]any) {
 	}
 }
 
-// expectWorkloadDeadlines expects the query of the workloads' pods the kubelet ended at their
-// deadline; each row is workload_uid, end_time, message.
+// expectWorkloadDeadlines expects the query of the workloads' pods that may have ended at their
+// activeDeadlineSeconds; each row is workload_uid, end_time, message, for a pod_status with the
+// reason DeadlineExceeded.
 func expectWorkloadDeadlines(mock sqlmock.Sqlmock, uids []string, rows ...[]any) {
-	r := sqlmock.NewRows([]string{"workload_uid", "end_time", "message"})
+	r := sqlmock.NewRows(workloadDeadlineColumns)
 	for _, row := range rows {
-		values := make([]driver.Value, len(row))
-		for i, v := range row {
-			values[i] = v
-		}
-		r.AddRow(values...)
+		status, _ := json.Marshal(map[string]any{"reason": podReasonDeadlineExceeded, "message": row[2]})
+		r.AddRow(row[0], row[1], status, "", "")
 	}
-	mock.ExpectQuery(`^SELECT DISTINCT ON \(r\.workload_uid\) r\.workload_uid, wi\.end_time`).WithArgs(pgArray(uids...)).WillReturnRows(r)
+	mock.ExpectQuery(workloadDeadlinesPattern).WithArgs(pgArray(uids...)).WillReturnRows(r)
 }
+
+var workloadDeadlineColumns = []string{"workload_uid", "end_time", "pod_status", "fail_reason", "fail_detail"}
+
+const workloadDeadlinesPattern = `^SELECT r\.workload_uid, wi\.end_time`
 
 // pgArray is how lib/pq sends a text array.
 func pgArray(s ...string) string { return `{"` + strings.Join(s, `","`) + `"}` }

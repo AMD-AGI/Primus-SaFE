@@ -388,9 +388,9 @@ func TestStopsOnPostgres(t *testing.T) {
 	}
 }
 
-// Pods the kubelet ended at their deadline, the workload's timeout, read as a timeout by the
-// kubelet, on each instance and on the workload at the first such pod's end; job-manager's own
-// timeout event wins for its workload.
+// Pods the kubelet ended at their own activeDeadlineSeconds, read as a timeout by the kubelet, on
+// each instance and on the workload at the first such pod's end, from pod_status or, before the
+// cutover, from Robust's fail_detail (train-e); job-manager's own timeout event wins for its workload.
 func TestDeadlineExceededStopsOnPostgres(t *testing.T) {
 	db := postgresDB(t)
 	deadline := `'{"reason":"DeadlineExceeded","message":"Pod was active on the node longer than the specified deadline"}'`
@@ -399,13 +399,17 @@ func TestDeadlineExceededStopsOnPostgres(t *testing.T) {
 		`ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS pod_status JSONB`,
 		`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid, labels, created_at) VALUES
 		  ('k-c', 'kubernetes', 'PyTorchJob', 'train-c', 'ns', 'k-c', '{"primus-safe.workload.id":"train-c"}', '2026-12-12T03:09:00Z'),
-		  ('k-d', 'kubernetes', 'PyTorchJob', 'train-d', 'ns', 'k-d', '{"primus-safe.workload.id":"train-d"}', '2026-12-12T03:00:00Z')`,
-		`INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, created_at, end_time, pod_status) VALUES
-		  ('c-0', 'kubernetes', 'c-master-0', 'ns', 'FAILED', '2026-12-12T03:09:51Z', '2026-12-12T03:19:57Z', `+deadline+`),
-		  ('c-1', 'kubernetes', 'c-worker-0', 'ns', 'FAILED', '2026-12-12T03:09:52Z', '2026-12-12T03:19:56Z', `+deadline+`),
-		  ('d-0', 'kubernetes', 'd-master-0', 'ns', 'FAILED', '2026-12-12T03:00:00Z', '2026-12-12T03:12:00Z', `+deadline+`)`,
+		  ('k-d', 'kubernetes', 'PyTorchJob', 'train-d', 'ns', 'k-d', '{"primus-safe.workload.id":"train-d"}', '2026-12-12T03:00:00Z'),
+		  ('k-e', 'kubernetes', 'PyTorchJob', 'train-e', 'ns', 'k-e', '{"primus-safe.workload.id":"train-e"}', '2026-12-11T03:00:00Z')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, created_at, end_time, pod_status, fail_reason, fail_detail) VALUES
+		  ('c-0', 'kubernetes', 'c-master-0', 'ns', 'FAILED', '2026-12-12T03:09:51Z', '2026-12-12T03:19:57Z', `+deadline+`, NULL, NULL),
+		  ('c-1', 'kubernetes', 'c-worker-0', 'ns', 'FAILED', '2026-12-12T03:09:52Z', '2026-12-12T03:19:56Z', `+deadline+`, NULL, NULL),
+		  ('d-0', 'kubernetes', 'd-master-0', 'ns', 'FAILED', '2026-12-12T03:00:00Z', '2026-12-12T03:12:00Z', `+deadline+`, NULL, NULL),
+		  ('e-0', 'kubernetes', 'e-master-0', 'ns', 'FAILED', '2026-12-11T03:00:00Z', '2026-12-11T04:00:00Z', NULL, 'Failed', '{"pod_reason":"DeadlineExceeded"}'),
+		  ('e-1', 'kubernetes', 'e-worker-0', 'ns', 'FAILED', '2026-12-11T03:00:01Z', '2026-12-11T04:00:01Z', NULL, 'Failed', 'not json, DeadlineExceeded')`,
 		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
-		  ('kubernetes', 'c-0', 'k-c'), ('kubernetes', 'c-1', 'k-c'), ('kubernetes', 'd-0', 'k-d')`,
+		  ('kubernetes', 'c-0', 'k-c'), ('kubernetes', 'c-1', 'k-c'), ('kubernetes', 'd-0', 'k-d'),
+		  ('kubernetes', 'e-0', 'k-e'), ('kubernetes', 'e-1', 'k-e')`,
 		`INSERT INTO container_event (namespace, pod_name, pod_uid, involved_kind, involved_name, involved_uid, event_type, reason, message,
 		   first_timestamp, last_timestamp, source_component, event_uid) VALUES
 		  ('ns', 'd-master-0', 'd-0', 'Pod', 'd-master-0', 'd-0', 'Normal', 'TimedOut',
@@ -428,6 +432,19 @@ func TestDeadlineExceededStopsOnPostgres(t *testing.T) {
 
 	body = decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/train-d", CallerDebugAgent, ""))
 	jsonEqual(t, mustJSON(body["stop"]), map[string]any{"kind": "timeout", "actor": "platform", "time": "2026-12-12T03:10:00.000Z", "message": ""})
+
+	rec = send(t, a, http.MethodGet, "/dataplane/v1/workloads/train-e/instances", CallerDebugAgent, "")
+	stops = map[string]any{}
+	for _, it := range decode(t, rec)["items"].([]any) {
+		item := it.(map[string]any)
+		stops[item["pod_uid"].(string)] = item["stop"]
+	}
+	jsonEqual(t, mustJSON(stops), map[string]any{
+		"e-0": map[string]any{"kind": "timeout", "actor": "kubelet", "time": "2026-12-11T04:00:00.000Z", "message": ""},
+		"e-1": nil,
+	})
+	body = decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/train-e", CallerDebugAgent, ""))
+	jsonEqual(t, mustJSON(body["stop"]), map[string]any{"kind": "timeout", "actor": "kubelet", "time": "2026-12-11T04:00:00.000Z", "message": ""})
 }
 
 // A row that stores no phase or end has them derived from its instances; a stored one is never
