@@ -391,7 +391,6 @@
                 </el-col>
                 <el-col :span="12" v-else />
 
-                   <!-- timeout -->
                    <!-- timeout and pendingTimeout -->
                    <el-col :span="24">
                      <el-row :gutter="16">

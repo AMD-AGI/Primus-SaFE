@@ -333,7 +333,6 @@
                 </el-col>
                 <el-col :span="12" v-else />
 
-                <!-- timeout -->
                 <!-- timeout and pendingTimeout -->
                 <el-col :span="24">
                   <el-row :gutter="16">
@@ -367,21 +366,6 @@
                       </el-form-item>
                     </el-col>
                   </el-row>
-                </el-col>
-                <el-col :span="12">
-                  <el-form-item label="pendingTimeout">
-                    <el-input-number
-                      v-model.number="form.pendingTimeout"
-                      :min="0"
-                      :step="1"
-                      :disabled="isEdit && !workloadPending"
-                      class="w-[160px] mr-2"
-                    />
-                    <el-text size="small" type="info">
-                      <el-icon class="mr-1"><InfoFilled /></el-icon>
-                      {{ PENDING_TIMEOUT_INFO }}
-                    </el-text>
-                  </el-form-item>
                 </el-col>
 
 
