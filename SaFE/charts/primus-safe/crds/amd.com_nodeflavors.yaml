@@ -66,6 +66,10 @@ spec:
                   count:
                     description: Number of disks when diskFlavor is set
                     type: integer
+                  mountPath:
+                    description: Path where the disk is mounted on the node, e.g.
+                      "/nvme"
+                    type: string
                   quantity:
                     anyOf:
                     - type: integer
@@ -125,6 +129,10 @@ spec:
                   count:
                     description: Number of disks when diskFlavor is set
                     type: integer
+                  mountPath:
+                    description: Path where the disk is mounted on the node, e.g.
+                      "/nvme"
+                    type: string
                   quantity:
                     anyOf:
                     - type: integer
@@ -140,6 +148,14 @@ spec:
                 - count
                 - quantity
                 type: object
+              systemDisk:
+                description: |-
+                  Disk that holds the containerd and kubelet directories of the node: "root" or "data".
+                  Empty means "root". "data" requires dataDisk.mountPath.
+                enum:
+                - root
+                - data
+                type: string
             required:
             - cpu
             - memory

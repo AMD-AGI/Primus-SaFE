@@ -284,6 +284,12 @@ func (r *ClusterReconciler) createNewWorkerPod(ctx context.Context, cluster *v1.
 		return nil, err
 	}
 
+	for _, node := range hostsContent.Controllers {
+		if err = r.prepareSystemDisk(ctx, node); err != nil {
+			return nil, err
+		}
+	}
+
 	cmd := getKubeSprayCreateCMD(username, getKubeSprayEnv(cluster))
 	pod := generateWorkerPod(v1.ClusterCreateAction, cluster, username, cmd, getKubesprayImage(cluster), cluster.Name, hostsContent)
 

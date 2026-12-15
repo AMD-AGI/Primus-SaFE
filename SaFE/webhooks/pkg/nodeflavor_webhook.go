@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
+	"regexp"
 	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
@@ -27,6 +29,9 @@ import (
 
 var (
 	GpuResourceWhiteList = []string{common.NvidiaGpu, common.AmdGpu}
+
+	// diskMountPathPattern matches an absolute path whose segments hold only letters, digits, '.', '_' and '-'.
+	diskMountPathPattern = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
 )
 
 // AddNodeFlavorWebhook registers the node flavor validation and mutation webhooks.
@@ -140,6 +145,9 @@ func (v *NodeFlavorValidator) validateCommon(nf *v1.NodeFlavor) error {
 			return fmt.Errorf("invalid root disk: %v", *nf.Spec.DataDisk)
 		}
 	}
+	if err := validateSystemDisk(nf); err != nil {
+		return err
+	}
 	ephemeralStorage, ok := nf.Spec.ExtendResources[corev1.ResourceEphemeralStorage]
 	if ok && ephemeralStorage.Value() <= 0 {
 		return fmt.Errorf("invalid %s: %v", corev1.ResourceEphemeralStorage, ephemeralStorage.String())
@@ -169,6 +177,44 @@ func (v *NodeFlavorValidator) validateImmutableFields(oldFlavor, newFlavor *v1.N
 		}
 	}
 	return nil
+}
+
+// validateSystemDisk validates the disk mount paths and the system disk selection.
+func validateSystemDisk(nf *v1.NodeFlavor) error {
+	if disk := nf.Spec.RootDisk; disk != nil && disk.MountPath != "" && !isValidDiskMountPath(disk.MountPath) {
+		return fmt.Errorf("invalid rootDisk mountPath: %s", disk.MountPath)
+	}
+	if disk := nf.Spec.DataDisk; disk != nil && disk.MountPath != "" && !isValidDiskMountPath(disk.MountPath) {
+		return fmt.Errorf("invalid dataDisk mountPath: %s", disk.MountPath)
+	}
+	switch nf.Spec.SystemDisk {
+	case "", v1.SystemDiskRoot:
+	case v1.SystemDiskData:
+		if nf.Spec.DataDisk == nil || nf.Spec.DataDisk.MountPath == "" || nf.Spec.DataDisk.MountPath == "/" {
+			return fmt.Errorf("systemDisk %s requires dataDisk.mountPath", v1.SystemDiskData)
+		}
+		for _, dir := range v1.SystemDiskDirs {
+			if isSubPath(dir, nf.Spec.DataDisk.MountPath) {
+				return fmt.Errorf("invalid dataDisk mountPath: %s is inside %s", nf.Spec.DataDisk.MountPath, dir)
+			}
+		}
+	default:
+		return fmt.Errorf("invalid systemDisk: %s", nf.Spec.SystemDisk)
+	}
+	return nil
+}
+
+// isValidDiskMountPath reports whether p is a clean absolute path made of plain path segments.
+func isValidDiskMountPath(p string) bool {
+	if p == "/" {
+		return true
+	}
+	return diskMountPathPattern.MatchString(p) && path.Clean(p) == p
+}
+
+// isSubPath reports whether p is dir itself or a path below it.
+func isSubPath(dir, p string) bool {
+	return p == dir || strings.HasPrefix(p, dir+"/")
 }
 
 func isValidGpuResource(name string) bool {

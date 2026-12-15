@@ -294,6 +294,10 @@ func (h *Handler) updateNodeFlavor(nf *v1.NodeFlavor, req *view.PatchNodeFlavorR
 			shouldUpdate = true
 		}
 	}
+	if req.SystemDisk != nil && *req.SystemDisk != nf.Spec.SystemDisk {
+		nf.Spec.SystemDisk = *req.SystemDisk
+		shouldUpdate = true
+	}
 	if req.ExtendResources != nil && !reflect.DeepEqual(req.ExtendResources, nf.Spec.ExtendResources) {
 		nf.Spec.ExtendResources = *req.ExtendResources
 		shouldUpdate = true
@@ -314,13 +318,13 @@ func generateNodeFlavor(c *gin.Context, req *view.CreateNodeFlavorRequest) (*v1.
 		},
 		Spec: req.NodeFlavorSpec,
 	}
-	if nf.Spec.RootDisk != nil && !nf.Spec.RootDisk.Quantity.IsZero() {
+	if disk := nf.GetSystemDisk(); disk != nil && !disk.Quantity.IsZero() {
 		if nf.Spec.ExtendResources == nil {
 			nf.Spec.ExtendResources = make(corev1.ResourceList)
 		}
 		if _, ok := nf.Spec.ExtendResources[corev1.ResourceEphemeralStorage]; !ok {
 			nf.Spec.ExtendResources[corev1.ResourceEphemeralStorage] = *resource.NewQuantity(
-				nf.Spec.RootDisk.Quantity.Value()*int64(nf.Spec.RootDisk.Count), resource.BinarySI)
+				disk.Quantity.Value()*int64(disk.Count), resource.BinarySI)
 		}
 	}
 	return nf, nil

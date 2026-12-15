@@ -16,7 +16,11 @@ export interface DiskSpec {
   type: DiskType
   quantity: string
   count: number
+  mountPath?: string
 }
+
+// Disk that holds the containerd and kubelet directories of a node
+export type SystemDiskSource = 'root' | 'data'
 
 export interface ExtendsSpec {
   'ephemeral-storage'?: string
@@ -38,6 +42,7 @@ export interface BaseFlavor {
   memory: string
   rootDisk: DiskSpec
   dataDisk: DiskSpec
+  systemDisk?: SystemDiskSource
   extendedResources: ExtendsSpec
 }
 // List response values
@@ -55,6 +60,7 @@ export interface PatchNodeFlavorRequest {
   memory?: number
   rootDisk?: DiskSpec
   dataDisk?: DiskSpec
+  systemDisk?: SystemDiskSource
   extends?: ExtendsSpec
 }
 

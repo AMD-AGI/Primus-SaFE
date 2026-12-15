@@ -45,9 +45,26 @@ type NodeFlavorSpec struct {
 	RootDisk *DiskFlavor `json:"rootDisk,omitempty"`
 	// data disk configuration, optional, Usually this refers to the disk size mounted on the node, e.g. an NVMe disk.
 	DataDisk *DiskFlavor `json:"dataDisk,omitempty"`
+	// Disk that holds the containerd and kubelet directories of the node: "root" or "data".
+	// Empty means "root". "data" requires dataDisk.mountPath.
+	// +kubebuilder:validation:Enum=root;data
+	SystemDisk SystemDiskSource `json:"systemDisk,omitempty"`
 	// Extra resources map: key:string -> value:resource.Quantity
 	ExtendResources corev1.ResourceList `json:"extendedResources,omitempty"`
 }
+
+// SystemDiskSource selects the disk of a node flavor that is used as the system disk.
+type SystemDiskSource string
+
+const (
+	// SystemDiskRoot keeps the containerd and kubelet directories on the root disk.
+	SystemDiskRoot SystemDiskSource = "root"
+	// SystemDiskData places the containerd and kubelet directories on the data disk.
+	SystemDiskData SystemDiskSource = "data"
+)
+
+// SystemDiskDirs are the node directories that are placed on the system disk.
+var SystemDiskDirs = []string{"/var/lib/containerd", "/var/lib/kubelet"}
 
 type DiskFlavor struct {
 	// disk type, e.g. "ssd", "sata", "nvme"
@@ -56,6 +73,8 @@ type DiskFlavor struct {
 	Quantity resource.Quantity `json:"quantity"`
 	// Number of disks when diskFlavor is set
 	Count int `json:"count"`
+	// Path where the disk is mounted on the node, e.g. "/nvme"
+	MountPath string `json:"mountPath,omitempty"`
 }
 
 // NodeFlavorStatus defines the observed state of NodeFlavor
@@ -98,6 +117,31 @@ func (nf *NodeFlavor) HasGpu() bool {
 		return true
 	}
 	return false
+}
+
+// UsesDataDiskAsSystemDisk returns true if the data disk is selected as the system disk.
+func (nf *NodeFlavor) UsesDataDiskAsSystemDisk() bool {
+	return nf != nil && nf.Spec.SystemDisk == SystemDiskData
+}
+
+// GetSystemDisk returns the disk selected as the system disk, or nil if it is not described.
+func (nf *NodeFlavor) GetSystemDisk() *DiskFlavor {
+	if nf == nil {
+		return nil
+	}
+	if nf.UsesDataDiskAsSystemDisk() {
+		return nf.Spec.DataDisk
+	}
+	return nf.Spec.RootDisk
+}
+
+// GetSystemDiskMountPath returns the mount path of the data disk when it is the system disk.
+// It returns an empty string when the system disk is the root disk.
+func (nf *NodeFlavor) GetSystemDiskMountPath() string {
+	if !nf.UsesDataDiskAsSystemDisk() || nf.Spec.DataDisk == nil {
+		return ""
+	}
+	return nf.Spec.DataDisk.MountPath
 }
 
 func (nf *NodeFlavor) GetGpuCount() int {

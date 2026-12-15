@@ -20,6 +20,8 @@ type DiskFlavorApplyConfiguration struct {
 	Quantity *resource.Quantity `json:"quantity,omitempty"`
 	// Number of disks when diskFlavor is set
 	Count *int `json:"count,omitempty"`
+	// Path where the disk is mounted on the node, e.g. "/nvme"
+	MountPath *string `json:"mountPath,omitempty"`
 }
 
 // DiskFlavorApplyConfiguration constructs a declarative configuration of the DiskFlavor type for use with
@@ -49,5 +51,13 @@ func (b *DiskFlavorApplyConfiguration) WithQuantity(value resource.Quantity) *Di
 // If called multiple times, the Count field is set to the value of the last call.
 func (b *DiskFlavorApplyConfiguration) WithCount(value int) *DiskFlavorApplyConfiguration {
 	b.Count = &value
+	return b
+}
+
+// WithMountPath sets the MountPath field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the MountPath field is set to the value of the last call.
+func (b *DiskFlavorApplyConfiguration) WithMountPath(value string) *DiskFlavorApplyConfiguration {
+	b.MountPath = &value
 	return b
 }
