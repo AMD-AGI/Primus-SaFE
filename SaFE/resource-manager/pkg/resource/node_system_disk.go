@@ -20,17 +20,30 @@ import (
 // systemDiskScriptBody bind-mounts each directory of $targets from the directory of the same
 // name under $base and records the bind mounts in /etc/fstab, ordered after the mount of $base.
 // A directory that is already bound is left as it is. A directory under $base must be empty to
-// be bound. kubelet and containerd are stopped while a directory is mounted and started again
-// afterwards if they were running.
+// be bound. The script changes nothing when /etc/fstab mounts something else on a target.
+// kubelet and containerd are stopped while a directory is mounted and started again afterwards
+// if they were running.
 const systemDiskScriptBody = `set -eu
 exec 2>&1
 started=""
 trap 'for svc in $started; do systemctl start "$svc" || true; done' EXIT
 same_dir() { [ "$(stat -L -c %d:%i "$1")" = "$(stat -L -c %d:%i "$2")" ]; }
+fstab_sources() {
+  awk -v d="$1" '$1 !~ /^#/ { a = $1; b = $2; sub(/\/+$/, "", a); sub(/\/+$/, "", b); if (b == d) print a }' /etc/fstab 2>/dev/null || true
+}
 if ! mountpoint -q "$base"; then
   echo "$base is not a mount point"
   exit 1
 fi
+for dst in $targets; do
+  src="$base/$(basename "$dst")"
+  for other in $(fstab_sources "$dst"); do
+    if [ "$other" != "$src" ]; then
+      echo "/etc/fstab mounts $other on $dst"
+      exit 1
+    fi
+  done
+done
 pending=""
 for dst in $targets; do
   src="$base/$(basename "$dst")"
@@ -65,7 +78,7 @@ fi
 for dst in $targets; do
   src="$base/$(basename "$dst")"
   mountpoint -q "$dst" || continue
-  if ! awk -v s="$src" -v d="$dst" '$1 == s && $2 == d { found = 1 } END { exit !found }' /etc/fstab; then
+  if [ -z "$(fstab_sources "$dst")" ]; then
     echo "$src $dst none bind,x-systemd.requires-mounts-for=$base 0 0" >> /etc/fstab
   fi
 done
