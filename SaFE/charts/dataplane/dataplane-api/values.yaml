@@ -149,7 +149,7 @@ opensearch:
       maxRange: 30d
     service:
       prefix: "service-"
-      maxRange: 30d
+      maxRange: 14d
     process:
       prefix: "process-events-"
       maxRange: 14d
@@ -165,7 +165,7 @@ retention:
   metrics: 30d
   containerLogs: 14d
   kernelLogs: 30d
-  serviceLogs: 30d
+  serviceLogs: 14d
   processLogs: 14d
   k8sEvents: 30d
   workloadRecords: ""

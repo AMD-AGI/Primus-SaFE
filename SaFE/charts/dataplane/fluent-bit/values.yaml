@@ -79,6 +79,8 @@ inputs:
     # One file a node: inotify costs one watch here, and keeps the record's delay down.
     disableInotifyWatcher: false
 
+  # The journald logs of these node services, into service-YYYY.MM.DD. The kernel's are the dmesg input's; there is
+  # no kmsg input, as the nodes keep a persistent journal.
   systemd:
     enabled: true
     journalPath: "/var/log/journal"
