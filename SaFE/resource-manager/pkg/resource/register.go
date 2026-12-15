@@ -62,9 +62,6 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 	if err := SetupAddonController(mgr); err != nil {
 		return fmt.Errorf("failed to set up addon controller: %+v", err)
 	}
-	if err := SetupDataplaneGrafanaController(mgr); err != nil {
-		return fmt.Errorf("failed to set up dataplane grafana controller: %v", err)
-	}
 	if err := SetupAddonTemplateController(mgr); err != nil {
 		return fmt.Errorf("failed to set up addon controller: %+v", err)
 	}
@@ -91,6 +88,9 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 	opensearch.InitRobustClient(rc)
 	opensearch.InitDataplaneCaller(dataplaneclient.CallerResourceManager)
 
+	if err := SetupDataplaneGrafanaController(mgr, rc); err != nil {
+		return fmt.Errorf("failed to set up dataplane grafana controller: %v", err)
+	}
 	if err := SetupWorkloadRobustSyncer(mgr, rc); err != nil {
 		return fmt.Errorf("failed to set up workload robust syncer: %v", err)
 	}

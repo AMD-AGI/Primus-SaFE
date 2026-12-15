@@ -115,6 +115,73 @@ func TestSyncClusterDatasourcesLeavesAUidAnotherDatasourceHolds(t *testing.T) {
 	assert.ErrorContains(t, err, "list the data sources")
 }
 
+// The syncer writes and deletes only its own data sources, writes only on a change, takes over the
+// uid from the dataplane-api data source at once, and sees a uid in spec.uid.
+func TestSyncClusterDatasourcesTouchesOnlyItsOwnAndHandsOverAtOnce(t *testing.T) {
+	ctx := context.Background()
+	s := newFakeGrafanaSyncer()
+	fake := s.dynClient.(*dynamicfake.FakeDynamicClient)
+	resource := s.dynClient.Resource(grafanaDatasourceGVR).Namespace("monitoring")
+	create := func(obj *unstructured.Unstructured) {
+		_, err := resource.Create(ctx, obj, metav1.CreateOptions{})
+		assert.NoError(t, err)
+	}
+
+	// The dataplane-api data source of c1 does not hold the uid against the syncer.
+	dp := s.buildDatasource("c1", "prometheus", "https://apiserver", "c1", "c1", nil)
+	dp.SetLabels(map[string]string{labelDatasourceSource: datasourceSourceDP, "app.kubernetes.io/managed-by": "resource-manager"})
+	create(dp)
+	s.SyncClusterDatasources(ctx, "c1", "http://robust:8085", "")
+	_, err := resource.Get(ctx, "c1-prometheus", metav1.GetOptions{})
+	assert.NoError(t, err, "the syncer waited for the dataplane-api data source to go")
+
+	// A second sync changes nothing: no update.
+	fake.ClearActions()
+	s.SyncClusterDatasources(ctx, "c1", "http://robust:8085", "")
+	for _, a := range fake.Actions() {
+		assert.NotEqual(t, "update", a.GetVerb(), "an unchanged data source was written again")
+	}
+	// A moved endpoint updates it, keeping what another controller set.
+	own, err := resource.Get(ctx, "c1-prometheus", metav1.GetOptions{})
+	assert.NoError(t, err)
+	own.SetAnnotations(map[string]string{"other": "kept"})
+	_, err = resource.Update(ctx, own, metav1.UpdateOptions{})
+	assert.NoError(t, err)
+	s.SyncClusterDatasources(ctx, "c1", "http://robust-2:8085", "")
+	own, err = resource.Get(ctx, "c1-prometheus", metav1.GetOptions{})
+	assert.NoError(t, err)
+	url, _, _ := unstructured.NestedString(own.Object, "spec", "datasource", "url")
+	assert.Equal(t, "http://robust-2:8085/api/v1/vm-proxy", url)
+	assert.Equal(t, "kept", own.GetAnnotations()["other"])
+	fake.PrependReactor("update", "grafanadatasources", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("conflict")
+	})
+	assert.ErrorContains(t, s.applyDatasource(ctx, s.buildDatasource("c1-prometheus", "prometheus", "http://robust-3", "c1", "c1", nil)), "update c1-prometheus")
+
+	// A data source of the same name another writer made is neither rewritten nor deleted.
+	foreign := s.buildDatasource("c2-prometheus", "prometheus", "http://hand-made", "c2", "c2-hand", nil)
+	foreign.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "Helm"})
+	create(foreign)
+	s.SyncClusterDatasources(ctx, "c2", "http://robust:8085", "")
+	got, err := resource.Get(ctx, "c2-prometheus", metav1.GetOptions{})
+	assert.NoError(t, err)
+	url, _, _ = unstructured.NestedString(got.Object, "spec", "datasource", "url")
+	assert.Equal(t, "http://hand-made", url)
+	s.RemoveClusterDatasources(ctx, "c2")
+	_, err = resource.Get(ctx, "c2-prometheus", metav1.GetOptions{})
+	assert.NoError(t, err, "another writer's data source was deleted")
+	_, err = resource.Get(ctx, "c2-robust-api", metav1.GetOptions{})
+	assert.Error(t, err, "the syncer's own data source of c2 stayed")
+
+	// A uid in spec.uid holds it.
+	newer := s.buildDatasource("vmselect-c3", "prometheus", "http://vmselect", "c3", "", nil)
+	newer.Object["spec"].(map[string]interface{})["uid"] = "c3"
+	create(newer)
+	s.SyncClusterDatasources(ctx, "c3", "http://robust:8085", "")
+	_, err = resource.Get(ctx, "c3-prometheus", metav1.GetOptions{})
+	assert.Error(t, err)
+}
+
 func TestSyncClusterDatasources(t *testing.T) {
 	s := newFakeGrafanaSyncer()
 	// Should create both prometheus and json-api datasources.

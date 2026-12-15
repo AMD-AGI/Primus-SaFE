@@ -60,7 +60,9 @@ func TestSetupResourceControllersProbe(t *testing.T) {
 	run("workspace", func() error { return SetupWorkspaceController(mgr, &defaultWorkspaceOption) })
 	run("fault", func() error { return SetupFaultController(mgr, &defaultFaultOption) })
 	run("addon", func() error { return SetupAddonController(mgr) })
-	run("dataplaneGrafana", func() error { return SetupDataplaneGrafanaController(mgr) })
+	run("dataplaneGrafana", func() error {
+		return SetupDataplaneGrafanaController(mgr, robustclient.NewClient(robustclient.DefaultClientConfig()))
+	})
 	run("addontemplate", func() error { return SetupAddonTemplateController(mgr) })
 	run("imageimport", func() error { return SetupImageImportJobReconciler(mgr) })
 	run("secret", func() error { return SetupSecretController(mgr) })

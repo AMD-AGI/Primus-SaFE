@@ -7,6 +7,7 @@ package resource
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 )
 
 const dpTestNamespace = "primus-safe"
@@ -85,6 +87,16 @@ func (tt *dpGrafanaTest) withPlane(cluster string, cfg *rest.Config, token []byt
 		})
 	}
 	tt.planes[cluster] = k8sfake.NewSimpleClientset(objs...)
+	tt.configs[cluster] = cfg
+}
+
+// withPlaneWithoutCA is withPlane with a token Secret that holds no ca.crt.
+func (tt *dpGrafanaTest) withPlaneWithoutCA(cluster string, cfg *rest.Config, token []byte) {
+	tt.planes[cluster] = k8sfake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: dataplaneReaderTokenSecret, Namespace: "primus-safe-dataplane"},
+		Type:       corev1.SecretTypeServiceAccountToken,
+		Data:       map[string][]byte{"token": token},
+	})
 	tt.configs[cluster] = cfg
 }
 
@@ -151,12 +163,16 @@ func TestDataplaneGrafanaWritesTheDatasourceOfAClusterWithoutRobust(t *testing.T
 	assert.Equal(t, "GET", jsonData["httpMethod"])
 	assert.Equal(t, "Authorization", jsonData["httpHeaderName1"])
 	assert.Equal(t, true, jsonData["tlsAuthWithCACert"])
+	assert.Equal(t, apiserverServiceName, jsonData["serverName"], "verified by a name every apiserver certificate carries")
 	assert.NotContains(t, jsonData, "tlsSkipVerify")
 	secure := inner["secureJsonData"].(map[string]interface{})
 	assert.Equal(t, "Bearer ${token}", secure["httpHeaderValue1"])
 	assert.Equal(t, "${ca}", secure["tlsCACert"])
 	assert.Len(t, spec["valuesFrom"], 2)
-	assert.NotContains(t, ds.Object, "tok-1")
+	serialized, err := json.Marshal(ds.Object)
+	require.NoError(t, err)
+	assert.NotContains(t, string(serialized), "tok-1", "the token is not in the object")
+	assert.NotContains(t, string(serialized), "cluster-ca", "the CA is not in the object")
 
 	// A second pass changes nothing; a rotated token updates the Secret only.
 	tt.dyn.ClearActions()
@@ -186,20 +202,42 @@ func TestDataplaneGrafanaFollowsTheClusterAddress(t *testing.T) {
 	assert.ErrorContains(t, err, "update the data source c1")
 }
 
-func TestDataplaneGrafanaTrustsTheClusterAsItsClientDoes(t *testing.T) {
-	tt := newDPGrafanaTest(t, []client.Object{dpCluster("insecure", nil), dpCluster("noca", nil)})
-	tt.withPlane("insecure", &rest.Config{Host: "https://a", TLSClientConfig: rest.TLSClientConfig{Insecure: true}}, []byte("t"))
-	tt.withPlane("noca", &rest.Config{Host: "https://b"}, []byte("t"))
-	tt.reconcile(t, "insecure")
-	tt.reconcile(t, "noca")
+// Grafana verifies the apiserver also where SaFE's own client is insecure: with the reader token
+// Secret's CA and kubernetes.default.svc. A cluster annotated to skip verification skips it, and its
+// Secret holds no CA; so does a cluster with no CA at all.
+func TestDataplaneGrafanaVerifiesTheApiserverUnlessTheClusterOptsOut(t *testing.T) {
+	inner := func(tt *dpGrafanaTest, name string) (map[string]interface{}, map[string]interface{}, []interface{}) {
+		spec := tt.datasource(t, name).Object["spec"].(map[string]interface{})
+		ds := spec["datasource"].(map[string]interface{})
+		secure, _ := ds["secureJsonData"].(map[string]interface{})
+		return ds["jsonData"].(map[string]interface{}), secure, spec["valuesFrom"].([]interface{})
+	}
+	skip := map[string]string{annotationGrafanaSkipVerify: "true"}
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("insecure", nil), dpCluster("optout", skip), dpCluster("noca", nil)})
+	insecure := &rest.Config{Host: "https://a", TLSClientConfig: rest.TLSClientConfig{Insecure: true}}
+	tt.withPlane("insecure", insecure, []byte("t"))
+	tt.withPlane("optout", insecure, []byte("t"))
+	tt.withPlaneWithoutCA("noca", insecure, []byte("t"))
+	for _, name := range []string{"insecure", "optout", "noca"} {
+		tt.reconcile(t, name)
+	}
 
-	inner := tt.datasource(t, "insecure").Object["spec"].(map[string]interface{})["datasource"].(map[string]interface{})
-	assert.Equal(t, true, inner["jsonData"].(map[string]interface{})["tlsSkipVerify"])
-	assert.NotContains(t, inner["secureJsonData"], "tlsCACert")
-	assert.Len(t, tt.datasource(t, "insecure").Object["spec"].(map[string]interface{})["valuesFrom"], 1)
+	jsonData, secure, valuesFrom := inner(tt, "insecure")
+	assert.Equal(t, true, jsonData["tlsAuthWithCACert"])
+	assert.Equal(t, apiserverServiceName, jsonData["serverName"])
+	assert.NotContains(t, jsonData, "tlsSkipVerify")
+	assert.Equal(t, "${ca}", secure["tlsCACert"])
+	assert.Len(t, valuesFrom, 2)
+	assert.Equal(t, "secret-ca", string(tt.secret("insecure-dataplane-reader").Data["ca"]), "the CA of the reader's token Secret")
 
-	// No CA in the client: the one of the reader's token Secret.
-	assert.Equal(t, "secret-ca", string(tt.secret("noca-dataplane-reader").Data["ca"]))
+	for _, name := range []string{"optout", "noca"} {
+		jsonData, secure, valuesFrom = inner(tt, name)
+		assert.Equal(t, true, jsonData["tlsSkipVerify"], name)
+		assert.NotContains(t, jsonData, "serverName", name)
+		assert.NotContains(t, secure, "tlsCACert", name)
+		assert.Len(t, valuesFrom, 1, name)
+		assert.NotContains(t, tt.secret(name+"-dataplane-reader").Data, "ca", "%s: no CA copied that nothing uses", name)
+	}
 }
 
 func TestDataplaneGrafanaLeavesAClusterWithRobustToItsDatasources(t *testing.T) {
@@ -302,8 +340,91 @@ func TestDataplaneGrafanaCarriesTheServerName(t *testing.T) {
 		return tt.datasource(t, name).Object["spec"].(map[string]interface{})["datasource"].(map[string]interface{})["jsonData"].(map[string]interface{})
 	}
 	assert.Equal(t, "lb-apiserver.kubernetes.local", jsonData("c1")["serverName"])
-	assert.Equal(t, true, jsonData("c1")["tlsSkipVerify"])
-	assert.NotContains(t, jsonData("c2"), "serverName")
+	assert.Equal(t, true, jsonData("c1")["tlsAuthWithCACert"], "verified with the name the gateway routes on")
+	assert.Equal(t, apiserverServiceName, jsonData("c2")["serverName"])
+}
+
+// Whether a cluster reads through robust-api is robust discovery's view, as for the logs: a
+// management cluster without the annotation that discovery serves keeps robust-api, and nothing is
+// written before discovery has synced once.
+func TestDataplaneGrafanaFollowsRobustDiscovery(t *testing.T) {
+	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("mgmt", nil), dpCluster("c1", nil)})
+	tt.r.robust = rc
+	tt.withPlane("mgmt", caConfig, []byte("t"))
+	tt.withPlane("c1", caConfig, []byte("t"))
+
+	assert.Equal(t, dataplaneGrafanaRetryShort, tt.reconcile(t, "c1").RequeueAfter)
+	assert.Nil(t, tt.datasource(t, "c1"), "written before robust discovery synced")
+	reason, _ := tt.r.skipped.Load("c1")
+	assert.Contains(t, reason, "not synced")
+
+	rc.RegisterCluster("mgmt", "http://robust-api.primus-robust.svc:8085")
+	rc.MarkSynced()
+	tt.reconcile(t, "mgmt")
+	tt.reconcile(t, "c1")
+	assert.Nil(t, tt.datasource(t, "mgmt"), "the management cluster keeps robust-api")
+	assert.NotNil(t, tt.datasource(t, "c1"))
+}
+
+// The sweep removes what was written for clusters that are gone, and nothing of a cluster that is
+// there or of another writer.
+func TestDataplaneGrafanaSweepsTheObjectsOfClustersThatAreGone(t *testing.T) {
+	r := &DataplaneGrafanaReconciler{namespace: dpTestNamespace}
+	reader := &dataplaneReader{host: "https://x", token: []byte("t")}
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("here", nil)},
+		r.datasource("gone", reader), r.datasource("here", reader), foreignDatasource("other", "other"))
+	for _, name := range []string{"gone", "here"} {
+		_, err := tt.kube.CoreV1().Secrets(dpTestNamespace).Create(context.Background(), &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-dataplane-reader", Labels: dataplaneLabels(name)}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+	require.NoError(t, tt.r.sweep(context.Background()))
+	assert.Nil(t, tt.datasource(t, "gone"))
+	assert.Nil(t, tt.secret("gone-dataplane-reader"))
+	assert.NotNil(t, tt.datasource(t, "here"))
+	assert.NotNil(t, tt.secret("here-dataplane-reader"))
+	assert.NotNil(t, tt.datasource(t, "other"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.NoError(t, tt.r.runSweep(ctx))
+
+	tt.kube.PrependReactor("list", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("down")
+	})
+	assert.ErrorContains(t, tt.r.sweep(context.Background()), "down")
+}
+
+// A data source that holds the uid in spec.uid, the field the operator prefers, holds it too.
+func TestDataplaneGrafanaReadsTheUidOfEitherField(t *testing.T) {
+	newer := foreignDatasource("vmselect-c1", "")
+	newer.Object["spec"].(map[string]interface{})["uid"] = "c1"
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("c1", nil)}, newer)
+	tt.withPlane("c1", caConfig, []byte("t"))
+	tt.reconcile(t, "c1")
+	assert.Nil(t, tt.datasource(t, "c1"))
+}
+
+// An update writes the labels and the spec onto the existing object, so what another controller
+// set is kept.
+func TestDataplaneGrafanaUpdateKeepsOtherMetadata(t *testing.T) {
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("c1", nil)})
+	tt.withPlane("c1", caConfig, []byte("t"))
+	tt.reconcile(t, "c1")
+	ds := tt.datasource(t, "c1")
+	ds.SetAnnotations(map[string]string{"other": "kept"})
+	ds.SetFinalizers([]string{"other/finalizer"})
+	_, err := tt.dyn.Resource(grafanaDatasourceGVR).Namespace(dpTestNamespace).Update(context.Background(), ds, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	tt.withPlane("c1", &rest.Config{Host: "https://10.0.0.9:6443", TLSClientConfig: rest.TLSClientConfig{CAData: []byte("cluster-ca")}}, []byte("t"))
+	tt.reconcile(t, "c1")
+	ds = tt.datasource(t, "c1")
+	assert.Equal(t, "kept", ds.GetAnnotations()["other"])
+	assert.Equal(t, []string{"other/finalizer"}, ds.GetFinalizers())
+	url, _, _ := unstructured.NestedString(ds.Object, "spec", "datasource", "url")
+	assert.Contains(t, url, "10.0.0.9")
 }
 
 func TestDataplaneGrafanaRefusesObjectsItDoesNotOwn(t *testing.T) {

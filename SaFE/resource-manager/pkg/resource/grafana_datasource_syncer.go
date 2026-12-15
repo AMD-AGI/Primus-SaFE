@@ -8,6 +8,7 @@ package resource
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -155,20 +156,40 @@ func withServiceToken(ds *unstructured.Unstructured, secretName string) {
 	}
 }
 
-// RemoveClusterDatasources deletes datasources previously created for a cluster.
+// RemoveClusterDatasources deletes the datasources this syncer created for a cluster; one of the
+// same name it does not own is left.
 func (s *GrafanaDatasourceSyncer) RemoveClusterDatasources(ctx context.Context, clusterName string) {
 	if !s.ensureCRD(ctx) {
 		return
 	}
+	resource := s.dynClient.Resource(grafanaDatasourceGVR).Namespace(s.namespace)
 	for _, suffix := range []string{"-prometheus", "-robust-api"} {
 		name := clusterName + suffix
-		err := s.dynClient.Resource(grafanaDatasourceGVR).Namespace(s.namespace).Delete(ctx, name, metav1.DeleteOptions{})
+		existing, err := resource.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if !errors.IsNotFound(err) {
+				klog.Warningf("[grafana-syncer] get datasource %s: %v", name, err)
+			}
+			continue
+		}
+		if !syncerOwns(existing) {
+			klog.Warningf("[grafana-syncer] datasource %s is not the syncer's; not deleting it", name)
+			continue
+		}
+		err = resource.Delete(ctx, name, metav1.DeleteOptions{})
 		if err != nil && !errors.IsNotFound(err) {
 			klog.Warningf("[grafana-syncer] delete datasource %s: %v", name, err)
 		} else if err == nil {
 			klog.Infof("[grafana-syncer] deleted datasource %s", name)
 		}
 	}
+}
+
+// syncerOwns tells whether resource-manager's robust-api syncer wrote the data source: it carries
+// the managed-by label the syncer sets, and is not the dataplane-api controller's.
+func syncerOwns(obj *unstructured.Unstructured) bool {
+	labels := obj.GetLabels()
+	return labels["app.kubernetes.io/managed-by"] == "resource-manager" && labels[labelDatasourceSource] != datasourceSourceDP
 }
 
 func (s *GrafanaDatasourceSyncer) buildDatasource(name, dsType, url, clusterName, uid string, jsonData map[string]interface{}) *unstructured.Unstructured {
@@ -210,12 +231,13 @@ func (s *GrafanaDatasourceSyncer) buildDatasource(name, dsType, url, clusterName
 	}
 }
 
-// applyDatasource creates or updates ds, unless another data source has its uid: the chart's
-// vmselect-<cluster> of grafana.dataClusters, or the dataplane-api one of a cluster without a
-// robust-api address, would otherwise share one uid with it.
+// applyDatasource creates ds, or updates the syncer's own data source of that name when its spec or
+// labels differ, writing them onto the existing object so other metadata is kept. It writes nothing
+// when another data source has the uid, such as the chart's vmselect-<cluster> of
+// grafana.dataClusters, or when a data source of that name is not the syncer's.
 func (s *GrafanaDatasourceSyncer) applyDatasource(ctx context.Context, ds *unstructured.Unstructured) error {
 	name := ds.GetName()
-	uid, _, _ := unstructured.NestedString(ds.Object, "spec", "datasource", "uid")
+	uid := datasourceUID(ds)
 	holder, err := s.uidHolder(ctx, uid, name)
 	if err != nil {
 		return fmt.Errorf("list the data sources: %w", err)
@@ -224,11 +246,11 @@ func (s *GrafanaDatasourceSyncer) applyDatasource(ctx context.Context, ds *unstr
 		klog.Warningf("[grafana-syncer] datasource %s has uid %s already; not writing %s", holder, uid, name)
 		return nil
 	}
-	existing, err := s.dynClient.Resource(grafanaDatasourceGVR).Namespace(s.namespace).Get(ctx, name, metav1.GetOptions{})
+	resource := s.dynClient.Resource(grafanaDatasourceGVR).Namespace(s.namespace)
+	existing, err := resource.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
-			_, err = s.dynClient.Resource(grafanaDatasourceGVR).Namespace(s.namespace).Create(ctx, ds, metav1.CreateOptions{})
-			if err != nil {
+			if _, err = resource.Create(ctx, ds, metav1.CreateOptions{}); err != nil {
 				return fmt.Errorf("create %s: %w", name, err)
 			}
 			klog.Infof("[grafana-syncer] created datasource %s", name)
@@ -236,17 +258,33 @@ func (s *GrafanaDatasourceSyncer) applyDatasource(ctx context.Context, ds *unstr
 		}
 		return fmt.Errorf("get %s: %w", name, err)
 	}
-
-	ds.SetResourceVersion(existing.GetResourceVersion())
-	_, err = s.dynClient.Resource(grafanaDatasourceGVR).Namespace(s.namespace).Update(ctx, ds, metav1.UpdateOptions{})
-	if err != nil {
+	if !syncerOwns(existing) {
+		klog.Warningf("[grafana-syncer] datasource %s exists and is not the syncer's; not writing it", name)
+		return nil
+	}
+	labels := existing.GetLabels()
+	labelsKept := true
+	for k, v := range ds.GetLabels() {
+		if labels[k] != v {
+			labels[k], labelsKept = v, false
+		}
+	}
+	if labelsKept && reflect.DeepEqual(existing.Object["spec"], ds.Object["spec"]) {
+		return nil
+	}
+	existing.SetLabels(labels)
+	existing.Object["spec"] = ds.Object["spec"]
+	if _, err = resource.Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("update %s: %w", name, err)
 	}
 	klog.Infof("[grafana-syncer] updated datasource %s", name)
 	return nil
 }
 
-// uidHolder returns the name of a data source other than name whose uid is uid, "" when none.
+// uidHolder returns the name of a data source other than name whose uid is uid, "" when none. The
+// dataplane-api data source does not count: a cluster the syncer writes for has a robust-api
+// address, so the dataplane-api controller removes its own, and leaving it the uid would leave the
+// cluster with no data source until another addon reconcile.
 func (s *GrafanaDatasourceSyncer) uidHolder(ctx context.Context, uid, name string) (string, error) {
 	if uid == "" {
 		return "", nil
@@ -255,8 +293,9 @@ func (s *GrafanaDatasourceSyncer) uidHolder(ctx context.Context, uid, name strin
 	if err != nil {
 		return "", err
 	}
-	for _, item := range list.Items {
-		if other, _, _ := unstructured.NestedString(item.Object, "spec", "datasource", "uid"); other == uid && item.GetName() != name {
+	for i := range list.Items {
+		item := &list.Items[i]
+		if datasourceUID(item) == uid && item.GetName() != name && item.GetLabels()[labelDatasourceSource] != datasourceSourceDP {
 			return item.GetName(), nil
 		}
 	}
