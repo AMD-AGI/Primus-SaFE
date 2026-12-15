@@ -287,7 +287,8 @@ func (r *DumpLogJobReconciler) getInputWorkload(ctx context.Context, job *v1.Ops
 	return result, nil
 }
 
-// count returns how many log documents the workload has; none is a not-found error.
+// count returns how many log documents the workload has; none is a not-found error, and a count
+// OpenSearch cut at its timeout or with failed shards is an error, not a low count.
 func (r *DumpLogJobReconciler) count(ctx context.Context, client *commonsearch.SearchClient, job *v1.OpsJob,
 	workload *workloadInfo) (int, error) {
 	end := workload.endTime.Add(time.Millisecond)
@@ -299,6 +300,9 @@ func (r *DumpLogJobReconciler) count(ctx context.Context, client *commonsearch.S
 	result := &commonsearch.OpenSearchLogResponse{}
 	if err = json.Unmarshal(data, result); err != nil {
 		return 0, commonerrors.NewInternalError(err.Error())
+	}
+	if err = result.Incomplete(); err != nil {
+		return 0, commonerrors.NewInternalError("count the log of workload(" + workload.workloadId + "): " + err.Error())
 	}
 	if result.Hits.Total.Value == 0 {
 		return 0, commonerrors.NewNotFoundWithMessage(

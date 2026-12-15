@@ -172,6 +172,11 @@ func TestAClusterWithARobustAddressKeepsTheLogProxy(t *testing.T) {
 	withClusters(t, rc, map[string]*httptest.Server{"old": dp, "new": dp})
 	InitDataplaneCaller(dataplaneclient.CallerResourceManager)
 
+	// Until discovery has synced once, a cluster without an address may only not be registered yet.
+	assert.Nil(t, GetOpensearchClient("new"), "before the first sync")
+	assert.NotNil(t, GetOpensearchClient("old"), "a registered address is used at once")
+	rc.MarkSynced()
+
 	now := time.Now()
 	out, err := GetOpensearchClient("old").SearchByTimeRange(now, now, "", "/_search", []byte(`{}`))
 	require.NoError(t, err)
@@ -190,8 +195,10 @@ func TestAClusterWithARobustAddressKeepsTheLogProxy(t *testing.T) {
 
 func TestAnyClusterFallsBackToTheDataplaneClusters(t *testing.T) {
 	dp, calls := dataplaneServer(t, found(`{}`))
-	withClusters(t, robustclient.NewClient(robustclient.DefaultClientConfig()),
-		map[string]*httptest.Server{"b": dp, "a": dp})
+	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
+	withClusters(t, rc, map[string]*httptest.Server{"b": dp, "a": dp})
+	assert.Nil(t, GetAnyOpensearchClient(), "before the first sync")
+	rc.MarkSynced()
 	sc := GetAnyOpensearchClient()
 	require.NotNil(t, sc)
 	_, err := sc.SearchByTimeRange(time.Now(), time.Now(), "", "/_search", []byte(`{}`))
@@ -213,11 +220,15 @@ func TestRegisteredClientsComeFirst(t *testing.T) {
 }
 
 // windowStore answers window searches from a set of document times: each window gets its count
-// and, when it fits, its documents; tooLarge refuses windows holding more than that many.
+// and, when it fits, its documents; tooLarge refuses windows holding more than that many, a window
+// wider than timeoutWider is answered timed_out with its first documents, and failedShards fails
+// that many shards of every answer.
 type windowStore struct {
-	times    []time.Time
-	tooLarge int
-	windows  [][2]time.Time
+	times        []time.Time
+	tooLarge     int
+	timeoutWider time.Duration
+	failedShards int
+	windows      [][2]time.Time
 }
 
 func (s *windowStore) search(since, until time.Time, _, _ string, body []byte) ([]byte, error) {
@@ -237,8 +248,11 @@ func (s *windowStore) search(since, until time.Time, _, _ string, body []byte) (
 	if s.tooLarge > 0 && len(in) > s.tooLarge {
 		return nil, fmt.Errorf("search: %w", &dataplaneclient.Error{StatusCode: http.StatusRequestEntityTooLarge})
 	}
-	resp := OpenSearchLogResponse{}
+	resp := OpenSearchLogResponse{Shards: &OpenSearchShards{Total: 2, Failed: s.failedShards}}
 	resp.Hits.Total.Value = len(in)
+	if s.timeoutWider > 0 && until.Sub(since) > s.timeoutWider {
+		resp.TimedOut, in = true, in[:min(len(in), 1)]
+	}
 	for i, at := range in {
 		if i == req.Size {
 			break
@@ -335,6 +349,63 @@ func TestSearchWindowsReadsTheFirstPageOfAFullMillisecond(t *testing.T) {
 		func(time.Time, time.Time, int) []byte { return []byte(`{"size":3}`) },
 		func(*OpenSearchLogResponse) error { return nil })
 	assert.True(t, isTooLarge(err), "err = %v", err)
+}
+
+// A window between 1 and 1.5 milliseconds splits into itself, so it is read as one that cannot be
+// split: its first page, or the 413, after one search, not a search without end.
+func TestSearchWindowsEndsOnAWindowThatSplitsIntoItself(t *testing.T) {
+	start := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+	times := make([]time.Time, 5)
+	for i := range times {
+		times[i] = start
+	}
+	for _, width := range []time.Duration{1400 * time.Microsecond, 1100 * time.Microsecond} {
+		s := &windowStore{times: times}
+		assert.Len(t, collect(t, s, start, start.Add(width), 3, 0), 3, "%s", width)
+		assert.Len(t, s.windows, 1, "%s", width)
+		assert.Len(t, collect(t, &windowStore{times: times}, start, start.Add(width), 3, 5), 3, "%s with a known total", width)
+
+		s = &windowStore{times: times, tooLarge: 2}
+		err := NewTestSearchClient(s.search).SearchWindows(context.Background(), start, start.Add(width), "", 3, 0,
+			func(time.Time, time.Time, int) []byte { return []byte(`{"size":3}`) },
+			func(*OpenSearchLogResponse) error { return nil })
+		assert.True(t, isTooLarge(err), "%s: err = %v", width, err)
+		assert.Len(t, s.windows, 1, "%s", width)
+	}
+}
+
+// An answer OpenSearch cut at its timeout is never taken as whole: its window is split until the
+// windows answer in time, and every document is read once; a window that still times out at one
+// millisecond, and an answer with failed shards, fail the search and reach fn no more.
+func TestSearchWindowsDoesNotTakeAPartialAnswerAsWhole(t *testing.T) {
+	start := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+	times, want := evenTimes(start, 40, 25*time.Millisecond)
+	s := &windowStore{times: times, timeoutWider: 200 * time.Millisecond}
+	assert.Equal(t, want, collect(t, s, start, start.Add(time.Second), 100, 0))
+	assert.Greater(t, len(s.windows), 5)
+
+	read := 0
+	count := func(resp *OpenSearchLogResponse) error { read += len(resp.Hits.Hits); return nil }
+	body := func(time.Time, time.Time, int) []byte { return []byte(`{"size":100}`) }
+	s = &windowStore{times: times[:3], timeoutWider: time.Nanosecond}
+	err := NewTestSearchClient(s.search).SearchWindows(context.Background(), start, start.Add(time.Second), "", 100, 0, body, count)
+	assert.ErrorIs(t, err, ErrSearchTimedOut)
+	assert.Zero(t, read)
+
+	s = &windowStore{times: times, failedShards: 1}
+	err = NewTestSearchClient(s.search).SearchWindows(context.Background(), start, start.Add(time.Second), "", 100, 0, body, count)
+	assert.ErrorContains(t, err, "1 of 2 shards failed")
+	assert.Zero(t, read)
+	assert.Len(t, s.windows, 1, "failed shards are not split")
+}
+
+func TestIncompleteAnswers(t *testing.T) {
+	assert.NoError(t, (&OpenSearchLogResponse{}).Incomplete())
+	assert.NoError(t, (&OpenSearchLogResponse{Shards: &OpenSearchShards{Total: 3, Successful: 3}}).Incomplete())
+	assert.ErrorIs(t, (&OpenSearchLogResponse{TimedOut: true}).Incomplete(), ErrSearchTimedOut)
+	var resp OpenSearchLogResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"timed_out":false,"_shards":{"total":5,"successful":3,"failed":2},"hits":{"total":{"value":2}}}`), &resp))
+	assert.ErrorContains(t, resp.Incomplete(), "2 of 5 shards failed")
 }
 
 func TestSearchWindowsStopsOnAFailure(t *testing.T) {

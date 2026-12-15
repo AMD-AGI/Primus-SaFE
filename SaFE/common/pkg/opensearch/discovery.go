@@ -30,9 +30,11 @@ var (
 
 // GetOpensearchClient returns the log search of a cluster: through robust-api's log proxy while
 // the cluster has a robust-api address, so its logs from before the cutover stay readable, else
-// through its own dataplane-api. It is nil for a cluster without either. Clients are not kept:
-// discovery replaces a cluster's robust client when its address or token changes, and dropping the
-// address moves the cluster to dataplane-api.
+// through its own dataplane-api. It is nil for a cluster without either, and for every cluster
+// without a registered address until robust discovery has synced once, since until then a missing
+// address may only be one not registered yet. Clients are not kept: discovery replaces a cluster's
+// robust client when its address or token changes, and dropping the address moves the cluster to
+// dataplane-api.
 func GetOpensearchClient(clusterName string) *SearchClient {
 	mu.RLock()
 	sc, ok := testClients[clusterName]
@@ -45,6 +47,9 @@ func GetOpensearchClient(clusterName string) *SearchClient {
 	if rc != nil {
 		if cc := rc.ForCluster(clusterName); cc != nil {
 			return NewClient(cfg, cc)
+		}
+		if !rc.Synced() {
+			return nil
 		}
 	}
 	if clusterName == "" {

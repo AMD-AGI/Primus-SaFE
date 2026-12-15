@@ -152,10 +152,12 @@ func (c *SearchClient) searchDataplane(ctx context.Context, sinceTime, untilTime
 // SearchWindows searches [start, end) one window at a time, in time order, and calls fn with each
 // window's answer. body gives the search body of the window [from, to): its query must hold
 // @timestamp to that range (gte from, lt to), sort by @timestamp, ask for size documents and track
-// the total hits. A window holding more than size documents, or whose answer dataplane-api finds
-// too large, is split into windows aimed at 4/5 of size each, so no document is read twice or left
-// out; a window of one millisecond is not, and fn gets its first size documents. total is the count
-// of [start, end) when the caller has it, else 0.
+// the total hits. A window holding more than size documents, whose answer dataplane-api finds too
+// large, or whose search OpenSearch cut at its timeout, is split into windows aimed at 4/5 of size
+// each, so no document is read twice or left out. A window that cannot be split, one millisecond or
+// one whose split would give itself back, is not: fn gets its first size documents, and a too
+// large or timed-out answer is an error. An answer with failed shards is an error at once, since a
+// smaller window does not mend it. total is the count of [start, end) when the caller has it, else 0.
 func (c *SearchClient) SearchWindows(ctx context.Context, start, end time.Time, index string, size, total int,
 	body func(from, to time.Time, size int) []byte, fn func(*OpenSearchLogResponse) error) error {
 	if size <= 0 || size > MaxDocsPerQuery {
@@ -164,8 +166,12 @@ func (c *SearchClient) SearchWindows(ctx context.Context, start, end time.Time, 
 	perWindow := max(size*4/5, 1)
 	type window struct{ from, to time.Time }
 	var pending []window
-	// push queues the windows of [w.from, w.to) split for total documents, the earliest on top.
-	push := func(w window, total int) {
+	// push queues the windows of [w.from, w.to) split for total documents, the earliest on top; it
+	// reports false, queueing nothing, when the split would give w back whole.
+	push := func(w window, total int) bool {
+		if w.to.Sub(w.from) <= time.Millisecond {
+			return false
+		}
 		parts := total/perWindow + 1
 		if total <= 0 {
 			parts = 2
@@ -185,24 +191,24 @@ func (c *SearchClient) SearchWindows(ctx context.Context, start, end time.Time, 
 				break
 			}
 		}
+		if len(ws) < 2 {
+			return false
+		}
 		for i := len(ws) - 1; i >= 0; i-- {
 			pending = append(pending, ws[i])
 		}
+		return true
 	}
 	whole := window{start, end}
-	if total > size && end.Sub(start) > time.Millisecond {
-		push(whole, total)
-	} else {
+	if total <= size || !push(whole, total) {
 		pending = append(pending, whole)
 	}
 	for len(pending) > 0 {
 		w := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		splittable := w.to.Sub(w.from) > time.Millisecond
 		raw, err := c.SearchByTimeRangeContext(ctx, w.from, w.to, index, "/_search", body(w.from, w.to, size))
 		if err != nil {
-			if splittable && isTooLarge(err) {
-				push(w, 0)
+			if isTooLarge(err) && push(w, 0) {
 				continue
 			}
 			return err
@@ -211,9 +217,14 @@ func (c *SearchClient) SearchWindows(ctx context.Context, start, end time.Time, 
 		if err := json.Unmarshal(raw, resp); err != nil {
 			return fmt.Errorf("decode the search answer: %w", err)
 		}
+		if err := resp.Incomplete(); err != nil {
+			if errors.Is(err, ErrSearchTimedOut) && push(w, 0) {
+				continue
+			}
+			return fmt.Errorf("search %s to %s: %w", w.from.Format(time.RFC3339Nano), w.to.Format(time.RFC3339Nano), err)
+		}
 		if resp.Hits.Total.Value > size {
-			if splittable {
-				push(w, resp.Hits.Total.Value)
+			if push(w, resp.Hits.Total.Value) {
 				continue
 			}
 			klog.Warningf("[opensearch] %d documents at %s, more than the %d read", resp.Hits.Total.Value,

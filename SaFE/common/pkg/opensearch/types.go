@@ -5,7 +5,11 @@
 
 package opensearch
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+)
 
 const (
 	TimeField    = "@timestamp"
@@ -109,9 +113,37 @@ type OpenSearchLogHits struct {
 type OpenSearchLogResponse struct {
 	// Query duration, in milliseconds
 	Took int64 `json:"took,omitempty"`
+	// TimedOut and Shards say whether the answer is whole: a search cut at the timeout in its body
+	// (dataplane-api sets one on every search), or one with failed shards, is answered 200 with the
+	// hits it had.
+	TimedOut bool              `json:"timed_out,omitempty"`
+	Shards   *OpenSearchShards `json:"_shards,omitempty"`
 	// Total number of returned documents
 	Hits     OpenSearchLogHits `json:"hits"`
 	ScrollId string            `json:"_scroll_id,omitempty"`
+}
+
+// OpenSearchShards is how many shards a search ran on and how many failed.
+type OpenSearchShards struct {
+	Total      int `json:"total"`
+	Successful int `json:"successful"`
+	Skipped    int `json:"skipped"`
+	Failed     int `json:"failed"`
+}
+
+// ErrSearchTimedOut is the error of an answer OpenSearch cut at the search's timeout.
+var ErrSearchTimedOut = errors.New("the search timed out and its answer is partial")
+
+// Incomplete returns an error when the answer is not whole: ErrSearchTimedOut when the search was
+// cut at its timeout, another when shards failed; nil otherwise.
+func (r *OpenSearchLogResponse) Incomplete() error {
+	if r.TimedOut {
+		return ErrSearchTimedOut
+	}
+	if r.Shards != nil && r.Shards.Failed > 0 {
+		return fmt.Errorf("%d of %d shards failed and the answer is partial", r.Shards.Failed, r.Shards.Total)
+	}
+	return nil
 }
 
 // EffectiveMessage returns the canonical message body for a hit, falling back to

@@ -155,6 +155,32 @@ func TestDumpLogCountFailures(t *testing.T) {
 	})
 	_, err = r.count(context.Background(), garbled, &v1.OpsJob{}, wl)
 	assert.Error(t, err)
+	// A count OpenSearch cut at its timeout, or with failed shards, is not taken as the count.
+	for answer, want := range map[string]string{
+		`{"timed_out":true,"hits":{"total":{"value":2},"hits":[]}}`:                                   "timed out",
+		`{"timed_out":false,"_shards":{"total":5,"failed":2},"hits":{"total":{"value":2},"hits":[]}}`: "2 of 5 shards failed",
+	} {
+		partial := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+			return []byte(answer), nil
+		})
+		_, err = r.count(context.Background(), partial, &v1.OpsJob{}, wl)
+		assert.ErrorContains(t, err, want)
+	}
+}
+
+// A window OpenSearch cut at its timeout does not end the dump as a whole log: when it still times
+// out at its smallest, the upload fails and nothing is written.
+func TestDumpLogUploadFailsOnAPartialAnswer(t *testing.T) {
+	sc := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		return []byte(`{"timed_out":true,"hits":{"total":{"value":2},"hits":[{"_source":{"@timestamp":"t1","message":"a"}}]}}`), nil
+	})
+	s3 := &recordingS3{}
+	r := &DumpLogJobReconciler{OpsJobBaseReconciler: newBaseWithObjs(t), s3Client: s3}
+	now := time.Now()
+	wl := &workloadInfo{workloadId: "wl1", startTime: now.Add(-time.Minute), endTime: now}
+	assert.ErrorIs(t, r.upload(context.Background(), sc, &v1.OpsJob{}, wl, 2), commonsearch.ErrSearchTimedOut)
+	assert.Empty(t, s3.put)
+	assert.Zero(t, s3.completed)
 }
 
 func TestDumpLogProcessSingleUpload(t *testing.T) {
