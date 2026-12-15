@@ -338,9 +338,10 @@ type WorkloadExternalExecution struct {
 	Stage string `json:"stage,omitempty"`
 	// StageSince is when the workload entered Stage.
 	StageSince *metav1.Time `json:"stageSince,omitempty"`
-	// StageReason is the waiting reason last read for Stage: the reason of the pod's
-	// NodeProvisioning condition while a pod waits for a node, or of the ProvisioningRequest's
-	// Provisioned condition while it is not provisioned. Empty when none was read.
+	// StageReason is the waiting reason last read for Stage: one of the job-manager queue
+	// reasons while queued, the reason of the pod's NodeProvisioning condition while a pod
+	// waits for a node, or of the ProvisioningRequest's Provisioned condition while it is not
+	// provisioned. Empty when none was read.
 	StageReason string `json:"stageReason,omitempty"`
 }
 
