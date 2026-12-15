@@ -17,6 +17,11 @@ const (
 	AlertManagedByLabel = "primus-safe.amd.com/managed-by"
 	// AlertControllerName is the value of AlertManagedByLabel.
 	AlertControllerName = "alert-controller"
+	// AlertRuleFinalizer holds a rule until what it rendered is removed from every data plane.
+	AlertRuleFinalizer = PrimusSafeDomain + "alertrule.finalizer"
+	// AlertRuleVMRulePrefix starts the name of the VMRule a metric rule renders into, which goes on
+	// with the rule's name.
+	AlertRuleVMRulePrefix = "alertrule-"
 
 	// LogRulesConfigMap is the ConfigMap, in primus-safe-dataplane on each data-plane cluster, into which the alert
 	// controller renders the log rules that select the cluster: one key per rule, named after it, holding the
