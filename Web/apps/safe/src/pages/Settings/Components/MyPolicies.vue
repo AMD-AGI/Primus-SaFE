@@ -43,7 +43,7 @@
           GPU {{ formatCap(t.gpu) }} · CPU {{ formatCap(t.cpu) }} · Memory {{ formatCap(t.memory) }}
         </el-descriptions-item>
         <el-descriptions-item label="Max runtime">
-          {{ formatSeconds(data.maxRuntime.seconds) }}
+          {{ runtimeText }}
           <span class="src">{{ data.maxRuntime.policy }}</span>
         </el-descriptions-item>
         <el-descriptions-item label="Idle timeout">
@@ -122,6 +122,13 @@ const resourceSource = (d: ResourceDim) => {
   const key = `${d}Policy` as const
   return data.value.maxResources[key] ?? ''
 }
+
+// A policy that lifts the ceiling comes back as zero seconds with that policy's name.
+const runtimeText = computed(() => {
+  const r = data.value?.maxRuntime
+  if (r && !r.seconds && r.policy) return 'no limit'
+  return formatSeconds(r?.seconds)
+})
 
 watch(
   workspaces,
