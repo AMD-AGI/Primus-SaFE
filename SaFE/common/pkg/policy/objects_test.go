@@ -47,3 +47,46 @@ func TestNewInheritingConfig(t *testing.T) {
 	cluster.Spec.AllOf.Default[0] = "changed"
 	assert.Equal(t, "a", c.Spec.AllOf.Default[0])
 }
+
+func TestNewPersonalPolicy(t *testing.T) {
+	rules := v1.PolicyRules{MaxResources: &v1.ResourceCap{GPU: "8"}}
+	p := NewPersonalPolicy("ws", "alice", rules)
+	assert.Equal(t, "ws-alice", p.Name)
+	assert.Equal(t, rules, p.Spec.Rules)
+	assert.Equal(t, "ws", v1.GetLabel(p, v1.PolicyWorkspaceLabel))
+	assert.Equal(t, "alice", v1.GetLabel(p, v1.PolicyUserLabel))
+}
+
+func TestNewWorkspaceConfig(t *testing.T) {
+	ws := testWorkspace("ws", "c1")
+	c := NewWorkspaceConfig(ws, []string{"a", "b", "a"})
+	assert.Equal(t, "workspace-ws", c.Name)
+	assert.Equal(t, v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws"}, c.Spec.Target)
+	assert.Equal(t, []string{"a", "b"}, c.Spec.AllOf.Default)
+	assert.Nil(t, c.Spec.OneOf)
+	assert.Equal(t, "ws", v1.GetLabel(c, v1.WorkspaceIdLabel))
+	assert.Equal(t, "c1", v1.GetLabel(c, v1.ClusterIdLabel))
+	assert.Empty(t, c.OwnerReferences, "a workspace without a UID is not stored yet")
+
+	assert.False(t, AttachDefault(NewWorkspaceConfig(ws, nil)))
+	assert.Nil(t, NewWorkspaceConfig(ws, nil).Spec.AllOf)
+}
+
+func TestSetOwner(t *testing.T) {
+	ws := testWorkspace("ws", "c1")
+	ws.UID = "uid-ws"
+	c := NewWorkspaceConfig(ws, nil)
+	SetOwner(c, ws, v1.WorkspaceKind)
+	if assert.Len(t, c.OwnerReferences, 1) {
+		ref := c.OwnerReferences[0]
+		assert.Equal(t, v1.SchemeGroupVersion.String(), ref.APIVersion)
+		assert.Equal(t, v1.WorkspaceKind, ref.Kind)
+		assert.Equal(t, "ws", ref.Name)
+		assert.Equal(t, ws.UID, ref.UID)
+	}
+
+	other := testWorkspace("other", "c1")
+	other.UID = "uid-other"
+	SetOwner(c, other, v1.WorkspaceKind)
+	assert.Len(t, c.OwnerReferences, 2)
+}

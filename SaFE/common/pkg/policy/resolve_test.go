@@ -7,13 +7,16 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -231,6 +234,69 @@ func TestOwnCeilings(t *testing.T) {
 	limits, _, err = OwnCeilings(ctx, c, "bob", "gone", string(v1.TrainScope))
 	require.NoError(t, err)
 	assert.Empty(t, limits.GPU)
+}
+
+// Ceilings fills the members of each team total, and every read failure comes back as an error.
+func TestCeilings(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	commonconfig.SetValue("auth.mode", string(commonconfig.AuthModeExternal))
+	commonconfig.SetValue("auth.scim.enabled", "true")
+	defer commonconfig.UnsetValue("auth.mode")
+	defer commonconfig.UnsetValue("auth.scim.enabled")
+
+	member := func(name string) *v1.User {
+		u := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		v1.SetAnnotation(u, v1.ScimTeamsAnnotation, `["t1"]`)
+		return u
+	}
+	cfg := testConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{
+		Default: []string{"basic"},
+		Teams:   map[string][]string{"t1": {"t1-total"}},
+	}, nil)
+	total := tierPolicy("t1-total", v1.PolicyRules{TeamMaxResources: &v1.ResourceCap{GPU: "32"}})
+	objs := []client.Object{testWorkspace("ws", "c1"), member("bob"), member("carol"), cfg, gpuTier("basic", "8"), total}
+	ctx := context.Background()
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+	limits, teams, err := Ceilings(ctx, c, "bob", "ws", string(v1.TrainScope))
+	require.NoError(t, err)
+	assert.Equal(t, "8", limits.GPU)
+	require.Len(t, teams, 1)
+	assert.Equal(t, "t1", teams[0].Team)
+	assert.Equal(t, "32", teams[0].GPU)
+	assert.Equal(t, []string{"bob", "carol"}, teams[0].Members)
+
+	boom := errors.New("boom")
+	failing := func(get func(client.Object) bool, list bool) client.Reader {
+		return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if get != nil && get(obj) {
+						return boom
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+				List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := l.(*v1.UserList); ok && list {
+						return boom
+					}
+					return c.List(ctx, l, opts...)
+				},
+			}).Build()
+	}
+	isConfig := func(o client.Object) bool { _, ok := o.(*v1.PolicyConfig); return ok }
+	isUser := func(o client.Object) bool { _, ok := o.(*v1.User); return ok }
+	for name, r := range map[string]client.Reader{
+		"config":  failing(isConfig, false),
+		"user":    failing(isUser, false),
+		"members": failing(nil, true),
+	} {
+		limits, teams, err := Ceilings(ctx, r, "bob", "ws", string(v1.TrainScope))
+		assert.ErrorIs(t, err, boom, name)
+		assert.Empty(t, limits, name)
+		assert.Empty(t, teams, name)
+	}
 }
 
 // The low utilization checks of several teams cannot be ordered: one stays in allOf and the others go
