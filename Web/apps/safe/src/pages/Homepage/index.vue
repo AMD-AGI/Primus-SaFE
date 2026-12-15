@@ -1,3 +1,4 @@
+<!-- eslint-disable vue/multi-word-component-names -->
 <template>
   <div class="home-layout">
     <div class="home-main">
@@ -63,17 +64,7 @@
                 <i class="dot" :style="{ background: PIE_COLORS[1] || '' }"></i>
                 <span class="badge-text">Abnormal {{ s.abnormal }}</span>
               </span>
-              <template v-if="s.poolUsed !== undefined">
-                <span class="badge badge--state badge--used" title="Used by workloads">
-                  <i class="dot" :style="{ background: PIE_COLORS[2] || '' }"></i>
-                  <span class="badge-text">Workloads {{ s.workloadUsed }}</span>
-                </span>
-                <span class="badge badge--state badge--used" title="Held by the GPU pool (Spur QoS)">
-                  <i class="dot" :style="{ background: PIE_COLORS[2] || '' }"></i>
-                  <span class="badge-text">Spur QoS {{ s.poolUsed }}</span>
-                </span>
-              </template>
-              <span class="badge badge--state badge--used" v-else-if="s.used !== undefined">
+              <span class="badge badge--state badge--used" v-if="s.used !== undefined">
                 <i class="dot" :style="{ background: PIE_COLORS[2] || '' }"></i>
                 <span class="badge-text">Used {{ s.used }}</span>
               </span>
@@ -83,6 +74,15 @@
               <span class="stat-meter__ok" :style="{ width: s.availPercent }"></span>
               <span class="stat-meter__bad" :style="{ width: s.abnormalPercent }"></span>
               <span class="stat-meter__used" :style="{ width: s.usedPercent }"></span>
+            </div>
+            <div class="stat-caption stat-caption--split" v-if="s.poolUsed !== undefined">
+              <span>Used is the larger of</span>
+              <span :title="WORKLOAD_USED_HINT">
+                Workloads <b>{{ s.workloadUsed }}</b>
+              </span>
+              <span :title="POOL_USED_HINT">
+                Spur QoS <b>{{ s.poolUsed }}</b>
+              </span>
             </div>
             <div class="stat-caption" v-if="s.key === 'nodes'">{{ s.caption }}</div>
           </div>
@@ -202,15 +202,24 @@ const PIE_COLORS = ['#47b881', '#d65f68', '#0d9488'] as const
 // ── Right rail: my running / pending workloads ──
 const router = useRouter()
 const userStore = useUserStore()
-const myWorkloads = ref<any[]>([])
+// A workload of the list API, with the fields the rail reads.
+type RailWorkload = {
+  workloadId: string
+  displayName?: string
+  phase: string
+  queuePosition?: number
+  kind?: string
+  groupVersionKind?: { kind?: string }
+}
+const myWorkloads = ref<RailWorkload[]>([])
 const myWlTotal = ref(0)
 const myWlLoading = ref(false)
 // Admins get a short teaser (rest is one click away via "View all"); regular
 // users have no full workload page, so show more and let the list scroll.
 const MY_WL_TEASER = 8
 const MY_WL_MAX = 50
-const getRowKind = (row: any): string => row.groupVersionKind?.kind || row.kind || ''
-const goToWlDetail = (row: any) => {
+const getRowKind = (row: RailWorkload): string => row.groupVersionKind?.kind || row.kind || ''
+const goToWlDetail = (row: RailWorkload) => {
   const base = KindPathMap[getRowKind(row) as WorkloadKind]
   if (base) router.push({ path: `${base}/detail`, query: { id: row.workloadId } })
 }
@@ -260,7 +269,7 @@ const fetchMyWorkloads = async () => {
   }
   try {
     myWlLoading.value = true
-    const res: any = await getWorkloadsList({
+    const res: { items?: RailWorkload[]; totalCount?: number } = await getWorkloadsList({
       workspaceId,
       userId: userStore.userId,
       phase: ['Running', 'Pending'],
@@ -279,16 +288,29 @@ const fetchMyWorkloads = async () => {
   }
 }
 
-const detailData = ref<any>(null)
+type QuotaGroup = Record<string, number>
+// The fields of the workspace detail API that this page reads.
+type WorkspaceQuotaDetail = {
+  totalQuota?: QuotaGroup
+  availQuota?: QuotaGroup
+  abnormalQuota?: QuotaGroup
+  usedQuota?: QuotaGroup
+  poolUsedQuota?: QuotaGroup
+  currentNodeCount?: number
+  usedNodeCount?: number
+  abnormalNodeCount?: number
+}
+const detailData = ref<WorkspaceQuotaDetail | null>(null)
 const RES_KEYS = ['amd.com/gpu', 'rdma/hca', 'cpu', 'memory'] as const
 const unitOf = (k: string) => (k === 'ephemeral-storage' || k === 'memory' ? 'Gi' : '')
+// An amount of one resource as the page shows it, with memory in Gi.
+const quotaAmount = (raw: number, k: string) =>
+  k === 'memory' ? Number(byte2Gi(raw, 0, false)) : raw
+// The value of one resource in a quota group, with memory in Gi.
+const quotaValue = (group: QuotaGroup | undefined, k: string) => quotaAmount(group?.[k] ?? 0, k)
 const normalized = computed(() => {
-  const d = detailData.value || {}
-  const pick = (group: any) =>
-    RES_KEYS.map((k) => {
-      const raw = group?.[k] ?? 0
-      return k === 'memory' ? byte2Gi(raw, 0, false) : raw
-    })
+  const d: WorkspaceQuotaDetail = detailData.value || {}
+  const pick = (group?: QuotaGroup) => RES_KEYS.map((k) => quotaValue(group, k))
   return { total: pick(d.totalQuota), avail: pick(d.availQuota), abnormal: pick(d.abnormalQuota) }
 })
 const usedNormal = computed(() =>
@@ -318,7 +340,10 @@ const buildNodePieOption = (): echarts.EChartsOption => {
     tooltip: {
       trigger: 'item',
       appendToBody: true,
-      formatter: (p: any) => `Nodes<br/>${p.name}: ${p.value} (${p.percent}%)`,
+      formatter: (p) => {
+        const item = Array.isArray(p) ? p[0] : p
+        return `Nodes<br/>${item?.name}: ${item?.value} (${item?.percent}%)`
+      },
     },
     series: [
       {
@@ -330,7 +355,7 @@ const buildNodePieOption = (): echarts.EChartsOption => {
         stillShowZeroSum: true,
         label: {
           position: 'inside',
-          formatter: (p: any) => (p.value > 0 ? fmtPct(p.percent) : ''),
+          formatter: (p) => (Number(p.value) > 0 ? fmtPct(p.percent) : ''),
           fontSize: 16,
           fontWeight: 700,
           color: '#fff',
@@ -412,6 +437,11 @@ type StatCard = {
   usedPercent: string
   caption: string
 }
+// What each of the two counts behind Used of an external workspace measures.
+const WORKLOAD_USED_HINT =
+  'Requested by the workloads of this workspace that are running or dispatched'
+const POOL_USED_HINT =
+  'Held by the GPU pool of this workspace under its Spur QoS, including nodes that are starting or waiting for idle release'
 const fmt = (v: number, u: string) => (u ? `${v} ${u}` : String(v))
 const toPercent = (value: number, total: number) =>
   total > 0 ? `${Math.min(Math.max((value / total) * 100, 0), 100).toFixed(2)}%` : '0%'
@@ -421,11 +451,6 @@ const toneOf = (key: string) => {
   if (key === 'memory') return 'memory'
   return 'compute'
 }
-// The value of one resource in a quota group, with memory in Gi.
-const quotaValue = (group: Record<string, number> | undefined, k: string) => {
-  const raw = group?.[k] ?? 0
-  return k === 'memory' ? Number(byte2Gi(raw, 0, false)) : raw
-}
 const statCards = computed<StatCard[]>(() => {
   // An external workspace reports what its GPU pools hold next to what its workloads use.
   const poolQuota = isExternal.value ? detailData.value?.poolUsedQuota : undefined
@@ -434,10 +459,14 @@ const statCards = computed<StatCard[]>(() => {
     const total = normalized.value.total[i] ?? 0
     const avail = normalized.value.avail[i] ?? 0
     const abnormal = normalized.value.abnormal[i] ?? 0
-    const used = usedNormal.value[i] ?? 0
+    const workloadQuota = detailData.value?.usedQuota
+    // Used of an external workspace is the larger of the two counts, taken before memory is rounded to Gi.
+    const used = poolQuota
+      ? quotaAmount(Math.max(workloadQuota?.[k] ?? 0, poolQuota[k] ?? 0), k)
+      : (usedNormal.value[i] ?? 0)
     const split = poolQuota
       ? {
-          workloadUsed: fmt(quotaValue(detailData.value?.usedQuota, k), unit),
+          workloadUsed: fmt(quotaValue(workloadQuota, k), unit),
           poolUsed: fmt(quotaValue(poolQuota, k), unit),
         }
       : {}
@@ -1029,6 +1058,17 @@ watch(
   color: var(--el-text-color-secondary);
   font-size: calc(12px * var(--scale));
   line-height: 1.45;
+}
+
+.stat-caption--split {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.stat-caption--split b {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
 }
 
 .badge--ok {
