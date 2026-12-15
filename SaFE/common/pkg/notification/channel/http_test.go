@@ -1,0 +1,101 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package channel
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/model"
+)
+
+func noBackoff(t *testing.T) {
+	saved := httpBackoff
+	httpBackoff = func(int) time.Duration { return 0 }
+	t.Cleanup(func() { httpBackoff = saved })
+}
+
+func newHTTPChannel(t *testing.T) *HTTPChannel {
+	h := &HTTPChannel{}
+	require.NoError(t, h.Init(Config{}))
+	assert.Equal(t, model.ChannelHTTP, h.Name())
+	return h
+}
+
+// A message is posted with its content type and body; a 5xx or 429 is tried again, up to three attempts.
+func TestHTTPChannelRetriesWhatMayPass(t *testing.T) {
+	noBackoff(t)
+	var calls atomic.Int32
+	statuses := []int{http.StatusServiceUnavailable, http.StatusTooManyRequests, http.StatusOK}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		assert.Equal(t, `{"text":"hi"}`, string(body))
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		w.WriteHeader(statuses[n-1])
+	}))
+	defer srv.Close()
+	msg := &model.Message{HTTP: &model.HTTPMessage{URL: srv.URL, ContentType: "application/json", Body: `{"text":"hi"}`}}
+	require.NoError(t, newHTTPChannel(t).Send(context.Background(), msg))
+	assert.Equal(t, 3, msg.HTTP.Attempts)
+	assert.Equal(t, http.StatusOK, msg.HTTP.StatusCode)
+}
+
+// A 4xx other than 429 is not tried again; three failures give up with the last one.
+func TestHTTPChannelGivesUp(t *testing.T) {
+	noBackoff(t)
+	status := http.StatusBadRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	defer srv.Close()
+	h := newHTTPChannel(t)
+	msg := &model.Message{HTTP: &model.HTTPMessage{URL: srv.URL}}
+	assert.EqualError(t, h.Send(context.Background(), msg), "status 400")
+	assert.Equal(t, 1, msg.HTTP.Attempts)
+
+	status = http.StatusBadGateway
+	msg = &model.Message{HTTP: &model.HTTPMessage{URL: srv.URL}}
+	assert.EqualError(t, h.Send(context.Background(), msg), "status 502")
+	assert.Equal(t, 3, msg.HTTP.Attempts)
+
+	msg = &model.Message{HTTP: &model.HTTPMessage{URL: "http://127.0.0.1:1"}}
+	assert.Error(t, h.Send(context.Background(), msg))
+	assert.Equal(t, 3, msg.HTTP.Attempts)
+	assert.Zero(t, msg.HTTP.StatusCode)
+}
+
+func TestHTTPChannelRefusesBadMessages(t *testing.T) {
+	h := newHTTPChannel(t)
+	assert.Error(t, h.Send(context.Background(), nil))
+	assert.Error(t, h.Send(context.Background(), &model.Message{}))
+	assert.Error(t, h.Send(context.Background(), &model.Message{HTTP: &model.HTTPMessage{}}))
+	assert.Error(t, h.Send(context.Background(), &model.Message{HTTP: &model.HTTPMessage{URL: "://bad"}}))
+
+	// A context that ends stops the waits between attempts.
+	saved := httpBackoff
+	httpBackoff = func(int) time.Duration { return time.Hour }
+	defer func() { httpBackoff = saved }()
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		cancel()
+	}))
+	defer srv.Close()
+	assert.ErrorIs(t, h.Send(ctx, &model.Message{HTTP: &model.HTTPMessage{URL: srv.URL}}), context.Canceled)
+}
+
+func TestMessageChannelsIncludeHTTP(t *testing.T) {
+	m := model.Message{HTTP: &model.HTTPMessage{}, Email: &model.EmailMessage{}}
+	assert.Equal(t, []string{model.ChannelEmail, model.ChannelHTTP}, m.GetChannels())
+	assert.Equal(t, []string{model.ChannelEmailRelay, model.ChannelHTTP}, m.GetRelayChannels())
+}

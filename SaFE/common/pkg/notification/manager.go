@@ -7,6 +7,7 @@ package notification
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"k8s.io/klog/v2"
@@ -52,7 +53,14 @@ func InitNotificationManager(ctx context.Context, configFile string) error {
 type Manager struct {
 	channels map[string]channel.Channel
 	topics   map[string]topic.Topic
-	dbClient *dbClient.Client
+	dbClient notificationStore
+}
+
+// notificationStore is the notification table.
+type notificationStore interface {
+	SubmitNotification(ctx context.Context, data *model.Notification) error
+	ListUnprocessedNotifications(ctx context.Context) ([]*model.Notification, error)
+	UpdateNotification(ctx context.Context, data *model.Notification) error
 }
 
 // SubmitNotification submits a notification to be processed and sent.
@@ -100,6 +108,12 @@ func (m *Manager) listenNotifications(ctx context.Context) error {
 		return err
 	}
 	for _, notification := range unprocessed {
+		if recorder, ok := m.topics[notification.Topic].(topic.Recorder); ok {
+			if err := m.deliver(ctx, recorder, notification); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := m.SubmitMessage(ctx, notification); err != nil {
 			return err
 		}
@@ -137,6 +151,49 @@ func (m *Manager) SubmitMessage(ctx context.Context, data *model.Notification) e
 		}
 	}
 	return nil
+}
+
+// Outcomes of a delivery record.
+const (
+	DeliverySent   = "sent"
+	DeliveryFailed = "failed"
+)
+
+// deliver sends a delivery record once and records the outcome on it; a delivery that fails is not tried again.
+// The error is the record's update only.
+func (m *Manager) deliver(ctx context.Context, t topic.Recorder, n *model.Notification) error {
+	n.Status, n.Error = DeliverySent, ""
+	fail := func(err error) {
+		n.Status, n.Error = DeliveryFailed, err.Error()
+	}
+	messages, err := t.BuildMessage(ctx, n.Data)
+	if err != nil {
+		fail(err)
+	}
+	for _, msg := range messages {
+		for _, name := range m.resolveChannels(msg) {
+			n.Method = name
+			ch, ok := m.channels[name]
+			if !ok {
+				fail(fmt.Errorf("no %s channel is configured", name))
+				continue
+			}
+			if err := ch.Send(ctx, msg); err != nil {
+				fail(err)
+			}
+		}
+		if msg.HTTP != nil {
+			if n.Data == nil {
+				n.Data = model.ExtType{}
+			}
+			n.Data["statusCode"], n.Data["attempts"] = msg.HTTP.StatusCode, msg.HTTP.Attempts
+		}
+	}
+	if n.Status == DeliveryFailed {
+		klog.Warningf("notification %s/%s to %q failed: %s", n.Topic, n.Name, n.Channel, n.Error)
+	}
+	n.SentAt = time.Now()
+	return m.dbClient.UpdateNotification(ctx, n)
 }
 
 func (m *Manager) resolveChannels(msg *nModel.Message) []string {

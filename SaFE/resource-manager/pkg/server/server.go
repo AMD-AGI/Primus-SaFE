@@ -23,6 +23,7 @@ import (
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonklog "github.com/AMD-AIG-AIMA/SAFE/common/pkg/klog"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/options"
+	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/alerting"
 	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/exporter"
 	rmhealth "github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/health"
 	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/ops_job"
@@ -173,6 +174,7 @@ func (n *NotificationRunner) Start(ctx context.Context) error {
 			klog.ErrorS(err, "failed to initialize informer")
 			return err
 		}
+		alerting.Start(ctx, n.ctrlManager.ctrlManager)
 	}
 	return err
 }

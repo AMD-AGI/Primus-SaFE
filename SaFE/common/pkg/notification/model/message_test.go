@@ -19,4 +19,9 @@ func TestMessageChannels(t *testing.T) {
 	m := Message{Email: &EmailMessage{To: []string{"a@b.com"}, Title: "t", Content: "c"}}
 	assert.Equal(t, []string{ChannelEmail}, m.GetChannels())
 	assert.Equal(t, []string{ChannelEmailRelay}, m.GetRelayChannels())
+
+	// A post goes through the HTTP channel whether or not the e-mail is relayed.
+	post := Message{HTTP: &HTTPMessage{URL: "https://x"}}
+	assert.Equal(t, []string{ChannelHTTP}, post.GetChannels())
+	assert.Equal(t, []string{ChannelHTTP}, post.GetRelayChannels())
 }

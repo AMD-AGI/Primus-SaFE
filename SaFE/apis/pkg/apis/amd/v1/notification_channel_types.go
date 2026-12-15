@@ -11,6 +11,9 @@ import (
 
 const (
 	NotificationChannelKind = "NotificationChannel"
+	// NotificationChannelDefaultLabel set to "true" on a channel sends it the alerts of no AlertRule: the node
+	// checks and the data plane's own alerts.
+	NotificationChannelDefaultLabel = PrimusSafePrefix + "notification.default"
 )
 
 // NotificationChannelType is how a channel delivers.

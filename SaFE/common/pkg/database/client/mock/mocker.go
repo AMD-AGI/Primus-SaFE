@@ -2292,6 +2292,21 @@ func (m *MockInterface) UpdateNotification(ctx context.Context, data *model.Noti
 	return ret0
 }
 
+// NotificationExists mocks base method.
+func (m *MockInterface) NotificationExists(ctx context.Context, topic, uid string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "NotificationExists", ctx, topic, uid)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// NotificationExists indicates an expected call of NotificationExists.
+func (mr *MockInterfaceMockRecorder) NotificationExists(ctx, topic, uid interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NotificationExists", reflect.TypeOf((*MockInterface)(nil).NotificationExists), ctx, topic, uid)
+}
+
 // UpdateNotification indicates an expected call of UpdateNotification.
 func (mr *MockInterfaceMockRecorder) UpdateNotification(ctx, data interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
@@ -3821,6 +3836,21 @@ func (m *MockNotificationInterface) UpdateNotification(ctx context.Context, data
 func (mr *MockNotificationInterfaceMockRecorder) UpdateNotification(ctx, data interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateNotification", reflect.TypeOf((*MockNotificationInterface)(nil).UpdateNotification), ctx, data)
+}
+
+// NotificationExists mocks base method.
+func (m *MockNotificationInterface) NotificationExists(ctx context.Context, topic, uid string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "NotificationExists", ctx, topic, uid)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// NotificationExists indicates an expected call of NotificationExists.
+func (mr *MockNotificationInterfaceMockRecorder) NotificationExists(ctx, topic, uid interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NotificationExists", reflect.TypeOf((*MockNotificationInterface)(nil).NotificationExists), ctx, topic, uid)
 }
 
 // MockEmailOutboxInterface is a mock of EmailOutboxInterface interface.

@@ -60,5 +60,10 @@ func InitChannels(ctx context.Context, conf *Config) (map[string]Channel, error)
 		}
 		channels[emailChannel.Name()] = emailChannel
 	}
+	httpChannel := &HTTPChannel{}
+	if err := httpChannel.Init(*conf); err != nil {
+		return nil, err
+	}
+	channels[httpChannel.Name()] = httpChannel
 	return channels, nil
 }
