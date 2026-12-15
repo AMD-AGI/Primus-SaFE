@@ -18,6 +18,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 )
@@ -56,9 +57,11 @@ func silenceState(s *v1.AlertSilence, now time.Time) string {
 	}
 }
 
-// listAlertSilence pages the silences, newest start first, filtered by state.
+// listAlertSilence pages the silences, newest start first, filtered by state: every silence to a system administrator,
+// and to a member those that act on an alert of the last seven days the member may see.
 func (h *Handler) listAlertSilence(c *gin.Context) (interface{}, error) {
-	if err := h.requireSystemAdmin(c); err != nil {
+	viewer, err := h.alertViewer(c)
+	if err != nil {
 		return nil, err
 	}
 	limit, offset, err := page(c)
@@ -80,11 +83,18 @@ func (h *Handler) listAlertSilence(c *gin.Context) (interface{}, error) {
 		}
 		return silences.Items[i].Name < silences.Items[j].Name
 	})
+	var visible []alertRecord
+	if !viewer.admin {
+		if visible, _, err = h.collectAlerts(c.Request.Context(), &alertQuery{start: alertCenterNow().Add(-alertDefaultRange),
+			end: alertCenterNow()}, viewer); err != nil {
+			return nil, err
+		}
+	}
 	now := alertCenterNow()
 	items := []view.AlertSilenceItem{}
 	for i := range silences.Items {
 		item := cvtToAlertSilenceItem(&silences.Items[i], now)
-		if state == "" || item.State == state {
+		if (state == "" || item.State == state) && (viewer.admin || actsOnAny(&silences.Items[i], visible)) {
 			items = append(items, item)
 		}
 	}
@@ -160,6 +170,16 @@ func (h *Handler) deleteAlertSilence(c *gin.Context) (interface{}, error) {
 		return nil, notFound(err, v1.AlertSilenceKind, name)
 	}
 	return nil, nil
+}
+
+// actsOnAny reports whether a silence's matchers match one of the alerts.
+func actsOnAny(s *v1.AlertSilence, alerts []alertRecord) bool {
+	for _, a := range alerts {
+		if alerting.SilenceMatches(s.Spec.Matchers, a.labels) {
+			return true
+		}
+	}
+	return false
 }
 
 // cvtToAlertSilenceItem is a silence as the API shows it, with its state at now.

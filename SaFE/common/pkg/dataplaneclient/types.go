@@ -322,6 +322,8 @@ type Alert struct {
 	ResolvedAt  *time.Time        `json:"resolved_at"`
 	// LastSeen is when a source last reported the alert firing.
 	LastSeen time.Time `json:"last_seen"`
+	// Firings is, with Latest, how many times the alert fired in the range; this is its newest firing.
+	Firings int `json:"firings,omitempty"`
 }
 
 // AlertResponse is the body of GET /alerts/{id}.
@@ -338,8 +340,10 @@ type AlertList struct {
 }
 
 // ListAlertsOptions filter GET /alerts; zero values do not filter. Start and End select the alerts
-// firing during them.
+// firing during them. Latest answers one item per alert, its newest firing, and Status then filters
+// on that firing. Fingerprint may be a prefix of at least 16 digits.
 type ListAlertsOptions struct {
+	Latest    bool
 	Status    string
 	Severity  string
 	Source    string

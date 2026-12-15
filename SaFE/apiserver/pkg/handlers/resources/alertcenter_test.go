@@ -228,12 +228,12 @@ func TestValidateAlertRule(t *testing.T) {
 	assert.Equal(t, "plain", apiErrorMessage(errors.New("plain")))
 }
 
-// Everything but the alert lists is for system administrators.
+// Everything but the alerts and the list of silences is for system administrators.
 func TestAlertCenterIsForAdministrators(t *testing.T) {
 	h, _, _ := newAlertCenterHandler(t, nil, member())
 	for name, handler := range map[string]gin.HandlerFunc{
 		"rules": h.ListAlertRule, "rule": h.GetAlertRule, "create rule": h.CreateAlertRule, "update rule": h.UpdateAlertRule,
-		"delete rule": h.DeleteAlertRule, "validate": h.ValidateAlertRule, "silences": h.ListAlertSilence,
+		"delete rule": h.DeleteAlertRule, "validate": h.ValidateAlertRule,
 		"create silence": h.CreateAlertSilence, "expire": h.ExpireAlertSilence, "delete silence": h.DeleteAlertSilence,
 		"channels": h.ListNotificationChannel, "channel": h.GetNotificationChannel, "create channel": h.CreateNotificationChannel,
 		"update channel": h.UpdateNotificationChannel, "delete channel": h.DeleteNotificationChannel, "test": h.TestNotificationChannel,

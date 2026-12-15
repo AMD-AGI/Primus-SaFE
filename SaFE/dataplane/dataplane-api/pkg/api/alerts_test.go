@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +42,18 @@ func alertsListFixture(t *testing.T, _ *contractSample) http.Handler {
 	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
 }
 
+func alertsLatestFixture(t *testing.T, _ *contractSample) http.Handler {
+	pg, mock := mockPostgres(t)
+	cols := append(append([]string{}, alertColumnNames...), "firings")
+	mock.ExpectQuery(`AS rn FROM alert_events WHERE \(resolved_at IS NULL OR resolved_at >= \$1\) AND fingerprint <> ''\) t WHERE rn = 1 AND status = \$2 ORDER BY fired_at DESC, id DESC LIMIT 51$`).
+		WithArgs(at("2026-12-02T00:00:00Z"), "firing").
+		WillReturnRows(sqlmock.NewRows(cols).AddRow(1042, sampleAlertFP, "GPUHang", "critical", "firing", "metric", "node-02", samplePushed.uid,
+			"GPU 3 on node-02 is hung",
+			[]byte(`{"alertname":"GPUHang","entity_scope":"gpu","gpu_id":"3","node":"node-02","workload":"`+samplePushed.uid+`"}`),
+			[]byte(`{"summary":"GPU 3 on node-02 is hung"}`), at("2026-12-09T07:02:30Z"), nil, at("2026-12-09T07:19:30Z"), 3))
+	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
+}
+
 func alertGetFixture(t *testing.T, _ *contractSample) http.Handler {
 	pg, mock := mockPostgres(t)
 	mock.ExpectQuery(`FROM alert_events WHERE id = \$1$`).WithArgs(int64(1042)).
@@ -58,12 +71,12 @@ func TestListAlertsFiltersAndPages(t *testing.T) {
 	mock.ExpectQuery(`FROM workload w WHERE w\.uid = \$1 OR`).WithArgs("w-1").WillReturnRows(sqlmock.NewRows(workloadColumnNames))
 	mock.ExpectQuery(`FROM alert_events WHERE status = \$1 AND severity = \$2 AND source = \$3 AND alert_name = \$4 AND node_name = \$5 AND `+
 		`workload_id = ANY\(\$6\) AND fingerprint = \$7 AND fired_at <= \$8 AND \(resolved_at IS NULL OR resolved_at >= \$9\) ORDER BY fired_at DESC, id DESC LIMIT 2$`).
-		WithArgs("firing", "critical", "metric", "GPUHang", "node-02", pgArray("w-1"), "fp-1", end, start).
+		WithArgs("firing", "critical", "metric", "GPUHang", "node-02", pgArray("w-1"), fpFull, end, start).
 		WillReturnRows(sqlmock.NewRows(alertColumnNames).
-			AddRow(7, "fp-1", "GPUHang", "critical", "firing", "metric", "node-02", "w-1", "", nil, nil, fired, nil, fired).
-			AddRow(3, "fp-1", "GPUHang", "critical", "firing", "metric", "node-02", "w-1", "", nil, nil, fired, nil, fired))
+			AddRow(7, fpFull, "GPUHang", "critical", "firing", "metric", "node-02", "w-1", "", nil, nil, fired, nil, fired).
+			AddRow(3, fpFull, "GPUHang", "critical", "firing", "metric", "node-02", "w-1", "", nil, nil, fired, nil, fired))
 	q := url.Values{"status": {"firing"}, "severity": {"critical"}, "source": {"metric"}, "alert_name": {"GPUHang"}, "node": {"node-02"},
-		"workload": {"w-1"}, "fingerprint": {"fp-1"}, "start": {"2026-12-09T00:00:00Z"}, "end": {"2026-12-09T08:00:00Z"}, "limit": {"1"}}
+		"workload": {"w-1"}, "fingerprint": {fpFull}, "start": {"2026-12-09T00:00:00Z"}, "end": {"2026-12-09T08:00:00Z"}, "limit": {"1"}}
 	rec := send(t, a, http.MethodGet, "/dataplane/v1/alerts?"+q.Encode(), CallerSaFEAPIServer, "")
 	body := decode(t, rec)
 	items, _ := body["items"].([]any)
@@ -71,7 +84,7 @@ func TestListAlertsFiltersAndPages(t *testing.T) {
 		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
 	}
 	jsonEqual(t, mustJSON(items[0]), map[string]any{
-		"id": 7, "fingerprint": "fp-1", "alert_name": "GPUHang", "severity": "critical", "status": "firing", "source": "metric",
+		"id": 7, "fingerprint": fpFull, "alert_name": "GPUHang", "severity": "critical", "status": "firing", "source": "metric",
 		"node_name": "node-02", "workload_id": "w-1", "message": "", "labels": map[string]any{}, "annotations": map[string]any{},
 		"fired_at": "2026-12-09T07:02:30.123Z", "resolved_at": nil, "last_seen": "2026-12-09T07:02:30.123Z",
 	})
@@ -132,9 +145,44 @@ func TestListAlertsStoreFailures(t *testing.T) {
 		http.StatusServiceUnavailable, CodeStoreUnavailable, "postgres")
 }
 
+var fpFull = strings.Repeat("ab", 32)
+
+// latest=true gives the newest firing of each alert in the range with how many it had; the state and the cursor
+// apply to that firing, and a fingerprint shorter than 64 digits is a prefix.
+func TestListAlertsLatest(t *testing.T) {
+	pg, mock := mockPostgres(t)
+	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
+	start := at("2026-12-02T00:00:00Z")
+	fired := at("2026-12-09T07:02:30Z")
+	mock.ExpectQuery(`^SELECT .*, firings FROM \(SELECT \*, COUNT\(\*\) OVER \(PARTITION BY fingerprint\) AS firings, `+
+		`ROW_NUMBER\(\) OVER \(PARTITION BY fingerprint ORDER BY fired_at DESC, id DESC\) AS rn FROM alert_events `+
+		`WHERE node_name = \$1 AND fingerprint LIKE \$2 AND \(resolved_at IS NULL OR resolved_at >= \$3\) AND fingerprint <> ''\) t `+
+		`WHERE rn = 1 AND status = \$4 ORDER BY fired_at DESC, id DESC LIMIT 2$`).
+		WithArgs("node-02", "abababababababab%", start, "firing").
+		WillReturnRows(sqlmock.NewRows(append(alertColumnNames, "firings")).
+			AddRow(9, fpFull, "GPUHang", "critical", "firing", "metric", "node-02", "", "", nil, nil, fired, nil, fired, 3).
+			AddRow(4, fpFull, "GPUHang", "critical", "firing", "metric", "node-02", "", "", nil, nil, fired, nil, fired, 1))
+	q := url.Values{"latest": {"true"}, "status": {"firing"}, "node": {"node-02"}, "fingerprint": {"abababababababab"},
+		"start": {"2026-12-02T00:00:00Z"}, "limit": {"1"}}
+	rsp := send(t, a, http.MethodGet, "/dataplane/v1/alerts?"+q.Encode(), CallerSaFEAPIServer, "")
+	body := decode(t, rsp)
+	items, _ := body["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["firings"] != float64(3) {
+		t.Fatalf("status %d, body %s", rsp.Code, rsp.Body.String())
+	}
+
+	mock.ExpectQuery(`\) t WHERE rn = 1 AND \(fired_at < \$\d OR \(fired_at = \$\d AND id < \$\d\)\) ORDER BY`).
+		WithArgs(fired, fired, int64(9)).WillReturnRows(sqlmock.NewRows(append(alertColumnNames, "firings")))
+	rsp = send(t, a, http.MethodGet, "/dataplane/v1/alerts?latest=1&continue="+body["continue"].(string), CallerSaFEAPIServer, "")
+	if rsp.Code != http.StatusOK {
+		t.Errorf("next page: %d %s", rsp.Code, rsp.Body.String())
+	}
+}
+
 func TestListAlertsRejectsBadArguments(t *testing.T) {
 	a := newTestAPI(t, testConfig(), Stores{})
-	for _, query := range []string{"status=pending", "limit=0", "start=yesterday", "continue=x",
+	for _, query := range []string{"status=pending", "limit=0", "start=yesterday", "continue=x", "latest=maybe",
+		"fingerprint=fp-1", "fingerprint=abc",
 		"continue=" + (cursor{T: time.Now(), ID: "abc"}).encode()} {
 		rec := send(t, a, http.MethodGet, "/dataplane/v1/alerts?"+query, CallerSaFEAPIServer, "")
 		wantError(t, rec, http.StatusBadRequest, CodeInvalidArgument, "")

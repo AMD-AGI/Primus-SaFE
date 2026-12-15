@@ -22,6 +22,9 @@ type PrimusApiError struct {
 	ErrorMessage string `json:"errorMessage"`
 	// References lists the objects that keep a delete from going through, with 409.
 	References []string `json:"references,omitempty"`
+	// Store names the data-plane store that could not answer, with 503; RetryAfter, in seconds, comes with 429.
+	Store      string `json:"store,omitempty"`
+	RetryAfter int    `json:"retryAfter,omitempty"`
 }
 
 // Error returns the error message string.

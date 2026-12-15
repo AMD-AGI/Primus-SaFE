@@ -195,3 +195,68 @@ type ListNotificationDeliveryResponse struct {
 	TotalCount int                        `json:"totalCount"`
 	Items      []NotificationDeliveryItem `json:"items"`
 }
+
+// AlertSubject is what an alert is about. A workload's carries its SaFE id, kind and workspace when SaFE knows it.
+type AlertSubject struct {
+	Kind         string `json:"kind"`
+	Name         string `json:"name"`
+	Cluster      string `json:"cluster"`
+	WorkloadID   string `json:"workloadId,omitempty"`
+	WorkloadKind string `json:"workloadKind,omitempty"`
+	Workspace    string `json:"workspace,omitempty"`
+}
+
+// AlertItem is an alert of a data plane, identified by its cluster and fingerprint, as its newest firing shows it.
+type AlertItem struct {
+	ID          string       `json:"id"`
+	Cluster     string       `json:"cluster"`
+	Fingerprint string       `json:"fingerprint"`
+	Rule        string       `json:"rule"`
+	Name        string       `json:"name"`
+	Severity    string       `json:"severity"`
+	State       string       `json:"state"`
+	Silenced    bool         `json:"silenced"`
+	Silences    []string     `json:"silences"`
+	Subject     AlertSubject `json:"subject"`
+	Summary     string       `json:"summary"`
+	StartsAt    string       `json:"startsAt"`
+	LastSeenAt  string       `json:"lastSeenAt"`
+	EndsAt      *string      `json:"endsAt"`
+	Count       int          `json:"count"`
+}
+
+// UnavailableCluster is a cluster whose alerts could not be read, and why.
+type UnavailableCluster struct {
+	Cluster    string `json:"cluster"`
+	ErrorCode  string `json:"errorCode"`
+	Store      string `json:"store,omitempty"`
+	RetryAfter int    `json:"retryAfter,omitempty"`
+}
+
+type ListAlertResponse struct {
+	TotalCount          int                  `json:"totalCount"`
+	Items               []AlertItem          `json:"items"`
+	UnavailableClusters []UnavailableCluster `json:"unavailableClusters"`
+}
+
+// AlertEvent is one firing or resolving of an alert.
+type AlertEvent struct {
+	State string `json:"state"`
+	Time  string `json:"time"`
+}
+
+type AlertDetail struct {
+	AlertItem
+	Labels      map[string]string          `json:"labels"`
+	Annotations map[string]string          `json:"annotations"`
+	Events      []AlertEvent               `json:"events"`
+	Deliveries  []NotificationDeliveryItem `json:"deliveries"`
+}
+
+// AlertSummaryResponse counts the alerts by state and severity.
+type AlertSummaryResponse struct {
+	Firing              map[string]int       `json:"firing"`
+	Resolved            map[string]int       `json:"resolved"`
+	Silenced            int                  `json:"silenced"`
+	UnavailableClusters []UnavailableCluster `json:"unavailableClusters"`
+}

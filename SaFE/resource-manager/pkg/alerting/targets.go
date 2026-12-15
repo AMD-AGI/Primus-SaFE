@@ -7,10 +7,8 @@ package alerting
 
 import (
 	"context"
-	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -43,60 +41,16 @@ func (d *Dispatcher) silenced(ctx context.Context, set labels.Set, now time.Time
 	at := metav1.NewTime(now)
 	for i := range silences.Items {
 		s := &silences.Items[i]
-		if s.Active(at) && d.silences.matchesAll(s.Spec.Matchers, set) {
+		if s.Active(at) && matchesAll(s.Spec.Matchers, set) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// maxCachedRegexps bounds the compiled matchers kept; the cache starts again once it is full.
-const maxCachedRegexps = 1000
-
-// regexCache keeps the silences' regular expressions compiled, anchored as Alertmanager anchors them; nil for one
-// that does not compile.
-type regexCache struct {
-	mu    sync.Mutex
-	byPat map[string]*regexp.Regexp
-}
-
-// get is the expression of a pattern, compiled once; nil when it does not compile.
-func (c *regexCache) get(pattern string) *regexp.Regexp {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if re, ok := c.byPat[pattern]; ok {
-		return re
-	}
-	if c.byPat == nil || len(c.byPat) >= maxCachedRegexps {
-		c.byPat = map[string]*regexp.Regexp{}
-	}
-	re, err := regexp.Compile("^(?:" + pattern + ")$")
-	if err != nil {
-		re = nil
-	}
-	c.byPat[pattern] = re
-	return re
-}
-
 // matchesAll reports whether every matcher matches set; a silence without matchers matches nothing.
-func (c *regexCache) matchesAll(matchers []v1.AlertMatcher, set labels.Set) bool {
-	if len(matchers) == 0 {
-		return false
-	}
-	for _, m := range matchers {
-		value := set[m.Name]
-		if !m.IsRegex {
-			if value != m.Value {
-				return false
-			}
-			continue
-		}
-		re := c.get(m.Value)
-		if re == nil || !re.MatchString(value) {
-			return false
-		}
-	}
-	return true
+func matchesAll(matchers []v1.AlertMatcher, set labels.Set) bool {
+	return alerting.SilenceMatches(matchers, set)
 }
 
 // target is one destination of an alert's notifications.
