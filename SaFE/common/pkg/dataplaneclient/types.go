@@ -141,7 +141,8 @@ type Waiting struct {
 	Since   *time.Time `json:"since,omitempty"`
 }
 
-// ImagePull is when a pod's image pulls ran: the first Pulling event and the last Pulled one.
+// ImagePull is when a pod's image pulls ran before its first start: the first Pulling event and the
+// last Pulled one up to that start; for a pod not started yet, every one so far.
 type ImagePull struct {
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
