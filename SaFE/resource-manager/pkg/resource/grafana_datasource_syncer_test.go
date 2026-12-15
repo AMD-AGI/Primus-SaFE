@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func newGrafanaSyncer() *GrafanaDatasourceSyncer {
@@ -84,6 +85,34 @@ func TestApplyDatasourceCreate(t *testing.T) {
 	got, err := s.dynClient.Resource(grafanaDatasourceGVR).Namespace("monitoring").Get(context.Background(), "c1-prometheus", metav1.GetOptions{})
 	assert.NoError(t, err)
 	assert.Equal(t, "c1-prometheus", got.GetName())
+}
+
+// A uid another data source holds is left to it: the chart's vmselect-<cluster> of
+// grafana.dataClusters keeps uid c1, and only the robust-api JSON data source, of its own uid, is
+// written.
+func TestSyncClusterDatasourcesLeavesAUidAnotherDatasourceHolds(t *testing.T) {
+	s := newFakeGrafanaSyncer()
+	ctx := context.Background()
+	chart := s.buildDatasource("vmselect-c1", "prometheus", "http://vmselect", "c1", "c1", nil)
+	_, err := s.dynClient.Resource(grafanaDatasourceGVR).Namespace("monitoring").Create(ctx, chart, metav1.CreateOptions{})
+	assert.NoError(t, err)
+
+	s.SyncClusterDatasources(ctx, "c1", "http://robust:8085", "")
+	_, err = s.dynClient.Resource(grafanaDatasourceGVR).Namespace("monitoring").Get(ctx, "c1-prometheus", metav1.GetOptions{})
+	assert.Error(t, err, "a second data source with uid c1 was written")
+	_, err = s.dynClient.Resource(grafanaDatasourceGVR).Namespace("monitoring").Get(ctx, "c1-robust-api", metav1.GetOptions{})
+	assert.NoError(t, err)
+
+	holder, err := s.uidHolder(ctx, "", "x")
+	assert.NoError(t, err)
+	assert.Empty(t, holder)
+
+	// The data sources cannot be listed: nothing is written.
+	failing := newFakeGrafanaSyncer()
+	failing.dynClient.(*dynamicfake.FakeDynamicClient).PrependReactor("list", "*",
+		func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("apiserver down") })
+	err = failing.applyDatasource(ctx, failing.buildDatasource("c2-prometheus", "prometheus", "http://x", "c2", "c2", nil))
+	assert.ErrorContains(t, err, "list the data sources")
 }
 
 func TestSyncClusterDatasources(t *testing.T) {

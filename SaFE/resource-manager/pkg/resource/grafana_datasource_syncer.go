@@ -210,8 +210,20 @@ func (s *GrafanaDatasourceSyncer) buildDatasource(name, dsType, url, clusterName
 	}
 }
 
+// applyDatasource creates or updates ds, unless another data source has its uid: the chart's
+// vmselect-<cluster> of grafana.dataClusters, or the dataplane-api one of a cluster without a
+// robust-api address, would otherwise share one uid with it.
 func (s *GrafanaDatasourceSyncer) applyDatasource(ctx context.Context, ds *unstructured.Unstructured) error {
 	name := ds.GetName()
+	uid, _, _ := unstructured.NestedString(ds.Object, "spec", "datasource", "uid")
+	holder, err := s.uidHolder(ctx, uid, name)
+	if err != nil {
+		return fmt.Errorf("list the data sources: %w", err)
+	}
+	if holder != "" {
+		klog.Warningf("[grafana-syncer] datasource %s has uid %s already; not writing %s", holder, uid, name)
+		return nil
+	}
 	existing, err := s.dynClient.Resource(grafanaDatasourceGVR).Namespace(s.namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
@@ -232,4 +244,21 @@ func (s *GrafanaDatasourceSyncer) applyDatasource(ctx context.Context, ds *unstr
 	}
 	klog.Infof("[grafana-syncer] updated datasource %s", name)
 	return nil
+}
+
+// uidHolder returns the name of a data source other than name whose uid is uid, "" when none.
+func (s *GrafanaDatasourceSyncer) uidHolder(ctx context.Context, uid, name string) (string, error) {
+	if uid == "" {
+		return "", nil
+	}
+	list, err := s.dynClient.Resource(grafanaDatasourceGVR).Namespace(s.namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", err
+	}
+	for _, item := range list.Items {
+		if other, _, _ := unstructured.NestedString(item.Object, "spec", "datasource", "uid"); other == uid && item.GetName() != name {
+			return item.GetName(), nil
+		}
+	}
+	return "", nil
 }

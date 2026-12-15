@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -62,6 +63,24 @@ type DataplaneGrafanaReconciler struct {
 	dyn       dynamic.Interface
 	namespace string
 	factory   func(cluster string) (*commonclient.ClientFactory, error)
+	// skipped holds, per cluster, why it was last left without a data source, so the reason is
+	// logged at the default level when it changes, not on every requeue.
+	skipped sync.Map
+}
+
+// noteSkip logs, once per change of reason, why a cluster is left without a data source.
+func (r *DataplaneGrafanaReconciler) noteSkip(cluster, reason string, err error) {
+	if prev, ok := r.skipped.Swap(cluster, reason); ok && prev == reason {
+		return
+	}
+	klog.InfoS("the cluster gets no dataplane-api Grafana data source", "cluster", cluster, "reason", reason, "err", err)
+}
+
+// clearSkip forgets a cluster's skip, logging when it had one.
+func (r *DataplaneGrafanaReconciler) clearSkip(cluster string) {
+	if _, ok := r.skipped.LoadAndDelete(cluster); ok {
+		klog.InfoS("the cluster gets its dataplane-api Grafana data source again", "cluster", cluster)
+	}
 }
 
 // SetupDataplaneGrafanaController registers the reconciler of the dataplane-api data sources.
@@ -120,17 +139,20 @@ func (r *DataplaneGrafanaReconciler) Reconcile(ctx context.Context, req ctrlrunt
 		if !apierrors.IsNotFound(err) {
 			return ctrlruntime.Result{}, err
 		}
+		r.skipped.Delete(name)
 		return ctrlruntime.Result{}, r.remove(ctx, name)
 	}
 	if !cluster.DeletionTimestamp.IsZero() || robustEndpoint(cluster) != "" {
+		r.skipped.Delete(name)
 		return ctrlruntime.Result{}, r.remove(ctx, name)
 	}
 	reader, err := r.readReader(ctx, name)
 	switch {
 	case err != nil:
-		klog.V(2).InfoS("the dataplane-api reader of the cluster cannot be read yet", "cluster", name, "err", err)
+		r.noteSkip(name, "the dataplane-api reader cannot be read yet", err)
 		return ctrlruntime.Result{RequeueAfter: dataplaneGrafanaRetryShort}, nil
 	case reader == nil:
+		r.skipped.Delete(name)
 		return ctrlruntime.Result{RequeueAfter: dataplaneGrafanaResync}, r.remove(ctx, name)
 	}
 	taken, err := r.uidTaken(ctx, name)
@@ -141,8 +163,9 @@ func (r *DataplaneGrafanaReconciler) Reconcile(ctx context.Context, req ctrlrunt
 		return ctrlruntime.Result{}, err
 	}
 	if taken {
-		klog.V(2).InfoS("another Grafana data source has the cluster's uid; not writing one on dataplane-api", "cluster", name)
-		return ctrlruntime.Result{RequeueAfter: dataplaneGrafanaResync}, nil
+		// One uid, one data source: one written before the uid was taken goes.
+		r.noteSkip(name, "another Grafana data source has the cluster's name as uid", nil)
+		return ctrlruntime.Result{RequeueAfter: dataplaneGrafanaResync}, r.remove(ctx, name)
 	}
 	if err := r.applySecret(ctx, name, reader); err != nil {
 		return ctrlruntime.Result{}, err
@@ -150,16 +173,19 @@ func (r *DataplaneGrafanaReconciler) Reconcile(ctx context.Context, req ctrlrunt
 	if err := r.applyDatasource(ctx, r.datasource(name, reader)); err != nil {
 		return ctrlruntime.Result{}, err
 	}
+	r.clearSkip(name)
 	return ctrlruntime.Result{RequeueAfter: dataplaneGrafanaResync}, nil
 }
 
-// dataplaneReader is how Grafana reaches a cluster's dataplane-api: the kube-apiserver address and
-// how to trust it, and the reader's token.
+// dataplaneReader is how Grafana reaches a cluster's dataplane-api: the kube-apiserver address, the
+// TLS server name to ask for there (the name a gateway passthrough routes on), how to trust it, and
+// the reader's token.
 type dataplaneReader struct {
-	host     string
-	ca       []byte
-	insecure bool
-	token    []byte
+	host       string
+	serverName string
+	ca         []byte
+	insecure   bool
+	token      []byte
 }
 
 // readReader returns the reader of the cluster's dataplane-api, nil when the cluster has none, and
@@ -185,10 +211,11 @@ func (r *DataplaneGrafanaReconciler) readReader(ctx context.Context, cluster str
 		return nil, fmt.Errorf("the client of cluster %s has no address", cluster)
 	}
 	reader := &dataplaneReader{
-		host:     strings.TrimRight(cfg.Host, "/"),
-		ca:       cfg.TLSClientConfig.CAData,
-		insecure: cfg.TLSClientConfig.Insecure,
-		token:    secret.Data[corev1.ServiceAccountTokenKey],
+		host:       strings.TrimRight(cfg.Host, "/"),
+		serverName: cfg.TLSClientConfig.ServerName,
+		ca:         cfg.TLSClientConfig.CAData,
+		insecure:   cfg.TLSClientConfig.Insecure,
+		token:      secret.Data[corev1.ServiceAccountTokenKey],
 	}
 	if len(reader.ca) == 0 {
 		reader.ca = secret.Data[corev1.ServiceAccountRootCAKey]
@@ -265,7 +292,11 @@ func sameData(a, b map[string][]byte) bool {
 
 // datasource builds the Prometheus data source of the cluster's dataplane-api. The reader may only
 // GET, so the queries are sent with GET; the token and the CA come from the Secret through the
-// operator's valuesFrom, so neither is in the object.
+// operator's valuesFrom, so neither is in the object. The connection is verified as the cluster's
+// own client is: SaFE builds every cluster client insecure, so in practice Grafana skips
+// verification too (tlsSkipVerify), and a client with a CA, and not insecure, gets that CA. A
+// server name the client asks for, as a cluster behind the gateway passthrough has, goes to
+// Grafana's serverName.
 func (r *DataplaneGrafanaReconciler) datasource(cluster string, reader *dataplaneReader) *unstructured.Unstructured {
 	secret := cluster + dataplaneReaderSecretSuffix
 	jsonData := map[string]interface{}{
@@ -275,6 +306,9 @@ func (r *DataplaneGrafanaReconciler) datasource(cluster string, reader *dataplan
 	}
 	secureJSONData := map[string]interface{}{"httpHeaderValue1": "Bearer ${token}"}
 	valuesFrom := []interface{}{valueFromSecret("secureJsonData.httpHeaderValue1", secret, "token")}
+	if reader.serverName != "" {
+		jsonData["serverName"] = reader.serverName
+	}
 	switch {
 	case reader.insecure:
 		jsonData["tlsSkipVerify"] = true

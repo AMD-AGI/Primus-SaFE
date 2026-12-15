@@ -262,6 +262,48 @@ func TestDataplaneGrafanaLeavesAUidAnotherDatasourceHolds(t *testing.T) {
 	assert.Equal(t, dataplaneGrafanaResync, tt.reconcile(t, "c1").RequeueAfter)
 	assert.Nil(t, tt.datasource(t, "c1"))
 	assert.Nil(t, tt.secret("c1-dataplane-reader"))
+	reason, ok := tt.r.skipped.Load("c1")
+	assert.True(t, ok, "the skip is noted")
+	assert.Contains(t, reason, "uid")
+}
+
+// A uid taken after the data source was written: the data source and its Secret go, so one uid has
+// one data source; once the uid is free again the cluster gets it back and its skip is cleared.
+func TestDataplaneGrafanaRemovesItsDatasourceWhenTheUidIsTakenLater(t *testing.T) {
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("c1", nil)})
+	tt.withPlane("c1", caConfig, []byte("t"))
+	tt.reconcile(t, "c1")
+	require.NotNil(t, tt.datasource(t, "c1"))
+
+	foreign := foreignDatasource("vmselect-c1", "c1")
+	_, err := tt.dyn.Resource(grafanaDatasourceGVR).Namespace(dpTestNamespace).Create(context.Background(), foreign, metav1.CreateOptions{})
+	require.NoError(t, err)
+	tt.reconcile(t, "c1")
+	assert.Nil(t, tt.datasource(t, "c1"))
+	assert.Nil(t, tt.secret("c1-dataplane-reader"))
+	tt.reconcile(t, "c1")
+
+	require.NoError(t, tt.dyn.Resource(grafanaDatasourceGVR).Namespace(dpTestNamespace).Delete(context.Background(), "vmselect-c1", metav1.DeleteOptions{}))
+	tt.reconcile(t, "c1")
+	assert.NotNil(t, tt.datasource(t, "c1"))
+	_, ok := tt.r.skipped.Load("c1")
+	assert.False(t, ok, "the skip is cleared")
+}
+
+// A cluster behind the gateway passthrough asks for its server name; the data source carries it.
+func TestDataplaneGrafanaCarriesTheServerName(t *testing.T) {
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("c1", nil), dpCluster("c2", nil)})
+	tt.withPlane("c1", &rest.Config{Host: "https://203.0.113.10:443",
+		TLSClientConfig: rest.TLSClientConfig{Insecure: true, ServerName: "lb-apiserver.kubernetes.local"}}, []byte("t"))
+	tt.withPlane("c2", caConfig, []byte("t"))
+	tt.reconcile(t, "c1")
+	tt.reconcile(t, "c2")
+	jsonData := func(name string) map[string]interface{} {
+		return tt.datasource(t, name).Object["spec"].(map[string]interface{})["datasource"].(map[string]interface{})["jsonData"].(map[string]interface{})
+	}
+	assert.Equal(t, "lb-apiserver.kubernetes.local", jsonData("c1")["serverName"])
+	assert.Equal(t, true, jsonData("c1")["tlsSkipVerify"])
+	assert.NotContains(t, jsonData("c2"), "serverName")
 }
 
 func TestDataplaneGrafanaRefusesObjectsItDoesNotOwn(t *testing.T) {
