@@ -52,3 +52,26 @@ victoriametrics:
       requests:
         cpu: "200m"
         memory: "256Mi"
+
+# vmalert, which runs the metric rules the management plane's alert controller renders into VMRules in
+# the release namespace, and sends their alerts to dataplane-api's alert intake.
+vmalert:
+  enabled: true
+  name: "dataplane"
+  evaluationInterval: "30s"
+  # The VMRules it runs, in the release namespace.
+  ruleSelector:
+    matchLabels:
+      primus-safe.amd.com/managed-by: alert-controller
+  # Empty is the Service dataplane-alert-intake in the release namespace, port 8082.
+  notifierUrl: ""
+  # Added to every alert and every series of a recording rule.
+  externalLabels: {}
+  extraArgs: {}
+  resources:
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+    requests:
+      cpu: "100m"
+      memory: "128Mi"

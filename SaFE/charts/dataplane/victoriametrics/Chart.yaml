@@ -5,7 +5,7 @@
 
 apiVersion: v2
 name: victoriametrics
-description: VictoriaMetrics cluster (VMCluster) for the data plane's metrics
+description: VictoriaMetrics cluster (VMCluster) for the data plane's metrics, and vmalert (VMAlert) for its metric rules
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: "1.0.0"
