@@ -134,6 +134,7 @@
           filterable
           class="w-full"
           placeholder="None: alerts are recorded but not sent"
+          @change="dropUnofferedTemplate"
         >
           <el-option
             v-for="c in channels"
@@ -149,14 +150,18 @@
           clearable
           class="w-full"
           placeholder="Each channel's default"
+          :disabled="!templatesOffered.length"
         >
           <el-option
-            v-for="t in templates"
+            v-for="t in templatesOffered"
             :key="t.name"
             :label="`${t.name} (${t.channelType})`"
             :value="t.name"
           />
         </el-select>
+        <el-text type="info" size="small">
+          Templates of the channels' type. Channels of different types each use their default.
+        </el-text>
       </el-form-item>
     </el-form>
     <template #footer>
@@ -188,7 +193,14 @@ import type {
 } from '@/services/alert/type'
 import { useUserStore } from '@/stores/user'
 import { SEVERITIES } from '../alertView'
-import { LOG_TARGET_FIELDS, ruleFormOf, ruleSpecOf, type RuleForm } from '../ruleForm'
+import {
+  LOG_TARGET_FIELDS,
+  RULE_NAME_PATTERN,
+  ruleFormOf,
+  ruleSpecOf,
+  templatesForChannels,
+  type RuleForm,
+} from '../ruleForm'
 import ClusterTargetInput from './ClusterTargetInput.vue'
 
 const visible = defineModel<boolean>({ required: true })
@@ -219,6 +231,15 @@ const validationTitle = computed(() => {
   return v.sampleMatched ? 'Valid, and the sample matches' : 'Valid, but the sample does not match'
 })
 
+const templatesOffered = computed(() =>
+  templatesForChannels(form.notification.channels, channels.value, templates.value),
+)
+
+const dropUnofferedTemplate = () => {
+  const { template } = form.notification
+  if (!templatesOffered.value.some((t) => t.name === template)) form.notification.template = ''
+}
+
 const reset = async () => {
   Object.assign(form, ruleFormOf(props.rule))
   sample.value = ''
@@ -239,7 +260,14 @@ watch(
 )
 
 const rules: FormRules = {
-  name: [{ required: true, whitespace: true, message: 'Enter a name' }],
+  name: [
+    { required: true, whitespace: true, message: 'Enter a name' },
+    {
+      pattern: RULE_NAME_PATTERN,
+      message:
+        'Lowercase letters, digits and hyphens, starting and ending with a letter or digit, at most 63 characters',
+    },
+  ],
   clusters: [
     {
       validator: (_rule, v: ClusterTarget, cb) =>

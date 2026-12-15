@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { AlertRule } from '@/services/alert/type'
-import { ruleFormOf, ruleSpecOf, specOf } from './ruleForm'
+import type { AlertRule, NotificationChannel, NotificationTemplate } from '@/services/alert/type'
+import { RULE_NAME_PATTERN, ruleFormOf, ruleSpecOf, specOf, templatesForChannels } from './ruleForm'
 
 const RULE: AlertRule = {
   name: 'gpu-hang',
@@ -52,5 +52,36 @@ describe('ruleSpecOf', () => {
       subject: { key: 'node', title: 'node' },
       labels: { team: 'infra' },
     })
+  })
+})
+
+describe('templatesForChannels', () => {
+  const channels = [
+    { name: 'teams-infra', type: 'teams' },
+    { name: 'teams-gpu', type: 'teams' },
+    { name: 'oncall-mail', type: 'email' },
+  ] as NotificationChannel[]
+  const templates = [
+    { name: 'gpu-card', channelType: 'teams' },
+    { name: 'plain-mail', channelType: 'email' },
+  ] as NotificationTemplate[]
+  const offered = (selected: string[]) =>
+    templatesForChannels(selected, channels, templates).map((t) => t.name)
+
+  // The interface refuses a rule whose template is of another type than one of its channels.
+  it('offers the templates of the one type the channels share, and none otherwise', () => {
+    expect(offered(['teams-infra', 'teams-gpu'])).toEqual(['gpu-card'])
+    expect(offered(['teams-infra', 'oncall-mail'])).toEqual([])
+    expect(offered([])).toEqual([])
+  })
+})
+
+describe('RULE_NAME_PATTERN', () => {
+  it('takes a DNS label of at most 63 characters', () => {
+    expect(RULE_NAME_PATTERN.test('gpu-hang-2')).toBe(true)
+    expect(RULE_NAME_PATTERN.test('a'.repeat(63))).toBe(true)
+    expect(RULE_NAME_PATTERN.test('a'.repeat(64))).toBe(false)
+    expect(RULE_NAME_PATTERN.test('GPU_Hang')).toBe(false)
+    expect(RULE_NAME_PATTERN.test('gpu-hang-')).toBe(false)
   })
 })

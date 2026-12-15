@@ -5,8 +5,13 @@ import type {
   LogRuleSpec,
   LogSource,
   MetricRuleSpec,
+  NotificationChannel,
+  NotificationTemplate,
 } from '@/services/alert/type'
 import { formatLabelSelector } from '@/utils/labelSelector'
+
+/** A rule's name is a DNS label of at most 63 characters: each cluster names the rule's alerts by it. */
+export const RULE_NAME_PATTERN = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/
 
 /** The fields a log rule can match, fixed by the interface. */
 export const LOG_TARGET_FIELDS: Record<LogSource, string[]> = {
@@ -128,4 +133,17 @@ export const ruleSpecOf = (f: RuleForm): AlertRuleSpec => {
     ...(channels.length ? { notification: { channels, ...(template ? { template } : {}) } } : {}),
     disabled: f.disabled,
   }
+}
+
+/**
+ * The templates a rule sending to `selected` may name. The interface refuses a template of another
+ * type than one of the rule's channels, so channels of different types, or none, leave no choice.
+ */
+export const templatesForChannels = (
+  selected: string[],
+  channels: NotificationChannel[],
+  templates: NotificationTemplate[],
+): NotificationTemplate[] => {
+  const types = [...new Set(channels.filter((c) => selected.includes(c.name)).map((c) => c.type))]
+  return types.length === 1 ? templates.filter((t) => t.channelType === types[0]) : []
 }

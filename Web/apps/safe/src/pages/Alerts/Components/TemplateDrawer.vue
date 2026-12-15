@@ -11,7 +11,7 @@
         <el-input v-model="form.name" :disabled="!isNew" placeholder="gpu-card" />
       </el-form-item>
       <el-form-item label="Channel Type">
-        <el-radio-group v-model="form.channelType">
+        <el-radio-group v-model="form.channelType" :disabled="!isNew">
           <el-radio-button v-for="t in CHANNEL_TYPES" :key="t.value" :value="t.value">
             {{ t.label }}
           </el-radio-button>
