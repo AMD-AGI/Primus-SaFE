@@ -493,8 +493,10 @@ const pagination = reactive({
   total: 0,
 })
 // Multi-select
-const selectedRows = ref<Array<Record<string, any>>>([])
-function onSelectionChange(rows: Array<Record<string, any>>) {
+// A node row of the table, with the fields the selection reads.
+type NodeRow = { nodeId: string; clusterId?: string; workspace?: { id?: string } }
+const selectedRows = ref<NodeRow[]>([])
+function onSelectionChange(rows: NodeRow[]) {
   selectedRows.value = rows
 }
 
@@ -536,14 +538,14 @@ function onBarAfterLeave() {
 }
 const openBindWl = async (action: string) => {
   bindAction.value = action
-  selectedWsId.value = unbindWorkspaceId.value
+  selectedWsId.value = unbindWorkspaceId.value ?? ''
   curNodeId.value = selectedRows.value.map((r) => r.nodeId).filter(Boolean)
   bindVisible.value = true
 }
 
 const openManage = async () => {
   curNodeId.value = selectedRows.value.map((r) => r.nodeId).filter(Boolean)
-  selectedClusterId.value = unManageClusterId.value
+  selectedClusterId.value = unManageClusterId.value ?? ''
   manageVisible.value = true
 }
 const fetchData = async (params?: NodesParams) => {
@@ -591,10 +593,6 @@ const onSearch = (options?: { resetPage?: boolean }) => {
     ...(sortParams.order ? { order: sortParams.order } : {}),
   })
 }
-const jumpToDetail = (id: string) => {
-  router.push({ path: '/nodedetail', query: { id } })
-}
-
 // Sorting
 const tblRef = ref()
 // Server-side sorting: backend sorts the full node set, then paginates.
