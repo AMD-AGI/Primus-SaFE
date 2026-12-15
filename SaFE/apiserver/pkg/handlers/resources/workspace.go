@@ -842,7 +842,8 @@ func (h *Handler) cvtToGetWorkspaceResponse(ctx context.Context, workspace *v1.W
 
 // getWorkspaceUsedQuota calculates the quota that has been used by the workspace.
 // Aggregates resource usage from running workloads in the workspace. The number of associated nodes are also returned.
-// In an external workspace a dispatched workload that is not running yet counts its whole request.
+// In an external workspace a dispatched workload that is not running yet counts its whole request, and a running
+// one counts every Pod, on available nodes or not.
 func (h *Handler) getWorkspaceUsedQuota(ctx context.Context, workspace *v1.Workspace) (corev1.ResourceList, int, error) {
 	filterNode := func(nodeName string) bool {
 		n, err := h.getAdminNode(ctx, nodeName)
@@ -864,12 +865,12 @@ func (h *Handler) getWorkspaceUsedQuota(ctx context.Context, workspace *v1.Works
 	nodeSet := sets.NewSet()
 	external := v1.IsExternalWorkspace(workspace)
 	for _, w := range workloads {
-		_, availableResource, availableNodes, err := commonworkload.GetWorkloadResourceUsage(w, filterNode)
+		totalResource, availableResource, availableNodes, err := commonworkload.GetWorkloadResourceUsage(w, filterNode)
 		if err != nil {
 			return nil, 0, err
 		}
-		if external && !w.IsRunning() {
-			if availableResource, err = commonworkload.GetTotalResourceList(w); err != nil {
+		if external {
+			if availableResource, err = externalWorkloadCharge(w, totalResource); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -881,6 +882,16 @@ func (h *Handler) getWorkspaceUsedQuota(ctx context.Context, workspace *v1.Works
 		}
 	}
 	return usedQuota, len(nodeSet), nil
+}
+
+// externalWorkloadCharge returns what a dispatched workload charges the budget of an external workspace: its
+// whole request until it runs, and active from then on. Active is the resources of its Pods that have not
+// terminated, on any node or on none yet.
+func externalWorkloadCharge(w *v1.Workload, active corev1.ResourceList) (corev1.ResourceList, error) {
+	if !w.IsRunning() {
+		return commonworkload.GetTotalResourceList(w)
+	}
+	return active, nil
 }
 
 // setExternalNodeCounts reports the nodes an external workspace really holds. Its status
@@ -921,15 +932,19 @@ func (h *Handler) getWorkspaceAvailQuota(ctx context.Context, workspace *v1.Work
 	}
 	usedPerNode := make(map[string]corev1.ResourceList)
 	external := v1.IsExternalWorkspace(workspace)
-	// The whole requests of the dispatched workloads of an external workspace that are not running yet.
-	var waiting corev1.ResourceList
+	// What the dispatched workloads of an external workspace charge its budget.
+	var charged corev1.ResourceList
 	for _, w := range workloads {
-		if external && !w.IsRunning() {
-			request, err := commonworkload.GetTotalResourceList(w)
+		if external {
+			active, _, _, err := commonworkload.GetWorkloadResourceUsage(w, nil)
 			if err != nil {
 				return nil, err
 			}
-			waiting = quantity.AddResource(waiting, request)
+			charge, err := externalWorkloadCharge(w, active)
+			if err != nil {
+				return nil, err
+			}
+			charged = quantity.AddResource(charged, charge)
 			continue
 		}
 		resourcePerNode, err := commonworkload.GetResourcesPerNode(w, "")
@@ -944,11 +959,7 @@ func (h *Handler) getWorkspaceAvailQuota(ctx context.Context, workspace *v1.Work
 		// The budget is the capacity, and the nodes are sized to the Pods on them, so what
 		// is left is the budget minus what runs and what is dispatched to run. Summing the
 		// nodes' own leftovers would report zero for a budget nothing has used yet.
-		used := waiting
-		for _, res := range usedPerNode {
-			used = quantity.AddResource(used, res)
-		}
-		return quantity.NonNegative(quantity.SubResource(workspace.Status.TotalResources, used)), nil
+		return quantity.NonNegative(quantity.SubResource(workspace.Status.TotalResources, charged)), nil
 	}
 	// The claim, not the label -- see FilterUnclaimedNode. syncWorkspace counts this
 	// workspace's nodes the same way, and a quota computed over a different set than the
