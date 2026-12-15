@@ -208,9 +208,9 @@ func (r *DumpLogJobReconciler) upload(ctx context.Context, client *commonsearch.
 	// The searches end with the job: a run of timed-out windows does not reach fn, where the job's
 	// timeout is checked. The S3 calls keep ctx, so the abort after a failure still runs.
 	searchCtx := ctx
-	if left := job.GetLeftTime(); left > 0 {
+	if job.Spec.TimeoutSecond > 0 {
 		var cancel context.CancelFunc
-		searchCtx, cancel = context.WithTimeout(ctx, time.Duration(left)*time.Second)
+		searchCtx, cancel = context.WithTimeout(ctx, time.Duration(max(job.GetLeftTime(), 0))*time.Second)
 		defer cancel()
 	}
 	err := client.SearchWindows(searchCtx, workload.startTime, workload.endTime.Add(time.Millisecond), "",

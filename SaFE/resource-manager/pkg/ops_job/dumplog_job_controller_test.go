@@ -209,6 +209,13 @@ func TestDumpLogUploadSearchesEndWithTheJob(t *testing.T) {
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, searches, 10, "a 24 h range would take 27 searches to give up on its own")
 	assert.Empty(t, s3.put)
+
+	// A job whose timeout passed already, during the count, searches no more.
+	searches = 0
+	late := &v1.OpsJob{Spec: v1.OpsJobSpec{TimeoutSecond: 2}}
+	late.CreationTimestamp = metav1.NewTime(now.Add(-time.Minute))
+	assert.ErrorIs(t, r.upload(context.Background(), sc, late, wl, 0), context.DeadlineExceeded)
+	assert.Zero(t, searches)
 }
 
 // A window OpenSearch cut at its timeout does not end the dump as a whole log: when it still times
@@ -390,7 +397,22 @@ func TestDumpLogUploadStopsOnASearchFailureOrATimeout(t *testing.T) {
 	})
 	timedOut := &v1.OpsJob{Spec: v1.OpsJobSpec{TimeoutSecond: 1}}
 	timedOut.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
-	assert.ErrorContains(t, r.upload(context.Background(), ok, timedOut, wl, 1), "timeout")
+	assert.ErrorIs(t, r.upload(context.Background(), ok, timedOut, wl, 1), context.DeadlineExceeded,
+		"a job past its timeout searches no more")
+	assert.Empty(t, s3.put)
+
+	// A job still within its timeout when the search starts is stopped by fn once it runs out.
+	ending := &v1.OpsJob{Spec: v1.OpsJobSpec{TimeoutSecond: 3600}}
+	ending.CreationTimestamp = metav1.NewTime(time.Now())
+	searches := 0
+	slow := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		searches++
+		ending.Spec.TimeoutSecond = 1
+		ending.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
+		return logPage(1, 1, 5), nil
+	})
+	assert.ErrorContains(t, r.upload(context.Background(), slow, ending, wl, 1), "job is timeout")
+	assert.Equal(t, 1, searches)
 	assert.Empty(t, s3.put)
 }
 

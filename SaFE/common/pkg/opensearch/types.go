@@ -132,7 +132,7 @@ type OpenSearchShards struct {
 }
 
 // ErrSearchTimedOut matches, through errors.Is, the PartialAnswerError of a search OpenSearch cut at
-// its timeout.
+// its timeout with no shard failed: one a smaller search may answer whole.
 var ErrSearchTimedOut = errors.New("the search timed out and its answer is partial")
 
 // PartialAnswerError is an answer OpenSearch gave with status 200 that is not whole: cut at the
@@ -144,14 +144,21 @@ type PartialAnswerError struct {
 }
 
 func (e *PartialAnswerError) Error() string {
-	if e.TimedOut {
-		return fmt.Sprintf("%s (%d hits counted by then)", ErrSearchTimedOut.Error(), e.Total)
+	if e.FailedShards > 0 {
+		msg := fmt.Sprintf("%d of %d shards failed and the answer is partial", e.FailedShards, e.TotalShards)
+		if e.TimedOut {
+			msg += ", and the search timed out"
+		}
+		return msg
 	}
-	return fmt.Sprintf("%d of %d shards failed and the answer is partial", e.FailedShards, e.TotalShards)
+	return fmt.Sprintf("%s (%d hits counted by then)", ErrSearchTimedOut.Error(), e.Total)
 }
 
-// Is makes a timed-out answer match ErrSearchTimedOut.
-func (e *PartialAnswerError) Is(target error) bool { return target == ErrSearchTimedOut && e.TimedOut }
+// Is makes an answer that timed out with no shard failed match ErrSearchTimedOut; failed shards are
+// not mended by a smaller search.
+func (e *PartialAnswerError) Is(target error) bool {
+	return target == ErrSearchTimedOut && e.TimedOut && e.FailedShards == 0
+}
 
 // Incomplete returns a *PartialAnswerError when the answer is not whole, nil otherwise.
 func (r *OpenSearchLogResponse) Incomplete() error {

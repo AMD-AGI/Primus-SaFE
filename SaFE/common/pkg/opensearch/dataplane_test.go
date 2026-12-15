@@ -451,6 +451,19 @@ func TestSearchWindowsDoesNotTakeAPartialAnswerAsWhole(t *testing.T) {
 	assert.ErrorContains(t, err, "1 of 2 shards failed")
 	assert.Zero(t, read)
 	assert.Len(t, s.windows, 1, "failed shards are not split")
+
+	// Timed out and with failed shards: failed at once too, as the answer and as the dataplane path's error.
+	s = &windowStore{times: times, failedShards: 1, timeoutWider: time.Nanosecond}
+	err = NewTestSearchClient(s.search).SearchWindows(context.Background(), start, start.Add(24*time.Hour), "", 100, 0, body, count)
+	assert.ErrorContains(t, err, "and the search timed out")
+	assert.Len(t, s.windows, 1, "a timed-out answer with failed shards is not split")
+	searches := 0
+	asError := NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		searches++
+		return nil, &PartialAnswerError{TimedOut: true, FailedShards: 1, TotalShards: 2}
+	})
+	assert.Error(t, asError.SearchWindows(context.Background(), start, start.Add(24*time.Hour), "", 100, 0, body, count))
+	assert.Equal(t, 1, searches)
 }
 
 func TestIncompleteAnswers(t *testing.T) {
@@ -462,6 +475,9 @@ func TestIncompleteAnswers(t *testing.T) {
 	err := resp.Incomplete()
 	assert.ErrorContains(t, err, "2 of 5 shards failed")
 	assert.NotErrorIs(t, err, ErrSearchTimedOut)
+	both := (&OpenSearchLogResponse{TimedOut: true, Shards: &OpenSearchShards{Total: 5, Failed: 1}}).Incomplete()
+	assert.NotErrorIs(t, both, ErrSearchTimedOut, "failed shards are not mended by a smaller search")
+	assert.EqualError(t, both, "1 of 5 shards failed and the answer is partial, and the search timed out")
 	assert.NoError(t, checkWholeAnswer([]byte(`not json`)), "an answer that does not decode is left to the caller")
 }
 
