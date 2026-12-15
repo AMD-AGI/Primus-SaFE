@@ -295,6 +295,12 @@ data:
         public_url: {{ $scimPublic | quote }}
         token_secret: {{ default "primus-safe-scim-token" (default dict .Values.auth.scim).token_secret | quote }}
     {{- end }}
+    {{- $debugAgent := default dict (default dict .Values.dataplane).debug_agent }}
+    dataplane:
+      debug_agent:
+        users: {{ toJson (default (list) $debugAgent.users) }}
+        rate: {{ if hasKey $debugAgent "rate" }}{{ $debugAgent.rate }}{{ else }}5{{ end }}
+        burst: {{ if hasKey $debugAgent "burst" }}{{ $debugAgent.burst }}{{ else }}5{{ end }}
     rbac:
       # Prefix of the user and group subjects that project workspace membership into Kubernetes RBAC.
       subject_prefix: {{ default "primus:" (default dict .Values.rbac).subject_prefix | quote }}

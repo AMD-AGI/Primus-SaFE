@@ -18,6 +18,7 @@ import (
 
 	sqrl "github.com/Masterminds/squirrel"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/time/rate"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
@@ -49,18 +50,34 @@ var (
 	dataplaneWorkloadGet  = regexp.MustCompile(`^/workloads/[^/]+/?$`)
 )
 
-// ProxyDataplane passes a read of a cluster's dataplane-api through to system administrators.
-// A workload whose stop dataplane-api leaves null gets the stop SaFE recorded on the Workload.
+// ProxyDataplane passes a read of a cluster's dataplane-api through to system administrators and
+// to the Debug Agent's users (dataplane.debug_agent.users). A workload whose stop dataplane-api
+// leaves null gets the stop SaFE recorded on the Workload.
 func (h *Handler) ProxyDataplane(c *gin.Context) {
 	handle(c, h.proxyDataplane)
 }
 
 // proxyDataplane sends the request to the cluster's dataplane-api through its service proxy and
-// returns the answer, with dataplane-api's status and error body on a failure.
+// returns the answer, with dataplane-api's status and error body on a failure. A Debug Agent user
+// is sent as the debug-agent caller, so dataplane-api's quota and timeouts for it apply, and is
+// limited to dataplane.debug_agent.rate requests a second per cluster on each apiserver replica: a
+// request over it gets 429 rate_limited with Retry-After. Only a request that would be sent takes a
+// token: a refused request does not, and a cluster that does not exist gets 404 not_found first, so
+// the buckets are those of real clusters. A cluster that cannot be reached gets 502
+// cluster_unreachable.
 func (h *Handler) proxyDataplane(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
-	if !h.isRequestSystemAdmin(ctx, c.GetString(common.UserId)) {
-		return nil, commonerrors.NewForbidden("only system administrators can read the data plane")
+	userID, cluster := c.GetString(common.UserId), c.GetString(common.Name)
+	if cluster == "" {
+		cluster = c.Param(common.Name)
+	}
+	caller := dataplaneclient.CallerAPIServer
+	switch {
+	case isDebugAgentUser(userID):
+		caller = dataplaneclient.CallerDebugAgent
+	case h.isRequestSystemAdmin(ctx, userID):
+	default:
+		return nil, commonerrors.NewForbidden("only system administrators and the Debug Agent can read the data plane")
 	}
 	path := c.Param(dataplanePathParam)
 	if err := checkDataplaneRequest(c.Request.Method, path); err != nil {
@@ -77,21 +94,34 @@ func (h *Handler) proxyDataplane(c *gin.Context) (interface{}, error) {
 		}
 		body = data
 	}
-
-	factory, err := commonutils.GetK8sClientFactory(h.clientManager, c.GetString(common.Name))
-	if err != nil {
+	if err := h.Get(ctx, client.ObjectKey{Name: cluster}, &v1.Cluster{}); apierrors.IsNotFound(err) {
+		return dataplaneOwnError(c, http.StatusNotFound, dataplaneCodeNotFound, "cluster "+strconv.Quote(cluster)+" does not exist", 0), nil
+	} else if err != nil {
 		return nil, err
 	}
-	cli, err := dataplaneclient.New(factory.ClientSet().CoreV1().RESTClient(),
-		dataplaneclient.Options{Caller: dataplaneclient.CallerAPIServer})
+	if caller == dataplaneclient.CallerDebugAgent {
+		wait := debugAgentLimits.reserve(userID, cluster, rate.Limit(commonconfig.GetDataplaneDebugAgentRate()),
+			commonconfig.GetDataplaneDebugAgentBurst(), time.Now())
+		if wait > 0 {
+			return dataplaneOwnError(c, http.StatusTooManyRequests, dataplaneCodeRateLimited,
+				"more than "+strconv.FormatFloat(commonconfig.GetDataplaneDebugAgentRate(), 'f', -1, 64)+
+					" requests a second to cluster "+cluster+" on this apiserver replica", wait), nil
+		}
+	}
+
+	factory, err := commonutils.GetK8sClientFactory(h.clientManager, cluster)
 	if err != nil {
-		return nil, err
+		return dataplaneOwnError(c, http.StatusBadGateway, dataplaneCodeClusterUnreachable, err.Error(), 0), nil
+	}
+	cli, err := dataplaneclient.New(factory.ClientSet().CoreV1().RESTClient(), dataplaneclient.Options{Caller: caller})
+	if err != nil {
+		return dataplaneOwnError(c, http.StatusBadGateway, dataplaneCodeClusterUnreachable, err.Error(), 0), nil
 	}
 	data, err := cli.Do(ctx, c.Request.Method, path, c.Request.URL.Query(), body, c.GetHeader("Content-Type"))
 	if err != nil {
 		var dpErr *dataplaneclient.Error
 		if !errors.As(err, &dpErr) {
-			return nil, commonerrors.NewInternalError(err.Error())
+			return dataplaneOwnError(c, http.StatusBadGateway, dataplaneCodeClusterUnreachable, err.Error(), 0), nil
 		}
 		return dataplaneErrorBody(c, dpErr), nil
 	}

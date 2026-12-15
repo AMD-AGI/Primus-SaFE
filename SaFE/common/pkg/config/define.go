@@ -250,6 +250,11 @@ const (
 	authAccountsURL     = authPrefix + "accounts_url"
 	authKeysConsoleURL  = authPrefix + "keys_console_url"
 
+	// reads of the data planes through the apiserver
+	dataplaneDebugAgentUsers = "dataplane.debug_agent.users"
+	dataplaneDebugAgentRate  = "dataplane.debug_agent.rate"
+	dataplaneDebugAgentBurst = "dataplane.debug_agent.burst"
+
 	// rbac projection of workspace membership
 	rbacPrefix        = "rbac."
 	rbacSubjectPrefix = rbacPrefix + "subject_prefix"
