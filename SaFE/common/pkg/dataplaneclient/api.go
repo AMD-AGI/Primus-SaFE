@@ -71,7 +71,7 @@ func (c *Client) GetTrainingMetrics(ctx context.Context, key string) (*TrainingM
 }
 
 // ListTrainingPoints returns one page of the training points of the workload key names, by
-// iteration.
+// iteration, the newest first with opts.Order OrderDesc.
 func (c *Client) ListTrainingPoints(ctx context.Context, key string, opts TrainingPointsOptions) (*TrainingPoints, error) {
 	if err := validKey(key); err != nil {
 		return nil, err
@@ -81,6 +81,7 @@ func (c *Client) ListTrainingPoints(ctx context.Context, key string, opts Traini
 	if opts.Limit > 0 {
 		q.Set("limit", strconv.Itoa(opts.Limit))
 	}
+	set(q, "order", opts.Order)
 	set(q, "continue", opts.Continue)
 	out := &TrainingPoints{}
 	if err := c.call(ctx, http.MethodGet, "/workloads/"+key+"/training/points", q, nil, out); err != nil {

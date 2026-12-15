@@ -19,8 +19,9 @@ const trainingPath = "/dataplane/v1/workloads/train-x7k2p/training/"
 func TestTrainingPointsPagesOnFromTheToken(t *testing.T) {
 	pg, mock := mockPostgres(t)
 	expectResolve(mock, "train-x7k2p")
-	mock.ExpectQuery(`WHERE workload_id = \$1 AND \(iteration, id\) > \(\$2, \$3\) ORDER BY iteration, id LIMIT \$4$`).
-		WithArgs(sampleObject.uid, 2, 42, MaxTrainingPoints+1).WillReturnRows(sqlmock.NewRows(trainingPointColumns).
+	expectTrainingRoot(mock)
+	mock.ExpectQuery(`WHERE workload_id = ANY\(\$1\) AND \(iteration, id\) > \(\$2, \$3\) ORDER BY iteration, id LIMIT \$4$`).
+		WithArgs(sampleTrainingUIDs, 2, 42, MaxTrainingPoints+1).WillReturnRows(sqlmock.NewRows(trainingPointColumns).
 		AddRow(43, "wandb", 1, 3, "", at("2026-12-09T06:06:12Z"), []byte(`{"loss":2.3,"run_id":"r1"}`)))
 	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
 	rec := send(t, a, http.MethodGet, trainingPath+"points?limit=100000&continue="+trainingCursor{Iteration: 2, ID: 42}.encode(), "", "")
@@ -43,9 +44,43 @@ func TestTrainingPointsPagesOnFromTheToken(t *testing.T) {
 	}
 }
 
-func TestTrainingPointsRefusesABadLimitOrToken(t *testing.T) {
+// order=desc pages from the newest iteration back, and its token pages on that way.
+func TestTrainingPointsNewestFirst(t *testing.T) {
+	pg, mock := mockPostgres(t)
+	expectResolve(mock, "train-x7k2p")
+	expectTrainingRoot(mock)
+	mock.ExpectQuery(`WHERE workload_id = ANY\(\$1\) AND lower\(data_source\) = lower\(\$2\) ORDER BY iteration DESC, id DESC LIMIT \$3$`).
+		WithArgs(sampleTrainingUIDs, "Log", 2).WillReturnRows(sqlmock.NewRows(trainingPointColumns).
+		AddRow(43, "log", 0, 3, "", at("2026-12-09T06:06:12Z"), []byte(`{"loss":2.3}`)).
+		AddRow(42, "log", 0, 2, "", at("2026-12-09T06:05:36Z"), []byte(`{"loss":2.4}`)))
+	expectResolve(mock, "train-x7k2p")
+	expectTrainingRoot(mock)
+	mock.ExpectQuery(`AND \(iteration, id\) < \(\$2, \$3\) ORDER BY iteration DESC, id DESC LIMIT \$4$`).
+		WithArgs(sampleTrainingUIDs, 3, 43, 2).WillReturnRows(sqlmock.NewRows(trainingPointColumns))
+	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
+
+	rec := send(t, a, http.MethodGet, trainingPath+"points?order=desc&limit=1&source=Log", "", "")
+	var resp TrainingPoints
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(resp.Items) != 1 || resp.Items[0].Iteration != 3 || resp.Continue == "" {
+		t.Fatalf("items = %+v, continue = %q", resp.Items, resp.Continue)
+	}
+	rec = send(t, a, http.MethodGet, trainingPath+"points?order=desc&limit=1&continue="+resp.Continue, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestTrainingPointsRefusesABadLimitOrderOrToken(t *testing.T) {
 	a := newTestAPI(t, testConfig(), Stores{})
-	for _, q := range []string{"limit=0", "limit=x", "continue=!!!", "continue=" + trainingCursor{Iteration: 1}.encode()} {
+	desc := trainingCursor{Iteration: 3, ID: 43, Desc: true}.encode()
+	for _, q := range []string{"limit=0", "limit=x", "continue=!!!", "continue=" + trainingCursor{Iteration: 1}.encode(),
+		"order=up", "continue=" + desc, "order=desc&continue=" + trainingCursor{Iteration: 3, ID: 43}.encode()} {
 		rec := send(t, a, http.MethodGet, trainingPath+"points?"+q, "", "")
 		wantError(t, rec, http.StatusBadRequest, CodeInvalidArgument, "")
 	}
@@ -63,7 +98,8 @@ func TestTrainingRoutesOfAnUnknownWorkload(t *testing.T) {
 func TestTrainingMetricsOfAWorkloadWithoutPoints(t *testing.T) {
 	pg, mock := mockPostgres(t)
 	expectResolve(mock, "train-x7k2p")
-	mock.ExpectQuery(`^SELECT data_source, COUNT\(\*\)`).WithArgs(sampleObject.uid).
+	expectTrainingRoot(mock)
+	mock.ExpectQuery(`^SELECT data_source, COUNT\(\*\)`).WithArgs(sampleTrainingUIDs).
 		WillReturnRows(sqlmock.NewRows([]string{"data_source", "count", "min", "max", "first", "last"}))
 	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
 	rec := send(t, a, http.MethodGet, trainingPath+"metrics", "", "")
@@ -79,7 +115,8 @@ func TestTrainingMetricsOfAWorkloadWithoutPoints(t *testing.T) {
 func TestTrainingMetricsCutsTheNames(t *testing.T) {
 	pg, mock := mockPostgres(t)
 	expectResolve(mock, "train-x7k2p")
-	mock.ExpectQuery(`^SELECT data_source, COUNT\(\*\)`).WithArgs(sampleObject.uid).WillReturnRows(
+	expectTrainingRoot(mock)
+	mock.ExpectQuery(`^SELECT data_source, COUNT\(\*\)`).WithArgs(sampleTrainingUIDs).WillReturnRows(
 		sqlmock.NewRows([]string{"data_source", "count", "min", "max", "first", "last"}).
 			AddRow("log", 1, 1, 1, at("2026-12-09T06:05:00Z"), at("2026-12-09T06:05:00Z")))
 	names := sqlmock.NewRows([]string{"data_source", "key"})
@@ -99,38 +136,63 @@ func TestTrainingMetricsCutsTheNames(t *testing.T) {
 }
 
 func TestTrainingRoutesWhenPostgresFails(t *testing.T) {
+	sources := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"data_source", "count", "min", "max", "first", "last"}).
+			AddRow("log", 1, 1, 1, at("2026-12-09T06:05:00Z"), at("2026-12-09T06:05:00Z"))
+	}
 	for _, tc := range []struct {
 		route  string
+		root   bool
 		expect func(sqlmock.Sqlmock)
 	}{
-		{"metrics", func(m sqlmock.Sqlmock) { m.ExpectQuery(`^SELECT data_source`).WillReturnError(errors.New("down")) }},
-		{"metrics", func(m sqlmock.Sqlmock) {
-			m.ExpectQuery(`^SELECT data_source`).WillReturnRows(sqlmock.NewRows([]string{"data_source", "count", "min", "max", "first", "last"}).
-				AddRow("log", 1, 1, 1, at("2026-12-09T06:05:00Z"), at("2026-12-09T06:05:00Z")))
+		{"metrics", false, func(m sqlmock.Sqlmock) { m.ExpectQuery(`root_uid`).WillReturnError(errors.New("down")) }},
+		{"points", false, func(m sqlmock.Sqlmock) { m.ExpectQuery(`root_uid`).WillReturnError(errors.New("down")) }},
+		{"metrics", true, func(m sqlmock.Sqlmock) { m.ExpectQuery(`^SELECT data_source`).WillReturnError(errors.New("down")) }},
+		{"metrics", true, func(m sqlmock.Sqlmock) {
+			m.ExpectQuery(`^SELECT data_source`).WillReturnRows(sources())
 			m.ExpectQuery(`^SELECT DISTINCT`).WillReturnError(errors.New("down"))
 		}},
-		{"metrics", func(m sqlmock.Sqlmock) {
+		{"metrics", true, func(m sqlmock.Sqlmock) {
 			m.ExpectQuery(`^SELECT data_source`).WillReturnRows(sqlmock.NewRows([]string{"data_source"}).AddRow("log"))
 		}},
-		{"metrics", func(m sqlmock.Sqlmock) {
-			m.ExpectQuery(`^SELECT data_source`).WillReturnRows(sqlmock.NewRows([]string{"data_source", "count", "min", "max", "first", "last"}).
-				AddRow("log", 1, 1, 1, at("2026-12-09T06:05:00Z"), at("2026-12-09T06:05:00Z")))
+		{"metrics", true, func(m sqlmock.Sqlmock) {
+			m.ExpectQuery(`^SELECT data_source`).WillReturnRows(sources())
 			m.ExpectQuery(`^SELECT DISTINCT`).WillReturnRows(sqlmock.NewRows([]string{"data_source"}).AddRow("log"))
 		}},
-		{"points", func(m sqlmock.Sqlmock) {
+		{"points", true, func(m sqlmock.Sqlmock) {
 			m.ExpectQuery(`FROM training_performance`).WillReturnError(errors.New("down"))
 		}},
-		{"points", func(m sqlmock.Sqlmock) {
+		{"points", true, func(m sqlmock.Sqlmock) {
 			m.ExpectQuery(`FROM training_performance`).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 		}},
 	} {
 		pg, mock := mockPostgres(t)
 		expectResolve(mock, "train-x7k2p")
+		if tc.root {
+			expectTrainingRoot(mock)
+		}
 		tc.expect(mock)
 		a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
 		if rec := send(t, a, http.MethodGet, trainingPath+tc.route, "", ""); rec.Code < 500 {
 			t.Errorf("%s: status = %d, want a 5xx", tc.route, rec.Code)
 		}
+	}
+}
+
+// A workload without a row of its own (it was resolved by its SaFE id only) reads under its uid
+// and SaFE uid.
+func TestTrainingUIDsWithoutARow(t *testing.T) {
+	pg, mock := mockPostgres(t)
+	expectResolve(mock, "train-x7k2p")
+	mock.ExpectQuery(`root_uid`).WithArgs(sampleObject.uid).WillReturnRows(sqlmock.NewRows([]string{"root"}))
+	mock.ExpectQuery(`^SELECT data_source, COUNT\(\*\)`).WithArgs(sampleTrainingUIDs).
+		WillReturnRows(sqlmock.NewRows([]string{"data_source", "count", "min", "max", "first", "last"}))
+	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
+	if rec := send(t, a, http.MethodGet, trainingPath+"metrics", "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
 	}
 }
 

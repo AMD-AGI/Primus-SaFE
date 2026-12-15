@@ -152,7 +152,7 @@ func (h *Handler) getPosttrainRunMetrics(c *gin.Context) (interface{}, error) {
 		}, nil
 	}
 
-	points, availableMetrics, selectedSource, err := fetchLensTrainingPerformanceData(c.Request.Context(), run.Cluster, lensWorkloadUID, start, end, query.Metrics, query.DataSource)
+	data, err := fetchLensTrainingPerformanceData(c.Request.Context(), run.Cluster, lensWorkloadUID, start, end, query.Metrics, query.DataSource)
 	if err != nil {
 		klog.V(4).Infof("failed to query Lens training performance for run %s: %v", run.RunID, err)
 		return &PosttrainMetricsResponse{
@@ -161,17 +161,18 @@ func (h *Handler) getPosttrainRunMetrics(c *gin.Context) (interface{}, error) {
 			Data:        []PosttrainMetricPoint{},
 		}, nil
 	}
-	filteredPoints := filterLensTrainingPerformancePoints(points, query.Metrics)
-	loss := latestLossSummaryFromPoints(points, availableMetrics)
+	filteredPoints := filterLensTrainingPerformancePoints(data.points, query.Metrics)
+	loss := data.latestLoss(c.Request.Context(), lensWorkloadUID)
 	source := lossDataSource(loss)
 	if source == "" {
-		source = selectedSource
+		source = data.source
 	}
 	return &PosttrainMetricsResponse{
 		RunID:            run.RunID,
 		WorkloadUID:      lensWorkloadUID,
-		AvailableMetrics: availableMetrics,
+		AvailableMetrics: data.metrics,
 		Data:             filteredPoints,
+		Truncated:        data.truncated,
 		LatestLoss:       lossValue(loss),
 		Source:           source,
 		Series:           buildPosttrainMetricSeries(filteredPoints, lossMetricName(loss)),

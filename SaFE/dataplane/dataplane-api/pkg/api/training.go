@@ -11,9 +11,13 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // Page sizes of GET /workloads/{uid}/training/points.
@@ -68,16 +72,41 @@ type TrainingPoint struct {
 
 const trainingSourcesQuery = `SELECT data_source, COUNT(*), MIN(iteration), MAX(iteration), MIN(created_at), MAX(created_at)
 FROM training_performance
-WHERE workload_id = $1
+WHERE workload_id = ANY($1)
 GROUP BY data_source
 ORDER BY data_source`
 
 const trainingMetricNamesQuery = `SELECT DISTINCT tp.data_source, e.key
 FROM training_performance tp,
      jsonb_each(CASE WHEN jsonb_typeof(tp.performance) = 'object' THEN tp.performance ELSE '{}'::jsonb END) AS e
-WHERE tp.workload_id = $1 AND jsonb_typeof(e.value) = 'number'
+WHERE tp.workload_id = ANY($1) AND jsonb_typeof(e.value) = 'number'
 ORDER BY 1, 2
 LIMIT $2`
+
+// workloadRootQuery is the root of a workload row: the workload it was dispatched for, itself for a
+// root.
+const workloadRootQuery = `SELECT COALESCE(NULLIF(root_uid, ''), uid) FROM workload WHERE uid = $1`
+
+// trainingUIDs are the workload ids a workload's training points are stored under: its own uid,
+// its SaFE uid, which telemetry-gateway puts on the log lines it forwards to the collector, and its
+// root, under which the collector's inference scraper stores; each once.
+func trainingUIDs(ctx context.Context, db *sql.DB, wl *Workload) ([]string, error) {
+	uids := []string{wl.UID}
+	add := func(uid string) {
+		if uid != "" && !slices.Contains(uids, uid) {
+			uids = append(uids, uid)
+		}
+	}
+	add(wl.SafeUID)
+	var root string
+	switch err := db.QueryRowContext(ctx, workloadRootQuery, wl.UID).Scan(&root); {
+	case err == nil:
+		add(root)
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, err
+	}
+	return uids, nil
+}
 
 func (a *API) handleTrainingMetrics(w http.ResponseWriter, r *http.Request) {
 	wl, err := a.resolveWorkload(r.Context(), r.PathValue("uid"))
@@ -89,7 +118,11 @@ func (a *API) handleTrainingMetrics(w http.ResponseWriter, r *http.Request) {
 	err = a.stores.Postgres.Do(r.Context(), func(ctx context.Context, db *sql.DB) error {
 		resp.Sources = resp.Sources[:0]
 		resp.Truncated = false
-		rows, err := db.QueryContext(ctx, trainingSourcesQuery, wl.UID)
+		uids, err := trainingUIDs(ctx, db, wl)
+		if err != nil {
+			return err
+		}
+		rows, err := db.QueryContext(ctx, trainingSourcesQuery, pq.Array(uids))
 		if err != nil {
 			return err
 		}
@@ -112,7 +145,7 @@ func (a *API) handleTrainingMetrics(w http.ResponseWriter, r *http.Request) {
 		if len(resp.Sources) == 0 {
 			return nil
 		}
-		names, err := db.QueryContext(ctx, trainingMetricNamesQuery, wl.UID, MaxTrainingMetricNames+1)
+		names, err := db.QueryContext(ctx, trainingMetricNamesQuery, pq.Array(uids), MaxTrainingMetricNames+1)
 		if err != nil {
 			return err
 		}
@@ -140,10 +173,11 @@ func (a *API) handleTrainingMetrics(w http.ResponseWriter, r *http.Request) {
 	a.writeJSON(w, http.StatusOK, resp)
 }
 
-// trainingCursor is the position after the last point of a page.
+// trainingCursor is the position after the last point of a page, and the order it was read in.
 type trainingCursor struct {
 	Iteration int   `json:"i"`
 	ID        int64 `json:"id"`
+	Desc      bool  `json:"d,omitempty"`
 }
 
 func (c trainingCursor) encode() string {
@@ -177,9 +211,22 @@ func (a *API) handleTrainingPoints(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(n, MaxTrainingPoints)
 	}
+	desc := false
+	switch order := q.Get("order"); order {
+	case "", "asc":
+	case "desc":
+		desc = true
+	default:
+		a.writeError(w, r, invalidArgument("order %q is not asc or desc", order))
+		return
+	}
 	cur, err := parseTrainingCursor(q.Get("continue"))
 	if err != nil {
 		a.writeError(w, r, err)
+		return
+	}
+	if cur != nil && cur.Desc != desc {
+		a.writeError(w, r, invalidArgument("continue was returned for the other order"))
 		return
 	}
 	wl, err := a.resolveWorkload(r.Context(), r.PathValue("uid"))
@@ -189,22 +236,31 @@ func (a *API) handleTrainingPoints(w http.ResponseWriter, r *http.Request) {
 	}
 	query := `SELECT id, data_source, serial, iteration, COALESCE(node_name, ''), created_at, performance
 FROM training_performance
-WHERE workload_id = $1`
-	args := []any{wl.UID}
+WHERE workload_id = ANY($1)`
+	args := []any{nil}
 	if source := q.Get("source"); source != "" {
 		args = append(args, source)
-		query += " AND data_source = $" + strconv.Itoa(len(args))
+		query += " AND lower(data_source) = lower($" + strconv.Itoa(len(args)) + ")"
+	}
+	cmp, dir := ">", ""
+	if desc {
+		cmp, dir = "<", " DESC"
 	}
 	if cur != nil {
 		args = append(args, cur.Iteration, cur.ID)
-		query += " AND (iteration, id) > ($" + strconv.Itoa(len(args)-1) + ", $" + strconv.Itoa(len(args)) + ")"
+		query += " AND (iteration, id) " + cmp + " ($" + strconv.Itoa(len(args)-1) + ", $" + strconv.Itoa(len(args)) + ")"
 	}
 	args = append(args, limit+1)
-	query += " ORDER BY iteration, id LIMIT $" + strconv.Itoa(len(args))
+	query += " ORDER BY iteration" + dir + ", id" + dir + " LIMIT $" + strconv.Itoa(len(args))
 
 	resp := &TrainingPoints{WorkloadUID: wl.UID, Items: []TrainingPoint{}}
 	err = a.stores.Postgres.Do(r.Context(), func(ctx context.Context, db *sql.DB) error {
 		resp.Items, resp.Continue = resp.Items[:0], ""
+		uids, err := trainingUIDs(ctx, db, wl)
+		if err != nil {
+			return err
+		}
+		args[0] = pq.Array(uids)
 		rows, err := db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
@@ -227,7 +283,7 @@ WHERE workload_id = $1`
 			}
 			p.RecordedAt, p.Metrics = formatTime(recordedAt), numericMetrics(performance)
 			resp.Items = append(resp.Items, p)
-			last = trainingCursor{Iteration: p.Iteration, ID: id}
+			last = trainingCursor{Iteration: p.Iteration, ID: id, Desc: desc}
 		}
 		return rows.Err()
 	})

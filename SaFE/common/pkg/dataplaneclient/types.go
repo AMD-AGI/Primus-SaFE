@@ -226,12 +226,17 @@ type TrainingPoint struct {
 // MaxTrainingPoints is the largest page of training points dataplane-api returns.
 const MaxTrainingPoints = 5000
 
-// TrainingPointsOptions select a page of training points: of one source when Source is set.
+// TrainingPointsOptions select a page of training points: of one source when Source is set (any
+// case), by iteration, the newest first with Order OrderDesc.
 type TrainingPointsOptions struct {
 	Source   string
 	Limit    int
+	Order    string
 	Continue string
 }
+
+// OrderDesc pages training points from the newest iteration back.
+const OrderDesc = "desc"
 
 // EventObject is the object an event is about.
 type EventObject struct {

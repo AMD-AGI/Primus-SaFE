@@ -50,21 +50,30 @@ func withTrainingClusters(t *testing.T, robust map[string]string, planes map[str
 	})
 }
 
-// dataplaneTrainingServer answers the training routes of workload w1: two sources, and the log
-// points over pages of two.
+// dataplaneTrainingServer answers SaFE workload w1, the object of uid u1, and the training routes of
+// u1: two sources, the log points over pages of two, and the newest first for order=desc.
 func dataplaneTrainingServer(t *testing.T) (*httptest.Server, *[]string) {
 	t.Helper()
 	var queries []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case dataplaneTrainingPrefix + "w1/training/metrics":
+		case dataplaneTrainingPrefix + "w1":
+			fmt.Fprint(w, `{"id":"w1","safe_uid":"s1","uid":"u1","name":"w1","stop":null,"server_time":"2026-12-09T07:00:00Z"}`)
+		case dataplaneTrainingPrefix + "u1/training/metrics":
 			fmt.Fprint(w, `{"workload_uid":"u1","sources":[`+
 				`{"source":"log","points":3,"first_iteration":1,"last_iteration":3,"first_recorded_at":"2026-12-09T06:00:00Z","last_recorded_at":"2026-12-09T06:02:00Z","metrics":["lm_loss","tflops"]},`+
 				`{"source":"tensorflow","points":1,"first_iteration":1,"last_iteration":1,"first_recorded_at":"2026-12-09T06:00:00Z","last_recorded_at":"2026-12-09T06:00:00Z","metrics":["learning/loss","tflops"]}],`+
 				`"server_time":"2026-12-09T07:00:00Z"}`)
-		case dataplaneTrainingPrefix + "w1/training/points":
+		case dataplaneTrainingPrefix + "u1/training/points":
 			queries = append(queries, r.URL.RawQuery)
+			if r.URL.Query().Get("order") == "desc" {
+				fmt.Fprint(w, `{"workload_uid":"u1","items":[`+
+					`{"source":"log","serial":0,"iteration":3,"recorded_at":"2026-12-09T06:02:00Z","metrics":{"lm_loss":2.3}},`+
+					`{"source":"log","serial":0,"iteration":2,"recorded_at":"2026-12-09T06:01:00Z","metrics":{"lm_loss":2.4}}],`+
+					`"continue":"older","server_time":"2026-12-09T07:00:00Z"}`)
+				return
+			}
 			if r.URL.Query().Get("continue") == "" {
 				fmt.Fprint(w, `{"workload_uid":"u1","items":[`+
 					`{"source":"log","serial":0,"iteration":1,"recorded_at":"2026-12-09T06:00:00Z","metrics":{"lm_loss":2.5,"tflops":300}},`+
@@ -112,49 +121,75 @@ func TestPosttrainChartFromDataplaneAPI(t *testing.T) {
 
 	key, err := resolveLensWorkloadUID(ctx, "w1", "team-a", "c1", "sft")
 	require.NoError(t, err)
-	assert.Equal(t, "w1", key, "dataplane-api resolves the SaFE workload id itself")
+	assert.Equal(t, "u1", key, "the uid of the object dataplane-api resolves the SaFE workload id to")
 
-	points, metrics, source, err := fetchLensTrainingPerformanceData(ctx, "c1", key, "1", "2", "", "")
+	data, err := fetchLensTrainingPerformanceData(ctx, "c1", key, "1", "2", "", "")
 	require.NoError(t, err)
-	assert.Equal(t, "log", source, "the source of the loss metric")
-	assert.Equal(t, []string{"lm_loss", "tflops"}, metrics)
-	assert.Len(t, points, 4)
-	assert.Equal(t, int32(1), points[0].Iteration)
-	assert.Equal(t, time.Date(2026, 12, 9, 6, 2, 0, 0, time.UTC).UnixMilli(), points[3].Timestamp)
+	assert.Equal(t, "log", data.source, "the source of the loss metric")
+	assert.Equal(t, []string{"lm_loss", "tflops"}, data.metrics)
+	assert.False(t, data.truncated)
+	assert.Len(t, data.points, 4)
+	assert.Equal(t, int32(1), data.points[0].Iteration)
+	assert.Equal(t, time.Date(2026, 12, 9, 6, 2, 0, 0, time.UTC).UnixMilli(), data.points[3].Timestamp)
 	require.Len(t, *queries, 2)
 	assert.Contains(t, (*queries)[0], "source=log")
 	assert.Contains(t, (*queries)[1], "continue=next")
+	assert.Equal(t, 2.3, data.latestLoss(ctx, key).Value)
 
-	points, _, _, err = fetchLensTrainingPerformanceData(ctx, "c1", key, "1", "2", "tflops", "")
+	data, err = fetchLensTrainingPerformanceData(ctx, "c1", key, "1", "2", "tflops", "")
 	require.NoError(t, err)
-	assert.Len(t, points, 1)
+	assert.Len(t, data.points, 1)
 
-	summary, _, err := fetchLatestLossSummary(ctx, "c1", key, "1", "2")
+	// The run summary reads one page of the newest points, not the run.
+	*queries = nil
+	summary, metrics, err := fetchLatestLossSummary(ctx, "c1", key, "1", "2")
 	require.NoError(t, err)
 	require.NotNil(t, summary)
 	assert.Equal(t, 2.3, summary.Value)
 	assert.Equal(t, "lm_loss", summary.MetricName)
+	assert.Equal(t, []string{"lm_loss", "tflops"}, metrics)
+	require.Len(t, *queries, 1)
+	assert.Contains(t, (*queries)[0], "order=desc")
+	assert.Contains(t, (*queries)[0], "limit=200")
+	_, _, err = fetchLatestLossSummary(ctx, "c1", key, "", "")
+	assert.ErrorContains(t, err, "start and end")
+	_, _, err = fetchLatestLossSummary(ctx, "c9", key, "1", "2")
+	assert.Error(t, err)
 }
 
 func TestPosttrainChartFromAnUnknownWorkload(t *testing.T) {
 	plane, _ := dataplaneTrainingServer(t)
 	withTrainingClusters(t, nil, map[string]*httptest.Server{"c1": plane})
-	_, _, _, err := fetchLensTrainingPerformanceData(context.Background(), "c1", "w9", "1", "2", "", "")
+	_, err := fetchLensTrainingPerformanceData(context.Background(), "c1", "w9", "1", "2", "", "")
 	assert.True(t, dataplaneclient.IsNotFound(err), "%v", err)
-	_, _, _, err = fetchLensTrainingPerformanceData(context.Background(), "c9", "w9", "1", "2", "", "")
+	_, err = fetchLensTrainingPerformanceData(context.Background(), "c9", "w9", "1", "2", "", "")
 	assert.Error(t, err)
+	_, err = fetchLensTrainingPerformanceData(context.Background(), "c1", "w9", "", "", "", "")
+	assert.ErrorContains(t, err, "start and end")
 	_, err = resolveLensWorkloadUID(context.Background(), " ", "", "c1", "")
 	assert.ErrorContains(t, err, "workload id is empty")
 	_, err = resolveLensWorkloadUID(context.Background(), "w1", "", "c9", "")
 	assert.Error(t, err)
+	_, err = resolveLensWorkloadUID(context.Background(), "w9", "", "c1", "")
+	assert.True(t, dataplaneclient.IsNotFound(err), "an unknown SaFE workload: %v", err)
 }
 
-// fakeTrainingClient serves a training reader from memory.
+// fakeTrainingClient serves a training reader from memory: pages of opts.Limit points, the loss
+// falling with the iteration, newest first for OrderDesc.
 type fakeTrainingClient struct {
 	metrics *dataplaneclient.TrainingMetrics
 	pages   int
+	uid     string
 	err     error
 	calls   int
+	opts    []dataplaneclient.TrainingPointsOptions
+}
+
+func (f *fakeTrainingClient) GetWorkload(_ context.Context, key string) (*dataplaneclient.WorkloadResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &dataplaneclient.WorkloadResponse{Workload: dataplaneclient.Workload{ID: key, UID: f.uid}}, nil
 }
 
 func (f *fakeTrainingClient) GetTrainingMetrics(context.Context, string) (*dataplaneclient.TrainingMetrics, error) {
@@ -163,12 +198,18 @@ func (f *fakeTrainingClient) GetTrainingMetrics(context.Context, string) (*datap
 
 func (f *fakeTrainingClient) ListTrainingPoints(_ context.Context, _ string, opts dataplaneclient.TrainingPointsOptions) (*dataplaneclient.TrainingPoints, error) {
 	f.calls++
+	f.opts = append(f.opts, opts)
 	if f.err != nil {
 		return nil, f.err
 	}
 	page := &dataplaneclient.TrainingPoints{Continue: "more"}
 	for i := 0; i < opts.Limit; i++ {
-		page.Items = append(page.Items, dataplaneclient.TrainingPoint{Source: "log", Iteration: i, Metrics: map[string]float64{"loss": 1}})
+		it := (f.calls-1)*opts.Limit + i
+		if opts.Order == dataplaneclient.OrderDesc {
+			it = 30000 - i
+		}
+		page.Items = append(page.Items, dataplaneclient.TrainingPoint{Source: "log", Iteration: it,
+			Metrics: map[string]float64{"loss": float64(30000 - it)}})
 	}
 	if f.calls >= f.pages {
 		page.Continue = ""
@@ -193,16 +234,45 @@ func TestDataplaneTrainingReaderMergesSourcesAndStopsAtTheCap(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []lensAvailableMetricRow{{Name: "loss", DataSource: []string{"wandb"}, Count: 2}}, rows)
 
-	points, err := r.points(context.Background(), "w1", "", "", "")
+	points, truncated, err := r.points(context.Background(), "w1", "", "", "")
 	require.NoError(t, err)
 	assert.Len(t, points, maxDataplaneTrainingPoints)
+	assert.True(t, truncated, "a run of more points than the cap is reported cut")
 	assert.Equal(t, maxDataplaneTrainingPoints/dataplaneclient.MaxTrainingPoints, f.calls)
+
+	// The latest loss of a cut chart is the run's newest, read in one page of the newest points.
+	data := &lensTrainingData{points: points, metrics: []string{"loss"}, source: "log", truncated: true, reader: r}
+	f.calls, f.opts = 0, nil
+	loss := data.latestLoss(context.Background(), "w1")
+	require.NotNil(t, loss)
+	assert.Equal(t, 0.0, loss.Value, "the loss of iteration 30000, not of the last one read")
+	require.Len(t, f.opts, 1)
+	assert.Equal(t, dataplaneclient.TrainingPointsOptions{Source: "log", Limit: latestDataplaneTrainingPoints, Order: dataplaneclient.OrderDesc}, f.opts[0])
+
+	whole := dataplaneTrainingReader{dp: &fakeTrainingClient{pages: 1}}
+	_, truncated, err = whole.points(context.Background(), "w1", "", "", "")
+	require.NoError(t, err)
+	assert.False(t, truncated)
 
 	failing := dataplaneTrainingReader{dp: &fakeTrainingClient{err: errors.New("down")}}
 	_, err = failing.availableMetrics(context.Background(), "w1", "")
 	assert.ErrorContains(t, err, "down")
-	_, err = failing.points(context.Background(), "w1", "", "", "")
+	_, _, err = failing.points(context.Background(), "w1", "", "", "")
 	assert.ErrorContains(t, err, "down")
+	_, err = failing.latest(context.Background(), "w1", "")
+	assert.ErrorContains(t, err, "down")
+	assert.Nil(t, (&lensTrainingData{truncated: true, reader: failing}).latestLoss(context.Background(), "w1"))
+	_, err = failing.workloadKey(context.Background(), "w1", "", "")
+	assert.ErrorContains(t, err, "down")
+}
+
+// The dataplane reader's key for a SaFE workload is the uid dataplane-api resolves it to.
+func TestDataplaneTrainingReaderKeysByTheResolvedUID(t *testing.T) {
+	key, err := dataplaneTrainingReader{dp: &fakeTrainingClient{uid: "u1"}}.workloadKey(context.Background(), "w1", "", "")
+	require.NoError(t, err)
+	assert.Equal(t, "u1", key)
+	_, err = dataplaneTrainingReader{dp: &fakeTrainingClient{}}.workloadKey(context.Background(), "w1", "", "")
+	assert.ErrorContains(t, err, "no uid")
 }
 
 func TestPosttrainChartFromRobustAPI(t *testing.T) {
@@ -228,10 +298,17 @@ func TestPosttrainChartFromRobustAPI(t *testing.T) {
 	_, err = resolveLensWorkloadUID(ctx, "other", "team-a", "c1", "rl")
 	assert.ErrorContains(t, err, "robust workload uid not found")
 
-	points, metrics, source, err := fetchLensTrainingPerformanceData(ctx, "c1", key, "1", "2", "", "log")
+	data, err := fetchLensTrainingPerformanceData(ctx, "c1", key, "1", "2", "", "log")
 	require.NoError(t, err)
-	assert.Equal(t, "log", source)
-	assert.Equal(t, []string{"loss"}, metrics)
-	require.Len(t, points, 1)
-	assert.Equal(t, 2.5, points[0].Value)
+	assert.Equal(t, "log", data.source)
+	assert.Equal(t, []string{"loss"}, data.metrics)
+	assert.False(t, data.truncated)
+	require.Len(t, data.points, 1)
+	assert.Equal(t, 2.5, data.points[0].Value)
+
+	// robust-api has no order: the summary is from its first page, as before.
+	summary, _, err := fetchLatestLossSummary(ctx, "c1", key, "1", "2")
+	require.NoError(t, err)
+	require.NotNil(t, summary)
+	assert.Equal(t, 2.5, summary.Value)
 }
