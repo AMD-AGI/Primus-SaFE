@@ -277,6 +277,31 @@ curl -L -o workload-log.tar.gz \
 - The operation is synchronous and may take several minutes depending on log size
 - Use `-L` flag with curl to automatically follow the redirect
 
+### 6. Get CICD ARC Controller Log
+
+Query the logs of the Actions Runner Controller about a CICD workload (based on OpenSearch).
+
+**Endpoint**: `POST /api/v1/workloads/{WorkloadId}/arclogs`
+
+**Authentication Required**: Yes
+
+**Path Parameters**:
+- `WorkloadId`: ID of a CICD workload, an `AutoscalingRunnerSet` or one of its runners
+
+**Request Parameters**:
+
+| Parameter | Type | Required | Description                                                                |
+|-----------|------|----------|----------------------------------------------------------------------------|
+| since | string | No | Start time (RFC3339 with milliseconds)                                     |
+| until | string | No | End time (RFC3339 with milliseconds); default now                          |
+| offset | int | No | Pagination offset, default 0; must be >= 0 and < max docs(10000)           |
+| limit | int | No | Page size, default 100; constrained by max docs-per-query                  |
+| order | string | No | Time sort order: asc/desc; default asc                                     |
+
+**Response**: An array of log search results, each in the format of "Get Workload Logs". An `AutoscalingRunnerSet` returns one result; a runner returns two, matched by its runner ID and by its scale set ID. A workload that is not a CICD workload is refused with 400.
+
+---
+
 ## Query Description
 
 ### Keyword Search
