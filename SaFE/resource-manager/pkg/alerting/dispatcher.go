@@ -4,10 +4,11 @@
  */
 
 // Package alerting sends the alerts of the data planes. It watches the Alert objects dataplane-api writes on each
-// data-plane cluster, holds back the silenced and the inhibited ones, and submits one notification per alert,
-// state and destination to SaFE's notification framework, which sends it and records the outcome. A notification
-// is identified by the alert's firing, its state and its destination, and the framework stores each once, so an
-// alert seen again, after a restart, a new leader or a cluster reconnecting, is not sent again.
+// data-plane cluster, holds back the silenced and the inhibited ones, gathers for a while the alerts of one rule
+// going to one destination in one state, and submits one notification per group to SaFE's notification framework,
+// which sends it and records the outcome. Every alert in a group gets a delivery of its own, identified by the
+// alert's firing, its state and its destination, and the framework stores each once, so an alert seen again, after
+// a restart, a new leader or a cluster reconnecting, is not sent again.
 package alerting
 
 import (
@@ -46,17 +47,23 @@ type Config struct {
 	WorkloadRecipients bool
 	// Retention is how long the delivery records are kept.
 	Retention time.Duration
+	// GroupWait is how long the alerts of one group, in one state and to one destination, are gathered into one
+	// notification; 0 sends every alert on its own.
+	GroupWait time.Duration
 }
 
-// DefaultConfig lists the clusters every 30 seconds, goes over the alerts every minute and keeps the delivery
-// records 90 days. A workload's owner and workspace managers are not mailed unless enabled.
+// DefaultConfig lists the clusters every 30 seconds, goes over the alerts every minute, gathers each group's alerts
+// for 30 seconds and keeps the delivery records 90 days. A workload's owner and workspace managers are not mailed
+// unless enabled.
 func DefaultConfig() Config {
-	return Config{SyncInterval: 30 * time.Second, Resync: time.Minute, Workers: 2, Inhibit: true, Retention: 90 * 24 * time.Hour}
+	return Config{SyncInterval: 30 * time.Second, Resync: time.Minute, Workers: 2, Inhibit: true, Retention: 90 * 24 * time.Hour,
+		GroupWait: 30 * time.Second}
 }
 
 // store is the notification table.
 type store interface {
 	SubmitNotification(ctx context.Context, data *dbmodel.Notification) error
+	NotificationExists(ctx context.Context, topic, uid string) (bool, error)
 	ListNotificationsByName(ctx context.Context, topic, name string, limit int) ([]*dbmodel.Notification, error)
 	DeleteNotificationsBefore(ctx context.Context, topic string, before, openBefore time.Time, limit int) (int64, error)
 }
@@ -91,6 +98,11 @@ type Dispatcher struct {
 	submitted   map[alertKey]map[string]struct{}
 	// resolved is, per alert, the firing whose resolved this process has dealt with.
 	resolved map[alertKey]string
+
+	groupMu sync.Mutex
+	// groups are the notifications being gathered, by group key; held are the uids in them.
+	groups map[string]*pendingGroup
+	held   map[string]bool
 }
 
 // NewDispatcher builds a dispatcher; c reads the management cluster's objects.
@@ -106,6 +118,8 @@ func NewDispatcher(c client.Client, db store, clients clusterClients, cfg Config
 		watchers:  map[string]*watcher{},
 		submitted: map[alertKey]map[string]struct{}{},
 		resolved:  map[alertKey]string{},
+		groups:    map[string]*pendingGroup{},
+		held:      map[string]bool{},
 	}
 }
 
@@ -129,6 +143,13 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			}
 		}()
 	}
+	if d.cfg.GroupWait > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d.runFlush(ctx)
+		}()
+	}
 	ticker := time.NewTicker(d.cfg.SyncInterval)
 	defer ticker.Stop()
 	var swept time.Time
@@ -143,6 +164,11 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			d.queue.ShutDown()
 			wg.Wait()
 			d.stopAll()
+			// The gathered notifications are sent rather than dropped; ctx has ended, so they get a moment of
+			// their own.
+			flushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			d.flush(flushCtx, true)
+			cancel()
 			return
 		case <-ticker.C:
 		}
@@ -386,15 +412,31 @@ func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert
 	data := templateData(cluster, alert, rule, now)
 	for _, t := range targets {
 		uid := deliveryUID(alertID, firing, st.State, t.destination)
-		if d.wasSubmitted(key, uid) {
+		if d.wasSubmitted(key, uid) || d.isHeld(uid) {
 			continue
 		}
-		if err := d.submit(ctx, uid, alertID, firing, st.State, t, data, now); err != nil {
+		m := member{key: key, uid: uid, alertID: alertID, firing: firing, state: st.State, data: data}
+		if group := groupKey(cluster, alert, t.destination); d.cfg.GroupWait > 0 && group != "" {
+			// A group's notification is stored under its first alert's uid, so an alert already told, as after a
+			// restart, must stay out of it: it would hide the others' notification.
+			told, err := d.db.NotificationExists(ctx, topicAlert, uid)
+			if err != nil {
+				return err
+			}
+			if told {
+				d.markSubmitted(key, uid)
+				continue
+			}
+			d.hold(group, t, m, now)
+			continue
+		}
+		if err := d.submit(ctx, m, t, data, now, nil); err != nil {
 			return fmt.Errorf("submit the notification to %s: %w", t.destination, err)
 		}
 		d.markSubmitted(key, uid)
 	}
-	if resolved {
+	// A firing still gathering in a group has no record yet: its resolved is looked at again after the flush.
+	if resolved && !d.holdsAlert(key) {
 		d.markResolveDone(key, firing)
 	}
 	return nil

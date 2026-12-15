@@ -282,9 +282,10 @@ func firstOf(values ...string) string {
 	return ""
 }
 
-// submit renders a target's notification and stores it. A template that fails to render falls back to the
-// built-in one of the channel's type, so the alert is still sent.
-func (d *Dispatcher) submit(ctx context.Context, uid, alertID, firing, state string, t target, data alerting.TemplateData, now time.Time) error {
+// submit renders the notification of m's alert to a target from data and stores it; merged are the ids of the alerts
+// it tells of when it tells of more than one. A template that fails to render falls back to the built-in one of the
+// channel's type, so the alert is still sent.
+func (d *Dispatcher) submit(ctx context.Context, m member, t target, data alerting.TemplateData, now time.Time, merged []string) error {
 	format, body := t.format, t.body
 	rendered, err := alerting.Render(format, body, data)
 	if err != nil {
@@ -294,11 +295,11 @@ func (d *Dispatcher) submit(ctx context.Context, uid, alertID, firing, state str
 			return err
 		}
 	}
-	return alerttopic.Submit(ctx, d.db, uid, &alerttopic.Delivery{
+	return alerttopic.Submit(ctx, d.db, m.uid, &alerttopic.Delivery{
 		Kind:        alerttopic.KindAlert,
-		AlertID:     alertID,
-		State:       state,
-		Firing:      firing,
+		AlertID:     m.alertID,
+		State:       m.state,
+		Firing:      m.firing,
 		Destination: t.destination,
 		Channel:     t.channel,
 		ChannelType: t.channelType,
@@ -307,5 +308,6 @@ func (d *Dispatcher) submit(ctx context.Context, uid, alertID, firing, state str
 		Format:      format,
 		Title:       data.Title,
 		Body:        rendered,
+		Alerts:      merged,
 	}, now)
 }

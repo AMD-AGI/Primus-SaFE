@@ -67,6 +67,13 @@ func (f *fakeStore) SubmitNotification(_ context.Context, n *dbmodel.Notificatio
 	return nil
 }
 
+func (f *fakeStore) NotificationExists(_ context.Context, _, uid string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.byUID[uid]
+	return ok, f.exists
+}
+
 // ListNotificationsByName returns the stored notifications with name, newest first.
 func (f *fakeStore) ListNotificationsByName(_ context.Context, _, name string, limit int) ([]*dbmodel.Notification, error) {
 	f.mu.Lock()
@@ -137,6 +144,8 @@ func newDispatcher(t *testing.T, objs ...client.Object) (*Dispatcher, *fakeStore
 	db := newFakeStore()
 	d := NewDispatcher(c, db, nil, DefaultConfig())
 	d.now = func() time.Time { return t0.Add(30 * time.Second) }
+	// Each alert is sent on its own unless a test gathers them.
+	d.cfg.GroupWait = 0
 	return d, db
 }
 

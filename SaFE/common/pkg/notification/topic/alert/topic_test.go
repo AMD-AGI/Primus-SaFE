@@ -136,4 +136,20 @@ func TestSubmit(t *testing.T) {
 	assert.Equal(t, now, n.CreatedAt)
 	assert.Equal(t, "firing", n.Data["state"])
 	assert.NotContains(t, n.Data, "url")
+	assert.True(t, n.SentAt.IsZero(), "for the manager to send")
+	assert.NotContains(t, n.Data, "alerts")
+	assert.NotContains(t, n.Data, "mergedInto")
+}
+
+// The delivery of an alert merged into another's notification is stored as processed, so it is not sent.
+func TestSubmitMerged(t *testing.T) {
+	db := &fakeDB{}
+	now := time.Date(2026, 12, 9, 8, 0, 35, 0, time.UTC)
+	d := &Delivery{Kind: KindAlert, AlertID: "c1.2", State: "firing", Channel: "teams-infra",
+		ChannelType: v1.NotificationChannelTeams, MergedInto: "c1.1"}
+	require.NoError(t, SubmitMerged(context.Background(), db, "uid-2", d, now))
+	require.Len(t, db.got, 1)
+	n := db.got[0]
+	assert.Equal(t, []string{"uid-2", "c1.2", StatusMerged, "c1.1"}, []string{n.UID, n.Name, n.Status, n.Data["mergedInto"].(string)})
+	assert.Equal(t, now, n.SentAt)
 }
