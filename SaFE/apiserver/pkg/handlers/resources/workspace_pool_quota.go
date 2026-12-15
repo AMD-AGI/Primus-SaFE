@@ -7,6 +7,7 @@ package resources
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -33,6 +34,8 @@ var poolReadTimeout = 3 * time.Second
 type poolOccupancy struct {
 	held  int64
 	limit int64
+	// resources is what the pools hold by resource name. It is nil unless every pool reports it.
+	resources corev1.ResourceList
 }
 
 // externalPoolHeld returns the part of the budget of an external workspace that its GPUPools hold. It is false
@@ -57,9 +60,9 @@ func (h *Handler) externalPoolHeld(ctx context.Context, workspace *v1.Workspace)
 	return poolHeldResources(workspace.Status.TotalResources, occupancy), true
 }
 
-// readPoolOccupancy sums status.actualRunning and spec.qos.maxRunning over the GPUPools whose spec.namespace is
-// the namespace. It is false when there is no such pool, when one of them does not count machines or does not
-// report what it holds, or when the pools are not read within poolReadTimeout.
+// readPoolOccupancy sums status.actualRunning, spec.qos.maxRunning and status.heldResources over the GPUPools
+// whose spec.namespace is the namespace. It is false when there is no such pool, when one of them does not count
+// machines or does not report what it holds, or when the pools are not read within poolReadTimeout.
 func readPoolOccupancy(ctx context.Context, dynamicClient dynamic.Interface, namespace string) (poolOccupancy, bool) {
 	if dynamicClient == nil || namespace == "" {
 		return poolOccupancy{}, false
@@ -72,6 +75,7 @@ func readPoolOccupancy(ctx context.Context, dynamicClient dynamic.Interface, nam
 		return poolOccupancy{}, false
 	}
 	var total poolOccupancy
+	byResource := true
 	for i := range list.Items {
 		item := &list.Items[i]
 		if ns, _, _ := unstructured.NestedString(item.Object, "spec", "namespace"); ns != namespace {
@@ -88,12 +92,37 @@ func readPoolOccupancy(ctx context.Context, dynamicClient dynamic.Interface, nam
 		}
 		total.held += held
 		total.limit += limit
+		amounts, reported := poolHeldAmounts(item)
+		byResource = byResource && reported
+		total.resources = quantity.AddResource(total.resources, amounts)
+	}
+	if !byResource {
+		total.resources = nil
 	}
 	return total, total.limit > 0
 }
 
-// poolHeldResources returns the share of the budget that the held machines take, at most the whole budget.
-// CPU is shared out in millicores and every other resource in whole units, rounded down.
+// poolHeldAmounts returns status.heldResources of a GPUPool. It is false when the pool does not report it or
+// reports an amount that is not a non-negative quantity.
+func poolHeldAmounts(pool *unstructured.Unstructured) (corev1.ResourceList, bool) {
+	raw, found, err := unstructured.NestedMap(pool.Object, "status", "heldResources")
+	if err != nil || !found {
+		return nil, false
+	}
+	amounts := make(corev1.ResourceList, len(raw))
+	for name, value := range raw {
+		amount, err := resource.ParseQuantity(fmt.Sprint(value))
+		if err != nil || amount.Sign() < 0 {
+			return nil, false
+		}
+		amounts[corev1.ResourceName(name)] = amount
+	}
+	return amounts, true
+}
+
+// poolHeldResources returns the part of the budget that the pools hold, at most the whole budget. A resource
+// the pools report by name takes that amount. Any other resource takes the share of the held machines: CPU is
+// shared out in millicores and every other resource in whole units, rounded down.
 func poolHeldResources(budget corev1.ResourceList, occupancy poolOccupancy) corev1.ResourceList {
 	if occupancy.limit <= 0 {
 		return nil
@@ -109,6 +138,12 @@ func poolHeldResources(budget corev1.ResourceList, occupancy poolOccupancy) core
 			result[name] = *resource.NewMilliQuantity(share(total.MilliValue()), total.Format)
 		} else {
 			result[name] = *resource.NewQuantity(share(total.Value()), total.Format)
+		}
+		if amount, ok := occupancy.resources[name]; ok {
+			if amount.Cmp(total) > 0 {
+				amount = total
+			}
+			result[name] = amount.DeepCopy()
 		}
 	}
 	return result
