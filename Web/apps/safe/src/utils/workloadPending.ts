@@ -24,3 +24,10 @@ export const canAnalyzePending = (workload?: PendingCandidate): boolean => {
   const kind = workload.groupVersionKind?.kind || workload.kind || ''
   return workload.phase === 'NotReady' && APPLICATION_KINDS.includes(kind)
 }
+
+// Builds the phase query value for the workload list API; NotReady is treated as part of Pending.
+export const buildPhaseQuery = (phases?: string[]): string => {
+  if (!phases?.length) return ''
+  const list = phases.includes('Pending') && !phases.includes('NotReady') ? [...phases, 'NotReady'] : phases
+  return list.join(',')
+}
