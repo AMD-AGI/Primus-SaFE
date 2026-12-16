@@ -84,6 +84,11 @@ inputs:
   systemd:
     enabled: true
     journalPath: "/var/log/journal"
+    # Where a node without a cursor yet (systemd.db) starts: at the end of its journal. From the start, a long-lived
+    # node's first run would ship the weeks of kubelet and containerd its persistent journal keeps, into service-<that
+    # day> indices kept 14 days from their creation. A new node's lines from before fluent-bit started are left out.
+    # The cursor carries the read over restarts either way.
+    readFromTail: true
     units:
       - "containerd.service"
       - "kubelet.service"
