@@ -322,6 +322,9 @@ func (a *IntrospectionAuthenticator) store(key string, id *Identity) {
 
 // introspectionAnswer is an RFC 7662 response with the extension members this
 // authenticator reads. Active is a pointer so that an answer without it is told from "false".
+// tokenTypeAPIKey is the token_type member of an introspection answer about an API key.
+const tokenTypeAPIKey = "api_key"
+
 type introspectionAnswer struct {
 	Active   *bool           `json:"active"`
 	Issuer   string          `json:"iss"`
@@ -338,6 +341,7 @@ type introspectionAnswer struct {
 	Roles             []string    `json:"roles"`
 	Teams             []string    `json:"teams"`
 	Scope             string      `json:"scope"`
+	TokenType         string      `json:"token_type"`
 	Jti               string      `json:"jti"`
 	Exp               json.Number `json:"exp"`
 	Restricted        bool        `json:"restricted"`
@@ -486,6 +490,8 @@ func (a *IntrospectionAuthenticator) identity(r *introspectionAnswer) (*Identity
 	if id.Email == "" && strings.Contains(r.Username, "@") {
 		id.Email = r.Username
 	}
+	// An API key that carries scopes is limited to them.
+	id.ScopedKey = r.TokenType == tokenTypeAPIKey && len(id.Scopes) > 0
 	if r.Act != nil {
 		// A delegated credential. One that says so but not for whom must not pass as an
 		// ordinary one: that would lift the restrictions on delegated credentials.

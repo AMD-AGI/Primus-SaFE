@@ -260,6 +260,18 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 			return true, commonerrors.NewForbidden("the token scope does not allow this operation")
 		}
 	}
+	if id.ScopedKey {
+		// A scoped API key has the capability exclusions of a delegated credential and is limited to its scopes.
+		if capability, forbidden := extauth.Forbidden(c.Request.Method, c.Request.URL.Path); forbidden {
+			klog.Warningf("scoped API key refused: capability %s, user %s", capability, id.ID)
+			apimetrics.AuthFailuresTotal.WithLabelValues("scoped_key_forbidden").Inc()
+			return true, commonerrors.NewForbidden("this operation is not available with a scoped API key")
+		}
+		if !extauth.ScopeAllows(id.Scopes, c.Request) {
+			apimetrics.AuthFailuresTotal.WithLabelValues("scoped_key_scope").Inc()
+			return true, commonerrors.NewForbidden("the API key scope does not allow this operation")
+		}
+	}
 
 	if _, err = st.provision(c.Request.Context(), id); err != nil {
 		return true, err
