@@ -138,9 +138,12 @@ func New(cfg Config, db *sql.DB, kube kubernetes.Interface, report Reporter, reg
 }
 
 // Run reads the rules, writes the counts of the lines and evaluates the rules until ctx ends, and then
-// writes the counts it still holds.
+// writes the counts it still holds. The rules are evaluated once at the start, so after a restart their
+// alerts are reported before the alerts module takes them for stale. Each round runs under a deadline
+// of its period, so a statement that hangs does not stop the next.
 func (m *Module) Run(ctx context.Context) {
 	m.reload(ctx)
+	m.bounded(ctx, m.cfg.Interval, m.evaluate)
 	var wg sync.WaitGroup
 	every := func(d time.Duration, fn func(context.Context)) {
 		wg.Add(1)
@@ -153,7 +156,7 @@ func (m *Module) Run(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case <-t.C:
-					fn(ctx)
+					m.bounded(ctx, d, fn)
 				}
 			}
 		}()
@@ -165,6 +168,13 @@ func (m *Module) Run(ctx context.Context) {
 	final, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	m.flush(final)
+}
+
+// bounded runs fn under a deadline of d.
+func (m *Module) bounded(ctx context.Context, d time.Duration, fn func(context.Context)) {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	fn(ctx)
 }
 
 // reload reads the ConfigMap. Without it there are no rules; when it cannot be read, the rules read
@@ -187,11 +197,19 @@ func (m *Module) reload(ctx context.Context) {
 		if cm.ResourceVersion != "" && cm.ResourceVersion == current.version {
 			return
 		}
-		set = compileRules(cm.ResourceVersion, cm.Data)
+		set = compileRules(cm.ResourceVersion, cm.Data, m.cfg.Interval+m.cfg.FlushInterval)
 	}
 	for k, reason := range set.invalid {
 		klog.Warningf("[logrules] ConfigMap %s: left out %s: %s", m.cfg.ConfigMap, k, reason)
 	}
+	templateErrors := 0
+	for k, errs := range set.templateErrors {
+		templateErrors += len(errs)
+		for _, e := range errs {
+			klog.Warningf("[logrules] ConfigMap %s: %s: %s; used as written", m.cfg.ConfigMap, k, e)
+		}
+	}
+	m.metrics.templateErrors.Set(float64(templateErrors))
 	klog.Infof("[logrules] %d event rules and %d container rules", len(set.events), len(set.lines))
 	m.metrics.rules.WithLabelValues(string(amdv1.LogRuleEvent)).Set(float64(len(set.events)))
 	m.metrics.rules.WithLabelValues(string(amdv1.LogRuleContainer)).Set(float64(len(set.lines)))
@@ -260,6 +278,8 @@ type metrics struct {
 	evaluationErrors *prometheus.CounterVec
 	reports          *prometheus.CounterVec
 	lastEvaluation   prometheus.Gauge
+	templateErrors   prometheus.Gauge
+	eventRowsCapped  prometheus.Counter
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -294,10 +314,16 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		lastEvaluation: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "dataplane_log_rule_last_evaluation_timestamp_seconds", Help: "When every rule was last evaluated without an error.",
 		}),
+		templateErrors: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "dataplane_log_rule_template_errors", Help: "Label and annotation templates of the loaded rules used as written: they do not parse here, or range over a number.",
+		}),
+		eventRowsCapped: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "dataplane_log_rule_event_rows_capped_total", Help: "Evaluations of an event rule that read max_event_rows events, the newest of its window, and may have counted fewer than there are.",
+		}),
 	}
 	if reg != nil {
 		reg.MustRegister(m.rules, m.invalidRules, m.reloadErrors, m.lines, m.matches, m.droppedGroups, m.flushErrors,
-			m.evaluationErrors, m.reports, m.lastEvaluation)
+			m.evaluationErrors, m.reports, m.lastEvaluation, m.templateErrors, m.eventRowsCapped)
 	}
 	return m
 }

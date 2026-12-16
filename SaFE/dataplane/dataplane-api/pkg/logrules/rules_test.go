@@ -7,6 +7,7 @@ package logrules
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ func rendered(name string, change func(*amdv1.RenderedLogRule)) string {
 
 func mustRule(t *testing.T, data string) *rule {
 	t.Helper()
-	r, err := compileRule("key", data)
+	r, err := compileRule("key", data, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,11 +69,11 @@ func TestCompileRule(t *testing.T) {
 		"no window":          func(r *amdv1.RenderedLogRule) { r.Window.Duration = 0 },
 		"window too long":    func(r *amdv1.RenderedLogRule) { r.Window.Duration = 25 * time.Hour },
 	} {
-		if _, err := compileRule("k", rendered("r", change)); err == nil {
+		if _, err := compileRule("k", rendered("r", change), time.Minute); err == nil {
 			t.Errorf("%s: compiled", name)
 		}
 	}
-	if _, err := compileRule("k", "{"); err == nil {
+	if _, err := compileRule("k", "{", 0); err == nil {
 		t.Error("a key that is not JSON compiled")
 	}
 }
@@ -80,13 +81,13 @@ func TestCompileRule(t *testing.T) {
 // A contains rule matches the substring in any case, as Robust's ILIKE; a regex rule is RE2, unanchored.
 func TestMatches(t *testing.T) {
 	contains := mustRule(t, rendered("c", func(r *amdv1.RenderedLogRule) { r.Pattern = "oomkilled" }))
-	equal(t, []bool{contains.matches("Reason: OOMKilled"), contains.matches("oom killed")}, []bool{true, false}, "contains")
+	equal(t, []bool{contains.matches("Reason: OOMKilled", ""), contains.matches("oom killed", "")}, []bool{true, false}, "contains")
 	percent := mustRule(t, rendered("p", func(r *amdv1.RenderedLogRule) { r.Pattern = "100%" }))
-	equal(t, []bool{percent.matches("disk 100% full"), percent.matches("disk 1000 full")}, []bool{true, false}, "contains with %")
+	equal(t, []bool{percent.matches("disk 100% full", ""), percent.matches("disk 1000 full", "")}, []bool{true, false}, "contains with %")
 	regex := mustRule(t, rendered("r", func(r *amdv1.RenderedLogRule) {
 		r.PatternType, r.Pattern = amdv1.LogPatternRegex, `NCCL (WARN|ERROR)`
 	}))
-	equal(t, []bool{regex.matches("rank 3 NCCL ERROR timeout"), regex.matches("nccl error")}, []bool{true, false}, "regex")
+	equal(t, []bool{regex.matches("rank 3 NCCL ERROR timeout", ""), regex.matches("nccl error", "")}, []bool{true, false}, "regex")
 }
 
 func TestAlertRendersTheTemplates(t *testing.T) {
@@ -132,18 +133,74 @@ func TestTemplateFuncs(t *testing.T) {
 	}, "rendered")
 }
 
+// The rules are split by source; a key that holds no rule, a second key with an earlier rule's name, and
+// a window shorter than the evaluation and flush intervals are left out; templates used as written are
+// listed.
 func TestCompileRulesSplitsBySource(t *testing.T) {
 	s := compileRules("7", map[string]string{
 		"b-oom":   rendered("b-oom", nil),
 		"a-nccl":  rendered("a-nccl", func(r *amdv1.RenderedLogRule) { r.Source, r.TargetField = amdv1.LogRuleContainer, "" }),
 		"broken":  "{",
 		"c-error": rendered("c-error", func(r *amdv1.RenderedLogRule) { r.Pattern = "" }),
-	})
-	equal(t, []int{len(s.events), len(s.lines), len(s.invalid)}, []int{1, 1, 2}, "counts")
+		"d-twin":  rendered("b-oom", func(r *amdv1.RenderedLogRule) { r.Pattern = "Evicted" }),
+		"e-short": rendered("e-short", func(r *amdv1.RenderedLogRule) { r.Window.Duration = 30 * time.Second }),
+		"f-tmpl":  rendered("f-tmpl", func(r *amdv1.RenderedLogRule) { r.Annotations = map[string]string{"x": "{{ humanize1024 . }}"} }),
+	}, 70*time.Second)
+	equal(t, []int{len(s.events), len(s.lines), len(s.invalid)}, []int{2, 1, 4}, "counts")
 	equal(t, s.version, "7", "version")
-	if _, ok := s.invalid["broken"]; !ok {
-		t.Error("broken is not invalid")
+	for _, k := range []string{"broken", "c-error", "d-twin", "e-short"} {
+		if _, ok := s.invalid[k]; !ok {
+			t.Errorf("%s is not invalid", k)
+		}
 	}
+	if len(s.templateErrors["f-tmpl"]) != 1 {
+		t.Errorf("template errors %v", s.templateErrors)
+	}
+}
+
+// A rule's counts are keyed by its name and what it matches, so changing the pattern starts new counts;
+// the name, severity and label names are checked.
+func TestRuleIdentityAndChecks(t *testing.T) {
+	a := mustRule(t, rendered("oom", nil))
+	b := mustRule(t, rendered("oom", func(r *amdv1.RenderedLogRule) { r.Pattern = "Evicted" }))
+	again := mustRule(t, rendered("oom", nil))
+	if a.id == b.id || a.id != again.id || !strings.HasPrefix(a.id, "oom@") {
+		t.Errorf("ids %s, %s, %s", a.id, b.id, again.id)
+	}
+	for name, change := range map[string]func(*amdv1.RenderedLogRule){
+		"long name":  func(r *amdv1.RenderedLogRule) { r.Name = strings.Repeat("n", 256) },
+		"severity":   func(r *amdv1.RenderedLogRule) { r.Severity = "urgent" },
+		"label name": func(r *amdv1.RenderedLogRule) { r.Labels = map[string]string{"bad-name": "x"} },
+	} {
+		if _, err := compileRule("k", rendered("r", change), 0); err == nil {
+			t.Errorf("%s: compiled", name)
+		}
+	}
+	if _, err := compileRule("k", rendered("r", func(r *amdv1.RenderedLogRule) { r.Severity = "Critical" }), 0); err != nil {
+		t.Errorf("a severity in another case: %v", err)
+	}
+}
+
+// humanize uses metric prefixes as vmalert's; title upper-cases a rune; a range over a number is not run;
+// a template that writes more than maxRendered bytes is used as written.
+func TestTemplateSafety(t *testing.T) {
+	for v, want := range map[float64]string{12345: "12.35k", 0: "0", 1.5e9: "1.5G", 0.001234: "1.234m", -2500: "-2.5k"} {
+		equal(t, humanize(v), want, fmt.Sprint(v))
+	}
+	equal(t, title("éclair au café"), "Éclair Au Café", "title")
+	r := mustRule(t, rendered("s", func(r *amdv1.RenderedLogRule) {
+		r.Annotations = map[string]string{
+			"loop":  "{{ range 200000000 }}{{ end }}",
+			"loop2": "{{ if true }}{{ range $i := 9 }}x{{ end }}{{ end }}",
+			"long":  `{{ range $labels }}{{ . }}{{ . }}{{ . }}{{ . }}{{ . }}{{ . }}{{ . }}{{ . }}{{ end }}`,
+			"ok":    "{{ $value }}",
+		}
+	}))
+	equal(t, len(r.templateErrors), 2, "templates refused")
+	got := r.render("annotation", r.annotations, templateData{Labels: map[string]string{"a": strings.Repeat("x", 1000)}, Value: 3})
+	equal(t, got["loop"], "{{ range 200000000 }}{{ end }}", "a range over a number")
+	equal(t, got["long"], r.raw["annotation/long"], "a template writing past the bound")
+	equal(t, got["ok"], "3", "a template within the bound")
 }
 
 func TestGroupLabels(t *testing.T) {
@@ -154,7 +211,7 @@ func TestGroupLabels(t *testing.T) {
 	equal(t, eventGroup{namespace: "ns", pod: "p", podUID: "u", kind: "Pod", name: "p"}.labels(),
 		map[string]string{"namespace": "ns", "pod": "p", "pod_uid": "u"}, "a pod's event")
 	node := eventGroup{kind: "Node", name: "n1"}
-	equal(t, node.labels(), map[string]string{"involved_kind": "Node", "involved_name": "n1"}, "a node's event")
+	equal(t, node.labels(), map[string]string{"involved_kind": "Node", "involved_name": "n1", "node": "n1"}, "a node's event")
 	equal(t, node.node(), "n1", "node")
 	equal(t, eventGroup{kind: "Pod", name: "p"}.node(), "", "a pod's node")
 	if groupKey(map[string]string{"a": "1", "b": "2"}) != groupKey(map[string]string{"b": "2", "a": "1"}) ||

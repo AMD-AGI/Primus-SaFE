@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -164,12 +165,17 @@ type Handler struct {
 	dropped    atomic.Int64
 	scanned    atomic.Int64
 
-	// rulesURL receives every line for the container log rules; rulesIdleUntil, read and written by the
-	// worker only, pauses it while there are no rules or it does not answer.
+	// rulesURL receives every line for the container log rules, from a goroutine of its own fed by
+	// rulesQueue, so the time the rules take is not taken from the training lines; rulesIdleUntil, read
+	// and written by that goroutine only, pauses it while there are no rules or they cannot take lines.
 	rulesURL       string
+	rulesQueue     chan []ruleLine
 	rulesIdleUntil time.Time
 	rulesSent      atomic.Int64
 	rulesFailed    atomic.Int64
+	// rulesDropped are the lines the queue had no room for, rulesSkipped those passed over in a pause.
+	rulesDropped atomic.Int64
+	rulesSkipped atomic.Int64
 }
 
 // SetRulesURL sends every line to url, dataplane-api's container log rules. It must be called before Run.
@@ -195,14 +201,19 @@ func NewHandler(wc WorkloadLookup, forwardURL string) *Handler {
 		forwardURL: forwardURL,
 		httpClient: &http.Client{Timeout: 5 * time.Second},
 		queue:      make(chan []LogEntry, queueDepth),
+		rulesQueue: make(chan []ruleLine, rulesQueueDepth),
 	}
 }
 
 // Run enriches and forwards queued batches until ctx is cancelled. It is
 // deliberately a single worker: forwarding is ordered and one connection to the
 // analyzer is enough, and a pool would only let a slow analyzer consume
-// goroutines instead of queue slots.
+// goroutines instead of queue slots. The lines for the log rules go out on a
+// second goroutine.
 func (h *Handler) Run(ctx context.Context) {
+	if h.rulesURL != "" {
+		go h.runRules(ctx)
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -256,7 +267,7 @@ func (h *Handler) process(ctx context.Context, entries []LogEntry) {
 		h.forwardLogs(enriched)
 	}
 	if len(enriched) > 0 && h.rulesURL != "" {
-		h.forwardRuleLines(enriched, time.Now())
+		h.queueRuleLines(enriched)
 	}
 }
 
@@ -270,20 +281,19 @@ type ruleLine struct {
 	Message       string `json:"message"`
 }
 
-// Pauses of the rule line path, and the lines of one request.
+// Pauses of the rule line path, the lines of one request, and the requests waiting to be sent.
 const (
 	rulesIdleNoRules = time.Minute
 	rulesIdleFailed  = 30 * time.Second
+	rulesIdleBusy    = 5 * time.Second
 	rulesChunk       = 1000
+	rulesQueueDepth  = 16
 )
 
-// forwardRuleLines sends every line, those of no workload too, to the container log rules. With no
-// container rule, which the answer says, nothing is sent for a minute; when the rules do not answer,
-// for 30 seconds, so a missing dataplane-api cannot hold the worker on every batch.
-func (h *Handler) forwardRuleLines(entries []EnrichedLogEntry, now time.Time) {
-	if now.Before(h.rulesIdleUntil) {
-		return
-	}
+// queueRuleLines hands every line, those of no workload too, to the rule line goroutine in chunks of
+// rulesChunk, and drops and counts a chunk the queue has no room for: the training lines' worker never
+// waits for the rules.
+func (h *Handler) queueRuleLines(entries []EnrichedLogEntry) {
 	for start := 0; start < len(entries); start += rulesChunk {
 		chunk := entries[start:min(start+rulesChunk, len(entries))]
 		lines := make([]ruleLine, 0, len(chunk))
@@ -295,43 +305,86 @@ func (h *Handler) forwardRuleLines(entries []EnrichedLogEntry, now time.Time) {
 			}
 			lines = append(lines, l)
 		}
-		rules, err := h.postRuleLines(lines)
-		if err != nil {
-			h.rulesFailed.Add(int64(len(lines)))
-			h.rulesIdleUntil = now.Add(rulesIdleFailed)
-			klog.V(1).Infof("Send log lines to the log rules: %v; pausing %s", err, rulesIdleFailed)
-			return
-		}
-		h.rulesSent.Add(int64(len(lines)))
-		if rules == 0 {
-			h.rulesIdleUntil = now.Add(rulesIdleNoRules)
-			return
+		select {
+		case h.rulesQueue <- lines:
+		default:
+			h.rulesDropped.Add(int64(len(lines)))
 		}
 	}
 }
 
-func (h *Handler) postRuleLines(lines []ruleLine) (int, error) {
-	data, err := json.Marshal(struct {
-		Logs []ruleLine `json:"logs"`
-	}{lines})
-	if err != nil {
-		return 0, err
+// runRules sends the queued chunks until ctx ends.
+func (h *Handler) runRules(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case lines := <-h.rulesQueue:
+			h.sendRuleLines(lines, time.Now())
+		}
 	}
-	resp, err := h.httpClient.Post(h.rulesURL, "application/json", bytes.NewReader(data))
+}
+
+// sendRuleLines sends a chunk to the container log rules. With no container rule, which the answer
+// says, nothing is sent for a minute; when they cannot be reached, for 30 seconds; when they are busy,
+// for as long as their Retry-After says. An answer about the chunk itself (a 400, a 413) fails it alone.
+// The lines passed over in a pause are counted.
+func (h *Handler) sendRuleLines(lines []ruleLine, now time.Time) {
+	n := int64(len(lines))
+	if now.Before(h.rulesIdleUntil) {
+		h.rulesSkipped.Add(n)
+		return
+	}
+	rules, pause, err := h.postRuleLines(lines)
 	if err != nil {
-		return 0, err
+		h.rulesFailed.Add(n)
+		if pause > 0 {
+			h.rulesIdleUntil = now.Add(pause)
+		}
+		klog.V(1).Infof("Send log lines to the log rules: %v; pausing %s", err, pause)
+		return
+	}
+	h.rulesSent.Add(n)
+	if rules == 0 {
+		h.rulesIdleUntil = now.Add(rulesIdleNoRules)
+	}
+}
+
+// postRuleLines posts a chunk, and returns the rules the answer counts, or the error and how long to
+// pause: rulesIdleFailed when no answer, or no answer dataplane-api gives, came back; the Retry-After of
+// a 429 or 5xx (rulesIdleBusy without one, at most rulesIdleNoRules); none for another status.
+func (h *Handler) postRuleLines(lines []ruleLine) (int, time.Duration, error) {
+	var data bytes.Buffer
+	enc := json.NewEncoder(&data)
+	// <, > and & as six bytes each could take a chunk past the receiver's body limit.
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(struct {
+		Logs []ruleLine `json:"logs"`
+	}{lines}); err != nil {
+		return 0, 0, err
+	}
+	resp, err := h.httpClient.Post(h.rulesURL, "application/json", &data)
+	if err != nil {
+		return 0, rulesIdleFailed, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return 0, fmt.Errorf("status %d", resp.StatusCode)
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
+		pause := rulesIdleBusy
+		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
+			pause = min(time.Duration(s)*time.Second, rulesIdleNoRules)
+		}
+		return 0, pause, fmt.Errorf("status %d", resp.StatusCode)
+	case resp.StatusCode >= 300:
+		return 0, 0, fmt.Errorf("status %d", resp.StatusCode)
 	}
 	var out struct {
-		Rules int `json:"rules"`
+		Rules *int `json:"rules"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&out); err != nil {
-		return 0, fmt.Errorf("decode the answer: %v", err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&out); err != nil || out.Rules == nil {
+		return 0, rulesIdleFailed, fmt.Errorf("the answer is not dataplane-api's: %v", err)
 	}
-	return out.Rules, nil
+	return *out.Rules, 0, nil
 }
 
 // feedSinks offers each line to every registered consumer.
@@ -405,9 +458,9 @@ func (h *Handler) HandleFluentbitLogs(w http.ResponseWriter, r *http.Request) {
 // "the sinks saw the lines and nothing matched".
 func (h *Handler) HandleStats(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "received_total: %d\nenriched_total: %d\ndropped_total: %d\nscanned_total: %d\nqueued: %d\n"+
-		"rule_lines_sent_total: %d\nrule_lines_failed_total: %d\n",
+		"rule_lines_sent_total: %d\nrule_lines_failed_total: %d\nrule_lines_dropped_total: %d\nrule_lines_skipped_total: %d\n",
 		h.received.Load(), h.enriched.Load(), h.dropped.Load(), h.scanned.Load(), h.queued.Load(),
-		h.rulesSent.Load(), h.rulesFailed.Load())
+		h.rulesSent.Load(), h.rulesFailed.Load(), h.rulesDropped.Load(), h.rulesSkipped.Load())
 }
 
 func (h *Handler) enrichLogEntry(entry *LogEntry) EnrichedLogEntry {

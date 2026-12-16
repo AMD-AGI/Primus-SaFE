@@ -6,6 +6,7 @@
 package logrules
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,6 +48,52 @@ type LinesResult struct {
 // maxLastLine bounds the last matching line kept with a count.
 const maxLastLine = 1024
 
+// maxLinesPerRequest bounds the lines of one request; telemetry-gateway sends at most 1000.
+const maxLinesPerRequest = 2000
+
+var errTooManyLines = fmt.Errorf("more than %d lines in one request", maxLinesPerRequest)
+
+// decodeLines decodes the lines of a batch, {"logs": [...]}, one at a time, and refuses more than
+// maxLinesPerRequest before they are held.
+func decodeLines(body []byte) ([]Line, error) {
+	var batch struct {
+		Logs json.RawMessage `json:"logs"`
+	}
+	if err := json.Unmarshal(body, &batch); err != nil || len(batch.Logs) == 0 {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(batch.Logs))
+	tok, err := dec.Token()
+	if err != nil || tok == nil {
+		return nil, err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return nil, fmt.Errorf("logs is not an array")
+	}
+	var out []Line
+	for dec.More() {
+		if len(out) == maxLinesPerRequest {
+			return nil, errTooManyLines
+		}
+		var l Line
+		if err := dec.Decode(&l); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	_, err = dec.Token()
+	return out, err
+}
+
+// dropNUL drops the NUL characters of a line, which Postgres refuses in the counts it writes.
+func (l *Line) dropNUL() {
+	for _, s := range []*string{&l.WorkloadUID, &l.NodeName, &l.Namespace, &l.PodName, &l.ContainerName, &l.Message} {
+		if strings.IndexByte(*s, 0) >= 0 {
+			*s = strings.ReplaceAll(*s, "\x00", "")
+		}
+	}
+}
+
 type pendingKey struct{ rule, group string }
 
 type pendingGroup struct {
@@ -67,18 +114,24 @@ func (m *Module) HandleLines(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), status)
 		return
 	}
-	var batch LineBatch
-	if err := json.Unmarshal(body, &batch); err != nil {
-		http.Error(w, fmt.Sprintf("parse error: %v", err), http.StatusBadRequest)
+	lines, err := decodeLines(body)
+	body = nil
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errTooManyLines) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		http.Error(w, fmt.Sprintf("parse error: %v", err), status)
 		return
 	}
 	rules := m.rules.Load().lines
-	m.metrics.lines.Add(float64(len(batch.Logs)))
-	for i := range batch.Logs {
-		m.match(rules, &batch.Logs[i])
+	m.metrics.lines.Add(float64(len(lines)))
+	for i := range lines {
+		lines[i].dropNUL()
+		m.match(rules, &lines[i])
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(LinesResult{Accepted: len(batch.Logs), Rules: len(rules)})
+	_ = json.NewEncoder(w).Encode(LinesResult{Accepted: len(lines), Rules: len(rules)})
 }
 
 // lineLabels name what a line is about: the workload on a node, as Robust's engine counted, or the
@@ -103,15 +156,19 @@ func lineLabels(l *Line) map[string]string {
 
 func (m *Module) match(rules []*rule, l *Line) {
 	var labels map[string]string
+	lower := ""
 	for _, r := range rules {
-		if !r.matches(l.Message) {
+		if r.regex == nil && lower == "" {
+			lower = strings.ToLower(l.Message)
+		}
+		if !r.matches(l.Message, lower) {
 			continue
 		}
 		m.metrics.matches.WithLabelValues(r.name).Inc()
 		if labels == nil {
 			labels = lineLabels(l)
 		}
-		key := pendingKey{rule: r.name, group: groupKey(labels)}
+		key := pendingKey{rule: r.id, group: groupKey(labels)}
 		m.mu.Lock()
 		g := m.pending[key]
 		if g == nil {
@@ -124,7 +181,8 @@ func (m *Module) match(rules []*rule, l *Line) {
 			m.pending[key] = g
 		}
 		g.count++
-		g.message = l.Message
+		// Only what the flush writes is kept, copied off the request's line.
+		g.message = strings.Clone(lastLine(l.Message))
 		m.mu.Unlock()
 	}
 }
@@ -184,12 +242,15 @@ func lastLine(s string) string {
 }
 
 // evaluateLines sums the counts every replica wrote for the rule within its window, per group, and
-// reports the groups at or above the threshold.
+// reports the groups at or above the threshold. The sums come first, from the counts alone; the labels
+// and the last line are read for those groups only, from their newest row.
 func (m *Module) evaluateLines(ctx context.Context, r *rule, now time.Time) error {
-	rows, err := m.db.QueryContext(ctx, `SELECT (array_agg(labels ORDER BY bucket DESC))[1], SUM(count),
-		       COALESCE((array_agg(message ORDER BY bucket DESC))[1], '')
-		FROM log_rule_matches WHERE rule_name = $1 AND bucket > $2
-		GROUP BY group_key HAVING SUM(count) >= $3`, r.name, now.Add(-r.window), r.threshold)
+	rows, err := m.db.QueryContext(ctx, `WITH sums AS (
+		    SELECT group_key, SUM(count) AS n FROM log_rule_matches
+		    WHERE rule_name = $1 AND bucket > $2 GROUP BY group_key HAVING SUM(count) >= $3)
+		SELECT DISTINCT ON (m.group_key) m.labels, s.n, COALESCE(m.message, '')
+		FROM sums s JOIN log_rule_matches m ON m.rule_name = $1 AND m.group_key = s.group_key AND m.bucket > $2
+		ORDER BY m.group_key, m.bucket DESC`, r.id, now.Add(-r.window), r.threshold)
 	if err != nil {
 		return err
 	}

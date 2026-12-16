@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"regexp"
@@ -19,7 +20,10 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+	"text/template/parse"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	amdv1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/alerts"
@@ -34,7 +38,10 @@ var reservedLabels = []string{"alertname"}
 
 // rule is a log rule ready to match.
 type rule struct {
-	name      string
+	name string
+	// id is the rule's name and a hash of what it matches: the key of its counts, so a rule whose
+	// pattern changes, or one deleted and created again under its name, does not count the old matches.
+	id        string
 	severity  string
 	source    amdv1.LogRuleSource
 	field     string
@@ -51,10 +58,19 @@ type rule struct {
 	// raw are the values of the labels and annotations as written, by "label/<name>" and
 	// "annotation/<name>": used as they are when the template does not parse or run here.
 	raw map[string]string
+	// templateErrors are the templates used as written, and why.
+	templateErrors []string
 }
 
-// compileRule reads the rule a key of the ConfigMap holds.
-func compileRule(key, data string) (*rule, error) {
+// maxNameLen is the longest rule name the alerts module stores.
+const maxNameLen = 255
+
+// labelName is what a Prometheus label name may be.
+var labelName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+// compileRule reads the rule a key of the ConfigMap holds. A window shorter than minWindow, the
+// evaluation interval and the flush interval, would miss the matches written between two evaluations.
+func compileRule(key, data string, minWindow time.Duration) (*rule, error) {
 	var in amdv1.RenderedLogRule
 	if err := json.Unmarshal([]byte(data), &in); err != nil {
 		return nil, fmt.Errorf("not a rendered log rule: %v", err)
@@ -72,8 +88,21 @@ func compileRule(key, data string) (*rule, error) {
 	if r.name == "" {
 		r.name = key
 	}
+	if len(r.name) > maxNameLen {
+		return nil, fmt.Errorf("name is longer than %d bytes", maxNameLen)
+	}
 	if r.severity == "" {
 		r.severity = string(amdv1.AlertSeverityWarning)
+	}
+	switch amdv1.AlertSeverity(strings.ToLower(r.severity)) {
+	case amdv1.AlertSeverityCritical, amdv1.AlertSeverityWarning, amdv1.AlertSeverityInfo:
+	default:
+		return nil, fmt.Errorf("severity %q is not critical, warning or info", r.severity)
+	}
+	for k := range in.Labels {
+		if !labelName.MatchString(k) {
+			return nil, fmt.Errorf("label name %q is not a Prometheus label name", k)
+		}
 	}
 	fields, ok := amdv1.LogRuleFields[r.source]
 	if !ok {
@@ -109,16 +138,27 @@ func compileRule(key, data string) (*rule, error) {
 	if r.window <= 0 || r.window > maxWindow {
 		return nil, fmt.Errorf("window %s is not in (0, %s]", r.window, maxWindow)
 	}
+	if r.window < minWindow {
+		return nil, fmt.Errorf("window %s is below %s, the evaluation interval and the flush interval: matches between two evaluations would not be counted",
+			r.window, minWindow)
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{string(r.source), r.field, string(in.PatternType), r.pattern}, "\x00")))
+	r.id = r.name + "@" + hex.EncodeToString(sum[:])[:12]
 	r.labels = r.parseTemplates(in.Labels, "label")
 	r.annotations = r.parseTemplates(in.Annotations, "annotation")
 	return r, nil
 }
 
-func (r *rule) matches(s string) bool {
+// matches reports whether the rule matches s; lower is s in lower case, or "" to have it lowered here,
+// so a line is lowered once for every contains rule.
+func (r *rule) matches(s, lower string) bool {
 	if r.regex != nil {
 		return r.regex.MatchString(s)
 	}
-	return strings.Contains(strings.ToLower(s), r.lower)
+	if lower == "" {
+		lower = strings.ToLower(s)
+	}
+	return strings.Contains(lower, r.lower)
 }
 
 // templateVariables are the variables vmalert defines for a rule's labels and annotations; a log rule's
@@ -152,7 +192,7 @@ var templateFuncs = template.FuncMap{
 	},
 	"humanize": func(v any) (string, error) {
 		f, err := toFloat(v)
-		return strconv.FormatFloat(f, 'g', 4, 64), err
+		return humanize(f), err
 	},
 	"humanizePercentage": func(v any) (string, error) {
 		f, err := toFloat(v)
@@ -198,12 +238,53 @@ func toFloat(v any) (float64, error) {
 	}
 }
 
+// humanize is vmalert's (Prometheus') humanize: a number with a metric prefix, 12345 as 12.35k.
+func humanize(v float64) string {
+	if v == 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return fmt.Sprintf("%.4g", v)
+	}
+	prefix := ""
+	if math.Abs(v) >= 1 {
+		for _, p := range []string{"k", "M", "G", "T", "P", "E", "Z", "Y"} {
+			if math.Abs(v) < 1000 {
+				break
+			}
+			prefix, v = p, v/1000
+		}
+		return fmt.Sprintf("%.4g%s", v, prefix)
+	}
+	for _, p := range []string{"m", "u", "n", "p", "f", "a", "z", "y"} {
+		if math.Abs(v) >= 1 {
+			break
+		}
+		prefix, v = p, v*1000
+	}
+	return fmt.Sprintf("%.4g%s", v, prefix)
+}
+
+// title upper-cases the first letter of each word, a rune and not a byte.
 func title(s string) string {
 	words := strings.Fields(s)
 	for i, w := range words {
-		words[i] = strings.ToUpper(w[:1]) + w[1:]
+		r, size := utf8.DecodeRuneInString(w)
+		words[i] = string(unicode.ToUpper(r)) + w[size:]
 	}
 	return strings.Join(words, " ")
+}
+
+// maxRendered bounds what a template writes: the alerts module keeps 4096 bytes of a value anyway.
+const maxRendered = 4096
+
+var errRenderTooLong = fmt.Errorf("the template writes more than %d bytes", maxRendered)
+
+// cappedBuffer fails a write past maxRendered, which stops the template there.
+type cappedBuffer struct{ bytes.Buffer }
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > maxRendered {
+		return 0, errRenderTooLong
+	}
+	return b.Buffer.Write(p)
 }
 
 func (r *rule) parseTemplates(values map[string]string, kind string) map[string]*template.Template {
@@ -213,14 +294,63 @@ func (r *rule) parseTemplates(values map[string]string, kind string) map[string]
 			continue
 		}
 		r.raw[kind+"/"+k] = v
-		if t, err := template.New(k).Funcs(templateFuncs).Option("missingkey=zero").Parse(templateVariables + v); err == nil {
-			out[k] = t
+		t, err := template.New(k).Funcs(templateFuncs).Option("missingkey=zero").Parse(templateVariables + v)
+		if err == nil {
+			err = refuseNumberRange(t.Tree.Root)
 		}
+		if err != nil {
+			r.templateErrors = append(r.templateErrors, fmt.Sprintf("%s %s: %v", kind, k, err))
+			continue
+		}
+		out[k] = t
 	}
+	sort.Strings(r.templateErrors)
 	return out
 }
 
-// render expands the values of kind with data; one that does not parse or run is used as written.
+// refuseNumberRange refuses a range over a number, which runs that many times (Go 1.24) and could hold
+// the evaluation of every rule, or the replica's memory, whatever it writes.
+func refuseNumberRange(n parse.Node) error {
+	switch x := n.(type) {
+	case *parse.ListNode:
+		if x == nil {
+			return nil
+		}
+		for _, c := range x.Nodes {
+			if err := refuseNumberRange(c); err != nil {
+				return err
+			}
+		}
+	case *parse.RangeNode:
+		if x.Pipe != nil {
+			for _, cmd := range x.Pipe.Cmds {
+				for _, arg := range cmd.Args {
+					if _, ok := arg.(*parse.NumberNode); ok {
+						return fmt.Errorf("range over a number")
+					}
+				}
+			}
+		}
+		if err := refuseNumberRange(x.List); err != nil {
+			return err
+		}
+		return refuseNumberRange(x.ElseList)
+	case *parse.IfNode:
+		if err := refuseNumberRange(x.List); err != nil {
+			return err
+		}
+		return refuseNumberRange(x.ElseList)
+	case *parse.WithNode:
+		if err := refuseNumberRange(x.List); err != nil {
+			return err
+		}
+		return refuseNumberRange(x.ElseList)
+	}
+	return nil
+}
+
+// render expands the values of kind with data; one that does not parse or run, or writes more than
+// maxRendered bytes, is used as written.
 func (r *rule) render(kind string, templates map[string]*template.Template, data templateData) map[string]string {
 	out := map[string]string{}
 	for k, v := range r.raw {
@@ -230,7 +360,7 @@ func (r *rule) render(kind string, templates map[string]*template.Template, data
 		}
 		out[name] = v
 		if t := templates[name]; t != nil {
-			var b bytes.Buffer
+			var b cappedBuffer
 			if err := t.Execute(&b, data); err == nil {
 				out[name] = b.String()
 			}
@@ -293,26 +423,40 @@ func groupKey(labels map[string]string) string {
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
-// ruleSet is the rules of the ConfigMap by source, and the keys that do not hold a rule.
+// ruleSet is the rules of the ConfigMap by source, the keys that do not hold a rule, and the templates
+// of the rules that are used as written.
 type ruleSet struct {
-	version string
-	events  []*rule
-	lines   []*rule
-	invalid map[string]string
+	version        string
+	events         []*rule
+	lines          []*rule
+	invalid        map[string]string
+	templateErrors map[string][]string
 }
 
-func compileRules(version string, data map[string]string) *ruleSet {
-	s := &ruleSet{version: version, invalid: map[string]string{}}
+// compileRules reads the rules of the ConfigMap. A key whose rule has the name of an earlier key's is
+// left out: the two would share their counts.
+func compileRules(version string, data map[string]string, minWindow time.Duration) *ruleSet {
+	s := &ruleSet{version: version, invalid: map[string]string{}, templateErrors: map[string][]string{}}
 	keys := make([]string, 0, len(data))
 	for k := range data {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	names := map[string]string{}
 	for _, k := range keys {
-		r, err := compileRule(k, data[k])
+		r, err := compileRule(k, data[k], minWindow)
+		if err == nil {
+			if first, ok := names[r.name]; ok {
+				err = fmt.Errorf("rule %q is also key %s", r.name, first)
+			}
+		}
 		if err != nil {
 			s.invalid[k] = err.Error()
 			continue
+		}
+		names[r.name] = k
+		if len(r.templateErrors) > 0 {
+			s.templateErrors[k] = r.templateErrors
 		}
 		if r.source == amdv1.LogRuleEvent {
 			s.events = append(s.events, r)

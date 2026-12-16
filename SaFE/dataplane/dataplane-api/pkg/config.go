@@ -471,8 +471,10 @@ func (c *Config) Validate() error {
 		if err := r.Validate(); err != nil {
 			return err
 		}
-		if r.Interval >= a.StaleAfter {
-			return fmt.Errorf("log_rules.interval %s must be below alerts.stale_after %s, or a firing alert resolves between two evaluations",
+		// Twice the interval within the stale timeout leaves one slow evaluation room before a firing
+		// alert resolves and fires again.
+		if 2*r.Interval > a.StaleAfter {
+			return fmt.Errorf("log_rules.interval %s must be at most half of alerts.stale_after %s, or one slow evaluation resolves the firing alerts",
 				r.Interval, a.StaleAfter)
 		}
 	}

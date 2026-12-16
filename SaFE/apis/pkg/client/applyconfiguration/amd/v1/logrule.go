@@ -22,7 +22,9 @@ type LogRuleApplyConfiguration struct {
 	TargetField *string `json:"targetField,omitempty"`
 	// Threshold is how many matches within Window raise the alert.
 	Threshold *int32 `json:"threshold,omitempty"`
-	// Window is the period the matches are counted over, above zero and at most 24 hours.
+	// Window is the period the matches are counted over, at most 24 hours, and at least the data plane's
+	// evaluation interval and flush interval together (70s by default): a data plane leaves out a rule with
+	// a shorter one, which would not count the matches between two evaluations.
 	Window *metav1.Duration `json:"window,omitempty"`
 }
 

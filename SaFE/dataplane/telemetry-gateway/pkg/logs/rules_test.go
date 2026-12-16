@@ -6,8 +6,10 @@
 package logs
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,20 +23,27 @@ import (
 // rulesServer answers like dataplane-api's /api/v1/logs/lines with rules container rules, and keeps the
 // lines it is sent.
 type rulesServer struct {
-	mu       sync.Mutex
-	requests [][]ruleLine
-	rules    int
-	status   int
+	mu         sync.Mutex
+	requests   [][]ruleLine
+	raw        []string
+	rules      int
+	status     int
+	retryAfter string
 }
 
 func (s *rulesServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	data, _ := io.ReadAll(r.Body)
 	var body struct {
 		Logs []ruleLine `json:"logs"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = json.Unmarshal(data, &body)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, body.Logs)
+	s.raw = append(s.raw, string(data))
+	if s.retryAfter != "" {
+		w.Header().Set("Retry-After", s.retryAfter)
+	}
 	if s.status != 0 {
 		w.WriteHeader(s.status)
 		return
@@ -61,15 +70,18 @@ func newRulesHandler(t *testing.T, s *rulesServer) *Handler {
 	return h
 }
 
-// Every line goes to the rules, attributed or not, with its pod's identity.
+// Every line goes to the rules, attributed or not, with its pod's identity, from the rule line
+// goroutine Run starts.
 func TestEveryLineGoesToTheRules(t *testing.T) {
 	s := &rulesServer{rules: 1}
 	h := newRulesHandler(t, s)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go h.Run(ctx)
 	post(t, h, `[
 		{"log": "NCCL error", "kubernetes": {"pod_name": "train-0", "namespace_name": "team-a", "host": "node-01", "container_name": "main"}},
 		{"log": "probe failed", "kubernetes": {"pod_name": "coredns-1", "namespace_name": "kube-system", "host": "node-02", "container_name": "coredns"}},
-		{"message": "a line of no pod"}]`)
-	drain(t, h, 3)
+		{"message": "a line of no pod <&>"}]`)
 	deadline := time.Now().Add(2 * time.Second)
 	for h.rulesSent.Load() < 3 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -81,13 +93,17 @@ func TestEveryLineGoesToTheRules(t *testing.T) {
 	want := []ruleLine{
 		{WorkloadUID: "w-1", NodeName: "node-01", Namespace: "team-a", PodName: "train-0", ContainerName: "main", Message: "NCCL error"},
 		{NodeName: "node-02", Namespace: "kube-system", PodName: "coredns-1", ContainerName: "coredns", Message: "probe failed"},
-		{Message: "a line of no pod"},
+		{Message: "a line of no pod <&>"},
 	}
 	for i := range want {
 		if got[0][i] != want[i] {
 			t.Errorf("line %d = %+v, want %+v", i, got[0][i], want[i])
 		}
 	}
+	if s.mu.Lock(); !strings.Contains(s.raw[0], "<&>") {
+		t.Errorf("HTML escaped on the wire: %s", s.raw[0])
+	}
+	s.mu.Unlock()
 }
 
 func entries(n int) []EnrichedLogEntry {
@@ -98,63 +114,99 @@ func entries(n int) []EnrichedLogEntry {
 	return out
 }
 
-// A large batch goes in chunks; with no container rule the rules are not sent to for a minute, and when
-// they fail, for 30 seconds.
+// sendAll sends the chunks queued for the rules at now, as the rule line goroutine would.
+func sendAll(h *Handler, now time.Time) {
+	for {
+		select {
+		case lines := <-h.rulesQueue:
+			h.sendRuleLines(lines, now)
+		default:
+			return
+		}
+	}
+}
+
+// A large batch goes in chunks; with no container rule the rules are not sent to for a minute, and the
+// lines passed over in a pause are counted.
 func TestRuleLinesChunkAndPause(t *testing.T) {
 	s := &rulesServer{rules: 2}
 	h := newRulesHandler(t, s)
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 
-	h.forwardRuleLines(entries(rulesChunk+1), now)
+	h.queueRuleLines(entries(rulesChunk + 1))
+	sendAll(h, now)
 	if got := s.taken(); len(got) != 2 || len(got[0]) != rulesChunk || len(got[1]) != 1 {
 		t.Fatalf("chunks %d", len(got))
 	}
 
 	s.rules = 0
-	h.forwardRuleLines(entries(rulesChunk+1), now)
-	if got := s.taken(); len(got) != 1 {
-		t.Errorf("with no rules: %d requests, want the first chunk only", len(got))
+	h.queueRuleLines(entries(rulesChunk + 1))
+	sendAll(h, now)
+	if got := s.taken(); len(got) != 1 || h.rulesSkipped.Load() != 1 {
+		t.Errorf("with no rules: %d requests, skipped %d; want the first chunk sent and the second passed over", len(got), h.rulesSkipped.Load())
 	}
-	h.forwardRuleLines(entries(1), now.Add(rulesIdleNoRules-time.Second))
+	h.queueRuleLines(entries(1))
+	sendAll(h, now.Add(rulesIdleNoRules-time.Second))
 	if got := s.taken(); len(got) != 0 {
 		t.Errorf("sent while paused: %d", len(got))
 	}
 	s.rules = 1
-	h.forwardRuleLines(entries(1), now.Add(rulesIdleNoRules))
+	h.queueRuleLines(entries(1))
+	sendAll(h, now.Add(rulesIdleNoRules))
 	if got := s.taken(); len(got) != 1 {
 		t.Errorf("after the pause: %d requests", len(got))
 	}
-
-	s.status = http.StatusServiceUnavailable
-	later := now.Add(time.Hour)
-	h.forwardRuleLines(entries(2), later)
-	if h.rulesFailed.Load() != 2 || !h.rulesIdleUntil.Equal(later.Add(rulesIdleFailed)) {
-		t.Errorf("after a failure: failed %d, idle until %s", h.rulesFailed.Load(), h.rulesIdleUntil)
-	}
-	s.taken()
 }
 
-// An answer that is not JSON, or no answer, pauses too.
-func TestRuleLinesPauseOnBadAnswers(t *testing.T) {
+// A busy receiver pauses the path as long as its Retry-After says; one that refuses the chunk fails that
+// chunk alone; no answer, or one that is not dataplane-api's, pauses 30 seconds.
+func TestRuleLinesFailures(t *testing.T) {
+	s := &rulesServer{rules: 1}
+	h := newRulesHandler(t, s)
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		status     int
+		retryAfter string
+		pause      time.Duration
+	}{
+		{http.StatusServiceUnavailable, "1", time.Second},
+		{http.StatusServiceUnavailable, "", rulesIdleBusy},
+		{http.StatusTooManyRequests, "600", rulesIdleNoRules},
+		{http.StatusBadRequest, "", 0},
+		{http.StatusRequestEntityTooLarge, "", 0},
+		{http.StatusNoContent, "", rulesIdleFailed},
+	} {
+		s.status, s.retryAfter = tc.status, tc.retryAfter
+		h.rulesIdleUntil = time.Time{}
+		failed := h.rulesFailed.Load()
+		h.sendRuleLines([]ruleLine{{Message: "x"}}, now)
+		if h.rulesFailed.Load() != failed+1 || h.rulesIdleUntil.Sub(now) != tc.pause && !(tc.pause == 0 && h.rulesIdleUntil.IsZero()) {
+			t.Errorf("status %d, Retry-After %q: idle until %s, failed %d", tc.status, tc.retryAfter, h.rulesIdleUntil, h.rulesFailed.Load()-failed)
+		}
+	}
+
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }))
 	defer bad.Close()
-	h := NewHandler(emptyCache(), "")
+	h = NewHandler(emptyCache(), "")
 	h.SetRulesURL(bad.URL)
-	now := time.Now()
-	h.forwardRuleLines(entries(1), now)
+	h.sendRuleLines([]ruleLine{{Message: "x"}}, now)
 	if !h.rulesIdleUntil.Equal(now.Add(rulesIdleFailed)) {
 		t.Errorf("after a bad answer: idle until %s", h.rulesIdleUntil)
 	}
 	h.SetRulesURL("http://127.0.0.1:1")
 	h.rulesIdleUntil = time.Time{}
-	h.forwardRuleLines(entries(1), now)
-	if h.rulesFailed.Load() != 2 {
-		t.Errorf("failed %d", h.rulesFailed.Load())
+	h.sendRuleLines([]ruleLine{{Message: "x"}}, now)
+	if h.rulesFailed.Load() != 2 || !h.rulesIdleUntil.Equal(now.Add(rulesIdleFailed)) {
+		t.Errorf("no answer: failed %d, idle until %s", h.rulesFailed.Load(), h.rulesIdleUntil)
 	}
 
+	// A full queue drops the chunk, counted, and the worker goes on.
+	for range rulesQueueDepth + 2 {
+		h.queueRuleLines(entries(3))
+	}
 	rec := httptest.NewRecorder()
 	h.HandleStats(rec, httptest.NewRequest(http.MethodGet, "/api/v1/logs/stats", nil))
-	if !strings.Contains(rec.Body.String(), "rule_lines_failed_total: 2") {
+	if !strings.Contains(rec.Body.String(), "rule_lines_failed_total: 2") || !strings.Contains(rec.Body.String(), "rule_lines_dropped_total: 6") {
 		t.Errorf("stats %q", rec.Body.String())
 	}
 }

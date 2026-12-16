@@ -83,9 +83,6 @@ spec:
       version: 0.1.3
     dependsOn: [postgres, victoriametrics]
     values: |
-      logs:
-        # The container log lines, to dataplane-api's container log rules.
-        rulesUrl: http://dataplane-alert-intake.primus-safe-dataplane.svc:8082/api/v1/logs/lines
       metrics:
         forwardUrl: http://vminsert-dataplane.primus-safe-dataplane.svc:8480/insert/0/prometheus/api/v1/write
         # vmagent writes the raw series to VictoriaMetrics itself.
@@ -95,6 +92,8 @@ spec:
       logs:
         # Training log lines go to dataplane-collector's log parser.
         forwardUrl: http://dataplane-collector.primus-safe-dataplane.svc:8085/api/v1/logs/training
+        # The container log lines, to dataplane-api's container log rules.
+        rulesUrl: http://dataplane-alert-intake.primus-safe-dataplane.svc:8082/api/v1/logs/lines
   # Training and inference collection: the log lines the gateway forwards, W&B posts, and the serving
   # metrics of inference workloads, into training_performance, which dataplane-api reads.
   - name: dataplane-collector

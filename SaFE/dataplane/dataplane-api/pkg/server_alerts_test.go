@@ -71,6 +71,7 @@ func TestAlertsConfig(t *testing.T) {
 	for name, yaml := range map[string]string{
 		"log rules without alerts": "postgres: {host: db}\nalerts: {enabled: false}\nlog_rules: {enabled: true}",
 		"interval above stale":     "postgres: {host: db}\nalerts: {enabled: true}\nlog_rules: {enabled: true, interval: 3m}",
+		"interval above half":      "postgres: {host: db}\nalerts: {enabled: true}\nlog_rules: {enabled: true, interval: 2m59s}",
 		"flush above interval":     "postgres: {host: db}\nalerts: {enabled: true}\nlog_rules: {enabled: true, flush_interval: 2m}",
 	} {
 		if _, err := LoadConfig(writeConfig(t, yaml)); err == nil {

@@ -129,17 +129,38 @@ func TestHandleLines(t *testing.T) {
 	equal(t, rec.Code, http.StatusOK, "status")
 	equal(t, strings.TrimSpace(rec.Body.String()), `{"accepted":5,"rules":2}`, "body")
 	equal(t, len(m.pending), 2, "groups")
-	g := m.pending[pendingKey{rule: "nccl", group: groupKey(map[string]string{"workload": "w-1", "node": "n1"})}]
+	ids := map[string]string{}
+	for _, r := range m.rules.Load().lines {
+		ids[r.name] = r.id
+	}
+	g := m.pending[pendingKey{rule: ids["nccl"], group: groupKey(map[string]string{"workload": "w-1", "node": "n1"})}]
 	if g == nil || g.count != 2 || g.message != "rank 1: NCCL error, CUDA out of memory" {
 		t.Fatalf("w-1 on n1: %+v", g)
 	}
 	equal(t, testutil.ToFloat64(m.metrics.droppedGroups), 2.0, "dropped lines")
 	equal(t, testutil.ToFloat64(m.metrics.matches.WithLabelValues("nccl")), 4.0, "nccl matches")
 
-	for body, status := range map[string]int{`{"logs": [`: http.StatusBadRequest, `{"logs": [` + strings.Repeat(" ", 8<<20) + `]}`: http.StatusRequestEntityTooLarge} {
+	// A NUL is dropped, and only the end of a long line is kept with the count.
+	m.pending = map[pendingKey]*pendingGroup{}
+	rec = httptest.NewRecorder()
+	m.HandleLines(rec, linesRequest(`{"logs": [{"workload_uid": "w\u0000-1", "node_name": "n1", "message": "`+strings.Repeat("x", 2*maxLastLine)+` nccl error\u0000"}]}`))
+	equal(t, rec.Code, http.StatusOK, "status of a line with a NUL")
+	g = m.pending[pendingKey{rule: ids["nccl"], group: groupKey(map[string]string{"workload": "w-1", "node": "n1"})}]
+	if g == nil || strings.ContainsRune(g.message, 0) || len(g.message) != maxLastLine {
+		t.Fatalf("a long line with a NUL: %+v", g)
+	}
+
+	many := `{"logs": [` + strings.TrimSuffix(strings.Repeat(`{"message": "x"},`, maxLinesPerRequest+1), ",") + `]}`
+	for body, status := range map[string]int{`{"logs": [`: http.StatusBadRequest, `{"logs": [` + strings.Repeat(" ", 8<<20) + `]}`: http.StatusRequestEntityTooLarge,
+		many: http.StatusRequestEntityTooLarge, `{"logs": {}}`: http.StatusBadRequest} {
 		rec := httptest.NewRecorder()
 		m.HandleLines(rec, linesRequest(body))
 		equal(t, rec.Code, status, "status of a bad body")
+	}
+	for _, body := range []string{`{}`, `{"logs": null}`} {
+		rec := httptest.NewRecorder()
+		m.HandleLines(rec, linesRequest(body))
+		equal(t, rec.Code, http.StatusOK, "status of "+body)
 	}
 }
 

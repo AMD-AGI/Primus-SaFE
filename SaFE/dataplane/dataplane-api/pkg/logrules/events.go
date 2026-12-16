@@ -35,6 +35,10 @@ func (g eventGroup) labels() map[string]string {
 	if g.kind != "" && g.kind != "Pod" {
 		out["involved_kind"], out["involved_name"] = g.kind, g.name
 	}
+	// The templates see the labels: a Node event's node is one of them, so $labels.node names it.
+	if node := g.node(); node != "" {
+		out["node"] = node
+	}
 	return out
 }
 
@@ -76,7 +80,7 @@ func (m *Module) evaluateEvents(ctx context.Context, r *rule, now time.Time) err
 			return err
 		}
 		read++
-		if !r.matches(value) {
+		if !r.matches(value, "") {
 			continue
 		}
 		if counts[g] == 0 {
@@ -89,7 +93,8 @@ func (m *Module) evaluateEvents(ctx context.Context, r *rule, now time.Time) err
 	}
 	rows.Close()
 	if read == m.cfg.MaxEventRows {
-		klog.Warningf("[logrules] %s read the newest %d events of its window only", r.name, read)
+		m.metrics.eventRowsCapped.Inc()
+		klog.Warningf("[logrules] %q read the newest %d events of its window only", r.name, read)
 	}
 	for _, g := range order {
 		if n := counts[g]; n >= r.threshold {
