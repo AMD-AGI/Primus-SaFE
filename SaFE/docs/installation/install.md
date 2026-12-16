@@ -117,6 +117,17 @@ The [install.sh](../../bootstrap/install.sh) script provides a one-click install
       ```
 
       Left out of `.env`, `upgrade.sh` keeps the list of the running release.
+    - The proxies in front of the apiserver, such as the ingress gateway, are listed in `apiserver.trusted_proxies`
+      (`.env`: `apiserver_trusted_proxies`, a JSON array of IP addresses or CIDRs in single quotes). The client
+      address of a request (API key IP whitelist, audit log) is the peer of the connection, or the address a listed
+      proxy forwarded in `X-Forwarded-For` or `X-Real-IP`. Unset, the list is empty and no proxy is trusted. The
+      entries are the addresses from which the gateway connects to the apiserver Pods. For example:
+
+      ```bash
+      apiserver_trusted_proxies='["10.0.0.0/8"]'
+      ```
+
+      Left out of `.env`, `upgrade.sh` keeps the list of the running release.
 
 #### Image and Network Configuration
 

@@ -147,6 +147,12 @@ func GetServerPort() int {
 	return getInt(serverPort, 0)
 }
 
+// GetTrustedProxies returns the proxies (IP addresses or CIDRs) whose X-Forwarded-For and
+// X-Real-IP headers name the client address. Empty means no proxy is trusted.
+func GetTrustedProxies() []string {
+	return getStringSlice(serverTrustedProxies, nil)
+}
+
 // IsSSHEnable returns whether SSH access is enabled.
 func IsSSHEnable() bool {
 	return getBool(sshEnable, false)

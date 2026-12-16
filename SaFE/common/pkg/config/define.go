@@ -24,6 +24,8 @@ const (
 	// server
 	serverPrefix = "server."
 	serverPort   = serverPrefix + "port"
+	// serverTrustedProxies lists the proxies (IP addresses or CIDRs) in front of the API server.
+	serverTrustedProxies = serverPrefix + "trusted_proxies"
 
 	// ssh
 	sshPrefix     = "ssh."

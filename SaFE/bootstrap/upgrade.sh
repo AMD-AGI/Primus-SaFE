@@ -453,6 +453,23 @@ write_console_values() {
   AUTH_VALUES_FILE="$out"
 }
 
+# write_trusted_proxy_values adds apiserver.trusted_proxies (TRUSTED_PROXIES, see resolve_trusted_proxies)
+# to the extra values file AUTH_VALUES_FILE, writing it to $1 if no earlier step wrote one; nothing when
+# it is unset, which leaves the chart's empty list.
+write_trusted_proxy_values() {
+  local out="$1" base='{}'
+  if [[ -z "$TRUSTED_PROXIES" ]]; then
+    return 0
+  fi
+  if [[ -n "$AUTH_VALUES_FILE" ]]; then
+    base=$(cat "$AUTH_VALUES_FILE")
+    out="$AUTH_VALUES_FILE"
+  fi
+  jq -n --argjson b "$base" --argjson l "$TRUSTED_PROXIES" '$b * {apiserver: {trusted_proxies: $l}}' > "$out.tmp"
+  mv "$out.tmp" "$out"
+  AUTH_VALUES_FILE="$out"
+}
+
 # write_sso_values adds sso.bridge_allowlist from .env (checked above) to the extra values file
 # AUTH_VALUES_FILE, writing it to $1 if write_auth_values wrote none; nothing when .env does not set it.
 write_sso_values() {
@@ -634,6 +651,7 @@ echo "✅ Support SSO: \"$sso_enable\""
 echo "✅ SSO console sign-in at an OIDC provider (sso.login): \"$oidc_login_enable\""
 echo "✅ SSO bridge allowlist: $([[ -n "${sso_bridge_allowlist+x}" ]] && echo set || echo '[]')"
 echo "✅ Console return prefixes: $([[ -n "${console_return_prefixes+x}" ]] && echo set || echo unset)"
+echo "✅ Apiserver trusted proxies: $([[ -n "${apiserver_trusted_proxies+x}" ]] && echo set || echo unset)"
 echo "✅ Support Tracing: \"${tracing_enable:-false}\" (mode: ${tracing_mode:-error_only})"
 echo "✅ Support LLM Gateway: \"${llm_gateway_enable:-false}\""
 echo "✅ Grafana: enable=\"${grafana_enable:-true}\" (set grafana_enable=false in .env to disable)"
@@ -728,6 +746,25 @@ if [[ -n "${console_return_prefixes+x}" ]]; then
   fi
   if ! jq -e 'type == "array" and all(.[]; type == "string" and test("^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$"))' <<<"$console_return_prefixes" &> /dev/null; then
     echo "Error: console_return_prefixes in .env is not a JSON array of path prefixes such as \"/dispatron\"" >&2
+    exit 1
+  fi
+fi
+# The proxies in front of the apiserver, such as the ingress gateway; see apiserver.trusted_proxies in the
+# chart's values.yaml.
+#   apiserver_trusted_proxies  JSON array of IP addresses or CIDRs, e.g.
+#                              apiserver_trusted_proxies='["10.0.0.0/8"]' -> apiserver.trusted_proxies
+# Left out, the running release keeps its list (resolve_trusted_proxies), and a fresh install trusts
+# none; '[]' trusts none.
+if [[ -n "${apiserver_trusted_proxies+x}" ]]; then
+  if [[ -z "${apiserver_trusted_proxies//[[:space:]]/}" ]]; then
+    apiserver_trusted_proxies='[]'
+  fi
+  if ! command -v jq &> /dev/null; then
+    echo "Error: jq is required when .env sets apiserver_trusted_proxies" >&2
+    exit 1
+  fi
+  if ! jq -e 'type == "array" and all(.[]; type == "string" and test("^([0-9]{1,3}(\\.[0-9]{1,3}){3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?)$"))' <<<"$apiserver_trusted_proxies" &> /dev/null; then
+    echo "Error: apiserver_trusted_proxies in .env is not a JSON array of IP addresses or CIDRs such as \"10.0.0.0/8\"" >&2
     exit 1
   fi
 fi
@@ -953,6 +990,47 @@ resolve_console_return_prefixes() {
   fi
 }
 
+# resolve_trusted_proxies sets TRUSTED_PROXIES to the apiserver.trusted_proxies (JSON) the upgrade
+# renders, or "" for the chart's empty list. apiserver_trusted_proxies in .env wins. Without it the
+# running release keeps its list. Without jq a release that has a list cannot carry it over, so the
+# upgrade stops and asks for the key in .env.
+resolve_trusted_proxies() {
+  local releases live
+  TRUSTED_PROXIES=""
+  if [[ -n "${apiserver_trusted_proxies+x}" ]]; then
+    TRUSTED_PROXIES="$apiserver_trusted_proxies"
+    return 0
+  fi
+  if ! releases=$(helm -n "$NAMESPACE" list); then
+    echo "Error: cannot list the helm releases in $NAMESPACE, so apiserver.trusted_proxies of the running release is unknown" >&2
+    return 1
+  fi
+  if ! grep -q "^$chart_name " <<<"$releases"; then
+    return 0 # nothing installed yet: no proxy is trusted
+  fi
+  if command -v jq &> /dev/null; then
+    if ! live=$(helm -n "$NAMESPACE" get values "$chart_name" -o json); then
+      echo "Error: cannot read the values of release $chart_name, so its apiserver.trusted_proxies is unknown" >&2
+      return 1
+    fi
+    if ! TRUSTED_PROXIES=$(jq -c '.apiserver.trusted_proxies // empty | select(type == "array" and length > 0)' <<<"$live"); then
+      echo "Error: cannot read apiserver.trusted_proxies from the values of release $chart_name" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if ! live=$(helm -n "$NAMESPACE" get values "$chart_name" -o yaml); then
+    echo "Error: cannot read the values of release $chart_name, so its apiserver.trusted_proxies is unknown" >&2
+    return 1
+  fi
+  if awk '/^apiserver:/ {a = 1; next} /^[^ #]/ {a = 0} a && /^  trusted_proxies:/ && !/: *(null|\[\]) *$/ {found = 1} END {exit !found}' <<<"$live"; then
+    echo "Error: release $chart_name runs with apiserver.trusted_proxies, which .env does not set, and without jq it" >&2
+    echo "       cannot be carried over. Nothing has been changed. Add apiserver_trusted_proxies to .env" >&2
+    echo "       (the live value is: helm -n $NAMESPACE get values $chart_name -o yaml, under apiserver)." >&2
+    return 1
+  fi
+}
+
 # Before anything is changed: an upgrade that keeps auth_mode=external must not drop that release's auth settings.
 check_live_auth
 # ... and must not silently turn the per-user directories of external Pods off.
@@ -963,6 +1041,8 @@ resolve_low_utilization || exit 1
 resolve_robust_management_cluster || exit 1
 # ... and must not silently drop the console's return prefixes.
 resolve_console_return_prefixes || exit 1
+# ... and must not silently drop the apiserver's trusted proxies.
+resolve_trusted_proxies || exit 1
 
 echo
 
@@ -1150,6 +1230,7 @@ fi
 write_auth_values "primus-safe/.auth-values.json"
 write_sso_values "primus-safe/.sso-values.json"
 write_console_values "primus-safe/.console-values.json"
+write_trusted_proxy_values "primus-safe/.trusted-proxy-values.json"
 write_cluster_net_values "primus-safe/.cluster-nets-values.json"
 write_post_training_values "primus-safe/.post-training-values.json"
 render_preflight "$values_yaml"

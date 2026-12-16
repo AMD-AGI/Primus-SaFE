@@ -25,6 +25,8 @@ data:
     server:
       # The port of apiserver 
       port: {{ default 8088 (default .Values.apiserver).port }}
+      # Proxies (IP addresses or CIDRs) whose X-Forwarded-For and X-Real-IP name the client address
+      trusted_proxies: {{ toJson (default (list) (default .Values.apiserver).trusted_proxies) }}
     health_check:
       # Whether to enable health check
       enable: {{ default true (default .Values.k8s).enable_health_check }}
