@@ -4,6 +4,7 @@
     :model-value="store.currentWorkspaceId"
     class="ws-select w-full"
     popper-class="ws-select-popper"
+    no-data-text="No workspace yet"
     @visible-change="(v: any) => v && refetch()"
     @update:model-value="onWorkspaceChange"
     :teleported="false"
@@ -31,10 +32,9 @@
       </div>
     </el-option>
 
-    <!-- An empty list tells a user who is not a system administrator where to ask for a workspace -->
-    <template v-if="!userStore.hasManagerAccess" #empty>
-      <div>No workspace yet</div>
-      <el-button class="mt-1" type="primary" link @click="requestAccess">Request access</el-button>
+    <!-- Under the list, empty or not, a user who is not a system administrator finds where to ask for a workspace -->
+    <template v-if="!userStore.hasManagerAccess" #footer>
+      <el-button type="primary" link @click="requestAccess">Request workspace access</el-button>
     </template>
   </el-select>
 </template>
@@ -200,5 +200,9 @@ const dotStyle = (label: string) => ({
   --el-bg-color-overlay: var(--safe-card);
   --el-text-color-regular: var(--safe-text);
   --el-border-color-light: var(--safe-border);
+}
+/* The request entry starts where the options do */
+.ws-select-popper .el-select-dropdown__footer {
+  padding: 8px 20px;
 }
 </style>

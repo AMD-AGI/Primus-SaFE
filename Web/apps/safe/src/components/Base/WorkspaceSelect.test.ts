@@ -10,10 +10,11 @@ vi.mock('vue-router', () => ({
 }))
 
 const user = vi.hoisted(() => ({ hasManagerAccess: false }))
+const list = vi.hoisted(() => ({ items: [] as { workspaceId: string; workspaceName: string }[] }))
 vi.mock('@/stores/user', () => ({ useUserStore: () => user }))
 vi.mock('@/stores/workspace', () => ({
   useWorkspaceStore: () => ({
-    items: [],
+    items: list.items,
     isFetched: true,
     currentWorkspaceId: undefined,
     currentScopes: undefined,
@@ -33,21 +34,35 @@ const openList = async () => {
   return wrapper
 }
 
-describe('WorkspaceSelect with no workspace', () => {
-  it('offers the access request page to a user who is not a system administrator', async () => {
-    const wrapper = await openList()
-    expect(wrapper.text()).toContain('No workspace yet')
+const requestEntry = (wrapper: Awaited<ReturnType<typeof openList>>) =>
+  wrapper.findAll('button').find((b) => b.text() === 'Request workspace access')
 
-    const request = wrapper.findAll('button').find((b) => b.text() === 'Request access')
-    await request?.trigger('click')
-    expect(push).toHaveBeenCalledWith('/workspace-access')
-    wrapper.unmount()
-  })
+describe('WorkspaceSelect access request entry', () => {
+  it.each([
+    [
+      'a list with the default workspace',
+      [{ workspaceId: 'ws-default', workspaceName: 'default' }],
+    ],
+    ['an empty list', []],
+  ])(
+    'opens the access request page from under %s for a user who is not a system administrator',
+    async (_, items) => {
+      user.hasManagerAccess = false
+      list.items = items
+      push.mockClear()
+      const wrapper = await openList()
 
-  it('keeps the plain empty list for a system administrator', async () => {
+      await requestEntry(wrapper)?.trigger('click')
+      expect(push).toHaveBeenCalledWith('/workspace-access')
+      wrapper.unmount()
+    },
+  )
+
+  it('is not offered to a system administrator', async () => {
     user.hasManagerAccess = true
+    list.items = []
     const wrapper = await openList()
-    expect(wrapper.text()).not.toContain('Request access')
+    expect(requestEntry(wrapper)).toBeUndefined()
     wrapper.unmount()
   })
 })
