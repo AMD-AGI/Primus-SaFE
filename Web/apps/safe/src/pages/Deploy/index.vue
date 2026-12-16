@@ -130,7 +130,7 @@
           <el-button v-else circle size="default" :icon="Check" disabled />
 
           <el-tooltip content="Cancel" placement="top">
-            <el-button circle size="default" class="btn-danger-plain" :icon="Close" :disabled="row.status !== 'pending_approval' || row.deploy_name !== userStore.profile?.name" @click="handleCancel(row)" />
+            <el-button circle size="default" class="btn-danger-plain" :icon="Close" :disabled="!canCancel(row)" @click="handleCancel(row)" />
           </el-tooltip>
         </template>
       </el-table-column>
@@ -168,7 +168,7 @@ import { ref, onMounted, reactive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Plus, Check, Close, RefreshLeft, Refresh, CircleCheck, CircleClose, Share } from '@element-plus/icons-vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
-import { getDeployments, rollbackDeployment, retryDeployment, approveDeployment } from '@/services/deploy'
+import { getDeployments, rollbackDeployment, retryDeployment, cancelDeployment } from '@/services/deploy'
 import { formatTimeStr, copyText } from '@/utils'
 import type { DeploymentRequest, DeploymentStatus, DeploymentType } from '@/services/deploy/type'
 import CreateDialog from './Components/CreateDialog.vue'
@@ -355,6 +355,12 @@ const handleRollback = async (row: DeploymentRequest) => {
   }
 }
 
+// Requester or system-admin can cancel a pending approval request
+const canCancel = (row: DeploymentRequest) => {
+  if (row.status !== 'pending_approval') return false
+  return row.deploy_name === userStore.profile?.name || userStore.isManager
+}
+
 const handleCancel = async (row: DeploymentRequest) => {
   try {
     await ElMessageBox.confirm(
@@ -368,10 +374,7 @@ const handleCancel = async (row: DeploymentRequest) => {
     )
 
     loading.value = true
-    await approveDeployment(String(row.id), {
-      approved: false,
-      reason: 'Cancelled by requester',
-    })
+    await cancelDeployment(String(row.id))
     ElMessage.success('Deployment cancelled successfully')
     await fetchData()
   } catch (error) {

@@ -167,6 +167,11 @@ func (h *Handler) ApproveDeploymentRequest(c *gin.Context) {
 	handle(c, h.approveDeploymentRequest)
 }
 
+// CancelDeploymentRequest handles cancellation of a pending request
+func (h *Handler) CancelDeploymentRequest(c *gin.Context) {
+	handle(c, h.cancelDeploymentRequest)
+}
+
 // RollbackDeployment handles rollback
 func (h *Handler) RollbackDeployment(c *gin.Context) {
 	handle(c, h.rollbackDeployment)
@@ -381,6 +386,42 @@ func (h *Handler) getDeploymentRequest(c *gin.Context) (interface{}, error) {
 	}
 
 	return resp, nil
+}
+
+// cancelDeploymentRequest cancels a pending request and persists its status as cancelled
+func (h *Handler) cancelDeploymentRequest(c *gin.Context) (interface{}, error) {
+	idStr := c.Param("id")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil {
+		return nil, commonerrors.NewBadRequest("Invalid ID")
+	}
+
+	req, err := h.dbClient.GetDeploymentRequest(c.Request.Context(), id)
+	if err != nil {
+		return nil, err
+	}
+
+	username, err := h.getAndSetUsername(c)
+	if err != nil {
+		return nil, err
+	}
+
+	if req.Status != StatusPendingApproval {
+		return nil, commonerrors.NewBadRequest("Request is not pending approval")
+	}
+
+	req.ApproverName = dbutils.NullString(username)
+	req.Status = StatusCancelled
+	req.ApprovalResult = dbutils.NullString(StatusCancelled)
+	if err := h.dbClient.UpdateDeploymentRequest(c.Request.Context(), req); err != nil {
+		return nil, err
+	}
+
+	return ApprovalResp{
+		Id:      req.Id,
+		Status:  req.Status,
+		Message: fmt.Sprintf("Deployment request %s", req.Status),
+	}, nil
 }
 
 func (h *Handler) approveDeploymentRequest(c *gin.Context) (interface{}, error) {

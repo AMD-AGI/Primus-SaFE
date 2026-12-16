@@ -41,6 +41,12 @@ export const approveDeployment = (id: string, data: ApprovalRequest): Promise<De
   request.post(`/cd/deployments/${id}/approve`, data)
 
 /**
+ * Cancel a pending deployment request
+ */
+export const cancelDeployment = (id: string): Promise<DeploymentRequest> =>
+  request.post(`/cd/deployments/${id}/cancel`)
+
+/**
  * Rollback to a specific deployment
  */
 export const rollbackDeployment = (id: string): Promise<DeploymentRequest> =>

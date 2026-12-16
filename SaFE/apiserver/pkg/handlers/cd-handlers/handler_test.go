@@ -377,6 +377,68 @@ func TestApproveDeploymentRequest(t *testing.T) {
 	})
 }
 
+func TestCancelDeploymentRequest(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	t.Run("admin cancels another user's request", func(t *testing.T) {
+		h, mockDB := setupTestHandler(ctrl)
+
+		req := &dbclient.DeploymentRequest{
+			Id:         1,
+			DeployName: "requester",
+			Status:     StatusPendingApproval,
+		}
+
+		mockDB.EXPECT().GetDeploymentRequest(gomock.Any(), int64(1)).Return(req, nil)
+		mockDB.EXPECT().UpdateDeploymentRequest(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(ctx context.Context, r *dbclient.DeploymentRequest) error {
+				assert.Equal(t, StatusCancelled, r.Status)
+				assert.Equal(t, StatusCancelled, r.ApprovalResult.String)
+				assert.Equal(t, testUserName, r.ApproverName.String)
+				return nil
+			})
+
+		rsp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rsp)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/cd/deployments/1/cancel", nil)
+		c.Params = gin.Params{{Key: "id", Value: "1"}}
+		c.Set(common.UserId, testUserId)
+
+		h.CancelDeploymentRequest(c)
+
+		assert.Equal(t, http.StatusOK, rsp.Code)
+
+		var resp ApprovalResp
+		err := json.Unmarshal(rsp.Body.Bytes(), &resp)
+		require.NoError(t, err)
+		assert.Equal(t, StatusCancelled, resp.Status)
+	})
+
+	t.Run("cannot cancel non-pending request", func(t *testing.T) {
+		h, mockDB := setupTestHandler(ctrl)
+
+		req := &dbclient.DeploymentRequest{
+			Id:         1,
+			DeployName: "requester",
+			Status:     StatusDeployed,
+		}
+
+		mockDB.EXPECT().GetDeploymentRequest(gomock.Any(), int64(1)).Return(req, nil)
+
+		rsp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rsp)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/cd/deployments/1/cancel", nil)
+		c.Params = gin.Params{{Key: "id", Value: "1"}}
+		c.Set(common.UserId, testUserId)
+
+		h.CancelDeploymentRequest(c)
+
+		assert.Equal(t, http.StatusBadRequest, rsp.Code)
+		assert.Contains(t, rsp.Body.String(), "not pending approval")
+	})
+}
+
 func TestRollbackDeployment(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
