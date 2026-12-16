@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
@@ -450,6 +451,79 @@ func TestDataplaneGrafanaUpdateKeepsOtherMetadata(t *testing.T) {
 	assert.Equal(t, []string{"other/finalizer"}, ds.GetFinalizers())
 	url, _, _ := unstructured.NestedString(ds.Object, "spec", "datasource", "url")
 	assert.Contains(t, url, "10.0.0.9")
+}
+
+// countUpdates counts the updates of data sources a fake dynamic client was asked for.
+func countUpdates(actions []k8stesting.Action) int {
+	n := 0
+	for _, a := range actions {
+		if a.GetVerb() == "update" && a.GetResource().Resource == "grafanadatasources" {
+			n++
+		}
+	}
+	return n
+}
+
+// dropSpecUID rewrites a stored data source without spec.uid, as one written before the writers set it.
+func dropSpecUID(t *testing.T, dyn dynamic.Interface, namespace, name string) {
+	t.Helper()
+	res := dyn.Resource(grafanaDatasourceGVR).Namespace(namespace)
+	ds, err := res.Get(context.Background(), name, metav1.GetOptions{})
+	require.NoError(t, err)
+	unstructured.RemoveNestedField(ds.Object, "spec", "uid")
+	_, err = res.Update(context.Background(), ds, metav1.UpdateOptions{})
+	require.NoError(t, err)
+}
+
+// Both writers put the uid in spec.uid as well on a data source they create, and leave spec.uid off
+// one created with spec.datasource.uid alone: an unchanged pass writes nothing, a changed one keeps
+// it off.
+func TestTheWritersSetSpecUIDOnANewDatasourceOnly(t *testing.T) {
+	ctx := context.Background()
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("c1", nil)})
+	tt.withPlane("c1", caConfig, []byte("t"))
+	tt.reconcile(t, "c1")
+	uid, _, _ := unstructured.NestedString(tt.datasource(t, "c1").Object, "spec", "uid")
+	assert.Equal(t, "c1", uid)
+
+	dropSpecUID(t, tt.dyn, dpTestNamespace, "c1")
+	before := countUpdates(tt.dyn.Actions())
+	tt.reconcile(t, "c1")
+	assert.Equal(t, before, countUpdates(tt.dyn.Actions()), "an unchanged pass over an older object wrote it")
+	tt.withPlane("c1", &rest.Config{Host: "https://changed:6443", TLSClientConfig: rest.TLSClientConfig{CAData: []byte("cluster-ca")}}, []byte("t"))
+	tt.reconcile(t, "c1")
+	_, has, _ := unstructured.NestedString(tt.datasource(t, "c1").Object, "spec", "uid")
+	assert.False(t, has, "spec.uid added to an older object")
+
+	s := newFakeGrafanaSyncer()
+	fake := s.dynClient.(*dynamicfake.FakeDynamicClient)
+	require.NoError(t, s.applyDatasource(ctx, s.buildDatasource("c1-prometheus", "prometheus", "http://x", "c1", "c1", nil)))
+	got, err := s.dynClient.Resource(grafanaDatasourceGVR).Namespace("monitoring").Get(ctx, "c1-prometheus", metav1.GetOptions{})
+	require.NoError(t, err)
+	uid, _, _ = unstructured.NestedString(got.Object, "spec", "uid")
+	assert.Equal(t, "c1", uid)
+	dropSpecUID(t, s.dynClient, "monitoring", "c1-prometheus")
+	before = countUpdates(fake.Actions())
+	require.NoError(t, s.applyDatasource(ctx, s.buildDatasource("c1-prometheus", "prometheus", "http://x", "c1", "c1", nil)))
+	assert.Equal(t, before, countUpdates(fake.Actions()), "the syncer wrote an older object for spec.uid alone")
+	require.NoError(t, s.applyDatasource(ctx, s.buildDatasource("c1-prometheus", "prometheus", "http://y", "c1", "c1", nil)))
+	got, err = s.dynClient.Resource(grafanaDatasourceGVR).Namespace("monitoring").Get(ctx, "c1-prometheus", metav1.GetOptions{})
+	require.NoError(t, err)
+	_, has, _ = unstructured.NestedString(got.Object, "spec", "uid")
+	assert.False(t, has, "the syncer added spec.uid to an older object")
+}
+
+// A failed remove for a cluster that keeps robust-api returns the error alone, so controller-runtime's
+// backoff is not mixed with a requeue.
+func TestDataplaneGrafanaReturnsTheErrorAloneWhenTheRemoveFails(t *testing.T) {
+	ours := (&DataplaneGrafanaReconciler{namespace: dpTestNamespace}).datasource("c1", &dataplaneReader{host: "https://x", token: []byte("t")})
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("c1", map[string]string{annotationRobustEndpoint: "http://robust"})}, ours)
+	tt.dyn.PrependReactor("delete", "grafanadatasources", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("down")
+	})
+	res, err := tt.r.Reconcile(context.Background(), ctrlruntime.Request{NamespacedName: types.NamespacedName{Name: "c1"}})
+	assert.ErrorContains(t, err, "down")
+	assert.Equal(t, ctrlruntime.Result{}, res)
 }
 
 func TestDataplaneGrafanaRefusesObjectsItDoesNotOwn(t *testing.T) {

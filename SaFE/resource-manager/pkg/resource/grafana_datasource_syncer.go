@@ -211,6 +211,7 @@ func (s *GrafanaDatasourceSyncer) buildDatasource(name, dsType, url, clusterName
 				},
 			},
 			"spec": map[string]interface{}{
+				"uid":                       uid,
 				"allowCrossNamespaceImport": true,
 				"instanceSelector": map[string]interface{}{
 					"matchLabels": map[string]interface{}{
@@ -269,11 +270,12 @@ func (s *GrafanaDatasourceSyncer) applyDatasource(ctx context.Context, ds *unstr
 			labels[k], labelsKept = v, false
 		}
 	}
-	if labelsKept && reflect.DeepEqual(existing.Object["spec"], ds.Object["spec"]) {
+	spec := keepSpecUID(ds.Object["spec"].(map[string]interface{}), existing)
+	if labelsKept && reflect.DeepEqual(existing.Object["spec"], spec) {
 		return nil
 	}
 	existing.SetLabels(labels)
-	existing.Object["spec"] = ds.Object["spec"]
+	existing.Object["spec"] = spec
 	if _, err = resource.Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("update %s: %w", name, err)
 	}

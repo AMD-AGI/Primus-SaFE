@@ -245,7 +245,10 @@ func (r *DataplaneGrafanaReconciler) Reconcile(ctx context.Context, req ctrlrunt
 		return ctrlruntime.Result{RequeueAfter: dataplaneGrafanaRetryShort}, nil
 	case has:
 		r.skipped.Delete(name)
-		return ctrlruntime.Result{RequeueAfter: r.requeueAfter(cluster, has)}, r.remove(ctx, name)
+		if err := r.remove(ctx, name); err != nil {
+			return ctrlruntime.Result{}, err
+		}
+		return ctrlruntime.Result{RequeueAfter: r.requeueAfter(cluster, has)}, nil
 	}
 	// The data sources are listed first: without Grafana there is nothing to read the data plane for.
 	taken, err := r.uidTaken(ctx, name)
@@ -349,6 +352,26 @@ func (r *DataplaneGrafanaReconciler) readReader(ctx context.Context, c *v1.Clust
 		reader.serverName = apiserverServiceName
 	}
 	return reader, nil
+}
+
+// keepSpecUID makes the spec written over existing carry spec.uid only when existing does. The
+// writers put the uid in both fields of a new data source, spec.uid being the one the operator
+// prefers, but do not add spec.uid to one created with the deprecated field alone, so an object
+// already in Grafana is not changed by it.
+func keepSpecUID(spec map[string]interface{}, existing *unstructured.Unstructured) map[string]interface{} {
+	if _, has, _ := unstructured.NestedString(existing.Object, "spec", "uid"); has {
+		return spec
+	}
+	if _, ok := spec["uid"]; !ok {
+		return spec
+	}
+	out := make(map[string]interface{}, len(spec))
+	for k, v := range spec {
+		if k != "uid" {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // datasourceUID is the uid of a GrafanaDatasource: spec.uid, which the operator prefers, else the
@@ -464,6 +487,7 @@ func (r *DataplaneGrafanaReconciler) datasource(cluster string, reader *dataplan
 			"labels":    labels,
 		},
 		"spec": map[string]interface{}{
+			"uid":                       cluster,
 			"allowCrossNamespaceImport": true,
 			"instanceSelector": map[string]interface{}{
 				"matchLabels": map[string]interface{}{"system": "primus-safe"},
@@ -519,11 +543,12 @@ func (r *DataplaneGrafanaReconciler) applyDatasource(ctx context.Context, ds *un
 			labels[k], labelsKept = v, false
 		}
 	}
-	if labelsKept && reflect.DeepEqual(existing.Object["spec"], ds.Object["spec"]) {
+	spec := keepSpecUID(ds.Object["spec"].(map[string]interface{}), existing)
+	if labelsKept && reflect.DeepEqual(existing.Object["spec"], spec) {
 		return nil
 	}
 	existing.SetLabels(labels)
-	existing.Object["spec"] = ds.Object["spec"]
+	existing.Object["spec"] = spec
 	if _, err = resource.Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("update the data source %s: %w", ds.GetName(), err)
 	}
