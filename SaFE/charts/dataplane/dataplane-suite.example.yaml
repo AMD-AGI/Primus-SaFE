@@ -123,7 +123,7 @@ spec:
   - name: vmagent
     chart:
       url: oci://registry-1.docker.io/primussafe/vmagent
-      version: 0.1.0
+      version: 0.1.1
     dependsOn: [victoriametrics, telemetry-gateway]
     values: |
       global:
@@ -175,7 +175,16 @@ spec:
     - name: dataplane-collector
       values: |
         replicaCount: 0
+    # Robust's gpu-exporter and rdma-exporter stay in primus-robust until their upstream replacement; once Robust's
+    # vmagent is stopped, this one scrapes them, with the same job and node labels.
     - name: vmagent
       values: |
         vmagent:
           replicas: 0
+          extraServiceScrapes:
+            - name: robust-gpu-exporter
+              namespace: primus-robust
+              selector: {app.kubernetes.io/name: gpu-exporter}
+            - name: robust-rdma-exporter
+              namespace: primus-robust
+              selector: {app.kubernetes.io/name: rdma-exporter}
