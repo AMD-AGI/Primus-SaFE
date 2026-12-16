@@ -271,9 +271,9 @@ type diskProbeResult struct {
 }
 
 // runDiskProbe creates the probe pod of a node when it is missing and returns its result once finished.
-func runDiskProbe(ctx context.Context, kube kubernetes.Interface, sc *v1.StorageCluster,
+func runDiskProbe(ctx context.Context, factory *storageClients, sc *v1.StorageCluster,
 	namespace, k8sNode, image string) (*diskProbeResult, error) {
-	pods := kube.CoreV1().Pods(namespace)
+	pods := factory.ClientSet().CoreV1().Pods(namespace)
 	name := diskProbePodName(sc.Name, k8sNode)
 	pod, err := pods.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -290,7 +290,7 @@ func runDiskProbe(ctx context.Context, kube kubernetes.Interface, sc *v1.Storage
 	}
 	switch pod.Status.Phase {
 	case corev1.PodSucceeded:
-		raw, err := pods.GetLogs(name, &corev1.PodLogOptions{Container: diskProbeContainer}).DoRaw(ctx)
+		raw, err := factory.PodLogs(ctx, namespace, name, &corev1.PodLogOptions{Container: diskProbeContainer})
 		if err != nil {
 			return nil, err
 		}

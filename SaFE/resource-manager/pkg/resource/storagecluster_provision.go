@@ -12,18 +12,20 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 )
 
 const (
@@ -55,8 +57,15 @@ func rookAddonName(sc *v1.StorageCluster) string {
 
 // provisionCeph installs the Rook operator and creates the CephCluster on blank data disks of the nodes
 // of the spec.
-func (r *StorageClusterReconciler) provisionCeph(ctx context.Context, factory *commonclient.ClientFactory,
+func (r *StorageClusterReconciler) provisionCeph(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster, nodes *storageNodeIndex) (ctrlruntime.Result, error) {
+	existing, err := existingRook(ctx, factory, sc)
+	if err != nil {
+		return ctrlruntime.Result{}, err
+	}
+	if existing != "" {
+		return r.report(ctx, sc, lastObservation(sc, v1.StorageClusterFailed, existing), storageSyncInterval)
+	}
 	message, failed, err := r.ensureRookOperator(ctx, factory, sc)
 	if err != nil {
 		return ctrlruntime.Result{}, err
@@ -111,10 +120,35 @@ func (r *StorageClusterReconciler) provisionCeph(ctx context.Context, factory *c
 		storageScalingInterval)
 }
 
+// existingRook describes the CephCluster or the Rook operator of another namespace that the hosting
+// cluster already runs, or returns an empty string when a new Ceph can be installed.
+func existingRook(ctx context.Context, factory *storageClients, sc *v1.StorageCluster) (string, error) {
+	clusters, err := listCephClusters(ctx, factory.DynamicClient())
+	if err != nil {
+		return "", err
+	}
+	if len(clusters) > 0 {
+		return fmt.Sprintf("the cluster %s already runs the ceph cluster %s/%s, adopt it instead of creating a new one",
+			sc.Spec.Cluster, clusters[0].GetNamespace(), clusters[0].GetName()), nil
+	}
+	deployments, err := factory.ClientSet().AppsV1().Deployments(metav1.NamespaceAll).List(ctx,
+		metav1.ListOptions{FieldSelector: "metadata.name=" + rookOperatorName})
+	if err != nil {
+		return "", err
+	}
+	for i := range deployments.Items {
+		if deploy := &deployments.Items[i]; deploy.Name == rookOperatorName && deploy.Namespace != sc.CephNamespace() {
+			return fmt.Sprintf("the cluster %s already runs a rook operator in namespace %s, adopt its ceph cluster instead of creating a new one",
+				sc.Spec.Cluster, deploy.Namespace), nil
+		}
+	}
+	return "", nil
+}
+
 // ensureRookOperator installs the Rook operator through an addon when the namespace of the storage has
 // none. It returns what the installation is waiting for, or an empty string once the operator runs; the
 // second result tells whether the installation cannot proceed.
-func (r *StorageClusterReconciler) ensureRookOperator(ctx context.Context, factory *commonclient.ClientFactory,
+func (r *StorageClusterReconciler) ensureRookOperator(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster) (string, bool, error) {
 	deploy, err := factory.ClientSet().AppsV1().Deployments(sc.CephNamespace()).Get(ctx, rookOperatorName, metav1.GetOptions{})
 	if err == nil {
@@ -279,36 +313,99 @@ func addCephPlacementHosts(ceph *unstructured.Unstructured, hosts []string) erro
 
 // ensureCephResources creates the block pool, the filesystem, the object store and the storage classes
 // of a created Ceph once its CephCluster is ready. It returns what it is waiting for, or an empty string
-// once everything is set up.
-func ensureCephResources(ctx context.Context, factory *commonclient.ClientFactory, sc *v1.StorageCluster,
-	ceph *unstructured.Unstructured) (string, error) {
+// once everything is set up; the second result tells whether the setup cannot proceed.
+func ensureCephResources(ctx context.Context, factory *storageClients, sc *v1.StorageCluster,
+	ceph *unstructured.Unstructured) (string, bool, error) {
 	if phase, _, _ := unstructured.NestedString(ceph.Object, "status", "phase"); phase != cephPhaseReady {
 		message, _, _ := unstructured.NestedString(ceph.Object, "status", "message")
 		if message == "" {
-			return "waiting for the ceph cluster to start", nil
+			return "waiting for the ceph cluster to start", false, nil
 		}
-		return "waiting for the ceph cluster to start: " + message, nil
+		return "waiting for the ceph cluster to start: " + message, false, nil
 	}
 	var waiting []string
 	for _, object := range newCephResources(sc, ceph) {
 		ready, err := ensureCephResource(ctx, factory.DynamicClient(), object)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if !ready {
 			waiting = append(waiting, object.GetKind()+"/"+object.GetName())
 		}
 	}
 	if len(waiting) > 0 {
-		return fmt.Sprintf("waiting for %d ceph resources to be ready (%s)", len(waiting), listNames(waiting)), nil
+		return fmt.Sprintf("waiting for %d ceph resources to be ready (%s)", len(waiting), listNames(waiting)), false, nil
 	}
-	classes := factory.ClientSet().StorageV1().StorageClasses()
 	for _, class := range newCephStorageClasses(sc) {
-		if _, err := classes.Create(ctx, class, metav1.CreateOptions{}); client.IgnoreAlreadyExists(err) != nil {
-			return "", err
+		owned, err := ensureStorageClass(ctx, factory.ClientSet(), sc, class)
+		if err != nil {
+			return "", false, err
+		}
+		if !owned {
+			return fmt.Sprintf("the storage class %s already exists and was not created by this storage cluster",
+				class.Name), true, nil
 		}
 	}
-	return "", nil
+	return "", false, nil
+}
+
+// ensureStorageClass creates a storage class when it is missing and reports whether the storage class of
+// that name was created by the storage cluster.
+func ensureStorageClass(ctx context.Context, kube kubernetes.Interface, sc *v1.StorageCluster,
+	class *storagev1.StorageClass) (bool, error) {
+	classes := kube.StorageV1().StorageClasses()
+	current, err := classes.Get(ctx, class.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		if _, err = classes.Create(ctx, class, metav1.CreateOptions{}); !apierrors.IsAlreadyExists(err) {
+			return err == nil, err
+		}
+		current, err = classes.Get(ctx, class.Name, metav1.GetOptions{})
+	}
+	if err != nil {
+		return false, err
+	}
+	return current.Labels[v1.StorageClusterNameLabel] == sc.Name, nil
+}
+
+// syncCephDaemonPlacement gives the metadata servers and the gateways of a created Ceph the placement of
+// the daemons of its CephCluster.
+func syncCephDaemonPlacement(ctx context.Context, dyn dynamic.Interface, sc *v1.StorageCluster,
+	ceph *unstructured.Unstructured) error {
+	placement, _, _ := unstructured.NestedMap(ceph.Object, "spec", "placement", "all")
+	if len(placement) == 0 {
+		return nil
+	}
+	daemons := []struct{ resource, name, field string }{
+		{"cephfilesystems", cephFilesystemName, "metadataServer"},
+		{"cephobjectstores", cephObjectStoreName, "gateway"},
+	}
+	for _, daemon := range daemons {
+		api := dyn.Resource(schema.GroupVersionResource{Group: cephGroup, Version: "v1", Resource: daemon.resource}).
+			Namespace(sc.CephNamespace())
+		object, err := api.Get(ctx, daemon.name, metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+				continue
+			}
+			return err
+		}
+		if object.GetLabels()[v1.StorageClusterNameLabel] != sc.Name {
+			continue
+		}
+		current, _, _ := unstructured.NestedMap(object.Object, "spec", daemon.field, "placement")
+		if apiequality.Semantic.DeepEqual(current, placement) {
+			continue
+		}
+		if err = unstructured.SetNestedMap(object.Object, placement, "spec", daemon.field, "placement"); err != nil {
+			return err
+		}
+		if _, err = api.Update(ctx, object, metav1.UpdateOptions{}); err != nil {
+			return err
+		}
+		klog.Infof("storage cluster %s: updated the placement of %s/%s on cluster %s",
+			sc.Name, object.GetKind(), object.GetName(), sc.Spec.Cluster)
+	}
+	return nil
 }
 
 // ensureCephResource creates a Rook resource when it is missing and reports whether it is ready.

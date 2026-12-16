@@ -13,10 +13,13 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -26,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonnodes "github.com/AMD-AIG-AIMA/SAFE/common/pkg/nodes"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
@@ -57,6 +59,32 @@ type storageRetry struct {
 	generation int64
 	after      time.Time
 	problems   []string
+}
+
+// storageClients are the clients of the hosting cluster of a storage cluster.
+type storageClients struct {
+	kube kubernetes.Interface
+	dyn  dynamic.Interface
+	// logs reads the output of a pod container; the pods API of kube is used when it is nil
+	logs func(ctx context.Context, namespace, name string, opts *corev1.PodLogOptions) ([]byte, error)
+}
+
+// ClientSet returns the typed client of the hosting cluster.
+func (c *storageClients) ClientSet() kubernetes.Interface {
+	return c.kube
+}
+
+// DynamicClient returns the dynamic client of the hosting cluster.
+func (c *storageClients) DynamicClient() dynamic.Interface {
+	return c.dyn
+}
+
+// PodLogs reads the output of a pod container on the hosting cluster.
+func (c *storageClients) PodLogs(ctx context.Context, namespace, name string, opts *corev1.PodLogOptions) ([]byte, error) {
+	if c.logs != nil {
+		return c.logs(ctx, namespace, name, opts)
+	}
+	return c.kube.CoreV1().Pods(namespace).GetLogs(name, opts).DoRaw(ctx)
 }
 
 // storageNodeIndex looks up the SaFE nodes of a cluster by SaFE name and by Kubernetes node name.
@@ -135,13 +163,30 @@ func (r *StorageClusterReconciler) Reconcile(ctx context.Context, req ctrlruntim
 	return result, err
 }
 
-// reconcileCeph handles a storage cluster backed by a Rook CephCluster.
-func (r *StorageClusterReconciler) reconcileCeph(ctx context.Context, sc *v1.StorageCluster) (ctrlruntime.Result, error) {
+// hostingClients returns the clients of the hosting cluster of a storage cluster, or nil when the cluster
+// is not reachable.
+func (r *StorageClusterReconciler) hostingClients(sc *v1.StorageCluster) *storageClients {
 	factory, err := commonutils.GetK8sClientFactory(r.clientManager, sc.Spec.Cluster)
 	if err != nil || !factory.IsValid() {
+		return nil
+	}
+	return &storageClients{kube: factory.ClientSet(), dyn: factory.DynamicClient()}
+}
+
+// reconcileCeph handles a storage cluster backed by a Rook CephCluster.
+func (r *StorageClusterReconciler) reconcileCeph(ctx context.Context, sc *v1.StorageCluster) (ctrlruntime.Result, error) {
+	factory := r.hostingClients(sc)
+	if factory == nil {
 		return r.report(ctx, sc, lastObservation(sc, v1.StorageClusterPending,
 			fmt.Sprintf("the cluster %s is not reachable", sc.Spec.Cluster)), storageSyncInterval)
 	}
+	return r.syncCeph(ctx, factory, sc)
+}
+
+// syncCeph brings the Rook CephCluster on the hosting cluster in step with the storage cluster and
+// reports its state.
+func (r *StorageClusterReconciler) syncCeph(ctx context.Context, factory *storageClients,
+	sc *v1.StorageCluster) (ctrlruntime.Result, error) {
 	nodes, err := r.listNodes(ctx, sc.Spec.Cluster)
 	if err != nil {
 		return ctrlruntime.Result{}, err
@@ -157,6 +202,11 @@ func (r *StorageClusterReconciler) reconcileCeph(ctx context.Context, sc *v1.Sto
 	}
 	if err != nil {
 		return ctrlruntime.Result{}, err
+	}
+	if sc.IsProvisioned() && !isCephCreatedBy(ceph, sc) {
+		return r.report(ctx, sc, lastObservation(sc, v1.StorageClusterFailed, fmt.Sprintf(
+			"the ceph cluster %s/%s of cluster %s was not created by this storage cluster, adopt it instead",
+			sc.CephNamespace(), sc.CephName(), sc.Spec.Cluster)), storageSyncInterval)
 	}
 	imported := sc.Status.Imported
 	if !imported && !sc.IsProvisioned() {
@@ -176,7 +226,23 @@ func (r *StorageClusterReconciler) reconcileCeph(ctx context.Context, sc *v1.Sto
 	plan := planScale(sc, ceph, nodes)
 	problems, removals := plan.problems, plan.removals
 	probing := 0
+	// Data disks are added before a removal starts; a removal that has started is finished first.
+	removing := len(removals) > 0 && removals[0].Phase != v1.StorageRemovalPending
 	switch {
+	case len(plan.requests) > 0 && !removing:
+		if retry, waiting := r.getRetry(sc); waiting {
+			problems = append(problems, retry.problems...)
+			break
+		}
+		var found []string
+		probing, found, err = r.scaleUp(ctx, factory, sc, ceph, plan.requests)
+		if err != nil {
+			return ctrlruntime.Result{}, err
+		}
+		if probing == 0 && len(found) > 0 {
+			r.setRetry(sc, found)
+		}
+		problems = append(problems, found...)
 	case len(removals) > 0:
 		retry, waiting := r.getRetry(sc)
 		if waiting && removals[0].Phase == v1.StorageRemovalPending {
@@ -197,25 +263,11 @@ func (r *StorageClusterReconciler) reconcileCeph(ctx context.Context, sc *v1.Sto
 		if len(removals) == 0 {
 			removals = nil
 		}
-	case len(plan.requests) == 0:
+	default:
 		r.clearRetry(sc.Name)
 		if err = deleteDiskProbePods(ctx, factory.ClientSet(), sc, sc.CephNamespace()); err != nil {
 			return ctrlruntime.Result{}, err
 		}
-	default:
-		if retry, waiting := r.getRetry(sc); waiting {
-			problems = append(problems, retry.problems...)
-			break
-		}
-		var found []string
-		probing, found, err = r.scaleUp(ctx, factory, sc, ceph, plan.requests)
-		if err != nil {
-			return ctrlruntime.Result{}, err
-		}
-		if probing == 0 && len(found) > 0 {
-			r.setRetry(sc, found)
-		}
-		problems = append(problems, found...)
 	}
 
 	obs, err := observeCeph(ctx, factory, sc, ceph, nodes)
@@ -224,11 +276,22 @@ func (r *StorageClusterReconciler) reconcileCeph(ctx context.Context, sc *v1.Sto
 	}
 	obs.removals, obs.imported, obs.provisioned = removals, imported, sc.Status.Provisioned
 	creating := ""
-	if sc.IsProvisioned() && !obs.provisioned {
-		if creating, err = ensureCephResources(ctx, factory, sc, ceph); err != nil {
+	switch {
+	case !sc.IsProvisioned():
+	case obs.provisioned:
+		if err = syncCephDaemonPlacement(ctx, factory.DynamicClient(), sc, ceph); err != nil {
+			return ctrlruntime.Result{}, err
+		}
+	default:
+		var failed bool
+		if creating, failed, err = ensureCephResources(ctx, factory, sc, ceph); err != nil {
 			return ctrlruntime.Result{}, err
 		}
 		obs.provisioned = creating == ""
+		if failed {
+			problems = append(problems, creating)
+			creating = ""
+		}
 	}
 	interval := storageSyncInterval
 	switch {
@@ -338,7 +401,7 @@ func (r *StorageClusterReconciler) pruneNodes(ctx context.Context, sc *v1.Storag
 // scaleUp probes the nodes that need more data disks and, once every probe has finished, adds the blank
 // disks it found to the CephCluster in one update. It returns the number of probes still running and the
 // requests that could not be met.
-func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *commonclient.ClientFactory,
+func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster, ceph *unstructured.Unstructured, requests []diskRequest) (int, []string, error) {
 	image := cephImage(ceph)
 	if image == "" {
@@ -373,13 +436,17 @@ func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *commonc
 }
 
 // selectDisks probes the nodes of the requests and, once every probe has finished, picks the requested
-// number of blank data disks on each node, leaving out the devices already in use. It returns the number
-// of probes still running, the picked device paths by Kubernetes node name and the requests that could
-// not be met.
-func (r *StorageClusterReconciler) selectDisks(ctx context.Context, factory *commonclient.ClientFactory,
+// number of blank data disks on each node, leaving out the devices already in use and the devices listed
+// by the other CephClusters of the hosting cluster. It returns the number of probes still running, the
+// picked device paths by Kubernetes node name and the requests that could not be met.
+func (r *StorageClusterReconciler) selectDisks(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster, image string, requests []diskRequest,
 	devices map[string][]string) (int, map[string][]string, []string, error) {
 	var problems []string
+	reserved, err := otherCephDevices(ctx, factory.DynamicClient(), sc.CephNamespace(), sc.CephName())
+	if err != nil {
+		return 0, nil, nil, err
+	}
 	prefixes := devicePathPrefixes(devices)
 	additions := map[string][]string{}
 	probing := 0
@@ -390,7 +457,7 @@ func (r *StorageClusterReconciler) selectDisks(ctx context.Context, factory *com
 			problems = append(problems, err.Error())
 			continue
 		}
-		result, err := runDiskProbe(ctx, factory.ClientSet(), sc, sc.CephNamespace(), req.k8sNode, image)
+		result, err := runDiskProbe(ctx, factory, sc, sc.CephNamespace(), req.k8sNode, image)
 		if err != nil {
 			return 0, nil, nil, err
 		}
@@ -400,7 +467,8 @@ func (r *StorageClusterReconciler) selectDisks(ctx context.Context, factory *com
 		case result.failure != "":
 			problems = append(problems, result.failure)
 		default:
-			paths, found := result.inventory.selectBlankDisks(dataDisk, devices[req.k8sNode], prefixes, req.count)
+			used := append(append([]string{}, devices[req.k8sNode]...), reserved[req.k8sNode]...)
+			paths, found := result.inventory.selectBlankDisks(dataDisk, used, prefixes, req.count)
 			if paths == nil {
 				problems = append(problems, fmt.Sprintf("the node %s needs %d blank data disks of %s, found %d",
 					req.node, req.count, dataDisk.Quantity.String(), found))
@@ -433,8 +501,8 @@ func (r *StorageClusterReconciler) getDataDisk(ctx context.Context, nodeName str
 }
 
 // observeCeph reads the health, the capacity and the per-node devices and daemons of the CephCluster.
-// The phase is Scaling while a node runs fewer daemons than the devices listed for it.
-func observeCeph(ctx context.Context, factory *commonclient.ClientFactory, sc *v1.StorageCluster,
+// The phase is Scaling while a node has fewer running daemons than the devices listed for it.
+func observeCeph(ctx context.Context, factory *storageClients, sc *v1.StorageCluster,
 	ceph *unstructured.Unstructured, nodes *storageNodeIndex) (storageObservation, error) {
 	obs := storageObservation{phase: v1.StorageClusterReady, health: cephHealth(ceph), capacity: cephCapacity(ceph)}
 	osds, err := listCephOsds(ctx, factory.ClientSet(), sc.CephNamespace())
@@ -454,7 +522,13 @@ func observeCeph(ctx context.Context, factory *commonclient.ClientFactory, sc *v
 			status.Name = node.Name
 			status.Flavor = v1.GetNodeFlavorId(node)
 		}
-		if missing := len(status.Devices) - len(status.Osds); missing > 0 {
+		ready := 0
+		for _, osd := range status.Osds {
+			if osd.Ready {
+				ready++
+			}
+		}
+		if missing := len(status.Devices) - ready; missing > 0 {
 			starting += missing
 		}
 		obs.nodes = append(obs.nodes, status)

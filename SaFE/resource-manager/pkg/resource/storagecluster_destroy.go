@@ -28,8 +28,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
-	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/utils"
 )
 
@@ -72,8 +70,9 @@ func (r *StorageClusterReconciler) reconcileDelete(ctx context.Context, sc *v1.S
 		return ctrlruntime.Result{}, nil
 	}
 	destroy := sc.Spec.Type == v1.StorageClusterCeph && sc.Spec.DeletionPolicy == v1.StorageDeletionDestroy
-	factory, err := commonutils.GetK8sClientFactory(r.clientManager, sc.Spec.Cluster)
-	reachable := err == nil && factory.IsValid()
+	factory := r.hostingClients(sc)
+	reachable := factory != nil
+	var err error
 	switch {
 	case !reachable && destroy:
 		return r.report(ctx, sc, lastObservation(sc, v1.StorageClusterDeleting,
@@ -86,8 +85,6 @@ func (r *StorageClusterReconciler) reconcileDelete(ctx context.Context, sc *v1.S
 		if message != "" {
 			return r.report(ctx, sc, lastObservation(sc, v1.StorageClusterDeleting, message), storageScalingInterval)
 		}
-		klog.Infof("storage cluster %s: destroyed ceph cluster %s/%s on cluster %s",
-			sc.Name, sc.CephNamespace(), sc.CephName(), sc.Spec.Cluster)
 	}
 	if reachable && sc.Spec.Type == v1.StorageClusterCeph {
 		if err = deleteStorageTaskPods(ctx, factory.ClientSet(), sc); err != nil && !apierrors.IsNotFound(err) {
@@ -111,13 +108,19 @@ func deleteStorageTaskPods(ctx context.Context, kube kubernetes.Interface, sc *v
 // destroyCeph removes the Ceph cluster with its pools, filesystems, object stores and storage classes,
 // has Rook erase its data disks, and uninstalls the Rook operator when the storage cluster installed it.
 // It returns what the teardown is waiting for, or an empty string once everything is gone. Nothing is
-// removed while volumes or buckets of the storage are still in use.
-func (r *StorageClusterReconciler) destroyCeph(ctx context.Context, factory *commonclient.ClientFactory,
+// removed while volumes or buckets of the storage are still in use, and a CephCluster that a storage
+// cluster installing its own Ceph did not create is left as it is.
+func (r *StorageClusterReconciler) destroyCeph(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster) (string, error) {
 	kube, dyn, namespace := factory.ClientSet(), factory.DynamicClient(), sc.CephNamespace()
 	ceph, err := getCephCluster(ctx, dyn, namespace, sc.CephName())
 	if err != nil && !apierrors.IsNotFound(err) {
 		return "", err
+	}
+	if err == nil && sc.IsProvisioned() && !isCephCreatedBy(ceph, sc) {
+		klog.Infof("storage cluster %s: left ceph cluster %s/%s on cluster %s, which it did not create",
+			sc.Name, namespace, ceph.GetName(), sc.Spec.Cluster)
+		return "", nil
 	}
 	if err == nil {
 		if ceph.GetDeletionTimestamp() == nil {
@@ -146,7 +149,12 @@ func (r *StorageClusterReconciler) destroyCeph(ctx context.Context, factory *com
 	if message, err := cephCleanupJobs(ctx, kube, namespace); err != nil || message != "" {
 		return message, err
 	}
-	return r.removeRookOperator(ctx, sc)
+	message, err := r.removeRookOperator(ctx, sc)
+	if err == nil && message == "" {
+		klog.Infof("storage cluster %s: destroyed ceph cluster %s/%s on cluster %s",
+			sc.Name, namespace, sc.CephName(), sc.Spec.Cluster)
+	}
+	return message, err
 }
 
 // cephConsumers describes the persistent volumes and bucket claims that still use the storage.

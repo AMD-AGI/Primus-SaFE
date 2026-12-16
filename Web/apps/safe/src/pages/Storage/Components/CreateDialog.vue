@@ -171,15 +171,20 @@ watch(maxReplicaSize, (max) => {
   if (!replicaEdited.value || form.replicaSize > max) form.replicaSize = max
 })
 
+// Sequence number of the latest node request; the response of an earlier request is dropped
+let nodeRequest = 0
+
 const loadNodes = async () => {
+  const request = ++nodeRequest
   rows.value = []
+  loadingNodes.value = false
   if (form.mode !== 'create' || !form.clusterId) return
   try {
     loadingNodes.value = true
     const res = await getStorageNodes(form.clusterId)
-    rows.value = buildNodeRows(res?.items || [])
+    if (request === nodeRequest) rows.value = buildNodeRows(res?.items || [])
   } finally {
-    loadingNodes.value = false
+    if (request === nodeRequest) loadingNodes.value = false
   }
 }
 watch(() => form.mode, loadNodes)
@@ -188,7 +193,9 @@ const onOpen = async () => {
   Object.assign(form, createInitialForm())
   nameEdited.value = false
   replicaEdited.value = false
+  nodeRequest++
   rows.value = []
+  loadingNodes.value = false
   try {
     loadingClusters.value = true
     const res = await getClusters()

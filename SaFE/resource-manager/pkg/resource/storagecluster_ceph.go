@@ -14,6 +14,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -35,6 +36,44 @@ var cephClusterGVR = schema.GroupVersionResource{Group: "ceph.rook.io", Version:
 // getCephCluster reads the Rook CephCluster of a storage cluster from its hosting cluster.
 func getCephCluster(ctx context.Context, dyn dynamic.Interface, namespace, name string) (*unstructured.Unstructured, error) {
 	return dyn.Resource(cephClusterGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+}
+
+// listCephClusters returns the CephClusters of every namespace of a hosting cluster, none when the
+// cluster does not serve the Rook API.
+func listCephClusters(ctx context.Context, dyn dynamic.Interface) ([]unstructured.Unstructured, error) {
+	list, err := dyn.Resource(cephClusterGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return list.Items, nil
+}
+
+// otherCephDevices returns the devices listed by the CephClusters of a hosting cluster other than the
+// named one, by Kubernetes node name.
+func otherCephDevices(ctx context.Context, dyn dynamic.Interface, namespace, name string) (map[string][]string, error) {
+	clusters, err := listCephClusters(ctx, dyn)
+	if err != nil {
+		return nil, err
+	}
+	devices := map[string][]string{}
+	for i := range clusters {
+		if clusters[i].GetNamespace() == namespace && clusters[i].GetName() == name {
+			continue
+		}
+		_, listed := cephNodeDevices(&clusters[i])
+		for k8sNode, names := range listed {
+			devices[k8sNode] = append(devices[k8sNode], names...)
+		}
+	}
+	return devices, nil
+}
+
+// isCephCreatedBy reports whether the CephCluster was created by the storage cluster.
+func isCephCreatedBy(ceph *unstructured.Unstructured, sc *v1.StorageCluster) bool {
+	return ceph.GetLabels()[v1.StorageClusterNameLabel] == sc.Name
 }
 
 // updateCephCluster writes a modified CephCluster back to its hosting cluster.

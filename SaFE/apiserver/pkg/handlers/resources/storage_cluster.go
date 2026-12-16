@@ -177,7 +177,8 @@ func (h *Handler) patchStorageCluster(c *gin.Context) (interface{}, error) {
 }
 
 // deleteStorageCluster implements storage cluster deletion logic.
-// The deletionPolicy query parameter replaces the deletion policy of the storage cluster first.
+// The deletionPolicy query parameter replaces the deletion policy of the storage cluster first; it
+// cannot differ from the current policy once the deletion has started.
 func (h *Handler) deleteStorageCluster(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
 	name := c.GetString(common.Name)
@@ -192,6 +193,9 @@ func (h *Handler) deleteStorageCluster(c *gin.Context) (interface{}, error) {
 	switch policy {
 	case "", sc.Spec.DeletionPolicy:
 	case v1.StorageDeletionRetain, v1.StorageDeletionDestroy:
+		if !sc.GetDeletionTimestamp().IsZero() {
+			return nil, commonerrors.NewBadRequest("the deletion policy cannot be changed once the deletion has started")
+		}
 		original := client.MergeFrom(sc.DeepCopy())
 		sc.Spec.DeletionPolicy = policy
 		if err = h.Patch(ctx, sc, original); err != nil {

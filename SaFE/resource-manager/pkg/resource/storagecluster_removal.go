@@ -8,13 +8,13 @@ package resource
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 )
 
 const (
@@ -114,7 +114,7 @@ func describeRemoval(rm *v1.StorageDiskRemoval) string {
 // advanceRemoval carries out the next step of a data disk removal and records the step on it.
 // The first result is true once the removal is complete. The second result tells why a removal that has
 // not changed the storage yet cannot start; such a removal is left pending.
-func (r *StorageClusterReconciler) advanceRemoval(ctx context.Context, factory *commonclient.ClientFactory,
+func (r *StorageClusterReconciler) advanceRemoval(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster, ceph *unstructured.Unstructured, nodes *storageNodeIndex,
 	rm *v1.StorageDiskRemoval) (bool, string, error) {
 	node := nodes.byName[rm.Node]
@@ -151,11 +151,11 @@ func pendingRefusal(rm *v1.StorageDiskRemoval) string {
 
 // identifyDisk probes the node for the storage daemon recorded on the data disk. A blank disk is only
 // taken off the CephCluster; a disk holding a daemon of this Ceph cluster moves on to draining.
-func (r *StorageClusterReconciler) identifyDisk(ctx context.Context, factory *commonclient.ClientFactory,
+func (r *StorageClusterReconciler) identifyDisk(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster, ceph *unstructured.Unstructured, k8sNode, image string,
 	rm *v1.StorageDiskRemoval) (bool, string, error) {
 	kube := factory.ClientSet()
-	result, err := runDiskProbe(ctx, kube, sc, sc.CephNamespace(), k8sNode, image)
+	result, err := runDiskProbe(ctx, factory, sc, sc.CephNamespace(), k8sNode, image)
 	if err != nil {
 		return false, "", err
 	}
@@ -195,14 +195,14 @@ func (r *StorageClusterReconciler) identifyDisk(ctx context.Context, factory *co
 // drainDisk marks the storage daemon out and waits until its data has moved to the other daemons. It
 // then takes the device off the CephCluster and stops the daemon. A removal the storage cannot afford
 // goes back to pending.
-func (r *StorageClusterReconciler) drainDisk(ctx context.Context, factory *commonclient.ClientFactory,
+func (r *StorageClusterReconciler) drainDisk(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster, ceph *unstructured.Unstructured, k8sNode, image string,
 	rm *v1.StorageDiskRemoval) (bool, string, error) {
 	kube := factory.ClientSet()
 	name := storageTaskName(osdDrainTaskPrefix, sc.Name, rm.OsdId)
 	env := append(osdTaskEnv(rm.OsdId, k8sNode), corev1.EnvVar{Name: "FULL_RATIO", Value: storageFullRatio})
 	pod := newCephTaskPod(sc, sc.CephNamespace(), image, name, cephDrainScript, env)
-	result, err := runStorageTask(ctx, kube, pod, storageRetryInterval)
+	result, err := runStorageTask(ctx, factory, pod, storageRetryInterval)
 	if err != nil {
 		return false, "", err
 	}
@@ -237,12 +237,12 @@ func (r *StorageClusterReconciler) drainDisk(ctx context.Context, factory *commo
 }
 
 // purgeDisk removes the drained storage daemon from the storage and deletes its deployment.
-func (r *StorageClusterReconciler) purgeDisk(ctx context.Context, factory *commonclient.ClientFactory,
+func (r *StorageClusterReconciler) purgeDisk(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster, k8sNode, image string, rm *v1.StorageDiskRemoval) (bool, string, error) {
 	kube := factory.ClientSet()
 	name := storageTaskName(osdPurgeTaskPrefix, sc.Name, rm.OsdId)
 	pod := newCephTaskPod(sc, sc.CephNamespace(), image, name, cephPurgeScript, osdTaskEnv(rm.OsdId, k8sNode))
-	result, err := runStorageTask(ctx, kube, pod, storageRetryInterval)
+	result, err := runStorageTask(ctx, factory, pod, storageRetryInterval)
 	if err != nil {
 		return false, "", err
 	}
@@ -267,7 +267,7 @@ func (r *StorageClusterReconciler) purgeDisk(ctx context.Context, factory *commo
 
 // wipeDisk erases the data disk of the removed storage daemon. The removal completes without erasing
 // once the storage cluster no longer asks for it.
-func (r *StorageClusterReconciler) wipeDisk(ctx context.Context, factory *commonclient.ClientFactory,
+func (r *StorageClusterReconciler) wipeDisk(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster, ceph *unstructured.Unstructured, k8sNode, image string,
 	rm *v1.StorageDiskRemoval) (bool, string, error) {
 	kube := factory.ClientSet()
@@ -276,12 +276,12 @@ func (r *StorageClusterReconciler) wipeDisk(ctx context.Context, factory *common
 		return true, "", deleteStorageTask(ctx, kube, sc.CephNamespace(), name)
 	}
 	env := []corev1.EnvVar{
-		{Name: "DEVICE", Value: rm.Device},
+		{Name: "DEVICE", Value: devicePath(rm.Device)},
 		{Name: "OSD_ID", Value: rm.OsdId},
 		{Name: "CEPH_FSID", Value: cephFsid(ceph)},
 	}
 	pod := newNodeTaskPod(sc, sc.CephNamespace(), k8sNode, image, name, diskWipeAppName, diskWipeScript, env)
-	result, err := runStorageTask(ctx, kube, pod, storageRetryInterval)
+	result, err := runStorageTask(ctx, factory, pod, storageRetryInterval)
 	if err != nil {
 		return false, "", err
 	}
@@ -296,8 +296,16 @@ func (r *StorageClusterReconciler) wipeDisk(ctx context.Context, factory *common
 	return true, "", deleteStorageTask(ctx, kube, sc.CephNamespace(), name)
 }
 
+// devicePath returns the path of a device of the storage spec, which may be listed by its bare name.
+func devicePath(name string) string {
+	if strings.HasPrefix(name, "/") {
+		return name
+	}
+	return "/dev/" + name
+}
+
 // unlistDevice takes a device off the storage spec of the CephCluster.
-func (r *StorageClusterReconciler) unlistDevice(ctx context.Context, factory *commonclient.ClientFactory,
+func (r *StorageClusterReconciler) unlistDevice(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster, ceph *unstructured.Unstructured, k8sNode, device string) error {
 	changed, err := removeCephDevice(ceph, k8sNode, device)
 	if err != nil || !changed {

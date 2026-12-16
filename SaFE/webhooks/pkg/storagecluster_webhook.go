@@ -117,7 +117,8 @@ type StorageClusterValidator struct {
 	decoder admission.Decoder
 }
 
-// Handle validates storage cluster resources on create and update operations.
+// Handle validates storage cluster resources on create and update operations. The spec of a storage
+// cluster that is being deleted cannot change.
 func (v *StorageClusterValidator) Handle(ctx context.Context, req admission.Request) admission.Response {
 	sc := &v1.StorageCluster{}
 	var err error
@@ -131,13 +132,17 @@ func (v *StorageClusterValidator) Handle(ctx context.Context, req admission.Requ
 		if err = v.decoder.Decode(req, sc); err != nil {
 			break
 		}
-		if !sc.GetDeletionTimestamp().IsZero() {
+		oldSc := &v1.StorageCluster{}
+		if err = v.decoder.DecodeRaw(req.OldObject, oldSc); err != nil {
 			break
 		}
-		oldSc := &v1.StorageCluster{}
-		if err = v.decoder.DecodeRaw(req.OldObject, oldSc); err == nil {
-			err = v.validateOnUpdate(ctx, sc, oldSc)
+		if !sc.GetDeletionTimestamp().IsZero() {
+			if !apiequality.Semantic.DeepEqual(sc.Spec, oldSc.Spec) {
+				err = field.Forbidden(field.NewPath("spec"), "immutable while the storage cluster is being deleted")
+			}
+			break
 		}
+		err = v.validateOnUpdate(ctx, sc, oldSc)
 	default:
 	}
 	if err != nil {
@@ -232,7 +237,8 @@ func (v *StorageClusterValidator) validateCommon(ctx context.Context, sc *v1.Sto
 	return nil
 }
 
-// validateUnique rejects a second storage cluster backed by the same Ceph cluster.
+// validateUnique rejects a second storage cluster backed by the same Ceph namespace of a cluster. A
+// storage cluster holds its namespace until its deletion has finished.
 func (v *StorageClusterValidator) validateUnique(ctx context.Context, sc *v1.StorageCluster) error {
 	list := &v1.StorageClusterList{}
 	if err := v.List(ctx, list, client.MatchingLabels{v1.ClusterIdLabel: sc.Spec.Cluster}); err != nil {
@@ -240,12 +246,12 @@ func (v *StorageClusterValidator) validateUnique(ctx context.Context, sc *v1.Sto
 	}
 	for i := range list.Items {
 		item := &list.Items[i]
-		if item.Name == sc.Name || !item.GetDeletionTimestamp().IsZero() {
+		if item.Name == sc.Name {
 			continue
 		}
-		if item.CephNamespace() == sc.CephNamespace() && item.CephName() == sc.CephName() {
-			return fmt.Errorf("the ceph cluster %s/%s of cluster %s is already managed by storage cluster %s",
-				sc.CephNamespace(), sc.CephName(), sc.Spec.Cluster, item.Name)
+		if item.CephNamespace() == sc.CephNamespace() {
+			return fmt.Errorf("the ceph namespace %s of cluster %s is already managed by storage cluster %s",
+				sc.CephNamespace(), sc.Spec.Cluster, item.Name)
 		}
 	}
 	return nil

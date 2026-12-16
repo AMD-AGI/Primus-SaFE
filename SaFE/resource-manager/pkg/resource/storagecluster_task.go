@@ -277,7 +277,8 @@ type taskResult struct {
 
 // runStorageTask creates the pod when it is missing and returns its state. A failed pod is removed once
 // it has been finished for retryAfter, so that the next call starts it again.
-func runStorageTask(ctx context.Context, kube kubernetes.Interface, pod *corev1.Pod, retryAfter time.Duration) (*taskResult, error) {
+func runStorageTask(ctx context.Context, factory *storageClients, pod *corev1.Pod, retryAfter time.Duration) (*taskResult, error) {
+	kube := factory.ClientSet()
 	pods := kube.CoreV1().Pods(pod.Namespace)
 	current, err := pods.Get(ctx, pod.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -295,8 +296,8 @@ func runStorageTask(ctx context.Context, kube kubernetes.Interface, pod *corev1.
 			return &taskResult{}, deleteStorageTask(ctx, kube, pod.Namespace, pod.Name)
 		}
 		result := &taskResult{done: true, refused: podExitCode(current) == taskRefusedExitCode, message: podFailureReason(current)}
-		raw, err := pods.GetLogs(pod.Name, &corev1.PodLogOptions{
-			Container: storageTaskContainer, TailLines: pointer.Int64(20)}).DoRaw(ctx)
+		raw, err := factory.PodLogs(ctx, pod.Namespace, pod.Name, &corev1.PodLogOptions{
+			Container: storageTaskContainer, TailLines: pointer.Int64(20)})
 		if err == nil {
 			if reason := taskRefusal(string(raw)); reason != "" {
 				result.message = reason
