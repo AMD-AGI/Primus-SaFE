@@ -109,6 +109,13 @@ export function isRowSelectable(row: StorageNodeRow): boolean {
   return row.dataDiskCount > 0 && !row.otherStorageClusterId
 }
 
+// The highest disk count among the selectable rows of a flavor
+export function flavorDiskCount(rows: StorageNodeRow[], flavorId: string): number {
+  return rows
+    .filter((row) => row.flavorId === flavorId && isRowSelectable(row))
+    .reduce((count, row) => Math.max(count, row.diskCount), 0)
+}
+
 // Sets the disk count of every selectable row of a flavor, kept within the limits of each row
 export function applyFlavorDiskCount(rows: StorageNodeRow[], flavorId: string, diskCount: number) {
   for (const row of rows) {

@@ -54,7 +54,7 @@ key = $(cat /var/lib/rook-ceph-mon/secret.keyring)
 EOF
 exec python3 -c "$TASK_SCRIPT"`
 
-	cephTaskHelpers = `import json, os, subprocess, sys, time
+	cephTaskBase = `import json, os, subprocess, sys, time
 
 def ceph(*args):
     return json.loads(subprocess.check_output(("ceph",) + args + ("--format", "json")))
@@ -62,7 +62,9 @@ def ceph(*args):
 def refuse(message, code=3):
     print("REFUSED " + message, flush=True)
     sys.exit(code)
+`
 
+	cephTaskHelpers = cephTaskBase + `
 def osd_state(osd):
     for item in ceph("osd", "dump")["osds"]:
         if item["osd"] == osd:
@@ -139,6 +141,34 @@ subprocess.call(["ceph", "osd", "crush", "rm", host], stdout=subprocess.DEVNULL,
 if osd in ceph("osd", "ls"):
     refuse("%s is still part of the storage" % name, 4)
 print("RESULT purged", flush=True)
+`
+
+	// cephWeightScript gives the listed storage daemons that hold no CRUSH weight the weight of the size
+	// of their data disk. A daemon that has a weight is left as it is, and so is a daemon that is no
+	// longer part of the storage. It waits for the daemons to come up and to report their size, and exits
+	// with 3 before changing anything when one of them does not.
+	cephWeightScript = cephTaskBase + `
+ids = [int(i) for i in os.environ["OSD_IDS"].split(",") if i]
+deadline = time.time() + float(os.environ.get("OSD_WAIT_SECONDS", "120"))
+while True:
+    states = dict((item["osd"], item) for item in ceph("osd", "dump")["osds"])
+    usage = dict((n["id"], n) for n in ceph("osd", "df")["nodes"])
+    ids = [i for i in ids if i in states]
+    down = [i for i in ids if not states[i]["up"]]
+    light = [i for i in ids if usage.get(i, {}).get("crush_weight", 0) <= 0]
+    unsized = [i for i in light if usage.get(i, {}).get("kb", 0) <= 0]
+    if not down and not unsized or time.time() >= deadline:
+        break
+    time.sleep(5)
+if down:
+    refuse("osd.%d is not up" % down[0])
+if unsized:
+    refuse("osd.%d does not report its size" % unsized[0])
+for i in light:
+    weight = max(0.00001, usage[i]["kb"] / float(1 << 30))
+    subprocess.check_call(["ceph", "osd", "crush", "reweight", "osd.%d" % i, "%.4f" % weight])
+    print("osd.%d is given the weight %.4f" % (i, weight), flush=True)
+print("RESULT weighted", flush=True)
 `
 
 	// diskWipeScript erases a data disk after checking that it holds the removed storage daemon of this
