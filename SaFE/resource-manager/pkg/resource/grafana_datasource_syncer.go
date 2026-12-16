@@ -210,8 +210,7 @@ func (s *GrafanaDatasourceSyncer) buildDatasource(name, dsType, url, clusterName
 					"app.kubernetes.io/managed-by": "resource-manager",
 				},
 			},
-			"spec": map[string]interface{}{
-				"uid":                       uid,
+			"spec": withSpecUID(map[string]interface{}{
 				"allowCrossNamespaceImport": true,
 				"instanceSelector": map[string]interface{}{
 					"matchLabels": map[string]interface{}{
@@ -227,7 +226,7 @@ func (s *GrafanaDatasourceSyncer) buildDatasource(name, dsType, url, clusterName
 					"jsonData": jsonData,
 				},
 				"resyncPeriod": "10m0s",
-			},
+			}, uid),
 		},
 	}
 }

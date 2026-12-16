@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -354,10 +355,26 @@ func (r *DataplaneGrafanaReconciler) readReader(ctx context.Context, c *v1.Clust
 	return reader, nil
 }
 
+// specUIDPattern is what the GrafanaDatasource CRD the chart ships accepts in spec.uid, at most
+// maxSpecUIDLength long; spec.datasource.uid has no such rule.
+var specUIDPattern = regexp.MustCompile(`^[a-zA-Z0-9-_]+$`)
+
+const maxSpecUIDLength = 40
+
+// withSpecUID puts uid in spec.uid of a new data source's spec when the CRD accepts it there. A
+// cluster's name may hold a dot and be longer than 40 characters; such a uid stays in the deprecated
+// spec.datasource.uid alone, which the API server would otherwise refuse the create for.
+func withSpecUID(spec map[string]interface{}, uid string) map[string]interface{} {
+	if len(uid) <= maxSpecUIDLength && specUIDPattern.MatchString(uid) {
+		spec["uid"] = uid
+	}
+	return spec
+}
+
 // keepSpecUID makes the spec written over existing carry spec.uid only when existing does. The
-// writers put the uid in both fields of a new data source, spec.uid being the one the operator
-// prefers, but do not add spec.uid to one created with the deprecated field alone, so an object
-// already in Grafana is not changed by it.
+// writers put the uid in both fields of a new data source when it fits, spec.uid being the one the
+// operator prefers, but do not add spec.uid to one created without it: the CRD refuses spec.uid
+// appearing on, leaving or changing on an existing object.
 func keepSpecUID(spec map[string]interface{}, existing *unstructured.Unstructured) map[string]interface{} {
 	if _, has, _ := unstructured.NestedString(existing.Object, "spec", "uid"); has {
 		return spec
@@ -486,8 +503,7 @@ func (r *DataplaneGrafanaReconciler) datasource(cluster string, reader *dataplan
 			"namespace": r.namespace,
 			"labels":    labels,
 		},
-		"spec": map[string]interface{}{
-			"uid":                       cluster,
+		"spec": withSpecUID(map[string]interface{}{
 			"allowCrossNamespaceImport": true,
 			"instanceSelector": map[string]interface{}{
 				"matchLabels": map[string]interface{}{"system": "primus-safe"},
@@ -504,7 +520,7 @@ func (r *DataplaneGrafanaReconciler) datasource(cluster string, reader *dataplan
 			},
 			"valuesFrom":   valuesFrom,
 			"resyncPeriod": "10m0s",
-		},
+		}, cluster),
 	}}
 }
 

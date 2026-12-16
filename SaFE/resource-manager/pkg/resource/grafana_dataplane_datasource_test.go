@@ -9,6 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	sigsyaml "sigs.k8s.io/yaml"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
@@ -511,6 +516,59 @@ func TestTheWritersSetSpecUIDOnANewDatasourceOnly(t *testing.T) {
 	require.NoError(t, err)
 	_, has, _ = unstructured.NestedString(got.Object, "spec", "uid")
 	assert.False(t, has, "the syncer added spec.uid to an older object")
+}
+
+// The writers put a uid in spec.uid only where the GrafanaDatasource CRD the chart ships accepts it, and
+// in spec.datasource.uid always: a cluster's name may hold a dot or be longer than spec.uid's limit.
+func TestTheWritersKeepSpecUIDWithinTheCRDsRule(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "charts", "grafana-operator", "crds", "grafana.integreatly.org_grafanadatasources.yaml"))
+	require.NoError(t, err)
+	var crd struct {
+		Spec struct {
+			Versions []struct {
+				Schema struct {
+					OpenAPIV3Schema struct {
+						Properties struct {
+							Spec struct {
+								Properties struct {
+									UID struct {
+										MaxLength int    `json:"maxLength"`
+										Pattern   string `json:"pattern"`
+									} `json:"uid"`
+								} `json:"properties"`
+							} `json:"spec"`
+						} `json:"properties"`
+					} `json:"openAPIV3Schema"`
+				} `json:"schema"`
+			} `json:"versions"`
+		} `json:"spec"`
+	}
+	require.NoError(t, sigsyaml.Unmarshal(raw, &crd))
+	require.NotEmpty(t, crd.Spec.Versions)
+	rule := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties.Spec.Properties.UID
+	require.NotEmpty(t, rule.Pattern)
+	accepts := func(uid string) bool {
+		return len(uid) <= rule.MaxLength && regexp.MustCompile(rule.Pattern).MatchString(uid)
+	}
+
+	r := &DataplaneGrafanaReconciler{namespace: dpTestNamespace}
+	s := &GrafanaDatasourceSyncer{namespace: "monitoring"}
+	reader := &dataplaneReader{host: "https://x", token: []byte("t")}
+	for _, cluster := range []string{"c1", "prod.us-west", strings.Repeat("a", 30), strings.Repeat("a", 41)} {
+		for _, ds := range []*unstructured.Unstructured{
+			r.datasource(cluster, reader),
+			s.buildDatasource(cluster+"-prometheus", "prometheus", "http://x", cluster, cluster, nil),
+			s.buildDatasource(cluster+"-robust-api", "marcusolsson-json-datasource", "http://x", cluster, cluster+"-robust-api", nil),
+		} {
+			want, _, _ := unstructured.NestedString(ds.Object, "spec", "datasource", "uid")
+			got, has, _ := unstructured.NestedString(ds.Object, "spec", "uid")
+			assert.Equal(t, accepts(want), has, "%s: spec.uid set %v for %q", ds.GetName(), has, want)
+			if has {
+				assert.Equal(t, want, got, ds.GetName())
+			}
+			assert.Equal(t, want, datasourceUID(ds), ds.GetName())
+		}
+	}
 }
 
 // A failed remove for a cluster that keeps robust-api returns the error alone, so controller-runtime's
