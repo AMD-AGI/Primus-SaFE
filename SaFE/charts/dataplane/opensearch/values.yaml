@@ -42,9 +42,10 @@ opensearch:
     k8s-events:
       indexPattern: "k8s-event-*"
       deleteAfter: 30d
+    # containerd and kubelet, kept as long as the container logs.
     service-logs:
       indexPattern: "service-*"
-      deleteAfter: 30d
+      deleteAfter: 14d
     process-events:
       indexPattern: "process-events-*"
       deleteAfter: 14d

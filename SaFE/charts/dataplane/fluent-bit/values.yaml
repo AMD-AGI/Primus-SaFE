@@ -79,9 +79,16 @@ inputs:
     # One file a node: inotify costs one watch here, and keeps the record's delay down.
     disableInotifyWatcher: false
 
+  # The journald logs of these node services, into service-YYYY.MM.DD. The kernel's are the dmesg input's; there is
+  # no kmsg input, as the nodes keep a persistent journal.
   systemd:
     enabled: true
     journalPath: "/var/log/journal"
+    # Where a node without a cursor yet (systemd.db) starts: at the end of its journal. From the start, a long-lived
+    # node's first run would ship the weeks of kubelet and containerd its persistent journal keeps, into service-<that
+    # day> indices kept 14 days from their creation. A new node's lines from before fluent-bit started are left out.
+    # The cursor carries the read over restarts either way.
+    readFromTail: true
     units:
       - "containerd.service"
       - "kubelet.service"

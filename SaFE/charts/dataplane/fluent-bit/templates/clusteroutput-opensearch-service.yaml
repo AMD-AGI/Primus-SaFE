@@ -1,0 +1,35 @@
+{{- if .Values.inputs.systemd.enabled }}
+{{- /*
+The journald logs of the node services inputs.systemd.units names (containerd and kubelet by default), into the daily
+indices service-YYYY.MM.DD that dataplane-api's kind=service search reads.
+*/}}
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterOutput
+metadata:
+  name: opensearch-service
+  labels:
+    primus-safe.dataplane/fluentbit: "true"
+spec:
+  match: service.*
+  opensearch:
+    host: {{ .Values.opensearch.host }}
+    port: {{ .Values.opensearch.port }}
+    tls:
+      verify: {{ .Values.opensearch.tls.verify }}
+    logstashFormat: true
+    logstashPrefix: service
+    suppressTypeName: true
+    traceError: true
+    replaceDots: true
+    timeKeyNanos: true
+    httpUser:
+      valueFrom:
+        secretKeyRef:
+          name: {{ .Values.opensearch.adminSecretName }}
+          key: username
+    httpPassword:
+      valueFrom:
+        secretKeyRef:
+          name: {{ .Values.opensearch.adminSecretName }}
+          key: password
+{{- end }}
