@@ -166,12 +166,55 @@ const templateVariables = `{{$labels := .}}{{$value := .}}{{$expr := .}}{{$exter
 	`{{$alertID := .}}{{$groupID := .}}{{$activeAt := .}}{{$for := .}}{{$isPartial := .}}`
 
 // checkRuleTemplate parses a label or annotation value as the Go template vmalert expands it with, without
-// checking the names of the functions it calls, which vmalert defines.
+// checking the names of the functions it calls, which vmalert defines. A range over a number is refused:
+// it runs that many times (Go 1.22 on), and one annotation could hold the evaluation of every rule.
 func checkRuleTemplate(value string) error {
 	t := parse.New("rule")
 	t.Mode = parse.SkipFuncCheck
-	_, err := t.Parse(templateVariables+value, "", "", map[string]*parse.Tree{})
-	return err
+	if _, err := t.Parse(templateVariables+value, "", "", map[string]*parse.Tree{}); err != nil {
+		return err
+	}
+	return refuseNumberRange(t.Root)
+}
+
+// refuseNumberRange refuses a range over a number anywhere in n.
+func refuseNumberRange(n parse.Node) error {
+	switch x := n.(type) {
+	case *parse.ListNode:
+		if x == nil {
+			return nil
+		}
+		for _, c := range x.Nodes {
+			if err := refuseNumberRange(c); err != nil {
+				return err
+			}
+		}
+	case *parse.RangeNode:
+		if x.Pipe != nil {
+			for _, cmd := range x.Pipe.Cmds {
+				for _, arg := range cmd.Args {
+					if _, ok := arg.(*parse.NumberNode); ok {
+						return fmt.Errorf("a range over a number is not allowed")
+					}
+				}
+			}
+		}
+		if err := refuseNumberRange(x.List); err != nil {
+			return err
+		}
+		return refuseNumberRange(x.ElseList)
+	case *parse.IfNode:
+		if err := refuseNumberRange(x.List); err != nil {
+			return err
+		}
+		return refuseNumberRange(x.ElseList)
+	case *parse.WithNode:
+		if err := refuseNumberRange(x.List); err != nil {
+			return err
+		}
+		return refuseNumberRange(x.ElseList)
+	}
+	return nil
 }
 
 // validateLogRule checks a log rule's field and pattern.

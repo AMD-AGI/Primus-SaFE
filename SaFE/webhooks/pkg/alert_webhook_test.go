@@ -115,6 +115,12 @@ func TestAlertRuleValidator(t *testing.T) {
 	annotated.Spec.Annotations = map[string]string{"summary": "GPU of {{ $labels.node }} at {{ $value | humanize }}"}
 	badAnnotation := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
 	badAnnotation.Spec.Annotations = map[string]string{"summary": "GPU of {{ $labels.node "}
+	rangeAnnotation := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
+	rangeAnnotation.Spec.Annotations = map[string]string{"summary": "{{ range 9223372036854775807 }}{{ end }}"}
+	nestedRange := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
+	nestedRange.Spec.Annotations = map[string]string{"summary": "{{ if true }}{{ with $labels }}{{ range $i := 99999999 }}x{{ end }}{{ end }}{{ end }}"}
+	labelRange := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
+	labelRange.Spec.Annotations = map[string]string{"summary": "{{ range $k, $v := $labels }}{{ $k }}={{ $v }} {{ end }}"}
 	templatedLabel := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
 	templatedLabel.Spec.Labels = map[string]string{"team": "infra", "host": "{{ $labels.node }}"}
 	badLabelValue := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
@@ -171,6 +177,9 @@ func TestAlertRuleValidator(t *testing.T) {
 		{name: "a label the platform sets", rule: platformLabel, want: `spec.labels: "severity" is set by the platform`},
 		{name: "an annotation with vmalert's variables and functions", rule: annotated},
 		{name: "an annotation that does not parse", rule: badAnnotation, want: "spec.annotations[summary] is not a template"},
+		{name: "an annotation that ranges over a number", rule: rangeAnnotation, want: "spec.annotations[summary] is not a template"},
+		{name: "a nested range over a number", rule: nestedRange, want: "spec.annotations[summary] is not a template"},
+		{name: "a range over the labels", rule: labelRange},
 		{name: "label values as literals and as templates", rule: templatedLabel},
 		{name: "a label value that does not parse", rule: badLabelValue, want: "spec.labels[team] is not a template"},
 		{name: "a negative for", rule: negativeFor, want: "spec.metric.for is negative"},
