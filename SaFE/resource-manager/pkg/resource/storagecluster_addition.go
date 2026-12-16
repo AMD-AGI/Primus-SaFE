@@ -23,6 +23,9 @@ const (
 	osdWeightTaskPrefix = "safe-osd-weight"
 	// osdWeightIdsEnv names the storage daemons a weight task works on, as a comma separated list of ids.
 	osdWeightIdsEnv = "OSD_IDS"
+	// osdWeightWaitEnv names the seconds a weight task waits for its storage daemons to come up and to
+	// report their size.
+	osdWeightWaitEnv = "OSD_WAIT_SECONDS"
 )
 
 // recordAdditions notes on the status the nodes that are about to be given data disks, each with the

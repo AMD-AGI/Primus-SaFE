@@ -144,25 +144,28 @@ print("RESULT purged", flush=True)
 `
 
 	// cephWeightScript gives the listed storage daemons that hold no CRUSH weight the weight of the size
-	// of their data disk, once they are up. A daemon that has a weight is left as it is. It exits with 3
-	// when a daemon does not come up.
+	// of their data disk. A daemon that has a weight is left as it is, and so is a daemon that is no
+	// longer part of the storage. It waits for the daemons to come up and to report their size, and exits
+	// with 3 before changing anything when one of them does not.
 	cephWeightScript = cephTaskBase + `
 ids = [int(i) for i in os.environ["OSD_IDS"].split(",") if i]
-deadline = time.time() + float(os.environ.get("UP_TIMEOUT", "120"))
+deadline = time.time() + float(os.environ.get("OSD_WAIT_SECONDS", "120"))
 while True:
     states = dict((item["osd"], item) for item in ceph("osd", "dump")["osds"])
-    down = [i for i in ids if i in states and not states[i]["up"]]
-    if not down or time.time() > deadline:
+    usage = dict((n["id"], n) for n in ceph("osd", "df")["nodes"])
+    ids = [i for i in ids if i in states]
+    down = [i for i in ids if not states[i]["up"]]
+    light = [i for i in ids if usage.get(i, {}).get("crush_weight", 0) <= 0]
+    unsized = [i for i in light if usage.get(i, {}).get("kb", 0) <= 0]
+    if not down and not unsized or time.time() >= deadline:
         break
     time.sleep(5)
 if down:
     refuse("osd.%d is not up" % down[0])
-usage = dict((n["id"], n) for n in ceph("osd", "df")["nodes"])
-for i in ids:
-    n = usage.get(i)
-    if i not in states or n is None or n.get("crush_weight", 0) > 0 or n.get("kb", 0) <= 0:
-        continue
-    weight = max(0.00001, n["kb"] / float(1 << 30))
+if unsized:
+    refuse("osd.%d does not report its size" % unsized[0])
+for i in light:
+    weight = max(0.00001, usage[i]["kb"] / float(1 << 30))
     subprocess.check_call(["ceph", "osd", "crush", "reweight", "osd.%d" % i, "%.4f" % weight])
     print("osd.%d is given the weight %.4f" % (i, weight), flush=True)
 print("RESULT weighted", flush=True)
