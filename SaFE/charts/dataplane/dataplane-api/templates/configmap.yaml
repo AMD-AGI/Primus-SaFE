@@ -105,4 +105,5 @@ data:
       kube_qps: {{ .kubeQPS }}
       kube_burst: {{ .kubeBurst }}
       max_open_conns: {{ .maxOpenConns }}
+      max_in_flight: {{ .maxInFlight }}
     {{- end }}

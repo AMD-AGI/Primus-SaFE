@@ -55,9 +55,10 @@ func TestListAlertsFiltersAndPages(t *testing.T) {
 	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
 	start, end := at("2026-12-09T00:00:00Z"), at("2026-12-09T08:00:00Z")
 	fired := at("2026-12-09T07:02:30.123456Z")
+	mock.ExpectQuery(`FROM workload w WHERE w\.uid = \$1 OR`).WithArgs("w-1").WillReturnRows(sqlmock.NewRows(workloadColumnNames))
 	mock.ExpectQuery(`FROM alert_events WHERE status = \$1 AND severity = \$2 AND source = \$3 AND alert_name = \$4 AND node_name = \$5 AND `+
-		`workload_id = \$6 AND fingerprint = \$7 AND fired_at <= \$8 AND \(resolved_at IS NULL OR resolved_at >= \$9\) ORDER BY fired_at DESC, id DESC LIMIT 2$`).
-		WithArgs("firing", "critical", "metric", "GPUHang", "node-02", "w-1", "fp-1", end, start).
+		`workload_id = ANY\(\$6\) AND fingerprint = \$7 AND fired_at <= \$8 AND \(resolved_at IS NULL OR resolved_at >= \$9\) ORDER BY fired_at DESC, id DESC LIMIT 2$`).
+		WithArgs("firing", "critical", "metric", "GPUHang", "node-02", pgArray("w-1"), "fp-1", end, start).
 		WillReturnRows(sqlmock.NewRows(alertColumnNames).
 			AddRow(7, "fp-1", "GPUHang", "critical", "firing", "metric", "node-02", "w-1", "", nil, nil, fired, nil, fired).
 			AddRow(3, "fp-1", "GPUHang", "critical", "firing", "metric", "node-02", "w-1", "", nil, nil, fired, nil, fired))
@@ -79,6 +80,43 @@ func TestListAlertsFiltersAndPages(t *testing.T) {
 		WithArgs(fired, fired, int64(7)).WillReturnRows(sqlmock.NewRows(alertColumnNames))
 	rec = send(t, a, http.MethodGet, "/dataplane/v1/alerts?continue="+body["continue"].(string), CallerSaFEAPIServer, "")
 	jsonEqual(t, rec.Body.Bytes(), map[string]any{"items": []any{}, "continue": "", "server_time": testServerTime})
+}
+
+// workload takes what GET /workloads/{uid} takes: the alerts of the workload it resolves to are listed,
+// under the object's uid or the SaFE uid; a key that names no workload is matched as it is.
+func TestListAlertsResolvesTheWorkload(t *testing.T) {
+	pg, mock := mockPostgres(t)
+	a := newTestAPI(t, testConfig(), Stores{Postgres: pg})
+	expectResolve(mock, samplePushed.id)
+	mock.ExpectQuery(`FROM alert_events WHERE workload_id = ANY\(\$1\) ORDER BY`).
+		WithArgs(pgArray(samplePushed.id, sampleObject.uid, sampleObject.safeUID)).WillReturnRows(sqlmock.NewRows(alertColumnNames))
+	rec := send(t, a, http.MethodGet, "/dataplane/v1/alerts?workload="+samplePushed.id, CallerSaFEAPIServer, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("by SaFE id: %d %s", rec.Code, rec.Body.String())
+	}
+
+	mock.ExpectQuery(`FROM workload w WHERE w\.uid = \$1 OR`).WithArgs("gone").WillReturnRows(sqlmock.NewRows(workloadColumnNames))
+	mock.ExpectQuery(`FROM alert_events WHERE workload_id = ANY\(\$1\) ORDER BY`).
+		WithArgs(`{"gone"}`).WillReturnRows(sqlmock.NewRows(alertColumnNames))
+	if rec := send(t, a, http.MethodGet, "/dataplane/v1/alerts?workload=gone", CallerSaFEAPIServer, ""); rec.Code != http.StatusOK {
+		t.Fatalf("an unknown key: %d %s", rec.Code, rec.Body.String())
+	}
+
+	mock.ExpectQuery(`FROM workload w WHERE w\.uid = \$1 OR`).WithArgs("x").WillReturnError(errors.New(sampleDialError))
+	wantError(t, send(t, a, http.MethodGet, "/dataplane/v1/alerts?workload=x", CallerSaFEAPIServer, ""), http.StatusServiceUnavailable,
+		CodeStoreUnavailable, "postgres")
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}
+
+// A JSONB null, or a value that is not a string, is an empty map or left out, as the contract has it.
+func TestStringMap(t *testing.T) {
+	for in, want := range map[string]int{"": 0, "null": 0, "not json": 0, `{"a":"x","b":1,"c":null}`: 1} {
+		if got := stringMap([]byte(in)); got == nil || len(got) != want {
+			t.Errorf("%q: %v", in, got)
+		}
+	}
 }
 
 func TestListAlertsStoreFailures(t *testing.T) {

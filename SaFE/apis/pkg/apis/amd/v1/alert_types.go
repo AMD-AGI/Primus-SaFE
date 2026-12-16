@@ -23,16 +23,18 @@ const (
 	AlertStateFiring   = "firing"
 	AlertStateResolved = "resolved"
 
-	AlertSubjectNode     = "node"
-	AlertSubjectWorkload = "workload"
-	AlertSubjectCluster  = "cluster"
+	// The subject kinds, spelled as GPUUtilization's.
+	AlertSubjectNode     = GPUUtilizationSubjectNode
+	AlertSubjectWorkload = GPUUtilizationSubjectWorkload
+	AlertSubjectCluster  = "Cluster"
 )
 
 // AlertSubject is what an alert is about: a node, a workload, or the cluster when the alert names neither.
 type AlertSubject struct {
-	// Kind is node, workload or cluster.
+	// Kind is Node, Workload or Cluster.
 	Kind string `json:"kind"`
-	// Name is the node's name, or the name on the cluster of a workload SaFE did not submit.
+	// Name is the node's name, or the workload's: the SaFE Workload's name, which is its ID, or the name
+	// on the cluster of a workload SaFE did not submit.
 	// +optional
 	Name string `json:"name,omitempty"`
 	// Node is the node the alert is on: the node itself, or the node of a GPU, an RDMA device or a
@@ -98,7 +100,7 @@ type AlertStatus struct {
 // +kubebuilder:printcolumn:name="Rule",type=string,JSONPath=`.status.rule`
 // +kubebuilder:printcolumn:name="Severity",type=string,JSONPath=`.status.severity`
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.status.subject.node`
-// +kubebuilder:printcolumn:name="Workload",type=string,JSONPath=`.status.subject.id`
+// +kubebuilder:printcolumn:name="Subject",type=string,JSONPath=`.status.subject.name`
 // +kubebuilder:printcolumn:name="Started",type=date,JSONPath=`.status.startsAt`
 type Alert struct {
 	metav1.TypeMeta   `json:",inline"`

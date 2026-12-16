@@ -57,9 +57,13 @@ type AlertsConfig struct {
 	KubeQPS      float32 `yaml:"kube_qps"`
 	KubeBurst    int     `yaml:"kube_burst"`
 	MaxOpenConns int     `yaml:"max_open_conns"`
+	// MaxInFlight bounds the intake requests served at once; one more is answered 503. Each holds up to
+	// max_body_bytes and records its alerts on the module's pool, under server.request_timeout.
+	MaxInFlight int `yaml:"max_in_flight"`
 }
 
-// moduleConfig is the alerts module's configuration: the defaults with what is set here.
+// moduleConfig is the alerts module's configuration: the defaults with what is set here. A value that
+// is set, negative ones included, goes to Validate; 0 cannot be told from absent and keeps the default.
 func (c AlertsConfig) moduleConfig() alerts.Config {
 	out := alerts.DefaultConfig()
 	out.Namespace = c.Namespace
@@ -71,16 +75,16 @@ func (c AlertsConfig) moduleConfig() alerts.Config {
 		&out.StaleAfter: c.StaleAfter, &out.SweepInterval: c.SweepInterval, &out.SeenInterval: c.SeenInterval,
 		&out.ResolvedTTL: c.ResolvedTTL, &out.Retention: c.Retention,
 	} {
-		if d > 0 {
+		if d != 0 {
 			*dst = d.D()
 		}
 	}
 	for dst, n := range map[*int]int{&out.MaxObjects: c.MaxObjects, &out.WriteWorkers: c.WriteWorkers} {
-		if n > 0 {
+		if n != 0 {
 			*dst = n
 		}
 	}
-	if c.MaxBodyBytes > 0 {
+	if c.MaxBodyBytes != 0 {
 		out.MaxBodyBytes = c.MaxBodyBytes
 	}
 	return out
@@ -349,7 +353,7 @@ func DefaultConfig() *Config {
 		},
 		Statistics: StatisticsConfig{KubeQPS: 20, KubeBurst: 40, MaxOpenConns: 4},
 		Alerts: AlertsConfig{IntakePort: 8082, AgentToken: "${ALERT_AGENT_TOKEN}", KubeQPS: 10, KubeBurst: 20,
-			MaxOpenConns: 4},
+			MaxOpenConns: 4, MaxInFlight: 8},
 	}
 }
 
@@ -413,8 +417,8 @@ func (c *Config) Validate() error {
 		if p := a.IntakePort; p <= 0 || p > 65535 || p == c.Server.Port || p == c.Server.PrometheusPort {
 			return fmt.Errorf("alerts.intake_port %d is not a port other than server.port and server.prometheus_port", p)
 		}
-		if a.KubeQPS <= 0 || a.KubeBurst <= 0 || a.MaxOpenConns <= 0 {
-			return fmt.Errorf("alerts.kube_qps, kube_burst and max_open_conns must be positive")
+		if a.KubeQPS <= 0 || a.KubeBurst <= 0 || a.MaxOpenConns <= 0 || a.MaxInFlight <= 0 {
+			return fmt.Errorf("alerts.kube_qps, kube_burst, max_open_conns and max_in_flight must be positive")
 		}
 		if err := a.moduleConfig().Validate(); err != nil {
 			return err

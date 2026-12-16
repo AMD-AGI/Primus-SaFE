@@ -142,6 +142,37 @@ func TestIntakeAnswers503WhenTheStoreFails(t *testing.T) {
 	}
 }
 
+// A status other than firing or resolved, in any case, is refused rather than taken for resolved.
+func TestIntakeRefusesAStatusThatIsNeither(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	rec := post(t, m.Handler(), "/api/v1/alerts/webhook", `{"alerts": [
+		{"status": "suppressed", "labels": {"alertname": "A", "node": "n1"}},
+		{"status": "pending", "labels": {"alertname": "A", "node": "n1"}},
+		{"status": "resolvd", "labels": {"alertname": "A", "node": "n1"}}]}`)
+	equal(t, rec.Code, http.StatusOK, "status")
+	equal(t, strings.TrimSpace(rec.Body.String()), `{"accepted":0,"rejected":3}`, "body")
+}
+
+// A failed lookup of a pod's workload, which is part of the fingerprint, is answered 503 instead of
+// recording the alert under another fingerprint, and holds back the stale alerts.
+func TestIntakeAnswers503WhenThePodLookupFails(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery(`workload_instance_reference`).WillReturnError(errors.New("connection refused"))
+	m, _ := newTestModule(t, testConfig(), db)
+	m.recordingSince = time.Time{}
+	rec := post(t, m.Handler(), "/api/v1/alerts/webhook",
+		`{"alerts": [{"status": "firing", "labels": {"alertname": "A", "pod": "p", "namespace": "ns"}}]}`)
+	equal(t, rec.Code, http.StatusServiceUnavailable, "status")
+	equal(t, m.mayResolveStale(), false, "stale alerts resolvable after a failed lookup")
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestAgentNeedsTheToken(t *testing.T) {
 	m, _ := newTestModule(t, testConfig(), nil)
 	body := `{"node_name": "n1", "results": []}`
@@ -175,9 +206,11 @@ func TestMetricEvent(t *testing.T) {
 	ended := base
 	ended.EndsAt = now.Add(-time.Second)
 	equal(t, m.metricEvent(ended).Status, "resolved", "ended in the past")
+	equal(t, m.metricEvent(ended).EndsAt, ended.EndsAt, "the end of a resolved report")
 	ending := base
 	ending.EndsAt = now.Add(time.Minute)
 	equal(t, m.metricEvent(ending).Status, "firing", "ends in the future")
+	equal(t, m.metricEvent(ending).EndsAt.IsZero(), true, "the end of a firing report")
 	explicit := ended
 	explicit.Status = "firing"
 	equal(t, m.metricEvent(explicit).Status, "firing", "explicit status")

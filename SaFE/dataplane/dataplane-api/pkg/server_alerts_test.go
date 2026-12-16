@@ -49,6 +49,10 @@ func TestAlertsConfig(t *testing.T) {
 		"sweep too slow":  "postgres: {host: db}\nalerts: {enabled: true, sweep_interval: 10m}",
 		"no intake port":  "postgres: {host: db}\nalerts: {enabled: true, intake_port: 0}",
 		"intake too high": "postgres: {host: db}\nalerts: {enabled: true, intake_port: 70000}",
+		// A value set below zero reaches the module's checks instead of falling back to the default.
+		"negative stale_after": "postgres: {host: db}\nalerts: {enabled: true, stale_after: -3m}",
+		"negative max_objects": "postgres: {host: db}\nalerts: {enabled: true, max_objects: -1}",
+		"no max_in_flight":     "postgres: {host: db}\nalerts: {enabled: true, max_in_flight: -1}",
 	} {
 		if _, err := LoadConfig(writeConfig(t, yaml)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -108,6 +112,37 @@ func TestTheAlertsModuleServesItsIntake(t *testing.T) {
 	case <-stopped:
 	case <-time.After(20 * time.Second):
 		t.Fatal("Stop did not end the alerts module")
+	}
+}
+
+// The intake serves at most max_in_flight requests at once, answering one more 503, and each under the
+// request timeout.
+func TestBoundIntake(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var deadline bool
+	h := boundIntake(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, deadline = r.Context().Deadline()
+		close(entered)
+		<-release
+	}), 1, time.Minute)
+	done := make(chan int)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v2/alerts", nil))
+		done <- rec.Code
+	}()
+	<-entered
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v2/alerts", nil))
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("past the limit: %d %v", rec.Code, rec.Header())
+	}
+	close(release)
+	if code := <-done; code != http.StatusOK || !deadline {
+		t.Errorf("the request in its slot: %d, deadline %v", code, deadline)
+	}
+	if DefaultConfig().Alerts.MaxInFlight != 8 {
+		t.Errorf("default max_in_flight %d", DefaultConfig().Alerts.MaxInFlight)
 	}
 }
 

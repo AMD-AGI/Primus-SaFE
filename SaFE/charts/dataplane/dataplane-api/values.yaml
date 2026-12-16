@@ -222,10 +222,22 @@ statistics:
 alerts:
   enabled: true
   # vmalert's notifier, the log rules and the node agents post here. Only the cluster reaches it: no
-  # one is granted its service proxy.
+  # one is granted its service proxy. Only the agent route takes a credential: any pod that reaches the
+  # port can fire, change or resolve a metric or log alert (not another source's), so limit who
+  # reaches it with networkPolicy where the senders are known. A sender reports a firing alert at least
+  # every staleAfter, or it resolves and fires again each cycle: vmalert does at every evaluation; an
+  # Alertmanager posting to /api/v1/alerts/webhook needs a repeat_interval below staleAfter.
   intake:
     name: dataplane-alert-intake
     port: 8082
+    # A NetworkPolicy letting only `from` reach the intake port of these pods; their other ports stay
+    # open. Off by default: the node agents post from the host network, which only an ipBlock of the
+    # node addresses matches, so set `from` for the cluster before turning it on.
+    networkPolicy:
+      enabled: false
+      from:
+        # The release namespace, where vmalert runs.
+        - podSelector: {}
   staleAfter: 3m
   sweepInterval: 30s
   # A firing alert's lastSeenAt is its last report rounded down to this, so its object is rewritten at
@@ -243,6 +255,8 @@ alerts:
   kubeBurst: 20
   # Connections of the module's own pool, whose sessions may write.
   maxOpenConns: 4
+  # Intake requests served at once; one more is answered 503.
+  maxInFlight: 8
   # POST /api/v1/alerts/agent needs this token in X-Robust-Service-Token. Without a Secret it rejects
   # every request: it is the one source that can name a node faulty without a rule.
   agentToken:

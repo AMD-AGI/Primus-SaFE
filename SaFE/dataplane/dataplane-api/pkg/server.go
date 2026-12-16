@@ -181,12 +181,33 @@ func (s *Server) newAlerts(registry prometheus.Registerer) error {
 		return err
 	}
 	s.alerts, s.alertsDB = module, db
-	s.intake = newHTTPServer(cfg, cfg.Alerts.IntakePort, module.Handler())
+	s.intake = newHTTPServer(cfg, cfg.Alerts.IntakePort,
+		boundIntake(module.Handler(), cfg.Alerts.MaxInFlight, cfg.Server.RequestTimeout.D()))
 	return nil
 }
 
+// boundIntake serves at most maxInFlight intake requests at once, each under timeout, as the read
+// routes are bounded: one more is answered 503 at once, and a request past its deadline gives up its
+// remaining writes, which fail and are answered 503.
+func boundIntake(h http.Handler, maxInFlight int, timeout time.Duration) http.Handler {
+	slots := make(chan struct{}, max(maxInFlight, 1))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many alert reports at once", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		h.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 // Start listens and serves in the background, and starts the statistics module's campaign for its
-// Lease.
+// Lease and the alerts module.
 func (s *Server) Start(ctx context.Context) error {
 	for _, srv := range s.servers() {
 		ln, err := net.Listen("tcp", srv.Addr)
@@ -221,8 +242,9 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop stops the statistics module, which gives up its Lease, drains the requests in flight on both
-// listeners at once, for as long as a request may take, and closes the stores.
+// Stop stops the statistics module, which gives up its Lease, drains the requests in flight on every
+// listener at once, for as long as a request may take, then stops the alerts module, whose intake is
+// drained by then, and closes the stores.
 func (s *Server) Stop() {
 	if s.stopStats != nil {
 		s.stopStats()

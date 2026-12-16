@@ -92,6 +92,11 @@ type fired struct {
 	prevSeen, seen time.Time
 }
 
+// errOtherSource refuses a report of an alert that fires from another source: a fingerprint is taken
+// over labels its sender chooses, so without it one source could change or resolve another's alert,
+// an agent check's among them.
+var errOtherSource = fmt.Errorf("%w: the alert fires from another source", errRejected)
+
 // fire records a report of a firing alert: it refreshes the firing row of ev's fingerprint or inserts
 // one. A lock on the fingerprint for the transaction keeps two replicas given the same alert at
 // once from both inserting.
@@ -103,6 +108,15 @@ func (s *store) fire(ctx context.Context, ev *Event) (fired, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, ev.Fingerprint); err != nil {
+		return out, err
+	}
+	var source string
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(source, '') FROM alert_events
+		WHERE fingerprint = $1 AND status = 'firing' LIMIT 1`, ev.Fingerprint).Scan(&source)
+	switch {
+	case err == nil && source != ev.Source:
+		return out, errOtherSource
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return out, err
 	}
 	labels, annotations := encodeMap(ev.Labels, []byte("{}")), encodeMap(ev.Annotations, nil)
@@ -130,10 +144,22 @@ func (s *store) fire(ctx context.Context, ev *Event) (fired, error) {
 	return out, tx.Commit()
 }
 
-// resolve marks the alert with the fingerprint resolved, and reports whether it was firing.
-func (s *store) resolve(ctx context.Context, fingerprint string) (bool, error) {
+// endsAtSkew is how much later than the end a resolved report gives the alert may have been last
+// reported firing for the report to resolve it: endsAt is the sender's clock, last_seen the database's.
+const endsAtSkew = 30 * time.Second
+
+// resolve marks the alert with the fingerprint resolved, when it fires from source, and reports
+// whether it was firing. With endsAt, when the sender says the alert ended, it stays firing if it was
+// reported firing more than endsAtSkew after that: a sibling of the fingerprint that fires on, or a
+// resolved report overtaken by a newer firing one.
+func (s *store) resolve(ctx context.Context, fingerprint, source string, endsAt time.Time) (bool, error) {
+	var ends any
+	if !endsAt.IsZero() {
+		ends = endsAt.Add(endsAtSkew)
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE alert_events SET status = 'resolved', resolved_at = NOW()
-		WHERE fingerprint = $1 AND status = 'firing'`, fingerprint)
+		WHERE fingerprint = $1 AND status = 'firing' AND COALESCE(source, '') = $2
+		  AND ($3::timestamptz IS NULL OR last_seen <= $3::timestamptz)`, fingerprint, source, ends)
 	if err != nil {
 		return false, err
 	}
@@ -166,10 +192,12 @@ func (s *store) resolveStale(ctx context.Context, after time.Duration) ([]string
 }
 
 // deleteOld deletes at most limit rows of alerts that ended and started more than retention ago,
-// and returns how many it deleted.
+// and returns how many it deleted. fired_at is the sender's startsAt, so an alert that started long ago
+// and ended now keeps its row, and its object, until it has been over for retention too.
 func (s *store) deleteOld(ctx context.Context, retention time.Duration, limit int) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM alert_events WHERE id IN (
-		SELECT id FROM alert_events WHERE status <> 'firing' AND fired_at < NOW() - make_interval(secs => $1) LIMIT $2)`,
+		SELECT id FROM alert_events WHERE status <> 'firing' AND fired_at < NOW() - make_interval(secs => $1)
+		  AND COALESCE(resolved_at, last_seen) < NOW() - make_interval(secs => $1) LIMIT $2)`,
 		retention.Seconds(), limit)
 	if err != nil {
 		return 0, err
@@ -177,15 +205,15 @@ func (s *store) deleteOld(ctx context.Context, retention time.Duration, limit in
 	return res.RowsAffected()
 }
 
-// current returns the alerts that have an object: firing, or resolved within ttl. A resolved row's
-// last_seen is at most the stale timeout and a sweep before its resolved_at, so the condition on it,
-// which the (status, last_seen) index answers, keeps the query off the resolved rows of 180 days.
+// current returns the alerts that have an object: firing, or resolved within ttl, each its newest row
+// with the count of its firings. The (status, resolved_at) index keeps the query off the resolved
+// rows of 180 days, and the count is taken once per alert, after the newest row is chosen.
 func (s *store) current(ctx context.Context, ttl time.Duration) ([]*record, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT ON (e.fingerprint) `+eventColumns+`
-		FROM alert_events e
-		WHERE e.fingerprint <> '' AND (e.status = 'firing' OR (e.status = 'resolved'
-		      AND e.last_seen > NOW() - make_interval(secs => $1::float8 + 3600) AND e.resolved_at > NOW() - make_interval(secs => $1::float8)))
-		ORDER BY e.fingerprint, (e.status = 'firing') DESC, e.id DESC`, ttl.Seconds())
+	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+`
+		FROM (SELECT DISTINCT ON (fingerprint) * FROM alert_events
+		      WHERE fingerprint <> '' AND (status = 'firing'
+		            OR (status = 'resolved' AND resolved_at > NOW() - make_interval(secs => $1::float8)))
+		      ORDER BY fingerprint, (status = 'firing') DESC, id DESC) e`, ttl.Seconds())
 	if err != nil {
 		return nil, err
 	}

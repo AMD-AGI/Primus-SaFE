@@ -25,7 +25,10 @@ import (
 const AgentTokenHeader = "X-Robust-Service-Token"
 
 // Handler serves the intake routes, for the Service dataplane-alert-intake, which only the cluster
-// reaches: no one is granted its service proxy.
+// reaches: no one is granted its service proxy. Only the agent route takes a credential, so the chart
+// offers a NetworkPolicy for the port, and a report cannot change or resolve an alert that fires from
+// another source. A sender reports a firing alert at least every StaleAfter: an alert's endsAt is not
+// read on a firing report, and one not reported for StaleAfter is resolved.
 func (m *Module) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/alerts/webhook", m.handleWebhook)
@@ -124,8 +127,22 @@ func (m *Module) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := &intakeResult{}
-	for _, a := range alerts {
-		_, err := m.ingest(r.Context(), m.metricEvent(a))
+	events := make([]*Event, len(alerts))
+	errs := make([]error, len(alerts))
+	firing := map[string]bool{}
+	for i, a := range alerts {
+		events[i] = m.metricEvent(a)
+		if errs[i] = m.prepare(r.Context(), events[i]); errs[i] == nil && events[i].firing() {
+			firing[events[i].Fingerprint] = true
+		}
+	}
+	for i, ev := range events {
+		err := errs[i]
+		// vmalert keeps a resolved alert and sends it with the firing one that replaced it, such as the
+		// same condition on a rescheduled exporter's new instance: one fingerprint here, which fires.
+		if err == nil && !(firing[ev.Fingerprint] && !ev.firing()) {
+			_, err = m.record(r.Context(), ev)
+		}
 		res.count(SourceMetric, m.metrics, err)
 	}
 	writeResult(w, res)
@@ -153,6 +170,9 @@ func (m *Module) metricEvent(a alertmanagerAlert) *Event {
 		if !a.EndsAt.IsZero() && a.EndsAt.Before(m.now()) {
 			ev.Status = amdv1.AlertStateResolved
 		}
+	}
+	if !a.EndsAt.IsZero() && a.EndsAt.Before(m.now()) {
+		ev.EndsAt = a.EndsAt
 	}
 	return ev
 }
@@ -225,16 +245,39 @@ func (m *Module) logEvent(in LogAlert) *Event {
 // resolves it. It reports whether the alert started or ended. The object is written then, or when
 // its lastSeenAt moves.
 func (m *Module) ingest(ctx context.Context, ev *Event) (bool, error) {
-	m.backfillWorkload(ctx, ev)
+	if err := m.prepare(ctx, ev); err != nil {
+		return false, err
+	}
+	return m.record(ctx, ev)
+}
+
+// prepare gives a report its workload, its entity labels and its fingerprint, and refuses one that is
+// not an alert: a status other than firing or resolved, or values the columns do not hold. A failed
+// lookup of a pod's workload fails it, as the workload is part of the fingerprint.
+func (m *Module) prepare(ctx context.Context, ev *Event) error {
+	ev.Status = strings.ToLower(strings.TrimSpace(ev.Status))
+	if ev.Status != amdv1.AlertStateFiring && ev.Status != amdv1.AlertStateResolved {
+		return errRejected
+	}
+	if err := m.backfillWorkload(ctx, ev); err != nil {
+		m.writeFailed()
+		return err
+	}
 	ev.normalize()
 	if !ev.valid() {
-		return false, errRejected
+		return errRejected
 	}
 	ev.Fingerprint = ev.fingerprint()
+	return nil
+}
+
+// record stores a prepared report.
+func (m *Module) record(ctx context.Context, ev *Event) (bool, error) {
 	if !ev.firing() {
-		changed, err := m.store.resolve(ctx, ev.Fingerprint)
+		changed, err := m.store.resolve(ctx, ev.Fingerprint, ev.Source, ev.EndsAt)
 		if err != nil {
 			klog.Warningf("[alerts] resolve %s: %v", ev.AlertName, err)
+			m.writeFailed()
 			return false, err
 		}
 		if changed {
@@ -247,8 +290,13 @@ func (m *Module) ingest(ctx context.Context, ev *Event) (bool, error) {
 		ev.FiredAt = m.now()
 	}
 	f, err := m.store.fire(ctx, ev)
+	if errors.Is(err, errRejected) {
+		klog.V(2).Infof("[alerts] %s: %v", ev.AlertName, err)
+		return false, err
+	}
 	if err != nil {
 		klog.Warningf("[alerts] record %s: %v", ev.AlertName, err)
+		m.writeFailed()
 		return false, err
 	}
 	if f.isNew {
@@ -261,23 +309,25 @@ func (m *Module) ingest(ctx context.Context, ev *Event) (bool, error) {
 }
 
 // backfillWorkload gives an alert that names a pod and no workload the pod's top workload, so it is
-// about the workload.
-func (m *Module) backfillWorkload(ctx context.Context, ev *Event) {
+// about the workload. A pod not in the workload tables yet leaves it about the node; a failed query is
+// an error, so the report is answered 503 and sent again rather than recorded under another
+// fingerprint.
+func (m *Module) backfillWorkload(ctx context.Context, ev *Event) error {
 	if ev.WorkloadID != "" || ev.Labels == nil || ev.Labels[labelWorkload] != "" {
-		return
+		return nil
 	}
 	podUID, pod, ns := ev.Labels["pod_uid"], ev.Labels["pod"], ev.Labels["namespace"]
 	if podUID == "" && (pod == "" || ns == "") {
-		return
+		return nil
 	}
 	uid, err := m.store.podWorkload(ctx, podUID, ns, pod)
 	if err != nil {
-		klog.V(2).Infof("[alerts] find the workload of pod %s/%s: %v", ns, pod, err)
-		return
+		return fmt.Errorf("find the workload of pod %s/%s: %w", ns, pod, err)
 	}
 	if uid != "" {
 		ev.WorkloadID = uid
 	}
+	return nil
 }
 
 // Agent checks: the exit codes of a node agent's check scripts.
@@ -341,7 +391,7 @@ func (m *Module) ingestAgentReport(ctx context.Context, report AgentCheckReport)
 		return res
 	}
 	for _, result := range report.Results {
-		if strings.TrimSpace(result.ErrorCode) == "" {
+		if result.ErrorCode = strings.TrimSpace(result.ErrorCode); result.ErrorCode == "" {
 			continue
 		}
 		var events []*Event

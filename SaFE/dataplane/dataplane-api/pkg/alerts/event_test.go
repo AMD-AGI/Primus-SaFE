@@ -6,6 +6,7 @@
 package alerts
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -93,9 +94,21 @@ func TestNormalize(t *testing.T) {
 func TestNodeNameFromInstance(t *testing.T) {
 	for in, want := range map[string]string{
 		"node-01:9100": "node-01", "node-01": "node-01", "192.0.2.7:9400": "", "192.0.2.7": "", "[2001:db8::1]:9400": "", "": "",
+		"https://node-01:9100/metrics": "node-01", "https://example.com": "example.com", "http://192.0.2.7:9400/m": "",
+		"http://[::1": "",
 	} {
 		equal(t, nodeNameFromInstance(in), want, in)
 	}
+}
+
+// NUL characters, which Postgres refuses in text and jsonb, are dropped from what is stored.
+func TestNormalizeDropsNUL(t *testing.T) {
+	ev := Event{AlertName: "A\x00B", Message: "m\x00", NodeName: "n\x001",
+		Labels: map[string]string{"k\x00": "v\x00"}, Annotations: map[string]string{"a": "\x00x"}}
+	ev.normalize()
+	equal(t, []string{ev.AlertName, ev.Message, ev.NodeName, ev.Labels["k"], ev.Annotations["a"]}, []string{"AB", "m", "n1", "v", "x"}, "dropped")
+	clean := map[string]string{"k": "v"}
+	equal(t, reflect.ValueOf(dropNULs(clean)).Pointer(), reflect.ValueOf(clean).Pointer(), "a clean map is kept as it is")
 }
 
 func TestValid(t *testing.T) {
@@ -142,25 +155,27 @@ func TestConfigValidate(t *testing.T) {
 	}
 }
 
+// The alerts that keep an object come first: dataplane-api's, firing, the more severe in any case, and
+// the earlier recorded; startsAt, which the sender sets, does not count.
 func TestSortRecords(t *testing.T) {
 	t0 := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
-	rec := func(fp, status, severity, source string, fired time.Time) *record {
-		return &record{Event: Event{Fingerprint: fp, Status: status, Severity: severity, Source: source, FiredAt: fired}}
+	rec := func(id int64, fp, status, severity, source string, fired time.Time) *record {
+		return &record{Event: Event{ID: id, Fingerprint: fp, Status: status, Severity: severity, Source: source, FiredAt: fired}}
 	}
 	records := []*record{
-		rec("resolved-critical", amdv1.AlertStateResolved, "critical", SourceMetric, t0),
-		rec("firing-info", amdv1.AlertStateFiring, "info", SourceMetric, t0),
-		rec("firing-critical-new", amdv1.AlertStateFiring, "critical", SourceMetric, t0.Add(time.Hour)),
-		rec("firing-critical-old", amdv1.AlertStateFiring, "critical", SourceMetric, t0),
-		rec("self", amdv1.AlertStateFiring, "warning", SourceSelf, t0.Add(2*time.Hour)),
-		rec("firing-warning", amdv1.AlertStateFiring, "warning", SourceLog, t0),
+		rec(1, "resolved-critical", amdv1.AlertStateResolved, "critical", SourceMetric, t0),
+		rec(2, "firing-info", amdv1.AlertStateFiring, "info", SourceMetric, t0),
+		rec(3, "firing-critical-old", amdv1.AlertStateFiring, "critical", SourceMetric, t0.Add(time.Hour)),
+		rec(4, "firing-critical-new-dated-1970", amdv1.AlertStateFiring, "Critical", SourceMetric, time.Unix(0, 0)),
+		rec(5, "self", amdv1.AlertStateFiring, "warning", SourceSelf, t0.Add(2*time.Hour)),
+		rec(6, "firing-warning", amdv1.AlertStateFiring, "warning", SourceLog, t0),
 	}
 	sortRecords(records)
 	var got []string
 	for _, r := range records {
 		got = append(got, r.Fingerprint)
 	}
-	equal(t, got, []string{"self", "firing-critical-old", "firing-critical-new", "firing-warning", "firing-info", "resolved-critical"}, "order")
+	equal(t, got, []string{"self", "firing-critical-old", "firing-critical-new-dated-1970", "firing-warning", "firing-info", "resolved-critical"}, "order")
 }
 
 func TestSubject(t *testing.T) {
@@ -174,25 +189,40 @@ func TestSubject(t *testing.T) {
 		want amdv1.AlertSubject
 	}{
 		{"safe workload", Event{WorkloadID: "safe-uid", NodeName: "n1"},
-			amdv1.AlertSubject{Kind: "workload", Node: "n1", SafeUID: "safe-uid", ID: "train-x7k2p", UID: "job-uid", Namespace: "team-a"}},
+			amdv1.AlertSubject{Kind: "Workload", Node: "n1", SafeUID: "safe-uid", ID: "train-x7k2p", Name: "train-x7k2p", UID: "job-uid", Namespace: "team-a"}},
 		{"other workload", Event{WorkloadID: "job-uid"},
-			amdv1.AlertSubject{Kind: "workload", UID: "job-uid", Name: "notebook", Namespace: "team-b"}},
+			amdv1.AlertSubject{Kind: "Workload", UID: "job-uid", Name: "notebook", Namespace: "team-b"}},
 		{"unknown workload", Event{WorkloadID: "gone", Labels: map[string]string{"namespace": "team-c"}},
-			amdv1.AlertSubject{Kind: "workload", UID: "gone", Namespace: "team-c"}},
+			amdv1.AlertSubject{Kind: "Workload", UID: "gone", Namespace: "team-c"}},
 		{"unknown workload with its namespace label", Event{WorkloadID: "gone", Labels: map[string]string{"namespace": "x", "workload_namespace": "team-c"}},
-			amdv1.AlertSubject{Kind: "workload", UID: "gone", Namespace: "team-c"}},
-		{"node", Event{NodeName: "n1"}, amdv1.AlertSubject{Kind: "node", Name: "n1", Node: "n1"}},
-		{"cluster", Event{}, amdv1.AlertSubject{Kind: "cluster"}},
+			amdv1.AlertSubject{Kind: "Workload", UID: "gone", Namespace: "team-c"}},
+		{"node", Event{NodeName: "n1"}, amdv1.AlertSubject{Kind: "Node", Name: "n1", Node: "n1"}},
+		{"cluster", Event{}, amdv1.AlertSubject{Kind: "Cluster"}},
 	} {
 		equal(t, subject(&record{Event: tc.r}, workloads), tc.want, tc.name)
 	}
 }
 
-func TestTruncate(t *testing.T) {
+// The labels and annotations of an object are bounded: the first maxMapEntries keys, each key and
+// value truncated, so a large report cannot make its object too big to write.
+func TestTruncateAndBoundMap(t *testing.T) {
 	equal(t, truncate("short"), "short", "short")
 	equal(t, truncate(strings.Repeat("a", maxTextBytes-1)+"é"), strings.Repeat("a", maxTextBytes-1), "cut in a rune")
-	if truncateValues(nil) != nil {
+	if boundMap(nil) != nil {
 		t.Error("no annotations became a map")
 	}
-	equal(t, len(truncateValues(map[string]string{"d": strings.Repeat("x", maxTextBytes+10)})["d"]), maxTextBytes, "annotation")
+	big := map[string]string{"d": strings.Repeat("x", 2<<20), strings.Repeat("k", maxTextBytes+1): "v"}
+	for i := range maxMapEntries + 10 {
+		big[fmt.Sprintf("l%03d", i)] = "v"
+	}
+	got := boundMap(big)
+	equal(t, len(got), maxMapEntries, "entries")
+	equal(t, len(got["d"]), maxTextBytes, "a 2 MiB value")
+	if _, ok := got[strings.Repeat("k", maxTextBytes)]; !ok {
+		t.Error("a long key is not truncated")
+	}
+}
+
+func TestSeverityRankIgnoresCase(t *testing.T) {
+	equal(t, []int{severityRank("Critical"), severityRank("WARNING"), severityRank("info"), severityRank("")}, []int{2, 1, 0, 0}, "ranks")
 }

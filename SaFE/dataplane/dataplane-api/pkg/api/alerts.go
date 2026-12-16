@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // Alert is one firing of an alert as alert_events records it, from fired_at to resolved_at. The
@@ -76,11 +78,18 @@ func scanAlert(row interface{ Scan(...any) error }) (Alert, time.Time, error) {
 	return a, fired, nil
 }
 
-// stringMap decodes a JSONB object of strings; an absent or unreadable one is empty.
+// stringMap decodes a JSONB object of strings; an absent, null or unreadable one is empty, and a value
+// that is not a string is left out.
 func stringMap(b []byte) map[string]string {
 	m := map[string]string{}
-	if len(b) > 0 {
-		_ = json.Unmarshal(b, &m)
+	var raw map[string]any
+	if len(b) == 0 || json.Unmarshal(b, &raw) != nil {
+		return m
+	}
+	for k, v := range raw {
+		if s, ok := v.(string); ok {
+			m[k] = s
+		}
 	}
 	return m
 }
@@ -121,7 +130,14 @@ func (a *API) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	f.eq("source", q.Get("source"))
 	f.eq("alert_name", q.Get("alert_name"))
 	f.eq("node_name", q.Get("node"))
-	f.eq("workload_id", q.Get("workload"))
+	if key := q.Get("workload"); key != "" {
+		ids, err := a.alertWorkloadIDs(r.Context(), key)
+		if err != nil {
+			a.writeError(w, r, err)
+			return
+		}
+		f.add("workload_id = ANY(?)", pq.Array(ids))
+	}
 	f.eq("fingerprint", q.Get("fingerprint"))
 	// Alerts firing during [start, end]: fired by end and not resolved before start.
 	if !end.IsZero() {
@@ -164,6 +180,28 @@ func (a *API) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		resp.Continue = cursor{T: fired[limit-1], ID: strconv.FormatInt(last.ID, 10)}.encode()
 	}
 	a.writeJSON(w, http.StatusOK, resp)
+}
+
+// alertWorkloadIDs are the workload_id values of the alerts of the workload a key names, as GET
+// /workloads/{uid} and /events resolve it (the SaFE id, the SaFE uid or the object's uid): an alert is
+// recorded under the uid of the top object on the cluster, or under the SaFE uid. A key that names no
+// workload, such as one whose rows are gone, is matched as it is.
+func (a *API) alertWorkloadIDs(ctx context.Context, key string) ([]string, error) {
+	ids := []string{key}
+	wl, err := a.resolveWorkload(ctx, key)
+	var apiErr *apiError
+	if errors.As(err, &apiErr) && apiErr.code == CodeNotFound {
+		return ids, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range []string{wl.UID, wl.SafeUID} {
+		if id != "" && id != key {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 func (a *API) handleGetAlert(w http.ResponseWriter, r *http.Request) {

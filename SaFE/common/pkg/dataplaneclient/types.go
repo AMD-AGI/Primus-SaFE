@@ -340,11 +340,13 @@ type AlertList struct {
 // ListAlertsOptions filter GET /alerts; zero values do not filter. Start and End select the alerts
 // firing during them.
 type ListAlertsOptions struct {
-	Status      string
-	Severity    string
-	Source      string
-	AlertName   string
-	Node        string
+	Status    string
+	Severity  string
+	Source    string
+	AlertName string
+	Node      string
+	// Workload is the SaFE id, the SaFE uid or the object's uid, as for GetWorkload; the alerts of the
+	// workload it resolves to are listed.
 	Workload    string
 	Fingerprint string
 	Start       time.Time

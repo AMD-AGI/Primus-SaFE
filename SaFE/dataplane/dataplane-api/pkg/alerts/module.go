@@ -81,7 +81,7 @@ func (c Config) Validate() error {
 	for name, d := range map[string]time.Duration{"stale_after": c.StaleAfter, "sweep_interval": c.SweepInterval,
 		"seen_interval": c.SeenInterval, "resolved_ttl": c.ResolvedTTL, "retention": c.Retention} {
 		if d <= 0 {
-			return fmt.Errorf("alerts.%s must be positive", name)
+			return fmt.Errorf("alerts.%s must be positive, not %s", name, d)
 		}
 	}
 	if c.SweepInterval >= c.StaleAfter {
@@ -118,6 +118,33 @@ type Module struct {
 
 	retentionMu  sync.Mutex
 	retentionRan time.Time
+
+	// recordingMu guards recordingSince: when this replica last started being able to record reports,
+	// at its start and after each failed write. resolveStale waits for StaleAfter past it, so the
+	// sources have reported to it before their alerts are taken for stale.
+	recordingMu    sync.Mutex
+	recordingSince time.Time
+	// started is when Run began, for the grace given the informer to sync.
+	started time.Time
+}
+
+// informerSyncGrace is how long Run waits for the Alert informer before a sweep that cannot write the
+// objects counts as failed: the CRD missing (crds.install=false) or a wrong Role keep it from syncing.
+const informerSyncGrace = 2 * time.Minute
+
+// writeFailed notes a write of a report that failed: the sources' reports since may be missing, so the
+// stale alerts wait StaleAfter again.
+func (m *Module) writeFailed() {
+	m.recordingMu.Lock()
+	defer m.recordingMu.Unlock()
+	m.recordingSince = m.now()
+}
+
+// mayResolveStale reports whether this replica has been able to record reports for StaleAfter.
+func (m *Module) mayResolveStale() bool {
+	m.recordingMu.Lock()
+	defer m.recordingMu.Unlock()
+	return m.now().Sub(m.recordingSince) >= m.cfg.StaleAfter
 }
 
 // New builds the module; db must be writable. Its metrics go to reg.
@@ -149,6 +176,10 @@ func New(cfg Config, db *sql.DB, amd versioned.Interface, reg prometheus.Registe
 
 // Run watches the objects, writes those of the alerts that change and sweeps, until ctx ends.
 func (m *Module) Run(ctx context.Context) {
+	m.started = m.now()
+	m.recordingMu.Lock()
+	m.recordingSince = m.started
+	m.recordingMu.Unlock()
 	m.factory.Start(ctx.Done())
 	var wg sync.WaitGroup
 	for range m.cfg.WriteWorkers {
@@ -181,26 +212,36 @@ func (m *Module) Run(ctx context.Context) {
 }
 
 // sweep resolves the stale alerts, deletes the old rows once an hour and brings the objects in line
-// with alert_events. The objects wait until they have been listed.
+// with alert_events. The stale alerts wait until this replica has been able to record reports for
+// StaleAfter, since its start and since its last failed write: after an outage every row's last_seen
+// is old, and resolving them at once would end alerts whose sources only had no one to report to. The
+// objects wait until they have been listed; past informerSyncGrace a sweep that still cannot write
+// them counts as failed.
 func (m *Module) sweep(ctx context.Context) {
 	failed := false
 	fail := func(format string, args ...any) {
 		failed = true
 		klog.Errorf("[alerts] "+format, args...)
 	}
-	stale, err := m.store.resolveStale(ctx, m.cfg.StaleAfter)
-	if err != nil {
-		fail("resolve stale alerts: %v", err)
-	} else if len(stale) > 0 {
-		klog.Infof("[alerts] resolved %d alerts not reported for %s", len(stale), m.cfg.StaleAfter)
+	if m.mayResolveStale() {
+		stale, err := m.store.resolveStale(ctx, m.cfg.StaleAfter)
+		if err != nil {
+			m.writeFailed()
+			fail("resolve stale alerts: %v", err)
+		} else if len(stale) > 0 {
+			klog.Infof("[alerts] resolved %d alerts not reported for %s", len(stale), m.cfg.StaleAfter)
+		}
 	}
 	if err := m.deleteOld(ctx); err != nil {
 		fail("delete old alert_events rows: %v", err)
 	}
-	if m.synced() {
+	switch {
+	case m.synced():
 		if err := m.reconcile(ctx); err != nil {
 			fail("reconcile Alert objects: %v", err)
 		}
+	case m.now().Sub(m.started) >= informerSyncGrace:
+		fail("the Alert informer has not synced in %s: is the CRD installed and the Role right?", informerSyncGrace)
 	}
 	if ctx.Err() != nil {
 		return

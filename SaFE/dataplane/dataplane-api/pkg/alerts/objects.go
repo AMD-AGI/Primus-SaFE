@@ -7,8 +7,10 @@ package alerts
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -31,9 +33,10 @@ const (
 	// OverflowAlert is the alert raised while there are more alerts than MaxObjects.
 	OverflowAlert = "DataplaneAlertObjectsOverflow"
 
-	// maxTextBytes bounds the message and each annotation of an object; the whole text is in
-	// alert_events.
-	maxTextBytes = 4096
+	// maxTextBytes bounds the message and each label and annotation of an object, and maxMapEntries
+	// the labels and the annotations; the whole of them is in alert_events.
+	maxTextBytes  = 4096
+	maxMapEntries = 64
 	// maxWriteRetries is how often a failed write is retried before the next sweep is left to it.
 	maxWriteRetries = 5
 )
@@ -118,6 +121,12 @@ func (m *Module) wanted(r *record) bool {
 // deleted. Beyond MaxObjects the overflow alert fires, with an object of its own besides, and
 // resolves once there are no more.
 func (m *Module) reconcile(ctx context.Context) error {
+	// The objects are listed before the rows are read: an alert that gets its object in between is in
+	// the rows, and is not taken for one whose object should go.
+	existing, err := m.lister.List(labels.Everything())
+	if err != nil {
+		return err
+	}
 	records, err := m.store.current(ctx, m.cfg.ResolvedTTL)
 	if err != nil {
 		return err
@@ -137,10 +146,6 @@ func (m *Module) reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	existing, err := m.lister.List(labels.Everything())
-	if err != nil {
-		return err
-	}
 	byName := make(map[string]*amdv1.Alert, len(existing))
 	for _, obj := range existing {
 		byName[obj.Name] = obj
@@ -149,14 +154,35 @@ func (m *Module) reconcile(ctx context.Context) error {
 	states := map[string]int{amdv1.AlertStateFiring: 0, amdv1.AlertStateResolved: 0}
 	for _, rec := range records {
 		obj := m.object(rec, workloads)
-		if err := m.applyIfChanged(ctx, byName[obj.Name], obj); err != nil {
-			failed++
-			klog.Warningf("[alerts] apply %s: %v", obj.Name, err)
+		name, current := obj.Name, byName[obj.Name]
+		delete(byName, name)
+		if current != nil && objectIs(current, obj) {
+			states[obj.Status.State]++
+			continue
 		}
-		delete(byName, obj.Name)
+		// The rows were read at the start of the sweep, and a report may have changed this one since:
+		// the object is written from the row as it is now, as the workers write it.
+		fresh, err := m.store.record(ctx, rec.Fingerprint)
+		if err != nil {
+			failed++
+			klog.Warningf("[alerts] read %s: %v", rec.Fingerprint, err)
+			continue
+		}
+		if fresh == nil || !m.wanted(fresh) {
+			byName[name] = current
+			continue
+		}
+		obj = m.object(fresh, workloads)
+		if err := m.applyIfChanged(ctx, current, obj); err != nil {
+			failed++
+			klog.Warningf("[alerts] apply %s: %v", name, err)
+		}
 		states[obj.Status.State]++
 	}
-	for name := range byName {
+	for name, obj := range byName {
+		if obj == nil {
+			continue
+		}
 		if err := m.delete(ctx, name); err != nil {
 			failed++
 			klog.Warningf("[alerts] delete %s: %v", name, err)
@@ -200,7 +226,7 @@ func (m *Module) raiseOverflow(ctx context.Context, records []*record) ([]*recor
 			return nil, err
 		}
 	case firing:
-		if _, err := m.store.resolve(ctx, ev.Fingerprint); err != nil {
+		if _, err := m.store.resolve(ctx, ev.Fingerprint, SourceSelf, time.Time{}); err != nil {
 			return nil, err
 		}
 	default:
@@ -220,7 +246,8 @@ func (m *Module) raiseOverflow(ctx context.Context, records []*record) ([]*recor
 }
 
 // sortRecords orders the alerts by which keep an object first: dataplane-api's own, then firing
-// before resolved, the more severe first, and the older first so the objects already written stay.
+// before resolved, the more severe first, and the earlier recorded first, by row, so the objects
+// already written stay; not by startsAt, which the sender sets.
 func sortRecords(records []*record) {
 	sort.SliceStable(records, func(i, j int) bool {
 		a, b := records[i], records[j]
@@ -233,15 +260,15 @@ func sortRecords(records []*record) {
 		if ra, rb := severityRank(a.Severity), severityRank(b.Severity); ra != rb {
 			return ra > rb
 		}
-		if !a.FiredAt.Equal(b.FiredAt) {
-			return a.FiredAt.Before(b.FiredAt)
+		if a.ID != b.ID {
+			return a.ID < b.ID
 		}
 		return a.Fingerprint < b.Fingerprint
 	})
 }
 
 func severityRank(s string) int {
-	switch s {
+	switch strings.ToLower(s) {
 	case "critical":
 		return 2
 	case "warning":
@@ -285,8 +312,8 @@ func (m *Module) object(r *record, workloads map[string]workloadRef) *amdv1.Aler
 		Severity:    r.Severity,
 		Source:      r.Source,
 		Subject:     subject(r, workloads),
-		Labels:      r.Labels,
-		Annotations: truncateValues(r.Annotations),
+		Labels:      boundMap(r.Labels),
+		Annotations: boundMap(r.Annotations),
 		Message:     truncate(r.Message),
 		StartsAt:    metav1.NewTime(starts),
 		LastSeenAt:  metav1.NewTime(seen),
@@ -320,7 +347,7 @@ func subject(r *record, workloads map[string]workloadRef) amdv1.AlertSubject {
 				s.Namespace = r.Labels["namespace"]
 			}
 		case w.safe:
-			s.SafeUID, s.ID, s.UID, s.Namespace = r.WorkloadID, w.name, w.child, w.namespace
+			s.SafeUID, s.ID, s.Name, s.UID, s.Namespace = r.WorkloadID, w.name, w.name, w.child, w.namespace
 		default:
 			s.UID, s.Name, s.Namespace = r.WorkloadID, w.name, w.namespace
 		}
@@ -343,13 +370,24 @@ func truncate(s string) string {
 	return s
 }
 
-func truncateValues(m map[string]string) map[string]string {
+// boundMap is a map of labels or annotations as an object holds it: at most maxMapEntries entries,
+// the first by key, each key and value truncated to maxTextBytes, so a large report cannot make its
+// object too big to write; the whole map is in alert_events.
+func boundMap(m map[string]string) map[string]string {
 	if len(m) == 0 {
 		return nil
 	}
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[k] = truncate(v)
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if len(keys) > maxMapEntries {
+		keys = keys[:maxMapEntries]
+	}
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		out[truncate(k)] = truncate(m[k])
 	}
 	return out
 }
@@ -358,11 +396,23 @@ func validLabelValue(v string) bool {
 	return v != "" && len(validation.IsValidLabelValue(v)) == 0
 }
 
-// applyIfChanged writes obj unless existing already is it.
+// objectIs reports whether existing already is obj.
+func objectIs(existing, obj *amdv1.Alert) bool {
+	return apiequality.Semantic.DeepEqual(existing.Labels, obj.Labels) &&
+		apiequality.Semantic.DeepEqual(existing.Status, obj.Status)
+}
+
+// errNameTaken refuses to write an alert over the object of another whose fingerprint starts with
+// the same 16 hex digits, the part the name holds.
+var errNameTaken = errors.New("the object's name is another alert's")
+
+// applyIfChanged writes obj unless existing already is it, or is another alert's.
 func (m *Module) applyIfChanged(ctx context.Context, existing, obj *amdv1.Alert) error {
-	if existing != nil && apiequality.Semantic.DeepEqual(existing.Labels, obj.Labels) &&
-		apiequality.Semantic.DeepEqual(existing.Status, obj.Status) {
+	if existing != nil && objectIs(existing, obj) {
 		return nil
+	}
+	if existing != nil && existing.Status.Fingerprint != "" && existing.Status.Fingerprint != obj.Status.Fingerprint {
+		return fmt.Errorf("%w: %s holds %s, not %s", errNameTaken, obj.Name, existing.Status.Fingerprint, obj.Status.Fingerprint)
 	}
 	_, err := m.amd.AmdV1().Alerts(obj.Namespace).Apply(ctx, applyConfiguration(obj),
 		metav1.ApplyOptions{FieldManager: FieldManager, Force: true})

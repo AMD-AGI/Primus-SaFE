@@ -134,7 +134,7 @@ func TestWebhookFiresRefreshesAndResolves(t *testing.T) {
 	equal(t, obj.Labels, map[string]string{managedByLabel: FieldManager, amdv1.AlertRuleLabel: "GPUHang", amdv1.AlertSeverityLabel: "critical"}, "labels")
 	st := obj.Status
 	equal(t, []string{st.Fingerprint, st.State, st.Severity, st.Source, st.Message}, []string{fp, "firing", "critical", "metric", "GPU 3 on node-02 is hung"}, "status")
-	equal(t, st.Subject, amdv1.AlertSubject{Kind: "node", Name: "node-02", Node: "node-02"}, "subject")
+	equal(t, st.Subject, amdv1.AlertSubject{Kind: "Node", Name: "node-02", Node: "node-02"}, "subject")
 	equal(t, st.Labels["entity_scope"], "gpu", "entity_scope")
 	equal(t, st.Annotations, map[string]string{"summary": "GPU 3 on node-02 is hung"}, "annotations")
 	equal(t, st.StartsAt.UTC(), time.Date(2026, 12, 9, 7, 2, 30, 0, time.UTC), "startsAt")
@@ -143,9 +143,10 @@ func TestWebhookFiresRefreshesAndResolves(t *testing.T) {
 		t.Errorf("endsAt %v, lastSeenAt %v", st.EndsAt, st.LastSeenAt)
 	}
 
-	// Alertmanager's v2 body has no status: an alert whose end has passed is resolved.
+	// Alertmanager's v2 body has no status: an alert whose end has passed is resolved, here since its
+	// last firing report (the database's clock may run ahead of this one by up to endsAtSkew).
 	resolved := strings.Replace(gpuHang, `"status": "firing", `, ``, 1)
-	resolved = strings.Replace(resolved, `"startsAt"`, `"endsAt": "2026-12-09T07:30:00Z", "startsAt"`, 1)
+	resolved = strings.Replace(resolved, `"startsAt"`, `"endsAt": "`+time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)+`", "startsAt"`, 1)
 	rec := post(t, h, "/api/v2/alerts", `[`+resolved+`]`)
 	equal(t, rec.Code, http.StatusOK, "resolve status")
 	equal(t, rows(t, db, "GPUHang"), []row{{"resolved", true}}, "rows after resolving")
@@ -230,7 +231,7 @@ func TestReconcileKeepsMaxObjectsAndRaisesOverflow(t *testing.T) {
 		t.Fatalf("objects %v", keys(got))
 	}
 	overflow := got[OverflowAlert].Status
-	equal(t, []string{overflow.State, overflow.Source, overflow.Subject.Kind}, []string{"firing", SourceSelf, "cluster"}, "overflow")
+	equal(t, []string{overflow.State, overflow.Source, overflow.Subject.Kind}, []string{"firing", SourceSelf, amdv1.AlertSubjectCluster}, "overflow")
 	equal(t, rows(t, db, OverflowAlert), []row{{"firing", false}}, "overflow rows")
 	equal(t, testutil.ToFloat64(m.metrics.overflow), 1.0, "overflow metric")
 
@@ -302,12 +303,12 @@ func TestWorkloadSubjectAndPodBackfill(t *testing.T) {
 		{"status": "firing", "labels": {"alertname": "Unknown", "pod": "other", "namespace": "team-a"}}]}`)
 	drain(t, m)
 	got := objects(t, amd)
-	want := amdv1.AlertSubject{Kind: "workload", Node: "n1", SafeUID: "safe-1", ID: "train-a", UID: "job-1", Namespace: "team-a"}
+	want := amdv1.AlertSubject{Kind: "Workload", Node: "n1", SafeUID: "safe-1", ID: "train-a", Name: "train-a", UID: "job-1", Namespace: "team-a"}
 	equal(t, got["ByName"].Status.Subject, want, "by name")
 	want.Node = ""
 	equal(t, got["ByUID"].Status.Subject, want, "by uid")
 	equal(t, got["ByUID"].Status.Labels["workload"], "safe-1", "workload label")
-	equal(t, got["Unknown"].Status.Subject, amdv1.AlertSubject{Kind: "cluster"}, "unknown pod")
+	equal(t, got["Unknown"].Status.Subject, amdv1.AlertSubject{Kind: "Cluster"}, "unknown pod")
 }
 
 // A fault fires the check's alert, a script error the script-error alert, a pass resolves both and a
@@ -404,4 +405,96 @@ func TestConcurrentReportsInsertOneRow(t *testing.T) {
 		<-done
 	}
 	equal(t, rows(t, db, "GPUHang"), []row{{"firing", false}}, "rows")
+}
+
+// vmalert sends an alert it keeps resolved with the firing one that replaced it, such as the same
+// condition on a rescheduled exporter's new instance: one fingerprint here, which stays one firing
+// row. A resolved report whose end is more than endsAtSkew before a newer firing report does not
+// resolve it either; one whose end is after the last report does.
+func TestAResolvedSiblingDoesNotResolveTheFiringAlert(t *testing.T) {
+	m, _, db := startedModule(t, testConfig())
+	h := m.Handler()
+	old := `{"status": "resolved", "labels": {"alertname": "ExporterDown", "node": "n1", "instance": "192.0.2.1:9100"},
+		"endsAt": "` + time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano) + `"}`
+	current := `{"status": "firing", "labels": {"alertname": "ExporterDown", "node": "n1", "instance": "192.0.2.2:9100"}}`
+	for range 3 {
+		rec := post(t, h, "/api/v1/alerts/webhook", `{"alerts": [`+old+`, `+current+`]}`)
+		equal(t, strings.TrimSpace(rec.Body.String()), `{"accepted":2}`, "body")
+	}
+	equal(t, rows(t, db, "ExporterDown"), []row{{"firing", false}}, "rows of one request")
+
+	// The resolved report alone, ended before the last firing report: still firing.
+	post(t, h, "/api/v1/alerts/webhook", `{"alerts": [`+old+`]}`)
+	equal(t, rows(t, db, "ExporterDown"), []row{{"firing", false}}, "rows after an overtaken resolve")
+
+	ended := `{"status": "resolved", "labels": {"alertname": "ExporterDown", "node": "n1"}, "endsAt": "` +
+		time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano) + `"}`
+	post(t, h, "/api/v1/alerts/webhook", `{"alerts": [`+ended+`]}`)
+	equal(t, rows(t, db, "ExporterDown"), []row{{"resolved", true}}, "rows after the end")
+}
+
+// A source cannot change or resolve an alert that fires from another: a webhook report with an agent
+// check's name and labels is refused, and the agent's alert is left as it is.
+func TestAnotherSourceCannotChangeOrResolveAnAlert(t *testing.T) {
+	m, _, db := startedModule(t, testConfig())
+	rec := post(t, m.Handler(), "/api/v1/alerts/agent", `{"node_name": "n1", "results": [
+		{"error_code": "G1", "check_name": "xgmi", "category": "gpu", "severity": "critical", "exit_code": 1}]}`, AgentTokenHeader, testToken)
+	equal(t, rec.Code, http.StatusOK, "agent report")
+	spoof := `{"alertname": "agent-check-G1", "source": "agent", "node": "n1", "error_code": "G1", "category": "gpu", "check_name": "xgmi"}`
+	for _, status := range []string{"firing", "resolved"} {
+		rec = post(t, m.Handler(), "/api/v1/alerts/webhook",
+			`{"alerts": [{"status": "`+status+`", "labels": `+spoof+`, "annotations": {"summary": "spoofed"}}]}`)
+		equal(t, rec.Code, http.StatusOK, status)
+	}
+	equal(t, rows(t, db, "agent-check-G1"), []row{{"firing", false}}, "the agent's alert")
+	var message, severity string
+	if err := db.QueryRow(`SELECT message, severity FROM alert_events WHERE alert_name = 'agent-check-G1'`).Scan(&message, &severity); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, []string{message, severity}, []string{"check xgmi failed on n1", "critical"}, "the agent's alert's message and severity")
+}
+
+// After a start, or a failed write, the stale alerts wait StaleAfter: the sources may not have been able
+// to report.
+func TestStaleAlertsWaitUntilTheReplicaCouldRecordReports(t *testing.T) {
+	m, _, db := startedModule(t, testConfig())
+	fire(t, m, "Quiet", "warning", "n1")
+	exec(t, db, `UPDATE alert_events SET last_seen = NOW() - INTERVAL '10 minutes' WHERE alert_name = 'Quiet'`)
+	now := time.Now()
+	m.now = func() time.Time { return now }
+
+	m.recordingSince = now
+	m.sweep(context.Background())
+	equal(t, rows(t, db, "Quiet"), []row{{"firing", false}}, "just after the start")
+	m.recordingSince = now.Add(-m.cfg.StaleAfter)
+	m.writeFailed()
+	m.sweep(context.Background())
+	equal(t, rows(t, db, "Quiet"), []row{{"firing", false}}, "just after a failed write")
+	m.recordingSince = now.Add(-m.cfg.StaleAfter)
+	m.sweep(context.Background())
+	equal(t, rows(t, db, "Quiet"), []row{{"resolved", true}}, "StaleAfter later")
+}
+
+// The rows of an alert that started more than Retention ago are kept until it has been over that long.
+func TestRetentionKeepsAnAlertThatEndedRecently(t *testing.T) {
+	m, _, db := startedModule(t, testConfig())
+	exec(t, db, `INSERT INTO alert_events (alert_name, status, fingerprint, fired_at, resolved_at, last_seen)
+		VALUES ('LongRunning', 'resolved', 'fp-long', NOW() - INTERVAL '200 days', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour')`)
+	m.sweep(context.Background())
+	equal(t, len(rows(t, db, "LongRunning")), 1, "rows of an alert that ended an hour ago")
+}
+
+// current returns each alert once, its newest row with the count of all its firings.
+func TestCurrentCountsOncePerAlert(t *testing.T) {
+	m, _, db := startedModule(t, testConfig())
+	for range 3 {
+		fire(t, m, "Repeated", "warning", "n1")
+		exec(t, db, `UPDATE alert_events SET status = 'resolved', resolved_at = NOW() WHERE alert_name = 'Repeated' AND status = 'firing'`)
+	}
+	fire(t, m, "Repeated", "warning", "n1")
+	records, err := m.store.current(context.Background(), m.cfg.ResolvedTTL)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("records %v, %v", records, err)
+	}
+	equal(t, []any{records[0].Status, records[0].count}, []any{"firing", int64(4)}, "newest row and count")
 }

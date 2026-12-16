@@ -32,8 +32,8 @@ spec:
     - jsonPath: .status.subject.node
       name: Node
       type: string
-    - jsonPath: .status.subject.id
-      name: Workload
+    - jsonPath: .status.subject.name
+      name: Subject
       type: string
     - jsonPath: .status.startsAt
       name: Started
@@ -122,11 +122,12 @@ spec:
                     description: ID is the SaFE Workload's name.
                     type: string
                   kind:
-                    description: Kind is node, workload or cluster.
+                    description: Kind is Node, Workload or Cluster.
                     type: string
                   name:
-                    description: Name is the node's name, or the name on the cluster
-                      of a workload SaFE did not submit.
+                    description: |-
+                      Name is the node's name, or the workload's: the SaFE Workload's name, which is its ID, or the name
+                      on the cluster of a workload SaFE did not submit.
                     type: string
                   namespace:
                     description: Namespace of a workload.

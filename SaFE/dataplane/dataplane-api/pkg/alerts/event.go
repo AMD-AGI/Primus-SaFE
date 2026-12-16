@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -61,6 +62,8 @@ type Event struct {
 	FiredAt     time.Time
 	ResolvedAt  *time.Time
 	LastSeen    time.Time
+	// EndsAt is, on a resolved report, when the sender says the alert ended; zero when it does not.
+	EndsAt time.Time
 }
 
 func (ev *Event) firing() bool { return ev.Status == amdv1.AlertStateFiring }
@@ -110,8 +113,13 @@ func (ev *Event) fingerprint() string {
 
 // normalize gives every source's alerts the same entity labels before the fingerprint: node and
 // workload both as fields and labels, entity_scope the finest of gpu, rdma, workload and node, and
-// entity_missing=true on an alert about none of them. It is idempotent.
+// entity_missing=true on an alert about none of them. It drops NUL characters, which Postgres refuses
+// in text and jsonb, so such a report is stored rather than refused at every resend. It is idempotent.
 func (ev *Event) normalize() {
+	for _, s := range []*string{&ev.AlertName, &ev.Severity, &ev.NodeName, &ev.WorkloadID, &ev.Message} {
+		*s = dropNUL(*s)
+	}
+	ev.Labels, ev.Annotations = dropNULs(ev.Labels), dropNULs(ev.Annotations)
 	if ev.Labels == nil {
 		ev.Labels = map[string]string{}
 	}
@@ -148,12 +156,47 @@ func (ev *Event) normalize() {
 	}
 }
 
+func dropNUL(s string) string {
+	if strings.IndexByte(s, 0) < 0 {
+		return s
+	}
+	return strings.ReplaceAll(s, "\x00", "")
+}
+
+func dropNULs(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	clean := true
+	for k, v := range m {
+		if strings.IndexByte(k, 0) >= 0 || strings.IndexByte(v, 0) >= 0 {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return m
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[dropNUL(k)] = dropNUL(v)
+	}
+	return out
+}
+
 // nodeNameFromInstance is the node in a scrape target's instance label, or "" when it names none. A
 // target scraped by host name is "<node>:<port>"; a pod target is "<pod ip>:<port>", which is no
-// node, and an alert given it as its node could be matched to nothing.
+// node, and an alert given it as its node could be matched to nothing. A URL target
+// ("https://host:port/path") names its host.
 func nodeNameFromInstance(instance string) string {
 	host := instance
-	if h, _, err := net.SplitHostPort(instance); err == nil {
+	if strings.Contains(instance, "://") {
+		u, err := url.Parse(instance)
+		if err != nil {
+			return ""
+		}
+		host = u.Hostname()
+	} else if h, _, err := net.SplitHostPort(instance); err == nil {
 		host = h
 	}
 	if host == "" || net.ParseIP(host) != nil {
