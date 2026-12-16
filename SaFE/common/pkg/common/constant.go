@@ -154,6 +154,7 @@ const (
 	ApiKeyId              = "apiKeyId"
 	ActorClientId         = "actorClientId" // the party acting for the user (delegated token "act" claim)
 	TokenJti              = "tokenJti"      // id of the delegated token
+	ScopedApiKey          = "scopedApiKey"  // set when the credential is an API key limited to scopes
 	UserSelf              = "self"
 	UserSystem            = "primus-safe-system"
 	UserWorkspaces        = "workspaces"

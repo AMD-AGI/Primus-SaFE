@@ -411,6 +411,31 @@ func TestDelegatedTokenCannotChangeWorkspaceTeams(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, rsp.Code, rsp.Body.String())
 }
 
+// A scoped API key does not set the team bindings or the access policy of a workspace.
+func TestScopedKeyCannotChangeWorkspaceTeams(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := newChartTeamsHandler(t, interceptor.Funcs{}, genWorkspaceFixture("ws-a", "A"),
+		genUserFixture("admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil))
+	patch := func(body string) *httptest.ResponseRecorder {
+		rsp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rsp)
+		c.Request = httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(common.UserId, "admin")
+		c.Set(common.Name, "ws-a")
+		c.Set(common.ScopedApiKey, true)
+		h.PatchWorkspace(c)
+		return rsp
+	}
+	for _, body := range []string{`{"teams":[{"name":"t1"}]}`, `{"accessPolicy":"approval"}`} {
+		rsp := patch(body)
+		require.Equal(t, http.StatusForbidden, rsp.Code, body+": "+rsp.Body.String())
+	}
+	require.Empty(t, boundTeams(t, h, "ws-a"))
+	rsp := patch(`{"description":"d"}`)
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+}
+
 // recordedTeamsUser returns a user whose record holds the teams and groups SCIM pushed.
 func recordedTeamsUser(name string, teams, groups []string) *v1.User {
 	user := genUserFixture(name, []v1.UserRole{v1.DefaultRole}, nil, nil)
