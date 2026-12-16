@@ -361,10 +361,35 @@ func TestDataplaneGrafanaFollowsRobustDiscovery(t *testing.T) {
 
 	rc.RegisterCluster("mgmt", "http://robust-api.primus-robust.svc:8085")
 	rc.MarkSynced()
-	tt.reconcile(t, "mgmt")
-	tt.reconcile(t, "c1")
+	assert.Equal(t, dataplaneGrafanaRetryShort, tt.reconcile(t, "mgmt").RequeueAfter, "served without the annotation")
+	assert.Equal(t, dataplaneGrafanaResync, tt.reconcile(t, "c1").RequeueAfter)
 	assert.Nil(t, tt.datasource(t, "mgmt"), "the management cluster keeps robust-api")
 	assert.NotNil(t, tt.datasource(t, "c1"))
+}
+
+// Removing the robust-api annotation is reconciled before discovery drops the cluster's client, and no
+// Cluster event follows when it does: the reconcile comes back in a minute and writes the data source
+// then. The other way, a cluster just annotated gets its data source until discovery has its client.
+func TestDataplaneGrafanaComesBackUntilDiscoveryFollowsTheAnnotation(t *testing.T) {
+	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("moving", nil), dpCluster("joining", map[string]string{annotationRobustEndpoint: "http://robust"})})
+	tt.r.robust = rc
+	tt.withPlane("moving", caConfig, []byte("t"))
+	tt.withPlane("joining", caConfig, []byte("t"))
+	rc.RegisterCluster("moving", "http://robust")
+	rc.MarkSynced()
+
+	assert.Equal(t, dataplaneGrafanaRetryShort, tt.reconcile(t, "moving").RequeueAfter, "the annotation is gone, the client not yet")
+	assert.Nil(t, tt.datasource(t, "moving"))
+	rc.RemoveCluster("moving")
+	assert.Equal(t, dataplaneGrafanaResync, tt.reconcile(t, "moving").RequeueAfter)
+	assert.NotNil(t, tt.datasource(t, "moving"), "written once discovery dropped the client")
+
+	assert.Equal(t, dataplaneGrafanaRetryShort, tt.reconcile(t, "joining").RequeueAfter, "annotated, no client yet")
+	assert.NotNil(t, tt.datasource(t, "joining"))
+	rc.RegisterCluster("joining", "http://robust")
+	assert.Equal(t, dataplaneGrafanaResync, tt.reconcile(t, "joining").RequeueAfter)
+	assert.Nil(t, tt.datasource(t, "joining"), "removed once discovery has the client")
 }
 
 // The sweep removes what was written for clusters that are gone, and nothing of a cluster that is
@@ -474,5 +499,8 @@ func TestDataplaneGrafanaPredicate(t *testing.T) {
 	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: plain, ObjectNew: robust}))
 	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: robust, ObjectNew: plain}))
 	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: plain, ObjectNew: deleting}))
+	skip := dpCluster("c1", map[string]string{annotationGrafanaSkipVerify: "true"})
+	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: plain, ObjectNew: skip}), "the TLS opt-out set")
+	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: skip, ObjectNew: plain}), "the TLS opt-out cleared")
 	assert.False(t, p.Update(event.UpdateEvent{ObjectOld: plain, ObjectNew: other}))
 }

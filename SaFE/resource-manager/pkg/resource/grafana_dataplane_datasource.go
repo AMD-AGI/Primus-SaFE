@@ -206,12 +206,13 @@ func (r *DataplaneGrafanaReconciler) sweep(ctx context.Context) error {
 }
 
 // dataplaneGrafanaPredicate admits a cluster's creation and deletion and a change of its robust-api
-// address; the periodic requeue picks up dataplane-api installed or removed.
+// address or of its TLS opt-out; the periodic requeue picks up dataplane-api installed or removed.
 func dataplaneGrafanaPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(event.CreateEvent) bool { return true },
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			return robustEndpoint(e.ObjectOld) != robustEndpoint(e.ObjectNew) ||
+				e.ObjectOld.GetAnnotations()[annotationGrafanaSkipVerify] != e.ObjectNew.GetAnnotations()[annotationGrafanaSkipVerify] ||
 				e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero()
 		},
 		DeleteFunc: func(event.DeleteEvent) bool { return true },
@@ -237,13 +238,14 @@ func (r *DataplaneGrafanaReconciler) Reconcile(ctx context.Context, req ctrlrunt
 		r.skipped.Delete(name)
 		return ctrlruntime.Result{}, r.remove(ctx, name)
 	}
-	switch has, known := r.hasRobust(cluster); {
+	has, known := r.hasRobust(cluster)
+	switch {
 	case !known:
 		r.noteSkip(name, "robust discovery has not synced yet", nil)
 		return ctrlruntime.Result{RequeueAfter: dataplaneGrafanaRetryShort}, nil
 	case has:
 		r.skipped.Delete(name)
-		return ctrlruntime.Result{}, r.remove(ctx, name)
+		return ctrlruntime.Result{RequeueAfter: r.requeueAfter(cluster, has)}, r.remove(ctx, name)
 	}
 	// The data sources are listed first: without Grafana there is nothing to read the data plane for.
 	taken, err := r.uidTaken(ctx, name)
@@ -280,7 +282,19 @@ func (r *DataplaneGrafanaReconciler) Reconcile(ctx context.Context, req ctrlrunt
 		return ctrlruntime.Result{}, err
 	}
 	r.clearSkip(name)
-	return ctrlruntime.Result{RequeueAfter: dataplaneGrafanaResync}, nil
+	return ctrlruntime.Result{RequeueAfter: r.requeueAfter(cluster, has)}, nil
+}
+
+// requeueAfter is when a cluster is reconciled again: in a minute while robust discovery and the
+// cluster's robust-api annotation disagree, since discovery re-reads the clusters on its own period
+// and no Cluster event follows when it catches up (a client for a cluster whose annotation was just
+// removed, or none yet for one that was just annotated), and on the resync otherwise. A management
+// cluster served without the annotation disagrees for good and is looked at every minute.
+func (r *DataplaneGrafanaReconciler) requeueAfter(cluster *v1.Cluster, has bool) time.Duration {
+	if r.robust != nil && has != (robustEndpoint(cluster) != "") {
+		return dataplaneGrafanaRetryShort
+	}
+	return dataplaneGrafanaResync
 }
 
 // dataplaneReader is how Grafana reaches a cluster's dataplane-api: the kube-apiserver address, the
