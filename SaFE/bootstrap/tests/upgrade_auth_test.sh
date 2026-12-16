@@ -855,9 +855,12 @@ expect "empty trusted proxies is the empty list: rendered" rendered 'trusted_pro
 expect "empty trusted proxies in .env: no warning" bash -c '! grep -q "$1" "$2"' _ "$ATP_EMPTY_WARNING" "$OUT/log"
 run_upgrade "" "apiserver_trusted_proxies='[\"::1\",\"2001:db8::1/128\",\"1:2:3:4:5:6:7:8\",\"0.0.0.0/0\"]'"
 expect "trusted proxies, IPv6 and prefix bounds: rendered" rendered 'trusted_proxies: ["::1","2001:db8::1/128","1:2:3:4:5:6:7:8","0.0.0.0/0"]'
+run_upgrade "" "apiserver_trusted_proxies='[\"::ffff:10.1.2.3\",\"64:ff9b::10.1.2.3/96\",\"0:0:0:0:0:ffff:10.1.2.3\"]'"
+expect "trusted proxies, IPv6 with a dotted decimal tail: rendered" rendered 'trusted_proxies: ["::ffff:10.1.2.3","64:ff9b::10.1.2.3/96","0:0:0:0:0:ffff:10.1.2.3"]'
 for bad in '10.0.0.0/8' '["gateway"]' '["10.0.0.0/8 "]' '["10.0.0/8"]' '[1]' '{"a":"10.0.0.1"}' \
   '["10.0.0.0/33"]' '["999.999.999.999"]' '["10.1.2.3",""]' '["fd00::/129"]' '[":"]' '["1:2"]' '["1::2::3"]' \
-  '["::ffff:10.1.2.3"]'; do
+  '["1\n::2"]' '["fd00:1\n::/64"]' '["10.1.2.3\n"]' '["1.2.3.4::"]' '["1.2.3.4::1"]' '["::1.2.3.256"]' \
+  '["1:2:3:4:5:6:7:1.2.3.4"]'; do
   run_upgrade "" "apiserver_trusted_proxies='$bad'"
   expect "trusted proxies $bad: refused" refused
   expect "trusted proxies $bad: says so" grep -q 'apiserver_trusted_proxies in .env is not a JSON array of IP addresses or CIDRs' "$OUT/log"

@@ -754,7 +754,8 @@ fi
 #   apiserver_trusted_proxies  JSON array of IP addresses or CIDRs, e.g.
 #                              apiserver_trusted_proxies='["10.244.1.10","10.244.2.0/28"]'
 #                              -> apiserver.trusted_proxies
-# An IPv4 address is dotted decimal, an IPv6 address is hexadecimal groups; a CIDR adds /<prefix length>.
+# An IPv4 address is dotted decimal, an IPv6 address is hexadecimal groups whose last 32 bits may be
+# dotted decimal; a CIDR adds /<prefix length>. An entry holds no whitespace.
 # Left out, the running release keeps its list (resolve_trusted_proxies), and a fresh install trusts
 # none; '[]' trusts none.
 if [[ -n "${apiserver_trusted_proxies+x}" ]]; then
@@ -767,15 +768,18 @@ if [[ -n "${apiserver_trusted_proxies+x}" ]]; then
   fi
   if ! jq -e '
       def octet: "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
-      def v4: test("^" + octet + "(\\." + octet + "){3}(/(3[0-2]|[12]?[0-9]))?$");
-      def v6addr: split("::") as $h
+      def quad: octet + "(\\." + octet + "){3}";
+      def v4: test("^" + quad + "(/(3[0-2]|[12]?[0-9]))?$");
+      def v6addr: length > 0 and (split("::") as $h
         | [$h[] | select(length > 0) | split(":")[]] as $g
-        | ($h | length) <= 2 and all($g[]; test("^[0-9A-Fa-f]{1,4}$"))
-          and (if ($h | length) == 2 then ($g | length) <= 7 else ($g | length) == 8 end);
+        | (if ($h[-1] | test("(^|:)" + quad + "$")) then 1 else 0 end) as $tail
+        | (($g | length) + $tail) as $n
+        | ($h | length) <= 2 and all($g[:($g | length) - $tail][]; test("^[0-9A-Fa-f]{1,4}$"))
+          and (if ($h | length) == 2 then $n <= 7 else $n == 8 end));
       def v6: split("/") as $p
         | ($p | length) >= 1 and ($p | length) <= 2 and ($p[0] | v6addr)
           and (($p | length) == 1 or ($p[1] | test("^(12[0-8]|1[01][0-9]|[1-9]?[0-9])$")));
-      type == "array" and all(.[]; type == "string" and (v4 or v6))
+      type == "array" and all(.[]; type == "string" and length > 0 and (test("\\s") | not) and (v4 or v6))
     ' <<<"$apiserver_trusted_proxies" &> /dev/null; then
     echo "Error: apiserver_trusted_proxies in .env is not a JSON array of IP addresses or CIDRs such as \"10.244.2.0/28\"" >&2
     exit 1

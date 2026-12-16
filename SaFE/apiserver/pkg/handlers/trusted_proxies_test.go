@@ -81,11 +81,19 @@ func TestClientIPTrustsListedProxiesOnly(t *testing.T) {
 
 func TestNewEngineRefusesBadTrustedProxy(t *testing.T) {
 	const key = "server.trusted_proxies"
-	viper.Set(key, []string{"10.0.0.0/8", "gateway"})
-	t.Cleanup(func() { viper.Set(key, nil) })
-	_, err := newEngine()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "server.trusted_proxies")
+	for name, proxies := range map[string]any{
+		"an entry that is not an address": []string{"10.0.0.0/8", "gateway"},
+		"a blank entry in a list":         []string{"10.0.0.0/8", ""},
+		"a blank entry in a string":       "10.0.0.0/8,,10.1.2.3",
+	} {
+		t.Run(name, func(t *testing.T) {
+			viper.Set(key, proxies)
+			t.Cleanup(func() { viper.Set(key, nil) })
+			_, err := newEngine()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "server.trusted_proxies")
+		})
+	}
 }
 
 func TestInitHttpHandlersRefusesBadTrustedProxy(t *testing.T) {

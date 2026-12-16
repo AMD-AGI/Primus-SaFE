@@ -933,6 +933,16 @@ func TestGetTrustedProxies(t *testing.T) {
 
 	viper.Set(serverTrustedProxies, []string{})
 	testifyassert.Empty(t, GetTrustedProxies())
+
+	viper.Set(serverTrustedProxies, "  ")
+	testifyassert.Empty(t, GetTrustedProxies())
+
+	// A blank entry stays in the list, so the list is refused where it is applied.
+	viper.Set(serverTrustedProxies, []string{"10.244.1.10", ""})
+	testifyassert.Equal(t, []string{"10.244.1.10", ""}, GetTrustedProxies())
+
+	viper.Set(serverTrustedProxies, "10.244.1.10,,10.244.2.0/28")
+	testifyassert.Equal(t, []string{"10.244.1.10", "", "10.244.2.0/28"}, GetTrustedProxies())
 }
 
 func TestGetSaveImageCluster(t *testing.T) {
