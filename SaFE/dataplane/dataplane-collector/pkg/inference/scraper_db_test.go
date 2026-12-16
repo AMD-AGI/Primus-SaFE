@@ -248,6 +248,48 @@ func TestScraperSurvivesAnUnreachableTargetAndAFailedQuery(t *testing.T) {
 	}
 }
 
+// A target knows its workload's pods by serving role, so the PD discovery of an Infera prefill pod asks
+// the router pod itself, by address.
+func TestSyncGivesTargetsThePodsOfTheirRoles(t *testing.T) {
+	sqlDB := dbtest.Open(t)
+	result, _ := json.Marshal(IntentResult{Category: CategoryInference,
+		Inference: &InferenceDetail{ServingFramework: "infera", Port: 30000, Topology: InferenceTopologyPD}})
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO workload (uid, infra_type, kind, name, namespace) VALUES ('pd-1', 'kubernetes', 'Deployment', 'pd-1', 'team-a')`, nil},
+		{`INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, ip, command) VALUES
+		  ('pd-1-router', 'kubernetes', 'pd-1-role0-0', 'team-a', 'RUNNING', '127.0.0.2', 'python -m infera.server --port 8000'),
+		  ('pd-1-prefill', 'kubernetes', 'pd-1-role1-0', 'team-a', 'RUNNING', '127.0.0.3', 'python -m sglang.launch_server --disaggregation-mode prefill')`, nil},
+		{`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		  ('kubernetes', 'pd-1-router', 'pd-1'), ('kubernetes', 'pd-1-prefill', 'pd-1')`, nil},
+		{`INSERT INTO workload_intent (workload_id, result, status) VALUES ('pd-1', $1, 'confirmed')`, []any{result}},
+	} {
+		if _, err := sqlDB.Exec(q.sql, q.args...); err != nil {
+			t.Fatalf("%s: %v", q.sql, err)
+		}
+	}
+	s := NewScraper(sqlDB, performance.NewDB(sqlDB), time.Hour, time.Second)
+	s.IntentTargets = true
+	s.SyncTargetsFromDB(context.Background())
+	var prefill *Target
+	for _, target := range s.targets {
+		if target.Labels["role"] == "prefill" {
+			prefill = target
+		}
+	}
+	if prefill == nil || len(s.targets) != 2 {
+		t.Fatalf("targets %v", s.targets)
+	}
+	if prefill.RoleIPs["router"] != "127.0.0.2" || len(prefill.Discovery) != 1 {
+		t.Fatalf("prefill target: roles %v, discovery %+v", prefill.RoleIPs, prefill.Discovery)
+	}
+	if host, err := discoveryHost(prefill, prefill.Discovery[0]); err != nil || host != "127.0.0.2" {
+		t.Errorf("discovery host %q, %v", host, err)
+	}
+}
+
 // The retention deletes the inference rows older than Retention, and nothing else.
 func TestRetentionDeletesOldInferenceRows(t *testing.T) {
 	sqlDB := dbtest.Open(t)

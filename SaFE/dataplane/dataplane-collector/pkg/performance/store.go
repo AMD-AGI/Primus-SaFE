@@ -221,23 +221,20 @@ func (d *DB) WorkloadOfPod(ctx context.Context, podUID, podName string) (string,
 	return roots[0], nil
 }
 
-// RunSerial returns the serial of a W&B run of a workload: the one its earlier points carry, or the next
-// after the workload's largest, so two runs of one workload keep their points apart. A point without a run
-// id goes to serial 1.
-func (d *DB) RunSerial(ctx context.Context, workloadID, runID string) (int, error) {
-	if runID == "" {
-		return 1, nil
-	}
+// RunSerial returns the serial of a W&B run of a workload: the one its earlier points carry (stored
+// true), or else the next after the workload's largest. The caller keeps what it assigns, since two new
+// runs read the same largest until one has written.
+func (d *DB) RunSerial(ctx context.Context, workloadID, runID string) (serial int, stored bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	var serial int
-	err := d.db.QueryRowContext(ctx, `
-		SELECT COALESCE(
-		  (SELECT serial FROM training_performance
-		   WHERE workload_id = $1 AND data_source = $2 AND performance->>'run_id' = $3 LIMIT 1),
-		  (SELECT COALESCE(MAX(serial), 0) + 1 FROM training_performance
-		   WHERE workload_id = $1 AND data_source = $2))`, workloadID, DataSourceWandB, runID).Scan(&serial)
-	return serial, err
+	err = d.db.QueryRowContext(ctx, `
+		SELECT COALESCE(s.serial, n.next), s.serial IS NOT NULL
+		FROM (SELECT COALESCE(MAX(serial), 0) + 1 AS next FROM training_performance
+		      WHERE workload_id = $1 AND data_source = $2) n
+		LEFT JOIN LATERAL (SELECT serial FROM training_performance
+		      WHERE workload_id = $1 AND data_source = $2 AND performance->>'run_id' = $3 LIMIT 1) s ON TRUE`,
+		workloadID, DataSourceWandB, runID).Scan(&serial, &stored)
+	return serial, stored, err
 }
 
 // PatternRow is a row from training_log_pattern.

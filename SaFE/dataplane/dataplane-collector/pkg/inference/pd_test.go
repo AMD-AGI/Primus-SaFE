@@ -48,7 +48,7 @@ func TestPlannedDiscoveryUsesProfileOnlyForPD(t *testing.T) {
 	if got := plannedDiscovery(infera, FrameworkInfera); len(got) != 1 ||
 		got[0].Path != "/v1/workers" ||
 		got[0].RunOnRole != "prefill" ||
-		got[0].Host != "{workload_name}-role0.{namespace}.svc" {
+		got[0].Role != "router" || got[0].Host != "" {
 		t.Fatalf("infera profile discovery = %+v", got)
 	}
 	vllm := &IntentResult{Inference: &InferenceDetail{ServingFramework: "vllm"}}
@@ -61,17 +61,11 @@ func TestPlannedDiscoveryUsesProfileOnlyForPD(t *testing.T) {
 	}
 }
 
-func TestDiscoveryHostExpandsWorkloadTemplate(t *testing.T) {
-	target := &Target{Labels: map[string]string{
-		"workload_name": "serve-glm",
-		"namespace":     "models",
-	}}
-	discovery := DiscoveryCollection{
-		Role: "router",
-		Host: "{workload_name}-role0.{namespace}.svc",
-	}
-	if got := discoveryHost(target, discovery); got != "serve-glm-role0.models.svc" {
-		t.Fatalf("host = %q", got)
+func TestDefaultDiscoveryAsksTheRouterPod(t *testing.T) {
+	target := &Target{RoleIPs: map[string]string{"router": "192.0.2.7", "prefill": "192.0.2.8"}}
+	discovery := defaultDiscovery(FrameworkInfera)[0]
+	if got, err := discoveryHost(target, discovery); err != nil || got != "192.0.2.7" {
+		t.Fatalf("host = %q, %v", got, err)
 	}
 }
 

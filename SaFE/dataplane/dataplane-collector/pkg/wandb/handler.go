@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"sync/atomic"
 
 	"k8s.io/klog/v2"
@@ -65,7 +66,19 @@ type Handler struct {
 	received atomic.Int64
 	stored   atomic.Int64
 	failed   atomic.Int64
+
+	// serialsMu is held while a run's serial is looked up and assigned, so two new runs of a workload
+	// that start together do not both take the next serial.
+	serialsMu sync.Mutex
+	// serials are the serials of the runs seen, by workload and run id, and next, by workload, the
+	// serial after the largest assigned here, which the database does not know until it is written.
+	serials map[[2]string]int
+	next    map[string]int
 }
+
+// maxRunSerials bounds the runs whose serials are kept; past it they are forgotten, and a run seen again
+// is looked up in the database, where its points are by then.
+const maxRunSerials = 10000
 
 // NewHandler creates a WandB handler.
 func NewHandler(perfDB *performance.DB) *Handler {
@@ -91,11 +104,39 @@ func (h *Handler) target(ctx context.Context, workloadUID, podUID, podName, runI
 		}
 		workloadUID = root
 	}
-	serial, err := h.perfDB.RunSerial(ctx, workloadUID, runID)
+	serial, err := h.runSerial(ctx, workloadUID, runID)
 	if err != nil {
 		return "", 0, http.StatusServiceUnavailable, fmt.Errorf("%w: the run's serial: %v", errWriteFailed, err)
 	}
 	return workloadUID, serial, 0, nil
+}
+
+// runSerial is the serial of a run's points: 0 without a run id, else the run's, kept once known. A new
+// run takes the next serial after both the database's largest and those assigned here, so two runs
+// starting together get two.
+func (h *Handler) runSerial(ctx context.Context, workloadUID, runID string) (int, error) {
+	if runID == "" {
+		return 0, nil
+	}
+	key := [2]string{workloadUID, runID}
+	h.serialsMu.Lock()
+	defer h.serialsMu.Unlock()
+	if serial, ok := h.serials[key]; ok {
+		return serial, nil
+	}
+	serial, stored, err := h.perfDB.RunSerial(ctx, workloadUID, runID)
+	if err != nil {
+		return 0, err
+	}
+	if h.serials == nil || len(h.serials) >= maxRunSerials {
+		h.serials, h.next = map[[2]string]int{}, map[string]int{}
+	}
+	if !stored {
+		serial = max(serial, h.next[workloadUID])
+	}
+	h.next[workloadUID] = max(h.next[workloadUID], serial+1)
+	h.serials[key] = serial
+	return serial, nil
 }
 
 // HandleLogs processes wandb.log() hook payloads.

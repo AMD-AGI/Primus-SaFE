@@ -54,8 +54,9 @@ var DefaultPorts = map[Framework]int{
 }
 
 // Target represents an inference service to scrape. Serial tells the replicas of a workload apart in
-// its training_performance rows, 1 to n by instance; 0 is taken as 1. PodIP is the pod's address, which,
-// with the names under the workload's namespace, is all a discovery may be read from.
+// its training_performance rows, 1 to n by instance; 0 is taken as 1. PodIP is the pod's address and
+// RoleIPs the addresses of its workload's running pods by serving role (the first by instance), the
+// only places a discovery is read from.
 type Target struct {
 	WorkloadUID string
 	InstanceID  string
@@ -66,6 +67,7 @@ type Target struct {
 	Discovery   []DiscoveryCollection
 	Labels      map[string]string
 	PodIP       string
+	RoleIPs     map[string]string
 }
 
 // The largest answers read from a target: any workload owner makes a pod a target with
@@ -286,6 +288,21 @@ func (s *Scraper) SyncTargetsFromDB(ctx context.Context) {
 		}
 	}
 
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].instanceID < rows[j].instanceID })
+	roleIPs := map[string]map[string]string{}
+	for _, r := range rows {
+		role := servingRole(r.instanceCommand)
+		if role == "" || r.instanceIP == "" {
+			continue
+		}
+		if roleIPs[r.workloadUID] == nil {
+			roleIPs[r.workloadUID] = map[string]string{}
+		}
+		if _, ok := roleIPs[r.workloadUID][role]; !ok {
+			roleIPs[r.workloadUID][role] = r.instanceIP
+		}
+	}
+
 	var plans []frameworkPlan
 	next := make(map[string]*Target)
 	for _, r := range rows {
@@ -304,7 +321,7 @@ func (s *Scraper) SyncTargetsFromDB(ctx context.Context) {
 			if path == "" {
 				path = "/metrics"
 			}
-			metricsURL, err := collectionURL(collection.Scheme, collection.Host, collection.Port, path, r.instanceIP, r.namespace)
+			metricsURL, err := collectionURL(collection.Scheme, collection.Host, collection.Port, path, r.instanceIP, nil)
 			if err != nil {
 				klog.V(1).Infof("Inference: workload %s, pod %s: %v; not scraped", r.workloadUID, r.instanceName, err)
 				continue
@@ -316,6 +333,7 @@ func (s *Scraper) SyncTargetsFromDB(ctx context.Context) {
 				MetricsURL:  metricsURL,
 				MetricNames: collection.Names,
 				PodIP:       r.instanceIP,
+				RoleIPs:     roleIPs[r.workloadUID],
 				Labels: map[string]string{
 					"workload_name": r.workloadName,
 					"namespace":     r.namespace,
@@ -338,10 +356,10 @@ func (s *Scraper) SyncTargetsFromDB(ctx context.Context) {
 }
 
 // collectionURL is where a collection is read. An intent's plan is derived from what the workload's owner
-// controls (its command line, its files), so the host is the pod's IP unless the plan names the pod's IP
-// or a name under the workload's namespace, which the owner reaches anyway; the scheme is http or https,
-// and the path starts at the root.
-func collectionURL(scheme, host string, port int, path, podIP, namespace string) (string, error) {
+// controls (its command line, its files), so the host is the pod's IP, or one of others, the addresses of
+// its workload's pods, and never a name, which the owner could point anywhere (an ExternalName Service, a
+// Service without selector); the scheme is http or https, and the path starts at the root.
+func collectionURL(scheme, host string, port int, path, podIP string, others map[string]string) (string, error) {
 	if scheme == "" {
 		scheme = "http"
 	}
@@ -350,8 +368,8 @@ func collectionURL(scheme, host string, port int, path, podIP, namespace string)
 	}
 	if host == "" {
 		host = podIP
-	} else if host = strings.ToLower(strings.TrimSuffix(host, ".")); !allowedHost(host, podIP, namespace) {
-		return "", fmt.Errorf("host %q is neither the pod's address nor a name in namespace %q", host, namespace)
+	} else if !allowedHost(host, podIP, others) {
+		return "", fmt.Errorf("host %q is not the address of a pod of the workload", host)
 	}
 	if host == "" || port <= 0 || port > 65535 {
 		return "", fmt.Errorf("host or port missing")
@@ -368,39 +386,17 @@ func collectionURL(scheme, host string, port int, path, podIP, namespace string)
 	return u.String(), nil
 }
 
-// allowedHost tells whether a host a plan names, in lowercase and without a trailing dot, is the pod's
-// address or a DNS name under the namespace's .svc domain.
-func allowedHost(host, podIP, namespace string) bool {
+// allowedHost tells whether a host a plan names is the pod's address or one of others.
+func allowedHost(host, podIP string, others map[string]string) bool {
 	if podIP != "" && host == podIP {
 		return true
 	}
-	if namespace == "" {
-		return false
-	}
-	for _, suffix := range []string{".svc", ".svc.cluster.local"} {
-		if name, ok := strings.CutSuffix(host, "."+namespace+suffix); ok && dnsName(name) {
+	for _, ip := range others {
+		if ip != "" && host == ip {
 			return true
 		}
 	}
 	return false
-}
-
-// dnsName tells whether s is one or more DNS labels: lowercase letters, digits and inner hyphens.
-func dnsName(s string) bool {
-	if s == "" || len(s) > 253 {
-		return false
-	}
-	for _, label := range strings.Split(s, ".") {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, c := range label {
-			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // annotatedTargets returns the running pods of the root workloads whose objects carry FrameworkAnnotation.
@@ -676,7 +672,11 @@ func (s *Scraper) fetchDiscovery(ctx context.Context, t *Target, discovery Disco
 			podIP = parsed.Hostname()
 		}
 	}
-	discoveryURL, err := collectionURL(discovery.Scheme, discoveryHost(t, discovery), discovery.Port, path, podIP, t.Labels["namespace"])
+	host, err := discoveryHost(t, discovery)
+	if err != nil {
+		return nil, err
+	}
+	discoveryURL, err := collectionURL(discovery.Scheme, host, discovery.Port, path, podIP, t.RoleIPs)
 	if err != nil {
 		return nil, err
 	}
@@ -695,21 +695,18 @@ func (s *Scraper) fetchDiscovery(ctx context.Context, t *Target, discovery Disco
 	return readLimited(resp.Body, maxDiscoveryBytes)
 }
 
-func discoveryHost(t *Target, discovery DiscoveryCollection) string {
-	host := discovery.Host
-	if host != "" {
-		host = strings.NewReplacer(
-			"{workload_name}", t.Labels["workload_name"],
-			"{namespace}", t.Labels["namespace"],
-			"{role}", discovery.Role,
-		).Replace(host)
-	}
-	if host == "" {
-		if parsed, err := url.Parse(t.MetricsURL); err == nil {
-			host = parsed.Hostname()
+// discoveryHost is where a discovery is read: the pod of its role in the workload when it names one,
+// otherwise the host it gives, or the target's own pod ("" for collectionURL). A role no running pod of
+// the workload has gives no host. The host a plan gives for a role (a Service name) is not used: the
+// pod behind it is asked directly.
+func discoveryHost(t *Target, discovery DiscoveryCollection) (string, error) {
+	if discovery.Role != "" {
+		if ip := t.RoleIPs[discovery.Role]; ip != "" {
+			return ip, nil
 		}
+		return "", fmt.Errorf("no running pod of role %q in the workload", discovery.Role)
 	}
-	return host
+	return discovery.Host, nil
 }
 
 func targetKey(target *Target) string {
@@ -730,12 +727,13 @@ func plannedDiscovery(intent *IntentResult, framework Framework) []DiscoveryColl
 func defaultDiscovery(fw Framework) []DiscoveryCollection {
 	switch fw {
 	case FrameworkInfera:
+		// The router pod is asked on 8000, the port Robust's plan gave its role0 Service; a plan's
+		// discovery sets another.
 		return []DiscoveryCollection{{
 			Kind:      DiscoveryKindPDWorkers,
 			Role:      "router",
 			RunOnRole: "prefill",
 			Scheme:    "http",
-			Host:      "{workload_name}-role0.{namespace}.svc",
 			Port:      8000,
 			Path:      "/v1/workers",
 		}}
@@ -794,13 +792,25 @@ func parsePrometheusMetrics(r io.Reader) (map[string]*dto.MetricFamily, error) {
 	return parser.TextToMetricFamilies(r)
 }
 
-// targetMappings are a target's mappings: the names its plan gives first, then its framework's.
+// targetMappings are a target's mappings: the names its plan gives first, longest first so that of
+// two prefixes the more specific one wins every time, then its framework's. An empty name, a prefix of
+// every metric, is left out.
 func targetMappings(fw Framework, names map[string]string) []MetricMapping {
-	mappings := getMappings(fw)
+	planned := make([]MetricMapping, 0, len(names))
 	for source, unified := range names {
-		mappings = append([]MetricMapping{{SourcePrefix: source, UnifiedName: unified}}, mappings...)
+		if source == "" || unified == "" {
+			continue
+		}
+		planned = append(planned, MetricMapping{SourcePrefix: source, UnifiedName: unified})
 	}
-	return mappings
+	sort.Slice(planned, func(i, j int) bool {
+		a, b := planned[i].SourcePrefix, planned[j].SourcePrefix
+		if len(a) != len(b) {
+			return len(a) > len(b)
+		}
+		return a < b
+	})
+	return append(planned, getMappings(fw)...)
 }
 
 // selectMappedLines keeps the lines of an answer the mappings read: the samples of the metrics whose name

@@ -178,9 +178,11 @@ func TestSelectMappedLines(t *testing.T) {
 	}
 }
 
-// A collection's host is the pod's address unless the plan names the pod's address or a name under the
-// workload's namespace; the scheme is http or https, the path one from the root.
-func TestCollectionURLKeepsToThePodAndItsNamespace(t *testing.T) {
+// A collection's host is the pod's address, or another pod of the workload's; never a name, even one in
+// the workload's namespace, which an ExternalName or selector-less Service could point anywhere. The
+// scheme is http or https, the path one from the root.
+func TestCollectionURLKeepsToThePodsOfTheWorkload(t *testing.T) {
+	others := map[string]string{"router": "192.0.2.7"}
 	for _, tc := range []struct {
 		scheme, host string
 		port         int
@@ -188,15 +190,9 @@ func TestCollectionURLKeepsToThePodAndItsNamespace(t *testing.T) {
 	}{
 		{"", "", 8000, "/metrics", "http://192.0.2.5:8000/metrics"},
 		{"https", "192.0.2.5", 8443, "/metrics?format=text", "https://192.0.2.5:8443/metrics?format=text"},
-		{"http", "serve-role0.team-a.svc", 8000, "/v1/workers", "http://serve-role0.team-a.svc:8000/v1/workers"},
-		{"http", "pod-0.serve.team-a.svc.cluster.local.", 8000, "/m", "http://pod-0.serve.team-a.svc.cluster.local:8000/m"},
+		{"http", "192.0.2.7", 8000, "/v1/workers", "http://192.0.2.7:8000/v1/workers"},
+		{"http", "serve-role0.team-a.svc", 8000, "/v1/workers", ""},
 		{"http", "evil.example.com", 80, "/metrics", ""},
-		{"http", "serve.team-b.svc", 80, "/metrics", ""},
-		{"http", "team-a.svc", 80, "/metrics", ""},
-		{"http", "x_y.team-a.svc", 80, "/metrics", ""},
-		{"http", "-x.team-a.svc", 80, "/metrics", ""},
-		{"http", "a..b.team-a.svc", 80, "/metrics", ""},
-		{"http", strings.Repeat("a", 64) + ".team-a.svc", 80, "/metrics", ""},
 		{"http", "192.0.2.6", 80, "/metrics", ""},
 		{"http", "169.254.169.254", 80, "/latest/meta-data", ""},
 		{"file", "", 80, "/etc/passwd", ""},
@@ -205,13 +201,54 @@ func TestCollectionURLKeepsToThePodAndItsNamespace(t *testing.T) {
 		{"http", "", 0, "/metrics", ""},
 		{"http", "", 70000, "/metrics", ""},
 	} {
-		got, err := collectionURL(tc.scheme, tc.host, tc.port, tc.path, "192.0.2.5", "team-a")
+		got, err := collectionURL(tc.scheme, tc.host, tc.port, tc.path, "192.0.2.5", others)
 		if (tc.want == "" && err == nil) || (tc.want != "" && (err != nil || got != tc.want)) {
 			t.Errorf("%s %s %d %s: %q, %v; want %q", tc.scheme, tc.host, tc.port, tc.path, got, err, tc.want)
 		}
 	}
-	if _, err := collectionURL("http", "x.team-a.svc", 80, "/", "", ""); err == nil {
-		t.Error("a name without a namespace to keep to was allowed")
+	if _, err := collectionURL("http", "192.0.2.7", 80, "/", "192.0.2.5", nil); err == nil {
+		t.Error("another pod's address was allowed for a metrics collection")
+	}
+	if _, err := collectionURL("http", "", 80, "/", "", nil); err == nil {
+		t.Error("a target without an address was allowed")
+	}
+}
+
+// A discovery of a role is read from the workload's pod of that role, whatever host the plan gives it;
+// one without a role from the host given, or the target's own pod.
+func TestDiscoveryHostAsksThePodOfTheRole(t *testing.T) {
+	target := &Target{RoleIPs: map[string]string{"router": "192.0.2.7"}}
+	if host, err := discoveryHost(target, DiscoveryCollection{Role: "router", Host: "{workload_name}-role0.{namespace}.svc"}); err != nil || host != "192.0.2.7" {
+		t.Errorf("router: %q, %v", host, err)
+	}
+	if _, err := discoveryHost(target, DiscoveryCollection{Role: "decode"}); err == nil {
+		t.Error("a role without a pod gave a host")
+	}
+	if host, err := discoveryHost(target, DiscoveryCollection{Host: "192.0.2.5"}); err != nil || host != "192.0.2.5" {
+		t.Errorf("no role: %q, %v", host, err)
+	}
+	if host, _ := discoveryHost(target, DiscoveryCollection{}); host != "" {
+		t.Errorf("no role nor host: %q", host)
+	}
+}
+
+// A plan's names leave out an empty one, a prefix of every metric, and are tried longest first, so of
+// two prefixes the more specific maps its metric on every scrape.
+func TestTargetMappingsOrderThePlansNames(t *testing.T) {
+	names := map[string]string{"": "inference_x", "app_requests": "inference_requests", "app_requests_failed": "inference_failed"}
+	mappings := targetMappings(FrameworkVLLM, names)
+	if mappings[0].SourcePrefix != "app_requests_failed" || mappings[1].SourcePrefix != "app_requests" || len(mappings) != 2+len(getMappings(FrameworkVLLM)) {
+		t.Fatalf("mappings %+v", mappings[:2])
+	}
+	families := parse(t, "# TYPE app_requests counter\napp_requests 10\n# TYPE app_requests_failed counter\napp_requests_failed 3\n# TYPE other gauge\nother 1\n")
+	for i := 0; i < 50; i++ {
+		got, _ := transformFamilies(families, targetMappings(FrameworkVLLM, names), nil)
+		if got["inference_requests"] != 10.0 || got["inference_failed"] != 3.0 || got["inference_x"] != nil {
+			t.Fatalf("scrape %d: %v", i, got)
+		}
+	}
+	if selected, err := selectMappedLines([]byte("other 1\n"), mappings); err != nil || len(selected) != 0 {
+		t.Errorf("an empty name selected %q, %v", selected, err)
 	}
 }
 

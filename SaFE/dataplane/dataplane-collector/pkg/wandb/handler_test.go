@@ -6,11 +6,13 @@
 package wandb
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-collector/internal/dbtest"
@@ -90,6 +92,54 @@ func TestHandleLogsStoresEachStepWithItsRun(t *testing.T) {
 	got = points(t, sqlDB, "w1")
 	if got[[2]int{1, 1}]["loss"] != 2.5 || got[[2]int{2, 1}]["loss"] != 9.0 || got[[2]int{1, 4}]["loss"] != 2.0 {
 		t.Errorf("points of two runs %v", got)
+	}
+}
+
+// Two new runs of a workload whose first requests come together get two serials, before either has
+// written; a run seen once keeps its serial without a lookup; points without a run id go to serial 0.
+func TestRunSerialsOfRunsThatStartTogether(t *testing.T) {
+	h, sqlDB := newHandler(t)
+	ctx := context.Background()
+	serials := make(chan int, 8)
+	var wg sync.WaitGroup
+	for _, run := range []string{"a", "b", "c", "d"} {
+		wg.Add(1)
+		go func(run string) {
+			defer wg.Done()
+			serial, err := h.runSerial(ctx, "w1", run)
+			if err != nil {
+				t.Error(err)
+			}
+			serials <- serial
+		}(run)
+	}
+	wg.Wait()
+	close(serials)
+	seen := map[int]bool{}
+	for s := range serials {
+		seen[s] = true
+	}
+	if len(seen) != 4 || !seen[1] || !seen[4] {
+		t.Errorf("serials of four new runs: %v", seen)
+	}
+	if serial, err := h.runSerial(ctx, "w1", ""); err != nil || serial != 0 {
+		t.Errorf("no run id: %d, %v", serial, err)
+	}
+
+	// A run seen keeps its serial from memory; a new handler finds it in its points.
+	a, _ := h.runSerial(ctx, "w1", "a")
+	_ = sqlDB.Close()
+	if again, err := h.runSerial(ctx, "w1", "a"); err != nil || again != a {
+		t.Errorf("a run seen, with the database closed: %d, %v", again, err)
+	}
+	h2, sqlDB2 := newHandler(t)
+	post(h2.HandleLogs, `{"workload_uid":"w2","run_id":"r1","logs":[{"step":1,"data":{"loss":1}}]}`)
+	fresh := NewHandler(performance.NewDB(sqlDB2))
+	if serial, err := fresh.runSerial(ctx, "w2", "r1"); err != nil || serial != 1 {
+		t.Errorf("a run with points, after a restart: %d, %v", serial, err)
+	}
+	if serial, err := fresh.runSerial(ctx, "w2", "r2"); err != nil || serial != 2 {
+		t.Errorf("a new run after it: %d, %v", serial, err)
 	}
 }
 

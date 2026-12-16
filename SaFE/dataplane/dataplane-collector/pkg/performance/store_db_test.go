@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -82,7 +83,7 @@ func TestUpsertAndInsertEventRefuseWhatCannotBeStored(t *testing.T) {
 	if _, err := cdb.WorkloadOfPod(ctx, "pod", ""); err == nil || errors.Is(err, ErrUnknownPod) {
 		t.Errorf("pod lookup on a closed database: %v", err)
 	}
-	if _, err := cdb.RunSerial(ctx, "w1", "run"); err == nil {
+	if _, _, err := cdb.RunSerial(ctx, "w1", "run"); err == nil {
 		t.Error("run serial on a closed database succeeded")
 	}
 }
@@ -174,17 +175,18 @@ func TestWorkloadOfPodResolvesTheRoot(t *testing.T) {
 	}
 }
 
-// A W&B run keeps the serial of its points, a new run takes the next, and no run id is serial 1.
+// A W&B run keeps the serial of its points, and a new run reads the next after the largest, the
+// points without a run id (serial 0) included.
 func TestRunSerialKeepsRunsApart(t *testing.T) {
 	db := NewDB(dbtest.Open(t))
 	ctx := context.Background()
-	serial := func(run string) int {
+	serial := func(run string) string {
 		t.Helper()
-		n, err := db.RunSerial(ctx, "w1", run)
+		n, stored, err := db.RunSerial(ctx, "w1", run)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return n
+		return fmt.Sprintf("%d/%v", n, stored)
 	}
 	store := func(run string, n int) {
 		t.Helper()
@@ -193,15 +195,16 @@ func TestRunSerialKeepsRunsApart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if serial("") != 1 || serial("r1") != 1 {
-		t.Fatal("the first run is not serial 1")
+	if got := serial("r1"); got != "1/false" {
+		t.Fatalf("the first run: %s", got)
 	}
+	store("", 0)
 	store("r1", 1)
-	if serial("r1") != 1 || serial("r2") != 2 {
-		t.Errorf("r1 %d, r2 %d", serial("r1"), serial("r2"))
+	if got1, got2 := serial("r1"), serial("r2"); got1 != "1/true" || got2 != "2/false" {
+		t.Errorf("r1 %s, r2 %s", got1, got2)
 	}
 	store("r2", 2)
-	if serial("r2") != 2 || serial("r3") != 3 {
-		t.Errorf("r2 %d, r3 %d", serial("r2"), serial("r3"))
+	if got2, got3 := serial("r2"), serial("r3"); got2 != "2/true" || got3 != "3/false" {
+		t.Errorf("r2 %s, r3 %s", got2, got3)
 	}
 }
