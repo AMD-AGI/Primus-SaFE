@@ -20,17 +20,19 @@ export const useWorkspaceStore = defineStore('workspace', {
     currentWorkspaceId: undefined,
   }),
 
+  // Only the selection is saved: the list is asked for on every page load, so that a workspace
+  // the user was given since the last visit shows.
   persist: {
     key: 'workspace',
     storage: localStorage,
-    paths: ['currentWorkspaceId'],
-  } as any,
+    pick: ['currentWorkspaceId'],
+  },
 
   actions: {
     async fetchWorkspace(force = false) {
       try {
         if (this.isFetched && !force) {
-          // Even if already fetched, update cluster once (needed on page refresh)
+          // Already fetched on this page load: keep the cluster in step with the workspace
           this.updateClusterFromWorkspace()
           return
         }
