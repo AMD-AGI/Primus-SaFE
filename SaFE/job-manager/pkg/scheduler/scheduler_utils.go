@@ -15,7 +15,17 @@ const (
 	DependencyReason     = "In queue - dependent workloads not yet complete"
 	SourceWorkloadReason = "In queue - source workload still running"
 	InsufficientReason   = "In queue - insufficient resources"
+	// QueuedBehindReason is shown for a queued workload with no reason of its own.
+	QueuedBehindReason = "In queue - waiting for earlier or higher priority workloads"
 )
+
+// queueWait is why a workload is not scheduled: the message shown on it, and the queue
+// reason (one of jmmetrics.QueueReasons) set where the scheduler decides the wait. The
+// reason is empty for a wait that is not one of them.
+type queueWait struct {
+	message string
+	reason  string
+}
 
 // formatResourceName formats resource names for display purposes.
 func formatResourceName(key string) string {

@@ -95,7 +95,11 @@ func TestExternalWorkloadsCollectorCountsByStageAndReason(t *testing.T) {
 	cli := collectorClient(t, nil,
 		externalWorkspace("team-a", "cluster-a", true),
 		externalWorkspace("team-b", "cluster-a", false),
+		// A queued workload written before its queue reason was recorded reads as Other,
+		// as does a reason that is not a queue reason.
 		stagedWorkload("w-queued", "team-a", v1.ExternalStageQueued, "", v1.WorkloadPending),
+		stagedWorkload("w-queued-site", "team-a", v1.ExternalStageQueued, "QueuedAtSite", v1.WorkloadPending),
+		stagedWorkload("w-queued-quota", "team-a", v1.ExternalStageQueued, QueueReasonUserQuota, v1.WorkloadPending),
 		stagedWorkload("w-site-1", "team-a", v1.ExternalStageWaitingNode, "QueuedAtSite", v1.WorkloadPending),
 		stagedWorkload("w-site-2", "team-a", v1.ExternalStageWaitingNode, "QueuedAtSite", v1.WorkloadPending),
 		stagedWorkload("w-untold", "team-a", v1.ExternalStageWaitingNode, "", v1.WorkloadPending),
@@ -114,7 +118,9 @@ func TestExternalWorkloadsCollectorCountsByStageAndReason(t *testing.T) {
 	got := collected(t, NewExternalWorkloadsCollector(cli, closedChannel()))
 
 	want := map[string]float64{
-		"cluster-a/team-a/queued/none":                    1,
+		"cluster-a/team-a/queued/none":                    0,
+		"cluster-a/team-a/queued/Other":                   2,
+		"cluster-a/team-a/queued/UserQuota":               1,
 		"cluster-a/team-a/provisioning/none":              0,
 		"cluster-a/team-a/waiting_node/none":              1,
 		"cluster-a/team-a/waiting_node/QueuedAtSite":      2,
@@ -192,6 +198,26 @@ func TestExternalWorkloadsCollectorBoundsReason(t *testing.T) {
 	got := collected(t, NewExternalWorkloadsCollector(cli, nil))
 	if got["cluster-a/team-a/waiting_node/"+LabelValueOther] != 1 {
 		t.Fatalf("a reason that is not a token is not folded: %v", got)
+	}
+}
+
+func TestExternalWorkloadsCollectorQueuedTakesNoBoundedSlot(t *testing.T) {
+	seen := func() int {
+		stageReasonLabel.mu.Lock()
+		defer stageReasonLabel.mu.Unlock()
+		return len(stageReasonLabel.seen)
+	}
+	before := seen()
+	cli := collectorClient(t, nil,
+		externalWorkspace("team-a", "cluster-a", true),
+		stagedWorkload("w-1", "team-a", v1.ExternalStageQueued, QueueReasonUserQuota, v1.WorkloadPending),
+		stagedWorkload("w-2", "team-a", v1.ExternalStageQueued, "NotAQueueReasonToken", v1.WorkloadPending))
+	got := collected(t, NewExternalWorkloadsCollector(cli, nil))
+	if got["cluster-a/team-a/queued/"+QueueReasonUserQuota] != 1 || got["cluster-a/team-a/queued/"+QueueReasonOther] != 1 {
+		t.Fatalf("queued workloads are not labelled by queue reason: %v", got)
+	}
+	if after := seen(); after != before {
+		t.Fatalf("queued workloads took %d slots of the bounded stage reason label", after-before)
 	}
 }
 

@@ -22,7 +22,8 @@ var externalWorkloadsDesc = prometheus.NewDesc(
 	[]string{"cluster", "workspace", "stage", "reason"}, nil)
 
 // stageReasonLabel bounds the waiting reason recorded with a stage: CamelCase tokens,
-// the NodeProvisioning reasons of a pod or the Provisioned reasons of a request.
+// the NodeProvisioning reasons of a pod or the Provisioned reasons of a request. The reason
+// of the queued stage is one of QueueReasons and is bounded by QueueReasonLabel.
 var stageReasonLabel = newBoundedLabel(`^[A-Za-z][A-Za-z0-9]*$`, 32)
 
 // stageLabels are the values of the stage label of safe_external_workloads.
@@ -120,7 +121,15 @@ func (c *ExternalWorkloadsCollector) count(ctx context.Context) (map[externalWor
 		if v1.ExternalStageRank(stage) == 0 {
 			stage, reason = StageUnknown, ""
 		}
-		counts[externalWorkloadsKey{cluster, w.Spec.Workspace, stage, stageReasonLabel.value(reason)}]++
+		var label string
+		if stage == v1.ExternalStageQueued {
+			// Queue reasons are a fixed set and take none of the bounded label's slots. A
+			// queued workload written before its queue reason was recorded reads as Other.
+			label = QueueReasonLabel(reason)
+		} else {
+			label = stageReasonLabel.value(reason)
+		}
+		counts[externalWorkloadsKey{cluster, w.Spec.Workspace, stage, label}]++
 	}
 	return counts, nil
 }
