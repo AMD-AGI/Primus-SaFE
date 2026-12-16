@@ -61,7 +61,7 @@ apiserver:
   image: "apiserver:latest"
   replicas: 2
   cpu: 2000m
-  memory: 4Gi
+  memory: 8Gi
   # NodePort of the apiserver service
   node_port: 32495
 tracing:
