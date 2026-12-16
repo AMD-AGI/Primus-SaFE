@@ -31,19 +31,16 @@
       <el-form-item label="Email" prop="email" v-if="isEdit">
         <el-input v-model="form.email" />
       </el-form-item>
-      <el-form-item v-if="isEdit" label="Roles" prop="roles">
-        <el-select v-model="form.roles" multiple clearable :disabled="external">
+      <el-form-item v-if="isEdit && !external" label="Roles" prop="roles">
+        <el-select v-model="form.roles" multiple clearable>
           <el-option label="default" value="default" />
           <el-option label="system-admin" value="system-admin" />
           <el-option label="system-admin-readonly" value="system-admin-readonly" />
         </el-select>
-        <el-button
-          v-if="external && accountsUrl"
-          class="mt-1"
-          type="primary"
-          link
-          @click="openAccounts"
-        >
+      </el-form-item>
+      <el-form-item v-if="isEdit && external" label="Roles">
+        <span>{{ form.roles.filter(Boolean).join(', ') || '-' }}</span>
+        <el-button v-if="accountsUrl" class="ml-3" type="primary" link @click="openAccounts">
           Change in Identity
         </el-button>
       </el-form-item>
@@ -110,9 +107,9 @@ const isEdit = computed(() => props.action === 'Edit')
 const wsStore = useWorkspaceStore()
 const userStore = useUserStore()
 // An external identity provider decides platform roles and the restriction, and there are no
-// passwords here; the server refuses to change them, so the dialog sends none of them. It offers
-// neither a restriction nor a password, and shows the roles as they are, with the way to the
-// accounts page of the provider's console, where they are set.
+// passwords here; the server refuses to change them, so the dialog neither offers nor sends them.
+// In place of the role control it names the roles and links to the accounts page of the
+// provider's console, where they are set.
 const external = computed(() => userStore.isExternalAuth)
 const accountsUrl = computed(() => userStore.envs?.accountsUrl ?? '')
 const openAccounts = () => void openIdentityConsole(userStore.envs, accountsUrl.value)
