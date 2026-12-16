@@ -147,6 +147,29 @@ func GetServerPort() int {
 	return getInt(serverPort, 0)
 }
 
+// GetTrustedProxies returns the proxies (IP addresses or CIDRs) whose X-Forwarded-For and
+// X-Real-IP headers name the client address. Empty means no proxy is trusted. The value is a
+// list or a comma separated string; a blank entry is returned as an empty string.
+func GetTrustedProxies() []string {
+	if !viper.IsSet(serverTrustedProxies) {
+		return nil
+	}
+	var entries []string
+	if scalar, isScalar := viper.Get(serverTrustedProxies).(string); isScalar {
+		if strings.TrimSpace(scalar) == "" {
+			return nil
+		}
+		entries = strings.Split(scalar, ",")
+	} else {
+		entries = viper.GetStringSlice(serverTrustedProxies)
+	}
+	proxies := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		proxies = append(proxies, strings.TrimSpace(entry))
+	}
+	return proxies
+}
+
 // IsSSHEnable returns whether SSH access is enabled.
 func IsSSHEnable() bool {
 	return getBool(sshEnable, false)

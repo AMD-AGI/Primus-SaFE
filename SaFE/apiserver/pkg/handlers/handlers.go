@@ -7,6 +7,8 @@ package handlers
 
 import (
 	"context"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -38,12 +40,49 @@ import (
 	commons3 "github.com/AMD-AIG-AIMA/SAFE/common/pkg/s3"
 )
 
+// forwardedForHeader is the header a proxy appends the address of its peer to.
+const forwardedForHeader = "X-Forwarded-For"
+
+// newEngine creates the Gin engine of the API server. The client address of a request is its peer,
+// or the address a proxy listed in server.trusted_proxies forwarded.
+func newEngine() (*gin.Engine, error) {
+	engine := gin.New()
+	if err := engine.SetTrustedProxies(trustedProxies()); err != nil {
+		return nil, commonerrors.NewInternalError("invalid server.trusted_proxies: " + err.Error())
+	}
+	engine.Use(joinForwardedFor)
+	return engine, nil
+}
+
+// trustedProxies returns server.trusted_proxies with every bare IP address in its canonical form,
+// so an IPv4-mapped IPv6 address names the IPv4 address.
+func trustedProxies() []string {
+	proxies := commonconfig.GetTrustedProxies()
+	for i, proxy := range proxies {
+		if ip := net.ParseIP(proxy); ip != nil {
+			proxies[i] = ip.String()
+		}
+	}
+	return proxies
+}
+
+// joinForwardedFor folds the X-Forwarded-For lines of a request into one, in the order received,
+// so the client address is read from the whole chain.
+func joinForwardedFor(c *gin.Context) {
+	if lines := c.Request.Header.Values(forwardedForHeader); len(lines) > 1 {
+		c.Request.Header.Set(forwardedForHeader, strings.Join(lines, ", "))
+	}
+}
+
 // InitHttpHandlers initializes the HTTP handlers for the API server.
 // It creates a new Gin engine, sets up middleware including logging, recovery, and CORS,
 // initializes custom API routes.
 // Returns the configured Gin engine or an error if initialization fails.
 func InitHttpHandlers(_ context.Context, mgr ctrlruntime.Manager) (*gin.Engine, error) {
-	engine := gin.New()
+	engine, err := newEngine()
+	if err != nil {
+		return nil, err
+	}
 	engine.Use(apiutils.Logger(), gin.Recovery(), middleware.HandleMetrics(), middleware.HandleTracing())
 	engine.NoRoute(func(c *gin.Context) {
 		apiutils.AbortWithApiError(c, commonerrors.NewNotFoundWithMessage(c.Request.RequestURI+" not found"))
@@ -88,7 +127,6 @@ func InitHttpHandlers(_ context.Context, mgr ctrlruntime.Manager) (*gin.Engine, 
 	routes := routeHandlers{scimToken: scimToken}
 
 	// Proxy handlers are registered first to avoid route conflicts with resource handlers.
-	var err error
 	if routes.proxy, err = proxyhandlers.NewProxyHandler(); err != nil {
 		return nil, err
 	}

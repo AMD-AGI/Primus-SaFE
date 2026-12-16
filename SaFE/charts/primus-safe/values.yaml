@@ -64,6 +64,10 @@ apiserver:
   memory: 8Gi
   # NodePort of the apiserver service
   node_port: 32495
+  # Every proxy between a client and the apiserver (IP addresses or CIDRs): the ingress gateway and, for the
+  # console's host, the console's web Pods. The client address of a request is its peer, or the address these
+  # proxies forwarded. A listed address names the client address of the requests it sends. Empty trusts none.
+  trusted_proxies: []
 tracing:
   # Distributed tracing, configured through .env
   enable: true

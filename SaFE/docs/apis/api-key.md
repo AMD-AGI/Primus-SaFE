@@ -299,6 +299,12 @@ When an API Key has a non-empty whitelist, requests are only allowed from the sp
 
 If the whitelist is empty or not specified, the API Key can be used from any IP address.
 
+The address that is checked is the peer of the connection to the apiserver. When that peer is a proxy listed in
+`apiserver.trusted_proxies`, it is the address the proxies forwarded in `X-Forwarded-For` or `X-Real-IP`: the last
+address of the chain that is not a listed proxy. The list holds every proxy on the way: the ingress gateway and, for
+the console's host, the console's web Pods. With an empty `apiserver.trusted_proxies`, a request that arrives
+through a proxy has that proxy's address. The same address is recorded in the audit log.
+
 ---
 
 ## Best Practices
