@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   filterFromQuery,
   newSilenceForm,
+  silenceMatchersOf,
   silenceSpecOf,
   unavailableText,
   workloadRoute,
@@ -70,8 +71,29 @@ describe('workloadRoute', () => {
     })
   })
 
-  it('has no page for an unknown kind', () => {
+  it('has no page for an unknown kind, nor for a workload SaFE does not know', () => {
     expect(workloadRoute('CronJob', 'csl-z66vd')).toBeUndefined()
+    expect(workloadRoute(undefined, undefined)).toBeUndefined()
+  })
+})
+
+describe('silenceMatchersOf', () => {
+  // Silences are matched by name and cluster too, so without them the silence made from an alert
+  // would also hold back an alert with the same labels in another cluster.
+  it('matches the labels, the name and the cluster of the alert', () => {
+    const alert = { rule: 'gpu-hang', cluster: 'ccs300', labels: { node: 'gpu942b' } }
+
+    expect(silenceMatchersOf(alert)).toEqual([
+      { name: 'node', value: 'gpu942b', isRegex: false },
+      { name: 'alertname', value: 'gpu-hang', isRegex: false },
+      { name: 'cluster', value: 'ccs300', isRegex: false },
+    ])
+    // A cluster label is what the silence is matched against, so it is kept.
+    expect(silenceMatchersOf({ ...alert, labels: { cluster: 'edge-1' } })).toContainEqual({
+      name: 'cluster',
+      value: 'edge-1',
+      isRegex: false,
+    })
   })
 })
 

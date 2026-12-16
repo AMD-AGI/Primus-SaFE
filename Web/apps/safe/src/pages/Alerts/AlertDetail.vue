@@ -55,7 +55,10 @@
             {{ formatTimeStr(alert.endsAt ?? alert.lastSeenAt) }}
           </el-descriptions-item>
           <el-descriptions-item label="Count">{{ alert.count }}</el-descriptions-item>
-          <el-descriptions-item v-if="alert.subject.kind === 'workload'" label="Workspace">
+          <el-descriptions-item
+            v-if="alert.subject.kind === 'workload' && alert.subject.workspace"
+            label="Workspace"
+          >
             {{ alert.subject.workspace }}
           </el-descriptions-item>
           <el-descriptions-item v-if="alert.silences.length" label="Silenced By" :span="3">
@@ -127,7 +130,7 @@ import { dataPlaneFailureOf, statusOf, type DataPlaneFailure } from '@/utils/htt
 import AlertSubjectLink from './Components/AlertSubjectLink.vue'
 import DeliveryTable from './Components/DeliveryTable.vue'
 import SilenceDialog from './Components/SilenceDialog.vue'
-import { SEVERITY_TAG, STATE_TAG } from './alertView'
+import { SEVERITY_TAG, STATE_TAG, silenceMatchersOf } from './alertView'
 
 const props = defineProps<{ id: string }>()
 const userStore = useUserStore()
@@ -138,13 +141,9 @@ const notFound = ref(false)
 const loading = ref(false)
 
 const silenceVisible = ref(false)
-// Matching every label silences this alert alone; removing matchers in the dialog widens it.
+// Removing matchers in the dialog widens the silence beyond this alert.
 const silenceFrom = computed(() => ({
-  matchers: Object.entries(alert.value?.labels ?? {}).map(([name, value]) => ({
-    name,
-    value,
-    isRegex: false,
-  })),
+  matchers: alert.value ? silenceMatchersOf(alert.value) : [],
   comment: '',
 }))
 

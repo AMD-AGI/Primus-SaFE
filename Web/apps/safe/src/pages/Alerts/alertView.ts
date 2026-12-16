@@ -1,5 +1,6 @@
 import type { LocationQuery, RouteLocationRaw } from 'vue-router'
 import type {
+  AlertDetail,
   AlertFilter,
   AlertSeverity,
   AlertState,
@@ -39,6 +40,19 @@ export const SILENCE_STATE_TAG: Record<SilenceState, 'primary' | 'warning' | 'in
 }
 
 export const formatMatcher = (m: SilenceMatcher) => `${m.name}${m.isRegex ? '=~' : '='}${m.value}`
+
+/**
+ * The matchers that hold back this alert alone. A silence is matched against an alert's labels
+ * together with its name and its cluster, which the labels need not carry.
+ */
+export const silenceMatchersOf = (
+  a: Pick<AlertDetail, 'labels' | 'rule' | 'cluster'>,
+): SilenceMatcher[] =>
+  Object.entries({
+    ...a.labels,
+    alertname: a.rule,
+    cluster: a.labels.cluster || a.cluster,
+  }).map(([name, value]) => ({ name, value, isRegex: false }))
 
 /** The create dialog's form, with the picker's dates. */
 export interface SilenceForm {
@@ -142,10 +156,13 @@ export const nodeRoute = (name: string): RouteLocationRaw => ({
   query: { id: name },
 })
 
-/** The detail page of a workload's kind; none for a kind the console has no page for. */
-export const workloadRoute = (kind: string, workloadId: string): RouteLocationRaw | undefined => {
-  const base = KindPathMap[kind as WorkloadKind]
-  return base ? { path: `${base}/detail`, query: { id: workloadId } } : undefined
+/**
+ * The detail page of a workload's kind; none for a workload SaFE does not know, which comes
+ * without a kind and an id, nor for a kind the console has no page for.
+ */
+export const workloadRoute = (kind?: string, workloadId?: string): RouteLocationRaw | undefined => {
+  const base = kind && KindPathMap[kind as WorkloadKind]
+  return base && workloadId ? { path: `${base}/detail`, query: { id: workloadId } } : undefined
 }
 
 /** "crusoe (data plane busy), ccs300 (data unavailable)" */

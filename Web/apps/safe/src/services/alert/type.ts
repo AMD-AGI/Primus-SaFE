@@ -20,20 +20,24 @@ export type AlertSubject =
   | { kind: 'node' | 'cluster'; name: string; cluster: string }
   | {
       kind: 'workload'
-      /** The object's name in the cluster. */
+      /** The workload's SaFE id; the uid its cluster recorded when SaFE does not know it. */
       name: string
       cluster: string
-      workloadId: string
+      /** This and the next two are left out for a workload SaFE does not know. */
+      workloadId?: string
       /** SaFE's workload kind, e.g. `PyTorchJob`; it decides which detail page opens. */
-      workloadKind: string
-      workspace: string
+      workloadKind?: string
+      workspace?: string
     }
 
 /** A cluster that could not be read; the answer still carries the other clusters. */
 export interface UnavailableCluster {
   cluster: string
   errorCode: string
+  /** With `Primus.00052`: the store that did not answer. */
   store?: string
+  /** With `Primus.00053`: the seconds to wait before reading again. */
+  retryAfter?: number
 }
 
 export interface AlertItem {
@@ -124,7 +128,8 @@ export interface LogRuleSpec {
   source: LogSource
   pattern: string
   patternType: LogPatternType
-  targetField: string
+  /** `message` when left out. */
+  targetField?: string
   threshold: number
   window: string
 }
@@ -146,7 +151,8 @@ export interface AlertRuleSpec {
 export interface RuleClusterStatus {
   name: string
   synced: boolean
-  message: string
+  /** Why the rule is not synced; left out when there is nothing to say. */
+  message?: string
 }
 
 export interface AlertRule extends AlertRuleSpec {
@@ -262,7 +268,7 @@ export interface DeliveryItem {
   alertId: string
   kind: DeliveryKind
   channel: string
-  /** E-mail only: one record per recipient. */
+  /** E-mail only: the message's recipients, separated by commas. */
   recipient: string
   state: AlertState
   status: DeliveryStatus

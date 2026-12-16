@@ -45,7 +45,7 @@ export const specOf = ({
 export const describeCondition = (r: AlertRuleSpec): string => {
   if (r.type === 'metric') return r.metric?.expr ?? '-'
   if (!r.log) return '-'
-  const { source, targetField, patternType, pattern, threshold, window } = r.log
+  const { source, targetField = 'message', patternType, pattern, threshold, window } = r.log
   return `${source} ${targetField} ${patternType} "${pattern}", at least ${threshold} in ${window}`
 }
 
@@ -68,7 +68,7 @@ export const fromPairs = (pairs: KeyValue[]): Record<string, string> =>
 export interface RuleForm
   extends Pick<AlertRuleSpec, 'name' | 'type' | 'severity' | 'clusters' | 'disabled'> {
   metric: Required<MetricRuleSpec>
-  log: LogRuleSpec
+  log: Required<LogRuleSpec>
   subject: { key: string; title: string }
   labels: KeyValue[]
   annotations: KeyValue[]
