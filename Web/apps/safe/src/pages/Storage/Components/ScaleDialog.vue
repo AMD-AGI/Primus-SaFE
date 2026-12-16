@@ -25,7 +25,7 @@
         v-model:rows="rows"
         show-given
         :locked="locked"
-        max-height="calc(100vh - 500px)"
+        max-height="max(360px, calc(100vh - 500px))"
       />
 
       <div v-if="wipeRelevant" class="wipe-box">

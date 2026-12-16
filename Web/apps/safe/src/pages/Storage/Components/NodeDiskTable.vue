@@ -65,10 +65,11 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, reactive } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import {
   isRowSelectable,
   applyFlavorDiskCount,
+  flavorDiskCount,
   formatBinaryBytes,
   type StorageNodeRow,
 } from '../storageNodes'
@@ -104,6 +105,14 @@ const disabledReason = (row: StorageNodeRow) =>
   row.otherStorageClusterId
     ? `The data disks of this node are used by storage ${row.otherStorageClusterId}`
     : 'The node flavor of this node has no data disks'
+
+// The batch count starts at the disk count the nodes of the chosen flavor have
+watch(
+  () => batch.flavorId,
+  (flavorId) => {
+    batch.diskCount = flavorDiskCount(rows.value, flavorId)
+  },
+)
 
 const onApplyBatch = () => {
   applyFlavorDiskCount(rows.value, batch.flavorId, batch.diskCount)

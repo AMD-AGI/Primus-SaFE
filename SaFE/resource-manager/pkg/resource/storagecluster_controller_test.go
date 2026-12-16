@@ -753,3 +753,148 @@ func TestRemovalResumesAfterRestart(t *testing.T) {
 	assert.True(t, done)
 	assert.Equal(t, int32(-1), f.osdReplicas(t))
 }
+
+// weightTask returns the pod of the hosting cluster that gives the listed storage daemons their weight.
+func (f *storageFixture) weightTask(t *testing.T, ids string) *corev1.Pod {
+	t.Helper()
+	pods := f.pods(t)
+	for i := range pods {
+		for _, env := range pods[i].Spec.Containers[0].Env {
+			if env.Name == "OSD_IDS" && env.Value == ids {
+				return &pods[i]
+			}
+		}
+	}
+	return nil
+}
+
+// addTestOsd starts the deployment of a storage daemon on the hosting cluster.
+func (f *storageFixture) addTestOsd(t *testing.T, id, k8sNode string, ready bool) {
+	t.Helper()
+	_, err := f.kube.AppsV1().Deployments(storageTestNamespace).Create(context.Background(),
+		newTestOsd(id, k8sNode, ready), metav1.CreateOptions{})
+	require.NoError(t, err)
+}
+
+// The storage daemon of an added data disk is given its weight before the storage is ready again; the
+// daemons the node already had are left as they are.
+func TestSyncCephGivesAddedDisksTheirWeight(t *testing.T) {
+	t.Parallel()
+	host := testStorageHostName(0)
+	f := newStorageFixture(t, append(newTestStorageNodes(1), newTestStorageCluster(false, 2)),
+		[]runtime.Object{newTestOsd("0", host, true)},
+		newTestCephCluster(storageTestNamespace, v1.DefaultCephName, "", storageTestHost{host, []string{"/dev/sdb"}}))
+
+	// the node is probed and its blank disk is listed
+	f.sync(t)
+	require.Len(t, f.pods(t), 1)
+	f.finishPod(t, f.pods(t)[0].Name, 0, newTestDiskLine("sdb")+newTestDiskLine("sdc"))
+	sc := f.sync(t)
+	assert.Equal(t, []string{"/dev/sdb", "/dev/sdc"}, cephDevices(f.ceph(t, storageTestNamespace, v1.DefaultCephName), host))
+	assert.Equal(t, v1.StorageClusterScaling, sc.Status.Phase)
+	assert.Equal(t, []v1.StorageDiskAddition{{Node: testStorageNodeName(0), Osds: []string{"0"}}}, sc.Status.Additions)
+	assert.Empty(t, f.pods(t))
+
+	// the daemon of the new disk runs
+	f.addTestOsd(t, "1", host, true)
+	sc = f.sync(t)
+	task := f.weightTask(t, "1")
+	require.NotNil(t, task)
+	assert.Equal(t, v1.StorageClusterScaling, sc.Status.Phase)
+
+	// the daemon has its weight
+	f.finishPod(t, task.Name, 0, "RESULT weighted\n")
+	sc = f.sync(t)
+	assert.Equal(t, v1.StorageClusterReady, sc.Status.Phase)
+	assert.Empty(t, sc.Status.Message)
+	assert.Empty(t, sc.Status.Additions)
+	assert.Empty(t, f.pods(t))
+}
+
+// newAdditionFixture builds a fixture whose storage has just listed two blank data disks of a node that
+// had none; their storage daemons have not started.
+func newAdditionFixture(t *testing.T) *storageFixture {
+	t.Helper()
+	f := newStorageFixture(t, append(newTestStorageNodes(1), newTestStorageCluster(false, 2)), nil,
+		newTestCephCluster(storageTestNamespace, v1.DefaultCephName, ""))
+	f.sync(t)
+	require.Len(t, f.pods(t), 1)
+	f.finishPod(t, f.pods(t)[0].Name, 0, newTestDiskLine("sdb")+newTestDiskLine("sdc"))
+	sc := f.sync(t)
+	require.Equal(t, []v1.StorageDiskAddition{{Node: testStorageNodeName(0)}}, sc.Status.Additions)
+	return f
+}
+
+// The storage daemons of added data disks are given their weight as they start, one task at a time.
+func TestSyncCephWeighsDaemonsAsTheyStart(t *testing.T) {
+	t.Parallel()
+	host := testStorageHostName(0)
+	f := newAdditionFixture(t)
+
+	// the first daemon runs, the second has not started
+	f.addTestOsd(t, "0", host, true)
+	f.addTestOsd(t, "1", host, false)
+	f.sync(t)
+	first := f.weightTask(t, "0")
+	require.NotNil(t, first)
+
+	// the second daemon runs while the task of the first has not finished
+	deploy := newTestOsd("1", host, true)
+	_, err := f.kube.AppsV1().Deployments(storageTestNamespace).UpdateStatus(context.Background(), deploy, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	sc := f.sync(t)
+	require.Len(t, f.pods(t), 1)
+	assert.Equal(t, v1.StorageClusterScaling, sc.Status.Phase)
+
+	f.finishPod(t, first.Name, 0, "RESULT weighted\n")
+	sc = f.sync(t)
+	assert.Equal(t, []v1.StorageDiskAddition{{Node: testStorageNodeName(0), Osds: []string{"0"}}}, sc.Status.Additions)
+	assert.Equal(t, v1.StorageClusterScaling, sc.Status.Phase)
+
+	sc = f.sync(t)
+	second := f.weightTask(t, "1")
+	require.NotNil(t, second)
+	f.finishPod(t, second.Name, 0, "RESULT weighted\n")
+	sc = f.sync(t)
+	assert.Equal(t, v1.StorageClusterReady, sc.Status.Phase)
+	assert.Empty(t, sc.Status.Additions)
+	assert.Empty(t, f.pods(t))
+}
+
+// A weight that cannot be given is reported and the addition stays open.
+func TestSyncCephReportsDaemonsWithoutWeight(t *testing.T) {
+	t.Parallel()
+	host := testStorageHostName(0)
+	f := newAdditionFixture(t)
+	f.addTestOsd(t, "0", host, true)
+	f.addTestOsd(t, "1", host, true)
+	f.sync(t)
+	task := f.weightTask(t, "0,1")
+	require.NotNil(t, task)
+
+	f.finishPod(t, task.Name, taskRefusedExitCode, "REFUSED osd.1 is not up\n")
+	sc := f.sync(t)
+
+	assert.Equal(t, v1.StorageClusterFailed, sc.Status.Phase)
+	assert.Contains(t, sc.Status.Message, "osd.1 is not up")
+	require.Len(t, sc.Status.Additions, 1)
+	assert.Empty(t, sc.Status.Additions[0].Osds)
+	assert.True(t, f.hasPod(t, task.Name))
+}
+
+// Storage daemons that start on a node without added data disks are left as they are.
+func TestSyncCephLeavesOtherDaemonsUnweighed(t *testing.T) {
+	t.Parallel()
+	host := testStorageHostName(0)
+	f := newStorageFixture(t, append(newTestStorageNodes(1), newTestStorageCluster(false, 2)),
+		[]runtime.Object{newTestOsd("0", host, true)},
+		newTestCephCluster(storageTestNamespace, v1.DefaultCephName, "", storageTestHost{host, []string{"/dev/sdb", "/dev/sdc"}}))
+
+	f.sync(t)
+	f.addTestOsd(t, "1", host, true)
+	sc := f.sync(t)
+
+	assert.Equal(t, v1.StorageClusterReady, sc.Status.Phase)
+	assert.Empty(t, sc.Status.Additions)
+	assert.Empty(t, f.pods(t))
+}

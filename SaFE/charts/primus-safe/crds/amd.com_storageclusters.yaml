@@ -127,6 +127,31 @@ spec:
           status:
             description: StorageClusterStatus defines the observed state of StorageCluster
             properties:
+              additions:
+                description: Nodes whose added data disks wait for their storage daemons
+                  to be given a weight
+                items:
+                  description: StorageDiskAddition is a node whose added data disks
+                    are being brought into use.
+                  properties:
+                    message:
+                      description: Reason the storage daemons of the added data disks
+                        have not been given their weight
+                      type: string
+                    node:
+                      description: Name of the SaFE node
+                      type: string
+                    osds:
+                      description: |-
+                        Ids of the storage daemons of the node whose weight is left as it is: the daemons the node had
+                        before the data disks were added and the daemons that have been given their weight since
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - node
+                  type: object
+                type: array
               capacity:
                 description: Raw capacity reported by the backend
                 properties:

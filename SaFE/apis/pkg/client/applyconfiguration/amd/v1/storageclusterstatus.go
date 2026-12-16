@@ -25,6 +25,8 @@ type StorageClusterStatusApplyConfiguration struct {
 	Capacity *CapacityApplyConfiguration `json:"capacity,omitempty"`
 	// Observed state of each node
 	Nodes []StorageNodeStatusApplyConfiguration `json:"nodes,omitempty"`
+	// Nodes whose added data disks wait for their storage daemons to be given a weight
+	Additions []StorageDiskAdditionApplyConfiguration `json:"additions,omitempty"`
 	// Data disks leaving the storage, handled one at a time in the listed order
 	Removals []StorageDiskRemovalApplyConfiguration `json:"removals,omitempty"`
 	// Whether the nodes of an existing backend have been imported into the spec
@@ -81,6 +83,19 @@ func (b *StorageClusterStatusApplyConfiguration) WithNodes(values ...*StorageNod
 			panic("nil value passed to WithNodes")
 		}
 		b.Nodes = append(b.Nodes, *values[i])
+	}
+	return b
+}
+
+// WithAdditions adds the given value to the Additions field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Additions field.
+func (b *StorageClusterStatusApplyConfiguration) WithAdditions(values ...*StorageDiskAdditionApplyConfiguration) *StorageClusterStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithAdditions")
+		}
+		b.Additions = append(b.Additions, *values[i])
 	}
 	return b
 }

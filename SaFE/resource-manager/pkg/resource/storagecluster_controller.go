@@ -107,7 +107,9 @@ type storageObservation struct {
 	health   string
 	capacity v1.Capacity
 	nodes    []v1.StorageNodeStatus
-	removals []v1.StorageDiskRemoval
+	// additions are the nodes whose added data disks wait for the weight of their storage daemons
+	additions []v1.StorageDiskAddition
+	removals  []v1.StorageDiskRemoval
 	// imported and provisioned are the one-time steps already carried out
 	imported    bool
 	provisioned bool
@@ -275,6 +277,12 @@ func (r *StorageClusterReconciler) syncCeph(ctx context.Context, factory *storag
 		return ctrlruntime.Result{}, err
 	}
 	obs.removals, obs.imported, obs.provisioned = removals, imported, sc.Status.Provisioned
+	var unweighed []string
+	weighing := 0
+	if obs.additions, weighing, unweighed, err = r.weighAdditions(ctx, factory, sc, ceph, obs.nodes); err != nil {
+		return ctrlruntime.Result{}, err
+	}
+	problems = append(problems, unweighed...)
 	creating := ""
 	switch {
 	case !sc.IsProvisioned():
@@ -316,6 +324,10 @@ func (r *StorageClusterReconciler) syncCeph(ctx context.Context, factory *storag
 		obs.phase = v1.StorageClusterCreating
 		obs.message = creating
 		interval = storageScalingInterval
+	case weighing > 0:
+		obs.phase = v1.StorageClusterScaling
+		obs.message = fmt.Sprintf("giving %d storage daemons of the added data disks their weight", weighing)
+		interval = storageProbeInterval
 	case obs.phase == v1.StorageClusterScaling:
 		interval = storageScalingInterval
 	}
@@ -330,7 +342,9 @@ func lastObservation(sc *v1.StorageCluster, phase v1.StorageClusterPhase, messag
 		health:   sc.Status.Health,
 		capacity: sc.Status.Capacity,
 		nodes:    sc.Status.Nodes,
-		removals: sc.Status.Removals,
+
+		additions: sc.Status.Additions,
+		removals:  sc.Status.Removals,
 
 		imported:    sc.Status.Imported,
 		provisioned: sc.Status.Provisioned,
@@ -399,8 +413,9 @@ func (r *StorageClusterReconciler) pruneNodes(ctx context.Context, sc *v1.Storag
 }
 
 // scaleUp probes the nodes that need more data disks and, once every probe has finished, adds the blank
-// disks it found to the CephCluster in one update. It returns the number of probes still running and the
-// requests that could not be met.
+// disks it found to the CephCluster in one update. The nodes are noted on the status first, so that the
+// storage daemons of the added disks are given their weight. It returns the number of probes still
+// running and the requests that could not be met.
 func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster, ceph *unstructured.Unstructured, requests []diskRequest) (int, []string, error) {
 	image := cephImage(ceph)
@@ -413,6 +428,9 @@ func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *storage
 		return probing, nil, err
 	}
 	if len(additions) > 0 {
+		if err = r.recordAdditions(ctx, factory, sc, requests, additions); err != nil {
+			return 0, nil, err
+		}
 		if err = addCephDevices(ceph, additions); err != nil {
 			return 0, nil, err
 		}
@@ -550,6 +568,7 @@ func (r *StorageClusterReconciler) report(ctx context.Context, sc *v1.StorageClu
 		Health:      obs.health,
 		Capacity:    obs.capacity,
 		Nodes:       obs.nodes,
+		Additions:   obs.additions,
 		Removals:    obs.removals,
 		Imported:    obs.imported,
 		Provisioned: obs.provisioned,

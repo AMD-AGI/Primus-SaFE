@@ -149,6 +149,17 @@ type StorageDiskRemoval struct {
 	Message string `json:"message,omitempty"`
 }
 
+// StorageDiskAddition is a node whose added data disks are being brought into use.
+type StorageDiskAddition struct {
+	// Name of the SaFE node
+	Node string `json:"node"`
+	// Ids of the storage daemons of the node whose weight is left as it is: the daemons the node had
+	// before the data disks were added and the daemons that have been given their weight since
+	Osds []string `json:"osds,omitempty"`
+	// Reason the storage daemons of the added data disks have not been given their weight
+	Message string `json:"message,omitempty"`
+}
+
 // StorageClusterStatus defines the observed state of StorageCluster
 type StorageClusterStatus struct {
 	Phase StorageClusterPhase `json:"phase,omitempty"`
@@ -160,6 +171,8 @@ type StorageClusterStatus struct {
 	Capacity Capacity `json:"capacity,omitempty"`
 	// Observed state of each node
 	Nodes []StorageNodeStatus `json:"nodes,omitempty"`
+	// Nodes whose added data disks wait for their storage daemons to be given a weight
+	Additions []StorageDiskAddition `json:"additions,omitempty"`
 	// Data disks leaving the storage, handled one at a time in the listed order
 	Removals []StorageDiskRemoval `json:"removals,omitempty"`
 	// Whether the nodes of an existing backend have been imported into the spec

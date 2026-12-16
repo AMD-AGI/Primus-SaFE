@@ -230,6 +230,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.StorageClusterSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("StorageClusterStatus"):
 		return &amdv1.StorageClusterStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("StorageDiskAddition"):
+		return &amdv1.StorageDiskAdditionApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("StorageDiskRemoval"):
 		return &amdv1.StorageDiskRemovalApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("StorageNode"):
