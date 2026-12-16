@@ -794,13 +794,28 @@ func parsePrometheusMetrics(r io.Reader) (map[string]*dto.MetricFamily, error) {
 	return parser.TextToMetricFamilies(r)
 }
 
-// targetMappings are a target's mappings: the names its plan gives first, then its framework's.
+// targetMappings are a target's mappings: the names its plan gives first, the longest source first so
+// that the longest prefix of a family maps it, then its framework's. A name with an empty source, a
+// prefix of every family, is left out.
 func targetMappings(fw Framework, names map[string]string) []MetricMapping {
-	mappings := getMappings(fw)
-	for source, unified := range names {
-		mappings = append([]MetricMapping{{SourcePrefix: source, UnifiedName: unified}}, mappings...)
+	sources := make([]string, 0, len(names))
+	for source := range names {
+		if source != "" {
+			sources = append(sources, source)
+		}
 	}
-	return mappings
+	sort.Slice(sources, func(i, j int) bool {
+		if len(sources[i]) != len(sources[j]) {
+			return len(sources[i]) > len(sources[j])
+		}
+		return sources[i] < sources[j]
+	})
+	framework := getMappings(fw)
+	mappings := make([]MetricMapping, 0, len(sources)+len(framework))
+	for _, source := range sources {
+		mappings = append(mappings, MetricMapping{SourcePrefix: source, UnifiedName: names[source]})
+	}
+	return append(mappings, framework...)
 }
 
 // selectMappedLines keeps the lines of an answer the mappings read: the samples of the metrics whose name

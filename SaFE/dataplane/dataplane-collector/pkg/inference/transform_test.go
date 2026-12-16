@@ -78,6 +78,25 @@ func TestTransformTakesThePlannedNamesFirst(t *testing.T) {
 	}
 }
 
+// Of the planned names the longest prefix of a family maps it, the same on every call, and a name with an
+// empty source maps nothing.
+func TestTransformTakesTheLongestPlannedPrefix(t *testing.T) {
+	body := "# TYPE app_requests counter\napp_requests 10\n# TYPE app_requests_failed counter\napp_requests_failed 3\n" +
+		"# TYPE other_metric gauge\nother_metric 7\n"
+	names := map[string]string{"app_requests": "inference_requests", "app_requests_failed": "inference_failed", "": "inference_any"}
+	for i := 0; i < 100; i++ {
+		mappings := targetMappings("no-such-framework", names)
+		selected, err := selectMappedLines([]byte(body), mappings)
+		if err != nil || strings.Contains(string(selected), "other_metric") {
+			t.Fatalf("selected %q, %v", selected, err)
+		}
+		got, _ := transformFamilies(parse(t, string(selected)), mappings, nil)
+		if len(got) != 2 || got["inference_requests"] != 10.0 || got["inference_failed"] != 3.0 {
+			t.Fatalf("call %d: got %v", i, got)
+		}
+	}
+}
+
 // The samples of a family are added up (several models, several GPUs); a KV cache usage takes the largest.
 func TestTransformAddsUpTheSamplesOfAFamily(t *testing.T) {
 	got := transform(parse(t, "# TYPE nv_inference_pending_request_count gauge\n"+
