@@ -31,12 +31,21 @@
       <el-form-item label="Email" prop="email" v-if="isEdit">
         <el-input v-model="form.email" />
       </el-form-item>
-      <el-form-item v-if="isEdit && !external" label="Roles" prop="roles">
-        <el-select v-model="form.roles" multiple clearable>
+      <el-form-item v-if="isEdit" label="Roles" prop="roles">
+        <el-select v-model="form.roles" multiple clearable :disabled="external">
           <el-option label="default" value="default" />
           <el-option label="system-admin" value="system-admin" />
           <el-option label="system-admin-readonly" value="system-admin-readonly" />
         </el-select>
+        <el-button
+          v-if="external && accountsUrl"
+          class="mt-1"
+          type="primary"
+          link
+          @click="openAccounts"
+        >
+          Change in Identity
+        </el-button>
       </el-form-item>
       <el-form-item v-if="isEdit && !external" label="Restricted Type" prop="restrictedType">
         <el-switch
@@ -87,6 +96,7 @@ import { register, editUser } from '@/services'
 import { type FormInstance, type FormRules, ElMessage } from 'element-plus'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useUserStore } from '@/stores/user'
+import { openIdentityConsole } from '@/utils/identityConsole'
 import { buildUserPatch } from './userPatch'
 
 const props = defineProps<{
@@ -100,8 +110,12 @@ const isEdit = computed(() => props.action === 'Edit')
 const wsStore = useWorkspaceStore()
 const userStore = useUserStore()
 // An external identity provider decides platform roles and the restriction, and there are no
-// passwords here; the server refuses to change them, so the dialog neither offers nor sends them.
+// passwords here; the server refuses to change them, so the dialog sends none of them. It offers
+// neither a restriction nor a password, and shows the roles as they are, with the way to the
+// accounts page of the provider's console, where they are set.
 const external = computed(() => userStore.isExternalAuth)
+const accountsUrl = computed(() => userStore.envs?.accountsUrl ?? '')
+const openAccounts = () => void openIdentityConsole(userStore.envs, accountsUrl.value)
 
 const initialForm = () => ({
   id: '',
