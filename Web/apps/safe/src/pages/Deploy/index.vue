@@ -168,7 +168,7 @@ import { ref, onMounted, reactive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Plus, Check, Close, RefreshLeft, Refresh, CircleCheck, CircleClose, Share } from '@element-plus/icons-vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
-import { getDeployments, rollbackDeployment, retryDeployment, approveDeployment } from '@/services/deploy'
+import { getDeployments, rollbackDeployment, retryDeployment, cancelDeployment } from '@/services/deploy'
 import { formatTimeStr, copyText } from '@/utils'
 import type { DeploymentRequest, DeploymentStatus, DeploymentType } from '@/services/deploy/type'
 import CreateDialog from './Components/CreateDialog.vue'
@@ -374,10 +374,7 @@ const handleCancel = async (row: DeploymentRequest) => {
     )
 
     loading.value = true
-    await approveDeployment(String(row.id), {
-      approved: false,
-      reason: row.deploy_name === userStore.profile?.name ? 'Cancelled by requester' : 'Cancelled by admin',
-    })
+    await cancelDeployment(String(row.id))
     ElMessage.success('Deployment cancelled successfully')
     await fetchData()
   } catch (error) {
