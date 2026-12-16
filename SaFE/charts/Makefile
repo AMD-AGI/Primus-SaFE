@@ -32,6 +32,8 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 	# GPUUtilization lives on the data-plane clusters: the dataplane-api chart renders it from files/.
 	mkdir -p dataplane/dataplane-api/files/crds
 	mv primus-safe/crds/amd.com_gpuutilizations.yaml dataplane/dataplane-api/files/crds/
+	# The console deployment account is granted the CRDs of the chart by name.
+	bash hack/cd-installer-rbac.sh
 
 clean:
 	rm -rf primus-safe/crds
