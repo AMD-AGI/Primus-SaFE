@@ -88,6 +88,9 @@ func NewHandler(perfDB *performance.DB) *Handler {
 // errWriteFailed marks a failure of the database rather than of the request.
 var errWriteFailed = errors.New("write failed")
 
+// retryAfterFailedWrite is the Retry-After, in seconds, of the 503 for a write the database failed.
+const retryAfterFailedWrite = "5"
+
 // target is what a request's points are stored under: the workload, its root when the request names a
 // pod, and the serial of the request's run.
 func (h *Handler) target(ctx context.Context, workloadUID, podUID, podName, runID string) (string, int, int, error) {
@@ -231,6 +234,7 @@ func (h *Handler) answer(w http.ResponseWriter, received, stored, failed int) {
 	h.failed.Add(int64(failed))
 	w.Header().Set("Content-Type", "application/json")
 	if failed > 0 {
+		w.Header().Set("Retry-After", retryAfterFailedWrite)
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	fmt.Fprintf(w, `{"received":%d,"stored":%d,"failed":%d}`, received, stored, failed)
@@ -242,6 +246,7 @@ func (h *Handler) answerFailed(w http.ResponseWriter, status int, err error, rec
 	if errors.Is(err, errWriteFailed) {
 		klog.V(1).Infof("WandB: %v", err)
 		h.failed.Add(int64(received))
+		w.Header().Set("Retry-After", retryAfterFailedWrite)
 	}
 	http.Error(w, err.Error(), status)
 }

@@ -209,6 +209,18 @@ func TestCollectionURLKeepsToThePodsOfTheWorkload(t *testing.T) {
 	if _, err := collectionURL("http", "192.0.2.7", 80, "/", "192.0.2.5", nil); err == nil {
 		t.Error("another pod's address was allowed for a metrics collection")
 	}
+	// An IPv6 pod address however the plan writes it, and an IPv4 one mapped into IPv6.
+	for _, host := range []string{"2001:db8::5", "[2001:db8::5]", "2001:0db8:0000::0005", "2001:DB8::5"} {
+		if got, err := collectionURL("http", host, 8000, "/metrics", "2001:db8::5", nil); err != nil || got != "http://[2001:db8::5]:8000/metrics" {
+			t.Errorf("%s: %q, %v", host, got, err)
+		}
+	}
+	if got, err := collectionURL("http", "::ffff:192.0.2.5", 8000, "/m", "192.0.2.5", nil); err != nil || got != "http://192.0.2.5:8000/m" {
+		t.Errorf("mapped IPv4: %q, %v", got, err)
+	}
+	if _, err := collectionURL("http", "[2001:db8::6]", 8000, "/m", "2001:db8::5", nil); err == nil {
+		t.Error("another IPv6 address was allowed")
+	}
 	if _, err := collectionURL("http", "", 80, "/", "", nil); err == nil {
 		t.Error("a target without an address was allowed")
 	}

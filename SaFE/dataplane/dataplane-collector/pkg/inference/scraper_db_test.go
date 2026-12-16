@@ -133,19 +133,20 @@ func TestScraperSyncsTargetsFromIntentAndStoresTheirMetrics(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// Read while the loop runs: the export comes before the write, so the samples are there once the
+	// point is stored, and a scrape that the cancel cuts off would clear them.
+	rec := httptest.NewRecorder()
+	MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	cancel()
 	<-done
+	if !strings.Contains(rec.Body.String(), `inference_batch_size{`) || !strings.Contains(rec.Body.String(), `workload_uid="infer-1"`) {
+		t.Errorf("exported metrics:\n%s", rec.Body.String())
+	}
 	var perf map[string]float64
 	_ = json.Unmarshal(raw, &perf)
 	if perf["inference_batch_size"] != 3 || perf["inference_kv_cache_utilization"] != 0.5 ||
 		perf["inference_pd_prefill_workers"] != 1 || perf["inference_pd_ready"] != 1 {
 		t.Errorf("performance %v", perf)
-	}
-
-	rec := httptest.NewRecorder()
-	MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if !strings.Contains(rec.Body.String(), `inference_batch_size{`) || !strings.Contains(rec.Body.String(), `workload_uid="infer-1"`) {
-		t.Errorf("exported metrics:\n%s", rec.Body.String())
 	}
 
 	// The workload ends: its target and exported series go.

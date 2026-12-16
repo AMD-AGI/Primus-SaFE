@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -145,6 +146,52 @@ func TestScraperExportsWhenTheWriteFails(t *testing.T) {
 	body := scrapeMetrics()
 	if !strings.Contains(body, `inference_batch_size{workload_uid="w"`) || !strings.Contains(body, `inference_last_scrape_timestamp_seconds{workload_uid="w"`) {
 		t.Errorf("exported with the database down:\n%s", body)
+	}
+}
+
+// A target whose /metrics fails while its PD discovery answers keeps its last-scrape timestamp where it
+// was and serves, and stores, the inference_pd_* values alone.
+func TestScraperKeepsTheDiscoveryOfATargetWhoseMetricsFail(t *testing.T) {
+	resetExported()
+	sqlDB := dbtest.Open(t)
+	var failing atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/workers" {
+			_, _ = fmt.Fprint(w, `{"workers":[{"url":"p0","disagg_mode":"prefill","status":"active"},{"url":"d0","disagg_mode":"decode","status":"active"}]}`)
+			return
+		}
+		if failing.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = fmt.Fprint(w, vllmAnswer)
+	}))
+	defer srv.Close()
+	target := &Target{WorkloadUID: "w", InstanceID: "p", Framework: FrameworkVLLM, MetricsURL: srv.URL + "/metrics",
+		Discovery: []DiscoveryCollection{{Kind: DiscoveryKindPDWorkers, Port: mustPort(t, strings.TrimPrefix(srv.URL, "http://"))}}}
+	s := NewScraper(sqlDB, performance.NewDB(sqlDB), time.Hour, 2*time.Second)
+	s.scrapeTarget(context.Background(), target)
+	exportedMetrics.RLock()
+	stamp := exportedMetrics.values[lastScrapeMetric][targetKey(target)].value
+	exportedMetrics.RUnlock()
+	if stamp == 0 {
+		t.Fatal("no last-scrape timestamp after an answer")
+	}
+
+	failing.Store(true)
+	time.Sleep(1100 * time.Millisecond)
+	s.scrapeTarget(context.Background(), target)
+	exportedMetrics.RLock()
+	after := exportedMetrics.values[lastScrapeMetric][targetKey(target)].value
+	_, batch := exportedMetrics.values["inference_batch_size"][targetKey(target)]
+	ready := exportedMetrics.values["inference_pd_ready"][targetKey(target)].value
+	exportedMetrics.RUnlock()
+	if after != stamp || batch || ready != 1 {
+		t.Errorf("after a failed /metrics: timestamp %v (was %v), batch size kept %v, pd ready %v", after, stamp, batch, ready)
+	}
+	var n int
+	if err := sqlDB.QueryRow(`SELECT COUNT(*) FROM training_performance WHERE performance ? 'inference_pd_ready' AND NOT performance ? 'inference_batch_size'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("rows of the discovery alone: %d, %v", n, err)
 	}
 }
 

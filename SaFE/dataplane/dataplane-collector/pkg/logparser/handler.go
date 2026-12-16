@@ -53,6 +53,9 @@ func NewHandler(registry *Registry, perfDB *performance.DB) *Handler {
 	return &Handler{registry: registry, perfDB: perfDB}
 }
 
+// retryAfterFailedWrite is the Retry-After, in seconds, of the 503 for a write the database failed.
+const retryAfterFailedWrite = "5"
+
 // HandleLogs processes a batch of training log lines.
 // Route: POST /api/v1/logs/training
 //
@@ -90,6 +93,7 @@ func (h *Handler) HandleLogs(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	if failed > 0 {
+		w.Header().Set("Retry-After", retryAfterFailedWrite)
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	fmt.Fprintf(w, `{"received":%d,"matched":%d,"failed":%d}`, len(req.Logs), matched, failed)

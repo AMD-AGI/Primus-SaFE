@@ -17,6 +17,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -368,7 +369,9 @@ func collectionURL(scheme, host string, port int, path, podIP string, others map
 	}
 	if host == "" {
 		host = podIP
-	} else if !allowedHost(host, podIP, others) {
+	} else if known, ok := allowedHost(host, podIP, others); ok {
+		host = known
+	} else {
 		return "", fmt.Errorf("host %q is not the address of a pod of the workload", host)
 	}
 	if host == "" || port <= 0 || port > 65535 {
@@ -386,17 +389,25 @@ func collectionURL(scheme, host string, port int, path, podIP string, others map
 	return u.String(), nil
 }
 
-// allowedHost tells whether a host a plan names is the pod's address or one of others.
-func allowedHost(host, podIP string, others map[string]string) bool {
-	if podIP != "" && host == podIP {
-		return true
+// allowedHost tells whether a host a plan names is the pod's address or one of others, compared as
+// addresses, so an IPv6 address in brackets or not in its shortest form is the same address; it returns
+// the address as the pod's record has it.
+func allowedHost(host, podIP string, others map[string]string) (string, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
+	if err != nil {
+		return "", false
 	}
+	candidates := make([]string, 0, len(others)+1)
+	candidates = append(candidates, podIP)
 	for _, ip := range others {
-		if ip != "" && host == ip {
-			return true
+		candidates = append(candidates, ip)
+	}
+	for _, ip := range candidates {
+		if known, err := netip.ParseAddr(ip); err == nil && known.Unmap() == addr.Unmap() {
+			return ip, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // annotatedTargets returns the running pods of the root workloads whose objects carry FrameworkAnnotation.
@@ -1009,8 +1020,9 @@ func transformFamilies(families map[string]*dto.MetricFamily, mappings []MetricM
 }
 
 // exportMetrics replaces what /metrics serves of a target with values, and moves its last-scrape timestamp
-// when its metrics were read (scraped): a target that stops answering keeps only that timestamp, the time
-// it last answered.
+// when its metrics were read (scraped). A target whose /metrics stops answering keeps that timestamp, the
+// time it last answered, and what its PD discovery still reads (the inference_pd_* values, state of the
+// workload rather than of the pod), or nothing else when the discovery fails too.
 func exportMetrics(target *Target, values map[string]any, scraped bool) {
 	exportedMetrics.Lock()
 	defer exportedMetrics.Unlock()

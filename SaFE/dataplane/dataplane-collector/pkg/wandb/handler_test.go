@@ -224,8 +224,9 @@ func TestHandlersRefuseABadBodyAndAnswer503OnAFailedWrite(t *testing.T) {
 		{h.HandleMetrics, `{"pod_uid":"p","metrics":[{"name":"loss","value":1,"step":1}]}`, ""},
 	} {
 		rec := post(tc.fn, tc.body)
-		if rec.Code != http.StatusServiceUnavailable || (tc.want != "" && rec.Body.String() != tc.want) {
-			t.Errorf("%s on a closed database: %d %s", tc.body, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusServiceUnavailable || (tc.want != "" && rec.Body.String() != tc.want) ||
+			rec.Header().Get("Retry-After") != retryAfterFailedWrite {
+			t.Errorf("%s on a closed database: %d %s %v", tc.body, rec.Code, rec.Body.String(), rec.Header())
 		}
 	}
 	stats := httptest.NewRecorder()

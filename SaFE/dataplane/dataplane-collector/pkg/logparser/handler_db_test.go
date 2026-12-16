@@ -159,8 +159,9 @@ func TestHandleLogsAnswers503WhenAWriteFails(t *testing.T) {
 		{WorkloadUID: "w1", Message: "saving checkpoint at iteration    1000 to /ckpt/iter_0001000"},
 	}})
 	rec := postLogs(t, h, string(body))
-	if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != `{"received":3,"matched":0,"failed":2}` {
-		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != `{"received":3,"matched":0,"failed":2}` ||
+		rec.Header().Get("Retry-After") != retryAfterFailedWrite {
+		t.Fatalf("%d %s %v", rec.Code, rec.Body.String(), rec.Header())
 	}
 	stats := httptest.NewRecorder()
 	h.HandleStats(stats, httptest.NewRequest(http.MethodGet, "/api/v1/logs/stats", nil))
