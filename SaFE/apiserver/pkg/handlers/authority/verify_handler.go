@@ -458,6 +458,17 @@ func verifyExternal(c *gin.Context, st *externalAuth, req *VerifyTokenRequest) (
 		klog.Infof("delegated credential accepted for verification: actor %s, user %s, jti %s", id.Actor, id.ID, id.Jti)
 		userType = UserTypeDelegated
 	}
+	if id.ScopedKey {
+		// The verdict vouches for the user to the calling service and hands it the user's keys: a scoped API key
+		// is valid for this API only.
+		klog.Warningf("scoped API key refused: capability %s, user %s", extauth.CapabilityPlatformKey, id.ID)
+		apimetrics.AuthFailuresTotal.WithLabelValues("scoped_key_forbidden").Inc()
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+			"code":    http.StatusForbidden,
+			"message": "this operation is not available with a scoped API key",
+		})
+		return nil, false, false
+	}
 	user, err := st.provision(ctx, id)
 	if err != nil {
 		abortVerify(c, err)

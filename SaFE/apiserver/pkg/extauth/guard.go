@@ -174,9 +174,9 @@ func ReadOnly(r *http.Request) bool {
 	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && !Interactive(r)
 }
 
-// ScopeAllows reports whether the scopes of a delegated credential allow the
-// request. A delegated credential without a recognised scope allows nothing, and
-// safe.read allows only what ReadOnly accepts.
+// ScopeAllows reports whether the scopes of a delegated credential or a scoped
+// API key allow the request. A credential without a recognised scope allows
+// nothing, and safe.read allows only what ReadOnly accepts.
 func ScopeAllows(scopes []string, r *http.Request) bool {
 	if HasScope(scopes, ScopeAPI) {
 		return true
@@ -184,7 +184,7 @@ func ScopeAllows(scopes []string, r *http.Request) bool {
 	return HasScope(scopes, ScopeRead) && ReadOnly(r)
 }
 
-// HasScope reports whether the scopes of a delegated credential include the scope.
+// HasScope reports whether the scopes of a credential include the scope.
 func HasScope(scopes []string, scope string) bool {
 	for _, x := range scopes {
 		if x == scope {

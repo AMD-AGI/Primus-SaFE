@@ -381,7 +381,8 @@ func (h *Handler) AuthorizeSubmit() gin.HandlerFunc {
 //   - Authorization: Bearer <api-key> (SaFE API key) of a system administrator
 //   - SaFE user session token (Cookie) of a system administrator
 //
-// A read-only system administrator and a delegated credential are refused: streaming dispatches the outbox entries.
+// A read-only system administrator, a delegated credential and a scoped API key are refused: streaming dispatches
+// the outbox entries.
 func (h *Handler) AuthorizeRelay() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Try internal token first (service-to-service, e.g. Lens -> SaFE)
@@ -406,8 +407,8 @@ func (h *Handler) AuthorizeRelay() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if authority.IsDelegatedRequest(c) {
-			apiutils.AbortWithApiError(c, commonerrors.NewForbidden("this operation is not available with a delegated token"))
+		if err = authority.RefuseLimitedCredential(c); err != nil {
+			apiutils.AbortWithApiError(c, err)
 			return
 		}
 		if err = h.authorizeSystemAdmin(c); err != nil {

@@ -260,6 +260,18 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 			return true, commonerrors.NewForbidden("the token scope does not allow this operation")
 		}
 	}
+	if id.ScopedKey {
+		// A scoped API key has the capability exclusions of a delegated credential and is limited to its scopes.
+		if capability, forbidden := extauth.Forbidden(c.Request.Method, c.Request.URL.Path); forbidden {
+			klog.Warningf("scoped API key refused: capability %s, user %s", capability, id.ID)
+			apimetrics.AuthFailuresTotal.WithLabelValues("scoped_key_forbidden").Inc()
+			return true, commonerrors.NewForbidden("this operation is not available with a scoped API key")
+		}
+		if !extauth.ScopeAllows(id.Scopes, c.Request) {
+			apimetrics.AuthFailuresTotal.WithLabelValues("scoped_key_scope").Inc()
+			return true, commonerrors.NewForbidden("the API key scope does not allow this operation")
+		}
+	}
 
 	if _, err = st.provision(c.Request.Context(), id); err != nil {
 		return true, err
@@ -271,6 +283,9 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 		userType = UserTypeDelegated
 		c.Set(common.ActorClientId, id.Actor)
 		c.Set(common.TokenJti, id.Jti)
+	}
+	if id.ScopedKey {
+		c.Set(common.ScopedApiKey, true)
 	}
 	c.Set(common.UserId, id.ID)
 	c.Set(common.UserName, id.Name)
@@ -475,4 +490,21 @@ func (st *externalAuth) refreshUser(ctx context.Context, user *v1.User, id *exta
 // IsDelegatedRequest reports whether the request was authenticated with a delegated credential.
 func IsDelegatedRequest(c *gin.Context) bool {
 	return c.GetString(common.UserType) == UserTypeDelegated && c.GetString(common.ActorClientId) != ""
+}
+
+// IsScopedKeyRequest reports whether the request was authenticated with an API key limited to scopes.
+func IsScopedKeyRequest(c *gin.Context) bool {
+	return c.GetBool(common.ScopedApiKey)
+}
+
+// RefuseLimitedCredential returns the refusal of an operation that a delegated credential and a scoped API key
+// do not have, nil when the request was authenticated with neither.
+func RefuseLimitedCredential(c *gin.Context) error {
+	switch {
+	case IsDelegatedRequest(c):
+		return commonerrors.NewForbidden("this operation is not available with a delegated token")
+	case IsScopedKeyRequest(c):
+		return commonerrors.NewForbidden("this operation is not available with a scoped API key")
+	}
+	return nil
 }

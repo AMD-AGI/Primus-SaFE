@@ -832,13 +832,13 @@ func teamNames(workspace *v1.Workspace) []string {
 	return names
 }
 
-// refuseDelegatedTeamsChange refuses a request made with a delegated credential that sets the team
-// bindings or the access policy of a workspace, as extauth.Forbidden refuses the team binding routes.
+// refuseDelegatedTeamsChange refuses a request made with a delegated credential or a scoped API key that sets
+// the team bindings or the access policy of a workspace, as extauth.Forbidden refuses the team binding routes.
 func refuseDelegatedTeamsChange(c *gin.Context, setsTeams bool) error {
-	if !setsTeams || !authority.IsDelegatedRequest(c) {
+	if !setsTeams {
 		return nil
 	}
-	return commonerrors.NewForbidden("this operation is not available with a delegated token")
+	return authority.RefuseLimitedCredential(c)
 }
 
 // badRequest returns the validation error as a 400, nil when there is none.
