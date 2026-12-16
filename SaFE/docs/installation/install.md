@@ -117,14 +117,17 @@ The [install.sh](../../bootstrap/install.sh) script provides a one-click install
       ```
 
       Left out of `.env`, `upgrade.sh` keeps the list of the running release.
-    - The proxies in front of the apiserver, such as the ingress gateway, are listed in `apiserver.trusted_proxies`
+    - Every proxy between a client and the apiserver is listed in `apiserver.trusted_proxies`
       (`.env`: `apiserver_trusted_proxies`, a JSON array of IP addresses or CIDRs in single quotes). The client
-      address of a request (API key IP whitelist, audit log) is the peer of the connection, or the address a listed
-      proxy forwarded in `X-Forwarded-For` or `X-Real-IP`. Unset, the list is empty and no proxy is trusted. The
-      entries are the addresses from which the gateway connects to the apiserver Pods. For example:
+      address of a request (API key IP whitelist, audit log) is the peer of the connection, or the address the
+      listed proxies forwarded in `X-Forwarded-For` or `X-Real-IP`. Unset, the list is empty and no proxy is trusted.
+      The entries are the addresses from which each proxy connects to the next hop: the ingress gateway for the
+      apiserver's host and, for the console's host, the ingress gateway and the console's web Pods. With a hop left
+      out, the client address is the address of that hop. A listed address names the client address of the requests
+      it sends, so the entries cover the proxies only, not a range that also holds other Pods or nodes. For example:
 
       ```bash
-      apiserver_trusted_proxies='["10.0.0.0/8"]'
+      apiserver_trusted_proxies='["10.244.1.10","10.244.2.0/28"]'
       ```
 
       Left out of `.env`, `upgrade.sh` keeps the list of the running release.

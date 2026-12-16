@@ -918,6 +918,23 @@ func TestGetSSOBridgeAllowlist(t *testing.T) {
 	testifyassert.Equal(t, []string{"https://a.example.com", "https://b.example.com"}, GetSSOBridgeAllowlist())
 }
 
+func TestGetTrustedProxies(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+
+	// Unset means no proxy is trusted.
+	testifyassert.Empty(t, GetTrustedProxies())
+
+	viper.Set(serverTrustedProxies, []string{"10.244.1.10", "10.244.2.0/28"})
+	testifyassert.Equal(t, []string{"10.244.1.10", "10.244.2.0/28"}, GetTrustedProxies())
+
+	viper.Set(serverTrustedProxies, "10.244.1.10, 10.244.2.0/28")
+	testifyassert.Equal(t, []string{"10.244.1.10", "10.244.2.0/28"}, GetTrustedProxies())
+
+	viper.Set(serverTrustedProxies, []string{})
+	testifyassert.Empty(t, GetTrustedProxies())
+}
+
 func TestGetSaveImageCluster(t *testing.T) {
 	viper.Reset()
 	defer viper.Reset()

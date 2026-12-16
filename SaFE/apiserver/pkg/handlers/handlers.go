@@ -7,6 +7,8 @@ package handlers
 
 import (
 	"context"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -38,14 +40,38 @@ import (
 	commons3 "github.com/AMD-AIG-AIMA/SAFE/common/pkg/s3"
 )
 
+// forwardedForHeader is the header a proxy appends the address of its peer to.
+const forwardedForHeader = "X-Forwarded-For"
+
 // newEngine creates the Gin engine of the API server. The client address of a request is its peer,
 // or the address a proxy listed in server.trusted_proxies forwarded.
 func newEngine() (*gin.Engine, error) {
 	engine := gin.New()
-	if err := engine.SetTrustedProxies(commonconfig.GetTrustedProxies()); err != nil {
+	if err := engine.SetTrustedProxies(trustedProxies()); err != nil {
 		return nil, commonerrors.NewInternalError("invalid server.trusted_proxies: " + err.Error())
 	}
+	engine.Use(joinForwardedFor)
 	return engine, nil
+}
+
+// trustedProxies returns server.trusted_proxies with every bare IP address in its canonical form,
+// so an IPv4-mapped IPv6 address names the IPv4 address.
+func trustedProxies() []string {
+	proxies := commonconfig.GetTrustedProxies()
+	for i, proxy := range proxies {
+		if ip := net.ParseIP(proxy); ip != nil {
+			proxies[i] = ip.String()
+		}
+	}
+	return proxies
+}
+
+// joinForwardedFor folds the X-Forwarded-For lines of a request into one, in the order received,
+// so the client address is read from the whole chain.
+func joinForwardedFor(c *gin.Context) {
+	if lines := c.Request.Header.Values(forwardedForHeader); len(lines) > 1 {
+		c.Request.Header.Set(forwardedForHeader, strings.Join(lines, ", "))
+	}
 }
 
 // InitHttpHandlers initializes the HTTP handlers for the API server.

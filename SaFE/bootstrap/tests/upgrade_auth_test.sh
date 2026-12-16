@@ -41,7 +41,11 @@ if [[ "$1" == "-n" ]]; then shift 2; fi
 case "$1" in
   list)
     [[ -z "${FAKE_LIST_FAIL:-}" ]] || exit 1
-    if [[ -n "${FAKE_LIVE_VALUES:-}" ]]; then
+    if [[ -n "${FAKE_LIVE_VALUES:-}" && -n "${FAKE_LIST_TAB:-}" ]]; then
+      # helm's table: the widest name of the column is followed by the tab alone
+      printf 'NAME       \tNAMESPACE  \tREVISION\tSTATUS  \n'
+      printf 'primus-safe\tprimus-safe\t7       \tdeployed\n'
+    elif [[ -n "${FAKE_LIVE_VALUES:-}" ]]; then
       echo "NAME         NAMESPACE    REVISION  STATUS"
       echo "primus-safe  primus-safe  7         deployed"
     fi
@@ -837,15 +841,23 @@ expect "live return prefixes cannot be read: refused" refused
 # release keeps its list, and a fresh install trusts none.
 ATP='apiserver_trusted_proxies='"'"'["10.0.0.0/8","172.16.0.1","fd00::/8"]'"'"
 ATP_RENDERED='trusted_proxies: ["10.0.0.0/8","172.16.0.1","fd00::/8"]'
+ATP_EMPTY_WARNING='Warning: apiserver.trusted_proxies is empty'
 run_upgrade "" ""
 expect "trusted proxies, fresh install: applied" applied
 expect "trusted proxies, fresh install: none" rendered 'trusted_proxies: []'
+expect "trusted proxies, fresh install: says the list is empty" grep -q "$ATP_EMPTY_WARNING" "$OUT/log"
 run_upgrade "" "$ATP"
 expect "trusted proxies from .env: applied" applied
 expect "trusted proxies from .env: rendered" rendered "$ATP_RENDERED"
+expect "trusted proxies from .env: no warning" bash -c '! grep -q "$1" "$2"' _ "$ATP_EMPTY_WARNING" "$OUT/log"
 run_upgrade "" "apiserver_trusted_proxies="
 expect "empty trusted proxies is the empty list: rendered" rendered 'trusted_proxies: []'
-for bad in '10.0.0.0/8' '["gateway"]' '["10.0.0.0/8 "]' '["10.0.0/8"]' '[1]' '{"a":"10.0.0.1"}'; do
+expect "empty trusted proxies in .env: no warning" bash -c '! grep -q "$1" "$2"' _ "$ATP_EMPTY_WARNING" "$OUT/log"
+run_upgrade "" "apiserver_trusted_proxies='[\"::1\",\"2001:db8::1/128\",\"1:2:3:4:5:6:7:8\",\"0.0.0.0/0\"]'"
+expect "trusted proxies, IPv6 and prefix bounds: rendered" rendered 'trusted_proxies: ["::1","2001:db8::1/128","1:2:3:4:5:6:7:8","0.0.0.0/0"]'
+for bad in '10.0.0.0/8' '["gateway"]' '["10.0.0.0/8 "]' '["10.0.0/8"]' '[1]' '{"a":"10.0.0.1"}' \
+  '["10.0.0.0/33"]' '["999.999.999.999"]' '["10.1.2.3",""]' '["fd00::/129"]' '[":"]' '["1:2"]' '["1::2::3"]' \
+  '["::ffff:10.1.2.3"]'; do
   run_upgrade "" "apiserver_trusted_proxies='$bad'"
   expect "trusted proxies $bad: refused" refused
   expect "trusted proxies $bad: says so" grep -q 'apiserver_trusted_proxies in .env is not a JSON array of IP addresses or CIDRs' "$OUT/log"
@@ -857,17 +869,27 @@ LIVE_ATP='{"apiserver":{"replicas":2,"trusted_proxies":["10.0.0.0/8","172.16.0.1
 run_upgrade "$LIVE_ATP" ""
 expect "live trusted proxies, no .env key: applied" applied
 expect "live trusted proxies, no .env key: kept" rendered "$ATP_RENDERED"
+expect "live trusted proxies, no .env key: no warning" bash -c '! grep -q "$1" "$2"' _ "$ATP_EMPTY_WARNING" "$OUT/log"
+FAKE_LIST_TAB=1 run_upgrade "$LIVE_ATP" ""
+expect "live trusted proxies, release row with a tab: kept" rendered "$ATP_RENDERED"
+run_upgrade '{"apiserver":{"replicas":2,"trusted_proxies":"10.0.0.0/8, 172.16.0.1,fd00::/8"}}' ""
+expect "live trusted proxies as a comma separated string: kept as a list" rendered "$ATP_RENDERED"
 run_upgrade '{"apiserver":{"replicas":2,"trusted_proxies":[]}}' ""
 expect "live empty trusted proxies, no .env key: none" rendered 'trusted_proxies: []'
+expect "live empty trusted proxies, no .env key: says the list is empty" grep -q "$ATP_EMPTY_WARNING" "$OUT/log"
 run_upgrade "$LIVE_ATP" "apiserver_trusted_proxies='[\"10.1.2.3\"]'"
 expect "live trusted proxies, .env wins: rendered" rendered 'trusted_proxies: ["10.1.2.3"]'
 run_upgrade "$LIVE_ATP" "apiserver_trusted_proxies='[]'"
 expect "live trusted proxies, .env empties the list: rendered" rendered 'trusted_proxies: []'
 RUN_PATH="$NOJQ" run_upgrade "$LIVE_ATP" ""
 expect "no jq, live trusted proxies, no .env key: refused" refused
-expect "no jq, live trusted proxies, no .env key: names the key" grep -q 'Add apiserver_trusted_proxies to .env' "$OUT/log"
+expect "no jq, live trusted proxies, no .env key: asks for jq" grep -q 'Install jq and run the upgrade again' "$OUT/log"
+RUN_PATH="$NOJQ" run_upgrade '{"apiserver":{"replicas":2,"trusted_proxies":"10.0.0.0/8,172.16.0.1"}}' ""
+expect "no jq, live trusted proxies as a string, no .env key: refused" refused
 RUN_PATH="$NOJQ" run_upgrade '{"apiserver":{"replicas":2,"trusted_proxies":[]}}' ""
 expect "no jq, live release without trusted proxies: applied" applied
+RUN_PATH="$NOJQ" run_upgrade '{"apiserver":{"replicas":2,"trusted_proxies":""}}' ""
+expect "no jq, live empty string of trusted proxies: applied" applied
 FAKE_GET_FAIL=1 run_upgrade "$LIVE_ATP" "$AUTH_ENV
 oidc_login_enable=false
 sso_bridge_allowlist='[]'

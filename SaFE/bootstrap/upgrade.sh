@@ -749,10 +749,12 @@ if [[ -n "${console_return_prefixes+x}" ]]; then
     exit 1
   fi
 fi
-# The proxies in front of the apiserver, such as the ingress gateway; see apiserver.trusted_proxies in the
-# chart's values.yaml.
+# Every proxy between a client and the apiserver: the ingress gateway and, for the console's host, the
+# console's web Pods; see apiserver.trusted_proxies in the chart's values.yaml.
 #   apiserver_trusted_proxies  JSON array of IP addresses or CIDRs, e.g.
-#                              apiserver_trusted_proxies='["10.0.0.0/8"]' -> apiserver.trusted_proxies
+#                              apiserver_trusted_proxies='["10.244.1.10","10.244.2.0/28"]'
+#                              -> apiserver.trusted_proxies
+# An IPv4 address is dotted decimal, an IPv6 address is hexadecimal groups; a CIDR adds /<prefix length>.
 # Left out, the running release keeps its list (resolve_trusted_proxies), and a fresh install trusts
 # none; '[]' trusts none.
 if [[ -n "${apiserver_trusted_proxies+x}" ]]; then
@@ -763,8 +765,19 @@ if [[ -n "${apiserver_trusted_proxies+x}" ]]; then
     echo "Error: jq is required when .env sets apiserver_trusted_proxies" >&2
     exit 1
   fi
-  if ! jq -e 'type == "array" and all(.[]; type == "string" and test("^([0-9]{1,3}(\\.[0-9]{1,3}){3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?)$"))' <<<"$apiserver_trusted_proxies" &> /dev/null; then
-    echo "Error: apiserver_trusted_proxies in .env is not a JSON array of IP addresses or CIDRs such as \"10.0.0.0/8\"" >&2
+  if ! jq -e '
+      def octet: "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
+      def v4: test("^" + octet + "(\\." + octet + "){3}(/(3[0-2]|[12]?[0-9]))?$");
+      def v6addr: split("::") as $h
+        | [$h[] | select(length > 0) | split(":")[]] as $g
+        | ($h | length) <= 2 and all($g[]; test("^[0-9A-Fa-f]{1,4}$"))
+          and (if ($h | length) == 2 then ($g | length) <= 7 else ($g | length) == 8 end);
+      def v6: split("/") as $p
+        | ($p | length) >= 1 and ($p | length) <= 2 and ($p[0] | v6addr)
+          and (($p | length) == 1 or ($p[1] | test("^(12[0-8]|1[01][0-9]|[1-9]?[0-9])$")));
+      type == "array" and all(.[]; type == "string" and (v4 or v6))
+    ' <<<"$apiserver_trusted_proxies" &> /dev/null; then
+    echo "Error: apiserver_trusted_proxies in .env is not a JSON array of IP addresses or CIDRs such as \"10.244.2.0/28\"" >&2
     exit 1
   fi
 fi
@@ -992,8 +1005,8 @@ resolve_console_return_prefixes() {
 
 # resolve_trusted_proxies sets TRUSTED_PROXIES to the apiserver.trusted_proxies (JSON) the upgrade
 # renders, or "" for the chart's empty list. apiserver_trusted_proxies in .env wins. Without it the
-# running release keeps its list. Without jq a release that has a list cannot carry it over, so the
-# upgrade stops and asks for the key in .env.
+# running release keeps its list; a comma separated string of that release is carried over as a list.
+# Without jq a release that has a list cannot carry it over, so the upgrade stops and asks for jq.
 resolve_trusted_proxies() {
   local releases live
   TRUSTED_PROXIES=""
@@ -1005,7 +1018,7 @@ resolve_trusted_proxies() {
     echo "Error: cannot list the helm releases in $NAMESPACE, so apiserver.trusted_proxies of the running release is unknown" >&2
     return 1
   fi
-  if ! grep -q "^$chart_name " <<<"$releases"; then
+  if ! grep -q "^$chart_name[[:space:]]" <<<"$releases"; then
     return 0 # nothing installed yet: no proxy is trusted
   fi
   if command -v jq &> /dev/null; then
@@ -1013,7 +1026,9 @@ resolve_trusted_proxies() {
       echo "Error: cannot read the values of release $chart_name, so its apiserver.trusted_proxies is unknown" >&2
       return 1
     fi
-    if ! TRUSTED_PROXIES=$(jq -c '.apiserver.trusted_proxies // empty | select(type == "array" and length > 0)' <<<"$live"); then
+    if ! TRUSTED_PROXIES=$(jq -c '.apiserver.trusted_proxies // empty
+        | if type == "string" then [split(",")[] | gsub("^\\s+|\\s+$"; "") | select(length > 0)] else . end
+        | select(type == "array" and length > 0)' <<<"$live"); then
       echo "Error: cannot read apiserver.trusted_proxies from the values of release $chart_name" >&2
       return 1
     fi
@@ -1023,10 +1038,9 @@ resolve_trusted_proxies() {
     echo "Error: cannot read the values of release $chart_name, so its apiserver.trusted_proxies is unknown" >&2
     return 1
   fi
-  if awk '/^apiserver:/ {a = 1; next} /^[^ #]/ {a = 0} a && /^  trusted_proxies:/ && !/: *(null|\[\]) *$/ {found = 1} END {exit !found}' <<<"$live"; then
+  if awk '/^apiserver:/ {a = 1; next} /^[^ #]/ {a = 0} a && /^  trusted_proxies:/ && !/: *(null|\[\]|"") *$/ {found = 1} END {exit !found}' <<<"$live"; then
     echo "Error: release $chart_name runs with apiserver.trusted_proxies, which .env does not set, and without jq it" >&2
-    echo "       cannot be carried over. Nothing has been changed. Add apiserver_trusted_proxies to .env" >&2
-    echo "       (the live value is: helm -n $NAMESPACE get values $chart_name -o yaml, under apiserver)." >&2
+    echo "       cannot be carried over. Nothing has been changed. Install jq and run the upgrade again." >&2
     return 1
   fi
 }
@@ -1043,6 +1057,11 @@ resolve_robust_management_cluster || exit 1
 resolve_console_return_prefixes || exit 1
 # ... and must not silently drop the apiserver's trusted proxies.
 resolve_trusted_proxies || exit 1
+if [[ -z "${apiserver_trusted_proxies+x}" && -z "$TRUSTED_PROXIES" ]]; then
+  echo "Warning: apiserver.trusted_proxies is empty, so the client address of a request through the ingress gateway" >&2
+  echo "         or the console is the address of that proxy (API key IP whitelist, audit log). Set" >&2
+  echo "         apiserver_trusted_proxies in .env to the addresses of those proxies, or to '[]' to trust none." >&2
+fi
 
 echo
 
