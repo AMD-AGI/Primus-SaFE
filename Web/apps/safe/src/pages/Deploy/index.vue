@@ -130,7 +130,7 @@
           <el-button v-else circle size="default" :icon="Check" disabled />
 
           <el-tooltip content="Cancel" placement="top">
-            <el-button circle size="default" class="btn-danger-plain" :icon="Close" :disabled="row.status !== 'pending_approval' || row.deploy_name !== userStore.profile?.name" @click="handleCancel(row)" />
+            <el-button circle size="default" class="btn-danger-plain" :icon="Close" :disabled="!canCancel(row)" @click="handleCancel(row)" />
           </el-tooltip>
         </template>
       </el-table-column>
@@ -355,6 +355,12 @@ const handleRollback = async (row: DeploymentRequest) => {
   }
 }
 
+// Requester or system-admin can cancel a pending approval request
+const canCancel = (row: DeploymentRequest) => {
+  if (row.status !== 'pending_approval') return false
+  return row.deploy_name === userStore.profile?.name || userStore.isManager
+}
+
 const handleCancel = async (row: DeploymentRequest) => {
   try {
     await ElMessageBox.confirm(
@@ -370,7 +376,7 @@ const handleCancel = async (row: DeploymentRequest) => {
     loading.value = true
     await approveDeployment(String(row.id), {
       approved: false,
-      reason: 'Cancelled by requester',
+      reason: row.deploy_name === userStore.profile?.name ? 'Cancelled by requester' : 'Cancelled by admin',
     })
     ElMessage.success('Deployment cancelled successfully')
     await fetchData()
