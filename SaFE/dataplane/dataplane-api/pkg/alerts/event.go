@@ -116,10 +116,7 @@ func (ev *Event) fingerprint() string {
 // entity_missing=true on an alert about none of them. It drops NUL characters, which Postgres refuses
 // in text and jsonb, so such a report is stored rather than refused at every resend. It is idempotent.
 func (ev *Event) normalize() {
-	for _, s := range []*string{&ev.AlertName, &ev.Severity, &ev.NodeName, &ev.WorkloadID, &ev.Message} {
-		*s = dropNUL(*s)
-	}
-	ev.Labels, ev.Annotations = dropNULs(ev.Labels), dropNULs(ev.Annotations)
+	ev.dropNUL()
 	if ev.Labels == nil {
 		ev.Labels = map[string]string{}
 	}
@@ -154,6 +151,14 @@ func (ev *Event) normalize() {
 		ev.Labels[labelEntityScope] = scope
 		delete(ev.Labels, labelEntityMissing)
 	}
+}
+
+// dropNUL drops the NUL characters of the event's text, before anything reaches the database with it.
+func (ev *Event) dropNUL() {
+	for _, s := range []*string{&ev.AlertName, &ev.Severity, &ev.NodeName, &ev.WorkloadID, &ev.Message} {
+		*s = dropNUL(*s)
+	}
+	ev.Labels, ev.Annotations = dropNULs(ev.Labels), dropNULs(ev.Annotations)
 }
 
 func dropNUL(s string) string {

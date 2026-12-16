@@ -11,9 +11,10 @@ package v1
 //
 // AlertSubject is what an alert is about: a node, a workload, or the cluster when the alert names neither.
 type AlertSubjectApplyConfiguration struct {
-	// Kind is node, workload or cluster.
+	// Kind is Node, Workload or Cluster.
 	Kind *string `json:"kind,omitempty"`
-	// Name is the node's name, or the name on the cluster of a workload SaFE did not submit.
+	// Name is the node's name, or the workload's: the SaFE Workload's name, which is its ID, or the name
+	// on the cluster of a workload SaFE did not submit.
 	Name *string `json:"name,omitempty"`
 	// Node is the node the alert is on: the node itself, or the node of a GPU, an RDMA device or a
 	// workload's pod.

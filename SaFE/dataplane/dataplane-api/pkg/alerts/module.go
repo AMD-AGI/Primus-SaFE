@@ -17,10 +17,12 @@ package alerts
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/lib/pq"
 	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/cache"
@@ -126,18 +128,48 @@ type Module struct {
 	recordingSince time.Time
 	// started is when Run began, for the grace given the informer to sync.
 	started time.Time
+
+	podCacheMu sync.Mutex
+	podCache   map[string]podCacheEntry
 }
 
 // informerSyncGrace is how long Run waits for the Alert informer before a sweep that cannot write the
 // objects counts as failed: the CRD missing (crds.install=false) or a wrong Role keep it from syncing.
 const informerSyncGrace = 2 * time.Minute
 
-// writeFailed notes a write of a report that failed: the sources' reports since may be missing, so the
-// stale alerts wait StaleAfter again.
+// writeFailed notes that the database could not be reached: the sources' reports since may be missing,
+// so the stale alerts wait StaleAfter again.
 func (m *Module) writeFailed() {
 	m.recordingMu.Lock()
 	defer m.recordingMu.Unlock()
 	m.recordingSince = m.now()
+}
+
+// storeFailed notes err of a store call, when it means the database could not be reached: a request
+// its sender abandoned, or a statement the database refused (a NUL, a value too long), does not hold the
+// stale alerts back.
+func (m *Module) storeFailed(err error) {
+	if unreachable(err) {
+		m.writeFailed()
+	}
+}
+
+// unreachable reports whether err of a store call means the database could not be reached or answer:
+// not a cancelled request, and not an error the database answered with, but for its classes of
+// connection exceptions (08), operator intervention (57) and insufficient resources (53).
+func unreachable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, errRejected) {
+		return false
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		switch pqErr.Code.Class() {
+		case "08", "53", "57":
+			return true
+		}
+		return false
+	}
+	return true
 }
 
 // mayResolveStale reports whether this replica has been able to record reports for StaleAfter.
@@ -226,13 +258,16 @@ func (m *Module) sweep(ctx context.Context) {
 	if m.mayResolveStale() {
 		stale, err := m.store.resolveStale(ctx, m.cfg.StaleAfter)
 		if err != nil {
-			m.writeFailed()
+			m.storeFailed(err)
 			fail("resolve stale alerts: %v", err)
 		} else if len(stale) > 0 {
 			klog.Infof("[alerts] resolved %d alerts not reported for %s", len(stale), m.cfg.StaleAfter)
 		}
 	}
+	// Every failure of the database in a sweep holds the stale alerts back, so on a replica no report
+	// reaches during an outage the last one is within a sweep of the recovery.
 	if err := m.deleteOld(ctx); err != nil {
+		m.storeFailed(err)
 		fail("delete old alert_events rows: %v", err)
 	}
 	switch {

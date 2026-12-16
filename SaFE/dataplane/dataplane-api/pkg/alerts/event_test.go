@@ -218,9 +218,21 @@ func TestTruncateAndBoundMap(t *testing.T) {
 	got := boundMap(big)
 	equal(t, len(got), maxMapEntries, "entries")
 	equal(t, len(got["d"]), maxTextBytes, "a 2 MiB value")
-	if _, ok := got[strings.Repeat("k", maxTextBytes)]; !ok {
+	if _, ok := got[strings.Repeat("k", maxKeyBytes)]; !ok {
 		t.Error("a long key is not truncated")
 	}
+
+	// 64 entries of 4096-byte keys and values are cut to maxMapBytes in all.
+	wide := map[string]string{}
+	for i := range maxMapEntries {
+		wide[fmt.Sprintf("%03d%s", i, strings.Repeat("<", maxTextBytes))] = strings.Repeat("<", maxTextBytes)
+	}
+	total := 0
+	for k, v := range boundMap(wide) {
+		total += len(k) + len(v)
+		equal(t, len(k) <= maxKeyBytes, true, "key length")
+	}
+	equal(t, total <= maxMapBytes, true, fmt.Sprintf("total %d", total))
 }
 
 func TestSeverityRankIgnoresCase(t *testing.T) {

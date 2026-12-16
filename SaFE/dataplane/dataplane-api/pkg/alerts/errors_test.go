@@ -47,7 +47,7 @@ func TestStoreReturnsTheDatabasesErrors(t *testing.T) {
 	mock.ExpectQuery(`FROM workload w WHERE w.uid = ANY`).WillReturnError(errDown)
 	mock.ExpectQuery(`r.instance_id = \$1`).WillReturnError(errDown)
 
-	if _, err := s.resolve(ctx, "fp", SourceMetric, time.Time{}); !errors.Is(err, errDown) {
+	if _, err := s.resolve(ctx, "fp", SourceMetric, time.Time{}, time.Minute); !errors.Is(err, errDown) {
 		t.Errorf("resolve: %v", err)
 	}
 	if _, err := s.resolveStale(ctx, time.Minute); !errors.Is(err, errDown) {
@@ -245,6 +245,31 @@ func TestApplyRefusesTheObjectOfAnotherAlert(t *testing.T) {
 	if err := m.applyIfChanged(context.Background(), existing, obj); !errors.Is(err, errNameTaken) {
 		t.Errorf("apply: %v", err)
 	}
+}
+
+// A sweep whose other statements fail on the database holds the stale alerts back as well, so a replica
+// no report reaches during an outage does not resolve every firing alert as the database returns.
+func TestASweepsDatabaseFailuresHoldTheStaleAlertsBack(t *testing.T) {
+	db, mock := mockDB(t)
+	mock.MatchExpectationsInOrder(false)
+	mock.ExpectExec(`DELETE FROM alert_events`).WillReturnError(errDown)
+	mock.ExpectQuery(`SELECT DISTINCT ON`).WillReturnError(errDown)
+	m, _ := newTestModule(t, testConfig(), db)
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	m.recordingSince = now.Add(-time.Minute)
+	m.started = now
+	m.sweep(context.Background())
+	equal(t, m.mayResolveStale(), false, "after a sweep whose delete failed")
+	if err := m.factory.Amd().V1().Alerts().Informer().GetIndexer().Add(&amdv1.Alert{}); err != nil {
+		t.Fatal(err)
+	}
+	m.synced = func() bool { return true }
+	m.recordingSince = now.Add(-time.Minute)
+	if err := m.reconcile(context.Background()); !errors.Is(err, errDown) {
+		t.Fatalf("reconcile: %v", err)
+	}
+	equal(t, m.mayResolveStale(), false, "after a reconcile whose read failed")
 }
 
 // While the informer has not synced the objects wait; past informerSyncGrace the sweep counts as failed.

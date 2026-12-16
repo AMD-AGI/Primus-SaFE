@@ -33,10 +33,13 @@ const (
 	// OverflowAlert is the alert raised while there are more alerts than MaxObjects.
 	OverflowAlert = "DataplaneAlertObjectsOverflow"
 
-	// maxTextBytes bounds the message and each label and annotation of an object, and maxMapEntries
-	// the labels and the annotations; the whole of them is in alert_events.
+	// maxTextBytes bounds the message and each label and annotation value of an object, maxKeyBytes
+	// each key (a label name's longest), and maxMapEntries and maxMapBytes the labels and the
+	// annotations; the whole of them is in alert_events.
 	maxTextBytes  = 4096
+	maxKeyBytes   = 253
 	maxMapEntries = 64
+	maxMapBytes   = 32 << 10
 	// maxWriteRetries is how often a failed write is retried before the next sweep is left to it.
 	maxWriteRetries = 5
 )
@@ -81,6 +84,7 @@ func (m *Module) processNext(ctx context.Context) bool {
 func (m *Module) sync(ctx context.Context, fp string) error {
 	rec, err := m.store.record(ctx, fp)
 	if err != nil {
+		m.storeFailed(err)
 		return err
 	}
 	name := amdv1.AlertName(fp)
@@ -129,9 +133,11 @@ func (m *Module) reconcile(ctx context.Context) error {
 	}
 	records, err := m.store.current(ctx, m.cfg.ResolvedTTL)
 	if err != nil {
+		m.storeFailed(err)
 		return err
 	}
 	if records, err = m.raiseOverflow(ctx, records); err != nil {
+		m.storeFailed(err)
 		return err
 	}
 	sortRecords(records)
@@ -144,6 +150,7 @@ func (m *Module) reconcile(ctx context.Context) error {
 	}
 	workloads, err := m.store.workloads(ctx, workloadUIDs(records))
 	if err != nil {
+		m.storeFailed(err)
 		return err
 	}
 	byName := make(map[string]*amdv1.Alert, len(existing))
@@ -164,6 +171,7 @@ func (m *Module) reconcile(ctx context.Context) error {
 		// the object is written from the row as it is now, as the workers write it.
 		fresh, err := m.store.record(ctx, rec.Fingerprint)
 		if err != nil {
+			m.storeFailed(err)
 			failed++
 			klog.Warningf("[alerts] read %s: %v", rec.Fingerprint, err)
 			continue
@@ -222,11 +230,21 @@ func (m *Module) raiseOverflow(ctx context.Context, records []*record) ([]*recor
 		if !firing {
 			klog.Warningf("[alerts] more than %d alerts: the rest are only in alert_events", m.cfg.MaxObjects)
 		}
-		if _, err := m.store.fire(ctx, ev); err != nil {
+		// A row of another source with the overflow alert's fingerprint, written before the intake
+		// refused that name, keeps it from firing; the objects are still written.
+		_, err := m.store.fire(ctx, ev)
+		if errors.Is(err, errRejected) {
+			klog.Warningf("[alerts] the overflow alert's fingerprint fires from another source: %v", err)
+			if self != nil {
+				others = append(others, self)
+			}
+			return others, nil
+		}
+		if err != nil {
 			return nil, err
 		}
 	case firing:
-		if _, err := m.store.resolve(ctx, ev.Fingerprint, SourceSelf, time.Time{}); err != nil {
+		if _, err := m.store.resolve(ctx, ev.Fingerprint, SourceSelf, time.Time{}, 0); err != nil {
 			return nil, err
 		}
 	default:
@@ -359,20 +377,24 @@ func subject(r *record, workloads map[string]workloadRef) amdv1.AlertSubject {
 	}
 }
 
-func truncate(s string) string {
-	if len(s) <= maxTextBytes {
+func truncate(s string) string { return truncateTo(s, maxTextBytes) }
+
+// truncateTo cuts s to at most n bytes, on a rune boundary.
+func truncateTo(s string, n int) string {
+	if len(s) <= n {
 		return s
 	}
-	s = s[:maxTextBytes]
+	s = s[:n]
 	for len(s) > 0 && !utf8.ValidString(s) {
 		s = s[:len(s)-1]
 	}
 	return s
 }
 
-// boundMap is a map of labels or annotations as an object holds it: at most maxMapEntries entries,
-// the first by key, each key and value truncated to maxTextBytes, so a large report cannot make its
-// object too big to write; the whole map is in alert_events.
+// boundMap is a map of labels or annotations as an object holds it: the first entries by key, at most
+// maxMapEntries of them and maxMapBytes in all, each key truncated to maxKeyBytes and each value to
+// maxTextBytes, so a large report cannot make its object too big to write, even with every byte
+// escaped six-fold in JSON; the whole map is in alert_events.
 func boundMap(m map[string]string) map[string]string {
 	if len(m) == 0 {
 		return nil
@@ -382,12 +404,15 @@ func boundMap(m map[string]string) map[string]string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	if len(keys) > maxMapEntries {
-		keys = keys[:maxMapEntries]
-	}
-	out := make(map[string]string, len(keys))
+	out := make(map[string]string, min(len(keys), maxMapEntries))
+	total := 0
 	for _, k := range keys {
-		out[truncate(k)] = truncate(m[k])
+		key, value := truncateTo(k, maxKeyBytes), truncate(m[k])
+		if len(out) == maxMapEntries || total+len(key)+len(value) > maxMapBytes {
+			break
+		}
+		out[key] = value
+		total += len(key) + len(value)
 	}
 	return out
 }

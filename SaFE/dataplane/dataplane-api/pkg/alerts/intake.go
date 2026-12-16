@@ -6,6 +6,7 @@
 package alerts
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -68,14 +69,61 @@ func (r *intakeResult) count(source string, m *metrics, err error) {
 	m.received.WithLabelValues(source, result).Inc()
 }
 
+// writeResult answers a request. A 503 closes the connection, so the sender's next request may reach
+// another replica, which can record it when this one cannot reach the database.
 func writeResult(w http.ResponseWriter, r *intakeResult) {
 	status := http.StatusOK
 	if r.Failed > 0 {
 		status = http.StatusServiceUnavailable
+		w.Header().Set("Connection", "close")
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(r)
+}
+
+// maxAlertsPerRequest bounds the alerts of one request: the body limit bounds bytes, and a body of
+// empty objects is more than a million alerts. vmalert sends the alerts of one group at a time.
+const maxAlertsPerRequest = 10000
+
+var errTooManyAlerts = fmt.Errorf("more than %d alerts in one request", maxAlertsPerRequest)
+
+// decodeArray decodes a JSON array, or null, of at most maxAlertsPerRequest values, one at a time, so a
+// longer one is refused before it is held.
+func decodeArray[T any](raw []byte) ([]T, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return nil, fmt.Errorf("not an array")
+	}
+	var out []T
+	for dec.More() {
+		if len(out) == maxAlertsPerRequest {
+			return nil, errTooManyAlerts
+		}
+		var v T
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	_, err = dec.Token()
+	return out, err
+}
+
+// parseError answers a body that could not be decoded: 413 past maxAlertsPerRequest, else 400.
+func parseError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	if errors.Is(err, errTooManyAlerts) {
+		status = http.StatusRequestEntityTooLarge
+	}
+	http.Error(w, fmt.Sprintf("parse error: %v", err), status)
 }
 
 // readBody reads a JSON body of at most MaxBodyBytes; false when it answered the request.
@@ -113,17 +161,18 @@ func (m *Module) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	var alerts []alertmanagerAlert
 	var err error
-	if trimmed := strings.TrimSpace(string(body)); strings.HasPrefix(trimmed, "[") {
-		err = json.Unmarshal(body, &alerts)
+	if trimmed := bytes.TrimSpace(body); bytes.HasPrefix(trimmed, []byte("[")) {
+		alerts, err = decodeArray[alertmanagerAlert](trimmed)
 	} else {
 		var payload struct {
-			Alerts []alertmanagerAlert `json:"alerts"`
+			Alerts json.RawMessage `json:"alerts"`
 		}
-		err = json.Unmarshal(body, &payload)
-		alerts = payload.Alerts
+		if err = json.Unmarshal(body, &payload); err == nil && len(payload.Alerts) > 0 {
+			alerts, err = decodeArray[alertmanagerAlert](payload.Alerts)
+		}
 	}
 	if err != nil {
-		http.Error(w, fmt.Sprintf("parse error: %v", err), http.StatusBadRequest)
+		parseError(w, err)
 		return
 	}
 	res := &intakeResult{}
@@ -131,11 +180,17 @@ func (m *Module) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	errs := make([]error, len(alerts))
 	firing := map[string]bool{}
 	for i, a := range alerts {
-		events[i] = m.metricEvent(a)
-		if errs[i] = m.prepare(r.Context(), events[i]); errs[i] == nil && events[i].firing() {
-			firing[events[i].Fingerprint] = true
+		ev := m.metricEvent(a)
+		alerts[i] = alertmanagerAlert{}
+		if errs[i] = m.prepare(r.Context(), ev); errs[i] != nil {
+			continue
+		}
+		events[i] = ev
+		if ev.firing() {
+			firing[ev.Fingerprint] = true
 		}
 	}
+	alerts = nil
 	for i, ev := range events {
 		err := errs[i]
 		// vmalert keeps a resolved alert and sends it with the firing one that replaced it, such as the
@@ -143,6 +198,7 @@ func (m *Module) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		if err == nil && !(firing[ev.Fingerprint] && !ev.firing()) {
 			_, err = m.record(r.Context(), ev)
 		}
+		events[i] = nil
 		res.count(SourceMetric, m.metrics, err)
 	}
 	writeResult(w, res)
@@ -197,19 +253,20 @@ func (m *Module) handleLog(w http.ResponseWriter, r *http.Request) {
 	}
 	var inputs []LogAlert
 	var err error
-	if trimmed := strings.TrimSpace(string(body)); strings.HasPrefix(trimmed, "[") {
-		err = json.Unmarshal(body, &inputs)
+	if trimmed := bytes.TrimSpace(body); bytes.HasPrefix(trimmed, []byte("[")) {
+		inputs, err = decodeArray[LogAlert](trimmed)
 	} else {
 		var one LogAlert
 		err = json.Unmarshal(body, &one)
 		inputs = []LogAlert{one}
 	}
 	if err != nil {
-		http.Error(w, fmt.Sprintf("parse error: %v", err), http.StatusBadRequest)
+		parseError(w, err)
 		return
 	}
 	res := &intakeResult{}
-	for _, in := range inputs {
+	for i, in := range inputs {
+		inputs[i] = LogAlert{}
 		_, err := m.ingest(r.Context(), m.logEvent(in))
 		res.count(SourceLog, m.metrics, err)
 	}
@@ -251,56 +308,87 @@ func (m *Module) ingest(ctx context.Context, ev *Event) (bool, error) {
 	return m.record(ctx, ev)
 }
 
+// startsAtSkew is how far ahead of now a sender's startsAt may be, its clock and this one differing.
+const startsAtSkew = time.Minute
+
+// minStartsAt is the earliest startsAt taken as given; an earlier one is no time the alert started.
+var minStartsAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
 // prepare gives a report its workload, its entity labels and its fingerprint, and refuses one that is
-// not an alert: a status other than firing or resolved, or values the columns do not hold. A failed
-// lookup of a pod's workload fails it, as the workload is part of the fingerprint.
+// not an alert: a status other than firing or resolved, values the columns do not hold, or the name or
+// source of the alerts another source raises (the agent's checks, dataplane-api's own), which a source
+// without a credential could otherwise hold the fingerprint of first. A failed lookup of a pod's
+// workload fails it, as the workload is part of the fingerprint. A startsAt in the future, or before
+// minStartsAt, is taken as now: the object could not hold year 10000, and retention would never reach
+// a row of 2099.
 func (m *Module) prepare(ctx context.Context, ev *Event) error {
 	ev.Status = strings.ToLower(strings.TrimSpace(ev.Status))
 	if ev.Status != amdv1.AlertStateFiring && ev.Status != amdv1.AlertStateResolved {
 		return errRejected
 	}
+	ev.dropNUL()
+	if ev.reserved() {
+		return errRejected
+	}
 	if err := m.backfillWorkload(ctx, ev); err != nil {
-		m.writeFailed()
+		m.storeFailed(err)
 		return err
 	}
 	ev.normalize()
 	if !ev.valid() {
 		return errRejected
 	}
+	if now := m.now(); ev.FiredAt.Before(minStartsAt) || ev.FiredAt.After(now.Add(startsAtSkew)) {
+		ev.FiredAt = now
+	}
 	ev.Fingerprint = ev.fingerprint()
 	return nil
+}
+
+// reserved reports whether a report of a source without a credential carries the name or the source of
+// another source's alerts.
+func (ev *Event) reserved() bool {
+	if ev.Source == SourceAgent || ev.Source == SourceSelf {
+		return false
+	}
+	name := strings.TrimSpace(ev.AlertName)
+	if name == OverflowAlert || name == AgentScriptErrorAlert || strings.HasPrefix(name, AgentCheckAlertPrefix) {
+		return true
+	}
+	switch ev.Labels["source"] {
+	case SourceAgent, SourceSelf:
+		return true
+	}
+	return false
 }
 
 // record stores a prepared report.
 func (m *Module) record(ctx context.Context, ev *Event) (bool, error) {
 	if !ev.firing() {
-		changed, err := m.store.resolve(ctx, ev.Fingerprint, ev.Source, ev.EndsAt)
+		changed, err := m.store.resolve(ctx, ev.Fingerprint, ev.Source, ev.EndsAt, m.cfg.StaleAfter)
 		if err != nil {
-			klog.Warningf("[alerts] resolve %s: %v", ev.AlertName, err)
-			m.writeFailed()
+			klog.Warningf("[alerts] resolve %q: %v", ev.AlertName, err)
+			m.storeFailed(err)
 			return false, err
 		}
 		if changed {
-			klog.V(2).Infof("[alerts] %s resolved (%s)", ev.AlertName, ev.Fingerprint)
+			klog.V(2).Infof("[alerts] %q resolved (%s)", ev.AlertName, ev.Fingerprint)
 			m.queue.Add(ev.Fingerprint)
 		}
 		return changed, nil
 	}
-	if ev.FiredAt.IsZero() {
-		ev.FiredAt = m.now()
-	}
 	f, err := m.store.fire(ctx, ev)
 	if errors.Is(err, errRejected) {
-		klog.V(2).Infof("[alerts] %s: %v", ev.AlertName, err)
+		klog.V(2).Infof("[alerts] %q: %v", ev.AlertName, err)
 		return false, err
 	}
 	if err != nil {
-		klog.Warningf("[alerts] record %s: %v", ev.AlertName, err)
-		m.writeFailed()
+		klog.Warningf("[alerts] record %q: %v", ev.AlertName, err)
+		m.storeFailed(err)
 		return false, err
 	}
 	if f.isNew {
-		klog.V(2).Infof("[alerts] %s firing (%s)", ev.AlertName, ev.Fingerprint)
+		klog.V(2).Infof("[alerts] %q firing (%s)", ev.AlertName, ev.Fingerprint)
 	}
 	if f.isNew || !f.prevSeen.Truncate(m.cfg.SeenInterval).Equal(f.seen.Truncate(m.cfg.SeenInterval)) {
 		m.queue.Add(ev.Fingerprint)
@@ -320,14 +408,50 @@ func (m *Module) backfillWorkload(ctx context.Context, ev *Event) error {
 	if podUID == "" && (pod == "" || ns == "") {
 		return nil
 	}
-	uid, err := m.store.podWorkload(ctx, podUID, ns, pod)
-	if err != nil {
-		return fmt.Errorf("find the workload of pod %s/%s: %w", ns, pod, err)
+	key := podUID + "\x00" + ns + "\x00" + pod
+	uid, ok := m.cachedPodWorkload(key)
+	if !ok {
+		var err error
+		if uid, err = m.store.podWorkload(ctx, podUID, ns, pod); err != nil {
+			return fmt.Errorf("find the workload of pod %q/%q: %w", ns, pod, err)
+		}
+		m.cachePodWorkload(key, uid)
 	}
 	if uid != "" {
 		ev.WorkloadID = uid
 	}
 	return nil
+}
+
+// The answers of podWorkload are kept podCacheTTL, at most podCacheSize of them: an alert about a pod
+// is reported at every evaluation, and the lookup by namespace and name reads the namespace's pods.
+const (
+	podCacheTTL  = time.Minute
+	podCacheSize = 10000
+)
+
+type podCacheEntry struct {
+	uid string
+	at  time.Time
+}
+
+func (m *Module) cachedPodWorkload(key string) (string, bool) {
+	m.podCacheMu.Lock()
+	defer m.podCacheMu.Unlock()
+	e, ok := m.podCache[key]
+	if !ok || m.now().Sub(e.at) >= podCacheTTL {
+		return "", false
+	}
+	return e.uid, true
+}
+
+func (m *Module) cachePodWorkload(key, uid string) {
+	m.podCacheMu.Lock()
+	defer m.podCacheMu.Unlock()
+	if m.podCache == nil || len(m.podCache) >= podCacheSize {
+		m.podCache = map[string]podCacheEntry{}
+	}
+	m.podCache[key] = podCacheEntry{uid: uid, at: m.now()}
 }
 
 // Agent checks: the exit codes of a node agent's check scripts.

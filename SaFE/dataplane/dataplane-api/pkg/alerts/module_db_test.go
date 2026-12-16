@@ -144,7 +144,7 @@ func TestWebhookFiresRefreshesAndResolves(t *testing.T) {
 	}
 
 	// Alertmanager's v2 body has no status: an alert whose end has passed is resolved, here since its
-	// last firing report (the database's clock may run ahead of this one by up to endsAtSkew).
+	// last firing report (the database's clock may run ahead of this one by up to StaleAfter).
 	resolved := strings.Replace(gpuHang, `"status": "firing", `, ``, 1)
 	resolved = strings.Replace(resolved, `"startsAt"`, `"endsAt": "`+time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)+`", "startsAt"`, 1)
 	rec := post(t, h, "/api/v2/alerts", `[`+resolved+`]`)
@@ -409,13 +409,13 @@ func TestConcurrentReportsInsertOneRow(t *testing.T) {
 
 // vmalert sends an alert it keeps resolved with the firing one that replaced it, such as the same
 // condition on a rescheduled exporter's new instance: one fingerprint here, which stays one firing
-// row. A resolved report whose end is more than endsAtSkew before a newer firing report does not
+// row. A resolved report whose end is more than StaleAfter before a newer firing report does not
 // resolve it either; one whose end is after the last report does.
 func TestAResolvedSiblingDoesNotResolveTheFiringAlert(t *testing.T) {
 	m, _, db := startedModule(t, testConfig())
 	h := m.Handler()
 	old := `{"status": "resolved", "labels": {"alertname": "ExporterDown", "node": "n1", "instance": "192.0.2.1:9100"},
-		"endsAt": "` + time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano) + `"}`
+		"endsAt": "` + time.Now().Add(-5*time.Minute).UTC().Format(time.RFC3339Nano) + `"}`
 	current := `{"status": "firing", "labels": {"alertname": "ExporterDown", "node": "n1", "instance": "192.0.2.2:9100"}}`
 	for range 3 {
 		rec := post(t, h, "/api/v1/alerts/webhook", `{"alerts": [`+old+`, `+current+`]}`)
@@ -482,6 +482,52 @@ func TestRetentionKeepsAnAlertThatEndedRecently(t *testing.T) {
 		VALUES ('LongRunning', 'resolved', 'fp-long', NOW() - INTERVAL '200 days', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour')`)
 	m.sweep(context.Background())
 	equal(t, len(rows(t, db, "LongRunning")), 1, "rows of an alert that ended an hour ago")
+}
+
+// Two alerts of one fingerprint firing at once at two severities keep the more severe one's values; a
+// less severe report only refreshes the row.
+func TestTheMoreSevereReportKeepsTheRow(t *testing.T) {
+	m, _, db := startedModule(t, testConfig())
+	report := func(severity, job string) {
+		t.Helper()
+		rec := post(t, m.Handler(), "/api/v1/alerts/webhook", fmt.Sprintf(`{"alerts": [{"status": "firing",
+			"labels": {"alertname": "TargetDown", "node": "n1", "severity": %q, "job": %q}, "annotations": {"summary": %q}}]}`,
+			severity, job, job+" is down"))
+		equal(t, rec.Code, http.StatusOK, "report")
+	}
+	report("critical", "kubelet")
+	report("warning", "node-exporter")
+	var severity, message string
+	if err := db.QueryRow(`SELECT severity, message FROM alert_events WHERE alert_name = 'TargetDown'`).Scan(&severity, &message); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, []string{severity, message}, []string{"critical", "kubelet is down"}, "after a less severe report")
+	report("critical", "kubelet")
+	report("Critical", "kubelet-2")
+	if err := db.QueryRow(`SELECT severity, message FROM alert_events WHERE alert_name = 'TargetDown'`).Scan(&severity, &message); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, []string{severity, message}, []string{"Critical", "kubelet-2 is down"}, "after a report as severe")
+	equal(t, rows(t, db, "TargetDown"), []row{{"firing", false}}, "rows")
+}
+
+// A row of another source with the overflow alert's fingerprint, written before the intake refused the
+// name, does not stop the reconcile: the objects are written, without the overflow alert.
+func TestReconcileGoesOnWhenAnotherSourceHoldsTheOverflowAlert(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxObjects = 2
+	m, amd, db := startedModule(t, cfg)
+	ev := m.overflowEvent()
+	exec(t, db, `INSERT INTO alert_events (alert_name, status, source, fingerprint, fired_at, last_seen)
+		VALUES ($1, 'firing', 'metric', $2, NOW(), NOW())`, OverflowAlert, ev.Fingerprint)
+	for _, name := range []string{"A", "B", "C"} {
+		fire(t, m, name, "warning", "n1")
+	}
+	if err := m.reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := objects(t, amd)
+	equal(t, len(got) >= 2, true, "objects written")
 }
 
 // current returns each alert once, its newest row with the count of all its firings.

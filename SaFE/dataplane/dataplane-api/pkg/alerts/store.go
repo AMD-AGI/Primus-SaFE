@@ -92,6 +92,9 @@ type fired struct {
 	prevSeen, seen time.Time
 }
 
+// severityRankSQL is severityRank of the stored row's severity.
+const severityRankSQL = `CASE lower(e.severity) WHEN 'critical' THEN 2 WHEN 'warning' THEN 1 ELSE 0 END`
+
 // errOtherSource refuses a report of an alert that fires from another source: a fingerprint is taken
 // over labels its sender chooses, so without it one source could change or resolve another's alert,
 // an agent check's among them.
@@ -120,12 +123,21 @@ func (s *store) fire(ctx context.Context, ev *Event) (fired, error) {
 		return out, err
 	}
 	labels, annotations := encodeMap(ev.Labels, []byte("{}")), encodeMap(ev.Annotations, nil)
+	// Two alerts of one fingerprint firing at once (one condition from two jobs, at two severities)
+	// would take turns in the row and the object: the more severe report's values are kept, a less
+	// severe one only refreshes last_seen.
+	keep := severityRankSQL + ` > $8`
 	err = tx.QueryRowContext(ctx, `UPDATE alert_events e
-		SET severity = $2, message = $3, labels = $4, annotations = $5, node_name = $6, workload_id = $7, last_seen = NOW()
+		SET severity = CASE WHEN `+keep+` THEN e.severity ELSE $2 END,
+		    message = CASE WHEN `+keep+` THEN e.message ELSE $3 END,
+		    labels = CASE WHEN `+keep+` THEN e.labels ELSE $4 END,
+		    annotations = CASE WHEN `+keep+` THEN e.annotations ELSE $5 END,
+		    node_name = $6, workload_id = $7, last_seen = NOW()
 		FROM (SELECT MAX(last_seen) AS prev FROM alert_events WHERE fingerprint = $1 AND status = 'firing') p
 		WHERE e.fingerprint = $1 AND e.status = 'firing'
 		RETURNING p.prev, e.last_seen`,
 		ev.Fingerprint, ev.Severity, ev.Message, labels, annotations, nullIfEmpty(ev.NodeName), nullIfEmpty(ev.WorkloadID),
+		severityRank(ev.Severity),
 	).Scan(&out.prevSeen, &out.seen)
 	if errors.Is(err, sql.ErrNoRows) {
 		out.isNew = true
@@ -144,18 +156,16 @@ func (s *store) fire(ctx context.Context, ev *Event) (fired, error) {
 	return out, tx.Commit()
 }
 
-// endsAtSkew is how much later than the end a resolved report gives the alert may have been last
-// reported firing for the report to resolve it: endsAt is the sender's clock, last_seen the database's.
-const endsAtSkew = 30 * time.Second
-
 // resolve marks the alert with the fingerprint resolved, when it fires from source, and reports
 // whether it was firing. With endsAt, when the sender says the alert ended, it stays firing if it was
-// reported firing more than endsAtSkew after that: a sibling of the fingerprint that fires on, or a
-// resolved report overtaken by a newer firing one.
-func (s *store) resolve(ctx context.Context, fingerprint, source string, endsAt time.Time) (bool, error) {
+// reported firing more than skew after that: a sibling of the fingerprint that fires on, or a resolved
+// report overtaken by a newer firing one. The caller gives StaleAfter as skew: vmalert's endsAt is the
+// evaluation's time, its evaluation delay (30 s) and the group's phase in its interval before the
+// report, and the sender's clock against the database's.
+func (s *store) resolve(ctx context.Context, fingerprint, source string, endsAt time.Time, skew time.Duration) (bool, error) {
 	var ends any
 	if !endsAt.IsZero() {
-		ends = endsAt.Add(endsAtSkew)
+		ends = endsAt.Add(skew)
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE alert_events SET status = 'resolved', resolved_at = NOW()
 		WHERE fingerprint = $1 AND status = 'firing' AND COALESCE(source, '') = $2

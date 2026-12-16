@@ -6,9 +6,11 @@
 package alerts
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/lib/pq"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -137,9 +140,116 @@ func TestIntakeAnswers503WhenTheStoreFails(t *testing.T) {
 		`{"alerts": [{"status": "firing", "labels": {"alertname": "A", "node": "n1"}}, {"status": "resolved", "labels": {"alertname": "B"}}]}`)
 	equal(t, rec.Code, http.StatusServiceUnavailable, "status")
 	equal(t, strings.TrimSpace(rec.Body.String()), `{"accepted":0,"failed":2}`, "body")
+	equal(t, rec.Header().Get("Connection"), "close", "the 503 closes the connection")
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Error(err)
 	}
+}
+
+// More than maxAlertsPerRequest alerts in one body are refused with 413 before they are held, on both
+// routes that take a list.
+func TestIntakeRefusesTooManyAlerts(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	many := "[" + strings.TrimSuffix(strings.Repeat("{},", maxAlertsPerRequest+1), ",") + "]"
+	for _, tc := range []struct{ path, body string }{
+		{"/api/v2/alerts", many},
+		{"/api/v1/alerts/webhook", `{"alerts": ` + many + `}`},
+		{"/api/v1/alerts/log", many},
+	} {
+		if rec := post(t, m.Handler(), tc.path, tc.body); rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s: status %d", tc.path, rec.Code)
+		}
+	}
+	atLimit := "[" + strings.TrimSuffix(strings.Repeat(`{"labels": {"severity": "x"}},`, 3), ",") + "]"
+	rec := post(t, m.Handler(), "/api/v2/alerts", atLimit)
+	equal(t, strings.TrimSpace(rec.Body.String()), `{"accepted":0,"rejected":3}`, "a short list")
+	for _, body := range []string{`null`, `{"alerts": null}`, `{}`} {
+		if rec := post(t, m.Handler(), "/api/v1/alerts/webhook", body); rec.Code != http.StatusOK {
+			t.Errorf("%s: status %d", body, rec.Code)
+		}
+	}
+	if _, err := decodeArray[LogAlert]([]byte(`{"a": 1}`)); err == nil {
+		t.Error("an object decoded as an array")
+	}
+	if _, err := decodeArray[LogAlert]([]byte(`[{}`)); err == nil {
+		t.Error("an unterminated array decoded")
+	}
+}
+
+// The routes without a credential refuse the names and the source of the agent's alerts and
+// dataplane-api's own, which they could otherwise hold the fingerprint of first.
+func TestIntakeRefusesAnotherSourcesAlerts(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	rec := post(t, m.Handler(), "/api/v1/alerts/webhook", `{"alerts": [
+		{"status": "firing", "labels": {"alertname": "agent-check-G1", "node": "n1"}},
+		{"status": "firing", "labels": {"alertname": "agent-script-error", "node": "n1"}},
+		{"status": "firing", "labels": {"alertname": "DataplaneAlertObjectsOverflow", "source": "dataplane-api"}},
+		{"status": "resolved", "labels": {"alertname": "Other", "source": "agent", "node": "n1"}}]}`)
+	equal(t, strings.TrimSpace(rec.Body.String()), `{"accepted":0,"rejected":4}`, "webhook")
+	rec = post(t, m.Handler(), "/api/v1/alerts/log", `[{"rule_name": "agent-check-G1", "node_name": "n1"}, {"rule_name": "DataplaneAlertObjectsOverflow"}]`)
+	equal(t, strings.TrimSpace(rec.Body.String()), `{"accepted":0,"rejected":2}`, "log")
+}
+
+// A startsAt in the future, or before 2000, is taken as now; one in the past is kept.
+func TestPrepareTakesAnImpossibleStartAsNow(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	for in, want := range map[time.Time]time.Time{
+		time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC): now,
+		now.Add(time.Hour):                           now,
+		now.Add(30 * time.Second):                    now.Add(30 * time.Second),
+		time.Unix(0, 0):                              now,
+		{}:                                           now,
+		now.Add(-time.Hour):                          now.Add(-time.Hour),
+	} {
+		ev := &Event{AlertName: "A", Status: "firing", Source: SourceMetric, NodeName: "n1", FiredAt: in}
+		if err := m.prepare(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, ev.FiredAt, want, in.String())
+	}
+}
+
+// The NULs of a pod's labels are dropped before the lookup, whose answer is kept a minute; a request
+// its sender abandoned, or a statement the database refused, does not hold the stale alerts back.
+func TestPodLookupAndWhatCountsAsAFailedWrite(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery(`workload_instance_reference`).WithArgs("ns", "train").
+		WillReturnRows(sqlmock.NewRows([]string{"uid"}).AddRow("w-1"))
+	m, _ := newTestModule(t, testConfig(), db)
+	for range 2 {
+		ev := &Event{AlertName: "A", Status: "firing", Source: SourceMetric, Labels: map[string]string{"pod": "tr\x00ain", "namespace": "ns"}}
+		if err := m.prepare(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, ev.WorkloadID, "w-1", "workload")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+
+	for err, want := range map[error]bool{
+		nil:                      false,
+		context.Canceled:         false,
+		errOtherSource:           false,
+		&pq.Error{Code: "22021"}: false,
+		&pq.Error{Code: "08006"}: true,
+		&pq.Error{Code: "57P01"}: true,
+		context.DeadlineExceeded: true,
+		errors.New("dial tcp: connection refused"): true,
+	} {
+		equal(t, unreachable(err), want, fmt.Sprint(err))
+	}
+	m.recordingSince = time.Time{}
+	m.storeFailed(context.Canceled)
+	equal(t, m.mayResolveStale(), true, "after a cancelled request")
+	m.storeFailed(errors.New("connection refused"))
+	equal(t, m.mayResolveStale(), false, "after an unreachable database")
 }
 
 // A status other than firing or resolved, in any case, is refused rather than taken for resolved.
