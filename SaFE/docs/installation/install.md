@@ -24,7 +24,7 @@ The [install.sh](../../bootstrap/install.sh) script provides a one-click install
     - Automatically adjusts resource allocation for management plane components based on cluster scale
     - Options: `small` (default), `medium`, `large`
     - Affects replica count, CPU, and memory resources for management components:
-        - small: 1 replica, 2000m CPU, 4Gi memory
+        - small: 1 replica, 2000m CPU, 4Gi memory (apiserver 8Gi)
         - medium: 2 replicas, 8000m CPU, 8Gi memory
         - large: 2 replicas, 32000m CPU, 16Gi memory
 

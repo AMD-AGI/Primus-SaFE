@@ -969,6 +969,8 @@ echo
 replicas=1
 cpu=2000m
 memory=4Gi
+# Memory of the apiserver, set apart from the other components.
+apiserver_memory=8Gi
 if [[ "$cluster_scale" == "medium" ]]; then
   replicas=2
   cpu=4000m
@@ -977,6 +979,7 @@ elif [[ "$cluster_scale" == "large" ]]; then
   replicas=2
   cpu=8000m
   memory=16Gi
+  apiserver_memory=16Gi
 fi
 IMAGE_PULL_SECRET="$NAMESPACE-image"
 S3_SECRET="$NAMESPACE-s3"
@@ -1006,6 +1009,7 @@ sed -i "s/^.*sub_domain:.*/  sub_domain: \"$sub_domain\"/" "$values_yaml"
 sed -i "s/replicas: [0-9]*/replicas: $replicas/" "$values_yaml"
 sed -i "s/^.*cpu:.*/  cpu: $cpu/" "$values_yaml"
 sed -i "s/^.*memory:.*/  memory: $memory/" "$values_yaml"
+sed -i "/^apiserver:/,/^[a-z]/ s/^  memory:.*/  memory: $apiserver_memory/" "$values_yaml"
 sed -i "s/^.*storage_class:.*/  storage_class: \"$storage_class\"/" "$values_yaml"
 sed -i '/opensearch:/,/^[a-z]/ s/enable: .*/enable: true/' "$values_yaml"
 sed -i '/s3:/,/^[a-z]/ s/enable: .*/enable: '"$s3_enable"'/' "$values_yaml"
