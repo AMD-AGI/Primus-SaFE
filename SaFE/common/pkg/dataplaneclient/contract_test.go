@@ -64,6 +64,12 @@ var contractCalls = map[string]func(ctx context.Context, c *Client) (any, error)
 	"workload_instances": func(ctx context.Context, c *Client) (any, error) {
 		return c.ListWorkloadInstances(ctx, "train-x7k2p")
 	},
+	"training_metrics": func(ctx context.Context, c *Client) (any, error) {
+		return c.GetTrainingMetrics(ctx, "train-x7k2p")
+	},
+	"training_points": func(ctx context.Context, c *Client) (any, error) {
+		return c.ListTrainingPoints(ctx, "train-x7k2p", TrainingPointsOptions{Source: "log", Limit: 2})
+	},
 	"events_list": func(ctx context.Context, c *Client) (any, error) {
 		return c.ListEvents(ctx, ListEventsOptions{Namespace: "team-a", PodName: "train-x7k2p-worker-0",
 			Start: at("2026-12-09T00:00:00Z"), End: at("2026-12-09T08:00:00Z"), Limit: 50})

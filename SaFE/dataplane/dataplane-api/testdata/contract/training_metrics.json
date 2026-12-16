@@ -1,0 +1,35 @@
+{
+  "description": "What training-analyzer recorded for a workload, per data source (log, wandb, tensorflow, inference), sources in name order: how many points, the first and last iteration, when the first and last were recorded, and the metric names that have a number in at least one point, in name order; names whose values are never numbers (a TensorBoard point's file, a W&B run id) are left out. A workload with no training points has no sources. The key is resolved as for GET /workloads/{uid}: the SaFE workload id, the SaFE uid or the uid of the object in this cluster; the points are those stored under that object's uid, its SaFE uid (which telemetry-gateway puts on the log lines it forwards to the collector) and its root workload's uid (which the collector's inference scraper stores under), and workload_uid is the object's uid. At most 5000 names over all sources, with truncated: true when there are more; names=false leaves the names out (every source's metrics empty), which skips reading every point.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/workloads/train-x7k2p/training/metrics",
+    "caller": "safe-apiserver"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "workload_uid": "c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84",
+      "sources": [
+        {
+          "source": "log",
+          "points": 120,
+          "first_iteration": 1,
+          "last_iteration": 120,
+          "first_recorded_at": "2026-12-09T06:05:00.000Z",
+          "last_recorded_at": "2026-12-09T07:15:00.000Z",
+          "metrics": ["iteration_time_ms", "lm_loss", "tflops"]
+        },
+        {
+          "source": "tensorflow",
+          "points": 12,
+          "first_iteration": 10,
+          "last_iteration": 120,
+          "first_recorded_at": "2026-12-09T06:10:00.000Z",
+          "last_recorded_at": "2026-12-09T07:15:00.000Z",
+          "metrics": ["learning/loss", "perf/step_time_seconds"]
+        }
+      ],
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

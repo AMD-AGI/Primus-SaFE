@@ -279,7 +279,21 @@ func TestWorkloadKeysStayOneSegment(t *testing.T) {
 		assert.Error(t, err, key)
 		_, err = c.ListWorkloadInstances(context.Background(), key)
 		assert.Error(t, err, key)
+		_, err = c.GetTrainingMetrics(context.Background(), key)
+		assert.Error(t, err, key)
+		_, err = c.ListTrainingPoints(context.Background(), key, TrainingPointsOptions{})
+		assert.Error(t, err, key)
 	}
+}
+
+func TestTrainingCallsPassTheErrorOn(t *testing.T) {
+	c := newTestClient(t, CallerAPIServer, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusNotFound, `{"error":{"code":"not_found","message":"no workload"}}`)
+	})
+	_, err := c.GetTrainingMetrics(context.Background(), "w1")
+	assert.True(t, IsNotFound(err), "%v", err)
+	_, err = c.ListTrainingPoints(context.Background(), "w1", TrainingPointsOptions{Continue: "tok"})
+	assert.True(t, IsNotFound(err), "%v", err)
 }
 
 func TestDoRefusesDotSegments(t *testing.T) {

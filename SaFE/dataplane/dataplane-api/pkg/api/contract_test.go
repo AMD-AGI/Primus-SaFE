@@ -50,6 +50,8 @@ var contractFixtures = map[string]contractFixture{
 	"workloads_list":            workloadsListFixture,
 	"workload_get":              workloadGetFixture,
 	"workload_instances":        workloadInstancesFixture,
+	"training_metrics":          trainingMetricsFixture,
+	"training_points":           trainingPointsFixture,
 	"events_list":               eventsListFixture,
 	"events_workload":           eventsWorkloadFixture,
 	"logs_search":               logsSearchFixture,
@@ -241,6 +243,45 @@ func workloadsListFixture(t *testing.T, _ *contractSample) http.Handler {
 
 func expectResolve(mock sqlmock.Sqlmock, key string) {
 	mock.ExpectQuery(`FROM workload w WHERE w\.uid = \$1 OR`).WithArgs(key).WillReturnRows(sampleRows(samplePushed, sampleObject))
+}
+
+// expectTrainingRoot expects the root of sampleObject, the row SaFE pushed, so its training points
+// are read under its uid and its SaFE uid (sampleTrainingUIDs).
+func expectTrainingRoot(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(`^SELECT COALESCE\(NULLIF\(root_uid, ''\), uid\) FROM workload WHERE uid = \$1$`).WithArgs(sampleObject.uid).
+		WillReturnRows(sqlmock.NewRows([]string{"root"}).AddRow(sampleObject.safeUID))
+}
+
+var sampleTrainingUIDs = pgArray(sampleObject.uid, sampleObject.safeUID)
+
+func trainingMetricsFixture(t *testing.T, _ *contractSample) http.Handler {
+	pg, mock := mockPostgres(t)
+	expectResolve(mock, "train-x7k2p")
+	expectTrainingRoot(mock)
+	mock.ExpectQuery(`^SELECT data_source, COUNT\(\*\)`).WithArgs(sampleTrainingUIDs).WillReturnRows(
+		sqlmock.NewRows([]string{"data_source", "count", "min", "max", "first", "last"}).
+			AddRow("log", 120, 1, 120, at("2026-12-09T06:05:00Z"), at("2026-12-09T07:15:00Z")).
+			AddRow("tensorflow", 12, 10, 120, at("2026-12-09T06:10:00Z"), at("2026-12-09T07:15:00Z")))
+	mock.ExpectQuery(`^SELECT DISTINCT tp\.data_source, e\.key`).WithArgs(sampleTrainingUIDs, MaxTrainingMetricNames+1).WillReturnRows(
+		sqlmock.NewRows([]string{"data_source", "key"}).
+			AddRow("log", "iteration_time_ms").AddRow("log", "lm_loss").AddRow("log", "tflops").
+			AddRow("tensorflow", "learning/loss").AddRow("tensorflow", "perf/step_time_seconds"))
+	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
+}
+
+// trainingPointColumns are the columns of a training points query.
+var trainingPointColumns = []string{"id", "data_source", "serial", "iteration", "node_name", "created_at", "performance"}
+
+func trainingPointsFixture(t *testing.T, _ *contractSample) http.Handler {
+	pg, mock := mockPostgres(t)
+	expectResolve(mock, "train-x7k2p")
+	expectTrainingRoot(mock)
+	mock.ExpectQuery(`WHERE workload_id = u\.uid AND lower\(data_source\) = lower\(\$2\) ORDER BY iteration, id LIMIT \$3\) t`).
+		WithArgs(sampleTrainingUIDs, "log", 3).WillReturnRows(sqlmock.NewRows(trainingPointColumns).
+		AddRow(41, "log", 0, 1, "node-01", at("2026-12-09T06:05:00Z"), []byte(`{"lm_loss":2.41,"tflops":301.5,"iteration_time_ms":1210,"file":"x"}`)).
+		AddRow(42, "log", 0, 2, "node-01", at("2026-12-09T06:05:36Z"), []byte(`{"lm_loss":2.37,"tflops":302,"iteration_time_ms":1195}`)).
+		AddRow(43, "log", 0, 3, "node-01", at("2026-12-09T06:06:12Z"), []byte(`{"lm_loss":2.33}`)))
+	return newTestAPI(t, testConfig(), Stores{Postgres: pg})
 }
 
 func workloadGetFixture(t *testing.T, _ *contractSample) http.Handler {

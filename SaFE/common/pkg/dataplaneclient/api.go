@@ -57,6 +57,40 @@ func (c *Client) ListWorkloadInstances(ctx context.Context, key string) (*Instan
 	return out, nil
 }
 
+// GetTrainingMetrics returns the data sources and metric names of the training points of the
+// workload key names, as GetWorkload resolves it.
+func (c *Client) GetTrainingMetrics(ctx context.Context, key string) (*TrainingMetrics, error) {
+	if err := validKey(key); err != nil {
+		return nil, err
+	}
+	out := &TrainingMetrics{}
+	if err := c.call(ctx, http.MethodGet, "/workloads/"+key+"/training/metrics", nil, nil, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListTrainingPoints returns one page of the training points of the workload key names, by
+// iteration, the newest first with opts.Order OrderDesc.
+func (c *Client) ListTrainingPoints(ctx context.Context, key string, opts TrainingPointsOptions) (*TrainingPoints, error) {
+	if err := validKey(key); err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	set(q, "source", opts.Source)
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	set(q, "order", opts.Order)
+	set(q, "metrics", strings.Join(opts.Metrics, ","))
+	set(q, "continue", opts.Continue)
+	out := &TrainingPoints{}
+	if err := c.call(ctx, http.MethodGet, "/workloads/"+key+"/training/points", q, nil, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ListEvents returns one page of Kubernetes events, newest first.
 func (c *Client) ListEvents(ctx context.Context, opts ListEventsOptions) (*EventList, error) {
 	q := url.Values{}

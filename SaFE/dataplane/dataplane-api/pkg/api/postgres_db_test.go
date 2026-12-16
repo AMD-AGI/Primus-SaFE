@@ -8,6 +8,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -20,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
 )
@@ -629,4 +630,126 @@ func TestDerivedPhaseAndEndOnPostgres(t *testing.T) {
 	if got := list("start=2026-12-01T05:30:00Z"); !reflect.DeepEqual(got, []string{"w-stopped", "w-ended", "w-stored", "w-none", "w-pend", "w-run"}) {
 		t.Errorf("start = %v", got)
 	}
+}
+
+// The training points of a SaFE workload are stored under its SaFE uid, which telemetry-gateway
+// puts on the log lines it forwards and the collector's inference scraper takes as the root, while
+// its id resolves to the cluster object. Both routes read them, by the SaFE id, the object's uid and
+// the SaFE uid alike, and a source in another case; another workload's points stay out.
+func TestTrainingRoutesReadTheSaFEUIDOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	seedDB(t, db,
+		`INSERT INTO workload (uid, infra_type, kind, name, namespace, parent_uid, root_uid, labels, origin, created_at) VALUES
+		  ('safe-uid-S', 'kubernetes', 'PyTorchJob', 'sft-abc', 'team-a', NULL, 'safe-uid-S', NULL, 'primus-safe', '2026-12-09T05:59:00Z'),
+		  ('cluster-uid-X', 'kubernetes', 'PyTorchJob', 'sft-abc', 'team-a', 'safe-uid-S', 'safe-uid-S',
+		   '{"primus-safe.workload.id":"sft-abc","primus-safe.workload.uid":"safe-uid-S"}', '', '2026-12-09T06:00:00Z'),
+		  ('other-uid', 'kubernetes', 'PyTorchJob', 'other', 'team-a', NULL, 'other-uid', NULL, '', '2026-12-09T06:00:00Z')`,
+		`INSERT INTO training_performance (workload_id, node_name, data_source, iteration, serial, performance, created_at) VALUES
+		  ('safe-uid-S', 'node-01', 'log', 1, 0, '{"lm_loss":2.5}', '2026-12-09T06:05:00Z'),
+		  ('safe-uid-S', 'node-01', 'log', 2, 0, '{"lm_loss":2.4}', '2026-12-09T06:06:00Z'),
+		  ('safe-uid-S', 'node-01', 'log', 3, 0, '{"lm_loss":2.3}', '2026-12-09T06:07:00Z'),
+		  ('other-uid', 'node-02', 'log', 1, 0, '{"lm_loss":9}', '2026-12-09T06:05:00Z')`,
+	)
+	a := dbAPI(t, db)
+	for _, key := range []string{"sft-abc", "cluster-uid-X", "safe-uid-S"} {
+		metrics := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/"+key+"/training/metrics", CallerDebugAgent, ""))
+		sources := metrics["sources"].([]any)
+		if len(sources) != 1 || sources[0].(map[string]any)["points"] != float64(3) {
+			t.Errorf("%s: sources = %v", key, sources)
+		}
+		points := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/"+key+"/training/points?source=LOG", CallerDebugAgent, ""))
+		if items := points["items"].([]any); len(items) != 3 || items[0].(map[string]any)["iteration"] != float64(1) {
+			t.Errorf("%s: points = %v", key, items)
+		}
+	}
+	newest := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/sft-abc/training/points?order=desc&limit=1", CallerDebugAgent, ""))
+	items := newest["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["iteration"] != float64(3) || newest["continue"] == "" {
+		t.Errorf("newest = %v", newest)
+	}
+	older := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/sft-abc/training/points?order=desc&limit=5&continue="+newest["continue"].(string), CallerDebugAgent, ""))
+	if items := older["items"].([]any); len(items) != 2 || items[0].(map[string]any)["iteration"] != float64(2) {
+		t.Errorf("older = %v", older)
+	}
+}
+
+// Each uid of a page is read from idx_tp_workload_iteration in order up to the limit, so a page is a
+// range of that index for every uid, not a sort of every point of the workload.
+func TestTrainingPointsPageReadsEachUidFromTheIndex(t *testing.T) {
+	db := postgresDB(t)
+	seedDB(t, db,
+		`INSERT INTO training_performance (workload_id, data_source, iteration, serial, performance)
+		 SELECT uid, 'log', g, 0, jsonb_build_object('loss', g) FROM unnest(ARRAY['plan-a', 'plan-b']) AS uid, generate_series(1, 2000) AS g`,
+		`ANALYZE training_performance`)
+	uids := pq.Array([]string{"plan-a", "plan-b"})
+	for _, tc := range []struct {
+		metrics, desc bool
+	}{{false, false}, {false, true}, {true, false}, {true, true}} {
+		args := []any{uids, 1000, 1, 100}
+		if tc.metrics {
+			args = []any{uids, pq.Array([]string{"loss"}), 1000, 1, 100}
+		}
+		var raw []byte
+		if err := db.QueryRow("EXPLAIN (FORMAT JSON) "+trainingPointsQuery(false, tc.metrics, true, tc.desc), args...).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var plans []struct {
+			Plan planNode `json:"Plan"`
+		}
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+			t.Fatalf("plan %s: %v", raw, err)
+		}
+		want := "Forward"
+		if tc.desc {
+			want = "Backward"
+		}
+		if got := limitedIndexScans(plans[0].Plan); got != want || hasNode(plans[0].Plan, "Bitmap Heap Scan") {
+			t.Errorf("metrics=%v desc=%v: the LATERAL's Limit reads the index %q, want an Index Scan %s right under it:\n%s",
+				tc.metrics, tc.desc, got, want, raw)
+		}
+	}
+}
+
+// planNode is a node of an EXPLAIN (FORMAT JSON) plan.
+type planNode struct {
+	NodeType  string     `json:"Node Type"`
+	IndexName string     `json:"Index Name"`
+	Direction string     `json:"Scan Direction"`
+	Plans     []planNode `json:"Plans"`
+}
+
+// limitedIndexScans returns the direction of the Index Scans of idx_tp_workload_iteration that a Limit
+// reads directly, with no Sort between: one direction when every such scan has it, "" when there is
+// none or a scan of the index is read otherwise.
+func limitedIndexScans(n planNode) string {
+	direction, other := "", false
+	var walk func(n planNode, parent string)
+	walk = func(n planNode, parent string) {
+		if n.IndexName == "idx_tp_workload_iteration" {
+			if n.NodeType != "Index Scan" || parent != "Limit" || (direction != "" && direction != n.Direction) {
+				other = true
+			}
+			direction = n.Direction
+		}
+		for _, child := range n.Plans {
+			walk(child, n.NodeType)
+		}
+	}
+	walk(n, "")
+	if other {
+		return ""
+	}
+	return direction
+}
+
+func hasNode(n planNode, nodeType string) bool {
+	if n.NodeType == nodeType {
+		return true
+	}
+	for _, child := range n.Plans {
+		if hasNode(child, nodeType) {
+			return true
+		}
+	}
+	return false
 }

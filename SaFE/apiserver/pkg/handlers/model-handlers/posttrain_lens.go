@@ -14,10 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/klog/v2"
+
 	apimetrics "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
@@ -97,41 +98,22 @@ type lensTrainingPerformancePoint struct {
 	Timestamp int64   `json:"timestamp"`
 }
 
-// robustClientForCluster returns the robust-analyzer client for the given
-// data-plane cluster. cluster must be non-empty and registered in the
-// robustclient discovery (via Cluster CR annotation). Returns a typed error
-// when either the client or the cluster endpoint is missing so upstream
-// handlers can translate this into a 503 / clear user-facing message.
-func robustClientForCluster(cluster string) (*robustclient.ClusterClient, error) {
-	rc := GetRobustClient()
-	if rc == nil {
-		return nil, fmt.Errorf("robust-analyzer client is not configured; " +
-			"ensure apiserver is started with robustclient discovery and the " +
-			"target cluster has a registered robust-api endpoint")
-	}
-	cluster = strings.TrimSpace(cluster)
-	if cluster == "" {
-		return nil, fmt.Errorf("cluster is required to resolve workload metrics")
-	}
-	cc := rc.ForCluster(cluster)
-	if cc == nil {
-		return nil, fmt.Errorf("no robust-api endpoint registered for cluster %q; "+
-			"check Cluster CR annotation primus-safe.amd.com/robust-api-endpoint", cluster)
-	}
-	return cc, nil
-}
-
+// resolveLensWorkloadUID returns the key the cluster's training reader takes for a SaFE workload.
 func resolveLensWorkloadUID(ctx context.Context, workloadID, workspace, cluster, trainType string) (string, error) {
 	workloadID = strings.TrimSpace(workloadID)
 	if workloadID == "" {
 		return "", fmt.Errorf("workload id is empty")
 	}
-
-	cc, err := robustClientForCluster(cluster)
+	reader, err := trainingReaderFor(cluster)
 	if err != nil {
 		return "", err
 	}
+	return reader.workloadKey(ctx, workloadID, workspace, trainType)
+}
 
+// workloadKey looks the workload's uid up in robust-api by name, namespace and kind.
+func (r robustTrainingReader) workloadKey(ctx context.Context, workloadID, workspace, trainType string) (string, error) {
+	cc, cluster := r.cc, r.cluster
 	params := url.Values{}
 	params.Set("name", workloadID)
 	if workspace != "" {
@@ -279,69 +261,60 @@ type robustTrainingDataRow struct {
 	Timestamp string             `json:"timestamp"`
 }
 
-func fetchLensTrainingPerformanceData(ctx context.Context, cluster, lensWorkloadUID, start, end, metricsExpr, dataSource string) ([]PosttrainMetricPoint, []string, string, error) {
+// lensTrainingData is what fetchLensTrainingPerformanceData reads of a run.
+type lensTrainingData struct {
+	points  []PosttrainMetricPoint
+	metrics []string
+	source  string
+	// truncated says the run has more points than were read; latestLoss is then read on its own.
+	truncated bool
+	reader    trainingReader
+	// allowed is the caller's allow-list of metrics, empty for all.
+	allowed map[string]struct{}
+}
+
+func fetchLensTrainingPerformanceData(ctx context.Context, cluster, lensWorkloadUID, start, end, metricsExpr, dataSource string) (*lensTrainingData, error) {
 	if start == "" || end == "" {
-		return nil, nil, "", fmt.Errorf("start and end timestamps are required")
+		return nil, fmt.Errorf("start and end timestamps are required")
 	}
 
-	availableRows, err := fetchLensAvailableMetrics(ctx, cluster, lensWorkloadUID, dataSource)
+	reader, err := trainingReaderFor(cluster)
+	if err != nil {
+		return nil, err
+	}
+	availableRows, err := reader.availableMetrics(ctx, lensWorkloadUID, dataSource)
 	if err != nil {
 		availableRows = nil
 	}
 	selectedSource := chooseLensMetricDataSource(availableRows, dataSource)
 
-	cc, err := robustClientForCluster(cluster)
-	if err != nil {
-		return nil, nil, "", err
-	}
-
-	params := url.Values{}
-	// robust-api does not accept arbitrary start/end filters on this endpoint
-	// yet; we pass them via query for forward-compat but they are ignored by
-	// the current server, which paginates by iteration instead.
-	if start != "" {
-		params.Set("start", start)
-	}
-	if end != "" {
-		params.Set("end", end)
-	}
-	if selectedSource != "" {
-		params.Set("source", selectedSource)
-	}
-	params.Set("page_size", "1000")
-
-	var resp robustTrainingDataResponse
-	if err := lensObserve(func() error {
-		return cc.Get(ctx,
-			fmt.Sprintf(robustAPIPathTrainingDataRoot, url.PathEscape(lensWorkloadUID)),
-			params, &resp)
-	}); err != nil {
-		return nil, nil, "", err
-	}
-
-	// metricsExpr is a comma-separated allow-list from the caller. Keep it
-	// simple client-side since robust-api does not support metric filter yet.
+	// metricsExpr is a comma-separated allow-list from the caller; dataplane-api applies it as well.
+	// "loss" in it stands also for the run's loss metric, which the loss series shows under that name,
+	// so a page can ask for the loss without knowing what the run calls it.
 	allowed := parseMetricsAllowList(metricsExpr)
-	points := make([]PosttrainMetricPoint, 0, len(resp.Points)*4)
-	for _, row := range resp.Points {
-		ts := parseRobustTimestampMillis(row.Timestamp)
-		for name, value := range row.Metrics {
-			if name == "" {
-				continue
-			}
-			if len(allowed) > 0 {
-				if _, ok := allowed[name]; !ok {
-					continue
-				}
-			}
-			points = append(points, PosttrainMetricPoint{
-				MetricName: name,
-				Value:      value,
-				Timestamp:  ts,
-				Iteration:  row.Iteration,
-				DataSource: row.Source,
-			})
+	if _, ok := allowed["loss"]; ok {
+		if lossMetric := pickLossMetricName(availableMetricNamesForSource(availableRows, selectedSource)); lossMetric != "" {
+			allowed[lossMetric] = struct{}{}
 		}
+	}
+	allowedNames := make([]string, 0, len(allowed))
+	for name := range allowed {
+		allowedNames = append(allowedNames, name)
+	}
+	sort.Strings(allowedNames)
+	all, truncated, err := reader.points(ctx, lensWorkloadUID, selectedSource, start, end, allowedNames)
+	if err != nil {
+		return nil, err
+	}
+	points := make([]PosttrainMetricPoint, 0, len(all))
+	for _, point := range all {
+		if point.MetricName == "" {
+			continue
+		}
+		if _, ok := allowed[point.MetricName]; len(allowed) > 0 && !ok {
+			continue
+		}
+		points = append(points, point)
 	}
 	sort.SliceStable(points, func(i, j int) bool {
 		if points[i].Timestamp == points[j].Timestamp {
@@ -365,15 +338,82 @@ func fetchLensTrainingPerformanceData(ctx context.Context, cluster, lensWorkload
 	if selectedSource == "" {
 		selectedSource = inferMetricDataSourceFromPoints(points)
 	}
-	return points, metrics, selectedSource, nil
+	return &lensTrainingData{points: points, metrics: metrics, source: selectedSource, truncated: truncated, reader: reader,
+		allowed: allowed}, nil
 }
 
-func fetchLensAvailableMetrics(ctx context.Context, cluster, lensWorkloadUID, dataSource string) ([]lensAvailableMetricRow, error) {
-	cc, err := robustClientForCluster(cluster)
-	if err != nil {
-		return nil, err
+// latestLoss is the run's latest loss, of the loss metric the chart's loss series shows (picked
+// from the run's metric names): from the points read, or, when they were cut, from the newest row
+// of the same source that carries that metric, however far back. Outside the allow-list there is
+// none, as there is no loss series.
+func (d *lensTrainingData) latestLoss(ctx context.Context, key string) *lossSummary {
+	if !d.truncated {
+		return latestLossSummaryFromPoints(d.points, d.metrics)
 	}
+	lossMetric := pickLossMetricName(d.metrics)
+	if _, ok := d.allowed[lossMetric]; lossMetric == "" || (len(d.allowed) > 0 && !ok) {
+		return nil
+	}
+	points, _, err := d.reader.latest(ctx, key, d.source, "", []string{lossMetric}, 1)
+	if err != nil {
+		klog.V(4).Infof("failed to read the newest %s of %s: %v", lossMetric, key, err)
+		return nil
+	}
+	return latestLossSummaryFromPoints(points, []string{lossMetric})
+}
 
+// latest is the first page of robust-api's points, as robust-api has no order nor metric to ask
+// for; there is no next page.
+func (r robustTrainingReader) latest(ctx context.Context, lensWorkloadUID, selectedSource, _ string, _ []string, _ int) ([]PosttrainMetricPoint, string, error) {
+	points, _, err := r.points(ctx, lensWorkloadUID, selectedSource, "", "", nil)
+	return points, "", err
+}
+
+// points reads the first page of robust-api's training points: it pages by iteration and takes no
+// time range nor metric names. It does not tell whether the run has more.
+func (r robustTrainingReader) points(ctx context.Context, lensWorkloadUID, selectedSource, start, end string, _ []string) ([]PosttrainMetricPoint, bool, error) {
+	cc := r.cc
+	params := url.Values{}
+	// robust-api does not accept arbitrary start/end filters on this endpoint
+	// yet; we pass them via query for forward-compat but they are ignored by
+	// the current server, which paginates by iteration instead.
+	if start != "" {
+		params.Set("start", start)
+	}
+	if end != "" {
+		params.Set("end", end)
+	}
+	if selectedSource != "" {
+		params.Set("source", selectedSource)
+	}
+	params.Set("page_size", "1000")
+
+	var resp robustTrainingDataResponse
+	if err := lensObserve(func() error {
+		return cc.Get(ctx,
+			fmt.Sprintf(robustAPIPathTrainingDataRoot, url.PathEscape(lensWorkloadUID)),
+			params, &resp)
+	}); err != nil {
+		return nil, false, err
+	}
+	points := make([]PosttrainMetricPoint, 0, len(resp.Points)*4)
+	for _, row := range resp.Points {
+		ts := parseRobustTimestampMillis(row.Timestamp)
+		for name, value := range row.Metrics {
+			points = append(points, PosttrainMetricPoint{
+				MetricName: name,
+				Value:      value,
+				Timestamp:  ts,
+				Iteration:  row.Iteration,
+				DataSource: row.Source,
+			})
+		}
+	}
+	return points, false, nil
+}
+
+func (r robustTrainingReader) availableMetrics(ctx context.Context, lensWorkloadUID, dataSource string) ([]lensAvailableMetricRow, error) {
+	cc := r.cc
 	params := url.Values{}
 	if s := strings.TrimSpace(dataSource); s != "" {
 		params.Set("source", s)
@@ -633,12 +673,19 @@ func latestLossSummaryFromPoints(points []PosttrainMetricPoint, metrics []string
 	}
 }
 
+// fetchLatestLossSummary reads the run's latest loss from its newest points only, back until a row
+// carries the loss (newestLoss), and the metric names of the points read.
 func fetchLatestLossSummary(ctx context.Context, cluster, lensWorkloadUID, start, end string) (*lossSummary, []string, error) {
-	points, metrics, _, err := fetchLensTrainingPerformanceData(ctx, cluster, lensWorkloadUID, start, end, "", "")
+	if start == "" || end == "" {
+		return nil, nil, fmt.Errorf("start and end timestamps are required")
+	}
+	reader, err := trainingReaderFor(cluster)
 	if err != nil {
 		return nil, nil, err
 	}
-	return latestLossSummaryFromPoints(points, metrics), metrics, nil
+	// Every source, newest first: the names of the points read pick the loss metric, so the run's
+	// metric names, a read of every point, are not needed.
+	return newestLoss(ctx, reader, lensWorkloadUID, "")
 }
 
 func pickLossMetricName(metrics []string) string {
