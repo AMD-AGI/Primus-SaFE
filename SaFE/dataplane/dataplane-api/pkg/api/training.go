@@ -316,6 +316,10 @@ func (a *API) handleTrainingPoints(w http.ResponseWriter, r *http.Request) {
 // source, the metric names, the cursor and the limit, as many as are used. Each uid is read on its
 // own, so its rows come from the (workload_id, iteration, id) index in order up to the limit, and
 // only those few are merged; one query over all the uids would sort every point of the workload.
+// The metric filter is `?|` alone, which the planner estimates from the column's statistics: a
+// jsonb_typeof condition next to it, estimated at the default 0.5%, made a common metric look rare
+// enough that the plan read every row of the uid and sorted them. The writers store objects, and
+// numericMetrics reads nothing from another value.
 func trainingPointsQuery(source, metrics, cursor, desc bool) string {
 	n := 1
 	next := func() string { n++; return "$" + strconv.Itoa(n) }
@@ -330,7 +334,7 @@ func trainingPointsQuery(source, metrics, cursor, desc bool) string {
 		inner += " AND lower(data_source) = lower(" + next() + ")"
 	}
 	if metrics {
-		inner += " AND jsonb_typeof(performance) = 'object' AND performance ?| " + next() + "::text[]"
+		inner += " AND performance ?| " + next() + "::text[]"
 	}
 	if cursor {
 		i, id := next(), next()

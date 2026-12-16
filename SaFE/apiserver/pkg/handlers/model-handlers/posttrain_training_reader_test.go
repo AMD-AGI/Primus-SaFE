@@ -155,6 +155,15 @@ func TestPosttrainChartFromDataplaneAPI(t *testing.T) {
 	require.NotEmpty(t, *queries)
 	assert.Contains(t, (*queries)[0], "metrics=tflops")
 
+	// "loss" in the allow-list stands also for the run's loss metric, here lm_loss.
+	*queries = nil
+	data, err = fetchLensTrainingPerformanceData(ctx, "c1", key, "1", "2", "loss", "")
+	require.NoError(t, err)
+	require.NotEmpty(t, *queries)
+	assert.Contains(t, (*queries)[0], "metrics=lm_loss%2Closs")
+	assert.Len(t, data.points, 3, "the lm_loss points")
+	assert.Equal(t, "lm_loss", data.latestLoss(ctx, key).MetricName)
+
 	// The run summary reads one page of the newest points, of every source, and no metric names.
 	*queries = nil
 	summary, metrics, err := fetchLatestLossSummary(ctx, "c1", key, "1", "2")
@@ -257,14 +266,21 @@ func TestDataplaneTrainingReaderMergesSourcesAndStopsAtTheCap(t *testing.T) {
 	assert.Equal(t, 1, f.calls, "the cap is one page")
 	assert.Equal(t, []string{"loss"}, f.opts[0].Metrics, "the metrics asked for go down")
 
-	// The latest loss of a cut chart is the run's newest, read in one page of the newest points.
-	data := &lensTrainingData{points: points, metrics: []string{"loss"}, source: "log", truncated: true, reader: r}
+	// The latest loss of a cut chart is the newest row of the chart's loss metric, asked for by name.
+	data := &lensTrainingData{points: points, metrics: []string{"loss", "tflops"}, source: "log", truncated: true, reader: r}
 	f.calls, f.opts = 0, nil
 	loss := data.latestLoss(context.Background(), "w1")
 	require.NotNil(t, loss)
 	assert.Equal(t, 0.0, loss.Value, "the loss of iteration 30000, not of the last one read")
 	require.Len(t, f.opts, 1)
-	assert.Equal(t, dataplaneclient.TrainingPointsOptions{Source: "log", Limit: latestDataplaneTrainingPoints, Order: dataplaneclient.OrderDesc}, f.opts[0])
+	assert.Equal(t, dataplaneclient.TrainingPointsOptions{Source: "log", Metrics: []string{"loss"}, Limit: 1, Order: dataplaneclient.OrderDesc}, f.opts[0])
+
+	// No loss metric, or an allow-list without it: no latest loss, and nothing read.
+	f.opts = nil
+	assert.Nil(t, (&lensTrainingData{metrics: []string{"tflops"}, truncated: true, reader: r}).latestLoss(context.Background(), "w1"))
+	assert.Nil(t, (&lensTrainingData{metrics: []string{"loss", "tflops"}, truncated: true, reader: r,
+		allowed: map[string]struct{}{"tflops": {}}}).latestLoss(context.Background(), "w1"))
+	assert.Empty(t, f.opts)
 
 	whole := dataplaneTrainingReader{dp: &fakeTrainingClient{pages: 1}}
 	_, truncated, err = whole.points(context.Background(), "w1", "", "", "", nil)
@@ -276,9 +292,9 @@ func TestDataplaneTrainingReaderMergesSourcesAndStopsAtTheCap(t *testing.T) {
 	assert.ErrorContains(t, err, "down")
 	_, _, err = failing.points(context.Background(), "w1", "", "", "", nil)
 	assert.ErrorContains(t, err, "down")
-	_, _, err = failing.latest(context.Background(), "w1", "", "")
+	_, _, err = failing.latest(context.Background(), "w1", "", "", nil, 1)
 	assert.ErrorContains(t, err, "down")
-	assert.Nil(t, (&lensTrainingData{truncated: true, reader: failing}).latestLoss(context.Background(), "w1"))
+	assert.Nil(t, (&lensTrainingData{metrics: []string{"loss"}, truncated: true, reader: failing}).latestLoss(context.Background(), "w1"))
 	_, err = failing.workloadKey(context.Background(), "w1", "", "")
 	assert.ErrorContains(t, err, "down")
 }
@@ -288,13 +304,15 @@ func TestDataplaneTrainingReaderMergesSourcesAndStopsAtTheCap(t *testing.T) {
 type pagedLossClient struct {
 	fakeTrainingClient
 	conts []string
+	// noLoss leaves the loss out of every page.
+	noLoss bool
 }
 
 func (p *pagedLossClient) ListTrainingPoints(_ context.Context, _ string, opts dataplaneclient.TrainingPointsOptions) (*dataplaneclient.TrainingPoints, error) {
 	p.conts = append(p.conts, opts.Continue)
 	page := len(p.conts)
 	metrics := map[string]float64{"tflops": 300, "grad_norm": 1}
-	if page == 3 {
+	if page == 3 && !p.noLoss {
 		metrics = map[string]float64{"eval_loss": 0.7}
 	}
 	out := &dataplaneclient.TrainingPoints{Items: []dataplaneclient.TrainingPoint{{Source: "log", Iteration: 1000 - page, Metrics: metrics}}}
@@ -304,11 +322,11 @@ func (p *pagedLossClient) ListTrainingPoints(_ context.Context, _ string, opts d
 	return out, nil
 }
 
-// The latest loss reads the newest pages back until a row carries the loss, at most latestPages;
-// the allow-list of a chart applies to them.
+// The run list's latest loss reads the newest pages back until a row carries a loss, at most
+// latestPages.
 func TestNewestLossReadsBackUntilARowCarriesTheLoss(t *testing.T) {
 	p := &pagedLossClient{}
-	loss, names, err := newestLoss(context.Background(), dataplaneTrainingReader{dp: p}, "w1", "", nil, nil)
+	loss, names, err := newestLoss(context.Background(), dataplaneTrainingReader{dp: p}, "w1", "")
 	require.NoError(t, err)
 	require.NotNil(t, loss)
 	assert.Equal(t, 0.7, loss.Value)
@@ -316,9 +334,9 @@ func TestNewestLossReadsBackUntilARowCarriesTheLoss(t *testing.T) {
 	assert.Equal(t, []string{"", "page-1", "page-2"}, p.conts)
 	assert.Equal(t, []string{"eval_loss", "grad_norm", "tflops"}, names)
 
-	// Without the loss in latestPages pages, or with an allow-list leaving it out, there is none.
-	p = &pagedLossClient{}
-	loss, _, err = newestLoss(context.Background(), dataplaneTrainingReader{dp: p}, "w1", "", nil, map[string]struct{}{"tflops": {}})
+	// Without a loss in latestPages pages there is none.
+	p = &pagedLossClient{noLoss: true}
+	loss, _, err = newestLoss(context.Background(), dataplaneTrainingReader{dp: p}, "w1", "")
 	require.NoError(t, err)
 	assert.Nil(t, loss)
 	assert.Len(t, p.conts, 4, "read to the last page")

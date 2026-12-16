@@ -289,7 +289,14 @@ func fetchLensTrainingPerformanceData(ctx context.Context, cluster, lensWorkload
 	selectedSource := chooseLensMetricDataSource(availableRows, dataSource)
 
 	// metricsExpr is a comma-separated allow-list from the caller; dataplane-api applies it as well.
+	// "loss" in it stands also for the run's loss metric, which the loss series shows under that name,
+	// so a page can ask for the loss without knowing what the run calls it.
 	allowed := parseMetricsAllowList(metricsExpr)
+	if _, ok := allowed["loss"]; ok {
+		if lossMetric := pickLossMetricName(availableMetricNamesForSource(availableRows, selectedSource)); lossMetric != "" {
+			allowed[lossMetric] = struct{}{}
+		}
+	}
 	allowedNames := make([]string, 0, len(allowed))
 	for name := range allowed {
 		allowedNames = append(allowedNames, name)
@@ -335,23 +342,29 @@ func fetchLensTrainingPerformanceData(ctx context.Context, cluster, lensWorkload
 		allowed: allowed}, nil
 }
 
-// latestLoss is the run's latest loss: from the points read, or, when they were cut, from the
-// newest points of the same source under the same allow-list.
+// latestLoss is the run's latest loss, of the loss metric the chart's loss series shows (picked
+// from the run's metric names): from the points read, or, when they were cut, from the newest row
+// of the same source that carries that metric, however far back. Outside the allow-list there is
+// none, as there is no loss series.
 func (d *lensTrainingData) latestLoss(ctx context.Context, key string) *lossSummary {
 	if !d.truncated {
 		return latestLossSummaryFromPoints(d.points, d.metrics)
 	}
-	loss, _, err := newestLoss(ctx, d.reader, key, d.source, d.metrics, d.allowed)
-	if err != nil {
-		klog.V(4).Infof("failed to read the newest training points of %s: %v", key, err)
+	lossMetric := pickLossMetricName(d.metrics)
+	if _, ok := d.allowed[lossMetric]; lossMetric == "" || (len(d.allowed) > 0 && !ok) {
 		return nil
 	}
-	return loss
+	points, _, err := d.reader.latest(ctx, key, d.source, "", []string{lossMetric}, 1)
+	if err != nil {
+		klog.V(4).Infof("failed to read the newest %s of %s: %v", lossMetric, key, err)
+		return nil
+	}
+	return latestLossSummaryFromPoints(points, []string{lossMetric})
 }
 
-// latest is the first page of robust-api's points, as robust-api has no order to ask for; there
-// is no next page.
-func (r robustTrainingReader) latest(ctx context.Context, lensWorkloadUID, selectedSource, _ string) ([]PosttrainMetricPoint, string, error) {
+// latest is the first page of robust-api's points, as robust-api has no order nor metric to ask
+// for; there is no next page.
+func (r robustTrainingReader) latest(ctx context.Context, lensWorkloadUID, selectedSource, _ string, _ []string, _ int) ([]PosttrainMetricPoint, string, error) {
 	points, _, err := r.points(ctx, lensWorkloadUID, selectedSource, "", "", nil)
 	return points, "", err
 }
@@ -672,7 +685,7 @@ func fetchLatestLossSummary(ctx context.Context, cluster, lensWorkloadUID, start
 	}
 	// Every source, newest first: the names of the points read pick the loss metric, so the run's
 	// metric names, a read of every point, are not needed.
-	return newestLoss(ctx, reader, lensWorkloadUID, "", nil, nil)
+	return newestLoss(ctx, reader, lensWorkloadUID, "")
 }
 
 func pickLossMetricName(metrics []string) string {

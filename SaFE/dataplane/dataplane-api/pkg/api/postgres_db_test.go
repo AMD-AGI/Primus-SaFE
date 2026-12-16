@@ -8,6 +8,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -680,23 +681,75 @@ func TestTrainingPointsPageReadsEachUidFromTheIndex(t *testing.T) {
 		`INSERT INTO training_performance (workload_id, data_source, iteration, serial, performance)
 		 SELECT uid, 'log', g, 0, jsonb_build_object('loss', g) FROM unnest(ARRAY['plan-a', 'plan-b']) AS uid, generate_series(1, 2000) AS g`,
 		`ANALYZE training_performance`)
-	for _, desc := range []bool{false, true} {
-		var plan []string
-		rows, err := db.Query("EXPLAIN "+trainingPointsQuery(false, false, true, desc), pq.Array([]string{"plan-a", "plan-b"}), 1000, 1, 100)
-		if err != nil {
+	uids := pq.Array([]string{"plan-a", "plan-b"})
+	for _, tc := range []struct {
+		metrics, desc bool
+	}{{false, false}, {false, true}, {true, false}, {true, true}} {
+		args := []any{uids, 1000, 1, 100}
+		if tc.metrics {
+			args = []any{uids, pq.Array([]string{"loss"}), 1000, 1, 100}
+		}
+		var raw []byte
+		if err := db.QueryRow("EXPLAIN (FORMAT JSON) "+trainingPointsQuery(false, tc.metrics, true, tc.desc), args...).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
-		for rows.Next() {
-			var line string
-			if err := rows.Scan(&line); err != nil {
-				t.Fatal(err)
-			}
-			plan = append(plan, line)
+		var plans []struct {
+			Plan planNode `json:"Plan"`
 		}
-		_ = rows.Close()
-		text := strings.Join(plan, "\n")
-		if !strings.Contains(text, "idx_tp_workload_iteration") {
-			t.Errorf("desc=%v: the page does not read the index:\n%s", desc, text)
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+			t.Fatalf("plan %s: %v", raw, err)
+		}
+		want := "Forward"
+		if tc.desc {
+			want = "Backward"
+		}
+		if got := limitedIndexScans(plans[0].Plan); got != want || hasNode(plans[0].Plan, "Bitmap Heap Scan") {
+			t.Errorf("metrics=%v desc=%v: the LATERAL's Limit reads the index %q, want an Index Scan %s right under it:\n%s",
+				tc.metrics, tc.desc, got, want, raw)
 		}
 	}
+}
+
+// planNode is a node of an EXPLAIN (FORMAT JSON) plan.
+type planNode struct {
+	NodeType  string     `json:"Node Type"`
+	IndexName string     `json:"Index Name"`
+	Direction string     `json:"Scan Direction"`
+	Plans     []planNode `json:"Plans"`
+}
+
+// limitedIndexScans returns the direction of the Index Scans of idx_tp_workload_iteration that a Limit
+// reads directly, with no Sort between: one direction when every such scan has it, "" when there is
+// none or a scan of the index is read otherwise.
+func limitedIndexScans(n planNode) string {
+	direction, other := "", false
+	var walk func(n planNode, parent string)
+	walk = func(n planNode, parent string) {
+		if n.IndexName == "idx_tp_workload_iteration" {
+			if n.NodeType != "Index Scan" || parent != "Limit" || (direction != "" && direction != n.Direction) {
+				other = true
+			}
+			direction = n.Direction
+		}
+		for _, child := range n.Plans {
+			walk(child, n.NodeType)
+		}
+	}
+	walk(n, "")
+	if other {
+		return ""
+	}
+	return direction
+}
+
+func hasNode(n planNode, nodeType string) bool {
+	if n.NodeType == nodeType {
+		return true
+	}
+	for _, child := range n.Plans {
+		if hasNode(child, nodeType) {
+			return true
+		}
+	}
+	return false
 }

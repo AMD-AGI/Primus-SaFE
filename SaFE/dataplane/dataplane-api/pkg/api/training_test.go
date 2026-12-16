@@ -82,7 +82,7 @@ func TestTrainingMetricFilterAndSourcesWithoutNames(t *testing.T) {
 	pg, mock := mockPostgres(t)
 	expectResolve(mock, "train-x7k2p")
 	expectTrainingRoot(mock)
-	mock.ExpectQuery(`WHERE workload_id = u\.uid AND jsonb_typeof\(performance\) = 'object' AND performance \?\| \$2::text\[\] ORDER BY iteration, id LIMIT \$3\) t`).
+	mock.ExpectQuery(`WHERE workload_id = u\.uid AND performance \?\| \$2::text\[\] ORDER BY iteration, id LIMIT \$3\) t`).
 		WithArgs(sampleTrainingUIDs, `{"loss","lr"}`, DefaultTrainingPoints+1).WillReturnRows(sqlmock.NewRows(trainingPointColumns).
 		AddRow(41, "log", 0, 1, "", at("2026-12-09T06:05:00Z"), []byte(`{"loss":2.4,"lr":0.1,"tflops":300}`)))
 	expectResolve(mock, "train-x7k2p")

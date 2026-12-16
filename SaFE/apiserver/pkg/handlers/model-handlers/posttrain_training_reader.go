@@ -37,9 +37,10 @@ type trainingReader interface {
 	// points are the points of dataSource, or of every source when it is empty, one per metric, by
 	// iteration, of metrics only when it is set; truncated says the run has more than were read.
 	points(ctx context.Context, key, dataSource, start, end string, metrics []string) (points []PosttrainMetricPoint, truncated bool, err error)
-	// latest is a page of the newest points of dataSource, or of every source, one per metric, from
-	// cont, and the token of the next older page, "" at the end.
-	latest(ctx context.Context, key, dataSource, cont string) (points []PosttrainMetricPoint, next string, err error)
+	// latest is a page of at most limit of the newest rows of dataSource, or of every source, one
+	// point per metric, from cont, of the rows that carry one of metrics when it is set, and the token
+	// of the next older page, "" at the end.
+	latest(ctx context.Context, key, dataSource, cont string, metrics []string, limit int) (points []PosttrainMetricPoint, next string, err error)
 }
 
 // dataplaneObserve runs a dataplane-api call and records its dependency latency.
@@ -169,8 +170,8 @@ func (r dataplaneTrainingReader) points(ctx context.Context, key, dataSource, _,
 }
 
 // latest reads a page of the newest points from cont.
-func (r dataplaneTrainingReader) latest(ctx context.Context, key, dataSource, cont string) ([]PosttrainMetricPoint, string, error) {
-	opts := dataplaneclient.TrainingPointsOptions{Source: strings.TrimSpace(dataSource), Limit: latestDataplaneTrainingPoints,
+func (r dataplaneTrainingReader) latest(ctx context.Context, key, dataSource, cont string, metrics []string, limit int) ([]PosttrainMetricPoint, string, error) {
+	opts := dataplaneclient.TrainingPointsOptions{Source: strings.TrimSpace(dataSource), Metrics: metrics, Limit: limit,
 		Order: dataplaneclient.OrderDesc, Continue: cont}
 	var page *dataplaneclient.TrainingPoints
 	if err := dataplaneObserve(func() (err error) { page, err = r.dp.ListTrainingPoints(ctx, key, opts); return }); err != nil {
@@ -180,26 +181,19 @@ func (r dataplaneTrainingReader) latest(ctx context.Context, key, dataSource, co
 }
 
 // newestLoss reads the newest points of source, a page at a time and at most latestPages, until
-// one carries the run's loss metric, picked from names and the names of the points read; allowed,
-// when set, keeps the points of those metrics only, as the chart's allow-list does.
-func newestLoss(ctx context.Context, reader trainingReader, key, source string, names []string,
-	allowed map[string]struct{}) (*lossSummary, []string, error) {
+// one carries a loss metric, picked from the names of the points read: the loss the run logs now,
+// without reading the run's metric names. It returns those names as well.
+func newestLoss(ctx context.Context, reader trainingReader, key, source string) (*lossSummary, []string, error) {
 	known := map[string]bool{}
-	for _, n := range names {
-		known[n] = true
-	}
 	var read []PosttrainMetricPoint
 	cont := ""
 	for page := 0; page < latestPages; page++ {
-		points, next, err := reader.latest(ctx, key, source, cont)
+		points, next, err := reader.latest(ctx, key, source, cont, nil, latestDataplaneTrainingPoints)
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, p := range points {
 			if p.MetricName == "" {
-				continue
-			}
-			if _, ok := allowed[p.MetricName]; len(allowed) > 0 && !ok {
 				continue
 			}
 			read = append(read, p)
