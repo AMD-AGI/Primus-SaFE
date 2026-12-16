@@ -1,5 +1,6 @@
 <template>
   <el-select
+    ref="selectRef"
     :model-value="store.currentWorkspaceId"
     class="ws-select w-full"
     popper-class="ws-select-popper"
@@ -29,12 +30,20 @@
         <span class="ws-label">{{ ws.workspaceName }}</span>
       </div>
     </el-option>
+
+    <!-- An empty list tells a user who is not a system administrator where to ask for a workspace -->
+    <template v-if="!userStore.hasManagerAccess" #empty>
+      <div>No workspace yet</div>
+      <el-button class="mt-1" type="primary" link @click="requestAccess">Request access</el-button>
+    </template>
   </el-select>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useDark } from '@vueuse/core'
+import type { ElSelect } from 'element-plus'
+import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useRoute, useRouter } from 'vue-router'
 import type { ScopesKeys } from '@/services/base/type'
@@ -43,7 +52,9 @@ const route = useRoute()
 const router = useRouter()
 
 const store = useWorkspaceStore()
+const userStore = useUserStore()
 const isDark = useDark()
+const selectRef = ref<InstanceType<typeof ElSelect>>()
 
 const getRequiredScopeByPath = (path: string): ScopesKeys | undefined => {
   // Detail pages also validate by basePath
@@ -97,6 +108,12 @@ const selected = computed(
 )
 
 const refetch = () => store.fetchWorkspace(true)
+
+// The sidebar stays mounted across the navigation, so the open list is closed first.
+const requestAccess = () => {
+  selectRef.value?.blur()
+  router.push('/workspace-access')
+}
 
 // After switching workspace, auto-redirect if current page has no permission in new workspace
 watch(
