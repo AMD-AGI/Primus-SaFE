@@ -91,6 +91,9 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 	opensearch.InitRobustClient(rc)
 	opensearch.InitDataplaneCaller(dataplaneclient.CallerResourceManager)
 
+	if err := SetupDataplaneGrafanaController(mgr, rc); err != nil {
+		return fmt.Errorf("failed to set up dataplane grafana controller: %v", err)
+	}
 	if err := SetupWorkloadRobustSyncer(mgr, rc); err != nil {
 		return fmt.Errorf("failed to set up workload robust syncer: %v", err)
 	}
