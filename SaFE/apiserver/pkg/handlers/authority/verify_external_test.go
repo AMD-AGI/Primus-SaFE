@@ -158,6 +158,59 @@ func TestVerifyRunsTheExternalChain(t *testing.T) {
 	}
 }
 
+// POST /auth/verify refuses an API key limited to scopes, whatever its scopes and whoever it acts through: nobody is
+// provisioned and no key is looked up. An API key without scopes verifies as before.
+func TestVerifyRefusesAScopedKey(t *testing.T) {
+	defer setupInternalAuth(t)()
+	const msgScopedKey = "this operation is not available with a scoped API key"
+	key := func(scope string) map[string]any {
+		m := map[string]any{"sub": extUser, "username": "alice", "aud": extAudience, "token_type": "api_key"}
+		if scope != "" {
+			m["scope"] = scope
+		}
+		return m
+	}
+	cases := []struct {
+		name     string
+		answer   map[string]any
+		request  func(token string) VerifyTokenRequest
+		wantCode int
+	}{
+		{"safe.read key in the apiKey field", key("safe.read"),
+			func(k string) VerifyTokenRequest { return VerifyTokenRequest{ApiKey: k, ClientIP: "10.0.0.1"} }, http.StatusForbidden},
+		{"safe.api key in the apiKey field", key("safe.api"),
+			func(k string) VerifyTokenRequest { return VerifyTokenRequest{ApiKey: k} }, http.StatusForbidden},
+		{"safe.api key in the authorization field", key("safe.api"),
+			func(k string) VerifyTokenRequest { return VerifyTokenRequest{Authorization: "Bearer " + k} }, http.StatusForbidden},
+		{"safe.api key that names a listed actor", func() map[string]any {
+			m := key("safe.api")
+			m["act"] = map[string]any{"client_id": keyActorClient, "sub": keyActorClient}
+			return m
+		}(), func(k string) VerifyTokenRequest { return VerifyTokenRequest{Authorization: "Bearer " + k} }, http.StatusForbidden},
+		{"key without scopes", key(""),
+			func(k string) VerifyTokenRequest { return VerifyTokenRequest{ApiKey: k} }, http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withKeyActors(t, keyActorClient)
+			asked := stubPlatformKeys(t)
+			e := newExtEnv(t, adminMapping, false)
+			e.revUsers["ak-under-test"] = tc.answer
+			w := callVerifyToken(t, tc.request("ak-under-test"), testInternalToken)
+			require.Equal(t, tc.wantCode, w.Code, w.Body.String())
+			list := &v1.UserList{}
+			require.NoError(t, e.cli.List(context.Background(), list))
+			if tc.wantCode == http.StatusOK {
+				require.Len(t, list.Items, 1)
+				return
+			}
+			require.Contains(t, w.Body.String(), msgScopedKey)
+			require.Empty(t, list.Items, "a refused credential provisions nobody")
+			require.Empty(t, *asked, "no key is looked up for a refused credential")
+		})
+	}
+}
+
 // The verdict of POST /auth/verify is the verdict of the chain, whatever the chain holds: for each
 // credential, verify and ParseToken answer alike, with and without a built-in entry. It
 // pins that verify is not a second chain that can drift from the first.

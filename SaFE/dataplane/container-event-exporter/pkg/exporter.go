@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 )
@@ -41,7 +42,15 @@ func NewExporter(cfg *Config) (*Exporter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("k8s client: %w", err)
 	}
-	return newExporter(cfg, store, k8sClient), nil
+	e := newExporter(cfg, store, k8sClient)
+	if cfg.Pods.Enabled {
+		metadataClient, err := metadata.NewForConfig(k8sCfg)
+		if err != nil {
+			return nil, fmt.Errorf("k8s metadata client: %w", err)
+		}
+		e.watcher.WatchPods(metadataClient)
+	}
+	return e, nil
 }
 
 func newExporter(cfg *Config, store *Store, k8sClient kubernetes.Interface) *Exporter {

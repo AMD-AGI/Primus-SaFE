@@ -83,11 +83,6 @@ type WorkspaceSpec struct {
 	IsDefault bool `json:"isDefault,omitempty"`
 	// Workspace image secret ID, used for downloading images
 	ImageSecrets []corev1.ObjectReference `json:"imageSecrets,omitempty"`
-	// Trigger workload processing after a period of workspace inactivity. The idletime of each scope, Unit: "12h0m0s"
-	// only for sandbox workload
-	IdleTime map[WorkspaceScope]string `json:"idleTime,omitempty"`
-	// Stop running workloads whose GPU utilization stays low, per scope
-	LowUtilization map[WorkspaceScope]LowUtilizationPolicy `json:"lowUtilization,omitempty"`
 	// Teams whose members access the workspace
 	Teams []WorkspaceTeam `json:"teams,omitempty"`
 	// Whether users may request direct access: closed (default) or approval
@@ -131,12 +126,6 @@ func (t WorkspaceTeam) EffectiveRole() WorkspaceTeamRole {
 
 // LowUtilizationPolicy stops workloads whose GPU utilization stays below a threshold
 type LowUtilizationPolicy struct {
-	// Legacy single rule: GPU utilization in percent (0-100) below which a workload counts as idle.
-	// Only used when rules is empty.
-	Threshold int `json:"threshold,omitempty"`
-	// Legacy single rule: how long the utilization must stay below the threshold, e.g. 30m (5m to 24h).
-	// Only used when rules is empty.
-	Window string `json:"window,omitempty"`
 	// A workload counts as idle when any rule matches (at most 5, each with its own window)
 	Rules []LowUtilizationRule `json:"rules,omitempty"`
 	// Average compares the across-node average, Min the least busy node. Required with a rule.
@@ -379,35 +368,6 @@ func (w *Workspace) AddPendingGrant(grant string) {
 		}
 	}
 	SetAnnotation(w, WorkspaceGrantPending, strings.Join(append(grants, grant), ","))
-}
-
-func (w *Workspace) GetIdleTime(scope WorkspaceScope) string {
-	idleTime, ok := w.Spec.IdleTime[scope]
-	if !ok {
-		return ""
-	}
-	return idleTime
-}
-
-// GetLowUtilization returns the low-utilization policy of the scope, or nil when it has none.
-func (w *Workspace) GetLowUtilization(scope WorkspaceScope) *LowUtilizationPolicy {
-	policy, ok := w.Spec.LowUtilization[scope]
-	if !ok {
-		return nil
-	}
-	return &policy
-}
-
-// EffectiveRules returns the rules of the policy, or the legacy threshold and window as the
-// only rule when there are no rules and the window is set.
-func (p *LowUtilizationPolicy) EffectiveRules() []LowUtilizationRule {
-	if len(p.Rules) > 0 {
-		return p.Rules
-	}
-	if p.Window != "" {
-		return []LowUtilizationRule{{Threshold: p.Threshold, Window: p.Window}}
-	}
-	return nil
 }
 
 // AppliesToScope reports whether the volume is mounted into workloads of the given scope.

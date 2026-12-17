@@ -1,0 +1,255 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package quota
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+)
+
+// UserQuotaReasonPrefix marks a workload that is waiting on its user's workspace ceiling.
+// It is distinct from the workspace capacity reason so the scheduler does not describe it
+// as blocked by earlier workloads.
+const UserQuotaReasonPrefix = "In queue - user quota exceeded"
+
+// UserQuotaCheckFailedPrefix marks a workload whose quota could not be evaluated, for example
+// because a stored ceiling is not a valid quantity. Only that workload waits.
+const UserQuotaCheckFailedPrefix = "In queue - user quota check failed"
+
+// IsUserQuotaReason reports whether a pending reason comes from the per-user ceiling.
+func IsUserQuotaReason(reason string) bool {
+	return strings.HasPrefix(reason, UserQuotaReasonPrefix) || strings.HasPrefix(reason, UserQuotaCheckFailedPrefix)
+}
+
+// AdmissionBefore reports whether a is admitted ahead of b.
+// A workload whose dependencies have not all ended goes after one whose dependencies have,
+// as in the scheduling queue, so a dependent never holds quota ahead of the work it waits for.
+// Then a higher priority goes first. The same priority keeps the earlier creation time.
+// The same time keeps the name that sorts first.
+func AdmissionBefore(a, b *v1.Workload) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if aReady, bReady := a.IsDependenciesEnd(), b.IsDependenciesEnd(); aReady != bReady {
+		return aReady
+	}
+	if a.Spec.Priority != b.Spec.Priority {
+		return a.Spec.Priority > b.Spec.Priority
+	}
+	if a.CreationTimestamp.Time.Before(b.CreationTimestamp.Time) {
+		return true
+	}
+	if b.CreationTimestamp.Time.Before(a.CreationTimestamp.Time) {
+		return false
+	}
+	return a.Name < b.Name
+}
+
+// Limits is the ceiling of one user, or of one team total, in one workspace for one workspace scope.
+// An empty resource field and a zero runtime mean that dimension is not limited.
+type Limits struct {
+	CPU            string
+	Memory         string
+	GPU            string
+	RuntimeSeconds int
+}
+
+// WorkspaceID is the workspace whose ceiling applies to the workload.
+// The label is set when the workload is admitted. The spec is used before that.
+func WorkspaceID(workload *v1.Workload) string {
+	if workload == nil {
+		return ""
+	}
+	if id := v1.GetWorkspaceId(workload); id != "" {
+		return id
+	}
+	return workload.Spec.Workspace
+}
+
+// TeamLimit is the total ceiling of one team in one workspace, summed over all members.
+// An empty field is not limited. Members holds the ids of the users recorded as members of the team.
+type TeamLimit struct {
+	Team    string
+	CPU     string
+	Memory  string
+	GPU     string
+	Members []string
+}
+
+// FillMembers lists the users recorded as members of each team. The requesting user is always a member.
+func FillMembers(ctx context.Context, c client.Reader, userID string, teams []TeamLimit) error {
+	users := &v1.UserList{}
+	if err := c.List(ctx, users); err != nil {
+		return err
+	}
+	for i := range teams {
+		members := map[string]bool{}
+		if userID != "" {
+			members[userID] = true
+		}
+		for j := range users.Items {
+			if slices.Contains(RecordedTeams(&users.Items[j]), teams[i].Team) {
+				members[users.Items[j].Name] = true
+			}
+		}
+		teams[i].Members = make([]string, 0, len(members))
+		for name := range members {
+			teams[i].Members = append(teams[i].Members, name)
+		}
+		sort.Strings(teams[i].Members)
+	}
+	return nil
+}
+
+// identityTeamsInUse reports whether the teams recorded on users come from the identity service.
+func identityTeamsInUse() bool {
+	return commonconfig.GetAuthMode() == commonconfig.AuthModeExternal && commonconfig.IsSCIMEnabled()
+}
+
+// RecordedTeams returns the team ids the identity service pushed to the user, or nil when
+// they are not in use, not recorded or cannot be read.
+func RecordedTeams(user *v1.User) []string {
+	if user == nil || !identityTeamsInUse() {
+		return nil
+	}
+	raw := v1.GetAnnotation(user, v1.ScimTeamsAnnotation)
+	if raw == "" {
+		return nil
+	}
+	var teams []string
+	if err := json.Unmarshal([]byte(raw), &teams); err != nil {
+		return nil
+	}
+	return teams
+}
+
+// UsageFunc returns the resources held by the users in the workspace.
+type UsageFunc func(users []string) (corev1.ResourceList, error)
+
+// CheckQuota reports the first ceiling that used plus request passes, or empty when the request fits.
+// The per-user ceiling is checked against the user's usage. Each team total is checked against the
+// usage of all its members. The ceilings have no order: any one of them can hold the request.
+// cpu, memory and gpu select which dimensions are checked.
+func CheckQuota(userID, workspaceID string, request corev1.ResourceList, limits Limits, teams []TeamLimit,
+	usage UsageFunc, cpu, memory, gpu bool) (string, error) {
+	if limits.CPU != "" || limits.Memory != "" || limits.GPU != "" {
+		used, err := usage([]string{userID})
+		if err != nil {
+			return "", err
+		}
+		reason, err := Exceeded(userID, workspaceID, used, request, limits, cpu, memory, gpu)
+		if err != nil || reason != "" {
+			return reason, err
+		}
+	}
+	for _, team := range teams {
+		teamLimits := Limits{CPU: team.CPU, Memory: team.Memory, GPU: team.GPU}
+		if !(cpu && team.CPU != "") && !(memory && team.Memory != "") && !(gpu && team.GPU != "") {
+			continue
+		}
+		used, err := usage(team.Members)
+		if err != nil {
+			return "", err
+		}
+		reason, err := exceeded(fmt.Sprintf("team %s", team.Team), workspaceID, used, request, teamLimits, cpu, memory, gpu)
+		if err != nil || reason != "" {
+			return reason, err
+		}
+	}
+	return "", nil
+}
+
+// NoUsage is a UsageFunc for a request checked on its own.
+func NoUsage([]string) (corev1.ResourceList, error) {
+	return corev1.ResourceList{}, nil
+}
+
+// QuotaReason reports the dimensions where used plus request passes the ceiling.
+// An empty result means the request fits.
+func QuotaReason(userID, workspaceID string, used, request corev1.ResourceList, limits Limits) (string, error) {
+	return Exceeded(userID, workspaceID, used, request, limits, true, true, true)
+}
+
+// ResourceGrew reports which of CPU, memory and GPU is larger in next than in prev.
+func ResourceGrew(prev, next corev1.ResourceList) (cpu, memory, gpu bool) {
+	prevCPU, nextCPU := quantityOf(prev, corev1.ResourceCPU), quantityOf(next, corev1.ResourceCPU)
+	prevMemory, nextMemory := quantityOf(prev, corev1.ResourceMemory), quantityOf(next, corev1.ResourceMemory)
+	prevGPU, nextGPU := gpuQuantity(prev), gpuQuantity(next)
+	return nextCPU.Cmp(prevCPU) > 0, nextMemory.Cmp(prevMemory) > 0, nextGPU.Cmp(prevGPU) > 0
+}
+
+// Exceeded reports the dimensions where used plus request passes the ceiling.
+// cpu, memory and gpu select which dimensions are checked.
+func Exceeded(userID, workspaceID string, used, request corev1.ResourceList, limits Limits, cpu, memory, gpu bool) (string, error) {
+	return exceeded("user "+userID, workspaceID, used, request, limits, cpu, memory, gpu)
+}
+
+// exceeded is Exceeded for a named subject, such as a user or a team.
+func exceeded(subject, workspaceID string, used, request corev1.ResourceList, limits Limits, cpu, memory, gpu bool) (string, error) {
+	var parts []string
+	checks := []struct {
+		name  string
+		on    bool
+		limit string
+		used  resource.Quantity
+		ask   resource.Quantity
+	}{
+		{"cpu", cpu, limits.CPU, used[corev1.ResourceCPU], request[corev1.ResourceCPU]},
+		{"memory", memory, limits.Memory, used[corev1.ResourceMemory], request[corev1.ResourceMemory]},
+		{"gpu", gpu, limits.GPU, gpuQuantity(used), gpuQuantity(request)},
+	}
+	for _, check := range checks {
+		if !check.on || strings.TrimSpace(check.limit) == "" {
+			continue
+		}
+		ceiling, err := resource.ParseQuantity(check.limit)
+		if err != nil {
+			return "", fmt.Errorf("invalid %s quota limit %q: %w", check.name, check.limit, err)
+		}
+		total := check.used.DeepCopy()
+		total.Add(check.ask)
+		if total.Cmp(ceiling) > 0 {
+			parts = append(parts, fmt.Sprintf("%s used %s + request %s > limit %s",
+				check.name, check.used.String(), check.ask.String(), ceiling.String()))
+		}
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("%s: %s (%s, workspace %s)",
+		UserQuotaReasonPrefix, strings.Join(parts, "; "), subject, workspaceID), nil
+}
+
+// quantityOf returns one resource, or zero when it is absent.
+func quantityOf(list corev1.ResourceList, name corev1.ResourceName) resource.Quantity {
+	if list == nil {
+		return resource.Quantity{}
+	}
+	return list[name]
+}
+
+// gpuQuantity sums NVIDIA and AMD GPU cards in a resource list.
+func gpuQuantity(list corev1.ResourceList) resource.Quantity {
+	total := resource.MustParse("0")
+	for _, name := range []corev1.ResourceName{common.NvidiaGpu, common.AmdGpu} {
+		if value, ok := list[name]; ok {
+			total.Add(value)
+		}
+	}
+	return total
+}

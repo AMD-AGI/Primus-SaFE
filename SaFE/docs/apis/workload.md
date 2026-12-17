@@ -40,6 +40,7 @@ Create a new workload.
   "entryPoints": ["cHl0aG9uIHRyYWluLnB5","cHl0aG9uIHRyYWluLnB5"],
   "priority": 0,
   "timeout": 3600,
+  "pendingTimeout": 600,
   "maxRetry": 0,
   "env": {
     "NCCL_DEBUG": "INFO",
@@ -357,8 +358,8 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 |------------------------------|----------|----------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | displayName                  | string   | Yes      | Workload display name                                                                                                                                                                                     |
 | description                  | string   | No       | Workload description                                                                                                                                                                                      |
-| workspaceId                  | string   | Yes      | Workspace ID                                                                                                                                                                                              |
-| groupVersionKind.kind        | string   | Yes      | Workload type: PyTorchJob/Deployment/StatefulSet/Authoring/AutoscalingRunnerSet/TorchFT                                                                                                                   |
+| workspaceId                  | string   | Yes      | Workspace ID. The field `workspace` is accepted as well; `workspaceId` wins when both are set |
+| groupVersionKind.kind        | string   | Yes      | Workload type: PyTorchJob/Deployment/StatefulSet/Authoring/AutoscalingRunnerSet/TorchFT/RayJob/MonarchJob/GithubRunner/Sandbox/DynamoDeployment/InferaDeployment. See "Workload Types" |
 | groupVersionKind.version     | string   | Yes      | Version, usually v1                                                                                                                                                                                       |
 | images                       | []string | No       | Image address. The length of the `images` array should match the length of the `resources` array to ensure that each resource has a corresponding image configuration.                                    |
 | entryPoints                  | []string | No       | Startup command/script (Base64 encoded). The length of the `entryPoints` array should match the length of the `resources` array to ensure that each resource has a corresponding entryPoint configuration. |
@@ -370,7 +371,8 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 | resources[].ephemeralStorageLimit | string | No | Ephemeral-storage limit for pod, e.g. "100Gi". Default: equal to ephemeralStorage. Must not be smaller than ephemeralStorage; the pod is scheduled on ephemeralStorage and evicted by the kubelet when its usage passes this limit |
 | resources[].replica          | int      | Yes      | Number of replicas. See below for special rules when `specifiedNodes` is provided.                                                                                                                        |
 | priority                     | int      | No       | Priority (0-2), default 0                                                                                                                                                                                 |
-| timeout                      | int      | No       | Timeout in seconds, 0 means no timeout, 	The timeout is calculated from the moment the workload is dispatched.                                                                                            |
+| timeout                      | int      | No       | Timeout in seconds. Counted from the workload's startTime, once it is running; time spent queued does not count. An unset or 0 value is filled with the runtime limit of the workspace policy, and 0 means no timeout only when the policy sets no limit. A value above that limit requires the `workload/long-runtime` grant in the workspace. |
+| pendingTimeout               | int      | No       | Maximum time in seconds the workload may wait in the queue. 0 or unset disables it. Counted from the creation of the workload, or from its latest scheduled start time (`cronJobs` with action `start`) when that is later, until the workload starts. A workload still pending when it is reached is stopped and removed, with the stop reason `pending_timeout`. Cannot be negative. |
 | maxRetry                     | int      | No       | Maximum retry count, default 0                                                                                                                                                                            |
 | env                          | object   | No       | Environment variable key-value pairs                                                                                                                                                                      |
 | githubAuth                   | object   | No       | CICD (`AutoscalingRunnerSet`) only: GitHub credentials. `type`=`pat` with `token`, or `type`=`github_app` with `appId`, `installationId`, `privateKey`. Preferred over `GITHUB_PAT` in `env`.                |
@@ -385,29 +387,41 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 | liveness.initialDelaySeconds | int      | No       | Liveness initial delay seconds, default 600                                                                                                                                                               |
 | liveness.periodSeconds       | int      | No       | Liveness check period seconds, default 3                                                                                                                                                                  |
 | liveness.failureThreshold    | int      | No       | Liveness failure threshold, default 3                                                                                                                                                                     |
+| liveness.timeoutSeconds      | int      | No       | Liveness probe timeout in seconds. Kubernetes default of 1 when unset                                                                                                                                     |
+| readiness.*                  | object   | No       | Readiness probe, only for Deployment/StatefulSet. Takes the same fields as `liveness`: `path`, `port`, `initialDelaySeconds`, `periodSeconds`, `failureThreshold`, `timeoutSeconds`                          |
 | service.protocol             | string   | No       | Service protocol, e.g. TCP/UDP, default TCP                                                                                                                                                               |
 | service.port                 | int      | No       | Service port for external access                                                                                                                                                                          |
 | service.nodePort             | int      | No       | Service NodePort (for NodePort type)                                                                                                                                                                      |
 | service.targetPort           | int      | No       | Target container port. On a hostNetwork workload it may not be a host port that SaFE's RayJob (GCS 6379, dashboard 8265, metrics) or Monarch (26600) workloads bind, unless the workload is of that kind |
 | service.serviceType          | string   | No       | Service type, e.g. ClusterIP/NodePort                                                                                                                                                                     |
 | service.extends              | object   | No       | Additional service fields (advanced)                                                                                                                                                                      |
+| service.name                 | string   | No       | Kubernetes Service name. Defaults to the workload ID                                                                                                                                                      |
+| service.extraSelectors       | object   | No       | Extra label selectors merged onto the default workload selector of the Service, e.g. to limit the endpoints of a multi-role workload to one role                                                         |
 | dependencies                 | []string | No       | Dependent workload IDs that must complete first                                                                                                                                                           |
 | cronJobs[].schedule          | string   | No       | Scheduled trigger time (RFC3339 Milli timestamp)                                                                                                                                                          |
 | cronJobs[].action            | string   | No       | Action to perform, e.g. start                                                                                                                                                                             |
 | secrets                      | []object | No       | Secrets automatically use all image secrets bound to the workspace.  You can also define your own Secret, such as a token used for CI/CD                                                                  |
 | secrets[].id                 | string   | Yes      | Secret ID                                                                                                                                                                                                 |
+| secrets[].type               | string   | No       | Secret type: image/ssh/general                                                                                                                                                                            |
+| secrets[].asEnv              | bool     | No       | Also expose the keys of a `general` secret to every container as environment variables. Only keys that are valid environment variable names are exposed. Default false                                  |
 | isTolerateAll                | bool     | No       | Whether to tolerate all node taints                                                                                                                                                                       |
 | labels                       | object   | No       | User-defined labels (key-value pairs). Keys cannot start with "primus-safe"                                                                                                                               |
 | annotations                  | object   | No       | User-defined annotations (key-value pairs). Keys cannot start with "primus-safe"                                                                                                                          |
 | preheat                      | bool     | No       | Whether to preheat the workload to prepare image in advance                                                                                                                                               |
 | workloadId                   | string   | NO       | If a workload ID is specified, use that ID directly instead of generating one from the display name.                                                                                                      |
-| userEntry.id                 | string   | NO       | The workload will be created using that specific user ID. This field is only accessible to administrators.                                                                                                |
-| userEntry.name               | string   | NO       | The workload will be created using that specific user name. This field is only accessible to administrators.                                                                                              |
+| userEntity.id                | string   | No       | The workload will be created using that specific user ID. This field is only accessible to administrators; for any other caller it is ignored.                                                           |
+| userEntity.name              | string   | No       | The workload will be created using that specific user name. This field is only accessible to administrators; for any other caller it is ignored.                                                         |
 | privileged                   | bool     | No       | Whether to run the workload in privileged mode. Creating one requires the `workload/privileged` grant in the workspace (the important-user role grants it to the important users of the workspace; workspace administrators and system administrators hold it as well).                                  |
 | useWorkspaceStorage          | bool     | No       | Whether to use the workspace storage for workload. Default true.                                                                                                                                          |
 | workspaceStorageReadOnly     | bool     | No       | Whether to mount every workspace volume read-only, whatever its access mode. On external nodes the user directory is not mounted and shared paths are read-only. Cannot be changed after creation. Default false. |
 | hostpath                     | []string | No       | Host paths to mount into the workload. Each must be the directory a `hostpath` volume of the workspace mounted into the workload's scope mounts (`hostPath`, joined with `subPath`), or a directory under it, but not, for a volume with `enableUserDir`, that directory itself or its `users` directories; it is mounted read-only when that volume is `ReadOnlyMany`. Any other host path, and any path that reaches a volume with `requiresPrivilegedGrant`, requires the `workload/privileged` grant in the workspace (the important-user role grants it to the important users of the workspace; workspace administrators and system administrators hold it as well). |
 | forceHostNetwork             | bool     | No       | Whether to use host network forcibly. Default logic relies on task size: it triggers only for multi-node tasks using full GPU allocation.                                                    |
+| proxyAuth                    | object   | No       | CICD (`AutoscalingRunnerSet`/`GithubRunner`) only: egress proxy credential the runner registers through, with `username` and `password`. It is written to the runner's Secret and never to the workload env. |
+| ownerId                      | string   | No       | ID of an owner workload this workload is bound to. The owner must exist and cannot be the workload itself; the workload is stopped when its owner ends                                                    |
+| lowUtilizationExempt         | bool     | No       | Keep the workload out of the low-utilization policy of its workspace. Setting it requires the `workload/low-util-exempt` grant in the workspace (workspace administrators and system administrators hold it) |
+| userDirMounts                | bool     | No       | Set to false to mount the hostpath volumes of an external workload whole, as when `external_execution.user_dir_mounts` is off. Only a system administrator may set it                                     |
+| dynamoOptions                | object   | No       | `DynamoDeployment` only: backend framework, KV transfer backend, service roles and multi-node roles. See [dynamo-options-design.md](./dynamo-options-design.md)                                         |
+| inferaOptions                | object   | No       | `InferaDeployment` only: same structure as `dynamoOptions`, with an additional `idleRoles` list. Applied at creation                                                                                     |
 
 **Replica Rules when `specifiedNodes` is provided**:
 
@@ -451,7 +465,7 @@ Get workload list with filtering and pagination support.
 | userId | string | No | Filter by user ID                                                                                                              |
 | userName | string | No | Filter by username (fuzzy match)                                                                                               |
 | phase | string | No | Filter by status: Succeeded/Failed/Pending/Running/Stopped/Updating/NotReady (comma-separated)                                 |
-| kind | string | No | Filter by type: Deployment/PyTorchJob/StatefulSet/Authoring/AutoscalingRunnerSet/TorchFT (comma-separated)                     |
+| kind | string | No | Filter by type: Deployment/PyTorchJob/StatefulSet/Authoring/AutoscalingRunnerSet/GithubRunner/TorchFT/RayJob/MonarchJob/Sandbox/DynamoDeployment/InferaDeployment (comma-separated) |
 | description | string | No | Filter by description (fuzzy match)                                                                                            |
 | workloadId | string | No | Filter by workload ID (fuzzy match)                                                                                            |
 | since | string | No | Start time, RFC3339 Milli format: 2006-01-02T15:04:05.000Z                                                                     |
@@ -523,8 +537,8 @@ Get workload list with filtering and pagination support.
 | clusterId                    | string | Cluster the workload belongs to                                                          |
 | userId                       | string | ID of the user who submitted the workload                                                |
 | userName                     | string | Username of the submitter                                                                |
-| phase                        | string | Status: Pending/Running/Succeeded/Failed/Stopped/Updating/NotReady                       |
-| message                      | string | Pending reason (shown when applicable)                                                   |
+| phase                        | string | Status: Pending/Running/Succeeded/Failed/Stopped/Updating/NotReady. See "Workload Status" |
+| message                      | string | Pending reason (shown when applicable), the wait of a dispatched workload no node has taken yet (NotReady), or the failure reason (Failed) |
 | priority                     | int | Scheduling priority (0-2), default 0                                                     |
 | maxRetry                     | int | Failure retry limit. default 0                                                           |
 | creationTime                 | string | Creation time (RFC3339), e.g. "2025-01-15T10:30:00"                                      |
@@ -532,13 +546,14 @@ Get workload list with filtering and pagination support.
 | endTime                      | string | End time (RFC3339), empty if not finished                                                |
 | deletionTime                 | string | Deletion time (RFC3339), empty if not deleted                                            |
 | duration                     | string | Human-readable duration from start to end (or now), e.g. "1h30m45s"                      |
-| secondsUntilTimeout          | int | Seconds until timeout from start; -1 if not started                                      |
+| secondsUntilTimeout          | int | Seconds until timeout, counted from the start time; -1 if a timeout is set but the workload has not started; 0 when no timeout is set or the workload has ended |
 | queuePosition                | int | Queue position when workload is pending                                                  |
 | dispatchCount                | int | Number of dispatch attempts                                                              |
 | isTolerateAll                | bool | Whether to tolerate all node taints                                                      |
 | groupVersionKind.kind        | string | Workload type: PyTorchJob/Deployment/StatefulSet/Authoring/AutoscalingRunnerSet/TorchFT  |
 | groupVersionKind.version     | string | API version (usually v1)                                                                 |
-| timeout                      | int | Timeout seconds (0 means no timeout)                                                     |
+| timeout                      | int | Timeout seconds (0 means no timeout). Counted from the start of the workload                |
+| pendingTimeout               | int | Maximum queue time in seconds. Only returned while the workload is Pending and a pending timeout is set |
 | workloadUid                  | string | Workload UID                                                                             |
 | avgGpuUsage                  | float | Average GPU usage in the last 3 hours; -1 if unavailable                                 |
 | scaleRunnerSet               | string | Associated Scale Runner Set ID for CI/CD workloads (if any)                              |
@@ -606,7 +621,7 @@ Get detailed information about a specific workload.
   },
   "conditions": [
     {
-      "type": "Dispatched",
+      "type": "AdminDispatched",
       "status": "True",
       "lastTransitionTime": "2025-01-15T10:31:00.000Z",
       "reason": "Dispatch0",
@@ -617,7 +632,7 @@ Get detailed information about a specific workload.
     {
       "podId": "my-training-job-abc123-worker-0",
       "phase": "Running",
-      "nodeName": "node-001",
+      "adminNodeName": "node-001",
       "sshCommand": "ssh user-001.my-training-job-abc123-worker-0.cluster-workspace@10.0.0.1"
     }
   ],
@@ -670,15 +685,16 @@ Only fields not already covered by "List Workloads" are listed below. Other fiel
 | entryPoints                     | []string   | Startup command/script (in base64 encoding)                                                                                             |
 | isSupervised                    | bool       | When enabled, it performs operations like hang detection                                                                                |
 | ttlSecondsAfterFinished         | int        | The lifecycle after completion, in seconds, default 60.                                                                                 |
-| env                             | object     | Environment variables key-value pairs                                                                                                   |
-| conditions[].type               | string     | Condition type, e.g. AdminScheduled/AdminDispatched/K8sPending/K8sSucceeded/K8sFailed/K8sRunning/AdminFailover/AdminFailed/AdminStopped |
+| env                             | object     | Environment variables key-value pairs. A credential value is returned as `******` to a caller who is neither the owner of the workload nor a system administrator |
+| conditions[].type               | string     | Condition type: AdminScheduling/AdminScheduled/AdminDispatched/K8sPending/K8sSucceeded/K8sFailed/K8sNotReady/K8sRunning/K8sUpdating/K8sDeleted/AdminFailover/AdminFailed/AdminStopped/AdminLowUtilization/RuntimeExtended/LowUtilizationExempt |
 | conditions[].status             | string     | Condition status: True/False/Unknown                                                                                                    |
 | conditions[].lastTransitionTime | string     | Last transition time of the condition                                                                                                   |
-| conditions[].reason             | string     | Dispatch count                                                                                                                          |
-| conditions[].message            | string     | Human-readable message for the condition                                                                                                |
+| conditions[].reason             | string     | Reason of the condition; for most conditions it names the dispatch count, e.g. `run_1_times`                                           |
+| conditions[].message            | string     | Human-readable message for the condition. For `AdminStopped` it states why the workload was stopped, e.g. a timeout or a pending timeout |
 | pods[].podId                    | string     | Pod ID of a workload pod                                                                                                                |
+| pods[].podUid                   | string     | UID of the pod. A pod of the same name created later has another                                                                        |
+| pods[].resourceId               | int        | Index of the `resources` entry the pod is bound to; below 0 when it belongs to none                                                    |
 | pods[].phase                    | string     | Pod phase, e.g. Pending/Running/Succeeded/Failed                                                                                        |
-| pods[].k8sNodeName              | string     | The Kubernetes node that the Pod is scheduled on                                                                                        |
 | pods[].adminNodeName            | string     | The Admin Node name where the pod is scheduled on                                                                                       |
 | pods[].sshCommand               | string     | SSH command for direct login into the container                                                                                         |
 | pods[].startTime                | string     | Pod start time                                                                                                                          |
@@ -686,9 +702,10 @@ Only fields not already covered by "List Workloads" are listed below. Other fiel
 | pods[].hostIP                   | string     | The node IP address where the Pod is running                                                                                            |
 | pods[].podIP                    | string     | The pod IP address where the Pod is running                                                                                             |
 | pods[].rank                     | string     | The rank of pod, only for pytorch-job                                                                                                   |
-| pods[].groupId                  | int        | The group id of pod, only for TorchFT job                                                                                               
+| pods[].failedMessage            | string     | Why the pod failed, when it did; may be empty                                                                                           |
+| pods[].groupId                  | int        | The group id of pod. TorchFT: 0 lighthouse, above 0 worker. MonarchJob: -1 client, 0 or above mesh                                                                                               
 | pods[].containers[].name        | string     | Container name                                                                                                                          |
-| pods[].containers[].reason      | string     | (brief) reason from the last termination of the container                                                                               |
+| pods[].containers[].reason      | string     | Why the container last terminated, as the kubelet named it: OOMKilled/Error/ContainerCannotRun/DeadlineExceeded/Completed             |
 | pods[].containers[].message     | string     | Message regarding the last termination of the container                                                                                 |
 | pods[].containers[].exitCode    | int32      | Exit status from the last termination of the container                                                                                  |
 | nodes                           | [][]string | The node used for each workload execution, e.g. [["node-001"]]                                                                          |
@@ -712,6 +729,7 @@ Only fields not already covered by "List Workloads" are listed below. Other fiel
 | workloadUid                     | string     | UID of the workload                                                                                                                     |
 | privileged                      | bool       | Whether to run the workload in privileged mode.                                                                                         |
 | useWorkspaceStorage             | bool       | Whether to use the workspace storage for workload. Default true.                                                                        |
+| lowUtilizationExempt            | bool       | Whether the workload is kept out of the low-utilization policy of its workspace                                                         |
 | forceHostNetwork                | bool       | Whether to use the Host Network  forcibly                                                                                                       |
 | hostpath                        | []string   | Extra host paths mounted into the workload (`spec.hostpath`); omitted when there are none. Refer to the CreateWorkload parameter       |
 
@@ -721,7 +739,7 @@ Only fields not already covered by "List Workloads" are listed below. Other fiel
 
 ### 4. Update Workload
 
-Partially update workload configuration (only when running).
+Partially update workload configuration. The workload must still exist as a live resource; a workload that has been removed can no longer be edited.
 
 **Endpoint**: `PATCH /api/v1/workloads/{WorkloadId}`
 
@@ -781,7 +799,15 @@ Partially update workload configuration (only when running).
 }
 ```
 
-***Example 2: CICD Workload - Update GitHub PAT***
+***Example 2: Change the pending timeout of a pending workload***
+
+```json
+{
+  "pendingTimeout": 1800
+}
+```
+
+***Example 3: CICD Workload - Update GitHub PAT***
 
 ```json
 {
@@ -815,12 +841,17 @@ Partially update workload configuration (only when running).
 | images              | []string  | No | Image address             |
 | entryPoints         | []string  | No | Startup command/script (Base64 encoded)                          |
 | description         | string    | No | Workload description                                             |
-| timeout             | int       | No | Timeout in seconds; 0 means no timeout                           |
+| timeout             | int       | No | Timeout in seconds. Allowed on a running workload, still counted from the workload's startTime for all replicas at once. A value already reached stops the workload at once. A value above the runtime limit of the workspace policy, or 0 when the policy sets a limit, requires the `workload/long-runtime` grant in the workspace. The pods carry the timeout in the annotation `autopilot.amd.com/timeout-seconds`, which is rewritten when it changes. |
+| pendingTimeout      | int       | No | Maximum queue time in seconds; 0 disables it. Can be changed only while the workload is Pending, and cannot be negative. Sending the value the workload already has is accepted in any phase |
 | maxRetry            | int       | No | Failure retry limit                                              |
-| env                 | object    | No | Environment variable key-value pairs                             |
+| env                 | object    | No | Environment variable key-value pairs. A credential value sent back as `******` keeps the stored value |
 | githubAuth          | object    | No | CICD (`AutoscalingRunnerSet`) only: new PAT (`type`/`token`) or GitHub App credentials; preferred over embedding `GITHUB_PAT` in `env` when rotating tokens |
+| proxyAuth           | object    | No | CICD only: new egress proxy credential (`username`/`password`) for the runner |
+| lowUtilizationExempt | bool     | No | Set or clear the exemption of the workload from the low-utilization policy of its workspace. A change requires the `workload/low-util-exempt` grant in the workspace |
 | cronJobs[].schedule | string    | No | Scheduled trigger time (RFC3339), e.g. "2025-09-30T16:04:00.000Z" |
 | cronJobs[].action   | string    | No | Action to perform, e.g. "start"                                  |
+| service.name        | string    | No | Kubernetes Service name                                          |
+| service.extraSelectors | object | No | Extra label selectors merged onto the default workload selector  |
 | service.protocol    | string    | No | Service protocol, e.g. TCP/UDP, default TCP                      |
 | service.port        | int       | No | Service port for external access                                 |
 | service.nodePort    | int       | No | Service NodePort (for NodePort type)                             |
@@ -853,7 +884,7 @@ Delete a specific workload.
 
 Stop a running workload.
 
-**Endpoint**: `POST /api/custom/workloads/{WorkloadId}/stop`
+**Endpoint**: `POST /api/v1/workloads/{WorkloadId}/stop`
 
 **Authentication Required**: Yes
 
@@ -940,7 +971,7 @@ Clone existing workloads in batch.
 
 Get logs from a specific pod of the workload.
 
-**Endpoint**: `GET /api/custom/workloads/{WorkloadId}/pods/{PodId}/logs`
+**Endpoint**: `GET /api/v1/workloads/{WorkloadId}/pods/{PodId}/logs`
 
 **Authentication Required**: Yes
 
@@ -980,7 +1011,7 @@ Get logs from a specific pod of the workload.
 
 Get container list and available shells for a workload pod.
 
-**Endpoint**: `GET /api/custom/workloads/{WorkloadId}/pods/{PodId}/containers`
+**Endpoint**: `GET /api/v1/workloads/{WorkloadId}/pods/{PodId}/containers`
 
 **Authentication Required**: Yes
 
@@ -1019,7 +1050,7 @@ Get container list and available shells for a workload pod.
 
 Get Service information associated with the workload.
 
-**Endpoint**: `GET /api/custom/workloads/:name/service`
+**Endpoint**: `GET /api/v1/workloads/{WorkloadId}/service`
 
 **Authentication Required**: Yes
 
@@ -1027,7 +1058,7 @@ Get Service information associated with the workload.
 
 | Parameter | Description |
 |-----------|-------------|
-| name | Workload ID |
+| WorkloadId | Workload ID |
 
 **Response Example**:
 
@@ -1066,17 +1097,69 @@ Port fields:
 
 ---
 
+### 13. Resume Workload
+
+Create a workload again under the ID of an existing one. The owner of the original workload is kept.
+
+**Endpoint**: `POST /api/v1/workloads/{WorkloadId}/resume`
+
+**Authentication Required**: Yes
+
+**Path Parameters**:
+
+| Parameter | Description |
+|-----------|-------------|
+| WorkloadId | ID of the workload to resume |
+
+**Request Parameters**: The same body as "Create Workload". The workload is created with the given `WorkloadId`, and with the user ID and name of the original workload. A caller who cannot see the credentials of the original workload sends the `******` placeholders it read, and the stored values are kept.
+
+**Response**: The same as "Create Workload": the ID of the workload.
+
+The nodes used by the earlier run are archived and returned in `nodesHistory` of "Get Workload Details". The API requires the database to be enabled.
+
+---
+
+### 14. Get Workload Pending Reason
+
+Explain why a workload is Pending, or why a Deployment/StatefulSet/AutoscalingRunnerSet is NotReady.
+
+**Endpoint**: `GET /api/v1/workloads/{WorkloadId}/pending-reason`
+
+**Authentication Required**: Yes
+
+**Path Parameters**:
+
+| Parameter | Description |
+|-----------|-------------|
+| WorkloadId | Workload ID |
+
+**Response Example**:
+
+```json
+{
+  "reason": "In queue - insufficient resources, no gpu available"
+}
+```
+
+**Field Description**:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| reason | string | One sentence stating why the workload waits. Empty when the workload is in any other phase, or no longer exists |
+
+---
+
 ## Workload Status
 
 | Status | Description                                                     |
 |--------|-----------------------------------------------------------------|
-| Pending | Waiting for scheduling                                          |
+| Pending | Waiting for scheduling. A workload that waits longer than its `pendingTimeout` is stopped and removed |
 | Running | Currently running                                               |
 | Succeeded | Completed successfully                                          |
 | Failed | Execution failed                                                |
-| Stopped | Stopped                                                         |
+| Stopped | Stopped by a user, or by the platform: timeout, pending timeout, low utilization, or the end of its owner. The message of the `AdminStopped` condition states the reason |
 | Updating | Being updated, only for Deployment/StatefulSet                                                 |
-| NotReady | not ready, only for Deployment/StatefulSet/AutoscalingRunnerSet |
+| NotReady | not ready, only for Deployment/StatefulSet/AutoscalingRunnerSet/MonarchJob |
 
 
 ## Workload Types
@@ -1089,6 +1172,12 @@ Port fields:
 | Authoring            | Development environment               | Interactive development |
 | AutoscalingRunnerSet | GitHub Actions autoscaling runner set | CI/CD runners |
 | TorchFT              | Fault-tolerant distributed training   | Deep learning training |
+| RayJob               | Ray cluster job                       | Distributed training |
+| MonarchJob           | Monarch distributed job               | Deep learning training |
+| GithubRunner         | Persistent self-hosted GitHub Actions runner (StatefulSet) | CI/CD runners |
+| DynamoDeployment     | Dynamo inference deployment, see `dynamoOptions` | Inference service |
+| InferaDeployment     | Infera inference deployment, see `inferaOptions` | Inference service |
+| Sandbox              | Agent sandbox                         | Agent execution |
 
 ## Notes
 
@@ -1096,5 +1185,6 @@ Port fields:
 2. **Node Specification**: When `specifiedNodes` is set, `replica` will be automatically set to the number of nodes. Use `nodesAffinity` (`required` / `preferred`) to control whether those nodes, and any `excludedNodes`, are a hard or soft constraint; if omitted with non-empty `specifiedNodes`, the API defaults to `required`.
 3. **Resource Units**: CPU is in cores, memory format like "256Gi"
 4. **Priority**: 0 is low, 1 is med, 2 is high (requires appropriate permissions)
-5. **Timeout Setting**: timeout of 0 means no timeout, otherwise in seconds
+5. **Timeout Setting**: A positive timeout is seconds counted from the workload's startTime; time spent queued does not count. An unset or 0 timeout is filled with the runtime limit of the workspace policy, and means no timeout only when the policy sets none. It can be changed on a running workload; see the update API.
 6. **Secrets**: User-defined secrets: image-type secrets are added to k8s imagePullSecrets, and default-type secrets are mounted under /etc/secrets/{secret.id}.
+7. **Pending Timeout**: `pendingTimeout` is seconds a workload may wait in the queue; 0 or unset disables it. It is counted from the creation of the workload, or from its latest scheduled start time when that is later, until the workload starts. A workload still pending when it is reached is stopped and removed, and its `AdminStopped` condition states that it was pending longer than its pending timeout. A pending workload has no pod, so no pod event is written. It can be changed only while the workload is Pending.

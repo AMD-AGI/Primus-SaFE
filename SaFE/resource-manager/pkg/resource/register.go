@@ -13,8 +13,12 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/gpuutilization"
+	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 )
 
@@ -64,6 +68,9 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 	if err := SetupAddonSuiteController(mgr); err != nil {
 		return fmt.Errorf("failed to set up addon suite controller: %+v", err)
 	}
+	if err := SetupStorageClusterController(mgr); err != nil {
+		return fmt.Errorf("failed to set up storage cluster controller: %v", err)
+	}
 	if err := SetupImageImportJobReconciler(mgr); err != nil {
 		return fmt.Errorf("failed to set up image import job controller: %v", err)
 	}
@@ -76,23 +83,31 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 	if err := SetupGitHubWorkflowController(mgr); err != nil {
 		return fmt.Errorf("failed to set up github workflow controller: %v", err)
 	}
-	if err := SetupWorkspacePolicyWriteBack(mgr); err != nil {
-		return fmt.Errorf("failed to set up workspace policy write-back: %v", err)
-	}
 
 	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
 	discovery := robustclient.NewDiscovery(mgr.GetClient(), rc, 30*time.Second)
 	discovery.Start(ctx)
 
 	opensearch.InitRobustClient(rc)
+	opensearch.InitDataplaneCaller(dataplaneclient.CallerResourceManager)
 
+	if err := SetupDataplaneGrafanaController(mgr, rc); err != nil {
+		return fmt.Errorf("failed to set up dataplane grafana controller: %v", err)
+	}
 	if err := SetupWorkloadRobustSyncer(mgr, rc); err != nil {
 		return fmt.Errorf("failed to set up workload robust syncer: %v", err)
 	}
 	if err := SetupNodeRobustSyncer(mgr, rc); err != nil {
 		return fmt.Errorf("failed to set up node robust syncer: %v", err)
 	}
+	// One informer per data-plane cluster on its GPUUtilization objects, on the client factory the
+	// cluster controller keeps for it, shared by the usage collector and the statistics sync.
+	clusterClients := commonutils.NewObjectManagerSingleton()
+	gpuReader := gpuutilization.NewReader(gpuutilization.FromFactories(func(cluster string) (*commonclient.ClientFactory, error) {
+		return commonutils.GetK8sClientFactory(clusterClients, cluster)
+	}))
 	var connectUsageStore func() workspaceUsageStore
+	var connectStatsStore func() statsStore
 	if commonconfig.IsDBEnable() {
 		connectUsageStore = func() workspaceUsageStore {
 			if db := dbclient.NewClient(); db != nil {
@@ -100,9 +115,18 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 			}
 			return nil
 		}
+		connectStatsStore = func() statsStore {
+			if db := dbclient.NewClient(); db != nil {
+				return db
+			}
+			return nil
+		}
 	}
-	if err := SetupWorkspaceUsageCollector(mgr, rc, connectUsageStore); err != nil {
+	if err := SetupWorkspaceUsageCollector(mgr, rc, gpuReader, connectUsageStore); err != nil {
 		return fmt.Errorf("failed to set up workspace usage collector: %v", err)
+	}
+	if err := SetupStatsSyncer(mgr, gpuReader, connectStatsStore); err != nil {
+		return fmt.Errorf("failed to set up statistics sync: %v", err)
 	}
 	var connectAccessStore func() workspaceAccessStore
 	if commonconfig.IsDBEnable() {

@@ -19,18 +19,24 @@ type AmdV1Interface interface {
 	AddonsGetter
 	AddonSuitesGetter
 	AddonTemplatesGetter
+	AlertsGetter
+	AlertRulesGetter
+	AlertSilencesGetter
 	ClustersGetter
 	FaultsGetter
+	GPUUtilizationsGetter
 	ModelsGetter
 	NodesGetter
 	NodeFlavorsGetter
 	NodeTemplatesGetter
+	NotificationChannelsGetter
+	NotificationTemplatesGetter
 	OpsJobsGetter
 	PoliciesGetter
 	PolicyConfigsGetter
-	QosesGetter
 	ResourceTemplatesGetter
 	RolesGetter
+	StorageClustersGetter
 	UsersGetter
 	WorkloadsGetter
 	WorkspacesGetter
@@ -53,12 +59,28 @@ func (c *AmdV1Client) AddonTemplates(namespace string) AddonTemplateInterface {
 	return newAddonTemplates(c, namespace)
 }
 
+func (c *AmdV1Client) Alerts(namespace string) AlertInterface {
+	return newAlerts(c, namespace)
+}
+
+func (c *AmdV1Client) AlertRules() AlertRuleInterface {
+	return newAlertRules(c)
+}
+
+func (c *AmdV1Client) AlertSilences() AlertSilenceInterface {
+	return newAlertSilences(c)
+}
+
 func (c *AmdV1Client) Clusters(namespace string) ClusterInterface {
 	return newClusters(c, namespace)
 }
 
 func (c *AmdV1Client) Faults(namespace string) FaultInterface {
 	return newFaults(c, namespace)
+}
+
+func (c *AmdV1Client) GPUUtilizations(namespace string) GPUUtilizationInterface {
+	return newGPUUtilizations(c, namespace)
 }
 
 func (c *AmdV1Client) Models(namespace string) ModelInterface {
@@ -77,6 +99,14 @@ func (c *AmdV1Client) NodeTemplates(namespace string) NodeTemplateInterface {
 	return newNodeTemplates(c, namespace)
 }
 
+func (c *AmdV1Client) NotificationChannels() NotificationChannelInterface {
+	return newNotificationChannels(c)
+}
+
+func (c *AmdV1Client) NotificationTemplates() NotificationTemplateInterface {
+	return newNotificationTemplates(c)
+}
+
 func (c *AmdV1Client) OpsJobs(namespace string) OpsJobInterface {
 	return newOpsJobs(c, namespace)
 }
@@ -89,16 +119,16 @@ func (c *AmdV1Client) PolicyConfigs() PolicyConfigInterface {
 	return newPolicyConfigs(c)
 }
 
-func (c *AmdV1Client) Qoses() QosInterface {
-	return newQoses(c)
-}
-
 func (c *AmdV1Client) ResourceTemplates(namespace string) ResourceTemplateInterface {
 	return newResourceTemplates(c, namespace)
 }
 
 func (c *AmdV1Client) Roles(namespace string) RoleInterface {
 	return newRoles(c, namespace)
+}
+
+func (c *AmdV1Client) StorageClusters() StorageClusterInterface {
+	return newStorageClusters(c)
 }
 
 func (c *AmdV1Client) Users(namespace string) UserInterface {

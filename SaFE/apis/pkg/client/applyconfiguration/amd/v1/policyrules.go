@@ -16,9 +16,12 @@ type PolicyRulesApplyConfiguration struct {
 	LowUtilization *LowUtilizationPolicyApplyConfiguration `json:"lowUtilization,omitempty"`
 	// Sandbox idle timeout as a duration of at least 1m, e.g. 2h. "-1" means no idle timeout.
 	IdleTime *string `json:"idleTime,omitempty"`
-	// Timeout ceiling in seconds, 60 to 2592000. -1 always passes. Accepted once
-	// workload.policy_max_runtime_enable is on.
-	MaxRuntime *int `json:"maxRuntime,omitempty"`
+	// Timeout ceiling in seconds keyed by workspace scope (Authoring, CICD, Infer, Ray, Sandbox,
+	// Train), each 60 to 2592000 or -1 which always passes. A scope without an entry is not set.
+	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
+	// Ceiling of the nodes one workload takes, at least 1. The nodes are counted by packing the
+	// workload's pods onto nodes of the workspace's node flavor.
+	WorkloadMaxNodes *int `json:"workloadMaxNodes,omitempty"`
 	// Ceiling of one user, summed over the user's workloads in the workspace. Each field is a
 	// quantity, or "-1" which always passes.
 	MaxResources *ResourceCapApplyConfiguration `json:"maxResources,omitempty"`
@@ -49,11 +52,25 @@ func (b *PolicyRulesApplyConfiguration) WithIdleTime(value string) *PolicyRulesA
 	return b
 }
 
-// WithMaxRuntime sets the MaxRuntime field in the declarative configuration to the given value
+// WithMaxRuntime puts the entries into the MaxRuntime field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, the entries provided by each call will be put on the MaxRuntime field,
+// overwriting an existing map entries in MaxRuntime field with the same key.
+func (b *PolicyRulesApplyConfiguration) WithMaxRuntime(entries map[string]int) *PolicyRulesApplyConfiguration {
+	if b.MaxRuntime == nil && len(entries) > 0 {
+		b.MaxRuntime = make(map[string]int, len(entries))
+	}
+	for k, v := range entries {
+		b.MaxRuntime[k] = v
+	}
+	return b
+}
+
+// WithWorkloadMaxNodes sets the WorkloadMaxNodes field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the MaxRuntime field is set to the value of the last call.
-func (b *PolicyRulesApplyConfiguration) WithMaxRuntime(value int) *PolicyRulesApplyConfiguration {
-	b.MaxRuntime = &value
+// If called multiple times, the WorkloadMaxNodes field is set to the value of the last call.
+func (b *PolicyRulesApplyConfiguration) WithWorkloadMaxNodes(value int) *PolicyRulesApplyConfiguration {
+	b.WorkloadMaxNodes = &value
 	return b
 }
 

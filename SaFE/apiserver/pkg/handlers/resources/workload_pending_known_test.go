@@ -23,6 +23,7 @@ const (
 	knownTestAccount  = "a1_primus_safe"
 	knownTestEarlier  = `pod didn't trigger scale-up: controller: no submit account has room under QoS "amd-hyperloom-qos": a1_primus_safe has 1 of the scheduler's 1 per user`
 	knownTestCurrent  = `pod didn't trigger scale-up: no submit account has room under QoS "amd-hyperloom-qos": a1_primus_safe has 1 job(s) submitted and not yet ended, at the scheduler's limit of 1 per user`
+	knownTestPoolFull = `pod didn't trigger scale-up: the Pod's group needs a job of 1 nodes and the pool's resources have room for 0 more of them; the Pod stays Pending`
 	knownTestWorkload = "aka-test-z8c44"
 )
 
@@ -90,8 +91,109 @@ func TestAccountLimitOfSkipsBoundPods(t *testing.T) {
 				Type:           corev1.EventTypeWarning,
 				LastTimestamp:  metav1.Now(),
 			}
-			_, _, ok := accountLimitOf(context.Background(), k8sfake.NewSimpleClientset(pod, event), knownTestWorkload)
+			_, _, ok := accountLimitIn(scaleUpRefusalsOf(context.Background(), k8sfake.NewSimpleClientset(pod, event), knownTestWorkload))
 			assert.Equal(t, tt.ok, ok)
+		})
+	}
+}
+
+// TestParsePoolLimit checks the four autopilot wordings of a pool limit and that other causes are refused.
+func TestParsePoolLimit(t *testing.T) {
+	const prefix = "pod didn't trigger scale-up: the Pod's group needs a job of "
+	tests := []struct {
+		name    string
+		message string
+		ok      bool
+		want    poolLimit
+	}{
+		{name: "running nodes", message: prefix + "2 nodes and the pool has room for 1 more; the Pod stays Pending",
+			ok: true, want: poolLimit{need: 2, room: 1}},
+		{name: "running resources", message: knownTestPoolFull, ok: true, want: poolLimit{need: 1}},
+		{name: "submitted resources",
+			message: prefix + "4 nodes and the pool's resources have room for 2 more of them in flight; the Pod stays Pending",
+			ok:      true, want: poolLimit{need: 4, room: 2, submitted: true}},
+		{name: "submitted nodes", message: prefix + "1 nodes and the pool may have 0 more submitted; the Pod stays Pending",
+			ok: true, want: poolLimit{need: 1, submitted: true}},
+		{name: "an account limit", message: knownTestCurrent},
+		{name: "another cause", message: "pod didn't trigger scale-up: the Pod's group has more members than the largest " +
+			"job a pool buys (4 nodes); the Pod stays Pending"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := parsePoolLimit(tt.message)
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestPoolLimitInReadsTheLatestRefusal checks that a pool limit is read from the scale-up event of a pending pod.
+func TestPoolLimitInReadsTheLatestRefusal(t *testing.T) {
+	pod := knownTestPod("")
+	event := &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "scale-up", Namespace: pod.Namespace},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: pod.Name, UID: pod.UID},
+		Reason:         notTriggerScaleUpReason,
+		Message:        knownTestPoolFull,
+		Type:           corev1.EventTypeWarning,
+		LastTimestamp:  metav1.Now(),
+	}
+	refusals := scaleUpRefusalsOf(context.Background(), k8sfake.NewSimpleClientset(pod, event), knownTestWorkload)
+	_, _, account := accountLimitIn(refusals)
+	assert.False(t, account)
+	limit, namespace, ok := poolLimitIn(refusals)
+	assert.True(t, ok)
+	assert.Equal(t, poolLimit{need: 1}, limit)
+	assert.Equal(t, pod.Namespace, namespace)
+}
+
+// TestPoolLimitSentence checks the sentence of each limit, with and without room, and without a known pool.
+func TestPoolLimitSentence(t *testing.T) {
+	pool := poolFacts{name: "crusoe-oai"}
+	tests := []struct {
+		name     string
+		limit    poolLimit
+		havePool bool
+		contains []string
+		absent   []string
+	}{
+		{
+			name: "running limit reached", limit: poolLimit{need: 1}, havePool: true,
+			contains: []string{"pool crusoe-oai already holds as many nodes as it is allowed to run at once",
+				"A node counts until Autopilot has released it", "needs 1 node and starts when the pool has room",
+				"raise the pool's limit to run more at once."},
+		},
+		{
+			name: "running limit with some room", limit: poolLimit{need: 4, room: 2}, havePool: true,
+			contains: []string{"it needs 4 nodes at once and pool crusoe-oai has room for only 2 more",
+				"starts when the pool has room for all of them"},
+		},
+		{
+			name: "submitted limit reached", limit: poolLimit{need: 2, submitted: true}, havePool: true,
+			contains: []string{"pool crusoe-oai already has as many node requests waiting to start as it is allowed at once",
+				"needs 2 nodes and is retried when one of those requests starts or ends",
+				"raise the pool's limit to request more at once."},
+			absent: []string{"A node counts"},
+		},
+		{
+			name: "submitted limit with some room", limit: poolLimit{need: 3, room: 1, submitted: true}, havePool: true,
+			contains: []string{"it needs 3 nodes at once and pool crusoe-oai may request only 1 more"},
+		},
+		{
+			name: "the pool is unknown", limit: poolLimit{need: 1},
+			contains: []string{"its pool already holds as many nodes"},
+			absent:   []string{"crusoe-oai"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := poolLimitSentence(tt.limit, pool, tt.havePool)
+			for _, want := range tt.contains {
+				assert.Contains(t, got, want)
+			}
+			for _, notWant := range tt.absent {
+				assert.NotContains(t, got, notWant)
+			}
 		})
 	}
 }

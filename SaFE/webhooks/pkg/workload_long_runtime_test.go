@@ -26,7 +26,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
-	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/policytest"
 )
 
 const (
@@ -68,10 +68,8 @@ func newLongRuntimeEnv(t *testing.T) *longRuntimeEnv {
 	require.NoError(t, authorizationv1.AddToScheme(scheme))
 	grants := map[string]bool{}
 	var verbs []string
-	cli := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "ws-1"},
-			Spec: v1.QosSpec{MaxRuntime: map[string]int{string(v1.SandboxScope): sandboxCeiling}}},
-		&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-1"}},
+	cli := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(policytest.Ceiling("ws-1",
+		v1.PolicyRules{MaxRuntime: map[string]int{string(v1.SandboxScope): sandboxCeiling}})...,
 	).Build(), interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			review, ok := obj.(*authorizationv1.SubjectAccessReview)
@@ -98,7 +96,7 @@ func (e *longRuntimeEnv) update(oldTimeout, newTimeout *int) error {
 	return e.validator.validateSandboxIdentity(context.Background(), e.request, newWorkload, oldWorkload)
 }
 
-// A sandbox creator that raises the timeout above the qos ceiling needs the long-runtime grant of the
+// A sandbox creator that raises the timeout above the policy ceiling needs the long-runtime grant of the
 // asserted user in the workspace; a change that stays within the ceiling, or does not raise it, does not.
 func TestSandboxCreatorTimeoutAboveCeilingNeedsLongRuntime(t *testing.T) {
 	e := newLongRuntimeEnv(t)
@@ -120,7 +118,7 @@ func TestSandboxCreatorTimeoutAboveCeilingNeedsLongRuntime(t *testing.T) {
 	require.NoError(t, e.update(within, unlimited))
 }
 
-// A sandbox creator that creates a workload with a timeout above the qos ceiling needs the long-runtime
+// A sandbox creator that creates a workload with a timeout above the policy ceiling needs the long-runtime
 // grant of the asserted user; one within the ceiling does not ask for it.
 func TestSandboxCreatorCreateAboveCeilingNeedsLongRuntime(t *testing.T) {
 	e := newLongRuntimeEnv(t)
@@ -138,55 +136,44 @@ func TestSandboxCreatorCreateAboveCeilingNeedsLongRuntime(t *testing.T) {
 	require.NoError(t, create(pointer.Int(12*3600)))
 }
 
-// The create check of the qos ceiling is left to the sandbox admission for a request it has checked.
+// The create check of the policy ceiling is left to the sandbox admission for a request it has checked.
 func TestValidateTimeoutSkipsCheckedSandboxCreate(t *testing.T) {
 	e := newLongRuntimeEnv(t)
 	wl := e.workload.DeepCopy()
 	wl.Spec.Timeout = pointer.Int(12 * 3600)
-	require.ErrorContains(t, e.validator.validateTimeout(context.Background(), wl), "exceeds the qos limit")
+	require.ErrorContains(t, e.validator.validateTimeout(context.Background(), wl), "exceeds the limit")
 	checked := context.WithValue(context.Background(), sandboxRuntimeCheckedKey{}, true)
 	require.NoError(t, e.validator.validateTimeout(checked, wl))
 }
 
-// Once the workspace's config holds the timeout ceilings, the sandbox creator is checked against the
-// policy ceiling of the workload kind, not the qos value kept for rollback.
+// The sandbox creator is checked against the policy ceiling as it is now.
 func TestSandboxCreatorTimeoutAbovePolicyCeilingNeedsLongRuntime(t *testing.T) {
 	e := newLongRuntimeEnv(t)
-	commonconfig.SetValue("workload.policy_max_runtime_enable", "true")
-	t.Cleanup(func() { commonconfig.UnsetValue("workload.policy_max_runtime_enable") })
 	ceiling := func(seconds int) {
 		ctx := context.Background()
-		p := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "sandbox-rt"},
-			Spec: v1.PolicySpec{WorkloadKinds: []string{e.workload.SpecKind()}, Rules: v1.PolicyRules{MaxRuntime: &seconds}}}
-		_ = e.validator.Delete(ctx, p)
-		require.NoError(t, e.validator.Create(ctx, p))
+		p := &v1.Policy{}
+		require.NoError(t, e.validator.Get(ctx, client.ObjectKey{Name: "ws-1-ceiling"}, p))
+		p.Spec.Rules.MaxRuntime = map[string]int{string(v1.SandboxScope): seconds}
+		require.NoError(t, e.validator.Update(ctx, p))
 	}
-	require.NoError(t, e.validator.Create(context.Background(), &v1.PolicyConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: "workspace-ws-1", Annotations: map[string]string{
-			v1.PolicyRuntimeMigratedAtAnnotation: "2026-12-28T08:00:00Z",
-		}},
-		Spec: v1.PolicyConfigSpec{Target: v1.PolicyTarget{Kind: v1.PolicyTargetWorkspace, Name: "ws-1"},
-			AllOf: &v1.PolicyBindings{Default: []string{"sandbox-rt"}}},
-	}))
 
-	// A policy ceiling below the qos value.
 	ceiling(1800)
 	require.ErrorContains(t, e.update(pointer.Int(1800), pointer.Int(3000)), "above the limit of 1800 seconds")
-	// A policy ceiling above the qos value.
 	ceiling(6 * 3600)
 	require.NoError(t, e.update(pointer.Int(3600), pointer.Int(5*3600)))
 	require.ErrorContains(t, e.update(pointer.Int(3600), pointer.Int(7*3600)), "long-runtime")
 }
 
-// A workload with no qos ceiling has no limit to exceed.
+// A workload with no policy ceiling has no limit to exceed.
 func TestSandboxCreatorTimeoutWithoutCeiling(t *testing.T) {
 	e := newLongRuntimeEnv(t)
-	require.NoError(t, e.validator.Delete(context.Background(), &v1.Qos{ObjectMeta: metav1.ObjectMeta{Name: "ws-1"}}))
+	require.NoError(t, e.validator.Delete(context.Background(), &v1.PolicyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: v1.PolicyConfigName(v1.PolicyTargetWorkspace, "ws-1")}}))
 	require.NoError(t, e.update(pointer.Int(3600), pointer.Int(12*3600)))
 }
 
 // The ceiling of a sandbox workload comes from spec.workspace, which is immutable and asserted, so a
-// workspace label naming a workspace without a qos ceiling does not lift it.
+// workspace label naming a workspace without a policy ceiling does not lift it.
 func TestSandboxCreatorWorkspaceLabelDoesNotLiftCeiling(t *testing.T) {
 	e := newLongRuntimeEnv(t)
 	e.workload.Labels[v1.WorkspaceIdLabel] = "ws-other"

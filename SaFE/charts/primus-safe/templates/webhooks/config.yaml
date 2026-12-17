@@ -35,8 +35,6 @@ data:
       ttl_second: {{ default 3600 (default .Values.workload).ttl_second }}
       # The maximum percentage of ephemeral storage that can be used by a workload.
       max_ephemeral_store_percent: {{ default 0.6 (default .Values.workload).max_ephemeral_store_percent }}
-      # Whether the timeout ceiling of workloads comes from the maxRuntime rule of Policies.
-      policy_max_runtime_enable: {{ default false (default .Values.workload).policy_max_runtime_enable }}
     ssh:
       # Whether to enable ssh, Users can log in directly to their own pods.
       enable: {{ .Values.ssh.enable }}
@@ -44,7 +42,7 @@ data:
       # The webhooks process reads this the same way the apiserver does. Without it every gate
       # that checks auth.mode stays on the builtin default.
       mode: {{ default "builtin" .Values.auth.mode | quote }}
-      # Gates the team ceilings of a Qos. Matches the apiserver, so every process reads the same setting.
+      # Gates the team totals of the policies. Matches the apiserver, so every process reads the same setting.
       scim:
         enabled: {{ if kindIs "bool" (default dict .Values.auth.scim).enabled }}{{ (default dict .Values.auth.scim).enabled }}{{ else }}true{{ end }}
     users:

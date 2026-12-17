@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,21 +21,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/migrate"
 )
-
-// policyOptions selects what Policies and configs may use in this release.
-var policyOptions = commonpolicy.ValidateOptions{}
-
-// currentPolicyOptions is policyOptions with the switches of the config.
-func currentPolicyOptions() commonpolicy.ValidateOptions {
-	opts := policyOptions
-	opts.MaxRuntime = opts.MaxRuntime || commonconfig.IsWorkloadPolicyMaxRuntimeEnable()
-	return opts
-}
 
 // AddPolicyWebhook registers the Policy and PolicyConfig webhooks.
 func AddPolicyWebhook(mgr ctrlruntime.Manager, server *webhook.Server, decoder admission.Decoder) {
@@ -48,7 +36,6 @@ func AddPolicyWebhook(mgr ctrlruntime.Manager, server *webhook.Server, decoder a
 	(*server).Register(generateMutatePath(v1.PolicyConfigKind), &webhook.Admission{Handler: &PolicyConfigMutator{
 		Client:  mgr.GetClient(),
 		decoder: decoder,
-		now:     time.Now,
 	}})
 	(*server).Register(generateValidatePath(v1.PolicyConfigKind), &webhook.Admission{Handler: &PolicyConfigValidator{
 		Client:    mgr.GetClient(),
@@ -85,7 +72,10 @@ func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) adm
 				break
 			}
 		}
-		err = v.validate(ctx, p, old)
+		if err = validatePersonalWriter(p, old, req.UserInfo.Username); err != nil {
+			break
+		}
+		err = v.validate(ctx, p)
 	case admissionv1.Delete:
 		if err = v.decoder.DecodeRaw(req.OldObject, p); err != nil {
 			break
@@ -95,35 +85,80 @@ func (v *PolicyValidator) Handle(ctx context.Context, req admission.Request) adm
 	if err != nil {
 		return handleError(v1.PolicyKind, err)
 	}
-	return admission.Allowed("")
+	resp := admission.Allowed("")
+	if req.Operation != admissionv1.Delete {
+		resp.Warnings = commonpolicy.WholeMinuteWarnings("spec.rules.lowUtilization", p.Spec.Rules.LowUtilization)
+	}
+	return resp
 }
 
-// validate checks a new or updated policy. A policy that already set maxRuntime may keep it
-// after workload.policy_max_runtime_enable is turned off, so it stays editable on a rollback.
-func (v *PolicyValidator) validate(ctx context.Context, p, old *v1.Policy) error {
-	opts := currentPolicyOptions()
-	if old != nil && old.Spec.Rules.MaxRuntime != nil {
-		opts.MaxRuntime = true
-	}
-	if errs := commonpolicy.ValidatePolicy(p, opts); len(errs) > 0 {
+// validate checks a new or updated policy.
+func (v *PolicyValidator) validate(ctx context.Context, p *v1.Policy) error {
+	errs := commonpolicy.ValidatePolicy(p)
+	errs = append(errs, commonpolicy.LabelErrors(p)...)
+	if len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
 	}
 	referrers, err := v.referrers(ctx, p.Name)
 	if err != nil {
 		return err
 	}
-	var errs []error
 	for i := range referrers {
 		for _, place := range commonpolicy.Placements(&referrers[i], p.Name) {
 			errs = append(errs, commonpolicy.PlacementErrors(
 				fmt.Sprintf("PolicyConfig %s %s.%s", referrers[i].Name, place.Set, place.LevelName()),
-				p, place.Set, place.Level)...)
+				p, place, referrers[i].Spec.Target)...)
 		}
+	}
+	if p.IsTier() || p.IsPersonal() {
+		positionErrs, err := v.validatePositions(ctx, p, referrers)
+		if err != nil {
+			return err
+		}
+		errs = append(errs, positionErrs...)
 	}
 	if len(errs) > 0 {
 		return commonerrors.NewBadRequest(utilerrors.NewAggregate(errs).Error())
 	}
 	return nil
+}
+
+// validatePositions checks that no position binding the policy, which just became a tier or a
+// personal policy, holds another of its kind.
+func (v *PolicyValidator) validatePositions(ctx context.Context, p *v1.Policy, referrers []v1.PolicyConfig) ([]error, error) {
+	if len(referrers) == 0 {
+		return nil, nil
+	}
+	list := &v1.PolicyList{}
+	if err := liveReader(v.apiReader, v.Client).List(ctx, list); err != nil {
+		return nil, err
+	}
+	policies := make(map[string]*v1.Policy, len(list.Items)+1)
+	var errs []error
+	for i := range list.Items {
+		policies[list.Items[i].Name] = &list.Items[i]
+	}
+	policies[p.Name] = p
+	lookup := func(name string) *v1.Policy { return policies[name] }
+	for i := range referrers {
+		for _, err := range commonpolicy.PositionErrors(&referrers[i], lookup) {
+			errs = append(errs, fmt.Errorf("PolicyConfig %s %v", referrers[i].Name, err))
+		}
+	}
+	return errs, nil
+}
+
+// platformUserPrefix is the user name prefix of the service accounts of the platform's namespace,
+// which the apiserver runs as.
+const platformUserPrefix = "system:serviceaccount:" + common.PrimusSafeNamespace + ":"
+
+// validatePersonalWriter refuses a personal policy written by anyone but the platform, and so an
+// update that makes a personal policy an ordinary one.
+func validatePersonalWriter(p, old *v1.Policy, username string) error {
+	if (!p.IsPersonal() && (old == nil || !old.IsPersonal())) || strings.HasPrefix(username, platformUserPrefix) {
+		return nil
+	}
+	return commonerrors.NewForbidden(fmt.Sprintf("Policy %s: personal policies are written by the platform only", p.Name))
 }
 
 // validateDelete rejects deleting a policy that a config still binds.
@@ -158,12 +193,10 @@ func (v *PolicyValidator) referrers(ctx context.Context, name string) ([]v1.Poli
 	return referrers, nil
 }
 
-// PolicyConfigMutator ties a config to its target and marks a workspace config, so
-// the workspace's legacy fields are no longer read.
+// PolicyConfigMutator ties a config to its target.
 type PolicyConfigMutator struct {
 	client.Client
 	decoder admission.Decoder
-	now     func() time.Time
 }
 
 // Handle mutates PolicyConfig creations and updates.
@@ -178,65 +211,36 @@ func (m *PolicyConfigMutator) Handle(ctx context.Context, req admission.Request)
 	if !c.GetDeletionTimestamp().IsZero() {
 		return admission.Allowed("")
 	}
-	var old *v1.PolicyConfig
-	if req.Operation == admissionv1.Update {
-		old = &v1.PolicyConfig{}
-		if err := m.decoder.DecodeRaw(req.OldObject, old); err != nil {
-			return handleError(v1.PolicyConfigKind, err)
-		}
-	}
-	warnings, err := m.mutate(ctx, c, old)
-	if err != nil {
+	if err := m.mutate(ctx, c); err != nil {
 		return handleError(v1.PolicyConfigKind, err)
 	}
 	data, err := json.Marshal(c)
 	if err != nil {
 		return handleError(v1.PolicyConfigKind, err)
 	}
-	resp := admission.PatchResponseFromRaw(req.Object.Raw, data)
-	resp.Warnings = warnings
-	return resp
+	return admission.PatchResponseFromRaw(req.Object.Raw, data)
 }
 
-// mutate sets the owner and the labels of the target, and marks a workspace config as migrated
-// for phase a when it has no mark. A mark removed by an update is put back. Creating the config
-// of a workspace whose legacy fields are set returns a warning: they stop applying.
-func (m *PolicyConfigMutator) mutate(ctx context.Context, c, old *v1.PolicyConfig) ([]string, error) {
-	if old != nil {
-		for _, key := range []string{v1.PolicyMigratedAtAnnotation, v1.PolicyRuntimeMigratedAtAnnotation} {
-			if mark := v1.GetAnnotation(old, key); mark != "" && v1.GetAnnotation(c, key) == "" {
-				v1.SetAnnotation(c, key, mark)
-			}
-		}
-	}
-	var warnings []string
+// mutate sets the owner and the labels of the target.
+func (m *PolicyConfigMutator) mutate(ctx context.Context, c *v1.PolicyConfig) error {
 	switch c.Spec.Target.Kind {
 	case v1.PolicyTargetCluster:
 		cluster := &v1.Cluster{}
 		if err := m.Get(ctx, client.ObjectKey{Name: c.Spec.Target.Name}, cluster); err != nil {
-			return nil, client.IgnoreNotFound(err)
+			return client.IgnoreNotFound(err)
 		}
-		migrate.SetOwner(c, cluster, v1.ClusterKind)
+		commonpolicy.SetOwner(c, cluster, v1.ClusterKind)
 		v1.SetLabel(c, v1.ClusterIdLabel, cluster.Name)
 	case v1.PolicyTargetWorkspace:
 		ws := &v1.Workspace{}
 		if err := m.Get(ctx, client.ObjectKey{Name: c.Spec.Target.Name}, ws); err != nil {
-			return nil, client.IgnoreNotFound(err)
+			return client.IgnoreNotFound(err)
 		}
-		migrate.SetOwner(c, ws, v1.WorkspaceKind)
+		commonpolicy.SetOwner(c, ws, v1.WorkspaceKind)
 		v1.SetLabel(c, v1.WorkspaceIdLabel, ws.Name)
 		v1.SetLabel(c, v1.ClusterIdLabel, ws.Spec.Cluster)
-		if c.MigratedPhase() == "" {
-			migrate.MarkMigrated(c, v1.PolicyMigratedPhaseA, m.now())
-		}
-		if old == nil {
-			if legacy, _ := migrate.PhaseA(ws); len(legacy) > 0 {
-				warnings = append(warnings, fmt.Sprintf("the low utilization and idle time fields of workspace %s "+
-					"no longer apply; bind policies holding them, e.g. with policy-migrate", ws.Name))
-			}
-		}
 	}
-	return warnings, nil
+	return nil
 }
 
 // PolicyConfigValidator checks PolicyConfig creations and updates.
@@ -290,7 +294,7 @@ func (v *PolicyConfigValidator) validate(ctx context.Context, c *v1.PolicyConfig
 		}
 		return p
 	}
-	errs := commonpolicy.ValidateConfig(c, lookup, currentPolicyOptions())
+	errs := commonpolicy.ValidateConfig(c, lookup)
 	if getErr != nil {
 		return getErr
 	}

@@ -1,0 +1,6 @@
+# A service helm cannot install: the apiserver refuses its ConfigMap, on every install and upgrade.
+apiVersion: v2
+name: invalid
+description: AddonSuite e2e service whose manifest the apiserver refuses
+type: application
+version: 0.0.0

@@ -56,7 +56,9 @@ type scimUser struct {
 	ID         string   `json:"id"`
 	ExternalID string   `json:"externalId"`
 	UserName   string   `json:"userName"`
-	Active     bool     `json:"active"`
+	// DisplayName is the recorded name of the user. Empty when none is recorded.
+	DisplayName string `json:"displayName,omitempty"`
+	Active      bool   `json:"active"`
 	// Groups is the recorded set, so the identity's reconciliation can compare it. Empty when deactivated.
 	Groups []string `json:"groups"`
 	// Teams is the recorded set of team ids, so the identity's reconciliation can compare it. Empty when deactivated.
@@ -100,6 +102,7 @@ func Mount(e *gin.Engine, h *resources.Handler, token *Token) {
 	g.Use(s.authenticate)
 	g.GET("/Users", s.listUsers)
 	g.GET("/Users/:id", s.getUser)
+	g.POST("/Users", s.createUser)
 	g.PATCH("/Users/:id", s.patchUser)
 	g.DELETE("/Users/:id", s.deleteUser)
 	g.DELETE("/Teams/:id", s.deleteTeam)
@@ -168,7 +171,8 @@ func (s *server) getUser(c *gin.Context) {
 	writeJSON(c, http.StatusOK, toSCIMUser(user))
 }
 
-// patchUser applies replace operations on active, on groups and on teams.
+// patchUser applies replace operations on active, on displayName, on groups and on teams.
+// displayName renames an SSO user; for a username/password user, whose name is its login name, it is 400.
 // groups is the identity's platform groups; spec.roles is rewritten from auth.group_mappings and
 // the groups are recorded on the user (identity.GroupsAnnotation). teams is the ids of the user's
 // teams; they are recorded on the user (identity.TeamsAnnotation).
@@ -188,6 +192,14 @@ func (s *server) patchUser(c *gin.Context) {
 		changed := false
 		for _, active := range plan.active {
 			if applyActive(user, active) {
+				changed = true
+			}
+		}
+		if plan.name != nil {
+			if user.Spec.Type != v1.SSOUserType {
+				return apierrors.NewBadRequest("displayName can be replaced only for an SSO user")
+			}
+			if v1.SetAnnotation(user, v1.UserNameAnnotation, *plan.name) {
 				changed = true
 			}
 		}
@@ -398,6 +410,8 @@ type parsedPatch struct {
 	groups *[]string
 	// teams is set when the patch replaces teams, including with an empty list.
 	teams *[]string
+	// name is set when the patch replaces displayName.
+	name *string
 }
 
 // parsePatch reads a PatchOp or a single replace operation. active, groups and teams are accepted; anything else is refused.
@@ -423,9 +437,16 @@ func parsePatch(c *gin.Context) (parsedPatch, error) {
 			plan.teams = &teams
 			continue
 		}
+		if name, ok, nerr := displayNameOf(op); ok {
+			if nerr != nil {
+				return parsedPatch{}, nerr
+			}
+			plan.name = &name
+			continue
+		}
 		groups, ok := groupsOf(op)
 		if !ok {
-			return parsedPatch{}, queryError("only replace of active, groups or teams is supported")
+			return parsedPatch{}, queryError("only replace of active, displayName, groups or teams is supported")
 		}
 		plan.groups = &groups
 	}
@@ -454,6 +475,18 @@ func teamsOf(op patchOp) ([]string, bool) {
 	}
 	sort.Strings(teams)
 	return slices.Compact(teams), true
+}
+
+// displayNameOf reads a replace of displayName. matched reports whether the operation is one; its value must be
+// a non-empty JSON string.
+func displayNameOf(op patchOp) (name string, matched bool, err error) {
+	if !strings.EqualFold(strings.TrimSpace(op.Op), "replace") || !strings.EqualFold(strings.TrimSpace(op.Path), "displayName") {
+		return "", false, nil
+	}
+	if uerr := json.Unmarshal(op.Value, &name); uerr != nil || strings.TrimSpace(name) == "" {
+		return "", true, queryError("displayName must be a non-empty string")
+	}
+	return strings.TrimSpace(name), true, nil
 }
 
 // namesOf reads a replace of the attribute path whose value is a JSON array of strings.
@@ -574,13 +607,14 @@ func toSCIMUser(user *v1.User) scimUser {
 		teams = []string{}
 	}
 	return scimUser{
-		Schemas:    []string{schemaUser},
-		ID:         user.Name,
-		ExternalID: user.Name,
-		UserName:   name,
-		Active:     !user.IsRestricted(),
-		Groups:     groups,
-		Teams:      teams,
+		Schemas:     []string{schemaUser},
+		ID:          user.Name,
+		ExternalID:  user.Name,
+		UserName:    name,
+		DisplayName: v1.GetUserName(user),
+		Active:      !user.IsRestricted(),
+		Groups:      groups,
+		Teams:       teams,
 	}
 }
 

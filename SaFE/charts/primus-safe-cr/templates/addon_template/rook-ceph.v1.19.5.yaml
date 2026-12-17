@@ -1,0 +1,26 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+apiVersion: amd.com/v1
+kind: AddonTemplate
+metadata:
+  labels:
+    primus-safe.display.name: "rook-ceph.v1.19.5"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace }}
+  name: rook-ceph.v1.19.5
+spec:
+  category: plugin
+  description: Rook is the storage operator that runs Ceph on Kubernetes. It is installed by a StorageCluster that creates a new Ceph.
+  url: https://charts.rook.io/release/rook-ceph
+  version: v1.19.5
+  type: helm
+  helmDefaultNamespace: rook-ceph
+  helmDefaultValues: |
+    csi:
+      pluginTolerations:
+        - operator: Exists

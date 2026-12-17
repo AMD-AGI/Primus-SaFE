@@ -11,6 +11,7 @@ spec:
     path: {{ .Values.inputs.systemd.journalPath }}
     db: /fluent-bit/tail/systemd.db
     dbSync: Normal
+    readFromTail: {{ ternary "on" "off" .Values.inputs.systemd.readFromTail | quote }}
     storageType: memory
     stripUnderscores: "off"
     systemdFilter:

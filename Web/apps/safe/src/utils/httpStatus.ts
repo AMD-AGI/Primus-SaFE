@@ -27,14 +27,13 @@ export const isNoAccess = (e: unknown): boolean => {
 }
 
 /**
- * The statuses a read of a cluster's data plane answers when its data cannot be had right now:
- * 503 when a store behind it is down (`Primus.00052`, with `store` naming it) and 429 when the
- * cluster's read interface is at its limit (`Primus.00053`, with `retryAfter` in seconds). Pages
- * show these in place, so their requests pass these as silentStatuses.
+ * The error codes the apiserver answers when a cluster's data plane cannot give its data right
+ * now: `Primus.00052` with a 503 when the data plane or a store behind it is down (`store` names
+ * it), and `Primus.00053` with a 429 when the cluster's read interface is at its limit
+ * (`retryAfter` is in seconds).
  */
-export const DATA_PLANE_SILENT_STATUSES = [429, 503]
-
-/** The error code of the 429; lists that read several clusters report it per cluster too. */
+const DATA_PLANE_UNAVAILABLE_ERROR_CODE = 'Primus.00052'
+/** Exported because a list that reads several clusters reports this code per cluster too. */
 export const DATA_PLANE_BUSY_ERROR_CODE = 'Primus.00053'
 
 export type DataPlaneFailure =
@@ -42,22 +41,21 @@ export type DataPlaneFailure =
   | { kind: 'busy'; retryAfter?: number }
 
 /**
- * Why a data-plane read failed, when the failure is one of DATA_PLANE_SILENT_STATUSES: a 503 is
- * `unavailable` and a 429 is `busy`, carrying `store` or `retryAfter` when the body has them. A
- * gateway's 503 has no such body and is still `unavailable`. Any other failure is undefined.
+ * Why a data-plane read failed, when the answer carries one of the two codes above: `unavailable`
+ * or `busy`, with `store` or `retryAfter` when the body has them. Any other failure is undefined.
+ * That includes a 503 or 429 with another code, or from a gateway in front of the apiserver:
+ * neither says anything about the data plane.
  */
 export const dataPlaneFailureOf = (e: unknown): DataPlaneFailure | undefined => {
   if (!axios.isAxiosError(e)) return undefined
-  const data: unknown = e.response?.data
-  const body = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {}
-  switch (e.response?.status) {
-    case 503:
-      return { kind: 'unavailable', store: typeof body.store === 'string' ? body.store : undefined }
-    case 429:
-      return {
-        kind: 'busy',
-        retryAfter: typeof body.retryAfter === 'number' ? body.retryAfter : undefined,
-      }
+  const body: unknown = e.response?.data
+  if (typeof body !== 'object' || body === null) return undefined
+  const { errorCode, store, retryAfter } = body as Record<string, unknown>
+  switch (errorCode) {
+    case DATA_PLANE_UNAVAILABLE_ERROR_CODE:
+      return { kind: 'unavailable', store: typeof store === 'string' ? store : undefined }
+    case DATA_PLANE_BUSY_ERROR_CODE:
+      return { kind: 'busy', retryAfter: typeof retryAfter === 'number' ? retryAfter : undefined }
     default:
       return undefined
   }

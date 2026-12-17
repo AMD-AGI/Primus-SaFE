@@ -38,9 +38,20 @@ type WorkloadSpecApplyConfiguration struct {
 	// The lifecycle of the workload after completion, in seconds. default 60.
 	TTLSecondsAfterFinished *int `json:"ttlSecondsAfterFinished,omitempty"`
 	// Workload timeout in seconds. default 0 (no timeout).
-	// The timeout is calculated from the moment the workload is dispatched.
-	// If the workload remains in the queue (not yet dispatched), the timeout is not considered.
+	// Counted from status.startTime, once the workload is running, for all
+	// replicas at once. Time spent queued, before startTime, does not count. A
+	// PATCH may change it on a running workload; the new value is still counted
+	// from startTime, and a value that is already reached stops the workload.
+	// The pods of a workload that runs to completion carry the timeout in the
+	// annotation autopilot.amd.com/timeout-seconds, which is rewritten when
+	// it changes; the pods have no activeDeadlineSeconds of their own.
 	Timeout *int `json:"timeout,omitempty"`
+	// Maximum time in seconds the workload may wait in the queue. default 0 (disabled).
+	// Counted from the creation of the workload, or from its scheduled start time when that is later,
+	// until status.startTime is set, that is,
+	// while the workload is pending. A workload that is still pending when it is reached
+	// is stopped. A PATCH may change it while the workload is pending.
+	PendingTimeout *int `json:"pendingTimeout,omitempty"`
 	// The workload will run on nodes with the user-specified labels.
 	// If multiple labels are specified, all of them must be satisfied.
 	CustomerLabels map[string]string `json:"customerLabels,omitempty"`
@@ -197,6 +208,14 @@ func (b *WorkloadSpecApplyConfiguration) WithPriority(value int) *WorkloadSpecAp
 // If called multiple times, the TTLSecondsAfterFinished field is set to the value of the last call.
 func (b *WorkloadSpecApplyConfiguration) WithTTLSecondsAfterFinished(value int) *WorkloadSpecApplyConfiguration {
 	b.TTLSecondsAfterFinished = &value
+	return b
+}
+
+// WithPendingTimeout sets the PendingTimeout field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PendingTimeout field is set to the value of the last call.
+func (b *WorkloadSpecApplyConfiguration) WithPendingTimeout(value int) *WorkloadSpecApplyConfiguration {
+	b.PendingTimeout = &value
 	return b
 }
 

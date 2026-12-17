@@ -20,6 +20,9 @@ spec:
   params:
     storageClass: ""
     metricsRetention: 30d
+    # The container logs, the largest family of log indices, and the node services' logs kept as long; size it to the
+    # OpenSearch disks.
+    containerLogsRetention: 14d
   services:
   # Operators.
   - name: pgo
@@ -52,7 +55,7 @@ spec:
   - name: victoriametrics
     chart:
       url: oci://registry-1.docker.io/primussafe/victoriametrics
-      version: 0.1.0
+      version: 0.1.1
     dependsOn: [vm-operator]
     values: |
       global:
@@ -62,30 +65,69 @@ spec:
   - name: opensearch
     chart:
       url: oci://registry-1.docker.io/primussafe/opensearch
-      version: 0.1.0
+      version: 0.1.2
     dependsOn: [opensearch-operator]
     values: |
       global:
         storageClass: {{ .params.storageClass | quote }}
+      opensearch:
+        retention:
+          container-logs:
+            deleteAfter: {{ .params.containerLogsRetention | quote }}
+          service-logs:
+            deleteAfter: {{ .params.containerLogsRetention | quote }}
   # Ingest.
   - name: telemetry-gateway
     chart:
       url: oci://registry-1.docker.io/primussafe/telemetry-gateway
-      version: 0.1.0
+      version: 0.1.3
     dependsOn: [postgres, victoriametrics]
     values: |
       metrics:
         forwardUrl: http://vminsert-dataplane.primus-safe-dataplane.svc:8480/insert/0/prometheus/api/v1/write
         # vmagent writes the raw series to VictoriaMetrics itself.
         forwardRaw: false
+      cache:
+        bindingQueryUrl: http://vmselect-dataplane.primus-safe-dataplane.svc:8481/select/0/prometheus/api/v1/query
+      logs:
+        # Training log lines go to dataplane-collector's log parser.
+        forwardUrl: http://dataplane-collector.primus-safe-dataplane.svc:8085/api/v1/logs/training
+        # The container log lines, to dataplane-api's container log rules.
+        rulesUrl: http://dataplane-alert-intake.primus-safe-dataplane.svc:8082/api/v1/logs/lines
+  # Training and inference collection: the log lines the gateway forwards, W&B posts, and the serving
+  # metrics of inference workloads, into training_performance, which dataplane-api reads.
+  - name: dataplane-collector
+    chart:
+      url: oci://registry-1.docker.io/primussafe/dataplane-collector
+      version: 0.1.0
+    dependsOn: [postgres, vm-operator, telemetry-gateway]
   - name: container-event-exporter
     chart:
       url: oci://registry-1.docker.io/primussafe/container-event-exporter
-      version: 0.1.0
+      version: 0.1.1
     dependsOn: [postgres]
     values: |
       config:
         clusterName: {{ .cluster.name | quote }}
+  # Read interface, reached through the service proxy as services/dataplane-api:http, and the
+  # statistics and alerts modules, which write tables telemetry-gateway's migrations create. The alert
+  # intake is the Service dataplane-alert-intake.
+  - name: dataplane-api
+    chart:
+      url: oci://registry-1.docker.io/primussafe/dataplane-api
+      version: 0.3.1
+    dependsOn: [postgres, victoriametrics, opensearch, telemetry-gateway]
+    values: |
+      retention:
+        metrics: {{ .params.metricsRetention | quote }}
+        containerLogs: {{ .params.containerLogsRetention | quote }}
+        serviceLogs: {{ .params.containerLogsRetention | quote }}
+      opensearch:
+        indices:
+          container:
+            maxRange: {{ .params.containerLogsRetention | quote }}
+          service:
+            maxRange: {{ .params.containerLogsRetention | quote }}
   # Collection.
   - name: vmagent
     chart:
@@ -103,12 +145,24 @@ spec:
   - name: fluent-bit
     chart:
       url: oci://registry-1.docker.io/primussafe/fluent-bit
-      version: 0.1.0
+      version: 0.1.2
     dependsOn: [opensearch, fluent-operator, telemetry-gateway]
     values: |
       # Container logs also go to the gateway's log parser, which attributes training logs to workloads.
       telemetryGateway:
         enabled: true
+  # Process exits and fatal signals of pod processes, which fluent-bit ships into process-events-*. Its
+  # ClusterRole and ClusterRoleBinding are named tetragon: a Tetragon installed on the cluster by hand is
+  # removed first.
+  - name: tetragon
+    chart:
+      url: oci://registry-1.docker.io/primussafe/tetragon
+      version: 0.1.0
+    dependsOn: [fluent-bit]
+    values: |
+      # The GPU nodes only, for example; empty is every node.
+      tetragon:
+        nodeSelector: {}
   clusterOverrides:
   # Step 1 on a cluster that still runs Robust: stores only, nothing ingested or collected yet.
   - cluster: cluster-with-robust
@@ -117,12 +171,17 @@ spec:
       enabled: false
     - name: fluent-bit
       enabled: false
+    - name: tetragon
+      enabled: false
     - name: kube-state-metrics
       enabled: false
     - name: telemetry-gateway
       values: |
         replicaCount: 0
     - name: container-event-exporter
+      values: |
+        replicaCount: 0
+    - name: dataplane-collector
       values: |
         replicaCount: 0
     - name: vmagent

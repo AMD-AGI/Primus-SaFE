@@ -12,9 +12,17 @@ type AddonSuiteExpansion interface{}
 
 type AddonTemplateExpansion interface{}
 
+type AlertExpansion interface{}
+
+type AlertRuleExpansion interface{}
+
+type AlertSilenceExpansion interface{}
+
 type ClusterExpansion interface{}
 
 type FaultExpansion interface{}
+
+type GPUUtilizationExpansion interface{}
 
 type ModelExpansion interface{}
 
@@ -24,17 +32,21 @@ type NodeFlavorExpansion interface{}
 
 type NodeTemplateExpansion interface{}
 
+type NotificationChannelExpansion interface{}
+
+type NotificationTemplateExpansion interface{}
+
 type OpsJobExpansion interface{}
 
 type PolicyExpansion interface{}
 
 type PolicyConfigExpansion interface{}
 
-type QosExpansion interface{}
-
 type ResourceTemplateExpansion interface{}
 
 type RoleExpansion interface{}
+
+type StorageClusterExpansion interface{}
 
 type UserExpansion interface{}
 

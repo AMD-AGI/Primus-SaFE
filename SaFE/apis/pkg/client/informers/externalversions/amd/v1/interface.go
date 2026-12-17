@@ -18,10 +18,18 @@ type Interface interface {
 	AddonSuites() AddonSuiteInformer
 	// AddonTemplates returns a AddonTemplateInformer.
 	AddonTemplates() AddonTemplateInformer
+	// Alerts returns a AlertInformer.
+	Alerts() AlertInformer
+	// AlertRules returns a AlertRuleInformer.
+	AlertRules() AlertRuleInformer
+	// AlertSilences returns a AlertSilenceInformer.
+	AlertSilences() AlertSilenceInformer
 	// Clusters returns a ClusterInformer.
 	Clusters() ClusterInformer
 	// Faults returns a FaultInformer.
 	Faults() FaultInformer
+	// GPUUtilizations returns a GPUUtilizationInformer.
+	GPUUtilizations() GPUUtilizationInformer
 	// Models returns a ModelInformer.
 	Models() ModelInformer
 	// Nodes returns a NodeInformer.
@@ -30,18 +38,22 @@ type Interface interface {
 	NodeFlavors() NodeFlavorInformer
 	// NodeTemplates returns a NodeTemplateInformer.
 	NodeTemplates() NodeTemplateInformer
+	// NotificationChannels returns a NotificationChannelInformer.
+	NotificationChannels() NotificationChannelInformer
+	// NotificationTemplates returns a NotificationTemplateInformer.
+	NotificationTemplates() NotificationTemplateInformer
 	// OpsJobs returns a OpsJobInformer.
 	OpsJobs() OpsJobInformer
 	// Policies returns a PolicyInformer.
 	Policies() PolicyInformer
 	// PolicyConfigs returns a PolicyConfigInformer.
 	PolicyConfigs() PolicyConfigInformer
-	// Qoses returns a QosInformer.
-	Qoses() QosInformer
 	// ResourceTemplates returns a ResourceTemplateInformer.
 	ResourceTemplates() ResourceTemplateInformer
 	// Roles returns a RoleInformer.
 	Roles() RoleInformer
+	// StorageClusters returns a StorageClusterInformer.
+	StorageClusters() StorageClusterInformer
 	// Users returns a UserInformer.
 	Users() UserInformer
 	// Workloads returns a WorkloadInformer.
@@ -76,6 +88,21 @@ func (v *version) AddonTemplates() AddonTemplateInformer {
 	return &addonTemplateInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
+// Alerts returns a AlertInformer.
+func (v *version) Alerts() AlertInformer {
+	return &alertInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// AlertRules returns a AlertRuleInformer.
+func (v *version) AlertRules() AlertRuleInformer {
+	return &alertRuleInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// AlertSilences returns a AlertSilenceInformer.
+func (v *version) AlertSilences() AlertSilenceInformer {
+	return &alertSilenceInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
 // Clusters returns a ClusterInformer.
 func (v *version) Clusters() ClusterInformer {
 	return &clusterInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
@@ -84,6 +111,11 @@ func (v *version) Clusters() ClusterInformer {
 // Faults returns a FaultInformer.
 func (v *version) Faults() FaultInformer {
 	return &faultInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// GPUUtilizations returns a GPUUtilizationInformer.
+func (v *version) GPUUtilizations() GPUUtilizationInformer {
+	return &gPUUtilizationInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
 // Models returns a ModelInformer.
@@ -106,6 +138,16 @@ func (v *version) NodeTemplates() NodeTemplateInformer {
 	return &nodeTemplateInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
+// NotificationChannels returns a NotificationChannelInformer.
+func (v *version) NotificationChannels() NotificationChannelInformer {
+	return &notificationChannelInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// NotificationTemplates returns a NotificationTemplateInformer.
+func (v *version) NotificationTemplates() NotificationTemplateInformer {
+	return &notificationTemplateInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
 // OpsJobs returns a OpsJobInformer.
 func (v *version) OpsJobs() OpsJobInformer {
 	return &opsJobInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
@@ -121,11 +163,6 @@ func (v *version) PolicyConfigs() PolicyConfigInformer {
 	return &policyConfigInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// Qoses returns a QosInformer.
-func (v *version) Qoses() QosInformer {
-	return &qosInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
-}
-
 // ResourceTemplates returns a ResourceTemplateInformer.
 func (v *version) ResourceTemplates() ResourceTemplateInformer {
 	return &resourceTemplateInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
@@ -134,6 +171,11 @@ func (v *version) ResourceTemplates() ResourceTemplateInformer {
 // Roles returns a RoleInformer.
 func (v *version) Roles() RoleInformer {
 	return &roleInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// StorageClusters returns a StorageClusterInformer.
+func (v *version) StorageClusters() StorageClusterInformer {
+	return &storageClusterInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // Users returns a UserInformer.

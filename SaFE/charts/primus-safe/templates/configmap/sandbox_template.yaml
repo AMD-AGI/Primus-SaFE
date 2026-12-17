@@ -39,7 +39,7 @@ data:
     spec:
       podTemplate:
         spec:
-          schedulerName: kube-scheduler-plugins
+          schedulerName: default-scheduler
           containers:
           # The container sets no PATH: a PATH env var replaces the image's own, so commands
           # in the sandbox lost the image's directories (a venv, toolchains). The script keeps

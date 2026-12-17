@@ -33,8 +33,9 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
@@ -184,7 +185,21 @@ func (r *SchedulerReconciler) handleWorkspaceEvent() handler.EventHandler {
 				})
 			}
 		},
-		DeleteFunc: func(ctx context.Context, evt event.DeleteEvent, q v1.RequestWorkQueue) {},
+		DeleteFunc: func(ctx context.Context, evt event.DeleteEvent, q v1.RequestWorkQueue) {
+			workspace, ok := evt.Object.(*v1.Workspace)
+			if !ok {
+				return
+			}
+			jmmetrics.DeleteSchedulerWorkspaceSeries(workspace.Name)
+			// A pass that read the workspace before it was deleted may set its series again;
+			// the pass queued here runs after it, finds no workspace and removes them.
+			if r.KeyedController != nil {
+				r.Add(&SchedulerMessage{
+					ClusterId:   workspace.Spec.Cluster,
+					WorkspaceId: workspace.Name,
+				})
+			}
+		},
 	}
 }
 
@@ -232,6 +247,9 @@ func (r *SchedulerReconciler) Reconcile(ctx context.Context, req ctrlruntime.Req
 	if stillReclaiming {
 		return ctrlruntime.Result{RequeueAfter: externalReleaseRetry}, nil
 	}
+	if r.reconcileExternalStageRelease(ctx, workload) {
+		return ctrlruntime.Result{RequeueAfter: externalStageReleaseRetry}, nil
+	}
 	return ctrlruntime.Result{}, nil
 }
 
@@ -252,6 +270,9 @@ func (r *SchedulerReconciler) delete(ctx context.Context, adminWorkload *v1.Work
 		return ctrlruntime.Result{}, err
 	}
 	if err = r.deleteExternalProvisioningObjects(ctx, adminWorkload); err != nil {
+		return ctrlruntime.Result{}, err
+	}
+	if err = r.markSandboxKilled(ctx, adminWorkload); err != nil {
 		return ctrlruntime.Result{}, err
 	}
 	r.recordStopEvents(ctx, clientSets, adminWorkload)
@@ -358,12 +379,19 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 	defer func() { jmmetrics.ScheduleCycleDuration.Observe(time.Since(start).Seconds()) }()
 	workspace, err := r.getWorkspace(ctx, message.WorkspaceId)
 	if workspace == nil {
+		if err == nil {
+			jmmetrics.DeleteSchedulerWorkspaceSeries(message.WorkspaceId)
+		}
 		return err
 	}
 
 	schedulingWorkloads, scheduledWorkloads, err := r.getUnfinishedWorkloads(ctx, workspace)
-	if err != nil || len(schedulingWorkloads) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(schedulingWorkloads) == 0 {
+		jmmetrics.SetSchedulerQueue(workspace.Name, nil)
+		return nil
 	}
 	leftAvailResources, leftTotalResources, err := r.getLeftTotalResources(ctx, workspace, scheduledWorkloads)
 	if err != nil {
@@ -372,7 +400,7 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 
 	scheduledCount := 0
 	userQuotaHeld := false
-	unScheduledReasons := make(map[string]string)
+	unScheduledReasons := make(map[string]queueWait)
 	for i, w := range schedulingWorkloads {
 		requestResources, _ := commonworkload.GetTotalResourceList(w)
 		var leftResources *corev1.ResourceList
@@ -381,11 +409,12 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 		} else {
 			leftResources = &leftAvailResources
 		}
-		ok, reason, err := r.canScheduleWorkload(ctx, w, workspace, scheduledWorkloads, requestResources, *leftResources)
+		ok, wait, err := r.canScheduleWorkload(ctx, w, workspace, scheduledWorkloads, requestResources, *leftResources)
 		if err != nil {
 			return err
 		}
 		if !ok {
+			reason := wait.message
 			if w.IsEnd() {
 				continue
 			}
@@ -407,7 +436,7 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 				// updateUnScheduled does not overwrite the rejection message.
 				continue
 			}
-			unScheduledReasons[w.Name] = reason
+			unScheduledReasons[w.Name] = wait
 			// External waits that have already reserved against the budget (
 			// ProvisioningRequest, scale-up) must reduce this pass's leftover so later
 			// non-FIFO peers do not open a second booking for the same quota.
@@ -418,7 +447,7 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 			// Process scheduling workloads based on priority and policy
 			// If the scheduling policy is FIFO, or the priority is higher than subsequent queued workloads
 			// (excluding the workload which specified node), then break out of the queue directly and continue waiting.
-			if commonqos.IsUserQuotaReason(reason) {
+			if commonquota.IsUserQuotaReason(reason) {
 				userQuotaHeld = true
 			}
 			if isSkippableReason(reason) {
@@ -450,6 +479,8 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 	}
 	if scheduledCount != len(schedulingWorkloads) {
 		r.updateUnScheduled(ctx, schedulingWorkloads, unScheduledReasons, workspace)
+	} else {
+		jmmetrics.SetSchedulerQueue(workspace.Name, nil)
 	}
 	if userQuotaHeld {
 		// A raised ceiling does not reach this workspace, so a held workload is checked again later.
@@ -465,38 +496,45 @@ func (r *SchedulerReconciler) scheduleWorkloads(ctx context.Context, message *Sc
 // later workloads in the queue be scheduled.
 func isSkippableReason(reason string) bool {
 	return reason == CronjobReason || reason == DependencyReason || reason == SourceWorkloadReason ||
-		commonqos.IsUserQuotaReason(reason)
+		commonquota.IsUserQuotaReason(reason)
 }
 
-// userQuotaHold returns the pending reason from the user's ceiling, or empty when the workload fits.
+// userQuotaHold returns the wait from the user's ceiling, or an empty wait when the workload fits.
 // admitted holds workloads already scheduled, including those admitted earlier in this pass.
 // A failed check holds only this workload.
-func (r *SchedulerReconciler) userQuotaHold(ctx context.Context, workload *v1.Workload, admitted []*v1.Workload) string {
+func (r *SchedulerReconciler) userQuotaHold(ctx context.Context, workload *v1.Workload, admitted []*v1.Workload) queueWait {
 	reason, err := r.userQuotaReason(ctx, workload, admitted)
 	if err != nil {
 		klog.ErrorS(err, "failed to check the user quota", "workload", workload.Name)
-		return fmt.Sprintf("%s: %v", commonqos.UserQuotaCheckFailedPrefix, err)
+		return queueWait{message: fmt.Sprintf("%s: %v", commonquota.UserQuotaCheckFailedPrefix, err),
+			reason: jmmetrics.QueueReasonUserQuotaCheckFailed}
 	}
-	return reason
+	if reason == "" {
+		return queueWait{}
+	}
+	return queueWait{message: reason, reason: jmmetrics.QueueReasonUserQuota}
 }
 
 // quotaBefore reports whether a is admitted ahead of b.
 func quotaBefore(a, b *v1.Workload) bool {
-	return commonqos.AdmissionBefore(a, b)
+	return commonquota.AdmissionBefore(a, b)
 }
 
 // userQuotaReason reports when the user's ceiling or the total of one of the user's teams
 // cannot take the request of this workload.
-// Scheduled work counts. Queued work counts when it is admitted ahead of this workload.
+// Scheduled work counts, and so does ended work still holding a ProvisioningRequest booking,
+// since its machines are kept. For a workload without a booking, queued work holding one
+// counts, and other queued work counts when it is admitted ahead. For a booked workload,
+// only queued work that is booked and admitted ahead counts.
 // admitted is added by name, so a workload admitted in this pass counts before the cache
 // sees its scheduled flag. A request that is already larger than the ceiling stays pending.
 func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.Workload, admitted []*v1.Workload) (string, error) {
 	userID := v1.GetUserId(workload)
-	workspaceID := commonqos.WorkspaceID(workload)
+	workspaceID := commonquota.WorkspaceID(workload)
 	if userID == "" || workspaceID == "" {
 		return "", nil
 	}
-	limits, teams, err := commonqos.Ceilings(ctx, r.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonpolicy.Ceilings(ctx, r.Client, userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return "", err
 	}
@@ -511,13 +549,13 @@ func (r *SchedulerReconciler) userQuotaReason(ctx context.Context, workload *v1.
 	usage := func(users []string) (corev1.ResourceList, error) {
 		return r.quotaUsage(ctx, workload, admitted, workspaceID, users, owners)
 	}
-	return commonqos.CheckQuota(userID, workspaceID, request, limits, teams, usage, true, true, true)
+	return commonquota.CheckQuota(userID, workspaceID, request, limits, teams, usage, true, true, true)
 }
 
 // ownerCeilings is the per-user ceiling and the team totals of one workload owner.
 type ownerCeilings struct {
-	limits commonqos.Limits
-	teams  []commonqos.TeamLimit
+	limits commonquota.Limits
+	teams  []commonquota.TeamLimit
 }
 
 // quotaUsage sums the resources of the users in the workspace that count against workload.
@@ -543,12 +581,19 @@ func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workl
 		counted[item.Name] = true
 		return nil
 	}
+	selfBooked := commonworkload.HoldsExternalBooking(workload)
 	for i := range held.Items {
 		item := &held.Items[i]
-		if item.Name == workload.Name || item.IsEnd() || !members[v1.GetUserId(item)] {
+		booked := commonworkload.HoldsExternalBooking(item)
+		if item.Name == workload.Name || (item.IsEnd() && !booked) || !members[v1.GetUserId(item)] {
 			continue
 		}
-		if !v1.IsWorkloadScheduled(item) {
+		// A booking goes ahead of queued work without one, so a booked workload is not held
+		// by it. Between two booked workloads the order decides, so one of them can start.
+		if !item.IsEnd() && !v1.IsWorkloadScheduled(item) && (selfBooked || !booked) {
+			if selfBooked && !booked {
+				continue
+			}
 			if !quotaBefore(item, workload) {
 				continue
 			}
@@ -566,7 +611,7 @@ func (r *SchedulerReconciler) quotaUsage(ctx context.Context, workload *v1.Workl
 	}
 	for _, item := range admitted {
 		if item == nil || item.Name == workload.Name || counted[item.Name] || item.IsEnd() ||
-			!members[v1.GetUserId(item)] || commonqos.WorkspaceID(item) != workspaceID {
+			!members[v1.GetUserId(item)] || commonquota.WorkspaceID(item) != workspaceID {
 			continue
 		}
 		if err := add(item); err != nil {
@@ -583,7 +628,7 @@ func (r *SchedulerReconciler) aboveOwnerCeiling(ctx context.Context, workspaceID
 	owner := v1.GetUserId(workload)
 	ceilings, ok := owners[owner]
 	if !ok {
-		limits, teams, err := commonqos.OwnCeilings(ctx, r.Client, owner, workspaceID, string(commonworkload.GetScope(workload)))
+		limits, teams, err := commonpolicy.OwnCeilings(ctx, r.Client, owner, workspaceID, string(commonworkload.GetScope(workload)))
 		if err != nil {
 			return false, err
 		}
@@ -594,20 +639,20 @@ func (r *SchedulerReconciler) aboveOwnerCeiling(ctx context.Context, workspaceID
 	if err != nil {
 		return false, err
 	}
-	reason, err := commonqos.CheckQuota(owner, workspaceID, request, ceilings.limits, ceilings.teams,
-		commonqos.NoUsage, true, true, true)
+	reason, err := commonquota.CheckQuota(owner, workspaceID, request, ceilings.limits, ceilings.teams,
+		commonquota.NoUsage, true, true, true)
 	return reason != "", err
 }
 
 // canScheduleWorkload checks if a workload can be scheduled based on resource availability.
 func (r *SchedulerReconciler) canScheduleWorkload(ctx context.Context, requestWorkload *v1.Workload,
-	workspace *v1.Workspace, scheduledWorkloads []*v1.Workload, requestResources, leftResources corev1.ResourceList) (bool, string, error) {
-	reason := r.userQuotaHold(ctx, requestWorkload, scheduledWorkloads)
-	if reason != "" {
-		klog.Infof("the workload(%s) is not scheduled, reason: %s", requestWorkload.Name, reason)
-		jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(jmmetrics.ReasonInsufficient).Inc()
-		return false, reason, nil
+	workspace *v1.Workspace, scheduledWorkloads []*v1.Workload, requestResources, leftResources corev1.ResourceList) (bool, queueWait, error) {
+	if wait := r.userQuotaHold(ctx, requestWorkload, scheduledWorkloads); wait.message != "" {
+		klog.Infof("the workload(%s) is not scheduled, reason: %s", requestWorkload.Name, wait.message)
+		jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(jmmetrics.ReasonUserQuota).Inc()
+		return false, wait, nil
 	}
+	var reason string
 	if sourceWorkloadId := v1.GetSourceWorkloadId(workspace); sourceWorkloadId != "" {
 		sourceWorkload := &v1.Workload{}
 		err := r.Get(ctx, client.ObjectKey{Name: sourceWorkloadId}, sourceWorkload)
@@ -615,7 +660,7 @@ func (r *SchedulerReconciler) canScheduleWorkload(ctx context.Context, requestWo
 			reason = SourceWorkloadReason
 			klog.Infof("the workload(%s) is not scheduled, reason: %s", requestWorkload.Name, reason)
 			jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(jmmetrics.ReasonSource).Inc()
-			return false, reason, nil
+			return false, queueWait{message: reason, reason: jmmetrics.QueueReasonSourceWorkload}, nil
 		}
 		patch := client.MergeFrom(workspace.DeepCopy())
 		v1.RemoveLabel(workspace, v1.SourceWorkloadIdLabel)
@@ -627,20 +672,20 @@ func (r *SchedulerReconciler) canScheduleWorkload(ctx context.Context, requestWo
 			_, scheduleTime, err := timeutil.CvtTime3339ToCronStandard(job.Schedule)
 			if err == nil && scheduleTime.After(time.Now().UTC()) {
 				jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(jmmetrics.ReasonCronjob).Inc()
-				return false, CronjobReason, nil
+				return false, queueWait{message: CronjobReason, reason: jmmetrics.QueueReasonScheduledStart}, nil
 			}
 		}
 	}
 
 	isDependencyReady, err := r.checkWorkloadDependencies(ctx, requestWorkload)
 	if err != nil {
-		return false, "", err
+		return false, queueWait{}, err
 	}
 	if !isDependencyReady {
 		reason = DependencyReason
 		klog.Infof("the workload(%s) is not scheduled, reason: %s", requestWorkload.Name, reason)
 		jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(jmmetrics.ReasonDependency).Inc()
-		return false, reason, nil
+		return false, queueWait{message: reason, reason: jmmetrics.QueueReasonDependency}, nil
 	}
 
 	hasEnoughQuota, key := quantity.IsSubResource(requestResources, leftResources)
@@ -658,7 +703,9 @@ func (r *SchedulerReconciler) canScheduleWorkload(ctx context.Context, requestWo
 					requestWorkload.Name, reason, string(jsonutils.MarshalSilently(requestResources)),
 					string(jsonutils.MarshalSilently(workspace.Status.TotalResources)))
 				jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(jmmetrics.ReasonInsufficient).Inc()
-				return false, reason, nil
+				// A rejection, not a wait: scheduleWorkloads fails the workload on this
+				// terminal reason, so it carries no queue reason.
+				return false, queueWait{message: reason}, nil
 			}
 		}
 		// Preemption is not attempted on the external path. Marking a victim preempted
@@ -677,13 +724,13 @@ func (r *SchedulerReconciler) canScheduleWorkload(ctx context.Context, requestWo
 		jmmetrics.SchedulerUnschedulableTotal.WithLabelValues(jmmetrics.ReasonInsufficient).Inc()
 		// On the kube-scheduler path the ResourceQuota budget is the hard ceiling: stay
 		// queued until hard rises or running work finishes.
-		return false, reason, nil
+		return false, queueWait{message: reason, reason: jmmetrics.QueueReasonInsufficientResources}, nil
 	}
 	if isExternal {
-		admitted, waitReason, admitErr := r.admitExternalViaScheduler(ctx, requestWorkload, workspace)
-		return r.externalOutcome(requestWorkload, admitted, waitReason, admitErr)
+		admitted, wait, admitErr := r.admitExternalViaScheduler(ctx, requestWorkload, workspace)
+		return r.externalOutcome(requestWorkload, admitted, wait, admitErr)
 	}
-	return true, "", nil
+	return true, queueWait{}, nil
 }
 
 // externalOutcome keeps one workload's failure from stopping the whole workspace.
@@ -699,23 +746,23 @@ func (r *SchedulerReconciler) canScheduleWorkload(ctx context.Context, requestWo
 // failures (including a stale status patch) get a short default so the workspace is
 // re-staged without waiting on an unrelated event.
 func (r *SchedulerReconciler) externalOutcome(workload *v1.Workload,
-	ok bool, reason string, err error) (bool, string, error) {
+	ok bool, wait queueWait, err error) (bool, queueWait, error) {
 	if err == nil && ok {
-		return true, reason, nil
+		return true, wait, nil
 	}
 	if err != nil {
 		klog.ErrorS(err, "external capacity exchange failed", "workload", workload.Name)
-		if reason == "" {
-			reason = ExternalUnavailableReason
+		if wait.message == "" {
+			wait = queueWait{message: ExternalUnavailableReason, reason: jmmetrics.QueueReasonExternalCapacity}
 		}
 	}
-	if d, retry := externalRetryDelay(reason, err); retry {
+	if d, retry := externalRetryDelay(wait.message, err); retry {
 		r.AddAfter(&SchedulerMessage{
 			WorkspaceId: workload.Spec.Workspace,
 			ClusterId:   v1.GetClusterId(workload),
 		}, d)
 	}
-	return false, reason, nil
+	return false, wait, nil
 }
 
 // externalRetryDelay decides when a workload that was not admitted is looked at again.
@@ -892,7 +939,11 @@ func (r *SchedulerReconciler) getLeftTotalResources(ctx context.Context,
 			leftAvailResource[key] = resource.Quantity{}
 		}
 	}
-	totalResource := quantity.GetAvailableResource(workspace.Status.TotalResources)
+	// The total of an external workspace is its budget quota limit, which no node reserve applies to.
+	totalResource := workspace.Status.TotalResources
+	if !v1.IsExternalWorkspace(workspace) {
+		totalResource = quantity.GetAvailableResource(totalResource)
+	}
 	leftTotalResource := quantity.SubResource(totalResource, usedTotalResource)
 	klog.Infof("workspace: %s, total resource: %v, total used: %v, total avail: %v, left total: %v, left avail: %v",
 		workspace.Name, totalResource, usedTotalResource, usedAvailableResource, leftTotalResource, leftAvailResource)
@@ -967,18 +1018,31 @@ func workloadLeftQueue(w *v1.Workload) bool {
 // writeQueueStatus stores the queue position and wait message already applied to w.
 // On a status conflict it reloads the workload and writes those fields once.
 // queued is false when the latest object has left the queue and was not modified.
-func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Workload) (bool, error) {
+// For a workload of an external workspace the write also records the queued stage and
+// its queue reason when they are not recorded yet.
+func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Workload, external bool,
+	reason string) (bool, error) {
 	position := w.Status.QueuePosition
 	message := w.Status.Message
+	var change jobutils.ExternalStageChange
+	staged := false
+	if external {
+		change, staged = enterExternalQueue(w, reason)
+	}
 	fields := func(current *v1.Workload) map[string]any {
-		return map[string]any{
+		f := map[string]any{
 			"queuePosition": current.Status.QueuePosition,
 			"message":       current.Status.Message,
 			"conditions":    current.Status.Conditions,
 		}
+		if staged {
+			f["externalExecution"] = jobutils.ExternalStagePatch(current.Status.ExternalExecution)
+		}
+		return f
 	}
 	err := jobutils.PatchWorkloadStatusFields(ctx, r.Client, w, fields(w))
 	if err == nil {
+		jobutils.ObserveExternalStageChange(w, change)
 		return true, nil
 	}
 	if !apierrors.IsConflict(err) {
@@ -1007,13 +1071,50 @@ func (r *SchedulerReconciler) writeQueueStatus(ctx context.Context, w *v1.Worklo
 	if jobutils.SyncAdminSchedulingCondition(w, message) {
 		changed = true
 	}
+	if external {
+		if change, staged = enterExternalQueue(w, reason); staged {
+			changed = true
+		}
+	}
 	if !changed {
 		return true, nil
 	}
 	if err = jobutils.PatchWorkloadStatusFields(ctx, r.Client, w, fields(w)); err != nil {
 		return true, err
 	}
+	jobutils.ObserveExternalStageChange(w, change)
 	return true, nil
+}
+
+// enterExternalQueue records on w that it waits in the SaFE queue with the queue reason
+// reason, and reports whether the stage fields changed. A queued workload whose queue
+// reason changes keeps its stage start time. A workload back in the queue starts a new
+// dispatch generation, so its stage moves to queued from any other. A workload whose state
+// already belongs to its next dispatch generation has left the queue, as a gang waiting
+// for its ProvisioningRequest, and keeps its stage. A workload not dispatched yet has
+// waited since its creation.
+func enterExternalQueue(w *v1.Workload, reason string) (jobutils.ExternalStageChange, bool) {
+	if w.Status.ExternalExecution == nil {
+		w.Status.ExternalExecution = &v1.WorkloadExternalExecution{}
+	}
+	if state := w.Status.ExternalExecution; state.PlacementMode == v1.ExternalPlacementKubeScheduler &&
+		state.DispatchGeneration == int32(v1.GetWorkloadDispatchCnt(w)+1) {
+		return jobutils.ExternalStageChange{}, false
+	}
+	at := time.Now().UTC()
+	if v1.GetWorkloadDispatchCnt(w) == 0 && !w.CreationTimestamp.IsZero() {
+		at = w.CreationTimestamp.Time
+	}
+	return jobutils.AdvanceExternalStage(w.Status.ExternalExecution, v1.ExternalStageQueued, reason, at, true)
+}
+
+// lacksExternalQueueStage reports whether enterExternalQueue would change the stage of w,
+// without changing w.
+func lacksExternalQueueStage(w *v1.Workload, reason string) bool {
+	probe := *w
+	probe.Status.ExternalExecution = w.Status.ExternalExecution.DeepCopy()
+	_, staged := enterExternalQueue(&probe, reason)
+	return staged
 }
 
 // requeueWorkspace schedules one later pass after a queue-status write is lost.
@@ -1032,10 +1133,12 @@ func (r *SchedulerReconciler) requeueWorkspace(workspace *v1.Workspace) {
 // Status-only patches here do not re-enter this controller: relevantChangePredicate ignores
 // them and generation is unchanged. Only write when queuePosition, message, or the
 // AdminScheduling condition actually differs. A conflict reloads the workload and writes
-// the queue fields once; a lost write requeues the workspace.
+// the queue fields once; a lost write requeues the workspace. The workloads that stay
+// queued are reported by queue reason.
 func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
-	workloads []*v1.Workload, unScheduledReasons map[string]string, workspace *v1.Workspace) {
+	workloads []*v1.Workload, unScheduledReasons map[string]queueWait, workspace *v1.Workspace) {
 	position := 1
+	queuedByReason := make(map[string]int)
 	for i, w := range workloads {
 		if workloadLeftQueue(w) {
 			continue
@@ -1045,22 +1148,26 @@ func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 			workloads[i].Status.QueuePosition = position
 			isChanged = true
 		}
-		reason, _ := unScheduledReasons[w.Name]
-		if reason == "" {
+		wait := unScheduledReasons[w.Name]
+		if wait.message == "" {
 			if position > 1 {
-				reason = "In queue - waiting for earlier or higher priority workloads"
+				wait = queueWait{message: QueuedBehindReason, reason: jmmetrics.QueueReasonQueuedBehind}
 			}
-		} else if position == 1 && strings.Contains(reason, InsufficientReason) {
+		} else if position == 1 && strings.Contains(wait.message, InsufficientReason) {
 			filterFunc := func(w *v1.Workload) bool {
 				return !w.IsPending() || !v1.IsWorkloadScheduled(w)
 			}
 			pendingWorkloads, _ := commonworkload.GetWorkloadsOfWorkspace(ctx, r.Client,
 				workspace.Spec.Cluster, []string{workspace.Name}, filterFunc)
 			if len(pendingWorkloads) > 0 {
-				reason += fmt.Sprintf(". Blocked by earlier %d workloads, like %s",
+				wait.message += fmt.Sprintf(". Blocked by earlier %d workloads, like %s",
 					len(pendingWorkloads), pendingWorkloads[0].Name)
 			}
 		}
+		if wait.reason == "" {
+			wait.reason = jmmetrics.QueueReasonOther
+		}
+		reason := wait.message
 		if reason != workloads[i].Status.Message {
 			workloads[i].Status.Message = reason
 			isChanged = true
@@ -1069,8 +1176,13 @@ func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 		if jobutils.SyncAdminSchedulingCondition(workloads[i], reason) {
 			isChanged = true
 		}
+		// A workload queued before its stage or queue reason was recorded, as one queued
+		// across an upgrade, gets them without waiting for its position or message to change.
+		if !isChanged && v1.IsExternalWorkspace(workspace) && lacksExternalQueueStage(workloads[i], wait.reason) {
+			isChanged = true
+		}
 		if isChanged {
-			queued, err := r.writeQueueStatus(ctx, workloads[i])
+			queued, err := r.writeQueueStatus(ctx, workloads[i], v1.IsExternalWorkspace(workspace), wait.reason)
 			if err != nil {
 				klog.ErrorS(err, "failed to patch workload status", "name", workloads[i].Name)
 				r.requeueWorkspace(workspace)
@@ -1080,8 +1192,9 @@ func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 			}
 		}
 		position++
+		queuedByReason[wait.reason]++
 	}
-	jmmetrics.SchedulerQueueDepth.WithLabelValues(workspace.Name).Set(float64(position - 1))
+	jmmetrics.SetSchedulerQueue(workspace.Name, queuedByReason)
 }
 
 // updateDependentsPhase finds all workloads that depend on the given workload and updates their dependency status

@@ -161,11 +161,11 @@ func TestBindingOverlayBeatsContainerdAttribution(t *testing.T) {
 func TestEnableBindingsWithoutURLIsANoOp(t *testing.T) {
 	c := NewWorkloadCache(nil, time.Minute)
 	c.EnableBindings(BindingConfig{})
-	if c.bindings != nil {
+	if len(c.bindings) != 0 {
 		t.Fatal("bindings enabled without a query URL")
 	}
-	if got, err := c.loadBindings(context.Background(), nil); err != nil || got.address != nil || got.device != nil {
-		t.Errorf("overlay = %+v, %v; want empty", got, err)
+	if bindings, workloads, err := c.loadBindingSource(context.Background()); err != nil || bindings != nil || workloads != nil {
+		t.Errorf("bindings = %+v, %+v, %v; want none", bindings, workloads, err)
 	}
 }
 

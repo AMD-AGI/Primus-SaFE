@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "dataplane-collector.fullname" . }}-config
+  labels:
+    {{- include "dataplane-collector.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    server:
+      port: {{ .Values.service.port }}
+      max_body_bytes: {{ .Values.config.maxBodyBytes | int64 }}
+      max_concurrent_ingest: {{ .Values.config.maxConcurrentIngest | int }}
+    log_parser:
+      enabled: {{ .Values.config.logParser.enabled }}
+      reload_interval: {{ .Values.config.logParser.reloadInterval | quote }}
+    wandb:
+      enabled: {{ .Values.config.wandb.enabled }}
+    inference:
+      enabled: {{ .Values.config.inference.enabled }}
+      scrape_interval: {{ .Values.config.inference.scrapeInterval | quote }}
+      scrape_timeout: {{ .Values.config.inference.scrapeTimeout | quote }}
+      sync_interval: {{ .Values.config.inference.syncInterval | quote }}
+      intent_targets: {{ .Values.config.inference.intentTargets }}
+      retention: {{ .Values.config.inference.retention | quote }}
+    database:
+      host: {{ .Values.database.host | quote }}
+      port: {{ .Values.database.port | default 5432 }}
+      user: {{ .Values.database.user | quote }}
+      dbname: {{ .Values.database.dbname | quote }}
+      sslmode: {{ .Values.database.sslmode | default "require" | quote }}

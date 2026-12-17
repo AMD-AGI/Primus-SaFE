@@ -38,6 +38,12 @@
           <el-option label="system-admin-readonly" value="system-admin-readonly" />
         </el-select>
       </el-form-item>
+      <el-form-item v-if="isEdit && external" label="Roles">
+        <span>{{ form.roles.filter(Boolean).join(', ') || '-' }}</span>
+        <el-button v-if="accountsUrl" class="ml-3" type="primary" link @click="openAccounts">
+          Change in Identity
+        </el-button>
+      </el-form-item>
       <el-form-item v-if="isEdit && !external" label="Restricted Type" prop="restrictedType">
         <el-switch
           v-model="form.restrictedType"
@@ -87,6 +93,7 @@ import { register, editUser } from '@/services'
 import { type FormInstance, type FormRules, ElMessage } from 'element-plus'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useUserStore } from '@/stores/user'
+import { openIdentityConsole } from '@/utils/identityConsole'
 import { buildUserPatch } from './userPatch'
 
 const props = defineProps<{
@@ -101,7 +108,11 @@ const wsStore = useWorkspaceStore()
 const userStore = useUserStore()
 // An external identity provider decides platform roles and the restriction, and there are no
 // passwords here; the server refuses to change them, so the dialog neither offers nor sends them.
+// In place of the role control it names the roles and links to the accounts page of the
+// provider's console, where they are set.
 const external = computed(() => userStore.isExternalAuth)
+const accountsUrl = computed(() => userStore.envs?.accountsUrl ?? '')
+const openAccounts = () => void openIdentityConsole(userStore.envs, accountsUrl.value)
 
 const initialForm = () => ({
   id: '',

@@ -1,0 +1,11 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+apiVersion: v2
+name: dataplane-collector
+description: Training and inference collection moved from Robust's training-analyzer, writing training_performance and training_events
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

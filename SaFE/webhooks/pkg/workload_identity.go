@@ -44,7 +44,7 @@ const (
 	workspacePrivilegedVerb = "privileged"
 	// workspaceHighPriorityVerb is the verb held by those who may create high priority workloads in a workspace.
 	workspaceHighPriorityVerb = "high-priority"
-	// workspaceLongRuntimeVerb is the verb held by those who may set a timeout above the qos runtime limit in a workspace.
+	// workspaceLongRuntimeVerb is the verb held by those who may set a timeout above the runtime limit of the policies in a workspace.
 	workspaceLongRuntimeVerb = "long-runtime"
 	// jwksTTL is how long a fetched key set is kept. A key the set does not contain is fetched again at once.
 	jwksTTL = 5 * time.Minute
@@ -104,7 +104,7 @@ func isSandboxCreator(req admission.Request) bool {
 
 // validateSandboxIdentity verifies the identity assertion of a Workload created by the sandbox control plane
 // and checks that the asserted user may use the Workload's workspace, for a privileged Workload, create
-// privileged workloads there, for high priority, hold high-priority there, and for a timeout above the qos
+// privileged workloads there, for high priority, hold high-priority there, and for a timeout above the policy
 // runtime limit, hold long-runtime there. The sandbox control plane may not write the authorization marks
 // of the apiserver. Other requesters pass unchecked.
 func (v *WorkloadValidator) validateSandboxIdentity(ctx context.Context, req admission.Request,
@@ -191,7 +191,7 @@ func (v *WorkloadValidator) checkHighPriority(ctx context.Context, claims *ident
 	return nil
 }
 
-// checkRuntimeExtension checks, for a create with a timeout above the qos runtime limit or an update that
+// checkRuntimeExtension checks, for a create with a timeout above the policy runtime limit or an update that
 // raises the timeout above it, that the asserted user holds long-runtime in the workspace. An update that
 // keeps or lowers the timeout, and a timeout within the limit, need no grant. The limit is resolved from
 // spec.workspace, which is immutable and matches the assertion, not from the workspace label.
@@ -214,6 +214,7 @@ func (v *WorkloadValidator) checkRuntimeExtension(ctx context.Context, claims *i
 			"long-runtime grant of user %q could not be checked, retry later: %v", claims.Subject, err))
 	}
 	if !allowed {
+		commonpolicy.RejectionsTotal.WithLabelValues(workload.Spec.Workspace, commonpolicy.RejectTimeout).Inc()
 		return commonerrors.NewForbidden(fmt.Sprintf(
 			"timeout above the limit of %d seconds in workspace %q requires the workload/long-runtime grant, "+
 				"which user %q does not hold", ceiling, workload.Spec.Workspace, claims.Subject))

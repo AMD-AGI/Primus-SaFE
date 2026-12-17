@@ -44,6 +44,7 @@ type Interface interface {
 	PostTrainingRunMetricInterface
 	PostTrainingConvertCacheInterface
 	WorkspaceAccessRequestInterface
+	PolicyAuditInterface
 }
 
 type WorkloadInterface interface {
@@ -349,4 +350,11 @@ type WorkspaceAccessRequestInterface interface {
 	TransitionWorkspaceAccessRequest(ctx context.Context, id int64, t WorkspaceAccessTransition) (*WorkspaceAccessRequest, error)
 	RevertWorkspaceAccessApproval(ctx context.Context, id int64) (*WorkspaceAccessRequest, error)
 	AutoCloseWorkspaceAccessRequests(ctx context.Context, before time.Time) ([]*WorkspaceAccessRequest, error)
+}
+
+// PolicyAuditInterface defines database operations for the audits of policy changes.
+type PolicyAuditInterface interface {
+	InsertPolicyAudit(ctx context.Context, audit *PolicyAudit) error
+	GetPolicyAudit(ctx context.Context, id int64) (*PolicyAudit, error)
+	ListPolicyAudits(ctx context.Context, filter PolicyAuditFilter) ([]*PolicyAudit, int64, error)
 }

@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 )
@@ -35,6 +36,9 @@ type EventWatcher struct {
 	failing   bool
 	factories []informers.SharedInformerFactory
 	synced    atomic.Bool
+	// pods, when set, finds the uid of the pod a controller event names; podClient watches the pods for it.
+	pods      *podIndex
+	podClient metadata.Interface
 }
 
 func NewEventWatcher(client kubernetes.Interface, namespaces []string, maxSize int, flushFn func([]ContainerEvent) error) *EventWatcher {
@@ -47,12 +51,22 @@ func NewEventWatcher(client kubernetes.Interface, namespaces []string, maxSize i
 	}
 }
 
+// WatchPods makes the watcher fill the pod uid of the controller events that name a pod, from a watch of the
+// pods' metadata in the same namespaces as the events.
+func (w *EventWatcher) WatchPods(client metadata.Interface) {
+	w.podClient = client
+	w.pods = newPodIndex()
+}
+
 // Start lists and watches Events, in the configured namespaces only when there are any, and returns
-// once the initial list is handled.
+// once the initial list is handled. With WatchPods, the pods are listed first, for a bounded time.
 func (w *EventWatcher) Start(ctx context.Context) {
 	scopes := w.namespaces
 	if len(scopes) == 0 {
 		scopes = []string{""}
+	}
+	if w.pods != nil && w.podClient != nil {
+		w.pods.start(ctx, w.podClient, scopes)
 	}
 	handler := cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
@@ -101,6 +115,9 @@ func (w *EventWatcher) Stop() {
 	for _, f := range w.factories {
 		f.Shutdown()
 	}
+	if w.pods != nil {
+		w.pods.stop()
+	}
 }
 
 func (w *EventWatcher) handleEvent(ev *corev1.Event) {
@@ -108,6 +125,7 @@ func (w *EventWatcher) handleEvent(ev *corev1.Event) {
 		return
 	}
 	ce := toContainerEvent(ev, time.Now())
+	ce.podLookup = fillControllerPod(&ce, ev)
 
 	w.mu.Lock()
 	w.buffer = append(w.buffer, ce)
@@ -214,6 +232,9 @@ func (w *EventWatcher) Flush() {
 	w.buffer = make([]ContainerEvent, 0, w.maxSize)
 	w.mu.Unlock()
 
+	if w.pods != nil {
+		w.pods.resolve(batch)
+	}
 	err := w.flushFn(batch)
 
 	w.mu.Lock()

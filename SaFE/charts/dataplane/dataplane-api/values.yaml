@@ -1,0 +1,300 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+replicaCount: 2
+
+global:
+  # Replaces image.registry, e.g. for a pull-through cache.
+  imageRegistry: ""
+
+image:
+  registry: docker.io
+  repository: primussafe/dataplane-api
+  pullPolicy: IfNotPresent
+  # CI pushes latest and a YYYYmmddHHMM tag; pin the timestamp in a deployment.
+  tag: latest
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+service:
+  # Callers reach the service at
+  # /api/v1/namespaces/<release namespace>/services/<name>:http/proxy/dataplane/v1/..., so the name
+  # and the port name are part of the interface.
+  name: dataplane-api
+  type: ClusterIP
+  port: 8080
+  # The Prometheus routes alone, on a port of their own, for a credential that may read metrics and nothing
+  # else: the reader below, as a Grafana data source holds it. The service proxy passes any path through, so
+  # only a listener that serves nothing else keeps such a credential off the other routes.
+  prometheus:
+    name: dataplane-api-prometheus
+    port: 8081
+
+resources:
+  limits:
+    cpu: "1"
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 128Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# Spread over nodes, so one node going down or being drained leaves a pod serving. Empty gives each pod a
+# preference for a node of its own.
+topologySpreadConstraints: []
+
+# With more than one replica, a drain evicts one pod at a time.
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+# Bounds a /dataplane/v1 request as a whole, all its store calls together; below the server's 40s write
+# timeout and the 30s callers wait, so a slow request is answered 503 store_timeout.
+requestTimeout: 28s
+# Longer than requestTimeout plus 2s, which is how long a stopping pod drains its requests.
+terminationGracePeriodSeconds: 40
+
+# The most /dataplane/v1 requests a pod serves at once, whoever sends them; one more is answered 429
+# with Retry-After: 1. It protects the stores. Each caller is limited by the data plane
+# kube-apiserver's API Priority and Fairness, by its ServiceAccount, not here.
+maxInFlight: 64
+
+# Stores whose outage makes the pods unready. Empty keeps them ready, so a store that is down is
+# answered 503 naming the store; with a store listed, its outage leaves the service proxy without an
+# endpoint and callers get the proxy's own 503 for every route.
+readiness:
+  requiredStores: []
+
+# The robust database on the dataplane Postgres: the PGO cluster dataplane-db in primus-safe-dataplane.
+# The read interface's sessions are read-only whatever the user may do; the statistics module's write
+# the statistics tables.
+postgres:
+  host: "dataplane-db-primary.primus-safe-dataplane.svc"
+  port: 5432
+  user: "robust"
+  dbname: "robust"
+  sslmode: "require"
+  maxOpenConns: 10
+  maxIdleConns: 3
+  # Below the 30s callers wait for an answer, so a slow store is answered 503 and not cut off.
+  timeout: 25s
+  # Read from the release namespace. The default is PGO's Secret in primus-safe-dataplane, so install
+  # there, as the dataplane suite does, or point this at a copy in the release namespace.
+  existingSecret: "dataplane-db-pguser-robust"
+  password: ""
+
+# The opensearch chart's cluster dataplane-logs, whose HTTP certificate the operator generates.
+opensearch:
+  url: "https://dataplane-logs.primus-safe-dataplane.svc:9200"
+  # The certificate is checked against this CA: the operator's <cluster>-http-cert in the release namespace, of
+  # which only the CA certificate is mounted. Empty name falls back to insecureSkipVerify.
+  caSecret:
+    name: "dataplane-logs-http-cert"
+    key: "ca.crt"
+  insecureSkipVerify: false
+  timeout: 25s
+  # A search answer larger than this is answered 413 result_too_large rather than held in memory.
+  maxResponseBytes: 16777216
+  # A user of its own that may only read the indices below and list them, created through the operator with a
+  # generated password kept across upgrades. The log search body is checked, but the identity is what bounds
+  # what any body can read. The password is kept by reading the Secret back from the cluster, so a render
+  # without one (helm template, --dry-run, a GitOps tool that renders offline) makes a new password: the operator
+  # then changes the user's, and the running pods sign in with the old one until they restart. Install with helm
+  # against the cluster, as the dataplane suite does, or set user.create to false and give existingSecret.
+  user:
+    create: true
+    name: dataplane-api
+    # The OpenSearchCluster in the release namespace.
+    cluster: "dataplane-logs"
+  # When user.create is false: the Secret (keys username and password) of the user to sign in as, in the
+  # release namespace. Required then, unless url is empty.
+  existingSecret: ""
+  # Day suffix of the daily indices, as a Go time layout: fluent-bit's logstash format.
+  dateFormat: "2006.01.02"
+  # Index prefix of each kind of POST /logs/search, and the longest range one search reads.
+  indices:
+    container:
+      prefix: "node-"
+      maxRange: 14d
+    kernel:
+      prefix: "dmesg-"
+      maxRange: 30d
+    event:
+      prefix: "k8s-event-"
+      maxRange: 30d
+    service:
+      prefix: "service-"
+      maxRange: 14d
+    process:
+      prefix: "process-events-"
+      maxRange: 14d
+
+# vmselect of the victoriametrics chart's cluster dataplane, tenant 0.
+victoriametrics:
+  url: "http://vmselect-dataplane.primus-safe-dataplane.svc:8481/select/0/prometheus"
+  timeout: 25s
+
+# How long each data class is kept, as GET /retention reports it. Set these to what the stores do;
+# dataplane-api does not delete anything. Empty is kept until deleted.
+retention:
+  metrics: 30d
+  containerLogs: 14d
+  kernelLogs: 30d
+  serviceLogs: 14d
+  processLogs: 14d
+  k8sEvents: 30d
+  workloadRecords: ""
+
+# The statistics module, moved from Robust's aggregator: the hourly GPU statistics, the cluster
+# overview, the utilization cache and the statistics of ended workloads in the robust database, and
+# every minute one GPUUtilization per running GPU workload and per node, node_statistic and the
+# current utilization of workload_statistic. It runs on the replica holding the Lease leaseName, in
+# the release namespace, where the objects and the windows ConfigMap are too; the management plane
+# reads them in primus-safe-dataplane, so install there.
+statistics:
+  enabled: true
+  leaseName: dataplane-api-statistics
+  # Written by job-manager and resource-manager, each under its own key, as a list of durations:
+  # the union is computed, at most 8, each at most 24h; 5m and 3h without the ConfigMap.
+  windowsConfigMap: gpu-utilization-windows
+  # How often the overview, the hourly statistics and the ended workloads' statistics run.
+  interval: 5m
+  # How often the objects are written, and how often above slowAbove objects a round.
+  objectInterval: 1m
+  slowObjectInterval: 2m
+  slowAbove: 500
+  # A workload's object is deleted this long after the workload ended.
+  deleteAfter: 1h
+  # How far back the hourly statistics catch up after an outage.
+  maxBackfill: 7d
+  # Empty hours in a row after which dataplane_statistics_no_data is 1 for a dimension.
+  emptyHourAlert: 3
+  writeConcurrency: 8
+  kubeQPS: 20
+  kubeBurst: 40
+  # Connections of the module's own pool, whose sessions may write.
+  maxOpenConns: 4
+  # The Node label SaFE sets to the workspace a node belongs to.
+  workspaceNodeLabel: primus-safe.workspace.id
+  # The series read from VictoriaMetrics and their labels.
+  metrics:
+    # Per GPU, from the exporter: the cluster, workspace and node statistics and the node objects.
+    gpuUtilization: gpu_utilization
+    # Attributed to workloads by telemetry-gateway: the namespace and workload statistics.
+    workloadGpuUtilization: workload_gpu_utilization
+    # Attributed to workloads: the workload objects' windows, as robust-api's window endpoint read.
+    window: workload_amd_gpu_gfx_activity
+    nodeLabel: node
+    gpuLabel: gpu_id
+    workloadUidLabel: workload_uid
+    workloadNamespaceLabel: workload_namespace
+
+# The alerts module, moved from Robust's telemetry-gateway: it receives the data plane's alerts on the
+# Service intake.name, records each firing in alert_events, resolves an alert no source has reported
+# for staleAfter, and keeps one Alert object per alert firing or resolved within resolvedTTL, in the
+# release namespace, which the management plane watches to silence, group and send them. Every
+# replica runs it; what they write is the same whichever does it.
+alerts:
+  enabled: true
+  # vmalert's notifier, the log rules and the node agents post here. Only the cluster reaches it: no
+  # one is granted its service proxy. Only the agent route takes a credential: any pod that reaches the
+  # port can fire, change or resolve a metric or log alert (not another source's), so limit who
+  # reaches it with networkPolicy where the senders are known. A sender reports a firing alert at least
+  # every staleAfter, or it resolves and fires again each cycle: vmalert does at every evaluation; an
+  # Alertmanager posting to /api/v1/alerts/webhook needs a repeat_interval below staleAfter.
+  intake:
+    name: dataplane-alert-intake
+    port: 8082
+    # A NetworkPolicy letting only `from` reach the intake port of these pods; their other ports stay
+    # open. Off by default: the node agents post from the host network, which only an ipBlock of the
+    # node addresses matches, so set `from` for the cluster before turning it on.
+    networkPolicy:
+      enabled: false
+      from:
+        # The release namespace, where vmalert runs.
+        - podSelector: {}
+  staleAfter: 3m
+  sweepInterval: 30s
+  # A firing alert's lastSeenAt is its last report rounded down to this, so its object is rewritten at
+  # most this often.
+  seenInterval: 5m
+  resolvedTTL: 24h
+  # Beyond this many objects the alerts are only in alert_events, and an alert says so.
+  maxObjects: 2000
+  # alert_events keeps the alerts that ended this long.
+  retention: 180d
+  # vmalert sends every alert of a group in one request.
+  maxBodyBytes: 4194304
+  writeWorkers: 2
+  kubeQPS: 10
+  kubeBurst: 20
+  # Connections of the module's own pool, whose sessions may write.
+  maxOpenConns: 4
+  # Intake requests served at once; one more is answered 503.
+  maxInFlight: 8
+  # POST /api/v1/alerts/agent needs this token in X-Robust-Service-Token. Without a Secret it rejects
+  # every request: it is the one source that can name a node faulty without a rule.
+  agentToken:
+    # A Secret in the release namespace.
+    existingSecret: ""
+    key: token
+
+# The log rule module, with the alerts module: it runs the log rules the alert controller renders into
+# the ConfigMap configMap in the release namespace. An event rule counts the Kubernetes events of
+# container_event per pod; a container rule the container log lines telemetry-gateway sends to the
+# alert intake (its logs.rulesUrl), per workload and node. A group at or above the rule's threshold
+# within its window fires an alert at every evaluation while it is.
+logRules:
+  enabled: true
+  configMap: dataplane-log-rules
+  reloadInterval: 30s
+  # Below alerts.staleAfter, so an alert whose condition holds stays firing.
+  interval: 1m
+  # How often a replica writes the counts of the lines it matched to log_rule_matches.
+  flushInterval: 10s
+  # The newest events one evaluation of an event rule reads.
+  maxEventRows: 20000
+  # The groups a replica counts between two flushes; the matching lines of more are dropped.
+  maxGroups: 10000
+  maxBodyBytes: 8388608
+
+crds:
+  # Install and update the GPUUtilization and Alert CRDs with the release; they are kept when the
+  # release is removed.
+  install: true
+
+# A ServiceAccount that may only send GET requests through the service proxy to service.prometheus, so it
+# reads metrics and no other route, for a client that needs a fixed token, such as a Grafana Prometheus data
+# source set to use GET.
+reader:
+  enabled: true
+  name: dataplane-api-reader
+  # A long-lived token Secret of type kubernetes.io/service-account-token for the reader, named
+  # <reader name>-token. Off when the token comes from elsewhere, e.g. TokenRequest.
+  tokenSecret:
+    create: true

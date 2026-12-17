@@ -16,6 +16,7 @@ const (
 	RuleLowUtilization   = "lowUtilization"
 	RuleIdleTime         = "idleTime"
 	RuleMaxRuntime       = "maxRuntime"
+	RuleWorkloadMaxNodes = "workloadMaxNodes"
 	RuleMaxResources     = "maxResources"
 	RuleTeamMaxResources = "teamMaxResources"
 )
@@ -41,9 +42,6 @@ const (
 // query read this table, so a new rule is a new field plus one entry here.
 type Rule struct {
 	Name string
-	// The migration phase that moves the rule out of the legacy fields. Rules of phase b are
-	// rejected until phase b is enabled.
-	Phase string
 	// The workload kinds the rule applies to. Empty means every kind.
 	Kinds []string
 	// Whether a policy setting the rule must apply to every kind.
@@ -54,6 +52,17 @@ type Rule struct {
 	InOneOf bool
 	// Reports whether the rule is set in a rule set.
 	IsSet func(r *v1.PolicyRules) bool
+	// Reports whether the rule is set for a workload kind, when only some entries of the rule
+	// apply to it. nil means IsSet.
+	IsSetForKind func(r *v1.PolicyRules, kind string) bool
+}
+
+// SetFor reports whether the rule is set in a rule set for a workload kind; "" asks for any kind.
+func (r *Rule) SetFor(rules *v1.PolicyRules, kind string) bool {
+	if kind == "" || r.IsSetForKind == nil {
+		return r.IsSet(rules)
+	}
+	return r.IsSetForKind(rules, kind)
 }
 
 // AppliesTo reports whether the rule applies to the workload kind.
@@ -69,39 +78,44 @@ func (r *Rule) Allows(set Set, level Level) bool {
 var rules = []Rule{
 	{
 		Name:    RuleLowUtilization,
-		Phase:   v1.PolicyMigratedPhaseA,
-		Levels:  []Level{LevelDefault},
+		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return r.LowUtilization != nil },
 	},
 	{
-		Name:  RuleIdleTime,
-		Phase: v1.PolicyMigratedPhaseA,
+		Name: RuleIdleTime,
 		// The dispatcher reads it for Sandboxes and for the PyTorchJobs of Agent Sandbox grants.
 		Kinds:   []string{common.SandboxKind, common.PytorchJobKind},
-		Levels:  []Level{LevelDefault, LevelUser},
+		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf: true,
 		IsSet:   func(r *v1.PolicyRules) bool { return r.IdleTime != "" },
 	},
 	{
-		Name: RuleMaxRuntime,
-		// Accepted once workload.policy_max_runtime_enable is on, see ValidateOptions.
-		Phase:   v1.PolicyMigratedPhaseA,
-		Levels:  []Level{LevelDefault, LevelUser},
+		Name:    RuleMaxRuntime,
+		Levels:  []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf: true,
-		IsSet:   func(r *v1.PolicyRules) bool { return r.MaxRuntime != nil },
+		IsSet:   func(r *v1.PolicyRules) bool { return len(r.MaxRuntime) > 0 },
+		IsSetForKind: func(r *v1.PolicyRules, kind string) bool {
+			_, ok := RuntimeOf(r, kind)
+			return ok
+		},
+	},
+	{
+		// It mirrors a node limit of the scheduler behind the workspace,
+		// which binds every member alike, so only allOf.default.
+		Name:   RuleWorkloadMaxNodes,
+		Levels: []Level{LevelDefault},
+		IsSet:  func(r *v1.PolicyRules) bool { return r.WorkloadMaxNodes != nil },
 	},
 	{
 		Name:     RuleMaxResources,
-		Phase:    v1.PolicyMigratedPhaseB,
 		AllKinds: true,
-		Levels:   []Level{LevelDefault, LevelUser},
+		Levels:   []Level{LevelDefault, LevelTeam, LevelUser},
 		InOneOf:  true,
 		IsSet:    func(r *v1.PolicyRules) bool { return r.MaxResources != nil },
 	},
 	{
 		Name:     RuleTeamMaxResources,
-		Phase:    v1.PolicyMigratedPhaseB,
 		AllKinds: true,
 		Levels:   []Level{LevelTeam},
 		IsSet:    func(r *v1.PolicyRules) bool { return r.TeamMaxResources != nil },

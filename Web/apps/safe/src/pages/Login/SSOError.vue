@@ -23,6 +23,10 @@
             <li>Okta needs up to <strong>2 hours</strong> to sync your group membership</li>
             <li>After the sync completes, you will be able to log in via SSO</li>
             <li>You can try logging in again after some time using the button below</li>
+            <li>
+              Once you are logged in, open <strong>Access → Requests</strong> to get a workspace:
+              you need one to run workloads
+            </li>
           </ul>
         </div>
 

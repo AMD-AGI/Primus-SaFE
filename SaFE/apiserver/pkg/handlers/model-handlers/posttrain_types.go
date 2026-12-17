@@ -96,13 +96,16 @@ type PosttrainMetricSeriesPoint struct {
 }
 
 type PosttrainMetricsResponse struct {
-	RunID            string                                  `json:"runId"`
-	WorkloadUID      string                                  `json:"workloadUid"`
-	AvailableMetrics []string                                `json:"availableMetrics,omitempty"`
-	Data             []PosttrainMetricPoint                  `json:"data"`
-	LatestLoss       *float64                                `json:"latestLoss,omitempty"`
-	Source           string                                  `json:"source,omitempty"`
-	Series           map[string][]PosttrainMetricSeriesPoint `json:"series,omitempty"`
-	LossMetricName   string                                  `json:"lossMetricName,omitempty"`
-	LossDataSource   string                                  `json:"lossDataSource,omitempty"`
+	RunID            string                 `json:"runId"`
+	WorkloadUID      string                 `json:"workloadUid"`
+	AvailableMetrics []string               `json:"availableMetrics,omitempty"`
+	Data             []PosttrainMetricPoint `json:"data"`
+	// Truncated says the run has more points than Data holds, which are those of its lowest
+	// iterations; LatestLoss is the run's newest all the same.
+	Truncated      bool                                    `json:"truncated,omitempty"`
+	LatestLoss     *float64                                `json:"latestLoss,omitempty"`
+	Source         string                                  `json:"source,omitempty"`
+	Series         map[string][]PosttrainMetricSeriesPoint `json:"series,omitempty"`
+	LossMetricName string                                  `json:"lossMetricName,omitempty"`
+	LossDataSource string                                  `json:"lossDataSource,omitempty"`
 }

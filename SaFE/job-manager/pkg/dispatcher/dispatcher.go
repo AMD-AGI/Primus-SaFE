@@ -535,6 +535,9 @@ func (r *DispatcherReconciler) generateK8sObject(ctx context.Context,
 				fmt.Sprintf("failed to normalize infera IDEP: %v", err.Error()))
 		}
 	}
+	if err = addPodIdentityLabels(result, adminWorkload, rt); err != nil {
+		return nil, commonerrors.NewInternalError(err.Error())
+	}
 	setK8sObjectMeta(result, adminWorkload)
 	return result, nil
 }

@@ -1,12 +1,14 @@
 <template>
   <div class="safe-page user-qs">
+    <NoWorkspaceNotice class="mb-6" />
+
     <!-- ─── Hero ─── -->
     <header class="qs-hero">
       <span class="qs-hero__kicker">Primus SaFE</span>
       <h1 class="qs-hero__title">Quick Start</h1>
       <p class="qs-hero__sub">
-        Five steps from container image to a running training job —
-        prepare, debug, secure, store, launch.
+        Six steps from workspace access to a running training job — join, prepare, debug, secure,
+        store, launch.
       </p>
     </header>
 
@@ -58,6 +60,7 @@ import { onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { driver, type DriveStep } from 'driver.js'
 import { useUserStore } from '@/stores/user'
+import NoWorkspaceNotice from '@/components/Base/NoWorkspaceNotice.vue'
 import 'driver.js/dist/driver.css'
 
 const router = useRouter()
@@ -68,8 +71,19 @@ const go = (to: string) => router.push(to)
 const goWithTour = (to: string, tourId: string) =>
   router.push({ path: to, query: { tour: tourId } })
 
-/* ── 4 core steps (from Primus SaFE Quick Start guide) ── */
+/* ── Core steps (from Primus SaFE Quick Start guide) ── */
 const steps = [
+  {
+    tag: 'Access',
+    title: 'Get Workspace Access',
+    desc: 'Everything you run belongs to a workspace. Until you are in one, the Workspace list in the sidebar stays empty.',
+    hints: [
+      'Access → Requests lists the workspaces you can ask for, with their teams and managers',
+      'Join a team that has the workspace, or request it there when no team fits',
+    ],
+    cta: 'Request Access',
+    to: '/workspace-access',
+  },
   {
     tag: 'Container Registry',
     title: 'Prepare Your Image',
@@ -203,7 +217,7 @@ const allTourSteps: DriveStep[] = [
     popover: {
       title: 'Your Quick Start Guide',
       description:
-        'Follow the five steps to go from container image to a running training job. Click any card to jump in.',
+        'Follow the six steps to go from workspace access to a running training job. Click any card to jump in.',
       side: 'bottom',
     },
   },

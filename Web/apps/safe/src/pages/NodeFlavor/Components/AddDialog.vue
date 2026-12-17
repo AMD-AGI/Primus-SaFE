@@ -204,6 +204,36 @@
                 <el-input v-model="form.dataDisk.count" />
               </el-form-item>
             </el-col>
+            <el-col :span="12">
+              <el-form-item label="Mount Path" prop="dataDisk.mountPath">
+                <el-input v-model="form.dataDisk.mountPath" placeholder="e.g. /nvme" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </div>
+
+        <!-- ===== System Disk ===== -->
+        <div class="section-card">
+          <div class="section-header">
+            <div class="section-bar"></div>
+            <div>
+              <div class="section-title">System Disk</div>
+              <div class="section-subtitle">
+                Disk that holds the containerd and kubelet directories. Applied when a cluster is
+                created or a node is managed.
+              </div>
+            </div>
+          </div>
+
+          <el-row :gutter="16">
+            <el-col :span="24">
+              <el-form-item label="Disk" prop="systemDisk">
+                <el-radio-group v-model="form.systemDisk">
+                  <el-radio value="root">Root Disk</el-radio>
+                  <el-radio value="data">Data Disk</el-radio>
+                </el-radio-group>
+              </el-form-item>
+            </el-col>
           </el-row>
         </div>
 
@@ -251,7 +281,7 @@
 
 <script lang="ts" setup>
 import { defineProps, defineEmits, reactive, ref, computed, nextTick, toRaw, watch } from 'vue'
-import type { FlavorOptionsType, CreateFlavorPayload } from '@/services'
+import type { FlavorOptionsType, CreateFlavorPayload, SystemDiskSource } from '@/services'
 import { addNodeFlavor, editNodeFlavor } from '@/services'
 import { type FormInstance, type FormRules, ElMessage, ElMessageBox } from 'element-plus'
 import { CAP_UNITS, parseQuantityWithUnit, applyQuantityWithUnit } from '@/utils'
@@ -279,7 +309,8 @@ const createInitialForm = () => ({
 
   memory: '',
   rootDisk: { type: '', quantity: '', count: undefined as number | undefined },
-  dataDisk: { type: '', quantity: '', count: undefined as number | undefined },
+  dataDisk: { type: '', quantity: '', count: undefined as number | undefined, mountPath: '' },
+  systemDisk: 'root' as SystemDiskSource,
   extendedResources: {
     'ephemeral-storage': '',
     'rdma/hca': '',
@@ -293,11 +324,26 @@ const createInitialForm = () => ({
 })
 const form = reactive(createInitialForm())
 
+// Absolute path whose segments hold only letters, digits, '.', '_' and '-'
+const MOUNT_PATH_PATTERN = /^(\/[A-Za-z0-9._-]+)+$/
+
 const ruleFormRef = ref<FormInstance>()
 const rules = computed<FormRules>(() => ({
   name: [{ required: true, message: 'Please input flavor name', trigger: 'change' }],
   'cpu.quantity': [{ required: true, message: 'Please input cpu', trigger: 'change' }],
   memory: [{ required: true, message: 'Please input memory', trigger: 'change' }],
+  'dataDisk.mountPath': [
+    {
+      required: form.systemDisk === 'data',
+      message: 'Please input the mount path of the data disk',
+      trigger: 'change',
+    },
+    {
+      pattern: MOUNT_PATH_PATTERN,
+      message: 'Mount path must be an absolute path, e.g. /nvme',
+      trigger: 'change',
+    },
+  ],
 }))
 
 // Dropdown for disk type also supports custom input
@@ -350,7 +396,7 @@ const addUnit = (v: string | undefined, unit: string) => (isBlank(v) ? undefined
 
 // Filter disk object content
 function buildDisk(
-  disk: { type?: string; quantity?: string; count?: number | string },
+  disk: { type?: string; quantity?: string; count?: number | string; mountPath?: string },
   unit: string,
 ) {
   const out: Record<string, any> = {}
@@ -371,6 +417,11 @@ function buildDisk(
     if (!Number.isNaN(n)) {
       out.count = n
     }
+  }
+
+  // Filter out empty mountPath
+  if (disk.mountPath && disk.mountPath.trim() !== '') {
+    out.mountPath = disk.mountPath.trim()
   }
 
   // Return undefined if no valid fields
@@ -505,6 +556,10 @@ const setInitialFormValues = async () => {
   )
   form.dataDisk.type = props.flavor.dataDisk?.type ?? ''
   form.dataDisk.count = props.flavor.dataDisk?.count ?? undefined
+  form.dataDisk.mountPath = props.flavor.dataDisk?.mountPath ?? ''
+
+  // systemDisk
+  form.systemDisk = props.flavor.systemDisk ?? 'root'
 
   // extendedResources
   const parsed = props.flavor.extendedResources?.['ephemeral-storage']

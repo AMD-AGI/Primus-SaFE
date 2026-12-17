@@ -12,8 +12,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
+	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
@@ -38,18 +39,18 @@ func (r *DispatcherReconciler) prepareScaleQuota(ctx context.Context, workload *
 	if err != nil {
 		return false, err
 	}
-	cpu, memory, gpu := commonqos.ResourceGrew(runningTotal, requested)
+	cpu, memory, gpu := commonquota.ResourceGrew(runningTotal, requested)
 	if !cpu && !memory && !gpu {
 		return true, nil
 	}
 	userID := v1.GetUserId(workload)
-	workspaceID := commonqos.WorkspaceID(workload)
+	workspaceID := commonquota.WorkspaceID(workload)
 	if userID == "" || workspaceID == "" {
 		return true, nil
 	}
 	r.scaleMu.Lock()
 	defer r.scaleMu.Unlock()
-	limits, teams, err := commonqos.Ceilings(ctx, r.workloadReader(), userID, workspaceID, string(commonworkload.GetScope(workload)))
+	limits, teams, err := commonpolicy.Ceilings(ctx, r.workloadReader(), userID, workspaceID, string(commonworkload.GetScope(workload)))
 	if err != nil {
 		return false, err
 	}
@@ -60,7 +61,7 @@ func (r *DispatcherReconciler) prepareScaleQuota(ctx context.Context, workload *
 	usage := func(users []string) (corev1.ResourceList, error) {
 		return r.scaleUsage(ctx, workload, users)
 	}
-	reason, err := commonqos.CheckQuota(userID, workspaceID, requested, limits, teams, usage, cpu, memory, gpu)
+	reason, err := commonquota.CheckQuota(userID, workspaceID, requested, limits, teams, usage, cpu, memory, gpu)
 	if err != nil {
 		return false, err
 	}
@@ -89,8 +90,10 @@ func (r *DispatcherReconciler) clearRunningResources(ctx context.Context, worklo
 
 // scaleUsage sums the sizes of the users' work that this scale must fit beside. Caller holds scaleMu.
 // A scale already accepted in this process counts at its new size. A queued workload
-// counts when it is admitted ahead of this one. A scale still waiting counts at its
-// new size when it is ahead, and at its running size when it is behind.
+// counts when it is admitted ahead of this one or holds a ProvisioningRequest booking, unless
+// this one is also waiting with a booking. An ended one counts while it still holds the booking.
+// A scale still waiting counts at its new size when it is ahead, and at its running size when
+// it is behind.
 func (r *DispatcherReconciler) scaleUsage(ctx context.Context, workload *v1.Workload, users []string) (corev1.ResourceList, error) {
 	members := make(map[string]bool, len(users))
 	for _, user := range users {
@@ -99,13 +102,14 @@ func (r *DispatcherReconciler) scaleUsage(ctx context.Context, workload *v1.Work
 	used := corev1.ResourceList{}
 	listed := &v1.WorkloadList{}
 	if err := r.workloadReader().List(ctx, listed, client.MatchingLabels{
-		v1.WorkspaceIdLabel: commonqos.WorkspaceID(workload),
+		v1.WorkspaceIdLabel: commonquota.WorkspaceID(workload),
 	}); err != nil {
 		return nil, err
 	}
 	for i := range listed.Items {
 		item := &listed.Items[i]
-		if item.Name == workload.Name || item.IsEnd() || !members[v1.GetUserId(item)] {
+		if item.Name == workload.Name || (item.IsEnd() && !commonworkload.HoldsExternalBooking(item)) ||
+			!members[v1.GetUserId(item)] {
 			continue
 		}
 		resources, count, err := r.resourcesCountedForScale(item, workload)
@@ -127,18 +131,21 @@ func (r *DispatcherReconciler) scaleUsage(ctx context.Context, workload *v1.Work
 // resourcesCountedForScale returns the size of item that counts against workload.
 // Caller holds scaleMu.
 func (r *DispatcherReconciler) resourcesCountedForScale(item, workload *v1.Workload) ([]v1.WorkloadResource, bool, error) {
-	key := scaleHoldKey(v1.GetUserId(item), commonqos.WorkspaceID(item), item.Name)
+	key := scaleHoldKey(v1.GetUserId(item), commonquota.WorkspaceID(item), item.Name)
 	if held, ok := r.scaleHeld[key]; ok {
 		return held, true, nil
 	}
 	if !v1.IsWorkloadScheduled(item) {
-		if !commonqos.AdmissionBefore(item, workload) {
+		ahead := item.IsEnd() || commonquota.AdmissionBefore(item, workload)
+		// An admitted gang keeps its request name until it ends, so only a waiting one goes by order.
+		waitingBooked := commonworkload.HoldsExternalBooking(workload) && !v1.IsWorkloadScheduled(workload)
+		if !ahead && (!commonworkload.HoldsExternalBooking(item) || waitingBooked) {
 			return nil, false, nil
 		}
 		return item.Spec.Resources, true, nil
 	}
 	raw := v1.GetAnnotation(item, v1.QosRunningResourcesAnnotation)
-	if raw != "" && !commonqos.AdmissionBefore(item, workload) {
+	if raw != "" && !commonquota.AdmissionBefore(item, workload) {
 		running, err := decodeRunningResources(raw)
 		return running, true, err
 	}
@@ -162,7 +169,7 @@ func (r *DispatcherReconciler) rememberScaleHeld(workload *v1.Workload) {
 		r.scaleHeld = map[string][]v1.WorkloadResource{}
 	}
 	copied := workload.DeepCopy()
-	r.scaleHeld[scaleHoldKey(v1.GetUserId(workload), commonqos.WorkspaceID(workload), workload.Name)] = copied.Spec.Resources
+	r.scaleHeld[scaleHoldKey(v1.GetUserId(workload), commonquota.WorkspaceID(workload), workload.Name)] = copied.Spec.Resources
 }
 
 // dropScaleHeld forgets a scale decision.
@@ -172,7 +179,7 @@ func (r *DispatcherReconciler) dropScaleHeld(workload *v1.Workload) {
 	}
 	r.scaleMu.Lock()
 	defer r.scaleMu.Unlock()
-	delete(r.scaleHeld, scaleHoldKey(v1.GetUserId(workload), commonqos.WorkspaceID(workload), workload.Name))
+	delete(r.scaleHeld, scaleHoldKey(v1.GetUserId(workload), commonquota.WorkspaceID(workload), workload.Name))
 }
 
 func (r *DispatcherReconciler) workloadReader() client.Reader {

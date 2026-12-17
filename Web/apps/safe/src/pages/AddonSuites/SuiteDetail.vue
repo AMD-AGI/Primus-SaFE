@@ -20,7 +20,7 @@
               </el-tag>
             </div>
             <div class="suite-meta mt-2">
-              <span>Namespace {{ detail.namespace }}</span>
+              <span>Default namespace {{ detail.namespace }}</span>
               <span>{{ detail.services.length }} services</span>
               <span v-if="detail.clusterSelector?.names">
                 Clusters {{ detail.clusterSelector.names.join(', ') || '-' }}
@@ -206,6 +206,7 @@
         </div>
         <el-table :data="detail.services">
           <el-table-column prop="name" label="Name" min-width="160" />
+          <el-table-column prop="namespace" label="Namespace" min-width="160" />
           <el-table-column label="Chart" min-width="300">
             <template #default="{ row }">
               <span class="break-all">{{ row.chart.url }}</span>

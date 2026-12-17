@@ -15,8 +15,8 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
@@ -59,7 +59,7 @@ func isTracked(name string) bool {
 // ClassifyQueueReason maps the pending reason of a workload to the queued column it counts in.
 func ClassifyQueueReason(message string) string {
 	switch {
-	case qos.IsUserQuotaReason(message):
+	case quota.IsUserQuotaReason(message):
 		return ReasonUserQos
 	case commonworkload.IsExternalWaitReason(message):
 		return ReasonExternal

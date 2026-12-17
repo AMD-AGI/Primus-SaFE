@@ -24,6 +24,8 @@ const (
 	// server
 	serverPrefix = "server."
 	serverPort   = serverPrefix + "port"
+	// serverTrustedProxies lists the proxies (IP addresses or CIDRs) in front of the API server.
+	serverTrustedProxies = serverPrefix + "trusted_proxies"
 
 	// ssh
 	sshPrefix     = "ssh."
@@ -73,7 +75,6 @@ const (
 	workloadRobustSyncRetention = workloadPrefix + "robust_sync_retention_day"
 	workloadRobustNodeSync      = workloadPrefix + "robust_node_sync_enable"
 	workloadLowUtilEnable       = workloadPrefix + "low_utilization_enable"
-	workloadPolicyMaxRuntime    = workloadPrefix + "policy_max_runtime_enable"
 	// How often workspace usage is sampled, and for how many days the samples
 	// and their hourly rollups are kept.
 	workloadUsageSampleInterval  = workloadPrefix + "usage_sample_interval_second"
@@ -250,6 +251,11 @@ const (
 	authConnection      = authPrefix + "connection"
 	authAccountsURL     = authPrefix + "accounts_url"
 	authKeysConsoleURL  = authPrefix + "keys_console_url"
+
+	// reads of the data planes through the apiserver
+	dataplaneDebugAgentUsers = "dataplane.debug_agent.users"
+	dataplaneDebugAgentRate  = "dataplane.debug_agent.rate"
+	dataplaneDebugAgentBurst = "dataplane.debug_agent.burst"
 
 	// rbac projection of workspace membership
 	rbacPrefix        = "rbac."

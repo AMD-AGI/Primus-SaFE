@@ -1,0 +1,25 @@
+{
+  "description": "The cluster overview the statistics module keeps every 5 minutes: nodes with GPUs, healthy when Ready; avg_utilization is the cluster's last hour with samples, 0 to 100. data is null before the first overview.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/gpu-aggregation/overview",
+    "caller": "safe-apiserver"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "meta": {"code": 2000},
+      "data": {
+        "total_nodes": 12,
+        "total_gpus": 96,
+        "allocated_gpus": 72,
+        "running_workloads": 9,
+        "healthy_nodes": 11,
+        "faulted_nodes": 1,
+        "avg_utilization": 58.4,
+        "updated_at": "2026-12-09T07:15:00.000Z"
+      },
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

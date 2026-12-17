@@ -181,9 +181,20 @@ type WorkloadSpec struct {
 	// The lifecycle of the workload after completion, in seconds. default 60.
 	TTLSecondsAfterFinished *int `json:"ttlSecondsAfterFinished,omitempty"`
 	// Workload timeout in seconds. default 0 (no timeout).
-	// The timeout is calculated from the moment the workload is dispatched.
-	// If the workload remains in the queue (not yet dispatched), the timeout is not considered.
+	// Counted from status.startTime, once the workload is running, for all
+	// replicas at once. Time spent queued, before startTime, does not count. A
+	// PATCH may change it on a running workload; the new value is still counted
+	// from startTime, and a value that is already reached stops the workload.
+	// The pods of a workload that runs to completion carry the timeout in the
+	// annotation autopilot.amd.com/timeout-seconds, which is rewritten when
+	// it changes; the pods have no activeDeadlineSeconds of their own.
 	Timeout *int `json:"timeout,omitempty"`
+	// Maximum time in seconds the workload may wait in the queue. default 0 (disabled).
+	// Counted from the creation of the workload, or from its scheduled start time when that is later,
+	// until status.startTime is set, that is,
+	// while the workload is pending. A workload that is still pending when it is reached
+	// is stopped. A PATCH may change it while the workload is pending.
+	PendingTimeout *int `json:"pendingTimeout,omitempty"`
 	// The workload will run on nodes with the user-specified labels.
 	// If multiple labels are specified, all of them must be satisfied.
 	CustomerLabels map[string]string `json:"customerLabels,omitempty"`
@@ -322,6 +333,32 @@ type WorkloadExternalExecution struct {
 	// Set once the workload is finished but the provider has not confirmed release. The
 	// resources stay charged to the workspace while it is true.
 	Reclaiming bool `json:"reclaiming,omitempty"`
+	// Stage is the stage of the workload on the kube-scheduler path (ExternalStage*). Empty
+	// when no stage has been recorded, as on objects written before the field existed.
+	Stage string `json:"stage,omitempty"`
+	// StageSince is when the workload entered Stage.
+	StageSince *metav1.Time `json:"stageSince,omitempty"`
+	// StageReason is the waiting reason last read for Stage: one of the job-manager queue
+	// reasons while queued, the reason of the pod's NodeProvisioning condition while a pod
+	// waits for a node, or of the ProvisioningRequest's Provisioned condition while it is not
+	// provisioned. Empty when none was read.
+	StageReason string `json:"stageReason,omitempty"`
+}
+
+// externalStageRanks orders the stages of a dispatch generation.
+var externalStageRanks = map[string]int{
+	ExternalStageQueued:       1,
+	ExternalStageProvisioning: 2,
+	ExternalStageWaitingNode:  3,
+	ExternalStageStarting:     4,
+	ExternalStageRunning:      5,
+	ExternalStageReleasing:    6,
+}
+
+// ExternalStageRank returns the position of a stage in a dispatch generation, from 1 for
+// queued, and 0 for an empty or unknown stage.
+func ExternalStageRank(stage string) int {
+	return externalStageRanks[stage]
 }
 
 // WorkloadExternalPlacement is one unit's approved seat in the provider's inventory.
@@ -491,6 +528,33 @@ func (w *Workload) IsTimeout() bool {
 	}
 	duration := int(time.Now().UTC().Sub(w.Status.StartTime.Time).Seconds())
 	return duration >= w.GetTimeout()
+}
+
+// IsPendingTimeout returns true if the workload has been queued for at least its pending timeout.
+// The queue time is counted from the later of the creation time and notBefore.
+func (w *Workload) IsPendingTimeout(notBefore time.Time) bool {
+	if w.GetPendingTimeout() <= 0 || !w.IsPending() || w.Status.StartTime != nil {
+		return false
+	}
+	return w.PendingTimeoutRemaining(notBefore) <= 0
+}
+
+// PendingTimeoutRemaining returns how long the workload may still wait in the queue.
+// The queue time is counted from the later of the creation time and notBefore.
+func (w *Workload) PendingTimeoutRemaining(notBefore time.Time) time.Duration {
+	since := w.CreationTimestamp.Time
+	if notBefore.After(since) {
+		since = notBefore
+	}
+	return time.Until(since.Add(time.Duration(w.GetPendingTimeout()) * time.Second))
+}
+
+// GetPendingTimeout returns the pending timeout value in seconds for the workload.
+func (w *Workload) GetPendingTimeout() int {
+	if w.Spec.PendingTimeout == nil {
+		return 0
+	}
+	return *w.Spec.PendingTimeout
 }
 
 // GetTimeout returns the timeout value in seconds for the workload.

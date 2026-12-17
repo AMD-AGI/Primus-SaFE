@@ -23,19 +23,12 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
-	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 )
 
 func policyWorkspace() *v1.Workspace {
 	return &v1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "ws", UID: types.UID("uid-ws")},
-		Spec: v1.WorkspaceSpec{
-			Cluster: "c1",
-			LowUtilization: map[v1.WorkspaceScope]v1.LowUtilizationPolicy{
-				v1.TrainScope: {Threshold: 5, Window: "1h", Mode: v1.LowUtilizationAverage},
-			},
-			IdleTime: map[v1.WorkspaceScope]string{v1.SandboxScope: "2h"},
-		},
+		Spec:       v1.WorkspaceSpec{Cluster: "c1"},
 	}
 }
 
@@ -74,82 +67,38 @@ func applyConfigPatches(t *testing.T, obj *v1.PolicyConfig, patches []jsonpatch.
 
 func TestPolicyConfigMutatorWorkspace(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).WithObjects(policyWorkspace()).Build()
-	now := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
-	m := &PolicyConfigMutator{Client: c, decoder: newDecoder(t), now: func() time.Time { return now }}
+	m := &PolicyConfigMutator{Client: c, decoder: newDecoder(t)}
 
 	cfg := policyConfig(v1.PolicyTargetWorkspace, "ws", &v1.PolicyBindings{Default: []string{"idle"}}, nil)
 	resp := m.Handle(context.Background(), newRequest(t, admissionv1.Create, cfg, nil))
 	assert.Assert(t, resp.Allowed)
-	assert.Equal(t, len(resp.Warnings), 1)
-	assert.Assert(t, strings.Contains(resp.Warnings[0], "fields of workspace ws no longer apply"))
+	assert.Equal(t, len(resp.Warnings), 0)
 	got := applyConfigPatches(t, cfg, resp.Patches)
-	assert.Equal(t, v1.GetAnnotation(got, v1.PolicyMigratedAtAnnotation), "a:2026-12-15T08:00:00Z")
 	assert.Equal(t, v1.GetLabel(got, v1.WorkspaceIdLabel), "ws")
 	assert.Equal(t, v1.GetLabel(got, v1.ClusterIdLabel), "c1")
 	assert.Equal(t, len(got.OwnerReferences), 1)
 	assert.Equal(t, got.OwnerReferences[0].Kind, v1.WorkspaceKind)
 	assert.DeepEqual(t, got.Spec.AllOf.Default, []string{"idle"})
 
-	// An update that drops the mark gets it back, without a warning.
-	edited := got.DeepCopy()
-	delete(edited.Annotations, v1.PolicyMigratedAtAnnotation)
-	resp = m.Handle(context.Background(), newRequest(t, admissionv1.Update, edited, got))
+	// An update keeps the owner without adding it twice.
+	resp = m.Handle(context.Background(), newRequest(t, admissionv1.Update, got, got))
 	assert.Assert(t, resp.Allowed)
-	assert.Equal(t, len(resp.Warnings), 0)
-	again := applyConfigPatches(t, edited, resp.Patches)
-	assert.Equal(t, v1.GetAnnotation(again, v1.PolicyMigratedAtAnnotation), "a:2026-12-15T08:00:00Z")
-
-	// So does the mark that the config holds the timeout ceilings.
-	v1.SetAnnotation(again, v1.PolicyRuntimeMigratedAtAnnotation, "2026-12-28T08:00:00Z")
-	edited = again.DeepCopy()
-	delete(edited.Annotations, v1.PolicyRuntimeMigratedAtAnnotation)
-	resp = m.Handle(context.Background(), newRequest(t, admissionv1.Update, edited, again))
-	assert.Assert(t, resp.Allowed)
-	again = applyConfigPatches(t, edited, resp.Patches)
-	assert.Equal(t, v1.GetAnnotation(again, v1.PolicyRuntimeMigratedAtAnnotation), "2026-12-28T08:00:00Z")
-}
-
-func TestPolicyValidatorMaxRuntimeSwitch(t *testing.T) {
-	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).Build()
-	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
-	threeDays := 259200
-	p := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "pt-3d"}, Spec: v1.PolicySpec{
-		WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{MaxRuntime: &threeDays}}}
-
-	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, p, nil))
-	assert.Assert(t, !resp.Allowed)
-	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.rules.maxRuntime: not supported yet"))
-
-	commonconfig.SetValue("workload.policy_max_runtime_enable", "true")
-	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, p, nil))
-	commonconfig.UnsetValue("workload.policy_max_runtime_enable")
-	assert.Assert(t, resp.Allowed, resp.Result)
-
-	// Turned off again, a policy that sets it stays editable.
-	changed := p.DeepCopy()
-	twoDays := 172800
-	changed.Spec.Rules.MaxRuntime = &twoDays
-	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, changed, p))
-	assert.Assert(t, resp.Allowed, resp.Result)
-	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, p, idlePolicy("pt-3d", "1h")))
-	assert.Assert(t, !resp.Allowed, "a policy may not start setting it")
+	again := applyConfigPatches(t, got, resp.Patches)
+	assert.Equal(t, len(again.OwnerReferences), 1)
 }
 
 func TestPolicyConfigMutatorClusterTarget(t *testing.T) {
 	cluster := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", UID: types.UID("uid-c1")}}
 	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).WithObjects(cluster).Build()
-	m := &PolicyConfigMutator{Client: c, decoder: newDecoder(t), now: time.Now}
+	m := &PolicyConfigMutator{Client: c, decoder: newDecoder(t)}
 	cfg := policyConfig(v1.PolicyTargetCluster, "c1", nil, nil)
-	warnings, err := m.mutate(context.Background(), cfg, nil)
-	assert.NilError(t, err)
-	assert.Equal(t, len(warnings), 0)
+	assert.NilError(t, m.mutate(context.Background(), cfg))
 	assert.Equal(t, v1.GetLabel(cfg, v1.ClusterIdLabel), "c1")
 	assert.Equal(t, cfg.OwnerReferences[0].Kind, v1.ClusterKind)
-	assert.Equal(t, v1.GetAnnotation(cfg, v1.PolicyMigratedAtAnnotation), "", "a cluster has no legacy fields")
 
 	// A missing target is left to the validator.
 	missing := policyConfig(v1.PolicyTargetWorkspace, "gone", nil, nil)
-	_, err = m.mutate(context.Background(), missing, nil)
+	err := m.mutate(context.Background(), missing)
 	assert.NilError(t, err)
 	assert.Equal(t, len(missing.OwnerReferences), 0)
 }
@@ -174,6 +123,29 @@ func TestPolicyConfigValidator(t *testing.T) {
 	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.target: Cluster c9 does not exist"))
 }
 
+// A part-minute window is allowed with a warning; a delete gets none.
+func TestPolicyValidatorWarnsOfAPartMinuteWindow(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).Build()
+	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
+	lowUtil := func(window string) *v1.Policy {
+		return &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "idle-gpus"}, Spec: v1.PolicySpec{
+			WorkloadKinds: []string{common.PytorchJobKind}, Rules: v1.PolicyRules{LowUtilization: &v1.LowUtilizationPolicy{
+				Mode: v1.LowUtilizationAverage, Rules: []v1.LowUtilizationRule{{Threshold: 5, Window: window}}}}}}
+	}
+	part := lowUtil("5m30s")
+
+	for _, op := range []admissionv1.Operation{admissionv1.Create, admissionv1.Update} {
+		resp := v.Handle(context.Background(), newRequest(t, op, part, lowUtil("30m")))
+		assert.Assert(t, resp.Allowed, resp.Result)
+		assert.Assert(t, len(resp.Warnings) == 1 && strings.Contains(resp.Warnings[0], "spec.rules.lowUtilization: window 5m30s is not whole minutes"),
+			"%s: warnings %q", op, resp.Warnings)
+	}
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, lowUtil("30m"), nil))
+	assert.Assert(t, resp.Allowed && len(resp.Warnings) == 0, "%v %q", resp.Result, resp.Warnings)
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Delete, nil, part))
+	assert.Assert(t, resp.Allowed && len(resp.Warnings) == 0, "%v %q", resp.Result, resp.Warnings)
+}
+
 func TestPolicyValidator(t *testing.T) {
 	bound := policyConfig(v1.PolicyTargetWorkspace, "ws",
 		&v1.PolicyBindings{Default: []string{"idle"}}, &v1.PolicyBindings{Default: []string{"idle"}})
@@ -194,16 +166,12 @@ func TestPolicyValidator(t *testing.T) {
 	assert.Assert(t, resp.Allowed, resp.Result)
 
 	// An update may not add a rule that is not allowed where a config binds the policy.
-	saved := policyOptions
-	policyOptions.PhaseB = true
-	defer func() { policyOptions = saved }()
 	team := &v1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "idle"},
 		Spec: v1.PolicySpec{Rules: v1.PolicyRules{TeamMaxResources: &v1.ResourceCap{GPU: "8"}}}}
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, team, idlePolicy("idle", "1h")))
 	assert.Assert(t, !resp.Allowed)
 	assert.Assert(t, strings.Contains(resp.Result.Message,
 		"PolicyConfig workspace-ws allOf.default: Policy idle sets teamMaxResources"))
-	policyOptions = saved
 
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Delete, nil, idlePolicy("idle", "1h")))
 	assert.Assert(t, !resp.Allowed)
@@ -238,4 +206,63 @@ func TestPolicyWebhooksReadLive(t *testing.T) {
 	resp = cv.Handle(context.Background(), newRequest(t, admissionv1.Update, binding, bound))
 	assert.Assert(t, !resp.Allowed)
 	assert.Assert(t, strings.Contains(resp.Result.Message, "Policy going is being deleted and cannot be bound"))
+}
+
+func idleTier(name, cluster string) *v1.Policy {
+	p := idlePolicy(name, "1h")
+	p.Spec.WorkloadKinds = nil
+	v1.SetLabel(p, v1.PolicyTierLabel, v1.TrueStr)
+	if cluster != "" {
+		v1.SetLabel(p, v1.PolicyTierClusterLabel, cluster)
+	}
+	return p
+}
+
+// A tier is one policy for every kind bound in allOf, a position binds at most one tier, the labels
+// agree, and only the platform writes a personal policy.
+func TestPolicyValidatorTiers(t *testing.T) {
+	bound := policyConfig(v1.PolicyTargetWorkspace, "ws",
+		&v1.PolicyBindings{Default: []string{"basic", "idle"}}, &v1.PolicyBindings{Default: []string{"idle"}})
+	c := fake.NewClientBuilder().WithScheme(newSchemeForWebhookTests(t)).
+		WithObjects(idleTier("basic", "c1"), idlePolicy("idle", "1h"), bound).Build()
+	v := &PolicyValidator{Client: c, decoder: newDecoder(t)}
+
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, idleTier("basic-all", ""), nil))
+	assert.Assert(t, resp.Allowed, resp.Result)
+	byKind := idleTier("basic-rt", "c1")
+	byKind.Spec.WorkloadKinds = []string{common.PytorchJobKind}
+	byKind.Spec.Rules = v1.PolicyRules{MaxRuntime: map[string]int{string(v1.TrainScope): 7200}}
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, byKind, nil))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "spec.workloadKinds: a tier applies to every workload kind"))
+
+	// idle is bound at oneOf.default and next to the tier basic, so it cannot become a tier.
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, idleTier("idle", ""), idlePolicy("idle", "1h")))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "Policy idle is a tier, which may only be bound in allOf"))
+	assert.Assert(t, strings.Contains(resp.Result.Message, "binds more than one tier (basic, idle)"))
+
+	mislabeled := idlePolicy("new", "1h")
+	mislabeled.Spec.WorkloadKinds = nil
+	mislabeled.Labels = map[string]string{v1.PolicyTierOrderLabel: "1"}
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Create, mislabeled, nil))
+	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, strings.Contains(resp.Result.Message, "only on a tier"))
+
+	personal := idlePolicy("ws-alice", "1h")
+	personal.Spec.WorkloadKinds = nil
+	personal.Labels = map[string]string{v1.PolicyWorkspaceLabel: "ws", v1.PolicyUserLabel: "alice"}
+	req := newRequest(t, admissionv1.Create, personal, nil)
+	req.UserInfo.Username = "kubernetes-admin"
+	resp = v.Handle(context.Background(), req)
+	assert.Assert(t, !resp.Allowed)
+	assert.Equal(t, resp.Result.Code, int32(http.StatusForbidden))
+	req.UserInfo.Username = "system:serviceaccount:primus-safe:primus-safe"
+	resp = v.Handle(context.Background(), req)
+	assert.Assert(t, resp.Allowed, resp.Result)
+
+	req = newRequest(t, admissionv1.Update, idlePolicy("ws-alice", "1h"), personal)
+	req.UserInfo.Username = "kubernetes-admin"
+	resp = v.Handle(context.Background(), req)
+	assert.Equal(t, resp.Result.Code, int32(http.StatusForbidden), "a personal policy may not be made an ordinary one")
 }

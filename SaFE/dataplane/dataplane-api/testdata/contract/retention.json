@@ -1,0 +1,23 @@
+{
+  "description": "How long each data class is kept and the earliest data there is. A store that does not answer marks its classes unavailable; the call itself does not fail.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/retention",
+    "caller": "safe-apiserver"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": [
+        {"class": "metrics", "store": "victoriametrics", "retention": "30d", "retention_seconds": 2592000, "status": "not_checked"},
+        {"class": "container_logs", "store": "opensearch", "retention": "30d", "retention_seconds": 2592000, "earliest": "2026-11-10T00:00:00.000Z", "status": "ok"},
+        {"class": "kernel_logs", "store": "opensearch", "retention": "30d", "retention_seconds": 2592000, "earliest": "2026-11-10T00:00:00.000Z", "status": "ok"},
+        {"class": "service_logs", "store": "opensearch", "retention": "30d", "retention_seconds": 2592000, "status": "ok"},
+        {"class": "process_logs", "store": "opensearch", "retention": "14d", "retention_seconds": 1209600, "earliest": "2026-11-26T00:00:00.000Z", "status": "ok"},
+        {"class": "k8s_events", "store": "postgres", "status": "unavailable", "retention": "30d", "retention_seconds": 2592000, "error": "postgres: dial tcp 192.0.2.10:5432: connect: connection refused"},
+        {"class": "workload_records", "store": "postgres", "status": "unavailable", "retention": "", "retention_seconds": 0, "error": "postgres: dial tcp 192.0.2.10:5432: connect: connection refused"}
+      ],
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

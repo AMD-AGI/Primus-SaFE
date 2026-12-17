@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/klog/v2"
@@ -38,7 +39,17 @@ type Client struct {
 	mu       sync.RWMutex
 	clusters map[string]*ClusterClient
 	defaults ClientConfig
+	// synced is set once discovery has listed the Cluster CRs and registered their endpoints, so a
+	// cluster missing from clusters is known to have no Robust API rather than not seen yet.
+	synced atomic.Bool
 }
+
+// MarkSynced records that the clusters have been registered from the Cluster CRs once.
+func (c *Client) MarkSynced() { c.synced.Store(true) }
+
+// Synced reports whether discovery has registered the clusters once; until then ForCluster's nil
+// does not say a cluster has no Robust API.
+func (c *Client) Synced() bool { return c.synced.Load() }
 
 type ClientConfig struct {
 	Timeout         time.Duration

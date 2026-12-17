@@ -21,6 +21,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy/policytest"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
@@ -29,7 +30,7 @@ const userManager = "manager-user"
 
 var conditionReasonPattern = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
 
-// newRuntimeFixture adds a workspace ws1 on cluster c1, whose Qos lets Train workloads run 3h,
+// newRuntimeFixture adds a workspace ws1 on cluster c1, whose policy lets Train workloads run 3h,
 // and a default user who manages ws1.
 func newRuntimeFixture(t *testing.T) *accessFixture {
 	t.Helper()
@@ -45,10 +46,9 @@ func newRuntimeFixture(t *testing.T) *accessFixture {
 		ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
 		Spec:       v1.WorkspaceSpec{Cluster: "c1"},
 	}))
-	require.NoError(t, f.cli.Create(t.Context(), &v1.Qos{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws1"},
-		Spec:       v1.QosSpec{MaxRuntime: map[string]int{string(v1.TrainScope): 10800}},
-	}))
+	for _, o := range policytest.Ceiling("ws1", v1.PolicyRules{MaxRuntime: map[string]int{string(v1.TrainScope): 10800}})[1:] {
+		require.NoError(t, f.cli.Create(t.Context(), o))
+	}
 	return f
 }
 
@@ -72,7 +72,7 @@ func (f *accessFixture) roles(t *testing.T, userId string) (*v1.User, []*v1.Role
 	return requestUser, f.h.accessController.GetRoles(t.Context(), requestUser)
 }
 
-func TestWorkloadTimeoutPatchAboveQosLimit(t *testing.T) {
+func TestWorkloadTimeoutPatchAboveLimit(t *testing.T) {
 	f := newRuntimeFixture(t)
 	workload := runtimeWorkload(3600)
 	update := func(userId string, timeout int) (*runtimeChange, error) {
@@ -119,7 +119,7 @@ func TestWorkloadTimeoutPatchAboveQosLimit(t *testing.T) {
 	assert.Nil(t, change)
 }
 
-func TestWorkloadTimeoutCreateAboveQosLimit(t *testing.T) {
+func TestWorkloadTimeoutCreateAboveLimit(t *testing.T) {
 	f := newRuntimeFixture(t)
 	create := func(userId string, timeout int) (*v1.Workload, *metav1.Condition, error) {
 		requestUser, roles := f.roles(t, userId)
@@ -160,7 +160,7 @@ func TestWorkloadTimeoutCreateAboveQosLimit(t *testing.T) {
 	assert.Equal(t, userManager, v1.GetAnnotation(workload, v1.WorkloadRuntimeExtendedByAnnotation))
 	require.NotNil(t, cond)
 	assert.Regexp(t, conditionReasonPattern, cond.Reason)
-	assert.Equal(t, "runtime set to 5h by manager-user, above the qos limit 3h", cond.Message)
+	assert.Equal(t, "runtime set to 5h by manager-user, above the policy limit 3h", cond.Message)
 
 	workload, _, err = create(userAdmin, 6*3600)
 	require.NoError(t, err)

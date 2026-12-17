@@ -43,7 +43,9 @@ type AddonSuiteResponse struct {
 }
 
 type AddonSuiteService struct {
-	Name      string          `json:"name"`
+	Name string `json:"name"`
+	// Namespace of the service's release: its own, or the suite's.
+	Namespace string          `json:"namespace"`
 	Chart     AddonSuiteChart `json:"chart"`
 	DependsOn []string        `json:"dependsOn"`
 	Enabled   bool            `json:"enabled"`
@@ -71,7 +73,8 @@ type AddonSuiteServiceProgress struct {
 	Addon   string `json:"addon,omitempty"`
 	Version string `json:"version,omitempty"`
 	Healthy *bool  `json:"healthy,omitempty"`
-	// Reason says why a failed service failed: NameConflict, ReleaseConflict, HelmFailed, Timeout or InvalidValues.
+	// Reason says why a failed service failed: NameConflict, ReleaseConflict, HelmFailed, Timeout, InvalidValues or
+	// NamespaceMoved.
 	// A retry acts only on Timeout.
 	Reason     string `json:"reason,omitempty"`
 	Message    string `json:"message,omitempty"`

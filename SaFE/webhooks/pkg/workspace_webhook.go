@@ -32,7 +32,6 @@ import (
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonnodes "github.com/AMD-AIG-AIMA/SAFE/common/pkg/nodes"
-	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
@@ -874,9 +873,6 @@ func (v *WorkspaceValidator) validateCommon(ctx context.Context, newWorkspace, o
 	if err := v.validateVolumes(newWorkspace, oldWorkspace); err != nil {
 		return err
 	}
-	if err := validateLowUtilization(newWorkspace); err != nil {
-		return err
-	}
 	if err := validateTeams(newWorkspace); err != nil {
 		return err
 	}
@@ -923,31 +919,6 @@ func validateTeams(workspace *v1.Workspace) error {
 		commonworkspace.ValidateTeams(workspace.Spec.Teams),
 		commonworkspace.ValidateAccessPolicy(workspace.Spec.AccessPolicy),
 	})
-}
-
-// validateLowUtilization checks every scope's low-utilization policy.
-func validateLowUtilization(workspace *v1.Workspace) error {
-	validScopes := sets.NewSetByKeys(string(v1.TrainScope), string(v1.InferScope), string(v1.AuthoringScope),
-		string(v1.CICDScope), string(v1.RayScope), string(v1.SandboxScope))
-	var errs []error
-	for _, scope := range sortedLowUtilizationScopes(workspace.Spec.LowUtilization) {
-		lowUtil := workspace.Spec.LowUtilization[scope]
-		prefix := fmt.Sprintf("lowUtilization[%s]", scope)
-		if !validScopes.Has(string(scope)) {
-			errs = append(errs, fmt.Errorf("%s: invalid scope", prefix))
-		}
-		errs = append(errs, commonpolicy.ValidateLowUtilization(prefix, &lowUtil, true)...)
-	}
-	return utilerrors.NewAggregate(errs)
-}
-
-func sortedLowUtilizationScopes(policies map[v1.WorkspaceScope]v1.LowUtilizationPolicy) []v1.WorkspaceScope {
-	scopes := make([]v1.WorkspaceScope, 0, len(policies))
-	for scope := range policies {
-		scopes = append(scopes, scope)
-	}
-	sort.Slice(scopes, func(i, j int) bool { return scopes[i] < scopes[j] })
-	return scopes
 }
 
 // validateScaleDown ensuring that workspaces created from

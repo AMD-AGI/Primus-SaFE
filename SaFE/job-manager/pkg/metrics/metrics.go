@@ -16,6 +16,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
 // Unschedulable reason keys (bounded cardinality).
@@ -24,7 +26,55 @@ const (
 	ReasonDependency   = "dependency"
 	ReasonCronjob      = "cronjob"
 	ReasonSource       = "source"
+	// ReasonUserQuota: the ceiling of the user or of one of the user's teams holds the
+	// workload, or could not be checked.
+	ReasonUserQuota = "user_quota"
 )
+
+// Queue reasons: why a workload waits in the scheduling queue, set by the scheduler where
+// it decides the wait, next to the message it shows. They are the values of the reason
+// label of safe_scheduler_queued_workloads and the stageReason of an external workload
+// whose stage is queued, so they are CamelCase tokens as the other waiting reasons in
+// stageReason. The set is fixed: a wait the scheduler gives no reason for is
+// QueueReasonOther.
+const (
+	// QueueReasonUserQuota: the ceiling of the user, or the total of one of the user's
+	// teams, cannot take the request.
+	QueueReasonUserQuota = "UserQuota"
+	// QueueReasonUserQuotaCheckFailed: the ceilings of the user could not be checked.
+	QueueReasonUserQuotaCheckFailed = "UserQuotaCheckFailed"
+	// QueueReasonInsufficientResources: the workspace has not enough resources left.
+	QueueReasonInsufficientResources = "InsufficientResources"
+	// QueueReasonQueuedBehind: no reason of its own, the workload waits behind earlier or
+	// higher priority workloads.
+	QueueReasonQueuedBehind = "QueuedBehind"
+	// QueueReasonDependency: a workload it depends on has not completed.
+	QueueReasonDependency = "Dependency"
+	// QueueReasonScheduledStart: the start time of its cron schedule has not come.
+	QueueReasonScheduledStart = "ScheduledStart"
+	// QueueReasonSourceWorkload: the source workload of the workspace is still running.
+	QueueReasonSourceWorkload = "SourceWorkload"
+	// QueueReasonExternalCapacity: the workload waits for external capacity.
+	QueueReasonExternalCapacity = "ExternalCapacity"
+	// QueueReasonOther: any other wait.
+	QueueReasonOther = "Other"
+)
+
+// QueueReasons lists every queue reason.
+var QueueReasons = []string{
+	QueueReasonUserQuota, QueueReasonUserQuotaCheckFailed, QueueReasonInsufficientResources,
+	QueueReasonQueuedBehind, QueueReasonDependency, QueueReasonScheduledStart,
+	QueueReasonSourceWorkload, QueueReasonExternalCapacity, QueueReasonOther,
+}
+
+// QueueReasonLabel returns reason when it is a queue reason, and QueueReasonOther for any
+// other value, an empty one included.
+func QueueReasonLabel(reason string) string {
+	if contains(QueueReasons, reason) {
+		return reason
+	}
+	return QueueReasonOther
+}
 
 var (
 	// ScheduleCycleDuration measures one full scheduleWorkloads cycle.
@@ -51,6 +101,13 @@ var (
 		Name: "safe_scheduler_queue_depth",
 		Help: "Number of workloads waiting in the scheduling queue, by workspace.",
 	}, []string{"workspace"})
+
+	// SchedulerQueuedWorkloads reports the queued workloads of a workspace by queue
+	// reason; summed over reason it equals SchedulerQueueDepth.
+	SchedulerQueuedWorkloads = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "safe_scheduler_queued_workloads",
+		Help: "Number of workloads waiting in the scheduling queue, by workspace and queue reason.",
+	}, []string{"workspace", "reason"})
 
 	// SchedulerPreemptionsTotal counts preemptions performed to free resources.
 	SchedulerPreemptionsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -122,7 +179,7 @@ var (
 	// LowUtilClusterSkippedTotal counts evaluation rounds that skipped a whole cluster.
 	LowUtilClusterSkippedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "safe_low_util_cluster_skipped_total",
-		Help: "Total low GPU utilization rounds that skipped a cluster, by reason (unsupported/no_client/error).",
+		Help: "Total low GPU utilization rounds that skipped a cluster, by reason (unsupported/no_client/stale/window_pending/error).",
 	}, []string{"cluster", "reason"})
 
 	// ClusterClientInfo maps a data-plane cluster to the apiserver host its client
@@ -225,7 +282,7 @@ var (
 	// ones hold budget while they wait for one.
 	ExternalBudgetGPU = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "safe_external_budget_gpu",
-		Help: "GPUs requested by the unfinished pods of an external workspace, by state (running/waiting).",
+		Help: "GPUs of an external workspace by state: hard is the limit of its budget quota, running and waiting are requested by its unfinished pods.",
 	}, []string{"cluster", "workspace", "state"})
 
 	// ExternalIdleNodes counts the virtual nodes of an external workspace that
@@ -242,6 +299,20 @@ var (
 		Help: "Seconds the longest idle virtual node of an external workspace has carried no workload pod.",
 	}, []string{"cluster", "workspace"})
 
+	// ExternalStageSeconds measures how long the workloads of an external workspace
+	// stayed in a stage, observed once when a workload leaves it.
+	ExternalStageSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "safe_external_stage_seconds",
+		Help:    "Seconds an external workload spent in a stage, observed when it left the stage.",
+		Buckets: []float64{5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200, 14400, 28800, 86400},
+	}, []string{"cluster", "workspace", "stage"})
+
+	// ExternalProvisioningTotal counts the outcomes of the ProvisioningRequests of
+	// external gangs, each outcome of a request once.
+	ExternalProvisioningTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "safe_external_provisioning_total",
+		Help: "Total outcomes of the ProvisioningRequests of external gangs, by result.",
+	}, []string{"cluster", "workspace", "result"})
 	// ExternalWorkloadsLeaseShortfall counts the dispatched workloads of an
 	// external workspace with a pod on a virtual node whose lease ends before
 	// the workload's timeout does. The leases come from the node list, so the
@@ -261,6 +332,49 @@ var (
 			"or dispatched with no unfinished pod on a node (a pod waits for a node, or there is no pod yet).",
 	}, []string{"cluster", "workspace"})
 )
+
+// Values of the result label of safe_external_provisioning_total.
+const (
+	ProvisioningProvisioned     = "provisioned"
+	ProvisioningFailed          = "failed"
+	ProvisioningBookingExpired  = "booking_expired"
+	ProvisioningCapacityRevoked = "capacity_revoked"
+)
+
+// Value of the stage label of safe_external_workloads for a workload whose stage is
+// empty or not one of the stages, as on an object written before stages were recorded.
+const StageUnknown = "unknown"
+
+var provisioningResults = []string{
+	ProvisioningProvisioned, ProvisioningFailed, ProvisioningBookingExpired, ProvisioningCapacityRevoked,
+}
+
+// externalStages are the values of the stage label, in the order of a dispatch generation.
+var externalStages = []string{
+	v1.ExternalStageQueued, v1.ExternalStageProvisioning, v1.ExternalStageWaitingNode,
+	v1.ExternalStageStarting, v1.ExternalStageRunning, v1.ExternalStageReleasing,
+}
+
+// ObserveExternalStage records that a workload of an external workspace spent d in
+// stage. A stage outside the enumeration is not recorded.
+func ObserveExternalStage(cluster, workspace, stage string, d time.Duration) {
+	if !contains(externalStages, stage) {
+		return
+	}
+	if d < 0 {
+		d = 0
+	}
+	ExternalStageSeconds.WithLabelValues(cluster, workspace, stage).Observe(d.Seconds())
+}
+
+// IncExternalProvisioning counts one outcome of a ProvisioningRequest. A result outside
+// the enumeration is not counted.
+func IncExternalProvisioning(cluster, workspace, result string) {
+	if !contains(provisioningResults, result) {
+		return
+	}
+	ExternalProvisioningTotal.WithLabelValues(cluster, workspace, result).Inc()
+}
 
 // Values of the kind label of safe_external_pod_state_mismatch.
 const (
@@ -413,6 +527,30 @@ func contains(values []string, v string) bool {
 	return false
 }
 
+// SetSchedulerQueue records the workloads waiting in the scheduling queue of a workspace,
+// counted by queue reason. Every queue reason is set, to zero when no workload has it, so
+// a reason that cleared does not keep its last value. A key outside QueueReasons counts
+// as QueueReasonOther.
+func SetSchedulerQueue(workspace string, queued map[string]int) {
+	byReason := make(map[string]int, len(QueueReasons))
+	depth := 0
+	for reason, n := range queued {
+		byReason[QueueReasonLabel(reason)] += n
+		depth += n
+	}
+	for _, reason := range QueueReasons {
+		SchedulerQueuedWorkloads.WithLabelValues(workspace, reason).Set(float64(byReason[reason]))
+	}
+	SchedulerQueueDepth.WithLabelValues(workspace).Set(float64(depth))
+}
+
+// DeleteSchedulerWorkspaceSeries removes the scheduling queue series of a workspace that
+// no longer exists.
+func DeleteSchedulerWorkspaceSeries(workspace string) {
+	SchedulerQueueDepth.DeleteLabelValues(workspace)
+	SchedulerQueuedWorkloads.DeletePartialMatch(prometheus.Labels{"workspace": workspace})
+}
+
 // DeleteExternalWorkspaceSeries removes the series of a workspace that is no
 // longer external on the cluster: those of the reconciliation, and its
 // disruption counts.
@@ -426,6 +564,8 @@ func DeleteExternalWorkspaceSeries(cluster, workspace string) {
 	ExternalWorkloadsLeaseShortfall.DeletePartialMatch(labels)
 	ExternalWorkloadsTimeoutWhileWaiting.DeletePartialMatch(labels)
 	ExternalDisruptionTotal.DeletePartialMatch(labels)
+	ExternalStageSeconds.DeletePartialMatch(labels)
+	ExternalProvisioningTotal.DeletePartialMatch(labels)
 }
 
 // DeleteExternalReconcileSeries removes every reconciliation series of a cluster.
@@ -610,6 +750,8 @@ func DeleteClusterSeries(cluster string) {
 	ExternalDisruptionTotal.DeletePartialMatch(labels)
 	ExternalPodDeleteSeconds.DeletePartialMatch(labels)
 	ExternalPodForceDeleteTotal.DeletePartialMatch(labels)
+	ExternalStageSeconds.DeletePartialMatch(labels)
+	ExternalProvisioningTotal.DeletePartialMatch(labels)
 	StopEventRunsTotal.DeletePartialMatch(labels)
 	StopEventsTotal.DeletePartialMatch(labels)
 	DeleteExternalReconcileSeries(cluster)
@@ -672,6 +814,7 @@ func init() {
 		SchedulerUnschedulableTotal,
 		SchedulerScheduledTotal,
 		SchedulerQueueDepth,
+		SchedulerQueuedWorkloads,
 		SchedulerPreemptionsTotal,
 		DispatchTotal,
 		DispatchDuration,
@@ -699,6 +842,8 @@ func init() {
 		ExternalBudgetGPU,
 		ExternalIdleNodes,
 		ExternalNodeIdleOldestSeconds,
+		ExternalStageSeconds,
+		ExternalProvisioningTotal,
 		ExternalWorkloadsLeaseShortfall,
 		ExternalWorkloadsTimeoutWhileWaiting,
 	)

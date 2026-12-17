@@ -129,134 +129,6 @@
             </el-checkbox-group>
           </el-form-item>
 
-          <el-form-item label="Idle Time" v-if="selectedScopes.length">
-            <div class="limit-entries">
-              <div v-for="scope in idleTimeConfiguredScopes" :key="scope" class="limit-row">
-                <el-tag closable effect="plain" @close="removeIdleTimeScope(scope)">{{ scope }}</el-tag>
-                <el-input-number
-                  v-model="form.idleTime[scope]"
-                  :min="0"
-                  :step="5"
-                  :precision="0"
-                  controls-position="right"
-                  placeholder="minutes"
-                  size="small"
-                  class="limit-input"
-                />
-                <span class="limit-unit">min</span>
-              </div>
-              <el-dropdown v-if="idleTimeAvailableScopes.length" trigger="click" @command="addIdleTimeScope">
-                <el-button size="small" text type="primary">+ Add</el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item v-for="s in idleTimeAvailableScopes" :key="s" :command="s">{{ s }}</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-            </div>
-          </el-form-item>
-
-          <el-form-item label="Low GPU Util" v-if="selectedScopes.length">
-            <div class="limit-entries">
-              <div v-for="scope in lowUtilConfiguredScopes" :key="scope" class="low-util-entry">
-                <div class="limit-row low-util-row">
-                  <el-tag closable effect="plain" @close="removeLowUtilScope(scope)">{{ scope }}</el-tag>
-                  <el-select v-model="form.lowUtilization[scope].mode" size="small" class="limit-input">
-                    <el-option label="Average" value="Average" />
-                    <el-option label="Min" value="Min" />
-                  </el-select>
-                  <span class="limit-unit">grace</span>
-                  <el-input-number
-                    v-model="form.lowUtilization[scope].gracePeriod"
-                    :min="0"
-                    :step="5"
-                    :precision="0"
-                    controls-position="right"
-                    size="small"
-                    class="limit-input"
-                  />
-                  <span class="limit-unit">min, notify</span>
-                  <el-input-number
-                    v-model="form.lowUtilization[scope].notifyBefore"
-                    :min="0"
-                    :step="5"
-                    :precision="0"
-                    controls-position="right"
-                    size="small"
-                    class="limit-input"
-                  />
-                  <span class="limit-unit">min before stop, cooldown</span>
-                  <el-input-number
-                    v-model="form.lowUtilization[scope].cooldown"
-                    :min="0"
-                    :step="5"
-                    :precision="0"
-                    controls-position="right"
-                    size="small"
-                    class="limit-input"
-                    placeholder="default"
-                  />
-                  <span class="limit-unit">min</span>
-                  <el-checkbox v-model="form.lowUtilization[scope].dryRun" size="small">Dry run</el-checkbox>
-                </div>
-                <div
-                  v-for="(rule, i) in form.lowUtilization[scope].rules"
-                  :key="i"
-                  class="limit-row low-util-rule"
-                >
-                  <span class="limit-unit">below</span>
-                  <el-input-number
-                    v-model="rule.threshold"
-                    :min="0"
-                    :max="100"
-                    :precision="0"
-                    controls-position="right"
-                    size="small"
-                    class="limit-input"
-                  />
-                  <span class="limit-unit">% for</span>
-                  <el-input-number
-                    v-model="rule.window"
-                    :min="5"
-                    :max="1440"
-                    :step="5"
-                    :precision="0"
-                    controls-position="right"
-                    size="small"
-                    class="limit-input"
-                  />
-                  <span class="limit-unit">min</span>
-                  <el-button
-                    v-if="form.lowUtilization[scope].rules.length > 1"
-                    type="danger"
-                    link
-                    @click="removeLowUtilRule(scope, i)"
-                  >
-                    Remove
-                  </el-button>
-                </div>
-                <el-button
-                  v-if="form.lowUtilization[scope].rules.length < LOW_UTIL_MAX_RULES"
-                  size="small"
-                  text
-                  type="primary"
-                  class="low-util-rule"
-                  @click="addLowUtilRule(scope)"
-                >
-                  + Rule
-                </el-button>
-              </div>
-              <el-dropdown v-if="lowUtilAvailableScopes.length" trigger="click" @command="addLowUtilScope">
-                <el-button size="small" text type="primary">+ Add</el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item v-for="s in lowUtilAvailableScopes" :key="s" :command="s">{{ s }}</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-            </div>
-          </el-form-item>
-
           <el-row :gutter="16">
             <el-col :span="12">
               <el-form-item label="Replica" prop="replica">
@@ -464,17 +336,7 @@ import type {
   UserT,
   VolumeWithStrategy,
   PfsVolumeWithStrategy,
-  LowUtilizationPolicy,
 } from '@/services'
-import {
-  LOW_UTIL_MAX_RULES,
-  type LowUtilizationFormEntry,
-  buildLowUtilization,
-  goDurationToMinutes,
-  minutesToGoDuration,
-  newLowUtilizationEntry,
-  parseLowUtilization,
-} from './lowUtilizationForm'
 import {
   addWorkspace,
   editWorkspace,
@@ -520,8 +382,6 @@ const initialForm = reactive({
   teams: [] as string[],
   volumes: [] as Volume[],
   scopes: ['Train', 'Infer', 'Authoring'],
-  idleTime: {} as Record<string, number | undefined>,
-  lowUtilization: {} as Record<string, LowUtilizationFormEntry>,
 })
 
 const form = reactive({ ...initialForm })
@@ -614,16 +474,6 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
       return clone
     }) as unknown as Volume[]
 
-    const idleTime: Record<string, string> = {}
-    idleTimeConfiguredScopes.value.forEach((scope) => {
-      const value = form.idleTime?.[scope]
-      if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-        idleTime[scope] = minutesToGoDuration(value)
-      }
-    })
-
-    const lowUtilization = buildLowUtilization(form.lowUtilization, lowUtilConfiguredScopes.value)
-
     const { managers, teams, ...payload } = form
 
     if (!isEdit.value) {
@@ -637,19 +487,14 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
         ...payload,
         ...(teams.length ? { teams: teams.map((name) => ({ name, role: 'member' as const })) } : {}),
         volumes: volumesPayload,
-        idleTime,
-        lowUtilization,
       })
       ElMessage({ message: 'Create successful', type: 'success' })
     } else {
-      const { name: _n, lowUtilization: _l, teams: _t, ...payload } = form
+      const { name: _n, teams: _t, ...payload } = form
       if (!props.wsid) return
-      const lowUtilTouched = JSON.stringify(form.lowUtilization) !== lowUtilBaseline.value
       await editWorkspace(props.wsid, {
         ...payload,
         volumes: volumesPayload,
-        idleTime,
-        ...(lowUtilTouched ? { lowUtilization } : {}),
       })
       ElMessage({ message: 'Edit successful', type: 'success' })
     }
@@ -704,20 +549,6 @@ const setInitialFormValues = async () => {
   form.external = !!res.external
   form.isDefault = res.isDefault
   form.managers = res.managers?.map((v: any) => v.id)
-
-  // Parse idleTime from Go duration strings to minutes
-  const rawIdleTime = (res as any).idleTime ?? {}
-  const parsedIdleTime: Record<string, number | undefined> = {}
-  for (const [scope, dur] of Object.entries(rawIdleTime)) {
-    parsedIdleTime[scope] = goDurationToMinutes(dur as string)
-  }
-  form.idleTime = parsedIdleTime
-
-  const parsedLowUtil = parseLowUtilization(
-    ((res as any).lowUtilization ?? {}) as Record<string, LowUtilizationPolicy>,
-  )
-  form.lowUtilization = parsedLowUtil
-  lowUtilBaseline.value = JSON.stringify(parsedLowUtil)
 
   form.volumes = (res.volumes ?? []).map((v: any) => {
     if (v.type === 'hostpath')
@@ -818,43 +649,6 @@ const onOpen = async () => {
     loadTeams()
   }
   await nextTick()
-}
-
-const selectedScopes = computed(() => form.scopes ?? [])
-
-// Idle Time: append-style helpers
-const idleTimeConfiguredScopes = computed(() =>
-  selectedScopes.value.filter((s) => s in form.idleTime),
-)
-const idleTimeAvailableScopes = computed(() =>
-  selectedScopes.value.filter((s) => !(s in form.idleTime)),
-)
-const addIdleTimeScope = (scope: string) => {
-  form.idleTime[scope] = 15
-}
-const removeIdleTimeScope = (scope: string) => {
-  delete form.idleTime[scope]
-}
-
-// The loaded policies, to leave them out of an edit that did not change them
-const lowUtilBaseline = ref('')
-const lowUtilConfiguredScopes = computed(() =>
-  selectedScopes.value.filter((s) => s in form.lowUtilization),
-)
-const lowUtilAvailableScopes = computed(() =>
-  selectedScopes.value.filter((s) => !(s in form.lowUtilization)),
-)
-const addLowUtilScope = (scope: string) => {
-  form.lowUtilization[scope] = newLowUtilizationEntry()
-}
-const removeLowUtilScope = (scope: string) => {
-  delete form.lowUtilization[scope]
-}
-const addLowUtilRule = (scope: string) => {
-  form.lowUtilization[scope].rules.push({ threshold: 5, window: 60 })
-}
-const removeLowUtilRule = (scope: string, index: number) => {
-  form.lowUtilization[scope].rules.splice(index, 1)
 }
 
 // Watch volumes strategy and KV changes
@@ -966,43 +760,5 @@ html.dark .section-card:hover {
   gap: 12px;
   padding: 10px 24px;
   border-top: 1px solid var(--el-border-color-lighter);
-}
-
-.limit-entries {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.limit-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.limit-input {
-  width: 100px;
-}
-
-.low-util-row {
-  flex-wrap: wrap;
-}
-
-.low-util-entry {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  width: 100%;
-}
-
-.low-util-rule {
-  margin-left: 16px;
-}
-
-.limit-unit {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
 }
 </style>

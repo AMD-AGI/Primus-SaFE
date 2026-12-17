@@ -32,12 +32,18 @@ import (
 // testClientCertPEM returns a PEM client certificate that expires at notAfter.
 func testClientCertPEM(t *testing.T, notAfter time.Time) []byte {
 	t.Helper()
+	return testClientCertBetween(t, notAfter.Add(-24*time.Hour), notAfter)
+}
+
+// testClientCertBetween returns a PEM client certificate valid from notBefore to notAfter.
+func testClientCertBetween(t *testing.T, notBefore, notAfter time.Time) []byte {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "client-a"},
-		NotBefore:    notAfter.Add(-24 * time.Hour),
+		NotBefore:    notBefore,
 		NotAfter:     notAfter,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}

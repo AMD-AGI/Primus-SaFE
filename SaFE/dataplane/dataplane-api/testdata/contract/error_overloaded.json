@@ -1,0 +1,18 @@
+{
+  "description": "While the service serves as many requests as it takes at once, another one gets 429 overloaded with Retry-After in seconds, whoever sends it; clients do not retry it. The caller header is optional.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/retention"
+  },
+  "response": {
+    "status": 429,
+    "headers": {"Retry-After": "1"},
+    "body": {
+      "error": {
+        "code": "overloaded",
+        "message": "too many requests in flight"
+      },
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

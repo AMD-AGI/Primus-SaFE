@@ -21,6 +21,7 @@ func InitCDRouters(e *gin.Engine, h *Handler) {
 		group.GET("/deployments", h.ListDeploymentRequests)   // ?type=safe or ?type=lens
 		group.GET("/deployments/:id", h.GetDeploymentRequest)
 		group.POST("/deployments/:id/approve", h.ApproveDeploymentRequest)
+		group.POST("/deployments/:id/cancel", h.CancelDeploymentRequest)
 		group.POST("/deployments/:id/rollback", h.RollbackDeployment)
 		group.POST("/deployments/:id/retry", h.RetryDeployment)
 

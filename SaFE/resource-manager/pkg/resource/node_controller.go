@@ -1103,6 +1103,10 @@ func (r *NodeReconciler) syncOrCreateScaleUpPod(ctx context.Context, adminNode *
 			klog.ErrorS(err, "failed to reset node", "node", adminNode.Name)
 			return ctrlruntime.Result{}, err
 		}
+		if err = r.prepareSystemDisk(ctx, adminNode); err != nil {
+			klog.ErrorS(err, "failed to prepare system disk", "node", adminNode.Name)
+			return ctrlruntime.Result{}, err
+		}
 		username, err := r.getUsername(ctx, adminNode, cluster)
 		if err != nil {
 			return ctrlruntime.Result{}, err
@@ -1626,7 +1630,7 @@ func bashRemoteScript(script string) string {
 //
 // We pipe the command through `base64 -d | bash` to avoid shell-quoting hazards
 // (commands may contain single quotes, heredocs, $vars, embedded newlines).
-func (r *NodeReconciler) executeSSHCommand(sshClient *ssh.Client, command string) error {
+func (r *ClusterBaseReconciler) executeSSHCommand(sshClient *ssh.Client, command string) error {
 	session, err := sshClient.NewSession()
 	if err != nil {
 		klog.ErrorS(err, "failed to new session")
@@ -1640,7 +1644,7 @@ func (r *NodeReconciler) executeSSHCommand(sshClient *ssh.Client, command string
 	wrapped := fmt.Sprintf(`sudo -n bash -c "printf '%%s' '%s' | base64 -d | bash"`, b64)
 
 	if err = session.Run(wrapped); err != nil {
-		klog.ErrorS(err, "failed to execute command", "command", command)
+		klog.ErrorS(err, "failed to execute command", "command", command, "output", b.String())
 		return err
 	}
 	klog.Infof("execute command, result %s", b.String())

@@ -8,7 +8,6 @@ package resources
 import (
 	"context"
 	"fmt"
-	"maps"
 	"net/url"
 	"slices"
 	"sort"
@@ -301,7 +300,6 @@ func (h *Handler) listUser(c *gin.Context) (interface{}, error) {
 		sort.Sort(view.UserSlice(userList.Items))
 	}
 	roles := h.accessController.GetRoles(c.Request.Context(), requestUser)
-	adminView := h.isSystemAdminRequest(c.Request.Context(), requestUser)
 	var boundTeams []string
 	if query.WorkspaceId != "" {
 		boundTeams = h.boundTeamNames(c.Request.Context(), requestUser, query.WorkspaceId)
@@ -318,9 +316,6 @@ func (h *Handler) listUser(c *gin.Context) (interface{}, error) {
 		}
 		resp := h.cvtToUserResponseItem(c.Request.Context(), &item)
 		resp.Sources = sources
-		if !adminView && item.Name != requestUser.Name {
-			resp.Qos = nil
-		}
 		result.Items = append(result.Items, resp)
 	}
 	result.TotalCount = len(result.Items)
@@ -424,23 +419,7 @@ func (h *Handler) getUser(c *gin.Context) (interface{}, error) {
 	if err = h.authUserGet(c, "", requestUser, targetUser, roles, v1.GetVerb); err != nil {
 		return nil, err
 	}
-	resp := h.cvtToUserResponseItem(c.Request.Context(), targetUser)
-	if !h.isSystemAdminRequest(c.Request.Context(), requestUser) && targetUser.Name != requestUser.Name {
-		resp.Qos = nil
-	}
-	return resp, nil
-}
-
-// isSystemAdminRequest reports whether the request user is a system administrator.
-// Only system administrators may read other users' personal qos and low utilization settings.
-func (h *Handler) isSystemAdminRequest(ctx context.Context, requestUser *v1.User) bool {
-	if requestUser == nil {
-		return false
-	}
-	return h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
-		Context: ctx,
-		User:    requestUser,
-	}, false) == nil
+	return h.cvtToUserResponseItem(c.Request.Context(), targetUser), nil
 }
 
 // getSelfWorkspaces implements the lookup behind GET /users/self/workspaces.
@@ -488,6 +467,10 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 		klog.ErrorS(err, "fail to parse request data", "body", string(body))
 		return nil, err
 	}
+	if view.Sent(req.Qos) {
+		return nil, commonerrors.NewBadRequest("qos is no longer accepted, " +
+			"set a personal policy in the Policy tab of the workspace")
+	}
 
 	targetUserId := c.GetString(common.Name)
 	targetUser, err := h.getAdminUser(c.Request.Context(), targetUserId)
@@ -534,42 +517,6 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 	klog.Infof("patch user, target.user: %s, request.user: %s, request: %s",
 		targetUserId, c.GetString(common.UserName), string(jsonutils.MarshalSilently(req)))
 	return nil, nil
-}
-
-// workspaceOnlyQos stores per-workspace ceilings. A qos without workspaces clears the user's ceilings.
-// Memory is stored the same way as a workspace Qos.
-func workspaceOnlyQos(qos *v1.UserQos) *v1.UserQos {
-	if qos == nil || len(qos.Workspaces) == 0 {
-		return nil
-	}
-	copied := qos.DeepCopy()
-	for id, scope := range copied.Workspaces {
-		scope.MaxResources = view.NormalizeQosResources(scope.MaxResources)
-		copied.Workspaces[id] = scope
-	}
-	return copied
-}
-
-// rejectNewPersonalRuntime refuses a personal timeout ceiling that is not stored already once the
-// timeout ceilings come from Policies, which have none per user. Removing one is accepted.
-func rejectNewPersonalRuntime(current, requested *v1.UserQos) error {
-	if !commonconfig.IsWorkloadPolicyMaxRuntimeEnable() || requested == nil {
-		return nil
-	}
-	for _, workspace := range slices.Sorted(maps.Keys(requested.Workspaces)) {
-		var stored map[string]int
-		if current != nil {
-			stored = current.Workspaces[workspace].MaxRuntime
-		}
-		own := requested.Workspaces[workspace].MaxRuntime
-		for _, scope := range slices.Sorted(maps.Keys(own)) {
-			if own[scope] > 0 && stored[scope] != own[scope] {
-				return commonerrors.NewBadRequest(fmt.Sprintf("qos.workspaces[%s].maxRuntime[%s]: personal timeout "+
-					"ceilings are no longer supported; the workspace's Policies set the timeout ceiling", workspace, scope))
-			}
-		}
-	}
-	return nil
 }
 
 // grantDefaultForNewWorkspaces adds the default role to a user who holds an existing workspace that
@@ -623,9 +570,6 @@ func applyUserPatch(targetUser *v1.User, req *view.PatchUserRequest) {
 		v1.SetLabel(targetUser, v1.UserEmailMd5Label, stringutil.MD5(*req.Email))
 		v1.SetAnnotation(targetUser, v1.UserEmailAnnotation, *req.Email)
 	}
-	if req.Qos != nil {
-		targetUser.Spec.Qos = workspaceOnlyQos(req.Qos)
-	}
 }
 
 // authUserUpdate validates authorization for user patch operations.
@@ -673,19 +617,6 @@ func (h *Handler) authUserUpdate(c *gin.Context, targetUser *v1.User, req *view.
 		// Authorized on every named workspace; a granted-only addition is not stored.
 		dropGrantedAdditions(c.Request.Context(), targetUser, req)
 		isChanged = isChanged || workspaceDeltaChanges(targetUser, req)
-	}
-
-	if req.Qos != nil {
-		if err = h.requireSystemAdmin(c); err != nil {
-			return false, err
-		}
-		if err = view.ValidateUserQos(req.Qos); err != nil {
-			return false, err
-		}
-		if err = rejectNewPersonalRuntime(targetUser.Spec.Qos, req.Qos); err != nil {
-			return false, err
-		}
-		isChanged = true
 	}
 
 	if req.Email != nil && *req.Email != v1.GetUserEmail(targetUser) ||
@@ -948,7 +879,6 @@ func (h *Handler) cvtToUserResponseItem(ctx context.Context, user *v1.User) view
 		CreationTime:   timeutil.FormatRFC3339(user.CreationTimestamp.Time),
 		RestrictedType: user.Spec.RestrictedType,
 		AvatarUrl:      v1.GetUserAvatarUrl(user),
-		Qos:            user.Spec.Qos,
 	}
 	result.Workspaces, result.ManagedWorkspaces = h.userWorkspaces(ctx, user, nil)
 	result.ImportantWorkspaces = importantWorkspaceIds(user, result.Workspaces)

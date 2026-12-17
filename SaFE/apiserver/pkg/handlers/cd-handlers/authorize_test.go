@@ -138,7 +138,7 @@ func TestCDRoutesRequireSystemAdmin(t *testing.T) {
 	e := gin.New()
 	InitCDRouters(e, &Handler{accessController: &authority.AccessController{Client: cli}})
 	routes := e.Routes()
-	require.Len(t, routes, 8, "the CD route table changed")
+	require.Len(t, routes, 9, "the CD route table changed")
 
 	tokens := map[string]string{"anonymous": ""}
 	for _, u := range cdTestUsers() {

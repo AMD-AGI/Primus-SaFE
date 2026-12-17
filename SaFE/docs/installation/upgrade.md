@@ -88,7 +88,7 @@ The script performs the following steps:
 1. **Step 1: Load Parameters from .env**
    - Reads configuration from `.env` (ethernet/rdma NICs, cluster scale, storage class, lens/s3/sso flags, ingress, sub_domain, install_node_agent, csi_volume_handle, and optional upgrade keys)
    - Derives resources by cluster scale:
-     - small: replicas 1, cpu 2000m, memory 4Gi
+     - small: replicas 1, cpu 2000m, memory 4Gi (apiserver 8Gi)
      - medium: replicas 2, cpu 8000m, memory 8Gi
      - large: replicas 2, cpu 32000m, memory 16Gi
 

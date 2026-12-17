@@ -1,22 +1,8 @@
+<!-- eslint-disable vue/multi-word-component-names -->
 <template>
   <div class="home-layout">
     <div class="home-main">
-      <el-alert
-        v-if="noWorkspace"
-        type="info"
-        :closable="false"
-        show-icon
-        class="mb-4"
-        title="You have no workspace yet"
-      >
-        <div>Request access to a workspace, or join a team that has one.</div>
-        <div class="flex flex-wrap gap-2 mt-2">
-          <el-button type="primary" size="small" @click="router.push('/workspace-access')">
-            Request workspace access
-          </el-button>
-          <el-button v-if="teamsLink" size="small" @click="openTeams">View teams</el-button>
-        </div>
-      </el-alert>
+      <NoWorkspaceNotice class="mb-4" />
       <div class="header-row">
     <h3 class="chart-title">Usage breakdown</h3>
     <div class="header-links">
@@ -29,13 +15,13 @@
   </div>
 
   <div class="usage-dashboard">
-    <div class="stat-grid">
+    <div class="stat-grid" :class="{ 'stat-grid--no-nodes': isExternal }">
       <el-card
-        v-for="(s, i) in statCards"
+        v-for="s in statCards"
         :key="s.key"
         shadow="never"
         class="stat-card safe-card"
-        :class="[{ 'stat-card--tall': i === 0 }, `stat-card--tone-${s.tone}`]"
+        :class="[{ 'stat-card--tall': s.key === 'nodes' }, `stat-card--tone-${s.tone}`]"
         :style="{
           '--accent': PIE_COLORS[0] || '#47b881',
           '--accent-bad': PIE_COLORS[1] || '#d65f68',
@@ -74,10 +60,19 @@
               <span class="stat-meter__bad" :style="{ width: s.abnormalPercent }"></span>
               <span class="stat-meter__used" :style="{ width: s.usedPercent }"></span>
             </div>
-            <div class="stat-caption" v-if="i === 0">{{ s.caption }}</div>
+            <div class="stat-caption stat-caption--split" v-if="s.poolUsed !== undefined">
+              <span>Used is the larger of</span>
+              <span :title="WORKLOAD_USED_HINT">
+                Workloads <b>{{ s.workloadUsed }}</b>
+              </span>
+              <span :title="POOL_USED_HINT">
+                Spur QoS <b>{{ s.poolUsed }}</b>
+              </span>
+            </div>
+            <div class="stat-caption" v-if="s.key === 'nodes'">{{ s.caption }}</div>
           </div>
 
-          <div v-if="i === 0" class="small-pie-box" :ref="(el) => (nodePieRef = el as any)" />
+          <div v-if="s.key === 'nodes'" class="small-pie-box" :ref="(el) => (nodePieRef = el as any)" />
         </div>
       </el-card>
     </div>
@@ -176,7 +171,7 @@ import { useUserStore } from '@/stores/user'
 import { useRouter } from 'vue-router'
 import type { ScopesKeys } from '@/services/base/type'
 import { byte2Gi } from '@/utils/index'
-import { openIdentityConsole, teamsUrl } from '@/utils/identityConsole'
+import NoWorkspaceNotice from '@/components/Base/NoWorkspaceNotice.vue'
 import WorkspaceUsageSection from './WorkspaceUsageSection.vue'
 
 // Check if in production environment
@@ -192,26 +187,27 @@ const PIE_COLORS = ['#47b881', '#d65f68', '#0d9488'] as const
 // ── Right rail: my running / pending workloads ──
 const router = useRouter()
 const userStore = useUserStore()
-const myWorkloads = ref<any[]>([])
+// A workload of the list API, with the fields the rail reads.
+type RailWorkload = {
+  workloadId: string
+  displayName?: string
+  phase: string
+  queuePosition?: number
+  kind?: string
+  groupVersionKind?: { kind?: string }
+}
+const myWorkloads = ref<RailWorkload[]>([])
 const myWlTotal = ref(0)
 const myWlLoading = ref(false)
 // Admins get a short teaser (rest is one click away via "View all"); regular
 // users have no full workload page, so show more and let the list scroll.
 const MY_WL_TEASER = 8
 const MY_WL_MAX = 50
-const getRowKind = (row: any): string => row.groupVersionKind?.kind || row.kind || ''
-const goToWlDetail = (row: any) => {
+const getRowKind = (row: RailWorkload): string => row.groupVersionKind?.kind || row.kind || ''
+const goToWlDetail = (row: RailWorkload) => {
   const base = KindPathMap[getRowKind(row) as WorkloadKind]
   if (base) router.push({ path: `${base}/detail`, query: { id: row.workloadId } })
 }
-// A user who is not a system administrator and has no workspace is pointed to the access request page.
-const noWorkspace = computed(
-  () => store.isFetched && !store.items.length && !userStore.hasManagerAccess,
-)
-// The team list of the identity console, empty when no console address is set.
-const teamsLink = computed(() => teamsUrl(userStore.envs?.identityConsoleUrl))
-// Opens the team list of the identity console, signing in there first when needed.
-const openTeams = () => openIdentityConsole(userStore.envs, teamsLink.value)
 // The unified /workload-manage page is workspace-admin only (route guard
 // redirects regular users to /403), so only expose "View all" to those users.
 const canManageWorkloads = computed(
@@ -250,7 +246,7 @@ const fetchMyWorkloads = async () => {
   }
   try {
     myWlLoading.value = true
-    const res: any = await getWorkloadsList({
+    const res: { items?: RailWorkload[]; totalCount?: number } = await getWorkloadsList({
       workspaceId,
       userId: userStore.userId,
       phase: ['Running', 'Pending'],
@@ -269,16 +265,29 @@ const fetchMyWorkloads = async () => {
   }
 }
 
-const detailData = ref<any>(null)
+type QuotaGroup = Record<string, number>
+// The fields of the workspace detail API that this page reads.
+type WorkspaceQuotaDetail = {
+  totalQuota?: QuotaGroup
+  availQuota?: QuotaGroup
+  abnormalQuota?: QuotaGroup
+  usedQuota?: QuotaGroup
+  poolUsedQuota?: QuotaGroup
+  currentNodeCount?: number
+  usedNodeCount?: number
+  abnormalNodeCount?: number
+}
+const detailData = ref<WorkspaceQuotaDetail | null>(null)
 const RES_KEYS = ['amd.com/gpu', 'rdma/hca', 'cpu', 'memory'] as const
 const unitOf = (k: string) => (k === 'ephemeral-storage' || k === 'memory' ? 'Gi' : '')
+// An amount of one resource as the page shows it, with memory in Gi.
+const quotaAmount = (raw: number, k: string) =>
+  k === 'memory' ? Number(byte2Gi(raw, 0, false)) : raw
+// The value of one resource in a quota group, with memory in Gi.
+const quotaValue = (group: QuotaGroup | undefined, k: string) => quotaAmount(group?.[k] ?? 0, k)
 const normalized = computed(() => {
-  const d = detailData.value || {}
-  const pick = (group: any) =>
-    RES_KEYS.map((k) => {
-      const raw = group?.[k] ?? 0
-      return k === 'memory' ? byte2Gi(raw, 0, false) : raw
-    })
+  const d: WorkspaceQuotaDetail = detailData.value || {}
+  const pick = (group?: QuotaGroup) => RES_KEYS.map((k) => quotaValue(group, k))
   return { total: pick(d.totalQuota), avail: pick(d.availQuota), abnormal: pick(d.abnormalQuota) }
 })
 const usedNormal = computed(() =>
@@ -308,7 +317,10 @@ const buildNodePieOption = (): echarts.EChartsOption => {
     tooltip: {
       trigger: 'item',
       appendToBody: true,
-      formatter: (p: any) => `Nodes<br/>${p.name}: ${p.value} (${p.percent}%)`,
+      formatter: (p) => {
+        const item = Array.isArray(p) ? p[0] : p
+        return `Nodes<br/>${item?.name}: ${item?.value} (${item?.percent}%)`
+      },
     },
     series: [
       {
@@ -320,7 +332,7 @@ const buildNodePieOption = (): echarts.EChartsOption => {
         stillShowZeroSum: true,
         label: {
           position: 'inside',
-          formatter: (p: any) => (p.value > 0 ? fmtPct(p.percent) : ''),
+          formatter: (p) => (Number(p.value) > 0 ? fmtPct(p.percent) : ''),
           fontSize: 16,
           fontWeight: 700,
           color: '#fff',
@@ -339,6 +351,9 @@ const buildNodePieOption = (): echarts.EChartsOption => {
     ],
   }
 }
+
+// External workspaces have no node count, only a resource quota, so the Nodes card is hidden.
+const isExternal = computed(() => store.isCurrentWorkspaceExternal)
 
 const nodePieRef = ref<HTMLElement | null>(null)
 let nodePieChart: echarts.ECharts | null = null
@@ -363,9 +378,20 @@ function observeChartContainers() {
   })
 }
 
+function disposeNodePie() {
+  nodePieChart?.dispose()
+  nodePieChart = null
+  chartResizeObserver?.disconnect()
+  observedChartContainers.clear()
+}
+
 function renderAllCharts() {
   // Nodes pie chart
-  if (!nodePieChart && nodePieRef.value) {
+  if (!nodePieRef.value) {
+    disposeNodePie()
+    return
+  }
+  if (!nodePieChart) {
     nodePieChart = echarts.init(nodePieRef.value)
   }
   nodePieChart?.setOption(buildNodePieOption(), true)
@@ -381,11 +407,18 @@ type StatCard = {
   avail?: string
   abnormal?: string
   used?: string
+  workloadUsed?: string
+  poolUsed?: string
   availPercent: string
   abnormalPercent: string
   usedPercent: string
   caption: string
 }
+// What each of the two counts behind Used of an external workspace measures.
+const WORKLOAD_USED_HINT =
+  'Requested by the workloads of this workspace that are running or dispatched'
+const POOL_USED_HINT =
+  'Held by the GPU pool of this workspace under its Spur QoS, including nodes that are starting or waiting for idle release'
 const fmt = (v: number, u: string) => (u ? `${v} ${u}` : String(v))
 const toPercent = (value: number, total: number) =>
   total > 0 ? `${Math.min(Math.max((value / total) * 100, 0), 100).toFixed(2)}%` : '0%'
@@ -396,13 +429,26 @@ const toneOf = (key: string) => {
   return 'compute'
 }
 const statCards = computed<StatCard[]>(() => {
+  // An external workspace reports what its GPU pools hold next to what its workloads use.
+  const poolQuota = isExternal.value ? detailData.value?.poolUsedQuota : undefined
   const res = RES_KEYS.map<StatCard>((k, i) => {
     const unit = unitOf(k)
     const total = normalized.value.total[i] ?? 0
     const avail = normalized.value.avail[i] ?? 0
     const abnormal = normalized.value.abnormal[i] ?? 0
-    const used = usedNormal.value[i] ?? 0
+    const workloadQuota = detailData.value?.usedQuota
+    // Used of an external workspace is the larger of the two counts, taken before memory is rounded to Gi.
+    const used = poolQuota
+      ? quotaAmount(Math.max(workloadQuota?.[k] ?? 0, poolQuota[k] ?? 0), k)
+      : (usedNormal.value[i] ?? 0)
+    const split = poolQuota
+      ? {
+          workloadUsed: fmt(quotaValue(workloadQuota, k), unit),
+          poolUsed: fmt(quotaValue(poolQuota, k), unit),
+        }
+      : {}
     return {
+      ...split,
       key: k as string,
       tone: toneOf(k),
       kicker: 'Resource Pool',
@@ -419,6 +465,7 @@ const statCards = computed<StatCard[]>(() => {
   })
 
   const nodes = nodeNumbers.value
+  if (isExternal.value) return res
   res.unshift({
     key: 'nodes',
     tone: 'nodes',
@@ -466,8 +513,8 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  () => detailData.value,
-  async (v) => {
+  [() => detailData.value, isExternal],
+  async ([v]) => {
     if (!v) return
     await nextTick()
     renderAllCharts()
@@ -727,6 +774,13 @@ watch(
   }
 }
 
+/* No Nodes card: four quota cards fill a 2x2 grid */
+@media (min-width: 1025px) {
+  .stat-grid--no-nodes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* Small screen responsive: two columns / one column */
 @media (max-width: 1024px) {
   .stat-grid {
@@ -981,6 +1035,17 @@ watch(
   color: var(--el-text-color-secondary);
   font-size: calc(12px * var(--scale));
   line-height: 1.45;
+}
+
+.stat-caption--split {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.stat-caption--split b {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
 }
 
 .badge--ok {

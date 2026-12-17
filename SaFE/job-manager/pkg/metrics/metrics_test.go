@@ -24,8 +24,10 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 	SchedulerUnschedulableTotal.WithLabelValues(ReasonDependency).Inc()
 	SchedulerUnschedulableTotal.WithLabelValues(ReasonCronjob).Inc()
 	SchedulerUnschedulableTotal.WithLabelValues(ReasonSource).Inc()
+	SchedulerUnschedulableTotal.WithLabelValues(ReasonUserQuota).Inc()
 	SchedulerScheduledTotal.WithLabelValues("dev").Inc()
 	SchedulerQueueDepth.WithLabelValues("dev").Set(3)
+	SetSchedulerQueue("dev", map[string]int{QueueReasonQueuedBehind: 3})
 	SchedulerPreemptionsTotal.WithLabelValues("dev").Inc()
 	DispatchTotal.WithLabelValues("c1", "success").Inc()
 	DispatchTotal.WithLabelValues("c1", "error").Inc()
@@ -46,6 +48,8 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 	SetExternalClusterReport("c1", NewExternalClusterReport(map[string]struct{}{"dev": {}}), time.Now())
 	IncExternalReconcileFailure("c1", StageRecords, ReasonTimeout)
 	IncExternalReconcileFailure("c1", "unknown", "unknown")
+	ObserveExternalStage("c1", "dev", "queued", time.Minute)
+	IncExternalProvisioning("c1", "dev", ProvisioningProvisioned)
 	if got := testutil.ToFloat64(ExternalReconcileFailuresTotal.WithLabelValues("c1", StageDataplane, ReasonError)); got < 1 {
 		t.Errorf("a failure outside the enumerations = %v, want counted as dataplane/error", got)
 	}
@@ -55,6 +59,7 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 		"safe_scheduler_unschedulable_total":                     false,
 		"safe_scheduler_scheduled_total":                         false,
 		"safe_scheduler_queue_depth":                             false,
+		"safe_scheduler_queued_workloads":                        false,
 		"safe_scheduler_preemptions_total":                       false,
 		"safe_dispatcher_dispatch_total":                         false,
 		"safe_dispatch_duration_seconds":                         false,
@@ -81,6 +86,8 @@ func TestMetricsRegisteredAndUsable(t *testing.T) {
 		"safe_external_budget_gpu":                               false,
 		"safe_external_idle_nodes":                               false,
 		"safe_external_node_idle_oldest_seconds":                 false,
+		"safe_external_stage_seconds":                            false,
+		"safe_external_provisioning_total":                       false,
 		"safe_external_workloads_lease_shortfall":                false,
 		"safe_external_workloads_timeout_while_waiting":          false,
 	}
@@ -108,6 +115,69 @@ func TestLeaseShortfallHelpNamesNodeListGauge(t *testing.T) {
 	if desc := (<-ch).String(); !strings.Contains(desc, "safe_external_reconcile_list_unavailable") ||
 		!strings.Contains(desc, ListNodes) {
 		t.Fatalf("help of the lease shortfall does not name the node list gauge: %s", desc)
+	}
+}
+
+func TestQueueReasonLabel(t *testing.T) {
+	for _, reason := range QueueReasons {
+		if got := QueueReasonLabel(reason); got != reason {
+			t.Errorf("QueueReasonLabel(%q) = %q", reason, got)
+		}
+	}
+	for _, v := range []string{"", "QueuedAtSite", "In queue - insufficient resources"} {
+		if got := QueueReasonLabel(v); got != QueueReasonOther {
+			t.Errorf("QueueReasonLabel(%q) = %q, want %q", v, got, QueueReasonOther)
+		}
+	}
+}
+
+// Every queue reason of a workspace is set on each call, so a reason that cleared reads
+// zero; the depth is the sum. Removing the workspace removes all its series.
+func TestSetSchedulerQueue(t *testing.T) {
+	const ws = "workspace-queue"
+	queued := func(reason string) float64 {
+		return testutil.ToFloat64(SchedulerQueuedWorkloads.WithLabelValues(ws, reason))
+	}
+	SetSchedulerQueue(ws, map[string]int{QueueReasonUserQuota: 2, QueueReasonQueuedBehind: 1, "not-a-reason": 1})
+	if got := testutil.CollectAndCount(SchedulerQueuedWorkloads); got < len(QueueReasons) {
+		t.Fatalf("series = %d, want at least %d", got, len(QueueReasons))
+	}
+	for reason, want := range map[string]float64{
+		QueueReasonUserQuota: 2, QueueReasonQueuedBehind: 1, QueueReasonOther: 1, QueueReasonDependency: 0,
+	} {
+		if got := queued(reason); got != want {
+			t.Errorf("%s = %v, want %v", reason, got, want)
+		}
+	}
+	if got := testutil.ToFloat64(SchedulerQueueDepth.WithLabelValues(ws)); got != 4 {
+		t.Errorf("depth = %v, want 4", got)
+	}
+
+	SetSchedulerQueue(ws, map[string]int{QueueReasonQueuedBehind: 1})
+	if got := queued(QueueReasonUserQuota); got != 0 {
+		t.Errorf("a reason that cleared = %v, want 0", got)
+	}
+	SetSchedulerQueue(ws, nil)
+	for _, reason := range QueueReasons {
+		if got := queued(reason); got != 0 {
+			t.Errorf("%s of an empty queue = %v, want 0", reason, got)
+		}
+	}
+	if got := testutil.ToFloat64(SchedulerQueueDepth.WithLabelValues(ws)); got != 0 {
+		t.Errorf("depth of an empty queue = %v, want 0", got)
+	}
+
+	SetSchedulerQueue("workspace-other", map[string]int{QueueReasonDependency: 1})
+	defer DeleteSchedulerWorkspaceSeries("workspace-other")
+	DeleteSchedulerWorkspaceSeries(ws)
+	if n := SchedulerQueuedWorkloads.DeletePartialMatch(prometheus.Labels{"workspace": ws}); n != 0 {
+		t.Fatalf("queued series of the workspace left: %d", n)
+	}
+	if SchedulerQueueDepth.DeleteLabelValues(ws) {
+		t.Fatal("depth series of the workspace left")
+	}
+	if got := testutil.ToFloat64(SchedulerQueuedWorkloads.WithLabelValues("workspace-other", QueueReasonDependency)); got != 1 {
+		t.Fatalf("the other workspace lost its count: %v", got)
 	}
 }
 

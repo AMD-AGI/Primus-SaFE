@@ -41,11 +41,6 @@ type WorkspaceSpecApplyConfiguration struct {
 	IsDefault *bool `json:"isDefault,omitempty"`
 	// Workspace image secret ID, used for downloading images
 	ImageSecrets []corev1.ObjectReference `json:"imageSecrets,omitempty"`
-	// Trigger workload processing after a period of workspace inactivity. The idletime of each scope, Unit: "12h0m0s"
-	// only for sandbox workload
-	IdleTime map[amdv1.WorkspaceScope]string `json:"idleTime,omitempty"`
-	// Stop running workloads whose GPU utilization stays low, per scope
-	LowUtilization map[amdv1.WorkspaceScope]LowUtilizationPolicyApplyConfiguration `json:"lowUtilization,omitempty"`
 	// Teams whose members access the workspace
 	Teams []WorkspaceTeamApplyConfiguration `json:"teams,omitempty"`
 	// Whether users may request direct access: closed (default) or approval
@@ -145,34 +140,6 @@ func (b *WorkspaceSpecApplyConfiguration) WithIsDefault(value bool) *WorkspaceSp
 func (b *WorkspaceSpecApplyConfiguration) WithImageSecrets(values ...corev1.ObjectReference) *WorkspaceSpecApplyConfiguration {
 	for i := range values {
 		b.ImageSecrets = append(b.ImageSecrets, values[i])
-	}
-	return b
-}
-
-// WithIdleTime puts the entries into the IdleTime field in the declarative configuration
-// and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, the entries provided by each call will be put on the IdleTime field,
-// overwriting an existing map entries in IdleTime field with the same key.
-func (b *WorkspaceSpecApplyConfiguration) WithIdleTime(entries map[amdv1.WorkspaceScope]string) *WorkspaceSpecApplyConfiguration {
-	if b.IdleTime == nil && len(entries) > 0 {
-		b.IdleTime = make(map[amdv1.WorkspaceScope]string, len(entries))
-	}
-	for k, v := range entries {
-		b.IdleTime[k] = v
-	}
-	return b
-}
-
-// WithLowUtilization puts the entries into the LowUtilization field in the declarative configuration
-// and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, the entries provided by each call will be put on the LowUtilization field,
-// overwriting an existing map entries in LowUtilization field with the same key.
-func (b *WorkspaceSpecApplyConfiguration) WithLowUtilization(entries map[amdv1.WorkspaceScope]LowUtilizationPolicyApplyConfiguration) *WorkspaceSpecApplyConfiguration {
-	if b.LowUtilization == nil && len(entries) > 0 {
-		b.LowUtilization = make(map[amdv1.WorkspaceScope]LowUtilizationPolicyApplyConfiguration, len(entries))
-	}
-	for k, v := range entries {
-		b.LowUtilization[k] = v
 	}
 	return b
 }

@@ -23,10 +23,14 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/gpuutilization"
+	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -67,28 +71,46 @@ func (s robustGPUWindowSource) GetWorkloadGPUWindow(ctx context.Context, cluster
 	return cc.GetWorkloadGPUWindow(ctx, uids, window, step)
 }
 
+// windowsWriter writes the windows a cluster is asked for into its gpu-utilization-windows ConfigMap.
+type windowsWriter interface {
+	Write(ctx context.Context, cluster string, windows []string) error
+}
+
 // LowUtilizationController stops running workloads whose GPU utilization stays
 // below the low utilization policy that resolves for their workspace and kind.
 type LowUtilizationController struct {
 	client.Client
 	source   gpuWindowSource
+	windows  windowsWriter
 	recorder record.EventRecorder
 	now      func() time.Time
 }
 
-// SetupLowUtilizationController registers the controller when it is enabled in the config.
+// SetupLowUtilizationController registers the controller when it is enabled in the config. A
+// cluster's windows are read from its GPUUtilization objects, watched through the client factory
+// the syncer keeps for it, and from Robust while the cluster has none.
 func SetupLowUtilizationController(mgr manager.Manager) error {
 	if !commonconfig.IsWorkloadLowUtilizationEnable() {
 		return nil
 	}
 	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
+	clusterSets := commonutils.NewObjectManagerSingleton()
+	reader := gpuutilization.NewReader(gpuutilization.FromFactories(func(cluster string) (*commonclient.ClientFactory, error) {
+		sets, err := syncer.GetClusterClientSets(clusterSets, cluster)
+		if err != nil {
+			return nil, err
+		}
+		return sets.ClientFactory(), nil
+	}))
 	r := &LowUtilizationController{
 		Client:   mgr.GetClient(),
-		source:   robustGPUWindowSource{rc: rc},
+		source:   &gpuutilization.WindowSource{Reader: reader, Fallback: robustGPUWindowSource{rc: rc}},
+		windows:  gpuutilization.NewWindowsWriter(reader, "job-manager"),
 		recorder: mgr.GetEventRecorderFor("low-utilization-controller"),
 		now:      time.Now,
 	}
 	err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		defer reader.Close()
 		robustclient.NewDiscovery(mgr.GetClient(), rc, 30*time.Second).Start(ctx)
 		ticker := time.NewTicker(lowUtilInterval)
 		defer ticker.Stop()
@@ -143,6 +165,7 @@ type lowUtilDecision struct {
 }
 
 func (r *LowUtilizationController) runOnce(ctx context.Context) {
+	r.writeWindows(ctx)
 	candidates, err := r.collectCandidates(ctx)
 	if err != nil {
 		klog.ErrorS(err, "[low-util] failed to collect workloads")
@@ -158,7 +181,7 @@ func (r *LowUtilizationController) runOnce(ctx context.Context) {
 		withRules := false
 		for _, b := range c.set.AllOf {
 			lu := b.Policy.Spec.Rules.LowUtilization
-			if len(lu.EffectiveRules()) == 0 {
+			if len(lu.Rules) == 0 {
 				continue
 			}
 			withRules = true
@@ -199,8 +222,57 @@ func (r *LowUtilizationController) runOnce(ctx context.Context) {
 	}
 }
 
+// writeWindows writes, for each cluster, every distinct rule window of the low utilization
+// policies that apply to its workspaces, so its data plane computes them before they are asked for.
+func (r *LowUtilizationController) writeWindows(ctx context.Context) {
+	if r.windows == nil {
+		return
+	}
+	index, err := commonpolicy.LoadIndex(ctx, r)
+	if err != nil {
+		klog.ErrorS(err, "[low-util] failed to load the policies; windows not written this round")
+		return
+	}
+	workspaces := &v1.WorkspaceList{}
+	if err := r.List(ctx, workspaces); err != nil {
+		klog.ErrorS(err, "[low-util] failed to list workspaces; windows not written this round")
+		return
+	}
+	byCluster := map[string]map[string]bool{}
+	for i := range workspaces.Items {
+		cluster := workspaces.Items[i].Spec.Cluster
+		if cluster == "" {
+			continue
+		}
+		if byCluster[cluster] == nil {
+			byCluster[cluster] = map[string]bool{}
+		}
+		for _, p := range index.For(workspaces.Items[i].Name).Policies {
+			lu := p.Spec.Rules.LowUtilization
+			if lu == nil || lu.Disabled {
+				continue
+			}
+			for _, rule := range lu.Rules {
+				byCluster[cluster][rule.Window] = true
+			}
+		}
+	}
+	for cluster, set := range byCluster {
+		windows := make([]string, 0, len(set))
+		for w := range set {
+			windows = append(windows, w)
+		}
+		slices.Sort(windows)
+		if err := r.windows.Write(ctx, cluster, windows); err != nil {
+			klog.ErrorS(err, "[low-util] failed to write the windows", "cluster", cluster)
+		}
+	}
+}
+
 // collectCandidates selects the started workloads under a policy. Workloads
-// that left their policy lose the detected mark and the policy record.
+// that left their policy lose the detected mark and the policy record. The users are listed once:
+// their teams pick the team policies and their roles the owners exempt, so a failed list skips the
+// round.
 func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]lowUtilCandidate, error) {
 	index, err := commonpolicy.LoadIndex(ctx, r)
 	if err != nil {
@@ -210,7 +282,12 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 	if err := r.List(ctx, workloads); err != nil {
 		return nil, err
 	}
-	exempt := r.listUserExemptions(ctx)
+	users := &v1.UserList{}
+	if err := r.List(ctx, users); err != nil {
+		return nil, err
+	}
+	exempt := userExemptions(users.Items)
+	teams := commonpolicy.TeamsByUser(users.Items)
 
 	var candidates []lowUtilCandidate
 	for i := range workloads.Items {
@@ -220,7 +297,7 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 		}
 		var set *commonpolicy.LowUtilSet
 		if index.Workspace(w.Spec.Workspace) != nil {
-			set = index.For(w.Spec.Workspace).LowUtilization(v1.GetUserId(w), nil, w.SpecKind())
+			set = index.For(w.Spec.Workspace).LowUtilization(v1.GetUserId(w), teams[v1.GetUserId(w)], w.SpecKind())
 		}
 		annotated := v1.GetAnnotation(w, v1.WorkloadLowUtilExemptAnnotation) == v1.TrueStr
 		userExempt := !annotated && exempt[v1.GetUserId(w)][w.Spec.Workspace]
@@ -248,19 +325,14 @@ func (r *LowUtilizationController) collectCandidates(ctx context.Context) ([]low
 	return candidates, nil
 }
 
-// listUserExemptions returns, per user id, the workspaces where the user is exempt from the
-// low utilization policy: the workspaces where the user is an important user or a manager. A
-// failed list exempts nobody for the round.
-func (r *LowUtilizationController) listUserExemptions(ctx context.Context) map[string]map[string]bool {
-	users := &v1.UserList{}
-	if err := r.List(ctx, users); err != nil {
-		klog.ErrorS(err, "[low-util] failed to list users, no owner is exempt this round")
-		return nil
-	}
+// userExemptions returns, per user id, the workspaces where the user is exempt from the low
+// utilization policy: the workspaces the user manages. Other members are exempted by a personal
+// policy that disables it.
+func userExemptions(users []v1.User) map[string]map[string]bool {
 	exempt := make(map[string]map[string]bool)
-	for i := range users.Items {
-		u := &users.Items[i]
-		for _, workspace := range append(commonuser.GetImportantWorkspace(u), commonuser.GetManagedWorkspace(u)...) {
+	for i := range users {
+		u := &users[i]
+		for _, workspace := range commonuser.GetManagedWorkspace(u) {
 			if exempt[u.Name] == nil {
 				exempt[u.Name] = make(map[string]bool)
 			}
@@ -285,8 +357,9 @@ func (r *LowUtilizationController) addExemptedCondition(ctx context.Context, w *
 			v1.GetUserId(w), w.Spec.Workspace)))
 }
 
-// queryGPUWindows asks Robust once per cluster and distinct rule window for the
-// candidates with a rule on that window. A query that failed has no entry.
+// queryGPUWindows asks the cluster's source once per cluster and distinct rule window
+// for the candidates with a rule on that window. A query that failed has no entry, as
+// does a cluster whose GPUUtilization objects are stale or lack the window yet.
 func (r *LowUtilizationController) queryGPUWindows(ctx context.Context,
 	candidates []lowUtilCandidate) map[lowUtilQuery]map[string]*robustclient.WorkloadGPUWindow {
 	var queries []lowUtilQuery
@@ -294,7 +367,7 @@ func (r *LowUtilizationController) queryGPUWindows(ctx context.Context,
 	for _, c := range candidates {
 		seen := map[lowUtilQuery]bool{}
 		for _, b := range append(slices.Clone(c.set.AllOf), c.set.OneOf...) {
-			for _, rule := range b.Policy.Spec.Rules.LowUtilization.EffectiveRules() {
+			for _, rule := range b.Policy.Spec.Rules.LowUtilization.Rules {
 				q := lowUtilQuery{cluster: c.cluster, window: rule.Window}
 				if seen[q] {
 					continue
@@ -311,7 +384,7 @@ func (r *LowUtilizationController) queryGPUWindows(ctx context.Context,
 	for _, q := range queries {
 		windows, err := r.source.GetWorkloadGPUWindow(ctx, q.cluster, uids[q], q.window, lowUtilStep)
 		if err != nil {
-			reason := "error"
+			reason := gpuutilization.SkipReason(err)
 			switch {
 			case robustclient.IsNotSupported(err):
 				reason = "unsupported"
@@ -400,7 +473,7 @@ func stopsSooner(a, b *v1.LowUtilizationPolicy) bool {
 // complete is false when the window of a rule could not be queried.
 func decideLowUtilRules(c lowUtilCandidate, policy *v1.LowUtilizationPolicy,
 	results map[lowUtilQuery]map[string]*robustclient.WorkloadGPUWindow) (lowUtilDecision, bool) {
-	rules := policy.EffectiveRules()
+	rules := policy.Rules
 	var idle []lowUtilDecision
 	var active lowUtilDecision
 	actives, complete := 0, true
@@ -579,20 +652,11 @@ func (r *LowUtilizationController) apply(ctx context.Context,
 	if !c.policy.DryRun {
 		outcome = fmt.Sprintf("the workload will be stopped at %s if it stays idle", stopAt.Format(time.RFC3339))
 	}
-	if len(c.policy.Rules) == 0 {
-		if newEpisode {
-			if err = r.addLowUtilCondition(ctx, w, lowUtilReasonDetected, episode,
-				description+"; "+outcome); err != nil {
-				return err
-			}
-		}
-	} else {
-		// Each rule gets its own entry the first time it is idle in the episode.
-		for _, idle := range d.idleRules {
-			if err = r.addCondition(ctx, w, jobutils.NewCondition(string(v1.AdminLowUtilization),
-				describeLowUtil(c.policy, idle)+"; "+outcome, lowUtilRuleReason(episode, idle.rule))); err != nil {
-				return err
-			}
+	// Each rule gets its own entry the first time it is idle in the episode.
+	for _, idle := range d.idleRules {
+		if err = r.addCondition(ctx, w, jobutils.NewCondition(string(v1.AdminLowUtilization),
+			describeLowUtil(c.policy, idle)+"; "+outcome, lowUtilRuleReason(episode, idle.rule))); err != nil {
+			return err
 		}
 	}
 	// Written after the Detected entries: the owner's notice fires on these marks and lists them.
@@ -629,12 +693,8 @@ func (r *LowUtilizationController) apply(ctx context.Context,
 }
 
 func describeLowUtil(policy *v1.LowUtilizationPolicy, d lowUtilDecision) string {
-	msg := fmt.Sprintf("low GPU utilization: mode %s, threshold %d%%, window %s, observed max %.1f%%",
-		policy.Mode, d.rule.Threshold, d.rule.Window, d.observed)
-	if len(policy.Rules) > 0 {
-		msg = fmt.Sprintf("low GPU utilization below %d%% for %s: mode %s, observed max %.1f%%",
-			d.rule.Threshold, d.rule.Window, policy.Mode, d.observed)
-	}
+	msg := fmt.Sprintf("low GPU utilization below %d%% for %s: mode %s, observed max %.1f%%",
+		d.rule.Threshold, d.rule.Window, policy.Mode, d.observed)
 	if d.node != "" {
 		msg += " on node " + d.node
 	}
@@ -765,7 +825,7 @@ func lowUtilCooldown(policy *v1.LowUtilizationPolicy) time.Duration {
 		return parseLowUtilDuration(policy.Cooldown)
 	}
 	var cooldown time.Duration
-	for _, rule := range policy.EffectiveRules() {
+	for _, rule := range policy.Rules {
 		if window := parseLowUtilDuration(rule.Window); window > 0 && (cooldown == 0 || window < cooldown) {
 			cooldown = window
 		}

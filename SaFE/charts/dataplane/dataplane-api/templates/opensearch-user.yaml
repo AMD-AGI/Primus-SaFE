@@ -1,0 +1,73 @@
+{{- if .Values.opensearch.user.create }}
+{{- /*
+dataplane-api's own OpenSearch user: read and list the log indices it searches, and the cluster's monitoring
+calls (GET / for readiness); nothing else. The OpenSearch operator creates the user, the role and the binding
+in the cluster named by opensearch.user.cluster. The password is generated on install and read back on upgrade.
+*/}}
+{{- $secret := include "dataplane-api.opensearchSecret" . }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $secret }}
+{{- $password := randAlphaNum 32 }}
+{{- if and $existing (hasKey ($existing.data | default dict) "password") }}
+{{- $password = index $existing.data "password" | b64dec }}
+{{- end }}
+{{- $user := .Values.opensearch.user.name }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secret }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+type: Opaque
+data:
+  username: {{ $user | b64enc }}
+  password: {{ $password | b64enc }}
+---
+apiVersion: opensearch.opster.io/v1
+kind: OpensearchUser
+metadata:
+  name: {{ $user }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+spec:
+  opensearchCluster:
+    name: {{ .Values.opensearch.user.cluster }}
+  passwordFrom:
+    name: {{ $secret }}
+    key: password
+---
+apiVersion: opensearch.opster.io/v1
+kind: OpensearchRole
+metadata:
+  name: {{ $user }}-read
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+spec:
+  opensearchCluster:
+    name: {{ .Values.opensearch.user.cluster }}
+  clusterPermissions:
+    - cluster_monitor
+  indexPermissions:
+    - indexPatterns:
+        {{- range $kind, $index := .Values.opensearch.indices }}
+        {{- if $index.prefix }}
+        - {{ printf "%s*" $index.prefix | quote }}
+        {{- end }}
+        {{- end }}
+      allowedActions:
+        - read
+        - indices_monitor
+---
+apiVersion: opensearch.opster.io/v1
+kind: OpensearchUserRoleBinding
+metadata:
+  name: {{ $user }}-read
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+spec:
+  opensearchCluster:
+    name: {{ .Values.opensearch.user.cluster }}
+  users:
+    - {{ $user }}
+  roles:
+    - {{ $user }}-read
+{{- end }}

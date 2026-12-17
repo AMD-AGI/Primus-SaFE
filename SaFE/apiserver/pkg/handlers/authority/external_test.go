@@ -678,6 +678,57 @@ func TestExternalDelegatedTokenExclusions(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// An API key limited to scopes is limited to them, has the exclusions of a delegated credential, and marks the
+// request; a key without scopes and a user's own token that carries other scopes are not limited.
+func TestExternalScopedKey(t *testing.T) {
+	e := newExtEnvWith(t, nil, false, nil)
+	key := func(scope string) map[string]any {
+		m := map[string]any{"sub": extUser, "username": "u", "aud": extAudience, "token_type": "api_key"}
+		if scope != "" {
+			m["scope"] = scope
+		}
+		return m
+	}
+	e.revUsers["ak-read"], e.revUsers["ak-api"], e.revUsers["ak-plain"] = key("safe.read"), key("safe.api"), key("")
+	e.revUsers["ak-other"] = key("openid profile")
+	e.revUsers["own-token"] = map[string]any{"sub": extUser, "username": "u", "aud": extAudience, "token_type": "access_token", "scope": "openid"}
+	for _, tt := range []struct {
+		name, method, path, token string
+		refusal                   string
+	}{
+		{"read key reads", http.MethodGet, "/api/v1/workloads", "ak-read", ""},
+		{"read key writes", http.MethodPost, "/api/v1/workloads", "ak-read", "the API key scope does not allow this operation"},
+		{"read key opens a shell", http.MethodGet, "/api/v1/workloads/w1/pods/p1/webshell", "ak-read", "the API key scope does not allow this operation"},
+		{"read key reads a secret", http.MethodGet, "/api/v1/secrets/s1", "ak-read", "not available with a scoped API key"},
+		{"read key reads one workload", http.MethodGet, "/api/v1/workloads/w1", "ak-read", ""},
+		{"read key deletes", http.MethodDelete, "/api/v1/workloads/w1", "ak-read", "the API key scope does not allow this operation"},
+		{"key with no recognised scope reads", http.MethodGet, "/api/v1/workloads", "ak-other", "the API key scope does not allow this operation"},
+		{"key with no recognised scope writes", http.MethodPost, "/api/v1/workloads", "ak-other", "the API key scope does not allow this operation"},
+		{"api key writes", http.MethodPost, "/api/v1/workloads", "ak-api", ""},
+		{"api key opens a shell", http.MethodGet, "/api/v1/workloads/w1/pods/p1/webshell", "ak-api", ""},
+		{"api key creates an API key", http.MethodPost, "/api/v1/apikeys", "ak-api", "not available with a scoped API key"},
+		{"api key writes a public key", http.MethodPost, "/api/v1/publickeys", "ak-api", "not available with a scoped API key"},
+		{"api key reveals the gateway key", http.MethodGet, "/api/v1/llm-gateway/binding/reveal", "ak-api", "not available with a scoped API key"},
+		{"api key verifies a token", http.MethodPost, "/api/v1/auth/verify", "ak-api", "not available with a scoped API key"},
+		{"key without scopes reads a secret", http.MethodGet, "/api/v1/secrets/s1", "ak-plain", ""},
+		{"own token with another scope writes", http.MethodPost, "/api/v1/workloads", "own-token", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := extParse(t, tt.method, tt.path, tt.token)
+			if tt.refusal != "" {
+				require.True(t, apierrors.IsForbidden(err), "%v", err)
+				require.Contains(t, err.Error(), tt.refusal)
+				return
+			}
+			require.NoError(t, err)
+			scoped := tt.token != "ak-plain" && tt.token != "own-token"
+			require.Equal(t, scoped, IsScopedKeyRequest(c))
+			require.Equal(t, scoped, RefuseLimitedCredential(c) != nil)
+			require.False(t, IsDelegatedRequest(c))
+		})
+	}
+}
+
 func TestExternalDelegatedScope(t *testing.T) {
 	e := newExtEnv(t, nil, false)
 	read := e.delegated("safe.read")

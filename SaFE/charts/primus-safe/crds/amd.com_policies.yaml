@@ -113,16 +113,6 @@ spec:
                           - window
                           type: object
                         type: array
-                      threshold:
-                        description: |-
-                          Legacy single rule: GPU utilization in percent (0-100) below which a workload counts as idle.
-                          Only used when rules is empty.
-                        type: integer
-                      window:
-                        description: |-
-                          Legacy single rule: how long the utilization must stay below the threshold, e.g. 30m (5m to 24h).
-                          Only used when rules is empty.
-                        type: string
                     type: object
                   maxResources:
                     description: |-
@@ -137,10 +127,13 @@ spec:
                         type: string
                     type: object
                   maxRuntime:
+                    additionalProperties:
+                      type: integer
                     description: |-
-                      Timeout ceiling in seconds, 60 to 2592000. -1 always passes. Accepted once
-                      workload.policy_max_runtime_enable is on.
-                    type: integer
+                      Timeout ceiling in seconds keyed by workspace scope (Authoring, CICD, Infer, Ray, Sandbox,
+                      Train), each 60 to 2592000 or -1 which always passes. A scope without an entry is not set.
+                    maxProperties: 6
+                    type: object
                   teamMaxResources:
                     description: |-
                       Ceiling of one team, summed over all members' workloads in the workspace. Only for a policy
@@ -153,6 +146,11 @@ spec:
                       memory:
                         type: string
                     type: object
+                  workloadMaxNodes:
+                    description: |-
+                      Ceiling of the nodes one workload takes, at least 1. The nodes are counted by packing the
+                      workload's pods onto nodes of the workspace's node flavor.
+                    type: integer
                 type: object
               workloadKinds:
                 description: The workload kinds the rules apply to, e.g. PyTorchJob,

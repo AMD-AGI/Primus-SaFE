@@ -114,7 +114,7 @@ func TestSCIMPatchAndDelete(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, scimDo(engine, http.MethodPatch, "/scim/v2/Users/u-1", "{", "secret").Code)
 	require.Equal(t, http.StatusBadRequest, scimDo(engine, http.MethodPatch, "/scim/v2/Users/u-1", `{"Operations":[]}`, "secret").Code)
-	require.Equal(t, http.StatusBadRequest, scimDo(engine, http.MethodPatch, "/scim/v2/Users/u-1", `{"Operations":[{"op":"replace","path":"displayName","value":"x"}]}`, "secret").Code)
+	require.Equal(t, http.StatusBadRequest, scimDo(engine, http.MethodPatch, "/scim/v2/Users/u-1", `{"Operations":[{"op":"replace","path":"nickName","value":"x"}]}`, "secret").Code)
 	require.Equal(t, http.StatusNotFound, scimDo(engine, http.MethodPatch, "/scim/v2/Users/missing", off, "secret").Code)
 
 	require.Equal(t, http.StatusNoContent, scimDo(engine, http.MethodDelete, "/scim/v2/Users/missing", "", "secret").Code)

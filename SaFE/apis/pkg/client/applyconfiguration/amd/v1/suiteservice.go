@@ -15,6 +15,10 @@ type SuiteServiceApplyConfiguration struct {
 	// a selected cluster is another suite's or another Addon's, and the controller does not install a release that
 	// another Addon drives, such as on a cluster a selector matches later.
 	Name *string `json:"name,omitempty"`
+	// Namespace of this service's release, in place of spec.namespace. It lets one suite take over releases that
+	// already live in namespaces of their own. Like spec.namespace, it cannot be changed afterwards: the webhook
+	// refuses an update that moves an existing service to another namespace.
+	Namespace *string `json:"namespace,omitempty"`
 	// Chart of the service. Changing the version upgrades the service.
 	Chart *SuiteChartApplyConfiguration `json:"chart,omitempty"`
 	// Values is the default helm values, a Go template over .params and the cluster.
@@ -43,6 +47,14 @@ func SuiteService() *SuiteServiceApplyConfiguration {
 // If called multiple times, the Name field is set to the value of the last call.
 func (b *SuiteServiceApplyConfiguration) WithName(value string) *SuiteServiceApplyConfiguration {
 	b.Name = &value
+	return b
+}
+
+// WithNamespace sets the Namespace field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Namespace field is set to the value of the last call.
+func (b *SuiteServiceApplyConfiguration) WithNamespace(value string) *SuiteServiceApplyConfiguration {
+	b.Namespace = &value
 	return b
 }
 

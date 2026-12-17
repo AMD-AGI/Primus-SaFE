@@ -66,9 +66,6 @@ export interface LowUtilizationRule {
   window: string
 }
 export interface LowUtilizationPolicy {
-  // Legacy single rule, only used when rules is empty
-  threshold?: number
-  window?: string
   rules?: LowUtilizationRule[]
   mode: LowUtilizationMode
   gracePeriod?: string
@@ -88,8 +85,6 @@ export interface BaseSubmitWsData {
   isDefault?: boolean
   managers?: string[]
   volumes?: Volume[]
-  idleTime?: Record<string, string>
-  lowUtilization?: Record<string, LowUtilizationPolicy>
 }
 
 export interface SubmitWorkspaceRequest extends BaseSubmitWsData {

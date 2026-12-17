@@ -163,15 +163,6 @@ var (
 		Help: "Total workspace node expectations abandoned after the label round trip timed out.",
 	})
 
-	// WorkspacePolicyWriteBackFailuresTotal counts failed write-backs of PolicyConfig
-	// results into the legacy workspace fields. Each failure is retried by the next reconcile;
-	// until then the legacy fields lag behind. Unlabelled for the same reason as above; the
-	// workspace is in the error log.
-	WorkspacePolicyWriteBackFailuresTotal = prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "safe_workspace_policy_writeback_failures_total",
-		Help: "Total failed write-backs of PolicyConfig results into the legacy workspace fields.",
-	})
-
 	// --- github workflow sync ---
 
 	// GithubSyncBacklog reports the number of unsynced GitHub workflow runs picked
@@ -259,7 +250,7 @@ var (
 	// from its own process; the two never set the same state.
 	ExternalBudgetGPU = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "safe_external_budget_gpu",
-		Help: "GPU limit of the budget quota of an external workspace, by state (hard).",
+		Help: "GPUs of an external workspace by state: hard is the limit of its budget quota, running and waiting are requested by its unfinished pods.",
 	}, []string{"cluster", "workspace", "state"})
 
 	// ExternalBudgetSyncTimestamp is when the budget quota of an external workspace was last
@@ -410,7 +401,6 @@ func init() {
 		WorkspacePhaseTotal,
 		WorkspaceNodeBindingTotal,
 		WorkspaceExpectationExpiredTotal,
-		WorkspacePolicyWriteBackFailuresTotal,
 		GithubSyncBacklog,
 		GithubSyncTotal,
 		AddonHealthy,

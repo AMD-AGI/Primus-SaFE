@@ -20,18 +20,22 @@ rules:
   - addons
   - addonsuites
   - addontemplates
+  - alertrules
+  - alertsilences
   - clusters
   - faults
   - models
   - nodeflavors
   - nodes
   - nodetemplates
+  - notificationchannels
+  - notificationtemplates
   - opsjobs
   - policies
   - policyconfigs
-  - qos
   - resourcetemplates
   - roles
+  - storageclusters
   - users
   - workloads
   - workspaces
@@ -49,6 +53,7 @@ rules:
   - addons/status
   - addonsuites/status
   - addontemplates/status
+  - alertrules/status
   - clusters/status
   - faults/status
   - models/status
@@ -58,6 +63,7 @@ rules:
   - opsjobs/status
   - resourcetemplates/status
   - roles/status
+  - storageclusters/status
   - users/status
   - workloads/status
   - workspaces/status

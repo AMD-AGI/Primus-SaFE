@@ -26,6 +26,22 @@ type AddonTemplateListerExpansion interface{}
 // AddonTemplateNamespaceLister.
 type AddonTemplateNamespaceListerExpansion interface{}
 
+// AlertListerExpansion allows custom methods to be added to
+// AlertLister.
+type AlertListerExpansion interface{}
+
+// AlertNamespaceListerExpansion allows custom methods to be added to
+// AlertNamespaceLister.
+type AlertNamespaceListerExpansion interface{}
+
+// AlertRuleListerExpansion allows custom methods to be added to
+// AlertRuleLister.
+type AlertRuleListerExpansion interface{}
+
+// AlertSilenceListerExpansion allows custom methods to be added to
+// AlertSilenceLister.
+type AlertSilenceListerExpansion interface{}
+
 // ClusterListerExpansion allows custom methods to be added to
 // ClusterLister.
 type ClusterListerExpansion interface{}
@@ -41,6 +57,14 @@ type FaultListerExpansion interface{}
 // FaultNamespaceListerExpansion allows custom methods to be added to
 // FaultNamespaceLister.
 type FaultNamespaceListerExpansion interface{}
+
+// GPUUtilizationListerExpansion allows custom methods to be added to
+// GPUUtilizationLister.
+type GPUUtilizationListerExpansion interface{}
+
+// GPUUtilizationNamespaceListerExpansion allows custom methods to be added to
+// GPUUtilizationNamespaceLister.
+type GPUUtilizationNamespaceListerExpansion interface{}
 
 // ModelListerExpansion allows custom methods to be added to
 // ModelLister.
@@ -74,6 +98,14 @@ type NodeTemplateListerExpansion interface{}
 // NodeTemplateNamespaceLister.
 type NodeTemplateNamespaceListerExpansion interface{}
 
+// NotificationChannelListerExpansion allows custom methods to be added to
+// NotificationChannelLister.
+type NotificationChannelListerExpansion interface{}
+
+// NotificationTemplateListerExpansion allows custom methods to be added to
+// NotificationTemplateLister.
+type NotificationTemplateListerExpansion interface{}
+
 // OpsJobListerExpansion allows custom methods to be added to
 // OpsJobLister.
 type OpsJobListerExpansion interface{}
@@ -90,10 +122,6 @@ type PolicyListerExpansion interface{}
 // PolicyConfigLister.
 type PolicyConfigListerExpansion interface{}
 
-// QosListerExpansion allows custom methods to be added to
-// QosLister.
-type QosListerExpansion interface{}
-
 // ResourceTemplateListerExpansion allows custom methods to be added to
 // ResourceTemplateLister.
 type ResourceTemplateListerExpansion interface{}
@@ -109,6 +137,10 @@ type RoleListerExpansion interface{}
 // RoleNamespaceListerExpansion allows custom methods to be added to
 // RoleNamespaceLister.
 type RoleNamespaceListerExpansion interface{}
+
+// StorageClusterListerExpansion allows custom methods to be added to
+// StorageClusterLister.
+type StorageClusterListerExpansion interface{}
 
 // UserListerExpansion allows custom methods to be added to
 // UserLister.

@@ -30,9 +30,18 @@ podSecurityContext: {}
 securityContext:
   privileged: true
 
-# health/readiness port (no Prometheus /metrics endpoint), also the binary's default. Kept off 9402, which
-# network-exporter holds on the hosts where both run on the host network.
+# HTTP port of /health, /ready and /metrics (the GPU memory per container), also the binary's default. Kept off
+# 9402, which network-exporter holds on the hosts where both run on the host network.
 healthPort: 9403
+
+# vmagent scrape of /metrics: gpu_container_vram_bytes and gpu_process_vram_bytes, one point per interval. The data
+# plane's vm-operator watches only its own namespace, so the scrape is picked up when this chart is installed in
+# primus-safe-dataplane. Needs the VMPodScrape CRD (the vm-operator chart).
+vmPodScrape:
+  enabled: true
+  interval: 15s
+  scrapeTimeout: 10s
+  labels: {}
 
 # The host's PID namespace. Docker mode reads /proc/<pid> of host PIDs (from amd-smi and docker) and nsenter
 # targets the host's PID 1, so the pod gets it whenever DEVICE_EXPORTER_MODE is docker or
@@ -67,6 +76,16 @@ env:
   # in-cluster, also mount hostPath /var/spool/spur and the docker socket below.
   DEVICE_EXPORTER_SPUR_PLUGIN_ENABLED: "false"
   DEVICE_EXPORTER_SPUR_SPOOL_DIR: "/var/spool/spur"
+  # GPU memory per container and GPU, with the 3 processes of each holding the most, on /metrics (CRI mode only).
+  # Read from KFD's sysfs (/sys/class/kfd/kfd, the sys mount below); each process is attributed to its container
+  # through its cgroup in the host's /proc, read through the host-root mount, so the pod needs no host PID namespace.
+  DEVICE_EXPORTER_GPU_MEMORY_ENABLED: "true"
+  DEVICE_EXPORTER_GPU_MEMORY_INTERVAL: "15"
+  # Bound on the container and GPU pairs exported per node (each pair is 1 series plus up to 3 process series);
+  # beyond it those holding the most are kept. 0 is no bound.
+  DEVICE_EXPORTER_GPU_MEMORY_MAX_CONTAINERS: "256"
+  # The host's /proc; must match the host-root volumeMount below.
+  DEVICE_EXPORTER_PROC_ROOT: "/host/proc"
 
 volumeMounts:
   - name: dev-dri
@@ -78,7 +97,8 @@ volumeMounts:
   - name: sys
     mountPath: /sys
   # Mount collection reads the node's mount table from /host/proc/1/mountinfo and
-  # probes capacity through /host/<mount point>. HostToContainer propagation makes
+  # probes capacity through /host/<mount point>; the GPU memory per container reads
+  # the cgroup and status of GPU processes in /host/proc. HostToContainer propagation makes
   # filesystems mounted on the node after this pod started visible here; without it
   # a newly mounted export would stay invisible until the pod restarts.
   - name: host-root

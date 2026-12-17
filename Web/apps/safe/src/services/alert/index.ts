@@ -1,5 +1,4 @@
 import request from '@/services/request'
-import { DATA_PLANE_SILENT_STATUSES } from '@/utils/httpStatus'
 import type {
   AlertDetail,
   AlertFilter,
@@ -31,14 +30,14 @@ const path = (base: string, name: string) => `${base}/${encodeURIComponent(name)
 // Alerts are read from each cluster's data plane.
 
 export const listAlerts = (params: AlertQuery): Promise<ListAlertsResp> =>
-  request.get('/alerts', { params, silentStatuses: DATA_PLANE_SILENT_STATUSES })
+  request.get('/alerts', { params, dataPlaneRead: true })
 
 export const getAlertSummary = (params: AlertFilter): Promise<AlertSummary> =>
-  request.get('/alerts/summary', { params, silentStatuses: DATA_PLANE_SILENT_STATUSES })
+  request.get('/alerts/summary', { params, dataPlaneRead: true })
 
 /** An alert the user may not see answers 404 too, so the detail page says "not found" in place. */
 export const getAlert = (id: string): Promise<AlertDetail> =>
-  request.get(path('/alerts', id), { silentStatuses: [...DATA_PLANE_SILENT_STATUSES, 404] })
+  request.get(path('/alerts', id), { dataPlaneRead: true, silentStatuses: [404] })
 
 // Rules
 

@@ -10,7 +10,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -26,7 +28,9 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 
+	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
+	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
 const (
@@ -52,10 +56,10 @@ var (
 // immediately, and unschedulable pods trigger scale-up. An RDMA PyTorch gang still
 // waits for a ProvisioningRequest before the Job is created (see ensureExternalProvisioning).
 func (r *SchedulerReconciler) admitExternalViaScheduler(ctx context.Context,
-	workload *v1.Workload, workspace *v1.Workspace) (bool, string, error) {
+	workload *v1.Workload, workspace *v1.Workspace) (bool, queueWait, error) {
 	state, err := r.ensureExternalSchedulerState(ctx, workload)
 	if err != nil {
-		return false, "", err
+		return false, queueWait{}, err
 	}
 	if commonworkload.IsExternalRDMAGang(workload) {
 		return r.ensureExternalProvisioning(ctx, workload, workspace, state)
@@ -63,7 +67,7 @@ func (r *SchedulerReconciler) admitExternalViaScheduler(ctx context.Context,
 	klog.V(2).InfoS("admitted external workload via kube-scheduler path",
 		"workload", workload.Name, "workspace", workspace.Name,
 		"generation", state.DispatchGeneration)
-	return true, "", nil
+	return true, queueWait{}, nil
 }
 
 // ensureExternalSchedulerState persists PlacementMode=kube-scheduler and a dispatch
@@ -91,66 +95,138 @@ func (r *SchedulerReconciler) ensureExternalSchedulerState(ctx context.Context,
 		PlacementMode:      v1.ExternalPlacementKubeScheduler,
 		DispatchGeneration: generation,
 	}
-	if err := r.patchExternalState(ctx, workload, state); err != nil {
+	change, written, err := r.patchExternalStateStaged(ctx, workload, state,
+		func(current, state *v1.WorkloadExternalExecution) (jobutils.ExternalStageChange, bool) {
+			// The generation may be stored already, by a pass whose write the cache had not
+			// shown yet: writing it again would restart the stage and drop its request.
+			if current != nil && current.PlacementMode == v1.ExternalPlacementKubeScheduler &&
+				current.DispatchGeneration == generation {
+				return jobutils.ExternalStageChange{}, false
+			}
+			return leaveExternalQueue(workload, current, state), true
+		})
+	if err != nil {
 		return nil, err
 	}
+	if written {
+		jobutils.ObserveExternalStageChange(workload, change)
+	}
 	return state, nil
+}
+
+// leaveExternalQueue sets on state, the bookkeeping of a new dispatch generation, the
+// stage the workload enters on leaving the SaFE queue: provisioning for a gang that
+// waits for its ProvisioningRequest, otherwise waiting_node, as the dispatcher
+// creates its pods next. A new generation starts its stages again, also from a stage of
+// the same name left by a redispatch that was admitted before its queue wait was written.
+// A first dispatch whose queue wait was not recorded is taken to have waited from its
+// creation.
+func leaveExternalQueue(workload *v1.Workload, current, state *v1.WorkloadExternalExecution) jobutils.ExternalStageChange {
+	jobutils.CopyExternalStage(state, current)
+	if state.Stage == "" && v1.GetWorkloadDispatchCnt(workload) == 0 {
+		jobutils.AdvanceExternalStage(state, v1.ExternalStageQueued, "", workload.CreationTimestamp.Time, false)
+	}
+	next := v1.ExternalStageWaitingNode
+	if commonworkload.IsExternalRDMAGang(workload) {
+		next = v1.ExternalStageProvisioning
+	}
+	return jobutils.RestartExternalStage(state, next, "", time.Now().UTC())
 }
 
 // ensureExternalProvisioning creates PodTemplate + ProvisioningRequest and admits once
 // Provisioned=True. Failed is terminal; BookingExpired/CapacityRevoked rebuild a new attempt.
 func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	workload *v1.Workload, workspace *v1.Workspace,
-	state *v1.WorkloadExternalExecution) (bool, string, error) {
+	state *v1.WorkloadExternalExecution) (bool, queueWait, error) {
 	attempt := state.ProvisioningAttempt
 	if attempt < 1 {
 		attempt = 1
 	}
 	prName, nameErr := externalProvisioningRequestName(workload, state.DispatchGeneration, attempt)
 	if nameErr != nil {
-		return false, ExternalInvalidReason + " - " + nameErr.Error(), nil
+		return false, queueWait{message: ExternalInvalidReason + " - " + nameErr.Error()}, nil
 	}
 	ptName := externalPodTemplateName(workload, state.DispatchGeneration, attempt)
 	if state.ProvisioningRequest != prName || state.ProvisioningAttempt != attempt {
 		updated := state.DeepCopy()
+		// The condition of an earlier request still explains the wait, but is not this
+		// one's: unmarked, a first outcome equal to it would be taken as already recorded.
+		if state.ProvisioningRequest != prName {
+			updated.ProvisioningCondition = earlierRequestCondition(state.ProvisioningCondition)
+		}
 		updated.ProvisioningRequest = prName
 		updated.ProvisioningAttempt = attempt
 		if err := r.patchExternalState(ctx, workload, updated); err != nil {
-			return false, "", err
+			return false, queueWait{}, err
 		}
 		state = updated
 	}
 
 	dyn, err := r.dataPlaneDynamic(workload)
 	if err != nil {
-		return false, "", err
+		return false, queueWait{}, err
 	}
 	ns := workspace.Name
 	count := externalGangMemberCount(workload)
 	template, err := buildGangPodTemplate(workload, ns, ptName, prName)
 	if err != nil {
-		return false, ExternalUnsupportedReason, err
+		return false, queueWait{message: ExternalUnsupportedReason}, err
 	}
 	if err = ensureUnstructured(ctx, dyn, podTemplateGVR, ns, template, workload.Name); err != nil {
-		return false, "", err
+		return false, queueWait{}, err
 	}
 	pr := buildProvisioningRequest(ns, prName, ptName, count, workload.Name, v1.GetUserAccount(workload))
 	if err = ensureUnstructured(ctx, dyn, provisioningRequestGVR, ns, pr, workload.Name); err != nil {
-		return false, "", err
+		return false, queueWait{}, err
 	}
 
 	got, err := dyn.Resource(provisioningRequestGVR).Namespace(ns).Get(ctx, prName, metav1.GetOptions{})
 	if err != nil {
-		return false, "", err
+		return false, queueWait{}, err
 	}
 	outcome := interpretProvisioningRequest(got)
-	if outcome.condition != "" && outcome.condition != state.ProvisioningCondition {
+	if recordsCondition(outcome.condition, state.ProvisioningCondition) {
 		updated := state.DeepCopy()
 		updated.ProvisioningCondition = outcome.condition
-		if patchErr := r.patchExternalState(ctx, workload, updated); patchErr != nil {
-			klog.ErrorS(patchErr, "failed to record PR condition", "workload", workload.Name)
-		} else {
+		change, written, patchErr := r.patchExternalStateStaged(ctx, workload, updated,
+			func(current, state *v1.WorkloadExternalExecution) (jobutils.ExternalStageChange, bool) {
+				// A pass whose write the cache had not shown yet may have recorded the
+				// outcome already; it is counted once.
+				if current != nil && current.ProvisioningRequest == prName &&
+					current.ProvisioningCondition == outcome.condition {
+					return jobutils.ExternalStageChange{}, false
+				}
+				jobutils.CopyExternalStage(state, current)
+				var change jobutils.ExternalStageChange
+				switch outcome.action {
+				case prAdmit:
+					change, _ = jobutils.AdvanceExternalStage(state, v1.ExternalStageWaitingNode, "",
+						time.Now().UTC(), false)
+				case prWait:
+					jobutils.AdvanceExternalStage(state, v1.ExternalStageProvisioning, outcome.waitReason,
+						time.Now().UTC(), false)
+				}
+				return change, true
+			})
+		switch {
+		case patchErr == nil && !written:
 			state = updated
+		case patchErr == nil:
+			state = updated
+			// The condition is recorded once per change, so each outcome of a request
+			// is counted once.
+			jmmetrics.IncExternalProvisioning(v1.GetClusterId(workload), workload.Spec.Workspace, outcome.result)
+			jobutils.ObserveExternalStageChange(workload, change)
+		case outcome.action == prWait:
+			// A wait is not acted on; the next pass records it, and the workload keeps
+			// showing why it waits.
+			klog.ErrorS(patchErr, "failed to record PR condition", "workload", workload.Name)
+		default:
+			// The outcome is acted on only once it is recorded: a rebuild carries the
+			// condition forward and an admission ends the passes over the request, so an
+			// outcome acted on before its write would never be counted.
+			klog.ErrorS(patchErr, "failed to record PR condition", "workload", workload.Name)
+			return false, queueWait{}, patchErr
 		}
 	}
 
@@ -158,28 +234,40 @@ func (r *SchedulerReconciler) ensureExternalProvisioning(ctx context.Context,
 	case prAdmit:
 		klog.V(2).InfoS("external gang ProvisioningRequest is Provisioned",
 			"workload", workload.Name, "pr", prName)
-		return true, "", nil
+		return true, queueWait{}, nil
 	case prFail:
-		return false, outcome.reason, nil
+		return false, queueWait{message: outcome.reason}, nil
 	case prRebuild:
 		if err = deleteProvisioningObjects(ctx, dyn, ns, prName, ptName); err != nil {
-			return false, "", err
+			return false, queueWait{}, err
 		}
 		updated := state.DeepCopy()
 		updated.ProvisioningAttempt = attempt + 1
 		updated.ProvisioningRequest = ""
-		updated.ProvisioningCondition = outcome.condition
+		updated.ProvisioningCondition = earlierRequestCondition(outcome.condition)
 		if err = r.patchExternalState(ctx, workload, updated); err != nil {
-			return false, "", err
+			return false, queueWait{}, err
 		}
-		return false, ExternalPRExpiredReason, nil
+		return false, queueWait{message: ExternalPRExpiredReason, reason: jmmetrics.QueueReasonExternalCapacity}, nil
 	default:
 		reason := ExternalWaitingPRReason
 		if outcome.reason != "" {
 			reason = outcome.reason
 		}
-		return false, reason, nil
+		return false, queueWait{message: reason, reason: jmmetrics.QueueReasonExternalCapacity}, nil
 	}
+}
+
+// earlierRequestSuffix marks a condition carried from a rebuilt request to the next one. A
+// condition read from a request never ends with it.
+const earlierRequestSuffix = " (earlier request)"
+
+// earlierRequestCondition returns condition marked as one of an earlier request.
+func earlierRequestCondition(condition string) string {
+	if condition == "" || strings.HasSuffix(condition, earlierRequestSuffix) {
+		return condition
+	}
+	return condition + earlierRequestSuffix
 }
 
 type prAction int
@@ -195,6 +283,11 @@ type prOutcome struct {
 	action    prAction
 	reason    string
 	condition string
+	// result is the value of the result label of safe_external_provisioning_total, empty
+	// while the request has no outcome.
+	result string
+	// waitReason is the reason of a Provisioned condition that is not True.
+	waitReason string
 }
 
 // interpretProvisioningRequest maps PR conditions to admit / wait / fail / rebuild (R11).
@@ -236,16 +329,20 @@ func interpretProvisioningRequest(pr *unstructured.Unstructured) prOutcome {
 			action:    prFail,
 			reason:    ExternalPRFailedReason + " - " + msg,
 			condition: formatCondition(failed),
+			result:    jmmetrics.ProvisioningFailed,
 		}
 	}
 	if bookingExpired != nil && bookingExpired.Status == metav1.ConditionTrue {
-		return prOutcome{action: prRebuild, condition: formatCondition(bookingExpired)}
+		return prOutcome{action: prRebuild, condition: formatCondition(bookingExpired),
+			result: jmmetrics.ProvisioningBookingExpired}
 	}
 	if capacityRevoked != nil && capacityRevoked.Status == metav1.ConditionTrue {
-		return prOutcome{action: prRebuild, condition: formatCondition(capacityRevoked)}
+		return prOutcome{action: prRebuild, condition: formatCondition(capacityRevoked),
+			result: jmmetrics.ProvisioningCapacityRevoked}
 	}
 	if provisioned != nil && provisioned.Status == metav1.ConditionTrue {
-		return prOutcome{action: prAdmit, condition: formatCondition(provisioned)}
+		return prOutcome{action: prAdmit, condition: formatCondition(provisioned),
+			result: jmmetrics.ProvisioningProvisioned}
 	}
 	if provisioned != nil {
 		detail := conditionDetail(provisioned)
@@ -256,7 +353,8 @@ func interpretProvisioningRequest(pr *unstructured.Unstructured) prOutcome {
 		if detail != "" {
 			reason = reason + " - " + detail
 		}
-		return prOutcome{action: prWait, reason: reason, condition: formatCondition(provisioned)}
+		return prOutcome{action: prWait, reason: reason, condition: formatCondition(provisioned),
+			waitReason: strings.TrimSpace(provisioned.Reason)}
 	}
 	if unknown != nil {
 		detail := conditionDetail(unknown)
@@ -266,7 +364,20 @@ func interpretProvisioningRequest(pr *unstructured.Unstructured) prOutcome {
 		}
 		return prOutcome{action: prWait, reason: reason, condition: formatCondition(unknown)}
 	}
-	return prOutcome{action: prWait, reason: ExternalWaitingPRAcceptReason, condition: "pending"}
+	return prOutcome{action: prWait, reason: ExternalWaitingPRAcceptReason, condition: prPendingCondition}
+}
+
+// prPendingCondition is the condition recorded for a request that reports none yet.
+const prPendingCondition = "pending"
+
+// recordsCondition says whether condition, read from the current request, is to be
+// recorded over recorded: it differs, and it is not the pending read of a request that
+// would replace the outcome carried from a rebuilt one before reporting anything.
+func recordsCondition(condition, recorded string) bool {
+	if condition == "" || condition == recorded {
+		return false
+	}
+	return condition != prPendingCondition || !strings.HasSuffix(recorded, earlierRequestSuffix)
 }
 
 // conditionDetail joins reason and message for UI, omitting empty parts.
@@ -464,10 +575,6 @@ func buildGangPodTemplate(workload *v1.Workload, ns, name, prName string) (*unst
 			},
 		},
 	}
-	if deadline, ok := commonworkload.ExternalActiveDeadlineSeconds(workload); ok {
-		podSpec["activeDeadlineSeconds"] = deadline
-	}
-
 	pt := &unstructured.Unstructured{}
 	pt.SetAPIVersion("v1")
 	pt.SetKind("PodTemplate")
@@ -481,9 +588,16 @@ func buildGangPodTemplate(workload *v1.Workload, ns, name, prName string) (*unst
 		podLabels[v1.WorkloadUidLabel] = string(workload.UID)
 	}
 	_ = unstructured.SetNestedStringMap(pt.Object, podLabels, "template", "metadata", "labels")
+	annotations := map[string]string{}
 	// The capacity provider runs the gang as the submitter's site account, read from the template.
 	if account := v1.GetUserAccount(workload); account != "" {
-		annotations := map[string]string{v1.UserAccountAnnotation: account}
+		annotations[v1.UserAccountAnnotation] = account
+	}
+	// The capacity provider prefers nodes that live as long as the pods need to run.
+	if seconds, ok := commonworkload.DeclaredTimeoutSeconds(workload); ok {
+		annotations[v1.WorkloadTimeoutSecondsAnnotation] = strconv.FormatInt(seconds, 10)
+	}
+	if len(annotations) > 0 {
 		pt.SetAnnotations(annotations)
 		_ = unstructured.SetNestedStringMap(pt.Object, annotations, "template", "metadata", "annotations")
 	}

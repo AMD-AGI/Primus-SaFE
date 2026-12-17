@@ -221,10 +221,6 @@ func initializeObject(obj *unstructured.Unstructured,
 	if err = modifyHostAliases(obj, workload, path); err != nil {
 		return fmt.Errorf("failed to modify host aliases: %v", err.Error())
 	}
-	path = podSpecPath(workload, resourceSpec, "activeDeadlineSeconds")
-	if err = modifyActiveDeadline(obj, workload, path); err != nil {
-		return fmt.Errorf("failed to modify activeDeadlineSeconds: %v", err.Error())
-	}
 	if isExternalWorkload(workload) {
 		// External tasks normally need no execution-cluster credential. Infera's
 		// kubernetes discovery is the exception: workers patch their Pod annotation and
@@ -1168,75 +1164,6 @@ func modifyHostAliases(obj *unstructured.Unstructured, workload *v1.Workload, pa
 	return jobutils.SetNestedField(obj.Object, aliases, path)
 }
 
-// runsToCompletion reports whether the pods a workload of this kind renders
-// are meant to finish. Only those carry the workload timeout as a pod
-// activeDeadlineSeconds.
-//
-// Excluded on purpose:
-//   - Deployment, StatefulSet, GithubRunner (a StatefulSet): the API server
-//     refuses activeDeadlineSeconds in their pod templates, and their pods are
-//     long-running services that the controller would only recreate.
-//   - DynamoDeployment, InferaDeployment, MonarchMesh: serving pods owned by an
-//     operator; a pod deadline would kill a replica that is meant to stay up.
-//   - AutoscalingRunnerSet, EphemeralRunner: the runner controller owns the pod
-//     lifecycle.
-//   - RayJob: KubeRay recreates head and worker pods that fail, and RayJob has
-//     its own spec.activeDeadlineSeconds.
-func runsToCompletion(workload *v1.Workload) bool {
-	switch workload.SpecKind() {
-	case common.AuthoringKind, common.PytorchJobKind, common.UnifiedJobKind, common.TorchFTKind,
-		common.JobKind, common.MonarchClient, common.SandboxKind:
-		return true
-	}
-	return false
-}
-
-// modifyActiveDeadline declares the workload timeout on the pod spec as
-// activeDeadlineSeconds, so the pod states how long it needs to run and
-// anything scheduling it can account for that.
-//
-// The value is the workload timeout as written, on every dispatch including
-// failover: the workload timeout itself is fixed and counted from the first
-// start, so a redispatched pod never runs past it; the pod value is an upper
-// bound, never shorter than the time left. A smaller value already present in
-// the template is kept, because the pod cannot run longer than either.
-// For a batch Job this is the pod template field, not Job.spec.activeDeadlineSeconds:
-// only the pod field is visible on the pod.
-func modifyActiveDeadline(obj *unstructured.Unstructured, workload *v1.Workload, path []string) error {
-	if !runsToCompletion(workload) {
-		return nil
-	}
-	timeout := int64(workload.GetTimeout())
-	if timeout <= 0 {
-		return nil
-	}
-	if existing, found, _ := jobutils.NestedField(obj.Object, path); found {
-		if v, ok := toPositiveInt64(existing); ok && v <= timeout {
-			return nil
-		}
-	}
-	return jobutils.SetNestedField(obj.Object, timeout, path)
-}
-
-// toPositiveInt64 converts a number decoded from a template into int64,
-// reporting false for non-numbers and values that are not positive.
-func toPositiveInt64(v interface{}) (int64, bool) {
-	var n int64
-	switch x := v.(type) {
-	case int:
-		n = int64(x)
-	case int32:
-		n = int64(x)
-	case int64:
-		n = x
-	case float64:
-		n = int64(x)
-	default:
-		return 0, false
-	}
-	return n, n > 0
-}
-
 // modifyTolerations adds tolerations to tolerate all taints when IsTolerateAll is enabled or tolerate sticky node taints
 func modifyTolerations(obj *unstructured.Unstructured, workload *v1.Workload, path []string) error {
 	// External pods must not carry a keyless Exists toleration (R4). Match the webhook:
@@ -1282,11 +1209,44 @@ func buildCommands(workload *v1.Workload, id int) []interface{} {
 	}
 	// Only launcher workloads: exec so launcher.sh becomes PID 1 (see launcher.sh). CICD and
 	// other raw shell entrypoints must stay plain -c without exec to preserve multi-command scripts.
-	if workload.SpecKind() == common.CICDScaleRunnerSetKind || workload.SpecKind() == common.CICDGithubRunnerKind {
+	if workload.SpecKind() == common.CICDGithubRunnerKind {
 		return []interface{}{"/bin/sh", "-c", entryPoint}
+	}
+	// A raw script runs under a stop signal forwarder. The entry point stays the last element,
+	// which isEntrypointChanged compares.
+	if workload.SpecKind() == common.CICDScaleRunnerSetKind {
+		return []interface{}{"/bin/sh", "-c", stopSignalForwarder, "sh", entryPoint}
 	}
 	return []interface{}{"/bin/sh", "-c", "exec " + entryPoint}
 }
+
+// stopSignalForwarder runs its first argument as a shell script in a child shell. A container's
+// PID 1 drops a signal it has no handler for, so a TERM is forwarded once to the process group
+// the script runs in. The forwarder then waits until every other process of the group has
+// ended, since the exit of PID 1 kills them, and exits with the script's code.
+const stopSignalForwarder = `stopped=
+trap 'stopped=1; trap "" TERM; kill -s TERM 0 2>/dev/null' TERM
+/bin/sh -c "$1" &
+pid=$!
+wait "$pid"
+rc=$?
+while kill -0 "$pid" 2>/dev/null; do wait "$pid"; rc=$?; done
+group_alive() {
+  read -r s < "/proc/$$/stat" || return 1
+  set -- ${s##*) }
+  g=$3
+  for f in /proc/[0-9]*/stat; do
+    [ "$f" = "/proc/$$/stat" ] && continue
+    read -r s 2>/dev/null < "$f" || continue
+    set -- ${s##*) }
+    [ "$1" != Z ] && [ "$3" = "$g" ] && return 0
+  done
+  return 1
+}
+if [ -n "$stopped" ]; then
+  while group_alive; do sleep 0.2 2>/dev/null || sleep 1; done
+fi
+exit "$rc"`
 
 // buildEntryPoint constructs the command entry point for a workload.
 func buildEntryPoint(workload *v1.Workload, id int) string {
@@ -1443,10 +1403,12 @@ func buildObjectLabels(workload *v1.Workload) map[string]interface{} {
 }
 
 // buildObjectAnnotations creates a map of annotations for object tracking.
+// WorkloadTimeoutSecondsAnnotation is never copied from the workload: buildPodAnnotations
+// derives it from the workload's timeout.
 func buildObjectAnnotations(workload *v1.Workload) map[string]interface{} {
 	result := make(map[string]interface{})
 	for key, value := range workload.Annotations {
-		if !strings.HasPrefix(key, v1.PrimusSafePrefix) {
+		if !strings.HasPrefix(key, v1.PrimusSafePrefix) && key != v1.WorkloadTimeoutSecondsAnnotation {
 			result[key] = value
 		}
 	}
@@ -1469,10 +1431,97 @@ func buildPodLabels(workload *v1.Workload) map[string]interface{} {
 	return result
 }
 
+// buildPodIdentityLabels returns the labels that tell the workspace and the kind of a Pod's
+// workload. Unlike buildPodLabels they are written only when the object is created
+// (addPodIdentityLabels): the sync path keeps the Pod template a running object has, since
+// adding labels to it would restart its Pods.
+func buildPodIdentityLabels(workload *v1.Workload) map[string]interface{} {
+	result := make(map[string]interface{}, 2)
+	if workload.Spec.Workspace != "" {
+		result[v1.WorkspaceIdLabel] = workload.Spec.Workspace
+	}
+	if kind := workload.SpecKind(); kind != "" {
+		result[v1.WorkloadKindLabel] = kind
+	}
+	return result
+}
+
+// addPodIdentityLabels adds buildPodIdentityLabels to the Pod templates of an object that is
+// about to be created, wherever buildPodLabels went: the template metadata updateMetadata
+// writes, a DynamoGraphDeployment service's labels and an InferaDeployment role's podLabels.
+// A label already there keeps its value; selectors are not touched. A MonarchMesh has no Pod
+// template: its Pods take the object's labels, which are left as they are.
+func addPodIdentityLabels(obj *unstructured.Unstructured, workload *v1.Workload, rt *v1.ResourceTemplate) error {
+	identity := buildPodIdentityLabels(workload)
+	if len(identity) == 0 || commonworkload.IsMonarchMesh(workload) {
+		return nil
+	}
+	if commonworkload.IsInferaDeployment(workload) {
+		for i := range commonworkload.GetInferaServiceRoles(workload) {
+			slotPath := []string{"spec", "services", "role" + strconv.Itoa(i)}
+			if err := addMissingLabels(obj, slotPath, append(slotPath, "podLabels"), identity); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if commonworkload.IsDynamoDeployment(workload) {
+		for i := range commonworkload.GetDynamoServiceRoles(workload) {
+			slotPath := []string{"spec", "services", "role" + strconv.Itoa(i)}
+			if err := addMissingLabels(obj, slotPath, append(slotPath, "labels"), identity); err != nil {
+				return err
+			}
+		}
+	}
+	if rt == nil {
+		return nil
+	}
+	for i, t := range rt.Spec.ResourceSpecs {
+		if i >= len(workload.Spec.Resources) {
+			break
+		}
+		templatePath := t.TemplatePath()
+		labelsPath := append(append([]string{}, templatePath...), "metadata", "labels")
+		if err := addMissingLabels(obj, templatePath, labelsPath, identity); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addMissingLabels sets the labels missing from the map at labelsPath, when the object has
+// parentPath (an empty parentPath is the object itself).
+func addMissingLabels(obj *unstructured.Unstructured, parentPath, labelsPath []string, labels map[string]interface{}) error {
+	if len(parentPath) > 0 {
+		_, found, err := jobutils.NestedMap(obj.Object, parentPath)
+		if err != nil || !found {
+			return err
+		}
+	}
+	existing, _, err := jobutils.NestedMap(obj.Object, labelsPath)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		existing = make(map[string]interface{}, len(labels))
+	}
+	for k, v := range labels {
+		if _, ok := existing[k]; !ok {
+			existing[k] = v
+		}
+	}
+	return jobutils.SetNestedField(obj.Object, existing, labelsPath)
+}
+
 // buildPodAnnotations creates a map of annotations for pod of k8s object.
 func buildPodAnnotations(workload *v1.Workload, resourceId int) map[string]interface{} {
 	result := buildObjectAnnotations(workload)
 	result[v1.ResourceIdAnnotation] = strconv.Itoa(resourceId)
+	// States how long the pod needs to run, so capacity scheduling can place it on a node that lives
+	// that long. It is the timeout as written, on every dispatch including failover.
+	if seconds, ok := commonworkload.DeclaredTimeoutSeconds(workload); ok {
+		result[v1.WorkloadTimeoutSecondsAnnotation] = strconv.FormatInt(seconds, 10)
+	}
 	mainContainerName := commonworkload.GetMainContainer(workload, workload.SpecKind(), resourceId)
 	if mainContainerName != "" {
 		result[v1.MainContainerAnnotation] = mainContainerName
@@ -3310,7 +3359,11 @@ func (r *DispatcherReconciler) setSandboxIdleTimeout(ctx context.Context, w *v1.
 	if err != nil {
 		return err
 	}
-	switch idle, bound := effective.IdleTime(v1.GetUserId(w), nil, w.SpecKind()); {
+	teams, err := commonpolicy.UserTeams(ctx, r.Client, v1.GetUserId(w))
+	if err != nil {
+		return err
+	}
+	switch idle, bound := effective.IdleTime(v1.GetUserId(w), teams, w.SpecKind()); {
 	case idle != "":
 		v1.SetAnnotation(w, sandboxIdleTimeoutAnnotation, idle)
 	case bound != nil:
@@ -3739,6 +3792,8 @@ func updateMetadata(adminWorkload *v1.Workload,
 	if existingAnno == nil {
 		existingAnno = make(map[string]interface{})
 	}
+	// The template states the timeout only as buildPodAnnotations derives it now.
+	delete(existingAnno, v1.WorkloadTimeoutSecondsAnnotation)
 	for k, v := range buildPodAnnotations(adminWorkload, id) {
 		existingAnno[k] = v
 	}
@@ -4209,7 +4264,7 @@ func applyExternalVirtualKubeletToleration(obj *unstructured.Unstructured, workl
 // applyExternalSchedulerAffinity writes workspace In for the kube-scheduler path.
 // Current and legacy provider label keys stay OR'd so pods still match VK nodes
 // during the Autopilot rename window. Lease remaining is expressed via
-// activeDeadlineSeconds (Autopilot), not absolute lease-end affinity. When the
+// the pod's timeout-seconds annotation (Autopilot), not absolute lease-end affinity. When the
 // template already has nodeSelectorTerms, workspace constraints are ANDed into
 // every term so user specified_nodes / excluded_nodes / custom labels cannot be bypassed.
 func applyExternalSchedulerAffinity(obj *unstructured.Unstructured, workload *v1.Workload,

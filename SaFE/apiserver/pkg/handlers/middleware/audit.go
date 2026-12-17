@@ -12,10 +12,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/lib/pq"
@@ -287,11 +289,80 @@ func auditHandler(resourceType, explicitAction string) gin.HandlerFunc {
 	}
 }
 
+// AuditRead records every request of a route that reads, whatever its method, as
+// what was asked without the answer: a data plane read returns logs and metrics
+// that do not belong in the audit table. The record keeps the query string with
+// the path, and the body of a POST, which is the query (a log search, PromQL), cut
+// and redacted as other request bodies are; each request is one row.
+func AuditRead(resourceType string) gin.HandlerFunc {
+	if !commonconfig.IsDBEnable() {
+		return func(c *gin.Context) { c.Next() }
+	}
+	client := dbclient.NewClient()
+	if client == nil {
+		klog.Warning("audit middleware: database client not initialized")
+		return func(c *gin.Context) { c.Next() }
+	}
+	if auditBuffer == nil {
+		auditBuffer = initAuditBuffer(client)
+	}
+	return auditReadHandler(resourceType)
+}
+
+func auditReadHandler(resourceType string) gin.HandlerFunc {
+	action := "read " + resourceType
+	return func(c *gin.Context) {
+		start := time.Now()
+		body := peekRequestBody(c.Request)
+		c.Next()
+		recordRead(c, start, action, resourceType, requestPathWithQuery(c.Request.URL), body)
+	}
+}
+
+// maxAuditPathSize is the size of audit_log.request_path; a longer value would fail its insert, and
+// the record would be lost.
+const maxAuditPathSize = 512
+
+// requestPathWithQuery is the path and the query string of a read, cut to maxAuditPathSize
+// characters.
+func requestPathWithQuery(u *url.URL) string {
+	p := u.Path
+	if u.RawQuery != "" {
+		p += "?" + u.RawQuery
+	}
+	if utf8.RuneCountInString(p) <= maxAuditPathSize {
+		return p
+	}
+	return string([]rune(p)[:maxAuditPathSize])
+}
+
+// peekRequestBody returns the body of a POST for the audit record, sanitized and cut at
+// maxAuditBodySize, and leaves the request's body whole for the handler: only the part it keeps is
+// read ahead.
+func peekRequestBody(r *http.Request) string {
+	if r.Method != http.MethodPost || r.Body == nil {
+		return ""
+	}
+	head, err := io.ReadAll(io.LimitReader(r.Body, maxAuditBodySize+1))
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(head), r.Body), r.Body}
+	if err != nil || len(head) == 0 {
+		return ""
+	}
+	return SanitizeAuditBody(string(head))
+}
+
 // auditDelegatedRead records a read request (GET) made with a delegated token.
 // Reads are not audited in general, but a party reading a user's data on their
 // behalf must leave a trace of who acted for whom. The record is deliberately
 // lean: no request or response body.
 func auditDelegatedRead(c *gin.Context, startTime time.Time) {
+	recordRead(c, startTime, "read", "", c.Request.URL.Path, "")
+}
+
+func recordRead(c *gin.Context, startTime time.Time, action, resourceType, requestPath, requestBody string) {
 	if auditBuffer == nil {
 		return
 	}
@@ -309,8 +380,10 @@ func auditDelegatedRead(c *gin.Context, startTime time.Time) {
 		UserType:       toNullString(c.GetString(common.UserType)),
 		ClientIP:       toNullString(c.ClientIP()),
 		HttpMethod:     c.Request.Method,
-		RequestPath:    c.Request.URL.Path,
-		Action:         toNullString("read"),
+		RequestPath:    requestPath,
+		ResourceType:   toNullString(resourceType),
+		Action:         toNullString(action),
+		RequestBody:    toNullString(requestBody),
 		ResponseStatus: c.Writer.Status(),
 		LatencyMs:      sql.NullInt64{Int64: latencyMs, Valid: true},
 		TraceId:        toNullString(traceId),

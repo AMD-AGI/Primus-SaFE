@@ -318,7 +318,7 @@
 
 <script lang="ts" setup>
 import PendingCauseIcon from '@/components/Workload/PendingCauseIcon.vue'
-import { canAnalyzePending } from '@/utils/workloadPending'
+import { buildPhaseQuery, canAnalyzePending } from '@/utils/workloadPending'
 import { ref, reactive, watch, nextTick, onMounted, onBeforeUnmount, h, computed, shallowRef } from 'vue'
 import { useWorkloadWriteGuard } from '@/composables/useWorkloadWriteGuard'
 import {
@@ -578,7 +578,7 @@ const onSearch = (options?: { resetPage?: boolean }) => {
   const [start, end] = searchParams.dateRange ?? []
   const since = start ? dayjs(start).utc().format('YYYY-MM-DDTHH:mm:ss.SSS[Z]') : ''
   const until = end ? dayjs(end).utc().format('YYYY-MM-DDTHH:mm:ss.SSS[Z]') : ''
-  const phaseStr = searchParams.phase?.length ? searchParams.phase.join(',') : ''
+  const phaseStr = buildPhaseQuery(searchParams.phase)
 
   writeQuery()
 

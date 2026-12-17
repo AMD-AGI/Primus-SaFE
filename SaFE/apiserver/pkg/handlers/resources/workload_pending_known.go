@@ -48,11 +48,30 @@ var accountClausePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`^(\S+) (?:has|holds) (\d+) of the scheduler's (\d+) per user`),
 }
 
+// poolLimitPattern matches the scale-up event stating that a group's nodes do not fit under a limit of its pool.
+// The room is in group 2 or 3 for the limit on running nodes, and in group 3 with group 4, or in group 5, for the
+// limit on nodes requested and not yet started.
+var poolLimitPattern = regexp.MustCompile(`the Pod's group needs a job of (\d+) nodes and the pool` +
+	`(?: has room for (\d+) more|'s resources have room for (\d+) more of them( in flight)?| may have (\d+) more submitted);`)
+
 // accountLimit is a QoS whose submit accounts are all full, and the jobs those accounts may hold together.
 type accountLimit struct {
 	qos      string
 	accounts []string
 	limit    int
+}
+
+// poolLimit is a pool limit that the nodes of one group do not fit under.
+type poolLimit struct {
+	need      int
+	room      int
+	submitted bool
+}
+
+// scaleUpRefusal is the latest scale-up decision of one unbound pending pod, when it is a refusal.
+type scaleUpRefusal struct {
+	message   string
+	namespace string
 }
 
 // poolFacts is the submit configuration of the GPUPool that serves one namespace.
@@ -80,27 +99,54 @@ func (h *Handler) knownPendingReason(ctx context.Context, w *v1.Workload) string
 		return ""
 	}
 	clientSet := factory.ClientSet()
-	limit, namespace, ok := accountLimitOf(ctx, clientSet, w.Name)
-	if !ok {
+	refusals := scaleUpRefusalsOf(ctx, clientSet, w.Name)
+	if len(refusals) == 0 {
 		return ""
 	}
 	var dynamicClient dynamic.Interface
 	if c := factory.DynamicClient(); c != nil {
 		dynamicClient = c
 	}
-	pool, havePool := readPoolFacts(ctx, dynamicClient, namespace)
-	var holders []slotHolder
-	if holdersCountable(limit, pool, havePool) {
-		holders = slotHolders(ctx, clientSet, namespace, w.Name, limit.accounts)
+	if limit, namespace, ok := accountLimitIn(refusals); ok {
+		pool, havePool := readPoolFacts(ctx, dynamicClient, namespace)
+		var holders []slotHolder
+		if holdersCountable(limit, pool, havePool) {
+			holders = slotHolders(ctx, clientSet, namespace, w.Name, limit.accounts)
+		}
+		return accountLimitSentence(limit, pool, havePool, holders, time.Now())
 	}
-	return accountLimitSentence(limit, pool, havePool, holders, time.Now())
+	if limit, namespace, ok := poolLimitIn(refusals); ok {
+		pool, havePool := readPoolFacts(ctx, dynamicClient, namespace)
+		return poolLimitSentence(limit, pool, havePool)
+	}
+	return ""
 }
 
-// accountLimitOf finds an unbound pending external pod of the workload whose latest scale-up event is an account
-// limit. It returns the parsed limit and the namespace of that pod.
-func accountLimitOf(ctx context.Context, clientSet kubernetes.Interface, workloadID string) (accountLimit, string, bool) {
+// accountLimitIn returns the first refusal that is an account limit, parsed, with the namespace of its pod.
+func accountLimitIn(refusals []scaleUpRefusal) (accountLimit, string, bool) {
+	for _, refusal := range refusals {
+		if limit, ok := parseAccountLimit(refusal.message); ok {
+			return limit, refusal.namespace, true
+		}
+	}
+	return accountLimit{}, "", false
+}
+
+// poolLimitIn returns the first refusal that is a pool limit, parsed, with the namespace of its pod.
+func poolLimitIn(refusals []scaleUpRefusal) (poolLimit, string, bool) {
+	for _, refusal := range refusals {
+		if limit, ok := parsePoolLimit(refusal.message); ok {
+			return limit, refusal.namespace, true
+		}
+	}
+	return poolLimit{}, "", false
+}
+
+// scaleUpRefusalsOf lists the unbound pending external pods of the workload whose latest scale-up event is a
+// refusal, with the message of that event.
+func scaleUpRefusalsOf(ctx context.Context, clientSet kubernetes.Interface, workloadID string) []scaleUpRefusal {
 	if clientSet == nil || workloadID == "" {
-		return accountLimit{}, "", false
+		return nil
 	}
 	pods, err := clientSet.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.Set{v1.WorkloadIdLabel: workloadID, v1.ExternalExecutionLabel: v1.TrueStr}.String(),
@@ -109,8 +155,9 @@ func accountLimitOf(ctx context.Context, clientSet kubernetes.Interface, workloa
 	})
 	if err != nil {
 		klog.ErrorS(err, "failed to list pending pods for a known cause", "workload", workloadID)
-		return accountLimit{}, "", false
+		return nil
 	}
+	var refusals []scaleUpRefusal
 	for i := range pods.Items {
 		if pods.Items[i].Spec.NodeName != "" {
 			continue
@@ -119,11 +166,9 @@ func accountLimitOf(ctx context.Context, clientSet kubernetes.Interface, workloa
 		if ev == nil || ev.Reason != notTriggerScaleUpReason {
 			continue
 		}
-		if limit, ok := parseAccountLimit(ev.Message); ok {
-			return limit, pods.Items[i].Namespace, true
-		}
+		refusals = append(refusals, scaleUpRefusal{message: ev.Message, namespace: pods.Items[i].Namespace})
 	}
-	return accountLimit{}, "", false
+	return refusals
 }
 
 // latestScaleUpEvent returns the newest scale-up decision recorded on one pod, or nil.
@@ -188,6 +233,31 @@ func parseAccountClause(clause string) (string, int, bool) {
 		return m[1], limit, true
 	}
 	return "", 0, false
+}
+
+// parsePoolLimit reads a pool-limit event message: the nodes the group needs, the room left under the limit,
+// and which limit it is.
+func parsePoolLimit(message string) (poolLimit, bool) {
+	m := poolLimitPattern.FindStringSubmatch(message)
+	if m == nil {
+		return poolLimit{}, false
+	}
+	room, submitted := m[2], false
+	switch {
+	case m[3] != "":
+		room, submitted = m[3], m[4] != ""
+	case m[5] != "":
+		room, submitted = m[5], true
+	}
+	need, err := strconv.Atoi(m[1])
+	if err != nil || need <= 0 {
+		return poolLimit{}, false
+	}
+	left, err := strconv.Atoi(room)
+	if err != nil {
+		return poolLimit{}, false
+	}
+	return poolLimit{need: need, room: left, submitted: submitted}, true
 }
 
 // readPoolFacts reads the GPUPool whose spec.namespace is the namespace. It is false when none is readable.
@@ -321,6 +391,40 @@ func accountLimitSentence(limit accountLimit, pool poolFacts, havePool bool, hol
 	return b.String()
 }
 
+// poolLimitSentence explains a pool limit: which limit is reached, the nodes the workload needs, and when it starts.
+func poolLimitSentence(limit poolLimit, pool poolFacts, havePool bool) string {
+	name := "its pool"
+	if havePool {
+		name = "pool " + pool.name
+	}
+	need := nodeCount(limit.need)
+	var b strings.Builder
+	b.WriteString("This workload is waiting because ")
+	switch {
+	case limit.submitted && limit.room <= 0:
+		fmt.Fprintf(&b, "%s already has as many node requests waiting to start as it is allowed at once, so no node "+
+			"can be requested for it now. This workload needs %s and is retried when one of those requests starts or ends",
+			name, need)
+	case limit.submitted:
+		fmt.Fprintf(&b, "it needs %s at once and %s may request only %d more under its limit of node requests waiting "+
+			"to start. This workload is retried when enough of those requests start or end", need, name, limit.room)
+	case limit.room <= 0:
+		fmt.Fprintf(&b, "%s already holds as many nodes as it is allowed to run at once, so no node can be added for "+
+			"it now. A node counts until Autopilot has released it, which can be after its workload was stopped. "+
+			"This workload needs %s and starts when the pool has room", name, need)
+	default:
+		fmt.Fprintf(&b, "it needs %s at once and %s has room for only %d more under its limit of nodes running at "+
+			"once. A node counts until Autopilot has released it, which can be after its workload was stopped. "+
+			"This workload starts when the pool has room for all of them", need, name, limit.room)
+	}
+	action := "run"
+	if limit.submitted {
+		action = "request"
+	}
+	fmt.Fprintf(&b, "; an administrator can raise the pool's limit to %s more at once.", action)
+	return b.String()
+}
+
 // poolSubmitWords says which accounts the pool submits as.
 func poolSubmitWords(pool poolFacts, accounts []string) string {
 	if strings.EqualFold(pool.submitAccount, creatorSubmitAccount) {
@@ -382,6 +486,14 @@ func jobCount(n int) string {
 		return "1 job"
 	}
 	return fmt.Sprintf("%d jobs", n)
+}
+
+// nodeCount formats a number of nodes.
+func nodeCount(n int) string {
+	if n == 1 {
+		return "1 node"
+	}
+	return fmt.Sprintf("%d nodes", n)
 }
 
 // runningFor formats a running time in whole minutes, hours, or days.

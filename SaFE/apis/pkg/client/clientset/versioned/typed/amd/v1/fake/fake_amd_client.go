@@ -28,12 +28,28 @@ func (c *FakeAmdV1) AddonTemplates(namespace string) v1.AddonTemplateInterface {
 	return newFakeAddonTemplates(c, namespace)
 }
 
+func (c *FakeAmdV1) Alerts(namespace string) v1.AlertInterface {
+	return newFakeAlerts(c, namespace)
+}
+
+func (c *FakeAmdV1) AlertRules() v1.AlertRuleInterface {
+	return newFakeAlertRules(c)
+}
+
+func (c *FakeAmdV1) AlertSilences() v1.AlertSilenceInterface {
+	return newFakeAlertSilences(c)
+}
+
 func (c *FakeAmdV1) Clusters(namespace string) v1.ClusterInterface {
 	return newFakeClusters(c, namespace)
 }
 
 func (c *FakeAmdV1) Faults(namespace string) v1.FaultInterface {
 	return newFakeFaults(c, namespace)
+}
+
+func (c *FakeAmdV1) GPUUtilizations(namespace string) v1.GPUUtilizationInterface {
+	return newFakeGPUUtilizations(c, namespace)
 }
 
 func (c *FakeAmdV1) Models(namespace string) v1.ModelInterface {
@@ -52,6 +68,14 @@ func (c *FakeAmdV1) NodeTemplates(namespace string) v1.NodeTemplateInterface {
 	return newFakeNodeTemplates(c, namespace)
 }
 
+func (c *FakeAmdV1) NotificationChannels() v1.NotificationChannelInterface {
+	return newFakeNotificationChannels(c)
+}
+
+func (c *FakeAmdV1) NotificationTemplates() v1.NotificationTemplateInterface {
+	return newFakeNotificationTemplates(c)
+}
+
 func (c *FakeAmdV1) OpsJobs(namespace string) v1.OpsJobInterface {
 	return newFakeOpsJobs(c, namespace)
 }
@@ -64,16 +88,16 @@ func (c *FakeAmdV1) PolicyConfigs() v1.PolicyConfigInterface {
 	return newFakePolicyConfigs(c)
 }
 
-func (c *FakeAmdV1) Qoses() v1.QosInterface {
-	return newFakeQoses(c)
-}
-
 func (c *FakeAmdV1) ResourceTemplates(namespace string) v1.ResourceTemplateInterface {
 	return newFakeResourceTemplates(c, namespace)
 }
 
 func (c *FakeAmdV1) Roles(namespace string) v1.RoleInterface {
 	return newFakeRoles(c, namespace)
+}
+
+func (c *FakeAmdV1) StorageClusters() v1.StorageClusterInterface {
+	return newFakeStorageClusters(c)
 }
 
 func (c *FakeAmdV1) Users(namespace string) v1.UserInterface {

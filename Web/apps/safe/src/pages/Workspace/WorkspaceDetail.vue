@@ -79,12 +79,16 @@
           <div>
             <div class="font-bold">quota</div>
             <div class="font-bold mt-1">(abnormal / used / avail)</div>
+            <div v-if="hasPoolQuota" class="mt-1">used is the larger of workloads and spur qos</div>
           </div>
         </template>
         <div class="space-y-1">
           <div v-for="r in quotaRows" :key="r.key">
             <span class="mono">{{ r.label }}:</span>
-            <span>{{ r.abnormal }} / {{ r.used }} / {{ r.avail }}</span>
+            <span> {{ r.abnormal }} / {{ r.used }} / {{ r.avail }} </span>
+            <span v-if="hasPoolQuota" class="text-gray-400 ml-2">
+              workloads {{ r.workload }} · spur qos {{ r.pool }}
+            </span>
           </div>
         </div>
       </el-descriptions-item>
@@ -359,6 +363,16 @@
         <MembersTab :workspace-id="wsId" :access-policy="detailData?.accessPolicy" @changed="getDetail" />
       </el-card>
     </el-tab-pane>
+    <el-tab-pane v-if="wsId && canSeePolicies" label="Policies" name="policies" lazy>
+      <el-card class="mt-4 safe-card" shadow="never">
+        <PolicyTab :workspace-id="wsId" @history="showHistory" />
+      </el-card>
+    </el-tab-pane>
+    <el-tab-pane v-if="wsId && canSeePolicies" label="Changes" name="changes" lazy>
+      <el-card class="mt-4 safe-card" shadow="never">
+        <PolicyChanges :workspace-id="wsId" :subject="historySubject" />
+      </el-card>
+    </el-tab-pane>
   </el-tabs>
   <BindDialog
     v-model:visible="bindVisible"
@@ -390,23 +404,54 @@ import BindDialog from '@/pages/Nodes/Components/BindDialog.vue'
 import ManageDialog from '@/pages/Nodes/Components/ManageDialog.vue'
 import { useNodeRetry } from '@/composables/useNodeRetry'
 import MembersTab from './Components/MembersTab.vue'
+import PolicyTab from './Components/PolicyTab.vue'
+import PolicyChanges from './Components/PolicyChanges.vue'
+import { useUserStore } from '@/stores/user'
 
 const route = useRoute()
 const store = useClusterStore()
 const wsId = computed(() => route.query.id as string | undefined)
 
 const activeTab = ref('overview')
+const userStore = useUserStore()
+// System administrators, read-only ones included, and managers of the workspace.
+const canSeePolicies = computed(
+  () =>
+    userStore.hasManagerAccess ||
+    (userStore.profile?.managedWorkspaces ?? []).some((ws) => ws.id === wsId.value),
+)
+const historySubject = ref<{ user: string; seq: number }>()
+// Opens the changes of one member; a new seq makes a repeated click for the same member apply too.
+const showHistory = (user: string) => {
+  historySubject.value = { user, seq: (historySubject.value?.seq ?? 0) + 1 }
+  activeTab.value = 'changes'
+}
 const detailData = ref()
 const detailLoading = ref(false)
 
+// The used quota of an external workspace is the larger of what its workloads use and what its GPU pools hold.
+const hasPoolQuota = computed(
+  () => !!detailData.value?.external && !!detailData.value?.poolUsedQuota,
+)
+
 const quotaRows = computed(() => {
-  return RESOURCE_KEYS.map(({ label, key }) => ({
-    key,
-    label,
-    abnormal: fmtVal(detailData.value.abnormalQuota?.[key], key),
-    used: fmtVal(detailData.value.usedQuota?.[key], key),
-    avail: fmtVal(detailData.value.availQuota?.[key], key),
-  }))
+  return RESOURCE_KEYS.map(({ label, key }) => {
+    const workload = detailData.value.usedQuota?.[key]
+    const pool = detailData.value.poolUsedQuota?.[key]
+    const used =
+      hasPoolQuota.value && pool !== undefined
+        ? Math.max(Number(workload ?? 0), Number(pool))
+        : workload
+    return {
+      key,
+      label,
+      abnormal: fmtVal(detailData.value.abnormalQuota?.[key], key),
+      used: fmtVal(used, key),
+      workload: fmtVal(workload, key),
+      pool: fmtVal(pool, key),
+      avail: fmtVal(detailData.value.availQuota?.[key], key),
+    }
+  })
 })
 
 const getDetail = async () => {
@@ -448,8 +493,10 @@ const pagination = reactive({
   total: 0,
 })
 // Multi-select
-const selectedRows = ref<Array<Record<string, any>>>([])
-function onSelectionChange(rows: Array<Record<string, any>>) {
+// A node row of the table, with the fields the selection reads.
+type NodeRow = { nodeId: string; clusterId?: string; workspace?: { id?: string } }
+const selectedRows = ref<NodeRow[]>([])
+function onSelectionChange(rows: NodeRow[]) {
   selectedRows.value = rows
 }
 
@@ -491,14 +538,14 @@ function onBarAfterLeave() {
 }
 const openBindWl = async (action: string) => {
   bindAction.value = action
-  selectedWsId.value = unbindWorkspaceId.value
+  selectedWsId.value = unbindWorkspaceId.value ?? ''
   curNodeId.value = selectedRows.value.map((r) => r.nodeId).filter(Boolean)
   bindVisible.value = true
 }
 
 const openManage = async () => {
   curNodeId.value = selectedRows.value.map((r) => r.nodeId).filter(Boolean)
-  selectedClusterId.value = unManageClusterId.value
+  selectedClusterId.value = unManageClusterId.value ?? ''
   manageVisible.value = true
 }
 const fetchData = async (params?: NodesParams) => {
@@ -546,10 +593,6 @@ const onSearch = (options?: { resetPage?: boolean }) => {
     ...(sortParams.order ? { order: sortParams.order } : {}),
   })
 }
-const jumpToDetail = (id: string) => {
-  router.push({ path: '/nodedetail', query: { id } })
-}
-
 // Sorting
 const tblRef = ref()
 // Server-side sorting: backend sorts the full node set, then paginates.

@@ -76,9 +76,7 @@ func TestEffectiveConfigChoice(t *testing.T) {
 	lt := testPolicy("lt", []string{common.PytorchJobKind}, v1.PolicyRules{LowUtilization: testLowUtil(10)})
 	cluster := testConfig(v1.PolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"lt"}}, nil)
 	own := testConfig(v1.PolicyTargetWorkspace, "own", &v1.PolicyBindings{Default: []string{"missing"}}, nil)
-	legacy := testWorkspace("legacy", "c1")
-	legacy.Spec.LowUtilization = map[v1.WorkspaceScope]v1.LowUtilizationPolicy{v1.TrainScope: *testLowUtil(5)}
-	x := testIndex([]v1.Workspace{*testWorkspace("plain", "c1"), *testWorkspace("own", "c1"), *legacy,
+	x := testIndex([]v1.Workspace{*testWorkspace("plain", "c1"), *testWorkspace("own", "c1"),
 		*testWorkspace("lonely", "c2")}, []*v1.PolicyConfig{cluster, own}, lt)
 
 	e := x.For("plain")
@@ -91,15 +89,6 @@ func TestEffectiveConfigChoice(t *testing.T) {
 	assert.Equal(t, e.Source, SourceWorkspace)
 	assert.Equal(t, e.Missing, []string{"missing"})
 	assert.True(t, e.LowUtilization("u1", nil, common.PytorchJobKind) == nil)
-
-	// Legacy fields act as the workspace's config, also replacing the cluster's.
-	e = x.For("legacy")
-	assert.Equal(t, e.Source, SourceLegacy)
-	set := e.LowUtilization("u1", nil, common.UnifiedJobKind)
-	assert.True(t, set != nil)
-	assert.Equal(t, set.AllOf[0].Name(), "legacy-lowutilization-train")
-	assert.Equal(t, set.AllOf[0].Policy.Spec.Rules.LowUtilization.EffectiveRules()[0].Threshold, 5)
-	assert.True(t, e.LowUtilization("u1", nil, common.DeploymentKind) == nil)
 
 	assert.Equal(t, x.For("lonely").Source, SourceNone)
 	assert.Equal(t, x.For("gone").Source, SourceNone)
@@ -192,13 +181,13 @@ func TestLoadReadsWhatApplies(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testWorkspace("ws", "c1"), lt,
 		testConfig(v1.PolicyTargetCluster, "c1", &v1.PolicyBindings{Default: []string{"lt", "gone"}}, nil)).Build()
 
-	missing := testutil.ToFloat64(MissingPolicyTotal)
+	missing := testutil.ToFloat64(MissingPolicyTotal.WithLabelValues("ws"))
 	e, err := Load(context.Background(), c, "ws")
 	require.NoError(t, err)
 	assert.Equal(t, e.Source, SourceCluster)
 	assert.Equal(t, e.Missing, []string{"gone"})
 	assert.True(t, e.Policies["lt"] != nil)
-	assert.Equal(t, testutil.ToFloat64(MissingPolicyTotal), missing+1)
+	assert.Equal(t, testutil.ToFloat64(MissingPolicyTotal.WithLabelValues("ws")), missing+1)
 
 	e, err = Load(context.Background(), c, "nope")
 	require.NoError(t, err)
@@ -222,17 +211,19 @@ func TestLoadErrorsAreCounted(t *testing.T) {
 			},
 		}).Build()
 
-	before := testutil.ToFloat64(LoadErrorsTotal)
+	ws, all := LoadErrorsTotal.WithLabelValues("ws"), LoadErrorsTotal.WithLabelValues("")
+	beforeWs, beforeAll := testutil.ToFloat64(ws), testutil.ToFloat64(all)
 	_, err := Load(context.Background(), c, "ws")
 	assert.ErrorIs(t, err, boom)
 	_, err = LoadIndex(context.Background(), c)
 	assert.ErrorIs(t, err, boom)
-	assert.Equal(t, testutil.ToFloat64(LoadErrorsTotal), before+2)
+	assert.Equal(t, testutil.ToFloat64(ws), beforeWs+1)
+	assert.Equal(t, testutil.ToFloat64(all), beforeAll+1)
 
 	// A workspace that does not exist is not a failure.
 	_, err = Load(context.Background(), c, "nope")
 	require.NoError(t, err)
-	assert.Equal(t, testutil.ToFloat64(LoadErrorsTotal), before+2)
+	assert.Zero(t, testutil.ToFloat64(LoadErrorsTotal.WithLabelValues("nope")))
 }
 
 func TestLowUtilRecordRoundTrip(t *testing.T) {

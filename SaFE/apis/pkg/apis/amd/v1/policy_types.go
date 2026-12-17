@@ -16,21 +16,31 @@ const (
 	PolicyKind       = "Policy"
 	PolicyConfigKind = "PolicyConfig"
 
-	// PolicyMigratedAtAnnotation marks a workspace PolicyConfig. The value is
-	// "<phase>:<RFC3339 time>". From phase a the workspace's legacy low utilization and idle time
-	// fields are no longer read; from phase b neither are its Qos and the users' ceilings.
-	PolicyMigratedAtAnnotation = PrimusSafePrefix + "policy.migrated-at"
-	PolicyMigratedPhaseA       = "a"
-	PolicyMigratedPhaseB       = "b"
-	// PolicyRuntimeMigratedAtAnnotation marks a workspace PolicyConfig that holds the workspace's
-	// timeout ceilings, with the RFC3339 time of the migration. From then on its Qos maxRuntime
-	// is no longer read.
-	PolicyRuntimeMigratedAtAnnotation = PrimusSafePrefix + "policy.runtime-migrated-at"
+	// PolicyMembersChangedAtAnnotation records, on a workspace PolicyConfig, the RFC3339 time the
+	// apiserver last changed a member's policies, so the config's resourceVersion moves even when
+	// only the member's personal policies change.
+	PolicyMembersChangedAtAnnotation = PrimusSafePrefix + "policy.members-changed-at"
 
 	// WorkloadLowUtilPolicyAnnotation records, as JSON, the low utilization policy a workload was
 	// last judged under and where it came from. The owner's notice and other readers use this
 	// record instead of resolving the policy again.
 	WorkloadLowUtilPolicyAnnotation = "primus-safe.amd.com/low-util-policy"
+
+	// PolicyTierLabel, set to "true", makes a policy a tier: a reusable quota of one person, bound
+	// at allOf.default, allOf.teams or allOf.users. The policy name is the tier name. Only system
+	// administrators write tiers.
+	PolicyTierLabel = "primus-safe.amd.com/tier"
+	// PolicyTierOrderLabel orders tiers for display; PolicyTierClusterLabel offers a tier in one
+	// cluster only, every cluster when absent.
+	PolicyTierOrderLabel   = "primus-safe.amd.com/tier-order"
+	PolicyTierClusterLabel = "primus-safe.amd.com/tier-cluster"
+	// PolicyWorkspaceLabel names the workspace a policy was made for. With PolicyUserLabel it makes
+	// a policy the personal policy of one user in that workspace: the special rules of that user,
+	// bound only at oneOf.users of that user in the workspace's config.
+	PolicyWorkspaceLabel = "primus-safe.amd.com/policy-workspace"
+	PolicyUserLabel      = "primus-safe.amd.com/policy-user"
+	// PolicyDisplayNameAnnotation is the name shown for a Policy; it may hold spaces.
+	PolicyDisplayNameAnnotation = "primus-safe.amd.com/display-name"
 
 	// NoLimit is a numeric rule that always passes.
 	NoLimit = -1
@@ -53,9 +63,13 @@ type PolicyRules struct {
 	LowUtilization *LowUtilizationPolicy `json:"lowUtilization,omitempty"`
 	// Sandbox idle timeout as a duration of at least 1m, e.g. 2h. "-1" means no idle timeout.
 	IdleTime string `json:"idleTime,omitempty"`
-	// Timeout ceiling in seconds, 60 to 2592000. -1 always passes. Accepted once
-	// workload.policy_max_runtime_enable is on.
-	MaxRuntime *int `json:"maxRuntime,omitempty"`
+	// Timeout ceiling in seconds keyed by workspace scope (Authoring, CICD, Infer, Ray, Sandbox,
+	// Train), each 60 to 2592000 or -1 which always passes. A scope without an entry is not set.
+	// +kubebuilder:validation:MaxProperties=6
+	MaxRuntime map[string]int `json:"maxRuntime,omitempty"`
+	// Ceiling of the nodes one workload takes, at least 1. The nodes are counted by packing the
+	// workload's pods onto nodes of the workspace's node flavor.
+	WorkloadMaxNodes *int `json:"workloadMaxNodes,omitempty"`
 	// Ceiling of one user, summed over the user's workloads in the workspace. Each field is a
 	// quantity, or "-1" which always passes.
 	MaxResources *ResourceCap `json:"maxResources,omitempty"`
@@ -64,12 +78,49 @@ type PolicyRules struct {
 	TeamMaxResources *ResourceCap `json:"teamMaxResources,omitempty"`
 }
 
+// ResourceCap is a GPU, CPU and memory ceiling. An empty field is unset.
+type ResourceCap struct {
+	CPU    string `json:"cpu,omitempty"`
+	Memory string `json:"memory,omitempty"`
+	GPU    string `json:"gpu,omitempty"`
+}
+
+// DeepCopyInto copies a ResourceCap.
+func (in *ResourceCap) DeepCopyInto(out *ResourceCap) {
+	*out = *in
+}
+
+// DeepCopy copies a ResourceCap.
+func (in *ResourceCap) DeepCopy() *ResourceCap {
+	if in == nil {
+		return nil
+	}
+	out := new(ResourceCap)
+	in.DeepCopyInto(out)
+	return out
+}
+
 type PolicySpec struct {
 	// The workload kinds the rules apply to, e.g. PyTorchJob, Sandbox. Empty means every kind.
 	// +kubebuilder:validation:MaxItems=17
 	// +listType=set
 	WorkloadKinds []string    `json:"workloadKinds,omitempty"`
 	Rules         PolicyRules `json:"rules"`
+}
+
+// IsTier reports whether the policy is a tier, see PolicyTierLabel.
+func (p *Policy) IsTier() bool {
+	return p != nil && GetLabel(p, PolicyTierLabel) == TrueStr
+}
+
+// IsPersonal reports whether the policy is the personal policy of a user, see PolicyUserLabel.
+func (p *Policy) IsPersonal() bool {
+	return p != nil && GetLabel(p, PolicyUserLabel) != "" && GetLabel(p, PolicyWorkspaceLabel) != ""
+}
+
+// PersonalOwner returns the workspace and user of a personal policy.
+func (p *Policy) PersonalOwner() (workspace, user string) {
+	return GetLabel(p, PolicyWorkspaceLabel), GetLabel(p, PolicyUserLabel)
 }
 
 // +genclient
@@ -171,18 +222,6 @@ func init() {
 // PolicyConfigName returns the object name of the config of a target.
 func PolicyConfigName(kind PolicyTargetKind, name string) string {
 	return strings.ToLower(string(kind)) + "-" + name
-}
-
-// MigratedPhase returns the phase recorded by PolicyMigratedAtAnnotation, or "".
-func (c *PolicyConfig) MigratedPhase() string {
-	if c == nil {
-		return ""
-	}
-	phase, _, ok := strings.Cut(GetAnnotation(c, PolicyMigratedAtAnnotation), ":")
-	if !ok {
-		return ""
-	}
-	return phase
 }
 
 // PolicyNames returns every policy name the bindings reference, in order and without repeats.

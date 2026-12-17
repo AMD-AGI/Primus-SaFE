@@ -13,6 +13,8 @@ const (
 const (
 	TopicWorkload        = "workload"
 	TopicWorkspaceAccess = "workspace-access"
+	// TopicClusterClientCert is the topic of a data-plane client certificate that is not refreshed.
+	TopicClusterClientCert = "cluster-client-cert"
 )
 
 type Message struct {

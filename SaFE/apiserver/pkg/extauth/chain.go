@@ -46,8 +46,11 @@ type Identity struct {
 	// empty, and Actor is only a subject in the issuer's namespace, which can be a user. auth.key_actors is
 	// matched against this field and never against Actor, which is for the audit log.
 	ActorClient string
-	// Scopes are the scopes of a delegated credential.
+	// Scopes are the scopes of a delegated credential or of a scoped API key.
 	Scopes []string
+	// ScopedKey is set when the credential is an API key limited to Scopes. A scoped key is subject to the
+	// capability exclusions in Forbidden and to its scopes, as a delegated credential is.
+	ScopedKey bool
 	// Jti identifies the credential, for the audit log.
 	Jti string
 	// Restricted asks SaFE to treat the user as frozen, in addition to the user record.

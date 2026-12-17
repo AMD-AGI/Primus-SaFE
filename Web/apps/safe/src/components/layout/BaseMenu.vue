@@ -229,6 +229,7 @@ import {
   Moon,
   Tickets,
   DocumentChecked,
+  Coin,
 } from '@element-plus/icons-vue'
 
 import { toggleDark } from '@/composables'
@@ -554,10 +555,22 @@ watchEffect(() => {
       canAccess: hasManagerAccess.value, // Admin only
     },
     {
+      index: '/storage',
+      name: 'Storage',
+      elIcon: Coin,
+      canAccess: hasManagerAccess.value, // Admin only
+    },
+    {
       index: '/workspace',
       name: 'Workspaces',
       dataTour: 'menu-workspace',
       icon: menuIcons.queue,
+      canAccess: hasManagerAccess.value, // Admin only
+    },
+    {
+      index: '/policy',
+      name: 'Policy',
+      icon: menuIcons.flavors,
       canAccess: hasManagerAccess.value, // Admin only
     },
     {
@@ -571,12 +584,6 @@ watchEffect(() => {
       name: 'Users',
       icon: menuIcons.usermanage,
       canAccess: hasManagerAccess.value, // Admin only
-    },
-    {
-      index: '/qos',
-      name: 'QoS',
-      icon: menuIcons.flavors,
-      canAccess: isManager.value,
     },
     {
       index: '/sso-access',
@@ -648,7 +655,10 @@ watchEffect(() => {
 // administrator; Users for every member. Which users the page lists is decided by the server.
 const memberMenuItems = computed<MenuItem[]>(() => [
   ...(wsStore.isCurrentWorkspaceAdmin()
-    ? [{ index: '/workspace', name: 'Workspaces', icon: menuIcons.queue }]
+    ? [
+        { index: '/workspace', name: 'Workspaces', icon: menuIcons.queue },
+        { index: '/policy', name: 'Policy', icon: menuIcons.flavors },
+      ]
     : []),
   { index: '/usermanage', name: 'Users', icon: menuIcons.usermanage },
 ])

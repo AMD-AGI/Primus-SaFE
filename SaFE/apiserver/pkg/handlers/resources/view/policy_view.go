@@ -11,17 +11,31 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
+// PolicyLabelKeys are the labels of a Policy the API reads and writes.
+var PolicyLabelKeys = []string{
+	v1.PolicyTierLabel, v1.PolicyTierOrderLabel, v1.PolicyTierClusterLabel, v1.PolicyWorkspaceLabel, v1.PolicyUserLabel,
+}
+
+// PolicyAnnotationKeys are the annotations of a Policy the API reads and writes.
+var PolicyAnnotationKeys = []string{v1.PolicyDisplayNameAnnotation}
+
 // PolicyResponse is one Policy.
 type PolicyResponse struct {
 	Name            string    `json:"name"`
 	ResourceVersion string    `json:"resourceVersion"`
+	Generation      int64     `json:"generation"`
 	CreationTime    time.Time `json:"creationTime"`
 	// Empty means every workload kind.
 	WorkloadKinds []string       `json:"workloadKinds,omitempty"`
 	Rules         v1.PolicyRules `json:"rules"`
+	// The labels and annotations of PolicyLabelKeys and PolicyAnnotationKeys the policy has.
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	// The number of places configs bind the policy at. Only set in lists.
+	References *int `json:"references,omitempty"`
 }
 
-// ListPolicyResponse is every Policy.
+// ListPolicyResponse is every Policy that matches the filter.
 type ListPolicyResponse struct {
 	Items []PolicyResponse `json:"items"`
 }
@@ -32,6 +46,14 @@ type PutPolicyRequest struct {
 	ResourceVersion string         `json:"resourceVersion,omitempty"`
 	WorkloadKinds   []string       `json:"workloadKinds,omitempty"`
 	Rules           v1.PolicyRules `json:"rules"`
+	// Labels of PolicyLabelKeys: the tier label "true" makes the policy a tier. Nil keeps the tier
+	// labels the policy has, {} removes them. The owner labels are written by the platform only.
+	Labels map[string]string `json:"labels"`
+	// Annotations of PolicyAnnotationKeys. Nil keeps the display name the policy has.
+	Annotations map[string]string `json:"annotations"`
+	// The number of places configs bind the policy at, as the caller saw it. Required to update a tier
+	// that is bound; a different count fails with a conflict.
+	ExpectReferences *int `json:"expectReferences,omitempty"`
 }
 
 // NewPolicyResponse copies a Policy into the API response.
@@ -39,10 +61,45 @@ func NewPolicyResponse(p *v1.Policy) PolicyResponse {
 	return PolicyResponse{
 		Name:            p.Name,
 		ResourceVersion: p.ResourceVersion,
+		Generation:      p.Generation,
 		CreationTime:    p.CreationTimestamp.Time,
 		WorkloadKinds:   p.Spec.WorkloadKinds,
 		Rules:           p.Spec.Rules,
+		Labels:          pick(p.GetLabels(), PolicyLabelKeys),
+		Annotations:     pick(p.GetAnnotations(), PolicyAnnotationKeys),
 	}
+}
+
+func pick(m map[string]string, keys []string) map[string]string {
+	var out map[string]string
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// PolicyReference is one place a config binds a policy at.
+type PolicyReference struct {
+	Config     string              `json:"config"`
+	TargetKind v1.PolicyTargetKind `json:"targetKind"`
+	TargetName string              `json:"targetName"`
+	Set        string              `json:"set"`
+	// default, team or user.
+	Level string `json:"level"`
+	// The team id or user id; empty for default.
+	Key string `json:"key,omitempty"`
+}
+
+// PolicyReferencesResponse is every place configs bind a policy at.
+type PolicyReferencesResponse struct {
+	Policy     string            `json:"policy"`
+	Count      int               `json:"count"`
+	References []PolicyReference `json:"references"`
 }
 
 // PolicyConfigResponse is one PolicyConfig.
@@ -53,8 +110,6 @@ type PolicyConfigResponse struct {
 	Target          v1.PolicyTarget    `json:"target"`
 	AllOf           *v1.PolicyBindings `json:"allOf,omitempty"`
 	OneOf           *v1.PolicyBindings `json:"oneOf,omitempty"`
-	// The migration mark of a workspace config, e.g. a:2026-12-15T08:00:00Z.
-	MigratedAt string `json:"migratedAt,omitempty"`
 }
 
 // ListPolicyConfigResponse is every PolicyConfig that matches the filter.
@@ -80,7 +135,6 @@ func NewPolicyConfigResponse(c *v1.PolicyConfig) PolicyConfigResponse {
 		Target:          c.Spec.Target,
 		AllOf:           c.Spec.AllOf,
 		OneOf:           c.Spec.OneOf,
-		MigratedAt:      v1.GetAnnotation(c, v1.PolicyMigratedAtAnnotation),
 	}
 }
 
@@ -108,9 +162,21 @@ type EffectivePolicyResponse struct {
 	LowUtilization EffectiveLowUtil    `json:"lowUtilization"`
 	IdleTime       EffectiveIdleTime   `json:"idleTime"`
 	MaxRuntime     EffectiveMaxRuntime `json:"maxRuntime"`
+	// Absent when no policy sets it.
+	WorkloadMaxNodes *EffectiveWorkloadMaxNodes `json:"workloadMaxNodes,omitempty"`
+	// The resource ceiling of the user's concurrent workloads and the totals of the user's teams.
+	MaxResources EffectiveResources   `json:"maxResources"`
+	TeamTotals   []EffectiveTeamTotal `json:"teamTotals,omitempty"`
 }
 
-// EffectiveConfig names the config that applies. Name is empty for the legacy fields and none.
+// EffectiveWorkloadMaxNodes is the ceiling of the nodes one workload takes and the policy it
+// comes from.
+type EffectiveWorkloadMaxNodes struct {
+	Nodes  int    `json:"nodes"`
+	Policy string `json:"policy"`
+}
+
+// EffectiveConfig names the config that applies. Name is empty for none.
 type EffectiveConfig struct {
 	Name   string `json:"name"`
 	Source string `json:"source"`
@@ -142,21 +208,14 @@ type LowUtilPolicyValue struct {
 // LowUtilExempt tells that the user's workloads are not checked whatever the rules say.
 type LowUtilExempt struct {
 	User bool `json:"user"`
-	// important or manager.
+	// Why: manager.
 	Reason string `json:"reason"`
 }
 
-const (
-	MaxRuntimeFromPolicy = "policy"
-	MaxRuntimeFromQos    = "qos"
-)
-
-// EffectiveMaxRuntime is the timeout ceiling and where it comes from: a Policy, or the qos of
-// the workspace before its timeout ceilings move into its config. Seconds is 0 when there is no
-// ceiling; the Policy is then the one that lifts it, if any.
+// EffectiveMaxRuntime is the timeout ceiling and the Policy it comes from. Seconds is 0 when there
+// is no ceiling; the Policy is then the one that lifts it, if any.
 type EffectiveMaxRuntime struct {
 	Seconds int    `json:"seconds"`
-	Source  string `json:"source"`
 	Policy  string `json:"policy"`
 }
 

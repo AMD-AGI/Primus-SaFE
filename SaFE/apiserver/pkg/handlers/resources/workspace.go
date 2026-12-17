@@ -7,6 +7,7 @@ package resources
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -102,6 +103,9 @@ func (h *Handler) createWorkspace(c *gin.Context) (interface{}, error) {
 	body, err := apiutils.ParseRequestBody(c.Request, req)
 	if err != nil {
 		klog.ErrorS(err, "failed to parse request", string(body))
+		return nil, err
+	}
+	if err = refuseLegacyPolicyFields(req.IdleTime, req.LowUtilization); err != nil {
 		return nil, err
 	}
 	if err = refuseDelegatedTeamsChange(c, len(req.Teams) > 0 || req.AccessPolicy != ""); err != nil {
@@ -260,14 +264,12 @@ func (h *Handler) patchWorkspace(c *gin.Context) (interface{}, error) {
 		klog.ErrorS(err, "failed to parse request", "body", string(body))
 		return nil, err
 	}
+	if err = refuseLegacyPolicyFields(req.IdleTime, req.LowUtilization); err != nil {
+		return nil, err
+	}
 	if err = refuseDelegatedTeamsChange(c, req.Teams != nil || req.AccessPolicy != nil); err != nil {
 		return nil, err
 	}
-	policyChanges, err := h.planWorkspacePolicy(ctx, workspace, requestUser, req)
-	if err != nil {
-		return nil, err
-	}
-
 	if err = backoff.ConflictRetry(func() error {
 		var innerError error
 		if innerError = h.applyWorkspacePatch(ctx, workspace, requestUser, req); innerError != nil {
@@ -286,12 +288,6 @@ func (h *Handler) patchWorkspace(c *gin.Context) (interface{}, error) {
 	}, defaultRetryCount, defaultRetryDelay); err != nil {
 		klog.ErrorS(err, "failed to update workspace", "name", workspace.Name)
 		return nil, err
-	}
-	if len(policyChanges) > 0 {
-		if err = h.applyScopeChanges(ctx, workspace.Name, policyChanges); err != nil {
-			klog.ErrorS(err, "failed to write the workspace policy changes", "name", workspace.Name)
-			return nil, err
-		}
 	}
 	klog.Infof("update workspace, name: %s, request: %s",
 		workspace.Name, string(jsonutils.MarshalSilently(*req)))
@@ -337,12 +333,6 @@ func (h *Handler) applyWorkspacePatch(ctx context.Context,
 		if err := h.updateWorkspaceImageSecrets(ctx, workspace, requestUser, *req.ImageSecretIds); err != nil {
 			return err
 		}
-	}
-	if req.IdleTime != nil {
-		workspace.Spec.IdleTime = *req.IdleTime
-	}
-	if req.LowUtilization != nil {
-		workspace.Spec.LowUtilization = *req.LowUtilization
 	}
 	return h.applyWorkspaceTeamsPatch(ctx, workspace, requestUser, req)
 }
@@ -634,16 +624,14 @@ func (h *Handler) generateWorkspace(ctx context.Context,
 			},
 		},
 		Spec: v1.WorkspaceSpec{
-			Cluster:        req.ClusterId,
-			NodeFlavor:     req.FlavorId,
-			Replica:        req.Replica,
-			QueuePolicy:    v1.WorkspaceQueuePolicy(strings.ToLower(req.QueuePolicy)),
-			Volumes:        req.Volumes,
-			Scopes:         req.Scopes,
-			EnablePreempt:  req.EnablePreempt,
-			IsDefault:      req.IsDefault,
-			IdleTime:       req.IdleTime,
-			LowUtilization: req.LowUtilization,
+			Cluster:       req.ClusterId,
+			NodeFlavor:    req.FlavorId,
+			Replica:       req.Replica,
+			QueuePolicy:   v1.WorkspaceQueuePolicy(strings.ToLower(req.QueuePolicy)),
+			Volumes:       req.Volumes,
+			Scopes:        req.Scopes,
+			EnablePreempt: req.EnablePreempt,
+			IsDefault:     req.IsDefault,
 		},
 	}
 	if len(workspace.Spec.Scopes) == 0 {
@@ -740,8 +728,6 @@ func (h *Handler) cvtToWorkspaceResponseItem(ctx context.Context, w *v1.Workspac
 		Volumes:           w.Spec.Volumes,
 		EnablePreempt:     w.Spec.EnablePreempt,
 		IsDefault:         w.Spec.IsDefault,
-		IdleTime:          w.Spec.IdleTime,
-		LowUtilization:    w.Spec.LowUtilization,
 		GpuProduct:        v1.GetAnnotation(w, v1.GpuProductAnnotation),
 		External:          v1.IsExternalWorkspace(w),
 		Teams:             w.Spec.Teams,
@@ -801,6 +787,10 @@ func (h *Handler) cvtToGetWorkspaceResponse(ctx context.Context, workspace *v1.W
 	if err != nil {
 		return nil, err
 	}
+	if held, ok := h.externalPoolHeld(ctx, workspace); ok {
+		availQuota = availAfterPoolHeld(workspace.Status.TotalResources, held, availQuota)
+		result.PoolUsedQuota = cvtToResourceList(held)
+	}
 	result.AvailQuota = cvtToResourceList(availQuota)
 	for _, s := range workspace.Spec.ImageSecrets {
 		result.ImageSecretIds = append(result.ImageSecretIds, s.Name)
@@ -810,6 +800,8 @@ func (h *Handler) cvtToGetWorkspaceResponse(ctx context.Context, workspace *v1.W
 
 // getWorkspaceUsedQuota calculates the quota that has been used by the workspace.
 // Aggregates resource usage from running workloads in the workspace. The number of associated nodes are also returned.
+// In an external workspace a dispatched workload that is not running yet counts its whole request, and a running
+// one counts every Pod, on available nodes or not.
 func (h *Handler) getWorkspaceUsedQuota(ctx context.Context, workspace *v1.Workspace) (corev1.ResourceList, int, error) {
 	filterNode := func(nodeName string) bool {
 		n, err := h.getAdminNode(ctx, nodeName)
@@ -829,10 +821,16 @@ func (h *Handler) getWorkspaceUsedQuota(ctx context.Context, workspace *v1.Works
 	}
 	var usedQuota corev1.ResourceList
 	nodeSet := sets.NewSet()
+	external := v1.IsExternalWorkspace(workspace)
 	for _, w := range workloads {
-		_, availableResource, availableNodes, err := commonworkload.GetWorkloadResourceUsage(w, filterNode)
+		totalResource, availableResource, availableNodes, err := commonworkload.GetWorkloadResourceUsage(w, filterNode)
 		if err != nil {
 			return nil, 0, err
+		}
+		if external {
+			if availableResource, err = externalWorkloadCharge(w, totalResource); err != nil {
+				return nil, 0, err
+			}
 		}
 		if availableResource != nil {
 			usedQuota = quantity.AddResource(usedQuota, availableResource)
@@ -842,6 +840,16 @@ func (h *Handler) getWorkspaceUsedQuota(ctx context.Context, workspace *v1.Works
 		}
 	}
 	return usedQuota, len(nodeSet), nil
+}
+
+// externalWorkloadCharge returns what a dispatched workload charges the budget of an external workspace: its
+// whole request until it runs, and active from then on. Active is the resources of its Pods that have not
+// terminated, on any node or on none yet.
+func externalWorkloadCharge(w *v1.Workload, active corev1.ResourceList) (corev1.ResourceList, error) {
+	if !w.IsRunning() {
+		return commonworkload.GetTotalResourceList(w)
+	}
+	return active, nil
 }
 
 // setExternalNodeCounts reports the nodes an external workspace really holds. Its status
@@ -881,7 +889,22 @@ func (h *Handler) getWorkspaceAvailQuota(ctx context.Context, workspace *v1.Work
 		return nil, err
 	}
 	usedPerNode := make(map[string]corev1.ResourceList)
+	external := v1.IsExternalWorkspace(workspace)
+	// What the dispatched workloads of an external workspace charge its budget.
+	var charged corev1.ResourceList
 	for _, w := range workloads {
+		if external {
+			active, _, _, err := commonworkload.GetWorkloadResourceUsage(w, nil)
+			if err != nil {
+				return nil, err
+			}
+			charge, err := externalWorkloadCharge(w, active)
+			if err != nil {
+				return nil, err
+			}
+			charged = quantity.AddResource(charged, charge)
+			continue
+		}
 		resourcePerNode, err := commonworkload.GetResourcesPerNode(w, "")
 		if err != nil {
 			return nil, err
@@ -890,15 +913,11 @@ func (h *Handler) getWorkspaceAvailQuota(ctx context.Context, workspace *v1.Work
 			usedPerNode[nodeName] = quantity.AddResource(usedPerNode[nodeName], resList)
 		}
 	}
-	if v1.IsExternalWorkspace(workspace) {
+	if external {
 		// The budget is the capacity, and the nodes are sized to the Pods on them, so what
-		// is left is the budget minus what runs. Summing the nodes' own leftovers would
-		// report zero for a budget nothing has used yet.
-		var used corev1.ResourceList
-		for _, res := range usedPerNode {
-			used = quantity.AddResource(used, res)
-		}
-		return quantity.NonNegative(quantity.SubResource(workspace.Status.TotalResources, used)), nil
+		// is left is the budget minus what runs and what is dispatched to run. Summing the
+		// nodes' own leftovers would report zero for a budget nothing has used yet.
+		return quantity.NonNegative(quantity.SubResource(workspace.Status.TotalResources, charged)), nil
 	}
 	// The claim, not the label -- see FilterUnclaimedNode. syncWorkspace counts this
 	// workspace's nodes the same way, and a quota computed over a different set than the
@@ -921,4 +940,14 @@ func (h *Handler) getWorkspaceAvailQuota(ctx context.Context, workspace *v1.Work
 		availQuota = quantity.AddResource(availQuota, quantity.NonNegative(nodeAvail))
 	}
 	return availQuota, nil
+}
+
+// refuseLegacyPolicyFields refuses the idleTime and lowUtilization keys a client built before the
+// policies may still send, so the change it makes is not reported as saved.
+func refuseLegacyPolicyFields(idleTime, lowUtilization json.RawMessage) error {
+	if view.Sent(idleTime) || view.Sent(lowUtilization) {
+		return commonerrors.NewBadRequest("idleTime and lowUtilization are no longer accepted, " +
+			"set them in the Policy tab of the workspace")
+	}
+	return nil
 }

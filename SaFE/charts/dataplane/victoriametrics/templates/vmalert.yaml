@@ -1,0 +1,45 @@
+{{- if and .Values.victoriametrics.enabled .Values.vmalert.enabled }}
+{{- $vm := .Values.victoriametrics.name }}
+{{- $ns := .Release.Namespace }}
+{{- with .Values.vmalert }}
+# vmalert runs the metric rules the management plane's alert controller renders into VMRules here, and
+# sends their alerts to dataplane-api's alert intake, which records them and writes the Alert objects.
+# One replica: a second would write every recording rule's series twice. After a restart it restores
+# the state of its alerts from the ALERTS_FOR_STATE series it writes.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAlert
+metadata:
+  name: {{ .name }}
+  namespace: {{ $ns }}
+spec:
+  replicaCount: 1
+  evaluationInterval: {{ .evaluationInterval | quote }}
+  # The VMRules of this namespace that the alert controller wrote, unless set otherwise.
+  ruleSelector:
+    {{- toYaml .ruleSelector | nindent 4 }}
+  datasource:
+    url: "http://vmselect-{{ $vm }}.{{ $ns }}.svc:8481/select/0/prometheus"
+  remoteRead:
+    url: "http://vmselect-{{ $vm }}.{{ $ns }}.svc:8481/select/0/prometheus"
+  remoteWrite:
+    url: "http://vminsert-{{ $vm }}.{{ $ns }}.svc:8480/insert/0/prometheus"
+  # vmalert posts to <url>/api/v2/alerts, which the intake serves; it sends a firing alert at every
+  # evaluation, so the intake keeps it firing, and a resolved one once.
+  notifiers:
+    - url: {{ .notifierUrl | default (printf "http://dataplane-alert-intake.%s.svc:8082" $ns) | quote }}
+  {{- with .externalLabels }}
+  externalLabels:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .extraArgs }}
+  extraArgs:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  resources:
+    {{- toYaml .resources | nindent 4 }}
+  {{- with ($.Values.global | default dict).affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}

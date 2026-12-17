@@ -25,6 +25,8 @@ data:
     server:
       # The port of apiserver 
       port: {{ default 8088 (default .Values.apiserver).port }}
+      # Proxies (IP addresses or CIDRs) whose X-Forwarded-For and X-Real-IP name the client address
+      trusted_proxies: {{ toJson (default (list) (default .Values.apiserver).trusted_proxies) }}
     health_check:
       # Whether to enable health check
       enable: {{ default true (default .Values.k8s).enable_health_check }}
@@ -43,8 +45,6 @@ data:
     workload:
       # The maximum percentage of ephemeral storage that can be used by a workload.
       max_ephemeral_store_percent: {{ default 0.6 (default .Values.workload).max_ephemeral_store_percent }}
-      # Whether the timeout ceiling of workloads comes from the maxRuntime rule of Policies.
-      policy_max_runtime_enable: {{ default false (default .Values.workload).policy_max_runtime_enable }}
       # Seconds between samples of each workspace's resource usage, as resource-manager takes them.
       usage_sample_interval_second: {{ default 300 (default .Values.workload).usage_sample_interval_second }}
       # Days resource-manager keeps the workspace usage samples, 0 forever; older ranges are read from the hourly rollup.
@@ -297,6 +297,12 @@ data:
         public_url: {{ $scimPublic | quote }}
         token_secret: {{ default "primus-safe-scim-token" (default dict .Values.auth.scim).token_secret | quote }}
     {{- end }}
+    {{- $debugAgent := default dict (default dict .Values.dataplane).debug_agent }}
+    dataplane:
+      debug_agent:
+        users: {{ toJson (default (list) $debugAgent.users) }}
+        rate: {{ if hasKey $debugAgent "rate" }}{{ $debugAgent.rate }}{{ else }}5{{ end }}
+        burst: {{ if hasKey $debugAgent "burst" }}{{ $debugAgent.burst }}{{ else }}5{{ end }}
     rbac:
       # Prefix of the user and group subjects that project workspace membership into Kubernetes RBAC.
       subject_prefix: {{ default "primus:" (default dict .Values.rbac).subject_prefix | quote }}

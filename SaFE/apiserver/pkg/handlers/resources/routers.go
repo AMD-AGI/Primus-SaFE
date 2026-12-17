@@ -100,6 +100,13 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			workspaces.GET("", h.ListWorkspace)
 			workspaces.PUT(fmt.Sprintf("/:%s/teams", common.Name), middleware.Audit("workspace", "teams"), h.UpdateWorkspaceTeams)
 			workspaces.GET(fmt.Sprintf("/:%s/members", common.Name), h.ListWorkspaceMembers)
+			workspaces.GET(fmt.Sprintf("/:%s/member-policies", common.Name), h.ListMemberPolicies)
+			workspaces.POST(fmt.Sprintf("/:%s/member-policies/batch", common.Name),
+				middleware.Audit("workspace", "member-policy"), h.BatchMemberPolicies)
+			workspaces.PUT(fmt.Sprintf("/:%s/members/:%s/policy", common.Name, memberParam),
+				middleware.Audit("workspace", "member-policy"), h.PutMemberPolicy)
+			workspaces.PUT(fmt.Sprintf("/:%s/tiers", common.Name),
+				middleware.Audit("workspace", "tiers"), h.PutWorkspaceTiers)
 			workspaces.PUT(fmt.Sprintf("/:%s/members/:%s/important", common.Name, memberParam),
 				middleware.Audit("workspace", "important-user"), h.SetWorkspaceImportantUser)
 			workspaces.DELETE(fmt.Sprintf("/:%s/members/:%s/important", common.Name, memberParam),
@@ -148,6 +155,19 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			clusters.DELETE(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), middleware.Audit("addon"), h.DeleteAddon)
 			clusters.PATCH(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), middleware.Audit("addon"), h.PatchAddon)
 			clusters.GET(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), h.GetAddon)
+			clusters.GET(fmt.Sprintf("/:%s/dataplane/v1/*%s", common.Name, dataplanePathParam), middleware.AuditRead("dataplane"), h.ProxyDataplane)
+			clusters.POST(fmt.Sprintf("/:%s/dataplane/v1/*%s", common.Name, dataplanePathParam), middleware.AuditRead("dataplane"), h.ProxyDataplane)
+			clusters.GET(fmt.Sprintf("/:%s/storagenodes", common.Name), h.ListStorageNode)
+		}
+
+		// ==================== Storage Clusters ====================
+		storageClusters := authGroup.Group("/storageclusters")
+		{
+			storageClusters.POST("", middleware.Audit("storagecluster"), h.CreateStorageCluster)
+			storageClusters.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("storagecluster"), h.DeleteStorageCluster)
+			storageClusters.PATCH(fmt.Sprintf("/:%s", common.Name), middleware.Audit("storagecluster"), h.PatchStorageCluster)
+			storageClusters.GET("", h.ListStorageCluster)
+			storageClusters.GET(fmt.Sprintf("/:%s", common.Name), h.GetStorageCluster)
 		}
 
 		// ==================== Node Flavors ====================
@@ -171,21 +191,12 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			opsJobs.GET(fmt.Sprintf("/:%s", common.Name), h.GetOpsJob)
 		}
 
-		// ==================== QoS ====================
-		qosGroup := authGroup.Group("/qos")
-		{
-			qosGroup.GET("", h.ListQos)
-			qosGroup.GET(fmt.Sprintf("/:%s", common.Name), h.GetQos)
-			qosGroup.POST(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.CreateQos)
-			qosGroup.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.UpdateQos)
-			qosGroup.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("qos"), h.DeleteQos)
-		}
-
 		// ==================== Policies ====================
 		policies := authGroup.Group("/policies")
 		{
 			policies.GET("", h.ListPolicy)
 			policies.GET(fmt.Sprintf("/:%s", common.Name), h.GetPolicy)
+			policies.GET(fmt.Sprintf("/:%s/references", common.Name), h.GetPolicyReferences)
 			policies.PUT(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policy"), h.PutPolicy)
 			policies.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("policy"), h.DeletePolicy)
 		}
@@ -199,6 +210,11 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 				middleware.Audit("policyconfig", "bind"), h.BindPolicy)
 			policyConfigs.DELETE(fmt.Sprintf("/:%s/bindings", common.Name),
 				middleware.Audit("policyconfig", "unbind"), h.UnbindPolicy)
+		}
+		policyAudits := authGroup.Group("/policy-audits")
+		{
+			policyAudits.GET("", h.ListPolicyAudit)
+			policyAudits.GET(fmt.Sprintf("/:%s", common.Name), h.GetPolicyAudit)
 		}
 
 		// ==================== Users ====================

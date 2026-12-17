@@ -15,7 +15,7 @@ import (
 // LowUtilRecord is the low utilization policy a workload was judged under when the controller
 // last checked it, stored in v1.WorkloadLowUtilPolicyAnnotation.
 type LowUtilRecord struct {
-	// The config that applied, "" when it was made up from legacy workspace fields.
+	// The config that applied.
 	Config string `json:"config,omitempty"`
 	Source Source `json:"source"`
 	Policy string `json:"policy"`
@@ -43,7 +43,7 @@ func NewLowUtilRecord(set *LowUtilSet, b Bound) *LowUtilRecord {
 		Set:          b.Set,
 		Level:        b.LevelName(),
 		Mode:         p.Mode,
-		Rules:        slices.Clone(p.EffectiveRules()),
+		Rules:        slices.Clone(p.Rules),
 		GracePeriod:  p.GracePeriod,
 		NotifyBefore: p.NotifyBefore,
 		Cooldown:     p.Cooldown,

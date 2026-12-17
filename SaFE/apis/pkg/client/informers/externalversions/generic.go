@@ -47,10 +47,18 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().AddonSuites().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("addontemplates"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().AddonTemplates().Informer()}, nil
+	case v1.SchemeGroupVersion.WithResource("alerts"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Alerts().Informer()}, nil
+	case v1.SchemeGroupVersion.WithResource("alertrules"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().AlertRules().Informer()}, nil
+	case v1.SchemeGroupVersion.WithResource("alertsilences"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().AlertSilences().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("clusters"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Clusters().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("faults"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Faults().Informer()}, nil
+	case v1.SchemeGroupVersion.WithResource("gpuutilizations"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().GPUUtilizations().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("models"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Models().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("nodes"):
@@ -59,18 +67,22 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().NodeFlavors().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("nodetemplates"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().NodeTemplates().Informer()}, nil
+	case v1.SchemeGroupVersion.WithResource("notificationchannels"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().NotificationChannels().Informer()}, nil
+	case v1.SchemeGroupVersion.WithResource("notificationtemplates"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().NotificationTemplates().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("opsjobs"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().OpsJobs().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("policies"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Policies().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("policyconfigs"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().PolicyConfigs().Informer()}, nil
-	case v1.SchemeGroupVersion.WithResource("qos"):
-		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Qoses().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("resourcetemplates"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().ResourceTemplates().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("roles"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Roles().Informer()}, nil
+	case v1.SchemeGroupVersion.WithResource("storageclusters"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().StorageClusters().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("users"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Users().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("workloads"):

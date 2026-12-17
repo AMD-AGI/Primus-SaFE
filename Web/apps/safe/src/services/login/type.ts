@@ -1,5 +1,3 @@
-import type { UserQos } from '../qos/type'
-
 export interface RegisterReq {
   name: string
   type: string
@@ -33,7 +31,6 @@ export interface EditUserResp {
   removeWorkspaces?: string[]
   managedWorkspaces?: string[]
   restrictedType?: number
-  qos?: UserQos
 }
 
 export interface LoginResp extends BaseUserResp {
@@ -56,7 +53,6 @@ export interface UserSelfData extends BaseUserResp {
   restrictedType: number
   // Only set when the list is filtered by workspace: direct and team:<id>
   sources?: string[]
-  qos?: UserQos
 }
 
 // GET /users/self/workspaces: the workspaces the user can access and the ones the user manages

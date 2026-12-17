@@ -61,9 +61,13 @@ apiserver:
   image: "apiserver:latest"
   replicas: 2
   cpu: 2000m
-  memory: 4Gi
+  memory: 8Gi
   # NodePort of the apiserver service
   node_port: 32495
+  # Every proxy between a client and the apiserver (IP addresses or CIDRs): the ingress gateway and, for the
+  # console's host, the console's web Pods. The client address of a request is its peer, or the address these
+  # proxies forwarded. A listed address names the client address of the requests it sends. Empty trusts none.
+  trusted_proxies: []
 tracing:
   # Distributed tracing, configured through .env
   enable: true
@@ -272,6 +276,17 @@ auth:
     public_url: ""
     # Secret holding the bearer token, in the primus-safe namespace. Created by the apiserver when absent.
     token_secret: primus-safe-scim-token
+# Reads of the clusters' data planes through /api/v1/clusters/<cluster>/dataplane/v1/.
+dataplane:
+  debug_agent:
+    # Ids of the users that read every cluster's data plane as the Debug Agent, read-only, besides system
+    # administrators: the id the deployment actually gave the Debug Agent's user (built-in users have md5(name),
+    # an external identity provider its id claim). Empty leaves the reads to system administrators.
+    users: []
+    # Requests a second each of those users may send to one cluster (0 refuses them all), and how many at once
+    # above that. Each apiserver replica keeps its own count, so the cluster sees up to replicas times these.
+    rate: 5
+    burst: 5
 # Projection of workspace membership into Kubernetes RBAC on the global cluster, by resource-manager.
 rbac:
   # Prefix for user ids and group names in projected ClusterRoleBinding subjects. A SubjectAccessReview consumer
@@ -344,7 +359,7 @@ grafana:
   dataClusters: []
 addon:
   # Components installed with the system by default
-  default: cert-manager.v1.17.2,training-operator.1.9.2,network-operator.25.4.0,kube-scheduler-plugins-0.31.8,amd-gpu-operator-charts-v1.4.0,csi-wekafsplugin.2.7.7
+  default: cert-manager.v1.17.2,training-operator.1.9.3,network-operator.25.4.0,kube-scheduler-plugins-0.31.8,amd-gpu-operator-charts-v1.4.0-safe.1,csi-wekafsplugin.2.7.7
 proxy:
   # Reverse proxies from the apiserver to backend services. Each is reached through the apiserver with authentication.
   # Example:
@@ -604,9 +619,6 @@ workload:
   robust_node_sync_enable: true
   # Stop running workloads under their workspace's low GPU utilization policy
   low_utilization_enable: false
-  # Take the timeout ceiling of workloads from the maxRuntime rule of Policies instead of the Qos;
-  # the upgrade then moves each workspace's Qos maxRuntime into its PolicyConfig
-  policy_max_runtime_enable: false
   # Seconds between samples of each workspace's resource usage
   usage_sample_interval_second: 300
   # Days the usage samples are kept
@@ -619,9 +631,9 @@ sandbox:
   secret: "envd-router-identity"
   # EnvD injector image, repo path only. The template adds the harbor proxy prefix, so the digest must exist on
   # Docker Hub. Must include GET /api/jobs for idle sandbox reclaim, and the egress sidecar
-  # (envd --egress-sidecar) that the egress-control annotation runs from this image, and the per-sandbox
-  # resource metrics endpoint.
-  envd_injector_image: "primussafe/agent-sandbox-envd-injector@sha256:a613d58cb8f1013615bed95cc69da2b0a93ad2d7c892a610bebd606caf37a595"
+  # (envd --egress-sidecar) that the egress-control annotation runs from this image, the per-sandbox
+  # resource metrics endpoint, and the activity endpoint (GET /api/activity) the idle observer reads.
+  envd_injector_image: "primussafe/agent-sandbox-envd-injector@sha256:7c620f1992f47638d2676918e2c6472702943fd49057f5007ba60339896f2ee2"
   # Secret of extra CA certificates (PEM) that sandboxes trust. Create it in the primus-safe namespace with the
   # annotations primus-safe.workspace.selector: "primus-safe.workspace.scope.sandbox=true" and
   # primus-safe.secret.broadcast: "true". resource-manager mirrors it into every workspace that accepts Sandbox

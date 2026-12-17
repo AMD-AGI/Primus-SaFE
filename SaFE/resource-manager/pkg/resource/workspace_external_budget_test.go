@@ -8,9 +8,11 @@ package resource
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/viper"
 	"gotest.tools/assert"
@@ -23,6 +25,7 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/klog/v2"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -187,6 +190,72 @@ func TestSyncExternalWorkspaceWithoutQuotaIsZero(t *testing.T) {
 	assert.Assert(t, strings.Contains(event, ExternalBudgetMissingReason), event)
 	assert.Assert(t, strings.Contains(event, v1.ExternalBudgetQuotaName), event)
 	assert.Assert(t, strings.Contains(event, workspace.Name), event)
+}
+
+// missingQuotaWarnings captures the klog output through a logger and returns a function that
+// counts the reports so far about a missing budget quota. The repeat level (V(4)) is off by
+// default, so only first-time reports are counted.
+func missingQuotaWarnings(t *testing.T) func() int {
+	t.Helper()
+	var mu sync.Mutex
+	count := 0
+	klog.SetLogger(funcr.New(func(prefix, args string) {
+		if strings.Contains(args, "no ResourceQuota") {
+			mu.Lock()
+			count++
+			mu.Unlock()
+		}
+	}, funcr.Options{}))
+	t.Cleanup(klog.ClearLogger)
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return count
+	}
+}
+
+// A missing quota is warned about once per absence while the event is emitted on every pass.
+// When the quota comes back and goes away again, the next absence is warned about again.
+func TestSyncExternalWorkspaceLogsMissingQuotaOncePerAbsence(t *testing.T) {
+	const cluster = "ext-budget-log-once"
+	workspace := externalWorkspace(cluster, "flavor", 0)
+	dataPlane := k8sfake.NewClientset()
+	r, cli, recorder := newExternalReconciler(t, cluster, dataPlane, workspace)
+	t.Cleanup(func() { externalBudgetMissingLogged.Delete(workspace.Name) })
+	warnings := missingQuotaWarnings(t)
+	sync := func() {
+		t.Helper()
+		assert.NilError(t, r.syncWorkspace(context.Background(), storedWorkspace(t, cli, workspace.Name)))
+	}
+
+	sync()
+	sync()
+	assert.Equal(t, warnings(), 1)
+	assert.Equal(t, len(recorder.Events), 2)
+
+	quota := budgetQuota(workspace.Name, corev1.ResourceList{gpuQuota: resource.MustParse("8")}, nil)
+	_, err := dataPlane.CoreV1().ResourceQuotas(workspace.Name).Create(context.Background(), quota, metav1.CreateOptions{})
+	assert.NilError(t, err)
+	sync()
+	_, logged := externalBudgetMissingLogged.Load(workspace.Name)
+	assert.Equal(t, logged, false)
+	assert.Equal(t, len(recorder.Events), 2)
+
+	assert.NilError(t, dataPlane.CoreV1().ResourceQuotas(workspace.Name).Delete(
+		context.Background(), v1.ExternalBudgetQuotaName, metav1.DeleteOptions{}))
+	sync()
+	assert.Equal(t, warnings(), 2)
+	assert.Equal(t, len(recorder.Events), 3)
+}
+
+// Forgetting a workspace resets its missing-quota state, so a workspace that is added again
+// is warned about again.
+func TestForgetExternalBudgetResetsMissingQuotaState(t *testing.T) {
+	const name = "ext-budget-forget"
+	externalBudgetMissingLogged.Store(name, struct{}{})
+	forgetExternalBudget(name)
+	_, logged := externalBudgetMissingLogged.Load(name)
+	assert.Equal(t, logged, false)
 }
 
 // A quota that could not be read is not an absent one: the error comes back and the last

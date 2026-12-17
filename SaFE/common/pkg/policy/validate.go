@@ -25,31 +25,13 @@ const (
 	MinMaxRuntime  = 60
 	MaxMaxRuntime  = 30 * 24 * 3600
 	MinIdleTime    = time.Minute
+	// MaxWorkloadMaxNodes also bounds the packing work of one admission check.
+	MaxWorkloadMaxNodes = 10000
 )
-
-// ValidateOptions selects what may be used.
-type ValidateOptions struct {
-	// Allows the rules, teams and users that phase b releases.
-	PhaseB bool
-	// Allows the maxRuntime rule.
-	MaxRuntime bool
-}
-
-// allows reports whether a rule may be set.
-func (o ValidateOptions) allows(rule *Rule) bool {
-	switch {
-	case rule.Name == RuleMaxRuntime:
-		return o.MaxRuntime || o.PhaseB
-	case rule.Phase == v1.PolicyMigratedPhaseB:
-		return o.PhaseB
-	default:
-		return true
-	}
-}
 
 // ValidatePolicy checks a policy on its own and returns one error per problem, each prefixed by
 // its field path.
-func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
+func ValidatePolicy(p *v1.Policy) []error {
 	var errs []error
 	spec := &p.Spec
 	seen := map[string]bool{}
@@ -63,16 +45,13 @@ func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
 		}
 		seen[kind] = true
 	}
+	errs = append(errs, validateKind(p)...)
 	set := SetRules(&spec.Rules)
 	if len(set) == 0 {
 		errs = append(errs, fmt.Errorf("spec.rules: set at least one rule"))
 	}
 	for _, rule := range set {
 		path := "spec.rules." + rule.Name
-		if !opts.allows(rule) {
-			errs = append(errs, fmt.Errorf("%s: not supported yet", path))
-			continue
-		}
 		if rule.AllKinds && len(spec.WorkloadKinds) > 0 {
 			errs = append(errs, fmt.Errorf("%s: applies to every workload kind, remove workloadKinds", path))
 		}
@@ -88,7 +67,7 @@ func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
 				errs = append(errs, fmt.Errorf("spec.rules.lowUtilization: disabled must be the only field"))
 			}
 		} else {
-			errs = append(errs, ValidateLowUtilization("spec.rules.lowUtilization", r.LowUtilization, false)...)
+			errs = append(errs, ValidateLowUtilization("spec.rules.lowUtilization", r.LowUtilization)...)
 		}
 	}
 	if r.IdleTime != "" && r.IdleTime != v1.NoLimitStr {
@@ -98,24 +77,37 @@ func ValidatePolicy(p *v1.Policy, opts ValidateOptions) []error {
 			errs = append(errs, fmt.Errorf("spec.rules.idleTime: must be at least %s, or -1, got %s", MinIdleTime, r.IdleTime))
 		}
 	}
-	if r.MaxRuntime != nil && *r.MaxRuntime != v1.NoLimit && (*r.MaxRuntime < MinMaxRuntime || *r.MaxRuntime > MaxMaxRuntime) {
-		errs = append(errs, fmt.Errorf("spec.rules.maxRuntime: must be between %d and %d seconds, or -1, got %d",
-			MinMaxRuntime, MaxMaxRuntime, *r.MaxRuntime))
+	for _, scope := range sortedKeys(r.MaxRuntime) {
+		path, seconds := fmt.Sprintf("spec.rules.maxRuntime[%s]", scope), r.MaxRuntime[scope]
+		kinds := KindsOfScope(v1.WorkspaceScope(scope))
+		switch {
+		case len(kinds) == 0:
+			errs = append(errs, fmt.Errorf("%s: unknown workload scope %q, supported: [%s]",
+				path, scope, strings.Join(RuntimeScopes(), ", ")))
+		case len(spec.WorkloadKinds) > 0 && !slices.ContainsFunc(kinds, func(k string) bool { return slices.Contains(spec.WorkloadKinds, k) }):
+			errs = append(errs, fmt.Errorf("%s: none of the kinds of %s is in workloadKinds", path, scope))
+		}
+		if seconds != v1.NoLimit && (seconds < MinMaxRuntime || seconds > MaxMaxRuntime) {
+			errs = append(errs, fmt.Errorf("%s: must be between %d and %d seconds, or -1, got %d",
+				path, MinMaxRuntime, MaxMaxRuntime, seconds))
+		}
 	}
-	if opts.PhaseB {
-		if r.MaxResources != nil {
-			errs = append(errs, validateCap("spec.rules.maxResources", r.MaxResources, true)...)
-		}
-		if r.TeamMaxResources != nil {
-			errs = append(errs, validateCap("spec.rules.teamMaxResources", r.TeamMaxResources, false)...)
-		}
+	if r.WorkloadMaxNodes != nil && (*r.WorkloadMaxNodes < 1 || *r.WorkloadMaxNodes > MaxWorkloadMaxNodes) {
+		errs = append(errs, fmt.Errorf("spec.rules.workloadMaxNodes: must be between 1 and %d, got %d",
+			MaxWorkloadMaxNodes, *r.WorkloadMaxNodes))
+	}
+	if r.MaxResources != nil {
+		errs = append(errs, validateCap("spec.rules.maxResources", r.MaxResources, true)...)
+	}
+	if r.TeamMaxResources != nil {
+		errs = append(errs, validateCap("spec.rules.teamMaxResources", r.TeamMaxResources, false)...)
 	}
 	return errs
 }
 
 // ValidateConfig checks a config and the placement of the policies it binds. lookup returns a
 // policy by name, or nil when it does not exist.
-func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy, opts ValidateOptions) []error {
+func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy) []error {
 	var errs []error
 	spec := &c.Spec
 	if want := v1.PolicyConfigName(spec.Target.Kind, spec.Target.Name); c.Name != want {
@@ -140,7 +132,7 @@ func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy, opts Val
 			continue
 		}
 		prefix := "spec." + string(s.set)
-		errs = append(errs, validateList(prefix+".default", b.Default, s.set, LevelDefault, lookup)...)
+		errs = append(errs, validateList(prefix+".default", b.Default, Bound{Set: s.set, Level: LevelDefault}, spec.Target, lookup)...)
 		for _, level := range []struct {
 			name    string
 			level   Level
@@ -150,12 +142,8 @@ func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy, opts Val
 				continue
 			}
 			path := prefix + "." + level.name
-			switch {
-			case cluster:
+			if cluster {
 				errs = append(errs, fmt.Errorf("%s: not allowed in a cluster config", path))
-				continue
-			case !opts.PhaseB:
-				errs = append(errs, fmt.Errorf("%s: not supported yet", path))
 				continue
 			}
 			for _, key := range sortedKeys(level.entries) {
@@ -164,7 +152,8 @@ func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy, opts Val
 					errs = append(errs, fmt.Errorf("%s: empty, remove it", entryPath))
 					continue
 				}
-				errs = append(errs, validateList(entryPath, level.entries[key], s.set, level.level, lookup)...)
+				errs = append(errs, validateList(entryPath, level.entries[key],
+					Bound{Set: s.set, Level: level.level, Key: key}, spec.Target, lookup)...)
 			}
 		}
 	}
@@ -174,9 +163,11 @@ func ValidateConfig(c *v1.PolicyConfig, lookup func(string) *v1.Policy, opts Val
 	return errs
 }
 
-// validateList checks one list of policy names bound at a level of a set.
-func validateList(prefix string, names []string, set Set, level Level, lookup func(string) *v1.Policy) []error {
+// validateList checks one list of policy names bound at a place, the set, level and key, of the
+// config of a target.
+func validateList(prefix string, names []string, place Bound, target v1.PolicyTarget, lookup func(string) *v1.Policy) []error {
 	var errs []error
+	var bound []*v1.Policy
 	seen := map[string]bool{}
 	for i, name := range names {
 		path := fmt.Sprintf("%s[%d]", prefix, i)
@@ -190,18 +181,23 @@ func validateList(prefix string, names []string, set Set, level Level, lookup fu
 			errs = append(errs, fmt.Errorf("%s: Policy %s does not exist", path, name))
 			continue
 		}
-		errs = append(errs, PlacementErrors(path, p, set, level)...)
+		errs = append(errs, PlacementErrors(path, p, place, target)...)
+		bound = append(bound, p)
+	}
+	if err := positionError(prefix, bound); err != nil {
+		errs = append(errs, err)
 	}
 	return errs
 }
 
-// PlacementErrors reports the rules of a policy that may not be bound at a level of a set.
-func PlacementErrors(path string, p *v1.Policy, set Set, level Level) []error {
-	var errs []error
+// PlacementErrors reports why a policy may not be bound at a place, the set, level and key, of the
+// config of a target.
+func PlacementErrors(path string, p *v1.Policy, place Bound, target v1.PolicyTarget) []error {
+	errs := kindPlacementErrors(path, p, place, target)
 	for _, rule := range SetRules(&p.Spec.Rules) {
-		if !rule.Allows(set, level) {
+		if !rule.Allows(place.Set, place.Level) {
 			errs = append(errs, fmt.Errorf("%s: Policy %s sets %s, which may not be bound at %s in %s",
-				path, p.Name, rule.Name, level, set))
+				path, p.Name, rule.Name, place.Level, place.Set))
 		}
 	}
 	return errs
@@ -236,28 +232,14 @@ func Placements(c *v1.PolicyConfig, policy string) []Bound {
 }
 
 func lowUtilOnlyDisabled(lu *v1.LowUtilizationPolicy) bool {
-	return lu.Threshold == 0 && lu.Window == "" && len(lu.Rules) == 0 && lu.Mode == "" &&
+	return len(lu.Rules) == 0 && lu.Mode == "" &&
 		lu.GracePeriod == "" && lu.NotifyBefore == "" && lu.Cooldown == "" && !lu.DryRun
 }
 
-// ValidateLowUtilization checks one low utilization policy. legacy allows the single threshold
-// and window of the workspace field, which a Policy does not accept.
-func ValidateLowUtilization(prefix string, p *v1.LowUtilizationPolicy, legacy bool) []error {
+// ValidateLowUtilization checks one low utilization policy that is not disabled.
+func ValidateLowUtilization(prefix string, p *v1.LowUtilizationPolicy) []error {
 	var errs []error
-	single := p.Threshold != 0 || p.Window != ""
-	switch {
-	case p.Disabled:
-		errs = append(errs, fmt.Errorf("%s: disabled is only allowed in a Policy", prefix))
-	case single && !legacy:
-		errs = append(errs, fmt.Errorf("%s: threshold and window are not allowed, use rules", prefix))
-	case single && len(p.Rules) > 0:
-		errs = append(errs, fmt.Errorf("%s: set either rules or the legacy threshold and window, not both", prefix))
-	case single:
-		_, ruleErrs := validateLowUtilizationRule(prefix, v1.LowUtilizationRule{Threshold: p.Threshold, Window: p.Window})
-		errs = append(errs, ruleErrs...)
-	case len(p.Rules) == 0 && legacy:
-		errs = append(errs, fmt.Errorf("%s: set at least one rule or the legacy threshold and window", prefix))
-	case len(p.Rules) == 0:
+	if len(p.Rules) == 0 {
 		errs = append(errs, fmt.Errorf("%s: set at least one rule", prefix))
 	}
 	if len(p.Rules) > MaxLowUtilizationRules {
@@ -277,7 +259,7 @@ func ValidateLowUtilization(prefix string, p *v1.LowUtilizationPolicy, legacy bo
 			windows[window] = i
 		}
 	}
-	if (single || len(p.Rules) > 0 || p.Mode != "") &&
+	if (len(p.Rules) > 0 || p.Mode != "") &&
 		p.Mode != v1.LowUtilizationAverage && p.Mode != v1.LowUtilizationMin {
 		errs = append(errs, fmt.Errorf("%s: invalid mode %q, supported: [%s, %s]",
 			prefix, p.Mode, v1.LowUtilizationAverage, v1.LowUtilizationMin))
@@ -311,6 +293,42 @@ func validateLowUtilizationRule(prefix string, rule v1.LowUtilizationRule) (time
 		return 0, append(errs, fmt.Errorf("%s: window must be between 5m and 24h, got %s", prefix, rule.Window))
 	}
 	return window, errs
+}
+
+// WholeMinuteWarnings warns of the windows of p that are not whole minutes, which a data plane,
+// reading utilization at a 1-minute step, does not compute. They are warnings, not errors: an
+// object that already holds such a window must stay writable.
+func WholeMinuteWarnings(prefix string, p *v1.LowUtilizationPolicy) []string {
+	var out []string
+	for _, w := range lowUtilizationWindows(p) {
+		if w%time.Minute != 0 {
+			out = append(out, fmt.Sprintf("%s: window %s is not whole minutes; a cluster that computes utilization "+
+				"from its GPUUtilization objects does not compute it, so the rule stays undecided there", prefix, w))
+		}
+	}
+	return out
+}
+
+// lowUtilizationWindows is the windows of p that parse.
+func lowUtilizationWindows(p *v1.LowUtilizationPolicy) []time.Duration {
+	if p == nil {
+		return nil
+	}
+	var out []time.Duration
+	for _, s := range ruleWindows(p.Rules) {
+		if d, err := time.ParseDuration(s); err == nil {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func ruleWindows(rules []v1.LowUtilizationRule) []string {
+	out := make([]string, len(rules))
+	for i, r := range rules {
+		out[i] = r.Window
+	}
+	return out
 }
 
 // validateCap checks a resource ceiling: each field is a positive quantity, a whole number of

@@ -18,6 +18,8 @@ data:
     buffer:
       max_size: {{ .Values.config.buffer.maxSize | default 500 }}
       flush_interval_seconds: {{ .Values.config.buffer.flushIntervalSeconds | default 10 }}
+    pods:
+      enabled: {{ ne ((.Values.config.pods | default dict).enabled | toString) "false" }}
     {{- with .Values.config.retention }}
     retention:
       max_age_days: {{ .maxAgeDays | int }}

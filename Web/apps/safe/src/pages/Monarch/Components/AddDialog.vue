@@ -330,20 +330,38 @@
                   </el-form-item>
                 </el-col>
 
-                <!-- timeout -->
-                <el-col :span="12">
-                  <el-form-item label="timeout">
-                    <el-input-number
-                      v-model.number="form.timeout"
-                      :min="0"
-                      :step="1"
-                      class="w-[160px] mr-2"
-                    />
-                    <el-text size="small" type="info">
-                      <el-icon class="mr-1"><InfoFilled /></el-icon>
-                      {{ TIMEOUT_INFO }}
-                    </el-text>
-                  </el-form-item>
+                <!-- timeout and pendingTimeout -->
+                <el-col :span="24">
+                  <el-row :gutter="16">
+                    <el-col :span="12">
+                      <el-form-item label="totalTimeout">
+                        <el-input-number
+                          v-model.number="form.timeout"
+                          :min="0"
+                          :step="1"
+                          class="w-[160px] mr-2"
+                        />
+                        <el-text size="small" type="info">
+                          <el-icon class="mr-1"><InfoFilled /></el-icon>
+                          {{ TIMEOUT_INFO }}
+                        </el-text>
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="12">
+                      <el-form-item label="pendingTimeout">
+                        <el-input-number
+                          v-model.number="form.pendingTimeout"
+                          :min="0"
+                          :step="1"
+                          class="w-[160px] mr-2"
+                        />
+                        <el-text size="small" type="info">
+                          <el-icon class="mr-1"><InfoFilled /></el-icon>
+                          {{ PENDING_TIMEOUT_INFO }}
+                        </el-text>
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
                 </el-col>
 
                 <!-- schedulerTime -->
@@ -526,7 +544,9 @@ const nodesLoading = ref(false)
 const isCustomNodes = ref(false)
 const clonedLastNodes = ref<string[]>([])
 
-const TIMEOUT_INFO = 'timeout duration in seconds'
+const TIMEOUT_INFO =
+  'total timeout of the workload in seconds, counted from when it starts running (queue time excluded)'
+const PENDING_TIMEOUT_INFO = 'maximum time in seconds the workload may wait in the queue, 0 or empty means no limit'
 const SCHEDULER_INFO = 'Scheduled execution time'
 const PREHEAT_INFO = 'preheat: When enabled, preheats the image, which increases workload duration.'
 const NODES_AFFINITY_INFO = 'Node affinity: Required (strict) or Preferred (best-effort)'
@@ -588,6 +608,7 @@ const initialForm = () => ({
   excludedNodes: [] as string[],
 
   timeout: undefined,
+  pendingTimeout: undefined,
   schedulerTime: '',
 
   secretIds: [] as string[],
@@ -771,6 +792,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
       labelList,
       schedulerTime,
       timeout,
+      pendingTimeout,
       secretIds,
       excludedNodes,
       resourceType,
@@ -850,6 +872,7 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
         ? { cronJobs: [{ schedule: toUTCISOString(form.schedulerTime), action: 'start' }] }
         : {}),
       ...(form.timeout ? { timeout: form.timeout } : {}),
+      ...(form.pendingTimeout ? { pendingTimeout: form.pendingTimeout } : {}),
       ...(secrets.length > 0 ? { secrets: secrets } : {}),
       ...nodeListPayload,
       ...(excludedNodesPayload ? { excludedNodes: excludedNodesPayload } : {}),
@@ -1024,6 +1047,7 @@ const setInitialFormValues = async () => {
 
   form.excludedNodes = res.excludedNodes ?? []
   form.timeout = res.timeout
+  form.pendingTimeout = res.pendingTimeout
   form.schedulerTime = decodeScheduleFromApi(res.cronJobs?.[0]?.schedule) ?? ''
   form.dependencies = res.dependencies ?? []
   form.secretIds = []

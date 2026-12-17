@@ -1,0 +1,155 @@
+{
+  "description": "The pods of a workload: all of them without paging, oldest first (by creation, then pod uid), at most 5000, with truncated: true when there are more. Times absent from the record are left out, and so is every other field the record does not hold. reason and message are the pod's own (status.reason and status.message, for example Evicted or DeadlineExceeded), apart from each container's. role and replica_index come from the labels of the pod's job controller: training-operator's replica type and index, a LeaderWorkerSet's worker index (role leader for 0, worker otherwise), KubeRay's node type, an indexed Job's completion index or a StatefulSet's ordinal. scheduled is the PodScheduled condition: reason Scheduled once a node took the pod, else why not (Unschedulable), time its transition (the control plane's clock). image_pull is the pulls before the pod started: the first Pulling event and the last Pulled one up to the first start of the container that started last (the kubelet pulls each container's image just before starting it, so a container started after another counts), each container's first start being its current run's, its previous run's after one restart (while it waits between runs, only before its first restart), else the pod's first start; the Pulled the kubelet reports on each restart does not move it; while a container has not started, every one so far (started_at left out when every image was on the node, finished_at while a pull is still running: a Pulling after the last Pulled, or, with a container not started, in its second, since the events do not name containers and such a tie is far more often the next container's pull than one done within its second). pending_seconds runs from created_at to the first start of a container of the pod. deleted_at is when the pod's deletion was requested. waiting lists each reason the pod waited for, once, in the order first seen, with since: Unschedulable at the condition's transition, a container's waiting reason (an init container's prefixed Init:) at telemetry-gateway's clock; scheduled, role, replica_index and waiting are recorded by telemetry-gateway's Pod informer from the release that adds them, so pods it saw before have none. containers is each container as the Pod informer last saw it, left out until it is recorded: its state now with that state's exit code, signal, reason, message, start and finish, and last_termination, how the previous run of a container that restarted ended (Kubernetes' lastState.terminated). Container times are the node's kubelet's. stop is always present, null when nothing stopped the pod, else {kind, actor, time, message}, first match wins: (1) the newest stop event job-manager wrote on the pod: kind manual, timeout, low_utilization, owner_ended (stopReason owner_cascade), deleted, ended or unspecified, a newer stopReason as itself; actor the event's (user:<name> or platform), else platform for the kinds SaFE decides, else empty; time the event's; message the AdminStopped condition's; (2) the pod's DisruptionTarget condition: preempted (scheduler), evicted (eviction-api, or kubelet when the pod's reason is Evicted), taint_eviction (taint-manager), node_lost (pod-gc), node_shutdown (kubelet), another reason as itself; time the condition's, message its message; a pod reason Evicted without the condition is evicted (kubelet) at the pod's end; a pod reason DeadlineExceeded, the kubelet ending the pod at its own activeDeadlineSeconds, is timeout (kubelet) at the pod's end, message the pod's status message; (3) deleted, no actor, at the deletion request, for a pod whose deletion was requested before it ended. Here worker-0 waited for its image pull, and worker-1 was preempted.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/workloads/train-x7k2p/instances",
+    "caller": "safe-apiserver"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "workload_uid": "c41b7e2a-58d3-4f0a-9b6e-3a2d1f0e9c84",
+      "items": [
+        {
+          "pod_uid": "0a1b2c3d-1111-4a2b-8c3d-4e5f6a7b8c9d",
+          "name": "train-x7k2p-master-0",
+          "namespace": "team-a",
+          "node": "node-01",
+          "ip": "198.51.100.11",
+          "phase": "RUNNING",
+          "image": "registry.example/train:1.0",
+          "role": "master",
+          "replica_index": 0,
+          "created_at": "2026-12-09T06:00:05.000Z",
+          "scheduled": {
+            "reason": "Scheduled",
+            "time": "2026-12-09T06:00:06.000Z"
+          },
+          "image_pull": {
+            "started_at": "2026-12-09T06:00:08.000Z",
+            "finished_at": "2026-12-09T06:00:38.000Z"
+          },
+          "started_at": "2026-12-09T06:00:40.000Z",
+          "pending_seconds": 35,
+          "updated_at": "2026-12-09T07:19:30.000Z",
+          "waiting": [
+            {
+              "reason": "ContainerCreating",
+              "since": "2026-12-09T06:00:07.000Z"
+            }
+          ],
+          "stop": null,
+          "containers": [
+            {
+              "name": "pytorch",
+              "image": "registry.example/train:1.0",
+              "state": "running",
+              "restart_count": 0,
+              "started_at": "2026-12-09T06:00:40.000Z"
+            }
+          ]
+        },
+        {
+          "pod_uid": "0a1b2c3d-2222-4a2b-8c3d-4e5f6a7b8c9d",
+          "name": "train-x7k2p-worker-0",
+          "namespace": "team-a",
+          "node": "node-02",
+          "ip": "198.51.100.12",
+          "phase": "FAILED",
+          "image": "registry.example/train:1.0",
+          "exit_code": 137,
+          "role": "worker",
+          "replica_index": 0,
+          "created_at": "2026-12-09T06:00:05.000Z",
+          "scheduled": {
+            "reason": "Scheduled",
+            "time": "2026-12-09T06:00:06.000Z"
+          },
+          "image_pull": {
+            "started_at": "2026-12-09T06:00:08.000Z",
+            "finished_at": "2026-12-09T06:00:41.000Z"
+          },
+          "started_at": "2026-12-09T06:00:42.000Z",
+          "pending_seconds": 37,
+          "finished_at": "2026-12-09T07:02:13.000Z",
+          "updated_at": "2026-12-09T07:02:14.000Z",
+          "waiting": [
+            {
+              "reason": "ErrImagePull",
+              "message": "rpc error: code = Unknown desc = failed to pull image",
+              "since": "2026-12-09T06:00:09.000Z"
+            },
+            {
+              "reason": "ImagePullBackOff",
+              "message": "Back-off pulling image \"registry.example/train:1.0\"",
+              "since": "2026-12-09T06:00:20.000Z"
+            }
+          ],
+          "stop": null,
+          "containers": [
+            {
+              "name": "pytorch",
+              "image": "registry.example/train:1.0",
+              "state": "terminated",
+              "restart_count": 1,
+              "exit_code": 137,
+              "reason": "OOMKilled",
+              "started_at": "2026-12-09T06:41:05.000Z",
+              "finished_at": "2026-12-09T07:02:13.000Z",
+              "last_termination": {
+                "exit_code": 1,
+                "reason": "Error",
+                "started_at": "2026-12-09T06:00:42.000Z",
+                "finished_at": "2026-12-09T06:40:58.000Z"
+              }
+            }
+          ]
+        },
+        {
+          "pod_uid": "0a1b2c3d-3333-4a2b-8c3d-4e5f6a7b8c9d",
+          "name": "train-x7k2p-worker-1",
+          "namespace": "team-a",
+          "node": "node-03",
+          "ip": "198.51.100.13",
+          "phase": "FAILED",
+          "image": "registry.example/train:1.0",
+          "exit_code": 143,
+          "role": "worker",
+          "replica_index": 1,
+          "created_at": "2026-12-09T06:00:05.000Z",
+          "scheduled": {
+            "reason": "Scheduled",
+            "time": "2026-12-09T06:00:06.000Z"
+          },
+          "image_pull": {
+            "finished_at": "2026-12-09T06:00:39.000Z"
+          },
+          "started_at": "2026-12-09T06:00:41.000Z",
+          "pending_seconds": 36,
+          "finished_at": "2026-12-09T06:30:31.000Z",
+          "deleted_at": "2026-12-09T06:30:00.000Z",
+          "updated_at": "2026-12-09T06:30:32.000Z",
+          "stop": {
+            "kind": "preempted",
+            "actor": "scheduler",
+            "time": "2026-12-09T06:30:00.000Z",
+            "message": "default-scheduler: preempting to accommodate a higher priority pod"
+          },
+          "containers": [
+            {
+              "name": "pytorch",
+              "image": "registry.example/train:1.0",
+              "state": "terminated",
+              "restart_count": 0,
+              "exit_code": 143,
+              "reason": "Error",
+              "started_at": "2026-12-09T06:00:41.000Z",
+              "finished_at": "2026-12-09T06:30:31.000Z"
+            }
+          ]
+        }
+      ],
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

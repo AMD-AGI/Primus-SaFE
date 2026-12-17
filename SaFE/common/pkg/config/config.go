@@ -147,6 +147,29 @@ func GetServerPort() int {
 	return getInt(serverPort, 0)
 }
 
+// GetTrustedProxies returns the proxies (IP addresses or CIDRs) whose X-Forwarded-For and
+// X-Real-IP headers name the client address. Empty means no proxy is trusted. The value is a
+// list or a comma separated string; a blank entry is returned as an empty string.
+func GetTrustedProxies() []string {
+	if !viper.IsSet(serverTrustedProxies) {
+		return nil
+	}
+	var entries []string
+	if scalar, isScalar := viper.Get(serverTrustedProxies).(string); isScalar {
+		if strings.TrimSpace(scalar) == "" {
+			return nil
+		}
+		entries = strings.Split(scalar, ",")
+	} else {
+		entries = viper.GetStringSlice(serverTrustedProxies)
+	}
+	proxies := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		proxies = append(proxies, strings.TrimSpace(entry))
+	}
+	return proxies
+}
+
 // IsSSHEnable returns whether SSH access is enabled.
 func IsSSHEnable() bool {
 	return getBool(sshEnable, false)
@@ -258,12 +281,6 @@ func IsWorkloadRobustNodeSyncEnable() bool {
 // workloads under their workspace's low GPU utilization policy.
 func IsWorkloadLowUtilizationEnable() bool {
 	return getBool(workloadLowUtilEnable, false)
-}
-
-// IsWorkloadPolicyMaxRuntimeEnable reports whether the timeout ceiling of a workload comes from
-// the maxRuntime rule of Policies together with the Qos values, instead of the Qos values alone.
-func IsWorkloadPolicyMaxRuntimeEnable() bool {
-	return getBool(workloadPolicyMaxRuntime, false)
 }
 
 // GetWorkloadUsageSampleIntervalSecond returns how often, in seconds,
@@ -1315,6 +1332,22 @@ func GetAuthGroupMappings() ([]AuthGroupMapping, error) {
 // call POST /auth/verify and receive the keys of the user the token acts for. Blank entries are dropped.
 // The list is empty by default, and then no delegated token may call it.
 func GetAuthKeyActors() []string { return getStringSlice(authKeyActors, nil) }
+
+// GetDataplaneDebugAgentUsers returns dataplane.debug_agent.users: the ids of the users that read every
+// cluster's data plane through the apiserver as the Debug Agent, read-only and rate limited. Empty by
+// default, and then only system administrators read; a deployment lists the id its identity provider or the
+// built-in user store actually gave the Debug Agent.
+func GetDataplaneDebugAgentUsers() []string {
+	return getStringSlice(dataplaneDebugAgentUsers, nil)
+}
+
+// GetDataplaneDebugAgentRate returns dataplane.debug_agent.rate: the requests a second each of those users
+// may send to one cluster's data plane through one apiserver replica, 5 by default; 0 refuses them all.
+func GetDataplaneDebugAgentRate() float64 { return getFloat(dataplaneDebugAgentRate, 5) }
+
+// GetDataplaneDebugAgentBurst returns dataplane.debug_agent.burst: the requests each of those users may
+// send to one cluster at once above the rate, through one apiserver replica, 5 by default.
+func GetDataplaneDebugAgentBurst() int { return getInt(dataplaneDebugAgentBurst, 5) }
 
 // GetAuthAPIKeysURL returns auth.api_keys_url: the path on the console's own origin (for example
 // /api/v1/apikeys) where the deployment routes API key creation, listing and revocation to the identity

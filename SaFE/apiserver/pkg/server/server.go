@@ -33,6 +33,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers"
 	model_handlers "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/model-handlers"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonklog "github.com/AMD-AIG-AIMA/SAFE/common/pkg/klog"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
@@ -108,6 +109,7 @@ func (s *Server) init() error {
 	discovery := robustclient.NewDiscovery(s.ctrlManager.GetClient(), rc, 30*time.Second)
 	discovery.Start(s.ctx)
 	opensearch.InitRobustClient(rc)
+	opensearch.InitDataplaneCaller(dataplaneclient.CallerAPIServer)
 	// Wire the robust-analyzer client into model handlers so posttrain /
 	// Lens-compat endpoints can resolve workload UID / metrics via robust-api
 	// instead of the deprecated primus-lens-api service.

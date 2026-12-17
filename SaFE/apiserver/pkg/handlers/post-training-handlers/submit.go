@@ -36,8 +36,8 @@ import (
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/posttraining/registry"
-	commonqos "github.com/AMD-AIG-AIMA/SAFE/common/pkg/qos"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/backoff"
@@ -490,7 +490,7 @@ func buildWorkload(c *gin.Context, reg *registry.Registry, req *recipe.SubmitReq
 }
 
 // authorizeRuntime applies to a run's workload what POST /workloads applies to a new workload: a timeout above the
-// runtime ceiling of the user's QoS needs the workload/long-runtime grant in the workspace, and the workload is then
+// runtime ceiling of the user's policies needs the workload/long-runtime grant in the workspace, and the workload is then
 // marked with WorkloadRuntimeExtendedByAnnotation, which the workload webhook takes as that authorization. A timeout
 // that is unset is filled from the ceiling by the webhook. It runs before the run is recorded, so a timeout the user
 // may not set is refused without leaving a failed run behind. For an extended timeout it returns the RuntimeExtended
@@ -502,7 +502,7 @@ func (h *Handler) authorizeRuntime(c *gin.Context, w *v1.Workload) (*metav1.Cond
 	}
 	ctx := c.Request.Context()
 	userID := c.GetString(common.UserId)
-	ceiling, _, err := commonpolicy.RuntimeCeiling(ctx, h.client, userID, commonqos.WorkspaceID(w), w.SpecKind())
+	ceiling, _, err := commonpolicy.RuntimeCeiling(ctx, h.client, userID, commonquota.WorkspaceID(w), w.SpecKind())
 	if err != nil {
 		return nil, commonerrors.NewInternalError("failed to read the runtime limit: " + err.Error())
 	}
@@ -512,6 +512,7 @@ func (h *Handler) authorizeRuntime(c *gin.Context, w *v1.Workload) (*metav1.Cond
 	if err := h.authorizeKinds(c, v1.CreateVerb, w.Spec.Workspace, "", w.Name,
 		authority.WorkloadLongRuntimeKind); err != nil {
 		if apierrors.IsForbidden(err) {
+			commonpolicy.RejectionsTotal.WithLabelValues(commonquota.WorkspaceID(w), commonpolicy.RejectTimeout).Inc()
 			return nil, commonerrors.NewForbidden(fmt.Sprintf("resources.timeoutSeconds %d is above the limit of %d "+
 				"seconds in workspace %s; a longer timeout requires the %s grant in the workspace",
 				*w.Spec.Timeout, ceiling, w.Spec.Workspace, authority.WorkloadLongRuntimeKind))
@@ -523,7 +524,7 @@ func (h *Handler) authorizeRuntime(c *gin.Context, w *v1.Workload) (*metav1.Cond
 	if name == "" {
 		name = userID
 	}
-	return commonworkload.NewRuntimeExtendedCondition(fmt.Sprintf("runtime set to %s by %s, above the qos limit %s",
+	return commonworkload.NewRuntimeExtendedCondition(fmt.Sprintf("runtime set to %s by %s, above the policy limit %s",
 		commonworkload.FormatRuntime(*w.Spec.Timeout), name, commonworkload.FormatRuntime(ceiling))), nil
 }
 

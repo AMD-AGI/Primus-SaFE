@@ -46,6 +46,8 @@ type PatchNodeFlavorRequest struct {
 	RootDisk *v1.DiskFlavor `json:"rootDisk,omitempty"`
 	// data-disk to modify on the flavor
 	DataDisk *v1.DiskFlavor `json:"dataDisk,omitempty"`
+	// system disk selection to modify on the flavor, "root" or "data"
+	SystemDisk *v1.SystemDiskSource `json:"systemDisk,omitempty"`
 	// other extend parameters，e.g. rdma/hca
 	ExtendResources *corev1.ResourceList `json:"extendedResources,omitempty"`
 }

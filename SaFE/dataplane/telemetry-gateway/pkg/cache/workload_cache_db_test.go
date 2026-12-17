@@ -8,6 +8,7 @@ package cache
 import (
 	"context"
 	"database/sql"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -102,6 +103,58 @@ func TestRefreshIndexesKubernetesAndSlurmWorkloads(t *testing.T) {
 	}
 }
 
+// Every attribution path carries the SaFE id and workspace of a workload SaFE
+// dispatched, and neither for any other: a Pod's from the identity labels on its
+// instance (the workspace falling back to the Pod's namespace), a workload a
+// binding names from its newest SaFE instance, else from the row SaFE pushed.
+func TestEveryPathCarriesTheSaFEIdAndWorkspace(t *testing.T) {
+	db := scratchInstanceDB(t)
+	seed(t, db,
+		`INSERT INTO workload (uid, infra_type, name, namespace, kind, root_uid, origin) VALUES
+		   ('safe-1', 'kubernetes', 'train-a', 'ws-a', 'Workload', 'safe-1', 'primus-safe'),
+		   ('pj-1', 'kubernetes', 'train-a', 'ws-a', 'PyTorchJob', 'safe-1', ''),
+		   ('safe-2', 'kubernetes', 'train-b', 'ws-b', 'Workload', 'safe-2', 'primus-safe'),
+		   ('safe-3', 'kubernetes', 'train-c', 'ws-c', 'Workload', 'safe-3', 'primus-safe'),
+		   ('dep-1', 'kubernetes', 'web', 'apps', 'Deployment', 'dep-1', '')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, nodes, labels, updated_at) VALUES
+		   ('pod-a', 'kubernetes', 'train-a-0', 'ws-a', 'RUNNING', 'node-a',
+		    '{"primus-safe.workload.id":"train-a","primus-safe.workspace.id":"ws-a-label"}', NOW()),
+		   ('pod-b-old', 'kubernetes', 'train-b-0', 'ws-b', 'COMPLETED', 'node-b', '{"primus-safe.workload.id":"train-b-old"}', NOW() - INTERVAL '1 hour'),
+		   ('pod-b', 'kubernetes', 'train-b-0', 'ws-b', 'RUNNING', 'node-b', '{"primus-safe.workload.id":"train-b"}', NOW()),
+		   ('pod-web', 'kubernetes', 'web-0', 'apps', 'RUNNING', 'node-c', '{"app":"web"}', NOW())`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		   ('kubernetes', 'pod-a', 'safe-1'), ('kubernetes', 'pod-a', 'pj-1'),
+		   ('kubernetes', 'pod-b-old', 'safe-2'), ('kubernetes', 'pod-b', 'safe-2'),
+		   ('kubernetes', 'pod-web', 'dep-1')`,
+	)
+	c := NewWorkloadCache(db, time.Hour)
+	c.refresh(context.Background())
+	for pod, want := range map[string][2]string{
+		"pod-a":   {"train-a", "ws-a-label"},
+		"pod-b":   {"train-b", "ws-b"},
+		"pod-web": {"", ""},
+	} {
+		info := c.LookupByPodUID(pod)
+		if info == nil || info.WorkloadID != want[0] || info.Workspace != want[1] {
+			t.Errorf("%s = %+v, want SaFE id %q and workspace %q", pod, info, want[0], want[1])
+		}
+	}
+
+	bound, err := c.loadBindingWorkloads(context.Background(), []string{"safe-2", "safe-3", "dep-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for uid, want := range map[string][2]string{
+		"safe-2": {"train-b", "ws-b"},
+		"safe-3": {"train-c", "ws-c"},
+		"dep-1":  {"", ""},
+	} {
+		if info := bound[uid]; info == nil || info.WorkloadID != want[0] || info.Workspace != want[1] {
+			t.Errorf("bound %s = %+v, want SaFE id %q and workspace %q", uid, info, want[0], want[1])
+		}
+	}
+}
+
 func TestTwoSlurmJobsOnANodeLeaveAnUnlabelledContainerAlone(t *testing.T) {
 	db := scratchInstanceDB(t)
 	seedFleet(t, db)
@@ -186,6 +239,89 @@ func TestStartRefreshesUntilCancelled(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// A running cache picks up a Pod on the reconcile interval and a Slurm job on the poll interval.
+func TestStartReconcilesAndPolls(t *testing.T) {
+	db := scratchInstanceDB(t)
+	seedFleet(t, db)
+	c := NewWorkloadCache(db, 20*time.Millisecond)
+	c.SetPollInterval(10 * time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		c.Start(ctx)
+		close(done)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for c.LookupByPodUID("pod-1") == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the cache never refreshed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	seed(t, db,
+		`INSERT INTO workload (uid, infra_type, name, root_uid) VALUES ('slurm:8002', 'slurm', 'eval-2', 'slurm:8002')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, state, nodes, gpu_allocated) VALUES
+		   ('8002', 'slurm', 'eval-2', 'RUNNING', 'node-d', 1),
+		   ('pod-2', 'kubernetes', 'train-master-1', 'RUNNING', 'node-a', 1)`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		   ('slurm', '8002', 'slurm:8002'), ('kubernetes', 'pod-2', 'w-1')`,
+	)
+	for c.LookupByJobID("8002") == nil || c.LookupByPodUID("pod-2") == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the cache never picked up the new job and Pod")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+}
+
+// Until Pod events flow the database is reread at the short interval; once they do, only the reconcile rereads it.
+func TestStartRefreshesWhilePodEventsAreNotSynced(t *testing.T) {
+	db := scratchInstanceDB(t)
+	seedFleet(t, db)
+	c := NewWorkloadCache(db, time.Hour)
+	var synced atomic.Bool
+	c.RefreshWhileUnsynced(synced.Load, 10*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		c.Start(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for c.LookupByPodUID("pod-1") == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the cache never refreshed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	addPod := func(uid string) {
+		seed(t, db,
+			`INSERT INTO workload_instances (instance_id, infra_type, name, state, nodes, gpu_allocated) VALUES ('`+uid+`', 'kubernetes', '`+uid+`', 'RUNNING', 'node-a', 1)`,
+			`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', '`+uid+`', 'w-1')`)
+	}
+	addPod("pod-2")
+	for c.LookupByPodUID("pod-2") == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("unsynced, the cache was not reread")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	synced.Store(true)
+	time.Sleep(50 * time.Millisecond)
+	addPod("pod-3")
+	time.Sleep(100 * time.Millisecond)
+	if c.LookupByPodUID("pod-3") != nil {
+		t.Error("synced, the cache was still reread at the short interval")
+	}
 }
 
 func TestSplitNodes(t *testing.T) {

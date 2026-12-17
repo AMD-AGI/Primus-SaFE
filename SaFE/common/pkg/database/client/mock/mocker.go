@@ -2648,6 +2648,51 @@ func (mr *MockInterfaceMockRecorder) UpsertWorkspaceUsageSamples(ctx, rows inter
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpsertWorkspaceUsageSamples", reflect.TypeOf((*MockInterface)(nil).UpsertWorkspaceUsageSamples), ctx, rows)
 }
 
+// GetPolicyAudit mocks base method.
+func (m *MockInterface) GetPolicyAudit(ctx context.Context, id int64) (*client.PolicyAudit, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetPolicyAudit", ctx, id)
+	ret0, _ := ret[0].(*client.PolicyAudit)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetPolicyAudit indicates an expected call of GetPolicyAudit.
+func (mr *MockInterfaceMockRecorder) GetPolicyAudit(ctx, id interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPolicyAudit", reflect.TypeOf((*MockInterface)(nil).GetPolicyAudit), ctx, id)
+}
+
+// InsertPolicyAudit mocks base method.
+func (m *MockInterface) InsertPolicyAudit(ctx context.Context, audit *client.PolicyAudit) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertPolicyAudit", ctx, audit)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// InsertPolicyAudit indicates an expected call of InsertPolicyAudit.
+func (mr *MockInterfaceMockRecorder) InsertPolicyAudit(ctx, audit interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertPolicyAudit", reflect.TypeOf((*MockInterface)(nil).InsertPolicyAudit), ctx, audit)
+}
+
+// ListPolicyAudits mocks base method.
+func (m *MockInterface) ListPolicyAudits(ctx context.Context, filter client.PolicyAuditFilter) ([]*client.PolicyAudit, int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListPolicyAudits", ctx, filter)
+	ret0, _ := ret[0].([]*client.PolicyAudit)
+	ret1, _ := ret[1].(int64)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// ListPolicyAudits indicates an expected call of ListPolicyAudits.
+func (mr *MockInterfaceMockRecorder) ListPolicyAudits(ctx, filter interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPolicyAudits", reflect.TypeOf((*MockInterface)(nil).ListPolicyAudits), ctx, filter)
+}
+
 // MockWorkloadInterface is a mock of WorkloadInterface interface.
 type MockWorkloadInterface struct {
 	ctrl     *gomock.Controller
@@ -6101,4 +6146,72 @@ func (m *MockWorkspaceAccessRequestInterface) TransitionWorkspaceAccessRequest(c
 func (mr *MockWorkspaceAccessRequestInterfaceMockRecorder) TransitionWorkspaceAccessRequest(ctx, id, t interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TransitionWorkspaceAccessRequest", reflect.TypeOf((*MockWorkspaceAccessRequestInterface)(nil).TransitionWorkspaceAccessRequest), ctx, id, t)
+}
+
+// MockPolicyAuditInterface is a mock of PolicyAuditInterface interface.
+type MockPolicyAuditInterface struct {
+	ctrl     *gomock.Controller
+	recorder *MockPolicyAuditInterfaceMockRecorder
+}
+
+// MockPolicyAuditInterfaceMockRecorder is the mock recorder for MockPolicyAuditInterface.
+type MockPolicyAuditInterfaceMockRecorder struct {
+	mock *MockPolicyAuditInterface
+}
+
+// NewMockPolicyAuditInterface creates a new mock instance.
+func NewMockPolicyAuditInterface(ctrl *gomock.Controller) *MockPolicyAuditInterface {
+	mock := &MockPolicyAuditInterface{ctrl: ctrl}
+	mock.recorder = &MockPolicyAuditInterfaceMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockPolicyAuditInterface) EXPECT() *MockPolicyAuditInterfaceMockRecorder {
+	return m.recorder
+}
+
+// GetPolicyAudit mocks base method.
+func (m *MockPolicyAuditInterface) GetPolicyAudit(ctx context.Context, id int64) (*client.PolicyAudit, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetPolicyAudit", ctx, id)
+	ret0, _ := ret[0].(*client.PolicyAudit)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetPolicyAudit indicates an expected call of GetPolicyAudit.
+func (mr *MockPolicyAuditInterfaceMockRecorder) GetPolicyAudit(ctx, id interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPolicyAudit", reflect.TypeOf((*MockPolicyAuditInterface)(nil).GetPolicyAudit), ctx, id)
+}
+
+// InsertPolicyAudit mocks base method.
+func (m *MockPolicyAuditInterface) InsertPolicyAudit(ctx context.Context, audit *client.PolicyAudit) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertPolicyAudit", ctx, audit)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// InsertPolicyAudit indicates an expected call of InsertPolicyAudit.
+func (mr *MockPolicyAuditInterfaceMockRecorder) InsertPolicyAudit(ctx, audit interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertPolicyAudit", reflect.TypeOf((*MockPolicyAuditInterface)(nil).InsertPolicyAudit), ctx, audit)
+}
+
+// ListPolicyAudits mocks base method.
+func (m *MockPolicyAuditInterface) ListPolicyAudits(ctx context.Context, filter client.PolicyAuditFilter) ([]*client.PolicyAudit, int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListPolicyAudits", ctx, filter)
+	ret0, _ := ret[0].([]*client.PolicyAudit)
+	ret1, _ := ret[1].(int64)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// ListPolicyAudits indicates an expected call of ListPolicyAudits.
+func (mr *MockPolicyAuditInterfaceMockRecorder) ListPolicyAudits(ctx, filter interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPolicyAudits", reflect.TypeOf((*MockPolicyAuditInterface)(nil).ListPolicyAudits), ctx, filter)
 }
