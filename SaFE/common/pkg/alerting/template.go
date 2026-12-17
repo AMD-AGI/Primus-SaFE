@@ -20,11 +20,12 @@ import (
 
 // maxRenderedBytes bounds what one template may render, so a template cannot make a notification of any size, and
 // what each function that builds a string may return. maxBodyBytes bounds the template itself, and maxRangeDepth
-// how deeply its ranges nest: the data's maps hold at most 64 entries, so three levels run at most 64³ times.
+// how deeply its ranges nest: one level over a map of at most 64 entries runs the body that many times, which the
+// body's size bounds in turn; nested ranges would multiply it.
 const (
 	maxRenderedBytes = 256 << 10
 	maxBodyBytes     = 64 << 10
-	maxRangeDepth    = 3
+	maxRangeDepth    = 1
 )
 
 // TemplateData is what a NotificationTemplate renders from: the variables of section 15 of the alert center's
@@ -125,15 +126,54 @@ const maxFuncBytes = 1 << 20
 // again and again, or many large results kept in variables would otherwise grow the heap before anything is written.
 func renderFuncs() template.FuncMap {
 	b := &funcBudget{left: maxFuncBytes}
-	return template.FuncMap{
-		"json":     func(v any) (string, error) { return b.take(jsonString(v)) },
-		"print":    func(args ...any) (string, error) { return b.take(fmt.Sprint(args...)) },
-		"println":  func(args ...any) (string, error) { return b.take(fmt.Sprintln(args...)) },
-		"printf":   b.printf,
-		"html":     func(args ...any) (string, error) { return b.take(template.HTMLEscaper(args...)) },
-		"js":       func(args ...any) (string, error) { return b.take(template.JSEscaper(args...)) },
-		"urlquery": func(args ...any) (string, error) { return b.take(template.URLQueryEscaper(args...)) },
+	// call charges what f may build from args, factor times their size, before f runs, then charges its result.
+	call := func(factor int, f func(...any) string) func(...any) (string, error) {
+		return func(args ...any) (string, error) {
+			if err := b.precharge(factor, args...); err != nil {
+				return "", err
+			}
+			return b.take(f(args...))
+		}
 	}
+	return template.FuncMap{
+		"json": func(v any) (string, error) {
+			if err := b.precharge(escapeFactor, v); err != nil {
+				return "", err
+			}
+			return b.take(jsonString(v))
+		},
+		"print":    call(1, fmt.Sprint),
+		"println":  call(1, fmt.Sprintln),
+		"printf":   b.printf,
+		"html":     call(escapeFactor, template.HTMLEscaper),
+		"js":       call(escapeFactor, template.JSEscaper),
+		"urlquery": call(escapeFactor, template.URLQueryEscaper),
+	}
+}
+
+// escapeFactor is how many times its input an escaping function can write at most: a byte becomes "\u003c".
+const escapeFactor = 6
+
+// argSize is an upper estimate of what printing v writes: a string's length, a map or slice of strings' contents with
+// their separators, and a short constant for anything else, as a number or a bool.
+func argSize(v any) int {
+	switch x := v.(type) {
+	case string:
+		return len(x)
+	case map[string]string:
+		n := 2
+		for k, s := range x {
+			n += len(k) + len(s) + 2
+		}
+		return n
+	case []string:
+		n := 2
+		for _, s := range x {
+			n += len(s) + 1
+		}
+		return n
+	}
+	return 32
 }
 
 // errStringTooLarge is returned once a function's result would pass a render's budget or maxRenderedBytes.
@@ -141,6 +181,18 @@ var errStringTooLarge = fmt.Errorf("the template's functions build more than %d 
 
 // funcBudget is what is left of a render's budget for the strings its functions build.
 type funcBudget struct{ left int }
+
+// precharge refuses a call whose arguments, factor times their size, would pass maxRenderedBytes or what is left of
+// the budget, before the call builds anything.
+func (b *funcBudget) precharge(factor int, args ...any) error {
+	n := 0
+	for _, a := range args {
+		if n += factor * argSize(a); n > maxRenderedBytes || n > b.left {
+			return errStringTooLarge
+		}
+	}
+	return nil
+}
 
 // take charges s to the budget, refusing it past maxRenderedBytes or what is left.
 func (b *funcBudget) take(s string) (string, error) {
@@ -153,8 +205,12 @@ func (b *funcBudget) take(s string) (string, error) {
 
 // printf is fmt.Sprintf charged to the budget, with the result's size estimated before it is built from the format's
 // widths and precisions and the arguments, so a padded verb cannot allocate past the budget first. A width or
-// precision taken from an argument (*) is refused.
+// precision taken from an argument (*) and an explicit argument index ([n]), which would print one argument many
+// times, are refused.
 func (b *funcBudget) printf(format string, args ...any) (string, error) {
+	if strings.IndexByte(format, '[') >= 0 {
+		return "", fmt.Errorf("printf: an explicit argument index is not allowed")
+	}
 	estimate := len(format)
 	for i := 0; i < len(format); i++ {
 		if format[i] != '%' {
@@ -179,9 +235,7 @@ func (b *funcBudget) printf(format string, args ...any) (string, error) {
 		}
 	}
 	for _, a := range args {
-		if s, ok := a.(string); ok {
-			estimate += len(s)
-		}
+		estimate += argSize(a)
 	}
 	if estimate > maxRenderedBytes || estimate > b.left {
 		return "", errStringTooLarge
@@ -194,14 +248,14 @@ func (b *funcBudget) printf(format string, args ...any) (string, error) {
 // maxRangeDepth, and a call of a template (define, template, block), which could call itself inside a range.
 func CheckTree(n parse.Node) error { return checkNode(n, 0) }
 
-// rangesOverAField reports whether a range's pipeline is a field of the data or of the root ($.Labels), or the dot:
-// what a range may go over.
+// rangesOverAField reports whether a range's pipeline is a field of the data or of the root ($.Labels): what a range
+// may go over. Not the dot, which a with can set to a number.
 func rangesOverAField(pipe *parse.PipeNode) bool {
 	if pipe == nil || len(pipe.Cmds) != 1 || len(pipe.Cmds[0].Args) != 1 {
 		return false
 	}
 	switch arg := pipe.Cmds[0].Args[0].(type) {
-	case *parse.FieldNode, *parse.DotNode:
+	case *parse.FieldNode:
 		return true
 	case *parse.VariableNode:
 		return len(arg.Ident) > 1 && arg.Ident[0] == "$"

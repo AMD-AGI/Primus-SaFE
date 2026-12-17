@@ -7,6 +7,7 @@ package alerting
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -79,7 +80,7 @@ func TestRenderRefusesWhatDoesNotParseOrGrowsTooLarge(t *testing.T) {
 		!strings.Contains(err.Error(), "does not parse") {
 		t.Errorf("unparsable: %v", err)
 	}
-	huge := `{{ range $i := .Labels }}{{ range $.Labels }}` + strings.Repeat("x", 32<<10) + `{{ end }}{{ end }}`
+	huge := `{{ range $i := .Labels }}{{ printf "%0100000d" 1 }}{{ end }}`
 	if _, err := Render(v1.NotificationTemplateText, huge, SampleData()); err == nil ||
 		!strings.Contains(err.Error(), "renders more than") {
 		t.Errorf("too large: %v", err)
@@ -88,7 +89,11 @@ func TestRenderRefusesWhatDoesNotParseOrGrowsTooLarge(t *testing.T) {
 		"a body over the bound":      strings.Repeat("x", maxBodyBytes+1),
 		"a range over a number":      `{{ if .Labels }}{{ range 1000000000 }}{{ end }}{{ end }}`,
 		"a range over a number by $": `{{ range $i := 9 }}{{ end }}`,
-		"ranges four deep":           `{{ range .Labels }}{{ range $.Labels }}{{ range $.Labels }}{{ range $.Labels }}{{ end }}{{ end }}{{ end }}{{ end }}`,
+		"nested ranges":              `{{ range .Labels }}{{ range $.Labels }}{{ if eq . "x" }}{{ end }}{{ end }}{{ end }}`,
+		"a range over the dot":       `{{ with 300000000 }}{{ range . }}{{ end }}{{ end }}`,
+		"an explicit argument index": `{{ printf "%[1]*[2]d" 1000000 1 }}`,
+		"print of many large values": `{{ $a := printf "%0200000d" 1 }}{{ print $a $a $a $a $a $a $a $a }}`,
+		"js of a large value":        `{{ $a := printf "%0100000d" 1 }}{{ js $a }}`,
 		"a template call":            `{{ define "a" }}{{ range $.Labels }}{{ template "a" $ }}{{ end }}{{ end }}{{ template "a" . }}`,
 		"a doubled variable":         `{{ $a := "xxxxxxxxxxxxxxxx" }}` + strings.Repeat(`{{ $a = printf "%s%s" $a $a }}`, 20),
 		"a variable escaped again":   `{{ $a := "\"" }}` + strings.Repeat(`{{ $a = json $a }}`, 30),
@@ -102,9 +107,9 @@ func TestRenderRefusesWhatDoesNotParseOrGrowsTooLarge(t *testing.T) {
 			t.Errorf("%s: rendered", name)
 		}
 	}
-	if _, err := Render(v1.NotificationTemplateText, `{{ range .Labels }}{{ range $.Labels }}{{ range $.Labels }}.{{ end }}{{ end }}{{ end }}`,
-		SampleData()); err != nil {
-		t.Errorf("ranges three deep: %v", err)
+	if out, err := Render(v1.NotificationTemplateText, `{{ range .Labels }}{{ if eq . "3" }}three{{ end }}{{ end }}`, SampleData()); err != nil ||
+		out != "three" {
+		t.Errorf("one range with a comparison: %q, %v", out, err)
 	}
 	if out, err := Render(v1.NotificationTemplateText, `{{ range $k, $v := .Labels }}{{ $k }}{{ end }}|{{ printf "%5s|%.2f" "x" 1.5 }}`,
 		SampleData()); err != nil || out != "alertnamegpunode|    x|1.50" {
@@ -138,5 +143,21 @@ func TestPosition(t *testing.T) {
 		if l, col := position("ab\ncd", c.i); l != c.line || col != c.col {
 			t.Errorf("position(%d) = %d:%d, want %d:%d", c.i, l, col, c.line, c.col)
 		}
+	}
+}
+
+// printf refuses padded verbs from their widths before it builds them: refusing after building would allocate what
+// the verbs ask for first.
+func TestPrintfIsRefusedBeforeItBuilds(t *testing.T) {
+	body := `{{ printf "` + strings.Repeat("%0262144d", 400) + `" 1 }}`
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	if _, err := Render(v1.NotificationTemplateText, body, SampleData()); err == nil {
+		t.Fatal("rendered")
+	}
+	runtime.ReadMemStats(&after)
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > 32<<20 {
+		t.Errorf("the refused printf allocated %d MiB", grown>>20)
 	}
 }

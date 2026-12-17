@@ -108,11 +108,12 @@ func (t *Topic) BuildMessage(ctx context.Context, data map[string]interface{}) (
 }
 
 // FiringKey identifies one firing of an alert: the id of its row in alert_events (the Alert's firingId), which is
-// new for every firing, also one that resolved and fired again with the same startsAt, and never goes back. A data
-// plane that gives no firingId is keyed by startsAt and count, which retention can lower.
+// new for every firing, also one that resolved and fired again with the same startsAt, and never goes back, with its
+// startsAt, which a firing keeps, so a data plane whose alert_events starts again and reuses an id is a new firing.
+// A data plane that gives no firingId is keyed by startsAt and count, which retention can lower.
 func FiringKey(firingID int64, startsAt time.Time, count int64) string {
 	if firingID > 0 {
-		return fmt.Sprintf("row/%d", firingID)
+		return fmt.Sprintf("row/%d/%d", firingID, startsAt.Unix())
 	}
 	return fmt.Sprintf("%d/%d", startsAt.Unix(), count)
 }

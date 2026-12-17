@@ -8,6 +8,7 @@ package notification
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -208,6 +209,57 @@ func TestDeliveriesGoPerDestination(t *testing.T) {
 	assert.False(t, ch.noLimit, "a send without a deadline")
 	assert.Equal(t, "channel/x", destinationOf(&model.Notification{Channel: "x"}))
 	assert.Equal(t, "record/9", destinationOf(&model.Notification{ID: 9}))
+}
+
+// flakyOthers is a topic that is not a delivery record, whose messages fail to build while fail is set.
+type flakyOthers struct {
+	mu   sync.Mutex
+	fail bool
+}
+
+func (o *flakyOthers) Name() string                       { return "other" }
+func (o *flakyOthers) Filter(map[string]interface{}) bool { return true }
+func (o *flakyOthers) BuildMessage(_ context.Context, data map[string]interface{}) ([]*nModel.Message, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.fail {
+		return nil, errors.New("smtp down")
+	}
+	return nil, nil
+}
+
+// A notification whose send failed, and those behind it, are handed out again by the next round; so is a delivery
+// record whose update failed, with the rest of its destination's queue. One recorded is not handed out again while
+// the listing still shows it.
+func TestFailedNotificationsAreHandedOutAgain(t *testing.T) {
+	others := &flakyOthers{fail: true}
+	db := &fakeStore{unprocessed: []*model.Notification{{ID: 1, Topic: "other"}, {ID: 2, Topic: "other"}}}
+	m := &Manager{channels: map[string]channel.Channel{}, topics: map[string]topic.Topic{"other": others}, dbClient: db}
+	listen(t, m)
+	assert.Empty(t, db.updated, "nothing was sent")
+	others.mu.Lock()
+	others.fail = false
+	others.mu.Unlock()
+	listen(t, m)
+	assert.NotNil(t, db.byID(1), "the failed one again")
+	assert.NotNil(t, db.byID(2), "the one behind it")
+	listen(t, m)
+	assert.Len(t, db.updated, 2, "a recorded one is not handed out twice while it is still listed")
+
+	ch := &fakeChannel{name: nModel.ChannelHTTP}
+	rec := func(id int32) *model.Notification {
+		return &model.Notification{ID: id, Topic: "rec", Data: model.ExtType{"destination": "channel/a", "body": fmt.Sprint(id)}}
+	}
+	db = &fakeStore{unprocessed: []*model.Notification{rec(1), rec(2)}, updateErr: errors.New("down")}
+	m = &Manager{channels: map[string]channel.Channel{nModel.ChannelHTTP: ch}, topics: map[string]topic.Topic{"rec": &recorderTopic{}},
+		dbClient: db}
+	listen(t, m)
+	db.mu.Lock()
+	db.updateErr, db.updated = nil, nil
+	db.mu.Unlock()
+	listen(t, m)
+	assert.NotNil(t, db.byID(1), "the record whose update failed is handed out again")
+	assert.NotNil(t, db.byID(2), "with the rest of its destination's queue")
 }
 
 // stuckChannel never answers and ignores the context, as a direct SMTP send does.

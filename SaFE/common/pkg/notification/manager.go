@@ -174,9 +174,10 @@ func (m *Manager) listenNotifications(ctx context.Context) error {
 		m.running.Add(1)
 		go func() {
 			defer m.running.Done()
-			m.deliverQueue(ctx, queue)
+			done := m.deliverQueue(ctx, queue)
 			m.mu.Lock()
 			delete(m.busy, key)
+			m.release(queue[done:])
 			m.mu.Unlock()
 		}()
 	}
@@ -188,25 +189,38 @@ func (m *Manager) listenNotifications(ctx context.Context) error {
 		m.running.Add(1)
 		go func() {
 			defer m.running.Done()
-			if err := m.sendOthers(ctx, others); err != nil {
+			done, err := m.sendOthers(ctx, others)
+			if err != nil {
 				klog.Errorf("failed to send notifications: %v", err)
 			}
 			m.mu.Lock()
 			m.othersBusy = false
+			m.release(others[done:])
 			m.mu.Unlock()
 		}()
 	}
 	return nil
 }
 
-// deliverQueue sends one destination's delivery records in order, until a record cannot be updated.
-func (m *Manager) deliverQueue(ctx context.Context, queue []*model.Notification) {
-	for _, n := range queue {
+// release lets notifications that were handed out and not recorded be handed out again by the next round; those
+// recorded stay taken until a listing no longer shows them, so a listing made before they were recorded cannot hand
+// them out twice. The caller holds m.mu.
+func (m *Manager) release(notifications []*model.Notification) {
+	for _, n := range notifications {
+		delete(m.taken, n.ID)
+	}
+}
+
+// deliverQueue sends one destination's delivery records in order, until a record cannot be updated, and returns how
+// many it recorded.
+func (m *Manager) deliverQueue(ctx context.Context, queue []*model.Notification) int {
+	for i, n := range queue {
 		if err := m.deliver(ctx, m.topics[n.Topic].(topic.Recorder), n); err != nil {
 			klog.Errorf("failed to record the delivery %s/%s: %v", n.Topic, n.Name, err)
-			return
+			return i
 		}
 	}
+	return len(queue)
 }
 
 // destinationOf is what a delivery record is sent to: its destination, else its channel, else the record alone.
@@ -220,19 +234,19 @@ func destinationOf(n *model.Notification) string {
 	return fmt.Sprintf("record/%d", n.ID)
 }
 
-// sendOthers sends the notifications of the topics that are not delivery records, until one fails; that one and
-// those after it are tried again in the next round.
-func (m *Manager) sendOthers(ctx context.Context, notifications []*model.Notification) error {
-	for _, notification := range notifications {
+// sendOthers sends the notifications of the topics that are not delivery records, until one fails, and returns how
+// many it recorded; the caller releases the rest, which the next round hands out again.
+func (m *Manager) sendOthers(ctx context.Context, notifications []*model.Notification) (int, error) {
+	for i, notification := range notifications {
 		if err := m.SubmitMessage(ctx, notification); err != nil {
-			return err
+			return i, err
 		}
 		notification.SentAt = time.Now()
 		if err := m.dbClient.UpdateNotification(ctx, notification); err != nil {
-			return err
+			return i, err
 		}
 	}
-	return nil
+	return len(notifications), nil
 }
 
 // SubmitMessage submits a pre-built notification message for delivery.

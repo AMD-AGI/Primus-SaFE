@@ -93,6 +93,8 @@ func TestUID(t *testing.T) {
 	for _, other := range []string{
 		// The same startsAt fired again, after a resolve: a new row.
 		UID("c1.3f9c2a71d4e8b605", FiringKey(57, t0, 1), "firing", "channel/teams-infra"),
+		// A data plane started again, reusing the row id for a later firing.
+		UID("c1.3f9c2a71d4e8b605", FiringKey(41, t0.Add(48*time.Hour), 1), "firing", "channel/teams-infra"),
 		UID("c1.3f9c2a71d4e8b605", FiringKey(0, t0, 1), "firing", "channel/teams-infra"),
 		UID("c1.3f9c2a71d4e8b605", first, "resolved", "channel/teams-infra"),
 		UID("c1.3f9c2a71d4e8b605", first, "firing", "email/a@example.com"),

@@ -280,6 +280,7 @@ func (d *Dispatcher) resolveDone(key alertKey, firing string) bool {
 	return d.resolved[key] == firing
 }
 
+// markResolveDone remembers that the resolved of the alert's firing was dealt with.
 func (d *Dispatcher) markResolveDone(key alertKey, firing string) {
 	d.submittedMu.Lock()
 	defer d.submittedMu.Unlock()
