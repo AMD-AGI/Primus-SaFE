@@ -62,7 +62,7 @@ vmalert:
   # The VMRules it runs, in the release namespace.
   ruleSelector:
     matchLabels:
-      primus-safe.amd.com/managed-by: alert-controller
+      primus-safe.amd.com/managed-by: alert-controller # a label key, not a host; internal-scan: allow
   # Empty is the Service dataplane-alert-intake in the release namespace, port 8082.
   notifierUrl: ""
   # Added to every alert and every series of a recording rule.
