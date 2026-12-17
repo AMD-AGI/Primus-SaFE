@@ -98,6 +98,9 @@ type ListAlertSilenceResponse struct {
 	// UnavailableClusters, for a member, are the clusters whose alerts could not be read, so the silences acting on
 	// them may be missing from the list.
 	UnavailableClusters []UnavailableCluster `json:"unavailableClusters,omitempty"`
+	// TruncatedClusters, for a member, are the clusters whose alerts were read only in part, so the silences acting
+	// on the older ones may be missing.
+	TruncatedClusters []string `json:"truncatedClusters,omitempty"`
 }
 
 // NotificationChannelRequest is the body of POST and PUT /notification-channels. URL is the address of a Teams or

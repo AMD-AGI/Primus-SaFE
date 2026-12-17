@@ -460,13 +460,84 @@ func TestGetAlertCountsTheRange(t *testing.T) {
 		firings = append(firings, a)
 	}
 	readers["ccs300"] = &fakeAlertReader{alerts: firings, pageSize: alertDetailFirings}
-	db.EXPECT().ListDeliveries(gomock.Any(), "alert", gomock.Any()).Return(nil, int64(0), nil)
+	db.EXPECT().ListDeliveries(gomock.Any(), "alert", gomock.Any()).Return(nil, int64(0), nil).AnyTimes()
 	got := decodeAs[view.AlertDetail](t, call(t, h.GetAlert, admin, http.MethodGet, "ccs300.aaaaaaaaaaaaaaaa", "", nil, nil).Body.Bytes())
 	assert.Equal(t, alertDetailFirings+20, got.Count)
 	assert.Len(t, got.Events, 2*alertDetailFirings)
 	first := readers["ccs300"].opts[0]
-	assert.Equal(t, []time.Time{alertNow.Add(-7 * 24 * time.Hour), alertNow}, []time.Time{first.Start, first.End}, "the list's range")
+	assert.Equal(t, []time.Time{alertNow.Add(-alertMaxRange), alertNow}, []time.Time{first.Start, first.End},
+		"without a range, the widest a list allows")
 	assert.True(t, readers["ccs300"].opts[1].Latest)
+
+	got = decodeAs[view.AlertDetail](t, call(t, h.GetAlert, admin, http.MethodGet, "ccs300.aaaaaaaaaaaaaaaa",
+		"since=2026-12-01T00:00:00Z&until=2026-12-02T00:00:00Z&state=nonsense", nil, nil).Body.Bytes())
+	last := readers["ccs300"].opts[len(readers["ccs300"].opts)-2]
+	assert.Equal(t, []time.Time{time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)},
+		[]time.Time{last.Start, last.End}, "the range given; a list filter such as state does not fail the detail")
+	assert.Equal(t, http.StatusBadRequest, call(t, h.GetAlert, admin, http.MethodGet, "ccs300.aaaaaaaaaaaaaaaa", "since=never", nil, nil).Code)
+}
+
+// failingAfterReader answers its first pages, then fails, as a cluster that runs out of time part way.
+type failingAfterReader struct {
+	fakeAlertReader
+	pages int
+}
+
+func (f *failingAfterReader) ListAlerts(ctx context.Context, opts dataplaneclient.ListAlertsOptions) (*dataplaneclient.AlertList, error) {
+	if f.pages == 0 {
+		return nil, context.DeadlineExceeded
+	}
+	f.pages--
+	return f.fakeAlertReader.ListAlerts(ctx, opts)
+}
+
+// A cluster whose later page fails keeps the pages read, the newest alerts, and is marked as read in part; a member's
+// silence list carries the same marker. One whose first page fails is unavailable.
+func TestAClusterReadInPartKeepsItsPages(t *testing.T) {
+	m := member()
+	m.Spec.Resources = map[string][]string{common.UserWorkspaces: {"ws-b"}}
+	h, admin, db, readers := newAlertHandler(t, m)
+	workloadRows(db)
+	partial := &failingAfterReader{fakeAlertReader: *readers["crusoe"], pages: 1}
+	saved := newAlertReader
+	newAlertReader = func(h *Handler, c string) (alertReader, error) {
+		if c == "crusoe" {
+			return partial, nil
+		}
+		return saved(h, c)
+	}
+	got := decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, admin, http.MethodGet, "", "cluster=crusoe", nil, nil).Body.Bytes())
+	assert.Equal(t, []string{"crusoe.dddddddddddddddd"}, ids(got.Items), "the first page")
+	assert.Equal(t, []string{"crusoe"}, got.TruncatedClusters)
+	assert.Empty(t, got.UnavailableClusters)
+
+	partial.pages = 1
+	silences := decodeAs[view.ListAlertSilenceResponse](t, call(t, h.ListAlertSilence, m, http.MethodGet, "", "", nil, nil).Body.Bytes())
+	assert.Equal(t, []string{"crusoe"}, silences.TruncatedClusters)
+
+	partial.pages = 0
+	got = decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, admin, http.MethodGet, "", "cluster=crusoe", nil, nil).Body.Bytes())
+	assert.Empty(t, got.Items)
+	require.Len(t, got.UnavailableClusters, 1)
+}
+
+// A Node object named as another node's Kubernetes name does not give its workspace that node's alerts: the object's
+// name counts only when the Kubernetes name is not known.
+func TestAlertNodeNamesDoNotCross(t *testing.T) {
+	m := member()
+	m.Spec.Resources = map[string][]string{common.UserWorkspaces: {"ws-n"}}
+	crossed := workspaceNode("gpu-elsewhere", "crusoe", "ws-n")
+	crossed.Status.MachineStatus.HostName = "gpu-mine"
+	free := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-object-free", Labels: map[string]string{v1.ClusterIdLabel: "crusoe"}}}
+	free.Status.MachineStatus.HostName = "gpu-elsewhere"
+	h, _, db, readers := newAlertHandler(t, m, crossed, free)
+	workloadRows(db)
+	readers["crusoe"].alerts = []dataplaneclient.Alert{
+		{Fingerprint: fp("1"), AlertName: "a", Status: "firing", NodeName: "gpu-mine", FiredAt: at(1, 0)},
+		{Fingerprint: fp("2"), AlertName: "b", Status: "firing", NodeName: "gpu-elsewhere", FiredAt: at(2, 0)},
+	}
+	got := decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, m, http.MethodGet, "", "", nil, nil).Body.Bytes())
+	assert.Equal(t, []string{"crusoe.1111111111111111"}, ids(got.Items))
 }
 
 // The detail of an alert is every firing of it, newest first, with where it was sent.

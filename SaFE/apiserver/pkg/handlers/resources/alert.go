@@ -132,27 +132,35 @@ func parseAlertQuery(c *gin.Context) (*alertQuery, error) {
 		}
 		q.silenced = &b
 	}
-	now := alertCenterNow().UTC()
-	q.start, q.end = now.Add(-alertDefaultRange), now
 	var err error
-	if s := c.Query("until"); s != "" {
-		if q.end, err = parseTime("until", s); err != nil {
-			return nil, err
-		}
-		q.start = q.end.Add(-alertDefaultRange)
-	}
-	if s := c.Query("since"); s != "" {
-		if q.start, err = parseTime("since", s); err != nil {
-			return nil, err
-		}
-	}
-	if q.end.Before(q.start) {
-		return nil, commonerrors.NewBadRequest("until is before since")
-	}
-	if q.end.Sub(q.start) > alertMaxRange {
-		return nil, commonerrors.NewBadRequest(fmt.Sprintf("since and until are more than %d days apart", int(alertMaxRange.Hours()/24)))
+	if q.start, q.end, err = parseAlertRange(c, alertDefaultRange); err != nil {
+		return nil, err
 	}
 	return q, nil
+}
+
+// parseAlertRange reads since and until: until defaults to now and since to fallback before until; they may be at
+// most alertMaxRange apart.
+func parseAlertRange(c *gin.Context, fallback time.Duration) (start, end time.Time, err error) {
+	end = alertCenterNow().UTC()
+	if s := c.Query("until"); s != "" {
+		if end, err = parseTime("until", s); err != nil {
+			return start, end, err
+		}
+	}
+	start = end.Add(-fallback)
+	if s := c.Query("since"); s != "" {
+		if start, err = parseTime("since", s); err != nil {
+			return start, end, err
+		}
+	}
+	if end.Before(start) {
+		return start, end, commonerrors.NewBadRequest("until is before since")
+	}
+	if end.Sub(start) > alertMaxRange {
+		return start, end, commonerrors.NewBadRequest(fmt.Sprintf("since and until are more than %d days apart", int(alertMaxRange.Hours()/24)))
+	}
+	return start, end, nil
 }
 
 // alertViewer is what a user may see: everything for a system administrator; for a member, the alerts of the
@@ -229,7 +237,7 @@ func (v *alertViewer) sees(item *view.AlertItem) bool {
 }
 
 // nodeWorkspaces are the workspaces of the nodes, by cluster and the Kubernetes node name an alert names, which can
-// differ from the Node object's name; the object's name is taken as well when the two differ.
+// differ from the Node object's name.
 func (h *Handler) nodeWorkspaces(ctx context.Context) (map[string]map[string]string, error) {
 	nodes := &v1.NodeList{}
 	if err := h.List(ctx, nodes); err != nil {
@@ -245,12 +253,12 @@ func (h *Handler) nodeWorkspaces(ctx context.Context) (map[string]map[string]str
 		if out[cluster] == nil {
 			out[cluster] = map[string]string{}
 		}
-		if k8s := n.GetK8sNodeName(); k8s != "" {
-			out[cluster][k8s] = ws
+		// The object's name only when the Kubernetes name is not known: it can be another node's Kubernetes name.
+		name := n.GetK8sNodeName()
+		if name == "" {
+			name = n.Name
 		}
-		if _, ok := out[cluster][n.Name]; !ok {
-			out[cluster][n.Name] = ws
-		}
+		out[cluster][name] = ws
 	}
 	return out, nil
 }
@@ -371,7 +379,8 @@ func unavailableCluster(cluster string, err error) view.UnavailableCluster {
 }
 
 // readClusterAlerts reads the newest firing of every alert of a cluster that opts select, up to alertMaxPages pages,
-// and reports whether there were more. A dataplane-api older than the latest option answers every firing: only the
+// and reports whether it read only part of them: there were more pages, or a later page failed or ran out of time,
+// in which case the pages read are kept. A dataplane-api older than the latest option answers every firing: only the
 // newest of each fingerprint is kept, counted with the others.
 func (h *Handler) readClusterAlerts(ctx context.Context, cluster string, opts dataplaneclient.ListAlertsOptions) ([]dataplaneclient.Alert, bool, error) {
 	reader, err := newAlertReader(h, cluster)
@@ -393,6 +402,11 @@ func (h *Handler) readClusterAlerts(ctx context.Context, cluster string, opts da
 	for range alertMaxPages {
 		page, err := reader.ListAlerts(ctx, opts)
 		if err != nil {
+			if len(out) > 0 {
+				// The pages read are the newest alerts: kept, and the cluster marked as read in part.
+				klog.Warningf("cluster %s: a page of alerts after the first %d: %v; those are listed", cluster, len(out), err)
+				return out, true, nil
+			}
 			return nil, false, err
 		}
 		add(page.Items)
@@ -708,8 +722,10 @@ func detailError(id, cluster string, err error) error {
 		ErrorMessage: fmt.Sprintf("the alerts of cluster %s cannot be read now", cluster)}
 }
 
-// getAlert reads the firings of one alert within the range a list takes, by its cluster and fingerprint prefix, at
-// most alertDetailFirings of them, with two events each; its count is the firings in the range, as in the list. An
+// getAlert reads the firings of one alert within since and until, by its cluster and fingerprint prefix, at most
+// alertDetailFirings of them, with two events each; its count is the firings in that range, as a list over it counts
+// them. Without a range it reads the widest a list allows, alertMaxRange, so the id an item or a delivery record
+// links to is found whatever the list's range was. An
 // alert the user may not see is not found, and so is an alert of a cluster that does not exist or that a member has
 // nothing in, before any data plane is asked, so neither tells what exists.
 func (h *Handler) getAlert(c *gin.Context) (interface{}, error) {
@@ -733,13 +749,14 @@ func (h *Handler) getAlert(c *gin.Context) (interface{}, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	q, err := parseAlertQuery(c)
+	// Without a range, the widest a list allows: a link from a list or a delivery record carries the id only.
+	start, end, err := parseAlertRange(c, alertMaxRange)
 	if err != nil {
 		return nil, err
 	}
 	readCtx, cancel := context.WithTimeout(ctx, alertReadTimeout)
 	defer cancel()
-	opts := dataplaneclient.ListAlertsOptions{Fingerprint: fp, Start: q.start, End: q.end, Limit: alertDetailFirings}
+	opts := dataplaneclient.ListAlertsOptions{Fingerprint: fp, Start: start, End: end, Limit: alertDetailFirings}
 	reader, err := newAlertReader(h, cluster)
 	var list *dataplaneclient.AlertList
 	if err == nil {
