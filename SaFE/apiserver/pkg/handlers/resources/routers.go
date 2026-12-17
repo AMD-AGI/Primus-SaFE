@@ -157,6 +157,7 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			clusters.GET(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), h.GetAddon)
 			clusters.GET(fmt.Sprintf("/:%s/dataplane/v1/*%s", common.Name, dataplanePathParam), middleware.AuditRead("dataplane"), h.ProxyDataplane)
 			clusters.POST(fmt.Sprintf("/:%s/dataplane/v1/*%s", common.Name, dataplanePathParam), middleware.AuditRead("dataplane"), h.ProxyDataplane)
+			clusters.GET(fmt.Sprintf("/:%s/gpu-aggregation/:%s/hourly-stats", common.Name, gpuDimensionParam), h.GetGPUHourlyStats)
 			clusters.GET(fmt.Sprintf("/:%s/storagenodes", common.Name), h.ListStorageNode)
 		}
 
