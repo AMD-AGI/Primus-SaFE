@@ -904,6 +904,76 @@ console_return_prefixes='[]'"
 expect "live trusted proxies cannot be read: refused" refused
 expect "live trusted proxies cannot be read: says so" grep -q 'apiserver.trusted_proxies is unknown' "$OUT/log"
 
+# dataplane.debug_agent.users: .env wins (a JSON array of user ids); otherwise the running release keeps
+# its list, and a fresh install lists none. rate and burst stay the chart's values.
+debug_agent_has() { # debug_agent_has <line>: the rendered dataplane.debug_agent holds that line
+  awk '/^      debug_agent:$/ {a = 1; next} a && !/^        / {a = 0} a' "$OUT/rendered.yaml" | grep -qxF -- "        $1"
+}
+DAU='dataplane_debug_agent_users='"'"'["57938d0501931c23b57174e37b83b601","user-b"]'"'"
+DAU_RENDERED='users: ["57938d0501931c23b57174e37b83b601","user-b"]'
+run_upgrade "" ""
+expect "debug agent users, fresh install: applied" applied
+expect "debug agent users, fresh install: none" debug_agent_has 'users: []'
+expect "debug agent users, fresh install: chart rate" debug_agent_has 'rate: 5'
+expect "debug agent users, fresh install: chart burst" debug_agent_has 'burst: 5'
+run_upgrade "" "$DAU"
+expect "debug agent users from .env: applied" applied
+expect "debug agent users from .env: rendered" debug_agent_has "$DAU_RENDERED"
+expect "debug agent users from .env: chart rate" debug_agent_has 'rate: 5'
+expect "debug agent users from .env: chart burst" debug_agent_has 'burst: 5'
+run_upgrade "" "dataplane_debug_agent_users="
+expect "empty debug agent users is the empty list: applied" applied
+expect "empty debug agent users is the empty list: rendered" debug_agent_has 'users: []'
+for bad in 'user-a' '"user-a"' '{"a":"user-a"}' '[1]' '["user-a",""]' '["user a"]' '["user-a\n"]'; do
+  run_upgrade "" "dataplane_debug_agent_users='$bad'"
+  expect "debug agent users $bad: refused" refused
+  expect "debug agent users $bad: says so" grep -q 'dataplane_debug_agent_users in .env is not a JSON array of user ids' "$OUT/log"
+done
+RUN_PATH="$NOJQ" run_upgrade "" "$DAU"
+expect "no jq, debug agent users: refused" refused
+expect "no jq, debug agent users: asks for jq" grep -q 'jq is required when .env sets dataplane_debug_agent_users' "$OUT/log"
+LIVE_DAU='{"apiserver":{"replicas":2},"dataplane":{"debug_agent":{"users":["57938d0501931c23b57174e37b83b601","user-b"]}}}'
+run_upgrade "$LIVE_DAU" ""
+expect "live debug agent users, no .env key: applied" applied
+expect "live debug agent users, no .env key: kept" debug_agent_has "$DAU_RENDERED"
+expect "live debug agent users, no .env key: chart rate" debug_agent_has 'rate: 5'
+FAKE_LIST_TAB=1 run_upgrade "$LIVE_DAU" ""
+expect "live debug agent users, release row with a tab: kept" debug_agent_has "$DAU_RENDERED"
+run_upgrade '{"dataplane":{"debug_agent":{"users":"57938d0501931c23b57174e37b83b601, user-b,"}}}' ""
+expect "live debug agent users as a comma separated string: kept as a list" debug_agent_has "$DAU_RENDERED"
+run_upgrade '{"dataplane":{"debug_agent":{"users":"user-a"}}}' ""
+expect "live debug agent users as one string: kept as a list" debug_agent_has 'users: ["user-a"]'
+for live in '{"dataplane":{"debug_agent":{"users":[]}}}' '{"dataplane":{"debug_agent":{"users":""}}}' \
+  '{"dataplane":{"debug_agent":{"users":null}}}' '{"dataplane":{"debug_agent":{"rate":5}}}' \
+  '{"dataplane":{"debug_agent":null}}' '{"dataplane":null}' '{"apiserver":{"replicas":2}}'; do
+  run_upgrade "$live" ""
+  expect "live $live, no .env key: applied" applied
+  expect "live $live, no .env key: none" debug_agent_has 'users: []'
+  RUN_PATH="$NOJQ" run_upgrade "$live" ""
+  expect "no jq, live $live, no .env key: applied" applied
+done
+run_upgrade "$LIVE_DAU" "dataplane_debug_agent_users='[\"user-c\"]'"
+expect "live debug agent users, .env wins: rendered" debug_agent_has 'users: ["user-c"]'
+run_upgrade "$LIVE_DAU" "dataplane_debug_agent_users='[]'"
+expect "live debug agent users, .env empties the list: rendered" debug_agent_has 'users: []'
+RUN_PATH="$NOJQ" run_upgrade "$LIVE_DAU" ""
+expect "no jq, live debug agent users, no .env key: refused" refused
+expect "no jq, live debug agent users, no .env key: asks for jq" grep -q 'runs with dataplane.debug_agent.users' "$OUT/log"
+RUN_PATH="$NOJQ" run_upgrade '{"dataplane":{"debug_agent":{"users":"user-a,user-b"}}}' ""
+expect "no jq, live debug agent users as a string, no .env key: refused" refused
+RUN_PATH="$NOJQ" run_upgrade '{"dataplane":{"alerts":{"users":["user-a"]},"debug_agent":{"rate":5},"viewers":{"users":["user-b"]}},"other":{"debug_agent":{"users":["user-c"]}}}' ""
+expect "no jq, users of other keys only: applied" applied
+FAKE_GET_FAIL=1 run_upgrade "$LIVE_DAU" "$AUTH_ENV
+oidc_login_enable=false
+sso_bridge_allowlist='[]'
+external_user_dir_mounts=true
+workload_low_utilization_enable=true
+robust_management_cluster=tw-project2
+console_return_prefixes='[]'
+apiserver_trusted_proxies='[]'"
+expect "live debug agent users cannot be read: refused" refused
+expect "live debug agent users cannot be read: says so" grep -q 'dataplane.debug_agent.users is unknown' "$OUT/log"
+
 # cluster_nets: per-cluster NICs reach the rendered workload templates. Every listed cluster has its own templates,
 # and default_cluster names the one whose templates serve a cluster that is not listed.
 CN='cluster_nets='"'"'{"crusoe":{"ethernet_nic":"eth9","rdma_nic":"rdma8,rdma9"},"ccs300":{"ethernet_nic":"bond0.2142","rdma_nic":"bnxt_re0,bnxt_re1"},"half":{"rdma_nic":"mlx5_0"}}'"'"

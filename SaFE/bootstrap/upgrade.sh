@@ -1089,8 +1089,8 @@ resolve_trusted_proxies() {
 
 # resolve_debug_agent_users sets DEBUG_AGENT_USERS to the dataplane.debug_agent.users (JSON) the upgrade
 # renders, or "" for the chart's empty list. dataplane_debug_agent_users in .env wins. Without it the
-# running release keeps its list. Without jq a release that has a list cannot carry it over, so the
-# upgrade stops and asks for jq.
+# running release keeps its list; a comma separated string of that release is carried over as a list.
+# Without jq a release that has a list cannot carry it over, so the upgrade stops and asks for jq.
 resolve_debug_agent_users() {
   local releases live
   DEBUG_AGENT_USERS=""
@@ -1111,6 +1111,7 @@ resolve_debug_agent_users() {
       return 1
     fi
     if ! DEBUG_AGENT_USERS=$(jq -c '.dataplane.debug_agent.users // empty
+        | if type == "string" then [split(",")[] | gsub("^\\s+|\\s+$"; "") | select(length > 0)] else . end
         | select(type == "array" and length > 0)' <<<"$live"); then
       echo "Error: cannot read dataplane.debug_agent.users from the values of release $chart_name" >&2
       return 1
@@ -1122,7 +1123,7 @@ resolve_debug_agent_users() {
     return 1
   fi
   if awk '/^dataplane:/ {d = 1; next} /^[^ #]/ {d = 0; a = 0} d && /^  debug_agent:/ {a = 1; next} d && /^  [^ #]/ {a = 0}
-      a && /^    users:/ && !/: *(null|\[\]) *$/ {found = 1} END {exit !found}' <<<"$live"; then
+      a && /^    users:/ && !/: *(null|\[\]|"") *$/ {found = 1} END {exit !found}' <<<"$live"; then
     echo "Error: release $chart_name runs with dataplane.debug_agent.users, which .env does not set, and without jq it" >&2
     echo "       cannot be carried over. Nothing has been changed. Install jq and run the upgrade again." >&2
     return 1
