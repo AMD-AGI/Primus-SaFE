@@ -17,7 +17,9 @@
       </div>
     </template>
 
+    <DataPlaneUnavailable v-if="failure" :failure="failure" @retry="load" />
     <div
+      v-else
       ref="el"
       v-loading="loading"
       element-loading-text="Loading..."
@@ -32,14 +34,11 @@ import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { getLensHourlyStats } from '@/services/workload'
+import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
+import { getWorkloadGpuHourlyStats } from '@/services/workload'
+import { dataPlaneFailureOf, type DataPlaneFailure } from '@/utils/httpStatus'
 import { last24hUtcExact } from '@/utils/index'
-import {
-  toUtilSeries,
-  type GpuHourlyStat,
-  type GpuUtilSeries,
-  type GpuUtilWorkload,
-} from './gpuUtil'
+import { toUtilSeries, type GpuUtilSeries, type GpuUtilWorkload } from './gpuUtil'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 
@@ -56,30 +55,30 @@ const title = computed(() =>
 )
 const loading = ref(false)
 const series = ref<GpuUtilSeries>({ x: [], avg: [] })
+const failure = ref<DataPlaneFailure>()
 
 // Counts the reads, so that an answer arriving after a later read began is not drawn under the
 // later workload's title.
 let reads = 0
 
-const load = async (w: GpuUtilWorkload) => {
+const load = async () => {
+  const w = props.workload
+  if (!w) return
   const read = ++reads
   series.value = { x: [], avg: [] }
+  failure.value = undefined
   loading.value = true
   try {
-    const { start_time, end_time } = last24hUtcExact()
-    const res = await getLensHourlyStats({
-      cluster: w.clusterId,
+    const rows = await getWorkloadGpuHourlyStats(w.clusterId, {
       namespace: w.workspaceId,
       workload_name: w.workloadId,
-      order_by: 'time',
-      order_direction: 'desc',
-      start_time,
-      end_time,
+      ...last24hUtcExact(),
     })
-    const rows = ((res?.data?.data ?? res?.data ?? res) as GpuHourlyStat[]) || []
     if (read === reads) series.value = toUtilSeries(rows)
-  } catch {
-    // The request layer has shown the failure; the chart stays empty.
+  } catch (e) {
+    // Any failure that is not the data plane's has been shown by the request layer; the chart
+    // stays empty.
+    if (read === reads) failure.value = dataPlaneFailureOf(e)
   } finally {
     if (read === reads) loading.value = false
   }
@@ -87,6 +86,14 @@ const load = async (w: GpuUtilWorkload) => {
 
 const el = ref<HTMLDivElement | null>(null)
 let chart: echarts.ECharts | null = null
+
+// The chart's element is taken away while a failure is shown in its place, and a new one comes
+// back with the next read.
+watch(el, (node) => {
+  if (node) return
+  chart?.dispose()
+  chart = null
+})
 
 const render = () => {
   if (!el.value) return
@@ -203,7 +210,7 @@ watch(
   () => props.visible,
   (v) => {
     if (!v) return
-    if (props.workload) load(props.workload)
+    load()
     // The chart's element exists only once the dialog has opened.
     setTimeout(render, 0)
   },

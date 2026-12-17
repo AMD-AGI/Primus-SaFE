@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { formatUtilPct, toUtilSeries } from './gpuUtil'
 
 describe('formatUtilPct', () => {
-  it('reads a value up to 1 as a fraction and anything above as a percentage', () => {
-    expect(formatUtilPct(0.5)).toBe('50.0%')
+  it('reads every value as a percentage, also one below 1', () => {
+    expect(formatUtilPct(0.5)).toBe('0.5%')
     expect(formatUtilPct(37.26)).toBe('37.3%')
     expect(formatUtilPct(null)).toBe('-')
   })
@@ -24,6 +24,6 @@ describe('toUtilSeries', () => {
     ])
 
     expect(series.x[0]).toBe(label)
-    expect(series.avg).toEqual([45.67, null, 81.24])
+    expect(series.avg).toEqual([0.4567, null, 81.239])
   })
 })

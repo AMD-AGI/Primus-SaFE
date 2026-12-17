@@ -1,5 +1,5 @@
 import request from '@/services/request'
-import { lensRequest, rootCauseRequest } from '@/services/request'
+import { rootCauseRequest } from '@/services/request'
 import type {
   WorkloadParams,
   SubmitWorkloadRequest,
@@ -11,6 +11,8 @@ import type {
   EditWorkloadRequest,
   RootCauseAnalysisResult,
   WorkloadPendingReason,
+  GpuHourlyStat,
+  GpuHourlyStatsResp,
 } from './type'
 
 const LONG_TIMEOUT = 30_000
@@ -116,42 +118,17 @@ export const batchDelWorkload = (data: { workloadIds: string[] }): Promise<any> 
 export const batchStopWorkload = (data: { workloadIds: string[] }): Promise<any> =>
   request.post('/workloads/stop', data)
 
-function toQuery(obj?: Record<string, any>) {
-  const usp = new URLSearchParams()
-  if (!obj) return ''
-  for (const [k, v] of Object.entries(obj)) {
-    if (v == null) continue
-    if (Array.isArray(v)) v.forEach((i) => usp.append(k, String(i)))
-    else if (v instanceof Date) usp.append(k, v.toISOString())
-    else usp.append(k, String(v))
-  }
-  return usp.toString()
-}
-// The GPU panels are supplementary and every caller already renders a missing payload as an
-// empty chart, so an unauthorized lens resolves to nothing rather than rejecting into callers
-// that have no catch. Any other status keeps the global error handling.
-const emptyOnUnauthorized = (err: any) => {
-  if (err?.response?.status === 401) return undefined
-  throw err
-}
-
-export const getLensHourlyStats = (p: {
-  cluster: string
-  namespace: string
-  start_time?: string
-  end_time?: string
-  page?: number
-  page_size?: number
-  order_by?: string
-  workload_name?: string
-  order_direction?: 'asc' | 'desc'
-}) => {
-  const qs = toQuery(p)
-  return lensRequest
-    .get(`/gpu-aggregation/workloads/hourly-stats${qs ? `?${qs}` : ''}`, {
-      params: undefined as any,
-    })
-    .catch(emptyOnUnauthorized)
+// A workload's hourly GPU statistics between two RFC 3339 times, oldest hour first, read from its
+// cluster's data plane. `namespace` is the workload's workspace and `workload_name` its id.
+export const getWorkloadGpuHourlyStats = async (
+  cluster: string,
+  params: { namespace: string; workload_name: string; start_time: string; end_time: string },
+): Promise<GpuHourlyStat[]> => {
+  const res: GpuHourlyStatsResp = await request.get(
+    `/clusters/${encodeURIComponent(cluster)}/gpu-aggregation/workload/hourly-stats`,
+    { params: { ...params, order_direction: 'asc' }, timeout: LONG_TIMEOUT, dataPlaneRead: true },
+  )
+  return res.data.data
 }
 
 // Root Cause Analysis
