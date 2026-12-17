@@ -435,8 +435,8 @@ FAKE_LIST_FAIL=1 run_upgrade "$LIVE_EXTERNAL" ""
 expect "releases cannot be listed: refused" refused
 expect "releases cannot be listed: says so" grep -q 'cannot list the helm releases' "$OUT/log"
 # but an explicit mode needs no reading of the release's values (nor do explicit SSO settings, nor
-# an explicit external_user_dir_mounts, nor explicit console_return_prefixes, robust_management_cluster or
-# apiserver_trusted_proxies)
+# an explicit external_user_dir_mounts, nor explicit console_return_prefixes, robust_management_cluster,
+# apiserver_trusted_proxies or dataplane_debug_agent_users)
 FAKE_GET_FAIL=1 run_upgrade "$LIVE_EXTERNAL" "$AUTH_ENV
 oidc_login_enable=false
 sso_bridge_allowlist='[]'
@@ -444,7 +444,8 @@ external_user_dir_mounts=true
 workload_low_utilization_enable=true
 robust_management_cluster=tw-project2
 console_return_prefixes='[]'
-apiserver_trusted_proxies='[]'"
+apiserver_trusted_proxies='[]'
+dataplane_debug_agent_users='[]'"
 expect "release values cannot be read, .env has every key: applied" applied
 
 # 10. Values that cannot be used are refused before anything is changed.
