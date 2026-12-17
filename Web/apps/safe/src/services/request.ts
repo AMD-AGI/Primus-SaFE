@@ -28,19 +28,8 @@ declare module 'axios' {
 /** ---- Flag to prevent concurrent 401 handling ---- **/
 let isHandling401 = false
 
-type InterceptorOptions = {
-  /**
-   * Whether a 401 from this instance means the browser session is gone. Only the API that
-   * issues the session should claim that; see the 401 branch below.
-   */
-  ownsSession?: boolean
-}
-
 /** ---- Attach interceptors to an axios instance ---- **/
-function attachInterceptors(
-  instance: AxiosInstance,
-  { ownsSession = true }: InterceptorOptions = {},
-) {
+function attachInterceptors(instance: AxiosInstance) {
   instance.interceptors.request.use((config) => config)
 
   instance.interceptors.response.use(
@@ -74,13 +63,6 @@ function attachInterceptors(
       const status = error?.response?.status as number | undefined
 
       if (status === 401) {
-        // An auxiliary service can be unauthorized on its own, typically because it sits behind
-        // a different gateway than /api. Ending the session there turns a panel that cannot
-        // load into a login loop: the redirect goes through SSO, comes back, requests again.
-        if (!ownsSession) {
-          return Promise.reject(error)
-        }
-
         // Prevent duplicate 401 handling from concurrent requests (race condition)
         if (isHandling401) {
           return Promise.reject(error)
@@ -166,37 +148,6 @@ export const request = axios.create({
 })
 attachInterceptors(request)
 
-function buildQuery(params?: Record<string, any>) {
-  const usp = new URLSearchParams()
-  if (!params) return ''
-  for (const [k, v] of Object.entries(params)) {
-    if (v == null) continue
-    if (Array.isArray(v)) v.forEach((i) => usp.append(k, String(i)))
-    else if (v instanceof Date) usp.append(k, v.toISOString())
-    else usp.append(k, String(v))
-  }
-  return usp.toString()
-}
-
-const lensRequest = axios.create({
-  baseURL: import.meta.env.VITE_LENS_BASE_URL || '/lens/v1',
-  timeout: 10000,
-  withCredentials: true,
-})
-
-// Manually serialize params to the URL and clear config.params to bypass any case-transformers
-lensRequest.interceptors.request.use((config) => {
-  const qs = buildQuery(config.params as any)
-  if (qs) {
-    const url = config.url || ''
-    config.url = url + (url.includes('?') ? '&' : '?') + qs
-  }
-  config.params = undefined
-  return config
-})
-
-attachInterceptors(lensRequest, { ownsSession: false })
-
 // Root Cause Analysis Request
 const rootCauseRequest = axios.create({
   baseURL: import.meta.env.VITE_ROOT_CAUSE_BASE_URL || '/root-cause-skills',
@@ -262,4 +213,4 @@ clawRequest.interceptors.response.use(
 )
 
 export default request
-export { lensRequest, rootCauseRequest, clawRequest }
+export { rootCauseRequest, clawRequest }
