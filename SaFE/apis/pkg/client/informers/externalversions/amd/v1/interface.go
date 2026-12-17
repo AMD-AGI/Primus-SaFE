@@ -18,6 +18,8 @@ type Interface interface {
 	AddonSuites() AddonSuiteInformer
 	// AddonTemplates returns a AddonTemplateInformer.
 	AddonTemplates() AddonTemplateInformer
+	// Alerts returns a AlertInformer.
+	Alerts() AlertInformer
 	// AlertRules returns a AlertRuleInformer.
 	AlertRules() AlertRuleInformer
 	// AlertSilences returns a AlertSilenceInformer.
@@ -84,6 +86,11 @@ func (v *version) AddonSuites() AddonSuiteInformer {
 // AddonTemplates returns a AddonTemplateInformer.
 func (v *version) AddonTemplates() AddonTemplateInformer {
 	return &addonTemplateInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// Alerts returns a AlertInformer.
+func (v *version) Alerts() AlertInformer {
+	return &alertInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
 // AlertRules returns a AlertRuleInformer.

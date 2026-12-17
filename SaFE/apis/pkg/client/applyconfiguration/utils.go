@@ -44,6 +44,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.AddonTemplateSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AddonTemplateStatus"):
 		return &amdv1.AddonTemplateStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("Alert"):
+		return &amdv1.AlertApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AlertMatcher"):
 		return &amdv1.AlertMatcherApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AlertNotification"):
@@ -62,6 +64,10 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.AlertSilenceApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AlertSilenceSpec"):
 		return &amdv1.AlertSilenceSpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertStatus"):
+		return &amdv1.AlertStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertSubject"):
+		return &amdv1.AlertSubjectApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Capacity"):
 		return &amdv1.CapacityApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("CephProvisionSpec"):

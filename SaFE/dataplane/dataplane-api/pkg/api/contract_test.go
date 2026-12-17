@@ -54,6 +54,8 @@ var contractFixtures = map[string]contractFixture{
 	"training_points":           trainingPointsFixture,
 	"events_list":               eventsListFixture,
 	"events_workload":           eventsWorkloadFixture,
+	"alerts_list":               alertsListFixture,
+	"alert_get":                 alertGetFixture,
 	"logs_search":               logsSearchFixture,
 	"retention":                 retentionFixture,
 	"prometheus_query":          prometheusFixture,

@@ -30,3 +30,22 @@ spec:
       targetPort: prometheus
       protocol: TCP
       name: http
+{{- if .Values.alerts.enabled }}
+---
+{{- /* The alert intake alone, for senders in the cluster; no one is granted its service proxy. */}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.alerts.intake.name }}
+  labels:
+    {{- include "dataplane-api.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "dataplane-api.selectorLabels" . | nindent 4 }}
+  ports:
+    - port: {{ .Values.alerts.intake.port }}
+      targetPort: intake
+      protocol: TCP
+      name: http
+{{- end }}

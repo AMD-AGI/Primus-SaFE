@@ -47,6 +47,8 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().AddonSuites().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("addontemplates"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().AddonTemplates().Informer()}, nil
+	case v1.SchemeGroupVersion.WithResource("alerts"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().Alerts().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("alertrules"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Amd().V1().AlertRules().Informer()}, nil
 	case v1.SchemeGroupVersion.WithResource("alertsilences"):

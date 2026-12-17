@@ -28,6 +28,10 @@ func (c *FakeAmdV1) AddonTemplates(namespace string) v1.AddonTemplateInterface {
 	return newFakeAddonTemplates(c, namespace)
 }
 
+func (c *FakeAmdV1) Alerts(namespace string) v1.AlertInterface {
+	return newFakeAlerts(c, namespace)
+}
+
 func (c *FakeAmdV1) AlertRules() v1.AlertRuleInterface {
 	return newFakeAlertRules(c)
 }

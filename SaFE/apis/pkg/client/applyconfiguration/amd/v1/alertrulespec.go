@@ -21,10 +21,13 @@ type AlertRuleSpecApplyConfiguration struct {
 	Log      *LogRuleApplyConfiguration              `json:"log,omitempty"`
 	// Subject says which object the alert is about, by the alert label that holds it, for example node.
 	Subject *AlertRuleSubjectApplyConfiguration `json:"subject,omitempty"`
-	// Labels are added to every alert of the rule.
+	// Labels are added to every alert of the rule. alertname, cluster, rule and severity are set by the platform and
+	// refused here. vmalert expands each value as it does an annotation, so a value is a template too ({{ $labels.node }});
+	// a log rule's labels are expanded the same way. A value that does not parse is refused.
 	Labels map[string]string `json:"labels,omitempty"`
-	// Annotations are added to every alert of the rule, for example summary; they may use the alert's labels as
-	// vmalert templates do ({{ $labels.node }}).
+	// Annotations are added to every alert of the rule, for example summary. Each value is a Go template as vmalert
+	// renders it, with its variables ({{ $labels.node }}, {{ $value }}) and functions; a log rule's alerts are
+	// rendered with the same variables. A value that does not parse is refused.
 	Annotations  map[string]string                    `json:"annotations,omitempty"`
 	Notification *AlertNotificationApplyConfiguration `json:"notification,omitempty"`
 	// Disabled rules are not rendered into the data planes; their alerts stop.

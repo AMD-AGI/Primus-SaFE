@@ -1,0 +1,50 @@
+{
+  "description": "Firings of alerts from alert_events, newest fired_at first; a firing counts when it was firing during [start, end]. labels and annotations are objects, empty when there are none.",
+  "request": {
+    "method": "GET",
+    "path": "/dataplane/v1/alerts",
+    "query": "limit=50&node=node-02&start=2026-12-09T00%3A00%3A00Z",
+    "caller": "safe-apiserver"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": 1042,
+          "fingerprint": "3f9c2a71d4e8b6050c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b",
+          "alert_name": "GPUHang",
+          "severity": "critical",
+          "status": "firing",
+          "source": "metric",
+          "node_name": "node-02",
+          "workload_id": "5b8e2a10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+          "message": "GPU 3 on node-02 is hung",
+          "labels": {"alertname": "GPUHang", "entity_scope": "gpu", "gpu_id": "3", "node": "node-02", "workload": "5b8e2a10-3c4d-4e5f-8a9b-0c1d2e3f4a5b"},
+          "annotations": {"summary": "GPU 3 on node-02 is hung"},
+          "fired_at": "2026-12-09T07:02:30.000Z",
+          "resolved_at": null,
+          "last_seen": "2026-12-09T07:19:30.000Z"
+        },
+        {
+          "id": 1017,
+          "fingerprint": "8d41b2c3a4f5e6d7c8b9a0f1e2d3c4b5a6f7e8d9c0b1a2f3e4d5c6b7a8f9e0d1",
+          "alert_name": "RDMALinkDown",
+          "severity": "warning",
+          "status": "resolved",
+          "source": "metric",
+          "node_name": "node-02",
+          "workload_id": "",
+          "message": "mlx5_0 on node-02 is down",
+          "labels": {"alertname": "RDMALinkDown", "entity_scope": "rdma", "node": "node-02", "rdma_dev": "mlx5_0"},
+          "annotations": {},
+          "fired_at": "2026-12-09T05:10:00.000Z",
+          "resolved_at": "2026-12-09T05:40:12.000Z",
+          "last_seen": "2026-12-09T05:38:00.000Z"
+        }
+      ],
+      "continue": "",
+      "server_time": "2026-12-09T07:20:00.123Z"
+    }
+  }
+}

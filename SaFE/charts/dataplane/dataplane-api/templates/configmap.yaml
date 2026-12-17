@@ -86,3 +86,24 @@ data:
         workload_uid_label: {{ .metrics.workloadUidLabel | quote }}
         workload_namespace_label: {{ .metrics.workloadNamespaceLabel | quote }}
     {{- end }}
+
+    {{- with .Values.alerts }}
+
+    alerts:
+      enabled: {{ .enabled }}
+      intake_port: {{ .intake.port }}
+      stale_after: {{ .staleAfter | quote }}
+      sweep_interval: {{ .sweepInterval | quote }}
+      seen_interval: {{ .seenInterval | quote }}
+      resolved_ttl: {{ .resolvedTTL | quote }}
+      max_objects: {{ .maxObjects }}
+      retention: {{ .retention | quote }}
+      max_body_bytes: {{ .maxBodyBytes | int64 }}
+      write_workers: {{ .writeWorkers }}
+      # Resolved from the container env, never a literal in this file.
+      agent_token: "${ALERT_AGENT_TOKEN}"
+      kube_qps: {{ .kubeQPS }}
+      kube_burst: {{ .kubeBurst }}
+      max_open_conns: {{ .maxOpenConns }}
+      max_in_flight: {{ .maxInFlight }}
+    {{- end }}

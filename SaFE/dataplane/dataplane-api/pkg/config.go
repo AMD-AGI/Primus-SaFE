@@ -13,6 +13,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/alerts"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/api"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/statistics"
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
@@ -30,6 +31,63 @@ type Config struct {
 	Retention  map[string]Duration `yaml:"retention"`
 	Readiness  ReadinessConfig     `yaml:"readiness"`
 	Statistics StatisticsConfig    `yaml:"statistics"`
+	Alerts     AlertsConfig        `yaml:"alerts"`
+}
+
+// AlertsConfig configures the alerts module, which every replica runs: the intake, alert_events
+// and the Alert objects.
+type AlertsConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// IntakePort serves the intake routes alone, for the Service dataplane-alert-intake.
+	IntakePort int `yaml:"intake_port"`
+	// Namespace holds the Alert objects; empty is the pod's namespace, from POD_NAMESPACE.
+	Namespace     string   `yaml:"namespace"`
+	StaleAfter    Duration `yaml:"stale_after"`
+	SweepInterval Duration `yaml:"sweep_interval"`
+	SeenInterval  Duration `yaml:"seen_interval"`
+	ResolvedTTL   Duration `yaml:"resolved_ttl"`
+	MaxObjects    int      `yaml:"max_objects"`
+	// Retention is how long alert_events keeps the alerts that ended.
+	Retention    Duration `yaml:"retention"`
+	MaxBodyBytes int64    `yaml:"max_body_bytes"`
+	WriteWorkers int      `yaml:"write_workers"`
+	// AgentToken is a literal or a "${ENV}" placeholder; empty closes POST /api/v1/alerts/agent.
+	AgentToken string `yaml:"agent_token"`
+	// KubeQPS and KubeBurst bound the module's requests to the kube-apiserver.
+	KubeQPS      float32 `yaml:"kube_qps"`
+	KubeBurst    int     `yaml:"kube_burst"`
+	MaxOpenConns int     `yaml:"max_open_conns"`
+	// MaxInFlight bounds the intake requests served at once; one more is answered 503. Each holds up to
+	// max_body_bytes and records its alerts on the module's pool, under server.request_timeout.
+	MaxInFlight int `yaml:"max_in_flight"`
+}
+
+// moduleConfig is the alerts module's configuration: the defaults with what is set here. A value that
+// is set, negative ones included, goes to Validate; 0 cannot be told from absent and keeps the default.
+func (c AlertsConfig) moduleConfig() alerts.Config {
+	out := alerts.DefaultConfig()
+	out.Namespace = c.Namespace
+	if out.Namespace == "" {
+		out.Namespace = os.Getenv("POD_NAMESPACE")
+	}
+	out.AgentToken = strings.TrimSpace(resolveEnv(c.AgentToken))
+	for dst, d := range map[*time.Duration]Duration{
+		&out.StaleAfter: c.StaleAfter, &out.SweepInterval: c.SweepInterval, &out.SeenInterval: c.SeenInterval,
+		&out.ResolvedTTL: c.ResolvedTTL, &out.Retention: c.Retention,
+	} {
+		if d != 0 {
+			*dst = d.D()
+		}
+	}
+	for dst, n := range map[*int]int{&out.MaxObjects: c.MaxObjects, &out.WriteWorkers: c.WriteWorkers} {
+		if n != 0 {
+			*dst = n
+		}
+	}
+	if c.MaxBodyBytes != 0 {
+		out.MaxBodyBytes = c.MaxBodyBytes
+	}
+	return out
 }
 
 // StatisticsConfig configures the statistics module, which runs on the replica holding its Lease.
@@ -170,6 +228,11 @@ func (d PostgresConfig) WritableDSN() string {
 	return d.dsn("dataplane-api-statistics")
 }
 
+// AlertsDSN is the alerts module's: the same database, sessions that may write.
+func (d PostgresConfig) AlertsDSN() string {
+	return d.dsn("dataplane-api-alerts")
+}
+
 func (d PostgresConfig) dsn(application string) string {
 	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s application_name=%s",
 		dsnValue(d.Host), d.Port, dsnValue(d.User), dsnValue(resolveEnv(d.Password)), dsnValue(d.DBName),
@@ -289,6 +352,8 @@ func DefaultConfig() *Config {
 			api.ClassWorkloadRecords: 0,
 		},
 		Statistics: StatisticsConfig{KubeQPS: 20, KubeBurst: 40, MaxOpenConns: 4},
+		Alerts: AlertsConfig{IntakePort: 8082, AgentToken: "${ALERT_AGENT_TOKEN}", KubeQPS: 10, KubeBurst: 20,
+			MaxOpenConns: 4, MaxInFlight: 8},
 	}
 }
 
@@ -342,6 +407,20 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("statistics.kube_qps, kube_burst and max_open_conns must be positive")
 		}
 		if err := c.Statistics.moduleConfig().Validate(); err != nil {
+			return err
+		}
+	}
+	if a := c.Alerts; a.Enabled {
+		if c.Postgres.Host == "" {
+			return fmt.Errorf("alerts needs postgres.host")
+		}
+		if p := a.IntakePort; p <= 0 || p > 65535 || p == c.Server.Port || p == c.Server.PrometheusPort {
+			return fmt.Errorf("alerts.intake_port %d is not a port other than server.port and server.prometheus_port", p)
+		}
+		if a.KubeQPS <= 0 || a.KubeBurst <= 0 || a.MaxOpenConns <= 0 || a.MaxInFlight <= 0 {
+			return fmt.Errorf("alerts.kube_qps, kube_burst, max_open_conns and max_in_flight must be positive")
+		}
+		if err := a.moduleConfig().Validate(); err != nil {
 			return err
 		}
 	}

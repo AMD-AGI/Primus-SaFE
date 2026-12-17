@@ -8,11 +8,16 @@ package v1
 
 // AlertNotificationApplyConfiguration represents a declarative configuration of the AlertNotification type for use
 // with apply.
+//
+// AlertNotification says where a rule's alerts are sent. The webhook checks that the channels and the template exist
+// when the rule is written, but they can be deleted or changed afterwards; the alert controller treats a missing
+// channel or template as a condition of the rule, not as an error of the whole controller.
 type AlertNotificationApplyConfiguration struct {
 	// Channels are the NotificationChannels the rule's alerts are sent to, besides the workload's owner and the
 	// workspace managers for an alert about a workload.
 	Channels []string `json:"channels,omitempty"`
-	// Template is the NotificationTemplate used instead of each channel's own.
+	// Template is the NotificationTemplate used instead of each channel's own. Every channel of the rule must be of
+	// the template's channel type.
 	Template *string `json:"template,omitempty"`
 }
 

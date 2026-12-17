@@ -22,7 +22,7 @@ type LogRuleApplyConfiguration struct {
 	TargetField *string `json:"targetField,omitempty"`
 	// Threshold is how many matches within Window raise the alert.
 	Threshold *int32 `json:"threshold,omitempty"`
-	// Window is the period the matches are counted over.
+	// Window is the period the matches are counted over, above zero and at most 24 hours.
 	Window *metav1.Duration `json:"window,omitempty"`
 }
 
