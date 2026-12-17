@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -205,13 +206,41 @@ func AuditRedacting(resourceType, action string, fields ...string) gin.HandlerFu
 // auditRedactKey holds, on a request's context, the extra members AuditRedacting redacts.
 const auditRedactKey = "audit-redact-fields"
 
-// redactMembers replaces the string value of each member of body named in fields, wherever it is.
+// redactMembers is body with the value of each member named in fields redacted, at any depth. Names are compared as
+// the handlers' decoder compares them: once unescaped, and in any case. A body that is not a JSON object, or that was
+// cut, is not stored at all, as it could hold the value where no name can be matched.
 func redactMembers(body string, fields []string) string {
-	for _, f := range fields {
-		re := regexp.MustCompile(`("` + regexp.QuoteMeta(f) + `"\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)`)
-		body = re.ReplaceAllString(body, `${1}"[REDACTED]"`)
+	if body == "" {
+		return ""
 	}
-	return body
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		return `"[REDACTED: not a JSON object]"`
+	}
+	out, err := json.Marshal(redactValue(doc, fields))
+	if err != nil {
+		return `"[REDACTED]"`
+	}
+	return string(out)
+}
+
+// redactValue is v with the members named in fields redacted, in v and everything it holds.
+func redactValue(v any, fields []string) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, member := range x {
+			if slices.ContainsFunc(fields, func(f string) bool { return strings.EqualFold(f, k) }) {
+				x[k] = "[REDACTED]"
+			} else {
+				x[k] = redactValue(member, fields)
+			}
+		}
+	case []any:
+		for i := range x {
+			x[i] = redactValue(x[i], fields)
+		}
+	}
+	return v
 }
 
 // auditHandler records non-GET requests into the audit buffer.

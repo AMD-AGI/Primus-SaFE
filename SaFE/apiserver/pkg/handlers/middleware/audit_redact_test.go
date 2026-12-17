@@ -18,8 +18,8 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 )
 
-// A route that names members to redact stores its request body without their values, escaped quotes and a
-// truncated value included; the handler still reads the whole body. Other routes keep such a member.
+// A route that names members to redact stores its request body without their values, the handler still reading
+// the whole body; other routes keep such a member.
 func TestAuditRedactingStoresTheBodyWithoutTheNamedMembers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ch := make(chan *dbclient.AuditLog, 10)
@@ -47,6 +47,24 @@ func TestAuditRedactingStoresTheBodyWithoutTheNamedMembers(t *testing.T) {
 		require.Contains(t, row.RequestBody.String, `"name":"ops"`)
 	}
 	require.Equal(t, body, read, "the handler reads the whole body")
-	require.Equal(t, `{"url":"[REDACTED]"}`, redactMembers(`{"url":"https://cut-off`, []string{"url"})+"}")
 	require.NotNil(t, AuditRedacting("notificationchannel", "create", "url"))
+}
+
+// The members are matched as the handlers' decoder matches them, in any case, escaped or nested; a body that is not
+// a JSON object, or that was cut, is not stored.
+func TestRedactMembers(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"URL":"https://x/T0KEN"}`:             `{"URL":"[REDACTED]"}`,
+		`{"Url":"https://x/T0KEN","n":1}`:       `{"Url":"[REDACTED]","n":1}`,
+		`{"\u0075rl":"https://x/T0KEN"}`:        `{"url":"[REDACTED]"}`,
+		`{"a":{"url":["https://x/T0KEN"]}}`:     `{"a":{"url":"[REDACTED]"}}`,
+		`{"url":["https://x/T0KEN"]}`:           `{"url":"[REDACTED]"}`,
+		`["https://x/T0KEN"]`:                   `"[REDACTED: not a JSON object]"`,
+		`{"url":"https://x/T0KEN...(truncated)`: `"[REDACTED: not a JSON object]"`,
+		``:                                      ``,
+	} {
+		got := redactMembers(body, []string{"url"})
+		require.Equal(t, want, got, body)
+		require.NotContains(t, got, "T0KEN", body)
+	}
 }

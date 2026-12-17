@@ -87,6 +87,7 @@ func (h *Handler) DeleteNotificationChannel(c *gin.Context) { handle(c, h.delete
 // TestNotificationChannel sends a test message through a channel and waits for it.
 func (h *Handler) TestNotificationChannel(c *gin.Context) { handle(c, h.testNotificationChannel) }
 
+// channelSecretName is the name of the Secret that holds a channel's address.
 func channelSecretName(channel string) string { return channelSecretPrefix + channel }
 
 // channelReferences are the rules that send to a channel.
@@ -122,6 +123,7 @@ func (h *Handler) channelAddress(ctx context.Context, ch *v1.NotificationChannel
 	return strings.TrimSpace(string(secret.Data[ref.Key])), nil
 }
 
+// listNotificationChannel pages the channels by name, without their addresses.
 func (h *Handler) listNotificationChannel(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
@@ -148,6 +150,7 @@ func (h *Handler) listNotificationChannel(c *gin.Context) (interface{}, error) {
 	return view.ListNotificationChannelResponse{TotalCount: len(channels.Items), Items: items}, nil
 }
 
+// getNotificationChannel returns one channel, without its address.
 func (h *Handler) getNotificationChannel(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
@@ -159,6 +162,7 @@ func (h *Handler) getNotificationChannel(c *gin.Context) (interface{}, error) {
 	return h.cvtToNotificationChannelItem(c.Request.Context(), ch)
 }
 
+// notificationChannel is the channel the path names.
 func (h *Handler) notificationChannel(c *gin.Context) (*v1.NotificationChannel, error) {
 	name := c.GetString(common.Name)
 	ch := &v1.NotificationChannel{}
@@ -168,6 +172,7 @@ func (h *Handler) notificationChannel(c *gin.Context) (*v1.NotificationChannel, 
 	return ch, nil
 }
 
+// parseChannelRequest reads a channel request and checks that its url, when set, is an http or https address.
 func parseChannelRequest(c *gin.Context) (*view.NotificationChannelRequest, error) {
 	req := &view.NotificationChannelRequest{}
 	// The body holds the address, which is not logged.
@@ -258,10 +263,15 @@ func ownedBy(obj metav1.Object, uid types.UID) bool {
 	return false
 }
 
+// channelSecretTaken is the conflict of a Secret under the channel's name that another owner holds, which only a
+// platform operator can remove, as the secrets API refuses the name.
 func channelSecretTaken(name string) error {
-	return commonerrors.NewConflict(fmt.Sprintf("secret %s exists and does not belong to this channel; delete it first", name))
+	return commonerrors.NewConflict(fmt.Sprintf("secret %s exists and does not belong to this channel; a platform operator "+
+		"has to remove it", name))
 }
 
+// createNotificationChannel creates a channel, and its Secret when it has an address; a Secret that cannot be
+// written takes the channel back.
 func (h *Handler) createNotificationChannel(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -294,6 +304,9 @@ func (h *Handler) createNotificationChannel(c *gin.Context) (interface{}, error)
 	return h.cvtToNotificationChannelItem(ctx, ch)
 }
 
+// updateNotificationChannel replaces a channel. Everything that can refuse the change is checked before the address
+// is written: the version the request read, and the update itself as a dry run, admission included, so a refused
+// PUT changes neither the Secret nor the channel.
 func (h *Handler) updateNotificationChannel(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -317,18 +330,21 @@ func (h *Handler) updateNotificationChannel(c *gin.Context) (interface{}, error)
 		return nil, err
 	}
 	ctx := c.Request.Context()
-	// The address first: a Secret that cannot be written leaves the channel as it was.
-	if req.URL != "" {
-		if err := h.writeChannelSecret(ctx, ch, req.URL); err != nil {
-			return nil, fmt.Errorf("write the address of channel %s: %w", ch.Name, err)
-		}
+	if req.ResourceVersion != "" && req.ResourceVersion != ch.ResourceVersion {
+		return nil, commonerrors.NewConflict(fmt.Sprintf("channel %s changed since it was read", ch.Name))
 	}
 	ch.Spec = spec
 	if req.Default != nil {
 		setChannelDefault(ch, *req.Default)
 	}
-	if req.ResourceVersion != "" {
-		ch.ResourceVersion = req.ResourceVersion
+	if err := h.Update(ctx, ch.DeepCopy(), client.DryRunAll); err != nil {
+		return nil, err
+	}
+	// The address before the channel: a Secret that cannot be written leaves the channel as it was.
+	if req.URL != "" {
+		if err := h.writeChannelSecret(ctx, ch, req.URL); err != nil {
+			return nil, fmt.Errorf("write the address of channel %s: %w", ch.Name, err)
+		}
 	}
 	if err := h.Update(ctx, ch); err != nil {
 		return nil, err
@@ -345,6 +361,9 @@ func setChannelDefault(ch *v1.NotificationChannel, isDefault bool) {
 	}
 }
 
+// deleteNotificationChannel deletes a channel no rule sends to, and the Secret of its address when the channel owns
+// it, rather than leave it to the garbage collector: until it is collected, a channel created again under the name
+// would find it owned by the old one and be refused.
 func (h *Handler) deleteNotificationChannel(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -358,8 +377,20 @@ func (h *Handler) deleteNotificationChannel(c *gin.Context) (interface{}, error)
 	if len(refs) > 0 {
 		return nil, referencedError(v1.NotificationChannelKind, name, refs)
 	}
-	if err := h.Delete(ctx, &v1.NotificationChannel{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+	ch := &v1.NotificationChannel{}
+	if err := h.Get(ctx, client.ObjectKey{Name: name}, ch); err != nil {
 		return nil, notFound(err, v1.NotificationChannelKind, name)
+	}
+	if err := h.Delete(ctx, ch); err != nil {
+		return nil, notFound(err, v1.NotificationChannelKind, name)
+	}
+	secrets := h.clientSet.CoreV1().Secrets(common.PrimusSafeNamespace)
+	if secret, err := secrets.Get(ctx, channelSecretName(name), metav1.GetOptions{}); err == nil && ownedBy(secret, ch.UID) {
+		uid := secret.UID
+		if err := secrets.Delete(ctx, secret.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil &&
+			!apierrors.IsNotFound(err) {
+			klog.ErrorS(err, "failed to delete the Secret of a deleted channel; the garbage collector will", "channel", name)
+		}
 	}
 	return nil, nil
 }

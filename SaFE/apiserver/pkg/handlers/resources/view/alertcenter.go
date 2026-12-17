@@ -22,9 +22,10 @@ type AlertRuleSpec struct {
 	Annotations  map[string]string       `json:"annotations,omitempty"`
 	Notification *v1.AlertNotification   `json:"notification,omitempty"`
 	Disabled     bool                    `json:"disabled"`
-	// ResourceVersion is the version the item was read at. A PUT that carries it is refused with 409 when the
-	// rule changed since; one without it replaces the rule whatever its version.
-	ResourceVersion string `json:"resourceVersion,omitempty"`
+	// Generation is the generation of the spec the item was read at. A PUT that carries it is refused with 409 when
+	// the spec changed since; the controller's writes of the status do not change it. One without it replaces the
+	// rule whatever its generation.
+	Generation int64 `json:"generation,omitempty"`
 }
 
 // AlertRuleMetric is a metric rule's block, with its durations as Go durations ("1m").

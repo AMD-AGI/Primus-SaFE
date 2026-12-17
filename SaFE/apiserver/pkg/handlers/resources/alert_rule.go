@@ -73,6 +73,7 @@ func parseTime(name, s string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
+// formatTime is t as the alert center's answers write a time.
 func formatTime(t time.Time) string { return timeutil.FormatRFC3339(t.UTC()) }
 
 // referencedError is the 409 of deleting an object others still refer to, listing them.
@@ -107,6 +108,7 @@ func (h *Handler) DeleteAlertRule(c *gin.Context) { handle(c, h.deleteAlertRule)
 // ValidateAlertRule checks a rule as creating it would, without creating it.
 func (h *Handler) ValidateAlertRule(c *gin.Context) { handle(c, h.validateAlertRule) }
 
+// listAlertRule pages the rules by name, filtered by type, severity and disabled.
 func (h *Handler) listAlertRule(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
@@ -142,6 +144,7 @@ func (h *Handler) listAlertRule(c *gin.Context) (interface{}, error) {
 	return view.ListAlertRuleResponse{TotalCount: len(items), Items: items[start:end]}, nil
 }
 
+// getAlertRule returns one rule with its rendering into the clusters.
 func (h *Handler) getAlertRule(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
@@ -154,6 +157,7 @@ func (h *Handler) getAlertRule(c *gin.Context) (interface{}, error) {
 	return cvtToAlertRuleItem(rule), nil
 }
 
+// createAlertRule creates a rule from its spec.
 func (h *Handler) createAlertRule(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -173,6 +177,8 @@ func (h *Handler) createAlertRule(c *gin.Context) (interface{}, error) {
 	return cvtToAlertRuleItem(rule), nil
 }
 
+// updateAlertRule replaces a rule's spec. A request that carries the generation it read is refused when the spec
+// changed since; the controller's writes of the status and the finalizer do not count.
 func (h *Handler) updateAlertRule(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -194,8 +200,8 @@ func (h *Handler) updateAlertRule(c *gin.Context) (interface{}, error) {
 	if err := applyAlertRuleSpec(rule, req); err != nil {
 		return nil, err
 	}
-	if req.ResourceVersion != "" {
-		rule.ResourceVersion = req.ResourceVersion
+	if req.Generation != 0 && req.Generation != rule.Generation {
+		return nil, commonerrors.NewConflict(fmt.Sprintf("rule %s changed since it was read", name))
 	}
 	if err := h.Update(c.Request.Context(), rule); err != nil {
 		return nil, err
@@ -203,6 +209,7 @@ func (h *Handler) updateAlertRule(c *gin.Context) (interface{}, error) {
 	return cvtToAlertRuleItem(rule), nil
 }
 
+// deleteAlertRule deletes a rule; the alert controller removes it from the data planes first.
 func (h *Handler) deleteAlertRule(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -259,6 +266,7 @@ func apiErrorMessage(err error) string {
 	return err.Error()
 }
 
+// randomSuffix is a short random string, for names that must not collide.
 func randomSuffix() string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
@@ -316,6 +324,7 @@ func applyAlertRuleSpec(rule *v1.AlertRule, req *view.AlertRuleSpec) error {
 	return nil
 }
 
+// durationString is d as a short Go duration, "" when it is not set.
 func durationString(d *metav1.Duration) string {
 	if d == nil || d.Duration == 0 {
 		return ""
@@ -335,12 +344,13 @@ func shortDuration(d time.Duration) string {
 	return s
 }
 
+// cvtToAlertRuleItem is a rule as the API shows it, with the count of clusters it is synced to.
 func cvtToAlertRuleItem(rule *v1.AlertRule) view.AlertRuleItem {
 	s := rule.Spec
 	item := view.AlertRuleItem{
 		AlertRuleSpec: view.AlertRuleSpec{Name: rule.Name, Type: s.Type, Severity: s.Severity, Clusters: s.Clusters,
 			Subject: s.Subject, Labels: s.Labels, Annotations: s.Annotations, Notification: s.Notification, Disabled: s.Disabled,
-			ResourceVersion: rule.ResourceVersion},
+			Generation: rule.Generation},
 		ClusterStatus: append([]v1.AlertRuleClusterStatus{}, rule.Status.Clusters...),
 		CreationTime:  formatTime(rule.CreationTimestamp.Time),
 	}

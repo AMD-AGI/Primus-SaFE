@@ -119,7 +119,7 @@ func TestAlertRuleCRUD(t *testing.T) {
 	require.Equal(t, http.StatusOK, rsp.Code)
 	got := decodeAs[view.AlertRuleItem](t, rsp.Body.Bytes())
 	want := metricRuleRequest("gpu-hang")
-	want.ResourceVersion = rule.ResourceVersion
+	want.Generation = rule.Generation
 	assert.Equal(t, want, got.AlertRuleSpec)
 	assert.Equal(t, []int{2, 1}, []int{got.ClusterCount, got.SyncedCount})
 
@@ -472,16 +472,90 @@ func TestNotificationChannelPutOrderVersionAndDefault(t *testing.T) {
 	assert.False(t, ch.Spec.Disabled)
 }
 
-// A rule or template PUT that carries the version it read is refused once the object changed since.
+// A PUT refused for a stale version, or by admission, leaves the Secret as it was: both are checked before the address
+// is written, the latter by a dry run of the update.
+func TestNotificationChannelRefusedPutWritesNoAddress(t *testing.T) {
+	h, admin, kube := newAlertCenterHandler(t, nil)
+	rsp := call(t, h.CreateNotificationChannel, admin, http.MethodPost, "", "", nil,
+		view.NotificationChannelRequest{Name: "hook", Type: v1.NotificationChannelWebhook, URL: "https://hooks.example/1"})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	stale := decodeAs[view.NotificationChannelItem](t, rsp.Body.Bytes()).ResourceVersion
+	require.Equal(t, http.StatusOK, call(t, h.UpdateNotificationChannel, admin, http.MethodPut, "hook", "", nil,
+		view.NotificationChannelRequest{Type: v1.NotificationChannelWebhook, Disabled: true}).Code)
+
+	rsp = call(t, h.UpdateNotificationChannel, admin, http.MethodPut, "hook", "", nil,
+		view.NotificationChannelRequest{Type: v1.NotificationChannelWebhook, URL: "https://hooks.example/2", ResourceVersion: stale})
+	assert.Equal(t, http.StatusConflict, rsp.Code)
+	assert.Equal(t, "https://hooks.example/1", string(channelSecret(t, kube, "hook").Data["url"]), "a stale PUT wrote the address")
+
+	h.Client = interceptor.NewClient(h.Client.(client.WithWatch), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			uo := &client.UpdateOptions{}
+			uo.ApplyOptions(opts)
+			if len(uo.DryRun) > 0 {
+				return apierrors.NewBadRequest("spec.defaultTemplate: NotificationTemplate missing does not exist")
+			}
+			return c.Update(ctx, obj, opts...)
+		}})
+	rsp = call(t, h.UpdateNotificationChannel, admin, http.MethodPut, "hook", "", nil,
+		view.NotificationChannelRequest{Type: v1.NotificationChannelWebhook, URL: "https://hooks.example/3", DefaultTemplate: "missing"})
+	assert.Equal(t, http.StatusBadRequest, rsp.Code)
+	assert.Equal(t, "https://hooks.example/1", string(channelSecret(t, kube, "hook").Data["url"]), "a refused PUT wrote the address")
+}
+
+// Deleting a channel deletes the Secret it owns, so the name can be created again at once; a Secret of another owner
+// is left, and is the only Secret the reservation leaves to a platform operator. The other paths that resolve a
+// Secret by name refuse a channel's.
+func TestDeletingAChannelFreesItsName(t *testing.T) {
+	h, admin, kube := newAlertCenterHandler(t, nil)
+	create := func() int {
+		return call(t, h.CreateNotificationChannel, admin, http.MethodPost, "", "", nil,
+			view.NotificationChannelRequest{Name: "ops", Type: v1.NotificationChannelTeams, URL: "https://hooks.example/ops"}).Code
+	}
+	require.Equal(t, http.StatusOK, create())
+	require.Equal(t, http.StatusOK, call(t, h.DeleteNotificationChannel, admin, http.MethodDelete, "ops", "", nil, nil).Code)
+	assert.Nil(t, channelSecret(t, kube, "ops"))
+	require.Equal(t, http.StatusOK, create(), "the name is free again")
+
+	_, err := h.getAdminSecret(context.Background(), channelSecretPrefix+"ops")
+	assert.True(t, apierrors.IsForbidden(err), "getAdminSecret: %v", err)
+
+	rsp := call(t, h.CreateNotificationChannel, admin, http.MethodPost, "", "", nil,
+		view.NotificationChannelRequest{Name: "taken", Type: v1.NotificationChannelTeams, URL: "https://hooks.example/t"})
+	require.Equal(t, http.StatusOK, rsp.Code)
+	other := channelSecret(t, kube, "taken")
+	other.OwnerReferences = nil
+	_, err = kube.CoreV1().Secrets(common.PrimusSafeNamespace).Update(context.Background(), other, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, call(t, h.DeleteNotificationChannel, admin, http.MethodDelete, "taken", "", nil, nil).Code)
+	assert.NotNil(t, channelSecret(t, kube, "taken"), "a Secret the channel does not own is left")
+	rsp = call(t, h.CreateNotificationChannel, admin, http.MethodPost, "", "", nil,
+		view.NotificationChannelRequest{Name: "taken", Type: v1.NotificationChannelTeams, URL: "https://hooks.example/t"})
+	assert.Equal(t, http.StatusConflict, rsp.Code)
+	assert.Contains(t, rsp.Body.String(), "a platform operator has to remove it")
+}
+
+// A rule PUT that carries the generation it read is refused once the spec changed since, and not for the
+// controller's writes of the status; a template PUT that carries its version is refused once it changed.
 func TestAlertCenterPutRefusesAStaleVersion(t *testing.T) {
 	h, admin, _ := newAlertCenterHandler(t, nil)
 	rsp := call(t, h.CreateAlertRule, admin, http.MethodPost, "", "", nil, metricRuleRequest("gpu-hang"))
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	stale := decodeAs[view.AlertRuleItem](t, rsp.Body.Bytes()).ResourceVersion
-	require.NotEmpty(t, stale)
+	// The fake client moves no generation; the API server moves it on a spec change.
+	rule := &v1.AlertRule{}
+	require.NoError(t, h.Get(context.Background(), client.ObjectKey{Name: "gpu-hang"}, rule))
+	rule.Generation = 4
+	require.NoError(t, h.Update(context.Background(), rule))
+	// A status write, as the controller makes, moves the version and not the generation.
+	rule.Status.ObservedGeneration = 4
+	require.NoError(t, h.Update(context.Background(), rule))
+	read := decodeAs[view.AlertRuleItem](t, call(t, h.GetAlertRule, admin, http.MethodGet, "gpu-hang", "", nil, nil).Body.Bytes())
+	require.Equal(t, int64(4), read.Generation)
 	first := metricRuleRequest("")
-	first.Disabled, first.ResourceVersion = true, stale
-	require.Equal(t, http.StatusOK, call(t, h.UpdateAlertRule, admin, http.MethodPut, "gpu-hang", "", nil, first).Code)
+	first.Disabled, first.Generation = true, read.Generation
+	require.Equal(t, http.StatusOK, call(t, h.UpdateAlertRule, admin, http.MethodPut, "gpu-hang", "", nil, first).Code,
+		"a status write since the read does not refuse it")
+	first.Generation = 3
 	assert.Equal(t, http.StatusConflict, call(t, h.UpdateAlertRule, admin, http.MethodPut, "gpu-hang", "", nil, first).Code)
 
 	rsp = call(t, h.CreateNotificationTemplate, admin, http.MethodPost, "", "", nil,

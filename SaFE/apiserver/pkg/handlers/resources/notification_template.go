@@ -68,6 +68,7 @@ func (h *Handler) templateReferences(ctx context.Context, name string) ([]string
 	return refs, nil
 }
 
+// listNotificationTemplate pages the templates by name, filtered by channel type, with their references.
 func (h *Handler) listNotificationTemplate(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
@@ -103,6 +104,7 @@ func (h *Handler) listNotificationTemplate(c *gin.Context) (interface{}, error) 
 	return view.ListNotificationTemplateResponse{TotalCount: len(selected), Items: items}, nil
 }
 
+// getNotificationTemplate returns one template with its references.
 func (h *Handler) getNotificationTemplate(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
@@ -114,6 +116,7 @@ func (h *Handler) getNotificationTemplate(c *gin.Context) (interface{}, error) {
 	return h.cvtToNotificationTemplateItem(c.Request.Context(), t)
 }
 
+// notificationTemplate is the template the path names.
 func (h *Handler) notificationTemplate(c *gin.Context) (*v1.NotificationTemplate, error) {
 	name := c.GetString(common.Name)
 	t := &v1.NotificationTemplate{}
@@ -123,6 +126,7 @@ func (h *Handler) notificationTemplate(c *gin.Context) (*v1.NotificationTemplate
 	return t, nil
 }
 
+// parseTemplateRequest reads a template request; the format is text when left out.
 func parseTemplateRequest(c *gin.Context) (*view.NotificationTemplateRequest, error) {
 	req := &view.NotificationTemplateRequest{}
 	if body, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
@@ -135,6 +139,7 @@ func parseTemplateRequest(c *gin.Context) (*view.NotificationTemplateRequest, er
 	return req, nil
 }
 
+// createNotificationTemplate creates a template; the webhook renders it from the samples first.
 func (h *Handler) createNotificationTemplate(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -154,6 +159,7 @@ func (h *Handler) createNotificationTemplate(c *gin.Context) (interface{}, error
 	return h.cvtToNotificationTemplateItem(c.Request.Context(), t)
 }
 
+// updateNotificationTemplate replaces a template's format and body; its channel type cannot change.
 func (h *Handler) updateNotificationTemplate(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -183,6 +189,7 @@ func (h *Handler) updateNotificationTemplate(c *gin.Context) (interface{}, error
 	return h.cvtToNotificationTemplateItem(c.Request.Context(), t)
 }
 
+// deleteNotificationTemplate deletes a template no channel or rule uses.
 func (h *Handler) deleteNotificationTemplate(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -252,6 +259,7 @@ func previewData(fields map[string]string) alerting.TemplateData {
 	return data
 }
 
+// cvtToNotificationTemplateItem is a template as the API shows it, with the channels and rules that use it.
 func (h *Handler) cvtToNotificationTemplateItem(ctx context.Context, t *v1.NotificationTemplate) (view.NotificationTemplateItem, error) {
 	item := view.NotificationTemplateItem{
 		NotificationTemplateRequest: view.NotificationTemplateRequest{Name: t.Name, ChannelType: t.Spec.ChannelType,
