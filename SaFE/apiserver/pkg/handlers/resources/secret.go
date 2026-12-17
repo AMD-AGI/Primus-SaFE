@@ -112,6 +112,9 @@ func (h *Handler) createSecretImpl(ctx context.Context, req *view.CreateSecretRe
 	if err := authorizeSandboxEnvSecret(requestUser, req.Name, req.WorkspaceIds, nil); err != nil {
 		return nil, err
 	}
+	if err := refuseChannelSecret(req.Name); err != nil {
+		return nil, err
+	}
 
 	secret, err := generateSecret(req, requestUser)
 	if err != nil {
@@ -164,6 +167,9 @@ func (h *Handler) listSecret(c *gin.Context) (interface{}, error) {
 	result := &view.ListSecretResponse{}
 	roles := h.accessController.GetRoles(c.Request.Context(), requestUser)
 	for _, item := range secretList.Items {
+		if refuseChannelSecret(item.Name) != nil {
+			continue
+		}
 		workspaceIds := commonsecret.GetSecretWorkspaces(&item)
 		if query.WorkspaceId != nil {
 			if *query.WorkspaceId == "" {
@@ -202,6 +208,9 @@ func (h *Handler) getSecret(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseChannelSecret(c.GetString(common.Name)); err != nil {
+		return nil, err
+	}
 	secret, err := h.getAndAuthorizeSecret(c.Request.Context(),
 		c.GetString(common.Name), "", requestUser, v1.GetVerb)
 	if err != nil {
@@ -221,6 +230,9 @@ func (h *Handler) patchSecret(c *gin.Context) (interface{}, error) {
 		return nil, commonerrors.NewBadRequest(err.Error())
 	}
 	name := c.GetString(common.Name)
+	if err := refuseChannelSecret(name); err != nil {
+		return nil, err
+	}
 	secret, err := h.getAdminSecret(c.Request.Context(), name)
 	if err != nil {
 		return nil, err
@@ -321,10 +333,23 @@ func (h *Handler) deleteSecret(c *gin.Context) (interface{}, error) {
 	return nil, h.deleteSecretImpl(c.Request.Context(), name, requestUser)
 }
 
+// refuseChannelSecret refuses a Secret named as a notification channel's address is: the channel handlers own those,
+// and a Secret of that name made through this API first would be adopted by the channel and stay its maker's.
+func refuseChannelSecret(name string) error {
+	if strings.HasPrefix(name, channelSecretPrefix) {
+		return commonerrors.NewForbidden(fmt.Sprintf("secret %s holds a notification channel's address; manage it through "+
+			"/notification-channels", name))
+	}
+	return nil
+}
+
 // deleteSecretImpl implements secret deletion logic.
 func (h *Handler) deleteSecretImpl(ctx context.Context, name string, requestUser *v1.User) error {
 	if name == commonsecret.SandboxEnvSecretName {
 		return h.deleteSandboxEnvSecret(ctx, requestUser)
+	}
+	if err := refuseChannelSecret(name); err != nil {
+		return err
 	}
 	secret, err := h.getAdminSecret(ctx, name)
 	if err != nil {

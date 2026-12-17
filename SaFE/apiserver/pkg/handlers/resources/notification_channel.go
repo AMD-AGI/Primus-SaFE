@@ -21,6 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -40,9 +41,14 @@ const (
 	// channelSecretPrefix starts the name of the Secret, in the platform's namespace, that holds a channel's address.
 	channelSecretPrefix = "notification-channel-"
 	channelSecretKey    = "url"
-	// testMessageTimeout keeps a test message within the 10 seconds the console waits.
+	// testMessageTimeout keeps a test message within the 10 seconds the console waits, and recordTimeout bounds
+	// recording it, on a context of its own, since the test's may have run out.
 	testMessageTimeout = 8 * time.Second
+	recordTimeout      = 2 * time.Second
 )
+
+// testClient posts the test messages; it does not follow redirects, as the channels' deliveries do not.
+var testClient = nchannel.NewHTTPClient(testMessageTimeout)
 
 // postTest posts a test message once.
 var postTest = func(ctx context.Context, address, contentType, body string) (int, error) {
@@ -51,7 +57,7 @@ var postTest = func(ctx context.Context, address, contentType, body string) (int
 		return 0, nchannel.WithoutAddress(err)
 	}
 	req.Header.Set("Content-Type", contentType)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := testClient.Do(req)
 	if err != nil {
 		return 0, nchannel.WithoutAddress(err)
 	}
@@ -213,7 +219,8 @@ func channelSpec(req *view.NotificationChannelRequest, name string, current *v1.
 }
 
 // writeChannelSecret writes a channel's address to the Secret named after it, which the channel owns, so it goes
-// when the channel does.
+// when the channel does. It never adopts a Secret: one that exists and is not owned by this channel, by its UID, is
+// refused, since whoever made it could read and replace the address through it.
 func (h *Handler) writeChannelSecret(ctx context.Context, ch *v1.NotificationChannel, address string) error {
 	secrets := h.clientSet.CoreV1().Secrets(common.PrimusSafeNamespace)
 	name := channelSecretName(ch.Name)
@@ -225,15 +232,34 @@ func (h *Handler) writeChannelSecret(ctx context.Context, ch *v1.NotificationCha
 			Type:       corev1.SecretTypeOpaque,
 			Data:       map[string][]byte{channelSecretKey: []byte(address)},
 		}, metav1.CreateOptions{})
+		if apierrors.IsAlreadyExists(err) {
+			return channelSecretTaken(name)
+		}
 		return err
 	}
 	if err != nil {
 		return err
 	}
+	if !ownedBy(secret, ch.UID) {
+		return channelSecretTaken(name)
+	}
 	secret.Data = map[string][]byte{channelSecretKey: []byte(address)}
-	secret.OwnerReferences = []metav1.OwnerReference{owner}
 	_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
 	return err
+}
+
+// ownedBy reports whether obj's owners include the object with uid.
+func ownedBy(obj metav1.Object, uid types.UID) bool {
+	for _, o := range obj.GetOwnerReferences() {
+		if uid != "" && o.UID == uid {
+			return true
+		}
+	}
+	return false
+}
+
+func channelSecretTaken(name string) error {
+	return commonerrors.NewConflict(fmt.Sprintf("secret %s exists and does not belong to this channel; delete it first", name))
 }
 
 func (h *Handler) createNotificationChannel(c *gin.Context) (interface{}, error) {
@@ -253,6 +279,7 @@ func (h *Handler) createNotificationChannel(c *gin.Context) (interface{}, error)
 	}
 	ctx := c.Request.Context()
 	ch := &v1.NotificationChannel{ObjectMeta: metav1.ObjectMeta{Name: req.Name}, Spec: spec}
+	setChannelDefault(ch, req.Default != nil && *req.Default)
 	if err := h.Create(ctx, ch); err != nil {
 		return nil, err
 	}
@@ -290,16 +317,32 @@ func (h *Handler) updateNotificationChannel(c *gin.Context) (interface{}, error)
 		return nil, err
 	}
 	ctx := c.Request.Context()
-	ch.Spec = spec
-	if err := h.Update(ctx, ch); err != nil {
-		return nil, err
-	}
+	// The address first: a Secret that cannot be written leaves the channel as it was.
 	if req.URL != "" {
 		if err := h.writeChannelSecret(ctx, ch, req.URL); err != nil {
 			return nil, fmt.Errorf("write the address of channel %s: %w", ch.Name, err)
 		}
 	}
+	ch.Spec = spec
+	if req.Default != nil {
+		setChannelDefault(ch, *req.Default)
+	}
+	if req.ResourceVersion != "" {
+		ch.ResourceVersion = req.ResourceVersion
+	}
+	if err := h.Update(ctx, ch); err != nil {
+		return nil, err
+	}
 	return h.cvtToNotificationChannelItem(ctx, ch)
+}
+
+// setChannelDefault marks a channel as a default one, which the alerts of no AlertRule are sent to, or unmarks it.
+func setChannelDefault(ch *v1.NotificationChannel, isDefault bool) {
+	if isDefault {
+		v1.SetLabel(ch, v1.NotificationChannelDefaultLabel, "true")
+	} else {
+		v1.RemoveLabel(ch, v1.NotificationChannelDefaultLabel)
+	}
 }
 
 func (h *Handler) deleteNotificationChannel(c *gin.Context) (interface{}, error) {
@@ -369,15 +412,18 @@ func (h *Handler) testNotificationChannel(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		resp.Error = err.Error()
 	}
-	h.recordTest(ctx, ch, method, resp)
+	h.recordTest(ch, method, resp)
 	return resp, nil
 }
 
-// recordTest records a test message as a delivery, sent already.
-func (h *Handler) recordTest(ctx context.Context, ch *v1.NotificationChannel, method string, resp *view.TestNotificationChannelResponse) {
+// recordTest records a test message as a delivery, sent already, within recordTimeout of its own, so a test that
+// timed out is recorded too.
+func (h *Handler) recordTest(ch *v1.NotificationChannel, method string, resp *view.TestNotificationChannelResponse) {
 	if h.dbClient == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), recordTimeout)
+	defer cancel()
 	now := alertCenterNow()
 	status := "sent"
 	if !resp.Delivered {
@@ -397,15 +443,19 @@ func (h *Handler) recordTest(ctx context.Context, ch *v1.NotificationChannel, me
 	}
 }
 
+// cvtToNotificationChannelItem is a channel as the API shows it. A Secret that cannot be read marks the item rather
+// than failing it, so one channel does not fail a list.
 func (h *Handler) cvtToNotificationChannelItem(ctx context.Context, ch *v1.NotificationChannel) (view.NotificationChannelItem, error) {
 	item := view.NotificationChannelItem{Name: ch.Name, Type: ch.Spec.Type, DefaultTemplate: ch.Spec.DefaultTemplate,
-		Disabled: ch.Spec.Disabled, CreationTime: formatTime(ch.CreationTimestamp.Time)}
+		Disabled: ch.Spec.Disabled, Default: v1.GetLabel(ch, v1.NotificationChannelDefaultLabel) == "true",
+		CreationTime: formatTime(ch.CreationTimestamp.Time), ResourceVersion: ch.ResourceVersion}
 	if ch.Spec.Email != nil {
 		item.Recipients = ch.Spec.Email.Recipients
 	}
 	address, err := h.channelAddress(ctx, ch)
 	if err != nil {
-		return item, err
+		klog.ErrorS(err, "failed to read the address of a notification channel", "channel", ch.Name)
+		item.URLUnreadable = true
 	}
 	item.URLSet = address != ""
 	if item.References, err = h.channelReferences(ctx, ch.Name); err != nil {

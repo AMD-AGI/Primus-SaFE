@@ -9,8 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -52,6 +55,15 @@ func newAlertCenterHandler(t *testing.T, db dbclient.Interface, objs ...client.O
 	t.Helper()
 	fixAlertCenterClock(t)
 	h, user := newAdminHandlerWithObjects(objs...)
+	// The fake client gives a created object no UID, which the API server does and a channel's Secret is owned by.
+	var created atomic.Int64
+	h.Client = interceptor.NewClient(h.Client.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if obj.GetUID() == "" {
+				obj.SetUID(types.UID(fmt.Sprintf("uid-%d", created.Add(1))))
+			}
+			return c.Create(ctx, obj, opts...)
+		}})
 	// NewAccessController is a singleton holding the client of whichever test made it first.
 	h.accessController = &authority.AccessController{Client: h.Client}
 	kube := kubefake.NewClientset()
@@ -106,7 +118,9 @@ func TestAlertRuleCRUD(t *testing.T) {
 	rsp = call(t, h.GetAlertRule, admin, http.MethodGet, "gpu-hang", "", nil, nil)
 	require.Equal(t, http.StatusOK, rsp.Code)
 	got := decodeAs[view.AlertRuleItem](t, rsp.Body.Bytes())
-	assert.Equal(t, metricRuleRequest("gpu-hang"), got.AlertRuleSpec)
+	want := metricRuleRequest("gpu-hang")
+	want.ResourceVersion = rule.ResourceVersion
+	assert.Equal(t, want, got.AlertRuleSpec)
 	assert.Equal(t, []int{2, 1}, []int{got.ClusterCount, got.SyncedCount})
 
 	list := decodeAs[view.ListAlertRuleResponse](t, call(t, h.ListAlertRule, admin, http.MethodGet, "", "type=log", nil, nil).Body.Bytes())
@@ -300,7 +314,8 @@ func TestNotificationChannelCRUD(t *testing.T) {
 	assert.NotContains(t, rsp.Body.String(), "teams.example")
 	item := decodeAs[view.NotificationChannelItem](t, rsp.Body.Bytes())
 	assert.Equal(t, view.NotificationChannelItem{Name: "teams-infra", Type: v1.NotificationChannelTeams, URLSet: true,
-		References: []string{"gpu-hang"}, CreationTime: item.CreationTime}, item)
+		References: []string{"gpu-hang"}, CreationTime: item.CreationTime, ResourceVersion: item.ResourceVersion}, item)
+	assert.NotEmpty(t, item.ResourceVersion)
 	secret := channelSecret(t, kube, "teams-infra")
 	require.NotNil(t, secret)
 	assert.Equal(t, "https://teams.example/hook/1", string(secret.Data["url"]))
@@ -372,10 +387,110 @@ func TestNotificationChannelBadRequests(t *testing.T) {
 	kube.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("forbidden")
 	})
-	assert.Equal(t, http.StatusInternalServerError, call(t, h.GetNotificationChannel, admin, http.MethodGet, "hook", "", nil, nil).Code)
+	// A Secret that cannot be read marks the item, and fails no read.
+	rsp = call(t, h.GetNotificationChannel, admin, http.MethodGet, "hook", "", nil, nil)
+	require.Equal(t, http.StatusOK, rsp.Code)
+	assert.True(t, decodeAs[view.NotificationChannelItem](t, rsp.Body.Bytes()).URLUnreadable)
+	list := decodeAs[view.ListNotificationChannelResponse](t, call(t, h.ListNotificationChannel, admin, http.MethodGet, "", "", nil, nil).Body.Bytes())
+	assert.Equal(t, 1, list.TotalCount)
 	assert.Equal(t, http.StatusInternalServerError, call(t, h.UpdateNotificationChannel, admin, http.MethodPut, "hook", "", nil,
 		view.NotificationChannelRequest{Type: v1.NotificationChannelWebhook, URL: "https://y"}).Code)
 	_ = schema.GroupResource{}
+}
+
+// A channel never adopts a Secret it does not own: one made first under its name, as a workspace member could
+// through the secrets API before that was refused, fails the channel's creation with 409 and is left as it was, and
+// one put in place of the channel's own fails its PUT before the channel changes. The secrets API refuses the names.
+func TestAChannelNeverAdoptsASecret(t *testing.T) {
+	h, admin, kube := newAlertCenterHandler(t, nil)
+	ctx := context.Background()
+	planted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: channelSecretPrefix + "ops", Namespace: common.PrimusSafeNamespace,
+		Labels: map[string]string{v1.UserIdLabel: "member"}}, Data: map[string][]byte{"url": []byte("https://member.example/")}}
+	_, err := kube.CoreV1().Secrets(common.PrimusSafeNamespace).Create(ctx, planted, metav1.CreateOptions{})
+	require.NoError(t, err)
+	rsp := call(t, h.CreateNotificationChannel, admin, http.MethodPost, "", "", nil,
+		view.NotificationChannelRequest{Name: "ops", Type: v1.NotificationChannelTeams, URL: "https://hooks.example/ops"})
+	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
+	assert.True(t, apierrors.IsNotFound(h.Get(ctx, client.ObjectKey{Name: "ops"}, &v1.NotificationChannel{})))
+	kept := channelSecret(t, kube, "ops")
+	assert.Equal(t, "https://member.example/", string(kept.Data["url"]))
+	assert.Empty(t, kept.OwnerReferences)
+
+	require.Equal(t, http.StatusOK, call(t, h.CreateNotificationChannel, admin, http.MethodPost, "", "", nil,
+		view.NotificationChannelRequest{Name: "infra", Type: v1.NotificationChannelTeams, URL: "https://hooks.example/infra"}).Code)
+	require.NoError(t, kube.CoreV1().Secrets(common.PrimusSafeNamespace).Delete(ctx, channelSecretPrefix+"infra", metav1.DeleteOptions{}))
+	planted.Name = channelSecretPrefix + "infra"
+	_, err = kube.CoreV1().Secrets(common.PrimusSafeNamespace).Create(ctx, planted, metav1.CreateOptions{})
+	require.NoError(t, err)
+	rsp = call(t, h.UpdateNotificationChannel, admin, http.MethodPut, "infra", "", nil,
+		view.NotificationChannelRequest{Type: v1.NotificationChannelTeams, URL: "https://hooks.example/infra-2", Disabled: true})
+	assert.Equal(t, http.StatusConflict, rsp.Code, rsp.Body.String())
+	ch := &v1.NotificationChannel{}
+	require.NoError(t, h.Get(ctx, client.ObjectKey{Name: "infra"}, ch))
+	assert.False(t, ch.Spec.Disabled, "the channel changed although its address was not written")
+
+	for _, name := range []string{channelSecretPrefix + "infra", channelSecretPrefix + "new"} {
+		_, err = h.createSecretImpl(ctx, &view.CreateSecretRequest{Name: name, Type: v1.SecretGeneral}, admin)
+		assert.True(t, apierrors.IsForbidden(err), "create %s: %v", name, err)
+		assert.True(t, apierrors.IsForbidden(h.deleteSecretImpl(ctx, name, admin)), "delete %s", name)
+	}
+	assert.NoError(t, refuseChannelSecret("notification-other"))
+}
+
+// A PUT writes the address before the channel, so a Secret that cannot be written leaves the channel as it was.
+// A PUT that carries the version it read is refused once the channel changed since; one without it is not. A
+// channel can be made a default one, and a PUT that leaves default out keeps it.
+func TestNotificationChannelPutOrderVersionAndDefault(t *testing.T) {
+	h, admin, kube := newAlertCenterHandler(t, nil)
+	isTrue, isFalse := true, false
+	rsp := call(t, h.CreateNotificationChannel, admin, http.MethodPost, "", "", nil,
+		view.NotificationChannelRequest{Name: "hook", Type: v1.NotificationChannelWebhook, URL: "https://x", Default: &isTrue})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	read := decodeAs[view.NotificationChannelItem](t, rsp.Body.Bytes())
+	assert.True(t, read.Default)
+
+	rsp = call(t, h.UpdateNotificationChannel, admin, http.MethodPut, "hook", "", nil,
+		view.NotificationChannelRequest{Type: v1.NotificationChannelWebhook, ResourceVersion: read.ResourceVersion})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	assert.True(t, decodeAs[view.NotificationChannelItem](t, rsp.Body.Bytes()).Default, "a PUT without default keeps it")
+	rsp = call(t, h.UpdateNotificationChannel, admin, http.MethodPut, "hook", "", nil,
+		view.NotificationChannelRequest{Type: v1.NotificationChannelWebhook, Disabled: true, ResourceVersion: read.ResourceVersion})
+	assert.Equal(t, http.StatusConflict, rsp.Code, "a stale version: %s", rsp.Body.String())
+	rsp = call(t, h.UpdateNotificationChannel, admin, http.MethodPut, "hook", "", nil,
+		view.NotificationChannelRequest{Type: v1.NotificationChannelWebhook, Default: &isFalse})
+	require.Equal(t, http.StatusOK, rsp.Code)
+	assert.False(t, decodeAs[view.NotificationChannelItem](t, rsp.Body.Bytes()).Default)
+
+	kube.PrependReactor("update", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("forbidden")
+	})
+	rsp = call(t, h.UpdateNotificationChannel, admin, http.MethodPut, "hook", "", nil,
+		view.NotificationChannelRequest{Type: v1.NotificationChannelWebhook, URL: "https://y", Disabled: true})
+	assert.Equal(t, http.StatusInternalServerError, rsp.Code)
+	ch := &v1.NotificationChannel{}
+	require.NoError(t, h.Get(context.Background(), client.ObjectKey{Name: "hook"}, ch))
+	assert.False(t, ch.Spec.Disabled)
+}
+
+// A rule or template PUT that carries the version it read is refused once the object changed since.
+func TestAlertCenterPutRefusesAStaleVersion(t *testing.T) {
+	h, admin, _ := newAlertCenterHandler(t, nil)
+	rsp := call(t, h.CreateAlertRule, admin, http.MethodPost, "", "", nil, metricRuleRequest("gpu-hang"))
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	stale := decodeAs[view.AlertRuleItem](t, rsp.Body.Bytes()).ResourceVersion
+	require.NotEmpty(t, stale)
+	first := metricRuleRequest("")
+	first.Disabled, first.ResourceVersion = true, stale
+	require.Equal(t, http.StatusOK, call(t, h.UpdateAlertRule, admin, http.MethodPut, "gpu-hang", "", nil, first).Code)
+	assert.Equal(t, http.StatusConflict, call(t, h.UpdateAlertRule, admin, http.MethodPut, "gpu-hang", "", nil, first).Code)
+
+	rsp = call(t, h.CreateNotificationTemplate, admin, http.MethodPost, "", "", nil,
+		view.NotificationTemplateRequest{Name: "plain", ChannelType: v1.NotificationChannelWebhook, Body: "{{.Title}}"})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	tmplVersion := decodeAs[view.NotificationTemplateItem](t, rsp.Body.Bytes()).ResourceVersion
+	edit := view.NotificationTemplateRequest{ChannelType: v1.NotificationChannelWebhook, Body: "{{.AlertName}}", ResourceVersion: tmplVersion}
+	require.Equal(t, http.StatusOK, call(t, h.UpdateNotificationTemplate, admin, http.MethodPut, "plain", "", nil, edit).Code)
+	assert.Equal(t, http.StatusConflict, call(t, h.UpdateNotificationTemplate, admin, http.MethodPut, "plain", "", nil, edit).Code)
 }
 
 // A test message renders the sample alert with the channel's template, is posted once, and is recorded.
@@ -396,7 +511,11 @@ func TestNotificationChannelTest(t *testing.T) {
 	}
 	defer func() { postTest = saved }()
 	var recorded []*dbmodel.Notification
-	db.EXPECT().SubmitNotification(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, n *dbmodel.Notification) error {
+	db.EXPECT().SubmitNotification(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, n *dbmodel.Notification) error {
+		// Recorded on a context of its own, which the test message's timeout has not ended.
+		_, bounded := ctx.Deadline()
+		assert.True(t, bounded)
+		assert.NoError(t, ctx.Err())
 		recorded = append(recorded, n)
 		return nil
 	}).AnyTimes()
@@ -459,6 +578,17 @@ func TestPostTest(t *testing.T) {
 	assert.Error(t, err)
 	_, err = postTest(context.Background(), "://bad", "text/plain", "x")
 	assert.Error(t, err)
+
+	// A redirect is not followed: the move is a failure, and the target is not posted to.
+	moved := 0
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { moved++ }))
+	defer target.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, http.StatusFound) }))
+	defer redirect.Close()
+	code, err = postTest(context.Background(), redirect.URL, "text/plain", "x")
+	assert.EqualError(t, err, "status 302")
+	assert.Equal(t, http.StatusFound, code)
+	assert.Zero(t, moved)
 
 	// The address, whose path or query carries the channel's credential, is not in the error.
 	for _, address := range []string{"http://127.0.0.1:1/webhook/T0KEN?code=S3CRET", "http://exa\x7fmple.com/webhook/T0KEN?code=S3CRET"} {

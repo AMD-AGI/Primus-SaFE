@@ -296,8 +296,9 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 		{
 			channels.GET("", h.ListNotificationChannel)
 			channels.GET(byName, h.GetNotificationChannel)
-			channels.POST("", middleware.Audit("notificationchannel", "create"), h.CreateNotificationChannel)
-			channels.PUT(byName, middleware.Audit("notificationchannel", "update"), h.UpdateNotificationChannel)
+			// The body's url is the channel's address, credential included.
+			channels.POST("", middleware.AuditRedacting("notificationchannel", "create", "url"), h.CreateNotificationChannel)
+			channels.PUT(byName, middleware.AuditRedacting("notificationchannel", "update", "url"), h.UpdateNotificationChannel)
 			channels.DELETE(byName, middleware.Audit("notificationchannel", "delete"), h.DeleteNotificationChannel)
 			channels.POST(byName+"/test", middleware.Audit("notificationchannel", "test"), h.TestNotificationChannel)
 		}

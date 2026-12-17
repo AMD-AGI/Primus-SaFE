@@ -81,21 +81,26 @@ func (h *Handler) listNotificationTemplate(c *gin.Context) (interface{}, error) 
 	if err := h.List(ctx, templates); err != nil {
 		return nil, err
 	}
-	items := []view.NotificationTemplateItem{}
+	var selected []*v1.NotificationTemplate
 	for i := range templates.Items {
 		t := &templates.Items[i]
 		if ct := c.Query("channelType"); ct != "" && string(t.Spec.ChannelType) != ct {
 			continue
 		}
+		selected = append(selected, t)
+	}
+	sort.Slice(selected, func(i, j int) bool { return selected[i].Name < selected[j].Name })
+	// The references, which read every channel and rule, are found for the page only.
+	start, end := pageOf(len(selected), limit, offset)
+	items := []view.NotificationTemplateItem{}
+	for _, t := range selected[start:end] {
 		item, err := h.cvtToNotificationTemplateItem(ctx, t)
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, item)
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-	start, end := pageOf(len(items), limit, offset)
-	return view.ListNotificationTemplateResponse{TotalCount: len(items), Items: items[start:end]}, nil
+	return view.ListNotificationTemplateResponse{TotalCount: len(selected), Items: items}, nil
 }
 
 func (h *Handler) getNotificationTemplate(c *gin.Context) (interface{}, error) {
@@ -169,6 +174,9 @@ func (h *Handler) updateNotificationTemplate(c *gin.Context) (interface{}, error
 			t.Spec.ChannelType, req.ChannelType))
 	}
 	t.Spec.Format, t.Spec.Body = req.Format, req.Body
+	if req.ResourceVersion != "" {
+		t.ResourceVersion = req.ResourceVersion
+	}
 	if err := h.Update(c.Request.Context(), t); err != nil {
 		return nil, err
 	}
@@ -247,7 +255,7 @@ func previewData(fields map[string]string) alerting.TemplateData {
 func (h *Handler) cvtToNotificationTemplateItem(ctx context.Context, t *v1.NotificationTemplate) (view.NotificationTemplateItem, error) {
 	item := view.NotificationTemplateItem{
 		NotificationTemplateRequest: view.NotificationTemplateRequest{Name: t.Name, ChannelType: t.Spec.ChannelType,
-			Format: t.Spec.Format, Body: t.Spec.Body},
+			Format: t.Spec.Format, Body: t.Spec.Body, ResourceVersion: t.ResourceVersion},
 		CreationTime: formatTime(t.CreationTimestamp.Time),
 	}
 	refs, err := h.templateReferences(ctx, t.Name)

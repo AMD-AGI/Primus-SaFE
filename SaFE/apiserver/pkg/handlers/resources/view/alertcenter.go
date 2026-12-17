@@ -22,6 +22,9 @@ type AlertRuleSpec struct {
 	Annotations  map[string]string       `json:"annotations,omitempty"`
 	Notification *v1.AlertNotification   `json:"notification,omitempty"`
 	Disabled     bool                    `json:"disabled"`
+	// ResourceVersion is the version the item was read at. A PUT that carries it is refused with 409 when the
+	// rule changed since; one without it replaces the rule whatever its version.
+	ResourceVersion string `json:"resourceVersion,omitempty"`
 }
 
 // AlertRuleMetric is a metric rule's block, with its durations as Go durations ("1m").
@@ -102,18 +105,26 @@ type NotificationChannelRequest struct {
 	Recipients      []string                   `json:"recipients,omitempty"`
 	DefaultTemplate string                     `json:"defaultTemplate,omitempty"`
 	Disabled        bool                       `json:"disabled"`
+	// Default makes the channel one of those the alerts of no AlertRule go to; left out, a PUT keeps it as it is.
+	Default *bool `json:"default,omitempty"`
+	// ResourceVersion, on a PUT, refuses the change with 409 when the channel changed since it was read.
+	ResourceVersion string `json:"resourceVersion,omitempty"`
 }
 
-// NotificationChannelItem is a channel, without its address: URLSet says one is set.
+// NotificationChannelItem is a channel, without its address: URLSet says one is set, and URLUnreadable that its
+// Secret could not be read, so whether one is set is not known.
 type NotificationChannelItem struct {
 	Name            string                     `json:"name"`
 	Type            v1.NotificationChannelType `json:"type"`
 	URLSet          bool                       `json:"urlSet"`
+	URLUnreadable   bool                       `json:"urlUnreadable,omitempty"`
 	Recipients      []string                   `json:"recipients,omitempty"`
 	DefaultTemplate string                     `json:"defaultTemplate"`
 	Disabled        bool                       `json:"disabled"`
+	Default         bool                       `json:"default"`
 	References      []string                   `json:"references"`
 	CreationTime    string                     `json:"creationTime"`
+	ResourceVersion string                     `json:"resourceVersion"`
 }
 
 type ListNotificationChannelResponse struct {
@@ -134,6 +145,8 @@ type NotificationTemplateRequest struct {
 	ChannelType v1.NotificationChannelType    `json:"channelType"`
 	Format      v1.NotificationTemplateFormat `json:"format,omitempty"`
 	Body        string                        `json:"body"`
+	// ResourceVersion, on a PUT, refuses the change with 409 when the template changed since it was read.
+	ResourceVersion string `json:"resourceVersion,omitempty"`
 }
 
 type NotificationTemplateItem struct {

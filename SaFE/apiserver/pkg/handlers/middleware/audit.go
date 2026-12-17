@@ -191,6 +191,29 @@ func Audit(resourceType string, action ...string) gin.HandlerFunc {
 	return auditHandler(resourceType, explicitAction)
 }
 
+// AuditRedacting is Audit for a route whose body carries a secret under a name sanitizeBody does not know: the
+// string value of each member named in fields is redacted too, as a notification channel's url, whose path or
+// query holds the channel's credential.
+func AuditRedacting(resourceType, action string, fields ...string) gin.HandlerFunc {
+	audit := Audit(resourceType, action)
+	return func(c *gin.Context) {
+		c.Set(auditRedactKey, fields)
+		audit(c)
+	}
+}
+
+// auditRedactKey holds, on a request's context, the extra members AuditRedacting redacts.
+const auditRedactKey = "audit-redact-fields"
+
+// redactMembers replaces the string value of each member of body named in fields, wherever it is.
+func redactMembers(body string, fields []string) string {
+	for _, f := range fields {
+		re := regexp.MustCompile(`("` + regexp.QuoteMeta(f) + `"\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)`)
+		body = re.ReplaceAllString(body, `${1}"[REDACTED]"`)
+	}
+	return body
+}
+
 // auditHandler records non-GET requests into the audit buffer.
 func auditHandler(resourceType, explicitAction string) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -264,6 +287,9 @@ func auditHandler(resourceType, explicitAction string) gin.HandlerFunc {
 		// Clear invalid traceId (all zeros when no tracing backend)
 		if isInvalidTraceId(traceId) {
 			traceId = ""
+		}
+		if fields, ok := c.Get(auditRedactKey); ok {
+			requestBody = redactMembers(requestBody, fields.([]string))
 		}
 
 		log := &dbclient.AuditLog{

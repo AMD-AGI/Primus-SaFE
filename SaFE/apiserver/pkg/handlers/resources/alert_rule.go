@@ -194,6 +194,9 @@ func (h *Handler) updateAlertRule(c *gin.Context) (interface{}, error) {
 	if err := applyAlertRuleSpec(rule, req); err != nil {
 		return nil, err
 	}
+	if req.ResourceVersion != "" {
+		rule.ResourceVersion = req.ResourceVersion
+	}
 	if err := h.Update(c.Request.Context(), rule); err != nil {
 		return nil, err
 	}
@@ -336,7 +339,8 @@ func cvtToAlertRuleItem(rule *v1.AlertRule) view.AlertRuleItem {
 	s := rule.Spec
 	item := view.AlertRuleItem{
 		AlertRuleSpec: view.AlertRuleSpec{Name: rule.Name, Type: s.Type, Severity: s.Severity, Clusters: s.Clusters,
-			Subject: s.Subject, Labels: s.Labels, Annotations: s.Annotations, Notification: s.Notification, Disabled: s.Disabled},
+			Subject: s.Subject, Labels: s.Labels, Annotations: s.Annotations, Notification: s.Notification, Disabled: s.Disabled,
+			ResourceVersion: rule.ResourceVersion},
 		ClusterStatus: append([]v1.AlertRuleClusterStatus{}, rule.Status.Clusters...),
 		CreationTime:  formatTime(rule.CreationTimestamp.Time),
 	}
