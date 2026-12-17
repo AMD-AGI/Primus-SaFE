@@ -1,5 +1,4 @@
 import request from '@/services/request'
-import { DATA_PLANE_SILENT_STATUSES } from '@/utils/httpStatus'
 import type {
   GetUsageWorkspaceResp,
   ListUsageClustersResp,
@@ -12,7 +11,7 @@ const WORKSPACE_TIMEOUT_MS = 30000
 
 /** Usage of every cluster the caller can see. */
 export const listUsageClusters = (params: UsageQuery): Promise<ListUsageClustersResp> =>
-  request.get('/usage/clusters', { params, silentStatuses: DATA_PLANE_SILENT_STATUSES })
+  request.get('/usage/clusters', { params, dataPlaneRead: true })
 
 /** Usage of the workspaces of one cluster. */
 export const listUsageWorkspaces = (
@@ -21,7 +20,7 @@ export const listUsageWorkspaces = (
 ): Promise<ListUsageWorkspacesResp> =>
   request.get(`/usage/clusters/${encodeURIComponent(cluster)}/workspaces`, {
     params,
-    silentStatuses: DATA_PLANE_SILENT_STATUSES,
+    dataPlaneRead: true,
   })
 
 /** Usage, series and workload lists of one workspace. */
@@ -32,5 +31,5 @@ export const getUsageWorkspace = (
   request.get(`/usage/workspaces/${encodeURIComponent(workspace)}`, {
     params,
     timeout: WORKSPACE_TIMEOUT_MS,
-    silentStatuses: DATA_PLANE_SILENT_STATUSES,
+    dataPlaneRead: true,
   })

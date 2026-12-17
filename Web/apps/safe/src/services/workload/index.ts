@@ -1,6 +1,5 @@
 import request from '@/services/request'
 import { lensRequest, rootCauseRequest } from '@/services/request'
-import { DATA_PLANE_SILENT_STATUSES } from '@/utils/httpStatus'
 import type {
   WorkloadParams,
   SubmitWorkloadRequest,
@@ -42,7 +41,7 @@ export const getWorkloadLogs = (wlId: string, data: GetLogParams): Promise<LogTa
   request
     .post<GetLogResponse>(`/workloads/${wlId}/logs`, data, {
       timeout: LONG_TIMEOUT,
-      silentStatuses: DATA_PLANE_SILENT_STATUSES,
+      dataPlaneRead: true,
     })
     .then((res: any) => {
       const hits = res?.hits?.hits ?? []
@@ -75,7 +74,7 @@ export const getLogContext = (wlId: string, docId: string, data: LogContextParam
   request
     .post<any>(`/workloads/${wlId}/logs/${docId}/context`, data, {
       timeout: LONG_TIMEOUT,
-      silentStatuses: DATA_PLANE_SILENT_STATUSES,
+      dataPlaneRead: true,
     })
     .then((res: any) => {
       const hits = res?.hits?.hits ?? []

@@ -1,12 +1,6 @@
 import { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import { describe, expect, it } from 'vitest'
-import {
-  DATA_PLANE_SILENT_STATUSES,
-  NO_ACCESS_ERROR_CODE,
-  dataPlaneFailureOf,
-  isNoAccess,
-  statusOf,
-} from './httpStatus'
+import { NO_ACCESS_ERROR_CODE, dataPlaneFailureOf, isNoAccess, statusOf } from './httpStatus'
 
 // An error as axios raises it for a response with this status and body.
 const httpError = (status: number, data?: unknown) =>
@@ -74,8 +68,8 @@ describe('dataPlaneFailureOf', () => {
       { kind: 'unavailable', store: 'opensearch' },
     ],
     [
-      '503 from a gateway',
-      httpError(503, '<html>Service Unavailable</html>'),
+      '503 with the code and no store',
+      httpError(503, { errorCode: 'Primus.00052', errorMessage: 'down' }),
       { kind: 'unavailable' },
     ],
     [
@@ -83,19 +77,26 @@ describe('dataPlaneFailureOf', () => {
       httpError(429, { errorCode: 'Primus.00053', errorMessage: 'busy', retryAfter: 2 }),
       { kind: 'busy', retryAfter: 2 },
     ],
-    ['429 with no body', httpError(429), { kind: 'busy' }],
+    [
+      '429 with the code and no wait',
+      httpError(429, { errorCode: 'Primus.00053', errorMessage: 'busy' }),
+      { kind: 'busy' },
+    ],
   ])('classifies a %s', (_label, error, failure) => {
     expect(dataPlaneFailureOf(error)).toEqual(failure)
   })
 
-  // A silenced status the page cannot classify would fail with no message at all.
-  it.each(DATA_PLANE_SILENT_STATUSES)('classifies every silenced status (%i)', (status) => {
-    expect(dataPlaneFailureOf(httpError(status))).toBeDefined()
-  })
-
   it.each([
-    ['500', httpError(500, { errorCode: 'Primus.00052', store: 'opensearch' })],
-    ['404', httpError(404)],
+    [
+      'a 503 with another code',
+      httpError(503, {
+        errorCode: 'ServiceUnavailable',
+        errorMessage: 'the authentication service is unavailable',
+      }),
+    ],
+    ['a 503 from a gateway', httpError(503, '<html>Service Unavailable</html>')],
+    ['a 429 with no body', httpError(429)],
+    ['a 404', httpError(404)],
     ['a network error', new AxiosError('Network Error', 'ERR_NETWORK')],
     ['a string', 'Request failed.'],
   ])('is undefined for %s', (_label, error) => {
