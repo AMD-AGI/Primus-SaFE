@@ -156,9 +156,9 @@ func TestListAlertsLatest(t *testing.T) {
 	fired := at("2026-12-09T07:02:30Z")
 	mock.ExpectQuery(`^SELECT .*, firings FROM \(SELECT \*, COUNT\(\*\) OVER \(PARTITION BY fingerprint\) AS firings, `+
 		`ROW_NUMBER\(\) OVER \(PARTITION BY fingerprint ORDER BY fired_at DESC, id DESC\) AS rn FROM alert_events `+
-		`WHERE node_name = \$1 AND fingerprint LIKE \$2 AND \(resolved_at IS NULL OR resolved_at >= \$3\) AND fingerprint <> ''\) t `+
-		`WHERE rn = 1 AND status = \$4 ORDER BY fired_at DESC, id DESC LIMIT 2$`).
-		WithArgs("node-02", "abababababababab%", start, "firing").
+		`WHERE node_name = \$1 AND fingerprint >= \$2 AND fingerprint < \$3 AND \(resolved_at IS NULL OR resolved_at >= \$4\) AND fingerprint <> ''\) t `+
+		`WHERE rn = 1 AND status = \$5 ORDER BY fired_at DESC, id DESC LIMIT 2$`).
+		WithArgs("node-02", "abababababababab", "ababababababababg", start, "firing").
 		WillReturnRows(sqlmock.NewRows(append(alertColumnNames, "firings")).
 			AddRow(9, fpFull, "GPUHang", "critical", "firing", "metric", "node-02", "", "", nil, nil, fired, nil, fired, 3).
 			AddRow(4, fpFull, "GPUHang", "critical", "firing", "metric", "node-02", "", "", nil, nil, fired, nil, fired, 1))

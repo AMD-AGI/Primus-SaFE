@@ -95,6 +95,9 @@ type AlertSilenceItem struct {
 type ListAlertSilenceResponse struct {
 	TotalCount int                `json:"totalCount"`
 	Items      []AlertSilenceItem `json:"items"`
+	// UnavailableClusters, for a member, are the clusters whose alerts could not be read, so the silences acting on
+	// them may be missing from the list.
+	UnavailableClusters []UnavailableCluster `json:"unavailableClusters,omitempty"`
 }
 
 // NotificationChannelRequest is the body of POST and PUT /notification-channels. URL is the address of a Teams or
@@ -237,6 +240,9 @@ type ListAlertResponse struct {
 	TotalCount          int                  `json:"totalCount"`
 	Items               []AlertItem          `json:"items"`
 	UnavailableClusters []UnavailableCluster `json:"unavailableClusters"`
+	// TruncatedClusters have more alerts in the range than are read from one cluster (5000): the newest are listed,
+	// and totalCount counts only those.
+	TruncatedClusters []string `json:"truncatedClusters,omitempty"`
 }
 
 // AlertEvent is one firing or resolving of an alert.
@@ -254,9 +260,11 @@ type AlertDetail struct {
 }
 
 // AlertSummaryResponse counts the alerts by state and severity.
+// AlertSummaryResponse counts by state and severity: critical, warning, info, and other for any other severity.
 type AlertSummaryResponse struct {
 	Firing              map[string]int       `json:"firing"`
 	Resolved            map[string]int       `json:"resolved"`
 	Silenced            int                  `json:"silenced"`
 	UnavailableClusters []UnavailableCluster `json:"unavailableClusters"`
+	TruncatedClusters   []string             `json:"truncatedClusters,omitempty"`
 }

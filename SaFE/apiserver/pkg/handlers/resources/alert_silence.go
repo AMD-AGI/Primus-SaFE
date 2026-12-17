@@ -84,11 +84,14 @@ func (h *Handler) listAlertSilence(c *gin.Context) (interface{}, error) {
 		return silences.Items[i].Name < silences.Items[j].Name
 	})
 	var visible []alertRecord
+	var unavailable []view.UnavailableCluster
 	if !viewer.admin {
-		if visible, _, err = h.collectAlerts(c.Request.Context(), &alertQuery{start: alertCenterNow().Add(-alertDefaultRange),
-			end: alertCenterNow()}, viewer); err != nil {
+		res, err := h.collectAlerts(c.Request.Context(), &alertQuery{start: alertCenterNow().Add(-alertDefaultRange),
+			end: alertCenterNow()}, viewer)
+		if err != nil {
 			return nil, err
 		}
+		visible, unavailable = res.records, res.unavailable
 	}
 	now := alertCenterNow()
 	items := []view.AlertSilenceItem{}
@@ -99,7 +102,7 @@ func (h *Handler) listAlertSilence(c *gin.Context) (interface{}, error) {
 		}
 	}
 	start, end := pageOf(len(items), limit, offset)
-	return view.ListAlertSilenceResponse{TotalCount: len(items), Items: items[start:end]}, nil
+	return view.ListAlertSilenceResponse{TotalCount: len(items), Items: items[start:end], UnavailableClusters: unavailable}, nil
 }
 
 // createAlertSilence creates a silence from its matchers and its start and end.

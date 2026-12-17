@@ -167,7 +167,10 @@ func (a *API) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	if len(fingerprint) == 64 {
 		f.eq("fingerprint", fingerprint)
 	} else if fingerprint != "" {
-		f.add("fingerprint LIKE ?", fingerprint+"%")
+		// A range rather than LIKE, which can use the (fingerprint, status) index only under the C collation: the
+		// fingerprints are lower-case hex, all below "g" in any collation.
+		f.add("fingerprint >= ?", fingerprint)
+		f.add("fingerprint < ?", fingerprint+"g")
 	}
 	// Alerts firing during [start, end]: fired by end and not resolved before start.
 	if !end.IsZero() {

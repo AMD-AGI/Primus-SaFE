@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,9 +43,17 @@ import (
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
+// alertReadTimeout keeps reading every cluster's alerts within the 10 seconds the console waits, and
+// alertClusterTimeout bounds one cluster's reads, all its pages, so clusters that do not answer cannot hold the
+// slots of the others until the end.
+var (
+	alertReadTimeout    = 8 * time.Second
+	alertClusterTimeout = 5 * time.Second
+)
+
 const (
-	// alertReadTimeout keeps reading every cluster's alerts within the 10 seconds the console waits.
-	alertReadTimeout = 8 * time.Second
+	// defaultRetryAfter is the wait a busy data plane is reported with when it gives none.
+	defaultRetryAfter = 5
 	// alertDefaultRange and alertMaxRange bound since and until.
 	alertDefaultRange = 7 * 24 * time.Hour
 	alertMaxRange     = 30 * 24 * time.Hour
@@ -99,6 +108,8 @@ type alertQuery struct {
 	start, end time.Time
 }
 
+// parseAlertQuery reads the filters of a list or summary, and its range: the last alertDefaultRange by default, at
+// most alertMaxRange.
 func parseAlertQuery(c *gin.Context) (*alertQuery, error) {
 	q := &alertQuery{state: c.Query("state"), silence: c.Query("silence"), node: c.Query("node"),
 		workloadID: c.Query("workloadId"), workspace: c.Query("workspace"), rule: c.Query("rule")}
@@ -145,13 +156,16 @@ func parseAlertQuery(c *gin.Context) (*alertQuery, error) {
 }
 
 // alertViewer is what a user may see: everything for a system administrator; for a member, the alerts of the
-// workloads of the member's workspaces and of the nodes that belong to them now, by cluster.
+// workloads of the member's workspaces and of the nodes that belong to them now, on the clusters of those workspaces
+// and nodes.
 type alertViewer struct {
 	admin      bool
 	workspaces map[string]bool
-	nodes      map[string]map[string]bool
+	clusters   map[string]bool
 }
 
+// alertViewer is the request user's view. A member's clusters are those of the member's workspaces and of the nodes
+// in them; nothing else is read for the member.
 func (h *Handler) alertViewer(c *gin.Context) (*alertViewer, error) {
 	ctx := c.Request.Context()
 	user, err := h.accessController.GetRequestUser(ctx, c.GetString(common.UserId))
@@ -164,7 +178,7 @@ func (h *Handler) alertViewer(c *gin.Context) (*alertViewer, error) {
 	if user.IsSystemAdmin() || user.IsSystemAdminReadonly() {
 		return &alertViewer{admin: true}, nil
 	}
-	v := &alertViewer{workspaces: map[string]bool{}, nodes: map[string]map[string]bool{}}
+	v := &alertViewer{workspaces: map[string]bool{}, clusters: map[string]bool{}}
 	for _, ws := range append(commonuser.GetWorkspace(user), commonuser.GetManagedWorkspace(user)...) {
 		v.workspaces[ws] = true
 	}
@@ -174,6 +188,12 @@ func (h *Handler) alertViewer(c *gin.Context) (*alertViewer, error) {
 	names := make([]string, 0, len(v.workspaces))
 	for ws := range v.workspaces {
 		names = append(names, ws)
+		workspace := &v1.Workspace{}
+		if err := h.Get(ctx, client.ObjectKey{Name: ws}, workspace); err == nil && workspace.Spec.Cluster != "" {
+			v.clusters[workspace.Spec.Cluster] = true
+		} else if err != nil && !apierrors.IsNotFound(err) {
+			return nil, err
+		}
 	}
 	req, err := labels.NewRequirement(v1.WorkspaceIdLabel, selection.In, names)
 	if err != nil {
@@ -184,27 +204,55 @@ func (h *Handler) alertViewer(c *gin.Context) (*alertViewer, error) {
 		return nil, err
 	}
 	for i := range nodes.Items {
-		cluster := v1.GetLabel(&nodes.Items[i], v1.ClusterIdLabel)
-		if v.nodes[cluster] == nil {
-			v.nodes[cluster] = map[string]bool{}
+		if cluster := v1.GetLabel(&nodes.Items[i], v1.ClusterIdLabel); cluster != "" {
+			v.clusters[cluster] = true
 		}
-		v.nodes[cluster][nodes.Items[i].Name] = true
 	}
 	return v, nil
 }
 
+// empty reports whether the viewer can see nothing, so nothing needs reading.
+func (v *alertViewer) empty() bool { return !v.admin && len(v.workspaces) == 0 }
+
+// sees reports whether the viewer may see an alert: an administrator every one, a member those whose subject, a
+// workload or a node, belongs to one of the member's workspaces.
 func (v *alertViewer) sees(item *view.AlertItem) bool {
 	if v.admin {
 		return true
 	}
 	switch item.Subject.Kind {
-	case v1.AlertSubjectWorkload:
+	case v1.AlertSubjectWorkload, v1.AlertSubjectNode:
 		return item.Subject.Workspace != "" && v.workspaces[item.Subject.Workspace]
-	case v1.AlertSubjectNode:
-		return v.nodes[item.Cluster][item.Subject.Name]
 	default:
 		return false
 	}
+}
+
+// nodeWorkspaces are the workspaces of the nodes, by cluster and the Kubernetes node name an alert names, which can
+// differ from the Node object's name; the object's name is taken as well when the two differ.
+func (h *Handler) nodeWorkspaces(ctx context.Context) (map[string]map[string]string, error) {
+	nodes := &v1.NodeList{}
+	if err := h.List(ctx, nodes); err != nil {
+		return nil, err
+	}
+	out := map[string]map[string]string{}
+	for i := range nodes.Items {
+		n := &nodes.Items[i]
+		cluster, ws := v1.GetLabel(n, v1.ClusterIdLabel), v1.GetLabel(n, v1.WorkspaceIdLabel)
+		if cluster == "" || ws == "" {
+			continue
+		}
+		if out[cluster] == nil {
+			out[cluster] = map[string]string{}
+		}
+		if k8s := n.GetK8sNodeName(); k8s != "" {
+			out[cluster][k8s] = ws
+		}
+		if _, ok := out[cluster][n.Name]; !ok {
+			out[cluster][n.Name] = ws
+		}
+	}
+	return out, nil
 }
 
 // alertRecord is an alert with the labels its silences are matched against.
@@ -218,51 +266,70 @@ type safeWorkload struct {
 	id, kind, workspace string
 }
 
-// safeWorkloads are the SaFE workloads of the uids, from the database, which outlives the Workloads.
+// safeWorkloads are the SaFE workloads of the uids: from the database, which outlives the Workloads, and from the
+// live Workloads for those the database does not give, as when it is off or a read of it fails.
 func (h *Handler) safeWorkloads(ctx context.Context, uids []string) map[string]safeWorkload {
 	out := map[string]safeWorkload{}
-	if len(uids) == 0 || h.dbClient == nil || !commonconfig.IsDBEnable() {
+	if len(uids) == 0 {
 		return out
 	}
-	tags := dbclient.GetWorkloadFieldTags()
-	for start := 0; start < len(uids); start += alertPageSize {
-		batch := uids[start:min(start+alertPageSize, len(uids))]
-		rows, err := h.dbClient.SelectWorkloads(ctx, sqrl.Eq{dbclient.GetFieldTag(tags, "WorkloadUId"): batch}, nil, len(batch), 0)
-		if err != nil {
-			klog.ErrorS(err, "failed to select the workloads of alerts", "count", len(batch))
-			return out
-		}
-		for _, row := range rows {
-			var gvk struct {
-				Kind string `json:"kind"`
+	if h.dbClient != nil && commonconfig.IsDBEnable() {
+		tags := dbclient.GetWorkloadFieldTags()
+		for start := 0; start < len(uids); start += alertPageSize {
+			batch := uids[start:min(start+alertPageSize, len(uids))]
+			rows, err := h.dbClient.SelectWorkloads(ctx, sqrl.Eq{dbclient.GetFieldTag(tags, "WorkloadUId"): batch}, nil, len(batch), 0)
+			if err != nil {
+				klog.ErrorS(err, "failed to select the workloads of alerts; the live Workloads name them", "count", len(batch))
+				break
 			}
-			_ = json.Unmarshal([]byte(row.GVK), &gvk)
-			out[dbutils.ParseNullString(row.WorkloadUId)] = safeWorkload{id: row.WorkloadId, kind: gvk.Kind, workspace: row.Workspace}
+			for _, row := range rows {
+				var gvk struct {
+					Kind string `json:"kind"`
+				}
+				_ = json.Unmarshal([]byte(row.GVK), &gvk)
+				out[dbutils.ParseNullString(row.WorkloadUId)] = safeWorkload{id: row.WorkloadId, kind: gvk.Kind, workspace: row.Workspace}
+			}
+		}
+	}
+	if len(out) == len(uids) {
+		return out
+	}
+	live := &v1.WorkloadList{}
+	if err := h.List(ctx, live); err != nil {
+		klog.ErrorS(err, "failed to list the workloads of alerts")
+		return out
+	}
+	for i := range live.Items {
+		w := &live.Items[i]
+		if uid := string(w.UID); slices.Contains(uids, uid) {
+			if _, ok := out[uid]; !ok {
+				out[uid] = safeWorkload{id: w.Name, kind: w.Spec.Kind, workspace: w.Spec.Workspace}
+			}
 		}
 	}
 	return out
 }
 
-// workloadUID is the uid of a SaFE workload by its id: the live Workload's, else its database row's; "" when it is
-// not known.
-func (h *Handler) workloadUID(ctx context.Context, id string) (string, error) {
+// workloadRef finds a SaFE workload by its id: its uid and workspace, from the live Workload, else its database row;
+// empty when it is not known.
+func (h *Handler) workloadRef(ctx context.Context, id string) (uid, workspace string, err error) {
 	workload := &v1.Workload{}
-	err := h.Get(ctx, client.ObjectKey{Name: id}, workload)
+	err = h.Get(ctx, client.ObjectKey{Name: id}, workload)
 	if err == nil {
-		return string(workload.UID), nil
+		return string(workload.UID), workload.Spec.Workspace, nil
 	}
 	if !apierrors.IsNotFound(err) {
-		return "", err
+		return "", "", err
 	}
 	if h.dbClient == nil || !commonconfig.IsDBEnable() {
-		return "", nil
+		return "", "", nil
 	}
 	tags := dbclient.GetWorkloadFieldTags()
 	rows, err := h.dbClient.SelectWorkloads(ctx, sqrl.Eq{dbclient.GetFieldTag(tags, "WorkloadId"): id}, nil, 1, 0)
 	if err != nil || len(rows) == 0 {
-		return "", err
+		return "", "", err
 	}
-	return dbutils.ParseNullString(rows[0].WorkloadUId), nil
+	return dbutils.ParseNullString(rows[0].WorkloadUId), rows[0].Workspace, nil
 }
 
 // alertClusters are the clusters to read: the one asked for, or every cluster that is not being deleted.
@@ -285,7 +352,7 @@ func (h *Handler) alertClusters(ctx context.Context, q *alertQuery) ([]string, e
 }
 
 // unavailableCluster says why a cluster's alerts could not be read: its dataplane-api is busy, a store of it does
-// not answer, or it cannot be reached.
+// not answer, or it cannot be reached. A busy data plane that gives no wait is reported with defaultRetryAfter.
 func unavailableCluster(cluster string, err error) view.UnavailableCluster {
 	u := view.UnavailableCluster{Cluster: cluster, ErrorCode: commonerrors.DataplaneUnavailable, Store: dataplaneAPIStore}
 	var e *dataplaneclient.Error
@@ -293,6 +360,9 @@ func unavailableCluster(cluster string, err error) view.UnavailableCluster {
 		switch {
 		case e.StatusCode == http.StatusTooManyRequests:
 			u.ErrorCode, u.Store, u.RetryAfter = commonerrors.DataplaneBusy, "", int(e.RetryAfter/time.Second)
+			if u.RetryAfter <= 0 {
+				u.RetryAfter = defaultRetryAfter
+			}
 		case e.Store != "":
 			u.Store = e.Store
 		}
@@ -300,35 +370,63 @@ func unavailableCluster(cluster string, err error) view.UnavailableCluster {
 	return u
 }
 
-// readClusterAlerts reads the newest firing of every alert of a cluster that q selects, up to alertMaxPages pages.
-func (h *Handler) readClusterAlerts(ctx context.Context, cluster string, opts dataplaneclient.ListAlertsOptions) ([]dataplaneclient.Alert, error) {
+// readClusterAlerts reads the newest firing of every alert of a cluster that opts select, up to alertMaxPages pages,
+// and reports whether there were more. A dataplane-api older than the latest option answers every firing: only the
+// newest of each fingerprint is kept, counted with the others.
+func (h *Handler) readClusterAlerts(ctx context.Context, cluster string, opts dataplaneclient.ListAlertsOptions) ([]dataplaneclient.Alert, bool, error) {
 	reader, err := newAlertReader(h, cluster)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var out []dataplaneclient.Alert
+	index := map[string]int{}
+	add := func(items []dataplaneclient.Alert) {
+		for _, a := range items {
+			if i, ok := index[a.Fingerprint]; ok && a.Fingerprint != "" {
+				out[i].Firings = max(out[i].Firings, 1) + max(a.Firings, 1)
+				continue
+			}
+			index[a.Fingerprint] = len(out)
+			out = append(out, a)
+		}
+	}
 	for range alertMaxPages {
 		page, err := reader.ListAlerts(ctx, opts)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		out = append(out, page.Items...)
+		add(page.Items)
 		if page.Continue == "" {
-			return out, nil
+			return out, false, nil
 		}
 		opts.Continue = page.Continue
 	}
 	klog.Warningf("cluster %s has more than %d alerts in the range; the newest are listed", cluster, len(out))
-	return out, nil
+	return out, true, nil
 }
 
-// collectAlerts reads the alerts of every cluster q selects, at once, and returns those v may see and q's filters
-// keep, newest first, with the clusters that could not be read.
-func (h *Handler) collectAlerts(ctx context.Context, q *alertQuery, v *alertViewer) ([]alertRecord, []view.UnavailableCluster, error) {
-	unavailable := []view.UnavailableCluster{}
+// collected is what collectAlerts read: the alerts, the clusters that could not be read, and those with more alerts
+// in the range than were read.
+type collected struct {
+	records     []alertRecord
+	unavailable []view.UnavailableCluster
+	truncated   []string
+}
+
+// collectAlerts reads the alerts of every cluster q selects that v has something in, at once, and returns those v may
+// see and q's filters keep, newest first. A viewer who can see nothing, or a workload outside the viewer's
+// workspaces, reads nothing.
+func (h *Handler) collectAlerts(ctx context.Context, q *alertQuery, v *alertViewer) (*collected, error) {
+	res := &collected{unavailable: []view.UnavailableCluster{}}
+	if v.empty() {
+		return res, nil
+	}
 	clusters, err := h.alertClusters(ctx, q)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	if !v.admin {
+		clusters = slices.DeleteFunc(clusters, func(c string) bool { return !v.clusters[c] })
 	}
 	opts := dataplaneclient.ListAlertsOptions{Latest: true, Status: q.state, AlertName: q.rule, Node: q.node, Start: q.start,
 		End: q.end, Limit: alertPageSize}
@@ -338,12 +436,12 @@ func (h *Handler) collectAlerts(ctx context.Context, q *alertQuery, v *alertView
 		}
 	}
 	if q.workloadID != "" {
-		uid, err := h.workloadUID(ctx, q.workloadID)
+		uid, workspace, err := h.workloadRef(ctx, q.workloadID)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if uid == "" {
-			return nil, unavailable, nil
+		if uid == "" || !v.admin && !v.workspaces[workspace] {
+			return res, nil
 		}
 		opts.Workload = uid
 	}
@@ -357,22 +455,36 @@ func (h *Handler) collectAlerts(ctx context.Context, q *alertQuery, v *alertView
 	)
 	for _, cluster := range clusters {
 		wg.Add(1)
-		limits <- struct{}{}
 		go func() {
-			defer func() { <-limits; wg.Done() }()
-			alerts, err := h.readClusterAlerts(readCtx, cluster, opts)
+			defer wg.Done()
+			var alerts []dataplaneclient.Alert
+			var more bool
+			err := readCtx.Err()
+			select {
+			case limits <- struct{}{}:
+				clusterCtx, cancel := context.WithTimeout(readCtx, alertClusterTimeout)
+				alerts, more, err = h.readClusterAlerts(clusterCtx, cluster, opts)
+				cancel()
+				<-limits
+			case <-readCtx.Done():
+				err = readCtx.Err()
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
 				klog.Warningf("read the alerts of cluster %s: %v", cluster, err)
-				unavailable = append(unavailable, unavailableCluster(cluster, err))
+				res.unavailable = append(res.unavailable, unavailableCluster(cluster, err))
 				return
 			}
 			raw[cluster] = alerts
+			if more {
+				res.truncated = append(res.truncated, cluster)
+			}
 		}()
 	}
 	wg.Wait()
-	sort.Slice(unavailable, func(i, j int) bool { return unavailable[i].Cluster < unavailable[j].Cluster })
+	sort.Slice(res.unavailable, func(i, j int) bool { return res.unavailable[i].Cluster < res.unavailable[j].Cluster })
+	sort.Strings(res.truncated)
 
 	var uids []string
 	seen := map[string]bool{}
@@ -384,27 +496,46 @@ func (h *Handler) collectAlerts(ctx context.Context, q *alertQuery, v *alertView
 			}
 		}
 	}
-	workloads := h.safeWorkloads(ctx, uids)
-	silences, err := h.activeSilences(ctx)
+	names, err := h.alertNames(ctx, uids)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var out []alertRecord
 	for cluster, alerts := range raw {
 		for _, a := range alerts {
-			r := alertRecordOf(cluster, a, workloads, silences)
+			r := alertRecordOf(cluster, a, names)
 			if q.keeps(&r.item) && v.sees(&r.item) {
-				out = append(out, r)
+				res.records = append(res.records, r)
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].item.StartsAt != out[j].item.StartsAt {
-			return out[i].item.StartsAt > out[j].item.StartsAt
+	sort.Slice(res.records, func(i, j int) bool {
+		a, b := res.records[i].item, res.records[j].item
+		if a.StartsAt != b.StartsAt {
+			return a.StartsAt > b.StartsAt
 		}
-		return out[i].item.ID < out[j].item.ID
+		return a.ID < b.ID
 	})
-	return out, unavailable, nil
+	return res, nil
+}
+
+// alertNames is what names the subjects of alerts and marks their silences: the SaFE workloads of the uids, the
+// workspaces of the nodes, and the silences in effect now.
+type alertNames struct {
+	workloads map[string]safeWorkload
+	nodes     map[string]map[string]string
+	silences  []v1.AlertSilence
+}
+
+func (h *Handler) alertNames(ctx context.Context, uids []string) (*alertNames, error) {
+	nodes, err := h.nodeWorkspaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	silences, err := h.activeSilences(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &alertNames{workloads: h.safeWorkloads(ctx, uids), nodes: nodes, silences: silences}, nil
 }
 
 // keeps applies the filters dataplane-api does not.
@@ -445,8 +576,9 @@ func (h *Handler) activeSilences(ctx context.Context) ([]v1.AlertSilence, error)
 	return out, nil
 }
 
-// alertRecordOf is an alert as the alert center shows it.
-func alertRecordOf(cluster string, a dataplaneclient.Alert, workloads map[string]safeWorkload, silences []v1.AlertSilence) alertRecord {
+// alertRecordOf is an alert as the alert center shows it: a workload alert named by its SaFE workload, a node alert
+// with its node's workspace, and the silences that hold it.
+func alertRecordOf(cluster string, a dataplaneclient.Alert, names *alertNames) alertRecord {
 	fp := a.Fingerprint
 	if len(fp) > 16 {
 		fp = fp[:16]
@@ -464,24 +596,27 @@ func alertRecordOf(cluster string, a dataplaneclient.Alert, workloads map[string
 	switch {
 	case a.WorkloadID != "":
 		item.Subject = view.AlertSubject{Kind: v1.AlertSubjectWorkload, Name: a.WorkloadID, Cluster: cluster}
-		if w, ok := workloads[a.WorkloadID]; ok {
+		if w, ok := names.workloads[a.WorkloadID]; ok {
 			item.Subject.Name, item.Subject.WorkloadID, item.Subject.WorkloadKind, item.Subject.Workspace = w.id, w.id, w.kind, w.workspace
 		}
 	case a.NodeName != "":
-		item.Subject = view.AlertSubject{Kind: v1.AlertSubjectNode, Name: a.NodeName, Cluster: cluster}
+		item.Subject = view.AlertSubject{Kind: v1.AlertSubjectNode, Name: a.NodeName, Cluster: cluster,
+			Workspace: names.nodes[cluster][a.NodeName]}
 	default:
 		item.Subject = view.AlertSubject{Kind: v1.AlertSubjectCluster, Name: cluster, Cluster: cluster}
 	}
 	set := alerting.SilenceLabels(cluster, a.AlertName, a.Severity, a.Labels)
-	for i := range silences {
-		if alerting.SilenceMatches(silences[i].Spec.Matchers, set) {
-			item.Silences = append(item.Silences, silences[i].Name)
+	for i := range names.silences {
+		if alerting.SilenceMatches(names.silences[i].Spec.Matchers, set) {
+			item.Silences = append(item.Silences, names.silences[i].Name)
 		}
 	}
 	item.Silenced = len(item.Silences) > 0
 	return alertRecord{item: item, labels: set}
 }
 
+// listAlert pages the alerts the user may see, newest first, with the clusters that could not be read and those
+// with more alerts in the range than were read.
 func (h *Handler) listAlert(c *gin.Context) (interface{}, error) {
 	v, err := h.alertViewer(c)
 	if err != nil {
@@ -495,18 +630,20 @@ func (h *Handler) listAlert(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	records, unavailable, err := h.collectAlerts(c.Request.Context(), q, v)
+	res, err := h.collectAlerts(c.Request.Context(), q, v)
 	if err != nil {
 		return nil, err
 	}
-	start, end := pageOf(len(records), limit, offset)
-	resp := view.ListAlertResponse{TotalCount: len(records), Items: []view.AlertItem{}, UnavailableClusters: unavailable}
-	for _, r := range records[start:end] {
+	start, end := pageOf(len(res.records), limit, offset)
+	resp := view.ListAlertResponse{TotalCount: len(res.records), Items: []view.AlertItem{}, UnavailableClusters: res.unavailable,
+		TruncatedClusters: res.truncated}
+	for _, r := range res.records[start:end] {
 		resp.Items = append(resp.Items, r.item)
 	}
 	return resp, nil
 }
 
+// summarizeAlert counts the alerts the user may see by state and severity, and the silenced ones.
 func (h *Handler) summarizeAlert(c *gin.Context) (interface{}, error) {
 	v, err := h.alertViewer(c)
 	if err != nil {
@@ -516,17 +653,17 @@ func (h *Handler) summarizeAlert(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	records, unavailable, err := h.collectAlerts(c.Request.Context(), q, v)
+	res, err := h.collectAlerts(c.Request.Context(), q, v)
 	if err != nil {
 		return nil, err
 	}
-	resp := view.AlertSummaryResponse{UnavailableClusters: unavailable}
+	resp := view.AlertSummaryResponse{UnavailableClusters: res.unavailable, TruncatedClusters: res.truncated}
 	resp.Firing, resp.Resolved = severityCounts(), severityCounts()
-	for _, r := range records {
+	for _, r := range res.records {
 		if r.item.State == v1.AlertStateFiring {
-			resp.Firing[r.item.Severity]++
+			resp.Firing[summarySeverity(r.item.Severity)]++
 		} else {
-			resp.Resolved[r.item.Severity]++
+			resp.Resolved[summarySeverity(r.item.Severity)]++
 		}
 		if r.item.Silenced {
 			resp.Silenced++
@@ -535,57 +672,106 @@ func (h *Handler) summarizeAlert(c *gin.Context) (interface{}, error) {
 	return resp, nil
 }
 
+// otherSeverity counts the alerts of a severity that is not critical, warning or info.
+const otherSeverity = "other"
+
+// severityCounts are the keys of a summary, all at zero: the known severities and otherSeverity.
 func severityCounts() map[string]int {
-	return map[string]int{string(v1.AlertSeverityCritical): 0, string(v1.AlertSeverityWarning): 0, string(v1.AlertSeverityInfo): 0}
+	return map[string]int{string(v1.AlertSeverityCritical): 0, string(v1.AlertSeverityWarning): 0, string(v1.AlertSeverityInfo): 0,
+		otherSeverity: 0}
 }
 
-// getAlert reads every firing of one alert, by its cluster and fingerprint prefix. An alert the user may not see is
-// not found, so its existence is not told.
+// summarySeverity is the key an alert is counted under: its severity in lower case when known, else otherSeverity.
+func summarySeverity(s string) string {
+	switch l := strings.ToLower(s); v1.AlertSeverity(l) {
+	case v1.AlertSeverityCritical, v1.AlertSeverityWarning, v1.AlertSeverityInfo:
+		return l
+	}
+	return otherSeverity
+}
+
+// detailError answers a detail whose data plane did not answer it: 429 when the data plane is busy, 503 when it or a
+// store of it does not answer, and not found for an answer about the request itself. The cause is logged, and the
+// answer says only that the cluster cannot be read.
+func detailError(id, cluster string, err error) error {
+	klog.Warningf("read alert %s from cluster %s: %v", id, cluster, err)
+	var e *dataplaneclient.Error
+	if errors.As(err, &e) && e.StatusCode != http.StatusTooManyRequests && e.StatusCode < http.StatusInternalServerError {
+		return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("alert %s is not found", id))
+	}
+	u := unavailableCluster(cluster, err)
+	status := http.StatusServiceUnavailable
+	if u.ErrorCode == commonerrors.DataplaneBusy {
+		status = http.StatusTooManyRequests
+	}
+	return &apiutils.PrimusApiError{HttpCode: status, ErrorCode: u.ErrorCode, Store: u.Store, RetryAfter: u.RetryAfter,
+		ErrorMessage: fmt.Sprintf("the alerts of cluster %s cannot be read now", cluster)}
+}
+
+// getAlert reads the firings of one alert within the range a list takes, by its cluster and fingerprint prefix, at
+// most alertDetailFirings of them, with two events each; its count is the firings in the range, as in the list. An
+// alert the user may not see is not found, and so is an alert of a cluster that does not exist or that a member has
+// nothing in, before any data plane is asked, so neither tells what exists.
 func (h *Handler) getAlert(c *gin.Context) (interface{}, error) {
 	v, err := h.alertViewer(c)
 	if err != nil {
 		return nil, err
 	}
 	id := c.GetString(common.Name)
+	notFound := commonerrors.NewNotFoundWithMessage(fmt.Sprintf("alert %s is not found", id))
 	cut := strings.LastIndex(id, ".")
 	if cut <= 0 || !alertFingerprintPrefix.MatchString(id[cut+1:]) {
-		return nil, commonerrors.NewNotFoundWithMessage(fmt.Sprintf("alert %s is not found", id))
+		return nil, notFound
 	}
 	cluster, fp := id[:cut], id[cut+1:]
 	ctx := c.Request.Context()
+	if !v.admin && !v.clusters[cluster] {
+		return nil, notFound
+	}
+	if err := h.Get(ctx, client.ObjectKey{Name: cluster}, &v1.Cluster{}); apierrors.IsNotFound(err) {
+		return nil, notFound
+	} else if err != nil {
+		return nil, err
+	}
+	q, err := parseAlertQuery(c)
+	if err != nil {
+		return nil, err
+	}
 	readCtx, cancel := context.WithTimeout(ctx, alertReadTimeout)
 	defer cancel()
+	opts := dataplaneclient.ListAlertsOptions{Fingerprint: fp, Start: q.start, End: q.end, Limit: alertDetailFirings}
 	reader, err := newAlertReader(h, cluster)
 	var list *dataplaneclient.AlertList
 	if err == nil {
-		list, err = reader.ListAlerts(readCtx, dataplaneclient.ListAlertsOptions{Fingerprint: fp, Limit: alertDetailFirings})
+		list, err = reader.ListAlerts(readCtx, opts)
 	}
 	if err != nil {
-		u := unavailableCluster(cluster, err)
-		status := http.StatusServiceUnavailable
-		if u.ErrorCode == commonerrors.DataplaneBusy {
-			status = http.StatusTooManyRequests
-		}
-		return nil, &apiutils.PrimusApiError{HttpCode: status, ErrorCode: u.ErrorCode, Store: u.Store, RetryAfter: u.RetryAfter,
-			ErrorMessage: fmt.Sprintf("the alerts of cluster %s cannot be read: %v", cluster, err)}
+		return nil, detailError(id, cluster, err)
 	}
 	if len(list.Items) == 0 {
-		return nil, commonerrors.NewNotFoundWithMessage(fmt.Sprintf("alert %s is not found", id))
+		return nil, notFound
 	}
 	newest := list.Items[0]
+	count := len(list.Items)
+	if list.Continue != "" {
+		opts.Latest, opts.Limit = true, 1
+		if latest, err := reader.ListAlerts(readCtx, opts); err == nil && len(latest.Items) > 0 && latest.Items[0].Firings > count {
+			count = latest.Items[0].Firings
+		}
+	}
 	var uids []string
 	if newest.WorkloadID != "" {
 		uids = []string{newest.WorkloadID}
 	}
-	silences, err := h.activeSilences(ctx)
+	names, err := h.alertNames(ctx, uids)
 	if err != nil {
 		return nil, err
 	}
-	r := alertRecordOf(cluster, newest, h.safeWorkloads(ctx, uids), silences)
+	r := alertRecordOf(cluster, newest, names)
 	if !v.sees(&r.item) {
-		return nil, commonerrors.NewNotFoundWithMessage(fmt.Sprintf("alert %s is not found", id))
+		return nil, notFound
 	}
-	r.item.Count = len(list.Items)
+	r.item.Count = count
 	detail := view.AlertDetail{AlertItem: r.item, Labels: newest.Labels, Annotations: newest.Annotations,
 		Events: []view.AlertEvent{}, Deliveries: []view.NotificationDeliveryItem{}}
 	for _, a := range list.Items {
@@ -593,9 +779,6 @@ func (h *Handler) getAlert(c *gin.Context) (interface{}, error) {
 			detail.Events = append(detail.Events, view.AlertEvent{State: v1.AlertStateResolved, Time: formatTime(*a.ResolvedAt)})
 		}
 		detail.Events = append(detail.Events, view.AlertEvent{State: v1.AlertStateFiring, Time: formatTime(a.FiredAt)})
-	}
-	if len(detail.Events) > alertDetailFirings {
-		detail.Events = detail.Events[:alertDetailFirings]
 	}
 	// The deliveries name the channels and their failures, which are for administrators, as the delivery list is.
 	if v.admin && h.dbClient != nil {

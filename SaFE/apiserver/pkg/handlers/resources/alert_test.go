@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -189,7 +190,7 @@ func TestListAlert(t *testing.T) {
 
 	assert.Equal(t, view.AlertItem{ID: "ccs300.aaaaaaaaaaaaaaaa", Cluster: "ccs300", Fingerprint: "aaaaaaaaaaaaaaaa", Rule: "gpu-hang",
 		Name: "gpu-hang", Severity: "critical", State: "firing", Silenced: true, Silences: []string{"maint"},
-		Subject: view.AlertSubject{Kind: v1.AlertSubjectNode, Name: "gpu-1", Cluster: "ccs300"}, Summary: "GPU hang on gpu-1",
+		Subject: view.AlertSubject{Kind: v1.AlertSubjectNode, Name: "gpu-1", Cluster: "ccs300", Workspace: "ws-x"}, Summary: "GPU hang on gpu-1",
 		StartsAt: "2026-12-20T11:00:00", LastSeenAt: "2026-12-20T11:55:00", Count: 3}, got.Items[1])
 	assert.Equal(t, view.AlertItem{ID: "ccs300.bbbbbbbbbbbbbbbb", Cluster: "ccs300", Fingerprint: "bbbbbbbbbbbbbbbb", Rule: "oom",
 		Name: "oom", Severity: "warning", State: "resolved", Silences: []string{}, Subject: view.AlertSubject{Kind: v1.AlertSubjectWorkload,
@@ -265,12 +266,17 @@ func TestAlertsOfAMember(t *testing.T) {
 	lonely.Name, lonely.Labels[v1.UserIdLabel] = "lonely", "lonely"
 	restricted := member()
 	restricted.Name, restricted.Labels[v1.UserIdLabel], restricted.Spec.RestrictedType = "restricted", "restricted", 1
-	h, admin, db, _ := newAlertHandler(t, m, lonely, restricted, silence("rdma-maint", "gpu-9", at(0, 0), at(23, 0)))
+	h, admin, db, readers := newAlertHandler(t, m, lonely, restricted, silence("rdma-maint", "gpu-9", at(0, 0), at(23, 0)),
+		&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-a"}, Spec: v1.WorkspaceSpec{Cluster: "ccs300"}})
 	workloadRows(db)
 
 	got := decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, m, http.MethodGet, "", "", nil, nil).Body.Bytes())
 	assert.Equal(t, []string{"crusoe.dddddddddddddddd", "ccs300.bbbbbbbbbbbbbbbb"}, ids(got.Items))
-	assert.Equal(t, unavailableClusters, got.UnavailableClusters)
+	assert.Empty(t, got.UnavailableClusters, "a member is told only of the clusters of the member's workspaces and nodes")
+	assert.Empty(t, readers["busy"].opts, "nor are the others read")
+	before := len(readers["ccs300"].opts)
+	assert.Empty(t, decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, lonely, http.MethodGet, "", "", nil, nil).Body.Bytes()).Items)
+	assert.Len(t, readers["ccs300"].opts, before, "a user of no workspace reads nothing")
 	assert.Empty(t, decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, lonely, http.MethodGet, "", "", nil, nil).Body.Bytes()).Items)
 	assert.Equal(t, http.StatusForbidden, call(t, h.ListAlert, restricted, http.MethodGet, "", "", nil, nil).Code)
 
@@ -295,10 +301,172 @@ func TestSummarizeAlert(t *testing.T) {
 	workloadRows(db)
 	rsp := call(t, h.SummarizeAlert, admin, http.MethodGet, "", "", nil, nil)
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	assert.Equal(t, view.AlertSummaryResponse{Firing: map[string]int{"critical": 2, "warning": 1, "info": 1},
-		Resolved: map[string]int{"critical": 0, "warning": 1, "info": 0}, Silenced: 1, UnavailableClusters: unavailableClusters},
+	assert.Equal(t, view.AlertSummaryResponse{Firing: map[string]int{"critical": 2, "warning": 1, "info": 1, "other": 0},
+		Resolved: map[string]int{"critical": 0, "warning": 1, "info": 0, "other": 0}, Silenced: 1, UnavailableClusters: unavailableClusters},
 		decodeAs[view.AlertSummaryResponse](t, rsp.Body.Bytes()))
 	assert.Equal(t, http.StatusBadRequest, call(t, h.SummarizeAlert, admin, http.MethodGet, "", "state=x", nil, nil).Code)
+}
+
+// hangingReader answers only once its context ends, as a data plane that does not answer.
+type hangingReader struct{}
+
+func (hangingReader) ListAlerts(ctx context.Context, _ dataplaneclient.ListAlertsOptions) (*dataplaneclient.AlertList, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A node alert names the Kubernetes node, which a Node object can be named otherwise: the node's workspace is found
+// by the Kubernetes name, so its member sees the alert, and the workspace filter keeps it.
+func TestAlertNodesByTheirKubernetesName(t *testing.T) {
+	m := member()
+	m.Spec.Resources = map[string][]string{common.UserWorkspaces: {"ws-n"}}
+	byAddress := workspaceNode("node-object-7", "crusoe", "ws-n")
+	byAddress.Status.MachineStatus.HostName = "gpu-7"
+	h, admin, db, readers := newAlertHandler(t, m, byAddress)
+	workloadRows(db)
+	readers["crusoe"].alerts = append(readers["crusoe"].alerts, dataplaneclient.Alert{Fingerprint: fp("7"), AlertName: "ecc",
+		Severity: "warning", Status: "firing", NodeName: "gpu-7", FiredAt: at(11, 40), LastSeen: at(11, 45)})
+	got := decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, m, http.MethodGet, "", "", nil, nil).Body.Bytes())
+	assert.Equal(t, []string{"crusoe.7777777777777777"}, ids(got.Items))
+	assert.Equal(t, "ws-n", got.Items[0].Subject.Workspace)
+	filtered := decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, admin, http.MethodGet, "", "workspace=ws-b", nil, nil).Body.Bytes())
+	assert.Equal(t, []string{"crusoe.dddddddddddddddd"}, ids(filtered.Items), "the workspace filter keeps the alerts of its nodes")
+}
+
+// The reads of the clusters are bounded each: clusters that do not answer hold their slots only until their own
+// deadline, so one that answers, queued behind them, is still read. A cluster with more alerts than are read is
+// marked, and an older dataplane-api that answers every firing gives one item per alert, counted.
+func TestCollectAlertsBounds(t *testing.T) {
+	savedRead, savedCluster := alertReadTimeout, alertClusterTimeout
+	alertReadTimeout, alertClusterTimeout = 2*time.Second, 200*time.Millisecond
+	t.Cleanup(func() { alertReadTimeout, alertClusterTimeout = savedRead, savedCluster })
+	var objs []client.Object
+	for i := range alertConcurrency + 1 {
+		objs = append(objs, cluster(fmt.Sprintf("hang-%d", i)))
+	}
+	h, admin, db, readers := newAlertHandler(t, append(objs, cluster("zz-healthy"))...)
+	workloadRows(db)
+	saved := newAlertReader
+	newAlertReader = func(h *Handler, c string) (alertReader, error) {
+		if strings.HasPrefix(c, "hang-") {
+			return hangingReader{}, nil
+		}
+		return saved(h, c)
+	}
+	many := make([]dataplaneclient.Alert, 0, alertMaxPages+1)
+	for i := range alertMaxPages + 1 {
+		many = append(many, dataplaneclient.Alert{Fingerprint: fmt.Sprintf("%064x", i+1), AlertName: "x", Status: "firing",
+			FiredAt: at(1, i)})
+	}
+	readers["zz-healthy"] = &fakeAlertReader{alerts: many, pageSize: 1}
+	older := gpuHang
+	older.FiredAt, older.Firings = at(10, 0), 0
+	newest := gpuHang
+	newest.Firings = 0
+	readers["ccs300"].alerts = []dataplaneclient.Alert{newest, older}
+
+	start := time.Now()
+	got := decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, admin, http.MethodGet, "", "", nil, nil).Body.Bytes())
+	assert.Less(t, time.Since(start), alertReadTimeout, "the hanging clusters held the read to its end")
+	assert.Equal(t, []string{"zz-healthy"}, got.TruncatedClusters)
+	healthy := 0
+	for _, item := range got.Items {
+		if item.Cluster == "zz-healthy" {
+			healthy++
+		}
+		if item.ID == "ccs300.aaaaaaaaaaaaaaaa" {
+			assert.Equal(t, 2, item.Count, "an older dataplane-api's firings of one alert are counted on one item")
+		}
+	}
+	assert.Equal(t, alertMaxPages, healthy, "the healthy cluster behind the hanging ones is read")
+	hanging := 0
+	for _, u := range got.UnavailableClusters {
+		if strings.HasPrefix(u.Cluster, "hang-") {
+			hanging++
+		}
+	}
+	assert.Equal(t, alertConcurrency+1, hanging)
+}
+
+// A summary counts a severity in any case under its own key and an unknown one under other; a member asking for a
+// workload of another workspace learns nothing, as for one that does not exist.
+func TestSummaryKeysAndWorkloadsOfOtherWorkspaces(t *testing.T) {
+	m := member()
+	m.Spec.Resources = map[string][]string{common.UserWorkspaces: {"ws-b"}}
+	h, admin, db, readers := newAlertHandler(t, m)
+	workloadRows(db)
+	readers["ccs300"].alerts = []dataplaneclient.Alert{
+		{Fingerprint: fp("1"), AlertName: "a", Severity: "Critical", Status: "firing", FiredAt: at(1, 0)},
+		{Fingerprint: fp("2"), AlertName: "b", Severity: "page", Status: "firing", FiredAt: at(2, 0)},
+	}
+	sum := decodeAs[view.AlertSummaryResponse](t, call(t, h.SummarizeAlert, admin, http.MethodGet, "", "cluster=ccs300", nil, nil).Body.Bytes())
+	assert.Equal(t, map[string]int{"critical": 1, "warning": 0, "info": 0, "other": 1}, sum.Firing)
+
+	for _, id := range []string{"train-1", "nobody"} {
+		rsp := decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, m, http.MethodGet, "", "workloadId="+id, nil, nil).Body.Bytes())
+		assert.Equal(t, view.ListAlertResponse{Items: []view.AlertItem{}, UnavailableClusters: []view.UnavailableCluster{}}, rsp, id)
+	}
+}
+
+// Without the database, a workload alert is named, with its workspace, from the live Workload.
+func TestAlertWorkloadsFromTheLiveObjects(t *testing.T) {
+	live := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "live-1", UID: types.UID("uid-live")}, Spec: v1.WorkloadSpec{Workspace: "ws-l"}}
+	live.Spec.Kind = "PyTorchJob"
+	h, admin, _, readers := newAlertHandler(t, live)
+	h.dbClient = nil
+	readers["ccs300"].alerts = []dataplaneclient.Alert{{Fingerprint: fp("9"), AlertName: "oom", Status: "firing", WorkloadID: "uid-live",
+		FiredAt: at(1, 0)}}
+	got := decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, admin, http.MethodGet, "", "cluster=ccs300", nil, nil).Body.Bytes())
+	require.Len(t, got.Items, 1)
+	assert.Equal(t, view.AlertSubject{Kind: v1.AlertSubjectWorkload, Name: "live-1", Cluster: "ccs300", WorkloadID: "live-1",
+		WorkloadKind: "PyTorchJob", Workspace: "ws-l"}, got.Items[0].Subject)
+}
+
+// A detail of a cluster that does not exist, or that a member has nothing in, is not found before any data plane is
+// asked. An answer about the request is not found too; a busy data plane is 429 with Retry-After, also when it gives
+// none, and one that does not answer is 503; neither answer carries the cause.
+func TestGetAlertErrors(t *testing.T) {
+	m := member()
+	m.Spec.Resources = map[string][]string{common.UserWorkspaces: {"ws-b"}}
+	h, admin, db, readers := newAlertHandler(t, m, cluster("bad-request"), cluster("busy-silent"), cluster("down"))
+	workloadRows(db)
+	readers["bad-request"] = &fakeAlertReader{err: &dataplaneclient.Error{StatusCode: http.StatusBadRequest, Message: "bad fingerprint"}}
+	readers["busy-silent"] = &fakeAlertReader{err: &dataplaneclient.Error{StatusCode: http.StatusTooManyRequests}}
+	readers["down"] = &fakeAlertReader{err: errors.New("dial tcp: proxy http://10-secret-proxy refused")}
+	for id, want := range map[string]int{"nowhere.aaaaaaaaaaaaaaaa": http.StatusNotFound, "bad-request.aaaaaaaaaaaaaaaa": http.StatusNotFound,
+		"busy-silent.aaaaaaaaaaaaaaaa": http.StatusTooManyRequests, "down.aaaaaaaaaaaaaaaa": http.StatusServiceUnavailable} {
+		rsp := call(t, h.GetAlert, admin, http.MethodGet, id, "", nil, nil)
+		assert.Equal(t, want, rsp.Code, id)
+		assert.NotContains(t, rsp.Body.String(), "secret-proxy", id)
+		assert.NotContains(t, rsp.Body.String(), "bad fingerprint", id)
+		if want == http.StatusTooManyRequests {
+			assert.Equal(t, strconv.Itoa(defaultRetryAfter), rsp.Header().Get("Retry-After"))
+		}
+	}
+	asked := len(readers["ccs300"].opts)
+	assert.Equal(t, http.StatusNotFound, call(t, h.GetAlert, m, http.MethodGet, "ccs300.bbbbbbbbbbbbbbbb", "", nil, nil).Code)
+	assert.Len(t, readers["ccs300"].opts, asked, "a member's detail of a cluster the member has nothing in asks no data plane")
+}
+
+// A detail counts the firings in the list's range, also beyond the firings it reads, and has two events per firing
+// read.
+func TestGetAlertCountsTheRange(t *testing.T) {
+	h, admin, db, readers := newAlertHandler(t)
+	workloadRows(db)
+	firings := make([]dataplaneclient.Alert, 0, alertDetailFirings+20)
+	for i := range alertDetailFirings + 20 {
+		a := gpuHang
+		a.FiredAt, a.ResolvedAt, a.Firings = at(11, 0).Add(-time.Duration(i)*time.Hour), ptr.To(at(11, 0).Add(-time.Duration(i)*time.Hour+time.Minute)), alertDetailFirings+20
+		firings = append(firings, a)
+	}
+	readers["ccs300"] = &fakeAlertReader{alerts: firings, pageSize: alertDetailFirings}
+	db.EXPECT().ListDeliveries(gomock.Any(), "alert", gomock.Any()).Return(nil, int64(0), nil)
+	got := decodeAs[view.AlertDetail](t, call(t, h.GetAlert, admin, http.MethodGet, "ccs300.aaaaaaaaaaaaaaaa", "", nil, nil).Body.Bytes())
+	assert.Equal(t, alertDetailFirings+20, got.Count)
+	assert.Len(t, got.Events, 2*alertDetailFirings)
+	first := readers["ccs300"].opts[0]
+	assert.Equal(t, []time.Time{alertNow.Add(-7 * 24 * time.Hour), alertNow}, []time.Time{first.Start, first.End}, "the list's range")
+	assert.True(t, readers["ccs300"].opts[1].Latest)
 }
 
 // The detail of an alert is every firing of it, newest first, with where it was sent.

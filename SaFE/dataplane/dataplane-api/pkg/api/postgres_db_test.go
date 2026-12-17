@@ -784,3 +784,26 @@ func TestLatestAlertsOnPostgres(t *testing.T) {
 		t.Errorf("%d firings of GPUHang by prefix", n)
 	}
 }
+
+// A fingerprint prefix is looked up as a range, which the (fingerprint, status) index serves whatever the database's
+// collation, as LIKE would only under C.
+func TestAlertFingerprintPrefixReadsTheIndex(t *testing.T) {
+	db := postgresDB(t)
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `SET enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := conn.QueryRowContext(ctx, `EXPLAIN (FORMAT JSON) SELECT id FROM alert_events WHERE fingerprint >= $1 AND fingerprint < $2`,
+		"abababababababab", "ababababababababg").Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "idx_ae_fingerprint_status") {
+		t.Errorf("the prefix range does not read idx_ae_fingerprint_status:\n%s", raw)
+	}
+}

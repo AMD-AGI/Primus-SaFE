@@ -7,6 +7,7 @@ package utils
 
 import (
 	"errors"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -38,6 +39,9 @@ func (err *PrimusApiError) Error() string {
 func AbortWithApiError(c *gin.Context, err error) {
 	handleErrors(c, err)
 	rsp := convertToErrResponse(err)
+	if rsp.RetryAfter > 0 {
+		c.Header("Retry-After", strconv.Itoa(rsp.RetryAfter))
+	}
 	c.AbortWithStatusJSON(rsp.HttpCode, rsp)
 }
 
