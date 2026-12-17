@@ -254,13 +254,14 @@ func TestAlertCenterReadOnlyAdministrator(t *testing.T) {
 	for name, handler := range map[string]gin.HandlerFunc{
 		"rules": h.ListAlertRule, "rule": h.GetAlertRule, "channels": h.ListNotificationChannel, "channel": h.GetNotificationChannel,
 		"templates": h.ListNotificationTemplate, "template": h.GetNotificationTemplate, "deliveries": h.ListNotificationDelivery,
+		"silences": h.ListAlertSilence,
 	} {
 		rsp := call(t, handler, reader, http.MethodGet, "x", "", nil, nil)
 		assert.NotEqual(t, http.StatusForbidden, rsp.Code, name+" "+rsp.Body.String())
 	}
 	for name, handler := range map[string]gin.HandlerFunc{
 		"create rule": h.CreateAlertRule, "update rule": h.UpdateAlertRule, "delete rule": h.DeleteAlertRule,
-		"validate": h.ValidateAlertRule, "silences": h.ListAlertSilence, "create silence": h.CreateAlertSilence,
+		"validate": h.ValidateAlertRule, "create silence": h.CreateAlertSilence,
 		"expire": h.ExpireAlertSilence, "delete silence": h.DeleteAlertSilence, "create channel": h.CreateNotificationChannel,
 		"update channel": h.UpdateNotificationChannel, "delete channel": h.DeleteNotificationChannel, "test": h.TestNotificationChannel,
 		"create template": h.CreateNotificationTemplate, "update template": h.UpdateNotificationTemplate,

@@ -597,7 +597,8 @@ func (h *Handler) getAlert(c *gin.Context) (interface{}, error) {
 	if len(detail.Events) > alertDetailFirings {
 		detail.Events = detail.Events[:alertDetailFirings]
 	}
-	if h.dbClient != nil {
+	// The deliveries name the channels and their failures, which are for administrators, as the delivery list is.
+	if v.admin && h.dbClient != nil {
 		records, _, err := h.dbClient.ListDeliveries(ctx, nmodel.TopicAlert, dbclient.DeliveryFilter{Name: id, Limit: alertDetailDeliveries})
 		if err != nil {
 			klog.ErrorS(err, "failed to list the deliveries of an alert", "alert", id)

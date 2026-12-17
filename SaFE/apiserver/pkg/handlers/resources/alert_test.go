@@ -282,8 +282,10 @@ func TestAlertsOfAMember(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, call(t, h.ListAlertSilence, restricted, http.MethodGet, "", "", nil, nil).Code)
 	assert.Equal(t, http.StatusForbidden, call(t, h.CreateAlertSilence, m, http.MethodPost, "", "", nil, nil).Code)
 
-	db.EXPECT().ListDeliveries(gomock.Any(), "alert", gomock.Any()).Return(nil, int64(0), nil)
-	assert.Equal(t, http.StatusOK, call(t, h.GetAlert, m, http.MethodGet, "crusoe.dddddddddddddddd", "", nil, nil).Code)
+	rsp := call(t, h.GetAlert, m, http.MethodGet, "crusoe.dddddddddddddddd", "", nil, nil)
+	require.Equal(t, http.StatusOK, rsp.Code)
+	assert.Equal(t, []view.NotificationDeliveryItem{}, decodeAs[view.AlertDetail](t, rsp.Body.Bytes()).Deliveries,
+		"a member's detail has no deliveries, which are not read")
 	assert.Equal(t, http.StatusNotFound, call(t, h.GetAlert, m, http.MethodGet, "ccs300.aaaaaaaaaaaaaaaa", "", nil, nil).Code,
 		"an alert the member may not see is not found")
 }
