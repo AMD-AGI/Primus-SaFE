@@ -108,7 +108,8 @@
         <el-empty v-else :image-size="60" description="No state changes" />
       </el-card>
 
-      <el-card class="safe-card mt-4" shadow="never">
+      <!-- The apiserver returns an alert's deliveries to administrators only. -->
+      <el-card v-if="userStore.hasManagerAccess" class="safe-card mt-4" shadow="never">
         <template #header>Notifications</template>
         <DeliveryTable :rows="alert.deliveries" />
       </el-card>
