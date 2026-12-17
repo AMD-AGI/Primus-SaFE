@@ -94,6 +94,24 @@ func TestHTTPChannelRefusesBadMessages(t *testing.T) {
 	assert.ErrorIs(t, h.Send(ctx, &model.Message{HTTP: &model.HTTPMessage{URL: srv.URL}}), context.Canceled)
 }
 
+// The address, whose path or query carries a channel's credential, is in no error a delivery records.
+func TestHTTPChannelErrorsLeaveTheAddressOut(t *testing.T) {
+	noBackoff(t)
+	h := newHTTPChannel(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv.Close()
+	secret := "/webhook/T0KEN-path?code=S3CRET"
+	for _, address := range []string{srv.URL + secret, "http://127.0.0.1:1" + secret, "http://exa\x7fmple.com" + secret} {
+		err := h.Send(context.Background(), &model.Message{HTTP: &model.HTTPMessage{URL: address}})
+		require.Error(t, err, address)
+		assert.NotContains(t, err.Error(), "T0KEN", address)
+		assert.NotContains(t, err.Error(), "S3CRET", address)
+		assert.Contains(t, err.Error(), "the channel's address", address)
+	}
+	assert.EqualError(t, WithoutAddress(assert.AnError), assert.AnError.Error())
+	assert.Nil(t, WithoutAddress(nil))
+}
+
 func TestMessageChannelsIncludeHTTP(t *testing.T) {
 	m := model.Message{HTTP: &model.HTTPMessage{}, Email: &model.EmailMessage{}}
 	assert.Equal(t, []string{model.ChannelEmail, model.ChannelHTTP}, m.GetChannels())

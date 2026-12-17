@@ -8,9 +8,11 @@ package channel
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/model"
@@ -57,12 +59,12 @@ func (h *HTTPChannel) Send(ctx context.Context, message *model.Message) error {
 		msg.Attempts++
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, msg.URL, bytes.NewReader([]byte(msg.Body)))
 		if err != nil {
-			return err
+			return WithoutAddress(err)
 		}
 		req.Header.Set("Content-Type", msg.ContentType)
 		resp, err := h.client.Do(req)
 		if err != nil {
-			lastErr = err
+			lastErr = WithoutAddress(err)
 			continue
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -77,4 +79,15 @@ func (h *HTTPChannel) Send(ctx context.Context, message *model.Message) error {
 		}
 	}
 	return lastErr
+}
+
+// WithoutAddress is err without the address it was for. Go's HTTP client quotes the whole URL, path and query
+// included, in its errors, and a Teams or webhook address carries its credential there; the error goes into the
+// delivery records and the answer of a test message, where the address is otherwise never shown.
+func WithoutAddress(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Errorf("%s the channel's address: %w", ue.Op, ue.Err)
+	}
+	return err
 }
