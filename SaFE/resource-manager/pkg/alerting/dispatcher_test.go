@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -45,6 +46,9 @@ type fakeStore struct {
 	order  []string
 	err    error
 	exists error
+	// deleted are the counts DeleteNotificationsBefore answers, in turn; deleteCalls its cutoffs.
+	deleted     []int64
+	deleteCalls []time.Time
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{byUID: map[string]*dbmodel.Notification{}} }
@@ -62,12 +66,34 @@ func (f *fakeStore) SubmitNotification(_ context.Context, n *dbmodel.Notificatio
 	return nil
 }
 
-func (f *fakeStore) NotificationExists(_ context.Context, _, uid string) (bool, error) {
+// ListNotificationsByName returns the stored notifications with name, newest first.
+func (f *fakeStore) ListNotificationsByName(_ context.Context, _, name string, limit int) ([]*dbmodel.Notification, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	_, ok := f.byUID[uid]
-	return ok, f.exists
+	var out []*dbmodel.Notification
+	for i := len(f.order) - 1; i >= 0 && len(out) < limit; i-- {
+		if n := f.byUID[f.order[i]]; n.Name == name {
+			out = append(out, n)
+		}
+	}
+	return out, f.exists
 }
+
+// DeleteNotificationsBefore answers the next of deleted, the batches it pretends to delete.
+func (f *fakeStore) DeleteNotificationsBefore(_ context.Context, _ string, before time.Time, limit int) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteCalls = append(f.deleteCalls, before)
+	if len(f.deleted) == 0 {
+		return 0, f.err
+	}
+	n := f.deleted[0]
+	f.deleted = f.deleted[1:]
+	return n, nil
+}
+
+// keyOf is the key of an alert of cluster c1.
+func keyOf(a *v1.Alert) alertKey { return alertKey{cluster: "c1", name: a.Name} }
 
 // deliveries are the stored deliveries, in order.
 func (f *fakeStore) deliveries(t *testing.T) []alerttopic.Delivery {
@@ -124,7 +150,7 @@ func alertObj(name, rule, state string, change func(*v1.AlertStatus)) *v1.Alert 
 		Fingerprint: strings.TrimPrefix(name, v1.AlertNamePrefix) + "0000", State: state, Rule: rule, Severity: "critical", Source: "metric",
 		Subject: v1.AlertSubject{Kind: v1.AlertSubjectNode, Name: "node-01", Node: "node-01"},
 		Labels:  map[string]string{"node": "node-01", "entity_scope": "node", "cluster": "c1", "rule": rule},
-		Message: "GPU 3 hung", StartsAt: metav1.NewTime(t0), LastSeenAt: metav1.NewTime(t0),
+		Message: "GPU 3 hung", StartsAt: metav1.NewTime(t0), LastSeenAt: metav1.NewTime(t0), Count: 1,
 	}}
 	if state == v1.AlertStateResolved {
 		ends := metav1.NewTime(t0.Add(time.Hour))
@@ -176,11 +202,12 @@ func TestDispatchSendsTheChannelsOfTheRule(t *testing.T) {
 		channel("hooks", v1.NotificationChannelWebhook, nil),
 		channel("mail", v1.NotificationChannelEmail, nil))
 	a := alertObj("alert-3f9c2a71d4e8b605", "gpu-hang", v1.AlertStateFiring, nil)
-	require.NoError(t, d.dispatch(context.Background(), "c1", a, lister(a)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
 	got := db.deliveries(t)
 	require.Len(t, got, 3)
 	teams := got[0]
-	assert.Equal(t, alerttopic.Delivery{Kind: "alert", AlertID: "c1.3f9c2a71d4e8b605", State: "firing", Channel: "teams-infra",
+	assert.Equal(t, alerttopic.Delivery{Kind: "alert", AlertID: "c1.3f9c2a71d4e8b605", State: "firing",
+		Firing: alerttopic.FiringKey(t0, 1), Destination: "channel/teams-infra", Channel: "teams-infra",
 		ChannelType: v1.NotificationChannelTeams, URLSecret: &v1.SecretKeyReference{Namespace: "primus-safe", Name: "teams-infra", Key: "url"},
 		Format: v1.NotificationTemplateJSON, Title: "[FIRING] gpu-hang",
 		Body: `{"title":"[FIRING] gpu-hang","subject":"node-01","sent":"2026-12-09T08:00:30Z"}`}, teams)
@@ -189,10 +216,10 @@ func TestDispatchSendsTheChannelsOfTheRule(t *testing.T) {
 	assert.Equal(t, []string{"oncall@example.com"}, got[2].Recipients)
 	assert.Contains(t, got[2].Body, "<html>")
 
-	require.NoError(t, d.dispatch(context.Background(), "c1", a, lister(a)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
 	again, _ := newDispatcher(t)
 	again.client, again.db = d.client, db
-	require.NoError(t, again.dispatch(context.Background(), "c1", a, lister(a)))
+	require.NoError(t, again.dispatch(context.Background(), keyOf(a), a, lister(a)))
 	assert.Len(t, db.deliveries(t), 3)
 }
 
@@ -201,19 +228,125 @@ func TestDispatchResolvesWhereItFired(t *testing.T) {
 	d, db := newDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil),
 		channel("late", v1.NotificationChannelWebhook, nil))
 	firing := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, nil)
-	require.NoError(t, d.dispatch(context.Background(), "c1", firing, lister(firing)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(firing), firing, lister(firing)))
 
 	// A channel added to the rule after the alert fired is not told it resolved.
 	updated := rule("gpu-hang", []string{"teams-infra", "late"}, "")
 	require.NoError(t, d.client.Update(context.Background(), withVersion(t, d.client, updated)))
 	resolved := alertObj("alert-1", "gpu-hang", v1.AlertStateResolved, nil)
-	require.NoError(t, d.dispatch(context.Background(), "c1", resolved, lister(resolved)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(resolved), resolved, lister(resolved)))
 	assert.Equal(t, []string{"firing teams-infra", "resolved teams-infra"}, destinations(db.deliveries(t)))
 	assert.Contains(t, db.deliveries(t)[1].Body, `"style":"good"`)
 
 	again := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.StartsAt = metav1.NewTime(t0.Add(2 * time.Hour)) })
-	require.NoError(t, d.dispatch(context.Background(), "c1", again, lister(again)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(again), again, lister(again)))
 	assert.Equal(t, []string{"firing late", "firing teams-infra", "firing teams-infra", "resolved teams-infra"}, destinations(db.deliveries(t)))
+}
+
+// An alert that resolves and fires again with the same startsAt, as after a gap in its reports, is a new firing:
+// both its firing and its resolve are sent again.
+func TestDispatchNotifiesARefiringWithTheSameStart(t *testing.T) {
+	d, db := newDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	for count := int64(1); count <= 2; count++ {
+		withCount := func(s *v1.AlertStatus) { s.Count = count }
+		firing := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, withCount)
+		require.NoError(t, d.dispatch(context.Background(), keyOf(firing), firing, lister(firing)))
+		resolved := alertObj("alert-1", "gpu-hang", v1.AlertStateResolved, withCount)
+		require.NoError(t, d.dispatch(context.Background(), keyOf(resolved), resolved, lister(resolved)))
+	}
+	got := db.deliveries(t)
+	require.Len(t, got, 4)
+	assert.Equal(t, []string{"firing", "resolved", "firing", "resolved"}, []string{got[0].State, got[1].State, got[2].State, got[3].State})
+	assert.Equal(t, alerttopic.FiringKey(t0, 2), got[3].Firing)
+}
+
+// A resolved goes where its firing went, from the firing's records: to a channel removed from the rule since, and
+// to the owner of a workload deleted since. An alert whose AlertRule was deleted does not fall back to the default
+// channels, and its resolved still reaches the rule's channel.
+func TestDispatchResolvedGoesWhereTheFiringWent(t *testing.T) {
+	workload := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "train-x7k2p", Labels: map[string]string{v1.UserIdLabel: "alice"}}}
+	def := channel("default-hooks", v1.NotificationChannelWebhook, nil)
+	def.Labels = map[string]string{v1.NotificationChannelDefaultLabel: "true"}
+	d, db := newDispatcher(t, rule("oom", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil), def,
+		workload, user("alice", "alice@example.com", true))
+	d.cfg.WorkloadRecipients = true
+	workloadAlert := func(state string) *v1.Alert {
+		return alertObj("alert-w", "oom", state, func(s *v1.AlertStatus) {
+			s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectWorkload, ID: "train-x7k2p"}
+			s.Labels["entity_scope"] = "workload"
+		})
+	}
+	firing := workloadAlert(v1.AlertStateFiring)
+	require.NoError(t, d.dispatch(context.Background(), keyOf(firing), firing, lister(firing)))
+	assert.Equal(t, []string{"firing alice@example.com", "firing teams-infra"}, destinations(db.deliveries(t)))
+
+	require.NoError(t, d.client.Delete(context.Background(), workload))
+	require.NoError(t, d.client.Delete(context.Background(), &v1.AlertRule{ObjectMeta: metav1.ObjectMeta{Name: "oom"}}))
+	again, _ := newDispatcher(t)
+	again.client, again.db, again.cfg.WorkloadRecipients = d.client, db, true
+	require.NoError(t, again.dispatch(context.Background(), keyOf(firing), firing, lister(firing)))
+	assert.Len(t, db.deliveries(t), 2, "the firing went to the default channels once the rule was deleted")
+
+	resolved := workloadAlert(v1.AlertStateResolved)
+	require.NoError(t, again.dispatch(context.Background(), keyOf(resolved), resolved, lister(resolved)))
+	assert.Equal(t, []string{"firing alice@example.com", "firing teams-infra", "resolved alice@example.com", "resolved teams-infra"},
+		destinations(db.deliveries(t)))
+	for _, del := range db.deliveries(t)[2:] {
+		assert.NotEmpty(t, del.Body)
+	}
+	teams := db.deliveries(t)[2]
+	assert.Equal(t, []string{"teams-infra", string(v1.NotificationTemplateJSON)}, []string{teams.Channel, string(teams.Format)},
+		"the Teams channel's template")
+}
+
+// A silence on the SaFE cluster's name holds an alert that carries a cluster label of its own; that label stays
+// matchable as exported_cluster.
+func TestSilenceMatchesTheSaFEClusterName(t *testing.T) {
+	a := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.Labels["cluster"] = "prod-east" })
+	set := alertLabels("c1", a)
+	assert.Equal(t, []string{"c1", "prod-east"}, []string{set["cluster"], set["exported_cluster"]})
+	same := alertLabels("c1", alertObj("alert-2", "r", v1.AlertStateFiring, nil))
+	assert.NotContains(t, same, "exported_cluster")
+
+	var cache regexCache
+	assert.True(t, cache.matchesAll([]v1.AlertMatcher{{Name: "cluster", Value: "c1"}}, set))
+	assert.True(t, cache.matchesAll([]v1.AlertMatcher{{Name: "exported_cluster", Value: "prod-.*", IsRegex: true}}, set))
+	assert.Same(t, cache.get("prod-.*"), cache.get("prod-.*"), "a compiled expression is kept")
+	for i := range maxCachedRegexps + 1 {
+		cache.get(fmt.Sprintf("p%d", i))
+	}
+	assert.LessOrEqual(t, len(cache.byPat), maxCachedRegexps)
+}
+
+// An alert waits while its cluster's informer has not synced; what was submitted for an alert goes with its object.
+func TestProcessWaitsForTheInformerAndForgetsDeletedAlerts(t *testing.T) {
+	d, db := newDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	a := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, nil)
+	synced := false
+	d.watchers["c1"] = &watcher{lister: lister(a), synced: func() bool { return synced }, stop: make(chan struct{})}
+	key := keyOf(a)
+	require.NoError(t, d.process(context.Background(), key))
+	assert.Empty(t, db.deliveries(t))
+	require.Eventually(t, func() bool { return d.queue.Len() == 1 }, 5*time.Second, 50*time.Millisecond, "the alert is queued again")
+
+	synced = true
+	require.NoError(t, d.process(context.Background(), key))
+	assert.Len(t, db.deliveries(t), 1)
+	assert.Len(t, d.submitted[key], 1)
+	d.forget(key)
+	assert.NotContains(t, d.submitted, key)
+}
+
+// The delivery records older than the retention are deleted in batches until a batch is short.
+func TestDeleteOldRecordsInBatches(t *testing.T) {
+	d, db := newDispatcher(t)
+	db.deleted = []int64{retentionBatch, retentionBatch, 3}
+	before := t0.Add(-d.cfg.Retention)
+	d.deleteOldRecords(context.Background(), before)
+	assert.Equal(t, []time.Time{before, before, before}, db.deleteCalls)
+	db.err = errors.New("down")
+	d.deleteOldRecords(context.Background(), before)
+	assert.Len(t, db.deleteCalls, 4)
 }
 
 func withVersion(t *testing.T, c client.Client, r *v1.AlertRule) *v1.AlertRule {
@@ -231,15 +364,15 @@ func TestDispatchHonoursSilences(t *testing.T) {
 		StartsAt: metav1.NewTime(t0.Add(-time.Hour)), EndsAt: metav1.NewTime(t0.Add(time.Hour))}}
 	d, db := newDispatcher(t, silence, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
 	a := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, nil)
-	require.NoError(t, d.dispatch(context.Background(), "c1", a, lister(a)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
 	assert.Empty(t, db.deliveries(t))
 
-	assert.False(t, matchesAll([]v1.AlertMatcher{{Name: "node", Value: "node", IsRegex: true}}, alertLabels("c1", a)), "a partial match")
-	assert.False(t, matchesAll([]v1.AlertMatcher{{Name: "node", Value: "(", IsRegex: true}}, alertLabels("c1", a)), "a bad expression")
-	assert.False(t, matchesAll(nil, alertLabels("c1", a)), "no matchers")
+	assert.False(t, (&regexCache{}).matchesAll([]v1.AlertMatcher{{Name: "node", Value: "node", IsRegex: true}}, alertLabels("c1", a)), "a partial match")
+	assert.False(t, (&regexCache{}).matchesAll([]v1.AlertMatcher{{Name: "node", Value: "(", IsRegex: true}}, alertLabels("c1", a)), "a bad expression")
+	assert.False(t, (&regexCache{}).matchesAll(nil, alertLabels("c1", a)), "no matchers")
 
 	d.now = func() time.Time { return t0.Add(2 * time.Hour) }
-	require.NoError(t, d.dispatch(context.Background(), "c1", a, lister(a)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
 	assert.Len(t, db.deliveries(t), 1)
 }
 
@@ -251,16 +384,16 @@ func TestDispatchInhibits(t *testing.T) {
 		s.Labels = map[string]string{"node": "node-01", "gpu_id": "3", "entity_scope": "gpu"}
 		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectNode, Name: "node-01"}
 	})
-	require.NoError(t, d.dispatch(context.Background(), "c1", gpu, lister(nodeDown, gpu)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(gpu), gpu, lister(nodeDown, gpu)))
 	assert.Empty(t, db.deliveries(t))
 
 	warning := alertObj("alert-node", "node-down", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.Severity = "warning" })
-	require.NoError(t, d.dispatch(context.Background(), "c1", gpu, lister(warning, gpu)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(gpu), gpu, lister(warning, gpu)))
 	assert.Len(t, db.deliveries(t), 1)
 
 	d.cfg.Inhibit = false
 	other := alertObj("alert-gpu2", "gpu-ecc", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.Labels = map[string]string{"node": "node-01", "entity_scope": "gpu"} })
-	require.NoError(t, d.dispatch(context.Background(), "c1", other, lister(nodeDown, other)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(other), other, lister(nodeDown, other)))
 	assert.Len(t, db.deliveries(t), 2)
 	assert.False(t, inhibited(alertObj("alert-x", "r", v1.AlertStateFiring, func(s *v1.AlertStatus) {
 		s.Labels = map[string]string{"entity_scope": "gpu"}
@@ -278,8 +411,11 @@ func TestDispatchDefaultChannelsAndFallbacks(t *testing.T) {
 	off.Labels = map[string]string{v1.NotificationChannelDefaultLabel: "true"}
 	d, db := newDispatcher(t, broken, def, off, rule("r", []string{"gone", "off"}, "missing"))
 
-	agent := alertObj("alert-agent", "agent-check-GPU-001", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.Source = "agent" })
-	require.NoError(t, d.dispatch(context.Background(), "c1", agent, lister(agent)))
+	agent := alertObj("alert-agent", "agent-check-GPU-001", v1.AlertStateFiring, func(s *v1.AlertStatus) {
+		s.Source = "agent"
+		delete(s.Labels, "rule")
+	})
+	require.NoError(t, d.dispatch(context.Background(), keyOf(agent), agent, lister(agent)))
 	got := db.deliveries(t)
 	require.Len(t, got, 1)
 	assert.Equal(t, "default-teams", got[0].Channel)
@@ -287,12 +423,12 @@ func TestDispatchDefaultChannelsAndFallbacks(t *testing.T) {
 	assert.Contains(t, got[0].Body, "node check")
 
 	ruled := alertObj("alert-r", "r", v1.AlertStateFiring, nil)
-	require.NoError(t, d.dispatch(context.Background(), "c1", ruled, lister(ruled)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(ruled), ruled, lister(ruled)))
 	assert.Len(t, db.deliveries(t), 1)
 
 	// A state that is neither does nothing.
 	odd := alertObj("alert-odd", "r", "pending", nil)
-	require.NoError(t, d.dispatch(context.Background(), "c1", odd, lister(odd)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(odd), odd, lister(odd)))
 }
 
 func user(id, email string, notify bool) *v1.User {
@@ -311,18 +447,19 @@ func TestDispatchSendsWorkloadRecipients(t *testing.T) {
 	workspace := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}, Spec: v1.WorkspaceSpec{Managers: []string{"bob", "carol", "alice", "nobody"}}}
 	d, db := newDispatcher(t, workload, workspace, user("alice", "alice@example.com", true), user("bob", "bob@example.com", true),
 		user("carol", "carol@example.com", false))
+	d.cfg.WorkloadRecipients = true
 	a := alertObj("alert-w", "oom", v1.AlertStateFiring, func(s *v1.AlertStatus) {
 		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectWorkload, SafeUID: "u-1", ID: "train-x7k2p", Namespace: "team-a"}
 		s.Labels = map[string]string{"workload": "u-1", "entity_scope": "workload"}
 	})
-	require.NoError(t, d.dispatch(context.Background(), "c1", a, lister(a)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
 	assert.Equal(t, []string{"firing alice@example.com", "firing bob@example.com"}, destinations(db.deliveries(t)))
 	assert.Contains(t, db.deliveries(t)[0].Body, "train-x7k2p")
 
 	gone := alertObj("alert-g", "oom", v1.AlertStateFiring, func(s *v1.AlertStatus) {
 		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectWorkload, ID: "gone"}
 	})
-	require.NoError(t, d.dispatch(context.Background(), "c1", gone, lister(gone)))
+	require.NoError(t, d.dispatch(context.Background(), keyOf(gone), gone, lister(gone)))
 	assert.Len(t, db.deliveries(t), 2)
 }
 
@@ -331,11 +468,11 @@ func TestDispatchStoreFailures(t *testing.T) {
 	d, db := newDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
 	db.err = errors.New("down")
 	a := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, nil)
-	assert.ErrorContains(t, d.dispatch(context.Background(), "c1", a, lister(a)), "down")
+	assert.ErrorContains(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)), "down")
 	db.err = nil
 	db.exists = errors.New("down")
 	resolved := alertObj("alert-1", "gpu-hang", v1.AlertStateResolved, nil)
-	assert.Error(t, d.dispatch(context.Background(), "c1", resolved, lister(resolved)))
+	assert.Error(t, d.dispatch(context.Background(), keyOf(resolved), resolved, lister(resolved)))
 }
 
 func TestTemplateDataSubjects(t *testing.T) {
@@ -469,8 +606,10 @@ func TestDispatchAPIErrors(t *testing.T) {
 				return c.List(ctx, list, opts...)
 			},
 		}).Build()
-		d := NewDispatcher(c, newFakeStore(), nil, DefaultConfig())
-		assert.ErrorContains(t, d.dispatch(context.Background(), "c1", alert, lister(alert)), "api down", kind)
+		cfg := DefaultConfig()
+		cfg.WorkloadRecipients = true
+		d := NewDispatcher(c, newFakeStore(), nil, cfg)
+		assert.ErrorContains(t, d.dispatch(context.Background(), keyOf(alert), alert, lister(alert)), "api down", kind)
 	}
 }
 

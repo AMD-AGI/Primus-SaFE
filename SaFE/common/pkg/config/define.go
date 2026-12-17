@@ -168,6 +168,9 @@ const (
 	notificationPrefix     = "notification."
 	notificationEnable     = notificationPrefix + "enable"
 	notificationSecretPath = notificationPrefix + "secret_path"
+	// notificationAlertWorkloadRecipients sends a workload's alerts by e-mail to its owner and the managers of its
+	// workspace, besides the channels.
+	notificationAlertWorkloadRecipients = notificationPrefix + "alert_workload_recipients"
 
 	// email relay
 	emailRelaySubmitTokenFile = "email_relay.submit_token_file"

@@ -9,10 +9,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -82,24 +84,39 @@ func TestBuildMessageWithoutTheAddress(t *testing.T) {
 
 func TestUID(t *testing.T) {
 	t0 := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
-	uid := UID("c1.3f9c2a71d4e8b605", t0, "firing", "channel/teams-infra")
+	first := FiringKey(t0, 1)
+	uid := UID("c1.3f9c2a71d4e8b605", first, "firing", "channel/teams-infra")
 	assert.Len(t, uid, 40)
-	assert.Equal(t, uid, UID("c1.3f9c2a71d4e8b605", t0, "firing", "channel/teams-infra"))
+	assert.Equal(t, uid, UID("c1.3f9c2a71d4e8b605", FiringKey(t0, 1), "firing", "channel/teams-infra"))
 	for _, other := range []string{
-		UID("c1.3f9c2a71d4e8b605", t0.Add(time.Second), "firing", "channel/teams-infra"),
-		UID("c1.3f9c2a71d4e8b605", t0, "resolved", "channel/teams-infra"),
-		UID("c1.3f9c2a71d4e8b605", t0, "firing", "email/a@example.com"),
-		UID("c2.3f9c2a71d4e8b605", t0, "firing", "channel/teams-infra"),
+		UID("c1.3f9c2a71d4e8b605", FiringKey(t0.Add(time.Second), 1), "firing", "channel/teams-infra"),
+		// The same startsAt fired again, after a resolve.
+		UID("c1.3f9c2a71d4e8b605", FiringKey(t0, 2), "firing", "channel/teams-infra"),
+		UID("c1.3f9c2a71d4e8b605", first, "resolved", "channel/teams-infra"),
+		UID("c1.3f9c2a71d4e8b605", first, "firing", "email/a@example.com"),
+		UID("c2.3f9c2a71d4e8b605", first, "firing", "channel/teams-infra"),
 	} {
 		assert.NotEqual(t, uid, other)
 	}
 }
 
-type fakeDB struct{ got []*dbmodel.Notification }
+type fakeDB struct {
+	got []*dbmodel.Notification
+	err error
+}
 
 func (f *fakeDB) SubmitNotification(_ context.Context, n *dbmodel.Notification) error {
 	f.got = append(f.got, n)
-	return nil
+	return f.err
+}
+
+// A second submission of a uid that the unique index refuses is stored already; another error is not.
+func TestSubmitTakesADuplicateAsStored(t *testing.T) {
+	d := &Delivery{Kind: KindAlert, AlertID: "c1.x", State: "firing", Recipients: []string{"a@example.com"}}
+	db := &fakeDB{err: fmt.Errorf("insert: %w", &pgconn.PgError{Code: "23505"})}
+	assert.NoError(t, Submit(context.Background(), db, "uid-1", d, time.Now()))
+	db.err = &pgconn.PgError{Code: "23503"}
+	assert.Error(t, Submit(context.Background(), db, "uid-1", d, time.Now()))
 }
 
 func TestSubmit(t *testing.T) {

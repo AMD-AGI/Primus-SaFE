@@ -353,17 +353,28 @@ func (v *AlertSilenceValidator) Handle(_ context.Context, req admission.Request)
 	if err := v.decoder.Decode(req, silence); err != nil {
 		return handleError(v1.AlertSilenceKind, err)
 	}
+	selective := false
 	for i, m := range silence.Spec.Matchers {
 		if !alertLabelName.MatchString(m.Name) {
 			return handleError(v1.AlertSilenceKind, commonerrors.NewBadRequest(
 				fmt.Sprintf("spec.matchers[%d].name %q is not a label name", i, m.Name)))
 		}
+		matchesEmpty := m.Value == ""
 		if m.IsRegex {
-			if _, err := regexp.Compile("^(?:" + m.Value + ")$"); err != nil {
+			re, err := regexp.Compile("^(?:" + m.Value + ")$")
+			if err != nil {
 				return handleError(v1.AlertSilenceKind, commonerrors.NewBadRequest(
 					fmt.Sprintf("spec.matchers[%d].value is not a regular expression: %v", i, err)))
 			}
+			matchesEmpty = re.MatchString("")
 		}
+		selective = selective || !matchesEmpty
+	}
+	// A label an alert does not carry has the empty value, so a silence whose matchers all match it would hold
+	// every alert; Alertmanager refuses it too.
+	if !selective {
+		return handleError(v1.AlertSilenceKind, commonerrors.NewBadRequest(
+			"spec.matchers: at least one matcher must not match an empty value, or the silence would hold every alert"))
 	}
 	return admission.Allowed("")
 }

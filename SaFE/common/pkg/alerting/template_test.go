@@ -79,10 +79,31 @@ func TestRenderRefusesWhatDoesNotParseOrGrowsTooLarge(t *testing.T) {
 		!strings.Contains(err.Error(), "does not parse") {
 		t.Errorf("unparsable: %v", err)
 	}
-	huge := `{{ range $i := .Labels }}` + strings.Repeat("x", 100<<10) + `{{ end }}`
+	huge := `{{ range $i := .Labels }}{{ range $.Labels }}` + strings.Repeat("x", 32<<10) + `{{ end }}{{ end }}`
 	if _, err := Render(v1.NotificationTemplateText, huge, SampleData()); err == nil ||
 		!strings.Contains(err.Error(), "renders more than") {
 		t.Errorf("too large: %v", err)
+	}
+	for name, body := range map[string]string{
+		"a body over the bound":      strings.Repeat("x", maxBodyBytes+1),
+		"a range over a number":      `{{ if .Labels }}{{ range 1000000000 }}{{ end }}{{ end }}`,
+		"a range over a number by $": `{{ range $i := 9 }}{{ end }}`,
+		"ranges four deep":           `{{ range .Labels }}{{ range $.Labels }}{{ range $.Labels }}{{ range $.Labels }}{{ end }}{{ end }}{{ end }}{{ end }}`,
+		"a template call":            `{{ define "a" }}{{ range $.Labels }}{{ template "a" $ }}{{ end }}{{ end }}{{ template "a" . }}`,
+		"a doubled variable":         `{{ $a := "xxxxxxxxxxxxxxxx" }}` + strings.Repeat(`{{ $a = printf "%s%s" $a $a }}`, 20),
+		"a variable escaped again":   `{{ $a := "\"" }}` + strings.Repeat(`{{ $a = json $a }}`, 30),
+	} {
+		if _, err := Render(v1.NotificationTemplateText, body, SampleData()); err == nil {
+			t.Errorf("%s: rendered", name)
+		}
+	}
+	if _, err := Render(v1.NotificationTemplateText, `{{ range .Labels }}{{ range $.Labels }}{{ range $.Labels }}.{{ end }}{{ end }}{{ end }}`,
+		SampleData()); err != nil {
+		t.Errorf("ranges three deep: %v", err)
+	}
+	if out, err := Render(v1.NotificationTemplateText, `{{ printf "%s/%d" .AlertName 3 }} {{ html "<b>" }} {{ print 1 2 }}`,
+		SampleData()); err != nil || out != "gpu-hang/3 &lt;b&gt; 1 2" {
+		t.Errorf("the bounded built-ins: %q, %v", out, err)
 	}
 	out, err := Render(v1.NotificationTemplateText, `{{ json .Labels.gpu }} {{ json .Annotations }}`, SampleData())
 	if err != nil || out != `"3" {"summary":"GPU hang on \"gpu942b\""}` {

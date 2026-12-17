@@ -361,6 +361,11 @@ func TestAlertSilenceValidator(t *testing.T) {
 		{name: "a regular expression that does not compile",
 			matchers: []v1.AlertMatcher{{Name: "alertname", Value: "x"}, {Name: "node", Value: "gpu-(", IsRegex: true}},
 			want:     "spec.matchers[1].value is not a regular expression"},
+		{name: "only matchers of the empty value",
+			matchers: []v1.AlertMatcher{{Name: "team", Value: ".*", IsRegex: true}, {Name: "owner", Value: ""}},
+			want:     "at least one matcher must not match an empty value"},
+		{name: "an empty-value matcher beside a selective one",
+			matchers: []v1.AlertMatcher{{Name: "team", Value: ""}, {Name: "node", Value: "gpu-.+", IsRegex: true}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -473,6 +478,9 @@ func TestNotificationTemplateValidator(t *testing.T) {
 			want: "spec.body, rendered for a resolved alert: the rendered template is not valid JSON"},
 		{name: "a template that does not parse", tmpl: notificationTemplate("plain", v1.NotificationChannelEmail,
 			v1.NotificationTemplateText, "{{ .Title "), want: "spec.body"},
+		{name: "a range over a number behind a condition no sample meets", tmpl: notificationTemplate("plain", v1.NotificationChannelEmail,
+			v1.NotificationTemplateText, `{{ if eq .Cluster "never" }}{{ range 1000000000 }}x{{ end }}{{ end }}`),
+			want: "a range over a number is not allowed"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

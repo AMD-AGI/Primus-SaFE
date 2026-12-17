@@ -13,8 +13,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
@@ -36,6 +39,11 @@ type Delivery struct {
 	AlertID string `json:"alertId"`
 	// State is firing or resolved.
 	State string `json:"state"`
+	// Firing identifies the firing of the alert the delivery is for (FiringKey), so a resolved is sent where its
+	// firing went.
+	Firing string `json:"firing,omitempty"`
+	// Destination is the destination in the uid: channel/<name> or email/<address>.
+	Destination string `json:"destination,omitempty"`
 	// Channel is the NotificationChannel; empty for an e-mail to a workload's owner or a workspace manager.
 	Channel     string                     `json:"channel,omitempty"`
 	ChannelType v1.NotificationChannelType `json:"channelType"`
@@ -56,6 +64,7 @@ var URLResolver func(ctx context.Context, ref v1.SecretKeyReference) (string, er
 // Topic builds the message of a delivery.
 type Topic struct{}
 
+// Name is the topic's name in the notification table.
 func (t *Topic) Name() string { return model.TopicAlert }
 
 // RecordsDelivery marks the topic's notifications as delivery records.
@@ -63,11 +72,12 @@ func (t *Topic) RecordsDelivery() {}
 
 // Filter accepts a delivery with a destination.
 func (t *Topic) Filter(data map[string]interface{}) bool {
-	d, err := decode(data)
+	d, err := Decode(data)
 	return err == nil && (d.URLSecret != nil || len(d.Recipients) > 0)
 }
 
-func decode(data map[string]interface{}) (*Delivery, error) {
+// Decode reads a notification's data as a delivery.
+func Decode(data map[string]interface{}) (*Delivery, error) {
 	d := &Delivery{}
 	if err := commonutils.TransMapToStruct(data, d); err != nil {
 		return nil, fmt.Errorf("failed to convert data to a delivery: %w", err)
@@ -77,7 +87,7 @@ func decode(data map[string]interface{}) (*Delivery, error) {
 
 // BuildMessage builds the one message of a delivery: a post to the channel's address, or an e-mail.
 func (t *Topic) BuildMessage(ctx context.Context, data map[string]interface{}) ([]*model.Message, error) {
-	d, err := decode(data)
+	d, err := Decode(data)
 	if err != nil {
 		return nil, err
 	}
@@ -97,15 +107,22 @@ func (t *Topic) BuildMessage(ctx context.Context, data map[string]interface{}) (
 	return []*model.Message{{Email: &model.EmailMessage{To: d.Recipients, Title: d.Title, Content: d.Body}}}, nil
 }
 
-// UID is the uid of a delivery: the same for the same alert firing (startsAt), state and destination, so a
-// delivery is submitted once however often the alert is seen. It is a hash, since the parts can be longer than the
-// column.
-func UID(alertID string, startsAt time.Time, state, destination string) string {
-	h := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d\x00%s\x00%s", alertID, startsAt.Unix(), state, destination)))
+// FiringKey identifies one firing of an alert: its startsAt and how many times it had fired (the Alert's count). The
+// count tells apart a firing that resolved and fired again with the same startsAt, as vmalert keeps it for an alert
+// that stays active while the intake took a gap in its reports for a resolve.
+func FiringKey(startsAt time.Time, count int64) string {
+	return fmt.Sprintf("%d/%d", startsAt.Unix(), count)
+}
+
+// UID is the uid of a delivery: the same for the same firing (FiringKey), state and destination, so a delivery is
+// submitted once however often the alert is seen. It is a hash, since the parts can be longer than the column.
+func UID(alertID, firing, state, destination string) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s", alertID, firing, state, destination)))
 	return hex.EncodeToString(h[:])[:40]
 }
 
-// Submit stores a delivery for the notification manager to send; one with its uid is stored once.
+// Submit stores a delivery for the notification manager to send; one with its uid is stored once, the unique index
+// of the alert topic's uids settling two submissions at once.
 func Submit(ctx context.Context, db interface {
 	SubmitNotification(ctx context.Context, data *dbmodel.Notification) error
 }, uid string, d *Delivery, now time.Time) error {
@@ -117,7 +134,7 @@ func Submit(ctx context.Context, db interface {
 	if err := json.Unmarshal(raw, &ext); err != nil {
 		return err
 	}
-	return db.SubmitNotification(ctx, &dbmodel.Notification{
+	err = db.SubmitNotification(ctx, &dbmodel.Notification{
 		Topic:     model.TopicAlert,
 		UID:       uid,
 		Data:      ext,
@@ -126,4 +143,14 @@ func Submit(ctx context.Context, db interface {
 		Name:      alerting.Truncate(d.AlertID, 128),
 		Channel:   alerting.Truncate(d.Channel, 253),
 	})
+	if isDuplicate(err) {
+		return nil
+	}
+	return err
+}
+
+// isDuplicate reports whether err is the database refusing a second row of a unique key.
+func isDuplicate(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }

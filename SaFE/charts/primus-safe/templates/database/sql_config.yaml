@@ -285,6 +285,12 @@ data:
     alter table notification alter column channel type varchar(253);
     create index if not exists idx_notification_topic_uid on notification (topic, uid);
     create index if not exists idx_notification_topic_name on notification (topic, name);
+    -- Each delivery is stored once, also when two replicas submit it at once.
+    create unique index if not exists idx_notification_alert_uid on notification (uid) where topic = 'alert';
+    -- The unsent notifications in the order they were submitted; the records of a topic by age, for the delivery
+    -- list and the retention sweep.
+    create index if not exists idx_notification_sent_at_id on notification (sent_at, id);
+    create index if not exists idx_notification_topic_created_at on notification (topic, created_at);
 
     create table if not exists email_outbox
     (

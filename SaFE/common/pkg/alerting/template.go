@@ -13,12 +13,19 @@ import (
 	"fmt"
 	"strings"
 	"text/template"
+	"text/template/parse"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
-// maxRenderedBytes bounds what one template may render, so a template cannot make a notification of any size.
-const maxRenderedBytes = 256 << 10
+// maxRenderedBytes bounds what one template may render, so a template cannot make a notification of any size, and
+// what each function that builds a string may return. maxBodyBytes bounds the template itself, and maxRangeDepth
+// how deeply its ranges nest: the data's maps hold at most 64 entries, so three levels run at most 64³ times.
+const (
+	maxRenderedBytes = 256 << 10
+	maxBodyBytes     = 64 << 10
+	maxRangeDepth    = 3
+)
 
 // TemplateData is what a NotificationTemplate renders from: the variables of section 15 of the alert center's
 // interface document. Times are RFC 3339 in UTC.
@@ -109,8 +116,87 @@ func SampleResolvedData() TemplateData {
 // Samples are the alerts a template is checked against before it is admitted.
 func Samples() []TemplateData { return []TemplateData{SampleData(), SampleResolvedData()} }
 
-// templateFuncs are the functions a template may call besides Go templates' own.
-var templateFuncs = template.FuncMap{"json": jsonString}
+// templateFuncs are the functions a template may call besides Go templates' own. The built-in functions that build
+// a string are replaced by bounded ones: a variable doubled by printf, or escaped by js again and again, would
+// otherwise grow without limit before anything is written.
+var templateFuncs = template.FuncMap{
+	"json":     bounded1(jsonString),
+	"print":    boundedN(fmt.Sprint),
+	"println":  boundedN(fmt.Sprintln),
+	"printf":   func(format string, args ...any) (string, error) { return boundedString(fmt.Sprintf(format, args...)) },
+	"html":     boundedN(template.HTMLEscaper),
+	"js":       boundedN(template.JSEscaper),
+	"urlquery": boundedN(template.URLQueryEscaper),
+}
+
+// errStringTooLarge is returned by a function whose result would be more than maxRenderedBytes.
+var errStringTooLarge = fmt.Errorf("a function returns more than %d bytes", maxRenderedBytes)
+
+func boundedString(s string) (string, error) {
+	if len(s) > maxRenderedBytes {
+		return "", errStringTooLarge
+	}
+	return s, nil
+}
+
+// boundedN is f of any arguments, refusing a result over maxRenderedBytes.
+func boundedN(f func(...any) string) func(...any) (string, error) {
+	return func(args ...any) (string, error) { return boundedString(f(args...)) }
+}
+
+// bounded1 is f of one argument, refusing a result over maxRenderedBytes.
+func bounded1(f func(any) string) func(any) (string, error) {
+	return func(v any) (string, error) { return boundedString(f(v)) }
+}
+
+// CheckTree refuses what a template could run for long without writing: a range over a number, which runs that
+// many times (Go 1.22 on), ranges nested deeper than maxRangeDepth, and a call of a template, which could call
+// itself inside a range.
+func CheckTree(n parse.Node) error { return checkNode(n, 0) }
+
+func checkNode(n parse.Node, depth int) error {
+	switch x := n.(type) {
+	case *parse.TemplateNode:
+		return fmt.Errorf("calling a template is not allowed")
+	case *parse.ListNode:
+		if x == nil {
+			return nil
+		}
+		for _, c := range x.Nodes {
+			if err := checkNode(c, depth); err != nil {
+				return err
+			}
+		}
+	case *parse.RangeNode:
+		if depth+1 > maxRangeDepth {
+			return fmt.Errorf("ranges nested deeper than %d are not allowed", maxRangeDepth)
+		}
+		if x.Pipe != nil {
+			for _, cmd := range x.Pipe.Cmds {
+				for _, arg := range cmd.Args {
+					if _, ok := arg.(*parse.NumberNode); ok {
+						return fmt.Errorf("a range over a number is not allowed")
+					}
+				}
+			}
+		}
+		if err := checkNode(x.List, depth+1); err != nil {
+			return err
+		}
+		return checkNode(x.ElseList, depth)
+	case *parse.IfNode:
+		if err := checkNode(x.List, depth); err != nil {
+			return err
+		}
+		return checkNode(x.ElseList, depth)
+	case *parse.WithNode:
+		if err := checkNode(x.List, depth); err != nil {
+			return err
+		}
+		return checkNode(x.ElseList, depth)
+	}
+	return nil
+}
 
 // jsonString prints v as a JSON value: a string quoted and escaped, so it can stand in a JSON document as is.
 func jsonString(v any) string {
@@ -120,11 +206,22 @@ func jsonString(v any) string {
 }
 
 // Render renders a template's body from data. With the json format the result must be valid JSON; the error then
-// says where it is not.
+// says where it is not. A body over maxBodyBytes, or one CheckTree refuses, is not rendered.
 func Render(format v1.NotificationTemplateFormat, body string, data TemplateData) (string, error) {
+	if len(body) > maxBodyBytes {
+		return "", fmt.Errorf("the template is longer than %d bytes", maxBodyBytes)
+	}
 	tmpl, err := template.New("notification").Option("missingkey=zero").Funcs(templateFuncs).Parse(body)
 	if err != nil {
 		return "", fmt.Errorf("the template does not parse: %w", err)
+	}
+	for _, t := range tmpl.Templates() {
+		if t.Tree == nil {
+			continue
+		}
+		if err := CheckTree(t.Tree.Root); err != nil {
+			return "", fmt.Errorf("the template does not parse: %w", err)
+		}
 	}
 	var out limitedBuffer
 	if err := tmpl.Execute(&out, data); err != nil {

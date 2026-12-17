@@ -166,6 +166,7 @@ func (n *NotificationRunner) Start(ctx context.Context) error {
 	klog.Infof("starting notification runner")
 	var err error
 	if commonconfig.IsNotificationEnable() {
+		alerting.SetURLResolver(n.ctrlManager.ctrlManager)
 		if err = notification.InitNotificationManager(n.ctrlManager.ctx, commonconfig.GetNotificationConfig()); err != nil {
 			klog.ErrorS(err, "failed to initialize notification manager")
 			return err

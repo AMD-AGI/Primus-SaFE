@@ -8,7 +8,9 @@ package notification
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,6 +22,7 @@ import (
 )
 
 type fakeStore struct {
+	mu          sync.Mutex
 	unprocessed []*model.Notification
 	updated     []*model.Notification
 	updateErr   error
@@ -30,41 +33,84 @@ func (f *fakeStore) ListUnprocessedNotifications(context.Context) ([]*model.Noti
 	return f.unprocessed, nil
 }
 func (f *fakeStore) UpdateNotification(_ context.Context, n *model.Notification) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.updated = append(f.updated, n)
 	return f.updateErr
 }
 
-// fakeChannel answers with err and sets the HTTP outcome of the message.
+func (f *fakeStore) byID(id int32) *model.Notification {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, n := range f.updated {
+		if n.ID == id {
+			return n
+		}
+	}
+	return nil
+}
+
+// fakeChannel answers with err and sets the HTTP outcome of the message; a message to block waits for release.
 type fakeChannel struct {
-	name string
-	err  error
-	sent int
+	name    string
+	err     error
+	mu      sync.Mutex
+	sent    int
+	order   []string
+	block   string
+	release chan struct{}
+	noLimit bool
 }
 
 func (c *fakeChannel) Init(channel.Config) error { return nil }
 func (c *fakeChannel) Name() string              { return c.name }
-func (c *fakeChannel) Send(_ context.Context, msg *nModel.Message) error {
+func (c *fakeChannel) Send(ctx context.Context, msg *nModel.Message) error {
+	if _, ok := ctx.Deadline(); !ok {
+		c.mu.Lock()
+		c.noLimit = true
+		c.mu.Unlock()
+	}
+	if msg.HTTP != nil && c.block != "" && msg.HTTP.URL == c.block {
+		<-c.release
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.sent++
 	if msg.HTTP != nil {
+		c.order = append(c.order, msg.HTTP.Body)
 		msg.HTTP.StatusCode, msg.HTTP.Attempts = 503, 3
 	}
 	return c.err
 }
 
-// recorderTopic builds one HTTP message, or fails.
+// recorderTopic builds one HTTP message to the data's url with its body, or fails.
 type recorderTopic struct{ err error }
 
 func (r *recorderTopic) Name() string                       { return "rec" }
 func (r *recorderTopic) Filter(map[string]interface{}) bool { return true }
 func (r *recorderTopic) RecordsDelivery()                   {}
-func (r *recorderTopic) BuildMessage(context.Context, map[string]interface{}) ([]*nModel.Message, error) {
+func (r *recorderTopic) BuildMessage(_ context.Context, data map[string]interface{}) ([]*nModel.Message, error) {
 	if r.err != nil {
 		return nil, r.err
 	}
-	return []*nModel.Message{{HTTP: &nModel.HTTPMessage{URL: "https://x"}}}, nil
+	url, _ := data["url"].(string)
+	if url == "" {
+		url = "https://x"
+	}
+	body, _ := data["body"].(string)
+	return []*nModel.Message{{HTTP: &nModel.HTTPMessage{URL: url, Body: body}}}, nil
 }
 
 var _ topic.Recorder = &recorderTopic{}
+
+// otherTopic is a topic that is not a delivery record, whose messages cannot be built.
+type otherTopic struct{}
+
+func (o *otherTopic) Name() string                       { return "other" }
+func (o *otherTopic) Filter(map[string]interface{}) bool { return true }
+func (o *otherTopic) BuildMessage(context.Context, map[string]interface{}) ([]*nModel.Message, error) {
+	return nil, errors.New("cannot build")
+}
 
 // A delivery record is sent once: a failure is recorded on it and the next ones are still sent.
 func TestDeliveryRecordsAreSentOnce(t *testing.T) {
@@ -74,7 +120,7 @@ func TestDeliveryRecordsAreSentOnce(t *testing.T) {
 		topics: map[string]topic.Topic{"rec": &recorderTopic{}}, dbClient: db}
 	require.NoError(t, m.listenNotifications(context.Background()))
 	require.Len(t, db.updated, 2)
-	n := db.updated[0]
+	n := db.byID(1)
 	assert.Equal(t, []string{DeliveryFailed, "status 503", nModel.ChannelHTTP}, []string{n.Status, n.Error, n.Method})
 	assert.Equal(t, 503, n.Data["statusCode"])
 	assert.Equal(t, 3, n.Data["attempts"])
@@ -105,4 +151,36 @@ func TestDeliveryFailures(t *testing.T) {
 
 	db.updateErr = errors.New("down")
 	assert.Error(t, m.listenNotifications(context.Background()))
+}
+
+// The records of one destination go out in the order they were submitted, and a destination that does not answer
+// holds only its own: another's records are sent meanwhile. A notification of another topic that fails does not
+// hold them either, and each send has a deadline.
+func TestDeliveriesGoPerDestination(t *testing.T) {
+	ch := &fakeChannel{name: nModel.ChannelHTTP, block: "https://slow", release: make(chan struct{})}
+	rec := func(id int32, destination, url, body string) *model.Notification {
+		return &model.Notification{ID: id, Topic: "rec", Data: model.ExtType{"destination": destination, "url": url, "body": body}}
+	}
+	db := &fakeStore{unprocessed: []*model.Notification{
+		{ID: 1, Topic: "other"},
+		rec(2, "channel/slow", "https://slow", "slow-firing"),
+		rec(3, "channel/a", "https://a", "a-firing"),
+		rec(4, "channel/slow", "https://slow2", "slow-resolved"),
+		rec(5, "channel/a", "https://a", "a-resolved"),
+	}}
+	m := &Manager{channels: map[string]channel.Channel{nModel.ChannelHTTP: ch},
+		topics: map[string]topic.Topic{"rec": &recorderTopic{}, "other": &otherTopic{}}, dbClient: db}
+	done := make(chan error, 1)
+	go func() { done <- m.listenNotifications(context.Background()) }()
+	require.Eventually(t, func() bool { return db.byID(5) != nil }, 5*time.Second, 10*time.Millisecond,
+		"a's records wait for the slow destination")
+	assert.Nil(t, db.byID(4), "the slow destination's second record went before its first")
+	close(ch.release)
+	assert.EqualError(t, <-done, "cannot build")
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+	assert.Equal(t, []string{"a-firing", "a-resolved", "slow-firing", "slow-resolved"}, ch.order)
+	assert.False(t, ch.noLimit, "a send without a deadline")
+	assert.Equal(t, "channel/x", destinationOf(&model.Notification{Channel: "x"}))
+	assert.Equal(t, "record/9", destinationOf(&model.Notification{ID: 9}))
 }

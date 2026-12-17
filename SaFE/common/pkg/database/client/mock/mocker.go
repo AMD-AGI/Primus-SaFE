@@ -2307,6 +2307,36 @@ func (mr *MockInterfaceMockRecorder) NotificationExists(ctx, topic, uid interfac
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NotificationExists", reflect.TypeOf((*MockInterface)(nil).NotificationExists), ctx, topic, uid)
 }
 
+// ListNotificationsByName mocks base method.
+func (m *MockInterface) ListNotificationsByName(ctx context.Context, topic, name string, limit int) ([]*model.Notification, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListNotificationsByName", ctx, topic, name, limit)
+	ret0, _ := ret[0].([]*model.Notification)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListNotificationsByName indicates an expected call of ListNotificationsByName.
+func (mr *MockInterfaceMockRecorder) ListNotificationsByName(ctx, topic, name, limit interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListNotificationsByName", reflect.TypeOf((*MockInterface)(nil).ListNotificationsByName), ctx, topic, name, limit)
+}
+
+// DeleteNotificationsBefore mocks base method.
+func (m *MockInterface) DeleteNotificationsBefore(ctx context.Context, topic string, before time.Time, limit int) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteNotificationsBefore", ctx, topic, before, limit)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteNotificationsBefore indicates an expected call of DeleteNotificationsBefore.
+func (mr *MockInterfaceMockRecorder) DeleteNotificationsBefore(ctx, topic, before, limit interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteNotificationsBefore", reflect.TypeOf((*MockInterface)(nil).DeleteNotificationsBefore), ctx, topic, before, limit)
+}
+
 // UpdateNotification indicates an expected call of UpdateNotification.
 func (mr *MockInterfaceMockRecorder) UpdateNotification(ctx, data interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
@@ -3851,6 +3881,36 @@ func (m *MockNotificationInterface) NotificationExists(ctx context.Context, topi
 func (mr *MockNotificationInterfaceMockRecorder) NotificationExists(ctx, topic, uid interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NotificationExists", reflect.TypeOf((*MockNotificationInterface)(nil).NotificationExists), ctx, topic, uid)
+}
+
+// ListNotificationsByName mocks base method.
+func (m *MockNotificationInterface) ListNotificationsByName(ctx context.Context, topic, name string, limit int) ([]*model.Notification, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListNotificationsByName", ctx, topic, name, limit)
+	ret0, _ := ret[0].([]*model.Notification)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListNotificationsByName indicates an expected call of ListNotificationsByName.
+func (mr *MockNotificationInterfaceMockRecorder) ListNotificationsByName(ctx, topic, name, limit interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListNotificationsByName", reflect.TypeOf((*MockNotificationInterface)(nil).ListNotificationsByName), ctx, topic, name, limit)
+}
+
+// DeleteNotificationsBefore mocks base method.
+func (m *MockNotificationInterface) DeleteNotificationsBefore(ctx context.Context, topic string, before time.Time, limit int) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteNotificationsBefore", ctx, topic, before, limit)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteNotificationsBefore indicates an expected call of DeleteNotificationsBefore.
+func (mr *MockNotificationInterfaceMockRecorder) DeleteNotificationsBefore(ctx, topic, before, limit interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteNotificationsBefore", reflect.TypeOf((*MockNotificationInterface)(nil).DeleteNotificationsBefore), ctx, topic, before, limit)
 }
 
 // MockEmailOutboxInterface is a mock of EmailOutboxInterface interface.

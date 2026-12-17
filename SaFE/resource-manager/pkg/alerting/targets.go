@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -42,14 +43,42 @@ func (d *Dispatcher) silenced(ctx context.Context, set labels.Set, now time.Time
 	at := metav1.NewTime(now)
 	for i := range silences.Items {
 		s := &silences.Items[i]
-		if s.Active(at) && matchesAll(s.Spec.Matchers, set) {
+		if s.Active(at) && d.silences.matchesAll(s.Spec.Matchers, set) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-func matchesAll(matchers []v1.AlertMatcher, set labels.Set) bool {
+// maxCachedRegexps bounds the compiled matchers kept; the cache starts again once it is full.
+const maxCachedRegexps = 1000
+
+// regexCache keeps the silences' regular expressions compiled, anchored as Alertmanager anchors them; nil for one
+// that does not compile.
+type regexCache struct {
+	mu    sync.Mutex
+	byPat map[string]*regexp.Regexp
+}
+
+func (c *regexCache) get(pattern string) *regexp.Regexp {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if re, ok := c.byPat[pattern]; ok {
+		return re
+	}
+	if c.byPat == nil || len(c.byPat) >= maxCachedRegexps {
+		c.byPat = map[string]*regexp.Regexp{}
+	}
+	re, err := regexp.Compile("^(?:" + pattern + ")$")
+	if err != nil {
+		re = nil
+	}
+	c.byPat[pattern] = re
+	return re
+}
+
+// matchesAll reports whether every matcher matches set; a silence without matchers matches nothing.
+func (c *regexCache) matchesAll(matchers []v1.AlertMatcher, set labels.Set) bool {
 	if len(matchers) == 0 {
 		return false
 	}
@@ -61,8 +90,8 @@ func matchesAll(matchers []v1.AlertMatcher, set labels.Set) bool {
 			}
 			continue
 		}
-		re, err := regexp.Compile("^(?:" + m.Value + ")$")
-		if err != nil || !re.MatchString(value) {
+		re := c.get(m.Value)
+		if re == nil || !re.MatchString(value) {
 			return false
 		}
 	}
@@ -81,9 +110,11 @@ type target struct {
 	body        string
 }
 
-// targets are the destinations of an alert: the channels of its rule, or the default channels for an alert of no
-// rule, each with the rule's template, else the channel's, else the built-in one of its type; and, for an alert
-// about a SaFE Workload, its owner and the managers of its workspace by e-mail.
+// targets are the destinations of an alert: the channels of its rule, or the default channels for an alert that
+// does not come from an AlertRule, each with the rule's template, else the channel's, else the built-in one of its
+// type; and, for an alert about a SaFE Workload, its owner and the managers of its workspace by e-mail. An alert of
+// an AlertRule that was deleted, which carries the rule label the alert controller renders, has no channel: it
+// does not fall back to the default ones.
 func (d *Dispatcher) targets(ctx context.Context, alert *v1.Alert, rule *v1.AlertRule) ([]target, error) {
 	var names []string
 	ruleTemplate := ""
@@ -91,7 +122,7 @@ func (d *Dispatcher) targets(ctx context.Context, alert *v1.Alert, rule *v1.Aler
 		if n := rule.Spec.Notification; n != nil {
 			names, ruleTemplate = n.Channels, n.Template
 		}
-	} else {
+	} else if alert.Status.Labels["rule"] == "" {
 		channels := &v1.NotificationChannelList{}
 		if err := d.client.List(ctx, channels, client.MatchingLabels{v1.NotificationChannelDefaultLabel: "true"}); err != nil {
 			return nil, err
@@ -134,6 +165,53 @@ func (d *Dispatcher) targets(ctx context.Context, alert *v1.Alert, rule *v1.Aler
 				recipients: []string{email}, format: format, body: body})
 		}
 	}
+	return out, nil
+}
+
+// maxFiringRecords bounds the delivery records of an alert read to find where its firing went.
+const maxFiringRecords = 500
+
+// firedTargets are the destinations a firing was sent to, from its delivery records: the channel's current template
+// when the channel is still there, else the built-in one of its type. A channel disabled since is left out.
+func (d *Dispatcher) firedTargets(ctx context.Context, alertID, firing string, rule *v1.AlertRule) ([]target, error) {
+	records, err := d.db.ListNotificationsByName(ctx, topicAlert, alertID, maxFiringRecords)
+	if err != nil {
+		return nil, err
+	}
+	ruleTemplate := ""
+	if rule != nil && rule.Spec.Notification != nil {
+		ruleTemplate = rule.Spec.Notification.Template
+	}
+	seen := map[string]bool{}
+	var out []target
+	for _, r := range records {
+		del, err := alerttopic.Decode(r.Data)
+		if err != nil || del.Kind != alerttopic.KindAlert || del.State != v1.AlertStateFiring || del.Firing != firing ||
+			del.Destination == "" || seen[del.Destination] {
+			continue
+		}
+		seen[del.Destination] = true
+		t := target{destination: del.Destination, channel: del.Channel, channelType: del.ChannelType, urlSecret: del.URLSecret,
+			recipients: del.Recipients}
+		t.format, t.body = alerting.BuiltinTemplate(t.channelType)
+		if t.channel != "" {
+			ch := &v1.NotificationChannel{}
+			if err := d.client.Get(ctx, client.ObjectKey{Name: t.channel}, ch); err == nil {
+				if ch.Spec.Disabled {
+					continue
+				}
+				if ch.Spec.Type == t.channelType {
+					if t.format, t.body, err = d.template(ctx, ch, ruleTemplate); err != nil {
+						return nil, err
+					}
+				}
+			} else if !apierrors.IsNotFound(err) {
+				return nil, err
+			}
+		}
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].destination < out[j].destination })
 	return out, nil
 }
 
@@ -239,6 +317,7 @@ func templateData(cluster string, alert *v1.Alert, rule *v1.AlertRule, now time.
 	return data
 }
 
+// firstOf is the first value that is not empty.
 func firstOf(values ...string) string {
 	for _, v := range values {
 		if v != "" {
@@ -250,7 +329,7 @@ func firstOf(values ...string) string {
 
 // submit renders a target's notification and stores it. A template that fails to render falls back to the
 // built-in one of the channel's type, so the alert is still sent.
-func (d *Dispatcher) submit(ctx context.Context, uid, alertID, state string, t target, data alerting.TemplateData, now time.Time) error {
+func (d *Dispatcher) submit(ctx context.Context, uid, alertID, firing, state string, t target, data alerting.TemplateData, now time.Time) error {
 	format, body := t.format, t.body
 	rendered, err := alerting.Render(format, body, data)
 	if err != nil {
@@ -264,6 +343,8 @@ func (d *Dispatcher) submit(ctx context.Context, uid, alertID, state string, t t
 		Kind:        alerttopic.KindAlert,
 		AlertID:     alertID,
 		State:       state,
+		Firing:      firing,
+		Destination: t.destination,
 		Channel:     t.channel,
 		ChannelType: t.channelType,
 		URLSecret:   t.urlSecret,

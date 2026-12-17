@@ -40,3 +40,29 @@ func TestNotificationExists(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+// The unprocessed notifications come in the order they were submitted; an alert's records newest first; the old
+// processed ones of a topic are deleted in batches.
+func TestNotificationQueries(t *testing.T) {
+	c, mock := newMockClient(t)
+	ctx := context.Background()
+	mock.ExpectQuery(`SELECT \* FROM "notification" WHERE "notification"."sent_at" = \$1 ORDER BY "notification"."id"$`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2))
+	unsent, err := c.ListUnprocessedNotifications(ctx)
+	require.NoError(t, err)
+	require.Len(t, unsent, 2)
+
+	mock.ExpectQuery(`SELECT \* FROM "notification" WHERE topic = \$1 AND name = \$2 ORDER BY id DESC LIMIT \$3`).
+		WithArgs("alert", "c1.abc", 50).WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(7, "c1.abc"))
+	records, err := c.ListNotificationsByName(ctx, "alert", "c1.abc", 50)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+
+	before := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	mock.ExpectExec(`DELETE FROM notification WHERE id IN \(\s*SELECT id FROM notification WHERE topic = \$1 AND created_at < \$2 AND sent_at <> \$3 LIMIT \$4\)`).
+		WithArgs("alert", before, time.Time{}, 1000).WillReturnResult(sqlmock.NewResult(0, 3))
+	n, err := c.DeleteNotificationsBefore(ctx, "alert", before, 1000)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), n)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

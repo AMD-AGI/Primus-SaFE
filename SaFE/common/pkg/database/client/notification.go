@@ -50,8 +50,26 @@ func (c *Client) NotificationExists(ctx context.Context, topic, uid string) (boo
 	return n > 0, err
 }
 
-// ListUnprocessedNotifications retrieves a list of resources.
+// ListNotificationsByName returns the newest notifications of topic with name, at most limit of them: for the alert
+// topic, the delivery records of one alert.
+func (c *Client) ListNotificationsByName(ctx context.Context, topic, name string, limit int) ([]*model.Notification, error) {
+	var out []*model.Notification
+	err := c.gorm.WithContext(ctx).Where("topic = ? AND name = ?", topic, name).Order("id DESC").Limit(limit).Find(&out).Error
+	return out, err
+}
+
+// DeleteNotificationsBefore deletes at most limit processed notifications of topic created before, and returns how
+// many it deleted.
+func (c *Client) DeleteNotificationsBefore(ctx context.Context, topic string, before time.Time, limit int) (int64, error) {
+	res := c.gorm.WithContext(ctx).Exec(`DELETE FROM notification WHERE id IN (
+		SELECT id FROM notification WHERE topic = ? AND created_at < ? AND sent_at <> ? LIMIT ?)`,
+		topic, before, time.Time{}, limit)
+	return res.RowsAffected, res.Error
+}
+
+// ListUnprocessedNotifications returns the notifications not sent yet, in the order they were submitted, so a
+// resolved is not sent before its firing.
 func (c *Client) ListUnprocessedNotifications(ctx context.Context) ([]*model.Notification, error) {
 	q := dal.Use(c.gorm).Notification
-	return q.WithContext(ctx).Where(q.SentAt.Eq(time.Time{})).Find()
+	return q.WithContext(ctx).Where(q.SentAt.Eq(time.Time{})).Order(q.ID).Find()
 }

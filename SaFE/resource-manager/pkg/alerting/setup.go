@@ -18,10 +18,17 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
+
+// SetURLResolver lets the alert topic read a channel's address from its Secret. It is set before the notification
+// manager starts, so a delivery left pending by the previous leader finds it.
+func SetURLResolver(mgr manager.Manager) {
+	alerttopic.URLResolver = secretResolver(mgr.GetAPIReader())
+}
 
 // Start sends the alerts of the data planes until ctx ends. It runs with the notification manager, on the leader.
 func Start(ctx context.Context, mgr manager.Manager) {
@@ -30,8 +37,9 @@ func Start(ctx context.Context, mgr manager.Manager) {
 		klog.Warning("[alert-dispatch] no database: the alerts of the data planes are not sent")
 		return
 	}
-	alerttopic.URLResolver = secretResolver(mgr.GetAPIReader())
-	d := NewDispatcher(mgr.GetClient(), db, factoryClients(commonutils.NewObjectManagerSingleton()), DefaultConfig())
+	cfg := DefaultConfig()
+	cfg.WorkloadRecipients = commonconfig.IsAlertWorkloadRecipientsEnable()
+	d := NewDispatcher(mgr.GetClient(), db, factoryClients(commonutils.NewObjectManagerSingleton()), cfg)
 	go d.Run(ctx)
 }
 

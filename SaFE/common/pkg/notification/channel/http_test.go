@@ -7,6 +7,7 @@ package channel
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -72,6 +73,52 @@ func TestHTTPChannelGivesUp(t *testing.T) {
 	assert.Error(t, h.Send(context.Background(), msg))
 	assert.Equal(t, 3, msg.HTTP.Attempts)
 	assert.Zero(t, msg.HTTP.StatusCode)
+}
+
+// A redirect is not followed: the post is not replayed to the other host, and the move fails the delivery with its
+// status rather than reading as sent.
+func TestHTTPChannelDoesNotFollowRedirects(t *testing.T) {
+	noBackoff(t)
+	var moved atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { moved.Add(1) }))
+	defer target.Close()
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL, status)
+		}))
+		msg := &model.Message{HTTP: &model.HTTPMessage{URL: srv.URL, Body: "x"}}
+		assert.EqualError(t, newHTTPChannel(t).Send(context.Background(), msg), fmt.Sprintf("status %d", status))
+		assert.Equal(t, 1, msg.HTTP.Attempts)
+		srv.Close()
+	}
+	assert.Zero(t, moved.Load())
+}
+
+// A 429's Retry-After sets the wait before the next attempt, up to maxRetryAfter.
+func TestHTTPChannelHonoursRetryAfter(t *testing.T) {
+	for header, want := range map[string]time.Duration{"3": 3 * time.Second, "600": maxRetryAfter, "": 0, "soon": 0, "-1": 0} {
+		resp := &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{}}
+		resp.Header.Set("Retry-After", header)
+		assert.Equal(t, want, retryAfter(resp), header)
+	}
+	assert.Zero(t, retryAfter(&http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": {"3"}}}))
+
+	saved := httpBackoff
+	httpBackoff = func(int) time.Duration { return time.Hour }
+	defer func() { httpBackoff = saved }()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	defer srv.Close()
+	msg := &model.Message{HTTP: &model.HTTPMessage{URL: srv.URL}}
+	start := time.Now()
+	require.NoError(t, newHTTPChannel(t).Send(context.Background(), msg))
+	assert.Equal(t, 2, msg.HTTP.Attempts)
+	assert.GreaterOrEqual(t, time.Since(start), 900*time.Millisecond)
 }
 
 func TestHTTPChannelRefusesBadMessages(t *testing.T) {

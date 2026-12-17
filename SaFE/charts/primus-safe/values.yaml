@@ -345,6 +345,9 @@ notification:
     # Namespace that also receives a copy of the <release>-email-relay-submit Secret (key token), e.g. for the identity
     # service. The namespace must exist. Empty: no copy.
     identity_namespace: ""
+  # E-mail each firing alert about a SaFE workload to its owner and the managers of its workspace, one message per
+  # alert, besides the alert rule's channels.
+  alert_workload_recipients: false
 grafana:
   # Grafana monitoring dashboards
   enable: false

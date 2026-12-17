@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/model"
@@ -22,8 +23,11 @@ import (
 // Robust's notifier did.
 const httpMaxAttempts = 3
 
-// httpBackoff is the wait before attempt n+1.
-var httpBackoff = func(n int) time.Duration { return time.Duration(n) * 2 * time.Second }
+// httpBackoff is the wait before attempt n+1, and maxRetryAfter the longest wait a 429's Retry-After may ask for.
+var (
+	httpBackoff   = func(n int) time.Duration { return time.Duration(n) * 2 * time.Second }
+	maxRetryAfter = 20 * time.Second
+)
 
 // HTTPChannel posts a message's body to its address: a Teams or webhook NotificationChannel. It needs no
 // configuration, since the address comes with each message.
@@ -31,11 +35,33 @@ type HTTPChannel struct {
 	client *http.Client
 }
 
+// Name is the channel's name among the framework's channels.
 func (h *HTTPChannel) Name() string { return model.ChannelHTTP }
 
+// Init builds the client. It does not follow redirects: a 307 would replay the body to another host, a 302 turn
+// the post into a GET whose 200 would read as sent, and the Referer would carry the address. A moved webhook is a
+// failure with its status instead.
 func (h *HTTPChannel) Init(Config) error {
-	h.client = &http.Client{Timeout: 10 * time.Second}
+	h.client = NewHTTPClient(10 * time.Second)
 	return nil
+}
+
+// NewHTTPClient is a client that does not follow redirects, for posting to a channel's address.
+func NewHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// retryAfter is the wait a 429 asks for in seconds, at most maxRetryAfter; zero when it asks for none.
+func retryAfter(resp *http.Response) time.Duration {
+	if resp.StatusCode != http.StatusTooManyRequests {
+		return 0
+	}
+	s, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+	if err != nil || s <= 0 {
+		return 0
+	}
+	return min(time.Duration(s)*time.Second, maxRetryAfter)
 }
 
 // Send posts the body, and records the last status code and the attempts on the message.
@@ -48,13 +74,18 @@ func (h *HTTPChannel) Send(ctx context.Context, message *model.Message) error {
 		return fmt.Errorf("no address")
 	}
 	var lastErr error
+	var wait time.Duration
 	for msg.Attempts < httpMaxAttempts {
 		if msg.Attempts > 0 {
+			if wait == 0 {
+				wait = httpBackoff(msg.Attempts)
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(httpBackoff(msg.Attempts)):
+			case <-time.After(wait):
 			}
+			wait = 0
 		}
 		msg.Attempts++
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, msg.URL, bytes.NewReader([]byte(msg.Body)))
@@ -69,7 +100,7 @@ func (h *HTTPChannel) Send(ctx context.Context, message *model.Message) error {
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
-		msg.StatusCode = resp.StatusCode
+		msg.StatusCode, wait = resp.StatusCode, retryAfter(resp)
 		if resp.StatusCode < 300 {
 			return nil
 		}

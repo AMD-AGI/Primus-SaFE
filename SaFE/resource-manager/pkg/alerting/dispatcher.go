@@ -28,6 +28,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/informers/externalversions"
 	amdlisters "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/listers/amd/v1"
 	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
+	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
 )
 
 // Config configures the dispatcher.
@@ -42,17 +43,21 @@ type Config struct {
 	Inhibit bool
 	// WorkloadRecipients sends a workload's alerts by e-mail to its owner and the managers of its workspace.
 	WorkloadRecipients bool
+	// Retention is how long the delivery records are kept.
+	Retention time.Duration
 }
 
-// DefaultConfig lists the clusters every 30 seconds and goes over the alerts every minute.
+// DefaultConfig lists the clusters every 30 seconds, goes over the alerts every minute and keeps the delivery
+// records 90 days. A workload's owner and workspace managers are not mailed unless enabled.
 func DefaultConfig() Config {
-	return Config{SyncInterval: 30 * time.Second, Resync: time.Minute, Workers: 2, Inhibit: true, WorkloadRecipients: true}
+	return Config{SyncInterval: 30 * time.Second, Resync: time.Minute, Workers: 2, Inhibit: true, Retention: 90 * 24 * time.Hour}
 }
 
 // store is the notification table.
 type store interface {
 	SubmitNotification(ctx context.Context, data *dbmodel.Notification) error
-	NotificationExists(ctx context.Context, topic, uid string) (bool, error)
+	ListNotificationsByName(ctx context.Context, topic, name string, limit int) ([]*dbmodel.Notification, error)
+	DeleteNotificationsBefore(ctx context.Context, topic string, before time.Time, limit int) (int64, error)
 }
 
 // clusterClients returns a key of a cluster's client, which changes when the client is replaced, as when the
@@ -79,8 +84,11 @@ type Dispatcher struct {
 
 	mu       sync.Mutex
 	watchers map[string]*watcher
-	// submitted are the uids submitted by this process, so an alert seen again does not query the table.
-	submitted sync.Map
+	// submitted are the uids each alert had submitted by this process, so an alert seen again does not query the
+	// table; an alert's go when its object is deleted.
+	submittedMu sync.Mutex
+	submitted   map[alertKey]map[string]struct{}
+	silences    regexCache
 }
 
 // NewDispatcher builds a dispatcher; c reads the management cluster's objects.
@@ -92,12 +100,20 @@ func NewDispatcher(c client.Client, db store, clients clusterClients, cfg Config
 		cfg:     cfg,
 		queue: workqueue.NewTypedRateLimitingQueueWithConfig(workqueue.DefaultTypedControllerRateLimiter[alertKey](),
 			workqueue.TypedRateLimitingQueueConfig[alertKey]{Name: "alert-dispatch"}),
-		now:      time.Now,
-		watchers: map[string]*watcher{},
+		now:       time.Now,
+		watchers:  map[string]*watcher{},
+		submitted: map[alertKey]map[string]struct{}{},
 	}
 }
 
-// Run watches the clusters and sends their alerts until ctx ends.
+// retentionInterval is how often the old delivery records are deleted, retentionBatch how many at once.
+const (
+	retentionInterval = time.Hour
+	retentionBatch    = 10000
+)
+
+// Run watches the clusters and sends their alerts until ctx ends, and deletes the delivery records older than
+// Retention.
 func (d *Dispatcher) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	for range d.cfg.Workers {
@@ -110,8 +126,13 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(d.cfg.SyncInterval)
 	defer ticker.Stop()
+	var swept time.Time
 	for {
 		d.syncWatchers(ctx)
+		if now := d.now(); d.cfg.Retention > 0 && now.Sub(swept) >= retentionInterval {
+			d.deleteOldRecords(ctx, now.Add(-d.cfg.Retention))
+			swept = now
+		}
 		select {
 		case <-ctx.Done():
 			d.queue.ShutDown()
@@ -119,6 +140,20 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			d.stopAll()
 			return
 		case <-ticker.C:
+		}
+	}
+}
+
+// deleteOldRecords deletes the delivery records created before, in batches.
+func (d *Dispatcher) deleteOldRecords(ctx context.Context, before time.Time) {
+	for {
+		n, err := d.db.DeleteNotificationsBefore(ctx, topicAlert, before, retentionBatch)
+		if err != nil {
+			klog.Warningf("[alert-dispatch] delete the delivery records before %s: %v", before.Format(time.RFC3339), err)
+			return
+		}
+		if n < retentionBatch {
+			return
 		}
 	}
 }
@@ -166,6 +201,8 @@ func (d *Dispatcher) syncWatchers(ctx context.Context) {
 	}
 }
 
+// watch starts an informer on a cluster's Alert objects, which queues each alert as it is added or changed and forgets
+// what was submitted for one that is deleted.
 func (d *Dispatcher) watch(cluster string, key any, amd versioned.Interface) *watcher {
 	factory := externalversions.NewSharedInformerFactoryWithOptions(amd, d.cfg.Resync, externalversions.WithNamespace(v1.AlertNamespace))
 	informer := factory.Amd().V1().Alerts()
@@ -177,6 +214,14 @@ func (d *Dispatcher) watch(cluster string, key any, amd versioned.Interface) *wa
 	_, _ = informer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    enqueue,
 		UpdateFunc: func(_, obj any) { enqueue(obj) },
+		DeleteFunc: func(obj any) {
+			if tomb, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+				obj = tomb.Obj
+			}
+			if a, ok := obj.(*v1.Alert); ok {
+				d.forget(alertKey{cluster: cluster, name: a.Name})
+			}
+		},
 	})
 	w := &watcher{key: key, lister: informer.Lister().Alerts(v1.AlertNamespace), synced: informer.Informer().HasSynced,
 		stop: make(chan struct{})}
@@ -185,6 +230,7 @@ func (d *Dispatcher) watch(cluster string, key any, amd versioned.Interface) *wa
 	return w
 }
 
+// stopAll stops every informer.
 func (d *Dispatcher) stopAll() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -194,15 +240,45 @@ func (d *Dispatcher) stopAll() {
 	}
 }
 
+// watcherOf is the informer of a cluster, nil when it is not watched.
 func (d *Dispatcher) watcherOf(cluster string) *watcher {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.watchers[cluster]
 }
 
-// maxRetries is how often an alert that could not be sent is tried again before the next resync is left to it.
-const maxRetries = 5
+// wasSubmitted reports whether this process submitted uid for the alert.
+func (d *Dispatcher) wasSubmitted(key alertKey, uid string) bool {
+	d.submittedMu.Lock()
+	defer d.submittedMu.Unlock()
+	_, ok := d.submitted[key][uid]
+	return ok
+}
 
+func (d *Dispatcher) markSubmitted(key alertKey, uid string) {
+	d.submittedMu.Lock()
+	defer d.submittedMu.Unlock()
+	if d.submitted[key] == nil {
+		d.submitted[key] = map[string]struct{}{}
+	}
+	d.submitted[key][uid] = struct{}{}
+}
+
+// forget drops what was submitted for an alert whose object is gone.
+func (d *Dispatcher) forget(key alertKey) {
+	d.submittedMu.Lock()
+	defer d.submittedMu.Unlock()
+	delete(d.submitted, key)
+}
+
+// maxRetries is how often an alert that could not be sent is tried again before the next resync is left to it, and
+// syncWait how soon an alert is looked at again while its cluster's informer has not synced.
+const (
+	maxRetries = 5
+	syncWait   = time.Second
+)
+
+// processNext handles one queued alert; false once the queue is shut down. A failure is retried up to maxRetries.
 func (d *Dispatcher) processNext(ctx context.Context) bool {
 	key, quit := d.queue.Get()
 	if quit {
@@ -220,9 +296,15 @@ func (d *Dispatcher) processNext(ctx context.Context) bool {
 	return true
 }
 
+// process dispatches one alert from its cluster's lister. Until the informer has synced the alert waits, since the
+// node's critical alert that inhibits it may not have been listed yet.
 func (d *Dispatcher) process(ctx context.Context, key alertKey) error {
 	w := d.watcherOf(key.cluster)
 	if w == nil {
+		return nil
+	}
+	if w.synced != nil && !w.synced() {
+		d.queue.AddAfter(key, syncWait)
 		return nil
 	}
 	alert, err := w.lister.Get(key.name)
@@ -232,16 +314,18 @@ func (d *Dispatcher) process(ctx context.Context, key alertKey) error {
 	if err != nil {
 		return err
 	}
-	return d.dispatch(ctx, key.cluster, alert, w.lister)
+	return d.dispatch(ctx, key, alert, w.lister)
 }
 
-// dispatch submits the notifications of an alert in its state, unless it is silenced or inhibited. A resolved alert
-// is sent only to the destinations its firing was sent to.
-func (d *Dispatcher) dispatch(ctx context.Context, cluster string, alert *v1.Alert, others amdlisters.AlertNamespaceLister) error {
+// dispatch submits the notifications of an alert in its state, unless it is silenced or inhibited. A firing goes to
+// the alert's current destinations; a resolved goes to those its firing was sent to, read from the firing's delivery
+// records, so a channel removed from the rule or the owner of a deleted workload still hears that it ended.
+func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert, others amdlisters.AlertNamespaceLister) error {
 	st := alert.Status
 	if st.State != v1.AlertStateFiring && st.State != v1.AlertStateResolved {
 		return nil
 	}
+	cluster := key.cluster
 	now := d.now()
 	matchLabels := alertLabels(cluster, alert)
 	silenced, err := d.silenced(ctx, matchLabels, now)
@@ -260,44 +344,44 @@ func (d *Dispatcher) dispatch(ctx context.Context, cluster string, alert *v1.Ale
 			return err
 		}
 	}
-	targets, err := d.targets(ctx, alert, rule)
+	alertID := AlertID(cluster, alert.Name)
+	firing := alerttopic.FiringKey(st.StartsAt.Time, st.Count)
+	var targets []target
+	if st.State == v1.AlertStateResolved {
+		targets, err = d.firedTargets(ctx, alertID, firing, rule)
+	} else {
+		targets, err = d.targets(ctx, alert, rule)
+	}
 	if err != nil {
 		return err
 	}
-	alertID := AlertID(cluster, alert.Name)
 	data := templateData(cluster, alert, rule, now)
 	for _, t := range targets {
-		uid := deliveryUID(alertID, st.StartsAt.Time, st.State, t.destination)
-		if _, done := d.submitted.Load(uid); done {
+		uid := deliveryUID(alertID, firing, st.State, t.destination)
+		if d.wasSubmitted(key, uid) {
 			continue
 		}
-		if st.State == v1.AlertStateResolved {
-			fired, err := d.db.NotificationExists(ctx, topicAlert, deliveryUID(alertID, st.StartsAt.Time, v1.AlertStateFiring, t.destination))
-			if err != nil {
-				return err
-			}
-			if !fired {
-				continue
-			}
-		}
-		if err := d.submit(ctx, uid, alertID, st.State, t, data, now); err != nil {
+		if err := d.submit(ctx, uid, alertID, firing, st.State, t, data, now); err != nil {
 			return fmt.Errorf("submit the notification to %s: %w", t.destination, err)
 		}
-		d.submitted.Store(uid, struct{}{})
+		d.markSubmitted(key, uid)
 	}
 	return nil
 }
 
-// alertLabels are what silences match: the alert's labels with its name, severity and cluster.
+// alertLabels are what silences match: the alert's labels with its name, severity and cluster. The cluster is always
+// the SaFE cluster's name, so a silence on it holds every alert of the cluster; a cluster label of the alert's own
+// that differs is kept as exported_cluster.
 func alertLabels(cluster string, alert *v1.Alert) labels.Set {
 	out := labels.Set{}
 	for k, v := range alert.Status.Labels {
 		out[k] = v
 	}
 	out["alertname"], out["severity"] = alert.Status.Rule, alert.Status.Severity
-	if out["cluster"] == "" {
-		out["cluster"] = cluster
+	if own := out["cluster"]; own != "" && own != cluster {
+		out["exported_cluster"] = own
 	}
+	out["cluster"] = cluster
 	return out
 }
 
@@ -327,6 +411,7 @@ func inhibited(alert *v1.Alert, others amdlisters.AlertNamespaceLister) bool {
 	return false
 }
 
+// nodeOf is the node an alert is about: its subject's node, else its node label.
 func nodeOf(alert *v1.Alert) string {
 	if n := alert.Status.Subject.Node; n != "" {
 		return n
