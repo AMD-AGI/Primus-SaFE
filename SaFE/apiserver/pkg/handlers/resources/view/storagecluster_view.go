@@ -61,6 +61,8 @@ type StorageClusterResponseItem struct {
 	NodeStatus []v1.StorageNodeStatus `json:"nodeStatus"`
 	// Data disks leaving the storage, handled one at a time in the listed order
 	Removals []v1.StorageDiskRemoval `json:"removals"`
+	// Nodes providing data disks that carry taints no toleration of the storage daemons names
+	TaintedNodes []v1.StorageTaintedNode `json:"taintedNodes"`
 	// Creation time (RFC3339)
 	CreationTime string `json:"creationTime"`
 	// Last status update time (RFC3339)
@@ -73,6 +75,9 @@ type PatchStorageClusterRequest struct {
 	// Whether a data disk is erased after it has left the storage. A disk that is not erased is not
 	// picked as a blank disk later
 	WipeRemovedDisks *bool `json:"wipeRemovedDisks,omitempty"`
+	// Whether this change of the nodes adds the data disks asked of tainted nodes; the storage daemons
+	// are then set to tolerate every taint. Without it the data disks of tainted nodes are not added
+	TolerateNodeTaints *bool `json:"tolerateNodeTaints,omitempty"`
 }
 
 type ListStorageNodeResponse struct {

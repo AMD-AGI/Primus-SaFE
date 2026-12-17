@@ -45,6 +45,12 @@ export interface StorageDiskRemoval {
   message?: string
 }
 
+export interface StorageTaintedNode {
+  node: string
+  // Taints no toleration of the storage daemons names, each as key:effect
+  taints?: string[]
+}
+
 export type StorageDeletionPolicy = 'Retain' | 'Destroy'
 
 export interface StorageClusterItem {
@@ -61,6 +67,7 @@ export interface StorageClusterItem {
   capacity: StorageCapacity
   nodeStatus: StorageNodeStatus[]
   removals: StorageDiskRemoval[]
+  taintedNodes: StorageTaintedNode[]
   creationTime: string
   updateTime: string
 }
@@ -76,6 +83,8 @@ export interface CreateStorageClusterPayload {
 export interface PatchStorageClusterPayload {
   nodes?: StorageNode[]
   wipeRemovedDisks?: boolean
+  // Whether this change of the nodes adds the data disks asked of tainted nodes
+  tolerateNodeTaints?: boolean
 }
 
 export interface StorageCandidateNode {
