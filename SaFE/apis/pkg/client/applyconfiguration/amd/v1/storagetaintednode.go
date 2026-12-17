@@ -9,11 +9,11 @@ package v1
 // StorageTaintedNodeApplyConfiguration represents a declarative configuration of the StorageTaintedNode type for use
 // with apply.
 //
-// StorageTaintedNode is a node carrying taints the storage daemons do not tolerate.
+// StorageTaintedNode is a node carrying taints that no toleration of the storage daemons names.
 type StorageTaintedNodeApplyConfiguration struct {
 	// Name of the SaFE node
 	Node *string `json:"node,omitempty"`
-	// The taints of the node the storage daemons do not tolerate, each as key:effect
+	// The taints of the node that no toleration of the storage daemons names, each as key:effect
 	Taints []string `json:"taints,omitempty"`
 }
 

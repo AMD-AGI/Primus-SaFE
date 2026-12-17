@@ -29,9 +29,9 @@ type StorageClusterSpecApplyConfiguration struct {
 	// Whether a data disk removed from the storage is erased. A disk that is not erased keeps the data of
 	// its storage daemon and is not selected as a blank data disk again.
 	WipeRemovedDisks *bool `json:"wipeRemovedDisks,omitempty"`
-	// Whether data disks are added on nodes carrying taints the storage daemons do not tolerate. The
-	// storage daemons are set to tolerate every taint when such a node gives data disks; while false,
-	// the data disks of such a node are not added. It cannot be turned off again.
+	// Whether the data disks asked of tainted nodes are added. It is set anew with every change of the
+	// nodes. When true, the storage daemons are set to tolerate every taint once a tainted node gives
+	// data disks; when false, the data disks of tainted nodes are not added.
 	TolerateNodeTaints *bool `json:"tolerateNodeTaints,omitempty"`
 }
 

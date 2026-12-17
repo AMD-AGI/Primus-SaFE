@@ -472,7 +472,7 @@ func TestScaleUpLetsDaemonsTolerateNodeTaints(t *testing.T) {
 	assert.Equal(t, []interface{}{every, dedicated}, daemons)
 	jobs, _, _ := unstructured.NestedSlice(ceph.Object, "spec", "placement", "prepareosd", "tolerations")
 	assert.Equal(t, []interface{}{every}, jobs)
-	assert.Empty(t, sc.Status.TaintedNodes)
+	assert.Len(t, sc.Status.TaintedNodes, 1)
 }
 
 // With the switch off, the data disks of a tainted node are not added; the other nodes are served and the
@@ -510,8 +510,9 @@ func TestScaleUpSkipsTaintedNodes(t *testing.T) {
 	}
 }
 
-// A taint counts only when it keeps pods off the node and no toleration of the storage daemons matches it.
-func TestUntoleratedTaints(t *testing.T) {
+// A taint counts when it keeps pods off the node and no toleration of the storage daemons names it; a
+// toleration for every taint does not name it.
+func TestUnnamedTaints(t *testing.T) {
 	t.Parallel()
 	ceph := newTestCephCluster(storageTestNamespace, v1.DefaultCephName, "")
 	controlPlane := map[string]interface{}{"key": "node-role.kubernetes.io/control-plane",
@@ -519,6 +520,8 @@ func TestUntoleratedTaints(t *testing.T) {
 	for _, scope := range cephDaemonScopes {
 		require.NoError(t, unstructured.SetNestedSlice(ceph.Object, []interface{}{controlPlane}, "spec", "placement", scope, "tolerations"))
 	}
+	every := map[string]interface{}{"operator": string(corev1.TolerationOpExists)}
+	require.NoError(t, unstructured.SetNestedSlice(ceph.Object, []interface{}{every}, "spec", "placement", "all", "tolerations"))
 	taints := []corev1.Taint{
 		{Key: "node-role.kubernetes.io/control-plane", Effect: corev1.TaintEffectNoSchedule},
 		{Key: "node-role.kubernetes.io/control-plane", Effect: corev1.TaintEffectNoExecute},
@@ -526,7 +529,7 @@ func TestUntoleratedTaints(t *testing.T) {
 		{Key: "soft", Effect: corev1.TaintEffectPreferNoSchedule},
 	}
 	assert.Equal(t, []string{storageTestTaint + ":NoSchedule", "node-role.kubernetes.io/control-plane:NoExecute"},
-		untoleratedTaints(ceph, taints))
+		unnamedTaints(ceph, taints))
 }
 
 // A placement that already tolerates every taint for an unlimited time is left as it is.

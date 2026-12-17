@@ -118,7 +118,7 @@ const limitReason = (row: StorageNodeRow) => {
   }
   if (!isRowSelectable(row)) return 'The node flavor of this node has no data disks'
   if (row.taints.length && !props.tolerateTaints) {
-    return 'The storage daemons do not tolerate the taints of this node. Turn on "Tolerate node taints" to add its data disks'
+    return 'This node is tainted. Turn on "Tolerate node taints" to add its data disks'
   }
   return ''
 }

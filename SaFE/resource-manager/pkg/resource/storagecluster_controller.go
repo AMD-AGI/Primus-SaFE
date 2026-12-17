@@ -110,7 +110,7 @@ type storageObservation struct {
 	// additions are the nodes whose added data disks wait for the weight of their storage daemons
 	additions []v1.StorageDiskAddition
 	removals  []v1.StorageDiskRemoval
-	// tainted are the nodes providing data disks whose taints the storage daemons do not tolerate
+	// tainted are the nodes providing data disks that carry taints no toleration of the storage daemons names
 	tainted []v1.StorageTaintedNode
 	// imported and provisioned are the one-time steps already carried out
 	imported    bool
@@ -475,13 +475,13 @@ func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *storage
 	return 0, problems, nil
 }
 
-// listTaintedNodes returns the nodes providing data disks that carry taints the storage daemons do not
-// tolerate, ordered by name.
+// listTaintedNodes returns the nodes providing data disks that carry taints no toleration of the storage
+// daemons names, ordered by name.
 func (r *StorageClusterReconciler) listTaintedNodes(ctx context.Context, ceph *unstructured.Unstructured,
 	nodes *storageNodeIndex) ([]v1.StorageTaintedNode, error) {
 	var tainted []v1.StorageTaintedNode
 	for _, node := range nodes.byName {
-		if taints := untoleratedTaints(ceph, node.Status.Taints); len(taints) > 0 {
+		if taints := unnamedTaints(ceph, node.Status.Taints); len(taints) > 0 {
 			tainted = append(tainted, v1.StorageTaintedNode{Node: node.Name, Taints: taints})
 		}
 	}
@@ -523,7 +523,7 @@ func skipTaintedNodes(requests []diskRequest, tainted []v1.StorageTaintedNode) (
 	for _, req := range requests {
 		if found, ok := taints[req.node]; ok {
 			skipped = append(skipped, fmt.Sprintf(
-				"the data disks of node %s are not added: the storage daemons do not tolerate its taints %s",
+				"the data disks of node %s are not added: the node carries the taints %s",
 				req.node, strings.Join(found, ", ")))
 			continue
 		}

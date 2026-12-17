@@ -102,7 +102,7 @@ func TestStorageClusterSpecFrozenWhileDeleting(t *testing.T) {
 	assert.Assert(t, resp.Allowed)
 }
 
-// The data disks of a tainted node are added only with tolerateNodeTaints, which is not turned off again.
+// The data disks of a tainted node are added only with tolerateNodeTaints, which later changes may leave out.
 func TestStorageClusterTaintedNodes(t *testing.T) {
 	t.Parallel()
 	cluster := storageTestCluster
@@ -129,5 +129,5 @@ func TestStorageClusterTaintedNodes(t *testing.T) {
 	assert.Assert(t, resp.Allowed)
 
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, added, tolerated))
-	assert.Assert(t, !resp.Allowed)
+	assert.Assert(t, resp.Allowed)
 }

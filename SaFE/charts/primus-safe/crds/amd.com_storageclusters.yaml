@@ -114,9 +114,9 @@ spec:
                 type: array
               tolerateNodeTaints:
                 description: |-
-                  Whether data disks are added on nodes carrying taints the storage daemons do not tolerate. The
-                  storage daemons are set to tolerate every taint when such a node gives data disks; while false,
-                  the data disks of such a node are not added. It cannot be turned off again.
+                  Whether the data disks asked of tainted nodes are added. It is set anew with every change of the
+                  nodes. When true, the storage daemons are set to tolerate every taint once a tainted node gives
+                  data disks; when false, the data disks of tainted nodes are not added.
                 type: boolean
               type:
                 description: Storage backend type
@@ -260,18 +260,18 @@ spec:
                   type: object
                 type: array
               taintedNodes:
-                description: Nodes providing data disks that carry taints the storage
-                  daemons do not tolerate
+                description: Nodes providing data disks that carry taints no toleration
+                  of the storage daemons names
                 items:
-                  description: StorageTaintedNode is a node carrying taints the storage
-                    daemons do not tolerate.
+                  description: StorageTaintedNode is a node carrying taints that no
+                    toleration of the storage daemons names.
                   properties:
                     node:
                       description: Name of the SaFE node
                       type: string
                     taints:
-                      description: The taints of the node the storage daemons do not
-                        tolerate, each as key:effect
+                      description: The taints of the node that no toleration of the
+                        storage daemons names, each as key:effect
                       items:
                         type: string
                       type: array

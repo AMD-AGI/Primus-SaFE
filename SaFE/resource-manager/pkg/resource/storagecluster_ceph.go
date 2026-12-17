@@ -244,9 +244,9 @@ func toleratesEveryTaint(tolerations []interface{}) bool {
 	return false
 }
 
-// untoleratedTaints returns the taints that keep the storage daemons or the jobs preparing their disks
-// off a node, each as key:effect.
-func untoleratedTaints(ceph *unstructured.Unstructured, taints []corev1.Taint) []string {
+// unnamedTaints returns the taints keeping pods off a node that no toleration of the storage daemons or
+// of the jobs preparing their disks names, each as key:effect.
+func unnamedTaints(ceph *unstructured.Unstructured, taints []corev1.Taint) []string {
 	var found []string
 	for i := range taints {
 		taint := &taints[i]
@@ -254,7 +254,7 @@ func untoleratedTaints(ceph *unstructured.Unstructured, taints []corev1.Taint) [
 			continue
 		}
 		for _, scope := range cephDaemonScopes {
-			if !toleratesTaint(cephTolerations(ceph, scope), taint) {
+			if !namesTaint(cephTolerations(ceph, scope), taint) {
 				found = append(found, taint.Key+":"+string(taint.Effect))
 				break
 			}
@@ -264,8 +264,8 @@ func untoleratedTaints(ceph *unstructured.Unstructured, taints []corev1.Taint) [
 	return found
 }
 
-// toleratesTaint reports whether one of the tolerations matches the taint.
-func toleratesTaint(tolerations []interface{}, taint *corev1.Taint) bool {
+// namesTaint reports whether one of the tolerations names the key of the taint and matches it.
+func namesTaint(tolerations []interface{}, taint *corev1.Taint) bool {
 	for _, item := range tolerations {
 		toleration, ok := item.(map[string]interface{})
 		if !ok {
@@ -274,7 +274,7 @@ func toleratesTaint(tolerations []interface{}, taint *corev1.Taint) bool {
 		if effect, _ := toleration["effect"].(string); effect != "" && effect != string(taint.Effect) {
 			continue
 		}
-		if key, _ := toleration["key"].(string); key != "" && key != taint.Key {
+		if key, _ := toleration["key"].(string); key != taint.Key {
 			continue
 		}
 		switch operator, _ := toleration["operator"].(string); operator {

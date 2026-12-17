@@ -29,7 +29,7 @@ type StorageClusterStatusApplyConfiguration struct {
 	Additions []StorageDiskAdditionApplyConfiguration `json:"additions,omitempty"`
 	// Data disks leaving the storage, handled one at a time in the listed order
 	Removals []StorageDiskRemovalApplyConfiguration `json:"removals,omitempty"`
-	// Nodes providing data disks that carry taints the storage daemons do not tolerate
+	// Nodes providing data disks that carry taints no toleration of the storage daemons names
 	TaintedNodes []StorageTaintedNodeApplyConfiguration `json:"taintedNodes,omitempty"`
 	// Whether the nodes of an existing backend have been imported into the spec
 	Imported *bool `json:"imported,omitempty"`
