@@ -413,9 +413,9 @@ func (r *StorageClusterReconciler) pruneNodes(ctx context.Context, sc *v1.Storag
 }
 
 // scaleUp probes the nodes that need more data disks and, once every probe has finished, adds the blank
-// disks it found to the CephCluster in one update. The nodes are noted on the status first, so that the
-// storage daemons of the added disks are given their weight. It returns the number of probes still
-// running and the requests that could not be met.
+// disks it found to the CephCluster in one update, which also lets the storage daemons run on tainted
+// nodes. The nodes are noted on the status first, so that the storage daemons of the added disks are
+// given their weight. It returns the number of probes still running and the requests that could not be met.
 func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *storageClients,
 	sc *v1.StorageCluster, ceph *unstructured.Unstructured, requests []diskRequest) (int, []string, error) {
 	image := cephImage(ceph)
@@ -432,6 +432,9 @@ func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *storage
 			return 0, nil, err
 		}
 		if err = addCephDevices(ceph, additions); err != nil {
+			return 0, nil, err
+		}
+		if _, err = tolerateNodeTaints(ceph); err != nil {
 			return 0, nil, err
 		}
 		if isSafeCephCluster(ceph) {

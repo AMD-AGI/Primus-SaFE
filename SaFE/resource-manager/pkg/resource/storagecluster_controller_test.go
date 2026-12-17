@@ -435,6 +435,63 @@ func TestScaleUpSkipsDisksOfOtherCephClusters(t *testing.T) {
 	assert.Equal(t, []string{"/dev/disk/by-id/scsi-x"}, cephDevices(f.ceph(t, "ceph-b", "ceph-b"), host))
 }
 
+// Adding data disks lets the storage daemons and the jobs preparing their disks run on tainted nodes.
+func TestScaleUpLetsDaemonsTolerateNodeTaints(t *testing.T) {
+	t.Parallel()
+	host := testStorageHostName(0)
+	ceph := newTestCephCluster(storageTestNamespace, v1.DefaultCephName, "", storageTestHost{host, []string{"/dev/sdb"}})
+	dedicated := map[string]interface{}{"key": "dedicated", "operator": string(corev1.TolerationOpExists)}
+	require.NoError(t, unstructured.SetNestedSlice(ceph.Object, []interface{}{dedicated}, "spec", "placement", "osd", "tolerations"))
+	f := newStorageFixture(t, append(newTestStorageNodes(1), newTestStorageCluster(false, 2)),
+		[]runtime.Object{newTestOsd("0", host, true)}, ceph)
+
+	f.sync(t)
+	require.Len(t, f.pods(t), 1)
+	f.finishPod(t, f.pods(t)[0].Name, 0, newTestDiskLine("sdb")+newTestDiskLine("sdc")+
+		"OSD sdb id=0 fsid="+storageTestFsid+"\n")
+	f.sync(t)
+
+	ceph = f.ceph(t, storageTestNamespace, v1.DefaultCephName)
+	require.Equal(t, []string{"/dev/sdb", "/dev/sdc"}, cephDevices(ceph, host))
+	every := map[string]interface{}{"operator": string(corev1.TolerationOpExists)}
+	daemons, _, _ := unstructured.NestedSlice(ceph.Object, "spec", "placement", "osd", "tolerations")
+	assert.Equal(t, []interface{}{dedicated, every}, daemons)
+	jobs, _, _ := unstructured.NestedSlice(ceph.Object, "spec", "placement", "prepareosd", "tolerations")
+	assert.Equal(t, []interface{}{every}, jobs)
+}
+
+// A placement that already tolerates every taint is left as it is.
+func TestTolerateNodeTaintsKeepsSufficientPlacement(t *testing.T) {
+	t.Parallel()
+	every := map[string]interface{}{
+		"tolerations": []interface{}{map[string]interface{}{"operator": string(corev1.TolerationOpExists)}}}
+	cases := []struct {
+		name    string
+		before  map[string]interface{}
+		osdOnly bool
+		after   map[string]interface{}
+	}{
+		{"all daemons", map[string]interface{}{"all": every}, false, map[string]interface{}{"all": every}},
+		{"all daemons, not applied to the storage daemons", map[string]interface{}{"all": every}, true,
+			map[string]interface{}{"all": every, "osd": every, "prepareosd": every}},
+		{"storage daemons and jobs", map[string]interface{}{"osd": every, "prepareosd": every}, false,
+			map[string]interface{}{"osd": every, "prepareosd": every}},
+		{"storage daemons only", map[string]interface{}{"osd": every}, false,
+			map[string]interface{}{"osd": every, "prepareosd": every}},
+	}
+	for _, c := range cases {
+		ceph := newTestCephCluster(storageTestNamespace, v1.DefaultCephName, "")
+		require.NoError(t, unstructured.SetNestedMap(ceph.Object, c.before, "spec", "placement"))
+		require.NoError(t, unstructured.SetNestedField(ceph.Object, c.osdOnly, "spec", "storage", "onlyApplyOSDPlacement"))
+
+		changed, err := tolerateNodeTaints(ceph)
+		require.NoError(t, err)
+		placement, _, _ := unstructured.NestedMap(ceph.Object, "spec", "placement")
+		assert.Equal(t, c.after, placement, c.name)
+		assert.Equal(t, len(c.after) != len(c.before), changed, c.name)
+	}
+}
+
 // A storage class of the same name that the storage cluster did not create stops the installation.
 func TestSyncCephRejectsForeignStorageClass(t *testing.T) {
 	t.Parallel()

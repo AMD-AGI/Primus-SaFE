@@ -192,6 +192,46 @@ func addCephDevices(ceph *unstructured.Unstructured, additions map[string][]stri
 	return unstructured.SetNestedSlice(ceph.Object, nodes, "spec", "storage", "nodes")
 }
 
+// tolerateNodeTaints lets the storage daemons and the jobs preparing their disks run on tainted nodes,
+// keeping the tolerations they already have. It reports whether the spec changed.
+func tolerateNodeTaints(ceph *unstructured.Unstructured) (bool, error) {
+	if only, _, _ := unstructured.NestedBool(ceph.Object, "spec", "storage", "onlyApplyOSDPlacement"); !only {
+		if toleratesEveryTaint(ceph, "all") {
+			return false, nil
+		}
+	}
+	changed := false
+	for _, scope := range []string{"osd", "prepareosd"} {
+		if toleratesEveryTaint(ceph, scope) {
+			continue
+		}
+		tolerations, _, _ := unstructured.NestedSlice(ceph.Object, "spec", "placement", scope, "tolerations")
+		tolerations = append(tolerations, map[string]interface{}{"operator": string(corev1.TolerationOpExists)})
+		if err := unstructured.SetNestedSlice(ceph.Object, tolerations, "spec", "placement", scope, "tolerations"); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// toleratesEveryTaint reports whether a placement of the cluster carries a toleration matching every taint.
+func toleratesEveryTaint(ceph *unstructured.Unstructured, scope string) bool {
+	tolerations, _, _ := unstructured.NestedSlice(ceph.Object, "spec", "placement", scope, "tolerations")
+	for _, item := range tolerations {
+		toleration, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		key, _ := toleration["key"].(string)
+		effect, _ := toleration["effect"].(string)
+		if toleration["operator"] == string(corev1.TolerationOpExists) && key == "" && effect == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // removeCephDevice removes a device from the storage spec, and the entry of its node when no device is
 // left on it. It reports whether the spec changed.
 func removeCephDevice(ceph *unstructured.Unstructured, k8sNode, device string) (bool, error) {

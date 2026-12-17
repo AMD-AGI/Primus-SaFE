@@ -155,6 +155,12 @@ const confirmText = () => {
     parts.push(
       `Add ${addition.value.disks} data disks (${formatBinaryBytes(addition.value.bytes)} raw) on ${addition.value.nodes} nodes to storage ${id}. The storage starts moving data onto the new disks.`,
     )
+    // A Ceph cluster installed by the storage cluster tolerates node taints from the start
+    if (!current.value?.ceph?.provision) {
+      parts.push(
+        'The storage daemons are set to tolerate node taints; running storage daemons that did not tolerate them are restarted in turn.',
+      )
+    }
   }
   if (nodesChanged.value && removal.value.disks > 0) {
     parts.push(
