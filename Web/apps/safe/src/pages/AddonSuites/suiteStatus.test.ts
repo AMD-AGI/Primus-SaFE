@@ -25,14 +25,25 @@ const detail = (): AddonSuiteDetail => ({
   ready: false,
   clusterSelector: { names: ['ccs300', 'global', 'test-1', 'crusoe'] },
   services: [
-    { name: 'postgres', chart: { url: 'oci://x/postgres', version: '0.1.0' }, enabled: true },
+    {
+      name: 'postgres',
+      namespace: 'primus-safe-dataplane',
+      chart: { url: 'oci://x/postgres', version: '0.1.0' },
+      enabled: true,
+    },
     {
       name: 'telemetry-gateway',
+      namespace: 'primus-safe-dataplane',
       chart: { url: 'oci://x/telemetry-gateway', version: '0.1.0' },
       dependsOn: ['postgres'],
       enabled: true,
     },
-    { name: 'fluent-bit', chart: { url: 'oci://x/fluent-bit', version: '0.1.0' }, enabled: false },
+    {
+      name: 'fluent-bit',
+      namespace: 'primus-safe-dataplane',
+      chart: { url: 'oci://x/fluent-bit', version: '0.1.0' },
+      enabled: false,
+    },
   ],
   clusters: [
     {
@@ -158,9 +169,14 @@ describe('summarizeCluster', () => {
   const big = (): AddonSuiteDetail => {
     const d = detail()
     d.services.push(
-      { name: 'observability-api', chart: { url: 'x', version: '1' }, enabled: true },
-      { name: 'opensearch', chart: { url: 'x', version: '1' }, enabled: true },
-      { name: 'gpu-exporter', chart: { url: 'x', version: '1' }, enabled: true },
+      {
+        name: 'observability-api',
+        namespace: 'x',
+        chart: { url: 'x', version: '1' },
+        enabled: true,
+      },
+      { name: 'opensearch', namespace: 'x', chart: { url: 'x', version: '1' }, enabled: true },
+      { name: 'gpu-exporter', namespace: 'x', chart: { url: 'x', version: '1' }, enabled: true },
     )
     d.clusters!.push({
       name: 'mixed',
@@ -251,7 +267,13 @@ describe('canRetryCluster', () => {
 
   it('offers retry only when a failed service timed out', () => {
     expect(canRetryCluster(running, cluster('Timeout'))).toBe(true)
-    const noRetry = ['HelmFailed', 'NameConflict', 'ReleaseConflict', 'InvalidValues'] as const
+    const noRetry = [
+      'HelmFailed',
+      'NameConflict',
+      'ReleaseConflict',
+      'InvalidValues',
+      'NamespaceMoved',
+    ] as const
     expect(noRetry.some((reason) => canRetryCluster(running, cluster(reason)))).toBe(false)
   })
 

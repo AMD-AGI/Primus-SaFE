@@ -25,3 +25,60 @@ export const isNoAccess = (e: unknown): boolean => {
     (body as { errorCode?: unknown }).errorCode === NO_ACCESS_ERROR_CODE
   )
 }
+
+/**
+ * The error codes the apiserver answers when a cluster's data plane cannot give its data right
+ * now: `Primus.00052` with a 503 when the data plane or a store behind it is down (`store` names
+ * it), and `Primus.00053` with a 429 when the cluster's read interface is at its limit
+ * (`retryAfter` is in seconds).
+ */
+const DATA_PLANE_UNAVAILABLE_ERROR_CODE = 'Primus.00052'
+const DATA_PLANE_BUSY_ERROR_CODE = 'Primus.00053'
+
+export type DataPlaneFailure =
+  | { kind: 'unavailable'; store?: string }
+  | { kind: 'busy'; retryAfter?: number }
+
+/**
+ * Why a data-plane read failed, when the answer carries one of the two codes above: `unavailable`
+ * or `busy`, with `store` or `retryAfter` when the body has them. Any other failure is undefined.
+ * That includes a 503 or 429 with another code, or from a gateway in front of the apiserver:
+ * neither says anything about the data plane.
+ */
+export const dataPlaneFailureOf = (e: unknown): DataPlaneFailure | undefined => {
+  if (!axios.isAxiosError(e)) return undefined
+  const body: unknown = e.response?.data
+  if (typeof body !== 'object' || body === null) return undefined
+  const { errorCode, store, retryAfter } = body as Record<string, unknown>
+  switch (errorCode) {
+    case DATA_PLANE_UNAVAILABLE_ERROR_CODE:
+      return { kind: 'unavailable', store: typeof store === 'string' ? store : undefined }
+    case DATA_PLANE_BUSY_ERROR_CODE:
+      return { kind: 'busy', retryAfter: typeof retryAfter === 'number' ? retryAfter : undefined }
+    default:
+      return undefined
+  }
+}
+
+const STORE_NAMES: Record<string, string> = {
+  opensearch: 'log store (OpenSearch)',
+  victoriametrics: 'metrics store (VictoriaMetrics)',
+  postgres: 'database (PostgreSQL)',
+  'dataplane-api': 'data plane',
+}
+
+/** The title and sentence a page shows in place of data the data plane could not give. */
+export const describeDataPlaneFailure = (f: DataPlaneFailure) => {
+  if (f.kind === 'busy') {
+    const wait = f.retryAfter ? `in ${f.retryAfter} seconds` : 'shortly'
+    return {
+      title: 'Data plane busy',
+      detail: `The cluster's data plane is handling too many requests. Try again ${wait}.`,
+    }
+  }
+  const store = f.store ? (STORE_NAMES[f.store] ?? f.store) : 'data plane'
+  return {
+    title: 'Data unavailable',
+    detail: `The cluster's ${store} cannot be reached right now.`,
+  }
+}

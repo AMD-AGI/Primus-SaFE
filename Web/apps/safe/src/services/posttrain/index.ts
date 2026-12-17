@@ -17,7 +17,7 @@ export function getPostTrainRunDetail(id: string) {
 }
 
 export function getPostTrainRunMetrics(id: string) {
-  return request.get<PostTrainMetricsResp>(`/posttrain/runs/${id}/metrics`)
+  return request.get<PostTrainMetricsResp>(`/posttrain/runs/${id}/metrics`, { dataPlaneRead: true })
 }
 
 export function deletePostTrainRun(id: string) {

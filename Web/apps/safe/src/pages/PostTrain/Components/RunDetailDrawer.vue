@@ -97,6 +97,11 @@
         <div v-if="metricsLoading" class="text-center p-y-4">
           <el-icon class="is-loading"><Loading /></el-icon>
         </div>
+        <DataPlaneUnavailable
+          v-else-if="metricsFailure"
+          :failure="metricsFailure"
+          @retry="loadMetrics"
+        />
         <template v-else-if="metrics">
           <el-descriptions border :column="2" size="small" class="m-b-3">
             <el-descriptions-item label="Latest Loss">
@@ -135,6 +140,8 @@ import { Loading, Right } from '@element-plus/icons-vue'
 import { formatTimeStr } from '@/utils'
 import { getPostTrainRunDetail, getPostTrainRunMetrics } from '@/services/posttrain'
 import type { PostTrainRunItem, PostTrainMetricsResp } from '@/services/posttrain'
+import { dataPlaneFailureOf, type DataPlaneFailure } from '@/utils/httpStatus'
+import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
 
 const props = defineProps<{
   visible: boolean
@@ -150,6 +157,7 @@ const loading = ref(false)
 const metricsLoading = ref(false)
 const run = ref<PostTrainRunItem | null>(null)
 const metrics = ref<PostTrainMetricsResp | null>(null)
+const metricsFailure = ref<DataPlaneFailure>()
 
 const statusTagType = (status: string) => {
   const map: Record<string, string> = {
@@ -200,10 +208,12 @@ const loadDetail = async () => {
 const loadMetrics = async () => {
   if (!props.runId) return
   metricsLoading.value = true
+  metricsFailure.value = undefined
   try {
     metrics.value = (await getPostTrainRunMetrics(props.runId)) as unknown as PostTrainMetricsResp
-  } catch {
+  } catch (e) {
     metrics.value = null
+    metricsFailure.value = dataPlaneFailureOf(e)
   } finally {
     metricsLoading.value = false
   }

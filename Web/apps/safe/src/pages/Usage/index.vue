@@ -16,8 +16,10 @@
   </div>
 
   <div class="usage-page__body">
+    <DataPlaneUnavailable v-if="failure" :failure="failure" @retry="load" />
+
     <ClusterUsageCards
-      v-if="!cluster"
+      v-else-if="!cluster"
       :items="clustersData?.items ?? []"
       :loading="clustersLoading"
       @select="goCluster"
@@ -39,8 +41,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
+import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
 import { getUsageWorkspace, listUsageClusters, listUsageWorkspaces } from '@/services/usage'
 import type {
   GetUsageWorkspaceResp,
@@ -48,6 +51,7 @@ import type {
   ListUsageWorkspacesResp,
   UsageQuery,
 } from '@/services/usage/type'
+import { dataPlaneFailureOf, type DataPlaneFailure } from '@/utils/httpStatus'
 import ClusterUsageCards from './Components/ClusterUsageCards.vue'
 import ClusterUsageDetail from './Components/ClusterUsageDetail.vue'
 import UsageRangePicker from './Components/UsageRangePicker.vue'
@@ -88,6 +92,19 @@ let query: UsageQuery = {}
 // Responses of an older request must not overwrite a newer one.
 const seq = { clusters: 0, workspaces: 0, workspace: 0 }
 
+const failures = reactive<Record<keyof typeof seq, DataPlaneFailure | undefined>>({
+  clusters: undefined,
+  workspaces: undefined,
+  workspace: undefined,
+})
+
+// The cluster level draws the cluster list's series too, so it fails when either request does.
+const failure = computed(() => {
+  if (workspace.value) return failures.workspace
+  if (cluster.value) return failures.workspaces ?? failures.clusters
+  return failures.clusters
+})
+
 const clusterItem = computed(
   () => clustersData.value?.items.find((i) => i.cluster === cluster.value) ?? null,
 )
@@ -95,9 +112,12 @@ const clusterItem = computed(
 async function loadClusters() {
   const id = ++seq.clusters
   clustersLoading.value = true
+  failures.clusters = undefined
   try {
     const res = await listUsageClusters(query)
     if (id === seq.clusters) clustersData.value = res
+  } catch (e) {
+    if (id === seq.clusters) failures.clusters = dataPlaneFailureOf(e)
   } finally {
     if (id === seq.clusters) clustersLoading.value = false
   }
@@ -106,6 +126,7 @@ async function loadClusters() {
 async function loadWorkspaces() {
   const id = ++seq.workspaces
   workspacesLoading.value = true
+  failures.workspaces = undefined
   try {
     const res = await listUsageWorkspaces(cluster.value, {
       ...query,
@@ -113,6 +134,8 @@ async function loadWorkspaces() {
       order: sort.value === 'name' ? undefined : 'desc',
     })
     if (id === seq.workspaces) workspacesData.value = res
+  } catch (e) {
+    if (id === seq.workspaces) failures.workspaces = dataPlaneFailureOf(e)
   } finally {
     if (id === seq.workspaces) workspacesLoading.value = false
   }
@@ -121,9 +144,12 @@ async function loadWorkspaces() {
 async function loadWorkspace() {
   const id = ++seq.workspace
   workspaceLoading.value = true
+  failures.workspace = undefined
   try {
     const res = await getUsageWorkspace(workspace.value, { ...query, limit: WORKLOAD_LIMIT })
     if (id === seq.workspace) workspaceData.value = res
+  } catch (e) {
+    if (id === seq.workspace) failures.workspace = dataPlaneFailureOf(e)
   } finally {
     if (id === seq.workspace) workspaceLoading.value = false
   }

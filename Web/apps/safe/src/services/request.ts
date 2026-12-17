@@ -1,4 +1,5 @@
 import { useClusterStore } from '@/stores/cluster'
+import { dataPlaneFailureOf } from '@/utils/httpStatus'
 import axios from 'axios'
 import type { AxiosResponse, AxiosRequestConfig, AxiosInstance } from 'axios'
 import { ElMessage } from 'element-plus'
@@ -15,6 +16,12 @@ declare module 'axios' {
      * skipErrorHandler, but a 401 still ends the session first
      */
     silentErrors?: boolean
+    /**
+     * Set on a read of a cluster's data plane whose page shows in place that the data plane cannot
+     * answer: such a failure (dataPlaneFailureOf) is rejected with the raw error object and no
+     * ElMessage. Any other failure is handled as without it
+     */
+    dataPlaneRead?: boolean
   }
 }
 
@@ -120,7 +127,8 @@ function attachInterceptors(
 
       if (
         error?.config?.silentErrors ||
-        (status !== undefined && error?.config?.silentStatuses?.includes(status))
+        (status !== undefined && error?.config?.silentStatuses?.includes(status)) ||
+        (error?.config?.dataPlaneRead && dataPlaneFailureOf(error))
       ) {
         return Promise.reject(error)
       }

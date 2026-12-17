@@ -39,7 +39,10 @@ export const getDownloadWlLogsUrl = (id: string): Promise<any> =>
 
 export const getWorkloadLogs = (wlId: string, data: GetLogParams): Promise<LogTableResult> =>
   request
-    .post<GetLogResponse>(`/workloads/${wlId}/logs`, data, { timeout: LONG_TIMEOUT })
+    .post<GetLogResponse>(`/workloads/${wlId}/logs`, data, {
+      timeout: LONG_TIMEOUT,
+      dataPlaneRead: true,
+    })
     .then((res: any) => {
       const hits = res?.hits?.hits ?? []
       const rows = hits.map((h: any) => ({
@@ -69,7 +72,10 @@ interface LogContextParams {
 }
 export const getLogContext = (wlId: string, docId: string, data: LogContextParams): Promise<any> =>
   request
-    .post<any>(`/workloads/${wlId}/logs/${docId}/context`, data, { timeout: LONG_TIMEOUT })
+    .post<any>(`/workloads/${wlId}/logs/${docId}/context`, data, {
+      timeout: LONG_TIMEOUT,
+      dataPlaneRead: true,
+    })
     .then((res: any) => {
       const hits = res?.hits?.hits ?? []
       return hits.map((h: any) => ({

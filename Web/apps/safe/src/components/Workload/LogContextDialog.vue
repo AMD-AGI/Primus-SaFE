@@ -16,35 +16,44 @@
       :element-loading-text="$loadingText"
       element-loading-background="rgba(10,12,16,0.8)"
     >
-      <div
-        v-for="row in rows"
-        :key="row.id"
-        :id="row.line === 0 ? 'ctx-target' : undefined"
-        class="ctx-line"
-        :class="[
-          row.line === 0 ? 'ctx-highlight' : '',
-          getLogLevelClass(row.log),
-        ]"
-      >
-        <span class="ctx-lineno">{{ row.line }}</span>
-        <span class="ctx-ts">{{ row.timeMessage }}</span>
-        <span class="ctx-msg" v-html="cleanLog(row.log)"></span>
-      </div>
+      <DataPlaneUnavailable
+        v-if="failure"
+        class="ctx-failure"
+        :failure="failure"
+        @retry="emit('retry')"
+      />
+      <template v-else>
+        <div
+          v-for="row in rows"
+          :key="row.id"
+          :id="row.line === 0 ? 'ctx-target' : undefined"
+          class="ctx-line"
+          :class="[row.line === 0 ? 'ctx-highlight' : '', getLogLevelClass(row.log)]"
+        >
+          <span class="ctx-lineno">{{ row.line }}</span>
+          <span class="ctx-ts">{{ row.timeMessage }}</span>
+          <span class="ctx-msg" v-html="cleanLog(row.log)"></span>
+        </div>
+      </template>
     </div>
   </el-dialog>
 </template>
 
 <script lang="ts" setup>
+import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
 import type { LogContextRow } from '@/composables/useLogTable'
+import type { DataPlaneFailure } from '@/utils/httpStatus'
 
 defineProps<{
   visible: boolean
   loading: boolean
+  failure?: DataPlaneFailure
   rows: LogContextRow[]
 }>()
 
 const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
+  (e: 'retry'): void
   (e: 'closed'): void
 }>()
 
@@ -104,6 +113,12 @@ const getLogLevelClass = (log: string): string => {
   background: #1a1d27;
   color: #cdd6f4;
   white-space: pre-wrap;
+}
+
+/* el-result's text colors follow the page theme, which is light even when this terminal is dark */
+.ctx-failure {
+  --el-text-color-primary: #cdd6f4;
+  --el-text-color-regular: #7f849c;
 }
 
 /* ── Log line ── */
