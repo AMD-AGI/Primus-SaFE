@@ -252,6 +252,60 @@ func TestPodLookupAndWhatCountsAsAFailedWrite(t *testing.T) {
 	equal(t, m.mayResolveStale(), false, "after an unreachable database")
 }
 
+// A report is stored as bounded as its object, its fingerprint taken over all its labels first.
+func TestPrepareBoundsWhatIsStored(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	report := func(last string) *Event {
+		labels := map[string]string{}
+		for i := range maxMapEntries + 10 {
+			labels[fmt.Sprintf("l%03d", i)] = strings.Repeat("v", 512)
+		}
+		labels["zz"] = last
+		ev := &Event{AlertName: "A", Status: "firing", Source: SourceMetric, NodeName: "n1", Labels: labels,
+			Annotations: map[string]string{"description": strings.Repeat("d", 4<<20)}, Message: strings.Repeat("m", 4<<20)}
+		if err := m.prepare(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	a, b := report("1"), report("2")
+	equal(t, a.Fingerprint != b.Fingerprint, true, "alerts that differ beyond the bound")
+	labelBytes := 0
+	for k, v := range a.Labels {
+		labelBytes += len(k) + len(v)
+	}
+	equal(t, []bool{len(a.Labels) <= maxMapEntries, labelBytes <= maxMapBytes}, []bool{true, true}, "labels bounded")
+	equal(t, []int{len(a.Annotations["description"]), len(a.Message)}, []int{maxTextBytes, maxTextBytes}, "annotation and message")
+}
+
+// A pod reference longer than a Kubernetes name is refused before the lookup and leaves no cache entry;
+// expired entries are dropped when an answer is kept a TTL after the last pruning.
+func TestPodCacheKeysAreBoundedAndExpire(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	for _, labels := range []map[string]string{
+		{"pod_uid": strings.Repeat("u", maxObjectNameLen+1)},
+		{"pod": strings.Repeat("p", maxObjectNameLen+1), "namespace": "ns"},
+		{"pod": "p", "namespace": strings.Repeat("n", maxObjectNameLen+1)},
+	} {
+		ev := &Event{AlertName: "A", Status: "firing", Source: SourceMetric, Labels: labels}
+		if err := m.prepare(context.Background(), ev); !errors.Is(err, errRejected) {
+			t.Errorf("%v: %v", labels, err)
+		}
+	}
+	equal(t, len(m.podCache), 0, "entries after the refused reports")
+
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	m.cachePodWorkload("old", "w-1")
+	now = now.Add(podCacheTTL / 2)
+	m.cachePodWorkload("newer", "w-2")
+	now = now.Add(podCacheTTL / 2)
+	m.cachePodWorkload("new", "w-3")
+	_, oldKept := m.podCache["old"]
+	_, newerKept := m.podCache["newer"]
+	equal(t, []bool{oldKept, newerKept, len(m.podCache) == 2}, []bool{false, true, true}, "after a TTL")
+}
+
 // A status other than firing or resolved, in any case, is refused rather than taken for resolved.
 func TestIntakeRefusesAStatusThatIsNeither(t *testing.T) {
 	m, _ := newTestModule(t, testConfig(), nil)

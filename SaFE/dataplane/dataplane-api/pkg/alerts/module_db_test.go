@@ -538,9 +538,32 @@ func TestCurrentCountsOncePerAlert(t *testing.T) {
 		exec(t, db, `UPDATE alert_events SET status = 'resolved', resolved_at = NOW() WHERE alert_name = 'Repeated' AND status = 'firing'`)
 	}
 	fire(t, m, "Repeated", "warning", "n1")
-	records, err := m.store.current(context.Background(), m.cfg.ResolvedTTL)
+	records, err := m.store.current(context.Background(), m.cfg.ResolvedTTL, 10)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("records %v, %v", records, err)
 	}
 	equal(t, []any{records[0].Status, records[0].count}, []any{"firing", int64(4)}, "newest row and count")
+}
+
+// current orders and cuts in the database, as sortRecords orders: dataplane-api's own, then firing, the
+// more severe, the earlier recorded.
+func TestCurrentReturnsOnlyTheRowsASweepKeeps(t *testing.T) {
+	m, _, db := startedModule(t, testConfig())
+	fire(t, m, "Gone", "critical", "n1")
+	exec(t, db, `UPDATE alert_events SET status = 'resolved', resolved_at = NOW() WHERE alert_name = 'Gone'`)
+	fire(t, m, "Early", "warning", "n1")
+	fire(t, m, "Late", "warning", "n1")
+	fire(t, m, "Severe", "Critical", "n1")
+	if _, err := m.store.fire(context.Background(), m.overflowEvent()); err != nil {
+		t.Fatal(err)
+	}
+	records, err := m.store.current(context.Background(), m.cfg.ResolvedTTL, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, r := range records {
+		names = append(names, r.AlertName)
+	}
+	equal(t, names, []string{OverflowAlert, "Severe", "Early"}, "rows")
 }

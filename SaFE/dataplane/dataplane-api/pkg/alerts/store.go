@@ -216,14 +216,18 @@ func (s *store) deleteOld(ctx context.Context, retention time.Duration, limit in
 }
 
 // current returns the alerts that have an object: firing, or resolved within ttl, each its newest row
-// with the count of its firings. The (status, resolved_at) index keeps the query off the resolved
-// rows of 180 days, and the count is taken once per alert, after the newest row is chosen.
-func (s *store) current(ctx context.Context, ttl time.Duration) ([]*record, error) {
+// with the count of its firings; at most limit of them, in the order of sortRecords, so a sweep holds
+// no more rows than it writes objects. The (status, resolved_at) index keeps the query off the
+// resolved rows of 180 days, and the count is taken once per alert returned.
+func (s *store) current(ctx context.Context, ttl time.Duration, limit int) ([]*record, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+`
-		FROM (SELECT DISTINCT ON (fingerprint) * FROM alert_events
-		      WHERE fingerprint <> '' AND (status = 'firing'
-		            OR (status = 'resolved' AND resolved_at > NOW() - make_interval(secs => $1::float8)))
-		      ORDER BY fingerprint, (status = 'firing') DESC, id DESC) e`, ttl.Seconds())
+		FROM (SELECT e.* FROM (SELECT DISTINCT ON (fingerprint) * FROM alert_events
+		            WHERE fingerprint <> '' AND (status = 'firing'
+		                  OR (status = 'resolved' AND resolved_at > NOW() - make_interval(secs => $1::float8)))
+		            ORDER BY fingerprint, (status = 'firing') DESC, id DESC) e
+		      ORDER BY (COALESCE(e.source, '') = $2) DESC, (e.status = 'firing') DESC, `+severityRankSQL+` DESC,
+		               e.id, e.fingerprint
+		      LIMIT $3) e`, ttl.Seconds(), SourceSelf, limit)
 	if err != nil {
 		return nil, err
 	}

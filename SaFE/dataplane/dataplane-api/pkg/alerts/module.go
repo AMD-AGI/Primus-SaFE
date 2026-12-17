@@ -129,8 +129,9 @@ type Module struct {
 	// started is when Run began, for the grace given the informer to sync.
 	started time.Time
 
-	podCacheMu sync.Mutex
-	podCache   map[string]podCacheEntry
+	podCacheMu     sync.Mutex
+	podCache       map[string]podCacheEntry
+	podCachePruned time.Time
 }
 
 // informerSyncGrace is how long Run waits for the Alert informer before a sweep that cannot write the

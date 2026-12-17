@@ -235,6 +235,32 @@ func TestTruncateAndBoundMap(t *testing.T) {
 	equal(t, total <= maxMapBytes, true, fmt.Sprintf("total %d", total))
 }
 
+// Annotations and a message templated from the value do not rewrite the object until lastSeenAt moves;
+// any other change does.
+func TestObjectIsWaitsForLastSeenAtForTheText(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	seen := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	rec := &record{Event: Event{AlertName: "Hot", Severity: "warning", Status: "firing", Source: SourceMetric, NodeName: "n1",
+		Fingerprint: "f1", Message: "91 C", Annotations: map[string]string{"summary": "91 C"}, FiredAt: seen, LastSeen: seen}, count: 1}
+	written := m.object(rec, nil)
+
+	next := *rec
+	next.Message, next.Annotations = "92 C", map[string]string{"summary": "92 C"}
+	equal(t, objectIs(written, m.object(&next, nil)), true, "the text alone, lastSeenAt the same")
+
+	next.LastSeen = seen.Add(m.cfg.SeenInterval)
+	equal(t, objectIs(written, m.object(&next, nil)), false, "the text, lastSeenAt moved")
+
+	severe := *rec
+	severe.Severity, severe.Message = "critical", "92 C"
+	equal(t, objectIs(written, m.object(&severe, nil)), false, "the severity")
+
+	resolved := *rec
+	resolvedAt := seen.Add(time.Second)
+	resolved.Status, resolved.ResolvedAt = "resolved", &resolvedAt
+	equal(t, objectIs(written, m.object(&resolved, nil)), false, "the state")
+}
+
 func TestSeverityRankIgnoresCase(t *testing.T) {
 	equal(t, []int{severityRank("Critical"), severityRank("WARNING"), severityRank("info"), severityRank("")}, []int{2, 1, 0, 0}, "ranks")
 }

@@ -56,7 +56,7 @@ func TestStoreReturnsTheDatabasesErrors(t *testing.T) {
 	if _, err := s.deleteOld(ctx, time.Hour, 10); !errors.Is(err, errDown) {
 		t.Errorf("deleteOld: %v", err)
 	}
-	if _, err := s.current(ctx, time.Hour); !errors.Is(err, errDown) {
+	if _, err := s.current(ctx, time.Hour, 10); !errors.Is(err, errDown) {
 		t.Errorf("current: %v", err)
 	}
 	if _, err := s.record(ctx, "fp"); !errors.Is(err, errDown) {

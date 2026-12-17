@@ -342,6 +342,9 @@ func (m *Module) prepare(ctx context.Context, ev *Event) error {
 		ev.FiredAt = now
 	}
 	ev.Fingerprint = ev.fingerprint()
+	// A row holds no more than its object: the sweep reads the rows of every object. The fingerprint is
+	// taken first, so two alerts that differ beyond the bound stay two.
+	ev.Labels, ev.Annotations, ev.Message = boundMap(ev.Labels), boundMap(ev.Annotations), truncate(ev.Message)
 	return nil
 }
 
@@ -408,6 +411,9 @@ func (m *Module) backfillWorkload(ctx context.Context, ev *Event) error {
 	if podUID == "" && (pod == "" || ns == "") {
 		return nil
 	}
+	if len(podUID) > maxObjectNameLen || len(pod) > maxObjectNameLen || len(ns) > maxObjectNameLen {
+		return fmt.Errorf("%w: pod_uid, pod or namespace is longer than %d bytes", errRejected, maxObjectNameLen)
+	}
 	key := podUID + "\x00" + ns + "\x00" + pod
 	uid, ok := m.cachedPodWorkload(key)
 	if !ok {
@@ -425,9 +431,12 @@ func (m *Module) backfillWorkload(ctx context.Context, ev *Event) error {
 
 // The answers of podWorkload are kept podCacheTTL, at most podCacheSize of them: an alert about a pod
 // is reported at every evaluation, and the lookup by namespace and name reads the namespace's pods.
+// A pod reference longer than maxObjectNameLen, the longest name Kubernetes gives, is refused before
+// the lookup, so the keys are bounded too.
 const (
-	podCacheTTL  = time.Minute
-	podCacheSize = 10000
+	podCacheTTL      = time.Minute
+	podCacheSize     = 10000
+	maxObjectNameLen = 253
 )
 
 type podCacheEntry struct {
@@ -445,13 +454,24 @@ func (m *Module) cachedPodWorkload(key string) (string, bool) {
 	return e.uid, true
 }
 
+// cachePodWorkload keeps an answer. The expired answers are dropped at most once per podCacheTTL, and
+// all of them when the cache is still full.
 func (m *Module) cachePodWorkload(key, uid string) {
 	m.podCacheMu.Lock()
 	defer m.podCacheMu.Unlock()
+	now := m.now()
+	if now.Sub(m.podCachePruned) >= podCacheTTL {
+		for k, e := range m.podCache {
+			if now.Sub(e.at) >= podCacheTTL {
+				delete(m.podCache, k)
+			}
+		}
+		m.podCachePruned = now
+	}
 	if m.podCache == nil || len(m.podCache) >= podCacheSize {
 		m.podCache = map[string]podCacheEntry{}
 	}
-	m.podCache[key] = podCacheEntry{uid: uid, at: m.now()}
+	m.podCache[key] = podCacheEntry{uid: uid, at: now}
 }
 
 // Agent checks: the exit codes of a node agent's check scripts.

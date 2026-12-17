@@ -33,13 +33,14 @@ const (
 	// OverflowAlert is the alert raised while there are more alerts than MaxObjects.
 	OverflowAlert = "DataplaneAlertObjectsOverflow"
 
-	// maxTextBytes bounds the message and each label and annotation value of an object, maxKeyBytes
-	// each key (a label name's longest), and maxMapEntries and maxMapBytes the labels and the
-	// annotations; the whole of them is in alert_events.
+	// maxTextBytes bounds the message and each label and annotation value of an object and of its row,
+	// maxKeyBytes each key (a label name's longest), and maxMapEntries and maxMapBytes the labels and
+	// the annotations: with MaxObjects of 2000, the rows a sweep reads and the objects the informer
+	// keeps are under 80 MiB each.
 	maxTextBytes  = 4096
 	maxKeyBytes   = 253
 	maxMapEntries = 64
-	maxMapBytes   = 32 << 10
+	maxMapBytes   = 16 << 10
 	// maxWriteRetries is how often a failed write is retried before the next sweep is left to it.
 	maxWriteRetries = 5
 )
@@ -131,7 +132,8 @@ func (m *Module) reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	records, err := m.store.current(ctx, m.cfg.ResolvedTTL)
+	// The overflow alert's row, MaxObjects others and one more, which tells an overflow.
+	records, err := m.store.current(ctx, m.cfg.ResolvedTTL, m.cfg.MaxObjects+2)
 	if err != nil {
 		m.storeFailed(err)
 		return err
@@ -394,7 +396,7 @@ func truncateTo(s string, n int) string {
 // boundMap is a map of labels or annotations as an object holds it: the first entries by key, at most
 // maxMapEntries of them and maxMapBytes in all, each key truncated to maxKeyBytes and each value to
 // maxTextBytes, so a large report cannot make its object too big to write, even with every byte
-// escaped six-fold in JSON; the whole map is in alert_events.
+// escaped six-fold in JSON. The intake stores a report's maps so bounded.
 func boundMap(m map[string]string) map[string]string {
 	if len(m) == 0 {
 		return nil
@@ -421,10 +423,18 @@ func validLabelValue(v string) bool {
 	return v != "" && len(validation.IsValidLabelValue(v)) == 0
 }
 
-// objectIs reports whether existing already is obj.
+// objectIs reports whether existing already is obj. The annotations and the message move with
+// lastSeenAt, as a rule may template them from its value, which changes at every report: while
+// lastSeenAt stays, they are taken as written, so the object is not applied again at every sweep.
 func objectIs(existing, obj *amdv1.Alert) bool {
-	return apiequality.Semantic.DeepEqual(existing.Labels, obj.Labels) &&
-		apiequality.Semantic.DeepEqual(existing.Status, obj.Status)
+	if !apiequality.Semantic.DeepEqual(existing.Labels, obj.Labels) {
+		return false
+	}
+	st := existing.Status
+	if st.LastSeenAt.Equal(&obj.Status.LastSeenAt) {
+		st.Annotations, st.Message = obj.Status.Annotations, obj.Status.Message
+	}
+	return apiequality.Semantic.DeepEqual(st, obj.Status)
 }
 
 // errNameTaken refuses to write an alert over the object of another whose fingerprint starts with
