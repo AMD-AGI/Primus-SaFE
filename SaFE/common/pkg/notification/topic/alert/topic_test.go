@@ -84,14 +84,16 @@ func TestBuildMessageWithoutTheAddress(t *testing.T) {
 
 func TestUID(t *testing.T) {
 	t0 := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
-	first := FiringKey(t0, 1)
+	first := FiringKey(41, t0, 1)
 	uid := UID("c1.3f9c2a71d4e8b605", first, "firing", "channel/teams-infra")
 	assert.Len(t, uid, 40)
-	assert.Equal(t, uid, UID("c1.3f9c2a71d4e8b605", FiringKey(t0, 1), "firing", "channel/teams-infra"))
+	// The firing's row identifies it, whatever the count: retention can lower that.
+	assert.Equal(t, uid, UID("c1.3f9c2a71d4e8b605", FiringKey(41, t0, 3), "firing", "channel/teams-infra"))
+	assert.Equal(t, "1796803200/2", FiringKey(0, t0, 2), "a data plane without firingId")
 	for _, other := range []string{
-		UID("c1.3f9c2a71d4e8b605", FiringKey(t0.Add(time.Second), 1), "firing", "channel/teams-infra"),
-		// The same startsAt fired again, after a resolve.
-		UID("c1.3f9c2a71d4e8b605", FiringKey(t0, 2), "firing", "channel/teams-infra"),
+		// The same startsAt fired again, after a resolve: a new row.
+		UID("c1.3f9c2a71d4e8b605", FiringKey(57, t0, 1), "firing", "channel/teams-infra"),
+		UID("c1.3f9c2a71d4e8b605", FiringKey(0, t0, 1), "firing", "channel/teams-infra"),
 		UID("c1.3f9c2a71d4e8b605", first, "resolved", "channel/teams-infra"),
 		UID("c1.3f9c2a71d4e8b605", first, "firing", "email/a@example.com"),
 		UID("c2.3f9c2a71d4e8b605", first, "firing", "channel/teams-infra"),

@@ -55,6 +55,15 @@ type Manager struct {
 	channels map[string]channel.Channel
 	topics   map[string]topic.Topic
 	dbClient notificationStore
+
+	// The work of a round goes on in goroutines while the next rounds list the table again: busy are the
+	// destinations being sent to, taken the notifications handed out and not yet seen sent, othersBusy whether the
+	// other topics are being sent. running counts the goroutines, for tests to wait on.
+	mu         sync.Mutex
+	busy       map[string]bool
+	taken      map[int32]bool
+	othersBusy bool
+	running    sync.WaitGroup
 }
 
 // notificationStore is the notification table.
@@ -105,77 +114,99 @@ func (m *Manager) doListenNotifications(ctx context.Context) {
 
 // deliveryWorkers bounds how many destinations are sent delivery records at once, and deliveryTimeout one delivery,
 // all its attempts included.
-const (
-	deliveryWorkers = 4
-	deliveryTimeout = time.Minute
-)
+const deliveryWorkers = 4
 
-// listenNotifications sends what is not sent yet. The delivery records are sent apart from the other topics, so a
-// notification of another topic that keeps failing does not hold them.
+var deliveryTimeout = time.Minute
+
+// listenNotifications hands out what is not sent yet, and returns without waiting for it: a destination that does
+// not answer holds only its own records, never the next listing. The delivery records go to up to deliveryWorkers
+// destinations at once, those of one destination in the order they were submitted; the other topics go in one
+// goroutine of their own, as before, one at a time until one fails. A notification handed out is not handed out
+// again until a listing no longer shows it, so a round never sends one that another round is sending.
 func (m *Manager) listenNotifications(ctx context.Context) error {
 	unprocessed, err := m.dbClient.ListUnprocessedNotifications(ctx)
 	if err != nil {
 		return err
 	}
-	var records, others []*model.Notification
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.busy == nil {
+		m.busy, m.taken = map[string]bool{}, map[int32]bool{}
+	}
+	listed := make(map[int32]bool, len(unprocessed))
 	for _, n := range unprocessed {
-		if _, ok := m.topics[n.Topic].(topic.Recorder); ok {
-			records = append(records, n)
-		} else {
-			others = append(others, n)
+		listed[n.ID] = true
+	}
+	for id := range m.taken {
+		if !listed[id] {
+			delete(m.taken, id)
 		}
 	}
-	delivered := make(chan error, 1)
-	go func() { delivered <- m.deliverAll(ctx, records) }()
-	err = m.sendOthers(ctx, others)
-	if derr := <-delivered; err == nil {
-		err = derr
-	}
-	return err
-}
-
-// deliverAll sends delivery records, those of one destination in the order they were submitted and up to
-// deliveryWorkers destinations at once, so one that does not answer delays only its own.
-func (m *Manager) deliverAll(ctx context.Context, records []*model.Notification) error {
 	var order []string
 	byDestination := map[string][]*model.Notification{}
-	for _, n := range records {
+	var others []*model.Notification
+	for _, n := range unprocessed {
+		if m.taken[n.ID] {
+			continue
+		}
+		if _, ok := m.topics[n.Topic].(topic.Recorder); !ok {
+			others = append(others, n)
+			continue
+		}
 		key := destinationOf(n)
+		if m.busy[key] {
+			continue
+		}
 		if _, ok := byDestination[key]; !ok {
 			order = append(order, key)
 		}
 		byDestination[key] = append(byDestination[key], n)
 	}
-	var (
-		wg       sync.WaitGroup
-		mu       sync.Mutex
-		firstErr error
-	)
-	slots := make(chan struct{}, deliveryWorkers)
 	for _, key := range order {
-		wg.Add(1)
-		go func(queue []*model.Notification) {
-			defer wg.Done()
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			defer func() { <-slots }()
-			for _, n := range queue {
-				if err := m.deliver(ctx, m.topics[n.Topic].(topic.Recorder), n); err != nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = err
-					}
-					mu.Unlock()
-					return
-				}
-			}
-		}(byDestination[key])
+		if len(m.busy) >= deliveryWorkers {
+			break
+		}
+		queue := byDestination[key]
+		m.busy[key] = true
+		for _, n := range queue {
+			m.taken[n.ID] = true
+		}
+		m.running.Add(1)
+		go func() {
+			defer m.running.Done()
+			m.deliverQueue(ctx, queue)
+			m.mu.Lock()
+			delete(m.busy, key)
+			m.mu.Unlock()
+		}()
 	}
-	wg.Wait()
-	return firstErr
+	if len(others) > 0 && !m.othersBusy {
+		m.othersBusy = true
+		for _, n := range others {
+			m.taken[n.ID] = true
+		}
+		m.running.Add(1)
+		go func() {
+			defer m.running.Done()
+			if err := m.sendOthers(ctx, others); err != nil {
+				klog.Errorf("failed to send notifications: %v", err)
+			}
+			m.mu.Lock()
+			m.othersBusy = false
+			m.mu.Unlock()
+		}()
+	}
+	return nil
+}
+
+// deliverQueue sends one destination's delivery records in order, until a record cannot be updated.
+func (m *Manager) deliverQueue(ctx context.Context, queue []*model.Notification) {
+	for _, n := range queue {
+		if err := m.deliver(ctx, m.topics[n.Topic].(topic.Recorder), n); err != nil {
+			klog.Errorf("failed to record the delivery %s/%s: %v", n.Topic, n.Name, err)
+			return
+		}
+	}
 }
 
 // destinationOf is what a delivery record is sent to: its destination, else its channel, else the record alone.
@@ -252,6 +283,7 @@ func (m *Manager) deliver(ctx context.Context, t topic.Recorder, n *model.Notifi
 		fail(err)
 	}
 	for _, msg := range messages {
+		finished := true
 		for _, name := range m.resolveChannels(msg) {
 			n.Method = name
 			ch, ok := m.channels[name]
@@ -259,11 +291,13 @@ func (m *Manager) deliver(ctx context.Context, t topic.Recorder, n *model.Notifi
 				fail(fmt.Errorf("no %s channel is configured", name))
 				continue
 			}
-			if err := ch.Send(sendCtx, msg); err != nil {
+			done, err := sendWithin(sendCtx, ch, msg)
+			if err != nil {
 				fail(err)
 			}
+			finished = finished && done
 		}
-		if msg.HTTP != nil {
+		if msg.HTTP != nil && finished {
 			if n.Data == nil {
 				n.Data = model.ExtType{}
 			}
@@ -275,6 +309,20 @@ func (m *Manager) deliver(ctx context.Context, t topic.Recorder, n *model.Notifi
 	}
 	n.SentAt = time.Now()
 	return m.dbClient.UpdateNotification(ctx, n)
+}
+
+// sendWithin sends msg through ch and gives up when ctx ends, also for a channel that does not take the context, as
+// a direct SMTP send does not. A send given up on goes on in the background and may still deliver; done is false
+// then, and msg is not read again.
+func sendWithin(ctx context.Context, ch channel.Channel, msg *nModel.Message) (done bool, err error) {
+	result := make(chan error, 1)
+	go func() { result <- ch.Send(ctx, msg) }()
+	select {
+	case err := <-result:
+		return true, err
+	case <-ctx.Done():
+		return false, fmt.Errorf("no answer within %s; the message may still go out", deliveryTimeout)
+	}
 }
 
 func (m *Manager) resolveChannels(msg *nModel.Message) []string {

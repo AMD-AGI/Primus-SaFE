@@ -57,7 +57,7 @@ func DefaultConfig() Config {
 type store interface {
 	SubmitNotification(ctx context.Context, data *dbmodel.Notification) error
 	ListNotificationsByName(ctx context.Context, topic, name string, limit int) ([]*dbmodel.Notification, error)
-	DeleteNotificationsBefore(ctx context.Context, topic string, before time.Time, limit int) (int64, error)
+	DeleteNotificationsBefore(ctx context.Context, topic string, before, openBefore time.Time, limit int) (int64, error)
 }
 
 // clusterClients returns a key of a cluster's client, which changes when the client is replaced, as when the
@@ -88,7 +88,9 @@ type Dispatcher struct {
 	// table; an alert's go when its object is deleted.
 	submittedMu sync.Mutex
 	submitted   map[alertKey]map[string]struct{}
-	silences    regexCache
+	// resolved is, per alert, the firing whose resolved this process has dealt with.
+	resolved map[alertKey]string
+	silences regexCache
 }
 
 // NewDispatcher builds a dispatcher; c reads the management cluster's objects.
@@ -103,13 +105,16 @@ func NewDispatcher(c client.Client, db store, clients clusterClients, cfg Config
 		now:       time.Now,
 		watchers:  map[string]*watcher{},
 		submitted: map[alertKey]map[string]struct{}{},
+		resolved:  map[alertKey]string{},
 	}
 }
 
-// retentionInterval is how often the old delivery records are deleted, retentionBatch how many at once.
+// retentionInterval is how often the old delivery records are deleted, retentionBatch how many at once, and
+// maxOpenRetention how long the records of a firing that has not resolved are kept at most.
 const (
 	retentionInterval = time.Hour
 	retentionBatch    = 10000
+	maxOpenRetention  = 365 * 24 * time.Hour
 )
 
 // Run watches the clusters and sends their alerts until ctx ends, and deletes the delivery records older than
@@ -144,10 +149,11 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	}
 }
 
-// deleteOldRecords deletes the delivery records created before, in batches.
+// deleteOldRecords deletes the delivery records created before, in batches. Those of a firing that has not
+// resolved are kept until maxOpenRetention, so the resolved of an alert that fires for long still finds them.
 func (d *Dispatcher) deleteOldRecords(ctx context.Context, before time.Time) {
 	for {
-		n, err := d.db.DeleteNotificationsBefore(ctx, topicAlert, before, retentionBatch)
+		n, err := d.db.DeleteNotificationsBefore(ctx, topicAlert, before, d.now().Add(-maxOpenRetention), retentionBatch)
 		if err != nil {
 			klog.Warningf("[alert-dispatch] delete the delivery records before %s: %v", before.Format(time.RFC3339), err)
 			return
@@ -255,6 +261,7 @@ func (d *Dispatcher) wasSubmitted(key alertKey, uid string) bool {
 	return ok
 }
 
+// markSubmitted remembers that this process submitted uid for the alert.
 func (d *Dispatcher) markSubmitted(key alertKey, uid string) {
 	d.submittedMu.Lock()
 	defer d.submittedMu.Unlock()
@@ -264,11 +271,27 @@ func (d *Dispatcher) markSubmitted(key alertKey, uid string) {
 	d.submitted[key][uid] = struct{}{}
 }
 
+// resolveDone reports whether the resolved of the alert's firing was dealt with by this process: submitted to every
+// destination its firing went to, or found to have none. A resolved object stays a day, and its records are not
+// read again at every resync.
+func (d *Dispatcher) resolveDone(key alertKey, firing string) bool {
+	d.submittedMu.Lock()
+	defer d.submittedMu.Unlock()
+	return d.resolved[key] == firing
+}
+
+func (d *Dispatcher) markResolveDone(key alertKey, firing string) {
+	d.submittedMu.Lock()
+	defer d.submittedMu.Unlock()
+	d.resolved[key] = firing
+}
+
 // forget drops what was submitted for an alert whose object is gone.
 func (d *Dispatcher) forget(key alertKey) {
 	d.submittedMu.Lock()
 	defer d.submittedMu.Unlock()
 	delete(d.submitted, key)
+	delete(d.resolved, key)
 }
 
 // maxRetries is how often an alert that could not be sent is tried again before the next resync is left to it, and
@@ -345,9 +368,13 @@ func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert
 		}
 	}
 	alertID := AlertID(cluster, alert.Name)
-	firing := alerttopic.FiringKey(st.StartsAt.Time, st.Count)
+	firing := alerttopic.FiringKey(st.FiringID, st.StartsAt.Time, st.Count)
+	resolved := st.State == v1.AlertStateResolved
+	if resolved && d.resolveDone(key, firing) {
+		return nil
+	}
 	var targets []target
-	if st.State == v1.AlertStateResolved {
+	if resolved {
 		targets, err = d.firedTargets(ctx, alertID, firing, rule)
 	} else {
 		targets, err = d.targets(ctx, alert, rule)
@@ -365,6 +392,9 @@ func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert
 			return fmt.Errorf("submit the notification to %s: %w", t.destination, err)
 		}
 		d.markSubmitted(key, uid)
+	}
+	if resolved {
+		d.markResolveDone(key, firing)
 	}
 	return nil
 }

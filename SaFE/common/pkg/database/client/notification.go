@@ -59,11 +59,16 @@ func (c *Client) ListNotificationsByName(ctx context.Context, topic, name string
 }
 
 // DeleteNotificationsBefore deletes at most limit processed notifications of topic created before, and returns how
-// many it deleted.
-func (c *Client) DeleteNotificationsBefore(ctx context.Context, topic string, before time.Time, limit int) (int64, error) {
+// many it deleted. A firing delivery record whose firing has no resolved one yet is kept until openBefore: the
+// resolved of an alert that fires for long is sent where its firing went, which only its records tell.
+func (c *Client) DeleteNotificationsBefore(ctx context.Context, topic string, before, openBefore time.Time, limit int) (int64, error) {
 	res := c.gorm.WithContext(ctx).Exec(`DELETE FROM notification WHERE id IN (
-		SELECT id FROM notification WHERE topic = ? AND created_at < ? AND sent_at <> ? LIMIT ?)`,
-		topic, before, time.Time{}, limit)
+		SELECT n.id FROM notification n WHERE n.topic = ? AND n.created_at < ? AND n.sent_at <> ?
+		  AND (n.created_at < ? OR n.kind IS DISTINCT FROM 'alert' OR n.data->>'state' IS DISTINCT FROM 'firing'
+		       OR EXISTS (SELECT 1 FROM notification r WHERE r.topic = n.topic AND r.name = n.name
+		                  AND r.data->>'state' = 'resolved' AND r.data->>'firing' = n.data->>'firing'))
+		LIMIT ?)`,
+		topic, before, time.Time{}, openBefore, limit)
 	return res.RowsAffected, res.Error
 }
 

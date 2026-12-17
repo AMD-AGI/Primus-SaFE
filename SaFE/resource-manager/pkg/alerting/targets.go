@@ -60,6 +60,7 @@ type regexCache struct {
 	byPat map[string]*regexp.Regexp
 }
 
+// get is the expression of a pattern, compiled once; nil when it does not compile.
 func (c *regexCache) get(pattern string) *regexp.Regexp {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -30,7 +30,9 @@ type fakeStore struct {
 
 func (f *fakeStore) SubmitNotification(context.Context, *model.Notification) error { return nil }
 func (f *fakeStore) ListUnprocessedNotifications(context.Context) ([]*model.Notification, error) {
-	return f.unprocessed, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*model.Notification(nil), f.unprocessed...), nil
 }
 func (f *fakeStore) UpdateNotification(_ context.Context, n *model.Notification) error {
 	f.mu.Lock()
@@ -112,13 +114,20 @@ func (o *otherTopic) BuildMessage(context.Context, map[string]interface{}) ([]*n
 	return nil, errors.New("cannot build")
 }
 
+// listen runs one round and waits for the work it handed out.
+func listen(t *testing.T, m *Manager) {
+	t.Helper()
+	require.NoError(t, m.listenNotifications(context.Background()))
+	m.running.Wait()
+}
+
 // A delivery record is sent once: a failure is recorded on it and the next ones are still sent.
 func TestDeliveryRecordsAreSentOnce(t *testing.T) {
 	failing := &fakeChannel{name: nModel.ChannelHTTP, err: errors.New("status 503")}
 	db := &fakeStore{unprocessed: []*model.Notification{{ID: 1, Topic: "rec"}, {ID: 2, Topic: "rec"}}}
 	m := &Manager{channels: map[string]channel.Channel{nModel.ChannelHTTP: failing},
 		topics: map[string]topic.Topic{"rec": &recorderTopic{}}, dbClient: db}
-	require.NoError(t, m.listenNotifications(context.Background()))
+	listen(t, m)
 	require.Len(t, db.updated, 2)
 	n := db.byID(1)
 	assert.Equal(t, []string{DeliveryFailed, "status 503", nModel.ChannelHTTP}, []string{n.Status, n.Error, n.Method})
@@ -130,32 +139,40 @@ func TestDeliveryRecordsAreSentOnce(t *testing.T) {
 	failing.err = nil
 	db = &fakeStore{unprocessed: []*model.Notification{{ID: 3, Topic: "rec", Data: model.ExtType{"kept": true}}}}
 	m.dbClient = db
-	require.NoError(t, m.listenNotifications(context.Background()))
+	listen(t, m)
 	assert.Equal(t, DeliverySent, db.updated[0].Status)
 	assert.Equal(t, true, db.updated[0].Data["kept"])
 }
 
-// A message that cannot be built, or a channel that is not configured, fails the record; an update that fails
-// stops the round.
+// A message that cannot be built, or a channel that is not configured, fails the record; an update that fails ends
+// that destination's queue, and the listing itself failing is the round's error.
 func TestDeliveryFailures(t *testing.T) {
 	db := &fakeStore{unprocessed: []*model.Notification{{ID: 1, Topic: "rec"}}}
 	m := &Manager{channels: map[string]channel.Channel{}, topics: map[string]topic.Topic{"rec": &recorderTopic{err: errors.New("no secret")}},
 		dbClient: db}
-	require.NoError(t, m.listenNotifications(context.Background()))
+	listen(t, m)
 	assert.Equal(t, "no secret", db.updated[0].Error)
 
-	db = &fakeStore{unprocessed: []*model.Notification{{ID: 1, Topic: "rec"}}}
+	db = &fakeStore{unprocessed: []*model.Notification{{ID: 1, Topic: "rec", Data: model.ExtType{"destination": "d"}},
+		{ID: 2, Topic: "rec", Data: model.ExtType{"destination": "d"}}}, updateErr: errors.New("down")}
 	m = &Manager{channels: map[string]channel.Channel{}, topics: map[string]topic.Topic{"rec": &recorderTopic{}}, dbClient: db}
-	require.NoError(t, m.listenNotifications(context.Background()))
+	listen(t, m)
+	require.Len(t, db.updated, 1, "the queue stops at the record that could not be updated")
 	assert.Equal(t, "no http channel is configured", db.updated[0].Error)
-
-	db.updateErr = errors.New("down")
-	assert.Error(t, m.listenNotifications(context.Background()))
+	assert.Error(t, (&Manager{dbClient: &failingList{}}).listenNotifications(context.Background()))
 }
 
-// The records of one destination go out in the order they were submitted, and a destination that does not answer
-// holds only its own: another's records are sent meanwhile. A notification of another topic that fails does not
-// hold them either, and each send has a deadline.
+// failingList is a store whose listing fails.
+type failingList struct{ fakeStore }
+
+func (*failingList) ListUnprocessedNotifications(context.Context) ([]*model.Notification, error) {
+	return nil, errors.New("down")
+}
+
+// A destination that does not answer holds only its own records, and not the next rounds: they hand out what came
+// in meanwhile, for other destinations, while it is still sending. Its records go in the order they were submitted,
+// and none is handed out twice although the listing shows them until they are sent. A notification of another topic
+// that fails holds nothing, and each send has a deadline.
 func TestDeliveriesGoPerDestination(t *testing.T) {
 	ch := &fakeChannel{name: nModel.ChannelHTTP, block: "https://slow", release: make(chan struct{})}
 	rec := func(id int32, destination, url, body string) *model.Notification {
@@ -170,17 +187,45 @@ func TestDeliveriesGoPerDestination(t *testing.T) {
 	}}
 	m := &Manager{channels: map[string]channel.Channel{nModel.ChannelHTTP: ch},
 		topics: map[string]topic.Topic{"rec": &recorderTopic{}, "other": &otherTopic{}}, dbClient: db}
-	done := make(chan error, 1)
-	go func() { done <- m.listenNotifications(context.Background()) }()
+	require.NoError(t, m.listenNotifications(context.Background()), "a round does not wait for its deliveries")
 	require.Eventually(t, func() bool { return db.byID(5) != nil }, 5*time.Second, 10*time.Millisecond,
 		"a's records wait for the slow destination")
 	assert.Nil(t, db.byID(4), "the slow destination's second record went before its first")
+
+	db.mu.Lock()
+	db.unprocessed = append(db.unprocessed, rec(6, "channel/b", "https://b", "b-firing"))
+	db.mu.Unlock()
+	require.NoError(t, m.listenNotifications(context.Background()))
+	require.Eventually(t, func() bool { return db.byID(6) != nil }, 5*time.Second, 10*time.Millisecond,
+		"a record that came in later waits for the slow destination")
+
 	close(ch.release)
-	assert.EqualError(t, <-done, "cannot build")
+	m.running.Wait()
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
-	assert.Equal(t, []string{"a-firing", "a-resolved", "slow-firing", "slow-resolved"}, ch.order)
+	assert.Equal(t, []string{"a-firing", "a-resolved", "b-firing", "slow-firing", "slow-resolved"}, ch.order,
+		"each record once, the slow destination's in order")
 	assert.False(t, ch.noLimit, "a send without a deadline")
 	assert.Equal(t, "channel/x", destinationOf(&model.Notification{Channel: "x"}))
 	assert.Equal(t, "record/9", destinationOf(&model.Notification{ID: 9}))
+}
+
+// stuckChannel never answers and ignores the context, as a direct SMTP send does.
+type stuckChannel struct{ fakeChannel }
+
+func (s *stuckChannel) Send(context.Context, *nModel.Message) error { select {} }
+
+// A send that ignores its context is given up on at the delivery's deadline, and recorded as failed.
+func TestDeliveryDeadlineHoldsForAChannelThatIgnoresIt(t *testing.T) {
+	saved := deliveryTimeout
+	deliveryTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { deliveryTimeout = saved })
+	db := &fakeStore{unprocessed: []*model.Notification{{ID: 1, Topic: "rec"}}}
+	m := &Manager{channels: map[string]channel.Channel{nModel.ChannelHTTP: &stuckChannel{fakeChannel{name: nModel.ChannelHTTP}}},
+		topics: map[string]topic.Topic{"rec": &recorderTopic{}}, dbClient: db}
+	listen(t, m)
+	require.Len(t, db.updated, 1)
+	assert.Equal(t, DeliveryFailed, db.updated[0].Status)
+	assert.Contains(t, db.updated[0].Error, "no answer within")
+	assert.NotContains(t, db.updated[0].Data, "statusCode", "nothing is read from a send given up on")
 }

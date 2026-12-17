@@ -87,6 +87,11 @@ type AlertStatus struct {
 	EndsAt *metav1.Time `json:"endsAt,omitempty"`
 	// Count is how many times the alert has started firing.
 	Count int64 `json:"count"`
+	// FiringID identifies the current firing: the id of its row in alert_events, the same from its start to its
+	// resolve and higher for every later firing. Unlike Count, which falls as retention deletes old rows, it never
+	// goes back.
+	// +optional
+	FiringID int64 `json:"firingId,omitempty"`
 }
 
 // Alert is one alert of a data-plane cluster, firing or resolved in the last 24 hours, written by

@@ -116,44 +116,100 @@ func SampleResolvedData() TemplateData {
 // Samples are the alerts a template is checked against before it is admitted.
 func Samples() []TemplateData { return []TemplateData{SampleData(), SampleResolvedData()} }
 
-// templateFuncs are the functions a template may call besides Go templates' own. The built-in functions that build
-// a string are replaced by bounded ones: a variable doubled by printf, or escaped by js again and again, would
-// otherwise grow without limit before anything is written.
-var templateFuncs = template.FuncMap{
-	"json":     bounded1(jsonString),
-	"print":    boundedN(fmt.Sprint),
-	"println":  boundedN(fmt.Sprintln),
-	"printf":   func(format string, args ...any) (string, error) { return boundedString(fmt.Sprintf(format, args...)) },
-	"html":     boundedN(template.HTMLEscaper),
-	"js":       boundedN(template.JSEscaper),
-	"urlquery": boundedN(template.URLQueryEscaper),
+// maxFuncBytes is the budget of one render for the strings its functions build, all calls together: results kept in
+// variables are never written, so the output bound alone does not hold the heap.
+const maxFuncBytes = 1 << 20
+
+// renderFuncs are the functions one render may call besides Go templates' own. The built-in functions that build a
+// string are replaced by ones that draw on the render's budget of maxFuncBytes: a variable doubled by printf, escaped
+// again and again, or many large results kept in variables would otherwise grow the heap before anything is written.
+func renderFuncs() template.FuncMap {
+	b := &funcBudget{left: maxFuncBytes}
+	return template.FuncMap{
+		"json":     func(v any) (string, error) { return b.take(jsonString(v)) },
+		"print":    func(args ...any) (string, error) { return b.take(fmt.Sprint(args...)) },
+		"println":  func(args ...any) (string, error) { return b.take(fmt.Sprintln(args...)) },
+		"printf":   b.printf,
+		"html":     func(args ...any) (string, error) { return b.take(template.HTMLEscaper(args...)) },
+		"js":       func(args ...any) (string, error) { return b.take(template.JSEscaper(args...)) },
+		"urlquery": func(args ...any) (string, error) { return b.take(template.URLQueryEscaper(args...)) },
+	}
 }
 
-// errStringTooLarge is returned by a function whose result would be more than maxRenderedBytes.
-var errStringTooLarge = fmt.Errorf("a function returns more than %d bytes", maxRenderedBytes)
+// errStringTooLarge is returned once a function's result would pass a render's budget or maxRenderedBytes.
+var errStringTooLarge = fmt.Errorf("the template's functions build more than %d bytes", maxFuncBytes)
 
-func boundedString(s string) (string, error) {
-	if len(s) > maxRenderedBytes {
+// funcBudget is what is left of a render's budget for the strings its functions build.
+type funcBudget struct{ left int }
+
+// take charges s to the budget, refusing it past maxRenderedBytes or what is left.
+func (b *funcBudget) take(s string) (string, error) {
+	if len(s) > maxRenderedBytes || len(s) > b.left {
 		return "", errStringTooLarge
 	}
+	b.left -= len(s)
 	return s, nil
 }
 
-// boundedN is f of any arguments, refusing a result over maxRenderedBytes.
-func boundedN(f func(...any) string) func(...any) (string, error) {
-	return func(args ...any) (string, error) { return boundedString(f(args...)) }
+// printf is fmt.Sprintf charged to the budget, with the result's size estimated before it is built from the format's
+// widths and precisions and the arguments, so a padded verb cannot allocate past the budget first. A width or
+// precision taken from an argument (*) is refused.
+func (b *funcBudget) printf(format string, args ...any) (string, error) {
+	estimate := len(format)
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		for i++; i < len(format) && strings.IndexByte("+-# 0", format[i]) >= 0; i++ {
+		}
+		for i < len(format) && (format[i] == '.' || format[i] == '*' || format[i] >= '0' && format[i] <= '9') {
+			if format[i] == '*' {
+				return "", fmt.Errorf("printf: a width or precision from an argument is not allowed")
+			}
+			n := 0
+			for ; i < len(format) && format[i] >= '0' && format[i] <= '9'; i++ {
+				if n = n*10 + int(format[i]-'0'); n > maxFuncBytes {
+					return "", errStringTooLarge
+				}
+			}
+			estimate += n
+			if i < len(format) && format[i] == '.' {
+				i++
+			}
+		}
+	}
+	for _, a := range args {
+		if s, ok := a.(string); ok {
+			estimate += len(s)
+		}
+	}
+	if estimate > maxRenderedBytes || estimate > b.left {
+		return "", errStringTooLarge
+	}
+	return b.take(fmt.Sprintf(format, args...))
 }
 
-// bounded1 is f of one argument, refusing a result over maxRenderedBytes.
-func bounded1(f func(any) string) func(any) (string, error) {
-	return func(v any) (string, error) { return boundedString(f(v)) }
-}
-
-// CheckTree refuses what a template could run for long without writing: a range over a number, which runs that
-// many times (Go 1.22 on), ranges nested deeper than maxRangeDepth, and a call of a template, which could call
-// itself inside a range.
+// CheckTree refuses what a template could run for long without writing: a range over anything but a field of the
+// alert (a number, or a variable that may hold one, runs that many times from Go 1.22 on), ranges nested deeper than
+// maxRangeDepth, and a call of a template (define, template, block), which could call itself inside a range.
 func CheckTree(n parse.Node) error { return checkNode(n, 0) }
 
+// rangesOverAField reports whether a range's pipeline is a field of the data or of the root ($.Labels), or the dot:
+// what a range may go over.
+func rangesOverAField(pipe *parse.PipeNode) bool {
+	if pipe == nil || len(pipe.Cmds) != 1 || len(pipe.Cmds[0].Args) != 1 {
+		return false
+	}
+	switch arg := pipe.Cmds[0].Args[0].(type) {
+	case *parse.FieldNode, *parse.DotNode:
+		return true
+	case *parse.VariableNode:
+		return len(arg.Ident) > 1 && arg.Ident[0] == "$"
+	}
+	return false
+}
+
+// checkNode is CheckTree for n at a depth of ranges.
 func checkNode(n parse.Node, depth int) error {
 	switch x := n.(type) {
 	case *parse.TemplateNode:
@@ -179,6 +235,9 @@ func checkNode(n parse.Node, depth int) error {
 					}
 				}
 			}
+		}
+		if !rangesOverAField(x.Pipe) {
+			return fmt.Errorf("a range must go over a field of the alert, as .Labels")
 		}
 		if err := checkNode(x.List, depth+1); err != nil {
 			return err
@@ -211,7 +270,7 @@ func Render(format v1.NotificationTemplateFormat, body string, data TemplateData
 	if len(body) > maxBodyBytes {
 		return "", fmt.Errorf("the template is longer than %d bytes", maxBodyBytes)
 	}
-	tmpl, err := template.New("notification").Option("missingkey=zero").Funcs(templateFuncs).Parse(body)
+	tmpl, err := template.New("notification").Option("missingkey=zero").Funcs(renderFuncs()).Parse(body)
 	if err != nil {
 		return "", fmt.Errorf("the template does not parse: %w", err)
 	}

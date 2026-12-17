@@ -92,6 +92,11 @@ func TestRenderRefusesWhatDoesNotParseOrGrowsTooLarge(t *testing.T) {
 		"a template call":            `{{ define "a" }}{{ range $.Labels }}{{ template "a" $ }}{{ end }}{{ end }}{{ template "a" . }}`,
 		"a doubled variable":         `{{ $a := "xxxxxxxxxxxxxxxx" }}` + strings.Repeat(`{{ $a = printf "%s%s" $a $a }}`, 20),
 		"a variable escaped again":   `{{ $a := "\"" }}` + strings.Repeat(`{{ $a = json $a }}`, 30),
+		"a range over a variable":    `{{ $n := 300000000 }}{{ range $n }}{{ end }}`,
+		"a range over a function":    `{{ range (len .Labels) }}{{ end }}`,
+		"padded printf verbs":        `{{ printf "` + strings.Repeat("%0262144d", 400) + `" 1 }}`,
+		"a width from an argument":   `{{ printf "%*d" 1000000 1 }}`,
+		"many results kept":          strings.Repeat(`{{ $v := printf "%0200000d" 1 }}`, 10),
 	} {
 		if _, err := Render(v1.NotificationTemplateText, body, SampleData()); err == nil {
 			t.Errorf("%s: rendered", name)
@@ -100,6 +105,10 @@ func TestRenderRefusesWhatDoesNotParseOrGrowsTooLarge(t *testing.T) {
 	if _, err := Render(v1.NotificationTemplateText, `{{ range .Labels }}{{ range $.Labels }}{{ range $.Labels }}.{{ end }}{{ end }}{{ end }}`,
 		SampleData()); err != nil {
 		t.Errorf("ranges three deep: %v", err)
+	}
+	if out, err := Render(v1.NotificationTemplateText, `{{ range $k, $v := .Labels }}{{ $k }}{{ end }}|{{ printf "%5s|%.2f" "x" 1.5 }}`,
+		SampleData()); err != nil || out != "alertnamegpunode|    x|1.50" {
+		t.Errorf("a range over a field and a printf with widths: %q, %v", out, err)
 	}
 	if out, err := Render(v1.NotificationTemplateText, `{{ printf "%s/%d" .AlertName 3 }} {{ html "<b>" }} {{ print 1 2 }}`,
 		SampleData()); err != nil || out != "gpu-hang/3 &lt;b&gt; 1 2" {

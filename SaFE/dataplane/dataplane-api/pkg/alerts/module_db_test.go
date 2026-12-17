@@ -545,6 +545,42 @@ func TestCurrentCountsOncePerAlert(t *testing.T) {
 	equal(t, []any{records[0].Status, records[0].count}, []any{"firing", int64(4)}, "newest row and count")
 }
 
+// An object's firingId is its firing's row: the same once the firing resolves, new for the next firing, and kept
+// when retention deletes old rows and the count falls.
+func TestObjectFiringIDIsTheFiringsRow(t *testing.T) {
+	m, amd, db := startedModule(t, testConfig())
+	fire(t, m, "Hot", "warning", "n1")
+	drain(t, m)
+	first := objects(t, amd)["Hot"].Status
+	var row int64
+	if err := db.QueryRow(`SELECT id FROM alert_events WHERE alert_name = 'Hot' AND status = 'firing'`).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, first.FiringID, row, "the firing's row")
+
+	exec(t, db, `UPDATE alert_events SET status = 'resolved', resolved_at = NOW() WHERE alert_name = 'Hot'`)
+	rec, err := m.store.record(context.Background(), first.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, m.object(rec, nil).Status.FiringID, row, "the same row once resolved")
+
+	fire(t, m, "Hot", "warning", "n1")
+	rec, err = m.store.record(context.Background(), first.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := m.object(rec, nil).Status
+	equal(t, next.FiringID > row, true, "a new firing, a later row")
+	exec(t, db, `DELETE FROM alert_events WHERE id = $1`, row)
+	rec, err = m.store.record(context.Background(), first.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, []int64{m.object(rec, nil).Status.FiringID, m.object(rec, nil).Status.Count}, []int64{next.FiringID, next.Count - 1},
+		"the count falls with retention, the firing's id does not")
+}
+
 // current orders and cuts in the database, as sortRecords orders: dataplane-api's own, then firing, the
 // more severe, the earlier recorded.
 func TestCurrentReturnsOnlyTheRowsASweepKeeps(t *testing.T) {

@@ -2323,18 +2323,18 @@ func (mr *MockInterfaceMockRecorder) ListNotificationsByName(ctx, topic, name, l
 }
 
 // DeleteNotificationsBefore mocks base method.
-func (m *MockInterface) DeleteNotificationsBefore(ctx context.Context, topic string, before time.Time, limit int) (int64, error) {
+func (m *MockInterface) DeleteNotificationsBefore(ctx context.Context, topic string, before, openBefore time.Time, limit int) (int64, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteNotificationsBefore", ctx, topic, before, limit)
+	ret := m.ctrl.Call(m, "DeleteNotificationsBefore", ctx, topic, before, openBefore, limit)
 	ret0, _ := ret[0].(int64)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // DeleteNotificationsBefore indicates an expected call of DeleteNotificationsBefore.
-func (mr *MockInterfaceMockRecorder) DeleteNotificationsBefore(ctx, topic, before, limit interface{}) *gomock.Call {
+func (mr *MockInterfaceMockRecorder) DeleteNotificationsBefore(ctx, topic, before, openBefore, limit interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteNotificationsBefore", reflect.TypeOf((*MockInterface)(nil).DeleteNotificationsBefore), ctx, topic, before, limit)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteNotificationsBefore", reflect.TypeOf((*MockInterface)(nil).DeleteNotificationsBefore), ctx, topic, before, openBefore, limit)
 }
 
 // UpdateNotification indicates an expected call of UpdateNotification.
@@ -3899,18 +3899,18 @@ func (mr *MockNotificationInterfaceMockRecorder) ListNotificationsByName(ctx, to
 }
 
 // DeleteNotificationsBefore mocks base method.
-func (m *MockNotificationInterface) DeleteNotificationsBefore(ctx context.Context, topic string, before time.Time, limit int) (int64, error) {
+func (m *MockNotificationInterface) DeleteNotificationsBefore(ctx context.Context, topic string, before, openBefore time.Time, limit int) (int64, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteNotificationsBefore", ctx, topic, before, limit)
+	ret := m.ctrl.Call(m, "DeleteNotificationsBefore", ctx, topic, before, openBefore, limit)
 	ret0, _ := ret[0].(int64)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // DeleteNotificationsBefore indicates an expected call of DeleteNotificationsBefore.
-func (mr *MockNotificationInterfaceMockRecorder) DeleteNotificationsBefore(ctx, topic, before, limit interface{}) *gomock.Call {
+func (mr *MockNotificationInterfaceMockRecorder) DeleteNotificationsBefore(ctx, topic, before, openBefore, limit interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteNotificationsBefore", reflect.TypeOf((*MockNotificationInterface)(nil).DeleteNotificationsBefore), ctx, topic, before, limit)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteNotificationsBefore", reflect.TypeOf((*MockNotificationInterface)(nil).DeleteNotificationsBefore), ctx, topic, before, openBefore, limit)
 }
 
 // MockEmailOutboxInterface is a mock of EmailOutboxInterface interface.

@@ -159,6 +159,22 @@ func TestHTTPChannelErrorsLeaveTheAddressOut(t *testing.T) {
 	assert.Nil(t, WithoutAddress(nil))
 }
 
+// A redirect whose Location does not parse, and echoes the request, leaves no part of the address in the error.
+func TestHTTPChannelErrorsLeaveOutAnEchoedLocation(t *testing.T) {
+	noBackoff(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://[bad"+r.URL.String())
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	msg := &model.Message{HTTP: &model.HTTPMessage{URL: srv.URL + "/webhook/T0KEN?code=S3CRET"}}
+	err := newHTTPChannel(t).Send(context.Background(), msg)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "T0KEN")
+	assert.NotContains(t, err.Error(), "S3CRET")
+	assert.Contains(t, err.Error(), "Location header does not parse")
+}
+
 func TestMessageChannelsIncludeHTTP(t *testing.T) {
 	m := model.Message{HTTP: &model.HTTPMessage{}, Email: &model.EmailMessage{}}
 	assert.Equal(t, []string{model.ChannelEmail, model.ChannelHTTP}, m.GetChannels())

@@ -107,10 +107,13 @@ func (t *Topic) BuildMessage(ctx context.Context, data map[string]interface{}) (
 	return []*model.Message{{Email: &model.EmailMessage{To: d.Recipients, Title: d.Title, Content: d.Body}}}, nil
 }
 
-// FiringKey identifies one firing of an alert: its startsAt and how many times it had fired (the Alert's count). The
-// count tells apart a firing that resolved and fired again with the same startsAt, as vmalert keeps it for an alert
-// that stays active while the intake took a gap in its reports for a resolve.
-func FiringKey(startsAt time.Time, count int64) string {
+// FiringKey identifies one firing of an alert: the id of its row in alert_events (the Alert's firingId), which is
+// new for every firing, also one that resolved and fired again with the same startsAt, and never goes back. A data
+// plane that gives no firingId is keyed by startsAt and count, which retention can lower.
+func FiringKey(firingID int64, startsAt time.Time, count int64) string {
+	if firingID > 0 {
+		return fmt.Sprintf("row/%d", firingID)
+	}
 	return fmt.Sprintf("%d/%d", startsAt.Unix(), count)
 }
 

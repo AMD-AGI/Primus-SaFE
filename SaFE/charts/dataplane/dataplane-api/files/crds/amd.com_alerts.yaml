@@ -83,6 +83,13 @@ spec:
                 description: 'Fingerprint identifies the alert: its rule and the labels
                   that name what it is about.'
                 type: string
+              firingId:
+                description: |-
+                  FiringID identifies the current firing: the id of its row in alert_events, the same from its start to its
+                  resolve and higher for every later firing. Unlike Count, which falls as retention deletes old rows, it never
+                  goes back.
+                format: int64
+                type: integer
               labels:
                 additionalProperties:
                   type: string

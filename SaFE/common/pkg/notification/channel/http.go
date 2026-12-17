@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/model"
@@ -115,10 +116,19 @@ func (h *HTTPChannel) Send(ctx context.Context, message *model.Message) error {
 // WithoutAddress is err without the address it was for. Go's HTTP client quotes the whole URL, path and query
 // included, in its errors, and a Teams or webhook address carries its credential there; the error goes into the
 // delivery records and the answer of a test message, where the address is otherwise never shown.
+// The text of the cause is dropped too when it could quote the address: a Location header that does not parse is
+// quoted as the answer gave it, which may echo the request.
 func WithoutAddress(err error) error {
 	var ue *url.Error
-	if errors.As(err, &ue) {
-		return fmt.Errorf("%s the channel's address: %w", ue.Op, ue.Err)
+	if !errors.As(err, &ue) {
+		return err
 	}
-	return err
+	cause := ue.Err.Error()
+	switch {
+	case strings.Contains(cause, "Location header"):
+		return fmt.Errorf("%s the channel's address: the answer's Location header does not parse", ue.Op)
+	case ue.URL != "" && strings.Contains(cause, ue.URL):
+		return fmt.Errorf("%s the channel's address: %s", ue.Op, strings.ReplaceAll(cause, ue.URL, "the address"))
+	}
+	return fmt.Errorf("%s the channel's address: %w", ue.Op, ue.Err)
 }

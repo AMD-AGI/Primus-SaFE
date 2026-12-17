@@ -49,6 +49,8 @@ type fakeStore struct {
 	// deleted are the counts DeleteNotificationsBefore answers, in turn; deleteCalls its cutoffs.
 	deleted     []int64
 	deleteCalls []time.Time
+	openBefore  time.Time
+	listCalls   int
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{byUID: map[string]*dbmodel.Notification{}} }
@@ -70,6 +72,7 @@ func (f *fakeStore) SubmitNotification(_ context.Context, n *dbmodel.Notificatio
 func (f *fakeStore) ListNotificationsByName(_ context.Context, _, name string, limit int) ([]*dbmodel.Notification, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.listCalls++
 	var out []*dbmodel.Notification
 	for i := len(f.order) - 1; i >= 0 && len(out) < limit; i-- {
 		if n := f.byUID[f.order[i]]; n.Name == name {
@@ -80,10 +83,11 @@ func (f *fakeStore) ListNotificationsByName(_ context.Context, _, name string, l
 }
 
 // DeleteNotificationsBefore answers the next of deleted, the batches it pretends to delete.
-func (f *fakeStore) DeleteNotificationsBefore(_ context.Context, _ string, before time.Time, limit int) (int64, error) {
+func (f *fakeStore) DeleteNotificationsBefore(_ context.Context, _ string, before, openBefore time.Time, limit int) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteCalls = append(f.deleteCalls, before)
+	f.openBefore = openBefore
 	if len(f.deleted) == 0 {
 		return 0, f.err
 	}
@@ -207,7 +211,7 @@ func TestDispatchSendsTheChannelsOfTheRule(t *testing.T) {
 	require.Len(t, got, 3)
 	teams := got[0]
 	assert.Equal(t, alerttopic.Delivery{Kind: "alert", AlertID: "c1.3f9c2a71d4e8b605", State: "firing",
-		Firing: alerttopic.FiringKey(t0, 1), Destination: "channel/teams-infra", Channel: "teams-infra",
+		Firing: alerttopic.FiringKey(0, t0, 1), Destination: "channel/teams-infra", Channel: "teams-infra",
 		ChannelType: v1.NotificationChannelTeams, URLSecret: &v1.SecretKeyReference{Namespace: "primus-safe", Name: "teams-infra", Key: "url"},
 		Format: v1.NotificationTemplateJSON, Title: "[FIRING] gpu-hang",
 		Body: `{"title":"[FIRING] gpu-hang","subject":"node-01","sent":"2026-12-09T08:00:30Z"}`}, teams)
@@ -243,21 +247,34 @@ func TestDispatchResolvesWhereItFired(t *testing.T) {
 	assert.Equal(t, []string{"firing late", "firing teams-infra", "firing teams-infra", "resolved teams-infra"}, destinations(db.deliveries(t)))
 }
 
-// An alert that resolves and fires again with the same startsAt, as after a gap in its reports, is a new firing:
-// both its firing and its resolve are sent again.
+// An alert that resolves and fires again with the same startsAt, as after a gap in its reports, is a new firing, a
+// new row: both its firing and its resolve are sent again.
 func TestDispatchNotifiesARefiringWithTheSameStart(t *testing.T) {
 	d, db := newDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
-	for count := int64(1); count <= 2; count++ {
-		withCount := func(s *v1.AlertStatus) { s.Count = count }
-		firing := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, withCount)
+	for _, row := range []int64{10, 20} {
+		withRow := func(s *v1.AlertStatus) { s.FiringID = row }
+		firing := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, withRow)
 		require.NoError(t, d.dispatch(context.Background(), keyOf(firing), firing, lister(firing)))
-		resolved := alertObj("alert-1", "gpu-hang", v1.AlertStateResolved, withCount)
+		resolved := alertObj("alert-1", "gpu-hang", v1.AlertStateResolved, withRow)
 		require.NoError(t, d.dispatch(context.Background(), keyOf(resolved), resolved, lister(resolved)))
 	}
 	got := db.deliveries(t)
 	require.Len(t, got, 4)
 	assert.Equal(t, []string{"firing", "resolved", "firing", "resolved"}, []string{got[0].State, got[1].State, got[2].State, got[3].State})
-	assert.Equal(t, alerttopic.FiringKey(t0, 2), got[3].Firing)
+	assert.Equal(t, alerttopic.FiringKey(20, t0, 1), got[3].Firing)
+}
+
+// The count falls while an alert fires, as the data plane's retention deletes its old ended rows: the firing is the
+// same row, so nothing is sent again, also by a dispatcher that starts afresh.
+func TestDispatchIgnoresAFallingCount(t *testing.T) {
+	d, db := newDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	for _, count := range []int64{3, 2, 1} {
+		firing := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.FiringID, s.Count = 30, count })
+		fresh, _ := newDispatcher(t)
+		fresh.client, fresh.db = d.client, db
+		require.NoError(t, fresh.dispatch(context.Background(), keyOf(firing), firing, lister(firing)))
+	}
+	assert.Len(t, db.deliveries(t), 1)
 }
 
 // A resolved goes where its firing went, from the firing's records: to a channel removed from the rule since, and
@@ -344,9 +361,31 @@ func TestDeleteOldRecordsInBatches(t *testing.T) {
 	before := t0.Add(-d.cfg.Retention)
 	d.deleteOldRecords(context.Background(), before)
 	assert.Equal(t, []time.Time{before, before, before}, db.deleteCalls)
+	assert.Equal(t, t0.Add(30*time.Second).Add(-maxOpenRetention), db.openBefore, "the records of an open firing are kept a year")
 	db.err = errors.New("down")
 	d.deleteOldRecords(context.Background(), before)
 	assert.Len(t, db.deleteCalls, 4)
+}
+
+// A resolved alert reads its firing's records once, whether it was sent or never had a record: the resyncs after
+// make no read, until the object goes.
+func TestDispatchReadsAResolvedOnce(t *testing.T) {
+	d, db := newDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	firing := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, nil)
+	require.NoError(t, d.dispatch(context.Background(), keyOf(firing), firing, lister(firing)))
+	for _, a := range []*v1.Alert{alertObj("alert-1", "gpu-hang", v1.AlertStateResolved, nil),
+		alertObj("alert-never", "gpu-hang", v1.AlertStateResolved, nil)} {
+		before := db.listCalls
+		for range 10 {
+			require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
+		}
+		assert.Equal(t, before+1, db.listCalls, a.Name)
+	}
+	assert.Len(t, db.deliveries(t), 2)
+	d.forget(keyOf(firing))
+	resolved := alertObj("alert-1", "gpu-hang", v1.AlertStateResolved, nil)
+	require.NoError(t, d.dispatch(context.Background(), keyOf(resolved), resolved, lister(resolved)))
+	assert.Len(t, db.deliveries(t), 2, "a read after the object went sends nothing twice")
 }
 
 func withVersion(t *testing.T, c client.Client, r *v1.AlertRule) *v1.AlertRule {

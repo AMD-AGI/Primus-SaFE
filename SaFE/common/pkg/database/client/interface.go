@@ -148,7 +148,7 @@ type NotificationInterface interface {
 	UpdateNotification(ctx context.Context, data *model.Notification) error
 	NotificationExists(ctx context.Context, topic, uid string) (bool, error)
 	ListNotificationsByName(ctx context.Context, topic, name string, limit int) ([]*model.Notification, error)
-	DeleteNotificationsBefore(ctx context.Context, topic string, before time.Time, limit int) (int64, error)
+	DeleteNotificationsBefore(ctx context.Context, topic string, before, openBefore time.Time, limit int) (int64, error)
 }
 
 type EmailOutboxInterface interface {
