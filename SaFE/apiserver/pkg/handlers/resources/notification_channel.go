@@ -31,6 +31,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	nchannel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/channel"
 	nmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/model"
 	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
 )
@@ -47,12 +48,12 @@ const (
 var postTest = func(ctx context.Context, address, contentType, body string) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader([]byte(body)))
 	if err != nil {
-		return 0, err
+		return 0, nchannel.WithoutAddress(err)
 	}
 	req.Header.Set("Content-Type", contentType)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, nchannel.WithoutAddress(err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -116,7 +117,7 @@ func (h *Handler) channelAddress(ctx context.Context, ch *v1.NotificationChannel
 }
 
 func (h *Handler) listNotificationChannel(c *gin.Context) (interface{}, error) {
-	if err := h.requireSystemAdmin(c); err != nil {
+	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
 	}
 	limit, offset, err := page(c)
@@ -142,7 +143,7 @@ func (h *Handler) listNotificationChannel(c *gin.Context) (interface{}, error) {
 }
 
 func (h *Handler) getNotificationChannel(c *gin.Context) (interface{}, error) {
-	if err := h.requireSystemAdmin(c); err != nil {
+	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
 	}
 	ch, err := h.notificationChannel(c)

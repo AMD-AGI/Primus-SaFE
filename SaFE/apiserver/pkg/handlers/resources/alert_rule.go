@@ -108,7 +108,7 @@ func (h *Handler) DeleteAlertRule(c *gin.Context) { handle(c, h.deleteAlertRule)
 func (h *Handler) ValidateAlertRule(c *gin.Context) { handle(c, h.validateAlertRule) }
 
 func (h *Handler) listAlertRule(c *gin.Context) (interface{}, error) {
-	if err := h.requireSystemAdmin(c); err != nil {
+	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
 	}
 	limit, offset, err := page(c)
@@ -143,7 +143,7 @@ func (h *Handler) listAlertRule(c *gin.Context) (interface{}, error) {
 }
 
 func (h *Handler) getAlertRule(c *gin.Context) (interface{}, error) {
-	if err := h.requireSystemAdmin(c); err != nil {
+	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
 	}
 	name := c.GetString(common.Name)

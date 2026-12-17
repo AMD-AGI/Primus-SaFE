@@ -27,7 +27,7 @@ const deliveryWindow = 7 * 24 * time.Hour
 func (h *Handler) ListNotificationDelivery(c *gin.Context) { handle(c, h.listNotificationDelivery) }
 
 func (h *Handler) listNotificationDelivery(c *gin.Context) (interface{}, error) {
-	if err := h.requireSystemAdmin(c); err != nil {
+	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
 	}
 	if h.dbClient == nil {

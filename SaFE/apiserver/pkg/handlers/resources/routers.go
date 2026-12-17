@@ -273,7 +273,8 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 		authGroup.POST(fmt.Sprintf("/addonsuites/:%s/retry", common.Name), middleware.Audit("addonsuite", "retry"), h.RetryAddonSuite)
 
 		// ==================== Alert Center ====================
-		// Rules, channels, templates and delivery records are for system administrators only.
+		// Rules, channels, templates and delivery records are for system administrators only; read-only
+		// administrators may read them.
 		byName := fmt.Sprintf("/:%s", common.Name)
 		alertRules := authGroup.Group("/alert-rules")
 		{

@@ -69,7 +69,7 @@ func (h *Handler) templateReferences(ctx context.Context, name string) ([]string
 }
 
 func (h *Handler) listNotificationTemplate(c *gin.Context) (interface{}, error) {
-	if err := h.requireSystemAdmin(c); err != nil {
+	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
 	}
 	limit, offset, err := page(c)
@@ -99,7 +99,7 @@ func (h *Handler) listNotificationTemplate(c *gin.Context) (interface{}, error) 
 }
 
 func (h *Handler) getNotificationTemplate(c *gin.Context) (interface{}, error) {
-	if err := h.requireSystemAdmin(c); err != nil {
+	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
 	}
 	t, err := h.notificationTemplate(c)

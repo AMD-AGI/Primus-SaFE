@@ -216,6 +216,31 @@ func TestAlertCenterIsForAdministrators(t *testing.T) {
 	}
 }
 
+// A read-only administrator reads the rules, channels, templates and deliveries, and changes nothing.
+func TestAlertCenterReadOnlyAdministrator(t *testing.T) {
+	reader := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "reader", Labels: map[string]string{v1.UserIdLabel: "reader"}},
+		Spec: v1.UserSpec{Type: v1.DefaultUserType, Roles: []v1.UserRole{v1.SystemAdminReadonlyRole}}}
+	h, _, _ := newAlertCenterHandler(t, nil, reader)
+	for name, handler := range map[string]gin.HandlerFunc{
+		"rules": h.ListAlertRule, "rule": h.GetAlertRule, "channels": h.ListNotificationChannel, "channel": h.GetNotificationChannel,
+		"templates": h.ListNotificationTemplate, "template": h.GetNotificationTemplate, "deliveries": h.ListNotificationDelivery,
+	} {
+		rsp := call(t, handler, reader, http.MethodGet, "x", "", nil, nil)
+		assert.NotEqual(t, http.StatusForbidden, rsp.Code, name+" "+rsp.Body.String())
+	}
+	for name, handler := range map[string]gin.HandlerFunc{
+		"create rule": h.CreateAlertRule, "update rule": h.UpdateAlertRule, "delete rule": h.DeleteAlertRule,
+		"validate": h.ValidateAlertRule, "silences": h.ListAlertSilence, "create silence": h.CreateAlertSilence,
+		"expire": h.ExpireAlertSilence, "delete silence": h.DeleteAlertSilence, "create channel": h.CreateNotificationChannel,
+		"update channel": h.UpdateNotificationChannel, "delete channel": h.DeleteNotificationChannel, "test": h.TestNotificationChannel,
+		"create template": h.CreateNotificationTemplate, "update template": h.UpdateNotificationTemplate,
+		"delete template": h.DeleteNotificationTemplate, "preview": h.PreviewNotificationTemplate,
+	} {
+		rsp := call(t, handler, reader, http.MethodGet, "x", "", nil, nil)
+		assert.Equal(t, http.StatusForbidden, rsp.Code, name+" "+rsp.Body.String())
+	}
+}
+
 // A silence records its creator, reads its state from the clock, and ends early by moving its end to now.
 func TestAlertSilences(t *testing.T) {
 	h, admin, _ := newAlertCenterHandler(t, nil)
@@ -434,6 +459,14 @@ func TestPostTest(t *testing.T) {
 	assert.Error(t, err)
 	_, err = postTest(context.Background(), "://bad", "text/plain", "x")
 	assert.Error(t, err)
+
+	// The address, whose path or query carries the channel's credential, is not in the error.
+	for _, address := range []string{"http://127.0.0.1:1/webhook/T0KEN?code=S3CRET", "http://exa\x7fmple.com/webhook/T0KEN?code=S3CRET"} {
+		_, err = postTest(context.Background(), address, "text/plain", "x")
+		require.Error(t, err, address)
+		assert.NotContains(t, err.Error(), "T0KEN", address)
+		assert.NotContains(t, err.Error(), "S3CRET", address)
+	}
 }
 
 // Templates are written and read with their references; one in use cannot be deleted, and a preview renders an
