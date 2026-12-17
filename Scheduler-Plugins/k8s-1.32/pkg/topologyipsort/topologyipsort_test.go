@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"testing"
 
@@ -1055,10 +1056,18 @@ func TestRackNodeCache(t *testing.T) {
 			bound: map[string]string{"p0": "n1"}, want: "n1=p0 n2=p1"},
 		{name: "a pod that is only assumed holds its node", pods: 2,
 			assumed: map[string]string{"p0": "n1"}, want: "n1=p0 n2=p1"},
+		{name: "pods that share a node need that node once", pods: 3,
+			racks: map[string]string{"n1": "a", "n2": "b", "n3": "a"},
+			bound: map[string]string{"p0": "n1", "p1": "n1"}, infeasible: []string{"n4", "n5", "n6", "n7", "n8"},
+			want: "n1=p0 n1=p1 n3=p2"},
 		{name: "a deleted pod that is still in the snapshot does not hold its node", pods: 2,
 			bound: map[string]string{"p0": "n1"}, deleted: "n2", want: "n1=p0 n2=p1"},
 		{name: "a pod bound to a node that is not listed is left out", pods: 2,
 			bound: map[string]string{"p0": "n9"}, want: "n1=p1"},
+		{name: "a pod bound to a node that is not listed needs no node", pods: 4,
+			racks: map[string]string{"n1": "a", "n2": "a", "n3": "b", "n4": "b", "n5": "b"},
+			bound: map[string]string{"p0": "n9"}, infeasible: []string{"n6", "n7", "n8"},
+			want: "n3=p1 n4=p2 n5=p3"},
 		{name: "a rebuilt plan stays in the rack of the group", pods: 2, racks: racks(5),
 			bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5"}, want: "n5=p0 n6=p1"},
 		{name: "a pod between its placed peers gets the node between them", pods: 3,
@@ -1084,6 +1093,8 @@ func TestRackNodeCache(t *testing.T) {
 			preferred: []string{"n5", "n6"}, want: "n5=p0 n6=p1"},
 		{name: "a rebuilt plan stays inside the preferred nodes", pods: 2, preferred: []string{"n5", "n6"},
 			bound: map[string]string{"p0": "n5"}, infeasible: []string{"n5"}, want: "n5=p0 n6=p1"},
+		{name: "preferred nodes hold a group whose pods share one of them", pods: 4, preferred: []string{"n5", "n6"},
+			bound: map[string]string{"p0": "n5", "p1": "n5", "p2": "n5"}, want: "n5=p0 n5=p1 n5=p2 n6=p3"},
 		{name: "one preferred node short, the group goes elsewhere", pods: 2,
 			preferred: []string{"n5", "n6"}, infeasible: []string{"n5"}, want: "n1=p0 n2=p1"},
 		{name: "a group that holds a node outside its preferred nodes is planned without them", pods: 2,
@@ -1203,6 +1214,53 @@ func TestRackNodeCache(t *testing.T) {
 			}
 			if strings.Join(got, " ") != tt.want {
 				t.Errorf("rackNodeCache() plan = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestGroupNodes checks which pods of a node snapshot count as placed pods of a group.
+func TestGroupNodes(t *testing.T) {
+	pod := func(name, namespace, group string) *corev1.Pod {
+		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: namespace, UID: types.UID(namespace + "/" + name),
+		}}
+		if group != "" {
+			p.Labels = map[string]string{v1alpha1.PodGroupLabel: group}
+		}
+		return p
+	}
+	nodeInfo := func(name string, pods ...*corev1.Pod) *framework.NodeInfo {
+		n := framework.NewNodeInfo(pods...)
+		n.SetNode(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
+		return n
+	}
+	nodes := []*framework.NodeInfo{
+		nodeInfo("n1", pod("p0", "default", "job"), pod("x", "default", "other")),
+		nodeInfo("n2", pod("p0", "elsewhere", "job"), pod("solo", "default", "")),
+		nodeInfo("n3", pod("p1", "default", "job"), pod("p2", "default", "job")),
+	}
+	tests := []struct {
+		name      string
+		namespace string
+		group     string
+		want      string
+	}{
+		{"the pods of the group in its namespace", "default", "job", "default/p0=n1 default/p1=n3 default/p2=n3"},
+		{"a group of the same name in another namespace", "elsewhere", "job", "elsewhere/p0=n2"},
+		{"a group without placed pods", "default", "none", ""},
+		{"pods without a group are not a group", "default", "", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for uid, n := range groupNodes(nodes, tt.namespace, tt.group) {
+				got = append(got, string(uid)+"="+n.name)
+			}
+			sort.Strings(got)
+			if strings.Join(got, " ") != tt.want {
+				t.Errorf("groupNodes() = %v, want %v", got, tt.want)
 			}
 		})
 	}

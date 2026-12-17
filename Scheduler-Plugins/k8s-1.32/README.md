@@ -17,4 +17,8 @@ GOWORK=off GOTOOLCHAIN=go1.24.2 CGO_ENABLED=0 go build \
   -o bin/kube-scheduler cmd/scheduler/main.go
 ```
 
+Keep the `v0.0.` prefix of `gitVersion`. The value must begin with `v<major>.<minor>.<patch>`, or the binary
+panics when it starts. With major and minor 0 the scheduler takes the Kubernetes version of its libraries, 1.32,
+as its own; any other major and minor become the version its feature gates are checked against.
+
 Remove this directory once no cluster runs chart 0.31.8.

@@ -123,7 +123,14 @@ func (t *TopologyIPSort) rackNodeCache(ctx context.Context, state *framework.Cyc
 			candidates = append(candidates, n)
 		}
 	}
-	free := planNodes(lh, candidates, held, preferred, getUnit(pod), len(pods))
+	// The group needs the nodes it holds and one node for each pod that has none.
+	count := len(held)
+	for _, p := range pods {
+		if _, ok := placed[p.UID]; !ok && p.Spec.NodeName == "" {
+			count++
+		}
+	}
+	free := planNodes(lh, candidates, held, preferred, getUnit(pod), count)
 	// A placed pod keeps its node; the selected nodes go to the pods that have no node yet, in order.
 	plan := []node{}
 	for _, p := range pods {
@@ -212,7 +219,9 @@ func planNodes(lh klog.Logger, candidates []*framework.NodeInfo, held map[string
 // taken and the rest is selected in the other racks.
 func selectNodes(lh klog.Logger, candidates []*framework.NodeInfo, held map[string]struct{}, unit, count int) []node {
 	rackNodes := buildRackNodes(candidates)
-	lh.V(4).Info("RackNodeCache", "rackNodes", fmt.Sprintf("%+v", rackNodes))
+	if lh.V(4).Enabled() {
+		lh.V(4).Info("RackNodeCache", "rackNodes", fmt.Sprintf("%+v", rackNodes))
+	}
 	filters := filter(rackNodes, unit, count)
 	selected := 0
 	for _, n := range filters {
@@ -320,7 +329,9 @@ func (t *TopologyIPSort) Score(ctx context.Context, state *framework.CycleState,
 		if err != nil {
 			return framework.MinNodeScore, framework.NewStatus(framework.Error, err.Error())
 		}
-		lh.Info("RackNodeCache", "rackNodesCache", fmt.Sprintf("%+v score pod name %s", c, pod.Name))
+		if lh.V(4).Enabled() {
+			lh.V(4).Info("RackNodeCache", "rackNodesCache", fmt.Sprintf("%+v score pod name %s", c, pod.Name))
+		}
 		t.cache = c
 	}
 
