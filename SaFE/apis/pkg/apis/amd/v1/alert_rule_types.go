@@ -17,6 +17,11 @@ const (
 	AlertManagedByLabel = "primus-safe.amd.com/managed-by"
 	// AlertControllerName is the value of AlertManagedByLabel.
 	AlertControllerName = "alert-controller"
+	// AlertRuleFinalizer holds a rule until what it rendered is removed from every data plane.
+	AlertRuleFinalizer = PrimusSafeDomain + "alertrule.finalizer"
+	// AlertRuleVMRulePrefix starts the name of the VMRule a metric rule renders into, which goes on
+	// with the rule's name.
+	AlertRuleVMRulePrefix = "alertrule-"
 
 	// LogRulesConfigMap is the ConfigMap, in primus-safe-dataplane on each data-plane cluster, into which the alert
 	// controller renders the log rules that select the cluster: one key per rule, named after it, holding the
@@ -225,8 +230,13 @@ type AlertRuleStatus struct {
 
 type AlertRuleClusterStatus struct {
 	Name string `json:"name"`
-	// Synced is true once the cluster holds the rule as it is now.
+	// Synced is true once the cluster accepted the rule as it is now: its VMRule or its key of the log rules
+	// ConfigMap is written. It does not say that vmalert or dataplane-api loaded it.
 	Synced bool `json:"synced"`
+	// Written is recorded before the rule is first written to the cluster, so the rule may be there until it is
+	// removed; a cluster the rule was never written to holds nothing to remove.
+	// +optional
+	Written bool `json:"written,omitempty"`
 	// Message says why the rule is not synced.
 	// +optional
 	Message string `json:"message,omitempty"`

@@ -341,36 +341,9 @@ func (r *AddonSuiteController) deleteUnusedTemplates(ctx context.Context, suite 
 // A cluster being deleted or released is not selected: ClusterReconciler removes its Addons, and a suite must not
 // create them again.
 func (r *AddonSuiteController) selectClusters(ctx context.Context, suite *v1.AddonSuite) ([]*v1.Cluster, map[string]bool, error) {
-	var clusters []*v1.Cluster
-	missing := map[string]bool{}
-	if sel := suite.Spec.Clusters.Selector; sel != nil {
-		selector, err := metav1.LabelSelectorAsSelector(sel)
-		if err != nil {
-			return nil, nil, err
-		}
-		list := &v1.ClusterList{}
-		if err := r.List(ctx, list, client.MatchingLabelsSelector{Selector: selector}); err != nil {
-			return nil, nil, err
-		}
-		for i := range list.Items {
-			if !clusterGoing(&list.Items[i]) {
-				clusters = append(clusters, &list.Items[i])
-			}
-		}
-	} else {
-		for _, name := range suite.Spec.Clusters.Names {
-			cluster := &v1.Cluster{}
-			err := r.Get(ctx, types.NamespacedName{Name: name}, cluster)
-			if apierrors.IsNotFound(err) {
-				missing[name] = true
-				cluster = &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: name}}
-			} else if err != nil {
-				return nil, nil, err
-			} else if clusterGoing(cluster) {
-				continue
-			}
-			clusters = append(clusters, cluster)
-		}
+	clusters, missing, err := selectedClusters(ctx, r.Client, &suite.Spec.Clusters)
+	if err != nil {
+		return nil, nil, err
 	}
 	rank := map[string]int{}
 	if suite.Spec.Rollout != nil {
@@ -389,6 +362,44 @@ func (r *AddonSuiteController) selectClusters(ctx context.Context, suite *v1.Add
 			return clusters[i].Name < clusters[j].Name
 		}
 	})
+	return clusters, missing, nil
+}
+
+// selectedClusters returns the clusters sel selects, by name. A cluster named in sel.Names that does not exist is
+// returned too, with its name only, and reported in missing. A cluster being deleted or released is not selected.
+func selectedClusters(ctx context.Context, c client.Reader, sel *v1.SuiteClusterSelector) ([]*v1.Cluster, map[string]bool, error) {
+	var clusters []*v1.Cluster
+	missing := map[string]bool{}
+	if sel.Selector != nil {
+		selector, err := metav1.LabelSelectorAsSelector(sel.Selector)
+		if err != nil {
+			return nil, nil, err
+		}
+		list := &v1.ClusterList{}
+		if err := c.List(ctx, list, client.MatchingLabelsSelector{Selector: selector}); err != nil {
+			return nil, nil, err
+		}
+		for i := range list.Items {
+			if !clusterGoing(&list.Items[i]) {
+				clusters = append(clusters, &list.Items[i])
+			}
+		}
+	} else {
+		for _, name := range sel.Names {
+			cluster := &v1.Cluster{}
+			err := c.Get(ctx, types.NamespacedName{Name: name}, cluster)
+			if apierrors.IsNotFound(err) {
+				missing[name] = true
+				cluster = &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: name}}
+			} else if err != nil {
+				return nil, nil, err
+			} else if clusterGoing(cluster) {
+				continue
+			}
+			clusters = append(clusters, cluster)
+		}
+	}
+	sort.SliceStable(clusters, func(i, j int) bool { return clusters[i].Name < clusters[j].Name })
 	return clusters, missing, nil
 }
 

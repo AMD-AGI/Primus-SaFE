@@ -11,7 +11,9 @@ import (
 
 const (
 	AlertKind = "Alert"
-	// AlertNamespace is where dataplane-api writes the Alert objects, on each data-plane cluster.
+	// AlertNamespace is where dataplane-api writes the Alert objects, on each data-plane cluster, and where the
+	// alert controller writes the rules vmalert and dataplane-api read. The alert center requires the data plane
+	// installed in it.
 	AlertNamespace = "primus-safe-dataplane"
 	// AlertNamePrefix starts the name of an Alert object, which goes on with the first 16 hex digits of
 	// its fingerprint.
