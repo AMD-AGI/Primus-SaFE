@@ -540,6 +540,30 @@ func TestAlertNodeNamesDoNotCross(t *testing.T) {
 	assert.Equal(t, []string{"crusoe.1111111111111111"}, ids(got.Items))
 }
 
+// A Node object without a Kubernetes name, named as another node's Kubernetes name, does not take that node's alerts,
+// whether the other node is in another workspace or in none, and in either list order.
+func TestAlertNodeObjectNameYieldsToAKubernetesName(t *testing.T) {
+	for _, other := range []string{"ws-other", ""} {
+		// The list is in name order, so the named node's object name puts it before or after the other.
+		for _, namedObject := range []string{"a-node", "z-node"} {
+			t.Run(fmt.Sprintf("other workspace %q, named node %s", other, namedObject), func(t *testing.T) {
+				m := member()
+				m.Spec.Resources = map[string][]string{common.UserWorkspaces: {"ws-n"}}
+				unnamed := workspaceNode("gpu-x", "crusoe", "ws-n")
+				named := workspaceNode(namedObject, "crusoe", other)
+				named.Status.MachineStatus.HostName = "gpu-x"
+				h, _, db, readers := newAlertHandler(t, m, unnamed, named)
+				workloadRows(db)
+				readers["crusoe"].alerts = []dataplaneclient.Alert{
+					{Fingerprint: fp("1"), AlertName: "a", Status: "firing", NodeName: "gpu-x", FiredAt: at(1, 0)},
+				}
+				got := decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, m, http.MethodGet, "", "", nil, nil).Body.Bytes())
+				assert.Empty(t, got.Items)
+			})
+		}
+	}
+}
+
 // The detail of an alert is every firing of it, newest first, with where it was sent.
 func TestGetAlert(t *testing.T) {
 	h, admin, db, readers := newAlertHandler(t)

@@ -244,21 +244,37 @@ func (h *Handler) nodeWorkspaces(ctx context.Context) (map[string]map[string]str
 		return nil, err
 	}
 	out := map[string]map[string]string{}
-	for i := range nodes.Items {
-		n := &nodes.Items[i]
-		cluster, ws := v1.GetLabel(n, v1.ClusterIdLabel), v1.GetLabel(n, v1.WorkspaceIdLabel)
-		if cluster == "" || ws == "" {
-			continue
+	named := map[string]map[string]bool{}
+	put := func(cluster, name, ws string) {
+		if ws == "" {
+			return
 		}
 		if out[cluster] == nil {
 			out[cluster] = map[string]string{}
 		}
-		// The object's name only when the Kubernetes name is not known: it can be another node's Kubernetes name.
-		name := n.GetK8sNodeName()
-		if name == "" {
-			name = n.Name
-		}
 		out[cluster][name] = ws
+	}
+	for i := range nodes.Items {
+		n := &nodes.Items[i]
+		cluster, name := v1.GetLabel(n, v1.ClusterIdLabel), n.GetK8sNodeName()
+		if cluster == "" || name == "" {
+			continue
+		}
+		if named[cluster] == nil {
+			named[cluster] = map[string]bool{}
+		}
+		named[cluster][name] = true
+		put(cluster, name, v1.GetLabel(n, v1.WorkspaceIdLabel))
+	}
+	// The object's name only when the Kubernetes name is not known, and no node of the cluster, in a workspace or
+	// not, has it as its Kubernetes name.
+	for i := range nodes.Items {
+		n := &nodes.Items[i]
+		cluster := v1.GetLabel(n, v1.ClusterIdLabel)
+		if cluster == "" || n.GetK8sNodeName() != "" || named[cluster][n.Name] {
+			continue
+		}
+		put(cluster, n.Name, v1.GetLabel(n, v1.WorkspaceIdLabel))
 	}
 	return out, nil
 }
