@@ -27,6 +27,7 @@ import (
 	ctrlruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
@@ -103,10 +104,12 @@ func (at *alertRuleTest) rule(name string) *v1.AlertRule {
 	return rule
 }
 
+// update changes a rule's spec and moves its generation, as the API server does and the fake client does not.
 func (at *alertRuleTest) update(name string, change func(*v1.AlertRule)) {
 	at.t.Helper()
 	rule := at.rule(name)
 	change(rule)
+	rule.Generation++
 	require.NoError(at.t, at.r.Update(context.Background(), rule))
 }
 
@@ -167,7 +170,7 @@ func TestAlertRuleRendersAMetricRule(t *testing.T) {
 	rule := at.rule("gpu-hang")
 	assert.Contains(t, rule.Finalizers, v1.AlertRuleFinalizer)
 	assert.Equal(t, int64(1), rule.Status.ObservedGeneration)
-	assert.Equal(t, []v1.AlertRuleClusterStatus{{Name: "c1", Synced: true}, {Name: "gone", Message: "the cluster does not exist"}},
+	assert.Equal(t, []v1.AlertRuleClusterStatus{{Name: "c1", Synced: true, Written: true}, {Name: "gone", Message: "the cluster does not exist"}},
 		rule.Status.Clusters)
 
 	obj := at.vmRule("c1", "gpu-hang")
@@ -179,7 +182,7 @@ func TestAlertRuleRendersAMetricRule(t *testing.T) {
 	assert.Equal(t, "gpu-hang", group["name"])
 	assert.Equal(t, []any{map[string]any{
 		"alert": "gpu-hang", "expr": `increase(kernel_error_events_total{error_type="gpu_hang"}[5m]) > 0`,
-		"for": "1m0s", "keep_firing_for": "5m0s",
+		"for": "1m", "keep_firing_for": "5m",
 		"labels":      map[string]any{"team": "infra", "cluster": "c1", "rule": "gpu-hang", "severity": "critical"},
 		"annotations": map[string]any{"summary": "GPU hang on {{ $labels.node }}"},
 	}}, group["rules"])
@@ -252,28 +255,38 @@ func TestAlertRuleFollowsTheSelector(t *testing.T) {
 	require.NoError(t, at.r.Update(context.Background(), c2))
 	at.reconcile("r")
 	assert.Nil(t, at.vmRule("c2", "r"))
-	assert.Equal(t, []v1.AlertRuleClusterStatus{{Name: "c1", Synced: true}}, at.rule("r").Status.Clusters)
+	assert.Equal(t, []v1.AlertRuleClusterStatus{{Name: "c1", Synced: true, Written: true}}, at.rule("r").Status.Clusters)
 	assert.Len(t, at.r.allRules(context.Background(), c2), 1)
 }
 
-// A cluster the controller cannot reach is reported, retried, and, once not selected, kept in the status until the
-// rule can be removed from it.
+// A cluster the controller cannot reach is reported and retried. Once not selected, one the rule was never written
+// to leaves the status at once; one it was written to stays there until the rule can be removed from it.
 func TestAlertRuleUnreachableClusters(t *testing.T) {
 	at := newAlertRuleTest(t, suiteCluster("c1"), suiteCluster("c2"), metricRule("r", "c1", "c2"))
 	at.refused["c2"] = errors.New("the client for cluster c2 is not found")
 	assert.Equal(t, alertRuleRetry, at.reconcile("r").RequeueAfter)
-	assert.Equal(t, []v1.AlertRuleClusterStatus{{Name: "c1", Synced: true},
+	assert.Equal(t, []v1.AlertRuleClusterStatus{{Name: "c1", Synced: true, Written: true},
 		{Name: "c2", Message: "the client for cluster c2 is not found"}}, at.rule("r").Status.Clusters)
-
 	at.update("r", func(rule *v1.AlertRule) { rule.Spec.Clusters.Names = []string{"c1"} })
 	at.reconcile("r")
+	assert.Equal(t, []v1.AlertRuleClusterStatus{{Name: "c1", Synced: true, Written: true}}, at.rule("r").Status.Clusters)
+
+	delete(at.refused, "c2")
+	at.update("r", func(rule *v1.AlertRule) { rule.Spec.Clusters.Names = []string{"c1", "c2"} })
+	at.reconcile("r")
+	require.NotNil(t, at.vmRule("c2", "r"))
+	at.refused["c2"] = errors.New("unreachable")
+	at.update("r", func(rule *v1.AlertRule) { rule.Spec.Clusters.Names = []string{"c1"} })
+	assert.Equal(t, alertRuleRetry, at.reconcile("r").RequeueAfter)
 	status := at.rule("r").Status.Clusters
 	require.Len(t, status, 2)
+	assert.True(t, status[1].Written)
 	assert.Contains(t, status[1].Message, "not selected any more")
 
 	delete(at.refused, "c2")
 	at.reconcile("r")
-	assert.Equal(t, []v1.AlertRuleClusterStatus{{Name: "c1", Synced: true}}, at.rule("r").Status.Clusters)
+	assert.Nil(t, at.vmRule("c2", "r"))
+	assert.Equal(t, []v1.AlertRuleClusterStatus{{Name: "c1", Synced: true, Written: true}}, at.rule("r").Status.Clusters)
 }
 
 // A VMRule the data plane refuses, because the operator is not installed say, is reported per cluster.
@@ -396,6 +409,128 @@ func TestAlertRuleBadSelector(t *testing.T) {
 	_, err := at.r.Reconcile(context.Background(), ctrlruntime.Request{NamespacedName: types.NamespacedName{Name: "r"}})
 	assert.Error(t, err)
 	assert.Equal(t, ctrlruntime.Result{}, at.reconcile("missing"))
+}
+
+// Deleting a rule tries every cluster it was written to: a reachable one is cleaned even when an earlier one is not,
+// and leaves the status, while the unreachable one stays with the reason and holds the rule. A cluster the rule was
+// never written to holds nothing.
+func TestAlertRuleDeletionTriesEveryCluster(t *testing.T) {
+	at := newAlertRuleTest(t, suiteCluster("a"), suiteCluster("b"), suiteCluster("never"), metricRule("r", "a", "b", "never"))
+	at.refused["never"] = errors.New("the client for cluster never is not found")
+	at.reconcile("r")
+	require.NotNil(t, at.vmRule("b", "r"))
+
+	require.NoError(t, at.r.Delete(context.Background(), at.rule("r")))
+	at.refused["a"] = errors.New("unreachable")
+	assert.Equal(t, alertRuleRetry, at.reconcile("r").RequeueAfter)
+	assert.Nil(t, at.vmRule("b", "r"))
+	status := at.rule("r").Status.Clusters
+	require.Len(t, status, 1)
+	assert.Equal(t, "a", status[0].Name)
+	assert.Contains(t, status[0].Message, "the rule is deleted and cannot be removed: unreachable")
+
+	delete(at.refused, "a")
+	at.reconcile("r")
+	assert.Nil(t, at.vmRule("a", "r"))
+	err := at.r.Get(context.Background(), types.NamespacedName{Name: "r"}, &v1.AlertRule{})
+	assert.True(t, apierrors.IsNotFound(err), "the rule is still there: %v", err)
+}
+
+// A cluster is recorded in the status before the rule is first written to it, so a status patch that fails after
+// the write does not lose it: the rule is still removed from it when it is deleted.
+func TestAlertRuleRecordsAClusterBeforeWritingToIt(t *testing.T) {
+	scheme, err := genMockScheme()
+	require.NoError(t, err)
+	patches := 0
+	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1.AlertRule{}).
+		WithObjects(suiteCluster("c1"), metricRule("r", "c1")).
+		WithInterceptorFuncs(interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+			patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if patches++; patches > 1 {
+				return errors.New("the status patch failed")
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		}}).Build()
+	at := newAlertRuleTest(t)
+	at.r.Client = cl
+	_, err = at.r.Reconcile(context.Background(), ctrlruntime.Request{NamespacedName: types.NamespacedName{Name: "r"}})
+	assert.EqualError(t, err, "the status patch failed")
+	require.NotNil(t, at.vmRule("c1", "r"))
+	assert.Equal(t, []v1.AlertRuleClusterStatus{{Name: "c1", Written: true, Message: "being written"}}, at.rule("r").Status.Clusters)
+
+	require.NoError(t, cl.Delete(context.Background(), at.rule("r")))
+	patches = -100
+	at.reconcile("r")
+	assert.Nil(t, at.vmRule("c1", "r"))
+}
+
+// A retry for a failed cluster does not write the healthy ones again until the resync, or until the rule changes.
+func TestAlertRuleRetriesOnlyTheFailedClusters(t *testing.T) {
+	at := newAlertRuleTest(t, suiteCluster("ok"), suiteCluster("bad"), metricRule("r", "ok", "bad"))
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	at.r.now = func() time.Time { return now }
+	at.refused["bad"] = errors.New("unreachable")
+	applies := func() int {
+		n := 0
+		for _, a := range at.plane("ok").dyn.Actions() {
+			if a.GetVerb() == "patch" {
+				n++
+			}
+		}
+		return n
+	}
+	at.reconcile("r")
+	at.reconcile("r")
+	assert.Equal(t, 1, applies(), "a retry wrote the healthy cluster again")
+	assert.True(t, at.rule("r").Status.Clusters[1].Synced)
+
+	at.update("r", func(rule *v1.AlertRule) { rule.Spec.Annotations = nil })
+	at.reconcile("r")
+	assert.Equal(t, 2, applies(), "a changed rule")
+	now = now.Add(alertRuleResync)
+	at.reconcile("r")
+	assert.Equal(t, 3, applies(), "after the resync")
+}
+
+// A cluster deleted while a rule selects it by name is reported as gone, and holds neither the rule nor its deletion.
+func TestAlertRuleClusterDeletedWhileSelected(t *testing.T) {
+	at := newAlertRuleTest(t, suiteCluster("c1"), metricRule("r", "c1"))
+	at.reconcile("r")
+	require.NoError(t, at.r.Delete(context.Background(), &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1"}}))
+	assert.Equal(t, alertRuleRetry, at.reconcile("r").RequeueAfter)
+	assert.Equal(t, []v1.AlertRuleClusterStatus{{Name: "c1", Written: true, Message: "the cluster does not exist"}},
+		at.rule("r").Status.Clusters)
+	require.NoError(t, at.r.Delete(context.Background(), at.rule("r")))
+	at.reconcile("r")
+	err := at.r.Get(context.Background(), types.NamespacedName{Name: "r"}, &v1.AlertRule{})
+	assert.True(t, apierrors.IsNotFound(err), "the rule is still there: %v", err)
+}
+
+// A duration is rendered in the largest whole unit vmalert reads, never below a millisecond.
+func TestRuleDuration(t *testing.T) {
+	for d, want := range map[time.Duration]string{time.Microsecond: "1ms", 1500 * time.Millisecond: "1500ms",
+		90 * time.Second: "90s", 5 * time.Minute: "5m", 2 * time.Hour: "2h", 61 * time.Minute: "61m"} {
+		assert.Equal(t, want, ruleDuration(d), d.String())
+	}
+}
+
+// A log rule's manager owns only its key, so removing the key leaves no entry of it in managedFields.
+func TestLogRuleManagerLeavesWithItsKey(t *testing.T) {
+	ctx := context.Background()
+	d := dataPlane{kube: kubefake.NewClientset(), dynamic: newFakeDynamic()}
+	for _, name := range []string{"a", "b"} {
+		require.NoError(t, d.applyLogRule(ctx, logRule(name), "c1"))
+	}
+	require.NoError(t, d.removeLogRule(ctx, "a"))
+	cm, err := d.kube.CoreV1().ConfigMaps(v1.AlertNamespace).Get(ctx, v1.LogRulesConfigMap, metav1.GetOptions{})
+	require.NoError(t, err)
+	var managers []string
+	for _, f := range cm.ManagedFields {
+		managers = append(managers, f.Manager)
+	}
+	assert.ElementsMatch(t, []string{alertRuleFieldManager, logRuleFieldManager("b")}, managers)
+	assert.Equal(t, v1.AlertControllerName, cm.Labels[v1.AlertManagedByLabel])
+	assert.Equal(t, []string{"b"}, keysOf(cm.Data))
 }
 
 func TestClusterMessageIsBounded(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,10 +27,12 @@ import (
 // vmRuleGVR is the VictoriaMetrics operator's VMRule, which vmalert on the data plane runs.
 var vmRuleGVR = schema.GroupVersionResource{Group: "operator.victoriametrics.com", Version: "v1beta1", Resource: "vmrules"}
 
-// alertRuleFieldManager owns the VMRules; a log rule's key of the ConfigMap is owned by a manager of its own (logRuleFieldManager),
-// so the rules applied at once each set their own key and none removes another's.
+// alertRuleFieldManager owns the VMRules and the label of the log rules ConfigMap; a log rule's key of the ConfigMap
+// is owned by a manager of its own (logRuleFieldManager), so the rules applied at once each set their own key and
+// none removes another's, and a manager that owns only its key leaves managedFields with the key.
 const alertRuleFieldManager = v1.AlertControllerName
 
+// logRuleFieldManager is the field manager of a log rule's key of the log rules ConfigMap.
 func logRuleFieldManager(rule string) string { return v1.AlertControllerName + "/" + rule }
 
 // reservedRuleLabels are the labels the platform sets on every alert of a rule; the webhook refuses them in a rule.
@@ -53,6 +56,7 @@ func ruleLabels(rule *v1.AlertRule, cluster string) map[string]string {
 	return out
 }
 
+// stringMapAny is m as the map an unstructured object holds.
 func stringMapAny(m map[string]string) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {
@@ -66,10 +70,10 @@ func vmRule(rule *v1.AlertRule, cluster string) *unstructured.Unstructured {
 	m := rule.Spec.Metric
 	r := map[string]any{"alert": rule.Name, "expr": m.Expr, "labels": stringMapAny(ruleLabels(rule, cluster))}
 	if m.For != nil && m.For.Duration > 0 {
-		r["for"] = m.For.Duration.String()
+		r["for"] = ruleDuration(m.For.Duration)
 	}
 	if m.KeepFiringFor != nil && m.KeepFiringFor.Duration > 0 {
-		r["keep_firing_for"] = m.KeepFiringFor.Duration.String()
+		r["keep_firing_for"] = ruleDuration(m.KeepFiringFor.Duration)
 	}
 	if len(rule.Spec.Annotations) > 0 {
 		r["annotations"] = stringMapAny(rule.Spec.Annotations)
@@ -87,6 +91,21 @@ func vmRule(rule *v1.AlertRule, cluster string) *unstructured.Unstructured {
 	return obj
 }
 
+// ruleDuration is d as vmalert reads a duration: a whole number of the largest of h, m, s and ms that divides it,
+// rounded up to a millisecond. Go's own form has fractions and µs, which the MetricsQL duration parser refuses.
+func ruleDuration(d time.Duration) string {
+	ms := (d + time.Millisecond - 1) / time.Millisecond
+	for _, u := range []struct {
+		ms   time.Duration
+		unit string
+	}{{3600000, "h"}, {60000, "m"}, {1000, "s"}} {
+		if ms%u.ms == 0 {
+			return fmt.Sprintf("%d%s", ms/u.ms, u.unit)
+		}
+	}
+	return fmt.Sprintf("%dms", ms)
+}
+
 // renderedLogRule is the value of a log rule's key in the log rules ConfigMap of cluster.
 func renderedLogRule(rule *v1.AlertRule, cluster string) (string, error) {
 	b, err := json.Marshal(v1.RenderedLogRule{
@@ -99,6 +118,7 @@ func renderedLogRule(rule *v1.AlertRule, cluster string) (string, error) {
 	return string(b), err
 }
 
+// applyVMRule writes a metric rule's VMRule whole, so a field the rule no longer has is removed.
 func (d dataPlane) applyVMRule(ctx context.Context, rule *v1.AlertRule, cluster string) error {
 	if d.dynamic == nil {
 		return fmt.Errorf("no dynamic client for the cluster")
@@ -109,6 +129,7 @@ func (d dataPlane) applyVMRule(ctx context.Context, rule *v1.AlertRule, cluster 
 	return err
 }
 
+// deleteVMRule deletes a rule's VMRule; one that is not there is deleted already.
 func (d dataPlane) deleteVMRule(ctx context.Context, rule string) error {
 	if d.dynamic == nil {
 		return fmt.Errorf("no dynamic client for the cluster")
@@ -120,16 +141,21 @@ func (d dataPlane) deleteVMRule(ctx context.Context, rule string) error {
 	return err
 }
 
+// applyLogRule writes a log rule's key of the log rules ConfigMap: the ConfigMap's label under alertRuleFieldManager,
+// then the key under the rule's own manager.
 func (d dataPlane) applyLogRule(ctx context.Context, rule *v1.AlertRule, cluster string) error {
 	value, err := renderedLogRule(rule, cluster)
 	if err != nil {
 		return err
 	}
-	cm := applycorev1.ConfigMap(v1.LogRulesConfigMap, v1.AlertNamespace).
-		WithLabels(map[string]string{v1.AlertManagedByLabel: v1.AlertControllerName}).
-		WithData(map[string]string{rule.Name: value})
-	_, err = d.kube.CoreV1().ConfigMaps(v1.AlertNamespace).Apply(ctx, cm,
-		metav1.ApplyOptions{FieldManager: logRuleFieldManager(rule.Name), Force: true})
+	configMaps := d.kube.CoreV1().ConfigMaps(v1.AlertNamespace)
+	labels := applycorev1.ConfigMap(v1.LogRulesConfigMap, v1.AlertNamespace).
+		WithLabels(map[string]string{v1.AlertManagedByLabel: v1.AlertControllerName})
+	if _, err := configMaps.Apply(ctx, labels, metav1.ApplyOptions{FieldManager: alertRuleFieldManager, Force: true}); err != nil {
+		return err
+	}
+	key := applycorev1.ConfigMap(v1.LogRulesConfigMap, v1.AlertNamespace).WithData(map[string]string{rule.Name: value})
+	_, err = configMaps.Apply(ctx, key, metav1.ApplyOptions{FieldManager: logRuleFieldManager(rule.Name), Force: true})
 	return err
 }
 
