@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,6 +27,7 @@ func alertsConfig(t *testing.T, intake int) *Config {
 server: {port: %d}
 postgres: {host: db.example}
 alerts: {enabled: true, intake_port: %d, max_objects: 10, stale_after: 5m}
+log_rules: {enabled: true, interval: 2m, max_groups: 5}
 `, freePort(t), intake)))
 	if err != nil {
 		t.Fatal(err)
@@ -61,6 +63,21 @@ func TestAlertsConfig(t *testing.T) {
 	if _, err := LoadConfig(writeConfig(t, "postgres: {host: ''}\nalerts: {enabled: false, intake_port: 0}")); err != nil {
 		t.Errorf("alerts off: %v", err)
 	}
+	r := cfg.LogRules.moduleConfig(m.Namespace)
+	if r.Namespace != m.Namespace || r.Interval != 2*time.Minute || r.MaxGroups != 5 || r.ConfigMap != "dataplane-log-rules" ||
+		r.FlushInterval != 10*time.Second {
+		t.Errorf("log rules config %+v", r)
+	}
+	for name, yaml := range map[string]string{
+		"log rules without alerts": "postgres: {host: db}\nalerts: {enabled: false}\nlog_rules: {enabled: true}",
+		"interval above stale":     "postgres: {host: db}\nalerts: {enabled: true}\nlog_rules: {enabled: true, interval: 3m}",
+		"interval above half":      "postgres: {host: db}\nalerts: {enabled: true}\nlog_rules: {enabled: true, interval: 2m59s}",
+		"flush above interval":     "postgres: {host: db}\nalerts: {enabled: true}\nlog_rules: {enabled: true, flush_interval: 2m}",
+	} {
+		if _, err := LoadConfig(writeConfig(t, yaml)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
 	pg := DefaultConfig().Postgres
 	if !strings.Contains(pg.AlertsDSN(), "application_name='dataplane-api-alerts'") || strings.Contains(pg.AlertsDSN(), "read_only") {
 		t.Errorf("alerts DSN %s", pg.AlertsDSN())
@@ -94,6 +111,19 @@ func TestTheAlertsModuleServesItsIntake(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("intake /healthz: %d", resp.StatusCode)
+	}
+	if s.logRules == nil {
+		t.Fatal("log rules enabled, but no module")
+	}
+	resp, err = http.Post(fmt.Sprintf("http://127.0.0.1:%d/api/v1/logs/lines", intake), "application/json",
+		strings.NewReader(`{"logs": [{"message": "x"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != `{"accepted":1,"rules":0}` {
+		t.Errorf("intake lines: %d %s", resp.StatusCode, body)
 	}
 	resp, err = http.Get(fmt.Sprintf("http://127.0.0.1:%d/dataplane/v1/retention", intake))
 	if err != nil {

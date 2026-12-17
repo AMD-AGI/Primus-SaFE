@@ -392,6 +392,19 @@ func TestLogEvent(t *testing.T) {
 	equal(t, ev.Status, "firing", "status")
 }
 
+// A log rule's alert without a message takes its summary and description; one without a name is
+// rejected before the store.
+func TestFireLogAlert(t *testing.T) {
+	m, _ := newTestModule(t, testConfig(), nil)
+	ev := m.logEvent(LogAlert{RuleName: "r", Annotations: map[string]string{"summary": "s", "description": "d"}})
+	equal(t, []any{ev.Message, ev.Annotations}, []any{"s — d", map[string]string{"summary": "s", "description": "d"}}, "event")
+	equal(t, m.logEvent(LogAlert{RuleName: "r", Message: "m", Annotations: map[string]string{"summary": "s"}}).Message, "m", "message")
+	if err := m.FireLogAlert(context.Background(), LogAlert{}); !errors.Is(err, errRejected) {
+		t.Errorf("FireLogAlert without a name: %v", err)
+	}
+	equal(t, testutil.ToFloat64(m.metrics.received.WithLabelValues(SourceLog, resultRejected)), 1.0, "rejected")
+}
+
 func TestAgentEvent(t *testing.T) {
 	m, _ := newTestModule(t, testConfig(), nil)
 	r := AgentCheckResult{ErrorCode: "GPU-001", Category: "gpu", CheckName: "xgmi", Severity: "critical"}

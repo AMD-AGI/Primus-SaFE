@@ -122,6 +122,10 @@ logs:
   # training_performance never receives a row from logs. Empty disables
   # forwarding; the rest of the log pipeline is unaffected either way.
   forwardUrl: ""
+  # Every container log line, those of no workload too, is additionally POSTed here, to dataplane-api's
+  # container log rules: /api/v1/logs/lines on the Service dataplane-alert-intake. While dataplane-api
+  # has no container rule, a batch is sent once a minute only. Empty sends none.
+  rulesUrl: ""
   # POST /api/v1/logs/store: writes log docs pushed by the VK log puller to
   # OpenSearch. Off by default. The bearer token and the OpenSearch password
   # reach the gateway as env from existing Secrets (STORE_TOKEN and

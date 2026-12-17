@@ -235,14 +235,25 @@ func (m *Module) metricEvent(a alertmanagerAlert) *Event {
 
 // LogAlert is one alert of a log rule.
 type LogAlert struct {
-	RuleName   string            `json:"rule_name"`
-	Severity   string            `json:"severity"`
-	NodeName   string            `json:"node_name"`
-	WorkloadID string            `json:"workload_id"`
-	Namespace  string            `json:"namespace"`
-	Pod        string            `json:"pod"`
-	Message    string            `json:"message"`
-	Labels     map[string]string `json:"labels"`
+	RuleName   string `json:"rule_name"`
+	Severity   string `json:"severity"`
+	NodeName   string `json:"node_name"`
+	WorkloadID string `json:"workload_id"`
+	Namespace  string `json:"namespace"`
+	Pod        string `json:"pod"`
+	// Message is the alert's text; without one it is the summary and description annotations.
+	Message     string            `json:"message"`
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+}
+
+// FireLogAlert records a firing alert of a log rule, as POST /api/v1/alerts/log does, for the log
+// rule module in this process.
+func (m *Module) FireLogAlert(ctx context.Context, in LogAlert) error {
+	_, err := m.ingest(ctx, m.logEvent(in))
+	var res intakeResult
+	res.count(SourceLog, m.metrics, err)
+	return err
 }
 
 // handleLog takes the alerts of the log rules, one object or an array; each fires.
@@ -285,16 +296,21 @@ func (m *Module) logEvent(in LogAlert) *Event {
 			labels[k] = v
 		}
 	}
+	message := in.Message
+	if message == "" {
+		message = joinMessage(in.Annotations)
+	}
 	return &Event{
-		AlertName:  in.RuleName,
-		Severity:   in.Severity,
-		Status:     amdv1.AlertStateFiring,
-		Source:     SourceLog,
-		WorkloadID: in.WorkloadID,
-		NodeName:   in.NodeName,
-		Message:    in.Message,
-		Labels:     labels,
-		FiredAt:    m.now(),
+		AlertName:   in.RuleName,
+		Severity:    in.Severity,
+		Status:      amdv1.AlertStateFiring,
+		Source:      SourceLog,
+		WorkloadID:  in.WorkloadID,
+		NodeName:    in.NodeName,
+		Message:     message,
+		Labels:      labels,
+		Annotations: in.Annotations,
+		FiredAt:     m.now(),
 	}
 }
 

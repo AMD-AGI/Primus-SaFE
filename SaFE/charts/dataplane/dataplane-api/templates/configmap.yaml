@@ -107,3 +107,16 @@ data:
       max_open_conns: {{ .maxOpenConns }}
       max_in_flight: {{ .maxInFlight }}
     {{- end }}
+
+    {{- with .Values.logRules }}
+
+    log_rules:
+      enabled: {{ and .enabled $.Values.alerts.enabled }}
+      configmap: {{ .configMap | quote }}
+      reload_interval: {{ .reloadInterval | quote }}
+      interval: {{ .interval | quote }}
+      flush_interval: {{ .flushInterval | quote }}
+      max_event_rows: {{ .maxEventRows }}
+      max_groups: {{ .maxGroups }}
+      max_body_bytes: {{ .maxBodyBytes | int64 }}
+    {{- end }}

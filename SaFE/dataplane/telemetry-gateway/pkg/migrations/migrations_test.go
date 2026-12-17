@@ -88,7 +88,7 @@ func TestApplyBuildsTheRobustSchemaOnceAndIsANoOpAfterwards(t *testing.T) {
 	if max, rows := version(t, db); max != ms[len(ms)-1].Version || rows != len(ms) {
 		t.Errorf("version %d with %d rows, want %d with %d", max, rows, ms[len(ms)-1].Version, len(ms))
 	}
-	for _, table := range []string{"device", "workload_instance_device", "subject_relation", "alert_events", "node_statistic"} {
+	for _, table := range []string{"device", "workload_instance_device", "subject_relation", "alert_events", "node_statistic", "log_rule_matches"} {
 		if !tableExists(t, db, table) {
 			t.Errorf("table %s missing", table)
 		}

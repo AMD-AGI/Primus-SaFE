@@ -17,7 +17,24 @@ const (
 	AlertManagedByLabel = "primus-safe.amd.com/managed-by"
 	// AlertControllerName is the value of AlertManagedByLabel.
 	AlertControllerName = "alert-controller"
+
+	// LogRulesConfigMap is the ConfigMap, in primus-safe-dataplane on each data-plane cluster, into which the alert
+	// controller renders the log rules that select the cluster: one key per rule, named after it, holding the
+	// RenderedLogRule as JSON. dataplane-api's log rule module reads it.
+	LogRulesConfigMap = "dataplane-log-rules"
 )
+
+// RenderedLogRule is a log rule as the alert controller renders it into LogRulesConfigMap: the rule's log block
+// with its name, severity, labels and annotations. A disabled rule is left out.
+type RenderedLogRule struct {
+	Name     string        `json:"name"`
+	Severity AlertSeverity `json:"severity"`
+	LogRule
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
+}
 
 // AlertRuleType says how a rule is evaluated: a metric rule by vmalert on the data plane, a log rule by
 // dataplane-api's log rule module.
@@ -165,7 +182,9 @@ type LogRule struct {
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=1
 	Threshold int32 `json:"threshold,omitempty"`
-	// Window is the period the matches are counted over, above zero and at most 24 hours.
+	// Window is the period the matches are counted over, at most 24 hours, and at least the data plane's
+	// evaluation interval and flush interval together (70s by default): a data plane leaves out a rule with
+	// a shorter one, which would not count the matches between two evaluations.
 	Window metav1.Duration `json:"window"`
 }
 

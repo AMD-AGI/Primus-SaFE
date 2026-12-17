@@ -36,6 +36,7 @@ data:
     logs:
       enabled: {{ .Values.logs.enabled }}
       forward_url: {{ .Values.logs.forwardUrl | quote }}
+      rules_url: {{ .Values.logs.rulesUrl | default "" | quote }}
       {{- $store := dig "store" (dict) .Values.logs }}
       {{- if $store.enabled }}
       # POST /api/v1/logs/store. Both secrets are placeholders resolved from
