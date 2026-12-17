@@ -29,6 +29,8 @@ type StorageClusterStatusApplyConfiguration struct {
 	Additions []StorageDiskAdditionApplyConfiguration `json:"additions,omitempty"`
 	// Data disks leaving the storage, handled one at a time in the listed order
 	Removals []StorageDiskRemovalApplyConfiguration `json:"removals,omitempty"`
+	// Nodes providing data disks that carry taints the storage daemons do not tolerate
+	TaintedNodes []StorageTaintedNodeApplyConfiguration `json:"taintedNodes,omitempty"`
 	// Whether the nodes of an existing backend have been imported into the spec
 	Imported *bool `json:"imported,omitempty"`
 	// Whether the pools and storage classes of a storage installed by the StorageCluster have been set up
@@ -109,6 +111,19 @@ func (b *StorageClusterStatusApplyConfiguration) WithRemovals(values ...*Storage
 			panic("nil value passed to WithRemovals")
 		}
 		b.Removals = append(b.Removals, *values[i])
+	}
+	return b
+}
+
+// WithTaintedNodes adds the given value to the TaintedNodes field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the TaintedNodes field.
+func (b *StorageClusterStatusApplyConfiguration) WithTaintedNodes(values ...*StorageTaintedNodeApplyConfiguration) *StorageClusterStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithTaintedNodes")
+		}
+		b.TaintedNodes = append(b.TaintedNodes, *values[i])
 	}
 	return b
 }

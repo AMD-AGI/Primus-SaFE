@@ -112,6 +112,10 @@ type StorageClusterSpec struct {
 	// Whether a data disk removed from the storage is erased. A disk that is not erased keeps the data of
 	// its storage daemon and is not selected as a blank data disk again.
 	WipeRemovedDisks bool `json:"wipeRemovedDisks,omitempty"`
+	// Whether data disks are added on nodes carrying taints the storage daemons do not tolerate. The
+	// storage daemons are set to tolerate every taint when such a node gives data disks; while false,
+	// the data disks of such a node are not added. It cannot be turned off again.
+	TolerateNodeTaints bool `json:"tolerateNodeTaints,omitempty"`
 }
 
 // StorageOsd is a storage daemon serving one data disk.
@@ -160,6 +164,14 @@ type StorageDiskAddition struct {
 	Message string `json:"message,omitempty"`
 }
 
+// StorageTaintedNode is a node carrying taints the storage daemons do not tolerate.
+type StorageTaintedNode struct {
+	// Name of the SaFE node
+	Node string `json:"node"`
+	// The taints of the node the storage daemons do not tolerate, each as key:effect
+	Taints []string `json:"taints,omitempty"`
+}
+
 // StorageClusterStatus defines the observed state of StorageCluster
 type StorageClusterStatus struct {
 	Phase StorageClusterPhase `json:"phase,omitempty"`
@@ -175,6 +187,8 @@ type StorageClusterStatus struct {
 	Additions []StorageDiskAddition `json:"additions,omitempty"`
 	// Data disks leaving the storage, handled one at a time in the listed order
 	Removals []StorageDiskRemoval `json:"removals,omitempty"`
+	// Nodes providing data disks that carry taints the storage daemons do not tolerate
+	TaintedNodes []StorageTaintedNode `json:"taintedNodes,omitempty"`
 	// Whether the nodes of an existing backend have been imported into the spec
 	Imported bool `json:"imported,omitempty"`
 	// Whether the pools and storage classes of a storage installed by the StorageCluster have been set up

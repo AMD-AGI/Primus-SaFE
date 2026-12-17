@@ -110,6 +110,8 @@ type storageObservation struct {
 	// additions are the nodes whose added data disks wait for the weight of their storage daemons
 	additions []v1.StorageDiskAddition
 	removals  []v1.StorageDiskRemoval
+	// tainted are the nodes providing data disks whose taints the storage daemons do not tolerate
+	tainted []v1.StorageTaintedNode
 	// imported and provisioned are the one-time steps already carried out
 	imported    bool
 	provisioned bool
@@ -225,19 +227,29 @@ func (r *StorageClusterReconciler) syncCeph(ctx context.Context, factory *storag
 		return ctrlruntime.Result{}, err
 	}
 
+	tainted, err := r.listTaintedNodes(ctx, ceph, nodes)
+	if err != nil {
+		return ctrlruntime.Result{}, err
+	}
 	plan := planScale(sc, ceph, nodes)
 	problems, removals := plan.problems, plan.removals
+	requests := plan.requests
+	if !sc.Spec.TolerateNodeTaints {
+		var skipped []string
+		requests, skipped = skipTaintedNodes(requests, tainted)
+		problems = append(problems, skipped...)
+	}
 	probing := 0
 	// Data disks are added before a removal starts; a removal that has started is finished first.
 	removing := len(removals) > 0 && removals[0].Phase != v1.StorageRemovalPending
 	switch {
-	case len(plan.requests) > 0 && !removing:
+	case len(requests) > 0 && !removing:
 		if retry, waiting := r.getRetry(sc); waiting {
 			problems = append(problems, retry.problems...)
 			break
 		}
 		var found []string
-		probing, found, err = r.scaleUp(ctx, factory, sc, ceph, plan.requests)
+		probing, found, err = r.scaleUp(ctx, factory, sc, ceph, requests, tainted)
 		if err != nil {
 			return ctrlruntime.Result{}, err
 		}
@@ -277,6 +289,9 @@ func (r *StorageClusterReconciler) syncCeph(ctx context.Context, factory *storag
 		return ctrlruntime.Result{}, err
 	}
 	obs.removals, obs.imported, obs.provisioned = removals, imported, sc.Status.Provisioned
+	if obs.tainted, err = r.listTaintedNodes(ctx, ceph, nodes); err != nil {
+		return ctrlruntime.Result{}, err
+	}
 	var unweighed []string
 	weighing := 0
 	if obs.additions, weighing, unweighed, err = r.weighAdditions(ctx, factory, sc, ceph, obs.nodes); err != nil {
@@ -345,6 +360,7 @@ func lastObservation(sc *v1.StorageCluster, phase v1.StorageClusterPhase, messag
 
 		additions: sc.Status.Additions,
 		removals:  sc.Status.Removals,
+		tainted:   sc.Status.TaintedNodes,
 
 		imported:    sc.Status.Imported,
 		provisioned: sc.Status.Provisioned,
@@ -413,11 +429,12 @@ func (r *StorageClusterReconciler) pruneNodes(ctx context.Context, sc *v1.Storag
 }
 
 // scaleUp probes the nodes that need more data disks and, once every probe has finished, adds the blank
-// disks it found to the CephCluster in one update, which also lets the storage daemons run on tainted
-// nodes. The nodes are noted on the status first, so that the storage daemons of the added disks are
-// given their weight. It returns the number of probes still running and the requests that could not be met.
-func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *storageClients,
-	sc *v1.StorageCluster, ceph *unstructured.Unstructured, requests []diskRequest) (int, []string, error) {
+// disks it found to the CephCluster in one update. When a tainted node gives data disks, the same update
+// lets the storage daemons tolerate every taint. The nodes are noted on the status first, so that the
+// storage daemons of the added disks are given their weight. It returns the number of probes still
+// running and the requests that could not be met.
+func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *storageClients, sc *v1.StorageCluster,
+	ceph *unstructured.Unstructured, requests []diskRequest, tainted []v1.StorageTaintedNode) (int, []string, error) {
 	image := cephImage(ceph)
 	if image == "" {
 		return 0, []string{"the ceph cluster has no image to probe the data disks with"}, nil
@@ -434,8 +451,10 @@ func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *storage
 		if err = addCephDevices(ceph, additions); err != nil {
 			return 0, nil, err
 		}
-		if _, err = tolerateNodeTaints(ceph); err != nil {
-			return 0, nil, err
+		if sc.Spec.TolerateNodeTaints && addsOnTaintedNode(requests, additions, tainted) {
+			if _, err = tolerateNodeTaints(ceph); err != nil {
+				return 0, nil, err
+			}
 		}
 		if isSafeCephCluster(ceph) {
 			hosts := make([]string, 0, len(additions))
@@ -454,6 +473,77 @@ func (r *StorageClusterReconciler) scaleUp(ctx context.Context, factory *storage
 			sc.Name, sc.CephNamespace(), sc.CephName(), sc.Spec.Cluster, additions)
 	}
 	return 0, problems, nil
+}
+
+// listTaintedNodes returns the nodes providing data disks that carry taints the storage daemons do not
+// tolerate, ordered by name.
+func (r *StorageClusterReconciler) listTaintedNodes(ctx context.Context, ceph *unstructured.Unstructured,
+	nodes *storageNodeIndex) ([]v1.StorageTaintedNode, error) {
+	var tainted []v1.StorageTaintedNode
+	for _, node := range nodes.byName {
+		if taints := untoleratedTaints(ceph, node.Status.Taints); len(taints) > 0 {
+			tainted = append(tainted, v1.StorageTaintedNode{Node: node.Name, Taints: taints})
+		}
+	}
+	if len(tainted) == 0 {
+		return nil, nil
+	}
+	flavors := &v1.NodeFlavorList{}
+	if err := r.List(ctx, flavors); err != nil {
+		return nil, err
+	}
+	withDisks := map[string]struct{}{}
+	for i := range flavors.Items {
+		if disk := flavors.Items[i].Spec.DataDisk; disk != nil && disk.Count > 0 {
+			withDisks[flavors.Items[i].Name] = struct{}{}
+		}
+	}
+	kept := tainted[:0]
+	for _, t := range tainted {
+		if _, ok := withDisks[v1.GetNodeFlavorId(nodes.byName[t.Node])]; ok {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) == 0 {
+		return nil, nil
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].Node < kept[j].Node })
+	return kept, nil
+}
+
+// skipTaintedNodes leaves out the requests of tainted nodes. It returns the remaining requests and the
+// reason each of the others is left out.
+func skipTaintedNodes(requests []diskRequest, tainted []v1.StorageTaintedNode) ([]diskRequest, []string) {
+	taints := map[string][]string{}
+	for _, t := range tainted {
+		taints[t.Node] = t.Taints
+	}
+	var kept []diskRequest
+	var skipped []string
+	for _, req := range requests {
+		if found, ok := taints[req.node]; ok {
+			skipped = append(skipped, fmt.Sprintf(
+				"the data disks of node %s are not added: the storage daemons do not tolerate its taints %s",
+				req.node, strings.Join(found, ", ")))
+			continue
+		}
+		kept = append(kept, req)
+	}
+	return kept, skipped
+}
+
+// addsOnTaintedNode reports whether data disks are being added on a tainted node.
+func addsOnTaintedNode(requests []diskRequest, additions map[string][]string, tainted []v1.StorageTaintedNode) bool {
+	names := map[string]struct{}{}
+	for _, t := range tainted {
+		names[t.Node] = struct{}{}
+	}
+	for _, req := range requests {
+		if _, ok := names[req.node]; ok && len(additions[req.k8sNode]) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // selectDisks probes the nodes of the requests and, once every probe has finished, picks the requested
@@ -566,16 +656,17 @@ func observeCeph(ctx context.Context, factory *storageClients, sc *v1.StorageClu
 func (r *StorageClusterReconciler) report(ctx context.Context, sc *v1.StorageCluster,
 	obs storageObservation, interval time.Duration) (ctrlruntime.Result, error) {
 	status := v1.StorageClusterStatus{
-		Phase:       obs.phase,
-		Message:     obs.message,
-		Health:      obs.health,
-		Capacity:    obs.capacity,
-		Nodes:       obs.nodes,
-		Additions:   obs.additions,
-		Removals:    obs.removals,
-		Imported:    obs.imported,
-		Provisioned: obs.provisioned,
-		UpdateTime:  sc.Status.UpdateTime,
+		Phase:        obs.phase,
+		Message:      obs.message,
+		Health:       obs.health,
+		Capacity:     obs.capacity,
+		Nodes:        obs.nodes,
+		Additions:    obs.additions,
+		Removals:     obs.removals,
+		TaintedNodes: obs.tainted,
+		Imported:     obs.imported,
+		Provisioned:  obs.provisioned,
+		UpdateTime:   sc.Status.UpdateTime,
 	}
 	if !apiequality.Semantic.DeepEqual(status, sc.Status) {
 		status.UpdateTime = &metav1.Time{Time: time.Now().UTC()}

@@ -112,6 +112,12 @@ spec:
                   - name
                   type: object
                 type: array
+              tolerateNodeTaints:
+                description: |-
+                  Whether data disks are added on nodes carrying taints the storage daemons do not tolerate. The
+                  storage daemons are set to tolerate every taint when such a node gives data disks; while false,
+                  the data disks of such a node are not added. It cannot be turned off again.
+                type: boolean
               type:
                 description: Storage backend type
                 type: string
@@ -251,6 +257,26 @@ spec:
                   - device
                   - node
                   - phase
+                  type: object
+                type: array
+              taintedNodes:
+                description: Nodes providing data disks that carry taints the storage
+                  daemons do not tolerate
+                items:
+                  description: StorageTaintedNode is a node carrying taints the storage
+                    daemons do not tolerate.
+                  properties:
+                    node:
+                      description: Name of the SaFE node
+                      type: string
+                    taints:
+                      description: The taints of the node the storage daemons do not
+                        tolerate, each as key:effect
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - node
                   type: object
                 type: array
               updateTime:

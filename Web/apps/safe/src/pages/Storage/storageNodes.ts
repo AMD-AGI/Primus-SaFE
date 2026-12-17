@@ -15,6 +15,10 @@ export interface StorageNodeRow {
   givenDiskCount: number
   // Another storage cluster that already uses data disks of the node
   otherStorageClusterId: string
+  // Disk count requested for the node when the rows were built
+  requestedDiskCount: number
+  // Taints of the node the storage daemons do not tolerate, each as key:effect
+  taints: string[]
   diskCount: number
 }
 
@@ -87,8 +91,10 @@ export function buildNodeRows(
 ): StorageNodeRow[] {
   const requested = new Map((storage?.nodes ?? []).map((n) => [n.name, n.diskCount]))
   const given = new Map((storage?.nodeStatus ?? []).map((n) => [n.name, n.devices?.length ?? 0]))
+  const tainted = new Map((storage?.taintedNodes ?? []).map((n) => [n.node, n.taints ?? []]))
   return candidates.map((c) => {
     const givenDiskCount = given.get(c.nodeId) ?? 0
+    const requestedDiskCount = requested.get(c.nodeId) ?? givenDiskCount
     const usedByOther =
       c.storageClusterId && c.storageClusterId !== storage?.storageClusterId && c.usedDiskCount > 0
     return {
@@ -99,7 +105,9 @@ export function buildNodeRows(
       dataDiskType: c.dataDiskType,
       givenDiskCount,
       otherStorageClusterId: usedByOther ? c.storageClusterId : '',
-      diskCount: requested.get(c.nodeId) ?? givenDiskCount,
+      requestedDiskCount,
+      taints: tainted.get(c.nodeId) ?? [],
+      diskCount: requestedDiskCount,
     }
   })
 }
@@ -107,6 +115,26 @@ export function buildNodeRows(
 // Whether the disk count of a row can be changed
 export function isRowSelectable(row: StorageNodeRow): boolean {
   return row.dataDiskCount > 0 && !row.otherStorageClusterId
+}
+
+// The highest disk count a row can be set to. Unless node taints are tolerated, a tainted node is not
+// given more data disks than it gives or was asked for
+export function rowMaxDiskCount(row: StorageNodeRow, tolerateTaints = true): number {
+  const max = Math.max(row.dataDiskCount, row.givenDiskCount)
+  if (tolerateTaints || !row.taints.length) return max
+  return Math.min(max, Math.max(row.givenDiskCount, row.requestedDiskCount))
+}
+
+// Brings the rows of tainted nodes back within their limit once node taints are no longer tolerated
+export function clampTaintedRows(rows: StorageNodeRow[]) {
+  for (const row of rows) {
+    row.diskCount = Math.min(row.diskCount, rowMaxDiskCount(row, false))
+  }
+}
+
+// Number of tainted nodes the rows add data disks on
+export function countTaintedAdditions(rows: StorageNodeRow[]): number {
+  return rows.filter((row) => row.taints.length && row.diskCount > row.givenDiskCount).length
 }
 
 // The highest disk count among the selectable rows of a flavor
@@ -117,10 +145,16 @@ export function flavorDiskCount(rows: StorageNodeRow[], flavorId: string): numbe
 }
 
 // Sets the disk count of every selectable row of a flavor, kept within the limits of each row
-export function applyFlavorDiskCount(rows: StorageNodeRow[], flavorId: string, diskCount: number) {
+export function applyFlavorDiskCount(
+  rows: StorageNodeRow[],
+  flavorId: string,
+  diskCount: number,
+  tolerateTaints = true,
+) {
   for (const row of rows) {
     if (row.flavorId !== flavorId || !isRowSelectable(row)) continue
-    row.diskCount = Math.min(row.dataDiskCount, Math.max(0, diskCount))
+    const max = Math.min(row.dataDiskCount, rowMaxDiskCount(row, tolerateTaints))
+    row.diskCount = Math.min(max, Math.max(0, diskCount))
   }
 }
 

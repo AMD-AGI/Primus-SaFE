@@ -21,10 +21,17 @@
         out of the storage.
       </el-alert>
 
+      <div class="taint-row">
+        <el-switch v-model="tolerate" :disabled="locked || tolerateLocked" />
+        <span class="taint-label">Tolerate node taints</span>
+        <span class="taint-note">{{ taintNote }}</span>
+      </div>
+
       <NodeDiskTable
         v-model:rows="rows"
         show-given
         :locked="locked"
+        :tolerate-taints="tolerate"
         max-height="max(360px, calc(100vh - 500px))"
       />
 
@@ -73,7 +80,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getStorageCluster,
@@ -88,6 +95,8 @@ import {
   toStorageNodes,
   hasNodeChanges,
   hasActiveRemoval,
+  clampTaintedRows,
+  countTaintedAdditions,
   summarizeAddition,
   summarizeRemoval,
   formatBinaryBytes,
@@ -107,6 +116,8 @@ const rows = ref<StorageNodeRow[]>([])
 const current = ref<StorageClusterItem>()
 // Whether removed data disks are erased; erasing is the default of a new removal
 const wipe = ref(true)
+// Whether data disks are added on nodes carrying taints the storage daemons do not tolerate
+const tolerate = ref(false)
 
 const addition = computed(() => summarizeAddition(rows.value))
 const removal = computed(() => summarizeRemoval(rows.value))
@@ -121,12 +132,32 @@ const wipeRelevant = computed(
 const wipeChanged = computed(
   () => wipeRelevant.value && !!current.value && wipe.value !== current.value.wipeRemovedDisks,
 )
-const changed = computed(() => nodesChanged.value || wipeChanged.value)
+// A Ceph cluster installed by the storage cluster tolerates node taints from the start
+const tolerateLocked = computed(
+  () => !!current.value && (current.value.tolerateNodeTaints || !!current.value.ceph?.provision),
+)
+const tolerateChanged = computed(() => !!current.value && tolerate.value && !tolerateLocked.value)
+const taintedCount = computed(() => rows.value.filter((row) => row.taints.length).length)
+const taintNote = computed(() => {
+  if (tolerateLocked.value) return 'Data disks are added on tainted nodes too.'
+  if (tolerate.value) {
+    return 'Adding data disks on a tainted node lets the storage daemons tolerate every taint and restarts the running ones in turn. This cannot be turned off again.'
+  }
+  return taintedCount.value
+    ? `${taintedCount.value} tainted nodes are skipped: no data disks are added on them.`
+    : 'Tainted nodes are skipped: no data disks are added on them.'
+})
+const changed = computed(() => nodesChanged.value || wipeChanged.value || tolerateChanged.value)
+
+watch(tolerate, (on) => {
+  if (!on) clampTaintedRows(rows.value)
+})
 
 const onOpen = async () => {
   rows.value = []
   current.value = undefined
   wipe.value = true
+  tolerate.value = false
   if (!props.storage) return
   try {
     loading.value = true
@@ -138,6 +169,7 @@ const onOpen = async () => {
     // Removals already requested keep the choice made for them
     wipe.value = storage.removals.length ? storage.wipeRemovedDisks : true
     rows.value = buildNodeRows(nodes?.items || [], storage)
+    tolerate.value = storage.tolerateNodeTaints || !!storage.ceph?.provision
   } finally {
     loading.value = false
   }
@@ -155,10 +187,10 @@ const confirmText = () => {
     parts.push(
       `Add ${addition.value.disks} data disks (${formatBinaryBytes(addition.value.bytes)} raw) on ${addition.value.nodes} nodes to storage ${id}. The storage starts moving data onto the new disks.`,
     )
-    // A Ceph cluster installed by the storage cluster tolerates node taints from the start
-    if (!current.value?.ceph?.provision) {
+    const tainted = countTaintedAdditions(rows.value)
+    if (tainted > 0) {
       parts.push(
-        'The storage daemons are set to tolerate node taints; running storage daemons that did not tolerate them are restarted in turn.',
+        `${tainted} of the nodes are tainted: the storage daemons are set to tolerate every taint and the running storage daemons are restarted in turn.`,
       )
     }
   }
@@ -169,6 +201,9 @@ const confirmText = () => {
         ? 'The removed data disks are erased afterwards.'
         : 'The removed data disks are not erased and are not picked as blank data disks later.',
     )
+  }
+  if (tolerateChanged.value) {
+    parts.push('Tolerating node taints cannot be turned off again.')
   }
   return parts.join(' ')
 }
@@ -186,6 +221,7 @@ const onSubmit = async () => {
   const payload: PatchStorageClusterPayload = {}
   if (nodesChanged.value) payload.nodes = toStorageNodes(rows.value, current.value.nodes)
   if (wipeChanged.value) payload.wipeRemovedDisks = wipe.value
+  if (tolerateChanged.value) payload.tolerateNodeTaints = true
   try {
     submitting.value = true
     await editStorageCluster(current.value.storageClusterId, payload)
@@ -200,6 +236,20 @@ const onSubmit = async () => {
 <style scoped>
 .scale-body {
   min-height: 200px;
+}
+.taint-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.taint-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.taint-note {
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
 }
 .wipe-box {
   margin-top: 16px;

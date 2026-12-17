@@ -37,6 +37,7 @@ const (
 	storageTestNamespace = v1.DefaultCephNamespace
 	storageTestFsid      = "11111111-2222-3333-4444-555555555555"
 	storageTestImage     = "quay.io/ceph/ceph:v19.2.2"
+	storageTestTaint     = "example.com/fault"
 	// storageTestDiskSize is the size in bytes of a data disk of the test node flavor.
 	storageTestDiskSize = "536870912000"
 )
@@ -435,36 +436,106 @@ func TestScaleUpSkipsDisksOfOtherCephClusters(t *testing.T) {
 	assert.Equal(t, []string{"/dev/disk/by-id/scsi-x"}, cephDevices(f.ceph(t, "ceph-b", "ceph-b"), host))
 }
 
-// Adding data disks lets the storage daemons and the jobs preparing their disks run on tainted nodes.
+// newTaintedStorageNodes builds count SaFE nodes of the test cluster, the listed ones carrying a taint.
+func newTaintedStorageNodes(count int, tainted ...int) []client.Object {
+	objs := newTestStorageNodes(count)
+	for _, i := range tainted {
+		objs[i+1].(*v1.Node).Status.Taints = []corev1.Taint{{Key: storageTestTaint, Effect: corev1.TaintEffectNoSchedule}}
+	}
+	return objs
+}
+
+// With the switch on, adding the data disks of a tainted node lets the storage daemons and the jobs
+// preparing their disks tolerate every taint.
 func TestScaleUpLetsDaemonsTolerateNodeTaints(t *testing.T) {
 	t.Parallel()
 	host := testStorageHostName(0)
 	ceph := newTestCephCluster(storageTestNamespace, v1.DefaultCephName, "", storageTestHost{host, []string{"/dev/sdb"}})
 	dedicated := map[string]interface{}{"key": "dedicated", "operator": string(corev1.TolerationOpExists)}
 	require.NoError(t, unstructured.SetNestedSlice(ceph.Object, []interface{}{dedicated}, "spec", "placement", "osd", "tolerations"))
-	f := newStorageFixture(t, append(newTestStorageNodes(1), newTestStorageCluster(false, 2)),
-		[]runtime.Object{newTestOsd("0", host, true)}, ceph)
+	sc := newTestStorageCluster(false, 2)
+	sc.Spec.TolerateNodeTaints = true
+	f := newStorageFixture(t, append(newTaintedStorageNodes(1, 0), sc), []runtime.Object{newTestOsd("0", host, true)}, ceph)
 
-	f.sync(t)
+	sc = f.sync(t)
+	assert.Equal(t, []v1.StorageTaintedNode{{Node: testStorageNodeName(0), Taints: []string{storageTestTaint + ":NoSchedule"}}},
+		sc.Status.TaintedNodes)
 	require.Len(t, f.pods(t), 1)
 	f.finishPod(t, f.pods(t)[0].Name, 0, newTestDiskLine("sdb")+newTestDiskLine("sdc")+
 		"OSD sdb id=0 fsid="+storageTestFsid+"\n")
-	f.sync(t)
+	sc = f.sync(t)
 
 	ceph = f.ceph(t, storageTestNamespace, v1.DefaultCephName)
 	require.Equal(t, []string{"/dev/sdb", "/dev/sdc"}, cephDevices(ceph, host))
 	every := map[string]interface{}{"operator": string(corev1.TolerationOpExists)}
 	daemons, _, _ := unstructured.NestedSlice(ceph.Object, "spec", "placement", "osd", "tolerations")
-	assert.Equal(t, []interface{}{dedicated, every}, daemons)
+	assert.Equal(t, []interface{}{every, dedicated}, daemons)
 	jobs, _, _ := unstructured.NestedSlice(ceph.Object, "spec", "placement", "prepareosd", "tolerations")
 	assert.Equal(t, []interface{}{every}, jobs)
+	assert.Empty(t, sc.Status.TaintedNodes)
 }
 
-// A placement that already tolerates every taint is left as it is.
+// With the switch off, the data disks of a tainted node are not added; the other nodes are served and the
+// placement of the storage daemons stays as it is.
+func TestScaleUpSkipsTaintedNodes(t *testing.T) {
+	t.Parallel()
+	for _, tolerate := range []bool{false, true} {
+		clean, tainted := testStorageHostName(0), testStorageHostName(1)
+		// With the switch on, the tainted node asks for nothing and the placement stays as it is too
+		sc := newTestStorageCluster(false, 1, 1)
+		sc.Spec.TolerateNodeTaints = tolerate
+		if tolerate {
+			sc.Spec.Nodes = sc.Spec.Nodes[:1]
+		}
+		f := newStorageFixture(t, append(newTaintedStorageNodes(2, 1), sc), nil,
+			newTestCephCluster(storageTestNamespace, v1.DefaultCephName, ""))
+
+		f.sync(t)
+		require.Len(t, f.pods(t), 1)
+		assert.Equal(t, clean, f.pods(t)[0].Spec.NodeName)
+		f.finishPod(t, f.pods(t)[0].Name, 0, newTestDiskLine("sdb"))
+		sc = f.sync(t)
+
+		ceph := f.ceph(t, storageTestNamespace, v1.DefaultCephName)
+		assert.Equal(t, []string{"/dev/sdb"}, cephDevices(ceph, clean))
+		assert.Empty(t, cephDevices(ceph, tainted))
+		placement, _, _ := unstructured.NestedMap(ceph.Object, "spec", "placement")
+		assert.Empty(t, placement)
+		assert.Equal(t, []v1.StorageTaintedNode{{Node: testStorageNodeName(1), Taints: []string{storageTestTaint + ":NoSchedule"}}},
+			sc.Status.TaintedNodes)
+		if !tolerate {
+			assert.Equal(t, v1.StorageClusterFailed, sc.Status.Phase)
+			assert.Contains(t, sc.Status.Message, "the data disks of node "+testStorageNodeName(1)+" are not added")
+		}
+	}
+}
+
+// A taint counts only when it keeps pods off the node and no toleration of the storage daemons matches it.
+func TestUntoleratedTaints(t *testing.T) {
+	t.Parallel()
+	ceph := newTestCephCluster(storageTestNamespace, v1.DefaultCephName, "")
+	controlPlane := map[string]interface{}{"key": "node-role.kubernetes.io/control-plane",
+		"operator": string(corev1.TolerationOpExists), "effect": string(corev1.TaintEffectNoSchedule)}
+	for _, scope := range cephDaemonScopes {
+		require.NoError(t, unstructured.SetNestedSlice(ceph.Object, []interface{}{controlPlane}, "spec", "placement", scope, "tolerations"))
+	}
+	taints := []corev1.Taint{
+		{Key: "node-role.kubernetes.io/control-plane", Effect: corev1.TaintEffectNoSchedule},
+		{Key: "node-role.kubernetes.io/control-plane", Effect: corev1.TaintEffectNoExecute},
+		{Key: storageTestTaint, Effect: corev1.TaintEffectNoSchedule},
+		{Key: "soft", Effect: corev1.TaintEffectPreferNoSchedule},
+	}
+	assert.Equal(t, []string{storageTestTaint + ":NoSchedule", "node-role.kubernetes.io/control-plane:NoExecute"},
+		untoleratedTaints(ceph, taints))
+}
+
+// A placement that already tolerates every taint for an unlimited time is left as it is.
 func TestTolerateNodeTaintsKeepsSufficientPlacement(t *testing.T) {
 	t.Parallel()
-	every := map[string]interface{}{
-		"tolerations": []interface{}{map[string]interface{}{"operator": string(corev1.TolerationOpExists)}}}
+	wildcard := map[string]interface{}{"operator": string(corev1.TolerationOpExists)}
+	limited := map[string]interface{}{"key": corev1.TaintNodeUnreachable, "operator": string(corev1.TolerationOpExists),
+		"effect": string(corev1.TaintEffectNoExecute), "tolerationSeconds": int64(30)}
+	every := map[string]interface{}{"tolerations": []interface{}{wildcard}}
 	cases := []struct {
 		name    string
 		before  map[string]interface{}
@@ -478,6 +549,10 @@ func TestTolerateNodeTaintsKeepsSufficientPlacement(t *testing.T) {
 			map[string]interface{}{"osd": every, "prepareosd": every}},
 		{"storage daemons only", map[string]interface{}{"osd": every}, false,
 			map[string]interface{}{"osd": every, "prepareosd": every}},
+		{"storage daemons limited in time", map[string]interface{}{
+			"all": every, "osd": map[string]interface{}{"tolerations": []interface{}{limited}}}, false,
+			map[string]interface{}{
+				"all": every, "osd": map[string]interface{}{"tolerations": []interface{}{wildcard, limited}}}},
 	}
 	for _, c := range cases {
 		ceph := newTestCephCluster(storageTestNamespace, v1.DefaultCephName, "")
@@ -488,7 +563,7 @@ func TestTolerateNodeTaintsKeepsSufficientPlacement(t *testing.T) {
 		require.NoError(t, err)
 		placement, _, _ := unstructured.NestedMap(ceph.Object, "spec", "placement")
 		assert.Equal(t, c.after, placement, c.name)
-		assert.Equal(t, len(c.after) != len(c.before), changed, c.name)
+		assert.Equal(t, !assert.ObjectsAreEqual(c.before, c.after), changed, c.name)
 	}
 }
 

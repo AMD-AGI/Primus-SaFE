@@ -242,6 +242,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.StorageOsdApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("StorageStatus"):
 		return &amdv1.StorageStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("StorageTaintedNode"):
+		return &amdv1.StorageTaintedNodeApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("SuiteChart"):
 		return &amdv1.SuiteChartApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("SuiteChecks"):

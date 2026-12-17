@@ -12,6 +12,7 @@ import (
 
 	"gotest.tools/assert"
 	admissionv1 "k8s.io/api/admission/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -99,4 +100,34 @@ func TestStorageClusterSpecFrozenWhileDeleting(t *testing.T) {
 	released.Finalizers = nil
 	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, released, old))
 	assert.Assert(t, resp.Allowed)
+}
+
+// The data disks of a tainted node are added only with tolerateNodeTaints, which is not turned off again.
+func TestStorageClusterTaintedNodes(t *testing.T) {
+	t.Parallel()
+	cluster := storageTestCluster
+	flavor := &v1.NodeFlavor{
+		ObjectMeta: metav1.ObjectMeta{Name: "f1"},
+		Spec:       v1.NodeFlavorSpec{DataDisk: &v1.DiskFlavor{Count: 2, Quantity: resource.MustParse("500Gi")}},
+	}
+	node := &v1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{v1.NodeFlavorIdLabel: "f1"}},
+		Spec:       v1.NodeSpec{Cluster: &cluster},
+	}
+	old := newStorageClusterForTest("s1", "rook-ceph", "rook-ceph")
+	old.Status.TaintedNodes = []v1.StorageTaintedNode{{Node: "n1", Taints: []string{"example.com/fault:NoSchedule"}}}
+	v := newStorageClusterValidator(t, old, flavor, node)
+
+	added := old.DeepCopy()
+	added.Spec.Nodes = []v1.StorageNode{{Name: "n1", DiskCount: 1}}
+	resp := v.Handle(context.Background(), newRequest(t, admissionv1.Update, added, old))
+	assert.Assert(t, !resp.Allowed)
+
+	tolerated := added.DeepCopy()
+	tolerated.Spec.TolerateNodeTaints = true
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, tolerated, old))
+	assert.Assert(t, resp.Allowed)
+
+	resp = v.Handle(context.Background(), newRequest(t, admissionv1.Update, added, tolerated))
+	assert.Assert(t, !resp.Allowed)
 }

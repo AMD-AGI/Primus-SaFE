@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -257,7 +258,8 @@ func (v *StorageClusterValidator) validateUnique(ctx context.Context, sc *v1.Sto
 	return nil
 }
 
-// validateImmutableFields ensures the hosting cluster, the type and the backend cannot be modified.
+// validateImmutableFields ensures the hosting cluster, the type and the backend cannot be modified, and
+// that tolerateNodeTaints is not turned off.
 func (v *StorageClusterValidator) validateImmutableFields(newSc, oldSc *v1.StorageCluster) error {
 	if newSc.Spec.Cluster != oldSc.Spec.Cluster {
 		return field.Forbidden(field.NewPath("spec").Key("cluster"), "immutable")
@@ -272,12 +274,16 @@ func (v *StorageClusterValidator) validateImmutableFields(newSc, oldSc *v1.Stora
 		(newSc.IsProvisioned() && !apiequality.Semantic.DeepEqual(newSc.Spec.Ceph.Provision, oldSc.Spec.Ceph.Provision)) {
 		return field.Forbidden(field.NewPath("spec").Key("ceph").Key("provision"), "immutable")
 	}
+	if oldSc.Spec.TolerateNodeTaints && !newSc.Spec.TolerateNodeTaints {
+		return field.Forbidden(field.NewPath("spec").Key("tolerateNodeTaints"), "cannot be turned off")
+	}
 	return nil
 }
 
 // validateNodes checks every added node and every node asked for more data disks against its cluster and
 // node flavor. The disk count of a node is limited by the dataDisk count of its node flavor; a listed
-// node can be lowered down to 0.
+// node can be lowered down to 0. A node carrying taints the storage daemons do not tolerate is given
+// more data disks only with tolerateNodeTaints.
 func (v *StorageClusterValidator) validateNodes(ctx context.Context, newSc, oldSc *v1.StorageCluster) error {
 	seen := make(map[string]struct{}, len(newSc.Spec.Nodes))
 	for _, n := range newSc.Spec.Nodes {
@@ -298,6 +304,15 @@ func (v *StorageClusterValidator) validateNodes(ctx context.Context, newSc, oldS
 		}
 		if err := v.validateNode(ctx, newSc, n); err != nil {
 			return err
+		}
+		if oldSc == nil || newSc.Spec.TolerateNodeTaints {
+			continue
+		}
+		for _, tainted := range oldSc.Status.TaintedNodes {
+			if tainted.Node == n.Name {
+				return fmt.Errorf("the storage daemons do not tolerate the taints %s of node %s, "+
+					"set tolerateNodeTaints to add its data disks", strings.Join(tainted.Taints, ", "), n.Name)
+			}
 		}
 	}
 	return nil

@@ -134,7 +134,7 @@ func (h *Handler) getStorageCluster(c *gin.Context) (interface{}, error) {
 }
 
 // patchStorageCluster replaces the node list of a storage cluster and sets whether removed data disks
-// are erased.
+// are erased and whether data disks are added on tainted nodes.
 func (h *Handler) patchStorageCluster(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
 	name := c.GetString(common.Name)
@@ -164,6 +164,10 @@ func (h *Handler) patchStorageCluster(c *gin.Context) (interface{}, error) {
 		sc.Spec.WipeRemovedDisks = *req.WipeRemovedDisks
 		changed = true
 	}
+	if req.TolerateNodeTaints != nil && *req.TolerateNodeTaints != sc.Spec.TolerateNodeTaints {
+		sc.Spec.TolerateNodeTaints = *req.TolerateNodeTaints
+		changed = true
+	}
 	if !changed {
 		return nil, nil
 	}
@@ -172,7 +176,7 @@ func (h *Handler) patchStorageCluster(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	klog.InfoS("patched storage cluster", "name", sc.Name, "nodes", sc.Spec.Nodes,
-		"wipeRemovedDisks", sc.Spec.WipeRemovedDisks)
+		"wipeRemovedDisks", sc.Spec.WipeRemovedDisks, "tolerateNodeTaints", sc.Spec.TolerateNodeTaints)
 	return nil, nil
 }
 
@@ -283,20 +287,22 @@ func (h *Handler) getAdminStorageCluster(ctx context.Context, name string) (*v1.
 // cvtToStorageClusterResponseItem converts a storage cluster object to a response item format.
 func cvtToStorageClusterResponseItem(sc *v1.StorageCluster) view.StorageClusterResponseItem {
 	item := view.StorageClusterResponseItem{
-		StorageClusterId: sc.Name,
-		ClusterId:        sc.Spec.Cluster,
-		Type:             sc.Spec.Type,
-		DeletionPolicy:   sc.Spec.DeletionPolicy,
-		Ceph:             sc.Spec.Ceph,
-		Nodes:            sc.Spec.Nodes,
-		WipeRemovedDisks: sc.Spec.WipeRemovedDisks,
-		Phase:            sc.Status.Phase,
-		Message:          sc.Status.Message,
-		Health:           sc.Status.Health,
-		Capacity:         sc.Status.Capacity,
-		NodeStatus:       sc.Status.Nodes,
-		Removals:         sc.Status.Removals,
-		CreationTime:     timeutil.FormatRFC3339(sc.CreationTimestamp.Time),
+		StorageClusterId:   sc.Name,
+		ClusterId:          sc.Spec.Cluster,
+		Type:               sc.Spec.Type,
+		DeletionPolicy:     sc.Spec.DeletionPolicy,
+		Ceph:               sc.Spec.Ceph,
+		Nodes:              sc.Spec.Nodes,
+		WipeRemovedDisks:   sc.Spec.WipeRemovedDisks,
+		TolerateNodeTaints: sc.Spec.TolerateNodeTaints,
+		Phase:              sc.Status.Phase,
+		Message:            sc.Status.Message,
+		Health:             sc.Status.Health,
+		Capacity:           sc.Status.Capacity,
+		NodeStatus:         sc.Status.Nodes,
+		Removals:           sc.Status.Removals,
+		TaintedNodes:       sc.Status.TaintedNodes,
+		CreationTime:       timeutil.FormatRFC3339(sc.CreationTimestamp.Time),
 	}
 	if item.Nodes == nil {
 		item.Nodes = []v1.StorageNode{}
@@ -306,6 +312,9 @@ func cvtToStorageClusterResponseItem(sc *v1.StorageCluster) view.StorageClusterR
 	}
 	if item.Removals == nil {
 		item.Removals = []v1.StorageDiskRemoval{}
+	}
+	if item.TaintedNodes == nil {
+		item.TaintedNodes = []v1.StorageTaintedNode{}
 	}
 	if !sc.GetDeletionTimestamp().IsZero() {
 		item.Phase = v1.StorageClusterDeleting

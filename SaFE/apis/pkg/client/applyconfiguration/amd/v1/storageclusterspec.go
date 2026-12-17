@@ -29,6 +29,10 @@ type StorageClusterSpecApplyConfiguration struct {
 	// Whether a data disk removed from the storage is erased. A disk that is not erased keeps the data of
 	// its storage daemon and is not selected as a blank data disk again.
 	WipeRemovedDisks *bool `json:"wipeRemovedDisks,omitempty"`
+	// Whether data disks are added on nodes carrying taints the storage daemons do not tolerate. The
+	// storage daemons are set to tolerate every taint when such a node gives data disks; while false,
+	// the data disks of such a node are not added. It cannot be turned off again.
+	TolerateNodeTaints *bool `json:"tolerateNodeTaints,omitempty"`
 }
 
 // StorageClusterSpecApplyConfiguration constructs a declarative configuration of the StorageClusterSpec type for use with
@@ -87,5 +91,13 @@ func (b *StorageClusterSpecApplyConfiguration) WithNodes(values ...*StorageNodeA
 // If called multiple times, the WipeRemovedDisks field is set to the value of the last call.
 func (b *StorageClusterSpecApplyConfiguration) WithWipeRemovedDisks(value bool) *StorageClusterSpecApplyConfiguration {
 	b.WipeRemovedDisks = &value
+	return b
+}
+
+// WithTolerateNodeTaints sets the TolerateNodeTaints field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the TolerateNodeTaints field is set to the value of the last call.
+func (b *StorageClusterSpecApplyConfiguration) WithTolerateNodeTaints(value bool) *StorageClusterSpecApplyConfiguration {
+	b.TolerateNodeTaints = &value
 	return b
 }

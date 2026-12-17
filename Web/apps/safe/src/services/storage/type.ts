@@ -45,6 +45,12 @@ export interface StorageDiskRemoval {
   message?: string
 }
 
+export interface StorageTaintedNode {
+  node: string
+  // Taints the storage daemons do not tolerate, each as key:effect
+  taints?: string[]
+}
+
 export type StorageDeletionPolicy = 'Retain' | 'Destroy'
 
 export interface StorageClusterItem {
@@ -55,12 +61,14 @@ export interface StorageClusterItem {
   ceph?: CephStorageSpec
   nodes: StorageNode[]
   wipeRemovedDisks: boolean
+  tolerateNodeTaints: boolean
   phase: string
   message: string
   health: string
   capacity: StorageCapacity
   nodeStatus: StorageNodeStatus[]
   removals: StorageDiskRemoval[]
+  taintedNodes: StorageTaintedNode[]
   creationTime: string
   updateTime: string
 }
@@ -76,6 +84,8 @@ export interface CreateStorageClusterPayload {
 export interface PatchStorageClusterPayload {
   nodes?: StorageNode[]
   wipeRemovedDisks?: boolean
+  // Only sent to turn it on; it cannot be turned off again
+  tolerateNodeTaints?: boolean
 }
 
 export interface StorageCandidateNode {
