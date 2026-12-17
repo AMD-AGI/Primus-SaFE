@@ -12,7 +12,7 @@
           24h Utilization <span class="opacity-70">(Avg)</span>
         </div>
         <el-tooltip :content="title">
-          <div class="opacity-70 truncate max-w-60">{{ title || '' }}</div>
+          <div class="opacity-70 truncate max-w-60">{{ title }}</div>
         </el-tooltip>
       </div>
     </template>
@@ -27,20 +27,63 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import { getLensHourlyStats } from '@/services/workload'
+import { last24hUtcExact } from '@/utils/index'
+import {
+  toUtilSeries,
+  type GpuHourlyStat,
+  type GpuUtilSeries,
+  type GpuUtilWorkload,
+} from './gpuUtil'
+
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 
+// The dialog charts a workload's hourly average GPU utilization over the last 24 hours, and reads
+// it each time it opens.
 const props = defineProps<{
   visible: boolean
-  loading?: boolean
-  series: { x: string[]; avg: (number | null)[] }
-  title?: string
+  workload?: GpuUtilWorkload
 }>()
-const emit = defineEmits(['update:visible'])
+const emit = defineEmits<{ 'update:visible': [value: boolean] }>()
+
+const title = computed(() =>
+  props.workload ? `${props.workload.workspaceId}/${props.workload.workloadId}` : '',
+)
+const loading = ref(false)
+const series = ref<GpuUtilSeries>({ x: [], avg: [] })
+
+// Counts the reads, so that an answer arriving after a later read began is not drawn under the
+// later workload's title.
+let reads = 0
+
+const load = async (w: GpuUtilWorkload) => {
+  const read = ++reads
+  series.value = { x: [], avg: [] }
+  loading.value = true
+  try {
+    const { start_time, end_time } = last24hUtcExact()
+    const res = await getLensHourlyStats({
+      cluster: w.clusterId,
+      namespace: w.workspaceId,
+      workload_name: w.workloadId,
+      order_by: 'time',
+      order_direction: 'desc',
+      start_time,
+      end_time,
+    })
+    const rows = ((res?.data?.data ?? res?.data ?? res) as GpuHourlyStat[]) || []
+    if (read === reads) series.value = toUtilSeries(rows)
+  } catch {
+    // The request layer has shown the failure; the chart stays empty.
+  } finally {
+    if (read === reads) loading.value = false
+  }
+}
 
 const el = ref<HTMLDivElement | null>(null)
 let chart: echarts.ECharts | null = null
@@ -52,7 +95,8 @@ const render = () => {
     window.addEventListener('resize', resize)
   }
 
-  const n = props.series.avg?.length ?? 0
+  const { x, avg } = series.value
+  const n = avg.length
   const step = n <= 12 ? 1 : Math.ceil(n / 12)
 
   const isDark =
@@ -80,7 +124,7 @@ const render = () => {
       backgroundColor: tooltipBg,
       borderColor: tooltipBorder,
       textStyle: { color: colorText },
-      valueFormatter: (v: any) => (v == null ? '-' : `${(+v).toFixed(1)}%`),
+      valueFormatter: (v: unknown) => (v == null ? '-' : `${Number(v).toFixed(1)}%`),
       axisPointer: {
         type: 'line',
         lineStyle: { color: pointerColor, width: 1 },
@@ -96,7 +140,7 @@ const render = () => {
 
     xAxis: {
       type: 'category',
-      data: props.series.x,
+      data: x,
       axisTick: { show: false },
       axisLabel: {
         color: colorSubtext,
@@ -121,7 +165,7 @@ const render = () => {
         symbol: 'circle',
         symbolSize: step === 1 ? 4 : 3,
         showAllSymbol: step === 1,
-        data: props.series.avg,
+        data: avg,
         lineStyle: { width: 1.8 },
         areaStyle: { opacity: isDark ? 0.1 : 0.08 },
         label: {
@@ -135,11 +179,10 @@ const render = () => {
           padding: [2, 4],
           textBorderColor: isDark ? 'rgba(0,0,0,0.35)' : 'rgba(255,255,255,0.35)', // Improve contrast
           textBorderWidth: 2,
-          formatter: (p: any) => {
-            const val = p.value
-            if (val == null) return ''
+          formatter: (p: { value: number | null; dataIndex: number }) => {
+            if (p.value == null) return ''
             if (step !== 1 && p.dataIndex % step !== 0) return ''
-            return `${(+val).toFixed(0)}%`
+            return `${p.value.toFixed(0)}%`
           },
         },
         emphasis: { focus: 'series' },
@@ -150,17 +193,19 @@ const render = () => {
 
 const resize = () => chart?.resize()
 
-onMounted(render)
 onBeforeUnmount(() => {
   window.removeEventListener('resize', resize)
   chart?.dispose()
   chart = null
 })
-watch(() => props.series, render, { deep: true })
+watch(series, render)
 watch(
   () => props.visible,
   (v) => {
-    if (v) setTimeout(render, 0)
+    if (!v) return
+    if (props.workload) load(props.workload)
+    // The chart's element exists only once the dialog has opened.
+    setTimeout(render, 0)
   },
 )
 </script>
