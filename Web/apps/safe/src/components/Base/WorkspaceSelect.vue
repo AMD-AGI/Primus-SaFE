@@ -1,8 +1,10 @@
 <template>
   <el-select
+    ref="selectRef"
     :model-value="store.currentWorkspaceId"
     class="ws-select w-full"
     popper-class="ws-select-popper"
+    no-data-text="No workspace yet"
     @visible-change="(v: any) => v && refetch()"
     @update:model-value="onWorkspaceChange"
     :teleported="false"
@@ -29,12 +31,19 @@
         <span class="ws-label">{{ ws.workspaceName }}</span>
       </div>
     </el-option>
+
+    <!-- Under the list, empty or not, a user who is not a system administrator finds where to ask for a workspace -->
+    <template v-if="!userStore.hasManagerAccess" #footer>
+      <el-button type="primary" link @click="requestAccess">Request workspace access</el-button>
+    </template>
   </el-select>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useDark } from '@vueuse/core'
+import type { ElSelect } from 'element-plus'
+import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useRoute, useRouter } from 'vue-router'
 import type { ScopesKeys } from '@/services/base/type'
@@ -43,7 +52,9 @@ const route = useRoute()
 const router = useRouter()
 
 const store = useWorkspaceStore()
+const userStore = useUserStore()
 const isDark = useDark()
+const selectRef = ref<InstanceType<typeof ElSelect>>()
 
 const getRequiredScopeByPath = (path: string): ScopesKeys | undefined => {
   // Detail pages also validate by basePath
@@ -97,6 +108,12 @@ const selected = computed(
 )
 
 const refetch = () => store.fetchWorkspace(true)
+
+// The sidebar stays mounted across the navigation, so the open list is closed first.
+const requestAccess = () => {
+  selectRef.value?.blur()
+  router.push('/workspace-access')
+}
 
 // After switching workspace, auto-redirect if current page has no permission in new workspace
 watch(
@@ -183,5 +200,9 @@ const dotStyle = (label: string) => ({
   --el-bg-color-overlay: var(--safe-card);
   --el-text-color-regular: var(--safe-text);
   --el-border-color-light: var(--safe-border);
+}
+/* The request entry starts where the options do */
+.ws-select-popper .el-select-dropdown__footer {
+  padding: 8px 20px;
 }
 </style>
