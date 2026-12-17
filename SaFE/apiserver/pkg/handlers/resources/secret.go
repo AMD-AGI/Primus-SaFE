@@ -330,7 +330,8 @@ func (h *Handler) deleteSecret(c *gin.Context) (interface{}, error) {
 // refuseChannelSecret refuses a Secret named as a notification channel's address is: the channel handlers own those,
 // reading them directly, and every other path that resolves a Secret (this API, workload references, ops jobs,
 // workspace image secrets) goes through getAdminSecret, which refuses them. One made first under such a name would
-// block the channel's creation.
+// block the channel's creation. A CI/CD workload whose Secret is named after its display name cannot use a name with
+// this prefix either; that is accepted.
 func refuseChannelSecret(name string) error {
 	if strings.HasPrefix(name, channelSecretPrefix) {
 		return commonerrors.NewForbidden(fmt.Sprintf("secret %s holds a notification channel's address; manage it through "+

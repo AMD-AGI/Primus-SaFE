@@ -330,8 +330,10 @@ func (h *Handler) updateNotificationChannel(c *gin.Context) (interface{}, error)
 		return nil, err
 	}
 	ctx := c.Request.Context()
-	if req.ResourceVersion != "" && req.ResourceVersion != ch.ResourceVersion {
-		return nil, commonerrors.NewConflict(fmt.Sprintf("channel %s changed since it was read", ch.Name))
+	// The version the request read is compared by the API server, in the dry run, rather than against this read,
+	// which comes from a cache that may not have seen the last write yet.
+	if req.ResourceVersion != "" {
+		ch.ResourceVersion = req.ResourceVersion
 	}
 	ch.Spec = spec
 	if req.Default != nil {

@@ -55,7 +55,8 @@ func newAlertCenterHandler(t *testing.T, db dbclient.Interface, objs ...client.O
 	t.Helper()
 	fixAlertCenterClock(t)
 	h, user := newAdminHandlerWithObjects(objs...)
-	// The fake client gives a created object no UID, which the API server does and a channel's Secret is owned by.
+	// The fake client gives a created object no UID, which the API server does and a channel's Secret is owned by, and
+	// does not compare the version of a dry-run update, which the API server does.
 	var created atomic.Int64
 	h.Client = interceptor.NewClient(h.Client.(client.WithWatch), interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
@@ -63,6 +64,21 @@ func newAlertCenterHandler(t *testing.T, db dbclient.Interface, objs ...client.O
 				obj.SetUID(types.UID(fmt.Sprintf("uid-%d", created.Add(1))))
 			}
 			return c.Create(ctx, obj, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			uo := &client.UpdateOptions{}
+			uo.ApplyOptions(opts)
+			if len(uo.DryRun) > 0 && obj.GetResourceVersion() != "" {
+				current := obj.DeepCopyObject().(client.Object)
+				if err := c.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+					return err
+				}
+				if current.GetResourceVersion() != obj.GetResourceVersion() {
+					return apierrors.NewConflict(schema.GroupResource{Resource: "notificationchannels"}, obj.GetName(),
+						errors.New("the object has been modified"))
+				}
+			}
+			return c.Update(ctx, obj, opts...)
 		}})
 	// NewAccessController is a singleton holding the client of whichever test made it first.
 	h.accessController = &authority.AccessController{Client: h.Client}
@@ -501,6 +517,33 @@ func TestNotificationChannelRefusedPutWritesNoAddress(t *testing.T) {
 		view.NotificationChannelRequest{Type: v1.NotificationChannelWebhook, URL: "https://hooks.example/3", DefaultTemplate: "missing"})
 	assert.Equal(t, http.StatusBadRequest, rsp.Code)
 	assert.Equal(t, "https://hooks.example/1", string(channelSecret(t, kube, "hook").Data["url"]), "a refused PUT wrote the address")
+}
+
+// The version a PUT carries is compared by the API server, not against the handler's read: a read one write behind,
+// as a cache can be, does not refuse the version the last PUT answered.
+func TestNotificationChannelVersionIsComparedByTheServer(t *testing.T) {
+	h, admin, _ := newAlertCenterHandler(t, nil)
+	rsp := call(t, h.CreateNotificationChannel, admin, http.MethodPost, "", "", nil,
+		view.NotificationChannelRequest{Name: "hook", Type: v1.NotificationChannelWebhook, URL: "https://hooks.example/1"})
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	behind := &v1.NotificationChannel{}
+	require.NoError(t, h.Get(context.Background(), client.ObjectKey{Name: "hook"}, behind))
+	rsp = call(t, h.UpdateNotificationChannel, admin, http.MethodPut, "hook", "", nil,
+		view.NotificationChannelRequest{Type: v1.NotificationChannelWebhook, Disabled: true})
+	require.Equal(t, http.StatusOK, rsp.Code)
+	latest := decodeAs[view.NotificationChannelItem](t, rsp.Body.Bytes()).ResourceVersion
+
+	h.Client = interceptor.NewClient(h.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if ch, ok := obj.(*v1.NotificationChannel); ok {
+				behind.DeepCopyInto(ch)
+				return nil
+			}
+			return c.Get(ctx, key, obj, opts...)
+		}})
+	rsp = call(t, h.UpdateNotificationChannel, admin, http.MethodPut, "hook", "", nil,
+		view.NotificationChannelRequest{Type: v1.NotificationChannelWebhook, ResourceVersion: latest})
+	assert.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 }
 
 // Deleting a channel deletes the Secret it owns, so the name can be created again at once; a Secret of another owner

@@ -44,6 +44,7 @@ func (h *Handler) ExpireAlertSilence(c *gin.Context) { handle(c, h.expireAlertSi
 // DeleteAlertSilence deletes a silence.
 func (h *Handler) DeleteAlertSilence(c *gin.Context) { handle(c, h.deleteAlertSilence) }
 
+// silenceState is whether a silence is pending, active or expired at now.
 func silenceState(s *v1.AlertSilence, now time.Time) string {
 	switch {
 	case now.Before(s.Spec.StartsAt.Time):
@@ -55,6 +56,7 @@ func silenceState(s *v1.AlertSilence, now time.Time) string {
 	}
 }
 
+// listAlertSilence pages the silences, newest start first, filtered by state.
 func (h *Handler) listAlertSilence(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -90,6 +92,7 @@ func (h *Handler) listAlertSilence(c *gin.Context) (interface{}, error) {
 	return view.ListAlertSilenceResponse{TotalCount: len(items), Items: items[start:end]}, nil
 }
 
+// createAlertSilence creates a silence from its matchers and its start and end.
 func (h *Handler) createAlertSilence(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -147,6 +150,7 @@ func (h *Handler) expireAlertSilence(c *gin.Context) (interface{}, error) {
 	return cvtToAlertSilenceItem(silence, now), nil
 }
 
+// deleteAlertSilence deletes a silence, which ends it.
 func (h *Handler) deleteAlertSilence(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
@@ -158,6 +162,7 @@ func (h *Handler) deleteAlertSilence(c *gin.Context) (interface{}, error) {
 	return nil, nil
 }
 
+// cvtToAlertSilenceItem is a silence as the API shows it, with its state at now.
 func cvtToAlertSilenceItem(s *v1.AlertSilence, now time.Time) view.AlertSilenceItem {
 	matchers := s.Spec.Matchers
 	if matchers == nil {

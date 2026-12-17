@@ -26,6 +26,7 @@ const deliveryWindow = 7 * 24 * time.Hour
 // ListNotificationDelivery lists the delivery records of the alert notifications and test messages.
 func (h *Handler) ListNotificationDelivery(c *gin.Context) { handle(c, h.listNotificationDelivery) }
 
+// listNotificationDelivery pages the delivery records, newest first, filtered by alert, channel, kind, status and time.
 func (h *Handler) listNotificationDelivery(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
@@ -67,6 +68,7 @@ func (h *Handler) listNotificationDelivery(c *gin.Context) (interface{}, error) 
 	return resp, nil
 }
 
+// cvtToDeliveryItem is a delivery record as the API shows it, without the address it was sent to.
 func cvtToDeliveryItem(n *dbmodel.Notification) view.NotificationDeliveryItem {
 	item := view.NotificationDeliveryItem{ID: strconv.Itoa(int(n.ID)), AlertID: n.Name, Kind: n.Kind, Channel: n.Channel,
 		Status: n.Status, Error: n.Error, Time: formatTime(n.CreatedAt)}
