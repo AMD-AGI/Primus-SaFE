@@ -50,7 +50,9 @@
           </el-tooltip>
         </div>
         <el-text type="info" size="small">
-          Click to insert at the cursor{{ form.format === 'json' ? ', escaped with | json' : '' }}
+          Click to insert at the cursor{{ form.format === 'json' ? ', escaped with | json' : '' }}.
+          Alerts of one rule that fire or resolve together reach a channel, other than a webhook, in
+          one notification: hover a variable for what it holds there.
         </el-text>
       </el-form-item>
       <el-form-item label="Preview">
