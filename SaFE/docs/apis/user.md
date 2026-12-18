@@ -50,6 +50,8 @@ User authentication and access token retrieval.
 
 **Endpoint**: `POST /api/v1/login`
 
+Served when `auth.mode` is `builtin`. External mode does not register this route.
+
 **Authentication Required**: No (Public endpoint)
 
 **Request Example (password)**:
@@ -118,8 +120,8 @@ User authentication and access token retrieval.
 | creationTime | string | User creation time (RFC3339)                                  |
 | restrictedType | int | Restriction: 0 normal, 1 frozen                               |
 | avatarUrl | string | Avatar URL                                                    |
-| token | string | User token, encrypted internally. Empty with `auth.mode: external`: the browser keeps the identity provider's session cookie, and the response sets no cookie |
-| expire | int | Token expire time (Unix seconds); with `auth.mode: external`, the end of the identity provider's session (0 when it reports none) |
+| token | string | User token, encrypted internally |
+| expire | int | Token expire time (Unix seconds) |
 
 Nested workspace object:
 
@@ -351,7 +353,7 @@ Get the workspaces the current user can access and the ones the current user man
 |-------|-------------|
 | workspaces | The workspaces the user can access, each with its ID, display name and sources |
 | managedWorkspaces | The workspaces the user manages, each with its ID, display name and sources |
-| importantWorkspaces | The IDs of the workspaces in `workspaces` where the user is an important user and may use high priority (see [Set or Clear an Important User](./workspace.md#9-set-or-clear-an-important-user)) |
+| importantWorkspaces | The IDs of the workspaces in `workspaces` where the user is an important user and may use high priority and hold the `workload/privileged` grant (see [Set or Clear an Important User](./workspace.md#9-set-or-clear-an-important-user)) |
 | sources | How the user reaches the workspace, in this order: `direct` (the user record, or for `managedWorkspaces` also the workspace's `managers`), then the sorted `group:<name>` (a group mapping) and `team:<id>` (a team binding) sources, then, in `workspaces` only, `default` (a default workspace while `users.join_default_workspaces` is on) |
 
 All three fields are always arrays. A system administrator reaches every workspace without being listed in any, so both lists are empty for one; check `roles` first. A workspace that no longer exists is left out. When `auth.mode` is `external`, the lists include the workspaces the groups and teams of the request map to (see [External Authentication](external-authentication.md)).
@@ -384,7 +386,7 @@ Get the effective workspaces of another user, with the sources of each.
 | Role              | Description                    | Permissions                                             |
 |-------------------|--------------------------------|---------------------------------------------------------|
 | system-admin      | System administrator           | Full control, can manage all resources                  |
-| system-admin-only | System administrator read-only | Can view all resources, but cannot perform operations such as creating, updating, or deleting                            |
+| system-admin-readonly | System administrator read-only | Can view all resources, but cannot perform operations such as creating, updating, or deleting                            |
 | default           | Regular user                   | Can only access authorized workspaces or other resource |
 
 ## User Restriction Types

@@ -1,14 +1,14 @@
 # Image API
 
 ## Overview
-The Image API provides comprehensive management capabilities for container images within the system. It enables users to import images from external registries into the internal Harbor registry, manage image lifecycle, and track import progress. The API supports both flat and hierarchical image listing formats, handles multi-architecture images automatically, and provides detailed progress tracking for asynchronous import operations. Images serve as the foundation for running workloads, providing the necessary runtime environments and dependencies.
+The Image API provides comprehensive management capabilities for container images within the system. It enables users to import images from external registries into the internal Harbor registry, manage image lifecycle, and track import progress. The API supports both flat and hierarchical image listing formats, and provides detailed progress tracking for asynchronous import operations. Images serve as the foundation for running workloads, providing the necessary runtime environments and dependencies.
 
 ### Core Concepts
 
 An image represents a container image artifact stored in the internal Harbor registry, with the following key characteristics:
 
 * Image Import: Asynchronous process of pulling images from external registries and storing them in the internal Harbor registry.
-* Multi-Architecture Support: Automatically handles images built for different CPU architectures (amd64, arm64, etc.).
+* Platform: Import copies the `linux/amd64` platform of the source image only; other architectures are not imported.
 * Status Tracking: Provides real-time status updates during import operations, including layer-by-layer progress information.
 * Image Lifecycle: Manages the complete lifecycle from import to deletion, with detailed metadata and statistics.
 
@@ -138,21 +138,30 @@ Import image from external registry to internal Harbor.
 
 **Field Description**:
 - `source`: Source image full address (e.g., `docker.io/library/nginx:latest`)
-- `secretId`: Optional secret ID for private image authentication. The secret must be of type "image" (created via `/api/v1/secrets` with `type=image`). If provided, the image will be marked as private and require this secret to pull.
+- `secretId`: Optional secret ID for private image authentication. The secret must exist and be of type "image" (created via `/api/v1/secrets` with `type=image`); otherwise the request fails (404 if the secret does not exist, 400 if it is not an image-type secret). The secret is used only to authenticate against the source registry during import. The ID is stored on the image record and returned as `secretId` when listing images.
 
-**Response Example**:
+**Response Example (import started)**:
 ```json
 {
-  "state": 1,
-  "message": "Image import started",
+  "state": 0,
+  "message": "",
   "alreadyImageId": 0
 }
 ```
 
-**State Codes**:
-- `0`: Import failed
-- `1`: Import started
-- `2`: Image already exists
+**Response Example (image already exists)**:
+```json
+{
+  "state": 0,
+  "message": "Image already existed. We don't need to import it again",
+  "alreadyImageId": 123
+}
+```
+
+**Response Fields**:
+- `state`: Always `0`. Do not use it to tell the outcomes apart; failures are returned as HTTP errors.
+- `message`: Empty when the import is started; a short notice when the image already exists.
+- `alreadyImageId`: `0` when the import is started. A non-zero value is the ID of the existing image record with the same destination tag, and no new import is started.
 
 **Notes on Private Images**:
 - When `secretId` is provided, the secret is used to authenticate against the source registry during import
@@ -381,4 +390,4 @@ Import image from external registry to internal Harbor.
 - Image import is asynchronous operation
 - Importing large images may take significant time
 - Supports multiple source registries (Docker Hub, private registries, etc.)
-- Automatically handles multi-architecture images during import
+- Only the `linux/amd64` platform is imported. The import job copies that single platform and does not copy other architectures. If the source is a multi-architecture image that has no `linux/amd64` entry, the request fails
