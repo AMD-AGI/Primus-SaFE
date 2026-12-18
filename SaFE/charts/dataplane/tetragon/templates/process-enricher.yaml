@@ -52,9 +52,10 @@ spec:
             - --output={{ $dir }}/process-events.log
             - --position={{ $dir }}/process-enricher.pos
             - --proc-root=/host/proc
-            - --cri-endpoint=unix:///run/containerd/containerd.sock
+            - --cri-endpoint=unix:///host/cri/{{ base $e.containerdSocket }}
             - --wait={{ $e.wait }}
             - --output-max-bytes={{ $e.outputMaxBytes | int64 }}
+            - --output-file-perm={{ .Values.tetragon.tetragon.exportFilePerm | default "600" }}
             - --metrics-address=:{{ $e.metricsPort }}
           ports:
             - name: metrics
@@ -82,8 +83,11 @@ spec:
             - name: proc
               mountPath: /host/proc
               readOnly: true
-            - name: containerd-sock
-              mountPath: /run/containerd/containerd.sock
+            # The socket's directory rather than the socket: a runtime that restarts creates a new socket, which a
+            # socket mounted as a file would not show, and a node without the runtime still starts the pod.
+            - name: cri-socket-dir
+              mountPath: /host/cri
+              readOnly: true
       volumes:
         - name: export
           hostPath:
@@ -93,10 +97,10 @@ spec:
           hostPath:
             path: /proc
             type: Directory
-        - name: containerd-sock
+        - name: cri-socket-dir
           hostPath:
-            path: {{ $e.containerdSocket }}
-            type: Socket
+            path: {{ dir $e.containerdSocket }}
+            type: DirectoryOrCreate
 {{- if $e.vmPodScrape.enabled }}
 ---
 # node names the node, as on the other node-level exporters' series.

@@ -8,9 +8,10 @@
 // pod, and the target's workload id, as target and workload_id. It also writes the count of a rate_limit_info record
 // as a number, so the drops can be added up.
 //
-// The target is read from the node's /proc as the record arrives. A target that is already gone, as one a SIGKILL
-// ended usually is, is taken from its exit record, which Tetragon writes just after the signal; the signal record
-// waits for it at most Wait. target.resolved_by says which way the target was found.
+// The target is read from the node's /proc as the record arrives, when the task there started before the record: a
+// record read late, after a restart, may name a task id that another task has taken since. A target that is already
+// gone, as one a SIGKILL ended usually is, is taken from its exit record, which Tetragon writes just after the
+// signal; the signal record waits for it at most Wait. target.resolved_by says which way the target was found.
 package enrich
 
 import (
@@ -38,6 +39,14 @@ const (
 	maxExits      = 10000
 	maxContainers = 5000
 	containerKeep = time.Hour
+	// unknownKeep is how long a container the runtime did not know is not asked for again.
+	unknownKeep = 30 * time.Second
+	// startSlack is how much later than a record its task may seem to have started: /proc gives the boot time in
+	// whole seconds.
+	startSlack = time.Second
+	// procMaxAge is how old a record may be when read for its target to be taken from /proc when the task's start
+	// is not known.
+	procMaxAge = 5 * time.Second
 )
 
 // Pod is a pod as a record names it.
@@ -74,6 +83,8 @@ type Task struct {
 	ContainerIDs []string
 	// PodUID is the pod of its cgroup path.
 	PodUID string
+	// Started is when the task started; zero when it is not known.
+	Started time.Time
 }
 
 // Resolver finds a task on the node and the pod of a container.
@@ -131,11 +142,13 @@ type Enricher struct {
 	queue      []*entry
 	exits      []exitRecord
 	containers map[string]*knownContainer
+	// unknown are the containers the runtime did not know, by when it was asked.
+	unknown map[string]time.Time
 }
 
 // New returns an Enricher.
 func New(r Resolver, wait time.Duration) *Enricher {
-	return &Enricher{Resolver: r, Wait: wait, containers: map[string]*knownContainer{},
+	return &Enricher{Resolver: r, Wait: wait, containers: map[string]*knownContainer{}, unknown: map[string]time.Time{},
 		Stats: Stats{Signals: map[string]int{}}}
 }
 
@@ -167,7 +180,7 @@ func (e *Enricher) Add(line follow.Line, now time.Time) {
 			return
 		}
 		en.signal, en.tid, en.at = record, ev.Args[2].Int, recordTime(record)
-		if t, ok := e.fromProc(en.tid, now); ok {
+		if t, ok := e.fromProc(en.tid, en.at, now); ok {
 			e.finish(en, t)
 			return
 		}
@@ -203,6 +216,11 @@ func (e *Enricher) Pending() bool {
 	return len(e.queue) > 0
 }
 
+// Held is how many lines wait behind a signal record that waits for its target.
+func (e *Enricher) Held() int {
+	return len(e.queue)
+}
+
 // finish writes the target into a signal record.
 func (e *Enricher) finish(en *entry, t Target) {
 	e.Stats.Signals[t.ResolvedBy]++
@@ -218,10 +236,18 @@ func (e *Enricher) finish(en *entry, t Target) {
 	en.signal = nil
 }
 
-// fromProc finds a target that is still on the node.
-func (e *Enricher) fromProc(tid int64, now time.Time) (Target, bool) {
+// fromProc finds a target that is still on the node, for a record of the time at read at now: the task with the id,
+// unless it started after the record, when the id is another task's now. A task whose start is not known is taken
+// only for a record read within procMaxAge.
+func (e *Enricher) fromProc(tid int64, at, now time.Time) (Target, bool) {
+	if at.IsZero() {
+		return Target{}, false
+	}
 	task, ok := e.Resolver.Task(tid)
 	if !ok {
+		return Target{}, false
+	}
+	if task.Started.IsZero() && now.Sub(at) > procMaxAge || task.Started.After(at.Add(startSlack)) {
 		return Target{}, false
 	}
 	t := Target{PID: task.PID, TID: tid, ResolvedBy: ResolvedByProc}
@@ -234,10 +260,16 @@ func (e *Enricher) fromProc(tid int64, now time.Time) (Target, bool) {
 			t.Pod, t.Container, t.workloadID = &pod, &c, k.workload
 			return t, true
 		}
+		if asked, ok := e.unknown[id]; ok && now.Sub(asked) <= unknownKeep {
+			continue
+		}
 		if pod, c, workload, ok := e.Resolver.Container(id); ok {
 			e.remember(id, pod, c, workload, now)
 			t.Pod, t.Container, t.workloadID = &pod, &c, workload
 			return t, true
+		}
+		if len(e.unknown) < maxContainers {
+			e.unknown[id] = now
 		}
 	}
 	if len(task.ContainerIDs) > 0 {
@@ -299,6 +331,7 @@ func (e *Enricher) learn(ev event, now time.Time) {
 	}
 }
 
+// remember keeps the pod, container and workload id of a container id, seen at now.
 func (e *Enricher) remember(id string, pod Pod, c Container, workload string, now time.Time) {
 	if k, ok := e.containers[id]; ok {
 		k.pod, k.container, k.workload, k.seen = pod, c, workload, now
@@ -310,6 +343,7 @@ func (e *Enricher) remember(id string, pod Pod, c Container, workload string, no
 	e.containers[id] = &knownContainer{pod: pod, container: c, workload: workload, seen: now}
 }
 
+// evictOldest drops the container seen longest ago.
 func (e *Enricher) evictOldest() {
 	var oldest string
 	var at time.Time
@@ -333,8 +367,14 @@ func (e *Enricher) forget(now time.Time) {
 			delete(e.containers, id)
 		}
 	}
+	for id, asked := range e.unknown {
+		if now.Sub(asked) > unknownKeep {
+			delete(e.unknown, id)
+		}
+	}
 }
 
+// near reports whether a and b, both known, are at most exitMatchWindow apart.
 func near(a, b time.Time) bool {
 	if a.IsZero() || b.IsZero() {
 		return false
@@ -373,12 +413,14 @@ func countAsNumber(record map[string]json.RawMessage) ([]byte, bool) {
 	return data, err == nil
 }
 
+// recordTime is a record's time; zero when it has none.
 func recordTime(record map[string]json.RawMessage) time.Time {
 	var s string
 	_ = json.Unmarshal(record["time"], &s)
 	return parseTime(s)
 }
 
+// parseTime reads a time as Tetragon writes it, RFC 3339; zero when it does not parse.
 func parseTime(s string) time.Time {
 	t, _ := time.Parse(time.RFC3339Nano, s)
 	return t

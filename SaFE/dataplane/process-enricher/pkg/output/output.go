@@ -10,6 +10,7 @@
 package output
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,19 +18,36 @@ import (
 	"time"
 )
 
+// DefaultPerm is the mode of the file when File.Perm is not set, the one Tetragon gives its export file: the records
+// hold the arguments of every process, which the redaction does not clear of every credential.
+const DefaultPerm os.FileMode = 0o600
+
 // File is the output file.
 type File struct {
 	Path       string
 	MaxBytes   int64
 	MaxBackups int
+	// Perm is the mode of the file, and so of its backups; DefaultPerm when zero.
+	Perm os.FileMode
 	// Now names the backups; time.Now when nil.
 	Now func() time.Time
 
-	file *os.File
+	file handle
 	size int64
+	// cut is set when a write stopped partway and its fragment could not be taken back: the next line is started on
+	// a line of its own.
+	cut bool
 }
 
-// Write appends data, rotating the file first when data would take it past MaxBytes.
+// handle is the open file, as Write uses it.
+type handle interface {
+	io.Writer
+	Truncate(size int64) error
+	Close() error
+}
+
+// Write appends data, rotating the file first when data would take it past MaxBytes. What a write that stops partway
+// wrote is truncated away, so the file holds whole lines and the retry appends to the last of them.
 func (f *File) Write(data []byte) error {
 	if f.file == nil {
 		if err := f.open(); err != nil {
@@ -41,14 +59,36 @@ func (f *File) Write(data []byte) error {
 			return err
 		}
 	}
+	if f.cut {
+		data = append([]byte{'\n'}, data...)
+	}
 	n, err := f.file.Write(data)
-	f.size += int64(n)
+	if err == nil {
+		f.size += int64(n)
+		f.cut = false
+		return nil
+	}
+	if n > 0 {
+		if terr := f.file.Truncate(f.size); terr != nil {
+			f.size += int64(n)
+			f.cut = true
+		}
+	}
 	return err
 }
 
+// open opens the file for appending, creating it, and sets its mode, which a file that exists would keep.
 func (f *File) open() error {
-	file, err := os.OpenFile(f.Path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	perm := f.Perm
+	if perm == 0 {
+		perm = DefaultPerm
+	}
+	file, err := os.OpenFile(f.Path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, perm)
 	if err != nil {
+		return err
+	}
+	if err := file.Chmod(perm); err != nil {
+		file.Close()
 		return err
 	}
 	info, err := file.Stat()
@@ -56,10 +96,12 @@ func (f *File) open() error {
 		file.Close()
 		return err
 	}
-	f.file, f.size = file, info.Size()
+	f.file, f.size, f.cut = file, info.Size(), false
 	return nil
 }
 
+// rotate renames the file to a backup named after the time, removes the backups beyond MaxBackups and starts a new
+// file.
 func (f *File) rotate() error {
 	if err := f.file.Close(); err != nil {
 		return err

@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,7 +26,10 @@ import (
 // noTasks is a node where every target is already gone.
 type noTasks struct{}
 
+// Task finds no task.
 func (noTasks) Task(int64) (enrich.Task, bool) { return enrich.Task{}, false }
+
+// Container knows no container.
 func (noTasks) Container(string) (enrich.Pod, enrich.Container, string, bool) {
 	return enrich.Pod{}, enrich.Container{}, "", false
 }
@@ -35,12 +39,14 @@ const (
 	exitRecord   = `{"process_exit":{"process":{"pid":42,"tid":42,"pod":{"namespace":"team-a","name":"train-0","pod_labels":{"primus-safe.workload.id":"train"}}},"time":"2026-12-23T07:00:00.0005Z"},"time":"2026-12-23T07:00:00.0005Z"}`
 )
 
+// testConfig is a configuration with its files in dir.
 func testConfig(dir string) config {
 	return config{input: filepath.Join(dir, "tetragon.log"), output: filepath.Join(dir, "process-events.log"),
 		position: filepath.Join(dir, "enricher.pos"), wait: time.Second, poll: time.Millisecond, maxBytes: 1 << 20,
 		maxBackups: 2, maxLine: 1 << 20}
 }
 
+// appendLines appends lines to path, each with its newline.
 func appendLines(t *testing.T, path string, lines ...string) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -53,6 +59,7 @@ func appendLines(t *testing.T, path string, lines ...string) {
 	}
 }
 
+// written is the lines of path.
 func written(t *testing.T, path string) []string {
 	t.Helper()
 	data, _ := os.ReadFile(path)
@@ -137,6 +144,11 @@ func TestRunnerRetriesAFailedWrite(t *testing.T) {
 	if pos, _ := follow.LoadPosition(c.position); pos != nil || len(r.unwritten) != 2 {
 		t.Errorf("position %+v, unwritten %d", pos, len(r.unwritten))
 	}
+	// Nothing more is read while the lines wait.
+	appendLines(t, c.input, `{"c":1}`)
+	if n, _ := r.step(); n != 0 || len(r.unwritten) != 2 {
+		t.Errorf("read %d, unwritten %d", n, len(r.unwritten))
+	}
 	_ = os.MkdirAll(filepath.Join(dir, "missing"), 0o755)
 	if _, err := r.step(); err != nil {
 		t.Fatal(err)
@@ -144,13 +156,64 @@ func TestRunnerRetriesAFailedWrite(t *testing.T) {
 	if got := written(t, r.out.Path); len(got) != 2 || r.unwritten != nil {
 		t.Errorf("written %q", got)
 	}
-	if testutil.ToFloat64(r.m.errors.WithLabelValues("write")) != 1 {
-		t.Error("the failed write is counted")
+	if n, err := r.step(); n != 1 || err != nil || len(written(t, r.out.Path)) != 3 {
+		t.Errorf("then the new line: read %d, %v", n, err)
+	}
+	if testutil.ToFloat64(r.m.errors.WithLabelValues("write")) != 2 {
+		t.Error("the failed writes are counted")
 	}
 	r.c.position = filepath.Join(dir, "missing", "x", "pos")
 	r.save(follow.Position{})
 	if testutil.ToFloat64(r.m.errors.WithLabelValues("position")) != 1 {
 		t.Error("the failed save is counted")
+	}
+}
+
+// A backlog is read readBatch lines a step, and no more while the lines behind a waiting signal record fill the
+// batch.
+func TestRunnerReadsABacklogInBoundedSteps(t *testing.T) {
+	dir := t.TempDir()
+	c := testConfig(dir)
+	backlog := []string{signalRecord}
+	for i := range 2*readBatch + 500 {
+		backlog = append(backlog, fmt.Sprintf(`{"n":%d}`, i))
+	}
+	appendLines(t, c.input, backlog...)
+	r, err := newRunner(c, noTasks{}, prometheus.NewRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	now := time.Date(2026, 12, 23, 7, 0, 0, 0, time.UTC)
+	r.now = func() time.Time { return now }
+	for i, want := range []int{readBatch, 0} {
+		if n, _ := r.step(); n != want || r.enricher.Held() != readBatch {
+			t.Errorf("step %d behind the signal: read %d, held %d", i, n, r.enricher.Held())
+		}
+	}
+	now = now.Add(c.wait)
+	for i, want := range []int{0, readBatch, 501, 0} {
+		if n, _ := r.step(); n != want {
+			t.Errorf("step %d: read %d, want %d", i, n, want)
+		}
+	}
+	if got := written(t, c.output); len(got) != len(backlog) || got[len(got)-1] != backlog[len(backlog)-1] {
+		t.Errorf("written %d lines", len(got))
+	}
+}
+
+// The mode of the output comes in octal, as the chart's exportFilePerm.
+func TestParsePerm(t *testing.T) {
+	if mode, err := parsePerm("600"); err != nil || mode != 0o600 {
+		t.Errorf("%v %v", mode, err)
+	}
+	if mode, err := parsePerm("0640"); err != nil || mode != 0o640 {
+		t.Errorf("%v %v", mode, err)
+	}
+	for _, bad := range []string{"", "rw", "800", "0", "1777"} {
+		if _, err := parsePerm(bad); err == nil {
+			t.Errorf("%q", bad)
+		}
 	}
 }
 

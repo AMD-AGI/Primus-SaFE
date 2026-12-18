@@ -30,9 +30,8 @@ spec:
     parser: tetragon-json
     db: /fluent-bit/tail/process-events.db
     dbSync: Normal
-    # A file first seen is read from its start: process-enricher may have written to it before fluent-bit came up,
-    # and a file seen before goes on from the offset in db.
-    readFromHead: true
+    # A file seen before goes on from the offset in db; readFromHead is where a file first seen starts.
+    readFromHead: {{ .Values.inputs.processEvents.readFromHead }}
     memBufLimit: {{ .Values.inputs.processEvents.memBufLimit }}
     # A record is about 11 KB before its arguments, most of it node_labels, which the filter drops only after the
     # line is read: a line longer than bufferMaxSize is skipped, so it is set well above the default 32k.

@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,6 +29,16 @@ const (
 	workloadIDLabel  = "primus-safe.workload.id"
 )
 
+// Results of asking the runtime for a container.
+const (
+	LookupFound   = "found"
+	LookupUnknown = "unknown"
+	LookupFailed  = "failed"
+)
+
+// clockTicks is USER_HZ, the unit of a task's start in /proc/<tid>/stat: 100 on every architecture Kubernetes runs on.
+const clockTicks = 100
+
 var (
 	// containerIDRe finds the container ids in a cgroup path: every runtime names a container's cgroup after its
 	// 64-hex id (cri-containerd-<id>.scope, crio-<id>.scope, .../pod<uid>/<id>).
@@ -45,6 +56,9 @@ type Node struct {
 	// IDPrefix is written before a container id the runtime gives, as Tetragon writes them (containerd://).
 	IDPrefix string
 	Timeout  time.Duration
+	// Observe, when set, is given the result of each question to the runtime: LookupFound, LookupUnknown or
+	// LookupFailed.
+	Observe func(result string)
 }
 
 // Task reads the task tid. A task that is gone, or a zombie no longer in any container's cgroup, is not found.
@@ -58,7 +72,7 @@ func (n *Node) Task(tid int64) (Task, bool) {
 	if err != nil {
 		return Task{}, false
 	}
-	t := Task{PID: tid}
+	t := Task{PID: tid, Started: n.started(dir)}
 	zombie := false
 	sc := bufio.NewScanner(bytes.NewReader(status))
 	for sc.Scan() {
@@ -93,7 +107,52 @@ func (n *Node) Task(tid int64) (Task, bool) {
 	return t, true
 }
 
-// Container asks the runtime for a container's pod, and the pod's labels for its workload id.
+// started is when the task of dir started: the boot time of the node's /proc/stat and the start after boot of the
+// task's stat, its 22nd field. Zero when either is not read.
+func (n *Node) started(dir string) time.Time {
+	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+	if err != nil {
+		return time.Time{}
+	}
+	// The fields after the command, which may hold spaces and parentheses, start with the 3rd.
+	end := bytes.LastIndexByte(stat, ')')
+	if end < 0 {
+		return time.Time{}
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) < 20 {
+		return time.Time{}
+	}
+	ticks, err := strconv.ParseInt(fields[19], 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	boot := n.bootTime()
+	if boot.IsZero() {
+		return time.Time{}
+	}
+	return boot.Add(time.Duration(ticks) * (time.Second / clockTicks))
+}
+
+// bootTime is the node's boot time, the btime of its /proc/stat; zero when it is not read.
+func (n *Node) bootTime() time.Time {
+	raw, err := os.ReadFile(filepath.Join(n.ProcRoot, "stat"))
+	if err != nil {
+		return time.Time{}
+	}
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	for sc.Scan() {
+		if value, ok := strings.CutPrefix(sc.Text(), "btime "); ok {
+			if s, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); err == nil {
+				return time.Unix(s, 0)
+			}
+		}
+	}
+	return time.Time{}
+}
+
+// Container asks the runtime for a container's pod, and the pod's labels for its workload id. A failed call is
+// logged.
 func (n *Node) Container(id string) (Pod, Container, string, bool) {
 	if n.Runtime == nil {
 		return Pod{}, Container{}, "", false
@@ -105,9 +164,16 @@ func (n *Node) Container(id string) (Pod, Container, string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	resp, err := n.Runtime.ListContainers(ctx, &runtimeapi.ListContainersRequest{Filter: &runtimeapi.ContainerFilter{Id: id}})
-	if err != nil || len(resp.GetContainers()) == 0 {
+	if err != nil {
+		slog.Warn("ask the container runtime for a container", "container", id, "error", err)
+		n.observe(LookupFailed)
 		return Pod{}, Container{}, "", false
 	}
+	if len(resp.GetContainers()) == 0 {
+		n.observe(LookupUnknown)
+		return Pod{}, Container{}, "", false
+	}
+	n.observe(LookupFound)
 	c := resp.GetContainers()[0]
 	labels := c.GetLabels()
 	pod := Pod{Namespace: labels[criPodNamespace], Name: labels[criPodName], UID: labels[criPodUID]}
@@ -117,4 +183,11 @@ func (n *Node) Container(id string) (Pod, Container, string, bool) {
 		workload = sandbox.GetStatus().GetLabels()[workloadIDLabel]
 	}
 	return pod, container, workload, true
+}
+
+// observe passes a lookup's result to Observe.
+func (n *Node) observe(result string) {
+	if n.Observe != nil {
+		n.Observe(result)
+	}
 }

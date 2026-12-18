@@ -405,7 +405,7 @@ type RetentionItem struct {
 	Status           string     `json:"status"`
 	Error            string     `json:"error,omitempty"`
 	// Nodes is, for process_logs, the nodes that wrote process records within the retention; nil when they could not
-	// be read.
+	// be read, or only in part.
 	Nodes *ProcessNodes `json:"nodes,omitempty"`
 }
 
@@ -416,6 +416,7 @@ type ProcessNodes struct {
 	Items  []ProcessNodeItem `json:"items"`
 }
 
+// ProcessNodeItem is one node of ProcessNodes.
 type ProcessNodeItem struct {
 	Node          string     `json:"node"`
 	LastRecordAt  time.Time  `json:"last_record_at"`

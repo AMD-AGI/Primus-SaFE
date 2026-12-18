@@ -26,6 +26,9 @@ import (
 // fingerprintBytes is how much of a file's start identifies it.
 const fingerprintBytes = 1024
 
+// maxReadBytes bounds, about, the lines one Read returns, so a backlog is read in parts of a bounded size.
+const maxReadBytes = 8 << 20
+
 // Position is where the next line of a file starts.
 type Position struct {
 	// Fingerprint is the hash of the file's first FingerprintLen bytes, which never change once written.
@@ -54,9 +57,10 @@ type Follower struct {
 	pos      Position
 	partial  []byte
 	skipping bool
-	// backup is set while reading a backup, which its writer no longer writes; queue are the backups to read after
-	// it, oldest first, before Path.
+	// backup is set while reading a backup, which its writer no longer writes, and name is its path; queue are the
+	// backups to read after it, oldest first, before Path.
 	backup bool
+	name   string
 	queue  []string
 }
 
@@ -80,7 +84,7 @@ func (f *Follower) Open(pos *Position, fromEnd bool) error {
 				return err
 			}
 			if ok {
-				f.backup, f.queue = true, backups[i+1:]
+				f.backup, f.name, f.queue = true, b, backups[i+1:]
 				return nil
 			}
 		}
@@ -121,6 +125,7 @@ func (f *Follower) openAt(path string, pos Position) (bool, error) {
 	return true, nil
 }
 
+// backups lists the backups of Path, oldest first.
 func (f *Follower) backups() ([]string, error) {
 	dir, base := filepath.Split(f.Path)
 	ext := filepath.Ext(base)
@@ -140,6 +145,7 @@ func (f *Follower) backups() ([]string, error) {
 	return out, nil
 }
 
+// reopen opens Path at its start; it leaves the follower without a file while there is none.
 func (f *Follower) reopen() error {
 	file, err := os.Open(f.Path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -152,8 +158,8 @@ func (f *Follower) reopen() error {
 	return nil
 }
 
-// Read returns the complete lines written since the last call, about max of them at most. It moves on from a file
-// the writer has left after reading it to its end.
+// Read returns the complete lines written since the last call: max of them at most, and about maxReadBytes; the rest
+// is left for the next calls. It moves on from a file the writer has left after reading it to its end.
 func (f *Follower) Read(max int) ([]Line, error) {
 	var lines []Line
 	for len(lines) < max {
@@ -169,7 +175,7 @@ func (f *Follower) Read(max int) ([]Line, error) {
 			}
 			f.pos, f.partial, f.skipping = Position{}, nil, false
 		}
-		got, err := f.readLines()
+		got, err := f.readLines(max - len(lines))
 		lines = append(lines, got...)
 		if err != nil || len(got) > 0 {
 			return lines, err
@@ -179,7 +185,7 @@ func (f *Follower) Read(max int) ([]Line, error) {
 			return lines, err
 		}
 		// What was written to the old file before the rename is read before it is left.
-		if got, err = f.readLines(); err != nil || len(got) > 0 {
+		if got, err = f.readLines(max - len(lines)); err != nil || len(got) > 0 {
 			return append(lines, got...), err
 		}
 		f.next()
@@ -216,37 +222,76 @@ func (f *Follower) left() (bool, error) {
 	return !os.SameFile(info, mine), nil
 }
 
-// next leaves the current file for the next backup to read, or for Path.
+// next leaves the current file for the next backup to read, or for Path. With no backup queued the backups are
+// listed again, since the writer may have rotated meanwhile, and those after the file left are read first.
 func (f *Follower) next() {
+	info, _ := f.file.Stat()
 	f.file.Close()
 	f.file, f.partial, f.skipping = nil, nil, false
+	if len(f.queue) == 0 {
+		f.queue = f.after(f.name, info)
+	}
 	for len(f.queue) > 0 {
 		path := f.queue[0]
 		f.queue = f.queue[1:]
 		if file, err := os.Open(path); err == nil {
-			f.file, f.pos = file, Position{}
+			f.file, f.pos, f.backup, f.name = file, Position{}, true, path
 			return
 		}
 	}
-	f.backup = false
+	f.backup, f.name = false, ""
 }
 
-// readLines reads the complete lines written to the current file since the last read.
-func (f *Follower) readLines() ([]Line, error) {
+// after lists the backups rotated after the file left: after the backup name, or, for the file that was Path, after
+// the backup that is now that file. None when the file left is no backup, as one removed or replaced.
+func (f *Follower) after(name string, left os.FileInfo) []string {
+	backups, err := f.backups()
+	if err != nil {
+		return nil
+	}
+	for i, b := range backups {
+		if name != "" && b > name {
+			return backups[i:]
+		}
+		if name == "" && left != nil {
+			if info, err := os.Stat(b); err == nil && os.SameFile(info, left) {
+				return backups[i+1:]
+			}
+		}
+	}
+	return nil
+}
+
+// readLines reads the complete lines written to the current file since the last read: max of them at most, and
+// about maxReadBytes. The lines after the last one taken are left in the file for the next read.
+func (f *Follower) readLines(max int) ([]Line, error) {
 	var lines []Line
 	buf := make([]byte, 64<<10)
-	read := false
-	for {
+	read, size := false, 0
+	for len(lines) < max && size < maxReadBytes {
 		n, err := f.file.Read(buf)
 		if n > 0 {
 			read = true
-			lines = append(lines, f.split(buf[:n])...)
+			got, rest := f.split(buf[:n], max-len(lines))
+			for _, l := range got {
+				size += len(l.Data)
+			}
+			lines = append(lines, got...)
+			if rest > 0 {
+				if _, err := f.file.Seek(f.pos.Offset, io.SeekStart); err != nil {
+					return lines, err
+				}
+				break
+			}
 		}
-		if errors.Is(err, io.EOF) || n == 0 {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
 			return lines, err
+		}
+		if n == 0 {
+			break
 		}
 	}
 	if read && f.pos.FingerprintLen < fingerprintBytes {
@@ -262,10 +307,13 @@ func (f *Follower) readLines() ([]Line, error) {
 	return lines, nil
 }
 
-// split cuts what was read into lines, keeping a line not yet ended for the next read.
-func (f *Follower) split(data []byte) []Line {
-	var lines []Line
+// split cuts what was read into lines, room of them at most, keeping a line not yet ended for the next read. rest is
+// how much of data is left after the last line once room lines are taken.
+func (f *Follower) split(data []byte, room int) (lines []Line, rest int) {
 	for len(data) > 0 {
+		if len(lines) >= room {
+			return lines, len(data)
+		}
 		end := bytes.IndexByte(data, '\n')
 		chunk := data
 		if end >= 0 {
@@ -283,7 +331,7 @@ func (f *Follower) split(data []byte) []Line {
 			f.partial = append(f.partial, chunk...)
 		}
 		if end < 0 {
-			return lines
+			return lines, 0
 		}
 		data = data[end+1:]
 		if f.skipping {
@@ -295,9 +343,11 @@ func (f *Follower) split(data []byte) []Line {
 		lines = append(lines, Line{Data: f.partial, Next: f.pos})
 		f.partial = nil
 	}
-	return lines
+	return lines, 0
 }
 
+// fingerprint is the position at the start of file, with the hash of its first fingerprintBytes, or of all of it
+// while it is shorter; an empty file has none.
 func fingerprint(file *os.File) (Position, error) {
 	buf := make([]byte, fingerprintBytes)
 	n, err := file.ReadAt(buf, 0)
@@ -353,11 +403,14 @@ func LoadPosition(path string) (*Position, error) {
 	return pos, nil
 }
 
-// SavePosition writes pos to path through a temporary file, so a crash leaves the old position or the new one.
+// SavePosition writes pos to path through a temporary file, so a crash leaves the old position or the new one. The
+// file is readable by its owner only, as the files it points into; the temporary file is created anew, since one left
+// over would keep its mode.
 func SavePosition(path string, pos Position) error {
 	raw, _ := json.Marshal(pos)
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	_ = os.Remove(tmp)
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)

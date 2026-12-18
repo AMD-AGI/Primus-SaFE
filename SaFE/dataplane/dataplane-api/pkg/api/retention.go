@@ -51,7 +51,8 @@ type RetentionItem struct {
 	Earliest         *string `json:"earliest,omitempty"`
 	Status           string  `json:"status"`
 	Error            string  `json:"error,omitempty"`
-	// Nodes is, for process_logs, the nodes that wrote process records; absent when they could not be read.
+	// Nodes is, for process_logs, the nodes that wrote process records; absent when they could not be read, or
+	// were read in part.
 	Nodes *ProcessNodes `json:"nodes,omitempty"`
 }
 
@@ -64,6 +65,7 @@ type ProcessNodes struct {
 	Items  []ProcessNodeItem `json:"items"`
 }
 
+// ProcessNodeItem is one node of ProcessNodes.
 type ProcessNodeItem struct {
 	Node          string  `json:"node"`
 	LastRecordAt  string  `json:"last_record_at"`
@@ -167,14 +169,19 @@ func (a *API) handleRetention(w http.ResponseWriter, r *http.Request) {
 }
 
 // processNodes reads, per node, its newest process record and the records Tetragon reported dropping at its export
-// rate limit (rate_limit_info, one a minute while it drops) over the last processNodesWindow.
+// rate limit (rate_limit_info, one a minute while it drops) over the last processNodesWindow. A partial answer, one
+// that timed out or lacks a shard, is an error: the nodes of the shards missing would be missing from it.
 func (a *API) processNodes(ctx context.Context) (*ProcessNodes, error) {
 	since := formatTime(a.now().Add(-processNodesWindow))
-	body := fmt.Sprintf(`{"size":0,"aggs":{"nodes":{"terms":{"field":"node_name.keyword","size":%d},"aggs":{`+
+	timeout := ""
+	if t := a.cfg.Logs.SearchTimeout; t > 0 {
+		timeout = fmt.Sprintf(`"timeout":"%dms",`, t.Milliseconds())
+	}
+	body := fmt.Sprintf(`{"size":0,%s"aggs":{"nodes":{"terms":{"field":"node_name.keyword","size":%d},"aggs":{`+
 		`"last":{"max":{"field":"@timestamp"}},`+
 		`"recent":{"filter":{"range":{"@timestamp":{"gte":%q}}},"aggs":{"drops":{"filter":{"exists":{"field":%q}},`+
 		`"aggs":{"dropped":{"sum":{"field":%q}},"last":{"max":{"field":"@timestamp"}}}}}}}}}}`,
-		maxProcessNodes, since, droppedField, droppedField)
+		timeout, maxProcessNodes, since, droppedField, droppedField)
 	raw, err := a.stores.OpenSearch.Search(ctx, []string{a.cfg.Logs.Kinds[LogKindProcess].Prefix + "*"}, []byte(body))
 	if err != nil {
 		return nil, err
@@ -183,6 +190,11 @@ func (a *API) processNodes(ctx context.Context) (*ProcessNodes, error) {
 		Value *float64 `json:"value"`
 	}
 	var out struct {
+		TimedOut bool `json:"timed_out"`
+		Shards   struct {
+			Total  int `json:"total"`
+			Failed int `json:"failed"`
+		} `json:"_shards"`
 		Aggregations struct {
 			Nodes struct {
 				Buckets []struct {
@@ -200,6 +212,10 @@ func (a *API) processNodes(ctx context.Context) (*ProcessNodes, error) {
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("decode the nodes of the process records: %w", err)
+	}
+	if out.TimedOut || out.Shards.Failed > 0 {
+		return nil, fmt.Errorf("a partial answer: timed out %t, %d of %d shards failed", out.TimedOut,
+			out.Shards.Failed, out.Shards.Total)
 	}
 	nodes := &ProcessNodes{Window: fmt.Sprintf("%dh", int(processNodesWindow.Hours())), Items: []ProcessNodeItem{}}
 	millis := func(v maxValue) *string {
@@ -226,4 +242,5 @@ func (a *API) processNodes(ctx context.Context) (*ProcessNodes, error) {
 // droppedField is the count of a rate_limit_info record, which process-enricher writes as a number.
 const droppedField = "rate_limit_info.number_of_dropped_process_events"
 
+// ptrTo is a pointer to a copy of v.
 func ptrTo[T any](v T) *T { return &v }

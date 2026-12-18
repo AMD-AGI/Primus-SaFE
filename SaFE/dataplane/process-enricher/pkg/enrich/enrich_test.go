@@ -36,29 +36,34 @@ type fakeNode struct {
 	asked      []string
 }
 
+// Task is the task the test set for tid.
 func (n *fakeNode) Task(tid int64) (Task, bool) {
 	t, ok := n.tasks[tid]
 	return t, ok
 }
 
+// Container is the container the test set for id; the ids asked for are kept in asked.
 func (n *fakeNode) Container(id string) (Pod, Container, string, bool) {
 	n.asked = append(n.asked, id)
 	k, ok := n.containers[id]
 	return k.pod, k.c, k.workload, ok
 }
 
+// podJSON is a record's pod, in team-a, with one container.
 func podJSON(name, containerID, workload string) string {
 	return fmt.Sprintf(`{"namespace":"team-a","name":%q,"uid":"uid-%s","workload":%q,"workload_kind":"Pod",`+
 		`"container":{"id":"containerd://%s","name":"pytorch"},"pod_labels":{"primus-safe.workload.id":%q,"app":"x"}}`,
 		name, name, name, containerID, workload)
 }
 
+// signalLine is a SIGKILL record to the task tid, sent from the pod sender.
 func signalLine(tid int64, sender string, at time.Time) string {
 	return fmt.Sprintf(`{"process_tracepoint":{"process":{"pid":500,"tid":500,"binary":"/usr/bin/bash","pod":%s},`+
 		`"subsys":"signal","event":"signal_generate","args":[{"int_arg":9},{"int_arg":0},{"int_arg":%d},{"int_arg":0}],`+
 		`"policy_name":"fatal-signals"},"node_name":"node-a","time":%q}`, sender, tid, at.Format(time.RFC3339Nano))
 }
 
+// exitLine is the exit record of a process a SIGKILL ended.
 func exitLine(pid, tid int64, pod string, at time.Time) string {
 	return fmt.Sprintf(`{"process_exit":{"process":{"pid":%d,"tid":%d,"binary":"/usr/bin/python3","pod":%s},`+
 		`"signal":"SIGKILL","time":%q},"node_name":"node-a","time":%q}`, pid, tid, pod, at.Format(time.RFC3339Nano),
@@ -71,15 +76,18 @@ type run struct {
 	offset int64
 }
 
+// newRun is an enricher on node that waits a second.
 func newRun(t *testing.T, node Resolver) *run {
 	return &run{t: t, e: New(node, time.Second)}
 }
 
+// add gives the enricher line, read at now, with the position after it.
 func (r *run) add(line string, now time.Time) {
 	r.offset += int64(len(line) + 1)
 	r.e.Add(follow.Line{Data: []byte(line), Next: follow.Position{Offset: r.offset}}, now)
 }
 
+// ready is the lines ready at now.
 func (r *run) ready(now time.Time) []Out { return r.e.Ready(now) }
 
 // targetOf is a written record's target and workload_id.
@@ -95,6 +103,7 @@ func targetOf(t *testing.T, data []byte) (map[string]any, string) {
 	return rec.Target, rec.WorkloadID
 }
 
+// asJSON is v as JSON.
 func asJSON(v any) string {
 	raw, _ := json.Marshal(v)
 	return string(raw)
@@ -163,6 +172,73 @@ func TestTargetInAnUnknownContainer(t *testing.T) {
 	}
 	if !slices.Equal(node.asked, []string{trainID, "outer"}) {
 		t.Errorf("the innermost container is asked first: %v", node.asked)
+	}
+}
+
+// A record read late takes the task of /proc only when that task started before the record: a task that started
+// after it took the id later, and the exit record names the target. A task whose start is not known is taken only
+// for a record read within procMaxAge.
+func TestLateRecordTarget(t *testing.T) {
+	late := t0.Add(330 * 24 * time.Hour)
+	reused, running := strings.Repeat("3", 64), strings.Repeat("4", 64)
+	node := &fakeNode{tasks: map[int64]Task{
+		3001: {PID: 3001, ContainerIDs: []string{reused}, Started: t0.Add(300 * 24 * time.Hour)},
+		4001: {PID: 4000, ContainerIDs: []string{running}, Started: t0.Add(-time.Hour)},
+		5001: {PID: 5001},
+		6001: {PID: 6001, Started: t0.Add(800 * time.Millisecond)},
+	}}
+	r := newRun(t, node)
+	r.add(signalLine(3001, podJSON("other-0", sidecarID, "other"), t0), late)
+	r.add(exitLine(3000, 3001, podJSON("train-0", trainID, "train"), t0.Add(time.Millisecond)), late)
+	r.add(signalLine(4001, podJSON("other-0", sidecarID, "other"), t0), late)
+	r.add(signalLine(5001, podJSON("other-0", sidecarID, "other"), t0), t0.Add(procMaxAge+time.Millisecond))
+	r.add(signalLine(5001, podJSON("other-0", sidecarID, "other"), t0), t0.Add(procMaxAge))
+	r.add(signalLine(6001, podJSON("other-0", sidecarID, "other"), t0), late)
+	out := r.ready(late.Add(time.Second))
+	if len(out) != 6 {
+		t.Fatalf("%d lines ready", len(out))
+	}
+	want := []struct {
+		line       int
+		resolvedBy string
+		pid        float64
+	}{{0, ResolvedByExitRecord, 3000}, {2, ResolvedByProc, 4000}, {3, Unresolved, 0}, {4, ResolvedByProc, 5001},
+		{5, ResolvedByProc, 6001}}
+	for _, w := range want {
+		target, _ := targetOf(t, out[w.line].Data)
+		pid, _ := target["pid"].(float64)
+		if target["resolved_by"] != w.resolvedBy || pid != w.pid {
+			t.Errorf("line %d: %v", w.line, target)
+		}
+	}
+	if target, workload := targetOf(t, out[0].Data); target["pod"].(map[string]any)["name"] != "train-0" || workload != "train" {
+		t.Errorf("the target of the exit record: %v %q", target, workload)
+	}
+	if !slices.Equal(node.asked, []string{running}) {
+		t.Errorf("the runtime is asked for the task taken only: %v", node.asked)
+	}
+}
+
+// A container the runtime does not know is not asked for again for a while.
+func TestUnknownContainerIsRemembered(t *testing.T) {
+	node := &fakeNode{tasks: map[int64]Task{3001: {PID: 3001, ContainerIDs: []string{trainID}}}}
+	r := newRun(t, node)
+	for i := range 50 {
+		at := t0.Add(time.Duration(i) * 100 * time.Millisecond)
+		r.add(signalLine(3001, podJSON("other-0", sidecarID, "other"), at), at)
+	}
+	r.ready(t0.Add(5 * time.Second))
+	if len(node.asked) != 1 {
+		t.Errorf("asked %d times", len(node.asked))
+	}
+	at := t0.Add(5*time.Second + unknownKeep + time.Millisecond)
+	r.ready(at)
+	if len(r.e.unknown) != 0 {
+		t.Errorf("forgotten after unknownKeep: %v", r.e.unknown)
+	}
+	r.add(signalLine(3001, podJSON("other-0", sidecarID, "other"), at), at)
+	if len(node.asked) != 2 {
+		t.Errorf("asked again after unknownKeep: %d", len(node.asked))
 	}
 }
 

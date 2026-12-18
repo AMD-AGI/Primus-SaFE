@@ -14,6 +14,7 @@ import (
 	"testing"
 )
 
+// appendTo appends data to path, creating it.
 func appendTo(t *testing.T, path, data string) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -26,6 +27,7 @@ func appendTo(t *testing.T, path, data string) {
 	}
 }
 
+// texts is the text of lines.
 func texts(lines []Line) []string {
 	var out []string
 	for _, l := range lines {
@@ -34,6 +36,7 @@ func texts(lines []Line) []string {
 	return out
 }
 
+// readAll is the text of one Read of up to 1000 lines.
 func readAll(t *testing.T, f *Follower) []string {
 	t.Helper()
 	lines, err := f.Read(1000)
@@ -253,6 +256,129 @@ func TestLeavesAnEmptyFileReplaced(t *testing.T) {
 	}
 }
 
+// A backlog is read in parts: max lines at most, and about maxReadBytes, each part going on where the last stopped.
+func TestReadsABacklogInBoundedSteps(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tetragon.log")
+	line := strings.Repeat("a", 99)
+	appendTo(t, path, strings.Repeat(line+"\n", 2500))
+	f := &Follower{Path: path}
+	if err := f.Open(nil, false); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for i, want := range []int{1000, 1000, 500, 0} {
+		lines, err := f.Read(1000)
+		if err != nil || len(lines) != want {
+			t.Fatalf("read %d: %d lines, %v", i, len(lines), err)
+		}
+		if want > 0 && lines[want-1].Next.Offset != int64(100*(1000*i+want)) {
+			t.Errorf("read %d ends at %+v", i, lines[want-1].Next)
+		}
+	}
+
+	big := filepath.Join(t.TempDir(), "tetragon.log")
+	long := strings.Repeat("b", 200<<10)
+	appendTo(t, big, strings.Repeat(long+"\n", 100))
+	f2 := &Follower{Path: big}
+	_ = f2.Open(nil, false)
+	defer f2.Close()
+	total, offset := 0, int64(0)
+	for range 10 {
+		lines, err := f2.Read(1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(lines)*len(long) > maxReadBytes+64<<10+len(long) {
+			t.Errorf("one read holds %d lines of %d bytes", len(lines), len(long))
+		}
+		for _, l := range lines {
+			if string(l.Data) != long {
+				t.Fatalf("line %d is cut", total)
+			}
+			total++
+			offset = l.Next.Offset
+		}
+	}
+	if total != 100 || offset != int64(100*(len(long)+1)) {
+		t.Errorf("read %d lines to %d", total, offset)
+	}
+}
+
+// A read that fails is returned as an error, not taken for the end of the file.
+func TestReturnsAFailedRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tetragon.log")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := &Follower{Path: path}
+	if err := f.Open(nil, false); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if lines, err := f.Read(10); err == nil || len(lines) != 0 {
+		t.Errorf("%d lines, %v", len(lines), err)
+	}
+}
+
+// A rotation while the reader finishes the backups after a restart is not missed: the backups are listed again once
+// the queued ones are read, and the one rotated meanwhile is read before the new file.
+func TestReadsTheBackupsRotatedMeanwhile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tetragon.log")
+	first := filepath.Join(dir, "tetragon-2026-12-23T07-00-00.000.log")
+	appendTo(t, first, "a1\na2\na3\n")
+	f := &Follower{Path: first}
+	_ = f.Open(nil, false)
+	lines, _ := f.Read(1)
+	f.Close()
+	appendTo(t, path, "b1\nb2\n")
+
+	again := &Follower{Path: path}
+	if err := again.Open(&lines[0].Next, true); err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	lines, _ = again.Read(1)
+	got := texts(lines)
+	if err := os.Rename(path, filepath.Join(dir, "tetragon-2026-12-23T07-10-00.000.log")); err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, path, "c1\n")
+	for range 6 {
+		got = append(got, readAll(t, again)...)
+	}
+	if !slices.Equal(got, []string{"a2", "a3", "b1", "b2", "c1"}) {
+		t.Errorf("read %v", got)
+	}
+}
+
+// Two rotations between two reads: the backup in between is read too.
+func TestFollowsTwoRotations(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file open for reading cannot be renamed on Windows")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tetragon.log")
+	appendTo(t, path, "a1\n")
+	f := &Follower{Path: path}
+	_ = f.Open(nil, false)
+	defer f.Close()
+	readAll(t, f)
+	appendTo(t, path, "a2\n")
+	_ = os.Rename(path, filepath.Join(dir, "tetragon-2026-12-23T07-00-00.000.log"))
+	appendTo(t, path, "b1\n")
+	_ = os.Rename(path, filepath.Join(dir, "tetragon-2026-12-23T07-10-00.000.log"))
+	appendTo(t, path, "c1\n")
+	var got []string
+	for range 5 {
+		got = append(got, readAll(t, f)...)
+	}
+	if !slices.Equal(got, []string{"a2", "b1", "c1"}) {
+		t.Errorf("read %v", got)
+	}
+}
+
+// A saved position is loaded back, readable by its owner only; one that does not parse or cannot be written fails.
 func TestSavePosition(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "enricher.pos")
 	if pos, err := LoadPosition(path); err != nil || pos != nil {
@@ -264,6 +390,15 @@ func TestSavePosition(t *testing.T) {
 	}
 	if got, err := LoadPosition(path); err != nil || *got != want {
 		t.Errorf("%+v %v", got, err)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.WriteFile(path+".tmp", nil, 0o644)
+		if err := SavePosition(path, want); err != nil {
+			t.Fatal(err)
+		}
+		if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+			t.Errorf("the position file has mode %v", info.Mode())
+		}
 	}
 	_ = os.WriteFile(path, []byte("{"), 0o644)
 	if _, err := LoadPosition(path); err == nil {
