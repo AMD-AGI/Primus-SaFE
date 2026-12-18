@@ -15,12 +15,14 @@ const TEAMS: NotificationChannel = {
 
 // The address is write-only, and a PUT without `url` keeps it.
 describe('channel address', () => {
+  // The version read goes back too: the PUT is refused when the channel changed since.
   it('is left out of an edit that keeps it', () => {
     expect(channelSpecOfForm(channelFormOf(TEAMS))).toEqual({
       name: 'teams-infra',
       type: 'teams',
       defaultTemplate: 'gpu-card',
       disabled: false,
+      resourceVersion: '41',
     })
   })
 

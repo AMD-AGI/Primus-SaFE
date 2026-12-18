@@ -247,12 +247,15 @@ export interface TemplateSpec {
   channelType: ChannelType
   format: TemplateFormat
   body: string
+  /** On a PUT, the version as read: the change is refused with 409 when the template changed since. */
+  resourceVersion?: string
 }
 
 export interface NotificationTemplate extends TemplateSpec {
   /** The channels and rules that reference it. */
   references: string[]
   creationTime: string
+  resourceVersion: string
 }
 
 export interface PreviewTemplateReq extends Omit<TemplateSpec, 'name'> {

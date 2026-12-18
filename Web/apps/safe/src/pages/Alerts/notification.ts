@@ -30,6 +30,7 @@ export interface ChannelForm {
   recipients: string[]
   defaultTemplate: string
   disabled: boolean
+  resourceVersion?: string
 }
 
 export const channelFormOf = (c?: NotificationChannel): ChannelForm => ({
@@ -39,6 +40,7 @@ export const channelFormOf = (c?: NotificationChannel): ChannelForm => ({
   recipients: [...(c?.recipients ?? [])],
   defaultTemplate: c?.defaultTemplate ?? '',
   disabled: c?.disabled ?? false,
+  resourceVersion: c?.resourceVersion,
 })
 
 /** An e-mail channel has recipients and no address; another sends `url` only to set or replace it. */
@@ -52,6 +54,7 @@ export const channelSpecOfForm = (f: ChannelForm): ChannelSpec => ({
       : {}),
   ...(f.defaultTemplate ? { defaultTemplate: f.defaultTemplate } : {}),
   disabled: f.disabled,
+  ...(f.resourceVersion ? { resourceVersion: f.resourceVersion } : {}),
 })
 
 /** The variables a template can use, from the interface's template variables. */

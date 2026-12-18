@@ -138,6 +138,7 @@ const reset = () => {
     channelType: t?.channelType ?? 'teams',
     format: t?.format ?? 'json',
     body: t?.body ?? '',
+    resourceVersion: t?.resourceVersion,
   })
   preview.value = undefined
   formRef.value?.clearValidate()
