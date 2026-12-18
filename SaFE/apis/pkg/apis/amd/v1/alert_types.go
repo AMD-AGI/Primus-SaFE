@@ -11,7 +11,9 @@ import (
 
 const (
 	AlertKind = "Alert"
-	// AlertNamespace is where dataplane-api writes the Alert objects, on each data-plane cluster.
+	// AlertNamespace is where dataplane-api writes the Alert objects, on each data-plane cluster, and where the
+	// alert controller writes the rules vmalert and dataplane-api read. The alert center requires the data plane
+	// installed in it.
 	AlertNamespace = "primus-safe-dataplane"
 	// AlertNamePrefix starts the name of an Alert object, which goes on with the first 16 hex digits of
 	// its fingerprint.
@@ -85,6 +87,11 @@ type AlertStatus struct {
 	EndsAt *metav1.Time `json:"endsAt,omitempty"`
 	// Count is how many times the alert has started firing.
 	Count int64 `json:"count"`
+	// FiringID identifies the current firing: the id of its row in alert_events, the same from its start to its
+	// resolve and higher for every later firing. Unlike Count, which falls as retention deletes old rows, it never
+	// goes back.
+	// +optional
+	FiringID int64 `json:"firingId,omitempty"`
 }
 
 // Alert is one alert of a data-plane cluster, firing or resolved in the last 24 hours, written by

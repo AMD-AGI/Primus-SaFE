@@ -112,6 +112,9 @@ func (h *Handler) createSecretImpl(ctx context.Context, req *view.CreateSecretRe
 	if err := authorizeSandboxEnvSecret(requestUser, req.Name, req.WorkspaceIds, nil); err != nil {
 		return nil, err
 	}
+	if err := refuseChannelSecret(req.Name); err != nil {
+		return nil, err
+	}
 
 	secret, err := generateSecret(req, requestUser)
 	if err != nil {
@@ -164,6 +167,9 @@ func (h *Handler) listSecret(c *gin.Context) (interface{}, error) {
 	result := &view.ListSecretResponse{}
 	roles := h.accessController.GetRoles(c.Request.Context(), requestUser)
 	for _, item := range secretList.Items {
+		if refuseChannelSecret(item.Name) != nil {
+			continue
+		}
 		workspaceIds := commonsecret.GetSecretWorkspaces(&item)
 		if query.WorkspaceId != nil {
 			if *query.WorkspaceId == "" {
@@ -321,6 +327,19 @@ func (h *Handler) deleteSecret(c *gin.Context) (interface{}, error) {
 	return nil, h.deleteSecretImpl(c.Request.Context(), name, requestUser)
 }
 
+// refuseChannelSecret refuses a Secret named as a notification channel's address is: the channel handlers own those,
+// reading them directly, and every other path that resolves a Secret (this API, workload references, ops jobs,
+// workspace image secrets) goes through getAdminSecret, which refuses them. One made first under such a name would
+// block the channel's creation. A CI/CD workload whose Secret is named after its display name cannot use a name with
+// this prefix either; that is accepted.
+func refuseChannelSecret(name string) error {
+	if strings.HasPrefix(name, channelSecretPrefix) {
+		return commonerrors.NewForbidden(fmt.Sprintf("secret %s holds a notification channel's address; manage it through "+
+			"/notification-channels", name))
+	}
+	return nil
+}
+
 // deleteSecretImpl implements secret deletion logic.
 func (h *Handler) deleteSecretImpl(ctx context.Context, name string, requestUser *v1.User) error {
 	if name == commonsecret.SandboxEnvSecretName {
@@ -474,6 +493,9 @@ func authorizeSandboxEnvSecretPatch(user *v1.User, secret *corev1.Secret, req *v
 func (h *Handler) getAdminSecret(ctx context.Context, name string) (*corev1.Secret, error) {
 	if name == "" {
 		return nil, commonerrors.NewBadRequest("the secretId is empty")
+	}
+	if err := refuseChannelSecret(name); err != nil {
+		return nil, err
 	}
 	secret, err := h.clientSet.CoreV1().Secrets(common.PrimusSafeNamespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {

@@ -17,7 +17,7 @@ import (
 func nodeTools() []*mcpserver.MCPTool {
 	return []*mcpserver.MCPTool{
 		nodeList(), nodeGet(), nodeCreate(), nodeUpdate(), nodeDelete(),
-		nodeStatus(), nodeCordon(), nodeUncordon(), nodeDrain(),
+		nodeStatus(),
 		nodeReboot(), nodeRebootLogs(), nodeExport(), nodePodLogs(),
 	}
 }
@@ -246,94 +246,6 @@ func nodeStatus() *mcpserver.MCPTool {
 				return nil, fmt.Errorf("node_id is required")
 			}
 			return APICall(ctx, http.MethodGet, "/nodes/"+url.PathEscape(id), nil)
-		},
-	}
-}
-
-func nodeCordon() *mcpserver.MCPTool {
-	return &mcpserver.MCPTool{
-		Name:        "node_cordon",
-		Description: "Mark node as unschedulable (cordon), prevent new Pods from being scheduled to this node",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"node_id": prop("string", "Node ID/name"),
-			},
-			"required": []string{"node_id"},
-		},
-		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
-			p, err := parseParams(raw)
-			if err != nil {
-				return nil, err
-			}
-			id := getStr(p, "node_id")
-			if id == "" {
-				return nil, fmt.Errorf("node_id is required")
-			}
-			return APICall(ctx, http.MethodPatch, "/nodes/"+url.PathEscape(id), map[string]any{"unschedulable": true})
-		},
-	}
-}
-
-func nodeUncordon() *mcpserver.MCPTool {
-	return &mcpserver.MCPTool{
-		Name:        "node_uncordon",
-		Description: "Remove unschedulable mark from node (uncordon), allow new Pods to be scheduled to this node",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"node_id": prop("string", "Node ID/name"),
-			},
-			"required": []string{"node_id"},
-		},
-		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
-			p, err := parseParams(raw)
-			if err != nil {
-				return nil, err
-			}
-			id := getStr(p, "node_id")
-			if id == "" {
-				return nil, fmt.Errorf("node_id is required")
-			}
-			return APICall(ctx, http.MethodPatch, "/nodes/"+url.PathEscape(id), map[string]any{"unschedulable": false})
-		},
-	}
-}
-
-func nodeDrain() *mcpserver.MCPTool {
-	return &mcpserver.MCPTool{
-		Name:        "node_drain",
-		Description: "Drain all workloads from a node",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"node_id":           prop("string", "Node ID/name"),
-				"force":             prop("boolean", "Whether to force drain, default false"),
-				"ignore_daemonsets": prop("boolean", "Whether to ignore DaemonSets, default true"),
-				"timeout":           prop("integer", "Timeout in seconds"),
-			},
-			"required": []string{"node_id"},
-		},
-		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
-			p, err := parseParams(raw)
-			if err != nil {
-				return nil, err
-			}
-			id := getStr(p, "node_id")
-			if id == "" {
-				return nil, fmt.Errorf("node_id is required")
-			}
-			body := map[string]any{"drain": true}
-			if b, ok := getBool(p, "force"); ok {
-				body["force"] = b
-			}
-			if b, ok := getBool(p, "ignore_daemonsets"); ok {
-				body["ignoreDaemonsets"] = b
-			}
-			if n, ok := getInt(p, "timeout"); ok {
-				body["timeout"] = n
-			}
-			return APICall(ctx, http.MethodPatch, "/nodes/"+url.PathEscape(id), body)
 		},
 	}
 }

@@ -25,6 +25,22 @@ func clusterTools() []*mcpserver.MCPTool {
 	}
 }
 
+// clusterCreateFields are the arguments of cluster_create and their REST fields.
+var clusterCreateFields = []bodyField{
+	{"name", "name"},
+	{"nodes", "nodes"},
+	{"ssh_secret_id", "sshSecretId"},
+	{"kube_spray_image", "kubeSprayImage"},
+	{"kube_pods_subnet", "kubePodsSubnet"},
+	{"kube_service_address", "kubeServiceAddress"},
+	{"kube_version", "kubernetesVersion"},
+	{"description", "description"},
+	{"kube_network_plugin", "kubeNetworkPlugin"},
+	{"kube_api_server_args", "kubeApiServerArgs"},
+	{"labels", "labels"},
+	{"is_protected", "isProtected"},
+}
+
 func clusterList() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
 		Name:        "cluster_list",
@@ -75,7 +91,6 @@ func clusterCreate() *mcpserver.MCPTool {
 				"kube_service_address": prop("string", "Service address range, e.g. '10.96.0.0/16'"),
 				"kube_version":         prop("string", "Kubernetes version, e.g. '1.32.5'"),
 				"description":          prop("string", "Cluster description (optional)"),
-				"image_secret_id":      prop("string", "Image registry secret ID (optional)"),
 				"kube_network_plugin":  propEnum("string", "Network plugin, default 'flannel'", []string{"flannel", "calico", "cilium"}),
 				"kube_api_server_args": propObject("API Server extra arguments (optional)"),
 				"labels":               propObject("Cluster labels (optional)"),
@@ -88,7 +103,7 @@ func clusterCreate() *mcpserver.MCPTool {
 			if err != nil {
 				return nil, err
 			}
-			return APICall(ctx, http.MethodPost, "/clusters", p)
+			return APICall(ctx, http.MethodPost, "/clusters", restBody(p, clusterCreateFields))
 		},
 	}
 }
@@ -176,8 +191,7 @@ func clusterManageNodes() *mcpserver.MCPTool {
 				return nil, err
 			}
 			id := getStr(p, "cluster_id")
-			delete(p, "cluster_id")
-			return APICall(ctx, http.MethodPost, fmt.Sprintf("/clusters/%s/nodes", id), p)
+			return APICall(ctx, http.MethodPost, fmt.Sprintf("/clusters/%s/nodes", id), restBody(p, processNodesFields))
 		},
 	}
 }

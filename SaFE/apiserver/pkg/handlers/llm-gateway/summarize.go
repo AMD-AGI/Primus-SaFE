@@ -18,7 +18,14 @@ import (
 	"k8s.io/klog/v2"
 )
 
-const pendingSummarySystemPrompt = "You explain to a non-technical user why a workload is waiting. Reply in one or two short plain sentences: first what is blocking it and why, then what the user or an administrator can do. Avoid internal terms such as scheduling gate, scale-up, QoS or provisioning request; when one is unavoidable, say it in everyday words, for example that the account is not allowed to use this kind of node. Use only the evidence. Do not invent causes, names, or numbers that are not in the evidence."
+const pendingSummarySystemPrompt = "You explain to a user why a workload is waiting. Use only the evidence. Do not invent causes, names, or numbers that are not in the evidence. " +
+	"Line 1: one short plain sentence stating the core cause, whatever kind it is (an image that cannot be pulled, a quota, no node that fits, a queue, a limit). " +
+	"After it, only when the evidence holds more that helps, add up to four short lines, one fact per line: whether a limit of the workload's own (its pool, quota or account) is reached or not; " +
+	"what it asks for and how long it has waited; earlier attempts; what the user or an administrator can do. " +
+	"Leave out any line the evidence does not support, and add no line when line 1 says everything. " +
+	"Name the pool, the QoS, the account and the job number as the evidence writes them. " +
+	"Avoid internal terms such as scheduling gate, scale-up or provisioning request; say them in everyday words, for example that the account is not allowed to use this kind of node. " +
+	"No headings, bullets or markdown."
 
 const pendingSummaryInputLimit = 6000
 
@@ -47,7 +54,8 @@ type pendingSummaryResponse struct {
 	} `json:"choices"`
 }
 
-// SummarizePendingReason asks LiteLLM for one sentence, billed to the caller's virtual key.
+// SummarizePendingReason asks LiteLLM for a short explanation, billed to the caller's virtual key.
+// The reply is one line with the core cause, optionally followed by detail lines.
 // email selects the binding. When the binding has an APIM key, the upstream user is chosen
 // as on the proxy path: the shared account for a shared key, otherwise ntid.
 func (h *Handler) SummarizePendingReason(ctx context.Context, email, ntid, evidence string) (string, error) {
@@ -85,7 +93,7 @@ func (h *Handler) SummarizePendingReason(ctx context.Context, email, ntid, evide
 			{Role: "system", Content: pendingSummarySystemPrompt},
 			{Role: "user", Content: evidence},
 		},
-		MaxTokens:   200,
+		MaxTokens:   400,
 		Temperature: 0,
 	}
 	if err = h.applyPendingSummaryHeaders(&reqBody, binding.ApimKey, upstreamUser(binding.ApimKeyHash, ntid)); err != nil {

@@ -263,6 +263,24 @@ func setQuery(q url.Values, p map[string]any, paramKey, apiKey string) {
 	}
 }
 
+// bodyField names a tool argument and the REST body field that carries it.
+type bodyField struct {
+	arg   string
+	field string
+}
+
+// restBody builds a REST request body from the arguments that are given, each under its
+// REST field name. An argument that is absent or null is left out.
+func restBody(p map[string]any, fields []bodyField) map[string]any {
+	body := make(map[string]any, len(fields))
+	for _, f := range fields {
+		if v, ok := p[f.arg]; ok && v != nil {
+			body[f.field] = v
+		}
+	}
+	return body
+}
+
 // RegisterAllTools returns all MCP tools for the SaFE API server.
 func RegisterAllTools() []*mcpserver.MCPTool {
 	var tools []*mcpserver.MCPTool
@@ -283,9 +301,10 @@ func RegisterAllTools() []*mcpserver.MCPTool {
 // annotation readOnlyHint=true, and a client that holds every other tool for approval
 // (the gateway in front of this server does) lets exactly these through without asking.
 // A new tool is therefore held until it is added here; add it only when everything it
-// sends to the REST API is a read. Two POST routes are reads (workload logs and events,
-// which take their query as a body) and tools_skill_test.go checks every tool against
-// this list by what it actually sends.
+// sends to the REST API is a read. Four POST routes are reads (the searches for workload
+// logs, the context of a log line, the runner controller's log and events, which take
+// their query as a body) and tools_skill_test.go checks every tool against this list by
+// what it actually sends.
 var readOnlyTools = []string{
 	"apikey_current", "apikey_list",
 	"cluster_get", "cluster_list", "cluster_logs",
@@ -294,7 +313,8 @@ var readOnlyTools = []string{
 	"opsjob_get", "opsjob_list",
 	"secret_list",
 	"user_self",
-	"workload_events", "workload_get", "workload_list", "workload_logs", "workload_pod_containers", "workload_pod_logs",
+	"workload_arc_logs", "workload_events", "workload_get", "workload_list", "workload_log_context", "workload_logs",
+	"workload_pending_reason", "workload_pod_containers", "workload_pod_logs", "workload_service",
 	"workspace_get", "workspace_list",
 }
 

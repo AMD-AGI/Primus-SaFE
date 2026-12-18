@@ -283,8 +283,14 @@ spec:
                     name:
                       type: string
                     synced:
-                      description: Synced is true once the cluster holds the rule
-                        as it is now.
+                      description: |-
+                        Synced is true once the cluster accepted the rule as it is now: its VMRule or its key of the log rules
+                        ConfigMap is written. It does not say that vmalert or dataplane-api loaded it.
+                      type: boolean
+                    written:
+                      description: |-
+                        Written is recorded before the rule is first written to the cluster, so the rule may be there until it is
+                        removed; a cluster the rule was never written to holds nothing to remove.
                       type: boolean
                   required:
                   - name

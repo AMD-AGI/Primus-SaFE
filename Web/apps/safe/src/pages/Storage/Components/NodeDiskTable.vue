@@ -24,7 +24,14 @@
     </div>
 
     <el-table :data="rows" size="default" class="mt-3" :max-height="maxHeight">
-      <el-table-column prop="nodeId" label="Node" min-width="170" />
+      <el-table-column label="Node" min-width="190">
+        <template #default="{ row }">
+          {{ row.nodeId }}
+          <el-tooltip v-if="row.taints.length" :content="row.taints.join(', ')" placement="top">
+            <el-tag size="small" type="warning" class="ml-1">Tainted</el-tag>
+          </el-tooltip>
+        </template>
+      </el-table-column>
       <el-table-column prop="flavorId" label="Flavor" min-width="110">
         <template #default="{ row }">{{ row.flavorId || '-' }}</template>
       </el-table-column>
@@ -45,14 +52,14 @@
       <el-table-column label="Data disks" width="150">
         <template #default="{ row }">
           <el-tooltip
-            :content="disabledReason(row)"
-            :disabled="isRowSelectable(row)"
+            :content="limitReason(row)"
+            :disabled="!limitReason(row)"
             placement="top"
           >
             <el-input-number
               v-model="row.diskCount"
               :min="0"
-              :max="Math.max(row.dataDiskCount, row.givenDiskCount)"
+              :max="rowMaxDiskCount(row, tolerateTaints)"
               :disabled="locked || !isRowSelectable(row)"
               controls-position="right"
               style="width: 110px"
@@ -68,21 +75,24 @@
 import { computed, reactive, watch } from 'vue'
 import {
   isRowSelectable,
+  rowMaxDiskCount,
   applyFlavorDiskCount,
   flavorDiskCount,
   formatBinaryBytes,
   type StorageNodeRow,
 } from '../storageNodes'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     // Whether the column with the data disks already in the storage is shown
     showGiven?: boolean
     // Whether the disk counts are read-only
     locked?: boolean
+    // Whether tainted nodes can be given more data disks
+    tolerateTaints?: boolean
     maxHeight?: string
   }>(),
-  { showGiven: false, locked: false, maxHeight: undefined },
+  { showGiven: false, locked: false, tolerateTaints: true, maxHeight: undefined },
 )
 const rows = defineModel<StorageNodeRow[]>('rows', { required: true })
 
@@ -101,10 +111,17 @@ const batchMax = computed(
   () => flavors.value.find((f) => f.flavorId === batch.flavorId)?.dataDiskCount ?? 0,
 )
 
-const disabledReason = (row: StorageNodeRow) =>
-  row.otherStorageClusterId
-    ? `The data disks of this node are used by storage ${row.otherStorageClusterId}`
-    : 'The node flavor of this node has no data disks'
+// Why the disk count of a row cannot be changed or raised; empty when it can
+const limitReason = (row: StorageNodeRow) => {
+  if (row.otherStorageClusterId) {
+    return `The data disks of this node are used by storage ${row.otherStorageClusterId}`
+  }
+  if (!isRowSelectable(row)) return 'The node flavor of this node has no data disks'
+  if (row.taints.length && !props.tolerateTaints) {
+    return 'This node is tainted. Turn on "Tolerate node taints" to add its data disks'
+  }
+  return ''
+}
 
 // The batch count starts at the disk count the nodes of the chosen flavor have
 watch(
@@ -115,7 +132,7 @@ watch(
 )
 
 const onApplyBatch = () => {
-  applyFlavorDiskCount(rows.value, batch.flavorId, batch.diskCount)
+  applyFlavorDiskCount(rows.value, batch.flavorId, batch.diskCount, props.tolerateTaints)
 }
 </script>
 <style scoped>

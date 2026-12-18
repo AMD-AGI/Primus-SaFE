@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,13 @@ func TestAlertRuleValidator(t *testing.T) {
 	annotated.Spec.Annotations = map[string]string{"summary": "GPU of {{ $labels.node }} at {{ $value | humanize }}"}
 	badAnnotation := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
 	badAnnotation.Spec.Annotations = map[string]string{"summary": "GPU of {{ $labels.node "}
+	longValue := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
+	longValue.Spec.Annotations = map[string]string{"runbook": strings.Repeat("r", maxRuleValueBytes+1)}
+	largeText := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
+	largeText.Spec.Annotations = map[string]string{}
+	for i := range 5 {
+		largeText.Spec.Annotations["a"+strconv.Itoa(i)] = strings.Repeat("t", maxRuleValueBytes)
+	}
 	rangeAnnotation := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
 	rangeAnnotation.Spec.Annotations = map[string]string{"summary": "{{ range 9223372036854775807 }}{{ end }}"}
 	nestedRange := metricRule("gpu-hot", "max by (node) (gpu_temp) > 90")
@@ -180,6 +188,8 @@ func TestAlertRuleValidator(t *testing.T) {
 		{name: "an annotation that ranges over a number", rule: rangeAnnotation, want: "spec.annotations[summary] is not a template"},
 		{name: "a nested range over a number", rule: nestedRange, want: "spec.annotations[summary] is not a template"},
 		{name: "a range over the labels", rule: labelRange},
+		{name: "an annotation over 4096 bytes", rule: longValue, want: "spec.annotations[runbook] is longer than 4096 bytes"},
+		{name: "annotations over 16 KiB together", rule: largeText, want: "longer than 16384 bytes together"},
 		{name: "label values as literals and as templates", rule: templatedLabel},
 		{name: "a label value that does not parse", rule: badLabelValue, want: "spec.labels[team] is not a template"},
 		{name: "a negative for", rule: negativeFor, want: "spec.metric.for is negative"},
@@ -351,6 +361,11 @@ func TestAlertSilenceValidator(t *testing.T) {
 		{name: "a regular expression that does not compile",
 			matchers: []v1.AlertMatcher{{Name: "alertname", Value: "x"}, {Name: "node", Value: "gpu-(", IsRegex: true}},
 			want:     "spec.matchers[1].value is not a regular expression"},
+		{name: "only matchers of the empty value",
+			matchers: []v1.AlertMatcher{{Name: "team", Value: ".*", IsRegex: true}, {Name: "owner", Value: ""}},
+			want:     "at least one matcher must not match an empty value"},
+		{name: "an empty-value matcher beside a selective one",
+			matchers: []v1.AlertMatcher{{Name: "team", Value: ""}, {Name: "node", Value: "gpu-.+", IsRegex: true}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -463,6 +478,9 @@ func TestNotificationTemplateValidator(t *testing.T) {
 			want: "spec.body, rendered for a resolved alert: the rendered template is not valid JSON"},
 		{name: "a template that does not parse", tmpl: notificationTemplate("plain", v1.NotificationChannelEmail,
 			v1.NotificationTemplateText, "{{ .Title "), want: "spec.body"},
+		{name: "a range over a number behind a condition no sample meets", tmpl: notificationTemplate("plain", v1.NotificationChannelEmail,
+			v1.NotificationTemplateText, `{{ if eq .Cluster "never" }}{{ range 1000000000 }}x{{ end }}{{ end }}`),
+			want: "a range over a number is not allowed"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

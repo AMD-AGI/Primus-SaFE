@@ -39,6 +39,10 @@ type AlertStatusApplyConfiguration struct {
 	EndsAt *metav1.Time `json:"endsAt,omitempty"`
 	// Count is how many times the alert has started firing.
 	Count *int64 `json:"count,omitempty"`
+	// FiringID identifies the current firing: the id of its row in alert_events, the same from its start to its
+	// resolve and higher for every later firing. Unlike Count, which falls as retention deletes old rows, it never
+	// goes back.
+	FiringID *int64 `json:"firingId,omitempty"`
 }
 
 // AlertStatusApplyConfiguration constructs a declarative configuration of the AlertStatus type for use with
@@ -160,5 +164,13 @@ func (b *AlertStatusApplyConfiguration) WithEndsAt(value metav1.Time) *AlertStat
 // If called multiple times, the Count field is set to the value of the last call.
 func (b *AlertStatusApplyConfiguration) WithCount(value int64) *AlertStatusApplyConfiguration {
 	b.Count = &value
+	return b
+}
+
+// WithFiringID sets the FiringID field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the FiringID field is set to the value of the last call.
+func (b *AlertStatusApplyConfiguration) WithFiringID(value int64) *AlertStatusApplyConfiguration {
+	b.FiringID = &value
 	return b
 }

@@ -442,8 +442,10 @@ type GetWorkloadPodContainersItem struct {
 	Name string `json:"name"` // Name of the container.
 }
 
-// WorkloadPendingReasonResponse is the one-sentence explanation of a Pending workload.
+// WorkloadPendingReasonResponse is the explanation of a Pending workload: Reason is one sentence with the
+// core cause, and Detail holds further lines when there are any.
 // Reason is empty when the workload is not Pending.
 type WorkloadPendingReasonResponse struct {
 	Reason string `json:"reason"`
+	Detail string `json:"detail,omitempty"`
 }

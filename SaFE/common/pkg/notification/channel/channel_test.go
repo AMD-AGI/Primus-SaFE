@@ -62,10 +62,11 @@ func TestEmailRelayInstance(t *testing.T) {
 }
 
 func TestInitChannels(t *testing.T) {
-	// both nil -> empty map
+	// both nil -> the HTTP channel only, which needs no configuration
 	chs, err := InitChannels(context.Background(), &Config{})
 	assert.NoError(t, err)
-	assert.Empty(t, chs)
+	assert.Len(t, chs, 1)
+	assert.Contains(t, chs, model.ChannelHTTP)
 
 	// email branch
 	chs, err = InitChannels(context.Background(), &Config{Email: &EmailConfig{From: "a@b"}})

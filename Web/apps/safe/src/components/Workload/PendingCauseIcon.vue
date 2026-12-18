@@ -24,6 +24,12 @@
       </template>
       <span v-else>{{ text }}</span>
     </div>
+    <div v-if="!loading && detail" class="pending-cause-more">
+      <el-link type="primary" :underline="false" @click="expanded = !expanded">
+        {{ expanded ? 'Hide details' : 'Show details' }}
+      </el-link>
+      <div v-if="expanded" class="pending-cause-detail">{{ detail }}</div>
+    </div>
   </el-dialog>
 </template>
 
@@ -43,6 +49,8 @@ const props = withDefaults(
 const visible = ref(false)
 const loading = ref(false)
 const text = ref('')
+const detail = ref('')
+const expanded = ref(false)
 
 const errorText = (err: unknown) => {
   const body = (err as { response?: { data?: { errorMessage?: string; message?: string } } })
@@ -58,9 +66,12 @@ const analyze = async () => {
   visible.value = true
   loading.value = true
   text.value = ''
+  detail.value = ''
+  expanded.value = false
   try {
     const res = await getWorkloadPendingReason(props.workloadId)
     text.value = res?.reason?.trim() || 'No pending cause.'
+    detail.value = res?.detail?.trim() || ''
   } catch (err) {
     text.value = errorText(err)
   } finally {
@@ -93,6 +104,16 @@ const analyze = async () => {
   gap: 8px;
   line-height: 1.6;
   word-break: break-word;
+}
+.pending-cause-more {
+  margin-top: 12px;
+}
+.pending-cause-detail {
+  margin-top: 8px;
+  line-height: 1.6;
+  white-space: pre-line;
+  word-break: break-word;
+  color: var(--el-text-color-regular);
 }
 .pulse-scale {
   animation: pulse-scale 1.4s ease-in-out infinite;

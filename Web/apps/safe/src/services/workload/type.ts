@@ -337,7 +337,9 @@ export interface RootCauseAnalysisResult {
   }
 }
 
-// One-sentence explanation returned by GET /workloads/:id/pending-reason.
+// Explanation returned by GET /workloads/:id/pending-reason: the core cause in one sentence,
+// and further lines when there are any.
 export interface WorkloadPendingReason {
   reason: string
+  detail?: string
 }

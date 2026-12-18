@@ -18,6 +18,14 @@ type Notification struct {
 	UID       string    `gorm:"column:uid" json:"uid"`
 	CreatedAt time.Time `gorm:"column:created_at" json:"created_at"`
 	SentAt    time.Time `gorm:"column:sent_at" json:"sent_at"`
+	// Kind, Name and Channel describe a delivery record: an alert notification (kind alert or test, the alert's id,
+	// the NotificationChannel). Status (sent or failed), Method (the framework channel) and Error are its outcome.
+	Kind    string `gorm:"column:kind" json:"kind,omitempty"`
+	Name    string `gorm:"column:name" json:"name,omitempty"`
+	Channel string `gorm:"column:channel" json:"channel,omitempty"`
+	Status  string `gorm:"column:status" json:"status,omitempty"`
+	Method  string `gorm:"column:method" json:"method,omitempty"`
+	Error   string `gorm:"column:error" json:"error,omitempty"`
 }
 
 // TableName Notification's table name

@@ -675,6 +675,18 @@ func IsNotificationEnable() bool {
 	return getBool(notificationEnable, true)
 }
 
+// IsAlertWorkloadRecipientsEnable returns whether a workload's alerts are e-mailed to its owner and the managers of
+// its workspace; off unless set, so an upgrade does not start mailing them one message per alert.
+func IsAlertWorkloadRecipientsEnable() bool {
+	return getBool(notificationAlertWorkloadRecipients, false)
+}
+
+// GetAlertGroupWait returns how long the alerts of one rule are gathered into one notification per destination: 30
+// seconds unless set, and 0, which sends each alert on its own, when set to 0 or less.
+func GetAlertGroupWait() time.Duration {
+	return time.Duration(max(getInt(notificationAlertGroupWaitSecond, 30), 0)) * time.Second
+}
+
 // GetNotificationConfig returns the path to the notification configuration file.
 func GetNotificationConfig() string {
 	return getFromFile(notificationSecretPath, "config")

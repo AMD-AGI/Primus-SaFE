@@ -19,4 +19,6 @@ func TestNewTopics(t *testing.T) {
 	assert.Equal(t, model.TopicWorkload, topics[model.TopicWorkload].Name())
 	assert.Equal(t, model.TopicWorkspaceAccess, topics[model.TopicWorkspaceAccess].Name())
 	assert.Equal(t, model.TopicClusterClientCert, topics[model.TopicClusterClientCert].Name())
+	_, recorder := topics[model.TopicAlert].(Recorder)
+	assert.True(t, recorder, "the alert topic records its deliveries")
 }

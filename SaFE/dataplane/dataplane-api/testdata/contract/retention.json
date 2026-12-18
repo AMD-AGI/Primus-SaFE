@@ -1,5 +1,5 @@
 {
-  "description": "How long each data class is kept and the earliest data there is. A store that does not answer marks its classes unavailable; the call itself does not fail.",
+  "description": "How long each data class is kept and the earliest data there is. A store that does not answer marks its classes unavailable; the call itself does not fail. process_logs carries nodes: per node that wrote process records within the retention, its newest record and the records it dropped at the export's per-minute cap over the window; a node missing from it wrote nothing in the retention, and nodes is absent when it could not be read, or was read only in part (a search that timed out or lost a shard).",
   "request": {
     "method": "GET",
     "path": "/dataplane/v1/retention",
@@ -13,7 +13,11 @@
         {"class": "container_logs", "store": "opensearch", "retention": "30d", "retention_seconds": 2592000, "earliest": "2026-11-10T00:00:00.000Z", "status": "ok"},
         {"class": "kernel_logs", "store": "opensearch", "retention": "30d", "retention_seconds": 2592000, "earliest": "2026-11-10T00:00:00.000Z", "status": "ok"},
         {"class": "service_logs", "store": "opensearch", "retention": "30d", "retention_seconds": 2592000, "status": "ok"},
-        {"class": "process_logs", "store": "opensearch", "retention": "14d", "retention_seconds": 1209600, "earliest": "2026-11-26T00:00:00.000Z", "status": "ok"},
+        {"class": "process_logs", "store": "opensearch", "retention": "14d", "retention_seconds": 1209600, "earliest": "2026-11-26T00:00:00.000Z", "status": "ok",
+         "nodes": {"window": "24h", "items": [
+           {"node": "node-01", "last_record_at": "2026-12-09T07:29:58.000Z", "dropped": 0},
+           {"node": "node-02", "last_record_at": "2026-12-09T07:30:00.000Z", "dropped": 412, "last_dropped_at": "2026-12-09T06:41:00.000Z"}
+         ]}},
         {"class": "k8s_events", "store": "postgres", "status": "unavailable", "retention": "30d", "retention_seconds": 2592000, "error": "postgres: dial tcp 192.0.2.10:5432: connect: connection refused"},
         {"class": "workload_records", "store": "postgres", "status": "unavailable", "retention": "", "retention_seconds": 0, "error": "postgres: dial tcp 192.0.2.10:5432: connect: connection refused"}
       ],

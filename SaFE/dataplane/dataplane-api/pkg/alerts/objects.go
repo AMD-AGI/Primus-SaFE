@@ -338,6 +338,7 @@ func (m *Module) object(r *record, workloads map[string]workloadRef) *amdv1.Aler
 		StartsAt:    metav1.NewTime(starts),
 		LastSeenAt:  metav1.NewTime(seen),
 		Count:       r.count,
+		FiringID:    r.ID,
 	}
 	if !r.firing() {
 		status.State = amdv1.AlertStateResolved
@@ -490,7 +491,7 @@ func applyConfiguration(obj *amdv1.Alert) *amdapply.AlertApplyConfiguration {
 	}
 	status := amdapply.AlertStatus().WithFingerprint(st.Fingerprint).WithState(st.State).WithRule(st.Rule).
 		WithSeverity(st.Severity).WithSource(st.Source).WithSubject(subject).WithStartsAt(st.StartsAt).
-		WithLastSeenAt(st.LastSeenAt).WithCount(st.Count)
+		WithLastSeenAt(st.LastSeenAt).WithCount(st.Count).WithFiringID(st.FiringID)
 	if len(st.Labels) > 0 {
 		status.WithLabels(st.Labels)
 	}

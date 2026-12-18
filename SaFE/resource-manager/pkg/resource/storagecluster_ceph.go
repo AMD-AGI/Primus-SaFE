@@ -192,6 +192,103 @@ func addCephDevices(ceph *unstructured.Unstructured, additions map[string][]stri
 	return unstructured.SetNestedSlice(ceph.Object, nodes, "spec", "storage", "nodes")
 }
 
+// cephDaemonScopes are the placements of the storage daemons and of the jobs preparing their disks.
+var cephDaemonScopes = []string{"osd", "prepareosd"}
+
+// cephTolerations returns the tolerations of a placement in the order they are matched: its own, then
+// the ones shared by every daemon unless the storage daemons leave those out.
+func cephTolerations(ceph *unstructured.Unstructured, scope string) []interface{} {
+	tolerations, _, _ := unstructured.NestedSlice(ceph.Object, "spec", "placement", scope, "tolerations")
+	if only, _, _ := unstructured.NestedBool(ceph.Object, "spec", "storage", "onlyApplyOSDPlacement"); !only {
+		shared, _, _ := unstructured.NestedSlice(ceph.Object, "spec", "placement", "all", "tolerations")
+		tolerations = append(tolerations, shared...)
+	}
+	return tolerations
+}
+
+// tolerateNodeTaints lets the storage daemons and the jobs preparing their disks run on tainted nodes for
+// an unlimited time, keeping the tolerations they already have. It reports whether the spec changed.
+func tolerateNodeTaints(ceph *unstructured.Unstructured) (bool, error) {
+	changed := false
+	for _, scope := range cephDaemonScopes {
+		if toleratesEveryTaint(cephTolerations(ceph, scope)) {
+			continue
+		}
+		own, _, _ := unstructured.NestedSlice(ceph.Object, "spec", "placement", scope, "tolerations")
+		own = append([]interface{}{map[string]interface{}{"operator": string(corev1.TolerationOpExists)}}, own...)
+		if err := unstructured.SetNestedSlice(ceph.Object, own, "spec", "placement", scope, "tolerations"); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// toleratesEveryTaint reports whether the tolerations, in the order they are matched, hold a toleration
+// matching every taint ahead of any toleration that is limited in time.
+func toleratesEveryTaint(tolerations []interface{}) bool {
+	for _, item := range tolerations {
+		toleration, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if _, limited := toleration["tolerationSeconds"]; limited {
+			return false
+		}
+		key, _ := toleration["key"].(string)
+		effect, _ := toleration["effect"].(string)
+		if toleration["operator"] == string(corev1.TolerationOpExists) && key == "" && effect == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// unnamedTaints returns the taints keeping pods off a node that no toleration of the storage daemons or
+// of the jobs preparing their disks names, each as key:effect.
+func unnamedTaints(ceph *unstructured.Unstructured, taints []corev1.Taint) []string {
+	var found []string
+	for i := range taints {
+		taint := &taints[i]
+		if taint.Effect != corev1.TaintEffectNoSchedule && taint.Effect != corev1.TaintEffectNoExecute {
+			continue
+		}
+		for _, scope := range cephDaemonScopes {
+			if !namesTaint(cephTolerations(ceph, scope), taint) {
+				found = append(found, taint.Key+":"+string(taint.Effect))
+				break
+			}
+		}
+	}
+	sort.Strings(found)
+	return found
+}
+
+// namesTaint reports whether one of the tolerations names the key of the taint and matches it.
+func namesTaint(tolerations []interface{}, taint *corev1.Taint) bool {
+	for _, item := range tolerations {
+		toleration, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if effect, _ := toleration["effect"].(string); effect != "" && effect != string(taint.Effect) {
+			continue
+		}
+		if key, _ := toleration["key"].(string); key != taint.Key {
+			continue
+		}
+		switch operator, _ := toleration["operator"].(string); operator {
+		case string(corev1.TolerationOpExists):
+			return true
+		case "", string(corev1.TolerationOpEqual):
+			if value, _ := toleration["value"].(string); value == taint.Value {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // removeCephDevice removes a device from the storage spec, and the entry of its node when no device is
 // left on it. It reports whether the spec changed.
 func removeCephDevice(ceph *unstructured.Unstructured, k8sNode, device string) (bool, error) {

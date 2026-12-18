@@ -21,10 +21,17 @@
         out of the storage.
       </el-alert>
 
+      <div class="taint-row">
+        <el-switch v-model="tolerate" :disabled="locked" />
+        <span class="taint-label">Tolerate node taints</span>
+        <span class="taint-note">{{ taintNote }}</span>
+      </div>
+
       <NodeDiskTable
         v-model:rows="rows"
         show-given
         :locked="locked"
+        :tolerate-taints="tolerate"
         max-height="max(360px, calc(100vh - 500px))"
       />
 
@@ -73,7 +80,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getStorageCluster,
@@ -88,6 +95,8 @@ import {
   toStorageNodes,
   hasNodeChanges,
   hasActiveRemoval,
+  clampTaintedRows,
+  countTaintedAdditions,
   summarizeAddition,
   summarizeRemoval,
   formatBinaryBytes,
@@ -107,6 +116,8 @@ const rows = ref<StorageNodeRow[]>([])
 const current = ref<StorageClusterItem>()
 // Whether removed data disks are erased; erasing is the default of a new removal
 const wipe = ref(true)
+// Whether this change adds data disks on tainted nodes; it starts off every time the drawer opens
+const tolerate = ref(false)
 
 const addition = computed(() => summarizeAddition(rows.value))
 const removal = computed(() => summarizeRemoval(rows.value))
@@ -121,12 +132,26 @@ const wipeRelevant = computed(
 const wipeChanged = computed(
   () => wipeRelevant.value && !!current.value && wipe.value !== current.value.wipeRemovedDisks,
 )
+const taintedCount = computed(() => rows.value.filter((row) => row.taints.length).length)
+const taintNote = computed(() => {
+  if (tolerate.value) {
+    return 'This change adds data disks on tainted nodes too. Storage daemons that do not tolerate every taint yet are set to, which restarts the running ones in turn.'
+  }
+  return taintedCount.value
+    ? `${taintedCount.value} tainted nodes are skipped: no data disks are added on them.`
+    : 'Tainted nodes are skipped: no data disks are added on them.'
+})
 const changed = computed(() => nodesChanged.value || wipeChanged.value)
+
+watch(tolerate, (on) => {
+  if (!on) clampTaintedRows(rows.value)
+})
 
 const onOpen = async () => {
   rows.value = []
   current.value = undefined
   wipe.value = true
+  tolerate.value = false
   if (!props.storage) return
   try {
     loading.value = true
@@ -155,6 +180,12 @@ const confirmText = () => {
     parts.push(
       `Add ${addition.value.disks} data disks (${formatBinaryBytes(addition.value.bytes)} raw) on ${addition.value.nodes} nodes to storage ${id}. The storage starts moving data onto the new disks.`,
     )
+    const tainted = countTaintedAdditions(rows.value)
+    if (tainted > 0) {
+      parts.push(
+        `${tainted} of the nodes are tainted: storage daemons that do not tolerate every taint yet are set to, which restarts the running storage daemons in turn.`,
+      )
+    }
   }
   if (nodesChanged.value && removal.value.disks > 0) {
     parts.push(
@@ -178,7 +209,10 @@ const onSubmit = async () => {
     })
   }
   const payload: PatchStorageClusterPayload = {}
-  if (nodesChanged.value) payload.nodes = toStorageNodes(rows.value, current.value.nodes)
+  if (nodesChanged.value) {
+    payload.nodes = toStorageNodes(rows.value, current.value.nodes)
+    payload.tolerateNodeTaints = tolerate.value
+  }
   if (wipeChanged.value) payload.wipeRemovedDisks = wipe.value
   try {
     submitting.value = true
@@ -194,6 +228,20 @@ const onSubmit = async () => {
 <style scoped>
 .scale-body {
   min-height: 200px;
+}
+.taint-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.taint-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.taint-note {
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
 }
 .wipe-box {
   margin-top: 16px;
