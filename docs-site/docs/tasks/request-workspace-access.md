@@ -43,7 +43,7 @@ What you see tells you which case you are in:
 | You see | Your account holds |
 |---------|--------------------|
 | The console, with **No workspace yet** in the sidebar **Workspace** selector, and **You have no workspace yet** on the **Homepage** and **Quick Start** pages | the `default` role and no workspace |
-| A full-page **No access yet**, with your name, e-mail, ID and roles | only `self-read` |
+| A full-page **No access yet**, with your name, e-mail, ID and roles | only `self-read`, or no role that grants more than reading your own record |
 
 An account that holds only `self-read` can read its own record and nothing else. The server
 answers every other request with `403` and the error code `Primus.00051`, except the requests you
@@ -272,7 +272,7 @@ authorization (roles and workspaces). For you this means:
 
 | What you see | Likely cause | What to do |
 |--------------|--------------|------------|
-| **No access yet** page | Your account holds only `self-read`. | Use **Request workspace access**, or ask the contact line. Then click **Check again**. |
+| **No access yet** page | Your account holds only `self-read`, or no role that grants more. | Use **Request workspace access**, or ask the contact line. Then click **Check again**. |
 | **No workspace yet** in the **Workspace** selector | You hold the `default` role but no workspace. | Open **Access → Requests**. If nothing is listed, no workspace takes requests: ask an administrator. |
 | The workspace you need is not in **Access → Requests** | Its access policy is `closed`. | Ask a manager of that workspace or a system administrator. Join the bound team if it has one. |
 | Request stays **Pending** | No approver has decided yet. It closes after 336 hours by default. | Copy the approval link from **My Requests** and send it to a manager. Or cancel it and request again to notify a different manager. |

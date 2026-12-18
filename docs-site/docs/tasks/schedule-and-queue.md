@@ -303,8 +303,8 @@ the workspace already use part of it:
 In queue - user quota exceeded: gpu used 8 + request 8 > limit 8 (user <user-id>, workspace <workspace-id>)
 ```
 
-`used` counts your running and already admitted workloads in that workspace, plus your queued
-workloads that rank ahead of this one. For a team total it counts all members of the team. The
+`used` counts your running and already admitted workloads in that workspace, plus, as a rule,
+your queued workloads that rank ahead of this one. For a team total it counts all members of the team. The
 workload starts when enough of those end or are stopped, and the platform checks again about every
 30 seconds, so a raised limit takes effect without a resubmit. A workload held this way does not
 block other users.
