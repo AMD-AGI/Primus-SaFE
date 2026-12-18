@@ -71,7 +71,14 @@ inputs:
   # is followed: the rotated backups are not read (see the tetragon chart's values).
   processEvents:
     enabled: true
-    path: "/var/log/tetragon/tetragon.log"
+    # The records process-enricher (tetragon chart) writes, with the targets of the signal records; with the enricher
+    # off, Tetragon's own export file, /var/log/tetragon/tetragon.log.
+    path: "/var/log/tetragon/process-events.log"
+    # Whether a file first seen is read from its start. process-events.log is, since process-enricher may write to
+    # it before fluent-bit comes up. When path is set back to tetragon.log on nodes that shipped through the
+    # enricher, set it to false in the same change: the export file is new to the tail db there, and from its start
+    # up to a whole file of records already indexed would be indexed again, since the output sets no document id.
+    readFromHead: true
     memBufLimit: "20MB"
     bufferChunkSize: "64k"
     bufferMaxSize: "512k"
