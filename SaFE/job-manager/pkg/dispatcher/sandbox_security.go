@@ -63,8 +63,8 @@ exec /envd --egress-sidecar`
 // The sandbox-pod-guardrails admission policy allows them only on this init container.
 var egressSidecarCapabilities = []interface{}{"NET_ADMIN", "NET_RAW"}
 
-// egressSidecarRequests is what the egress sidecar requests. In a virtual-kubelet
-// Sandbox the main container requests that much less (reserveEgressSidecarShare).
+// egressSidecarRequests is what the egress sidecar requests. The main container
+// requests that much less (reserveEgressSidecarShare).
 var egressSidecarRequests = map[string]string{
 	string(corev1.ResourceCPU):    "50m",
 	string(corev1.ResourceMemory): "64Mi",
@@ -348,14 +348,13 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 }
 
 // reserveEgressSidecarShare takes egressSidecarRequests out of the requests and limits
-// of the main container of a virtual-kubelet Sandbox that has the egress sidecar, so
-// the Pod requests the vector its unit was admitted with. It follows updateContainers,
-// which writes that vector onto the main container. A main container that asks for no
-// more than the sidecar is refused.
-func reserveEgressSidecarShare(obj *unstructured.Unstructured, workload *v1.Workload, resourceSpec *v1.ResourceSpec) error {
-	if !sandboxRunsOnVirtualKubelet(workload) {
-		return nil
-	}
+// of the main container of a Sandbox that has the egress sidecar, so the Pod requests
+// what the Workload asks for, or on a virtual-kubelet node the vector its unit was
+// admitted with. It follows updateContainers, which writes those onto the main
+// container, the first container when none carries the main container's name. A main
+// container that asks for no more than the sidecar is refused.
+func reserveEgressSidecarShare(obj *unstructured.Unstructured, workload *v1.Workload,
+	resourceSpec *v1.ResourceSpec, id int) error {
 	inits, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(workload, resourceSpec, "initContainers"))
 	if err != nil || !hasNamedItem(inits, egressSidecarName) {
 		return err
@@ -364,7 +363,15 @@ func reserveEgressSidecarShare(obj *unstructured.Unstructured, workload *v1.Work
 	if err != nil || len(containers) == 0 {
 		return err
 	}
-	main, ok := containers[0].(map[string]interface{})
+	index := 0
+	mainName := commonworkload.GetMainContainer(workload, workload.SpecKind(), id)
+	for i := range containers {
+		if container, ok := containers[i].(map[string]interface{}); ok && container["name"] == mainName {
+			index = i
+			break
+		}
+	}
+	main, ok := containers[index].(map[string]interface{})
 	if !ok {
 		return nil
 	}
@@ -400,8 +407,30 @@ func reserveEgressSidecarShare(obj *unstructured.Unstructured, workload *v1.Work
 		reserved[side] = left
 	}
 	main["resources"] = reserved
-	containers[0] = main
+	containers[index] = main
 	return jobutils.SetNestedField(obj.Object, containers, path)
+}
+
+// withEgressSidecarShare returns the main container's limits plus egressSidecarRequests
+// for a Sandbox object that has the egress sidecar: what reserveEgressSidecarShare took
+// them from. Any other object's limits are returned as they are.
+func withEgressSidecarShare(obj *unstructured.Unstructured, workload *v1.Workload,
+	resourceSpec *v1.ResourceSpec, limits corev1.ResourceList) corev1.ResourceList {
+	if !commonworkload.IsSandBox(workload) {
+		return limits
+	}
+	inits, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(workload, resourceSpec, "initContainers"))
+	if err != nil || !hasNamedItem(inits, egressSidecarName) {
+		return limits
+	}
+	whole := limits.DeepCopy()
+	for name, share := range egressSidecarRequests {
+		if quantity, stated := whole[corev1.ResourceName(name)]; stated {
+			quantity.Add(resource.MustParse(share))
+			whole[corev1.ResourceName(name)] = quantity
+		}
+	}
+	return whole
 }
 
 // enforceSandboxPodSecurity applies applySandboxPodSecurity to every resource spec
@@ -425,7 +454,7 @@ func enforceSandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Work
 		if err := applySandboxPodSecurity(obj, workload, spec); err != nil {
 			return err
 		}
-		if err := reserveEgressSidecarShare(obj, workload, spec); err != nil {
+		if err := reserveEgressSidecarShare(obj, workload, spec, i); err != nil {
 			return err
 		}
 	}

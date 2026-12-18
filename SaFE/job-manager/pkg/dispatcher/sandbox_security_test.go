@@ -534,6 +534,7 @@ func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
 		assertSandboxContainerSecurity(t, name, c)
 		assert.Equal(t, envByName(c["env"].([]interface{}))[egressSidecarEnvName]["value"], egressSidecarAddr)
 	}
+	assertSandboxPodRequests(t, obj, w.Spec.Resources[0].CPU, w.Spec.Resources[0].Memory)
 
 	resourceSpec := &jobutils.TestSandboxResourceTemplate.Spec.ResourceSpecs[0]
 	again := obj.DeepCopy()
@@ -564,6 +565,7 @@ func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
 		for name, c := range podItems(t, obj, "containers") {
 			assert.Equal(t, envByName(c["env"].([]interface{}))[egressSidecarEnvName]["value"], egressSidecarAddr, name)
 		}
+		assertSandboxPodRequests(t, obj, w.Spec.Resources[0].CPU, w.Spec.Resources[0].Memory)
 	})
 	t.Run("external", func(t *testing.T) {
 		r, w := agentSandboxFixture(t, func(w *v1.Workload) { annotate(w); externalSandbox(w) })
@@ -591,7 +593,7 @@ func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
 		_, hasProfile, _ := unstructured.NestedFieldNoCopy(obj.Object,
 			"spec", "podTemplate", "spec", "securityContext", "seccompProfile")
 		assert.Assert(t, !hasProfile, "a virtual-kubelet Sandbox has a seccomp profile")
-		assertExternalSandboxPodRequests(t, obj)
+		assertSandboxPodRequests(t, obj, "4", "8Gi")
 
 		delete(w.Annotations, egressControlAnnotation)
 		assert.NilError(t, applySandboxPodSecurity(obj, w, &jobutils.TestSandboxResourceTemplate.Spec.ResourceSpecs[0]))
@@ -619,16 +621,16 @@ func routerIdentityClientSets(t *testing.T, routerKey string) *syncer.ClusterCli
 	return clientSets
 }
 
-// assertExternalSandboxPodRequests checks that the main container and the egress sidecar
-// request between them the vector externalSandbox admits, and that the main container's
-// limits equal its requests.
-func assertExternalSandboxPodRequests(t *testing.T, obj *unstructured.Unstructured) {
+// assertSandboxPodRequests checks that the main container and the egress sidecar request
+// between them the given CPU and memory, and that the main container's limits equal its
+// requests.
+func assertSandboxPodRequests(t *testing.T, obj *unstructured.Unstructured, cpu, memory string) {
 	t.Helper()
 	containers := podItems(t, obj, "containers")
 	assert.Equal(t, len(containers), 1)
 	sidecar, has := podItems(t, obj, "initContainers")[egressSidecarName]
 	assert.Assert(t, has)
-	for name, want := range map[string]string{"cpu": "4", "memory": "8Gi"} {
+	for name, want := range map[string]string{"cpu": cpu, "memory": memory} {
 		total := resource.MustParse(sidecar["resources"].(map[string]interface{})["requests"].(map[string]interface{})[name].(string))
 		for _, c := range containers {
 			resources := c["resources"].(map[string]interface{})
@@ -638,7 +640,7 @@ func assertExternalSandboxPodRequests(t *testing.T, obj *unstructured.Unstructur
 			total.Add(request)
 		}
 		wanted := resource.MustParse(want)
-		assert.Equal(t, total.Cmp(wanted), 0, "the Pod requests %s of %s, admitted %s", total.String(), name, want)
+		assert.Equal(t, total.Cmp(wanted), 0, "the Pod requests %s of %s, asked for %s", total.String(), name, want)
 	}
 }
 
@@ -662,12 +664,12 @@ func TestSandboxEgressSidecarKeepsExternalPodRequests(t *testing.T) {
 			})
 			obj, err := r.generateK8sObject(context.Background(), w, clientSets)
 			assert.NilError(t, err)
-			assertExternalSandboxPodRequests(t, obj)
+			assertSandboxPodRequests(t, obj, "4", "8Gi")
 
 			rt := jobutils.TestSandboxResourceTemplate
 			assert.NilError(t, updateContainers(w, obj, rt.Spec.ResourceSpecs[0], 0))
 			assert.NilError(t, enforceSandboxPodSecurity(obj, w, rt))
-			assertExternalSandboxPodRequests(t, obj)
+			assertSandboxPodRequests(t, obj, "4", "8Gi")
 
 			main := map[string]interface{}{"cpu": "50m", "memory": "8Gi"}
 			assert.NilError(t, unstructured.SetNestedField(obj.Object, []interface{}{map[string]interface{}{
@@ -676,4 +678,28 @@ func TestSandboxEgressSidecarKeepsExternalPodRequests(t *testing.T) {
 			assert.ErrorContains(t, enforceSandboxPodSecurity(obj, w, rt), "egress sidecar")
 		})
 	}
+}
+
+// A Sandbox with the egress sidecar is not seen as changed once its main container has
+// given up the sidecar's share, an object whose main container still holds the whole
+// request is, and a resource change lands as the new request across the Pod.
+func TestSandboxEgressSidecarShareFollowsSync(t *testing.T) {
+	clientSets := routerIdentityClientSets(t, "-----BEGIN PUBLIC KEY-----\nrouter\n-----END PUBLIC KEY-----\n")
+	r, w := agentSandboxFixture(t, func(w *v1.Workload) { v1.SetAnnotation(w, egressControlAnnotation, v1.TrueStr) })
+	obj, err := r.generateK8sObject(context.Background(), w, clientSets)
+	assert.NilError(t, err)
+	rt := jobutils.TestSandboxResourceTemplate
+	assert.Assert(t, !isResourceChanged(w, obj, rt), "the sidecar's share reads as a resource change")
+
+	whole := obj.DeepCopy()
+	assert.NilError(t, updateContainers(w, whole, rt.Spec.ResourceSpecs[0], 0))
+	assert.Assert(t, isResourceChanged(w, whole, rt), "a main container holding the whole request reads as unchanged")
+
+	w.Spec.Resources[0].CPU = "7"
+	assert.Assert(t, isResourceChanged(w, obj, rt))
+	workspace, err := r.getWorkspace(context.Background(), w)
+	assert.NilError(t, err)
+	assert.NilError(t, r.applyWorkloadSpecToObject(context.Background(), clientSets, obj, w, workspace, rt, nil))
+	assertSandboxPodRequests(t, obj, "7", w.Spec.Resources[0].Memory)
+	assert.Assert(t, !isResourceChanged(w, obj, rt))
 }
