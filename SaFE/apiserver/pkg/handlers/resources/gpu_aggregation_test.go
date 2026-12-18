@@ -130,9 +130,9 @@ func TestGPUHourlyStats(t *testing.T) {
 	row := body["data"].(map[string]any)["data"].([]any)[0].(map[string]any)
 	assert.Equal(t, []any{42.5, "2026-12-17T09:00:00Z"}, []any{row["avg_utilization"], row["stat_hour"]})
 	assert.Equal(t, []string{"workload"}, reader.dimensions)
-	assert.Equal(t, dataplaneclient.HourlyStatsOptions{Namespace: "ws-a", WorkloadName: wlAUID, OrderBy: "time", OrderDirection: "desc",
+	assert.Equal(t, dataplaneclient.HourlyStatsOptions{Namespace: "ws-a", WorkloadName: "wl-a", OrderBy: "time", OrderDirection: "desc",
 		Page: 2, PageSize: 24, Start: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)},
-		reader.opts[0], "a member's workload is sent by its uid")
+		reader.opts[0], "a member's workload is sent by its id, as an administrator's is, so every run of it is read")
 
 	for name, query := range map[string]string{
 		"no start":       "end_time=2026-12-17T10:00:00Z",
@@ -169,10 +169,12 @@ func TestGPUHourlyStatsAccess(t *testing.T) {
 		"namespace?namespace=ws-a":                http.StatusOK,
 		"workload?namespace=ws-b":                 http.StatusForbidden,
 		"workspace?workspace=ws-b&namespace=ws-a": http.StatusForbidden,
-		"workload?":                       http.StatusForbidden,
-		"cluster?":                        http.StatusForbidden,
-		"node?node=gpu-1":                 http.StatusForbidden,
-		"namespace?namespace=kube-system": http.StatusNotFound,
+		"workload?":                                    http.StatusForbidden,
+		"cluster?":                                     http.StatusForbidden,
+		"node?node=gpu-1":                              http.StatusForbidden,
+		"cluster?namespace=ws-a":                       http.StatusForbidden,
+		"node?namespace=ws-a&node=gpu-1":               http.StatusForbidden,
+		"namespace?namespace=kube-system":              http.StatusNotFound,
 		"workload?namespace=ws-a&workload_name=wl-b":   http.StatusNotFound,
 		"workload?namespace=ws-a&workload_name=uid-of": http.StatusNotFound,
 	} {
@@ -199,8 +201,8 @@ func TestGPUHourlyStatsWorkloadNamedByAnotherUID(t *testing.T) {
 }
 
 // With the database on, a workload is the live one, else its database row: an ended workload of the workspace is
-// read by its recorded uid, one of another workspace is not found, and a live workload without a row yet is read.
-// A row without a uid is read by its id, unless the id is uid-shaped.
+// read by its id, one of another workspace is not found, and a live workload without a row yet is read. A
+// uid-shaped id without a recorded uid is refused.
 func TestGPUHourlyStatsWorkloadInTheDatabase(t *testing.T) {
 	h, reader, users := newGPUChartHandler(t)
 	db := mockdb.NewMockInterface(gomock.NewController(t))
@@ -225,8 +227,8 @@ func TestGPUHourlyStatsWorkloadInTheDatabase(t *testing.T) {
 		code int
 		sent string
 	}{
-		"wl-ended":  {http.StatusOK, endedUID},
-		"wl-a":      {http.StatusOK, wlAUID},
+		"wl-ended":  {http.StatusOK, "wl-ended"},
+		"wl-a":      {http.StatusOK, "wl-a"},
 		"wl-no-uid": {http.StatusOK, "wl-no-uid"},
 		"wl-other":  {http.StatusNotFound, ""},
 		"wl-gone":   {http.StatusNotFound, ""},
@@ -274,6 +276,11 @@ func TestGPUHourlyStatsUnavailable(t *testing.T) {
 	rsp, body = read()
 	assert.Equal(t, http.StatusBadRequest, rsp.StatusCode)
 	assert.Contains(t, body["errorMessage"], "page 9 skips too many rows")
+	// A 400 without dataplane-api's code is not its refusal of the request, as a proxy's.
+	reader.err = &dataplaneclient.Error{StatusCode: http.StatusBadRequest, Message: "bad request"}
+	rsp, body = read()
+	assert.Equal(t, http.StatusServiceUnavailable, rsp.StatusCode)
+	assert.Equal(t, []any{"Primus.00052", "dataplane-api"}, []any{body["errorCode"], body["store"]})
 
 	for name, err := range map[string]error{
 		// A dataplane-api older than the route, and the kube-apiserver's service proxy on a cluster without one.

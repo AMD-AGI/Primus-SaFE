@@ -141,10 +141,12 @@ func parseHourlyStatsQuery(c *gin.Context, dimension string) (dataplaneclient.Ho
 // who may read a workspace of the cluster read its workloads, itself and its namespace, as the workload's logs and
 // events are read. The workspace is the one dataplane-api narrows the statistics to.
 //
-// A workload named must be a SaFE workload of that workspace, live, else its database row. Its recorded uid is
-// sent in place of the name: dataplane-api also matches workload_name as a uid, and one older than the namespace
-// narrowing matches it without the namespace, so a workload whose id is the uid of another workspace's workload
-// would otherwise read that one. A workload without a recorded uid is sent by its id, unless the id is uid-shaped.
+// A workload named must be a SaFE workload of that workspace, live, else its database row. Its id is sent as an
+// administrator's is, so the chart covers every run of a resumed workload, whose earlier runs keep their rows under
+// their own uids: dataplane-api matches it by name within the namespace, and an id that is not uid-shaped cannot be
+// another workload's uid. A uid-shaped id is replaced by the workload's recorded uid, since a dataplane-api older
+// than the namespace narrowing matches workload_name as a uid without the namespace, and would read the workload of
+// another workspace with that uid; such a chart covers the current run. Without a recorded uid it is refused.
 func (h *Handler) authorizeGPUHourlyStats(c *gin.Context, cluster, dimension string, opts *dataplaneclient.HourlyStatsOptions) error {
 	if h.requireSystemAdminRead(c) == nil {
 		return nil
@@ -181,13 +183,13 @@ func (h *Handler) authorizeGPUHourlyStats(c *gin.Context, cluster, dimension str
 	if workloadWorkspace != workspace {
 		return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("workload %s is not found in workspace %s", opts.WorkloadName, workspace))
 	}
-	if uid != "" {
-		opts.WorkloadName = uid
+	if _, err = uuid.Parse(opts.WorkloadName); err != nil {
 		return nil
 	}
-	if _, err = uuid.Parse(opts.WorkloadName); err == nil {
+	if uid == "" {
 		return commonerrors.NewForbidden(fmt.Sprintf("workload %s has no recorded uid; its hourly GPU statistics are for system administrators", opts.WorkloadName))
 	}
+	opts.WorkloadName = uid
 	return nil
 }
 
