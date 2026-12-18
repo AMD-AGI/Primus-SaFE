@@ -212,7 +212,7 @@ func TestReadWriteHostPaths(t *testing.T) {
 	}
 	for _, bad := range []string{
 		`/shared/out`, `"/shared/out"`, `[1]`, `["shared/out"]`, `["/shared/out/"]`,
-		`["/shared/../etc"]`, `["/shared//out"]`, `[""]`,
+		`["/shared/../etc"]`, `["/shared//out"]`, `[""]`, `null`, ``,
 	} {
 		SetAnnotation(workload, WorkloadHostPathReadWriteAnnotation, bad)
 		if _, err = ReadWriteHostPaths(workload); err == nil {

@@ -654,13 +654,15 @@ func IsWorkspaceStorageReadOnly(obj metav1.Object) bool {
 // annotation is absent. It returns an error when the value is not a JSON array of clean absolute
 // paths.
 func ReadWriteHostPaths(obj metav1.Object) ([]string, error) {
-	raw := GetAnnotation(obj, WorkloadHostPathReadWriteAnnotation)
-	if raw == "" {
+	if !HasAnnotation(obj, WorkloadHostPathReadWriteAnnotation) {
 		return nil, nil
 	}
 	var paths []string
-	if err := json.Unmarshal([]byte(raw), &paths); err != nil {
+	if err := json.Unmarshal([]byte(GetAnnotation(obj, WorkloadHostPathReadWriteAnnotation)), &paths); err != nil {
 		return nil, fmt.Errorf("must be a JSON array of paths: %v", err)
+	}
+	if paths == nil {
+		return nil, fmt.Errorf("must be a JSON array of paths")
 	}
 	for _, p := range paths {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {

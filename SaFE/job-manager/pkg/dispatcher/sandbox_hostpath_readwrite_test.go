@@ -71,3 +71,21 @@ func TestSandboxReadWriteHostPathOnExternalCapacity(t *testing.T) {
 	got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
 	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps": true})
 }
+
+// An entry the workspace no longer declares for sandboxes (its volume was removed, or no longer
+// applies to the Sandbox scope) is mounted read-only, whatever the read-write annotation lists.
+func TestSandboxReadWriteHostPathNoLongerDeclared(t *testing.T) {
+	removed := readWriteWorkspace()
+	removed.Spec.Volumes = removed.Spec.Volumes[:1]
+	rescoped := readWriteWorkspace()
+	rescoped.Spec.Volumes[1].Scopes = []v1.WorkspaceScope{v1.TrainScope}
+	for _, workspace := range []*v1.Workspace{removed, rescoped} {
+		obj, workload, spec := renderWorkload(t, common.SandboxKind, workspace, []string{"/apps/tickets/t1"},
+			func(w *v1.Workload) {
+				metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
+				metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, `["/apps/tickets/t1"]`)
+			})
+		got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
+		assert.DeepEqual(t, got["containers"], map[string]bool{"/apps/tickets/t1": true})
+	}
+}

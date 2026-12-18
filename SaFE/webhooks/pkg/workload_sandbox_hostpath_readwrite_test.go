@@ -57,6 +57,9 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 		want     string
 	}{
 		{readWriteSandbox(`/shared_nfs/a`, "/shared_nfs/a"), "must be a JSON array of paths"},
+		{readWriteSandbox(`null`, "/shared_nfs/a"), "must be a JSON array of paths"},
+		{readWriteSandbox(``, "/shared_nfs/a"), "must be a JSON array of paths"},
+		{readWriteSandbox(``), "must be a JSON array of paths"},
 		{readWriteSandbox(`["shared_nfs/a"]`, "/shared_nfs/a"), "must be a clean absolute path"},
 		{readWriteSandbox(`["/shared_nfs/a/"]`, "/shared_nfs/a"), "must be a clean absolute path"},
 		{readWriteSandbox(`["/shared_nfs/b"]`, "/shared_nfs/a"), "is not a hostpath entry of the sandbox"},
@@ -71,6 +74,10 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 	storageOn := readWriteSandbox(`["/shared_nfs/a"]`, "/shared_nfs/a")
 	v1.SetAnnotation(storageOn, v1.UseWorkspaceStorageAnnotation, v1.TrueStr)
 	assert.ErrorContains(t, v.validateSandbox(ctx, storageOn, nil), "only with workspace storage off")
+
+	storageReadOnly := readWriteSandbox(`["/shared_nfs/a"]`, "/shared_nfs/a")
+	v1.SetAnnotation(storageReadOnly, v1.WorkspaceStorageReadOnlyAnnotation, v1.TrueStr)
+	assert.ErrorContains(t, v.validateSandbox(ctx, storageReadOnly, nil), "read-only workspace storage")
 
 	declaredReadOnly := readWriteSandbox(`["/models/m1"]`, "/models/m1")
 	declaredReadOnly.Spec.Workspace = "ws-ro"
