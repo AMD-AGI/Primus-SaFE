@@ -2229,9 +2229,9 @@ func (v *WorkloadValidator) validateSandbox(ctx context.Context, newWorkload, ol
 // validateSandboxReadWriteHostPath holds the hostpath entries a sandbox asks to mount read-write
 // (v1.WorkloadHostPathReadWriteAnnotation) to these rules: the sandbox mounts no workspace storage
 // and does not ask for it read-only, its workspace is not external, each listed path is a hostpath
-// entry that no volume of the workspace declares read-only and that does not lie under a volume
-// with user directories, and no hostpath entry of the sandbox contains another, so that no
-// read-only entry lies inside a read-write one. Paths are compared as
+// entry that a sandbox may mount read-write (commonworkload.SandboxReadWriteHostPath), and no
+// hostpath entry of the sandbox contains another, so that no read-only entry lies inside a
+// read-write one. Paths are compared as
 // written: a symbolic link inside the volume is followed when the entry is mounted.
 func validateSandboxReadWriteHostPath(workload *v1.Workload, workspace *v1.Workspace) error {
 	annotation := field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation)
@@ -2259,14 +2259,14 @@ func validateSandboxReadWriteHostPath(workload *v1.Workload, workspace *v1.Works
 		if !slice.Contains(entries, path) {
 			return field.Invalid(annotation, path, "is not a hostpath entry of the sandbox")
 		}
-		declared := commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, path)
-		if declared.ReadOnly {
+		if commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, path).ReadOnly {
 			return field.Forbidden(annotation, fmt.Sprintf("workspace %s declares %s read-only",
 				workload.Spec.Workspace, path))
 		}
-		if declared.UserDir {
+		if !commonworkload.SandboxReadWriteHostPath(workspace, path) {
 			return field.Forbidden(annotation, fmt.Sprintf(
-				"%s lies under a volume with user directories, which a sandbox mounts read-only", path))
+				"%s does not lie under a single writable hostpath volume without user directories of workspace %s",
+				path, workload.Spec.Workspace))
 		}
 	}
 	if a, b, overlap := commonworkload.OverlappingHostPaths(entries); overlap {

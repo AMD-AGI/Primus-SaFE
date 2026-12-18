@@ -72,7 +72,9 @@ cleanup: delete the workload and its clone via their row actions
 
 ## Read-write directories in a sandbox
 
-A sandbox mounts the host paths it names read-only. A sandbox that does not mount workspace
+A sandbox mounts the host paths it names read-only. On the cluster's own nodes the mount asks
+for `recursiveReadOnly: IfPossible`, so file systems mounted below the path on the node are
+read-only too where the node's container runtime supports it. A sandbox that does not mount workspace
 storage (`useWorkspaceStorage: false`) can mount some of them read-write: the annotation
 `primus-safe.workload.hostpath.readwrite` of its Workload lists them as a JSON array.
 
@@ -93,6 +95,8 @@ rules, checked when the Workload is created:
 - Each listed path is one of the sandbox's `hostpath` entries, written as a clean absolute path.
 - It lies under a `hostpath` volume the workspace mounts into sandboxes, and that volume is not
   `ReadOnlyMany` and does not have `enableUserDir`.
+- No other `hostpath` volume of the workspace, whatever it is mounted into, contains that
+  volume's directory or lies between it and the path.
 - No `hostpath` entry of the sandbox equals or contains another, so no read-only directory lies
   inside a read-write one.
 - The sandbox does not mount workspace storage, read-write or read-only, and that cannot be
@@ -102,8 +106,8 @@ rules, checked when the Workload is created:
 
 Paths are compared as written. A symbolic link inside the volume is followed when the entry is
 mounted, so a read-write entry that is a link to another directory of the volume writes that
-directory. An entry the workspace mounts through a volume with `enableUserDir` is mounted
-read-only. A sandbox with an entry the workspace does not mount into sandboxes when its Pod is
+directory. A listed entry that no longer meets the rules about the workspace's volumes is
+mounted read-only. A sandbox with an entry the workspace does not mount into sandboxes when its Pod is
 created is not started.
 
 The platform does not create, size or clean up these directories, and sandboxes that mount the

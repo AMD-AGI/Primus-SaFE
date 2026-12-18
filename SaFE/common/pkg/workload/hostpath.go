@@ -61,20 +61,29 @@ func DeclaredHostPathRoots(workspace *v1.Workspace, scope v1.WorkspaceScope) []H
 	for _, vol := range workspace.Spec.Volumes {
 		// A volume that requires the workload/privileged grant declares nothing: an entry under it
 		// needs the grant like any other undeclared node path.
-		if vol.Type != v1.HOSTPATH || !vol.AppliesToScope(scope) || vol.RequiresPrivilegedGrant {
+		if !vol.AppliesToScope(scope) || vol.RequiresPrivilegedGrant {
 			continue
 		}
-		if !filepath.IsAbs(vol.HostPath) || hasDotDot(vol.HostPath) ||
-			filepath.IsAbs(vol.SubPath) || hasDotDot(vol.SubPath) {
-			continue
+		if root, ok := volumeHostPathRoot(vol); ok {
+			roots = append(roots, root)
 		}
-		roots = append(roots, HostPathRoot{
-			Path:     filepath.Join(vol.HostPath, vol.SubPath),
-			ReadOnly: vol.AccessMode == corev1.ReadOnlyMany,
-			UserDirs: vol.EnableUserDir,
-		})
 	}
 	return roots
+}
+
+// volumeHostPathRoot returns the directory a hostpath volume mounts as a HostPathRoot, and false
+// for a volume of another type or one whose hostPath or subPath declares nothing
+// (DeclaredHostPathRoots).
+func volumeHostPathRoot(vol v1.WorkspaceVolume) (HostPathRoot, bool) {
+	if vol.Type != v1.HOSTPATH || !filepath.IsAbs(vol.HostPath) || hasDotDot(vol.HostPath) ||
+		filepath.IsAbs(vol.SubPath) || hasDotDot(vol.SubPath) {
+		return HostPathRoot{}, false
+	}
+	return HostPathRoot{
+		Path:     filepath.Join(vol.HostPath, vol.SubPath),
+		ReadOnly: vol.AccessMode == corev1.ReadOnlyMany,
+		UserDirs: vol.EnableUserDir,
+	}, true
 }
 
 // DeclaredHostPath is where a spec.hostpath entry lies among the host paths its workspace declares.
@@ -88,10 +97,6 @@ type DeclaredHostPath struct {
 	// ReadOnly is set when every volume that declares the entry is read-only, so that no volume of
 	// the workspace shows the entry to the workload writable.
 	ReadOnly bool
-	// UserDir is set when Root is a directory directly under a volume with user directories that no
-	// other volume mounts (the mount source is then a directory the entry names, not one a volume
-	// names), and when every volume that declares the entry writable has user directories.
-	UserDir bool
 }
 
 // DeclaredHostPathRoot returns where hostpath lies among what the workspace declares for workloads
@@ -109,20 +114,15 @@ func DeclaredHostPathRoot(workspace *v1.Workspace, scope v1.WorkspaceScope, host
 	}
 	cleaned := filepath.Clean(hostpath)
 	var declared DeclaredHostPath
-	// writable: a volume declares the entry writable; plain: one without user directories does.
-	writable, plain := false, false
+	writable := false
 	for _, root := range DeclaredHostPathRoots(workspace, scope) {
 		path, ok := rootFor(root, cleaned)
 		if !ok {
 			continue
 		}
 		writable = writable || !root.ReadOnly
-		plain = plain || (!root.ReadOnly && !root.UserDirs)
-		switch {
-		case len(path) > len(declared.Root):
-			declared.Root, declared.UserDir = path, root.UserDirs
-		case len(path) == len(declared.Root):
-			declared.UserDir = declared.UserDir && root.UserDirs
+		if len(path) > len(declared.Root) {
+			declared.Root = path
 		}
 	}
 	if declared.Root == "" {
@@ -130,8 +130,38 @@ func DeclaredHostPathRoot(workspace *v1.Workspace, scope v1.WorkspaceScope, host
 	}
 	declared.Sub = strings.TrimPrefix(strings.TrimPrefix(cleaned, declared.Root), "/")
 	declared.ReadOnly = !writable
-	declared.UserDir = declared.UserDir || (writable && !plain)
 	return declared
+}
+
+// SandboxReadWriteHostPath reports whether a sandbox may mount the hostpath entry read-write: a
+// volume that is writable and has no user directories declares the entry for sandboxes with its
+// own directory as the root, and every hostpath volume of the workspace that contains the entry,
+// whatever its scope, gives it that same root. The mount source is then a directory a volume
+// names, and no volume shows a workload the directory above it, where the source could be
+// replaced by a symlink.
+func SandboxReadWriteHostPath(workspace *v1.Workspace, hostpath string) bool {
+	declared := DeclaredHostPathRoot(workspace, v1.SandboxScope, hostpath)
+	if declared.Root == "" || declared.ReadOnly {
+		return false
+	}
+	cleaned := filepath.Clean(hostpath)
+	writable := false
+	for _, vol := range workspace.Spec.Volumes {
+		root, ok := volumeHostPathRoot(vol)
+		if !ok {
+			continue
+		}
+		path, ok := rootFor(root, cleaned)
+		if !ok {
+			continue
+		}
+		if path != declared.Root {
+			return false
+		}
+		writable = writable || (!root.ReadOnly && !root.UserDirs &&
+			vol.AppliesToScope(v1.SandboxScope) && !vol.RequiresPrivilegedGrant)
+	}
+	return writable
 }
 
 // rootFor returns the directory of root to mount for the clean absolute path, and whether root

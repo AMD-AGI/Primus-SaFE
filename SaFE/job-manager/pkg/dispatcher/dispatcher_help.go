@@ -769,6 +769,11 @@ func buildPersistentVolumeMounts(workload *v1.Workload, workspace *v1.Workspace)
 		readOnly = readOnly || sandboxHostPathReadOnly(workload, workspace, hostpath) ||
 			(v1.IsWorkspaceStorageReadOnly(workload) && hostPathInWorkspaceVolume(workspace, hostpath))
 		volumeMount := buildVolumeMount(volumeName, hostpath, subPath, "", readOnly, false)
+		// A read-only entry of a sandbox on the cluster's own nodes is read-only with the mounts
+		// below it, where the node's runtime supports it.
+		if readOnly && commonworkload.IsSandBox(workload) && !isExternalWorkload(workload) {
+			volumeMount.(map[string]interface{})["recursiveReadOnly"] = string(corev1.RecursiveReadOnlyIfPossible)
+		}
 		volumeMounts = append(volumeMounts, volumeMount)
 	}
 	sortVolumeMountsByDepth(volumeMounts)
@@ -776,18 +781,13 @@ func buildPersistentVolumeMounts(workload *v1.Workload, workspace *v1.Workspace)
 }
 
 // sandboxHostPathReadOnly reports whether a sandbox mounts a spec.hostpath entry read-only: every
-// entry except the ones v1.WorkloadHostPathReadWriteAnnotation lists, every entry its workspace
-// does not declare for sandboxes or declares under a volume with user directories, and every
+// entry except the ones v1.WorkloadHostPathReadWriteAnnotation lists, every entry a sandbox may
+// not mount read-write in its workspace (commonworkload.SandboxReadWriteHostPath), and every
 // entry of a sandbox on external capacity.
 func sandboxHostPathReadOnly(workload *v1.Workload, workspace *v1.Workspace, hostpath string) bool {
-	if !commonworkload.IsSandBox(workload) {
-		return false
-	}
-	if isExternalWorkload(workload) || !v1.IsReadWriteHostPath(workload, hostpath) {
-		return true
-	}
-	declared := commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, hostpath)
-	return declared.Root == "" || declared.UserDir
+	return commonworkload.IsSandBox(workload) &&
+		(isExternalWorkload(workload) || !v1.IsReadWriteHostPath(workload, hostpath) ||
+			!commonworkload.SandboxReadWriteHostPath(workspace, hostpath))
 }
 
 // hostPathInWorkspaceVolume reports whether a spec.hostpath entry equals, lies under or contains the

@@ -115,10 +115,10 @@ func TestDeclaredHostPathRootOnlyWhatTheVolumeShows(t *testing.T) {
 		{"/home/users", DeclaredHostPath{}},
 		{"/home/users/u1", DeclaredHostPath{}},
 		{"/home/users/u2/x", DeclaredHostPath{}},
-		{"/home/models", DeclaredHostPath{Root: "/home/models", UserDir: true}},
-		{"/home/hyperloom/runner-cache", DeclaredHostPath{Root: "/home/hyperloom", Sub: "runner-cache", UserDir: true}},
-		{"/home/usersX/a", DeclaredHostPath{Root: "/home/usersX", Sub: "a", UserDir: true}},
-		{"/nfs/site/models/m", DeclaredHostPath{Root: "/nfs/site/models", Sub: "m", ReadOnly: true, UserDir: true}},
+		{"/home/models", DeclaredHostPath{Root: "/home/models"}},
+		{"/home/hyperloom/runner-cache", DeclaredHostPath{Root: "/home/hyperloom", Sub: "runner-cache"}},
+		{"/home/usersX/a", DeclaredHostPath{Root: "/home/usersX", Sub: "a"}},
+		{"/nfs/site/models/m", DeclaredHostPath{Root: "/nfs/site/models", Sub: "m", ReadOnly: true}},
 		{"/nfs/site", DeclaredHostPath{}},
 		{"/nfs/site/users/u1", DeclaredHostPath{}},
 		{"/nfs/other", DeclaredHostPath{}},
@@ -201,36 +201,48 @@ func TestHostPathVolumeRoot(t *testing.T) {
 	assert.Equal(t, root+sub, "")
 }
 
-// The root of an entry under a volume with user directories is marked, unless a volume without
-// them mounts that same directory.
-func TestDeclaredHostPathRootUnderUserDirs(t *testing.T) {
+// A sandbox may mount an entry read-write when one writable volume without user directories
+// declares it for sandboxes and every hostpath volume of the workspace that contains the entry
+// gives it that volume's directory as its root.
+func TestSandboxReadWriteHostPath(t *testing.T) {
 	ws := &v1.Workspace{Spec: v1.WorkspaceSpec{Volumes: []v1.WorkspaceVolume{
 		{Id: 1, Type: v1.HOSTPATH, HostPath: "/home", EnableUserDir: true},
 		{Id: 2, Type: v1.HOSTPATH, HostPath: "/home/team"},
 		{Id: 3, Type: v1.HOSTPATH, HostPath: "/apps"},
 		{Id: 4, Type: v1.HOSTPATH, HostPath: "/home/frozen", AccessMode: corev1.ReadOnlyMany},
 		{Id: 5, Type: v1.HOSTPATH, HostPath: "/apps/frozen", AccessMode: corev1.ReadOnlyMany},
+		{Id: 6, Type: v1.HOSTPATH, HostPath: "/apps/nested"},
+		{Id: 7, Type: v1.HOSTPATH, HostPath: "/scratch/a"},
+		{Id: 8, Type: v1.HOSTPATH, HostPath: "/scratch", Scopes: []v1.WorkspaceScope{v1.TrainScope}},
+		{Id: 9, Type: v1.HOSTPATH, HostPath: "/models", AccessMode: corev1.ReadOnlyMany},
+		{Id: 10, Type: v1.HOSTPATH, HostPath: "/train", Scopes: []v1.WorkspaceScope{v1.TrainScope}},
 	}}}
 	for _, c := range []struct {
-		in, root string
-		userDir  bool
+		in   string
+		want bool
 	}{
-		{"/home/export", "/home/export", true},
-		{"/home/export/a", "/home/export", true},
-		{"/home/team", "/home/team", false},
-		{"/home/team/a", "/home/team", false},
-		{"/apps/a", "/apps", false},
-		{"/home/users/u1", "", false},
-		// Only the volume with user directories declares the entry writable.
-		{"/home/frozen", "/home/frozen", true},
-		{"/home/frozen/out", "/home/frozen", true},
-		// A writable volume without user directories declares the entry.
-		{"/apps/frozen/out", "/apps/frozen", false},
+		{"/apps", true},
+		{"/apps/a", true},
+		{"/home/team", true},
+		{"/home/team/a", true},
+		// Only a volume with user directories declares the entry writable.
+		{"/home/export", false},
+		{"/home/export/a", false},
+		{"/home/frozen/out", false},
+		{"/home/users/u1", false},
+		// Another volume contains the entry's root, or lies between the root and the entry.
+		{"/apps/frozen/out", false},
+		{"/apps/nested/out", false},
+		{"/scratch/a/x", false},
+		{"/models/m", false},
+		{"/train/x", false},
+		{"/etc", false},
+		{"/apps/../etc", false},
+		{"apps/a", false},
 	} {
-		got := DeclaredHostPathRoot(ws, v1.SandboxScope, c.in)
-		assert.Equal(t, got.Root, c.root, c.in)
-		assert.Equal(t, got.UserDir, c.userDir, c.in)
+		assert.Equal(t, SandboxReadWriteHostPath(ws, c.in), c.want, c.in)
 	}
+	assert.Equal(t, SandboxReadWriteHostPath(nil, "/apps/a"), false)
 }
 
 // Two paths overlap when they are the same directory or one lies under the other; a sibling whose

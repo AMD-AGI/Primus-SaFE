@@ -6,13 +6,17 @@
 package dispatcher
 
 import (
+	"strings"
 	"testing"
 
 	"gotest.tools/assert"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
 // A sandbox with workspace storage off mounts the hostpath entries its read-write annotation lists
@@ -111,4 +115,69 @@ func TestSandboxReadWriteHostPathUnderUserDirs(t *testing.T) {
 		})
 	got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
 	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps/tickets/t1": true})
+}
+
+// An entry under a volume nested in another is mounted read-only, whatever the read-write
+// annotation lists; an entry beside the nested volume is mounted read-write.
+func TestSandboxReadWriteHostPathUnderNestedVolume(t *testing.T) {
+	workspace := readWriteWorkspace()
+	workspace.Spec.Volumes = append(workspace.Spec.Volumes, v1.WorkspaceVolume{
+		Id: 3, Type: v1.HOSTPATH, MountPath: "/frozen", HostPath: "/apps/frozen", AccessMode: corev1.ReadOnlyMany,
+	})
+	obj, workload, spec := renderWorkload(t, common.SandboxKind, workspace, []string{"/apps/frozen/t1", "/apps/tickets/t1"},
+		func(w *v1.Workload) {
+			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
+			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation,
+				`["/apps/frozen/t1","/apps/tickets/t1"]`)
+		})
+	got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
+	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps/frozen/t1": true, "/apps/tickets/t1": false})
+}
+
+// recursiveReadOnly returns the recursiveReadOnly field of every spec.hostpath mount of the
+// rendered Pod's main containers, keyed by mount path, "" when the mount does not set it.
+func recursiveReadOnly(t *testing.T, obj *unstructured.Unstructured, workload *v1.Workload,
+	spec v1.ResourceSpec) map[string]string {
+	t.Helper()
+	containers, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(workload, &spec, "containers"))
+	assert.NilError(t, err)
+	result := map[string]string{}
+	for _, ctr := range containers {
+		mounts, _ := ctr.(map[string]interface{})["volumeMounts"].([]interface{})
+		for _, mount := range mounts {
+			m := mount.(map[string]interface{})
+			if strings.HasPrefix(m["name"].(string), "hostpath-") {
+				mode, _ := m["recursiveReadOnly"].(string)
+				result[m["mountPath"].(string)] = mode
+			}
+		}
+	}
+	return result
+}
+
+// A sandbox on the cluster's own nodes asks for its read-only hostpath entries to be read-only
+// with the mounts below them (recursiveReadOnly IfPossible). A read-write entry, a sandbox on
+// external capacity and a workload of another kind do not set it.
+func TestSandboxReadOnlyHostPathIsRecursive(t *testing.T) {
+	readWrite := func(w *v1.Workload) {
+		metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
+		metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, `["/apps/tickets/t1"]`)
+	}
+	obj, workload, spec := renderWorkload(t, common.SandboxKind, readWriteWorkspace(),
+		[]string{"/apps/models", "/apps/tickets/t1"}, readWrite)
+	assert.DeepEqual(t, recursiveReadOnly(t, obj, workload, spec),
+		map[string]string{"/apps/models": "IfPossible", "/apps/tickets/t1": ""})
+
+	obj, workload, spec = renderWorkload(t, common.SandboxKind, readWriteWorkspace(), []string{"/apps"},
+		func(w *v1.Workload) {
+			externalPlacement(w)
+			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
+		})
+	assert.DeepEqual(t, recursiveReadOnly(t, obj, workload, spec), map[string]string{"/apps": ""})
+
+	readOnly := readWriteWorkspace()
+	readOnly.Spec.Volumes[1].AccessMode = corev1.ReadOnlyMany
+	obj, workload, spec = renderWorkload(t, common.PytorchJobKind, readOnly, []string{"/apps/models"}, nil)
+	assert.Equal(t, mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)["containers"]["/apps/models"], true)
+	assert.Equal(t, recursiveReadOnly(t, obj, workload, spec)["/apps/models"], "")
 }

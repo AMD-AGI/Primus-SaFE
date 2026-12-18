@@ -40,11 +40,17 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 			{Id: 2, Type: v1.HOSTPATH, MountPath: "/home/frozen", HostPath: "/home/frozen", AccessMode: corev1.ReadOnlyMany},
 		},
 	}}
+	nested := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-nested"}, Spec: v1.WorkspaceSpec{
+		Volumes: []v1.WorkspaceVolume{
+			{Id: 1, Type: v1.HOSTPATH, MountPath: "/data", HostPath: "/data"},
+			{Id: 2, Type: v1.HOSTPATH, MountPath: "/data/link", HostPath: "/data/link", AccessMode: corev1.ReadOnlyMany},
+		},
+	}}
 	external := sandboxHostPathWorkspace()
 	external.Name = "ws-ext"
 	external.Labels = map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}
 	v := &WorkloadValidator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).
-		WithObjects(sandboxHostPathWorkspace(), readOnly, external, userDirs).Build()}
+		WithObjects(sandboxHostPathWorkspace(), readOnly, external, userDirs, nested).Build()}
 	ctx := context.Background()
 
 	for _, allowed := range []*v1.Workload{
@@ -91,10 +97,16 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 
 	underUserDirs := readWriteSandbox(`["/home/export/t1"]`, "/home/export/t1")
 	underUserDirs.Spec.Workspace = "ws-home"
-	assert.ErrorContains(t, v.validateSandbox(ctx, underUserDirs, nil), "volume with user directories")
+	assert.ErrorContains(t, v.validateSandbox(ctx, underUserDirs, nil), "single writable hostpath volume without user directories")
 	underReadOnlyInUserDirs := readWriteSandbox(`["/home/frozen/out"]`, "/home/frozen/out")
 	underReadOnlyInUserDirs.Spec.Workspace = "ws-home"
-	assert.ErrorContains(t, v.validateSandbox(ctx, underReadOnlyInUserDirs, nil), "volume with user directories")
+	assert.ErrorContains(t, v.validateSandbox(ctx, underReadOnlyInUserDirs, nil), "single writable hostpath volume without user directories")
+	underNestedVolume := readWriteSandbox(`["/data/link/x"]`, "/data/link/x")
+	underNestedVolume.Spec.Workspace = "ws-nested"
+	assert.ErrorContains(t, v.validateSandbox(ctx, underNestedVolume, nil), "single writable hostpath volume without user directories")
+	besideNestedVolume := readWriteSandbox(`["/data/out"]`, "/data/out")
+	besideNestedVolume.Spec.Workspace = "ws-nested"
+	assert.NilError(t, v.validateSandbox(ctx, besideNestedVolume, nil))
 	readOnlyUnderUserDirs := readWriteSandbox(`[]`, "/home/export/t1")
 	readOnlyUnderUserDirs.Spec.Workspace = "ws-home"
 	assert.NilError(t, v.validateSandbox(ctx, readOnlyUnderUserDirs, nil))
