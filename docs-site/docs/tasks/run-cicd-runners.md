@@ -26,7 +26,8 @@ the jobs, then scales them back down. A runner scale set is a workload of kind
   well. Runner pods run privileged containers (the Docker-in-Docker daemon that workflow steps use,
   and the runner itself), so creating or changing a runner scale set, a runner or a unified job takes
   that grant; without it the request is refused with `403`. These kinds need no `workload/privileged`
-  grant unless the request sets `privileged` itself. Runners and unified jobs are started as the scale
+  grant unless the request sets `privileged` itself or mounts a host path the workspace does not
+  declare. Runners and unified jobs are started as the scale
   set's user, so that user needs the grant for as long as the scale set runs.
 - A **GitHub App** (recommended) or a **personal access token (PAT)** with permission to register
   runners for your repository or organization.

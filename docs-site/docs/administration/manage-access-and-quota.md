@@ -23,8 +23,8 @@ A workspace's quota is **number of nodes × its node flavor**. As an admin you c
 
 Resource ceilings, **max runtime** and **idle time** are not workspace settings: they come from
 **policies** (the workspace detail's **Policies** tab for administrators; **Settings → My
-policies** shows what applies to you). The workspace create and update requests refuse `idleTime`
-and `lowUtilization` with `400`.
+policies** shows what applies to you). The workspace create and update requests refuse a value for `idleTime`
+or `lowUtilization` with `400`.
 
 In the console, all of these are set on the **Workspaces** create/edit form (**System →
 Workspaces**).

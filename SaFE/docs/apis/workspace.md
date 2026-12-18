@@ -72,7 +72,7 @@ Create a new workspace in a cluster.
 | teams | []object | No | Teams of the identity service whose members access the workspace, see [Team Bindings](#team-bindings) |
 | accessPolicy | string | No | Whether users may request direct access: `closed` (default) or `approval`, see [Workspace Access Request API](./workspace-access-request.md) |
 
-The maximum runtime and the idle reclaim of workloads are not workspace fields: policies decide them (the **Policies** tab of the workspace in the Web Console). A create or update request that carries `idleTime` or `lowUtilization` is refused with 400, and a `maxRuntime` key has no effect.
+The maximum runtime and the idle reclaim of workloads are not workspace fields: policies decide them (the **Policies** tab of the workspace in the Web Console). A create or update request that carries a value for `idleTime` or `lowUtilization` is refused with 400, and a `maxRuntime` key has no effect.
 
 **Volume Configuration**:
 

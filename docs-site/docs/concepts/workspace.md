@@ -81,7 +81,7 @@ node flavor**:
 |-------------|---------|
 | `totalQuota` | Total resources in the workspace (nodes × flavor). |
 | `usedQuota` | Resources currently consumed by workloads. |
-| `availQuota` | What's free: the sum, over the workspace's available nodes, of each node's allocatable resources minus the system reserve minus what running workloads use on it, never below zero for any one node. It is not `total − used − abnormal`. For a workspace whose capacity comes from an external provider, it is the workspace's budget minus what its workloads are charged. |
+| `availQuota` | What's free: the sum, over the workspace's available nodes, of each node's allocatable resources minus the system reserve minus what running workloads use on it, never below zero for any one node. It is not `total − used − abnormal`. For a workspace whose capacity comes from an external provider, it is the workspace's budget minus what its workloads are charged, further reduced by what the pools behind it hold. |
 | `abnormalQuota` | Resources stuck on unhealthy nodes. |
 
 You **pick** a flavor when creating a workspace; **admins define** flavors. One workspace cannot
