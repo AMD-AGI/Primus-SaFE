@@ -50,6 +50,11 @@ Every account has a **type** and a set of **roles**.
 | `system-admin-readonly` | Can view everything platform-wide, but cannot create/update/delete. |
 | `self-read` | Can read the user's own account record and nothing else. Meant for a deployment where a new user holds no access until an administrator grants it (see below). |
 
+Two more roles apply **per workspace** and are never listed in a user's `roles`:
+**workspace-admin**, which a user holds in the workspaces they manage, and **important-user**,
+which a workspace manager or a `system-admin` switches on for a member in the **Members** tab of the
+workspace detail. An important user gets high-priority and privileged workloads in that workspace.
+
 ### A new user that holds no access yet
 
 By default every user holds the `default` role and joins the workspaces marked as default. To have a
@@ -189,7 +194,7 @@ This is the step that actually lets a user do work. Two levels of workspace acce
   manager also grants them access.**
 
 Both levels can view the nodes of the workspace; neither can change them. Node taints, labels,
-flavor, address, provisioning retry and deletion are for system administrators.
+flavor, address, provisioning retry, reboot and deletion are for system administrators.
 
 Update a user with the workspaces and/or roles they should have:
 
@@ -203,10 +208,23 @@ curl -X PATCH https://<your-console>/api/v1/users/<userId> \
   }'
 ```
 
+To add or remove workspaces without sending the user's whole list, use `addWorkspaces` and
+`removeWorkspaces` instead of `workspaces` (the two forms cannot be combined in one request):
+
+```bash
+curl -X PATCH https://<your-console>/api/v1/users/<userId> \
+  -H "Authorization: Bearer <manager-token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "addWorkspaces": ["prod-cluster-ai-team"] }'
+```
+
 **Who can grant what:**
 
-- Changing **roles** or a user's **workspace list** requires `system-admin`.
-- A **workspace manager** can grant other users access to *their own* workspace.
+- Changing a user's **roles** or freezing them (`restrictedType`) requires `system-admin`.
+- Changing which **workspaces** a user can access takes permission on each workspace that is added
+  or removed: a **workspace manager** can do it for the workspaces they manage, and a `system-admin`
+  for any. In the console, a manager does this on the **Users** page with **Add to workspace**, which
+  sends `addWorkspaces`.
 - A **default/public** workspace (`isDefault`) is visible to everyone with no grant needed.
 
 The underlying access model is described in [Workspace → Access model](/concepts/workspace#access-model-brief).
@@ -232,8 +250,8 @@ curl -X PATCH https://<your-console>/api/v1/users/<userId> \
 | Create local user | `POST /api/v1/users` | Anyone (public) |
 | Log in (password) | `POST /api/v1/login` (`type: default`) | — |
 | Log in (SSO) | `POST /api/v1/login` (`type: sso`, `code`) | — |
-| Grant roles / workspaces | `PATCH /api/v1/users/{id}` | `system-admin` |
-| Grant access to one workspace | `PATCH /api/v1/users/{id}` | workspace manager |
+| Grant roles | `PATCH /api/v1/users/{id}` (`roles`) | `system-admin` |
+| Grant or remove workspace access | `PATCH /api/v1/users/{id}` (`workspaces`, or `addWorkspaces` / `removeWorkspaces`) | workspace manager (their own workspaces) or `system-admin` |
 | Freeze user | `PATCH /api/v1/users/{id}` (`restrictedType: 1`) | `system-admin` |
 | Delete user | `DELETE /api/v1/users/{id}` | `system-admin` |
 | List users (optionally by workspace) | `GET /api/v1/users?workspaceId=...` | authenticated |

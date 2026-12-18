@@ -40,7 +40,8 @@ and CI act without an interactive login. See
 ### What's the security model?
 
 Local or SSO/OIDC identities, platform **roles** (`default`, `system-admin`,
-`system-admin-readonly`) plus per-workspace access, and **audit logs**. See
+`system-admin-readonly`, `self-read`) plus per-workspace access (member, workspace-admin and
+important user), and **audit logs**. See
 [Add users & assign access](/administration/manage-users).
 
 ### How do I upgrade to a new release?

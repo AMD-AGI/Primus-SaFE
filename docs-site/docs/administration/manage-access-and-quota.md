@@ -18,9 +18,13 @@ A workspace's quota is **number of nodes × its node flavor**. As an admin you c
 - Binding the workspace to a **node flavor** (the per-node CPU/GPU/memory profile).
 - Setting the node count, and adding/removing specific nodes — see
   [Manage nodes](/administration/manage-nodes).
-- Choosing the **scopes** the workspace allows (`Train`, `Infer`, `Authoring`, `CICD`), the
-  **queue policy** (`fifo`/`balance`), whether **preemption** is enabled, and per-scope
-  **max runtime**.
+- Choosing the **scopes** the workspace allows (`Train`, `Infer`, `Authoring`, `CICD`, `Ray`,
+  `Sandbox`), the **queue policy** (`fifo`/`balance`), and whether **preemption** is enabled.
+
+Resource ceilings, **max runtime** and **idle time** are not workspace settings: they come from
+**policies** (the workspace detail's **Policies** tab for administrators; **Settings → My
+policies** shows what applies to you). The workspace create and update requests refuse `idleTime`
+and `lowUtilization` with `400`.
 
 In the console, all of these are set on the **Workspaces** create/edit form (**System →
 Workspaces**).
@@ -30,8 +34,9 @@ Workspaces**).
 
 > **Not yet covered (capture so we don't lose it):**
 > - [ ] Concrete create/update workspace payload showing `flavorId`, `replica`, `scopes`,
->       `queuePolicy`, `enablePreempt`, `maxRuntime`.
-> - [ ] How to read `totalQuota` / `usedQuota` / `availQuota` / `abnormalQuota`.
+>       `queuePolicy`, `enablePreempt`.
+> - [ ] How to read `totalQuota` / `usedQuota` / `availQuota` / `abnormalQuota`: see
+>       [Workspace → Quota and node flavor](/concepts/workspace#quota-and-node-flavor).
 
 ## API keys (for scripts, CI, agents)
 
@@ -71,16 +76,21 @@ cleanup: delete the created API key
 ## SSH public keys (to shell into pods)
 
 Register an SSH **public** key to enable passwordless SSH into your workloads / dev boxes
-(OpenSSH RSA, ECDSA, or Ed25519):
+(OpenSSH RSA, ECDSA, or Ed25519). In the console, go to **Artifacts → Secrets → Create** and choose
+the type **SSH Key**: it opens the public-key form (a **Label** of up to 50 characters and the
+**Public Key**). Through the API:
 
 ```bash
 curl -X POST https://<your-console>/api/v1/publickeys \
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
-  -d '{ "name": "my-laptop", "publicKey": "ssh-ed25519 AAAA..." }'
+  -d '{ "description": "my-laptop", "publicKey": "ssh-ed25519 AAAA..." }'
 ```
 
-You can register multiple keys and enable/disable each one. See
+The key is stored with its `description` (the console's **Label**) and the key itself; a `name` in
+the request is accepted but not stored. The server does not check the key format when you register
+it; the SSH gateway parses it when you connect. You can register multiple keys and enable/disable
+each one. See
 [Interact with your job → SSH](/tasks/interact-with-your-job) for the connection command.
 
 ## Registry secret (to pull private images)

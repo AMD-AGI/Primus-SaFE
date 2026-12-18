@@ -6,8 +6,8 @@ title: Develop & interact with your jobs
 # Develop & interact with your jobs
 
 Once a workload is running — a training job, or an **Authoring** dev box — you can watch it, read
-its logs, and **shell into the pod**. All of this goes through the platform, **scoped to your
-pod**: you get an interactive shell on GPU hardware without any cluster or `kubeconfig` access.
+its logs, and **shell into the pod**. All of this goes through the platform: you get an interactive
+shell on GPU hardware without any cluster or `kubeconfig` access.
 
 ## Authoring: a personal dev box
 
@@ -52,7 +52,9 @@ cleanup: stop or delete the dev box via its row action
 
 Once you've set up the box (packages, configs, dependencies), use **Save Image** to snapshot the
 container into a reusable image in the registry — so you don't rebuild the environment next time.
-The saved image is then selectable as the **image** for your next job or dev box.
+To use the saved image for your next job or dev box, copy its full address from the **Images** tab
+of the dev box's detail page and enter it with **Custom** in the image field: the **Select** list
+shows only imported images, not saved ones.
 
 <!-- @test todo:
   - "Document the exact Save Image console flow and Resume-a-stopped-box flow, then add behavior steps for them."
@@ -61,25 +63,39 @@ The saved image is then selectable as the **image** for your next job or dev box
 ## Connect to a running pod
 
 Both WebShell and SSH go through the API server, which `exec`s into your container. Sessions are
-**authenticated and audit-logged**, and **scoped to your pod** — no cluster access required. This
-works for an Authoring dev box and for any running training/inference job pod.
+**authenticated and audit-logged** — no cluster access required. This works for an Authoring dev box
+and for any running training/inference job pod.
+
+:::note Who can open a shell in a pod
+The check is the `get` permission on the workload. The built-in `default` role grants `get` on every
+workload of the workspaces a user belongs to, so **members of the same workspace can open a shell in
+each other's pods and read each other's logs**, not only their own. In the workload's detail, the values
+of credential-like environment variables are masked for everyone except the owner and system
+administrators. Keep private keys and tokens out of a pod that others in the workspace should not
+reach.
+:::
 
 ### WebShell (browser)
 
-Open a terminal on a pod directly from the console (the workload's detail page → **WebShell**).
-It's a WebSocket terminal supporting `bash` / `sh` / `zsh`. Limits: up to 10 concurrent sessions
+Open a terminal on a pod directly from the console: click **SSH** on the pod (in the workload list,
+or on the pod's row in the detail page), choose the container and the shell, and click **Open
+Webshell**. It's a WebSocket terminal supporting `bash` / `sh` / `zsh`. Limits: up to 10 concurrent sessions
 per user, auto-disconnect after 30 minutes idle, and no file upload/download (use volume mounts).
 
 ### SSH (terminal, port 2222)
 
 1. Register your SSH **public** key once — see
    [Manage access & quota → SSH public keys](/administration/manage-access-and-quota).
-2. Connect through the SaFE SSH gateway on **port 2222**, using the connect command shown on the
-   workload's detail page:
+2. Connect through the SaFE SSH gateway on **port 2222**. Copy the connect command with **Copy SSH**
+   in the pod's **SSH** dialog (the pod must be `Running`) rather than typing it; it has this shape:
 
 ```bash
-ssh <user>.<podId>.<workspace>@<gateway-host> -p 2222
+ssh <userId>.<podId>.<container>.bash.<workspace>@<gateway-host> -p 2222
 ```
+
+The user name has five dot-separated parts: your user ID, the pod ID, the container name, the shell
+(`bash` in the generated command) and the workspace ID. The gateway refuses a user name with fewer
+parts.
 
 This also works with `scp` and VS Code Remote-SSH, so you can treat a dev box (or any job pod)
 like a remote development machine.
@@ -89,7 +105,7 @@ like a remote development machine.
 Both directions of standard SSH port forwarding are supported:
 
 - `-L` (**local forward**) — reach a port inside the pod from your machine, e.g. a notebook or a
-  training dashboard: `ssh -L 8888:127.0.0.1:8888 <user>.<podId>.<workspace>@<gateway-host> -p 2222`
+  training dashboard: `ssh -L 8888:127.0.0.1:8888 <userId>.<podId>.<container>.bash.<workspace>@<gateway-host> -p 2222`
 - `-R` (**remote forward**) — let processes inside the pod reach a service on your machine. The
   listen socket is created **inside your pod**, exactly as it would be on a normal dev box.
 
@@ -99,7 +115,7 @@ tools (`git`, `gh`, `pip`) reach services that only allowlist your local network
 ```ssh-config
 Host my-dev-box
   HostName <gateway-host>
-  User <user>.<podId>.<workspace>
+  User <userId>.<podId>.<container>.bash.<workspace>
   Port 2222
   ServerAliveInterval 60
   RemoteForward 127.0.0.1:7890 127.0.0.1:7890
