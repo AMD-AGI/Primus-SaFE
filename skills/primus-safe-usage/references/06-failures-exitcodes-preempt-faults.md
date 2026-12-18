@@ -11,7 +11,7 @@ Marks: doc = written in the SaFE docs (docs-site or SaFE/docs/apis); code = only
 ## Answer notes
 
 - Order for finding the failure reason: K8sFailed/AdminFailed in the Timeline (including details) → the Pods tab and logs → pods[].containers[].reason/exitCode in the API. The console Pods table does not show exitCode or container reason.
-- 137 only means SIGKILL, not OOM; it is OOM only when containers[].reason is OOMKilled (eviction, preemption, node loss and a manual stop also give 137).
+- 137 only means SIGKILL, not OOM; it is OOM only when containers[].reason is OOMKilled (an eviction or a manual stop also gives 137).
 - Automatic retry is off by default: the API default of maxRetry is 0 and the console auto retry switch is off by default; without it, a node fault just leaves the task Failed. For automatic recovery, enable it when you submit the workload (or raise `maxRetry` with a PATCH before the failure), and write checkpoints to workspace storage.
 
 ## Entries
@@ -27,7 +27,7 @@ Mark: code | docs-site: not covered
 Source: Primus-SaFE@a852724ed: SaFE/apis/pkg/apis/amd/v1/workload_types.go:431,439-456; SaFE/docs/apis/workload.md:705-710; docs-site/docs/troubleshooting.md:33-39; skills/primus-safe/references/troubleshooting.md:15
 Doc: https://amd-agi.github.io/Primus-SaFE/troubleshooting/
 
-To tell whether it is OOM, look at whether pods[].containers[].reason is OOMKilled; this is the only field that explicitly says OOM (the code comment states this). 137 only means SIGKILL and is not equal to OOM: eviction (Evicted), preemption (Preempted), node loss (NodeLost) and a manual stop also give 137, and these reasons are written in the pod-level failedMessage. Other reasons: Error plus a non-zero exit code means the application itself reported an error (read the logs); DeadlineExceeded is a timeout reported by the kubelet; ContainerCannotRun means the container could not start. Once OOM is confirmed: increase the workload's memory, and if the data loading (multi-process dataloader) fails, increase sharedMemory (this is what docs-site says). Note: the troubleshooting reference of skills/primus-safe treats "137 / OOMKilled" together as OOM, which does not match the code comment; go by the code comment (see the end of this file).
+To tell whether it is OOM, look at whether pods[].containers[].reason is OOMKilled; this is the only field that explicitly says OOM (the code comment states this). 137 only means SIGKILL and is not equal to OOM: an eviction or a manual stop also gives 137; the pod-level reasons Evicted, Preempted and NodeLost, which name kills decided above the container, are written in the pod-level failedMessage. Other reasons: Error plus a non-zero exit code means the application itself reported an error (read the logs); DeadlineExceeded is a timeout reported by the kubelet; ContainerCannotRun means the container could not start. Once OOM is confirmed: increase the workload's memory, and if the data loading (multi-process dataloader) fails, increase sharedMemory (this is what docs-site says). Note: the troubleshooting reference of skills/primus-safe treats "137 / OOMKilled" together as OOM, which does not match the code comment; go by the code comment (see the end of this file).
 
 ### [g4-10] My task was suddenly "preempted" or re-queued while running. What happened and how do I avoid it?
 Mark: code | docs-site: not covered
