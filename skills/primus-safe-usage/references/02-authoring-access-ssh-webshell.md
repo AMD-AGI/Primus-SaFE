@@ -1,0 +1,58 @@
+# Connecting to an Authoring: SSH, WebShell, public keys, file transfer and same-workspace visibility
+
+Source: https://amd-agi.github.io/Primus-SaFE/tasks/interact-with-your-job/ (docs-site, as-of 2026-12-18)
+Source: https://amd-agi.github.io/Primus-SaFE/administration/manage-access-and-quota/ (docs-site, as-of 2026-12-18)
+Source: Primus-SaFE@a852724ed (origin/main, as-of 2026-12-18) API docs: SaFE/docs/apis/webshell.md, SaFE/docs/apis/public-key.md, SaFE/docs/apis/dataset.md
+Source: code paths inside entries are Primus-SaFE@a852724ed (origin/main); as-of 2026-12-18
+Marks: doc = stated in the SaFE docs (docs-site or SaFE/docs/apis); code = only in the code (the docs do not state it); unconfirmed = inferred or not verified on a cluster. Hedge anything unconfirmed in the answer ("inferred from code, not confirmed"); never state it as fact.
+
+## Answer notes
+
+- Use the SSH command the console gives (the SSH button in the Authoring list copies it); the user does not need to assemble it. The real user name has 5 parts while the docs example has 3, and following the docs example gives Invalid user [unconfirmed: inferred from code, not run].
+- Register an SSH public key first (console Artifacts → Secrets → Create → SSH Key, or the Public Keys page), then SSH; WebShell does not need a public key.
+- By the role rules, members of the same workspace can get into another member's pod and read their logs [unconfirmed: inferred from code, not run]: remind users not to leave private keys or tokens in places inside the pod that are readable.
+
+## Entries
+
+### [g1-09] How do I connect to an Authoring with SSH (or VS Code Remote-SSH)? What does the ssh command look like?
+Mark: code | docs-site: covered
+Source: Primus-SaFE@a852724ed: docs-site/docs/tasks/interact-with-your-job.md:73-146; docs-site/docs/administration/manage-access-and-quota.md:71-85; SaFE/apiserver/pkg/handlers/resources/workload.go:2279-2296; SaFE/apiserver/pkg/handlers/ssh-handlers/types.go:46-57; SaFE/apiserver/pkg/handlers/ssh-handlers/k8s_test.go:29-33; SaFE/apiserver/pkg/handlers/ssh-handlers/ssh.go:116,123-153; SaFE/apiserver/pkg/handlers/ssh-handlers/idle.go:17-19; SaFE/apiserver/pkg/handlers/resources/backend.go:35; Web/apps/safe/src/pages/Authoring/index.vue:694-700,793-806
+Doc: https://amd-agi.github.io/Primus-SaFE/tasks/interact-with-your-job/ https://amd-agi.github.io/Primus-SaFE/administration/manage-access-and-quota/
+
+Steps: (1) register an SSH public key first (console Public Keys page, or `POST /api/v1/publickeys`; RSA, ECDSA and Ed25519 are supported); (2) once the Authoring is Running, click the SSH button in the Authoring list, which copies the command to the clipboard (the detail page's Pods tab also has an SSH entry); do not assemble it yourself; (3) port 2222, the gateway accepts public-key authentication only and looks up the public keys you registered by the userId in the user name [doc + code]. The real user name format has 5 parts: `ssh -o ServerAliveInterval=60 <userId>.<podId>.<container>.bash.<workspace>@<gateway-host> -p 2222`; the gateway uses a regex that requires the five parts user.pod.container.shell.namespace, and the three-part form `<user>.<podId>.<workspace>` written in the docs-site fails parsing (Invalid user); the command given by the console is authoritative [code]. The command is generated only when the pod is Running and the cluster has SSH enabled; otherwise the console shows 'SSH command not found' [code]. Supported: scp/sftp, VS Code/Cursor Remote-SSH, -L/-R port forwarding (-R can forward a local proxy into the pod) [doc]. A connection with no data traffic for 2 hours is disconnected; keepalive does not count as activity; the docs do not state this duration [code].
+
+### [g1-10] How do I open WebShell? What are its limits? How does it differ from SSH?
+Mark: doc | docs-site: covered | contains an unconfirmed sentence (see [unconfirmed] in the text)
+Source: Primus-SaFE@a852724ed: docs-site/docs/tasks/interact-with-your-job.md:61-71; SaFE/docs/apis/webshell.md:17-48,158-170; Web/apps/safe/src/components/Workload/SshConfigDialog.vue:37-39,130-141; Web/apps/safe/src/pages/WebShell/index.vue:95; SaFE/apiserver/pkg/handlers/ssh-handlers/webshell.go:44-100
+Doc: https://amd-agi.github.io/Primus-SaFE/tasks/interact-with-your-job/
+
+Entry: Authoring list Actions -> SSH; in the dialog choose the container and the shell (bash, sh, zsh; default sh) and click Open Webshell, which opens a browser terminal in a new tab at /webshell; it can also be entered from the detail page's Pods tab. No SSH public key registration is needed; it uses the current login identity; the pod must be Running [doc + code]. Limits [doc]: no file upload or download (use mounted volumes), no X11; the docs say at most 10 concurrent sessions per user and disconnect after 30 minutes of inactivity, but the implementation of these two limits was not found in origin/main (webshell.go only has a 60-second read timeout renewed by a 30-second ping); for now follow the docs, marked as not verified in the code [unconfirmed]. SSH and WebShell both exec into the container through the apiserver, and sessions are audit-logged [doc]. The docs-site gives the entry as 'detail page -> WebShell', while the actual console entry is Open Webshell in the Actions -> SSH dialog.
+
+### [g2-10] How do I register an SSH public key so I can SSH into the pod of an Authoring or a job?
+Mark: doc | docs-site: covered (curl example only, no console path)
+Source: Primus-SaFE@a852724ed: docs-site/docs/administration/manage-access-and-quota.md:71-84; docs-site/docs/tasks/interact-with-your-job.md:73-86; SaFE/docs/apis/public-key.md:17-111; SaFE/apiserver/pkg/handlers/resources/public_key.go:58-89; .../view/public_key_view.go:9-13 (path not resolved); SaFE/apiserver/pkg/handlers/ssh-handlers/ssh.go:133-139; Web/apps/safe/src/pages/Secrets/Components/AddDialog.vue:237-244,333-339; Web/apps/safe/src/pages/PublicKeys/Components/AddDialog.vue:19-25,54-66; Web/apps/safe/src/pages/Secrets/index.vue:78,88; SaFE/charts/primus-safe-cr/templates/user/role.yaml:142-148
+Doc: https://amd-agi.github.io/Primus-SaFE/administration/manage-access-and-quota/ https://amd-agi.github.io/Primus-SaFE/tasks/interact-with-your-job/
+
+Console: Artifacts → Secrets → Create → Type "SSH Key" (this jumps to /publickeys and opens the create dialog automatically); fill Label (required, at most 50 characters) and Public Key (line breaks are stripped automatically) [code]. API: `POST /api/v1/publickeys`, body `{description, publicKey}`; the `name` field in the docs-site example is not stored by the backend, which stores only description and publicKey (see the last item under Docs vs code differences). Format: OpenSSH RSA, ECDSA, Ed25519; the server does not validate at creation, the SSH gateway parses the key only at login [code]. Several keys can be registered and each can be enabled/disabled separately (`PATCH /api/v1/publickeys/:id/status`) [doc]. The default role allows all users. Connecting: use the command given by the console (port 2222; the real user name has 5 parts, see g1-09); scp and VS Code Remote-SSH are also supported [doc]. Do not confuse it with a `ssh`-type secret: that is the user name plus password or private key pair for node login, and in the console only system-admin can create, edit and delete it [code].
+
+### [g1-11] Can other members of the same workspace SSH/WebShell into my Authoring, or see my logs?
+Mark: code | docs-site: not covered
+Source: Primus-SaFE@a852724ed: SaFE/charts/primus-safe-cr/templates/user/role.yaml:44-83; SaFE/apiserver/pkg/handlers/ssh-handlers/k8s.go:382-408; SaFE/apiserver/pkg/handlers/resources/workload.go:999-1010,2066-2085; SaFE/apis/pkg/apis/amd/v1/role_types.go:48-53; docs-site/docs/tasks/interact-with-your-job.md:8-10,61-65
+Doc: https://amd-agi.github.io/Primus-SaFE/tasks/interact-with-your-job/
+
+By the role rules, yes [code]. In the default role, workspace-user has create/get/list on all workloads of its workspace, and a comment in role.yaml states explicitly that 'get covers another member's workload, its pod logs, service and SSH/webshell'; authorization for SSH and WebShell is exactly the get check on that workload, so a same-workspace member who knows your podId can connect. update, delete, stop and resume are allowed only for the owner, that workspace's workspace-admin and system-admin. When others read your workload details, the values of credential-like env (judged by variable name or a URL containing a password) are masked and secrets are omitted, visible only to the owner and system-admin (including read-only); ordinary env values remain visible. So do not leave private keys or tokens in places inside the pod that are readable; if you need isolation, move to a workspace that only you are in. This is a conclusion derived from the code and role rules and was not tested on a running cluster [code, not run]; the docs-site only says 'scoped to your pod' and does not explain what same-workspace members can see.
+
+### [g2-18] How do I get local files into the pod, or get results out?
+Mark: doc | docs-site: covered (the results-export section is a TODO)
+Source: Primus-SaFE@a852724ed: docs-site/docs/tasks/interact-with-your-job.md:70-71,84-86,165-169; SaFE/docs/apis/dataset.md:239-246
+Doc: https://amd-agi.github.io/Primus-SaFE/tasks/interact-with-your-job/
+
+WebShell does not support file upload or download; the docs say to use volume mounts; the SSH gateway (port 2222) supports scp and VS Code Remote-SSH, so files can be copied directly into the mounted workspace storage (register a public key first, see g2-10) [doc]. In the S3 direction use Datasync (S3 → workspace, see entry g2-17 in 09-storage-data-datasets.md). The official "Get results out" section is still a TODO; no user-facing feature for exporting workspace data to S3 was found in the docs-site or the console code [code, not finding it does not mean it does not exist].
+
+## Docs vs code differences (answer from the code and say so; items tagged [unconfirmed] need confirmation by the SaFE maintainers)
+
+- SSH user name: docs-site interact-with-your-job.md:81,92,102 writes `<user>.<podId>.<workspace>` (3 parts); the gateway parser needs 5 parts `<userId>.<podId>.<container>.<shell>.<workspace>` (SaFE/apiserver/pkg/handlers/ssh-handlers/types.go:46-57, k8s_test.go:29-33, resources/workload.go:2294). The docs ssh-config example would be judged Invalid user [unconfirmed: inferred from code, not run].
+- WebShell limits: docs-site and SaFE/docs/apis/webshell.md:162-163 say at most 10 concurrent sessions per user and disconnect after 30 minutes of inactivity; the implementation of these two limits was not found in origin/main code (ssh-handlers/webshell.go only has a 60-second read timeout and a 30-second ping) [unconfirmed]; the SSH 2-hour idle disconnect (ssh-handlers/idle.go:19) is not in the docs.
+- WebShell entry: docs-site says "detail page → WebShell"; the actual entry is Open Webshell in the Authoring list Actions → SSH dialog (Web/apps/safe/src/components/Workload/SshConfigDialog.vue:37-39, pages/Authoring/index.vue:501).
+- docs-site says SSH/WebShell are "scoped to your pod", but the default role gives same-workspace members get on all workloads, and SSH/WebShell authorization is get (ssh-handlers/k8s.go:400-408; the comment at role.yaml:70-83 says it covers pod logs, service, SSH/webshell) [unconfirmed: inferred from code, not run].
+- SSH public key: the docs-site curl example carries a `name` field, which the backend does not store (resources/public_key.go:78-85); the console uses the required Label (that is, description); the docs-site also does not give the console entry Secrets → Create → SSH Key.
