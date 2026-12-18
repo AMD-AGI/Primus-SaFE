@@ -114,7 +114,8 @@ func fitCount(n int, build func(k int) any) int {
 	return lo
 }
 
-// searchHits digs hits.hits out of an OpenSearch reply.
+// searchHits digs hits.hits out of an OpenSearch reply. A hits.hits that is null is an
+// empty list.
 func searchHits(out any) (reply, hits map[string]any, list []any, ok bool) {
 	reply, ok = out.(map[string]any)
 	if !ok {
@@ -123,6 +124,9 @@ func searchHits(out any) (reply, hits map[string]any, list []any, ok bool) {
 	hits, ok = reply["hits"].(map[string]any)
 	if !ok {
 		return nil, nil, nil, false
+	}
+	if v, present := hits["hits"]; present && v == nil {
+		return reply, hits, []any{}, true
 	}
 	list, ok = hits["hits"].([]any)
 	return reply, hits, list, ok
@@ -305,7 +309,8 @@ func compactContextReply(out any) any {
 	sort.SliceStable(set.lines, func(i, j int) bool { return distance(set.lines[i]) < distance(set.lines[j]) })
 	build := func(k int) any {
 		r := set.first(k)
-		kept := append([]any(nil), set.lines[:k]...)
+		kept := make([]any, k)
+		copy(kept, set.lines)
 		sort.SliceStable(kept, func(i, j int) bool {
 			return lineNumber(kept[i].(map[string]any)) < lineNumber(kept[j].(map[string]any))
 		})

@@ -610,6 +610,45 @@ func TestWorkloadLogContext_ReplyReadsInLogOrder(t *testing.T) {
 	}
 }
 
+// noHitsReply is a search reply that matched nothing and carries its list of hits as null.
+const noHitsReply = `{"took":1,"hits":{"total":{"value":0},"hits":null}}`
+
+// A search without hits is answered in the shape of one with hits, holding an empty list.
+func TestLogTools_ReplyWithNullHitsIsAnEmptyResult(t *testing.T) {
+	t.Parallel()
+	const empty = `{"lines":[],"returned":0,"total":0,"truncated":false}`
+	tests := []struct {
+		tool  string
+		args  string
+		reply string
+		want  string
+	}{
+		{"workload_log_context", `{"workload_id":"w1","doc_id":"d1","since":"2026-11-03T08:00:00.000Z"}`, noHitsReply, empty},
+		{"workload_logs", `{"workload_id":"w1"}`, noHitsReply, empty},
+		{"workload_arc_logs", `{"workload_id":"w1"}`, "[" + noHitsReply + "," + noHitsReply + "]", "[" + empty + "," + empty + "]"},
+		{"workload_events", `{"workload_id":"w1"}`, noHitsReply,
+			`{"hits":{"hits":[],"total":{"value":0}},"returned":0,"took":1,"truncated":false}`},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.tool, func(t *testing.T) {
+			t.Parallel()
+			b := newBackend(t, tc.reply)
+			got, err := b.call(t, tc.tool, tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tc.want {
+				t.Fatalf("got %s want %s", raw, tc.want)
+			}
+		})
+	}
+}
+
 // A context cut for size keeps the lines nearest the document on both sides.
 func TestWorkloadLogContext_LongReplyKeepsTheNearestLines(t *testing.T) {
 	t.Parallel()
