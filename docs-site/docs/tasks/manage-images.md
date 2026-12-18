@@ -258,7 +258,7 @@ The saved image is named
 - `<namespace>/<repository>` are the last two path segments of the address the dev box was started
   from, in lowercase. With a single segment the namespace is `library`.
 - The timestamp is UTC, and the suffix is six random hexadecimal characters, so two saves in the
-  same second still get different names.
+  same second get different names in practice.
 
 For example, a dev box started from `<registry>/sync/rocm/pytorch:latest` is saved as
 `<registry>/custom/rocm/pytorch:20261218093000-1a2b3c`.
