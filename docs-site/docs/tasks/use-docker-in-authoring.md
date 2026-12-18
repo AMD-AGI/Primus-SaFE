@@ -130,9 +130,11 @@ same path inside the container. There are two limits, and neither is verified on
   the container starts, and a socket file is not a directory, so the pod is expected to stay in
   `ContainerCreating` with a host path type error.
 
-The console has no field for this. **extra mounts** appears only for a workspace that has a volume
-with user directories, and it is meant for directories under the workspace's volumes. Starting your
-own `dockerd` in the pod, as above, does not depend on the host.
+In the console, the **extra mounts** field of the Create form takes host directories. It is shown
+only in a workspace that has a volume with user directories, and it checks each entry against the
+workspace's volumes, except that system administrators and administrators of the workspace may also
+enter a path outside them. Important users and other holders of the grant have to use the API.
+Starting your own `dockerd` in the pod, as above, does not depend on the host.
 
 ## Docker only for CI
 
