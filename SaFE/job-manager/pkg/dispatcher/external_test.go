@@ -639,6 +639,35 @@ func TestValidateExternalPodShapeRejectsSidecars(t *testing.T) {
 		"exactly one container")
 }
 
+// The egress sidecar's requests count toward the whole-core and whole-MiB requirement.
+func TestValidateExternalPodShapeCountsEgressSidecar(t *testing.T) {
+	shape := func(mainCPU, mainMemory string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]interface{}{
+			"spec": map[string]interface{}{"template": map[string]interface{}{"spec": map[string]interface{}{
+				"initContainers": []interface{}{
+					map[string]interface{}{"name": "prepare", "resources": map[string]interface{}{
+						"requests": map[string]interface{}{"cpu": "100m"},
+					}},
+					map[string]interface{}{"name": egressSidecarName, "restartPolicy": "Always",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "50m", "memory": "64Mi"},
+						}},
+				},
+				"containers": []interface{}{
+					map[string]interface{}{"name": "main", "resources": map[string]interface{}{
+						"requests": map[string]interface{}{"cpu": mainCPU, "memory": mainMemory},
+					}},
+				},
+			}}},
+		}}
+	}
+	assert.NilError(t, validateExternalPodShape(shape("3950m", "8128Mi"), externalShapeWorkload(), externalShapeSpec()))
+	assert.ErrorContains(t, validateExternalPodShape(shape("4", "8128Mi"), externalShapeWorkload(), externalShapeSpec()),
+		"whole-core CPU")
+	assert.ErrorContains(t, validateExternalPodShape(shape("3950m", "8128.5Mi"), externalShapeWorkload(), externalShapeSpec()),
+		"whole-MiB memory")
+}
+
 // Autopilot VK pins digests at bind; kube-scheduler path must accept tag images.
 func TestValidateExternalPodShapeAllowsTagImageOnKubeScheduler(t *testing.T) {
 	w := externalShapeWorkload()

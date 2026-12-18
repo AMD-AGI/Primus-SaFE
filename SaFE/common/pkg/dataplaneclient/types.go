@@ -322,6 +322,8 @@ type Alert struct {
 	ResolvedAt  *time.Time        `json:"resolved_at"`
 	// LastSeen is when a source last reported the alert firing.
 	LastSeen time.Time `json:"last_seen"`
+	// Firings is, with Latest, how many times the alert fired in the range; this is its newest firing.
+	Firings int `json:"firings,omitempty"`
 }
 
 // AlertResponse is the body of GET /alerts/{id}.
@@ -338,8 +340,10 @@ type AlertList struct {
 }
 
 // ListAlertsOptions filter GET /alerts; zero values do not filter. Start and End select the alerts
-// firing during them.
+// firing during them. Latest answers one item per alert, its newest firing, and Status then filters
+// on that firing. Fingerprint may be a prefix of at least 16 digits.
 type ListAlertsOptions struct {
+	Latest    bool
 	Status    string
 	Severity  string
 	Source    string
@@ -400,6 +404,24 @@ type RetentionItem struct {
 	Earliest         *time.Time `json:"earliest,omitempty"`
 	Status           string     `json:"status"`
 	Error            string     `json:"error,omitempty"`
+	// Nodes is, for process_logs, the nodes that wrote process records within the retention; nil when they could not
+	// be read, or only in part.
+	Nodes *ProcessNodes `json:"nodes,omitempty"`
+}
+
+// ProcessNodes are the nodes that wrote process records: when each last did, and what it dropped at the export's
+// per-minute cap over Window. A node missing from Items wrote nothing within the retention.
+type ProcessNodes struct {
+	Window string            `json:"window"`
+	Items  []ProcessNodeItem `json:"items"`
+}
+
+// ProcessNodeItem is one node of ProcessNodes.
+type ProcessNodeItem struct {
+	Node          string     `json:"node"`
+	LastRecordAt  time.Time  `json:"last_record_at"`
+	Dropped       int64      `json:"dropped"`
+	LastDroppedAt *time.Time `json:"last_dropped_at,omitempty"`
 }
 
 // Retention is the answer of GET /retention.

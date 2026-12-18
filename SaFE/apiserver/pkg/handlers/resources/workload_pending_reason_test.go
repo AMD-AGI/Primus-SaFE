@@ -505,9 +505,26 @@ func TestGetWorkloadPendingReasonHandler(t *testing.T) {
 		name     string
 		workload *v1.Workload
 		request  string
+		reply    string
 		wantCode int
 		wantBody string
 	}{
+		{
+			name:     "a summary of several lines returns the first as the reason and the rest as the detail",
+			workload: pendingWorkloadForReason("wl-u", v1.WorkloadPending, 0, commonquota.UserQuotaReasonPrefix+": gpu"),
+			request:  "wl-u",
+			reply:    "You are over your GPU quota.\nYou use 8 of 8 GPUs.\nAsk an administrator to raise it.",
+			wantCode: http.StatusOK,
+			wantBody: `{"reason":"You are over your GPU quota.","detail":"You use 8 of 8 GPUs.\nAsk an administrator to raise it."}`,
+		},
+		{
+			name:     "a summary of one line returns no detail",
+			workload: pendingWorkloadForReason("wl-o", v1.WorkloadPending, 0, commonquota.UserQuotaReasonPrefix+": gpu"),
+			request:  "wl-o",
+			reply:    "You are over your GPU quota.",
+			wantCode: http.StatusOK,
+			wantBody: `{"reason":"You are over your GPU quota."}`,
+		},
 		{
 			name:     "queued pending returns the scheduler message",
 			workload: pendingWorkloadForReason("wl-q", v1.WorkloadPending, 2, "In queue"),
@@ -538,7 +555,7 @@ func TestGetWorkloadPendingReasonHandler(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h, user := newAdminHandlerWithObjects(tt.workload)
-			h.SetPendingReasonSummarizer(&fakePendingSummarizer{})
+			h.SetPendingReasonSummarizer(&fakePendingSummarizer{reply: tt.reply})
 			rsp := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rsp)
 			c.Request = httptest.NewRequest(http.MethodGet, "/", nil)

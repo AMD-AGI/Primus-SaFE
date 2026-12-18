@@ -470,6 +470,23 @@ write_trusted_proxy_values() {
   AUTH_VALUES_FILE="$out"
 }
 
+# write_debug_agent_values adds dataplane.debug_agent.users (DEBUG_AGENT_USERS, see resolve_debug_agent_users)
+# to the extra values file AUTH_VALUES_FILE, writing it to $1 if no earlier step wrote one; nothing when
+# it is unset, which leaves the chart's empty list.
+write_debug_agent_values() {
+  local out="$1" base='{}'
+  if [[ -z "$DEBUG_AGENT_USERS" ]]; then
+    return 0
+  fi
+  if [[ -n "$AUTH_VALUES_FILE" ]]; then
+    base=$(cat "$AUTH_VALUES_FILE")
+    out="$AUTH_VALUES_FILE"
+  fi
+  jq -n --argjson b "$base" --argjson l "$DEBUG_AGENT_USERS" '$b * {dataplane: {debug_agent: {users: $l}}}' > "$out.tmp"
+  mv "$out.tmp" "$out"
+  AUTH_VALUES_FILE="$out"
+}
+
 # write_sso_values adds sso.bridge_allowlist from .env (checked above) to the extra values file
 # AUTH_VALUES_FILE, writing it to $1 if write_auth_values wrote none; nothing when .env does not set it.
 write_sso_values() {
@@ -652,6 +669,7 @@ echo "✅ SSO console sign-in at an OIDC provider (sso.login): \"$oidc_login_ena
 echo "✅ SSO bridge allowlist: $([[ -n "${sso_bridge_allowlist+x}" ]] && echo set || echo '[]')"
 echo "✅ Console return prefixes: $([[ -n "${console_return_prefixes+x}" ]] && echo set || echo unset)"
 echo "✅ Apiserver trusted proxies: $([[ -n "${apiserver_trusted_proxies+x}" ]] && echo set || echo unset)"
+echo "✅ Data plane Debug Agent users: $([[ -n "${dataplane_debug_agent_users+x}" ]] && echo set || echo unset)"
 echo "✅ Support Tracing: \"${tracing_enable:-false}\" (mode: ${tracing_mode:-error_only})"
 echo "✅ Support LLM Gateway: \"${llm_gateway_enable:-false}\""
 echo "✅ Grafana: enable=\"${grafana_enable:-true}\" (set grafana_enable=false in .env to disable)"
@@ -782,6 +800,26 @@ if [[ -n "${apiserver_trusted_proxies+x}" ]]; then
       type == "array" and all(.[]; type == "string" and length > 0 and (test("\\s") | not) and (v4 or v6))
     ' <<<"$apiserver_trusted_proxies" &> /dev/null; then
     echo "Error: apiserver_trusted_proxies in .env is not a JSON array of IP addresses or CIDRs such as \"10.244.2.0/28\"" >&2
+    exit 1
+  fi
+fi
+# The users that read every cluster's data plane as the Debug Agent, besides system administrators; see
+# dataplane.debug_agent.users in the chart's values.yaml.
+#   dataplane_debug_agent_users  JSON array of user ids, e.g.
+#                                dataplane_debug_agent_users='["57938d0501931c23b57174e37b83b601"]'
+#                                -> dataplane.debug_agent.users
+# A user id holds no whitespace. Left out, the running release keeps its list (resolve_debug_agent_users),
+# and a fresh install lists none; '[]' lists none.
+if [[ -n "${dataplane_debug_agent_users+x}" ]]; then
+  if [[ -z "${dataplane_debug_agent_users//[[:space:]]/}" ]]; then
+    dataplane_debug_agent_users='[]'
+  fi
+  if ! command -v jq &> /dev/null; then
+    echo "Error: jq is required when .env sets dataplane_debug_agent_users" >&2
+    exit 1
+  fi
+  if ! jq -e 'type == "array" and all(.[]; type == "string" and length > 0 and (test("\\s") | not))' <<<"$dataplane_debug_agent_users" &> /dev/null; then
+    echo "Error: dataplane_debug_agent_users in .env is not a JSON array of user ids such as \"57938d0501931c23b57174e37b83b601\"" >&2
     exit 1
   fi
 fi
@@ -1049,6 +1087,49 @@ resolve_trusted_proxies() {
   fi
 }
 
+# resolve_debug_agent_users sets DEBUG_AGENT_USERS to the dataplane.debug_agent.users (JSON) the upgrade
+# renders, or "" for the chart's empty list. dataplane_debug_agent_users in .env wins. Without it the
+# running release keeps its list; a comma separated string of that release is carried over as a list.
+# Without jq a release that has a list cannot carry it over, so the upgrade stops and asks for jq.
+resolve_debug_agent_users() {
+  local releases live
+  DEBUG_AGENT_USERS=""
+  if [[ -n "${dataplane_debug_agent_users+x}" ]]; then
+    DEBUG_AGENT_USERS="$dataplane_debug_agent_users"
+    return 0
+  fi
+  if ! releases=$(helm -n "$NAMESPACE" list); then
+    echo "Error: cannot list the helm releases in $NAMESPACE, so dataplane.debug_agent.users of the running release is unknown" >&2
+    return 1
+  fi
+  if ! grep -q "^$chart_name[[:space:]]" <<<"$releases"; then
+    return 0 # nothing installed yet: no user is listed
+  fi
+  if command -v jq &> /dev/null; then
+    if ! live=$(helm -n "$NAMESPACE" get values "$chart_name" -o json); then
+      echo "Error: cannot read the values of release $chart_name, so its dataplane.debug_agent.users is unknown" >&2
+      return 1
+    fi
+    if ! DEBUG_AGENT_USERS=$(jq -c '.dataplane.debug_agent.users // empty
+        | if type == "string" then [split(",")[] | gsub("^\\s+|\\s+$"; "") | select(length > 0)] else . end
+        | select(type == "array" and length > 0)' <<<"$live"); then
+      echo "Error: cannot read dataplane.debug_agent.users from the values of release $chart_name" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if ! live=$(helm -n "$NAMESPACE" get values "$chart_name" -o yaml); then
+    echo "Error: cannot read the values of release $chart_name, so its dataplane.debug_agent.users is unknown" >&2
+    return 1
+  fi
+  if awk '/^dataplane:/ {d = 1; next} /^[^ #]/ {d = 0; a = 0} d && /^  debug_agent:/ {a = 1; next} d && /^  [^ #]/ {a = 0}
+      a && /^    users:/ && !/: *(null|\[\]|"") *$/ {found = 1} END {exit !found}' <<<"$live"; then
+    echo "Error: release $chart_name runs with dataplane.debug_agent.users, which .env does not set, and without jq it" >&2
+    echo "       cannot be carried over. Nothing has been changed. Install jq and run the upgrade again." >&2
+    return 1
+  fi
+}
+
 # Before anything is changed: an upgrade that keeps auth_mode=external must not drop that release's auth settings.
 check_live_auth
 # ... and must not silently turn the per-user directories of external Pods off.
@@ -1066,6 +1147,8 @@ if [[ -z "${apiserver_trusted_proxies+x}" && -z "$TRUSTED_PROXIES" ]]; then
   echo "         or the console is the address of that proxy (API key IP whitelist, audit log). Set" >&2
   echo "         apiserver_trusted_proxies in .env to the addresses of those proxies, or to '[]' to trust none." >&2
 fi
+# ... and must not silently drop the users that read the data planes as the Debug Agent.
+resolve_debug_agent_users || exit 1
 
 echo
 
@@ -1258,6 +1341,7 @@ write_auth_values "primus-safe/.auth-values.json"
 write_sso_values "primus-safe/.sso-values.json"
 write_console_values "primus-safe/.console-values.json"
 write_trusted_proxy_values "primus-safe/.trusted-proxy-values.json"
+write_debug_agent_values "primus-safe/.debug-agent-values.json"
 write_cluster_net_values "primus-safe/.cluster-nets-values.json"
 write_post_training_values "primus-safe/.post-training-values.json"
 render_preflight "$values_yaml"

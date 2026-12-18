@@ -55,6 +55,10 @@ const (
 	// refusals, which say that a role does not grant one thing, so that a client can show a
 	// "no access yet" page for exactly this case and not for a user who holds other access.
 	NoAccess = PrimusPrefix + "00051"
+	// DataplaneUnavailable is a data plane whose store, or whose dataplane-api, cannot answer.
+	DataplaneUnavailable = PrimusPrefix + "00052"
+	// DataplaneBusy is a data plane whose dataplane-api serves as many requests as it takes.
+	DataplaneBusy = PrimusPrefix + "00053"
 )
 
 // workload: 01xxx

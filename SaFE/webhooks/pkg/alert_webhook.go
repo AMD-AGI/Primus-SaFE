@@ -110,6 +110,9 @@ func (v *AlertRuleValidator) validate(ctx context.Context, spec *v1.AlertRuleSpe
 			return commonerrors.NewBadRequest(fmt.Sprintf("spec.annotations[%s] is not a template: %v", k, err))
 		}
 	}
+	if err := boundRuleText(spec); err != nil {
+		return err
+	}
 	if n := spec.Notification; n != nil {
 		channels := make([]*v1.NotificationChannel, 0, len(n.Channels))
 		for _, name := range n.Channels {
@@ -155,6 +158,34 @@ func validateDurations(spec *v1.AlertRuleSpec) error {
 
 // maxLogRuleWindow bounds how far back each evaluation of a log rule searches.
 const maxLogRuleWindow = 24 * time.Hour
+
+// maxRuleValueBytes bounds each label and annotation value, which the data plane keeps 4096 bytes of anyway, and
+// maxRuleTextBytes all of them together: the log rules of a cluster share one ConfigMap of at most 1 MiB, so a few
+// large rules would otherwise leave no room for the others.
+const (
+	maxRuleValueBytes = 4096
+	maxRuleTextBytes  = 16 << 10
+)
+
+// boundRuleText refuses a rule whose labels or annotations are over maxRuleValueBytes each or maxRuleTextBytes in all.
+func boundRuleText(spec *v1.AlertRuleSpec) error {
+	total := 0
+	for _, f := range []struct {
+		name   string
+		values map[string]string
+	}{{"labels", spec.Labels}, {"annotations", spec.Annotations}} {
+		for _, k := range sortedKeys(f.values) {
+			if len(f.values[k]) > maxRuleValueBytes {
+				return commonerrors.NewBadRequest(fmt.Sprintf("spec.%s[%s] is longer than %d bytes", f.name, k, maxRuleValueBytes))
+			}
+			total += len(k) + len(f.values[k])
+		}
+	}
+	if total > maxRuleTextBytes {
+		return commonerrors.NewBadRequest(fmt.Sprintf("spec.labels and spec.annotations are longer than %d bytes together", maxRuleTextBytes))
+	}
+	return nil
+}
 
 // reservedAlertLabels are the labels the alert controller sets on every alert of a rule: the rule's name,
 // its severity and the cluster it fired on.
@@ -322,17 +353,28 @@ func (v *AlertSilenceValidator) Handle(_ context.Context, req admission.Request)
 	if err := v.decoder.Decode(req, silence); err != nil {
 		return handleError(v1.AlertSilenceKind, err)
 	}
+	selective := false
 	for i, m := range silence.Spec.Matchers {
 		if !alertLabelName.MatchString(m.Name) {
 			return handleError(v1.AlertSilenceKind, commonerrors.NewBadRequest(
 				fmt.Sprintf("spec.matchers[%d].name %q is not a label name", i, m.Name)))
 		}
+		matchesEmpty := m.Value == ""
 		if m.IsRegex {
-			if _, err := regexp.Compile("^(?:" + m.Value + ")$"); err != nil {
+			re, err := regexp.Compile("^(?:" + m.Value + ")$")
+			if err != nil {
 				return handleError(v1.AlertSilenceKind, commonerrors.NewBadRequest(
 					fmt.Sprintf("spec.matchers[%d].value is not a regular expression: %v", i, err)))
 			}
+			matchesEmpty = re.MatchString("")
 		}
+		selective = selective || !matchesEmpty
+	}
+	// A label an alert does not carry has the empty value, so a silence whose matchers all match it would hold
+	// every alert; Alertmanager refuses it too.
+	if !selective {
+		return handleError(v1.AlertSilenceKind, commonerrors.NewBadRequest(
+			"spec.matchers: at least one matcher must not match an empty value, or the silence would hold every alert"))
 	}
 	return admission.Allowed("")
 }

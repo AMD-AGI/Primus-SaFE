@@ -134,7 +134,7 @@ func (h *Handler) getStorageCluster(c *gin.Context) (interface{}, error) {
 }
 
 // patchStorageCluster replaces the node list of a storage cluster and sets whether removed data disks
-// are erased.
+// are erased. A change of the nodes carries whether the data disks asked of tainted nodes are added.
 func (h *Handler) patchStorageCluster(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
 	name := c.GetString(common.Name)
@@ -158,6 +158,7 @@ func (h *Handler) patchStorageCluster(c *gin.Context) (interface{}, error) {
 	changed := false
 	if req.Nodes != nil && !reflect.DeepEqual(*req.Nodes, sc.Spec.Nodes) {
 		sc.Spec.Nodes = *req.Nodes
+		sc.Spec.TolerateNodeTaints = req.TolerateNodeTaints != nil && *req.TolerateNodeTaints
 		changed = true
 	}
 	if req.WipeRemovedDisks != nil && *req.WipeRemovedDisks != sc.Spec.WipeRemovedDisks {
@@ -172,7 +173,7 @@ func (h *Handler) patchStorageCluster(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	klog.InfoS("patched storage cluster", "name", sc.Name, "nodes", sc.Spec.Nodes,
-		"wipeRemovedDisks", sc.Spec.WipeRemovedDisks)
+		"wipeRemovedDisks", sc.Spec.WipeRemovedDisks, "tolerateNodeTaints", sc.Spec.TolerateNodeTaints)
 	return nil, nil
 }
 
@@ -296,6 +297,7 @@ func cvtToStorageClusterResponseItem(sc *v1.StorageCluster) view.StorageClusterR
 		Capacity:         sc.Status.Capacity,
 		NodeStatus:       sc.Status.Nodes,
 		Removals:         sc.Status.Removals,
+		TaintedNodes:     sc.Status.TaintedNodes,
 		CreationTime:     timeutil.FormatRFC3339(sc.CreationTimestamp.Time),
 	}
 	if item.Nodes == nil {
@@ -306,6 +308,9 @@ func cvtToStorageClusterResponseItem(sc *v1.StorageCluster) view.StorageClusterR
 	}
 	if item.Removals == nil {
 		item.Removals = []v1.StorageDiskRemoval{}
+	}
+	if item.TaintedNodes == nil {
+		item.TaintedNodes = []v1.StorageTaintedNode{}
 	}
 	if !sc.GetDeletionTimestamp().IsZero() {
 		item.Phase = v1.StorageClusterDeleting

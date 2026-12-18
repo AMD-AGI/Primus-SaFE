@@ -27,6 +27,7 @@ jobs:
           - dataplane/dataplane-api
           - dataplane/dataplane-collector
           - dataplane/device-exporter
+          - dataplane/process-enricher
           - dataplane/telemetry-gateway
           - dataplane/vk-log-puller
           - job-manager

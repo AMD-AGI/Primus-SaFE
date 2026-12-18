@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -277,7 +278,7 @@ func (v *StorageClusterValidator) validateImmutableFields(newSc, oldSc *v1.Stora
 
 // validateNodes checks every added node and every node asked for more data disks against its cluster and
 // node flavor. The disk count of a node is limited by the dataDisk count of its node flavor; a listed
-// node can be lowered down to 0.
+// node can be lowered down to 0. A tainted node is given more data disks only with tolerateNodeTaints.
 func (v *StorageClusterValidator) validateNodes(ctx context.Context, newSc, oldSc *v1.StorageCluster) error {
 	seen := make(map[string]struct{}, len(newSc.Spec.Nodes))
 	for _, n := range newSc.Spec.Nodes {
@@ -298,6 +299,15 @@ func (v *StorageClusterValidator) validateNodes(ctx context.Context, newSc, oldS
 		}
 		if err := v.validateNode(ctx, newSc, n); err != nil {
 			return err
+		}
+		if oldSc == nil || newSc.Spec.TolerateNodeTaints {
+			continue
+		}
+		for _, tainted := range oldSc.Status.TaintedNodes {
+			if tainted.Node == n.Name {
+				return fmt.Errorf("the node %s carries the taints %s, set tolerateNodeTaints to add its data disks",
+					n.Name, strings.Join(tainted.Taints, ", "))
+			}
 		}
 	}
 	return nil

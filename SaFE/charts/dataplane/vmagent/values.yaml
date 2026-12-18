@@ -48,6 +48,16 @@ vmagent:
   #           action: keep
   extraRemoteWrites: []
 
+  # Exporters in another namespace to scrape, such as the ones a cluster keeps from an earlier install until they are
+  # replaced. Each becomes a VMServiceScrape in the release namespace selecting the exporter's Services there, with
+  # the node label of the pod's node. port, path, interval and scrapeTimeout default to metrics, /metrics, 15s and
+  # 10s. Example:
+  #   extraServiceScrapes:
+  #     - name: robust-gpu-exporter
+  #       namespace: primus-robust
+  #       selector: {app.kubernetes.io/name: gpu-exporter}
+  extraServiceScrapes: []
+
   scrapeInterval: "30s"
 
   # Scrape kubelet's cAdvisor endpoint directly through Kubernetes node

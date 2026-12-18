@@ -10,8 +10,12 @@ package v1
 // with apply.
 type AlertRuleClusterStatusApplyConfiguration struct {
 	Name *string `json:"name,omitempty"`
-	// Synced is true once the cluster holds the rule as it is now.
+	// Synced is true once the cluster accepted the rule as it is now: its VMRule or its key of the log rules
+	// ConfigMap is written. It does not say that vmalert or dataplane-api loaded it.
 	Synced *bool `json:"synced,omitempty"`
+	// Written is recorded before the rule is first written to the cluster, so the rule may be there until it is
+	// removed; a cluster the rule was never written to holds nothing to remove.
+	Written *bool `json:"written,omitempty"`
 	// Message says why the rule is not synced.
 	Message *string `json:"message,omitempty"`
 }
@@ -35,6 +39,14 @@ func (b *AlertRuleClusterStatusApplyConfiguration) WithName(value string) *Alert
 // If called multiple times, the Synced field is set to the value of the last call.
 func (b *AlertRuleClusterStatusApplyConfiguration) WithSynced(value bool) *AlertRuleClusterStatusApplyConfiguration {
 	b.Synced = &value
+	return b
+}
+
+// WithWritten sets the Written field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Written field is set to the value of the last call.
+func (b *AlertRuleClusterStatusApplyConfiguration) WithWritten(value bool) *AlertRuleClusterStatusApplyConfiguration {
+	b.Written = &value
 	return b
 }
 

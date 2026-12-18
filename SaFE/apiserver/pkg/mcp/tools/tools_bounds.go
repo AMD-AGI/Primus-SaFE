@@ -5,6 +5,7 @@ package tools
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -19,6 +20,10 @@ const (
 	// defaultLogLimit and defaultEventLimit apply when the caller gives no limit.
 	defaultLogLimit   = 100
 	defaultEventLimit = 50
+	// maxContextLines caps how many lines workload_log_context asks for on each side of a
+	// line; defaultContextLines applies when the caller gives no limit.
+	maxContextLines     = maxLogLimit / 2
+	defaultContextLines = 20
 	// maxTailLines caps tail_lines of node_pod_logs; defaultTailLines applies without one.
 	maxTailLines     = 1000
 	defaultTailLines = 200
@@ -109,7 +114,8 @@ func fitCount(n int, build func(k int) any) int {
 	return lo
 }
 
-// searchHits digs hits.hits out of an OpenSearch reply.
+// searchHits digs hits.hits out of an OpenSearch reply. A hits.hits that is null is an
+// empty list.
 func searchHits(out any) (reply, hits map[string]any, list []any, ok bool) {
 	reply, ok = out.(map[string]any)
 	if !ok {
@@ -118,6 +124,9 @@ func searchHits(out any) (reply, hits map[string]any, list []any, ok bool) {
 	hits, ok = reply["hits"].(map[string]any)
 	if !ok {
 		return nil, nil, nil, false
+	}
+	if v, present := hits["hits"]; present && v == nil {
+		return reply, hits, []any{}, true
 	}
 	list, ok = hits["hits"].([]any)
 	return reply, hits, list, ok
@@ -164,23 +173,29 @@ func textField(m map[string]any, key string) string {
 // kubernetes.labels: with its dots written as underscores.
 var dispatchCountKey = strings.ReplaceAll(v1.WorkloadDispatchCntLabel, ".", "_")
 
-// compactLogReply turns the search reply for workload logs into one small record per line:
-// time, message, and, when the search returned them, pod, node, stream and dispatch_count
-// (the run of a retried workload that printed it). The reply repeats a block of Kubernetes metadata on
-// every hit, which is most of its size and of no use to a reader. Lines come out in the
-// order the search returned them, and as many of them as fit the size budget. truncated is
-// true when the reply does not hold every matching line from offset on: lines were left
-// out, a message was cut, or the search matched more than it returned. Any other reply is
-// returned as it is.
-func compactLogReply(out any, offset int) any {
+// logLines is the search reply for logs as one small record per line.
+type logLines struct {
+	lines      []any
+	total      any
+	lowerBound bool
+	// partial is true when a message was cut or the search matched more than it returned.
+	partial bool
+}
+
+// readLogLines turns a search reply for logs into one small record per line: time,
+// message, and, when the search returned them, pod, node, stream, dispatch_count (the run
+// of a retried workload that printed it) and line (the position of a context line relative
+// to its document). withIDs adds the document id of each line. The reply repeats a block of
+// Kubernetes metadata on every hit, which is most of its size and of no use to a reader.
+// Lines come out in the order the search returned them. ok is false for any other reply.
+func readLogLines(out any, offset int, withIDs bool) (set *logLines, ok bool) {
 	_, hits, list, ok := searchHits(out)
 	if !ok {
-		return out
+		return nil, false
 	}
-	total, lowerBound := hitsTotal(hits)
-	more := moreMatches(total, lowerBound, offset, len(list))
-	lines := make([]any, 0, len(list))
-	cut := false
+	set = &logLines{lines: make([]any, 0, len(list))}
+	set.total, set.lowerBound = hitsTotal(hits)
+	set.partial = moreMatches(set.total, set.lowerBound, offset, len(list))
 	for _, h := range list {
 		hit, _ := h.(map[string]any)
 		src, _ := hit["_source"].(map[string]any)
@@ -189,8 +204,14 @@ func compactLogReply(out any, offset int) any {
 			msg = textField(src, "log")
 		}
 		msg, c := cutText(msg, maxFieldChars)
-		cut = cut || c
+		set.partial = set.partial || c
 		line := map[string]any{"time": textField(src, "@timestamp"), "message": msg}
+		if v := textField(hit, "_id"); withIDs && v != "" {
+			line["id"] = v
+		}
+		if n := lineNumber(src); n != 0 {
+			line["line"] = n
+		}
 		if v := textField(src, "stream"); v != "" {
 			line["stream"] = v
 		}
@@ -207,16 +228,96 @@ func compactLogReply(out any, offset int) any {
 				}
 			}
 		}
-		lines = append(lines, line)
+		set.lines = append(set.lines, line)
+	}
+	return set, true
+}
+
+// lineNumber reads the line field of a record: 0 when it has none.
+func lineNumber(m map[string]any) int {
+	n, _ := getInt(m, "line")
+	return n
+}
+
+// first returns the result that holds the first k lines. truncated is true when it does
+// not hold every matching line from the offset on: lines were left out, a message was cut,
+// or the search matched more than it returned.
+func (l *logLines) first(k int) map[string]any {
+	r := map[string]any{"total": l.total, "returned": k, "truncated": l.partial || k < len(l.lines), "lines": l.lines[:k]}
+	if l.lowerBound {
+		r["totalIsLowerBound"] = true
+	}
+	return r
+}
+
+// compactLogReply turns the search reply for workload logs into the lines of readLogLines,
+// as many of them as fit the size budget. Any other reply is returned as it is.
+func compactLogReply(out any, offset int, withIDs bool) any {
+	set, ok := readLogLines(out, offset, withIDs)
+	if !ok {
+		return out
+	}
+	build := func(k int) any { return set.first(k) }
+	return build(fitCount(len(set.lines), build))
+}
+
+// compactLogReplies does what compactLogReply does for a reply that holds several
+// searches: every search keeps the same number of lines, as many as fit the size budget
+// together. A reply that is not a list is handed to compactLogReply; a list that holds
+// anything but search replies is returned as it is.
+func compactLogReplies(out any, offset int) any {
+	parts, ok := out.([]any)
+	if !ok {
+		return compactLogReply(out, offset, false)
+	}
+	sets := make([]*logLines, len(parts))
+	longest := 0
+	for i, part := range parts {
+		set, ok := readLogLines(part, offset, false)
+		if !ok {
+			return out
+		}
+		sets[i] = set
+		longest = max(longest, len(set.lines))
 	}
 	build := func(k int) any {
-		r := map[string]any{"total": total, "returned": k, "truncated": cut || more || k < len(lines), "lines": lines[:k]}
-		if lowerBound {
-			r["totalIsLowerBound"] = true
+		r := make([]any, len(sets))
+		for i, set := range sets {
+			r[i] = set.first(min(k, len(set.lines)))
 		}
 		return r
 	}
-	return build(fitCount(len(lines), build))
+	return build(fitCount(longest, build))
+}
+
+// compactContextReply turns the reply for the context of a log line into the lines of
+// readLogLines with their document ids, oldest first. When they do not all fit the size
+// budget, the lines nearest the document are the ones kept. Any other reply is returned as
+// it is.
+func compactContextReply(out any) any {
+	set, ok := readLogLines(out, 0, true)
+	if !ok {
+		return out
+	}
+	distance := func(l any) int {
+		n := lineNumber(l.(map[string]any))
+		if n < 0 {
+			return -n
+		}
+		return n
+	}
+	sort.SliceStable(set.lines, func(i, j int) bool { return distance(set.lines[i]) < distance(set.lines[j]) })
+	build := func(k int) any {
+		r := set.first(k)
+		kept := make([]any, k)
+		copy(kept, set.lines)
+		sort.SliceStable(kept, func(i, j int) bool {
+			return lineNumber(kept[i].(map[string]any)) < lineNumber(kept[j].(map[string]any))
+		})
+		r["lines"] = kept
+		return r
+	}
+	return build(fitCount(len(set.lines), build))
 }
 
 // boundEventReply keeps the shape of the search reply for workload events (the fields of an

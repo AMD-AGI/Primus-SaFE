@@ -65,6 +65,12 @@ func Forbidden(method, urlPath string) (capability string, forbidden bool) {
 		return CapabilityApiKey, true
 	case "secrets":
 		return CapabilitySecret, true
+	case "notification-channels":
+		// A channel's address is a credential kept in a Secret: writing it, and the test message that posts to
+		// it, are refused as the secrets routes are. Reading a channel shows no address.
+		if !read {
+			return CapabilitySecret, true
+		}
 	case "users":
 		// A delegated token acts as one user, so it may read that user ("self", and
 		// what hangs off it, such as the workspaces). Every other user route, a named

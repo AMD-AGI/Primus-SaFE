@@ -9,6 +9,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
@@ -92,6 +93,29 @@ func TestControllerManagerWaitCancelled(t *testing.T) {
 	cancel()
 	cm := &ControllerManager{ctx: ctx}
 	cm.Wait()
+}
+
+// Once started, Wait returns after the manager has stopped, not when the signal comes.
+func TestControllerManagerWaitsForTheManager(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cm := &ControllerManager{ctx: ctx, stopped: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		cm.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("Wait returned while the manager was stopping")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(cm.stopped)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Wait did not return once the manager stopped")
+	}
 }
 
 func TestServerInitLogsAndConfig(t *testing.T) {
