@@ -13,6 +13,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/dal"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // SubmitNotification submits a notification to be processed and sent.
@@ -29,6 +30,13 @@ func (c *Client) SubmitNotification(ctx context.Context, data *model.Notificatio
 		return nil
 	}
 	return q.WithContext(ctx).Create(data)
+}
+
+// CreateNotification stores a notification unless a unique index refuses it, as the alert topic's index of uids
+// refuses a second row of a uid, and reports whether it was stored. Two submissions at once are settled by the index.
+func (c *Client) CreateNotification(ctx context.Context, data *model.Notification) (bool, error) {
+	res := c.gorm.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(data)
+	return res.RowsAffected > 0, res.Error
 }
 
 // UpdateNotification records that a notification was processed: when, and for a delivery record its outcome

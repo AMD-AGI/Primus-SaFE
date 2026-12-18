@@ -681,6 +681,12 @@ func IsAlertWorkloadRecipientsEnable() bool {
 	return getBool(notificationAlertWorkloadRecipients, false)
 }
 
+// GetAlertGroupWait returns how long the alerts of one rule are gathered into one notification per destination: 30
+// seconds unless set, and 0, which sends each alert on its own, when set to 0 or less.
+func GetAlertGroupWait() time.Duration {
+	return time.Duration(max(getInt(notificationAlertGroupWaitSecond, 30), 0)) * time.Second
+}
+
 // GetNotificationConfig returns the path to the notification configuration file.
 func GetNotificationConfig() string {
 	return getFromFile(notificationSecretPath, "config")

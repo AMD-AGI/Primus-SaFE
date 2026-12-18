@@ -30,6 +30,8 @@ import (
 type ControllerManager struct {
 	ctrlManager manager.Manager
 	ctx         context.Context
+	// stopped is closed once the manager's Start has returned, its runnables stopped; nil before Start.
+	stopped chan struct{}
 }
 
 // NewControllerManager creates and returns a new ControllerManager instance.
@@ -96,11 +98,14 @@ func NewControllerManager(scheme *runtime.Scheme) (*ControllerManager, error) {
 // Start begins the controller manager operation in a separate goroutine.
 // It also waits for cache synchronization before returning.
 func (cm *ControllerManager) Start() error {
+	stopped := make(chan struct{})
+	cm.stopped = stopped
 	go func() {
 		if err := cm.ctrlManager.Start(cm.ctx); err != nil {
 			klog.ErrorS(err, "failed to start controller manager")
 			os.Exit(-1)
 		}
+		close(stopped)
 	}()
 	if !cm.ctrlManager.GetCache().WaitForCacheSync(cm.ctx) {
 		klog.Errorf("failed to WaitForCacheSync")
@@ -110,7 +115,11 @@ func (cm *ControllerManager) Start() error {
 	return nil
 }
 
-// Wait blocks until the controller manager context is cancelled (shutdown signal).
+// Wait blocks until the controller manager context is cancelled (shutdown signal) and, once started, until the
+// manager has stopped its runnables within its graceful shutdown, so the process does not exit under them.
 func (cm *ControllerManager) Wait() {
 	<-cm.ctx.Done()
+	if cm.stopped != nil {
+		<-cm.stopped
+	}
 }

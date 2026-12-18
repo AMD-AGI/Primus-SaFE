@@ -144,6 +144,7 @@ type SshSessionRecordsInterface interface {
 
 type NotificationInterface interface {
 	SubmitNotification(ctx context.Context, data *model.Notification) error
+	CreateNotification(ctx context.Context, data *model.Notification) (bool, error)
 	ListUnprocessedNotifications(ctx context.Context) ([]*model.Notification, error)
 	UpdateNotification(ctx context.Context, data *model.Notification) error
 	NotificationExists(ctx context.Context, topic, uid string) (bool, error)

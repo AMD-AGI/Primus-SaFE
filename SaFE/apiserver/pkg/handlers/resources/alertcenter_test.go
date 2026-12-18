@@ -813,3 +813,26 @@ func TestNotificationDeliveries(t *testing.T) {
 	assert.Equal(t, 0, number("x"))
 	assert.Equal(t, 3, number(3))
 }
+
+// A merged notification lists the alerts it told of, and each other alert's delivery points at it.
+func TestMergedDeliveries(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	db := mockdb.NewMockInterface(ctrl)
+	h, admin, _ := newAlertCenterHandler(t, db)
+	sent := time.Date(2026, 12, 9, 8, 0, 30, 0, time.UTC)
+	db.EXPECT().ListDeliveries(gomock.Any(), "alert", dbclient.DeliveryFilter{Status: "merged", Since: alertNow.Add(-7 * 24 * time.Hour),
+		Limit: 100}).Return([]*dbmodel.Notification{
+		{ID: 9, Name: "ccs300.1", Kind: "alert", Channel: "teams-infra", Status: "sent", SentAt: sent, CreatedAt: sent,
+			Data: dbmodel.ExtType{"state": "firing", "alerts": []interface{}{"ccs300.1", "ccs300.2", 3}}},
+		{ID: 10, Name: "ccs300.2", Kind: "alert", Channel: "teams-infra", Status: "merged", SentAt: sent, CreatedAt: sent,
+			Data: dbmodel.ExtType{"state": "firing", "mergedInto": "ccs300.1"}},
+	}, int64(2), nil)
+	rsp := call(t, h.ListNotificationDelivery, admin, http.MethodGet, "", "status=merged", nil, nil)
+	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+	got := decodeAs[view.ListNotificationDeliveryResponse](t, rsp.Body.Bytes())
+	assert.Equal(t, []string{"ccs300.1", "ccs300.2"}, got.Items[0].MergedAlerts)
+	assert.Empty(t, got.Items[0].MergedInto)
+	assert.Equal(t, []string{"merged", "ccs300.1"}, []string{got.Items[1].Status, got.Items[1].MergedInto})
+	assert.Empty(t, got.Items[1].MergedAlerts)
+	assert.NotContains(t, rsp.Body.String(), `"mergedAlerts":null`)
+}

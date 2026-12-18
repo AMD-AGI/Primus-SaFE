@@ -348,6 +348,9 @@ notification:
   # E-mail each firing alert about a SaFE workload to its owner and the managers of its workspace, one message per
   # alert, besides the alert rule's channels.
   alert_workload_recipients: false
+  # Seconds the alerts of one rule are gathered into one notification per channel or recipient; 0 sends each alert on
+  # its own. Webhook channels always get one notification per alert.
+  alert_group_wait_second: 30
 grafana:
   # Grafana monitoring dashboards
   enable: false

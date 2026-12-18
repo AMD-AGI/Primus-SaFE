@@ -195,6 +195,10 @@ type NotificationDeliveryItem struct {
 	Attempts   int    `json:"attempts"`
 	Error      string `json:"error"`
 	Time       string `json:"time"`
+	// MergedAlerts are the alerts a merged notification told of, its own first; MergedInto is, for a delivery of
+	// status merged, the alert whose notification told of this one.
+	MergedAlerts []string `json:"mergedAlerts,omitempty"`
+	MergedInto   string   `json:"mergedInto,omitempty"`
 }
 
 type ListNotificationDeliveryResponse struct {

@@ -7,6 +7,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -28,6 +29,27 @@ func TestUpdateNotification(t *testing.T) {
 		WithArgs(sqlmock.AnyArg(), "status 503", "http", sent, "failed", 2).WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, c.UpdateNotification(context.Background(), &model.Notification{ID: 2, SentAt: sent, Status: "failed",
 		Method: "http", Error: "status 503", Data: model.ExtType{"attempts": 3}}))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// CreateNotification inserts with ON CONFLICT DO NOTHING and reports whether a row was stored: none comes back when
+// a unique index refused it.
+func TestCreateNotification(t *testing.T) {
+	c, mock := newMockClient(t)
+	insert := `INSERT INTO "notification" .* ON CONFLICT DO NOTHING RETURNING "id"`
+	mock.ExpectQuery(insert).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+	created, err := c.CreateNotification(context.Background(), &model.Notification{Topic: "alert", UID: "uid-1"})
+	require.NoError(t, err)
+	require.True(t, created)
+
+	mock.ExpectQuery(insert).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	created, err = c.CreateNotification(context.Background(), &model.Notification{Topic: "alert", UID: "uid-1"})
+	require.NoError(t, err)
+	require.False(t, created)
+
+	mock.ExpectQuery(insert).WillReturnError(errors.New("down"))
+	_, err = c.CreateNotification(context.Background(), &model.Notification{Topic: "alert", UID: "uid-2"})
+	require.Error(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

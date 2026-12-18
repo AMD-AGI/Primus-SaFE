@@ -123,6 +123,42 @@ func TestSubmitTakesADuplicateAsStored(t *testing.T) {
 	assert.Error(t, Submit(context.Background(), db, "uid-1", d, time.Now()))
 }
 
+// creatingDB stores a uid once, as the unique index does, and answers err when set.
+type creatingDB struct {
+	uids map[string]bool
+	err  error
+}
+
+func (c *creatingDB) CreateNotification(_ context.Context, n *dbmodel.Notification) (bool, error) {
+	if c.err != nil {
+		return false, c.err
+	}
+	if c.uids[n.UID] {
+		return false, nil
+	}
+	c.uids[n.UID] = true
+	return true, nil
+}
+
+// SubmitNew tells a delivery it stored from one that was there, whether the index refused it quietly or with an error.
+func TestSubmitNewReportsWhetherItStored(t *testing.T) {
+	d := &Delivery{Kind: KindAlert, AlertID: "c1.x", State: "firing"}
+	db := &creatingDB{uids: map[string]bool{}}
+	created, err := SubmitNew(context.Background(), db, "uid-1", d, time.Now())
+	require.NoError(t, err)
+	assert.True(t, created)
+	created, err = SubmitNew(context.Background(), db, "uid-1", d, time.Now())
+	require.NoError(t, err)
+	assert.False(t, created)
+	db.err = fmt.Errorf("insert: %w", &pgconn.PgError{Code: "23505"})
+	created, err = SubmitNew(context.Background(), db, "uid-2", d, time.Now())
+	require.NoError(t, err)
+	assert.False(t, created)
+	db.err = &pgconn.PgError{Code: "23503"}
+	_, err = SubmitNew(context.Background(), db, "uid-3", d, time.Now())
+	assert.Error(t, err)
+}
+
 func TestSubmit(t *testing.T) {
 	db := &fakeDB{}
 	now := time.Date(2026, 12, 9, 8, 0, 5, 0, time.UTC)
@@ -136,4 +172,20 @@ func TestSubmit(t *testing.T) {
 	assert.Equal(t, now, n.CreatedAt)
 	assert.Equal(t, "firing", n.Data["state"])
 	assert.NotContains(t, n.Data, "url")
+	assert.True(t, n.SentAt.IsZero(), "for the manager to send")
+	assert.NotContains(t, n.Data, "alerts")
+	assert.NotContains(t, n.Data, "mergedInto")
+}
+
+// The delivery of an alert merged into another's notification is stored as processed, so it is not sent.
+func TestSubmitMerged(t *testing.T) {
+	db := &fakeDB{}
+	now := time.Date(2026, 12, 9, 8, 0, 35, 0, time.UTC)
+	d := &Delivery{Kind: KindAlert, AlertID: "c1.2", State: "firing", Channel: "teams-infra",
+		ChannelType: v1.NotificationChannelTeams, MergedInto: "c1.1"}
+	require.NoError(t, SubmitMerged(context.Background(), db, "uid-2", d, now))
+	require.Len(t, db.got, 1)
+	n := db.got[0]
+	assert.Equal(t, []string{"uid-2", "c1.2", StatusMerged, "c1.1"}, []string{n.UID, n.Name, n.Status, n.Data["mergedInto"].(string)})
+	assert.Equal(t, now, n.SentAt)
 }

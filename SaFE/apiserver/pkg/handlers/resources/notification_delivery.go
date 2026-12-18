@@ -18,6 +18,7 @@ import (
 	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	nmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/model"
+	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
 )
 
 // deliveryWindow is how far back the delivery records go when the request does not say.
@@ -41,9 +42,9 @@ func (h *Handler) listNotificationDelivery(c *gin.Context) (interface{}, error) 
 	f := dbclient.DeliveryFilter{Name: c.Query("alertId"), Channel: c.Query("channel"), Status: c.Query("status"),
 		Kind: c.Query("kind"), Limit: limit, Offset: offset}
 	switch f.Status {
-	case "", "pending", "sent", "failed":
+	case "", "pending", "sent", "failed", alerttopic.StatusMerged:
 	default:
-		return nil, commonerrors.NewBadRequest(fmt.Sprintf("status %q is not pending, sent or failed", f.Status))
+		return nil, commonerrors.NewBadRequest(fmt.Sprintf("status %q is not pending, sent, failed or merged", f.Status))
 	}
 	if s := c.Query("since"); s != "" {
 		if f.Since, err = parseTime("since", s); err != nil {
@@ -78,17 +79,23 @@ func cvtToDeliveryItem(n *dbmodel.Notification) view.NotificationDeliveryItem {
 		item.Time = formatTime(n.SentAt)
 	}
 	item.State, _ = n.Data["state"].(string)
+	item.MergedInto, _ = n.Data["mergedInto"].(string)
 	item.StatusCode, item.Attempts = number(n.Data["statusCode"]), number(n.Data["attempts"])
-	if list, ok := n.Data["recipients"].([]interface{}); ok {
-		var recipients []string
-		for _, r := range list {
-			if s, ok := r.(string); ok {
-				recipients = append(recipients, s)
-			}
-		}
-		item.Recipient = strings.Join(recipients, ", ")
-	}
+	item.Recipient = strings.Join(stringList(n.Data["recipients"]), ", ")
+	item.MergedAlerts = stringList(n.Data["alerts"])
 	return item
+}
+
+// stringList reads a list of strings of a JSONB value.
+func stringList(v interface{}) []string {
+	list, _ := v.([]interface{})
+	var out []string
+	for _, r := range list {
+		if s, ok := r.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // number reads a number of a JSONB value, which decodes as a float64.
