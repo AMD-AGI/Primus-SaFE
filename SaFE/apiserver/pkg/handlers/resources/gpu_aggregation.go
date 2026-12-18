@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -28,17 +30,20 @@ import (
 const (
 	// gpuDimensionParam is the dimension of the hourly GPU statistics route.
 	gpuDimensionParam = "dimension"
-	// dataplaneStoreAPI names dataplane-api itself, or a cluster that cannot be reached, as the store that failed.
-	dataplaneStoreAPI = "dataplane-api"
-	// dataplaneBusyRetryAfter is the wait, in seconds, a busy data plane is reported with when it gives none.
-	dataplaneBusyRetryAfter = 5
+	// statusClientClosedRequest answers a caller that went away before the data plane answered, so it is not
+	// counted as a data plane that cannot be read.
+	statusClientClosedRequest = 499
 )
+
+// gpuStatsReadTimeout keeps the read within the 10 seconds the console waits.
+var gpuStatsReadTimeout = 8 * time.Second
 
 // gpuStatsReader is the part of dataplaneclient.Client the GPU chart reads.
 type gpuStatsReader interface {
 	GetGPUHourlyStats(ctx context.Context, dimension string, opts dataplaneclient.HourlyStatsOptions) (*dataplaneclient.HourlyStatsResponse, error)
 }
 
+// newGPUStatsReader is the dataplane-api client of a cluster, through its service proxy.
 var newGPUStatsReader = func(h *Handler, cluster string) (gpuStatsReader, error) {
 	factory, err := commonutils.GetK8sClientFactory(h.clientManager, cluster)
 	if err != nil {
@@ -51,6 +56,8 @@ var newGPUStatsReader = func(h *Handler, cluster string) (gpuStatsReader, error)
 // lens-compat's parameters and answer: the GPU chart of a workload reads its workload dimension.
 func (h *Handler) GetGPUHourlyStats(c *gin.Context) { handle(c, h.getGPUHourlyStats) }
 
+// getGPUHourlyStats checks the request and the caller, then reads the data plane within gpuStatsReadTimeout. A
+// caller that went away is answered 499, not as a data plane that cannot be read.
 func (h *Handler) getGPUHourlyStats(c *gin.Context) (interface{}, error) {
 	ctx := c.Request.Context()
 	cluster := c.GetString(common.Name)
@@ -62,7 +69,7 @@ func (h *Handler) getGPUHourlyStats(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = h.authorizeGPUHourlyStats(c, cluster, dimension, opts); err != nil {
+	if err = h.authorizeGPUHourlyStats(c, cluster, dimension, &opts); err != nil {
 		return nil, err
 	}
 	if err = h.Get(ctx, client.ObjectKey{Name: cluster}, &v1.Cluster{}); err != nil {
@@ -71,12 +78,18 @@ func (h *Handler) getGPUHourlyStats(c *gin.Context) (interface{}, error) {
 		}
 		return nil, err
 	}
+	readCtx, cancel := context.WithTimeout(ctx, gpuStatsReadTimeout)
+	defer cancel()
 	reader, err := newGPUStatsReader(h, cluster)
 	var resp *dataplaneclient.HourlyStatsResponse
 	if err == nil {
-		resp, err = reader.GetGPUHourlyStats(ctx, dimension, opts)
+		resp, err = reader.GetGPUHourlyStats(readCtx, dimension, opts)
 	}
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, &apiutils.PrimusApiError{HttpCode: statusClientClosedRequest, ErrorCode: commonerrors.BadRequest,
+				ErrorMessage: "the request was cancelled"}
+		}
 		return nil, dataplaneReadError(cluster, err)
 	}
 	return resp, nil
@@ -103,6 +116,10 @@ func parseHourlyStatsQuery(c *gin.Context, dimension string) (dataplaneclient.Ho
 		if err != nil {
 			return opts, commonerrors.NewBadRequest(fmt.Sprintf("%s %q is not an RFC 3339 time", name, s))
 		}
+		// The client takes the zero time for a time not given.
+		if t.IsZero() {
+			return opts, commonerrors.NewBadRequest(fmt.Sprintf("%s %q is the zero time", name, s))
+		}
 		*dst = t
 	}
 	if opts.End.Before(opts.Start) {
@@ -122,9 +139,13 @@ func parseHourlyStatsQuery(c *gin.Context, dimension string) (dataplaneclient.Ho
 
 // authorizeGPUHourlyStats lets system administrators, read-only ones included, read every dimension, and anyone
 // who may read a workspace of the cluster read its workloads, itself and its namespace, as the workload's logs and
-// events are read. The workspace is the one dataplane-api narrows the statistics to. A workload named is checked to
-// be in that workspace, since dataplane-api also matches it by its uid alone.
-func (h *Handler) authorizeGPUHourlyStats(c *gin.Context, cluster, dimension string, opts dataplaneclient.HourlyStatsOptions) error {
+// events are read. The workspace is the one dataplane-api narrows the statistics to.
+//
+// A workload named must be a SaFE workload of that workspace, live, else its database row. Its recorded uid is
+// sent in place of the name: dataplane-api also matches workload_name as a uid, and one older than the namespace
+// narrowing matches it without the namespace, so a workload whose id is the uid of another workspace's workload
+// would otherwise read that one. A workload without a recorded uid is sent by its id, unless the id is uid-shaped.
+func (h *Handler) authorizeGPUHourlyStats(c *gin.Context, cluster, dimension string, opts *dataplaneclient.HourlyStatsOptions) error {
 	if h.requireSystemAdminRead(c) == nil {
 		return nil
 	}
@@ -153,44 +174,38 @@ func (h *Handler) authorizeGPUHourlyStats(c *gin.Context, cluster, dimension str
 	if dimension != dataplaneclient.DimensionWorkload || opts.WorkloadName == "" {
 		return nil
 	}
-	workload, err := h.getWorkloadForAuth(c.Request.Context(), opts.WorkloadName)
-	if err != nil && !apierrors.IsNotFound(err) && !commonerrors.IsNotFound(err) {
+	uid, workloadWorkspace, err := h.workloadRef(c.Request.Context(), opts.WorkloadName)
+	if err != nil {
 		return err
 	}
-	if err != nil || workload.Spec.Workspace != workspace {
+	if workloadWorkspace != workspace {
 		return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("workload %s is not found in workspace %s", opts.WorkloadName, workspace))
+	}
+	if uid != "" {
+		opts.WorkloadName = uid
+		return nil
+	}
+	if _, err = uuid.Parse(opts.WorkloadName); err == nil {
+		return commonerrors.NewForbidden(fmt.Sprintf("workload %s has no recorded uid; its hourly GPU statistics are for system administrators", opts.WorkloadName))
 	}
 	return nil
 }
 
-// dataplaneReadError is the answer to a read of a cluster's data plane that failed: 429 Primus.00053 with
-// retryAfter when its dataplane-api is busy; dataplane-api's own refusal of the request as 400 or 404; otherwise 503
-// Primus.00052 with the store that did not answer, or dataplane-api when the cluster cannot be reached or has no
-// dataplane-api. Only dataplane-api's answers carry a code: a 404 without one is the kube-apiserver's service proxy
-// finding no dataplane-api on the cluster.
+// dataplaneReadError is the answer to a read of a cluster's data plane that failed. dataplane-api's refusal of the
+// request, a 400 with its code, is passed on; anything else is unavailableCluster's 429 or 503 with a fixed
+// message, and the cause, which can carry the cluster's address, is logged. The dimension is checked before the
+// read, so a 404 is a dataplane-api older than the route, or none at all, and is a 503 too.
 func dataplaneReadError(cluster string, err error) error {
 	var e *dataplaneclient.Error
-	if !errors.As(err, &e) {
-		return &apiutils.PrimusApiError{HttpCode: http.StatusServiceUnavailable, ErrorCode: commonerrors.DataplaneUnavailable,
-			Store: dataplaneStoreAPI, ErrorMessage: fmt.Sprintf("the data plane of cluster %s cannot be read: %v", cluster, err)}
-	}
-	switch {
-	case e.StatusCode == http.StatusTooManyRequests:
-		retry := int(e.RetryAfter / time.Second)
-		if retry <= 0 {
-			retry = dataplaneBusyRetryAfter
-		}
-		return &apiutils.PrimusApiError{HttpCode: http.StatusTooManyRequests, ErrorCode: commonerrors.DataplaneBusy,
-			RetryAfter: retry, ErrorMessage: fmt.Sprintf("the data plane of cluster %s is busy", cluster)}
-	case e.StatusCode == http.StatusBadRequest && e.Code != "":
+	if errors.As(err, &e) && e.StatusCode == http.StatusBadRequest && e.Code != "" {
 		return commonerrors.NewBadRequest(e.Message)
-	case e.StatusCode == http.StatusNotFound && e.Code != "":
-		return commonerrors.NewNotFoundWithMessage(e.Message)
 	}
-	store := e.Store
-	if store == "" {
-		store = dataplaneStoreAPI
+	klog.Warningf("read the hourly GPU statistics of cluster %s: %v", cluster, err)
+	u := unavailableCluster(cluster, err)
+	status := http.StatusServiceUnavailable
+	if u.ErrorCode == commonerrors.DataplaneBusy {
+		status = http.StatusTooManyRequests
 	}
-	return &apiutils.PrimusApiError{HttpCode: http.StatusServiceUnavailable, ErrorCode: commonerrors.DataplaneUnavailable,
-		Store: store, ErrorMessage: fmt.Sprintf("the data plane of cluster %s cannot be read: %v", cluster, err)}
+	return &apiutils.PrimusApiError{HttpCode: status, ErrorCode: u.ErrorCode, Store: u.Store, RetryAfter: u.RetryAfter,
+		ErrorMessage: fmt.Sprintf("the data plane of cluster %s cannot be read now", cluster)}
 }
