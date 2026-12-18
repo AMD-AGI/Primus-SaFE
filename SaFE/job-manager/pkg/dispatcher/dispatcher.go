@@ -740,12 +740,14 @@ func isResourceChanged(adminWorkload *v1.Workload, obj *unstructured.Unstructure
 	if len(resourceList) == len(adminWorkload.Spec.Resources) {
 		for i := range resourceList {
 			// GetResources reads the main container's limits, so compare against the limits.
+			// A Sandbox's main container holds them less its egress sidecar's share.
 			podResource, err := commonworkload.GetPodLimitList(&adminWorkload.Spec.Resources[i])
 			if err != nil {
 				klog.ErrorS(err, "failed to get pod resource", "resource", adminWorkload.Spec.Resources[i])
 				return false
 			}
-			if !quantity.Equal(podResource, resourceList[i]) {
+			whole := withEgressSidecarShare(obj, adminWorkload, &rt.Spec.ResourceSpecs[i], resourceList[i])
+			if !quantity.Equal(podResource, whole) {
 				return true
 			}
 		}
