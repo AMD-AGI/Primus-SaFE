@@ -23,6 +23,7 @@ describe('channel address', () => {
       type: 'teams',
       defaultTemplate: 'gpu-card',
       disabled: false,
+      default: false,
       resourceVersion: '41',
     })
   })
@@ -48,6 +49,7 @@ describe('channel address', () => {
       type: 'email',
       recipients: ['a@example.test'],
       disabled: false,
+      default: false,
     })
   })
 

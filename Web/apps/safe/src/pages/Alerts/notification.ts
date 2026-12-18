@@ -34,6 +34,7 @@ export interface ChannelForm {
   recipients: string[]
   defaultTemplate: string
   disabled: boolean
+  default: boolean
   resourceVersion?: string
 }
 
@@ -44,6 +45,7 @@ export const channelFormOf = (c?: NotificationChannel): ChannelForm => ({
   recipients: [...(c?.recipients ?? [])],
   defaultTemplate: c?.defaultTemplate ?? '',
   disabled: c?.disabled ?? false,
+  default: c?.default ?? false,
   resourceVersion: c?.resourceVersion,
 })
 
@@ -58,6 +60,7 @@ export const channelSpecOfForm = (f: ChannelForm): ChannelSpec => ({
       : {}),
   ...(f.defaultTemplate ? { defaultTemplate: f.defaultTemplate } : {}),
   disabled: f.disabled,
+  default: f.default,
   ...(f.resourceVersion ? { resourceVersion: f.resourceVersion } : {}),
 })
 

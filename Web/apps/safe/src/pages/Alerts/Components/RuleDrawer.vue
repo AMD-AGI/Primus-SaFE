@@ -133,7 +133,7 @@
           multiple
           filterable
           class="w-full"
-          placeholder="None: alerts are recorded but not sent"
+          placeholder="None: alerts are recorded but sent to no channel"
           @change="dropUnofferedTemplate"
         >
           <el-option

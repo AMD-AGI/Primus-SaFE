@@ -49,6 +49,12 @@
           @update:model-value="(v: string | number | boolean) => (form.disabled = !v)"
         />
       </el-form-item>
+      <el-form-item label="Default channel">
+        <el-switch v-model="form.default" />
+        <el-text type="info" size="small" class="ml-3">
+          Receives the alerts that come from no rule: node checks and the data plane's own alerts
+        </el-text>
+      </el-form-item>
     </el-form>
     <template #footer>
       <el-button @click="visible = false">Cancel</el-button>

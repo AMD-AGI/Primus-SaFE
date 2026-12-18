@@ -24,6 +24,9 @@
       <el-table-column label="Used By" min-width="160" show-overflow-tooltip>
         <template #default="{ row }">{{ row.references?.join(', ') || '-' }}</template>
       </el-table-column>
+      <el-table-column label="Default Channel" width="130">
+        <template #default="{ row }">{{ row.default ? 'Yes' : '-' }}</template>
+      </el-table-column>
       <el-table-column label="Enabled" width="90">
         <template #default="{ row }">
           <el-switch
