@@ -27,10 +27,14 @@ export const STATE_TAG: Record<AlertState, 'danger' | 'success'> = {
   resolved: 'success',
 }
 
-export const DELIVERY_STATUS_TAG: Record<DeliveryStatus, 'success' | 'danger' | 'warning'> = {
+export const DELIVERY_STATUS_TAG: Record<
+  DeliveryStatus,
+  'success' | 'danger' | 'warning' | 'info'
+> = {
   sent: 'success',
   failed: 'danger',
   pending: 'warning',
+  merged: 'info',
 }
 
 export const SILENCE_STATE_TAG: Record<SilenceState, 'primary' | 'warning' | 'info'> = {

@@ -302,7 +302,8 @@ export interface PreviewTemplateResp {
 
 // Sending records
 
-export type DeliveryStatus = 'sent' | 'failed' | 'pending'
+/** `merged`: the alert went out in another alert's notification, named by `mergedInto`. */
+export type DeliveryStatus = 'sent' | 'failed' | 'pending' | 'merged'
 export type DeliveryKind = 'alert' | 'test'
 
 export interface DeliveryItem {
@@ -318,6 +319,9 @@ export interface DeliveryItem {
   attempts: number
   error: string
   time: string
+  /** Every alert a notification of several told of, its own first. */
+  mergedAlerts?: string[]
+  mergedInto?: string
 }
 
 export interface DeliveryQuery extends ListParams {

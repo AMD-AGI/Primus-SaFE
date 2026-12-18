@@ -22,6 +22,24 @@
         </el-tag>
       </template>
     </el-table-column>
+    <el-table-column label="Merged" min-width="190">
+      <template #default="{ row }">
+        <template v-if="row.mergedInto">
+          into
+          <el-link
+            v-route="{ name: 'AlertDetail', params: { id: row.mergedInto } }"
+            type="primary"
+            class="font-mono"
+          >
+            {{ row.mergedInto }}
+          </el-link>
+        </template>
+        <template v-else-if="row.mergedAlerts?.length > 1">
+          +{{ row.mergedAlerts.length - 1 }} alerts
+        </template>
+        <template v-else>-</template>
+      </template>
+    </el-table-column>
     <el-table-column label="HTTP Code" width="100">
       <template #default="{ row }">{{ row.statusCode || '-' }}</template>
     </el-table-column>

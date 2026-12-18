@@ -17,9 +17,7 @@
       class="w-40"
       @change="reload"
     >
-      <el-option label="sent" value="sent" />
-      <el-option label="failed" value="failed" />
-      <el-option label="pending" value="pending" />
+      <el-option v-for="(_, s) in DELIVERY_STATUS_TAG" :key="s" :label="s" :value="s" />
     </el-select>
     <el-select
       v-model="query.kind"
@@ -72,7 +70,13 @@ import { Refresh } from '@element-plus/icons-vue'
 import { listChannels, listDeliveries } from '@/services/alert'
 import type { DeliveryItem, DeliveryKind, DeliveryStatus } from '@/services/alert/type'
 import DeliveryTable from './Components/DeliveryTable.vue'
-import { DEFAULT_WINDOW, WINDOW_LABEL, windowRange, type AlertWindow } from './alertView'
+import {
+  DEFAULT_WINDOW,
+  DELIVERY_STATUS_TAG,
+  WINDOW_LABEL,
+  windowRange,
+  type AlertWindow,
+} from './alertView'
 
 const query = reactive<{
   channel: string
