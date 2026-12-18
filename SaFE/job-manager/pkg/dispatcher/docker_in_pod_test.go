@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"gotest.tools/assert"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -88,7 +89,7 @@ func shapeOf(t *testing.T, obj *unstructured.Unstructured, podPath ...string) po
 	s := podShape{mounts: map[string][]string{}, env: map[string]map[string]string{},
 		raw: map[string]map[string]interface{}{}, rawVolumes: map[string]map[string]interface{}{}}
 	for _, field := range []string{"initContainers", "containers"} {
-		containers, _, err := unstructured.NestedSlice(obj.Object, append(append([]string{}, podPath...), field)...)
+		containers, _, err := jobutils.NestedSlice(obj.Object, append(append([]string{}, podPath...), field))
 		assert.NilError(t, err)
 		for _, entry := range containers {
 			c := entry.(map[string]interface{})
@@ -110,7 +111,7 @@ func shapeOf(t *testing.T, obj *unstructured.Unstructured, podPath ...string) po
 			}
 		}
 	}
-	volumes, _, err := unstructured.NestedSlice(obj.Object, append(append([]string{}, podPath...), "volumes")...)
+	volumes, _, err := jobutils.NestedSlice(obj.Object, append(append([]string{}, podPath...), "volumes"))
 	assert.NilError(t, err)
 	for _, entry := range volumes {
 		v := entry.(map[string]interface{})
@@ -381,6 +382,59 @@ func TestDockerInPodOnNativeAddsDaemonSidecar(t *testing.T) {
 			_, hasSocket := s.rawVolumes["docker-sock"]
 			assert.Assert(t, !hasSocket)
 		})
+	}
+}
+
+// A workload with several pod templates gets the Docker endpoint in each: the daemon sidecar on a
+// kubelet node, the node socket on external capacity.
+func TestDockerInPodReachesEveryPodTemplate(t *testing.T) {
+	render := func(mutate func(*v1.Workload)) (*unstructured.Unstructured, *v1.Workload) {
+		workspace := jobutils.TestWorkspaceData.DeepCopy()
+		workload := jobutils.TestRayWorkloadData.DeepCopy()
+		workload.Spec.Workspace = workspace.Name
+		workload.Spec.Resources = append(workload.Spec.Resources, workload.Spec.Resources[1])
+		workload.Spec.Images = append(workload.Spec.Images, "test-image2")
+		workload.Spec.EntryPoints = append(workload.Spec.EntryPoints, "sh -c test2.sh")
+		mutate(workload)
+		configmap, err := parseConfigmap(TestRayJobTemplateConfig)
+		assert.NilError(t, err)
+		metav1.SetMetaDataAnnotation(&workload.ObjectMeta, v1.MainContainerAnnotation, v1.GetMainContainer(configmap))
+		scheme, err := genMockScheme()
+		assert.NilError(t, err)
+		adminClient := fake.NewClientBuilder().
+			WithObjects(configmap, jobutils.TestRayJobResourceTemplate, workspace).WithScheme(scheme).Build()
+		r := DispatcherReconciler{Client: adminClient}
+		obj, err := r.generateK8sObject(context.Background(), workload, nil)
+		assert.NilError(t, err)
+		return obj, workload
+	}
+	specs := jobutils.TestRayJobResourceTemplate.Spec.ResourceSpecs[:3]
+
+	obj, workload := render(dockerOnAuthorized)
+	for i := range specs {
+		s := shapeOf(t, obj, podSpecPath(workload, &specs[i])...)
+		assert.Equal(t, s.inits[len(s.inits)-1], "dind", "pod template %d", i)
+		assert.Equal(t, len(s.rawVolumes["dind-sock"]), 2, "pod template %d", i)
+		hasEndpoint := false
+		for name, env := range s.env {
+			if name != "dind" && env["DOCKER_HOST"] == "unix:///var/run/dind/docker.sock" {
+				hasEndpoint = true
+			}
+		}
+		assert.Assert(t, hasEndpoint, "pod template %d", i)
+	}
+
+	obj, workload = render(func(w *v1.Workload) {
+		dockerOn(w)
+		kubeSchedulerPlacement(w)
+	})
+	for i := range specs {
+		s := shapeOf(t, obj, podSpecPath(workload, &specs[i])...)
+		assert.DeepEqual(t, s.rawVolumes["docker-sock"]["hostPath"],
+			map[string]interface{}{"path": "/var/run/docker.sock", "type": "Socket"})
+		for _, init := range s.inits {
+			assert.Assert(t, init != "dind", "pod template %d", i)
+		}
 	}
 }
 
