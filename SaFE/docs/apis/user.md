@@ -288,7 +288,7 @@ Update user information or permissions.
 | restrictedType | int | No | Restriction type: 0 (normal)/1 (frozen) |
 | email | string | No | Email address |
 
-When `auth.mode` is `external`, a change of `restrictedType` between normal (`0`) and frozen (`1`) is sent to the identity service first: `PUT /api/v1/identities/{UserId}/status` with `{"status":"disabled"}` when freezing and `{"status":"active"}` when unfreezing. The call uses the caller's bearer credential. The local user is updated only after that call succeeds. If the identity service cannot be reached the response is 503; if it refuses, 502. Clearing a freeze also removes the annotation `primus-safe.scim.deactivated`. Builtin mode updates the local user only. See [External Authentication](external-authentication.md).
+When `auth.mode` is `external`, the identity provider decides whether a user is frozen and SCIM applies it, so a patch that changes `restrictedType` is refused with `403`. A patch that sends the value the user already has is accepted, and the value is ignored. Builtin mode applies the change, and clearing a freeze also removes the annotation `primus-safe.scim.deactivated`.
 
 **Permission Requirements**:
 - Updating roles and workspaces requires system admin permission
