@@ -27,14 +27,17 @@ A workload can also ask for host paths of its own with `hostpath`. Each entry mu
 
 A `hostpath` volume with `enableUserDir` gives every user a directory of their own,
 `<volume>/users/<your user id>` (for example `/shared_nfs/users/<your user id>`). It is mounted
-into your workloads automatically, and only you can see it: keep private data, code and
+into your workloads automatically, and into no one else's: keep private data, code and
 checkpoints there. The volume can also list shared directories (`sharedPaths`), such as model
-and cache directories, that every workload of the workspace gets beside your own directory.
+and cache directories. They apply only to Pods that run on external capacity, when the deployment mounts user
+directories for them: each such Pod then mounts your directory and these shared directories instead
+of the whole volume; Pods on the
+cluster's own nodes are not affected by them.
 
 What a workload sees by default depends on its type, through the volume's `scopes`. A common
 setup, used for example for `/shared_nfs`, mounts the whole volume into development
 environments (Authoring), while PyTorch jobs, TorchFT, Monarch and Ray jobs, inference services
-and the other types get only your own directory and the shared directories. When such a workload
+and the other types get only your own directory. When such a workload
 needs more of the volume, name the directories yourself:
 
 1. Open the create form of the workload (for example **Training → PyTorch Job → Create**).
