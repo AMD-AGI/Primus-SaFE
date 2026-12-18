@@ -64,7 +64,8 @@ relationships concrete — every node shows the cluster it belongs to and the wo
   namespace).
 - **Access** — members can use it; managers (workspace-admins) administer it.
 - **Scopes** — which kinds of workloads are allowed: `Train`, `Infer`, `Authoring`, `CICD`, `Ray`,
-  `Sandbox`. A workspace without a scope has no matching entry in the **Workloads** menu.
+  `Sandbox`. A workspace that lists scopes accepts only workloads of those scopes; one with no scopes
+  listed accepts every kind.
 
 The **Workspaces** list shows each workspace's cluster, its node count (`ready / current /
 target`), managers, phase, and queue policy:
@@ -80,7 +81,7 @@ node flavor**:
 |-------------|---------|
 | `totalQuota` | Total resources in the workspace (nodes × flavor). |
 | `usedQuota` | Resources currently consumed by workloads. |
-| `availQuota` | What's free: the sum, over the workspace's available nodes, of each node's allocatable resources minus the system reserve minus what running workloads use on it, never below zero for any one node. It is not `total − used − abnormal`. |
+| `availQuota` | What's free: the sum, over the workspace's available nodes, of each node's allocatable resources minus the system reserve minus what running workloads use on it, never below zero for any one node. It is not `total − used − abnormal`. For a workspace whose capacity comes from an external provider, it is the workspace's budget minus what its workloads are charged. |
 | `abnormalQuota` | Resources stuck on unhealthy nodes. |
 
 You **pick** a flavor when creating a workspace; **admins define** flavors. One workspace cannot

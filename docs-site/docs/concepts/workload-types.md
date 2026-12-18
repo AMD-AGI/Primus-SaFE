@@ -68,7 +68,8 @@ The full field reference lives in the workload API (`SaFE/docs/apis/workload.md`
 ## Other kinds
 
 These kinds exist in the platform but do not have a user guide yet; treat them as advanced until
-they do. A workspace accepts a kind only if it has the matching scope.
+they do. A workspace that lists scopes accepts only the kinds of those scopes; one with no scopes
+listed accepts every kind.
 
 | Kind | Workspace scope |
 |------|-----------------|

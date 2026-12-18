@@ -8,7 +8,7 @@ The Image API provides comprehensive management capabilities for container image
 An image represents a container image artifact stored in the internal Harbor registry, with the following key characteristics:
 
 * Image Import: Asynchronous process of pulling images from external registries and storing them in the internal Harbor registry.
-* Platform: Import copies the `linux/amd64` platform of the source image only; other architectures are not imported.
+* Platform: for a multi-architecture source (an OCI index or a Docker manifest list), Import copies the `linux/amd64` entry only, and fails when there is none. A source that is a single image is not checked for its platform.
 * Status Tracking: Provides real-time status updates during import operations, including layer-by-layer progress information.
 * Image Lifecycle: Manages the complete lifecycle from import to deletion, with detailed metadata and statistics.
 
@@ -394,4 +394,4 @@ Import image from external registry to internal Harbor.
 - Image import is asynchronous operation
 - Importing large images may take significant time
 - Supports multiple source registries (Docker Hub, private registries, etc.)
-- Only the `linux/amd64` platform is imported. The import job copies that single platform and does not copy other architectures. If the source is a multi-architecture image that has no `linux/amd64` entry, the request fails
+- For a multi-architecture source (an OCI index or a Docker manifest list) only the `linux/amd64` entry is imported, and the request fails when the source has none. A source that is a single image is not checked for its platform

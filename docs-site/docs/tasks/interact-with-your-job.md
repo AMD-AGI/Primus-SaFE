@@ -93,9 +93,9 @@ per user, auto-disconnect after 30 minutes idle, and no file upload/download (us
 ssh <userId>.<podId>.<container>.bash.<workspace>@<gateway-host> -p 2222
 ```
 
-The user name has five dot-separated parts: your user ID, the pod ID, the container name, the shell
-(`bash` in the generated command) and the workspace ID. The gateway refuses a user name with fewer
-parts.
+The user name joins five parts with dots: your user ID, the pod ID, the container name, the shell
+(`bash` in the generated command) and the workspace ID. The gateway refuses a name that lacks one of
+them.
 
 This also works with `scp` and VS Code Remote-SSH, so you can treat a dev box (or any job pod)
 like a remote development machine.
