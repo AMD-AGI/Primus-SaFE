@@ -1248,6 +1248,15 @@ func setDockerInPod(workload *v1.Workload, dockerInPod *bool) {
 		strconv.FormatBool(dockerInPod != nil && *dockerInPod))
 }
 
+// dockerInPodOfRecord returns the Docker in Pod value of a stored workload of the given kind. A
+// record that stores none reports what a workload of the kind without the annotation runs with.
+func dockerInPodOfRecord(dbWorkload *dbclient.Workload, kind string) bool {
+	if dbWorkload.DockerInPod.Valid {
+		return dbWorkload.DockerInPod.Bool
+	}
+	return commonworkload.DockerInPodWithoutValue(kind)
+}
+
 // authWorkloadDockerInPod authorizes Docker in Pod on create. A workspace with external capacity and
 // a kind with a privileged template (authorized by workload/cicd-privileged) need nothing more. Any
 // other workload takes the workload/privileged grant in its workspace and is marked with
@@ -2011,10 +2020,10 @@ func (h *Handler) cvtDBWorkloadToGetResponse(ctx context.Context,
 		IsSupervised:         dbWorkload.IsSupervised,
 		NodesAffinity:        dbutils.ParseNullString(dbWorkload.NodesAffinity),
 		Privileged:           dbWorkload.IsPrivileged,
-		DockerInPod:          dbWorkload.DockerInPod,
 		UseWorkspaceStorage:  dbWorkload.UseWorkspaceStorage,
 		ForceHostNetwork:     dbWorkload.ForceHostNetwork,
 	}
+	result.DockerInPod = dockerInPodOfRecord(dbWorkload, result.GroupVersionKind.Kind)
 	result.Images = cvtToWorkloadImages(dbWorkload, len(result.Resources))
 	if result.GroupVersionKind.Kind != common.AuthoringKind {
 		result.EntryPoints = cvtToWorkloadEntryPoints(dbWorkload, len(result.Resources))

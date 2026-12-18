@@ -29,7 +29,13 @@ func DockerInPod(w *v1.Workload) bool {
 	if v1.HasAnnotation(w, v1.WorkloadDockerInPodAnnotation) {
 		return v1.GetAnnotation(w, v1.WorkloadDockerInPodAnnotation) == v1.TrueStr
 	}
-	_, ok := dockerTemplateKinds[w.SpecKind()]
+	return DockerInPodWithoutValue(w.SpecKind())
+}
+
+// DockerInPodWithoutValue reports whether a workload of the kind that records no Docker in Pod
+// value has a Docker endpoint: only the kinds in dockerTemplateKinds do.
+func DockerInPodWithoutValue(kind string) bool {
+	_, ok := dockerTemplateKinds[kind]
 	return ok
 }
 

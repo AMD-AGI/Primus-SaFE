@@ -6,6 +6,7 @@
 package resources
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -150,9 +151,30 @@ func TestDockerInPodOnCICDKinds(t *testing.T) {
 func TestGetResponseReportsDockerInPod(t *testing.T) {
 	f := newDockerInPodFixture(t)
 	for _, on := range []bool{true, false} {
+		for _, kind := range []string{common.PytorchJobKind, common.CICDScaleRunnerSetKind} {
+			result := f.h.cvtDBWorkloadToGetResponse(t.Context(), nil, nil, &dbclient.Workload{
+				WorkloadId: "w", GVK: `{"version":"v1","kind":"` + kind + `"}`,
+				DockerInPod: sql.NullBool{Bool: on, Valid: true},
+			})
+			require.Equal(t, on, result.DockerInPod, kind)
+		}
+	}
+}
+
+// A record that stores no value reports what a workload of its kind without the annotation runs
+// with, so resuming it from the response keeps its Docker.
+func TestGetResponseReportsDockerInPodOfRecordWithoutValue(t *testing.T) {
+	f := newDockerInPodFixture(t)
+	for kind, want := range map[string]bool{
+		common.CICDScaleRunnerSetKind:  true,
+		common.CICDEphemeralRunnerKind: true,
+		common.UnifiedJobKind:          true,
+		common.CICDGithubRunnerKind:    false,
+		common.PytorchJobKind:          false,
+	} {
 		result := f.h.cvtDBWorkloadToGetResponse(t.Context(), nil, nil, &dbclient.Workload{
-			WorkloadId: "w", GVK: `{"version":"v1","kind":"PyTorchJob"}`, DockerInPod: on,
+			WorkloadId: "w", GVK: `{"version":"v1","kind":"` + kind + `"}`,
 		})
-		require.Equal(t, on, result.DockerInPod)
+		require.Equal(t, want, result.DockerInPod, kind)
 	}
 }

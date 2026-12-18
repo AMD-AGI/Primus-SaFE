@@ -6,6 +6,7 @@
 package exporter
 
 import (
+	"database/sql"
 	"fmt"
 	"reflect"
 	"strings"
@@ -88,7 +89,7 @@ func workloadMapper(obj *unstructured.Unstructured) *dbclient.Workload {
 		WorkloadUId:         dbutils.NullString(string(workload.UID)),
 		UseWorkspaceStorage: v1.IsEnableWorkspaceStorage(workload),
 		ForceHostNetwork:    v1.IsForceHostNetwork(workload),
-		DockerInPod:         commonworkload.DockerInPod(workload),
+		DockerInPod:         sql.NullBool{Bool: commonworkload.DockerInPod(workload), Valid: true},
 		NodesAffinity:       dbutils.NullString(v1.GetNodesAffinity(workload)),
 		StopReason:          dbutils.NullString(v1.GetAnnotation(workload, v1.WorkloadStopReasonAnnotation)),
 		StoppedBy:           dbutils.NullString(v1.GetAnnotation(workload, v1.WorkloadStoppedByAnnotation)),
