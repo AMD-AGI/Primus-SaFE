@@ -189,12 +189,18 @@ func TestGPUHourlyStatsUnavailable(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, rsp.StatusCode)
 	assert.Equal(t, "dataplane-api", body["store"])
 
-	reader.err = &dataplaneclient.Error{StatusCode: http.StatusBadRequest, Message: "page 9 skips too many rows"}
+	reader.err = &dataplaneclient.Error{StatusCode: http.StatusBadRequest, Code: "invalid_argument", Message: "page 9 skips too many rows"}
 	rsp, _ = read()
 	assert.Equal(t, http.StatusBadRequest, rsp.StatusCode)
-	reader.err = &dataplaneclient.Error{StatusCode: http.StatusNotFound, Message: "no dimension"}
+	reader.err = &dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "not_found", Message: "no dimension"}
 	rsp, _ = read()
 	assert.Equal(t, http.StatusNotFound, rsp.StatusCode)
+
+	// The kube-apiserver's service proxy answers 404, with no code, on a cluster without dataplane-api.
+	reader.err = &dataplaneclient.Error{StatusCode: http.StatusNotFound, Message: `services "dataplane-api" not found`}
+	rsp, body = read()
+	assert.Equal(t, http.StatusServiceUnavailable, rsp.StatusCode)
+	assert.Equal(t, []any{"Primus.00052", "dataplane-api"}, []any{body["errorCode"], body["store"]})
 
 	newGPUStatsReader = func(*Handler, string) (gpuStatsReader, error) { return nil, errors.New("no client for ccs300") }
 	rsp, body = read()

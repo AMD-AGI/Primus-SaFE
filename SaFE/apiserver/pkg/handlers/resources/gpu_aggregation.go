@@ -164,8 +164,10 @@ func (h *Handler) authorizeGPUHourlyStats(c *gin.Context, cluster, dimension str
 }
 
 // dataplaneReadError is the answer to a read of a cluster's data plane that failed: 429 Primus.00053 with
-// retryAfter when its dataplane-api is busy; dataplane-api's refusal of the request as 400 or 404; otherwise 503
-// Primus.00052 with the store that did not answer, or dataplane-api when the cluster cannot be reached.
+// retryAfter when its dataplane-api is busy; dataplane-api's own refusal of the request as 400 or 404; otherwise 503
+// Primus.00052 with the store that did not answer, or dataplane-api when the cluster cannot be reached or has no
+// dataplane-api. Only dataplane-api's answers carry a code: a 404 without one is the kube-apiserver's service proxy
+// finding no dataplane-api on the cluster.
 func dataplaneReadError(cluster string, err error) error {
 	var e *dataplaneclient.Error
 	if !errors.As(err, &e) {
@@ -180,9 +182,9 @@ func dataplaneReadError(cluster string, err error) error {
 		}
 		return &apiutils.PrimusApiError{HttpCode: http.StatusTooManyRequests, ErrorCode: commonerrors.DataplaneBusy,
 			RetryAfter: retry, ErrorMessage: fmt.Sprintf("the data plane of cluster %s is busy", cluster)}
-	case e.StatusCode == http.StatusBadRequest:
+	case e.StatusCode == http.StatusBadRequest && e.Code != "":
 		return commonerrors.NewBadRequest(e.Message)
-	case e.StatusCode == http.StatusNotFound:
+	case e.StatusCode == http.StatusNotFound && e.Code != "":
 		return commonerrors.NewNotFoundWithMessage(e.Message)
 	}
 	store := e.Store
