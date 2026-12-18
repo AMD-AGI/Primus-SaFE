@@ -102,7 +102,7 @@ export interface AlertEvent {
 export interface AlertDetail extends AlertItem {
   labels: Record<string, string>
   annotations: Record<string, string>
-  /** Newest first, at most 100. */
+  /** Newest first: the 100 newest firings in the range, each resolved after it fired if it did. */
   events: AlertEvent[]
   /** At most 50. */
   deliveries: DeliveryItem[]

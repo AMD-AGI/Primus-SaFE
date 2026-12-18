@@ -119,9 +119,9 @@ export const windowRange = (w: AlertWindow, now = new Date()) => ({
 
 const text = (v: LocationQuery[string]) => (typeof v === 'string' && v ? v : undefined)
 
-export const windowOf = (q: LocationQuery): AlertWindow => {
+export const windowOf = (q: LocationQuery, fallback: AlertWindow = DEFAULT_WINDOW): AlertWindow => {
   const w = text(q.window)
-  return w && w in WINDOW_DAYS ? (w as AlertWindow) : DEFAULT_WINDOW
+  return w && w in WINDOW_DAYS ? (w as AlertWindow) : fallback
 }
 
 export const severitiesOf = (q: LocationQuery): AlertSeverity[] =>

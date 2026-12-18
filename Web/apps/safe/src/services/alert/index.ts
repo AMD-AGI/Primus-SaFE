@@ -36,9 +36,15 @@ export const listAlerts = (params: AlertQuery): Promise<ListAlertsResp> =>
 export const getAlertSummary = (params: AlertFilter): Promise<AlertSummary> =>
   request.get('/alerts/summary', { params })
 
-/** An alert the user may not see answers 404 too, so the detail page says "not found" in place. */
-export const getAlert = (id: string): Promise<AlertDetail> =>
-  request.get(path('/alerts', id), { dataPlaneRead: true, silentStatuses: [404] })
+/**
+ * The alert as it fired in the range. One that did not fire in it, or that the user may not see,
+ * answers 404, so the detail page says "not found" in place.
+ */
+export const getAlert = (
+  id: string,
+  range: Pick<AlertFilter, 'since' | 'until'>,
+): Promise<AlertDetail> =>
+  request.get(path('/alerts', id), { params: range, dataPlaneRead: true, silentStatuses: [404] })
 
 // Rules
 

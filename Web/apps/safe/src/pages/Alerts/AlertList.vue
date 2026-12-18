@@ -104,7 +104,7 @@
       v-loading="loading"
       :element-loading-text="$loadingText"
       row-class-name="cursor-pointer"
-      @row-click="(row: AlertItem) => router.push({ name: 'AlertDetail', params: { id: row.id } })"
+      @row-click="openAlert"
     >
       <el-table-column label="Severity" width="110">
         <template #default="{ row }">
@@ -207,6 +207,13 @@ const scopes = computed(() =>
 
 const setQuery = (patch: Record<string, string | undefined>) =>
   router.replace({ query: { ...route.query, ...patch } })
+
+const openAlert = (row: AlertItem) =>
+  router.push({
+    name: 'AlertDetail',
+    params: { id: row.id },
+    query: { window: windowOf(route.query) },
+  })
 
 const rows = ref<AlertItem[]>([])
 const totalCount = ref(0)

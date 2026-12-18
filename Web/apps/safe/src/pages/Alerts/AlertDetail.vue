@@ -21,7 +21,7 @@
       v-if="notFound"
       icon="info"
       title="Alert not found"
-      sub-title="It does not exist, or it is not visible to you."
+      :sub-title="`It did not fire in the ${windowText}, or it is not visible to you.`"
     />
     <DataPlaneUnavailable v-else-if="failure" :failure="failure" @retry="load" />
     <template v-else-if="alert">
@@ -46,7 +46,10 @@
           </el-descriptions-item>
           <el-descriptions-item label="Cluster">{{ alert.cluster }}</el-descriptions-item>
           <el-descriptions-item label="Rule">
-            <el-link type="primary" v-route="{ path: '/alerts', query: { rule: alert.rule } }">
+            <el-link
+              type="primary"
+              v-route="{ path: '/alerts', query: { rule: alert.rule, window: countWindow } }"
+            >
               {{ alert.rule }}
             </el-link>
           </el-descriptions-item>
@@ -56,7 +59,9 @@
           <el-descriptions-item :label="alert.endsAt ? 'Ended' : 'Last Seen'">
             {{ formatTimeStr(alert.endsAt ?? alert.lastSeenAt) }}
           </el-descriptions-item>
-          <el-descriptions-item label="Count">{{ alert.count }}</el-descriptions-item>
+          <el-descriptions-item :label="`Count, ${windowText}`">{{
+            alert.count
+          }}</el-descriptions-item>
           <el-descriptions-item v-if="alert.subject.workspace" label="Workspace">
             {{ alert.subject.workspace }}
           </el-descriptions-item>
@@ -66,7 +71,7 @@
               :key="s"
               class="mr-3"
               type="primary"
-              v-route="{ path: '/alerts', query: { silence: s } }"
+              v-route="{ path: '/alerts', query: { silence: s, window: countWindow } }"
             >
               {{ s }}
             </el-link>
@@ -120,6 +125,7 @@
 
 <script lang="ts" setup>
 import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { MuteNotification, Refresh } from '@element-plus/icons-vue'
 import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
 import { getAlert } from '@/services/alert'
@@ -130,10 +136,21 @@ import { dataPlaneFailureOf, statusOf, type DataPlaneFailure } from '@/utils/htt
 import AlertSubjectLink from './Components/AlertSubjectLink.vue'
 import DeliveryTable from './Components/DeliveryTable.vue'
 import SilenceDialog from './Components/SilenceDialog.vue'
-import { SEVERITY_TAG, STATE_TAG, silenceMatchersOf } from './alertView'
+import {
+  SEVERITY_TAG,
+  STATE_TAG,
+  WINDOW_LABEL,
+  silenceMatchersOf,
+  windowOf,
+  windowRange,
+} from './alertView'
 
 const props = defineProps<{ id: string }>()
 const userStore = useUserStore()
+
+// The list's window when opened from it; a link from elsewhere carries none and gets the interface's 30 days.
+const countWindow = windowOf(useRoute().query, '30d')
+const windowText = WINDOW_LABEL[countWindow].toLowerCase()
 
 const alert = ref<AlertDetail | null>(null)
 const failure = ref<DataPlaneFailure>()
@@ -154,7 +171,7 @@ async function load() {
   failure.value = undefined
   notFound.value = false
   try {
-    const res = await getAlert(props.id)
+    const res = await getAlert(props.id, windowRange(countWindow))
     if (mySeq === seq) alert.value = res
   } catch (e) {
     if (mySeq !== seq) return
