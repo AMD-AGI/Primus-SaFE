@@ -1,31 +1,16 @@
-# Quota (how to read availQuota), what flavor_avail really means, personal policy limits and user quota exceeded
+# Personal policy limits and "user quota exceeded"
 
 Source: https://amd-agi.github.io/Primus-SaFE/concepts/workspace/ (docs-site, as-of 2026-12-18)
-Source: https://amd-agi.github.io/Primus-SaFE/administration/manage-nodes/ (docs-site, as-of 2026-12-18)
 Source: Primus-SaFE@a852724ed (origin/main, as-of 2026-12-18) API docs: SaFE/docs/apis/workspace.md, SaFE/docs/apis/node.md, SaFE/docs/apis/node-flavor.md
 Source: code paths in each entry are Primus-SaFE@a852724ed (origin/main); as-of 2026-12-18
 Marks: doc = stated in the SaFE docs (docs-site or SaFE/docs/apis); code = only in the code (not documented); unconfirmed = inferred from code or otherwise not verified on a cluster. Answer unconfirmed items as "inferred from code, not confirmed", never as settled fact.
+Related: references/11a-quota.md
 
 ## Answer notes
 
-- "How many GPUs are left / will 2x8 GPUs fit": use the workspace's availQuota (workspace_get) or the per-node availResources; a multi-node job is gang-scheduled and all replicas must fit at once, so enough in total does not mean it fits.
-- Do not use flavor_avail to answer "how many are left": it is the single-node flavor minus the system reservation, unrelated to usage (the MCP tool description "still free" is misleading).
 - Besides the workspace quota there are also personal/team policy limits, in two cases: if this one workload's own request exceeds the personal limit, the team total, or the policy's maximum nodes per workload, it is rejected at submit time with 400; if the single request does not exceed them but adding what you already occupy does, it is not rejected but queued and shown as "In queue - user quota exceeded", and released when your other workloads free resources. Your own limits are visible in Settings → My policies; to change them, ask a workspace admin. There is no matching MCP tool, so an MCP client can only point to the page.
 
 ## Entries
-
-### [g3-07] How do a workspace's totalQuota / usedQuota / availQuota / abnormalQuota read? How many GPUs does my workspace have left?
-Mark: doc | docs-site: not covered
-Source: Primus-SaFE@a852724ed: SaFE/apiserver/pkg/handlers/resources/workspace.go:877-927; SaFE/docs/apis/workspace.md:286-289,566-578; SaFE/apiserver/pkg/handlers/resources/node.go:1286-1336; SaFE/docs/apis/node.md:182; SaFE/charts/primus-safe-cr/templates/user/role.yaml:84-99; Web/apps/safe/src/pages/Homepage/index.vue:262-297; docs-site/docs/concepts/workspace.md:73-87; docs-site/docs/administration/manage-nodes.md:163-177
-Doc: https://amd-agi.github.io/Primus-SaFE/concepts/workspace/ https://amd-agi.github.io/Primus-SaFE/administration/manage-nodes/
-
-totalQuota = number of nodes × node flavor; usedQuota = what running workloads occupy; abnormalQuota = resources on unhealthy nodes; availQuota is not simply total − used − abnormal, but: for each node in the workspace that is "available and whose flavor matches the workspace", take (node allocatable − system reservation − in-use amount on the node), clamp each node separately to no less than 0, then sum (so it is never negative, and equals the sum of the nodes' `availResources`). For an external workspace, whose capacity comes from an external provider, it is instead the workspace's budget minus what its workloads are charged (`resources/workspace.go:886-927`), and the value may be reduced by resources the pool holds. Where to look: the console home page, Workspace Usage and the quota chart (that chart computes Used as total − avail − abnormal, which counts the system reservation into Used and does not exactly equal the API's usedQuota); `GET /api/v1/workspaces/<id>` (readable by a member); MCP `workspace_get`; per node, the `availResources` of `GET /api/v1/nodes?workspaceId=<id>`. A multi-node job needs all replicas to fit at once, so enough in total does not mean it fits; look at the per-node headroom. Quota is shared at workspace level; for personal limits see entry g3-09. The only way to add quota is to add or remove nodes: a system administrator does it in the System → Workspaces → Nodes panel; users ask a manager or the platform administrators.
-
-### [g3-08] Do the 8 GPUs returned by flavor_avail (`/nodeflavors/<id>/avail`) mean 8 GPUs that are free right now?
-Mark: code | docs-site: not covered
-Source: Primus-SaFE@a852724ed: SaFE/apiserver/pkg/handlers/resources/node_flavor.go:241-262; SaFE/apiserver/pkg/mcp/tools/tools_flavor.go:60-63; SaFE/docs/apis/node-flavor.md:226-243
-
-No. It returns the allocatable amount of a single node of that node flavor after the system reservation is deducted; it is determined only by the flavor spec and system configuration and does not change with any workload's usage (for example an 8-GPU flavor is always `amd.com/gpu: 8`). The MCP tool `flavor_avail` is described as "resources still free for a node flavor", which is easy to read as free capacity; that is misleading. To answer "how many GPUs are left / will 2×8 GPUs fit", use the workspace's `availQuota` (`workspace_get`, g3-07) or the per-node `availResources`. The two are different things: `flavor_avail` returns a fixed per-node figure, while the workspace's availQuota is read live from the workspace and changes with other people's workloads; always answer from the live reading.
 
 ### [g3-09] Besides the workspace quota, do I have a personal limit? What does "In queue - user quota exceeded" mean when it stays after submitting?
 Mark: code | docs-site: not covered
@@ -43,6 +28,4 @@ This is a policy limit on the total CPU/memory/GPU of all workloads of a single 
 
 Answer per the code and say so; items marked [unconfirmed] need confirmation from the SaFE maintainers.
 
-- availQuota algorithm: docs-site concepts/workspace.md:80 says total − used − abnormal; SaFE/docs/apis/workspace.md:287,566-578 and the code resources/workspace.go:877-927 say "the sum over the available nodes of (allocatable − system reservation − in-use amount, clamped to 0 per node)", and the console home page quota chart again derives Used as total − avail − abnormal (Web/apps/safe/src/pages/Homepage/index.vue:293). Follow the code; the docs-site formula does not hold when there is a system reservation or a node is over-used. docs-site manage-access-and-quota.md:34 still lists "how to read totalQuota/usedQuota/availQuota/abnormalQuota" as not covered, while workspace.md:73-87 already has a table, so the two pages disagree with each other.
-- flavor_avail: the MCP tool description is "resources still free for a node flavor" (SaFE/apiserver/pkg/mcp/tools/tools_flavor.go:62), while the implementation returns the single-node flavor minus the system reservation (resources/node_flavor.go:243-262); the wording of the API doc node-flavor.md:228 is also vague.
 - The policy / user quota exceeded mechanism has no page in docs-site or SaFE/docs/apis, and SaFE MCP has no matching tool.
