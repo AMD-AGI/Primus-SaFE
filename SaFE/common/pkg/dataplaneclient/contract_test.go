@@ -80,6 +80,9 @@ var contractCalls = map[string]func(ctx context.Context, c *Client) (any, error)
 	"alerts_list": func(ctx context.Context, c *Client) (any, error) {
 		return c.ListAlerts(ctx, ListAlertsOptions{Node: "node-02", Start: at("2026-12-09T00:00:00Z"), Limit: 50})
 	},
+	"alerts_latest": func(ctx context.Context, c *Client) (any, error) {
+		return c.ListAlerts(ctx, ListAlertsOptions{Latest: true, Status: AlertFiring, Start: at("2026-12-02T00:00:00Z"), Limit: 50})
+	},
 	"alert_get": func(ctx context.Context, c *Client) (any, error) {
 		return c.GetAlert(ctx, 1042)
 	},

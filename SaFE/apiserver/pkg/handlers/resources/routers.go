@@ -276,6 +276,13 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 		// Rules, channels, templates and delivery records are for system administrators only; read-only
 		// administrators may read them.
 		byName := fmt.Sprintf("/:%s", common.Name)
+		// The alerts are read from the data planes and filtered by what the user may see.
+		alerts := authGroup.Group("/alerts")
+		{
+			alerts.GET("", h.ListAlert)
+			alerts.GET("/summary", h.SummarizeAlert)
+			alerts.GET(byName, h.GetAlert)
+		}
 		alertRules := authGroup.Group("/alert-rules")
 		{
 			alertRules.GET("", h.ListAlertRule)

@@ -112,6 +112,9 @@ func (c *Client) ListEvents(ctx context.Context, opts ListEventsOptions) (*Event
 // ListAlerts returns one page of the firings of alerts, newest first.
 func (c *Client) ListAlerts(ctx context.Context, opts ListAlertsOptions) (*AlertList, error) {
 	q := url.Values{}
+	if opts.Latest {
+		q.Set("latest", "true")
+	}
 	set(q, "status", opts.Status)
 	set(q, "severity", opts.Severity)
 	set(q, "source", opts.Source)

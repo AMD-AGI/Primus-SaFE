@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -40,6 +41,8 @@ type Alert struct {
 	ResolvedAt  *string           `json:"resolved_at"`
 	// LastSeen is when a source last reported the alert firing.
 	LastSeen string `json:"last_seen"`
+	// Firings is, with latest=true, how many times the alert fired in the range; this is its newest firing.
+	Firings int `json:"firings,omitempty"`
 }
 
 // AlertList is the body of GET /alerts, newest fired_at first. Continue is empty on the last page.
@@ -55,19 +58,27 @@ type AlertResponse struct {
 	Meta
 }
 
+// fingerprintPattern is a fingerprint or its prefix of at least 16 hex digits, as the alert center's ids hold.
+var fingerprintPattern = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
+
 const alertColumns = `id, COALESCE(fingerprint, ''), alert_name, COALESCE(severity, ''), status, COALESCE(source, ''),
        COALESCE(node_name, ''), COALESCE(workload_id, ''), COALESCE(message, ''), labels, annotations,
        fired_at, resolved_at, last_seen`
 
-func scanAlert(row interface{ Scan(...any) error }) (Alert, time.Time, error) {
+// scanAlert reads a row of alertColumns, and with firings the column after them.
+func scanAlert(row interface{ Scan(...any) error }, firings bool) (Alert, time.Time, error) {
 	var (
 		a                   Alert
 		labels, annotations []byte
 		fired, seen         time.Time
 		resolved            sql.NullTime
 	)
-	if err := row.Scan(&a.ID, &a.Fingerprint, &a.AlertName, &a.Severity, &a.Status, &a.Source, &a.NodeName,
-		&a.WorkloadID, &a.Message, &labels, &annotations, &fired, &resolved, &seen); err != nil {
+	dest := []any{&a.ID, &a.Fingerprint, &a.AlertName, &a.Severity, &a.Status, &a.Source, &a.NodeName,
+		&a.WorkloadID, &a.Message, &labels, &annotations, &fired, &resolved, &seen}
+	if firings {
+		dest = append(dest, &a.Firings)
+	}
+	if err := row.Scan(dest...); err != nil {
 		return a, fired, err
 	}
 	a.Labels, a.Annotations = stringMap(labels), stringMap(annotations)
@@ -124,8 +135,23 @@ func (a *API) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	latest := false
+	if s := q.Get("latest"); s != "" {
+		if latest, err = strconv.ParseBool(s); err != nil {
+			a.writeError(w, r, invalidArgument("latest %q is not a bool", s))
+			return
+		}
+	}
+	fingerprint := q.Get("fingerprint")
+	if fingerprint != "" && !fingerprintPattern.MatchString(fingerprint) {
+		a.writeError(w, r, invalidArgument("fingerprint %q is not 16 to 64 hex digits", fingerprint))
+		return
+	}
+
 	var f where
-	f.eq("status", status)
+	if !latest {
+		f.eq("status", status)
+	}
 	f.eq("severity", q.Get("severity"))
 	f.eq("source", q.Get("source"))
 	f.eq("alert_name", q.Get("alert_name"))
@@ -138,7 +164,14 @@ func (a *API) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		}
 		f.add("workload_id = ANY(?)", pq.Array(ids))
 	}
-	f.eq("fingerprint", q.Get("fingerprint"))
+	if len(fingerprint) == 64 {
+		f.eq("fingerprint", fingerprint)
+	} else if fingerprint != "" {
+		// A range rather than LIKE, which can use the (fingerprint, status) index only under the C collation: the
+		// fingerprints are lower-case hex, all below "g" in any collation.
+		f.add("fingerprint >= ?", fingerprint)
+		f.add("fingerprint < ?", fingerprint+"g")
+	}
 	// Alerts firing during [start, end]: fired by end and not resolved before start.
 	if !end.IsZero() {
 		f.add("fired_at <= ?", end)
@@ -146,22 +179,42 @@ func (a *API) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	if !start.IsZero() {
 		f.add("(resolved_at IS NULL OR resolved_at >= ?)", start)
 	}
-	if after != nil {
-		f.add("(fired_at < ? OR (fired_at = ? AND id < ?))", after.T, after.T, afterID)
+	cursorCond := "(fired_at < ? OR (fired_at = ? AND id < ?))"
+	order := fmt.Sprintf(" ORDER BY fired_at DESC, id DESC LIMIT %d", limit+1)
+	var query string
+	args := f.args
+	if latest {
+		// The newest firing of each alert, with how many it had in the range; the state and the cursor apply
+		// to that firing.
+		f.add("fingerprint <> ''")
+		outer := where{args: f.args}
+		outer.add("rn = 1")
+		outer.eq("status", status)
+		if after != nil {
+			outer.add(cursorCond, after.T, after.T, afterID)
+		}
+		query = "SELECT " + alertColumns + ", firings FROM (SELECT *, COUNT(*) OVER (PARTITION BY fingerprint) AS firings, " +
+			"ROW_NUMBER() OVER (PARTITION BY fingerprint ORDER BY fired_at DESC, id DESC) AS rn FROM alert_events" +
+			f.sql() + ") t" + outer.sql() + order
+		args = outer.args
+	} else {
+		if after != nil {
+			f.add(cursorCond, after.T, after.T, afterID)
+		}
+		query = "SELECT " + alertColumns + " FROM alert_events" + f.sql() + order
+		args = f.args
 	}
-	query := "SELECT " + alertColumns + " FROM alert_events" + f.sql() +
-		fmt.Sprintf(" ORDER BY fired_at DESC, id DESC LIMIT %d", limit+1)
 
 	resp := &AlertList{Items: []Alert{}}
 	var fired []time.Time
 	err = a.stores.Postgres.Do(r.Context(), func(ctx context.Context, db *sql.DB) error {
-		rows, err := db.QueryContext(ctx, query, f.args...)
+		rows, err := db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			item, t, err := scanAlert(rows)
+			item, t, err := scanAlert(rows, latest)
 			if err != nil {
 				return err
 			}
@@ -214,7 +267,7 @@ func (a *API) handleGetAlert(w http.ResponseWriter, r *http.Request) {
 	found := true
 	err = a.stores.Postgres.Do(r.Context(), func(ctx context.Context, db *sql.DB) error {
 		var err error
-		resp.Alert, _, err = scanAlert(db.QueryRowContext(ctx, "SELECT "+alertColumns+" FROM alert_events WHERE id = $1", id))
+		resp.Alert, _, err = scanAlert(db.QueryRowContext(ctx, "SELECT "+alertColumns+" FROM alert_events WHERE id = $1", id), false)
 		if errors.Is(err, sql.ErrNoRows) {
 			found, err = false, nil
 		}

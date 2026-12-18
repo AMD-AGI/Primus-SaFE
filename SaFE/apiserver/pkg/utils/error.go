@@ -7,6 +7,7 @@ package utils
 
 import (
 	"errors"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,6 +23,9 @@ type PrimusApiError struct {
 	ErrorMessage string `json:"errorMessage"`
 	// References lists the objects that keep a delete from going through, with 409.
 	References []string `json:"references,omitempty"`
+	// Store names the data-plane store that could not answer, with 503; RetryAfter, in seconds, comes with 429.
+	Store      string `json:"store,omitempty"`
+	RetryAfter int    `json:"retryAfter,omitempty"`
 }
 
 // Error returns the error message string.
@@ -35,6 +39,9 @@ func (err *PrimusApiError) Error() string {
 func AbortWithApiError(c *gin.Context, err error) {
 	handleErrors(c, err)
 	rsp := convertToErrResponse(err)
+	if rsp.RetryAfter > 0 {
+		c.Header("Retry-After", strconv.Itoa(rsp.RetryAfter))
+	}
 	c.AbortWithStatusJSON(rsp.HttpCode, rsp)
 }
 

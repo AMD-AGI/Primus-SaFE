@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -325,14 +324,8 @@ func TestSilenceMatchesTheSaFEClusterName(t *testing.T) {
 	same := alertLabels("c1", alertObj("alert-2", "r", v1.AlertStateFiring, nil))
 	assert.NotContains(t, same, "exported_cluster")
 
-	var cache regexCache
-	assert.True(t, cache.matchesAll([]v1.AlertMatcher{{Name: "cluster", Value: "c1"}}, set))
-	assert.True(t, cache.matchesAll([]v1.AlertMatcher{{Name: "exported_cluster", Value: "prod-.*", IsRegex: true}}, set))
-	assert.Same(t, cache.get("prod-.*"), cache.get("prod-.*"), "a compiled expression is kept")
-	for i := range maxCachedRegexps + 1 {
-		cache.get(fmt.Sprintf("p%d", i))
-	}
-	assert.LessOrEqual(t, len(cache.byPat), maxCachedRegexps)
+	assert.True(t, matchesAll([]v1.AlertMatcher{{Name: "cluster", Value: "c1"}}, set))
+	assert.True(t, matchesAll([]v1.AlertMatcher{{Name: "exported_cluster", Value: "prod-.*", IsRegex: true}}, set))
 }
 
 // An alert waits while its cluster's informer has not synced; what was submitted for an alert goes with its object.
@@ -406,9 +399,9 @@ func TestDispatchHonoursSilences(t *testing.T) {
 	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
 	assert.Empty(t, db.deliveries(t))
 
-	assert.False(t, (&regexCache{}).matchesAll([]v1.AlertMatcher{{Name: "node", Value: "node", IsRegex: true}}, alertLabels("c1", a)), "a partial match")
-	assert.False(t, (&regexCache{}).matchesAll([]v1.AlertMatcher{{Name: "node", Value: "(", IsRegex: true}}, alertLabels("c1", a)), "a bad expression")
-	assert.False(t, (&regexCache{}).matchesAll(nil, alertLabels("c1", a)), "no matchers")
+	assert.False(t, matchesAll([]v1.AlertMatcher{{Name: "node", Value: "node", IsRegex: true}}, alertLabels("c1", a)), "a partial match")
+	assert.False(t, matchesAll([]v1.AlertMatcher{{Name: "node", Value: "(", IsRegex: true}}, alertLabels("c1", a)), "a bad expression")
+	assert.False(t, matchesAll(nil, alertLabels("c1", a)), "no matchers")
 
 	d.now = func() time.Time { return t0.Add(2 * time.Hour) }
 	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))

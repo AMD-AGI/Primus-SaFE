@@ -27,6 +27,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/informers/externalversions"
 	amdlisters "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/listers/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
 	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
 )
@@ -90,7 +91,6 @@ type Dispatcher struct {
 	submitted   map[alertKey]map[string]struct{}
 	// resolved is, per alert, the firing whose resolved this process has dealt with.
 	resolved map[alertKey]string
-	silences regexCache
 }
 
 // NewDispatcher builds a dispatcher; c reads the management cluster's objects.
@@ -400,20 +400,9 @@ func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert
 	return nil
 }
 
-// alertLabels are what silences match: the alert's labels with its name, severity and cluster. The cluster is always
-// the SaFE cluster's name, so a silence on it holds every alert of the cluster; a cluster label of the alert's own
-// that differs is kept as exported_cluster.
+// alertLabels are what silences match, as alerting.SilenceLabels gives them.
 func alertLabels(cluster string, alert *v1.Alert) labels.Set {
-	out := labels.Set{}
-	for k, v := range alert.Status.Labels {
-		out[k] = v
-	}
-	out["alertname"], out["severity"] = alert.Status.Rule, alert.Status.Severity
-	if own := out["cluster"]; own != "" && own != cluster {
-		out["exported_cluster"] = own
-	}
-	out["cluster"] = cluster
-	return out
+	return alerting.SilenceLabels(cluster, alert.Status.Rule, alert.Status.Severity, alert.Status.Labels)
 }
 
 // inhibited reports whether an alert about a GPU, an RDMA device or a workload on a node is held back by a critical
