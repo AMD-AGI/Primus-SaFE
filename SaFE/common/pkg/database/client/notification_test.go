@@ -31,6 +31,35 @@ func TestUpdateNotification(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// Deliveries are filtered by name, channel, kind, status and time, counted, and paged newest first; pending is one
+// not sent yet.
+func TestListDeliveries(t *testing.T) {
+	c, mock := newMockClient(t)
+	since, until := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	mock.ExpectQuery(`SELECT count\(\*\) FROM "notification" WHERE topic = \$1 AND .* AND status = \$\d AND created_at >= \$\d AND created_at < \$\d`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+	mock.ExpectQuery(`SELECT \* FROM "notification" WHERE topic = \$1 .* ORDER BY created_at DESC,id DESC LIMIT \$\d+ OFFSET \$\d+`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "status"}).AddRow(9, "c1.ab", "failed"))
+	got, total, err := c.ListDeliveries(context.Background(), "alert", DeliveryFilter{Name: "c1.ab", Channel: "teams", Kind: "alert",
+		Status: "failed", Since: since, Until: until, Offset: 1, Limit: 1})
+	require.NoError(t, err)
+	require.Equal(t, int64(3), total)
+	require.Len(t, got, 1)
+	require.Equal(t, "failed", got[0].Status)
+
+	mock.ExpectQuery(`SELECT count\(\*\) FROM "notification" WHERE topic = \$1 AND sent_at = \$2`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery(`SELECT \* FROM "notification" WHERE topic = \$1 AND sent_at = \$2 ORDER BY`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	_, _, err = c.ListDeliveries(context.Background(), "alert", DeliveryFilter{Status: "pending", Limit: 10})
+	require.NoError(t, err)
+
+	mock.ExpectQuery(`SELECT count`).WillReturnError(sqlmock.ErrCancelled)
+	_, _, err = c.ListDeliveries(context.Background(), "alert", DeliveryFilter{Limit: 10})
+	require.Error(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestNotificationExists(t *testing.T) {
 	c, mock := newMockClient(t)
 	mock.ExpectQuery(`SELECT count\(\*\) FROM "notification" WHERE "notification"."uid" = \$1 AND "notification"."topic" = \$2`).

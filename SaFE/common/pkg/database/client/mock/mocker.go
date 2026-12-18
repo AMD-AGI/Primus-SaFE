@@ -2292,6 +2292,22 @@ func (m *MockInterface) UpdateNotification(ctx context.Context, data *model.Noti
 	return ret0
 }
 
+// ListDeliveries mocks base method.
+func (m *MockInterface) ListDeliveries(ctx context.Context, topic string, f client.DeliveryFilter) ([]*model.Notification, int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListDeliveries", ctx, topic, f)
+	ret0, _ := ret[0].([]*model.Notification)
+	ret1, _ := ret[1].(int64)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// ListDeliveries indicates an expected call of ListDeliveries.
+func (mr *MockInterfaceMockRecorder) ListDeliveries(ctx, topic, f interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListDeliveries", reflect.TypeOf((*MockInterface)(nil).ListDeliveries), ctx, topic, f)
+}
+
 // NotificationExists mocks base method.
 func (m *MockInterface) NotificationExists(ctx context.Context, topic, uid string) (bool, error) {
 	m.ctrl.T.Helper()
@@ -3866,6 +3882,22 @@ func (m *MockNotificationInterface) UpdateNotification(ctx context.Context, data
 func (mr *MockNotificationInterfaceMockRecorder) UpdateNotification(ctx, data interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateNotification", reflect.TypeOf((*MockNotificationInterface)(nil).UpdateNotification), ctx, data)
+}
+
+// ListDeliveries mocks base method.
+func (m *MockNotificationInterface) ListDeliveries(ctx context.Context, topic string, f client.DeliveryFilter) ([]*model.Notification, int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListDeliveries", ctx, topic, f)
+	ret0, _ := ret[0].([]*model.Notification)
+	ret1, _ := ret[1].(int64)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// ListDeliveries indicates an expected call of ListDeliveries.
+func (mr *MockNotificationInterfaceMockRecorder) ListDeliveries(ctx, topic, f interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListDeliveries", reflect.TypeOf((*MockNotificationInterface)(nil).ListDeliveries), ctx, topic, f)
 }
 
 // NotificationExists mocks base method.
