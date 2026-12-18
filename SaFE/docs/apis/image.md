@@ -21,8 +21,8 @@ An image represents a container image artifact stored in the internal Harbor reg
 **Authentication Required**: Yes
 
 **Query Parameters**:
-- `page_num`: Page number, default 1 (a value of 0 or less is read as 1)
-- `page_size`: Records per page, default 50 (a value of 0 or less is read as 50)
+- `page_num`: Page number, default 1
+- `page_size`: Records per page, default 50
 - `orderBy`: Sort field
 - `order`: Sort order, asc/desc
 - `tag`: Filter by tag
