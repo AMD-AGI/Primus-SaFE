@@ -159,9 +159,10 @@ Use `alreadyImageId` to tell the two cases apart: `state` is always `0`. Follow 
 
 ### Limits and permissions
 
-- **Only `linux/amd64` is imported.** For a multi-architecture source, only that variant is
-  copied. A multi-architecture source that has no `linux/amd64` variant is rejected with
-  `No matching manifest found for OS linux and architecture amd64`.
+- **A multi-architecture source is narrowed to `linux/amd64`.** When the source is an index or a
+  manifest list, only its `linux/amd64` entry is copied, and a source that has none is rejected with
+  `No matching manifest found for OS linux and architecture amd64`. A source that is a single image
+  is not checked for its platform.
 - **A default registry must exist.** Without one, the import fails with
   `Default push registry not exist. Please contact your administrator`.
 - **Who can import:** every user who holds the `default` role. It grants all actions on imported
