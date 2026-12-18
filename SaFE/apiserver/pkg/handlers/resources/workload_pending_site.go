@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -74,14 +75,17 @@ func (h *Handler) siteContextLines(ctx context.Context, w *v1.Workload) []string
 	if factory == nil {
 		return nil
 	}
-	pods := pendingExternalPods(ctx, factory.ClientSet(), w.Name)
-	if len(pods) == 0 {
-		return nil
-	}
 	var dynamicClient dynamic.Interface
 	if c := factory.DynamicClient(); c != nil {
 		dynamicClient = c
 	}
+	return siteContextLinesOf(ctx, factory.ClientSet(), dynamicClient, w.Name)
+}
+
+// siteContextLinesOf reads the pods of the workload that wait for a node and describes the pool of each
+// namespace once, then the account of each pod.
+func siteContextLinesOf(ctx context.Context, clientSet kubernetes.Interface, dynamicClient dynamic.Interface, workloadID string) []string {
+	pods := pendingExternalPods(ctx, clientSet, workloadID)
 	var lines []string
 	pools := map[string]poolFacts{}
 	for i := range pods {
