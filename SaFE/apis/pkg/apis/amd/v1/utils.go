@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -647,6 +648,42 @@ func IsEnableWorkspaceStorage(obj metav1.Object) bool {
 // IsWorkspaceStorageReadOnly reports whether the workload mounts its workspace volumes read-only.
 func IsWorkspaceStorageReadOnly(obj metav1.Object) bool {
 	return GetAnnotation(obj, WorkspaceStorageReadOnlyAnnotation) == TrueStr
+}
+
+// ReadWriteHostPaths returns the paths WorkloadHostPathReadWriteAnnotation lists, nil when the
+// annotation is absent. It returns an error when the value is not a JSON array of clean absolute
+// paths.
+func ReadWriteHostPaths(obj metav1.Object) ([]string, error) {
+	raw := GetAnnotation(obj, WorkloadHostPathReadWriteAnnotation)
+	if raw == "" {
+		return nil, nil
+	}
+	var paths []string
+	if err := json.Unmarshal([]byte(raw), &paths); err != nil {
+		return nil, fmt.Errorf("must be a JSON array of paths: %v", err)
+	}
+	for _, p := range paths {
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+			return nil, fmt.Errorf("%q must be a clean absolute path", p)
+		}
+	}
+	return paths, nil
+}
+
+// IsReadWriteHostPath reports whether WorkloadHostPathReadWriteAnnotation lists the hostpath entry.
+// An annotation that cannot be read lists nothing.
+func IsReadWriteHostPath(obj metav1.Object, hostpath string) bool {
+	paths, err := ReadWriteHostPaths(obj)
+	if err != nil {
+		return false
+	}
+	cleaned := filepath.Clean(hostpath)
+	for _, p := range paths {
+		if p == cleaned {
+			return true
+		}
+	}
+	return false
 }
 
 func IsForceHostNetwork(obj metav1.Object) bool {

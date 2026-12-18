@@ -766,13 +766,21 @@ func buildPersistentVolumeMounts(workload *v1.Workload, workspace *v1.Workspace)
 		maxId++
 		volumeName := v1.GenFullVolumeId(v1.HOSTPATH, maxId)
 		_, subPath, readOnly := hostPathSource(workload, workspace, hostpath)
-		readOnly = readOnly || commonworkload.IsSandBox(workload) ||
+		readOnly = readOnly || sandboxHostPathReadOnly(workload, hostpath) ||
 			(v1.IsWorkspaceStorageReadOnly(workload) && hostPathInWorkspaceVolume(workspace, hostpath))
 		volumeMount := buildVolumeMount(volumeName, hostpath, subPath, "", readOnly, false)
 		volumeMounts = append(volumeMounts, volumeMount)
 	}
 	sortVolumeMountsByDepth(volumeMounts)
 	return volumeMounts
+}
+
+// sandboxHostPathReadOnly reports whether a sandbox mounts a spec.hostpath entry read-only: every
+// entry except the ones v1.WorkloadHostPathReadWriteAnnotation lists, and every entry of a sandbox
+// on external capacity.
+func sandboxHostPathReadOnly(workload *v1.Workload, hostpath string) bool {
+	return commonworkload.IsSandBox(workload) &&
+		(isExternalWorkload(workload) || !v1.IsReadWriteHostPath(workload, hostpath))
 }
 
 // hostPathInWorkspaceVolume reports whether a spec.hostpath entry equals, lies under or contains the

@@ -153,6 +153,16 @@ func below(root, cleaned string) (string, bool) {
 	return "", false
 }
 
+// HostPathsOverlap reports whether two clean absolute paths are the same directory or one lies
+// under the other.
+func HostPathsOverlap(a, b string) bool {
+	if _, ok := below(a, b); ok {
+		return true
+	}
+	_, ok := below(b, a)
+	return ok
+}
+
 // UndeclaredHostPaths returns the entries of hostpaths that the workspace does not declare for
 // workloads of the given scope (DeclaredHostPathRoot), and the entries that reach a volume with
 // requiresPrivilegedGrant (PrivilegedVolumeOverlapping) even when another volume declares them.
