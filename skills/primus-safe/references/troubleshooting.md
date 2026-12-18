@@ -27,7 +27,7 @@ Always start from the workload detail: `workload_get`. Fields that matter: `phas
 1. `node_get`: `phase` (Ready vs SSHFailed, ManagedFailed, ...), `available`, `message`.
 2. `available=false` with taints: a health check failed (GPU, RDMA, storage monitor) or the node is cordoned/draining or reserved. The taint name identifies the failing monitor.
 3. Recent history: `opsjob_list` with `type` reboot / preflight (no node filter: match the node in each job's inputs); `node_reboot_logs`; `node_pod_logs` for the node agent pod.
-4. Remedies (admin only, confirm first): cordon/drain, reboot (opsjob), fix or disable the failing monitor, remove node from workspace.
+4. Remedies (admin only, confirm first): keep new workloads off the node with a NoSchedule taint (`node_update`), reboot (opsjob), fix or disable the failing monitor, remove node from workspace.
 
 ## Permission errors
 401: key missing/expired (`apikey_current`). 403: the user's role or workspace membership does not allow the action; `user_self` shows roles and workspaces.

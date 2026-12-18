@@ -31,8 +31,8 @@ func findTool(t *testing.T, name string) *mcpserver.MCPTool {
 
 func TestRegisterAllTools_Count(t *testing.T) {
 	t.Parallel()
-	if n := len(RegisterAllTools()); n != 55 {
-		t.Fatalf("RegisterAllTools: got %d tools want 55", n)
+	if n := len(RegisterAllTools()); n != 56 {
+		t.Fatalf("RegisterAllTools: got %d tools want 56", n)
 	}
 }
 
@@ -134,8 +134,8 @@ func TestRegisterAllTools_GroupCounts(t *testing.T) {
 		"cluster_":   7,
 		"workspace_": 7,
 		"flavor_":    3,
-		"node_":      13,
-		"workload_":  14,
+		"node_":      10,
+		"workload_":  18,
 		"opsjob_":    5,
 		"apikey_":    4,
 		"secret_":    1,
@@ -238,7 +238,7 @@ func TestTool_HappyPath_POSTWithBody(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		for _, k := range []string{"name", "cluster_id", "flavor_id"} {
+		for _, k := range []string{"name", "clusterId", "flavorId"} {
 			if _, ok := body[k]; !ok {
 				t.Errorf("body missing %q: %#v", k, body)
 			}
@@ -319,6 +319,8 @@ func minimalArgsForTool(name string) json.RawMessage {
 		"nodes":                []string{"node-1"},
 		"private_ip":           "10.0.0.1",
 		"template_id":          "tmpl-1",
+		"doc_id":               "doc-1",
+		"since":                "2026-11-03T08:00:00.000Z",
 	}
 	for k, v := range defaults {
 		args[k] = v

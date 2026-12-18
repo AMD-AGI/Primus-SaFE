@@ -32,22 +32,26 @@ Use the SaFE MCP tools (streamable HTTP endpoint `<SAFE_URL>/api/v1/safe-mcp/mcp
 | Who am I, my roles and workspaces | `user_self` |
 | Workspaces (filter: `cluster_id`) | `workspace_list`, `workspace_get` |
 | Flavors; free capacity of one | `flavor_list`, `flavor_get`, `flavor_avail` |
-| Workloads (filters: `workspace_id`, `phase`, `kind`, `user_id`, `cluster_id`, `workload_id`, `limit`) | `workload_list` |
+| Workloads (filters: `workspace_id`, `phase`, `kind`, `user_id`, `user_name`, `cluster_id`, `workload_id`, `since`, `until`, `limit`) | `workload_list` |
 | One workload (conditions, pods, nodes) | `workload_get` |
+| Why a workload is Pending or NotReady, in one sentence | `workload_pending_reason` |
+| The Service of a workload (port, addresses inside and outside the cluster) | `workload_service` |
 | Workload events (scheduling, image pulls, restarts) | `workload_events` |
 | Live pod logs; the containers of a pod | `workload_pod_logs` (pass `tail_lines`, 100 to 200 is enough), `workload_pod_containers` |
 | Stored workload logs, also after the pod is gone | `workload_logs` (filters: `keywords`, `pod_names`, `dispatch_count`, `since`, `until`) |
+| The lines around one stored log line | `workload_log_context` (`doc_id` and `since` from a `workload_logs` line read with `include_ids`) |
+| What the runner controller logged about a CI/CD workload | `workload_arc_logs` |
 | Nodes (filters: `workspace_id`, `cluster_id`, `flavor_id`, `phase`, `available`, `brief`) | `node_list`, `node_get`, `node_status`, `node_reboot_logs`, `node_pod_logs` |
 | Clusters | `cluster_list`, `cluster_get`, `cluster_logs` |
 | OpsJobs (filters: `phase`, `type`, `workspace_id`) | `opsjob_list`, `opsjob_get` |
 | Image-pull and SSH secrets (names only, never values) | `secret_list` |
 | My API keys | `apikey_list`, `apikey_current` |
 
-`workload_logs` and `workload_events` return a bounded amount, newest first unless you pass `order` asc; `node_pod_logs` returns the last `tail_lines` lines of the node agent's log in log order, newest last. `truncated: true` means entries were left out, text was cut, or more matched than came back. For `workload_logs` and `workload_events`, narrow with `since` / `until` or page with `offset`; `workload_logs` also takes `keywords` and `pod_names`. For `node_pod_logs`, ask for a recent window (`since_seconds`) or fewer lines; it has no paging.
+`workload_logs` and `workload_events` return a bounded amount, newest first unless you pass `order` asc; `node_pod_logs` returns the last `tail_lines` lines of the node agent's log in log order, newest last. `truncated: true` means entries were left out, text was cut, or more matched than came back. For `workload_logs` and `workload_events`, narrow with `since` / `until` or page with `offset`; `workload_logs` also takes `keywords` and `pod_names`. `workload_arc_logs` is bounded and paged the same way; `workload_log_context` returns up to `limit` lines on each side of a line. For `node_pod_logs`, ask for a recent window (`since_seconds`) or fewer lines; it has no paging.
 
 ## Changing things
 
-Writes are tools too: `workload_create`, `workload_update`, `workload_stop`, `workload_resume`, `workload_delete`, `workload_batch_stop`, `workload_batch_delete`; `workspace_create`, `workspace_update`, `workspace_scale`, `workspace_manage_nodes`, `workspace_delete`; `node_create`, `node_update`, `node_cordon`, `node_uncordon`, `node_drain`, `node_reboot`, `node_delete`; `cluster_create`, `cluster_update`, `cluster_manage_nodes`, `cluster_delete`; `opsjob_create`, `opsjob_stop`, `opsjob_delete`; `apikey_create`, `apikey_delete`. Field reference in `references/api-cheatsheet.md`.
+Writes are tools too: `workload_create`, `workload_update`, `workload_stop`, `workload_resume`, `workload_delete`, `workload_batch_stop`, `workload_batch_delete`; `workspace_create`, `workspace_update`, `workspace_scale`, `workspace_manage_nodes`, `workspace_delete`; `node_create`, `node_update`, `node_reboot`, `node_delete`; `cluster_create`, `cluster_update`, `cluster_manage_nodes`, `cluster_delete`; `opsjob_create`, `opsjob_stop`, `opsjob_delete`; `apikey_create`, `apikey_delete`. Field reference in `references/api-cheatsheet.md`.
 
 - Call `cluster_list`, `flavor_list` and `workspace_list` before creating a workspace or workload, and use the IDs they return.
 - Every write needs the user's approval. A host that holds write tools shows an approval card; in one that does not, ask in chat and wait for a yes. Either way say in one line what you are about to do and to which IDs. If the user denies, nothing was done: say so.
@@ -64,7 +68,7 @@ curl -L -o <file> -H "Authorization: Bearer $SAFE_API_KEY" -H 'Content-Type: app
 ## Troubleshooting (short form; details in `references/troubleshooting.md`)
 
 1. `workload_get`: read `phase`, top-level `message`, `conditions`, `pods[].containers[].reason/exitCode`, `queuePosition`.
-2. Pending: `message` says why (in queue, no capacity, gang placement impossible, workspace has no available nodes). Check `node_list` with `workspace_id` and `available=false`, and `flavor_avail`; `workload_events` shows what the scheduler said.
+2. Pending: `workload_pending_reason` gives the cause in one sentence; `message` says why (in queue, no capacity, gang placement impossible, workspace has no available nodes). Check `node_list` with `workspace_id` and `available=false`, and `flavor_avail`; `workload_events` shows what the scheduler said.
 3. Failed: exit code and reason from the pod; then `workload_pod_logs` (live) or `workload_logs` (stored).
 4. Image pull errors: `workload_events` and the pod container `reason` (ErrImagePull, ImagePullBackOff): wrong image name/tag, missing registry secret (`secret_list`), registry unreachable.
 5. Node unhealthy: `node_get` for `phase`, `available`, `message` (taints from failed health checks); recent `opsjob_list` of type reboot/preflight for that node; `node_pod_logs` for the node agent.
