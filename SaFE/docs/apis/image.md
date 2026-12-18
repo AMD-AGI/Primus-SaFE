@@ -21,8 +21,8 @@ An image represents a container image artifact stored in the internal Harbor reg
 **Authentication Required**: Yes
 
 **Query Parameters**:
-- `page_num`: Page number, default 0
-- `page_size`: Records per page, default 10
+- `page_num`: Page number, default 1 (a value of 0 or less is read as 1)
+- `page_size`: Records per page, default 50 (a value of 0 or less is read as 50)
 - `orderBy`: Sort field
 - `order`: Sort order, asc/desc
 - `tag`: Filter by tag
@@ -227,6 +227,7 @@ Import image from external registry to internal Harbor.
   "totalCount": 2,
   "items": [
     {
+      "jobId": "export-job-001",
       "imageName": "harbor.tas.primus-safe.amd.com/custom/library/busybox:20251113162030",
       "workload": "my-busybox-workload",
       "status": "Succeeded",
@@ -235,6 +236,7 @@ Import image from external registry to internal Harbor.
       "log": "Image exported successfully"
     },
     {
+      "jobId": "export-job-002",
       "imageName": "harbor.tas.primus-safe.amd.com/custom/rocm/pytorch:20251113143015",
       "workload": "pytorch-training-001",
       "status": "Failed",
@@ -246,19 +248,20 @@ Import image from external registry to internal Harbor.
 }
 ```
 
-**Field Description** (6 fields total):
-1. `imageName`: **Full** target image path in Harbor including registry (from ops_job.outputs.target), e.g. `harbor.tas.primus-safe.amd.com/custom/library/busybox:20251113162030`
-2. `workload`: Source workload ID (from ops_job.inputs.workload)
-3. `status`: Export job status (from ops_job.phase): `Pending`/`Running`/`Succeeded`/`Failed`
-4. `createdTime`: Export job creation time (from ops_job.creation_time, RFC3339 format)
-5. `label`: User-defined label (from ops_job.inputs.label), empty if not provided during job creation
-6. `log`: Status message or error details (from ops_job.conditions[].message)
+**Field Description** (7 fields total):
+1. `jobId`: ID of the export OpsJob; use it to delete the saved image (`DELETE /api/v1/images/custom/{jobId}`)
+2. `imageName`: **Full** target image path in Harbor including registry (from ops_job.outputs.target), e.g. `harbor.tas.primus-safe.amd.com/custom/library/busybox:20251113162030`
+3. `workload`: Source workload ID (from ops_job.inputs.workload)
+4. `status`: Export job status (from ops_job.phase): `Pending`/`Running`/`Succeeded`/`Failed`
+5. `createdTime`: Export job creation time (from ops_job.creation_time, RFC3339 format)
+6. `label`: User-defined label (from ops_job.inputs.label), empty if not provided during job creation
+7. `log`: Status message or error details (from ops_job.conditions[].message)
 
 **Note**: The `imageName` field contains the complete image path including registry URL, so you can directly use it with `docker pull` or `nerdctl pull` commands.
 
 **Notes**:
 - This endpoint queries the `ops_job` table (type='exportimage'), not the `image` table
-- Returns a simplified list format with **6 fields**
+- Returns a simplified list format with **7 fields**
 - Use `ready=true` to filter only successfully exported images (phase='Succeeded')
 - Use `workload=xxx` to filter exports from a specific workload
 - To add a label to an export job, include `{ "name": "label", "value": "your label text" }` in the inputs when creating the OpsJob
@@ -381,9 +384,10 @@ Import image from external registry to internal Harbor.
 
 | Status | Description |
 |--------|-------------|
-| ready | Ready and available |
-| importing | Being imported |
-| failed | Import failed |
+| Pending | The import record exists and the import job has not started |
+| Importing | Being imported |
+| Ready | Ready and available |
+| Failed | Import failed |
 
 ## Notes
 

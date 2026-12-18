@@ -188,7 +188,8 @@ accounts.
 This is the step that actually lets a user do work. Two levels of workspace access exist:
 
 - **Member** (`workspaces`) — submit and manage *their own* workloads, view others' in the same
-  workspace, and create low/medium-priority jobs.
+  workspace, and create low/medium-priority jobs. A member marked as an **important user** of the
+  workspace can also use the highest priority.
 - **Manager / workspace-admin** (`managedWorkspaces`) — manage *everyone's* workloads, change
   workspace config, grant access to others, and use the highest priority. **Granting someone
   manager also grants them access.**

@@ -136,7 +136,7 @@ An image registry configuration defines the connection parameters and credential
 
 ## Notes
 
-- Default registry is used as the default source for image import
+- The default registry is the destination of an image import (the `<registry>` of the imported name) and the default destination of a saved image; the source of an import is always the address the user gives
 - Deleting registry does not affect already imported images
 - Passwords are stored encrypted
 - Same URL can only be configured once
