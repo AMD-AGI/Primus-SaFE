@@ -32,7 +32,7 @@ Mark: doc | docs-site: covered (the results-export section is a TODO)
 Source: Primus-SaFE@a852724ed: docs-site/docs/tasks/interact-with-your-job.md:70-71,84-86,165-169; SaFE/docs/apis/dataset.md:239-246
 Doc: https://amd-agi.github.io/Primus-SaFE/tasks/interact-with-your-job/
 
-WebShell does not support file upload or download; the docs say to use volume mounts; the SSH gateway (port 2222) supports scp and VS Code Remote-SSH, so files can be copied directly into the mounted workspace storage (register a public key first, see g2-10) [doc]. In the S3 direction use Datasync (S3 → workspace, see entry g2-17 in 09-storage-data-datasets.md). The official "Get results out" section is still a TODO; no user-facing feature for exporting workspace data to S3 was found in the docs-site or the console code [code, not finding it does not mean it does not exist].
+WebShell does not support file upload or download; the docs say to use volume mounts; the SSH gateway (port 2222) supports scp and VS Code Remote-SSH, so files can be copied directly into the mounted workspace storage (register a public key first, see g2-10) [doc]. In the S3 direction use Datasync (S3 → workspace, see entry g2-17 in 09b-datasets.md). The official "Get results out" section is still a TODO; no user-facing feature for exporting workspace data to S3 was found in the docs-site or the console code [code, not finding it does not mean it does not exist].
 
 ## Docs vs code differences (answer from the code and say so; items tagged [unconfirmed] need confirmation by the SaFE maintainers)
 

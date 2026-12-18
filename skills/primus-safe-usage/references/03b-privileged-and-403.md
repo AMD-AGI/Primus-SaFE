@@ -22,7 +22,7 @@ Error shapes [code]: without permission for privileged: 'The user(<name>) is not
 - Effect of a privileged pod: the main container has `privileged=true` and runs as root, and the pod also gets hostPID and hostIPC [code].
 - Besides `privileged: true`, a `hostpath` entry with a host path the workspace does not declare, or one that touches a workspace volume marked `requiresPrivilegedGrant`, also takes `workload/privileged` [code].
 - The privileged switch and the 'undeclared extra directories' on the Authoring and RayJob create forms are shown only to a system-admin and the admin of the current workspace [code].
-- A preflight (Bench) OpsJob needs both the `opsjob/preflight` create permission and `workload/privileged`; an ordinary member gets 403 (see g4-14 in 15-nodes-opsjobs-clusters.md) [code].
+- A preflight (Bench) OpsJob needs both the `opsjob/preflight` create permission and `workload/privileged`; an ordinary member gets 403 (see g4-14 in 15b-opsjobs-clusters.md) [code].
 - docker.sock has zero hits in docs-site and SaFE/docs; nodes are required to have a clean container runtime (docs-site administration/manage-nodes.md:124) [doc].
 - `important-user` cannot be written into a user's roles; only a workspace manager or system-admin can mark it per workspace with `PUT /api/v1/workspaces/{ws}/members/{uid}/important` [code].
 
