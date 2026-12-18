@@ -25,6 +25,42 @@ func workspaceTools() []*mcpserver.MCPTool {
 	}
 }
 
+// workspaceCreateFields are the arguments of workspace_create and their REST fields.
+var workspaceCreateFields = []bodyField{
+	{"name", "name"},
+	{"cluster_id", "clusterId"},
+	{"flavor_id", "flavorId"},
+	{"replica", "replica"},
+	{"description", "description"},
+	{"queue_policy", "queuePolicy"},
+	{"scopes", "scopes"},
+	{"volumes", "volumes"},
+	{"enable_preempt", "enablePreempt"},
+	{"is_default", "isDefault"},
+	{"image_secret_ids", "imageSecretIds"},
+}
+
+// workspaceUpdateFields are the arguments of workspace_update and their REST fields.
+var workspaceUpdateFields = []bodyField{
+	{"description", "description"},
+	{"flavor_id", "flavorId"},
+	{"replica", "replica"},
+	{"queue_policy", "queuePolicy"},
+	{"scopes", "scopes"},
+	{"volumes", "volumes"},
+	{"enable_preempt", "enablePreempt"},
+	{"managers", "managers"},
+	{"is_default", "isDefault"},
+	{"image_secret_ids", "imageSecretIds"},
+}
+
+// processNodesFields are the arguments of the tools that add or remove nodes and their
+// REST fields.
+var processNodesFields = []bodyField{
+	{"node_ids", "nodeIds"},
+	{"action", "action"},
+}
+
 func workspaceList() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
 		Name:        "workspace_list",
@@ -95,7 +131,7 @@ func workspaceCreate() *mcpserver.MCPTool {
 			if err != nil {
 				return nil, err
 			}
-			return APICall(ctx, http.MethodPost, "/workspaces", p)
+			return APICall(ctx, http.MethodPost, "/workspaces", restBody(p, workspaceCreateFields))
 		},
 	}
 }
@@ -127,8 +163,7 @@ func workspaceUpdate() *mcpserver.MCPTool {
 				return nil, err
 			}
 			id := getStr(p, "workspace_id")
-			delete(p, "workspace_id")
-			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/workspaces/%s", id), p)
+			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/workspaces/%s", id), restBody(p, workspaceUpdateFields))
 		},
 	}
 }
@@ -176,8 +211,7 @@ func workspaceManageNodes() *mcpserver.MCPTool {
 				return nil, err
 			}
 			id := getStr(p, "workspace_id")
-			delete(p, "workspace_id")
-			return APICall(ctx, http.MethodPost, fmt.Sprintf("/workspaces/%s/nodes", id), p)
+			return APICall(ctx, http.MethodPost, fmt.Sprintf("/workspaces/%s/nodes", id), restBody(p, processNodesFields))
 		},
 	}
 }
