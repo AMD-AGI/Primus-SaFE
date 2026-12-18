@@ -914,7 +914,7 @@ func workspaceVolumeAppliesTo(vol v1.WorkspaceVolume, workload *v1.Workload) boo
 // entries below a volume's hostPath unless user directories are mounted for external Pods) keep the
 // entry as the hostPath source, read-only on the same terms. Entries under no declared root
 // (granted by workload/privileged, or admitted before roots were enforced) keep the entry as the
-// hostPath source.
+// hostPath source, except in a sandbox, which modifyVolumes refuses (checkSandboxHostPath).
 func hostPathSource(workload *v1.Workload, workspace *v1.Workspace, hostpath string) (string, string, bool) {
 	declared := commonworkload.DeclaredHostPathRoot(workspace, commonworkload.GetScope(workload), hostpath)
 	switch {
@@ -972,6 +972,19 @@ func checkExternalHostPath(workload *v1.Workload, workspace *v1.Workspace, hostp
 	return nil
 }
 
+// checkSandboxHostPath refuses to mount a hostpath entry of a sandbox that its workspace does not
+// declare for sandboxes (commonworkload.DeclaredHostPathRoot). The webhook refuses such an entry
+// when the sandbox is created, but the workspace can stop declaring it afterwards, and an entry
+// under no declared root would be mounted as its own hostPath, without the subPath that keeps a
+// symlink inside the root.
+func checkSandboxHostPath(workload *v1.Workload, workspace *v1.Workspace, hostpath string) error {
+	if !commonworkload.IsSandBox(workload) ||
+		commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, hostpath).Root != "" {
+		return nil
+	}
+	return fmt.Errorf("hostpath %q of the sandbox is not declared by workspace %s", hostpath, workload.Spec.Workspace)
+}
+
 // modifyVolumes adds volume definitions to the Kubernetes object based on workspace and workload specifications.
 func modifyVolumes(obj *unstructured.Unstructured, workload *v1.Workload, workspace *v1.Workspace, path []string) error {
 	volumes, _, err := jobutils.NestedSlice(obj.Object, path)
@@ -1016,6 +1029,9 @@ func modifyVolumes(obj *unstructured.Unstructured, workload *v1.Workload, worksp
 			return err
 		}
 		if err = checkPrivilegedVolumeHostPath(workload, workspace, hostpath); err != nil {
+			return err
+		}
+		if err = checkSandboxHostPath(workload, workspace, hostpath); err != nil {
 			return err
 		}
 		source, _, _ := hostPathSource(workload, workspace, hostpath)

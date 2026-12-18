@@ -20,7 +20,7 @@ Primus-SaFE supports two types of volume:
 
 A volume can be limited to some workload types with `scopes`; it is then mounted only into workloads of those types.
 
-A workload can also ask for host paths of its own with `hostpath`. Each entry must be the directory a `hostpath` volume of its workspace mounts into the workload's type (the volume's `hostPath`, joined with its `subPath` when it has one), or a directory under it. For a volume with `enableUserDir` that excludes the volume's directory itself and its user directories (`users` and everything below it): each user already gets their own directory from the volume. The pod mounts the declared directory (for a volume with `enableUserDir`, the directory directly under the volume's that holds the entry) and reaches the entry through `subPath`, so a symbolic link inside it cannot lead out of it; the entry is mounted read-only when the volume is `ReadOnlyMany`. Any other host path gives the workload the node's files, so it is allowed only to users who may run privileged workloads in the workspace (the `workload/privileged` grant, held by workspace administrators and system administrators). Sandboxes can only use declared paths, and mount them read-only unless the sandbox lists them as read-write (see [Read-write directories in a sandbox](#read-write-directories-in-a-sandbox)).
+A workload can also ask for host paths of its own with `hostpath`. Each entry must be the directory a `hostpath` volume of its workspace mounts into the workload's type (the volume's `hostPath`, joined with its `subPath` when it has one), or a directory under it. For a volume with `enableUserDir` that excludes the volume's directory itself and its user directories (`users` and everything below it): each user already gets their own directory from the volume. The pod mounts the declared directory (for a volume with `enableUserDir`, the directory directly under the volume's that holds the entry) and reaches the entry through `subPath`, so a symbolic link inside it cannot lead out of it; the entry is mounted read-only when the volume is `ReadOnlyMany`. Any other host path gives the workload the node's files, so it is allowed only to users who may run privileged workloads in the workspace (the `workload/privileged` grant, held by workspace administrators and system administrators). Sandboxes can only use declared paths (a sandbox with a path the workspace does not declare when its Pod is created is not started), and mount them read-only unless the sandbox lists them as read-write (see [Read-write directories in a sandbox](#read-write-directories-in-a-sandbox)).
 
 
 ## Your own directory and extra directories
@@ -102,8 +102,9 @@ rules, checked when the Workload is created:
 
 Paths are compared as written. A symbolic link inside the volume is followed when the entry is
 mounted, so a read-write entry that is a link to another directory of the volume writes that
-directory. An entry the workspace no longer mounts into sandboxes, or mounts through a volume
-with `enableUserDir`, is mounted read-only the next time the sandbox's Pod is created.
+directory. An entry the workspace mounts through a volume with `enableUserDir` is mounted
+read-only. A sandbox with an entry the workspace does not mount into sandboxes when its Pod is
+created is not started.
 
 The platform does not create, size or clean up these directories, and sandboxes that mount the
 same directory share it.

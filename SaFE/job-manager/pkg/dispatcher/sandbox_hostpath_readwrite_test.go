@@ -72,22 +72,31 @@ func TestSandboxReadWriteHostPathOnExternalCapacity(t *testing.T) {
 	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps": true})
 }
 
-// An entry the workspace no longer declares for sandboxes (its volume was removed, or no longer
-// applies to the Sandbox scope) is mounted read-only, whatever the read-write annotation lists.
-func TestSandboxReadWriteHostPathNoLongerDeclared(t *testing.T) {
+// A sandbox with an entry the workspace no longer declares for sandboxes (its volume was removed,
+// or no longer applies to the Sandbox scope) is not rendered, with or without the read-write
+// annotation. A workload of another kind keeps such an entry.
+func TestSandboxHostPathNoLongerDeclared(t *testing.T) {
 	removed := readWriteWorkspace()
 	removed.Spec.Volumes = removed.Spec.Volumes[:1]
 	rescoped := readWriteWorkspace()
 	rescoped.Spec.Volumes[1].Scopes = []v1.WorkspaceScope{v1.TrainScope}
-	for _, workspace := range []*v1.Workspace{removed, rescoped} {
-		obj, workload, spec := renderWorkload(t, common.SandboxKind, workspace, []string{"/apps/tickets/t1"},
-			func(w *v1.Workload) {
-				metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
-				metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, `["/apps/tickets/t1"]`)
-			})
-		got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
-		assert.DeepEqual(t, got["containers"], map[string]bool{"/apps/tickets/t1": true})
+	storageOff := func(w *v1.Workload) {
+		metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
 	}
+	readWrite := func(w *v1.Workload) {
+		storageOff(w)
+		metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, `["/apps/tickets/t1"]`)
+	}
+	for _, workspace := range []*v1.Workspace{removed, rescoped} {
+		for _, mutate := range []func(*v1.Workload){storageOff, readWrite} {
+			_, _, _, err := renderWorkloadErr(t, common.SandboxKind, workspace, []string{"/apps/tickets/t1"}, mutate)
+			assert.ErrorContains(t, err, `hostpath "/apps/tickets/t1" of the sandbox is not declared by workspace`)
+		}
+	}
+	_, _, _, err := renderWorkloadErr(t, common.SandboxKind, readWriteWorkspace(), []string{"/apps/tickets/t1"}, storageOff)
+	assert.NilError(t, err)
+	_, _, _, err = renderWorkloadErr(t, common.PytorchJobKind, removed, []string{"/apps/tickets/t1"}, nil)
+	assert.NilError(t, err)
 }
 
 // An entry under a volume with user directories is mounted read-only, whatever the read-write
