@@ -226,7 +226,7 @@
               :disabled="row.avgGpuUsage === -1"
               @click="row.avgGpuUsage !== -1 && viewChart(row)"
             >
-              {{ row.avgGpuUsage === -1 ? '-' : formatPct(row.avgGpuUsage) }}
+              {{ row.avgGpuUsage === -1 ? '-' : formatUtilPct(row.avgGpuUsage) }}
             </el-link>
           </template>
         </el-table-column>
@@ -323,12 +323,7 @@
     @success="onSearch({ resetPage: false })"
   />
 
-  <UtilDialog
-    v-model:visible="dialog.visible"
-    :loading="dialog.loading"
-    :series="dialog.series"
-    :title="dialog.title"
-  />
+  <GpuUtilDialog v-model:visible="utilDialog.visible" :workload="utilDialog.workload" />
 </template>
 <script lang="ts" setup>
 import PendingCauseIcon from '@/components/Workload/PendingCauseIcon.vue'
@@ -340,7 +335,6 @@ import {
   stopWorkload,
   batchDelWorkload,
   batchStopWorkload,
-  getLensHourlyStats,
   getWorkloadDetail,
   addWorkload,
 } from '@/services'
@@ -348,7 +342,7 @@ import { useWorkspaceStore } from '@/stores/workspace'
 import { WorkloadPhase, phaseFilters, WorkloadPhaseButtonType } from '@/services/workload/type'
 import { Search, Refresh, CopyDocument, Plus, Timer } from '@element-plus/icons-vue'
 import ResetIcon from '@/components/icons/ResetIcon.vue'
-import { copyText, formatTimeStr, last24hUtcExact } from '@/utils/index'
+import { copyText, formatTimeStr } from '@/utils/index'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
 import { useRouter } from 'vue-router'
@@ -369,7 +363,8 @@ import { type WorkloadParams, type PriorityValue, PRIORITY_LABEL_MAP } from '@/s
 import { useUserStore } from '@/stores/user'
 import { useDark } from '@vueuse/core'
 import { useAutoRefreshUserInfo } from '@/composables/useAutoRefreshUserInfo'
-import UtilDialog from './Components/UtilDialog.vue'
+import GpuUtilDialog from '@/components/Workload/GpuUtilDialog.vue'
+import { formatUtilPct, type GpuUtilWorkload } from '@/components/Workload/gpuUtil'
 
 dayjs.extend(utc)
 
@@ -464,52 +459,11 @@ const jumpToDetail = (id: string) => {
   router.push({ path: '/torchft/detail', query: { id } })
 }
 
-// Line chart dialog
-const dialog = reactive({
-  visible: false,
-  title: '',
-  loading: false,
-  series: { x: [] as string[], avg: [] as (number | null)[] },
-})
-
-const formatPct = (v: number | null | undefined) => {
-  if (v == null) return '-'
-  const pct = v > 1 ? v : v * 100
-  return `${pct.toFixed(1)}%`
-}
-
-const viewChart = async (r: any) => {
-  dialog.visible = true
-  dialog.title = `${r.workspaceId}/${r.workloadId}`
-  dialog.loading = true
-  try {
-    const { start_time, end_time } = last24hUtcExact()
-    const res = await getLensHourlyStats({
-      cluster: r.clusterId,
-      namespace: r.workspaceId,
-      workload_name: r.workloadId,
-      order_by: 'time',
-      order_direction: 'desc',
-      start_time,
-      end_time,
-    })
-
-    // Handle different response wrappers: extract array
-    const rows = ((res?.data?.data ?? res?.data ?? res) as any[]) || []
-
-    // Compute avg only, converting to local time and percentage
-    const x = rows.map((it) => dayjs.utc(it.stat_hour).local().format('MM-DD HH:mm'))
-    const avg = rows.map((it) => {
-      const v = it?.avg_utilization
-      if (v == null) return null
-      const pct = v > 1 ? v : v * 100
-      return +pct.toFixed(2)
-    })
-
-    dialog.series = { x, avg }
-  } finally {
-    dialog.loading = false
-  }
+// GPU utilization chart
+const utilDialog = reactive<{ visible: boolean; workload?: GpuUtilWorkload }>({ visible: false })
+const viewChart = (workload: GpuUtilWorkload) => {
+  utilDialog.workload = workload
+  utilDialog.visible = true
 }
 const fetchData = async (params?: WorkloadParams) => {
   try {
