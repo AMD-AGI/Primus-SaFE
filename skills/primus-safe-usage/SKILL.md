@@ -1,6 +1,6 @@
 ---
 name: primus-safe-usage
-description: How-to, can-I and why questions about Primus-SaFE (GPU workload platform), from cited references: dev boxes, docker/privileged, images/Harbor, storage, secrets, access, quota, API keys, LLM Gateway, Pending/Failed. As of 2026-12-18.
+description: How-to, can-I and why questions about Primus-SaFE (GPU workload platform), from cited references (dev boxes, docker/privileged, images/Harbor, storage, secrets, access, quota, API keys, LLM Gateway, Pending/Failed). As of 2026-12-18.
 ---
 
 # Primus-SaFE usage knowledge (as of 2026-12-18)
