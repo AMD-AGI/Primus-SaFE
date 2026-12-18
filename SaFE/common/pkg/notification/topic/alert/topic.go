@@ -146,6 +146,24 @@ func Submit(ctx context.Context, db submitter, uid string, d *Delivery, now time
 	return stored(db.SubmitNotification(ctx, n))
 }
 
+type creator interface {
+	CreateNotification(ctx context.Context, data *dbmodel.Notification) (bool, error)
+}
+
+// SubmitNew stores a delivery as Submit does, and reports whether this call stored it: false when a delivery with
+// its uid was there, as one stored by another dispatcher over the same table.
+func SubmitNew(ctx context.Context, db creator, uid string, d *Delivery, now time.Time) (bool, error) {
+	n, err := record(uid, d, now)
+	if err != nil {
+		return false, err
+	}
+	created, err := db.CreateNotification(ctx, n)
+	if isDuplicate(err) {
+		return false, nil
+	}
+	return created, err
+}
+
 // SubmitMerged stores, as already processed, the delivery of an alert that went out in the notification of
 // d.MergedInto, so the alert is known to have been told to the destination and is not sent on its own.
 func SubmitMerged(ctx context.Context, db submitter, uid string, d *Delivery, now time.Time) error {

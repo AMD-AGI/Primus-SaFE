@@ -63,6 +63,7 @@ func DefaultConfig() Config {
 // store is the notification table.
 type store interface {
 	SubmitNotification(ctx context.Context, data *dbmodel.Notification) error
+	CreateNotification(ctx context.Context, data *dbmodel.Notification) (bool, error)
 	NotificationExists(ctx context.Context, topic, uid string) (bool, error)
 	ListNotificationsByName(ctx context.Context, topic, name string, limit int) ([]*dbmodel.Notification, error)
 	DeleteNotificationsBefore(ctx context.Context, topic string, before, openBefore time.Time, limit int) (int64, error)
@@ -100,9 +101,12 @@ type Dispatcher struct {
 	resolved map[alertKey]string
 
 	groupMu sync.Mutex
-	// groups are the notifications being gathered, by group key; held are the uids in them.
-	groups map[string]*pendingGroup
-	held   map[string]bool
+	// groups are the notifications being gathered, by group key; held are the uids in them and in the groups the flush
+	// is storing, heldAlerts how many of those each alert has, and groupSeq numbers the groups.
+	groups     map[string]*pendingGroup
+	held       map[string]bool
+	heldAlerts map[alertKey]int
+	groupSeq   uint64
 }
 
 // NewDispatcher builds a dispatcher; c reads the management cluster's objects.
@@ -114,12 +118,13 @@ func NewDispatcher(c client.Client, db store, clients clusterClients, cfg Config
 		cfg:     cfg,
 		queue: workqueue.NewTypedRateLimitingQueueWithConfig(workqueue.DefaultTypedControllerRateLimiter[alertKey](),
 			workqueue.TypedRateLimitingQueueConfig[alertKey]{Name: "alert-dispatch"}),
-		now:       time.Now,
-		watchers:  map[string]*watcher{},
-		submitted: map[alertKey]map[string]struct{}{},
-		resolved:  map[alertKey]string{},
-		groups:    map[string]*pendingGroup{},
-		held:      map[string]bool{},
+		now:        time.Now,
+		watchers:   map[string]*watcher{},
+		submitted:  map[alertKey]map[string]struct{}{},
+		resolved:   map[alertKey]string{},
+		groups:     map[string]*pendingGroup{},
+		held:       map[string]bool{},
+		heldAlerts: map[alertKey]int{},
 	}
 }
 
@@ -400,6 +405,8 @@ func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert
 	if resolved && d.resolveDone(key, firing) {
 		return nil
 	}
+	// Read before the firing's records: a firing held now, gathering or being stored, may have none yet.
+	firingHeld := resolved && d.holdsAlert(key)
 	var targets []target
 	if resolved {
 		targets, err = d.firedTargets(ctx, alertID, firing, rule)
@@ -416,7 +423,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert
 			continue
 		}
 		m := member{key: key, uid: uid, alertID: alertID, firing: firing, state: st.State, data: data}
-		if group := groupKey(cluster, alert, t.destination); d.cfg.GroupWait > 0 && group != "" {
+		if group := groupKey(cluster, alert, t); d.cfg.GroupWait > 0 && group != "" {
 			// A group's notification is stored under its first alert's uid, so an alert already told, as after a
 			// restart, must stay out of it: it would hide the others' notification.
 			told, err := d.db.NotificationExists(ctx, topicAlert, uid)
@@ -430,13 +437,14 @@ func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert
 			d.hold(group, t, m, now)
 			continue
 		}
-		if err := d.submit(ctx, m, t, data, now, nil); err != nil {
+		if _, err := d.submit(ctx, m, t, data, now, nil); err != nil {
 			return fmt.Errorf("submit the notification to %s: %w", t.destination, err)
 		}
 		d.markSubmitted(key, uid)
 	}
-	// A firing still gathering in a group has no record yet: its resolved is looked at again after the flush.
-	if resolved && !d.holdsAlert(key) {
+	// A firing still held has no record yet, and a resolved held has not been sent: the resolved is looked at again
+	// after the flush.
+	if resolved && !firingHeld && !d.holdsAlert(key) {
 		d.markResolveDone(key, firing)
 	}
 	return nil

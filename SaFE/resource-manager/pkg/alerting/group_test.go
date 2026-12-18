@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,13 +22,14 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
 	amdfake "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/fake"
+	amdlisters "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/listers/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
 	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
 )
 
 const groupCard = `{"node":{{.NodeName | json}},"subject":{{.SubjectValue | json}},"message":{{.Message | json}},` +
-	`"severity":{{.Severity | json}},"fired":{{.FiredAt | json}}}`
+	`"severity":{{.Severity | json}},"fired":{{.FiredAt | json}},"sent":{{.SentAt | json}}}`
 
 // newGroupingDispatcher gathers each group for 30 seconds, on a clock the test moves.
 func newGroupingDispatcher(t *testing.T, objs ...client.Object) (*Dispatcher, *fakeStore, *time.Time) {
@@ -88,7 +91,7 @@ func TestGroupMergesOneRuleOnManyNodes(t *testing.T) {
 	assert.Equal(t, []string{"c1.1", "c1.3", "c1.2"}, got[0].Alerts)
 	assert.JSONEq(t, `{"node":"node-01, node-02, node-03 (3 total)","subject":"node-01, node-02, node-03 (3 total)",
 		"message":"3 alerts on 3 node(s) — GPU 3 hung [node-01, node-02, node-03 (3 total)]","severity":"critical",
-		"fired":"2026-12-09T07:50:00Z"}`, got[0].Body)
+		"fired":"2026-12-09T07:50:00Z","sent":"2026-12-09T08:00:30Z"}`, got[0].Body, "sent at the flush, not when the first alert came")
 	records := db.records()
 	assert.True(t, records[0].SentAt.IsZero(), "the notification is for the manager to send")
 	for i, id := range []string{"c1.3", "c1.2"} {
@@ -132,11 +135,12 @@ func TestGroupMergesOneRuleOnManyNodes(t *testing.T) {
 }
 
 // The groups are apart by rule, cluster, state and destination; a group of one is its alert's own notification, and
-// an alert that cannot be grouped is sent at once.
+// an alert that cannot be grouped is sent at once, as is every notification to a webhook, whose consumer reads one
+// alert's fields.
 func TestGroupsAreApart(t *testing.T) {
 	d, db, now := newGroupingDispatcher(t, rule("gpu-hang", []string{"teams-infra", "hooks"}, ""), rule("rdma-down", []string{"teams-infra"}, ""),
 		channel("teams-infra", v1.NotificationChannelTeams, nil), channel("hooks", v1.NotificationChannelWebhook, nil),
-		channel("fallback", v1.NotificationChannelWebhook, nil))
+		channel("fallback", v1.NotificationChannelTeams, nil))
 	fallback := &v1.NotificationChannel{}
 	require.NoError(t, d.client.Get(context.Background(), client.ObjectKey{Name: "fallback"}, fallback))
 	fallback.Labels = map[string]string{v1.NotificationChannelDefaultLabel: "true"}
@@ -148,24 +152,28 @@ func TestGroupsAreApart(t *testing.T) {
 	require.NoError(t, d.dispatch(context.Background(), alertKey{cluster: "c2", name: a1.Name}, a1, lister(a1)))
 	orphan := alertObj("alert-o", "", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.Labels = map[string]string{} })
 	require.NoError(t, d.dispatch(context.Background(), alertKey{cluster: "c1", name: orphan.Name}, orphan, lister(orphan)))
-	require.Len(t, db.deliveries(t), 1, "an alert of no name has no group")
-	assert.Equal(t, "fallback", db.deliveries(t)[0].Channel)
+	sent := map[string][]string{}
+	for _, del := range db.deliveries(t) {
+		sent[del.Channel] = append(sent[del.Channel], fmt.Sprintf("%s%v", del.AlertID, del.Alerts))
+	}
+	assert.ElementsMatch(t, []string{"c1.1[]", "c1.2[]", "c2.1[]"}, sent["hooks"], "a webhook's notifications are sent at once")
+	assert.Equal(t, []string{"c1.o[]"}, sent["fallback"], "an alert of no name has no group")
 
 	named := alertObj("alert-n", "", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.Labels = map[string]string{"alertname": "agent-check"} })
 	require.NoError(t, d.dispatch(context.Background(), alertKey{cluster: "c1", name: named.Name}, named, lister(named)))
-	assert.Len(t, d.groups, 6, "gpu-hang of c1 and of c2 to two channels each, rdma-down, and the named alert of no rule")
+	assert.Len(t, d.groups, 4, "gpu-hang of c1 and of c2, rdma-down, and the named alert of no rule")
 
 	*now = t0.Add(time.Minute)
 	d.flush(context.Background(), false)
 	byChannel := map[string][]string{}
-	for _, del := range db.deliveries(t)[1:] {
+	for _, del := range db.deliveries(t)[4:] {
 		if del.MergedInto == "" {
 			byChannel[del.Channel] = append(byChannel[del.Channel], fmt.Sprintf("%s%v", del.AlertID, del.Alerts))
 		}
 	}
 	assert.ElementsMatch(t, []string{"c1.1[c1.1 c1.2]", "c1.r[]", "c2.1[]"}, byChannel["teams-infra"])
-	assert.ElementsMatch(t, []string{"c1.1[c1.1 c1.2]", "c2.1[]"}, byChannel["hooks"])
 	assert.Equal(t, []string{"c1.n[]"}, byChannel["fallback"])
+	assert.Empty(t, byChannel["hooks"])
 }
 
 // failingStore fails every submission after the first ok of them.
@@ -180,6 +188,14 @@ func (f *failingStore) SubmitNotification(ctx context.Context, n *dbmodel.Notifi
 	}
 	f.ok--
 	return f.fakeStore.SubmitNotification(ctx, n)
+}
+
+func (f *failingStore) CreateNotification(ctx context.Context, n *dbmodel.Notification) (bool, error) {
+	if f.ok == 0 {
+		return false, errors.New("down")
+	}
+	f.ok--
+	return f.fakeStore.CreateNotification(ctx, n)
 }
 
 // A group that cannot be stored, whole or in part, is let go and gathered again from the alerts not yet recorded.
@@ -257,6 +273,8 @@ func TestMergeData(t *testing.T) {
 	assert.Equal(t, "12 alerts", data.Message, "alerts without a subject are only counted")
 	assert.Empty(t, data.NodeName)
 	assert.Equal(t, alerting.SeverityColor("info", "firing"), data.SeverityColor)
+	long := strings.Repeat("n", 8192)
+	assert.Equal(t, strings.Repeat("n", maxNameLen)+"…, x (2 total)", summarise([]string{"x", long}), "each name is cut")
 	assert.Equal(t, "", summarise(nil))
 	assert.Equal(t, "a", summarise([]string{"a"}))
 }
@@ -280,4 +298,204 @@ func TestAResolvedWaitsForItsGroup(t *testing.T) {
 	got := db.deliveries(t)
 	require.Len(t, got, 3, "the resolved, gathered in its own group and sent")
 	assert.Equal(t, []string{"resolved", "c1.1"}, []string{got[2].State, got[2].AlertID})
+}
+
+// blockingStore holds the first notification it creates until released, as a slow store does during a flush.
+type blockingStore struct {
+	*fakeStore
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+func (b *blockingStore) CreateNotification(ctx context.Context, n *dbmodel.Notification) (bool, error) {
+	b.once.Do(func() {
+		close(b.entered)
+		<-b.release
+	})
+	return b.fakeStore.CreateNotification(ctx, n)
+}
+
+// A resolved dispatched while its firing's group is being stored finds no record yet: it is not taken as done, and
+// once the group is stored it goes where the firing went.
+func TestAResolvedWaitsForAGroupBeingStored(t *testing.T) {
+	d, db, now := newGroupingDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	blocking := &blockingStore{fakeStore: db, entered: make(chan struct{}), release: make(chan struct{})}
+	d.db = blocking
+	dispatchAll(t, d, onNode("alert-1", "node-01", nil), onNode("alert-2", "node-02", nil))
+	*now = t0.Add(30 * time.Second)
+	done := make(chan struct{})
+	go func() {
+		d.flush(context.Background(), false)
+		close(done)
+	}()
+	<-blocking.entered
+	key := alertKey{cluster: "c1", name: "alert-1"}
+	resolved := onNode("alert-1", "node-01", func(s *v1.AlertStatus) { s.State = v1.AlertStateResolved })
+	require.NoError(t, d.dispatch(context.Background(), key, resolved, lister(resolved)))
+	assert.False(t, d.resolveDone(key, alerttopic.FiringKey(0, t0, 1)), "the firing is being stored")
+	close(blocking.release)
+	<-done
+
+	require.NoError(t, d.dispatch(context.Background(), key, resolved, lister(resolved)))
+	d.flush(context.Background(), true)
+	got := db.deliveries(t)
+	require.Len(t, got, 3)
+	assert.Equal(t, []string{"resolved", "c1.1"}, []string{got[2].State, got[2].AlertID})
+}
+
+// A firing and a resolved of one rule falling due together are two notifications, since the state is what the
+// reader acts on.
+func TestFiringAndResolvedAreNotMerged(t *testing.T) {
+	d, db, now := newGroupingDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	dispatchAll(t, d, onNode("alert-1", "node-01", nil))
+	d.flush(context.Background(), true)
+	resolved := onNode("alert-1", "node-01", func(s *v1.AlertStatus) { s.State = v1.AlertStateResolved })
+	dispatchAll(t, d, resolved, onNode("alert-2", "node-02", nil))
+	*now = t0.Add(time.Minute)
+	d.flush(context.Background(), false)
+	var got []string
+	for _, del := range db.deliveries(t)[1:] {
+		got = append(got, fmt.Sprintf("%s %s %v", del.State, del.AlertID, del.Alerts))
+	}
+	assert.Equal(t, []string{"resolved c1.1 []", "firing c1.2 []"}, got)
+}
+
+// The groups falling due in one flush are stored in the order they fell due, and those due together in the order
+// they were started, so a resolved and the next firing of an alert reach a destination in turn.
+func TestGroupsAreStoredInTheOrderTheyFellDue(t *testing.T) {
+	for range 20 {
+		objs := []client.Object{channel("teams-infra", v1.NotificationChannelTeams, nil)}
+		for i := range 5 {
+			objs = append(objs, rule(fmt.Sprintf("rule-%d", i), []string{"teams-infra"}, ""))
+		}
+		d, db, now := newGroupingDispatcher(t, objs...)
+		ofRule := func(i int) *v1.Alert {
+			return onNode(fmt.Sprintf("alert-%d", i), "node-01", func(s *v1.AlertStatus) { s.Rule = fmt.Sprintf("rule-%d", i) })
+		}
+		dispatchAll(t, d, ofRule(4))
+		*now = t0.Add(time.Second)
+		for i := range 4 {
+			dispatchAll(t, d, ofRule(i))
+		}
+		d.flush(context.Background(), true)
+		var ids []string
+		for _, del := range db.deliveries(t) {
+			ids = append(ids, del.AlertID)
+		}
+		require.Equal(t, []string{"c1.4", "c1.0", "c1.1", "c1.2", "c1.3"}, ids)
+	}
+}
+
+// A group that reaches maxGroupMembers is sent at the next tick, and the group's next alert starts another.
+func TestAFullGroupIsSentAtOnce(t *testing.T) {
+	d, db, _ := newGroupingDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	var alerts []*v1.Alert
+	for i := range maxGroupMembers + 1 {
+		alerts = append(alerts, onNode(fmt.Sprintf("alert-%03d", i), fmt.Sprintf("node-%03d", i), nil))
+	}
+	dispatchAll(t, d, alerts...)
+	d.flush(context.Background(), false)
+	got := db.deliveries(t)
+	require.Len(t, got, maxGroupMembers)
+	assert.Len(t, got[0].Alerts, maxGroupMembers)
+	assert.Len(t, d.groups, 1, "the last alert waits in a group of its own")
+	assert.Len(t, d.held, 1)
+}
+
+// The alerts gathered are checked again at the flush: one silenced since, one whose object is gone, one inhibited by
+// a node's critical alert that came since and one that resolved are left out and not marked submitted, so a resync
+// looks at them again.
+func TestGatheredAlertsAreCheckedAtTheFlush(t *testing.T) {
+	d, db, now := newGroupingDispatcher(t, rule("gpu-ecc", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	gpu := func(name, node string) *v1.Alert {
+		return alertObj(name, "gpu-ecc", v1.AlertStateFiring, func(s *v1.AlertStatus) {
+			s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectNode, Name: node, Node: node}
+			s.Labels = map[string]string{"node": node, "entity_scope": "gpu"}
+		})
+	}
+	silenced, gone, held, ended, kept := gpu("alert-s", "node-01"), gpu("alert-g", "node-02"), gpu("alert-i", "node-03"),
+		gpu("alert-e", "node-04"), gpu("alert-k", "node-05")
+	dispatchAll(t, d, silenced, gone, held, ended, kept)
+	require.Len(t, d.held, 5)
+
+	require.NoError(t, d.client.Create(context.Background(), &v1.AlertSilence{ObjectMeta: metav1.ObjectMeta{Name: "maint"},
+		Spec: v1.AlertSilenceSpec{Matchers: []v1.AlertMatcher{{Name: "node", Value: "node-01"}},
+			StartsAt: metav1.NewTime(t0.Add(-time.Hour)), EndsAt: metav1.NewTime(t0.Add(time.Hour))}}))
+	nodeDown := alertObj("alert-node", "node-down", v1.AlertStateFiring, func(s *v1.AlertStatus) {
+		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectNode, Name: "node-03", Node: "node-03"}
+		s.Labels = map[string]string{"node": "node-03", "entity_scope": "node"}
+	})
+	endedNow := ended.DeepCopy()
+	endedNow.Status.State = v1.AlertStateResolved
+	d.watchers["c1"] = &watcher{lister: lister(silenced, held, endedNow, kept, nodeDown)}
+	*now = t0.Add(time.Minute)
+	d.flush(context.Background(), false)
+
+	got := db.deliveries(t)
+	require.Len(t, got, 1)
+	assert.Equal(t, "c1.k", got[0].AlertID)
+	assert.Empty(t, got[0].Alerts)
+	assert.Empty(t, d.held)
+	assert.Empty(t, d.heldAlerts)
+	for _, a := range []*v1.Alert{silenced, gone, held, ended} {
+		uid := deliveryUID(AlertID("c1", a.Name), alerttopic.FiringKey(0, t0, 1), "firing", "channel/teams-infra")
+		assert.False(t, d.wasSubmitted(keyOf(a), uid), a.Name)
+	}
+}
+
+// When the first alert's notification is found stored at the flush, as by another dispatcher over the same table,
+// the group goes out from the next alert, and the first is not recorded as merged into it.
+func TestAGroupWhoseFirstWasStoredGoesOutFromTheNext(t *testing.T) {
+	d, db, now := newGroupingDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	dispatchAll(t, d, onNode("alert-1", "node-01", nil), onNode("alert-2", "node-02", nil), onNode("alert-3", "node-03", nil))
+	firing := alerttopic.FiringKey(0, t0, 1)
+	require.NoError(t, alerttopic.Submit(context.Background(), db, deliveryUID("c1.1", firing, "firing", "channel/teams-infra"),
+		&alerttopic.Delivery{Kind: alerttopic.KindAlert, AlertID: "c1.1", State: "firing", Firing: firing, Destination: "channel/teams-infra"}, t0))
+	*now = t0.Add(30 * time.Second)
+	d.flush(context.Background(), false)
+	got := db.deliveries(t)
+	require.Len(t, got, 3)
+	assert.Equal(t, []string{"c1.2", "c1.3"}, got[1].Alerts)
+	assert.Equal(t, []string{"c1.3", "c1.2"}, []string{got[2].AlertID, got[2].MergedInto})
+	assert.Empty(t, d.held)
+}
+
+// A resolved goes to the target stored with its own firing: two alerts whose firings reached different recipients
+// of a channel are resolved in two notifications.
+func TestResolvedGroupsKeepTheirFiringsRecipients(t *testing.T) {
+	d, db, now := newGroupingDispatcher(t, rule("gpu-hang", []string{"mail"}, ""), channel("mail", v1.NotificationChannelEmail, nil))
+	a1, a2 := onNode("alert-1", "node-01", nil), onNode("alert-2", "node-02", nil)
+	dispatchAll(t, d, a1)
+	d.flush(context.Background(), true)
+	mail := &v1.NotificationChannel{}
+	require.NoError(t, d.client.Get(context.Background(), client.ObjectKey{Name: "mail"}, mail))
+	mail.Spec.Email.Recipients = []string{"infra@example.com"}
+	require.NoError(t, d.client.Update(context.Background(), mail))
+	dispatchAll(t, d, a2)
+	d.flush(context.Background(), true)
+
+	var resolved []*v1.Alert
+	for _, a := range []*v1.Alert{a1, a2} {
+		r := a.DeepCopy()
+		r.Status.State = v1.AlertStateResolved
+		resolved = append(resolved, r)
+	}
+	dispatchAll(t, d, resolved...)
+	*now = t0.Add(time.Minute)
+	d.flush(context.Background(), true)
+	var got []string
+	for _, del := range db.deliveries(t)[2:] {
+		got = append(got, fmt.Sprintf("%s %s %v %v", del.State, del.AlertID, del.Recipients, del.Alerts))
+	}
+	assert.Equal(t, []string{"resolved c1.1 [oncall@example.com] []", "resolved c1.2 [infra@example.com] []"}, got)
+}
+
+// gatherings run a dispatcher test with each alert sent on its own and with the alerts gathered, as by default.
+var gatherings = map[string]time.Duration{"alone": 0, "gathered": DefaultConfig().GroupWait}
+
+// dispatchFlushed dispatches an alert and stores the groups gathered, so a test reads the same records either way.
+func dispatchFlushed(d *Dispatcher, a *v1.Alert, others amdlisters.AlertNamespaceLister) error {
+	err := d.dispatch(context.Background(), keyOf(a), a, others)
+	d.flush(context.Background(), true)
+	return err
 }

@@ -30,7 +30,9 @@ func SetURLResolver(mgr manager.Manager) {
 	alerttopic.URLResolver = secretResolver(mgr.GetAPIReader())
 }
 
-// Start sends the alerts of the data planes until ctx ends. It runs with the notification manager, on the leader.
+// Start sends the alerts of the data planes until ctx ends. It runs with the notification manager, on the leader,
+// and returns once the notifications gathered when ctx ended are stored, so the manager's graceful shutdown waits
+// for them rather than leaving a group recorded in part.
 func Start(ctx context.Context, mgr manager.Manager) {
 	db := dbclient.NewClient()
 	if db == nil {
@@ -39,8 +41,9 @@ func Start(ctx context.Context, mgr manager.Manager) {
 	}
 	cfg := DefaultConfig()
 	cfg.WorkloadRecipients = commonconfig.IsAlertWorkloadRecipientsEnable()
+	cfg.GroupWait = commonconfig.GetAlertGroupWait()
 	d := NewDispatcher(mgr.GetClient(), db, factoryClients(commonutils.NewObjectManagerSingleton()), cfg)
-	go d.Run(ctx)
+	d.Run(ctx)
 }
 
 // factoryClients builds the client of a cluster's Alert objects from the client factory ClusterReconciler keeps for

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -24,8 +25,14 @@ import (
 // many nodes or workloads is one message to each destination rather than one per alert.
 const notificationGroupBy = alertgroup.AlertDimension
 
-// maxNamed is how many subjects a merged notification names before it only counts the rest.
-const maxNamed = 10
+// maxNamed is how many subjects a merged notification names before it only counts the rest, maxNameLen how long
+// each name is at most, and maxGroupMembers how many alerts one notification tells of: a full group is sent at the
+// next tick, and the group's next alert starts another.
+const (
+	maxNamed        = 10
+	maxNameLen      = 64
+	maxGroupMembers = 100
+)
 
 // member is one alert's notification to a destination, waiting in a group: key is the alert's object, firing its
 // FiringKey.
@@ -35,47 +42,53 @@ type member struct {
 	data                        alerting.TemplateData
 }
 
-// pendingGroup gathers the alerts of one group, in one state, to one destination, until due.
+// pendingGroup gathers the alerts of one group, in one state, to one destination, until due; seq orders the groups
+// that fall due at the same time by their creation.
 type pendingGroup struct {
 	target  target
 	due     time.Time
+	seq     uint64
 	members []member
 }
 
-// groupKey is the group of an alert's notification to a destination; "" when the alert cannot be grouped. Firing
-// and resolved alerts are kept apart, since the state is what the reader acts on.
-func groupKey(cluster string, alert *v1.Alert, destination string) string {
+// groupKey is the group of an alert's notification to a target; "" when it is sent on its own. Firing and resolved
+// alerts are kept apart, since the state is what the reader acts on, and so are targets whose recipients or Secret
+// differ, as a resolved's target is the one stored with its firing. A webhook's consumer reads one alert's fields,
+// so its notifications are not gathered.
+func groupKey(cluster string, alert *v1.Alert, t target) string {
+	if t.channelType == v1.NotificationChannelWebhook {
+		return ""
+	}
 	st := alert.Status
 	key := alertgroup.Key(alertgroup.Subject{AlertName: firstOf(st.Rule, st.Labels["alertname"]), NodeName: st.Subject.Node,
 		WorkloadID: st.Subject.ID, Labels: st.Labels}, notificationGroupBy)
 	if key == "" {
 		return ""
 	}
-	return strings.Join([]string{cluster, st.State, key, destination}, "|")
+	secret := ""
+	if ref := t.urlSecret; ref != nil {
+		secret = ref.Namespace + "/" + ref.Name + "/" + ref.Key
+	}
+	recipients := append([]string(nil), t.recipients...)
+	sort.Strings(recipients)
+	return strings.Join([]string{cluster, st.State, key, t.destination, secret, strings.Join(recipients, ",")}, "|")
 }
 
-// holdsAlert reports whether a notification of the alert is gathering in a group.
+// holdsAlert reports whether a notification of the alert is gathering in a group or being stored by the flush.
 func (d *Dispatcher) holdsAlert(key alertKey) bool {
 	d.groupMu.Lock()
 	defer d.groupMu.Unlock()
-	for _, g := range d.groups {
-		for _, m := range g.members {
-			if m.key == key {
-				return true
-			}
-		}
-	}
-	return false
+	return d.heldAlerts[key] > 0
 }
 
-// isHeld reports whether the notification with uid is gathering in a group.
+// isHeld reports whether the notification with uid is gathering in a group or being stored by the flush.
 func (d *Dispatcher) isHeld(uid string) bool {
 	d.groupMu.Lock()
 	defer d.groupMu.Unlock()
 	return d.held[uid]
 }
 
-// hold adds a notification to its group, which is due GroupWait after its first.
+// hold adds a notification to its group, which is due GroupWait after its first, or at once when it is full.
 func (d *Dispatcher) hold(key string, t target, m member, now time.Time) {
 	d.groupMu.Lock()
 	defer d.groupMu.Unlock()
@@ -84,11 +97,28 @@ func (d *Dispatcher) hold(key string, t target, m member, now time.Time) {
 	}
 	g := d.groups[key]
 	if g == nil {
-		g = &pendingGroup{target: t, due: now.Add(d.cfg.GroupWait)}
+		d.groupSeq++
+		g = &pendingGroup{target: t, due: now.Add(d.cfg.GroupWait), seq: d.groupSeq}
 		d.groups[key] = g
 	}
 	g.members = append(g.members, m)
 	d.held[m.uid] = true
+	d.heldAlerts[m.key]++
+	if len(g.members) >= maxGroupMembers {
+		g.due = now
+		delete(d.groups, key)
+		d.groups[fmt.Sprintf("%s|%d", key, g.seq)] = g
+	}
+}
+
+// release lets go of notifications that left their group, stored or not. The caller holds groupMu.
+func (d *Dispatcher) release(members []member) {
+	for _, m := range members {
+		delete(d.held, m.uid)
+		if d.heldAlerts[m.key]--; d.heldAlerts[m.key] <= 0 {
+			delete(d.heldAlerts, m.key)
+		}
+	}
 }
 
 // runFlush sends the groups as they fall due until ctx ends.
@@ -105,7 +135,9 @@ func (d *Dispatcher) runFlush(ctx context.Context) {
 	}
 }
 
-// flush sends the groups that are due, or all of them. A group that cannot be stored is let go: its alerts are not
+// flush sends the groups that are due, or all of them, in the order they fell due, so a resolved and the next firing
+// of an alert reach a destination in that order. A group's notifications stay held until it is stored, so a resolved
+// dispatched meanwhile waits for its firing's records. A group that cannot be stored is let go: its alerts are not
 // marked submitted, so the next resync gathers them again.
 func (d *Dispatcher) flush(ctx context.Context, all bool) {
 	now := d.now()
@@ -118,52 +150,105 @@ func (d *Dispatcher) flush(ctx context.Context, all bool) {
 		}
 	}
 	d.groupMu.Unlock()
+	sort.Slice(due, func(i, j int) bool {
+		if !due[i].due.Equal(due[j].due) {
+			return due[i].due.Before(due[j].due)
+		}
+		return due[i].seq < due[j].seq
+	})
 	for _, g := range due {
-		if err := d.send(ctx, g, now); err != nil {
-			klog.Warningf("[alert-dispatch] notification of %d alert(s) to %s: %v; the next resync tries again",
-				len(g.members), g.target.destination, err)
+		var send, dropped []member
+		for _, m := range g.members {
+			if d.stillDue(ctx, m, now) {
+				send = append(send, m)
+			} else {
+				dropped = append(dropped, m)
+			}
 		}
 		d.groupMu.Lock()
-		for _, m := range g.members {
-			delete(d.held, m.uid)
+		d.release(dropped)
+		d.groupMu.Unlock()
+		if len(send) > 0 {
+			if err := d.send(ctx, g.target, send, now); err != nil {
+				klog.Warningf("[alert-dispatch] notification of %d alert(s) to %s: %v; the next resync tries again",
+					len(send), g.target.destination, err)
+			}
 		}
+		d.groupMu.Lock()
+		d.release(send)
 		d.groupMu.Unlock()
 	}
 }
 
-// send stores a group's notification. A group of one is its alert's own notification. A larger one is a single
-// notification from its first alert telling of all of them, and each other alert's delivery is recorded as merged
-// into it, so it is known to have been told to the destination.
-func (d *Dispatcher) send(ctx context.Context, g *pendingGroup, now time.Time) error {
-	first := g.members[0]
-	if len(g.members) == 1 {
-		if err := d.submit(ctx, first, g.target, first.data, now, nil); err != nil {
+// stillDue reports whether a gathered notification is still to be sent at the flush, so the wait also catches what
+// changed meanwhile: a firing whose alert is gone, resolved or fired again, a silence that began, and, for a firing,
+// a node's critical alert that inhibits it. One left out is not marked submitted, so a resync looks at it again. An
+// alert whose cluster is not watched, as when the dispatcher stops, is sent as gathered.
+func (d *Dispatcher) stillDue(ctx context.Context, m member, now time.Time) bool {
+	w := d.watcherOf(m.key.cluster)
+	if w == nil {
+		return true
+	}
+	alert, err := w.lister.Get(m.key.name)
+	if apierrors.IsNotFound(err) {
+		return m.state != v1.AlertStateFiring
+	}
+	if err != nil {
+		return true
+	}
+	st := alert.Status
+	firing := m.state == v1.AlertStateFiring
+	if firing && (st.State != v1.AlertStateFiring || alerttopic.FiringKey(st.FiringID, st.StartsAt.Time, st.Count) != m.firing) {
+		return false
+	}
+	if silenced, err := d.silenced(ctx, alertLabels(m.key.cluster, alert), now); err == nil && silenced {
+		return false
+	}
+	return !firing || !d.cfg.Inhibit || !inhibited(alert, w.lister)
+}
+
+// send stores the notification of a group's members to its target. One member is its alert's own notification. More
+// are a single notification from the first telling of all of them, and each other alert's delivery is recorded as
+// merged into it, so it is known to have been told to the destination. When the first alert's notification was
+// stored already, as by another dispatcher over the same table, the group goes out from the next member.
+func (d *Dispatcher) send(ctx context.Context, t target, members []member, now time.Time) error {
+	sentAt := now.UTC().Format(time.RFC3339)
+	for len(members) > 0 {
+		first := members[0]
+		data, ids := first.data, []string(nil)
+		if len(members) > 1 {
+			data = mergeData(members)
+			for _, m := range members {
+				ids = append(ids, m.alertID)
+			}
+		}
+		data.SentAt = sentAt
+		created, err := d.submit(ctx, first, t, data, now, ids)
+		if err != nil {
 			return err
 		}
 		d.markSubmitted(first.key, first.uid)
+		members = members[1:]
+		if !created {
+			continue
+		}
+		// A merged delivery carries its firing and destination as a sent one does, so its alert's resolved is sent
+		// where the merged notification went.
+		for _, m := range members {
+			if err := alerttopic.SubmitMerged(ctx, d.db, m.uid, &alerttopic.Delivery{Kind: alerttopic.KindAlert, AlertID: m.alertID,
+				State: m.state, Firing: m.firing, Destination: t.destination, Channel: t.channel,
+				ChannelType: t.channelType, URLSecret: t.urlSecret, Recipients: t.recipients,
+				MergedInto: first.alertID}, now); err != nil {
+				return err
+			}
+			d.markSubmitted(m.key, m.uid)
+		}
+		if len(ids) > 0 {
+			klog.Infof("[alert-dispatch] merged %d alerts of %s into one notification to %s", len(ids), first.data.AlertName,
+				t.destination)
+		}
 		return nil
 	}
-	ids := make([]string, 0, len(g.members))
-	for _, m := range g.members {
-		ids = append(ids, m.alertID)
-	}
-	if err := d.submit(ctx, first, g.target, mergeData(g.members), now, ids); err != nil {
-		return err
-	}
-	d.markSubmitted(first.key, first.uid)
-	// A merged delivery carries its firing and destination as a sent one does, so its alert's resolved is sent where
-	// the merged notification went.
-	for _, m := range g.members[1:] {
-		if err := alerttopic.SubmitMerged(ctx, d.db, m.uid, &alerttopic.Delivery{Kind: alerttopic.KindAlert, AlertID: m.alertID,
-			State: m.state, Firing: m.firing, Destination: g.target.destination, Channel: g.target.channel,
-			ChannelType: g.target.channelType, URLSecret: g.target.urlSecret, Recipients: g.target.recipients,
-			MergedInto: first.alertID}, now); err != nil {
-			return err
-		}
-		d.markSubmitted(m.key, m.uid)
-	}
-	klog.Infof("[alert-dispatch] merged %d alerts of %s into one notification to %s", len(g.members), first.data.AlertName,
-		g.target.destination)
 	return nil
 }
 
@@ -203,6 +288,7 @@ func mergeData(members []member) alerting.TemplateData {
 	return data
 }
 
+// appendNew appends v to values unless it is empty or there already.
 func appendNew(values []string, v string) []string {
 	if v == "" {
 		return values
@@ -215,16 +301,25 @@ func appendNew(values []string, v string) []string {
 	return append(values, v)
 }
 
-// summarise writes a set of names for a one-line field: sorted, at most maxNamed of them, and with the total when
-// there is more than one, so a cut is visible.
+// summarise writes a set of names for a one-line field: sorted, at most maxNamed of them, each cut to maxNameLen,
+// and with the total when there is more than one, so a cut is visible.
 func summarise(values []string) string {
-	if len(values) <= 1 {
-		return strings.Join(values, "")
+	if len(values) == 0 {
+		return ""
 	}
 	sorted := append([]string(nil), values...)
 	sort.Strings(sorted)
-	if len(sorted) > maxNamed {
-		return fmt.Sprintf("%s (+%d more, %d total)", strings.Join(sorted[:maxNamed], ", "), len(sorted)-maxNamed, len(sorted))
+	shown := sorted[:min(len(sorted), maxNamed)]
+	for i, v := range shown {
+		if cut := alerting.Truncate(v, maxNameLen); cut != v {
+			shown[i] = cut + "…"
+		}
 	}
-	return fmt.Sprintf("%s (%d total)", strings.Join(sorted, ", "), len(sorted))
+	if len(sorted) == 1 {
+		return shown[0]
+	}
+	if len(sorted) > maxNamed {
+		return fmt.Sprintf("%s (+%d more, %d total)", strings.Join(shown, ", "), len(sorted)-maxNamed, len(sorted))
+	}
+	return fmt.Sprintf("%s (%d total)", strings.Join(shown, ", "), len(sorted))
 }

@@ -284,18 +284,19 @@ func firstOf(values ...string) string {
 
 // submit renders the notification of m's alert to a target from data and stores it; merged are the ids of the alerts
 // it tells of when it tells of more than one. A template that fails to render falls back to the built-in one of the
-// channel's type, so the alert is still sent.
-func (d *Dispatcher) submit(ctx context.Context, m member, t target, data alerting.TemplateData, now time.Time, merged []string) error {
+// channel's type, so the alert is still sent. It reports whether it stored the notification: false when one with
+// its uid was there.
+func (d *Dispatcher) submit(ctx context.Context, m member, t target, data alerting.TemplateData, now time.Time, merged []string) (bool, error) {
 	format, body := t.format, t.body
 	rendered, err := alerting.Render(format, body, data)
 	if err != nil {
 		klog.Warningf("[alert-dispatch] the template of %s does not render (%v); using the built-in one", t.destination, err)
 		format, body = alerting.BuiltinTemplate(t.channelType)
 		if rendered, err = alerting.Render(format, body, data); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return alerttopic.Submit(ctx, d.db, m.uid, &alerttopic.Delivery{
+	return alerttopic.SubmitNew(ctx, d.db, m.uid, &alerttopic.Delivery{
 		Kind:        alerttopic.KindAlert,
 		AlertID:     m.alertID,
 		State:       m.state,
