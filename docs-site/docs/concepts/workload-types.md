@@ -65,7 +65,15 @@ Most kinds accept the same core fields:
 
 The full field reference lives in the workload API (`SaFE/docs/apis/workload.md`).
 
-> **Not yet covered (in code, not yet user-documented):** additional kinds exist —
-> **RayJob**, **MonarchJob**, and advanced serving (DynamoDeployment, InferaDeployment),
-> plus a Sandbox scope. They are listed here so the table isn't silently incomplete; treat
-> them as advanced/experimental until documented.
+## Other kinds
+
+These kinds exist in the platform but do not have a user guide yet; treat them as advanced until
+they do. A workspace that lists scopes accepts only the kinds of those scopes; one with no scopes
+listed accepts every kind.
+
+| Kind | Workspace scope |
+|------|-----------------|
+| **MonarchJob** | Train |
+| **RayJob** | Ray |
+| **DynamoDeployment**, **InferaDeployment**, **Atom**, **SGLangRouter** | Infer |
+| **Sandbox** | Sandbox |

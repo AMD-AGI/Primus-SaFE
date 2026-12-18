@@ -12,7 +12,7 @@ Always start from the workload detail: `workload_get`. Fields that matter: `phas
 
 ## Workload Failed
 1. `message` and the `K8sFailed` condition usually include pod, node, container, reason and exit code.
-2. Exit code 137 / reason OOMKilled: raise `memory` (and `sharedMemory` for data loaders). Other non-zero codes: the application failed; read the logs.
+2. Reason `OOMKilled` (`pods[].containers[].reason`): raise `memory` (and `sharedMemory` for data loaders). Exit code 137 alone is not OOM: it is any SIGKILL, so an eviction or a deliberate stop also gives 137; check `reason` and the pod's failed message. Other non-zero codes: the application failed; read the logs.
 3. Logs: live pod `workload_pod_logs` with `tail_lines` 200; after the pod is gone use `workload_logs` (add `keywords` such as `error` to cut it down).
 4. Multi-node NCCL/RCCL connection errors: network interface or RDMA device names (`NCCL_SOCKET_IFNAME`, `NCCL_IB_HCA`) differ from the cluster default for that node type; set them per job via `env`.
 5. `dispatchCount` > 1 or `maxRetry` > 0: the job was retried/failed over; training resumes only from checkpoints written to workspace storage, not pod-local paths.

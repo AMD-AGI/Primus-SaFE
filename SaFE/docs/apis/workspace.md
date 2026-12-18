@@ -49,8 +49,7 @@ Create a new workspace in a cluster.
   "labels": {"key1": "value1", "key2": "value2"},
   "enablePreempt": false,
   "isDefault": true,
-  "imageSecretIds": ["image-secret-001"],
-  "maxRuntime": {"Authoring": 168, "Infer": 720}
+  "imageSecretIds": ["image-secret-001"]
 }
 ```
 
@@ -69,10 +68,11 @@ Create a new workspace in a cluster.
 | enablePreempt | bool     | No | Whether to enable preemption, default false.  If enabled, higher-priority workload will preempt the lower-priority one in this workspace |
 | isDefault | bool     | No | Whether to set as default workspace (accessible to all users)                                                                            |
 | imageSecretIds | []string | No | List of image pull secret IDs                                                                                                            |
-| maxRuntime | object   | No | The maximum workload runtime of each scope, Unit: hours                                                                                    |
 | labels     | object   | No  | User-defined labels (key-value pairs). Keys cannot start with "primus-safe"   |
 | teams | []object | No | Teams of the identity service whose members access the workspace, see [Team Bindings](#team-bindings) |
 | accessPolicy | string | No | Whether users may request direct access: `closed` (default) or `approval`, see [Workspace Access Request API](./workspace-access-request.md) |
+
+The maximum runtime and the idle reclaim of workloads are not workspace fields: policies decide them (the **Policies** tab of the workspace in the Web Console). A create or update request that carries a value for `idleTime` or `lowUtilization` is refused with 400, and a `maxRuntime` key has no effect.
 
 **Volume Configuration**:
 
@@ -160,7 +160,6 @@ Get workspace list with cluster filtering support.
         }
       ],
       "isDefault": false,
-      "maxRuntime": {"Authoring": 168, "Infer": 720},
       "gpuProduct": "MI300X"
     }
   ]
@@ -183,7 +182,6 @@ Only fields not already covered by "Create Workspace" are listed below. Other fi
 | abnormalNodeCount | int    | The current total number of abnormal nodes                          |
 | phase    | string | The status of workspace, e.g. Creating, Running, Abnormal, Deleting |
 | creationTime  | string | The workspace creation time                                         |
-| maxRuntime  | Object | The maximum workload runtime of each scope, Unit: hours             |
 | gpuProduct  | string | GPU product for this workspace (e.g. "MI300X", "MI325X"). The default is empty.             |
 | teams       | []object | Team bindings of the workspace, see [Team Bindings](#team-bindings). Omitted when there are none |
 | accessPolicy | string | `closed` or `approval`. Omitted when not set, which means `closed` |
@@ -271,8 +269,7 @@ Get detailed information about a specific workspace, including resource quotas.
     "rdma/hca": 0
   },
   "usedNodeCount": 64,
-  "imageSecretIds": ["image-secret-001"],
-  "maxRuntime": {"Authoring": 168, "Infer": 720}
+  "imageSecretIds": ["image-secret-001"]
 }
 ```
 
@@ -318,7 +315,6 @@ Update workspace configuration.
   "managers": ["user-001", "user-003"],
   "isDefault": false,
   "imageSecretIds": ["image-secret-001", "image-secret-002"],
-  "maxRuntime": {"Authoring": 168, "Infer": 720},
   "teams": [{"name": "ml-infra", "role": "member"}],
   "accessPolicy": "approval"
 }
@@ -494,7 +490,7 @@ The fields other than `teamsUnavailable` are always arrays. Team members who nev
 
 ### 9. Set or Clear an Important User
 
-Mark a member of a workspace as an important user of it, or clear the mark. In the workspaces where a user is an important user, the `important-user` role applies in addition to the user's roles and grants creating a workload with high priority and raising an existing workload to high priority. The mark does not exempt the user's workloads from the low utilization policy: only the managers the workspace's `managers` list or the user records name are exempt. A member whose workloads should not be checked needs a personal policy with `lowUtilization.disabled` in the workspace's member policies.
+Mark a member of a workspace as an important user of it, or clear the mark. In the workspaces where a user is an important user, the `important-user` role applies in addition to the user's roles and grants creating a workload with high priority, raising an existing workload to high priority, and the `workload/privileged` grant (see `privileged` and `hostpath` in [Create Workload](./workload.md#1-create-workload)), in that workspace only. The mark does not exempt the user's workloads from the low utilization policy: only the managers the workspace's `managers` list or the user records name are exempt. A member whose workloads should not be checked needs a personal policy with `lowUtilization.disabled` in the workspace's member policies.
 
 **Endpoint**:
 - `PUT /api/v1/workspaces/{WorkspaceId}/members/{UserId}/important`

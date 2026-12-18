@@ -239,7 +239,7 @@ Supports multiple values (comma-separated).
 
 | Value | Description |
 |-------|-------------|
-| `workloads` | Workloads (create, delete, stop, clone) |
+| `workloads` | Workloads (create, delete, stop) |
 | `nodes` | Node management |
 | `clusters` | Cluster management |
 | `workspaces` | Workspace management |
@@ -306,7 +306,8 @@ The `action` field provides a human-readable description of the operation:
 | CD approve | `approve deployment` |
 | CD rollback | `rollback deployment` |
 | workload stop | `stop workload` |
-| workload clone | `clone workload` |
+
+There is no separate clone action: Clone in the Web Console pre-fills the Create form with the original workload's configuration, so a cloned workload is recorded as `create workload`.
 
 ---
 

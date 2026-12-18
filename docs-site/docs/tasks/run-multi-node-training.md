@@ -67,14 +67,15 @@ Distributed jobs run long, so set these as needed:
 
 | Setting | What it does |
 |---------|--------------|
-| `priority` | Low / Medium / High — higher priorities can preempt lower ones. |
+| `priority` | Low / Medium / High — a higher priority is served first. It preempts lower-priority workloads only when the workspace has `enablePreempt` on. |
 | `timeout` | Maximum run time before the job is stopped. |
-| `maxRetry` | How many times to auto-retry on failure (works with checkpoint/restart). |
+| `maxRetry` | How many times to auto-retry on failure (works with checkpoint/restart). Default `0`, which is off; in the console it is the **autoRecovery** switch under **Advanced Options**. |
 | `dependencies` | Run only after another workload finishes. |
 | `isSupervised` | Hang detection — flags a job that stops making progress even if nothing crashed. |
 
 Automatic fault recovery (a failed node is drained and the job resumes from its latest
-checkpoint) is built in — see [Fault tolerance](/concepts/fault-tolerance).
+checkpoint) takes effect only when `maxRetry` is above `0` — it is `0` by default, so turn it on
+when you submit. See [Fault tolerance](/concepts/fault-tolerance).
 
 ## Elastic / fault-tolerant variants
 

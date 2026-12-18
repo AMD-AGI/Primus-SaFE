@@ -945,29 +945,7 @@ Stop multiple workloads in batch.
 
 ---
 
-### 9. Clone Workloads
-
-Clone existing workloads in batch.
-
-**Endpoint**: `POST /api/v1/workloads/clone`
-
-**Authentication Required**: Yes
-
-**Request Parameters**:
-
-```json
-{
-  "workloadIds": [
-    "workload-001"
-  ]
-}
-```
-
-**Response**: 200 OK with no response body
-
----
-
-### 10. Get Workload Pod Logs
+### 9. Get Workload Pod Logs
 
 Get logs from a specific pod of the workload.
 
@@ -1007,7 +985,7 @@ Get logs from a specific pod of the workload.
 
 ---
 
-### 11. Get Workload Pod Containers
+### 10. Get Workload Pod Containers
 
 Get container list and available shells for a workload pod.
 
@@ -1046,7 +1024,7 @@ Get container list and available shells for a workload pod.
 
 ---
 
-### 12. Get Workload Service
+### 11. Get Workload Service
 
 Get Service information associated with the workload.
 
@@ -1097,7 +1075,7 @@ Port fields:
 
 ---
 
-### 13. Resume Workload
+### 12. Resume Workload
 
 Create a workload again under the ID of an existing one. The owner of the original workload is kept.
 
@@ -1119,7 +1097,7 @@ The nodes used by the earlier run are archived and returned in `nodesHistory` of
 
 ---
 
-### 14. Get Workload Pending Reason
+### 13. Get Workload Pending Reason
 
 Explain why a workload is Pending, or why a Deployment/StatefulSet/AutoscalingRunnerSet is NotReady.
 
@@ -1189,3 +1167,4 @@ Explain why a workload is Pending, or why a Deployment/StatefulSet/AutoscalingRu
 5. **Timeout Setting**: A positive timeout is seconds counted from the workload's startTime; time spent queued does not count. An unset or 0 timeout is filled with the runtime limit of the workspace policy, and means no timeout only when the policy sets none. It can be changed on a running workload; see the update API.
 6. **Secrets**: User-defined secrets: image-type secrets are added to k8s imagePullSecrets, and default-type secrets are mounted under /etc/secrets/{secret.id}.
 7. **Pending Timeout**: `pendingTimeout` is seconds a workload may wait in the queue; 0 or unset disables it. It is counted from the creation of the workload, or from its latest scheduled start time when that is later, until the workload starts. A workload still pending when it is reached is stopped and removed, and its `AdminStopped` condition states that it was pending longer than its pending timeout. A pending workload has no pod, so no pod event is written. It can be changed only while the workload is Pending.
+8. **Clone**: There is no clone endpoint. The Web Console's Clone opens the Create form pre-filled with the configuration of the original workload; submitting it is an ordinary Create Workload request (`POST /api/v1/workloads`).
