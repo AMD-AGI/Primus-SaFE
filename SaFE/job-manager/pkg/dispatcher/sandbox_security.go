@@ -61,6 +61,11 @@ exec /envd --egress-sidecar`
 // The sandbox-pod-guardrails admission policy allows them only on this init container.
 var egressSidecarCapabilities = []interface{}{"NET_ADMIN", "NET_RAW"}
 
+// virtualKubeletEgressDrop is what every container other than the egress sidecar drops
+// in a virtual-kubelet Sandbox that has the sidecar: a packet socket (NET_RAW) sends
+// frames the sidecar's rules do not see.
+var virtualKubeletEgressDrop = []interface{}{"NET_RAW"}
+
 // applySandboxPodSecurity gives every Sandbox Pod the security posture the
 // sandbox-pod-guardrails admission policy requires, whoever asked for the Sandbox:
 // no ServiceAccount token, no host namespaces, RuntimeDefault seccomp, and on every
@@ -73,9 +78,10 @@ var egressSidecarCapabilities = []interface{}{"NET_ADMIN", "NET_RAW"}
 // including an Agent Sandbox PyTorchJob, are untouched.
 //
 // A Sandbox admitted against external capacity runs on an Autopilot virtual-kubelet
-// node, whose backend refuses a manifest with any seccomp profile or any capability
-// added or dropped. It gets the rest of the posture and neither of those two:
-// sandboxRunsOnVirtualKubelet.
+// node (sandboxRunsOnVirtualKubelet). It gets the rest of the posture, no seccomp
+// profile, and no capabilities field unless it has the egress sidecar: then the
+// sidecar holds egressSidecarCapabilities and every other container drops
+// virtualKubeletEgressDrop.
 //
 // A privileged Sandbox (sandboxRunsPrivileged) keeps the Pod-level posture, and its
 // containers run privileged with privilege escalation and no capability restriction.
@@ -109,7 +115,7 @@ func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Worklo
 		seccompPath); err != nil {
 		return err
 	}
-	egress, err := setEgressSidecar(obj, workload, resourceSpec, onVirtualKubelet)
+	egress, err := setEgressSidecar(obj, workload, resourceSpec)
 	if err != nil {
 		return err
 	}
@@ -122,15 +128,15 @@ func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Worklo
 }
 
 // setEgressSidecar adds the egress sidecar after envd-injector, and points the containers'
-// envd at it, when the Workload carries egressControlAnnotation, the Sandbox is not on a
-// virtual-kubelet node, and the Pod has envd-injector, whose image the sidecar runs, the
-// session identity volume and the Router public key. The sidecar mounts no volume another
+// envd at it, when the Workload carries egressControlAnnotation and the Pod has
+// envd-injector, whose image the sidecar runs, the session identity volume and the
+// Router public key. The sidecar mounts no volume another
 // container can write. In a privileged Sandbox every container, the sidecar included, runs
 // privileged: the other containers hold NET_ADMIN and the node filesystem as well, so the
 // sidecar's rules do not bind them. Otherwise it removes both. It reports whether the
 // sidecar is present.
 func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
-	resourceSpec *v1.ResourceSpec, onVirtualKubelet bool) (bool, error) {
+	resourceSpec *v1.ResourceSpec) (bool, error) {
 	initPath := podSpecPath(workload, resourceSpec, "initContainers")
 	inits, _, err := jobutils.NestedSlice(obj.Object, initPath)
 	if err != nil {
@@ -155,8 +161,7 @@ func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
 		kept = append(kept, item)
 	}
 	want := v1.GetAnnotation(workload, egressControlAnnotation) == v1.TrueStr &&
-		!onVirtualKubelet && injector >= 0 && publicKey != "" &&
-		hasNamedItem(volumes, sessionIdentityVolume)
+		injector >= 0 && publicKey != "" && hasNamedItem(volumes, sessionIdentityVolume)
 	if want {
 		image, _ := kept[injector].(map[string]interface{})["image"].(string)
 		sidecar := map[string]interface{}{
@@ -276,10 +281,11 @@ func removeSandboxPodSeccomp(obj *unstructured.Unstructured, seccompPath []strin
 }
 
 // hardenSandboxContainers sets the container-level part of applySandboxPodSecurity
-// on one container list. A missing list is a no-op. On a virtual-kubelet node the
-// containers carry no capabilities at all instead of drop ALL plus the allow-list.
-// Privileged containers run privileged with privilege escalation and no capabilities field.
-// When egress is true the egress sidecar init container gets egressSidecarCapabilities.
+// on one container list. A missing list is a no-op. Privileged containers run privileged
+// with privilege escalation and no capabilities field. When egress is true the egress
+// sidecar init container gets egressSidecarCapabilities. On a virtual-kubelet node the
+// other containers carry no capabilities field, or drop virtualKubeletEgressDrop when
+// egress is true, instead of drop ALL plus the allow-list.
 func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Workload,
 	resourceSpec *v1.ResourceSpec, field string, onVirtualKubelet, privileged, egress bool) error {
 	path := podSpecPath(workload, resourceSpec, field)
@@ -301,12 +307,16 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 		}
 		sc["privileged"] = privileged
 		sc["allowPrivilegeEscalation"] = privileged
-		if onVirtualKubelet || privileged {
+		if privileged || (onVirtualKubelet && !egress) {
 			delete(sc, "capabilities")
 		} else if egress && field == "initContainers" && container["name"] == egressSidecarName {
 			sc["capabilities"] = map[string]interface{}{
 				"drop": []interface{}{"ALL"},
 				"add":  append([]interface{}{}, egressSidecarCapabilities...),
+			}
+		} else if onVirtualKubelet {
+			sc["capabilities"] = map[string]interface{}{
+				"drop": append([]interface{}{}, virtualKubeletEgressDrop...),
 			}
 		} else {
 			sc["capabilities"] = map[string]interface{}{

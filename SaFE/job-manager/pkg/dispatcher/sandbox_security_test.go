@@ -494,7 +494,8 @@ func TestSandboxPodSecurityExternalSyncKeepsVirtualKubeletPosture(t *testing.T) 
 // session identity, it trusts the Router key from the Secret whatever key the Workload
 // brought, and the containers carry its address. The result is stable across passes, and
 // the sidecar and address go away with the annotation. A privileged Sandbox gets both,
-// with the sidecar privileged like its other containers; a virtual-kubelet Sandbox gets neither.
+// with the sidecar privileged like its other containers. A virtual-kubelet Sandbox gets both,
+// its other containers drop NET_RAW and it has no seccomp profile.
 func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
 	commonconfig.SetValue("sandbox.namespace", "agent-sandbox")
 	commonconfig.SetValue("sandbox.secret", "router-identity")
@@ -578,7 +579,33 @@ func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
 		r, w := agentSandboxFixture(t, func(w *v1.Workload) { annotate(w); externalSandbox(w) })
 		obj, err := r.generateK8sObject(context.Background(), w, clientSets)
 		assert.NilError(t, err)
-		_, has := podItems(t, obj, "initContainers")[egressSidecarName]
-		assert.Assert(t, !has, "a virtual-kubelet Sandbox gets the egress sidecar")
+		inits := podItems(t, obj, "initContainers")
+		sidecar, has := inits[egressSidecarName]
+		assert.Assert(t, has, "a virtual-kubelet Sandbox has no egress sidecar")
+		assert.DeepEqual(t, sidecar["securityContext"].(map[string]interface{})["capabilities"], map[string]interface{}{
+			"drop": []interface{}{"ALL"}, "add": []interface{}{"NET_ADMIN", "NET_RAW"},
+		})
+		dropped := map[string]interface{}{"drop": []interface{}{"NET_RAW"}}
+		for name, c := range inits {
+			if name != egressSidecarName {
+				assert.DeepEqual(t, c["securityContext"].(map[string]interface{})["capabilities"], dropped)
+			}
+		}
+		for name, c := range podItems(t, obj, "containers") {
+			sc := c["securityContext"].(map[string]interface{})
+			assert.DeepEqual(t, sc["capabilities"], dropped)
+			assert.Equal(t, sc["privileged"], false, name)
+			assert.Equal(t, sc["allowPrivilegeEscalation"], false, name)
+			assert.Equal(t, envByName(c["env"].([]interface{}))[egressSidecarEnvName]["value"], egressSidecarAddr, name)
+		}
+		_, hasProfile, _ := unstructured.NestedFieldNoCopy(obj.Object,
+			"spec", "podTemplate", "spec", "securityContext", "seccompProfile")
+		assert.Assert(t, !hasProfile, "a virtual-kubelet Sandbox has a seccomp profile")
+
+		delete(w.Annotations, egressControlAnnotation)
+		assert.NilError(t, applySandboxPodSecurity(obj, w, &jobutils.TestSandboxResourceTemplate.Spec.ResourceSpecs[0]))
+		assertVirtualKubeletSandboxPodSecurity(t, obj)
+		_, has = podItems(t, obj, "initContainers")[egressSidecarName]
+		assert.Assert(t, !has, "the sidecar outlives the annotation")
 	})
 }
