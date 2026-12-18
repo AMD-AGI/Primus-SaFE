@@ -8,6 +8,7 @@ package api
 import (
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func hourlyWorkloadFixture(t *testing.T, _ *contractSample) http.Handler {
 	pg, mock := mockPostgres(t)
 	start, end := at("2026-12-09T05:00:00Z"), at("2026-12-09T07:00:00Z")
 	args := []driver.Value{"workload", start, end, "train-x7k2p", "train-x7k2p", "team-a"}
-	where := `WHERE dimension_type = \$1 AND stat_hour >= \$2 AND stat_hour <= \$3 AND \(dimension_value = \$4 OR dimension_value IN \(SELECT w\.uid FROM workload w WHERE w\.uid = COALESCE\(NULLIF\(w\.root_uid, ''\), w\.uid\) AND w\.name = \$5 AND w\.namespace = \$6\)\)`
+	where := `WHERE dimension_type = \$1 AND stat_hour >= \$2 AND stat_hour <= \$3 AND dimension_value IN \(SELECT w\.uid FROM workload w WHERE w\.uid = COALESCE\(NULLIF\(w\.root_uid, ''\), w\.uid\) AND \(w\.name = \$4 OR w\.uid = \$5\) AND w\.namespace = \$6\)`
 	mock.ExpectQuery(`^SELECT COUNT\(\*\) FROM gpu_hourly_stats ` + where + `$`).WithArgs(args...).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
 	uid := samplePushed.uid
@@ -125,7 +126,8 @@ func TestOverviewBeforeTheFirstOneIsNull(t *testing.T) {
 }
 
 // TestHourlyStatsAgainstTheSchema runs the queries against the migrated schema: a workload's rows
-// are found by its SaFE workload id and workspace, and stored utilization stays within 0 to 100.
+// are found by its SaFE workload id and workspace, a uid given as the name is matched within the
+// namespace, and stored utilization stays within 0 to 100.
 func TestHourlyStatsAgainstTheSchema(t *testing.T) {
 	db := dbtest.Open(t)
 	exec := func(q string, args ...any) {
@@ -137,11 +139,12 @@ func TestHourlyStatsAgainstTheSchema(t *testing.T) {
 	exec(`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid) VALUES
 		('w1', 'kubernetes', 'Workload', 'train-x7k2p', 'team-a', 'w1'),
 		('c1', 'kubernetes', 'PyTorchJob', 'train-x7k2p', 'team-a', 'w1'),
-		('w2', 'kubernetes', 'Workload', 'train-x7k2p', 'team-b', 'w2')`)
+		('w2', 'kubernetes', 'Workload', 'train-x7k2p', 'team-b', 'w2'),
+		('w3', 'kubernetes', 'Workload', 'w2', 'team-a', 'w3')`)
 	h := at("2026-12-09T06:00:00Z")
 	exec(`INSERT INTO gpu_hourly_stats (dimension_type, dimension_value, stat_hour, avg_utilization, allocated_gpus, total_gpu_hours) VALUES
 		('workload', 'w1', $1, 40, 8, 8), ('workload', 'c1', $1, 99, 8, 8), ('workload', 'w2', $1, 10, 1, 1),
-		('workload', 'w1', $2, 104, 8, 8)`, h, h.Add(-time.Hour))
+		('workload', 'w3', $1, 20, 2, 2), ('workload', 'w1', $2, 104, 8, 8)`, h, h.Add(-time.Hour))
 	exec(`INSERT INTO gpu_hourly_stats (dimension_type, dimension_value, stat_hour, avg_utilization, no_data) VALUES ('workload', 'w1', $1, NULL, TRUE)`, h.Add(-2*time.Hour))
 	a := newTestAPI(t, testConfig(), Stores{Postgres: store.NewPostgres(db, 5*time.Second)})
 	rec := send(t, a, "GET", "/dataplane/v1/gpu-aggregation/workload/hourly-stats?namespace=team-a&workload_name=train-x7k2p&start_time=2026-12-09T00:00:00Z&end_time=2026-12-09T07:00:00Z&order_direction=asc", "", "")
@@ -159,12 +162,30 @@ func TestHourlyStatsAgainstTheSchema(t *testing.T) {
 		t.Errorf("rows = %v", rows)
 	}
 
+	// w3 of team-a is named w2, the uid of team-b's workload: within team-a, w2 is w3.
+	for query, want := range map[string][]any{
+		"namespace=team-a&workload_name=w2": {"w3"},
+		"namespace=team-b&workload_name=w2": {"w2"},
+		"namespace=team-a&workload_name=w1": {"w1", "w1", "w1"},
+		"namespace=team-b&workload_name=w1": {},
+		"workload_name=w2":                  {"w2", "w3"},
+	} {
+		rec := send(t, a, "GET", "/dataplane/v1/gpu-aggregation/workload/hourly-stats?"+query+"&start_time=2026-12-09T00:00:00Z&end_time=2026-12-09T07:00:00Z&order_by=utilization&order_direction=asc", "", "")
+		got := []any{}
+		for _, row := range decode(t, rec)["data"].(map[string]any)["data"].([]any) {
+			got = append(got, row.(map[string]any)["dimension_value"])
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%s: dimension values %v, want %v", query, got, want)
+		}
+	}
+
 	rec = send(t, a, "GET", "/dataplane/v1/gpu-aggregation/overview", "", "")
 	if body := decode(t, rec); body["data"] != nil {
 		t.Errorf("overview before the first = %v", body)
 	}
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM gpu_hourly_stats`).Scan(&n); err != nil || n != 5 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM gpu_hourly_stats`).Scan(&n); err != nil || n != 6 {
 		t.Errorf("rows = %d, %v", n, err)
 	}
 }

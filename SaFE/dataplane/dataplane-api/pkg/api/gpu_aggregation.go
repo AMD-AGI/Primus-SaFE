@@ -162,7 +162,9 @@ func parseHourlyQuery(r *http.Request) (hourlyQuery, error) {
 
 // handleHourlyStats answers as lens-compat's hourly-stats did. A workload's rows are kept under its
 // top uid, the SaFE workload's uid; workload_name selects them by the workload's name, as the
-// console sends the SaFE workload id, and also selects a uid given as the name.
+// console sends the SaFE workload id, and also selects a uid given as the name. With a namespace,
+// both match only a workload of that namespace, so a name that is another namespace's uid does not
+// read that workload's rows.
 func (a *API) handleHourlyStats(w http.ResponseWriter, r *http.Request) {
 	h, err := parseHourlyQuery(r)
 	if err != nil {
@@ -177,7 +179,7 @@ func (a *API) handleHourlyStats(w http.ResponseWriter, r *http.Request) {
 	const topWorkload = `SELECT w.uid FROM workload w WHERE w.uid = COALESCE(NULLIF(w.root_uid, ''), w.uid)`
 	switch {
 	case h.name != "" && h.namespace != "":
-		f.add("(dimension_value = ? OR dimension_value IN ("+topWorkload+" AND w.name = ? AND w.namespace = ?))", h.name, h.name, h.namespace)
+		f.add("dimension_value IN ("+topWorkload+" AND (w.name = ? OR w.uid = ?) AND w.namespace = ?)", h.name, h.name, h.namespace)
 	case h.name != "":
 		f.add("(dimension_value = ? OR dimension_value IN ("+topWorkload+" AND w.name = ?))", h.name, h.name)
 	case h.namespace != "":
