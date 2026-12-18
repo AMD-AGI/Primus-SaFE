@@ -89,73 +89,76 @@
     :closable="false"
     :title="`Alerts of ${unavailableText(unavailable)} are not shown.`"
   />
+  <el-alert
+    v-if="truncated.length"
+    class="mt-4"
+    type="warning"
+    show-icon
+    :closable="false"
+    :title="`Alerts of ${truncated.join(', ')} were read only in part: only the newest are listed and counted.`"
+  />
 
   <el-card class="mt-4 safe-card" shadow="never">
-    <DataPlaneUnavailable v-if="failure" :failure="failure" @retry="loadList" />
-    <template v-else>
-      <el-table
-        :data="rows"
-        v-loading="loading"
-        :element-loading-text="$loadingText"
-        row-class-name="cursor-pointer"
-        @row-click="
-          (row: AlertItem) => router.push({ name: 'AlertDetail', params: { id: row.id } })
-        "
-      >
-        <el-table-column label="Severity" width="110">
-          <template #default="{ row }">
-            <el-tag :type="SEVERITY_TAG[row.severity as AlertSeverity]" size="small">
-              {{ row.severity }}
+    <el-table
+      :data="rows"
+      v-loading="loading"
+      :element-loading-text="$loadingText"
+      row-class-name="cursor-pointer"
+      @row-click="(row: AlertItem) => router.push({ name: 'AlertDetail', params: { id: row.id } })"
+    >
+      <el-table-column label="Severity" width="110">
+        <template #default="{ row }">
+          <el-tag :type="SEVERITY_TAG[row.severity as AlertSeverity] ?? 'info'" size="small">
+            {{ row.severity }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="Alert" min-width="280">
+        <template #default="{ row }">
+          <div class="font-medium">{{ row.name }}</div>
+          <div class="text-[12px] text-[var(--el-text-color-secondary)] truncate">
+            {{ row.summary }}
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="Subject" min-width="220">
+        <template #default="{ row }">
+          <AlertSubjectLink :subject="row.subject" />
+          <div class="text-[12px] text-[var(--el-text-color-secondary)]">
+            {{ row.subject.kind }} · {{ row.cluster }}
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="State" width="190">
+        <template #default="{ row }">
+          <div class="flex items-center gap-2">
+            <el-tag :type="STATE_TAG[row.state as AlertState]" effect="plain" size="small">
+              {{ row.state }}
             </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="Alert" min-width="280">
-          <template #default="{ row }">
-            <div class="font-medium">{{ row.name }}</div>
-            <div class="text-[12px] text-[var(--el-text-color-secondary)] truncate">
-              {{ row.summary }}
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="Subject" min-width="220">
-          <template #default="{ row }">
-            <AlertSubjectLink :subject="row.subject" />
-            <div class="text-[12px] text-[var(--el-text-color-secondary)]">
-              {{ row.subject.kind }} · {{ row.cluster }}
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="State" width="190">
-          <template #default="{ row }">
-            <div class="flex items-center gap-2">
-              <el-tag :type="STATE_TAG[row.state as AlertState]" effect="plain" size="small">
-                {{ row.state }}
-              </el-tag>
-              <el-tooltip v-if="row.silenced" :content="row.silences.join(', ')" placement="top">
-                <el-tag type="info" effect="plain" size="small">silenced</el-tag>
-              </el-tooltip>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="Started" width="170">
-          <template #default="{ row }">{{ formatTimeStr(row.startsAt) }}</template>
-        </el-table-column>
-        <el-table-column label="Last Seen" width="170">
-          <template #default="{ row }">{{ formatTimeStr(row.lastSeenAt) }}</template>
-        </el-table-column>
-        <el-table-column label="Count" prop="count" width="80" align="right" />
-      </el-table>
-      <el-pagination
-        v-model:current-page="page"
-        v-model:page-size="pageSize"
-        class="mt-4 justify-end"
-        :page-sizes="[20, 50, 100]"
-        :total="totalCount"
-        layout="total, sizes, prev, pager, next"
-        @current-change="loadList"
-        @size-change="onSizeChange"
-      />
-    </template>
+            <el-tooltip v-if="row.silenced" :content="row.silences.join(', ')" placement="top">
+              <el-tag type="info" effect="plain" size="small">silenced</el-tag>
+            </el-tooltip>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="Started" width="170">
+        <template #default="{ row }">{{ formatTimeStr(row.startsAt) }}</template>
+      </el-table-column>
+      <el-table-column label="Last Seen" width="170">
+        <template #default="{ row }">{{ formatTimeStr(row.lastSeenAt) }}</template>
+      </el-table-column>
+      <el-table-column label="Count" prop="count" width="80" align="right" />
+    </el-table>
+    <el-pagination
+      v-model:current-page="page"
+      v-model:page-size="pageSize"
+      class="mt-4 justify-end"
+      :page-sizes="[20, 50, 100]"
+      :total="totalCount"
+      layout="total, sizes, prev, pager, next"
+      @current-change="loadList"
+      @size-change="onSizeChange"
+    />
   </el-card>
 </template>
 
@@ -163,7 +166,6 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
-import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
 import StatCard from '@/components/Base/StatCard.vue'
 import { getAlertSummary, listAlerts } from '@/services/alert'
 import type {
@@ -176,7 +178,6 @@ import type {
 } from '@/services/alert/type'
 import { useClusterStore } from '@/stores/cluster'
 import { formatTimeStr } from '@/utils'
-import { dataPlaneFailureOf, type DataPlaneFailure } from '@/utils/httpStatus'
 import AlertSubjectLink from './Components/AlertSubjectLink.vue'
 import {
   DEFAULT_WINDOW,
@@ -210,14 +211,15 @@ const setQuery = (patch: Record<string, string | undefined>) =>
 const rows = ref<AlertItem[]>([])
 const totalCount = ref(0)
 const unavailable = ref<UnavailableCluster[]>([])
+const truncated = ref<string[]>([])
 const summary = ref<AlertSummary | null>(null)
-const failure = ref<DataPlaneFailure>()
 const loading = ref(false)
 const page = ref(1)
 const pageSize = ref(50)
 
-const total = (c: SeverityCounts) => c.critical + c.warning + c.info
-const breakdown = (c: SeverityCounts) => SEVERITIES.map((s) => `${s} ${c[s]}`).join(' · ')
+const total = (c: SeverityCounts) => c.critical + c.warning + c.info + c.other
+const breakdown = (c: SeverityCounts) =>
+  [...SEVERITIES.map((s) => `${s} ${c[s]}`), ...(c.other ? [`other ${c.other}`] : [])].join(' · ')
 
 // Responses of an older request must not overwrite a newer one.
 const seq = { list: 0, summary: 0 }
@@ -225,7 +227,6 @@ const seq = { list: 0, summary: 0 }
 async function loadList() {
   const id = ++seq.list
   loading.value = true
-  failure.value = undefined
   try {
     const res = await listAlerts({
       ...filterFromQuery(route.query),
@@ -236,8 +237,7 @@ async function loadList() {
     rows.value = res.items ?? []
     totalCount.value = res.totalCount
     unavailable.value = res.unavailableClusters ?? []
-  } catch (e) {
-    if (id === seq.list) failure.value = dataPlaneFailureOf(e)
+    truncated.value = res.truncatedClusters ?? []
   } finally {
     if (id === seq.list) loading.value = false
   }

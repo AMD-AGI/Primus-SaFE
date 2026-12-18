@@ -17,7 +17,13 @@ export type AlertSeverity = 'critical' | 'warning' | 'info'
 export type AlertState = 'firing' | 'resolved'
 
 export type AlertSubject =
-  | { kind: 'node' | 'cluster'; name: string; cluster: string }
+  | {
+      kind: 'node' | 'cluster'
+      name: string
+      cluster: string
+      /** A node's workspace, when it is in one. */
+      workspace?: string
+    }
   | {
       kind: 'workload'
       /** The workload's SaFE id; the uid its cluster recorded when SaFE does not know it. */
@@ -47,7 +53,8 @@ export interface AlertItem {
   fingerprint: string
   rule: string
   name: string
-  severity: AlertSeverity
+  /** critical, warning or info from SaFE's rules; a data plane's own alerts may carry another. */
+  severity: string
   state: AlertState
   silenced: boolean
   /** The silences holding it back. */
@@ -80,6 +87,11 @@ export type AlertQuery = AlertFilter & ListParams
 
 export interface ListAlertsResp extends ListResp<AlertItem> {
   unavailableClusters: UnavailableCluster[]
+  /**
+   * Clusters whose alerts were read only in part (more than 5000 in the window, or a page that
+   * failed): their newest are listed, and `totalCount` counts only those.
+   */
+  truncatedClusters?: string[]
 }
 
 export interface AlertEvent {
@@ -96,13 +108,15 @@ export interface AlertDetail extends AlertItem {
   deliveries: DeliveryItem[]
 }
 
-export type SeverityCounts = Record<AlertSeverity, number>
+/** `other` counts every severity but the three, an empty one included. */
+export type SeverityCounts = Record<AlertSeverity | 'other', number>
 
 export interface AlertSummary {
   firing: SeverityCounts
   resolved: SeverityCounts
   silenced: number
   unavailableClusters: UnavailableCluster[]
+  truncatedClusters?: string[]
 }
 
 // Rules
@@ -201,6 +215,15 @@ export interface Silence extends SilenceSpec {
   state: SilenceState
   createdBy: string
   creationTime: string
+}
+
+/**
+ * A member sees the silences acting on the alerts they can see. The clusters whose alerts could
+ * not be read, or were read only in part, are listed: silences acting on them may be missing.
+ */
+export interface ListSilencesResp extends ListResp<Silence> {
+  unavailableClusters?: UnavailableCluster[]
+  truncatedClusters?: string[]
 }
 
 export interface SilenceQuery extends ListParams {

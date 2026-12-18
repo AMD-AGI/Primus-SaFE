@@ -12,6 +12,23 @@
     </el-button>
   </div>
 
+  <el-alert
+    v-if="unavailable.length"
+    class="mt-4"
+    type="warning"
+    show-icon
+    :closable="false"
+    :title="`Silences acting on the alerts of ${unavailableText(unavailable)} may be missing.`"
+  />
+  <el-alert
+    v-if="truncated.length"
+    class="mt-4"
+    type="warning"
+    show-icon
+    :closable="false"
+    :title="`Silences acting on older alerts of ${truncated.join(', ')} may be missing: their alerts were read only in part.`"
+  />
+
   <el-card class="mt-4 safe-card" shadow="never">
     <el-table :data="rows" v-loading="loading" :element-loading-text="$loadingText">
       <el-table-column label="Name" min-width="200">
@@ -108,11 +125,11 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CircleClose, CopyDocument, Delete, Plus, Refresh, View } from '@element-plus/icons-vue'
 import { deleteSilence, expireSilence, listSilences } from '@/services/alert'
-import type { Silence, SilenceState } from '@/services/alert/type'
+import type { Silence, SilenceState, UnavailableCluster } from '@/services/alert/type'
 import { useUserStore } from '@/stores/user'
 import { formatTimeStr } from '@/utils'
 import SilenceDialog from './Components/SilenceDialog.vue'
-import { SILENCE_STATE_TAG, formatMatcher } from './alertView'
+import { SILENCE_STATE_TAG, formatMatcher, unavailableText } from './alertView'
 import { confirmDelete } from './confirmDelete'
 
 const router = useRouter()
@@ -121,6 +138,8 @@ const userStore = useUserStore()
 const state = ref<SilenceState | ''>('')
 const rows = ref<Silence[]>([])
 const totalCount = ref(0)
+const unavailable = ref<UnavailableCluster[]>([])
+const truncated = ref<string[]>([])
 const loading = ref(false)
 const page = ref(1)
 const pageSize = ref(50)
@@ -141,6 +160,8 @@ async function load() {
     if (id !== seq) return
     rows.value = res.items ?? []
     totalCount.value = res.totalCount
+    unavailable.value = res.unavailableClusters ?? []
+    truncated.value = res.truncatedClusters ?? []
   } finally {
     if (id === seq) loading.value = false
   }

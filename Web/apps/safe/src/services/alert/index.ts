@@ -14,11 +14,11 @@ import type {
   ListAlertsResp,
   ListParams,
   ListResp,
+  ListSilencesResp,
   NotificationChannel,
   NotificationTemplate,
   PreviewTemplateReq,
   PreviewTemplateResp,
-  Silence,
   SilenceQuery,
   SilenceSpec,
   TemplateSpec,
@@ -29,11 +29,12 @@ const path = (base: string, name: string) => `${base}/${encodeURIComponent(name)
 
 // Alerts are read from each cluster's data plane.
 
+// A cluster that cannot be read is reported in `unavailableClusters`, not as a failed request.
 export const listAlerts = (params: AlertQuery): Promise<ListAlertsResp> =>
-  request.get('/alerts', { params, dataPlaneRead: true })
+  request.get('/alerts', { params })
 
 export const getAlertSummary = (params: AlertFilter): Promise<AlertSummary> =>
-  request.get('/alerts/summary', { params, dataPlaneRead: true })
+  request.get('/alerts/summary', { params })
 
 /** An alert the user may not see answers 404 too, so the detail page says "not found" in place. */
 export const getAlert = (id: string): Promise<AlertDetail> =>
@@ -64,7 +65,7 @@ export const validateAlertRule = (
 
 // Silences
 
-export const listSilences = (params?: SilenceQuery): Promise<ListResp<Silence>> =>
+export const listSilences = (params?: SilenceQuery): Promise<ListSilencesResp> =>
   request.get('/alert-silences', { params })
 
 export const createSilence = (data: SilenceSpec): Promise<unknown> =>

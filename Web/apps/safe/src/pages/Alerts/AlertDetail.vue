@@ -28,7 +28,9 @@
       <el-card class="safe-card" shadow="never">
         <div class="flex flex-wrap items-center gap-3">
           <h2 class="text-xl font-semibold">{{ alert.name }}</h2>
-          <el-tag :type="SEVERITY_TAG[alert.severity]">{{ alert.severity }}</el-tag>
+          <el-tag :type="SEVERITY_TAG[alert.severity as AlertSeverity] ?? 'info'">
+            {{ alert.severity }}
+          </el-tag>
           <el-tag :type="STATE_TAG[alert.state]" effect="plain">{{ alert.state }}</el-tag>
           <el-tag v-if="alert.silenced" type="info" effect="plain">silenced</el-tag>
         </div>
@@ -55,10 +57,7 @@
             {{ formatTimeStr(alert.endsAt ?? alert.lastSeenAt) }}
           </el-descriptions-item>
           <el-descriptions-item label="Count">{{ alert.count }}</el-descriptions-item>
-          <el-descriptions-item
-            v-if="alert.subject.kind === 'workload' && alert.subject.workspace"
-            label="Workspace"
-          >
+          <el-descriptions-item v-if="alert.subject.workspace" label="Workspace">
             {{ alert.subject.workspace }}
           </el-descriptions-item>
           <el-descriptions-item v-if="alert.silences.length" label="Silenced By" :span="3">
@@ -124,7 +123,7 @@ import { computed, ref, watch } from 'vue'
 import { MuteNotification, Refresh } from '@element-plus/icons-vue'
 import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
 import { getAlert } from '@/services/alert'
-import type { AlertDetail } from '@/services/alert/type'
+import type { AlertDetail, AlertSeverity } from '@/services/alert/type'
 import { useUserStore } from '@/stores/user'
 import { formatTimeStr } from '@/utils'
 import { dataPlaneFailureOf, statusOf, type DataPlaneFailure } from '@/utils/httpStatus'
