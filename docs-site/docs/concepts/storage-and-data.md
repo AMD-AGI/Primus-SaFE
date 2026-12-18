@@ -92,7 +92,7 @@ rules, checked when the Workload is created:
 
 - Each listed path is one of the sandbox's `hostpath` entries, written as a clean absolute path.
 - It lies under a `hostpath` volume the workspace mounts into sandboxes, and that volume is not
-  `ReadOnlyMany`.
+  `ReadOnlyMany` and does not have `enableUserDir`.
 - No `hostpath` entry of the sandbox equals or contains another, so no read-only directory lies
   inside a read-write one.
 - The sandbox does not mount workspace storage, read-write or read-only, and that cannot be
@@ -102,8 +102,8 @@ rules, checked when the Workload is created:
 
 Paths are compared as written. A symbolic link inside the volume is followed when the entry is
 mounted, so a read-write entry that is a link to another directory of the volume writes that
-directory. An entry the workspace no longer mounts into sandboxes is mounted read-only the next
-time the sandbox's Pod is created.
+directory. An entry the workspace no longer mounts into sandboxes, or mounts through a volume
+with `enableUserDir`, is mounted read-only the next time the sandbox's Pod is created.
 
 The platform does not create, size or clean up these directories, and sandboxes that mount the
 same directory share it.

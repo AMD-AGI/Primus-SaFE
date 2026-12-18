@@ -777,11 +777,17 @@ func buildPersistentVolumeMounts(workload *v1.Workload, workspace *v1.Workspace)
 
 // sandboxHostPathReadOnly reports whether a sandbox mounts a spec.hostpath entry read-only: every
 // entry except the ones v1.WorkloadHostPathReadWriteAnnotation lists, every entry its workspace
-// does not declare for sandboxes, and every entry of a sandbox on external capacity.
+// does not declare for sandboxes or declares under a volume with user directories, and every
+// entry of a sandbox on external capacity.
 func sandboxHostPathReadOnly(workload *v1.Workload, workspace *v1.Workspace, hostpath string) bool {
-	return commonworkload.IsSandBox(workload) &&
-		(isExternalWorkload(workload) || !v1.IsReadWriteHostPath(workload, hostpath) ||
-			commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, hostpath).Root == "")
+	if !commonworkload.IsSandBox(workload) {
+		return false
+	}
+	if isExternalWorkload(workload) || !v1.IsReadWriteHostPath(workload, hostpath) {
+		return true
+	}
+	declared := commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, hostpath)
+	return declared.Root == "" || declared.UserDir
 }
 
 // hostPathInWorkspaceVolume reports whether a spec.hostpath entry equals, lies under or contains the

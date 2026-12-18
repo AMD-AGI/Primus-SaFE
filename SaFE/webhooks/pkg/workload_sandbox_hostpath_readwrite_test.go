@@ -34,11 +34,15 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 		Volumes: []v1.WorkspaceVolume{{Id: 1, Type: v1.HOSTPATH, MountPath: "/models", HostPath: "/models",
 			AccessMode: corev1.ReadOnlyMany}},
 	}}
+	userDirs := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-home"}, Spec: v1.WorkspaceSpec{
+		Volumes: []v1.WorkspaceVolume{{Id: 1, Type: v1.HOSTPATH, MountPath: "/home", HostPath: "/home",
+			EnableUserDir: true}},
+	}}
 	external := sandboxHostPathWorkspace()
 	external.Name = "ws-ext"
 	external.Labels = map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}
 	v := &WorkloadValidator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).
-		WithObjects(sandboxHostPathWorkspace(), readOnly, external).Build()}
+		WithObjects(sandboxHostPathWorkspace(), readOnly, external, userDirs).Build()}
 	ctx := context.Background()
 
 	for _, allowed := range []*v1.Workload{
@@ -65,7 +69,7 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 		{readWriteSandbox(`["/shared_nfs/b"]`, "/shared_nfs/a"), "is not a hostpath entry of the sandbox"},
 		{readWriteSandbox(`["/shared_nfs/a"]`), "is not a hostpath entry of the sandbox"},
 		{readWriteSandbox(`["/shared_nfs/a/b"]`, "/shared_nfs/a", "/shared_nfs/a/b"), "/shared_nfs/a and /shared_nfs/a/b overlap"},
-		{readWriteSandbox(`["/shared_nfs"]`, "/shared_nfs/models", "/shared_nfs"), "/shared_nfs/models and /shared_nfs overlap"},
+		{readWriteSandbox(`["/shared_nfs"]`, "/shared_nfs/models", "/shared_nfs"), "/shared_nfs and /shared_nfs/models overlap"},
 		{readWriteSandbox(`["/etc"]`, "/etc"), "is not declared by workspace ws1"},
 	} {
 		assert.ErrorContains(t, v.validateSandbox(ctx, c.workload, nil), c.want)
@@ -82,6 +86,13 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 	declaredReadOnly := readWriteSandbox(`["/models/m1"]`, "/models/m1")
 	declaredReadOnly.Spec.Workspace = "ws-ro"
 	assert.ErrorContains(t, v.validateSandbox(ctx, declaredReadOnly, nil), "workspace ws-ro declares /models/m1 read-only")
+
+	underUserDirs := readWriteSandbox(`["/home/export/t1"]`, "/home/export/t1")
+	underUserDirs.Spec.Workspace = "ws-home"
+	assert.ErrorContains(t, v.validateSandbox(ctx, underUserDirs, nil), "volume with user directories")
+	readOnlyUnderUserDirs := readWriteSandbox(`[]`, "/home/export/t1")
+	readOnlyUnderUserDirs.Spec.Workspace = "ws-home"
+	assert.NilError(t, v.validateSandbox(ctx, readOnlyUnderUserDirs, nil))
 
 	inExternal := readWriteSandbox(`["/shared_nfs/a"]`, "/shared_nfs/a")
 	inExternal.Spec.Workspace = "ws-ext"
@@ -109,6 +120,8 @@ func TestSandboxReadWriteHostPathIsImmutable(t *testing.T) {
 	assert.ErrorContains(t, v.validateImmutableFields(removed, old), "immutable")
 	added := readWriteSandbox(`["/shared_nfs/a"]`, "/shared_nfs/a", "/shared_nfs/b")
 	assert.ErrorContains(t, v.validateImmutableFields(added, removed), "immutable")
+	addedEmpty := readWriteSandbox(``, "/shared_nfs/a", "/shared_nfs/b")
+	assert.ErrorContains(t, v.validateImmutableFields(addedEmpty, removed), "immutable")
 
 	storageOn := old.DeepCopy()
 	v1.SetAnnotation(storageOn, v1.UseWorkspaceStorageAnnotation, v1.TrueStr)

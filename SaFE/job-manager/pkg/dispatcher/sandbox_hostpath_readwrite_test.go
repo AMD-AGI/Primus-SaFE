@@ -89,3 +89,17 @@ func TestSandboxReadWriteHostPathNoLongerDeclared(t *testing.T) {
 		assert.DeepEqual(t, got["containers"], map[string]bool{"/apps/tickets/t1": true})
 	}
 }
+
+// An entry under a volume with user directories is mounted read-only, whatever the read-write
+// annotation lists.
+func TestSandboxReadWriteHostPathUnderUserDirs(t *testing.T) {
+	workspace := readWriteWorkspace()
+	workspace.Spec.Volumes[1].EnableUserDir = true
+	obj, workload, spec := renderWorkload(t, common.SandboxKind, workspace, []string{"/apps/tickets/t1"},
+		func(w *v1.Workload) {
+			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
+			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, `["/apps/tickets/t1"]`)
+		})
+	got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
+	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps/tickets/t1": true})
+}

@@ -2229,8 +2229,9 @@ func (v *WorkloadValidator) validateSandbox(ctx context.Context, newWorkload, ol
 // validateSandboxReadWriteHostPath holds the hostpath entries a sandbox asks to mount read-write
 // (v1.WorkloadHostPathReadWriteAnnotation) to these rules: the sandbox mounts no workspace storage
 // and does not ask for it read-only, its workspace is not external, each listed path is a hostpath
-// entry that no volume of the workspace declares read-only, and no hostpath entry of the sandbox
-// contains another, so that no read-only entry lies inside a read-write one. Paths are compared as
+// entry that no volume of the workspace declares read-only and that does not lie under a volume
+// with user directories, and no hostpath entry of the sandbox contains another, so that no
+// read-only entry lies inside a read-write one. Paths are compared as
 // written: a symbolic link inside the volume is followed when the entry is mounted.
 func validateSandboxReadWriteHostPath(workload *v1.Workload, workspace *v1.Workspace) error {
 	annotation := field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation)
@@ -2258,18 +2259,19 @@ func validateSandboxReadWriteHostPath(workload *v1.Workload, workspace *v1.Works
 		if !slice.Contains(entries, path) {
 			return field.Invalid(annotation, path, "is not a hostpath entry of the sandbox")
 		}
-		if commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, path).ReadOnly {
+		declared := commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, path)
+		if declared.ReadOnly {
 			return field.Forbidden(annotation, fmt.Sprintf("workspace %s declares %s read-only",
 				workload.Spec.Workspace, path))
 		}
-	}
-	for i, a := range entries {
-		for _, b := range entries[i+1:] {
-			if commonworkload.HostPathsOverlap(a, b) {
-				return field.Forbidden(field.NewPath("spec").Key("hostpath"), fmt.Sprintf(
-					"%s and %s overlap; a sandbox with a read-write hostpath mounts no hostpath inside another", a, b))
-			}
+		if declared.UserDir {
+			return field.Forbidden(annotation, fmt.Sprintf(
+				"%s lies under a volume with user directories, which a sandbox mounts read-only", path))
 		}
+	}
+	if a, b, overlap := commonworkload.OverlappingHostPaths(entries); overlap {
+		return field.Forbidden(field.NewPath("spec").Key("hostpath"), fmt.Sprintf(
+			"%s and %s overlap; a sandbox with a read-write hostpath mounts no hostpath inside another", a, b))
 	}
 	return nil
 }
@@ -2735,8 +2737,10 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkspaceStorageReadOnlyAnnotation), "immutable")
 	}
 	// The access mode of a mount is part of the Pod spec, which a running Pod cannot change.
-	if v1.GetAnnotation(newWorkload, v1.WorkloadHostPathReadWriteAnnotation) !=
-		v1.GetAnnotation(oldWorkload, v1.WorkloadHostPathReadWriteAnnotation) {
+	if v1.HasAnnotation(newWorkload, v1.WorkloadHostPathReadWriteAnnotation) !=
+		v1.HasAnnotation(oldWorkload, v1.WorkloadHostPathReadWriteAnnotation) ||
+		v1.GetAnnotation(newWorkload, v1.WorkloadHostPathReadWriteAnnotation) !=
+			v1.GetAnnotation(oldWorkload, v1.WorkloadHostPathReadWriteAnnotation) {
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation), "immutable")
 	}
 	// A read-write hostpath is admitted only with workspace storage off.

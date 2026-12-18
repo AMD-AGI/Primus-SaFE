@@ -115,10 +115,10 @@ func TestDeclaredHostPathRootOnlyWhatTheVolumeShows(t *testing.T) {
 		{"/home/users", DeclaredHostPath{}},
 		{"/home/users/u1", DeclaredHostPath{}},
 		{"/home/users/u2/x", DeclaredHostPath{}},
-		{"/home/models", DeclaredHostPath{Root: "/home/models"}},
-		{"/home/hyperloom/runner-cache", DeclaredHostPath{Root: "/home/hyperloom", Sub: "runner-cache"}},
-		{"/home/usersX/a", DeclaredHostPath{Root: "/home/usersX", Sub: "a"}},
-		{"/nfs/site/models/m", DeclaredHostPath{Root: "/nfs/site/models", Sub: "m", ReadOnly: true}},
+		{"/home/models", DeclaredHostPath{Root: "/home/models", UserDir: true}},
+		{"/home/hyperloom/runner-cache", DeclaredHostPath{Root: "/home/hyperloom", Sub: "runner-cache", UserDir: true}},
+		{"/home/usersX/a", DeclaredHostPath{Root: "/home/usersX", Sub: "a", UserDir: true}},
+		{"/nfs/site/models/m", DeclaredHostPath{Root: "/nfs/site/models", Sub: "m", ReadOnly: true, UserDir: true}},
 		{"/nfs/site", DeclaredHostPath{}},
 		{"/nfs/site/users/u1", DeclaredHostPath{}},
 		{"/nfs/other", DeclaredHostPath{}},
@@ -199,4 +199,65 @@ func TestHostPathVolumeRoot(t *testing.T) {
 	}
 	root, sub := HostPathVolumeRoot(nil, v1.TrainScope, "/home")
 	assert.Equal(t, root+sub, "")
+}
+
+// The root of an entry under a volume with user directories is marked, unless a volume without
+// them mounts that same directory.
+func TestDeclaredHostPathRootUnderUserDirs(t *testing.T) {
+	ws := &v1.Workspace{Spec: v1.WorkspaceSpec{Volumes: []v1.WorkspaceVolume{
+		{Id: 1, Type: v1.HOSTPATH, HostPath: "/home", EnableUserDir: true},
+		{Id: 2, Type: v1.HOSTPATH, HostPath: "/home/team"},
+		{Id: 3, Type: v1.HOSTPATH, HostPath: "/apps"},
+	}}}
+	for _, c := range []struct {
+		in, root string
+		userDir  bool
+	}{
+		{"/home/export", "/home/export", true},
+		{"/home/export/a", "/home/export", true},
+		{"/home/team", "/home/team", false},
+		{"/home/team/a", "/home/team", false},
+		{"/apps/a", "/apps", false},
+		{"/home/users/u1", "", false},
+	} {
+		got := DeclaredHostPathRoot(ws, v1.SandboxScope, c.in)
+		assert.Equal(t, got.Root, c.root, c.in)
+		assert.Equal(t, got.UserDir, c.userDir, c.in)
+	}
+}
+
+// Two paths overlap when they are the same directory or one lies under the other; a sibling whose
+// name starts with another path does not. OverlappingHostPaths finds such a pair in any order.
+func TestOverlappingHostPaths(t *testing.T) {
+	assert.Equal(t, HostPathsOverlap("/a", "/a"), true)
+	assert.Equal(t, HostPathsOverlap("/a", "/a/b"), true)
+	assert.Equal(t, HostPathsOverlap("/a/b", "/a"), true)
+	assert.Equal(t, HostPathsOverlap("/", "/a"), true)
+	assert.Equal(t, HostPathsOverlap("/a", "/a-b"), false)
+	assert.Equal(t, HostPathsOverlap("/a/b", "/a/c"), false)
+
+	for _, paths := range [][]string{
+		nil,
+		{"/a"},
+		{"/a", "/b", "/a-b", "/a.b", "/ab"},
+		{"/a/b", "/a/c", "/a-b/c", "/b/a"},
+	} {
+		_, _, ok := OverlappingHostPaths(paths)
+		assert.Equal(t, ok, false, "%v", paths)
+	}
+	for _, c := range []struct {
+		paths []string
+		a, b  string
+	}{
+		{[]string{"/a", "/a"}, "/a", "/a"},
+		{[]string{"/a/b", "/x", "/a"}, "/a", "/a/b"},
+		{[]string{"/a", "/a-b", "/a.b", "/a/b"}, "/a", "/a/b"},
+		{[]string{"/x/y/z", "/b", "/x/y"}, "/x/y", "/x/y/z"},
+		{[]string{"/b", "/", "/a"}, "/", "/a"},
+	} {
+		a, b, ok := OverlappingHostPaths(c.paths)
+		assert.Equal(t, ok, true, "%v", c.paths)
+		assert.Equal(t, a, c.a, "%v", c.paths)
+		assert.Equal(t, b, c.b, "%v", c.paths)
+	}
 }

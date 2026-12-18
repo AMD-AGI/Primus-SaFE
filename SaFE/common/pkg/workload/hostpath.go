@@ -7,6 +7,7 @@ package workload
 
 import (
 	"path/filepath"
+	"sort"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -87,6 +88,10 @@ type DeclaredHostPath struct {
 	// ReadOnly is set when every volume that declares the entry is read-only, so that no volume of
 	// the workspace shows the entry to the workload writable.
 	ReadOnly bool
+	// UserDir is set when Root is a directory directly under a volume with user directories that no
+	// other volume mounts: the mount source is then a directory the entry names, not one a volume
+	// names.
+	UserDir bool
 }
 
 // DeclaredHostPathRoot returns where hostpath lies among what the workspace declares for workloads
@@ -111,8 +116,11 @@ func DeclaredHostPathRoot(workspace *v1.Workspace, scope v1.WorkspaceScope, host
 			continue
 		}
 		writable = writable || !root.ReadOnly
-		if len(path) > len(declared.Root) {
-			declared.Root = path
+		switch {
+		case len(path) > len(declared.Root):
+			declared.Root, declared.UserDir = path, root.UserDirs
+		case len(path) == len(declared.Root):
+			declared.UserDir = declared.UserDir && root.UserDirs
 		}
 	}
 	if declared.Root == "" {
@@ -176,6 +184,21 @@ func UndeclaredHostPaths(workspace *v1.Workspace, scope v1.WorkspaceScope, hostp
 		}
 	}
 	return undeclared
+}
+
+// OverlappingHostPaths returns two of the clean absolute paths that are the same directory or lie
+// one under the other, the containing one first, and whether there is such a pair.
+func OverlappingHostPaths(paths []string) (string, string, bool) {
+	// With '/' ordered before every other byte, a path is followed directly by the paths under it.
+	key := func(p string) string { return strings.ReplaceAll(p, "/", "\x00") }
+	sorted := append([]string(nil), paths...)
+	sort.Slice(sorted, func(i, j int) bool { return key(sorted[i]) < key(sorted[j]) })
+	for i := 1; i < len(sorted); i++ {
+		if HostPathsOverlap(sorted[i-1], sorted[i]) {
+			return sorted[i-1], sorted[i], true
+		}
+	}
+	return "", "", false
 }
 
 // HostPathVolumeRoot returns the longest hostPath of a hostpath volume of the workspace mounted
