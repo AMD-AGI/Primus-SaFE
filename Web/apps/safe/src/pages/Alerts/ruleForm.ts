@@ -66,7 +66,10 @@ export const fromPairs = (pairs: KeyValue[]): Record<string, string> =>
 
 /** The editor's form: both condition blocks are kept, so switching the type loses nothing. */
 export interface RuleForm
-  extends Pick<AlertRuleSpec, 'name' | 'type' | 'severity' | 'clusters' | 'disabled'> {
+  extends Pick<
+    AlertRuleSpec,
+    'name' | 'type' | 'severity' | 'clusters' | 'disabled' | 'generation'
+  > {
   metric: Required<MetricRuleSpec>
   log: Required<LogRuleSpec>
   subject: { key: string; title: string }
@@ -82,6 +85,7 @@ export const ruleFormOf = (rule?: AlertRuleSpec): RuleForm => ({
   // A table row is a reactive proxy, which structuredClone refuses.
   clusters: rule ? JSON.parse(JSON.stringify(rule.clusters)) : { names: [] },
   disabled: rule?.disabled ?? false,
+  generation: rule?.generation,
   metric: { expr: '', for: '', keepFiringFor: '', ...rule?.metric },
   log: {
     source: 'event',
@@ -132,6 +136,7 @@ export const ruleSpecOf = (f: RuleForm): AlertRuleSpec => {
     annotations: fromPairs(f.annotations),
     ...(channels.length ? { notification: { channels, ...(template ? { template } : {}) } } : {}),
     disabled: f.disabled,
+    ...(f.generation ? { generation: f.generation } : {}),
   }
 }
 

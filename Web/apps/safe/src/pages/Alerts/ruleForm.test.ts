@@ -12,6 +12,7 @@ const RULE: AlertRule = {
   annotations: { summary: 'GPU hang on {{ $labels.node }}' },
   notification: { channels: ['teams-infra'] },
   disabled: false,
+  generation: 3,
   clusterCount: 2,
   syncedCount: 1,
   clusterStatus: [{ name: 'crusoe', synced: false, message: 'VMRule rejected' }],
@@ -32,6 +33,12 @@ describe('specOf', () => {
 describe('ruleSpecOf', () => {
   it('sends a rule edited in the form as it was read', () => {
     expect(ruleSpecOf(ruleFormOf(specOf(RULE)))).toEqual(specOf(RULE))
+  })
+
+  // A PUT with the generation read is refused when someone else changed the rule since.
+  it('sends the generation read, and none for a new rule', () => {
+    expect(ruleSpecOf(ruleFormOf(specOf(RULE))).generation).toBe(3)
+    expect(ruleSpecOf(ruleFormOf())).not.toHaveProperty('generation')
   })
 
   // The interface refuses a rule carrying the other type's block.
