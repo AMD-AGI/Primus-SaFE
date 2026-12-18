@@ -458,27 +458,38 @@ func alertLabels(cluster string, alert *v1.Alert) labels.Set {
 // inhibited reports whether an alert about a GPU, an RDMA device or a workload on a node is held back by a critical
 // alert about the node itself, firing on the same cluster.
 func inhibited(alert *v1.Alert, others amdlisters.AlertNamespaceLister) bool {
-	switch alert.Status.Labels["entity_scope"] {
-	case "gpu", "rdma", "workload":
-	default:
-		return false
-	}
-	node := nodeOf(alert)
-	if node == "" {
+	if !inhibitable(alert) {
 		return false
 	}
 	all, err := others.List(labels.Everything())
 	if err != nil {
 		return false
 	}
-	for _, o := range all {
-		st := o.Status
-		if o.Name != alert.Name && st.State == v1.AlertStateFiring && st.Severity == string(v1.AlertSeverityCritical) &&
-			st.Labels["entity_scope"] == "node" && nodeOf(o) == node {
-			return true
-		}
+	return criticalNodes(all)[nodeOf(alert)]
+}
+
+// inhibitable reports whether an alert is about a GPU, an RDMA device or a workload on a known node, which a
+// critical alert about the node holds back.
+func inhibitable(alert *v1.Alert) bool {
+	switch alert.Status.Labels["entity_scope"] {
+	case "gpu", "rdma", "workload":
+		return nodeOf(alert) != ""
 	}
 	return false
+}
+
+// criticalNodes are the nodes a critical alert about the node itself fires on.
+func criticalNodes(alerts []*v1.Alert) map[string]bool {
+	out := map[string]bool{}
+	for _, o := range alerts {
+		st := o.Status
+		if st.State == v1.AlertStateFiring && st.Severity == string(v1.AlertSeverityCritical) && st.Labels["entity_scope"] == "node" {
+			if node := nodeOf(o); node != "" {
+				out[node] = true
+			}
+		}
+	}
+	return out
 }
 
 // nodeOf is the node an alert is about: its subject's node, else its node label.

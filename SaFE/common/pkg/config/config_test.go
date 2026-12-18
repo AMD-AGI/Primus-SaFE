@@ -135,6 +135,17 @@ func TestGettersDefaults(t *testing.T) {
 	testifyassert.Equal(t, "", GetModelOptimizationClawBaseURL())
 }
 
+// The alert group wait is 30 seconds unless set, the value set in seconds otherwise, and 0 for 0 or less.
+func TestGetAlertGroupWait(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	testifyassert.Equal(t, 30*time.Second, GetAlertGroupWait())
+	for set, want := range map[int]time.Duration{45: 45 * time.Second, 0: 0, -5: 0} {
+		viper.Set(notificationAlertGroupWaitSecond, set)
+		testifyassert.Equal(t, want, GetAlertGroupWait(), set)
+	}
+}
+
 // TestGettersWithValues sets every scalar key and verifies the value branch.
 func TestGettersWithValues(t *testing.T) {
 	viper.Reset()

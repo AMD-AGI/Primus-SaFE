@@ -13,9 +13,11 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	amdlisters "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/listers/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alertgroup"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
 	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
@@ -156,10 +158,11 @@ func (d *Dispatcher) flush(ctx context.Context, all bool) {
 		}
 		return due[i].seq < due[j].seq
 	})
+	view := &flushView{d: d, now: now, clusters: map[string]*clusterView{}}
 	for _, g := range due {
 		var send, dropped []member
 		for _, m := range g.members {
-			if d.stillDue(ctx, m, now) {
+			if d.stillDue(ctx, m, view) {
 				send = append(send, m)
 			} else {
 				dropped = append(dropped, m)
@@ -180,31 +183,79 @@ func (d *Dispatcher) flush(ctx context.Context, all bool) {
 	}
 }
 
+// flushView is what one flush checks the gathered notifications against, each read once: the silences in effect,
+// and per cluster its lister and the nodes a critical alert fires on.
+type flushView struct {
+	d        *Dispatcher
+	now      time.Time
+	read     bool
+	silences []v1.AlertSilence
+	err      error
+	clusters map[string]*clusterView
+}
+
+// clusterView is a cluster's part of a flushView; lister is nil when the cluster is not watched.
+type clusterView struct {
+	lister   amdlisters.AlertNamespaceLister
+	critical map[string]bool
+}
+
+// activeSilences are the silences in effect at the flush, read at the first call.
+func (v *flushView) activeSilences(ctx context.Context) ([]v1.AlertSilence, error) {
+	if !v.read {
+		v.silences, v.err = v.d.activeSilences(ctx, v.now)
+		v.read = true
+	}
+	return v.silences, v.err
+}
+
+// cluster is the view of a cluster, read at the first call.
+func (v *flushView) cluster(name string) *clusterView {
+	if c, ok := v.clusters[name]; ok {
+		return c
+	}
+	c := &clusterView{}
+	if w := v.d.watcherOf(name); w != nil {
+		c.lister = w.lister
+	}
+	v.clusters[name] = c
+	return c
+}
+
+// criticalNodes are the nodes a critical alert of the cluster fires on, listed at the first call; none when the
+// list fails.
+func (c *clusterView) criticalNodes() map[string]bool {
+	if c.critical == nil {
+		c.critical = map[string]bool{}
+		if all, err := c.lister.List(labels.Everything()); err == nil {
+			c.critical = criticalNodes(all)
+		}
+	}
+	return c.critical
+}
+
 // stillDue reports whether a gathered notification is still to be sent at the flush, so the wait also catches what
-// changed meanwhile: a firing whose alert is gone, resolved or fired again, a silence that began, and, for a firing,
-// a node's critical alert that inhibits it. One left out is not marked submitted, so a resync looks at it again. An
+// changed meanwhile: a firing whose Alert object is gone, a silence that began, and, for a firing, a node's critical
+// alert that inhibits it. A firing that resolved or fired again meanwhile is still sent, so its resolved, which
+// goes where the firing went, follows it. One left out is not marked submitted, so a resync looks at it again. An
 // alert whose cluster is not watched, as when the dispatcher stops, is sent as gathered.
-func (d *Dispatcher) stillDue(ctx context.Context, m member, now time.Time) bool {
-	w := d.watcherOf(m.key.cluster)
-	if w == nil {
+func (d *Dispatcher) stillDue(ctx context.Context, m member, view *flushView) bool {
+	c := view.cluster(m.key.cluster)
+	if c.lister == nil {
 		return true
 	}
-	alert, err := w.lister.Get(m.key.name)
+	firing := m.state == v1.AlertStateFiring
+	alert, err := c.lister.Get(m.key.name)
 	if apierrors.IsNotFound(err) {
-		return m.state != v1.AlertStateFiring
+		return !firing
 	}
 	if err != nil {
 		return true
 	}
-	st := alert.Status
-	firing := m.state == v1.AlertStateFiring
-	if firing && (st.State != v1.AlertStateFiring || alerttopic.FiringKey(st.FiringID, st.StartsAt.Time, st.Count) != m.firing) {
+	if silences, err := view.activeSilences(ctx); err == nil && silencedBy(silences, alertLabels(m.key.cluster, alert)) {
 		return false
 	}
-	if silenced, err := d.silenced(ctx, alertLabels(m.key.cluster, alert), now); err == nil && silenced {
-		return false
-	}
-	return !firing || !d.cfg.Inhibit || !inhibited(alert, w.lister)
+	return !firing || !d.cfg.Inhibit || !inhibitable(alert) || !c.criticalNodes()[nodeOf(alert)]
 }
 
 // send stores the notification of a group's members to its target. One member is its alert's own notification. More

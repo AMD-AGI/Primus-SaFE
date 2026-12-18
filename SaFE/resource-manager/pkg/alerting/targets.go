@@ -34,18 +34,37 @@ func AlertID(cluster, object string) string {
 
 // silenced reports whether a silence active at now matches every one of its matchers to labels.
 func (d *Dispatcher) silenced(ctx context.Context, set labels.Set, now time.Time) (bool, error) {
-	silences := &v1.AlertSilenceList{}
-	if err := d.client.List(ctx, silences); err != nil {
+	silences, err := d.activeSilences(ctx, now)
+	if err != nil {
 		return false, err
 	}
+	return silencedBy(silences, set), nil
+}
+
+// activeSilences are the silences in effect at now.
+func (d *Dispatcher) activeSilences(ctx context.Context, now time.Time) ([]v1.AlertSilence, error) {
+	silences := &v1.AlertSilenceList{}
+	if err := d.client.List(ctx, silences); err != nil {
+		return nil, err
+	}
 	at := metav1.NewTime(now)
+	var out []v1.AlertSilence
 	for i := range silences.Items {
-		s := &silences.Items[i]
-		if s.Active(at) && matchesAll(s.Spec.Matchers, set) {
-			return true, nil
+		if silences.Items[i].Active(at) {
+			out = append(out, silences.Items[i])
 		}
 	}
-	return false, nil
+	return out, nil
+}
+
+// silencedBy reports whether one of silences matches set.
+func silencedBy(silences []v1.AlertSilence, set labels.Set) bool {
+	for i := range silences {
+		if matchesAll(silences[i].Spec.Matchers, set) {
+			return true
+		}
+	}
+	return false
 }
 
 // matchesAll reports whether every matcher matches set; a silence without matchers matches nothing.

@@ -14,10 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
@@ -279,13 +283,15 @@ func TestMergeData(t *testing.T) {
 	assert.Equal(t, "a", summarise([]string{"a"}))
 }
 
-// A resolved that comes while its firing is still gathering in a group finds no record: it is looked at again, and
-// once the group is sent, it goes where the firing went.
+// An alert that fires and resolves within the wait is told on a gathered channel: its firing, checked at the flush
+// against the watched object that has resolved since, is still sent, and its resolved, which found no record while
+// the firing gathered, is looked at again and goes where the firing went.
 func TestAResolvedWaitsForItsGroup(t *testing.T) {
 	d, db, now := newGroupingDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
 	a1, a2 := onNode("alert-1", "node-01", nil), onNode("alert-2", "node-02", nil)
 	dispatchAll(t, d, a1, a2)
 	resolved := onNode("alert-1", "node-01", func(s *v1.AlertStatus) { s.State = v1.AlertStateResolved })
+	d.watchers["c1"] = &watcher{lister: lister(resolved, a2)}
 	require.NoError(t, d.dispatch(context.Background(), alertKey{cluster: "c1", name: "alert-1"}, resolved, lister(resolved)))
 	assert.Empty(t, db.deliveries(t), "nothing is sent while the group gathers")
 
@@ -402,46 +408,159 @@ func TestAFullGroupIsSentAtOnce(t *testing.T) {
 	assert.Len(t, d.held, 1)
 }
 
-// The alerts gathered are checked again at the flush: one silenced since, one whose object is gone, one inhibited by
-// a node's critical alert that came since and one that resolved are left out and not marked submitted, so a resync
-// looks at them again.
+// gpuOn is a firing gpu-ecc alert about a GPU of node.
+func gpuOn(name, node string) *v1.Alert {
+	return alertObj(name, "gpu-ecc", v1.AlertStateFiring, func(s *v1.AlertStatus) {
+		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectNode, Name: node, Node: node}
+		s.Labels = map[string]string{"node": node, "entity_scope": "gpu"}
+	})
+}
+
+// nodeDownOn is a firing critical alert about node itself.
+func nodeDownOn(node string) *v1.Alert {
+	return alertObj("alert-down-"+node, "node-down", v1.AlertStateFiring, func(s *v1.AlertStatus) {
+		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectNode, Name: node, Node: node}
+		s.Labels = map[string]string{"node": node, "entity_scope": "node"}
+	})
+}
+
+// The alerts gathered are checked again at the flush: one silenced since, one whose object is gone and one inhibited
+// by a node's critical alert that came since are left out and not marked submitted, so a resync looks at them again.
+// One that resolved and one that fired again meanwhile are still sent, so their resolved follow.
 func TestGatheredAlertsAreCheckedAtTheFlush(t *testing.T) {
 	d, db, now := newGroupingDispatcher(t, rule("gpu-ecc", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
-	gpu := func(name, node string) *v1.Alert {
-		return alertObj(name, "gpu-ecc", v1.AlertStateFiring, func(s *v1.AlertStatus) {
-			s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectNode, Name: node, Node: node}
-			s.Labels = map[string]string{"node": node, "entity_scope": "gpu"}
-		})
-	}
-	silenced, gone, held, ended, kept := gpu("alert-s", "node-01"), gpu("alert-g", "node-02"), gpu("alert-i", "node-03"),
-		gpu("alert-e", "node-04"), gpu("alert-k", "node-05")
-	dispatchAll(t, d, silenced, gone, held, ended, kept)
-	require.Len(t, d.held, 5)
+	silenced, gone, held, ended, refired, kept := gpuOn("alert-s", "node-01"), gpuOn("alert-g", "node-02"), gpuOn("alert-i", "node-03"),
+		gpuOn("alert-e", "node-04"), gpuOn("alert-r", "node-06"), gpuOn("alert-k", "node-05")
+	dispatchAll(t, d, silenced, gone, held, ended, refired, kept)
+	require.Len(t, d.held, 6)
 
 	require.NoError(t, d.client.Create(context.Background(), &v1.AlertSilence{ObjectMeta: metav1.ObjectMeta{Name: "maint"},
 		Spec: v1.AlertSilenceSpec{Matchers: []v1.AlertMatcher{{Name: "node", Value: "node-01"}},
 			StartsAt: metav1.NewTime(t0.Add(-time.Hour)), EndsAt: metav1.NewTime(t0.Add(time.Hour))}}))
-	nodeDown := alertObj("alert-node", "node-down", v1.AlertStateFiring, func(s *v1.AlertStatus) {
-		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectNode, Name: "node-03", Node: "node-03"}
-		s.Labels = map[string]string{"node": "node-03", "entity_scope": "node"}
-	})
 	endedNow := ended.DeepCopy()
 	endedNow.Status.State = v1.AlertStateResolved
-	d.watchers["c1"] = &watcher{lister: lister(silenced, held, endedNow, kept, nodeDown)}
+	refiredNow := refired.DeepCopy()
+	refiredNow.Status.StartsAt = metav1.NewTime(t0.Add(20 * time.Second))
+	d.watchers["c1"] = &watcher{lister: lister(silenced, held, endedNow, refiredNow, kept, nodeDownOn("node-03"))}
 	*now = t0.Add(time.Minute)
 	d.flush(context.Background(), false)
 
 	got := db.deliveries(t)
-	require.Len(t, got, 1)
-	assert.Equal(t, "c1.k", got[0].AlertID)
-	assert.Empty(t, got[0].Alerts)
+	require.Len(t, got, 3)
+	assert.Equal(t, []string{"c1.e", "c1.r", "c1.k"}, got[0].Alerts)
 	assert.Empty(t, d.held)
 	assert.Empty(t, d.heldAlerts)
-	for _, a := range []*v1.Alert{silenced, gone, held, ended} {
+	for _, a := range []*v1.Alert{silenced, gone, held} {
 		uid := deliveryUID(AlertID("c1", a.Name), alerttopic.FiringKey(0, t0, 1), "firing", "channel/teams-infra")
 		assert.False(t, d.wasSubmitted(keyOf(a), uid), a.Name)
 	}
 }
+
+// With inhibition off, a node's critical alert that came during the wait does not hold a gathered alert back; and a
+// resolved whose object is gone by the flush is still sent, since the alert did end.
+func TestTheFlushCheckWithoutInhibitionAndForAGoneResolved(t *testing.T) {
+	d, db, now := newGroupingDispatcher(t, rule("gpu-ecc", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	d.cfg.Inhibit = false
+	held := gpuOn("alert-i", "node-03")
+	dispatchAll(t, d, held)
+	d.watchers["c1"] = &watcher{lister: lister(held, nodeDownOn("node-03"))}
+	*now = t0.Add(time.Minute)
+	d.flush(context.Background(), false)
+	require.Len(t, db.deliveries(t), 1, "not inhibited")
+
+	resolved := held.DeepCopy()
+	resolved.Status.State = v1.AlertStateResolved
+	dispatchAll(t, d, resolved)
+	d.watchers["c1"] = &watcher{lister: lister()}
+	*now = t0.Add(2 * time.Minute)
+	d.flush(context.Background(), false)
+	got := db.deliveries(t)
+	require.Len(t, got, 2)
+	assert.Equal(t, []string{"resolved", "c1.i"}, []string{got[1].State, got[1].AlertID})
+}
+
+// The flush reads the silences and each cluster's alerts once, however many alerts it checks.
+func TestTheFlushReadsOncePerCluster(t *testing.T) {
+	d, db, now := newGroupingDispatcher(t, rule("gpu-ecc", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	var alerts []*v1.Alert
+	for i := range 20 {
+		alerts = append(alerts, gpuOn(fmt.Sprintf("alert-%02d", i), fmt.Sprintf("node-%02d", i)))
+	}
+	dispatchAll(t, d, alerts...)
+	counting := &countingLister{AlertNamespaceLister: lister(alerts...)}
+	d.watchers["c1"] = &watcher{lister: counting}
+	silenceLists := 0
+	d.client = interceptor.NewClient(d.client.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*v1.AlertSilenceList); ok {
+				silenceLists++
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	*now = t0.Add(time.Minute)
+	d.flush(context.Background(), false)
+	require.Len(t, db.deliveries(t), 20)
+	assert.Equal(t, 1, counting.lists, "the cluster's alerts")
+	assert.Equal(t, 1, silenceLists)
+}
+
+// countingLister counts the lists of all alerts.
+type countingLister struct {
+	amdlisters.AlertNamespaceLister
+	lists int
+}
+
+func (c *countingLister) List(selector labels.Selector) ([]*v1.Alert, error) {
+	c.lists++
+	return c.AlertNamespaceLister.List(selector)
+}
+
+// Start runs the dispatcher until ctx ends and returns only after the stop flush, so the manager's graceful
+// shutdown waits for it.
+func TestStartBlocksUntilTheDispatcherStops(t *testing.T) {
+	d, db := newDispatcher(t)
+	saved := newStore
+	newStore = func() store { return db }
+	t.Cleanup(func() { newStore = saved })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		Start(ctx, stubManager{client: d.client})
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("Start returned while ctx was live")
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Start did not return after ctx ended")
+	}
+}
+
+// Start takes the group wait and the workload recipients from the config.
+func TestStartConfig(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	assert.Equal(t, 30*time.Second, startConfig().GroupWait)
+	viper.Set("notification.alert_group_wait_second", 0)
+	viper.Set("notification.alert_workload_recipients", true)
+	cfg := startConfig()
+	assert.Equal(t, time.Duration(0), cfg.GroupWait)
+	assert.True(t, cfg.WorkloadRecipients)
+}
+
+// stubManager answers GetClient; Start uses nothing else.
+type stubManager struct {
+	manager.Manager
+	client client.Client
+}
+
+func (s stubManager) GetClient() client.Client { return s.client }
 
 // When the first alert's notification is found stored at the flush, as by another dispatcher over the same table,
 // the group goes out from the next alert, and the first is not recorded as merged into it.
