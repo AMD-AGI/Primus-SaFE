@@ -122,9 +122,8 @@ cicd:
   role_name: "gha-rs-manager"
   controller_name: "gha-runner-scale-set-gha-rs-controller"
   github_runner_image: "ghcr.io/actions/actions-runner:2.328.0"
+  # Image of the Docker daemon sidecar of a workload with Docker in Pod on a kubelet node
   github_runner_dind_image: "docker:28.3.3-dind"
-  # Run a Docker daemon sidecar in the hosted GitHub runner pod, shared with the runner for steps that start containers
-  docker_enabled: false
   # Proxy bypass list added to the proxy settings of every CI/CD workload, for hosts such as package mirrors
   # and internal registries. In-cluster targets are always bypassed.
   no_proxy: ""

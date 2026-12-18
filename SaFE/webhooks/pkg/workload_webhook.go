@@ -283,6 +283,7 @@ func (m *WorkloadMutator) mutateMeta(ctx context.Context, workload *v1.Workload,
 	}
 	m.mutateUserAccount(ctx, workload)
 	m.mutateEphemeralRunnerWorkspaceStorage(ctx, workload)
+	m.mutateCICDChildDockerInPod(ctx, workload)
 	if !v1.HasAnnotation(workload, v1.UseWorkspaceStorageAnnotation) {
 		v1.SetAnnotation(workload, v1.UseWorkspaceStorageAnnotation, v1.TrueStr)
 	}
@@ -1495,6 +1496,9 @@ func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1
 	if err := v.validateCronJobs(workload); err != nil {
 		return err
 	}
+	if err := v.validateDockerInPod(ctx, workload); err != nil {
+		return err
+	}
 	if err := v.checkOwnRequest(ctx, workload, commonpolicy.RejectCreate); err != nil {
 		return err
 	}
@@ -2684,6 +2688,10 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 	if (v1.GetAnnotation(newWorkload, v1.WorkloadEgressControlAnnotation) == v1.TrueStr) !=
 		(v1.GetAnnotation(oldWorkload, v1.WorkloadEgressControlAnnotation) == v1.TrueStr) {
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadEgressControlAnnotation), "immutable")
+	}
+	// The Docker endpoint is part of the Pod spec, and turning it on takes a grant checked on create.
+	if commonworkload.DockerInPod(newWorkload) != commonworkload.DockerInPod(oldWorkload) {
+		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadDockerInPodAnnotation), "immutable")
 	}
 	// The creator's id is what an external Pod's user id label carries, and with it the one user
 	// directory the provider lets the Pod mount; changing it would hand the workload another

@@ -76,6 +76,7 @@ Create a new workload.
   "preheat": true,
   "nodesAffinity": "required",
   "privileged": false,
+  "dockerInPod": false,
   "useWorkspaceStorage": true, 
   "forceHostNetwork": false
 }
@@ -412,6 +413,7 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 | userEntity.id                | string   | No       | The workload will be created using that specific user ID. This field is only accessible to administrators; for any other caller it is ignored.                                                           |
 | userEntity.name              | string   | No       | The workload will be created using that specific user name. This field is only accessible to administrators; for any other caller it is ignored.                                                         |
 | privileged                   | bool     | No       | Whether to run the workload in privileged mode. Creating one requires the `workload/privileged` grant in the workspace (the important-user role grants it to the important users of the workspace; workspace administrators and system administrators hold it as well).                                  |
+| dockerInPod                  | bool     | No       | Whether the workload's pods get a Docker endpoint, exported to the main container as `DOCKER_HOST`. Default false. See [Docker in Pod](#docker-in-pod). It cannot be changed after creation. |
 | useWorkspaceStorage          | bool     | No       | Whether to use the workspace storage for workload. Default true.                                                                                                                                          |
 | workspaceStorageReadOnly     | bool     | No       | Whether to mount every workspace volume read-only, whatever its access mode. On external nodes the user directory is not mounted and shared paths are read-only. Cannot be changed after creation. Default false. |
 | hostpath                     | []string | No       | Host paths to mount into the workload. Each must be the directory a `hostpath` volume of the workspace mounted into the workload's scope mounts (`hostPath`, joined with `subPath`), or a directory under it, but not, for a volume with `enableUserDir`, that directory itself or its `users` directories; it is mounted read-only when that volume is `ReadOnlyMany`. Any other host path, and any path that reaches a volume with `requiresPrivilegedGrant`, requires the `workload/privileged` grant in the workspace (the important-user role grants it to the important users of the workspace; workspace administrators and system administrators hold it as well). |
@@ -431,6 +433,20 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 | TorchFT | Fixed to `1` (lighthouse) | `len(specifiedNodes)` (workers) |
 | RayJob | Fixed to `1` (head) | `len(specifiedNodes) - 1` (workers) |
 | Other types | `len(specifiedNodes)` | N/A |
+
+#### Docker in Pod
+
+`dockerInPod: true` gives the workload's pods a Docker endpoint. The main container gets `DOCKER_HOST`, so the Docker CLI and SDKs in it work without further setup. Every workload kind accepts it.
+
+| Workspace | Endpoint | Grant |
+|-----------|----------|-------|
+| With external capacity | The node's per-pod Docker socket, mounted at `/var/run/docker.sock`. The pod sees and controls only the containers it starts; they share the pod's network and resource limits. Privileged containers, user-defined networks and bind mounts of paths outside the pod's volumes are refused. | None |
+| Without external capacity | A Docker daemon sidecar in the pod, reached at `unix:///var/run/dind/docker.sock`. The daemon mounts the main container's volumes at the same paths, so they can be bind-mounted into the containers it starts. | `workload/privileged` in the workspace (important users of the workspace, workspace administrators and system administrators). CI/CD kinds take `workload/cicd-privileged` instead. |
+
+- In a pod on the host network the Docker daemon sidecar runs without its bridge network and leaves the node's iptables alone; start containers there with `--network host`.
+- An `EphemeralRunner` or `UnifiedJob` takes the value of its `AutoscalingRunnerSet`.
+- A CI/CD runner reaches its Docker endpoint at `/var/run/docker.sock` on both kinds of workspace.
+- A `Sandbox` with egress control cannot use Docker in Pod.
 
 **Response Example**:
 
@@ -669,6 +685,7 @@ Get detailed information about a specific workload.
   "workloadUid": "a8e357ad-f73d-43ac-99fe-118886d5e193",
   "nodesAffinity": "required",
   "privileged": false,
+  "dockerInPod": false,
   "useWorkspaceStorage": true,
   "forceHostNetwork": false,
   "hostpath": ["/shared_nfs/team-a"]
@@ -728,6 +745,7 @@ Only fields not already covered by "List Workloads" are listed below. Other fiel
 | secrets                         | object     | Refer to the CreateWorkload parameter                                                                                                   |
 | workloadUid                     | string     | UID of the workload                                                                                                                     |
 | privileged                      | bool       | Whether to run the workload in privileged mode.                                                                                         |
+| dockerInPod                     | bool       | Whether the workload's pods get a Docker endpoint.                                                                                      |
 | useWorkspaceStorage             | bool       | Whether to use the workspace storage for workload. Default true.                                                                        |
 | lowUtilizationExempt            | bool       | Whether the workload is kept out of the low-utilization policy of its workspace                                                         |
 | forceHostNetwork                | bool       | Whether to use the Host Network  forcibly                                                                                                       |

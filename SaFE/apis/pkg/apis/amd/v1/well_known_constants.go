@@ -399,6 +399,16 @@ const (
 	// apiserver drops every primus-safe annotation a request carries, and the check removes the mark
 	// before it decides.
 	WorkloadCICDPrivilegedAuthzAnnotation = WorkloadPrefix + "cicd.privileged.authorized"
+	// WorkloadDockerInPodAnnotation set to "true" gives the workload's pods a Docker endpoint: the
+	// node's per-pod Docker socket on external capacity, a Docker daemon sidecar elsewhere. It is set
+	// on create and cannot be changed afterwards. An EphemeralRunner or UnifiedJob takes the value of
+	// its scale set.
+	WorkloadDockerInPodAnnotation = WorkloadPrefix + "docker.in.pod"
+	// Set by the apiserver once the creator was authorized for workload/privileged in a workspace
+	// without external capacity, for a workload with WorkloadDockerInPodAnnotation whose kind has no
+	// privileged template. Requests cannot set it: the apiserver drops every primus-safe annotation a
+	// request carries, and the check removes the mark before it decides.
+	WorkloadDockerInPodAuthzAnnotation = WorkloadPrefix + "docker.in.pod.authorized"
 	// Set by the apiserver when a system administrator created the workload with userDirMounts false.
 	// An external workload with it mounts its hostPath volumes whole and refuses subPath entries, even
 	// when external_execution.user_dir_mounts is on. Requests cannot set it: the apiserver drops every

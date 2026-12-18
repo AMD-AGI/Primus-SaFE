@@ -265,6 +265,11 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 			"user", c.GetString(common.UserName))
 		return nil, err
 	}
+	if err = h.authWorkloadDockerInPod(c, workload, requestUser, roles); err != nil {
+		klog.ErrorS(err, "failed to auth workload docker in pod", "workload", workload.Name,
+			"user", c.GetString(common.UserName))
+		return nil, err
+	}
 
 	for i, sec := range workload.Spec.Secrets {
 		secret, err := h.getAndAuthorizeSecret(c.Request.Context(), sec.Id, workload.Spec.Workspace, requestUser, v1.GetVerb)
@@ -1231,6 +1236,48 @@ func (h *Handler) authWorkloadUserDirMounts(c *gin.Context,
 	return nil
 }
 
+// setDockerInPod records the request's dockerInPod on the workload. A request without the field
+// records false, except for an EphemeralRunner or UnifiedJob, which stays unset and takes the value
+// of its scale set at admission.
+func setDockerInPod(workload *v1.Workload, dockerInPod *bool) {
+	if dockerInPod == nil && (commonworkload.IsCICDEphemeralRunner(workload) ||
+		workload.SpecKind() == common.UnifiedJobKind) {
+		return
+	}
+	v1.SetAnnotation(workload, v1.WorkloadDockerInPodAnnotation,
+		strconv.FormatBool(dockerInPod != nil && *dockerInPod))
+}
+
+// authWorkloadDockerInPod authorizes Docker in Pod on create. A workspace with external capacity and
+// a kind with a privileged template (authorized by workload/cicd-privileged) need nothing more. Any
+// other workload takes the workload/privileged grant in its workspace and is marked with
+// WorkloadDockerInPodAuthzAnnotation. The mark is removed first, so it stays on a workload only
+// when this check set it.
+func (h *Handler) authWorkloadDockerInPod(c *gin.Context,
+	workload *v1.Workload, requestUser *v1.User, roles []*v1.Role) error {
+	v1.RemoveAnnotation(workload, v1.WorkloadDockerInPodAuthzAnnotation)
+	if !commonworkload.DockerInPodNeedsGrant(workload, nil) {
+		return nil
+	}
+	workspace, err := h.getAdminWorkspace(c.Request.Context(), workload.Spec.Workspace)
+	if err != nil {
+		return err
+	}
+	if !commonworkload.DockerInPodNeedsGrant(workload, workspace) {
+		return nil
+	}
+	if err = h.authWorkloadPrivileged(c, workload, v1.CreateVerb, requestUser, roles); err != nil {
+		if apierrors.IsForbidden(err) {
+			return commonerrors.NewForbidden(fmt.Sprintf("Docker in Pod runs a privileged Docker daemon in "+
+				"workspace %s; turning it on requires the %s grant in the workspace",
+				workload.Spec.Workspace, authority.WorkloadPrivilegedKind))
+		}
+		return err
+	}
+	v1.SetAnnotation(workload, v1.WorkloadDockerInPodAuthzAnnotation, v1.TrueStr)
+	return nil
+}
+
 // requireUserDirMountsAdmin requires a system administrator, with the userDirMounts reason on refusal.
 func (h *Handler) requireUserDirMountsAdmin(c *gin.Context, requestUser *v1.User, roles []*v1.Role) error {
 	if h.accessController == nil {
@@ -1346,6 +1393,7 @@ func (h *Handler) generateWorkload(ctx context.Context,
 	if req.Privileged {
 		v1.SetAnnotation(workload, v1.WorkloadPrivilegedAnnotation, v1.TrueStr)
 	}
+	setDockerInPod(workload, req.DockerInPod)
 	if req.UseWorkspaceStorage != nil {
 		v1.SetAnnotation(workload, v1.UseWorkspaceStorageAnnotation, strconv.FormatBool(*req.UseWorkspaceStorage))
 	} else {
@@ -1963,6 +2011,7 @@ func (h *Handler) cvtDBWorkloadToGetResponse(ctx context.Context,
 		IsSupervised:         dbWorkload.IsSupervised,
 		NodesAffinity:        dbutils.ParseNullString(dbWorkload.NodesAffinity),
 		Privileged:           dbWorkload.IsPrivileged,
+		DockerInPod:          dbWorkload.DockerInPod,
 		UseWorkspaceStorage:  dbWorkload.UseWorkspaceStorage,
 		ForceHostNetwork:     dbWorkload.ForceHostNetwork,
 	}

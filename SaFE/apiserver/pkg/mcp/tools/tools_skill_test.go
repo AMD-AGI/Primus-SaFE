@@ -54,7 +54,7 @@ const (
 		`"use_workspace_storage":false,"workspace_storage_read_only":true,"force_host_network":true,"hostpath":["/data"],` +
 		`"dependencies":["w0"],"cron_jobs":[{"schedule":"2026-12-30T16:04:00.000Z","action":"start"}],` +
 		`"dynamo_options":{"serviceRoles":["frontend","worker"]},"infera_options":{"idleRoles":["worker"]},` +
-		`"low_utilization_exempt":true,"user_dir_mounts":false}`
+		`"low_utilization_exempt":true,"user_dir_mounts":false,"docker_in_pod":true}`
 	fullWorkloadUpdateArgs = `{"workload_id":"w1","priority":2,"images":["img:2"],"entry_points":["c2xlZXA="],"description":"","timeout":0,` +
 		`"pending_timeout":0,"max_retry":3,"env":{"A":"b"},"service":{"targetPort":80},"resources":[{"cpu":"1","memory":"1Gi","replica":2}],` +
 		`"cron_jobs":[{"schedule":"2026-12-30T16:04:00.000Z","action":"start"}],"low_utilization_exempt":false}`
@@ -295,7 +295,7 @@ func TestSkillTools_RequestShape(t *testing.T) {
 				"workspaceStorageReadOnly": true, "forceHostNetwork": true, "hostpath": []any{"/data"}, "dependencies": []any{"w0"},
 				"cronJobs":      []any{map[string]any{"schedule": "2026-12-30T16:04:00.000Z", "action": "start"}},
 				"dynamoOptions": map[string]any{"serviceRoles": []any{"frontend", "worker"}}, "inferaOptions": map[string]any{"idleRoles": []any{"worker"}},
-				"lowUtilizationExempt": true, "userDirMounts": false,
+				"lowUtilizationExempt": true, "userDirMounts": false, "dockerInPod": true,
 			}},
 		{name: "workload update maps every argument to the REST field", tool: "workload_update", args: fullWorkloadUpdateArgs,
 			method: "PATCH", path: "/workloads/w1",

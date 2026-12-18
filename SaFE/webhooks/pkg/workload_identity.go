@@ -152,6 +152,7 @@ var authorizationMarks = []string{
 	v1.WorkloadHostPathAuthzAnnotation,
 	v1.WorkloadPrivilegedVolumesAuthzAnnotation,
 	v1.WorkloadCICDPrivilegedAuthzAnnotation,
+	v1.WorkloadDockerInPodAuthzAnnotation,
 	v1.WorkloadUserDirMountsOffAnnotation,
 	v1.WorkloadLowUtilExemptAnnotation,
 }
