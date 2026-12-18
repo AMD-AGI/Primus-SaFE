@@ -35,8 +35,10 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 			AccessMode: corev1.ReadOnlyMany}},
 	}}
 	userDirs := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-home"}, Spec: v1.WorkspaceSpec{
-		Volumes: []v1.WorkspaceVolume{{Id: 1, Type: v1.HOSTPATH, MountPath: "/home", HostPath: "/home",
-			EnableUserDir: true}},
+		Volumes: []v1.WorkspaceVolume{
+			{Id: 1, Type: v1.HOSTPATH, MountPath: "/home", HostPath: "/home", EnableUserDir: true},
+			{Id: 2, Type: v1.HOSTPATH, MountPath: "/home/frozen", HostPath: "/home/frozen", AccessMode: corev1.ReadOnlyMany},
+		},
 	}}
 	external := sandboxHostPathWorkspace()
 	external.Name = "ws-ext"
@@ -90,6 +92,9 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 	underUserDirs := readWriteSandbox(`["/home/export/t1"]`, "/home/export/t1")
 	underUserDirs.Spec.Workspace = "ws-home"
 	assert.ErrorContains(t, v.validateSandbox(ctx, underUserDirs, nil), "volume with user directories")
+	underReadOnlyInUserDirs := readWriteSandbox(`["/home/frozen/out"]`, "/home/frozen/out")
+	underReadOnlyInUserDirs.Spec.Workspace = "ws-home"
+	assert.ErrorContains(t, v.validateSandbox(ctx, underReadOnlyInUserDirs, nil), "volume with user directories")
 	readOnlyUnderUserDirs := readWriteSandbox(`[]`, "/home/export/t1")
 	readOnlyUnderUserDirs.Spec.Workspace = "ws-home"
 	assert.NilError(t, v.validateSandbox(ctx, readOnlyUnderUserDirs, nil))

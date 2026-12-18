@@ -89,8 +89,8 @@ type DeclaredHostPath struct {
 	// the workspace shows the entry to the workload writable.
 	ReadOnly bool
 	// UserDir is set when Root is a directory directly under a volume with user directories that no
-	// other volume mounts: the mount source is then a directory the entry names, not one a volume
-	// names.
+	// other volume mounts (the mount source is then a directory the entry names, not one a volume
+	// names), and when every volume that declares the entry writable has user directories.
 	UserDir bool
 }
 
@@ -109,13 +109,15 @@ func DeclaredHostPathRoot(workspace *v1.Workspace, scope v1.WorkspaceScope, host
 	}
 	cleaned := filepath.Clean(hostpath)
 	var declared DeclaredHostPath
-	writable := false
+	// writable: a volume declares the entry writable; plain: one without user directories does.
+	writable, plain := false, false
 	for _, root := range DeclaredHostPathRoots(workspace, scope) {
 		path, ok := rootFor(root, cleaned)
 		if !ok {
 			continue
 		}
 		writable = writable || !root.ReadOnly
+		plain = plain || (!root.ReadOnly && !root.UserDirs)
 		switch {
 		case len(path) > len(declared.Root):
 			declared.Root, declared.UserDir = path, root.UserDirs
@@ -128,6 +130,7 @@ func DeclaredHostPathRoot(workspace *v1.Workspace, scope v1.WorkspaceScope, host
 	}
 	declared.Sub = strings.TrimPrefix(strings.TrimPrefix(cleaned, declared.Root), "/")
 	declared.ReadOnly = !writable
+	declared.UserDir = declared.UserDir || (writable && !plain)
 	return declared
 }
 

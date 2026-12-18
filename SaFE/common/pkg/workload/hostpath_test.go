@@ -208,6 +208,8 @@ func TestDeclaredHostPathRootUnderUserDirs(t *testing.T) {
 		{Id: 1, Type: v1.HOSTPATH, HostPath: "/home", EnableUserDir: true},
 		{Id: 2, Type: v1.HOSTPATH, HostPath: "/home/team"},
 		{Id: 3, Type: v1.HOSTPATH, HostPath: "/apps"},
+		{Id: 4, Type: v1.HOSTPATH, HostPath: "/home/frozen", AccessMode: corev1.ReadOnlyMany},
+		{Id: 5, Type: v1.HOSTPATH, HostPath: "/apps/frozen", AccessMode: corev1.ReadOnlyMany},
 	}}}
 	for _, c := range []struct {
 		in, root string
@@ -219,6 +221,11 @@ func TestDeclaredHostPathRootUnderUserDirs(t *testing.T) {
 		{"/home/team/a", "/home/team", false},
 		{"/apps/a", "/apps", false},
 		{"/home/users/u1", "", false},
+		// Only the volume with user directories declares the entry writable.
+		{"/home/frozen", "/home/frozen", true},
+		{"/home/frozen/out", "/home/frozen", true},
+		// A writable volume without user directories declares the entry.
+		{"/apps/frozen/out", "/apps/frozen", false},
 	} {
 		got := DeclaredHostPathRoot(ws, v1.SandboxScope, c.in)
 		assert.Equal(t, got.Root, c.root, c.in)
