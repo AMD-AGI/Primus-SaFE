@@ -675,6 +675,12 @@ func IsNotificationEnable() bool {
 	return getBool(notificationEnable, true)
 }
 
+// IsAlertWorkloadRecipientsEnable returns whether a workload's alerts are e-mailed to its owner and the managers of
+// its workspace; off unless set, so an upgrade does not start mailing them one message per alert.
+func IsAlertWorkloadRecipientsEnable() bool {
+	return getBool(notificationAlertWorkloadRecipients, false)
+}
+
 // GetNotificationConfig returns the path to the notification configuration file.
 func GetNotificationConfig() string {
 	return getFromFile(notificationSecretPath, "config")

@@ -115,7 +115,7 @@ spec:
   - name: dataplane-api
     chart:
       url: oci://registry-1.docker.io/primussafe/dataplane-api
-      version: 0.3.1
+      version: 0.3.2
     dependsOn: [postgres, victoriametrics, opensearch, telemetry-gateway]
     values: |
       retention:
