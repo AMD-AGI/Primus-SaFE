@@ -38,7 +38,7 @@ spec:
   - name: opensearch-operator
     chart:
       url: oci://registry-1.docker.io/primussafe/opensearch-operator
-      version: 0.1.0
+      version: 0.1.1
   - name: fluent-operator
     chart:
       url: oci://registry-1.docker.io/primussafe/fluent-operator

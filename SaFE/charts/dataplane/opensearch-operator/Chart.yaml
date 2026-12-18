@@ -7,5 +7,8 @@ apiVersion: v2
 name: opensearch-operator
 description: OpenSearch operator for the data plane, watching its own namespace
 type: application
-version: 0.1.0
-appVersion: "2.6.0"
+version: 0.1.1
+# 2.6.1, not 2.6.0: 2.6.0 ignores a failure to reach a cluster that is not up yet and panics on the nil client while
+# reconciling an OpenSearchISMPolicy, so on a fresh install the operator crash-loops on the opensearch chart's
+# retention policies and never brings the cluster up. Its CRDs are the same as 2.6.0's.
+appVersion: "2.6.1"
