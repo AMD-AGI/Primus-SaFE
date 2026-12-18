@@ -25,7 +25,7 @@ The SaFE MCP tools (see SKILL.md) take snake_case arguments; the REST API behind
   - Placement: `specified_nodes`, `excluded_nodes`, `nodes_affinity` (required / preferred), `customer_labels`, `force_host_network`.
   - Storage and secrets: `use_workspace_storage`, `workspace_storage_read_only`, `hostpath[]`, `secrets[] {id, type, asEnv}`.
   - Serving: `service`, `liveness`, `readiness`; `dynamo_options` / `infera_options` `{backendFramework, kvTransferBackend, serviceRoles[], multinodeRoles[]}` (`idleRoles[]` for Infera).
-  - Scheduling and metadata: `dependencies[]`, `cron_jobs[] {schedule, action}`, `ttl_seconds_after_finished`, `preheat`, `is_supervised`, `workload_id`, `owner_id`, `labels`, `annotations`, `description`.
+  - Scheduling and metadata: `dependencies[]`, `cron_jobs[] {schedule, action}` (`schedule` is a UTC time to the minute, `action` is `start`: the workload is held until then), `ttl_seconds_after_finished`, `preheat`, `is_supervised`, `workload_id`, `owner_id`, `labels`, `annotations`, `description`.
   - Arguments that need a grant or a system administrator: `privileged`, `low_utilization_exempt`, `user_entity {id, name}`, `user_dir_mounts`.
 - `workload_update` (`workload_id` plus only what changes): `priority`, `images[]`, `entry_points[]`, `resources[]`, `env`, `description`, `timeout`, `pending_timeout`, `max_retry`, `service`, `cron_jobs[]`, `low_utilization_exempt`. Lists and objects replace the old value whole.
 - `workload_stop`, `workload_resume`, `workload_delete`, `workload_batch_stop`, `workload_batch_delete` (`workload_ids`).

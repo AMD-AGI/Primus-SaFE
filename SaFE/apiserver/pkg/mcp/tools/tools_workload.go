@@ -68,15 +68,15 @@ func workloadServiceSchema(desc string) map[string]any {
 		"targetPort":     prop("integer", "Container port"),
 		"serviceType":    propEnum("string", "Service type", []string{"ClusterIP", "NodePort"}),
 		"extraSelectors": propObject(map[string]any{}, "Pod labels added to the selector, to reach only some of the pods"),
-		"extends":        propObject(map[string]any{}, "Extended environment variables as key-value pairs"),
+		"extends":        propObject(map[string]any{}, "Rolling update settings: maxUnavailable and maxSurge, default 25% each"),
 	}, desc)
 }
 
 // workloadCronJobsSchema describes the scheduled actions of a workload.
 func workloadCronJobsSchema(desc string) map[string]any {
 	return propArray(propObject(map[string]any{
-		"schedule": prop("string", "A time such as '2025-09-30T16:04:00.000Z' or a cron expression such as '0 3 * * *', to the minute"),
-		"action":   propEnum("string", "What happens at that time", []string{"start", "scale"}),
+		"schedule": prop("string", "A UTC time to the minute, such as '2026-12-30T16:04:00.000Z'. For start: in the future, within one year"),
+		"action":   propEnum("string", "What happens at that time. start holds the workload until then and starts it. Default start", []string{"start"}),
 	}, ""), desc)
 }
 
@@ -138,11 +138,11 @@ func workloadCreateSchema() map[string]any {
 			"user_entity": propObject(map[string]any{
 				"id":   prop("string", "User ID"),
 				"name": prop("string", "User name"),
-			}, "Create the workload as this user. System administrators only"),
+			}, "Create the workload as this user. Ignored unless the caller is a system administrator"),
 			"use_workspace_storage":       prop("boolean", "Mount the workspace storage, default true"),
 			"workspace_storage_read_only": prop("boolean", "Mount every workspace volume read-only, default false"),
 			"force_host_network":          prop("boolean", "Use the host network. Default: only a multi-node workload that takes every GPU of its nodes does"),
-			"hostpath":                    propArray(prop("string", ""), "Host paths to mount, in addition to the workspace volumes"),
+			"hostpath":                    propArray(prop("string", ""), "Host paths to mount, in addition to the workspace volumes. A path the workspace does not declare requires the workload/privileged grant"),
 			"dependencies":                propArray(prop("string", ""), "IDs of workloads that must succeed before this one starts"),
 			"cron_jobs":                   workloadCronJobsSchema("Scheduled actions"),
 			"dynamo_options":              workloadRolesSchema("Role layout (DynamoDeployment only)", false),

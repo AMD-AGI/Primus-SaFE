@@ -52,12 +52,12 @@ const (
 		`"service":{"protocol":"TCP","targetPort":8080,"serviceType":"ClusterIP"},"workload_id":"train-1","owner_id":"parent-1",` +
 		`"labels":{"team":"x"},"annotations":{"note":"y"},"privileged":true,"user_entity":{"id":"u2","name":"bob"},` +
 		`"use_workspace_storage":false,"workspace_storage_read_only":true,"force_host_network":true,"hostpath":["/data"],` +
-		`"dependencies":["w0"],"cron_jobs":[{"schedule":"0 3 * * *","action":"start"}],` +
+		`"dependencies":["w0"],"cron_jobs":[{"schedule":"2026-12-30T16:04:00.000Z","action":"start"}],` +
 		`"dynamo_options":{"serviceRoles":["frontend","worker"]},"infera_options":{"idleRoles":["worker"]},` +
 		`"low_utilization_exempt":true,"user_dir_mounts":false}`
 	fullWorkloadUpdateArgs = `{"workload_id":"w1","priority":2,"images":["img:2"],"entry_points":["c2xlZXA="],"description":"","timeout":0,` +
 		`"pending_timeout":0,"max_retry":3,"env":{"A":"b"},"service":{"targetPort":80},"resources":[{"cpu":"1","memory":"1Gi","replica":2}],` +
-		`"cron_jobs":[{"schedule":"0 3 * * *","action":"scale"}],"low_utilization_exempt":false}`
+		`"cron_jobs":[{"schedule":"2026-12-30T16:04:00.000Z","action":"start"}],"low_utilization_exempt":false}`
 	fullWorkspaceCreateArgs = `{"name":"ws","cluster_id":"c1","flavor_id":"f1","replica":2,"description":"d","queue_policy":"fifo","scopes":["Train"],` +
 		`"volumes":[{"type":"pfs"}],"enable_preempt":true,"is_default":true,"image_secret_ids":["s1"]}`
 	fullWorkspaceUpdateArgs = `{"workspace_id":"ws1","description":"d","flavor_id":"f2","replica":3,"queue_policy":"balance","scopes":["Infer"],` +
@@ -293,7 +293,7 @@ func TestSkillTools_RequestShape(t *testing.T) {
 				"workloadId": "train-1", "ownerId": "parent-1", "labels": map[string]any{"team": "x"}, "annotations": map[string]any{"note": "y"},
 				"privileged": true, "userEntity": map[string]any{"id": "u2", "name": "bob"}, "useWorkspaceStorage": false,
 				"workspaceStorageReadOnly": true, "forceHostNetwork": true, "hostpath": []any{"/data"}, "dependencies": []any{"w0"},
-				"cronJobs":      []any{map[string]any{"schedule": "0 3 * * *", "action": "start"}},
+				"cronJobs":      []any{map[string]any{"schedule": "2026-12-30T16:04:00.000Z", "action": "start"}},
 				"dynamoOptions": map[string]any{"serviceRoles": []any{"frontend", "worker"}}, "inferaOptions": map[string]any{"idleRoles": []any{"worker"}},
 				"lowUtilizationExempt": true, "userDirMounts": false,
 			}},
@@ -302,7 +302,7 @@ func TestSkillTools_RequestShape(t *testing.T) {
 			body: map[string]any{"priority": float64(2), "images": []any{"img:2"}, "entryPoints": []any{"c2xlZXA="}, "description": "", "timeout": float64(0),
 				"pendingTimeout": float64(0), "maxRetry": float64(3), "env": map[string]any{"A": "b"}, "service": map[string]any{"targetPort": float64(80)},
 				"resources": []any{map[string]any{"cpu": "1", "memory": "1Gi", "replica": float64(2)}},
-				"cronJobs":  []any{map[string]any{"schedule": "0 3 * * *", "action": "scale"}}, "lowUtilizationExempt": false}},
+				"cronJobs":  []any{map[string]any{"schedule": "2026-12-30T16:04:00.000Z", "action": "start"}}, "lowUtilizationExempt": false}},
 		{name: "workspace create maps every argument to the REST field", tool: "workspace_create", args: fullWorkspaceCreateArgs,
 			method: "POST", path: "/workspaces",
 			body: map[string]any{"name": "ws", "clusterId": "c1", "flavorId": "f1", "replica": float64(2), "description": "d", "queuePolicy": "fifo",
@@ -401,6 +401,21 @@ func TestFullArgs_NameEveryDeclaredArgument(t *testing.T) {
 // TestWriteTools_BodyDecodesIntoTheRequestType sends every argument of a tool that builds a
 // request body and decodes what reaches the API into the type its handler decodes it into,
 // refusing any field that type does not have: such a field would be dropped unseen.
+// The actions a scheduled job may name are the ones the scheduler carries out.
+func TestWorkloadCronJobs_ActionsAreTheOnesTheSchedulerRuns(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{"workload_create", "workload_update"} {
+		props, _ := findTool(t, tool).InputSchema["properties"].(map[string]any)
+		jobs, _ := props["cron_jobs"].(map[string]any)
+		item, _ := jobs["items"].(map[string]any)
+		itemProps, _ := item["properties"].(map[string]any)
+		action, _ := itemProps["action"].(map[string]any)
+		if got := fmt.Sprint(action["enum"]); got != "[start]" {
+			t.Errorf("%s: actions of cron_jobs: got %s want [start]", tool, got)
+		}
+	}
+}
+
 func TestWriteTools_BodyDecodesIntoTheRequestType(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
