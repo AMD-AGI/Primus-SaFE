@@ -167,8 +167,11 @@ func pendingExternalPods(ctx context.Context, clientSet kubernetes.Interface, wo
 	}
 	pods, err := clientSet.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.Set{v1.WorkloadIdLabel: workloadID, v1.ExternalExecutionLabel: v1.TrueStr}.String(),
-		FieldSelector: fields.OneTermEqualSelector("status.phase", string(corev1.PodPending)).String(),
-		Limit:         pendingEvidencePodLimit,
+		FieldSelector: fields.AndSelectors(
+			fields.OneTermEqualSelector("status.phase", string(corev1.PodPending)),
+			fields.OneTermEqualSelector("spec.nodeName", ""),
+		).String(),
+		Limit: pendingEvidencePodLimit,
 	})
 	if err != nil {
 		klog.ErrorS(err, "failed to list pending pods for a known cause", "workload", workloadID)
@@ -377,6 +380,7 @@ func namedHolders(limit accountLimit, pool poolFacts, havePool bool, holders []s
 }
 
 // accountLimitSentence explains an account limit with the pool's submit configuration and the slot holders.
+// Its first line is the cause in one sentence; the line after it says when the workload starts.
 func accountLimitSentence(limit accountLimit, pool poolFacts, havePool bool, holders []slotHolder, now time.Time) string {
 	var b strings.Builder
 	b.WriteString("This workload is waiting because ")
@@ -399,12 +403,13 @@ func accountLimitSentence(limit accountLimit, pool poolFacts, havePool bool, hol
 	case len(named) == 0 && limit.limit == 1:
 		ends = "that job ends"
 	}
-	fmt.Fprintf(&b, ". It starts when %s; to run more at once, an administrator can add accounts or QoS levels "+
+	fmt.Fprintf(&b, ".\nIt starts when %s; to run more at once, an administrator can add accounts or QoS levels "+
 		"to the pool, or raise the per-user limit.", ends)
 	return b.String()
 }
 
 // poolLimitSentence explains a pool limit: which limit is reached, the nodes the workload needs, and when it starts.
+// Its first line is the cause in one sentence; the lines after it hold the rest, one sentence each.
 func poolLimitSentence(limit poolLimit, pool poolFacts, havePool bool) string {
 	name := "its pool"
 	if havePool {
@@ -416,18 +421,18 @@ func poolLimitSentence(limit poolLimit, pool poolFacts, havePool bool) string {
 	switch {
 	case limit.submitted && limit.room <= 0:
 		fmt.Fprintf(&b, "%s already has as many node requests waiting to start as it is allowed at once, so no node "+
-			"can be requested for it now. This workload needs %s and is retried when one of those requests starts or ends",
+			"can be requested for it now.\nThis workload needs %s and is retried when one of those requests starts or ends",
 			name, need)
 	case limit.submitted:
 		fmt.Fprintf(&b, "it needs %s at once and %s may request only %d more under its limit of node requests waiting "+
-			"to start. This workload is retried when enough of those requests start or end", need, name, limit.room)
+			"to start.\nThis workload is retried when enough of those requests start or end", need, name, limit.room)
 	case limit.room <= 0:
 		fmt.Fprintf(&b, "%s already holds as many nodes as it is allowed to run at once, so no node can be added for "+
-			"it now. A node counts until Autopilot has released it, which can be after its workload was stopped. "+
+			"it now.\nA node counts until Autopilot has released it, which can be after its workload was stopped.\n"+
 			"This workload needs %s and starts when the pool has room", name, need)
 	default:
 		fmt.Fprintf(&b, "it needs %s at once and %s has room for only %d more under its limit of nodes running at "+
-			"once. A node counts until Autopilot has released it, which can be after its workload was stopped. "+
+			"once.\nA node counts until Autopilot has released it, which can be after its workload was stopped.\n"+
 			"This workload starts when the pool has room for all of them", need, name, limit.room)
 	}
 	action := "run"

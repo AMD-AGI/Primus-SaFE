@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -134,7 +135,8 @@ func submitAccountLine(pod *corev1.Pod, pool poolFacts) string {
 	return clipText(line, pendingEvidenceLineLimit)
 }
 
-// poolCapacityOf returns the reason and message of the capacity condition of a GPUPool, or "".
+// poolCapacityOf returns the status, reason and message of the capacity condition of a GPUPool, or "" when
+// the condition is absent or states none of them.
 func poolCapacityOf(pool *unstructured.Unstructured) string {
 	conditions, _, _ := unstructured.NestedSlice(pool.Object, "status", "conditions")
 	for _, item := range conditions {
@@ -145,9 +147,19 @@ func poolCapacityOf(pool *unstructured.Unstructured) string {
 		if kind, _, _ := unstructured.NestedString(cond, "type"); kind != poolCapacityCondition {
 			continue
 		}
-		reason, _, _ := unstructured.NestedString(cond, "reason")
-		message, _, _ := unstructured.NestedString(cond, "message")
-		return strings.TrimSpace(strings.TrimSpace(reason) + ": " + strings.TrimSpace(message))
+		var parts, why []string
+		if status, _, _ := unstructured.NestedString(cond, "status"); strings.TrimSpace(status) != "" {
+			parts = append(parts, poolCapacityCondition+"="+strings.TrimSpace(status))
+		}
+		for _, field := range []string{"reason", "message"} {
+			if text, _, _ := unstructured.NestedString(cond, field); strings.TrimSpace(text) != "" {
+				why = append(why, strings.TrimSpace(text))
+			}
+		}
+		if len(why) > 0 {
+			parts = append(parts, strings.Join(why, ": "))
+		}
+		return strings.Join(parts, ", ")
 	}
 	return ""
 }
@@ -167,7 +179,7 @@ func nodeSizeOf(ctx context.Context, dynamicClient dynamic.Interface, nodeClass 
 		parts = append(parts, fmt.Sprintf("%d GPU", gpus))
 	}
 	if millis, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "capacity", "cpuMillis"); ok && millis > 0 {
-		parts = append(parts, fmt.Sprintf("%d CPU", millis/1000))
+		parts = append(parts, strconv.FormatFloat(float64(millis)/1000, 'f', -1, 64)+" CPU")
 	}
 	return strings.Join(parts, ", ")
 }

@@ -7,13 +7,16 @@ package resources
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
@@ -95,6 +98,21 @@ func TestAccountLimitOfSkipsBoundPods(t *testing.T) {
 			assert.Equal(t, tt.ok, ok)
 		})
 	}
+}
+
+// TestPendingExternalPodsAsksForUnboundPods checks that the list is restricted to unbound pending pods, so
+// that bound pods do not count toward its limit.
+func TestPendingExternalPodsAsksForUnboundPods(t *testing.T) {
+	clientSet := k8sfake.NewSimpleClientset(knownTestPod(""))
+	var selector string
+	clientSet.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		selector = action.(k8stesting.ListAction).GetListRestrictions().Fields.String()
+		return false, nil, nil
+	})
+	pods := pendingExternalPods(context.Background(), clientSet, knownTestWorkload)
+	assert.Len(t, pods, 1)
+	assert.Contains(t, selector, "status.phase=Pending")
+	assert.Contains(t, selector, "spec.nodeName=")
 }
 
 // TestParsePoolLimit checks the four autopilot wordings of a pool limit and that other causes are refused.
@@ -259,6 +277,34 @@ func TestAccountLimitSentenceNamesHolders(t *testing.T) {
 			}
 			for _, notWant := range tt.absent {
 				assert.NotContains(t, got, notWant)
+			}
+		})
+	}
+}
+
+// TestKnownCauseLeadsWithOneSentence checks that a known cause is one sentence on its first line, with the
+// rest on the lines after it.
+func TestKnownCauseLeadsWithOneSentence(t *testing.T) {
+	pool := poolFacts{name: "crusoe-oai", submitAccount: serviceSubmitAccount,
+		rotate: []string{knownTestAccount}, qosLadder: []string{knownTestQoS}}
+	account := accountLimit{qos: knownTestQoS, accounts: []string{knownTestAccount}, limit: 1}
+	causes := map[string]string{
+		"account limit":            accountLimitSentence(account, pool, true, nil, time.Now()),
+		"account limit, no pool":   accountLimitSentence(account, poolFacts{}, false, nil, time.Now()),
+		"running limit reached":    poolLimitSentence(poolLimit{need: 1}, pool, true),
+		"running limit with room":  poolLimitSentence(poolLimit{need: 4, room: 2}, pool, true),
+		"submitted limit reached":  poolLimitSentence(poolLimit{need: 2, submitted: true}, pool, true),
+		"submitted limit, no pool": poolLimitSentence(poolLimit{need: 3, room: 1, submitted: true}, pool, false),
+	}
+	for name, cause := range causes {
+		t.Run(name, func(t *testing.T) {
+			reason, detail := pendingReasonParts(cause)
+			assert.True(t, strings.HasPrefix(reason, "This workload is waiting because "))
+			assert.True(t, strings.HasSuffix(reason, "."))
+			assert.NotContains(t, reason, ". ")
+			assert.NotEmpty(t, detail)
+			for _, line := range strings.Split(detail, "\n") {
+				assert.True(t, strings.HasSuffix(line, "."), line)
 			}
 		})
 	}

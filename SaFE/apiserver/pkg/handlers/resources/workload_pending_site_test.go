@@ -8,6 +8,7 @@ package resources
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,8 +26,9 @@ import (
 )
 
 const (
-	siteTestPool      = "pool-a"
-	siteTestNodeClass = "gpu-8"
+	siteTestPool         = "pool-a"
+	siteTestNodeClass    = "gpu-8"
+	siteTestCapacityLine = "pool pool-a capacity AtCapacity=False, BelowLimits: 1.00 of maxRunning 60 machines held"
 )
 
 // siteTestPoolObject builds a GPUPool of the namespace of knownTestPod with a node class, one QoS,
@@ -45,7 +47,8 @@ func siteTestPoolObject() *unstructured.Unstructured {
 		"status": map[string]interface{}{"conditions": []interface{}{
 			"not a condition",
 			map[string]interface{}{"type": "Ready", "reason": "Ready", "message": "reconciled"},
-			map[string]interface{}{"type": poolCapacityCondition, "reason": "BelowLimits", "message": "1.00 of maxRunning 60 machines held"},
+			map[string]interface{}{"type": poolCapacityCondition, "status": "False", "reason": "BelowLimits",
+				"message": "1.00 of maxRunning 60 machines held"},
 		}},
 	}}
 }
@@ -139,7 +142,7 @@ func TestSiteContextLinesOf(t *testing.T) {
 			pod:     waiting,
 			objects: []runtime.Object{siteTestPoolObject(), siteTestNodeClassObject()},
 			want: []string{
-				"pool pool-a capacity BelowLimits: 1.00 of maxRunning 60 machines held",
+				siteTestCapacityLine,
 				"pool pool-a nodes each have 8 GPU, 236 CPU",
 				"pool pool-a submits under QoS " + knownTestQoS,
 				"pod/" + waiting.Name + " is submitted to the site as account " + knownTestAccount + ", a shared account of the pool",
@@ -159,7 +162,7 @@ func TestSiteContextLinesOf(t *testing.T) {
 			pod:     knownTestPod(""),
 			objects: []runtime.Object{siteTestPoolObject()},
 			want: []string{
-				"pool pool-a capacity BelowLimits: 1.00 of maxRunning 60 machines held",
+				siteTestCapacityLine,
 				"pool pool-a submits under QoS " + knownTestQoS,
 			},
 		},
@@ -186,6 +189,51 @@ func TestSiteContextLinesOf(t *testing.T) {
 	})
 }
 
+// TestPoolCapacityOf checks that the capacity condition is stated with its status, and that an empty one states nothing.
+func TestPoolCapacityOf(t *testing.T) {
+	tests := []struct {
+		name      string
+		condition map[string]interface{}
+		want      string
+	}{
+		{
+			name:      "status, reason and message",
+			condition: map[string]interface{}{"status": "True", "reason": "MaxRunning", "message": "60.00 of maxRunning 60 machines held"},
+			want:      "AtCapacity=True, MaxRunning: 60.00 of maxRunning 60 machines held",
+		},
+		{name: "a status alone", condition: map[string]interface{}{"status": "False"}, want: "AtCapacity=False"},
+		{name: "a reason alone", condition: map[string]interface{}{"reason": "BelowLimits"}, want: "BelowLimits"},
+		{name: "an empty condition", condition: map[string]interface{}{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.condition["type"] = poolCapacityCondition
+			pool := &unstructured.Unstructured{Object: map[string]interface{}{
+				"status": map[string]interface{}{"conditions": []interface{}{tt.condition}},
+			}}
+			assert.Equal(t, tt.want, poolCapacityOf(pool))
+			assert.Equal(t, tt.want == "", len(poolLines(context.Background(), nil, poolFacts{name: siteTestPool, capacity: poolCapacityOf(pool)})) == 0)
+		})
+	}
+}
+
+// TestNodeSizeOfKeepsFractionalCPUs checks that a node class whose CPUs are not whole cores is stated as it is.
+func TestNodeSizeOfKeepsFractionalCPUs(t *testing.T) {
+	tests := []struct {
+		millis int64
+		want   string
+	}{
+		{millis: 236000, want: "8 GPU, 236 CPU"},
+		{millis: 1500, want: "8 GPU, 1.5 CPU"},
+		{millis: 500, want: "8 GPU, 0.5 CPU"},
+	}
+	for _, tt := range tests {
+		nodeClass := siteTestNodeClassObject()
+		assert.NoError(t, unstructured.SetNestedField(nodeClass.Object, tt.millis, "spec", "capacity", "cpuMillis"))
+		assert.Equal(t, tt.want, nodeSizeOf(context.Background(), siteTestDynamicClient(nodeClass), siteTestNodeClass))
+	}
+}
+
 // TestSummaryOrKeepsTheCauseAndTheDetail checks that a reply is split into its first line and the lines after it.
 func TestSummaryOrKeepsTheCauseAndTheDetail(t *testing.T) {
 	tests := []struct {
@@ -201,6 +249,12 @@ func TestSummaryOrKeepsTheCauseAndTheDetail(t *testing.T) {
 			reply:  "\nIt waits in the queue of pool pool-a.\n\n  The pool holds 1 of 60 machines.\nIt asks for 8 GPU   and has waited 3h.\n",
 			reason: "It waits in the queue of pool pool-a.",
 			detail: "The pool holds 1 of 60 machines.\nIt asks for 8 GPU and has waited 3h.",
+		},
+		{
+			name:   "a cause and a detail over their limits",
+			reply:  strings.Repeat("c", pendingReasonSentenceLimit+50) + "\n" + strings.Repeat("d", pendingReasonDetailLimit+50),
+			reason: strings.Repeat("c", pendingReasonSentenceLimit),
+			detail: strings.Repeat("d", pendingReasonDetailLimit),
 		},
 		{name: "an empty reply", reply: " \n ", reason: "the fallback fact"},
 		{name: "a failed summary", reply: "ignored", err: errors.New("unavailable"), reason: "the fallback fact"},
