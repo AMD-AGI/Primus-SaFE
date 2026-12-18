@@ -146,6 +146,11 @@ export interface AlertRuleSpec {
   annotations?: Record<string, string>
   notification?: { channels: string[]; template?: string }
   disabled: boolean
+  /**
+   * The generation of the spec as read. A PUT carrying it is refused with 409 when the rule
+   * changed since; one without it replaces the rule whatever changed.
+   */
+  generation?: number
 }
 
 export interface RuleClusterStatus {
@@ -215,6 +220,8 @@ export interface ChannelSpec {
   recipients?: string[]
   defaultTemplate?: string
   disabled: boolean
+  /** On a PUT, the version as read: the change is refused with 409 when the channel changed since. */
+  resourceVersion?: string
 }
 
 export interface NotificationChannel extends Omit<ChannelSpec, 'url'> {
@@ -222,6 +229,7 @@ export interface NotificationChannel extends Omit<ChannelSpec, 'url'> {
   /** The rules that reference it. */
   references: string[]
   creationTime: string
+  resourceVersion: string
 }
 
 export interface ChannelTestResp {

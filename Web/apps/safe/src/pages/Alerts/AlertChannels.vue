@@ -129,8 +129,8 @@ const openDialog = (row?: NotificationChannel) => {
 const onToggle = async (row: NotificationChannel, enabled: boolean) => {
   busy.value = row.name
   try {
-    await replaceChannel({ ...channelSpecOf(row), disabled: !enabled })
-    row.disabled = !enabled
+    // The answer carries the resourceVersion the next replace has to send.
+    Object.assign(row, await replaceChannel({ ...channelSpecOf(row), disabled: !enabled }))
     ElMessage.success(enabled ? 'Channel enabled' : 'Channel disabled')
   } finally {
     busy.value = ''

@@ -47,11 +47,11 @@ export const listAlertRules = (params?: AlertRuleQuery): Promise<ListResp<AlertR
 export const getAlertRule = (name: string): Promise<AlertRule> =>
   request.get(path('/alert-rules', name))
 
-export const createAlertRule = (data: AlertRuleSpec): Promise<unknown> =>
+export const createAlertRule = (data: AlertRuleSpec): Promise<AlertRule> =>
   request.post('/alert-rules', data)
 
 /** Replaces the whole rule; enabling and disabling is a replace with `disabled` changed. */
-export const replaceAlertRule = (data: AlertRuleSpec): Promise<unknown> =>
+export const replaceAlertRule = (data: AlertRuleSpec): Promise<AlertRule> =>
   request.put(path('/alert-rules', data.name), data)
 
 export const deleteAlertRule = (name: string): Promise<unknown> =>
@@ -85,10 +85,10 @@ export const listChannels = (params?: ListParams): Promise<ListResp<Notification
 export const getChannel = (name: string): Promise<NotificationChannel> =>
   request.get(path('/notification-channels', name))
 
-export const createChannel = (data: ChannelSpec): Promise<unknown> =>
+export const createChannel = (data: ChannelSpec): Promise<NotificationChannel> =>
   request.post('/notification-channels', data)
 
-export const replaceChannel = (data: ChannelSpec): Promise<unknown> =>
+export const replaceChannel = (data: ChannelSpec): Promise<NotificationChannel> =>
   request.put(path('/notification-channels', data.name), data)
 
 /** A channel that rules still reference answers 409, which the page shows with the rules. */
@@ -107,10 +107,10 @@ export const listTemplates = (params?: ListParams): Promise<ListResp<Notificatio
 export const getTemplate = (name: string): Promise<NotificationTemplate> =>
   request.get(path('/notification-templates', name))
 
-export const createTemplate = (data: TemplateSpec): Promise<unknown> =>
+export const createTemplate = (data: TemplateSpec): Promise<NotificationTemplate> =>
   request.post('/notification-templates', data)
 
-export const replaceTemplate = (data: TemplateSpec): Promise<unknown> =>
+export const replaceTemplate = (data: TemplateSpec): Promise<NotificationTemplate> =>
   request.put(path('/notification-templates', data.name), data)
 
 /** A template that channels or rules still reference answers 409, which the page shows with them. */

@@ -192,8 +192,8 @@ const openClone = (row: AlertRule) => openDrawer({ ...specOf(row), name: `${row.
 const onToggle = async (row: AlertRule, enabled: boolean) => {
   toggling.value = row.name
   try {
-    await replaceAlertRule({ ...specOf(row), disabled: !enabled })
-    row.disabled = !enabled
+    // The answer carries the generation the next replace has to send.
+    Object.assign(row, await replaceAlertRule({ ...specOf(row), disabled: !enabled }))
     ElMessage.success(enabled ? 'Rule enabled' : 'Rule disabled')
   } finally {
     toggling.value = ''

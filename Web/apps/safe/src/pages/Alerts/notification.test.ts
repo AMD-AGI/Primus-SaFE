@@ -10,6 +10,7 @@ const TEAMS: NotificationChannel = {
   disabled: false,
   references: ['gpu-hang'],
   creationTime: '2026-12-20T00:00:00',
+  resourceVersion: '41',
 }
 
 // The address is write-only, and a PUT without `url` keeps it.
