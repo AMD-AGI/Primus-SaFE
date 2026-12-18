@@ -92,11 +92,12 @@ cleanup: delete the imported version with its Delete row action
 -->
 
 :::warning Always include the registry domain
-The platform treats everything before the first `/` of **Source** as the registry domain and
-discards it. `rocm/pytorch:latest` is read as domain `rocm` and stored as
-`<registry>/sync/pytorch:latest`. A source with no `/` at all, such as `nginx:latest`, is
-rejected with `source image name is invalid`. This differs from **Custom** in a create form,
-where a missing domain means `docker.io`.
+When the platform builds the imported name, it drops everything before the first `/` of
+**Source**, taking it for the registry domain. `rocm/pytorch:latest` is pulled from `docker.io`,
+but its first segment is dropped and it is stored as `<registry>/sync/pytorch:latest`, so images
+from different `docker.io` organizations can collide. A source with no `/` at all, such as
+`nginx:latest`, is rejected with `source image name is invalid`. Write the full address, for
+example `docker.io/rocm/pytorch:latest`.
 :::
 
 <!-- @test
@@ -166,8 +167,8 @@ Use `alreadyImageId` to tell the two cases apart: `state` is always `0`. Follow 
 - **A default registry must exist.** Without one, the import fails with
   `Default push registry not exist. Please contact your administrator`.
 - **Who can import:** every user who holds the `default` role. It grants all actions on imported
-  images: import, list, retry and delete. A user who holds only `self-read` cannot use images at
-  all — see [Add users & assign access](/administration/manage-users).
+  images: import, list, retry and delete. A user who holds only `self-read` cannot import, list or
+  delete imported images — see [Add users & assign access](/administration/manage-users).
 
 ## Save a dev box as an image
 

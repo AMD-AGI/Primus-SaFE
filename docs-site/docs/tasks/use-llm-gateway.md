@@ -51,7 +51,7 @@ for model in client.models.list().data:      # the models your key can use
 reply = client.chat.completions.create(
     model="<a model id from the list>",
     messages=[{"role": "user", "content": "Hello!"}],
-    extra_body={"tags": ["my-project"]},     # optional, groups usage by tag
+    extra_body={"tags": ["my-project"]},     # optional label; see Tag Usage below
 )
 print(reply.choices[0].message.content)
 ```
@@ -115,8 +115,9 @@ After an upstream key is bound, the LLM Gateway page also shows:
 - **All-time User Spend**.
 - **Budget**: your **Spend**, **Budget** and **Remaining**, with a warning when the budget is
   exceeded. **Adjust Budget** sets a spending limit on your own key, and you can remove the limit.
-- **Usage View**: **User Usage** (split by model) or **Tag Usage** (the `tags` you pass in
-  `extra_body`), over 7, 14 or 30 days or a range you pick.
+- **Usage View**: **User Usage** (split by model), over 7, 14 or 30 days or a range you pick. The
+  view also offers **Tag Usage**, but the API server currently answers it with an empty result
+  (zero totals and no tags), so the `tags` you send in `extra_body` are not reported there.
 
 The same data is available through the API, authenticated with your login session or a SaFE API key:
 
@@ -125,7 +126,7 @@ The same data is available through the API, authenticated with your login sessio
 | `GET /api/v1/llm-gateway/binding` | Your binding status |
 | `GET /api/v1/llm-gateway/summary` | All-time spend |
 | `GET /api/v1/llm-gateway/usage` | Usage by model |
-| `GET /api/v1/llm-gateway/tags/usage` | Usage by tag |
+| `GET /api/v1/llm-gateway/tags/usage` | Usage by tag (currently an empty result) |
 | `GET`, `PUT`, `DELETE /api/v1/llm-gateway/budget` | Read, set (`{"max_budget": <number greater than 0>}`) or remove your budget |
 
 Budget limits are enforced by LiteLLM on your key. Whether your team or the upstream service also

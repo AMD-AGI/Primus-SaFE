@@ -179,7 +179,7 @@ also returns `pendingTimeout`.
 
 ### What happens at the deadline
 
-The workload ends in the `Stopped` phase. A pending workload has no pod yet, so there are no pod
+The workload ends in the `Stopped` phase. A workload that was still waiting in the queue has no pod yet, so there are no pod
 events to look at. Confirm the cause in the workload's **Timeline** tab: the **AdminStopped**
 entry says
 
