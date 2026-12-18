@@ -12,7 +12,7 @@ Marks: doc = written in the SaFE docs (docs-site or SaFE/docs/apis); code = only
 
 - Order for finding the failure reason: K8sFailed/AdminFailed in the Timeline (including details) → the Pods tab and logs → pods[].containers[].reason/exitCode in the API. The console Pods table does not show exitCode or container reason.
 - 137 only means SIGKILL, not OOM; it is OOM only when containers[].reason is OOMKilled (eviction, preemption, node loss and a manual stop also give 137).
-- Automatic retry is off by default: the API default of maxRetry is 0 and the console auto retry switch is off by default; without it, a node fault just leaves the task Failed. For automatic recovery it must be enabled at creation, and checkpoints must be written to workspace storage.
+- Automatic retry is off by default: the API default of maxRetry is 0 and the console auto retry switch is off by default; without it, a node fault just leaves the task Failed. For automatic recovery, enable it when you submit the workload (or raise `maxRetry` with a PATCH before the failure), and write checkpoints to workspace storage.
 
 ## Entries
 

@@ -10,7 +10,7 @@ This file is an excerpt of two docs-site pages (run-multi-node-training, and the
 ## Answer notes
 
 - Multi-node jobs use gang scheduling (all or nothing): the job starts only when all replicas fit at the same time; if they do not fit, the whole job stays Pending and does not grab part of the GPUs first.
-- To pin nodes use Specified nodes plus node affinity: required runs only on the listed nodes and waits indefinitely if a node is not free; preferred is only a preference.
+- To pin nodes use Specified nodes plus node affinity: required runs only on the listed nodes and waits while a node is not free (until its `pendingTimeout`, if one is set); preferred is only a preference.
 - When NCCL/RCCL cannot connect, first check whether the NIC and RDMA device names match the cluster defaults, then whether the image contains the RDMA NIC driver; do not make up specific NIC or device names.
 
 ## Entries

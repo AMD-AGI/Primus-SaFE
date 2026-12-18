@@ -49,7 +49,7 @@ Any SaFE usage or capability question of the form "how do I", "can I", "why can'
 - `references/11-quota-and-policy.md`: reading totalQuota/usedQuota/availQuota/abnormalQuota, what `flavor_avail` really returns, personal policy limits and "user quota exceeded".
 - `references/12-api-keys.md`: creating API keys for scripts and CI, expiry and rotation, scoped keys.
 - `references/13-llm-gateway.md`: what the LLM Gateway is, base URL, binding the upstream LLM (APIM) key, usage and budget, models; whether the page exists depends on the deployment config.
-- `references/14-safe-mcp-tools-and-limits.md`: what the SaFE MCP tools cover and what they do not (no tools for workspace access requests, LLM Gateway or personal policy), and which things can only be done in the console.
+- `references/14-safe-mcp-tools-and-limits.md`: what the SaFE MCP tools cover and what they do not (no tools for workspace access requests, LLM Gateway or personal policy), and which things have no tool and are left to the console.
 - `references/15-nodes-opsjobs-clusters.md`: node status for ordinary users, cordon/drain/reboot permissions, OpsJob types and who can create them, cluster visibility.
 - `references/16-help-channels.md`: where to ask for help (the docs do not say).
 - `references/17-multi-node-training-and-nccl.md`: running a multi-node job (for example 2 nodes x 8 GPUs), gang scheduling, pinning to specified nodes (required / preferred), NCCL/RCCL connection timeouts and RDMA NIC drivers.
