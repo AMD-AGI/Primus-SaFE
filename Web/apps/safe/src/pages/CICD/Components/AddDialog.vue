@@ -356,6 +356,9 @@
                     </el-text>
                   </el-form-item>
                 </el-col>
+                <el-col :span="12" v-if="!isEdit">
+                  <DockerInPodField v-model="form.dockerInPod" :workspace-id="targetWorkspaceId" cicd />
+                </el-col>
                 <el-col :span="12">
                   <el-form-item label="maxRetry">
                     <el-input-number
@@ -437,6 +440,8 @@ import { debounce } from 'lodash'
 import { InfoFilled, CopyDocument, ArrowRight } from '@element-plus/icons-vue'
 import ImageInput from '@/components/Base/ImageInput.vue'
 import KeyValueList from '@/components/Base/KeyValueList.vue'
+import DockerInPodField from '@/components/Workload/DockerInPodField.vue'
+import { dockerInPodOf } from '@/utils/dockerInPod'
 import {
   buildGitHubAuthPayload,
   isGithubRunnerAuth,
@@ -547,6 +552,7 @@ const initialForm = () => ({
   isTolerateAll: false,
   secretIds: [] as string[],
   forceHostNetwork: false,
+  dockerInPod: true,
   envList: [{ key: '', value: '' }] as { key: string; value: string }[],
 })
 const form = reactive({ ...initialForm() })
@@ -925,6 +931,7 @@ const setInitialFormValues = async () => {
   form.excludedNodes = res.excludedNodes ?? []
   form.isTolerateAll = res.isTolerateAll ?? false
   form.forceHostNetwork = res.forceHostNetwork ?? false
+  form.dockerInPod = dockerInPodOf(res, true)
 
   // Regular users cannot select high priority; auto-downgrade to medium when cloning
   form.priority = store.canUseHighPriority() ? res.priority : res.priority === 2 ? 1 : res.priority

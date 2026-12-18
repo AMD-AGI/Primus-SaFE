@@ -236,6 +236,8 @@ export interface SubmitWorkloadRequest {
   stickyNodes?: boolean | string[]
   nodesAffinity?: 'required' | 'preferred'
   privileged?: boolean
+  // Whether the pods get a Docker endpoint. Fixed at creation.
+  dockerInPod?: boolean
   useWorkspaceStorage?: boolean
 }
 
