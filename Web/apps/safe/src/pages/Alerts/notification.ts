@@ -17,12 +17,16 @@ export const CHANNEL_TYPES: { value: ChannelType; label: string }[] = [
  */
 export const channelSpecOf = ({
   urlSet,
+  urlUnreadable,
   references,
   creationTime,
   ...spec
 }: NotificationChannel): ChannelSpec => spec
 
-/** The channel dialog's form. `url` is undefined while the address already set is kept. */
+/**
+ * The channel dialog's form. `url` is undefined while the address already set, or one that could
+ * not be read, is kept.
+ */
 export interface ChannelForm {
   name: string
   type: ChannelType
@@ -36,7 +40,7 @@ export interface ChannelForm {
 export const channelFormOf = (c?: NotificationChannel): ChannelForm => ({
   name: c?.name ?? '',
   type: c?.type ?? 'teams',
-  url: c?.urlSet ? undefined : '',
+  url: c?.urlSet || c?.urlUnreadable ? undefined : '',
   recipients: [...(c?.recipients ?? [])],
   defaultTemplate: c?.defaultTemplate ?? '',
   disabled: c?.disabled ?? false,

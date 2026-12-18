@@ -30,7 +30,10 @@
       </el-form-item>
       <el-form-item v-else label="URL" prop="url">
         <div v-if="form.url === undefined" class="flex items-center gap-2">
-          <el-tag type="success" effect="plain">Set</el-tag>
+          <el-tag v-if="channel?.urlUnreadable" type="warning" effect="plain">
+            Could not be read
+          </el-tag>
+          <el-tag v-else type="success" effect="plain">Set</el-tag>
           <el-button link type="primary" @click="form.url = ''">Replace</el-button>
         </div>
         <el-input v-else v-model="form.url" type="password" show-password placeholder="https://" />

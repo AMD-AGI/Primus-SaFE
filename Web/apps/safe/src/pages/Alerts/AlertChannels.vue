@@ -14,7 +14,7 @@
         <template #default="{ row }">
           <template v-if="row.type === 'email'">{{ row.recipients?.join(', ') || '-' }}</template>
           <el-tag v-else :type="row.urlSet ? 'success' : 'warning'" effect="plain" size="small">
-            {{ row.urlSet ? 'URL set' : 'URL not set' }}
+            {{ row.urlSet ? 'URL set' : row.urlUnreadable ? 'URL unreadable' : 'URL not set' }}
           </el-tag>
         </template>
       </el-table-column>

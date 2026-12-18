@@ -8,6 +8,7 @@ const TEAMS: NotificationChannel = {
   urlSet: true,
   defaultTemplate: 'gpu-card',
   disabled: false,
+  default: false,
   references: ['gpu-hang'],
   creationTime: '2026-12-20T00:00:00',
   resourceVersion: '41',
@@ -24,6 +25,13 @@ describe('channel address', () => {
       disabled: false,
       resourceVersion: '41',
     })
+  })
+
+  // Whether one is set is not known when it could not be read, so an edit does not ask for it.
+  it('is kept when it could not be read', () => {
+    const form = channelFormOf({ ...TEAMS, urlSet: false, urlUnreadable: true })
+    expect(form.url).toBeUndefined()
+    expect(channelSpecOfForm(form)).not.toHaveProperty('url')
   })
 
   it('is sent when replaced', () => {

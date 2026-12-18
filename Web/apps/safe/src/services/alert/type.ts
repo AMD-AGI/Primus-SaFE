@@ -220,12 +220,20 @@ export interface ChannelSpec {
   recipients?: string[]
   defaultTemplate?: string
   disabled: boolean
+  /**
+   * One of the channels that receive the alerts of no rule: node checks and the data plane's own
+   * alerts. Left out of a PUT, it stays as it is.
+   */
+  default?: boolean
   /** On a PUT, the version as read: the change is refused with 409 when the channel changed since. */
   resourceVersion?: string
 }
 
 export interface NotificationChannel extends Omit<ChannelSpec, 'url'> {
   urlSet: boolean
+  /** Its address could not be read, so whether one is set is not known; `urlSet` is false. */
+  urlUnreadable?: boolean
+  default: boolean
   /** The rules that reference it. */
   references: string[]
   creationTime: string
