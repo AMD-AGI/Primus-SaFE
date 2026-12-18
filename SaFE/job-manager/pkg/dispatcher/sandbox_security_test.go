@@ -12,6 +12,7 @@ import (
 
 	"gotest.tools/assert"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
@@ -352,11 +353,11 @@ func externalSandbox(w *v1.Workload) {
 	}
 }
 
-// On the external path the Pod goes to an Autopilot virtual-kubelet node, whose backend
-// refuses any seccomp profile and any capability added or dropped. The create path
-// (applyWorkloadSpecToObject, then initializeObject with applyExternalContainerSecurity
-// and applySandboxPodSecurity last) yields no seccomp profile and no capabilities
-// anywhere, no container runAsUser, and the rest of the posture: hostNetwork false even
+// On the external path the Pod goes to an Autopilot virtual-kubelet node. For a Sandbox
+// without the egress sidecar the create path (applyWorkloadSpecToObject, then
+// initializeObject with applyExternalContainerSecurity and applySandboxPodSecurity
+// last) yields no seccomp profile and no capabilities anywhere, no container
+// runAsUser, and the rest of the posture: hostNetwork false even
 // though externalHostNetworkEnabled turned it on for forceHostNetwork, no token, no
 // privilege and no privilege escalation.
 func TestSandboxPodSecurityOnExternalPath(t *testing.T) {
@@ -494,21 +495,11 @@ func TestSandboxPodSecurityExternalSyncKeepsVirtualKubeletPosture(t *testing.T) 
 // session identity, it trusts the Router key from the Secret whatever key the Workload
 // brought, and the containers carry its address. The result is stable across passes, and
 // the sidecar and address go away with the annotation. A privileged Sandbox gets both,
-// with the sidecar privileged like its other containers; a virtual-kubelet Sandbox gets neither.
+// with the sidecar privileged like its other containers. A virtual-kubelet Sandbox gets both,
+// its other containers drop NET_RAW and it has no seccomp profile.
 func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
-	commonconfig.SetValue("sandbox.namespace", "agent-sandbox")
-	commonconfig.SetValue("sandbox.secret", "router-identity")
-	t.Cleanup(func() {
-		commonconfig.SetValue("sandbox.namespace", "")
-		commonconfig.SetValue("sandbox.secret", "")
-	})
 	routerKey := "-----BEGIN PUBLIC KEY-----\nrouter\n-----END PUBLIC KEY-----\n"
-	clientSets := &syncer.ClusterClientSets{}
-	clientSets.SetClientFactory(commonclient.NewClientFactoryWithOnlyClient(context.Background(), "test",
-		k8sfake.NewSimpleClientset(&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "agent-sandbox", Name: "router-identity"},
-			Data:       map[string][]byte{sandboxSecretPublicPemKey: []byte(routerKey)},
-		})))
+	clientSets := routerIdentityClientSets(t, routerKey)
 	annotate := func(w *v1.Workload) { v1.SetAnnotation(w, egressControlAnnotation, v1.TrueStr) }
 	r, w := agentSandboxFixture(t, annotate)
 	assert.Equal(t, w.Spec.Env[sandboxAuthPublicKeyEnvName], "test-public-key")
@@ -578,7 +569,111 @@ func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
 		r, w := agentSandboxFixture(t, func(w *v1.Workload) { annotate(w); externalSandbox(w) })
 		obj, err := r.generateK8sObject(context.Background(), w, clientSets)
 		assert.NilError(t, err)
-		_, has := podItems(t, obj, "initContainers")[egressSidecarName]
-		assert.Assert(t, !has, "a virtual-kubelet Sandbox gets the egress sidecar")
+		inits := podItems(t, obj, "initContainers")
+		sidecar, has := inits[egressSidecarName]
+		assert.Assert(t, has, "a virtual-kubelet Sandbox has no egress sidecar")
+		assert.DeepEqual(t, sidecar["securityContext"].(map[string]interface{})["capabilities"], map[string]interface{}{
+			"drop": []interface{}{"ALL"}, "add": []interface{}{"NET_ADMIN", "NET_RAW"},
+		})
+		dropped := map[string]interface{}{"drop": []interface{}{"NET_RAW"}}
+		for name, c := range inits {
+			if name != egressSidecarName {
+				assert.DeepEqual(t, c["securityContext"].(map[string]interface{})["capabilities"], dropped)
+			}
+		}
+		for name, c := range podItems(t, obj, "containers") {
+			sc := c["securityContext"].(map[string]interface{})
+			assert.DeepEqual(t, sc["capabilities"], dropped)
+			assert.Equal(t, sc["privileged"], false, name)
+			assert.Equal(t, sc["allowPrivilegeEscalation"], false, name)
+			assert.Equal(t, envByName(c["env"].([]interface{}))[egressSidecarEnvName]["value"], egressSidecarAddr, name)
+		}
+		_, hasProfile, _ := unstructured.NestedFieldNoCopy(obj.Object,
+			"spec", "podTemplate", "spec", "securityContext", "seccompProfile")
+		assert.Assert(t, !hasProfile, "a virtual-kubelet Sandbox has a seccomp profile")
+		assertExternalSandboxPodRequests(t, obj)
+
+		delete(w.Annotations, egressControlAnnotation)
+		assert.NilError(t, applySandboxPodSecurity(obj, w, &jobutils.TestSandboxResourceTemplate.Spec.ResourceSpecs[0]))
+		assertVirtualKubeletSandboxPodSecurity(t, obj)
+		_, has = podItems(t, obj, "initContainers")[egressSidecarName]
+		assert.Assert(t, !has, "the sidecar outlives the annotation")
 	})
+}
+
+// routerIdentityClientSets serves the Secret a Sandbox's Router public key is read from.
+func routerIdentityClientSets(t *testing.T, routerKey string) *syncer.ClusterClientSets {
+	t.Helper()
+	commonconfig.SetValue("sandbox.namespace", "agent-sandbox")
+	commonconfig.SetValue("sandbox.secret", "router-identity")
+	t.Cleanup(func() {
+		commonconfig.SetValue("sandbox.namespace", "")
+		commonconfig.SetValue("sandbox.secret", "")
+	})
+	clientSets := &syncer.ClusterClientSets{}
+	clientSets.SetClientFactory(commonclient.NewClientFactoryWithOnlyClient(context.Background(), "test",
+		k8sfake.NewSimpleClientset(&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "agent-sandbox", Name: "router-identity"},
+			Data:       map[string][]byte{sandboxSecretPublicPemKey: []byte(routerKey)},
+		})))
+	return clientSets
+}
+
+// assertExternalSandboxPodRequests checks that the main container and the egress sidecar
+// request between them the vector externalSandbox admits, and that the main container's
+// limits equal its requests.
+func assertExternalSandboxPodRequests(t *testing.T, obj *unstructured.Unstructured) {
+	t.Helper()
+	containers := podItems(t, obj, "containers")
+	assert.Equal(t, len(containers), 1)
+	sidecar, has := podItems(t, obj, "initContainers")[egressSidecarName]
+	assert.Assert(t, has)
+	for name, want := range map[string]string{"cpu": "4", "memory": "8Gi"} {
+		total := resource.MustParse(sidecar["resources"].(map[string]interface{})["requests"].(map[string]interface{})[name].(string))
+		for _, c := range containers {
+			resources := c["resources"].(map[string]interface{})
+			request := resource.MustParse(resources["requests"].(map[string]interface{})[name].(string))
+			limit := resource.MustParse(resources["limits"].(map[string]interface{})[name].(string))
+			assert.Equal(t, limit.Cmp(request), 0, "%s limit %s, request %s", name, limit.String(), request.String())
+			total.Add(request)
+		}
+		wanted := resource.MustParse(want)
+		assert.Equal(t, total.Cmp(wanted), 0, "the Pod requests %s of %s, admitted %s", total.String(), name, want)
+	}
+}
+
+// Both external placements give a virtual-kubelet Sandbox with the egress sidecar the
+// admitted vector as its Pod requests, and so does writing the vector onto the created
+// object again. A main container no larger than the sidecar is refused.
+func TestSandboxEgressSidecarKeepsExternalPodRequests(t *testing.T) {
+	clientSets := routerIdentityClientSets(t, "-----BEGIN PUBLIC KEY-----\nrouter\n-----END PUBLIC KEY-----\n")
+	for name, placement := range map[string]func(*v1.Workload){
+		"claim": func(*v1.Workload) {},
+		"kube-scheduler": func(w *v1.Workload) {
+			w.Status.ExternalExecution.ClaimId = ""
+			w.Status.ExternalExecution.PlacementMode = v1.ExternalPlacementKubeScheduler
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, w := agentSandboxFixture(t, func(w *v1.Workload) {
+				v1.SetAnnotation(w, egressControlAnnotation, v1.TrueStr)
+				externalSandbox(w)
+				placement(w)
+			})
+			obj, err := r.generateK8sObject(context.Background(), w, clientSets)
+			assert.NilError(t, err)
+			assertExternalSandboxPodRequests(t, obj)
+
+			rt := jobutils.TestSandboxResourceTemplate
+			assert.NilError(t, updateContainers(w, obj, rt.Spec.ResourceSpecs[0], 0))
+			assert.NilError(t, enforceSandboxPodSecurity(obj, w, rt))
+			assertExternalSandboxPodRequests(t, obj)
+
+			main := map[string]interface{}{"cpu": "50m", "memory": "8Gi"}
+			assert.NilError(t, unstructured.SetNestedField(obj.Object, []interface{}{map[string]interface{}{
+				"name": "main", "resources": map[string]interface{}{"requests": main, "limits": main},
+			}}, "spec", "podTemplate", "spec", "containers"))
+			assert.ErrorContains(t, enforceSandboxPodSecurity(obj, w, rt), "egress sidecar")
+		})
+	}
 }

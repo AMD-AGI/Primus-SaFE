@@ -8,6 +8,8 @@ package dispatcher
 import (
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -61,6 +63,18 @@ exec /envd --egress-sidecar`
 // The sandbox-pod-guardrails admission policy allows them only on this init container.
 var egressSidecarCapabilities = []interface{}{"NET_ADMIN", "NET_RAW"}
 
+// egressSidecarRequests is what the egress sidecar requests. In a virtual-kubelet
+// Sandbox the main container requests that much less (reserveEgressSidecarShare).
+var egressSidecarRequests = map[string]string{
+	string(corev1.ResourceCPU):    "50m",
+	string(corev1.ResourceMemory): "64Mi",
+}
+
+// virtualKubeletEgressDrop is what every container other than the egress sidecar drops
+// in a virtual-kubelet Sandbox that has the sidecar: a packet socket (NET_RAW) sends
+// frames the sidecar's rules do not see.
+var virtualKubeletEgressDrop = []interface{}{"NET_RAW"}
+
 // applySandboxPodSecurity gives every Sandbox Pod the security posture the
 // sandbox-pod-guardrails admission policy requires, whoever asked for the Sandbox:
 // no ServiceAccount token, no host namespaces, RuntimeDefault seccomp, and on every
@@ -73,9 +87,12 @@ var egressSidecarCapabilities = []interface{}{"NET_ADMIN", "NET_RAW"}
 // including an Agent Sandbox PyTorchJob, are untouched.
 //
 // A Sandbox admitted against external capacity runs on an Autopilot virtual-kubelet
-// node, whose backend refuses a manifest with any seccomp profile or any capability
-// added or dropped. It gets the rest of the posture and neither of those two:
-// sandboxRunsOnVirtualKubelet.
+// node (sandboxRunsOnVirtualKubelet). It gets the rest of the posture, no seccomp
+// profile, and no capabilities field unless it has the egress sidecar: then the
+// sidecar holds egressSidecarCapabilities and every other container drops
+// virtualKubeletEgressDrop. A Docker-backed virtual-kubelet node admits those under
+// its site's capability policy; an Apptainer-backed one refuses a Pod that adds or
+// drops any capability.
 //
 // A privileged Sandbox (sandboxRunsPrivileged) keeps the Pod-level posture, and its
 // containers run privileged with privilege escalation and no capability restriction.
@@ -109,7 +126,7 @@ func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Worklo
 		seccompPath); err != nil {
 		return err
 	}
-	egress, err := setEgressSidecar(obj, workload, resourceSpec, onVirtualKubelet)
+	egress, err := setEgressSidecar(obj, workload, resourceSpec)
 	if err != nil {
 		return err
 	}
@@ -122,15 +139,15 @@ func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Worklo
 }
 
 // setEgressSidecar adds the egress sidecar after envd-injector, and points the containers'
-// envd at it, when the Workload carries egressControlAnnotation, the Sandbox is not on a
-// virtual-kubelet node, and the Pod has envd-injector, whose image the sidecar runs, the
-// session identity volume and the Router public key. The sidecar mounts no volume another
+// envd at it, when the Workload carries egressControlAnnotation and the Pod has
+// envd-injector, whose image the sidecar runs, the session identity volume and the
+// Router public key. The sidecar mounts no volume another
 // container can write. In a privileged Sandbox every container, the sidecar included, runs
 // privileged: the other containers hold NET_ADMIN and the node filesystem as well, so the
 // sidecar's rules do not bind them. Otherwise it removes both. It reports whether the
 // sidecar is present.
 func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
-	resourceSpec *v1.ResourceSpec, onVirtualKubelet bool) (bool, error) {
+	resourceSpec *v1.ResourceSpec) (bool, error) {
 	initPath := podSpecPath(workload, resourceSpec, "initContainers")
 	inits, _, err := jobutils.NestedSlice(obj.Object, initPath)
 	if err != nil {
@@ -155,10 +172,13 @@ func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
 		kept = append(kept, item)
 	}
 	want := v1.GetAnnotation(workload, egressControlAnnotation) == v1.TrueStr &&
-		!onVirtualKubelet && injector >= 0 && publicKey != "" &&
-		hasNamedItem(volumes, sessionIdentityVolume)
+		injector >= 0 && publicKey != "" && hasNamedItem(volumes, sessionIdentityVolume)
 	if want {
 		image, _ := kept[injector].(map[string]interface{})["image"].(string)
+		requests := make(map[string]interface{}, len(egressSidecarRequests))
+		for name, value := range egressSidecarRequests {
+			requests[name] = value
+		}
 		sidecar := map[string]interface{}{
 			"name":            egressSidecarName,
 			"image":           image,
@@ -172,7 +192,7 @@ func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
 				map[string]interface{}{"name": sessionIdentityVolume, "mountPath": sessionIdentityMount, "readOnly": true},
 			},
 			"resources": map[string]interface{}{
-				"requests": map[string]interface{}{"cpu": "50m", "memory": "64Mi"},
+				"requests": requests,
 				"limits":   map[string]interface{}{"memory": "256Mi"},
 			},
 		}
@@ -276,10 +296,11 @@ func removeSandboxPodSeccomp(obj *unstructured.Unstructured, seccompPath []strin
 }
 
 // hardenSandboxContainers sets the container-level part of applySandboxPodSecurity
-// on one container list. A missing list is a no-op. On a virtual-kubelet node the
-// containers carry no capabilities at all instead of drop ALL plus the allow-list.
-// Privileged containers run privileged with privilege escalation and no capabilities field.
-// When egress is true the egress sidecar init container gets egressSidecarCapabilities.
+// on one container list. A missing list is a no-op. Privileged containers run privileged
+// with privilege escalation and no capabilities field. When egress is true the egress
+// sidecar init container gets egressSidecarCapabilities. On a virtual-kubelet node the
+// other containers carry no capabilities field, or drop virtualKubeletEgressDrop when
+// egress is true, instead of drop ALL plus the allow-list.
 func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Workload,
 	resourceSpec *v1.ResourceSpec, field string, onVirtualKubelet, privileged, egress bool) error {
 	path := podSpecPath(workload, resourceSpec, field)
@@ -301,12 +322,16 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 		}
 		sc["privileged"] = privileged
 		sc["allowPrivilegeEscalation"] = privileged
-		if onVirtualKubelet || privileged {
+		if privileged || (onVirtualKubelet && !egress) {
 			delete(sc, "capabilities")
 		} else if egress && field == "initContainers" && container["name"] == egressSidecarName {
 			sc["capabilities"] = map[string]interface{}{
 				"drop": []interface{}{"ALL"},
 				"add":  append([]interface{}{}, egressSidecarCapabilities...),
+			}
+		} else if onVirtualKubelet {
+			sc["capabilities"] = map[string]interface{}{
+				"drop": append([]interface{}{}, virtualKubeletEgressDrop...),
 			}
 		} else {
 			sc["capabilities"] = map[string]interface{}{
@@ -322,9 +347,67 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 	return jobutils.SetNestedField(obj.Object, containers, path)
 }
 
+// reserveEgressSidecarShare takes egressSidecarRequests out of the requests and limits
+// of the main container of a virtual-kubelet Sandbox that has the egress sidecar, so
+// the Pod requests the vector its unit was admitted with. It follows updateContainers,
+// which writes that vector onto the main container. A main container that asks for no
+// more than the sidecar is refused.
+func reserveEgressSidecarShare(obj *unstructured.Unstructured, workload *v1.Workload, resourceSpec *v1.ResourceSpec) error {
+	if !sandboxRunsOnVirtualKubelet(workload) {
+		return nil
+	}
+	inits, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(workload, resourceSpec, "initContainers"))
+	if err != nil || !hasNamedItem(inits, egressSidecarName) {
+		return err
+	}
+	containers, path, err := getContainers(workload, obj, *resourceSpec)
+	if err != nil || len(containers) == 0 {
+		return err
+	}
+	main, ok := containers[0].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	resources, _ := main["resources"].(map[string]interface{})
+	reserved := make(map[string]interface{}, len(resources))
+	for side, raw := range resources {
+		values, ok := raw.(map[string]interface{})
+		if !ok {
+			reserved[side] = raw
+			continue
+		}
+		left := make(map[string]interface{}, len(values))
+		for name, value := range values {
+			left[name] = value
+		}
+		for name, share := range egressSidecarRequests {
+			value, stated := values[name]
+			if !stated {
+				continue
+			}
+			quantity, err := resource.ParseQuantity(fmt.Sprint(value))
+			if err != nil {
+				return fmt.Errorf("%s %s %q: %w", name, side, fmt.Sprint(value), err)
+			}
+			sidecar := resource.MustParse(share)
+			if quantity.Cmp(sidecar) <= 0 {
+				return fmt.Errorf("sandbox %s %s %q leaves nothing beside the egress sidecar's %s",
+					name, side, fmt.Sprint(value), share)
+			}
+			quantity.Sub(sidecar)
+			left[name] = quantity.String()
+		}
+		reserved[side] = left
+	}
+	main["resources"] = reserved
+	containers[0] = main
+	return jobutils.SetNestedField(obj.Object, containers, path)
+}
+
 // enforceSandboxPodSecurity applies applySandboxPodSecurity to every resource spec
-// of a Sandbox object that is being synced. A resource spec whose pod is missing is
-// refused, as in initializeObject, instead of being left without the posture.
+// of a Sandbox object that is being synced, then reserveEgressSidecarShare, which
+// applies once per vector updateContainers writes. A resource spec whose pod is
+// missing is refused, as in initializeObject, instead of being left without the posture.
 func enforceSandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Workload, rt *v1.ResourceTemplate) error {
 	if !commonworkload.IsSandBox(workload) || rt == nil {
 		return nil
@@ -340,6 +423,9 @@ func enforceSandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Work
 			}
 		}
 		if err := applySandboxPodSecurity(obj, workload, spec); err != nil {
+			return err
+		}
+		if err := reserveEgressSidecarShare(obj, workload, spec); err != nil {
 			return err
 		}
 	}
