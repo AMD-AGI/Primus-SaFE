@@ -438,6 +438,50 @@ func TestDockerInPodReachesEveryPodTemplate(t *testing.T) {
 	}
 }
 
+// A kind whose pod spec sits under a service role (extraPodSpec) gets the Docker endpoint there.
+func TestDockerInPodOnServiceRolePodSpec(t *testing.T) {
+	spec := v1.ResourceSpec{
+		PrePaths:      []string{"spec", "services", "role0"},
+		PodSpecPaths:  []string{"extraPodSpec"},
+		TemplatePaths: []string{"extraPodSpec"},
+	}
+	for _, kind := range []string{common.InferaDeploymentKind, common.DynamoDeploymentKind} {
+		for _, external := range []bool{true, false} {
+			obj := &unstructured.Unstructured{Object: map[string]interface{}{
+				"spec": map[string]interface{}{"services": map[string]interface{}{
+					"role0": map[string]interface{}{"extraPodSpec": map[string]interface{}{
+						"containers": []interface{}{map[string]interface{}{"name": "main"}},
+					}},
+				}},
+			}}
+			workload := &v1.Workload{
+				ObjectMeta: metav1.ObjectMeta{Name: "serving", Annotations: map[string]string{
+					v1.MainContainerAnnotation: "main",
+				}},
+				Spec: v1.WorkloadSpec{
+					GroupVersionKind: v1.GroupVersionKind{Kind: kind, Version: "v1"},
+					Resources:        []v1.WorkloadResource{{Replica: 1, CPU: "1", Memory: "1Gi"}},
+				},
+			}
+			dockerOnAuthorized(workload)
+			if external {
+				kubeSchedulerPlacement(workload)
+			}
+			assert.NilError(t, applyDockerInPod(obj, workload, &spec, 0))
+			s := shapeOf(t, obj, podSpecPath(workload, &spec)...)
+			if external {
+				assert.Equal(t, s.env["main"]["DOCKER_HOST"], "unix:///var/run/docker.sock", kind)
+				assert.DeepEqual(t, s.mounts["main"], []string{"docker-sock@/var/run/docker.sock"})
+				assert.Equal(t, len(s.inits), 0, kind)
+			} else {
+				assert.Equal(t, s.env["main"]["DOCKER_HOST"], "unix:///var/run/dind/docker.sock", kind)
+				assert.DeepEqual(t, s.mounts["main"], []string{"dind-sock@/var/run/dind"})
+				assert.DeepEqual(t, s.inits, []string{"dind"})
+			}
+		}
+	}
+}
+
 // In a pod on the host network the daemon would set up its bridge and iptables rules in the node's
 // network namespace, so it runs without them.
 func TestDockerInPodDaemonOnHostNetworkLeavesNodeNetworking(t *testing.T) {
