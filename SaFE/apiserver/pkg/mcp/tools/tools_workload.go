@@ -813,8 +813,9 @@ func workloadPodContainers() *mcpserver.MCPTool {
 func workloadPendingReason() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
 		Name: "workload_pending_reason",
-		Description: "Explain in one sentence why a workload is Pending, or why a serving workload (Deployment, StatefulSet and the like) is NotReady. " +
-			"Read-only. Returns {reason}; reason is empty in any other phase.",
+		Description: "Explain why a workload is Pending, or why a serving workload (Deployment, StatefulSet and the like) is NotReady. " +
+			"Read-only. Returns {reason, detail}: reason is one sentence with the core cause, empty in any other phase; " +
+			"detail holds further lines when there are any.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

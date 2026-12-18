@@ -74,12 +74,15 @@ type scaleUpRefusal struct {
 	namespace string
 }
 
-// poolFacts is the submit configuration of the GPUPool that serves one namespace.
+// poolFacts is the submit configuration of the GPUPool that serves one namespace, its node class,
+// and its capacity state as the pool reports it.
 type poolFacts struct {
 	name          string
 	submitAccount string
 	rotate        []string
 	qosLadder     []string
+	nodeClass     string
+	capacity      string
 }
 
 // slotHolder is another workload running as one of the full accounts, with its earliest pod start.
@@ -145,6 +148,20 @@ func poolLimitIn(refusals []scaleUpRefusal) (poolLimit, string, bool) {
 // scaleUpRefusalsOf lists the unbound pending external pods of the workload whose latest scale-up event is a
 // refusal, with the message of that event.
 func scaleUpRefusalsOf(ctx context.Context, clientSet kubernetes.Interface, workloadID string) []scaleUpRefusal {
+	pods := pendingExternalPods(ctx, clientSet, workloadID)
+	var refusals []scaleUpRefusal
+	for i := range pods {
+		ev := latestScaleUpEvent(ctx, clientSet, &pods[i])
+		if ev == nil || ev.Reason != notTriggerScaleUpReason {
+			continue
+		}
+		refusals = append(refusals, scaleUpRefusal{message: ev.Message, namespace: pods[i].Namespace})
+	}
+	return refusals
+}
+
+// pendingExternalPods lists the unbound pending external pods of the workload.
+func pendingExternalPods(ctx context.Context, clientSet kubernetes.Interface, workloadID string) []corev1.Pod {
 	if clientSet == nil || workloadID == "" {
 		return nil
 	}
@@ -157,18 +174,13 @@ func scaleUpRefusalsOf(ctx context.Context, clientSet kubernetes.Interface, work
 		klog.ErrorS(err, "failed to list pending pods for a known cause", "workload", workloadID)
 		return nil
 	}
-	var refusals []scaleUpRefusal
+	var unbound []corev1.Pod
 	for i := range pods.Items {
-		if pods.Items[i].Spec.NodeName != "" {
-			continue
+		if pods.Items[i].Spec.NodeName == "" {
+			unbound = append(unbound, pods.Items[i])
 		}
-		ev := latestScaleUpEvent(ctx, clientSet, &pods.Items[i])
-		if ev == nil || ev.Reason != notTriggerScaleUpReason {
-			continue
-		}
-		refusals = append(refusals, scaleUpRefusal{message: ev.Message, namespace: pods.Items[i].Namespace})
 	}
-	return refusals
+	return unbound
 }
 
 // latestScaleUpEvent returns the newest scale-up decision recorded on one pod, or nil.
@@ -275,7 +287,8 @@ func readPoolFacts(ctx context.Context, dynamicClient dynamic.Interface, namespa
 		if ns, _, _ := unstructured.NestedString(item.Object, "spec", "namespace"); ns != namespace {
 			continue
 		}
-		facts := poolFacts{name: item.GetName()}
+		facts := poolFacts{name: item.GetName(), capacity: poolCapacityOf(item)}
+		facts.nodeClass, _, _ = unstructured.NestedString(item.Object, "spec", "nodeClass")
 		facts.submitAccount, _, _ = unstructured.NestedString(item.Object, "spec", "submitAccount")
 		facts.rotate, _, _ = unstructured.NestedStringSlice(item.Object, "spec", "rotateAccounts")
 		rungs, _, _ := unstructured.NestedSlice(item.Object, "spec", "layout", "qosLadder")

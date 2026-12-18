@@ -1145,7 +1145,8 @@ Explain why a workload is Pending, or why a Deployment/StatefulSet/AutoscalingRu
 
 | Field | Type | Description |
 |-------|------|-------------|
-| reason | string | One sentence stating why the workload waits. Empty when the workload is in any other phase, or no longer exists |
+| reason | string | One sentence stating the core cause of the wait. Empty when the workload is in any other phase, or no longer exists |
+| detail | string | Further lines about the wait, one fact per line. Omitted when there are none |
 
 ---
 

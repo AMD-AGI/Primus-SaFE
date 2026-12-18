@@ -158,6 +158,6 @@ export const getLensHourlyStats = (p: {
 export const getRootCauseAnalysis = (workloadId: string): Promise<RootCauseAnalysisResult> =>
   rootCauseRequest.get(`/api/workloads/${workloadId}`)
 
-// One-sentence pending reason. The call may wait on pod events and a model summary.
+// Pending reason: one sentence and optional detail. The call may wait on pod events and a model summary.
 export const getWorkloadPendingReason = (id: string): Promise<WorkloadPendingReason> =>
   request.get(`/workloads/${id}/pending-reason`, { timeout: 60_000, skipErrorHandler: true })
