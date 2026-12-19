@@ -7,12 +7,16 @@ package webhooks
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 
 	"gotest.tools/assert"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -133,17 +137,111 @@ func TestWorkloadMutateCICDChildInheritsDockerInPod(t *testing.T) {
 	}
 }
 
-// A CI job whose scale set does not resolve keeps what it was created with.
+// A CI job whose scale set does not resolve keeps the value it was created with; one created
+// without a value is refused, since there is nothing to take it from.
 func TestWorkloadMutateCICDChildDockerInPodUnresolvedParent(t *testing.T) {
+	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind} {
+		for _, own := range []string{"", "false", v1.TrueStr} {
+			ws, parent, child := newEphemeralRunnerStorageFixture("")
+			child.Spec.Kind = kind
+			if own != "" {
+				v1.SetAnnotation(child, v1.WorkloadDockerInPodAnnotation, own)
+			}
+			// The named scale set lives in another workspace, so it is not trusted.
+			parent.Spec.Workspace = "ws2"
+			m := &WorkloadMutator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(ws, parent).Build()}
+			err := m.mutateOnCreation(context.Background(), child)
+			if own == "" {
+				assert.ErrorContains(t, err, common.ScaleRunnerSetID, kind)
+				continue
+			}
+			assert.NilError(t, err, kind)
+			assert.Equal(t, v1.GetAnnotation(child, v1.WorkloadDockerInPodAnnotation), own, kind)
+		}
+	}
+}
+
+// A CI job created without a value whose scale set cannot be read is refused, so that it is not
+// stored without one.
+func TestWorkloadMutateCICDChildDockerInPodScaleSetReadError(t *testing.T) {
 	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind} {
 		ws, parent, child := newEphemeralRunnerStorageFixture("")
 		child.Spec.Kind = kind
-		v1.SetAnnotation(parent, v1.WorkloadDockerInPodAnnotation, "false")
-		// The named scale set lives in another workspace, so it is not trusted.
-		parent.Spec.Workspace = "ws2"
-		m := &WorkloadMutator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(ws, parent).Build()}
-		assert.NilError(t, m.mutateOnCreation(context.Background(), child))
-		assert.Assert(t, !v1.HasAnnotation(child, v1.WorkloadDockerInPodAnnotation), kind)
+		base := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(ws, parent).Build()
+		m := &WorkloadMutator{Client: interceptor.NewClient(base, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+				opts ...client.GetOption) error {
+				if _, ok := obj.(*v1.Workload); ok && key.Name == parent.Name {
+					return errors.New("the API server is not reachable")
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})}
+		assert.Assert(t, m.mutateOnCreation(context.Background(), child) != nil, kind)
+	}
+}
+
+// A CI job that names no scale set and is created without a value is off.
+func TestWorkloadMutateCICDChildDockerInPodWithoutScaleSet(t *testing.T) {
+	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind} {
+		ws, _, child := newEphemeralRunnerStorageFixture("")
+		child.Spec.Kind = kind
+		child.Spec.Env = nil
+		m := &WorkloadMutator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(ws).Build()}
+		assert.NilError(t, m.mutateOnCreation(context.Background(), child), kind)
+		assert.Equal(t, v1.GetAnnotation(child, v1.WorkloadDockerInPodAnnotation), "false", kind)
+
+		// A value it was created with is kept.
+		_, _, own := newEphemeralRunnerStorageFixture("")
+		own.Spec.Kind = kind
+		own.Spec.Env = nil
+		v1.SetAnnotation(own, v1.WorkloadDockerInPodAnnotation, v1.TrueStr)
+		assert.NilError(t, m.mutateOnCreation(context.Background(), own), kind)
+		assert.Equal(t, v1.GetAnnotation(own, v1.WorkloadDockerInPodAnnotation), v1.TrueStr, kind)
+	}
+}
+
+// A workspace that cannot be read fails the check with that error, not with a refusal.
+func TestValidateDockerInPodWorkspaceReadError(t *testing.T) {
+	base := fake.NewClientBuilder().WithScheme(newScheme(t)).Build()
+	v := &WorkloadValidator{Client: interceptor.NewClient(base, interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("the API server is not reachable")
+		},
+	})}
+	err := v.validateDockerInPod(context.Background(), dockerInPodWorkload(common.PytorchJobKind, "native"))
+	assert.ErrorContains(t, err, "not reachable")
+	assert.Assert(t, !apierrors.IsForbidden(err))
+}
+
+// The sandbox control plane may mark a workload for the Docker daemon of Docker in Pod when the
+// asserted user holds the privileged grant in the workspace, on create and on update.
+func TestSandboxCreatorDockerInPodMarkNeedsPrivilegedGrant(t *testing.T) {
+	e := newLongRuntimeEnv(t)
+	timeout := 3600
+	e.workload.Spec.Timeout = &timeout
+	marked := e.workload.DeepCopy()
+	v1.SetAnnotation(marked, v1.WorkloadDockerInPodAnnotation, v1.TrueStr)
+	v1.SetAnnotation(marked, v1.WorkloadDockerInPodAuthzAnnotation, v1.TrueStr)
+	validate := func(workload, oldWorkload *v1.Workload) error {
+		return e.validator.validateSandboxIdentity(context.Background(), e.request, workload, oldWorkload)
+	}
+
+	for _, oldWorkload := range []*v1.Workload{nil, e.workload, marked} {
+		err := validate(marked, oldWorkload)
+		assert.Assert(t, apierrors.IsForbidden(err), "%v", err)
+		assert.ErrorContains(t, err, "privileged")
+	}
+	// Without the mark the grant is not asked for.
+	unmarked := e.workload.DeepCopy()
+	v1.SetAnnotation(unmarked, v1.WorkloadDockerInPodAnnotation, v1.TrueStr)
+	*e.verbs = nil
+	assert.NilError(t, validate(unmarked, nil))
+	assert.Assert(t, !slices.Contains(*e.verbs, workspacePrivilegedVerb))
+
+	e.grants[workspacePrivilegedVerb] = true
+	for _, oldWorkload := range []*v1.Workload{nil, e.workload, marked} {
+		assert.NilError(t, validate(marked, oldWorkload))
 	}
 }
 

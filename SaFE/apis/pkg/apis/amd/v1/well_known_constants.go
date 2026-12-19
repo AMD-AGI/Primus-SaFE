@@ -407,7 +407,9 @@ const (
 	// Set by the apiserver once the creator was authorized for workload/privileged in a workspace
 	// without external capacity, for a workload with WorkloadDockerInPodAnnotation whose kind has no
 	// privileged template. Requests cannot set it: the apiserver drops every primus-safe annotation a
-	// request carries, and the check removes the mark before it decides.
+	// request carries, and the check removes the mark before it decides. The sandbox control plane
+	// sets it on the workloads it creates, and the admission webhook admits it for an asserted user
+	// who holds the grant.
 	WorkloadDockerInPodAuthzAnnotation = WorkloadPrefix + "docker.in.pod.authorized"
 	// Set by the apiserver when a system administrator created the workload with userDirMounts false.
 	// An external workload with it mounts its hostPath volumes whole and refuses subPath entries, even

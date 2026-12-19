@@ -130,6 +130,9 @@ func (m *WorkloadMutator) mutateOnCreation(ctx context.Context, workload *v1.Wor
 	workspace, _ := getWorkspace(ctx, m.Client, workload.Spec.Workspace)
 	m.mutateGvk(workload)
 	m.mutateMeta(ctx, workload, workspace)
+	if err := m.mutateCICDChildDockerInPod(ctx, workload); err != nil {
+		return err
+	}
 	m.mutateTTLSeconds(workload)
 	if err := m.mutateCommon(ctx, nil, workload, workspace); err != nil {
 		return err
@@ -283,7 +286,6 @@ func (m *WorkloadMutator) mutateMeta(ctx context.Context, workload *v1.Workload,
 	}
 	m.mutateUserAccount(ctx, workload)
 	m.mutateEphemeralRunnerWorkspaceStorage(ctx, workload)
-	m.mutateCICDChildDockerInPod(ctx, workload)
 	if !v1.HasAnnotation(workload, v1.UseWorkspaceStorageAnnotation) {
 		v1.SetAnnotation(workload, v1.UseWorkspaceStorageAnnotation, v1.TrueStr)
 	}

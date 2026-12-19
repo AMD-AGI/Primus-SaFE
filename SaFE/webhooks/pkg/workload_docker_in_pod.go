@@ -21,19 +21,35 @@ import (
 
 // mutateCICDChildDockerInPod makes an EphemeralRunner or UnifiedJob take Docker in Pod from the
 // AutoscalingRunnerSet it runs for. The runner and unified-job proxies create these children
-// without the field, so the scale set is the one place the setting is chosen. When the scale set
-// cannot be resolved the child keeps what it already has.
-func (m *WorkloadMutator) mutateCICDChildDockerInPod(ctx context.Context, workload *v1.Workload) {
-	parent, err := cicdScaleSetOf(ctx, m.Client, workload)
-	if err != nil {
-		klog.ErrorS(err, "failed to resolve the scale set of the CI/CD workload", "workload", workload.Name)
-		return
+// without the field, so the scale set is the one place the setting is chosen. A child that names
+// no scale set and carries no value is off. A child whose named scale set cannot be resolved keeps
+// the value it carries, and is refused when it carries none, so every child is stored with a value.
+func (m *WorkloadMutator) mutateCICDChildDockerInPod(ctx context.Context, workload *v1.Workload) error {
+	if !commonworkload.IsCICDEphemeralRunner(workload) && workload.SpecKind() != common.UnifiedJobKind {
+		return nil
 	}
-	if parent == nil {
-		return
+	carriesValue := v1.HasAnnotation(workload, v1.WorkloadDockerInPodAnnotation)
+	if workload.GetEnv(common.ScaleRunnerSetID) == "" {
+		if !carriesValue {
+			v1.SetAnnotation(workload, v1.WorkloadDockerInPodAnnotation, strconv.FormatBool(false))
+		}
+		return nil
+	}
+	parent, err := cicdScaleSetOf(ctx, m.Client, workload)
+	if err == nil && parent == nil {
+		err = commonerrors.NewBadRequest(fmt.Sprintf(
+			"env.%s: expected a scale set Workload of the same workspace and cluster", common.ScaleRunnerSetID))
+	}
+	if err != nil {
+		if carriesValue {
+			klog.ErrorS(err, "failed to resolve the scale set of the CI/CD workload", "workload", workload.Name)
+			return nil
+		}
+		return err
 	}
 	v1.SetAnnotation(workload, v1.WorkloadDockerInPodAnnotation,
 		strconv.FormatBool(commonworkload.DockerInPod(parent)))
+	return nil
 }
 
 // cicdScaleSetOf returns the AutoscalingRunnerSet an EphemeralRunner or UnifiedJob runs for, or nil
@@ -66,8 +82,9 @@ func cicdScaleSetOf(ctx context.Context, reader client.Reader, workload *v1.Work
 // refused: a container started through the Docker endpoint shares the Pod's network namespace. In a
 // workspace with external capacity nothing more is needed, and a kind with a privileged template is
 // authorized by workload/cicd-privileged. Any other workload runs a privileged Docker daemon, which
-// needs the workload/privileged grant in the workspace; only the apiserver can check it, and it
-// records the grant with WorkloadDockerInPodAuthzAnnotation.
+// needs the workload/privileged grant in the workspace, recorded with
+// WorkloadDockerInPodAuthzAnnotation: the apiserver sets it once it has checked the grant, and the
+// sandbox control plane may set it for an asserted user who holds the grant (validateSandboxIdentity).
 func (v *WorkloadValidator) validateDockerInPod(ctx context.Context, workload *v1.Workload) error {
 	if !commonworkload.DockerInPod(workload) {
 		return nil
@@ -80,7 +97,10 @@ func (v *WorkloadValidator) validateDockerInPod(ctx context.Context, workload *v
 		v1.GetAnnotation(workload, v1.WorkloadDockerInPodAuthzAnnotation) == v1.TrueStr {
 		return nil
 	}
-	workspace, _ := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
+	workspace, err := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
+	if err != nil {
+		return err
+	}
 	if !commonworkload.DockerInPodNeedsGrant(workload, workspace) {
 		return nil
 	}
