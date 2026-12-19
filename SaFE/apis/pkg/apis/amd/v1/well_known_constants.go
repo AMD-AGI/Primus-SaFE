@@ -416,6 +416,10 @@ const (
 	// directory out of it. It only takes write access away: a workload that does not use workspace
 	// storage mounts nothing either way.
 	WorkspaceStorageReadOnlyAnnotation = WorkloadPrefix + "workspace.storage.readonly"
+	// WorkloadHostPathReadWriteAnnotation lists, as a JSON array, the spec.hostpath entries a Sandbox
+	// mounts read-write; its other hostpath entries are mounted read-only. It is accepted only with
+	// workspace storage off, and it is set on create and cannot be changed afterwards.
+	WorkloadHostPathReadWriteAnnotation = WorkloadPrefix + "hostpath.readwrite"
 	// WorkloadEgressControlAnnotation set to "true" on a Sandbox gives its Pod the egress sidecar.
 	// It is set on create and cannot be changed afterwards.
 	WorkloadEgressControlAnnotation = "agent-sandbox.io/egress-control"

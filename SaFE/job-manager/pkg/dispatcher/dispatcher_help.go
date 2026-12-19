@@ -767,13 +767,27 @@ func buildPersistentVolumeMounts(workload *v1.Workload, workspace *v1.Workspace)
 		maxId++
 		volumeName := v1.GenFullVolumeId(v1.HOSTPATH, maxId)
 		_, subPath, readOnly := hostPathSource(workload, workspace, hostpath)
-		readOnly = readOnly || commonworkload.IsSandBox(workload) ||
+		readOnly = readOnly || sandboxHostPathReadOnly(workload, workspace, hostpath) ||
 			(v1.IsWorkspaceStorageReadOnly(workload) && hostPathInWorkspaceVolume(workspace, hostpath))
 		volumeMount := buildVolumeMount(volumeName, hostpath, subPath, "", readOnly, false)
+		// A read-only entry of a sandbox on the cluster's own nodes is read-only with the mounts
+		// below it, where the node's runtime supports it.
+		if readOnly && commonworkload.IsSandBox(workload) && !isExternalWorkload(workload) {
+			volumeMount.(map[string]interface{})["recursiveReadOnly"] = string(corev1.RecursiveReadOnlyIfPossible)
+		}
 		volumeMounts = append(volumeMounts, volumeMount)
 	}
 	sortVolumeMountsByDepth(volumeMounts)
 	return volumeMounts
+}
+
+// sandboxHostPathReadOnly reports whether a sandbox mounts a spec.hostpath entry read-only: every
+// entry except the ones v1.WorkloadHostPathReadWriteAnnotation lists, and every entry a sandbox
+// may not mount read-write in its workspace (commonworkload.SandboxReadWriteHostPath).
+func sandboxHostPathReadOnly(workload *v1.Workload, workspace *v1.Workspace, hostpath string) bool {
+	return commonworkload.IsSandBox(workload) &&
+		(!v1.IsReadWriteHostPath(workload, hostpath) ||
+			!commonworkload.SandboxReadWriteHostPath(workspace, hostpath))
 }
 
 // hostPathInWorkspaceVolume reports whether a spec.hostpath entry equals, lies under or contains the
@@ -900,7 +914,7 @@ func workspaceVolumeAppliesTo(vol v1.WorkspaceVolume, workload *v1.Workload) boo
 // entries below a volume's hostPath unless user directories are mounted for external Pods) keep the
 // entry as the hostPath source, read-only on the same terms. Entries under no declared root
 // (granted by workload/privileged, or admitted before roots were enforced) keep the entry as the
-// hostPath source.
+// hostPath source, except in a sandbox, which modifyVolumes refuses (checkSandboxHostPath).
 func hostPathSource(workload *v1.Workload, workspace *v1.Workspace, hostpath string) (string, string, bool) {
 	declared := commonworkload.DeclaredHostPathRoot(workspace, commonworkload.GetScope(workload), hostpath)
 	switch {
@@ -944,8 +958,8 @@ func prewarmModelDirMounted(workload *v1.Workload) bool {
 //
 // With external_execution.user_dir_mounts on, the provider admits a path below an approved root and
 // mounts it without following symlinks, so such an entry is allowed and mounted as its own hostPath
-// (read-only for a Sandbox or under a read-only volume); checkExternalPodHostPaths keeps it out of
-// the user directories.
+// (read-only under a read-only volume, and for a Sandbox unless sandboxHostPathReadOnly finds it
+// read-write); checkExternalPodHostPaths keeps it out of the user directories.
 func checkExternalHostPath(workload *v1.Workload, workspace *v1.Workspace, hostpath string) error {
 	if !isExternalWorkload(workload) || userDirMountsEnabled(workload) || prewarmModelDirMounted(workload) {
 		return nil
@@ -956,6 +970,19 @@ func checkExternalHostPath(workload *v1.Workload, workspace *v1.Workspace, hostp
 			"declared root %q; an external workload can mount only the declared root itself", hostpath, root)
 	}
 	return nil
+}
+
+// checkSandboxHostPath refuses to mount a hostpath entry of a sandbox that its workspace does not
+// declare for sandboxes (commonworkload.DeclaredHostPathRoot). The webhook refuses such an entry
+// when the sandbox is created, but the workspace can stop declaring it afterwards, and an entry
+// under no declared root would be mounted as its own hostPath, without the subPath that keeps a
+// symlink inside the root.
+func checkSandboxHostPath(workload *v1.Workload, workspace *v1.Workspace, hostpath string) error {
+	if !commonworkload.IsSandBox(workload) ||
+		commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, hostpath).Root != "" {
+		return nil
+	}
+	return fmt.Errorf("hostpath %q of the sandbox is not declared by workspace %s", hostpath, workload.Spec.Workspace)
 }
 
 // modifyVolumes adds volume definitions to the Kubernetes object based on workspace and workload specifications.
@@ -1002,6 +1029,9 @@ func modifyVolumes(obj *unstructured.Unstructured, workload *v1.Workload, worksp
 			return err
 		}
 		if err = checkPrivilegedVolumeHostPath(workload, workspace, hostpath); err != nil {
+			return err
+		}
+		if err = checkSandboxHostPath(workload, workspace, hostpath); err != nil {
 			return err
 		}
 		source, _, _ := hostPathSource(workload, workspace, hostpath)

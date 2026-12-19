@@ -7,6 +7,7 @@ package workload
 
 import (
 	"path/filepath"
+	"sort"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -60,20 +61,29 @@ func DeclaredHostPathRoots(workspace *v1.Workspace, scope v1.WorkspaceScope) []H
 	for _, vol := range workspace.Spec.Volumes {
 		// A volume that requires the workload/privileged grant declares nothing: an entry under it
 		// needs the grant like any other undeclared node path.
-		if vol.Type != v1.HOSTPATH || !vol.AppliesToScope(scope) || vol.RequiresPrivilegedGrant {
+		if !vol.AppliesToScope(scope) || vol.RequiresPrivilegedGrant {
 			continue
 		}
-		if !filepath.IsAbs(vol.HostPath) || hasDotDot(vol.HostPath) ||
-			filepath.IsAbs(vol.SubPath) || hasDotDot(vol.SubPath) {
-			continue
+		if root, ok := volumeHostPathRoot(vol); ok {
+			roots = append(roots, root)
 		}
-		roots = append(roots, HostPathRoot{
-			Path:     filepath.Join(vol.HostPath, vol.SubPath),
-			ReadOnly: vol.AccessMode == corev1.ReadOnlyMany,
-			UserDirs: vol.EnableUserDir,
-		})
 	}
 	return roots
+}
+
+// volumeHostPathRoot returns the directory a hostpath volume mounts as a HostPathRoot, and false
+// for a volume of another type or one whose hostPath or subPath declares nothing
+// (DeclaredHostPathRoots).
+func volumeHostPathRoot(vol v1.WorkspaceVolume) (HostPathRoot, bool) {
+	if vol.Type != v1.HOSTPATH || !filepath.IsAbs(vol.HostPath) || hasDotDot(vol.HostPath) ||
+		filepath.IsAbs(vol.SubPath) || hasDotDot(vol.SubPath) {
+		return HostPathRoot{}, false
+	}
+	return HostPathRoot{
+		Path:     filepath.Join(vol.HostPath, vol.SubPath),
+		ReadOnly: vol.AccessMode == corev1.ReadOnlyMany,
+		UserDirs: vol.EnableUserDir,
+	}, true
 }
 
 // DeclaredHostPath is where a spec.hostpath entry lies among the host paths its workspace declares.
@@ -123,6 +133,64 @@ func DeclaredHostPathRoot(workspace *v1.Workspace, scope v1.WorkspaceScope, host
 	return declared
 }
 
+// SandboxReadWriteHostPath reports whether a sandbox may mount the hostpath entry read-write: a
+// volume that is writable, has no user directories and mounts its hostPath itself (no subPath)
+// declares the entry for sandboxes with its own directory as the root, and every hostpath volume
+// of the workspace that contains the entry, whatever its scope, gives it that same root, and the
+// entry lies in no user directory of a volume. The mount source is then the hostPath of a volume,
+// and no volume of the workspace shows a workload a directory above it, where the source could be
+// replaced by a symlink. HostPathVolumeAbove answers the same for the other workspaces.
+func SandboxReadWriteHostPath(workspace *v1.Workspace, hostpath string) bool {
+	declared := DeclaredHostPathRoot(workspace, v1.SandboxScope, hostpath)
+	if declared.Root == "" || declared.ReadOnly {
+		return false
+	}
+	cleaned := filepath.Clean(hostpath)
+	writable := false
+	for _, vol := range workspace.Spec.Volumes {
+		root, ok := volumeHostPathRoot(vol)
+		if !ok {
+			continue
+		}
+		// A user directory of the volume is mounted into the workloads of its user.
+		if _, in := below(filepath.Join(root.Path, v1.UserDirsPath), cleaned); root.UserDirs && in {
+			return false
+		}
+		path, ok := rootFor(root, cleaned)
+		if !ok {
+			continue
+		}
+		if path != declared.Root {
+			return false
+		}
+		writable = writable || (!root.ReadOnly && !root.UserDirs && root.Path == filepath.Clean(vol.HostPath) &&
+			vol.AppliesToScope(v1.SandboxScope) && !vol.RequiresPrivilegedGrant)
+	}
+	return writable
+}
+
+// HostPathVolumeAbove returns the name of a workspace of the cluster with a hostpath volume,
+// whatever its scope, that mounts a directory containing the clean absolute path dir without being
+// dir, and that directory. Both are "" when there is none. A workload that mounts such a volume
+// can replace dir, or a directory on the way to it, by a symlink.
+func HostPathVolumeAbove(workspaces []v1.Workspace, cluster, dir string) (string, string) {
+	for _, workspace := range workspaces {
+		if workspace.Spec.Cluster != cluster {
+			continue
+		}
+		for _, vol := range workspace.Spec.Volumes {
+			root, ok := volumeHostPathRoot(vol)
+			if !ok || root.Path == dir {
+				continue
+			}
+			if _, contains := below(root.Path, dir); contains {
+				return workspace.Name, root.Path
+			}
+		}
+	}
+	return "", ""
+}
+
 // rootFor returns the directory of root to mount for the clean absolute path, and whether root
 // declares the path at all.
 func rootFor(root HostPathRoot, cleaned string) (string, bool) {
@@ -153,6 +221,16 @@ func below(root, cleaned string) (string, bool) {
 	return "", false
 }
 
+// HostPathsOverlap reports whether two clean absolute paths are the same directory or one lies
+// under the other.
+func HostPathsOverlap(a, b string) bool {
+	if _, ok := below(a, b); ok {
+		return true
+	}
+	_, ok := below(b, a)
+	return ok
+}
+
 // UndeclaredHostPaths returns the entries of hostpaths that the workspace does not declare for
 // workloads of the given scope (DeclaredHostPathRoot), and the entries that reach a volume with
 // requiresPrivilegedGrant (PrivilegedVolumeOverlapping) even when another volume declares them.
@@ -166,6 +244,21 @@ func UndeclaredHostPaths(workspace *v1.Workspace, scope v1.WorkspaceScope, hostp
 		}
 	}
 	return undeclared
+}
+
+// OverlappingHostPaths returns two of the clean absolute paths that are the same directory or lie
+// one under the other, the containing one first, and whether there is such a pair.
+func OverlappingHostPaths(paths []string) (string, string, bool) {
+	// With '/' ordered before every other byte, a path is followed directly by the paths under it.
+	key := func(p string) string { return strings.ReplaceAll(p, "/", "\x00") }
+	sorted := append([]string(nil), paths...)
+	sort.Slice(sorted, func(i, j int) bool { return key(sorted[i]) < key(sorted[j]) })
+	for i := 1; i < len(sorted); i++ {
+		if HostPathsOverlap(sorted[i-1], sorted[i]) {
+			return sorted[i-1], sorted[i], true
+		}
+	}
+	return "", "", false
 }
 
 // HostPathVolumeRoot returns the longest hostPath of a hostpath volume of the workspace mounted

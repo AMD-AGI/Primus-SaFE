@@ -189,3 +189,37 @@ func TestGetApiserverAccess(t *testing.T) {
 		t.Fatalf("invalid port fallback = %d", got)
 	}
 }
+
+// TestReadWriteHostPaths verifies the read-write hostpath annotation is read as a JSON array of
+// clean absolute paths, that any other value is an error, and that an entry is matched after
+// cleaning while an unreadable annotation lists nothing.
+func TestReadWriteHostPaths(t *testing.T) {
+	workload := &Workload{}
+	paths, err := ReadWriteHostPaths(workload)
+	if err != nil || paths != nil {
+		t.Fatalf("no annotation = %v, %v", paths, err)
+	}
+	SetAnnotation(workload, WorkloadHostPathReadWriteAnnotation, `["/shared/tickets/t1","/shared/out"]`)
+	paths, err = ReadWriteHostPaths(workload)
+	if err != nil || len(paths) != 2 || paths[0] != "/shared/tickets/t1" || paths[1] != "/shared/out" {
+		t.Fatalf("paths = %v, %v", paths, err)
+	}
+	if !IsReadWriteHostPath(workload, "/shared/tickets/t1/") || !IsReadWriteHostPath(workload, "/shared/out") {
+		t.Fatalf("a listed entry is not read-write")
+	}
+	if IsReadWriteHostPath(workload, "/shared/tickets") || IsReadWriteHostPath(workload, "/shared/out/sub") {
+		t.Fatalf("an entry that is not listed is read-write")
+	}
+	for _, bad := range []string{
+		`/shared/out`, `"/shared/out"`, `[1]`, `["shared/out"]`, `["/shared/out/"]`,
+		`["/shared/../etc"]`, `["/shared//out"]`, `[""]`, `null`, ``,
+	} {
+		SetAnnotation(workload, WorkloadHostPathReadWriteAnnotation, bad)
+		if _, err = ReadWriteHostPaths(workload); err == nil {
+			t.Fatalf("%s is accepted", bad)
+		}
+		if IsReadWriteHostPath(workload, "/shared/out") {
+			t.Fatalf("%s lists an entry", bad)
+		}
+	}
+}
