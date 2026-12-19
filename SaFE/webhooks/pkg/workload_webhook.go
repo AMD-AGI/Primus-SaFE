@@ -2695,6 +2695,11 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 	if commonworkload.DockerInPod(newWorkload) != commonworkload.DockerInPod(oldWorkload) {
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadDockerInPodAnnotation), "immutable")
 	}
+	// The mark records the grant checked on create, and is what a later change is checked against.
+	if v1.GetAnnotation(newWorkload, v1.WorkloadDockerInPodAuthzAnnotation) !=
+		v1.GetAnnotation(oldWorkload, v1.WorkloadDockerInPodAuthzAnnotation) {
+		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadDockerInPodAuthzAnnotation), "immutable")
+	}
 	// The creator's id is what an external Pod's user id label carries, and with it the one user
 	// directory the provider lets the Pod mount; changing it would hand the workload another
 	// user's directory on its next dispatch.

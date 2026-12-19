@@ -453,7 +453,7 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 - A CI/CD runner reaches its Docker endpoint at `/var/run/docker.sock` on both kinds of workspace.
 - A `Sandbox` with egress control cannot use Docker in Pod.
 - A `Sandbox` pod passes the cluster's `sandbox-pod-guardrails` admission policy when, in a workspace with external capacity, the policy's host path roots of the workspace namespace include `/var/run/docker.sock`, and, in a workspace without it, the namespace is listed under `privileged.namespaces`.
-- A workload the sandbox control plane creates turns Docker in Pod on with the annotation `primus-safe.workload.docker.in.pod: "true"`. In a workspace without external capacity it also carries `primus-safe.workload.docker.in.pod.authorized: "true"`, which is admitted when the asserted user holds `workload/privileged` in the workspace.
+- A workload the sandbox control plane creates turns Docker in Pod on with the annotation `primus-safe.workload.docker.in.pod: "true"`. In a workspace without external capacity it also carries `primus-safe.workload.docker.in.pod.authorized: "true"`, which is admitted when the asserted user holds `workload/privileged` in the workspace. Neither annotation can be changed after creation. A workload of a CI/CD kind that the sandbox control plane creates is admitted when the asserted user holds `workload/privileged` in the workspace.
 
 **Response Example**:
 

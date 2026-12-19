@@ -107,6 +107,23 @@ func TestDockerInPodIsImmutable(t *testing.T) {
 	assert.NilError(t, v.validateImmutableFields(off, unset))
 }
 
+// The mark for the Docker daemon records a grant checked on create, and what later changes to the
+// workload are checked against; it cannot be added, removed or changed afterwards.
+func TestDockerInPodAuthorizationMarkIsImmutable(t *testing.T) {
+	v := &WorkloadValidator{}
+	unmarked := dockerInPodWorkload(common.PytorchJobKind, "native")
+	marked := dockerInPodWorkload(common.PytorchJobKind, "native")
+	v1.SetAnnotation(marked, v1.WorkloadDockerInPodAuthzAnnotation, v1.TrueStr)
+	changed := dockerInPodWorkload(common.PytorchJobKind, "native")
+	v1.SetAnnotation(changed, v1.WorkloadDockerInPodAuthzAnnotation, "false")
+
+	assert.ErrorContains(t, v.validateImmutableFields(unmarked, marked), v1.WorkloadDockerInPodAuthzAnnotation)
+	assert.ErrorContains(t, v.validateImmutableFields(changed, marked), v1.WorkloadDockerInPodAuthzAnnotation)
+	assert.ErrorContains(t, v.validateImmutableFields(marked, unmarked), v1.WorkloadDockerInPodAuthzAnnotation)
+	assert.NilError(t, v.validateImmutableFields(marked, marked.DeepCopy()))
+	assert.NilError(t, v.validateImmutableFields(unmarked, unmarked.DeepCopy()))
+}
+
 // A CI job takes Docker in Pod from its scale set, whatever it was created with. A scale set
 // created before the annotation existed keeps Docker on for its jobs.
 func TestWorkloadMutateCICDChildInheritsDockerInPod(t *testing.T) {
@@ -242,6 +259,29 @@ func TestSandboxCreatorDockerInPodMarkNeedsPrivilegedGrant(t *testing.T) {
 	e.grants[workspacePrivilegedVerb] = true
 	for _, oldWorkload := range []*v1.Workload{nil, e.workload, marked} {
 		assert.NilError(t, validate(marked, oldWorkload))
+	}
+}
+
+// A workload of a kind whose template runs a privileged container, created by the sandbox control
+// plane, takes the privileged grant of the asserted user, with Docker in Pod on or off.
+func TestSandboxCreatorPrivilegedTemplateKindNeedsPrivilegedGrant(t *testing.T) {
+	for _, kind := range []string{common.CICDScaleRunnerSetKind, common.CICDEphemeralRunnerKind,
+		common.CICDGithubRunnerKind, common.UnifiedJobKind} {
+		for _, dockerInPod := range []string{v1.TrueStr, "false"} {
+			e := newLongRuntimeEnv(t)
+			_, workload, token := admissionFixtureOfKind(t, e.key, "k1", kind)
+			v1.SetAnnotation(workload, longRuntimeAnnotation, token)
+			timeout := 3600
+			workload.Spec.Timeout = &timeout
+			v1.SetAnnotation(workload, v1.WorkloadDockerInPodAnnotation, dockerInPod)
+
+			err := e.validator.validateSandboxIdentity(context.Background(), e.request, workload, nil)
+			assert.Assert(t, apierrors.IsForbidden(err), "%s %s: %v", kind, dockerInPod, err)
+			assert.ErrorContains(t, err, "privileged")
+
+			e.grants[workspacePrivilegedVerb] = true
+			assert.NilError(t, e.validator.validateSandboxIdentity(context.Background(), e.request, workload, nil))
+		}
 	}
 }
 
