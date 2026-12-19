@@ -216,6 +216,7 @@ func TestSandboxReadWriteHostPath(t *testing.T) {
 		{Id: 8, Type: v1.HOSTPATH, HostPath: "/scratch", Scopes: []v1.WorkspaceScope{v1.TrainScope}},
 		{Id: 9, Type: v1.HOSTPATH, HostPath: "/models", AccessMode: corev1.ReadOnlyMany},
 		{Id: 10, Type: v1.HOSTPATH, HostPath: "/train", Scopes: []v1.WorkspaceScope{v1.TrainScope}},
+		{Id: 11, Type: v1.HOSTPATH, HostPath: "/home/users/u1/out"},
 	}}}
 	for _, c := range []struct {
 		in   string
@@ -234,6 +235,9 @@ func TestSandboxReadWriteHostPath(t *testing.T) {
 		{"/apps/frozen/out", false},
 		{"/apps/nested/out", false},
 		{"/scratch/a/x", false},
+		// A volume inside a user directory, which the user's workloads mount.
+		{"/home/users/u1/out", false},
+		{"/home/users/u1/out/x", false},
 		{"/models/m", false},
 		{"/train/x", false},
 		{"/etc", false},

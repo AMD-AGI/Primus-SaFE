@@ -136,9 +136,9 @@ func DeclaredHostPathRoot(workspace *v1.Workspace, scope v1.WorkspaceScope, host
 // SandboxReadWriteHostPath reports whether a sandbox may mount the hostpath entry read-write: a
 // volume that is writable and has no user directories declares the entry for sandboxes with its
 // own directory as the root, and every hostpath volume of the workspace that contains the entry,
-// whatever its scope, gives it that same root. The mount source is then a directory a volume
-// names, and no volume shows a workload the directory above it, where the source could be
-// replaced by a symlink.
+// whatever its scope, gives it that same root, and the entry lies in no user directory of a
+// volume. The mount source is then a directory a volume names, and no volume shows a workload the
+// directory above it, where the source could be replaced by a symlink.
 func SandboxReadWriteHostPath(workspace *v1.Workspace, hostpath string) bool {
 	declared := DeclaredHostPathRoot(workspace, v1.SandboxScope, hostpath)
 	if declared.Root == "" || declared.ReadOnly {
@@ -150,6 +150,10 @@ func SandboxReadWriteHostPath(workspace *v1.Workspace, hostpath string) bool {
 		root, ok := volumeHostPathRoot(vol)
 		if !ok {
 			continue
+		}
+		// A user directory of the volume is mounted into the workloads of its user.
+		if _, in := below(filepath.Join(root.Path, v1.UserDirsPath), cleaned); root.UserDirs && in {
+			return false
 		}
 		path, ok := rootFor(root, cleaned)
 		if !ok {

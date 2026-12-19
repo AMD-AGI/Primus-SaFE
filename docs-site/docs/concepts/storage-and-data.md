@@ -96,7 +96,8 @@ rules, checked when the Workload is created:
 - It lies under a `hostpath` volume the workspace mounts into sandboxes, and that volume is not
   `ReadOnlyMany` and does not have `enableUserDir`.
 - No other `hostpath` volume of the workspace, whatever it is mounted into, contains that
-  volume's directory or lies between it and the path.
+  volume's directory or lies between it and the path, and the path is in no user directory
+  (`users` and below) of a volume with `enableUserDir`.
 - No `hostpath` entry of the sandbox equals or contains another, so no read-only directory lies
   inside a read-write one.
 - The sandbox does not mount workspace storage, read-write or read-only, and that cannot be
