@@ -24,6 +24,7 @@ const baseForm = (overrides: Partial<GithubRunnerForm> = {}): GithubRunnerForm =
   proxyPassword: '',
   isTolerateAll: true,
   forceHostNetwork: false,
+  dockerInPod: true,
   excludedNodes: [],
   secretIds: [],
   resource: {
@@ -222,6 +223,7 @@ describe('GithubRunner create payload', () => {
       maxRetry: 50,
       isTolerateAll: true,
       forceHostNetwork: false,
+      dockerInPod: true,
     })
   })
 

@@ -62,6 +62,9 @@
           <el-descriptions-item label="forceHostNetwork">{{
             detailData.forceHostNetwork ? 'Yes' : 'No'
           }}</el-descriptions-item>
+          <el-descriptions-item label="Docker in Pod">{{
+            detailData.dockerInPod ? 'Yes' : 'No'
+          }}</el-descriptions-item>
         </el-descriptions>
       </el-card>
 

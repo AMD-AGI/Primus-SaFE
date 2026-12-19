@@ -295,6 +295,9 @@
                     </el-text>
                   </el-form-item>
                 </el-col>
+                <el-col :span="12" v-if="!isEdit">
+                  <DockerInPodField v-model="form.dockerInPod" :workspace-id="targetWorkspaceId" />
+                </el-col>
                 <el-col :span="12">
                   <el-form-item label="secret" prop="secretIds">
                     <el-select v-model="form.secretIds" multiple :disabled="isEdit" placeholder="Please select secrets">
@@ -358,6 +361,8 @@ import { useWorkspaceStore } from '@/stores/workspace'
 import KeyValueList from '@/components/Base/KeyValueList.vue'
 import ImageInput from '@/components/Base/ImageInput.vue'
 import ExtraHostPathField from '@/components/Workload/ExtraHostPathField.vue'
+import DockerInPodField from '@/components/Workload/DockerInPodField.vue'
+import { dockerInPodOf } from '@/utils/dockerInPod'
 import { hostPathPayload, normalizeHostPaths } from '@/utils/workloadHostPath'
 import {
   byte2Gi,
@@ -458,6 +463,7 @@ const initialForm = () => ({
   pendingTimeout: undefined as number | undefined,
   nodesAffinity: '' as '' | 'required' | 'preferred',
   forceHostNetwork: false,
+  dockerInPod: false,
   hostpath: [] as string[],
 })
 const form = reactive({ ...initialForm() })
@@ -727,6 +733,7 @@ const setInitialFormValues = async () => {
   }
 
   form.forceHostNetwork = res.forceHostNetwork ?? false
+  form.dockerInPod = dockerInPodOf(res)
   form.hostpath = normalizeHostPaths(res.hostpath)
   await nextTick()
   ruleFormRef.value?.clearValidate()
