@@ -126,6 +126,7 @@ curl -X POST https://<your-console>/api/v1/workloads \
     "groupVersionKind": { "kind": "AutoscalingRunnerSet", "version": "v1" },
     "resources": [{ "replica": 1, "cpu": "1", "memory": "4Gi", "ephemeralStorage": "10Gi" }],
     "workspace": "<workspace-id>",
+    "dockerInPod": true,
     "env": {
       "UNIFIED_JOB_ENABLE": "false",
       "GITHUB_CONFIG_URL": "https://github.com/OWNER/REPO",
@@ -136,6 +137,9 @@ curl -X POST https://<your-console>/api/v1/workloads \
     "githubAuth": { "type": "pat", "token": "<github-pat>" }
   }'
 ```
+
+`dockerInPod: true` gives every job of the scale set a Docker endpoint at `/var/run/docker.sock`,
+which workflow steps that run containers need. Without it the jobs have no Docker.
 
 Rotate credentials later with `PATCH /api/v1/workloads/<workloadId>` (send just `githubAuth`).
 

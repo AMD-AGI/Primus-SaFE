@@ -130,6 +130,9 @@ func (m *WorkloadMutator) mutateOnCreation(ctx context.Context, workload *v1.Wor
 	workspace, _ := getWorkspace(ctx, m.Client, workload.Spec.Workspace)
 	m.mutateGvk(workload)
 	m.mutateMeta(ctx, workload, workspace)
+	if err := m.mutateCICDChildDockerInPod(ctx, workload); err != nil {
+		return err
+	}
 	m.mutateTTLSeconds(workload)
 	if err := m.mutateCommon(ctx, nil, workload, workspace); err != nil {
 		return err
@@ -1495,6 +1498,9 @@ func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1
 	if err := v.validateCronJobs(workload); err != nil {
 		return err
 	}
+	if err := v.validateDockerInPod(ctx, workload); err != nil {
+		return err
+	}
 	if err := v.checkOwnRequest(ctx, workload, commonpolicy.RejectCreate); err != nil {
 		return err
 	}
@@ -2684,6 +2690,15 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 	if (v1.GetAnnotation(newWorkload, v1.WorkloadEgressControlAnnotation) == v1.TrueStr) !=
 		(v1.GetAnnotation(oldWorkload, v1.WorkloadEgressControlAnnotation) == v1.TrueStr) {
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadEgressControlAnnotation), "immutable")
+	}
+	// The Docker endpoint is part of the Pod spec, and turning it on takes a grant checked on create.
+	if commonworkload.DockerInPod(newWorkload) != commonworkload.DockerInPod(oldWorkload) {
+		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadDockerInPodAnnotation), "immutable")
+	}
+	// The mark records the grant checked on create, and is what a later change is checked against.
+	if v1.GetAnnotation(newWorkload, v1.WorkloadDockerInPodAuthzAnnotation) !=
+		v1.GetAnnotation(oldWorkload, v1.WorkloadDockerInPodAuthzAnnotation) {
+		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadDockerInPodAuthzAnnotation), "immutable")
 	}
 	// The creator's id is what an external Pod's user id label carries, and with it the one user
 	// directory the provider lets the Pod mount; changing it would hand the workload another

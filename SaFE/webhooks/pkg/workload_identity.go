@@ -33,6 +33,7 @@ import (
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
 const (
@@ -103,10 +104,12 @@ func isSandboxCreator(req admission.Request) bool {
 }
 
 // validateSandboxIdentity verifies the identity assertion of a Workload created by the sandbox control plane
-// and checks that the asserted user may use the Workload's workspace, for a privileged Workload, create
-// privileged workloads there, for high priority, hold high-priority there, and for a timeout above the policy
-// runtime limit, hold long-runtime there. The sandbox control plane may not write the authorization marks
-// of the apiserver. Other requesters pass unchecked.
+// and checks that the asserted user may use the Workload's workspace, for a privileged Workload, one of a
+// kind whose template runs a privileged container or one marked for the Docker daemon of Docker in Pod,
+// create privileged workloads there, for high priority, hold
+// high-priority there, and for a timeout above the policy runtime limit, hold long-runtime there. The
+// sandbox control plane may not write the other authorization marks of the apiserver. Other requesters
+// pass unchecked.
 func (v *WorkloadValidator) validateSandboxIdentity(ctx context.Context, req admission.Request,
 	workload, oldWorkload *v1.Workload) error {
 	if !isSandboxCreator(req) {
@@ -134,7 +137,9 @@ func (v *WorkloadValidator) validateSandboxIdentity(ctx context.Context, req adm
 	if err = v.checkWorkspaceAccess(ctx, claims, workload.Spec.Workspace); err != nil {
 		return err
 	}
-	if v1.IsPrivileged(workload) {
+	// The Docker in Pod mark records the same grant, so the sandbox control plane may set it for a
+	// user who holds it. A kind whose template runs a privileged container takes the grant too.
+	if commonworkload.RunsPrivileged(workload) || v1.HasAnnotation(workload, v1.WorkloadDockerInPodAuthzAnnotation) {
 		if err = v.checkWorkspacePrivileged(ctx, claims, workload.Spec.Workspace); err != nil {
 			return err
 		}
@@ -146,7 +151,8 @@ func (v *WorkloadValidator) validateSandboxIdentity(ctx context.Context, req adm
 }
 
 // authorizationMarks are the annotations the apiserver sets once it has authorized what they allow, and
-// that the webhook, the dispatcher or the scheduler then trust.
+// that the webhook, the dispatcher or the scheduler then trust. WorkloadDockerInPodAuthzAnnotation is not
+// among them: validateSandboxIdentity checks the grant it records.
 var authorizationMarks = []string{
 	v1.WorkloadRuntimeExtendedByAnnotation,
 	v1.WorkloadHostPathAuthzAnnotation,

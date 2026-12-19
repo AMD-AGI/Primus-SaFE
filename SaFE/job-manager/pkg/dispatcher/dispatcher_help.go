@@ -197,6 +197,11 @@ func initializeObject(obj *unstructured.Unstructured,
 	if err = modifyInitContainerVolumeMounts(obj, workload, workspace, path); err != nil {
 		return fmt.Errorf("failed to modify init containers: %v", err.Error())
 	}
+	// After the mounts above, so a Docker daemon sidecar added here copies the main container's
+	// final mounts, and before the external block, which checks the resulting pod.
+	if err = applyDockerInPod(obj, workload, resourceSpec, resourceId); err != nil {
+		return fmt.Errorf("failed to apply docker in pod: %v", err.Error())
+	}
 	path = podSpecPath(workload, resourceSpec, "imagePullSecrets")
 	if err = modifyImageSecrets(obj, workload, path); err != nil {
 		return fmt.Errorf("failed to modify image secrets: %v", err.Error())

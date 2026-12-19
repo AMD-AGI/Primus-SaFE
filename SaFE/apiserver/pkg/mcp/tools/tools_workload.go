@@ -149,6 +149,8 @@ func workloadCreateSchema() map[string]any {
 			"infera_options":              workloadRolesSchema("Role layout (InferaDeployment only)", true),
 			"low_utilization_exempt":      prop("boolean", "Keep the workload out of its workspace's low utilization policy. Requires the workload/low-util-exempt grant"),
 			"user_dir_mounts":             prop("boolean", "false mounts the hostpath volumes of an external workload whole. System administrators only"),
+			"docker_in_pod": prop("boolean", "Give the workload's pods a Docker endpoint (DOCKER_HOST), default false. "+
+				"No grant in a workspace with external capacity; elsewhere requires the workload/privileged grant, or workload/cicd-privileged for a CI/CD kind"),
 		},
 		"required": []string{"display_name", "workspace_id", "kind", "images", "resources"},
 	}
@@ -268,6 +270,7 @@ var workloadCreateFields = []bodyField{
 	{"infera_options", "inferaOptions"},
 	{"low_utilization_exempt", "lowUtilizationExempt"},
 	{"user_dir_mounts", "userDirMounts"},
+	{"docker_in_pod", "dockerInPod"},
 }
 
 func workloadList() *mcpserver.MCPTool {

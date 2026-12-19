@@ -52,6 +52,8 @@ data:
       hang_check_interval: 1200
       # Whether to stop running workloads under their workspace's low GPU utilization policy.
       low_utilization_enable: {{ default false (default .Values.workload).low_utilization_enable }}
+      # Image of the Docker daemon sidecar that Docker in Pod adds to a pod on a kubelet node
+      dind_image: {{ default "docker:28.3.3-dind" (default .Values.cicd).github_runner_dind_image }}
     ssh:
       # Whether to enable ssh, Users can log in directly to their own pods.
       enable: {{ .Values.ssh.enable }}

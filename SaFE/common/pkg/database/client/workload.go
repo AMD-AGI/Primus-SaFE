@@ -53,6 +53,7 @@ var (
 		    service = :service,
 		    workload_uid = :workload_uid,
 		    is_privileged = :is_privileged,
+		    docker_in_pod = :docker_in_pod,
 		    hostpath = :hostpath,
 		    stop_reason = :stop_reason,
 		    stopped_by = :stopped_by
