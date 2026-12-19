@@ -149,6 +149,49 @@ func TestSandboxReadWriteHostPathUnderNestedVolume(t *testing.T) {
 	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps/frozen/t1": true, "/apps/tickets/t1": false})
 }
 
+// A sandbox with a read-write entry is not rendered while a workspace of the same cluster mounts a
+// directory that contains the entry's volume. A workspace of another cluster that does, and a
+// sandbox without a read-write entry, change nothing.
+func TestSandboxReadWriteHostPathUnderOtherWorkspace(t *testing.T) {
+	above := readWriteWorkspace()
+	above.Name = "ws-above"
+	above.Spec.Volumes = []v1.WorkspaceVolume{{Id: 1, Type: v1.HOSTPATH, MountPath: "/all", HostPath: "/"}}
+	elsewhere := above.DeepCopy()
+	elsewhere.Spec.Cluster = "another-cluster"
+	storageOff := func(w *v1.Workload) {
+		metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
+	}
+	readWrite := func(w *v1.Workload) {
+		storageOff(w)
+		metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, `["/apps/tickets/t1"]`)
+	}
+	hostpaths := []string{"/apps/tickets/t1"}
+	_, _, _, err := renderWorkloadAmong(t, common.SandboxKind, readWriteWorkspace(), []*v1.Workspace{above}, hostpaths, readWrite)
+	assert.ErrorContains(t, err, "workspace ws-above mounts /, which contains the volume /apps of /apps/tickets/t1")
+	_, _, _, err = renderWorkloadAmong(t, common.SandboxKind, readWriteWorkspace(), []*v1.Workspace{above}, hostpaths, storageOff)
+	assert.NilError(t, err)
+	obj, workload, spec, err := renderWorkloadAmong(t, common.SandboxKind, readWriteWorkspace(),
+		[]*v1.Workspace{elsewhere}, hostpaths, readWrite)
+	assert.NilError(t, err)
+	got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
+	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps/tickets/t1": false})
+}
+
+// An entry under a volume that mounts a directory below its hostPath is mounted read-only,
+// whatever the read-write annotation lists.
+func TestSandboxReadWriteHostPathUnderVolumeSubPath(t *testing.T) {
+	workspace := readWriteWorkspace()
+	workspace.Spec.Volumes[1].HostPath = "/srv"
+	workspace.Spec.Volumes[1].SubPath = "apps"
+	obj, workload, spec := renderWorkload(t, common.SandboxKind, workspace, []string{"/srv/apps/t1"},
+		func(w *v1.Workload) {
+			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
+			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, `["/srv/apps/t1"]`)
+		})
+	got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
+	assert.DeepEqual(t, got["containers"], map[string]bool{"/srv/apps/t1": true})
+}
+
 // recursiveReadOnly returns the recursiveReadOnly field of every spec.hostpath mount of the
 // rendered Pod's main containers, keyed by mount path, "" when the mount does not set it.
 func recursiveReadOnly(t *testing.T, obj *unstructured.Unstructured, workload *v1.Workload,

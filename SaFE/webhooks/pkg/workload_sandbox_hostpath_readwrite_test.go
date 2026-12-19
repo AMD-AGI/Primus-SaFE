@@ -49,8 +49,14 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 	external := sandboxHostPathWorkspace()
 	external.Name = "ws-ext"
 	external.Labels = map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}
+	inCluster := func(name, cluster, hostPath, subPath string) *v1.Workspace {
+		return &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.WorkspaceSpec{Cluster: cluster,
+			Volumes: []v1.WorkspaceVolume{{Id: 1, Type: v1.HOSTPATH, MountPath: "/m", HostPath: hostPath, SubPath: subPath}}}}
+	}
 	v := &WorkloadValidator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).
-		WithObjects(sandboxHostPathWorkspace(), readOnly, external, userDirs, nested).Build()}
+		WithObjects(sandboxHostPathWorkspace(), readOnly, external, userDirs, nested,
+			inCluster("ws-below", "c2", "/pool/team", ""), inCluster("ws-above", "c2", "/pool", ""),
+			inCluster("ws-root", "c3", "/", ""), inCluster("ws-sub", "c3", "/srv", "export")).Build()}
 	ctx := context.Background()
 
 	for _, allowed := range []*v1.Workload{
@@ -114,6 +120,21 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 	inExternal := readWriteSandbox(`["/shared_nfs/a"]`, "/shared_nfs/a")
 	inExternal.Spec.Workspace = "ws-ext"
 	assert.NilError(t, v.validateSandbox(ctx, inExternal, nil))
+
+	// The volume mounts a directory below its hostPath.
+	underSubPath := readWriteSandbox(`["/srv/export/a"]`, "/srv/export/a")
+	underSubPath.Spec.Workspace = "ws-sub"
+	assert.ErrorContains(t, v.validateSandbox(ctx, underSubPath, nil), "single writable hostpath volume without user directories")
+
+	// A workspace of the same cluster mounts a directory that contains the volume; a workspace of
+	// another cluster that does (ws-root, for every case above) changes nothing.
+	underOtherWorkspace := readWriteSandbox(`["/pool/team/a"]`, "/pool/team/a")
+	underOtherWorkspace.Spec.Workspace = "ws-below"
+	assert.ErrorContains(t, v.validateSandbox(ctx, underOtherWorkspace, nil),
+		"workspace ws-above mounts /pool, which contains the volume /pool/team of /pool/team/a")
+	readOnlyUnderOtherWorkspace := readWriteSandbox(`[]`, "/pool/team/a")
+	readOnlyUnderOtherWorkspace.Spec.Workspace = "ws-below"
+	assert.NilError(t, v.validateSandbox(ctx, readOnlyUnderOtherWorkspace, nil))
 
 	// Entries that contain one another stay allowed for a sandbox with no read-write entry.
 	assert.NilError(t, v.validateSandbox(ctx, sandboxWorkload("/shared_nfs", "/shared_nfs/models"), nil))

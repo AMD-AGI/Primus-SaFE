@@ -94,10 +94,12 @@ rules, checked when the Workload is created:
 
 - Each listed path is one of the sandbox's `hostpath` entries, written as a clean absolute path.
 - It lies under a `hostpath` volume the workspace mounts into sandboxes, and that volume is not
-  `ReadOnlyMany` and does not have `enableUserDir`.
+  `ReadOnlyMany`, does not have `enableUserDir` and has no `subPath`.
 - No other `hostpath` volume of the workspace, whatever it is mounted into, contains that
   volume's directory or lies between it and the path, and the path is in no user directory
   (`users` and below) of a volume with `enableUserDir`.
+- No `hostpath` volume of another workspace of the same cluster mounts a directory that
+  contains that volume's directory.
 - No `hostpath` entry of the sandbox equals or contains another, so no read-only directory lies
   inside a read-write one.
 - The sandbox does not mount workspace storage, read-write or read-only, and that cannot be
@@ -106,11 +108,21 @@ rules, checked when the Workload is created:
   as its own host path: the directory of a volume itself, or, with
   `external_execution.user_dir_mounts` on, a directory below it.
 
+These rules keep every mount inside its volume: the directory the mount starts from is the
+volume's `hostPath`, which no workload without the `workload/privileged` grant can replace.
+
 Paths are compared as written. On the cluster's own nodes a symbolic link inside the volume is
-followed when the entry is mounted, so a read-write entry that is a link to another directory of
-the volume writes that directory. A listed entry that no longer meets the rules about the workspace's volumes is
-mounted read-only. A sandbox with an entry the workspace does not mount into sandboxes when its Pod is
-created is not started.
+followed when the entry is mounted, as long as it leads to a directory of the same volume. A
+workload that can write a directory above an entry, which every workload that mounts the whole
+volume can, therefore decides which directory of the volume the sandbox gets at that path. Name
+entries whose parent directories only trusted workloads write, and no entry inside a directory
+another sandbox mounts read-write. On external nodes an entry with a symbolic link anywhere on
+its path is refused.
+
+A listed entry that no longer meets the rules about the workspace's volumes is mounted
+read-only. A sandbox is not started when its workspace does not mount one of its entries into
+sandboxes, or when another workspace has come to mount a directory that contains the volume of
+one of its read-write entries.
 
 The platform does not create, size or clean up these directories, and sandboxes that mount the
 same directory share it.

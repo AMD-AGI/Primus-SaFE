@@ -65,6 +65,13 @@ func renderWorkload(t *testing.T, kind string, workspace *v1.Workspace, hostpath
 func renderWorkloadErr(t *testing.T, kind string, workspace *v1.Workspace, hostpaths []string,
 	mutate func(*v1.Workload)) (*unstructured.Unstructured, *v1.Workload, v1.ResourceSpec, error) {
 	t.Helper()
+	return renderWorkloadAmong(t, kind, workspace, nil, hostpaths, mutate)
+}
+
+// renderWorkloadAmong is renderWorkloadErr with the other workspaces that exist beside workspace.
+func renderWorkloadAmong(t *testing.T, kind string, workspace *v1.Workspace, others []*v1.Workspace,
+	hostpaths []string, mutate func(*v1.Workload)) (*unstructured.Unstructured, *v1.Workload, v1.ResourceSpec, error) {
+	t.Helper()
 	c := renderCases[kind]
 	commonconfig.SetValue("net.rdma_name", "rdma/hca")
 	defer commonconfig.SetValue("net.rdma_name", "")
@@ -91,8 +98,11 @@ func renderWorkloadErr(t *testing.T, kind string, workspace *v1.Workspace, hostp
 	metav1.SetMetaDataAnnotation(&workload.ObjectMeta, v1.MainContainerAnnotation, v1.GetMainContainer(configmap))
 	scheme, err := genMockScheme()
 	assert.NilError(t, err)
-	adminClient := fake.NewClientBuilder().WithObjects(configmap, c.rt, workspace).WithScheme(scheme).Build()
-	r := DispatcherReconciler{Client: adminClient}
+	builder := fake.NewClientBuilder().WithObjects(configmap, c.rt, workspace).WithScheme(scheme)
+	for _, other := range others {
+		builder = builder.WithObjects(other)
+	}
+	r := DispatcherReconciler{Client: builder.Build()}
 	obj, err := r.generateK8sObject(context.Background(), workload, nil)
 	return obj, workload, c.rt.Spec.ResourceSpecs[0], err
 }

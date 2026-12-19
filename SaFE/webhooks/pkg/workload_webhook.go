@@ -2223,7 +2223,33 @@ func (v *WorkloadValidator) validateSandbox(ctx context.Context, newWorkload, ol
 	if err = validateSandboxHostPath(newWorkload, workspace); err != nil {
 		return err
 	}
-	return validateSandboxReadWriteHostPath(newWorkload, workspace)
+	if err = validateSandboxReadWriteHostPath(newWorkload, workspace); err != nil {
+		return err
+	}
+	return v.validateSandboxReadWriteVolumes(ctx, newWorkload, workspace)
+}
+
+// validateSandboxReadWriteVolumes refuses a read-write hostpath entry of a sandbox whose volume
+// lies inside a directory that a hostpath volume of a workspace of the same cluster mounts
+// (commonworkload.HostPathVolumeAbove).
+func (v *WorkloadValidator) validateSandboxReadWriteVolumes(ctx context.Context,
+	workload *v1.Workload, workspace *v1.Workspace) error {
+	readWrite, _ := v1.ReadWriteHostPaths(workload)
+	if len(readWrite) == 0 || workspace == nil {
+		return nil
+	}
+	workspaces := &v1.WorkspaceList{}
+	if err := v.List(ctx, workspaces); err != nil {
+		return err
+	}
+	for _, path := range readWrite {
+		root := commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, path).Root
+		if name, above := commonworkload.HostPathVolumeAbove(workspaces.Items, workspace.Spec.Cluster, root); above != "" {
+			return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation),
+				fmt.Sprintf("workspace %s mounts %s, which contains the volume %s of %s", name, above, root, path))
+		}
+	}
+	return nil
 }
 
 // validateSandboxReadWriteHostPath holds the hostpath entries a sandbox asks to mount read-write

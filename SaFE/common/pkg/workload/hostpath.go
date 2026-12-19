@@ -134,11 +134,12 @@ func DeclaredHostPathRoot(workspace *v1.Workspace, scope v1.WorkspaceScope, host
 }
 
 // SandboxReadWriteHostPath reports whether a sandbox may mount the hostpath entry read-write: a
-// volume that is writable and has no user directories declares the entry for sandboxes with its
-// own directory as the root, and every hostpath volume of the workspace that contains the entry,
-// whatever its scope, gives it that same root, and the entry lies in no user directory of a
-// volume. The mount source is then a directory a volume names, and no volume shows a workload the
-// directory above it, where the source could be replaced by a symlink.
+// volume that is writable, has no user directories and mounts its hostPath itself (no subPath)
+// declares the entry for sandboxes with its own directory as the root, and every hostpath volume
+// of the workspace that contains the entry, whatever its scope, gives it that same root, and the
+// entry lies in no user directory of a volume. The mount source is then the hostPath of a volume,
+// and no volume of the workspace shows a workload a directory above it, where the source could be
+// replaced by a symlink. HostPathVolumeAbove answers the same for the other workspaces.
 func SandboxReadWriteHostPath(workspace *v1.Workspace, hostpath string) bool {
 	declared := DeclaredHostPathRoot(workspace, v1.SandboxScope, hostpath)
 	if declared.Root == "" || declared.ReadOnly {
@@ -162,10 +163,32 @@ func SandboxReadWriteHostPath(workspace *v1.Workspace, hostpath string) bool {
 		if path != declared.Root {
 			return false
 		}
-		writable = writable || (!root.ReadOnly && !root.UserDirs &&
+		writable = writable || (!root.ReadOnly && !root.UserDirs && root.Path == filepath.Clean(vol.HostPath) &&
 			vol.AppliesToScope(v1.SandboxScope) && !vol.RequiresPrivilegedGrant)
 	}
 	return writable
+}
+
+// HostPathVolumeAbove returns the name of a workspace of the cluster with a hostpath volume,
+// whatever its scope, that mounts a directory containing the clean absolute path dir without being
+// dir, and that directory. Both are "" when there is none. A workload that mounts such a volume
+// can replace dir, or a directory on the way to it, by a symlink.
+func HostPathVolumeAbove(workspaces []v1.Workspace, cluster, dir string) (string, string) {
+	for _, workspace := range workspaces {
+		if workspace.Spec.Cluster != cluster {
+			continue
+		}
+		for _, vol := range workspace.Spec.Volumes {
+			root, ok := volumeHostPathRoot(vol)
+			if !ok || root.Path == dir {
+				continue
+			}
+			if _, contains := below(root.Path, dir); contains {
+				return workspace.Name, root.Path
+			}
+		}
+	}
+	return "", ""
 }
 
 // rootFor returns the directory of root to mount for the clean absolute path, and whether root
