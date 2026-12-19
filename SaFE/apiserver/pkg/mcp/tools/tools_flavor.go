@@ -58,8 +58,11 @@ func flavorGet() *mcpserver.MCPTool {
 
 func flavorAvail() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
-		Name:        "flavor_avail",
-		Description: "Get the resources still free for a node flavor, to tell whether a workload that needs them can be placed.",
+		Name: "flavor_avail",
+		Description: "Get what one node of a flavor offers to workloads: the flavor's capacity per node minus the configured reserves " +
+			"(ephemeral storage is also capped at the configured maximum share of the disk). It is a per-node figure, not the free " +
+			"resources of a workspace or a cluster, and it does not change with what is running. " +
+			"The workspace's remaining quota is the availQuota of workspace_get.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
