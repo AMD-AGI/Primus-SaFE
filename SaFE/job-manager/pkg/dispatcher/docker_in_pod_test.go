@@ -632,6 +632,46 @@ func TestDockerInPodOffRendersNoDocker(t *testing.T) {
 
 // A Sandbox on a kubelet node keeps its own containers unprivileged; only the daemon sidecar is
 // privileged, and the pod carries the label the sandbox admission policy exempts.
+// Applying Docker in Pod to an object it was already applied to changes nothing: the daemon,
+// the volumes, the mounts and the environment are each there once.
+func TestDockerInPodAppliedTwiceChangesNothing(t *testing.T) {
+	commonconfig.SetValue("workload.dind_image", "example/docker:dind")
+	defer commonconfig.SetValue("workload.dind_image", "")
+	cases := map[string]struct {
+		workspace *v1.Workspace
+		mutate    func(*v1.Workload)
+	}{
+		"daemon sidecar": {sandboxRootWorkspace(), func(w *v1.Workload) {
+			dockerOnAuthorized(w)
+			podNetwork(w)
+		}},
+		"node socket": {jobutils.TestWorkspaceData.DeepCopy(), func(w *v1.Workload) {
+			dockerOn(w)
+			kubeSchedulerPlacement(w)
+		}},
+		"off": {sandboxRootWorkspace(), nil},
+	}
+	for name, tc := range cases {
+		for _, kind := range []string{common.PytorchJobKind, common.DeploymentKind, common.SandboxKind} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				obj, workload, spec, err := renderWorkloadErr(t, kind, tc.workspace, nil, tc.mutate)
+				assert.NilError(t, err)
+				once := obj.DeepCopy()
+				assert.NilError(t, applyDockerInPod(obj, workload, &spec, 0))
+				assert.DeepEqual(t, obj.Object, once.Object)
+			})
+		}
+	}
+	// A CI/CD pod whose template carries the daemon, with Docker in Pod off and on external capacity.
+	for _, value := range []string{"false", v1.TrueStr} {
+		obj, w, spec := dockerRunnerObject(), dockerRunnerWorkload(value), ephemeralRunnerSpec()
+		assert.NilError(t, applyDockerInPod(obj, w, &spec, 0))
+		once := obj.DeepCopy()
+		assert.NilError(t, applyDockerInPod(obj, w, &spec, 0))
+		assert.DeepEqual(t, obj.Object, once.Object)
+	}
+}
+
 func TestDockerInPodOnNativeSandbox(t *testing.T) {
 	obj, workload, spec, err := renderWorkloadErr(t, common.SandboxKind, sandboxRootWorkspace(), nil, dockerOnAuthorized)
 	assert.NilError(t, err)

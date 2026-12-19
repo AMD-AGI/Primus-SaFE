@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,7 +20,9 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	mockdb "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
 )
 
 const (
@@ -126,6 +129,91 @@ func TestDockerInPodDefaultsToOff(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "false", v1.GetAnnotation(stored, v1.WorkloadDockerInPodAnnotation))
 		require.False(t, v1.HasAnnotation(stored, v1.WorkloadDockerInPodAuthzAnnotation))
+	}
+}
+
+// The value and the authorization mark are the apiserver's: a request that sets either as an
+// annotation or a label gets neither, and is recorded as off.
+func TestDockerInPodAnnotationsOfARequestAreNotTaken(t *testing.T) {
+	f := newDockerInPodFixture(t)
+	forged := map[string]string{
+		v1.WorkloadDockerInPodAnnotation:      v1.TrueStr,
+		v1.WorkloadDockerInPodAuthzAnnotation: v1.TrueStr,
+	}
+	body, err := json.Marshal(map[string]any{
+		"displayName":      "dip",
+		"workspaceId":      ptWorkspace,
+		"images":           []string{"img"},
+		"entryPoints":      []string{"sleep"},
+		"groupVersionKind": map[string]string{"version": "v1", "kind": common.PytorchJobKind},
+		"resources":        []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}},
+		"annotations":      forged,
+		"labels":           forged,
+	})
+	require.NoError(t, err)
+	res, err := f.h.createWorkload(f.ginContext(t, ptMember, http.MethodPost, string(body)))
+	require.NoError(t, err)
+	stored := &v1.Workload{}
+	require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: res.(*view.CreateWorkloadResponse).WorkloadId}, stored))
+	require.Equal(t, "false", v1.GetAnnotation(stored, v1.WorkloadDockerInPodAnnotation))
+	require.False(t, v1.HasAnnotation(stored, v1.WorkloadDockerInPodAuthzAnnotation))
+	for key := range forged {
+		require.NotContains(t, stored.Labels, key)
+	}
+}
+
+// A resume takes Docker in Pod from its body, as a create does: the body of a GET round-trips the
+// value, and a body without the field records off, whatever the stored record says.
+func TestResumeTakesDockerInPodFromItsBody(t *testing.T) {
+	commonconfig.SetValue("db.enable", "true")
+	defer commonconfig.SetValue("db.enable", "")
+	f := newDockerInPodFixture(t)
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	db := mockdb.NewMockInterface(ctrl)
+	db.EXPECT().GetWorkload(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ any, id string) (*dbclient.Workload, error) {
+			// A record from before the value was stored: its kind counts as on.
+			return &dbclient.Workload{
+				WorkloadId: id, Workspace: ptWorkspace,
+				GVK:      `{"version":"v1","kind":"` + common.CICDEphemeralRunnerKind + `"}`,
+				Phase:    sql.NullString{String: string(v1.WorkloadStopped), Valid: true},
+				UserId:   sql.NullString{String: ptMember, Valid: true},
+				UserName: sql.NullString{String: ptMember, Valid: true},
+			}, nil
+		}).AnyTimes()
+	db.EXPECT().ListWorkloadDispatchNodes(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	db.EXPECT().ArchiveWorkloadNodesForResume(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	f.h.dbClient = db
+
+	on := true
+	for id, tc := range map[string]struct {
+		dockerInPod *bool
+		want        string
+	}{
+		"dip-resume-without": {want: "false"},
+		"dip-resume-with":    {dockerInPod: &on, want: v1.TrueStr},
+	} {
+		req := map[string]any{
+			"displayName":      "dip",
+			"workspaceId":      ptWorkspace,
+			"images":           []string{"img"},
+			"entryPoints":      []string{"sleep"},
+			"groupVersionKind": map[string]string{"version": "v1", "kind": common.CICDEphemeralRunnerKind},
+			"resources":        []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}},
+		}
+		if tc.dockerInPod != nil {
+			req["dockerInPod"] = *tc.dockerInPod
+		}
+		body, err := json.Marshal(req)
+		require.NoError(t, err)
+		c := f.ginContext(t, ptMember, http.MethodPost, string(body))
+		c.Set(common.Name, id)
+		_, err = f.h.resumeWorkload(c)
+		require.NoError(t, err, id)
+		resumed := &v1.Workload{}
+		require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: id}, resumed))
+		require.Equal(t, tc.want, v1.GetAnnotation(resumed, v1.WorkloadDockerInPodAnnotation), id)
 	}
 }
 

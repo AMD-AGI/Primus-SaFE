@@ -440,10 +440,13 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 
 | Workspace | Endpoint | Grant |
 |-----------|----------|-------|
-| With external capacity | The node's per-pod Docker socket, mounted at `/var/run/docker.sock`. The pod sees and controls only the containers it starts; they share the pod's network and resource limits. Privileged containers, user-defined networks and bind mounts of paths outside the pod's volumes are refused. | None |
+| With external capacity | The node's per-pod Docker socket, mounted at `/var/run/docker.sock`. The pod sees and controls only the containers it starts; they share the pod's network and resource limits. Privileged containers, user-defined networks and bind mounts of paths outside the pod's volumes are refused. The endpoint runs and pulls images; it does not build them (`docker build`, with or without BuildKit, is refused). | None |
 | Without external capacity | A Docker daemon sidecar in the pod, reached at `unix:///var/run/dind/docker.sock`. The daemon mounts the main container's volumes at the same paths, so they can be bind-mounted into the containers it starts. | `workload/privileged` in the workspace (important users of the workspace, workspace administrators and system administrators). CI/CD kinds take `workload/cicd-privileged` instead. |
 
-- The Docker daemon sidecar is limited to the CPU, memory and ephemeral storage the main container is limited to, and adds nothing to what the pod requests. Its socket belongs to group `123`, a supplemental group of the pod, so a main container that does not run as root reaches it.
+- A request that leaves `dockerInPod` out creates the workload with Docker in Pod off, whatever its kind: the jobs of an `AutoscalingRunnerSet` created without it have no Docker. A resume takes the value from its body as a create does; the GET response carries the value to send back.
+- A workload stored without a value counts as on when it is an `AutoscalingRunnerSet`, `EphemeralRunner` or `UnifiedJob`, and as off when it is of any other kind, `GithubRunner` included.
+- The Docker daemon sidecar is limited to the CPU, memory and ephemeral storage the main container is limited to, and adds nothing to what the pod requests. The pod's QoS class is `Burstable`, and its limits are the main container's plus the daemon's. Its socket belongs to group `123`, a supplemental group of the pod, so a main container that does not run as root reaches it.
+- In a pod on the host network (`forceHostNetwork`, or a workload the platform places on it), the Docker daemon sidecar runs in the node's network namespace: its `docker0` bridge and its iptables rules are created on the node, and the daemons of several such pods on one node share them.
 - Updating a workload that runs the Docker daemon sidecar takes `workload/privileged`, as creating it does.
 - The main container must not mount another volume at `/var/run/dind`, or at `/var/run/docker.sock` in a workspace with external capacity.
 - An `EphemeralRunner` or `UnifiedJob` that names an `AutoscalingRunnerSet` takes the value of that scale set.
