@@ -10,7 +10,7 @@ Related: references/09b-datasets.md
 ## Answer notes
 
 - Put checkpoints and data on workspace storage (e.g. /shared_nfs), not on the pod's local disk; automatic fault-tolerant resume requires the checkpoint to be written to workspace storage.
-- The per-user directory is <volume mount path>/users/<your user id> (only when the workspace's hostpath volume has enableUserDir on); a workspace without it has no per-user directory.
+- The per-user directory is {volume mount path}/users/{your user id} (only when the workspace's hostpath volume has enableUserDir on); a workspace without it has no per-user directory.
 - The read-only-storage switch and the do-not-mount-workspace-storage switch exist only in the API/MCP; the console create form does not have them.
 
 ## Entries
@@ -27,7 +27,7 @@ Mark: doc | docs-site: covered (except USER_DATA_PATH)
 Source: Primus-SaFE@a852724ed: docs-site/docs/concepts/storage-and-data.md:26-39; SaFE/job-manager/pkg/dispatcher/dispatcher_help.go:1596-1608,1658-1677,4725-4727; SaFE/apis/pkg/apis/amd/v1/workspace_types.go:154-217
 Doc: https://amd-agi.github.io/Primus-SaFE/concepts/storage-and-data/
 
-When the workspace's hostpath volume has `enableUserDir` on, each user has their own directory `<volume mount path>/users/<your user id>` (for example `/shared_nfs/users/<user id>`), mounted automatically into your jobs and not mounted into other users' jobs; put private data, code and checkpoints here [doc]. Other members of the workspace who can open a shell in your pod can still read it, because that access is the `get` permission on the workload (see entry g1-11 in 02b-ssh-keys-and-visibility.md) [code]. The environment variable `USER_DATA_PATH` in the container points to it [code, not in the docs]. The volume's `scopes` decide what each job type sees by default: a common configuration is that Authoring mounts the whole volume, while PyTorch, TorchFT, Monarch, Ray, inference and so on mount only your own directory [doc]. The volume's `sharedPaths` (models, caches) apply only to Pods on external capacity when the deployment mounts user directories for them; Pods on the cluster's own nodes are not affected (apis/.../workspace_types.go:190-199; the docs-site storage page said every workload gets them) [code]. A workspace without enableUserDir has no per-user directory.
+When the workspace's hostpath volume has `enableUserDir` on, each user has their own directory `{volume mount path}/users/{your user id}` (for example `/shared_nfs/users/{user id}`), mounted automatically into your jobs and not mounted into other users' jobs; put private data, code and checkpoints here [doc]. Other members of the workspace who can open a shell in your pod can still read it, because that access is the `get` permission on the workload (see entry g1-11 in 02b-ssh-keys-and-visibility.md) [code]. The environment variable `USER_DATA_PATH` in the container points to it [code, not in the docs]. The volume's `scopes` decide what each job type sees by default: a common configuration is that Authoring mounts the whole volume, while PyTorch, TorchFT, Monarch, Ray, inference and so on mount only your own directory [doc]. The volume's `sharedPaths` (models, caches) apply only to Pods on external capacity when the deployment mounts user directories for them; Pods on the cluster's own nodes are not affected (apis/.../workspace_types.go:190-199; the docs-site storage page said every workload gets them) [code]. A workspace without enableUserDir has no per-user directory.
 
 ### [g2-13] How do I mount an extra directory such as `/shared_nfs/team-a` into a job (extra mounts / hostpath)? Who can mount an arbitrary host path?
 Mark: doc | docs-site: covered
@@ -47,5 +47,5 @@ Three ways [doc plus code]: (1) The admin sets the volume's `accessMode` to `Rea
 
 Answer per the code and say so; items marked [unconfirmed] need confirmation from the SaFE maintainers.
 
-- User directory path: the comment at SaFE/apis/pkg/apis/amd/v1/workspace_types.go:163 says {mount_path}/{user_id}, while the actual path is {mount_path}/users/{user_id} (job-manager/pkg/dispatcher/dispatcher_help.go:1658-1667,4725-4727); follow docs-site's users/<id>.
+- User directory path: the comment at SaFE/apis/pkg/apis/amd/v1/workspace_types.go:163 says {mount_path}/{user_id}, while the actual path is {mount_path}/users/{user_id} (job-manager/pkg/dispatcher/dispatcher_help.go:1658-1667,4725-4727); follow docs-site's users/{id}.
 - Not in docs-site: Dataset, Datasync, the console switch for read-only storage, and the USER_DATA_PATH environment variable. The official docs' "Get results out" is still a TODO, and no user-facing feature for exporting workspace data to S3 was found (not found does not mean it does not exist).
