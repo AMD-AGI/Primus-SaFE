@@ -31,8 +31,8 @@ Use the SaFE MCP tools (streamable HTTP endpoint `<SAFE_URL>/api/v1/safe-mcp/mcp
 |---|---|
 | Who am I, my roles and workspaces | `user_self` |
 | Workspaces (filter: `cluster_id`) | `workspace_list`, `workspace_get` |
-| Flavors; free capacity of one | `flavor_list`, `flavor_get`, `flavor_avail` |
-| Workloads (filters: `workspace_id`, `phase`, `kind`, `user_id`, `user_name`, `cluster_id`, `workload_id`, `since`, `until`, `limit`) | `workload_list` |
+| Flavors; what one node of a flavor offers (per node, not free resources: a workspace's remaining quota is `availQuota` of `workspace_get`) | `flavor_list`, `flavor_get`, `flavor_avail` |
+| Workloads (filters: `workspace_id`, `phase`, `kind`, `user_id`, `user_name`, `cluster_id`, `workload_id`, `since`, `until`, `limit`; "my workloads" is `user_id` from `user_self`, without it the list is not limited to the caller's own workloads, other users' included) | `workload_list` |
 | One workload (conditions, pods, nodes) | `workload_get` |
 | Why a workload is Pending or NotReady, in one sentence | `workload_pending_reason` |
 | The Service of a workload (port, addresses inside and outside the cluster) | `workload_service` |

@@ -6,8 +6,8 @@ The SaFE MCP tools (see SKILL.md) take snake_case arguments; the REST API behind
 - `user_self`: the caller (`roles`, `workspaces`, `managedWorkspaces`). `apikey_current`: the key in use, not the user.
 - `cluster_list`, `cluster_get`, `cluster_logs`.
 - `workspace_list`, `workspace_get`: `flavorId`, `scopes`, `currentNodeCount`, `targetNodeCount`, `phase`, `queuePolicy`, `enablePreempt`.
-- `flavor_list`, `flavor_get`, `flavor_avail` (resources still free for that flavor).
-- `workload_list` filters: `workspace_id`, `cluster_id`, `user_id`, `user_name` (fuzzy), `phase` and `kind` (comma separated for several), `workload_id` (fuzzy), `description` (fuzzy), `since` / `until` (creation time, UTC RFC 3339), `scale_runner_set`, `scale_runner_id`, `env_key`, `env_value`, `sort_by`, `order`, `limit`, `offset`.
+- `flavor_list`, `flavor_get`, `flavor_avail` (what one node of that flavor offers: its capacity minus the configured reserves, a per-node figure and not free resources; the workspace's remaining quota is `availQuota` of `workspace_get`).
+- `workload_list` filters: `workspace_id`, `cluster_id`, `user_id` (the caller's own workloads: the id from `user_self`; without it the list is not limited to the caller's own workloads, other users' included), `user_name` (fuzzy), `phase` and `kind` (comma separated for several), `workload_id` (fuzzy), `description` (fuzzy), `since` / `until` (creation time, UTC RFC 3339), `scale_runner_set`, `scale_runner_id`, `env_key`, `env_value`, `sort_by`, `order`, `limit`, `offset`.
 - `workload_get`: adds `images`, `entryPoints` (Base64), `conditions`, `pods`, `nodes`, `env`.
 - `workload_pending_reason`: `{reason}`, one sentence for a Pending workload or a NotReady service, empty in any other phase. `workload_service`: `port`, `type`, `clusterIp`, `internalDomain`, `externalDomain`.
 - `workload_pod_containers`, `workload_pod_logs` (`tail_lines`, `container`, `since_seconds`).

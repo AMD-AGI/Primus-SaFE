@@ -274,13 +274,15 @@ func workloadList() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
 		Name: "workload_list",
 		Description: "List workloads with optional filters. Use this to query workloads by workspace, cluster, user, status, type, creation time, " +
-			"description, environment variable or CI/CD runner.",
+			"description, environment variable or CI/CD runner. Without user_id the list is not limited to the caller's own workloads: it covers " +
+			"the scope asked for (the workspace_id given, or all workspaces for a caller allowed to list across them), other users' included, " +
+			"one page at a time (limit, offset). For \"my workloads\" or \"what am I running\", call user_self first and pass its id as user_id.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"workspace_id": prop("string", "Filter by workspace ID"),
 				"cluster_id":   prop("string", "Filter by cluster ID"),
-				"user_id":      prop("string", "Filter by user ID"),
+				"user_id":      prop("string", "Filter by user ID. For the caller's own workloads, the id from user_self; left out, the list is not limited to the caller's own workloads"),
 				"user_name":    prop("string", "Fuzzy match by user name"),
 				"phase": prop("string", "Filter by status phase: Succeeded, Failed, Pending, Running, Stopped, Updating, NotReady; "+
 					"comma separated for several"),
