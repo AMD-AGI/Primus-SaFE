@@ -735,6 +735,13 @@ func (h *Handler) authWorkloadUpdate(c *gin.Context, adminWorkload *v1.Workload,
 			return nil, err
 		}
 	}
+	// A change to a workload that runs the privileged Docker daemon of Docker in Pod changes what
+	// reaches that daemon, so it takes the grant its creation took.
+	if v1.GetAnnotation(adminWorkload, v1.WorkloadDockerInPodAuthzAnnotation) == v1.TrueStr {
+		if err = h.authWorkloadPrivileged(c, adminWorkload, v1.UpdateVerb, requestUser, roles); err != nil {
+			return nil, err
+		}
+	}
 	// A change to a CI/CD workload whose template runs privileged containers takes the grant its
 	// creation took.
 	if commonworkload.HasPrivilegedTemplate(adminWorkload) {
@@ -1237,11 +1244,11 @@ func (h *Handler) authWorkloadUserDirMounts(c *gin.Context,
 }
 
 // setDockerInPod records the request's dockerInPod on the workload. A request without the field
-// records false, except for an EphemeralRunner or UnifiedJob, which stays unset and takes the value
-// of its scale set at admission.
+// records false, except for an EphemeralRunner or UnifiedJob that names a scale set, which stays
+// unset and takes the value of the scale set at admission.
 func setDockerInPod(workload *v1.Workload, dockerInPod *bool) {
-	if dockerInPod == nil && (commonworkload.IsCICDEphemeralRunner(workload) ||
-		workload.SpecKind() == common.UnifiedJobKind) {
+	if dockerInPod == nil && workload.GetEnv(common.ScaleRunnerSetID) != "" &&
+		(commonworkload.IsCICDEphemeralRunner(workload) || workload.SpecKind() == common.UnifiedJobKind) {
 		return
 	}
 	v1.SetAnnotation(workload, v1.WorkloadDockerInPodAnnotation,

@@ -130,8 +130,7 @@ func TestDockerInPodDefaultsToOff(t *testing.T) {
 }
 
 // A CI/CD kind is authorized by workload/cicd-privileged, which every member holds, so a member
-// turns Docker in Pod on without workload/privileged. An EphemeralRunner or UnifiedJob created
-// without the field carries no value: it takes the value of its scale set at admission.
+// turns Docker in Pod on without workload/privileged.
 func TestDockerInPodOnCICDKinds(t *testing.T) {
 	f := newDockerInPodFixture(t)
 	on := true
@@ -141,10 +140,53 @@ func TestDockerInPodOnCICDKinds(t *testing.T) {
 		require.Equal(t, v1.TrueStr, v1.GetAnnotation(stored, v1.WorkloadDockerInPodAnnotation), kind)
 		require.False(t, v1.HasAnnotation(stored, v1.WorkloadDockerInPodAuthzAnnotation), kind)
 
+		// Without the field and without a scale set to take the value from, it is off.
 		stored, err = postDocker(t, f, ptMember, ptWorkspace, kind, nil)
 		require.NoError(t, err, kind)
-		require.False(t, v1.HasAnnotation(stored, v1.WorkloadDockerInPodAnnotation), kind)
+		require.Equal(t, "false", v1.GetAnnotation(stored, v1.WorkloadDockerInPodAnnotation), kind)
 	}
+}
+
+// An EphemeralRunner or UnifiedJob that names a scale set and is created without the field carries
+// no value: it takes the value of the scale set at admission.
+func TestDockerInPodOfCICDChildIsLeftToItsScaleSet(t *testing.T) {
+	workload := func(kind string, env map[string]string) *v1.Workload {
+		return &v1.Workload{Spec: v1.WorkloadSpec{
+			GroupVersionKind: v1.GroupVersionKind{Version: "v1", Kind: kind}, Env: env}}
+	}
+	named := map[string]string{common.ScaleRunnerSetID: "scale-set"}
+	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind} {
+		child := workload(kind, named)
+		setDockerInPod(child, nil)
+		require.False(t, v1.HasAnnotation(child, v1.WorkloadDockerInPodAnnotation), kind)
+	}
+	// Another kind records off whatever it names.
+	other := workload(common.PytorchJobKind, named)
+	setDockerInPod(other, nil)
+	require.Equal(t, "false", v1.GetAnnotation(other, v1.WorkloadDockerInPodAnnotation))
+}
+
+// A change to a workload that runs the privileged Docker daemon takes the grant its creation took:
+// a member without workload/privileged is refused, the workspace's manager and an important user
+// who owns the workload are not. A workload that was created without the grant, as in a workspace
+// with external capacity, is changed by its owner.
+func TestWorkloadsWithTheDockerDaemonNeedThePrivilegedGrantToChange(t *testing.T) {
+	f := newDockerInPodFixture(t)
+	daemon := map[string]string{
+		v1.WorkloadDockerInPodAnnotation:      v1.TrueStr,
+		v1.WorkloadDockerInPodAuthzAnnotation: v1.TrueStr,
+	}
+	f.stored(t, "dip-daemon", common.PytorchJobKind, ptMember, daemon)
+	f.stored(t, "dip-daemon-important", common.PytorchJobKind, dipImportant, daemon)
+	f.stored(t, "dip-socket", common.PytorchJobKind, ptMember, map[string]string{
+		v1.WorkloadDockerInPodAnnotation: v1.TrueStr,
+	})
+
+	err := f.patch(t, ptMember, "dip-daemon")
+	require.True(t, apierrors.IsForbidden(err), "want 403, got %v", err)
+	require.NoError(t, f.patch(t, ptManager, "dip-daemon"))
+	require.NoError(t, f.patch(t, dipImportant, "dip-daemon-important"))
+	require.NoError(t, f.patch(t, ptMember, "dip-socket"))
 }
 
 // The detail response reports what the workload was created with.
