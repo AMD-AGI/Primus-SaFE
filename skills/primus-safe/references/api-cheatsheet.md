@@ -1,6 +1,6 @@
 # SaFE tool and field reference
 
-The SaFE MCP tools (see SKILL.md) take snake_case arguments; the REST API behind them uses camelCase fields, shown in parentheses where they differ. Errors come back as the HTTP status plus SaFE's `errorCode` (404 NotFound, 401/403 auth); the message text is not passed on. List tools take `offset` (default 0) and `limit`.
+The SaFE MCP tools (see SKILL.md) take snake_case arguments; the REST API behind them uses camelCase fields, shown in parentheses where they differ. Errors come back as the HTTP status plus SaFE's `errorCode` (404 NotFound, 401/403 auth) and, for a client error (4xx) whose body has one, the apiserver's one-line reason for the refusal (`errorMessage`, at most 300 characters); the message of any other status, a server error's included, is not passed on, and neither the code nor the message is if the error body is over 64 KiB. List tools take `offset` (default 0) and `limit`.
 
 ## Read tools
 - `user_self`: the caller (`roles`, `workspaces`, `managedWorkspaces`). `apikey_current`: the key in use, not the user.
