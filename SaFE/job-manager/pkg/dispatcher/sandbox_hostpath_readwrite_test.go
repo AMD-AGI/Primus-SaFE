@@ -63,17 +63,32 @@ func TestSandboxReadWriteHostPathWithReadOnlyStorage(t *testing.T) {
 	assert.Equal(t, got["containers"]["/apps/tickets/t1"], true)
 }
 
-// A sandbox on external capacity mounts every hostpath entry read-only, whatever its read-write
-// annotation lists.
+// A sandbox on external capacity mounts each hostpath entry as its own hostPath, without subPath,
+// read-write when its read-write annotation lists the entry and read-only otherwise. An entry
+// below the directory of a volume is rendered only with user directories mounted for external Pods.
 func TestSandboxReadWriteHostPathOnExternalCapacity(t *testing.T) {
-	obj, workload, spec := renderWorkload(t, common.SandboxKind, readWriteWorkspace(), []string{"/apps"},
-		func(w *v1.Workload) {
+	external := func(readWrite string) func(*v1.Workload) {
+		return func(w *v1.Workload) {
 			externalPlacement(w)
 			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
-			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, `["/apps"]`)
-		})
-	got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
-	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps": true})
+			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, readWrite)
+		}
+	}
+	pod := renderPodMounts(t, common.SandboxKind, readWriteWorkspace(), []string{"/apps"}, external(`["/apps"]`))
+	assert.DeepEqual(t, pod.mounts["containers"], map[string]renderedMount{
+		"/apps": {HostPath: "/apps", HostType: "Directory"},
+	})
+	hostpaths := []string{"/apps/models", "/apps/tickets/t1"}
+	_, _, _, err := renderWorkloadErr(t, common.SandboxKind, readWriteWorkspace(), hostpaths,
+		external(`["/apps/tickets/t1"]`))
+	assert.ErrorContains(t, err, `is below the declared root "/apps"`)
+
+	withUserDirMounts(t, true)
+	pod = renderPodMounts(t, common.SandboxKind, readWriteWorkspace(), hostpaths, external(`["/apps/tickets/t1"]`))
+	assert.DeepEqual(t, pod.mounts["containers"], map[string]renderedMount{
+		"/apps/models":     {HostPath: "/apps/models", HostType: "Directory", ReadOnly: true},
+		"/apps/tickets/t1": {HostPath: "/apps/tickets/t1", HostType: "Directory"},
+	})
 }
 
 // A sandbox with an entry the workspace no longer declares for sandboxes (its volume was removed,

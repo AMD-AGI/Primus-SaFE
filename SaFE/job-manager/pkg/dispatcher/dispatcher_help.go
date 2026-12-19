@@ -781,12 +781,11 @@ func buildPersistentVolumeMounts(workload *v1.Workload, workspace *v1.Workspace)
 }
 
 // sandboxHostPathReadOnly reports whether a sandbox mounts a spec.hostpath entry read-only: every
-// entry except the ones v1.WorkloadHostPathReadWriteAnnotation lists, every entry a sandbox may
-// not mount read-write in its workspace (commonworkload.SandboxReadWriteHostPath), and every
-// entry of a sandbox on external capacity.
+// entry except the ones v1.WorkloadHostPathReadWriteAnnotation lists, and every entry a sandbox
+// may not mount read-write in its workspace (commonworkload.SandboxReadWriteHostPath).
 func sandboxHostPathReadOnly(workload *v1.Workload, workspace *v1.Workspace, hostpath string) bool {
 	return commonworkload.IsSandBox(workload) &&
-		(isExternalWorkload(workload) || !v1.IsReadWriteHostPath(workload, hostpath) ||
+		(!v1.IsReadWriteHostPath(workload, hostpath) ||
 			!commonworkload.SandboxReadWriteHostPath(workspace, hostpath))
 }
 
@@ -958,8 +957,8 @@ func prewarmModelDirMounted(workload *v1.Workload) bool {
 //
 // With external_execution.user_dir_mounts on, the provider admits a path below an approved root and
 // mounts it without following symlinks, so such an entry is allowed and mounted as its own hostPath
-// (read-only for a Sandbox or under a read-only volume); checkExternalPodHostPaths keeps it out of
-// the user directories.
+// (read-only under a read-only volume, and for a Sandbox unless sandboxHostPathReadOnly finds it
+// read-write); checkExternalPodHostPaths keeps it out of the user directories.
 func checkExternalHostPath(workload *v1.Workload, workspace *v1.Workspace, hostpath string) error {
 	if !isExternalWorkload(workload) || userDirMountsEnabled(workload) || prewarmModelDirMounted(workload) {
 		return nil

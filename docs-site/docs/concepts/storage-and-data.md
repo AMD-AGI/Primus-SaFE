@@ -102,12 +102,13 @@ rules, checked when the Workload is created:
   inside a read-write one.
 - The sandbox does not mount workspace storage, read-write or read-only, and that cannot be
   turned on afterwards. The annotation itself cannot be changed after creation.
-- It is not available in an external workspace, and a sandbox placed on external nodes mounts
-  every entry read-only.
+- In an external workspace the same rules apply. A sandbox on external nodes mounts each entry
+  as its own host path: the directory of a volume itself, or, with
+  `external_execution.user_dir_mounts` on, a directory below it.
 
-Paths are compared as written. A symbolic link inside the volume is followed when the entry is
-mounted, so a read-write entry that is a link to another directory of the volume writes that
-directory. A listed entry that no longer meets the rules about the workspace's volumes is
+Paths are compared as written. On the cluster's own nodes a symbolic link inside the volume is
+followed when the entry is mounted, so a read-write entry that is a link to another directory of
+the volume writes that directory. A listed entry that no longer meets the rules about the workspace's volumes is
 mounted read-only. A sandbox with an entry the workspace does not mount into sandboxes when its Pod is
 created is not started.
 

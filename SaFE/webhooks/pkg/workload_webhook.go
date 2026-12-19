@@ -2228,11 +2228,11 @@ func (v *WorkloadValidator) validateSandbox(ctx context.Context, newWorkload, ol
 
 // validateSandboxReadWriteHostPath holds the hostpath entries a sandbox asks to mount read-write
 // (v1.WorkloadHostPathReadWriteAnnotation) to these rules: the sandbox mounts no workspace storage
-// and does not ask for it read-only, its workspace is not external, each listed path is a hostpath
-// entry that a sandbox may mount read-write (commonworkload.SandboxReadWriteHostPath), and no
-// hostpath entry of the sandbox contains another, so that no read-only entry lies inside a
-// read-write one. Paths are compared as
-// written: a symbolic link inside the volume is followed when the entry is mounted.
+// and does not ask for it read-only, each listed path is a hostpath entry that a sandbox may mount
+// read-write (commonworkload.SandboxReadWriteHostPath), and no hostpath entry of the sandbox
+// contains another, so that no read-only entry lies inside a read-write one. Paths are compared as
+// written: a symbolic link inside the volume is followed when the entry is mounted on the
+// cluster's own nodes.
 func validateSandboxReadWriteHostPath(workload *v1.Workload, workspace *v1.Workspace) error {
 	annotation := field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation)
 	readWrite, err := v1.ReadWriteHostPaths(workload)
@@ -2247,9 +2247,6 @@ func validateSandboxReadWriteHostPath(workload *v1.Workload, workspace *v1.Works
 	}
 	if v1.IsWorkspaceStorageReadOnly(workload) {
 		return field.Forbidden(annotation, "a sandbox with read-only workspace storage mounts hostpaths read-only")
-	}
-	if workspace != nil && v1.IsExternalWorkspace(workspace) {
-		return field.Forbidden(annotation, "a sandbox in an external workspace mounts hostpaths read-only")
 	}
 	entries := make([]string, 0, len(workload.Spec.Hostpath))
 	for _, hostpath := range workload.Spec.Hostpath {

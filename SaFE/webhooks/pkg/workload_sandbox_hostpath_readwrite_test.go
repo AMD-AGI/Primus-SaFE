@@ -27,8 +27,8 @@ func readWriteSandbox(readWrite string, hostpath ...string) *v1.Workload {
 }
 
 // TestValidateSandboxReadWriteHostPath verifies a sandbox may list as read-write only hostpath
-// entries of its own that its workspace declares writable, only with workspace storage off and
-// outside an external workspace, and only when no hostpath entry contains another.
+// entries of its own that its workspace declares writable, only with workspace storage off, and
+// only when no hostpath entry contains another, in an external workspace as in any other.
 func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 	readOnly := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-ro"}, Spec: v1.WorkspaceSpec{
 		Volumes: []v1.WorkspaceVolume{{Id: 1, Type: v1.HOSTPATH, MountPath: "/models", HostPath: "/models",
@@ -113,7 +113,7 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 
 	inExternal := readWriteSandbox(`["/shared_nfs/a"]`, "/shared_nfs/a")
 	inExternal.Spec.Workspace = "ws-ext"
-	assert.ErrorContains(t, v.validateSandbox(ctx, inExternal, nil), "external workspace")
+	assert.NilError(t, v.validateSandbox(ctx, inExternal, nil))
 
 	// Entries that contain one another stay allowed for a sandbox with no read-write entry.
 	assert.NilError(t, v.validateSandbox(ctx, sandboxWorkload("/shared_nfs", "/shared_nfs/models"), nil))
