@@ -364,8 +364,22 @@ func TestDockerInPodOnNativeAddsDaemonSidecar(t *testing.T) {
 			assert.Equal(t, dind["restartPolicy"], "Always")
 			assert.DeepEqual(t, dind["securityContext"],
 				map[string]interface{}{"privileged": true, "runAsUser": int64(0), "runAsGroup": int64(0)})
-			assert.DeepEqual(t, dind["args"], []interface{}{"dockerd", "--host=unix:///var/run/dind/docker.sock"})
+			assert.DeepEqual(t, dind["args"],
+				[]interface{}{"dockerd", "--host=unix:///var/run/dind/docker.sock", "--group=123"})
 			assert.Assert(t, dind["startupProbe"] != nil)
+			// The socket belongs to a group every container of the pod is in, so a main
+			// container that does not run as root reaches the daemon.
+			groups, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(workload, &spec, "securityContext", "supplementalGroups"))
+			assert.NilError(t, err)
+			assert.Assert(t, containsSupplementalGroup(groups, 123), "%v", groups)
+			// The daemon is limited to what the main container is limited to and requests nothing.
+			limits := s.raw[main]["resources"].(map[string]interface{})["limits"].(map[string]interface{})
+			assert.DeepEqual(t, dind["resources"], map[string]interface{}{
+				"limits": map[string]interface{}{"cpu": limits["cpu"], "memory": limits["memory"],
+					"ephemeral-storage": limits["ephemeral-storage"]},
+				"requests": map[string]interface{}{"cpu": "0", "memory": "0", "ephemeral-storage": "0"},
+			})
+			assert.Assert(t, limits["cpu"] != nil && limits["memory"] != nil && limits["ephemeral-storage"] != nil)
 			assert.DeepEqual(t, s.rawVolumes["dind-sock"]["emptyDir"], map[string]interface{}{})
 			assert.Equal(t, s.env[main]["DOCKER_HOST"], "unix:///var/run/dind/docker.sock")
 
@@ -482,9 +496,8 @@ func TestDockerInPodOnServiceRolePodSpec(t *testing.T) {
 	}
 }
 
-// In a pod on the host network the daemon would set up its bridge and iptables rules in the node's
-// network namespace, so it runs without them.
-func TestDockerInPodDaemonOnHostNetworkLeavesNodeNetworking(t *testing.T) {
+// In a pod on the host network the daemon runs with the arguments it has in any other pod.
+func TestDockerInPodDaemonOnHostNetwork(t *testing.T) {
 	obj, workload, spec, err := renderWorkloadErr(t, common.PytorchJobKind, sandboxRootWorkspace(), nil,
 		func(w *v1.Workload) {
 			dockerOnAuthorized(w)
@@ -496,8 +509,99 @@ func TestDockerInPodDaemonOnHostNetworkLeavesNodeNetworking(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Assert(t, hostNetwork)
 	s := shapeOf(t, obj, podSpecPath(workload, &spec)...)
-	assert.DeepEqual(t, s.raw["dind"]["args"], []interface{}{"dockerd", "--host=unix:///var/run/dind/docker.sock",
-		"--bridge=none", "--iptables=false", "--ip6tables=false"})
+	assert.DeepEqual(t, s.raw["dind"]["args"],
+		[]interface{}{"dockerd", "--host=unix:///var/run/dind/docker.sock", "--group=123"})
+}
+
+// When the workload's resources change, the daemon's limits follow the main container's.
+func TestDockerInPodDaemonLimitsFollowTheMainContainer(t *testing.T) {
+	workspace := sandboxRootWorkspace()
+	obj, workload, spec, err := renderWorkloadErr(t, common.PytorchJobKind, workspace, nil,
+		func(w *v1.Workload) {
+			dockerOnAuthorized(w)
+			podNetwork(w)
+		})
+	assert.NilError(t, err)
+	workload.Spec.Resources[0].CPU = "3"
+	workload.Spec.Resources[0].Memory = "7Gi"
+	r := DispatcherReconciler{}
+	assert.NilError(t, r.applyWorkloadSpecToObject(context.Background(), nil, obj, workload, workspace,
+		renderCases[common.PytorchJobKind].rt, nil))
+	s := shapeOf(t, obj, podSpecPath(workload, &spec)...)
+	limits := s.raw[v1.GetMainContainer(workload)]["resources"].(map[string]interface{})["limits"].(map[string]interface{})
+	assert.Equal(t, limits["cpu"], "3")
+	daemon := s.raw["dind"]["resources"].(map[string]interface{})
+	assert.DeepEqual(t, daemon["limits"], map[string]interface{}{"cpu": "3", "memory": "7Gi",
+		"ephemeral-storage": limits["ephemeral-storage"]})
+	assert.DeepEqual(t, daemon["requests"], map[string]interface{}{"cpu": "0", "memory": "0", "ephemeral-storage": "0"})
+}
+
+// dockerPlainPod is the pod of a workload without a templated daemon: one main container that
+// mounts volume at mountPath.
+func dockerPlainPod(volume map[string]interface{}, mountPath string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"spec": map[string]interface{}{"spec": map[string]interface{}{
+			"containers": []interface{}{map[string]interface{}{"name": "main",
+				"volumeMounts": []interface{}{map[string]interface{}{"name": volume["name"], "mountPath": mountPath}}}},
+			"volumes": []interface{}{volume},
+		}}}}
+}
+
+// dockerPlainWorkload is a PyTorchJob with Docker in Pod on and authorized.
+func dockerPlainWorkload() *v1.Workload {
+	w := &v1.Workload{}
+	w.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.PytorchJobKind, Version: "v1"}
+	v1.SetAnnotation(w, v1.MainContainerAnnotation, "main")
+	dockerOnAuthorized(w)
+	return w
+}
+
+// A main container that already mounts another volume where the Docker endpoint goes is refused,
+// instead of being left without the endpoint.
+func TestDockerInPodRefusesAnOccupiedEndpointPath(t *testing.T) {
+	data := func() map[string]interface{} {
+		return map[string]interface{}{"name": "data", "emptyDir": map[string]interface{}{}}
+	}
+	spec := ephemeralRunnerSpec()
+
+	err := applyDockerInPod(dockerPlainPod(data(), "/var/run/dind"), dockerPlainWorkload(), &spec, 0)
+	assert.ErrorContains(t, err, "/var/run/dind")
+
+	external := dockerPlainWorkload()
+	kubeSchedulerPlacement(external)
+	err = applyDockerInPod(dockerPlainPod(data(), "/var/run/docker.sock"), external, &spec, 0)
+	assert.ErrorContains(t, err, "/var/run/docker.sock")
+}
+
+// A main container that already mounts the node's Docker socket at its path keeps that mount.
+func TestDockerInPodKeepsAMountedNodeSocket(t *testing.T) {
+	spec := ephemeralRunnerSpec()
+	external := dockerPlainWorkload()
+	kubeSchedulerPlacement(external)
+	obj := dockerPlainPod(map[string]interface{}{"name": "host-docker",
+		"hostPath": map[string]interface{}{"path": "/var/run/docker.sock"}}, "/var/run/docker.sock")
+	assert.NilError(t, applyDockerInPod(obj, external, &spec, 0))
+	s := shapeOf(t, obj, "spec", "spec")
+	assert.DeepEqual(t, s.volumes, []string{"host-docker"})
+	assert.DeepEqual(t, s.mounts["main"], []string{"host-docker@/var/run/docker.sock"})
+}
+
+// With Docker in Pod off, a DOCKER_HOST the workload sets in its env stays: only the template's
+// own Docker env is removed.
+func TestDockerInPodOffKeepsTheWorkloadsDockerHost(t *testing.T) {
+	obj, w, spec := dockerRunnerObject(), dockerRunnerWorkload("false"), ephemeralRunnerSpec()
+	w.Spec.Env = map[string]string{"DOCKER_HOST": "tcp://docker.example:2375"}
+	// updateContainers has written the workload env onto the container before applyDockerInPod runs.
+	containers, _, err := jobutils.NestedSlice(obj.Object, []string{"spec", "spec", "containers"})
+	assert.NilError(t, err)
+	setEnvValue(containers[0].(map[string]interface{}), "DOCKER_HOST", "tcp://docker.example:2375")
+	assert.NilError(t, jobutils.SetNestedField(obj.Object, containers, []string{"spec", "spec", "containers"}))
+
+	assert.NilError(t, applyDockerInPod(obj, w, &spec, 0))
+	s := shapeOf(t, obj, "spec", "spec")
+	assert.DeepEqual(t, s.inits, []string{"preprocess"})
+	assert.DeepEqual(t, s.env["runner"],
+		map[string]string{"RUNNER_ALLOW_RUNASROOT": "1", "DOCKER_HOST": "tcp://docker.example:2375"})
 }
 
 // Without the mark the apiserver sets for workload/privileged, a kubelet node gets no daemon.

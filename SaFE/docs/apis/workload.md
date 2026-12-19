@@ -443,10 +443,14 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 | With external capacity | The node's per-pod Docker socket, mounted at `/var/run/docker.sock`. The pod sees and controls only the containers it starts; they share the pod's network and resource limits. Privileged containers, user-defined networks and bind mounts of paths outside the pod's volumes are refused. | None |
 | Without external capacity | A Docker daemon sidecar in the pod, reached at `unix:///var/run/dind/docker.sock`. The daemon mounts the main container's volumes at the same paths, so they can be bind-mounted into the containers it starts. | `workload/privileged` in the workspace (important users of the workspace, workspace administrators and system administrators). CI/CD kinds take `workload/cicd-privileged` instead. |
 
-- In a pod on the host network the Docker daemon sidecar runs without its bridge network and leaves the node's iptables alone; start containers there with `--network host`.
-- An `EphemeralRunner` or `UnifiedJob` takes the value of its `AutoscalingRunnerSet`.
+- The Docker daemon sidecar is limited to the CPU, memory and ephemeral storage the main container is limited to, and adds nothing to what the pod requests. Its socket belongs to group `123`, a supplemental group of the pod, so a main container that does not run as root reaches it.
+- Updating a workload that runs the Docker daemon sidecar takes `workload/privileged`, as creating it does.
+- The main container must not mount another volume at `/var/run/dind`, or at `/var/run/docker.sock` in a workspace with external capacity.
+- An `EphemeralRunner` or `UnifiedJob` that names an `AutoscalingRunnerSet` takes the value of that scale set.
 - A CI/CD runner reaches its Docker endpoint at `/var/run/docker.sock` on both kinds of workspace.
 - A `Sandbox` with egress control cannot use Docker in Pod.
+- A `Sandbox` pod passes the cluster's `sandbox-pod-guardrails` admission policy when, in a workspace with external capacity, the policy's host path roots of the workspace namespace include `/var/run/docker.sock`, and, in a workspace without it, the namespace is listed under `privileged.namespaces`.
+- A workload the sandbox control plane creates turns Docker in Pod on with the annotation `primus-safe.workload.docker.in.pod: "true"`. In a workspace without external capacity it also carries `primus-safe.workload.docker.in.pod.authorized: "true"`, which is admitted when the asserted user holds `workload/privileged` in the workspace.
 
 **Response Example**:
 
