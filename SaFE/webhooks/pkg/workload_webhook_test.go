@@ -3552,6 +3552,8 @@ func TestWorkloadMutateEphemeralRunnerWorkspaceStorageUnresolvedParent(t *testin
 	// The named parent lives in another workspace, so it is not trusted.
 	ws, parent, child := newEphemeralRunnerStorageFixture("false")
 	parent.Spec.Workspace = "ws2"
+	// The child carries its own Docker in Pod value, which admission needs from such a child.
+	v1.SetAnnotation(child, v1.WorkloadDockerInPodAnnotation, "false")
 	m := &WorkloadMutator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(ws, parent).Build()}
 	assert.NilError(t, m.mutateOnCreation(context.Background(), child))
 	assert.Equal(t, v1.GetAnnotation(child, v1.UseWorkspaceStorageAnnotation), v1.TrueStr)
@@ -3559,6 +3561,7 @@ func TestWorkloadMutateEphemeralRunnerWorkspaceStorageUnresolvedParent(t *testin
 	// No parent at all and no annotation: the existing default applies.
 	ws, _, child = newEphemeralRunnerStorageFixture("false")
 	v1.RemoveAnnotation(child, v1.UseWorkspaceStorageAnnotation)
+	v1.SetAnnotation(child, v1.WorkloadDockerInPodAnnotation, "false")
 	m = &WorkloadMutator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(ws).Build()}
 	assert.NilError(t, m.mutateOnCreation(context.Background(), child))
 	assert.Equal(t, v1.GetAnnotation(child, v1.UseWorkspaceStorageAnnotation), v1.TrueStr)

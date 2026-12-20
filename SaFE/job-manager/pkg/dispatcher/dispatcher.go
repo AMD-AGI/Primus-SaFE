@@ -517,6 +517,9 @@ func (r *DispatcherReconciler) generateK8sObject(ctx context.Context,
 		if err = initializeObject(result, derived, workspace, &t, i); err != nil {
 			return nil, commonerrors.NewInternalError(err.Error())
 		}
+		if err = checkDockerDaemonSidecar(clientSets, result, derived, &t, i); err != nil {
+			return nil, err
+		}
 	}
 	// Kind-specific post-processing AFTER all generic dispatcher operations
 	// finished (applyWorkloadSpecToObject + initializeObject). Doing it
@@ -976,6 +979,15 @@ func (r *DispatcherReconciler) applyWorkloadSpecToObject(ctx context.Context, cl
 		}
 		if err = updateContainers(adminWorkload, obj, t, i); err != nil {
 			return fmt.Errorf("failed to update main container: %v", err.Error())
+		}
+		if err = restoreDockerHost(obj, adminWorkload, &t, i); err != nil {
+			return fmt.Errorf("failed to update docker host: %v", err.Error())
+		}
+		if err = alignDockerDaemonLimits(obj, adminWorkload, &t, i); err != nil {
+			return fmt.Errorf("failed to update docker daemon limits: %v", err.Error())
+		}
+		if err = alignDockerDaemonProxy(obj, adminWorkload, &t, i); err != nil {
+			return fmt.Errorf("failed to update docker daemon proxy: %v", err.Error())
 		}
 		if err = updateSharedMemory(adminWorkload, obj, t, i); err != nil {
 			return fmt.Errorf("failed to update shared memory: %v", err.Error())

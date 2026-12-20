@@ -48,6 +48,11 @@ type CreateWorkloadRequest struct {
 	Preheat bool `json:"preheat,omitempty"`
 	// Whether to run the workload in privileged mode. Creating one requires the workload/privileged grant.
 	Privileged bool `json:"privileged,omitempty"`
+	// Whether the workload's pods get a Docker endpoint (DOCKER_HOST). default false.
+	// A workspace with external capacity needs no grant; elsewhere it requires the workload/privileged
+	// grant, or workload/cicd-privileged for a CI/CD kind. An EphemeralRunner or UnifiedJob takes
+	// the value of its scale set.
+	DockerInPod *bool `json:"dockerInPod,omitempty"`
 	// The workload will be created using that specific user ID and name. This field is only accessible to administrators.
 	UserEntity *UserEntity `json:"userEntity,omitempty"`
 	// Whether to use the workspace storage for workload. default true
@@ -306,6 +311,8 @@ type GetWorkloadResponse struct {
 	Secrets []v1.SecretEntity `json:"secrets,omitempty"`
 	// Whether to run the workload in privileged mode. Creating one requires the workload/privileged grant.
 	Privileged bool `json:"privileged"`
+	// Whether the workload's pods get a Docker endpoint
+	DockerInPod bool `json:"dockerInPod"`
 	// Whether to use the workspace storage
 	UseWorkspaceStorage bool `json:"useWorkspaceStorage"`
 	// Whether to use host network forcibly.
