@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -23,12 +24,17 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
 const (
 	siteTestPool         = "pool-a"
 	siteTestNodeClass    = "gpu-8"
 	siteTestCapacityLine = "pool pool-a capacity AtCapacity=False, BelowLimits: 1.00 of maxRunning 60 machines held"
+	siteTestGPUResource  = "amd.com/gpu"
+	siteTestNodeLine     = "pool pool-a nodes each have 8 GPU, 236 CPU"
+	siteTestSharedLine   = "pool pool-a has not reached its own limits and the workload has left the Primus-SaFE queue: " +
+		"the wait is in the queue of the site's scheduler, for a free node"
 )
 
 // siteTestPoolObject builds a GPUPool of the namespace of knownTestPod with a node class, one QoS,
@@ -59,8 +65,20 @@ func siteTestNodeClassObject() *unstructured.Unstructured {
 		"apiVersion": "autopilot.amd.com/v1alpha1",
 		"kind":       "NodeClass",
 		"metadata":   map[string]interface{}{"name": siteTestNodeClass},
-		"spec":       map[string]interface{}{"capacity": map[string]interface{}{"gpuCount": int64(8), "cpuMillis": int64(236000)}},
+		"spec": map[string]interface{}{"capacity": map[string]interface{}{
+			"gpuCount": int64(8), "gpuResource": siteTestGPUResource, "cpuMillis": int64(236000)}},
 	}}
+}
+
+// siteTestQueuedPod returns a pod of the test workload whose node is queued at the site, asking for the
+// GPUs and CPUs.
+func siteTestQueuedPod(gpus, cpus string) *corev1.Pod {
+	pod := knownTestPod("")
+	pod.Status.Conditions = []corev1.PodCondition{{Type: commonworkload.NodeProvisioningConditionType,
+		Status: corev1.ConditionFalse, Reason: string(commonworkload.QueuedAtSite)}}
+	pod.Spec.Containers = []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+		siteTestGPUResource: resource.MustParse(gpus), corev1.ResourceCPU: resource.MustParse(cpus)}}}}
+	return pod
 }
 
 // siteTestDynamicClient returns a dynamic client that holds the objects.
@@ -129,6 +147,13 @@ func TestSiteContextLinesOf(t *testing.T) {
 	poolWithoutClass := siteTestPoolObject()
 	unstructured.RemoveNestedField(poolWithoutClass.Object, "spec", "nodeClass")
 	unstructured.RemoveNestedField(poolWithoutClass.Object, "status")
+	wholeNode := siteTestQueuedPod("8", "236")
+	otherPool := siteTestPoolObject()
+	otherPool.SetName("pool-b")
+	assert.NoError(t, unstructured.SetNestedField(otherPool.Object, "another-namespace", "spec", "namespace"))
+	fullPool := siteTestPoolObject()
+	assert.NoError(t, unstructured.SetNestedSlice(fullPool.Object, []interface{}{
+		map[string]interface{}{"type": poolCapacityCondition, "status": "True", "reason": "MaxRunning"}}, "status", "conditions"))
 
 	tests := []struct {
 		name    string
@@ -143,9 +168,31 @@ func TestSiteContextLinesOf(t *testing.T) {
 			objects: []runtime.Object{siteTestPoolObject(), siteTestNodeClassObject()},
 			want: []string{
 				siteTestCapacityLine,
-				"pool pool-a nodes each have 8 GPU, 236 CPU",
+				siteTestNodeLine,
 				"pool pool-a submits under QoS " + knownTestQoS,
 				"pod/" + waiting.Name + " is submitted to the site as account " + knownTestAccount + ", a shared account of the pool",
+			},
+		},
+		{
+			name:    "a queued pod that asks for a whole node of a pool below its limits",
+			pod:     wholeNode,
+			objects: []runtime.Object{otherPool, siteTestPoolObject(), siteTestNodeClassObject()},
+			want: []string{
+				siteTestCapacityLine,
+				siteTestNodeLine,
+				"pool pool-a submits under QoS " + knownTestQoS,
+				"pod/" + wholeNode.Name + " asks for all 8 GPU and all 236 CPU of one node: it starts only on a node where they are all free, a node that no other job uses",
+				siteTestSharedLine + "; 1 other pool(s) draw the same kind of node from the site",
+			},
+		},
+		{
+			name:    "a queued pod of a pool at its limit",
+			pod:     siteTestQueuedPod("1", "8"),
+			objects: []runtime.Object{fullPool, siteTestNodeClassObject()},
+			want: []string{
+				"pool pool-a capacity AtCapacity=True, MaxRunning",
+				siteTestNodeLine,
+				"pool pool-a submits under QoS " + knownTestQoS,
 			},
 		},
 		{
@@ -212,26 +259,69 @@ func TestPoolCapacityOf(t *testing.T) {
 				"status": map[string]interface{}{"conditions": []interface{}{tt.condition}},
 			}}
 			assert.Equal(t, tt.want, poolCapacityOf(pool))
-			assert.Equal(t, tt.want == "", len(poolLines(context.Background(), nil, poolFacts{name: siteTestPool, capacity: poolCapacityOf(pool)})) == 0)
+			assert.Equal(t, tt.want == "", len(poolLines(poolFacts{name: siteTestPool, capacity: poolCapacityOf(pool)}, nodeSize{})) == 0)
 		})
 	}
 }
 
-// TestNodeSizeOfKeepsFractionalCPUs checks that a node class whose CPUs are not whole cores is stated as it is.
-func TestNodeSizeOfKeepsFractionalCPUs(t *testing.T) {
+// TestNodeSizeWords checks that a node class is stated with its GPUs, its CPUs as they are, whole or not,
+// and its memory.
+func TestNodeSizeWords(t *testing.T) {
 	tests := []struct {
 		millis int64
+		memory int64
 		want   string
 	}{
 		{millis: 236000, want: "8 GPU, 236 CPU"},
 		{millis: 1500, want: "8 GPU, 1.5 CPU"},
-		{millis: 500, want: "8 GPU, 0.5 CPU"},
+		{millis: 500, memory: 2048 << 30, want: "8 GPU, 0.5 CPU, 2048Gi memory"},
+		{millis: 236000, memory: 2659249553408, want: "8 GPU, 236 CPU, 2476.6Gi memory"},
 	}
 	for _, tt := range tests {
 		nodeClass := siteTestNodeClassObject()
 		assert.NoError(t, unstructured.SetNestedField(nodeClass.Object, tt.millis, "spec", "capacity", "cpuMillis"))
-		assert.Equal(t, tt.want, nodeSizeOf(context.Background(), siteTestDynamicClient(nodeClass), siteTestNodeClass))
+		assert.NoError(t, unstructured.SetNestedField(nodeClass.Object, tt.memory, "spec", "capacity", "memoryBytes"))
+		assert.Equal(t, tt.want, readNodeSize(context.Background(), siteTestDynamicClient(nodeClass), siteTestNodeClass).words())
 	}
+	assert.Empty(t, readNodeSize(context.Background(), siteTestDynamicClient(), siteTestNodeClass).words())
+}
+
+// TestWholeNodeLine checks that a pod is said to need a whole node only when it asks for every GPU or every
+// CPU of one, and that a node of unknown size says nothing.
+func TestWholeNodeLine(t *testing.T) {
+	node := nodeSize{gpus: 8, gpuResource: siteTestGPUResource, cpuMillis: 236000}
+	name := knownTestPod("").Name
+	tests := []struct {
+		name string
+		gpus string
+		cpus string
+		node nodeSize
+		want string
+	}{
+		{name: "every GPU", gpus: "8", cpus: "128", node: node,
+			want: "pod/" + name + " asks for all 8 GPU of one node: it starts only on a node where they are all free"},
+		{name: "every CPU", gpus: "4", cpus: "236", node: node,
+			want: "pod/" + name + " asks for all 236 CPU of one node: it starts only on a node where they are all free, a node that no other job uses"},
+		{name: "part of a node", gpus: "4", cpus: "96", node: node},
+		{name: "a node of unknown size", gpus: "8", cpus: "236"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, wholeNodeLine(siteTestQueuedPod(tt.gpus, tt.cpus), tt.node))
+		})
+	}
+}
+
+// TestSharedSiteLine checks that the wait is said to be for the site once for a pool, only for a pod whose
+// node is queued there and a pool below its limits.
+func TestSharedSiteLine(t *testing.T) {
+	below := poolFacts{name: siteTestPool, capacity: poolBelowLimits}
+	queued := siteTestQueuedPod("8", "236")
+	pool := &sitePool{facts: below}
+	assert.Equal(t, siteTestSharedLine, sharedSiteLine(queued, pool))
+	assert.Empty(t, sharedSiteLine(queued, pool))
+	assert.Empty(t, sharedSiteLine(knownTestPod(""), &sitePool{facts: below}))
+	assert.Empty(t, sharedSiteLine(queued, &sitePool{facts: poolFacts{name: siteTestPool}}))
 }
 
 // TestSummaryOrKeepsTheCauseAndTheDetail checks that a reply is split into its first line and the lines after it.
