@@ -337,7 +337,7 @@
                 </el-col>
                 <el-col :span="12" v-else />
 
-                <!-- timeout and pendingTimeout -->
+                <!-- timeout -->
                 <el-col :span="24">
                   <el-row :gutter="16">
                     <el-col :span="12">
@@ -351,21 +351,6 @@
                         <el-text size="small" type="info">
                           <el-icon class="mr-1"><InfoFilled /></el-icon>
                           {{ TIMEOUT_INFO }}
-                        </el-text>
-                      </el-form-item>
-                    </el-col>
-                    <el-col :span="12">
-                      <el-form-item label="pendingTimeout">
-                        <el-input-number
-                          v-model.number="form.pendingTimeout"
-                          :min="0"
-                          :step="1"
-                          :disabled="isEdit && !workloadPending"
-                          class="w-[160px] mr-2"
-                        />
-                        <el-text size="small" type="info">
-                          <el-icon class="mr-1"><InfoFilled /></el-icon>
-                          {{ PENDING_TIMEOUT_INFO }}
                         </el-text>
                       </el-form-item>
                     </el-col>
@@ -546,8 +531,6 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits(['update:visible', 'success'])
 
 const isEdit = computed(() => props.action === 'Edit')
-// pendingTimeout can only be changed while the workload is pending
-const workloadPending = ref(false)
 const isLimited = computed(() => isEdit.value && props.limitedEdit)
 const cachedUseWorkspaceStorage = ref<boolean | undefined>(undefined)
 
@@ -571,7 +554,6 @@ const nodesLoading = ref(false)
 const AUTO_RETRY_INFO = 'automatically retry after workload failure'
 const TIMEOUT_INFO =
   'total timeout of the workload in seconds, counted from when it starts running (queue time excluded)'
-const PENDING_TIMEOUT_INFO = 'maximum time in seconds the workload may wait in the queue, 0 or empty means no limit'
 const SCHEDULER_INFO = 'Scheduled execution time'
 const RETRY_TIMES_INFO = 'Maximum retries:50'
 const HANG_CHECK_INFO = 'workload fails if the last node(by rank) has no logs for 20 minutes'
@@ -644,7 +626,6 @@ const initialForm = () => ({
   excludedNodes: [] as string[],
 
   timeout: undefined,
-  pendingTimeout: undefined,
   schedulerTime: '',
 
   secretIds: [] as string[],
@@ -777,7 +758,6 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
       entryPoint,
       schedulerTime,
       timeout,
-      pendingTimeout,
       secretIds,
       excludedNodes,
       nodesAffinity: _nodesAffinity,
@@ -838,7 +818,6 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
           ? { cronJobs: [{ schedule: toUTCISOString(form.schedulerTime), action: 'start' }] }
           : {}),
         ...(form.timeout ? { timeout: form.timeout } : {}),
-        ...(form.pendingTimeout ? { pendingTimeout: form.pendingTimeout } : {}),
         ...(secrets.length > 0 ? { secrets: secrets } : {}),
         ...(excludedNodesPayload ? { excludedNodes: excludedNodesPayload } : {}),
         ...(form.nodesAffinity ? { nodesAffinity: form.nodesAffinity as 'required' | 'preferred' } : {}),
@@ -853,7 +832,6 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
         await editWorkload(props.wlid, {
           description: form.description,
           ...(form.timeout !== undefined ? { timeout: form.timeout } : {}),
-          ...(workloadPending.value ? { pendingTimeout: form.pendingTimeout ?? 0 } : {}),
         })
       } else {
         await editWorkload(props.wlid, {
@@ -870,7 +848,6 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
             ? { cronJobs: [{ schedule: form.schedulerTime, action: 'start' }] }
             : {}),
           ...(form.timeout !== undefined ? { timeout: form.timeout } : {}),
-          ...(workloadPending.value ? { pendingTimeout: form.pendingTimeout ?? 0 } : {}),
         })
       }
       ElMessage({ message: 'Edit successful', type: 'success' })
@@ -956,8 +933,6 @@ const setInitialFormValues = async () => {
   form.image = (Array.isArray(res.images) ? res.images[0] : undefined) ?? res.image ?? ''
   form.maxRetry = res.maxRetry ?? 0
   form.timeout = res.timeout
-  form.pendingTimeout = res.pendingTimeout
-  workloadPending.value = res.phase === 'Pending'
   form.schedulerTime = decodeScheduleFromApi(res.cronJobs?.[0]?.schedule) ?? ''
   form.dependencies = res.dependencies ?? []
 
