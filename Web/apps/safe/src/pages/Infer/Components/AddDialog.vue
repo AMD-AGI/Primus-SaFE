@@ -459,6 +459,13 @@
                     </el-text>
                   </el-form-item>
                 </el-col>
+                <el-col :span="12" v-if="!isEdit">
+                  <DockerInPodField
+                    v-model="form.dockerInPod"
+                    :workspace-id="targetWorkspaceId"
+                    :keep="isResume"
+                  />
+                </el-col>
               </el-row>
 
               <el-divider border-style="dashed" class="kv-divider" />
@@ -509,6 +516,8 @@ import { useWorkspaceStore } from '@/stores/workspace'
 import KeyValueList from '@/components/Base/KeyValueList.vue'
 import ImageInput from '@/components/Base/ImageInput.vue'
 import ExtraHostPathField from '@/components/Workload/ExtraHostPathField.vue'
+import DockerInPodField from '@/components/Workload/DockerInPodField.vue'
+import { dockerInPodOf } from '@/utils/dockerInPod'
 import { hostPathPayload, normalizeHostPaths } from '@/utils/workloadHostPath'
 import {
   byte2Gi,
@@ -617,6 +626,7 @@ const initialForm = () => ({
   secretIds: [] as string[],
   nodesAffinity: '' as '' | 'required' | 'preferred',
   forceHostNetwork: false,
+  dockerInPod: false,
   hostpath: [] as string[],
 
   // Service configuration
@@ -1040,6 +1050,7 @@ const setInitialFormValues = async () => {
   }
 
   form.forceHostNetwork = res.forceHostNetwork ?? false
+  form.dockerInPod = dockerInPodOf(res)
   form.hostpath = normalizeHostPaths(res.hostpath)
 
   if (props.action === 'Clone') {

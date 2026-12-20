@@ -7,6 +7,7 @@ import { buildAtomResumePayload } from '@/pages/Atom/atomPayload'
 import { buildSGLangRouterResumePayload } from '@/pages/SGLangRouter/sglangRouterPayload'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { hostPathPayload } from '@/utils/workloadHostPath'
+import { dockerInPodOf } from '@/utils/dockerInPod'
 
 export interface UseWorkloadDetailOptions {
   /** Redirect path after deletion */
@@ -358,6 +359,9 @@ export function useWorkloadDetail(options: UseWorkloadDetailOptions) {
 
       // Extra host directories (spec.hostpath) are kept for every kind.
       Object.assign(payload, hostPathPayload(detail.hostpath))
+
+      // Docker in Pod is sent for every kind: the value of the detail, or the default of its kind.
+      payload.dockerInPod = dockerInPodOf(detail)
 
       // TypeScript workaround: payload already contains all required fields, but type inference has issues
       await addWorkload(payload as unknown as Parameters<typeof addWorkload>[0])

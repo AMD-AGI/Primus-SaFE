@@ -222,4 +222,21 @@ describe('inferaPayload', () => {
       targetPort: 8000,
     })
   })
+
+  it('starts with dockerInPod off', () => {
+    expect(createDefaultInferaForm().dockerInPod).toBe(false)
+  })
+
+  it.each([
+    ['single-node', false, true],
+    ['single-node', false, false],
+    ['PD', true, true],
+    ['PD', true, false],
+  ])('carries dockerInPod in a %s payload (PD %s, value %s)', (_mode, enablePd, dockerInPod) => {
+    const form = createDefaultInferaForm()
+    form.enablePd = enablePd
+    form.dockerInPod = dockerInPod
+
+    expect(buildInferaCreatePayload(form, 'core42-hyperloom').dockerInPod).toBe(dockerInPod)
+  })
 })

@@ -302,6 +302,10 @@
                   </el-form-item>
                 </el-col>
 
+                <el-col :span="12" v-if="!isEdit">
+                  <DockerInPodField v-model="form.dockerInPod" :workspace-id="targetWorkspaceId" />
+                </el-col>
+
 
                 <!-- autoRecovery -->
                 <el-col :span="12">
@@ -517,6 +521,8 @@ import { useWorkspaceStore } from '@/stores/workspace'
 import KeyValueList from '@/components/Base/KeyValueList.vue'
 import ImageInput from '@/components/Base/ImageInput.vue'
 import ExtraHostPathField from '@/components/Workload/ExtraHostPathField.vue'
+import DockerInPodField from '@/components/Workload/DockerInPodField.vue'
+import { dockerInPodOf } from '@/utils/dockerInPod'
 import { hostPathPayload, normalizeHostPaths } from '@/utils/workloadHostPath'
 import {
   byte2Gi,
@@ -645,6 +651,7 @@ const initialForm = () => ({
   preheat: false,
   nodesAffinity: '' as '' | 'required' | 'preferred',
   forceHostNetwork: false,
+  dockerInPod: false,
   hostpath: [] as string[],
 })
 const form = reactive({ ...initialForm() })
@@ -998,6 +1005,7 @@ const setInitialFormValues = async () => {
   }
 
   form.forceHostNetwork = res.forceHostNetwork ?? false
+  form.dockerInPod = dockerInPodOf(res)
   form.hostpath = normalizeHostPaths(res.hostpath)
 
   if (props.action === 'Clone') {

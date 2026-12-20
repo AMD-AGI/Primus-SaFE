@@ -80,7 +80,9 @@ In the console, go to **Workloads → CICD → Create** and fill in the wizard:
 | **Workspace** | A workspace with the `CICD` scope. |
 | **Priority** | Low / Medium / High. |
 
-Under **Advanced Options** you can enable **multi-node unified jobs** (see step 4). Submit; the
+Under **Advanced Options** you can enable **multi-node unified jobs** (see step 4). **Docker in
+Pod** there is on by default: it gives every job a Docker endpoint, which workflow steps that run
+containers need. Submit; the
 scale set appears in the **CICD** list, and you can expand its row to see the per-job runner pods.
 
 :::tip Two resource blocks

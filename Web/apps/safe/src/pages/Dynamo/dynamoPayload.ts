@@ -35,6 +35,7 @@ export interface DynamoFormModel {
   pdAggregationRoles: DynamoPdAggregationRole[]
   kvTransferBackend: DynamoKvTransferBackend
   env: Record<string, string>
+  dockerInPod: boolean
   service: {
     name: string
     protocol: string
@@ -72,6 +73,7 @@ export interface DynamoCreatePayload {
     kvTransferBackend?: DynamoKvTransferBackend
     multinodeRoles?: string[]
   }
+  dockerInPod: boolean
 }
 
 export interface DynamoResourcePayload {
@@ -132,6 +134,7 @@ export function createDefaultDynamoForm(): DynamoFormModel {
     pdAggregationRoles: ['prefill', 'decode'],
     kvTransferBackend: 'nixl',
     env: {},
+    dockerInPod: false,
     service: {
       name: '',
       protocol: 'TCP',
@@ -273,6 +276,7 @@ export function buildDynamoCreatePayload(form: DynamoFormModel, workspace: strin
           ? { multinodeRoles: form.pdAggregationRoles }
           : {}),
       },
+      dockerInPod: form.dockerInPod,
     }
   }
 
@@ -292,6 +296,7 @@ export function buildDynamoCreatePayload(form: DynamoFormModel, workspace: strin
       kvTransferBackend: form.kvTransferBackend || 'nixl',
       ...(form.enableAggregation ? { multinodeRoles: ['worker'] } : {}),
     },
+    dockerInPod: form.dockerInPod,
   }
 }
 
