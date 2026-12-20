@@ -124,4 +124,15 @@ describe('buildAtomWorkloadBody', () => {
     })
     expect(body.resources[0]).not.toHaveProperty('gpuName')
   })
+
+  it('starts with dockerInPod off', () => {
+    expect(initialAtomForm().dockerInPod).toBe(false)
+  })
+
+  it.each([true, false])('carries dockerInPod %s as the form has it', (dockerInPod) => {
+    const form = initialAtomForm()
+    form.dockerInPod = dockerInPod
+
+    expect(buildAtomWorkloadBody(form).dockerInPod).toBe(dockerInPod)
+  })
 })

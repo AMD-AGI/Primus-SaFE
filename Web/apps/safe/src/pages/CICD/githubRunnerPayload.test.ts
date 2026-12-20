@@ -227,6 +227,15 @@ describe('GithubRunner create payload', () => {
     })
   })
 
+  it.each([true, false])('carries dockerInPod %s as the form has it', (dockerInPod) => {
+    const payload = buildGithubRunnerCreatePayload(baseForm({ dockerInPod }), {
+      workspace: 'control-plan-hyperloom',
+      githubAuth: { type: 'registration_token', token: 'token' },
+    })
+
+    expect(payload.dockerInPod).toBe(dockerInPod)
+  })
+
   it('includes optional fields only when they carry a value', () => {
     const payload = buildGithubRunnerCreatePayload(
       baseForm({
@@ -271,6 +280,12 @@ describe('GithubRunner edit payload', () => {
         RUNNER_LABELS: 'autopilot-hosted',
       },
     })
+  })
+
+  it.each([true, false])('leaves dockerInPod %s out', (dockerInPod) => {
+    expect(buildGithubRunnerEditPayload(baseForm({ dockerInPod }), {})).not.toHaveProperty(
+      'dockerInPod',
+    )
   })
 
   it('omits proxyAuth when the password field was left alone, so the stored one survives', () => {

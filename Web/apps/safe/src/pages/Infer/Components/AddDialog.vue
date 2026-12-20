@@ -460,7 +460,11 @@
                   </el-form-item>
                 </el-col>
                 <el-col :span="12" v-if="!isEdit">
-                  <DockerInPodField v-model="form.dockerInPod" :workspace-id="targetWorkspaceId" />
+                  <DockerInPodField
+                    v-model="form.dockerInPod"
+                    :workspace-id="targetWorkspaceId"
+                    :keep="isResume"
+                  />
                 </el-col>
               </el-row>
 
