@@ -286,28 +286,64 @@ func TestNodeSizeWords(t *testing.T) {
 	assert.Empty(t, readNodeSize(context.Background(), siteTestDynamicClient(), siteTestNodeClass).words())
 }
 
-// TestWholeNodeLine checks that a pod is said to need a whole node only when it asks for every GPU or every
-// CPU of one, and that a node of unknown size says nothing.
+// TestWholeNodeLine checks that a pod is said to need a whole node only when what the scheduler counts for it,
+// init containers, sidecars and overhead included, is every GPU or every CPU of one, that a pod asking for
+// more than a node holds is said to fit none, and that a node of unknown size says nothing.
 func TestWholeNodeLine(t *testing.T) {
 	node := nodeSize{gpus: 8, gpuResource: siteTestGPUResource, cpuMillis: 236000}
 	name := knownTestPod("").Name
+	requests := func(gpus, cpus string) corev1.ResourceRequirements {
+		return corev1.ResourceRequirements{Requests: corev1.ResourceList{
+			siteTestGPUResource: resource.MustParse(gpus), corev1.ResourceCPU: resource.MustParse(cpus)}}
+	}
+	always := corev1.ContainerRestartPolicyAlways
+	everyGPU := "pod/" + name + " asks for all 8 GPU of one node: it starts only on a node where they are all free"
+	everyCPU := "pod/" + name + " asks for all 236 CPU of one node: it starts only on a node where they are all free, a node that no other job uses"
 	tests := []struct {
-		name string
-		gpus string
-		cpus string
-		node nodeSize
-		want string
+		name   string
+		gpus   string
+		cpus   string
+		node   nodeSize
+		mutate func(pod *corev1.Pod)
+		want   string
 	}{
-		{name: "every GPU", gpus: "8", cpus: "128", node: node,
-			want: "pod/" + name + " asks for all 8 GPU of one node: it starts only on a node where they are all free"},
-		{name: "every CPU", gpus: "4", cpus: "236", node: node,
-			want: "pod/" + name + " asks for all 236 CPU of one node: it starts only on a node where they are all free, a node that no other job uses"},
+		{name: "every GPU", gpus: "8", cpus: "128", node: node, want: everyGPU},
+		{name: "every CPU", gpus: "4", cpus: "236", node: node, want: everyCPU},
 		{name: "part of a node", gpus: "4", cpus: "96", node: node},
 		{name: "a node of unknown size", gpus: "8", cpus: "236"},
+		{
+			name: "an init container that asks for every GPU", gpus: "1", cpus: "8", node: node, want: everyGPU,
+			mutate: func(pod *corev1.Pod) {
+				pod.Spec.InitContainers = []corev1.Container{{Name: "warm-up", Resources: requests("8", "4")}}
+			},
+		},
+		{
+			name: "a sidecar that fills the node with the main container", gpus: "6", cpus: "100", node: node, want: everyGPU,
+			mutate: func(pod *corev1.Pod) {
+				pod.Spec.InitContainers = []corev1.Container{
+					{Name: "sidecar", RestartPolicy: &always, Resources: requests("2", "4")},
+					{Name: "warm-up", Resources: requests("1", "4")},
+				}
+			},
+		},
+		{
+			name: "an overhead that fills the CPUs", gpus: "4", cpus: "235", node: node, want: everyCPU,
+			mutate: func(pod *corev1.Pod) {
+				pod.Spec.Overhead = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}
+			},
+		},
+		{name: "more GPUs than a node holds", gpus: "9", cpus: "236", node: node,
+			want: "pod/" + name + " asks for more than one node holds (9 GPU where a node has 8): no node of the pool fits it"},
+		{name: "more of both than a node holds", gpus: "16", cpus: "236500m", node: node,
+			want: "pod/" + name + " asks for more than one node holds (16 GPU where a node has 8, 236.5 CPU where a node has 236): no node of the pool fits it"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, wholeNodeLine(siteTestQueuedPod(tt.gpus, tt.cpus), tt.node))
+			pod := siteTestQueuedPod(tt.gpus, tt.cpus)
+			if tt.mutate != nil {
+				tt.mutate(pod)
+			}
+			assert.Equal(t, tt.want, wholeNodeLine(pod, tt.node))
 		})
 	}
 }
