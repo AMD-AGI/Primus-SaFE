@@ -6,6 +6,8 @@
 package dispatcher
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -13,9 +15,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -175,6 +181,72 @@ func TestSandboxReadWriteHostPathUnderOtherWorkspace(t *testing.T) {
 	assert.NilError(t, err)
 	got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
 	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps/tickets/t1": false})
+}
+
+// An entry that is a read-only shared path of a volume, lies under one or contains one is mounted
+// read-only, whatever the read-write annotation lists, on the cluster's own nodes and on external
+// capacity; an entry beside the shared path is mounted read-write.
+func TestSandboxReadWriteHostPathUnderReadOnlySharedPath(t *testing.T) {
+	workspace := readWriteWorkspace()
+	workspace.Spec.Volumes[1].SharedPaths = []v1.WorkspaceSharedPath{{Path: "models", ReadOnly: true}, {Path: "cache"}}
+	readWrite := func(value string) func(*v1.Workload) {
+		return func(w *v1.Workload) {
+			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
+			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, value)
+		}
+	}
+	hostpaths := []string{"/apps/models/m1", "/apps/cache", "/apps/tickets/t1"}
+	all := `["/apps/models/m1","/apps/cache","/apps/tickets/t1"]`
+	obj, workload, spec := renderWorkload(t, common.SandboxKind, workspace, hostpaths, readWrite(all))
+	got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
+	assert.DeepEqual(t, got["containers"], map[string]bool{
+		"/apps/models/m1": true, "/apps/cache": false, "/apps/tickets/t1": false})
+
+	obj, workload, spec = renderWorkload(t, common.SandboxKind, workspace, []string{"/apps"}, readWrite(`["/apps"]`))
+	got = mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
+	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps": true})
+
+	withUserDirMounts(t, true)
+	pod := renderPodMounts(t, common.SandboxKind, workspace, hostpaths, func(w *v1.Workload) {
+		externalPlacement(w)
+		readWrite(all)(w)
+	})
+	assert.DeepEqual(t, pod.mounts["containers"], map[string]renderedMount{
+		"/apps/models/m1":  {HostPath: "/apps/models/m1", HostType: "Directory", ReadOnly: true},
+		"/apps/cache":      {HostPath: "/apps/cache", HostType: "Directory"},
+		"/apps/tickets/t1": {HostPath: "/apps/tickets/t1", HostType: "Directory"},
+	})
+}
+
+// A failure to list the workspaces for a read-write entry is returned as it is, so that the
+// sandbox is rendered again; the refusal of an entry is not retried.
+func TestSandboxReadWriteHostPathListFailure(t *testing.T) {
+	scheme, err := genMockScheme()
+	assert.NilError(t, err)
+	workspace := readWriteWorkspace()
+	listFailed := errors.New("list workspaces: context deadline exceeded")
+	r := DispatcherReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).
+		WithInterceptorFuncs(interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList,
+			...client.ListOption) error {
+			return listFailed
+		}}).Build()}
+	workload := jobutils.TestWorkloadData.DeepCopy()
+	workload.Spec.Workspace = workspace.Name
+	workload.Spec.GroupVersionKind = v1.GroupVersionKind{Version: common.DefaultVersion, Kind: common.SandboxKind}
+	workload.Spec.Hostpath = []string{"/apps/tickets/t1"}
+	metav1.SetMetaDataAnnotation(&workload.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
+	metav1.SetMetaDataAnnotation(&workload.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, `["/apps/tickets/t1"]`)
+	_, err = r.generateK8sObject(context.Background(), workload, nil)
+	assert.Assert(t, errors.Is(err, listFailed), "%v", err)
+	assert.Equal(t, commonerrors.IsNonRetryableError(err), false)
+
+	above := readWriteWorkspace()
+	above.Name = "ws-above"
+	above.Spec.Volumes = []v1.WorkspaceVolume{{Id: 1, Type: v1.HOSTPATH, MountPath: "/all", HostPath: "/"}}
+	_, _, _, err = renderWorkloadAmong(t, common.SandboxKind, workspace, []*v1.Workspace{above},
+		workload.Spec.Hostpath, func(w *v1.Workload) { w.Annotations = workload.Annotations })
+	assert.ErrorContains(t, err, "workspace ws-above mounts /")
+	assert.Equal(t, commonerrors.IsNonRetryableError(err), true)
 }
 
 // An entry under a volume that mounts a directory below its hostPath is mounted read-only,

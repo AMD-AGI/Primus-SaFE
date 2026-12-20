@@ -255,6 +255,44 @@ func TestSandboxReadWriteHostPath(t *testing.T) {
 	assert.Equal(t, SandboxReadWriteHostPath(nil, "/apps/a"), false)
 }
 
+// A sandbox mounts no entry read-write that is a read-only shared path of a hostpath volume of the
+// workspace, lies under one or contains one. A shared path that is not read-only, and a directory
+// beside a read-only one, change nothing.
+func TestSandboxReadWriteHostPathAndReadOnlySharedPaths(t *testing.T) {
+	ws := &v1.Workspace{Spec: v1.WorkspaceSpec{Volumes: []v1.WorkspaceVolume{
+		{Id: 1, Type: v1.HOSTPATH, HostPath: "/apps", SharedPaths: []v1.WorkspaceSharedPath{
+			{Path: "models", ReadOnly: true}, {Path: "cache"}, {Path: "sets/frozen", ReadOnly: true},
+		}},
+		{Id: 2, Type: v1.HOSTPATH, HostPath: "/data"},
+		{Id: 3, Type: v1.HOSTPATH, HostPath: "/pool", SubPath: "export", Scopes: []v1.WorkspaceScope{v1.TrainScope},
+			SharedPaths: []v1.WorkspaceSharedPath{{Path: "ref", ReadOnly: true}}},
+	}}}
+	for _, c := range []struct {
+		in     string
+		shared string
+		want   bool
+	}{
+		{"/apps/models", "/apps/models", false},
+		{"/apps/models/m1", "/apps/models", false},
+		{"/apps/sets/frozen/x", "/apps/sets/frozen", false},
+		// The entry contains a read-only shared path.
+		{"/apps", "/apps/models", false},
+		{"/apps/sets", "/apps/sets/frozen", false},
+		{"/apps/cache", "", true},
+		{"/apps/cache/x", "", true},
+		{"/apps/modelsx", "", true},
+		{"/apps/sets/open", "", true},
+		{"/apps/tickets/t1", "", true},
+		{"/data", "", true},
+		// A volume of another scope shares the directory read-only.
+		{"/pool/export/ref/a", "/pool/export/ref", false},
+	} {
+		assert.Equal(t, ReadOnlySharedPathOverlapping(ws, c.in), c.shared, c.in)
+		assert.Equal(t, SandboxReadWriteHostPath(ws, c.in), c.want, c.in)
+	}
+	assert.Equal(t, ReadOnlySharedPathOverlapping(nil, "/apps/models"), "")
+}
+
 // A hostpath volume of a workspace of the cluster lies above a directory when it mounts a directory
 // that contains it: not the directory itself, one inside it, a look-alike name, a volume of
 // another type, or a volume of another cluster.

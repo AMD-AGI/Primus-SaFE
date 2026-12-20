@@ -46,6 +46,10 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 			{Id: 2, Type: v1.HOSTPATH, MountPath: "/data/link", HostPath: "/data/link", AccessMode: corev1.ReadOnlyMany},
 		},
 	}}
+	shared := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-shared"}, Spec: v1.WorkspaceSpec{
+		Volumes: []v1.WorkspaceVolume{{Id: 1, Type: v1.HOSTPATH, MountPath: "/apps", HostPath: "/apps",
+			SharedPaths: []v1.WorkspaceSharedPath{{Path: "models", ReadOnly: true}, {Path: "cache"}}}},
+	}}
 	external := sandboxHostPathWorkspace()
 	external.Name = "ws-ext"
 	external.Labels = map[string]string{v1.WorkspaceExternalLabel: v1.TrueStr}
@@ -54,7 +58,7 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 			Volumes: []v1.WorkspaceVolume{{Id: 1, Type: v1.HOSTPATH, MountPath: "/m", HostPath: hostPath, SubPath: subPath}}}}
 	}
 	v := &WorkloadValidator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).
-		WithObjects(sandboxHostPathWorkspace(), readOnly, external, userDirs, nested,
+		WithObjects(sandboxHostPathWorkspace(), readOnly, external, userDirs, nested, shared,
 			inCluster("ws-below", "c2", "/pool/team", ""), inCluster("ws-above", "c2", "/pool", ""),
 			inCluster("ws-root", "c3", "/", ""), inCluster("ws-sub", "c3", "/srv", "export")).Build()}
 	ctx := context.Background()
@@ -116,6 +120,17 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 	readOnlyUnderUserDirs := readWriteSandbox(`[]`, "/home/export/t1")
 	readOnlyUnderUserDirs.Spec.Workspace = "ws-home"
 	assert.NilError(t, v.validateSandbox(ctx, readOnlyUnderUserDirs, nil))
+
+	// A read-only shared path of a volume, a path under it and a path that contains it.
+	for _, path := range []string{"/apps/models", "/apps/models/m1", "/apps"} {
+		underSharedReadOnly := readWriteSandbox(`["`+path+`"]`, path)
+		underSharedReadOnly.Spec.Workspace = "ws-shared"
+		assert.ErrorContains(t, v.validateSandbox(ctx, underSharedReadOnly, nil),
+			"workspace ws-shared shares /apps/models read-only")
+	}
+	besideSharedReadOnly := readWriteSandbox(`["/apps/cache","/apps/tickets/t1"]`, "/apps/cache", "/apps/tickets/t1", "/apps/models")
+	besideSharedReadOnly.Spec.Workspace = "ws-shared"
+	assert.NilError(t, v.validateSandbox(ctx, besideSharedReadOnly, nil))
 
 	inExternal := readWriteSandbox(`["/shared_nfs/a"]`, "/shared_nfs/a")
 	inExternal.Spec.Workspace = "ws-ext"

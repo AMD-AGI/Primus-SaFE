@@ -137,12 +137,13 @@ func DeclaredHostPathRoot(workspace *v1.Workspace, scope v1.WorkspaceScope, host
 // volume that is writable, has no user directories and mounts its hostPath itself (no subPath)
 // declares the entry for sandboxes with its own directory as the root, and every hostpath volume
 // of the workspace that contains the entry, whatever its scope, gives it that same root, and the
-// entry lies in no user directory of a volume. The mount source is then the hostPath of a volume,
+// entry lies in no user directory of a volume and overlaps no read-only shared path of one
+// (ReadOnlySharedPathOverlapping). The mount source is then the hostPath of a volume,
 // and no volume of the workspace shows a workload a directory above it, where the source could be
 // replaced by a symlink. HostPathVolumeAbove answers the same for the other workspaces.
 func SandboxReadWriteHostPath(workspace *v1.Workspace, hostpath string) bool {
 	declared := DeclaredHostPathRoot(workspace, v1.SandboxScope, hostpath)
-	if declared.Root == "" || declared.ReadOnly {
+	if declared.Root == "" || declared.ReadOnly || ReadOnlySharedPathOverlapping(workspace, hostpath) != "" {
 		return false
 	}
 	cleaned := filepath.Clean(hostpath)
@@ -167,6 +168,30 @@ func SandboxReadWriteHostPath(workspace *v1.Workspace, hostpath string) bool {
 			vol.AppliesToScope(v1.SandboxScope) && !vol.RequiresPrivilegedGrant)
 	}
 	return writable
+}
+
+// ReadOnlySharedPathOverlapping returns the node directory of a read-only shared path
+// (sharedPaths[].readOnly) of a hostpath volume of the workspace, whatever its scope, that is the
+// hostpath entry, lies under it or contains it, and "" when there is none. Mounting such an entry
+// read-write would show the workload the shared directory writable.
+func ReadOnlySharedPathOverlapping(workspace *v1.Workspace, hostpath string) string {
+	if workspace == nil || !filepath.IsAbs(hostpath) || hasDotDot(hostpath) {
+		return ""
+	}
+	cleaned := filepath.Clean(hostpath)
+	for _, vol := range workspace.Spec.Volumes {
+		root, ok := volumeHostPathRoot(vol)
+		if !ok {
+			continue
+		}
+		for _, shared := range vol.SharedPaths {
+			dir := filepath.Join(root.Path, shared.Path)
+			if shared.ReadOnly && HostPathsOverlap(dir, cleaned) {
+				return dir
+			}
+		}
+	}
+	return ""
 }
 
 // HostPathVolumeAbove returns the name of a workspace of the cluster with a hostpath volume,

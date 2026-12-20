@@ -2286,6 +2286,10 @@ func validateSandboxReadWriteHostPath(workload *v1.Workload, workspace *v1.Works
 			return field.Forbidden(annotation, fmt.Sprintf("workspace %s declares %s read-only",
 				workload.Spec.Workspace, path))
 		}
+		if shared := commonworkload.ReadOnlySharedPathOverlapping(workspace, path); shared != "" {
+			return field.Forbidden(annotation, fmt.Sprintf("workspace %s shares %s read-only, which %s overlaps",
+				workload.Spec.Workspace, shared, path))
+		}
 		if !commonworkload.SandboxReadWriteHostPath(workspace, path) {
 			return field.Forbidden(annotation, fmt.Sprintf(
 				"%s does not lie under a single writable hostpath volume without user directories of workspace %s",

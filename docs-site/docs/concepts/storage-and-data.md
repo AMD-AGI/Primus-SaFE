@@ -98,6 +98,8 @@ rules, checked when the Workload is created:
 - No other `hostpath` volume of the workspace, whatever it is mounted into, contains that
   volume's directory or lies between it and the path, and the path is in no user directory
   (`users` and below) of a volume with `enableUserDir`.
+- The path is not a read-only shared path (`sharedPaths[].readOnly`) of a `hostpath` volume of
+  the workspace, does not lie under one and does not contain one.
 - No `hostpath` volume of another workspace of the same cluster mounts a directory that
   contains that volume's directory.
 - No `hostpath` entry of the sandbox equals or contains another, so no read-only directory lies
