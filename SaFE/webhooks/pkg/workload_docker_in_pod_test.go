@@ -288,6 +288,38 @@ func TestSandboxCreatorDockerInPodMarkNeedsPrivilegedGrant(t *testing.T) {
 	}
 }
 
+// An update that keeps the mark asks for the grant only where Docker in Pod takes it, which a
+// workspace with external capacity is not. A create and an update that adds the mark always ask.
+func TestSandboxCreatorDockerInPodMarkUpdateFollowsTheWorkspace(t *testing.T) {
+	for _, external := range []bool{true, false} {
+		e := newLongRuntimeEnv(t)
+		if external {
+			workspace := &v1.Workspace{}
+			assert.NilError(t, e.validator.Client.Get(context.Background(),
+				client.ObjectKey{Name: e.workload.Spec.Workspace}, workspace))
+			v1.SetLabel(workspace, v1.WorkspaceExternalLabel, v1.TrueStr)
+			assert.NilError(t, e.validator.Client.Update(context.Background(), workspace))
+		}
+		timeout := 3600
+		e.workload.Spec.Timeout = &timeout
+		marked := e.workload.DeepCopy()
+		v1.SetAnnotation(marked, v1.WorkloadDockerInPodAnnotation, v1.TrueStr)
+		v1.SetAnnotation(marked, v1.WorkloadDockerInPodAuthzAnnotation, v1.TrueStr)
+		validate := func(workload, oldWorkload *v1.Workload) error {
+			return e.validator.validateSandboxIdentity(context.Background(), e.request, workload, oldWorkload)
+		}
+
+		for _, oldWorkload := range []*v1.Workload{nil, e.workload} {
+			err := validate(marked, oldWorkload)
+			assert.Assert(t, apierrors.IsForbidden(err), "external %v: %v", external, err)
+		}
+		*e.verbs = nil
+		err := validate(marked, marked)
+		assert.Equal(t, apierrors.IsForbidden(err), !external, "external %v: %v", external, err)
+		assert.Equal(t, slices.Contains(*e.verbs, workspacePrivilegedVerb), !external)
+	}
+}
+
 // A workload of a kind whose template runs a privileged container, created by the sandbox control
 // plane, takes the privileged grant of the asserted user, with Docker in Pod on or off.
 func TestSandboxCreatorPrivilegedTemplateKindNeedsPrivilegedGrant(t *testing.T) {

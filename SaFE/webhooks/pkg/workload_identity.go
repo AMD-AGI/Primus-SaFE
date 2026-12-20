@@ -139,7 +139,7 @@ func (v *WorkloadValidator) validateSandboxIdentity(ctx context.Context, req adm
 	}
 	// The Docker in Pod mark records the same grant, so the sandbox control plane may set it for a
 	// user who holds it. A kind whose template runs a privileged container takes the grant too.
-	if commonworkload.RunsPrivileged(workload) || v1.HasAnnotation(workload, v1.WorkloadDockerInPodAuthzAnnotation) {
+	if commonworkload.RunsPrivileged(workload) || v.dockerInPodMarkTakesGrant(ctx, workload, oldWorkload) {
 		if err = v.checkWorkspacePrivileged(ctx, claims, workload.Spec.Workspace); err != nil {
 			return err
 		}
@@ -148,6 +148,25 @@ func (v *WorkloadValidator) validateSandboxIdentity(ctx context.Context, req adm
 		return err
 	}
 	return v.checkRuntimeExtension(ctx, claims, workload, oldWorkload)
+}
+
+// dockerInPodMarkTakesGrant reports whether the Docker in Pod mark of the workload takes the
+// privileged grant in this request: always when the request writes the mark, and on an update
+// that keeps it where Docker in Pod takes the grant, which a workspace with external capacity is
+// not. A workspace that cannot be read counts as one where it does.
+func (v *WorkloadValidator) dockerInPodMarkTakesGrant(ctx context.Context, workload, oldWorkload *v1.Workload) bool {
+	if !v1.HasAnnotation(workload, v1.WorkloadDockerInPodAuthzAnnotation) {
+		return false
+	}
+	mark := v1.GetAnnotation(workload, v1.WorkloadDockerInPodAuthzAnnotation)
+	if oldWorkload == nil || v1.GetAnnotation(oldWorkload, v1.WorkloadDockerInPodAuthzAnnotation) != mark {
+		return true
+	}
+	workspace, err := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
+	if err != nil {
+		return true
+	}
+	return commonworkload.DockerInPodNeedsGrant(workload, workspace)
 }
 
 // authorizationMarks are the annotations the apiserver sets once it has authorized what they allow, and
