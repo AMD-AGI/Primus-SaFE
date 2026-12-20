@@ -12,10 +12,14 @@ the version in `go.mod`:
 
 ```bash
 GOWORK=off GOTOOLCHAIN=go1.24.2 go test ./pkg/topologyipsort/
-GOWORK=off GOTOOLCHAIN=go1.24.2 CGO_ENABLED=0 go build \
+GOWORK=off GOTOOLCHAIN=go1.24.2 CGO_ENABLED=0 go build -trimpath -buildvcs=false \
   -ldflags '-X k8s.io/component-base/version.gitVersion=v0.0.<date> -w' \
   -o bin/kube-scheduler cmd/scheduler/main.go
 ```
+
+`-trimpath -buildvcs=false` keep the build directory and the state of the checkout out of the binary, so one
+commit and one `gitVersion` give the same binary on any linux/amd64 machine. The published images are built
+this way.
 
 Keep the `v0.0.` prefix of `gitVersion`. The value must begin with `v<major>.<minor>.<patch>`, or the binary
 panics when it starts. With major and minor 0 the scheduler takes the Kubernetes version of its libraries, 1.32,
