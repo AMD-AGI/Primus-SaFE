@@ -8,6 +8,7 @@ package resources
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,9 +23,30 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
-const poolCapacityCondition = "AtCapacity"
+const (
+	poolCapacityCondition = "AtCapacity"
+	// poolBelowLimits is how the capacity state of a pool that has not reached its own limits begins.
+	poolBelowLimits = poolCapacityCondition + "=False"
+)
+
+// nodeSize is what one node of a node class holds. A dimension the class does not state is zero.
+type nodeSize struct {
+	gpus        int64
+	gpuResource string
+	cpuMillis   int64
+	memoryBytes int64
+}
+
+// sitePool is the pool that serves one namespace, the size of its nodes, and whether its shared-site line
+// has been written.
+type sitePool struct {
+	facts      poolFacts
+	node       nodeSize
+	sharedTold bool
+}
 
 var nodeClassGVR = schema.GroupVersionResource{Group: "autopilot.amd.com", Version: "v1alpha1", Resource: "nodeclasses"}
 
@@ -69,7 +91,8 @@ func resourceWords(res *v1.WorkloadResource) string {
 }
 
 // siteContextLines describes the GPU pool behind the pods of the workload that wait for a node from it:
-// the pool's capacity state, the size of its nodes, its QoS levels, and the account each pod is submitted as.
+// the pool's capacity state, the size of its nodes, its QoS levels, the account each pod is submitted as,
+// whether a pod asks for a whole node, and whether a queued pod waits for the site and not for the pool.
 // It is empty when no pod of the workload waits for such a node.
 func (h *Handler) siteContextLines(ctx context.Context, w *v1.Workload) []string {
 	factory := h.dataPlaneFactory(w)
@@ -84,41 +107,125 @@ func (h *Handler) siteContextLines(ctx context.Context, w *v1.Workload) []string
 }
 
 // siteContextLinesOf reads the pods of the workload that wait for a node and describes the pool of each
-// namespace once, then the account of each pod.
+// namespace once, then each pod: its account, whether it asks for a whole node, and, once for its pool,
+// whether it waits for the site and not for the pool.
 func siteContextLinesOf(ctx context.Context, clientSet kubernetes.Interface, dynamicClient dynamic.Interface, workloadID string) []string {
 	pods := pendingExternalPods(ctx, clientSet, workloadID)
 	var lines []string
-	pools := map[string]poolFacts{}
+	pools := map[string]*sitePool{}
 	for i := range pods {
-		namespace := pods[i].Namespace
-		pool, seen := pools[namespace]
+		pod := &pods[i]
+		pool, seen := pools[pod.Namespace]
 		if !seen {
+			pool = &sitePool{}
 			var havePool bool
-			if pool, havePool = readPoolFacts(ctx, dynamicClient, namespace); havePool {
-				lines = append(lines, poolLines(ctx, dynamicClient, pool)...)
+			if pool.facts, havePool = readPoolFacts(ctx, dynamicClient, pod.Namespace); havePool {
+				pool.node = readNodeSize(ctx, dynamicClient, pool.facts.nodeClass)
+				lines = append(lines, poolLines(pool.facts, pool.node)...)
 			}
-			pools[namespace] = pool
+			pools[pod.Namespace] = pool
 		}
-		if line := submitAccountLine(&pods[i], pool); line != "" {
-			lines = append(lines, line)
+		for _, line := range []string{submitAccountLine(pod, pool.facts), wholeNodeLine(pod, pool.node), sharedSiteLine(pod, pool)} {
+			if line != "" {
+				lines = append(lines, line)
+			}
 		}
 	}
 	return lines
 }
 
 // poolLines formats the capacity state of a pool, the size of its nodes, and its QoS levels.
-func poolLines(ctx context.Context, dynamicClient dynamic.Interface, pool poolFacts) []string {
+func poolLines(pool poolFacts, node nodeSize) []string {
 	var lines []string
 	if pool.capacity != "" {
 		lines = append(lines, clipText(fmt.Sprintf("pool %s capacity %s", pool.name, pool.capacity), pendingEvidenceLineLimit))
 	}
-	if size := nodeSizeOf(ctx, dynamicClient, pool.nodeClass); size != "" {
+	if size := node.words(); size != "" {
 		lines = append(lines, fmt.Sprintf("pool %s nodes each have %s", pool.name, size))
 	}
 	if len(pool.qosLadder) > 0 {
 		lines = append(lines, fmt.Sprintf("pool %s submits under QoS %s", pool.name, strings.Join(pool.qosLadder, ", ")))
 	}
 	return lines
+}
+
+// wholeNodeLine states that a pod asks for exactly every GPU or every CPU of one node of its pool, so that it
+// starts only on a node where they are all free.
+// A pod that asks for more than a node holds is stated to fit no node instead.
+// It is empty when the pod asks for less, or the node size is not known.
+func wholeNodeLine(pod *corev1.Pod, node nodeSize) string {
+	var whole, over []string
+	if asked, held := effectiveRequest(pod, corev1.ResourceName(node.gpuResource)), node.gpus*1000; held > 0 {
+		if asked > held {
+			over = append(over, fmt.Sprintf("%s GPU where a node has %d", unitWords(asked), node.gpus))
+		} else if asked == held {
+			whole = append(whole, fmt.Sprintf("all %d GPU", node.gpus))
+		}
+	}
+	if asked, held := effectiveRequest(pod, corev1.ResourceCPU), node.cpuMillis; held > 0 {
+		if asked > held {
+			over = append(over, fmt.Sprintf("%s where a node has %s", cpuWords(asked), unitWords(held)))
+		} else if asked == held {
+			whole = append(whole, "all "+cpuWords(held))
+		}
+	}
+	if len(over) > 0 {
+		return fmt.Sprintf("pod/%s asks for more than one node holds (%s): no node of the pool fits it", pod.Name, strings.Join(over, ", "))
+	}
+	if len(whole) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("pod/%s asks for %s of one node: it starts only on a node where they are all free",
+		pod.Name, strings.Join(whole, " and "))
+}
+
+// effectiveRequest returns what the scheduler counts for a pod of one resource, in thousandths: the request
+// the pod states for itself, else the larger of its containers and sidecars running together and its largest
+// init step, plus the pod overhead.
+func effectiveRequest(pod *corev1.Pod, name corev1.ResourceName) int64 {
+	millis := func(list corev1.ResourceList) int64 {
+		quantity := list[name]
+		return quantity.MilliValue()
+	}
+	var sidecars, initPeak int64
+	for i := range pod.Spec.InitContainers {
+		container := &pod.Spec.InitContainers[i]
+		if container.RestartPolicy != nil && *container.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			sidecars += millis(container.Resources.Requests)
+			continue
+		}
+		initPeak = max(initPeak, sidecars+millis(container.Resources.Requests))
+	}
+	running := sidecars
+	for i := range pod.Spec.Containers {
+		running += millis(pod.Spec.Containers[i].Resources.Requests)
+	}
+	request := max(running, initPeak)
+	if pod.Spec.Resources != nil {
+		if _, stated := pod.Spec.Resources.Requests[name]; stated {
+			request = millis(pod.Spec.Resources.Requests)
+		}
+	}
+	return request + millis(pod.Spec.Overhead)
+}
+
+// sharedSiteLine states, once for a pool, that a pod whose node is queued at the site waits in the queue of
+// the site's scheduler, not in the Primus-SaFE queue and not for the pool, when the pool has not reached
+// its own limits. It names how many other pools draw the same kind of node.
+func sharedSiteLine(pod *corev1.Pod, pool *sitePool) string {
+	if pool.sharedTold || !strings.HasPrefix(pool.facts.capacity, poolBelowLimits) {
+		return ""
+	}
+	if wait, ok := commonworkload.NodeProvisioningWaitOf(pod); !ok || wait.Reason != commonworkload.QueuedAtSite {
+		return ""
+	}
+	pool.sharedTold = true
+	line := fmt.Sprintf("pool %s has not reached its own limits and the workload has left the Primus-SaFE queue: "+
+		"the wait is in the queue of the site's scheduler, for a free node", pool.facts.name)
+	if pool.facts.sameNodePools > 0 {
+		line += fmt.Sprintf("; %d other pool(s) draw the same kind of node from the site", pool.facts.sameNodePools)
+	}
+	return line
 }
 
 // submitAccountLine states the account a pod is submitted to the site as, and whether it is one of the
@@ -164,22 +271,46 @@ func poolCapacityOf(pool *unstructured.Unstructured) string {
 	return ""
 }
 
-// nodeSizeOf returns the GPUs and CPUs of one node of a node class, or "" when the class is not readable.
-func nodeSizeOf(ctx context.Context, dynamicClient dynamic.Interface, nodeClass string) string {
+// readNodeSize returns the size of one node of a node class, or an empty size when the class is not readable.
+func readNodeSize(ctx context.Context, dynamicClient dynamic.Interface, nodeClass string) nodeSize {
 	if dynamicClient == nil || nodeClass == "" {
-		return ""
+		return nodeSize{}
 	}
 	obj, err := dynamicClient.Resource(nodeClassGVR).Get(ctx, nodeClass, metav1.GetOptions{})
 	if err != nil {
 		klog.ErrorS(err, "failed to get node class for pending evidence", "nodeClass", nodeClass)
-		return ""
+		return nodeSize{}
 	}
+	var size nodeSize
+	size.gpus, _, _ = unstructured.NestedInt64(obj.Object, "spec", "capacity", "gpuCount")
+	size.gpuResource, _, _ = unstructured.NestedString(obj.Object, "spec", "capacity", "gpuResource")
+	size.cpuMillis, _, _ = unstructured.NestedInt64(obj.Object, "spec", "capacity", "cpuMillis")
+	size.memoryBytes, _, _ = unstructured.NestedInt64(obj.Object, "spec", "capacity", "memoryBytes")
+	return size
+}
+
+// words formats the GPUs, CPUs and memory of a node, or "" when it states none of them.
+func (n nodeSize) words() string {
 	var parts []string
-	if gpus, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "capacity", "gpuCount"); ok && gpus > 0 {
-		parts = append(parts, fmt.Sprintf("%d GPU", gpus))
+	if n.gpus > 0 {
+		parts = append(parts, fmt.Sprintf("%d GPU", n.gpus))
 	}
-	if millis, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "capacity", "cpuMillis"); ok && millis > 0 {
-		parts = append(parts, strconv.FormatFloat(float64(millis)/1000, 'f', -1, 64)+" CPU")
+	if n.cpuMillis > 0 {
+		parts = append(parts, cpuWords(n.cpuMillis))
+	}
+	if n.memoryBytes > 0 {
+		gibibytes := math.Round(float64(n.memoryBytes)/(1<<30)*10) / 10
+		parts = append(parts, strconv.FormatFloat(gibibytes, 'f', -1, 64)+"Gi memory")
 	}
 	return strings.Join(parts, ", ")
+}
+
+// cpuWords formats a number of CPUs given in thousandths, keeping a fraction of a core.
+func cpuWords(millis int64) string {
+	return unitWords(millis) + " CPU"
+}
+
+// unitWords formats an amount given in thousandths, keeping a fraction.
+func unitWords(millis int64) string {
+	return strconv.FormatFloat(float64(millis)/1000, 'f', -1, 64)
 }
