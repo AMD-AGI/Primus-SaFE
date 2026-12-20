@@ -162,7 +162,7 @@ func TestDockerInPodAnnotationsOfARequestAreNotTaken(t *testing.T) {
 	}
 }
 
-// A resume takes Docker in Pod from its body, as a create does: the body of a GET round-trips the
+// A resume takes Docker in Pod from its body, as a create does: a body with the field records its
 // value, and a body without the field records off, whatever the stored record says.
 func TestResumeTakesDockerInPodFromItsBody(t *testing.T) {
 	commonconfig.SetValue("db.enable", "true")

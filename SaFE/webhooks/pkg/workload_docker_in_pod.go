@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -23,15 +24,20 @@ import (
 // AutoscalingRunnerSet it runs for. The runner and unified-job proxies create these children
 // without the field, so the scale set is the one place the setting is chosen. A child that names
 // no scale set and carries no value is off. A child whose named scale set cannot be resolved keeps
-// the value it carries, and is refused when it carries none, so every child is stored with a value.
+// the value it carries, and is refused when it carries none, so every child is stored with a value:
+// with an internal error when the scale set cannot be read, which the caller may retry on. A child
+// imported from an adopted cluster that carries no value and resolves no scale set runs with what
+// its kind runs with when it carries none (commonworkload.DockerInPodWithoutValue).
 func (m *WorkloadMutator) mutateCICDChildDockerInPod(ctx context.Context, workload *v1.Workload) error {
 	if !commonworkload.IsCICDEphemeralRunner(workload) && workload.SpecKind() != common.UnifiedJobKind {
 		return nil
 	}
 	carriesValue := v1.HasAnnotation(workload, v1.WorkloadDockerInPodAnnotation)
+	withoutScaleSet := strconv.FormatBool(
+		v1.IsAdoptedWorkload(workload) && commonworkload.DockerInPodWithoutValue(workload.SpecKind()))
 	if workload.GetEnv(common.ScaleRunnerSetID) == "" {
 		if !carriesValue {
-			v1.SetAnnotation(workload, v1.WorkloadDockerInPodAnnotation, strconv.FormatBool(false))
+			v1.SetAnnotation(workload, v1.WorkloadDockerInPodAnnotation, withoutScaleSet)
 		}
 		return nil
 	}
@@ -44,6 +50,15 @@ func (m *WorkloadMutator) mutateCICDChildDockerInPod(ctx context.Context, worklo
 		if carriesValue {
 			klog.ErrorS(err, "failed to resolve the scale set of the CI/CD workload", "workload", workload.Name)
 			return nil
+		}
+		if v1.IsAdoptedWorkload(workload) {
+			v1.SetAnnotation(workload, v1.WorkloadDockerInPodAnnotation, withoutScaleSet)
+			return nil
+		}
+		readErr := m.Get(ctx, client.ObjectKey{Name: workload.GetEnv(common.ScaleRunnerSetID)}, &v1.Workload{})
+		if readErr != nil && !apierrors.IsNotFound(readErr) {
+			return commonerrors.NewInternalError(fmt.Sprintf(
+				"env.%s: the scale set Workload could not be read, retry later: %v", common.ScaleRunnerSetID, readErr))
 		}
 		return err
 	}

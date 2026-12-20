@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -630,8 +631,56 @@ func TestDockerInPodOffRendersNoDocker(t *testing.T) {
 	}
 }
 
-// A Sandbox on a kubelet node keeps its own containers unprivileged; only the daemon sidecar is
-// privileged, and the pod carries the label the sandbox admission policy exempts.
+// A pod of another kind than CI/CD that carries a container named as the daemon keeps it only with
+// the mark: without it the workload is refused, as one without that container is.
+func TestDockerInPodDaemonOfAnotherKindNeedsTheAuthorizationMark(t *testing.T) {
+	pod := func() *unstructured.Unstructured {
+		obj := dockerPlainPod(map[string]interface{}{"name": "data", "emptyDir": map[string]interface{}{}}, "/data")
+		assert.NilError(t, jobutils.SetNestedField(obj.Object, []interface{}{map[string]interface{}{
+			"name": "dind", "securityContext": map[string]interface{}{"privileged": true},
+		}}, []string{"spec", "spec", "initContainers"}))
+		return obj
+	}
+	spec := ephemeralRunnerSpec()
+
+	unmarked := dockerPlainWorkload()
+	v1.RemoveAnnotation(unmarked, v1.WorkloadDockerInPodAuthzAnnotation)
+	assert.ErrorContains(t, applyDockerInPod(pod(), unmarked, &spec, 0), "not authorized")
+
+	obj := pod()
+	assert.NilError(t, applyDockerInPod(obj, dockerPlainWorkload(), &spec, 0))
+	assert.DeepEqual(t, obj.Object, pod().Object)
+}
+
+// When an update takes away the DOCKER_HOST the workload set itself, the main container points at
+// the daemon sidecar again.
+func TestDockerInPodRestoresDockerHostOnUpdate(t *testing.T) {
+	workspace := sandboxRootWorkspace()
+	obj, workload, spec, err := renderWorkloadErr(t, common.PytorchJobKind, workspace, nil,
+		func(w *v1.Workload) {
+			dockerOnAuthorized(w)
+			podNetwork(w)
+			w.Spec.Env["DOCKER_HOST"] = "tcp://docker.example:2375"
+		})
+	assert.NilError(t, err)
+	main := v1.GetMainContainer(workload)
+	assert.Equal(t, shapeOf(t, obj, podSpecPath(workload, &spec)...).env[main]["DOCKER_HOST"], "tcp://docker.example:2375")
+
+	delete(workload.Spec.Env, "DOCKER_HOST")
+	v1.SetAnnotation(workload, v1.EnvToBeRemovedAnnotation, `["DOCKER_HOST"]`)
+	r := DispatcherReconciler{}
+	assert.NilError(t, r.applyWorkloadSpecToObject(context.Background(), nil, obj, workload, workspace,
+		renderCases[common.PytorchJobKind].rt, nil))
+	assert.Equal(t, shapeOf(t, obj, podSpecPath(workload, &spec)...).env[main]["DOCKER_HOST"], "unix:///var/run/dind/docker.sock")
+
+	// One the workload still sets is kept.
+	workload.Spec.Env["DOCKER_HOST"] = "tcp://docker.example:2376"
+	v1.RemoveAnnotation(workload, v1.EnvToBeRemovedAnnotation)
+	assert.NilError(t, r.applyWorkloadSpecToObject(context.Background(), nil, obj, workload, workspace,
+		renderCases[common.PytorchJobKind].rt, nil))
+	assert.Equal(t, shapeOf(t, obj, podSpecPath(workload, &spec)...).env[main]["DOCKER_HOST"], "tcp://docker.example:2376")
+}
+
 // Applying Docker in Pod to an object it was already applied to changes nothing: the daemon,
 // the volumes, the mounts and the environment are each there once.
 func TestDockerInPodAppliedTwiceChangesNothing(t *testing.T) {
@@ -662,16 +711,26 @@ func TestDockerInPodAppliedTwiceChangesNothing(t *testing.T) {
 			})
 		}
 	}
-	// A CI/CD pod whose template carries the daemon, with Docker in Pod off and on external capacity.
-	for _, value := range []string{"false", v1.TrueStr} {
-		obj, w, spec := dockerRunnerObject(), dockerRunnerWorkload(value), ephemeralRunnerSpec()
+	// A CI/CD pod whose template carries the daemon: with Docker in Pod off, and with it on on
+	// external capacity, where the template's daemon gives way to the node's socket.
+	for _, tc := range []struct {
+		value    string
+		external bool
+	}{{value: "false"}, {value: v1.TrueStr, external: true}} {
+		obj, w, spec := dockerRunnerObject(), dockerRunnerWorkload(tc.value), ephemeralRunnerSpec()
+		if tc.external {
+			kubeSchedulerPlacement(w)
+		}
 		assert.NilError(t, applyDockerInPod(obj, w, &spec, 0))
+		assert.Assert(t, !reflect.DeepEqual(obj.Object, dockerRunnerObject().Object))
 		once := obj.DeepCopy()
 		assert.NilError(t, applyDockerInPod(obj, w, &spec, 0))
 		assert.DeepEqual(t, obj.Object, once.Object)
 	}
 }
 
+// A Sandbox on a kubelet node keeps its own containers unprivileged; only the daemon sidecar is
+// privileged, and the pod carries the label the sandbox admission policy exempts.
 func TestDockerInPodOnNativeSandbox(t *testing.T) {
 	obj, workload, spec, err := renderWorkloadErr(t, common.SandboxKind, sandboxRootWorkspace(), nil, dockerOnAuthorized)
 	assert.NilError(t, err)

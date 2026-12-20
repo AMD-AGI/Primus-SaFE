@@ -53,9 +53,10 @@ var dindLimitedResources = []string{
 //   - off: a templated Docker daemon (the CI/CD templates) is removed with its volumes and env.
 //   - on, external capacity: the main container mounts the node's per-pod Docker socket; a
 //     templated daemon is removed, since the provider refuses privileged containers.
-//   - on, kubelet node: a templated daemon is kept as it is; a pod without one gets a privileged
-//     daemon sidecar that sees the main container's volumes, which needs the mark that records
-//     workload/privileged. The sidecar is limited as the main container is, and its socket
+//   - on, kubelet node: the templated daemon of a CI/CD kind is kept as it is. A pod of another
+//     kind needs the mark that records workload/privileged: with it, a daemon the pod already
+//     carries is kept, and a pod without one gets a privileged daemon sidecar that sees the main
+//     container's volumes. The sidecar is limited as the main container is, and its socket
 //     belongs to a supplemental group of the pod.
 //
 // The scale set's own pod is left alone: its setting is for the jobs it starts. So is a pod of
@@ -92,12 +93,15 @@ func applyDockerInPod(obj *unstructured.Unstructured, workload *v1.Workload,
 		}
 		return mountDockerEndpoint(obj, workload, resourceSpec, resourceId,
 			buildHostPathVolume(dockerSocketVolume, dockerSocketPath, "Socket"), dockerSocketPath, dockerSocketPath, nil)
-	case templated:
+	case templated && commonworkload.HasPrivilegedTemplate(workload):
 		return nil
 	}
 	if v1.GetAnnotation(workload, v1.WorkloadDockerInPodAuthzAnnotation) != v1.TrueStr {
 		return fmt.Errorf("the workload was not authorized for the privileged Docker daemon that " +
 			"Docker in Pod runs on a node without a per-pod Docker socket")
+	}
+	if templated {
+		return nil
 	}
 	socket := dindSockDir + "/docker.sock"
 	sidecar := map[string]interface{}{
@@ -147,6 +151,52 @@ func addDockerSocketGroup(obj *unstructured.Unstructured, workload *v1.Workload,
 	}
 	securityContext["supplementalGroups"] = append(groups, dindSocketGroup)
 	return jobutils.SetNestedField(obj.Object, securityContext, path)
+}
+
+// restoreDockerHost points the main container's DOCKER_HOST at the Docker endpoint applyDockerInPod
+// mounted into it, when the container sets none. A main container that sets one, and one without
+// that mount, are left as they are.
+func restoreDockerHost(obj *unstructured.Unstructured, workload *v1.Workload,
+	resourceSpec *v1.ResourceSpec, resourceId int) error {
+	if !commonworkload.DockerInPod(workload) {
+		return nil
+	}
+	containers, path, err := getContainers(workload, obj, *resourceSpec)
+	if err != nil || len(containers) == 0 {
+		return err
+	}
+	index := 0
+	mainName := commonworkload.GetMainContainer(workload, workload.SpecKind(), resourceId)
+	for i := range containers {
+		if container, ok := containers[i].(map[string]interface{}); ok && container["name"] == mainName {
+			index = i
+			break
+		}
+	}
+	main, ok := containers[index].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	if envs, _ := main["env"].([]interface{}); hasEnvName(envs, dockerHostEnv) {
+		return nil
+	}
+	socket := ""
+	mounts, _ := main["volumeMounts"].([]interface{})
+	for _, raw := range mounts {
+		mount, _ := raw.(map[string]interface{})
+		switch {
+		case mount["name"] == dindSockVolume && mount["mountPath"] == dindSockDir:
+			socket = dindSockDir + "/docker.sock"
+		case mount["name"] == dockerSocketVolume && mount["mountPath"] == dockerSocketPath:
+			socket = dockerSocketPath
+		}
+	}
+	if socket == "" {
+		return nil
+	}
+	setEnvValue(main, dockerHostEnv, "unix://"+socket)
+	containers[index] = main
+	return jobutils.SetNestedField(obj.Object, containers, path)
 }
 
 // alignDockerDaemonLimits limits the daemon sidecar applyDockerInPod adds to the cpu, memory and

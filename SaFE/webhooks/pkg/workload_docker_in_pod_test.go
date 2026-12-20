@@ -178,8 +178,33 @@ func TestWorkloadMutateCICDChildDockerInPodUnresolvedParent(t *testing.T) {
 	}
 }
 
+// A CI job imported from an adopted cluster without a value takes the value of its scale set when
+// that resolves, and otherwise runs with what its kind runs with when it carries no value.
+func TestWorkloadMutateAdoptedCICDChildDockerInPod(t *testing.T) {
+	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind} {
+		for name, tc := range map[string]struct {
+			mutate func(parent, child *v1.Workload)
+			want   string
+		}{
+			"scale set of another workspace": {func(parent, _ *v1.Workload) { parent.Spec.Workspace = "ws2" }, v1.TrueStr},
+			"no scale set named":             {func(_, child *v1.Workload) { child.Spec.Env = nil }, v1.TrueStr},
+			"scale set with it off": {func(parent, _ *v1.Workload) {
+				v1.SetAnnotation(parent, v1.WorkloadDockerInPodAnnotation, "false")
+			}, "false"},
+		} {
+			ws, parent, child := newEphemeralRunnerStorageFixture("")
+			child.Spec.Kind = kind
+			v1.SetAnnotation(child, v1.WorkloadAdoptAnnotation, v1.TrueStr)
+			tc.mutate(parent, child)
+			m := &WorkloadMutator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(ws, parent).Build()}
+			assert.NilError(t, m.mutateOnCreation(context.Background(), child), "%s %s", kind, name)
+			assert.Equal(t, v1.GetAnnotation(child, v1.WorkloadDockerInPodAnnotation), tc.want, "%s %s", kind, name)
+		}
+	}
+}
+
 // A CI job created without a value whose scale set cannot be read is refused, so that it is not
-// stored without one.
+// stored without one, with an error the caller may retry on.
 func TestWorkloadMutateCICDChildDockerInPodScaleSetReadError(t *testing.T) {
 	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind} {
 		ws, parent, child := newEphemeralRunnerStorageFixture("")
@@ -194,7 +219,8 @@ func TestWorkloadMutateCICDChildDockerInPodScaleSetReadError(t *testing.T) {
 				return c.Get(ctx, key, obj, opts...)
 			},
 		})}
-		assert.Assert(t, m.mutateOnCreation(context.Background(), child) != nil, kind)
+		err := m.mutateOnCreation(context.Background(), child)
+		assert.Assert(t, apierrors.IsInternalError(err), "%s: %v", kind, err)
 	}
 }
 

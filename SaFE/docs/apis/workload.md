@@ -449,11 +449,12 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 - In a pod on the host network (`forceHostNetwork`, or a workload the platform places on it), the Docker daemon sidecar runs in the node's network namespace: its `docker0` bridge and its iptables rules are created on the node, and the daemons of several such pods on one node share them.
 - Updating a workload that runs the Docker daemon sidecar takes `workload/privileged`, as creating it does.
 - The main container must not mount another volume at `/var/run/dind`, or at `/var/run/docker.sock` in a workspace with external capacity.
-- An `EphemeralRunner` or `UnifiedJob` that names an `AutoscalingRunnerSet` takes the value of that scale set.
+- An `EphemeralRunner` or `UnifiedJob` that names an `AutoscalingRunnerSet` takes the value of that scale set. The value of an `AutoscalingRunnerSet` is for the jobs it starts; its own pod is left as it is.
+- An `EphemeralRunner` or `UnifiedJob` created without a value whose scale set cannot be read is refused with an internal error, on which the create can be retried. One imported from an adopted cluster without a value, whose scale set is not resolved, is on.
 - A CI/CD runner reaches its Docker endpoint at `/var/run/docker.sock` on both kinds of workspace.
 - A `Sandbox` with egress control cannot use Docker in Pod.
 - A `Sandbox` pod passes the cluster's `sandbox-pod-guardrails` admission policy when, in a workspace with external capacity, the policy's host path roots of the workspace namespace include `/var/run/docker.sock`, and, in a workspace without it, the namespace is listed under `privileged.namespaces`.
-- A workload the sandbox control plane creates turns Docker in Pod on with the annotation `primus-safe.workload.docker.in.pod: "true"`. In a workspace without external capacity it also carries `primus-safe.workload.docker.in.pod.authorized: "true"`, which is admitted when the asserted user holds `workload/privileged` in the workspace. Neither annotation can be changed after creation. A workload of a CI/CD kind that the sandbox control plane creates is admitted when the asserted user holds `workload/privileged` in the workspace.
+- A workload the sandbox control plane creates turns Docker in Pod on with the annotation `primus-safe.workload.docker.in.pod: "true"`. In a workspace without external capacity it also carries `primus-safe.workload.docker.in.pod.authorized: "true"`, which is admitted when the asserted user holds `workload/privileged` in the workspace. Neither annotation can be changed after creation. A workload of a CI/CD kind that the sandbox control plane creates is admitted when the asserted user holds `workload/privileged` in the workspace. An update the sandbox control plane makes to a workload that carries the authorization annotation, or is of a CI/CD kind, is admitted while the asserted user holds the grant.
 
 **Response Example**:
 

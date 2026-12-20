@@ -977,6 +977,9 @@ func (r *DispatcherReconciler) applyWorkloadSpecToObject(ctx context.Context, cl
 		if err = updateContainers(adminWorkload, obj, t, i); err != nil {
 			return fmt.Errorf("failed to update main container: %v", err.Error())
 		}
+		if err = restoreDockerHost(obj, adminWorkload, &t, i); err != nil {
+			return fmt.Errorf("failed to update docker host: %v", err.Error())
+		}
 		if err = alignDockerDaemonLimits(obj, adminWorkload, &t, i); err != nil {
 			return fmt.Errorf("failed to update docker daemon limits: %v", err.Error())
 		}
