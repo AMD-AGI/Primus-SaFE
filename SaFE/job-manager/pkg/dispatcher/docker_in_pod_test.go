@@ -19,11 +19,16 @@ import (
 	"gotest.tools/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/version"
+	fakediscovery "k8s.io/client-go/discovery/fake"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -297,6 +302,15 @@ func TestDockerInPodLeavesTheScaleSetPod(t *testing.T) {
 	}
 }
 
+// clusterOfVersion is a data plane cluster whose apiserver reports gitVersion.
+func clusterOfVersion(gitVersion string) *syncer.ClusterClientSets {
+	clientSet := k8sfake.NewSimpleClientset()
+	clientSet.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &version.Info{GitVersion: gitVersion}
+	sets := &syncer.ClusterClientSets{}
+	sets.SetClientFactory(commonclient.NewClientFactoryWithOnlyClient(context.Background(), "test", clientSet))
+	return sets
+}
+
 func dockerOn(w *v1.Workload) {
 	v1.SetAnnotation(w, v1.WorkloadDockerInPodAnnotation, v1.TrueStr)
 }
@@ -419,7 +433,7 @@ func TestDockerInPodReachesEveryPodTemplate(t *testing.T) {
 		adminClient := fake.NewClientBuilder().
 			WithObjects(configmap, jobutils.TestRayJobResourceTemplate, workspace).WithScheme(scheme).Build()
 		r := DispatcherReconciler{Client: adminClient}
-		obj, err := r.generateK8sObject(context.Background(), workload, nil)
+		obj, err := r.generateK8sObject(context.Background(), workload, clusterOfVersion("v1.35.4"))
 		assert.NilError(t, err)
 		return obj, workload
 	}
@@ -666,6 +680,100 @@ func TestDockerInPodDaemonTakesTheProxyOfTheMainContainer(t *testing.T) {
 	assert.NilError(t, err)
 	_, hasEnv := shapeOf(t, obj, podSpecPath(workload, &spec)...).raw["dind"]["env"]
 	assert.Assert(t, !hasEnv)
+}
+
+// The daemon sidecar takes the proxy env the main container gets from a Secret exposed as env, by
+// reference and in the order the container reads its sources. A name the main container sets in
+// env is taken from there.
+func TestDockerInPodDaemonTakesTheProxyOfASecretAsEnv(t *testing.T) {
+	commonconfig.SetValue("workload.dind_image", "example/docker:dind")
+	defer commonconfig.SetValue("workload.dind_image", "")
+	workspace := sandboxRootWorkspace()
+	obj, workload, spec, err := renderWorkloadErr(t, common.PytorchJobKind, workspace, nil,
+		func(w *v1.Workload) {
+			dockerOnAuthorized(w)
+			podNetwork(w)
+			w.Spec.Env["NO_PROXY"] = ".svc"
+			w.Spec.Secrets = []v1.SecretEntity{
+				{Id: "proxy-a", Type: v1.SecretGeneral, AsEnv: true},
+				{Id: "files", Type: v1.SecretGeneral},
+				{Id: "proxy-b", Type: v1.SecretGeneral, AsEnv: true},
+			}
+		})
+	assert.NilError(t, err)
+	var want []interface{}
+	for _, secret := range []string{"proxy-a", "proxy-b"} {
+		for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+			want = append(want, map[string]interface{}{"name": name, "valueFrom": map[string]interface{}{
+				"secretKeyRef": map[string]interface{}{"name": secret, "key": name, "optional": true}}})
+		}
+	}
+	want = append(want, map[string]interface{}{"name": "NO_PROXY", "value": ".svc"})
+	assert.DeepEqual(t, shapeOf(t, obj, podSpecPath(workload, &spec)...).raw["dind"]["env"], want)
+
+	// An update that takes the Secrets away takes their references away.
+	workload.Spec.Secrets = nil
+	containers, path, err := getContainers(workload, obj, spec)
+	assert.NilError(t, err)
+	for i := range containers {
+		delete(containers[i].(map[string]interface{}), "envFrom")
+	}
+	assert.NilError(t, jobutils.SetNestedField(obj.Object, containers, path))
+	assert.NilError(t, alignDockerDaemonProxy(obj, workload, &spec, 0))
+	assert.DeepEqual(t, shapeOf(t, obj, podSpecPath(workload, &spec)...).raw["dind"]["env"],
+		[]interface{}{map[string]interface{}{"name": "NO_PROXY", "value": ".svc"}})
+}
+
+// A pod that carries the daemon sidecar is refused on a cluster older than the Kubernetes version
+// that runs an init container as a sidecar. A pod without that sidecar is dispatched to any.
+func TestDockerInPodDaemonSidecarNeedsItsKubernetesVersion(t *testing.T) {
+	commonconfig.SetValue("workload.dind_image", "example/docker:dind")
+	defer commonconfig.SetValue("workload.dind_image", "")
+	spec := ephemeralRunnerSpec()
+	data := map[string]interface{}{"name": "data", "emptyDir": map[string]interface{}{}}
+
+	native, withDaemon := dockerPlainWorkload(), dockerPlainPod(data, "/data")
+	assert.NilError(t, applyDockerInPod(withDaemon, native, &spec, 0))
+	for gitVersion, refused := range map[string]bool{
+		"v1.27.9": true, "v1.28.15": true, "v1.28.3-eks-1": true,
+		"v1.29.0": false, "v1.29.4+k3s1": false, "v1.35.4": false,
+	} {
+		err := checkDockerDaemonSidecar(clusterOfVersion(gitVersion), withDaemon, native, &spec, 0)
+		if !refused {
+			assert.NilError(t, err, gitVersion)
+			continue
+		}
+		assert.ErrorContains(t, err, "Kubernetes 1.29", gitVersion)
+		assert.Assert(t, jobutils.IsUnrecoverableError(err), gitVersion)
+	}
+	// A version that cannot be read is an error the dispatch is retried on.
+	err := checkDockerDaemonSidecar(clusterOfVersion(""), withDaemon, native, &spec, 0)
+	assert.Assert(t, err != nil && !jobutils.IsUnrecoverableError(err), "%v", err)
+	err = checkDockerDaemonSidecar(nil, withDaemon, native, &spec, 0)
+	assert.Assert(t, err != nil && !jobutils.IsUnrecoverableError(err), "%v", err)
+
+	external, nodeSocket := dockerPlainWorkload(), dockerPlainPod(data, "/data")
+	kubeSchedulerPlacement(external)
+	assert.NilError(t, applyDockerInPod(nodeSocket, external, &spec, 0))
+	assert.NilError(t, checkDockerDaemonSidecar(clusterOfVersion("v1.27.9"), nodeSocket, external, &spec, 0))
+
+	off, plain := dockerPlainWorkload(), dockerPlainPod(data, "/data")
+	v1.RemoveAnnotation(off, v1.WorkloadDockerInPodAnnotation)
+	assert.NilError(t, applyDockerInPod(plain, off, &spec, 0))
+	assert.NilError(t, checkDockerDaemonSidecar(clusterOfVersion("v1.27.9"), plain, off, &spec, 0))
+
+	// The dispatch of a workload asks the cluster it goes to.
+	renderKubeVersion = "v1.28.15"
+	defer func() { renderKubeVersion = "v1.35.4" }()
+	_, _, _, err = renderWorkloadErr(t, common.PytorchJobKind, sandboxRootWorkspace(), nil,
+		func(w *v1.Workload) {
+			dockerOnAuthorized(w)
+			podNetwork(w)
+		})
+	assert.ErrorContains(t, err, "Kubernetes 1.29")
+	assert.Assert(t, jobutils.IsUnrecoverableError(err))
+	_, _, _, err = renderWorkloadErr(t, common.PytorchJobKind, sandboxRootWorkspace(), nil, podNetwork)
+	assert.NilError(t, err)
 }
 
 // A main container that already mounts the node's Docker socket at its path keeps that mount.

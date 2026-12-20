@@ -9,15 +9,19 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilversion "k8s.io/apimachinery/pkg/util/version"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
 )
 
@@ -44,6 +48,9 @@ const (
 	// dindSocketGroup owns the socket of the daemon sidecar applyDockerInPod adds, and is a
 	// supplemental group of its pod. It is the group the CI/CD templates give their daemon's socket.
 	dindSocketGroup = int64(123)
+	// dindSidecarKubeVersion is the first Kubernetes version that keeps an init container with
+	// restartPolicy Always running beside the main containers by default.
+	dindSidecarKubeVersion = "1.29"
 )
 
 // dindLimitedResources are the resources the daemon sidecar is limited in, as the main container is.
@@ -255,8 +262,8 @@ func alignDockerDaemonProxy(obj *unstructured.Unstructured, workload *v1.Workloa
 		name, _ := env["name"].(string)
 		return slices.Contains(dindProxyEnv, name)
 	}
-	var proxy []interface{}
 	mainEnvs, _ := main["env"].([]interface{})
+	proxy := dockerDaemonProxyRefs(main, mainEnvs)
 	for _, raw := range mainEnvs {
 		if isProxy(raw) {
 			proxy = append(proxy, runtime.DeepCopyJSONValue(raw))
@@ -282,6 +289,72 @@ func alignDockerDaemonProxy(obj *unstructured.Unstructured, workload *v1.Workloa
 		inits[i] = daemon
 	}
 	return jobutils.SetNestedField(obj.Object, inits, initPath)
+}
+
+// dockerDaemonProxyRefs returns, for each Secret and ConfigMap the main container takes env from
+// and each proxy env its env does not set, an env that takes the value from that source when the
+// source has it. They are in the order of the sources, so the source the main container takes a
+// name from is the one the daemon takes it from.
+func dockerDaemonProxyRefs(main map[string]interface{}, mainEnvs []interface{}) []interface{} {
+	var refs []interface{}
+	sources, _ := main["envFrom"].([]interface{})
+	for _, raw := range sources {
+		source, _ := raw.(map[string]interface{})
+		prefix, _ := source["prefix"].(string)
+		keyRef := "secretKeyRef"
+		sourceName, found, _ := unstructured.NestedString(source, "secretRef", "name")
+		if !found {
+			keyRef = "configMapKeyRef"
+			sourceName, found, _ = unstructured.NestedString(source, "configMapRef", "name")
+		}
+		if !found {
+			continue
+		}
+		for _, name := range dindProxyEnv {
+			key, ok := strings.CutPrefix(name, prefix)
+			if !ok || key == "" || hasEnvName(mainEnvs, name) {
+				continue
+			}
+			refs = append(refs, map[string]interface{}{"name": name, "valueFrom": map[string]interface{}{
+				keyRef: map[string]interface{}{"name": sourceName, "key": key, "optional": true}}})
+		}
+	}
+	return refs
+}
+
+// checkDockerDaemonSidecar refuses a pod that carries the daemon sidecar applyDockerInPod adds
+// when the cluster is older than dindSidecarKubeVersion. A pod without that sidecar is admitted
+// without asking the cluster for its version.
+func checkDockerDaemonSidecar(clientSets *syncer.ClusterClientSets, obj *unstructured.Unstructured,
+	workload *v1.Workload, resourceSpec *v1.ResourceSpec, resourceId int) error {
+	inits, _, _, err := dockerDaemonPod(obj, workload, resourceSpec, resourceId)
+	if err != nil {
+		return err
+	}
+	sidecar := false
+	for _, raw := range inits {
+		init, _ := raw.(map[string]interface{})
+		sidecar = sidecar || init["name"] == dindContainer && init["restartPolicy"] == string(corev1.ContainerRestartPolicyAlways)
+	}
+	if !sidecar {
+		return nil
+	}
+	if clientSets == nil || clientSets.ClientFactory() == nil || clientSets.ClientFactory().ClientSet() == nil {
+		return fmt.Errorf("no client to read the Kubernetes version of the cluster with")
+	}
+	info, err := clientSets.ClientFactory().ClientSet().Discovery().ServerVersion()
+	if err != nil {
+		return fmt.Errorf("failed to read the Kubernetes version of the cluster: %v", err)
+	}
+	current, err := utilversion.ParseGeneric(info.GitVersion)
+	if err != nil {
+		return fmt.Errorf("failed to read the Kubernetes version of the cluster: %v", err)
+	}
+	if !current.AtLeast(utilversion.MustParseGeneric(dindSidecarKubeVersion)) {
+		return commonerrors.NewInternalError(fmt.Sprintf("Docker in Pod runs its daemon as a sidecar init container, "+
+			"which takes Kubernetes %s or later; the cluster runs %s", dindSidecarKubeVersion, info.GitVersion))
+	}
+	return nil
 }
 
 // dockerDaemonPod returns the init containers of a pod that carries the daemon sidecar

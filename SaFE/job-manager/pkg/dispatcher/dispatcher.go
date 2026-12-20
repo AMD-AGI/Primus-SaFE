@@ -517,6 +517,9 @@ func (r *DispatcherReconciler) generateK8sObject(ctx context.Context,
 		if err = initializeObject(result, derived, workspace, &t, i); err != nil {
 			return nil, commonerrors.NewInternalError(err.Error())
 		}
+		if err = checkDockerDaemonSidecar(clientSets, result, derived, &t, i); err != nil {
+			return nil, err
+		}
 	}
 	// Kind-specific post-processing AFTER all generic dispatcher operations
 	// finished (applyWorkloadSpecToObject + initializeObject). Doing it
