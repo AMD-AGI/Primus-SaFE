@@ -983,6 +983,9 @@ func (r *DispatcherReconciler) applyWorkloadSpecToObject(ctx context.Context, cl
 		if err = alignDockerDaemonLimits(obj, adminWorkload, &t, i); err != nil {
 			return fmt.Errorf("failed to update docker daemon limits: %v", err.Error())
 		}
+		if err = alignDockerDaemonProxy(obj, adminWorkload, &t, i); err != nil {
+			return fmt.Errorf("failed to update docker daemon proxy: %v", err.Error())
+		}
 		if err = updateSharedMemory(adminWorkload, obj, t, i); err != nil {
 			return fmt.Errorf("failed to update shared memory: %v", err.Error())
 		}

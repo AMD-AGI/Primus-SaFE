@@ -7,12 +7,15 @@ package dispatcher
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
@@ -47,6 +50,9 @@ const (
 var dindLimitedResources = []string{
 	string(corev1.ResourceCPU), string(corev1.ResourceMemory), string(corev1.ResourceEphemeralStorage),
 }
+
+// dindProxyEnv are the env a Docker daemon takes the proxy of its image pulls from.
+var dindProxyEnv = []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"}
 
 // applyDockerInPod gives the pod of one resource spec the Docker endpoint the workload asks for
 // (commonworkload.DockerInPod), or takes the template's away:
@@ -131,7 +137,10 @@ func applyDockerInPod(obj *unstructured.Unstructured, workload *v1.Workload,
 	if err = addDockerSocketGroup(obj, workload, resourceSpec); err != nil {
 		return err
 	}
-	return alignDockerDaemonLimits(obj, workload, resourceSpec, resourceId)
+	if err = alignDockerDaemonLimits(obj, workload, resourceSpec, resourceId); err != nil {
+		return err
+	}
+	return alignDockerDaemonProxy(obj, workload, resourceSpec, resourceId)
 }
 
 // addDockerSocketGroup puts the pod's containers in the group that owns the daemon's socket, so a
@@ -205,25 +214,9 @@ func restoreDockerHost(obj *unstructured.Unstructured, workload *v1.Workload,
 // is its template's, are left as they are.
 func alignDockerDaemonLimits(obj *unstructured.Unstructured, workload *v1.Workload,
 	resourceSpec *v1.ResourceSpec, resourceId int) error {
-	if commonworkload.HasPrivilegedTemplate(workload) || !commonworkload.DockerInPod(workload) {
-		return nil
-	}
-	initPath := podSpecPath(workload, resourceSpec, "initContainers")
-	inits, _, err := jobutils.NestedSlice(obj.Object, initPath)
-	if err != nil || !hasNamedItem(inits, dindContainer) {
+	inits, initPath, main, err := dockerDaemonPod(obj, workload, resourceSpec, resourceId)
+	if err != nil || inits == nil {
 		return err
-	}
-	containers, _, err := getContainers(workload, obj, *resourceSpec)
-	if err != nil || len(containers) == 0 {
-		return err
-	}
-	main, _ := containers[0].(map[string]interface{})
-	mainName := commonworkload.GetMainContainer(workload, workload.SpecKind(), resourceId)
-	for i := range containers {
-		if container, ok := containers[i].(map[string]interface{}); ok && container["name"] == mainName {
-			main = container
-			break
-		}
 	}
 	mainLimits, _, _ := unstructured.NestedMap(main, "resources", "limits")
 	limits, requests := map[string]interface{}{}, map[string]interface{}{}
@@ -248,9 +241,81 @@ func alignDockerDaemonLimits(obj *unstructured.Unstructured, workload *v1.Worklo
 	return jobutils.SetNestedField(obj.Object, inits, initPath)
 }
 
+// alignDockerDaemonProxy gives the daemon sidecar applyDockerInPod adds the proxy env of the main
+// container and no other proxy env, so the daemon pulls images through the proxy the workload
+// sets. A pod without that sidecar, and a CI/CD kind, are left as they are.
+func alignDockerDaemonProxy(obj *unstructured.Unstructured, workload *v1.Workload,
+	resourceSpec *v1.ResourceSpec, resourceId int) error {
+	inits, initPath, main, err := dockerDaemonPod(obj, workload, resourceSpec, resourceId)
+	if err != nil || inits == nil {
+		return err
+	}
+	isProxy := func(raw interface{}) bool {
+		env, _ := raw.(map[string]interface{})
+		name, _ := env["name"].(string)
+		return slices.Contains(dindProxyEnv, name)
+	}
+	var proxy []interface{}
+	mainEnvs, _ := main["env"].([]interface{})
+	for _, raw := range mainEnvs {
+		if isProxy(raw) {
+			proxy = append(proxy, runtime.DeepCopyJSONValue(raw))
+		}
+	}
+	for i := range inits {
+		daemon, ok := inits[i].(map[string]interface{})
+		if !ok || daemon["name"] != dindContainer {
+			continue
+		}
+		envs, _ := daemon["env"].([]interface{})
+		kept := make([]interface{}, 0, len(envs)+len(proxy))
+		for _, raw := range envs {
+			if !isProxy(raw) {
+				kept = append(kept, raw)
+			}
+		}
+		if kept = append(kept, proxy...); len(kept) == 0 {
+			delete(daemon, "env")
+		} else {
+			daemon["env"] = kept
+		}
+		inits[i] = daemon
+	}
+	return jobutils.SetNestedField(obj.Object, inits, initPath)
+}
+
+// dockerDaemonPod returns the init containers of a pod that carries the daemon sidecar
+// applyDockerInPod adds, their path, and the pod's main container. inits is nil for a pod without
+// that sidecar and for a CI/CD kind, whose daemon is its template's.
+func dockerDaemonPod(obj *unstructured.Unstructured, workload *v1.Workload, resourceSpec *v1.ResourceSpec,
+	resourceId int) (inits []interface{}, initPath []string, main map[string]interface{}, err error) {
+	if commonworkload.HasPrivilegedTemplate(workload) || !commonworkload.DockerInPod(workload) {
+		return nil, nil, nil, nil
+	}
+	initPath = podSpecPath(workload, resourceSpec, "initContainers")
+	inits, _, err = jobutils.NestedSlice(obj.Object, initPath)
+	if err != nil || !hasNamedItem(inits, dindContainer) {
+		return nil, nil, nil, err
+	}
+	containers, _, err := getContainers(workload, obj, *resourceSpec)
+	if err != nil || len(containers) == 0 {
+		return nil, nil, nil, err
+	}
+	main, _ = containers[0].(map[string]interface{})
+	mainName := commonworkload.GetMainContainer(workload, workload.SpecKind(), resourceId)
+	for i := range containers {
+		if container, ok := containers[i].(map[string]interface{}); ok && container["name"] == mainName {
+			main = container
+			break
+		}
+	}
+	return inits, initPath, main, nil
+}
+
 // removeDockerDaemon removes the named init containers and volumes from the pod, the mounts of
 // those volumes from every container and init container, and the named env from them. An env the
-// workload sets itself is kept.
+// workload sets itself is kept, and so is a Secret of the workload that has one of the volume
+// names, with its mount.
 func removeDockerDaemon(obj *unstructured.Unstructured, workload *v1.Workload, resourceSpec *v1.ResourceSpec,
 	containerNames, volumeNames, envNames []string) error {
 	templateEnv := make([]string, 0, len(envNames))
@@ -285,7 +350,7 @@ func removeDockerDaemon(obj *unstructured.Unstructured, workload *v1.Workload, r
 				continue
 			}
 			if field == "volumes" {
-				if !named(volumeNames, item) {
+				if _, secret := item["secret"]; secret || !named(volumeNames, item) {
 					kept = append(kept, item)
 				}
 				continue
@@ -296,7 +361,8 @@ func removeDockerDaemon(obj *unstructured.Unstructured, workload *v1.Workload, r
 			if mounts, ok := item["volumeMounts"].([]interface{}); ok {
 				left := make([]interface{}, 0, len(mounts))
 				for _, raw := range mounts {
-					if mount, ok := raw.(map[string]interface{}); ok && named(volumeNames, mount) {
+					if mount, ok := raw.(map[string]interface{}); ok && named(volumeNames, mount) &&
+						!isSecretMount(mount) {
 						continue
 					}
 					left = append(left, raw)
@@ -344,6 +410,13 @@ func mountDockerEndpoint(obj *unstructured.Unstructured, workload *v1.Workload, 
 	if err != nil {
 		return err
 	}
+	for _, raw := range volumes {
+		existing, ok := raw.(map[string]interface{})
+		if ok && existing["name"] == volumeName && !isEndpointVolume(existing, volume.(map[string]interface{})) {
+			return fmt.Errorf("the workload has a volume named %s, such as a Secret of that name, "+
+				"which is the name of the volume Docker in Pod mounts its endpoint from", volumeName)
+		}
+	}
 	for _, raw := range mounts {
 		mount, ok := raw.(map[string]interface{})
 		if !ok || mount["mountPath"] != mountPath {
@@ -379,6 +452,24 @@ func mountDockerEndpoint(obj *unstructured.Unstructured, workload *v1.Workload, 
 		return nil
 	}
 	return jobutils.SetNestedField(obj.Object, append(volumes, volume), volumesPath)
+}
+
+// isEndpointVolume reports whether existing is a volume of the kind endpoint is: a hostPath of
+// the same path, or an emptyDir.
+func isEndpointVolume(existing, endpoint map[string]interface{}) bool {
+	if want, found, _ := unstructured.NestedString(endpoint, "hostPath", "path"); found {
+		path, _, _ := unstructured.NestedString(existing, "hostPath", "path")
+		return path == want
+	}
+	_, emptyDir := existing["emptyDir"]
+	return emptyDir
+}
+
+// isSecretMount reports whether mount is where a Secret of the workload named as its volume is
+// mounted.
+func isSecretMount(mount map[string]interface{}) bool {
+	name, _ := mount["name"].(string)
+	return mount["mountPath"] == common.SecretPath+"/"+name
 }
 
 // sameHostPath reports whether the volume called name in volumes is a hostPath volume of the path

@@ -574,6 +574,100 @@ func TestDockerInPodRefusesAnOccupiedEndpointPath(t *testing.T) {
 	assert.ErrorContains(t, err, "/var/run/docker.sock")
 }
 
+// A workload whose Secret has the name of the Docker endpoint volume is refused: the Secret's
+// volume is not taken for the endpoint.
+func TestDockerInPodRefusesASecretOfTheEndpointVolumeName(t *testing.T) {
+	secret := func(name string) map[string]interface{} {
+		return map[string]interface{}{"name": name, "secret": map[string]interface{}{"secretName": name}}
+	}
+	spec := ephemeralRunnerSpec()
+
+	err := applyDockerInPod(dockerPlainPod(secret("dind-sock"), common.SecretPath+"/dind-sock"),
+		dockerPlainWorkload(), &spec, 0)
+	assert.ErrorContains(t, err, "volume named dind-sock")
+
+	external := dockerPlainWorkload()
+	kubeSchedulerPlacement(external)
+	err = applyDockerInPod(dockerPlainPod(secret("docker-sock"), common.SecretPath+"/docker-sock"), external, &spec, 0)
+	assert.ErrorContains(t, err, "volume named docker-sock")
+}
+
+// A Secret of the workload that has the name of a template's Docker volume stays with its mount
+// when the template's daemon is removed.
+func TestDockerInPodKeepsASecretOfADockerVolumeName(t *testing.T) {
+	for _, tc := range []struct {
+		value    string
+		external bool
+		volumes  []string
+	}{
+		{value: "false", volumes: []string{"work", "shared-data", "dind-sock"}},
+		{value: v1.TrueStr, external: true, volumes: []string{"work", "dind-externals", "shared-data", "dind-sock", "docker-sock"}},
+	} {
+		obj, w, spec := dockerRunnerObject(), dockerRunnerWorkload(tc.value), ephemeralRunnerSpec()
+		if tc.external {
+			kubeSchedulerPlacement(w)
+		}
+		volumes, _, _ := unstructured.NestedSlice(obj.Object, "spec", "spec", "volumes")
+		assert.NilError(t, unstructured.SetNestedSlice(obj.Object, append(volumes, map[string]interface{}{
+			"name": "dind-sock", "secret": map[string]interface{}{"secretName": "dind-sock"}}), "spec", "spec", "volumes"))
+		containers, _, _ := unstructured.NestedSlice(obj.Object, "spec", "spec", "containers")
+		runner := containers[0].(map[string]interface{})
+		runner["volumeMounts"] = append(runner["volumeMounts"].([]interface{}),
+			map[string]interface{}{"name": "dind-sock", "mountPath": common.SecretPath + "/dind-sock"})
+		assert.NilError(t, unstructured.SetNestedSlice(obj.Object, containers, "spec", "spec", "containers"))
+
+		assert.NilError(t, applyDockerInPod(obj, w, &spec, 0))
+		s := shapeOf(t, obj, "spec", "spec")
+		assert.DeepEqual(t, s.volumes, tc.volumes)
+		assert.DeepEqual(t, s.rawVolumes["dind-sock"]["secret"], map[string]interface{}{"secretName": "dind-sock"})
+		kept, templated := false, false
+		for _, mount := range s.mounts["runner"] {
+			kept = kept || mount == "dind-sock@"+common.SecretPath+"/dind-sock"
+			templated = templated || mount == "dind-sock@/var/run"
+		}
+		assert.Assert(t, kept && !templated, "mounts %v", s.mounts["runner"])
+	}
+}
+
+// The daemon sidecar takes the proxy env of the main container, on create and on update, so it
+// pulls images through the proxy the workload sets.
+func TestDockerInPodDaemonTakesTheProxyOfTheMainContainer(t *testing.T) {
+	commonconfig.SetValue("workload.dind_image", "example/docker:dind")
+	defer commonconfig.SetValue("workload.dind_image", "")
+	workspace := sandboxRootWorkspace()
+	obj, workload, spec, err := renderWorkloadErr(t, common.PytorchJobKind, workspace, nil,
+		func(w *v1.Workload) {
+			dockerOnAuthorized(w)
+			podNetwork(w)
+			w.Spec.Env["HTTP_PROXY"] = "http://proxy.example:3128"
+			w.Spec.Env["HTTPS_PROXY"] = "http://proxy.example:3128"
+			w.Spec.Env["NO_PROXY"] = ".svc,.cluster.local"
+		})
+	assert.NilError(t, err)
+	assert.DeepEqual(t, shapeOf(t, obj, podSpecPath(workload, &spec)...).env["dind"], map[string]string{
+		"HTTP_PROXY": "http://proxy.example:3128", "HTTPS_PROXY": "http://proxy.example:3128", "NO_PROXY": ".svc,.cluster.local"})
+
+	workload.Spec.Env["HTTP_PROXY"] = "http://proxy.example:8080"
+	workload.Spec.Env["no_proxy"] = "localhost"
+	delete(workload.Spec.Env, "HTTPS_PROXY")
+	v1.SetAnnotation(workload, v1.EnvToBeRemovedAnnotation, `["HTTPS_PROXY"]`)
+	r := DispatcherReconciler{}
+	assert.NilError(t, r.applyWorkloadSpecToObject(context.Background(), nil, obj, workload, workspace,
+		renderCases[common.PytorchJobKind].rt, nil))
+	assert.DeepEqual(t, shapeOf(t, obj, podSpecPath(workload, &spec)...).env["dind"], map[string]string{
+		"HTTP_PROXY": "http://proxy.example:8080", "NO_PROXY": ".svc,.cluster.local", "no_proxy": "localhost"})
+
+	// A workload without a proxy gives the daemon no env.
+	obj, workload, spec, err = renderWorkloadErr(t, common.PytorchJobKind, workspace, nil,
+		func(w *v1.Workload) {
+			dockerOnAuthorized(w)
+			podNetwork(w)
+		})
+	assert.NilError(t, err)
+	_, hasEnv := shapeOf(t, obj, podSpecPath(workload, &spec)...).raw["dind"]["env"]
+	assert.Assert(t, !hasEnv)
+}
+
 // A main container that already mounts the node's Docker socket at its path keeps that mount.
 func TestDockerInPodKeepsAMountedNodeSocket(t *testing.T) {
 	spec := ephemeralRunnerSpec()

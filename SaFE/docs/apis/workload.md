@@ -448,7 +448,9 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 - The Docker daemon sidecar is limited to the CPU, memory and ephemeral storage the main container is limited to, and adds nothing to what the pod requests. The pod's QoS class is `Burstable`, and its limits are the main container's plus the daemon's. Its socket belongs to group `123`, a supplemental group of the pod, so a main container that does not run as root reaches it.
 - In a pod on the host network (`forceHostNetwork`, or a workload the platform places on it), the Docker daemon sidecar runs in the node's network namespace: its `docker0` bridge and its iptables rules are created on the node, and the daemons of several such pods on one node share them.
 - Updating a workload that runs the Docker daemon sidecar takes `workload/privileged`, as creating it does.
+- The Docker daemon sidecar carries the `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` env of the main container, in either case, and pulls images through that proxy. An update of the workload's env updates them.
 - The main container must not mount another volume at `/var/run/dind`, or at `/var/run/docker.sock` in a workspace with external capacity.
+- A workload with Docker in Pod on cannot use a Secret named `dind-sock`, or `docker-sock` in a workspace with external capacity: the pod's volume of that name is the Docker endpoint.
 - An `EphemeralRunner` or `UnifiedJob` that names an `AutoscalingRunnerSet` takes the value of that scale set. The value of an `AutoscalingRunnerSet` is for the jobs it starts; its own pod is left as it is.
 - An `EphemeralRunner` or `UnifiedJob` created without a value whose scale set cannot be read is refused with an internal error, on which the create can be retried. One imported from an adopted cluster without a value, whose scale set is not resolved, is on.
 - A CI/CD runner reaches its Docker endpoint at `/var/run/docker.sock` on both kinds of workspace.
