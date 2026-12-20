@@ -436,7 +436,7 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 
 #### Docker in Pod
 
-`dockerInPod: true` gives the workload's pods a Docker endpoint. The main container gets `DOCKER_HOST`, so the Docker CLI and SDKs in it work without further setup. Every workload kind accepts it.
+`dockerInPod: true` gives the workload's pods a Docker endpoint. The main container gets `DOCKER_HOST`, which the Docker CLI and SDKs read, so they work without further setup. The platform adds the endpoint only: the image provides the Docker CLI or SDK it uses. Every workload kind accepts it.
 
 | Workspace | Endpoint | Grant |
 |-----------|----------|-------|
@@ -459,6 +459,16 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 - A `Sandbox` with egress control cannot use Docker in Pod.
 - A `Sandbox` pod passes the cluster's `sandbox-pod-guardrails` admission policy when, in a workspace with external capacity, the policy's host path roots of the workspace namespace include `/var/run/docker.sock`, and, in a workspace without it, the namespace is listed under `privileged.namespaces`.
 - A workload the sandbox control plane creates turns Docker in Pod on with the annotation `primus-safe.workload.docker.in.pod: "true"`. It may also carry `primus-safe.workload.docker.in.pod.authorized: "true"`, which a workspace without external capacity requires and which is admitted when the asserted user holds `workload/privileged` in the workspace. Neither annotation can be changed after creation. A workload of a CI/CD kind that the sandbox control plane creates is admitted when the asserted user holds `workload/privileged` in the workspace. An update the sandbox control plane makes to a workload of a CI/CD kind, or to one that carries the authorization annotation in a workspace without external capacity, is admitted while the asserted user holds the grant.
+
+The endpoint can be checked from the main container. Both commands print the version of the Docker daemon behind it:
+
+```bash
+echo "$DOCKER_HOST"
+# With the Docker CLI in the image
+docker version
+# Without it, through the Docker Engine API
+curl --unix-socket "${DOCKER_HOST#unix://}" http://docker/version
+```
 
 **Response Example**:
 
