@@ -6,15 +6,22 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/informers"
+	clientsetfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
 	"k8s.io/kubernetes/pkg/scheduler/framework"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 )
 
@@ -26,6 +33,11 @@ func TestTopologyIPSort_Name(t *testing.T) {
 }
 
 func TestGetIPIndex(t *testing.T) {
+	withAddresses := func(addresses ...corev1.NodeAddress) fwk.NodeInfo {
+		nodeInfo := framework.NewNodeInfo()
+		nodeInfo.SetNode(&corev1.Node{Status: corev1.NodeStatus{Addresses: addresses}})
+		return nodeInfo
+	}
 	tests := []struct {
 		name     string
 		nodeInfo fwk.NodeInfo
@@ -87,6 +99,19 @@ func TestGetIPIndex(t *testing.T) {
 				return nodeInfo
 			}(),
 			want: 0,
+		},
+		{
+			name:     "an address of five parts is not an IPv4 address",
+			nodeInfo: withAddresses(corev1.NodeAddress{Type: corev1.NodeInternalIP, Address: "1.2.3.4.0"}),
+			want:     0,
+		},
+		{
+			name: "the IPv4 address after an IPv6 address is used",
+			nodeInfo: withAddresses(
+				corev1.NodeAddress{Type: corev1.NodeInternalIP, Address: "fd00::1"},
+				corev1.NodeAddress{Type: corev1.NodeInternalIP, Address: "10.0.0.7"},
+			),
+			want: 167772167, // 10.0.0.7 converted to int
 		},
 	}
 
@@ -169,6 +194,68 @@ func TestLess(t *testing.T) {
 				},
 			},
 			want: ptr.To(true), // master should come before worker
+		},
+		{
+			name: "pods of one group without replica labels, names in order",
+			pod1: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "a",
+					Labels: map[string]string{v1alpha1.PodGroupLabel: "group1"},
+				},
+			},
+			pod2: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "b",
+					Labels: map[string]string{v1alpha1.PodGroupLabel: "group1"},
+				},
+			},
+			want: ptr.To(true), // the names order them
+		},
+		{
+			name: "pods of one group without replica labels, names in reverse order",
+			pod1: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "b",
+					Labels: map[string]string{v1alpha1.PodGroupLabel: "group1"},
+				},
+			},
+			pod2: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "a",
+					Labels: map[string]string{v1alpha1.PodGroupLabel: "group1"},
+				},
+			},
+			want: ptr.To(false),
+		},
+		{
+			name: "pods of one group with different replica indexes",
+			pod1: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "b",
+					Labels: map[string]string{
+						v1alpha1.PodGroupLabel: "group1",
+						ReplicaTypeLabel:       "worker",
+						ReplicaIndexLabel:      "0",
+					},
+				},
+			},
+			pod2: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "a",
+					Labels: map[string]string{
+						v1alpha1.PodGroupLabel: "group1",
+						ReplicaTypeLabel:       "worker",
+						ReplicaIndexLabel:      "1",
+					},
+				},
+			},
+			want: ptr.To(true), // the index comes before the name
+		},
+		{
+			name: "pods of no group",
+			pod1: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "a"}},
+			pod2: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "b"}},
+			want: ptr.To(false), // their names do not order them
 		},
 	}
 
@@ -964,6 +1051,9 @@ type planHandle struct {
 	fwk.Handle
 	nodes    []fwk.NodeInfo
 	feasible map[string]bool
+	// factory holds the pods the plugin lists; filterRuns counts the calls of RunFilterPlugins.
+	factory    informers.SharedInformerFactory
+	filterRuns atomic.Int32
 }
 
 // SnapshotSharedLister returns a lister of the fixed nodes.
@@ -971,8 +1061,14 @@ func (h *planHandle) SnapshotSharedLister() fwk.SharedLister {
 	return &planLister{nodes: h.nodes}
 }
 
+// SharedInformerFactory returns the factory whose pod indexer the test fills.
+func (h *planHandle) SharedInformerFactory() informers.SharedInformerFactory {
+	return h.factory
+}
+
 // RunFilterPlugins passes on the nodes marked feasible.
 func (h *planHandle) RunFilterPlugins(_ context.Context, _ fwk.CycleState, _ *corev1.Pod, nodeInfo fwk.NodeInfo) *fwk.Status {
+	h.filterRuns.Add(1)
 	if h.feasible[nodeInfo.Node().Name] {
 		return nil
 	}
@@ -994,6 +1090,16 @@ func (l *planLister) NodeInfos() fwk.NodeInfoLister {
 // List returns the fixed nodes.
 func (l *planLister) List() ([]fwk.NodeInfo, error) {
 	return l.nodes, nil
+}
+
+// Get returns the node with the given name.
+func (l *planLister) Get(name string) (fwk.NodeInfo, error) {
+	for _, n := range l.nodes {
+		if n.Node().Name == name {
+			return n, nil
+		}
+	}
+	return nil, fmt.Errorf("node %s not found", name)
 }
 
 // TestRackNodeCache checks the plan of a pod group on nodes n1 to n8 with ascending IPs: a new plan, a plan
@@ -1047,8 +1153,10 @@ func TestRackNodeCache(t *testing.T) {
 		avoidedWeight int32
 		// unit is the number of nodes the pods' annotations ask for as one unit, 1 when not set.
 		unit int
-		pods int
-		want string
+		// antiAffinity gives the pods an affinity without node affinity.
+		antiAffinity bool
+		pods         int
+		want         string
 	}{
 		{name: "a new group takes the lowest IPs", pods: 2, want: "n1=p0 n2=p1"},
 		{name: "a rebuilt plan passes over the node the group fills", pods: 2,
@@ -1134,6 +1242,20 @@ func TestRackNodeCache(t *testing.T) {
 			want:  "n1=p0 n2=p1 n3=p2"},
 		{name: "a rack too small for an exact fit is passed over", pods: 3, racks: racks(2),
 			infeasible: []string{"n5", "n6", "n7", "n8"}, want: "n2=p0 n3=p1 n4=p2"},
+		{name: "a group that holds nodes in two racks takes its next node in the larger one", pods: 3, racks: racks(3),
+			bound: map[string]string{"p0": "n1", "p1": "n3"}, infeasible: []string{"n1", "n3"},
+			want: "n1=p0 n3=p1 n4=p2"},
+		{name: "a rebuilt plan takes whole units of two nodes inside the racks of the group", pods: 5, unit: 2,
+			racks: racks(4), bound: map[string]string{"p0": "n2", "p1": "n4"}, infeasible: []string{"n2", "n4"},
+			want: "n2=p0 n4=p1 n1=p2 n5=p3 n6=p4"},
+		{name: "a group that leaves its rack takes whole units of two nodes from the other racks", pods: 5, unit: 2,
+			racks: map[string]string{"n1": "a", "n2": "a", "n3": "b", "n4": "b", "n5": "b", "n6": "c", "n7": "c", "n8": "c"},
+			bound: map[string]string{"p0": "n2"}, infeasible: []string{"n2"},
+			want: "n2=p0 n1=p1 n3=p2 n6=p3 n7=p4"},
+		{name: "a preferred term of weight 1 counts", pods: 2,
+			avoided: []string{"n1"}, avoidedWeight: 1, want: "n2=p0 n3=p1"},
+		{name: "pods with an affinity but no node affinity have no preferred nodes", pods: 2, antiAffinity: true,
+			want: "n1=p0 n2=p1"},
 	}
 
 	for _, tt := range tests {
@@ -1162,6 +1284,9 @@ func TestRackNodeCache(t *testing.T) {
 					pod.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
 						PreferredDuringSchedulingIgnoredDuringExecution: terms,
 					}}
+				}
+				if tt.antiAffinity {
+					pod.Spec.Affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{}}
 				}
 				pods = append(pods, pod)
 				if nodeName := tt.bound[pod.Name] + tt.assumed[pod.Name]; nodeName != "" {
@@ -1262,6 +1387,259 @@ func TestGroupNodes(t *testing.T) {
 			sort.Strings(got)
 			if strings.Join(got, " ") != tt.want {
 				t.Errorf("groupNodes() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// scoreCluster returns a plugin on nodes n1 to n4 with ascending IPs whose pod lister holds the given pods. A
+// pod with a node name is in the snapshot on that node.
+func scoreCluster(t *testing.T, infeasible []string, pods ...*corev1.Pod) (*TopologyIPSort, *planHandle) {
+	t.Helper()
+	handle := &planHandle{
+		feasible: map[string]bool{},
+		factory:  informers.NewSharedInformerFactory(clientsetfake.NewSimpleClientset(), 0),
+	}
+	onNode := map[string][]*corev1.Pod{}
+	for _, pod := range pods {
+		if err := handle.factory.Core().V1().Pods().Informer().GetIndexer().Add(pod); err != nil {
+			t.Fatalf("add pod %s: %v", pod.Name, err)
+		}
+		if pod.Spec.NodeName != "" {
+			onNode[pod.Spec.NodeName] = append(onNode[pod.Spec.NodeName], pod)
+		}
+	}
+	for i := 1; i <= 4; i++ {
+		name := fmt.Sprintf("n%d", i)
+		nodeInfo := framework.NewNodeInfo(onNode[name]...)
+		nodeInfo.SetNode(&corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{
+				Type: corev1.NodeInternalIP, Address: fmt.Sprintf("10.0.0.%d", i),
+			}}},
+		})
+		handle.nodes = append(handle.nodes, nodeInfo)
+		handle.feasible[name] = true
+	}
+	for _, name := range infeasible {
+		handle.feasible[name] = false
+	}
+	return &TopologyIPSort{handle: handle, cache: &nodeCache{}}, handle
+}
+
+// scorePod returns a pod of the given group, or of no group, bound to nodeName when that is set.
+func scorePod(name, namespace, group, nodeName string) *corev1.Pod {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID(namespace + "/" + name)},
+		Spec:       corev1.PodSpec{NodeName: nodeName},
+	}
+	if group != "" {
+		pod.Labels = map[string]string{v1alpha1.PodGroupLabel: group}
+	}
+	return pod
+}
+
+// TestScore checks which node of n1 to n4 gets the maximum score for a pod of the group of p0 and p1, and when
+// the cached plan is used or built again. Each case runs with PreScore before Score and with Score alone.
+func TestScore(t *testing.T) {
+	const namespace, group = "default", "job"
+	cached := func(podGroup, podNamespace string, entries ...string) *nodeCache {
+		c := &nodeCache{podGroup: podGroup, namespace: podNamespace}
+		for _, entry := range entries {
+			nodeName, podName, _ := strings.Cut(entry, "=")
+			c.nodes = append(c.nodes, node{name: nodeName, pod: podName})
+		}
+		return c
+	}
+	tests := []struct {
+		name string
+		// bound maps a pod of the group to the node it is bound to.
+		bound map[string]string
+		// cached is the plan the plugin holds before the pod is scored; none when nil.
+		cached     *nodeCache
+		infeasible []string
+		// scored is the pod that is scored: p0, p1, or solo, a pod of no group.
+		scored string
+		// want is the node with the maximum score, "" when no node gets it; wantPlan the plan held afterwards.
+		want     string
+		wantPlan string
+	}{
+		{name: "the first pod of a group gets its node of a new plan", scored: "p0",
+			want: "n1", wantPlan: "n1=p0 n2=p1"},
+		{name: "a later pod is scored against the cached plan", bound: map[string]string{"p0": "n1"},
+			cached: cached(group, namespace, "n1=p0", "n4=p1"), scored: "p1",
+			want: "n4", wantPlan: "n1=p0 n4=p1"},
+		{name: "the first pod has the plan of its group built again",
+			cached: cached(group, namespace, "n3=p0", "n4=p1"), scored: "p0",
+			want: "n1", wantPlan: "n1=p0 n2=p1"},
+		{name: "the plan of another group is not used", bound: map[string]string{"p0": "n1"},
+			cached: cached("other", namespace, "n4=p1"), scored: "p1",
+			want: "n2", wantPlan: "n1=p0 n2=p1"},
+		{name: "the plan of a group of the same name in another namespace is not used",
+			bound: map[string]string{"p0": "n1"}, cached: cached(group, "elsewhere", "n4=p1"), scored: "p1",
+			want: "n2", wantPlan: "n1=p0 n2=p1"},
+		{name: "a plan whose node for the pod is not feasible any more is built again",
+			bound: map[string]string{"p0": "n1"}, cached: cached(group, namespace, "n1=p0", "n4=p1"),
+			infeasible: []string{"n4"}, scored: "p1",
+			want: "n2", wantPlan: "n1=p0 n2=p1"},
+		{name: "a plan whose node for the pod is not in the snapshot any more is built again",
+			bound: map[string]string{"p0": "n1"}, cached: cached(group, namespace, "n1=p0", "n9=p1"), scored: "p1",
+			want: "n2", wantPlan: "n1=p0 n2=p1"},
+		{name: "a plan without a node for the pod is built again", bound: map[string]string{"p0": "n1"},
+			cached: cached(group, namespace, "n1=p0"), scored: "p1",
+			want: "n2", wantPlan: "n1=p0 n2=p1"},
+		{name: "a pod the plan has no node for gets the maximum score nowhere",
+			bound: map[string]string{"p0": "n1"}, infeasible: []string{"n2", "n3", "n4"}, scored: "p1",
+			want: "", wantPlan: "n1=p0"},
+		{name: "a pod of no group gets the maximum score nowhere and ends the cached plan",
+			cached: cached(group, namespace, "n1=p0", "n2=p1"), scored: "solo",
+			want: "", wantPlan: ""},
+	}
+
+	for _, tt := range tests {
+		for _, preScore := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, PreScore %v", tt.name, preScore), func(t *testing.T) {
+				pods := []*corev1.Pod{
+					scorePod("p0", namespace, group, tt.bound["p0"]),
+					scorePod("p1", namespace, group, tt.bound["p1"]),
+					scorePod("solo", namespace, "", ""),
+				}
+				plugin, handle := scoreCluster(t, tt.infeasible, pods...)
+				if tt.cached != nil {
+					plugin.cache = tt.cached
+				}
+				var pod *corev1.Pod
+				for _, p := range pods {
+					if p.Name == tt.scored {
+						pod = p
+					}
+				}
+				ctx := context.Background()
+				state := framework.NewCycleState()
+				if preScore {
+					if status := plugin.PreScore(ctx, state, pod, handle.nodes); !status.IsSuccess() {
+						t.Fatalf("PreScore() status = %v", status)
+					}
+				}
+				var got []string
+				for _, n := range handle.nodes {
+					score, status := plugin.Score(ctx, state, pod, n)
+					if !status.IsSuccess() {
+						t.Fatalf("Score() on %s status = %v", n.Node().Name, status)
+					}
+					switch score {
+					case fwk.MaxNodeScore:
+						got = append(got, n.Node().Name)
+					case fwk.MinNodeScore:
+					default:
+						t.Errorf("Score() on %s = %d, want the maximum or the minimum score", n.Node().Name, score)
+					}
+				}
+				if strings.Join(got, " ") != tt.want {
+					t.Errorf("nodes with the maximum score = %v, want %q", got, tt.want)
+				}
+				var plan []string
+				for _, n := range plugin.cache.nodes {
+					plan = append(plan, n.name+"="+n.pod)
+				}
+				if strings.Join(plan, " ") != tt.wantPlan {
+					t.Errorf("plan after Score() = %v, want %q", plan, tt.wantPlan)
+				}
+				if tt.scored == "solo" && plugin.cache.podGroup != "" {
+					t.Errorf("plan after Score() belongs to group %q, want no group", plugin.cache.podGroup)
+				}
+			})
+		}
+	}
+}
+
+// TestScoreOncePerCycle scores the nodes of a group's first pod in parallel, as the scheduler does, and checks
+// that the plan is built once per scheduling cycle: building it runs the filters once per node.
+func TestScoreOncePerCycle(t *testing.T) {
+	for _, preScore := range []bool{true, false} {
+		t.Run(fmt.Sprintf("PreScore %v", preScore), func(t *testing.T) {
+			pod := scorePod("p0", "default", "job", "")
+			plugin, handle := scoreCluster(t, nil, pod, scorePod("p1", "default", "job", ""))
+			ctx := context.Background()
+			for cycle := 1; cycle <= 2; cycle++ {
+				state := framework.NewCycleState()
+				want := int32(cycle * len(handle.nodes))
+				if preScore {
+					plugin.PreScore(ctx, state, pod, handle.nodes)
+					if got := handle.filterRuns.Load(); got != want {
+						t.Errorf("filter runs after PreScore of cycle %d = %d, want %d", cycle, got, want)
+					}
+				}
+				var maximum atomic.Int32
+				var wg sync.WaitGroup
+				for worker := 0; worker < 4; worker++ {
+					for _, n := range handle.nodes {
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							if score, _ := plugin.Score(ctx, state, pod, n); score == fwk.MaxNodeScore {
+								maximum.Add(1)
+							}
+						}()
+					}
+				}
+				wg.Wait()
+				if got := handle.filterRuns.Load(); got != want {
+					t.Errorf("filter runs after cycle %d = %d, want %d", cycle, got, want)
+				}
+				if got := maximum.Load(); got != 4 {
+					t.Errorf("maximum scores in cycle %d = %d, want 4, one per scoring of the planned node", cycle, got)
+				}
+			}
+		})
+	}
+}
+
+// groupClient serves the PodGroups of a test to Permit.
+type groupClient struct {
+	client.Client
+	minMember map[types.NamespacedName]int32
+}
+
+// Get fills in the MinMember of a PodGroup the test knows.
+func (c *groupClient) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	minMember, ok := c.minMember[key]
+	if !ok {
+		return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.SchemeGroupVersion.Group, Resource: "podgroups"}, key.Name)
+	}
+	obj.(*v1alpha1.PodGroup).Spec.MinMember = minMember
+	return nil
+}
+
+// TestPermit checks which nodes Permit counts for a group of three pods with MinMember 3 whose first pod is
+// assumed on n4, the only node with room.
+func TestPermit(t *testing.T) {
+	const namespace, group = "default", "job"
+	tests := []struct {
+		name string
+		// peers is the namespace of the pods of a group named job that are bound to n1 and n2.
+		peers string
+		want  fwk.Code
+	}{
+		{"the nodes of the group's bound pods count", namespace, fwk.Success},
+		{"the nodes of a group of the same name in another namespace do not count", "elsewhere", fwk.Unschedulable},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := scorePod("p0", namespace, group, "")
+			pods := []*corev1.Pod{pod}
+			for i, nodeName := range []string{"n1", "n2"} {
+				pods = append(pods, scorePod(fmt.Sprintf("p%d", i+1), tt.peers, group, nodeName))
+				if tt.peers != namespace {
+					pods = append(pods, scorePod(fmt.Sprintf("p%d", i+1), namespace, group, ""))
+				}
+			}
+			plugin, _ := scoreCluster(t, []string{"n1", "n2", "n3"}, pods...)
+			plugin.client = &groupClient{minMember: map[types.NamespacedName]int32{{Namespace: namespace, Name: group}: 3}}
+			status, _ := plugin.Permit(context.Background(), framework.NewCycleState(), pod, "n4")
+			if status.Code() != tt.want {
+				t.Errorf("Permit() = %v %q, want %v", status.Code(), status.Message(), tt.want)
 			}
 		})
 	}

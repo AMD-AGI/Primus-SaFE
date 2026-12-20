@@ -2,12 +2,14 @@ package topologyipsort
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"math"
+	"net"
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
+	"sync"
 	"time"
 
 	v1 "k8s.io/api/apps/v1"
@@ -48,11 +50,31 @@ type nodeCache struct {
 	nodes     []node
 }
 
+// node returns the name of the node the plan gives the pod, or "" when it gives none.
+func (c *nodeCache) node(pod string) string {
+	for _, n := range c.nodes {
+		if n.pod == pod {
+			return n.name
+		}
+	}
+	return ""
+}
+
+// plannedNode is the node the plan gives the pod of one scheduling cycle, as kept in the cycle state.
+type plannedNode string
+
+// Clone returns the value itself: it is never changed.
+func (n plannedNode) Clone() fwk.StateData {
+	return n
+}
+
 type TopologyIPSort struct {
 	handle fwk.Handle
 	client client.Client
 	logger klog.Logger
-	cache  *nodeCache
+	// mu guards cache: the nodes of one pod are scored in parallel.
+	mu    sync.Mutex
+	cache *nodeCache
 }
 
 const (
@@ -65,8 +87,12 @@ const (
 	ReplicaTypeLabel  = "training.kubeflow.org/replica-type"
 	ReplicaIndexLabel = "training.kubeflow.org/replica-index"
 	ReplicaMaster     = "master"
+
+	// planStateKey is the cycle state key of the plannedNode of the cycle's pod.
+	planStateKey fwk.StateKey = "PreScore" + Name
 )
 
+var _ fwk.PreScorePlugin = &TopologyIPSort{}
 var _ fwk.ScorePlugin = &TopologyIPSort{}
 var _ fwk.QueueSortPlugin = &TopologyIPSort{}
 var _ fwk.PermitPlugin = &TopologyIPSort{}
@@ -170,7 +196,7 @@ func groupNodes(nodes []fwk.NodeInfo, namespace, podGroup string) map[types.UID]
 	return placed
 }
 
-// planNodes selects nodes for count pods among the candidates and returns those the group does not hold yet.
+// planNodes selects count nodes among the candidates and returns those the group does not hold yet.
 // It selects inside the nodes with the highest preferred score that include every node the group holds and can
 // hold the group, and among all candidates when no such set exists.
 func planNodes(lh klog.Logger, candidates []fwk.NodeInfo, held map[string]struct{}, preferred *nodeaffinity.PreferredSchedulingTerms, unit, count int) []node {
@@ -308,15 +334,45 @@ func buildRackNodes(nodes []fwk.NodeInfo) []rackNode {
 	return rackNodes
 }
 
+// PreScore looks up the node the plan gives the pod, once, before the nodes of the pod are scored.
+func (t *TopologyIPSort) PreScore(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, nodes []fwk.NodeInfo) *fwk.Status {
+	if _, err := t.planned(ctx, state, pod); err != nil {
+		return fwk.NewStatus(fwk.Error, err.Error())
+	}
+	return nil
+}
+
+// Score gives the maximum score to the node the plan gives the pod.
 func (t *TopologyIPSort) Score(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, nodeInfo fwk.NodeInfo) (int64, *fwk.Status) {
+	planned, err := t.planned(ctx, state, pod)
+	if err != nil {
+		return fwk.MinNodeScore, fwk.NewStatus(fwk.Error, err.Error())
+	}
+	if planned != "" && planned == nodeInfo.Node().Name {
+		return fwk.MaxNodeScore, fwk.NewStatus(fwk.Success, "success")
+	}
+	return fwk.MinNodeScore, fwk.NewStatus(fwk.Success, "success")
+}
+
+// planned returns the node the group's plan gives the pod. The plan is looked up, and built again when needed,
+// once per scheduling cycle: the result is kept in the cycle state, so every node of the pod is scored against
+// the same plan. Score does it itself when the profile does not run PreScore.
+func (t *TopologyIPSort) planned(ctx context.Context, state fwk.CycleState, pod *corev1.Pod) (string, error) {
+	if n, err := state.Read(planStateKey); err == nil {
+		return string(n.(plannedNode)), nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if n, err := state.Read(planStateKey); err == nil {
+		return string(n.(plannedNode)), nil
+	}
 	lh := klog.FromContext(klog.NewContext(ctx, t.logger)).WithValues("ExtensionPoint", "Score")
-	nodeName := nodeInfo.Node().Name
 	pg := util.GetPodGroupLabel(pod)
 	pods, err := t.handle.SharedInformerFactory().Core().V1().Pods().Lister().Pods(pod.Namespace).List(labels.SelectorFromSet(map[string]string{
 		v1alpha1.PodGroupLabel: pg,
 	}))
 	if err != nil {
-		return fwk.MinNodeScore, fwk.NewStatus(fwk.Error, err.Error())
+		return "", err
 	}
 	sort.Slice(pods, func(i, j int) bool {
 		if l := less(pods[i], pods[j]); l != nil {
@@ -324,24 +380,38 @@ func (t *TopologyIPSort) Score(ctx context.Context, state fwk.CycleState, pod *c
 		}
 		return false
 	})
-	lh.Info("TopologyIPSort Score", "PodName", pod.Name)
-	if t.cache.namespace != pod.Namespace || t.cache.podGroup != pg || (len(pods) > 0 && pods[0].Name == pod.Name) {
+	lh.V(4).Info("TopologyIPSort Score", "PodName", pod.Name)
+	rebuild := t.cache.namespace != pod.Namespace || t.cache.podGroup != pg || (len(pods) > 0 && pods[0].Name == pod.Name)
+	// The cached plan of the pod's group is also built again when it gives the pod no node, or a node the pod
+	// does not pass the filters on any more.
+	if !rebuild && pg != "" && !t.feasible(ctx, state, pod, t.cache.node(pod.Name)) {
+		rebuild = true
+	}
+	if rebuild {
 		c, err := t.rackNodeCache(ctx, state, pod, pods, lh)
 		if err != nil {
-			return fwk.MinNodeScore, fwk.NewStatus(fwk.Error, err.Error())
+			return "", err
 		}
 		if lh.V(4).Enabled() {
 			lh.V(4).Info("RackNodeCache", "rackNodesCache", fmt.Sprintf("%+v score pod name %s", c, pod.Name))
 		}
 		t.cache = c
 	}
+	planned := t.cache.node(pod.Name)
+	state.Write(planStateKey, plannedNode(planned))
+	return planned, nil
+}
 
-	for _, n := range t.cache.nodes {
-		if n.name == nodeName && n.pod == pod.Name {
-			return fwk.MaxNodeScore, fwk.NewStatus(fwk.Success, "success")
-		}
+// feasible tells whether the pod passes the filters on the named node.
+func (t *TopologyIPSort) feasible(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, name string) bool {
+	if name == "" {
+		return false
 	}
-	return fwk.MinNodeScore, fwk.NewStatus(fwk.Success, "success")
+	n, err := t.handle.SnapshotSharedLister().NodeInfos().Get(name)
+	if err != nil {
+		return false
+	}
+	return t.handle.RunFilterPlugins(ctx, state, pod, n).IsSuccess()
 }
 
 func filter(rackNodes []rackNode, unit int, count int) []node {
@@ -483,7 +553,7 @@ func (t *TopologyIPSort) Permit(ctx context.Context, state fwk.CycleState, pod *
 		}
 		for _, n := range nodes {
 			for _, pp := range n.GetPods() {
-				if util.GetPodGroupLabel(pp.GetPod()) == pg {
+				if gp := pp.GetPod(); gp.Namespace == pod.Namespace && util.GetPodGroupLabel(gp) == pg {
 					allocate[n.Node().Name] = struct{}{}
 				}
 			}
@@ -547,21 +617,11 @@ func (t *TopologyIPSort) PostFilter(ctx context.Context, state fwk.CycleState, p
 
 func getIPIndex(node fwk.NodeInfo) int {
 	for _, v := range node.Node().Status.Addresses {
-		if v.Type == corev1.NodeInternalIP {
-			ips := strings.Split(v.Address, ".")
-			if len(ips) < 4 {
-				continue
-			}
-			pow := 0
-			for i, vv := range ips {
-				vvv, err := strconv.Atoi(vv)
-				if err != nil {
-					continue
-				}
-				vvv = vvv << (24 - i*8)
-				pow += vvv
-			}
-			return pow
+		if v.Type != corev1.NodeInternalIP {
+			continue
+		}
+		if ip := net.ParseIP(v.Address).To4(); ip != nil {
+			return int(binary.BigEndian.Uint32(ip))
 		}
 	}
 	return 0
@@ -582,6 +642,10 @@ func less(pod1, pod2 *corev1.Pod) *bool {
 		if replicaType1 == replicaType2 {
 			replicaIndex1 := atoi(pod1.Labels[ReplicaIndexLabel])
 			replicaIndex2 := atoi(pod2.Labels[ReplicaIndexLabel])
+			if replicaIndex1 == replicaIndex2 && pg1 != "" {
+				// The replica labels do not order these pods of one group, as in a Ray cluster: their names do.
+				return ptr.To(pod1.Name < pod2.Name)
+			}
 			return ptr.To(replicaIndex1 < replicaIndex2)
 
 		}
