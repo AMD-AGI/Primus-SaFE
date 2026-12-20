@@ -149,8 +149,12 @@ func workloadCreateSchema() map[string]any {
 			"infera_options":              workloadRolesSchema("Role layout (InferaDeployment only)", true),
 			"low_utilization_exempt":      prop("boolean", "Keep the workload out of its workspace's low utilization policy. Requires the workload/low-util-exempt grant"),
 			"user_dir_mounts":             prop("boolean", "false mounts the hostpath volumes of an external workload whole. System administrators only"),
-			"docker_in_pod": prop("boolean", "Give the workload's pods a Docker endpoint (DOCKER_HOST), default false. "+
-				"No grant in a workspace with external capacity; elsewhere requires the workload/privileged grant, or workload/cicd-privileged for a CI/CD kind"),
+			"docker_in_pod": prop("boolean", "Give the workload's pods a Docker endpoint, exported to the main container as DOCKER_HOST, default false. "+
+				"The image brings its own Docker CLI or SDK. It cannot be changed after creation. "+
+				"In a workspace with external capacity: the node's per-pod socket at /var/run/docker.sock, no grant; it runs and pulls images, "+
+				"and refuses docker build, privileged containers, user-defined networks and bind mounts of paths outside the pod's volumes. "+
+				"Elsewhere: a Docker daemon sidecar in the pod, at unix:///var/run/dind/docker.sock (/var/run/docker.sock for a CI/CD runner), "+
+				"which requires the workload/privileged grant, or workload/cicd-privileged for a CI/CD kind"),
 		},
 		"required": []string{"display_name", "workspace_id", "kind", "images", "resources"},
 	}
@@ -637,15 +641,11 @@ func workloadLogsDownload() *mcpserver.MCPTool {
 
 func workloadResume() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
-		Name:        "workload_resume",
-		Description: "Resume a workload that was stopped. The workload is dispatched again with its original owner and settings.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"workload_id": prop("string", "Workload ID to resume"),
-			},
-			"required": []string{"workload_id"},
-		},
+		Name: "workload_resume",
+		Description: "Resume a workload that was stopped: it is created again under its ID, with its original owner. " +
+			"Takes the arguments of workload_create; pass the settings workload_get returns for the workload. " +
+			"An argument left out takes its default, as in a create: without docker_in_pod the workload resumes with no Docker endpoint.",
+		InputSchema: workloadResumeSchema(),
 		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			p, err := parseParams(raw)
 			if err != nil {
@@ -655,9 +655,24 @@ func workloadResume() *mcpserver.MCPTool {
 			if id == "" {
 				return nil, fmt.Errorf("workload_id is required")
 			}
-			return APICall(ctx, http.MethodPost, "/workloads/"+url.PathEscape(id)+"/resume", nil)
+			body, err := buildWorkloadCreateBody(p)
+			if err != nil {
+				return nil, err
+			}
+			delete(body, "workloadId")
+			return APICall(ctx, http.MethodPost, "/workloads/"+url.PathEscape(id)+"/resume", body)
 		},
 	}
+}
+
+// workloadResumeSchema is the schema of workload_create with workload_id naming the workload
+// to resume.
+func workloadResumeSchema() map[string]any {
+	schema := workloadCreateSchema()
+	props := schema["properties"].(map[string]any)
+	props["workload_id"] = prop("string", "ID of the stopped workload to resume")
+	schema["required"] = append([]string{"workload_id"}, schema["required"].([]string)...)
+	return schema
 }
 
 // searchWindow builds the body shared by the log and event searches. Newest first is the
