@@ -150,12 +150,11 @@ func poolLines(pool poolFacts, node nodeSize) []string {
 }
 
 // wholeNodeLine states that a pod asks for exactly every GPU or every CPU of one node of its pool, so that it
-// starts only on a node where they are all free: with every CPU asked for, a node that no other job uses.
+// starts only on a node where they are all free.
 // A pod that asks for more than a node holds is stated to fit no node instead.
 // It is empty when the pod asks for less, or the node size is not known.
 func wholeNodeLine(pod *corev1.Pod, node nodeSize) string {
 	var whole, over []string
-	unshared := ""
 	if asked, held := effectiveRequest(pod, corev1.ResourceName(node.gpuResource)), node.gpus*1000; held > 0 {
 		if asked > held {
 			over = append(over, fmt.Sprintf("%s GPU where a node has %d", unitWords(asked), node.gpus))
@@ -168,7 +167,6 @@ func wholeNodeLine(pod *corev1.Pod, node nodeSize) string {
 			over = append(over, fmt.Sprintf("%s where a node has %s", cpuWords(asked), unitWords(held)))
 		} else if asked == held {
 			whole = append(whole, "all "+cpuWords(held))
-			unshared = ", a node that no other job uses"
 		}
 	}
 	if len(over) > 0 {
@@ -177,12 +175,13 @@ func wholeNodeLine(pod *corev1.Pod, node nodeSize) string {
 	if len(whole) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("pod/%s asks for %s of one node: it starts only on a node where they are all free%s",
-		pod.Name, strings.Join(whole, " and "), unshared)
+	return fmt.Sprintf("pod/%s asks for %s of one node: it starts only on a node where they are all free",
+		pod.Name, strings.Join(whole, " and "))
 }
 
-// effectiveRequest returns what the scheduler counts for a pod of one resource, in thousandths: the larger of
-// its containers and sidecars running together and its largest init step, plus the pod overhead.
+// effectiveRequest returns what the scheduler counts for a pod of one resource, in thousandths: the request
+// the pod states for itself, else the larger of its containers and sidecars running together and its largest
+// init step, plus the pod overhead.
 func effectiveRequest(pod *corev1.Pod, name corev1.ResourceName) int64 {
 	millis := func(list corev1.ResourceList) int64 {
 		quantity := list[name]
@@ -201,7 +200,13 @@ func effectiveRequest(pod *corev1.Pod, name corev1.ResourceName) int64 {
 	for i := range pod.Spec.Containers {
 		running += millis(pod.Spec.Containers[i].Resources.Requests)
 	}
-	return max(running, initPeak) + millis(pod.Spec.Overhead)
+	request := max(running, initPeak)
+	if pod.Spec.Resources != nil {
+		if _, stated := pod.Spec.Resources.Requests[name]; stated {
+			request = millis(pod.Spec.Resources.Requests)
+		}
+	}
+	return request + millis(pod.Spec.Overhead)
 }
 
 // sharedSiteLine states, once for a pool, that a pod whose node is queued at the site waits in the queue of

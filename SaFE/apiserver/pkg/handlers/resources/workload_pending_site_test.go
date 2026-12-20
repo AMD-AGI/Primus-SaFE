@@ -181,7 +181,7 @@ func TestSiteContextLinesOf(t *testing.T) {
 				siteTestCapacityLine,
 				siteTestNodeLine,
 				"pool pool-a submits under QoS " + knownTestQoS,
-				"pod/" + wholeNode.Name + " asks for all 8 GPU and all 236 CPU of one node: it starts only on a node where they are all free, a node that no other job uses",
+				"pod/" + wholeNode.Name + " asks for all 8 GPU and all 236 CPU of one node: it starts only on a node where they are all free",
 				siteTestSharedLine + "; 1 other pool(s) draw the same kind of node from the site",
 			},
 		},
@@ -287,8 +287,8 @@ func TestNodeSizeWords(t *testing.T) {
 }
 
 // TestWholeNodeLine checks that a pod is said to need a whole node only when what the scheduler counts for it,
-// init containers, sidecars and overhead included, is every GPU or every CPU of one, that a pod asking for
-// more than a node holds is said to fit none, and that a node of unknown size says nothing.
+// init containers, sidecars, a pod-level request and overhead included, is every GPU or every CPU of one, that
+// a pod asking for more than a node holds is said to fit none, and that a node of unknown size says nothing.
 func TestWholeNodeLine(t *testing.T) {
 	node := nodeSize{gpus: 8, gpuResource: siteTestGPUResource, cpuMillis: 236000}
 	name := knownTestPod("").Name
@@ -298,7 +298,12 @@ func TestWholeNodeLine(t *testing.T) {
 	}
 	always := corev1.ContainerRestartPolicyAlways
 	everyGPU := "pod/" + name + " asks for all 8 GPU of one node: it starts only on a node where they are all free"
-	everyCPU := "pod/" + name + " asks for all 236 CPU of one node: it starts only on a node where they are all free, a node that no other job uses"
+	everyCPU := "pod/" + name + " asks for all 236 CPU of one node: it starts only on a node where they are all free"
+	podLevel := func(cpus string) func(pod *corev1.Pod) {
+		return func(pod *corev1.Pod) {
+			pod.Spec.Resources = &corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpus)}}
+		}
+	}
 	tests := []struct {
 		name   string
 		gpus   string
@@ -332,6 +337,10 @@ func TestWholeNodeLine(t *testing.T) {
 				pod.Spec.Overhead = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}
 			},
 		},
+		{name: "a pod-level request for every CPU", gpus: "4", cpus: "1", node: node, want: everyCPU, mutate: podLevel("236")},
+		{name: "a pod-level request above a node", gpus: "4", cpus: "1", node: node, mutate: podLevel("300"),
+			want: "pod/" + name + " asks for more than one node holds (300 CPU where a node has 236): no node of the pool fits it"},
+		{name: "a pod-level request below its containers' sum", gpus: "4", cpus: "236", node: node, mutate: podLevel("100")},
 		{name: "more GPUs than a node holds", gpus: "9", cpus: "236", node: node,
 			want: "pod/" + name + " asks for more than one node holds (9 GPU where a node has 8): no node of the pool fits it"},
 		{name: "more of both than a node holds", gpus: "16", cpus: "236500m", node: node,
