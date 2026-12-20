@@ -638,7 +638,7 @@ sandbox:
   # Docker Hub. Must include GET /api/jobs for idle sandbox reclaim, and the egress sidecar
   # (envd --egress-sidecar) that the egress-control annotation runs from this image, the per-sandbox
   # resource metrics endpoint, and the activity endpoint (GET /api/activity) the idle observer reads.
-  envd_injector_image: "primussafe/agent-sandbox-envd-injector@sha256:7c620f1992f47638d2676918e2c6472702943fd49057f5007ba60339896f2ee2"
+  envd_injector_image: "primussafe/agent-sandbox-envd-injector@sha256:e024a28168a9822c379e1f940ea601f9496ff501f4b2409acb72b28665cdfac8"
   # Secret of extra CA certificates (PEM) that sandboxes trust. Create it in the primus-safe namespace with the
   # annotations primus-safe.workspace.selector: "primus-safe.workspace.scope.sandbox=true" and
   # primus-safe.secret.broadcast: "true". resource-manager mirrors it into every workspace that accepts Sandbox
