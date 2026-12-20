@@ -378,7 +378,7 @@
           <transition name="fade-slide">
             <div v-show="advancedOpen" class="advanced-body">
               <el-row :gutter="16">
-                <!-- timeout and pendingTimeout -->
+                <!-- timeout -->
                 <el-col :span="24">
                   <el-row :gutter="16">
                     <el-col :span="12">
@@ -392,21 +392,6 @@
                         <el-text size="small" type="info">
                           <el-icon class="mr-1"><InfoFilled /></el-icon>
                           {{ TIMEOUT_INFO }}
-                        </el-text>
-                      </el-form-item>
-                    </el-col>
-                    <el-col :span="12">
-                      <el-form-item label="pendingTimeout">
-                        <el-input-number
-                          v-model.number="form.pendingTimeout"
-                          :min="0"
-                          :step="1"
-                          :disabled="isEdit && !workloadPending"
-                          class="w-[160px] mr-2"
-                        />
-                        <el-text size="small" type="info">
-                          <el-icon class="mr-1"><InfoFilled /></el-icon>
-                          {{ PENDING_TIMEOUT_INFO }}
                         </el-text>
                       </el-form-item>
                     </el-col>
@@ -540,8 +525,6 @@ const props = defineProps<{
 const emit = defineEmits(['update:visible', 'success'])
 
 const isEdit = computed(() => props.action === 'Edit')
-// pendingTimeout can only be changed while the workload is pending
-const workloadPending = ref(false)
 const isResume = computed(() => props.action === 'Resume')
 const cachedUseWorkspaceStorage = ref<boolean | undefined>(undefined)
 
@@ -564,7 +547,6 @@ const nodesLoading = ref(false)
 
 const TIMEOUT_INFO =
   'total timeout of the workload in seconds, counted from when it starts running (queue time excluded)'
-const PENDING_TIMEOUT_INFO = 'maximum time in seconds the workload may wait in the queue, 0 or empty means no limit'
 const REPLICA_INFO = 'If a node is specified, the replica cannot be modified.'
 const FORCE_HOST_NETWORK_INFO = 'Force host network (default: auto-based on resources)'
 const NODES_AFFINITY_INFO = 'Node affinity: Required (strict) or Preferred (best-effort)'
@@ -621,7 +603,6 @@ const initialForm = () => ({
   excludedNodes: [] as string[],
 
   timeout: undefined,
-  pendingTimeout: undefined,
 
   secretIds: [] as string[],
   nodesAffinity: '' as '' | 'required' | 'preferred',
@@ -786,7 +767,6 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
       resource,
       entryPoint,
       timeout,
-      pendingTimeout,
       secretIds,
       healthCheck,
       excludedNodes,
@@ -862,7 +842,6 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
         entryPoints: [encodeToBase64String(entryPoint)],
         images: [form.image],
         ...(form.timeout ? { timeout: form.timeout } : {}),
-        ...(form.pendingTimeout ? { pendingTimeout: form.pendingTimeout } : {}),
         ...(secrets.length > 0 ? { secrets: secrets } : {}),
         ...servicePayload,
         ...healthCheckPayload,
@@ -890,7 +869,6 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
         entryPoints: [encodeToBase64String(form.entryPoint)],
         images: [form.image],
         ...(form.timeout !== undefined ? { timeout: form.timeout } : {}),
-        ...(workloadPending.value ? { pendingTimeout: form.pendingTimeout ?? 0 } : {}),
         ...servicePayload,
       })
       ElMessage({ message: 'Edit successful', type: 'success' })
@@ -973,8 +951,6 @@ const setInitialFormValues = async () => {
   form.isSupervised = res.isSupervised ?? false
   form.image = (Array.isArray(res.images) ? res.images[0] : undefined) ?? res.image ?? ''
   form.timeout = res.timeout
-  form.pendingTimeout = res.pendingTimeout
-  workloadPending.value = res.phase === 'Pending'
 
   // Map groupVersionKind
   if (res.groupVersionKind) {
