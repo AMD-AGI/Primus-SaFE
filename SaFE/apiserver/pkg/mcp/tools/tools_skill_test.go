@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -436,6 +437,34 @@ func TestWorkloadCronJobs_ActionsAreTheOnesTheSchedulerRuns(t *testing.T) {
 		if got := fmt.Sprint(action["enum"]); got != "[start]" {
 			t.Errorf("%s: actions of cron_jobs: got %s want [start]", tool, got)
 		}
+	}
+}
+
+// A resume names the kind of the stopped workload, which can be the kind of a job a scale set
+// starts; a create names only the kinds a caller creates.
+func TestWorkloadResume_KindCoversThePlatformCreatedKinds(t *testing.T) {
+	t.Parallel()
+	kinds := func(tool string) []string {
+		props, _ := findTool(t, tool).InputSchema["properties"].(map[string]any)
+		kind, _ := props["kind"].(map[string]any)
+		enum, _ := kind["enum"].([]string)
+		return enum
+	}
+	platformKinds := []string{common.UnifiedJobKind, common.CICDEphemeralRunnerKind}
+	resume := kinds("workload_resume")
+	for _, k := range append(append([]string{}, workloadKinds...), platformKinds...) {
+		if !slices.Contains(resume, k) {
+			t.Errorf("workload_resume: kind %s is not accepted", k)
+		}
+	}
+	create := kinds("workload_create")
+	for _, k := range platformKinds {
+		if slices.Contains(create, k) {
+			t.Errorf("workload_create: kind %s is accepted", k)
+		}
+	}
+	if len(create) != len(workloadKinds) {
+		t.Errorf("workload_create: got %d kinds want %d", len(create), len(workloadKinds))
 	}
 }
 

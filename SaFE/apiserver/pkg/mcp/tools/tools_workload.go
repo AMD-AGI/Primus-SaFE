@@ -644,7 +644,14 @@ func workloadResume() *mcpserver.MCPTool {
 		Name: "workload_resume",
 		Description: "Resume a workload that was stopped: it is created again under its ID, with its original owner. " +
 			"Takes the arguments of workload_create; pass the settings workload_get returns for the workload. " +
-			"An argument left out takes its default, as in a create: without docker_in_pod the workload resumes with no Docker endpoint.",
+			"workload_get does not return labels, annotations, owner_id, workspace_storage_read_only, user_dir_mounts, dynamo_options " +
+			"and infera_options, and returns pending_timeout only while the workload is pending: " +
+			"take these from the arguments the workload was created with. " +
+			"An argument left out takes its default, as in a create: without docker_in_pod the workload resumes with no Docker endpoint, " +
+			"and without workspace_storage_read_only its workspace volumes are mounted with their own access modes. " +
+			"An entry of cron_jobs must lie in the future: leave out one whose time has passed. " +
+			"An AutoscalingRunnerSet or GithubRunner does not keep its GitHub credential: " +
+			"pass it again in env, as GITHUB_PAT or RUNNER_TOKEN.",
 		InputSchema: workloadResumeSchema(),
 		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			p, err := parseParams(raw)
@@ -666,11 +673,13 @@ func workloadResume() *mcpserver.MCPTool {
 }
 
 // workloadResumeSchema is the schema of workload_create with workload_id naming the workload
-// to resume.
+// to resume and kind covering the kinds of the jobs a scale set starts.
 func workloadResumeSchema() map[string]any {
 	schema := workloadCreateSchema()
 	props := schema["properties"].(map[string]any)
 	props["workload_id"] = prop("string", "ID of the stopped workload to resume")
+	props["kind"] = propEnum("string", "Workload type of the stopped workload",
+		append(append([]string{}, workloadKinds...), "UnifiedJob", "EphemeralRunner"))
 	schema["required"] = append([]string{"workload_id"}, schema["required"].([]string)...)
 	return schema
 }
