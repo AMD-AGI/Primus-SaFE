@@ -276,17 +276,21 @@ func poolCapacityOf(pool *unstructured.Unstructured) string {
 }
 
 // poolLimitLine states whether a pod of a pool that has reached its own limit waits for room in the pool:
-// a pod with no node on its way does, and a pod with a node already requested does not. A pod has a node
-// requested when it is told of a wait other than a held node request. It is empty for any other pool.
+// a pod told that no node is requested for it does, and a pod told of any other wait, which has a node
+// requested, does not. It is empty for a pod that is told of no wait, and for any other pool.
 func poolLimitLine(pod *corev1.Pod, pool poolFacts) string {
 	if !strings.HasPrefix(pool.capacity, poolAtLimit) {
 		return ""
 	}
-	if wait, told := commonworkload.NodeProvisioningWaitOf(pod); told && wait.Reason != commonworkload.NodeRequestHeld {
+	wait, told := commonworkload.NodeProvisioningWaitOf(pod)
+	if !told {
+		return ""
+	}
+	if wait.Reason != commonworkload.NodeRequestHeld {
 		return fmt.Sprintf("pod/%s already has a node requested for it: it does not wait for room in pool %s, "+
 			"though the pool has reached its own limit", pod.Name, pool.name)
 	}
-	return fmt.Sprintf("pod/%s has no node on its way: it waits for room in pool %s, which has reached its own limit "+
+	return fmt.Sprintf("pod/%s has no node requested for it: it waits for room in pool %s, which has reached its own limit "+
 		"and requests no further node until it holds fewer", pod.Name, pool.name)
 }
 
