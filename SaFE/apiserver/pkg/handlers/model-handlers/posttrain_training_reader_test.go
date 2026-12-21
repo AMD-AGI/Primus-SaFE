@@ -7,6 +7,7 @@ package model_handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,12 +16,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
+	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -299,6 +305,35 @@ func TestDataplaneTrainingReaderMergesSourcesAndStopsAtTheCap(t *testing.T) {
 	assert.ErrorContains(t, err, "down")
 }
 
+// A read that failed on the cluster's dataplane-api is answered 429 or 503 with the code, not as a run without points;
+// dataplane-api's answer about the request, and a read through robust-api, stay the chart's no points.
+func TestPosttrainReadsTellAnUnavailableDataplane(t *testing.T) {
+	busy := dataplaneTrainingReader{cluster: "c1", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusTooManyRequests}}}
+	_, _, err := busy.points(context.Background(), "w1", "", "", "", nil)
+	var apiErr *apiutils.PrimusApiError
+	require.ErrorAs(t, unavailableDataplane(err), &apiErr)
+	assert.Equal(t, []any{http.StatusTooManyRequests, commonerrors.DataplaneBusy}, []any{apiErr.HttpCode, apiErr.ErrorCode})
+
+	down := dataplaneTrainingReader{cluster: "c1", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusServiceUnavailable,
+		Code: "store_unavailable", Store: "postgres"}}}
+	_, err = down.availableMetrics(context.Background(), "w1", "")
+	require.ErrorAs(t, unavailableDataplane(err), &apiErr)
+	assert.Equal(t, []any{http.StatusServiceUnavailable, commonerrors.DataplaneUnavailable, "postgres"}, []any{apiErr.HttpCode, apiErr.ErrorCode, apiErr.Store})
+	assert.Equal(t, "the data plane of cluster c1 cannot be read now", apiErr.ErrorMessage)
+
+	unknown := dataplaneTrainingReader{cluster: "c1", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusNotFound,
+		Code: "not_found", Message: "no workload w1"}}}
+	_, err = unknown.workloadKey(context.Background(), "w1", "", "")
+	assert.Error(t, err)
+	assert.Nil(t, unavailableDataplane(err), "a workload dataplane-api does not know has no points")
+	assert.Nil(t, unavailableDataplane(errors.New("robust-api: 502")), "a read through robust-api")
+
+	withTrainingClusters(t, map[string]string{}, map[string]*httptest.Server{})
+	_, err = trainingReaderFor("cluster-without-a-client")
+	require.ErrorAs(t, unavailableDataplane(err), &apiErr, "a cluster without a robust-api address that cannot be reached: %v", err)
+	assert.Equal(t, apiutils.DataplaneStoreAPI, apiErr.Store)
+}
+
 // pagedLossClient answers the newest points a page at a time: the loss is only in its third page,
 // as for a run that logs eval_loss less often than its other metrics.
 type pagedLossClient struct {
@@ -387,4 +422,77 @@ func TestPosttrainChartFromRobustAPI(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, summary)
 	assert.Equal(t, 2.5, summary.Value)
+}
+
+// The metrics route answers, over HTTP, a data plane that cannot be read as 503 Primus.00052 with the store, at the
+// workload's lookup and at its metrics, also one older than the training routes; a busy one as 429 Primus.00053 with
+// the wait in the body and Retry-After; and a caller that went away as 499. A workload dataplane-api does not know is
+// the chart's no points, 200.
+func TestPosttrainMetricsRouteTellsAnUnavailableDataplane(t *testing.T) {
+	answer := func(status int, body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.WriteHeader(status)
+			fmt.Fprint(w, body)
+		}
+	}
+	found := answer(http.StatusOK, `{"id":"w1","safe_uid":"s1","uid":"u1","name":"w1","stop":null,"server_time":"2026-12-09T07:00:00Z"}`)
+	noSources := answer(http.StatusOK, `{"workload_uid":"u1","sources":[],"server_time":"2026-12-09T07:00:00Z"}`)
+	storeDown := answer(http.StatusServiceUnavailable, `{"error":{"code":"store_unavailable","message":"postgres is down","store":"postgres"},"server_time":"2026-12-09T07:00:00Z"}`)
+	busy := func(w http.ResponseWriter) {
+		w.Header().Set("Retry-After", "3")
+		answer(http.StatusTooManyRequests, `{"error":{"code":"overloaded","message":"busy"},"server_time":"2026-12-09T07:00:00Z"}`)(w)
+	}
+	var workload, metrics func(http.ResponseWriter)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == dataplaneTrainingPrefix+"w1" {
+			workload(w)
+			return
+		}
+		metrics(w)
+	}))
+	t.Cleanup(srv.Close)
+	withTrainingClusters(t, map[string]string{}, map[string]*httptest.Server{"c1": srv})
+	h := newPosttrainHandler(t, &fakePosttrainStore{getView: &dbclient.PosttrainRunView{RunID: "r1", WorkloadID: "w1", Cluster: "c1",
+		TrainType: "sft", StartTime: pq.NullTime{Time: time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC), Valid: true}}})
+	serve := func(ctx context.Context) (*httptest.ResponseRecorder, map[string]any) {
+		rsp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rsp)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+		c.Params = gin.Params{{Key: "id", Value: "r1"}}
+		h.GetPosttrainRunMetrics(c)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &body), rsp.Body.String())
+		return rsp, body
+	}
+	for name, tc := range map[string]struct {
+		workload, metrics func(http.ResponseWriter)
+		status            int
+		body              map[string]any
+	}{
+		"the lookup fails": {storeDown, noSources, http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "postgres"}},
+		"the metrics fail": {found, storeDown, http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "postgres"}},
+		"busy":             {found, busy, http.StatusTooManyRequests, map[string]any{"errorCode": "Primus.00053", "retryAfter": 3.0}},
+		"no training routes": {found, answer(http.StatusNotFound,
+			`{"error":{"code":"not_found","message":"no route GET /dataplane/v1/workloads/u1/training/metrics"},"server_time":"2026-12-09T07:00:00Z"}`),
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "dataplane-api"}},
+		"an unknown workload": {answer(http.StatusNotFound, `{"error":{"code":"not_found","message":"no workload w1"},"server_time":"2026-12-09T07:00:00Z"}`),
+			noSources, http.StatusOK, map[string]any{"runId": "r1"}},
+	} {
+		workload, metrics = tc.workload, tc.metrics
+		rsp, body := serve(context.Background())
+		require.Equal(t, tc.status, rsp.Code, "%s %s", name, rsp.Body.String())
+		for k, v := range tc.body {
+			assert.Equal(t, v, body[k], "%s %s", name, k)
+		}
+		if tc.status == http.StatusTooManyRequests {
+			assert.Equal(t, "3", rsp.Header().Get("Retry-After"), name)
+		}
+	}
+
+	workload = found
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rsp, _ := serve(ctx)
+	assert.Equal(t, 499, rsp.Code, "a caller that went away")
 }

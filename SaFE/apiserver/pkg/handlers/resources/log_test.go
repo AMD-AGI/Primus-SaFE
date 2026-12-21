@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +29,9 @@ import (
 
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/slice"
 )
 
@@ -1055,6 +1058,129 @@ func TestGetWorkloadLogHandler(t *testing.T) {
 		h.GetWorkloadLog(c)
 		assert.Equal(t, http.StatusOK, rsp.Code)
 	})
+}
+
+// A cluster read through its dataplane-api answers a failed search as the data plane being busy or unavailable, so
+// the console does not take it for an empty log; dataplane-api's refusal of the request is a bad request.
+func TestWorkloadLogsThroughTheDataplane(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	commonconfig.SetValue("opensearch.enable", "true")
+	defer commonconfig.SetValue("opensearch.enable", "false")
+	var searchErr error
+	sc := commonsearch.NewTestDataplaneSearchClient(func(context.Context, dataplaneclient.LogSearchRequest) (*dataplaneclient.LogSearchResponse, error) {
+		if searchErr != nil {
+			return nil, searchErr
+		}
+		return &dataplaneclient.LogSearchResponse{Result: json.RawMessage(emptyHits)}, nil
+	})
+	defer commonsearch.RegisterClientForTest("c1", sc)()
+	cicd := newWorkloadForLog("wl-cicd", "c1", "ws-1")
+	cicd.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.CICDScaleRunnerSetKind}
+	h, user := newAdminHandlerWithObjects(newWorkloadForLog("wl-1", "c1", "ws-1"), cicd)
+	callAs := func(handler gin.HandlerFunc, workload string) *httptest.ResponseRecorder {
+		rsp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rsp)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte(`{"since":"2026-12-20T00:00:00.000Z"}`)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(common.UserId, user.Name)
+		c.Set(common.Name, workload)
+		c.Params = gin.Params{{Key: view.DocId, Value: "doc-1"}}
+		handler(c)
+		return rsp
+	}
+	type route struct {
+		handler  gin.HandlerFunc
+		workload string
+	}
+	handlers := map[string]route{"logs": {h.GetWorkloadLog, "wl-1"}, "events": {h.GetWorkloadEvent, "wl-1"},
+		"context": {h.GetWorkloadLogContext, "wl-1"}, "cicd": {h.GetCICDArcLog, "wl-cicd"}}
+	assert.Equal(t, http.StatusOK, callAs(h.GetWorkloadLog, "wl-1").Code)
+	assert.Equal(t, http.StatusOK, callAs(h.GetCICDArcLog, "wl-cicd").Code)
+
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+		body   map[string]any
+	}{
+		"busy": {&dataplaneclient.Error{StatusCode: http.StatusTooManyRequests, RetryAfter: 2 * time.Second}, http.StatusTooManyRequests,
+			map[string]any{"errorCode": "Primus.00053", "retryAfter": 2.0}},
+		"store down": {&dataplaneclient.Error{StatusCode: http.StatusServiceUnavailable, Code: "store_unavailable", Store: "opensearch"},
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "opensearch"}},
+		"no dataplane-api": {&dataplaneclient.Error{StatusCode: http.StatusNotFound, Message: `services "dataplane-api" not found`},
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "dataplane-api"}},
+		"refused": {&dataplaneclient.Error{StatusCode: http.StatusBadRequest, Code: "invalid_argument", Message: "bad sort"},
+			http.StatusBadRequest, nil},
+		// A dataplane-api older than the log search, before and since unknown routes have a code of their own.
+		"no route, old": {&dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "not_found", Message: "no route POST /dataplane/v1/logs/search"},
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "dataplane-api"}},
+		"no route": {&dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "no_route", Message: "no route POST /dataplane/v1/logs/search"},
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "dataplane-api"}},
+		"unreachable": {errors.New("Post https://10.0.0.1:6443/api/v1/namespaces/primus-robust/services/dataplane-api:http/proxy: connection refused"),
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "dataplane-api",
+				"errorMessage": "the data plane of cluster c1 cannot be read now"}},
+		"cancelled": {fmt.Errorf("search: %w", context.Canceled), 499, nil},
+	} {
+		searchErr = tc.err
+		for which, r := range handlers {
+			rsp := callAs(r.handler, r.workload)
+			testifyassert.Equal(t, tc.status, rsp.Code, "%s %s %s", name, which, rsp.Body.String())
+			testifyassert.NotContains(t, rsp.Body.String(), "10.0.0.1", "%s %s", name, which)
+			var body map[string]any
+			testifyassert.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &body))
+			for k, v := range tc.body {
+				testifyassert.Equal(t, v, body[k], "%s %s %s", name, which, k)
+			}
+		}
+	}
+}
+
+// A cluster searched through robust-api keeps its errors as they were; one whose dataplane-api no client reaches is
+// answered 503 Primus.00052 with store dataplane-api, as Post Train answers it, on the workload and the CI/CD log
+// routes, once robust discovery has synced; before that it keeps the 500, as it may still get a robust-api address.
+func TestWorkloadLogsThroughRobustAndWithoutAClient(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	commonconfig.SetValue("opensearch.enable", "true")
+	defer commonconfig.SetValue("opensearch.enable", "false")
+	robust := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		return nil, &dataplaneclient.Error{StatusCode: http.StatusServiceUnavailable, Code: "store_unavailable", Store: "opensearch"}
+	})
+	defer commonsearch.RegisterClientForTest("c1", robust)()
+	cicd := newWorkloadForLog("wl-cicd", "c-none", "ws-1")
+	cicd.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.CICDScaleRunnerSetKind}
+	h, user := newAdminHandlerWithObjects(newWorkloadForLog("wl-1", "c1", "ws-1"), newWorkloadForLog("wl-2", "c-none", "ws-1"), cicd)
+	call := func(handler gin.HandlerFunc, workload string) (*httptest.ResponseRecorder, map[string]any) {
+		rsp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rsp)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte(`{"since":"2026-12-20T00:00:00.000Z"}`)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(common.UserId, user.Name)
+		c.Set(common.Name, workload)
+		handler(c)
+		var body map[string]any
+		testifyassert.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &body))
+		return rsp, body
+	}
+	rsp, body := call(h.GetWorkloadLog, "wl-1")
+	testifyassert.NotEqual(t, http.StatusServiceUnavailable, rsp.Code, rsp.Body.String())
+	testifyassert.NotEqual(t, "Primus.00052", body["errorCode"], "robust-api's errors are not mapped")
+
+	for name, handler := range map[string]gin.HandlerFunc{"wl-2": h.GetWorkloadLog, "wl-cicd": h.GetCICDArcLog} {
+		rsp, body = call(handler, name)
+		testifyassert.Equal(t, http.StatusServiceUnavailable, rsp.Code, "%s %s", name, rsp.Body.String())
+		testifyassert.Equal(t, []any{"Primus.00052", "dataplane-api"}, []any{body["errorCode"], body["store"]}, name)
+	}
+
+	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
+	commonsearch.InitRobustClient(rc)
+	defer commonsearch.InitRobustClient(nil)
+	for name, handler := range map[string]gin.HandlerFunc{"wl-2": h.GetWorkloadLog, "wl-cicd": h.GetCICDArcLog} {
+		rsp, body = call(handler, name)
+		testifyassert.Equal(t, http.StatusInternalServerError, rsp.Code, "%s before discovery has synced: %s", name, rsp.Body.String())
+		testifyassert.NotEqual(t, "Primus.00052", body["errorCode"], name)
+	}
+	rc.MarkSynced()
+	rsp, _ = call(h.GetWorkloadLog, "wl-2")
+	testifyassert.Equal(t, http.StatusServiceUnavailable, rsp.Code, "once discovery has synced")
 }
 
 func TestGetServiceLogHandler(t *testing.T) {
