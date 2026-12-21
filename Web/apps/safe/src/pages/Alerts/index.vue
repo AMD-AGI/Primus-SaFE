@@ -1,9 +1,15 @@
 <template>
-  <el-text class="block textx-18 font-500" tag="b">Alerts</el-text>
-  <el-tabs :model-value="route.name" class="mt-2" @tab-change="openTab">
-    <el-tab-pane v-for="t in tabs" :key="t.name" :label="t.label" :name="t.name" />
-  </el-tabs>
-  <router-view />
+  <div class="flex h-full flex-col">
+    <div class="shrink-0">
+      <el-text class="block fs-title font-500" tag="b">Alerts</el-text>
+      <el-tabs :model-value="route.name" class="mt-4" @tab-change="openTab">
+        <el-tab-pane v-for="t in tabs" :key="t.name" :label="t.label" :name="t.name" />
+      </el-tabs>
+    </div>
+    <div class="min-h-0 flex-1">
+      <router-view />
+    </div>
+  </div>
 </template>
 
 <script lang="ts" setup>

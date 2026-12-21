@@ -1,43 +1,29 @@
 <template>
-  <div class="flex flex-wrap items-center gap-3">
-    <el-select
-      v-model="query.channel"
-      placeholder="All channels"
-      clearable
-      filterable
-      class="w-48"
-      @change="reload"
-    >
-      <el-option v-for="c in channels" :key="c" :label="c" :value="c" />
-    </el-select>
-    <el-select
-      v-model="query.status"
-      placeholder="All statuses"
-      clearable
-      class="w-40"
-      @change="reload"
-    >
-      <el-option v-for="(_, s) in DELIVERY_STATUS_TAG" :key="s" :label="s" :value="s" />
-    </el-select>
-    <el-select
-      v-model="query.kind"
-      placeholder="Alerts and tests"
-      clearable
-      class="w-40"
-      @change="reload"
-    >
-      <el-option label="Alerts" value="alert" />
-      <el-option label="Tests" value="test" />
-    </el-select>
-    <el-select v-model="query.window" class="w-40" @change="reload">
-      <el-option v-for="(label, w) in WINDOW_LABEL" :key="w" :label="label" :value="w" />
-    </el-select>
-    <el-button class="ml-auto" :icon="Refresh" @click="load">Refresh</el-button>
-  </div>
+  <AlertTableLayout
+    v-model:page="page"
+    v-model:page-size="pageSize"
+    :total="totalCount"
+    @current-change="load"
+    @size-change="reload"
+  >
+    <template #toolbar>
+      <el-select v-model="timeWindow" aria-label="Time range" class="w-40" @change="reload">
+        <el-option v-for="(label, w) in WINDOW_LABEL" :key="w" :label="label" :value="w" />
+      </el-select>
+      <el-button class="ml-auto" :icon="Refresh" @click="load">Refresh</el-button>
+    </template>
 
-  <el-card class="mt-4 safe-card" shadow="never">
-    <DeliveryTable v-loading="loading" :element-loading-text="$loadingText" :rows="rows">
-      <el-table-column label="Alert" min-width="200">
+    <DeliveryTable
+      v-loading="loading"
+      :element-loading-text="$loadingText"
+      :rows="rows"
+      :filters="query"
+      :channels="channels"
+      height="100%"
+      size="large"
+      @filter-change="handleFilterChange"
+    >
+      <el-table-column label="Alert" min-width="228">
         <template #default="{ row }">
           <el-link
             v-if="row.alertId"
@@ -51,39 +37,25 @@
         </template>
       </el-table-column>
     </DeliveryTable>
-    <el-pagination
-      v-model:current-page="page"
-      v-model:page-size="pageSize"
-      class="mt-4 justify-end"
-      :page-sizes="[20, 50, 100]"
-      :total="totalCount"
-      layout="total, sizes, prev, pager, next"
-      @current-change="load"
-      @size-change="reload"
-    />
-  </el-card>
+  </AlertTableLayout>
 </template>
 
 <script lang="ts" setup>
 import { onMounted, reactive, ref } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import { listChannels, listDeliveries } from '@/services/alert'
-import type { DeliveryItem, DeliveryKind, DeliveryStatus } from '@/services/alert/type'
+import type {
+  DeliveryItem,
+  DeliveryKind,
+  DeliveryQuery,
+  DeliveryStatus,
+} from '@/services/alert/type'
+import AlertTableLayout from './Components/AlertTableLayout.vue'
 import DeliveryTable from './Components/DeliveryTable.vue'
-import {
-  DEFAULT_WINDOW,
-  DELIVERY_STATUS_TAG,
-  WINDOW_LABEL,
-  windowRange,
-  type AlertWindow,
-} from './alertView'
+import { DEFAULT_WINDOW, WINDOW_LABEL, windowRange, type AlertWindow } from './alertView'
 
-const query = reactive<{
-  channel: string
-  status: DeliveryStatus | ''
-  kind: DeliveryKind | ''
-  window: AlertWindow
-}>({ channel: '', status: '', kind: '', window: DEFAULT_WINDOW })
+const query = reactive<DeliveryQuery>({})
+const timeWindow = ref<AlertWindow>(DEFAULT_WINDOW)
 const channels = ref<string[]>([])
 const rows = ref<DeliveryItem[]>([])
 const totalCount = ref(0)
@@ -97,10 +69,8 @@ async function load() {
   loading.value = true
   try {
     const res = await listDeliveries({
-      channel: query.channel || undefined,
-      status: query.status || undefined,
-      kind: query.kind || undefined,
-      ...windowRange(query.window),
+      ...query,
+      ...windowRange(timeWindow.value),
       limit: pageSize.value,
       offset: (page.value - 1) * pageSize.value,
     })
@@ -115,6 +85,17 @@ async function load() {
 function reload() {
   page.value = 1
   load()
+}
+
+function handleFilterChange(filters: {
+  channel?: string[]
+  status?: DeliveryStatus[]
+  kind?: DeliveryKind[]
+}) {
+  if (filters.channel) query.channel = filters.channel[0]
+  if (filters.status) query.status = filters.status[0]
+  if (filters.kind) query.kind = filters.kind[0]
+  reload()
 }
 
 onMounted(async () => {

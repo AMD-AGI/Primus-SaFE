@@ -1,36 +1,45 @@
 <template>
-  <div class="flex flex-wrap items-center gap-3">
-    <el-radio-group v-model="state" @change="reload">
-      <el-radio-button value="">All</el-radio-button>
-      <el-radio-button value="active">Active</el-radio-button>
-      <el-radio-button value="pending">Pending</el-radio-button>
-      <el-radio-button value="expired">Expired</el-radio-button>
-    </el-radio-group>
-    <el-button class="ml-auto" :icon="Refresh" @click="load">Refresh</el-button>
-    <el-button v-if="userStore.isManager" type="primary" :icon="Plus" @click="openCreate()">
-      New Silence
-    </el-button>
-  </div>
+  <AlertTableLayout
+    v-model:page="page"
+    v-model:page-size="pageSize"
+    :total="totalCount"
+    @current-change="load"
+    @size-change="reload"
+  >
+    <template #toolbar>
+      <el-button class="ml-auto" :icon="Refresh" @click="load">Refresh</el-button>
+      <el-button v-if="userStore.isManager" type="primary" :icon="Plus" @click="openCreate()">
+        New Silence
+      </el-button>
+    </template>
 
-  <el-alert
-    v-if="unavailable.length"
-    class="mt-4"
-    type="warning"
-    show-icon
-    :closable="false"
-    :title="`Silences acting on the alerts of ${unavailableText(unavailable)} may be missing.`"
-  />
-  <el-alert
-    v-if="truncated.length"
-    class="mt-4"
-    type="warning"
-    show-icon
-    :closable="false"
-    :title="`Silences acting on older alerts of ${truncated.join(', ')} may be missing: their alerts were read only in part.`"
-  />
+    <template #notices>
+      <el-alert
+        v-if="unavailable.length"
+        class="shrink-0"
+        type="warning"
+        show-icon
+        :closable="false"
+        :title="`Silences acting on the alerts of ${unavailableText(unavailable)} may be missing.`"
+      />
+      <el-alert
+        v-if="truncated.length"
+        class="shrink-0"
+        type="warning"
+        show-icon
+        :closable="false"
+        :title="`Silences acting on older alerts of ${truncated.join(', ')} may be missing: their alerts were read only in part.`"
+      />
+    </template>
 
-  <el-card class="mt-4 safe-card" shadow="never">
-    <el-table :data="rows" v-loading="loading" :element-loading-text="$loadingText">
+    <el-table
+      :data="rows"
+      height="100%"
+      size="large"
+      v-loading="loading"
+      :element-loading-text="$loadingText"
+      @filter-change="handleFilterChange"
+    >
       <el-table-column label="Name" min-width="200">
         <template #default="{ row }">
           <div class="font-medium">{{ row.name }}</div>
@@ -54,17 +63,24 @@
           </div>
         </template>
       </el-table-column>
-      <el-table-column label="State" width="110">
+      <el-table-column
+        label="State"
+        width="110"
+        column-key="state"
+        :filters="stateFilters"
+        :filtered-value="state ? [state] : []"
+        :filter-multiple="false"
+      >
         <template #default="{ row }">
           <el-tag :type="SILENCE_STATE_TAG[row.state as SilenceState]" size="small">
             {{ row.state }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="Starts" width="170">
+      <el-table-column label="Starts" width="184">
         <template #default="{ row }">{{ formatTimeStr(row.startsAt) }}</template>
       </el-table-column>
-      <el-table-column label="Ends" width="170">
+      <el-table-column label="Ends" width="184">
         <template #default="{ row }">{{ formatTimeStr(row.endsAt) }}</template>
       </el-table-column>
       <el-table-column label="Created By" prop="createdBy" width="140" />
@@ -104,17 +120,7 @@
         </template>
       </el-table-column>
     </el-table>
-    <el-pagination
-      v-model:current-page="page"
-      v-model:page-size="pageSize"
-      class="mt-4 justify-end"
-      :page-sizes="[20, 50, 100]"
-      :total="totalCount"
-      layout="total, sizes, prev, pager, next"
-      @current-change="load"
-      @size-change="reload"
-    />
-  </el-card>
+  </AlertTableLayout>
 
   <SilenceDialog v-model="dialogVisible" :from="copyFrom" @created="reload" />
 </template>
@@ -128,6 +134,7 @@ import { deleteSilence, expireSilence, listSilences } from '@/services/alert'
 import type { Silence, SilenceState, UnavailableCluster } from '@/services/alert/type'
 import { useUserStore } from '@/stores/user'
 import { formatTimeStr } from '@/utils'
+import AlertTableLayout from './Components/AlertTableLayout.vue'
 import SilenceDialog from './Components/SilenceDialog.vue'
 import { SILENCE_STATE_TAG, formatMatcher, unavailableText } from './alertView'
 import { confirmDelete } from './confirmDelete'
@@ -135,7 +142,8 @@ import { confirmDelete } from './confirmDelete'
 const router = useRouter()
 const userStore = useUserStore()
 
-const state = ref<SilenceState | ''>('')
+const stateFilters = Object.keys(SILENCE_STATE_TAG).map((value) => ({ text: value, value }))
+const state = ref<SilenceState>()
 const rows = ref<Silence[]>([])
 const totalCount = ref(0)
 const unavailable = ref<UnavailableCluster[]>([])
@@ -153,7 +161,7 @@ async function load() {
   loading.value = true
   try {
     const res = await listSilences({
-      state: state.value || undefined,
+      state: state.value,
       limit: pageSize.value,
       offset: (page.value - 1) * pageSize.value,
     })
@@ -170,6 +178,11 @@ async function load() {
 function reload() {
   page.value = 1
   load()
+}
+
+function handleFilterChange(filters: { state: SilenceState[] }) {
+  state.value = filters.state[0]
+  reload()
 }
 
 const openCreate = (from?: Silence) => {

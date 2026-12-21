@@ -1,172 +1,165 @@
 <template>
-  <div class="grid grid-cols-3 gap-4">
-    <StatCard
-      label="Firing"
-      :value="summary ? total(summary.firing) : '-'"
-      :caption="summary ? breakdown(summary.firing) : undefined"
-    />
-    <StatCard
-      label="Resolved"
-      :value="summary ? total(summary.resolved) : '-'"
-      :caption="summary ? breakdown(summary.resolved) : undefined"
-    />
-    <StatCard label="Silenced" :value="summary?.silenced ?? '-'" />
-  </div>
+  <AlertTableLayout
+    v-model:page="page"
+    v-model:page-size="pageSize"
+    :total="totalCount"
+    @current-change="loadList"
+    @size-change="onSizeChange"
+  >
+    <template #toolbar>
+      <el-select
+        :model-value="windowOf(route.query)"
+        aria-label="Time range"
+        class="w-40"
+        @update:model-value="
+          (v: AlertWindow) => setQuery({ window: v === DEFAULT_WINDOW ? undefined : v })
+        "
+      >
+        <el-option v-for="(label, w) in WINDOW_LABEL" :key="w" :label="label" :value="w" />
+      </el-select>
+      <div class="flex items-center gap-5 fs-label">
+        <el-tooltip
+          v-for="{ text, value } in stateFilters"
+          :key="value"
+          :disabled="!summary"
+          :content="summary ? breakdown(summary[value]) : ''"
+          placement="top"
+        >
+          <span class="inline-flex cursor-help items-center gap-1.5" tabindex="0">
+            {{ text }}
+            <el-text :type="STATE_TAG[value]" class="fs-subtitle font-semibold">
+              {{ summary ? total(summary[value]) : '-' }}
+            </el-text>
+          </span>
+        </el-tooltip>
+        <span class="inline-flex items-center gap-1.5">
+          Silenced
+          <span class="fs-subtitle font-semibold">{{ summary?.silenced ?? '-' }}</span>
+        </span>
+      </div>
+      <el-tag
+        v-for="s in scopes"
+        :key="s.key"
+        closable
+        effect="plain"
+        @close="setQuery({ [s.key]: undefined })"
+      >
+        {{ s.label }}: {{ s.value }}
+      </el-tag>
+      <el-button class="ml-auto" :icon="Refresh" @click="reload">Refresh</el-button>
+    </template>
 
-  <div class="flex flex-wrap items-center gap-3 mt-4">
-    <el-select
-      :model-value="filter.cluster"
-      placeholder="All clusters"
-      clearable
-      filterable
-      class="w-48"
-      @update:model-value="(v?: string) => setQuery({ cluster: v || undefined })"
-    >
-      <el-option
-        v-for="c in clusterStore.items"
-        :key="c.clusterId"
-        :label="c.clusterId"
-        :value="c.clusterId"
+    <template #notices>
+      <el-alert
+        v-if="unavailable.length"
+        class="shrink-0"
+        type="warning"
+        show-icon
+        :closable="false"
+        :title="`Alerts of ${unavailableText(unavailable)} are not shown.`"
       />
-    </el-select>
-    <el-select
-      :model-value="filter.state"
-      placeholder="All states"
-      clearable
-      class="w-36"
-      @update:model-value="(v?: string) => setQuery({ state: v || undefined })"
-    >
-      <el-option label="Firing" value="firing" />
-      <el-option label="Resolved" value="resolved" />
-    </el-select>
-    <el-select
-      :model-value="severitiesOf(route.query)"
-      placeholder="All severities"
-      multiple
-      collapse-tags
-      clearable
-      class="w-56"
-      @update:model-value="(v: string[]) => setQuery({ severity: v.join(',') || undefined })"
-    >
-      <el-option v-for="s in SEVERITIES" :key="s" :label="s" :value="s" />
-    </el-select>
-    <el-select
-      :model-value="filter.silenced"
-      placeholder="Silenced or not"
-      clearable
-      class="w-40"
-      @update:model-value="(v?: boolean) => setQuery({ silenced: v === undefined ? v : String(v) })"
-    >
-      <el-option label="Silenced" :value="true" />
-      <el-option label="Not silenced" :value="false" />
-    </el-select>
-    <el-select
-      :model-value="windowOf(route.query)"
-      class="w-40"
-      @update:model-value="
-        (v: AlertWindow) => setQuery({ window: v === DEFAULT_WINDOW ? undefined : v })
-      "
-    >
-      <el-option v-for="(label, w) in WINDOW_LABEL" :key="w" :label="label" :value="w" />
-    </el-select>
-    <el-tag
-      v-for="s in scopes"
-      :key="s.key"
-      closable
-      effect="plain"
-      @close="setQuery({ [s.key]: undefined })"
-    >
-      {{ s.label }}: {{ s.value }}
-    </el-tag>
-    <el-button class="ml-auto" :icon="Refresh" @click="reload">Refresh</el-button>
-  </div>
+      <el-alert
+        v-if="truncated.length"
+        class="shrink-0"
+        type="warning"
+        show-icon
+        :closable="false"
+        :title="`Alerts of ${truncated.join(', ')} were read only in part: only the newest are listed and counted.`"
+      />
+    </template>
 
-  <el-alert
-    v-if="unavailable.length"
-    class="mt-4"
-    type="warning"
-    show-icon
-    :closable="false"
-    :title="`Alerts of ${unavailableText(unavailable)} are not shown.`"
-  />
-  <el-alert
-    v-if="truncated.length"
-    class="mt-4"
-    type="warning"
-    show-icon
-    :closable="false"
-    :title="`Alerts of ${truncated.join(', ')} were read only in part: only the newest are listed and counted.`"
-  />
-
-  <el-card class="mt-4 safe-card" shadow="never">
     <el-table
       :data="rows"
+      height="100%"
+      size="large"
       v-loading="loading"
       :element-loading-text="$loadingText"
       row-class-name="cursor-pointer"
       @row-click="openAlert"
+      @filter-change="handleFilterChange"
     >
-      <el-table-column label="Severity" width="110">
+      <el-table-column label="Alert" min-width="240">
+        <template #default="{ row }">
+          <div class="fs-label font-semibold text-[var(--safe-text)]">{{ row.name }}</div>
+          <el-text v-if="row.summary" class="mt-1 fs-body safe-muted align-top" :line-clamp="3">
+            {{ row.summary }}
+          </el-text>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="Subject / Cluster"
+        min-width="176"
+        column-key="cluster"
+        :filters="clusterFilters"
+        :filtered-value="filter.cluster ? [filter.cluster] : []"
+        :filter-multiple="false"
+      >
+        <template #default="{ row }">
+          <AlertSubjectLink :subject="row.subject" />
+          <div class="fs-body safe-muted">
+            {{ row.subject.kind }}
+            <span v-if="row.subject.name !== row.cluster"> · {{ row.cluster }}</span>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="State"
+        column-key="state"
+        width="104"
+        :filters="stateFilters"
+        :filtered-value="filter.state ? [filter.state] : []"
+        :filter-multiple="false"
+      >
+        <template #default="{ row }">
+          <el-tag :type="STATE_TAG[row.state as AlertState]" effect="plain" size="small">
+            {{ row.state }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="Severity"
+        column-key="severity"
+        width="112"
+        :filters="SEVERITY_FILTERS"
+        :filtered-value="severitiesOf(route.query)"
+        :filter-multiple="true"
+      >
         <template #default="{ row }">
           <el-tag :type="SEVERITY_TAG[row.severity as AlertSeverity] ?? 'info'" size="small">
             {{ row.severity }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="Alert" min-width="280">
+      <el-table-column
+        label="Silenced"
+        column-key="silenced"
+        width="112"
+        :filters="silencedFilters"
+        :filtered-value="filter.silenced === undefined ? [] : [String(filter.silenced)]"
+        :filter-multiple="false"
+      >
         <template #default="{ row }">
-          <div class="font-medium">{{ row.name }}</div>
-          <div class="text-[12px] text-[var(--el-text-color-secondary)] truncate">
-            {{ row.summary }}
-          </div>
+          <el-tooltip v-if="row.silenced" :content="row.silences.join(', ')" placement="top">
+            <el-tag type="info" effect="plain" size="small">Yes</el-tag>
+          </el-tooltip>
+          <span v-else class="safe-muted">No</span>
         </template>
       </el-table-column>
-      <el-table-column label="Subject" min-width="220">
+      <el-table-column label="Started / Last Seen" width="184">
         <template #default="{ row }">
-          <AlertSubjectLink :subject="row.subject" />
-          <div class="text-[12px] text-[var(--el-text-color-secondary)]">
-            {{ row.subject.kind }} · {{ row.cluster }}
-          </div>
+          <div>{{ formatTimeStr(row.startsAt) }}</div>
+          <div class="fs-body safe-muted">{{ formatTimeStr(row.lastSeenAt) }}</div>
         </template>
       </el-table-column>
-      <el-table-column label="State" width="190">
-        <template #default="{ row }">
-          <div class="flex items-center gap-2">
-            <el-tag :type="STATE_TAG[row.state as AlertState]" effect="plain" size="small">
-              {{ row.state }}
-            </el-tag>
-            <el-tooltip v-if="row.silenced" :content="row.silences.join(', ')" placement="top">
-              <el-tag type="info" effect="plain" size="small">silenced</el-tag>
-            </el-tooltip>
-          </div>
-        </template>
-      </el-table-column>
-      <el-table-column label="Started" width="170">
-        <template #default="{ row }">{{ formatTimeStr(row.startsAt) }}</template>
-      </el-table-column>
-      <el-table-column label="Last Seen" width="170">
-        <template #default="{ row }">{{ formatTimeStr(row.lastSeenAt) }}</template>
-      </el-table-column>
-      <el-table-column label="Count" prop="count" width="80" align="right" />
+      <el-table-column label="Count" prop="count" width="80" align="right" fixed="right" />
     </el-table>
-    <el-pagination
-      v-model:current-page="page"
-      v-model:page-size="pageSize"
-      class="mt-4 justify-end"
-      :page-sizes="[20, 50, 100]"
-      :total="totalCount"
-      layout="total, sizes, prev, pager, next"
-      @current-change="loadList"
-      @size-change="onSizeChange"
-    />
-  </el-card>
+  </AlertTableLayout>
 </template>
 
 <script lang="ts" setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
-import StatCard from '@/components/Base/StatCard.vue'
 import { getAlertSummary, listAlerts } from '@/services/alert'
 import type {
   AlertItem,
@@ -179,10 +172,12 @@ import type {
 import { useClusterStore } from '@/stores/cluster'
 import { formatTimeStr } from '@/utils'
 import AlertSubjectLink from './Components/AlertSubjectLink.vue'
+import AlertTableLayout from './Components/AlertTableLayout.vue'
 import {
   DEFAULT_WINDOW,
   SCOPE_FILTERS,
   SEVERITIES,
+  SEVERITY_FILTERS,
   SEVERITY_TAG,
   STATE_TAG,
   WINDOW_LABEL,
@@ -198,6 +193,18 @@ const route = useRoute()
 const router = useRouter()
 const clusterStore = useClusterStore()
 
+const clusterFilters = computed(() =>
+  clusterStore.items.map(({ clusterId }) => ({ text: clusterId, value: clusterId })),
+)
+const stateFilters: { text: string; value: AlertState }[] = [
+  { text: 'Firing', value: 'firing' },
+  { text: 'Resolved', value: 'resolved' },
+]
+const silencedFilters = [
+  { text: 'Yes', value: 'true' },
+  { text: 'No', value: 'false' },
+]
+
 const filter = computed(() => filterFromQuery(route.query))
 const scopes = computed(() =>
   (Object.keys(SCOPE_FILTERS) as ScopeKey[])
@@ -207,6 +214,14 @@ const scopes = computed(() =>
 
 const setQuery = (patch: Record<string, string | undefined>) =>
   router.replace({ query: { ...route.query, ...patch } })
+
+function handleFilterChange(changes: Record<string, string[]>) {
+  const patch: Record<string, string | undefined> = {}
+  for (const [key, values] of Object.entries(changes)) {
+    patch[key] = values.join(',') || undefined
+  }
+  setQuery(patch)
+}
 
 const openAlert = (row: AlertItem) =>
   router.push({

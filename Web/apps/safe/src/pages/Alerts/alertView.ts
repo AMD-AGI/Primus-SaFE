@@ -15,6 +15,7 @@ import { KindPathMap, type WorkloadKind } from '@/services/workload/type'
 import { DATA_PLANE_BUSY_ERROR_CODE, describeDataPlaneFailure } from '@/utils/httpStatus'
 
 export const SEVERITIES: AlertSeverity[] = ['critical', 'warning', 'info']
+export const SEVERITY_FILTERS = SEVERITIES.map((value) => ({ text: value, value }))
 
 export const SEVERITY_TAG: Record<AlertSeverity, 'danger' | 'warning' | 'info'> = {
   critical: 'danger',
