@@ -59,6 +59,10 @@ func NewHandler(mgr ctrlruntime.Manager, rc *robustclient.Client) (*Handler, err
 	if err != nil {
 		return nil, err
 	}
+	gpuWindows, err := gpuWindowsOf(mgr, rc)
+	if err != nil {
+		return nil, err
+	}
 	h := &Handler{
 		Client:           mgr.GetClient(),
 		clientSet:        clientSet,
@@ -66,7 +70,7 @@ func NewHandler(mgr ctrlruntime.Manager, rc *robustclient.Client) (*Handler, err
 		httpClient:       httpclient.NewClient(),
 		clientManager:    commonutils.NewObjectManagerSingleton(),
 		accessController: authority.NewAccessController(mgr.GetClient()),
-		gpuWindows:       newGPUWindowSource(gpuClusterClients(commonutils.NewObjectManagerSingleton()), rc),
+		gpuWindows:       gpuWindows,
 	}
 	return h, nil
 }
