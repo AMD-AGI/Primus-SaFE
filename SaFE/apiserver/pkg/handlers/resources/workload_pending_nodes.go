@@ -1,0 +1,140 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package resources
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/klog/v2"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+)
+
+// requiredNodeLimit is how many of the nodes a workload must run on are looked up.
+const requiredNodeLimit = 10
+
+// requiredNodes is the nodes a workload must run on, and those of them that are not in its cluster.
+// complete is true when every one of them was looked up, so that the absent ones are all that are absent.
+type requiredNodes struct {
+	cluster  string
+	names    []string
+	absent   []string
+	complete bool
+}
+
+// requiredNodeNames returns the nodes a workload must run on: the nodes it specifies, when its affinity to
+// them is required or not stated.
+func requiredNodeNames(w *v1.Workload) []string {
+	if w == nil {
+		return nil
+	}
+	if affinity, stated := w.Annotations[v1.NodesAffinityAnnotation]; stated && affinity != common.NodesAffinityRequired {
+		return nil
+	}
+	var names []string
+	for _, name := range commonworkload.GetSpecifiedNodes(w) {
+		if name = strings.TrimSpace(name); name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// readRequiredNodes looks up the nodes a workload must run on in its cluster. Without a client, it returns
+// the nodes alone.
+func readRequiredNodes(ctx context.Context, clientSet kubernetes.Interface, w *v1.Workload) requiredNodes {
+	nodes := requiredNodes{names: requiredNodeNames(w)}
+	if clientSet == nil || len(nodes.names) == 0 {
+		return nodes
+	}
+	nodes.cluster = v1.GetClusterId(w)
+	nodes.complete = len(nodes.names) <= requiredNodeLimit
+	for _, name := range nodes.names[:min(len(nodes.names), requiredNodeLimit)] {
+		present, err := nodeInCluster(ctx, clientSet, name)
+		if err != nil {
+			klog.ErrorS(err, "failed to look up a specified node for pending evidence", "node", name)
+			nodes.complete = false
+		} else if !present {
+			nodes.absent = append(nodes.absent, name)
+		}
+	}
+	return nodes
+}
+
+// nodeInCluster reports whether the cluster has a node of the name, or one that carries it as its hostname.
+func nodeInCluster(ctx context.Context, clientSet kubernetes.Interface, name string) (bool, error) {
+	_, err := clientSet.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
+	if err == nil {
+		return true, nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	list, err := clientSet.CoreV1().Nodes().List(ctx, metav1.ListOptions{
+		LabelSelector: labels.Set{v1.K8sHostName: name}.String(),
+		Limit:         1,
+	})
+	if err != nil {
+		return false, err
+	}
+	return len(list.Items) > 0, nil
+}
+
+// line states the nodes the workload must run on, and those of them that are not in its cluster.
+// It is empty for a workload that must run on no named node.
+func (n requiredNodes) line() string {
+	if len(n.names) == 0 {
+		return ""
+	}
+	line := "the workload must run on " + nodeWords(n.names) + ", as it specifies"
+	if len(n.absent) == 1 {
+		line += fmt.Sprintf("; %s is not in cluster %s", n.absent[0], n.cluster)
+	} else if len(n.absent) > 1 {
+		line += fmt.Sprintf("; %s are not in cluster %s", strings.Join(n.absent, ", "), n.cluster)
+	}
+	return clipText(line, pendingEvidenceLineLimit)
+}
+
+// sentence explains a workload of which no required node is in its cluster: the cause on the first line,
+// and how it can start on the line after it. It is empty when one of them is there or was not looked up.
+func (n requiredNodes) sentence() string {
+	if !n.complete || len(n.names) == 0 || len(n.absent) != len(n.names) {
+		return ""
+	}
+	if len(n.names) == 1 {
+		return fmt.Sprintf("It cannot start: it must run on %s, which is not in cluster %s.\n"+
+			"It starts only if a node of that name joins the cluster; otherwise create it again without a specified node, "+
+			"or with one that is in the cluster.", nodeWords(n.names), n.cluster)
+	}
+	return fmt.Sprintf("It cannot start: it must run on %s, none of which is in cluster %s.\n"+
+		"It starts only if a node of one of those names joins the cluster; otherwise create it again without specified nodes, "+
+		"or with ones that are in the cluster.", nodeWords(n.names), n.cluster)
+}
+
+// nodeWords names one node, or several of which any one serves.
+func nodeWords(names []string) string {
+	if len(names) == 1 {
+		return "node " + names[0]
+	}
+	return "one of nodes " + strings.Join(names, ", ")
+}
+
+// requiredNodeLines states the nodes the workload must run on as one evidence line, or none.
+func (h *Handler) requiredNodeLines(ctx context.Context, w *v1.Workload) []string {
+	if line := readRequiredNodes(ctx, h.dataPlaneClientSet(w), w).line(); line != "" {
+		return []string{line}
+	}
+	return nil
+}

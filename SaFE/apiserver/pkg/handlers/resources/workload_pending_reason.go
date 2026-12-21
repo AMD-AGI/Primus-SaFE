@@ -249,7 +249,8 @@ func summaryLines(reply string) string {
 }
 
 // collectPendingEvidence gathers provisioning status, data-plane pod facts, and job-manager lines.
-// When any of them exists, the request of the workload and the pool its pods wait on are stated first.
+// When any of them exists, the request of the workload, the nodes it must run on and the pool its pods wait on
+// are stated first.
 // The second result is the strongest single fact, used when the summary is unavailable.
 func (h *Handler) collectPendingEvidence(ctx context.Context, w *v1.Workload) (string, string) {
 	if w == nil {
@@ -274,7 +275,7 @@ func (h *Handler) collectPendingEvidence(ctx context.Context, w *v1.Workload) (s
 	if len(lines) == 0 {
 		return "", ""
 	}
-	lines = slices.Concat(requestLines(w, time.Now()), h.siteContextLines(ctx, w), lines)
+	lines = slices.Concat(requestLines(w, time.Now()), h.requiredNodeLines(ctx, w), h.siteContextLines(ctx, w), lines)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Workload %s is %s, queuePosition %d.\n", w.Name, w.Status.Phase, w.Status.QueuePosition)
 	for _, line := range lines {

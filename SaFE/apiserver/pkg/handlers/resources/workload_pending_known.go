@@ -103,6 +103,11 @@ func (h *Handler) knownPendingReason(ctx context.Context, w *v1.Workload) string
 		return ""
 	}
 	clientSet := factory.ClientSet()
+	if w.Status.Phase == v1.WorkloadPending {
+		if sentence := readRequiredNodes(ctx, clientSet, w).sentence(); sentence != "" {
+			return sentence
+		}
+	}
 	refusals := scaleUpRefusalsOf(ctx, clientSet, w.Name)
 	if len(refusals) == 0 {
 		return ""
