@@ -96,15 +96,16 @@ rules, checked when the Workload is created:
 - It lies under a `hostpath` volume the workspace mounts into sandboxes, and that volume is not
   `ReadOnlyMany`, does not have `enableUserDir` and has no `subPath`.
 - No other `hostpath` volume of the workspace, whatever it is mounted into, contains that
-  volume's directory or lies between it and the path, and the path is in no user directory
-  (`users` and below) of a volume with `enableUserDir`.
+  volume's directory or lies between it and the path, and the path neither lies in nor contains
+  the user directories (`users` and below) of a volume with `enableUserDir`.
 - The path contains the directory of no other `hostpath` volume of the workspace.
 - The path is not a read-only shared path (`sharedPaths[].readOnly`) of a `hostpath` volume of
   the workspace, does not lie under one and does not contain one.
 - No `hostpath` volume of another workspace of the same cluster mounts a directory that
-  contains that volume's directory.
-- For a volume with a `subPath`, its `hostPath` counts in the two rules on containing volumes
-  as well as the directory it mounts.
+  contains that volume's directory or lies inside the path, and the path neither lies in nor
+  contains the user directories of such a volume.
+- For a volume with a `subPath`, its `hostPath` counts in the rules on other volumes as well as
+  the directory it mounts.
 - No `hostpath` entry of the sandbox equals or contains another, so no read-only directory lies
   inside a read-write one.
 - The sandbox does not mount workspace storage, read-write or read-only, and that cannot be
@@ -127,7 +128,8 @@ its path is refused.
 A listed entry that no longer meets the rules about the workspace's volumes is mounted
 read-only. A sandbox is not started when its workspace does not mount one of its entries into
 sandboxes, or when another workspace has come to mount a directory that contains the volume of
-one of its read-write entries.
+one of its read-write entries, lies inside such an entry, or has user directories the entry
+overlaps.
 
 The platform does not create, size or clean up these directories, and sandboxes that mount the
 same directory share it.

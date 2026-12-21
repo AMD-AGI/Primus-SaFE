@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -550,8 +551,10 @@ func (r *DispatcherReconciler) generateK8sObject(ctx context.Context,
 
 // checkSandboxReadWriteVolumes refuses to render a sandbox with a hostpath entry it mounts
 // read-write (sandboxHostPathReadOnly) whose volume lies inside a directory that a hostpath volume
-// of a workspace of the same cluster mounts (commonworkload.HostPathVolumeAbove). The webhook
-// refuses such an entry when the sandbox is created, and a workspace can add the volume afterwards.
+// of a workspace of the same cluster mounts (commonworkload.HostPathVolumeAbove), or that contains
+// such a directory or overlaps the user directories of such a volume
+// (commonworkload.HostPathVolumeInside). The webhook refuses such an entry when the sandbox is
+// created, and a workspace can add the volume afterwards.
 // The refusal is an internal error, which is not retried; a failure to list the workspaces is
 // returned as it is.
 func (r *DispatcherReconciler) checkSandboxReadWriteVolumes(ctx context.Context,
@@ -575,6 +578,12 @@ func (r *DispatcherReconciler) checkSandboxReadWriteVolumes(ctx context.Context,
 			return commonerrors.NewInternalError(fmt.Sprintf(
 				"workspace %s mounts %s, which contains the volume %s of %s, a read-write hostpath of the sandbox",
 				name, above, root, hostpath))
+		}
+		if name, inside := commonworkload.HostPathVolumeInside(workspaces.Items, workspace.Spec.Cluster,
+			filepath.Clean(hostpath)); inside != "" {
+			return commonerrors.NewInternalError(fmt.Sprintf(
+				"the read-write hostpath %s of the sandbox reaches %s, which workspace %s mounts",
+				hostpath, inside, name))
 		}
 	}
 	return nil

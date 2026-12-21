@@ -151,6 +151,19 @@ func TestValidateSandboxReadWriteHostPath(t *testing.T) {
 	readOnlyUnderOtherWorkspace.Spec.Workspace = "ws-below"
 	assert.NilError(t, v.validateSandbox(ctx, readOnlyUnderOtherWorkspace, nil))
 
+	// The entry contains the directory a workspace of the same cluster mounts; an entry beside
+	// that directory, and the same entry mounted read-only, do not.
+	aboveOtherWorkspace := readWriteSandbox(`["/pool"]`, "/pool")
+	aboveOtherWorkspace.Spec.Workspace = "ws-above"
+	assert.ErrorContains(t, v.validateSandbox(ctx, aboveOtherWorkspace, nil),
+		"/pool reaches /pool/team, which workspace ws-below mounts")
+	besideOtherWorkspace := readWriteSandbox(`["/pool/other"]`, "/pool/other")
+	besideOtherWorkspace.Spec.Workspace = "ws-above"
+	assert.NilError(t, v.validateSandbox(ctx, besideOtherWorkspace, nil))
+	readOnlyAboveOtherWorkspace := readWriteSandbox(`[]`, "/pool")
+	readOnlyAboveOtherWorkspace.Spec.Workspace = "ws-above"
+	assert.NilError(t, v.validateSandbox(ctx, readOnlyAboveOtherWorkspace, nil))
+
 	// Entries that contain one another stay allowed for a sandbox with no read-write entry.
 	assert.NilError(t, v.validateSandbox(ctx, sandboxWorkload("/shared_nfs", "/shared_nfs/models"), nil))
 }

@@ -2237,7 +2237,8 @@ func (v *WorkloadValidator) validateSandbox(ctx context.Context, newWorkload, ol
 
 // validateSandboxReadWriteVolumes refuses a read-write hostpath entry of a sandbox whose volume
 // lies inside a directory that a hostpath volume of a workspace of the same cluster mounts
-// (commonworkload.HostPathVolumeAbove).
+// (commonworkload.HostPathVolumeAbove), and one that contains such a directory or overlaps the
+// user directories of such a volume (commonworkload.HostPathVolumeInside).
 func (v *WorkloadValidator) validateSandboxReadWriteVolumes(ctx context.Context,
 	workload *v1.Workload, workspace *v1.Workspace) error {
 	readWrite, _ := v1.ReadWriteHostPaths(workload)
@@ -2253,6 +2254,11 @@ func (v *WorkloadValidator) validateSandboxReadWriteVolumes(ctx context.Context,
 		if name, above := commonworkload.HostPathVolumeAbove(workspaces.Items, workspace.Spec.Cluster, root); above != "" {
 			return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation),
 				fmt.Sprintf("workspace %s mounts %s, which contains the volume %s of %s", name, above, root, path))
+		}
+		if name, inside := commonworkload.HostPathVolumeInside(workspaces.Items, workspace.Spec.Cluster,
+			filepath.Clean(path)); inside != "" {
+			return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation),
+				fmt.Sprintf("%s reaches %s, which workspace %s mounts", path, inside, name))
 		}
 	}
 	return nil
@@ -2299,7 +2305,7 @@ func validateSandboxReadWriteHostPath(workload *v1.Workload, workspace *v1.Works
 		if !commonworkload.SandboxReadWriteHostPath(workspace, path) {
 			return field.Forbidden(annotation, fmt.Sprintf(
 				"%s does not lie under a single writable hostpath volume without user directories of workspace %s, "+
-					"or contains the directory of another hostpath volume",
+					"or contains the directory or the user directories of a hostpath volume",
 				path, workload.Spec.Workspace))
 		}
 	}

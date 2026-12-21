@@ -183,6 +183,41 @@ func TestSandboxReadWriteHostPathUnderOtherWorkspace(t *testing.T) {
 	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps/tickets/t1": false})
 }
 
+// A sandbox with a read-write entry is not rendered while a workspace of the same cluster mounts a
+// directory inside the entry. An entry beside that directory, a workspace of another cluster, and
+// a sandbox without a read-write entry change nothing.
+func TestSandboxReadWriteHostPathAboveOtherWorkspace(t *testing.T) {
+	inner := readWriteWorkspace()
+	inner.Name = "ws-inner"
+	inner.Spec.Volumes = []v1.WorkspaceVolume{{Id: 1, Type: v1.HOSTPATH, MountPath: "/t", HostPath: "/apps/tickets"}}
+	elsewhere := inner.DeepCopy()
+	elsewhere.Spec.Cluster = "another-cluster"
+	storageOff := func(w *v1.Workload) {
+		metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.UseWorkspaceStorageAnnotation, "false")
+	}
+	readWrite := func(value string) func(*v1.Workload) {
+		return func(w *v1.Workload) {
+			storageOff(w)
+			metav1.SetMetaDataAnnotation(&w.ObjectMeta, v1.WorkloadHostPathReadWriteAnnotation, value)
+		}
+	}
+	_, _, _, err := renderWorkloadAmong(t, common.SandboxKind, readWriteWorkspace(), []*v1.Workspace{inner},
+		[]string{"/apps/"}, readWrite(`["/apps"]`))
+	assert.ErrorContains(t, err,
+		"the read-write hostpath /apps/ of the sandbox reaches /apps/tickets, which workspace ws-inner mounts")
+	_, _, _, err = renderWorkloadAmong(t, common.SandboxKind, readWriteWorkspace(), []*v1.Workspace{inner},
+		[]string{"/apps"}, storageOff)
+	assert.NilError(t, err)
+	_, _, _, err = renderWorkloadAmong(t, common.SandboxKind, readWriteWorkspace(), []*v1.Workspace{inner},
+		[]string{"/apps/cache"}, readWrite(`["/apps/cache"]`))
+	assert.NilError(t, err)
+	obj, workload, spec, err := renderWorkloadAmong(t, common.SandboxKind, readWriteWorkspace(),
+		[]*v1.Workspace{elsewhere}, []string{"/apps"}, readWrite(`["/apps"]`))
+	assert.NilError(t, err)
+	got := mountReadOnly(t, obj, workload, spec, workspaceOrHostPathVolume)
+	assert.DeepEqual(t, got["containers"], map[string]bool{"/apps": false})
+}
+
 // An entry that is a read-only shared path of a volume, lies under one or contains one is mounted
 // read-only, whatever the read-write annotation lists, on the cluster's own nodes and on external
 // capacity; an entry beside the shared path is mounted read-write.
