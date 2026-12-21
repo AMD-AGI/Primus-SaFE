@@ -33,7 +33,11 @@ const (
 	siteTestCapacityLine = "pool pool-a capacity AtCapacity=False, BelowLimits: 1.00 of maxRunning 60 machines held"
 	siteTestGPUResource  = "amd.com/gpu"
 	siteTestNodeLine     = "pool pool-a nodes each have 8 GPU, 236 CPU"
-	siteTestSharedLine   = "pool pool-a has not reached its own limits and the workload has left the Primus-SaFE queue: " +
+	siteTestLimitLine    = "pod/" + knownTestWorkload + "-master-0 has no node requested for it: it waits for room in pool pool-a, " +
+		"which has reached its own limit and requests no further node until it holds fewer"
+	siteTestRequestedLine = "pod/" + knownTestWorkload + "-master-0 already has a node requested for it: " +
+		"it does not wait for room in pool pool-a, though the pool has reached its own limit"
+	siteTestSharedLine = "pool pool-a has not reached its own limits and the workload has left the Primus-SaFE queue: " +
 		"the wait is in the queue of the site's scheduler, for a free node"
 )
 
@@ -151,6 +155,9 @@ func TestSiteContextLinesOf(t *testing.T) {
 	otherPool := siteTestPoolObject()
 	otherPool.SetName("pool-b")
 	assert.NoError(t, unstructured.SetNestedField(otherPool.Object, "another-namespace", "spec", "namespace"))
+	heldBack := knownTestPod("")
+	heldBack.Status.Conditions = []corev1.PodCondition{{Type: commonworkload.NodeProvisioningConditionType,
+		Status: corev1.ConditionFalse, Reason: string(commonworkload.NodeRequestHeld)}}
 	fullPool := siteTestPoolObject()
 	assert.NoError(t, unstructured.SetNestedSlice(fullPool.Object, []interface{}{
 		map[string]interface{}{"type": poolCapacityCondition, "status": "True", "reason": "MaxRunning"}}, "status", "conditions"))
@@ -186,6 +193,27 @@ func TestSiteContextLinesOf(t *testing.T) {
 			},
 		},
 		{
+			name:    "a pod with no node requested, of a pool at its limit",
+			pod:     heldBack,
+			objects: []runtime.Object{fullPool, siteTestNodeClassObject()},
+			want: []string{
+				"pool pool-a capacity AtCapacity=True, MaxRunning",
+				siteTestNodeLine,
+				"pool pool-a submits under QoS " + knownTestQoS,
+				siteTestLimitLine,
+			},
+		},
+		{
+			name:    "a pod not told why it waits, of a pool at its limit",
+			pod:     knownTestPod(""),
+			objects: []runtime.Object{fullPool, siteTestNodeClassObject()},
+			want: []string{
+				"pool pool-a capacity AtCapacity=True, MaxRunning",
+				siteTestNodeLine,
+				"pool pool-a submits under QoS " + knownTestQoS,
+			},
+		},
+		{
 			name:    "a queued pod of a pool at its limit",
 			pod:     siteTestQueuedPod("1", "8"),
 			objects: []runtime.Object{fullPool, siteTestNodeClassObject()},
@@ -193,6 +221,7 @@ func TestSiteContextLinesOf(t *testing.T) {
 				"pool pool-a capacity AtCapacity=True, MaxRunning",
 				siteTestNodeLine,
 				"pool pool-a submits under QoS " + knownTestQoS,
+				siteTestRequestedLine,
 			},
 		},
 		{
@@ -355,6 +384,20 @@ func TestWholeNodeLine(t *testing.T) {
 			assert.Equal(t, tt.want, wholeNodeLine(pod, tt.node))
 		})
 	}
+}
+
+// TestPoolLimitLine checks that a pod of a pool at its limit is said to wait for room in the pool when it is told
+// that no node is requested for it, and not to wait for it when a node is requested for it, and that a pod not
+// told why it waits and other pools say nothing.
+func TestPoolLimitLine(t *testing.T) {
+	atLimit := poolFacts{name: siteTestPool, capacity: poolAtLimit + ", MaxRunning"}
+	held := siteTestQueuedPod("8", "236")
+	held.Status.Conditions[0].Reason = string(commonworkload.NodeRequestHeld)
+	assert.Equal(t, siteTestLimitLine, poolLimitLine(held, atLimit))
+	assert.Empty(t, poolLimitLine(knownTestPod(""), atLimit))
+	assert.Equal(t, siteTestRequestedLine, poolLimitLine(siteTestQueuedPod("8", "236"), atLimit))
+	assert.Empty(t, poolLimitLine(held, poolFacts{name: siteTestPool, capacity: poolBelowLimits}))
+	assert.Empty(t, poolLimitLine(held, poolFacts{name: siteTestPool}))
 }
 
 // TestSharedSiteLine checks that the wait is said to be for the site once for a pool, only for a pod whose
