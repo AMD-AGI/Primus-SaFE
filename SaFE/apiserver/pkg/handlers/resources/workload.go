@@ -1556,6 +1556,9 @@ func (h *Handler) createPreheatWorkload(c *gin.Context, mainWorkload *v1.Workloa
 			Secrets:                 mainWorkload.Spec.Secrets,
 		},
 	}
+	if affinity, stated := mainWorkload.Annotations[v1.NodesAffinityAnnotation]; stated {
+		preheatWorkload.Annotations[v1.NodesAffinityAnnotation] = affinity
+	}
 	if len(mainQuery.SpecifiedNodes) > 0 && mainQuery.GetNodesAffinity() == common.NodesAffinityRequired {
 		preheatWorkload.Spec.Resources[0].Replica = len(mainQuery.SpecifiedNodes)
 	} else {

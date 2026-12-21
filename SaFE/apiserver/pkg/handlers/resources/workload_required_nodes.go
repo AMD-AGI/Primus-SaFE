@@ -22,7 +22,6 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
-	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
 // requiredNodeLimit is how many of the nodes a workload must run on are looked up one by one. More of them
@@ -33,48 +32,94 @@ const requiredNodeLimit = 10
 const requiredNodeCheckTimeout = 5 * time.Second
 
 // requiredNodes is the nodes a workload must run on, and those of them that are not in its cluster.
-// complete is true when every one of them was looked up, so that the absent ones are all that are absent.
+// others are the nodes that only one of its two node labels names: no pod runs on them, and absent holds
+// those of them that are not in the cluster as well.
+// complete is true when every node it must run on was looked up, so that the absent ones of them are all
+// that are absent.
 type requiredNodes struct {
 	cluster  string
 	names    []string
+	others   []string
 	absent   []string
 	complete bool
 }
 
 // requiredNodeNames returns the nodes a workload must run on: the nodes it specifies, when its affinity to
-// them is required or not stated. A workload placed on the nodes of an external claim must run on none of
-// them, as its pods are confined to the nodes of the claim.
-func requiredNodeNames(w *v1.Workload) []string {
+// them is required or not stated. A workload that names nodes both as specified nodes and in its hostname
+// label must run on a node that both name, and others are the nodes that only one of them names.
+// A workload placed on the nodes of an external claim must run on none of them, as its pods are confined
+// to the nodes of the claim.
+func requiredNodeNames(w *v1.Workload) (names, others []string) {
 	if w == nil {
-		return nil
+		return nil, nil
 	}
 	if state := w.Status.ExternalExecution; state != nil && state.ClaimId != "" &&
 		state.PlacementMode != v1.ExternalPlacementKubeScheduler {
-		return nil
+		return nil, nil
 	}
 	if affinity, stated := w.Annotations[v1.NodesAffinityAnnotation]; stated && affinity != common.NodesAffinityRequired {
-		return nil
+		return nil, nil
 	}
+	specified := nodeNamesOf(w.Spec.CustomerLabels[common.SpecifiedNodes])
+	hostnames := nodeNamesOf(w.Spec.CustomerLabels[v1.K8sHostName])
+	if len(specified) == 0 || len(hostnames) == 0 {
+		return append(specified, hostnames...), nil
+	}
+	for _, name := range specified {
+		if slices.Contains(hostnames, name) {
+			names = append(names, name)
+		} else {
+			others = append(others, name)
+		}
+	}
+	for _, name := range hostnames {
+		if !slices.Contains(specified, name) {
+			others = append(others, name)
+		}
+	}
+	return names, others
+}
+
+// nodeNamesOf returns the distinct node names of the value of a node label.
+func nodeNamesOf(value string) []string {
 	var names []string
-	for _, name := range commonworkload.GetSpecifiedNodes(w) {
-		if name = strings.TrimSpace(name); name != "" && !slices.Contains(names, name) {
+	for _, name := range strings.Fields(value) {
+		if !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}
 	return names
 }
 
+// disjoint reports a workload whose two node labels name no node in common.
+func (n requiredNodes) disjoint() bool {
+	return len(n.names) == 0 && len(n.others) > 0
+}
+
+// absentNames returns the nodes the workload must run on that are not in its cluster.
+func (n requiredNodes) absentNames() []string {
+	var absent []string
+	for _, name := range n.absent {
+		if slices.Contains(n.names, name) {
+			absent = append(absent, name)
+		}
+	}
+	return absent
+}
+
 // readRequiredNodes looks up every node a workload must run on in the cluster. Without a client, it returns
 // the nodes alone.
 func readRequiredNodes(ctx context.Context, clientSet kubernetes.Interface, cluster string, w *v1.Workload) requiredNodes {
-	nodes := requiredNodes{names: requiredNodeNames(w)}
-	if clientSet == nil || len(nodes.names) == 0 {
+	names, others := requiredNodeNames(w)
+	nodes := requiredNodes{names: names, others: others}
+	all := slices.Concat(names, others)
+	if clientSet == nil || len(all) == 0 {
 		return nodes
 	}
 	nodes.cluster = cluster
 	nodes.complete = true
 	var held map[string]bool
-	if len(nodes.names) > requiredNodeLimit {
+	if len(all) > requiredNodeLimit {
 		var err error
 		if held, err = clusterNodeNames(ctx, clientSet); err != nil {
 			klog.ErrorS(err, "failed to list the nodes of the cluster for the specified nodes", "cluster", cluster)
@@ -82,14 +127,14 @@ func readRequiredNodes(ctx context.Context, clientSet kubernetes.Interface, clus
 			return nodes
 		}
 	}
-	for _, name := range nodes.names {
+	for _, name := range all {
 		present, err := held[name], error(nil)
 		if held == nil {
 			present, err = nodeInCluster(ctx, clientSet, name)
 		}
 		if err != nil {
 			klog.ErrorS(err, "failed to look up a specified node", "node", name, "cluster", cluster)
-			nodes.complete = false
+			nodes.complete = nodes.complete && !slices.Contains(names, name)
 		} else if !present {
 			nodes.absent = append(nodes.absent, name)
 		}
@@ -134,22 +179,32 @@ func nodeInCluster(ctx context.Context, clientSet kubernetes.Interface, name str
 // line states the nodes the workload must run on, and those of them that are not in its cluster.
 // It is empty for a workload that must run on no named node.
 func (n requiredNodes) line() string {
+	if n.disjoint() {
+		return "the workload must run on a node that both its specified nodes and its " + v1.K8sHostName +
+			" label name: they name no node in common"
+	}
 	if len(n.names) == 0 {
 		return ""
 	}
 	line := "the workload must run on " + nodeWords(n.names) + ", as it specifies"
-	if len(n.absent) == 1 {
-		line += fmt.Sprintf("; %s is not in cluster %s", n.absent[0], n.cluster)
-	} else if len(n.absent) > 1 {
-		line += fmt.Sprintf("; %s are not in cluster %s", strings.Join(n.absent, ", "), n.cluster)
+	if absent := n.absentNames(); len(absent) == 1 {
+		line += fmt.Sprintf("; %s is not in cluster %s", absent[0], n.cluster)
+	} else if len(absent) > 1 {
+		line += fmt.Sprintf("; %s are not in cluster %s", strings.Join(absent, ", "), n.cluster)
 	}
 	return clipText(line, pendingEvidenceLineLimit)
 }
 
-// sentence explains a workload of which no required node is in its cluster: the cause on the first line,
-// and how it can start on the line after it. It is empty when one of them is there or was not looked up.
+// sentence explains a workload of which no required node is in its cluster, or whose two node labels name
+// no node in common: the cause on the first line, and how it can start on the line after it. It is empty
+// when one of its required nodes is there or was not looked up.
 func (n requiredNodes) sentence() string {
-	if !n.complete || len(n.names) == 0 || len(n.absent) != len(n.names) {
+	if n.disjoint() {
+		return "It cannot start: it must run on a node that both its specified nodes and its " + v1.K8sHostName +
+			" label name, and they name no node in common.\n" +
+			"Create it again with a node that both name, or without one of the two."
+	}
+	if !n.complete || len(n.names) == 0 || len(n.absentNames()) != len(n.names) {
 		return ""
 	}
 	if len(n.names) == 1 {
@@ -170,10 +225,10 @@ func nodeWords(names []string) string {
 	return "one of nodes " + strings.Join(names, ", ")
 }
 
-// requiredNodesReason explains a Pending workload of which no required node is in its cluster, without a
-// summary. It is empty for any other workload.
+// requiredNodesReason explains a Pending workload of which no required node is in its cluster, or whose two
+// node labels name no node in common, without a summary. It is empty for any other workload.
 func (h *Handler) requiredNodesReason(ctx context.Context, w *v1.Workload) string {
-	if w.Status.Phase != v1.WorkloadPending || len(requiredNodeNames(w)) == 0 {
+	if w.Status.Phase != v1.WorkloadPending {
 		return ""
 	}
 	return readRequiredNodes(ctx, h.dataPlaneClientSet(w), v1.GetClusterId(w), w).sentence()
@@ -187,9 +242,13 @@ func (h *Handler) requiredNodeLines(ctx context.Context, w *v1.Workload) []strin
 	return nil
 }
 
-// refusal rejects the creation of a workload that must run on a node that is not in its cluster.
-// It is nil when every node that was looked up is there.
+// refusal rejects the creation of a workload whose two node labels name no node in common, or that names
+// a required node that is not in its cluster. It is nil when every node that was looked up is there.
 func (n requiredNodes) refusal() error {
+	if n.disjoint() {
+		return commonerrors.NewBadRequest("the specified nodes and the " + v1.K8sHostName +
+			" label name no node in common: name a node in both, or remove one of the two")
+	}
 	switch len(n.absent) {
 	case 0:
 		return nil
@@ -202,11 +261,14 @@ func (n requiredNodes) refusal() error {
 		strings.Join(n.absent, ", "), n.cluster))
 }
 
-// checkRequiredNodes rejects a new workload that must run on a node that is not in its cluster: the cluster
-// it names, else the cluster of its workspace. A cluster or a node that cannot be looked up, or is not
-// looked up in time, rejects nothing.
+// checkRequiredNodes rejects a new workload whose two node labels name no node in common, or that names a
+// required node that is not in its cluster: the cluster it names, else the cluster of its workspace.
+// A cluster or a node that cannot be looked up, or is not looked up in time, rejects nothing.
 func (h *Handler) checkRequiredNodes(ctx context.Context, w *v1.Workload) error {
-	if len(requiredNodeNames(w)) == 0 || h.clientManager == nil {
+	if err := readRequiredNodes(ctx, nil, "", w).refusal(); err != nil || h.clientManager == nil {
+		return err
+	}
+	if names, _ := requiredNodeNames(w); len(names) == 0 {
 		return nil
 	}
 	cluster := v1.GetClusterId(w)

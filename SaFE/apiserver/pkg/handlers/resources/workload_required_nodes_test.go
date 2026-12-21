@@ -22,12 +22,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/utils/pointer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlruntimefake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/scheme"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
@@ -40,6 +42,8 @@ const (
 	nodesTestGone     = "node-gone"
 	nodesTestHere     = "node-here"
 	nodesTestMessage  = "0/3 nodes are available: 3 node(s) didn't match Pod's node affinity/selector."
+	nodesTestDisjoint = "It cannot start: it must run on a node that both its specified nodes and its kubernetes.io/hostname label name, " +
+		"and they name no node in common.\nCreate it again with a node that both name, or without one of the two."
 )
 
 // nodesTestWorkloadOf returns a Pending workload of the test cluster that specifies the nodes, with the
@@ -142,10 +146,16 @@ func TestRequiredNodeNames(t *testing.T) {
 	unclaimed.Status.ExternalExecution = &v1.WorkloadExternalExecution{}
 	byScheduler := nodesTestWorkloadOf(nodesTestGone, common.NodesAffinityRequired)
 	byScheduler.Status.ExternalExecution = &v1.WorkloadExternalExecution{ClaimId: "claim-1", PlacementMode: v1.ExternalPlacementKubeScheduler}
+	withHostnames := func(nodes, hostnames, affinity string) *v1.Workload {
+		w := nodesTestWorkloadOf(nodes, affinity)
+		w.Spec.CustomerLabels[v1.K8sHostName] = hostnames
+		return w
+	}
 	tests := []struct {
 		name     string
 		workload *v1.Workload
 		want     []string
+		others   []string
 	}{
 		{name: "no workload"},
 		{name: "no specified node", workload: nodesTestWorkloadOf("", common.NodesAffinityRequired)},
@@ -158,10 +168,18 @@ func TestRequiredNodeNames(t *testing.T) {
 		{name: "external, placed by the scheduler", workload: byScheduler, want: []string{nodesTestGone}},
 		{name: "repeated and spaced names", workload: nodesTestWorkloadOf(nodesTestGone+"  "+nodesTestHere+" "+nodesTestGone, ""),
 			want: []string{nodesTestGone, nodesTestHere}},
+		{name: "both labels, the same node", workload: withHostnames(nodesTestHere, nodesTestHere, ""), want: []string{nodesTestHere}},
+		{name: "both labels, one node in common", workload: withHostnames("node-a "+nodesTestHere, nodesTestHere+" node-b", ""),
+			want: []string{nodesTestHere}, others: []string{"node-a", "node-b"}},
+		{name: "both labels, no node in common", workload: withHostnames(nodesTestHere, nodesTestGone, common.NodesAffinityRequired),
+			others: []string{nodesTestHere, nodesTestGone}},
+		{name: "both labels, preferred", workload: withHostnames(nodesTestHere, nodesTestGone, common.NodesAffinityPreferred)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, requiredNodeNames(tt.workload))
+			names, others := requiredNodeNames(tt.workload)
+			assert.Equal(t, tt.want, names)
+			assert.Equal(t, tt.others, others)
 		})
 	}
 }
@@ -209,6 +227,25 @@ func TestReadRequiredNodes(t *testing.T) {
 	assert.True(t, got.complete)
 	assert.Empty(t, got.absent)
 
+	// A node on which no pod runs, when it is not looked up, leaves the nodes the workload must run on complete.
+	unknown := data()
+	unknown.PrependReactor("get", "nodes", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if get, ok := action.(k8stesting.GetAction); ok && get.GetName() == "node-unknown" {
+			return true, nil, errors.New("unavailable")
+		}
+		return false, nil, nil
+	})
+	twoLabels := nodesTestWorkloadOf(nodesTestGone+" node-unknown", "")
+	twoLabels.Spec.CustomerLabels[v1.K8sHostName] = nodesTestGone
+	got = readRequiredNodes(ctx, unknown, nodesTestCluster, twoLabels)
+	assert.True(t, got.complete)
+	assert.Equal(t, []string{nodesTestGone}, got.absent)
+	assert.NotEmpty(t, got.sentence())
+	twoLabels.Spec.CustomerLabels[v1.K8sHostName] = "node-unknown"
+	got = readRequiredNodes(ctx, unknown, nodesTestCluster, twoLabels)
+	assert.False(t, got.complete)
+	assert.Empty(t, got.sentence())
+
 	// More nodes than are looked up one by one are all looked up.
 	var many []string
 	held := []runtime.Object{byLabel}
@@ -254,6 +291,15 @@ func TestRequiredNodesWords(t *testing.T) {
 			sentence: "It cannot start: it must run on one of nodes a, b, none of which is in cluster c.\n" +
 				"It starts only if a node of one of those names joins the cluster; otherwise create it again without specified nodes, " +
 				"or with ones that are in the cluster."},
+		{name: "a node of one label only, absent", nodes: requiredNodes{cluster: "c", names: []string{"a"}, others: []string{"b"},
+			absent: []string{"b"}, complete: true},
+			line: "the workload must run on node a, as it specifies"},
+		{name: "no node in common", nodes: requiredNodes{cluster: "c", others: []string{"a", "b"}, absent: []string{"b"}, complete: true},
+			line:     "the workload must run on a node that both its specified nodes and its kubernetes.io/hostname label name: they name no node in common",
+			sentence: nodesTestDisjoint},
+		{name: "no node in common, not looked up", nodes: requiredNodes{others: []string{"a", "b"}},
+			line:     "the workload must run on a node that both its specified nodes and its kubernetes.io/hostname label name: they name no node in common",
+			sentence: nodesTestDisjoint},
 		{name: "one absent, one not looked up", nodes: requiredNodes{cluster: "c", names: []string{"a", "b"}, absent: []string{"a"}},
 			line: "the workload must run on one of nodes a, b, as it specifies; a is not in cluster c"},
 	}
@@ -290,6 +336,11 @@ func TestAWorkloadIsNotCreatedOnAnAbsentRequiredNode(t *testing.T) {
 		}
 		return w
 	}
+	withHostnames := func(nodes, hostnames string) *v1.Workload {
+		w := newWorkload(nodesTestCluster, nodes, common.NodesAffinityRequired)
+		w.Spec.CustomerLabels[v1.K8sHostName] = hostnames
+		return w
+	}
 	lostWorkspace := newWorkload("", nodesTestGone, common.NodesAffinityRequired)
 	lostWorkspace.Spec.Workspace = "workspace-unknown"
 	gone := "the specified node " + nodesTestGone + " is not in cluster " + nodesTestCluster +
@@ -310,6 +361,10 @@ func TestAWorkloadIsNotCreatedOnAnAbsentRequiredNode(t *testing.T) {
 			workload: newWorkload(nodesTestCluster, strings.Join(many, " ")+" "+nodesTestGone, common.NodesAffinityRequired), want: gone},
 		{name: "more required nodes than are looked up one by one, all there",
 			workload: newWorkload(nodesTestCluster, strings.Join(many, " ")+" "+nodesTestHere, common.NodesAffinityRequired)},
+		{name: "an absent node of the hostname label", workload: withHostnames(nodesTestHere, nodesTestHere+" "+nodesTestGone), want: gone},
+		{name: "no node in both labels", workload: withHostnames(nodesTestHere, many[0]),
+			want: "the specified nodes and the kubernetes.io/hostname label name no node in common: name a node in both, or remove one of the two"},
+		{name: "a node in both labels", workload: withHostnames(nodesTestHere+" "+many[0], nodesTestHere)},
 		{name: "a required node that is there", workload: newWorkload(nodesTestCluster, nodesTestHere, common.NodesAffinityRequired)},
 		{name: "an absent preferred node", workload: newWorkload(nodesTestCluster, nodesTestGone, common.NodesAffinityPreferred)},
 		{name: "no specified node", workload: newWorkload(nodesTestCluster, "", "")},
@@ -336,6 +391,71 @@ func TestAWorkloadIsNotCreatedOnAnAbsentRequiredNode(t *testing.T) {
 			}
 			assert.ErrorContains(t, err, tt.want)
 			assert.False(t, created)
+		})
+	}
+}
+
+// TestAWorkloadWhoseLabelsNameNoCommonNodeIsToldSo checks that a Pending workload whose specified nodes and
+// hostname label name no node in common is told so, whether or not its cluster is looked up.
+func TestAWorkloadWhoseLabelsNameNoCommonNodeIsToldSo(t *testing.T) {
+	w := nodesTestWorkloadOf(nodesTestHere, common.NodesAffinityRequired)
+	w.Spec.CustomerLabels[v1.K8sHostName] = "node-other"
+	h := nodesTestHandler(t, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodesTestHere}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-other"}})
+	assert.Equal(t, nodesTestDisjoint, h.resolvePendingReason(context.Background(), w, "", ""))
+	assert.Equal(t, nodesTestDisjoint, (&Handler{}).requiredNodesReason(context.Background(), w))
+}
+
+// TestAPreheatWorkloadTakesTheNodesAffinityOfItsMainWorkload checks that a preheat workload states the
+// affinity to the specified nodes that its main workload states, and none when the main workload states none.
+func TestAPreheatWorkloadTakesTheNodesAffinityOfItsMainWorkload(t *testing.T) {
+	user, role := genMockUser(), genMockRole()
+	workspace := genMockWorkspace(nodesTestCluster, "")
+	workspace.Status.AvailableReplica = 2
+	data := k8sfake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodesTestHere}})
+	manager := commonutils.NewObjectManager()
+	require.NoError(t, manager.Add(nodesTestCluster,
+		k8sclient.NewClientFactoryWithOnlyClient(context.Background(), nodesTestCluster, data)))
+
+	tests := []struct {
+		name     string
+		nodes    string
+		affinity *string
+		replica  int
+	}{
+		{name: "preferred, on an absent node", nodes: nodesTestGone, affinity: pointer.String(common.NodesAffinityPreferred), replica: 2},
+		{name: "required, on a node that is there", nodes: nodesTestHere, affinity: pointer.String(common.NodesAffinityRequired), replica: 1},
+		{name: "stated as empty", affinity: pointer.String(""), replica: 2},
+		{name: "not stated", replica: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			main := genMockWorkload(nodesTestCluster, workspace.Name)
+			query := &view.CreateWorkloadRequest{NodesAffinity: tt.affinity}
+			if tt.nodes != "" {
+				main.Spec.CustomerLabels = map[string]string{common.SpecifiedNodes: tt.nodes}
+				query.SpecifiedNodes = []string{tt.nodes}
+			}
+			if tt.affinity != nil {
+				v1.SetAnnotation(main, v1.NodesAffinityAnnotation, *tt.affinity)
+			}
+			ctrlClient := ctrlruntimefake.NewClientBuilder().WithObjects(user, role, workspace).
+				WithScheme(scheme.Scheme).WithStatusSubresource(&v1.Workload{}).Build()
+			h := Handler{Client: ctrlClient, clientSet: k8sfake.NewSimpleClientset(), clientManager: manager,
+				accessController: authority.NewAccessController(ctrlClient)}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set(common.UserId, user.Name)
+			c.Set(common.UserName, v1.GetUserName(user))
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/workloads", nil)
+
+			preheat, err := h.createPreheatWorkload(c, main, query, "image:v1", user, []*v1.Role{role})
+			require.NoError(t, err)
+			affinity, stated := preheat.Annotations[v1.NodesAffinityAnnotation]
+			assert.Equal(t, tt.affinity != nil, stated)
+			if tt.affinity != nil {
+				assert.Equal(t, *tt.affinity, affinity)
+			}
+			assert.Equal(t, tt.replica, preheat.Spec.Resources[0].Replica)
 		})
 	}
 }
