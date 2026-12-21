@@ -430,16 +430,18 @@ func TestGetAlertErrors(t *testing.T) {
 	m := member()
 	m.Spec.Resources = map[string][]string{common.UserWorkspaces: {"ws-b"}}
 	h, admin, db, readers := newAlertHandler(t, m, cluster("bad-request"), cluster("busy-silent"), cluster("down"),
-		cluster("no-dataplane"), cluster("old-dataplane"))
+		cluster("no-dataplane"), cluster("old-dataplane"), cluster("gone-caller"))
 	workloadRows(db)
 	readers["bad-request"] = &fakeAlertReader{err: &dataplaneclient.Error{StatusCode: http.StatusBadRequest, Code: "invalid_argument", Message: "bad fingerprint"}}
 	readers["busy-silent"] = &fakeAlertReader{err: &dataplaneclient.Error{StatusCode: http.StatusTooManyRequests}}
 	readers["down"] = &fakeAlertReader{err: errors.New("dial tcp: proxy http://10-secret-proxy refused")}
 	readers["no-dataplane"] = &fakeAlertReader{err: &dataplaneclient.Error{StatusCode: http.StatusNotFound, Message: `services "dataplane-api" not found`}}
 	readers["old-dataplane"] = &fakeAlertReader{err: &dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "not_found", Message: "no route GET /dataplane/v1/alerts"}}
+	readers["gone-caller"] = &fakeAlertReader{err: fmt.Errorf("read: %w", context.Canceled)}
 	for id, want := range map[string]int{"nowhere.aaaaaaaaaaaaaaaa": http.StatusNotFound, "bad-request.aaaaaaaaaaaaaaaa": http.StatusNotFound,
 		"busy-silent.aaaaaaaaaaaaaaaa": http.StatusTooManyRequests, "down.aaaaaaaaaaaaaaaa": http.StatusServiceUnavailable,
-		"no-dataplane.aaaaaaaaaaaaaaaa": http.StatusServiceUnavailable, "old-dataplane.aaaaaaaaaaaaaaaa": http.StatusServiceUnavailable} {
+		"no-dataplane.aaaaaaaaaaaaaaaa": http.StatusServiceUnavailable, "old-dataplane.aaaaaaaaaaaaaaaa": http.StatusServiceUnavailable,
+		"gone-caller.aaaaaaaaaaaaaaaa": 499} {
 		rsp := call(t, h.GetAlert, admin, http.MethodGet, id, "", nil, nil)
 		assert.Equal(t, want, rsp.Code, id)
 		assert.NotContains(t, rsp.Body.String(), "secret-proxy", id)

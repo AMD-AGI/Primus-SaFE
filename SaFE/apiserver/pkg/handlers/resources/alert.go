@@ -8,6 +8,7 @@ package resources
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -708,10 +709,13 @@ func summarySeverity(s string) string {
 }
 
 // detailError answers a detail whose data plane did not answer it: not found for dataplane-api's answer about the
-// request itself (apiutils.IsDataplaneRefusal), else 429 when the data plane is busy and 503 when it or a store of it
-// does not answer, as for a cluster without dataplane-api or one older than the route. The cause is logged, and the
-// answer says only that the cluster cannot be read.
+// request itself (apiutils.IsDataplaneRefusal), 499 for a caller that went away, else 429 when the data plane is busy
+// and 503 when it or a store of it does not answer, as for a cluster without dataplane-api or one older than the
+// route. The cause is logged, and the answer says only that the cluster cannot be read.
 func detailError(id, cluster string, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return apiutils.ClientClosedRequest()
+	}
 	klog.Warningf("read alert %s from cluster %s: %v", id, cluster, err)
 	if apiutils.IsDataplaneRefusal(err) {
 		return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("alert %s is not found", id))

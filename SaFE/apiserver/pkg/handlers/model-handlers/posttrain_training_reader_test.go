@@ -7,6 +7,7 @@ package model_handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -423,9 +424,10 @@ func TestPosttrainChartFromRobustAPI(t *testing.T) {
 	assert.Equal(t, 2.5, summary.Value)
 }
 
-// The metrics route answers a data plane that cannot be read as 503 Primus.00052, at the workload's lookup and at its
-// metrics, also one older than the training routes, and a caller that went away as 499; a workload dataplane-api
-// does not know is the chart's no points.
+// The metrics route answers, over HTTP, a data plane that cannot be read as 503 Primus.00052 with the store, at the
+// workload's lookup and at its metrics, also one older than the training routes; a busy one as 429 Primus.00053 with
+// the wait in the body and Retry-After; and a caller that went away as 499. A workload dataplane-api does not know is
+// the chart's no points, 200.
 func TestPosttrainMetricsRouteTellsAnUnavailableDataplane(t *testing.T) {
 	answer := func(status int, body string) func(http.ResponseWriter) {
 		return func(w http.ResponseWriter) {
@@ -436,6 +438,10 @@ func TestPosttrainMetricsRouteTellsAnUnavailableDataplane(t *testing.T) {
 	found := answer(http.StatusOK, `{"id":"w1","safe_uid":"s1","uid":"u1","name":"w1","stop":null,"server_time":"2026-12-09T07:00:00Z"}`)
 	noSources := answer(http.StatusOK, `{"workload_uid":"u1","sources":[],"server_time":"2026-12-09T07:00:00Z"}`)
 	storeDown := answer(http.StatusServiceUnavailable, `{"error":{"code":"store_unavailable","message":"postgres is down","store":"postgres"},"server_time":"2026-12-09T07:00:00Z"}`)
+	busy := func(w http.ResponseWriter) {
+		w.Header().Set("Retry-After", "3")
+		answer(http.StatusTooManyRequests, `{"error":{"code":"overloaded","message":"busy"},"server_time":"2026-12-09T07:00:00Z"}`)(w)
+	}
 	var workload, metrics func(http.ResponseWriter)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -449,40 +455,44 @@ func TestPosttrainMetricsRouteTellsAnUnavailableDataplane(t *testing.T) {
 	withTrainingClusters(t, map[string]string{}, map[string]*httptest.Server{"c1": srv})
 	h := newPosttrainHandler(t, &fakePosttrainStore{getView: &dbclient.PosttrainRunView{RunID: "r1", WorkloadID: "w1", Cluster: "c1",
 		TrainType: "sft", StartTime: pq.NullTime{Time: time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC), Valid: true}}})
-	request := func(ctx context.Context) (interface{}, error) {
-		c := sessCtx(t, http.MethodGet, "", "", gin.Params{{Key: "id", Value: "r1"}})
-		c.Request = c.Request.WithContext(ctx)
-		return h.getPosttrainRunMetrics(c)
+	serve := func(ctx context.Context) (*httptest.ResponseRecorder, map[string]any) {
+		rsp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rsp)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+		c.Params = gin.Params{{Key: "id", Value: "r1"}}
+		h.GetPosttrainRunMetrics(c)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &body), rsp.Body.String())
+		return rsp, body
 	}
 	for name, tc := range map[string]struct {
 		workload, metrics func(http.ResponseWriter)
 		status            int
+		body              map[string]any
 	}{
-		"the lookup fails": {storeDown, noSources, http.StatusServiceUnavailable},
-		"the metrics fail": {found, storeDown, http.StatusServiceUnavailable},
+		"the lookup fails": {storeDown, noSources, http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "postgres"}},
+		"the metrics fail": {found, storeDown, http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "postgres"}},
+		"busy":             {found, busy, http.StatusTooManyRequests, map[string]any{"errorCode": "Primus.00053", "retryAfter": 3.0}},
 		"no training routes": {found, answer(http.StatusNotFound,
 			`{"error":{"code":"not_found","message":"no route GET /dataplane/v1/workloads/u1/training/metrics"},"server_time":"2026-12-09T07:00:00Z"}`),
-			http.StatusServiceUnavailable},
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "dataplane-api"}},
 		"an unknown workload": {answer(http.StatusNotFound, `{"error":{"code":"not_found","message":"no workload w1"},"server_time":"2026-12-09T07:00:00Z"}`),
-			noSources, http.StatusOK},
+			noSources, http.StatusOK, map[string]any{"runId": "r1"}},
 	} {
 		workload, metrics = tc.workload, tc.metrics
-		resp, err := request(context.Background())
-		if tc.status == http.StatusOK {
-			require.NoError(t, err, name)
-			assert.Empty(t, resp.(*PosttrainMetricsResponse).Data, name)
-			continue
+		rsp, body := serve(context.Background())
+		require.Equal(t, tc.status, rsp.Code, "%s %s", name, rsp.Body.String())
+		for k, v := range tc.body {
+			assert.Equal(t, v, body[k], "%s %s", name, k)
 		}
-		var apiErr *apiutils.PrimusApiError
-		require.ErrorAs(t, err, &apiErr, name)
-		assert.Equal(t, []any{tc.status, commonerrors.DataplaneUnavailable}, []any{apiErr.HttpCode, apiErr.ErrorCode}, name)
+		if tc.status == http.StatusTooManyRequests {
+			assert.Equal(t, "3", rsp.Header().Get("Retry-After"), name)
+		}
 	}
 
 	workload = found
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := request(ctx)
-	var apiErr *apiutils.PrimusApiError
-	require.ErrorAs(t, err, &apiErr)
-	assert.Equal(t, apiutils.StatusClientClosedRequest, apiErr.HttpCode, "a caller that went away")
+	rsp, _ := serve(ctx)
+	assert.Equal(t, 499, rsp.Code, "a caller that went away")
 }

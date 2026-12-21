@@ -43,7 +43,7 @@ func (h *Handler) GetPosttrainRun(c *gin.Context) {
 
 // GetPosttrainRunMetrics handles GET /api/v1/posttrain/runs/:id/metrics.
 func (h *Handler) GetPosttrainRunMetrics(c *gin.Context) {
-	handle(c, h.getPosttrainRunMetrics)
+	handleDataset(c, h.getPosttrainRunMetrics)
 }
 
 // DeletePosttrainRun handles DELETE /api/v1/posttrain/runs/:id.
