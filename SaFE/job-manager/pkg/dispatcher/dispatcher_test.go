@@ -1350,6 +1350,18 @@ func TestGithubRunnerInjectedEnvSurvivesRemoval(t *testing.T) {
 	assert.Equal(t, envsMap[common.ProxyUrl], "http://github-proxy:3128")
 	assert.Equal(t, envsMap[common.GithubRunnerStateRoot], "/ceph/github-runners/"+workload.Name)
 	assert.Equal(t, envsMap[jobutils.GithubSecretEnv], "runner-secret")
+	assert.Equal(t, envsMap["SAFE_RUNNER_OWNER"], "")
+
+	// External registrations carry an immutable workload identity in addition to the pool labels.
+	workload.UID = "uid-123"
+	workload.Status.ExternalExecution = &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler}
+	workload.Spec.Env[common.RunnerLabels] = "linux,pool-a"
+	assert.NilError(t, updateGithubRunner(obj, workload, workspace, rt))
+	envs, err = jobutils.GetEnv(obj, rt, 1)
+	assert.NilError(t, err)
+	envsMap = convertEnvsToStringMap(envs)
+	assert.Equal(t, envsMap[common.RunnerLabels], "linux,pool-a")
+	assert.Equal(t, envsMap["SAFE_RUNNER_OWNER"], "safe-workload-uid-123")
 }
 
 func TestGithubRunnerDirectProxyReachesDind(t *testing.T) {

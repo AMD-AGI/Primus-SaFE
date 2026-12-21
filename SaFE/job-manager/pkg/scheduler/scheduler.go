@@ -33,6 +33,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/githubapp"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
@@ -136,6 +137,10 @@ func (r *SchedulerReconciler) relevantChangePredicate() predicate.Predicate {
 			}
 			if !oldWorkload.IsEnd() && newWorkload.IsEnd() {
 				r.notifyDependentWorkspaces(newWorkload)
+				return true
+			}
+			if oldWorkload.DeletionTimestamp.IsZero() && !newWorkload.DeletionTimestamp.IsZero() &&
+				commonworkload.IsCICDGithubRunner(newWorkload) && newWorkload.Status.ExternalExecution != nil {
 				return true
 			}
 			if v1.GetCronjobTimestamp(oldWorkload) != v1.GetCronjobTimestamp(newWorkload) {
@@ -282,6 +287,9 @@ func (r *SchedulerReconciler) delete(ctx context.Context, adminWorkload *v1.Work
 		return ctrlruntime.Result{RequeueAfter: time.Second * 10}, nil
 	}
 
+	if r.reconcileRunnerCleanup(ctx, adminWorkload, githubapp.APIBaseURL) {
+		return ctrlruntime.Result{RequeueAfter: 15 * time.Second}, nil
+	}
 	if len(adminWorkload.Spec.CronJobs) > 0 {
 		r.cronManager.remove(adminWorkload.Name)
 	}
