@@ -6,14 +6,19 @@
 package webhooks
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -52,6 +57,9 @@ func generateValidatePath(kind string) string {
 }
 
 // handleError processes and logs errors, returning an appropriate response.
+// A nil error is allowed. An error that is or wraps a StatusError is answered with that status,
+// whatever else it wraps. Of the errors that carry no StatusError, an infrastructure error is
+// answered as an internal error (500) and any other error as a bad request (400).
 func handleError(name string, err error) admission.Response {
 	if err == nil {
 		return admission.Allowed("")
@@ -59,7 +67,11 @@ func handleError(name string, err error) admission.Response {
 	klog.ErrorS(err, fmt.Sprintf("failed to handle %s webhook", name))
 	var apiError *apierrors.StatusError
 	if !errors.As(err, &apiError) {
-		apiError = commonerrors.NewBadRequest(err.Error())
+		if isInfrastructureError(err) {
+			apiError = commonerrors.NewInternalError(err.Error())
+		} else {
+			apiError = commonerrors.NewBadRequest(err.Error())
+		}
 	}
 	return admission.Response{
 		AdmissionResponse: admissionv1.AdmissionResponse{
@@ -67,6 +79,44 @@ func handleError(name string, err error) admission.Response {
 			Result:  &apiError.ErrStatus,
 		},
 	}
+}
+
+// isInfrastructureError reports whether err, or an error it wraps, comes from reading the cluster
+// rather than from the request: a context deadline or cancellation, a network error,
+// a cache that is not started or does not hold the resource, or a kind that cannot be matched
+// or is not registered. It does not look at StatusErrors; handleError checks those first.
+func isInfrastructureError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var notStarted *cache.ErrCacheNotStarted
+	var notCached *cache.ErrResourceNotCached
+	if errors.As(err, &notStarted) || errors.As(err, &notCached) {
+		return true
+	}
+	return meta.IsNoMatchError(err) || isNotRegisteredError(err)
+}
+
+// isNotRegisteredError reports whether err, or an error it wraps, is a scheme not-registered error.
+func isNotRegisteredError(err error) bool {
+	if runtime.IsNotRegisteredError(err) {
+		return true
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		return isNotRegisteredError(wrapped.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, e := range wrapped.Unwrap() {
+			if isNotRegisteredError(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // validateDisplayName validates a display name against the naming rules.
