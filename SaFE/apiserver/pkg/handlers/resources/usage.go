@@ -25,8 +25,10 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/gpuutilization"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/usage"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
@@ -74,6 +76,14 @@ func (s robustGPUWindowSource) GetWorkloadGPUWindow(ctx context.Context, cluster
 // chart value, so the apiserver writes none.
 func newGPUWindowSource(clients gpuutilization.ClientsGetter, rc *robustclient.Client) gpuWindowSource {
 	return &gpuutilization.WindowSource{Reader: gpuutilization.NewReader(clients), Fallback: robustGPUWindowSource{rc: rc}}
+}
+
+// gpuClusterClients gets a cluster's GPUUtilization clients from the client factory the cluster controller keeps for
+// it in clientManager.
+func gpuClusterClients(clientManager *commonutils.ObjectManager) gpuutilization.ClientsGetter {
+	return gpuutilization.FromFactories(func(cluster string) (*k8sclient.ClientFactory, error) {
+		return commonutils.GetK8sClientFactory(clientManager, cluster)
+	})
 }
 
 // ListUsageClusters returns the usage of every cluster over a time range, summed over the

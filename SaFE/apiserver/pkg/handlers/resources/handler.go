@@ -22,7 +22,6 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/gpuutilization"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -60,18 +59,14 @@ func NewHandler(mgr ctrlruntime.Manager, rc *robustclient.Client) (*Handler, err
 	if err != nil {
 		return nil, err
 	}
-	clientManager := commonutils.NewObjectManagerSingleton()
-	clusterClients := gpuutilization.FromFactories(func(cluster string) (*k8sclient.ClientFactory, error) {
-		return commonutils.GetK8sClientFactory(clientManager, cluster)
-	})
 	h := &Handler{
 		Client:           mgr.GetClient(),
 		clientSet:        clientSet,
 		dbClient:         dbClient,
 		httpClient:       httpclient.NewClient(),
-		clientManager:    clientManager,
+		clientManager:    commonutils.NewObjectManagerSingleton(),
 		accessController: authority.NewAccessController(mgr.GetClient()),
-		gpuWindows:       newGPUWindowSource(clusterClients, rc),
+		gpuWindows:       newGPUWindowSource(gpuClusterClients(commonutils.NewObjectManagerSingleton()), rc),
 	}
 	return h, nil
 }

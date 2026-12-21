@@ -15,14 +15,18 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	amdfake "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/fake"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/gpuutilization"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
 // The ranking's GPU utilization comes from a cluster's GPUUtilization objects while they are fresh, so a cluster
@@ -77,4 +81,22 @@ func TestUsageGPUUtilizationFromTheDataPlane(t *testing.T) {
 	assert.Empty(t, h.gpuUtilization(ctx, "stale", []string{"u1"}, 5*time.Minute))
 	assert.Empty(t, h.gpuUtilization(ctx, "neither", []string{"u1"}, 5*time.Minute))
 	assert.Empty(t, h.gpuUtilization(ctx, "unknown", []string{"u1"}, 5*time.Minute))
+}
+
+// A cluster's GPUUtilization clients come from the client factory the client manager keeps for it; a cluster without
+// one has none.
+func TestGPUClusterClientsFromTheClientManager(t *testing.T) {
+	factory := k8sclient.NewClientFactoryWithOnlyClient(context.Background(), "c1", kubefake.NewClientset())
+	factory.AttachRestConfigForTest(&rest.Config{Host: "http://127.0.0.1:1"})
+	om := commonutils.NewObjectManager()
+	om.AddOrReplace("c1", factory)
+	get := gpuClusterClients(om)
+
+	key, clients, err := get("c1")
+	require.NoError(t, err)
+	assert.Same(t, factory, key)
+	assert.NotNil(t, clients.AMD)
+	assert.NotNil(t, clients.Kube)
+	_, _, err = get("c2")
+	assert.Error(t, err)
 }
