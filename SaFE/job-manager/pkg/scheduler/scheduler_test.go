@@ -37,6 +37,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	jmmetrics "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/metrics"
 	jobutils "github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/utils"
@@ -513,6 +514,39 @@ func TestSchedulerReconcileDefaultWorkspace(t *testing.T) {
 	_, err := r.Reconcile(context.Background(), ctrlruntime.Request{
 		NamespacedName: ctrlclient.ObjectKey{Name: "w"},
 	})
+	assert.NilError(t, err)
+}
+
+// A deletion timestamp alone queues cleanup even after the runner has stopped.
+func TestExternalRunnerDeletionQueuesCleanup(t *testing.T) {
+	old := schedWorkload("runner")
+	old.Spec.Kind = common.CICDGithubRunnerKind
+	old.Status.ExternalExecution = &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler}
+	old.Status.Phase = v1.WorkloadStopped
+	deleting := old.DeepCopy()
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+	p := runnerDeletionPredicate()
+	assert.Assert(t, !p.Create(event.CreateEvent{Object: old}))
+	assert.Assert(t, p.Create(event.CreateEvent{Object: deleting}))
+	assert.Assert(t, p.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: deleting}))
+	assert.Assert(t, !p.Update(event.UpdateEvent{ObjectOld: deleting, ObjectNew: deleting}))
+	internal := deleting.DeepCopy()
+	internal.Status.ExternalExecution = nil
+	assert.Assert(t, !p.Create(event.CreateEvent{Object: internal}))
+
+	deleting.Finalizers = []string{v1.WorkloadFinalizer}
+	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(deleting).Build()
+	r := &SchedulerReconciler{Client: cl, clusterClientSets: &commonutils.ObjectManager{}}
+	req := ctrlruntime.Request{NamespacedName: client.ObjectKeyFromObject(deleting)}
+	// The normal worker must not enter the deletion path, even on a stale queue item.
+	_, err := r.Reconcile(t.Context(), req)
+	assert.NilError(t, err)
+	_, err = r.reconcileRunnerDeletion(t.Context(), req)
+	assert.ErrorContains(t, err, "failed to get cluster clientSet")
+	// A queued deletion must not process a replacement with the same name.
+	r.Client = ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(old).Build()
+	_, err = r.reconcileRunnerDeletion(t.Context(), req)
 	assert.NilError(t, err)
 }
 

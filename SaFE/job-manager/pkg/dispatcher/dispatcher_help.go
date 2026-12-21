@@ -2154,11 +2154,17 @@ func updateGithubRunner(obj *unstructured.Unstructured,
 	if strings.TrimSpace(envs[common.RunnerLabels]) == "" {
 		envs[common.RunnerLabels] = v1.GetDisplayName(adminWorkload)
 	}
+	owner := commonworkload.ExternalRunnerOwner(adminWorkload)
 	mainContainerName := commonworkload.GetMainContainer(adminWorkload, adminWorkload.SpecKind(), 0)
 	for i := range containers {
 		container := containers[i].(map[string]interface{})
 		updateContainerEnv(envs, container, nil)
 		if name, _ := container["name"].(string); name == mainContainerName {
+			if owner != "" {
+				// The scheduler owns deregistration on external capacity.
+				setEnvValue(container, "SAFE_RUNNER_OWNER", owner)
+				continue
+			}
 			lifecycle, _ := container["lifecycle"].(map[string]interface{})
 			if lifecycle == nil {
 				lifecycle = map[string]interface{}{}
@@ -2291,12 +2297,17 @@ func githubRunnerHasSecretVolume(obj *unstructured.Unstructured,
 	return false
 }
 
+// githubRunnerStateRoot scopes external runner state to the workload UID across pod restarts.
 func githubRunnerStateRoot(workload *v1.Workload, workspace *v1.Workspace) (string, error) {
 	mountPath, err := githubRunnerWritableMountPath(workload, workspace)
 	if err != nil {
 		return "", err
 	}
-	return mountPath + "/github-runners/" + workload.Name, nil
+	root := mountPath + "/github-runners/" + workload.Name
+	if owner := commonworkload.ExternalRunnerOwner(workload); owner != "" {
+		root += "/" + owner
+	}
+	return root, nil
 }
 
 func githubRunnerWritableMountPath(workload *v1.Workload, workspace *v1.Workspace) (string, error) {
@@ -4557,6 +4568,7 @@ func rewriteExternalContainerEnvs(obj *unstructured.Unstructured, workload *v1.W
 		if len(envs) == 0 {
 			continue
 		}
+		isRelay := container["name"] == cicdProxyRelayContainer && commonworkload.IsCICD(workload)
 		for j := range envs {
 			env, ok := envs[j].(map[string]interface{})
 			if !ok {
@@ -4570,7 +4582,8 @@ func rewriteExternalContainerEnvs(obj *unstructured.Unstructured, workload *v1.W
 			// These endpoints address Services on the execution cluster.
 			if name == "WORKLOAD_MANAGER_URL" ||
 				name == common.AtomPrefillEndpointEnv ||
-				name == common.AtomDecodeEndpointEnv {
+				name == common.AtomDecodeEndpointEnv ||
+				(isRelay && (name == "PROXY_UPSTREAM_HOST" || name == common.ProxyUrl)) {
 				continue
 			}
 			env["value"] = rewriteClusterLocalURL(val, base)
