@@ -34,7 +34,8 @@ const requiredNodeCheckTimeout = 5 * time.Second
 // requiredNodes is the nodes a workload must run on, and those of them that are not in its cluster.
 // others are the nodes that only one of its two node labels names: no pod runs on them, and absent holds
 // those of them that are not in the cluster as well.
-// complete is true when every one of them was looked up, so that the absent ones are all that are absent.
+// complete is true when every node it must run on was looked up, so that the absent ones of them are all
+// that are absent.
 type requiredNodes struct {
 	cluster  string
 	names    []string
@@ -133,7 +134,7 @@ func readRequiredNodes(ctx context.Context, clientSet kubernetes.Interface, clus
 		}
 		if err != nil {
 			klog.ErrorS(err, "failed to look up a specified node", "node", name, "cluster", cluster)
-			nodes.complete = false
+			nodes.complete = nodes.complete && !slices.Contains(names, name)
 		} else if !present {
 			nodes.absent = append(nodes.absent, name)
 		}

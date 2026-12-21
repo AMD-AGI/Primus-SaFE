@@ -227,6 +227,25 @@ func TestReadRequiredNodes(t *testing.T) {
 	assert.True(t, got.complete)
 	assert.Empty(t, got.absent)
 
+	// A node on which no pod runs, when it is not looked up, leaves the nodes the workload must run on complete.
+	unknown := data()
+	unknown.PrependReactor("get", "nodes", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if get, ok := action.(k8stesting.GetAction); ok && get.GetName() == "node-unknown" {
+			return true, nil, errors.New("unavailable")
+		}
+		return false, nil, nil
+	})
+	twoLabels := nodesTestWorkloadOf(nodesTestGone+" node-unknown", "")
+	twoLabels.Spec.CustomerLabels[v1.K8sHostName] = nodesTestGone
+	got = readRequiredNodes(ctx, unknown, nodesTestCluster, twoLabels)
+	assert.True(t, got.complete)
+	assert.Equal(t, []string{nodesTestGone}, got.absent)
+	assert.NotEmpty(t, got.sentence())
+	twoLabels.Spec.CustomerLabels[v1.K8sHostName] = "node-unknown"
+	got = readRequiredNodes(ctx, unknown, nodesTestCluster, twoLabels)
+	assert.False(t, got.complete)
+	assert.Empty(t, got.sentence())
+
 	// More nodes than are looked up one by one are all looked up.
 	var many []string
 	held := []runtime.Object{byLabel}
