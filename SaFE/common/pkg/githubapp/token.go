@@ -34,6 +34,7 @@ type Credentials struct {
 
 // InstallationToken exchanges a signed GitHub App JWT for an installation token.
 func (c Credentials) InstallationToken(ctx context.Context, client *http.Client, baseURL string, now time.Time) (string, error) {
+	c.InstallationID = strings.TrimSpace(c.InstallationID)
 	if strings.TrimSpace(c.AppID) == "" || c.InstallationID == "" || strings.TrimSpace(c.PrivateKey) == "" {
 		return "", fmt.Errorf("github app credential is incomplete")
 	}

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -30,10 +29,12 @@ import (
 
 var githubRunnerScope = regexp.MustCompile(`^https://github\.com/([a-z0-9-]+(?:/[a-z0-9_.-]+)?)/?$`)
 
+const runnerCleanupStartedAt = v1.WorkloadPrefix + "runner-cleanup-started-at"
+
 // reconcileRunnerCleanup requests a bounded retry after the external StatefulSet is gone.
 func (r *SchedulerReconciler) reconcileRunnerCleanup(ctx context.Context, w *v1.Workload, apiBase string) bool {
 	owner := workload.ExternalRunnerOwner(w)
-	if owner == "" || w.DeletionTimestamp.IsZero() || len(w.Spec.Resources) == 0 || w.Spec.Resources[0].Replica <= 0 {
+	if owner == "" || w.DeletionTimestamp.IsZero() {
 		return false
 	}
 	match := githubRunnerScope.FindStringSubmatch(strings.ToLower(strings.TrimSpace(w.Spec.Env[common.GithubConfigUrl])))
@@ -45,13 +46,25 @@ func (r *SchedulerReconciler) reconcileRunnerCleanup(ctx context.Context, w *v1.
 	if secret == "" {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	attempt := time.Now()
+	requestCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	err := r.removeGithubRunners(ctx, w, apiBase, scope, secret, owner)
+	err := r.removeGithubRunners(requestCtx, w, apiBase, scope, secret, owner)
 	if err == nil {
 		return false
 	}
-	if time.Since(w.DeletionTimestamp.Time) < 5*time.Minute {
+	// Persist the first attempt across reconciles without writing on successful cleanup.
+	start, parseErr := time.Parse(time.RFC3339, w.Annotations[runnerCleanupStartedAt])
+	if parseErr != nil || start.Before(w.DeletionTimestamp.Time) || start.After(attempt) {
+		start = attempt
+		updated := w.DeepCopy()
+		v1.SetAnnotation(updated, runnerCleanupStartedAt, start.UTC().Format(time.RFC3339Nano))
+		if patchErr := r.Patch(ctx, updated, client.MergeFrom(w)); patchErr != nil {
+			// Keep finalizer retention bounded even if the timestamp cannot be saved.
+			start = w.DeletionTimestamp.Time
+		}
+	}
+	if time.Since(start) < 5*time.Minute {
 		return true
 	}
 	klog.ErrorS(err, "External GitHub runner cleanup incomplete", "workload", w.Name)
@@ -79,14 +92,7 @@ func (r *SchedulerReconciler) removeGithubRunners(ctx context.Context, w *v1.Wor
 		prefix = "/repos/"
 	}
 	api := runnerAPI{client: httpClient, token: token, endpoint: apiBase + prefix + scope + "/actions/runners"}
-	var pending error
-	for ordinal := 0; ordinal < w.Spec.Resources[0].Replica; ordinal++ {
-		name := w.Name + "-" + strconv.Itoa(ordinal)
-		if err = api.remove(ctx, name, owner); err != nil {
-			pending = err
-		}
-	}
-	return pending
+	return api.remove(ctx, w.Name, owner)
 }
 
 type runnerAPI struct {
@@ -95,35 +101,53 @@ type runnerAPI struct {
 	endpoint string
 }
 
-// remove matches the exact StatefulSet pod name and workload UID before deleting by runner ID.
+// remove lists all pages before deleting so removals cannot shift later pages.
 func (api runnerAPI) remove(ctx context.Context, name, owner string) error {
-	var result struct {
-		Runners []struct {
-			ID     int64
-			Name   string
-			Busy   bool
-			Status string
-			Labels []struct{ Name string }
+	const pageSize = 100
+	podName := regexp.MustCompile(`^` + regexp.QuoteMeta(name) + `-(0|[1-9][0-9]*)$`)
+	var ids []int64
+	var pending error
+	for page := 1; ; page++ {
+		var result struct {
+			Total   int `json:"total_count"`
+			Runners []struct {
+				ID     int64
+				Name   string
+				Busy   bool
+				Status string
+				Labels []struct{ Name string }
+			}
 		}
-	}
-	if err := api.request(ctx, http.MethodGet, "?name="+url.QueryEscape(name), &result); err != nil {
-		return err
-	}
-	for _, runner := range result.Runners {
-		if runner.ID <= 0 || runner.Name != name {
-			continue
+		query := fmt.Sprintf("?per_page=%d&page=%d", pageSize, page)
+		if err := api.request(ctx, http.MethodGet, query, &result); err != nil {
+			return err
 		}
-		for _, label := range runner.Labels {
-			if label.Name != owner {
+		for _, runner := range result.Runners {
+			if runner.ID <= 0 || !podName.MatchString(runner.Name) {
 				continue
 			}
-			if runner.Busy || runner.Status != "offline" {
-				return fmt.Errorf("runner %s is still active", name)
+			for _, label := range runner.Labels {
+				if label.Name != owner {
+					continue
+				}
+				if runner.Busy || runner.Status != "offline" {
+					pending = fmt.Errorf("runner %s is still active", runner.Name)
+				} else {
+					ids = append(ids, runner.ID)
+				}
+				break
 			}
-			return api.request(ctx, http.MethodDelete, "/"+strconv.FormatInt(runner.ID, 10), nil)
+		}
+		if len(result.Runners) < pageSize || page*pageSize >= result.Total {
+			break
 		}
 	}
-	return nil
+	for _, id := range ids {
+		if err := api.request(ctx, http.MethodDelete, "/"+strconv.FormatInt(id, 10), nil); err != nil {
+			pending = err
+		}
+	}
+	return pending
 }
 
 // request accepts a missing registration only on deletion, including concurrent removal.

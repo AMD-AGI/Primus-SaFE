@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -30,7 +31,7 @@ import (
 // TestExternalRunnerCleanup exercises deletion with an isolated GitHub App and a local API.
 func TestExternalRunnerCleanup(t *testing.T) {
 	const configKey = "cicd.github_runner_cleanup_secrets"
-	viper.Set(configKey, map[string]string{"org": "cleanup", "org/repo": "cleanup"})
+	viper.Set(configKey, map[string]string{"org": "cleanup", "org/repo": "cleanup", "org/busy": "cleanup"})
 	t.Cleanup(func() { viper.Set(configKey, nil) })
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -65,14 +66,21 @@ func TestExternalRunnerCleanup(t *testing.T) {
 		}
 		switch req.Method {
 		case http.MethodGet:
-			if req.URL.Query().Get("name") == "pool-2" {
-				fmt.Fprint(out, `{"runners":[{"id":5,"name":"pool-2","status":"online","busy":true,"labels":[{"name":"safe-workload-uid-123"}]}]}`)
+			if strings.HasPrefix(req.URL.Path, "/repos/org/busy/") {
+				fmt.Fprint(out, `{"runners":[
+					{"id":5,"name":"pool-2","status":"online","busy":false,"labels":[{"name":"safe-workload-uid-123"}]},
+					{"id":6,"name":"pool-3","status":"offline","busy":true,"labels":[{"name":"safe-workload-uid-123"}]}
+				]}`)
 				return
 			}
-			fmt.Fprint(out, `{"runners":[
+			if req.URL.Query().Get("page") == "2" {
+				fmt.Fprint(out, `{"total_count":101,"runners":[{"id":3,"name":"pool-10","status":"offline","labels":[{"name":"safe-workload-uid-123"}]}]}`)
+				return
+			}
+			fmt.Fprint(out, `{"total_count":101,"runners":[`+strings.Repeat(`{},`, 96)+`
 				{"id":1,"name":"pool-0","status":"offline","labels":[{"name":"safe-workload-uid-123"}]},
 				{"id":2,"name":"pool-1","status":"offline","labels":[{"name":"safe-workload-old"}]},
-				{"id":3,"name":"pool-10","status":"offline","labels":[{"name":"safe-workload-uid-123"}]},
+				{"id":7,"name":"pool-other-0","status":"offline","labels":[{"name":"safe-workload-uid-123"}]},
 				{"id":4,"name":"other-0","status":"offline","labels":[{"name":"safe-workload-uid-123"}]}
 			]}`)
 		case http.MethodDelete:
@@ -102,25 +110,46 @@ func TestExternalRunnerCleanup(t *testing.T) {
 	for _, scope := range []string{"orgs/org", "repos/org/repo"} {
 		if scope == "repos/org/repo" {
 			w.Spec.Env[common.GithubConfigUrl] = "https://github.com/org/repo"
+			w.Spec.Resources[0].Replica = 0
 		}
 		calls = nil
 		require.False(t, r.reconcileRunnerCleanup(t.Context(), w, server.URL))
 		path := "/" + scope + "/actions/runners"
-		require.Equal(t, []string{"POST /app/installations/456/access_tokens", "GET " + path + "?name=pool-0",
-			"DELETE " + path + "/1", "GET " + path + "?name=pool-1"}, calls)
+		require.Equal(t, []string{"POST /app/installations/456/access_tokens", "GET " + path + "?per_page=100&page=1",
+			"GET " + path + "?per_page=100&page=2", "DELETE " + path + "/1", "DELETE " + path + "/3"}, calls)
 	}
 
-	// A busy runner is checked again instead of being removed.
-	w.Spec.Resources[0].Replica = 3
+	// Active runners remain registered.
+	w.Spec.Env[common.GithubConfigUrl] = "https://github.com/org/busy"
 	calls = nil
 	require.True(t, r.reconcileRunnerCleanup(t.Context(), w, server.URL))
-	require.Len(t, calls, 5)
-	require.Equal(t, "GET /repos/org/repo/actions/runners?name=pool-2", calls[4])
+	require.Len(t, calls, 2)
+}
 
-	// A temporary failure requeues deletion, but never pins the finalizer indefinitely.
-	server.Close()
-	require.True(t, r.reconcileRunnerCleanup(t.Context(), w, server.URL))
+// TestRunnerCleanupRetryWindow gives cleanup a persistent retry window after pod termination.
+func TestRunnerCleanupRetryWindow(t *testing.T) {
+	const configKey = "cicd.github_runner_cleanup_secrets"
+	viper.Set(configKey, map[string]string{"org": "missing"})
+	t.Cleanup(func() { viper.Set(configKey, nil) })
+	w := schedWorkload("pool")
+	w.UID = "uid-123"
+	w.Finalizers = []string{"test.example/cleanup"}
+	w.Spec.Kind = common.CICDGithubRunnerKind
+	w.Spec.Env = map[string]string{common.GithubConfigUrl: "https://github.com/org"}
+	w.Spec.Resources = []v1.WorkloadResource{{Replica: 1}}
+	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler}
 	old := metav1.NewTime(time.Now().Add(-time.Hour))
 	w.DeletionTimestamp = &old
-	require.False(t, r.reconcileRunnerCleanup(t.Context(), w, server.URL))
+	r := &SchedulerReconciler{Client: fake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).Build()}
+	const key = v1.WorkloadPrefix + "runner-cleanup-started-at"
+	require.True(t, r.reconcileRunnerCleanup(t.Context(), w, ""))
+	stored := new(v1.Workload)
+	require.NoError(t, r.Get(t.Context(), client.ObjectKeyFromObject(w), stored))
+	start, err := time.Parse(time.RFC3339, stored.Annotations[key])
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now(), start, 5*time.Second)
+	stored.Annotations[key] = time.Now().Add(-4 * time.Minute).UTC().Format(time.RFC3339)
+	require.True(t, r.reconcileRunnerCleanup(t.Context(), stored, ""))
+	stored.Annotations[key] = time.Now().Add(-6 * time.Minute).UTC().Format(time.RFC3339)
+	require.False(t, r.reconcileRunnerCleanup(t.Context(), stored, ""))
 }
