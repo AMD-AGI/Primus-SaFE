@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,6 +28,9 @@ import (
 // requiredNodeLimit is how many of the nodes a workload must run on are looked up one by one. More of them
 // are looked up in one list of the nodes of the cluster.
 const requiredNodeLimit = 10
+
+// requiredNodeCheckTimeout bounds the lookup of the required nodes of a new workload.
+const requiredNodeCheckTimeout = 5 * time.Second
 
 // requiredNodes is the nodes a workload must run on, and those of them that are not in its cluster.
 // complete is true when every one of them was looked up, so that the absent ones are all that are absent.
@@ -199,7 +203,8 @@ func (n requiredNodes) refusal() error {
 }
 
 // checkRequiredNodes rejects a new workload that must run on a node that is not in its cluster: the cluster
-// it names, else the cluster of its workspace. A cluster or a node that cannot be looked up rejects nothing.
+// it names, else the cluster of its workspace. A cluster or a node that cannot be looked up, or is not
+// looked up in time, rejects nothing.
 func (h *Handler) checkRequiredNodes(ctx context.Context, w *v1.Workload) error {
 	if len(requiredNodeNames(w)) == 0 || h.clientManager == nil {
 		return nil
@@ -217,5 +222,7 @@ func (h *Handler) checkRequiredNodes(ctx context.Context, w *v1.Workload) error 
 		klog.ErrorS(err, "failed to get data plane client for the specified nodes", "cluster", cluster, "workload", w.Name)
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, requiredNodeCheckTimeout)
+	defer cancel()
 	return readRequiredNodes(ctx, factory.ClientSet(), cluster, w).refusal()
 }
