@@ -24,6 +24,7 @@ import (
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/gpuutilization"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/usage"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
@@ -65,6 +66,14 @@ func (s robustGPUWindowSource) GetWorkloadGPUWindow(ctx context.Context, cluster
 		return nil, errUsageNoRobustClient
 	}
 	return cc.GetWorkloadGPUWindow(ctx, uids, window, step)
+}
+
+// newGPUWindowSource reads a cluster's GPU utilization windows from its GPUUtilization objects while they are
+// fresh, else from robust-api through rc, as resource-manager's usage collection does. The ranking reads the window
+// of the usage sample interval, which the collection writes into each cluster's windows ConfigMap from the same
+// chart value, so the apiserver writes none.
+func newGPUWindowSource(clients gpuutilization.ClientsGetter, rc *robustclient.Client) gpuWindowSource {
+	return &gpuutilization.WindowSource{Reader: gpuutilization.NewReader(clients), Fallback: robustGPUWindowSource{rc: rc}}
 }
 
 // ListUsageClusters returns the usage of every cluster over a time range, summed over the
