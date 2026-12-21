@@ -197,6 +197,11 @@ func initializeObject(obj *unstructured.Unstructured,
 	if err = modifyInitContainerVolumeMounts(obj, workload, workspace, path); err != nil {
 		return fmt.Errorf("failed to modify init containers: %v", err.Error())
 	}
+	// After the mounts above, so a Docker daemon sidecar added here copies the main container's
+	// final mounts, and before the external block, which checks the resulting pod.
+	if err = applyDockerInPod(obj, workload, resourceSpec, resourceId); err != nil {
+		return fmt.Errorf("failed to apply docker in pod: %v", err.Error())
+	}
 	path = podSpecPath(workload, resourceSpec, "imagePullSecrets")
 	if err = modifyImageSecrets(obj, workload, path); err != nil {
 		return fmt.Errorf("failed to modify image secrets: %v", err.Error())
@@ -303,10 +308,11 @@ func initializeObject(obj *unstructured.Unstructured,
 	// Last, so nothing above can widen a Sandbox's security posture again. On the
 	// external path this runs after applyExternalContainerSecurity, so the result is
 	// the external strip (no runAsUser/runAsGroup, no added capabilities) followed by
-	// the Sandbox posture (drop ALL, add sandboxCapabilities, hostNetwork false even
-	// when externalHostNetworkEnabled set it). validateExternalPodShape above checks
-	// only container count, ephemeral containers and integer requests, none of which
-	// the posture changes.
+	// the Sandbox's virtual-kubelet posture (no seccomp profile, capabilities only with
+	// the egress sidecar, hostNetwork false even when externalHostNetworkEnabled set
+	// it). validateExternalPodShape above checks container count, ephemeral containers
+	// and the integer requests of the main container with the egress sidecar that
+	// enforceSandboxPodSecurity added; the posture changes none of them.
 	if err = applySandboxPodSecurity(obj, workload, resourceSpec); err != nil {
 		return fmt.Errorf("failed to apply sandbox pod security: %v", err.Error())
 	}
@@ -4131,48 +4137,58 @@ func validateExternalPodShape(obj *unstructured.Unstructured, workload *v1.Workl
 	if eps, found, _ := jobutils.NestedSlice(obj.Object, ephemeralPath); found && len(eps) > 0 {
 		return fmt.Errorf("external capacity does not support ephemeral containers")
 	}
-	if err = validateExternalIntegerRequests(containers[0]); err != nil {
+	counted := []interface{}{containers[0]}
+	inits, _, err := jobutils.NestedSlice(obj.Object, podSpecPath(workload, &resourceSpec, "initContainers"))
+	if err != nil {
+		return err
+	}
+	for _, item := range inits {
+		if init, ok := item.(map[string]interface{}); ok && init["name"] == egressSidecarName {
+			counted = append(counted, init)
+		}
+	}
+	if err = validateExternalIntegerRequests(counted...); err != nil {
 		return err
 	}
 	// Image digests are pinned by Autopilot VK at bind (schedCheckImage); SaFE accepts tags.
 	return nil
 }
 
-// validateExternalIntegerRequests requires whole-core CPU and whole-MiB memory on the
-// main container (requests and limits already equal from modifyResources).
-func validateExternalIntegerRequests(container interface{}) error {
-	c, ok := container.(map[string]interface{})
-	if !ok {
-		return nil
-	}
-	resources, _ := c["resources"].(map[string]interface{})
-	if resources == nil {
-		return nil
-	}
-	requests, _ := resources["requests"].(map[string]interface{})
-	if requests == nil {
-		return nil
-	}
+// validateExternalIntegerRequests requires whole-core CPU and whole-MiB memory on what
+// the given containers request between them: the main container (requests and limits
+// already equal from modifyResources) and, in a Sandbox that has one, the egress sidecar.
+func validateExternalIntegerRequests(containers ...interface{}) error {
 	const mib int64 = 1024 * 1024
-	if raw, ok := requests[string(corev1.ResourceCPU)]; ok {
-		s := fmt.Sprint(raw)
-		q, err := resource.ParseQuantity(s)
-		if err != nil {
-			return fmt.Errorf("cpu request %q: %w", s, err)
+	var cpu, memory resource.Quantity
+	for _, container := range containers {
+		c, ok := container.(map[string]interface{})
+		if !ok {
+			continue
 		}
-		if q.MilliValue()%1000 != 0 {
-			return fmt.Errorf("external capacity requires whole-core CPU, got %q", s)
+		resources, _ := c["resources"].(map[string]interface{})
+		requests, _ := resources["requests"].(map[string]interface{})
+		if raw, ok := requests[string(corev1.ResourceCPU)]; ok {
+			s := fmt.Sprint(raw)
+			q, err := resource.ParseQuantity(s)
+			if err != nil {
+				return fmt.Errorf("cpu request %q: %w", s, err)
+			}
+			cpu.Add(q)
+		}
+		if raw, ok := requests[string(corev1.ResourceMemory)]; ok {
+			s := fmt.Sprint(raw)
+			q, err := resource.ParseQuantity(s)
+			if err != nil {
+				return fmt.Errorf("memory request %q: %w", s, err)
+			}
+			memory.Add(q)
 		}
 	}
-	if raw, ok := requests[string(corev1.ResourceMemory)]; ok {
-		s := fmt.Sprint(raw)
-		q, err := resource.ParseQuantity(s)
-		if err != nil {
-			return fmt.Errorf("memory request %q: %w", s, err)
-		}
-		if q.Value()%mib != 0 {
-			return fmt.Errorf("external capacity requires whole-MiB memory, got %q", s)
-		}
+	if cpu.MilliValue()%1000 != 0 {
+		return fmt.Errorf("external capacity requires whole-core CPU, got %q", cpu.String())
+	}
+	if memory.Value()%mib != 0 {
+		return fmt.Errorf("external capacity requires whole-MiB memory, got %q", memory.String())
 	}
 	return nil
 }
@@ -4182,8 +4198,9 @@ func validateExternalIntegerRequests(container interface{}) error {
 // main and init containers on the external path only. Container-level runAsUser/runAsGroup
 // are cleared so the provider can fill identity from primus-safe.user.account; init
 // keeps no runAs so preprocess stays on its image default user.
-// Init capabilities must still be stripped: IPC_LOCK on init is refused as
-// UnapprovedPodShape.
+// Which added capabilities a virtual-kubelet node admits depends on its runtime and
+// its site's policy, so init containers keep none either. A Sandbox's egress sidecar
+// gets its own afterwards, from applySandboxPodSecurity.
 func applyExternalContainerSecurity(obj *unstructured.Unstructured, workload *v1.Workload,
 	resourceSpec v1.ResourceSpec) error {
 	if err := stripExternalContainerPrivileges(obj, workload, resourceSpec, "containers"); err != nil {

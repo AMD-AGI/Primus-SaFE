@@ -13,6 +13,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/dal"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // SubmitNotification submits a notification to be processed and sent.
@@ -31,6 +32,13 @@ func (c *Client) SubmitNotification(ctx context.Context, data *model.Notificatio
 	return q.WithContext(ctx).Create(data)
 }
 
+// CreateNotification stores a notification unless a unique index refuses it, as the alert topic's index of uids
+// refuses a second row of a uid, and reports whether it was stored. Two submissions at once are settled by the index.
+func (c *Client) CreateNotification(ctx context.Context, data *model.Notification) (bool, error) {
+	res := c.gorm.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(data)
+	return res.RowsAffected > 0, res.Error
+}
+
 // UpdateNotification records that a notification was processed: when, and for a delivery record its outcome
 // and the data it was sent with.
 func (c *Client) UpdateNotification(ctx context.Context, data *model.Notification) error {
@@ -41,6 +49,49 @@ func (c *Client) UpdateNotification(ctx context.Context, data *model.Notificatio
 	}
 	_, err := q.WithContext(ctx).Where(q.ID.Eq(data.ID)).Updates(updates)
 	return err
+}
+
+// DeliveryFilter selects delivery records: by name (the alert's id), channel, status (pending, sent or failed),
+// kind and creation time. Zero values do not filter.
+type DeliveryFilter struct {
+	Name    string
+	Channel string
+	Status  string
+	Kind    string
+	Since   time.Time
+	Until   time.Time
+	Offset  int
+	Limit   int
+}
+
+// ListDeliveries returns one page of the delivery records of topic, newest first, and how many match.
+func (c *Client) ListDeliveries(ctx context.Context, topic string, f DeliveryFilter) ([]*model.Notification, int64, error) {
+	db := c.gorm.WithContext(ctx).Model(&model.Notification{}).Where("topic = ?", topic)
+	for column, value := range map[string]string{"name": f.Name, "channel": f.Channel, "kind": f.Kind} {
+		if value != "" {
+			db = db.Where(column+" = ?", value)
+		}
+	}
+	switch f.Status {
+	case "":
+	case "pending":
+		db = db.Where("sent_at = ?", time.Time{})
+	default:
+		db = db.Where("status = ?", f.Status)
+	}
+	if !f.Since.IsZero() {
+		db = db.Where("created_at >= ?", f.Since)
+	}
+	if !f.Until.IsZero() {
+		db = db.Where("created_at < ?", f.Until)
+	}
+	var total int64
+	if err := db.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var out []*model.Notification
+	err := db.Order("created_at DESC").Order("id DESC").Offset(f.Offset).Limit(f.Limit).Find(&out).Error
+	return out, total, err
 }
 
 // NotificationExists reports whether a notification of topic with uid was submitted.

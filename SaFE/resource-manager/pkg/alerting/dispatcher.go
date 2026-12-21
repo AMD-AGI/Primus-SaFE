@@ -4,10 +4,11 @@
  */
 
 // Package alerting sends the alerts of the data planes. It watches the Alert objects dataplane-api writes on each
-// data-plane cluster, holds back the silenced and the inhibited ones, and submits one notification per alert,
-// state and destination to SaFE's notification framework, which sends it and records the outcome. A notification
-// is identified by the alert's firing, its state and its destination, and the framework stores each once, so an
-// alert seen again, after a restart, a new leader or a cluster reconnecting, is not sent again.
+// data-plane cluster, holds back the silenced and the inhibited ones, gathers for a while the alerts of one rule
+// going to one destination in one state, and submits one notification per group to SaFE's notification framework,
+// which sends it and records the outcome. Every alert in a group gets a delivery of its own, identified by the
+// alert's firing, its state and its destination, and the framework stores each once, so an alert seen again, after
+// a restart, a new leader or a cluster reconnecting, is not sent again.
 package alerting
 
 import (
@@ -27,6 +28,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/informers/externalversions"
 	amdlisters "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/listers/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
 	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
 )
@@ -45,17 +47,24 @@ type Config struct {
 	WorkloadRecipients bool
 	// Retention is how long the delivery records are kept.
 	Retention time.Duration
+	// GroupWait is how long the alerts of one group, in one state and to one destination, are gathered into one
+	// notification; 0 sends every alert on its own.
+	GroupWait time.Duration
 }
 
-// DefaultConfig lists the clusters every 30 seconds, goes over the alerts every minute and keeps the delivery
-// records 90 days. A workload's owner and workspace managers are not mailed unless enabled.
+// DefaultConfig lists the clusters every 30 seconds, goes over the alerts every minute, gathers each group's alerts
+// for 30 seconds and keeps the delivery records 90 days. A workload's owner and workspace managers are not mailed
+// unless enabled.
 func DefaultConfig() Config {
-	return Config{SyncInterval: 30 * time.Second, Resync: time.Minute, Workers: 2, Inhibit: true, Retention: 90 * 24 * time.Hour}
+	return Config{SyncInterval: 30 * time.Second, Resync: time.Minute, Workers: 2, Inhibit: true, Retention: 90 * 24 * time.Hour,
+		GroupWait: 30 * time.Second}
 }
 
 // store is the notification table.
 type store interface {
 	SubmitNotification(ctx context.Context, data *dbmodel.Notification) error
+	CreateNotification(ctx context.Context, data *dbmodel.Notification) (bool, error)
+	NotificationExists(ctx context.Context, topic, uid string) (bool, error)
 	ListNotificationsByName(ctx context.Context, topic, name string, limit int) ([]*dbmodel.Notification, error)
 	DeleteNotificationsBefore(ctx context.Context, topic string, before, openBefore time.Time, limit int) (int64, error)
 }
@@ -90,7 +99,14 @@ type Dispatcher struct {
 	submitted   map[alertKey]map[string]struct{}
 	// resolved is, per alert, the firing whose resolved this process has dealt with.
 	resolved map[alertKey]string
-	silences regexCache
+
+	groupMu sync.Mutex
+	// groups are the notifications being gathered, by group key; held are the uids in them and in the groups the flush
+	// is storing, heldAlerts how many of those each alert has, and groupSeq numbers the groups.
+	groups     map[string]*pendingGroup
+	held       map[string]bool
+	heldAlerts map[alertKey]int
+	groupSeq   uint64
 }
 
 // NewDispatcher builds a dispatcher; c reads the management cluster's objects.
@@ -102,10 +118,13 @@ func NewDispatcher(c client.Client, db store, clients clusterClients, cfg Config
 		cfg:     cfg,
 		queue: workqueue.NewTypedRateLimitingQueueWithConfig(workqueue.DefaultTypedControllerRateLimiter[alertKey](),
 			workqueue.TypedRateLimitingQueueConfig[alertKey]{Name: "alert-dispatch"}),
-		now:       time.Now,
-		watchers:  map[string]*watcher{},
-		submitted: map[alertKey]map[string]struct{}{},
-		resolved:  map[alertKey]string{},
+		now:        time.Now,
+		watchers:   map[string]*watcher{},
+		submitted:  map[alertKey]map[string]struct{}{},
+		resolved:   map[alertKey]string{},
+		groups:     map[string]*pendingGroup{},
+		held:       map[string]bool{},
+		heldAlerts: map[alertKey]int{},
 	}
 }
 
@@ -129,6 +148,13 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			}
 		}()
 	}
+	if d.cfg.GroupWait > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d.runFlush(ctx)
+		}()
+	}
 	ticker := time.NewTicker(d.cfg.SyncInterval)
 	defer ticker.Stop()
 	var swept time.Time
@@ -143,6 +169,11 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			d.queue.ShutDown()
 			wg.Wait()
 			d.stopAll()
+			// The gathered notifications are sent rather than dropped; ctx has ended, so they get a moment of
+			// their own.
+			flushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			d.flush(flushCtx, true)
+			cancel()
 			return
 		case <-ticker.C:
 		}
@@ -374,6 +405,8 @@ func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert
 	if resolved && d.resolveDone(key, firing) {
 		return nil
 	}
+	// Read before the firing's records: a firing held now, gathering or being stored, may have none yet.
+	firingHeld := resolved && d.holdsAlert(key)
 	var targets []target
 	if resolved {
 		targets, err = d.firedTargets(ctx, alertID, firing, rule)
@@ -386,60 +419,77 @@ func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert
 	data := templateData(cluster, alert, rule, now)
 	for _, t := range targets {
 		uid := deliveryUID(alertID, firing, st.State, t.destination)
-		if d.wasSubmitted(key, uid) {
+		if d.wasSubmitted(key, uid) || d.isHeld(uid) {
 			continue
 		}
-		if err := d.submit(ctx, uid, alertID, firing, st.State, t, data, now); err != nil {
+		m := member{key: key, uid: uid, alertID: alertID, firing: firing, state: st.State, data: data}
+		if group := groupKey(cluster, alert, t); d.cfg.GroupWait > 0 && group != "" {
+			// A group's notification is stored under its first alert's uid, so an alert already told, as after a
+			// restart, must stay out of it: it would hide the others' notification.
+			told, err := d.db.NotificationExists(ctx, topicAlert, uid)
+			if err != nil {
+				return err
+			}
+			if told {
+				d.markSubmitted(key, uid)
+				continue
+			}
+			d.hold(group, t, m, now)
+			continue
+		}
+		if _, err := d.submit(ctx, m, t, data, now, nil); err != nil {
 			return fmt.Errorf("submit the notification to %s: %w", t.destination, err)
 		}
 		d.markSubmitted(key, uid)
 	}
-	if resolved {
+	// A firing still held has no record yet, and a resolved held has not been sent: the resolved is looked at again
+	// after the flush.
+	if resolved && !firingHeld && !d.holdsAlert(key) {
 		d.markResolveDone(key, firing)
 	}
 	return nil
 }
 
-// alertLabels are what silences match: the alert's labels with its name, severity and cluster. The cluster is always
-// the SaFE cluster's name, so a silence on it holds every alert of the cluster; a cluster label of the alert's own
-// that differs is kept as exported_cluster.
+// alertLabels are what silences match, as alerting.SilenceLabels gives them.
 func alertLabels(cluster string, alert *v1.Alert) labels.Set {
-	out := labels.Set{}
-	for k, v := range alert.Status.Labels {
-		out[k] = v
-	}
-	out["alertname"], out["severity"] = alert.Status.Rule, alert.Status.Severity
-	if own := out["cluster"]; own != "" && own != cluster {
-		out["exported_cluster"] = own
-	}
-	out["cluster"] = cluster
-	return out
+	return alerting.SilenceLabels(cluster, alert.Status.Rule, alert.Status.Severity, alert.Status.Labels)
 }
 
 // inhibited reports whether an alert about a GPU, an RDMA device or a workload on a node is held back by a critical
 // alert about the node itself, firing on the same cluster.
 func inhibited(alert *v1.Alert, others amdlisters.AlertNamespaceLister) bool {
-	switch alert.Status.Labels["entity_scope"] {
-	case "gpu", "rdma", "workload":
-	default:
-		return false
-	}
-	node := nodeOf(alert)
-	if node == "" {
+	if !inhibitable(alert) {
 		return false
 	}
 	all, err := others.List(labels.Everything())
 	if err != nil {
 		return false
 	}
-	for _, o := range all {
-		st := o.Status
-		if o.Name != alert.Name && st.State == v1.AlertStateFiring && st.Severity == string(v1.AlertSeverityCritical) &&
-			st.Labels["entity_scope"] == "node" && nodeOf(o) == node {
-			return true
-		}
+	return criticalNodes(all)[nodeOf(alert)]
+}
+
+// inhibitable reports whether an alert is about a GPU, an RDMA device or a workload on a known node, which a
+// critical alert about the node holds back.
+func inhibitable(alert *v1.Alert) bool {
+	switch alert.Status.Labels["entity_scope"] {
+	case "gpu", "rdma", "workload":
+		return nodeOf(alert) != ""
 	}
 	return false
+}
+
+// criticalNodes are the nodes a critical alert about the node itself fires on.
+func criticalNodes(alerts []*v1.Alert) map[string]bool {
+	out := map[string]bool{}
+	for _, o := range alerts {
+		st := o.Status
+		if st.State == v1.AlertStateFiring && st.Severity == string(v1.AlertSeverityCritical) && st.Labels["entity_scope"] == "node" {
+			if node := nodeOf(o); node != "" {
+				out[node] = true
+			}
+		}
+	}
+	return out
 }
 
 // nodeOf is the node an alert is about: its subject's node, else its node label.

@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -66,6 +65,28 @@ func (f *fakeStore) SubmitNotification(_ context.Context, n *dbmodel.Notificatio
 		f.order = append(f.order, n.UID)
 	}
 	return nil
+}
+
+// CreateNotification stores n unless its uid is there, as the unique index does, and reports whether it stored it.
+func (f *fakeStore) CreateNotification(_ context.Context, n *dbmodel.Notification) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return false, f.err
+	}
+	if _, ok := f.byUID[n.UID]; ok {
+		return false, nil
+	}
+	f.byUID[n.UID] = n
+	f.order = append(f.order, n.UID)
+	return true, nil
+}
+
+func (f *fakeStore) NotificationExists(_ context.Context, _, uid string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.byUID[uid]
+	return ok, f.exists
 }
 
 // ListNotificationsByName returns the stored notifications with name, newest first.
@@ -138,6 +159,8 @@ func newDispatcher(t *testing.T, objs ...client.Object) (*Dispatcher, *fakeStore
 	db := newFakeStore()
 	d := NewDispatcher(c, db, nil, DefaultConfig())
 	d.now = func() time.Time { return t0.Add(30 * time.Second) }
+	// Each alert is sent on its own unless a test gathers them.
+	d.cfg.GroupWait = 0
 	return d, db
 }
 
@@ -325,14 +348,8 @@ func TestSilenceMatchesTheSaFEClusterName(t *testing.T) {
 	same := alertLabels("c1", alertObj("alert-2", "r", v1.AlertStateFiring, nil))
 	assert.NotContains(t, same, "exported_cluster")
 
-	var cache regexCache
-	assert.True(t, cache.matchesAll([]v1.AlertMatcher{{Name: "cluster", Value: "c1"}}, set))
-	assert.True(t, cache.matchesAll([]v1.AlertMatcher{{Name: "exported_cluster", Value: "prod-.*", IsRegex: true}}, set))
-	assert.Same(t, cache.get("prod-.*"), cache.get("prod-.*"), "a compiled expression is kept")
-	for i := range maxCachedRegexps + 1 {
-		cache.get(fmt.Sprintf("p%d", i))
-	}
-	assert.LessOrEqual(t, len(cache.byPat), maxCachedRegexps)
+	assert.True(t, matchesAll([]v1.AlertMatcher{{Name: "cluster", Value: "c1"}}, set))
+	assert.True(t, matchesAll([]v1.AlertMatcher{{Name: "exported_cluster", Value: "prod-.*", IsRegex: true}}, set))
 }
 
 // An alert waits while its cluster's informer has not synced; what was submitted for an alert goes with its object.
@@ -398,41 +415,53 @@ func withVersion(t *testing.T, c client.Client, r *v1.AlertRule) *v1.AlertRule {
 // A silence active now holds an alert back, by equality or a regular expression over the whole value, also on the
 // cluster and alert name; once it ends the alert is sent.
 func TestDispatchHonoursSilences(t *testing.T) {
-	silence := &v1.AlertSilence{ObjectMeta: metav1.ObjectMeta{Name: "maint"}, Spec: v1.AlertSilenceSpec{
-		Matchers: []v1.AlertMatcher{{Name: "node", Value: "node-0[0-9]", IsRegex: true}, {Name: "alertname", Value: "gpu-hang"}, {Name: "cluster", Value: "c1"}},
-		StartsAt: metav1.NewTime(t0.Add(-time.Hour)), EndsAt: metav1.NewTime(t0.Add(time.Hour))}}
-	d, db := newDispatcher(t, silence, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
-	a := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, nil)
-	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
-	assert.Empty(t, db.deliveries(t))
+	for name, wait := range gatherings {
+		t.Run(name, func(t *testing.T) {
+			silence := &v1.AlertSilence{ObjectMeta: metav1.ObjectMeta{Name: "maint"}, Spec: v1.AlertSilenceSpec{
+				Matchers: []v1.AlertMatcher{{Name: "node", Value: "node-0[0-9]", IsRegex: true}, {Name: "alertname", Value: "gpu-hang"}, {Name: "cluster", Value: "c1"}},
+				StartsAt: metav1.NewTime(t0.Add(-time.Hour)), EndsAt: metav1.NewTime(t0.Add(time.Hour))}}
+			d, db := newDispatcher(t, silence, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+			d.cfg.GroupWait = wait
+			a := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, nil)
+			require.NoError(t, dispatchFlushed(d, a, lister(a)))
+			assert.Empty(t, db.deliveries(t))
 
-	assert.False(t, (&regexCache{}).matchesAll([]v1.AlertMatcher{{Name: "node", Value: "node", IsRegex: true}}, alertLabels("c1", a)), "a partial match")
-	assert.False(t, (&regexCache{}).matchesAll([]v1.AlertMatcher{{Name: "node", Value: "(", IsRegex: true}}, alertLabels("c1", a)), "a bad expression")
-	assert.False(t, (&regexCache{}).matchesAll(nil, alertLabels("c1", a)), "no matchers")
+			assert.False(t, matchesAll([]v1.AlertMatcher{{Name: "node", Value: "node", IsRegex: true}}, alertLabels("c1", a)), "a partial match")
+			assert.False(t, matchesAll([]v1.AlertMatcher{{Name: "node", Value: "(", IsRegex: true}}, alertLabels("c1", a)), "a bad expression")
+			assert.False(t, matchesAll(nil, alertLabels("c1", a)), "no matchers")
 
-	d.now = func() time.Time { return t0.Add(2 * time.Hour) }
-	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
-	assert.Len(t, db.deliveries(t), 1)
+			d.now = func() time.Time { return t0.Add(2 * time.Hour) }
+			require.NoError(t, dispatchFlushed(d, a, lister(a)))
+			assert.Len(t, db.deliveries(t), 1)
+		})
+	}
 }
 
 // An alert about a GPU on a node is held back while a critical alert about the node fires, unless inhibition is off.
 func TestDispatchInhibits(t *testing.T) {
+	for name, wait := range gatherings {
+		t.Run(name, func(t *testing.T) { testDispatchInhibits(t, wait) })
+	}
+}
+
+func testDispatchInhibits(t *testing.T, wait time.Duration) {
 	d, db := newDispatcher(t, rule("gpu-ecc", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
+	d.cfg.GroupWait = wait
 	nodeDown := alertObj("alert-node", "node-down", v1.AlertStateFiring, nil)
 	gpu := alertObj("alert-gpu", "gpu-ecc", v1.AlertStateFiring, func(s *v1.AlertStatus) {
 		s.Labels = map[string]string{"node": "node-01", "gpu_id": "3", "entity_scope": "gpu"}
 		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectNode, Name: "node-01"}
 	})
-	require.NoError(t, d.dispatch(context.Background(), keyOf(gpu), gpu, lister(nodeDown, gpu)))
+	require.NoError(t, dispatchFlushed(d, gpu, lister(nodeDown, gpu)))
 	assert.Empty(t, db.deliveries(t))
 
 	warning := alertObj("alert-node", "node-down", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.Severity = "warning" })
-	require.NoError(t, d.dispatch(context.Background(), keyOf(gpu), gpu, lister(warning, gpu)))
+	require.NoError(t, dispatchFlushed(d, gpu, lister(warning, gpu)))
 	assert.Len(t, db.deliveries(t), 1)
 
 	d.cfg.Inhibit = false
 	other := alertObj("alert-gpu2", "gpu-ecc", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.Labels = map[string]string{"node": "node-01", "entity_scope": "gpu"} })
-	require.NoError(t, d.dispatch(context.Background(), keyOf(other), other, lister(nodeDown, other)))
+	require.NoError(t, dispatchFlushed(d, other, lister(nodeDown, other)))
 	assert.Len(t, db.deliveries(t), 2)
 	assert.False(t, inhibited(alertObj("alert-x", "r", v1.AlertStateFiring, func(s *v1.AlertStatus) {
 		s.Labels = map[string]string{"entity_scope": "gpu"}
@@ -443,18 +472,25 @@ func TestDispatchInhibits(t *testing.T) {
 // An alert of no rule goes to the default channels; a channel that is disabled or does not exist is skipped, and a
 // template that does not render gives way to the built-in one.
 func TestDispatchDefaultChannelsAndFallbacks(t *testing.T) {
+	for name, wait := range gatherings {
+		t.Run(name, func(t *testing.T) { testDispatchDefaultChannelsAndFallbacks(t, wait) })
+	}
+}
+
+func testDispatchDefaultChannelsAndFallbacks(t *testing.T, wait time.Duration) {
 	broken := template("broken", v1.NotificationChannelTeams, `{"x":{{.Missing.Field}}}`)
 	def := channel("default-teams", v1.NotificationChannelTeams, func(s *v1.NotificationChannelSpec) { s.DefaultTemplate = "broken" })
 	def.Labels = map[string]string{v1.NotificationChannelDefaultLabel: "true"}
 	off := channel("off", v1.NotificationChannelWebhook, func(s *v1.NotificationChannelSpec) { s.Disabled = true })
 	off.Labels = map[string]string{v1.NotificationChannelDefaultLabel: "true"}
 	d, db := newDispatcher(t, broken, def, off, rule("r", []string{"gone", "off"}, "missing"))
+	d.cfg.GroupWait = wait
 
 	agent := alertObj("alert-agent", "agent-check-GPU-001", v1.AlertStateFiring, func(s *v1.AlertStatus) {
 		s.Source = "agent"
 		delete(s.Labels, "rule")
 	})
-	require.NoError(t, d.dispatch(context.Background(), keyOf(agent), agent, lister(agent)))
+	require.NoError(t, dispatchFlushed(d, agent, lister(agent)))
 	got := db.deliveries(t)
 	require.Len(t, got, 1)
 	assert.Equal(t, "default-teams", got[0].Channel)
@@ -462,12 +498,12 @@ func TestDispatchDefaultChannelsAndFallbacks(t *testing.T) {
 	assert.Contains(t, got[0].Body, "node check")
 
 	ruled := alertObj("alert-r", "r", v1.AlertStateFiring, nil)
-	require.NoError(t, d.dispatch(context.Background(), keyOf(ruled), ruled, lister(ruled)))
+	require.NoError(t, dispatchFlushed(d, ruled, lister(ruled)))
 	assert.Len(t, db.deliveries(t), 1)
 
 	// A state that is neither does nothing.
 	odd := alertObj("alert-odd", "r", "pending", nil)
-	require.NoError(t, d.dispatch(context.Background(), keyOf(odd), odd, lister(odd)))
+	require.NoError(t, dispatchFlushed(d, odd, lister(odd)))
 }
 
 func user(id, email string, notify bool) *v1.User {
@@ -481,24 +517,30 @@ func user(id, email string, notify bool) *v1.User {
 // An alert about a SaFE Workload is also sent by e-mail to its owner and the managers of its workspace who take
 // notifications, each once.
 func TestDispatchSendsWorkloadRecipients(t *testing.T) {
+	for name, wait := range gatherings {
+		t.Run(name, func(t *testing.T) { testDispatchSendsWorkloadRecipients(t, wait) })
+	}
+}
+
+func testDispatchSendsWorkloadRecipients(t *testing.T, wait time.Duration) {
 	workload := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "train-x7k2p", Labels: map[string]string{v1.UserIdLabel: "alice"}},
 		Spec: v1.WorkloadSpec{Workspace: "team-a"}}
 	workspace := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}, Spec: v1.WorkspaceSpec{Managers: []string{"bob", "carol", "alice", "nobody"}}}
 	d, db := newDispatcher(t, workload, workspace, user("alice", "alice@example.com", true), user("bob", "bob@example.com", true),
 		user("carol", "carol@example.com", false))
-	d.cfg.WorkloadRecipients = true
+	d.cfg.WorkloadRecipients, d.cfg.GroupWait = true, wait
 	a := alertObj("alert-w", "oom", v1.AlertStateFiring, func(s *v1.AlertStatus) {
 		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectWorkload, SafeUID: "u-1", ID: "train-x7k2p", Namespace: "team-a"}
 		s.Labels = map[string]string{"workload": "u-1", "entity_scope": "workload"}
 	})
-	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
+	require.NoError(t, dispatchFlushed(d, a, lister(a)))
 	assert.Equal(t, []string{"firing alice@example.com", "firing bob@example.com"}, destinations(db.deliveries(t)))
 	assert.Contains(t, db.deliveries(t)[0].Body, "train-x7k2p")
 
 	gone := alertObj("alert-g", "oom", v1.AlertStateFiring, func(s *v1.AlertStatus) {
 		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectWorkload, ID: "gone"}
 	})
-	require.NoError(t, d.dispatch(context.Background(), keyOf(gone), gone, lister(gone)))
+	require.NoError(t, dispatchFlushed(d, gone, lister(gone)))
 	assert.Len(t, db.deliveries(t), 2)
 }
 

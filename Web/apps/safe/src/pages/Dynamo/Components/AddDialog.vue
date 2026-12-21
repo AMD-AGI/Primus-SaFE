@@ -428,6 +428,9 @@
                     </el-select>
                   </el-form-item>
                 </el-col>
+                <el-col :span="12" v-if="!isEdit">
+                  <DockerInPodField v-model="form.dockerInPod" :keep="isResume" />
+                </el-col>
                 <el-col :span="24">
                   <el-form-item label="env vars" class="kv-full">
                     <KeyValueList v-model="envList" :max="20" keyMode="input" info="Add up to 20 envs" />
@@ -456,6 +459,8 @@ import { computed, reactive, ref, watch } from 'vue'
 import { type FormInstance, type FormRules, ElMessage } from 'element-plus'
 import ImageInput from '@/components/Base/ImageInput.vue'
 import KeyValueList from '@/components/Base/KeyValueList.vue'
+import DockerInPodField from '@/components/Workload/DockerInPodField.vue'
+import { dockerInPodOf } from '@/utils/dockerInPod'
 import { addWorkload, editWorkload, getWorkloadDetail, resumeWorkload } from '@/services/workload'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { ArrowRight, InfoFilled } from '@element-plus/icons-vue'
@@ -604,6 +609,8 @@ interface DynamoDetail {
   image?: string
   images?: string[]
   env?: Record<string, string>
+  dockerInPod?: boolean
+  groupVersionKind?: { kind?: string }
   entryPoints?: string[]
   resources?: Array<Partial<DynamoRoleResourceForm>>
   service?: Partial<WorkloadFormModel['service']>
@@ -793,7 +800,13 @@ const onSubmit = async (formEl: FormInstance | undefined) => {
     const payload = buildCreatePayload(form, store.currentWorkspaceId)
     if (isEdit.value) {
       if (!props.wlid) return
-      const { workspaceId: _workspaceId, displayName: _displayName, groupVersionKind: _gvk, ...editPayload } = payload
+      const {
+        workspaceId: _workspaceId,
+        displayName: _displayName,
+        groupVersionKind: _gvk,
+        dockerInPod: _dockerInPod,
+        ...editPayload
+      } = payload
       await editWorkload(props.wlid, editPayload)
       ElMessage.success('Edit successful')
     } else if (isResume.value) {
@@ -835,6 +848,7 @@ function hydrateFormFromDetail(detail: DynamoDetail) {
   next.priority = Number(detail.priority ?? next.priority)
   next.image = detail.images?.[0] || detail.image || next.image
   next.env = detail.env || next.env
+  next.dockerInPod = dockerInPodOf(detail)
 
   const dynamoOptions = getDetailOptions(detail)
   const serviceRoles = dynamoOptions.serviceRoles || inferServiceRoles(detail.resources)

@@ -681,6 +681,12 @@ func IsAlertWorkloadRecipientsEnable() bool {
 	return getBool(notificationAlertWorkloadRecipients, false)
 }
 
+// GetAlertGroupWait returns how long the alerts of one rule are gathered into one notification per destination: 30
+// seconds unless set, and 0, which sends each alert on its own, when set to 0 or less.
+func GetAlertGroupWait() time.Duration {
+	return time.Duration(max(getInt(notificationAlertGroupWaitSecond, 30), 0)) * time.Second
+}
+
 // GetNotificationConfig returns the path to the notification configuration file.
 func GetNotificationConfig() string {
 	return getFromFile(notificationSecretPath, "config")
@@ -779,6 +785,18 @@ func GetCICDRoleName() string {
 
 func GetCICDControllerName() string {
 	return getString(cicdControllerName, "")
+}
+
+// defaultDindImage is the Docker daemon image used when workload.dind_image is not configured.
+const defaultDindImage = "docker:28.3.3-dind"
+
+// GetDindImage returns the image of the Docker daemon sidecar that Docker in Pod adds to a pod on
+// a kubelet node.
+func GetDindImage() string {
+	if image := getString(workloadDindImage, ""); image != "" {
+		return image
+	}
+	return defaultDindImage
 }
 
 // GetCICDNoProxy returns the cluster-wide proxy bypass list merged into every

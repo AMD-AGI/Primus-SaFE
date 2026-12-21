@@ -30,17 +30,33 @@ func SetURLResolver(mgr manager.Manager) {
 	alerttopic.URLResolver = secretResolver(mgr.GetAPIReader())
 }
 
-// Start sends the alerts of the data planes until ctx ends. It runs with the notification manager, on the leader.
+// Start sends the alerts of the data planes until ctx ends. It runs with the notification manager, on the leader,
+// and returns once the notifications gathered when ctx ended are stored, so the manager's graceful shutdown waits
+// for them rather than leaving a group recorded in part.
 func Start(ctx context.Context, mgr manager.Manager) {
-	db := dbclient.NewClient()
+	db := newStore()
 	if db == nil {
 		klog.Warning("[alert-dispatch] no database: the alerts of the data planes are not sent")
 		return
 	}
+	d := NewDispatcher(mgr.GetClient(), db, factoryClients(commonutils.NewObjectManagerSingleton()), startConfig())
+	d.Run(ctx)
+}
+
+// startConfig is the default configuration with what the resource-manager's config sets.
+func startConfig() Config {
 	cfg := DefaultConfig()
 	cfg.WorkloadRecipients = commonconfig.IsAlertWorkloadRecipientsEnable()
-	d := NewDispatcher(mgr.GetClient(), db, factoryClients(commonutils.NewObjectManagerSingleton()), cfg)
-	go d.Run(ctx)
+	cfg.GroupWait = commonconfig.GetAlertGroupWait()
+	return cfg
+}
+
+// newStore is the notification table; nil without a database.
+var newStore = func() store {
+	if db := dbclient.NewClient(); db != nil {
+		return db
+	}
+	return nil
 }
 
 // factoryClients builds the client of a cluster's Alert objects from the client factory ClusterReconciler keeps for

@@ -7,10 +7,8 @@ package alerting
 
 import (
 	"context"
-	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -36,67 +34,42 @@ func AlertID(cluster, object string) string {
 
 // silenced reports whether a silence active at now matches every one of its matchers to labels.
 func (d *Dispatcher) silenced(ctx context.Context, set labels.Set, now time.Time) (bool, error) {
-	silences := &v1.AlertSilenceList{}
-	if err := d.client.List(ctx, silences); err != nil {
+	silences, err := d.activeSilences(ctx, now)
+	if err != nil {
 		return false, err
 	}
+	return silencedBy(silences, set), nil
+}
+
+// activeSilences are the silences in effect at now.
+func (d *Dispatcher) activeSilences(ctx context.Context, now time.Time) ([]v1.AlertSilence, error) {
+	silences := &v1.AlertSilenceList{}
+	if err := d.client.List(ctx, silences); err != nil {
+		return nil, err
+	}
 	at := metav1.NewTime(now)
+	var out []v1.AlertSilence
 	for i := range silences.Items {
-		s := &silences.Items[i]
-		if s.Active(at) && d.silences.matchesAll(s.Spec.Matchers, set) {
-			return true, nil
+		if silences.Items[i].Active(at) {
+			out = append(out, silences.Items[i])
 		}
 	}
-	return false, nil
+	return out, nil
 }
 
-// maxCachedRegexps bounds the compiled matchers kept; the cache starts again once it is full.
-const maxCachedRegexps = 1000
-
-// regexCache keeps the silences' regular expressions compiled, anchored as Alertmanager anchors them; nil for one
-// that does not compile.
-type regexCache struct {
-	mu    sync.Mutex
-	byPat map[string]*regexp.Regexp
-}
-
-// get is the expression of a pattern, compiled once; nil when it does not compile.
-func (c *regexCache) get(pattern string) *regexp.Regexp {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if re, ok := c.byPat[pattern]; ok {
-		return re
+// silencedBy reports whether one of silences matches set.
+func silencedBy(silences []v1.AlertSilence, set labels.Set) bool {
+	for i := range silences {
+		if matchesAll(silences[i].Spec.Matchers, set) {
+			return true
+		}
 	}
-	if c.byPat == nil || len(c.byPat) >= maxCachedRegexps {
-		c.byPat = map[string]*regexp.Regexp{}
-	}
-	re, err := regexp.Compile("^(?:" + pattern + ")$")
-	if err != nil {
-		re = nil
-	}
-	c.byPat[pattern] = re
-	return re
+	return false
 }
 
 // matchesAll reports whether every matcher matches set; a silence without matchers matches nothing.
-func (c *regexCache) matchesAll(matchers []v1.AlertMatcher, set labels.Set) bool {
-	if len(matchers) == 0 {
-		return false
-	}
-	for _, m := range matchers {
-		value := set[m.Name]
-		if !m.IsRegex {
-			if value != m.Value {
-				return false
-			}
-			continue
-		}
-		re := c.get(m.Value)
-		if re == nil || !re.MatchString(value) {
-			return false
-		}
-	}
-	return true
+func matchesAll(matchers []v1.AlertMatcher, set labels.Set) bool {
+	return alerting.SilenceMatches(matchers, set)
 }
 
 // target is one destination of an alert's notifications.
@@ -328,23 +301,25 @@ func firstOf(values ...string) string {
 	return ""
 }
 
-// submit renders a target's notification and stores it. A template that fails to render falls back to the
-// built-in one of the channel's type, so the alert is still sent.
-func (d *Dispatcher) submit(ctx context.Context, uid, alertID, firing, state string, t target, data alerting.TemplateData, now time.Time) error {
+// submit renders the notification of m's alert to a target from data and stores it; merged are the ids of the alerts
+// it tells of when it tells of more than one. A template that fails to render falls back to the built-in one of the
+// channel's type, so the alert is still sent. It reports whether it stored the notification: false when one with
+// its uid was there.
+func (d *Dispatcher) submit(ctx context.Context, m member, t target, data alerting.TemplateData, now time.Time, merged []string) (bool, error) {
 	format, body := t.format, t.body
 	rendered, err := alerting.Render(format, body, data)
 	if err != nil {
 		klog.Warningf("[alert-dispatch] the template of %s does not render (%v); using the built-in one", t.destination, err)
 		format, body = alerting.BuiltinTemplate(t.channelType)
 		if rendered, err = alerting.Render(format, body, data); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return alerttopic.Submit(ctx, d.db, uid, &alerttopic.Delivery{
+	return alerttopic.SubmitNew(ctx, d.db, m.uid, &alerttopic.Delivery{
 		Kind:        alerttopic.KindAlert,
-		AlertID:     alertID,
-		State:       state,
-		Firing:      firing,
+		AlertID:     m.alertID,
+		State:       m.state,
+		Firing:      m.firing,
 		Destination: t.destination,
 		Channel:     t.channel,
 		ChannelType: t.channelType,
@@ -353,5 +328,6 @@ func (d *Dispatcher) submit(ctx context.Context, uid, alertID, firing, state str
 		Format:      format,
 		Title:       data.Title,
 		Body:        rendered,
+		Alerts:      merged,
 	}, now)
 }

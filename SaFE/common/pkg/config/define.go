@@ -75,6 +75,7 @@ const (
 	workloadRobustSyncRetention = workloadPrefix + "robust_sync_retention_day"
 	workloadRobustNodeSync      = workloadPrefix + "robust_node_sync_enable"
 	workloadLowUtilEnable       = workloadPrefix + "low_utilization_enable"
+	workloadDindImage           = workloadPrefix + "dind_image"
 	// How often workspace usage is sampled, and for how many days the samples
 	// and their hourly rollups are kept.
 	workloadUsageSampleInterval  = workloadPrefix + "usage_sample_interval_second"
@@ -171,6 +172,9 @@ const (
 	// notificationAlertWorkloadRecipients sends a workload's alerts by e-mail to its owner and the managers of its
 	// workspace, besides the channels.
 	notificationAlertWorkloadRecipients = notificationPrefix + "alert_workload_recipients"
+	// notificationAlertGroupWaitSecond is how long the alerts of one rule are gathered into one notification per
+	// destination; 0 sends each alert on its own.
+	notificationAlertGroupWaitSecond = notificationPrefix + "alert_group_wait_second"
 
 	// email relay
 	emailRelaySubmitTokenFile = "email_relay.submit_token_file"

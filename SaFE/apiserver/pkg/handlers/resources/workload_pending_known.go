@@ -74,12 +74,16 @@ type scaleUpRefusal struct {
 	namespace string
 }
 
-// poolFacts is the submit configuration of the GPUPool that serves one namespace.
+// poolFacts is the submit configuration of the GPUPool that serves one namespace, its node class,
+// its capacity state as the pool reports it, and how many other pools use its node class.
 type poolFacts struct {
 	name          string
 	submitAccount string
 	rotate        []string
 	qosLadder     []string
+	nodeClass     string
+	capacity      string
+	sameNodePools int
 }
 
 // slotHolder is another workload running as one of the full accounts, with its earliest pod start.
@@ -145,30 +149,42 @@ func poolLimitIn(refusals []scaleUpRefusal) (poolLimit, string, bool) {
 // scaleUpRefusalsOf lists the unbound pending external pods of the workload whose latest scale-up event is a
 // refusal, with the message of that event.
 func scaleUpRefusalsOf(ctx context.Context, clientSet kubernetes.Interface, workloadID string) []scaleUpRefusal {
+	pods := pendingExternalPods(ctx, clientSet, workloadID)
+	var refusals []scaleUpRefusal
+	for i := range pods {
+		ev := latestScaleUpEvent(ctx, clientSet, &pods[i])
+		if ev == nil || ev.Reason != notTriggerScaleUpReason {
+			continue
+		}
+		refusals = append(refusals, scaleUpRefusal{message: ev.Message, namespace: pods[i].Namespace})
+	}
+	return refusals
+}
+
+// pendingExternalPods lists the unbound pending external pods of the workload.
+func pendingExternalPods(ctx context.Context, clientSet kubernetes.Interface, workloadID string) []corev1.Pod {
 	if clientSet == nil || workloadID == "" {
 		return nil
 	}
 	pods, err := clientSet.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.Set{v1.WorkloadIdLabel: workloadID, v1.ExternalExecutionLabel: v1.TrueStr}.String(),
-		FieldSelector: fields.OneTermEqualSelector("status.phase", string(corev1.PodPending)).String(),
-		Limit:         pendingEvidencePodLimit,
+		FieldSelector: fields.AndSelectors(
+			fields.OneTermEqualSelector("status.phase", string(corev1.PodPending)),
+			fields.OneTermEqualSelector("spec.nodeName", ""),
+		).String(),
+		Limit: pendingEvidencePodLimit,
 	})
 	if err != nil {
 		klog.ErrorS(err, "failed to list pending pods for a known cause", "workload", workloadID)
 		return nil
 	}
-	var refusals []scaleUpRefusal
+	var unbound []corev1.Pod
 	for i := range pods.Items {
-		if pods.Items[i].Spec.NodeName != "" {
-			continue
+		if pods.Items[i].Spec.NodeName == "" {
+			unbound = append(unbound, pods.Items[i])
 		}
-		ev := latestScaleUpEvent(ctx, clientSet, &pods.Items[i])
-		if ev == nil || ev.Reason != notTriggerScaleUpReason {
-			continue
-		}
-		refusals = append(refusals, scaleUpRefusal{message: ev.Message, namespace: pods.Items[i].Namespace})
 	}
-	return refusals
+	return unbound
 }
 
 // latestScaleUpEvent returns the newest scale-up decision recorded on one pod, or nil.
@@ -275,7 +291,8 @@ func readPoolFacts(ctx context.Context, dynamicClient dynamic.Interface, namespa
 		if ns, _, _ := unstructured.NestedString(item.Object, "spec", "namespace"); ns != namespace {
 			continue
 		}
-		facts := poolFacts{name: item.GetName()}
+		facts := poolFacts{name: item.GetName(), capacity: poolCapacityOf(item)}
+		facts.nodeClass, _, _ = unstructured.NestedString(item.Object, "spec", "nodeClass")
 		facts.submitAccount, _, _ = unstructured.NestedString(item.Object, "spec", "submitAccount")
 		facts.rotate, _, _ = unstructured.NestedStringSlice(item.Object, "spec", "rotateAccounts")
 		rungs, _, _ := unstructured.NestedSlice(item.Object, "spec", "layout", "qosLadder")
@@ -286,9 +303,26 @@ func readPoolFacts(ctx context.Context, dynamicClient dynamic.Interface, namespa
 				}
 			}
 		}
+		facts.sameNodePools = sameNodePoolsOf(list.Items, i)
 		return facts, true
 	}
 	return poolFacts{}, false
+}
+
+// sameNodePoolsOf counts the pools other than the one at index self that use its node class.
+// It is zero when that pool names no node class.
+func sameNodePoolsOf(pools []unstructured.Unstructured, self int) int {
+	nodeClass, _, _ := unstructured.NestedString(pools[self].Object, "spec", "nodeClass")
+	if nodeClass == "" {
+		return 0
+	}
+	count := 0
+	for i := range pools {
+		if other, _, _ := unstructured.NestedString(pools[i].Object, "spec", "nodeClass"); i != self && other == nodeClass {
+			count++
+		}
+	}
+	return count
 }
 
 // slotHolders lists the other workloads in the namespace with a running pod submitted as one of the accounts,
@@ -364,6 +398,7 @@ func namedHolders(limit accountLimit, pool poolFacts, havePool bool, holders []s
 }
 
 // accountLimitSentence explains an account limit with the pool's submit configuration and the slot holders.
+// Its first line is the cause in one sentence; the line after it says when the workload starts.
 func accountLimitSentence(limit accountLimit, pool poolFacts, havePool bool, holders []slotHolder, now time.Time) string {
 	var b strings.Builder
 	b.WriteString("This workload is waiting because ")
@@ -386,12 +421,13 @@ func accountLimitSentence(limit accountLimit, pool poolFacts, havePool bool, hol
 	case len(named) == 0 && limit.limit == 1:
 		ends = "that job ends"
 	}
-	fmt.Fprintf(&b, ". It starts when %s; to run more at once, an administrator can add accounts or QoS levels "+
+	fmt.Fprintf(&b, ".\nIt starts when %s; to run more at once, an administrator can add accounts or QoS levels "+
 		"to the pool, or raise the per-user limit.", ends)
 	return b.String()
 }
 
 // poolLimitSentence explains a pool limit: which limit is reached, the nodes the workload needs, and when it starts.
+// Its first line is the cause in one sentence; the lines after it hold the rest, one sentence each.
 func poolLimitSentence(limit poolLimit, pool poolFacts, havePool bool) string {
 	name := "its pool"
 	if havePool {
@@ -403,18 +439,18 @@ func poolLimitSentence(limit poolLimit, pool poolFacts, havePool bool) string {
 	switch {
 	case limit.submitted && limit.room <= 0:
 		fmt.Fprintf(&b, "%s already has as many node requests waiting to start as it is allowed at once, so no node "+
-			"can be requested for it now. This workload needs %s and is retried when one of those requests starts or ends",
+			"can be requested for it now.\nThis workload needs %s and is retried when one of those requests starts or ends",
 			name, need)
 	case limit.submitted:
 		fmt.Fprintf(&b, "it needs %s at once and %s may request only %d more under its limit of node requests waiting "+
-			"to start. This workload is retried when enough of those requests start or end", need, name, limit.room)
+			"to start.\nThis workload is retried when enough of those requests start or end", need, name, limit.room)
 	case limit.room <= 0:
 		fmt.Fprintf(&b, "%s already holds as many nodes as it is allowed to run at once, so no node can be added for "+
-			"it now. A node counts until Autopilot has released it, which can be after its workload was stopped. "+
+			"it now.\nA node counts until Autopilot has released it, which can be after its workload was stopped.\n"+
 			"This workload needs %s and starts when the pool has room", name, need)
 	default:
 		fmt.Fprintf(&b, "it needs %s at once and %s has room for only %d more under its limit of nodes running at "+
-			"once. A node counts until Autopilot has released it, which can be after its workload was stopped. "+
+			"once.\nA node counts until Autopilot has released it, which can be after its workload was stopped.\n"+
 			"This workload starts when the pool has room for all of them", need, name, limit.room)
 	}
 	action := "run"

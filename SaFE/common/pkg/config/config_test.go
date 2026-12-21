@@ -135,6 +135,17 @@ func TestGettersDefaults(t *testing.T) {
 	testifyassert.Equal(t, "", GetModelOptimizationClawBaseURL())
 }
 
+// The alert group wait is 30 seconds unless set, the value set in seconds otherwise, and 0 for 0 or less.
+func TestGetAlertGroupWait(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	testifyassert.Equal(t, 30*time.Second, GetAlertGroupWait())
+	for set, want := range map[int]time.Duration{45: 45 * time.Second, 0: 0, -5: 0} {
+		viper.Set(notificationAlertGroupWaitSecond, set)
+		testifyassert.Equal(t, want, GetAlertGroupWait(), set)
+	}
+}
+
 // TestGettersWithValues sets every scalar key and verifies the value branch.
 func TestGettersWithValues(t *testing.T) {
 	viper.Reset()
@@ -1659,21 +1670,15 @@ func TestChartRendersHostedRunnerRuntime(t *testing.T) {
 	testifyassert.False(t, runner.Spec.Template.Spec.Containers[0].SecurityContext.Privileged)
 	testifyassert.Equal(t, 1001, runner.Spec.Template.Spec.Containers[0].SecurityContext.RunAsUser)
 
-	testifyrequire.Len(t, runner.Spec.Template.Spec.InitContainers, 1)
-	testifyassert.Equal(t, "proxy-relay", runner.Spec.Template.Spec.InitContainers[0].Name)
-	testifyassert.False(t, runner.Spec.Template.Spec.InitContainers[0].SecurityContext.Privileged)
-	for _, env := range runner.Spec.Template.Spec.Containers[0].Env {
-		testifyassert.NotEqual(t, "DOCKER_HOST", env.Name)
-	}
-
-	withDocker := renderConfigMapData(t, "github-hosted-runner-template", "template",
-		"--show-only", "templates/configmap/github_hosted_runner_template.yaml",
-		"--set", "cicd.docker_enabled=true")
-	testifyrequire.NoError(t, yaml.Unmarshal([]byte(withDocker), &runner))
+	// The template always carries the Docker daemon; the dispatcher removes it from a workload
+	// without Docker in Pod. The proxy relay sits before the daemon, which reads its proxy on start.
+	testifyrequire.Len(t, runner.Spec.Template.Spec.InitContainers, 3)
 	names := map[string]container{}
-	for _, current := range runner.Spec.Template.Spec.InitContainers {
+	for i, current := range runner.Spec.Template.Spec.InitContainers {
+		testifyassert.Equal(t, []string{"init-dind-externals", "proxy-relay", "dind"}[i], current.Name)
 		names[current.Name] = current
 	}
+	testifyassert.False(t, names["proxy-relay"].SecurityContext.Privileged)
 	testifyassert.Equal(t, "ghcr.io/actions/actions-runner:2.328.0", names["init-dind-externals"].Image)
 	testifyassert.Equal(t, "docker:28.3.3-dind", names["dind"].Image)
 	testifyassert.Equal(t, "Always", names["dind"].RestartPolicy)

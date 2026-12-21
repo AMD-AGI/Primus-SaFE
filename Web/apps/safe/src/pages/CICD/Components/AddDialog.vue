@@ -356,6 +356,14 @@
                     </el-text>
                   </el-form-item>
                 </el-col>
+                <el-col :span="12" v-if="!isEdit">
+                  <DockerInPodField
+                    v-model="form.dockerInPod"
+                    :workspace-id="targetWorkspaceId"
+                    :keep="isResume"
+                    cicd
+                  />
+                </el-col>
                 <el-col :span="12">
                   <el-form-item label="maxRetry">
                     <el-input-number
@@ -437,6 +445,8 @@ import { debounce } from 'lodash'
 import { InfoFilled, CopyDocument, ArrowRight } from '@element-plus/icons-vue'
 import ImageInput from '@/components/Base/ImageInput.vue'
 import KeyValueList from '@/components/Base/KeyValueList.vue'
+import DockerInPodField from '@/components/Workload/DockerInPodField.vue'
+import { dockerInPodOf } from '@/utils/dockerInPod'
 import {
   buildGitHubAuthPayload,
   isGithubRunnerAuth,
@@ -457,6 +467,11 @@ import {
   type GithubRunnerForm,
   type GithubRunnerProxyErrors,
 } from '../githubRunnerPayload'
+import {
+  buildScaleRunnerSetCreatePayload,
+  buildScaleRunnerSetFixedResource,
+  buildScaleRunnerSetUserResource,
+} from '../scaleRunnerSetPayload'
 import { WorkloadKind } from '@/services/workload/type'
 
 const props = defineProps<{
@@ -547,6 +562,7 @@ const initialForm = () => ({
   isTolerateAll: false,
   secretIds: [] as string[],
   forceHostNetwork: false,
+  dockerInPod: true,
   envList: [{ key: '', value: '' }] as { key: string; value: string }[],
 })
 const form = reactive({ ...initialForm() })
@@ -687,80 +703,20 @@ const submitGithubRunner = async () => {
 }
 
 const submitScaleRunnerSet = async () => {
-  const {
-    resource,
-    entryPoint,
-    timeout,
-    unifiedJobEnable,
-    githubConfigUrl,
-    githubAuthType,
-    githubAppId,
-    githubAppInstallationId,
-    githubAppPrivateKey,
-    githubToken,
-    proxyUrl,
-    proxyUsername,
-    proxyPassword,
-    image,
-    ...addPayload
-  } = form
-
   if (!flavorMaxVal.value?.['amd.com/gpu']) form.resource.gpu = ''
 
   // Build user-submitted resource object for storing in env
-  const userResource = {
-    replica: 1,
-    cpu: form.resource.cpu,
-    gpu: form.resource.gpu || '0',
-    memory: `${form.resource.memory}Gi`,
-    sharedMemory: `${Math.floor(Number(form.resource.memory) / 2)}Gi`,
-    ephemeralStorage: `${form.resource.ephemeralStorage}Gi`,
-  }
+  const userResource = buildScaleRunnerSetUserResource(form)
 
   // Fixed resource values to send to the backend
-  const fixedResource = {
-    replica: 1,
-    cpu: form.unifiedJobEnable ? '2' : '1',
-    gpu: '0',
-    memory: form.unifiedJobEnable ? '8Gi' : '4Gi',
-    ephemeralStorage: '10Gi',
-  }
-
-  // Build environment variables with fixed keys
-  const envMap: Record<string, string> = mergeUserEnv(
-    {
-      UNIFIED_JOB_ENABLE: String(unifiedJobEnable),
-      GITHUB_CONFIG_URL: githubConfigUrl,
-      RESOURCES: JSON.stringify(userResource),
-      IMAGE: form.image,
-      ENTRYPOINT: encodeToBase64String(entryPoint),
-    },
-    convertListToKeyValueMap(form.envList),
-    SCALE_SET_MANAGED_ENV,
-  )
-
-  // Build secrets array
-  const secrets = form.secretIds.map((id) => ({ id }))
+  const fixedResource = buildScaleRunnerSetFixedResource(form)
 
   if (!isEdit.value) {
-    // excludedNodes only works in replica mode (CICD is always in replica mode)
-    const excludedNodesPayload = (() => {
-      const arr = (addPayload.excludedNodes ?? []).filter(Boolean)
-      return arr.length ? arr : undefined
-    })()
-
-    const payload: any = {
-      ...addPayload,
-      resources: [fixedResource],
+    const payload = buildScaleRunnerSetCreatePayload(form, {
       workspace: props.action === 'Clone' ? pendingWorkspaceId.value : store.currentWorkspaceId!,
-      env: envMap,
       githubAuth: buildGitHubAuthPayload(form),
-      ...(excludedNodesPayload ? { excludedNodes: excludedNodesPayload } : {}),
-      ...(secrets.length > 0 ? { secrets: secrets } : {}),
-      ...(cachedUseWorkspaceStorage.value !== undefined
-        ? { useWorkspaceStorage: cachedUseWorkspaceStorage.value }
-        : {}),
-    }
+      useWorkspaceStorage: cachedUseWorkspaceStorage.value,
+    })
 
     if (isResume.value) {
       if (!props.wlid) return false
@@ -925,6 +881,7 @@ const setInitialFormValues = async () => {
   form.excludedNodes = res.excludedNodes ?? []
   form.isTolerateAll = res.isTolerateAll ?? false
   form.forceHostNetwork = res.forceHostNetwork ?? false
+  form.dockerInPod = dockerInPodOf(res)
 
   // Regular users cannot select high priority; auto-downgrade to medium when cloning
   form.priority = store.canUseHighPriority() ? res.priority : res.priority === 2 ? 1 : res.priority

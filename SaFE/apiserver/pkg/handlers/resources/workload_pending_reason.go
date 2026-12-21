@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -47,12 +48,13 @@ const (
 	pendingEvidenceLineLimit    = 300
 	pendingEvidenceLimit        = 6000
 	pendingReasonSentenceLimit  = 400
+	pendingReasonDetailLimit    = 1200
 
 	jobManagerAppLabelKey   = "primus-safe-app-name"
 	jobManagerAppLabelValue = "job-manager"
 )
 
-// pendingReasonSummarizer turns pending evidence into one sentence billed to the caller.
+// pendingReasonSummarizer turns pending evidence into a short explanation billed to the caller.
 type pendingReasonSummarizer interface {
 	SummarizePendingReason(ctx context.Context, email, ntid, evidence string) (string, error)
 }
@@ -107,9 +109,14 @@ func (h *Handler) getWorkloadPendingReason(c *gin.Context) (interface{}, error) 
 		return nil, err
 	}
 	email, ntid := h.pendingReasonCaller(c)
-	return &view.WorkloadPendingReasonResponse{
-		Reason: h.resolvePendingReason(c.Request.Context(), live, email, ntid),
-	}, nil
+	reason, detail := pendingReasonParts(h.resolvePendingReason(c.Request.Context(), live, email, ntid))
+	return &view.WorkloadPendingReasonResponse{Reason: reason, Detail: detail}, nil
+}
+
+// pendingReasonParts splits an explanation into its first line, the core cause, and the lines after it, the detail.
+func pendingReasonParts(text string) (string, string) {
+	reason, detail, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	return strings.TrimSpace(reason), strings.TrimSpace(detail)
 }
 
 // pendingReasonCaller returns the email and NTID used to bill a summary.
@@ -206,21 +213,43 @@ func applyPendingReason(action pendingReasonAction, message string, collect func
 	}
 }
 
-// summaryOr asks summarize for one sentence and returns fallback when that fails.
+// summaryOr asks summarize for an explanation and returns fallback when that fails.
+// The explanation is one line with the core cause, optionally followed by detail lines.
 func summaryOr(text, fallback string, summarize func(string) (string, error)) string {
 	fallback = firstSentence(fallback)
 	if summarize == nil {
 		return fallback
 	}
 	summary, err := summarize(text)
-	summary = firstSentence(summary)
+	summary = summaryLines(summary)
 	if err != nil || summary == "" {
 		return fallback
 	}
 	return summary
 }
 
+// summaryLines keeps the first non-empty line of a model reply as the core cause and the lines after it as
+// the detail, each clipped. A reply of one line is returned as that line.
+func summaryLines(reply string) string {
+	var lines []string
+	for _, line := range strings.Split(reply, "\n") {
+		if line = strings.Join(strings.Fields(line), " "); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	cause := clipText(lines[0], pendingReasonSentenceLimit)
+	detail := clipText(strings.Join(lines[1:], "\n"), pendingReasonDetailLimit)
+	if detail == "" {
+		return cause
+	}
+	return cause + "\n" + detail
+}
+
 // collectPendingEvidence gathers provisioning status, data-plane pod facts, and job-manager lines.
+// When any of them exists, the request of the workload and the pool its pods wait on are stated first.
 // The second result is the strongest single fact, used when the summary is unavailable.
 func (h *Handler) collectPendingEvidence(ctx context.Context, w *v1.Workload) (string, string) {
 	if w == nil {
@@ -245,6 +274,7 @@ func (h *Handler) collectPendingEvidence(ctx context.Context, w *v1.Workload) (s
 	if len(lines) == 0 {
 		return "", ""
 	}
+	lines = slices.Concat(requestLines(w, time.Now()), h.siteContextLines(ctx, w), lines)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Workload %s is %s, queuePosition %d.\n", w.Name, w.Status.Phase, w.Status.QueuePosition)
 	for _, line := range lines {

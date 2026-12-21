@@ -4,6 +4,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,11 +15,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	mcpserver "github.com/AMD-AIG-AIMA/SAFE/common/pkg/mcp/server"
 )
@@ -33,6 +36,38 @@ const (
 	wantDefaultTailLines = 200
 	wantMaxResponseBytes = 64 * 1024
 	wantMaxFieldChars    = 1000
+
+	wantDefaultContextLines = 20
+	wantMaxContextLines     = 100
+)
+
+// Every argument of the tools that build a request body out of many arguments, apart from
+// the ID that goes into the path.
+const (
+	fullWorkloadCreateArgs = `{"display_name":"train","workspace_id":"ws1","kind":"DynamoDeployment","images":["img:1"],` +
+		`"resources":[{"cpu":"4","memory":"8Gi","replica":1,"ephemeralStorageLimit":"100Gi"}],"entry_points":["c2xlZXA="],"description":"d",` +
+		`"priority":1,"timeout":3600,"pending_timeout":600,"max_retry":2,"env":{"A":"b"},"specified_nodes":["n1"],"excluded_nodes":["n2"],` +
+		`"nodes_affinity":"preferred","is_supervised":true,"ttl_seconds_after_finished":60,"customer_labels":{"zone":"a"},` +
+		`"secrets":[{"id":"s1","type":"general","asEnv":true}],"is_tolerate_all":true,"preheat":true,` +
+		`"liveness":{"path":"/healthz","port":8080},"readiness":{"path":"/ready","port":8080},` +
+		`"service":{"protocol":"TCP","targetPort":8080,"serviceType":"ClusterIP"},"workload_id":"train-1","owner_id":"parent-1",` +
+		`"labels":{"team":"x"},"annotations":{"note":"y"},"privileged":true,"user_entity":{"id":"u2","name":"bob"},` +
+		`"use_workspace_storage":false,"workspace_storage_read_only":true,"force_host_network":true,"hostpath":["/data"],` +
+		`"dependencies":["w0"],"cron_jobs":[{"schedule":"2026-12-30T16:04:00.000Z","action":"start"}],` +
+		`"dynamo_options":{"serviceRoles":["frontend","worker"]},"infera_options":{"idleRoles":["worker"]},` +
+		`"low_utilization_exempt":true,"user_dir_mounts":false,"docker_in_pod":true}`
+	fullWorkloadUpdateArgs = `{"workload_id":"w1","priority":2,"images":["img:2"],"entry_points":["c2xlZXA="],"description":"","timeout":0,` +
+		`"pending_timeout":0,"max_retry":3,"env":{"A":"b"},"service":{"targetPort":80},"resources":[{"cpu":"1","memory":"1Gi","replica":2}],` +
+		`"cron_jobs":[{"schedule":"2026-12-30T16:04:00.000Z","action":"start"}],"low_utilization_exempt":false}`
+	fullWorkspaceCreateArgs = `{"name":"ws","cluster_id":"c1","flavor_id":"f1","replica":2,"description":"d","queue_policy":"fifo","scopes":["Train"],` +
+		`"volumes":[{"type":"pfs"}],"enable_preempt":true,"is_default":true,"image_secret_ids":["s1"]}`
+	fullWorkspaceUpdateArgs = `{"workspace_id":"ws1","description":"d","flavor_id":"f2","replica":3,"queue_policy":"balance","scopes":["Infer"],` +
+		`"volumes":[{"type":"pfs"}],"enable_preempt":false,"managers":["u1"],"is_default":false,"image_secret_ids":["s2"]}`
+	fullClusterCreateArgs = `{"name":"c1","nodes":["n1"],"ssh_secret_id":"ssh1","kube_spray_image":"spray:1","kube_pods_subnet":"10.0.0.0/16",` +
+		`"kube_service_address":"10.96.0.0/16","kube_version":"1.32.5","description":"d","kube_network_plugin":"cilium",` +
+		`"kube_api_server_args":{"max-requests-inflight":"400"},"labels":{"env":"dev"},"is_protected":true}`
+	fullClusterUpdateArgs = `{"cluster_id":"c1","is_protected":true,"is_control_plane":false,"labels":{"env":"dev"},"kube_spray_image":"spray:2",` +
+		`"kube_version":"1.35.4"}`
 )
 
 type recordedRequest struct {
@@ -160,6 +195,31 @@ func asInt(t *testing.T, v any) int {
 	return int(f)
 }
 
+// fullWorkloadCreateBody is the REST body of fullWorkloadCreateArgs, with or without the
+// workload ID.
+func fullWorkloadCreateBody(withID bool) map[string]any {
+	body := map[string]any{
+		"displayName": "train", "workspaceId": "ws1", "groupVersionKind": map[string]any{"group": "", "version": "v1", "kind": "DynamoDeployment"},
+		"images": []any{"img:1"}, "resources": []any{map[string]any{"cpu": "4", "memory": "8Gi", "replica": float64(1), "ephemeralStorageLimit": "100Gi"}},
+		"entryPoints": []any{"c2xlZXA="}, "description": "d", "priority": float64(1), "timeout": float64(3600), "pendingTimeout": float64(600),
+		"maxRetry": float64(2), "env": map[string]any{"A": "b"}, "specifiedNodes": []any{"n1"}, "excludedNodes": []any{"n2"},
+		"nodesAffinity": "preferred", "isSupervised": true, "ttlSecondsAfterFinished": float64(60), "customerLabels": map[string]any{"zone": "a"},
+		"secrets": []any{map[string]any{"id": "s1", "type": "general", "asEnv": true}}, "isTolerateAll": true, "preheat": true,
+		"liveness": map[string]any{"path": "/healthz", "port": float64(8080)}, "readiness": map[string]any{"path": "/ready", "port": float64(8080)},
+		"service": map[string]any{"protocol": "TCP", "targetPort": float64(8080), "serviceType": "ClusterIP"},
+		"ownerId": "parent-1", "labels": map[string]any{"team": "x"}, "annotations": map[string]any{"note": "y"},
+		"privileged": true, "userEntity": map[string]any{"id": "u2", "name": "bob"}, "useWorkspaceStorage": false,
+		"workspaceStorageReadOnly": true, "forceHostNetwork": true, "hostpath": []any{"/data"}, "dependencies": []any{"w0"},
+		"cronJobs":      []any{map[string]any{"schedule": "2026-12-30T16:04:00.000Z", "action": "start"}},
+		"dynamoOptions": map[string]any{"serviceRoles": []any{"frontend", "worker"}}, "inferaOptions": map[string]any{"idleRoles": []any{"worker"}},
+		"lowUtilizationExempt": true, "userDirMounts": false, "dockerInPod": true,
+	}
+	if withID {
+		body["workloadId"] = "train-1"
+	}
+	return body
+}
+
 func TestSkillTools_RequestShape(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -198,9 +258,20 @@ func TestSkillTools_RequestShape(t *testing.T) {
 			body: map[string]any{"limit": float64(wantDefaultLogLimit), "order": "asc", "keywords": []any{"error", "oom"},
 				"podNames": "p1,p2", "nodeNames": "n1", "dispatchCount": float64(2)}},
 		{name: "logs need an id", tool: "workload_logs", args: `{}`, wantNoReq: true, wantErr: "workload_id"},
-		{name: "resume", tool: "workload_resume", args: `{"workload_id":"w1"}`, method: "POST", path: "/workloads/w1/resume"},
-		{name: "resume escapes the id", tool: "workload_resume", args: `{"workload_id":"w/1"}`, method: "POST", path: "/workloads/w%2F1/resume"},
-		{name: "resume needs an id", tool: "workload_resume", args: `{}`, wantNoReq: true, wantErr: "workload_id"},
+		{name: "resume sends the settings it is given and leaves out the rest", tool: "workload_resume",
+			args:   `{"workload_id":"w1","display_name":"train","workspace_id":"ws1","kind":"PyTorchJob","images":["img:1"],"resources":[{"cpu":"1","memory":"1Gi","replica":1}]}`,
+			method: "POST", path: "/workloads/w1/resume",
+			body: map[string]any{"displayName": "train", "workspaceId": "ws1", "groupVersionKind": map[string]any{"group": "", "version": "v1", "kind": "PyTorchJob"},
+				"images": []any{"img:1"}, "resources": []any{map[string]any{"cpu": "1", "memory": "1Gi", "replica": float64(1)}}}},
+		{name: "resume escapes the id", tool: "workload_resume",
+			args:   `{"workload_id":"w/1","display_name":"train","workspace_id":"ws1","kind":"PyTorchJob","images":["img:1"],"resources":[{"cpu":"1","memory":"1Gi","replica":1}],"docker_in_pod":true}`,
+			method: "POST", path: "/workloads/w%2F1/resume",
+			body: map[string]any{"displayName": "train", "workspaceId": "ws1", "groupVersionKind": map[string]any{"group": "", "version": "v1", "kind": "PyTorchJob"},
+				"images": []any{"img:1"}, "resources": []any{map[string]any{"cpu": "1", "memory": "1Gi", "replica": float64(1)}}, "dockerInPod": true}},
+		{name: "resume needs an id", tool: "workload_resume",
+			args:      `{"display_name":"train","workspace_id":"ws1","kind":"PyTorchJob","images":["img:1"],"resources":[{"cpu":"1","memory":"1Gi","replica":1}]}`,
+			wantNoReq: true, wantErr: "workload_id"},
+		{name: "resume needs the settings of the workload", tool: "workload_resume", args: `{"workload_id":"w1"}`, wantNoReq: true, wantErr: "display_name"},
 		{name: "pod containers", tool: "workload_pod_containers", args: `{"workload_id":"w1","pod_id":"p1"}`, method: "GET", path: "/workloads/w1/pods/p1/containers"},
 		{name: "pod containers need both ids", tool: "workload_pod_containers", args: `{"workload_id":"w1"}`, wantNoReq: true, wantErr: "pod_id"},
 		{name: "node pod logs default tail", tool: "node_pod_logs", args: `{"node_id":"n1"}`, method: "GET", path: "/nodes/n1/logs",
@@ -213,6 +284,67 @@ func TestSkillTools_RequestShape(t *testing.T) {
 		{name: "secret list", tool: "secret_list", args: `{}`, method: "GET", path: "/secrets"},
 		{name: "secret list filters", tool: "secret_list", args: `{"type":"image","workspace_id":"ws1"}`, method: "GET", path: "/secrets",
 			query: map[string]string{"type": "image", "workspaceId": "ws1"}},
+		{name: "pending reason", tool: "workload_pending_reason", args: `{"workload_id":"w1"}`, method: "GET", path: "/workloads/w1/pending-reason"},
+		{name: "pending reason escapes the id", tool: "workload_pending_reason", args: `{"workload_id":"w/1"}`, method: "GET", path: "/workloads/w%2F1/pending-reason"},
+		{name: "pending reason needs an id", tool: "workload_pending_reason", args: `{}`, wantNoReq: true, wantErr: "workload_id"},
+		{name: "service", tool: "workload_service", args: `{"workload_id":"w1"}`, method: "GET", path: "/workloads/w1/service"},
+		{name: "service needs an id", tool: "workload_service", args: `{}`, wantNoReq: true, wantErr: "workload_id"},
+		{name: "log context default size", tool: "workload_log_context", args: `{"workload_id":"w1","doc_id":"d1","since":"2026-11-03T08:00:00.000Z"}`,
+			method: "POST", path: "/workloads/w1/logs/d1/context",
+			body: map[string]any{"since": "2026-11-03T08:00:00.000Z", "limit": float64(wantDefaultContextLines)}},
+		{name: "log context limit is clamped", tool: "workload_log_context", args: `{"workload_id":"w1","doc_id":"d1","since":"2026-11-03T08:00:00.000Z","limit":99999}`,
+			method: "POST", path: "/workloads/w1/logs/d1/context",
+			body: map[string]any{"since": "2026-11-03T08:00:00.000Z", "limit": float64(wantMaxContextLines)}},
+		{name: "log context maps every filter to the REST field", tool: "workload_log_context",
+			args:   `{"workload_id":"w1","doc_id":"a/b","since":"2026-11-03T08:00:00.000Z","limit":5,"pod_names":"p1","node_names":"n1","dispatch_count":2}`,
+			method: "POST", path: "/workloads/w1/logs/a%2Fb/context",
+			body: map[string]any{"since": "2026-11-03T08:00:00.000Z", "limit": float64(5), "podNames": "p1", "nodeNames": "n1", "dispatchCount": float64(2)}},
+		{name: "log context needs a document id", tool: "workload_log_context", args: `{"workload_id":"w1","since":"2026-11-03T08:00:00.000Z"}`, wantNoReq: true, wantErr: "doc_id"},
+		{name: "log context needs the time of the line", tool: "workload_log_context", args: `{"workload_id":"w1","doc_id":"d1"}`, wantNoReq: true, wantErr: "since"},
+		{name: "arc logs default window", tool: "workload_arc_logs", args: `{"workload_id":"w1"}`, method: "POST", path: "/workloads/w1/arclogs",
+			body: map[string]any{"limit": float64(wantDefaultLogLimit), "order": "desc"}},
+		{name: "arc logs pass the window through", tool: "workload_arc_logs", args: `{"workload_id":"w1","since":"2026-11-03T00:00:00.000Z","until":"2026-11-03T01:00:00.000Z","offset":5,"limit":100000,"order":"asc"}`,
+			method: "POST", path: "/workloads/w1/arclogs",
+			body: map[string]any{"since": "2026-11-03T00:00:00.000Z", "until": "2026-11-03T01:00:00.000Z", "offset": float64(5), "limit": float64(wantMaxLogLimit), "order": "asc"}},
+		{name: "arc logs need an id", tool: "workload_arc_logs", args: `{}`, wantNoReq: true, wantErr: "workload_id"},
+		{name: "workload list maps every filter to the REST field", tool: "workload_list",
+			args: `{"workspace_id":"ws1","cluster_id":"c1","user_id":"u1","user_name":"ann","phase":"Pending,Running","kind":"PyTorchJob,RayJob","workload_id":"w",` +
+				`"description":"nightly","since":"2026-11-03T00:00:00.000Z","until":"2026-11-04T00:00:00.000Z","scale_runner_set":"rs1","scale_runner_id":"r1",` +
+				`"env_key":"STAGE","env_value":"prod","offset":10,"limit":20,"sort_by":"creationTime","order":"asc"}`,
+			method: "GET", path: "/workloads",
+			query: map[string]string{"workspaceId": "ws1", "clusterId": "c1", "userId": "u1", "userName": "ann", "phase": "Pending,Running",
+				"kind": "PyTorchJob,RayJob", "workloadId": "w", "description": "nightly", "since": "2026-11-03T00:00:00.000Z",
+				"until": "2026-11-04T00:00:00.000Z", "scaleRunnerSet": "rs1", "scaleRunnerId": "r1", "envKey": "STAGE", "envValue": "prod",
+				"offset": "10", "limit": "20", "sortBy": "creationTime", "order": "asc"}},
+		{name: "workload create maps every argument to the REST field", tool: "workload_create", args: fullWorkloadCreateArgs,
+			method: "POST", path: "/workloads", body: fullWorkloadCreateBody(true)},
+		{name: "workload resume maps every argument as a create does, the id into the path", tool: "workload_resume", args: fullWorkloadCreateArgs,
+			method: "POST", path: "/workloads/train-1/resume", body: fullWorkloadCreateBody(false)},
+		{name: "workload update maps every argument to the REST field", tool: "workload_update", args: fullWorkloadUpdateArgs,
+			method: "PATCH", path: "/workloads/w1",
+			body: map[string]any{"priority": float64(2), "images": []any{"img:2"}, "entryPoints": []any{"c2xlZXA="}, "description": "", "timeout": float64(0),
+				"pendingTimeout": float64(0), "maxRetry": float64(3), "env": map[string]any{"A": "b"}, "service": map[string]any{"targetPort": float64(80)},
+				"resources": []any{map[string]any{"cpu": "1", "memory": "1Gi", "replica": float64(2)}},
+				"cronJobs":  []any{map[string]any{"schedule": "2026-12-30T16:04:00.000Z", "action": "start"}}, "lowUtilizationExempt": false}},
+		{name: "workspace create maps every argument to the REST field", tool: "workspace_create", args: fullWorkspaceCreateArgs,
+			method: "POST", path: "/workspaces",
+			body: map[string]any{"name": "ws", "clusterId": "c1", "flavorId": "f1", "replica": float64(2), "description": "d", "queuePolicy": "fifo",
+				"scopes": []any{"Train"}, "volumes": []any{map[string]any{"type": "pfs"}}, "enablePreempt": true, "isDefault": true,
+				"imageSecretIds": []any{"s1"}}},
+		{name: "workspace update maps every argument to the REST field", tool: "workspace_update", args: fullWorkspaceUpdateArgs,
+			method: "PATCH", path: "/workspaces/ws1",
+			body: map[string]any{"description": "d", "flavorId": "f2", "replica": float64(3), "queuePolicy": "balance", "scopes": []any{"Infer"},
+				"volumes": []any{map[string]any{"type": "pfs"}}, "enablePreempt": false, "managers": []any{"u1"}, "isDefault": false,
+				"imageSecretIds": []any{"s2"}}},
+		{name: "workspace nodes", tool: "workspace_manage_nodes", args: `{"workspace_id":"ws1","node_ids":["n1","n2"],"action":"remove"}`,
+			method: "POST", path: "/workspaces/ws1/nodes", body: map[string]any{"nodeIds": []any{"n1", "n2"}, "action": "remove"}},
+		{name: "cluster create maps every argument to the REST field", tool: "cluster_create", args: fullClusterCreateArgs,
+			method: "POST", path: "/clusters",
+			body: map[string]any{"name": "c1", "nodes": []any{"n1"}, "sshSecretId": "ssh1", "kubeSprayImage": "spray:1", "kubePodsSubnet": "10.0.0.0/16",
+				"kubeServiceAddress": "10.96.0.0/16", "kubernetesVersion": "1.32.5", "description": "d", "kubeNetworkPlugin": "cilium",
+				"kubeApiServerArgs": map[string]any{"max-requests-inflight": "400"}, "labels": map[string]any{"env": "dev"}, "isProtected": true}},
+		{name: "cluster nodes", tool: "cluster_manage_nodes", args: `{"cluster_id":"c1","node_ids":["n1"],"action":"add"}`,
+			method: "POST", path: "/clusters/c1/nodes", body: map[string]any{"nodeIds": []any{"n1"}, "action": "add"}},
 	}
 	for _, tc := range tests {
 		tc := tc
@@ -257,6 +389,127 @@ func TestSkillTools_RequestShape(t *testing.T) {
 			}
 			if string(gotBody) != string(wantBody) {
 				t.Fatalf("body: got %s want %s", gotBody, wantBody)
+			}
+		})
+	}
+}
+
+// The arguments the request-shape cases call "every argument" are every argument: a tool
+// that gains one has to gain it there too.
+func TestFullArgs_NameEveryDeclaredArgument(t *testing.T) {
+	t.Parallel()
+	for tool, args := range map[string]string{
+		"workload_create": fullWorkloadCreateArgs, "workload_update": fullWorkloadUpdateArgs,
+		"workload_resume":  fullWorkloadCreateArgs,
+		"workspace_create": fullWorkspaceCreateArgs, "workspace_update": fullWorkspaceUpdateArgs,
+		"cluster_create": fullClusterCreateArgs, "cluster_update": fullClusterUpdateArgs,
+	} {
+		var given map[string]any
+		if err := json.Unmarshal([]byte(args), &given); err != nil {
+			t.Fatalf("%s: %v", tool, err)
+		}
+		props, _ := findTool(t, tool).InputSchema["properties"].(map[string]any)
+		for name := range props {
+			if _, ok := given[name]; !ok {
+				t.Errorf("%s declares %q, which the full arguments leave out", tool, name)
+			}
+		}
+		for name := range given {
+			if _, ok := props[name]; !ok {
+				t.Errorf("the full arguments of %s name %q, which it does not declare", tool, name)
+			}
+		}
+	}
+}
+
+// TestWriteTools_BodyDecodesIntoTheRequestType sends every argument of a tool that builds a
+// request body and decodes what reaches the API into the type its handler decodes it into,
+// refusing any field that type does not have: such a field would be dropped unseen.
+// The actions a scheduled job may name are the ones the scheduler carries out.
+func TestWorkloadCronJobs_ActionsAreTheOnesTheSchedulerRuns(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{"workload_create", "workload_update", "workload_resume"} {
+		props, _ := findTool(t, tool).InputSchema["properties"].(map[string]any)
+		jobs, _ := props["cron_jobs"].(map[string]any)
+		item, _ := jobs["items"].(map[string]any)
+		itemProps, _ := item["properties"].(map[string]any)
+		action, _ := itemProps["action"].(map[string]any)
+		if got := fmt.Sprint(action["enum"]); got != "[start]" {
+			t.Errorf("%s: actions of cron_jobs: got %s want [start]", tool, got)
+		}
+	}
+}
+
+// A resume names the kind of the stopped workload, which can be the kind of a job a scale set
+// starts; a create names only the kinds a caller creates.
+func TestWorkloadResume_KindCoversThePlatformCreatedKinds(t *testing.T) {
+	t.Parallel()
+	kinds := func(tool string) []string {
+		props, _ := findTool(t, tool).InputSchema["properties"].(map[string]any)
+		kind, _ := props["kind"].(map[string]any)
+		enum, _ := kind["enum"].([]string)
+		return enum
+	}
+	platformKinds := []string{common.UnifiedJobKind, common.CICDEphemeralRunnerKind}
+	resume := kinds("workload_resume")
+	for _, k := range append(append([]string{}, workloadKinds...), platformKinds...) {
+		if !slices.Contains(resume, k) {
+			t.Errorf("workload_resume: kind %s is not accepted", k)
+		}
+	}
+	create := kinds("workload_create")
+	for _, k := range platformKinds {
+		if slices.Contains(create, k) {
+			t.Errorf("workload_create: kind %s is accepted", k)
+		}
+	}
+	if len(create) != len(workloadKinds) {
+		t.Errorf("workload_create: got %d kinds want %d", len(create), len(workloadKinds))
+	}
+}
+
+func TestWriteTools_BodyDecodesIntoTheRequestType(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		tool string
+		args string
+		into func() any
+	}{
+		{"workload_create", fullWorkloadCreateArgs, func() any { return &view.CreateWorkloadRequest{} }},
+		{"workload_resume", fullWorkloadCreateArgs, func() any { return &view.CreateWorkloadRequest{} }},
+		{"workload_update", fullWorkloadUpdateArgs, func() any { return &view.PatchWorkloadRequest{} }},
+		{"workload_batch_stop", `{"workload_ids":["w1"]}`, func() any { return &view.BatchWorkloadsRequest{} }},
+		{"workload_batch_delete", `{"workload_ids":["w1"]}`, func() any { return &view.BatchWorkloadsRequest{} }},
+		{"workspace_create", fullWorkspaceCreateArgs, func() any { return &view.CreateWorkspaceRequest{} }},
+		{"workspace_update", fullWorkspaceUpdateArgs, func() any { return &view.PatchWorkspaceRequest{} }},
+		{"workspace_scale", `{"workspace_id":"ws1","replica":3}`, func() any { return &view.PatchWorkspaceRequest{} }},
+		{"workspace_manage_nodes", `{"workspace_id":"ws1","node_ids":["n1"],"action":"add"}`, func() any { return &view.ProcessNodesRequest{} }},
+		{"cluster_create", fullClusterCreateArgs, func() any { return &view.CreateClusterRequest{} }},
+		{"cluster_update", fullClusterUpdateArgs, func() any { return &view.PatchClusterRequest{} }},
+		{"cluster_manage_nodes", `{"cluster_id":"c1","node_ids":["n1"],"action":"add"}`, func() any { return &view.ProcessNodesRequest{} }},
+		{"node_update", `{"node_id":"n1","labels":{"team":"a"},"taints":[{"key":"k","value":"v","effect":"NoSchedule"}],` +
+			`"flavor_id":"f1","template_id":"t1","private_ip":"10.0.0.1","port":22}`, func() any { return &view.PatchNodeRequest{} }},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.tool, func(t *testing.T) {
+			t.Parallel()
+			b := newBackend(t, `{}`)
+			if _, err := b.call(t, tc.tool, tc.args); err != nil {
+				t.Fatal(err)
+			}
+			reqs := b.requests()
+			if len(reqs) != 1 || len(reqs[0].Body) == 0 {
+				t.Fatalf("want one API request with a body, got %+v", reqs)
+			}
+			raw, err := json.Marshal(reqs[0].Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(tc.into()); err != nil {
+				t.Fatalf("the API does not decode %s: %v", raw, err)
 			}
 		})
 	}
@@ -342,6 +595,221 @@ func TestWorkloadLogs_RepliesThatAreNotSearchHits(t *testing.T) {
 	for _, reply := range []string{`{}`, `{"hits":{}}`, `{"hits":{"hits":null}}`, `[]`} {
 		b := newBackend(t, reply)
 		if _, err := b.call(t, "workload_logs", `{"workload_id":"w1"}`); err != nil {
+			t.Fatalf("reply %s: %v", reply, err)
+		}
+	}
+}
+
+func TestWorkloadLogs_IncludeIDsAddsTheDocumentIDOfEachLine(t *testing.T) {
+	t.Parallel()
+	b := newBackend(t, openSearchReply(2, func(i int) string { return fmt.Sprintf("line %d", i) }))
+	for _, tc := range []struct {
+		args string
+		want any
+	}{
+		{`{"workload_id":"w1"}`, nil},
+		{`{"workload_id":"w1","include_ids":false}`, nil},
+		{`{"workload_id":"w1","include_ids":true}`, "d1"},
+	} {
+		got, err := b.call(t, "workload_logs", tc.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines, _ := asMap(t, got)["lines"].([]any)
+		if len(lines) != 2 {
+			t.Fatalf("%s: lines: %v", tc.args, got)
+		}
+		if id := asMap(t, lines[1])["id"]; id != tc.want {
+			t.Fatalf("%s: id of the second line: got %v want %v", tc.args, id, tc.want)
+		}
+	}
+}
+
+// contextReply builds what the log context endpoint returns: the lines after the document
+// numbered 1, 2, ..., then the lines before it numbered -1, -2, ...
+func contextReply(after, before int, msg string) string {
+	m, _ := json.Marshal(msg)
+	var hits []string
+	add := func(line int) {
+		hits = append(hits, fmt.Sprintf(
+			`{"_id":"c%d","_source":{"@timestamp":"2026-11-03T08:00:00.000Z","message":%s,"line":%d,"kubernetes":{"pod_name":"pod-0"}}}`, line, m, line))
+	}
+	for i := 1; i <= after; i++ {
+		add(i)
+	}
+	for i := 1; i <= before; i++ {
+		add(-i)
+	}
+	return fmt.Sprintf(`{"took":3,"hits":{"total":{"value":%d},"hits":[%s]}}`, after+before, strings.Join(hits, ","))
+}
+
+// lineNumbers returns the `line` of each line of a log context result.
+func lineNumbers(t *testing.T, got any) []int {
+	t.Helper()
+	lines, _ := asMap(t, got)["lines"].([]any)
+	out := make([]int, 0, len(lines))
+	for _, l := range lines {
+		out = append(out, asInt(t, asMap(t, l)["line"]))
+	}
+	return out
+}
+
+func TestWorkloadLogContext_ReplyReadsInLogOrder(t *testing.T) {
+	t.Parallel()
+	b := newBackend(t, contextReply(3, 2, "m"))
+	got, err := b.call(t, "workload_log_context", `{"workload_id":"w1","doc_id":"d1","since":"2026-11-03T08:00:00.000Z"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := asMap(t, got)
+	if asInt(t, m["total"]) != 5 || asInt(t, m["returned"]) != 5 {
+		t.Fatalf("total/returned: %v", m)
+	}
+	if tr, _ := m["truncated"].(bool); tr {
+		t.Fatalf("a small reply must not be marked truncated: %v", m)
+	}
+	if got := lineNumbers(t, got); fmt.Sprint(got) != "[-2 -1 1 2 3]" {
+		t.Fatalf("lines must come out oldest first, got %v", got)
+	}
+	first := asMap(t, m["lines"].([]any)[0])
+	want := map[string]any{"id": "c-2", "line": float64(-2), "time": "2026-11-03T08:00:00.000Z", "message": "m", "pod": "pod-0"}
+	if fmt.Sprint(first) != fmt.Sprint(want) {
+		t.Fatalf("first line: got %v, want %v", first, want)
+	}
+}
+
+// noHitsReply is a search reply that matched nothing and carries its list of hits as null.
+const noHitsReply = `{"took":1,"hits":{"total":{"value":0},"hits":null}}`
+
+// A search without hits is answered in the shape of one with hits, holding an empty list.
+func TestLogTools_ReplyWithNullHitsIsAnEmptyResult(t *testing.T) {
+	t.Parallel()
+	const empty = `{"lines":[],"returned":0,"total":0,"truncated":false}`
+	tests := []struct {
+		tool  string
+		args  string
+		reply string
+		want  string
+	}{
+		{"workload_log_context", `{"workload_id":"w1","doc_id":"d1","since":"2026-11-03T08:00:00.000Z"}`, noHitsReply, empty},
+		{"workload_logs", `{"workload_id":"w1"}`, noHitsReply, empty},
+		{"workload_arc_logs", `{"workload_id":"w1"}`, "[" + noHitsReply + "," + noHitsReply + "]", "[" + empty + "," + empty + "]"},
+		{"workload_events", `{"workload_id":"w1"}`, noHitsReply,
+			`{"hits":{"hits":[],"total":{"value":0}},"returned":0,"took":1,"truncated":false}`},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.tool, func(t *testing.T) {
+			t.Parallel()
+			b := newBackend(t, tc.reply)
+			got, err := b.call(t, tc.tool, tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tc.want {
+				t.Fatalf("got %s want %s", raw, tc.want)
+			}
+		})
+	}
+}
+
+// A context cut for size keeps the lines nearest the document on both sides.
+func TestWorkloadLogContext_LongReplyKeepsTheNearestLines(t *testing.T) {
+	t.Parallel()
+	b := newBackend(t, contextReply(wantMaxContextLines, wantMaxContextLines, strings.Repeat("c", 5000)))
+	args := `{"workload_id":"w1","doc_id":"d1","since":"2026-11-03T08:00:00.000Z","limit":100}`
+	if n := len(b.serve(t, "workload_log_context", args)); n > wantMaxResponseBytes {
+		t.Fatalf("the client receives %d bytes, the budget is %d", n, wantMaxResponseBytes)
+	}
+	got, err := b.call(t, "workload_log_context", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := asMap(t, got)
+	if tr, _ := m["truncated"].(bool); !tr {
+		t.Fatalf("a cut result must say so: %v returned of %v", m["returned"], m["total"])
+	}
+	nums := lineNumbers(t, got)
+	if len(nums) < 2 || len(nums) >= 2*wantMaxContextLines || asInt(t, m["returned"]) != len(nums) {
+		t.Fatalf("returned %v but holds %d lines", m["returned"], len(nums))
+	}
+	before := 0
+	for i, n := range nums {
+		if n < 0 {
+			before++
+		}
+		if i > 0 && nums[i-1] >= n {
+			t.Fatalf("lines must come out oldest first, got %v", nums)
+		}
+	}
+	// The nearest k lines of an even context are k/2 on each side, give or take one.
+	after := len(nums) - before
+	if d := after - before; d < -1 || d > 1 || nums[0] != -before || nums[len(nums)-1] != after {
+		t.Fatalf("want an unbroken run around the document, got %v", nums)
+	}
+}
+
+func TestWorkloadArcLogs_EachSearchIsReshapedIntoLines(t *testing.T) {
+	t.Parallel()
+	msg := func(i int) string { return fmt.Sprintf("line %d", i) }
+	b := newBackend(t, "["+openSearchReply(3, msg)+","+openSearchReply(1, msg)+"]")
+	got, err := b.call(t, "workload_arc_logs", `{"workload_id":"w1"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, ok := got.([]any)
+	if !ok || len(parts) != 2 {
+		t.Fatalf("want one result per search, got %v", got)
+	}
+	for i, want := range []int{3, 1} {
+		m := asMap(t, parts[i])
+		lines, _ := m["lines"].([]any)
+		if asInt(t, m["total"]) != want || asInt(t, m["returned"]) != want || len(lines) != want {
+			t.Fatalf("search %d: %v", i, m)
+		}
+		if tr, _ := m["truncated"].(bool); tr {
+			t.Fatalf("a small reply must not be marked truncated: %v", m)
+		}
+		if msg, _ := asMap(t, lines[0])["message"].(string); msg != "line 0" {
+			t.Fatalf("search %d: first line %v", i, lines[0])
+		}
+	}
+}
+
+func TestWorkloadArcLogs_LongRepliesAreBoundedTogether(t *testing.T) {
+	t.Parallel()
+	long := func(int) string { return strings.Repeat("a", 5000) }
+	b := newBackend(t, "["+openSearchReply(wantMaxLogLimit, long)+","+openSearchReply(wantMaxLogLimit, long)+"]")
+	args := `{"workload_id":"w1","limit":200}`
+	if n := len(b.serve(t, "workload_arc_logs", args)); n > wantMaxResponseBytes {
+		t.Fatalf("the client receives %d bytes, the budget is %d", n, wantMaxResponseBytes)
+	}
+	got, err := b.call(t, "workload_arc_logs", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, _ := got.([]any)
+	if len(parts) != 2 {
+		t.Fatalf("want one result per search, got %d", len(parts))
+	}
+	for i, part := range parts {
+		m := asMap(t, part)
+		lines, _ := m["lines"].([]any)
+		if tr, _ := m["truncated"].(bool); !tr || len(lines) == 0 || len(lines) >= wantMaxLogLimit || asInt(t, m["returned"]) != len(lines) {
+			t.Fatalf("search %d: truncated=%v returned=%v holds %d lines", i, m["truncated"], m["returned"], len(lines))
+		}
+	}
+}
+
+func TestWorkloadArcLogs_RepliesThatAreNotSearchHits(t *testing.T) {
+	t.Parallel()
+	for _, reply := range []string{`{}`, `[]`, `[{}]`, `[{"hits":{}}]`} {
+		b := newBackend(t, reply)
+		if _, err := b.call(t, "workload_arc_logs", `{"workload_id":"w1"}`); err != nil {
 			t.Fatalf("reply %s: %v", reply, err)
 		}
 	}
@@ -562,14 +1030,15 @@ var wantReadOnlyTools = []string{
 	"opsjob_get", "opsjob_list",
 	"secret_list",
 	"user_self",
-	"workload_events", "workload_get", "workload_list", "workload_logs", "workload_pod_containers", "workload_pod_logs",
+	"workload_arc_logs", "workload_events", "workload_get", "workload_list", "workload_log_context", "workload_logs",
+	"workload_pending_reason", "workload_pod_containers", "workload_pod_logs", "workload_service",
 	"workspace_get", "workspace_list",
 }
 
 var wantStateChangingTools = []string{
 	"apikey_create", "apikey_delete",
 	"cluster_create", "cluster_delete", "cluster_manage_nodes", "cluster_update",
-	"node_cordon", "node_create", "node_delete", "node_drain", "node_reboot", "node_uncordon", "node_update",
+	"node_create", "node_delete", "node_reboot", "node_update",
 	"opsjob_create", "opsjob_delete", "opsjob_stop",
 	"workload_batch_delete", "workload_batch_stop", "workload_create", "workload_delete",
 	"workload_logs_download", "workload_resume", "workload_stop", "workload_update",
@@ -646,14 +1115,22 @@ func TestToolsList_ReadOnlyHintMatchesTheClassification(t *testing.T) {
 	}
 }
 
-// isReadRequest says whether an API request cannot change state. Two POST routes are
-// reads: the log and event searches take their query as a body.
+// isReadRequest says whether an API request cannot change state. Four POST routes are
+// reads: the searches for events, logs, the context of a log line and the runner
+// controller's log take their query as a body.
 func isReadRequest(r recordedRequest) bool {
 	if r.Method == http.MethodGet {
 		return true
 	}
-	return r.Method == http.MethodPost &&
-		(strings.HasSuffix(r.Path, "/events") || (strings.HasPrefix(r.Path, "/workloads/") && strings.HasSuffix(r.Path, "/logs")))
+	if r.Method != http.MethodPost || !strings.HasPrefix(r.Path, "/workloads/") {
+		return false
+	}
+	for _, suffix := range []string{"/events", "/logs", "/context", "/arclogs"} {
+		if strings.HasSuffix(r.Path, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // TestReadOnlyHint_IsTrueOfWhatTheToolsDo runs every tool against a recording backend.

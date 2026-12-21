@@ -32,6 +32,9 @@ const (
 	KindTest  = "test"
 )
 
+// StatusMerged is the outcome of a delivery whose alert went out in another alert's notification.
+const StatusMerged = "merged"
+
 // Delivery is the data of an alert notification.
 type Delivery struct {
 	Kind string `json:"kind"`
@@ -56,6 +59,10 @@ type Delivery struct {
 	// StatusCode and Attempts are the outcome of an HTTP delivery.
 	StatusCode int `json:"statusCode,omitempty"`
 	Attempts   int `json:"attempts,omitempty"`
+	// Alerts are the ids of every alert a merged notification tells of, its own first.
+	Alerts []string `json:"alerts,omitempty"`
+	// MergedInto is the id of the alert whose notification told of this one.
+	MergedInto string `json:"mergedInto,omitempty"`
 }
 
 // URLResolver reads a channel's address from its Secret. It is set by the process that sends.
@@ -125,20 +132,60 @@ func UID(alertID, firing, state, destination string) string {
 	return hex.EncodeToString(h[:])[:40]
 }
 
+type submitter interface {
+	SubmitNotification(ctx context.Context, data *dbmodel.Notification) error
+}
+
 // Submit stores a delivery for the notification manager to send; one with its uid is stored once, the unique index
 // of the alert topic's uids settling two submissions at once.
-func Submit(ctx context.Context, db interface {
-	SubmitNotification(ctx context.Context, data *dbmodel.Notification) error
-}, uid string, d *Delivery, now time.Time) error {
-	raw, err := json.Marshal(d)
+func Submit(ctx context.Context, db submitter, uid string, d *Delivery, now time.Time) error {
+	n, err := record(uid, d, now)
 	if err != nil {
 		return err
 	}
-	ext := dbmodel.ExtType{}
-	if err := json.Unmarshal(raw, &ext); err != nil {
+	return stored(db.SubmitNotification(ctx, n))
+}
+
+type creator interface {
+	CreateNotification(ctx context.Context, data *dbmodel.Notification) (bool, error)
+}
+
+// SubmitNew stores a delivery as Submit does, and reports whether this call stored it: false when a delivery with
+// its uid was there, as one stored by another dispatcher over the same table.
+func SubmitNew(ctx context.Context, db creator, uid string, d *Delivery, now time.Time) (bool, error) {
+	n, err := record(uid, d, now)
+	if err != nil {
+		return false, err
+	}
+	created, err := db.CreateNotification(ctx, n)
+	if isDuplicate(err) {
+		return false, nil
+	}
+	return created, err
+}
+
+// SubmitMerged stores, as already processed, the delivery of an alert that went out in the notification of
+// d.MergedInto, so the alert is known to have been told to the destination and is not sent on its own.
+func SubmitMerged(ctx context.Context, db submitter, uid string, d *Delivery, now time.Time) error {
+	n, err := record(uid, d, now)
+	if err != nil {
 		return err
 	}
-	err = db.SubmitNotification(ctx, &dbmodel.Notification{
+	n.SentAt, n.Status = now, StatusMerged
+	return stored(db.SubmitNotification(ctx, n))
+}
+
+// record is a delivery as a row of the notification table.
+func record(uid string, d *Delivery, now time.Time) (*dbmodel.Notification, error) {
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return nil, err
+	}
+	ext := dbmodel.ExtType{}
+	if err := json.Unmarshal(raw, &ext); err != nil {
+		return nil, err
+	}
+	return &dbmodel.Notification{
 		Topic:     model.TopicAlert,
 		UID:       uid,
 		Data:      ext,
@@ -146,7 +193,11 @@ func Submit(ctx context.Context, db interface {
 		Kind:      d.Kind,
 		Name:      alerting.Truncate(d.AlertID, 128),
 		Channel:   alerting.Truncate(d.Channel, 253),
-	})
+	}, nil
+}
+
+// stored is err of a submission, nil when the database refused a second row of its uid: it is stored already.
+func stored(err error) error {
 	if isDuplicate(err) {
 		return nil
 	}

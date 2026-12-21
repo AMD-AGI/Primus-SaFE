@@ -61,6 +61,9 @@ func renderWorkload(t *testing.T, kind string, workspace *v1.Workspace, hostpath
 	return obj, workload, spec
 }
 
+// renderKubeVersion is the Kubernetes version of the cluster renderWorkloadErr dispatches to.
+var renderKubeVersion = "v1.35.4"
+
 // renderWorkloadErr is renderWorkload that returns the generateK8sObject error instead of failing.
 func renderWorkloadErr(t *testing.T, kind string, workspace *v1.Workspace, hostpaths []string,
 	mutate func(*v1.Workload)) (*unstructured.Unstructured, *v1.Workload, v1.ResourceSpec, error) {
@@ -103,7 +106,7 @@ func renderWorkloadAmong(t *testing.T, kind string, workspace *v1.Workspace, oth
 		builder = builder.WithObjects(other)
 	}
 	r := DispatcherReconciler{Client: builder.Build()}
-	obj, err := r.generateK8sObject(context.Background(), workload, nil)
+	obj, err := r.generateK8sObject(context.Background(), workload, clusterOfVersion(renderKubeVersion))
 	return obj, workload, c.rt.Spec.ResourceSpecs[0], err
 }
 

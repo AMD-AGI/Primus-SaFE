@@ -144,11 +144,13 @@ type SshSessionRecordsInterface interface {
 
 type NotificationInterface interface {
 	SubmitNotification(ctx context.Context, data *model.Notification) error
+	CreateNotification(ctx context.Context, data *model.Notification) (bool, error)
 	ListUnprocessedNotifications(ctx context.Context) ([]*model.Notification, error)
 	UpdateNotification(ctx context.Context, data *model.Notification) error
 	NotificationExists(ctx context.Context, topic, uid string) (bool, error)
 	ListNotificationsByName(ctx context.Context, topic, name string, limit int) ([]*model.Notification, error)
 	DeleteNotificationsBefore(ctx context.Context, topic string, before, openBefore time.Time, limit int) (int64, error)
+	ListDeliveries(ctx context.Context, topic string, f DeliveryFilter) ([]*model.Notification, int64, error)
 }
 
 type EmailOutboxInterface interface {

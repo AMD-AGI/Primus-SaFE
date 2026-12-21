@@ -236,6 +236,8 @@ export interface SubmitWorkloadRequest {
   stickyNodes?: boolean | string[]
   nodesAffinity?: 'required' | 'preferred'
   privileged?: boolean
+  // Whether the pods get a Docker endpoint. Fixed at creation.
+  dockerInPod?: boolean
   useWorkspaceStorage?: boolean
 }
 
@@ -337,7 +339,9 @@ export interface RootCauseAnalysisResult {
   }
 }
 
-// One-sentence explanation returned by GET /workloads/:id/pending-reason.
+// Explanation returned by GET /workloads/:id/pending-reason: the core cause in one sentence,
+// and further lines when there are any.
 export interface WorkloadPendingReason {
   reason: string
+  detail?: string
 }

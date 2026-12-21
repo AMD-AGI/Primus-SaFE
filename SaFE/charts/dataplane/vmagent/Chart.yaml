@@ -7,5 +7,5 @@ apiVersion: v2
 name: vmagent
 description: VMAgent that scrapes the data plane and writes to VictoriaMetrics and telemetry-gateway
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: "1.0.0"

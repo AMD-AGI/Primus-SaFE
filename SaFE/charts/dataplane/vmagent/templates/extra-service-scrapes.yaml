@@ -1,0 +1,37 @@
+{{- /*
+Scrapes of exporters that run in another namespace, such as the ones a cluster keeps from an earlier install until
+they are replaced. Each is a VMServiceScrape in the release namespace, the one the operator watches, selecting the
+exporter's Services in the namespace named; vmagent's ClusterRole reads endpoints and pods everywhere. The job label
+is the Service's name, as it is for a VMServiceScrape in the exporter's own namespace, so the series go on unchanged.
+*/}}
+{{- if .Values.vmagent.enabled }}
+{{- range .Values.vmagent.extraServiceScrapes }}
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: {{ required "vmagent.extraServiceScrapes[].name is required" .name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: vmagent
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ required "vmagent.extraServiceScrapes[].namespace is required" .namespace | quote }}
+  selector:
+    matchLabels:
+      {{- required "vmagent.extraServiceScrapes[].selector is required" .selector | toYaml | nindent 6 }}
+  endpoints:
+    - port: {{ .port | default "metrics" | quote }}
+      path: {{ .path | default "/metrics" | quote }}
+      interval: {{ .interval | default "15s" | quote }}
+      scrapeTimeout: {{ .scrapeTimeout | default "10s" | quote }}
+      relabelConfigs:
+        # node names the node, as on the other node-level exporters' series.
+        - action: replace
+          sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+{{- end }}
+{{- end }}

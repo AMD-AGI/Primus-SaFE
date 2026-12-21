@@ -30,6 +30,7 @@ export interface SGLangRouterFormModel {
   serviceType: string
   serviceNodePort: number | null
   serviceName: string
+  dockerInPod: boolean
   roles: Record<SGLangRouterRole, SGLangRouterRoleForm>
 }
 
@@ -70,6 +71,7 @@ export function initialSGLangRouterForm(): SGLangRouterFormModel {
     serviceType: 'ClusterIP',
     serviceNodePort: null,
     serviceName: '',
+    dockerInPod: false,
     roles: {
       router: emptySGLangRouterRole(SGLANG_ROUTER_DEFAULT_ENTRY.router),
       prefill: emptySGLangRouterRole(SGLANG_ROUTER_DEFAULT_ENTRY.prefill),
@@ -101,6 +103,7 @@ function roleResource(role: SGLangRouterRoleForm) {
 /**
  * Build the SGLangRouter create/update body.
  * Images, entry points, and resources stay aligned as [router, prefill, decode].
+ * dockerInPod is fixed at creation and is sent by create, clone, and resume only.
  */
 export function buildSGLangRouterWorkloadBody(form: SGLangRouterFormModel) {
   return {
@@ -124,6 +127,7 @@ export function buildSGLangRouterWorkloadBody(form: SGLangRouterFormModel) {
         ? { nodePort: Number(form.serviceNodePort) }
         : {}),
     },
+    dockerInPod: form.dockerInPod,
   }
 }
 

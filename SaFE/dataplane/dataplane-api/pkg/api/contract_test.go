@@ -56,6 +56,7 @@ var contractFixtures = map[string]contractFixture{
 	"events_workload":           eventsWorkloadFixture,
 	"alerts_list":               alertsListFixture,
 	"alert_get":                 alertGetFixture,
+	"alerts_latest":             alertsLatestFixture,
 	"logs_search":               logsSearchFixture,
 	"retention":                 retentionFixture,
 	"prometheus_query":          prometheusFixture,
@@ -397,11 +398,11 @@ func retentionFixture(t *testing.T, _ *contractSample) http.Handler {
 	mock.MatchExpectationsInOrder(false)
 	mock.ExpectQuery(`container_event`).WillReturnError(errors.New(sampleDialError))
 	mock.ExpectQuery(`FROM workload`).WillReturnError(errors.New(sampleDialError))
-	os := newOpenSearch(fakeStore(t, catIndices(map[string][]string{
+	os := newOpenSearch(fakeStore(t, retentionStore(map[string][]string{
 		"node-":           {"node-2026.12.09", "node-2026.11.10"},
 		"dmesg-":          {"dmesg-2026.11.10", "dmesg-2026.11.11"},
 		"process-events-": {"process-events-2026.11.26"},
-	})))
+	}, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, processNodesAnswer) })))
 	return newTestAPI(t, testConfig(), Stores{Postgres: pg, OpenSearch: os})
 }
 
