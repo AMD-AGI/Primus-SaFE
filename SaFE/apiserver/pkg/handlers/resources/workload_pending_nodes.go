@@ -89,7 +89,6 @@ func nodeInCluster(ctx context.Context, clientSet kubernetes.Interface, name str
 	}
 	list, err := clientSet.CoreV1().Nodes().List(ctx, metav1.ListOptions{
 		LabelSelector: labels.Set{v1.K8sHostName: name}.String(),
-		Limit:         1,
 	})
 	if err != nil {
 		return false, err
@@ -139,7 +138,7 @@ func nodeWords(names []string) string {
 // requiredNodesReason explains a Pending workload of which no required node is in its cluster, without a
 // summary. It is empty for any other workload.
 func (h *Handler) requiredNodesReason(ctx context.Context, w *v1.Workload) string {
-	if w.Status.Phase != v1.WorkloadPending {
+	if w.Status.Phase != v1.WorkloadPending || len(requiredNodeNames(w)) == 0 {
 		return ""
 	}
 	return readRequiredNodes(ctx, h.dataPlaneClientSet(w), w).sentence()

@@ -23,6 +23,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
@@ -80,7 +81,8 @@ func TestAWorkloadPinnedToAnAbsentNodeIsToldSo(t *testing.T) {
 }
 
 // TestAQueuedWorkloadPinnedToAnAbsentNodeIsToldSo checks that a workload that waits in the queue with a
-// scheduler message is told of a required node that is not in its cluster, and keeps the message otherwise.
+// scheduler message, or behind a user quota, is told of a required node that is not in its cluster, and
+// keeps the message otherwise.
 func TestAQueuedWorkloadPinnedToAnAbsentNodeIsToldSo(t *testing.T) {
 	const message = "In queue - insufficient resources"
 	h := nodesTestHandler(t, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodesTestHere}})
@@ -94,6 +96,11 @@ func TestAQueuedWorkloadPinnedToAnAbsentNodeIsToldSo(t *testing.T) {
 	assert.Equal(t, "It cannot start: it must run on node "+nodesTestGone+", which is not in cluster "+nodesTestCluster+".", reason)
 	assert.Equal(t, message, h.resolvePendingReason(context.Background(), queued(nodesTestHere), "", ""))
 	assert.Equal(t, message, h.resolvePendingReason(context.Background(), queued(""), "", ""))
+
+	overQuota := queued(nodesTestGone)
+	overQuota.Status.Message = commonquota.UserQuotaReasonPrefix + ": gpu"
+	reason, _ = pendingReasonParts(h.resolvePendingReason(context.Background(), overQuota, "", ""))
+	assert.Equal(t, "It cannot start: it must run on node "+nodesTestGone+", which is not in cluster "+nodesTestCluster+".", reason)
 }
 
 // TestAWorkloadPinnedToNodesIsExplainedFromItsEvidence checks that a workload with a required node in its
@@ -181,6 +188,18 @@ func TestReadRequiredNodes(t *testing.T) {
 	assert.Empty(t, got.absent)
 	got = readRequiredNodes(ctx, failing("list"), three)
 	assert.False(t, got.complete)
+	assert.Empty(t, got.absent)
+
+	// A limited page may be empty while a later page holds the node.
+	paged := data()
+	paged.PrependReactor("list", "nodes", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if list, ok := action.(k8stesting.ListActionImpl); ok && list.ListOptions.Limit > 0 {
+			return true, &corev1.NodeList{ListMeta: metav1.ListMeta{Continue: "more"}}, nil
+		}
+		return false, nil, nil
+	})
+	got = readRequiredNodes(ctx, paged, nodesTestWorkloadOf("node-labelled", ""))
+	assert.True(t, got.complete)
 	assert.Empty(t, got.absent)
 
 	var many []string
