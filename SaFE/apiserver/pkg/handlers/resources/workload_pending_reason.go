@@ -144,11 +144,17 @@ func (h *Handler) pendingReasonCaller(c *gin.Context) (string, string) {
 }
 
 // resolvePendingReason selects a known cause, the message, a summary, or collected evidence for one workload.
+// A workload of which no required node is in its cluster is told so, in the queue or out of it.
 func (h *Handler) resolvePendingReason(ctx context.Context, w *v1.Workload, email, ntid string) string {
 	if w == nil {
 		return ""
 	}
 	action := pendingReasonActionFor(w.Status.Phase, commonworkload.IsApplication(w), w.Status.QueuePosition, w.Status.Message)
+	if action == pendingReasonMessage || action == pendingReasonCollect {
+		if known := h.requiredNodesReason(ctx, w); known != "" {
+			return known
+		}
+	}
 	if action == pendingReasonCollect {
 		if known := h.knownPendingReason(ctx, w); known != "" {
 			return known

@@ -79,25 +79,42 @@ func TestAWorkloadPinnedToAnAbsentNodeIsToldSo(t *testing.T) {
 		"specified node, or with one that is in the cluster.", detail)
 }
 
+// TestAQueuedWorkloadPinnedToAnAbsentNodeIsToldSo checks that a workload that waits in the queue with a
+// scheduler message is told of a required node that is not in its cluster, and keeps the message otherwise.
+func TestAQueuedWorkloadPinnedToAnAbsentNodeIsToldSo(t *testing.T) {
+	const message = "In queue - insufficient resources"
+	h := nodesTestHandler(t, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodesTestHere}})
+	queued := func(nodes string) *v1.Workload {
+		w := nodesTestWorkloadOf(nodes, common.NodesAffinityRequired)
+		w.Status.QueuePosition = 2
+		w.Status.Message = message
+		return w
+	}
+	reason, _ := pendingReasonParts(h.resolvePendingReason(context.Background(), queued(nodesTestGone), "", ""))
+	assert.Equal(t, "It cannot start: it must run on node "+nodesTestGone+", which is not in cluster "+nodesTestCluster+".", reason)
+	assert.Equal(t, message, h.resolvePendingReason(context.Background(), queued(nodesTestHere), "", ""))
+	assert.Equal(t, message, h.resolvePendingReason(context.Background(), queued(""), "", ""))
+}
+
 // TestAWorkloadPinnedToNodesIsExplainedFromItsEvidence checks that a workload with a required node in its
 // cluster gets no fixed sentence, and that the evidence names the nodes it must run on and the absent ones.
 func TestAWorkloadPinnedToNodesIsExplainedFromItsEvidence(t *testing.T) {
 	here := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodesTestHere}}
 	h := nodesTestHandler(t, here)
 	both := nodesTestWorkloadOf(nodesTestHere+" "+nodesTestGone, common.NodesAffinityRequired)
-	assert.Empty(t, h.knownPendingReason(context.Background(), both))
+	assert.Empty(t, h.requiredNodesReason(context.Background(), both))
 	evidence, _ := h.collectPendingEvidence(context.Background(), both)
 	assert.Contains(t, evidence, "the workload must run on one of nodes "+nodesTestHere+", "+nodesTestGone+
 		", as it specifies; "+nodesTestGone+" is not in cluster "+nodesTestCluster+"\n")
 
 	preferred := nodesTestWorkloadOf(nodesTestGone, common.NodesAffinityPreferred)
-	assert.Empty(t, h.knownPendingReason(context.Background(), preferred))
+	assert.Empty(t, h.requiredNodesReason(context.Background(), preferred))
 	evidence, _ = h.collectPendingEvidence(context.Background(), preferred)
 	assert.NotContains(t, evidence, "must run on")
 
 	notReady := nodesTestWorkloadOf(nodesTestGone, common.NodesAffinityRequired)
 	notReady.Status.Phase = v1.WorkloadNotReady
-	assert.Empty(t, h.knownPendingReason(context.Background(), notReady))
+	assert.Empty(t, h.requiredNodesReason(context.Background(), notReady))
 }
 
 // TestRequiredNodeNames checks that the specified nodes are required unless the affinity states otherwise or

@@ -136,6 +136,15 @@ func nodeWords(names []string) string {
 	return "one of nodes " + strings.Join(names, ", ")
 }
 
+// requiredNodesReason explains a Pending workload of which no required node is in its cluster, without a
+// summary. It is empty for any other workload.
+func (h *Handler) requiredNodesReason(ctx context.Context, w *v1.Workload) string {
+	if w.Status.Phase != v1.WorkloadPending {
+		return ""
+	}
+	return readRequiredNodes(ctx, h.dataPlaneClientSet(w), w).sentence()
+}
+
 // requiredNodeLines states the nodes the workload must run on as one evidence line, or none.
 func (h *Handler) requiredNodeLines(ctx context.Context, w *v1.Workload) []string {
 	if line := readRequiredNodes(ctx, h.dataPlaneClientSet(w), w).line(); line != "" {
