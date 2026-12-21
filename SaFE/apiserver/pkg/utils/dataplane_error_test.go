@@ -40,7 +40,7 @@ func TestDataplaneUnavailable(t *testing.T) {
 		"a partial search": {fmt.Errorf("dataplane-api log search: %w", &opensearch.PartialAnswerError{TimedOut: true}),
 			commonerrors.DataplaneUnavailable, DataplaneStoreOpenSearch, 0},
 		"no answer": {context.DeadlineExceeded, commonerrors.DataplaneUnavailable, DataplaneStoreAPI, 0},
-		"no client": {errors.New("no client for cluster ccs300"), commonerrors.DataplaneUnavailable, DataplaneStoreAPI, 0},
+		"no client": {errors.New("no client for cluster c1"), commonerrors.DataplaneUnavailable, DataplaneStoreAPI, 0},
 	} {
 		code, store, retryAfter := DataplaneUnavailable(tc.err)
 		assert.Equal(t, []any{tc.code, tc.store, tc.retryAfter}, []any{code, store, retryAfter}, name)
@@ -50,19 +50,40 @@ func TestDataplaneUnavailable(t *testing.T) {
 // dataplane-api's refusal of the request is passed on; every other failure is 429 or 503 with the code, and a message
 // that names the cluster and not the cause.
 func TestDataplaneReadError(t *testing.T) {
-	err := DataplaneReadError("ccs300", "the logs", &dataplaneclient.Error{StatusCode: http.StatusBadRequest, Code: "invalid_argument", Message: "bad sort"})
+	err := DataplaneReadError("c1", "the logs", &dataplaneclient.Error{StatusCode: http.StatusBadRequest, Code: "invalid_argument", Message: "bad sort"})
 	assert.True(t, commonerrors.IsBadRequest(err), err)
-	err = DataplaneReadError("ccs300", "the logs", &dataplaneclient.Error{StatusCode: http.StatusRequestEntityTooLarge, Code: "result_too_large", Message: "too large"})
+	err = DataplaneReadError("c1", "the logs", &dataplaneclient.Error{StatusCode: http.StatusRequestEntityTooLarge, Code: "result_too_large", Message: "too large"})
 	assert.True(t, commonerrors.IsBadRequest(err), err)
-	err = DataplaneReadError("ccs300", "the logs", fmt.Errorf("x: %w", &dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "not_found", Message: "no kind"}))
+	err = DataplaneReadError("c1", "the logs", fmt.Errorf("x: %w", &dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "not_found", Message: "no kind"}))
 	assert.True(t, commonerrors.IsNotFound(err), err)
 
-	err = DataplaneReadError("ccs300", "the logs", &dataplaneclient.Error{StatusCode: http.StatusTooManyRequests, RetryAfter: 2 * time.Second})
+	err = DataplaneReadError("c1", "the logs", &dataplaneclient.Error{StatusCode: http.StatusTooManyRequests, RetryAfter: 2 * time.Second})
 	assert.Equal(t, &PrimusApiError{HttpCode: http.StatusTooManyRequests, ErrorCode: commonerrors.DataplaneBusy, RetryAfter: 2,
-		ErrorMessage: "the data plane of cluster ccs300 cannot be read now"}, err)
-	err = DataplaneReadError("ccs300", "the logs", errors.New("dial tcp 10.0.0.1:443: connection refused"))
+		ErrorMessage: "the data plane of cluster c1 cannot be read now"}, err)
+	err = DataplaneReadError("c1", "the logs", errors.New("dial tcp 10.0.0.1:443: connection refused"))
 	assert.Equal(t, &PrimusApiError{HttpCode: http.StatusServiceUnavailable, ErrorCode: commonerrors.DataplaneUnavailable,
-		Store: DataplaneStoreAPI, ErrorMessage: "the data plane of cluster ccs300 cannot be read now"}, err)
+		Store: DataplaneStoreAPI, ErrorMessage: "the data plane of cluster c1 cannot be read now"}, err)
 	assert.False(t, IsDataplaneRefusal(&dataplaneclient.Error{StatusCode: http.StatusNotFound}), "a 404 without a code is the proxy's")
 	assert.False(t, IsDataplaneRefusal(errors.New("plain")))
+}
+
+// A dataplane-api older than the route answers that it has none, with no_route or, before that code, not_found and
+// "no route": the data plane cannot answer, 503, not an answer about the request. A caller that went away is 499.
+func TestDataplaneReadErrorOfAnUnknownRouteAndACancelledRead(t *testing.T) {
+	for name, err := range map[string]error{
+		"no_route":           &dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "no_route", Message: "no route GET /dataplane/v1/x"},
+		"not_found, a route": fmt.Errorf("x: %w", &dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "not_found", Message: "no route POST /dataplane/v1/logs/search"}),
+	} {
+		assert.False(t, IsDataplaneRefusal(err), name)
+		assert.Equal(t, &PrimusApiError{HttpCode: http.StatusServiceUnavailable, ErrorCode: commonerrors.DataplaneUnavailable,
+			Store: DataplaneStoreAPI, ErrorMessage: "the data plane of cluster c1 cannot be read now"}, DataplaneReadError("c1", "the logs", err), name)
+	}
+	assert.True(t, IsDataplaneRefusal(&dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "not_found", Message: "no workload w1"}))
+
+	err := DataplaneReadError("c1", "the logs", fmt.Errorf("search: %w", context.Canceled))
+	assert.Equal(t, ClientClosedRequest(), err)
+	assert.Equal(t, StatusClientClosedRequest, err.(*PrimusApiError).HttpCode)
+
+	assert.Equal(t, &PrimusApiError{HttpCode: http.StatusTooManyRequests, ErrorCode: commonerrors.DataplaneBusy, RetryAfter: DataplaneDefaultRetryAfter,
+		ErrorMessage: "busy"}, DataplaneUnavailableError(&dataplaneclient.Error{StatusCode: http.StatusTooManyRequests}, "busy"))
 }

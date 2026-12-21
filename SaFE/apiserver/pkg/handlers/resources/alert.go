@@ -8,9 +8,7 @@ package resources
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net/http"
 	"regexp"
 	"slices"
 	"sort"
@@ -709,22 +707,16 @@ func summarySeverity(s string) string {
 	return otherSeverity
 }
 
-// detailError answers a detail whose data plane did not answer it: 429 when the data plane is busy, 503 when it or a
-// store of it does not answer, and not found for an answer about the request itself. The cause is logged, and the
+// detailError answers a detail whose data plane did not answer it: not found for dataplane-api's answer about the
+// request itself (apiutils.IsDataplaneRefusal), else 429 when the data plane is busy and 503 when it or a store of it
+// does not answer, as for a cluster without dataplane-api or one older than the route. The cause is logged, and the
 // answer says only that the cluster cannot be read.
 func detailError(id, cluster string, err error) error {
 	klog.Warningf("read alert %s from cluster %s: %v", id, cluster, err)
-	var e *dataplaneclient.Error
-	if errors.As(err, &e) && e.StatusCode != http.StatusTooManyRequests && e.StatusCode < http.StatusInternalServerError {
+	if apiutils.IsDataplaneRefusal(err) {
 		return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("alert %s is not found", id))
 	}
-	u := unavailableCluster(cluster, err)
-	status := http.StatusServiceUnavailable
-	if u.ErrorCode == commonerrors.DataplaneBusy {
-		status = http.StatusTooManyRequests
-	}
-	return &apiutils.PrimusApiError{HttpCode: status, ErrorCode: u.ErrorCode, Store: u.Store, RetryAfter: u.RetryAfter,
-		ErrorMessage: fmt.Sprintf("the alerts of cluster %s cannot be read now", cluster)}
+	return apiutils.DataplaneUnavailableError(err, fmt.Sprintf("the alerts of cluster %s cannot be read now", cluster))
 }
 
 // getAlert reads the firings of one alert within since and until, by its cluster and fingerprint prefix, at most

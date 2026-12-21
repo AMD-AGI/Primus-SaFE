@@ -8,6 +8,7 @@ package resources
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -98,9 +99,9 @@ func (h *Handler) getWorkloadLog(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	opensearchClient := commonsearch.GetOpensearchClient(clusterId)
-	if opensearchClient == nil {
-		return nil, commonerrors.NewInternalError("There is no OpenSearch in cluster " + clusterId)
+	opensearchClient, err := searchClientOf(clusterId, "the workload's logs")
+	if err != nil {
+		return nil, err
 	}
 	start := time.Now()
 	resp, err := opensearchClient.SearchByTimeRange(query.SinceTime, query.UntilTime,
@@ -120,6 +121,21 @@ func logReadError(cluster string, c *commonsearch.SearchClient, what string, err
 		return err
 	}
 	return apiutils.DataplaneReadError(cluster, what, err)
+}
+
+// searchClientOf is the search client of a cluster. One whose dataplane-api no client reaches, once robust
+// discovery has synced, is answered as a data plane that cannot be read, 503 Primus.00052 with store dataplane-api,
+// as Post Train answers it; before discovery has synced there is no client yet.
+func searchClientOf(cluster, what string) (*commonsearch.SearchClient, error) {
+	c, err := commonsearch.LookupOpensearchClient(cluster)
+	if c != nil {
+		return c, nil
+	}
+	var none *commonsearch.NoDataplaneClientError
+	if errors.As(err, &none) {
+		return nil, apiutils.DataplaneReadError(cluster, what, err)
+	}
+	return nil, commonerrors.NewInternalError("There is no OpenSearch in cluster " + cluster)
 }
 
 func (h *Handler) getCICDArcLog(c *gin.Context) (interface{}, error) {
@@ -185,9 +201,9 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	opensearchClient := commonsearch.GetOpensearchClient(clusterId)
-	if opensearchClient == nil {
-		return nil, commonerrors.NewInternalError("There is no OpenSearch in cluster " + clusterId)
+	opensearchClient, err := searchClientOf(clusterId, "the workload's events")
+	if err != nil {
+		return nil, err
 	}
 	start := time.Now()
 	resp, err := opensearchClient.SearchByTimeRange(query.SinceTime, query.UntilTime,
@@ -253,12 +269,12 @@ func (h *Handler) searchContextLog(queries []view.ListContextLogRequest,
 	}
 
 	clusterId := v1.GetClusterId(workload)
-	opensearchClient := commonsearch.GetOpensearchClient(clusterId)
-	if opensearchClient == nil {
-		return nil, commonerrors.NewInternalError("There is no OpenSearch in cluster " + clusterId)
+	opensearchClient, err := searchClientOf(clusterId, "the workload's logs")
+	if err != nil {
+		return nil, err
 	}
 	response := make([]commonsearch.OpenSearchLogResponse, count)
-	_, err := concurrent.Exec(count, func() error {
+	_, err = concurrent.Exec(count, func() error {
 		wrapper := <-ch
 		query := wrapper.Query
 		start := time.Now()
@@ -289,13 +305,26 @@ func (h *Handler) searchContextLog(queries []view.ListContextLogRequest,
 	return result, nil
 }
 
+// searchCICDLog searches the logs of a CI/CD workload's runner controller; through the cluster's dataplane-api, a
+// failure is answered as logReadError answers it.
 func (h *Handler) searchCICDLog(ctx context.Context, queries []view.ListLogRequest, workload *v1.Workload) ([]commonsearch.OpenSearchLogResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	return cicdlog.SearchARCControllerLogs(ctx, cicdlog.ScopeFromWorkload(workload), cicdlog.SearchOptions{
+	scope := cicdlog.ScopeFromWorkload(workload)
+	const what = "the CI/CD runner's logs"
+	searchClient, err := searchClientOf(scope.Cluster, what)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cicdlog.SearchARCControllerLogs(ctx, scope, cicdlog.SearchOptions{
 		Queries: queries,
 		Observe: func(start time.Time, err *error) { apimetrics.ObserveDependency("opensearch", start, err) },
+		Client:  searchClient,
 	})
+	if err != nil {
+		return nil, logReadError(scope.Cluster, searchClient, what, err)
+	}
+	return resp, nil
 }
 
 func buildSearchBody(query *view.ListLogRequest, workloadId string) []byte {

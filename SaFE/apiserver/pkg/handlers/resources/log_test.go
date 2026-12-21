@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
+	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
@@ -1072,20 +1074,28 @@ func TestWorkloadLogsThroughTheDataplane(t *testing.T) {
 		return &dataplaneclient.LogSearchResponse{Result: json.RawMessage(emptyHits)}, nil
 	})
 	defer commonsearch.RegisterClientForTest("c1", sc)()
-	h, user := newAdminHandlerWithObjects(newWorkloadForLog("wl-1", "c1", "ws-1"))
-	call := func(handler gin.HandlerFunc, path string) *httptest.ResponseRecorder {
+	cicd := newWorkloadForLog("wl-cicd", "c1", "ws-1")
+	cicd.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.CICDScaleRunnerSetKind}
+	h, user := newAdminHandlerWithObjects(newWorkloadForLog("wl-1", "c1", "ws-1"), cicd)
+	callAs := func(handler gin.HandlerFunc, workload string) *httptest.ResponseRecorder {
 		rsp := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rsp)
-		c.Request = httptest.NewRequest(http.MethodPost, path, bytes.NewReader([]byte(`{"since":"2026-12-20T00:00:00.000Z"}`)))
+		c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte(`{"since":"2026-12-20T00:00:00.000Z"}`)))
 		c.Request.Header.Set("Content-Type", "application/json")
 		c.Set(common.UserId, user.Name)
-		c.Set(common.Name, "wl-1")
+		c.Set(common.Name, workload)
 		c.Params = gin.Params{{Key: view.DocId, Value: "doc-1"}}
 		handler(c)
 		return rsp
 	}
-	handlers := map[string]gin.HandlerFunc{"logs": h.GetWorkloadLog, "events": h.GetWorkloadEvent, "context": h.GetWorkloadLogContext}
-	assert.Equal(t, http.StatusOK, call(h.GetWorkloadLog, "/").Code)
+	type route struct {
+		handler  gin.HandlerFunc
+		workload string
+	}
+	handlers := map[string]route{"logs": {h.GetWorkloadLog, "wl-1"}, "events": {h.GetWorkloadEvent, "wl-1"},
+		"context": {h.GetWorkloadLogContext, "wl-1"}, "cicd": {h.GetCICDArcLog, "wl-cicd"}}
+	assert.Equal(t, http.StatusOK, callAs(h.GetWorkloadLog, "wl-1").Code)
+	assert.Equal(t, http.StatusOK, callAs(h.GetCICDArcLog, "wl-cicd").Code)
 
 	for name, tc := range map[string]struct {
 		err    error
@@ -1100,11 +1110,21 @@ func TestWorkloadLogsThroughTheDataplane(t *testing.T) {
 			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "dataplane-api"}},
 		"refused": {&dataplaneclient.Error{StatusCode: http.StatusBadRequest, Code: "invalid_argument", Message: "bad sort"},
 			http.StatusBadRequest, nil},
+		// A dataplane-api older than the log search, before and since unknown routes have a code of their own.
+		"no route, old": {&dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "not_found", Message: "no route POST /dataplane/v1/logs/search"},
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "dataplane-api"}},
+		"no route": {&dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "no_route", Message: "no route POST /dataplane/v1/logs/search"},
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "dataplane-api"}},
+		"unreachable": {errors.New("Post https://10.0.0.1:6443/api/v1/namespaces/primus-robust/services/dataplane-api:http/proxy: connection refused"),
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "dataplane-api",
+				"errorMessage": "the data plane of cluster c1 cannot be read now"}},
+		"cancelled": {fmt.Errorf("search: %w", context.Canceled), apiutils.StatusClientClosedRequest, nil},
 	} {
 		searchErr = tc.err
-		for which, handler := range handlers {
-			rsp := call(handler, "/")
+		for which, r := range handlers {
+			rsp := callAs(r.handler, r.workload)
 			testifyassert.Equal(t, tc.status, rsp.Code, "%s %s %s", name, which, rsp.Body.String())
+			testifyassert.NotContains(t, rsp.Body.String(), "10.0.0.1", "%s %s", name, which)
 			var body map[string]any
 			testifyassert.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &body))
 			for k, v := range tc.body {
@@ -1112,6 +1132,38 @@ func TestWorkloadLogsThroughTheDataplane(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A cluster searched through robust-api keeps its errors as they were; one whose dataplane-api no client reaches is
+// answered 503 Primus.00052 with store dataplane-api, as Post Train answers it.
+func TestWorkloadLogsThroughRobustAndWithoutAClient(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	commonconfig.SetValue("opensearch.enable", "true")
+	defer commonconfig.SetValue("opensearch.enable", "false")
+	robust := commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		return nil, &dataplaneclient.Error{StatusCode: http.StatusServiceUnavailable, Code: "store_unavailable", Store: "opensearch"}
+	})
+	defer commonsearch.RegisterClientForTest("c1", robust)()
+	h, user := newAdminHandlerWithObjects(newWorkloadForLog("wl-1", "c1", "ws-1"), newWorkloadForLog("wl-2", "c-none", "ws-1"))
+	call := func(workload string) (*httptest.ResponseRecorder, map[string]any) {
+		rsp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rsp)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte(`{"since":"2026-12-20T00:00:00.000Z"}`)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(common.UserId, user.Name)
+		c.Set(common.Name, workload)
+		h.GetWorkloadLog(c)
+		var body map[string]any
+		testifyassert.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &body))
+		return rsp, body
+	}
+	rsp, body := call("wl-1")
+	testifyassert.NotEqual(t, http.StatusServiceUnavailable, rsp.Code, rsp.Body.String())
+	testifyassert.NotEqual(t, "Primus.00052", body["errorCode"], "robust-api's errors are not mapped")
+
+	rsp, body = call("wl-2")
+	testifyassert.Equal(t, http.StatusServiceUnavailable, rsp.Code, rsp.Body.String())
+	testifyassert.Equal(t, []any{"Primus.00052", "dataplane-api"}, []any{body["errorCode"], body["store"]})
 }
 
 func TestGetServiceLogHandler(t *testing.T) {

@@ -15,12 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
+	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
@@ -304,20 +307,20 @@ func TestDataplaneTrainingReaderMergesSourcesAndStopsAtTheCap(t *testing.T) {
 // A read that failed on the cluster's dataplane-api is answered 429 or 503 with the code, not as a run without points;
 // dataplane-api's answer about the request, and a read through robust-api, stay the chart's no points.
 func TestPosttrainReadsTellAnUnavailableDataplane(t *testing.T) {
-	busy := dataplaneTrainingReader{cluster: "ccs300", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusTooManyRequests}}}
+	busy := dataplaneTrainingReader{cluster: "c1", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusTooManyRequests}}}
 	_, _, err := busy.points(context.Background(), "w1", "", "", "", nil)
 	var apiErr *apiutils.PrimusApiError
 	require.ErrorAs(t, unavailableDataplane(err), &apiErr)
 	assert.Equal(t, []any{http.StatusTooManyRequests, commonerrors.DataplaneBusy}, []any{apiErr.HttpCode, apiErr.ErrorCode})
 
-	down := dataplaneTrainingReader{cluster: "ccs300", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusServiceUnavailable,
+	down := dataplaneTrainingReader{cluster: "c1", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusServiceUnavailable,
 		Code: "store_unavailable", Store: "postgres"}}}
 	_, err = down.availableMetrics(context.Background(), "w1", "")
 	require.ErrorAs(t, unavailableDataplane(err), &apiErr)
 	assert.Equal(t, []any{http.StatusServiceUnavailable, commonerrors.DataplaneUnavailable, "postgres"}, []any{apiErr.HttpCode, apiErr.ErrorCode, apiErr.Store})
-	assert.Equal(t, "the data plane of cluster ccs300 cannot be read now", apiErr.ErrorMessage)
+	assert.Equal(t, "the data plane of cluster c1 cannot be read now", apiErr.ErrorMessage)
 
-	unknown := dataplaneTrainingReader{cluster: "ccs300", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusNotFound,
+	unknown := dataplaneTrainingReader{cluster: "c1", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusNotFound,
 		Code: "not_found", Message: "no workload w1"}}}
 	_, err = unknown.workloadKey(context.Background(), "w1", "", "")
 	assert.Error(t, err)
@@ -418,4 +421,68 @@ func TestPosttrainChartFromRobustAPI(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, summary)
 	assert.Equal(t, 2.5, summary.Value)
+}
+
+// The metrics route answers a data plane that cannot be read as 503 Primus.00052, at the workload's lookup and at its
+// metrics, also one older than the training routes, and a caller that went away as 499; a workload dataplane-api
+// does not know is the chart's no points.
+func TestPosttrainMetricsRouteTellsAnUnavailableDataplane(t *testing.T) {
+	answer := func(status int, body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.WriteHeader(status)
+			fmt.Fprint(w, body)
+		}
+	}
+	found := answer(http.StatusOK, `{"id":"w1","safe_uid":"s1","uid":"u1","name":"w1","stop":null,"server_time":"2026-12-09T07:00:00Z"}`)
+	noSources := answer(http.StatusOK, `{"workload_uid":"u1","sources":[],"server_time":"2026-12-09T07:00:00Z"}`)
+	storeDown := answer(http.StatusServiceUnavailable, `{"error":{"code":"store_unavailable","message":"postgres is down","store":"postgres"},"server_time":"2026-12-09T07:00:00Z"}`)
+	var workload, metrics func(http.ResponseWriter)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == dataplaneTrainingPrefix+"w1" {
+			workload(w)
+			return
+		}
+		metrics(w)
+	}))
+	t.Cleanup(srv.Close)
+	withTrainingClusters(t, map[string]string{}, map[string]*httptest.Server{"c1": srv})
+	h := newPosttrainHandler(t, &fakePosttrainStore{getView: &dbclient.PosttrainRunView{RunID: "r1", WorkloadID: "w1", Cluster: "c1",
+		TrainType: "sft", StartTime: pq.NullTime{Time: time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC), Valid: true}}})
+	request := func(ctx context.Context) (interface{}, error) {
+		c := sessCtx(t, http.MethodGet, "", "", gin.Params{{Key: "id", Value: "r1"}})
+		c.Request = c.Request.WithContext(ctx)
+		return h.getPosttrainRunMetrics(c)
+	}
+	for name, tc := range map[string]struct {
+		workload, metrics func(http.ResponseWriter)
+		status            int
+	}{
+		"the lookup fails": {storeDown, noSources, http.StatusServiceUnavailable},
+		"the metrics fail": {found, storeDown, http.StatusServiceUnavailable},
+		"no training routes": {found, answer(http.StatusNotFound,
+			`{"error":{"code":"not_found","message":"no route GET /dataplane/v1/workloads/u1/training/metrics"},"server_time":"2026-12-09T07:00:00Z"}`),
+			http.StatusServiceUnavailable},
+		"an unknown workload": {answer(http.StatusNotFound, `{"error":{"code":"not_found","message":"no workload w1"},"server_time":"2026-12-09T07:00:00Z"}`),
+			noSources, http.StatusOK},
+	} {
+		workload, metrics = tc.workload, tc.metrics
+		resp, err := request(context.Background())
+		if tc.status == http.StatusOK {
+			require.NoError(t, err, name)
+			assert.Empty(t, resp.(*PosttrainMetricsResponse).Data, name)
+			continue
+		}
+		var apiErr *apiutils.PrimusApiError
+		require.ErrorAs(t, err, &apiErr, name)
+		assert.Equal(t, []any{tc.status, commonerrors.DataplaneUnavailable}, []any{apiErr.HttpCode, apiErr.ErrorCode}, name)
+	}
+
+	workload = found
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := request(ctx)
+	var apiErr *apiutils.PrimusApiError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, apiutils.StatusClientClosedRequest, apiErr.HttpCode, "a caller that went away")
 }
