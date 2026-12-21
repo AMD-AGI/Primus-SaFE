@@ -20,6 +20,9 @@ import (
 
 const pendingSummarySystemPrompt = "You explain to a user why a workload is waiting. Use only the evidence. Do not invent causes, names, or numbers that are not in the evidence. " +
 	"Line 1: one short plain sentence stating the core cause, whatever kind it is (an image that cannot be pulled, a quota, no node that fits, a queue, a limit). " +
+	"When the evidence says that a pod has no node on its way and waits for room in its pool, line 1 says that the pool is at its limit, with the limit as the evidence writes it; " +
+	"nodes that do not fit the pod are then a consequence, not the cause. " +
+	"When the evidence says that a pod does not wait for room in its pool, the pool's limit is not the cause. " +
 	"When the node it needs is queued at the site, line 1 says that it waits in the queue of the site's scheduler behind the jobs ahead of it there, " +
 	"as the evidence describes them, and that this is not the Primus-SaFE queue. " +
 	"When the evidence gives the time the scheduler plans to start it, end line 1 with that time as the expected start. " +

@@ -30,6 +30,8 @@ const (
 	poolCapacityCondition = "AtCapacity"
 	// poolBelowLimits is how the capacity state of a pool that has not reached its own limits begins.
 	poolBelowLimits = poolCapacityCondition + "=False"
+	// poolAtLimit is how the capacity state of a pool that has reached one of its own limits begins.
+	poolAtLimit = poolCapacityCondition + "=True"
 )
 
 // nodeSize is what one node of a node class holds. A dimension the class does not state is zero.
@@ -92,7 +94,8 @@ func resourceWords(res *v1.WorkloadResource) string {
 
 // siteContextLines describes the GPU pool behind the pods of the workload that wait for a node from it:
 // the pool's capacity state, the size of its nodes, its QoS levels, the account each pod is submitted as,
-// whether a pod asks for a whole node, and whether a queued pod waits for the site and not for the pool.
+// whether a pod asks for a whole node, whether a queued pod waits for the site and not for the pool, and
+// whether a pod of a pool at its limit waits for room in the pool.
 // It is empty when no pod of the workload waits for such a node.
 func (h *Handler) siteContextLines(ctx context.Context, w *v1.Workload) []string {
 	factory := h.dataPlaneFactory(w)
@@ -125,7 +128,8 @@ func siteContextLinesOf(ctx context.Context, clientSet kubernetes.Interface, dyn
 			}
 			pools[pod.Namespace] = pool
 		}
-		for _, line := range []string{submitAccountLine(pod, pool.facts), wholeNodeLine(pod, pool.node), sharedSiteLine(pod, pool)} {
+		for _, line := range []string{submitAccountLine(pod, pool.facts), wholeNodeLine(pod, pool.node),
+			sharedSiteLine(pod, pool), poolLimitLine(pod, pool.facts)} {
 			if line != "" {
 				lines = append(lines, line)
 			}
@@ -269,6 +273,21 @@ func poolCapacityOf(pool *unstructured.Unstructured) string {
 		return strings.Join(parts, ", ")
 	}
 	return ""
+}
+
+// poolLimitLine states whether a pod of a pool that has reached its own limit waits for room in the pool:
+// a pod with no node on its way does, and a pod with a node already requested does not. A pod has a node
+// requested when it is told of a wait other than a held node request. It is empty for any other pool.
+func poolLimitLine(pod *corev1.Pod, pool poolFacts) string {
+	if !strings.HasPrefix(pool.capacity, poolAtLimit) {
+		return ""
+	}
+	if wait, told := commonworkload.NodeProvisioningWaitOf(pod); told && wait.Reason != commonworkload.NodeRequestHeld {
+		return fmt.Sprintf("pod/%s already has a node requested for it: it does not wait for room in pool %s, "+
+			"though the pool has reached its own limit", pod.Name, pool.name)
+	}
+	return fmt.Sprintf("pod/%s has no node on its way: it waits for room in pool %s, which has reached its own limit "+
+		"and requests no further node until it holds fewer", pod.Name, pool.name)
 }
 
 // readNodeSize returns the size of one node of a node class, or an empty size when the class is not readable.
