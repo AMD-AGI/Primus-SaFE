@@ -1478,6 +1478,53 @@ func TestValidateGithubRunnerRejectsCustomEntryPoint(t *testing.T) {
 	assert.ErrorContains(t, err, "entrypoint is managed")
 }
 
+// TestValidateGithubRunnerLegacyEntryPoint allows only an unchanged single runner script.
+func TestValidateGithubRunnerLegacyEntryPoint(t *testing.T) {
+	ctx := context.Background()
+	v := &WorkloadValidator{}
+	old := githubRunnerForLabelTest("runner", "runner-label")
+	old.Spec.EntryPoints = []string{"legacy-start.sh\n"}
+	next := old.DeepCopy()
+	next.Spec.EntryPoints = []string{" legacy-start.sh"}
+	assert.NilError(t, v.validateGithubRunner(ctx, next, old))
+
+	next.Spec.Secrets = nil
+	assert.ErrorContains(t, v.validateGithubRunner(ctx, next, old), "not attached")
+	next = old.DeepCopy()
+	next.Spec.EntryPoints = []string{"custom"}
+	assert.ErrorContains(t, v.validateGithubRunner(ctx, next, old), "entrypoint is managed")
+	next = old.DeepCopy()
+	old.Spec.GroupVersionKind.Kind = common.CICDScaleRunnerSetKind
+	assert.ErrorContains(t, v.validateGithubRunner(ctx, next, old), "entrypoint is managed")
+	old = next.DeepCopy()
+	old.Spec.EntryPoints = append(old.Spec.EntryPoints, "extra")
+	assert.ErrorContains(t, v.validateGithubRunner(ctx, old.DeepCopy(), old), "entrypoint is managed")
+}
+
+// TestValidateGithubRunnerConfigURL locks the registration scope only after external dispatch.
+func TestValidateGithubRunnerConfigURL(t *testing.T) {
+	ctx := context.Background()
+	v := &WorkloadValidator{}
+	old := githubRunnerForLabelTest("runner", "runner-label")
+	old.Status.ExternalExecution = &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler}
+	next := old.DeepCopy()
+	next.Spec.Env[common.GithubConfigUrl] = "https://github.com/other/repo"
+	assert.NilError(t, v.validateGithubRunner(ctx, next, old))
+
+	v1.SetAnnotation(old, v1.WorkloadDispatchedAnnotation, v1.TrueStr)
+	assert.NilError(t, v.validateGithubRunner(ctx, old.DeepCopy(), old))
+	v1.SetAnnotation(next, v1.WorkloadDispatchedAnnotation, v1.TrueStr)
+	assert.ErrorContains(t, v.validateGithubRunner(ctx, next, old), common.GithubConfigUrl)
+	v1.RemoveAnnotation(next, v1.WorkloadDispatchedAnnotation)
+	next.Status.ExternalExecution = nil
+	old.Status.ExternalExecution = &v1.WorkloadExternalExecution{ClaimId: "claim-1"}
+	assert.ErrorContains(t, v.validateGithubRunner(ctx, next, old), common.GithubConfigUrl)
+
+	old.Status.ExternalExecution = nil
+	v1.SetAnnotation(next, v1.WorkloadDispatchedAnnotation, v1.TrueStr)
+	assert.NilError(t, v.validateGithubRunner(ctx, next, old))
+}
+
 // TestValidateGithubRunnerAcceptsAnyImageTag covers floating tags and the empty
 // image that makes the dispatcher keep the chart default.
 func TestValidateGithubRunnerAcceptsAnyImageTag(t *testing.T) {

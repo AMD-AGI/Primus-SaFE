@@ -2297,12 +2297,17 @@ func githubRunnerHasSecretVolume(obj *unstructured.Unstructured,
 	return false
 }
 
+// githubRunnerStateRoot scopes external runner state to the workload UID across pod restarts.
 func githubRunnerStateRoot(workload *v1.Workload, workspace *v1.Workspace) (string, error) {
 	mountPath, err := githubRunnerWritableMountPath(workload, workspace)
 	if err != nil {
 		return "", err
 	}
-	return mountPath + "/github-runners/" + workload.Name, nil
+	root := mountPath + "/github-runners/" + workload.Name
+	if owner := commonworkload.ExternalRunnerOwner(workload); owner != "" {
+		root += "/" + owner
+	}
+	return root, nil
 }
 
 func githubRunnerWritableMountPath(workload *v1.Workload, workspace *v1.Workspace) (string, error) {

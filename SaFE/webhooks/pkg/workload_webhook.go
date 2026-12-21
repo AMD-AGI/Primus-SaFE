@@ -1851,14 +1851,25 @@ func (v *WorkloadValidator) validateCICDScalingRunnerSet(ctx context.Context, wo
 
 // validateGithubRunner validates persistent self-hosted runner configuration.
 func (v *WorkloadValidator) validateGithubRunner(ctx context.Context, workload, oldWorkload *v1.Workload) error {
-	if len(workload.Spec.EntryPoints) > 0 &&
-		(len(workload.Spec.EntryPoints) != 1 ||
-			strings.TrimSpace(workload.Spec.EntryPoints[0]) !=
-				strings.TrimSpace(commonworkload.GithubRunnerStartScript())) {
-		return fmt.Errorf("github runner entrypoint is managed by the platform")
+	existingRunner := oldWorkload != nil && commonworkload.IsCICDGithubRunner(oldWorkload)
+	if entries := workload.Spec.EntryPoints; len(entries) > 0 {
+		script := strings.TrimSpace(entries[0])
+		unchanged := existingRunner && len(oldWorkload.Spec.EntryPoints) == 1 &&
+			script == strings.TrimSpace(oldWorkload.Spec.EntryPoints[0])
+		if len(entries) != 1 || (!unchanged && script != strings.TrimSpace(commonworkload.GithubRunnerStartScript())) {
+			return fmt.Errorf("github runner entrypoint is managed by the platform")
+		}
 	}
-	if workload.GetEnv(common.GithubConfigUrl) == "" {
+	configURL := workload.GetEnv(common.GithubConfigUrl)
+	if configURL == "" {
 		return fmt.Errorf("the %s of workload environment variables is empty", common.GithubConfigUrl)
+	}
+	// External runners keep their dispatched registration scope through cleanup.
+	if existingRunner && v1.IsWorkloadDispatched(oldWorkload) && configURL != oldWorkload.GetEnv(common.GithubConfigUrl) {
+		state := oldWorkload.Status.ExternalExecution
+		if state != nil && (state.PlacementMode == v1.ExternalPlacementKubeScheduler || state.ClaimId != "") {
+			return fmt.Errorf("%s is immutable after external github runner dispatch", common.GithubConfigUrl)
+		}
 	}
 	if !v1.IsEnableWorkspaceStorage(workload) {
 		return fmt.Errorf("github runner must use workspace storage")

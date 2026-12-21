@@ -1303,9 +1303,11 @@ func TestGithubRunnerSecretRotationUpdatesPodSpec(t *testing.T) {
 	assert.Equal(t, hasPostStart, true)
 }
 
+// TestGithubRunnerInjectedEnvSurvivesRemoval checks managed settings and registration state paths.
 func TestGithubRunnerInjectedEnvSurvivesRemoval(t *testing.T) {
 	workspace := jobutils.TestWorkspaceData.DeepCopy()
 	workload := jobutils.TestWorkloadData.DeepCopy()
+	workload.UID = "uid-123"
 	workload.Spec.Kind = common.CICDGithubRunnerKind
 	workload.Spec.Workspace = workspace.Name
 	workload.Spec.Secrets = []v1.SecretEntity{{Id: "runner-secret", Type: v1.SecretGeneral}}
@@ -1353,7 +1355,6 @@ func TestGithubRunnerInjectedEnvSurvivesRemoval(t *testing.T) {
 	assert.Equal(t, envsMap["SAFE_RUNNER_OWNER"], "")
 
 	// External registrations carry an immutable workload identity in addition to the pool labels.
-	workload.UID = "uid-123"
 	workload.Status.ExternalExecution = &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler}
 	workload.Spec.Env[common.RunnerLabels] = "linux,pool-a"
 	assert.NilError(t, updateGithubRunner(obj, workload, workspace, rt))
@@ -1362,6 +1363,30 @@ func TestGithubRunnerInjectedEnvSurvivesRemoval(t *testing.T) {
 	envsMap = convertEnvsToStringMap(envs)
 	assert.Equal(t, envsMap[common.RunnerLabels], "linux,pool-a")
 	assert.Equal(t, envsMap["SAFE_RUNNER_OWNER"], "safe-workload-uid-123")
+	root := envsMap[common.GithubRunnerStateRoot]
+
+	// Pod restarts retain the workload UID and registration.
+	assert.NilError(t, updateGithubRunner(obj, workload.DeepCopy(), workspace, rt))
+	envs, err = jobutils.GetEnv(obj, rt, 1)
+	assert.NilError(t, err)
+	assert.Equal(t, convertEnvsToStringMap(envs)[common.GithubRunnerStateRoot], root)
+
+	// Resume recreates the same workload name with a new UID.
+	resumed := workload.DeepCopy()
+	resumed.UID = "uid-456"
+	assert.NilError(t, updateGithubRunner(obj, resumed, workspace, rt))
+	envs, err = jobutils.GetEnv(obj, rt, 1)
+	assert.NilError(t, err)
+	resumedRoot := convertEnvsToStringMap(envs)[common.GithubRunnerStateRoot]
+	assert.Assert(t, resumedRoot != root)
+	assert.Equal(t, root, "/ceph/github-runners/"+workload.Name+"/safe-workload-uid-123")
+	assert.Equal(t, resumedRoot, "/ceph/github-runners/"+workload.Name+"/safe-workload-uid-456")
+
+	// Claim-based placement uses the same workload identity.
+	resumed.Status.ExternalExecution = &v1.WorkloadExternalExecution{ClaimId: "claim-1"}
+	claimRoot, err := githubRunnerStateRoot(resumed, workspace)
+	assert.NilError(t, err)
+	assert.Equal(t, claimRoot, resumedRoot)
 }
 
 func TestGithubRunnerDirectProxyReachesDind(t *testing.T) {
