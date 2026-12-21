@@ -2298,7 +2298,8 @@ func validateSandboxReadWriteHostPath(workload *v1.Workload, workspace *v1.Works
 		}
 		if !commonworkload.SandboxReadWriteHostPath(workspace, path) {
 			return field.Forbidden(annotation, fmt.Sprintf(
-				"%s does not lie under a single writable hostpath volume without user directories of workspace %s",
+				"%s does not lie under a single writable hostpath volume without user directories of workspace %s, "+
+					"or contains the directory of another hostpath volume",
 				path, workload.Spec.Workspace))
 		}
 	}

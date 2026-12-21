@@ -202,8 +202,9 @@ func TestHostPathVolumeRoot(t *testing.T) {
 }
 
 // A sandbox may mount an entry read-write when one writable volume without user directories
-// declares it for sandboxes and every hostpath volume of the workspace that contains the entry
-// gives it that volume's directory as its root.
+// declares it for sandboxes, every hostpath volume of the workspace that contains the entry
+// gives it that volume's directory as its root, no volume shows a workload a directory above that
+// root, and the entry contains the directory of no other volume.
 func TestSandboxReadWriteHostPath(t *testing.T) {
 	ws := &v1.Workspace{Spec: v1.WorkspaceSpec{Volumes: []v1.WorkspaceVolume{
 		{Id: 1, Type: v1.HOSTPATH, HostPath: "/home", EnableUserDir: true},
@@ -219,15 +220,23 @@ func TestSandboxReadWriteHostPath(t *testing.T) {
 		{Id: 11, Type: v1.HOSTPATH, HostPath: "/home/users/u1/out"},
 		{Id: 12, Type: v1.HOSTPATH, HostPath: "/pool", SubPath: "export"},
 		{Id: 13, Type: v1.HOSTPATH, HostPath: "/flat/", SubPath: "."},
+		{Id: 14, Type: v1.HOSTPATH, HostPath: "/lake", SubPath: "raw", Scopes: []v1.WorkspaceScope{v1.TrainScope}},
+		{Id: 15, Type: v1.HOSTPATH, HostPath: "/lake/team"},
 	}}}
 	for _, c := range []struct {
 		in   string
 		want bool
 	}{
-		{"/apps", true},
 		{"/apps/a", true},
-		{"/home/team", true},
-		{"/home/team/a", true},
+		{"/flat", true},
+		// The entry contains the directory of another volume.
+		{"/apps", false},
+		// A volume with user directories mounts a directory above the entry's root.
+		{"/home/team", false},
+		{"/home/team/a", false},
+		// The hostPath of a volume with a subPath lies above the entry's root.
+		{"/lake/team", false},
+		{"/lake/team/a", false},
 		// Only a volume with user directories declares the entry writable.
 		{"/home/export", false},
 		{"/home/export/a", false},
@@ -294,8 +303,8 @@ func TestSandboxReadWriteHostPathAndReadOnlySharedPaths(t *testing.T) {
 }
 
 // A hostpath volume of a workspace of the cluster lies above a directory when it mounts a directory
-// that contains it: not the directory itself, one inside it, a look-alike name, a volume of
-// another type, or a volume of another cluster.
+// that contains it, or when its hostPath does, whatever its subPath: not the directory itself, one
+// inside it, a look-alike name, a volume of another type, or a volume of another cluster.
 func TestHostPathVolumeAbove(t *testing.T) {
 	workspace := func(name, cluster string, vols ...v1.WorkspaceVolume) v1.Workspace {
 		ws := v1.Workspace{Spec: v1.WorkspaceSpec{Cluster: cluster, Volumes: vols}}
@@ -308,7 +317,8 @@ func TestHostPathVolumeAbove(t *testing.T) {
 			v1.WorkspaceVolume{Type: v1.HOSTPATH, HostPath: "/pool/team/a"},
 			v1.WorkspaceVolume{Type: v1.HOSTPATH, HostPath: "/pool/tea"},
 			v1.WorkspaceVolume{Type: v1.PFS, MountPath: "/pool"},
-			v1.WorkspaceVolume{Type: v1.HOSTPATH, HostPath: "/", SubPath: "other"}),
+			v1.WorkspaceVolume{Type: v1.HOSTPATH, HostPath: "/opt", SubPath: "other"},
+			v1.WorkspaceVolume{Type: v1.HOSTPATH, HostPath: "/pool/team", SubPath: "a"}),
 		workspace("elsewhere", "c2", v1.WorkspaceVolume{Type: v1.HOSTPATH, HostPath: "/pool"}),
 	}
 	name, above := HostPathVolumeAbove(workspaces, "c1", "/pool/team")
@@ -320,6 +330,9 @@ func TestHostPathVolumeAbove(t *testing.T) {
 	assert.Equal(t, name+" "+above, "scoped /srv/pool")
 	name, above = HostPathVolumeAbove(workspaces, "c2", "/pool/team")
 	assert.Equal(t, name+" "+above, "elsewhere /pool")
+	sub := workspace("sub", "c1", v1.WorkspaceVolume{Type: v1.HOSTPATH, HostPath: "/pool", SubPath: "export"})
+	name, above = HostPathVolumeAbove(append(workspaces, sub), "c1", "/pool/team")
+	assert.Equal(t, name+" "+above, "sub /pool")
 	name, above = HostPathVolumeAbove([]v1.Workspace{workspace("all", "c1",
 		v1.WorkspaceVolume{Type: v1.HOSTPATH, HostPath: "/"})}, "c1", "/pool")
 	assert.Equal(t, name+" "+above, "all /")
