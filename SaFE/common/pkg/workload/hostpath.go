@@ -101,6 +101,21 @@ func volumeHostPathDirs(vol v1.WorkspaceVolume) []string {
 	return []string{hostPath}
 }
 
+// volumeUserDirs returns the user directories (v1.UserDirsPath) of a hostpath volume with
+// enableUserDir: one under each directory the volume can show a workload (volumeHostPathDirs), so
+// under the directory it mounts and under its hostPath, where a Pod on external nodes that mounts
+// the hostPath whole has its user directory. It returns nil for a volume without enableUserDir.
+func volumeUserDirs(vol v1.WorkspaceVolume) []string {
+	if !vol.EnableUserDir {
+		return nil
+	}
+	var users []string
+	for _, dir := range volumeHostPathDirs(vol) {
+		users = append(users, filepath.Join(dir, v1.UserDirsPath))
+	}
+	return users
+}
+
 // DeclaredHostPath is where a spec.hostpath entry lies among the host paths its workspace declares.
 type DeclaredHostPath struct {
 	// Root is the directory to mount for the entry, "" when the workspace does not declare it: the
@@ -177,13 +192,15 @@ func SandboxReadWriteHostPath(workspace *v1.Workspace, hostpath string) bool {
 				return false
 			}
 		}
+		// The user directories of the volume are mounted into the workloads of their users.
+		for _, users := range volumeUserDirs(vol) {
+			if HostPathsOverlap(users, cleaned) {
+				return false
+			}
+		}
 		root, ok := volumeHostPathRoot(vol)
 		if !ok {
 			continue
-		}
-		// The user directories of the volume are mounted into the workloads of their users.
-		if root.UserDirs && HostPathsOverlap(filepath.Join(root.Path, v1.UserDirsPath), cleaned) {
-			return false
 		}
 		path, ok := rootFor(root, cleaned)
 		if !ok {
@@ -258,12 +275,10 @@ func HostPathVolumeInside(workspaces []v1.Workspace, cluster, entry string) (str
 					return workspace.Name, dir
 				}
 			}
-			root, ok := volumeHostPathRoot(vol)
-			if !ok || !root.UserDirs {
-				continue
-			}
-			if users := filepath.Join(root.Path, v1.UserDirsPath); HostPathsOverlap(users, entry) {
-				return workspace.Name, users
+			for _, users := range volumeUserDirs(vol) {
+				if HostPathsOverlap(users, entry) {
+					return workspace.Name, users
+				}
 			}
 		}
 	}

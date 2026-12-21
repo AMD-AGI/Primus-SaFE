@@ -229,6 +229,10 @@ func TestSandboxReadWriteHostPath(t *testing.T) {
 		{Id: 19, Type: v1.HOSTPATH, HostPath: "/tank/team"},
 		{Id: 20, Type: v1.HOSTPATH, HostPath: "/vault"},
 		{Id: 21, Type: v1.HOSTPATH, HostPath: "/vault/in", SubPath: "../x"},
+		{Id: 22, Type: v1.HOSTPATH, HostPath: "/depot"},
+		{Id: 23, Type: v1.HOSTPATH, HostPath: "/depot", SubPath: "export", EnableUserDir: true},
+		{Id: 24, Type: v1.HOSTPATH, HostPath: "/silo"},
+		{Id: 25, Type: v1.HOSTPATH, HostPath: "/silo", SubPath: "../x", EnableUserDir: true},
 	}}}
 	for _, c := range []struct {
 		in   string
@@ -265,6 +269,14 @@ func TestSandboxReadWriteHostPath(t *testing.T) {
 		// A volume inside a user directory, which the user's workloads mount.
 		{"/home/users/u1/out", false},
 		{"/home/users/u1/out/x", false},
+		// The user directories of a volume with a subPath lie under the directory it mounts and
+		// under its hostPath, whatever the subPath.
+		{"/depot/data", true},
+		{"/depot/users", false},
+		{"/depot/users/u1", false},
+		{"/depot/export/users/u1", false},
+		{"/silo/data", true},
+		{"/silo/users/u1", false},
 		// The volume mounts a directory below its hostPath.
 		{"/pool/export", false},
 		{"/pool/export/a", false},
@@ -403,6 +415,27 @@ func TestHostPathVolumeInside(t *testing.T) {
 		name, inside = HostPathVolumeInside(append(workspaces, home), "c1", entry)
 		assert.Equal(t, name+" "+inside, want, entry)
 	}
+
+	// The user directories of a volume with a subPath lie under the directory it mounts and under
+	// its hostPath, whatever the subPath.
+	subHome := workspace("subhome", "c1",
+		v1.WorkspaceVolume{Type: v1.HOSTPATH, HostPath: "/pool", SubPath: "export", EnableUserDir: true})
+	escapingHome := workspace("escapinghome", "c1",
+		v1.WorkspaceVolume{Type: v1.HOSTPATH, HostPath: "/pool", SubPath: "../x", EnableUserDir: true})
+	for entry, want := range map[string]string{
+		"/pool/export/users/u1": "subhome /pool/export/users",
+		"/pool/users":           "subhome /pool/users",
+		"/pool/users/u1":        "subhome /pool/users",
+		"/pool/export/other":    " ",
+		"/pool/other":           " ",
+	} {
+		name, inside = HostPathVolumeInside(append(workspaces, subHome), "c1", entry)
+		assert.Equal(t, name+" "+inside, want, entry)
+	}
+	name, inside = HostPathVolumeInside(append(workspaces, escapingHome), "c1", "/pool/users/u1")
+	assert.Equal(t, name+" "+inside, "escapinghome /pool/users")
+	name, inside = HostPathVolumeInside(append(workspaces, escapingHome), "c1", "/pool/other")
+	assert.Equal(t, name+" "+inside, " ")
 }
 
 // Two paths overlap when they are the same directory or one lies under the other; a sibling whose

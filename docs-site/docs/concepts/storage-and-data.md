@@ -105,7 +105,8 @@ rules, checked when the Workload is created:
   contains that volume's directory or lies inside the path, and the path neither lies in nor
   contains the user directories of such a volume.
 - For a volume with a `subPath`, its `hostPath` counts in the rules on other volumes as well as
-  the directory it mounts.
+  the directory it mounts, and with `enableUserDir` so does `users` under its `hostPath` as well
+  as `users` under the directory it mounts.
 - No `hostpath` entry of the sandbox equals or contains another, so no read-only directory lies
   inside a read-write one.
 - The sandbox does not mount workspace storage, read-write or read-only, and that cannot be
