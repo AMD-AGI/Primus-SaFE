@@ -301,6 +301,9 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 		}
 		exemptCond = newLowUtilExemptCondition(true, requestUserName(c, requestUser))
 	}
+	if err = h.checkRequiredNodes(c.Request.Context(), workload); err != nil {
+		return nil, err
+	}
 	if err = h.attachCICDEncryptedAPIKey(c, workload, requestUser); err != nil {
 		klog.ErrorS(err, "failed to attach CICD API key", "workload", workload.Name,
 			"user", c.GetString(common.UserName))

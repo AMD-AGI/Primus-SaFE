@@ -9,9 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -19,8 +22,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlruntimefake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/scheme"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
@@ -176,17 +183,17 @@ func TestReadRequiredNodes(t *testing.T) {
 	}
 	three := nodesTestWorkloadOf(nodesTestHere+" node-labelled "+nodesTestGone, "")
 
-	got := readRequiredNodes(ctx, data(), three)
+	got := readRequiredNodes(ctx, data(), nodesTestCluster, three)
 	assert.Equal(t, requiredNodes{cluster: nodesTestCluster, names: []string{nodesTestHere, "node-labelled", nodesTestGone},
 		absent: []string{nodesTestGone}, complete: true}, got)
 
-	assert.Equal(t, requiredNodes{names: []string{nodesTestGone}}, readRequiredNodes(ctx, nil, nodesTestWorkloadOf(nodesTestGone, "")))
-	assert.Equal(t, requiredNodes{}, readRequiredNodes(ctx, data(), nodesTestWorkloadOf("", "")))
+	assert.Equal(t, requiredNodes{names: []string{nodesTestGone}}, readRequiredNodes(ctx, nil, nodesTestCluster, nodesTestWorkloadOf(nodesTestGone, "")))
+	assert.Equal(t, requiredNodes{}, readRequiredNodes(ctx, data(), nodesTestCluster, nodesTestWorkloadOf("", "")))
 
-	got = readRequiredNodes(ctx, failing("get"), three)
+	got = readRequiredNodes(ctx, failing("get"), nodesTestCluster, three)
 	assert.False(t, got.complete)
 	assert.Empty(t, got.absent)
-	got = readRequiredNodes(ctx, failing("list"), three)
+	got = readRequiredNodes(ctx, failing("list"), nodesTestCluster, three)
 	assert.False(t, got.complete)
 	assert.Empty(t, got.absent)
 
@@ -198,7 +205,7 @@ func TestReadRequiredNodes(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	got = readRequiredNodes(ctx, paged, nodesTestWorkloadOf("node-labelled", ""))
+	got = readRequiredNodes(ctx, paged, nodesTestCluster, nodesTestWorkloadOf("node-labelled", ""))
 	assert.True(t, got.complete)
 	assert.Empty(t, got.absent)
 
@@ -206,7 +213,7 @@ func TestReadRequiredNodes(t *testing.T) {
 	for i := 0; i <= requiredNodeLimit; i++ {
 		many = append(many, fmt.Sprintf("node-%d", i))
 	}
-	got = readRequiredNodes(ctx, data(), nodesTestWorkloadOf(strings.Join(many, " "), ""))
+	got = readRequiredNodes(ctx, data(), nodesTestCluster, nodesTestWorkloadOf(strings.Join(many, " "), ""))
 	assert.False(t, got.complete)
 	assert.Equal(t, many[:requiredNodeLimit], got.absent)
 	assert.Empty(t, got.sentence())
@@ -240,6 +247,72 @@ func TestRequiredNodesWords(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.line, tt.nodes.line())
 			assert.Equal(t, tt.sentence, tt.nodes.sentence())
+		})
+	}
+}
+
+// TestAWorkloadIsNotCreatedOnAnAbsentRequiredNode checks that a workload that must run on a node that is not
+// in the cluster of its workspace is rejected on creation, and that any other workload is created.
+func TestAWorkloadIsNotCreatedOnAnAbsentRequiredNode(t *testing.T) {
+	user, role := genMockUser(), genMockRole()
+	workspace := genMockWorkspace(nodesTestCluster, "")
+	data := k8sfake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodesTestHere}})
+	manager := commonutils.NewObjectManager()
+	require.NoError(t, manager.Add(nodesTestCluster,
+		k8sclient.NewClientFactoryWithOnlyClient(context.Background(), nodesTestCluster, data)))
+	newWorkload := func(cluster, nodes, affinity string) *v1.Workload {
+		w := genMockWorkload(cluster, workspace.Name)
+		if cluster == "" {
+			delete(w.Labels, v1.ClusterIdLabel)
+		}
+		if nodes != "" {
+			w.Spec.CustomerLabels = map[string]string{common.SpecifiedNodes: nodes}
+			v1.SetAnnotation(w, v1.NodesAffinityAnnotation, affinity)
+		}
+		return w
+	}
+	lostWorkspace := newWorkload("", nodesTestGone, common.NodesAffinityRequired)
+	lostWorkspace.Spec.Workspace = "workspace-unknown"
+	gone := "the specified node " + nodesTestGone + " is not in cluster " + nodesTestCluster +
+		": remove it or choose a node that is in the cluster"
+
+	tests := []struct {
+		name     string
+		workload *v1.Workload
+		want     string
+	}{
+		{name: "an absent required node", workload: newWorkload(nodesTestCluster, nodesTestGone, common.NodesAffinityRequired), want: gone},
+		{name: "the cluster of the workspace", workload: newWorkload("", nodesTestGone, common.NodesAffinityRequired), want: gone},
+		{name: "one of two required nodes absent",
+			workload: newWorkload(nodesTestCluster, nodesTestHere+" "+nodesTestGone+" node-lost", common.NodesAffinityRequired),
+			want: "the specified nodes " + nodesTestGone + ", node-lost are not in cluster " + nodesTestCluster +
+				": remove them or choose nodes that are in the cluster"},
+		{name: "a required node that is there", workload: newWorkload(nodesTestCluster, nodesTestHere, common.NodesAffinityRequired)},
+		{name: "an absent preferred node", workload: newWorkload(nodesTestCluster, nodesTestGone, common.NodesAffinityPreferred)},
+		{name: "no specified node", workload: newWorkload(nodesTestCluster, "", "")},
+		{name: "a cluster that is not reachable", workload: newWorkload("cluster-unknown", nodesTestGone, common.NodesAffinityRequired)},
+		{name: "a workspace that is not found", workload: lostWorkspace},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrlClient := ctrlruntimefake.NewClientBuilder().WithObjects(user, role, workspace).
+				WithScheme(scheme.Scheme).WithStatusSubresource(tt.workload).Build()
+			h := Handler{Client: ctrlClient, clientSet: k8sfake.NewSimpleClientset(), clientManager: manager,
+				accessController: authority.NewAccessController(ctrlClient)}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set(common.UserId, user.Name)
+			c.Set(common.UserName, v1.GetUserName(user))
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/workloads", nil)
+
+			_, err := h.createWorkloadImpl(c, tt.workload, user, []*v1.Role{role})
+			created := h.Get(context.Background(), client.ObjectKey{Name: tt.workload.Name}, &v1.Workload{}) == nil
+			if tt.want == "" {
+				assert.NoError(t, err)
+				assert.True(t, created)
+				return
+			}
+			assert.ErrorContains(t, err, tt.want)
+			assert.False(t, created)
 		})
 	}
 }

@@ -19,6 +19,8 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
@@ -57,14 +59,14 @@ func requiredNodeNames(w *v1.Workload) []string {
 	return names
 }
 
-// readRequiredNodes looks up the nodes a workload must run on in its cluster. Without a client, it returns
+// readRequiredNodes looks up the nodes a workload must run on in the cluster. Without a client, it returns
 // the nodes alone.
-func readRequiredNodes(ctx context.Context, clientSet kubernetes.Interface, w *v1.Workload) requiredNodes {
+func readRequiredNodes(ctx context.Context, clientSet kubernetes.Interface, cluster string, w *v1.Workload) requiredNodes {
 	nodes := requiredNodes{names: requiredNodeNames(w)}
 	if clientSet == nil || len(nodes.names) == 0 {
 		return nodes
 	}
-	nodes.cluster = v1.GetClusterId(w)
+	nodes.cluster = cluster
 	nodes.complete = len(nodes.names) <= requiredNodeLimit
 	for _, name := range nodes.names[:min(len(nodes.names), requiredNodeLimit)] {
 		present, err := nodeInCluster(ctx, clientSet, name)
@@ -141,13 +143,50 @@ func (h *Handler) requiredNodesReason(ctx context.Context, w *v1.Workload) strin
 	if w.Status.Phase != v1.WorkloadPending || len(requiredNodeNames(w)) == 0 {
 		return ""
 	}
-	return readRequiredNodes(ctx, h.dataPlaneClientSet(w), w).sentence()
+	return readRequiredNodes(ctx, h.dataPlaneClientSet(w), v1.GetClusterId(w), w).sentence()
 }
 
 // requiredNodeLines states the nodes the workload must run on as one evidence line, or none.
 func (h *Handler) requiredNodeLines(ctx context.Context, w *v1.Workload) []string {
-	if line := readRequiredNodes(ctx, h.dataPlaneClientSet(w), w).line(); line != "" {
+	if line := readRequiredNodes(ctx, h.dataPlaneClientSet(w), v1.GetClusterId(w), w).line(); line != "" {
 		return []string{line}
 	}
 	return nil
+}
+
+// refusal rejects the creation of a workload that must run on a node that is not in its cluster.
+// It is nil when every node that was looked up is there.
+func (n requiredNodes) refusal() error {
+	switch len(n.absent) {
+	case 0:
+		return nil
+	case 1:
+		return commonerrors.NewBadRequest(fmt.Sprintf(
+			"the specified node %s is not in cluster %s: remove it or choose a node that is in the cluster", n.absent[0], n.cluster))
+	}
+	return commonerrors.NewBadRequest(fmt.Sprintf(
+		"the specified nodes %s are not in cluster %s: remove them or choose nodes that are in the cluster",
+		strings.Join(n.absent, ", "), n.cluster))
+}
+
+// checkRequiredNodes rejects a new workload that must run on a node that is not in its cluster: the cluster
+// it names, else the cluster of its workspace. A cluster or a node that cannot be looked up rejects nothing.
+func (h *Handler) checkRequiredNodes(ctx context.Context, w *v1.Workload) error {
+	if len(requiredNodeNames(w)) == 0 || h.clientManager == nil {
+		return nil
+	}
+	cluster := v1.GetClusterId(w)
+	if cluster == "" {
+		workspace, err := h.getAdminWorkspace(ctx, w.Spec.Workspace)
+		if err != nil {
+			return nil
+		}
+		cluster = workspace.Spec.Cluster
+	}
+	factory, err := commonutils.GetK8sClientFactory(h.clientManager, cluster)
+	if err != nil {
+		klog.ErrorS(err, "failed to get data plane client for the specified nodes", "cluster", cluster, "workload", w.Name)
+		return nil
+	}
+	return readRequiredNodes(ctx, factory.ClientSet(), cluster, w).refusal()
 }
