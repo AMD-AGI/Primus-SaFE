@@ -24,7 +24,8 @@ import (
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
-// requiredNodeLimit is how many of the nodes a workload must run on are looked up.
+// requiredNodeLimit is how many of the nodes a workload must run on are looked up one by one. More of them
+// are looked up in one list of the nodes of the cluster.
 const requiredNodeLimit = 10
 
 // requiredNodes is the nodes a workload must run on, and those of them that are not in its cluster.
@@ -59,7 +60,7 @@ func requiredNodeNames(w *v1.Workload) []string {
 	return names
 }
 
-// readRequiredNodes looks up the nodes a workload must run on in the cluster. Without a client, it returns
+// readRequiredNodes looks up every node a workload must run on in the cluster. Without a client, it returns
 // the nodes alone.
 func readRequiredNodes(ctx context.Context, clientSet kubernetes.Interface, cluster string, w *v1.Workload) requiredNodes {
 	nodes := requiredNodes{names: requiredNodeNames(w)}
@@ -67,17 +68,45 @@ func readRequiredNodes(ctx context.Context, clientSet kubernetes.Interface, clus
 		return nodes
 	}
 	nodes.cluster = cluster
-	nodes.complete = len(nodes.names) <= requiredNodeLimit
-	for _, name := range nodes.names[:min(len(nodes.names), requiredNodeLimit)] {
-		present, err := nodeInCluster(ctx, clientSet, name)
+	nodes.complete = true
+	var held map[string]bool
+	if len(nodes.names) > requiredNodeLimit {
+		var err error
+		if held, err = clusterNodeNames(ctx, clientSet); err != nil {
+			klog.ErrorS(err, "failed to list the nodes of the cluster for the specified nodes", "cluster", cluster)
+			nodes.complete = false
+			return nodes
+		}
+	}
+	for _, name := range nodes.names {
+		present, err := held[name], error(nil)
+		if held == nil {
+			present, err = nodeInCluster(ctx, clientSet, name)
+		}
 		if err != nil {
-			klog.ErrorS(err, "failed to look up a specified node for pending evidence", "node", name)
+			klog.ErrorS(err, "failed to look up a specified node", "node", name, "cluster", cluster)
 			nodes.complete = false
 		} else if !present {
 			nodes.absent = append(nodes.absent, name)
 		}
 	}
 	return nodes
+}
+
+// clusterNodeNames returns the names and the hostnames of the nodes of the cluster.
+func clusterNodeNames(ctx context.Context, clientSet kubernetes.Interface) (map[string]bool, error) {
+	list, err := clientSet.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]bool, len(list.Items))
+	for _, node := range list.Items {
+		names[node.Name] = true
+		if hostname := node.Labels[v1.K8sHostName]; hostname != "" {
+			names[hostname] = true
+		}
+	}
+	return names, nil
 }
 
 // nodeInCluster reports whether the cluster has a node of the name, or one that carries it as its hostname.

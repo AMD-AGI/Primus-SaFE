@@ -167,7 +167,7 @@ func TestRequiredNodeNames(t *testing.T) {
 }
 
 // TestReadRequiredNodes checks that a node is absent only when the cluster holds it neither by name nor by
-// hostname, and that a failed or skipped lookup leaves the result incomplete.
+// hostname, that every node is looked up, and that a failed lookup leaves the result incomplete.
 func TestReadRequiredNodes(t *testing.T) {
 	ctx := context.Background()
 	byLabel := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "other-name", Labels: map[string]string{v1.K8sHostName: "node-labelled"}}}
@@ -209,14 +209,28 @@ func TestReadRequiredNodes(t *testing.T) {
 	assert.True(t, got.complete)
 	assert.Empty(t, got.absent)
 
+	// More nodes than are looked up one by one are all looked up.
 	var many []string
-	for i := 0; i <= requiredNodeLimit; i++ {
+	held := []runtime.Object{byLabel}
+	for i := 0; i < requiredNodeLimit; i++ {
 		many = append(many, fmt.Sprintf("node-%d", i))
+		held = append(held, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: many[i]}})
 	}
-	got = readRequiredNodes(ctx, data(), nodesTestCluster, nodesTestWorkloadOf(strings.Join(many, " "), ""))
-	assert.False(t, got.complete)
-	assert.Equal(t, many[:requiredNodeLimit], got.absent)
+	beyond := nodesTestWorkloadOf(strings.Join(many, " ")+" node-labelled "+nodesTestGone, "")
+	got = readRequiredNodes(ctx, k8sfake.NewSimpleClientset(held...), nodesTestCluster, beyond)
+	assert.True(t, got.complete)
+	assert.Equal(t, []string{nodesTestGone}, got.absent)
 	assert.Empty(t, got.sentence())
+
+	many = append(many, nodesTestGone)
+	got = readRequiredNodes(ctx, data(), nodesTestCluster, nodesTestWorkloadOf(strings.Join(many, " "), ""))
+	assert.True(t, got.complete)
+	assert.Equal(t, many, got.absent)
+	assert.NotEmpty(t, got.sentence())
+
+	got = readRequiredNodes(ctx, failing("list"), nodesTestCluster, beyond)
+	assert.False(t, got.complete)
+	assert.Empty(t, got.absent)
 }
 
 // TestRequiredNodesWords checks the evidence line and the fixed sentence of the nodes a workload must run on.
@@ -257,6 +271,11 @@ func TestAWorkloadIsNotCreatedOnAnAbsentRequiredNode(t *testing.T) {
 	user, role := genMockUser(), genMockRole()
 	workspace := genMockWorkspace(nodesTestCluster, "")
 	data := k8sfake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodesTestHere}})
+	var many []string
+	for i := 0; i < requiredNodeLimit; i++ {
+		many = append(many, fmt.Sprintf("node-%d", i))
+		require.NoError(t, data.Tracker().Add(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: many[i]}}))
+	}
 	manager := commonutils.NewObjectManager()
 	require.NoError(t, manager.Add(nodesTestCluster,
 		k8sclient.NewClientFactoryWithOnlyClient(context.Background(), nodesTestCluster, data)))
@@ -287,6 +306,10 @@ func TestAWorkloadIsNotCreatedOnAnAbsentRequiredNode(t *testing.T) {
 			workload: newWorkload(nodesTestCluster, nodesTestHere+" "+nodesTestGone+" node-lost", common.NodesAffinityRequired),
 			want: "the specified nodes " + nodesTestGone + ", node-lost are not in cluster " + nodesTestCluster +
 				": remove them or choose nodes that are in the cluster"},
+		{name: "an absent node after more nodes than are looked up one by one",
+			workload: newWorkload(nodesTestCluster, strings.Join(many, " ")+" "+nodesTestGone, common.NodesAffinityRequired), want: gone},
+		{name: "more required nodes than are looked up one by one, all there",
+			workload: newWorkload(nodesTestCluster, strings.Join(many, " ")+" "+nodesTestHere, common.NodesAffinityRequired)},
 		{name: "a required node that is there", workload: newWorkload(nodesTestCluster, nodesTestHere, common.NodesAffinityRequired)},
 		{name: "an absent preferred node", workload: newWorkload(nodesTestCluster, nodesTestGone, common.NodesAffinityPreferred)},
 		{name: "no specified node", workload: newWorkload(nodesTestCluster, "", "")},
