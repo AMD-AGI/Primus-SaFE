@@ -59,6 +59,12 @@ func NewDataplaneClient(cfg SearchClientConfig, dp *dataplaneclient.Client) *Sea
 	return &SearchClient{SearchClientConfig: cfg, dataplane: dp}
 }
 
+// ThroughDataplane tells whether the client searches through the cluster's dataplane-api, whose failures the
+// console is told as the data plane being busy or unavailable, rather than through robust-api.
+func (c *SearchClient) ThroughDataplane() bool {
+	return c != nil && c.dataplane != nil
+}
+
 // indexKinds maps the index prefixes callers search to dataplane-api's kinds of log; any other
 // prefix, the default index among them, is the container logs.
 var indexKinds = map[string]string{

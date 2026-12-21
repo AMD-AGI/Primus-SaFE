@@ -144,6 +144,9 @@ func (h *Handler) getPosttrainRunMetrics(c *gin.Context) (interface{}, error) {
 
 	lensWorkloadUID, err := resolveLensWorkloadUID(c.Request.Context(), run.WorkloadID, run.Workspace, run.Cluster, run.TrainType)
 	if err != nil {
+		if unavailable := unavailableDataplane(err); unavailable != nil {
+			return nil, unavailable
+		}
 		klog.V(4).Infof("failed to resolve Lens workload uid for run %s: %v", run.RunID, err)
 		return &PosttrainMetricsResponse{
 			RunID:       run.RunID,
@@ -154,6 +157,9 @@ func (h *Handler) getPosttrainRunMetrics(c *gin.Context) (interface{}, error) {
 
 	data, err := fetchLensTrainingPerformanceData(c.Request.Context(), run.Cluster, lensWorkloadUID, start, end, query.Metrics, query.DataSource)
 	if err != nil {
+		if unavailable := unavailableDataplane(err); unavailable != nil {
+			return nil, unavailable
+		}
 		klog.V(4).Infof("failed to query Lens training performance for run %s: %v", run.RunID, err)
 		return &PosttrainMetricsResponse{
 			RunID:       run.RunID,

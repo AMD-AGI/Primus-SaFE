@@ -53,7 +53,7 @@ var (
 
 const (
 	// defaultRetryAfter is the wait a busy data plane is reported with when it gives none.
-	defaultRetryAfter = 5
+	defaultRetryAfter = apiutils.DataplaneDefaultRetryAfter
 	// alertDefaultRange and alertMaxRange bound since and until.
 	alertDefaultRange = 7 * 24 * time.Hour
 	alertMaxRange     = 30 * 24 * time.Hour
@@ -66,7 +66,7 @@ const (
 	alertDetailFirings    = 100
 	alertDetailDeliveries = 50
 	// dataplaneAPIStore names dataplane-api itself, or a cluster that cannot be reached, as the store that failed.
-	dataplaneAPIStore = "dataplane-api"
+	dataplaneAPIStore = apiutils.DataplaneStoreAPI
 )
 
 var alertFingerprintPrefix = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -378,19 +378,8 @@ func (h *Handler) alertClusters(ctx context.Context, q *alertQuery) ([]string, e
 // unavailableCluster says why a cluster's alerts could not be read: its dataplane-api is busy, a store of it does
 // not answer, or it cannot be reached. A busy data plane that gives no wait is reported with defaultRetryAfter.
 func unavailableCluster(cluster string, err error) view.UnavailableCluster {
-	u := view.UnavailableCluster{Cluster: cluster, ErrorCode: commonerrors.DataplaneUnavailable, Store: dataplaneAPIStore}
-	var e *dataplaneclient.Error
-	if errors.As(err, &e) {
-		switch {
-		case e.StatusCode == http.StatusTooManyRequests:
-			u.ErrorCode, u.Store, u.RetryAfter = commonerrors.DataplaneBusy, "", int(e.RetryAfter/time.Second)
-			if u.RetryAfter <= 0 {
-				u.RetryAfter = defaultRetryAfter
-			}
-		case e.Store != "":
-			u.Store = e.Store
-		}
-	}
+	u := view.UnavailableCluster{Cluster: cluster}
+	u.ErrorCode, u.Store, u.RetryAfter = apiutils.DataplaneUnavailable(err)
 	return u
 }
 

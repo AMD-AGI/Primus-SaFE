@@ -1,0 +1,91 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package utils
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"k8s.io/klog/v2"
+
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
+)
+
+const (
+	// DataplaneStoreAPI names dataplane-api itself, or a cluster that cannot be reached, as the store that failed.
+	DataplaneStoreAPI = "dataplane-api"
+	// DataplaneStoreOpenSearch names the log store, for a search it answered only in part.
+	DataplaneStoreOpenSearch = "opensearch"
+	// DataplaneDefaultRetryAfter is the wait, in seconds, a busy data plane is reported with when it gives none.
+	DataplaneDefaultRetryAfter = 5
+)
+
+// DataplaneUnavailable says why a read of a cluster's data plane failed: Primus.00053 with the wait when its
+// dataplane-api is busy, otherwise Primus.00052 with the store that did not answer: the one dataplane-api names,
+// opensearch for a log search it answered only in part, or dataplane-api when the cluster cannot be reached or has
+// no dataplane-api.
+func DataplaneUnavailable(err error) (code, store string, retryAfter int) {
+	var e *dataplaneclient.Error
+	if errors.As(err, &e) {
+		if e.StatusCode == http.StatusTooManyRequests {
+			retryAfter = int(e.RetryAfter / time.Second)
+			if retryAfter <= 0 {
+				retryAfter = DataplaneDefaultRetryAfter
+			}
+			return commonerrors.DataplaneBusy, "", retryAfter
+		}
+		if e.Store != "" {
+			return commonerrors.DataplaneUnavailable, e.Store, 0
+		}
+		return commonerrors.DataplaneUnavailable, DataplaneStoreAPI, 0
+	}
+	var partial *opensearch.PartialAnswerError
+	if errors.As(err, &partial) {
+		return commonerrors.DataplaneUnavailable, DataplaneStoreOpenSearch, 0
+	}
+	return commonerrors.DataplaneUnavailable, DataplaneStoreAPI, 0
+}
+
+// IsDataplaneRefusal tells whether dataplane-api refused the request itself: a 400, 404 or 413 with its error code,
+// an answer about the request rather than about the data plane. Only dataplane-api's answers carry a code; the
+// kube-apiserver's service proxy answers a cluster without dataplane-api with a 404 of its own.
+func IsDataplaneRefusal(err error) bool {
+	var e *dataplaneclient.Error
+	if !errors.As(err, &e) || e.Code == "" {
+		return false
+	}
+	switch e.StatusCode {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge:
+		return true
+	}
+	return false
+}
+
+// DataplaneReadError is the answer to a failed read of a cluster's data plane, what naming what was read.
+// dataplane-api's refusal of the request is passed on, as 404 for a 404 and 400 otherwise; anything else is 429
+// Primus.00053 or 503 Primus.00052, whose message names only the cluster, and the cause, which can carry the
+// cluster's address, is logged.
+func DataplaneReadError(cluster, what string, err error) error {
+	var e *dataplaneclient.Error
+	if IsDataplaneRefusal(err) && errors.As(err, &e) {
+		if e.StatusCode == http.StatusNotFound {
+			return commonerrors.NewNotFoundWithMessage(e.Message)
+		}
+		return commonerrors.NewBadRequest(e.Message)
+	}
+	klog.Warningf("read %s of cluster %s: %v", what, cluster, err)
+	code, store, retryAfter := DataplaneUnavailable(err)
+	status := http.StatusServiceUnavailable
+	if code == commonerrors.DataplaneBusy {
+		status = http.StatusTooManyRequests
+	}
+	return &PrimusApiError{HttpCode: status, ErrorCode: code, Store: store, RetryAfter: retryAfter,
+		ErrorMessage: fmt.Sprintf("the data plane of cluster %s cannot be read now", cluster)}
+}

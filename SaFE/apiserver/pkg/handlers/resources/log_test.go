@@ -28,6 +28,7 @@ import (
 
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/slice"
 )
@@ -1055,6 +1056,62 @@ func TestGetWorkloadLogHandler(t *testing.T) {
 		h.GetWorkloadLog(c)
 		assert.Equal(t, http.StatusOK, rsp.Code)
 	})
+}
+
+// A cluster read through its dataplane-api answers a failed search as the data plane being busy or unavailable, so
+// the console does not take it for an empty log; dataplane-api's refusal of the request is a bad request.
+func TestWorkloadLogsThroughTheDataplane(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	commonconfig.SetValue("opensearch.enable", "true")
+	defer commonconfig.SetValue("opensearch.enable", "false")
+	var searchErr error
+	sc := commonsearch.NewTestDataplaneSearchClient(func(context.Context, dataplaneclient.LogSearchRequest) (*dataplaneclient.LogSearchResponse, error) {
+		if searchErr != nil {
+			return nil, searchErr
+		}
+		return &dataplaneclient.LogSearchResponse{Result: json.RawMessage(emptyHits)}, nil
+	})
+	defer commonsearch.RegisterClientForTest("c1", sc)()
+	h, user := newAdminHandlerWithObjects(newWorkloadForLog("wl-1", "c1", "ws-1"))
+	call := func(handler gin.HandlerFunc, path string) *httptest.ResponseRecorder {
+		rsp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rsp)
+		c.Request = httptest.NewRequest(http.MethodPost, path, bytes.NewReader([]byte(`{"since":"2026-12-20T00:00:00.000Z"}`)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(common.UserId, user.Name)
+		c.Set(common.Name, "wl-1")
+		c.Params = gin.Params{{Key: view.DocId, Value: "doc-1"}}
+		handler(c)
+		return rsp
+	}
+	handlers := map[string]gin.HandlerFunc{"logs": h.GetWorkloadLog, "events": h.GetWorkloadEvent, "context": h.GetWorkloadLogContext}
+	assert.Equal(t, http.StatusOK, call(h.GetWorkloadLog, "/").Code)
+
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+		body   map[string]any
+	}{
+		"busy": {&dataplaneclient.Error{StatusCode: http.StatusTooManyRequests, RetryAfter: 2 * time.Second}, http.StatusTooManyRequests,
+			map[string]any{"errorCode": "Primus.00053", "retryAfter": 2.0}},
+		"store down": {&dataplaneclient.Error{StatusCode: http.StatusServiceUnavailable, Code: "store_unavailable", Store: "opensearch"},
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "opensearch"}},
+		"no dataplane-api": {&dataplaneclient.Error{StatusCode: http.StatusNotFound, Message: `services "dataplane-api" not found`},
+			http.StatusServiceUnavailable, map[string]any{"errorCode": "Primus.00052", "store": "dataplane-api"}},
+		"refused": {&dataplaneclient.Error{StatusCode: http.StatusBadRequest, Code: "invalid_argument", Message: "bad sort"},
+			http.StatusBadRequest, nil},
+	} {
+		searchErr = tc.err
+		for which, handler := range handlers {
+			rsp := call(handler, "/")
+			testifyassert.Equal(t, tc.status, rsp.Code, "%s %s %s", name, which, rsp.Body.String())
+			var body map[string]any
+			testifyassert.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &body))
+			for k, v := range tc.body {
+				testifyassert.Equal(t, v, body[k], "%s %s %s", name, which, k)
+			}
+		}
+	}
 }
 
 func TestGetServiceLogHandler(t *testing.T) {

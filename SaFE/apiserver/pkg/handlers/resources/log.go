@@ -107,9 +107,19 @@ func (h *Handler) getWorkloadLog(c *gin.Context) (interface{}, error) {
 		"", "/_search", buildSearchBody(query, workload.Name))
 	apimetrics.ObserveDependency("opensearch", start, &err)
 	if err != nil {
-		return nil, err
+		return nil, logReadError(clusterId, opensearchClient, "the workload's logs", err)
 	}
 	return commonsearch.NormalizeLogResponseMessage(resp), nil
+}
+
+// logReadError is the answer to a failed log search of a cluster: through its dataplane-api, DataplaneReadError's
+// 429 Primus.00053 or 503 Primus.00052, so the console tells an unavailable data plane from an empty log; through
+// robust-api, the error as it is.
+func logReadError(cluster string, c *commonsearch.SearchClient, what string, err error) error {
+	if err == nil || !c.ThroughDataplane() {
+		return err
+	}
+	return apiutils.DataplaneReadError(cluster, what, err)
 }
 
 func (h *Handler) getCICDArcLog(c *gin.Context) (interface{}, error) {
@@ -183,7 +193,10 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 	resp, err := opensearchClient.SearchByTimeRange(query.SinceTime, query.UntilTime,
 		"k8s-event-", "/_search", buildSearchBody(query, workload.Name))
 	apimetrics.ObserveDependency("opensearch", start, &err)
-	return resp, err
+	if err != nil {
+		return nil, logReadError(clusterId, opensearchClient, "the workload's events", err)
+	}
+	return resp, nil
 }
 
 // getWorkloadLogContext retrieves contextual logs for a specific workload from OpenSearch.
@@ -261,7 +274,7 @@ func (h *Handler) searchContextLog(queries []view.ListContextLogRequest,
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, logReadError(clusterId, opensearchClient, "the workload's logs", err)
 	}
 
 	result := &commonsearch.OpenSearchLogResponse{}

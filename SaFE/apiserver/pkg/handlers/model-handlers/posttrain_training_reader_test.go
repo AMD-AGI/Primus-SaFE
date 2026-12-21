@@ -20,7 +20,9 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -297,6 +299,35 @@ func TestDataplaneTrainingReaderMergesSourcesAndStopsAtTheCap(t *testing.T) {
 	assert.Nil(t, (&lensTrainingData{metrics: []string{"loss"}, truncated: true, reader: failing}).latestLoss(context.Background(), "w1"))
 	_, err = failing.workloadKey(context.Background(), "w1", "", "")
 	assert.ErrorContains(t, err, "down")
+}
+
+// A read that failed on the cluster's dataplane-api is answered 429 or 503 with the code, not as a run without points;
+// dataplane-api's answer about the request, and a read through robust-api, stay the chart's no points.
+func TestPosttrainReadsTellAnUnavailableDataplane(t *testing.T) {
+	busy := dataplaneTrainingReader{cluster: "ccs300", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusTooManyRequests}}}
+	_, _, err := busy.points(context.Background(), "w1", "", "", "", nil)
+	var apiErr *apiutils.PrimusApiError
+	require.ErrorAs(t, unavailableDataplane(err), &apiErr)
+	assert.Equal(t, []any{http.StatusTooManyRequests, commonerrors.DataplaneBusy}, []any{apiErr.HttpCode, apiErr.ErrorCode})
+
+	down := dataplaneTrainingReader{cluster: "ccs300", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusServiceUnavailable,
+		Code: "store_unavailable", Store: "postgres"}}}
+	_, err = down.availableMetrics(context.Background(), "w1", "")
+	require.ErrorAs(t, unavailableDataplane(err), &apiErr)
+	assert.Equal(t, []any{http.StatusServiceUnavailable, commonerrors.DataplaneUnavailable, "postgres"}, []any{apiErr.HttpCode, apiErr.ErrorCode, apiErr.Store})
+	assert.Equal(t, "the data plane of cluster ccs300 cannot be read now", apiErr.ErrorMessage)
+
+	unknown := dataplaneTrainingReader{cluster: "ccs300", dp: &fakeTrainingClient{err: &dataplaneclient.Error{StatusCode: http.StatusNotFound,
+		Code: "not_found", Message: "no workload w1"}}}
+	_, err = unknown.workloadKey(context.Background(), "w1", "", "")
+	assert.Error(t, err)
+	assert.Nil(t, unavailableDataplane(err), "a workload dataplane-api does not know has no points")
+	assert.Nil(t, unavailableDataplane(errors.New("robust-api: 502")), "a read through robust-api")
+
+	withTrainingClusters(t, map[string]string{}, map[string]*httptest.Server{})
+	_, err = trainingReaderFor("cluster-without-a-client")
+	require.ErrorAs(t, unavailableDataplane(err), &apiErr, "a cluster without a robust-api address that cannot be reached: %v", err)
+	assert.Equal(t, apiutils.DataplaneStoreAPI, apiErr.Store)
 }
 
 // pagedLossClient answers the newest points a page at a time: the loss is only in its third page,

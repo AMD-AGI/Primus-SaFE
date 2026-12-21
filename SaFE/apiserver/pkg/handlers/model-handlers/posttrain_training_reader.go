@@ -7,12 +7,14 @@ package model_handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	apimetrics "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/metrics"
+	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -51,6 +53,28 @@ func dataplaneObserve(fn func() error) error {
 	return err
 }
 
+// dataplaneReadErr is an error of a read of a cluster's dataplane-api, or of reaching it.
+type dataplaneReadErr struct {
+	cluster string
+	err     error
+}
+
+func (e *dataplaneReadErr) Error() string { return e.err.Error() }
+
+func (e *dataplaneReadErr) Unwrap() error { return e.err }
+
+// unavailableDataplane is the answer to a training read that failed on the cluster's data plane: 429 Primus.00053
+// or 503 Primus.00052, so the chart shows the data plane as unavailable rather than the run as having no points.
+// It is nil for a read through robust-api, and for dataplane-api's answer about the request, such as a workload it
+// does not know, which the chart shows as no points.
+func unavailableDataplane(err error) error {
+	var de *dataplaneReadErr
+	if !errors.As(err, &de) || apiutils.IsDataplaneRefusal(err) {
+		return nil
+	}
+	return apiutils.DataplaneReadError(de.cluster, "the training points", err)
+}
+
 // clusterClients returns the client factories the cluster controller keeps, by cluster name.
 var clusterClients = commonutils.NewObjectManagerSingleton
 
@@ -73,14 +97,14 @@ func trainingReaderFor(cluster string) (trainingReader, error) {
 	}
 	factory, err := commonutils.GetK8sClientFactory(clusterClients(), cluster)
 	if err != nil {
-		return nil, fmt.Errorf("cluster %q has no robust-api address and no client: %w", cluster, err)
+		return nil, &dataplaneReadErr{cluster: cluster, err: fmt.Errorf("cluster %q has no robust-api address and no client: %w", cluster, err)}
 	}
 	dp, err := dataplaneclient.New(factory.ClientSet().CoreV1().RESTClient(),
 		dataplaneclient.Options{Caller: dataplaneclient.CallerAPIServer})
 	if err != nil {
-		return nil, err
+		return nil, &dataplaneReadErr{cluster: cluster, err: err}
 	}
-	return dataplaneTrainingReader{dp: dp}, nil
+	return dataplaneTrainingReader{dp: dp, cluster: cluster}, nil
 }
 
 // robustTrainingReader reads a cluster's robust-api.
@@ -98,14 +122,23 @@ type dataplaneTrainingClient interface {
 
 // dataplaneTrainingReader reads a cluster's dataplane-api.
 type dataplaneTrainingReader struct {
-	dp dataplaneTrainingClient
+	dp      dataplaneTrainingClient
+	cluster string
+}
+
+// read runs one call to the cluster's dataplane-api, its error marked as the data plane's.
+func (r dataplaneTrainingReader) read(fn func() error) error {
+	if err := dataplaneObserve(fn); err != nil {
+		return &dataplaneReadErr{cluster: r.cluster, err: err}
+	}
+	return nil
 }
 
 // workloadKey resolves the SaFE workload id as dataplane-api does, to the newest object SaFE
 // dispatched for it, and returns that object's uid, as the robust-api reader returns one.
 func (r dataplaneTrainingReader) workloadKey(ctx context.Context, workloadID, _, _ string) (string, error) {
 	var wl *dataplaneclient.WorkloadResponse
-	if err := dataplaneObserve(func() (err error) { wl, err = r.dp.GetWorkload(ctx, workloadID); return }); err != nil {
+	if err := r.read(func() (err error) { wl, err = r.dp.GetWorkload(ctx, workloadID); return }); err != nil {
 		return "", err
 	}
 	if wl.UID == "" {
@@ -117,7 +150,7 @@ func (r dataplaneTrainingReader) workloadKey(ctx context.Context, workloadID, _,
 // availableMetrics lists each metric once, with the sources that record it.
 func (r dataplaneTrainingReader) availableMetrics(ctx context.Context, key, dataSource string) ([]lensAvailableMetricRow, error) {
 	var resp *dataplaneclient.TrainingMetrics
-	if err := dataplaneObserve(func() (err error) { resp, err = r.dp.GetTrainingMetrics(ctx, key); return }); err != nil {
+	if err := r.read(func() (err error) { resp, err = r.dp.GetTrainingMetrics(ctx, key); return }); err != nil {
 		return nil, err
 	}
 	dataSource = strings.TrimSpace(dataSource)
@@ -154,7 +187,7 @@ func (r dataplaneTrainingReader) points(ctx context.Context, key, dataSource, _,
 	read := 0
 	for {
 		var page *dataplaneclient.TrainingPoints
-		if err := dataplaneObserve(func() (err error) { page, err = r.dp.ListTrainingPoints(ctx, key, opts); return }); err != nil {
+		if err := r.read(func() (err error) { page, err = r.dp.ListTrainingPoints(ctx, key, opts); return }); err != nil {
 			return nil, false, err
 		}
 		out = appendTrainingPoints(out, page.Items)
@@ -174,7 +207,7 @@ func (r dataplaneTrainingReader) latest(ctx context.Context, key, dataSource, co
 	opts := dataplaneclient.TrainingPointsOptions{Source: strings.TrimSpace(dataSource), Metrics: metrics, Limit: limit,
 		Order: dataplaneclient.OrderDesc, Continue: cont}
 	var page *dataplaneclient.TrainingPoints
-	if err := dataplaneObserve(func() (err error) { page, err = r.dp.ListTrainingPoints(ctx, key, opts); return }); err != nil {
+	if err := r.read(func() (err error) { page, err = r.dp.ListTrainingPoints(ctx, key, opts); return }); err != nil {
 		return nil, "", err
 	}
 	return appendTrainingPoints(nil, page.Items), page.Continue, nil
