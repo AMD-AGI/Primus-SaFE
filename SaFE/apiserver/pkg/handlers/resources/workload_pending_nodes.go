@@ -35,9 +35,14 @@ type requiredNodes struct {
 }
 
 // requiredNodeNames returns the nodes a workload must run on: the nodes it specifies, when its affinity to
-// them is required or not stated.
+// them is required or not stated. A workload placed on the nodes of an external claim must run on none of
+// them, as its pods are confined to the nodes of the claim.
 func requiredNodeNames(w *v1.Workload) []string {
 	if w == nil {
+		return nil
+	}
+	if state := w.Status.ExternalExecution; state != nil && state.ClaimId != "" &&
+		state.PlacementMode != v1.ExternalPlacementKubeScheduler {
 		return nil
 	}
 	if affinity, stated := w.Annotations[v1.NodesAffinityAnnotation]; stated && affinity != common.NodesAffinityRequired {

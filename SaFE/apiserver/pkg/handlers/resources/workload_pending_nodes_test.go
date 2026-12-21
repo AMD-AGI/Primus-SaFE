@@ -100,10 +100,17 @@ func TestAWorkloadPinnedToNodesIsExplainedFromItsEvidence(t *testing.T) {
 	assert.Empty(t, h.knownPendingReason(context.Background(), notReady))
 }
 
-// TestRequiredNodeNames checks that the specified nodes are required unless the affinity states otherwise.
+// TestRequiredNodeNames checks that the specified nodes are required unless the affinity states otherwise or
+// the workload is placed on the nodes of a claim.
 func TestRequiredNodeNames(t *testing.T) {
 	byHostname := nodesTestWorkloadOf("", "")
 	byHostname.Spec.CustomerLabels = map[string]string{v1.K8sHostName: nodesTestHere}
+	claimed := nodesTestWorkloadOf(nodesTestGone, common.NodesAffinityRequired)
+	claimed.Status.ExternalExecution = &v1.WorkloadExternalExecution{ClaimId: "claim-1"}
+	unclaimed := nodesTestWorkloadOf(nodesTestGone, common.NodesAffinityRequired)
+	unclaimed.Status.ExternalExecution = &v1.WorkloadExternalExecution{}
+	byScheduler := nodesTestWorkloadOf(nodesTestGone, common.NodesAffinityRequired)
+	byScheduler.Status.ExternalExecution = &v1.WorkloadExternalExecution{ClaimId: "claim-1", PlacementMode: v1.ExternalPlacementKubeScheduler}
 	tests := []struct {
 		name     string
 		workload *v1.Workload
@@ -115,6 +122,9 @@ func TestRequiredNodeNames(t *testing.T) {
 		{name: "affinity not stated", workload: nodesTestWorkloadOf(nodesTestGone, ""), want: []string{nodesTestGone}},
 		{name: "preferred", workload: nodesTestWorkloadOf(nodesTestGone, common.NodesAffinityPreferred)},
 		{name: "a hostname label", workload: byHostname, want: []string{nodesTestHere}},
+		{name: "placed on the nodes of a claim", workload: claimed},
+		{name: "external, without a claim", workload: unclaimed, want: []string{nodesTestGone}},
+		{name: "external, placed by the scheduler", workload: byScheduler, want: []string{nodesTestGone}},
 		{name: "repeated and spaced names", workload: nodesTestWorkloadOf(nodesTestGone+"  "+nodesTestHere+" "+nodesTestGone, ""),
 			want: []string{nodesTestGone, nodesTestHere}},
 	}
