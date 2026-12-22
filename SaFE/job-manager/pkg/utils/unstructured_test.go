@@ -95,6 +95,14 @@ func TestGetJobPhase(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, status.Phase, string(v1.K8sRunning))
 
+	// A job whose pods are active and not ready yet reports no phase.
+	starting := job.DeepCopy()
+	assert.NilError(t, unstructured.SetNestedField(starting.Object, int64(0), "status", "ready"))
+	status, err = GetK8sObjectStatus(starting, rt)
+	assert.NilError(t, err)
+	assert.Equal(t, status.Phase, "")
+	assert.Equal(t, status.ActiveReplica, 2)
+
 	newCondition := map[string]interface{}{
 		"type":    "Failed",
 		"status":  "True",

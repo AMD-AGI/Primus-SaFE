@@ -77,7 +77,13 @@ func GetK8sObjectStatus(unstructuredObj *unstructured.Unstructured, rt *v1.Resou
 		if err = getK8sObjectStatusImpl(unstructuredObj, rt, result); err != nil {
 			break
 		}
-		if result.Phase == "" && result.ActiveReplica > 0 {
+		if result.Phase != "" {
+			break
+		}
+		// status.ready counts the pods whose containers have started; status.active
+		// also counts the pods that are still starting.
+		var ready int
+		if ready, err = getReplica(unstructuredObj, []string{"status"}, "ready"); err == nil && ready > 0 {
 			result.Phase = string(v1.K8sRunning)
 			result.Message = "the job is running"
 		}
