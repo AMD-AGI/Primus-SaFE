@@ -55,6 +55,7 @@ export interface GithubRunnerForm {
   proxyPassword: string
   isTolerateAll: boolean
   forceHostNetwork: boolean
+  dockerInPod: boolean
   excludedNodes: string[]
   secretIds: string[]
   resource: GithubRunnerResourceForm
@@ -89,6 +90,7 @@ export interface GithubRunnerCreatePayload {
   maxRetry: number
   isTolerateAll: boolean
   forceHostNetwork: boolean
+  dockerInPod: boolean
   description?: string
   excludedNodes?: string[]
   secrets?: Array<{ id: string }>
@@ -282,6 +284,7 @@ export function buildGithubRunnerCreatePayload(
     maxRetry: form.maxRetry,
     isTolerateAll: form.isTolerateAll,
     forceHostNetwork: form.forceHostNetwork,
+    dockerInPod: form.dockerInPod,
     ...(description ? { description } : {}),
     ...(excludedNodes.length ? { excludedNodes } : {}),
     ...(secrets.length ? { secrets } : {}),

@@ -66,6 +66,7 @@ printf '{}\n' >.credentials_rsaparams
 		"GITHUB_SECRET_ID=runner-secret",
 		"GITHUB_CONFIG_URL=https://github.com/test/repo",
 		"RUNNER_LABELS=pool",
+		"SAFE_RUNNER_OWNER=safe-workload-uid-123",
 		"POD_NAME=runner-0",
 		"REGISTER_LOG="+registerLog,
 	)
@@ -76,6 +77,7 @@ printf '{}\n' >.credentials_rsaparams
 	assert.NilError(t, err)
 	assert.Equal(t, info.Mode().Perm(), os.FileMode(0o700))
 	assert.Assert(t, strings.Contains(string(mustReadFile(t, registerLog)), "--token token"))
+	assert.Assert(t, strings.Contains(string(mustReadFile(t, registerLog)), "--labels safe-workload-uid-123,pool"))
 	for _, name := range []string{".credentials", ".runner", ".credentials_rsaparams"} {
 		path := filepath.Join(stateRoot, "runner-0", name)
 		assert.Assert(t, fileExists(path))

@@ -26,8 +26,11 @@ const ServerTimeHeader = "X-Dataplane-Server-Time"
 
 // Error codes of the error body.
 const (
-	CodeInvalidArgument  = "invalid_argument"
-	CodeNotFound         = "not_found"
+	CodeInvalidArgument = "invalid_argument"
+	CodeNotFound        = "not_found"
+	// CodeNoRoute answers a path that is not a route, so a caller tells a dataplane-api older than the route from
+	// an answer about what it asked for. An older dataplane-api answers it not_found, "no route METHOD PATH".
+	CodeNoRoute          = "no_route"
 	CodeOverloaded       = "overloaded"
 	CodeStoreUnavailable = "store_unavailable"
 	CodeStoreTimeout     = "store_timeout"
@@ -87,6 +90,11 @@ func invalidArgument(format string, args ...any) error {
 
 func notFound(format string, args ...any) error {
 	return &apiError{status: http.StatusNotFound, code: CodeNotFound, msg: fmt.Sprintf(format, args...)}
+}
+
+// noRoute is the answer to a path that is not a route.
+func noRoute(method, path string) error {
+	return &apiError{status: http.StatusNotFound, code: CodeNoRoute, msg: fmt.Sprintf("no route %s %s", method, path)}
 }
 
 func (a *API) serverTime() string { return formatTime(a.now()) }

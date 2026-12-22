@@ -106,4 +106,15 @@ describe('buildSGLangRouterWorkloadBody', () => {
       rdmaResource: '1k',
     })
   })
+
+  it('starts with dockerInPod off', () => {
+    expect(initialSGLangRouterForm().dockerInPod).toBe(false)
+  })
+
+  it.each([true, false])('carries dockerInPod %s as the form has it', (dockerInPod) => {
+    const form = initialSGLangRouterForm()
+    form.dockerInPod = dockerInPod
+
+    expect(buildSGLangRouterWorkloadBody(form).dockerInPod).toBe(dockerInPod)
+  })
 })

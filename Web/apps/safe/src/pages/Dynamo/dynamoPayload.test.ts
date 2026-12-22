@@ -295,4 +295,21 @@ describe('dynamoPayload', () => {
       targetPort: entrypointPort,
     })
   })
+
+  it('starts with dockerInPod off', () => {
+    expect(createDefaultDynamoForm().dockerInPod).toBe(false)
+  })
+
+  it.each([
+    ['single-node', false, true],
+    ['single-node', false, false],
+    ['PD', true, true],
+    ['PD', true, false],
+  ])('carries dockerInPod in a %s payload (PD %s, value %s)', (_mode, enablePd, dockerInPod) => {
+    const form = createDefaultDynamoForm()
+    form.enablePd = enablePd
+    form.dockerInPod = dockerInPod
+
+    expect(buildDynamoCreatePayload(form, 'core42-hyperloom').dockerInPod).toBe(dockerInPod)
+  })
 })

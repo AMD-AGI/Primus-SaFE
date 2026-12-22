@@ -27,8 +27,14 @@ The SaFE MCP tools (see SKILL.md) take snake_case arguments; the REST API behind
   - Serving: `service`, `liveness`, `readiness`; `dynamo_options` / `infera_options` `{backendFramework, kvTransferBackend, serviceRoles[], multinodeRoles[]}` (`idleRoles[]` for Infera).
   - Scheduling and metadata: `dependencies[]`, `cron_jobs[] {schedule, action}` (`schedule` is a UTC time to the minute, `action` is `start`: the workload is held until then), `ttl_seconds_after_finished`, `preheat`, `is_supervised`, `workload_id`, `owner_id`, `labels`, `annotations`, `description`.
   - Arguments that need a grant or a system administrator: `privileged`, `low_utilization_exempt`, `user_entity {id, name}`, `user_dir_mounts`.
+  - `docker_in_pod`: the pods get a Docker endpoint (`DOCKER_HOST`); the image brings its own Docker CLI or SDK. No grant in a workspace with external capacity, where it runs and pulls images but does not build them; elsewhere it needs `workload/privileged` (`workload/cicd-privileged` for CI/CD kinds). It cannot be changed after creation.
 - `workload_update` (`workload_id` plus only what changes): `priority`, `images[]`, `entry_points[]`, `resources[]`, `env`, `description`, `timeout`, `pending_timeout`, `max_retry`, `service`, `cron_jobs[]`, `low_utilization_exempt`. Lists and objects replace the old value whole.
-- `workload_stop`, `workload_resume`, `workload_delete`, `workload_batch_stop`, `workload_batch_delete` (`workload_ids`).
+- `workload_resume` (`workload_id` plus the arguments of `workload_create`): creates the stopped workload again under its ID. Pass the settings `workload_get` returns; an argument left out takes its default, so without `docker_in_pod` the workload resumes with no Docker endpoint.
+  - `workload_get` does not return `labels`, `annotations`, `owner_id`, `workspace_storage_read_only`, `user_dir_mounts`, `dynamo_options` and `infera_options`, and returns `pending_timeout` only while the workload is pending: take these from the arguments the workload was created with.
+  - `kind` also takes `UnifiedJob` and `EphemeralRunner`, the kinds of the jobs a scale set starts.
+  - An entry of `cron_jobs` must lie in the future: leave out one whose time has passed.
+  - An `AutoscalingRunnerSet` or `GithubRunner` does not keep its GitHub credential: pass it again in `env`, as `GITHUB_PAT` or `RUNNER_TOKEN`.
+- `workload_stop`, `workload_delete`, `workload_batch_stop`, `workload_batch_delete` (`workload_ids`).
 - `node_update` (labels, taints, flavor; `taints` replaces the whole list), `node_reboot`, `node_create`, `node_delete`; `workspace_manage_nodes` (add/remove nodes), `workspace_update`, `workspace_scale`, `workspace_create`, `workspace_delete`; `cluster_create`, `cluster_update`, `cluster_manage_nodes`, `cluster_delete`.
 - `opsjob_create` (types such as addon, preflight, reboot, dumplog), `opsjob_stop`, `opsjob_delete`.
 - `apikey_create`, `apikey_delete`.
