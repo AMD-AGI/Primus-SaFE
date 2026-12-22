@@ -89,7 +89,7 @@ Get all clusters list.
 
 **Endpoint**: `GET /api/v1/clusters`
 
-**Authentication Required**: No (Public endpoint)
+**Authentication Required**: Yes
 
 **Response Example**:
 
@@ -137,7 +137,7 @@ Get detailed information about a specific cluster.
 
 **Endpoint**: `GET /api/v1/clusters/{ClusterId}`
 
-**Authentication Required**: No (Public endpoint)
+**Authentication Required**: Yes
 
 **Path Parameters**:
 

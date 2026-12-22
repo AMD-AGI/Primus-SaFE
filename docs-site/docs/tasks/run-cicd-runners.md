@@ -21,12 +21,19 @@ the jobs, then scales them back down. A runner scale set is a workload of kind
   sets will not start without it.
 - You have access to a **workspace** with the **`CICD`** scope (and the **`Train`** scope too if you
   will use multi-node unified jobs). See [Manage access & quota](/administration/manage-access-and-quota).
-- You hold the **`workload/privileged`** grant in that workspace: workspace administrators (in the
-  workspaces they manage) and system administrators do. Runner pods run privileged containers (the
-  Docker-in-Docker daemon that workflow steps use, and the runner itself), so creating or changing a
-  runner scale set, a runner or a unified job takes the same grant as a privileged workload. Runners
-  and unified jobs are started as the scale set's user, so that user needs the grant for as long as
-  the scale set runs.
+- You hold the **`workload/cicd-privileged`** grant in that workspace. The built-in `default` role
+  grants it to workspace members, and workspace administrators and system administrators hold it as
+  well. Runner scale sets and unified jobs run privileged containers (the runner itself, plus the
+  Docker-in-Docker daemon that workflow steps use when Docker in Pod is on), so creating or changing a
+  runner scale set, a runner or a unified job takes that grant; without it the request is refused with
+  `403`. In a workspace with external capacity these Pods are not privileged and, with Docker in Pod
+  on, use the node's per-pod Docker socket instead of a daemon (it runs and pulls images but does not
+  build them); the grant is still required. These kinds need no `workload/privileged`
+  grant unless the request sets `privileged` itself, or adds a `hostpath` entry that the workspace does
+  not declare or that reaches a workspace volume with `requiresPrivilegedGrant`. The workspace's own
+  volumes with `requiresPrivilegedGrant` are mounted into these kinds on the `workload/cicd-privileged`
+  grant. Runners and unified jobs are started as the scale set's user, so that user needs the grant for
+  as long as the scale set runs.
 - A **GitHub App** (recommended) or a **personal access token (PAT)** with permission to register
   runners for your repository or organization.
 - A **runner container image** the cluster can pull (build one below).

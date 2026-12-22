@@ -20,21 +20,30 @@ Primus-SaFE supports two types of volume:
 
 A volume can be limited to some workload types with `scopes`; it is then mounted only into workloads of those types.
 
-A workload can also ask for host paths of its own with `hostpath`. Each entry must be the directory a `hostpath` volume of its workspace mounts into the workload's type (the volume's `hostPath`, joined with its `subPath` when it has one), or a directory under it. For a volume with `enableUserDir` that excludes the volume's directory itself and its user directories (`users` and everything below it): each user already gets their own directory from the volume. The pod mounts the declared directory (for a volume with `enableUserDir`, the directory directly under the volume's that holds the entry) and reaches the entry through `subPath`, so a symbolic link inside it cannot lead out of it; the entry is mounted read-only when the volume is `ReadOnlyMany`. Any other host path gives the workload the node's files, so it is allowed only to users who may run privileged workloads in the workspace (the `workload/privileged` grant, held by workspace administrators and system administrators). Sandboxes can only use declared paths (a sandbox with a path the workspace does not declare when its Pod is created is not started), and mount them read-only unless the sandbox lists them as read-write (see [Read-write directories in a sandbox](#read-write-directories-in-a-sandbox)).
+A workload can also ask for host paths of its own with `hostpath`. Each entry must be the directory a `hostpath` volume of its workspace mounts into the workload's type (the volume's `hostPath`, joined with its `subPath` when it has one), or a directory under it. For a volume with `enableUserDir` that excludes the volume's directory itself and its user directories (`users` and everything below it): each user already gets their own directory from the volume. The pod mounts the declared directory (for a volume with `enableUserDir`, the directory directly under the volume's that holds the entry) and reaches the entry through `subPath`, so a symbolic link inside it cannot lead out of it; the entry is mounted read-only when the volume is `ReadOnlyMany`. Any other host path gives the workload the node's files, so it is allowed only to users who may run privileged workloads in the workspace (the `workload/privileged` grant, held by workspace administrators, system administrators and the workspace's important users). Sandboxes can only use declared paths (a sandbox with a path the workspace does not declare when its Pod is created is not started), and mount them read-only unless the sandbox lists them as read-write (see [Read-write directories in a sandbox](#read-write-directories-in-a-sandbox)).
 
 
 ## Your own directory and extra directories
 
 A `hostpath` volume with `enableUserDir` gives every user a directory of their own,
 `<volume>/users/<your user id>` (for example `/shared_nfs/users/<your user id>`). It is mounted
-into your workloads automatically, and only you can see it: keep private data, code and
-checkpoints there. The volume can also list shared directories (`sharedPaths`), such as model
-and cache directories, that every workload of the workspace gets beside your own directory.
+into your workloads automatically: keep your code and checkpoints there. It is not a guarantee of
+privacy. A workload that mounts a directory above it, such as the whole tree, can reach it, and on
+external capacity a Pod mounts the whole volume, every user directory included, unless the
+deployment mounts user directories there (`external_execution.user_dir_mounts`, off by default).
+The volume can also list shared directories (`sharedPaths`), such as model
+and cache directories. What they add to a Pod's mounts applies only on external capacity, when the
+deployment mounts user directories there: each such Pod then mounts your directory and these shared
+directories instead of the whole volume. Pods on the cluster's own nodes mount the volume as usual;
+a read-only shared path does not make that directory read-only there, so a Pod that mounts a writable
+volume whole can write to it. It only keeps a sandbox from listing the directory, or a path that
+overlaps it, as a read-write `hostpath` entry (see
+[Read-write directories in a sandbox](#read-write-directories-in-a-sandbox)).
 
 What a workload sees by default depends on its type, through the volume's `scopes`. A common
-setup, used for example for `/shared_nfs`, mounts the whole volume into development
-environments (Authoring), while PyTorch jobs, TorchFT, Monarch and Ray jobs, inference services
-and the other types get only your own directory and the shared directories. When such a workload
+setup on the cluster's own nodes, used for example for `/shared_nfs`, mounts the whole volume into
+development environments (Authoring), while PyTorch jobs, TorchFT, Monarch and Ray jobs, inference
+services and the other types get only your own directory. When such a workload
 needs more of the volume, name the directories yourself:
 
 1. Open the create form of the workload (for example **Training → PyTorch Job → Create**).
@@ -49,7 +58,8 @@ workload type. The form refuses, before you submit:
 - the volume itself (for example `/shared_nfs`);
 - the `users` directory and anything below it, your own directory included: yours is already
   mounted, and other users' directories cannot be;
-- a shared directory or a path inside one, which every workload already gets;
+- a shared directory or a path inside one: the form treats it as already mounted. If your workload
+  does not have it, name it in the API's `hostpath` field instead;
 - a relative path or one with `..`.
 
 **Clone** and **Resume** keep the extra directories of the original workload; you can change

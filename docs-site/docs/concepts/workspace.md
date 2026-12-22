@@ -63,7 +63,9 @@ relationships concrete — every node shows the cluster it belongs to and the wo
 - **Isolation** — workloads, secrets, and storage are scoped to the workspace (its Kubernetes
   namespace).
 - **Access** — members can use it; managers (workspace-admins) administer it.
-- **Scopes** — which kinds of workloads are allowed: `Train`, `Infer`, `Authoring`, `CICD`.
+- **Scopes** — which kinds of workloads are allowed: `Train`, `Infer`, `Authoring`, `CICD`, `Ray`,
+  `Sandbox`. A workspace that lists scopes accepts only workloads of those scopes; one with no scopes
+  listed accepts every kind.
 
 The **Workspaces** list shows each workspace's cluster, its node count (`ready / current /
 target`), managers, phase, and queue policy:
@@ -79,7 +81,7 @@ node flavor**:
 |-------------|---------|
 | `totalQuota` | Total resources in the workspace (nodes × flavor). |
 | `usedQuota` | Resources currently consumed by workloads. |
-| `availQuota` | What's free (`total − used − abnormal`). |
+| `availQuota` | What's free: the sum, over the workspace's available nodes, of each node's allocatable resources minus the system reserve minus what running workloads use on it, never below zero for any one node. It is not `total − used − abnormal`. For a workspace whose capacity comes from an external provider, it is the workspace's budget minus what its workloads are charged, further reduced by what the pools behind it hold. |
 | `abnormalQuota` | Resources stuck on unhealthy nodes. |
 
 You **pick** a flavor when creating a workspace; **admins define** flavors. One workspace cannot
@@ -90,11 +92,11 @@ tasks, so the schedulable amount is slightly below the raw flavor totals.
 
 - **Queue policy** — `fifo` (strict submission order; a blocked job holds the line) or
   `balance` (any job that fits can run; still honors priority).
-- **Preemption** — when `enablePreempt` is on, a higher-priority workload can preempt a
+- **Preemption** — when `enablePreempt` is on (it has no effect in a workspace with external capacity), a higher-priority workload can preempt a
   lower-priority one in the same workspace.
-- **Max runtime** — optional per-scope time caps after which the workload is automatically
-  terminated (e.g. `Authoring: 168` hours).
-- **Idle time** — optional per-scope cap on no-activity time before a workload is terminated.
+- **Max runtime** and **idle time** — time caps after which a workload is automatically terminated.
+  They are set by **policies**, not by the workspace: see **Settings → My policies** for the limits
+  that apply to you.
 
 ## Access model (brief)
 
