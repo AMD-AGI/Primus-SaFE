@@ -151,6 +151,7 @@ func workloadCreateSchema() map[string]any {
 			"user_dir_mounts":             prop("boolean", "false mounts the hostpath volumes of an external workload whole. System administrators only"),
 			"docker_in_pod": prop("boolean", "Give the workload's pods a Docker endpoint, exported to the main container as DOCKER_HOST, default false. "+
 				"The image brings its own Docker CLI or SDK. It cannot be changed after creation. "+
+				"A Sandbox with egress control cannot use it. "+
 				"In a workspace with external capacity: the node's per-pod socket at /var/run/docker.sock, no grant; it runs and pulls images, "+
 				"and refuses docker build, privileged containers, user-defined networks and bind mounts of paths outside the pod's volumes. "+
 				"Elsewhere: a Docker daemon sidecar in the pod, at unix:///var/run/dind/docker.sock (/var/run/docker.sock for a CI/CD runner), "+
@@ -651,6 +652,8 @@ func workloadResume() *mcpserver.MCPTool {
 			"take these from the arguments the workload was created with. " +
 			"An argument left out takes its default, as in a create: without docker_in_pod the workload resumes with no Docker endpoint, " +
 			"and without workspace_storage_read_only its workspace volumes are mounted with their own access modes. " +
+			"An EphemeralRunner or UnifiedJob whose env names a scale set (SCALE_RUNNER_SET_ID) takes that scale set's " +
+			"Docker in Pod setting, whatever docker_in_pod says. " +
 			"An entry of cron_jobs must lie in the future: leave out one whose time has passed. " +
 			"An AutoscalingRunnerSet or GithubRunner does not keep its GitHub credential: " +
 			"pass it again in env, as GITHUB_PAT or RUNNER_TOKEN.",
