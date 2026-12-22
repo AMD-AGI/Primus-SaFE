@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang/mock/gomock"
 	testifyassert "github.com/stretchr/testify/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -29,6 +30,8 @@ import (
 
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	mockdb "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
+	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
@@ -1324,6 +1327,36 @@ func TestGetLogQueryStartTime(t *testing.T) {
 		{Type: string(v1.AdminDispatched), Reason: "run_2_times", LastTransitionTime: metav1.NewTime(start)},
 	}
 	assert.Equal(t, created, getLogQueryStartTime(wl))
+}
+
+// A workload read from the database carries its conditions, so its log queries are bounded
+// by its first dispatch.
+func TestGetLogQueryStartTimeOfDBWorkload(t *testing.T) {
+	commonconfig.SetValue("db.enable", "true")
+	t.Cleanup(func() { commonconfig.SetValue("db.enable", "") })
+
+	created := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	dispatched := created.Add(90 * time.Minute)
+	conditions, err := json.Marshal([]metav1.Condition{
+		{Type: string(v1.AdminDispatched), Reason: "run_1_times", LastTransitionTime: metav1.NewTime(dispatched)},
+	})
+	testifyassert.NoError(t, err)
+	h, _ := newAdminHandlerWithObjects()
+	mockDB := mockdb.NewMockInterface(gomock.NewController(t))
+	mockDB.EXPECT().GetWorkload(gomock.Any(), "wl-db").Return(&dbclient.Workload{
+		WorkloadId:   "wl-db",
+		Workspace:    "ws",
+		Cluster:      "c1",
+		GVK:          `{"kind":"Deployment"}`,
+		CreationTime: dbutils.NullTime(created),
+		StartTime:    dbutils.NullTime(created.Add(5 * time.Hour)),
+		Conditions:   dbutils.NullString(string(conditions)),
+	}, nil)
+	h.dbClient = mockDB
+
+	wl, err := h.getWorkloadForAuth(context.Background(), "wl-db")
+	testifyassert.NoError(t, err)
+	testifyassert.True(t, dispatched.Add(-time.Hour).Equal(getLogQueryStartTime(wl)))
 }
 
 // newLogCtx builds a gin context with an empty JSON body for log query parsing.
