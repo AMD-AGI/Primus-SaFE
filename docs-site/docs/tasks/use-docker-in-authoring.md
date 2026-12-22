@@ -182,6 +182,7 @@ docker run --rm --device /dev/kfd --device /dev/dri <image-with-rocm> rocminfo
 | `the main container mounts volume <name> at <path>, where Docker in Pod mounts its endpoint` | Mount your volume somewhere else. |
 | `the workload has a volume named <name>, such as a Secret of that name, ...` | Rename the Secret. |
 | `external workloads cannot run as privileged` (`400`) | You switched **privileged** on in an external workspace. Switch it off; Docker in Pod does not need it. |
+| `external workloads require a user account; log in via SSO once` (`400`) | Your account has never logged in through SSO, which every workload on external capacity needs. Log in to the console once, then submit again. |
 | A `FailedMount` event for `docker-sock` while the pod starts, on external capacity | Harmless if the pod starts a few seconds later. |
 
 ## Docker only for CI
