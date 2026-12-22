@@ -264,7 +264,8 @@ func TestExternalUserDirMountsSandboxWithoutWorkspaceStorage(t *testing.T) {
 
 // With the flag on, no external workload may name in spec.hostpath a path that equals, lies under
 // or contains the user directories, or that is relative or has "..": each would reach other
-// users' directories. Pods on the cluster's own nodes are not checked here.
+// users' directories. Pods on the cluster's own nodes are not checked here. A sandbox is refused
+// each of them, and any other path its workspace does not declare, before that.
 func TestExternalUserDirMountsRefuseHostPathsOverUserDirs(t *testing.T) {
 	withUserDirMounts(t, true)
 	refused := map[string]string{
@@ -277,15 +278,23 @@ func TestExternalUserDirMountsRefuseHostPathsOverUserDirs(t *testing.T) {
 	}
 	for _, kind := range []string{common.SandboxKind, common.PytorchJobKind} {
 		for hostpath, msg := range refused {
+			if kind == common.SandboxKind {
+				msg = "of the sandbox is not declared by workspace"
+			}
 			_, _, _, err := renderWorkloadErr(t, kind, topModelsWorkspace(), []string{hostpath}, externalPlacement)
 			assert.ErrorContains(t, err, msg, "%s %s", kind, hostpath)
 		}
-		_, _, _, err := renderWorkloadErr(t, kind, topModelsWorkspace(),
-			[]string{"/shared_nfs/usersx/a", "/opt/data"}, externalPlacement)
+		allowed := []string{"/shared_nfs/usersx/a", "/opt/data"}
+		if kind == common.SandboxKind {
+			allowed = allowed[:1]
+		}
+		_, _, _, err := renderWorkloadErr(t, kind, topModelsWorkspace(), allowed, externalPlacement)
 		assert.NilError(t, err, kind)
 	}
+	_, _, _, err := renderWorkloadErr(t, common.SandboxKind, topModelsWorkspace(), []string{"/opt/data"}, externalPlacement)
+	assert.ErrorContains(t, err, `hostpath "/opt/data" of the sandbox is not declared by workspace`)
 	// Not external: unchanged (a non-sandbox kind is not limited to declared roots).
-	_, _, _, err := renderWorkloadErr(t, common.PytorchJobKind, topModelsWorkspace(), []string{"/shared_nfs/users/other"}, nil)
+	_, _, _, err = renderWorkloadErr(t, common.PytorchJobKind, topModelsWorkspace(), []string{"/shared_nfs/users/other"}, nil)
 	assert.NilError(t, err)
 }
 
