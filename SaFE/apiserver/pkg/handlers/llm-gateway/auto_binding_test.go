@@ -170,7 +170,6 @@ type fakeLiteLLM struct {
 	keyUpdate   int
 	keyDelete   int
 	generated   []map[string]string // metadata of each /key/generate
-	updated     []map[string]string // metadata of each /key/update
 	deleted     [][]string          // keys of each /key/delete
 	upstream    []upstreamCall
 
@@ -227,11 +226,8 @@ func (f *fakeLiteLLM) serve(t *testing.T) http.HandlerFunc {
 				TokenID: fmt.Sprintf("hash-%d", n),
 			})
 		case r.URL.Path == "/key/update":
-			var req UpdateKeyRequest
-			_ = json.NewDecoder(r.Body).Decode(&req)
 			f.mu.Lock()
 			f.keyUpdate++
-			f.updated = append(f.updated, req.Metadata)
 			f.mu.Unlock()
 			w.WriteHeader(http.StatusOK)
 		case r.URL.Path == "/key/delete":
@@ -716,7 +712,7 @@ func TestAPIMKeyUpload_FillsTheProxyCreatedBinding(t *testing.T) {
 				assert.Equal(t, "vkey-1", resp.VirtualKey, "the user receives the key the proxy created")
 			}
 
-			// The same binding and the same LiteLLM key now carry the APIM key.
+			// The same binding now carries the APIM key; LiteLLM never sees it.
 			rows, creates, updates := store.counts()
 			assert.Equal(t, 1, rows)
 			assert.Equal(t, 1, creates)
@@ -729,8 +725,8 @@ func TestAPIMKeyUpload_FillsTheProxyCreatedBinding(t *testing.T) {
 			assert.Equal(t, created.KeyAlias, row.KeyAlias)
 			_, generate, update, _, _ := fake.snapshot()
 			assert.Equal(t, 1, generate, "no second virtual key")
-			assert.Equal(t, 1, update)
-			assert.Equal(t, map[string]string{"apim_key": "uploaded-apim-key", "safe_user_id": autoTestEmail}, fake.updated[0])
+			assert.Zero(t, update)
+			assert.Equal(t, map[string]string{"safe_user_id": autoTestEmail}, fake.generated[0])
 
 			// Reported as bound, revealable, and used by the proxy.
 			status, raw = send(t, srv, http.MethodGet, "/binding", "")
@@ -778,7 +774,7 @@ func TestFillAPIMKey_FailureLeavesBindingKeyless(t *testing.T) {
 	fake := newFakeLiteLLM(t)
 	h := newAutoHandler(store.mockDB(ctrl), fake)
 
-	// LiteLLM metadata update works but the row cannot be saved.
+	// The row cannot be saved.
 	db := mock_client.NewMockInterface(ctrl)
 	db.EXPECT().GetLLMBindingByEmail(gomock.Any(), gomock.Any()).DoAndReturn(store.get).AnyTimes()
 	db.EXPECT().UpdateLLMBinding(gomock.Any(), gomock.Any()).Return(errors.New("db unavailable"))
@@ -789,38 +785,9 @@ func TestFillAPIMKey_FailureLeavesBindingKeyless(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, status)
 
 	_, _, update, _, _ := fake.snapshot()
-	require.Equal(t, 2, update, "the metadata is written, then put back")
-	assert.Equal(t, map[string]string{"apim_key": "uploaded-apim-key", "safe_user_id": autoTestEmail}, fake.updated[0])
-	assert.Equal(t, map[string]string{"safe_user_id": autoTestEmail}, fake.updated[1], "back to a key without APIM metadata")
+	assert.Zero(t, update)
 	row, _ := store.row(autoTestEmail)
 	assert.Empty(t, row.ApimKey, "the stored binding is still key-less")
-}
-
-// ── CreateKey metadata ────────────────────────────────────────────────────
-
-func TestCreateKey_EmptyAPIMKeyOmitsMetadata(t *testing.T) {
-	tests := []struct {
-		name     string
-		apimKey  string
-		wantMeta map[string]string
-	}{
-		{name: "empty", apimKey: "", wantMeta: map[string]string{"safe_user_id": autoTestEmail}},
-		{name: "set", apimKey: "k", wantMeta: map[string]string{"safe_user_id": autoTestEmail, "apim_key": "k"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var received CreateKeyRequest
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = json.NewDecoder(r.Body).Decode(&received)
-				_ = json.NewEncoder(w).Encode(CreateKeyResponse{Key: "k", TokenID: "h"})
-			}))
-			defer server.Close()
-
-			_, err := NewLiteLLMClient(server.URL, "admin", "team").CreateKey(context.Background(), autoTestEmail, tt.apimKey)
-			require.NoError(t, err)
-			assert.Equal(t, tt.wantMeta, received.Metadata)
-		})
-	}
 }
 
 // A caller whose lookup missed before another request committed the binding
@@ -843,9 +810,8 @@ func TestEnsureBinding_BindingAppearedAfterStaleRead(t *testing.T) {
 	assert.Zero(t, creates)
 }
 
-// Replacing the APIM key of a binding that has one still undoes the LiteLLM
-// metadata change when the row cannot be saved.
-func TestUpdateBinding_FailureRestoresPreviousAPIMKey(t *testing.T) {
+// A failed save leaves the previous APIM key in place.
+func TestUpdateBinding_FailureKeepsPreviousAPIMKey(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 	store := newBindingStore(seededBinding("old-apim-key"))
@@ -861,9 +827,7 @@ func TestUpdateBinding_FailureRestoresPreviousAPIMKey(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, status)
 	_, _, update, _, _ := fake.snapshot()
-	require.Equal(t, 2, update)
-	assert.Equal(t, "new-apim-key", fake.updated[0]["apim_key"])
-	assert.Equal(t, "old-apim-key", fake.updated[1]["apim_key"])
+	assert.Zero(t, update)
 	row, _ := store.row(autoTestEmail)
 	assert.Equal(t, "old-apim-key", row.ApimKey)
 }
