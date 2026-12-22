@@ -20,6 +20,7 @@ private) source.
 2. Enter the **Source** — the full image address (e.g. `docker.io/rocm/pytorch:latest`).
 3. For a **private** source, pick an image **Secret** (created under
    [Manage access & quota → Registry secret](/administration/manage-access-and-quota)).
+   The naming rules and limits of an import are in [Import, save and use images](/tasks/manage-images).
 4. **Confirm.** Import runs asynchronously; the image moves from `importing` to `ready` (large
    images take a while). Once `ready`, select it as your workload's image.
 

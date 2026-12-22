@@ -171,6 +171,11 @@ test, write content first.
 | tasks/speed-up-startup | behavior · P2 | Rich | **Done** (import + preheat; gated on harbor-registry) |
 | tasks/beyond-training | n/a (overview/hub) | Rich | n/a |
 | tasks/run-cicd-runners | behavior · P1 | Draft | Partial (`@test todo:` — needs ARC add-on + GitHub App; console hidden unless CICD promoted) |
+| tasks/manage-images | behavior · P1 | Rich | **Done** (import, save, delete and registry listing; gated on harbor-registry and a registry-backed dev box) |
+| tasks/request-workspace-access | behavior · P1 | Rich | **Done** (needs a workspace with the approval policy; the self-read page and external mode are `@test todo:`) |
+| tasks/schedule-and-queue | behavior · P2 | Rich | **Done** (scheduled start from the console; the pendingTimeout flow is API only and, with Resume and API-scheduled start, is `@test todo:`) |
+| tasks/use-docker-in-authoring | behavior + contract · P2 | Rich | **Done** (Docker in Pod switch availability, and a container run; gated on an image with the Docker CLI, the external-capacity half on an external workspace) |
+| tasks/use-llm-gateway | verify · P2 | Rich | **Done** (gateway is a deployment setting; calls are not tested) |
 | concepts/workspace | verify · P2 | Rich | **Done** (object model: Clusters/Nodes/Workspaces pages + relationships) |
 | concepts/workload-types | verify · P2 | Rich | TODO (assert named artifacts only) |
 | concepts/fault-tolerance | verify · P2 | Draft | TODO |

@@ -22,6 +22,10 @@ Usual causes:
 
 For a quick functional test on hardware with expected taints, submit with `isTolerateAll: true`.
 
+To read the exact reason a workload is waiting, what each `In queue` message means, and how to
+limit the wait with `pendingTimeout`, see
+[Schedule a start and limit time in the queue](/tasks/schedule-and-queue).
+
 ## A node shows unhealthy / tainted
 
 The node agent runs health checks and applies a `primus-safe.<id>` taint when one fails — often on

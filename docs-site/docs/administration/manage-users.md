@@ -14,7 +14,8 @@ separate steps:
 
 A brand-new account (however it was created) can do almost nothing until an admin grants it
 workspace access — the only exception is a [default/public workspace](/concepts/workspace),
-which every user can see.
+which every user can see. A user who is waiting for access can request it themselves: see
+[Request access to a workspace](/tasks/request-workspace-access).
 
 <!-- @test
 scope: page
