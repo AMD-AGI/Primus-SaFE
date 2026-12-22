@@ -313,9 +313,11 @@ func TestUpdateAdminWorkloadByJobStartsAtFirstRunning(t *testing.T) {
 
 	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
 	w.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.DeploymentKind, Version: common.DefaultVersion}
+	rolling := w.DeepCopy()
+	rolling.Name = "rolling"
 	cl := ctrlfake.NewClientBuilder().
 		WithScheme(syncerScheme(t)).
-		WithObjects(w).
+		WithObjects(w, rolling).
 		WithStatusSubresource(&v1.Workload{}).
 		Build()
 	r := &SyncerReconciler{Client: cl}
@@ -338,6 +340,13 @@ func TestUpdateAdminWorkloadByJobStartsAtFirstRunning(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, out.Status.Phase, v1.WorkloadNotReady)
 	assert.Assert(t, out.Status.StartTime.Time.Equal(started))
+
+	// A workload that is being updated has started.
+	phase = string(v1.K8sUpdating)
+	out, err = r.updateAdminWorkloadByJob(context.Background(), monkeyClientSets(), rolling, msg)
+	assert.NilError(t, err)
+	assert.Equal(t, out.Status.Phase, v1.WorkloadUpdating)
+	assert.Assert(t, out.Status.StartTime != nil)
 }
 
 // TestUpdateAdminWorkloadByJobKeepsOffloadedDetailOutOfEtcd covers an offloaded

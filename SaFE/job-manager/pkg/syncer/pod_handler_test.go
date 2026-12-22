@@ -158,8 +158,13 @@ func TestUpdateCICDScalingRunnerSetPhase(t *testing.T) {
 	}
 
 	w := &v1.Workload{}
+	updateCICDScalingRunnerSetPhase(w, mkPod(corev1.PodPending))
+	assert.Assert(t, w.Status.StartTime == nil)
+
+	// The runner set starts when its listener first runs.
 	updateCICDScalingRunnerSetPhase(w, mkPod(corev1.PodRunning))
 	assert.Equal(t, string(w.Status.Phase), string(v1.WorkloadRunning))
+	assert.Assert(t, w.Status.StartTime != nil)
 
 	updateCICDScalingRunnerSetPhase(w, mkPod(corev1.PodPending))
 	assert.Equal(t, string(w.Status.Phase), string(v1.WorkloadPending))

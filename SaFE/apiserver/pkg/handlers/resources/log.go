@@ -548,17 +548,37 @@ func addContextDoc(result *commonsearch.OpenSearchLogResponse,
 	return nil
 }
 
-// getLogQueryStartTime calculates the adjusted start time for log queries.
-// It ensures the returned time is not earlier than the workload's creation time.
+// getLogQueryStartTime returns the lower time bound of a workload's log queries: one hour
+// before its first dispatch, which creates its pods, or before its start time when no
+// dispatch is recorded. The bound is not earlier than the workload's creation time.
 func getLogQueryStartTime(workload *v1.Workload) time.Time {
-	startTime := workload.CreationTimestamp.Time
-	if workload.Status.StartTime != nil && !workload.Status.StartTime.IsZero() {
-		startTime = workload.Status.StartTime.Time.Add(-time.Hour)
-		if startTime.Before(workload.CreationTimestamp.Time) {
-			startTime = workload.CreationTimestamp.Time
+	created := workload.CreationTimestamp.Time
+	from := firstDispatchTime(workload)
+	if from.IsZero() && workload.Status.StartTime != nil {
+		from = workload.Status.StartTime.Time
+	}
+	if from.IsZero() {
+		return created
+	}
+	if from = from.Add(-time.Hour); from.Before(created) {
+		return created
+	}
+	return from
+}
+
+// firstDispatchTime returns the time of the workload's earliest AdminDispatched condition,
+// or the zero time when it has none.
+func firstDispatchTime(workload *v1.Workload) time.Time {
+	var first time.Time
+	for _, cond := range workload.Status.Conditions {
+		if cond.Type != string(v1.AdminDispatched) || cond.LastTransitionTime.IsZero() {
+			continue
+		}
+		if first.IsZero() || cond.LastTransitionTime.Time.Before(first) {
+			first = cond.LastTransitionTime.Time
 		}
 	}
-	return startTime
+	return first
 }
 
 // downloadWorkloadLog implements the logic for getting workload log download URL.

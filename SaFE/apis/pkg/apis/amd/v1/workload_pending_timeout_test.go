@@ -50,6 +50,10 @@ func TestIsPendingTimeout(t *testing.T) {
 	notReady.Status.Phase = WorkloadNotReady
 	assert.True(t, notReady.IsPendingTimeout(time.Time{}))
 
+	updating := newWorkload()
+	updating.Status.Phase = WorkloadUpdating
+	assert.False(t, updating.IsPendingTimeout(time.Time{}))
+
 	restarting := newWorkload()
 	restarting.Status.Phase = WorkloadNotReady
 	restarting.Status.StartTime = &metav1.Time{Time: time.Now()}

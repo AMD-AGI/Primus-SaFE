@@ -580,7 +580,7 @@ Get workload list with filtering and pagination support.
 | priority                     | int | Scheduling priority (0-2), default 0                                                     |
 | maxRetry                     | int | Failure retry limit. default 0                                                           |
 | creationTime                 | string | Creation time (RFC3339), e.g. "2025-01-15T10:30:00"                                      |
-| startTime                    | string | Start time (RFC3339): the first time the workload is Running                             |
+| startTime                    | string | Start time (RFC3339): the first time the workload is Running. Empty until then; see [Timeout and Pending Timeout](#timeout-and-pending-timeout) |
 | endTime                      | string | End time (RFC3339), empty if not finished                                                |
 | deletionTime                 | string | Deletion time (RFC3339), empty if not deleted                                            |
 | duration                     | string | Human-readable duration from start to end (or now), e.g. "1h30m45s"                      |
@@ -1178,7 +1178,7 @@ Explain why a workload is Pending, or why a Deployment/StatefulSet/AutoscalingRu
 | Failed | Execution failed                                                |
 | Stopped | Stopped by a user, or by the platform: timeout, pending timeout, low utilization, or the end of its owner. The message of the `AdminStopped` condition states the reason |
 | Updating | Being updated, only for Deployment/StatefulSet                                                 |
-| NotReady | not ready, only for Deployment/StatefulSet/AutoscalingRunnerSet/MonarchJob. A workload that has not been Running yet is still waiting to start, so its `pendingTimeout` applies |
+| NotReady | not ready, only for Deployment/StatefulSet/GithubRunner/Sandbox/AutoscalingRunnerSet/MonarchJob. A workload that has not been Running yet is still waiting to start, so its `pendingTimeout` applies |
 
 
 ## Workload Types
@@ -1198,13 +1198,55 @@ Explain why a workload is Pending, or why a Deployment/StatefulSet/AutoscalingRu
 | InferaDeployment     | Infera inference deployment, see `inferaOptions` | Inference service |
 | Sandbox              | Agent sandbox                         | Agent execution |
 
+## Timeout and Pending Timeout
+
+A workload has two time limits, both in seconds. `pendingTimeout` bounds the wait before the workload starts, and `timeout` bounds the time after it. The workload starts when its `startTime` is written. From then on only `timeout` applies.
+
+```text
+ create                 dispatch               startTime                          end
+   |----------------------|----------------------|---------------------------------|
+   |        queued        |   pods are starting  |             running             |
+   |<------------- pendingTimeout -------------->|<----------- timeout ----------->|
+```
+
+With a scheduled start (`cronJobs` with action `start`), `pendingTimeout` is counted from the scheduled start time instead of the creation.
+
+|                  | `pendingTimeout` | `timeout` |
+|------------------|------------------|-----------|
+| Bounds           | The wait to start: the time in the queue, and the time after the dispatch while the pods are not running yet (placement on a node, image pull, container start) | The time from the start of the workload |
+| Counted from     | The creation of the workload, or its latest scheduled start time when that is later | `startTime` |
+| Counted until    | `startTime` is written | The workload ends |
+| Unset or 0       | No limit | Filled with the runtime limit of the workspace policy. No timeout only when the policy sets no limit |
+| When reached     | The workload is stopped and removed. Stop reason `pending_timeout`, `AdminStopped` message `the workload has been pending longer than its pending timeout` | The workload is stopped and removed. Stop reason `timeout`, `AdminStopped` message `the workload has timed out` |
+| Change (`PATCH`) | Until the workload starts | Before or after the start. The new value is still counted from `startTime`, and a value already reached stops the workload at once |
+| In the response  | `pendingTimeout`, until the workload starts | `timeout` and `secondsUntilTimeout`, which is -1 until the workload starts |
+
+**When a workload starts.** `startTime` is written the first time the workload is `Running`, or `Updating` for a Deployment or StatefulSet. A workload whose object finishes or fails before it was seen running gets its `startTime` at that moment. A workload that is stopped before it starts has no `startTime`.
+
+| Type | Running when |
+|------|--------------|
+| PyTorchJob, Authoring | The PyTorchJob reports its `Running` condition |
+| TorchFT | The lighthouse and every worker group report their `Running` condition |
+| RayJob | The RayJob reports job status `RUNNING` and deployment status `Running` |
+| MonarchJob | A pod of its client Job is Ready. On a cluster whose Jobs do not report `status.ready`: a pod of the Job is active |
+| Deployment | The Deployment is `Available` |
+| StatefulSet, GithubRunner | Every replica is ready |
+| DynamoDeployment | The deployment reports state `successful` |
+| InferaDeployment | The deployment reports state `ready` |
+| Sandbox | The Sandbox is `Ready` |
+| AutoscalingRunnerSet | The listener pod is running |
+
+**Retries.** `startTime` is written once. A workload that is retried (`maxRetry`) is queued and dispatched again with the same `startTime`: that time counts toward `timeout`, and `pendingTimeout` no longer applies.
+
+**Example.** A workload with `pendingTimeout` 600 and `timeout` 3600 is created at 10:00:00, dispatched at 10:03:00 and `Running` at 10:05:00. It started within its pending timeout, which would have been reached at 10:10:00. Its `startTime` is 10:05:00, and it is stopped at 11:05:00 if it still runs.
+
 ## Notes
 
 1. **EntryPoint Encoding**: `entryPoint` field must be Base64 encoded
 2. **Node Specification**: When `specifiedNodes` is set, `replica` will be automatically set to the number of nodes. Use `nodesAffinity` (`required` / `preferred`) to control whether those nodes, and any `excludedNodes`, are a hard or soft constraint; if omitted with non-empty `specifiedNodes`, the API defaults to `required`.
 3. **Resource Units**: CPU is in cores, memory format like "256Gi"
 4. **Priority**: 0 is low, 1 is med, 2 is high (requires appropriate permissions)
-5. **Timeout Setting**: A positive timeout is seconds counted from the workload's startTime, the first time it is Running; the time before that, queued or starting its pods, does not count. An unset or 0 timeout is filled with the runtime limit of the workspace policy, and means no timeout only when the policy sets none. It can be changed on a running workload; see the update API.
+5. **Timeout Setting**: `timeout` bounds the time from the start of the workload; the time before that, queued or starting its pods, does not count. An unset or 0 timeout is filled with the runtime limit of the workspace policy, and means no timeout only when the policy sets none. It can be changed on a running workload; see the update API and [Timeout and Pending Timeout](#timeout-and-pending-timeout).
 6. **Secrets**: User-defined secrets: image-type secrets are added to k8s imagePullSecrets, and default-type secrets are mounted under /etc/secrets/{secret.id}.
-7. **Pending Timeout**: `pendingTimeout` is seconds a workload may wait to start, queued or dispatched with its pods not running yet; 0 or unset disables it. It is counted from the creation of the workload, or from its latest scheduled start time when that is later, until the workload starts, that is, is Running for the first time. A workload that has not started when it is reached is stopped and removed, and its `AdminStopped` condition states that it was pending longer than its pending timeout. A workload still in the queue has no pod, so no pod event is written. It can be changed only before the workload starts.
+7. **Pending Timeout**: `pendingTimeout` bounds the wait before the workload starts, queued or dispatched with its pods not running yet; 0 or unset disables it. A workload that has not started when it is reached is stopped and removed, and its `AdminStopped` condition states that it was pending longer than its pending timeout. A workload still in the queue has no pod, so no pod event is written. It can be changed only before the workload starts. See [Timeout and Pending Timeout](#timeout-and-pending-timeout).
 8. **Clone**: There is no clone endpoint. The Web Console's Clone opens the Create form pre-filled with the configuration of the original workload; submitting it is an ordinary Create Workload request (`POST /api/v1/workloads`).

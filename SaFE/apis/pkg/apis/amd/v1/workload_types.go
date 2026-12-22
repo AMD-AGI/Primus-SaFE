@@ -530,10 +530,20 @@ func (w *Workload) IsTimeout() bool {
 	return duration >= w.GetTimeout()
 }
 
-// IsWaitingToStart returns true if the workload has not run yet and has not ended:
+// HasStartedPhase returns true if the phase of the workload shows that it has started:
+// it runs or is being updated, or its object finished or failed before it was seen running.
+func (w *Workload) HasStartedPhase() bool {
+	switch w.Status.Phase {
+	case WorkloadRunning, WorkloadUpdating, WorkloadSucceeded, WorkloadFailed:
+		return true
+	}
+	return false
+}
+
+// IsWaitingToStart returns true if the workload has not started and has not ended:
 // it is queued, or dispatched with its pods not running yet.
 func (w *Workload) IsWaitingToStart() bool {
-	return w.Status.StartTime == nil && !w.IsRunning() && !w.IsEnd()
+	return w.Status.StartTime == nil && !w.HasStartedPhase() && !w.IsEnd()
 }
 
 // IsPendingTimeout returns true if the workload has waited to start for at least its pending timeout.

@@ -103,6 +103,12 @@ func TestGetJobPhase(t *testing.T) {
 	assert.Equal(t, status.Phase, "")
 	assert.Equal(t, status.ActiveReplica, 2)
 
+	// A job that does not report its ready pods is judged by its active pods.
+	unstructured.RemoveNestedField(starting.Object, "status", "ready")
+	status, err = GetK8sObjectStatus(starting, rt)
+	assert.NilError(t, err)
+	assert.Equal(t, status.Phase, string(v1.K8sRunning))
+
 	newCondition := map[string]interface{}{
 		"type":    "Failed",
 		"status":  "True",

@@ -32,7 +32,7 @@ cleanup: close both forms without submitting
 |---------|--------------|--------------------|---------|
 | `cronJobs` (action `start`) | Not a duration: a UTC time point | The workload may enter scheduling. It still has to queue for quota. | Not set: the workload queues at once |
 | `pendingTimeout` | Creation, or the scheduled start if that is later, until the workload starts | The workload is stopped (stop reason `pending_timeout`) | `0`: no limit |
-| `timeout` | The moment the workload starts running. Time spent queued does not count. | The workload is stopped (stop reason `timeout`) | Filled from the maximum runtime your policy allows, if there is one |
+| `timeout` | The moment the workload starts: the first time it is `Running`. Time spent queued or starting its pods does not count. | The workload is stopped (stop reason `timeout`) | Filled from the maximum runtime your policy allows, if there is one |
 | `ttlSecondsAfterFinished` | The end of the workload | The finished workload is cleaned up | `60` seconds |
 
 `pendingTimeout` is about waiting, `timeout` is about running, and `ttlSecondsAfterFinished` is
@@ -142,10 +142,15 @@ The one-year check applies only until the workload has been scheduled once.
 
 ## Limit how long a workload may wait
 
-`pendingTimeout` is the longest time, **in seconds**, that a workload may stay in the queue. `0`
-or leaving it out means no limit; it cannot be negative. There is no platform default.
+`pendingTimeout` is the longest time, **in seconds**, that a workload may wait to start: the time
+in the queue, and the time after it is dispatched while its pods are not running yet (placement
+on a node, image pull). `0` or leaving it out means no limit; it cannot be negative. There is no
+platform default.
 
-If the workload is still `Pending` when the time is up, the platform **stops it and removes it**
+The wait ends when the workload starts, that is, the first time it is `Running`. From then on only
+`timeout` applies, counted from that moment.
+
+If the workload has not started when the time is up, the platform **stops it and removes it**
 from the cluster. Use it for work that is useless if it cannot start soon.
 
 ### Set it
@@ -155,7 +160,7 @@ for example `"pendingTimeout": 3600`.
 
 ### Change it
 
-You can change it **only while the workload is `Pending`**. Sending the value the workload
+You can change it **only before the workload starts**. Sending the value the workload
 already has is accepted in any phase.
 
 ```bash
@@ -165,11 +170,11 @@ curl -X PATCH https://<your-console>/api/v1/workloads/<workload-id> \
   -d '{ "pendingTimeout": 1800 }'
 ```
 
-After the workload has left `Pending` this fails with `400` and
-`pendingTimeout can only be changed while the workload is pending`.
+After the workload has started this fails with `400` and
+`pendingTimeout can only be changed before the workload starts`.
 
-While the workload is `Pending` and has a pending timeout, `GET /api/v1/workloads/<workload-id>`
-also returns `pendingTimeout`.
+Until the workload starts, `GET /api/v1/workloads/<workload-id>` also returns `pendingTimeout`
+when one is set.
 
 ### What happens at the deadline
 
@@ -356,7 +361,7 @@ entry is in `conditions` of `GET /api/v1/workloads/<workload-id>`.
 | Stop reason | **AdminStopped** message | Why |
 |-------------|--------------------------|-----|
 | `timeout` | `the workload has timed out` | The `timeout` was reached. It is counted from the start of the run. If you did not set one, it was filled from the maximum runtime your policy allows. |
-| `pending_timeout` | `the workload has been pending longer than its pending timeout` | It waited in the queue longer than `pendingTimeout` (see above). |
+| `pending_timeout` | `the workload has been pending longer than its pending timeout` | It waited to start, in the queue or with its pods not running yet, longer than `pendingTimeout` (see above). |
 | `low_utilization` | `stopped for low GPU utilization below <X>% for <window>: mode <mode>, observed max <Y>%` | A low-utilization policy applies to you and the GPUs stayed idle. An **AdminLowUtilization** entry in the Timeline warned about it first and named the time it would stop. A policy in dry-run mode only warns. |
 | `owner_cascade` | `owner workload "<id>" ended; cascading stop on child "<id>"` | The workload was created with an owner workload (`ownerId`), and the owner ended. |
 | `manual` | `the workload is stopped by <user-name>` | You, or a workspace admin or system admin, stopped it. |
@@ -368,8 +373,8 @@ entry is in `conditions` of `GET /api/v1/workloads/<workload-id>`.
   run, so a value that is already reached stops the workload at once. A value above your maximum
   runtime is refused with `403` unless you hold the `workload/long-runtime` grant (workspace
   admins and system admins do). Your maximum is **Max runtime** in **Settings → My policies**.
-- **Queue time.** `PATCH` `pendingTimeout` (a larger value, or `0`) while the workload is still
-  `Pending`; the console has no field for it.
+- **Time to start.** `PATCH` `pendingTimeout` (a larger value, or `0`) before the workload
+  starts; the console has no field for it.
 - **Low utilization.** In **My policies**, **Low utilization reclaim** shows whether a check
   applies to you. A workspace admin or system admin can exempt a workload (the
   `workload/low-util-exempt` grant, `lowUtilizationExempt` on `PATCH`).

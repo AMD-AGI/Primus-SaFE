@@ -1307,6 +1307,16 @@ func TestGetLogQueryStartTime(t *testing.T) {
 	start := created.Add(3 * time.Hour)
 	wl.Status.StartTime = &metav1.Time{Time: start}
 	assert.Equal(t, start.Add(-time.Hour), getLogQueryStartTime(wl))
+
+	// Dispatched before it started -> earliest dispatch - 1h, not earlier than the creation.
+	dispatched := created.Add(90 * time.Minute)
+	wl.Status.Conditions = []metav1.Condition{
+		{Type: string(v1.AdminDispatched), Reason: "run_2_times", LastTransitionTime: metav1.NewTime(start)},
+		{Type: string(v1.AdminDispatched), Reason: "run_1_times", LastTransitionTime: metav1.NewTime(dispatched)},
+	}
+	assert.Equal(t, dispatched.Add(-time.Hour), getLogQueryStartTime(wl))
+	wl.Status.Conditions[1].LastTransitionTime = metav1.NewTime(created.Add(time.Minute))
+	assert.Equal(t, created, getLogQueryStartTime(wl))
 }
 
 // newLogCtx builds a gin context with an empty JSON body for log query parsing.

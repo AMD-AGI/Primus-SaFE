@@ -22,6 +22,7 @@ The SaFE MCP tools (see SKILL.md) take snake_case arguments; the REST API behind
 
 ## Write tools (each needs the user's approval)
 - `workload_create`. Core arguments: `display_name`, `workspace_id`, `kind` (PyTorchJob, TorchFT, Deployment, StatefulSet, Authoring, RayJob, DynamoDeployment, InferaDeployment, Sandbox, AutoscalingRunnerSet, GithubRunner), `images[]`, `resources[] {replica, cpu, gpu, memory, sharedMemory, ephemeralStorage, ephemeralStorageLimit}`, `entry_points[]` (Base64, index-aligned with `resources`), `priority`, `max_retry`, `timeout`, `pending_timeout`, `env`, `is_tolerate_all`. Look up valid workspace and flavor IDs first.
+  - Time limits, in seconds: `pending_timeout` bounds the wait to start (queued, or dispatched with the pods not running yet), counted from the creation or the scheduled start time; `timeout` bounds the run, counted from `startTime`, the first time the workload is Running. Reaching either stops and removes the workload. `pending_timeout` unset or 0 is no limit; `timeout` unset or 0 takes the runtime limit of the workspace policy.
   - Placement: `specified_nodes`, `excluded_nodes`, `nodes_affinity` (required / preferred), `customer_labels`, `force_host_network`.
   - Storage and secrets: `use_workspace_storage`, `workspace_storage_read_only`, `hostpath[]`, `secrets[] {id, type, asEnv}`.
   - Serving: `service`, `liveness`, `readiness`; `dynamo_options` / `infera_options` `{backendFramework, kvTransferBackend, serviceRoles[], multinodeRoles[]}` (`idleRoles[]` for Infera).

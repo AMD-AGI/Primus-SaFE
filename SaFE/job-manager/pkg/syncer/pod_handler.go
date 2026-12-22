@@ -214,6 +214,9 @@ func (r *SyncerReconciler) updateAdminWorkloadByPod(ctx context.Context, clientS
 	if commonworkload.IsCICDScalingRunnerSet(adminWorkload) {
 		updateCICDScalingRunnerSetPhase(adminWorkload, pod)
 		extraStatusFields = map[string]any{"phase": adminWorkload.Status.Phase}
+		if adminWorkload.Status.StartTime != nil {
+			extraStatusFields["startTime"] = adminWorkload.Status.StartTime
+		}
 	}
 	// On the kube-scheduler path a Pending/Unschedulable pod means B should scale up.
 	// Surface that wait on Status.Message. AdminScheduling is only the queue entry
@@ -603,6 +606,9 @@ func updateCICDScalingRunnerSetPhase(adminWorkload *v1.Workload, pod *corev1.Pod
 	switch pod.Status.Phase {
 	case corev1.PodRunning:
 		adminWorkload.Status.Phase = v1.WorkloadRunning
+		if adminWorkload.Status.StartTime == nil {
+			adminWorkload.Status.StartTime = &metav1.Time{Time: time.Now().UTC()}
+		}
 	case corev1.PodPending:
 		adminWorkload.Status.Phase = v1.WorkloadPending
 	default:
