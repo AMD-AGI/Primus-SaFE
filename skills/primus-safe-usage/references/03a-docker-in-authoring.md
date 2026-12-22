@@ -13,14 +13,14 @@ Related: references/03b-privileged-and-403.md
 3. The platform gives the endpoint only (`DOCKER_HOST` in the main container): the image brings the Docker CLI or SDK.
 4. On external capacity the endpoint runs and pulls images; `docker build` (with or without BuildKit), privileged containers, user-defined networks and bind mounts of paths outside the pod's volumes are refused.
 5. It cannot be changed after creation: for an existing dev box, stop it and resume with it on, or create a new one. Stop deletes the pod, so save the image first (g1-16 in 04a). Save as Image keeps the main container filesystem (not mounted volumes), not the images or containers of the Docker endpoint; the sidecar's image store is lost with the pod, so push images you need to a registry or `docker save` them to persistent storage first.
-6. Do not tell the user to mount `docker.sock`, start dockerd in the pod or ask for privileged in order to use docker.
+6. Do not tell the user to mount `docker.sock`, start dockerd in the pod or set `privileged: true` in order to use docker. Without external capacity the `workload/privileged` grant is still needed to turn Docker in Pod on: say so and check whether the user holds it.
 
 The workspace kind is the `external` field of `workspace_get` (`GET /api/v1/workspaces/{id}`). The console shows it only on the workspace detail page, which takes a workspace admin; for others a greyed-out switch means the workspace is not external and they lack the grant. Creating through the MCP tools is a write: say what you will create and get approval.
 
 ## Entries
 
 ### [g1-06] Can I use docker inside a SaFE authoring/dev pod, the way I would on a normal dev machine? What does it take?
-Mark: doc | docs-site: only the CI/CD runners page mentions the feature
+Mark: doc | docs-site: only the CI/CD runners page mentions the feature; answer that the docs site does not state the rest and that it comes from the platform's API docs and code
 Source: Primus-SaFE@f785cf15: SaFE/docs/apis/workload.md:416,437-461; SaFE/common/pkg/workload/docker_in_pod.go:46-50; SaFE/apiserver/pkg/handlers/resources/workload.go:1275-1297; SaFE/job-manager/pkg/dispatcher/docker_in_pod.go:92-153; SaFE/webhooks/pkg/workload_webhook.go:2596-2598,2809-2815
 
 Yes: create it with Docker in Pod on. The main container gets `DOCKER_HOST`, which the Docker CLI and SDKs read [doc]. How the endpoint is provided depends on the workspace:
@@ -48,7 +48,7 @@ Doc: https://amd-agi.github.io/Primus-SaFE/tasks/run-cicd-runners/
 CI/CD needs it too: a runner scale set with `dockerInPod: true` gives each of its jobs an endpoint at `/var/run/docker.sock`; without it the jobs have no Docker [doc].
 
 #### No docs-site page
-The console CI/CD form has the switch on; through the API or MCP, leaving it out means off. The grant is `workload/cicd-privileged`, which default members have. On external capacity the runner uses the node's socket (no `docker build`). A stored AutoscalingRunnerSet, EphemeralRunner or UnifiedJob with no recorded value counts as on, a GithubRunner as off [doc + code].
+The console CI/CD form has the switch on; through the API or MCP, leaving it out means off (except an EphemeralRunner or UnifiedJob that names an AutoscalingRunnerSet: it takes that scale set's value). The grant is `workload/cicd-privileged`, which default members have. On external capacity the runner uses the node's socket (no `docker build`). A stored AutoscalingRunnerSet, EphemeralRunner or UnifiedJob with no recorded value counts as on, a GithubRunner as off [doc + code].
 
 ## Docs vs code differences
 - The docs-site run-cicd-runners page asks for `workload/privileged`; the API docs and role.yaml say `workload/cicd-privileged`, which default members already have. Answer from the code.
