@@ -93,16 +93,19 @@ spec:
 
 ### Building
 
+For new Kubernetes 1.35 builds, run this command from `Scheduler-Plugins/`.
+
 ```bash
 GOWORK=off CGO_ENABLED=0 go build -trimpath -buildvcs=false \
   -ldflags '-X k8s.io/component-base/version.gitVersion=v1.35.4 -X k8s.io/component-base/version.gitMajor=1 -X k8s.io/component-base/version.gitMinor=35 -w' \
   -o bin/kube-scheduler cmd/scheduler/main.go
 ```
 
-`GOWORK=off` takes the dependency versions from the `go.mod` of this module; without it the `go.work` of the
-repository chooses them. `-trimpath -buildvcs=false` keep the build directory and the state of the checkout out
-of the binary. The published images are built this way. The scheduler for Kubernetes 1.32 and 1.33 clusters is
-built in [k8s-1.32](k8s-1.32/README.md).
+`GOWORK=off` selects dependencies from this module's `go.mod`. The published Kubernetes 1.35 image used the
+repository's `go.work`, which selected different versions of `dario.cat/mergo` and `golang.org/x/exp`. The
+command above therefore produces a different binary.
+
+For Kubernetes 1.32 and 1.33 clusters, follow the [k8s-1.32 build instructions](k8s-1.32/README.md).
 
 ### Testing
 
