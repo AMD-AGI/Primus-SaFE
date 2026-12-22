@@ -91,7 +91,8 @@ cleanup: stop and delete the job
 ### From the API
 
 Send `cronJobs` with the create request. This example starts a dev box two hours from now; it
-builds the time with GNU `date` so no date is hard-coded (on macOS use `date -u -v+2H`).
+builds the time with GNU `date` so no date is hard-coded (on macOS use
+`date -u -v+2H +%Y-%m-%dT%H:%M:00.000Z`).
 
 ```bash
 START=$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:00.000Z)
