@@ -46,7 +46,8 @@ What you see tells you which case you are in:
 | A full-page **No access yet**, with your name, e-mail, ID and roles | only `self-read`, or no role that grants more than reading your own record |
 
 An account that holds only `self-read` can read its own record and nothing else. The server
-answers every other request with `403` and the error code `Primus.00051`, except the requests you
+answers every other request made with your account with `403` and the error code `Primus.00051`
+(public endpoints that need no sign-in, such as `GET /api/v1/envs`, still answer), except the requests you
 need to find a workspace: reading your own record and workspace list, signing out, listing the
 workspaces that take requests, and filing, reading and cancelling your own requests. After you are
 granted a workspace, click **Check again** on the **No access yet** page. The deployment side of
