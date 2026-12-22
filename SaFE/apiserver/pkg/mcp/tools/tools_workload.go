@@ -652,8 +652,9 @@ func workloadResume() *mcpserver.MCPTool {
 			"take these from the arguments the workload was created with. " +
 			"An argument left out takes its default, as in a create: without docker_in_pod the workload resumes with no Docker endpoint, " +
 			"and without workspace_storage_read_only its workspace volumes are mounted with their own access modes. " +
-			"An EphemeralRunner or UnifiedJob whose env names a scale set (SCALE_RUNNER_SET_ID) takes that scale set's " +
-			"Docker in Pod setting, whatever docker_in_pod says. " +
+			"For an EphemeralRunner or UnifiedJob whose env names a scale set (SCALE_RUNNER_SET_ID): if that scale set resolves " +
+			"in the same workspace and cluster, its Docker in Pod setting applies, whatever docker_in_pod says; " +
+			"if it does not, docker_in_pod applies, and a resume that leaves it out is refused. " +
 			"An entry of cron_jobs must lie in the future: leave out one whose time has passed. " +
 			"An AutoscalingRunnerSet or GithubRunner does not keep its GitHub credential: " +
 			"pass it again in env, as GITHUB_PAT or RUNNER_TOKEN.",
