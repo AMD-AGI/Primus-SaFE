@@ -14,7 +14,7 @@ Marks: doc = stated in the SaFE docs (docs-site or SaFE/docs/apis); code = found
 
 ### [g3-10] How do I create a SaFE API key for a script, CI or an agent?
 Mark: code | docs-site: not covered | contains [unconfirmed] sentences (see body)
-Source: Primus-SaFE@a852724ed: Web/apps/safe/src/pages/APIKeys/index.vue:70-84; Web/apps/safe/src/utils/authMode.ts:86-104; SaFE/apiserver/pkg/handlers/resources/apikey.go:52-55,77-79; SaFE/apiserver/pkg/handlers/resources/external_guard.go:20-36; SaFE/docs/apis/external-authentication.md:100-125; SaFE/docs/apis/api-key.md:25-82,285-306; docs-site/docs/administration/manage-access-and-quota.md:36-69
+Source: Primus-SaFE@a852724ed: Web/apps/safe/src/pages/APIKeys/index.vue:70-84; Web/apps/safe/src/utils/authMode.ts:86-104; SaFE/apiserver/pkg/handlers/resources/apikey.go:52-55,77-79; SaFE/apiserver/pkg/handlers/resources/external_guard.go:20-36; SaFE/docs/apis/external-authentication.md:100-125; SaFE/docs/apis/api-key.md:25-82,285-306; docs-site/docs/administration/manage-access-and-quota.md:41-74
 Doc: https://amd-agi.github.io/Primus-SaFE/administration/manage-access-and-quota/
 Applies to: the flow depends on the deployment config auth.mode (external or builtin).
 
@@ -22,7 +22,7 @@ When auth.mode is external, the console Artifacts → API Keys page opens the id
 
 ### [g3-11] Can an API key be renewed or rotated? What if it expired? How do I delete it?
 Mark: code | docs-site: not covered | contains [unconfirmed] sentences (see body)
-Source: Primus-SaFE@a852724ed: SaFE/apiserver/pkg/handlers/resources/routers.go:252-257; SaFE/apiserver/pkg/handlers/resources/apikey.go:154-203,226-230,270-330; SaFE/apiserver/pkg/handlers/authority/apikey_token.go:42-49,151-160,211,238; SaFE/docs/apis/api-key.md:176-250,310-360; Web/apps/safe/src/pages/APIKeys/index.vue:44-54; docs-site/docs/administration/manage-access-and-quota.md:36-69
+Source: Primus-SaFE@a852724ed: SaFE/apiserver/pkg/handlers/resources/routers.go:252-257; SaFE/apiserver/pkg/handlers/resources/apikey.go:154-203,226-230,270-330; SaFE/apiserver/pkg/handlers/authority/apikey_token.go:42-49,151-160,211,238; SaFE/docs/apis/api-key.md:176-250,310-360; Web/apps/safe/src/pages/APIKeys/index.vue:44-54; docs-site/docs/administration/manage-access-and-quota.md:41-74
 Doc: https://amd-agi.github.io/Primus-SaFE/administration/manage-access-and-quota/
 
 There is no renew, rotate or modify API. SaFE has only four apikeys routes: `POST` (create), `GET` (list), `GET /current` (only when authenticating with the key itself; returns the expiry time etc. of the key in use) and `DELETE /:id`. The API docs' best practice says "rotate regularly"; in practice you create a new key, switch the script to it, then delete the old one. The maximum validity is 366 days; after expiry a request returns 401 `API key expired`; a deleted key returns `Unavailable`; an IP outside the whitelist returns 403 `IP not allowed`. The list is sorted with unexpired keys first, and each item carries `expirationTime` and `keyHint`. Deletion is a soft delete, is irreversible and the key cannot be reused; you can delete only your own keys (someone else's returns 403). In external mode deletion still works, to revoke old keys that SaFE issued before the switch; the console puts them in a separate "Keys issued before the switch" block. The automatically generated platform key (named `platform-key`, injected into workloads) does not appear in the list, never expires and cannot be deleted by users. Whether a key issued by the identity service can be renewed or rotated in the identity console is not in the SaFE repo and was not verified [unconfirmed].
@@ -37,5 +37,5 @@ SaFE cannot create a scoped key itself: `POST /apikeys` has only the fields name
 
 (Answer from code and say so; items marked [unconfirmed] need confirmation from the SaFE maintainers.)
 
-- docs-site manage-access-and-quota.md:36-69 and SaFE/docs/apis/api-key.md treat "console API Keys → Create" as the only flow and describe only builtin mode; in external mode keys are created in the identity console, and SaFE's own POST /apikeys returns 403 when the apiserver is called directly (resources/apikey.go:53); the docs do not mention this (SaFE/docs/apis/external-authentication.md:118 explains it, but it is not user-facing documentation).
+- docs-site manage-access-and-quota.md:41-74 and SaFE/docs/apis/api-key.md describe only the builtin-mode flow "console API Keys → Create"; the docs-site manage-users and request-workspace-access pages state that in external mode SaFE refuses to create keys and keys come from the identity provider, but not where in the provider to create one. In external mode keys are created in the identity console (resources/apikey.go:53).
 - The docs have no user-facing description of renewal, rotation, expiry, deletion or scoped keys.
