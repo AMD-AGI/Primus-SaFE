@@ -125,8 +125,8 @@ The same data is available through the API, authenticated with your login sessio
 |----------|---------|
 | `GET /api/v1/llm-gateway/binding` | Your binding status |
 | `GET /api/v1/llm-gateway/summary` | All-time spend |
-| `GET /api/v1/llm-gateway/usage` | Usage by model |
-| `GET /api/v1/llm-gateway/tags/usage` | Usage by tag (currently an empty result) |
+| `GET /api/v1/llm-gateway/usage?start_date=<YYYY-MM-DD>&end_date=<YYYY-MM-DD>` | Usage by model |
+| `GET /api/v1/llm-gateway/tags/usage?start_date=<YYYY-MM-DD>&end_date=<YYYY-MM-DD>` | Usage by tag (currently an empty result) |
 | `GET`, `PUT`, `DELETE /api/v1/llm-gateway/budget` | Read, set (`{"max_budget": <number greater than 0>}`) or remove your budget |
 
 Primus-SaFE creates your key **without a spending limit**, including the key it creates for you on
