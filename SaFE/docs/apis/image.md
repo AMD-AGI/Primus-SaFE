@@ -159,7 +159,7 @@ Import image from external registry to internal Harbor.
 ```
 
 **Response Fields**:
-- `state`: Always `0`. Do not use it to tell the outcomes apart; failures are returned as HTTP errors.
+- `state`: Always `0`. Do not use it to tell the outcomes apart; a request that is not accepted returns an HTTP error. An import that was accepted runs asynchronously and can still fail later: it then shows the status `Failed`.
 - `message`: Empty when the import is started; a short notice when the image already exists.
 - `alreadyImageId`: `0` when the import is started. A non-zero value is the ID of the existing image record with the same destination tag, and no new import is started.
 
