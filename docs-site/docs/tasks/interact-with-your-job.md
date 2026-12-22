@@ -18,7 +18,8 @@ mounted. Use it to prototype, debug, and prepare your environment before launchi
 session rather than a job to complete, retries, failover, and hang detection are off.
 
 It's the easiest way to give someone hands-on GPU access **without granting them access to the
-cluster** — they work inside their own pod, nothing more.
+cluster**: they work in a shell inside a pod. Other members of the workspace can open a shell in that pod too
+(see [Connect to a running pod](#connect-to-a-running-pod)).
 
 ### Start a dev box (console)
 
@@ -79,8 +80,8 @@ reach.
 
 Open a terminal on a pod directly from the console: click **SSH** on the pod (in the workload list,
 or on the pod's row in the detail page), choose the container and the shell, and click **Open
-Webshell**. It's a WebSocket terminal supporting `bash` / `sh` / `zsh`. Limits: up to 10 concurrent sessions
-per user, auto-disconnect after 30 minutes idle, and no file upload/download (use volume mounts).
+Webshell**. It's a WebSocket terminal supporting `bash` / `sh` / `zsh`, with no file upload/download
+(use volume mounts).
 
 ### SSH (terminal, port 2222)
 
@@ -96,6 +97,8 @@ ssh <userId>.<podId>.<container>.bash.<workspace>@<gateway-host> -p 2222
 The user name joins five parts with dots: your user ID, the pod ID, the container name, the shell
 (`bash` in the generated command) and the workspace ID. The gateway refuses a name that lacks one of
 them.
+
+The gateway closes an SSH connection after 2 hours with no session or port-forwarding data.
 
 This also works with `scp` and VS Code Remote-SSH, so you can treat a dev box (or any job pod)
 like a remote development machine.
