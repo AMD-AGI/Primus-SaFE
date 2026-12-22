@@ -1291,6 +1291,57 @@ func TestSkill_CurlOnlyForTheLogDownload(t *testing.T) {
 	}
 }
 
+// The assistant that answers a SaFE user from these tools read "my workloads" as every workload of the workspace (no user_id) and
+// the per-node figure of flavor_avail as the GPUs a workspace has free. The descriptions of a tool and of its arguments are what steer a model's call, so the two say
+// which field answers: user_id from user_self for a user's own workloads, and availQuota of workspace_get for what a workspace has left.
+func TestToolDescriptions_NameTheFieldThatAnswers(t *testing.T) {
+	t.Parallel()
+	found := map[string]*mcpserver.MCPTool{}
+	for _, tl := range RegisterAllTools() {
+		found[tl.Name] = tl
+	}
+	list, avail := found["workload_list"], found["flavor_avail"]
+	if list == nil || avail == nil {
+		t.Fatalf("workload_list or flavor_avail is not served: %v %v", list, avail)
+	}
+	props, _ := list.InputSchema["properties"].(map[string]any)
+	userID, _ := props["user_id"].(map[string]any)
+	userIDDesc, _ := userID["description"].(string)
+	for _, want := range []string{"Without user_id", "not limited to the caller's own workloads", "the workspace_id given", "other users' included", "one page at a time", `"my workloads"`, "user_self", "as user_id"} {
+		if !strings.Contains(list.Description, want) {
+			t.Errorf("workload_list description lacks %q: %s", want, list.Description)
+		}
+	}
+	for _, want := range []string{"user_self", "not limited to the caller's own workloads"} {
+		if !strings.Contains(userIDDesc, want) {
+			t.Errorf("workload_list's user_id argument lacks %q: %s", want, userIDDesc)
+		}
+	}
+	for _, want := range []string{"one node of a flavor", "capacity per node minus the configured reserves", "per-node figure", "not the free resources of a workspace",
+		"availQuota of workspace_get"} {
+		if !strings.Contains(avail.Description, want) {
+			t.Errorf("flavor_avail description lacks %q: %s", want, avail.Description)
+		}
+	}
+	if strings.Contains(avail.Description, "still free") {
+		t.Errorf("flavor_avail is not a free-resources figure: %s", avail.Description)
+	}
+}
+
+// The tool skill said the same wrong thing as the old description: free capacity of a flavor.
+func TestSkill_FlavorAvailIsPerNodeAndMyWorkloadsNeedTheUserID(t *testing.T) {
+	t.Parallel()
+	for name, text := range skillFiles(t) {
+		if strings.Contains(text, "resources still free for that flavor") || strings.Contains(text, "free capacity of one") {
+			t.Errorf("%s still calls flavor_avail a free-resources figure", name)
+		}
+	}
+	files := skillFiles(t)
+	if !strings.Contains(files["SKILL.md"], "`availQuota` of `workspace_get`") || !strings.Contains(files["SKILL.md"], "\"my workloads\" is `user_id` from `user_self`") {
+		t.Errorf("SKILL.md does not say where a workspace's remaining quota and a user's own workloads come from")
+	}
+}
+
 // Cutting text, or applying the tail, is a reason to say truncated even when nothing was
 // dropped for size.
 func TestBoundedReplies_CutTextAndTailAreReported(t *testing.T) {

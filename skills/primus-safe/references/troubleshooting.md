@@ -5,7 +5,7 @@ Always start from the workload detail: `workload_get`. Fields that matter: `phas
 ## Workload Pending
 1. `message` names the stage: waiting in the queue, waiting for capacity, or not schedulable.
 2. Queue: `queuePosition` > 0 means other workloads are ahead in the workspace; priority (0/1/2) and the workspace `queuePolicy` / `enablePreempt` decide order.
-3. Capacity: compare requested `resources` (gpu x replica) with `flavor_avail` for the workspace's flavor and with `node_list` (`workspace_id`, `available=true`, `brief=true`). A multi-node job needs all replicas placed at once (gang scheduling): reduce replicas or wait.
+3. Capacity: compare requested `resources` (gpu x replica) with the workspace's `availQuota` (`workspace_get`), with `flavor_avail` for the workspace's flavor (one node's capacity, to see whether one replica fits a node) and with `node_list` (`workspace_id`, `available=true`, `brief=true`). A multi-node job needs all replicas placed at once (gang scheduling): reduce replicas or wait.
 4. Workspace has `currentNodeCount` 0 or fewer than `targetNodeCount`: nodes are not yet added; an admin has to add them.
 5. Nodes unavailable (taints): `node_list` with `workspace_id` and `available=false`, and read each `message`. For a functional test on tainted hardware, a workload may be submitted with `isTolerateAll: true`.
 6. The console phase can lag the real pod state; confirm with `pods[].phase`.

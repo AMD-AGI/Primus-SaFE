@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"k8s.io/klog/v2"
 
@@ -33,20 +35,64 @@ const apiCallTimeout = 30 * time.Second
 // no timeout at all.
 var APICallClient = &http.Client{Timeout: apiCallTimeout}
 
-// extractErrorCode pulls out the SaFE-style errorCode field from a REST error
-// body, returning "" if the body isn't recognisable JSON. Used by APICall to
-// surface a stable error identifier without echoing the full body to LLMs.
-func extractErrorCode(body []byte) string {
-	if len(body) == 0 {
-		return ""
+// errorMessageMax is the most characters of the apiserver's reason that APICall
+// passes on to MCP callers, the ellipsis that marks a cut included.
+const errorMessageMax = 300
+
+// errorProbeMax is the most bytes of an error body APICall reads a code and a
+// reason from. A refusal that echoes a caller's request back can be as large as
+// the request (megabytes); decoding all of it to keep 300 characters would cost
+// memory for nothing, so a body over this has neither and the error is the
+// status alone.
+const errorProbeMax = 64 * 1024
+
+// extractError pulls out the SaFE-style errorCode and errorMessage fields from
+// a REST error body: "" for both if the body isn't a JSON object or is longer
+// than errorProbeMax, and "" for a field that is absent or is not a string,
+// whatever the other one is. Used by APICall to surface a stable error
+// identifier and the apiserver's own one-line reason without echoing the rest
+// of the body to LLMs.
+func extractError(body []byte) (code, message string) {
+	if len(body) == 0 || len(body) > errorProbeMax {
+		return "", ""
 	}
-	var probe struct {
-		ErrorCode string `json:"errorCode"`
-	}
+	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(body, &probe); err != nil {
-		return ""
+		return "", ""
 	}
-	return probe.ErrorCode
+	text := func(key string) string {
+		var s string
+		if err := json.Unmarshal(probe[key], &s); err != nil {
+			return ""
+		}
+		return s
+	}
+	return text("errorCode"), text("errorMessage")
+}
+
+// oneLine makes the apiserver's reason fit one line of an error: each run of
+// white space or control characters inside it becomes one space, a run at
+// either end is dropped, and what is left is cut to errorMessageMax characters,
+// the last of them an ellipsis when something was cut. One pass that stops at
+// the cut or at the end of the message, which extractError has bounded.
+func oneLine(message string) string {
+	out := make([]rune, 0, errorMessageMax+2)
+	gap := false
+	for _, r := range message {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			gap = len(out) > 0
+			continue
+		}
+		if gap {
+			out = append(out, ' ')
+			gap = false
+		}
+		out = append(out, r)
+		if len(out) > errorMessageMax {
+			return string(out[:errorMessageMax-1]) + "…"
+		}
+	}
+	return string(out)
 }
 
 // APICall makes an internal HTTP request to the SaFE REST API, forwarding auth headers from the MCP context.
@@ -106,13 +152,32 @@ func APICall(ctx context.Context, method, relPath string, body any) (any, error)
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		// Don't echo the raw REST body to MCP clients (and therefore to LLM
 		// transcripts/logs): only pass through status + the apiserver's
-		// stable errorCode field. Full body still goes to klog for ops.
+		// stable errorCode field, and for a client error (4xx) its errorMessage,
+		// the reason the request was refused ("forbidden", "not found", what
+		// is wrong with it), as one line of at most errorMessageMax characters.
+		// That is the string the REST call itself answers the same caller, with
+		// the same credentials. The message of any other status stays out: a
+		// server error's can be the raw Go error of an internal failure (an
+		// error the handlers do not know becomes a 500 that carries its text: a
+		// database or network error, with the addresses in it), which is not
+		// told apart from a fixed message here, so none is passed on; and a 3xx
+		// that gets here (Go's client follows a 301, 302, 303, 307 or 308 that
+		// has a Location) is no refusal, so it has no reason to pass on. Full
+		// body still goes to klog for ops.
 		klog.Warningf("MCP APICall %s %s -> %s body=%s", method, relPath, resp.Status, strings.TrimSpace(string(respBody)))
-		errorCode := extractErrorCode(respBody)
-		if errorCode != "" {
-			return nil, fmt.Errorf("api %s %s: %s (%s)", method, relPath, resp.Status, errorCode)
+		errorCode, errorMessage := extractError(respBody)
+		if resp.StatusCode < http.StatusBadRequest || resp.StatusCode >= http.StatusInternalServerError {
+			errorMessage = ""
 		}
-		return nil, fmt.Errorf("api %s %s: %s", method, relPath, resp.Status)
+		errorMessage = oneLine(errorMessage)
+		out := fmt.Sprintf("api %s %s: %s", method, relPath, resp.Status)
+		if errorCode != "" {
+			out += " (" + errorCode + ")"
+		}
+		if errorMessage != "" {
+			out += ": " + errorMessage
+		}
+		return nil, errors.New(out)
 	}
 	if len(respBody) == 0 {
 		return map[string]any{}, nil
