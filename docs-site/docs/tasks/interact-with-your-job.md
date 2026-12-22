@@ -78,9 +78,9 @@ reach.
 
 ### WebShell (browser)
 
-Open a terminal on a pod directly from the console: click **SSH** on the pod (in the workload list,
-or on the pod's row in the detail page), choose the container and the shell, and click **Open
-Webshell**. It's a WebSocket terminal supporting `bash` / `sh` / `zsh`, with no file upload/download
+Open a terminal on a pod directly from the console: open the workload's detail page, click **SSH** on
+the pod's row, choose the container and the shell, and click **Open Webshell**. (**SSH** in the
+**Authoring** list only copies the SSH command.) It's a WebSocket terminal supporting `bash` / `sh` / `zsh`, with no file upload/download
 (use volume mounts).
 
 ### SSH (terminal, port 2222)
