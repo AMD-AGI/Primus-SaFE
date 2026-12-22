@@ -23,9 +23,12 @@ the jobs, then scales them back down. A runner scale set is a workload of kind
   will use multi-node unified jobs). See [Manage access & quota](/administration/manage-access-and-quota).
 - You hold the **`workload/cicd-privileged`** grant in that workspace. The built-in `default` role
   grants it to workspace members, and workspace administrators and system administrators hold it as
-  well. Runner pods run privileged containers (the Docker-in-Docker daemon that workflow steps use,
-  and the runner itself), so creating or changing a runner scale set, a runner or a unified job takes
-  that grant; without it the request is refused with `403`. These kinds need no `workload/privileged`
+  well. Runner scale sets and unified jobs run privileged containers (the runner itself, plus the
+  Docker-in-Docker daemon that workflow steps use when Docker in Pod is on), so creating or changing a
+  runner scale set, a runner or a unified job takes that grant; without it the request is refused with
+  `403`. In a workspace with external capacity these Pods are not privileged and, with Docker in Pod
+  on, use the node's per-pod Docker socket instead of a daemon (it runs and pulls images but does not
+  build them); the grant is still required. These kinds need no `workload/privileged`
   grant unless the request sets `privileged` itself or mounts a host path the workspace does not
   declare. Runners and unified jobs are started as the scale
   set's user, so that user needs the grant for as long as the scale set runs.

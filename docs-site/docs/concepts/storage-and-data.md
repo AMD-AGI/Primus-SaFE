@@ -29,10 +29,11 @@ A `hostpath` volume with `enableUserDir` gives every user a directory of their o
 `<volume>/users/<your user id>` (for example `/shared_nfs/users/<your user id>`). It is mounted
 into your workloads automatically, and into no one else's: keep private data, code and
 checkpoints there. The volume can also list shared directories (`sharedPaths`), such as model
-and cache directories. They apply only to Pods that run on external capacity, when the deployment mounts user
-directories for them: each such Pod then mounts your directory and these shared directories instead
-of the whole volume; Pods on the
-cluster's own nodes are not affected by them.
+and cache directories. What they add to a Pod's mounts applies only on external capacity, when the
+deployment mounts user directories there: each such Pod then mounts your directory and these shared
+directories instead of the whole volume. Pods on the cluster's own nodes mount the volume as usual;
+there a read-only shared path only keeps a sandbox from mounting it, or a path that overlaps it,
+read-write (see [Read-write directories in a sandbox](#read-write-directories-in-a-sandbox)).
 
 What a workload sees by default depends on its type, through the volume's `scopes`. A common
 setup, used for example for `/shared_nfs`, mounts the whole volume into development
