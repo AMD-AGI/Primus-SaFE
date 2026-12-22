@@ -12,10 +12,14 @@ the version in `go.mod`:
 
 ```bash
 GOWORK=off GOTOOLCHAIN=go1.24.2 go test ./pkg/topologyipsort/
-GOWORK=off GOTOOLCHAIN=go1.24.2 CGO_ENABLED=0 go build \
+GOWORK=off GOTOOLCHAIN=go1.24.2 CGO_ENABLED=0 go build -trimpath -buildvcs=false \
   -ldflags '-X k8s.io/component-base/version.gitVersion=v0.0.<date> -w' \
   -o bin/kube-scheduler cmd/scheduler/main.go
 ```
+
+The published 1.32 build uses `-trimpath` to remove local paths and `-buildvcs=false` to omit VCS metadata.
+To reproduce its binary, match the source commit, `gitVersion`, Go toolchain and build settings. On
+`linux/amd64`, check `go env GOAMD64` as well. Different CPU targets can produce different machine code.
 
 Keep the `v0.0.` prefix of `gitVersion`. The value must begin with `v<major>.<minor>.<patch>`, or the binary
 panics when it starts. With major and minor 0 the scheduler takes the Kubernetes version of its libraries, 1.32,
