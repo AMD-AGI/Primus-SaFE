@@ -28,7 +28,7 @@ Any SaFE usage or capability question of the form "how do I", "can I", "why can'
 ## Pitfalls that already caused wrong answers
 
 - "My workloads" means this user's workloads: filter `workload_list` by the user (`user_id`, from `user_self`), not the whole workspace (skills/primus-safe/SKILL.md).
-- `flavor_avail` is a single-node figure after system reserve. It is not free GPUs. Free capacity is the workspace `availQuota` (`workspace_get`) or per-node `availResources` (references/11a).
+- `flavor_avail` is a single-node figure after system reserve. It is not free GPUs. Free capacity is the workspace `availQuota` (`workspace_get`), or per-node `availResources` when the workspace has its own nodes; an external workspace counts a budget, so use only `availQuota` there (references/11a).
 - Exit code 137 is any SIGKILL; it is OOM only if the container `reason` is `OOMKilled` (references/06).
 - Pending: read `message` and `queuePosition` first; "In queue - …" messages are decoded in references/05a.
 - Docker in an Authoring pod: turn on Docker in Pod when creating the workload (references/03a; 403 in 03b). Do not tell the user to mount docker.sock, that it is still in development or that the console has no option. No grant on external capacity (where `docker build` is refused); elsewhere `workload/privileged` (CI/CD kinds: `workload/cicd-privileged`).
