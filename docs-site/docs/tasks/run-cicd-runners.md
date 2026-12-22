@@ -29,9 +29,11 @@ the jobs, then scales them back down. A runner scale set is a workload of kind
   `403`. In a workspace with external capacity these Pods are not privileged and, with Docker in Pod
   on, use the node's per-pod Docker socket instead of a daemon (it runs and pulls images but does not
   build them); the grant is still required. These kinds need no `workload/privileged`
-  grant unless the request sets `privileged` itself, or names a host path that the workspace does not
-  declare or that reaches a workspace volume with `requiresPrivilegedGrant`. Runners and unified jobs are started as the scale
-  set's user, so that user needs the grant for as long as the scale set runs.
+  grant unless the request sets `privileged` itself, or adds a `hostpath` entry that the workspace does
+  not declare or that reaches a workspace volume with `requiresPrivilegedGrant`. The workspace's own
+  volumes with `requiresPrivilegedGrant` are mounted into these kinds on the `workload/cicd-privileged`
+  grant. Runners and unified jobs are started as the scale set's user, so that user needs the grant for
+  as long as the scale set runs.
 - A **GitHub App** (recommended) or a **personal access token (PAT)** with permission to register
   runners for your repository or organization.
 - A **runner container image** the cluster can pull (build one below).
