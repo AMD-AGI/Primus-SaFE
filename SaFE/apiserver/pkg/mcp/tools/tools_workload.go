@@ -154,7 +154,8 @@ func workloadCreateSchema() map[string]any {
 				"A Sandbox with egress control cannot use it. "+
 				"In a workspace with external capacity: the node's per-pod socket at /var/run/docker.sock, no grant; it runs and pulls images, "+
 				"and refuses docker build, privileged containers, user-defined networks and bind mounts of paths outside the pod's volumes. "+
-				"Elsewhere: a Docker daemon sidecar in the pod, at unix:///var/run/dind/docker.sock (/var/run/docker.sock for a CI/CD runner), "+
+				"Elsewhere: a Docker daemon sidecar in the pod (needs Kubernetes 1.29 or later), "+
+				"at unix:///var/run/dind/docker.sock (/var/run/docker.sock for a CI/CD runner), "+
 				"which requires the workload/privileged grant, or workload/cicd-privileged for a CI/CD kind"),
 		},
 		"required": []string{"display_name", "workspace_id", "kind", "images", "resources"},
