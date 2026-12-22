@@ -48,7 +48,7 @@ Doc: https://amd-agi.github.io/Primus-SaFE/tasks/run-cicd-runners/
 CI/CD needs it too: a runner scale set with `dockerInPod: true` gives each of its jobs an endpoint at `/var/run/docker.sock`; without it the jobs have no Docker [doc].
 
 #### No docs-site page
-The console CI/CD form has the switch on; through the API or MCP, leaving it out means off (except an EphemeralRunner or UnifiedJob that names an AutoscalingRunnerSet: it takes that scale set's value). The grant is `workload/cicd-privileged`, which default members have. On external capacity the runner uses the node's socket (no `docker build`). A stored AutoscalingRunnerSet, EphemeralRunner or UnifiedJob with no recorded value counts as on, a GithubRunner as off [doc + code].
+The console CI/CD form has the switch on; through the API or MCP, leaving it out means off (except an EphemeralRunner or UnifiedJob that names an AutoscalingRunnerSet: it takes that scale set's value). The grant is `workload/cicd-privileged`, which default members have. On external capacity the runner uses the node's socket (no `docker build`). Without external capacity the daemon is a sidecar here too, so it needs Kubernetes 1.29 or later, else dispatch fails. A stored AutoscalingRunnerSet, EphemeralRunner or UnifiedJob with no recorded value counts as on, a GithubRunner as off [doc + code].
 
 ## Docs vs code differences
 - The docs-site run-cicd-runners page asks for `workload/privileged`; the API docs and role.yaml say `workload/cicd-privileged`, which default members already have. Answer from the code.
