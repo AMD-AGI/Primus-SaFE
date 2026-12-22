@@ -58,13 +58,16 @@ const derivedLateral = ` LEFT JOIN LATERAL (
 
 // Column expressions of the workload table (alias w, with derivedLateral as d). A filter on a
 // value the row does not carry matches nothing, so workspace and kind filters narrow only rows that
-// have them. The phase and the end are the stored ones; derived ones (derivedLateral) only stand in
-// for a row that has none, and an end is derived only while the stored phase is empty or one that
-// ends a workload (Succeeded, Failed, Stopped), so a row SaFE reports running is never ended.
+// have them. The dispatcher labels a workload's Pods with the workspace but not every object it
+// creates, so a row of a workload SaFE dispatched falls back to its namespace, which is named after
+// the workspace, as telemetry-gateway does for the workspace label. The phase and the end are the
+// stored ones; derived ones (derivedLateral) only stand in for a row that has none, and an end is
+// derived only while the stored phase is empty or one that ends a workload (Succeeded, Failed,
+// Stopped), so a row SaFE reports running is never ended.
 var (
 	exprID        = `COALESCE(NULLIF(w.labels->>'` + LabelWorkloadID + `', ''), CASE WHEN w.origin = '` + originSaFE + `' THEN w.name END, '')`
 	exprSafeUID   = `COALESCE(NULLIF(w.labels->>'` + LabelWorkloadUID + `', ''), CASE WHEN w.origin = '` + originSaFE + `' THEN w.uid END, '')`
-	exprWorkspace = `COALESCE(NULLIF(w.labels->>'` + LabelWorkspaceID + `', ''), CASE WHEN w.origin = '` + originSaFE + `' THEN w.namespace END, '')`
+	exprWorkspace = `COALESCE(NULLIF(w.labels->>'` + LabelWorkspaceID + `', ''), CASE WHEN w.origin = '` + originSaFE + `' OR w.labels->>'` + LabelWorkloadID + `' <> '' THEN w.namespace END, '')`
 	exprKind      = `COALESCE(NULLIF(w.labels->>'` + LabelWorkloadKind + `', ''), w.kind, '')`
 	exprPhase     = `COALESCE(NULLIF(w.phase, ''), d.phase, '')`
 	exprEnd       = `COALESCE(w.end_at, CASE WHEN w.phase IN ('', 'Succeeded', 'Failed', 'Stopped') THEN d.finished_at END)`
