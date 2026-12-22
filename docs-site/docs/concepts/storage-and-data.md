@@ -32,8 +32,10 @@ checkpoints there. The volume can also list shared directories (`sharedPaths`), 
 and cache directories. What they add to a Pod's mounts applies only on external capacity, when the
 deployment mounts user directories there: each such Pod then mounts your directory and these shared
 directories instead of the whole volume. Pods on the cluster's own nodes mount the volume as usual;
-there a read-only shared path only keeps a sandbox from mounting it, or a path that overlaps it,
-read-write (see [Read-write directories in a sandbox](#read-write-directories-in-a-sandbox)).
+a read-only shared path does not make that directory read-only there, so a Pod that mounts a writable
+volume whole can write to it. It only keeps a sandbox from listing the directory, or a path that
+overlaps it, as a read-write `hostpath` entry (see
+[Read-write directories in a sandbox](#read-write-directories-in-a-sandbox)).
 
 What a workload sees by default depends on its type, through the volume's `scopes`. A common
 setup, used for example for `/shared_nfs`, mounts the whole volume into development

@@ -67,7 +67,7 @@ Distributed jobs run long, so set these as needed:
 
 | Setting | What it does |
 |---------|--------------|
-| `priority` | Low / Medium / High — a higher priority is served first. It preempts lower-priority workloads only when the workspace has `enablePreempt` on. |
+| `priority` | Low / Medium / High — a higher priority is served first. It preempts lower-priority workloads only when the workspace has `enablePreempt` on and has no external capacity. |
 | `timeout` | Maximum run time before the job is stopped. |
 | `maxRetry` | How many times to auto-retry on failure (works with checkpoint/restart). Default `0`, which is off; in the console it is the **autoRecovery** switch under **Advanced Options**. |
 | `dependencies` | Run only after another workload finishes. |

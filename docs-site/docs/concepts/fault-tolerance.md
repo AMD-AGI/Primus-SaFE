@@ -38,7 +38,8 @@ When a node or GPU fails under a running job:
 `maxRetry` defaults to `0`, and with `0` a workload that loses its node is not failed over: it ends
 `Failed`. To enable failover, switch **autoRecovery** on under **Advanced Options** in the Create
 form (the retry count then starts at 5 and can go up to 50), or send `maxRetry` between `1` and `50`
-through the API. Preemption goes through the same mechanism and is not limited by `maxRetry`. Authoring dev boxes
+through the API. Preemption goes through the same mechanism and is not limited by `maxRetry`;
+workspaces with external capacity never preempt. Authoring dev boxes
 never retry or fail over.
 :::
 

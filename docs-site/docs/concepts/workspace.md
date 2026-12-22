@@ -92,7 +92,7 @@ tasks, so the schedulable amount is slightly below the raw flavor totals.
 
 - **Queue policy** — `fifo` (strict submission order; a blocked job holds the line) or
   `balance` (any job that fits can run; still honors priority).
-- **Preemption** — when `enablePreempt` is on, a higher-priority workload can preempt a
+- **Preemption** — when `enablePreempt` is on (it has no effect in a workspace with external capacity), a higher-priority workload can preempt a
   lower-priority one in the same workspace.
 - **Max runtime** and **idle time** — time caps after which a workload is automatically terminated.
   They are set by **policies**, not by the workspace: see **Settings → My policies** for the limits
