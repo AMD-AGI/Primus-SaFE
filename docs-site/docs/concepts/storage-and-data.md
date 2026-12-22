@@ -27,8 +27,11 @@ A workload can also ask for host paths of its own with `hostpath`. Each entry mu
 
 A `hostpath` volume with `enableUserDir` gives every user a directory of their own,
 `<volume>/users/<your user id>` (for example `/shared_nfs/users/<your user id>`). It is mounted
-into your workloads automatically, and into no one else's: keep private data, code and
-checkpoints there. The volume can also list shared directories (`sharedPaths`), such as model
+into your workloads automatically: keep your code and checkpoints there. It is not a guarantee of
+privacy. A workload that mounts a directory above it, such as the whole tree, can reach it, and on
+external capacity a Pod mounts the whole volume, every user directory included, unless the
+deployment mounts user directories there (`external_execution.user_dir_mounts`, off by default).
+The volume can also list shared directories (`sharedPaths`), such as model
 and cache directories. What they add to a Pod's mounts applies only on external capacity, when the
 deployment mounts user directories there: each such Pod then mounts your directory and these shared
 directories instead of the whole volume. Pods on the cluster's own nodes mount the volume as usual;

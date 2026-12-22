@@ -16,6 +16,15 @@ A brand-new account (however it was created) can do almost nothing until an admi
 workspace access — the only exception is a [default/public workspace](/concepts/workspace),
 which every user can see.
 
+:::note Builtin authentication
+This page describes `auth.mode: builtin`, the default. With `auth.mode: external` an identity
+provider owns sign-in, accounts, API keys and platform roles: registration and `POST /api/v1/login`
+are not served (`404`), users cannot be deleted here, and freezing a user, setting a password,
+creating an API key or granting `system-admin` / `system-admin-readonly` is refused (`403`).
+Workspace access is still assigned as described below. See
+`SaFE/docs/apis/external-authentication.md`.
+:::
+
 <!-- @test
 scope: page
 mode: contract
@@ -231,6 +240,9 @@ curl -X PATCH https://<your-console>/api/v1/users/<userId> \
 The underlying access model is described in [Workspace → Access model](/concepts/workspace#access-model-brief).
 
 ## Freeze or remove a user
+
+Both apply to builtin authentication only; with `auth.mode: external`, do this at the identity
+provider.
 
 - **Freeze** (revoke access without deleting) — set `restrictedType: 1` via the same PATCH; a
   frozen user cannot use the system. Set back to `0` to restore.
