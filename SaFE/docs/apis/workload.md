@@ -76,6 +76,7 @@ Create a new workload.
   "preheat": true,
   "nodesAffinity": "required",
   "privileged": false,
+  "dockerInPod": false,
   "useWorkspaceStorage": true, 
   "forceHostNetwork": false
 }
@@ -412,9 +413,10 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 | userEntity.id                | string   | No       | The workload will be created using that specific user ID. This field is only accessible to administrators; for any other caller it is ignored.                                                           |
 | userEntity.name              | string   | No       | The workload will be created using that specific user name. This field is only accessible to administrators; for any other caller it is ignored.                                                         |
 | privileged                   | bool     | No       | Whether to run the workload in privileged mode. Creating one requires the `workload/privileged` grant in the workspace (the important-user role grants it to the important users of the workspace; workspace administrators and system administrators hold it as well).                                  |
+| dockerInPod                  | bool     | No       | Whether the workload's pods get a Docker endpoint, exported to the main container as `DOCKER_HOST`. Default false. See [Docker in Pod](#docker-in-pod). It cannot be changed after creation. |
 | useWorkspaceStorage          | bool     | No       | Whether to use the workspace storage for workload. Default true.                                                                                                                                          |
 | workspaceStorageReadOnly     | bool     | No       | Whether to mount every workspace volume read-only, whatever its access mode. On external nodes the user directory is not mounted and shared paths are read-only. Cannot be changed after creation. Default false. |
-| hostpath                     | []string | No       | Host paths to mount into the workload. Each must be the directory a `hostpath` volume of the workspace mounted into the workload's scope mounts (`hostPath`, joined with `subPath`), or a directory under it, but not, for a volume with `enableUserDir`, that directory itself or its `users` directories; it is mounted read-only when that volume is `ReadOnlyMany`. Any other host path, and any path that reaches a volume with `requiresPrivilegedGrant`, requires the `workload/privileged` grant in the workspace (the important-user role grants it to the important users of the workspace; workspace administrators and system administrators hold it as well). |
+| hostpath                     | []string | No       | Host paths to mount into the workload. Each must be the directory a `hostpath` volume of the workspace mounted into the workload's scope mounts (`hostPath`, joined with `subPath`), or a directory under it, but not, for a volume with `enableUserDir`, that directory itself or its `users` directories; it is mounted read-only when that volume is `ReadOnlyMany`. Any other host path, and any path that reaches a volume with `requiresPrivilegedGrant`, requires the `workload/privileged` grant in the workspace (the important-user role grants it to the important users of the workspace; workspace administrators and system administrators hold it as well). A Sandbox may name only declared paths, whatever its creator holds, and mounts them read-only, except the entries its annotation `primus-safe.workload.hostpath.readwrite` lists (a JSON array; accepted only with `useWorkspaceStorage` false and `workspaceStorageReadOnly` unset, with no entry inside another, for entries under a single writable `hostpath` volume of the workspace without `enableUserDir` or `subPath`, which no `hostpath` volume of another workspace of the cluster contains, and that contain the directory of no other `hostpath` volume of the cluster's workspaces and overlap the user directories of none). A request cannot set that annotation; the sandbox service sets it. |
 | forceHostNetwork             | bool     | No       | Whether to use host network forcibly. Default logic relies on task size: it triggers only for multi-node tasks using full GPU allocation.                                                    |
 | proxyAuth                    | object   | No       | CICD (`AutoscalingRunnerSet`/`GithubRunner`) only: egress proxy credential the runner registers through, with `username` and `password`. It is written to the runner's Secret and never to the workload env. |
 | ownerId                      | string   | No       | ID of an owner workload this workload is bound to. The owner must exist and cannot be the workload itself; the workload is stopped when its owner ends                                                    |
@@ -431,6 +433,42 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 | TorchFT | Fixed to `1` (lighthouse) | `len(specifiedNodes)` (workers) |
 | RayJob | Fixed to `1` (head) | `len(specifiedNodes) - 1` (workers) |
 | Other types | `len(specifiedNodes)` | N/A |
+
+#### Docker in Pod
+
+`dockerInPod: true` gives the workload's pods a Docker endpoint. The main container gets `DOCKER_HOST`, which the Docker CLI and SDKs read, so they work without further setup. The platform adds the endpoint only: the image provides the Docker CLI or SDK it uses. Every workload kind accepts it.
+
+| Workspace | Endpoint | Grant |
+|-----------|----------|-------|
+| With external capacity | The node's per-pod Docker socket, mounted at `/var/run/docker.sock`. The pod sees and controls only the containers it starts; they share the pod's network and resource limits. Privileged containers, user-defined networks and bind mounts of paths outside the pod's volumes are refused. The endpoint runs and pulls images; it does not build them (`docker build`, with or without BuildKit, is refused). | None |
+| Without external capacity | A Docker daemon sidecar in the pod, reached at `unix:///var/run/dind/docker.sock`. The daemon mounts the main container's volumes at the same paths, so they can be bind-mounted into the containers it starts. | `workload/privileged` in the workspace (important users of the workspace, workspace administrators and system administrators). CI/CD kinds take `workload/cicd-privileged` instead. |
+
+- A request that leaves `dockerInPod` out creates the workload with Docker in Pod off, whatever its kind: the jobs of an `AutoscalingRunnerSet` created without it have no Docker. A resume takes the value from its body as a create does; the GET response carries the value to send back.
+- A workload stored without a value counts as on when it is an `AutoscalingRunnerSet`, `EphemeralRunner` or `UnifiedJob`, and as off when it is of any other kind, `GithubRunner` included.
+- The Docker daemon sidecar is limited to the CPU, memory and ephemeral storage the main container is limited to, and adds nothing to what the pod requests. The pod's QoS class is `Burstable`, and its limits are the main container's plus the daemon's. Its socket belongs to group `123`, a supplemental group of the pod, so a main container that does not run as root reaches it.
+- In a pod on the host network (`forceHostNetwork`, or a workload the platform places on it), the Docker daemon sidecar runs in the node's network namespace: its `docker0` bridge and its iptables rules are created on the node, and the daemons of several such pods on one node share them.
+- Updating a workload that runs the Docker daemon sidecar takes `workload/privileged`, as creating it does.
+- The Docker daemon sidecar is an init container with `restartPolicy: Always`, which takes Kubernetes 1.29 or later. A workload that gets the sidecar fails at dispatch on an older cluster, with a message that names the version.
+- The Docker daemon sidecar carries the `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` env of the main container, in either case, and pulls images through that proxy. It takes them from the workload's `env`, and from the Secrets the workload exposes with `asEnv` for the names `env` does not set. An update of the workload's env updates them.
+- A `DOCKER_HOST` the workload sets in `env` is kept. One that comes from a Secret exposed with `asEnv` is not: the container takes the `DOCKER_HOST` Docker in Pod sets in `env` first.
+- The main container must not mount another volume at `/var/run/dind`, or at `/var/run/docker.sock` in a workspace with external capacity.
+- A workload with Docker in Pod on cannot use a Secret named `dind-sock`, or `docker-sock` in a workspace with external capacity: the pod's volume of that name is the Docker endpoint.
+- An `EphemeralRunner` or `UnifiedJob` that names an `AutoscalingRunnerSet` takes the value of that scale set. The value of an `AutoscalingRunnerSet` is for the jobs it starts; its own pod is left as it is.
+- An `EphemeralRunner` or `UnifiedJob` created without a value whose scale set cannot be read is refused with an internal error, on which the create can be retried. One imported from an adopted cluster without a value, whose scale set is not resolved, is on.
+- A CI/CD runner reaches its Docker endpoint at `/var/run/docker.sock` on both kinds of workspace.
+- A `Sandbox` with egress control cannot use Docker in Pod.
+- A `Sandbox` pod passes the cluster's `sandbox-pod-guardrails` admission policy when, in a workspace with external capacity, the policy's host path roots of the workspace namespace include `/var/run/docker.sock`, and, in a workspace without it, the namespace is listed under `privileged.namespaces`.
+- A workload the sandbox control plane creates turns Docker in Pod on with the annotation `primus-safe.workload.docker.in.pod: "true"`. It may also carry `primus-safe.workload.docker.in.pod.authorized: "true"`, which a workspace without external capacity requires and which is admitted when the asserted user holds `workload/privileged` in the workspace. Neither annotation can be changed after creation. A workload of a CI/CD kind that the sandbox control plane creates is admitted when the asserted user holds `workload/privileged` in the workspace. An update the sandbox control plane makes to a workload of a CI/CD kind, or to one that carries the authorization annotation in a workspace without external capacity, is admitted while the asserted user holds the grant.
+
+The endpoint can be checked from the main container. Both commands print the version of the Docker daemon behind it:
+
+```bash
+echo "$DOCKER_HOST"
+# With the Docker CLI in the image
+docker version
+# Without it, through the Docker Engine API
+curl --unix-socket "${DOCKER_HOST#unix://}" http://docker/version
+```
 
 **Response Example**:
 
@@ -669,6 +707,7 @@ Get detailed information about a specific workload.
   "workloadUid": "a8e357ad-f73d-43ac-99fe-118886d5e193",
   "nodesAffinity": "required",
   "privileged": false,
+  "dockerInPod": false,
   "useWorkspaceStorage": true,
   "forceHostNetwork": false,
   "hostpath": ["/shared_nfs/team-a"]
@@ -728,6 +767,7 @@ Only fields not already covered by "List Workloads" are listed below. Other fiel
 | secrets                         | object     | Refer to the CreateWorkload parameter                                                                                                   |
 | workloadUid                     | string     | UID of the workload                                                                                                                     |
 | privileged                      | bool       | Whether to run the workload in privileged mode.                                                                                         |
+| dockerInPod                     | bool       | Whether the workload's pods get a Docker endpoint.                                                                                      |
 | useWorkspaceStorage             | bool       | Whether to use the workspace storage for workload. Default true.                                                                        |
 | lowUtilizationExempt            | bool       | Whether the workload is kept out of the low-utilization policy of its workspace                                                         |
 | forceHostNetwork                | bool       | Whether to use the Host Network  forcibly                                                                                                       |

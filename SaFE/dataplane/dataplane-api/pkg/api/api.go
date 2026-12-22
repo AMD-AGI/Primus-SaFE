@@ -156,8 +156,9 @@ func (a *API) routes(all bool) http.Handler {
 	}))
 }
 
+// handleNotFound answers a path that is not a route with 404 no_route.
 func (a *API) handleNotFound(w http.ResponseWriter, r *http.Request) {
-	a.writeError(w, r, notFound("no route %s %s", r.Method, r.URL.Path))
+	a.writeError(w, r, noRoute(r.Method, r.URL.Path))
 }
 
 // ReadyResponse is the body of /readyz.

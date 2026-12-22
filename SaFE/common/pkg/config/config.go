@@ -787,6 +787,18 @@ func GetCICDControllerName() string {
 	return getString(cicdControllerName, "")
 }
 
+// defaultDindImage is the Docker daemon image used when workload.dind_image is not configured.
+const defaultDindImage = "docker:28.3.3-dind"
+
+// GetDindImage returns the image of the Docker daemon sidecar that Docker in Pod adds to a pod on
+// a kubelet node.
+func GetDindImage() string {
+	if image := getString(workloadDindImage, ""); image != "" {
+		return image
+	}
+	return defaultDindImage
+}
+
 // GetCICDNoProxy returns the cluster-wide proxy bypass list merged into every
 // CI/CD workload's proxy configuration, for hosts a workload cannot know about
 // (package mirrors, internal registries).
@@ -797,6 +809,11 @@ func GetCICDNoProxy() string {
 // GetCICDProxyRelayPort returns the loopback port the CI/CD proxy relay listens on.
 func GetCICDProxyRelayPort() int {
 	return getInt(cicdProxyRelayPort, 3129)
+}
+
+// GithubRunnerCleanupSecret selects the admin-configured Secret for an exact GitHub scope.
+func GithubRunnerCleanupSecret(scope string) string {
+	return viper.GetStringMapString(cicdRunnerCleanupSecrets)[strings.ToLower(scope)]
 }
 
 // GetCICDFailureEnrichTimeout bounds the ARC controller log lookup that enriches a

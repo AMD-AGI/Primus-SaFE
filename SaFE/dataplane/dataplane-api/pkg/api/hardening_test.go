@@ -93,10 +93,10 @@ func TestThePrometheusListenerServesNothingElse(t *testing.T) {
 	}
 	for _, target := range []string{"/dataplane/v1/workloads", "/dataplane/v1/events", "/dataplane/v1/retention", "/metrics", "/readyz"} {
 		rec := send(t, h, http.MethodGet, target, CallerGrafana, "")
-		wantError(t, rec, http.StatusNotFound, CodeNotFound, "")
+		wantError(t, rec, http.StatusNotFound, CodeNoRoute, "")
 	}
 	rec := send(t, h, http.MethodPost, "/dataplane/v1/logs/search", CallerGrafana, `{"kind":"container"}`)
-	wantError(t, rec, http.StatusNotFound, CodeNotFound, "")
+	wantError(t, rec, http.StatusNotFound, CodeNoRoute, "")
 	if len(calls) != 1 {
 		t.Errorf("VictoriaMetrics calls = %+v", calls)
 	}

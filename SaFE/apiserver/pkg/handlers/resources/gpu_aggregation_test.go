@@ -29,6 +29,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/scheme"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
+	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mockdb "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
@@ -346,6 +347,6 @@ func TestGPUHourlyStatsTimeout(t *testing.T) {
 		return fmt.Errorf("Get dataplane-api: %w", readCtx.Err())
 	}
 	rsp = read(ctx)
-	assert.Equal(t, statusClientClosedRequest, rsp.Code)
+	assert.Equal(t, apiutils.StatusClientClosedRequest, rsp.Code)
 	assert.NotContains(t, rsp.Body.String(), "Primus.00052")
 }

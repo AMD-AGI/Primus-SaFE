@@ -43,6 +43,8 @@ type longRuntimeEnv struct {
 	verbs     *[]string
 	request   admission.Request
 	workload  *v1.Workload
+	// key signs the identity assertions the environment accepts, under key id "k1".
+	key *ecdsa.PrivateKey
 }
 
 func newLongRuntimeEnv(t *testing.T) *longRuntimeEnv {
@@ -86,6 +88,7 @@ func newLongRuntimeEnv(t *testing.T) *longRuntimeEnv {
 	req.UserInfo.Username = longRuntimeCreator
 	return &longRuntimeEnv{
 		validator: &WorkloadValidator{Client: cli}, grants: grants, verbs: &verbs, request: req, workload: wl,
+		key: key,
 	}
 }
 

@@ -30,6 +30,7 @@ export interface AtomFormModel {
   serviceType: string
   serviceNodePort: number | null
   serviceName: string
+  dockerInPod: boolean
   roles: Record<AtomRole, AtomRoleForm>
 }
 
@@ -60,6 +61,7 @@ export function initialAtomForm(): AtomFormModel {
     serviceType: 'ClusterIP',
     serviceNodePort: null,
     serviceName: '',
+    dockerInPod: false,
     roles: {
       router: emptyAtomRole(),
       prefill: emptyAtomRole(),
@@ -91,6 +93,7 @@ function roleResource(form: AtomRoleForm) {
 /**
  * Build the Atom create/update body.
  * Images, entry points, and resources stay aligned as [router, prefill, decode].
+ * dockerInPod is fixed at creation and is sent by create, clone, and resume only.
  */
 export function buildAtomWorkloadBody(form: AtomFormModel) {
   return {
@@ -114,6 +117,7 @@ export function buildAtomWorkloadBody(form: AtomFormModel) {
         ? { nodePort: Number(form.serviceNodePort) }
         : {}),
     },
+    dockerInPod: form.dockerInPod,
   }
 }
 

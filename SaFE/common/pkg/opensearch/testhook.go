@@ -5,7 +5,12 @@
 
 package opensearch
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
+)
 
 // SearchFunc is the signature of SearchClient.SearchByTimeRange. It is used by
 // NewTestSearchClient to build a SearchClient whose data-plane requests are
@@ -20,6 +25,19 @@ type SearchFunc func(sinceTime, untilTime time.Time, index, uri string, body []b
 // only be used from tests.
 func NewTestSearchClient(fn SearchFunc) *SearchClient {
 	return &SearchClient{searchFunc: fn}
+}
+
+// LogSearchFunc is the signature of dataplaneclient.Client.SearchLogs.
+type LogSearchFunc func(ctx context.Context, req dataplaneclient.LogSearchRequest) (*dataplaneclient.LogSearchResponse, error)
+
+func (f LogSearchFunc) SearchLogs(ctx context.Context, req dataplaneclient.LogSearchRequest) (*dataplaneclient.LogSearchResponse, error) {
+	return f(ctx, req)
+}
+
+// NewTestDataplaneSearchClient returns a SearchClient that searches through a dataplane-api whose log search is fn,
+// as a cluster without a robust-api address does. It must only be used from tests.
+func NewTestDataplaneSearchClient(fn LogSearchFunc) *SearchClient {
+	return &SearchClient{dataplane: fn}
 }
 
 // RegisterClientForTest installs sc as the OpenSearch client for the given

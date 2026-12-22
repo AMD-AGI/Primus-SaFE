@@ -135,7 +135,7 @@ func TestUnknownRoutesAreNotFoundWithoutRedirect(t *testing.T) {
 		if loc := rec.Header().Get("Location"); loc != "" {
 			t.Errorf("%s %s redirected to %s", tc.method, tc.path, loc)
 		}
-		wantError(t, rec, http.StatusNotFound, CodeNotFound, "")
+		wantError(t, rec, http.StatusNotFound, CodeNoRoute, "")
 	}
 }
 
