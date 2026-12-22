@@ -3,13 +3,14 @@
 Source: https://amd-agi.github.io/Primus-SaFE/concepts/workspace/ (docs-site, as-of 2026-12-18)
 Source: Primus-SaFE@a852724ed (origin/main, as-of 2026-12-18) API doc: SaFE/docs/apis/workload.md
 Source: code paths in each entry are at Primus-SaFE@a852724ed (origin/main); as-of 2026-12-18
+Source: entries updated on 2026-12-22 were re-checked at Primus-SaFE@f785cf15 (origin/main)
 Marks: doc = written in the SaFE docs (docs-site or SaFE/docs/apis); code = only in the code (the docs do not state it); unconfirmed = inferred or not verified on a cluster. Anything marked unconfirmed must be hedged in the answer ("inferred from the code, not confirmed"), never stated as fact.
 Related: references/04a-lifecycle-and-priority.md
 
 ## Answer notes
 
 - For "it was stopped automatically", first read the message of AdminStopped in the Timeline (conditions[] in the API), then match it to the stop reason: timeout, pending_timeout, low_utilization, owner_cascade, manual.
-- cronJobs and pendingTimeout are not on docs-site, only in the API doc field table. In the console only some forms have schedulerTime, so a scheduled start for Authoring is possible only through the API.
+- cronJobs and pendingTimeout are not on docs-site, only in the API doc field table. The console has no pendingTimeout field. In the console only some forms have schedulerTime, so a scheduled start for Authoring is possible only through the API.
 
 ## Entries
 
@@ -23,7 +24,7 @@ Yes, with the field `cronJobs: [{schedule, action: 'start'}]` [doc]. schedule is
 Mark: doc | docs-site: not covered
 Source: Primus-SaFE@a852724ed: SaFE/docs/apis/workload.md:375,845,1157,1191; SaFE/apis/pkg/apis/amd/v1/workload_types.go:533-557; SaFE/job-manager/pkg/scheduler/ttl_controller.go:205-216,229-246; SaFE/webhooks/pkg/workload_webhook.go:1425-1430; Web/apps/safe/src/pages/Authoring/Components/AddDialog.vue:247-258
 
-The field `pendingTimeout` (seconds) is the longest a workload may wait in the queue; 0 or omitted means no limit, and it cannot be negative [doc]. It counts from the workload creation time, or from the latest scheduled start time (cronJobs start) if that is later, until the workload starts running [doc + code]. If it is still Pending at that point, the platform stops and removes it: phase becomes Stopped, the stop reason is pending_timeout, and the AdminStopped condition reads 'the workload has been pending longer than its pending timeout'; a workload that is still waiting in the queue has no pod yet, so there are no pod events to read (one admitted but still Pending has Pending pods) [doc + code]. It can be changed only while Pending: `PATCH /api/v1/workloads/{id}` with body `{"pendingTimeout": 1800}` (sending the same value as the current one is accepted in any phase) [doc]. No extra grant is needed; any user who can create can set it; in the console it is called pendingTimeout under Advanced Options of the Create form (PyTorch, TorchFT, RayJob, Monarch, Authoring and Deployment all have it) [code]. Do not confuse it with the run-time `timeout`: timeout counts from when the workload starts running, excludes queuing, is filled from the workspace policy's run-time limit when omitted, and going over that limit needs the `workload/long-runtime` grant [doc]. docs-site has no pendingTimeout.
+The field `pendingTimeout` (seconds) is the longest a workload may wait in the queue; 0 or omitted means no limit, and it cannot be negative [doc]. It counts from the workload creation time, or from the latest scheduled start time (cronJobs start) if that is later, until the workload starts running [doc + code]. If it is still Pending at that point, the platform stops and removes it: phase becomes Stopped, the stop reason is pending_timeout, and the AdminStopped condition reads 'the workload has been pending longer than its pending timeout'; a workload that is still waiting in the queue has no pod yet, so there are no pod events to read (one admitted but still Pending has Pending pods) [doc + code]. It can be changed only while Pending: `PATCH /api/v1/workloads/{id}` with body `{"pendingTimeout": 1800}` (sending the same value as the current one is accepted in any phase) [doc]. No extra grant is needed; any user who can create can set it; the console create and edit dialogs have no pendingTimeout field: set it through the API (at creation, or PATCH while Pending) or the MCP argument `pending_timeout` [code, f785cf15]. Do not confuse it with the run-time `timeout`: timeout counts from when the workload starts running, excludes queuing, is filled from the workspace policy's run-time limit when omitted, and going over that limit needs the `workload/long-runtime` grant [doc]. docs-site has no pendingTimeout.
 
 ### [g1-17] My Authoring was stopped automatically after a while. What happened, how do I confirm the reason, and how do I avoid it?
 Mark: doc | docs-site: not covered
