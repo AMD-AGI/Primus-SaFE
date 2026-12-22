@@ -56,6 +56,34 @@ const derivedLateral = ` LEFT JOIN LATERAL (
 	) i
 ) d ON TRUE`
 
+// gpusLateral derives the GPUs a workload row (alias w) asked for from its instances, as g.gpus, for
+// a row that stores none: only SaFE's workload push stores gpu_request, and a cluster read through
+// its data plane gets no push. An instance's gpu_allocated is what its pod's spec requests, so the
+// sum over the instances there at one time is the workload's request; the most at one time is
+// taken, so a pod created again after a restart, or a job run again, is not added to the one it
+// replaced. An instance counts from its creation to its end, and for at least an instant, as rows
+// Robust wrote may end before they were created.
+const gpusLateral = ` LEFT JOIN LATERAL (
+	SELECT MAX(t.held) AS gpus
+	FROM (
+		SELECT SUM(e.gpus) OVER (ORDER BY e.at, e.gpus) AS held
+		FROM (
+			SELECT wi.gpu_allocated AS gpus, LEAST(wi.created_at, wi.start_time) AS begun,
+			       CASE WHEN wi.end_time IS NOT NULL OR wi.state IN ('COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT')
+			            THEN COALESCE(wi.end_time, wi.updated_at) END AS ended
+			FROM workload_instance_reference r
+			JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
+			WHERE w.gpu_request = 0 AND r.workload_uid = w.uid AND wi.gpu_allocated > 0
+			  AND LEAST(wi.created_at, wi.start_time) IS NOT NULL
+		) i
+		CROSS JOIN LATERAL (VALUES
+			(i.begun, i.gpus),
+			(CASE WHEN i.ended IS NOT NULL THEN GREATEST(i.ended, i.begun + INTERVAL '1 microsecond') END, -i.gpus)
+		) e(at, gpus)
+		WHERE e.at IS NOT NULL
+	) t
+) g ON TRUE`
+
 // Column expressions of the workload table (alias w, with derivedLateral as d). A filter on a
 // value the row does not carry matches nothing, so workspace and kind filters narrow only rows that
 // have them. The dispatcher labels a workload's Pods with the workspace but not every object it
@@ -72,24 +100,28 @@ var (
 	exprPhase     = `COALESCE(NULLIF(w.phase, ''), d.phase, '')`
 	exprEnd       = `COALESCE(w.end_at, CASE WHEN w.phase IN ('', 'Succeeded', 'Failed', 'Stopped') THEN d.finished_at END)`
 	exprFinished  = `COALESCE(` + exprEnd + `, w.deleted_at)`
+
+	// exprGPURequest needs gpusLateral as g.
+	exprGPURequest = `COALESCE(NULLIF(w.gpu_request, 0), g.gpus, 0)`
 )
 
 var workloadColumns = strings.Join([]string{
 	exprID, exprSafeUID, "w.uid", "COALESCE(w.name, '')", "COALESCE(w.namespace, '')", exprWorkspace, exprKind,
-	"COALESCE(w.user_name, '')", "w.infra_type", exprPhase, "w.gpu_request", "COALESCE(w.parent_uid, '')", "w.origin",
+	"COALESCE(w.user_name, '')", "w.infra_type", exprPhase, exprGPURequest, "COALESCE(w.parent_uid, '')", "w.origin",
 	"w.created_at", "w.updated_at", exprEnd, "w.deleted_at",
 }, ", ")
 
-// selectWorkloads reads the rows inner selects, newest first, with their phase and end derived
-// where they store none. inner selects w.* from the workload table, ordered and limited, so the
-// phase and end are derived for the rows returned only.
+// selectWorkloads reads the rows inner selects, newest first, with their phase, end and GPU request
+// derived where they store none. inner selects w.* from the workload table, ordered and limited, so
+// these are derived for the rows returned only.
 func selectWorkloads(inner string) string {
-	return "SELECT " + workloadColumns + " FROM (" + inner + ") w" + derivedLateral + " ORDER BY w.created_at DESC, w.uid ASC"
+	return "SELECT " + workloadColumns + " FROM (" + inner + ") w" + derivedLateral + gpusLateral + " ORDER BY w.created_at DESC, w.uid ASC"
 }
 
 // Workload is one row of the workload table. ID and SafeUID are empty for a workload SaFE did not
 // dispatch; UID is the uid of the object in this cluster, or the SaFE uid for the row SaFE pushed.
-// Phase and FinishedAt are the stored ones, else derived from the instances (derivedLateral).
+// Phase and FinishedAt are the stored ones, else derived from the instances (derivedLateral), and so
+// is GPURequest (gpusLateral).
 // Stop is the earliest stop event a user or SaFE stopped one of its instances with, null without
 // one (see fillWorkloadStops); SaFE's apiserver fills a null one from the Workload's own record.
 type Workload struct {
@@ -557,7 +589,7 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 			in.CreatedAt, in.StartedAt = nullTime(created), nullTime(started)
 			in.FinishedAt, in.UpdatedAt = nullTime(finished), nullTime(updated)
 			in.Containers = decodeContainers(containers)
-			bound := in.fillStatusFields(podStatus, containers, created, failDetail)
+			bound := in.fillStatusFields(podStatus, containers, created, failReason, failDetail)
 			resp.Items = append(resp.Items, in)
 			sig := instanceSignals{pod: decodePodSignals(podStatus, failReason, failDetail), pullBound: bound}
 			if finished.Valid {

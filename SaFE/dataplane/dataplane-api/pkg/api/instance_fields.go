@@ -79,11 +79,14 @@ type storedContainerStarts []struct {
 
 // fillStatusFields sets the instance's own reason and message, scheduling, waiting reasons, role,
 // replica index, deletion and pending seconds from pod_status, and the reason from Robust's
-// fail_detail where pod_status has none. Pending seconds run from the instance's creation to the
+// fail_detail where pod_status has none. For a pod telemetry-gateway never saw, gone before the
+// cluster's cutover, the reason falls back to Robust's fail_reason, which is also a container's
+// (OOMKilled, Error) or Robust's own; Deleted is left out, as it says only that the pod was removed,
+// which the stop tells. Pending seconds run from the instance's creation to the
 // first start of one of its containers, kept by telemetry-gateway, else the earliest start its
 // containers still report; never below zero. It returns when the instance's image pulls before
 // its start are over (pullBound), nil while they may not be.
-func (in *Instance) fillStatusFields(podStatus, containers []byte, created sql.NullTime, failDetail string) *time.Time {
+func (in *Instance) fillStatusFields(podStatus, containers []byte, created sql.NullTime, failReason, failDetail string) *time.Time {
 	var s storedInstanceStatus
 	if len(podStatus) > 0 && json.Unmarshal(podStatus, &s) == nil {
 		in.Reason, in.Message = s.Reason, s.Message
@@ -103,6 +106,9 @@ func (in *Instance) fillStatusFields(podStatus, containers []byte, created sql.N
 		if json.Unmarshal([]byte(failDetail), &fd) == nil {
 			in.Reason = fd.PodReason
 		}
+	}
+	if in.Reason == "" && len(podStatus) == 0 && failReason != robustFailReasonDeleted {
+		in.Reason = failReason
 	}
 	first := s.FirstRunningAt
 	if first == nil {

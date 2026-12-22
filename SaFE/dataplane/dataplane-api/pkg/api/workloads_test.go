@@ -96,7 +96,7 @@ func TestListWorkloadsFiltersAndPages(t *testing.T) {
 		regexp.QuoteMeta(exprFinished) + ` >= \$6\)$`).
 		WithArgs(filterArgs...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(7))
 	mock.ExpectQuery(`^SELECT .* FROM \(SELECT w\.\* FROM workload w` + regexp.QuoteMeta(derivedLateral) + ` WHERE .* ORDER BY w\.created_at DESC, w\.uid ASC LIMIT 3\) w` +
-		regexp.QuoteMeta(derivedLateral) + ` ORDER BY w\.created_at DESC, w\.uid ASC$`).WithArgs(filterArgs...).WillReturnRows(workloadRows(
+		regexp.QuoteMeta(derivedLateral+gpusLateral) + ` ORDER BY w\.created_at DESC, w\.uid ASC$`).WithArgs(filterArgs...).WillReturnRows(workloadRows(
 		workloadRow{id: "train-a", safeUID: "s-1", uid: "u-1", name: "train-a", namespace: "team-a", workspace: "ws-a", kind: "PyTorchJob",
 			user: "alice", phase: "Running", created: t1},
 		workloadRow{uid: "u-2", name: "plain", namespace: "team-a", kind: "Deployment", created: t2, finished: t2.Add(time.Hour), deleted: t2.Add(2 * time.Hour)},

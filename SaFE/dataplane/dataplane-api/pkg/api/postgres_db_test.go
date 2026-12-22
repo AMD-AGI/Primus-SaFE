@@ -632,6 +632,59 @@ func TestDerivedPhaseAndEndOnPostgres(t *testing.T) {
 	}
 }
 
+// A row that stores no GPU request has the most GPUs its instances asked for at one time: pods side
+// by side add up, one that replaced another does not, and a stored request is never replaced.
+func TestDerivedGPURequestOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	seedDB(t, db,
+		`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid, gpu_request, created_at) VALUES
+		  ('g-parallel', 'kubernetes', 'PyTorchJob', 'parallel', 'ns', 'g-parallel', 0, '2026-12-01T00:00:00Z'),
+		  ('g-restart', 'kubernetes', 'PyTorchJob', 'restart', 'ns', 'g-restart', 0, '2026-12-01T00:01:00Z'),
+		  ('g-adjacent', 'kubernetes', 'PyTorchJob', 'adjacent', 'ns', 'g-adjacent', 0, '2026-12-01T00:02:00Z'),
+		  ('g-backwards', 'kubernetes', 'Sandbox', 'backwards', 'ns', 'g-backwards', 0, '2026-12-01T00:03:00Z'),
+		  ('g-pending', 'kubernetes', 'PyTorchJob', 'pending', 'ns', 'g-pending', 0, '2026-12-01T00:04:00Z'),
+		  ('g-stored', 'kubernetes', 'Workload', 'stored', 'ns', 'g-stored', 32, '2026-12-01T00:05:00Z'),
+		  ('g-cpu', 'kubernetes', 'Job', 'cpu', 'ns', 'g-cpu', 0, '2026-12-01T00:06:00Z'),
+		  ('g-none', 'kubernetes', 'Job', 'none', 'ns', 'g-none', 0, '2026-12-01T00:07:00Z')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, state, gpu_allocated, created_at, start_time, end_time, updated_at) VALUES
+		  -- Two nodes of 8, of which one was restarted after both had run for an hour.
+		  ('a1', 'kubernetes', 'a-0', 'FAILED', 8, '2026-12-01T00:00:00Z', '2026-12-01T00:00:10Z', '2026-12-01T01:00:00Z', '2026-12-01T01:00:00Z'),
+		  ('a2', 'kubernetes', 'a-1', 'RUNNING', 8, '2026-12-01T00:00:01Z', '2026-12-01T00:00:10Z', NULL, '2026-12-01T02:00:00Z'),
+		  ('a3', 'kubernetes', 'a-0', 'RUNNING', 8, '2026-12-01T01:00:05Z', '2026-12-01T01:00:10Z', NULL, '2026-12-01T02:00:00Z'),
+		  -- Ended with no end time: until its last update.
+		  ('b1', 'kubernetes', 'b-0', 'FAILED', 4, '2026-12-01T00:00:00Z', NULL, NULL, '2026-12-01T00:30:00Z'),
+		  ('b2', 'kubernetes', 'b-0', 'COMPLETED', 4, '2026-12-01T00:40:00Z', NULL, '2026-12-01T01:00:00Z', '2026-12-01T01:00:00Z'),
+		  -- Created in the instant the one before it ended.
+		  ('c1', 'kubernetes', 'c-0', 'FAILED', 8, '2026-12-01T00:00:00Z', NULL, '2026-12-01T01:00:00Z', '2026-12-01T01:00:00Z'),
+		  ('c2', 'kubernetes', 'c-0', 'RUNNING', 8, '2026-12-01T01:00:00Z', NULL, NULL, '2026-12-01T01:00:00Z'),
+		  ('d1', 'kubernetes', 'd-0', 'FAILED', 2, '2026-12-01T01:00:00Z', NULL, '2026-12-01T00:00:00Z', '2026-12-01T01:00:00Z'),
+		  ('e1', 'kubernetes', 'e-0', 'PENDING', 1, '2026-12-01T00:00:00Z', NULL, NULL, '2026-12-01T00:00:00Z'),
+		  ('f1', 'kubernetes', 'f-0', 'RUNNING', 8, '2026-12-01T00:00:00Z', NULL, NULL, '2026-12-01T00:00:00Z'),
+		  ('h1', 'kubernetes', 'h-0', 'RUNNING', 0, '2026-12-01T00:00:00Z', NULL, NULL, '2026-12-01T00:00:00Z')`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		  ('kubernetes', 'a1', 'g-parallel'), ('kubernetes', 'a2', 'g-parallel'), ('kubernetes', 'a3', 'g-parallel'),
+		  ('kubernetes', 'b1', 'g-restart'), ('kubernetes', 'b2', 'g-restart'),
+		  ('kubernetes', 'c1', 'g-adjacent'), ('kubernetes', 'c2', 'g-adjacent'),
+		  ('kubernetes', 'd1', 'g-backwards'), ('kubernetes', 'e1', 'g-pending'), ('kubernetes', 'f1', 'g-stored'),
+		  ('kubernetes', 'h1', 'g-cpu')`,
+	)
+	a := dbAPI(t, db)
+	want := map[string]any{"g-parallel": 16.0, "g-restart": 4.0, "g-adjacent": 8.0, "g-backwards": 2.0, "g-pending": 1.0,
+		"g-stored": 32.0, "g-cpu": 0.0, "g-none": 0.0}
+	got := map[string]any{}
+	for _, it := range decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads?namespace=ns", CallerDebugAgent, ""))["items"].([]any) {
+		item := it.(map[string]any)
+		got[item["uid"].(string)] = item["gpu_request"]
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("gpu_request of the list = %v, want %v", got, want)
+	}
+	body := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/g-parallel", CallerDebugAgent, ""))
+	if body["gpu_request"] != 16.0 {
+		t.Errorf("gpu_request of one workload = %v, want 16", body["gpu_request"])
+	}
+}
+
 // The training points of a SaFE workload are stored under its SaFE uid, which telemetry-gateway
 // puts on the log lines it forwards and the collector's inference scraper takes as the root, while
 // its id resolves to the cluster object. Both routes read them, by the SaFE id, the object's uid and
