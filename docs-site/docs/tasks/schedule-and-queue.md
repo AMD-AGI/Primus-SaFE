@@ -226,6 +226,10 @@ curl https://<your-console>/api/v1/workloads/<workload-id>/pending-reason \
 }
 ```
 
+A cause that the platform has to summarize from pod evidence or a user quota hold is written by a
+model behind the platform's [LLM gateway](/tasks/use-llm-gateway). If you have a gateway key
+bound, that call is billed to it. This applies to the info icon in the console too.
+
 `reason` is the core cause. `detail` holds further lines and is left out when there are none.
 `reason` is empty if the workload is not `Pending` (or no longer exists); a `NotReady` Deployment,
 StatefulSet or runner set is explained too. The call needs only permission to view the workload,
@@ -327,7 +331,8 @@ workspace has **`enablePreempt`** turned on and the lower-priority workloads, pl
 resources, are enough to hold it. Ask a workspace admin whether preemption is on. A preempted
 workload shows **AdminFailover** (`the workload is preempted`) in its Timeline, goes back to
 `Pending`, and is queued again (**AdminScheduling**, `the workload is re-scheduling`). Preemption
-does not use up `maxRetry`.
+does not use up `maxRetry`. A workspace that runs on external capacity **never preempts**: there,
+High priority only orders the queue.
 
 :::note Preemption and dev boxes
 Dev boxes run with failover switched off. Keep work you cannot lose on workspace storage, not in

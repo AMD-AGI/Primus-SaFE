@@ -204,7 +204,8 @@ All of these must hold, or the save fails:
 
 Also note:
 
-- Saves run one at a time per user. A second save waits until the first one finishes.
+- Saves run one at a time per user. A second save waits until the first one finishes, and the wait
+  counts against its time limit, so it can fail before it starts.
 - A save can add at most 500 GiB to the image.
 - The console gives a save 30 minutes. If the save is not done by then, it fails. For a very large
   change, start the save through the [API](#save-with-the-api) with a larger `timeoutSecond`.
