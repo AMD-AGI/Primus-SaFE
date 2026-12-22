@@ -33,10 +33,16 @@ const sandboxDetailKind = "Sandbox"
 // admissionFixture is a signed assertion and the workload it names.
 func admissionFixture(t *testing.T, key *ecdsa.PrivateKey, kid string) (commonconfig.SandboxAdmissionConfig, *v1.Workload, string) {
 	t.Helper()
+	return admissionFixtureOfKind(t, key, kid, sandboxDetailKind)
+}
+
+// admissionFixtureOfKind is a signed assertion and the workload of the given kind it names.
+func admissionFixtureOfKind(t *testing.T, key *ecdsa.PrivateKey, kid, kind string) (commonconfig.SandboxAdmissionConfig, *v1.Workload, string) {
+	t.Helper()
 	wl := &v1.Workload{}
 	wl.Name = "sb-1"
 	wl.Spec.Workspace = "ws-1"
-	wl.Spec.Kind = sandboxDetailKind
+	wl.Spec.Kind = kind
 	wl.Labels = map[string]string{v1.UserIdLabel: "user-1"}
 	claims := identityClaims{}
 	claims.Issuer = "https://site.example.com"
@@ -45,7 +51,7 @@ func admissionFixture(t *testing.T, key *ecdsa.PrivateKey, kid string) (commonco
 	claims.Expiry = jwt.NewNumericDate(time.Now().Add(time.Hour))
 	claims.Act.Sub = "svc-actor"
 	claims.AuthorizationDetails = []map[string]any{{
-		"type": "agent-sandbox-workload", "workspace": "ws-1", "kind": sandboxDetailKind, "name": "sb-1", "gpus": 0.0,
+		"type": "agent-sandbox-workload", "workspace": "ws-1", "kind": kind, "name": "sb-1", "gpus": 0.0,
 	}}
 	raw, err := json.Marshal(claims)
 	testifyrequire.NoError(t, err)

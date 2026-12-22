@@ -97,13 +97,18 @@ var virtualKubeletEgressDrop = []interface{}{"NET_RAW"}
 // A privileged Sandbox (sandboxRunsPrivileged) keeps the Pod-level posture, and its
 // containers run privileged with privilege escalation and no capability restriction.
 // Its Pod carries SandboxPrivilegedPodLabel; every other Sandbox Pod has the label removed.
+//
+// A Sandbox with the Docker daemon sidecar of Docker in Pod (dockerDaemonSidecar) carries the
+// label as well, and the sidecar keeps its privileged security context; the Sandbox's own
+// containers get the posture above.
 func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Workload, resourceSpec *v1.ResourceSpec) error {
 	if !commonworkload.IsSandBox(workload) {
 		return nil
 	}
 	onVirtualKubelet := sandboxRunsOnVirtualKubelet(workload)
 	privileged := sandboxRunsPrivileged(workload)
-	if err := setSandboxPrivilegedLabel(obj, resourceSpec, privileged); err != nil {
+	// The Docker daemon sidecar of Docker in Pod is privileged, so its Pod needs the label too.
+	if err := setSandboxPrivilegedLabel(obj, resourceSpec, privileged || dockerDaemonSidecar(workload)); err != nil {
 		return err
 	}
 	for field, value := range map[string]interface{}{
@@ -319,6 +324,10 @@ func hardenSandboxContainers(obj *unstructured.Unstructured, workload *v1.Worklo
 		sc, _ := container["securityContext"].(map[string]interface{})
 		if sc == nil {
 			sc = map[string]interface{}{}
+		}
+		// The Docker daemon sidecar keeps the security context applyDockerInPod gave it.
+		if field == "initContainers" && container["name"] == dindContainer && dockerDaemonSidecar(workload) {
+			continue
 		}
 		sc["privileged"] = privileged
 		sc["allowPrivilegeEscalation"] = privileged

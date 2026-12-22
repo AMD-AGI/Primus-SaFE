@@ -75,7 +75,7 @@ type scaleUpRefusal struct {
 }
 
 // poolFacts is the submit configuration of the GPUPool that serves one namespace, its node class,
-// and its capacity state as the pool reports it.
+// its capacity state as the pool reports it, and how many other pools use its node class.
 type poolFacts struct {
 	name          string
 	submitAccount string
@@ -83,6 +83,7 @@ type poolFacts struct {
 	qosLadder     []string
 	nodeClass     string
 	capacity      string
+	sameNodePools int
 }
 
 // slotHolder is another workload running as one of the full accounts, with its earliest pod start.
@@ -302,9 +303,26 @@ func readPoolFacts(ctx context.Context, dynamicClient dynamic.Interface, namespa
 				}
 			}
 		}
+		facts.sameNodePools = sameNodePoolsOf(list.Items, i)
 		return facts, true
 	}
 	return poolFacts{}, false
+}
+
+// sameNodePoolsOf counts the pools other than the one at index self that use its node class.
+// It is zero when that pool names no node class.
+func sameNodePoolsOf(pools []unstructured.Unstructured, self int) int {
+	nodeClass, _, _ := unstructured.NestedString(pools[self].Object, "spec", "nodeClass")
+	if nodeClass == "" {
+		return 0
+	}
+	count := 0
+	for i := range pools {
+		if other, _, _ := unstructured.NestedString(pools[i].Object, "spec", "nodeClass"); i != self && other == nodeClass {
+			count++
+		}
+	}
+	return count
 }
 
 // slotHolders lists the other workloads in the namespace with a running pod submitted as one of the accounts,

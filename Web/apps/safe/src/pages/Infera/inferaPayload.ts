@@ -29,6 +29,7 @@ export interface InferaFormModel {
   pdAggregationRoles: InferaPdAggregationRole[]
   kvTransferBackend: InferaKvTransferBackend
   env: Record<string, string>
+  dockerInPod: boolean
   service: {
     name: string
     protocol: string
@@ -67,6 +68,7 @@ export interface InferaCreatePayload {
     kvTransferBackend?: InferaKvTransferBackend
     multinodeRoles?: string[]
   }
+  dockerInPod: boolean
 }
 
 export interface InferaResourcePayload {
@@ -137,6 +139,7 @@ export function createDefaultInferaForm(): InferaFormModel {
       HF_HOME: '/data/hf-cache',
       NCCL_DEBUG: 'INFO',
     },
+    dockerInPod: false,
     service: {
       name: '',
       protocol: 'TCP',
@@ -227,6 +230,7 @@ export function buildInferaCreatePayload(form: InferaFormModel, workspace: strin
         serviceRoles: ['frontend', 'prefill', 'decode'],
         kvTransferBackend: form.kvTransferBackend || 'mori',
       },
+      dockerInPod: form.dockerInPod,
     }
   }
 
@@ -244,6 +248,7 @@ export function buildInferaCreatePayload(form: InferaFormModel, workspace: strin
     inferaOptions: {
       serviceRoles: ['frontend', 'worker'],
     },
+    dockerInPod: form.dockerInPod,
   }
 }
 

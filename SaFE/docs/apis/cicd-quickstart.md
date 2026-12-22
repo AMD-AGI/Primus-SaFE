@@ -112,6 +112,8 @@ Add **`githubAuth`** at the **root** of the JSON (avoid leaving a long-lived PAT
 
 Replace `your-name`, `your-workspace`, `https://github.com/OWNER/REPO`, `IMAGE`, `ENTRYPOINT`, and `your-token` with your values.
 
+`dockerInPod: true` gives every job of the scale set a Docker endpoint at `/var/run/docker.sock`, which workflow steps that run containers need. Without it the jobs have no Docker. The console turns it on by default. See [Docker in Pod](./workload.md#docker-in-pod).
+
 ```json
 {
   "displayName": "your-name",
@@ -126,6 +128,7 @@ Replace `your-name`, `your-workspace`, `https://github.com/OWNER/REPO`, `IMAGE`,
     "ephemeralStorage": "10Gi"
   }],
   "workspace": "your-workspace",
+  "dockerInPod": true,
   "env": {
     "UNIFIED_JOB_ENABLE": "false",
     "GITHUB_CONFIG_URL": "https://github.com/OWNER/REPO",

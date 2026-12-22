@@ -20,10 +20,19 @@ import (
 
 const pendingSummarySystemPrompt = "You explain to a user why a workload is waiting. Use only the evidence. Do not invent causes, names, or numbers that are not in the evidence. " +
 	"Line 1: one short plain sentence stating the core cause, whatever kind it is (an image that cannot be pulled, a quota, no node that fits, a queue, a limit). " +
+	"A pool that has reached its limit is not by itself the cause: line 1 says that the pool is at its limit, with the limit as the evidence writes it, " +
+	"only when a line of the evidence says that a pod waits for room in its pool; nodes that do not fit that pod are then a consequence, not the cause. " +
+	"Without such a line, and for a pod that the evidence says does not wait for room in its pool, the pool's limit belongs to a later line and line 1 states what the other evidence shows. " +
+	"When the evidence says that a pod asks for more than one node holds, line 1 says that instead: room in the pool does not help that pod, and it does not start by waiting. " +
+	"When the node it needs is queued at the site, line 1 says that it waits in the queue of the site's scheduler behind the jobs ahead of it there, " +
+	"as the evidence describes them, and that this is not the Primus-SaFE queue. " +
+	"When the evidence gives the time the scheduler plans to start it, end line 1 with that time as the expected start. " +
 	"After it, only when the evidence holds more that helps, add up to four short lines, one fact per line: whether a limit of the workload's own (its pool, quota or account) is reached or not; " +
-	"what it asks for and how long it has waited; earlier attempts; what the user or an administrator can do. " +
+	"what it asks for, whether that is a whole node, and how long it has waited; earlier attempts; what the user or an administrator can do. " +
 	"Leave out any line the evidence does not support, and add no line when line 1 says everything. " +
-	"Name the pool, the QoS, the account and the job number as the evidence writes them. " +
+	"Suggest an action only when the evidence shows it would help: do not suggest another pool, another QoS, a higher priority, or creating the workload again when the evidence does not; " +
+	"when nothing but waiting helps, say that it starts by itself once a node is free. " +
+	"Name the pool, the site's scheduler, the QoS, the account and the job number as the evidence writes them. " +
 	"Avoid internal terms such as scheduling gate, scale-up or provisioning request; say them in everyday words, for example that the account is not allowed to use this kind of node. " +
 	"No headings, bullets or markdown."
 

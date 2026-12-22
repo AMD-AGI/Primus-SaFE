@@ -423,18 +423,25 @@ func TestAlertWorkloadsFromTheLiveObjects(t *testing.T) {
 }
 
 // A detail of a cluster that does not exist, or that a member has nothing in, is not found before any data plane is
-// asked. An answer about the request is not found too; a busy data plane is 429 with Retry-After, also when it gives
-// none, and one that does not answer is 503; neither answer carries the cause.
+// asked. dataplane-api's answer about the request is not found too; a busy data plane is 429 with Retry-After, also
+// when it gives none, and one that does not answer, has no dataplane-api or one older than the route is 503; neither
+// answer carries the cause.
 func TestGetAlertErrors(t *testing.T) {
 	m := member()
 	m.Spec.Resources = map[string][]string{common.UserWorkspaces: {"ws-b"}}
-	h, admin, db, readers := newAlertHandler(t, m, cluster("bad-request"), cluster("busy-silent"), cluster("down"))
+	h, admin, db, readers := newAlertHandler(t, m, cluster("bad-request"), cluster("busy-silent"), cluster("down"),
+		cluster("no-dataplane"), cluster("old-dataplane"), cluster("gone-caller"))
 	workloadRows(db)
-	readers["bad-request"] = &fakeAlertReader{err: &dataplaneclient.Error{StatusCode: http.StatusBadRequest, Message: "bad fingerprint"}}
+	readers["bad-request"] = &fakeAlertReader{err: &dataplaneclient.Error{StatusCode: http.StatusBadRequest, Code: "invalid_argument", Message: "bad fingerprint"}}
 	readers["busy-silent"] = &fakeAlertReader{err: &dataplaneclient.Error{StatusCode: http.StatusTooManyRequests}}
 	readers["down"] = &fakeAlertReader{err: errors.New("dial tcp: proxy http://10-secret-proxy refused")}
+	readers["no-dataplane"] = &fakeAlertReader{err: &dataplaneclient.Error{StatusCode: http.StatusNotFound, Message: `services "dataplane-api" not found`}}
+	readers["old-dataplane"] = &fakeAlertReader{err: &dataplaneclient.Error{StatusCode: http.StatusNotFound, Code: "not_found", Message: "no route GET /dataplane/v1/alerts"}}
+	readers["gone-caller"] = &fakeAlertReader{err: fmt.Errorf("read: %w", context.Canceled)}
 	for id, want := range map[string]int{"nowhere.aaaaaaaaaaaaaaaa": http.StatusNotFound, "bad-request.aaaaaaaaaaaaaaaa": http.StatusNotFound,
-		"busy-silent.aaaaaaaaaaaaaaaa": http.StatusTooManyRequests, "down.aaaaaaaaaaaaaaaa": http.StatusServiceUnavailable} {
+		"busy-silent.aaaaaaaaaaaaaaaa": http.StatusTooManyRequests, "down.aaaaaaaaaaaaaaaa": http.StatusServiceUnavailable,
+		"no-dataplane.aaaaaaaaaaaaaaaa": http.StatusServiceUnavailable, "old-dataplane.aaaaaaaaaaaaaaaa": http.StatusServiceUnavailable,
+		"gone-caller.aaaaaaaaaaaaaaaa": 499} {
 		rsp := call(t, h.GetAlert, admin, http.MethodGet, id, "", nil, nil)
 		assert.Equal(t, want, rsp.Code, id)
 		assert.NotContains(t, rsp.Body.String(), "secret-proxy", id)

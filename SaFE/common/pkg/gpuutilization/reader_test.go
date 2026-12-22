@@ -29,6 +29,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	amdfake "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/fake"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 )
 
 // blockingDiscovery answers discovery only once released, as an unreachable apiserver does not.
@@ -106,6 +107,88 @@ func TestADataPlaneClockAheadDoesNotHideTheOtherObjects(t *testing.T) {
 	snapshot, state := newTestReader(t, clusters).Snapshot(context.Background(), "c")
 	require.Equal(t, Fresh, state)
 	assert.Len(t, snapshot.Workloads(), 2, "objects are judged against now when the newest is ahead of it")
+}
+
+// ctxFallback answers from the fallback and records whether its context was still live.
+type ctxFallback struct{ live bool }
+
+func (f *ctxFallback) GetWorkloadGPUWindow(ctx context.Context, _ string, uids []string, _, _ string) ([]robustclient.WorkloadGPUWindow, error) {
+	f.live = ctx.Err() == nil
+	return []robustclient.WorkloadGPUWindow{{UID: uids[0], Overall: robustclient.GPUWindowOverall{Avg: 17}}}, nil
+}
+
+// A cluster whose discovery does not answer takes at most half the caller's time, so the fallback
+// is asked with time left; a caller that went away leaves the cluster to be asked again.
+func TestDiscoveryFollowsTheCallerAndLeavesTheFallbackTime(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	slow := amdClients(true)
+	clusters := fakeClusters{"slow": {AMD: slow, Kube: kubefake.NewClientset(), Discovery: blockingDiscovery{slow.Discovery(), release}}}
+	r := newTestReader(t, clusters)
+	fb := &ctxFallback{}
+	source := &WindowSource{Reader: r, Fallback: fb}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	windows, err := source.GetWorkloadGPUWindow(ctx, "slow", []string{"u1"}, "5m", "1m")
+	require.NoError(t, err)
+	require.Len(t, windows, 1)
+	assert.Less(t, time.Since(start), 900*time.Millisecond)
+	assert.True(t, fb.live, "the fallback was asked with time left")
+
+	r.mu.Lock()
+	ci := r.clusters["slow"].ci
+	r.mu.Unlock()
+	require.NotNil(t, ci)
+	assert.False(t, ci.missingAt.IsZero(), "a discovery that timed out is a cluster without the kind until the recheck")
+
+	gone := fakeClusters{"slow": clusters["slow"]}
+	r2 := newTestReader(t, gone)
+	cancelled, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	_, state := r2.Snapshot(cancelled, "slow")
+	assert.Equal(t, Absent, state)
+	r2.mu.Lock()
+	assert.Nil(t, r2.clusters["slow"].ci, "a caller that went away tells nothing of the cluster")
+	r2.mu.Unlock()
+}
+
+// Prune stops the informer of a cluster whose clients are gone, and of one whose clients were
+// rebuilt, without the cluster being asked about; a cluster asked about again gets a new informer.
+func TestPruneStopsTheInformersOfGoneAndRebuiltClusters(t *testing.T) {
+	clusters := fakeClusters{
+		"kept":    {AMD: amdClients(true, workload("w1", now, window30m)), Kube: kubefake.NewClientset()},
+		"gone":    {AMD: amdClients(true, workload("w2", now, window30m)), Kube: kubefake.NewClientset()},
+		"rebuilt": {AMD: amdClients(true, workload("w3", now, window30m)), Kube: kubefake.NewClientset()},
+	}
+	r := newTestReader(t, clusters)
+	ctx := context.Background()
+	for name := range clusters {
+		_, state := r.Snapshot(ctx, name)
+		require.Equal(t, Fresh, state, name)
+	}
+	r.mu.Lock()
+	kept, gone, rebuilt := r.clusters["kept"], r.clusters["gone"], r.clusters["rebuilt"]
+	keptInformer, oldInformer := kept.ci, rebuilt.ci
+	r.mu.Unlock()
+
+	delete(clusters, "gone")
+	clusters["rebuilt"] = Clients{AMD: amdClients(true, workload("w3", now, window30m)), Kube: kubefake.NewClientset()}
+	r.Prune()
+
+	r.mu.Lock()
+	_, stillGone := r.clusters["gone"]
+	r.mu.Unlock()
+	assert.False(t, stillGone)
+	assert.True(t, gone.removed)
+	assert.Nil(t, gone.ci, "the informer of a deleted cluster was not stopped")
+	assert.Nil(t, rebuilt.ci, "the informer on the old clients was not stopped")
+	assert.Nil(t, oldInformer.stop)
+	assert.Same(t, keptInformer, kept.ci, "a cluster with the same clients keeps its informer")
+
+	_, state := r.Snapshot(ctx, "rebuilt")
+	assert.Equal(t, Fresh, state, "a cluster asked about again gets a new informer")
 }
 
 func TestRetainStopsTheInformersOfOtherClusters(t *testing.T) {

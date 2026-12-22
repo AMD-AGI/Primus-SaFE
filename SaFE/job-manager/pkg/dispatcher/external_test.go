@@ -601,6 +601,44 @@ func TestApplyExternalEnvRewriteKeepsAtomEndpoints(t *testing.T) {
 	assert.Equal(t, envs["OTHER_URL"], "https://global.primus-safe.amd.com/api")
 }
 
+// TestRewriteExternalContainerEnvsKeepsProxyRelay checks both relay placements.
+func TestRewriteExternalContainerEnvsKeepsProxyRelay(t *testing.T) {
+	const host = "proxy.github-proxy.svc.cluster.local"
+	const proxyURL = "http://" + host + ":3128"
+	const base = "https://control.example.com"
+	w := claimWorkload()
+	w.Spec.Kind = common.CICDEphemeralRunnerKind
+	for _, field := range []string{"containers", "initContainers"} {
+		t.Run(field, func(t *testing.T) {
+			envs := []interface{}{
+				map[string]interface{}{"name": "PROXY_UPSTREAM_HOST", "value": host},
+				map[string]interface{}{"name": common.ProxyUrl, "value": proxyURL},
+				map[string]interface{}{"name": "OTHER_URL", "value": "http://api.ws.svc.cluster.local/api"},
+			}
+			obj := &unstructured.Unstructured{Object: map[string]interface{}{}}
+			assert.NilError(t, unstructured.SetNestedSlice(obj.Object, []interface{}{
+				map[string]interface{}{"name": cicdProxyRelayContainer, "env": envs},
+				map[string]interface{}{"name": "other", "env": envs},
+			}, "spec", "spec", field))
+
+			assert.NilError(t, rewriteExternalContainerEnvs(obj, w, ephemeralRunnerSpec(), field, base))
+			relay := lookupCICDContainer(t, obj, field, cicdProxyRelayContainer)
+			other := lookupCICDContainer(t, obj, field, "other")
+			assert.DeepEqual(t, convertEnvsToStringMap(relay["env"].([]interface{})), map[string]string{
+				"PROXY_UPSTREAM_HOST": host, common.ProxyUrl: proxyURL, "OTHER_URL": base + "/api",
+			})
+			assert.DeepEqual(t, convertEnvsToStringMap(other["env"].([]interface{})), map[string]string{
+				"PROXY_UPSTREAM_HOST": base, common.ProxyUrl: base, "OTHER_URL": base + "/api",
+			})
+			unrelated := w.DeepCopy()
+			unrelated.Spec.Kind = common.PytorchJobKind
+			assert.NilError(t, rewriteExternalContainerEnvs(obj, unrelated, ephemeralRunnerSpec(), field, base))
+			relay = lookupCICDContainer(t, obj, field, cicdProxyRelayContainer)
+			assert.Equal(t, convertEnvsToStringMap(relay["env"].([]interface{}))["PROXY_UPSTREAM_HOST"], base)
+		})
+	}
+}
+
 func TestBuildObjectAnnotationsIncludesUserAccount(t *testing.T) {
 	_, workload, _ := externalAuthoringPod()
 	annos := buildObjectAnnotations(workload)

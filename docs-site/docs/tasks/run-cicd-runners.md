@@ -80,7 +80,9 @@ In the console, go to **Workloads → CICD → Create** and fill in the wizard:
 | **Workspace** | A workspace with the `CICD` scope. |
 | **Priority** | Low / Medium / High. |
 
-Under **Advanced Options** you can enable **multi-node unified jobs** (see step 4). Submit; the
+Under **Advanced Options** you can enable **multi-node unified jobs** (see step 4). **Docker in
+Pod** there is on by default: it gives every job a Docker endpoint, which workflow steps that run
+containers need. Submit; the
 scale set appears in the **CICD** list, and you can expand its row to see the per-job runner pods.
 
 :::tip Two resource blocks
@@ -126,6 +128,7 @@ curl -X POST https://<your-console>/api/v1/workloads \
     "groupVersionKind": { "kind": "AutoscalingRunnerSet", "version": "v1" },
     "resources": [{ "replica": 1, "cpu": "1", "memory": "4Gi", "ephemeralStorage": "10Gi" }],
     "workspace": "<workspace-id>",
+    "dockerInPod": true,
     "env": {
       "UNIFIED_JOB_ENABLE": "false",
       "GITHUB_CONFIG_URL": "https://github.com/OWNER/REPO",
@@ -136,6 +139,9 @@ curl -X POST https://<your-console>/api/v1/workloads \
     "githubAuth": { "type": "pat", "token": "<github-pat>" }
   }'
 ```
+
+`dockerInPod: true` gives every job of the scale set a Docker endpoint at `/var/run/docker.sock`,
+which workflow steps that run containers need. Without it the jobs have no Docker.
 
 Rotate credentials later with `PATCH /api/v1/workloads/<workloadId>` (send just `githubAuth`).
 

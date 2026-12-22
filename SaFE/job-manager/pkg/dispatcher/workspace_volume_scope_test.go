@@ -46,7 +46,7 @@ func scopedWorkspace(scopes []v1.WorkspaceScope) *v1.Workspace {
 // whether any container carries USER_DATA_PATH.
 func renderedVolumes(t *testing.T, kind string, workspace *v1.Workspace) (map[string]bool, map[string]string, bool) {
 	t.Helper()
-	obj, workload, spec := renderWorkload(t, kind, workspace, []string{"/opt/extra"}, nil)
+	obj, workload, spec := renderWorkload(t, kind, workspace, []string{"/apps/extra"}, nil)
 	return summarizeVolumes(t, obj, workload, spec)
 }
 
@@ -61,9 +61,19 @@ func renderWorkload(t *testing.T, kind string, workspace *v1.Workspace, hostpath
 	return obj, workload, spec
 }
 
+// renderKubeVersion is the Kubernetes version of the cluster renderWorkloadErr dispatches to.
+var renderKubeVersion = "v1.35.4"
+
 // renderWorkloadErr is renderWorkload that returns the generateK8sObject error instead of failing.
 func renderWorkloadErr(t *testing.T, kind string, workspace *v1.Workspace, hostpaths []string,
 	mutate func(*v1.Workload)) (*unstructured.Unstructured, *v1.Workload, v1.ResourceSpec, error) {
+	t.Helper()
+	return renderWorkloadAmong(t, kind, workspace, nil, hostpaths, mutate)
+}
+
+// renderWorkloadAmong is renderWorkloadErr with the other workspaces that exist beside workspace.
+func renderWorkloadAmong(t *testing.T, kind string, workspace *v1.Workspace, others []*v1.Workspace,
+	hostpaths []string, mutate func(*v1.Workload)) (*unstructured.Unstructured, *v1.Workload, v1.ResourceSpec, error) {
 	t.Helper()
 	c := renderCases[kind]
 	commonconfig.SetValue("net.rdma_name", "rdma/hca")
@@ -91,9 +101,12 @@ func renderWorkloadErr(t *testing.T, kind string, workspace *v1.Workspace, hostp
 	metav1.SetMetaDataAnnotation(&workload.ObjectMeta, v1.MainContainerAnnotation, v1.GetMainContainer(configmap))
 	scheme, err := genMockScheme()
 	assert.NilError(t, err)
-	adminClient := fake.NewClientBuilder().WithObjects(configmap, c.rt, workspace).WithScheme(scheme).Build()
-	r := DispatcherReconciler{Client: adminClient}
-	obj, err := r.generateK8sObject(context.Background(), workload, nil)
+	builder := fake.NewClientBuilder().WithObjects(configmap, c.rt, workspace).WithScheme(scheme)
+	for _, other := range others {
+		builder = builder.WithObjects(other)
+	}
+	r := DispatcherReconciler{Client: builder.Build()}
+	obj, err := r.generateK8sObject(context.Background(), workload, clusterOfVersion(renderKubeVersion))
 	return obj, workload, c.rt.Spec.ResourceSpecs[0], err
 }
 
@@ -139,7 +152,7 @@ func TestScopedWorkspaceVolumeExcludedFromSandbox(t *testing.T) {
 	assert.Assert(t, volumes["hostpath-2"])
 	assert.Equal(t, mounts["hostpath-2"], "/data")
 	assert.Assert(t, volumes["hostpath-3"])
-	assert.Equal(t, mounts["hostpath-3"], "/opt/extra")
+	assert.Equal(t, mounts["hostpath-3"], "/apps/extra")
 	for name := range mounts {
 		if isWorkspaceVolumeName(name) {
 			assert.Assert(t, volumes[name], "mount %s has no volume", name)
@@ -313,10 +326,9 @@ func renderedHostPaths(t *testing.T, kind string, hostpaths []string, mutate fun
 // kubelet, not the lexical admission check, decides whether a symlink inside it escapes the root.
 func TestSandboxHostPathMountedThroughDeclaredRoot(t *testing.T) {
 	sources, mounts := renderedHostPaths(t, common.SandboxKind,
-		[]string{"/data/shared/team/a", "/data/shared", "/opt/legacy"}, nil)
+		[]string{"/data/shared/team/a", "/data/shared"}, nil)
 	assert.Equal(t, sources["hostpath-3"], "/data/shared")
 	assert.Equal(t, sources["hostpath-4"], "/data/shared")
-	assert.Equal(t, sources["hostpath-5"], "/opt/legacy")
 	assert.Assert(t, len(mounts["hostpath-3"]) > 0)
 	for _, m := range mounts["hostpath-3"] {
 		assert.Equal(t, m, "/data/shared/team/a|team/a")
@@ -324,24 +336,20 @@ func TestSandboxHostPathMountedThroughDeclaredRoot(t *testing.T) {
 	for _, m := range mounts["hostpath-4"] {
 		assert.Equal(t, m, "/data/shared|")
 	}
-	// Admitted before roots were enforced: rendered as before so the sandbox keeps working.
-	for _, m := range mounts["hostpath-5"] {
-		assert.Equal(t, m, "/opt/legacy|")
-	}
+	// An entry under no declared sandbox root is not rendered.
+	_, _, _, err := renderWorkloadErr(t, common.SandboxKind, sandboxRootWorkspace(), []string{"/opt/legacy"}, nil)
+	assert.ErrorContains(t, err, `hostpath "/opt/legacy" of the sandbox is not declared by workspace`)
 }
 
 // A root declared only for other scopes is not a root for the workload's scope, so a sandbox under
-// a Train root and a PyTorchJob under a Sandbox root keep the hostpath as the volume source, as do
-// external sandboxes (whose provider refuses subPath; modifyVolumes refuses their entries below a
-// root).
+// a Train root is not rendered and a PyTorchJob under a Sandbox root keeps the hostpath as the
+// volume source, as do external sandboxes (whose provider refuses subPath; modifyVolumes refuses
+// their entries below a root).
 func TestHostPathSourceUnchangedOutsideDeclaredRoots(t *testing.T) {
-	sources, mounts := renderedHostPaths(t, common.SandboxKind, []string{"/data/train/x"}, nil)
-	assert.Equal(t, sources["hostpath-3"], "/data/train/x")
-	for _, m := range mounts["hostpath-3"] {
-		assert.Equal(t, m, "/data/train/x|")
-	}
+	_, _, _, err := renderWorkloadErr(t, common.SandboxKind, sandboxRootWorkspace(), []string{"/data/train/x"}, nil)
+	assert.ErrorContains(t, err, `hostpath "/data/train/x" of the sandbox is not declared by workspace`)
 
-	sources, mounts = renderedHostPaths(t, common.PytorchJobKind, []string{"/data/shared/team/a"}, nil)
+	sources, mounts := renderedHostPaths(t, common.PytorchJobKind, []string{"/data/shared/team/a"}, nil)
 	assert.Equal(t, sources["hostpath-3"], "/data/shared/team/a")
 	for _, m := range mounts["hostpath-3"] {
 		assert.Equal(t, m, "/data/shared/team/a|")
@@ -385,7 +393,7 @@ func TestSandboxHostPathSourceRoots(t *testing.T) {
 
 // An external Sandbox's provider refuses subPath, so an entry below a declared sandbox root could
 // only be mounted as its own hostPath and a symlink under the root would reach any node path.
-// Rendering refuses it; the declared root itself and entries under no root render as before.
+// Rendering refuses it, and an entry under no root; the declared root itself renders as before.
 func TestExternalSandboxHostPathBelowRootRefused(t *testing.T) {
 	external := func(w *v1.Workload) {
 		w.Status.ExternalExecution = &v1.WorkloadExternalExecution{ClaimId: "claim-1",
@@ -398,8 +406,11 @@ func TestExternalSandboxHostPathBelowRootRefused(t *testing.T) {
 	assert.ErrorContains(t, err, `hostpath "/data/shared/team/a" of an external workload is below the declared root "/data/shared"`)
 
 	_, _, _, err = renderWorkloadErr(t, common.SandboxKind, sandboxRootWorkspace(),
-		[]string{"/data/shared/", "/opt/legacy"}, external)
+		[]string{"/data/shared/"}, external)
 	assert.NilError(t, err)
+	_, _, _, err = renderWorkloadErr(t, common.SandboxKind, sandboxRootWorkspace(),
+		[]string{"/opt/legacy"}, external)
+	assert.ErrorContains(t, err, `hostpath "/opt/legacy" of the sandbox is not declared by workspace`)
 
 	// A non-external Sandbox with the same entry renders through root + subPath.
 	_, _, _, err = renderWorkloadErr(t, common.SandboxKind, sandboxRootWorkspace(),
