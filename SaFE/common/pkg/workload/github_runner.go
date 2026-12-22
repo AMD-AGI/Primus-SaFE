@@ -5,7 +5,20 @@
 
 package workload
 
-import "github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+import (
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+)
+
+// ExternalRunnerOwner ties a persistent external runner registration to one workload incarnation.
+func ExternalRunnerOwner(w *v1.Workload) string {
+	state := w.Status.ExternalExecution
+	if !IsCICDGithubRunner(w) || w.UID == "" || state == nil ||
+		(state.PlacementMode != v1.ExternalPlacementKubeScheduler && state.ClaimId == "") {
+		return ""
+	}
+	return "safe-workload-" + string(w.UID)
+}
 
 // GithubRunnerStartScript registers the runner on first boot and then listens for jobs.
 // Credentials are copied to workspace storage so a pod restart does not need a new token.
@@ -21,6 +34,9 @@ STATE_DIR="${GITHUB_RUNNER_STATE_ROOT}/${POD_NAME}"
 mkdir -p "${STATE_DIR}"
 chmod 700 "${STATE_DIR}"
 LABELS="${RUNNER_LABELS:-${DISPLAY_NAME:-}}"
+if [ -n "${SAFE_RUNNER_OWNER:-}" ]; then
+  LABELS="${SAFE_RUNNER_OWNER}${LABELS:+,${LABELS}}"
+fi
 SECRET_ROOT="${GITHUB_SECRET_ROOT:-` + common.SecretPath + `}"
 TOKEN_FILE="${SECRET_ROOT}/${GITHUB_SECRET_ID}/github_token"
 cd "${RUNNER_DIR}"

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -54,7 +55,7 @@ const (
 		`"use_workspace_storage":false,"workspace_storage_read_only":true,"force_host_network":true,"hostpath":["/data"],` +
 		`"dependencies":["w0"],"cron_jobs":[{"schedule":"2026-12-30T16:04:00.000Z","action":"start"}],` +
 		`"dynamo_options":{"serviceRoles":["frontend","worker"]},"infera_options":{"idleRoles":["worker"]},` +
-		`"low_utilization_exempt":true,"user_dir_mounts":false}`
+		`"low_utilization_exempt":true,"user_dir_mounts":false,"docker_in_pod":true}`
 	fullWorkloadUpdateArgs = `{"workload_id":"w1","priority":2,"images":["img:2"],"entry_points":["c2xlZXA="],"description":"","timeout":0,` +
 		`"pending_timeout":0,"max_retry":3,"env":{"A":"b"},"service":{"targetPort":80},"resources":[{"cpu":"1","memory":"1Gi","replica":2}],` +
 		`"cron_jobs":[{"schedule":"2026-12-30T16:04:00.000Z","action":"start"}],"low_utilization_exempt":false}`
@@ -194,6 +195,31 @@ func asInt(t *testing.T, v any) int {
 	return int(f)
 }
 
+// fullWorkloadCreateBody is the REST body of fullWorkloadCreateArgs, with or without the
+// workload ID.
+func fullWorkloadCreateBody(withID bool) map[string]any {
+	body := map[string]any{
+		"displayName": "train", "workspaceId": "ws1", "groupVersionKind": map[string]any{"group": "", "version": "v1", "kind": "DynamoDeployment"},
+		"images": []any{"img:1"}, "resources": []any{map[string]any{"cpu": "4", "memory": "8Gi", "replica": float64(1), "ephemeralStorageLimit": "100Gi"}},
+		"entryPoints": []any{"c2xlZXA="}, "description": "d", "priority": float64(1), "timeout": float64(3600), "pendingTimeout": float64(600),
+		"maxRetry": float64(2), "env": map[string]any{"A": "b"}, "specifiedNodes": []any{"n1"}, "excludedNodes": []any{"n2"},
+		"nodesAffinity": "preferred", "isSupervised": true, "ttlSecondsAfterFinished": float64(60), "customerLabels": map[string]any{"zone": "a"},
+		"secrets": []any{map[string]any{"id": "s1", "type": "general", "asEnv": true}}, "isTolerateAll": true, "preheat": true,
+		"liveness": map[string]any{"path": "/healthz", "port": float64(8080)}, "readiness": map[string]any{"path": "/ready", "port": float64(8080)},
+		"service": map[string]any{"protocol": "TCP", "targetPort": float64(8080), "serviceType": "ClusterIP"},
+		"ownerId": "parent-1", "labels": map[string]any{"team": "x"}, "annotations": map[string]any{"note": "y"},
+		"privileged": true, "userEntity": map[string]any{"id": "u2", "name": "bob"}, "useWorkspaceStorage": false,
+		"workspaceStorageReadOnly": true, "forceHostNetwork": true, "hostpath": []any{"/data"}, "dependencies": []any{"w0"},
+		"cronJobs":      []any{map[string]any{"schedule": "2026-12-30T16:04:00.000Z", "action": "start"}},
+		"dynamoOptions": map[string]any{"serviceRoles": []any{"frontend", "worker"}}, "inferaOptions": map[string]any{"idleRoles": []any{"worker"}},
+		"lowUtilizationExempt": true, "userDirMounts": false, "dockerInPod": true,
+	}
+	if withID {
+		body["workloadId"] = "train-1"
+	}
+	return body
+}
+
 func TestSkillTools_RequestShape(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -232,9 +258,20 @@ func TestSkillTools_RequestShape(t *testing.T) {
 			body: map[string]any{"limit": float64(wantDefaultLogLimit), "order": "asc", "keywords": []any{"error", "oom"},
 				"podNames": "p1,p2", "nodeNames": "n1", "dispatchCount": float64(2)}},
 		{name: "logs need an id", tool: "workload_logs", args: `{}`, wantNoReq: true, wantErr: "workload_id"},
-		{name: "resume", tool: "workload_resume", args: `{"workload_id":"w1"}`, method: "POST", path: "/workloads/w1/resume"},
-		{name: "resume escapes the id", tool: "workload_resume", args: `{"workload_id":"w/1"}`, method: "POST", path: "/workloads/w%2F1/resume"},
-		{name: "resume needs an id", tool: "workload_resume", args: `{}`, wantNoReq: true, wantErr: "workload_id"},
+		{name: "resume sends the settings it is given and leaves out the rest", tool: "workload_resume",
+			args:   `{"workload_id":"w1","display_name":"train","workspace_id":"ws1","kind":"PyTorchJob","images":["img:1"],"resources":[{"cpu":"1","memory":"1Gi","replica":1}]}`,
+			method: "POST", path: "/workloads/w1/resume",
+			body: map[string]any{"displayName": "train", "workspaceId": "ws1", "groupVersionKind": map[string]any{"group": "", "version": "v1", "kind": "PyTorchJob"},
+				"images": []any{"img:1"}, "resources": []any{map[string]any{"cpu": "1", "memory": "1Gi", "replica": float64(1)}}}},
+		{name: "resume escapes the id", tool: "workload_resume",
+			args:   `{"workload_id":"w/1","display_name":"train","workspace_id":"ws1","kind":"PyTorchJob","images":["img:1"],"resources":[{"cpu":"1","memory":"1Gi","replica":1}],"docker_in_pod":true}`,
+			method: "POST", path: "/workloads/w%2F1/resume",
+			body: map[string]any{"displayName": "train", "workspaceId": "ws1", "groupVersionKind": map[string]any{"group": "", "version": "v1", "kind": "PyTorchJob"},
+				"images": []any{"img:1"}, "resources": []any{map[string]any{"cpu": "1", "memory": "1Gi", "replica": float64(1)}}, "dockerInPod": true}},
+		{name: "resume needs an id", tool: "workload_resume",
+			args:      `{"display_name":"train","workspace_id":"ws1","kind":"PyTorchJob","images":["img:1"],"resources":[{"cpu":"1","memory":"1Gi","replica":1}]}`,
+			wantNoReq: true, wantErr: "workload_id"},
+		{name: "resume needs the settings of the workload", tool: "workload_resume", args: `{"workload_id":"w1"}`, wantNoReq: true, wantErr: "display_name"},
 		{name: "pod containers", tool: "workload_pod_containers", args: `{"workload_id":"w1","pod_id":"p1"}`, method: "GET", path: "/workloads/w1/pods/p1/containers"},
 		{name: "pod containers need both ids", tool: "workload_pod_containers", args: `{"workload_id":"w1"}`, wantNoReq: true, wantErr: "pod_id"},
 		{name: "node pod logs default tail", tool: "node_pod_logs", args: `{"node_id":"n1"}`, method: "GET", path: "/nodes/n1/logs",
@@ -280,23 +317,9 @@ func TestSkillTools_RequestShape(t *testing.T) {
 				"until": "2026-11-04T00:00:00.000Z", "scaleRunnerSet": "rs1", "scaleRunnerId": "r1", "envKey": "STAGE", "envValue": "prod",
 				"offset": "10", "limit": "20", "sortBy": "creationTime", "order": "asc"}},
 		{name: "workload create maps every argument to the REST field", tool: "workload_create", args: fullWorkloadCreateArgs,
-			method: "POST", path: "/workloads",
-			body: map[string]any{
-				"displayName": "train", "workspaceId": "ws1", "groupVersionKind": map[string]any{"group": "", "version": "v1", "kind": "DynamoDeployment"},
-				"images": []any{"img:1"}, "resources": []any{map[string]any{"cpu": "4", "memory": "8Gi", "replica": float64(1), "ephemeralStorageLimit": "100Gi"}},
-				"entryPoints": []any{"c2xlZXA="}, "description": "d", "priority": float64(1), "timeout": float64(3600), "pendingTimeout": float64(600),
-				"maxRetry": float64(2), "env": map[string]any{"A": "b"}, "specifiedNodes": []any{"n1"}, "excludedNodes": []any{"n2"},
-				"nodesAffinity": "preferred", "isSupervised": true, "ttlSecondsAfterFinished": float64(60), "customerLabels": map[string]any{"zone": "a"},
-				"secrets": []any{map[string]any{"id": "s1", "type": "general", "asEnv": true}}, "isTolerateAll": true, "preheat": true,
-				"liveness": map[string]any{"path": "/healthz", "port": float64(8080)}, "readiness": map[string]any{"path": "/ready", "port": float64(8080)},
-				"service":    map[string]any{"protocol": "TCP", "targetPort": float64(8080), "serviceType": "ClusterIP"},
-				"workloadId": "train-1", "ownerId": "parent-1", "labels": map[string]any{"team": "x"}, "annotations": map[string]any{"note": "y"},
-				"privileged": true, "userEntity": map[string]any{"id": "u2", "name": "bob"}, "useWorkspaceStorage": false,
-				"workspaceStorageReadOnly": true, "forceHostNetwork": true, "hostpath": []any{"/data"}, "dependencies": []any{"w0"},
-				"cronJobs":      []any{map[string]any{"schedule": "2026-12-30T16:04:00.000Z", "action": "start"}},
-				"dynamoOptions": map[string]any{"serviceRoles": []any{"frontend", "worker"}}, "inferaOptions": map[string]any{"idleRoles": []any{"worker"}},
-				"lowUtilizationExempt": true, "userDirMounts": false,
-			}},
+			method: "POST", path: "/workloads", body: fullWorkloadCreateBody(true)},
+		{name: "workload resume maps every argument as a create does, the id into the path", tool: "workload_resume", args: fullWorkloadCreateArgs,
+			method: "POST", path: "/workloads/train-1/resume", body: fullWorkloadCreateBody(false)},
 		{name: "workload update maps every argument to the REST field", tool: "workload_update", args: fullWorkloadUpdateArgs,
 			method: "PATCH", path: "/workloads/w1",
 			body: map[string]any{"priority": float64(2), "images": []any{"img:2"}, "entryPoints": []any{"c2xlZXA="}, "description": "", "timeout": float64(0),
@@ -377,6 +400,7 @@ func TestFullArgs_NameEveryDeclaredArgument(t *testing.T) {
 	t.Parallel()
 	for tool, args := range map[string]string{
 		"workload_create": fullWorkloadCreateArgs, "workload_update": fullWorkloadUpdateArgs,
+		"workload_resume":  fullWorkloadCreateArgs,
 		"workspace_create": fullWorkspaceCreateArgs, "workspace_update": fullWorkspaceUpdateArgs,
 		"cluster_create": fullClusterCreateArgs, "cluster_update": fullClusterUpdateArgs,
 	} {
@@ -404,7 +428,7 @@ func TestFullArgs_NameEveryDeclaredArgument(t *testing.T) {
 // The actions a scheduled job may name are the ones the scheduler carries out.
 func TestWorkloadCronJobs_ActionsAreTheOnesTheSchedulerRuns(t *testing.T) {
 	t.Parallel()
-	for _, tool := range []string{"workload_create", "workload_update"} {
+	for _, tool := range []string{"workload_create", "workload_update", "workload_resume"} {
 		props, _ := findTool(t, tool).InputSchema["properties"].(map[string]any)
 		jobs, _ := props["cron_jobs"].(map[string]any)
 		item, _ := jobs["items"].(map[string]any)
@@ -416,6 +440,34 @@ func TestWorkloadCronJobs_ActionsAreTheOnesTheSchedulerRuns(t *testing.T) {
 	}
 }
 
+// A resume names the kind of the stopped workload, which can be the kind of a job a scale set
+// starts; a create names only the kinds a caller creates.
+func TestWorkloadResume_KindCoversThePlatformCreatedKinds(t *testing.T) {
+	t.Parallel()
+	kinds := func(tool string) []string {
+		props, _ := findTool(t, tool).InputSchema["properties"].(map[string]any)
+		kind, _ := props["kind"].(map[string]any)
+		enum, _ := kind["enum"].([]string)
+		return enum
+	}
+	platformKinds := []string{common.UnifiedJobKind, common.CICDEphemeralRunnerKind}
+	resume := kinds("workload_resume")
+	for _, k := range append(append([]string{}, workloadKinds...), platformKinds...) {
+		if !slices.Contains(resume, k) {
+			t.Errorf("workload_resume: kind %s is not accepted", k)
+		}
+	}
+	create := kinds("workload_create")
+	for _, k := range platformKinds {
+		if slices.Contains(create, k) {
+			t.Errorf("workload_create: kind %s is accepted", k)
+		}
+	}
+	if len(create) != len(workloadKinds) {
+		t.Errorf("workload_create: got %d kinds want %d", len(create), len(workloadKinds))
+	}
+}
+
 func TestWriteTools_BodyDecodesIntoTheRequestType(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -424,6 +476,7 @@ func TestWriteTools_BodyDecodesIntoTheRequestType(t *testing.T) {
 		into func() any
 	}{
 		{"workload_create", fullWorkloadCreateArgs, func() any { return &view.CreateWorkloadRequest{} }},
+		{"workload_resume", fullWorkloadCreateArgs, func() any { return &view.CreateWorkloadRequest{} }},
 		{"workload_update", fullWorkloadUpdateArgs, func() any { return &view.PatchWorkloadRequest{} }},
 		{"workload_batch_stop", `{"workload_ids":["w1"]}`, func() any { return &view.BatchWorkloadsRequest{} }},
 		{"workload_batch_delete", `{"workload_ids":["w1"]}`, func() any { return &view.BatchWorkloadsRequest{} }},

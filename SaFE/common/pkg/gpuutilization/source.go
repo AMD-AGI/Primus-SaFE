@@ -39,8 +39,17 @@ type WindowSource struct {
 	Fallback WindowReader
 }
 
+// GetWorkloadGPUWindow reads the windows from the source of the cluster. With a deadline, the
+// objects get at most half the time left, so a cluster whose discovery does not answer leaves the
+// fallback time of its own.
 func (s *WindowSource) GetWorkloadGPUWindow(ctx context.Context, cluster string, uids []string, window, step string) ([]robustclient.WorkloadGPUWindow, error) {
-	snapshot, state := s.Reader.Snapshot(ctx, cluster)
+	objectsCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		objectsCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
+		defer cancel()
+	}
+	snapshot, state := s.Reader.Snapshot(objectsCtx, cluster)
 	switch state {
 	case Fresh:
 		return snapshot.Windows(uids, window, step)

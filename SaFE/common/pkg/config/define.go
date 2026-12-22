@@ -75,6 +75,7 @@ const (
 	workloadRobustSyncRetention = workloadPrefix + "robust_sync_retention_day"
 	workloadRobustNodeSync      = workloadPrefix + "robust_node_sync_enable"
 	workloadLowUtilEnable       = workloadPrefix + "low_utilization_enable"
+	workloadDindImage           = workloadPrefix + "dind_image"
 	// How often workspace usage is sampled, and for how many days the samples
 	// and their hourly rollups are kept.
 	workloadUsageSampleInterval  = workloadPrefix + "usage_sample_interval_second"
@@ -199,6 +200,7 @@ const (
 	cicdControllerName          = cicdPrefix + "controller_name"
 	cicdNoProxy                 = cicdPrefix + "no_proxy"
 	cicdProxyRelayPort          = cicdPrefix + "proxy_relay_port"
+	cicdRunnerCleanupSecrets    = cicdPrefix + "github_runner_cleanup_secrets"
 	cicdFailureEnrichTimeoutSec = cicdPrefix + "failure_enrich_timeout_seconds"
 	// model
 	modelPrefix          = "model."

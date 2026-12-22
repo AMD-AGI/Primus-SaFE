@@ -33,6 +33,9 @@ type SearchOptions struct {
 	Queries    []Query
 	ErrorsOnly bool
 	Observe    func(time.Time, *error)
+	// Client searches the scope's cluster when set, so a caller that resolved it can tell how its errors read;
+	// else the cluster's client is looked up.
+	Client *commonsearch.SearchClient
 }
 
 func ScopeFromWorkload(workload *v1.Workload) Scope {
@@ -69,7 +72,10 @@ func SearchARCControllerLogs(ctx context.Context, scope Scope, options SearchOpt
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	searchClient := commonsearch.GetOpensearchClient(scope.Cluster)
+	searchClient := options.Client
+	if searchClient == nil {
+		searchClient = commonsearch.GetOpensearchClient(scope.Cluster)
+	}
 	if searchClient == nil {
 		return nil, commonerrors.NewInternalError("ARC log cluster client is unavailable")
 	}

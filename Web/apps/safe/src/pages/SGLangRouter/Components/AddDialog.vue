@@ -42,6 +42,7 @@
       <el-form-item v-if="form.serviceType === 'NodePort'" label="Node port" prop="serviceNodePort" :rules="nodePortRule">
         <el-input-number v-model="form.serviceNodePort" :min="1" :max="65535" />
       </el-form-item>
+      <DockerInPodField v-if="!isEdit" v-model="form.dockerInPod" :keep="isResume" />
 
       <div v-for="role in SGLANG_ROUTER_ROLES" :key="role" class="role-card">
         <div class="section-title">{{ role }}</div>
@@ -95,6 +96,8 @@
 import { computed, reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormItemRule } from 'element-plus'
 import ImageInput from '@/components/Base/ImageInput.vue'
+import DockerInPodField from '@/components/Workload/DockerInPodField.vue'
+import { dockerInPodOf } from '@/utils/dockerInPod'
 import { addWorkload, editWorkload, getWorkloadDetail, resumeWorkload } from '@/services/workload/index'
 import { decodeFromBase64String, quantityToGi } from '@/utils'
 import { useWorkspaceStore } from '@/stores/workspace'
@@ -163,6 +166,7 @@ async function onOpen() {
   form.serviceType = res.service?.serviceType || 'ClusterIP'
   form.serviceNodePort = Number(res.service?.nodePort) > 0 ? Number(res.service?.nodePort) : null
   form.serviceName = props.action === 'Clone' ? '' : String(res.service?.name || '')
+  form.dockerInPod = dockerInPodOf(res)
   SGLANG_ROUTER_ROLES.forEach((role: SGLangRouterRole, index) => {
     const resource = res.resources?.[index] || {}
     form.roles[role] = {
@@ -209,6 +213,7 @@ async function submit() {
         entryPoints: body.entryPoints,
         resources: mergeSGLangRouterResumeResources(preservedResources, body.resources),
         service: body.service,
+        dockerInPod: body.dockerInPod,
       }
       if (isClone.value) {
         delete request.workloadId

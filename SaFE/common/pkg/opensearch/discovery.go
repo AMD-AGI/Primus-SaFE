@@ -6,6 +6,7 @@
 package opensearch
 
 import (
+	"fmt"
 	"sort"
 	"sync"
 
@@ -36,34 +37,57 @@ var (
 // robust client when its address or token changes, and dropping the address moves the cluster to
 // dataplane-api.
 func GetOpensearchClient(clusterName string) *SearchClient {
+	sc, _ := LookupOpensearchClient(clusterName)
+	return sc
+}
+
+// NoDataplaneClientError is why a cluster has no search client once robust discovery has synced: it has no
+// robust-api address, and no client reaches its dataplane-api.
+type NoDataplaneClientError struct {
+	Cluster string
+	Err     error
+}
+
+func (e *NoDataplaneClientError) Error() string {
+	return fmt.Sprintf("cluster %q has no robust-api address and no client of its dataplane-api: %v", e.Cluster, e.Err)
+}
+
+func (e *NoDataplaneClientError) Unwrap() error { return e.Err }
+
+// LookupOpensearchClient is GetOpensearchClient with the reason when there is no client: a NoDataplaneClientError
+// for a cluster whose dataplane-api no client reaches, else an error for no cluster or discovery not synced yet.
+func LookupOpensearchClient(clusterName string) (*SearchClient, error) {
 	mu.RLock()
 	sc, ok := testClients[clusterName]
 	rc, index, caller := robustClientRef, defaultIndex, dataplaneCaller
 	mu.RUnlock()
 	if ok {
-		return sc
+		if sc == nil {
+			return nil, fmt.Errorf("no search client of cluster %q", clusterName)
+		}
+		return sc, nil
 	}
 	cfg := SearchClientConfig{DefaultIndex: index}
 	if rc != nil {
 		if cc := rc.ForCluster(clusterName); cc != nil {
-			return NewClient(cfg, cc)
+			return NewClient(cfg, cc), nil
 		}
 		if !rc.Synced() {
-			return nil
+			return nil, fmt.Errorf("robust discovery has not synced yet; cluster %q may still get a robust-api address", clusterName)
 		}
 	}
 	if clusterName == "" {
-		return nil
+		return nil, fmt.Errorf("no cluster")
 	}
 	factory, err := commonutils.GetK8sClientFactory(clusterClients(), clusterName)
 	if err != nil {
-		return nil
+		return nil, &NoDataplaneClientError{Cluster: clusterName, Err: err}
 	}
 	dp, err := dataplaneclient.New(factory.ClientSet().CoreV1().RESTClient(), dataplaneclient.Options{Caller: caller})
 	if err != nil {
-		return nil
+		return nil, &NoDataplaneClientError{Cluster: clusterName, Err: err}
 	}
-	return NewDataplaneClient(cfg, dp)
+	return NewDataplaneClient(cfg, dp), nil
 }
 
 // GetAnyOpensearchClient returns the log search of some cluster: a registered one, else one with a

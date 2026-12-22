@@ -399,6 +399,18 @@ const (
 	// apiserver drops every primus-safe annotation a request carries, and the check removes the mark
 	// before it decides.
 	WorkloadCICDPrivilegedAuthzAnnotation = WorkloadPrefix + "cicd.privileged.authorized"
+	// WorkloadDockerInPodAnnotation set to "true" gives the workload's pods a Docker endpoint: the
+	// node's per-pod Docker socket on external capacity, a Docker daemon sidecar elsewhere. It is set
+	// on create and cannot be changed afterwards. An EphemeralRunner or UnifiedJob takes the value of
+	// its scale set.
+	WorkloadDockerInPodAnnotation = WorkloadPrefix + "docker.in.pod"
+	// Set by the apiserver once the creator was authorized for workload/privileged in a workspace
+	// without external capacity, for a workload with WorkloadDockerInPodAnnotation whose kind has no
+	// privileged template. Requests cannot set it: the apiserver drops every primus-safe annotation a
+	// request carries, and the check removes the mark before it decides. The sandbox control plane
+	// sets it on the workloads it creates, and the admission webhook admits it for an asserted user
+	// who holds the grant.
+	WorkloadDockerInPodAuthzAnnotation = WorkloadPrefix + "docker.in.pod.authorized"
 	// Set by the apiserver when a system administrator created the workload with userDirMounts false.
 	// An external workload with it mounts its hostPath volumes whole and refuses subPath entries, even
 	// when external_execution.user_dir_mounts is on. Requests cannot set it: the apiserver drops every
@@ -416,6 +428,10 @@ const (
 	// directory out of it. It only takes write access away: a workload that does not use workspace
 	// storage mounts nothing either way.
 	WorkspaceStorageReadOnlyAnnotation = WorkloadPrefix + "workspace.storage.readonly"
+	// WorkloadHostPathReadWriteAnnotation lists, as a JSON array, the spec.hostpath entries a Sandbox
+	// mounts read-write; its other hostpath entries are mounted read-only. It is accepted only with
+	// workspace storage off, and it is set on create and cannot be changed afterwards.
+	WorkloadHostPathReadWriteAnnotation = WorkloadPrefix + "hostpath.readwrite"
 	// WorkloadEgressControlAnnotation set to "true" on a Sandbox gives its Pod the egress sidecar.
 	// It is set on create and cannot be changed afterwards.
 	WorkloadEgressControlAnnotation = "agent-sandbox.io/egress-control"

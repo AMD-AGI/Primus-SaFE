@@ -9,14 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -30,9 +28,6 @@ import (
 const (
 	// gpuDimensionParam is the dimension of the hourly GPU statistics route.
 	gpuDimensionParam = "dimension"
-	// statusClientClosedRequest answers a caller that went away before the data plane answered, so it is not
-	// counted as a data plane that cannot be read.
-	statusClientClosedRequest = 499
 )
 
 // gpuStatsReadTimeout keeps the read within the 10 seconds the console waits.
@@ -87,10 +82,9 @@ func (h *Handler) getGPUHourlyStats(c *gin.Context) (interface{}, error) {
 	}
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return nil, &apiutils.PrimusApiError{HttpCode: statusClientClosedRequest, ErrorCode: commonerrors.BadRequest,
-				ErrorMessage: "the request was cancelled"}
+			return nil, apiutils.ClientClosedRequest()
 		}
-		return nil, dataplaneReadError(cluster, err)
+		return nil, apiutils.DataplaneReadError(cluster, "the hourly GPU statistics", err)
 	}
 	return resp, nil
 }
@@ -191,23 +185,4 @@ func (h *Handler) authorizeGPUHourlyStats(c *gin.Context, cluster, dimension str
 	}
 	opts.WorkloadName = uid
 	return nil
-}
-
-// dataplaneReadError is the answer to a read of a cluster's data plane that failed. dataplane-api's refusal of the
-// request, a 400 with its code, is passed on; anything else is unavailableCluster's 429 or 503 with a fixed
-// message, and the cause, which can carry the cluster's address, is logged. The dimension is checked before the
-// read, so a 404 is a dataplane-api older than the route, or none at all, and is a 503 too.
-func dataplaneReadError(cluster string, err error) error {
-	var e *dataplaneclient.Error
-	if errors.As(err, &e) && e.StatusCode == http.StatusBadRequest && e.Code != "" {
-		return commonerrors.NewBadRequest(e.Message)
-	}
-	klog.Warningf("read the hourly GPU statistics of cluster %s: %v", cluster, err)
-	u := unavailableCluster(cluster, err)
-	status := http.StatusServiceUnavailable
-	if u.ErrorCode == commonerrors.DataplaneBusy {
-		status = http.StatusTooManyRequests
-	}
-	return &apiutils.PrimusApiError{HttpCode: status, ErrorCode: u.ErrorCode, Store: u.Store, RetryAfter: u.RetryAfter,
-		ErrorMessage: fmt.Sprintf("the data plane of cluster %s cannot be read now", cluster)}
 }

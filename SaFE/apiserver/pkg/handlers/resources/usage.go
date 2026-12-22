@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
@@ -24,8 +25,11 @@ import (
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/gpuutilization"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/usage"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
@@ -39,7 +43,8 @@ const (
 	usageCurrentIntervals = 3
 	defaultUsageLimit     = 10
 	maxUsageLimit         = 100
-	// How long the workload list waits for Robust before it is returned without utilization.
+	// How long the workload list waits for the GPU utilization, from the cluster's GPUUtilization objects or
+	// robust-api, before it is returned without it.
 	usageRobustTimeout = 10 * time.Second
 )
 
@@ -65,6 +70,66 @@ func (s robustGPUWindowSource) GetWorkloadGPUWindow(ctx context.Context, cluster
 		return nil, errUsageNoRobustClient
 	}
 	return cc.GetWorkloadGPUWindow(ctx, uids, window, step)
+}
+
+// newGPUWindowSource reads a cluster's GPU utilization windows from its GPUUtilization objects while they are
+// fresh, else from robust-api through rc, as resource-manager's usage collection does. The ranking reads the window
+// of the usage sample interval, which the collection writes into each cluster's windows ConfigMap from the same
+// chart value, so the apiserver writes none.
+func newGPUWindowSource(clients gpuutilization.ClientsGetter, rc *robustclient.Client) *gpuutilization.WindowSource {
+	return &gpuutilization.WindowSource{Reader: gpuutilization.NewReader(clients), Fallback: robustGPUWindowSource{rc: rc}}
+}
+
+// runnableAdder is the part of the manager gpuWindowsOf uses.
+type runnableAdder interface {
+	Add(manager.Runnable) error
+}
+
+// gpuWindowsOf is the handler's GPU utilization source: the GPUUtilization objects of the clusters in the client
+// manager, else robust-api through rc. A runnable of the manager prunes, every gpuPruneInterval, the informers of
+// the clusters that left the client manager or got new clients, which the apiserver has no round of cluster names to
+// retain, and stops them all when the manager stops.
+func gpuWindowsOf(mgr runnableAdder, rc *robustclient.Client) (gpuWindowSource, error) {
+	source := newGPUWindowSource(gpuClusterClients(commonutils.NewObjectManagerSingleton()), rc)
+	if err := mgr.Add(gpuReaderPruner{reader: source.Reader, every: gpuPruneInterval}); err != nil {
+		return nil, err
+	}
+	return source, nil
+}
+
+// gpuPruneInterval is how often the informers of clusters that left the client manager are stopped.
+const gpuPruneInterval = time.Minute
+
+// gpuReaderPruner prunes a reader's informers until the manager stops, on every replica, as every replica reads.
+type gpuReaderPruner struct {
+	reader *gpuutilization.Reader
+	every  time.Duration
+}
+
+// Start prunes every p.every until ctx ends, then stops every informer.
+func (p gpuReaderPruner) Start(ctx context.Context) error {
+	defer p.reader.Close()
+	ticker := time.NewTicker(p.every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			p.reader.Prune()
+		}
+	}
+}
+
+// NeedLeaderElection is false: the reader of every replica has informers to prune.
+func (gpuReaderPruner) NeedLeaderElection() bool { return false }
+
+// gpuClusterClients gets a cluster's GPUUtilization clients from the client factory the cluster controller keeps for
+// it in clientManager.
+func gpuClusterClients(clientManager *commonutils.ObjectManager) gpuutilization.ClientsGetter {
+	return gpuutilization.FromFactories(func(cluster string) (*k8sclient.ClientFactory, error) {
+		return commonutils.GetK8sClientFactory(clientManager, cluster)
+	})
 }
 
 // ListUsageClusters returns the usage of every cluster over a time range, summed over the
@@ -636,9 +701,9 @@ func (h *Handler) runningUsageWorkloads(ctx context.Context,
 	return result, nil
 }
 
-// gpuUtilization asks Robust for the average GPU utilization over the last interval of each
-// workload uid whose window is covered, by the rule the statistics are sampled with. It returns
-// nothing when Robust cannot be asked in time.
+// gpuUtilization reads the average GPU utilization over the last interval of each workload uid whose window is
+// covered, by the rule the statistics are sampled with, from the cluster's GPUUtilization objects, else robust-api.
+// It returns nothing when neither answers in time.
 func (h *Handler) gpuUtilization(ctx context.Context,
 	cluster string, uids []string, interval time.Duration) map[string]float64 {
 	result := map[string]float64{}
