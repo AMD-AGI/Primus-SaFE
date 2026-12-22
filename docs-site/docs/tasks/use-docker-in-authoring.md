@@ -32,9 +32,9 @@ What the endpoint is, what it can do and who may turn it on depend on whether th
 | Bind mounts (`-v`) | Only paths inside the dev box's volumes | The dev box's volumes are visible to the daemon at the same paths |
 | Containers you can see | Only those this pod started | Those of this pod's own daemon |
 
-Running containers has been verified on external capacity, by a default member: `docker pull`, `run`
-and `exec` work, the pod is not privileged and has no sidecar, and `rocminfo` in a container shows
-exactly the GPUs of the dev box. The sidecar kind of endpoint is described from the platform's code
+Running containers has been verified on external capacity, by a system administrator: `docker pull`,
+`run` and `exec` work, the pod is not privileged and has no sidecar, and a container that is given
+the GPU devices sees exactly the GPUs of the dev box (see [Use the GPUs](#use-the-gpus-in-a-container)). The sidecar kind of endpoint is described from the platform's code
 and has not been verified on a running cluster, GPU access from its containers included.
 
 To find out which kind a workspace is, look at the `external` field of
@@ -138,11 +138,23 @@ expect:
 cleanup: stop and delete the dev box
 -->
 
+## Use the GPUs in a container
+
+On external capacity, pass the GPU devices to the container. It then sees the GPUs of the dev box, and
+no others:
+
+```bash
+docker run --rm --device /dev/kfd --device /dev/dri <image-with-rocm> rocminfo
+```
+
 ## Limits
 
 - **Fixed at creation.** You cannot turn Docker in Pod on or off for an existing dev box by editing
-  it. Create a new one, or stop it and **Resume** it with the switch set as you want. A resume takes
-  `dockerInPod` from its request, so send it again over the API.
+  it. Create a new one, or [save its image](/tasks/interact-with-your-job), stop it, and choose
+  **Resume** on its row in **Workloads → Authoring**: in the form, set the image to the one you saved
+  and the switch as you want. Stopping deletes everything outside the mounted volumes. The Resume icon
+  on the detail page has no form and keeps the old setting. Over the API, a resume takes
+  `dockerInPod` from its request, so send it again.
 - **No image builds on external capacity.** Build the image somewhere that can, then
   [import it](/tasks/manage-images) or use it from your registry.
 - **Reserved paths and names.** Do not mount another volume at `/var/run/dind`, or, on external
