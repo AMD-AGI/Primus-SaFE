@@ -10,7 +10,7 @@ Related: references/09b-datasets.md
 
 ## Answer notes
 
-- Put checkpoints and data on workspace storage (e.g. /shared_nfs), not on the pod's local disk; automatic fault-tolerant resume requires the checkpoint to be written to workspace storage.
+- Put checkpoints and data on workspace storage (e.g. /shared_nfs), not on the pod's local disk; to continue after an automatic restart, the script must write checkpoints there and load the latest one when it starts.
 - The per-user directory is {volume mount path}/users/{your user id} (only when the workspace's hostpath volume has enableUserDir on); a workspace without it has no per-user directory.
 - The read-only-storage switch and the do-not-mount-workspace-storage switch exist only in the API/MCP; the console create form does not have them.
 
