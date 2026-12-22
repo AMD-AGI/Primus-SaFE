@@ -336,15 +336,15 @@ func buildRackNodes(nodes []fwk.NodeInfo) []rackNode {
 
 // PreScore looks up the node the plan gives the pod, once, before the nodes of the pod are scored.
 func (t *TopologyIPSort) PreScore(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, nodes []fwk.NodeInfo) *fwk.Status {
-	if _, err := t.planned(ctx, state, pod); err != nil {
+	if _, err := t.planned(ctx, state, pod, nodes); err != nil {
 		return fwk.NewStatus(fwk.Error, err.Error())
 	}
 	return nil
 }
 
-// Score gives the maximum score to the node the plan gives the pod.
+// Score gives the maximum score to the target selected for this cycle.
 func (t *TopologyIPSort) Score(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, nodeInfo fwk.NodeInfo) (int64, *fwk.Status) {
-	planned, err := t.planned(ctx, state, pod)
+	planned, err := t.planned(ctx, state, pod, nil)
 	if err != nil {
 		return fwk.MinNodeScore, fwk.NewStatus(fwk.Error, err.Error())
 	}
@@ -354,10 +354,9 @@ func (t *TopologyIPSort) Score(ctx context.Context, state fwk.CycleState, pod *c
 	return fwk.MinNodeScore, fwk.NewStatus(fwk.Success, "success")
 }
 
-// planned returns the node the group's plan gives the pod. The plan is looked up, and built again when needed,
-// once per scheduling cycle: the result is kept in the cycle state, so every node of the pod is scored against
-// the same plan. Score does it itself when the profile does not run PreScore.
-func (t *TopologyIPSort) planned(ctx context.Context, state fwk.CycleState, pod *corev1.Pod) (string, error) {
+// planned caches one target per cycle. Only PreScore knows which feasible nodes the scheduler sampled.
+// A profile running Score alone uses the full group plan.
+func (t *TopologyIPSort) planned(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, scored []fwk.NodeInfo) (string, error) {
 	if n, err := state.Read(planStateKey); err == nil {
 		return string(n.(plannedNode)), nil
 	}
@@ -381,10 +380,17 @@ func (t *TopologyIPSort) planned(ctx context.Context, state fwk.CycleState, pod 
 		return false
 	})
 	lh.V(4).Info("TopologyIPSort Score", "PodName", pod.Name)
+	// The informer list is scoped to this namespaced group. Match its members by UID in the
+	// scheduler snapshot to include assumed pods and ignore stale entries for deleted pods.
+	peers := make(map[types.UID]struct{}, len(pods))
+	for _, p := range pods {
+		if p.UID != pod.UID {
+			peers[p.UID] = struct{}{}
+		}
+	}
 	rebuild := t.cache.namespace != pod.Namespace || t.cache.podGroup != pg || (len(pods) > 0 && pods[0].Name == pod.Name)
-	// The cached plan of the pod's group is also built again when it gives the pod no node, or a node the pod
-	// does not pass the filters on any more.
-	if !rebuild && pg != "" && !t.feasible(ctx, state, pod, t.cache.node(pod.Name)) {
+	// A peer can land on the cached target even when that node still passes the filters.
+	if !rebuild && pg != "" && !t.feasible(ctx, state, pod, t.cache.node(pod.Name), peers) {
 		rebuild = true
 	}
 	if rebuild {
@@ -397,13 +403,53 @@ func (t *TopologyIPSort) planned(ctx context.Context, state fwk.CycleState, pod 
 		}
 		t.cache = c
 	}
-	planned := t.cache.node(pod.Name)
-	state.Write(planStateKey, plannedNode(planned))
-	return planned, nil
+	target, err := cycleTarget(lh, pod, t.cache.node(pod.Name), scored, peers)
+	if err != nil {
+		return "", err
+	}
+	state.Write(planStateKey, plannedNode(target))
+	return target, nil
 }
 
-// feasible tells whether the pod passes the filters on the named node.
-func (t *TopologyIPSort) feasible(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, name string) bool {
+// cycleTarget keeps the full group plan intact when the scheduler samples only some feasible nodes.
+// If the sample omits the target, use the same placement rules for one more node beyond those held.
+func cycleTarget(lh klog.Logger, pod *corev1.Pod, target string, scored []fwk.NodeInfo, peers map[types.UID]struct{}) (string, error) {
+	if target == "" || scored == nil {
+		return target, nil
+	}
+	for _, n := range scored {
+		if n.Node().Name == target {
+			return target, nil
+		}
+	}
+	preferred, err := preferredTerms(pod)
+	if err != nil {
+		return "", err
+	}
+	held := map[string]struct{}{}
+	for _, n := range scored {
+		if heldByPeer(n, peers) {
+			held[n.Node().Name] = struct{}{}
+		}
+	}
+	free := planNodes(lh, scored, held, preferred, getUnit(pod), len(held)+1)
+	if len(free) == 0 {
+		return "", nil
+	}
+	return free[0].name, nil
+}
+
+func heldByPeer(n fwk.NodeInfo, peers map[types.UID]struct{}) bool {
+	for _, p := range n.GetPods() {
+		if _, ok := peers[p.GetPod().UID]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// feasible checks that the target is still free for this group and passes the pod's filters.
+func (t *TopologyIPSort) feasible(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, name string, peers map[types.UID]struct{}) bool {
 	if name == "" {
 		return false
 	}
@@ -411,7 +457,7 @@ func (t *TopologyIPSort) feasible(ctx context.Context, state fwk.CycleState, pod
 	if err != nil {
 		return false
 	}
-	return t.handle.RunFilterPlugins(ctx, state, pod, n).IsSuccess()
+	return !heldByPeer(n, peers) && t.handle.RunFilterPlugins(ctx, state, pod, n).IsSuccess()
 }
 
 func filter(rackNodes []rackNode, unit int, count int) []node {
@@ -636,7 +682,7 @@ func less(pod1, pod2 *corev1.Pod) *bool {
 
 	pg1 := util.GetPodGroupLabel(pod1)
 	pg2 := util.GetPodGroupLabel(pod2)
-	if pg1 == pg2 {
+	if pg1 == pg2 && (pg1 == "" || pod1.Namespace == pod2.Namespace) {
 		replicaType1 := pod1.Labels[ReplicaTypeLabel]
 		replicaType2 := pod2.Labels[ReplicaTypeLabel]
 		if replicaType1 == replicaType2 {

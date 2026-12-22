@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1454,6 +1455,8 @@ func TestScore(t *testing.T) {
 		name string
 		// bound maps a pod of the group to the node it is bound to.
 		bound map[string]string
+		// assumed is the snapshot placement of p0 before the informer sees a binding.
+		assumed string
 		// cached is the plan the plugin holds before the pod is scored; none when nil.
 		cached     *nodeCache
 		infeasible []string
@@ -1465,7 +1468,7 @@ func TestScore(t *testing.T) {
 	}{
 		{name: "the first pod of a group gets its node of a new plan", scored: "p0",
 			want: "n1", wantPlan: "n1=p0 n2=p1"},
-		{name: "a later pod is scored against the cached plan", bound: map[string]string{"p0": "n1"},
+		{name: "a cached target shared with another namespace is still usable", bound: map[string]string{"p0": "n1"},
 			cached: cached(group, namespace, "n1=p0", "n4=p1"), scored: "p1",
 			want: "n4", wantPlan: "n1=p0 n4=p1"},
 		{name: "the first pod has the plan of its group built again",
@@ -1477,6 +1480,12 @@ func TestScore(t *testing.T) {
 		{name: "the plan of a group of the same name in another namespace is not used",
 			bound: map[string]string{"p0": "n1"}, cached: cached(group, "elsewhere", "n4=p1"), scored: "p1",
 			want: "n2", wantPlan: "n1=p0 n2=p1"},
+		{name: "a peer bound on the cached target leaves it feasible but held",
+			bound: map[string]string{"p0": "n2"}, cached: cached(group, namespace, "n1=p0", "n2=p1"),
+			scored: "p1", want: "n1", wantPlan: "n2=p0 n1=p1"},
+		{name: "the assumed first pod holds a feasible target of the second",
+			assumed: "n2", cached: cached(group, namespace, "n1=p0", "n2=p1"), infeasible: []string{"n1"},
+			scored: "p1", want: "n3", wantPlan: "n2=p0 n3=p1"},
 		{name: "a plan whose node for the pod is not feasible any more is built again",
 			bound: map[string]string{"p0": "n1"}, cached: cached(group, namespace, "n1=p0", "n4=p1"),
 			infeasible: []string{"n4"}, scored: "p1",
@@ -1502,8 +1511,18 @@ func TestScore(t *testing.T) {
 					scorePod("p0", namespace, group, tt.bound["p0"]),
 					scorePod("p1", namespace, group, tt.bound["p1"]),
 					scorePod("solo", namespace, "", ""),
+					scorePod("peer", "elsewhere", group, "n4"),
 				}
 				plugin, handle := scoreCluster(t, tt.infeasible, pods...)
+				if tt.assumed != "" {
+					for i, n := range handle.nodes {
+						if n.Node().Name == tt.assumed {
+							assumed := framework.NewNodeInfo(pods[0])
+							assumed.SetNode(n.Node())
+							handle.nodes[i] = assumed
+						}
+					}
+				}
 				if tt.cached != nil {
 					plugin.cache = tt.cached
 				}
@@ -1552,6 +1571,52 @@ func TestScore(t *testing.T) {
 	}
 }
 
+// The scheduler may score only a sample of the feasible nodes. A fallback belongs to one cycle.
+func TestScoreSample(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		bound  string
+		sample []int
+		want   string
+	}{
+		{"the sample omits the target", "", []int{4, 3}, "n3"},
+		{"the sample contains the target", "", []int{4, 1}, "n1"},
+		{"the sample includes a held node", "n1", []int{1, 4}, "n4"},
+		{"the sample contains only a held node", "n1", []int{1}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p0 := scorePod("p0", "default", "job", tt.bound)
+			p1 := scorePod("p1", "default", "job", "")
+			pod := p0
+			if tt.bound != "" {
+				pod = p1
+			}
+			plugin, handle := scoreCluster(t, nil, p0, p1)
+			var sample []*framework.NodeInfo
+			for _, i := range tt.sample {
+				sample = append(sample, handle.nodes[i-1])
+			}
+			ctx, state := context.Background(), framework.NewCycleState()
+			if status := plugin.PreScore(ctx, state, pod, sample); !status.IsSuccess() {
+				t.Fatal(status)
+			}
+			for _, n := range sample {
+				score, status := plugin.Score(ctx, state, pod, n.Node().Name)
+				want := int64(framework.MinNodeScore)
+				if n.Node().Name == tt.want {
+					want = framework.MaxNodeScore
+				}
+				if !status.IsSuccess() || score != want {
+					t.Errorf("Score(%s) = %d, %v, want %d", n.Node().Name, score, status, want)
+				}
+			}
+			if plugin.cache.node("p0") != "n1" || plugin.cache.node("p1") != "n2" {
+				t.Errorf("sample changed the group plan: %+v", plugin.cache.nodes)
+			}
+		})
+	}
+}
+
 // TestScoreOncePerCycle scores the nodes of a group's first pod in parallel, as the scheduler does, and checks
 // that the plan is built once per scheduling cycle: building it runs the filters once per node.
 func TestScoreOncePerCycle(t *testing.T) {
@@ -1594,20 +1659,47 @@ func TestScoreOncePerCycle(t *testing.T) {
 	}
 }
 
-// groupClient serves the PodGroups of a test to Permit.
+// groupClient serves the PodGroups of a test to Less and Permit.
 type groupClient struct {
 	client.Client
 	minMember map[types.NamespacedName]int32
+	created   map[types.NamespacedName]metav1.Time
 }
 
-// Get fills in the MinMember of a PodGroup the test knows.
+// Get returns the creation time or minimum member count of a test group.
 func (c *groupClient) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if created, ok := c.created[key]; ok {
+		obj.SetCreationTimestamp(created)
+		return nil
+	}
 	minMember, ok := c.minMember[key]
 	if !ok {
 		return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.SchemeGroupVersion.Group, Resource: "podgroups"}, key.Name)
 	}
 	obj.(*v1alpha1.PodGroup).Spec.MinMember = minMember
 	return nil
+}
+
+func TestQueueSortNamespacedGroups(t *testing.T) {
+	groups := &groupClient{created: map[types.NamespacedName]metav1.Time{}}
+	plugin := &TopologyIPSort{client: groups}
+	queued := func(namespace, group, name string, created int64) *framework.QueuedPodInfo {
+		groups.created[types.NamespacedName{Namespace: namespace, Name: group}] = metav1.NewTime(time.Unix(created, 0))
+		return &framework.QueuedPodInfo{PodInfo: &framework.PodInfo{Pod: scorePod(name, namespace, group, "")}}
+	}
+	// The first and last groups have the same label and pod names in reverse order.
+	queue := []*framework.QueuedPodInfo{
+		queued("ns1", "job", "z", 1),
+		queued("ns2", "other", "m", 2),
+		queued("ns3", "job", "a", 3),
+	}
+	for i, a := range queue {
+		for j, b := range queue {
+			if got := plugin.Less(a, b); got != (i < j) {
+				t.Errorf("Less(%d, %d) = %v, want %v", i, j, got, i < j)
+			}
+		}
+	}
 }
 
 // TestPermit checks which nodes Permit counts for a group of three pods with MinMember 3 whose first pod is
