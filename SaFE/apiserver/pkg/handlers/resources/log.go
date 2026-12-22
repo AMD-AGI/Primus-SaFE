@@ -32,6 +32,7 @@ import (
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/concurrent"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
@@ -549,12 +550,13 @@ func addContextDoc(result *commonsearch.OpenSearchLogResponse,
 }
 
 // getLogQueryStartTime returns the lower time bound of a workload's log queries: one hour
-// before its first dispatch, which creates its pods, or before its start time when no
-// dispatch is recorded. The bound is not earlier than the workload's creation time.
+// before its first dispatch, which creates its pods. A workload that keeps only the
+// conditions of later dispatches is bounded by its creation time, and one with no dispatch
+// condition by one hour before its start time. The bound is not earlier than the creation.
 func getLogQueryStartTime(workload *v1.Workload) time.Time {
 	created := workload.CreationTimestamp.Time
-	from := firstDispatchTime(workload)
-	if from.IsZero() && workload.Status.StartTime != nil {
+	from, dispatched := firstDispatchTime(workload)
+	if from.IsZero() && !dispatched && workload.Status.StartTime != nil {
 		from = workload.Status.StartTime.Time
 	}
 	if from.IsZero() {
@@ -566,19 +568,22 @@ func getLogQueryStartTime(workload *v1.Workload) time.Time {
 	return from
 }
 
-// firstDispatchTime returns the time of the workload's earliest AdminDispatched condition,
-// or the zero time when it has none.
-func firstDispatchTime(workload *v1.Workload) time.Time {
-	var first time.Time
+// firstDispatchTime returns the time of the AdminDispatched condition of the workload's first
+// dispatch, or the zero time when that condition is not kept. The second result tells
+// whether the workload has an AdminDispatched condition of any dispatch.
+func firstDispatchTime(workload *v1.Workload) (time.Time, bool) {
+	firstReason := commonworkload.GenerateDispatchReason(1)
+	dispatched := false
 	for _, cond := range workload.Status.Conditions {
-		if cond.Type != string(v1.AdminDispatched) || cond.LastTransitionTime.IsZero() {
+		if cond.Type != string(v1.AdminDispatched) {
 			continue
 		}
-		if first.IsZero() || cond.LastTransitionTime.Time.Before(first) {
-			first = cond.LastTransitionTime.Time
+		dispatched = true
+		if cond.Reason == firstReason {
+			return cond.LastTransitionTime.Time, true
 		}
 	}
-	return first
+	return time.Time{}, dispatched
 }
 
 // downloadWorkloadLog implements the logic for getting workload log download URL.

@@ -178,6 +178,58 @@ func TestUpdateCICDScalingRunnerSetPhase(t *testing.T) {
 	assert.Equal(t, string(w2.Status.Phase), "")
 }
 
+// A listener pod whose recorded detail is already current, as after a status write that
+// reached the DB but not the stored object, still writes the phase and the start time of
+// its runner set.
+func TestUpdateAdminWorkloadByPodStartsRunnerSetOfCurrentDetail(t *testing.T) {
+	pod := boundPod("listener", corev1.PodRunning)
+	pod.Labels = map[string]string{appComponent: scaleSetListener}
+	podStarted := metav1.NewTime(time.Now().Add(-time.Minute))
+	pod.Status.StartTime = &podStarted
+	w := stagedPodWorkload("cluster-runner-set", 1, "")
+	w.Status.ExternalExecution = nil
+	w.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.CICDScaleRunnerSetKind}
+	w.Status.Pods = []v1.WorkloadPod{{
+		PodId: pod.Name, Phase: corev1.PodRunning, AdminNodeName: pod.Spec.NodeName,
+		HostIp: pod.Status.HostIP, StartTime: podStartTime(pod),
+	}}
+	w.Status.Nodes = [][]string{{pod.Spec.NodeName}}
+	cl := ctrlfake.NewClientBuilder().WithScheme(syncerScheme(t)).WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).Build()
+	r := &SyncerReconciler{Client: cl}
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SyncerReconciler{}), "getAdminWorkloadAndSyncPod",
+		func(_ *SyncerReconciler, ctx context.Context, _ *ClusterClientSets, _ *corev1.Pod, _ *resourceMessage) (*v1.Workload, error) {
+			got := &v1.Workload{}
+			return got, cl.Get(ctx, ctrlclient.ObjectKey{Name: w.Name}, got)
+		})
+	patches.ApplyPrivateMethod(reflect.TypeOf(&SyncerReconciler{}), "getK8sNode",
+		func(_ *SyncerReconciler, _ context.Context, _ *ClusterClientSets, name string) (*corev1.Node, error) {
+			return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.NodeIdLabel: name}}}, nil
+		})
+
+	sync := func() *v1.Workload {
+		t.Helper()
+		_, err := r.updateAdminWorkloadByPod(context.Background(), clientSetsWith(), podObject(t, pod),
+			&resourceMessage{workloadId: w.Name, name: pod.Name, dispatchCount: 1})
+		assert.NilError(t, err)
+		got := &v1.Workload{}
+		assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKey{Name: w.Name}, got))
+		return got
+	}
+	got := sync()
+	assert.Equal(t, got.Status.Phase, v1.WorkloadRunning)
+	assert.Assert(t, got.Status.StartTime != nil)
+	assert.Equal(t, len(got.Status.Pods), 1)
+
+	// The same event again changes nothing.
+	again := sync()
+	assert.Equal(t, again.ResourceVersion, got.ResourceVersion)
+	assert.Assert(t, again.Status.StartTime.Equal(got.Status.StartTime))
+}
+
 func TestCompareRayJobPodPriority(t *testing.T) {
 	running := v1.WorkloadPod{Phase: corev1.PodRunning, PodId: "a"}
 	pending := v1.WorkloadPod{Phase: corev1.PodPending, PodId: "b"}
