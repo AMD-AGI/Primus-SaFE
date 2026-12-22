@@ -46,11 +46,11 @@ type WorkloadSpecApplyConfiguration struct {
 	// annotation autopilot.amd.com/timeout-seconds, which is rewritten when
 	// it changes; the pods have no activeDeadlineSeconds of their own.
 	Timeout *int `json:"timeout,omitempty"`
-	// Maximum time in seconds the workload may wait in the queue. default 0 (disabled).
+	// Maximum time in seconds the workload may wait to start. default 0 (disabled).
 	// Counted from the creation of the workload, or from its scheduled start time when that is later,
 	// until status.startTime is set, that is,
-	// while the workload is pending. A workload that is still pending when it is reached
-	// is stopped. A PATCH may change it while the workload is pending.
+	// while the workload is queued, or dispatched and not running yet. A workload that has not
+	// started when it is reached is stopped. A PATCH may change it until the workload starts.
 	PendingTimeout *int `json:"pendingTimeout,omitempty"`
 	// The workload will run on nodes with the user-specified labels.
 	// If multiple labels are specified, all of them must be satisfied.

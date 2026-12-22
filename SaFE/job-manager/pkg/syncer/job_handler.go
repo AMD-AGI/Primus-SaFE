@@ -435,7 +435,10 @@ func (r *SyncerReconciler) updateAdminWorkloadByJob(ctx context.Context, clientS
 	if adminWorkload.Status.Phase == v1.WorkloadFailed {
 		adminWorkload.Status.Message = commonworkload.GetWorkloadFailureMessage(adminWorkload.Status.Conditions, dispatchCount)
 	}
-	if !adminWorkload.IsPending() && adminWorkload.Status.StartTime == nil {
+	// The start time is the first time the workload runs. A workload that ends without
+	// having run starts and ends at the same time.
+	if adminWorkload.Status.StartTime == nil &&
+		(adminWorkload.IsRunning() || v1.IsWorkloadPhaseEnded(adminWorkload.Status.Phase)) {
 		adminWorkload.Status.StartTime = &metav1.Time{Time: time.Now().UTC()}
 	}
 	if adminWorkload.Status.Phase == v1.WorkloadRunning {

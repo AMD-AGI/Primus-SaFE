@@ -114,7 +114,7 @@ func workloadCreateSchema() map[string]any {
 			"description":     prop("string", "Workload description"),
 			"priority":        prop("integer", "Priority level (0-2), default 0"),
 			"timeout":         prop("integer", "Timeout in seconds, default 0 (no timeout)"),
-			"pending_timeout": prop("integer", "Maximum queue time in seconds, default 0 (disabled)"),
+			"pending_timeout": prop("integer", "Maximum time in seconds the workload may wait to start, default 0 (disabled)"),
 			"max_retry":       prop("integer", "Maximum retry count, default 0"),
 			"env":             propObject(map[string]any{}, "Environment variables as key-value pairs. For RayJob: RAY_JOB_ENTRYPOINT is required (the main training command submitted to Ray cluster, e.g. 'bash my-train-job.sh')."),
 			"specified_nodes": propArray(prop("string", ""), "List of node IDs to run on"),
@@ -401,7 +401,7 @@ func workloadUpdate() *mcpserver.MCPTool {
 				"entry_points":    propArray(prop("string", ""), "New startup commands (Base64 encoded) array (must provide complete array)"),
 				"description":     prop("string", "New description; an empty string clears it"),
 				"timeout":         prop("integer", "New timeout in seconds"),
-				"pending_timeout": prop("integer", "New maximum queue time in seconds, 0 disables it. Only a pending workload accepts a change"),
+				"pending_timeout": prop("integer", "New maximum time to start in seconds, 0 disables it. Only a workload that has not started accepts a change"),
 				"max_retry":       prop("integer", "New maximum retry count"),
 				"env":             propObject(map[string]any{}, "New environment variables (must provide complete object)"),
 				"service":         workloadServiceSchema("New service configuration"),
@@ -649,7 +649,7 @@ func workloadResume() *mcpserver.MCPTool {
 		Description: "Resume a workload that was stopped: it is created again under its ID, with its original owner. " +
 			"Takes the arguments of workload_create; pass the settings workload_get returns for the workload. " +
 			"workload_get does not return labels, annotations, owner_id, workspace_storage_read_only, user_dir_mounts, dynamo_options " +
-			"and infera_options, and returns pending_timeout only while the workload is pending: " +
+			"and infera_options, and returns pending_timeout only until the workload starts: " +
 			"take these from the arguments the workload was created with. " +
 			"An argument left out takes its default, as in a create: without docker_in_pod the workload resumes with no Docker endpoint, " +
 			"and without workspace_storage_read_only its workspace volumes are mounted with their own access modes. " +

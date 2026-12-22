@@ -292,6 +292,54 @@ func TestUpdateAdminWorkloadByJobRunning(t *testing.T) {
 	assert.Assert(t, out != nil)
 }
 
+// TestUpdateAdminWorkloadByJobStartsAtFirstRunning covers the start time of a workload whose
+// object is not ready after the dispatch: it is set when the workload first runs and kept after.
+func TestUpdateAdminWorkloadByJobStartsAtFirstRunning(t *testing.T) {
+	phase := string(v1.K8sNotReady)
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyFunc(jobutils.GetObject,
+		func(context.Context, *commonclient.ClientFactory, string, string, schema.GroupVersionKind) (*unstructured.Unstructured, error) {
+			return &unstructured.Unstructured{}, nil
+		})
+	patches.ApplyFunc(commonworkload.GetResourceTemplate,
+		func(context.Context, ctrlclient.Client, *v1.Workload) (*v1.ResourceTemplate, error) {
+			return &v1.ResourceTemplate{}, nil
+		})
+	patches.ApplyFunc(jobutils.GetK8sObjectStatus,
+		func(*unstructured.Unstructured, *v1.ResourceTemplate) (*jobutils.K8sObjectStatus, error) {
+			return &jobutils.K8sObjectStatus{Phase: phase}, nil
+		})
+
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
+	w.Spec.GroupVersionKind = v1.GroupVersionKind{Kind: common.DeploymentKind, Version: common.DefaultVersion}
+	cl := ctrlfake.NewClientBuilder().
+		WithScheme(syncerScheme(t)).
+		WithObjects(w).
+		WithStatusSubresource(&v1.Workload{}).
+		Build()
+	r := &SyncerReconciler{Client: cl}
+	msg := &resourceMessage{name: "o", namespace: "ns", dispatchCount: 1, gvk: schema.GroupVersionKind{Kind: common.DeploymentKind}}
+
+	out, err := r.updateAdminWorkloadByJob(context.Background(), monkeyClientSets(), w, msg)
+	assert.NilError(t, err)
+	assert.Equal(t, out.Status.Phase, v1.WorkloadNotReady)
+	assert.Assert(t, out.Status.StartTime == nil)
+
+	phase = string(v1.K8sRunning)
+	out, err = r.updateAdminWorkloadByJob(context.Background(), monkeyClientSets(), out, msg)
+	assert.NilError(t, err)
+	assert.Equal(t, out.Status.Phase, v1.WorkloadRunning)
+	assert.Assert(t, out.Status.StartTime != nil)
+	started := out.Status.StartTime.Time
+
+	phase = string(v1.K8sNotReady)
+	out, err = r.updateAdminWorkloadByJob(context.Background(), monkeyClientSets(), out, msg)
+	assert.NilError(t, err)
+	assert.Equal(t, out.Status.Phase, v1.WorkloadNotReady)
+	assert.Assert(t, out.Status.StartTime.Time.Equal(started))
+}
+
 // TestUpdateAdminWorkloadByJobKeepsOffloadedDetailOutOfEtcd covers an offloaded
 // workload whose pod detail reached this copy through hydration. The phase
 // transition owns neither the per-pod arrays nor the aggregate: writing the
