@@ -255,6 +255,8 @@ expect:
 The saved image is named
 `<registry>/custom/<namespace>/<repository>:<YYYYMMDDHHMMSS>-<suffix>`:
 
+- `custom` is the default project. An administrator can configure another one for a cluster, and
+  its saves are named under that project instead.
 - `<namespace>/<repository>` are the last two path segments of the address the dev box was started
   from, in lowercase. With a single segment the namespace is `library`.
 - The timestamp is UTC, and the suffix is six random hexadecimal characters, so two saves in the
@@ -278,6 +280,11 @@ added or changed, and files you deleted. It leaves out:
 - `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf`;
 - SSH host keys (`/etc/ssh/ssh_host_*`).
 
+The platform records the image's files in the background after the container starts. A file you
+delete from a directory that had already changed before it was recorded **stays in the saved
+image**, so deleting a file is not a sure way to keep it out, above all a file that came with the
+base image.
+
 Keep data you need on workspace storage, not in the container — see
 [Storage & data](/concepts/storage-and-data).
 
@@ -286,7 +293,8 @@ The platform creates the `custom` project as public, so anyone who can reach the
 a saved image without a secret. A project that already exists keeps its setting, so your
 administrator may have made it private. Unless you know that, assume the image is public and
 remove credentials from the container before you save it: SSH keys, tokens, `~/.git-credentials`
-and shell history.
+and shell history. Because a deletion can be missed (see above), do not save a dev box whose base
+image already contains a secret.
 :::
 
 ### Save with the API
