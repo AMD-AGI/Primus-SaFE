@@ -21,8 +21,8 @@ targets: [console]
 preconditions: [running-cluster, workspace-with-authoring-scope]
 do: open the create forms named in "Start at a chosen time" and "Limit how long a workload may wait", expand Advanced Options, and submit nothing
 expect:
-  - the Create Authoring form has a pendingTimeout field under Advanced Options and no schedulerTime field
-  - the Create PyTorch Job form has both pendingTimeout and schedulerTime under Advanced Options
+  - the Create Authoring form has neither a pendingTimeout nor a schedulerTime field under Advanced Options
+  - the Create PyTorch Job form has schedulerTime under Advanced Options and no pendingTimeout field
 cleanup: close both forms without submitting
 -->
 
@@ -149,30 +149,23 @@ from the cluster. Use it for work that is useless if it cannot start soon.
 
 ### Set it
 
-- **Console.** In **Workloads → Authoring → Create Authoring**, expand **Advanced Options** and
-  fill **pendingTimeout** (empty or `0` means no limit). The PyTorch, TorchFT, RayJob, Monarch and
-  Deployment create forms have the same field.
-- **API.** Add `pendingTimeout` to the create request, for example `"pendingTimeout": 3600`.
+The console has no `pendingTimeout` field. Set it through the API: add it to the create request,
+for example `"pendingTimeout": 3600`.
 
 ### Change it
 
 You can change it **only while the workload is `Pending`**. Sending the value the workload
 already has is accepted in any phase.
 
-- **Console.** Open the workload and click **Edit** (the pencil icon), then change
-  **pendingTimeout** under **Advanced Options**. The field is greyed out unless the workload is
-  `Pending`.
-- **API.**
+```bash
+curl -X PATCH https://<your-console>/api/v1/workloads/<workload-id> \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "pendingTimeout": 1800 }'
+```
 
-  ```bash
-  curl -X PATCH https://<your-console>/api/v1/workloads/<workload-id> \
-    -H "Authorization: Bearer <token>" \
-    -H "Content-Type: application/json" \
-    -d '{ "pendingTimeout": 1800 }'
-  ```
-
-  After the workload has left `Pending` this fails with `400` and
-  `pendingTimeout can only be changed while the workload is pending`.
+After the workload has left `Pending` this fails with `400` and
+`pendingTimeout can only be changed while the workload is pending`.
 
 While the workload is `Pending` and has a pending timeout, `GET /api/v1/workloads/<workload-id>`
 also returns `pendingTimeout`.
@@ -188,21 +181,12 @@ the workload has been pending longer than its pending timeout
 ```
 
 The same entry is in `conditions` of `GET /api/v1/workloads/<workload-id>`. To try again, submit
-the workload again (or **Resume** a dev box, see
-[below](#why-was-my-dev-box-stopped-and-how-to-get-it-back)) with a longer `pendingTimeout`.
+the workload again (or resume a dev box, see
+[below](#why-was-my-dev-box-stopped-and-how-to-get-it-back)) through the API with a longer
+`pendingTimeout`.
 
-<!-- @test
-mode: behavior
-priority: P1
-personas: [member]
-preconditions: [running-cluster, workspace-with-authoring-scope, workspace-quota-fully-used]
-do: follow "Set it" to create an Authoring dev box with a small pendingTimeout, such as 60, that cannot be placed because the workspace has no free quota
-expect:
-  - the dev box is Pending and its detail page shows "position in queue:" with a number
-  - the info icon beside the Pending tag opens a dialog titled "Pending Cause Analysis"
-  - after about the pendingTimeout seconds the phase is Stopped
-  - the Timeline tab has an AdminStopped entry with the message "the workload has been pending longer than its pending timeout"
-cleanup: delete the dev box
+<!-- @test todo:
+  - "pendingTimeout is API only (no console field). Add a behavior test when a console path exists: a dev box with a small pendingTimeout in a workspace with no free quota ends Stopped with the AdminStopped message above, after showing its queue position and Pending Cause Analysis."
 -->
 
 ## See why a workload is Pending
@@ -376,7 +360,8 @@ entry is in `conditions` of `GET /api/v1/workloads/<workload-id>`.
   run, so a value that is already reached stops the workload at once. A value above your maximum
   runtime is refused with `403` unless you hold the `workload/long-runtime` grant (workspace
   admins and system admins do). Your maximum is **Max runtime** in **Settings → My policies**.
-- **Queue time.** Raise `pendingTimeout`, or set `0`, while the workload is still `Pending`.
+- **Queue time.** `PATCH` `pendingTimeout` (a larger value, or `0`) while the workload is still
+  `Pending`; the console has no field for it.
 - **Low utilization.** In **My policies**, **Low utilization reclaim** shows whether a check
   applies to you. A workspace admin or system admin can exempt a workload (the
   `workload/low-util-exempt` grant, `lowUtilizationExempt` on `PATCH`).
@@ -392,7 +377,8 @@ workspace storage and images you saved with **Save as Image** survive.
 1. In **Workloads → Authoring**, click **Resume** in the row of the stopped dev box. A form opens
    with the previous settings: change the image or resources if you need to, then submit.
    Alternatively, click the **Resume** icon on the detail page and confirm; that creates the new
-   workload with the same configuration.
+   workload with the same configuration. The console sends no `pendingTimeout` in either case, so
+   to resume with a queue limit, use the API.
 2. If you click within 10 seconds of the stop, the console asks you to wait; try again after that.
 
 Resume is available when the phase is `Stopped`, `Failed` or `Succeeded`, to the **owner** of the

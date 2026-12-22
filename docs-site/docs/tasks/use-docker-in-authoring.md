@@ -5,9 +5,10 @@ title: Use Docker in a dev box
 
 # Use Docker inside an Authoring dev box
 
-Building images or running containers from an **Authoring** dev box takes a Docker daemon and extra
-privileges. This page says what the platform gives you today, which permission you need, and which
-parts have not been verified on a running cluster.
+To pull and run containers from an **Authoring** dev box, turn on **Docker in Pod** when you create
+it (`dockerInPod: true` in the API). The dev box gets a Docker endpoint, and its main container gets
+`DOCKER_HOST`, which the Docker CLI and SDKs read. You do not need the **privileged** switch, and you
+do not start `dockerd` yourself.
 
 <!-- @test
 scope: page
@@ -16,67 +17,67 @@ priority: P2
 targets: [console]
 -->
 
-:::note Where this stands
-Primus-SaFE does **not** start a Docker daemon for you. A dev box is a single container with no
-Docker-in-Docker sidecar (the [CI/CD runner](/tasks/run-cicd-runners) template has one; the dev box
-template does not), and nodes are expected to have a clean container runtime. Built-in Docker
-support for dev boxes is in development. Until it lands, what follows is what the platform allows
-today.
-:::
+## Two kinds of workspace
 
-## What you need
+What the endpoint is, what it can do and who may turn it on depend on whether the workspace runs on
+**external capacity**, that is, on nodes from an external provider.
 
-1. **A privileged dev box.** Docker needs the pod to run privileged. Create the dev box with the
-   **privileged** switch (console) or `"privileged": true` (API).
-2. **The `workload/privileged` grant in the workspace.** Who holds it is in the next section. Without
-   it, creating the dev box fails with `403`.
-3. **A workspace that is not external.** A workspace that runs on an external provider rejects
-   privileged workloads with `external workloads cannot run as privileged` (HTTP 400).
-4. **Docker in the image.** The dev box does not provide a daemon, so the image has to contain
-   Docker (or you install it after the box starts) and you start `dockerd` inside the pod.
-   *Not verified on a cluster.*
+| | Workspace with external capacity | Workspace without it |
+|---|---|---|
+| Endpoint | A Docker socket the node provides for this pod, at `/var/run/docker.sock` | A Docker daemon in a sidecar of the pod, at `unix:///var/run/dind/docker.sock` |
+| Who may turn it on | Everyone who can create a dev box there; no extra grant | Holders of `workload/privileged` in the workspace |
+| `docker pull`, `run`, `exec` | Yes | Provided by the daemon |
+| `docker build` (with or without BuildKit) | **Refused** | The platform sets no restriction. *Not verified on a cluster.* |
+| Privileged containers, user-defined networks | Refused | The platform sets no restriction. *Not verified on a cluster.* |
+| Bind mounts (`-v`) | Only paths inside the dev box's volumes | The dev box's volumes are visible to the daemon at the same paths |
+| Containers you can see | Only those this pod started | Those of this pod's own daemon |
 
-A privileged dev box runs its main container as `root` with `privileged: true`, and the pod shares
-the node's PID and IPC namespaces (`hostPID` and `hostIPC`). Treat it as having the node's
-privileges and give it only to people who need it.
+Running containers has been verified on external capacity, by a default member: `docker pull`, `run`
+and `exec` work, the pod is not privileged and has no sidecar, and `rocminfo` in a container shows
+exactly the GPUs of the dev box. The sidecar kind of endpoint is described from the platform's code
+and has not been verified on a running cluster, GPU access from its containers included.
 
-## Who can create a privileged dev box
+To find out which kind a workspace is, look at the `external` field of
+`GET /api/v1/workspaces/<workspace-id>`. In the console you can tell only partly: if you are a
+default member and the **Docker in Pod** switch is available, the workspace is external.
 
-| Role | Holds `workload/privileged` | Console **privileged** switch |
-|------|-----------------------------|-------------------------------|
-| System administrator | Yes, in every workspace | Shown |
-| Workspace administrator | Yes, in the workspaces they administer | Shown in the Create form of that workspace |
-| Important user | Yes, only in the workspaces where they are marked | **Not shown** — use the API |
-| Default member | No | Not shown |
+## Who can turn it on
 
-A default member who sends `privileged: true` gets `403`:
+| Role in the workspace | With external capacity | Without it |
+|-----------------------|------------------------|------------|
+| System administrator, workspace administrator, important user | Yes | Yes |
+| Default member | Yes | No |
 
-```text
-The user(<name>) is not allowed to create workload/privileged, workspace: [<workspace>]
-```
-
-To get the grant, ask a workspace administrator to create the dev box for you, or to mark you as an
-**important user**: **Workspaces → (your workspace) → Members**, switch on **Important user** for
-your row. Marking someone takes a workspace administrator or a system administrator. Being marked
-also gives you high-priority workloads in that workspace.
+In a workspace without external capacity, ask a workspace administrator to mark you as an
+**important user** (**Workspaces → (your workspace) → Members**, switch **Important user**). That
+mark also gives you high-priority workloads and the other rights of
+`workload/privileged` in that workspace.
 
 :::warning
-The console shows the **privileged** switch only to system administrators and to administrators of
-the current workspace, even though important users also hold the grant. If you are an important user
-and the switch is missing, that is expected: send the request through the API.
+Without external capacity, the daemon is a **privileged** container, even though your main container
+is not. Treat a dev box with Docker in Pod there as having the node's privileges. In a pod on the
+host network, the daemon also creates its bridge and iptables rules on the node.
 :::
+
+## What the image needs
+
+The platform adds the endpoint only. The image must bring the **Docker CLI or an SDK** (or you
+install the client after the dev box starts). It does not need to start a daemon.
 
 ## Create the dev box
 
-**Console** (system administrator or workspace administrator):
+**Console**
 
 1. Go to **Workloads → Authoring → Create Authoring**.
-2. Choose an image that contains Docker, and set the resources as usual (see
+2. Choose an image that has the Docker CLI, and set the resources as usual (see
    [Develop & interact with your jobs](/tasks/interact-with-your-job)).
-3. Open **Advanced Options** and switch **privileged** on.
+3. Open **Advanced Options** and switch **Docker in Pod** on. It is off by default. If it is greyed
+   out, you lack the grant; see [Who can turn it on](#who-can-turn-it-on).
 4. Submit, wait for `Running`, then connect with WebShell or SSH.
 
-**API** (works for every holder of the grant):
+The dev box's detail page shows **Docker in Pod: Yes**.
+
+**API**
 
 ```bash
 curl -X POST https://<your-console>/api/v1/workloads \
@@ -86,57 +87,93 @@ curl -X POST https://<your-console>/api/v1/workloads \
     "displayName": "docker-box",
     "workspaceId": "<workspace-id>",
     "groupVersionKind": { "kind": "Authoring", "version": "v1" },
-    "images": ["<image-with-docker>"],
-    "resources": [{ "cpu": "16", "memory": "128Gi", "gpu": "1", "replica": 1 }],
-    "privileged": true
+    "images": ["<image-with-docker-cli>"],
+    "resources": [{ "cpu": "16", "memory": "128Gi", "gpu": "1", "ephemeralStorage": "200Gi", "replica": 1 }],
+    "dockerInPod": true
   }'
 ```
 
-The privileged setting is fixed when the dev box is created (the update request has no
-`privileged` field, and the console's Edit form disables the switch). Create a new dev box to change it.
+Leaving `dockerInPod` out creates the dev box without Docker.
 
 <!-- @test
 mode: contract
 priority: P2
 personas: [member, admin]
-preconditions: [running-cluster, workspace-with-authoring-scope]
-do: open the Create Authoring form and expand Advanced Options, once as a default member and once as a workspace administrator
+preconditions: [running-cluster, workspace-with-authoring-scope without external capacity, external workspace if available]
+do: open the Create Authoring form and expand Advanced Options in each workspace, as a default member and as a workspace administrator
 expect:
-  - as the default member there is no privileged switch under Advanced Options
-  - as the workspace administrator the privileged switch is present
+  - without external capacity, the default member sees the Docker in Pod switch greyed out with "Only important users, workspace admins and system admins can turn this on in this workspace"
+  - without external capacity, the workspace administrator can switch Docker in Pod on
+  - in the external workspace, the default member can switch Docker in Pod on
+  - the switch is off when the form opens
 cleanup: close the form without submitting
 -->
 
-## Start Docker inside the dev box
+## Check that it works
 
-Once the privileged dev box is running, start the daemon from a shell in the pod, for example
-`dockerd &`, then check it with `docker info`. This is the approach the platform's own CI/CD runner
-uses (it runs a `dockerd` in a privileged sidecar), applied inside one container.
+In a shell of the running dev box:
 
-*Not verified on a cluster:* the exact packages and flags depend on your image. Files the inner
-daemon writes (images, layers, containers) go to its data directory. Unless that directory is on a
-mounted volume, they count against the pod's **ephemeral storage**, and the kubelet evicts the pod
-when its usage passes `ephemeralStorageLimit`. Size `ephemeralStorage` for the images you pull.
+```bash
+echo "$DOCKER_HOST"
+docker version                  # shows the client and the server (the daemon)
+docker run --rm hello-world     # pulls an image and runs it
+```
 
-## Mounting the host's `docker.sock`
+If the image has no Docker CLI, ask the Docker Engine API directly:
 
-A user who holds `workload/privileged` may pass `hostpath` entries outside the directories the
-workspace declares, and the API accepts `/var/run/docker.sock` this way. Each entry is mounted at the
-same path inside the container. There are two limits, and neither is verified on a cluster:
+```bash
+curl --unix-socket "${DOCKER_HOST#unix://}" http://docker/version
+```
 
-- Primus-SaFE does not install Docker on nodes, and nodes are expected to have a clean container
-  runtime, so a Docker socket may not exist on the node at all.
-- The pod declares every `hostpath` volume with type `Directory`. Kubernetes checks that type before
-  the container starts, and a socket file is not a directory, so the pod is expected to stay in
-  `ContainerCreating` with a host path type error.
+<!-- @test
+mode: behavior
+priority: P2
+personas: [member, admin]
+preconditions: [running-cluster, external workspace (member) or workspace without external capacity (admin), an image with the Docker CLI]
+do: follow "Create the dev box" with Docker in Pod on, then run the commands of "Check that it works" in its WebShell
+expect:
+  - DOCKER_HOST is a unix socket path matching the workspace kind in "Two kinds of workspace"
+  - docker version prints a server section
+  - the hello-world container prints its greeting and exits
+cleanup: stop and delete the dev box
+-->
 
-In the console, the **extra mounts** field of the Create form takes host directories. It is shown
-only in a workspace that has a volume with user directories, and it checks each entry against the
-workspace's volumes, except that system administrators and administrators of the workspace may also
-enter a path outside them. Important users and other holders of the grant have to use the API.
-Starting your own `dockerd` in the pod, as above, does not depend on the host.
+## Limits
+
+- **Fixed at creation.** You cannot turn Docker in Pod on or off for an existing dev box by editing
+  it. Create a new one, or stop it and **Resume** it with the switch set as you want. A resume takes
+  `dockerInPod` from its request, so send it again over the API.
+- **No image builds on external capacity.** Build the image somewhere that can, then
+  [import it](/tasks/manage-images) or use it from your registry.
+- **Reserved paths and names.** Do not mount another volume at `/var/run/dind`, or, on external
+  capacity, at `/var/run/docker.sock`. A Secret named `dind-sock` (on external capacity,
+  `docker-sock`) cannot be used with Docker in Pod. Do not mount the node's Docker socket through
+  `hostpath`; use Docker in Pod.
+- **Your own `DOCKER_HOST`** set in the workload's `env` is kept and overrides the endpoint.
+- **Without external capacity:**
+  - The cluster must run Kubernetes 1.29 or later.
+  - The daemon's CPU, memory and ephemeral storage limits equal those of the main container, and it
+    adds nothing to what the pod requests. Size `ephemeralStorage` for the images you pull.
+  - Images and containers of the daemon are lost when the dev box stops.
+  - The daemon pulls images through the `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` of the dev box.
+  - `-v` shows the same content only for paths on the dev box's volumes, not for the rest of its
+    file system.
+
+## Common errors
+
+| What you see | Cause and fix |
+|--------------|---------------|
+| `403` `Docker in Pod runs a privileged Docker daemon in workspace <workspace>; turning it on requires the workload/privileged grant in the workspace` | You lack the grant in a workspace without external capacity. See [Who can turn it on](#who-can-turn-it-on). |
+| `docker: command not found` | The image has no Docker CLI. Install it or use another image. |
+| `Cannot connect to the Docker daemon` | Check `echo "$DOCKER_HOST"`. Empty: Docker in Pod is off, or your shell dropped the variable (for example after `sudo` or `su -`). |
+| The workload fails at dispatch with `Docker in Pod runs its daemon as a sidecar init container, which takes Kubernetes 1.29 or later` | The cluster is too old for the sidecar. Ask your administrator. |
+| `the main container mounts volume <name> at <path>, where Docker in Pod mounts its endpoint` | Mount your volume somewhere else. |
+| `the workload has a volume named <name>, such as a Secret of that name, ...` | Rename the Secret. |
+| `external workloads cannot run as privileged` (`400`) | You switched **privileged** on in an external workspace. Switch it off; Docker in Pod does not need it. |
+| A `FailedMount` event for `docker-sock` while the pod starts, on external capacity | Harmless if the pod starts a few seconds later. |
 
 ## Docker only for CI
 
-If you only need Docker in a CI pipeline, use a GitHub Actions runner scale set. Its template runs a
-`dockerd` sidecar for the workflow steps. See [Run GitHub Actions runners](/tasks/run-cicd-runners).
+If you only need Docker in a CI pipeline, use a GitHub Actions runner scale set with **Docker in
+Pod**, which is on by default in its console form and off when an API request leaves it out. See
+[Run GitHub Actions runners](/tasks/run-cicd-runners).
