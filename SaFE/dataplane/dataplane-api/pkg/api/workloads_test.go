@@ -11,10 +11,14 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/internal/dbtest"
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/pkg/store"
 )
 
 var workloadColumnNames = []string{"id", "safe_uid", "uid", "name", "namespace", "workspace", "kind", "user_name",
@@ -34,6 +38,46 @@ func workloadRows(rows ...workloadRow) *sqlmock.Rows {
 			w.origin, w.created, w.created.Add(time.Minute), w.finished, w.deleted)
 	}
 	return r
+}
+
+// TestListWorkloadsByWorkspaceAgainstTheSchema: the workspace of a workload SaFE dispatched is its
+// label, else its namespace, so the filter finds the rows whose object lacks the label. A row SaFE
+// did not dispatch has none.
+func TestListWorkloadsByWorkspaceAgainstTheSchema(t *testing.T) {
+	db := dbtest.Open(t)
+	if _, err := db.Exec(`INSERT INTO workload (uid, infra_type, kind, name, namespace, origin, labels, created_at) VALUES
+		('labelled', 'kubernetes', 'PyTorchJob', 'train-a', 'team-a', '',
+			'{"primus-safe.workload.id": "train-a", "primus-safe.workload.uid": "s-old", "primus-safe.workspace.id": "team-a"}', '2026-12-09T01:00:00Z'),
+		('rerun', 'kubernetes', 'PyTorchJob', 'train-a', 'team-a', '',
+			'{"primus-safe.workload.id": "train-a", "primus-safe.workload.uid": "s-new"}', '2026-12-09T02:00:00Z'),
+		('elsewhere', 'kubernetes', 'PyTorchJob', 'train-b', 'team-a', '',
+			'{"primus-safe.workload.id": "train-b", "primus-safe.workspace.id": "ws-b"}', '2026-12-09T03:00:00Z'),
+		('empty-id', 'kubernetes', 'Deployment', 'plain-a', 'team-a', '', '{"primus-safe.workload.id": ""}', '2026-12-09T04:00:00Z'),
+		('plain', 'kubernetes', 'Deployment', 'plain-b', 'team-a', '', NULL, '2026-12-09T05:00:00Z'),
+		('pushed', 'kubernetes', 'Workload', 'train-c', 'team-a', 'primus-safe', NULL, '2026-12-09T06:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestAPI(t, testConfig(), Stores{Postgres: store.NewPostgres(db, 5*time.Second)})
+	for query, want := range map[string]string{
+		"workspace=team-a":            "pushed/team-a rerun/team-a labelled/team-a",
+		"workspace=team-a&id=train-a": "rerun/team-a labelled/team-a",
+		"workspace=ws-b":              "elsewhere/ws-b",
+		"namespace=team-a":            "pushed/team-a plain/ empty-id/ elsewhere/ws-b rerun/team-a labelled/team-a",
+	} {
+		rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads?"+query, CallerDebugAgent, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d: %s", query, rec.Code, rec.Body.String())
+		}
+		body := decode(t, rec)
+		var got []string
+		for _, item := range body["items"].([]any) {
+			w := item.(map[string]any)
+			got = append(got, w["uid"].(string)+"/"+w["workspace"].(string))
+		}
+		if strings.Join(got, " ") != want || body["total"] != float64(len(got)) {
+			t.Errorf("%s: %v of %v, want %s", query, got, body["total"], want)
+		}
+	}
 }
 
 func TestListWorkloadsFiltersAndPages(t *testing.T) {
