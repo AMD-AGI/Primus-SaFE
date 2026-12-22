@@ -41,9 +41,9 @@ overlaps it, as a read-write `hostpath` entry (see
 [Read-write directories in a sandbox](#read-write-directories-in-a-sandbox)).
 
 What a workload sees by default depends on its type, through the volume's `scopes`. A common
-setup, used for example for `/shared_nfs`, mounts the whole volume into development
-environments (Authoring), while PyTorch jobs, TorchFT, Monarch and Ray jobs, inference services
-and the other types get only your own directory. When such a workload
+setup on the cluster's own nodes, used for example for `/shared_nfs`, mounts the whole volume into
+development environments (Authoring), while PyTorch jobs, TorchFT, Monarch and Ray jobs, inference
+services and the other types get only your own directory. When such a workload
 needs more of the volume, name the directories yourself:
 
 1. Open the create form of the workload (for example **Training → PyTorch Job → Create**).
@@ -58,7 +58,8 @@ workload type. The form refuses, before you submit:
 - the volume itself (for example `/shared_nfs`);
 - the `users` directory and anything below it, your own directory included: yours is already
   mounted, and other users' directories cannot be;
-- a shared directory or a path inside one, which every workload already gets;
+- a shared directory or a path inside one: the form treats it as already mounted. If your workload
+  does not have it, name it in the API's `hostpath` field instead;
 - a relative path or one with `..`.
 
 **Clone** and **Resume** keep the extra directories of the original workload; you can change
