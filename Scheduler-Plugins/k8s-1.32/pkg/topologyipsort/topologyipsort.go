@@ -27,7 +27,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/scheduler-plugins/apis/scheduling"
 	"sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
-	"sigs.k8s.io/scheduler-plugins/pkg/coscheduling/core"
 	"sigs.k8s.io/scheduler-plugins/pkg/util"
 )
 
@@ -123,44 +122,75 @@ func (t *TopologyIPSort) Name() string {
 	return Name
 }
 
-// rackNodeCache builds the group's plan: the node each placed pod is on and the node chosen for each other pod.
-func (t *TopologyIPSort) rackNodeCache(ctx context.Context, state *framework.CycleState, pod *corev1.Pod, pods []*corev1.Pod, lh klog.Logger) (*nodeCache, error) {
-	podGroup := util.GetPodGroupLabel(pod)
-	nodes, err := t.handle.SnapshotSharedLister().NodeInfos().List()
-	if err != nil {
-		return nil, err
+// groupSnapshot describes actual placements for this cycle, including assumed pods.
+// Match by UID before using pod names so a deleted pod cannot hold its replacement's node.
+type groupSnapshot struct {
+	pods   []*corev1.Pod
+	nodes  []*framework.NodeInfo
+	placed map[string]node
+	held   map[string]struct{}
+}
+
+func snapshotGroup(nodes []*framework.NodeInfo, pod *corev1.Pod, pods []*corev1.Pod) groupSnapshot {
+	byUID := groupNodes(nodes, pod.Namespace, util.GetPodGroupLabel(pod))
+	g := groupSnapshot{
+		pods:   pods,
+		nodes:  nodes,
+		placed: map[string]node{},
+		held:   map[string]struct{}{},
 	}
+	for _, p := range pods {
+		if n, ok := byUID[p.UID]; ok {
+			g.placed[p.Name] = n
+			g.held[n.name] = struct{}{}
+		}
+	}
+	return g
+}
+
+// matches checks every placed peer against the plan. A sampled fallback can
+// move a peer to another rack without taking the current pod's target.
+func (c *nodeCache) matches(placed map[string]node) bool {
+	remaining := len(placed)
+	for _, n := range c.nodes {
+		if remaining == 0 {
+			return true
+		}
+		if actual, ok := placed[n.pod]; ok {
+			if actual.name != n.name {
+				return false
+			}
+			remaining--
+		}
+	}
+	return remaining == 0
+}
+
+// rackNodeCache keeps the placed pods on their nodes and plans the remaining pods.
+func (t *TopologyIPSort) rackNodeCache(ctx context.Context, state *framework.CycleState, pod *corev1.Pod, group groupSnapshot, lh klog.Logger) (*nodeCache, error) {
 	preferred, err := preferredTerms(pod)
 	if err != nil {
 		return nil, err
 	}
-	placed := groupNodes(nodes, pod.Namespace, podGroup)
-	// Only the listed pods hold nodes: the snapshot can still show a pod that was deleted.
-	held := map[string]struct{}{}
-	for _, p := range pods {
-		if n, ok := placed[p.UID]; ok {
-			held[n.name] = struct{}{}
-		}
-	}
-	// The nodes the group already holds stay candidates, so a rebuilt plan selects the nodes of the first one.
+	// Include held nodes even when a peer has used up their capacity.
 	candidates := []*framework.NodeInfo{}
-	for _, n := range nodes {
-		if _, ok := held[n.Node().Name]; ok || t.handle.RunFilterPlugins(ctx, state, pod, n).IsSuccess() {
+	for _, n := range group.nodes {
+		if _, ok := group.held[n.Node().Name]; ok || t.handle.RunFilterPlugins(ctx, state, pod, n).IsSuccess() {
 			candidates = append(candidates, n)
 		}
 	}
 	// The group needs the nodes it holds and one node for each pod that has none.
-	count := len(held)
-	for _, p := range pods {
-		if _, ok := placed[p.UID]; !ok && p.Spec.NodeName == "" {
+	count := len(group.held)
+	for _, p := range group.pods {
+		if _, ok := group.placed[p.Name]; !ok && p.Spec.NodeName == "" {
 			count++
 		}
 	}
-	free := planNodes(lh, candidates, held, preferred, getUnit(pod), count)
+	free := planNodes(lh, candidates, group.held, preferred, getUnit(pod), count)
 	// A placed pod keeps its node; the selected nodes go to the pods that have no node yet, in order.
 	plan := []node{}
-	for _, p := range pods {
-		if n, ok := placed[p.UID]; ok {
+	for _, p := range group.pods {
+		if n, ok := group.placed[p.Name]; ok {
 			n.pod = p.Name
 			plan = append(plan, n)
 			continue
@@ -174,7 +204,7 @@ func (t *TopologyIPSort) rackNodeCache(ctx context.Context, state *framework.Cyc
 	}
 
 	return &nodeCache{
-		podGroup:  podGroup,
+		podGroup:  util.GetPodGroupLabel(pod),
 		namespace: pod.Namespace,
 		nodes:     plan,
 	}, nil
@@ -367,6 +397,11 @@ func (t *TopologyIPSort) planned(ctx context.Context, state *framework.CycleStat
 	}
 	lh := klog.FromContext(klog.NewContext(ctx, t.logger)).WithValues("ExtensionPoint", "Score")
 	pg := util.GetPodGroupLabel(pod)
+	if pg == "" {
+		t.cache = &nodeCache{}
+		state.Write(planStateKey, plannedNode(""))
+		return "", nil
+	}
 	pods, err := t.handle.SharedInformerFactory().Core().V1().Pods().Lister().Pods(pod.Namespace).List(labels.SelectorFromSet(map[string]string{
 		v1alpha1.PodGroupLabel: pg,
 	}))
@@ -380,21 +415,19 @@ func (t *TopologyIPSort) planned(ctx context.Context, state *framework.CycleStat
 		return false
 	})
 	lh.V(4).Info("TopologyIPSort Score", "PodName", pod.Name)
-	// The informer list is scoped to this namespaced group. Match its members by UID in the
-	// scheduler snapshot to include assumed pods and ignore stale entries for deleted pods.
-	peers := make(map[types.UID]struct{}, len(pods))
-	for _, p := range pods {
-		if p.UID != pod.UID {
-			peers[p.UID] = struct{}{}
-		}
+	nodes, err := t.handle.SnapshotSharedLister().NodeInfos().List()
+	if err != nil {
+		return "", err
 	}
+	group := snapshotGroup(nodes, pod, pods)
 	rebuild := t.cache.namespace != pod.Namespace || t.cache.podGroup != pg || (len(pods) > 0 && pods[0].Name == pod.Name)
-	// A peer can land on the cached target even when that node still passes the filters.
-	if !rebuild && pg != "" && !t.feasible(ctx, state, pod, t.cache.node(pod.Name), peers) {
-		rebuild = true
+	if !rebuild {
+		target := t.cache.node(pod.Name)
+		_, held := group.held[target]
+		rebuild = held || !t.cache.matches(group.placed) || !t.feasible(ctx, state, pod, target)
 	}
 	if rebuild {
-		c, err := t.rackNodeCache(ctx, state, pod, pods, lh)
+		c, err := t.rackNodeCache(ctx, state, pod, group, lh)
 		if err != nil {
 			return "", err
 		}
@@ -403,7 +436,7 @@ func (t *TopologyIPSort) planned(ctx context.Context, state *framework.CycleStat
 		}
 		t.cache = c
 	}
-	target, err := cycleTarget(lh, pod, t.cache.node(pod.Name), scored, peers)
+	target, err := cycleTarget(lh, pod, t.cache.node(pod.Name), scored, group)
 	if err != nil {
 		return "", err
 	}
@@ -413,7 +446,7 @@ func (t *TopologyIPSort) planned(ctx context.Context, state *framework.CycleStat
 
 // cycleTarget keeps the full group plan intact when the scheduler samples only some feasible nodes.
 // If the sample omits the target, use the same placement rules for one more node beyond those held.
-func cycleTarget(lh klog.Logger, pod *corev1.Pod, target string, scored []*framework.NodeInfo, peers map[types.UID]struct{}) (string, error) {
+func cycleTarget(lh klog.Logger, pod *corev1.Pod, target string, scored []*framework.NodeInfo, group groupSnapshot) (string, error) {
 	if target == "" || scored == nil {
 		return target, nil
 	}
@@ -426,30 +459,30 @@ func cycleTarget(lh klog.Logger, pod *corev1.Pod, target string, scored []*frame
 	if err != nil {
 		return "", err
 	}
-	held := map[string]struct{}{}
+	// Held nodes contribute rack context even if they failed the filters. Only the
+	// free nodes of the scoring sample can become this cycle's target.
+	candidates := make([]*framework.NodeInfo, 0, len(scored)+len(group.held))
 	for _, n := range scored {
-		if heldByPeer(n, peers) {
-			held[n.Node().Name] = struct{}{}
+		if _, held := group.held[n.Node().Name]; !held {
+			candidates = append(candidates, n)
 		}
 	}
-	free := planNodes(lh, scored, held, preferred, getUnit(pod), len(held)+1)
+	if len(group.held) > 0 {
+		for _, n := range group.nodes {
+			if _, held := group.held[n.Node().Name]; held {
+				candidates = append(candidates, n)
+			}
+		}
+	}
+	free := planNodes(lh, candidates, group.held, preferred, getUnit(pod), len(group.held)+1)
 	if len(free) == 0 {
 		return "", nil
 	}
 	return free[0].name, nil
 }
 
-func heldByPeer(n *framework.NodeInfo, peers map[types.UID]struct{}) bool {
-	for _, p := range n.Pods {
-		if _, ok := peers[p.Pod.UID]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-// feasible checks that the target is still free for this group and passes the pod's filters.
-func (t *TopologyIPSort) feasible(ctx context.Context, state *framework.CycleState, pod *corev1.Pod, name string, peers map[types.UID]struct{}) bool {
+// feasible checks the current pod's filters on its cached target.
+func (t *TopologyIPSort) feasible(ctx context.Context, state *framework.CycleState, pod *corev1.Pod, name string) bool {
 	if name == "" {
 		return false
 	}
@@ -457,7 +490,7 @@ func (t *TopologyIPSort) feasible(ctx context.Context, state *framework.CycleSta
 	if err != nil {
 		return false
 	}
-	return !heldByPeer(n, peers) && t.handle.RunFilterPlugins(ctx, state, pod, n).IsSuccess()
+	return t.handle.RunFilterPlugins(ctx, state, pod, n).IsSuccess()
 }
 
 func filter(rackNodes []rackNode, unit int, count int) []node {
@@ -518,25 +551,34 @@ func (t *TopologyIPSort) NormalizeScore(ctx context.Context, state *framework.Cy
 }
 
 func (t *TopologyIPSort) Less(podInfo1, podInfo2 *framework.QueuedPodInfo) bool {
-	if l := less(podInfo1.Pod, podInfo2.Pod); l != nil {
+	pod1, pod2 := podInfo1.Pod, podInfo2.Pod
+	if l := less(pod1, pod2); l != nil {
 		return *l
 	}
-	pg1 := new(v1alpha1.PodGroup)
-	err := t.client.Get(context.TODO(), types.NamespacedName{Name: util.GetPodGroupLabel(podInfo1.Pod), Namespace: podInfo1.Pod.Namespace}, pg1)
-	if err != nil {
-		return true
+	name1, created1, found1 := t.groupOrder(pod1)
+	name2, created2, found2 := t.groupOrder(pod2)
+	if found1 != found2 {
+		return found1
 	}
-	pg2 := new(v1alpha1.PodGroup)
-	err = t.client.Get(context.TODO(), types.NamespacedName{Name: util.GetPodGroupLabel(podInfo2.Pod), Namespace: podInfo2.Pod.Namespace}, pg2)
-	if err != nil {
-		return true
+	if !created1.Equal(created2) {
+		return created1.Before(created2)
 	}
-	creationTime1 := pg1.CreationTimestamp.Time
-	creationTime2 := pg2.CreationTimestamp.Time
-	if creationTime1.Equal(creationTime2) {
-		return core.GetNamespacedName(podInfo1.Pod) < core.GetNamespacedName(podInfo2.Pod)
+	return name1 < name2
+}
+
+// Order groups with no cached creation time after known groups. Use one key
+// per group so its members stay together even when timestamps tie.
+func (t *TopologyIPSort) groupOrder(pod *corev1.Pod) (string, time.Time, bool) {
+	name := util.GetPodGroupLabel(pod)
+	if name == "" {
+		return "", time.Time{}, false
 	}
-	return creationTime1.Before(creationTime2)
+	key := types.NamespacedName{Namespace: pod.Namespace, Name: name}
+	group := new(v1alpha1.PodGroup)
+	if err := t.client.Get(context.TODO(), key, group); err != nil {
+		return key.String(), time.Time{}, false
+	}
+	return key.String(), group.CreationTimestamp.Time, true
 }
 
 func (t *TopologyIPSort) Permit(ctx context.Context, state *framework.CycleState, pod *corev1.Pod, nodeName string) (*framework.Status, time.Duration) {

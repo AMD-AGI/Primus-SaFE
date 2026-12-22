@@ -1330,7 +1330,7 @@ func TestRackNodeCache(t *testing.T) {
 			}
 
 			plugin := &TopologyIPSort{handle: handle, cache: &nodeCache{}}
-			plan, err := plugin.rackNodeCache(context.Background(), nil, scored, pods, klog.Background())
+			plan, err := plugin.rackNodeCache(context.Background(), nil, scored, snapshotGroup(handle.nodes, scored, pods), klog.Background())
 			if err != nil {
 				t.Fatalf("rackNodeCache() error = %v", err)
 			}
@@ -1410,21 +1410,25 @@ func scoreCluster(t *testing.T, infeasible []string, pods ...*corev1.Pod) (*Topo
 		}
 	}
 	for i := 1; i <= 4; i++ {
-		name := fmt.Sprintf("n%d", i)
-		nodeInfo := framework.NewNodeInfo(onNode[name]...)
-		nodeInfo.SetNode(&corev1.Node{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{
-				Type: corev1.NodeInternalIP, Address: fmt.Sprintf("10.0.0.%d", i),
-			}}},
-		})
-		handle.nodes = append(handle.nodes, nodeInfo)
-		handle.feasible[name] = true
+		handle.addNode(i, onNode[fmt.Sprintf("n%d", i)]...)
 	}
 	for _, name := range infeasible {
 		handle.feasible[name] = false
 	}
 	return &TopologyIPSort{handle: handle, cache: &nodeCache{}}, handle
+}
+
+func (h *planHandle) addNode(i int, pods ...*corev1.Pod) {
+	name := fmt.Sprintf("n%d", i)
+	nodeInfo := framework.NewNodeInfo(pods...)
+	nodeInfo.SetNode(&corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{
+			Type: corev1.NodeInternalIP, Address: fmt.Sprintf("10.0.0.%d", i),
+		}}},
+	})
+	h.nodes = append(h.nodes, nodeInfo)
+	h.feasible[name] = true
 }
 
 // scorePod returns a pod of the given group, or of no group, bound to nodeName when that is set.
@@ -1571,6 +1575,24 @@ func TestScore(t *testing.T) {
 	}
 }
 
+func checkSample(t *testing.T, plugin *TopologyIPSort, pod *corev1.Pod, want string, sample ...*framework.NodeInfo) {
+	t.Helper()
+	ctx, state := context.Background(), framework.NewCycleState()
+	if status := plugin.PreScore(ctx, state, pod, sample); !status.IsSuccess() {
+		t.Fatal(status)
+	}
+	for _, n := range sample {
+		score, status := plugin.Score(ctx, state, pod, n.Node().Name)
+		expected := int64(framework.MinNodeScore)
+		if n.Node().Name == want {
+			expected = framework.MaxNodeScore
+		}
+		if !status.IsSuccess() || score != expected {
+			t.Errorf("Score(%s, %s) = %d, %v, want %d", pod.Name, n.Node().Name, score, status, expected)
+		}
+	}
+}
+
 // The scheduler may score only a sample of the feasible nodes. A fallback belongs to one cycle.
 func TestScoreSample(t *testing.T) {
 	for _, tt := range []struct {
@@ -1596,22 +1618,68 @@ func TestScoreSample(t *testing.T) {
 			for _, i := range tt.sample {
 				sample = append(sample, handle.nodes[i-1])
 			}
-			ctx, state := context.Background(), framework.NewCycleState()
-			if status := plugin.PreScore(ctx, state, pod, sample); !status.IsSuccess() {
-				t.Fatal(status)
-			}
-			for _, n := range sample {
-				score, status := plugin.Score(ctx, state, pod, n.Node().Name)
-				want := int64(framework.MinNodeScore)
-				if n.Node().Name == tt.want {
-					want = framework.MaxNodeScore
-				}
-				if !status.IsSuccess() || score != want {
-					t.Errorf("Score(%s) = %d, %v, want %d", n.Node().Name, score, status, want)
-				}
-			}
+			checkSample(t, plugin, pod, tt.want, sample...)
 			if plugin.cache.node("p0") != "n1" || plugin.cache.node("p1") != "n2" {
 				t.Errorf("sample changed the group plan: %+v", plugin.cache.nodes)
+			}
+		})
+	}
+}
+
+// Rack A has n1, n2 and n3. Rack B has n4 and n5. The full plan starts on n1 and n2.
+func TestScoreSampleRacks(t *testing.T) {
+	newCluster := func(t *testing.T, bound string) (*TopologyIPSort, *planHandle, *corev1.Pod, *corev1.Pod) {
+		t.Helper()
+		p0 := scorePod("p0", "default", "job", bound)
+		p1 := scorePod("p1", "default", "job", "")
+		plugin, h := scoreCluster(t, nil, p0, p1)
+		h.addNode(5)
+		for i, n := range h.nodes {
+			rack := "A"
+			if i >= 3 {
+				rack = "B"
+			}
+			n.Node().Labels = map[string]string{NodeRackLabel: rack}
+		}
+		return plugin, h, p0, p1
+	}
+
+	t.Run("full peer node outside the sample", func(t *testing.T) {
+		plugin, h, _, p1 := newCluster(t, "n1")
+		h.feasible["n1"] = false
+		checkSample(t, plugin, p1, "n3", h.nodes[2:]...)
+		if got := plugin.cache.node("p1"); got != "n2" {
+			t.Errorf("group plan changed to %s, want n2", got)
+		}
+		// Without a new placement, the next sample can still use the original plan.
+		before := h.filterRuns.Load()
+		checkSample(t, plugin, p1, "n2", h.nodes[1:]...)
+		if got := h.filterRuns.Load() - before; got != 1 {
+			t.Errorf("ran filters %d times for a valid plan, want one target check", got)
+		}
+	})
+	for _, bound := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fallback applied to snapshot, bound %v", bound), func(t *testing.T) {
+			plugin, h, p0, p1 := newCluster(t, "")
+			checkSample(t, plugin, p0, "n4", h.nodes[3:]...)
+			if plugin.cache.node("p0") != "n1" || plugin.cache.node("p1") != "n2" {
+				t.Fatalf("premature plan change: %+v", plugin.cache.nodes)
+			}
+			// Both placements reach the snapshot. Only a binding has reached the informer.
+			onB := p0.DeepCopy()
+			onB.Spec.NodeName = "n4"
+			if bound {
+				if err := h.factory.Core().V1().Pods().Informer().GetIndexer().Update(onB); err != nil {
+					t.Fatal(err)
+				}
+			}
+			n4 := framework.NewNodeInfo(onB)
+			n4.SetNode(h.nodes[3].Node())
+			h.nodes[3] = n4
+			h.feasible["n4"] = false
+			checkSample(t, plugin, p1, "n5", h.nodes[1], h.nodes[4])
+			if plugin.cache.node("p0") != "n4" || plugin.cache.node("p1") != "n5" {
+				t.Errorf("stale plan: %+v", plugin.cache.nodes)
 			}
 		})
 	}
@@ -1693,13 +1761,35 @@ func TestQueueSortNamespacedGroups(t *testing.T) {
 		queued("ns2", "other", "m", 2),
 		queued("ns3", "job", "a", 3),
 	}
-	for i, a := range queue {
-		for j, b := range queue {
-			if got := plugin.Less(a, b); got != (i < j) {
-				t.Errorf("Less(%d, %d) = %v, want %v", i, j, got, i < j)
+	check := func(order ...int) {
+		t.Helper()
+		for i, a := range order {
+			for j, b := range order {
+				if got := plugin.Less(queue[a], queue[b]); got != (i < j) {
+					t.Errorf("order %v: Less(%d, %d) = %v, want %v", order, a, b, got, i < j)
+				}
 			}
 		}
 	}
+	check(0, 1, 2)
+	// Known groups stay in creation order. Missing groups follow in namespace/name order.
+	delete(groups.created, types.NamespacedName{Namespace: "ns1", Name: "job"})
+	check(1, 2, 0)
+	delete(groups.created, types.NamespacedName{Namespace: "ns3", Name: "job"})
+	check(1, 0, 2)
+	delete(groups.created, types.NamespacedName{Namespace: "ns2", Name: "other"})
+	check(0, 1, 2)
+
+	// With equal creation times, compare group names even when the pod names sort differently.
+	queue = []*framework.QueuedPodInfo{
+		queued("ns", "alpha", "z", 4),
+		queued("ns", "beta", "m", 4),
+		queued("ns", "alpha", "a", 4),
+	}
+	check(2, 0, 1)
+	delete(groups.created, types.NamespacedName{Namespace: "ns", Name: "alpha"})
+	delete(groups.created, types.NamespacedName{Namespace: "ns", Name: "beta"})
+	check(2, 0, 1)
 }
 
 // TestPermit checks which nodes Permit counts for a group of three pods with MinMember 3 whose first pod is
