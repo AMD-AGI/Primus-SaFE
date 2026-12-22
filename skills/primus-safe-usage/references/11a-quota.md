@@ -9,7 +9,7 @@ Related: references/11b-personal-policy.md
 
 ## Answer notes
 
-- "How many GPUs are left / will 2x8 GPUs fit": use the workspace's availQuota (workspace_get). A multi-node job is gang-scheduled and all replicas must fit at once: when the workspace has its own nodes, enough in total does not mean it fits, so check the per-node availResources too. In an external workspace, the nodes' availResources do not tell you; availQuota there is the budget minus what the workloads are charged. A request above it stays queued; a request within it can still wait until the external provider has capacity, so say that it fits the budget, not that it will start (see entry g4-06 in 05a-pending-reasons.md).
+- "How many GPUs are left / will 2x8 GPUs fit": use the workspace's availQuota (workspace_get). A multi-node job is gang-scheduled and all replicas must fit at once: when the workspace has its own nodes, enough in total does not mean it fits, so check the per-node availResources too. In an external workspace, the nodes' availResources do not tell you; availQuota there is the budget minus what the workloads are charged. A request above it does not start: it waits in the queue, or is rejected when the budget does not list a requested resource at all. A request within it can still wait until the external provider has capacity, so say that it fits the budget, not that it will start (see entry g4-06 in 05a-pending-reasons.md).
 - Do not use flavor_avail to answer "how many are left": it is the single-node flavor minus the system reservation, unrelated to usage (the MCP tool description "still free" is misleading).
 
 ## Entries
