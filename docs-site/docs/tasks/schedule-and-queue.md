@@ -227,8 +227,10 @@ curl https://<your-console>/api/v1/workloads/<workload-id>/pending-reason \
 ```
 
 A cause that the platform has to summarize from pod evidence or a user quota hold is written by a
-model behind the platform's [LLM gateway](/tasks/use-llm-gateway). If you have a gateway key
-bound, that call is billed to it. This applies to the info icon in the console too.
+model behind the platform's [LLM gateway](/tasks/use-llm-gateway). That call is billed to
+your own gateway key, which is created for you if you have none, without a spending limit (see
+[usage and budget](/tasks/use-llm-gateway#see-your-usage-and-budget)). This applies to the info icon
+in the console too.
 
 `reason` is the core cause. `detail` holds further lines and is left out when there are none.
 `reason` is empty if the workload is not `Pending` (or no longer exists); a `NotReady` Deployment,

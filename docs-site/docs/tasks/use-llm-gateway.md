@@ -129,6 +129,8 @@ The same data is available through the API, authenticated with your login sessio
 | `GET /api/v1/llm-gateway/tags/usage` | Usage by tag (currently an empty result) |
 | `GET`, `PUT`, `DELETE /api/v1/llm-gateway/budget` | Read, set (`{"max_budget": <number greater than 0>}`) or remove your budget |
 
+Primus-SaFE creates your key **without a spending limit**, including the key it creates for you on
+your first call. To cap your spend, set a budget with **Adjust Budget** or the `PUT` call above.
 Budget limits are enforced by LiteLLM on your key. Whether your team or the upstream service also
 applies a quota is not visible from Primus-SaFE.
 
