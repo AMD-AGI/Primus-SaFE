@@ -61,20 +61,22 @@ const derivedLateral = ` LEFT JOIN LATERAL (
 // its data plane gets no push. An instance's gpu_allocated is what its pod's spec requests, so the
 // sum over the instances there at one time is the workload's request; the most at one time is
 // taken, so a pod created again after a restart, or a job run again, is not added to the one it
-// replaced. An instance counts from its creation to its end, and for at least an instant, as rows
-// Robust wrote may end before they were created.
+// replaced. A SUPERSEDED instance, an earlier run of a Slurm or Spur job, is left out for the same
+// reason, as it may have no end. An instance counts from its creation, not its start, which is the
+// node's clock and may be behind the end of the pod it replaced, to its end, and for at least an
+// instant, as rows Robust wrote may end before they were created.
 const gpusLateral = ` LEFT JOIN LATERAL (
 	SELECT MAX(t.held) AS gpus
 	FROM (
 		SELECT SUM(e.gpus) OVER (ORDER BY e.at, e.gpus) AS held
 		FROM (
-			SELECT wi.gpu_allocated AS gpus, LEAST(wi.created_at, wi.start_time) AS begun,
+			SELECT wi.gpu_allocated AS gpus, COALESCE(wi.created_at, wi.start_time) AS begun,
 			       CASE WHEN wi.end_time IS NOT NULL OR wi.state IN ('COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT')
 			            THEN COALESCE(wi.end_time, wi.updated_at) END AS ended
 			FROM workload_instance_reference r
 			JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
 			WHERE w.gpu_request = 0 AND r.workload_uid = w.uid AND wi.gpu_allocated > 0
-			  AND LEAST(wi.created_at, wi.start_time) IS NOT NULL
+			  AND wi.state <> 'SUPERSEDED' AND COALESCE(wi.created_at, wi.start_time) IS NOT NULL
 		) i
 		CROSS JOIN LATERAL (VALUES
 			(i.begun, i.gpus),
@@ -87,18 +89,20 @@ const gpusLateral = ` LEFT JOIN LATERAL (
 // deletedLateral derives when a workload row (alias w) was deleted from its instances, as
 // x.deleted_at, for a row that stores none: only SaFE's workload push stores it, as with gpu_request.
 // The pods of a deleted object are deleted with it, so the workload was deleted when the last of its
-// pods was, once every one has ended and been deleted. A pod without a pod_status was gone before
-// telemetry-gateway first listed the cluster's pods. While a job replaces its only pod, the workload
-// reads as deleted until the new pod is recorded. pod_status is read off the row as JSON, so a
-// database without the column (storeSchema) reads none.
+// pods was, once every one has ended and been deleted. A pod with neither pod_status nor containers
+// was gone before telemetry-gateway first listed the cluster's pods: it writes the containers of
+// every pod it sees. While a job replaces its only pod, the workload reads as deleted until the new
+// pod is recorded. The two are read off the row as JSON, so a database without the columns
+// (storeSchema) reads none.
 const deletedLateral = ` LEFT JOIN LATERAL (
-	SELECT CASE WHEN BOOL_AND(i.ended AND (i.status IS NULL OR i.requested_at IS NOT NULL)) THEN MAX(i.requested_at) END AS deleted_at
+	SELECT CASE WHEN BOOL_AND(i.ended AND (i.unseen OR i.requested_at IS NOT NULL)) THEN MAX(i.requested_at) END AS deleted_at
 	FROM (
-		SELECT p.status, (p.status->'deletion'->>'requested_at')::timestamptz AS requested_at,
+		SELECT (p.pod->'pod_status'->'deletion'->>'requested_at')::timestamptz AS requested_at,
+		       COALESCE(p.pod->>'pod_status', p.pod->>'containers') IS NULL AS unseen,
 		       wi.end_time IS NOT NULL OR wi.state IN ('COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT') AS ended
 		FROM workload_instance_reference r
 		JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
-		CROSS JOIN LATERAL (SELECT NULLIF(to_jsonb(wi)->'pod_status', 'null'::jsonb) AS status) p
+		CROSS JOIN LATERAL (SELECT to_jsonb(wi) AS pod) p
 		WHERE w.deleted_at IS NULL AND r.workload_uid = w.uid
 	) i
 ) x ON TRUE`

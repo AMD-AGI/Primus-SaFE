@@ -633,7 +633,8 @@ func TestDerivedPhaseAndEndOnPostgres(t *testing.T) {
 }
 
 // A row that stores no GPU request has the most GPUs its instances asked for at one time: pods side
-// by side add up, one that replaced another does not, and a stored request is never replaced.
+// by side add up, one that replaced another does not, nor does an earlier run of a Slurm or Spur
+// job, and a stored request is never replaced.
 func TestDerivedGPURequestOnPostgres(t *testing.T) {
 	db := postgresDB(t)
 	seedDB(t, db,
@@ -645,7 +646,9 @@ func TestDerivedGPURequestOnPostgres(t *testing.T) {
 		  ('g-pending', 'kubernetes', 'PyTorchJob', 'pending', 'ns', 'g-pending', 0, '2026-12-01T00:04:00Z'),
 		  ('g-stored', 'kubernetes', 'Workload', 'stored', 'ns', 'g-stored', 32, '2026-12-01T00:05:00Z'),
 		  ('g-cpu', 'kubernetes', 'Job', 'cpu', 'ns', 'g-cpu', 0, '2026-12-01T00:06:00Z'),
-		  ('g-none', 'kubernetes', 'Job', 'none', 'ns', 'g-none', 0, '2026-12-01T00:07:00Z')`,
+		  ('g-none', 'kubernetes', 'Job', 'none', 'ns', 'g-none', 0, '2026-12-01T00:07:00Z'),
+		  ('g-skewed', 'kubernetes', 'PyTorchJob', 'skewed', 'ns', 'g-skewed', 0, '2026-12-01T00:08:00Z'),
+		  ('g-spur', 'spur', '', 'moved', 'ns', 'g-spur', 0, '2026-12-01T00:09:00Z')`,
 		`INSERT INTO workload_instances (instance_id, infra_type, name, state, gpu_allocated, created_at, start_time, end_time, updated_at) VALUES
 		  -- Two nodes of 8, of which one was restarted after both had run for an hour.
 		  ('a1', 'kubernetes', 'a-0', 'FAILED', 8, '2026-12-01T00:00:00Z', '2026-12-01T00:00:10Z', '2026-12-01T01:00:00Z', '2026-12-01T01:00:00Z'),
@@ -660,17 +663,25 @@ func TestDerivedGPURequestOnPostgres(t *testing.T) {
 		  ('d1', 'kubernetes', 'd-0', 'FAILED', 2, '2026-12-01T01:00:00Z', NULL, '2026-12-01T00:00:00Z', '2026-12-01T01:00:00Z'),
 		  ('e1', 'kubernetes', 'e-0', 'PENDING', 1, '2026-12-01T00:00:00Z', NULL, NULL, '2026-12-01T00:00:00Z'),
 		  ('f1', 'kubernetes', 'f-0', 'RUNNING', 8, '2026-12-01T00:00:00Z', NULL, NULL, '2026-12-01T00:00:00Z'),
-		  ('h1', 'kubernetes', 'h-0', 'RUNNING', 0, '2026-12-01T00:00:00Z', NULL, NULL, '2026-12-01T00:00:00Z')`,
+		  ('h1', 'kubernetes', 'h-0', 'RUNNING', 0, '2026-12-01T00:00:00Z', NULL, NULL, '2026-12-01T00:00:00Z'),
+		  -- The node's clock is behind: the new pod starts, by it, before the old one ended.
+		  ('k1', 'kubernetes', 'k-0', 'FAILED', 8, '2026-12-01T09:00:00Z', '2026-12-01T09:00:01Z', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'),
+		  ('k2', 'kubernetes', 'k-0', 'RUNNING', 8, '2026-12-01T10:00:01Z', '2026-12-01T09:59:59Z', NULL, '2026-12-01T10:00:01Z'),
+		  -- A Spur job moved twice: its earlier runs have no end.
+		  ('7001:node-b', 'spur', 'moved:node-b', 'RUNNING', 8, '2026-12-01T02:00:00Z', '2026-12-01T02:00:00Z', NULL, '2026-12-01T02:00:00Z'),
+		  ('7001:node-a', 'spur', 'moved:node-a', 'SUPERSEDED', 8, '2026-12-01T01:00:00Z', '2026-12-01T01:00:00Z', NULL, '2026-12-01T02:00:00Z'),
+		  ('7001:node-b@1700000000', 'spur', 'moved:node-b', 'SUPERSEDED', 8, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', NULL, '2026-12-01T01:00:00Z')`,
 		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
 		  ('kubernetes', 'a1', 'g-parallel'), ('kubernetes', 'a2', 'g-parallel'), ('kubernetes', 'a3', 'g-parallel'),
 		  ('kubernetes', 'b1', 'g-restart'), ('kubernetes', 'b2', 'g-restart'),
 		  ('kubernetes', 'c1', 'g-adjacent'), ('kubernetes', 'c2', 'g-adjacent'),
 		  ('kubernetes', 'd1', 'g-backwards'), ('kubernetes', 'e1', 'g-pending'), ('kubernetes', 'f1', 'g-stored'),
-		  ('kubernetes', 'h1', 'g-cpu')`,
+		  ('kubernetes', 'h1', 'g-cpu'), ('kubernetes', 'k1', 'g-skewed'), ('kubernetes', 'k2', 'g-skewed'),
+		  ('spur', '7001:node-b', 'g-spur'), ('spur', '7001:node-a', 'g-spur'), ('spur', '7001:node-b@1700000000', 'g-spur')`,
 	)
 	a := dbAPI(t, db)
 	want := map[string]any{"g-parallel": 16.0, "g-restart": 4.0, "g-adjacent": 8.0, "g-backwards": 2.0, "g-pending": 1.0,
-		"g-stored": 32.0, "g-cpu": 0.0, "g-none": 0.0}
+		"g-stored": 32.0, "g-cpu": 0.0, "g-none": 0.0, "g-skewed": 8.0, "g-spur": 8.0}
 	got := map[string]any{}
 	for _, it := range decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads?namespace=ns", CallerDebugAgent, ""))["items"].([]any) {
 		item := it.(map[string]any)
@@ -690,6 +701,7 @@ func TestDerivedGPURequestOnPostgres(t *testing.T) {
 func TestDerivedDeletionOnPostgres(t *testing.T) {
 	db := postgresDB(t)
 	seedDB(t, db,
+		`ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS containers JSONB`,
 		`ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS pod_status JSONB`,
 		`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid, deleted_at, created_at) VALUES
 		  ('x-deleted', 'kubernetes', 'PyTorchJob', 'deleted', 'ns', 'x-deleted', NULL, '2026-12-01T00:00:00Z'),
@@ -699,7 +711,8 @@ func TestDerivedDeletionOnPostgres(t *testing.T) {
 		  ('x-across', 'kubernetes', 'PyTorchJob', 'across', 'ns', 'x-across', NULL, '2026-12-01T00:04:00Z'),
 		  ('x-before', 'kubernetes', 'PyTorchJob', 'before', 'ns', 'x-before', NULL, '2026-12-01T00:05:00Z'),
 		  ('x-stored', 'kubernetes', 'Workload', 'stored', 'ns', 'x-stored', '2026-12-01T09:00:00Z', '2026-12-01T00:06:00Z'),
-		  ('x-none', 'kubernetes', 'PyTorchJob', 'none', 'ns', 'x-none', NULL, '2026-12-01T00:07:00Z')`,
+		  ('x-none', 'kubernetes', 'PyTorchJob', 'none', 'ns', 'x-none', NULL, '2026-12-01T00:07:00Z'),
+		  ('x-seen', 'kubernetes', 'PyTorchJob', 'seen', 'ns', 'x-seen', NULL, '2026-12-01T00:08:00Z')`,
 		`INSERT INTO workload_instances (instance_id, infra_type, name, state, end_time, pod_status) VALUES
 		  ('xa1', 'kubernetes', 'a-0', 'COMPLETED', '2026-12-01T01:00:00Z', '{"deletion":{"requested_at":"2026-12-01T02:00:00Z","phase":"Succeeded"}}'),
 		  ('xa2', 'kubernetes', 'a-1', 'CANCELLED', NULL, '{"deletion":{"requested_at":"2026-12-01T02:00:01Z","phase":"Running"}}'),
@@ -716,6 +729,11 @@ func TestDerivedDeletionOnPostgres(t *testing.T) {
 		  ('kubernetes', 'xa1', 'x-deleted'), ('kubernetes', 'xa2', 'x-deleted'), ('kubernetes', 'xb1', 'x-restarted'), ('kubernetes', 'xb2', 'x-restarted'),
 		  ('kubernetes', 'xc1', 'x-finished'), ('kubernetes', 'xd1', 'x-terminating'), ('kubernetes', 'xe1', 'x-across'), ('kubernetes', 'xe2', 'x-across'),
 		  ('kubernetes', 'xf1', 'x-before'), ('kubernetes', 'xg1', 'x-stored')`,
+		// One pod deleted, and one telemetry-gateway saw but has no status or deletion of.
+		`INSERT INTO workload_instances (instance_id, infra_type, name, state, end_time, pod_status, containers) VALUES
+		  ('xh1', 'kubernetes', 'h-0', 'FAILED', '2026-12-01T01:00:00Z', '{"deletion":{"requested_at":"2026-12-01T02:00:00Z","phase":"Failed"}}', '[{"name":"main"}]'),
+		  ('xh2', 'kubernetes', 'h-1', 'FAILED', '2026-12-01T01:00:00Z', NULL, '[{"name":"main"}]')`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', 'xh1', 'x-seen'), ('kubernetes', 'xh2', 'x-seen')`,
 	)
 	a := dbAPI(t, db)
 	deletions := func() map[string]any {

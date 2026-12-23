@@ -97,19 +97,20 @@ func TestPullBound(t *testing.T) {
 // telemetry-gateway never saw, and never as Deleted.
 func TestInstanceReasonFallsBackToRobusts(t *testing.T) {
 	for _, tc := range []struct {
-		name, podStatus, failReason, failDetail, want string
+		name, podStatus, containers, failReason, failDetail, want string
 	}{
-		{"a container's reason", "", "OOMKilled", `{"container":{"reason":"OOMKilled"}}`, "OOMKilled"},
-		{"without a detail", "", "Preempted", "", "Preempted"},
-		{"a detail that cannot be read", "", "Error", "not json", "Error"},
-		{"the pod's own reason first", "", "Error", `{"pod_reason":"DeadlineExceeded"}`, "DeadlineExceeded"},
-		{"deleted", "", "Deleted", `{"deleted_at":"2026-12-12T03:00:00Z"}`, ""},
-		{"none", "", "", "", ""},
-		{"seen by telemetry-gateway", `{"reason":"Evicted"}`, "Error", "", "Evicted"},
-		{"seen without a reason", `{}`, "Unschedulable", "", ""},
+		{"a container's reason", "", "", "OOMKilled", `{"container":{"reason":"OOMKilled"}}`, "OOMKilled"},
+		{"without a detail", "", "", "Preempted", "", "Preempted"},
+		{"a detail that cannot be read", "", "", "Error", "not json", "Error"},
+		{"the pod's own reason first", "", "", "Error", `{"pod_reason":"DeadlineExceeded"}`, "DeadlineExceeded"},
+		{"deleted", "", "", "Deleted", `{"deleted_at":"2026-12-12T03:00:00Z"}`, ""},
+		{"none", "", "", "", "", ""},
+		{"seen by telemetry-gateway", `{"reason":"Evicted"}`, `[{"name":"main"}]`, "Error", "", "Evicted"},
+		{"seen without a reason", `{"scheduled":{"reason":"Scheduled"}}`, `[{"name":"main"}]`, "Unschedulable", "", ""},
+		{"seen before it reported anything", "", `[{"name":"main"}]`, "Unschedulable", "", ""},
 	} {
 		var in Instance
-		in.fillStatusFields([]byte(tc.podStatus), nil, sql.NullTime{}, tc.failReason, tc.failDetail)
+		in.fillStatusFields([]byte(tc.podStatus), []byte(tc.containers), sql.NullTime{}, tc.failReason, tc.failDetail)
 		if in.Reason != tc.want {
 			t.Errorf("%s: reason %q, want %q", tc.name, in.Reason, tc.want)
 		}
