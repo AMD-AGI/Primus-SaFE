@@ -308,16 +308,28 @@ func TestPatchWorkloadLog_ShowsNoEnvCredential(t *testing.T) {
 }
 
 // The command of an evaluation that takes its API keys from no Secret is returned without them; one
-// that takes them from its environment, and that of any other workload, is returned as it is.
+// that takes them from its environment, and that of any other workload, is returned as it is. The
+// description of the workload does not decide whether the keys are hidden.
 func TestGetWorkload_EvaluationCommandShowsNoKey(t *testing.T) {
 	const old = `timeout 60 evalscope eval --model m1 --api-key sk-VALUE --datasets d ` +
 		`--judge-model-args '{"api_key":"sk\"VALUE","api_url":"http://j","model_id":"j1"}'`
+	const quoted = `timeout 60 evalscope eval --model m1 --api-key "sk VALUE" --datasets d ` +
+		`--judge-model-args '{"api_key":"sk\"VALUE","api_url":"http://j","model_id":"j1"}'`
+	const singleQuoted = `timeout 60 evalscope eval --model m1 --api-key 'sk VALUE' --datasets d`
 	const current = `timeout 60 evalscope eval --model "m1" --api-key "$EVAL_MODEL_API_KEY" --judge-model-args "$EVAL_JUDGE_MODEL_ARGS"`
-	for _, tc := range []struct{ description, command, want string }{
-		{commonworkload.EvaluationDescription, old, `timeout 60 evalscope eval --model m1 --api-key [REDACTED] --datasets d ` +
-			`--judge-model-args '{"api_key":"[REDACTED]","api_url":"http://j","model_id":"j1"}'`},
-		{commonworkload.EvaluationDescription, current, current},
-		{"mine", old, old},
+	const other = `myjob --api-key sk-VALUE`
+	redactedOld := `timeout 60 evalscope eval --model m1 --api-key [REDACTED] --datasets d ` +
+		`--judge-model-args '{"api_key":"[REDACTED]","api_url":"http://j","model_id":"j1"}'`
+	redactedQuoted := `timeout 60 evalscope eval --model m1 --api-key "[REDACTED]" --datasets d ` +
+		`--judge-model-args '{"api_key":"[REDACTED]","api_url":"http://j","model_id":"j1"}'`
+	for _, tc := range []struct{ name, description, command, want string }{
+		{"legacy", commonworkload.EvaluationDescription, old, redactedOld},
+		{"quoted", commonworkload.EvaluationDescription, quoted, redactedQuoted},
+		{"single-quoted", commonworkload.EvaluationDescription, singleQuoted,
+			`timeout 60 evalscope eval --model m1 --api-key '[REDACTED]' --datasets d`},
+		{"current", commonworkload.EvaluationDescription, current, current},
+		{"renamed", "mine", old, redactedOld},
+		{"other", "mine", other, other},
 	} {
 		h, db := accessHandler(t)
 		db.EXPECT().ListWorkloadPods(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
@@ -325,7 +337,7 @@ func TestGetWorkload_EvaluationCommandShowsNoKey(t *testing.T) {
 		got := h.cvtDBWorkloadToGetResponse(context.Background(), genMockUser(), nil, &dbclient.Workload{WorkloadId: "eval-1",
 			GVK: `{"kind":"Job","version":"v1"}`, Resource: `{"replica":1}`, EntryPoint: base64.StdEncoding.EncodeToString([]byte(tc.command)),
 			Description: sql.NullString{String: tc.description, Valid: true}})
-		require.Equal(t, []string{tc.want}, got.EntryPoints, tc.description)
+		require.Equal(t, []string{tc.want}, got.EntryPoints, tc.name)
 	}
 }
 

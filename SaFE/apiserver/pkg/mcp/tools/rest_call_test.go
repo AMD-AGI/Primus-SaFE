@@ -72,10 +72,10 @@ func TestOpsjobTypes_ListTakesWhatCreateTakes(t *testing.T) {
 	}
 }
 
-// addon_list leaves the Helm values and notes out; addon_get returns them.
+// addon_list leaves the Helm values, notes and status description out; addon_get returns them.
 func TestAddonList_LeavesTheValuesOut(t *testing.T) {
 	t.Parallel()
-	const item = `{"name":"a1","template":"t.1","values":"HELM","status":{"status":"deployed","values":"HELM","notes":"HELM"}}`
+	const item = `{"name":"a1","template":"t.1","values":"HELM","status":{"status":"deployed","values":"HELM","notes":"HELM","description":"error calling fail: VALUE"}}`
 	got, err := newBackend(t, `{"totalCount":1,"items":[`+item+`]}`).call(t, "addon_list", `{"cluster_id":"c1"}`)
 	if err != nil {
 		t.Fatal(err)
