@@ -313,27 +313,26 @@ func TestPatchWorkloadLog_ShowsNoEnvCredential(t *testing.T) {
 func TestGetWorkload_EvaluationCommandShowsNoKey(t *testing.T) {
 	const old = `timeout 60 evalscope eval --model m1 --api-key sk-VALUE --datasets d ` +
 		`--judge-model-args '{"api_key":"sk\"VALUE","api_url":"http://j","model_id":"j1"}'`
-	const spaced = `timeout 60 evalscope eval --model m1 --api-key first SECOND --datasets d`
+	const spaced = `timeout 60 evalscope eval --model m1 --api-key first --second SECRET --datasets d`
 	const quoted = `timeout 60 evalscope eval --model m1 --api-key "sk VALUE" --datasets d ` +
 		`--judge-model-args '{"api_key":"sk\"VALUE","api_url":"http://j","model_id":"j1"}'`
 	const singleQuoted = `timeout 60 evalscope eval --model m1 --api-key 'sk VALUE' --datasets d`
 	const current = `timeout 60 evalscope eval --model "m1" --api-key "$EVAL_MODEL_API_KEY" --judge-model-args "$EVAL_JUDGE_MODEL_ARGS"`
 	const userEnv = `evalscope eval --api-key $OPENAI_API_KEY --datasets d`
 	const other = `myjob --api-key sk-VALUE`
-	redactedOld := `timeout 60 evalscope eval --model m1 --api-key [REDACTED] --datasets d ` +
-		`--judge-model-args '{"api_key":"[REDACTED]","api_url":"http://j","model_id":"j1"}'`
 	redactedQuoted := `timeout 60 evalscope eval --model m1 --api-key "[REDACTED]" --datasets d ` +
 		`--judge-model-args '{"api_key":"[REDACTED]","api_url":"http://j","model_id":"j1"}'`
 	for _, tc := range []struct{ name, description, command, want string }{
-		{"legacy", commonworkload.EvaluationDescription, old, redactedOld},
+		{"legacy", commonworkload.EvaluationDescription, old,
+			`timeout 60 evalscope eval --model m1 --api-key [REDACTED]`},
 		{"spaced", commonworkload.EvaluationDescription, spaced,
-			`timeout 60 evalscope eval --model m1 --api-key [REDACTED] --datasets d`},
+			`timeout 60 evalscope eval --model m1 --api-key [REDACTED]`},
 		{"quoted", commonworkload.EvaluationDescription, quoted, redactedQuoted},
 		{"single-quoted", commonworkload.EvaluationDescription, singleQuoted,
 			`timeout 60 evalscope eval --model m1 --api-key '[REDACTED]' --datasets d`},
 		{"current", commonworkload.EvaluationDescription, current, current},
 		{"user-env", "mine", userEnv, userEnv},
-		{"renamed", "mine", old, redactedOld},
+		{"renamed", "mine", old, `timeout 60 evalscope eval --model m1 --api-key [REDACTED]`},
 		{"other", "mine", other, other},
 	} {
 		h, db := accessHandler(t)

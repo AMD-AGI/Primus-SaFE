@@ -10,24 +10,26 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/stringutil"
 )
 
 func TestRedactEvaluationKeys(t *testing.T) {
-	const old = `timeout 60 evalscope eval --model m1 --api-key first SECOND --datasets d ` +
-		`--judge-model-args '{"api_key":"sk\"VALUE","api_url":"http://j"}'`
-	for _, tc := range []struct{ name, in, want string }{
-		{"spaced", old, `timeout 60 evalscope eval --model m1 --api-key [REDACTED] --datasets d ` +
-			`--judge-model-args '{"api_key":"[REDACTED]","api_url":"http://j"}'`},
+	const old = `timeout 60 evalscope eval --model m1 --api-key first --second SECRET --datasets d ` +
+		`--judge-model-args '{"api_key":"$SECRET","api_url":"http://j"}'`
+	for _, tc := range []struct{ name, in, want string; embeds bool }{
+		{"spaced", old, `timeout 60 evalscope eval --model m1 --api-key [REDACTED]`, true},
 		{"quoted", `evalscope eval --api-key "sk VALUE" --datasets d`,
-			`evalscope eval --api-key "[REDACTED]" --datasets d`},
+			`evalscope eval --api-key "[REDACTED]" --datasets d`, true},
 		{"env", `evalscope eval --api-key "$EVAL_MODEL_API_KEY" --judge-model-args "$EVAL_JUDGE_MODEL_ARGS"`,
-			`evalscope eval --api-key "$EVAL_MODEL_API_KEY" --judge-model-args "$EVAL_JUDGE_MODEL_ARGS"`},
+			`evalscope eval --api-key "$EVAL_MODEL_API_KEY" --judge-model-args "$EVAL_JUDGE_MODEL_ARGS"`, false},
 		{"user-env", `evalscope eval --api-key $OPENAI_API_KEY --datasets d`,
-			`evalscope eval --api-key $OPENAI_API_KEY --datasets d`},
-		{"other", `myjob --api-key sk-VALUE`, `myjob --api-key sk-VALUE`},
+			`evalscope eval --api-key $OPENAI_API_KEY --datasets d`, false},
+		{"judge-dollar", `evalscope eval --judge-model-args '{"api_key":"$SECRET"}'`,
+			`evalscope eval --judge-model-args '{"api_key":"[REDACTED]"}'`, true},
+		{"other", `myjob --api-key sk-VALUE`, `myjob --api-key sk-VALUE`, false},
 	} {
 		assert.Equal(t, tc.want, RedactEvaluationKeys(tc.in), tc.name)
-		assert.Equal(t, tc.name == "spaced" || tc.name == "quoted", EmbedsEvaluationKeys(tc.in), tc.name)
+		assert.Equal(t, tc.embeds, EmbedsEvaluationKeys(tc.in), tc.name)
 	}
 }
 
@@ -37,6 +39,9 @@ func TestHoldsEvaluationKeys_LegacyEntrypoint(t *testing.T) {
 	assert.Assert(t, !HoldsEvaluationKeys(w))
 	w.Spec.EntryPoints = []string{`timeout 60 evalscope eval --api-key sk-VALUE --datasets d`}
 	assert.Assert(t, HoldsEvaluationKeys(w))
+	encoded := stringutil.Base64Encode(`timeout 60 evalscope eval --api-key sk-VALUE --datasets d`)
+	w.Spec.EntryPoints = []string{encoded}
+	assert.Assert(t, HoldsEvaluationKeys(w), "a base64 entrypoint still embeds keys")
 	w.Spec.EntryPoints = []string{`timeout 60 evalscope eval --api-key "$EVAL_MODEL_API_KEY"`}
 	assert.Assert(t, !HoldsEvaluationKeys(w))
 	w.Spec.Secrets = []v1.SecretEntity{{Id: "e1-keys", AsEnv: true}}

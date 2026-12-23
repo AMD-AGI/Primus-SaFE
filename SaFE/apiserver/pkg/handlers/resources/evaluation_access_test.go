@@ -20,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -247,6 +248,21 @@ func TestPreflight_RefusesWhatItCannotUse(t *testing.T) {
 		require.True(t, commonerrors.IsBadRequest(err), "%s: %v", body, err)
 		require.ErrorContains(t, err, reason)
 	}
+}
+
+// The Secret of an evaluation stays on that evaluation; another workload cannot take it.
+func TestRefuseEvaluationKeySecretElsewhere(t *testing.T) {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "eval-1-keys", Labels: map[string]string{
+		v1.OpsJobIdLabel: "eval-1", v1.SecretTypeLabel: string(v1.SecretGeneral)}},
+		Data: map[string][]byte{evaluationModelKeyEnv: []byte("sk")}}
+	owner := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "eval-1", Labels: map[string]string{
+		v1.OpsJobIdLabel: "eval-1", v1.OpsJobTypeLabel: string(v1.OpsJobEvaluationType)}}}
+	other := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "train-1"}}
+	require.NoError(t, refuseEvaluationKeySecretElsewhere(owner, secret))
+	require.True(t, commonerrors.IsForbidden(refuseEvaluationKeySecretElsewhere(other, secret)))
+	require.NoError(t, refuseEvaluationKeySecretElsewhere(other, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-secret", Labels: map[string]string{v1.UserIdLabel: "u1"}},
+		Data:       map[string][]byte{"TOKEN": []byte("x")}}))
 }
 
 // What an evaluation that holds API keys runs is changed by a system administrator only.

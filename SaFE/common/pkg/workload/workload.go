@@ -852,8 +852,9 @@ func isShellEnvRef(v string) bool {
 }
 
 // readAPIKeyArg reads the value of --api-key from the start of s: a double-quoted, single-quoted or
-// unquoted word that runs to the next flag. It returns the value, the quote characters to keep
-// around a replacement, and how many bytes of s were the argument.
+// unquoted value. A bare shell expansion stops at the next whitespace; any other unquoted value
+// runs through the end of s, because a legacy key may itself contain " --". It returns the value,
+// the quote characters to keep around a replacement, and how many bytes of s were the argument.
 func readAPIKeyArg(s string) (val, quote string, n int) {
 	if s == "" {
 		return "", "", 0
@@ -878,8 +879,12 @@ func readAPIKeyArg(s string) (val, quote string, n int) {
 		}
 		return s[1:], "'", len(s)
 	default:
-		if i := strings.Index(s, " --"); i >= 0 {
-			return s[:i], "", i
+		end := len(s)
+		if i := strings.IndexAny(s, " \t"); i >= 0 {
+			end = i
+		}
+		if isShellEnvRef(s[:end]) {
+			return s[:end], "", end
 		}
 		return s, "", len(s)
 	}
@@ -928,7 +933,9 @@ func literalAPIKeyFlag(cmd string) bool {
 }
 
 // EmbedsEvaluationKeys reports whether cmd is an evalscope command that still carries API keys
-// inline. Shell expansions such as $EVAL_MODEL_API_KEY are not counted.
+// inline. Shell expansions of --api-key such as $EVAL_MODEL_API_KEY are not counted. Values inside
+// the judge JSON are always counted: that JSON is single-quoted in the command, so a $ there is
+// literal.
 func EmbedsEvaluationKeys(cmd string) bool {
 	if !strings.Contains(cmd, "evalscope") {
 		return false
@@ -937,7 +944,7 @@ func EmbedsEvaluationKeys(cmd string) bool {
 		return true
 	}
 	for _, sub := range evaluationJudgeKey.FindAllStringSubmatch(cmd, -1) {
-		if len(sub) >= 3 && sub[2] != "" && !isShellEnvRef(sub[2]) {
+		if len(sub) >= 3 && sub[2] != "" {
 			return true
 		}
 	}
@@ -945,8 +952,9 @@ func EmbedsEvaluationKeys(cmd string) bool {
 }
 
 // RedactEvaluationKeys removes embedded model and judge API keys from an evalscope command. Shell
-// expansions of environment variables stay as they are. Commands that are not of evalscope are
-// returned as they are.
+// expansions of --api-key stay as they are. Values inside the judge JSON are always hidden: that
+// JSON is single-quoted in the command, so a $ there is literal. Commands that are not of
+// evalscope are returned as they are.
 func RedactEvaluationKeys(cmd string) string {
 	if !strings.Contains(cmd, "evalscope") {
 		return cmd
@@ -954,7 +962,7 @@ func RedactEvaluationKeys(cmd string) string {
 	cmd = redactAPIKeyFlags(cmd)
 	return evaluationJudgeKey.ReplaceAllStringFunc(cmd, func(match string) string {
 		sub := evaluationJudgeKey.FindStringSubmatch(match)
-		if len(sub) < 3 || isShellEnvRef(sub[2]) {
+		if len(sub) < 3 {
 			return match
 		}
 		return sub[1] + "[REDACTED]"
@@ -974,7 +982,7 @@ func HoldsEvaluationKeys(w *v1.Workload) bool {
 		}
 	}
 	for _, ep := range w.Spec.EntryPoints {
-		if EmbedsEvaluationKeys(ep) {
+		if EmbedsEvaluationKeys(DecodeEntryPoint(ep)) {
 			return true
 		}
 	}

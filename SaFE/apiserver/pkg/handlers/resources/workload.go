@@ -278,6 +278,9 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 				"secret", sec.Id, "user", c.GetString(common.UserName))
 			return nil, err
 		}
+		if err = refuseEvaluationKeySecretElsewhere(workload, secret); err != nil {
+			return nil, err
+		}
 		workload.Spec.Secrets[i].Type = v1.SecretType(v1.GetSecretType(secret))
 	}
 	if v1.GetUserId(workload) == "" {
@@ -2174,6 +2177,37 @@ func (h *Handler) canSeeWorkloadSecrets(ctx context.Context, user *v1.User, owne
 		Context: ctx,
 		User:    user,
 	}, true) == nil
+}
+
+// evaluationModelKeyEnv and evaluationJudgeArgsEnv are the data keys of the Secret of an
+// evaluation ops job.
+const (
+	evaluationModelKeyEnv  = "EVAL_MODEL_API_KEY"
+	evaluationJudgeArgsEnv = "EVAL_JUDGE_MODEL_ARGS"
+)
+
+// isEvaluationKeySecret reports whether secret holds the API keys of an evaluation ops job.
+func isEvaluationKeySecret(secret *corev1.Secret) bool {
+	if secret == nil || v1.GetOpsJobId(secret) == "" {
+		return false
+	}
+	_, hasModel := secret.Data[evaluationModelKeyEnv]
+	_, hasJudge := secret.Data[evaluationJudgeArgsEnv]
+	return hasModel || hasJudge
+}
+
+// refuseEvaluationKeySecretElsewhere refuses attaching the Secret of an evaluation to any
+// workload that is not that evaluation.
+func refuseEvaluationKeySecretElsewhere(workload *v1.Workload, secret *corev1.Secret) error {
+	if !isEvaluationKeySecret(secret) {
+		return nil
+	}
+	jobId := v1.GetOpsJobId(secret)
+	if commonworkload.IsOpsJob(workload) && v1.GetOpsJobId(workload) == jobId &&
+		v1.GetOpsJobType(workload) == string(v1.OpsJobEvaluationType) {
+		return nil
+	}
+	return commonerrors.NewForbidden("the secret of an evaluation cannot be attached to another workload")
 }
 
 // isCredentialEnv reports whether an env variable holds a credential: its name names
