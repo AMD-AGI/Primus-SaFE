@@ -23,6 +23,7 @@ import (
 // a job with no pod has.
 type stubLookup struct {
 	nodeDevice map[string]*cache.WorkloadInfo
+	nics       map[string]cache.NICHolders
 }
 
 func (s stubLookup) LookupByAddress(string, string) *cache.WorkloadInfo { return nil }
@@ -32,6 +33,9 @@ func (s stubLookup) LookupByNodeDevice(nodeName, gpuID string) *cache.WorkloadIn
 func (s stubLookup) LookupByPodName(string) *cache.WorkloadInfo { return nil }
 func (s stubLookup) LookupByPodUID(string) *cache.WorkloadInfo  { return nil }
 func (s stubLookup) Stats() map[string]int                      { return map[string]int{} }
+func (s stubLookup) LookupNIC(nodeName, address string) cache.NICHolders {
+	return s.nics[cache.AddressKey(nodeName, address)]
+}
 
 // collector stands in for the metric store the gateway forwards to, recording
 // the name of every series it is sent.

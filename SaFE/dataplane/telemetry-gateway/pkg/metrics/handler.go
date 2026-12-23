@@ -32,6 +32,7 @@ type WorkloadLookup interface {
 	LookupByNodeDevice(nodeName, gpuID string) *cache.WorkloadInfo
 	LookupByPodName(podName string) *cache.WorkloadInfo
 	LookupByPodUID(podUID string) *cache.WorkloadInfo
+	LookupNIC(nodeName, address string) cache.NICHolders
 	Stats() map[string]int
 }
 
@@ -178,24 +179,25 @@ func (h *Handler) HandleRemoteWrite(w http.ResponseWriter, r *http.Request) {
 // HandleStats returns handler statistics.
 func (h *Handler) HandleStats(w http.ResponseWriter, r *http.Request) {
 	stats := h.cache.Stats()
-	fmt.Fprintf(w, "received_total: %d\nrelabeled_total: %d\nforwarded_total: %d\ncache_pods: %d\ncache_uids: %d\ncache_devices: %d\ncache_addresses: %d\ncache_jobs: %d\ncache_ambiguous_nodes: %d\n",
+	fmt.Fprintf(w, "received_total: %d\nrelabeled_total: %d\nforwarded_total: %d\ncache_pods: %d\ncache_uids: %d\ncache_devices: %d\ncache_addresses: %d\ncache_nics: %d\ncache_jobs: %d\ncache_ambiguous_nodes: %d\n",
 		h.received.Load(), h.relabeled.Load(), h.forwarded.Load(),
 		stats["pod_workload"], stats["pod_uid_workload"], stats["node_device_workload"],
-		stats["address_workload"], stats["job_workload"], stats["ambiguous_nodes"])
+		stats["address_workload"], stats["nic_workload"], stats["job_workload"], stats["ambiguous_nodes"])
 }
 
 // relabel adds workload dimensions to time series that can be mapped to a workload.
 // A copy of each metric is emitted per UID: the workload's own UID plus every
 // ancestor workload UID. This lets Grafana dashboards filter/roll up at any
-// workload level while keeping the leaf UID queryable.
+// workload level while keeping the leaf UID queryable. The counters of a NIC that
+// several workloads hold are emitted for each of them, marked nic_shared.
 func (h *Handler) relabel(timeseries []prompb.TimeSeries) []prompb.TimeSeries {
 	var result []prompb.TimeSeries
 
 	for _, ts := range timeseries {
 		labelMap := labelsToMap(ts.Labels)
 
-		info := h.resolveWorkload(labelMap)
-		if info == nil {
+		infos, shared := h.resolve(labelMap)
+		if len(infos) == 0 {
 			continue
 		}
 
@@ -210,54 +212,65 @@ func (h *Handler) relabel(timeseries []prompb.TimeSeries) []prompb.TimeSeries {
 			continue
 		}
 
-		// Build base labels (everything except workload_uid).
-		baseLabels := make([]prompb.Label, 0, len(ts.Labels)+4)
-		for _, l := range ts.Labels {
-			if l.Name == "__name__" {
-				l = prompb.Label{Name: "__name__", Value: h.relabelPrefix + l.Value}
-			}
-			baseLabels = append(baseLabels, l)
-		}
-		baseLabels = append(baseLabels,
-			prompb.Label{Name: "workload_name", Value: info.WorkloadName},
-		)
-		if info.User != "" {
-			baseLabels = append(baseLabels, prompb.Label{Name: "workload_user", Value: info.User})
-		}
-		if info.Namespace != "" {
-			baseLabels = append(baseLabels, prompb.Label{Name: "workload_namespace", Value: info.Namespace})
-		}
-		if info.Type != "" {
-			baseLabels = append(baseLabels, prompb.Label{Name: "workload_type", Value: info.Type})
-		}
-		// The SaFE id and workspace, so a ticket's workload id goes straight
-		// into PromQL. A label the series already carries is left as it is.
-		for _, l := range []prompb.Label{{Name: "workload_id", Value: info.WorkloadID}, {Name: "workspace", Value: info.Workspace}} {
-			if l.Value != "" && labelMap[l.Name] == "" {
-				baseLabels = append(baseLabels, l)
-			}
-		}
-
-		// Emit metrics for the workload UID plus every ancestor workload UID,
-		// so dashboards can roll up at any level.
-		uids := make([]string, 0, 1+len(info.AncestorUIDs))
-		uids = append(uids, info.WorkloadUID)
-		uids = append(uids, info.AncestorUIDs...)
-
-		for _, uid := range uids {
-			labels := make([]prompb.Label, len(baseLabels), len(baseLabels)+1)
-			copy(labels, baseLabels)
-			labels = append(labels, prompb.Label{Name: "workload_uid", Value: uid})
-
-			result = append(result, prompb.TimeSeries{
-				Labels:  labels,
-				Samples: samples,
-			})
-			h.relabeled.Add(1)
+		for _, info := range infos {
+			copies := h.enrich(ts.Labels, labelMap, samples, info, shared)
+			h.relabeled.Add(int64(len(copies)))
+			result = append(result, copies...)
 		}
 	}
 
 	return result
+}
+
+// enrich returns the copies of a series for one workload: one for its UID and
+// one for every ancestor's.
+func (h *Handler) enrich(seriesLabels []prompb.Label, labelMap map[string]string, samples []prompb.Sample,
+	info *cache.WorkloadInfo, shared bool) []prompb.TimeSeries {
+	// Build base labels (everything except workload_uid).
+	baseLabels := make([]prompb.Label, 0, len(seriesLabels)+7)
+	for _, l := range seriesLabels {
+		if l.Name == "__name__" {
+			l = prompb.Label{Name: "__name__", Value: h.relabelPrefix + enrichedName(l.Value)}
+		}
+		baseLabels = append(baseLabels, l)
+	}
+	baseLabels = append(baseLabels,
+		prompb.Label{Name: "workload_name", Value: info.WorkloadName},
+	)
+	if info.User != "" {
+		baseLabels = append(baseLabels, prompb.Label{Name: "workload_user", Value: info.User})
+	}
+	if info.Namespace != "" {
+		baseLabels = append(baseLabels, prompb.Label{Name: "workload_namespace", Value: info.Namespace})
+	}
+	if info.Type != "" {
+		baseLabels = append(baseLabels, prompb.Label{Name: "workload_type", Value: info.Type})
+	}
+	if shared {
+		baseLabels = append(baseLabels, prompb.Label{Name: nicSharedLabel, Value: "true"})
+	}
+	// The SaFE id and workspace, so a ticket's workload id goes straight
+	// into PromQL. A label the series already carries is left as it is.
+	for _, l := range []prompb.Label{{Name: "workload_id", Value: info.WorkloadID}, {Name: "workspace", Value: info.Workspace}} {
+		if l.Value != "" && labelMap[l.Name] == "" {
+			baseLabels = append(baseLabels, l)
+		}
+	}
+
+	// Emit metrics for the workload UID plus every ancestor workload UID,
+	// so dashboards can roll up at any level.
+	uids := make([]string, 0, 1+len(info.AncestorUIDs))
+	uids = append(uids, info.WorkloadUID)
+	uids = append(uids, info.AncestorUIDs...)
+
+	out := make([]prompb.TimeSeries, 0, len(uids))
+	for _, uid := range uids {
+		labels := make([]prompb.Label, len(baseLabels), len(baseLabels)+1)
+		copy(labels, baseLabels)
+		labels = append(labels, prompb.Label{Name: "workload_uid", Value: uid})
+		out = append(out, prompb.TimeSeries{Labels: labels, Samples: samples})
+	}
+	return out
 }
 
 // resolveWorkload tries multiple strategies to map a metric to a workload.

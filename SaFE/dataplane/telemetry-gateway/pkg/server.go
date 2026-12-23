@@ -68,6 +68,7 @@ func newServer(cfg *Config, pool *shareddb.Pool) *Server {
 	wc := cache.NewWorkloadCache(pool.DB(), cfg.Cache.reconcileInterval(cfg.Pods.Enabled))
 	wc.SetPollInterval(cfg.Cache.PollInterval)
 	wc.EnableBindings(cfg.Cache.bindingConfig())
+	wc.EnableNICBindings(cfg.Cache.nicBindingConfig())
 	return &Server{
 		config:  cfg,
 		pool:    pool,
