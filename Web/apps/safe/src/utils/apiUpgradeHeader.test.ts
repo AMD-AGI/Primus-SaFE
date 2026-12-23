@@ -4,7 +4,10 @@ import { fileURLToPath } from 'node:url'
 
 // The apiserver takes a request that asks to switch protocols as an interactive session, which a read-only credential
 // may not open. The console's nginx passes that ask on only when the client made it.
-const conf = readFileSync(fileURLToPath(new URL('../../../../nginx.conf', import.meta.url)), 'utf-8')
+const conf = readFileSync(
+  fileURLToPath(new URL('../../../../nginx.conf', import.meta.url)),
+  'utf-8',
+)
 
 describe('nginx.conf passes a protocol switch to the apiserver only when the client asks for one', () => {
   it.each(['/api/v1/', '/api/'])('location %s takes the Connection header from the map', (path) => {
