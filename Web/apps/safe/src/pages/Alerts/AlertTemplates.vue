@@ -1,13 +1,21 @@
 <template>
-  <div class="flex items-center gap-3">
-    <el-button class="ml-auto" :icon="Refresh" @click="load">Refresh</el-button>
-    <el-button v-if="userStore.isManager" type="primary" :icon="Plus" @click="openDrawer()">
-      New Template
-    </el-button>
-  </div>
-
-  <el-card class="mt-4 safe-card" shadow="never">
-    <el-table :data="rows" v-loading="loading" :element-loading-text="$loadingText">
+  <AlertTableLayout
+    v-model:page="page"
+    v-model:page-size="pageSize"
+    :total="totalCount"
+    :create-label="userStore.isManager ? 'New Template' : undefined"
+    @create="openDrawer()"
+    @refresh="load"
+    @current-change="load"
+    @size-change="reload"
+  >
+    <el-table
+      :data="rows"
+      height="100%"
+      size="large"
+      v-loading="loading"
+      :element-loading-text="$loadingText"
+    >
       <el-table-column label="Name" min-width="180">
         <template #default="{ row }">
           <el-link type="primary" @click="openDrawer(row)">{{ row.name }}</el-link>
@@ -21,9 +29,9 @@
       <el-table-column label="Created" width="170">
         <template #default="{ row }">{{ formatTimeStr(row.creationTime) }}</template>
       </el-table-column>
-      <el-table-column v-if="userStore.isManager" label="Actions" width="110" fixed="right">
+      <el-table-column v-if="userStore.isManager" label="Actions" width="120" fixed="right">
         <template #default="{ row }">
-          <div class="flex items-center gap-3">
+          <div class="flex items-center">
             <el-tooltip content="Edit" placement="top">
               <el-button circle class="btn-primary-plain" :icon="Edit" @click="openDrawer(row)" />
             </el-tooltip>
@@ -34,28 +42,19 @@
         </template>
       </el-table-column>
     </el-table>
-    <el-pagination
-      v-model:current-page="page"
-      v-model:page-size="pageSize"
-      class="mt-4 justify-end"
-      :page-sizes="[20, 50, 100]"
-      :total="totalCount"
-      layout="total, sizes, prev, pager, next"
-      @current-change="load"
-      @size-change="reload"
-    />
-  </el-card>
+  </AlertTableLayout>
 
   <TemplateDrawer v-model="drawerVisible" :template="editing" @saved="load" />
 </template>
 
 <script lang="ts" setup>
 import { onMounted, ref } from 'vue'
-import { Delete, Edit, Plus, Refresh } from '@element-plus/icons-vue'
+import { Delete, Edit } from '@element-plus/icons-vue'
 import { deleteTemplate, listTemplates } from '@/services/alert'
 import type { NotificationTemplate } from '@/services/alert/type'
 import { useUserStore } from '@/stores/user'
 import { formatTimeStr } from '@/utils'
+import AlertTableLayout from './Components/AlertTableLayout.vue'
 import TemplateDrawer from './Components/TemplateDrawer.vue'
 import { confirmDelete } from './confirmDelete'
 

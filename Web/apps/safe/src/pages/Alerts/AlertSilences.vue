@@ -3,16 +3,12 @@
     v-model:page="page"
     v-model:page-size="pageSize"
     :total="totalCount"
+    :create-label="userStore.isManager ? 'New Silence' : undefined"
+    @create="openCreate()"
+    @refresh="load"
     @current-change="load"
     @size-change="reload"
   >
-    <template #toolbar>
-      <el-button class="ml-auto" :icon="Refresh" @click="load">Refresh</el-button>
-      <el-button v-if="userStore.isManager" type="primary" :icon="Plus" @click="openCreate()">
-        New Silence
-      </el-button>
-    </template>
-
     <template #notices>
       <el-alert
         v-if="unavailable.length"
@@ -86,7 +82,7 @@
       <el-table-column label="Created By" prop="createdBy" width="140" />
       <el-table-column label="Actions" :width="userStore.isManager ? 200 : 90" fixed="right">
         <template #default="{ row }">
-          <div class="flex items-center gap-3">
+          <div class="flex items-center">
             <el-tooltip content="Alerts it holds back" placement="top">
               <el-button
                 circle
@@ -129,7 +125,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { CircleClose, CopyDocument, Delete, Plus, Refresh, View } from '@element-plus/icons-vue'
+import { CircleClose, CopyDocument, Delete, View } from '@element-plus/icons-vue'
 import { deleteSilence, expireSilence, listSilences } from '@/services/alert'
 import type { Silence, SilenceState, UnavailableCluster } from '@/services/alert/type'
 import { useUserStore } from '@/stores/user'

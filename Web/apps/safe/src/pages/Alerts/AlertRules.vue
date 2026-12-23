@@ -3,16 +3,12 @@
     v-model:page="page"
     v-model:page-size="pageSize"
     :total="totalCount"
+    :create-label="userStore.isManager ? 'New Rule' : undefined"
+    @create="openNew"
+    @refresh="load"
     @current-change="load"
     @size-change="reload"
   >
-    <template #toolbar>
-      <el-button class="ml-auto" :icon="Refresh" @click="load">Refresh</el-button>
-      <el-button v-if="userStore.isManager" type="primary" :icon="Plus" @click="openNew">
-        New Rule
-      </el-button>
-    </template>
-
     <el-table
       :data="rows"
       height="100%"
@@ -98,9 +94,9 @@
       <el-table-column label="Channels" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">{{ row.notification?.channels?.join(', ') || '-' }}</template>
       </el-table-column>
-      <el-table-column v-if="userStore.isManager" label="Actions" width="150" fixed="right">
+      <el-table-column v-if="userStore.isManager" label="Actions" width="160" fixed="right">
         <template #default="{ row }">
-          <div class="flex items-center gap-3">
+          <div class="flex items-center">
             <el-tooltip content="Edit" placement="top">
               <el-button circle class="btn-primary-plain" :icon="Edit" @click="openRule(row)" />
             </el-tooltip>
@@ -127,7 +123,7 @@
 <script lang="ts" setup>
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CopyDocument, Delete, Edit, Plus, Refresh } from '@element-plus/icons-vue'
+import { CopyDocument, Delete, Edit } from '@element-plus/icons-vue'
 import { deleteAlertRule, listAlertRules, replaceAlertRule } from '@/services/alert'
 import type {
   AlertRule,

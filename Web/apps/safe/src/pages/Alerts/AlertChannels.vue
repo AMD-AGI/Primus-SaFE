@@ -1,13 +1,21 @@
 <template>
-  <div class="flex items-center gap-3">
-    <el-button class="ml-auto" :icon="Refresh" @click="load">Refresh</el-button>
-    <el-button v-if="userStore.isManager" type="primary" :icon="Plus" @click="openDialog()">
-      New Channel
-    </el-button>
-  </div>
-
-  <el-card class="mt-4 safe-card" shadow="never">
-    <el-table :data="rows" v-loading="loading" :element-loading-text="$loadingText">
+  <AlertTableLayout
+    v-model:page="page"
+    v-model:page-size="pageSize"
+    :total="totalCount"
+    :create-label="userStore.isManager ? 'New Channel' : undefined"
+    @create="openDialog()"
+    @refresh="load"
+    @current-change="load"
+    @size-change="reload"
+  >
+    <el-table
+      :data="rows"
+      height="100%"
+      size="large"
+      v-loading="loading"
+      :element-loading-text="$loadingText"
+    >
       <el-table-column label="Name" prop="name" min-width="160" />
       <el-table-column label="Type" prop="type" width="100" />
       <el-table-column label="Sends To" min-width="200" show-overflow-tooltip>
@@ -40,9 +48,9 @@
       <el-table-column label="Created" width="170">
         <template #default="{ row }">{{ formatTimeStr(row.creationTime) }}</template>
       </el-table-column>
-      <el-table-column v-if="userStore.isManager" label="Actions" width="150" fixed="right">
+      <el-table-column v-if="userStore.isManager" label="Actions" width="160" fixed="right">
         <template #default="{ row }">
-          <div class="flex items-center gap-3">
+          <div class="flex items-center">
             <el-tooltip content="Send a test message" placement="top">
               <el-button
                 circle
@@ -62,17 +70,7 @@
         </template>
       </el-table-column>
     </el-table>
-    <el-pagination
-      v-model:current-page="page"
-      v-model:page-size="pageSize"
-      class="mt-4 justify-end"
-      :page-sizes="[20, 50, 100]"
-      :total="totalCount"
-      layout="total, sizes, prev, pager, next"
-      @current-change="load"
-      @size-change="reload"
-    />
-  </el-card>
+  </AlertTableLayout>
 
   <ChannelDialog v-model="dialogVisible" :channel="editing" @saved="load" />
 </template>
@@ -80,11 +78,12 @@
 <script lang="ts" setup>
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Delete, Edit, Plus, Promotion, Refresh } from '@element-plus/icons-vue'
+import { Delete, Edit, Promotion } from '@element-plus/icons-vue'
 import { deleteChannel, listChannels, replaceChannel, testChannel } from '@/services/alert'
 import type { NotificationChannel } from '@/services/alert/type'
 import { useUserStore } from '@/stores/user'
 import { formatTimeStr } from '@/utils'
+import AlertTableLayout from './Components/AlertTableLayout.vue'
 import ChannelDialog from './Components/ChannelDialog.vue'
 import { confirmDelete } from './confirmDelete'
 import { channelSpecOf } from './notification'
