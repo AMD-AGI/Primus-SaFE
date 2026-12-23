@@ -226,6 +226,15 @@ test_identity_key_scope_without_sandbox_api {
   count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as other
   longer := scoped_verify("sandbox.api.read")
   count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as longer
+  tab := scoped_verify("safe.api\tsandbox.api")
+  count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as tab
+}
+
+test_identity_key_scope_null_or_false {
+  no_value := scoped_verify(null)
+  count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as no_value
+  off := scoped_verify(false)
+  count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as off
 }
 
 test_identity_key_scope_empty_or_not_a_string {
@@ -239,6 +248,8 @@ test_update_kept_identity_rechecks_key_scope {
   obj := identity_workload(id_valid, "1")
   other := scoped_verify("safe.api")
   count(violation) == 1 with input as update(obj, obj) with io.jwt.decode_verify as other
+  no_value := scoped_verify(null)
+  count(violation) == 1 with input as update(obj, obj) with io.jwt.decode_verify as no_value
 }
 
 test_update_keeps_expired_identity {

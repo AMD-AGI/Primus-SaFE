@@ -161,13 +161,12 @@ func TestCheckAssertionKeyScope(t *testing.T) {
 			_, err = checkAssertion(keys, cfg, withKeyScope(t, key, "k1", token, scope), unchanged, wl)
 			require.NoError(t, err, "key_scope %q, unchanged %v", scope, unchanged)
 		}
-		for _, scope := range []any{"safe.api", "safe.api safe.read", "sandbox.api.read", "", []string{"sandbox.api"}} {
+		for _, scope := range []any{"safe.api", "safe.api safe.read", "sandbox.api.read", "safe.api\tsandbox.api", "",
+			nil, false, []string{"sandbox.api"}} {
 			_, err = checkAssertion(keys, cfg, withKeyScope(t, key, "k1", token, scope), unchanged, wl)
-			require.Error(t, err, "key_scope %q, unchanged %v", scope, unchanged)
+			require.ErrorContains(t, err, "key_scope", "key_scope %#v, unchanged %v", scope, unchanged)
 		}
 	}
-	_, err = checkAssertion(keys, cfg, withKeyScope(t, key, "k1", token, "safe.api"), false, wl)
-	require.ErrorContains(t, err, "key_scope")
 }
 
 // A failed key-set fetch keeps the previous set. The CA file must be a PEM bundle.

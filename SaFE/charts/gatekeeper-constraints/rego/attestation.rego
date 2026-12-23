@@ -108,7 +108,8 @@ valid_identity {
 # key_scope_allowed holds for an assertion about a credential without scopes, which has no key_scope, and for one about
 # an API key whose space-separated scopes include sandbox.api.
 key_scope_allowed(claims) {
-  object.get(claims, "key_scope", null) == null
+  names := {name | _ = claims[name]}
+  not names["key_scope"]
 }
 
 key_scope_allowed(claims) {
