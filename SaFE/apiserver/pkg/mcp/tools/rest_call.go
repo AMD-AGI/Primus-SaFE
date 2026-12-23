@@ -20,7 +20,8 @@ type restCall struct {
 	path string
 	// pathArgs are the arguments that go into the path, escaped. Each is required.
 	pathArgs []string
-	// required are the other arguments the call cannot do without. An empty value counts as given.
+	// required are the other arguments the call cannot do without. An empty string counts as
+	// given, an empty list does not.
 	required []string
 	// query and body are the arguments sent as query parameters and as fields of the JSON body.
 	// A call without body fields sends no body.
@@ -45,7 +46,7 @@ func (r restCall) handle(ctx context.Context, raw json.RawMessage) (any, error) 
 		segments = append(segments, url.PathEscape(v))
 	}
 	for _, arg := range r.required {
-		if p[arg] == nil {
+		if !given(p, arg) {
 			return nil, fmt.Errorf("%s is required", arg)
 		}
 	}
@@ -79,6 +80,19 @@ func restTool(name, description string, props map[string]any, call restCall) *mc
 		schema["required"] = required
 	}
 	return &mcpserver.MCPTool{Name: name, Description: description, InputSchema: schema, Handler: call.handle}
+}
+
+// given says whether an argument is present and is not an empty list.
+func given(p map[string]any, key string) bool {
+	list, isList := p[key].([]any)
+	return p[key] != nil && (!isList || len(list) > 0)
+}
+
+// propNonEmptyArray builds an array schema that takes at least one item.
+func propNonEmptyArray(items map[string]any, desc string) map[string]any {
+	schema := propArray(items, desc)
+	schema["minItems"] = 1
+	return schema
 }
 
 // requiredStr returns an argument without the space around it, or an error that names it when

@@ -34,6 +34,7 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonjob "github.com/AMD-AIG-AIMA/SAFE/common/pkg/ops_job"
 	commons3 "github.com/AMD-AIG-AIMA/SAFE/common/pkg/s3"
+	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
@@ -41,6 +42,14 @@ const (
 	// Default resource requirements for evaluation workload
 	DefaultEvalCPU    = "16"
 	DefaultEvalMemory = "96Gi"
+
+	// evalModelKeyEnv and evalJudgeArgsEnv are the environment variables an evaluation takes its
+	// credentials from: the API key of the model, and the arguments of the judge model when they
+	// hold an API key.
+	evalModelKeyEnv  = "EVAL_MODEL_API_KEY"
+	evalJudgeArgsEnv = "EVAL_JUDGE_MODEL_ARGS"
+	// evalSecretSuffix follows the job name in the name of the Secret that holds these variables.
+	evalSecretSuffix = "-keys"
 )
 
 // EvaluationJobReconciler reconciles evaluation type OpsJobs.
@@ -167,6 +176,17 @@ func (r *EvaluationJobReconciler) handle(ctx context.Context, job *v1.OpsJob) (c
 	if err != nil {
 		klog.ErrorS(err, "failed to generate evaluation workload", "job", job.Name)
 		return ctrlruntime.Result{}, err
+	}
+	secret, err := r.generateEvaluationSecret(job, workload.Spec.Workspace)
+	if err != nil {
+		return ctrlruntime.Result{}, err
+	}
+	if secret != nil {
+		if err = r.Create(ctx, secret); client.IgnoreAlreadyExists(err) != nil {
+			klog.ErrorS(err, "failed to create evaluation secret", "job", job.Name)
+			return ctrlruntime.Result{}, err
+		}
+		workload.Spec.Secrets = []v1.SecretEntity{{Id: secret.Name, Type: v1.SecretGeneral, AsEnv: true}}
 	}
 
 	if err = r.Create(ctx, workload); err != nil {
@@ -406,9 +426,10 @@ func (r *EvaluationJobReconciler) buildSingleEvalCommand(modelEndpoint, modelNam
 		evalArgs = append(evalArgs, "--api-url", modelEndpoint)
 	}
 
-	// API key for remote_api model (required for external APIs like OpenAI, SiliconFlow, etc.)
+	// API key for remote_api model (required for external APIs like OpenAI, SiliconFlow, etc.),
+	// expanded by the shell from the Secret of the job
 	if modelApiKey != "" {
-		evalArgs = append(evalArgs, "--api-key", modelApiKey)
+		evalArgs = append(evalArgs, "--api-key", `"$`+evalModelKeyEnv+`"`)
 	}
 
 	// Dataset (single benchmark name)
@@ -441,18 +462,13 @@ func (r *EvaluationJobReconciler) buildSingleEvalCommand(modelEndpoint, modelNam
 	// Judge model configuration (for LLM-as-Judge evaluation mode)
 	// evalscope uses --judge-model-args with JSON format:
 	// --judge-model-args '{"model_id": "xxx", "api_url": "xxx", "api_key": "xxx"}'
+	// Arguments that hold an API key are expanded by the shell from the Secret of the job.
 	if judgeModel != "" {
-		judgeArgs := map[string]string{
-			"model_id": judgeModel,
+		judgeArgs := `"$` + evalJudgeArgsEnv + `"`
+		if judgeApiKey == "" {
+			judgeArgs = fmt.Sprintf("'%s'", judgeModelArgs(judgeModel, judgeEndpoint, ""))
 		}
-		if judgeEndpoint != "" {
-			judgeArgs["api_url"] = judgeEndpoint
-		}
-		if judgeApiKey != "" {
-			judgeArgs["api_key"] = judgeApiKey
-		}
-		judgeArgsJSON, _ := json.Marshal(judgeArgs)
-		evalArgs = append(evalArgs, "--judge-model-args", fmt.Sprintf("'%s'", string(judgeArgsJSON)))
+		evalArgs = append(evalArgs, "--judge-model-args", judgeArgs)
 		// Judge worker parallelism (only for judge mode)
 		evalArgs = append(evalArgs, "--judge-worker-num", fmt.Sprintf("%d", concurrency))
 	}
@@ -461,6 +477,57 @@ func (r *EvaluationJobReconciler) buildSingleEvalCommand(modelEndpoint, modelNam
 	evalArgs = append(evalArgs, "--work-dir", outputDir)
 
 	return evalArgs
+}
+
+// judgeModelArgs returns the --judge-model-args of evalscope as JSON.
+func judgeModelArgs(model, endpoint, apiKey string) string {
+	args := map[string]string{"model_id": model}
+	if endpoint != "" {
+		args["api_url"] = endpoint
+	}
+	if apiKey != "" {
+		args["api_key"] = apiKey
+	}
+	return string(jsonutils.MarshalSilently(args))
+}
+
+// generateEvaluationSecret returns the Secret that holds the credentials of an evaluation job as
+// environment variables, or nil when the job has none. The workspace of the workload gets a copy.
+// It is deleted with the job, and names no user: the owner of a Secret may read its values.
+func (r *EvaluationJobReconciler) generateEvaluationSecret(job *v1.OpsJob, workspace string) (*corev1.Secret, error) {
+	data := map[string][]byte{}
+	if key := getParamValue(job.GetParameter(v1.ParameterModelApiKey)); key != "" {
+		data[evalModelKeyEnv] = []byte(key)
+	}
+	judgeModel := getParamValue(job.GetParameter(v1.ParameterJudgeModel))
+	if key := getParamValue(job.GetParameter(v1.ParameterJudgeApiKey)); key != "" && judgeModel != "" {
+		data[evalJudgeArgsEnv] = []byte(judgeModelArgs(judgeModel, getParamValue(job.GetParameter(v1.ParameterJudgeEndpoint)), key))
+	}
+	if len(data) == 0 {
+		return nil, nil
+	}
+	name := job.Name + evalSecretSuffix
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: common.PrimusSafeNamespace,
+			Labels: map[string]string{
+				v1.SecretTypeLabel:  string(v1.SecretGeneral),
+				v1.DisplayNameLabel: name,
+				v1.OpsJobIdLabel:    job.Name,
+			},
+			Annotations: map[string]string{
+				v1.WorkspaceIdsAnnotation: string(jsonutils.MarshalSilently([]string{workspace})),
+			},
+			Finalizers: []string{v1.SecretFinalizer},
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: data,
+	}
+	if err := controllerutil.SetControllerReference(job, secret, r.Client.Scheme()); err != nil {
+		return nil, err
+	}
+	return secret, nil
 }
 
 // extractParentDir extracts the parent directory from a path

@@ -148,7 +148,7 @@ func workspaceBatchMemberPolicies() *mcpserver.MCPTool {
 			"type": "object",
 			"properties": map[string]any{
 				"workspace_id": workspaceIDProp(),
-				"user_ids":     propArray(prop("string", ""), "User IDs of the members"),
+				"user_ids":     propNonEmptyArray(prop("string", ""), "User IDs of the members"),
 				"tier":         prop("string", "Tier to bind; an empty string gives back the tier of the member's team or the default"),
 			},
 			"required": []string{"workspace_id", "user_ids", "tier"},
@@ -163,7 +163,7 @@ func workspaceBatchMemberPolicies() *mcpserver.MCPTool {
 				return nil, err
 			}
 			for _, arg := range []string{"user_ids", "tier"} {
-				if p[arg] == nil {
+				if !given(p, arg) {
 					return nil, fmt.Errorf("%s is required", arg)
 				}
 			}

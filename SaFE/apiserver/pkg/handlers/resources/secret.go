@@ -221,9 +221,8 @@ func (h *Handler) getSecret(c *gin.Context) (interface{}, error) {
 // and synchronizes changes with associated cluster and workspace resources.
 func (h *Handler) patchSecret(c *gin.Context) (interface{}, error) {
 	req := &view.PatchSecretRequest{}
-	body, err := apiutils.ParseRequestBody(c.Request, req)
-	if err != nil {
-		klog.ErrorS(err, "failed to parse request", "body", string(body))
+	if _, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
+		klog.ErrorS(err, "failed to parse request")
 		return nil, commonerrors.NewBadRequest(err.Error())
 	}
 	name := c.GetString(common.Name)

@@ -144,7 +144,7 @@ func opsjobList() *mcpserver.MCPTool {
 					"Succeeded", "Failed", "Running", "Pending",
 				}),
 				"type": propEnum("string", "Filter by job type", []string{
-					"addon", "preflight", "dumplog", "reboot", "exportimage", "prewarm", "download",
+					"addon", "preflight", "dumplog", "reboot", "exportimage", "prewarm", "model-prewarm", "download", "evaluation",
 				}),
 				"job_name": prop("string", "Filter by job name (fuzzy match)"),
 				"since":    prop("string", "Start time filter (RFC3339), default until-720h"),

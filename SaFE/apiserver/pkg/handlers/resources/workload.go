@@ -1615,6 +1615,9 @@ func (h *Handler) handleBatchWorkloads(c *gin.Context, action WorkloadBatchActio
 		return nil, err
 	}
 	count := len(req.WorkloadIds)
+	if count == 0 {
+		return nil, commonerrors.NewBadRequest("workloadIds cannot be empty")
+	}
 	ch := make(chan string, count)
 	defer close(ch)
 	for _, id := range req.WorkloadIds {

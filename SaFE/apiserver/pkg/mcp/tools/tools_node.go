@@ -27,7 +27,7 @@ func nodeBatchDelete() *mcpserver.MCPTool {
 	return restTool("node_batch_delete",
 		"Delete several nodes. The call succeeds when at least one node was deleted: check with node_list which ones remain.",
 		map[string]any{
-			"node_ids": propArray(prop("string", ""), "IDs of the nodes to delete"),
+			"node_ids": propNonEmptyArray(prop("string", ""), "IDs of the nodes to delete"),
 			"force":    prop("boolean", "Delete a node even when it was not unbound from its cluster first, default false"),
 		},
 		restCall{method: http.MethodPost, path: "/nodes/delete", required: []string{"node_ids"},
@@ -38,7 +38,7 @@ func nodeRetry() *mcpserver.MCPTool {
 	return restTool("node_retry",
 		"Retry the join of nodes to their cluster, or their removal from it, after it failed: deletes the pods that carry it out, "+
 			"which the platform then creates again. Returns the nodes that succeeded and failed, with the reason.",
-		map[string]any{"node_ids": propArray(prop("string", ""), "IDs of the nodes")},
+		map[string]any{"node_ids": propNonEmptyArray(prop("string", ""), "IDs of the nodes")},
 		restCall{method: http.MethodPost, path: "/nodes/retry", required: []string{"node_ids"},
 			body: []bodyField{{"node_ids", "nodeIds"}}})
 }

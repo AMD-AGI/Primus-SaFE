@@ -59,6 +59,19 @@ func TestSecretGet_NeverReturnsAValue(t *testing.T) {
 	}
 }
 
+// opsjob_list filters by every type opsjob_create creates.
+func TestOpsjobTypes_ListTakesWhatCreateTakes(t *testing.T) {
+	t.Parallel()
+	types := func(tool string) string {
+		props, _ := findTool(t, tool).InputSchema["properties"].(map[string]any)
+		typ, _ := props["type"].(map[string]any)
+		return fmt.Sprint(typ["enum"])
+	}
+	if list, create := types("opsjob_list"), types("opsjob_create"); list != create {
+		t.Fatalf("opsjob_list takes %s, opsjob_create %s", list, create)
+	}
+}
+
 // addon_list leaves the Helm values and notes out; addon_get returns them.
 func TestAddonList_LeavesTheValuesOut(t *testing.T) {
 	t.Parallel()

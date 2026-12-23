@@ -304,7 +304,7 @@ func TestBuildSingleEvalCommand(t *testing.T) {
 			judgeApiKey:     "",
 			timeoutSecond:   7200,
 			concurrency:     32,
-			expectedContain: []string{"--api-key", "test-model-api-key"},
+			expectedContain: []string{`--api-key "$EVAL_MODEL_API_KEY"`},
 		},
 		{
 			name:            "evaluation with judge model",
@@ -320,7 +320,20 @@ func TestBuildSingleEvalCommand(t *testing.T) {
 			judgeApiKey:     "test-judge-api-key",
 			timeoutSecond:   7200,
 			concurrency:     32,
-			expectedContain: []string{"--judge-model-args", "gpt-4", "--judge-worker-num", "32"},
+			expectedContain: []string{`--judge-model-args "$EVAL_JUDGE_MODEL_ARGS"`, "--judge-worker-num", "32"},
+		},
+		{
+			name:            "evaluation with judge model without api key",
+			modelEndpoint:   "http://localhost:8000/v1",
+			modelName:       "llama-3-8b",
+			datasetName:     "alpaca_eval",
+			datasetDir:      "/wekafs/datasets/alpaca_eval",
+			outputDir:       "/outputs/job-judge",
+			judgeModel:      "gpt-4",
+			judgeEndpoint:   "http://judge/v1",
+			timeoutSecond:   7200,
+			concurrency:     32,
+			expectedContain: []string{`--judge-model-args '{"api_url":"http://judge/v1","model_id":"gpt-4"}'`},
 		},
 	}
 

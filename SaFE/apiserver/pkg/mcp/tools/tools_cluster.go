@@ -84,22 +84,26 @@ var clusterCreateFields = []bodyField{
 	{"node_template_id", "nodeTemplateId"},
 }
 
-// clusterInstallArgs and clusterAdoptArgs are the arguments cluster_create cannot do without
-// when it installs Kubernetes and when it adopts a cluster that runs already.
-var (
-	clusterInstallArgs = []string{"name", "ssh_secret_id", "nodes", "kube_spray_image", "kube_pods_subnet", "kube_service_address", "kube_version"}
-	clusterAdoptArgs   = []string{"name", "ssh_secret_id", "control_plane_ips"}
-)
+// clusterInstallArgs are the arguments cluster_create cannot do without when it installs Kubernetes.
+var clusterInstallArgs = []string{"name", "ssh_secret_id", "nodes", "kube_spray_image", "kube_pods_subnet", "kube_service_address", "kube_version"}
 
-// checkClusterCreateArgs returns an error that names the arguments cluster_create misses.
+// checkClusterCreateArgs returns an error that names the arguments cluster_create misses. A
+// cluster is adopted by its registered control plane nodes, or by their IPs, which takes the
+// SSH secret to read the kubeconfig with.
 func checkClusterCreateArgs(p map[string]any) error {
 	required, purpose := clusterInstallArgs, "to install a cluster"
 	if adopt, _ := getBool(p, "adopt"); adopt {
-		required, purpose = clusterAdoptArgs, "to adopt a cluster"
+		required, purpose = []string{"name"}, "to adopt a cluster"
+		if !given(p, "nodes") {
+			if !given(p, "control_plane_ips") {
+				return fmt.Errorf("nodes or control_plane_ips required %s", purpose)
+			}
+			required = append(required, "ssh_secret_id")
+		}
 	}
 	var missing []string
 	for _, arg := range required {
-		if p[arg] == nil {
+		if !given(p, arg) {
 			missing = append(missing, arg)
 		}
 	}
@@ -148,7 +152,8 @@ func clusterCreate() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
 		Name: "cluster_create",
 		Description: "Create a new Kubernetes cluster, or with adopt register one that runs already. " +
-			"Installing needs nodes, kube_spray_image, kube_pods_subnet, kube_service_address and kube_version; adopting needs control_plane_ips instead.",
+			"Installing needs nodes, kube_spray_image, kube_pods_subnet, kube_service_address and kube_version, with ssh_secret_id; " +
+			"adopting needs the control plane instead, as nodes that are registered already or as control_plane_ips with ssh_secret_id.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -168,12 +173,12 @@ func clusterCreate() *mcpserver.MCPTool {
 				"is_control_plane":      prop("boolean", "Whether the cluster is the control plane of the platform, default false; not with adopt"),
 				"kubelet_max_pods":      prop("integer", "Maximum number of pods on each node (optional)"),
 				"adopt":                 prop("boolean", "Register a cluster whose Kubernetes runs already instead of installing one, default false"),
-				"control_plane_ips":     propArray("adopt only: IPs of the control plane nodes, from which the kubeconfig is read over SSH", map[string]any{"type": "string"}),
+				"control_plane_ips":     propArray("adopt only: IPs of the control plane nodes, from which the kubeconfig is read over SSH; not needed with nodes", map[string]any{"type": "string"}),
 				"apiserver_port":        prop("integer", "adopt only: port of the Kubernetes API server, default 6443"),
 				"apiserver_server_name": prop("string", "adopt only: TLS server name sent to the Kubernetes API server (optional)"),
 				"node_template_id":      prop("string", "adopt only: node template whose addons are installed on the nodes, default none"),
 			},
-			"required": []string{"name", "ssh_secret_id"},
+			"required": []string{"name"},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			p, err := parseParams(raw)

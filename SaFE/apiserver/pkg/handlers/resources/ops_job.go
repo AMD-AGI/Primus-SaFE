@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -135,7 +136,7 @@ func (h *Handler) createOpsJob(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	klog.Infof("create ops job: %s, type: %s, params: %v, user: %s",
-		job.Name, job.Spec.Type, job.Spec.Inputs, c.GetString(common.UserName))
+		job.Name, job.Spec.Type, withoutCredentials(job.Spec.Inputs), c.GetString(common.UserName))
 	return &view.CreateOpsJobResponse{JobId: job.Name}, nil
 }
 
@@ -1275,7 +1276,7 @@ func cvtToGetOpsJobResponse(job *dbclient.OpsJob) view.GetOpsJobResponse {
 	if conditions := dbutils.ParseNullString(job.Conditions); conditions != "" {
 		json.Unmarshal([]byte(conditions), &result.Conditions)
 	}
-	result.Inputs = deserializeParams(string(job.Inputs))
+	result.Inputs = withoutCredentials(deserializeParams(string(job.Inputs)))
 	if result.Type == v1.OpsJobAddonType || result.Type == v1.OpsJobPreflightType {
 		if hasParameters(result.Inputs, v1.ParameterWorkload, v1.ParameterWorkspace, v1.ParameterCluster) {
 			result.Inputs = getParametersExcept(result.Inputs, v1.ParameterNode)
@@ -1301,6 +1302,20 @@ func cvtToGetOpsJobResponse(job *dbclient.OpsJob) view.GetOpsJobResponse {
 	}
 	if nodes := dbutils.ParseNullString(job.ExcludedNodes); nodes != "" {
 		json.Unmarshal([]byte(nodes), &result.ExcludedNodes)
+	}
+	return result
+}
+
+// credentialParams are the parameters of an ops job that hold a credential.
+var credentialParams = []string{v1.ParameterModelApiKey, v1.ParameterJudgeApiKey}
+
+// withoutCredentials returns a copy of the parameters with the value of each credential redacted.
+func withoutCredentials(params []v1.Parameter) []v1.Parameter {
+	result := slices.Clone(params)
+	for i := range result {
+		if slices.Contains(credentialParams, result[i].Name) && result[i].Value != "" {
+			result[i].Value = "[REDACTED]"
+		}
 	}
 	return result
 }

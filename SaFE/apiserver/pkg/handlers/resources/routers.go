@@ -50,9 +50,10 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 		// ==================== Secrets ====================
 		secrets := authGroup.Group("/secrets")
 		{
-			secrets.POST("", middleware.Audit("secret"), h.CreateSecret)
+			// The body's params are the secret's values, under names of the user's choice for a general secret.
+			secrets.POST("", middleware.AuditRedacting("secret", "", "params"), h.CreateSecret)
 			secrets.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("secret"), h.DeleteSecret)
-			secrets.PATCH(fmt.Sprintf("/:%s", common.Name), middleware.Audit("secret"), h.PatchSecret)
+			secrets.PATCH(fmt.Sprintf("/:%s", common.Name), middleware.AuditRedacting("secret", "", "params"), h.PatchSecret)
 			secrets.GET("", h.ListSecret)
 			secrets.GET(fmt.Sprintf("/:%s", common.Name), h.GetSecret)
 		}

@@ -97,12 +97,14 @@ func userGet() *mcpserver.MCPTool {
 		restCall{method: http.MethodGet, path: "/users/%s", pathArgs: []string{"user_id"}})
 }
 
-// userOrSelf returns the user argument of a call, the caller when it is absent.
-func userOrSelf(p map[string]any) string {
-	if v, err := requiredStr(p, "user_id"); err == nil {
-		return url.PathEscape(v)
+// userOrSelf returns the user argument of a call, escaped for the path, and the caller when it is
+// absent. An argument that is given but empty is an error, not the caller.
+func userOrSelf(p map[string]any) (string, error) {
+	if p["user_id"] == nil {
+		return "self", nil
 	}
-	return "self"
+	v, err := requiredStr(p, "user_id")
+	return url.PathEscape(v), err
 }
 
 func userWorkspaces() *mcpserver.MCPTool {
@@ -121,7 +123,11 @@ func userWorkspaces() *mcpserver.MCPTool {
 			if err != nil {
 				return nil, err
 			}
-			return APICall(ctx, http.MethodGet, "/users/"+userOrSelf(p)+"/workspaces", nil)
+			user, err := userOrSelf(p)
+			if err != nil {
+				return nil, err
+			}
+			return APICall(ctx, http.MethodGet, "/users/"+user+"/workspaces", nil)
 		},
 	}
 }
@@ -141,7 +147,11 @@ func userSettingsGet() *mcpserver.MCPTool {
 			if err != nil {
 				return nil, err
 			}
-			return APICall(ctx, http.MethodGet, "/users/"+userOrSelf(p)+"/settings", nil)
+			user, err := userOrSelf(p)
+			if err != nil {
+				return nil, err
+			}
+			return APICall(ctx, http.MethodGet, "/users/"+user+"/settings", nil)
 		},
 	}
 }
@@ -186,7 +196,11 @@ func userSettingsUpdate() *mcpserver.MCPTool {
 			if !ok {
 				return nil, fmt.Errorf("enable_notification is required")
 			}
-			return APICall(ctx, http.MethodPut, "/users/"+userOrSelf(p)+"/settings", map[string]any{"enableNotification": enable})
+			user, err := userOrSelf(p)
+			if err != nil {
+				return nil, err
+			}
+			return APICall(ctx, http.MethodPut, "/users/"+user+"/settings", map[string]any{"enableNotification": enable})
 		},
 	}
 }

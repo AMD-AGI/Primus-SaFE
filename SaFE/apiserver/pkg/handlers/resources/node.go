@@ -1236,6 +1236,9 @@ func (h *Handler) handleBatchNodes(c *gin.Context, action WorkloadBatchAction) (
 		return nil, err
 	}
 	count := len(req.NodeIds)
+	if count == 0 {
+		return nil, commonerrors.NewBadRequest("nodeIds cannot be empty")
+	}
 	ch := make(chan string, count)
 	defer close(ch)
 	for _, id := range req.NodeIds {
