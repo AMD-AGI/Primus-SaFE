@@ -8,7 +8,10 @@ package webhooks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -20,10 +23,14 @@ import (
 	"gotest.tools/assert"
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -173,16 +180,76 @@ func TestGeneratePaths(t *testing.T) {
 	assert.Equal(t, "/validate-"+WebhookPathPrefix+"cluster", generateValidatePath("Cluster"))
 }
 
-// TestHandleError verifies error responses for nil and non-nil errors.
+// deadlineIsError is an error that matches context.DeadlineExceeded through its Is method only.
+type deadlineIsError struct{}
+
+// Error returns the error text.
+func (deadlineIsError) Error() string { return "operation timed out" }
+
+// Is reports whether target is context.DeadlineExceeded.
+func (deadlineIsError) Is(target error) bool { return target == context.DeadlineExceeded }
+
+// TestHandleError verifies the admission response for nil, status, infrastructure and plain errors.
 func TestHandleError(t *testing.T) {
-	resp := handleError("test", nil)
-	assert.Assert(t, resp.Allowed)
+	gvk := schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Missing"}
+	_, notRegistered := runtime.NewScheme().New(gvk)
+	assert.Assert(t, notRegistered != nil)
+	notFound := apierrors.NewNotFound(schema.GroupResource{Group: "example.com", Resource: "workspaces"}, "ws1")
+	forbidden := commonerrors.NewForbidden("denied")
+	dial := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 
-	resp = handleError("test", fmt.Errorf("boom"))
-	assert.Assert(t, !resp.Allowed)
-
-	resp = handleError("test", commonerrors.NewBadRequest("bad"))
-	assert.Assert(t, !resp.Allowed)
+	tests := []struct {
+		name        string
+		err         error
+		wantAllowed bool
+		wantCode    int32
+		wantMessage string
+	}{
+		{"nil error", nil, true, 200, ""},
+		{"plain error", fmt.Errorf("boom"), false, 400, "boom"},
+		{"plain error with infrastructure text", errors.New("context deadline exceeded"), false, 400,
+			"context deadline exceeded"},
+		{"bad request status", commonerrors.NewBadRequest("bad"), false, 400, "bad"},
+		{"wrapped not found status", fmt.Errorf("get workspace: %w", notFound), false, 404, "ws1"},
+		{"server timeout status", apierrors.NewTimeoutError("slow", 1), false, 504, "slow"},
+		{"deadline exceeded", context.DeadlineExceeded, false, 500, "context deadline exceeded"},
+		{"wrapped deadline exceeded", fmt.Errorf("list nodes: %w", context.DeadlineExceeded), false, 500,
+			"list nodes: context deadline exceeded"},
+		{"deadline exceeded matched by Is", deadlineIsError{}, false, 500, "operation timed out"},
+		{"canceled", context.Canceled, false, 500, "context canceled"},
+		{"wrapped canceled", fmt.Errorf("get node: %w", context.Canceled), false, 500, "get node: context canceled"},
+		{"net error", dial, false, 500, "connection refused"},
+		{"wrapped net error", fmt.Errorf("get cluster: %w", dial), false, 500, "get cluster: dial tcp"},
+		{"url error", &url.Error{Op: "Get", URL: "https://kubernetes.default.svc/api", Err: errors.New("EOF")}, false, 500,
+			"https://kubernetes.default.svc/api"},
+		{"cache not started", &cache.ErrCacheNotStarted{}, false, 500, "the cache is not started"},
+		{"wrapped cache not started", fmt.Errorf("get flavor: %w", &cache.ErrCacheNotStarted{}), false, 500,
+			"get flavor: the cache is not started"},
+		{"resource not cached", &cache.ErrResourceNotCached{GVK: gvk}, false, 500, "is not cached"},
+		{"no kind match", &meta.NoKindMatchError{GroupKind: gvk.GroupKind(), SearchedVersions: []string{"v1"}},
+			false, 500, "no matches for kind"},
+		{"no resource match", &meta.NoResourceMatchError{PartialResource: gvk.GroupVersion().WithResource("missings")},
+			false, 500, "no matches for"},
+		{"not registered", notRegistered, false, 500, "no kind \"Missing\" is registered"},
+		{"wrapped not registered", fmt.Errorf("get object: %w", notRegistered), false, 500,
+			"get object: no kind \"Missing\" is registered"},
+		{"joined not registered", errors.Join(errors.New("first"), notRegistered), false, 500,
+			"no kind \"Missing\" is registered"},
+		{"forbidden status wrapping deadline exceeded", fmt.Errorf("%w: %w", forbidden, context.DeadlineExceeded),
+			false, 403, "denied"},
+		{"deadline exceeded wrapping forbidden status", fmt.Errorf("%w: %w", context.DeadlineExceeded, forbidden),
+			false, 403, "denied"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := handleError("test", tt.err)
+			assert.Equal(t, resp.Allowed, tt.wantAllowed)
+			assert.Assert(t, resp.Result != nil)
+			assert.Equal(t, resp.Result.Code, tt.wantCode)
+			assert.Assert(t, strings.Contains(resp.Result.Message, tt.wantMessage),
+				"message %q does not contain %q", resp.Result.Message, tt.wantMessage)
+		})
+	}
 }
 
 // TestValidateDNSName verifies DNS name validation rules.

@@ -25,7 +25,8 @@ A topology-aware scheduler plugin that optimizes pod placement based on node IP 
 
 ### Prerequisites
 
-- Kubernetes cluster (v1.24+)
+- Kubernetes 1.34 or 1.35. The scheduler built from this directory does not schedule on a Kubernetes 1.32 or
+  1.33 cluster; [k8s-1.32](k8s-1.32/README.md) builds the scheduler for those
 - Helm 3.0+
 - kubectl configured to access your cluster
 
@@ -92,9 +93,19 @@ spec:
 
 ### Building
 
+For new Kubernetes 1.35 builds, run this command from `Scheduler-Plugins/`.
+
 ```bash
-make build
+GOWORK=off CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+  -ldflags '-X k8s.io/component-base/version.gitVersion=v1.35.4 -X k8s.io/component-base/version.gitMajor=1 -X k8s.io/component-base/version.gitMinor=35 -w' \
+  -o bin/kube-scheduler cmd/scheduler/main.go
 ```
+
+`GOWORK=off` selects dependencies from this module's `go.mod`. The published Kubernetes 1.35 image used the
+repository's `go.work`, which selected different versions of `dario.cat/mergo` and `golang.org/x/exp`. The
+command above therefore produces a different binary.
+
+For Kubernetes 1.32 and 1.33 clusters, follow the [k8s-1.32 build instructions](k8s-1.32/README.md).
 
 ### Testing
 

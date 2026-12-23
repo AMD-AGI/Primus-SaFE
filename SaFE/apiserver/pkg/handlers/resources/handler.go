@@ -47,7 +47,8 @@ type Handler struct {
 // - httpClient: HTTP client for external requests
 // - clientManager: Object manager for dataplane client caching
 // - accessController: AccessController for access control
-// - gpuWindows: GPU utilization windows read through the Robust client rc
+// - gpuWindows: GPU utilization windows read from each cluster's GPUUtilization objects, else through the
+// Robust client rc
 // Returns the initialized Handler or an error if initialization fails.
 func NewHandler(mgr ctrlruntime.Manager, rc *robustclient.Client) (*Handler, error) {
 	clientSet, err := k8sclient.NewClientSetWithRestConfig(mgr.GetConfig())
@@ -58,6 +59,10 @@ func NewHandler(mgr ctrlruntime.Manager, rc *robustclient.Client) (*Handler, err
 	if err != nil {
 		return nil, err
 	}
+	gpuWindows, err := gpuWindowsOf(mgr, rc)
+	if err != nil {
+		return nil, err
+	}
 	h := &Handler{
 		Client:           mgr.GetClient(),
 		clientSet:        clientSet,
@@ -65,7 +70,7 @@ func NewHandler(mgr ctrlruntime.Manager, rc *robustclient.Client) (*Handler, err
 		httpClient:       httpclient.NewClient(),
 		clientManager:    commonutils.NewObjectManagerSingleton(),
 		accessController: authority.NewAccessController(mgr.GetClient()),
-		gpuWindows:       robustGPUWindowSource{rc: rc},
+		gpuWindows:       gpuWindows,
 	}
 	return h, nil
 }

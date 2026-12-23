@@ -148,38 +148,29 @@ spec:
 
 ### IP Index Calculation
 
-The plugin calculates an IP index for each node by converting the internal IP address to an integer:
-
-```go
-func getIPIndex(node *framework.NodeInfo) int {
-    for _, addr := range node.Node().Status.Addresses {
-        if addr.Type == corev1.NodeInternalIP {
-            ips := strings.Split(addr.Address, ".")
-            if len(ips) < 4 {
-                continue
-            }
-            pow := 0
-            for i, ip := range ips {
-                val, err := strconv.Atoi(ip)
-                if err != nil {
-                    continue
-                }
-                val = val << (24 - i*8)
-                pow += val
-            }
-            return pow
-        }
-    }
-    return 0
-}
-```
+The IP index of a node is its internal IPv4 address read as a 32-bit number: `10.0.0.7` gives 167772167. A node
+without an internal IPv4 address has the index 0. Nodes are ordered by this index.
 
 ### Scoring Logic
 
-1. **Node Filtering**: Filters nodes that can accommodate the pod
-2. **IP-based Sorting**: Sorts nodes by their IP index
-3. **Unit Calculation**: Calculates scheduling unit based on topology annotations
-4. **Score Assignment**: Assigns maximum score to the best node, minimum to others
+The plugin plans placement for the whole pod group. When the scheduler scores the planned node for a pod,
+that node gets the maximum score and the other candidates get the minimum. A pod without a pod group has no plan.
+
+1. **Candidates**: The nodes that pass the filters for the scored pod, and the nodes the group already holds
+2. **Preferred nodes**: With preferred node affinity on the pod, the plan is selected among the candidates with
+   the highest preferred score (the sum of the weights of the terms a node matches) when those can hold the
+   whole group, then among the candidates with the next score or a higher one, and among all candidates when
+   no such set can hold the group
+3. **Racks** — The planner groups nodes by `topology.amd.com/rack` and treats unlabeled nodes as one rack.
+   It prefers larger racks but counts capacity in whole units when possible. A group can span racks even
+   when one rack has enough nodes. For example, with racks of three and two nodes and a unit of two, a
+   request for three nodes takes two from the first rack and one from the second.
+4. **IP order**: Inside a rack the nodes with the lowest IP index are taken first. The selected nodes go to the
+   pods of the group in their order: the master first, then by replica index
+5. **Units**: The topology annotations give a unit in nodes, the product of the four counts divided by 8 and
+   rounded up. Whole units are taken from a rack where the racks allow it
+6. **Placed pods**: A pod that already has a node keeps it. The group needs the nodes it holds plus one node
+   for each pod without a node
 
 ### Queue Sorting
 

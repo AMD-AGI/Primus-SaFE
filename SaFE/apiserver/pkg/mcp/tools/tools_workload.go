@@ -151,9 +151,11 @@ func workloadCreateSchema() map[string]any {
 			"user_dir_mounts":             prop("boolean", "false mounts the hostpath volumes of an external workload whole. System administrators only"),
 			"docker_in_pod": prop("boolean", "Give the workload's pods a Docker endpoint, exported to the main container as DOCKER_HOST, default false. "+
 				"The image brings its own Docker CLI or SDK. It cannot be changed after creation. "+
+				"A Sandbox with egress control cannot use it. "+
 				"In a workspace with external capacity: the node's per-pod socket at /var/run/docker.sock, no grant; it runs and pulls images, "+
 				"and refuses docker build, privileged containers, user-defined networks and bind mounts of paths outside the pod's volumes. "+
-				"Elsewhere: a Docker daemon sidecar in the pod, at unix:///var/run/dind/docker.sock (/var/run/docker.sock for a CI/CD runner), "+
+				"Elsewhere: a Docker daemon sidecar in the pod (needs Kubernetes 1.29 or later), "+
+				"at unix:///var/run/dind/docker.sock (/var/run/docker.sock for a CI/CD runner), "+
 				"which requires the workload/privileged grant, or workload/cicd-privileged for a CI/CD kind"),
 		},
 		"required": []string{"display_name", "workspace_id", "kind", "images", "resources"},
@@ -281,13 +283,15 @@ func workloadList() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
 		Name: "workload_list",
 		Description: "List workloads with optional filters. Use this to query workloads by workspace, cluster, user, status, type, creation time, " +
-			"description, environment variable or CI/CD runner.",
+			"description, environment variable or CI/CD runner. Without user_id the list is not limited to the caller's own workloads: it covers " +
+			"the scope asked for (the workspace_id given, or all workspaces for a caller allowed to list across them), other users' included, " +
+			"one page at a time (limit, offset). For \"my workloads\" or \"what am I running\", call user_self first and pass its id as user_id.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"workspace_id": prop("string", "Filter by workspace ID"),
 				"cluster_id":   prop("string", "Filter by cluster ID"),
-				"user_id":      prop("string", "Filter by user ID"),
+				"user_id":      prop("string", "Filter by user ID. For the caller's own workloads, the id from user_self; left out, the list is not limited to the caller's own workloads"),
 				"user_name":    prop("string", "Fuzzy match by user name"),
 				"phase": prop("string", "Filter by status phase: Succeeded, Failed, Pending, Running, Stopped, Updating, NotReady; "+
 					"comma separated for several"),
@@ -649,6 +653,9 @@ func workloadResume() *mcpserver.MCPTool {
 			"take these from the arguments the workload was created with. " +
 			"An argument left out takes its default, as in a create: without docker_in_pod the workload resumes with no Docker endpoint, " +
 			"and without workspace_storage_read_only its workspace volumes are mounted with their own access modes. " +
+			"For an EphemeralRunner or UnifiedJob whose env names a scale set (SCALE_RUNNER_SET_ID): if that scale set resolves " +
+			"in the same workspace and cluster, its Docker in Pod setting applies, whatever docker_in_pod says; " +
+			"if it does not, docker_in_pod applies, and a resume that leaves it out is refused. " +
 			"An entry of cron_jobs must lie in the future: leave out one whose time has passed. " +
 			"An AutoscalingRunnerSet or GithubRunner does not keep its GitHub credential: " +
 			"pass it again in env, as GITHUB_PAT or RUNNER_TOKEN.",

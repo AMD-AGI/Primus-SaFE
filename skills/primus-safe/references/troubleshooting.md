@@ -5,14 +5,14 @@ Always start from the workload detail: `workload_get`. Fields that matter: `phas
 ## Workload Pending
 1. `message` names the stage: waiting in the queue, waiting for capacity, or not schedulable.
 2. Queue: `queuePosition` > 0 means other workloads are ahead in the workspace; priority (0/1/2) and the workspace `queuePolicy` / `enablePreempt` decide order.
-3. Capacity: compare requested `resources` (gpu x replica) with `flavor_avail` for the workspace's flavor and with `node_list` (`workspace_id`, `available=true`, `brief=true`). A multi-node job needs all replicas placed at once (gang scheduling): reduce replicas or wait.
+3. Capacity: compare requested `resources` (gpu x replica) with the workspace's `availQuota` (`workspace_get`), with `flavor_avail` for the workspace's flavor (one node's capacity, to see whether one replica fits a node) and with `node_list` (`workspace_id`, `available=true`, `brief=true`). A multi-node job needs all replicas placed at once (gang scheduling): reduce replicas or wait.
 4. Workspace has `currentNodeCount` 0 or fewer than `targetNodeCount`: nodes are not yet added; an admin has to add them.
 5. Nodes unavailable (taints): `node_list` with `workspace_id` and `available=false`, and read each `message`. For a functional test on tainted hardware, a workload may be submitted with `isTolerateAll: true`.
 6. The console phase can lag the real pod state; confirm with `pods[].phase`.
 
 ## Workload Failed
 1. `message` and the `K8sFailed` condition usually include pod, node, container, reason and exit code.
-2. Exit code 137 / reason OOMKilled: raise `memory` (and `sharedMemory` for data loaders). Other non-zero codes: the application failed; read the logs.
+2. Reason `OOMKilled` (`pods[].containers[].reason`): raise `memory` (and `sharedMemory` for data loaders). Exit code 137 alone is not OOM: it is any SIGKILL, so an eviction or a deliberate stop also gives 137; check `reason` and the pod's failed message. Other non-zero codes: the application failed; read the logs.
 3. Logs: live pod `workload_pod_logs` with `tail_lines` 200; after the pod is gone use `workload_logs` (add `keywords` such as `error` to cut it down).
 4. Multi-node NCCL/RCCL connection errors: network interface or RDMA device names (`NCCL_SOCKET_IFNAME`, `NCCL_IB_HCA`) differ from the cluster default for that node type; set them per job via `env`.
 5. `dispatchCount` > 1 or `maxRetry` > 0: the job was retried/failed over; training resumes only from checkpoints written to workspace storage, not pod-local paths.

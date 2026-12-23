@@ -237,9 +237,49 @@ func (r *Reader) Retain(clusters []string) {
 		keep[c] = true
 	}
 	r.mu.Lock()
-	var gone []*clusterSlot
-	for name, slot := range r.clusters {
+	var gone []string
+	for name := range r.clusters {
 		if !keep[name] {
+			gone = append(gone, name)
+		}
+	}
+	r.mu.Unlock()
+	r.drop(gone)
+}
+
+// Prune stops the informers of the clusters whose clients are gone, such as a deleted cluster's,
+// or rebuilt since they were last asked about, for a caller with no round of cluster names to give
+// Retain. A cluster asked about again gets a new informer.
+func (r *Reader) Prune() {
+	r.mu.Lock()
+	slots := make(map[string]*clusterSlot, len(r.clusters))
+	for name, slot := range r.clusters {
+		slots[name] = slot
+	}
+	r.mu.Unlock()
+	var gone []string
+	for name, slot := range slots {
+		key, _, err := r.clients(name)
+		if err != nil {
+			gone = append(gone, name)
+			continue
+		}
+		slot.mu.Lock()
+		if slot.ci != nil && slot.ci.key != key {
+			slot.ci.close()
+			slot.ci = nil
+		}
+		slot.mu.Unlock()
+	}
+	r.drop(gone)
+}
+
+// drop removes the slots of clusters and stops their informers.
+func (r *Reader) drop(clusters []string) {
+	r.mu.Lock()
+	var gone []*clusterSlot
+	for _, name := range clusters {
+		if slot, ok := r.clusters[name]; ok {
 			gone = append(gone, slot)
 			delete(r.clusters, name)
 		}
@@ -277,8 +317,9 @@ func (r *Reader) lockSlot(cluster string) *clusterSlot {
 // informer returns the cluster's informer, starting it when the cluster serves the kind; one
 // whose lister is nil is a cluster that does not. nil means the cluster has no clients. The clients
 // are taken under the slot's lock, so a caller holding an older factory cannot replace the
-// informer a newer one built.
-func (r *Reader) informer(_ context.Context, cluster string) *clusterInformer {
+// informer a newer one built. Discovery follows ctx: a cluster that does not answer before ctx
+// ends is taken as one without the kind, so the caller has time left for another source.
+func (r *Reader) informer(ctx context.Context, cluster string) *clusterInformer {
 	slot := r.lockSlot(cluster)
 	defer slot.mu.Unlock()
 	key, clients, err := r.clients(cluster)
@@ -299,7 +340,12 @@ func (r *Reader) informer(_ context.Context, cluster string) *clusterInformer {
 	}
 	ci = &clusterInformer{key: key, clients: clients}
 	slot.ci = ci
-	served, err := serves(clients.discovery())
+	served, err := servesWithin(ctx, clients.discovery())
+	if errors.Is(err, context.Canceled) {
+		// The caller went away; that tells nothing of the cluster, which the next caller asks again.
+		slot.ci = nil
+		return ci
+	}
 	if err != nil || !served {
 		if err != nil {
 			klog.V(2).Infof("[gpu-utilization] cannot tell whether cluster %s serves %s: %v", cluster, resource, err)
@@ -321,6 +367,26 @@ func (ci *clusterInformer) close() {
 	if ci.stop != nil {
 		close(ci.stop)
 		ci.stop = nil
+	}
+}
+
+// servesWithin is serves within ctx: a discovery that ctx ends first is ctx's error, and its answer,
+// when it comes, is dropped.
+func servesWithin(ctx context.Context, d discovery.DiscoveryInterface) (bool, error) {
+	type answer struct {
+		served bool
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		served, err := serves(d)
+		done <- answer{served, err}
+	}()
+	select {
+	case a := <-done:
+		return a.served, a.err
+	case <-ctx.Done():
+		return false, ctx.Err()
 	}
 }
 

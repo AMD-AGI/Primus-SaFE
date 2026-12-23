@@ -92,7 +92,7 @@ Create new SSH key or image registry secret.
     "key2": "val2"
   },
   "params": [{
-        "github_token": "your-github-stoken"
+        "github_token": "Z2hwX3lvdXItdG9rZW4="
   }]
 }
 ```
@@ -112,7 +112,7 @@ Create new SSH key or image registry secret.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | username | string | Yes | SSH username |
-| password | string | Conditional | SSH password (either password or key pair) |
+| password | string | Conditional | SSH password (Base64 encoded, either password or key pair) |
 | privateKey | string | Conditional | Private key (Base64 encoded, either password or key pair) |
 | publicKey | string | Conditional | Public key (Base64 encoded, used with privateKey) |
 
@@ -131,8 +131,8 @@ For secrets with type=general:
 
 - params is a list of free-form key-value maps (map<string, string>)
 - Keys and values are fully user-defined
-- Use Base64 for sensitive values when needed (tokens, passwords)
-- Example: store a GitHub Personal Access Token (PAT) with key github_token
+- Every value must be Base64 encoded: the server Base64-decodes each value before storing it, and a value that does not decode is stored as an empty string
+- Example: store a GitHub Personal Access Token (PAT) with key github_token (the value is the Base64 encoding of the token)
 
 | Example Key | Value Description                 |
 |-------------|-----------------------------------|
@@ -303,7 +303,7 @@ Update secret authentication information or binding settings.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| params | []object | No | Update secret parameters. For image secrets supports multiple registries; sensitive values should be Base64 |
+| params | []object | No | Update secret parameters. For image secrets supports multiple registries. The Base64 rules are the same as in Create Secret |
 | workspaceIds | []string | No | Replace the set of workspaces bound to this secret |
 
 **Response**: 200 OK with no response body
@@ -367,7 +367,7 @@ Used for storing arbitrary key-value authentication/configuration data.
 
 **Features**:
 - params is a list of free-form maps; keys and values are user-defined
-- Use Base64 for sensitive values (e.g., tokens, passwords)
+- Every value must be Base64 encoded; a value that does not decode is stored as an empty string
 - Flexible for various integrations (e.g., GitHub PAT, cloud tokens)
 
 **Use Cases**:
@@ -385,8 +385,9 @@ Used for storing arbitrary key-value authentication/configuration data.
 ## Base64 Encoding
 
 Following fields need Base64 encoding:
-- SSH keys: `privateKey`, `publicKey`
+- SSH: `password`, `privateKey`, `publicKey`
 - Image registry: `password`
+- General: every value in `params`. A value that is not valid Base64 is stored as an empty string
 
 **Encoding Example** (Linux/Mac):
 ```bash
@@ -521,6 +522,6 @@ When updating a secret, the system automatically:
 ## Notes
 
 1. **Secret Name**: Cannot be modified after creation, need to delete and recreate with new name
-2. **Base64 Encoding**: Private keys, public keys and passwords must be Base64 encoded
+2. **Base64 Encoding**: Private keys, public keys and passwords must be Base64 encoded, and so must every value of a general secret
 3. **Key Pair**: When using key pair authentication, privateKey and publicKey must be matched
 4. **Multiple Registries**: Image secrets can configure multiple registries, but each registry can only have one authentication

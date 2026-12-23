@@ -22,6 +22,10 @@ Usual causes:
 
 For a quick functional test on hardware with expected taints, submit with `isTolerateAll: true`.
 
+To read the exact reason a workload is waiting, what each `In queue` message means, and how to
+limit the wait with `pendingTimeout`, see
+[Schedule a start and limit time in the queue](/tasks/schedule-and-queue).
+
 ## A node shows unhealthy / tainted
 
 The node agent runs health checks and applies a `primus-safe.<id>` taint when one fails — often on
@@ -32,7 +36,9 @@ see [Manage nodes → health monitors](/administration/manage-nodes). Automatic 
 
 ## OOM or NCCL errors in a job
 
-- **OOM** — raise the job's `memory` (and `sharedMemory` for data loaders).
+- **OOM** — raise the job's `memory` (and `sharedMemory` for data loaders). An exit code of `137`
+  alone does not mean OOM: it is any `SIGKILL`, including an eviction or a deliberate stop. Look for
+  the container `reason` `OOMKilled` in the workload's pods.
 - **NCCL/RCCL can't connect (multi-node)** — the network interface or RDMA device names don't match
   the cluster default. Confirm `NCCL_SOCKET_IFNAME` / `NCCL_IB_HCA` (set at
   [install](/getting-started/install)) and override them per job if a node type differs (see

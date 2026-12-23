@@ -106,7 +106,7 @@ func TestPrometheusOtherPathsAreNotRoutes(t *testing.T) {
 		{http.MethodGet, ""},
 	} {
 		rec := send(t, a, tc.method, "/dataplane/v1/prometheus"+tc.path, CallerGrafana, "")
-		wantError(t, rec, http.StatusNotFound, CodeNotFound, "")
+		wantError(t, rec, http.StatusNotFound, CodeNoRoute, "")
 	}
 	rec := send(t, a, http.MethodGet, "/dataplane/v1/prometheus/api/v1/label/bad-name/values", CallerGrafana, "")
 	wantError(t, rec, http.StatusBadRequest, CodeInvalidArgument, "")

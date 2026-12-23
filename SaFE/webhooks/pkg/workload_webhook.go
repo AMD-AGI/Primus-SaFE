@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -1851,14 +1852,25 @@ func (v *WorkloadValidator) validateCICDScalingRunnerSet(ctx context.Context, wo
 
 // validateGithubRunner validates persistent self-hosted runner configuration.
 func (v *WorkloadValidator) validateGithubRunner(ctx context.Context, workload, oldWorkload *v1.Workload) error {
-	if len(workload.Spec.EntryPoints) > 0 &&
-		(len(workload.Spec.EntryPoints) != 1 ||
-			strings.TrimSpace(workload.Spec.EntryPoints[0]) !=
-				strings.TrimSpace(commonworkload.GithubRunnerStartScript())) {
-		return fmt.Errorf("github runner entrypoint is managed by the platform")
+	existingRunner := oldWorkload != nil && commonworkload.IsCICDGithubRunner(oldWorkload)
+	if entries := workload.Spec.EntryPoints; len(entries) > 0 {
+		script := strings.TrimSpace(entries[0])
+		unchanged := existingRunner && len(oldWorkload.Spec.EntryPoints) == 1 &&
+			script == strings.TrimSpace(oldWorkload.Spec.EntryPoints[0])
+		if len(entries) != 1 || (!unchanged && script != strings.TrimSpace(commonworkload.GithubRunnerStartScript())) {
+			return fmt.Errorf("github runner entrypoint is managed by the platform")
+		}
 	}
-	if workload.GetEnv(common.GithubConfigUrl) == "" {
+	configURL := workload.GetEnv(common.GithubConfigUrl)
+	if configURL == "" {
 		return fmt.Errorf("the %s of workload environment variables is empty", common.GithubConfigUrl)
+	}
+	// External runners keep their dispatched registration scope through cleanup.
+	if existingRunner && v1.IsWorkloadDispatched(oldWorkload) && configURL != oldWorkload.GetEnv(common.GithubConfigUrl) {
+		state := oldWorkload.Status.ExternalExecution
+		if state != nil && (state.PlacementMode == v1.ExternalPlacementKubeScheduler || state.ClaimId != "") {
+			return fmt.Errorf("%s is immutable after external github runner dispatch", common.GithubConfigUrl)
+		}
 	}
 	if !v1.IsEnableWorkspaceStorage(workload) {
 		return fmt.Errorf("github runner must use workspace storage")
@@ -2215,15 +2227,104 @@ func (v *WorkloadValidator) validateSandbox(ctx context.Context, newWorkload, ol
 	if len(v1.GetDisplayName(newWorkload)) > commonutils.MaxGeneratedNameLength {
 		return fmt.Errorf("the displayName is too long, maximum length is %d", commonutils.MaxGeneratedNameLength)
 	}
-	if len(newWorkload.Spec.Hostpath) == 0 ||
-		(oldWorkload != nil && reflect.DeepEqual(oldWorkload.Spec.Hostpath, newWorkload.Spec.Hostpath)) {
+	if oldWorkload != nil && reflect.DeepEqual(oldWorkload.Spec.Hostpath, newWorkload.Spec.Hostpath) {
+		return nil
+	}
+	if len(newWorkload.Spec.Hostpath) == 0 && !v1.HasAnnotation(newWorkload, v1.WorkloadHostPathReadWriteAnnotation) {
 		return nil
 	}
 	workspace, err := getWorkspace(ctx, v.Client, newWorkload.Spec.Workspace)
 	if err != nil {
 		return err
 	}
-	return validateSandboxHostPath(newWorkload, workspace)
+	if err = validateSandboxHostPath(newWorkload, workspace); err != nil {
+		return err
+	}
+	if err = validateSandboxReadWriteHostPath(newWorkload, workspace); err != nil {
+		return err
+	}
+	return v.validateSandboxReadWriteVolumes(ctx, newWorkload, workspace)
+}
+
+// validateSandboxReadWriteVolumes refuses a read-write hostpath entry of a sandbox whose volume
+// lies inside a directory that a hostpath volume of a workspace of the same cluster mounts
+// (commonworkload.HostPathVolumeAbove), and one that contains such a directory or overlaps the
+// user directories of such a volume (commonworkload.HostPathVolumeInside).
+func (v *WorkloadValidator) validateSandboxReadWriteVolumes(ctx context.Context,
+	workload *v1.Workload, workspace *v1.Workspace) error {
+	readWrite, _ := v1.ReadWriteHostPaths(workload)
+	if len(readWrite) == 0 || workspace == nil {
+		return nil
+	}
+	workspaces := &v1.WorkspaceList{}
+	if err := v.List(ctx, workspaces); err != nil {
+		return err
+	}
+	for _, path := range readWrite {
+		root := commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, path).Root
+		if name, above := commonworkload.HostPathVolumeAbove(workspaces.Items, workspace.Spec.Cluster, root); above != "" {
+			return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation),
+				fmt.Sprintf("workspace %s mounts %s, which contains the volume %s of %s", name, above, root, path))
+		}
+		if name, inside := commonworkload.HostPathVolumeInside(workspaces.Items, workspace.Spec.Cluster,
+			filepath.Clean(path)); inside != "" {
+			return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation),
+				fmt.Sprintf("%s reaches %s, which workspace %s mounts", path, inside, name))
+		}
+	}
+	return nil
+}
+
+// validateSandboxReadWriteHostPath holds the hostpath entries a sandbox asks to mount read-write
+// (v1.WorkloadHostPathReadWriteAnnotation) to these rules: the sandbox mounts no workspace storage
+// and does not ask for it read-only, each listed path is a hostpath entry that a sandbox may mount
+// read-write (commonworkload.SandboxReadWriteHostPath), and no hostpath entry of the sandbox
+// contains another, so that no read-only entry lies inside a read-write one. Paths are compared as
+// written: a symbolic link inside the volume is followed when the entry is mounted on the
+// cluster's own nodes.
+func validateSandboxReadWriteHostPath(workload *v1.Workload, workspace *v1.Workspace) error {
+	annotation := field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation)
+	readWrite, err := v1.ReadWriteHostPaths(workload)
+	if err != nil {
+		return field.Invalid(annotation, v1.GetAnnotation(workload, v1.WorkloadHostPathReadWriteAnnotation), err.Error())
+	}
+	if len(readWrite) == 0 {
+		return nil
+	}
+	if v1.IsEnableWorkspaceStorage(workload) {
+		return field.Forbidden(annotation, "a sandbox mounts a hostpath read-write only with workspace storage off")
+	}
+	if v1.IsWorkspaceStorageReadOnly(workload) {
+		return field.Forbidden(annotation, "a sandbox with read-only workspace storage mounts hostpaths read-only")
+	}
+	entries := make([]string, 0, len(workload.Spec.Hostpath))
+	for _, hostpath := range workload.Spec.Hostpath {
+		entries = append(entries, filepath.Clean(hostpath))
+	}
+	for _, path := range readWrite {
+		if !slice.Contains(entries, path) {
+			return field.Invalid(annotation, path, "is not a hostpath entry of the sandbox")
+		}
+		if commonworkload.DeclaredHostPathRoot(workspace, v1.SandboxScope, path).ReadOnly {
+			return field.Forbidden(annotation, fmt.Sprintf("workspace %s declares %s read-only",
+				workload.Spec.Workspace, path))
+		}
+		if shared := commonworkload.ReadOnlySharedPathOverlapping(workspace, path); shared != "" {
+			return field.Forbidden(annotation, fmt.Sprintf("workspace %s shares %s read-only, which %s overlaps",
+				workload.Spec.Workspace, shared, path))
+		}
+		if !commonworkload.SandboxReadWriteHostPath(workspace, path) {
+			return field.Forbidden(annotation, fmt.Sprintf(
+				"%s does not lie under a single writable hostpath volume without user directories of workspace %s, "+
+					"or contains the directory or the user directories of a hostpath volume",
+				path, workload.Spec.Workspace))
+		}
+	}
+	if a, b, overlap := commonworkload.OverlappingHostPaths(entries); overlap {
+		return field.Forbidden(field.NewPath("spec").Key("hostpath"), fmt.Sprintf(
+			"%s and %s overlap; a sandbox with a read-write hostpath mounts no hostpath inside another", a, b))
+	}
+	return nil
 }
 
 // validateSandboxHostPath restricts a sandbox's hostpath entries to the host paths the workspace
@@ -2685,6 +2786,19 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 	// created without.
 	if v1.IsWorkspaceStorageReadOnly(newWorkload) != v1.IsWorkspaceStorageReadOnly(oldWorkload) {
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkspaceStorageReadOnlyAnnotation), "immutable")
+	}
+	// The access mode of a mount is part of the Pod spec, which a running Pod cannot change.
+	if v1.HasAnnotation(newWorkload, v1.WorkloadHostPathReadWriteAnnotation) !=
+		v1.HasAnnotation(oldWorkload, v1.WorkloadHostPathReadWriteAnnotation) ||
+		v1.GetAnnotation(newWorkload, v1.WorkloadHostPathReadWriteAnnotation) !=
+			v1.GetAnnotation(oldWorkload, v1.WorkloadHostPathReadWriteAnnotation) {
+		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation), "immutable")
+	}
+	// A read-write hostpath is admitted only with workspace storage off.
+	if readWrite, _ := v1.ReadWriteHostPaths(newWorkload); len(readWrite) > 0 &&
+		v1.IsEnableWorkspaceStorage(newWorkload) != v1.IsEnableWorkspaceStorage(oldWorkload) {
+		return field.Forbidden(field.NewPath("annotations").Key(v1.UseWorkspaceStorageAnnotation),
+			"immutable for a sandbox with a read-write hostpath")
 	}
 	// The egress sidecar is part of the Pod spec, which a running Pod cannot change.
 	if (v1.GetAnnotation(newWorkload, v1.WorkloadEgressControlAnnotation) == v1.TrueStr) !=

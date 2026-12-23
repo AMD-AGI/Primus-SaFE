@@ -23,16 +23,19 @@ import (
 	ctrlruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	runtimecontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/controller"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/githubapp"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
@@ -106,6 +109,14 @@ func SetupSchedulerController(ctx context.Context, mgr manager.Manager) error {
 		Watches(&v1.Workspace{}, r.handleWorkspaceEvent()).
 		Complete(r)
 	if err != nil {
+		return err
+	}
+	// Keep GitHub I/O off the scheduler queue, including retries after a restart.
+	if err = ctrlruntime.NewControllerManagedBy(mgr).
+		Named("external-runner-cleanup").
+		For(&v1.Workload{}, builder.WithPredicates(runnerDeletionPredicate())).
+		WithOptions(runtimecontroller.Options{MaxConcurrentReconciles: 2}).
+		Complete(reconcile.Func(r.reconcileRunnerDeletion)); err != nil {
 		return err
 	}
 	klog.Infof("Setup Scheduler Controller successfully")
@@ -203,11 +214,42 @@ func (r *SchedulerReconciler) handleWorkspaceEvent() handler.EventHandler {
 	}
 }
 
-// Reconcile is the main control loop for Workload resources that triggers scheduling.
+// deletingExternalRunner selects the workloads handled by the cleanup controller.
+func deletingExternalRunner(obj client.Object) bool {
+	w, ok := obj.(*v1.Workload)
+	return ok && !w.DeletionTimestamp.IsZero() && w.Status.ExternalExecution != nil && commonworkload.IsCICDGithubRunner(w)
+}
+
+// runnerDeletionPredicate accepts initial cache entries and transitions into cleanup.
+func runnerDeletionPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool { return deletingExternalRunner(e.Object) },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return deletingExternalRunner(e.ObjectNew) && !deletingExternalRunner(e.ObjectOld)
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+// Reconcile processes ordinary workload events on the scheduler queue.
 func (r *SchedulerReconciler) Reconcile(ctx context.Context, req ctrlruntime.Request) (ctrlruntime.Result, error) {
+	return r.reconcileWorkload(ctx, req, false)
+}
+
+// reconcileRunnerDeletion processes external runner deletions on the cleanup queue.
+func (r *SchedulerReconciler) reconcileRunnerDeletion(ctx context.Context, req ctrlruntime.Request) (ctrlruntime.Result, error) {
+	return r.reconcileWorkload(ctx, req, true)
+}
+
+// reconcileWorkload checks queue ownership again after loading the latest workload.
+func (r *SchedulerReconciler) reconcileWorkload(ctx context.Context, req ctrlruntime.Request, cleanup bool) (ctrlruntime.Result, error) {
 	workload := new(v1.Workload)
 	if err := r.Get(ctx, req.NamespacedName, workload); err != nil {
 		return ctrlruntime.Result{}, client.IgnoreNotFound(err)
+	}
+	if deletingExternalRunner(workload) != cleanup {
+		return ctrlruntime.Result{}, nil
 	}
 	if !workload.GetDeletionTimestamp().IsZero() {
 		// Give the reservation back before the finalizer goes. Once the object is gone
@@ -282,6 +324,9 @@ func (r *SchedulerReconciler) delete(ctx context.Context, adminWorkload *v1.Work
 		return ctrlruntime.Result{RequeueAfter: time.Second * 10}, nil
 	}
 
+	if r.reconcileRunnerCleanup(ctx, adminWorkload, githubapp.APIBaseURL) {
+		return ctrlruntime.Result{RequeueAfter: 15 * time.Second}, nil
+	}
 	if len(adminWorkload.Spec.CronJobs) > 0 {
 		r.cronManager.remove(adminWorkload.Name)
 	}

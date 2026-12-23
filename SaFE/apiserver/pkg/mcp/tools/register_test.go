@@ -129,15 +129,17 @@ func TestAPICall_Non2xx(t *testing.T) {
 }
 
 // TestAPICall_ErrorBodySanitised verifies that raw REST error bodies are
-// NOT echoed back to MCP/LLM callers. Only HTTP status and the apiserver's
-// errorCode field should reach the caller; secrets/PII in the body must stay
-// in server logs.
+// NOT echoed back to MCP/LLM callers. Only the HTTP status, the apiserver's
+// errorCode and, for a client error, its errorMessage reach the caller; the
+// other fields of the body, and a server error's message (which can be the raw
+// Go error of an internal failure: a database or network error with its
+// addresses), must stay in server logs.
 func TestAPICall_ErrorBodySanitised(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"errorCode":"Primus.00007","errorMessage":"sql: SELECT * FROM users WHERE token='abcd'"}`))
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"errorCode":"Primus.00001","errorMessage":"sql: SELECT * FROM users WHERE token='abcd'","references":["secret-7"],"store":"pg-10.1.2.3"}`))
 	}))
 	defer srv.Close()
 
@@ -148,11 +150,195 @@ func TestAPICall_ErrorBodySanitised(t *testing.T) {
 		t.Fatal("expected error")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, "403") || !strings.Contains(msg, "Primus.00007") {
-		t.Fatalf("error should expose status + errorCode, got: %v", err)
+	if msg != "api GET /secret: 500 Internal Server Error (Primus.00001)" {
+		t.Fatalf("a server error should expose status + errorCode only, got: %v", err)
 	}
-	if strings.Contains(msg, "SELECT") || strings.Contains(msg, "abcd") || strings.Contains(msg, "errorMessage") {
-		t.Fatalf("raw body must NOT leak to caller, got: %v", err)
+	for _, leaked := range []string{"SELECT", "abcd", "errorMessage", "secret-7", "pg-10.1.2.3", "references"} {
+		if strings.Contains(msg, leaked) {
+			t.Fatalf("raw body must NOT leak to caller (%q), got: %v", leaked, err)
+		}
+	}
+}
+
+// TestAPICall_ClientErrorPassesTheReasonThrough verifies that a refused request
+// (4xx) whose body gives a reason tells the caller why: the apiserver's
+// errorMessage follows the status and errorCode, so an assistant can say what
+// was refused and why instead of a bare 403. Nothing else of the body goes with
+// it, and a body that gives none leaves the status and the code as they were.
+func TestAPICall_ClientErrorPassesTheReasonThrough(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", errorMessageMax+50)
+	tests := []struct {
+		name string
+		code int
+		body string
+		want string
+	}{
+		{
+			name: "403 with code and reason",
+			code: http.StatusForbidden,
+			body: `{"errorCode":"Primus.00007","errorMessage":"the user has no permission to create workload in workspace ws1"}`,
+			want: "api GET /x: 403 Forbidden (Primus.00007): the user has no permission to create workload in workspace ws1",
+		},
+		{
+			name: "a 404 is a client error too",
+			code: http.StatusNotFound,
+			body: `{"errorCode":"Primus.00005","errorMessage":"workload w1 not found"}`,
+			want: "api GET /x: 404 Not Found (Primus.00005): workload w1 not found",
+		},
+		{
+			name: "a reason with no code",
+			code: http.StatusBadRequest,
+			body: `{"errorMessage":"the priority must be 0, 1 or 2"}`,
+			want: "api GET /x: 400 Bad Request: the priority must be 0, 1 or 2",
+		},
+		{
+			name: "the reason is one line: white space and control characters become one space",
+			code: http.StatusConflict,
+			body: `{"errorCode":"Primus.00009","errorMessage":"  the workspace\n\tis   in use\r\n\u0000by 2 workloads  "}`,
+			want: "api GET /x: 409 Conflict (Primus.00009): the workspace is in use by 2 workloads",
+		},
+		{
+			name: "a long reason is cut and the cut is marked",
+			code: http.StatusForbidden,
+			body: `{"errorCode":"Primus.00007","errorMessage":"` + long + `"}`,
+			want: "api GET /x: 403 Forbidden (Primus.00007): " + long[:errorMessageMax-1] + "…",
+		},
+		{
+			name: "bytes that are not UTF-8 are read as the replacement character",
+			code: http.StatusBadRequest,
+			body: "{\"errorMessage\":\"the name \xff\xfe is not valid\"}",
+			want: "api GET /x: 400 Bad Request: the name \uFFFD\uFFFD is not valid",
+		},
+		{
+			name: "bytes that are not UTF-8 at the cut are one character each, and the cut falls between characters",
+			code: http.StatusBadRequest,
+			body: "{\"errorMessage\":\"" + strings.Repeat("x", errorMessageMax-2) + "\xffyz\"}",
+			want: "api GET /x: 400 Bad Request: " + strings.Repeat("x", errorMessageMax-2) + "\uFFFD…",
+		},
+		{
+			name: "a reason of exactly the limit is not cut",
+			code: http.StatusForbidden,
+			body: `{"errorMessage":"` + strings.Repeat("b", errorMessageMax) + `"}`,
+			want: "api GET /x: 403 Forbidden: " + strings.Repeat("b", errorMessageMax),
+		},
+		{
+			name: "one character over the limit is cut, to the limit in all",
+			code: http.StatusForbidden,
+			body: `{"errorMessage":"` + strings.Repeat("b", errorMessageMax+1) + `"}`,
+			want: "api GET /x: 403 Forbidden: " + strings.Repeat("b", errorMessageMax-1) + "…",
+		},
+		{
+			name: "white space after the limit is no reason to cut",
+			code: http.StatusForbidden,
+			body: `{"errorMessage":"` + strings.Repeat("b", errorMessageMax) + `   \n  "}`,
+			want: "api GET /x: 403 Forbidden: " + strings.Repeat("b", errorMessageMax),
+		},
+		{
+			name: "a body over the probe cap yields no code and no message: the status alone",
+			code: http.StatusForbidden,
+			body: `{"errorCode":"Primus.00007","errorMessage":"` + strings.Repeat("c ", errorProbeMax) + `"}`,
+			want: "api GET /x: 403 Forbidden",
+		},
+		{
+			name: "a multi-byte reason is cut at a character, not in the middle of one",
+			code: http.StatusForbidden,
+			body: `{"errorMessage":"` + strings.Repeat("权", errorMessageMax+1) + `"}`,
+			want: "api GET /x: 403 Forbidden: " + strings.Repeat("权", errorMessageMax-1) + "…",
+		},
+		{
+			name: "no reason: as before",
+			code: http.StatusForbidden,
+			body: `{"errorCode":"Primus.00007","errorMessage":"   "}`,
+			want: "api GET /x: 403 Forbidden (Primus.00007)",
+		},
+		{
+			name: "the other fields of the body do not go with the code and the reason",
+			code: http.StatusConflict,
+			body: `{"errorCode":"Primus.00009","errorMessage":"in use","references":["secret-7"],"store":"pg","retryAfter":3,"extra":{"token":"abcd"}}`,
+			want: "api GET /x: 409 Conflict (Primus.00009): in use",
+		},
+		{
+			name: "a body that is not JSON is not echoed",
+			code: http.StatusForbidden,
+			body: `<html>denied: token=abcd</html>`,
+			want: "api GET /x: 403 Forbidden",
+		},
+		{
+			name: "a message that is not a string is not echoed, and the code beside it is still read",
+			code: http.StatusForbidden,
+			body: `{"errorCode":"Primus.00007","errorMessage":{"token":"abcd"}}`,
+			want: "api GET /x: 403 Forbidden (Primus.00007)",
+		},
+		{
+			name: "a code that is not a string is not echoed, and the reason beside it is still read",
+			code: http.StatusForbidden,
+			body: `{"errorCode":7,"errorMessage":"the workspace is closed"}`,
+			want: "api GET /x: 403 Forbidden: the workspace is closed",
+		},
+		{
+			name: "a JSON value that is not an object is not echoed",
+			code: http.StatusForbidden,
+			body: `["errorMessage","abcd"]`,
+			want: "api GET /x: 403 Forbidden",
+		},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.code)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			ctx := mcpserver.ContextWithHTTPRequest(context.Background(), newFakeReq(t, srv.URL))
+			_, err := APICall(ctx, http.MethodGet, "/x", nil)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if err.Error() != tc.want {
+				t.Fatalf("error = %q, want %q", err.Error(), tc.want)
+			}
+		})
+	}
+}
+
+// TestAPICall_ServerErrorKeepsItsMessageOut verifies that only a refusal (4xx)
+// passes the apiserver's message on. A 5xx's can be the raw Go error of an
+// internal failure (the apiserver turns an error it does not know into a 500
+// that carries its text), which is not told apart from a fixed message, so none
+// is passed on; and a 3xx that gets this far (a 300 with no Location; Go's
+// client follows a 301, 302, 303, 307 or 308 that has one) is no refusal, so it
+// has no reason to pass on.
+func TestAPICall_ServerErrorKeepsItsMessageOut(t *testing.T) {
+	t.Parallel()
+	for _, code := range []int{
+		http.StatusMultipleChoices, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable,
+	} {
+		code := code
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(code)
+				_, _ = w.Write([]byte(`{"errorCode":"Primus.00001","errorMessage":"dial tcp 10.1.2.3:5432: connection refused"}`))
+			}))
+			defer srv.Close()
+
+			ctx := mcpserver.ContextWithHTTPRequest(context.Background(), newFakeReq(t, srv.URL))
+			_, err := APICall(ctx, http.MethodGet, "/x", nil)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if strings.Contains(err.Error(), "10.1.2.3") || strings.Contains(err.Error(), "refused") {
+				t.Fatalf("a server error's message must stay in the log, got: %v", err)
+			}
+			if !strings.Contains(err.Error(), "Primus.00001") {
+				t.Fatalf("the errorCode still goes with it, got: %v", err)
+			}
+		})
 	}
 }
 

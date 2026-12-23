@@ -1,14 +1,14 @@
 # Image API
 
 ## Overview
-The Image API provides comprehensive management capabilities for container images within the system. It enables users to import images from external registries into the internal Harbor registry, manage image lifecycle, and track import progress. The API supports both flat and hierarchical image listing formats, handles multi-architecture images automatically, and provides detailed progress tracking for asynchronous import operations. Images serve as the foundation for running workloads, providing the necessary runtime environments and dependencies.
+The Image API provides comprehensive management capabilities for container images within the system. It enables users to import images from external registries into the internal Harbor registry, manage image lifecycle, and track import progress. The API supports both flat and hierarchical image listing formats, and provides detailed progress tracking for asynchronous import operations. Images serve as the foundation for running workloads, providing the necessary runtime environments and dependencies.
 
 ### Core Concepts
 
 An image represents a container image artifact stored in the internal Harbor registry, with the following key characteristics:
 
 * Image Import: Asynchronous process of pulling images from external registries and storing them in the internal Harbor registry.
-* Multi-Architecture Support: Automatically handles images built for different CPU architectures (amd64, arm64, etc.).
+* Platform: for a multi-architecture source (an OCI index or a Docker manifest list), Import copies the `linux/amd64` entry only, and fails when there is none. A source that is a single image is not checked for its platform.
 * Status Tracking: Provides real-time status updates during import operations, including layer-by-layer progress information.
 * Image Lifecycle: Manages the complete lifecycle from import to deletion, with detailed metadata and statistics.
 
@@ -21,8 +21,8 @@ An image represents a container image artifact stored in the internal Harbor reg
 **Authentication Required**: Yes
 
 **Query Parameters**:
-- `page_num`: Page number, default 0
-- `page_size`: Records per page, default 10
+- `page_num`: Page number, default 1
+- `page_size`: Records per page, default 50
 - `orderBy`: Sort field
 - `order`: Sort order, asc/desc
 - `tag`: Filter by tag
@@ -138,21 +138,30 @@ Import image from external registry to internal Harbor.
 
 **Field Description**:
 - `source`: Source image full address (e.g., `docker.io/library/nginx:latest`)
-- `secretId`: Optional secret ID for private image authentication. The secret must be of type "image" (created via `/api/v1/secrets` with `type=image`). If provided, the image will be marked as private and require this secret to pull.
+- `secretId`: Optional secret ID for private image authentication. The secret must exist and be of type "image" (created via `/api/v1/secrets` with `type=image`); otherwise the request fails (404 if the secret does not exist, 400 if it is not an image-type secret). The secret is used only to authenticate against the source registry during import. The ID is stored on the image record and returned as `secretId` when listing images.
 
-**Response Example**:
+**Response Example (import started)**:
 ```json
 {
-  "state": 1,
-  "message": "Image import started",
+  "state": 0,
+  "message": "",
   "alreadyImageId": 0
 }
 ```
 
-**State Codes**:
-- `0`: Import failed
-- `1`: Import started
-- `2`: Image already exists
+**Response Example (image already exists)**:
+```json
+{
+  "state": 0,
+  "message": "Image already existed. We don't need to import it again",
+  "alreadyImageId": 123
+}
+```
+
+**Response Fields**:
+- `state`: Always `0`. Do not use it to tell the outcomes apart; a request that is not accepted returns an HTTP error. An import that was accepted runs asynchronously and can still fail later: it then shows the status `Failed`.
+- `message`: Empty when the import is started; a short notice when the image already exists.
+- `alreadyImageId`: `0` when the import is started. A non-zero value is the ID of the existing image record with the same destination tag, and no new import is started.
 
 **Notes on Private Images**:
 - When `secretId` is provided, the secret is used to authenticate against the source registry during import
@@ -218,6 +227,7 @@ Import image from external registry to internal Harbor.
   "totalCount": 2,
   "items": [
     {
+      "jobId": "export-job-001",
       "imageName": "harbor.tas.primus-safe.amd.com/custom/library/busybox:20251113162030",
       "workload": "my-busybox-workload",
       "status": "Succeeded",
@@ -226,6 +236,7 @@ Import image from external registry to internal Harbor.
       "log": "Image exported successfully"
     },
     {
+      "jobId": "export-job-002",
       "imageName": "harbor.tas.primus-safe.amd.com/custom/rocm/pytorch:20251113143015",
       "workload": "pytorch-training-001",
       "status": "Failed",
@@ -237,19 +248,20 @@ Import image from external registry to internal Harbor.
 }
 ```
 
-**Field Description** (6 fields total):
-1. `imageName`: **Full** target image path in Harbor including registry (from ops_job.outputs.target), e.g. `harbor.tas.primus-safe.amd.com/custom/library/busybox:20251113162030`
-2. `workload`: Source workload ID (from ops_job.inputs.workload)
-3. `status`: Export job status (from ops_job.phase): `Pending`/`Running`/`Succeeded`/`Failed`
-4. `createdTime`: Export job creation time (from ops_job.creation_time, RFC3339 format)
-5. `label`: User-defined label (from ops_job.inputs.label), empty if not provided during job creation
-6. `log`: Status message or error details (from ops_job.conditions[].message)
+**Field Description** (7 fields total):
+1. `jobId`: ID of the export OpsJob; use it to delete the saved image (`DELETE /api/v1/images/custom/{jobId}`)
+2. `imageName`: **Full** target image path in Harbor including registry (from ops_job.outputs.target), e.g. `harbor.tas.primus-safe.amd.com/custom/library/busybox:20251113162030`
+3. `workload`: Source workload ID (from ops_job.inputs.workload)
+4. `status`: Export job status (from ops_job.phase): `Pending`/`Running`/`Succeeded`/`Failed`
+5. `createdTime`: Export job creation time (from ops_job.creation_time, RFC3339 format)
+6. `label`: User-defined label (from ops_job.inputs.label), empty if not provided during job creation
+7. `log`: Status message or error details (from ops_job.conditions[].message)
 
 **Note**: The `imageName` field contains the complete image path including registry URL, so you can directly use it with `docker pull` or `nerdctl pull` commands.
 
 **Notes**:
 - This endpoint queries the `ops_job` table (type='exportimage'), not the `image` table
-- Returns a simplified list format with **6 fields**
+- Returns a simplified list format with **7 fields**
 - Use `ready=true` to filter only successfully exported images (phase='Succeeded')
 - Use `workload=xxx` to filter exports from a specific workload
 - To add a label to an export job, include `{ "name": "label", "value": "your label text" }` in the inputs when creating the OpsJob
@@ -372,13 +384,14 @@ Import image from external registry to internal Harbor.
 
 | Status | Description |
 |--------|-------------|
-| ready | Ready and available |
-| importing | Being imported |
-| failed | Import failed |
+| Pending | The import record exists and the import job has not started |
+| Importing | Being imported |
+| Ready | Ready and available |
+| Failed | Import failed |
 
 ## Notes
 
 - Image import is asynchronous operation
 - Importing large images may take significant time
 - Supports multiple source registries (Docker Hub, private registries, etc.)
-- Automatically handles multi-architecture images during import
+- For a multi-architecture source (an OCI index or a Docker manifest list) only the `linux/amd64` entry is imported, and the request fails when the source has none. A source that is a single image is not checked for its platform
