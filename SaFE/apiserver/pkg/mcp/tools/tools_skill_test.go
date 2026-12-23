@@ -60,14 +60,30 @@ const (
 		`"pending_timeout":0,"max_retry":3,"env":{"A":"b"},"service":{"targetPort":80},"resources":[{"cpu":"1","memory":"1Gi","replica":2}],` +
 		`"cron_jobs":[{"schedule":"2026-12-30T16:04:00.000Z","action":"start"}],"low_utilization_exempt":false}`
 	fullWorkspaceCreateArgs = `{"name":"ws","cluster_id":"c1","flavor_id":"f1","replica":2,"description":"d","queue_policy":"fifo","scopes":["Train"],` +
-		`"volumes":[{"type":"pfs"}],"enable_preempt":true,"is_default":true,"image_secret_ids":["s1"]}`
+		`"volumes":[{"type":"pfs"}],"enable_preempt":true,"is_default":true,"image_secret_ids":["s1"],"external":true,"labels":{"env":"dev"},` +
+		`"teams":[{"name":"t1","role":"member"}],"access_policy":"approval"}`
 	fullWorkspaceUpdateArgs = `{"workspace_id":"ws1","description":"d","flavor_id":"f2","replica":3,"queue_policy":"balance","scopes":["Infer"],` +
-		`"volumes":[{"type":"pfs"}],"enable_preempt":false,"managers":["u1"],"is_default":false,"image_secret_ids":["s2"]}`
+		`"volumes":[{"type":"pfs"}],"enable_preempt":false,"managers":["u1"],"is_default":false,"image_secret_ids":["s2"],` +
+		`"teams":[],"access_policy":"closed"}`
 	fullClusterCreateArgs = `{"name":"c1","nodes":["n1"],"ssh_secret_id":"ssh1","kube_spray_image":"spray:1","kube_pods_subnet":"10.0.0.0/16",` +
 		`"kube_service_address":"10.96.0.0/16","kube_version":"1.32.5","description":"d","kube_network_plugin":"cilium",` +
-		`"kube_api_server_args":{"max-requests-inflight":"400"},"labels":{"env":"dev"},"is_protected":true}`
+		`"kube_api_server_args":{"max-requests-inflight":"400"},"labels":{"env":"dev"},"is_protected":true,"is_control_plane":true,"kubelet_max_pods":250,` +
+		`"adopt":true,"control_plane_ips":["10.0.0.1"],"apiserver_port":8443,"apiserver_server_name":"lb.local","node_template_id":"nt1"}`
 	fullClusterUpdateArgs = `{"cluster_id":"c1","is_protected":true,"is_control_plane":false,"labels":{"env":"dev"},"kube_spray_image":"spray:2",` +
-		`"kube_version":"1.35.4"}`
+		`"kube_version":"1.35.4","kubelet_max_pods":250}`
+	fullOpsjobCreateArgs = `{"name":"check","type":"preflight","inputs":[{"name":"workspace","value":"ws1"}],"timeout_second":60,` +
+		`"ttl_seconds_after_finished":60,"excluded_nodes":["n1"],"is_tolerate_all":true,"image":"img:1","entry_point":"c2xlZXA=",` +
+		`"resource":{"cpu":"1"},"env":{"A":"b"},"hostpath":["/data"],"workspace_id":"ws1","replica":2,"security_upgrade":true}`
+	fullSecretCreateArgs = `{"name":"reg","type":"image","params":[{"server":"docker.io","username":"u","password":"cA=="}],` +
+		`"workspace_ids":["ws1"],"labels":{"env":"dev"}}`
+	fullSecretUpdateArgs = `{"secret_id":"s1","workspace_ids":["ws1"],"params":[{"server":"docker.io","username":"u","password":"cA=="}]}`
+	fullUserUpdateArgs   = `{"user_id":"u1","add_workspaces":["ws1"],"remove_workspaces":["ws2"],"workspaces":["ws3"],"roles":["default"],` +
+		`"restricted_type":1,"email":"a@b.c","avatar_url":"http://x/y"}`
+	fullAddonCreateArgs = `{"cluster_id":"c1","release_name":"r","template":"t.1","namespace":"ns","values":"a: b","description":"d"}`
+	fullAddonUpdateArgs = `{"cluster_id":"c1","addon_id":"a1","template":"t.2","values":"a: c","description":"d"}`
+	fullTiersArgs       = `{"workspace_id":"ws1","default":"","teams":{"t1":"gold"},"resource_version":"7"}`
+	fullMemberArgs      = `{"workspace_id":"ws1","user_id":"u1","tier":"","personal":{"maxResources":{"cpu":"-1","memory":"1Ti","gpu":"8"},` +
+		`"maxRuntime":{"Train":86400},"idleTime":"4h","lowUtilizationExempt":true},"resource_version":"7"}`
 )
 
 type recordedRequest struct {
@@ -330,21 +346,120 @@ func TestSkillTools_RequestShape(t *testing.T) {
 			method: "POST", path: "/workspaces",
 			body: map[string]any{"name": "ws", "clusterId": "c1", "flavorId": "f1", "replica": float64(2), "description": "d", "queuePolicy": "fifo",
 				"scopes": []any{"Train"}, "volumes": []any{map[string]any{"type": "pfs"}}, "enablePreempt": true, "isDefault": true,
-				"imageSecretIds": []any{"s1"}}},
+				"imageSecretIds": []any{"s1"}, "external": true, "labels": map[string]any{"env": "dev"},
+				"teams": []any{map[string]any{"name": "t1", "role": "member"}}, "accessPolicy": "approval"}},
 		{name: "workspace update maps every argument to the REST field", tool: "workspace_update", args: fullWorkspaceUpdateArgs,
 			method: "PATCH", path: "/workspaces/ws1",
 			body: map[string]any{"description": "d", "flavorId": "f2", "replica": float64(3), "queuePolicy": "balance", "scopes": []any{"Infer"},
 				"volumes": []any{map[string]any{"type": "pfs"}}, "enablePreempt": false, "managers": []any{"u1"}, "isDefault": false,
-				"imageSecretIds": []any{"s2"}}},
+				"imageSecretIds": []any{"s2"}, "teams": []any{}, "accessPolicy": "closed"}},
 		{name: "workspace nodes", tool: "workspace_manage_nodes", args: `{"workspace_id":"ws1","node_ids":["n1","n2"],"action":"remove"}`,
 			method: "POST", path: "/workspaces/ws1/nodes", body: map[string]any{"nodeIds": []any{"n1", "n2"}, "action": "remove"}},
 		{name: "cluster create maps every argument to the REST field", tool: "cluster_create", args: fullClusterCreateArgs,
 			method: "POST", path: "/clusters",
 			body: map[string]any{"name": "c1", "nodes": []any{"n1"}, "sshSecretId": "ssh1", "kubeSprayImage": "spray:1", "kubePodsSubnet": "10.0.0.0/16",
 				"kubeServiceAddress": "10.96.0.0/16", "kubernetesVersion": "1.32.5", "description": "d", "kubeNetworkPlugin": "cilium",
-				"kubeApiServerArgs": map[string]any{"max-requests-inflight": "400"}, "labels": map[string]any{"env": "dev"}, "isProtected": true}},
+				"kubeApiServerArgs": map[string]any{"max-requests-inflight": "400"}, "labels": map[string]any{"env": "dev"}, "isProtected": true,
+				"isControlPlane": true, "kubeletMaxPods": float64(250), "adopt": true, "controlPlaneIps": []any{"10.0.0.1"},
+				"apiserverPort": float64(8443), "apiserverServerName": "lb.local", "nodeTemplateId": "nt1"}},
+		{name: "cluster create to adopt needs no install argument", tool: "cluster_create",
+			args:   `{"name":"c1","ssh_secret_id":"ssh1","adopt":true,"control_plane_ips":["10.0.0.1"]}`,
+			method: "POST", path: "/clusters",
+			body: map[string]any{"name": "c1", "sshSecretId": "ssh1", "adopt": true, "controlPlaneIps": []any{"10.0.0.1"}}},
+		{name: "cluster create to adopt needs the control plane", tool: "cluster_create", args: `{"name":"c1","ssh_secret_id":"ssh1","adopt":true}`,
+			wantNoReq: true, wantErr: "control_plane_ips"},
+		{name: "cluster create to install needs its arguments", tool: "cluster_create", args: `{"name":"c1","ssh_secret_id":"ssh1"}`,
+			wantNoReq: true, wantErr: "nodes, kube_spray_image, kube_pods_subnet, kube_service_address, kube_version"},
+		{name: "cluster update", tool: "cluster_update", args: `{"cluster_id":"c1","kubelet_max_pods":250}`,
+			method: "PATCH", path: "/clusters/c1", body: map[string]any{"kubeletMaxPods": float64(250)}},
 		{name: "cluster nodes", tool: "cluster_manage_nodes", args: `{"cluster_id":"c1","node_ids":["n1"],"action":"add"}`,
 			method: "POST", path: "/clusters/c1/nodes", body: map[string]any{"nodeIds": []any{"n1"}, "action": "add"}},
+		{name: "cluster nodes forced", tool: "cluster_manage_nodes", args: `{"cluster_id":"c1","node_ids":["n1"],"action":"remove","force":true}`,
+			method: "POST", path: "/clusters/c1/nodes", body: map[string]any{"nodeIds": []any{"n1"}, "action": "remove", "force": true}},
+		{name: "workspace nodes migrate", tool: "workspace_manage_nodes",
+			args:   `{"workspace_id":"ws1","node_ids":["n1"],"action":"migrate","target_workspace_id":"ws2","force":true}`,
+			method: "POST", path: "/workspaces/ws1/nodes",
+			body: map[string]any{"nodeIds": []any{"n1"}, "action": "migrate", "targetWorkspaceId": "ws2", "force": true}},
+		{name: "cluster gpu stats", tool: "cluster_gpu_stats",
+			args: `{"cluster_id":"c1","dimension":"workload","start_time":"2026-11-03T08:00:00Z","end_time":"2026-11-03T09:00:00Z","workspace_id":"ws1",` +
+				`"namespace":"ws2","node_id":"n1","workload_id":"w1","page":2,"page_size":50,"order_by":"utilization","order_direction":"asc"}`,
+			method: "GET", path: "/clusters/c1/gpu-aggregation/workload/hourly-stats",
+			query: map[string]string{"start_time": "2026-11-03T08:00:00Z", "end_time": "2026-11-03T09:00:00Z", "workspace": "ws1", "namespace": "ws2",
+				"node": "n1", "workload_name": "w1", "page": "2", "page_size": "50", "order_by": "utilization", "order_direction": "asc"}},
+		{name: "cluster gpu stats needs a range", tool: "cluster_gpu_stats", args: `{"cluster_id":"c1","dimension":"cluster"}`,
+			wantNoReq: true, wantErr: "start_time"},
+		{name: "cluster storage nodes", tool: "cluster_storage_nodes", args: `{"cluster_id":"c1"}`, method: "GET", path: "/clusters/c1/storagenodes"},
+		{name: "addon list", tool: "addon_list", args: `{"cluster_id":"c1","suite":"base"}`, method: "GET", path: "/clusters/c1/addons",
+			query: map[string]string{"suite": "base"}},
+		{name: "addon get", tool: "addon_get", args: `{"cluster_id":"c1","addon_id":"a/1"}`, method: "GET", path: "/clusters/c1/addons/a%2F1"},
+		{name: "addon get needs an addon", tool: "addon_get", args: `{"cluster_id":"c1"}`, wantNoReq: true, wantErr: "addon_id"},
+		{name: "addon create", tool: "addon_create", args: fullAddonCreateArgs, method: "POST", path: "/clusters/c1/addons",
+			body: map[string]any{"releaseName": "r", "template": "t.1", "namespace": "ns", "values": "a: b", "description": "d"}},
+		{name: "addon update", tool: "addon_update", args: fullAddonUpdateArgs, method: "PATCH", path: "/clusters/c1/addons/a1",
+			body: map[string]any{"template": "t.2", "values": "a: c", "description": "d"}},
+		{name: "addon delete", tool: "addon_delete", args: `{"cluster_id":"c1","addon_id":"a1"}`, method: "DELETE", path: "/clusters/c1/addons/a1"},
+		{name: "node list", tool: "node_list", args: `{"search":"10.0","is_addons_installed":true,"offset":5,"sort_by":"cpu","order":"asc"}`,
+			method: "GET", path: "/nodes",
+			query: map[string]string{"search": "10.0", "isAddonsInstalled": "true", "offset": "5", "sortBy": "cpu", "order": "asc"}},
+		{name: "node reboot logs", tool: "node_reboot_logs", args: `{"node_id":"n1","offset":5,"sort_by":"creation_time","order":"asc"}`,
+			method: "GET", path: "/nodes/n1/reboot/logs", query: map[string]string{"offset": "5", "sortBy": "creation_time", "order": "asc"}},
+		{name: "node batch delete", tool: "node_batch_delete", args: `{"node_ids":["n1"],"force":true}`, method: "POST", path: "/nodes/delete",
+			body: map[string]any{"nodeIds": []any{"n1"}, "force": true}},
+		{name: "node retry", tool: "node_retry", args: `{"node_ids":["n1"]}`, method: "POST", path: "/nodes/retry",
+			body: map[string]any{"nodeIds": []any{"n1"}}},
+		{name: "node retry needs nodes", tool: "node_retry", args: `{}`, wantNoReq: true, wantErr: "node_ids"},
+		{name: "fault list", tool: "fault_list", args: `{"node_id":"n1","cluster_id":"c1","monitor_id":"501,502","only_open":true,"limit":10,"offset":5,"sort_by":"creation_time","order":"asc"}`,
+			method: "GET", path: "/faults", query: map[string]string{"nodeId": "n1", "clusterId": "c1", "monitorId": "501,502", "onlyOpen": "true",
+				"limit": "10", "offset": "5", "sortBy": "creation_time", "order": "asc"}},
+		{name: "fault stop", tool: "fault_stop", args: `{"fault_id":"f1"}`, method: "POST", path: "/faults/f1/stop"},
+		{name: "fault delete", tool: "fault_delete", args: `{"fault_id":"f1"}`, method: "DELETE", path: "/faults/f1"},
+		{name: "workspace members", tool: "workspace_members", args: `{"workspace_id":"ws1"}`, method: "GET", path: "/workspaces/ws1/members"},
+		{name: "workspace member policies", tool: "workspace_member_policies", args: `{"workspace_id":"ws1","users":"u1,u2"}`,
+			method: "GET", path: "/workspaces/ws1/member-policies", query: map[string]string{"users": "u1,u2"}},
+		{name: "workspace effective policy", tool: "workspace_effective_policy", args: `{"workspace_id":"ws1","workload_kind":"Authoring","user_id":"u1"}`,
+			method: "GET", path: "/workspaces/ws1/effective-policy", query: map[string]string{"workloadKind": "Authoring", "user": "u1"}},
+		{name: "workspace catalog", tool: "workspace_catalog", args: `{}`, method: "GET", path: "/workspaces/catalog"},
+		{name: "workspace teams", tool: "workspace_update_teams", args: `{"workspace_id":"ws1","add":[{"name":"t1","role":"manager"}],"remove":["t2"]}`,
+			method: "PUT", path: "/workspaces/ws1/teams",
+			body: map[string]any{"add": []any{map[string]any{"name": "t1", "role": "manager"}}, "remove": []any{"t2"}}},
+		{name: "workspace tiers keep an empty tier", tool: "workspace_set_tiers", args: fullTiersArgs, method: "PUT", path: "/workspaces/ws1/tiers",
+			body: map[string]any{"default": "", "teams": map[string]any{"t1": "gold"}, "resourceVersion": "7"}},
+		{name: "workspace member policy", tool: "workspace_set_member_policy", args: fullMemberArgs, method: "PUT", path: "/workspaces/ws1/members/u1/policy",
+			body: map[string]any{"tier": "", "resourceVersion": "7", "personal": map[string]any{"maxRuntime": map[string]any{"Train": float64(86400)},
+				"maxResources": map[string]any{"cpu": "-1", "memory": "1Ti", "gpu": "8"}, "idleTime": "4h", "lowUtilizationExempt": true}}},
+		{name: "workspace batch member policies", tool: "workspace_batch_member_policies", args: `{"workspace_id":"ws1","user_ids":["u1"],"tier":""}`,
+			method: "POST", path: "/workspaces/ws1/member-policies/batch",
+			body: map[string]any{"users": []any{"u1"}, "change": map[string]any{"tier": ""}}},
+		{name: "workspace batch member policies needs a tier", tool: "workspace_batch_member_policies", args: `{"workspace_id":"ws1","user_ids":["u1"]}`,
+			wantNoReq: true, wantErr: "tier"},
+		{name: "important user set", tool: "workspace_set_important_user", args: `{"workspace_id":"ws1","user_id":"u1","important":true}`,
+			method: "PUT", path: "/workspaces/ws1/members/u1/important"},
+		{name: "important user cleared", tool: "workspace_set_important_user", args: `{"workspace_id":"ws1","user_id":"u1","important":false}`,
+			method: "DELETE", path: "/workspaces/ws1/members/u1/important"},
+		{name: "important user needs a value", tool: "workspace_set_important_user", args: `{"workspace_id":"ws1","user_id":"u1"}`,
+			wantNoReq: true, wantErr: "important"},
+		{name: "secret get", tool: "secret_get", args: `{"secret_id":"s1"}`, method: "GET", path: "/secrets/s1"},
+		{name: "secret create", tool: "secret_create", args: fullSecretCreateArgs, method: "POST", path: "/secrets",
+			body: map[string]any{"name": "reg", "type": "image", "workspaceIds": []any{"ws1"}, "labels": map[string]any{"env": "dev"},
+				"params": []any{map[string]any{"server": "docker.io", "username": "u", "password": "cA=="}}}},
+		{name: "secret update keeps an empty list", tool: "secret_update", args: `{"secret_id":"s1","workspace_ids":[]}`,
+			method: "PATCH", path: "/secrets/s1", body: map[string]any{"workspaceIds": []any{}}},
+		{name: "secret delete", tool: "secret_delete", args: `{"secret_id":"s1"}`, method: "DELETE", path: "/secrets/s1"},
+		{name: "service logs", tool: "service_logs", args: `{"service_name":"primus-safe-apiserver","keywords":["error"],"since":"2026-11-03T08:00:00.000Z"}`,
+			method: "POST", path: "/service/primus-safe-apiserver/logs",
+			body: map[string]any{"limit": float64(wantDefaultLogLimit), "order": "desc", "keywords": []any{"error"}, "since": "2026-11-03T08:00:00.000Z"}},
+		{name: "user list escapes what the API unescapes twice", tool: "user_list", args: `{"name":"a b","email":"a+b@c.d","workspace_id":"ws1"}`,
+			method: "GET", path: "/users", query: map[string]string{"name": "a+b", "email": "a%2Bb%40c.d", "workspaceId": "ws1"}},
+		{name: "user get", tool: "user_get", args: `{"user_id":"u1"}`, method: "GET", path: "/users/u1"},
+		{name: "user workspaces of the caller", tool: "user_workspaces", args: `{}`, method: "GET", path: "/users/self/workspaces"},
+		{name: "user workspaces of another user", tool: "user_workspaces", args: `{"user_id":"u1"}`, method: "GET", path: "/users/u1/workspaces"},
+		{name: "user settings", tool: "user_settings_get", args: `{}`, method: "GET", path: "/users/self/settings"},
+		{name: "user settings update", tool: "user_settings_update", args: `{"enable_notification":false}`, method: "PUT", path: "/users/self/settings",
+			body: map[string]any{"enableNotification": false}},
+		{name: "user settings update needs a value", tool: "user_settings_update", args: `{}`, wantNoReq: true, wantErr: "enable_notification"},
+		{name: "user update", tool: "user_update", args: fullUserUpdateArgs, method: "PATCH", path: "/users/u1",
+			body: map[string]any{"addWorkspaces": []any{"ws1"}, "removeWorkspaces": []any{"ws2"}, "workspaces": []any{"ws3"}, "roles": []any{"default"},
+				"restrictedType": float64(1), "email": "a@b.c", "avatarUrl": "http://x/y"}},
 	}
 	for _, tc := range tests {
 		tc := tc
@@ -403,6 +518,9 @@ func TestFullArgs_NameEveryDeclaredArgument(t *testing.T) {
 		"workload_resume":  fullWorkloadCreateArgs,
 		"workspace_create": fullWorkspaceCreateArgs, "workspace_update": fullWorkspaceUpdateArgs,
 		"cluster_create": fullClusterCreateArgs, "cluster_update": fullClusterUpdateArgs,
+		"secret_create": fullSecretCreateArgs, "secret_update": fullSecretUpdateArgs, "user_update": fullUserUpdateArgs,
+		"addon_create": fullAddonCreateArgs, "addon_update": fullAddonUpdateArgs,
+		"workspace_set_tiers": fullTiersArgs, "workspace_set_member_policy": fullMemberArgs,
 	} {
 		var given map[string]any
 		if err := json.Unmarshal([]byte(args), &given); err != nil {
@@ -489,6 +607,23 @@ func TestWriteTools_BodyDecodesIntoTheRequestType(t *testing.T) {
 		{"cluster_manage_nodes", `{"cluster_id":"c1","node_ids":["n1"],"action":"add"}`, func() any { return &view.ProcessNodesRequest{} }},
 		{"node_update", `{"node_id":"n1","labels":{"team":"a"},"taints":[{"key":"k","value":"v","effect":"NoSchedule"}],` +
 			`"flavor_id":"f1","template_id":"t1","private_ip":"10.0.0.1","port":22}`, func() any { return &view.PatchNodeRequest{} }},
+		{"workspace_manage_nodes", `{"workspace_id":"ws1","node_ids":["n1"],"action":"migrate","target_workspace_id":"ws2","force":true}`,
+			func() any { return &view.ProcessNodesRequest{} }},
+		{"node_batch_delete", `{"node_ids":["n1"],"force":true}`, func() any { return &view.BatchNodesRequest{} }},
+		{"node_retry", `{"node_ids":["n1"]}`, func() any { return &view.RetryNodesRequest{} }},
+		{"addon_create", fullAddonCreateArgs, func() any { return &view.CreateAddonRequestBody{} }},
+		{"addon_update", fullAddonUpdateArgs, func() any { return &view.PatchAddonRequest{} }},
+		{"opsjob_create", fullOpsjobCreateArgs, func() any { return &view.CreatePreflightRequest{} }},
+		{"secret_create", fullSecretCreateArgs, func() any { return &view.CreateSecretRequest{} }},
+		{"secret_update", fullSecretUpdateArgs, func() any { return &view.PatchSecretRequest{} }},
+		{"user_update", fullUserUpdateArgs, func() any { return &view.PatchUserRequest{} }},
+		{"user_settings_update", `{"enable_notification":true}`, func() any { return &view.UpdateUserSettingsRequest{} }},
+		{"workspace_update_teams", `{"workspace_id":"ws1","add":[{"name":"t1","role":"manager"}],"remove":["t2"]}`,
+			func() any { return &view.UpdateWorkspaceTeamsRequest{} }},
+		{"workspace_set_tiers", fullTiersArgs, func() any { return &view.PutWorkspaceTiersRequest{} }},
+		{"workspace_set_member_policy", fullMemberArgs, func() any { return &view.PutMemberPolicyRequest{} }},
+		{"workspace_batch_member_policies", `{"workspace_id":"ws1","user_ids":["u1"],"tier":"gold"}`,
+			func() any { return &view.BatchMemberPolicyRequest{} }},
 	}
 	for _, tc := range tests {
 		tc := tc
@@ -1023,26 +1158,34 @@ func TestNodePodLogs_ShortReplyIsUntouched(t *testing.T) {
 // every tool except a named read-only set, so this set has to be exactly right.
 
 var wantReadOnlyTools = []string{
+	"addon_get", "addon_list",
 	"apikey_current", "apikey_list",
-	"cluster_get", "cluster_list", "cluster_logs",
+	"cluster_get", "cluster_gpu_stats", "cluster_list", "cluster_logs", "cluster_storage_nodes",
+	"fault_list",
 	"flavor_avail", "flavor_get", "flavor_list",
 	"node_export", "node_get", "node_list", "node_pod_logs", "node_reboot_logs", "node_status",
 	"opsjob_get", "opsjob_list",
-	"secret_list",
-	"user_self",
+	"secret_get", "secret_list",
+	"service_logs",
+	"user_get", "user_list", "user_self", "user_settings_get", "user_workspaces",
 	"workload_arc_logs", "workload_events", "workload_get", "workload_list", "workload_log_context", "workload_logs",
 	"workload_pending_reason", "workload_pod_containers", "workload_pod_logs", "workload_service",
-	"workspace_get", "workspace_list",
+	"workspace_catalog", "workspace_effective_policy", "workspace_get", "workspace_list", "workspace_member_policies", "workspace_members",
 }
 
 var wantStateChangingTools = []string{
+	"addon_create", "addon_delete", "addon_update",
 	"apikey_create", "apikey_delete",
 	"cluster_create", "cluster_delete", "cluster_manage_nodes", "cluster_update",
-	"node_create", "node_delete", "node_reboot", "node_update",
+	"fault_delete", "fault_stop",
+	"node_batch_delete", "node_create", "node_delete", "node_reboot", "node_retry", "node_update",
 	"opsjob_create", "opsjob_delete", "opsjob_stop",
+	"secret_create", "secret_delete", "secret_update",
+	"user_settings_update", "user_update",
 	"workload_batch_delete", "workload_batch_stop", "workload_create", "workload_delete",
 	"workload_logs_download", "workload_resume", "workload_stop", "workload_update",
-	"workspace_create", "workspace_delete", "workspace_manage_nodes", "workspace_scale", "workspace_update",
+	"workspace_batch_member_policies", "workspace_create", "workspace_delete", "workspace_manage_nodes", "workspace_scale",
+	"workspace_set_important_user", "workspace_set_member_policy", "workspace_set_tiers", "workspace_update", "workspace_update_teams",
 }
 
 // listedTools returns what a client sees from tools/list: name -> annotations.
@@ -1115,11 +1258,14 @@ func TestToolsList_ReadOnlyHintMatchesTheClassification(t *testing.T) {
 	}
 }
 
-// isReadRequest says whether an API request cannot change state. Four POST routes are
-// reads: the searches for events, logs, the context of a log line and the runner
-// controller's log take their query as a body.
+// isReadRequest says whether an API request cannot change state. Five POST routes are
+// reads: the searches for events, logs, the context of a log line, the runner
+// controller's log and the logs of a platform service take their query as a body.
 func isReadRequest(r recordedRequest) bool {
 	if r.Method == http.MethodGet {
+		return true
+	}
+	if r.Method == http.MethodPost && strings.HasPrefix(r.Path, "/service/") && strings.HasSuffix(r.Path, "/logs") {
 		return true
 	}
 	if r.Method != http.MethodPost || !strings.HasPrefix(r.Path, "/workloads/") {

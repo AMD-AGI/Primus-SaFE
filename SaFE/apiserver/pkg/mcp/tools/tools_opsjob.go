@@ -23,7 +23,8 @@ func opsjobInputItemSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"name":  prop("string", "Selector name: node, addon.template, workload, workspace, cluster, node.template, node.host, image, script, secret, endpoint, dest.path, label"),
+			"name": prop("string", "Selector name: node, addon.template, workload, workspace, cluster, node.template, node.host, image, script, secret, endpoint, dest.path, label. "+
+				"model-prewarm: model.path, model.glob, parallelism. evaluation: workspace, eval.service.id, eval.service.type (remote_api, local_workload), eval.benchmarks (JSON), eval.concurrency"),
 			"value": prop("string", "Selector value (e.g. nodeId, workloadId, workspaceId)"),
 		},
 		"required": []string{"name", "value"},
@@ -45,7 +46,7 @@ func opsjobCreateSchema() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"name":                       prop("string", "Job name, used to generate ops job ID"),
-			"type":                       propEnum("string", "Ops job type", []string{"addon", "preflight", "dumplog", "reboot", "exportimage", "prewarm", "download"}),
+			"type":                       propEnum("string", "Ops job type", []string{"addon", "preflight", "dumplog", "reboot", "exportimage", "prewarm", "model-prewarm", "download", "evaluation"}),
 			"inputs":                     propArray(opsjobInputItemSchema(), "Input selectors specifying targets and parameters"),
 			"timeout_second":             prop("integer", "Timeout in seconds, 0 or negative means no timeout"),
 			"ttl_seconds_after_finished": prop("integer", "Job TTL after completion in seconds"),
@@ -57,6 +58,7 @@ func opsjobCreateSchema() map[string]any {
 			"env":                        propObject(map[string]any{}, "Environment variables as key-value pairs (preflight only)"),
 			"hostpath":                   propArray(prop("string", ""), "Host paths to mount (preflight only)"),
 			"workspace_id":               prop("string", "Workspace ID (preflight only, required for non-admin users)"),
+			"replica":                    prop("integer", "Number of nodes to check when inputs name a workspace or a cluster (preflight only, default all)"),
 			"batch_count":                prop("integer", "Parallel nodes per batch (addon only, default 1)"),
 			"available_ratio":            prop("number", "Success ratio threshold (addon only, default 1.0)"),
 			"security_upgrade":           prop("boolean", "Wait until node idle before upgrade (addon only)"),
@@ -104,6 +106,9 @@ func buildOpsjobCreateBody(p map[string]any) map[string]any {
 	}
 	if v := getStr(p, "workspace_id"); v != "" {
 		body["workspaceId"] = v
+	}
+	if n, ok := getInt(p, "replica"); ok {
+		body["replica"] = n
 	}
 	if _, ok := p["batch_count"]; ok {
 		if n, ok := getInt(p, "batch_count"); ok {

@@ -42,16 +42,23 @@ Use the SaFE MCP tools (streamable HTTP endpoint `<SAFE_URL>/api/v1/safe-mcp/mcp
 | The lines around one stored log line | `workload_log_context` (`doc_id` and `since` from a `workload_logs` line read with `include_ids`) |
 | What the runner controller logged about a CI/CD workload | `workload_arc_logs` |
 | Nodes (filters: `workspace_id`, `cluster_id`, `flavor_id`, `phase`, `available`, `brief`) | `node_list`, `node_get`, `node_status`, `node_reboot_logs`, `node_pod_logs` |
+| The faults recorded for a node (filters: `node_id`, `cluster_id`, `only_open`); a taint set by hand has none, `node_get` shows it | `fault_list`, `node_get` |
 | Clusters | `cluster_list`, `cluster_get`, `cluster_logs` |
+| Hourly GPU allocation and utilization of a cluster, workspace, node or workload; the data disks of its nodes | `cluster_gpu_stats`, `cluster_storage_nodes` |
+| Addons (Helm releases) of a cluster and their health | `addon_list`, `addon_get` |
+| Who can use a workspace; which workspaces accept access requests | `workspace_members`, `workspace_catalog` |
+| The limits that apply to a user in a workspace; the tiers and personal limits of its members | `workspace_effective_policy`, `workspace_member_policies` |
+| Another user: ID by name or email, record, workspaces, settings | `user_list`, `user_get`, `user_workspaces`, `user_settings_get` |
 | OpsJobs (filters: `phase`, `type`, `workspace_id`) | `opsjob_list`, `opsjob_get` |
-| Image-pull and SSH secrets (names only, never values) | `secret_list` |
+| Image-pull and SSH secrets (names only, never values) | `secret_list`, `secret_get` |
+| Stored logs of the SaFE services themselves (system administrators) | `service_logs` |
 | My API keys | `apikey_list`, `apikey_current` |
 
 `workload_logs` and `workload_events` return a bounded amount, newest first unless you pass `order` asc; `node_pod_logs` returns the last `tail_lines` lines of the node agent's log in log order, newest last. `truncated: true` means entries were left out, text was cut, or more matched than came back. For `workload_logs` and `workload_events`, narrow with `since` / `until` or page with `offset`; `workload_logs` also takes `keywords` and `pod_names`. `workload_arc_logs` is bounded and paged the same way; `workload_log_context` returns up to `limit` lines on each side of a line. For `node_pod_logs`, ask for a recent window (`since_seconds`) or fewer lines; it has no paging.
 
 ## Changing things
 
-Writes are tools too: `workload_create`, `workload_update`, `workload_stop`, `workload_resume`, `workload_delete`, `workload_batch_stop`, `workload_batch_delete`; `workspace_create`, `workspace_update`, `workspace_scale`, `workspace_manage_nodes`, `workspace_delete`; `node_create`, `node_update`, `node_reboot`, `node_delete`; `cluster_create`, `cluster_update`, `cluster_manage_nodes`, `cluster_delete`; `opsjob_create`, `opsjob_stop`, `opsjob_delete`; `apikey_create`, `apikey_delete`. Field reference in `references/api-cheatsheet.md`.
+Writes are tools too: `workload_create`, `workload_update`, `workload_stop`, `workload_resume`, `workload_delete`, `workload_batch_stop`, `workload_batch_delete`; `workspace_create`, `workspace_update`, `workspace_scale`, `workspace_manage_nodes`, `workspace_delete`; `workspace_update_teams`, `workspace_set_tiers`, `workspace_set_member_policy`, `workspace_batch_member_policies`, `workspace_set_important_user`; `node_create`, `node_update`, `node_reboot`, `node_retry`, `node_delete`, `node_batch_delete`; `fault_stop`, `fault_delete`; `cluster_create`, `cluster_update`, `cluster_manage_nodes`, `cluster_delete`; `addon_create`, `addon_update`, `addon_delete`; `opsjob_create`, `opsjob_stop`, `opsjob_delete`; `secret_create`, `secret_update`, `secret_delete`; `user_update`, `user_settings_update`; `apikey_create`, `apikey_delete`. Field reference in `references/api-cheatsheet.md`.
 
 - Call `cluster_list`, `flavor_list` and `workspace_list` before creating a workspace or workload, and use the IDs they return.
 - Every write needs the user's approval. A host that holds write tools shows an approval card; in one that does not, ask in chat and wait for a yes. Either way say in one line what you are about to do and to which IDs. If the user denies, nothing was done: say so.

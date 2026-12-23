@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	mcpserver "github.com/AMD-AIG-AIMA/SAFE/common/pkg/mcp/server"
 )
@@ -22,7 +23,42 @@ func clusterTools() []*mcpserver.MCPTool {
 		clusterDelete(),
 		clusterManageNodes(),
 		clusterLogs(),
+		clusterGPUStats(),
+		clusterStorageNodes(),
 	}
+}
+
+func clusterGPUStats() *mcpserver.MCPTool {
+	return restTool("cluster_gpu_stats",
+		"Get the hourly GPU statistics of a cluster (allocation and utilization) by cluster, workspace, namespace, node or workload. "+
+			"System administrators read every dimension; other users read the dimensions workspace, namespace and workload of a workspace they can read, "+
+			"which they have to name. Keep the time range short: every hour of every item is one record.",
+		map[string]any{
+			"cluster_id":      prop("string", "Cluster ID"),
+			"dimension":       propEnum("string", "What the statistics are grouped by", []string{"cluster", "workspace", "namespace", "node", "workload"}),
+			"start_time":      prop("string", "Start of the time range, RFC 3339, e.g. 2026-11-03T08:00:00Z"),
+			"end_time":        prop("string", "End of the time range, same format"),
+			"workspace_id":    prop("string", "Only this workspace, for the dimension workspace"),
+			"namespace":       prop("string", "Only this namespace, which is a workspace ID, for the dimensions namespace and workload"),
+			"node_id":         prop("string", "Only this node, for the dimension node"),
+			"workload_id":     prop("string", "Only this workload, for the dimension workload"),
+			"page":            prop("integer", "Page number, from 1"),
+			"page_size":       prop("integer", "Records per page"),
+			"order_by":        prop("string", "Sort field: utilization or allocated_gpu_count, default the hour"),
+			"order_direction": propEnum("string", "Sort order, default desc", []string{"desc", "asc"}),
+		},
+		restCall{method: http.MethodGet, path: "/clusters/%s/gpu-aggregation/%s/hourly-stats", pathArgs: []string{"cluster_id", "dimension"},
+			required: []string{"start_time", "end_time"},
+			query: []bodyField{{"start_time", "start_time"}, {"end_time", "end_time"}, {"workspace_id", "workspace"}, {"namespace", "namespace"},
+				{"node_id", "node"}, {"workload_id", "workload_name"}, {"page", "page"}, {"page_size", "page_size"},
+				{"order_by", "order_by"}, {"order_direction", "order_direction"}}})
+}
+
+func clusterStorageNodes() *mcpserver.MCPTool {
+	return restTool("cluster_storage_nodes",
+		"List the nodes of a cluster with their data disks: how many each has, how many a storage cluster uses and which one.",
+		map[string]any{"cluster_id": prop("string", "Cluster ID")},
+		restCall{method: http.MethodGet, path: "/clusters/%s/storagenodes", pathArgs: []string{"cluster_id"}})
 }
 
 // clusterCreateFields are the arguments of cluster_create and their REST fields.
@@ -39,6 +75,38 @@ var clusterCreateFields = []bodyField{
 	{"kube_api_server_args", "kubeApiServerArgs"},
 	{"labels", "labels"},
 	{"is_protected", "isProtected"},
+	{"is_control_plane", "isControlPlane"},
+	{"kubelet_max_pods", "kubeletMaxPods"},
+	{"adopt", "adopt"},
+	{"control_plane_ips", "controlPlaneIps"},
+	{"apiserver_port", "apiserverPort"},
+	{"apiserver_server_name", "apiserverServerName"},
+	{"node_template_id", "nodeTemplateId"},
+}
+
+// clusterInstallArgs and clusterAdoptArgs are the arguments cluster_create cannot do without
+// when it installs Kubernetes and when it adopts a cluster that runs already.
+var (
+	clusterInstallArgs = []string{"name", "ssh_secret_id", "nodes", "kube_spray_image", "kube_pods_subnet", "kube_service_address", "kube_version"}
+	clusterAdoptArgs   = []string{"name", "ssh_secret_id", "control_plane_ips"}
+)
+
+// checkClusterCreateArgs returns an error that names the arguments cluster_create misses.
+func checkClusterCreateArgs(p map[string]any) error {
+	required, purpose := clusterInstallArgs, "to install a cluster"
+	if adopt, _ := getBool(p, "adopt"); adopt {
+		required, purpose = clusterAdoptArgs, "to adopt a cluster"
+	}
+	var missing []string
+	for _, arg := range required {
+		if p[arg] == nil {
+			missing = append(missing, arg)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%s required %s", strings.Join(missing, ", "), purpose)
+	}
+	return nil
 }
 
 func clusterList() *mcpserver.MCPTool {
@@ -78,14 +146,15 @@ func clusterGet() *mcpserver.MCPTool {
 
 func clusterCreate() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
-		Name:        "cluster_create",
-		Description: "Create a new Kubernetes cluster",
+		Name: "cluster_create",
+		Description: "Create a new Kubernetes cluster, or with adopt register one that runs already. " +
+			"Installing needs nodes, kube_spray_image, kube_pods_subnet, kube_service_address and kube_version; adopting needs control_plane_ips instead.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"name":                 prop("string", "Cluster name (unique identifier)"),
 				"nodes":                propArray("Control plane node ID list", map[string]any{"type": "string"}),
-				"ssh_secret_id":        prop("string", "SSH secret ID"),
+				"ssh_secret_id":        prop("string", "ID of the SSH secret used to log in to the nodes"),
 				"kube_spray_image":     prop("string", "KubeSpray image address"),
 				"kube_pods_subnet":     prop("string", "Pod subnet, e.g. '10.0.0.0/16'"),
 				"kube_service_address": prop("string", "Service address range, e.g. '10.96.0.0/16'"),
@@ -95,12 +164,23 @@ func clusterCreate() *mcpserver.MCPTool {
 				"kube_api_server_args": propObject("API Server extra arguments (optional)"),
 				"labels":               propObject("Cluster labels (optional)"),
 				"is_protected":         prop("boolean", "Whether to protect the cluster, default false"),
+
+				"is_control_plane":      prop("boolean", "Whether the cluster is the control plane of the platform, default false; not with adopt"),
+				"kubelet_max_pods":      prop("integer", "Maximum number of pods on each node (optional)"),
+				"adopt":                 prop("boolean", "Register a cluster whose Kubernetes runs already instead of installing one, default false"),
+				"control_plane_ips":     propArray("adopt only: IPs of the control plane nodes, from which the kubeconfig is read over SSH", map[string]any{"type": "string"}),
+				"apiserver_port":        prop("integer", "adopt only: port of the Kubernetes API server, default 6443"),
+				"apiserver_server_name": prop("string", "adopt only: TLS server name sent to the Kubernetes API server (optional)"),
+				"node_template_id":      prop("string", "adopt only: node template whose addons are installed on the nodes, default none"),
 			},
-			"required": []string{"name", "nodes", "ssh_secret_id", "kube_spray_image", "kube_pods_subnet", "kube_service_address", "kube_version"},
+			"required": []string{"name", "ssh_secret_id"},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			p, err := parseParams(raw)
 			if err != nil {
+				return nil, err
+			}
+			if err := checkClusterCreateArgs(p); err != nil {
 				return nil, err
 			}
 			return APICall(ctx, http.MethodPost, "/clusters", restBody(p, clusterCreateFields))
@@ -121,6 +201,7 @@ func clusterUpdate() *mcpserver.MCPTool {
 				"labels":           propObject("User-defined labels"),
 				"kube_spray_image": prop("string", "KubeSpray image address"),
 				"kube_version":     prop("string", "Kubernetes version, e.g. '1.35.4'"),
+				"kubelet_max_pods": prop("integer", "Maximum number of pods on each node"),
 			},
 			"required": []string{"cluster_id"},
 		},
@@ -145,6 +226,9 @@ func clusterUpdate() *mcpserver.MCPTool {
 			}
 			if v := getStr(p, "kube_version"); v != "" {
 				body["kubernetesVersion"] = v
+			}
+			if n, ok := getInt(p, "kubelet_max_pods"); ok {
+				body["kubeletMaxPods"] = n
 			}
 			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/clusters/%s", id), body)
 		},
@@ -182,6 +266,8 @@ func clusterManageNodes() *mcpserver.MCPTool {
 				"cluster_id": prop("string", "Cluster ID"),
 				"node_ids":   propArray("Node ID list", map[string]any{"type": "string"}),
 				"action":     propEnum("string", "Action type", []string{"add", "remove"}),
+				"force": prop("boolean", "For remove: take a node out of its workspace first even while workloads still run on it, default false (such a request is refused). "+
+					"The node leaves the cluster, so what runs on it does not survive"),
 			},
 			"required": []string{"cluster_id", "node_ids", "action"},
 		},

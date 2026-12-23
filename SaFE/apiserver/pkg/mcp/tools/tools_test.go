@@ -31,8 +31,8 @@ func findTool(t *testing.T, name string) *mcpserver.MCPTool {
 
 func TestRegisterAllTools_Count(t *testing.T) {
 	t.Parallel()
-	if n := len(RegisterAllTools()); n != 56 {
-		t.Fatalf("RegisterAllTools: got %d tools want 56", n)
+	if n := len(RegisterAllTools()); n != 88 {
+		t.Fatalf("RegisterAllTools: got %d tools want 88", n)
 	}
 }
 
@@ -129,17 +129,23 @@ func TestRegisterAllTools_GroupCounts(t *testing.T) {
 		"apikey_":    0,
 		"secret_":    0,
 		"user_":      0,
+		"addon_":     0,
+		"fault_":     0,
+		"service_":   0,
 	}
 	want := map[string]int{
-		"cluster_":   7,
-		"workspace_": 7,
+		"cluster_":   9,
+		"workspace_": 16,
 		"flavor_":    3,
-		"node_":      10,
+		"node_":      12,
 		"workload_":  18,
 		"opsjob_":    5,
 		"apikey_":    4,
-		"secret_":    1,
-		"user_":      1,
+		"secret_":    5,
+		"user_":      7,
+		"addon_":     5,
+		"fault_":     3,
+		"service_":   1,
 	}
 	for _, tl := range RegisterAllTools() {
 		for prefix := range counts {
@@ -321,6 +327,22 @@ func minimalArgsForTool(name string) json.RawMessage {
 		"template_id":          "tmpl-1",
 		"doc_id":               "doc-1",
 		"since":                "2026-11-03T08:00:00.000Z",
+		"user_id":              "user-1",
+		"user_ids":             []string{"user-1"},
+		"workload_kind":        "PyTorchJob",
+		"tier":                 "gold",
+		"important":            true,
+		"addon_id":             "addon-1",
+		"release_name":         "release-1",
+		"template":             "template-1",
+		"dimension":            "cluster",
+		"start_time":           "2026-11-03T08:00:00Z",
+		"end_time":             "2026-11-03T09:00:00Z",
+		"fault_id":             "fault-1",
+		"secret_id":            "secret-1",
+		"params":               []map[string]any{{"username": "u"}},
+		"service_name":         "primus-safe-apiserver",
+		"enable_notification":  true,
 	}
 	for k, v := range defaults {
 		args[k] = v
