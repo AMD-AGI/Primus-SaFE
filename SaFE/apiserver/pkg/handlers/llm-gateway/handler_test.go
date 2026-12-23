@@ -1019,7 +1019,8 @@ func TestReplaceApimKeyRestoresAfterItsDeadline(t *testing.T) {
 	}
 }
 
-// lockStub runs the callback as the lock of a binding does, then returns err. It keeps the deadline of the lock.
+// lockStub waits before it runs the callback, as the lock of a binding may, then returns err. It keeps the deadline of
+// the lock.
 type lockStub struct {
 	*mock_client.MockInterface
 	err      error
@@ -1028,11 +1029,12 @@ type lockStub struct {
 
 func (l *lockStub) WithLLMBindingAdvisoryLock(ctx context.Context, _ string, fn func(context.Context) error) error {
 	l.deadline, _ = ctx.Deadline()
+	time.Sleep(20 * time.Millisecond)
 	return errors.Join(fn(ctx), l.err)
 }
 
-// TestChangeBinding checks that the lock outlives the change by the time of an undo, and that a database error of the lock
-// is not shown to the caller.
+// TestChangeBinding checks that the lock outlives the change by the time of an undo, however long the lock took, and that
+// a database error of the lock is not shown to the caller.
 func TestChangeBinding(t *testing.T) {
 	lock := &lockStub{err: errors.New("dial tcp db.internal:5432: connection refused")}
 	handler := &Handler{dbClient: lock}
@@ -1045,7 +1047,7 @@ func TestChangeBinding(t *testing.T) {
 		deadline, _ = ctx.Deadline()
 		return nil
 	}))
-	assert.InDelta(t, litellmRollbackTimeout.Seconds(), lock.deadline.Sub(deadline).Seconds(), 1)
+	assert.Equal(t, litellmRollbackTimeout, lock.deadline.Sub(deadline))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 	assert.NotContains(t, w.Body.String(), "db.internal")
 }

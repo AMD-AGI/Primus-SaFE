@@ -201,13 +201,14 @@ func (h *Handler) CreateBinding(c *gin.Context) {
 // changeBinding runs change while it holds the lock of the binding stored under email, and reports
 // whether it succeeded. A failure is answered to the caller. The work has its own deadline, so a
 // caller that disconnects does not leave it half done, and the lock outlives it by the time an undo
-// may take (restoreApimKey).
+// may take (restoreApimKey). Waiting for the lock counts as work.
 func (h *Handler) changeBinding(c *gin.Context, email string, change func(context.Context) error) bool {
-	lockCtx, cancelLock := context.WithTimeout(context.Background(), createBindingOperationTimeout+litellmRollbackTimeout)
+	deadline := time.Now().Add(createBindingOperationTimeout)
+	lockCtx, cancelLock := context.WithDeadline(context.Background(), deadline.Add(litellmRollbackTimeout))
 	defer cancelLock()
 
 	err := h.withLLMBindingAdvisoryLock(lockCtx, email, func(lockedCtx context.Context) error {
-		opCtx, cancel := context.WithTimeout(lockedCtx, createBindingOperationTimeout)
+		opCtx, cancel := context.WithDeadline(lockedCtx, deadline)
 		defer cancel()
 		return change(opCtx)
 	})
