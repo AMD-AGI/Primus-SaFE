@@ -58,6 +58,11 @@
           </el-tag>
         </template>
       </el-table-column>
+      <el-table-column prop="actorClientId" label="Acting Party" width="200" show-overflow-tooltip>
+        <template #default="{ row }">
+          {{ row.actorClientId || '-' }}
+        </template>
+      </el-table-column>
       <el-table-column prop="action" label="Action" width="220">
         <template #default="{ row }">
           <span class="font-medium">{{ row.action }}</span>
@@ -186,6 +191,39 @@
         </div>
       </div>
 
+      <!-- Acting Party Section -->
+      <div v-if="selectedLog.actorClientId" class="detail-section">
+        <div class="detail-label">
+          <div class="w-1 h-4 bg-[var(--safe-primary)] mr-2 rounded-sm"></div>
+          <span>Acting Party</span>
+        </div>
+        <div class="trace-id-wrapper">
+          <span class="trace-id-text">{{ selectedLog.actorClientId }}</span>
+          <el-button
+            size="small"
+            :icon="CopyDocument"
+            @click="copyText(selectedLog.actorClientId)"
+            text
+          >
+            Copy
+          </el-button>
+        </div>
+      </div>
+
+      <!-- Token ID Section -->
+      <div v-if="selectedLog.tokenJti" class="detail-section">
+        <div class="detail-label">
+          <div class="w-1 h-4 bg-[var(--safe-primary)] mr-2 rounded-sm"></div>
+          <span>Token ID</span>
+        </div>
+        <div class="trace-id-wrapper">
+          <span class="trace-id-text">{{ selectedLog.tokenJti }}</span>
+          <el-button size="small" :icon="CopyDocument" @click="copyText(selectedLog.tokenJti)" text>
+            Copy
+          </el-button>
+        </div>
+      </div>
+
       <!-- Request Body Section -->
       <div class="detail-section">
         <div class="detail-label">
@@ -236,6 +274,7 @@ const userTypeFilters = [
   { text: 'default', value: 'default' },
   { text: 'sso', value: 'sso' },
   { text: 'apikey', value: 'apikey' },
+  { text: 'delegated', value: 'delegated' },
 ]
 
 const httpMethodSelectedValues = ref<string[]>([])

@@ -25,6 +25,8 @@ type Identity struct {
 	ID    string
 	Name  string
 	Email string
+	// Unnamed is set when the credential carries no name, as a delegated token does. Name is then ID.
+	Unnamed bool
 	// PreferredName is the SSO login name the issuer reported (the preferred_username claim, or the
 	// preferred_username of an introspection answer). Its local part is the NTID stamped on workloads. Empty when none.
 	PreferredName string
