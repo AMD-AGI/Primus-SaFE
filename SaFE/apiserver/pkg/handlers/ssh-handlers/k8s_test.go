@@ -199,6 +199,17 @@ func TestAuthUser(t *testing.T) {
 	err = h.authUser(context.Background(), &UserInfo{User: "admin"}, workload)
 	testifyassert.Error(t, err)
 
+	// A shell in an evaluation that holds API keys shows them: the owner of the workload is
+	// refused, a system administrator is not.
+	evaluation := workload.DeepCopy()
+	evaluation.Labels[v1.OpsJobIdLabel] = "wl-1"
+	evaluation.Labels[v1.OpsJobTypeLabel] = string(v1.OpsJobEvaluationType)
+	testifyassert.NoError(t, h.authUser(context.Background(), &UserInfo{User: "owner"}, evaluation))
+	evaluation.Spec.Secrets = []v1.SecretEntity{{Id: "wl-1-keys", Type: v1.SecretGeneral, AsEnv: true}}
+	testifyassert.Error(t, h.authUser(context.Background(), &UserInfo{User: "owner"}, evaluation))
+	testifyassert.Error(t, h.authUserAsRequestIdentity(context.Background(), &UserInfo{User: "owner"}, evaluation))
+	testifyassert.NoError(t, h.authUserAsRequestIdentity(context.Background(), &UserInfo{User: "admin"}, evaluation))
+
 	// Unknown user is rejected.
 	err = h.authUser(context.Background(), &UserInfo{User: "nobody"}, workload)
 	testifyassert.Error(t, err)

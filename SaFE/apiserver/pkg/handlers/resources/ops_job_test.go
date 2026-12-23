@@ -981,10 +981,10 @@ func TestAuthGetOpsJob(t *testing.T) {
 		string(v1.OpsJobDumpLogType), string(v1.OpsJobAddonType),
 		string(v1.OpsJobModelPrewarmType), "other",
 	} {
-		testifyassert.NoError(t, h.authGetOpsJob(c, "ws-1", opsType))
+		testifyassert.NoError(t, h.authGetOpsJob(c, "ws-1", opsType, ""))
 	}
 	// Cluster-scoped model-prewarm list/detail has no workspace label.
-	testifyassert.NoError(t, h.authGetOpsJob(c, "", string(v1.OpsJobModelPrewarmType)))
+	testifyassert.NoError(t, h.authGetOpsJob(c, "", string(v1.OpsJobModelPrewarmType), ""))
 }
 
 func TestParseCreateOpsJobRequest(t *testing.T) {

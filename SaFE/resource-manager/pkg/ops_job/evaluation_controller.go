@@ -6,16 +6,19 @@
 package ops_job
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
@@ -32,6 +35,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonjob "github.com/AMD-AIG-AIMA/SAFE/common/pkg/ops_job"
 	commons3 "github.com/AMD-AIG-AIMA/SAFE/common/pkg/s3"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
@@ -182,7 +186,7 @@ func (r *EvaluationJobReconciler) handle(ctx context.Context, job *v1.OpsJob) (c
 		return ctrlruntime.Result{}, err
 	}
 	if secret != nil {
-		if err = r.Create(ctx, secret); client.IgnoreAlreadyExists(err) != nil {
+		if err = r.applyEvaluationSecret(ctx, job, secret); err != nil {
 			klog.ErrorS(err, "failed to create evaluation secret", "job", job.Name)
 			return ctrlruntime.Result{}, err
 		}
@@ -528,6 +532,28 @@ func (r *EvaluationJobReconciler) generateEvaluationSecret(job *v1.OpsJob, works
 		return nil, err
 	}
 	return secret, nil
+}
+
+// applyEvaluationSecret creates the Secret of an evaluation job. One that exists already is brought
+// to the wanted data when the job controls it; any other is an error that fails the job.
+func (r *EvaluationJobReconciler) applyEvaluationSecret(ctx context.Context, job *v1.OpsJob, secret *corev1.Secret) error {
+	err := r.Create(ctx, secret)
+	if !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	existing := &corev1.Secret{}
+	if err = r.Get(ctx, client.ObjectKeyFromObject(secret), existing); err != nil {
+		// A cache that does not show the Secret yet is not a missing Secret, which fails the job.
+		return fmt.Errorf("failed to read the existing secret %s: %v", secret.Name, err)
+	}
+	if !metav1.IsControlledBy(existing, job) {
+		return commonerrors.NewBadRequest(fmt.Sprintf("the secret %s exists and does not belong to the job", secret.Name))
+	}
+	if maps.EqualFunc(existing.Data, secret.Data, bytes.Equal) {
+		return nil
+	}
+	existing.Data = secret.Data
+	return r.Update(ctx, existing)
 }
 
 // extractParentDir extracts the parent directory from a path

@@ -752,6 +752,15 @@ func (h *Handler) authWorkloadUpdate(c *gin.Context, adminWorkload *v1.Workload,
 			return nil, err
 		}
 	}
+	// An evaluation that holds API keys would hand them to whatever it runs instead, so what it
+	// runs is changed by a system administrator only.
+	if commonworkload.HoldsEvaluationKeys(adminWorkload) &&
+		(request.EntryPoints != nil || request.Images != nil || request.Env != nil) {
+		if err = h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
+			Context: c.Request.Context(), User: requestUser, UserId: c.GetString(common.UserId)}, false); err != nil {
+			return nil, err
+		}
+	}
 	// A change to a workload that mounts whole volumes changes what runs with them, so it takes
 	// the administrator its creation took.
 	if v1.GetAnnotation(adminWorkload, v1.WorkloadUserDirMountsOffAnnotation) == v1.TrueStr {

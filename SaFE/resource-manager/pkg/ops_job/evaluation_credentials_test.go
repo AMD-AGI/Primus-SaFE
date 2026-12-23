@@ -23,6 +23,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonsecret "github.com/AMD-AIG-AIMA/SAFE/common/pkg/secret"
 )
 
@@ -128,6 +129,45 @@ func TestEvaluation_CommandPassesTheKeysOn(t *testing.T) {
 	var judge map[string]string
 	require.NoError(t, json.Unmarshal([]byte(after("--judge-model-args")), &judge))
 	require.Equal(t, map[string]string{"model_id": "judge", "api_url": "http://j", "api_key": testJudgeKey}, judge)
+}
+
+// A Secret that has the name already is used when it is the job's own, as after a pass that ended
+// before it made the workload. Any other fails the job.
+func TestEvaluation_UsesOnlyItsOwnSecret(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	job := evalJobWithKeys("eval-1")
+	own, err := (&EvaluationJobReconciler{OpsJobBaseReconciler: &OpsJobBaseReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).Build()}}).generateEvaluationSecret(job, "ws1")
+	require.NoError(t, err)
+
+	foreign := own.DeepCopy()
+	foreign.OwnerReferences = nil
+	stale := own.DeepCopy()
+	stale.Data = map[string][]byte{evalModelKeyEnv: []byte("old")}
+	for name, tc := range map[string]struct {
+		existing *corev1.Secret
+		wantErr  bool
+	}{
+		"own": {own, false}, "of someone else": {foreign, true}, "own with other keys": {stale, false},
+	} {
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job.DeepCopy(), tc.existing.DeepCopy()).WithStatusSubresource(&v1.OpsJob{}).Build()
+		r := &EvaluationJobReconciler{OpsJobBaseReconciler: &OpsJobBaseReconciler{Client: cl}}
+		_, err := r.handle(context.Background(), job.DeepCopy())
+		workload := &v1.Workload{}
+		found := cl.Get(context.Background(), client.ObjectKey{Name: job.Name}, workload) == nil
+		if tc.wantErr {
+			require.True(t, commonerrors.IsNonRetryableError(err), "%s: the job must fail, got %v", name, err)
+			require.False(t, found, "%s: no workload may take the Secret", name)
+			continue
+		}
+		require.NoError(t, err, name)
+		require.True(t, found, name)
+		got := &corev1.Secret{}
+		require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(own), got))
+		require.Equal(t, own.Data, got.Data, name)
+	}
 }
 
 // An evaluation without keys makes no Secret.

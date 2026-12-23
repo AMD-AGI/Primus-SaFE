@@ -837,6 +837,20 @@ func IsModelPrewarm(w *v1.Workload) bool {
 	return IsOpsJob(w) && v1.GetOpsJobType(w) == string(v1.OpsJobModelPrewarmType)
 }
 
+// HoldsEvaluationKeys returns true if the workload is the evaluation of an ops job that takes API
+// keys from a Secret. The user it belongs to may use the keys through it but not read them.
+func HoldsEvaluationKeys(w *v1.Workload) bool {
+	if !IsOpsJob(w) || v1.GetOpsJobType(w) != string(v1.OpsJobEvaluationType) {
+		return false
+	}
+	for _, s := range w.Spec.Secrets {
+		if s.AsEnv {
+			return true
+		}
+	}
+	return false
+}
+
 // IsPostTraining returns true if the workload belongs to a Post Training run.
 func IsPostTraining(w *v1.Workload) bool {
 	return v1.GetLabel(w, v1.PostTrainingRunIdLabel) != ""

@@ -26,6 +26,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
@@ -359,19 +360,7 @@ func (h *Handler) createModel(c *gin.Context) (interface{}, error) {
 // workspace) are visible to everyone; otherwise only the owner, members of the
 // model's workspace, and system administrators may see it.
 func canViewModel(user *v1.User, owner, workspace string) bool {
-	if workspace == "" {
-		return true
-	}
-	if user == nil {
-		return false
-	}
-	if user.IsSystemAdmin() || user.IsSystemAdminReadonly() {
-		return true
-	}
-	if owner != "" && user.Name == owner {
-		return true
-	}
-	return commonuser.HasWorkspaceRight(user, workspace)
+	return authority.CanViewModel(user, owner, workspace)
 }
 
 // canAccessWorkspace reports whether a user may access resources scoped to the
