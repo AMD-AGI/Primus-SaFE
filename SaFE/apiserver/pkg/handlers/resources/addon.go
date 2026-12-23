@@ -220,9 +220,10 @@ func (h *Handler) listAddon(c *gin.Context) (interface{}, error) {
 		return addonList.Items[i].Name < addonList.Items[j].Name
 	})
 	cluster := c.GetString(common.Name)
+	withValues := h.requireSystemAdminRead(c) == nil
 	for i := range addonList.Items {
 		if item := &addonList.Items[i]; cluster == "" || addonOnCluster(item, cluster) {
-			result.Items = append(result.Items, cvtToAddonResponseBody(item))
+			result.Items = append(result.Items, cvtToReadAddonResponse(item, withValues))
 		}
 	}
 	result.TotalCount = len(result.Items)
@@ -244,7 +245,17 @@ func (h *Handler) getAddon(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cvtToAddonResponseBody(addon), nil
+	return cvtToReadAddonResponse(addon, h.requireSystemAdminRead(c) == nil), nil
+}
+
+// cvtToReadAddonResponse converts an addon for a user who reads it. Every user may read addons, and
+// the Helm values and notes may hold credentials, so these are left out unless withValues is set.
+func cvtToReadAddonResponse(addon *v1.Addon, withValues bool) view.AddonResponseBody {
+	result := cvtToAddonResponseBody(addon)
+	if !withValues {
+		result.Values, result.Status.Values, result.Status.Notes = "", "", ""
+	}
+	return result
 }
 
 // getClusterAddon gets the Addon named in the path, as not found when it is on another cluster than the path's.

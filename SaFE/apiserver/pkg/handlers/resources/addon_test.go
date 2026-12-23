@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -307,6 +308,29 @@ func TestGetAddonHandler(t *testing.T) {
 	c.Params = gin.Params{{Key: common.AddonName, Value: "addon-1"}}
 	h.GetAddon(c)
 	assert.Equal(t, http.StatusOK, rsp.Code)
+}
+
+// Every user reads addons; their Helm values and notes, which may hold credentials, are for
+// system administrators, read-only ones included.
+func TestAddonValues_AreForSystemAdministrators(t *testing.T) {
+	addon := newHelmAddon("addon-1")
+	addon.Spec.AddonSource.HelmRepository.Values = "password: VALUE"
+	addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Status: "deployed", Values: "password: VALUE", Notes: "VALUE"}
+	for user, visible := range map[string]bool{"member1": false, "auditor": true, "admin": true} {
+		h, _ := accessHandler(t, addon.DeepCopy(), genUserFixture("auditor", []v1.UserRole{v1.SystemAdminReadonlyRole}, nil, nil))
+		c := accessContext(user, http.MethodGet, "")
+		c.Params = gin.Params{{Key: common.AddonName, Value: "addon-1"}}
+		one, err := h.getAddon(c)
+		testifyassert.NoError(t, err, user)
+		all, err := h.listAddon(accessContext(user, http.MethodGet, ""))
+		testifyassert.NoError(t, err, user)
+		for what, got := range map[string]any{"get": one, "list": all} {
+			raw, err := json.Marshal(got)
+			testifyassert.NoError(t, err)
+			testifyassert.Contains(t, string(raw), `"status":"deployed"`, "%s by %s", what, user)
+			assert.Equal(t, visible, strings.Contains(string(raw), "VALUE"), "%s by %s: %s", what, user, raw)
+		}
+	}
 }
 
 func TestGetAdminAddon(t *testing.T) {
