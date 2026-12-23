@@ -948,6 +948,59 @@ func TestBindingChangesTakeTheLock(t *testing.T) {
 	}
 }
 
+// TestBindingChangeFailures checks the answers when a step of updating or deleting a binding fails. The row stays as long
+// as its virtual key is not deleted.
+func TestBindingChangeFailures(t *testing.T) {
+	const email = "a@amd.com"
+	stored := &dbclient.LLMGatewayUserBinding{UserEmail: email, LiteLLMKeyHash: "hash123456789012345", KeyAlias: email}
+	failed := errors.New("db unavailable")
+	for _, tt := range []struct {
+		name, method string
+		binding      *dbclient.LLMGatewayUserBinding
+		getErr       error
+		hashStatus   int // of the delete by hash, 0 when LiteLLM is not asked
+		aliasStatus  int
+		deleteErr    error
+		code         int
+	}{
+		{name: "update, the row cannot be read", method: http.MethodPut, getErr: failed, code: http.StatusInternalServerError},
+		{name: "update, no binding", method: http.MethodPut, code: http.StatusNotFound},
+		{name: "delete, the row cannot be read", method: http.MethodDelete, getErr: failed, code: http.StatusInternalServerError},
+		{name: "delete, LiteLLM fails", method: http.MethodDelete, binding: stored, hashStatus: http.StatusInternalServerError, code: http.StatusInternalServerError},
+		{name: "delete, LiteLLM fails for the alias", method: http.MethodDelete, binding: stored, hashStatus: http.StatusNotFound,
+			aliasStatus: http.StatusInternalServerError, code: http.StatusInternalServerError},
+		{name: "delete, the row cannot be deleted", method: http.MethodDelete, binding: stored, hashStatus: http.StatusOK, deleteErr: failed,
+			code: http.StatusInternalServerError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mockDB := mock_client.NewMockInterface(gomock.NewController(t))
+			litellm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body DeleteKeyRequest
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				if len(body.Keys) > 0 {
+					w.WriteHeader(tt.hashStatus)
+				} else {
+					w.WriteHeader(tt.aliasStatus)
+				}
+			}))
+			defer litellm.Close()
+			handler := newTestHandler(t, mockDB, litellm)
+			mockDB.EXPECT().GetLLMBindingByEmail(gomock.Any(), email).Return(tt.binding, tt.getErr)
+			if tt.deleteErr != nil {
+				mockDB.EXPECT().DeleteLLMBinding(gomock.Any(), email).Return(tt.deleteErr)
+			}
+
+			router := gin.New()
+			router.Use(func(c *gin.Context) { setUserContext(c, "user1", email) })
+			router.PUT("/binding", handler.UpdateBinding)
+			router.DELETE("/binding", handler.DeleteBinding)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(tt.method, "/binding", strings.NewReader(`{"apim_key":"new-apim-key"}`)))
+			assert.Equal(t, tt.code, w.Code)
+		})
+	}
+}
+
 func TestDeleteBinding_FallbackToAlias(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
