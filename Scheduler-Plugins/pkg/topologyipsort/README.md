@@ -16,6 +16,7 @@ The TopologyIPSort plugin is a Kubernetes scheduler plugin that implements topol
 
 The plugin implements multiple scheduler framework extension points:
 
+- **PreScore Plugin**: Looks up the node of the scored pod once per scheduling cycle
 - **Score Plugin**: Scores nodes based on IP topology
 - **Queue Sort Plugin**: Sorts pods in the scheduling queue
 - **Permit Plugin**: Controls pod admission with co-scheduling logic
@@ -170,15 +171,22 @@ that node gets the maximum score and the other candidates get the minimum. A pod
 5. **Units**: The topology annotations give a unit in nodes, the product of the four counts divided by 8 and
    rounded up. Whole units are taken from a rack where the racks allow it
 6. **Placed pods**: A pod that already has a node keeps it. The group needs the nodes it holds plus one node
-   for each pod without a node
+   for each pod without a node. When a pod is on another node than planned, or the planned node of the scored
+   pod is taken or no longer passes the filters, the plan is built again around the placed pods
+7. **Sampling**: On a cluster of more than 100 nodes, kube-scheduler by default scores only a part of the nodes
+   when many pass the filters. When the planned node is not in that part, the rules above select a free node of
+   it for that cycle. The next cycle scores other nodes, possibly none in the rack of the group, so a group can
+   end on more racks than planned. `percentageOfNodesToScore: 100` in the scheduler configuration avoids this
 
 ### Queue Sorting
 
 The plugin implements custom queue sorting logic:
 
 1. **Priority-based**: Higher priority pods come first
-2. **Pod Group Ordering**: Pods within the same group are ordered by replica type and index
-3. **Creation Time**: PodGroups are ordered by creation timestamp
+2. **Pod Group Ordering**: Pods within the same group are ordered by replica type and index, and by name when
+   those are equal. Groups of the same name in different namespaces are different groups
+3. **Creation Time**: PodGroups are ordered by creation timestamp, then by namespace and name. Pods without a
+   PodGroup, and pods whose PodGroup is not found, come after them
 
 ### Co-scheduling
 
