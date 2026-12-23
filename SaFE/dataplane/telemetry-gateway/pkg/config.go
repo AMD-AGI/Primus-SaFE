@@ -209,9 +209,10 @@ type CacheConfig struct {
 	// bindings and the Slurm/Spur jobs. Zero leaves them to device reports and
 	// the reconcile.
 	PollInterval time.Duration `yaml:"poll_interval"`
-	// BindingQueryURL turns on Autopilot GPU-to-pod bindings: an instant-query
-	// endpoint queried once per poll and reconcile (see cache.BindingConfig).
-	// Empty leaves them off; the other binding fields default when empty.
+	// BindingQueryURL turns on Autopilot's GPU-to-pod and NIC-to-pod bindings: an
+	// instant-query endpoint queried once per poll and reconcile for each (see
+	// cache.BindingConfig). Empty leaves both off. BindingMetric and BindingLabels
+	// are the GPU binding's and default when empty; BindingMaxStale is for both.
 	BindingQueryURL string              `yaml:"binding_query_url"`
 	BindingMetric   string              `yaml:"binding_metric"`
 	BindingMaxStale time.Duration       `yaml:"binding_max_stale"`
@@ -240,6 +241,11 @@ func (c CacheConfig) bindingConfig() cache.BindingConfig {
 		MaxStale: c.BindingMaxStale,
 		Labels:   c.BindingLabels,
 	}
+}
+
+// nicBindingConfig reads the NIC bindings from where the GPU bindings are.
+func (c CacheConfig) nicBindingConfig() cache.BindingConfig {
+	return cache.BindingConfig{QueryURL: c.BindingQueryURL, MaxStale: c.BindingMaxStale}
 }
 
 // PodsConfig controls the Pod informer, which records the Pods SaFE dispatches

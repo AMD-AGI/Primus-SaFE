@@ -29,10 +29,9 @@ const (
 // BindingConfig points the cache at one of Autopilot's device-to-pod binding
 // metrics, autopilot_gpu_pod_binding by default. Autopilot is the allocator in
 // SaFE clusters, so its binding is the ground truth for which workload holds a
-// GPU, ahead of what device-exporter infers from containerd. Another device
-// kind's binding, such as autopilot_nic_pod_binding, is one more BindingConfig
-// passed to EnableBindings with that metric and its labels: the overlay is
-// keyed by node and device address, which a NIC has as well.
+// GPU, ahead of what device-exporter infers from containerd. NIC bindings are
+// read by EnableNICBindings: several pods can hold one NIC, which the overlay
+// here, one workload per device, cannot say.
 type BindingConfig struct {
 	// QueryURL is a Prometheus-compatible instant-query endpoint, e.g.
 	// http://vmselect:8481/select/0/prometheus/api/v1/query. Empty disables
@@ -80,8 +79,8 @@ func BindingQueryFailures() uint64 { return bindingQueryFailures.Load() }
 // BindingEntries is the number of bindings currently attributing a GPU.
 func BindingEntries() int64 { return bindingEntries.Load() }
 
-// WriteBindingMetrics writes both binding metrics in the Prometheus text
-// format, for hosts without a client_golang registry.
+// WriteBindingMetrics writes the GPU and NIC binding metrics in the Prometheus
+// text format, for hosts without a client_golang registry.
 func WriteBindingMetrics(w io.Writer) {
 	fmt.Fprintf(w, "# HELP telemetry_gateway_gpu_binding_query_failures_total Failed queries for the Autopilot GPU-to-pod binding metric.\n")
 	fmt.Fprintf(w, "# TYPE telemetry_gateway_gpu_binding_query_failures_total counter\n")
@@ -89,6 +88,7 @@ func WriteBindingMetrics(w io.Writer) {
 	fmt.Fprintf(w, "# HELP telemetry_gateway_gpu_binding_entries GPU-to-pod bindings currently used for workload attribution.\n")
 	fmt.Fprintf(w, "# TYPE telemetry_gateway_gpu_binding_entries gauge\n")
 	fmt.Fprintf(w, "telemetry_gateway_gpu_binding_entries %d\n", BindingEntries())
+	writeNICBindingMetrics(w)
 }
 
 // gpuBinding is one GPU held by one pod, as the binding metric reports it.
@@ -108,6 +108,8 @@ type bindingSource struct {
 	cfg    BindingConfig
 	client *http.Client
 	now    func() time.Time
+	// failures counts the failed queries of this source's kind.
+	failures *atomic.Uint64
 
 	last   []gpuBinding
 	lastOK time.Time
@@ -135,7 +137,7 @@ func newBindingSource(cfg BindingConfig) *bindingSource {
 			*l.got = l.def
 		}
 	}
-	return &bindingSource{cfg: cfg, client: &http.Client{Timeout: bindingQueryTimeout}, now: time.Now}
+	return &bindingSource{cfg: cfg, client: &http.Client{Timeout: bindingQueryTimeout}, now: time.Now, failures: &bindingQueryFailures}
 }
 
 // current returns the bindings for this refresh: a fresh result, or the last
@@ -146,7 +148,7 @@ func (s *bindingSource) current(ctx context.Context) []gpuBinding {
 		s.last, s.lastOK = b, s.now()
 		return b
 	}
-	bindingQueryFailures.Add(1)
+	s.failures.Add(1)
 	if s.last == nil {
 		klog.Warningf("WorkloadCache binding query failed: %v", err)
 		return nil

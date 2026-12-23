@@ -136,6 +136,8 @@ type sources struct {
 	// workloads they name.
 	bindings         []gpuBinding
 	bindingWorkloads map[string]*WorkloadInfo
+	// nicBindings are the Autopilot NIC bindings, which name pods only.
+	nicBindings []gpuBinding
 }
 
 // forgetEndedPods drops the event of an ended pod once a database read that
@@ -179,6 +181,8 @@ type WorkloadCache struct {
 	// membership. Used to attribute a GPU container (which reports its slurm
 	// job_id) to the owning workload.
 	jobWorkloadMap map[string]*WorkloadInfo
+	// "nodeName|address" -> who holds the NIC there, from the NIC bindings.
+	nicWorkloadMap map[string][]NICHolder
 	// ambiguousNodes is how many nodes have a GPU container that several
 	// workloads on the node could own, so it is attributed to none.
 	ambiguousNodes int
@@ -187,8 +191,10 @@ type WorkloadCache struct {
 	srcMu sync.Mutex
 	src   sources
 
-	// bindings is empty unless EnableBindings was called.
-	bindings []*bindingSource
+	// bindings is empty unless EnableBindings was called, nicBindings nil unless
+	// EnableNICBindings was.
+	bindings    []*bindingSource
+	nicBindings *bindingSource
 
 	// loadMu runs one database load at a time, so a slow one cannot swap in a
 	// source read from an older snapshot than the one it replaces.
@@ -384,6 +390,7 @@ func (c *WorkloadCache) Stats() map[string]int {
 		"pod_workload":         len(c.podWorkloadMap),
 		"pod_uid_workload":     len(c.podUIDWorkloadMap),
 		"address_workload":     len(c.addressWorkloadMap),
+		"nic_workload":         len(c.nicWorkloadMap),
 		"node_device_workload": len(c.nodeDeviceWorkloadMap),
 		"node_workload":        len(c.nodeWorkloadMap),
 		"job_workload":         len(c.jobWorkloadMap),
@@ -437,12 +444,14 @@ func (c *WorkloadCache) refresh(ctx context.Context) {
 		keep("autopilot bindings", err)
 		return
 	}
+	nicBindings := c.loadNICBindings(ctx)
 
 	c.srcMu.Lock()
 	c.src.dbPods = dbPods
 	c.src.slurm = slurm
 	c.src.devices, c.src.containers, c.src.gpuIndex = devices, containers, gpuIndex
 	c.src.bindings, c.src.bindingWorkloads = bindings, bindingWorkloads
+	c.src.nicBindings = nicBindings
 	c.src.forgetEndedPods(start)
 	c.rebuildLocked()
 	c.srcMu.Unlock()
@@ -469,9 +478,11 @@ func (c *WorkloadCache) poll(ctx context.Context) {
 		klog.Errorf("WorkloadCache poll keeps the previous maps: autopilot bindings: %v", err)
 		return
 	}
+	nicBindings := c.loadNICBindings(ctx)
 	c.srcMu.Lock()
 	c.src.slurm = slurm
 	c.src.bindings, c.src.bindingWorkloads = bindings, bindingWorkloads
+	c.src.nicBindings = nicBindings
 	c.rebuildLocked()
 	c.srcMu.Unlock()
 }
@@ -536,6 +547,8 @@ func (c *WorkloadCache) rebuildLocked() {
 		bindingEntries.Store(int64(used))
 		overlay.apply(addressMap, deviceMap)
 	}
+	nicMap, nicUsed := buildNICMap(s.nicBindings, uidMap)
+	nicBindingEntries.Store(int64(nicUsed))
 
 	c.mu.Lock()
 	c.podWorkloadMap = podMap
@@ -543,6 +556,7 @@ func (c *WorkloadCache) rebuildLocked() {
 	c.nodeWorkloadMap = nodeMap
 	c.nodeDeviceWorkloadMap = deviceMap
 	c.addressWorkloadMap = addressMap
+	c.nicWorkloadMap = nicMap
 	c.jobWorkloadMap = jobMap
 	c.ambiguousNodes = ambiguous
 	c.mu.Unlock()

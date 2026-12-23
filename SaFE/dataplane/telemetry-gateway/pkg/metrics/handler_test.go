@@ -19,19 +19,24 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/dataplane/telemetry-gateway/pkg/cache"
 )
 
-// stubLookup resolves a workload by node+gpu index only, which is the channel
-// a job with no pod has.
+// stubLookup resolves a workload by node+gpu index, which is the channel a job
+// with no pod has, by pod name and by NIC.
 type stubLookup struct {
 	nodeDevice map[string]*cache.WorkloadInfo
+	pods       map[string]*cache.WorkloadInfo
+	nics       map[string][]cache.NICHolder
 }
 
 func (s stubLookup) LookupByAddress(string, string) *cache.WorkloadInfo { return nil }
 func (s stubLookup) LookupByNodeDevice(nodeName, gpuID string) *cache.WorkloadInfo {
 	return s.nodeDevice[nodeName+":"+gpuID]
 }
-func (s stubLookup) LookupByPodName(string) *cache.WorkloadInfo { return nil }
-func (s stubLookup) LookupByPodUID(string) *cache.WorkloadInfo  { return nil }
-func (s stubLookup) Stats() map[string]int                      { return map[string]int{} }
+func (s stubLookup) LookupByPodName(name string) *cache.WorkloadInfo { return s.pods[name] }
+func (s stubLookup) LookupByPodUID(string) *cache.WorkloadInfo       { return nil }
+func (s stubLookup) Stats() map[string]int                           { return map[string]int{} }
+func (s stubLookup) LookupNIC(nodeName, address string) []cache.NICHolder {
+	return s.nics[cache.AddressKey(nodeName, address)]
+}
 
 // collector stands in for the metric store the gateway forwards to, recording
 // the name of every series it is sent.

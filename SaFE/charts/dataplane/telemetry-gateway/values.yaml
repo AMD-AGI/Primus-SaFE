@@ -162,11 +162,12 @@ cache:
   # How often what no event reports is reread: the Autopilot bindings and the
   # Slurm/Spur jobs. "0s" leaves them to device reports and the reconcile.
   pollInterval: "30s"
-  # Instant-query endpoint serving Autopilot's autopilot_gpu_pod_binding, which
-  # attributes the GPUs of Pods on virtual-kubelet nodes, such as the data
+  # Instant-query endpoint serving Autopilot's autopilot_gpu_pod_binding and
+  # autopilot_nic_pod_binding, which attribute the GPUs and the RDMA counters
+  # (amd_rdma_*) of Pods on virtual-kubelet nodes, such as the data
   # plane's own vmselect (the victoriametrics chart's VMCluster "dataplane"):
   # http://vmselect-dataplane.<namespace>.svc:8481/select/0/prometheus/api/v1/query.
-  # The data plane suite sets it. Only the GPU binding is read. Empty disables it.
+  # The data plane suite sets it. Empty disables both.
   bindingQueryUrl: ""
   # How long the last good binding result outlives failing queries.
   bindingMaxStale: "10m"
