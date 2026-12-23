@@ -101,7 +101,7 @@ func withoutSecretValues(_ map[string]any, out any) any {
 func secretParamsProp(desc string) map[string]any {
 	return propArray(propObject(map[string]any{}, ""), desc+"Entries by type. image: {server, username, password}, one entry for each registry. "+
 		"ssh: one entry {username, password} or {username, privateKey, publicKey}. general: one entry of any names. "+
-		"password, privateKey, publicKey and every value of a general secret are Base64 encoded; server and username are plain text")
+		"password, privateKey, publicKey and every value of a general secret are Base64 encoded, and one that does not decode is refused; server and username are plain text")
 }
 
 func secretCreate() *mcpserver.MCPTool {
