@@ -213,7 +213,7 @@ func TestBatchRequests_RefuseAnEmptyList(t *testing.T) {
 func TestAddonValues_AreNotForLimitedCredentials(t *testing.T) {
 	addon := newHelmAddon("addon-1")
 	addon.Spec.AddonSource.HelmRepository.Values = "password: VALUE"
-	addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Status: "deployed", Values: "password: VALUE", Notes: "VALUE"}
+	addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Status: "deployed", Values: "password: VALUE", Notes: "VALUE", Description: "error calling fail: VALUE"}
 	for name, tc := range map[string]struct {
 		limit   func(c *gin.Context)
 		visible bool

@@ -110,10 +110,11 @@ func APICall(ctx context.Context, method, relPath string, body any) (any, error)
 	if !strings.HasPrefix(relPath, "/") {
 		relPath = "/" + relPath
 	}
-	// A server or proxy resolves these segments against the path, to a resource no argument names.
+	// The router matches the decoded path, and a proxy may resolve dot segments: each of these would
+	// reach a resource no argument names.
 	pathOnly, _, _ := strings.Cut(relPath, "?")
 	for _, segment := range strings.Split(pathOnly, "/") {
-		if s, _ := url.PathUnescape(segment); s == "." || s == ".." {
+		if s, _ := url.PathUnescape(segment); s == "." || s == ".." || strings.Contains(s, "/") {
 			return nil, fmt.Errorf("%q is not a valid ID", segment)
 		}
 	}

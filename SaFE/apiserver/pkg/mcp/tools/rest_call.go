@@ -23,7 +23,7 @@ type restCall struct {
 	// required are the other arguments the call cannot do without. An empty string counts as
 	// given, an empty list does not.
 	required []string
-	// check validates the arguments beyond that; nil accepts them.
+	// check validates the arguments beyond that, and may adjust them; nil takes them as they are.
 	check func(p map[string]any) error
 	// query and body are the arguments sent as query parameters and as fields of the JSON body.
 	// A call without body fields sends no body.

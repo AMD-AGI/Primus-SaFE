@@ -40,6 +40,12 @@ func faultList() *mcpserver.MCPTool {
 		restCall{method: http.MethodGet, path: "/faults",
 			query: []bodyField{{"node_id", "nodeId"}, {"cluster_id", "clusterId"}, {"monitor_id", "monitorId"}, {"only_open", "onlyOpen"},
 				{"limit", "limit"}, {"offset", "offset"}, {"sort_by", "sortBy"}, {"order", "order"}},
+			check: func(p map[string]any) error {
+				if n, ok := getInt(p, "limit"); ok && n > maxFaultLimit {
+					p["limit"] = maxFaultLimit
+				}
+				return nil
+			},
 			reply: func(_ map[string]any, out any) any { return boundItems(out, maxFaultLimit) }})
 }
 

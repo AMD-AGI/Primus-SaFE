@@ -16,6 +16,7 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
@@ -68,28 +69,68 @@ func (h *Handler) ListAvailableEvalServices(c *gin.Context) {
 			workloadQuery = append(workloadQuery, sqrl.Eq{dbclient.GetFieldTag(workloadTags, "Workspace"): workspace})
 		}
 
-		workloads, err := h.dbClient.SelectWorkloadsForList(ctx, workloadQuery, nil, 100, 0)
+		workloads, err := h.listEvalWorkloads(c, user, workloadQuery)
 		if err != nil {
 			klog.ErrorS(err, "failed to list workloads")
-		} else {
-			for _, w := range workloads {
-				if !canAccessWorkspace(user, w.Workspace) {
-					continue
-				}
-				services = append(services, AvailableEvalService{
-					ServiceId:   w.WorkloadId,
-					ServiceType: EvalServiceTypeLocalWorkload,
-					DisplayName: w.DisplayName,
-					Status:      w.Phase.String,
-					Workspace:   w.Workspace,
-				})
-			}
+		}
+		for _, w := range workloads {
+			services = append(services, AvailableEvalService{
+				ServiceId:   w.WorkloadId,
+				ServiceType: EvalServiceTypeLocalWorkload,
+				DisplayName: w.DisplayName,
+				Status:      w.Phase.String,
+				Workspace:   w.Workspace,
+			})
 		}
 
 		return &ListAvailableServicesResponse{
 			Items: services,
 		}, nil
 	})
+}
+
+// maxEvalWorkloads bounds the workloads offered for an evaluation.
+const maxEvalWorkloads = 100
+
+// listEvalWorkloads returns the newest workloads of a query that the user may read, as creating an
+// evaluation of them requires. It returns what it has read when a page fails.
+func (h *Handler) listEvalWorkloads(c *gin.Context, user *v1.User, query sqrl.Sqlizer) ([]*dbclient.Workload, error) {
+	ctx := c.Request.Context()
+	var roles []*v1.Role
+	if user != nil {
+		roles = h.accessController.GetRoles(ctx, user)
+	}
+	var result []*dbclient.Workload
+	for offset := 0; ; offset += maxEvalWorkloads {
+		page, err := h.dbClient.SelectWorkloadsForList(ctx, query, []string{"id DESC"}, maxEvalWorkloads, offset)
+		if err != nil || user == nil {
+			return result, err
+		}
+		for _, w := range page {
+			allowed, err := h.accessController.Allowed(authority.AccessInput{
+				Context:       ctx,
+				ResourceKind:  v1.WorkloadKind,
+				ResourceOwner: w.UserId.String,
+				ResourceName:  w.WorkloadId,
+				Verb:          v1.GetVerb,
+				Workspaces:    []string{w.Workspace},
+				User:          user,
+				Roles:         roles,
+			})
+			if err != nil {
+				return result, err
+			}
+			if !allowed {
+				continue
+			}
+			if result = append(result, w); len(result) == maxEvalWorkloads {
+				return result, nil
+			}
+		}
+		if len(page) < maxEvalWorkloads {
+			return result, nil
+		}
+	}
 }
 
 // ListEvaluationTasks lists evaluation tasks with filtering.

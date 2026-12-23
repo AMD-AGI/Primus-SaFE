@@ -140,6 +140,20 @@ data:
     alter table ops_job add column if not exists hostpath TEXT;
     alter table ops_job add column if not exists excluded_nodes TEXT;
     alter table ops_job add column if not exists security_operation boolean default false;
+    -- The inputs of an evaluation name its API keys without their values.
+    update ops_job
+    set inputs = array(
+        select case
+            when i like 'model.api.key:_%' then 'model.api.key:[REDACTED]'
+            when i like 'eval.judge.apikey:_%' then 'eval.judge.apikey:[REDACTED]'
+            else i end
+        from unnest(inputs) with ordinality as t(i, n)
+        order by n)
+    where type = 'evaluation'
+      and exists (
+        select 1 from unnest(inputs) as i
+        where (i like 'model.api.key:_%' or i like 'eval.judge.apikey:_%')
+          and i not in ('model.api.key:[REDACTED]', 'eval.judge.apikey:[REDACTED]'));
 
     create table if not exists registry_info
     (

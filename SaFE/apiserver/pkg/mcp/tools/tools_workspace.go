@@ -114,7 +114,7 @@ func workspaceGet() *mcpserver.MCPTool {
 			if err != nil {
 				return nil, err
 			}
-			return APICall(ctx, http.MethodGet, fmt.Sprintf("/workspaces/%s", getStr(p, "workspace_id")), nil)
+			return APICall(ctx, http.MethodGet, fmt.Sprintf("/workspaces/%s", url.PathEscape(getStr(p, "workspace_id"))), nil)
 		},
 	}
 }
@@ -183,7 +183,7 @@ func workspaceUpdate() *mcpserver.MCPTool {
 				return nil, err
 			}
 			id := getStr(p, "workspace_id")
-			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/workspaces/%s", id), restBody(p, workspaceUpdateFields))
+			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/workspaces/%s", url.PathEscape(id)), restBody(p, workspaceUpdateFields))
 		},
 	}
 }
@@ -207,7 +207,7 @@ func workspaceScale() *mcpserver.MCPTool {
 			}
 			id := getStr(p, "workspace_id")
 			body := map[string]any{"replica": p["replica"]}
-			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/workspaces/%s", id), body)
+			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/workspaces/%s", url.PathEscape(id)), body)
 		},
 	}
 }
@@ -235,7 +235,7 @@ func workspaceManageNodes() *mcpserver.MCPTool {
 				return nil, err
 			}
 			id := getStr(p, "workspace_id")
-			return APICall(ctx, http.MethodPost, fmt.Sprintf("/workspaces/%s/nodes", id), restBody(p, processNodesFields))
+			return APICall(ctx, http.MethodPost, fmt.Sprintf("/workspaces/%s/nodes", url.PathEscape(id)), restBody(p, processNodesFields))
 		},
 	}
 }
@@ -256,7 +256,7 @@ func workspaceDelete() *mcpserver.MCPTool {
 			if err != nil {
 				return nil, err
 			}
-			return APICall(ctx, http.MethodDelete, fmt.Sprintf("/workspaces/%s", getStr(p, "workspace_id")), nil)
+			return APICall(ctx, http.MethodDelete, fmt.Sprintf("/workspaces/%s", url.PathEscape(getStr(p, "workspace_id"))), nil)
 		},
 	}
 }

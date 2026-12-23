@@ -248,18 +248,19 @@ func (h *Handler) getAddon(c *gin.Context) (interface{}, error) {
 	return cvtToReadAddonResponse(addon, h.canReadAddonValues(c)), nil
 }
 
-// canReadAddonValues reports whether the caller gets the Helm values and notes of an addon: a system
-// administrator with a credential that is not limited.
+// canReadAddonValues reports whether the caller gets what Helm holds of an addon that may be a
+// credential (cvtToReadAddonResponse): a system administrator with a credential that is not limited.
 func (h *Handler) canReadAddonValues(c *gin.Context) bool {
 	return authority.RefuseLimitedCredential(c) == nil && h.requireSystemAdminRead(c) == nil
 }
 
 // cvtToReadAddonResponse converts an addon for a user who reads it. Every user may read addons, and
-// the Helm values and notes may hold credentials, so these are left out unless withValues is set.
+// the Helm values, the notes and Helm's description of the release may hold credentials, so these
+// are left out unless withValues is set.
 func cvtToReadAddonResponse(addon *v1.Addon, withValues bool) view.AddonResponseBody {
 	result := cvtToAddonResponseBody(addon)
 	if !withValues {
-		result.Values, result.Status.Values, result.Status.Notes = "", "", ""
+		result.Values, result.Status.Values, result.Status.Notes, result.Status.Description = "", "", "", ""
 	}
 	return result
 }

@@ -315,7 +315,7 @@ func TestGetAddonHandler(t *testing.T) {
 func TestAddonValues_AreForSystemAdministrators(t *testing.T) {
 	addon := newHelmAddon("addon-1")
 	addon.Spec.AddonSource.HelmRepository.Values = "password: VALUE"
-	addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Status: "deployed", Values: "password: VALUE", Notes: "VALUE"}
+	addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Status: "deployed", Values: "password: VALUE", Notes: "VALUE", Description: "error calling fail: VALUE"}
 	for user, visible := range map[string]bool{"member1": false, "auditor": true, "admin": true} {
 		h, _ := accessHandler(t, addon.DeepCopy(), genUserFixture("auditor", []v1.UserRole{v1.SystemAdminReadonlyRole}, nil, nil))
 		c := accessContext(user, http.MethodGet, "")

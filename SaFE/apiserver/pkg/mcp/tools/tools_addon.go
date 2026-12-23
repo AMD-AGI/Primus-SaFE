@@ -57,7 +57,7 @@ func addonList() *mcpserver.MCPTool {
 }
 
 func addonGet() *mcpserver.MCPTool {
-	return restTool("addon_get", "Get one addon of a cluster with its release status and health. System administrators also get its Helm values and notes, which may hold credentials, unless they use a delegated token or a scoped API key.",
+	return restTool("addon_get", "Get one addon of a cluster with its release status and health. System administrators also get its Helm values, notes and status description, which may hold credentials, unless they use a delegated token or a scoped API key.",
 		map[string]any{"cluster_id": prop("string", "Cluster ID"), "addon_id": addonIDProp()},
 		restCall{method: http.MethodGet, path: "/clusters/%s/addons/%s", pathArgs: []string{"cluster_id", "addon_id"}})
 }

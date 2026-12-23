@@ -144,7 +144,7 @@ func clusterGet() *mcpserver.MCPTool {
 			if err != nil {
 				return nil, err
 			}
-			return APICall(ctx, http.MethodGet, fmt.Sprintf("/clusters/%s", getStr(p, "cluster_id")), nil)
+			return APICall(ctx, http.MethodGet, fmt.Sprintf("/clusters/%s", url.PathEscape(getStr(p, "cluster_id"))), nil)
 		},
 	}
 }
@@ -236,7 +236,7 @@ func clusterUpdate() *mcpserver.MCPTool {
 			if v := p["kubelet_max_pods"]; v != nil {
 				body["kubeletMaxPods"] = v
 			}
-			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/clusters/%s", id), body)
+			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/clusters/%s", url.PathEscape(id)), body)
 		},
 	}
 }
@@ -257,7 +257,7 @@ func clusterDelete() *mcpserver.MCPTool {
 			if err != nil {
 				return nil, err
 			}
-			return APICall(ctx, http.MethodDelete, fmt.Sprintf("/clusters/%s", getStr(p, "cluster_id")), nil)
+			return APICall(ctx, http.MethodDelete, fmt.Sprintf("/clusters/%s", url.PathEscape(getStr(p, "cluster_id"))), nil)
 		},
 	}
 }
@@ -283,7 +283,7 @@ func clusterManageNodes() *mcpserver.MCPTool {
 				return nil, err
 			}
 			id := getStr(p, "cluster_id")
-			return APICall(ctx, http.MethodPost, fmt.Sprintf("/clusters/%s/nodes", id), restBody(p, processNodesFields))
+			return APICall(ctx, http.MethodPost, fmt.Sprintf("/clusters/%s/nodes", url.PathEscape(id)), restBody(p, processNodesFields))
 		},
 	}
 }
@@ -314,7 +314,7 @@ func clusterLogs() *mcpserver.MCPTool {
 			if len(q) > 0 {
 				qs = "?" + q.Encode()
 			}
-			return APICall(ctx, http.MethodGet, fmt.Sprintf("/clusters/%s/logs%s", id, qs), nil)
+			return APICall(ctx, http.MethodGet, fmt.Sprintf("/clusters/%s/logs%s", url.PathEscape(id), qs), nil)
 		},
 	}
 }
