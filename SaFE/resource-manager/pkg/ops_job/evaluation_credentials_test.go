@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonsecret "github.com/AMD-AIG-AIMA/SAFE/common/pkg/secret"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
 // The keys hold characters a shell or JSON would read as their own.
@@ -91,6 +93,25 @@ func TestEvaluation_TakesTheKeysFromASecret(t *testing.T) {
 	require.Len(t, secret.OwnerReferences, 1)
 	require.Equal(t, job.UID, secret.OwnerReferences[0].UID)
 	require.Contains(t, secret.Finalizers, v1.SecretFinalizer, "its copies in the data plane are deleted with it")
+}
+
+// The name of the Secret is also the name of a volume and a label value, which take 63 characters.
+// It keeps the random end that tells jobs of the same name apart.
+func TestEvaluation_SecretNameFits(t *testing.T) {
+	for _, length := range []int{4, 51, 52, 53, commonutils.MaxGeneratedNameLength, 80} {
+		base := strings.Repeat("a", length-1) + "b"
+		first, second := commonutils.GenerateName(base), commonutils.GenerateName(base)
+		_, secrets := runEvaluation(t, evalJobWithKeys(first))
+		require.Len(t, secrets, 1)
+		name := secrets[0].Name
+		require.Empty(t, validation.IsDNS1123Label(name), "%s", name)
+		require.Empty(t, validation.IsValidLabelValue(v1.GetDisplayName(&secrets[0])))
+		require.NotEqual(t, name, evalSecretName(second))
+		if length < 53 {
+			require.Equal(t, first+evalSecretSuffix, name)
+		}
+	}
+	require.Empty(t, validation.IsDNS1123Label(evalSecretName(strings.Repeat("a-", 28)+"-abcde")))
 }
 
 // The command passes the keys on as they are, whatever characters they hold.

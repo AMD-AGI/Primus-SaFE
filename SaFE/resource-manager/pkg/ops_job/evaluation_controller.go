@@ -38,6 +38,7 @@ import (
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonjob "github.com/AMD-AIG-AIMA/SAFE/common/pkg/ops_job"
 	commons3 "github.com/AMD-AIG-AIMA/SAFE/common/pkg/s3"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
@@ -502,6 +503,19 @@ func judgeModelArgs(model, endpoint, apiKey string) string {
 	return string(jsonutils.MarshalSilently(args))
 }
 
+// evalSecretName returns the name of the Secret of an evaluation job. The volume of the Secret has
+// the same name, so it fits into MaxNameLength: a longer job name is cut in the middle and keeps
+// its generated end.
+func evalSecretName(jobName string) string {
+	if len(jobName)+len(evalSecretSuffix) <= commonutils.MaxNameLength {
+		return jobName + evalSecretSuffix
+	}
+	// The generated end is what a name has beyond MaxGeneratedNameLength.
+	end := jobName[len(jobName)-(commonutils.MaxNameLength-commonutils.MaxGeneratedNameLength):]
+	start := jobName[:commonutils.MaxGeneratedNameLength-len(evalSecretSuffix)]
+	return strings.TrimRight(start, "-.") + end + evalSecretSuffix
+}
+
 // generateEvaluationSecret returns the Secret that holds the credentials of an evaluation job as
 // environment variables, or nil when the job has none. The workspace of the workload gets a copy.
 // It is deleted with the job, and names no user: the owner of a Secret may read its values.
@@ -517,7 +531,7 @@ func (r *EvaluationJobReconciler) generateEvaluationSecret(job *v1.OpsJob, works
 	if len(data) == 0 {
 		return nil, nil
 	}
-	name := job.Name + evalSecretSuffix
+	name := evalSecretName(job.Name)
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
