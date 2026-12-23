@@ -406,10 +406,11 @@ func (st *externalAuth) ensureUser(ctx context.Context, id *extauth.Identity) (*
 	return user, nil
 }
 
-// userName is the name of the user the identity stands for. A credential without a name, such as a
-// delegated token, has the user ID in its place, and the name is then the one of the user record.
+// userName is the name of the user the identity stands for. It is the one of the user record for a
+// local account, whose record SaFE manages, and for a credential without a name, such as a delegated
+// token. Otherwise it is the one the credential carries.
 func userName(id *extauth.Identity, user *v1.User) string {
-	if name := v1.GetUserName(user); name != "" && id.Name == id.ID {
+	if name := v1.GetUserName(user); name != "" && (id.Unnamed || user.Spec.Type == v1.DefaultUserType) {
 		return name
 	}
 	return id.Name

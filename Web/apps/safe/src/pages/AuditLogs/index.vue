@@ -58,7 +58,7 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="actorClientId" label="Acting Client" width="200" show-overflow-tooltip>
+      <el-table-column prop="actorClientId" label="Acting Party" width="200" show-overflow-tooltip>
         <template #default="{ row }">
           {{ row.actorClientId || '-' }}
         </template>
@@ -191,11 +191,11 @@
         </div>
       </div>
 
-      <!-- Acting Client Section -->
+      <!-- Acting Party Section -->
       <div v-if="selectedLog.actorClientId" class="detail-section">
         <div class="detail-label">
           <div class="w-1 h-4 bg-[var(--safe-primary)] mr-2 rounded-sm"></div>
-          <span>Acting Client</span>
+          <span>Acting Party</span>
         </div>
         <div class="trace-id-wrapper">
           <span class="trace-id-text">{{ selectedLog.actorClientId }}</span>

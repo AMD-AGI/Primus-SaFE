@@ -184,7 +184,7 @@ func (a *OIDCAuthenticator) identity(std jwt.Claims, claims map[string]any) (*Id
 		return nil, fmt.Errorf("%w: no %q claim", ErrUnauthenticated, a.cfg.IDClaim)
 	}
 	if id.Name == "" {
-		id.Name = id.ID
+		id.Name, id.Unnamed = id.ID, true
 	}
 	// RFC 8693 "act": the party acting for the subject. The actor, for the audit log, is act.client_id, else
 	// act.sub, the same reading as the introspection authenticator, so one token names one actor whichever
