@@ -8,6 +8,7 @@ package resources
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -26,9 +28,9 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 )
 
-// The routes that write a secret keep its parameters out of the audit record: a general secret
-// holds its values under names of the user's choice.
-func TestSecretWriteRoutes_AuditWithoutTheParameters(t *testing.T) {
+// The routes that write a secret or an addon keep the parameters or the Helm values out of the
+// audit record: they hold credentials under names of the user's choice.
+func TestCredentialWriteRoutes_AuditWithoutTheValues(t *testing.T) {
 	guardEngine(t, false) // sets up the authentication of the real routes
 	cli := sharedGuardCluster(t)
 	var redacted any
@@ -39,25 +41,38 @@ func TestSecretWriteRoutes_AuditWithoutTheParameters(t *testing.T) {
 	})
 	InitCustomRouters(e, &Handler{Client: cli, accessController: &authority.AccessController{Client: cli}})
 
-	for _, r := range []guardRequest{
-		{method: http.MethodPost, path: "/api/v1/secrets", body: `{}`, bearer: "idp-admin"},
-		{method: http.MethodPatch, path: "/api/v1/secrets/s1", body: `[]`, bearer: "idp-admin"},
+	for _, r := range []struct {
+		guardRequest
+		field string
+		code  int
+	}{
+		{guardRequest{method: http.MethodPost, path: "/api/v1/secrets", body: `{}`, bearer: "idp-admin"}, "params", http.StatusBadRequest},
+		{guardRequest{method: http.MethodPatch, path: "/api/v1/secrets/s1", body: `[]`, bearer: "idp-admin"}, "params", http.StatusBadRequest},
+		{guardRequest{method: http.MethodPost, path: "/api/v1/clusters/c1/addons", body: `{}`, bearer: "idp-admin"}, "values", http.StatusBadRequest},
+		{guardRequest{method: http.MethodPatch, path: "/api/v1/clusters/c1/addons/none", body: `{}`, bearer: "idp-admin"}, "values", http.StatusNotFound},
 	} {
 		redacted = nil
 		w := r.serve(e)
-		require.Equal(t, http.StatusBadRequest, w.Code, "%s must reach the handler: %s", r.method, w.Body.String())
-		require.Equal(t, []string{"params"}, redacted, "%s %s", r.method, r.path)
+		require.Equal(t, r.code, w.Code, "%s %s must reach the handler: %s", r.method, r.path, w.Body.String())
+		require.Equal(t, []string{r.field}, redacted, "%s %s", r.method, r.path)
 	}
+}
+
+// captureLogs returns the buffer that receives the logs until the test ends.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	state := klog.CaptureState()
+	t.Cleanup(state.Restore)
+	captured := &bytes.Buffer{}
+	klog.LogToStderr(false)
+	klog.SetOutput(captured)
+	return captured
 }
 
 // A secret patch that cannot be parsed is refused without its body in the log.
 func TestPatchSecret_MalformedBodyIsNotLogged(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	state := klog.CaptureState()
-	defer state.Restore()
-	var captured bytes.Buffer
-	klog.LogToStderr(false)
-	klog.SetOutput(&captured)
+	captured := captureLogs(t)
 
 	h, user := newSecretHandlerWithCtrlSecrets(seedGeneralSecret("s1"))
 	rsp := httptest.NewRecorder()
@@ -70,6 +85,45 @@ func TestPatchSecret_MalformedBodyIsNotLogged(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rsp.Code)
 	require.Contains(t, captured.String(), "failed to parse request")
 	require.NotContains(t, captured.String(), "VkFMVUU=")
+}
+
+// The Helm values of an addon, which may hold credentials, are stored on a create and are in
+// neither its reply, which the audit record keeps, nor the log of a body that cannot be parsed.
+func TestAddonWrites_KeepTheValuesOut(t *testing.T) {
+	captured := captureLogs(t)
+	h, _ := accessHandler(t, &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1"}}, newHelmAddon("addon-1"),
+		&v1.AddonTemplate{ObjectMeta: metav1.ObjectMeta{Name: "tpl-1"}, Spec: v1.AddonTemplateSpec{
+			Type: v1.AddonTemplateHelm, URL: "oci://r/c", Version: "1.0", HelmDefaultValues: "password: VALUE"}})
+	write := func(method, body string) (any, error) {
+		c := accessContext("admin", method, body)
+		c.Set(common.Name, "c1")
+		if method == http.MethodPost {
+			return h.createAddon(c)
+		}
+		c.Params = gin.Params{{Key: common.AddonName, Value: "addon-1"}}
+		return h.patchAddon(c)
+	}
+
+	for release, values := range map[string]string{"inherited": "", "own": "token: VALUE"} {
+		reply, err := write(http.MethodPost, `{"releaseName":"`+release+`","template":"tpl-1","namespace":"ns","values":"`+values+`"}`)
+		require.NoError(t, err, release)
+		raw, err := json.Marshal(reply)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), `"releaseName":"`+release+`"`)
+		require.NotContains(t, string(raw), "VALUE", release)
+		stored := &v1.Addon{}
+		require.NoError(t, h.Get(context.Background(), client.ObjectKey{Name: genAddonName("c1", "ns", release)}, stored))
+		require.Contains(t, stored.Spec.AddonSource.HelmRepository.Values, "VALUE", release)
+	}
+
+	for _, method := range []string{http.MethodPost, http.MethodPatch} {
+		captured.Reset()
+		_, err := write(method, `{"values":{"password":"VALUE"}}`)
+		klog.Flush()
+		require.Error(t, err, method)
+		require.Contains(t, captured.String(), "failed to parse request", method)
+		require.NotContains(t, captured.String(), "VALUE", method)
+	}
 }
 
 // A value that is not Base64 refuses the write and leaves the stored secret as it is. The error

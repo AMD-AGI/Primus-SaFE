@@ -62,7 +62,7 @@ func (h *Handler) PatchAddon(c *gin.Context) {
 
 // createAddon implements the addon creation logic.
 // Authorizes the request, parses the creation request, generates an addon object,
-// and persists it in the k8s cluster.
+// and persists it in the k8s cluster. The reply, which the audit record keeps, has no Helm values.
 func (h *Handler) createAddon(c *gin.Context) (interface{}, error) {
 	if err := h.accessController.Authorize(authority.AccessInput{
 		Context:      c.Request.Context(),
@@ -76,7 +76,7 @@ func (h *Handler) createAddon(c *gin.Context) (interface{}, error) {
 	req := &view.CreateAddonRequestBody{}
 	body, err := apiutils.ParseRequestBody(c.Request, req)
 	if err != nil {
-		klog.ErrorS(err, "failed to parse request", "body", string(body))
+		klog.ErrorS(err, "failed to parse request")
 		return nil, err
 	}
 	addon, err := h.generateAddon(c, req, body)
@@ -90,7 +90,7 @@ func (h *Handler) createAddon(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	klog.Infof("created addon %s", addon.Name)
-	return cvtToAddonResponseBody(addon), nil
+	return cvtToReadAddonResponse(addon, false), nil
 }
 
 // generateAddon converts the CreateAddonRequestBody into a v1.Addon object.
@@ -330,9 +330,8 @@ func (h *Handler) patchAddon(c *gin.Context) (interface{}, error) {
 	}
 
 	req := &view.PatchAddonRequest{}
-	body, err := apiutils.ParseRequestBody(c.Request, req)
-	if err != nil {
-		klog.ErrorS(err, "failed to parse request", "body", string(body))
+	if _, err = apiutils.ParseRequestBody(c.Request, req); err != nil {
+		klog.ErrorS(err, "failed to parse request")
 		return nil, err
 	}
 

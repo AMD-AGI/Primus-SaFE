@@ -63,7 +63,7 @@ func addonGet() *mcpserver.MCPTool {
 }
 
 func addonCreate() *mcpserver.MCPTool {
-	return restTool("addon_create", "Install an addon on a cluster from an addon template",
+	return restTool("addon_create", "Install an addon on a cluster from an addon template. The reply leaves the Helm values out.",
 		map[string]any{
 			"cluster_id":   prop("string", "Cluster ID"),
 			"release_name": prop("string", "Helm release name"),
