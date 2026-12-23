@@ -208,6 +208,50 @@ test_identity_unconfigured {
   count(violation) == 1 with input as inp
 }
 
+# scoped_verify is the verification result of id_valid with the given key_scope claim.
+scoped_verify(key_scope) = result {
+  [header, claims, _] := io.jwt.decode(id_valid)
+  result := [true, header, object.union(claims, {"key_scope": key_scope})]
+}
+
+test_identity_key_scope_with_sandbox_api {
+  only := scoped_verify("sandbox.api")
+  count(violation) == 0 with input as identity(id_valid) with io.jwt.decode_verify as only
+  listed := scoped_verify("safe.read sandbox.api")
+  count(violation) == 0 with input as identity(id_valid) with io.jwt.decode_verify as listed
+}
+
+test_identity_key_scope_without_sandbox_api {
+  other := scoped_verify("safe.api safe.read")
+  count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as other
+  longer := scoped_verify("sandbox.api.read")
+  count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as longer
+  tab := scoped_verify("safe.api\tsandbox.api")
+  count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as tab
+}
+
+test_identity_key_scope_null_or_false {
+  no_value := scoped_verify(null)
+  count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as no_value
+  off := scoped_verify(false)
+  count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as off
+}
+
+test_identity_key_scope_empty_or_not_a_string {
+  empty := scoped_verify("")
+  count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as empty
+  list := scoped_verify(["sandbox.api"])
+  count(violation) == 1 with input as identity(id_valid) with io.jwt.decode_verify as list
+}
+
+test_update_kept_identity_rechecks_key_scope {
+  obj := identity_workload(id_valid, "1")
+  other := scoped_verify("safe.api")
+  count(violation) == 1 with input as update(obj, obj) with io.jwt.decode_verify as other
+  no_value := scoped_verify(null)
+  count(violation) == 1 with input as update(obj, obj) with io.jwt.decode_verify as no_value
+}
+
 test_update_keeps_expired_identity {
   obj := identity_workload(id_expired, "1")
   changed := json.patch(obj, [{"op": "add", "path": "/spec/timeout", "value": 3600}])

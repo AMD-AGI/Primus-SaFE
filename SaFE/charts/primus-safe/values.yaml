@@ -659,7 +659,8 @@ sandbox:
   # Set per deploy with sandbox_env_secret. Empty renders nothing.
   env_secret: ""
   # Sandbox admission: the webhooks check each Workload created by the named account. The assertion in the annotation
-  # must verify, and a SubjectAccessReview must allow the asserted user to use the Workload's workspace. Needs external
+  # must verify, and a SubjectAccessReview must allow the asserted user to use the Workload's workspace. An assertion about
+  # an API key limited to scopes (key_scope) verifies only when the scopes include sandbox.api. Needs external
   # mode and group mappings. See docs/installation/upgrade.md and charts/primus-safe/examples/agentsandbox-admission.yaml.
   # The defaults are those of the AgentSandbox control plane; the check is on when actor is set and enabled is not false.
   admission:
