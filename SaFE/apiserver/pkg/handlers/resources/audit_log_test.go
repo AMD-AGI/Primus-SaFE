@@ -144,6 +144,47 @@ func TestConvertToAuditLogItem(t *testing.T) {
 	}
 }
 
+// TestConvertToAuditLogItemActor checks the JSON members that name the acting client and its token.
+func TestConvertToAuditLogItemActor(t *testing.T) {
+	tests := []struct {
+		name   string
+		record *dbclient.AuditLog
+		want   map[string]any
+	}{
+		{
+			name: "delegated request",
+			record: &dbclient.AuditLog{
+				UserId:        "user-123",
+				UserType:      sql.NullString{String: authority.UserTypeDelegated, Valid: true},
+				ActorClientId: sql.NullString{String: "svc-1", Valid: true},
+				TokenJti:      sql.NullString{String: "jti-1", Valid: true},
+			},
+			want: map[string]any{"actorClientId": "svc-1", "tokenJti": "jti-1"},
+		},
+		{
+			name:   "direct request",
+			record: &dbclient.AuditLog{UserId: "user-123"},
+			want:   map[string]any{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body, err := json.Marshal(convertToAuditLogItem(tt.record))
+			assert.NoError(t, err)
+			var item map[string]any
+			assert.NoError(t, json.Unmarshal(body, &item))
+			got := map[string]any{}
+			for _, key := range []string{"actorClientId", "tokenJti"} {
+				if value, ok := item[key]; ok {
+					got[key] = value
+				}
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestListAuditLogHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
