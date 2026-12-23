@@ -369,9 +369,6 @@ func (r *SyncerReconciler) updateAdminWorkloadByJob(ctx context.Context, clientS
 	dispatchCount := v1.GetWorkloadDispatchCnt(adminWorkload)
 	if commonworkload.IsCICDScalingRunnerSet(adminWorkload) && status.RunnerScaleSetId != "" {
 		adminWorkload.Status.RunnerScaleSetId = status.RunnerScaleSetId
-		if adminWorkload.Status.StartTime == nil {
-			adminWorkload.Status.StartTime = &metav1.Time{Time: time.Now().UTC()}
-		}
 	}
 	// The k8s status as the object reported it, when a disruption rewrote it.
 	reportedStatus := ""
@@ -435,7 +432,9 @@ func (r *SyncerReconciler) updateAdminWorkloadByJob(ctx context.Context, clientS
 	if adminWorkload.Status.Phase == v1.WorkloadFailed {
 		adminWorkload.Status.Message = commonworkload.GetWorkloadFailureMessage(adminWorkload.Status.Conditions, dispatchCount)
 	}
-	if !adminWorkload.IsPending() && adminWorkload.Status.StartTime == nil {
+	// The start time is the first time the workload runs or is being updated. A workload
+	// whose object finished or failed before it was seen running starts at that time.
+	if adminWorkload.Status.StartTime == nil && adminWorkload.HasStartedPhase() {
 		adminWorkload.Status.StartTime = &metav1.Time{Time: time.Now().UTC()}
 	}
 	if adminWorkload.Status.Phase == v1.WorkloadRunning {

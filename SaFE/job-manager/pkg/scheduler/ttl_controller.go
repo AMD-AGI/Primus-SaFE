@@ -213,7 +213,7 @@ func (r *WorkloadTTLController) handle(ctx context.Context, workload *v1.Workloa
 		}
 		err = r.deleteWorkload(ctx, workload)
 	case workload.Status.StartTime == nil:
-		if workload.GetPendingTimeout() > 0 && workload.IsPending() {
+		if workload.GetPendingTimeout() > 0 && workload.IsWaitingToStart() {
 			// The deadline may pass after IsPendingTimeout was evaluated, so keep the delay positive.
 			result.RequeueAfter = max(workload.PendingTimeoutRemaining(scheduledStartTime(workload)), time.Second)
 		}

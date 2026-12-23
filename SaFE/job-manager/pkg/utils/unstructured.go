@@ -77,7 +77,7 @@ func GetK8sObjectStatus(unstructuredObj *unstructured.Unstructured, rt *v1.Resou
 		if err = getK8sObjectStatusImpl(unstructuredObj, rt, result); err != nil {
 			break
 		}
-		if result.Phase == "" && result.ActiveReplica > 0 {
+		if result.Phase == "" && jobReadyPods(unstructuredObj, result.ActiveReplica) > 0 {
 			result.Phase = string(v1.K8sRunning)
 			result.Message = "the job is running"
 		}
@@ -85,6 +85,17 @@ func GetK8sObjectStatus(unstructuredObj *unstructured.Unstructured, rt *v1.Resou
 		err = getK8sObjectStatusImpl(unstructuredObj, rt, result)
 	}
 	return result, err
+}
+
+// jobReadyPods returns the number of pods of a Job whose Ready condition is true, from
+// status.ready. A Job that does not report status.ready is counted by its active pods,
+// which include the pods that are still starting.
+func jobReadyPods(job *unstructured.Unstructured, active int) int {
+	status, _, _ := unstructured.NestedMap(job.Object, "status")
+	if ready, ok := getIntValueByName(status, "ready"); ok {
+		return int(ready)
+	}
+	return active
 }
 
 // getK8sObjectStatusImpl implements object status retrieval based on resource template configuration.

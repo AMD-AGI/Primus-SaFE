@@ -113,8 +113,8 @@ func workloadCreateSchema() map[string]any {
 			"entry_points":    propArray(prop("string", ""), "Startup commands (Base64 encoded) array. Length should match resources array. Not required for Authoring type. For RayJob: these are node initialization scripts (e.g. init-head.sh, init-worker.sh), NOT the training entrypoint (use env.RAY_JOB_ENTRYPOINT for that)."),
 			"description":     prop("string", "Workload description"),
 			"priority":        prop("integer", "Priority level (0-2), default 0"),
-			"timeout":         prop("integer", "Timeout in seconds, default 0 (no timeout)"),
-			"pending_timeout": prop("integer", "Maximum queue time in seconds, default 0 (disabled)"),
+			"timeout":         prop("integer", "Maximum run time in seconds, counted from the start of the workload (its startTime, the first time it is Running); the time it waits to start does not count. A workload that reaches it is stopped and removed. Unset or 0 takes the runtime limit of the workspace policy, and means no timeout only when the policy sets no limit"),
+			"pending_timeout": prop("integer", "Maximum time in seconds the workload may wait to start: queued, or dispatched with its pods not running yet (node placement, image pull). Counted from the creation, or from the scheduled start time, until the workload is Running for the first time; timeout applies from then on. A workload that has not started when it is reached is stopped and removed. Default 0 (disabled)"),
 			"max_retry":       prop("integer", "Maximum retry count, default 0"),
 			"env":             propObject(map[string]any{}, "Environment variables as key-value pairs. For RayJob: RAY_JOB_ENTRYPOINT is required (the main training command submitted to Ray cluster, e.g. 'bash my-train-job.sh')."),
 			"specified_nodes": propArray(prop("string", ""), "List of node IDs to run on"),
@@ -400,8 +400,8 @@ func workloadUpdate() *mcpserver.MCPTool {
 				"images":          propArray(prop("string", ""), "New container image URLs array (must provide complete array)"),
 				"entry_points":    propArray(prop("string", ""), "New startup commands (Base64 encoded) array (must provide complete array)"),
 				"description":     prop("string", "New description; an empty string clears it"),
-				"timeout":         prop("integer", "New timeout in seconds"),
-				"pending_timeout": prop("integer", "New maximum queue time in seconds, 0 disables it. Only a pending workload accepts a change"),
+				"timeout":         prop("integer", "New maximum run time in seconds, counted from the start of the workload (its startTime), not from this update"),
+				"pending_timeout": prop("integer", "New maximum time to start in seconds, counted from the creation or the scheduled start time; 0 disables it. Only a workload that has not started accepts a change"),
 				"max_retry":       prop("integer", "New maximum retry count"),
 				"env":             propObject(map[string]any{}, "New environment variables (must provide complete object)"),
 				"service":         workloadServiceSchema("New service configuration"),
@@ -649,7 +649,7 @@ func workloadResume() *mcpserver.MCPTool {
 		Description: "Resume a workload that was stopped: it is created again under its ID, with its original owner. " +
 			"Takes the arguments of workload_create; pass the settings workload_get returns for the workload. " +
 			"workload_get does not return labels, annotations, owner_id, workspace_storage_read_only, user_dir_mounts, dynamo_options " +
-			"and infera_options, and returns pending_timeout only while the workload is pending: " +
+			"and infera_options, and returns pending_timeout only until the workload starts: " +
 			"take these from the arguments the workload was created with. " +
 			"An argument left out takes its default, as in a create: without docker_in_pod the workload resumes with no Docker endpoint, " +
 			"and without workspace_storage_read_only its workspace volumes are mounted with their own access modes. " +

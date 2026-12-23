@@ -183,21 +183,30 @@ func (r *SyncerReconciler) updateAdminWorkloadByPod(ctx context.Context, clientS
 		// rebuilds it. Repair it alone rather than falling into the full status
 		// write, which would rewrite the DB from this snapshot. The stage is repaired the
 		// same way: with status offload, the detail can be in the DB while the write of
-		// the stage it moved to was lost.
+		// the stage it moved to was lost. So are the phase and the start time that a
+		// runner set takes from its listener pod.
 		stageChange, staged := advanceExternalStageByPod(adminWorkload, pod, message)
-		var stagePatch map[string]any
+		repairPatch := map[string]any{}
 		if staged {
-			stagePatch = map[string]any{
-				"externalExecution": jobutils.ExternalStagePatch(adminWorkload.Status.ExternalExecution),
+			repairPatch["externalExecution"] = jobutils.ExternalStagePatch(adminWorkload.Status.ExternalExecution)
+		}
+		if commonworkload.IsCICDScalingRunnerSet(adminWorkload) {
+			phase, started := adminWorkload.Status.Phase, adminWorkload.Status.StartTime != nil
+			updateCICDScalingRunnerSetPhase(adminWorkload, pod)
+			if adminWorkload.Status.Phase != phase {
+				repairPatch["phase"] = adminWorkload.Status.Phase
+			}
+			if !started && adminWorkload.Status.StartTime != nil {
+				repairPatch["startTime"] = adminWorkload.Status.StartTime.DeepCopy()
 			}
 		}
 		if _, err = r.repairNodeUsage(ctx, adminWorkload); err != nil {
 			return ctrlruntime.Result{}, err
 		}
+		if err = jobutils.PatchWorkloadStatusFields(ctx, r.Client, adminWorkload, repairPatch); err != nil {
+			return ctrlruntime.Result{}, err
+		}
 		if staged {
-			if err = jobutils.PatchWorkloadStatusFields(ctx, r.Client, adminWorkload, stagePatch); err != nil {
-				return ctrlruntime.Result{}, err
-			}
 			jobutils.ObserveExternalStageChange(adminWorkload, stageChange)
 		}
 		return ctrlruntime.Result{}, nil
@@ -214,6 +223,9 @@ func (r *SyncerReconciler) updateAdminWorkloadByPod(ctx context.Context, clientS
 	if commonworkload.IsCICDScalingRunnerSet(adminWorkload) {
 		updateCICDScalingRunnerSetPhase(adminWorkload, pod)
 		extraStatusFields = map[string]any{"phase": adminWorkload.Status.Phase}
+		if adminWorkload.Status.StartTime != nil {
+			extraStatusFields["startTime"] = adminWorkload.Status.StartTime
+		}
 	}
 	// On the kube-scheduler path a Pending/Unschedulable pod means B should scale up.
 	// Surface that wait on Status.Message. AdminScheduling is only the queue entry
@@ -603,6 +615,9 @@ func updateCICDScalingRunnerSetPhase(adminWorkload *v1.Workload, pod *corev1.Pod
 	switch pod.Status.Phase {
 	case corev1.PodRunning:
 		adminWorkload.Status.Phase = v1.WorkloadRunning
+		if adminWorkload.Status.StartTime == nil {
+			adminWorkload.Status.StartTime = &metav1.Time{Time: time.Now().UTC()}
+		}
 	case corev1.PodPending:
 		adminWorkload.Status.Phase = v1.WorkloadPending
 	default:
