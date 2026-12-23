@@ -1954,10 +1954,24 @@ func sanitizePatchWorkloadRequestForLog(req *view.PatchWorkloadRequest) view.Pat
 		sanitized.ProxyAuth = &auth
 	}
 	if sanitized.Env != nil {
-		env := redactEnvValues(maputil.Copy(*sanitized.Env, GithubPAT, common.RunnerToken))
+		// The update log keeps only the names: a value may hold a password in a query string that
+		// neither the name nor HasURLPassword would catch.
+		env := maskEnvValuesForLog(*sanitized.Env)
 		sanitized.Env = &env
 	}
 	return sanitized
+}
+
+// maskEnvValuesForLog keeps every env key and replaces every value for the workload-update log.
+func maskEnvValuesForLog(env map[string]string) map[string]string {
+	if env == nil {
+		return nil
+	}
+	out := make(map[string]string, len(env))
+	for k := range env {
+		out[k] = RedactedEnvValue
+	}
+	return out
 }
 
 // cvtDBWorkloadToResponseItem converts a database workload record to a response item format.

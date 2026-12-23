@@ -93,6 +93,22 @@ func TestPatchSecret_MalformedBodyIsNotLogged(t *testing.T) {
 	require.NotContains(t, captured.String(), "VkFMVUU=")
 }
 
+// The Helm values of an addon template are for unrestricted system administrators only.
+func TestAddonTemplate_ValuesAreForSystemAdministrators(t *testing.T) {
+	tpl := &v1.AddonTemplate{ObjectMeta: metav1.ObjectMeta{Name: "tpl-1"}, Spec: v1.AddonTemplateSpec{
+		Type: v1.AddonTemplateHelm, URL: "oci://r/c", Version: "1.0", HelmDefaultValues: "password: VALUE"}}
+	for user, visible := range map[string]bool{"member1": false, "admin": true} {
+		h, _ := accessHandler(t, tpl.DeepCopy())
+		c := accessContext(user, http.MethodGet, "")
+		c.Set(common.Name, "tpl-1")
+		got, err := h.getAddonTemplate(c)
+		require.NoError(t, err, user)
+		raw, err := json.Marshal(got)
+		require.NoError(t, err)
+		require.Equal(t, visible, strings.Contains(string(raw), "VALUE"), "%s: %s", user, raw)
+	}
+}
+
 // The Helm values of an addon, which may hold credentials, are stored on a create and are in
 // neither its reply, which the audit record keeps, nor the log of a body that cannot be parsed.
 func TestAddonWrites_KeepTheValuesOut(t *testing.T) {
@@ -298,12 +314,14 @@ func TestGetOpsJob_EnvCredentialsAreForTheOwner(t *testing.T) {
 
 // The log of a workload patch names its env variables and shows no credential among them.
 func TestPatchWorkloadLog_ShowsNoEnvCredential(t *testing.T) {
-	env := map[string]string{"OPENAI_API_KEY": "VALUE", "DB": "postgres://u:VALUE@h/d", "MODE": "fast"}
+	env := map[string]string{"OPENAI_API_KEY": "VALUE", "DB": "postgresql://db/app?user=u&password=SECRET", "MODE": "fast"}
 	raw, err := json.Marshal(sanitizePatchWorkloadRequestForLog(&view.PatchWorkloadRequest{Env: &env}))
 	require.NoError(t, err)
 	require.Contains(t, string(raw), "OPENAI_API_KEY")
-	require.Contains(t, string(raw), `"MODE":"fast"`)
+	require.Contains(t, string(raw), "MODE")
 	require.NotContains(t, string(raw), "VALUE")
+	require.NotContains(t, string(raw), "SECRET")
+	require.NotContains(t, string(raw), `"MODE":"fast"`)
 	require.Equal(t, "VALUE", env["OPENAI_API_KEY"], "the request keeps the value")
 }
 
@@ -320,16 +338,15 @@ func TestGetWorkload_EvaluationCommandShowsNoKey(t *testing.T) {
 	const current = `timeout 60 evalscope eval --model "m1" --api-key "$EVAL_MODEL_API_KEY" --judge-model-args "$EVAL_JUDGE_MODEL_ARGS"`
 	const userEnv = `evalscope eval --api-key $OPENAI_API_KEY --datasets d`
 	const other = `myjob --api-key sk-VALUE`
-	redactedQuoted := `timeout 60 evalscope eval --model m1 --api-key "[REDACTED]" --datasets d ` +
-		`--judge-model-args '{"api_key":"[REDACTED]","api_url":"http://j","model_id":"j1"}'`
 	for _, tc := range []struct{ name, description, command, want string }{
 		{"legacy", commonworkload.EvaluationDescription, old,
 			`timeout 60 evalscope eval --model m1 --api-key [REDACTED]`},
 		{"spaced", commonworkload.EvaluationDescription, spaced,
 			`timeout 60 evalscope eval --model m1 --api-key [REDACTED]`},
-		{"quoted", commonworkload.EvaluationDescription, quoted, redactedQuoted},
+		{"quoted", commonworkload.EvaluationDescription, quoted,
+			`timeout 60 evalscope eval --model m1 --api-key "[REDACTED]"`},
 		{"single-quoted", commonworkload.EvaluationDescription, singleQuoted,
-			`timeout 60 evalscope eval --model m1 --api-key '[REDACTED]' --datasets d`},
+			`timeout 60 evalscope eval --model m1 --api-key '[REDACTED]'`},
 		{"current", commonworkload.EvaluationDescription, current, current},
 		{"user-env", "mine", userEnv, userEnv},
 		{"renamed", "mine", old, `timeout 60 evalscope eval --model m1 --api-key [REDACTED]`},

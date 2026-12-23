@@ -178,8 +178,13 @@ func TestCvtToGetAddonTemplateResponse(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := cvtToGetAddonTemplateResponse(tt.template)
+			result := cvtToGetAddonTemplateResponse(tt.template, true)
 			tt.validate(t, result)
+		})
+		t.Run(tt.name+" without values", func(t *testing.T) {
+			result := cvtToGetAddonTemplateResponse(tt.template, false)
+			assert.Empty(t, result.HelmDefaultValues)
+			assert.Nil(t, result.HelmStatus)
 		})
 	}
 }

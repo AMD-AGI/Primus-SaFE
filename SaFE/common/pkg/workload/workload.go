@@ -942,13 +942,15 @@ func redactAPIKeyFlags(cmd string) string {
 		}
 		b.WriteString(rest[:i+len(flag)])
 		rest = rest[i+len(flag):]
-		val, quote, n, expandable := readAPIKeyArg(rest)
-		if val != "" && !expandable {
-			b.WriteString(quote + "[REDACTED]" + quote)
-		} else {
+		_, quote, n, expandable := readAPIKeyArg(rest)
+		if expandable {
 			b.WriteString(rest[:n])
+			rest = rest[n:]
+			continue
 		}
-		rest = rest[n:]
+		// Literal or ambiguous values have no safe boundary; hide the rest of the command.
+		b.WriteString(quote + "[REDACTED]" + quote)
+		rest = ""
 	}
 	return b.String()
 }
@@ -964,8 +966,8 @@ func literalAPIKeyFlag(cmd string) bool {
 			return false
 		}
 		rest = rest[i+len(flag):]
-		val, _, n, expandable := readAPIKeyArg(rest)
-		if val != "" && !expandable {
+		_, _, n, expandable := readAPIKeyArg(rest)
+		if !expandable {
 			return true
 		}
 		rest = rest[n:]
