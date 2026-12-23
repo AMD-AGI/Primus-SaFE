@@ -237,6 +237,12 @@ func convertToAuditLogItem(record *dbclient.AuditLog) view.AuditLogItem {
 	if record.Action.Valid {
 		item.Action = record.Action.String
 	}
+	if record.ActorClientId.Valid {
+		item.ActorClientId = record.ActorClientId.String
+	}
+	if record.TokenJti.Valid {
+		item.TokenJti = record.TokenJti.String
+	}
 
 	return item
 }
