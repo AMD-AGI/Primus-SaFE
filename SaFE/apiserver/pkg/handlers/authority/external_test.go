@@ -690,7 +690,7 @@ func TestExternalScopedKey(t *testing.T) {
 		return m
 	}
 	e.revUsers["ak-read"], e.revUsers["ak-api"], e.revUsers["ak-plain"] = key("safe.read"), key("safe.api"), key("")
-	e.revUsers["ak-other"] = key("openid profile")
+	e.revUsers["ak-other"], e.revUsers["ak-llm"] = key("openid profile"), key("safe.llm")
 	e.revUsers["own-token"] = map[string]any{"sub": extUser, "username": "u", "aud": extAudience, "token_type": "access_token", "scope": "openid"}
 	for _, tt := range []struct {
 		name, method, path, token string
@@ -704,6 +704,12 @@ func TestExternalScopedKey(t *testing.T) {
 		{"read key deletes", http.MethodDelete, "/api/v1/workloads/w1", "ak-read", "the API key scope does not allow this operation"},
 		{"key with no recognised scope reads", http.MethodGet, "/api/v1/workloads", "ak-other", "the API key scope does not allow this operation"},
 		{"key with no recognised scope writes", http.MethodPost, "/api/v1/workloads", "ak-other", "the API key scope does not allow this operation"},
+		{"llm key calls a model", http.MethodPost, "/api/v1/llm-proxy/v1/messages", "ak-llm", ""},
+		{"llm key lists the keys of the gateway", http.MethodGet, "/api/v1/llm-proxy/key/list", "ak-llm", "the API key scope does not allow this operation"},
+		{"llm key lists workloads", http.MethodGet, "/api/v1/workloads", "ak-llm", "the API key scope does not allow this operation"},
+		{"llm key creates a workload", http.MethodPost, "/api/v1/workloads", "ak-llm", "the API key scope does not allow this operation"},
+		{"llm key reads its user", http.MethodGet, "/api/v1/users/self", "ak-llm", "the API key scope does not allow this operation"},
+		{"llm key reveals the gateway key", http.MethodGet, "/api/v1/llm-gateway/binding/reveal", "ak-llm", "not available with a scoped API key"},
 		{"api key writes", http.MethodPost, "/api/v1/workloads", "ak-api", ""},
 		{"api key opens a shell", http.MethodGet, "/api/v1/workloads/w1/pods/p1/webshell", "ak-api", ""},
 		{"api key creates an API key", http.MethodPost, "/api/v1/apikeys", "ak-api", "not available with a scoped API key"},

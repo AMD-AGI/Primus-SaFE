@@ -38,11 +38,30 @@ const CapabilityInteractive = "interactive-session"
 
 // Scopes of a delegated credential: safe.api allows what the user may do (minus
 // Forbidden), safe.read only reads, and a read is judged by what the request can do,
-// not by its HTTP method (see ReadOnly).
+// not by its HTTP method (see ReadOnly). safe.llm allows model calls through the LLM proxy
+// and nothing else (see ModelCall).
 const (
 	ScopeAPI  = "safe.api"
 	ScopeRead = "safe.read"
+	ScopeLLM  = "safe.llm"
 )
+
+// modelAPIPath is the path prefix of the model API on the LLM proxy.
+const modelAPIPath = "/" + common.PrimusRouterCustomRootPath + "/llm-proxy/v1/"
+
+// modelRoutes are the routes below modelAPIPath that call a model or list the models, with
+// their method. The gateway behind the proxy serves others there (files, batches, agents, MCP
+// servers), and its management routes (keys, users, spend) next to it.
+var modelRoutes = map[string]string{
+	"chat/completions":      http.MethodPost,
+	"completions":           http.MethodPost,
+	"embeddings":            http.MethodPost,
+	"messages":              http.MethodPost,
+	"messages/count_tokens": http.MethodPost,
+	"responses":             http.MethodPost,
+	"responses/compact":     http.MethodPost,
+	"models":                http.MethodGet,
+}
 
 // Forbidden reports whether a request must be refused for a delegated credential,
 // and which capability it falls under. It matches the route shape of the public
@@ -180,11 +199,30 @@ func ReadOnly(r *http.Request) bool {
 	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && !Interactive(r)
 }
 
+// ModelCall reports whether a request calls a model through the LLM proxy, or lists the
+// models or reads one of them. The path the apiserver receives, which is what the router
+// matches, must be one of modelRoutes as it is, so one with dot segments is none. A request
+// with an Upgrade header is no model call. The "upgrade" token in Connection alone does not
+// count, as it does in upgradeRequested: it switches no protocol without that header, and the
+// console's nginx adds it to every request below /api/.
+func ModelCall(r *http.Request) bool {
+	route, ok := strings.CutPrefix(r.URL.Path, modelAPIPath)
+	if !ok || strings.TrimSpace(r.Header.Get("Upgrade")) != "" {
+		return false
+	}
+	if model, ok := strings.CutPrefix(route, "models/"); ok {
+		return r.Method == http.MethodGet && model != "" && model != "." && model != ".." && !strings.Contains(model, "/")
+	}
+	method, ok := modelRoutes[route]
+	return ok && method == r.Method
+}
+
 // ScopeAllows reports whether the scopes of a delegated credential or a scoped
 // API key allow the request. A credential without a recognised scope allows
-// nothing, and safe.read allows only what ReadOnly accepts.
+// nothing, safe.read allows only what ReadOnly accepts, and safe.llm only what
+// ModelCall accepts.
 func ScopeAllows(scopes []string, r *http.Request) bool {
-	if HasScope(scopes, ScopeAPI) {
+	if HasScope(scopes, ScopeAPI) || HasScope(scopes, ScopeLLM) && ModelCall(r) {
 		return true
 	}
 	return HasScope(scopes, ScopeRead) && ReadOnly(r)
