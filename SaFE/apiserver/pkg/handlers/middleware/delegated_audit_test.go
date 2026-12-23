@@ -7,10 +7,13 @@ package middleware
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -127,4 +130,92 @@ func TestDirectRequestsAreNotTaggedAsActed(t *testing.T) {
 	require.False(t, row.ActorClientId.Valid)
 	require.False(t, row.TokenJti.Valid)
 	require.Equal(t, authority.UserTypeExternal, row.UserType.String)
+}
+
+// TestDelegatedGetThatPanicsIsAudited covers a read that ends in a panic: before the answer starts, and after a part of
+// it is sent, which is how the reverse proxy ends a read whose client goes away.
+func TestDelegatedGetThatPanicsIsAudited(t *testing.T) {
+	e, ch := delegatedChain(t)
+	api := e.Group("/panics", gin.RecoveryWithWriter(io.Discard), Authorize())
+	api.GET("/before", func(*gin.Context) { panic("no answer") })
+	api.GET("/after", func(c *gin.Context) {
+		c.String(http.StatusOK, "part")
+		panic(http.ErrAbortHandler)
+	})
+	for path, status := range map[string]int{"/panics/before": http.StatusInternalServerError, "/panics/after": http.StatusOK} {
+		require.Equal(t, status, call(e, http.MethodGet, path, "delegated").Code)
+		select {
+		case row := <-ch:
+			require.Equal(t, path, row.RequestPath)
+			require.Equal(t, status, row.ResponseStatus, path)
+			require.Equal(t, "svc-bot", row.ActorClientId.String)
+		default:
+			t.Fatal("no audit record for " + path)
+		}
+	}
+}
+
+// TestDelegatedGetAuditPath checks the recorded path: of the query only the cluster, and no more than the column holds.
+func TestDelegatedGetAuditPath(t *testing.T) {
+	e, ch := delegatedChain(t)
+	e.GET("/lens/*path", Authorize(), func(c *gin.Context) { c.Status(http.StatusOK) })
+	long := "/lens/" + strings.Repeat("a", 2*maxAuditPathSize)
+	for target, want := range map[string]string{
+		"/lens/v1/nodes?cluster=c%261&query=private": "/lens/v1/nodes?cluster=c%261",
+		"/lens/v1/nodes?query=private":               "/lens/v1/nodes",
+		long:                                         long[:maxAuditPathSize],
+	} {
+		require.Equal(t, http.StatusOK, call(e, http.MethodGet, target, "delegated").Code)
+		select {
+		case row := <-ch:
+			require.Equal(t, want, row.RequestPath)
+		default:
+			t.Fatal("no audit record for " + target)
+		}
+	}
+}
+
+// TestHandlersAuthenticateThroughAuthorize keeps every route group on Authorize, which records the reads made with a
+// delegated token. The email relay is exempt: it refuses a delegated token.
+func TestHandlersAuthenticateThroughAuthorize(t *testing.T) {
+	exempt := []string{"authority", "middleware", "email-relay-handlers"}
+	files, err := filepath.Glob(filepath.Join("..", "*", "*.go"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") || slices.Contains(exempt, filepath.Base(filepath.Dir(file))) {
+			continue
+		}
+		source, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.NotContains(t, string(source), "authority.AuthenticateRequest(", "%s: use middleware.Authorize", file)
+	}
+}
+
+// TestLLMGatewayWritesAreAudited checks that each write route of the LLM gateway management API carries the audit
+// middleware, and that a record of a binding holds neither the bound key nor the virtual key of the answer.
+func TestLLMGatewayWritesAreAudited(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "llm-gateway", "handler.go"))
+	require.NoError(t, err)
+	writes := regexp.MustCompile(`mgmt\.(?:POST|PUT|PATCH|DELETE|Any)\(.*`).FindAllString(string(source), -1)
+	require.NotEmpty(t, writes)
+	for _, route := range writes {
+		require.Contains(t, route, "middleware.Audit", route)
+	}
+
+	e, ch := delegatedChain(t)
+	redacting := func(c *gin.Context) { c.Set(auditRedactKey, []string{"apim_key"}) }
+	e.POST("/binding", redacting, auditHandler("llm-binding", "create"), func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"user_email": "alice@example.com", "virtual_key": "V1RTUAL"})
+	})
+	for _, body := range []string{`{"apim_key":"S3CRET"}`, `{"apim_key":["S3CRET"]}`, `S3CRET`} {
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/binding", strings.NewReader(body)))
+		require.Contains(t, w.Body.String(), "V1RTUAL")
+		row := <-ch
+		require.Equal(t, "create llm-binding", row.Action.String)
+		require.NotContains(t, row.RequestBody.String, "S3CRET", body)
+		require.Contains(t, row.ResponseBody.String, "alice@example.com")
+		require.NotContains(t, row.ResponseBody.String, "V1RTUAL")
+	}
 }

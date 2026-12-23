@@ -31,7 +31,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"k8s.io/klog/v2"
 
-	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/middleware"
 	apimetrics "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/metrics"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -82,13 +82,7 @@ func (h *Handler) Register(engine *gin.Engine) {
 		return
 	}
 	group := engine.Group(Prefix)
-	group.Use(func(c *gin.Context) {
-		if err := authority.AuthenticateRequest(c); err != nil {
-			apiutils.AbortWithApiError(c, err)
-			return
-		}
-		c.Next()
-	})
+	group.Use(middleware.Authorize())
 	group.Any("/*path", h.proxy)
 	klog.Infof("Registered dynamic proxy route: %s/* -> robustclient.ForCluster(?%s)",
 		Prefix, clusterQueryParam)

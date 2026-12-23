@@ -15,6 +15,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/middleware"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
@@ -81,28 +82,20 @@ func InitRoutes(engine *gin.Engine, handler *Handler) {
 		return
 	}
 
-	authMiddleware := func(c *gin.Context) {
-		if err := authority.AuthenticateRequest(c); err != nil {
-			apiutils.AbortWithApiError(c, err)
-			return
-		}
-		c.Next()
-	}
-
 	// Management API (requires SaFE user auth via Cookie or API Key)
 	mgmt := engine.Group("/api/v1/llm-gateway")
-	mgmt.Use(authMiddleware)
+	mgmt.Use(middleware.Authorize())
 	{
-		mgmt.POST("/binding", handler.CreateBinding)
-		mgmt.PUT("/binding", handler.UpdateBinding)
-		mgmt.DELETE("/binding", handler.DeleteBinding)
+		mgmt.POST("/binding", middleware.AuditRedacting("llm-binding", "create", "apim_key"), handler.CreateBinding)
+		mgmt.PUT("/binding", middleware.AuditRedacting("llm-binding", "update", "apim_key"), handler.UpdateBinding)
+		mgmt.DELETE("/binding", middleware.Audit("llm-binding"), handler.DeleteBinding)
 		mgmt.GET("/binding", handler.GetBinding)
 		mgmt.GET("/binding/apim-key", handler.RevealApimKey)
 		mgmt.GET("/usage", handler.GetUsage)
 		mgmt.GET("/summary", handler.GetSummary)
 		mgmt.GET("/budget", handler.GetBudget)
-		mgmt.PUT("/budget", handler.SetBudget)
-		mgmt.DELETE("/budget", handler.RemoveBudget)
+		mgmt.PUT("/budget", middleware.Audit("llm-budget", "update"), handler.SetBudget)
+		mgmt.DELETE("/budget", middleware.Audit("llm-budget"), handler.RemoveBudget)
 		mgmt.GET("/tags/usage", handler.GetTagUsage)
 	}
 
@@ -112,7 +105,7 @@ func InitRoutes(engine *gin.Engine, handler *Handler) {
 	// Web proxy forwards as: /api/v1/llm-proxy/v1/chat/completions
 	// Director strips /api/v1/llm-proxy, forwards /v1/chat/completions to LiteLLM.
 	llmProxy := engine.Group(llmProxyPrefix)
-	llmProxy.Use(llmProxyAuthMiddleware)
+	llmProxy.Use(normalizeProxyAPIKeyHeader, middleware.Authorize())
 	llmProxy.Any("/*proxyPath", handler.ProxyLLMRequest)
 
 	klog.Info("LLM Gateway: routes registered successfully (management + LLM proxy)")
@@ -132,15 +125,6 @@ type llmProxyAuthHeaderMapping struct {
 var llmProxyAuthHeaderMappings = []llmProxyAuthHeaderMapping{
 	{style: llmProxyAuthHeaderAuth, header: "Authorization"},
 	{style: llmProxyAuthHeaderXAPIKey, header: "X-Api-Key"},
-}
-
-func llmProxyAuthMiddleware(c *gin.Context) {
-	normalizeProxyAPIKeyHeader(c)
-	if err := authority.AuthenticateRequest(c); err != nil {
-		apiutils.AbortWithApiError(c, err)
-		return
-	}
-	c.Next()
 }
 
 func normalizeProxyAPIKeyHeader(c *gin.Context) {

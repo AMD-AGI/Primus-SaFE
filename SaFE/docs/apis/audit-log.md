@@ -133,9 +133,9 @@ GET /api/v1/auditlogs?userName=admin&resourceType=workloads&httpMethod=DELETE&li
 | items[].actorClientId | string | Client ID of the service that acted for the user with a delegated token (absent for a direct request and for an operation that another service reports) |
 | items[].tokenJti | string | ID of that delegated token (absent in the same cases) |
 
-Read operations (GET) made with a delegated token are recorded on the routes behind the main API authorization, with the user
-type `delegated`. Reads under `/api/v1/llm-gateway`, `/api/v1/llm-proxy`, `/lens/v1` and the configured proxy prefixes are
-not recorded.
+Read operations (GET) made with a delegated token are recorded with the user type `delegated`, also under
+`/api/v1/llm-gateway`, `/api/v1/llm-proxy`, `/lens/v1` and the configured proxy prefixes. Their `requestPath` holds the
+path and, of the query, only the `cluster` parameter.
 
 ### Record an Operation (internal services)
 
@@ -287,6 +287,13 @@ Supports multiple values (comma-separated).
 |-------|-------------|
 | `playground` | Playground features (models) |
 | `datasets` | Dataset management |
+
+#### LLM Gateway
+
+| Value | Description |
+|-------|-------------|
+| `llm-binding` | A user's binding to the LLM gateway (create, update, delete); the bound key is redacted |
+| `llm-budget` | The budget of that binding (update, delete) |
 
 **Example**: `?resourceType=workloads,nodes,clusters`
 
