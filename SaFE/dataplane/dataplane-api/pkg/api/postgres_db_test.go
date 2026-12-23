@@ -685,6 +685,70 @@ func TestDerivedGPURequestOnPostgres(t *testing.T) {
 	}
 }
 
+// A row that stores no deletion was deleted when the last of its pods was, once every pod has ended
+// and been deleted; a stored one is never replaced. A database without pod_status derives none.
+func TestDerivedDeletionOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	seedDB(t, db,
+		`ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS pod_status JSONB`,
+		`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid, deleted_at, created_at) VALUES
+		  ('x-deleted', 'kubernetes', 'PyTorchJob', 'deleted', 'ns', 'x-deleted', NULL, '2026-12-01T00:00:00Z'),
+		  ('x-restarted', 'kubernetes', 'PyTorchJob', 'restarted', 'ns', 'x-restarted', NULL, '2026-12-01T00:01:00Z'),
+		  ('x-finished', 'kubernetes', 'PyTorchJob', 'finished', 'ns', 'x-finished', NULL, '2026-12-01T00:02:00Z'),
+		  ('x-terminating', 'kubernetes', 'PyTorchJob', 'terminating', 'ns', 'x-terminating', NULL, '2026-12-01T00:03:00Z'),
+		  ('x-across', 'kubernetes', 'PyTorchJob', 'across', 'ns', 'x-across', NULL, '2026-12-01T00:04:00Z'),
+		  ('x-before', 'kubernetes', 'PyTorchJob', 'before', 'ns', 'x-before', NULL, '2026-12-01T00:05:00Z'),
+		  ('x-stored', 'kubernetes', 'Workload', 'stored', 'ns', 'x-stored', '2026-12-01T09:00:00Z', '2026-12-01T00:06:00Z'),
+		  ('x-none', 'kubernetes', 'PyTorchJob', 'none', 'ns', 'x-none', NULL, '2026-12-01T00:07:00Z')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, state, end_time, pod_status) VALUES
+		  ('xa1', 'kubernetes', 'a-0', 'COMPLETED', '2026-12-01T01:00:00Z', '{"deletion":{"requested_at":"2026-12-01T02:00:00Z","phase":"Succeeded"}}'),
+		  ('xa2', 'kubernetes', 'a-1', 'CANCELLED', NULL, '{"deletion":{"requested_at":"2026-12-01T02:00:01Z","phase":"Running"}}'),
+		  ('xb1', 'kubernetes', 'b-0', 'FAILED', '2026-12-01T01:00:00Z', '{"deletion":{"requested_at":"2026-12-01T01:00:00Z","phase":"Failed"}}'),
+		  ('xb2', 'kubernetes', 'b-0', 'RUNNING', NULL, '{"scheduled":{"reason":"Scheduled"}}'),
+		  ('xc1', 'kubernetes', 'c-0', 'COMPLETED', '2026-12-01T01:00:00Z', '{"scheduled":{"reason":"Scheduled"}}'),
+		  ('xd1', 'kubernetes', 'd-0', 'RUNNING', NULL, '{"deletion":{"requested_at":"2026-12-01T01:00:00Z","phase":"Running"}}'),
+		  -- One pod gone before telemetry-gateway listed the pods, and one it saw deleted.
+		  ('xe1', 'kubernetes', 'e-0', 'FAILED', '2026-12-01T01:00:00Z', NULL),
+		  ('xe2', 'kubernetes', 'e-0', 'FAILED', '2026-12-01T03:00:00Z', '{"deletion":{"requested_at":"2026-12-01T04:00:00Z","phase":"Failed"}}'),
+		  ('xf1', 'kubernetes', 'f-0', 'FAILED', '2026-12-01T01:00:00Z', NULL),
+		  ('xg1', 'kubernetes', 'g-0', 'FAILED', '2026-12-01T01:00:00Z', '{"deletion":{"requested_at":"2026-12-01T02:00:00Z","phase":"Failed"}}')`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		  ('kubernetes', 'xa1', 'x-deleted'), ('kubernetes', 'xa2', 'x-deleted'), ('kubernetes', 'xb1', 'x-restarted'), ('kubernetes', 'xb2', 'x-restarted'),
+		  ('kubernetes', 'xc1', 'x-finished'), ('kubernetes', 'xd1', 'x-terminating'), ('kubernetes', 'xe1', 'x-across'), ('kubernetes', 'xe2', 'x-across'),
+		  ('kubernetes', 'xf1', 'x-before'), ('kubernetes', 'xg1', 'x-stored')`,
+	)
+	a := dbAPI(t, db)
+	deletions := func() map[string]any {
+		t.Helper()
+		out := map[string]any{}
+		rec := send(t, a, http.MethodGet, "/dataplane/v1/workloads?namespace=ns", CallerDebugAgent, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		for _, it := range decode(t, rec)["items"].([]any) {
+			item := it.(map[string]any)
+			if at, ok := item["deleted_at"]; ok {
+				out[item["uid"].(string)] = at
+			}
+		}
+		return out
+	}
+	want := map[string]any{"x-deleted": "2026-12-01T02:00:01.000Z", "x-across": "2026-12-01T04:00:00.000Z", "x-stored": "2026-12-01T09:00:00.000Z"}
+	if got := deletions(); !reflect.DeepEqual(got, want) {
+		t.Errorf("deleted_at = %v, want %v", got, want)
+	}
+	body := decode(t, send(t, a, http.MethodGet, "/dataplane/v1/workloads/x-deleted", CallerDebugAgent, ""))
+	if body["deleted_at"] != "2026-12-01T02:00:01.000Z" {
+		t.Errorf("deleted_at of one workload = %v", body["deleted_at"])
+	}
+
+	seedDB(t, db, `ALTER TABLE workload_instances DROP COLUMN pod_status`)
+	a = dbAPI(t, db)
+	if got := deletions(); !reflect.DeepEqual(got, map[string]any{"x-stored": "2026-12-01T09:00:00.000Z"}) {
+		t.Errorf("deleted_at without pod_status = %v", got)
+	}
+}
+
 // The training points of a SaFE workload are stored under its SaFE uid, which telemetry-gateway
 // puts on the log lines it forwards and the collector's inference scraper takes as the root, while
 // its id resolves to the cluster object. Both routes read them, by the SaFE id, the object's uid and
