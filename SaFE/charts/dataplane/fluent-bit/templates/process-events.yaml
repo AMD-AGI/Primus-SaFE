@@ -46,7 +46,7 @@ node_labels is the node's labels on every record, about three quarters of it, an
 (its field filters do not reach the envelope). Pod labels are kept only for the ones that place a process in its
 workload, so that the labels of every pod do not become fields of the index. An exit record gets workload_id from
 its process's pod. A signal record's process is the sender, whose pod is not the workload that was signalled:
-process-enricher writes the target's workload_id on it, which is left as it is.
+process-enricher writes the target's workload_id on it, which is left as it is. The script is files/process-events.lua.
 */}}
 apiVersion: fluentbit.fluent.io/v1alpha2
 kind: ClusterFilter
@@ -59,47 +59,7 @@ spec:
   filters:
     - lua:
         call: process_event
-        code: |
-          local kept_labels = {
-            ["training.kubeflow.org/replica-type"] = true,
-            ["training.kubeflow.org/replica-index"] = true,
-            ["leaderworkerset.sigs.k8s.io/worker-index"] = true,
-            ["app.kubernetes.io/name"] = true,
-          }
-
-          local function trim_labels(pod)
-            local labels = pod["pod_labels"]
-            if type(labels) ~= "table" then
-              return nil
-            end
-            local kept, any = {}, false
-            for k, v in pairs(labels) do
-              if kept_labels[k] or string.sub(k, 1, 12) == "primus-safe." then
-                kept[k], any = v, true
-              end
-            end
-            pod["pod_labels"] = any and kept or nil
-            return labels["primus-safe.workload.id"]
-          end
-
-          function process_event(tag, timestamp, record)
-            record["node_labels"] = nil
-            for _, kind in ipairs({"process_exit", "process_tracepoint"}) do
-              local event = record[kind]
-              if type(event) == "table" then
-                for _, who in ipairs({"process", "parent"}) do
-                  local p = event[who]
-                  if type(p) == "table" and type(p["pod"]) == "table" then
-                    local id = trim_labels(p["pod"])
-                    if kind == "process_exit" and who == "process" and id then
-                      record["workload_id"] = id
-                    end
-                  end
-                end
-              end
-            end
-            return 2, timestamp, record
-          end
+        code: {{ include "fluent-bit.luaCode" (.Files.Get "files/process-events.lua") | quote }}
 ---
 apiVersion: fluentbit.fluent.io/v1alpha2
 kind: ClusterOutput
