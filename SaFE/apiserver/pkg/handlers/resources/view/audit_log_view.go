@@ -78,6 +78,10 @@ type AuditLogItem struct {
 	TraceId string `json:"traceId,omitempty"`
 	// CreateTime is when the audit log was created (RFC3339 format)
 	CreateTime string `json:"createTime"`
+	// ActorClientId is the client that acted for the user with a delegated token; absent for a direct request
+	ActorClientId string `json:"actorClientId,omitempty"`
+	// TokenJti is the ID of that delegated token
+	TokenJti string `json:"tokenJti,omitempty"`
 }
 
 // CreateAuditLogRequest is one operation that another SaFE service performed for a user and that belongs in SaFE's

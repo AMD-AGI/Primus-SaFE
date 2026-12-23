@@ -130,6 +130,10 @@ GET /api/v1/auditlogs?userName=admin&resourceType=workloads&httpMethod=DELETE&li
 | items[].latencyMs | int64 | Request processing time in milliseconds |
 | items[].traceId | string | Distributed tracing ID |
 | items[].createTime | string | Timestamp when the operation occurred (RFC3339) |
+| items[].actorClientId | string | Client ID of the service that acted for the user with a delegated token (absent for a direct request) |
+| items[].tokenJti | string | ID of that delegated token (absent for a direct request) |
+
+Read operations (GET) are recorded for requests made with a delegated token, with the user type `delegated`.
 
 ### Record an Operation (internal services)
 
