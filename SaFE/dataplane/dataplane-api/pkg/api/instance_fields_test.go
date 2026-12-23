@@ -15,7 +15,7 @@ func TestFillStatusFieldsOfWhatCannotBeRead(t *testing.T) {
 	created := sql.NullTime{Time: time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC), Valid: true}
 
 	var in Instance
-	in.fillStatusFields([]byte(`not json`), []byte(`not json`), created, `not json`)
+	in.fillStatusFields([]byte(`not json`), []byte(`not json`), created, "", `not json`)
 	if in.Reason != "" || in.PendingSeconds != nil || in.Scheduled != nil || in.Waiting != nil {
 		t.Errorf("unreadable records gave %+v", in)
 	}
@@ -23,14 +23,14 @@ func TestFillStatusFieldsOfWhatCannotBeRead(t *testing.T) {
 	// A container start the kubelet stamped before the control plane created the pod is not a
 	// negative wait.
 	in = Instance{}
-	in.fillStatusFields([]byte(`{"first_running_at":"2026-12-12T02:59:59Z"}`), nil, created, "")
+	in.fillStatusFields([]byte(`{"first_running_at":"2026-12-12T02:59:59Z"}`), nil, created, "", "")
 	if in.PendingSeconds == nil || *in.PendingSeconds != 0 {
 		t.Errorf("pending = %v, want 0", in.PendingSeconds)
 	}
 
 	// Without a creation time there is no wait.
 	in = Instance{}
-	in.fillStatusFields([]byte(`{"first_running_at":"2026-12-12T03:01:00Z"}`), nil, sql.NullTime{}, "")
+	in.fillStatusFields([]byte(`{"first_running_at":"2026-12-12T03:01:00Z"}`), nil, sql.NullTime{}, "", "")
 	if in.PendingSeconds != nil {
 		t.Errorf("pending without a creation = %v", *in.PendingSeconds)
 	}
@@ -38,7 +38,7 @@ func TestFillStatusFieldsOfWhatCannotBeRead(t *testing.T) {
 	// The earliest start of the containers, current or previous, when pod_status has none.
 	in = Instance{}
 	in.fillStatusFields(nil, []byte(`[{"current":{"started_at":"2026-12-12T03:05:00Z"},"last_termination":{"started_at":"2026-12-12T03:02:00Z"}},`+
-		`{"current":{"started_at":"2026-12-12T03:03:00Z"}},{"name":"never-started"}]`), created, "")
+		`{"current":{"started_at":"2026-12-12T03:03:00Z"}},{"name":"never-started"}]`), created, "", "")
 	if in.PendingSeconds == nil || *in.PendingSeconds != 120 {
 		t.Errorf("pending = %v, want 120", in.PendingSeconds)
 	}
@@ -90,5 +90,29 @@ func TestPullBound(t *testing.T) {
 	}
 	if got := pullBound([]byte(`[{"restart_count":3,"current":{"started_at":"2026-12-12T05:00:00Z"}}]`), nil); got == nil || !got.Equal(*at("05:00:00")) {
 		t.Errorf("only a current run: %v", got)
+	}
+}
+
+// The reason is the pod's own where one is stored; Robust's fail_reason stands in only for a pod
+// telemetry-gateway never saw, and never as Deleted.
+func TestInstanceReasonFallsBackToRobusts(t *testing.T) {
+	for _, tc := range []struct {
+		name, podStatus, containers, failReason, failDetail, want string
+	}{
+		{"a container's reason", "", "", "OOMKilled", `{"container":{"reason":"OOMKilled"}}`, "OOMKilled"},
+		{"without a detail", "", "", "Preempted", "", "Preempted"},
+		{"a detail that cannot be read", "", "", "Error", "not json", "Error"},
+		{"the pod's own reason first", "", "", "Error", `{"pod_reason":"DeadlineExceeded"}`, "DeadlineExceeded"},
+		{"deleted", "", "", "Deleted", `{"deleted_at":"2026-12-12T03:00:00Z"}`, ""},
+		{"none", "", "", "", "", ""},
+		{"seen by telemetry-gateway", `{"reason":"Evicted"}`, `[{"name":"main"}]`, "Error", "", "Evicted"},
+		{"seen without a reason", `{"scheduled":{"reason":"Scheduled"}}`, `[{"name":"main"}]`, "Unschedulable", "", ""},
+		{"seen before it reported anything", "", `[{"name":"main"}]`, "Unschedulable", "", ""},
+	} {
+		var in Instance
+		in.fillStatusFields([]byte(tc.podStatus), []byte(tc.containers), sql.NullTime{}, tc.failReason, tc.failDetail)
+		if in.Reason != tc.want {
+			t.Errorf("%s: reason %q, want %q", tc.name, in.Reason, tc.want)
+		}
 	}
 }

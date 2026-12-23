@@ -56,6 +56,67 @@ const derivedLateral = ` LEFT JOIN LATERAL (
 	) i
 ) d ON TRUE`
 
+// gpusLateral derives the GPUs a workload row (alias w) asked for from its instances, as g.gpus, for
+// a row that stores none: only SaFE's workload push stores gpu_request, and a cluster read through
+// its data plane gets no push. An instance's gpu_allocated is what its pod's spec requests, so the
+// sum over the instances there at one time is the workload's request; the most at one time is
+// taken, so a pod created again after a restart, or a job run again, is not added to the one it
+// replaced. A SUPERSEDED instance, an earlier run of a Slurm or Spur job, is left out for the same
+// reason, as it may have no end. An instance counts from its creation, not its start, which is the
+// node's clock and may be behind the end of the pod it replaced, to its end, and for at least an
+// instant, as rows Robust wrote may end before they were created.
+const gpusLateral = ` LEFT JOIN LATERAL (
+	SELECT MAX(t.held) AS gpus
+	FROM (
+		SELECT SUM(e.gpus) OVER (ORDER BY e.at, e.gpus) AS held
+		FROM (
+			SELECT wi.gpu_allocated AS gpus, COALESCE(wi.created_at, wi.start_time) AS begun,
+			       CASE WHEN wi.end_time IS NOT NULL OR wi.state IN ('COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT')
+			            THEN COALESCE(wi.end_time, wi.updated_at) END AS ended
+			FROM workload_instance_reference r
+			JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
+			WHERE w.gpu_request = 0 AND r.workload_uid = w.uid AND wi.gpu_allocated > 0
+			  AND wi.state <> 'SUPERSEDED' AND COALESCE(wi.created_at, wi.start_time) IS NOT NULL
+		) i
+		CROSS JOIN LATERAL (VALUES
+			(i.begun, i.gpus),
+			(CASE WHEN i.ended IS NOT NULL THEN GREATEST(i.ended, i.begun + INTERVAL '1 microsecond') END, -i.gpus)
+		) e(at, gpus)
+		WHERE e.at IS NOT NULL
+	) t
+) g ON TRUE`
+
+// deletedLateral derives when a workload row (alias w) was deleted from its instances, as
+// x.deleted_at, for a row that stores none: only SaFE's workload push stores it, as with gpu_request.
+//
+// It is derived only for an object SaFE dispatched that keeps its pods as long as it is there: a
+// PyTorchJob, Job or Sandbox with a parent. The row of the SaFE Workload itself, which has no parent
+// or the origin primus-safe, gets none: SaFE may dispatch it again hours after its pods were deleted.
+// Nor does an object that may outlive its pods, such as a Deployment scaled to zero, the ReplicaSet
+// of an earlier rollout or a RayJob whose cluster was shut down.
+//
+// The pods of such an object are deleted with it, so it was deleted when the last of them was, once
+// every one has ended and been deleted. A pod with neither pod_status nor containers was gone before
+// telemetry-gateway first listed the cluster's pods: it writes the containers of every pod it sees.
+// Two limits: while a job replaces its only pod, it reads as deleted until the new pod is recorded;
+// and one deleted while telemetry-gateway was down never does, as a pod that went away unseen is
+// closed without a deletion. pod_status and containers are read off the row as JSON, so a database
+// without the columns (storeSchema) reads none.
+const deletedLateral = ` LEFT JOIN LATERAL (
+	SELECT CASE WHEN BOOL_AND(i.ended AND (i.unseen OR i.requested_at IS NOT NULL)) THEN MAX(i.requested_at) END AS deleted_at
+	FROM (
+		SELECT (p.pod->'pod_status'->'deletion'->>'requested_at')::timestamptz AS requested_at,
+		       COALESCE(p.pod->>'pod_status', p.pod->>'containers') IS NULL AS unseen,
+		       wi.end_time IS NOT NULL OR wi.state IN ('COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT') AS ended
+		FROM workload_instance_reference r
+		JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
+		CROSS JOIN LATERAL (SELECT to_jsonb(wi) AS pod) p
+		WHERE w.deleted_at IS NULL AND w.kind IN ('PyTorchJob', 'Job', 'Sandbox')
+		  AND COALESCE(w.parent_uid, '') <> '' AND COALESCE(w.origin, '') <> '` + originSaFE + `'
+		  AND r.workload_uid = w.uid
+	) i
+) x ON TRUE`
+
 // Column expressions of the workload table (alias w, with derivedLateral as d). A filter on a
 // value the row does not carry matches nothing, so workspace and kind filters narrow only rows that
 // have them. The dispatcher labels a workload's Pods with the workspace but not every object it
@@ -72,24 +133,29 @@ var (
 	exprPhase     = `COALESCE(NULLIF(w.phase, ''), d.phase, '')`
 	exprEnd       = `COALESCE(w.end_at, CASE WHEN w.phase IN ('', 'Succeeded', 'Failed', 'Stopped') THEN d.finished_at END)`
 	exprFinished  = `COALESCE(` + exprEnd + `, w.deleted_at)`
+
+	// exprGPURequest needs gpusLateral as g, and exprDeleted deletedLateral as x.
+	exprGPURequest = `COALESCE(NULLIF(w.gpu_request, 0), g.gpus, 0)`
+	exprDeleted    = `COALESCE(w.deleted_at, x.deleted_at)`
 )
 
 var workloadColumns = strings.Join([]string{
 	exprID, exprSafeUID, "w.uid", "COALESCE(w.name, '')", "COALESCE(w.namespace, '')", exprWorkspace, exprKind,
-	"COALESCE(w.user_name, '')", "w.infra_type", exprPhase, "w.gpu_request", "COALESCE(w.parent_uid, '')", "w.origin",
-	"w.created_at", "w.updated_at", exprEnd, "w.deleted_at",
+	"COALESCE(w.user_name, '')", "w.infra_type", exprPhase, exprGPURequest, "COALESCE(w.parent_uid, '')", "w.origin",
+	"w.created_at", "w.updated_at", exprEnd, exprDeleted,
 }, ", ")
 
-// selectWorkloads reads the rows inner selects, newest first, with their phase and end derived
-// where they store none. inner selects w.* from the workload table, ordered and limited, so the
-// phase and end are derived for the rows returned only.
+// selectWorkloads reads the rows inner selects, newest first, with their phase, end, GPU request and
+// deletion derived where they store none. inner selects w.* from the workload table, ordered and limited, so
+// these are derived for the rows returned only.
 func selectWorkloads(inner string) string {
-	return "SELECT " + workloadColumns + " FROM (" + inner + ") w" + derivedLateral + " ORDER BY w.created_at DESC, w.uid ASC"
+	return "SELECT " + workloadColumns + " FROM (" + inner + ") w" + derivedLateral + gpusLateral + deletedLateral + " ORDER BY w.created_at DESC, w.uid ASC"
 }
 
 // Workload is one row of the workload table. ID and SafeUID are empty for a workload SaFE did not
 // dispatch; UID is the uid of the object in this cluster, or the SaFE uid for the row SaFE pushed.
-// Phase and FinishedAt are the stored ones, else derived from the instances (derivedLateral).
+// Phase and FinishedAt are the stored ones, else derived from the instances (derivedLateral), and so
+// are GPURequest (gpusLateral) and DeletedAt (deletedLateral).
 // Stop is the earliest stop event a user or SaFE stopped one of its instances with, null without
 // one (see fillWorkloadStops); SaFE's apiserver fills a null one from the Workload's own record.
 type Workload struct {
@@ -557,7 +623,7 @@ func (a *API) handleWorkloadInstances(w http.ResponseWriter, r *http.Request) {
 			in.CreatedAt, in.StartedAt = nullTime(created), nullTime(started)
 			in.FinishedAt, in.UpdatedAt = nullTime(finished), nullTime(updated)
 			in.Containers = decodeContainers(containers)
-			bound := in.fillStatusFields(podStatus, containers, created, failDetail)
+			bound := in.fillStatusFields(podStatus, containers, created, failReason, failDetail)
 			resp.Items = append(resp.Items, in)
 			sig := instanceSignals{pod: decodePodSignals(podStatus, failReason, failDetail), pullBound: bound}
 			if finished.Valid {
