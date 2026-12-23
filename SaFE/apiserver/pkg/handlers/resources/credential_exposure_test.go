@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	commonjob "github.com/AMD-AIG-AIMA/SAFE/common/pkg/ops_job"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
 // The routes that write a secret or an addon keep the parameters or the Helm values out of the
@@ -303,4 +305,51 @@ func TestPatchWorkloadLog_ShowsNoEnvCredential(t *testing.T) {
 	require.Contains(t, string(raw), `"MODE":"fast"`)
 	require.NotContains(t, string(raw), "VALUE")
 	require.Equal(t, "VALUE", env["OPENAI_API_KEY"], "the request keeps the value")
+}
+
+// The command of an evaluation that takes its API keys from no Secret is returned without them; one
+// that takes them from its environment, and that of any other workload, is returned as it is.
+func TestGetWorkload_EvaluationCommandShowsNoKey(t *testing.T) {
+	const old = `timeout 60 evalscope eval --model m1 --api-key sk-VALUE --datasets d ` +
+		`--judge-model-args '{"api_key":"sk\"VALUE","api_url":"http://j","model_id":"j1"}'`
+	const current = `timeout 60 evalscope eval --model "m1" --api-key "$EVAL_MODEL_API_KEY" --judge-model-args "$EVAL_JUDGE_MODEL_ARGS"`
+	for _, tc := range []struct{ description, command, want string }{
+		{commonworkload.EvaluationDescription, old, `timeout 60 evalscope eval --model m1 --api-key [REDACTED] --datasets d ` +
+			`--judge-model-args '{"api_key":"[REDACTED]","api_url":"http://j","model_id":"j1"}'`},
+		{commonworkload.EvaluationDescription, current, current},
+		{"mine", old, old},
+	} {
+		h, db := accessHandler(t)
+		db.EXPECT().ListWorkloadPods(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+		db.EXPECT().ListWorkloadDispatchNodes(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+		got := h.cvtDBWorkloadToGetResponse(context.Background(), genMockUser(), nil, &dbclient.Workload{WorkloadId: "eval-1",
+			GVK: `{"kind":"Job","version":"v1"}`, Resource: `{"replica":1}`, EntryPoint: base64.StdEncoding.EncodeToString([]byte(tc.command)),
+			Description: sql.NullString{String: tc.description, Valid: true}})
+		require.Equal(t, []string{tc.want}, got.EntryPoints, tc.description)
+	}
+}
+
+// What Helm says of a failed service is shown to those who get the Helm values; others get the
+// reason of the failure.
+func TestAddonSuite_HelmErrorsAreForSystemAdministrators(t *testing.T) {
+	failed := func(name string, reason v1.SuiteServiceReason, message string) v1.SuiteClusterStatus {
+		return v1.SuiteClusterStatus{Name: name, Phase: v1.SuiteClusterFailed, Message: "db: " + message,
+			Services: []v1.SuiteServiceStatus{{Name: "db", Phase: v1.SuiteServiceFailed, Reason: reason, Message: message}}}
+	}
+	suite := &v1.AddonSuite{ObjectMeta: metav1.ObjectMeta{Name: "s1"}, Status: v1.AddonSuiteStatus{
+		Clusters: []v1.SuiteClusterStatus{failed("c1", v1.SuiteServiceHelmFailed, "error calling fail: VALUE"),
+			failed("c2", v1.SuiteServiceInvalidValues, "cannot render: VALUE"), failed("c3", v1.SuiteServiceTimeout, "not ready after 5m")},
+		Conditions: []metav1.Condition{{Type: v1.AddonSuiteConditionReady, Status: metav1.ConditionFalse, Message: "c1: db: error calling fail: VALUE"}}}}
+	for user, visible := range map[string]bool{"member1": false, "admin": true} {
+		h, _ := accessHandler(t, suite.DeepCopy())
+		c := accessContext(user, http.MethodGet, "")
+		c.Set(common.Name, "s1")
+		got, err := h.getAddonSuite(c)
+		require.NoError(t, err, user)
+		raw, err := json.Marshal(got)
+		require.NoError(t, err)
+		require.Equal(t, visible, strings.Contains(string(raw), "VALUE"), "%s: %s", user, raw)
+		require.Contains(t, string(raw), `"reason":"HelmFailed"`, user)
+		require.Contains(t, string(raw), "db: not ready after 5m", user)
+	}
 }

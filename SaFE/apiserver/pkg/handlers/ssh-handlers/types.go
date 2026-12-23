@@ -40,6 +40,8 @@ type SessionInfo struct {
 	rows     int
 	cols     int
 	isPty    bool
+	// limitedCredential is set for a web shell opened with a delegated token or a scoped API key.
+	limitedCredential bool
 }
 
 // UserInfo contains parsed user information for session authentication.

@@ -837,6 +837,9 @@ func IsModelPrewarm(w *v1.Workload) bool {
 	return IsOpsJob(w) && v1.GetOpsJobType(w) == string(v1.OpsJobModelPrewarmType)
 }
 
+// EvaluationDescription is the description of the workload of an evaluation.
+const EvaluationDescription = "Model evaluation task"
+
 // HoldsEvaluationKeys returns true if the workload is the evaluation of an ops job that takes API
 // keys from a Secret. The user it belongs to may use the keys through it but not read them.
 func HoldsEvaluationKeys(w *v1.Workload) bool {

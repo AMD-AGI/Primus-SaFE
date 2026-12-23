@@ -39,6 +39,7 @@ import (
 	commonjob "github.com/AMD-AIG-AIMA/SAFE/common/pkg/ops_job"
 	commons3 "github.com/AMD-AIG-AIMA/SAFE/common/pkg/s3"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
@@ -280,7 +281,7 @@ func (r *EvaluationJobReconciler) generateEvaluationWorkload(ctx context.Context
 			Annotations: map[string]string{
 				v1.UserNameAnnotation:          v1.GetUserName(job),
 				v1.WorkloadScheduledAnnotation: timeutil.FormatRFC3339(time.Now().UTC()),
-				v1.DescriptionAnnotation:       "Model evaluation task",
+				v1.DescriptionAnnotation:       commonworkload.EvaluationDescription,
 			},
 		},
 		Spec: v1.WorkloadSpec{

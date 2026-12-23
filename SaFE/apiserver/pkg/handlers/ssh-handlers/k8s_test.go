@@ -210,6 +210,11 @@ func TestAuthUser(t *testing.T) {
 	testifyassert.Error(t, h.authUserAsRequestIdentity(context.Background(), &UserInfo{User: "owner"}, evaluation))
 	testifyassert.NoError(t, h.authUserAsRequestIdentity(context.Background(), &UserInfo{User: "admin"}, evaluation))
 
+	// A credential limited in what it may do opens no shell there, whoever it belongs to.
+	testifyassert.Error(t, refuseLimitedSession(&SessionInfo{limitedCredential: true}, evaluation))
+	testifyassert.NoError(t, refuseLimitedSession(&SessionInfo{limitedCredential: true}, workload))
+	testifyassert.NoError(t, refuseLimitedSession(&SessionInfo{}, evaluation))
+
 	// Unknown user is rejected.
 	err = h.authUser(context.Background(), &UserInfo{User: "nobody"}, workload)
 	testifyassert.Error(t, err)

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -753,9 +754,12 @@ func (h *Handler) authWorkloadUpdate(c *gin.Context, adminWorkload *v1.Workload,
 		}
 	}
 	// An evaluation that holds API keys would hand them to whatever it runs instead, so what it
-	// runs is changed by a system administrator only.
+	// runs is changed by a system administrator only, with a credential that is not limited.
 	if commonworkload.HoldsEvaluationKeys(adminWorkload) &&
 		(request.EntryPoints != nil || request.Images != nil || request.Env != nil) {
+		if err = authority.RefuseLimitedCredential(c); err != nil {
+			return nil, err
+		}
 		if err = h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
 			Context: c.Request.Context(), User: requestUser, UserId: c.GetString(common.UserId)}, false); err != nil {
 			return nil, err
@@ -2040,6 +2044,10 @@ func failedDBWorkloadMessage(workload *dbclient.Workload) string {
 	return commonworkload.GetWorkloadFailureMessage(conditions, workload.DispatchCount)
 }
 
+// evaluationKeyArgs matches the API keys written out in the command of an evaluation: the one of the
+// model, and the one in the JSON arguments of the judge model. A quoted argument names a variable.
+var evaluationKeyArgs = regexp.MustCompile(`(--api-key )[^\s"]\S*|("api_key":")(?:[^"\\]|\\.)*`)
+
 // cvtDBWorkloadToGetResponse converts a database workload record to a detailed response format.
 // Maps all database fields to the appropriate response structure including conditions, pods, etc.
 func (h *Handler) cvtDBWorkloadToGetResponse(ctx context.Context,
@@ -2056,6 +2064,11 @@ func (h *Handler) cvtDBWorkloadToGetResponse(ctx context.Context,
 	result.Images = cvtToWorkloadImages(dbWorkload, len(result.Resources))
 	if result.GroupVersionKind.Kind != common.AuthoringKind {
 		result.EntryPoints = cvtToWorkloadEntryPoints(dbWorkload, len(result.Resources))
+	}
+	if result.Description == commonworkload.EvaluationDescription {
+		for i := range result.EntryPoints {
+			result.EntryPoints[i] = evaluationKeyArgs.ReplaceAllString(result.EntryPoints[i], "${1}${2}[REDACTED]")
+		}
 	}
 
 	if dbWorkload.TTLSecond > 0 {

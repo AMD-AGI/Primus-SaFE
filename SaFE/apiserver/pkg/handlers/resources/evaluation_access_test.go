@@ -271,6 +271,13 @@ func TestPatchWorkload_EvaluationWithKeysKeepsWhatItRuns(t *testing.T) {
 		c.Set(common.Name, "eval-1")
 		_, err = h.patchWorkload(c)
 		require.False(t, commonerrors.IsForbidden(err), "%s by an administrator: got %v", name, err)
+
+		h, _ = accessHandler(t, evaluation(true))
+		c = accessContext("admin", http.MethodPatch, body)
+		c.Set(common.Name, "eval-1")
+		c.Set(common.ScopedApiKey, true)
+		_, err = h.patchWorkload(c)
+		require.True(t, commonerrors.IsForbidden(err), "%s with a scoped key of an administrator: got %v", name, err)
 	}
 	h, _ := accessHandler(t, evaluation(true))
 	c := accessContext("member1", http.MethodPatch, `{"description":"mine"}`)
