@@ -230,6 +230,27 @@ func TestScopeAllows(t *testing.T) {
 		{"read: path tricks", []string{ScopeRead}, http.MethodGet, "/API/V1/Workloads/w1/Pods/p1/WebShell/", nil, false},
 		{"read: path tricks, dot segments", []string{ScopeRead}, http.MethodGet, "/api/v1/workloads/w1/../w1/pods/p1/webshell", nil, false},
 
+		// safe.llm reaches the model API of the LLM proxy with any method, and nothing else.
+		{"llm: a completion", []string{ScopeLLM}, http.MethodPost, "/api/v1/llm-proxy/v1/messages", nil, true},
+		{"llm: the model list", []string{ScopeLLM}, http.MethodGet, "/api/v1/llm-proxy/v1/models", nil, true},
+		{"llm: a read elsewhere", []string{ScopeLLM}, http.MethodGet, "/api/v1/workloads", nil, false},
+		{"llm: a write elsewhere", []string{ScopeLLM}, http.MethodPost, "/api/v1/workloads", nil, false},
+		{"llm: the user", []string{ScopeLLM}, http.MethodGet, "/api/v1/users/self", nil, false},
+		{"llm: the gateway management", []string{ScopeLLM}, http.MethodGet, "/api/v1/llm-gateway/budget", nil, false},
+		{"llm: the keys of the gateway behind the proxy", []string{ScopeLLM}, http.MethodGet, "/api/v1/llm-proxy/key/list", nil, false},
+		{"llm: a new key of that gateway", []string{ScopeLLM}, http.MethodPost, "/api/v1/llm-proxy/key/generate", nil, false},
+		{"llm: a route whose name starts the same", []string{ScopeLLM}, http.MethodGet, "/api/v1/llm-proxy-admin/v1/keys", nil, false},
+		{"llm: another version", []string{ScopeLLM}, http.MethodGet, "/api/v1/llm-proxy/v10/models", nil, false},
+		{"llm: the bare prefix", []string{ScopeLLM}, http.MethodGet, "/api/v1/llm-proxy/v1", nil, false},
+		{"llm: dot segments to the gateway's keys", []string{ScopeLLM}, http.MethodGet, "/api/v1/llm-proxy/v1/../key/list", nil, false},
+		{"llm: dot segments out of the proxy", []string{ScopeLLM}, http.MethodGet, "/api/v1/llm-proxy/v1/../../workloads", nil, false},
+		{"llm: escaped dot segments out of the proxy", []string{ScopeLLM}, http.MethodGet, "/api/v1/llm-proxy/v1/%2e%2e/%2e%2e/workloads", nil, false},
+		{"llm: dot segments into the proxy", []string{ScopeLLM}, http.MethodDelete, "/api/v1/workloads/../llm-proxy/v1/models", nil, false},
+		{"llm: another case", []string{ScopeLLM}, http.MethodGet, "/API/V1/LLM-Proxy/v1/models", nil, false},
+		{"llm+read: a read elsewhere", []string{ScopeLLM, ScopeRead}, http.MethodGet, "/api/v1/workloads", nil, true},
+		{"llm+read: a write elsewhere", []string{ScopeLLM, ScopeRead}, http.MethodPost, "/api/v1/workloads", nil, false},
+		{"read: a completion", []string{ScopeRead}, http.MethodPost, "/api/v1/llm-proxy/v1/messages", nil, false},
+
 		// What stays a read.
 		{"read: logs", []string{ScopeRead}, http.MethodGet, "/api/v1/workloads/w1/pods/p1/logs", nil, true},
 		{"read: a workload that is called exec", []string{ScopeRead}, http.MethodGet, "/api/v1/workloads/exec", nil, true},

@@ -38,11 +38,17 @@ const CapabilityInteractive = "interactive-session"
 
 // Scopes of a delegated credential: safe.api allows what the user may do (minus
 // Forbidden), safe.read only reads, and a read is judged by what the request can do,
-// not by its HTTP method (see ReadOnly).
+// not by its HTTP method (see ReadOnly). safe.llm allows the model API of the LLM proxy and
+// nothing else (see ModelAPI), whatever the HTTP method.
 const (
 	ScopeAPI  = "safe.api"
 	ScopeRead = "safe.read"
+	ScopeLLM  = "safe.llm"
 )
+
+// modelAPIPath is the path prefix of the model API on the LLM proxy. The gateway behind the
+// proxy serves its management routes (keys, users, spend) outside of it.
+const modelAPIPath = "/" + common.PrimusRouterCustomRootPath + "/llm-proxy/v1/"
 
 // Forbidden reports whether a request must be refused for a delegated credential,
 // and which capability it falls under. It matches the route shape of the public
@@ -180,11 +186,19 @@ func ReadOnly(r *http.Request) bool {
 	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && !Interactive(r)
 }
 
+// ModelAPI reports whether a request goes to the model API of the LLM proxy. The path must
+// be below it both as it was sent, which is what the router matches, and with its dot
+// segments resolved, so neither form can name another route.
+func ModelAPI(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, modelAPIPath) && strings.HasPrefix(path.Clean(r.URL.Path), modelAPIPath)
+}
+
 // ScopeAllows reports whether the scopes of a delegated credential or a scoped
 // API key allow the request. A credential without a recognised scope allows
-// nothing, and safe.read allows only what ReadOnly accepts.
+// nothing, safe.read allows only what ReadOnly accepts, and safe.llm only what
+// ModelAPI accepts.
 func ScopeAllows(scopes []string, r *http.Request) bool {
-	if HasScope(scopes, ScopeAPI) {
+	if HasScope(scopes, ScopeAPI) || HasScope(scopes, ScopeLLM) && ModelAPI(r) {
 		return true
 	}
 	return HasScope(scopes, ScopeRead) && ReadOnly(r)
