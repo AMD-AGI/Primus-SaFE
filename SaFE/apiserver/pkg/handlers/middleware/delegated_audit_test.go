@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -127,4 +128,39 @@ func TestDirectRequestsAreNotTaggedAsActed(t *testing.T) {
 	require.False(t, row.ActorClientId.Valid)
 	require.False(t, row.TokenJti.Valid)
 	require.Equal(t, authority.UserTypeExternal, row.UserType.String)
+}
+
+// TestDelegatedGetThatPanicsIsAudited covers a proxied read whose client goes away: the reverse proxy ends it with a
+// panic after part of the answer is sent.
+func TestDelegatedGetThatPanicsIsAudited(t *testing.T) {
+	e, ch := delegatedChain(t)
+	e.GET("/proxied", Authorize(), func(c *gin.Context) {
+		c.Status(http.StatusOK)
+		panic(http.ErrAbortHandler)
+	})
+	require.PanicsWithValue(t, http.ErrAbortHandler, func() { call(e, http.MethodGet, "/proxied", "delegated") })
+	select {
+	case row := <-ch:
+		require.Equal(t, "/proxied", row.RequestPath)
+		require.Equal(t, "svc-bot", row.ActorClientId.String)
+	default:
+		t.Fatal("no audit record")
+	}
+}
+
+// TestHandlersAuthenticateThroughAuthorize keeps every route group on Authorize, which records the reads made with a
+// delegated token. The email relay is exempt: it refuses a delegated token.
+func TestHandlersAuthenticateThroughAuthorize(t *testing.T) {
+	exempt := []string{"authority", "middleware", "email-relay-handlers"}
+	files, err := filepath.Glob(filepath.Join("..", "*", "*.go"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") || slices.Contains(exempt, filepath.Base(filepath.Dir(file))) {
+			continue
+		}
+		source, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.NotContains(t, string(source), "authority.AuthenticateRequest(", "%s: use middleware.Authorize", file)
+	}
 }

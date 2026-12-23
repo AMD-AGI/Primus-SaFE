@@ -15,7 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"k8s.io/klog/v2"
 
-	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/middleware"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
@@ -114,14 +114,7 @@ func InitProxyRoutes(engine *gin.Engine, handler *ProxyHandler) {
 		group := engine.Group(prefix)
 
 		// Apply authentication middleware
-		group.Use(func(c *gin.Context) {
-			err := authority.AuthenticateRequest(c)
-			if err != nil {
-				apiutils.AbortWithApiError(c, err)
-				return
-			}
-			c.Next()
-		})
+		group.Use(middleware.Authorize())
 
 		// Add the proxy handler - capture all paths under this prefix
 		group.Any("/*proxyPath", handler.createProxyHandler(config))

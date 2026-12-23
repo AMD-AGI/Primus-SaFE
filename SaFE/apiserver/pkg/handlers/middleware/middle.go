@@ -35,9 +35,9 @@ func Authorize(_ ...string) gin.HandlerFunc {
 		// Writes carry the Audit middleware; reads made with a delegated token are
 		// recorded here so that a party acting for a user always leaves a trace.
 		if authority.IsDelegatedRequest(c) && c.Request.Method == http.MethodGet {
-			start := time.Now()
+			// Deferred: a proxied read whose client goes away ends in a panic (http.ErrAbortHandler).
+			defer auditDelegatedRead(c, time.Now())
 			c.Next()
-			auditDelegatedRead(c, start)
 		}
 	}
 }
