@@ -38,17 +38,30 @@ const CapabilityInteractive = "interactive-session"
 
 // Scopes of a delegated credential: safe.api allows what the user may do (minus
 // Forbidden), safe.read only reads, and a read is judged by what the request can do,
-// not by its HTTP method (see ReadOnly). safe.llm allows the model API of the LLM proxy and
-// nothing else (see ModelAPI), whatever the HTTP method.
+// not by its HTTP method (see ReadOnly). safe.llm allows model calls through the LLM proxy
+// and nothing else (see ModelCall).
 const (
 	ScopeAPI  = "safe.api"
 	ScopeRead = "safe.read"
 	ScopeLLM  = "safe.llm"
 )
 
-// modelAPIPath is the path prefix of the model API on the LLM proxy. The gateway behind the
-// proxy serves its management routes (keys, users, spend) outside of it.
+// modelAPIPath is the path prefix of the model API on the LLM proxy.
 const modelAPIPath = "/" + common.PrimusRouterCustomRootPath + "/llm-proxy/v1/"
+
+// modelRoutes are the routes below modelAPIPath that call a model or list the models, with
+// their method. The gateway behind the proxy serves others there (files, batches, agents, MCP
+// servers), and its management routes (keys, users, spend) next to it.
+var modelRoutes = map[string]string{
+	"chat/completions":      http.MethodPost,
+	"completions":           http.MethodPost,
+	"embeddings":            http.MethodPost,
+	"messages":              http.MethodPost,
+	"messages/count_tokens": http.MethodPost,
+	"responses":             http.MethodPost,
+	"responses/compact":     http.MethodPost,
+	"models":                http.MethodGet,
+}
 
 // Forbidden reports whether a request must be refused for a delegated credential,
 // and which capability it falls under. It matches the route shape of the public
@@ -186,20 +199,27 @@ func ReadOnly(r *http.Request) bool {
 	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && !Interactive(r)
 }
 
-// ModelAPI reports whether a request goes to the model API of the LLM proxy. The path the
-// apiserver receives, which is what the router matches, must be below it as it is and with
-// its dot segments resolved, so neither form can name another route. A proxy in front of the
-// apiserver may have rewritten the path of the client.
-func ModelAPI(r *http.Request) bool {
-	return strings.HasPrefix(r.URL.Path, modelAPIPath) && strings.HasPrefix(path.Clean(r.URL.Path), modelAPIPath)
+// ModelCall reports whether a request calls a model through the LLM proxy, or lists the
+// models or reads one of them. The path the apiserver receives, which is what the router
+// matches, must be one of modelRoutes as it is, so one with dot segments is none.
+func ModelCall(r *http.Request) bool {
+	route, ok := strings.CutPrefix(r.URL.Path, modelAPIPath)
+	if !ok {
+		return false
+	}
+	if model, ok := strings.CutPrefix(route, "models/"); ok {
+		return r.Method == http.MethodGet && model != "" && model != "." && model != ".." && !strings.Contains(model, "/")
+	}
+	method, ok := modelRoutes[route]
+	return ok && method == r.Method
 }
 
 // ScopeAllows reports whether the scopes of a delegated credential or a scoped
 // API key allow the request. A credential without a recognised scope allows
 // nothing, safe.read allows only what ReadOnly accepts, and safe.llm only what
-// ModelAPI accepts.
+// ModelCall accepts.
 func ScopeAllows(scopes []string, r *http.Request) bool {
-	if HasScope(scopes, ScopeAPI) || HasScope(scopes, ScopeLLM) && ModelAPI(r) {
+	if HasScope(scopes, ScopeAPI) || HasScope(scopes, ScopeLLM) && ModelCall(r) {
 		return true
 	}
 	return HasScope(scopes, ScopeRead) && ReadOnly(r)
