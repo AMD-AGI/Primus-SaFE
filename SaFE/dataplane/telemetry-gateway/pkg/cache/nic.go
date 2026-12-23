@@ -25,14 +25,19 @@ func nicBindingLabels() BindingLabels {
 	return BindingLabels{Node: "hostname", Address: "nic_bdf", PodUID: "pod_uuid"}
 }
 
-// NICHolders is who holds a NIC. Unlike a GPU, a NIC can be given to several
-// pods at once: on a user-profile node every pod that asks for RDMA gets every
-// NIC. Its counters are the whole NIC's and cannot be split between them.
-type NICHolders struct {
-	// Workloads are the workloads of the pods, each once, ordered by uid.
-	Workloads []*WorkloadInfo
-	// Shared is set when the pods are not all of one workload, a pod of no
-	// known workload included: the counters are then no single workload's.
+// NICHolder is one workload uid the counters of a NIC are attributed to: the
+// workload of a pod holding it, or an ancestor of one. Unlike a GPU, a NIC can
+// be given to several pods at once: on a user-profile node every pod that asks
+// for RDMA gets every NIC. Its counters are the whole NIC's and cannot be split
+// between them.
+type NICHolder struct {
+	// Info has the uid as WorkloadUID and no ancestors, which are holders of
+	// their own. A field the pods under the uid do not agree on is empty, such
+	// as the WorkloadID of a root whose children both hold the NIC.
+	Info *WorkloadInfo
+	// Shared is set when a pod that is not under the uid holds the NIC too, a
+	// pod of no known workload included: the counters are then not the uid's
+	// alone.
 	Shared bool
 }
 
@@ -66,55 +71,96 @@ func (c *WorkloadCache) loadNICBindings(ctx context.Context) []gpuBinding {
 	return c.nicBindings.current(ctx)
 }
 
-// buildNICMap resolves the pods holding each NIC to their workloads, keyed by
-// AddressKey. A NIC held only by pods of no known workload is left out. It also
-// returns how many bindings resolved.
-func buildNICMap(bindings []gpuBinding, byPod map[string]*WorkloadInfo) (map[string]NICHolders, int) {
-	type holders struct {
-		byUID   map[string]*WorkloadInfo
-		unknown bool
-	}
-	nics := map[string]*holders{}
+// buildNICMap resolves the pods holding each NIC to the uids its counters are
+// attributed to, keyed by AddressKey. A NIC held only by pods of no known
+// workload is left out. It also returns how many bindings resolved.
+func buildNICMap(bindings []gpuBinding, byPod map[string]*WorkloadInfo) (map[string][]NICHolder, int) {
+	// The pods of each NIC, each once however many of its containers have it.
+	nics := map[string]map[string]*WorkloadInfo{}
 	used := 0
 	for _, b := range bindings {
 		if b.address == "" {
 			continue
 		}
 		key := AddressKey(b.node, b.address)
-		h := nics[key]
-		if h == nil {
-			h = &holders{byUID: map[string]*WorkloadInfo{}}
-			nics[key] = h
+		if nics[key] == nil {
+			nics[key] = map[string]*WorkloadInfo{}
 		}
 		info := byPod[b.podUID]
-		if info == nil {
-			h.unknown = true
-			continue
+		nics[key][b.podUID] = info
+		if info != nil {
+			used++
 		}
-		used++
-		h.byUID[info.WorkloadUID] = info
 	}
 
-	out := make(map[string]NICHolders, len(nics))
-	for key, h := range nics {
-		if len(h.byUID) == 0 {
-			continue
+	out := make(map[string][]NICHolder, len(nics))
+	for key, pods := range nics {
+		if holders := nicHolders(pods); len(holders) > 0 {
+			out[key] = holders
 		}
-		workloads := make([]*WorkloadInfo, 0, len(h.byUID))
-		for _, info := range h.byUID {
-			workloads = append(workloads, info)
-		}
-		sort.Slice(workloads, func(i, j int) bool { return workloads[i].WorkloadUID < workloads[j].WorkloadUID })
-		out[key] = NICHolders{Workloads: workloads, Shared: h.unknown || len(workloads) > 1}
 	}
 	return out, used
 }
 
-// LookupNIC returns the workloads holding the NIC at a PCI address of a node,
-// none when no binding names it.
-func (c *WorkloadCache) LookupNIC(nodeName, address string) NICHolders {
+// nicHolders are the uids the pods of one NIC are under, each once and ordered
+// by uid; a pod of no known workload has a nil value. One entry per uid, and not
+// per pod or workload, keeps a sum by workload_uid at the NIC's own value.
+func nicHolders(pods map[string]*WorkloadInfo) []NICHolder {
+	type under struct {
+		info *WorkloadInfo
+		pods int
+	}
+	byUID := map[string]*under{}
+	for _, info := range pods {
+		if info == nil {
+			continue
+		}
+		for _, uid := range append([]string{info.WorkloadUID}, info.AncestorUIDs...) {
+			u := byUID[uid]
+			if u == nil {
+				own := *info
+				own.WorkloadUID, own.AncestorUIDs = uid, nil
+				byUID[uid] = &under{info: &own, pods: 1}
+				continue
+			}
+			u.info.keepCommon(info)
+			u.pods++
+		}
+	}
+	holders := make([]NICHolder, 0, len(byUID))
+	for _, u := range byUID {
+		holders = append(holders, NICHolder{Info: u.info, Shared: u.pods < len(pods)})
+	}
+	sort.Slice(holders, func(i, j int) bool { return holders[i].Info.WorkloadUID < holders[j].Info.WorkloadUID })
+	return holders
+}
+
+// keepCommon empties the labels of w that other does not share. Only for a
+// WorkloadInfo the cache does not hold yet.
+func (w *WorkloadInfo) keepCommon(other *WorkloadInfo) {
+	for _, f := range []struct {
+		own   *string
+		other string
+	}{
+		{&w.WorkloadName, other.WorkloadName},
+		{&w.WorkloadID, other.WorkloadID},
+		{&w.Workspace, other.Workspace},
+		{&w.User, other.User},
+		{&w.Namespace, other.Namespace},
+		{&w.InfraType, other.InfraType},
+		{&w.Type, other.Type},
+	} {
+		if *f.own != f.other {
+			*f.own = ""
+		}
+	}
+}
+
+// LookupNIC returns the uids the counters of the NIC at a PCI address of a node
+// are attributed to, none when no binding names it.
+func (c *WorkloadCache) LookupNIC(nodeName, address string) []NICHolder {
 	if nodeName == "" || address == "" {
-		return NICHolders{}
+		return nil
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()

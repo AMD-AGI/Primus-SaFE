@@ -16,11 +16,11 @@ const (
 	// which runs on the hosts of virtual-kubelet nodes.
 	amdRDMAPrefix = "amd_rdma_"
 	// rdmaStatPrefix starts the same counters as rdma-exporter names them on
-	// Kubernetes nodes, and so the enriched ones on every node.
+	// Kubernetes nodes.
 	rdmaStatPrefix = "rdma_stat_"
-	// nicSharedLabel marks the counters of a NIC that more than one workload
-	// holds. Each workload gets the whole NIC's value, so these series must not
-	// be added up across workloads.
+	// nicSharedLabel marks the counters of a NIC that pods outside the series'
+	// workload_uid hold too. Each uid gets the whole NIC's value, so these series
+	// must not be added up across workloads.
 	nicSharedLabel = "nic_shared"
 )
 
@@ -50,32 +50,30 @@ var rdmaStatNames = map[string]string{
 	"resp_rx_outouf_seq": "out_of_sequence",
 }
 
-// enrichedName is the name a series is enriched under, before the prefix.
-func enrichedName(name string) string {
-	rest, ok := strings.CutPrefix(name, amdRDMAPrefix)
-	if !ok {
-		return name
-	}
+// rdmaStatName is rdma-exporter's name for a counter of the AMD exporter. Only
+// the series attributed through a NIC binding, those of virtual-kubelet hosts,
+// take it: on a Kubernetes node both exporters may run, and under one name a sum
+// by node would count every packet twice.
+func rdmaStatName(name string) string {
+	rest := strings.TrimPrefix(name, amdRDMAPrefix)
 	if mapped, ok := rdmaStatNames[rest]; ok {
 		rest = mapped
 	}
 	return rdmaStatPrefix + rest
 }
 
-// resolve returns the workloads a series is attributed to, and whether they
-// share the device it counts. Only an AMD RDMA counter can have several.
-func (h *Handler) resolve(labels map[string]string) ([]*cache.WorkloadInfo, bool) {
-	if strings.HasPrefix(labels["__name__"], amdRDMAPrefix) {
-		// The binding names the short host name. The exporter carries it as
-		// hostname; node is set by the scraper and may be the long one.
-		for _, node := range []string{labels["hostname"], labels["node"]} {
-			if holders := h.cache.LookupNIC(node, labels["pcie_bus_id"]); len(holders.Workloads) > 0 {
-				return holders.Workloads, holders.Shared
-			}
+// nicHolders are the uids an AMD RDMA counter is attributed to through the NIC
+// bindings; none for any other series.
+func (h *Handler) nicHolders(labels map[string]string) []cache.NICHolder {
+	if !strings.HasPrefix(labels["__name__"], amdRDMAPrefix) {
+		return nil
+	}
+	// The binding names the short host name. The exporter carries it as
+	// hostname; node is set by the scraper and may be the long one.
+	for _, node := range []string{labels["hostname"], labels["node"]} {
+		if holders := h.cache.LookupNIC(node, labels["pcie_bus_id"]); len(holders) > 0 {
+			return holders
 		}
 	}
-	if info := h.resolveWorkload(labels); info != nil {
-		return []*cache.WorkloadInfo{info}, false
-	}
-	return nil, false
+	return nil
 }

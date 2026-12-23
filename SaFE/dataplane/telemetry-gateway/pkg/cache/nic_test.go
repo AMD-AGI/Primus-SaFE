@@ -10,6 +10,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -37,41 +38,86 @@ func nicServer(t *testing.T, status int) *httptest.Server {
 	return srv
 }
 
-// uidsOf are the workloads of a NIC's holders, in order.
-func uidsOf(h NICHolders) string {
+// uidsOf are the uids a NIC is attributed to, in order, a shared one with a *.
+func uidsOf(holders []NICHolder) string {
 	var uids []string
-	for _, w := range h.Workloads {
-		uids = append(uids, w.WorkloadUID)
+	for _, h := range holders {
+		uid := h.Info.WorkloadUID
+		if h.Shared {
+			uid += "*"
+		}
+		uids = append(uids, uid)
 	}
 	return strings.Join(uids, ",")
 }
 
-func TestNICHoldersAreSharedOnlyBetweenWorkloads(t *testing.T) {
-	a, b := &WorkloadInfo{WorkloadUID: "a"}, &WorkloadInfo{WorkloadUID: "b"}
-	byPod := map[string]*WorkloadInfo{"a-0": a, "a-1": a, "b-0": b}
-	bind := func(address string, pods ...string) []gpuBinding {
-		var out []gpuBinding
-		for _, p := range pods {
-			out = append(out, gpuBinding{node: "h1", address: address, podUID: p})
-		}
-		return out
+// bindNIC binds the NIC at one address of h1 to pods, in order.
+func bindNIC(pods ...string) []gpuBinding {
+	var out []gpuBinding
+	for _, p := range pods {
+		out = append(out, gpuBinding{node: "h1", address: "0002:00:09.0", podUID: p})
 	}
+	return out
+}
+
+// A uid is attributed the NIC once, and shares it when a pod that is not under
+// it holds the NIC too.
+func TestNICHoldersAreSharedOnlyWithPodsOutsideTheUID(t *testing.T) {
+	a, b := &WorkloadInfo{WorkloadUID: "a"}, &WorkloadInfo{WorkloadUID: "b"}
+	byPod := map[string]*WorkloadInfo{"a-0": a, "a-1": a, "b-0": b,
+		"job-0": NewWorkloadInfo(WorkloadInfo{WorkloadUID: "safe"}, "pj"),
+		"old-0": NewWorkloadInfo(WorkloadInfo{WorkloadUID: "dep"}, "rs-1"),
+		"new-0": NewWorkloadInfo(WorkloadInfo{WorkloadUID: "dep"}, "rs-2")}
 	for name, tc := range map[string]struct {
-		pods   []string
-		uids   string
-		shared bool
+		pods []string
+		uids string
 	}{
-		"one pod":                          {[]string{"a-0"}, "a", false},
-		"two pods of one workload":         {[]string{"a-0", "a-1"}, "a", false},
-		"two workloads":                    {[]string{"b-0", "a-0"}, "a,b", true},
-		"a workload and a pod of no other": {[]string{"a-0", "stranger"}, "a", true},
-		"only a pod of no workload":        {[]string{"stranger"}, "", false},
+		"one pod":                               {[]string{"a-0"}, "a"},
+		"two containers of one pod":             {[]string{"a-0", "a-0"}, "a"},
+		"two pods of one workload":              {[]string{"a-0", "a-1"}, "a"},
+		"two workloads":                         {[]string{"b-0", "a-0"}, "a*,b*"},
+		"a workload and a pod of no other":      {[]string{"a-0", "stranger"}, "a*"},
+		"only a pod of no workload":             {[]string{"stranger"}, ""},
+		"a workload and its ancestor":           {[]string{"job-0"}, "pj,safe"},
+		"an ancestor and a pod of no other":     {[]string{"job-0", "stranger"}, "pj*,safe*"},
+		"one workload through two other owners": {[]string{"old-0", "new-0"}, "dep,rs-1*,rs-2*"},
 	} {
-		nics, _ := buildNICMap(bind("0002:00:09.0", tc.pods...), byPod)
-		got := nics[AddressKey("h1", "0002:00:09.0")]
-		if uidsOf(got) != tc.uids || got.Shared != tc.shared {
-			t.Errorf("%s: held by %q, shared %v; want %q, %v", name, uidsOf(got), got.Shared, tc.uids, tc.shared)
+		nics, _ := buildNICMap(bindNIC(tc.pods...), byPod)
+		if got := uidsOf(nics[AddressKey("h1", "0002:00:09.0")]); got != tc.uids {
+			t.Errorf("%s: attributed to %q, want %q", name, got, tc.uids)
 		}
+	}
+}
+
+// Two SaFE workloads under one parent have the root as WorkloadUID. Each keeps
+// its own counters, marked shared, and the root gets one copy that is not, in
+// whatever order the bindings come.
+func TestTwoChildrenOfOneRootShareANIC(t *testing.T) {
+	child := func(id string) *WorkloadInfo {
+		return NewWorkloadInfo(WorkloadInfo{WorkloadUID: "root", WorkloadName: "sweep", WorkloadID: id, Workspace: "ws-a"}, "uid-"+id)
+	}
+	a, b := child("child-a"), child("child-b")
+	byPod := map[string]*WorkloadInfo{"pa": a, "pb": b}
+	want := []NICHolder{
+		{Info: &WorkloadInfo{WorkloadUID: "root", WorkloadName: "sweep", Workspace: "ws-a"}},
+		{Info: &WorkloadInfo{WorkloadUID: "uid-child-a", WorkloadName: "sweep", WorkloadID: "child-a", Workspace: "ws-a"}, Shared: true},
+		{Info: &WorkloadInfo{WorkloadUID: "uid-child-b", WorkloadName: "sweep", WorkloadID: "child-b", Workspace: "ws-a"}, Shared: true},
+	}
+	for _, order := range [][]string{{"pa", "pb"}, {"pb", "pa"}} {
+		nics, used := buildNICMap(bindNIC(order...), byPod)
+		if got := nics[AddressKey("h1", "0002:00:09.0")]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%v: attributed to %q", order, uidsOf(got))
+			for _, h := range got {
+				t.Logf("  %+v shared=%v", *h.Info, h.Shared)
+			}
+		}
+		if used != 2 {
+			t.Errorf("%v: %d bindings used, want 2", order, used)
+		}
+	}
+	// The pods' own identities are the cache's and stay as they were.
+	if !reflect.DeepEqual(a, child("child-a")) || !reflect.DeepEqual(b, child("child-b")) {
+		t.Errorf("the pods' workloads changed: %+v, %+v", *a, *b)
 	}
 }
 
@@ -85,14 +131,14 @@ func TestLookupNICFollowsThePods(t *testing.T) {
 	c.src.events["p2"] = podEvent{podEntry: podEntry{name: "train-1", info: &WorkloadInfo{WorkloadUID: "b"}}}
 	c.rebuildMaps()
 
-	if got := c.LookupNIC("h1", "0002:00:09.0"); uidsOf(got) != "a,b" || !got.Shared {
-		t.Errorf("held by %q, shared %v; want a and b, shared", uidsOf(got), got.Shared)
+	if got := c.LookupNIC("h1", "0002:00:09.0"); uidsOf(got) != "a*,b*" {
+		t.Errorf("attributed to %q, want a and b, shared", uidsOf(got))
 	}
-	if got := c.LookupNIC("h1", "0002:00:0a.0"); len(got.Workloads) != 0 {
+	if got := c.LookupNIC("h1", "0002:00:0a.0"); len(got) != 0 {
 		t.Errorf("a released NIC is held by %q", uidsOf(got))
 	}
 	for _, key := range [][2]string{{"h2", "0002:00:09.0"}, {"", "0002:00:09.0"}, {"h1", ""}} {
-		if got := c.LookupNIC(key[0], key[1]); len(got.Workloads) != 0 {
+		if got := c.LookupNIC(key[0], key[1]); len(got) != 0 {
 			t.Errorf("LookupNIC(%q, %q) = %q, want none", key[0], key[1], uidsOf(got))
 		}
 	}
@@ -105,8 +151,8 @@ func TestLookupNICFollowsThePods(t *testing.T) {
 
 	c.src.nicBindings = c.src.nicBindings[:1]
 	c.rebuildMaps()
-	if got := c.LookupNIC("h1", "0002:00:09.0"); uidsOf(got) != "a" || got.Shared {
-		t.Errorf("after p2 let go: held by %q, shared %v; want a alone", uidsOf(got), got.Shared)
+	if got := c.LookupNIC("h1", "0002:00:09.0"); uidsOf(got) != "a" {
+		t.Errorf("after p2 let go: attributed to %q, want a alone", uidsOf(got))
 	}
 }
 

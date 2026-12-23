@@ -32,7 +32,7 @@ type WorkloadLookup interface {
 	LookupByNodeDevice(nodeName, gpuID string) *cache.WorkloadInfo
 	LookupByPodName(podName string) *cache.WorkloadInfo
 	LookupByPodUID(podUID string) *cache.WorkloadInfo
-	LookupNIC(nodeName, address string) cache.NICHolders
+	LookupNIC(nodeName, address string) []cache.NICHolder
 	Stats() map[string]int
 }
 
@@ -188,16 +188,22 @@ func (h *Handler) HandleStats(w http.ResponseWriter, r *http.Request) {
 // relabel adds workload dimensions to time series that can be mapped to a workload.
 // A copy of each metric is emitted per UID: the workload's own UID plus every
 // ancestor workload UID. This lets Grafana dashboards filter/roll up at any
-// workload level while keeping the leaf UID queryable. The counters of a NIC that
-// several workloads hold are emitted for each of them, marked nic_shared.
+// workload level while keeping the leaf UID queryable. The counters of a NIC found
+// through its bindings are emitted once per UID its pods are under, marked
+// nic_shared for a UID that does not hold the NIC alone.
 func (h *Handler) relabel(timeseries []prompb.TimeSeries) []prompb.TimeSeries {
 	var result []prompb.TimeSeries
 
 	for _, ts := range timeseries {
 		labelMap := labelsToMap(ts.Labels)
 
-		infos, shared := h.resolve(labelMap)
-		if len(infos) == 0 {
+		holders := h.nicHolders(labelMap)
+		name := labelMap["__name__"]
+		if len(holders) > 0 {
+			name = rdmaStatName(name)
+		} else if info := h.resolveWorkload(labelMap); info != nil {
+			holders = []cache.NICHolder{{Info: info}}
+		} else {
 			continue
 		}
 
@@ -212,8 +218,8 @@ func (h *Handler) relabel(timeseries []prompb.TimeSeries) []prompb.TimeSeries {
 			continue
 		}
 
-		for _, info := range infos {
-			copies := h.enrich(ts.Labels, labelMap, samples, info, shared)
+		for _, holder := range holders {
+			copies := h.enrich(name, ts.Labels, labelMap, samples, holder.Info, holder.Shared)
 			h.relabeled.Add(int64(len(copies)))
 			result = append(result, copies...)
 		}
@@ -222,15 +228,15 @@ func (h *Handler) relabel(timeseries []prompb.TimeSeries) []prompb.TimeSeries {
 	return result
 }
 
-// enrich returns the copies of a series for one workload: one for its UID and
-// one for every ancestor's.
-func (h *Handler) enrich(seriesLabels []prompb.Label, labelMap map[string]string, samples []prompb.Sample,
+// enrich returns the copies of a series for one workload, under name after the
+// prefix: one for its UID and one for every ancestor's.
+func (h *Handler) enrich(name string, seriesLabels []prompb.Label, labelMap map[string]string, samples []prompb.Sample,
 	info *cache.WorkloadInfo, shared bool) []prompb.TimeSeries {
 	// Build base labels (everything except workload_uid).
 	baseLabels := make([]prompb.Label, 0, len(seriesLabels)+7)
 	for _, l := range seriesLabels {
 		if l.Name == "__name__" {
-			l = prompb.Label{Name: "__name__", Value: h.relabelPrefix + enrichedName(l.Value)}
+			l = prompb.Label{Name: "__name__", Value: h.relabelPrefix + name}
 		}
 		baseLabels = append(baseLabels, l)
 	}

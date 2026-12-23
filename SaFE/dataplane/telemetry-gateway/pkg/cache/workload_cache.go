@@ -182,7 +182,7 @@ type WorkloadCache struct {
 	// job_id) to the owning workload.
 	jobWorkloadMap map[string]*WorkloadInfo
 	// "nodeName|address" -> who holds the NIC there, from the NIC bindings.
-	nicWorkloadMap map[string]NICHolders
+	nicWorkloadMap map[string][]NICHolder
 	// ambiguousNodes is how many nodes have a GPU container that several
 	// workloads on the node could own, so it is attributed to none.
 	ambiguousNodes int
