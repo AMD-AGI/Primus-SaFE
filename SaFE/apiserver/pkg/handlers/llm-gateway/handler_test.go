@@ -22,7 +22,13 @@ import (
 	"github.com/golang/mock/gomock"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commoncrypto "github.com/AMD-AIG-AIMA/SAFE/common/pkg/crypto"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
@@ -840,6 +846,59 @@ func TestDeleteBinding_NotFound(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+// TestDeleteUserBinding checks that a system administrator deletes the binding stored under any name, with its virtual
+// key, and that nobody else reaches it.
+func TestDeleteUserBinding(t *testing.T) {
+	const stored = "3909373a-id"
+	users := []client.Object{}
+	for name, role := range map[string]v1.UserRole{"admin": v1.SystemAdminRole, "reader": v1.SystemAdminReadonlyRole, "member": v1.DefaultRole} {
+		users = append(users, &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: []v1.UserRole{role}}})
+	}
+	scheme := runtime.NewScheme()
+	assert.NoError(t, v1.AddToScheme(scheme))
+	access := authority.NewAccessController(fake.NewClientBuilder().WithScheme(scheme).WithObjects(users...).Build())
+
+	for _, tt := range []struct {
+		user, email string
+		code        int
+	}{
+		{"admin", stored, http.StatusNoContent},
+		{"admin", "unknown", http.StatusNotFound},
+		{"reader", stored, http.StatusForbidden},
+		{"member", stored, http.StatusForbidden},
+	} {
+		mockDB := mock_client.NewMockInterface(gomock.NewController(t))
+		var deletedKeys []string
+		litellm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body DeleteKeyRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			deletedKeys = append(deletedKeys, body.Keys...)
+		}))
+		handler := newTestHandler(t, mockDB, litellm)
+		handler.accessController = access
+		switch tt.code {
+		case http.StatusNoContent:
+			mockDB.EXPECT().GetLLMBindingByEmail(gomock.Any(), stored).Return(&dbclient.LLMGatewayUserBinding{
+				UserEmail: stored, LiteLLMKeyHash: "hash123456789012345", KeyAlias: stored}, nil)
+			mockDB.EXPECT().DeleteLLMBinding(gomock.Any(), stored).Return(nil)
+		case http.StatusNotFound:
+			mockDB.EXPECT().GetLLMBindingByEmail(gomock.Any(), tt.email).Return(nil, nil)
+		}
+
+		router := gin.New()
+		router.DELETE("/binding/:email", func(c *gin.Context) {
+			setUserContext(c, tt.user, tt.user+"@amd.com")
+			handler.DeleteUserBinding(c)
+		})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/binding/"+tt.email, nil))
+		litellm.Close()
+
+		assert.Equal(t, tt.code, w.Code, "%s deletes %s", tt.user, tt.email)
+		assert.Equal(t, tt.code == http.StatusNoContent, len(deletedKeys) == 1, "%s deletes %s", tt.user, tt.email)
+	}
 }
 
 func TestDeleteBinding_FallbackToAlias(t *testing.T) {

@@ -102,7 +102,8 @@ Rules for the key:
   accepted`): those are SaFE and LiteLLM keys, not the upstream key.
 - Binding when a key is already bound returns `409`. Once a key is bound, the page shows an
   **Update AMD LLM API Key** field to replace it. To remove the binding, call
-  `DELETE /api/v1/llm-gateway/binding`.
+  `DELETE /api/v1/llm-gateway/binding`. A system administrator removes the binding of any user with
+  `DELETE /api/v1/llm-gateway/binding/<email>`, where `<email>` is the name the binding is stored under.
 - The key is stored encrypted. The eye icon in the **Update AMD LLM API Key** field reveals the stored
   key, and the API server logs each reveal.
 

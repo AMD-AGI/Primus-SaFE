@@ -89,6 +89,7 @@ func InitRoutes(engine *gin.Engine, handler *Handler) {
 		mgmt.POST("/binding", middleware.AuditRedacting("llm-binding", "create", "apim_key"), handler.CreateBinding)
 		mgmt.PUT("/binding", middleware.AuditRedacting("llm-binding", "update", "apim_key"), handler.UpdateBinding)
 		mgmt.DELETE("/binding", middleware.Audit("llm-binding"), handler.DeleteBinding)
+		mgmt.DELETE("/binding/:email", middleware.Audit("llm-binding"), handler.DeleteUserBinding)
 		mgmt.GET("/binding", handler.GetBinding)
 		mgmt.GET("/binding/apim-key", handler.RevealApimKey)
 		mgmt.GET("/usage", handler.GetUsage)
@@ -452,7 +453,25 @@ func (h *Handler) DeleteBinding(c *gin.Context) {
 		apiutils.AbortWithApiError(c, commonerrors.NewBadRequest("unable to identify user email"))
 		return
 	}
+	h.deleteBinding(c, email)
+}
 
+// DeleteUserBinding handles DELETE /api/v1/llm-gateway/binding/:email
+// It deletes the binding stored under the given email, whoever it belongs to. Only a system
+// administrator may call it.
+func (h *Handler) DeleteUserBinding(c *gin.Context) {
+	if err := h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
+		Context: c.Request.Context(),
+		UserId:  c.GetString(common.UserId),
+	}, false); err != nil {
+		apiutils.AbortWithApiError(c, err)
+		return
+	}
+	h.deleteBinding(c, c.Param("email"))
+}
+
+// deleteBinding deletes the virtual key of the binding stored under email, then the binding.
+func (h *Handler) deleteBinding(c *gin.Context, email string) {
 	existing, err := h.dbClient.GetLLMBindingByEmail(c.Request.Context(), email)
 	if err != nil {
 		klog.ErrorS(err, "DeleteBinding: DB query failed", "email", email)
