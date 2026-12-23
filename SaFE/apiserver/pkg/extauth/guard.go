@@ -186,9 +186,10 @@ func ReadOnly(r *http.Request) bool {
 	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && !Interactive(r)
 }
 
-// ModelAPI reports whether a request goes to the model API of the LLM proxy. The path must
-// be below it both as it was sent, which is what the router matches, and with its dot
-// segments resolved, so neither form can name another route.
+// ModelAPI reports whether a request goes to the model API of the LLM proxy. The path the
+// apiserver receives, which is what the router matches, must be below it as it is and with
+// its dot segments resolved, so neither form can name another route. A proxy in front of the
+// apiserver may have rewritten the path of the client.
 func ModelAPI(r *http.Request) bool {
 	return strings.HasPrefix(r.URL.Path, modelAPIPath) && strings.HasPrefix(path.Clean(r.URL.Path), modelAPIPath)
 }
