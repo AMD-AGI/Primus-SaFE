@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -265,6 +266,28 @@ func TestRefuseEvaluationKeySecretElsewhere(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "user-secret", Labels: map[string]string{v1.UserIdLabel: "u1"}},
 		Data:       map[string][]byte{"TOKEN": []byte("x")}}))
 	require.True(t, isEvaluationKeySecret(secret))
+}
+
+// Reading an evaluation key Secret takes an unrestricted system administrator.
+func TestGetSecret_EvaluationKeysAreForSystemAdministrators(t *testing.T) {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: "eval-1-keys", Namespace: common.PrimusSafeNamespace,
+		Labels:      map[string]string{v1.SecretTypeLabel: string(v1.SecretGeneral), v1.OpsJobIdLabel: "eval-1"},
+		Annotations: map[string]string{v1.WorkspaceIdsAnnotation: `["ws1"]`}},
+		Data: map[string][]byte{evaluationModelKeyEnv: []byte("sk")}}
+	h, _ := accessHandler(t)
+	h.clientSet = k8sfake.NewSimpleClientset(secret)
+	for user, allowed := range map[string]bool{"member1": false, "admin": true} {
+		c := accessContext(user, http.MethodGet, "")
+		c.Set(common.Name, "eval-1-keys")
+		_, err := h.getSecret(c)
+		require.Equal(t, allowed, err == nil, "%s: %v", user, err)
+	}
+	c := accessContext("admin", http.MethodGet, "")
+	c.Set(common.Name, "eval-1-keys")
+	c.Set(common.ScopedApiKey, true)
+	_, err := h.getSecret(c)
+	require.True(t, commonerrors.IsForbidden(err), err)
 }
 
 // What an evaluation that holds API keys runs is changed by a system administrator only.

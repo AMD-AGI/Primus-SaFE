@@ -846,18 +846,36 @@ var evaluationJudgeKey = regexp.MustCompile(`("api_key":")((?:[^"\\]|\\.)*)`)
 // shellEnvName matches the name part of a shell environment reference such as $EVAL_MODEL_API_KEY.
 var shellEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// isShellEnvRef reports whether v is a bare shell expansion of one environment variable.
+// isShellEnvRef reports whether v is a shell expansion of one environment variable ($NAME or
+// ${NAME}).
 func isShellEnvRef(v string) bool {
-	return len(v) > 1 && v[0] == '$' && shellEnvName.MatchString(v[1:])
+	if len(v) > 1 && v[0] == '$' && shellEnvName.MatchString(v[1:]) {
+		return true
+	}
+	if len(v) > 3 && strings.HasPrefix(v, "${") && strings.HasSuffix(v, "}") {
+		return shellEnvName.MatchString(v[2 : len(v)-1])
+	}
+	return false
 }
 
-// readAPIKeyArg reads the value of --api-key from the start of s: a double-quoted, single-quoted or
-// unquoted value. A bare shell expansion stops at the next whitespace; any other unquoted value
-// runs through the end of s, because a legacy key may itself contain " --". It returns the value,
-// the quote characters to keep around a replacement, and how many bytes of s were the argument.
-func readAPIKeyArg(s string) (val, quote string, n int) {
+// isShellCommandBoundary reports whether s starts a new shell command rather than more of the
+// current argument.
+func isShellCommandBoundary(s string) bool {
+	return strings.HasPrefix(s, "&&") || strings.HasPrefix(s, "||") || strings.HasPrefix(s, ";") ||
+		strings.HasPrefix(s, "|") || strings.HasPrefix(s, "\n")
+}
+
+// isEvaluationRunner reports whether cmd runs evalscope eval, the evaluation ops job runner.
+func isEvaluationRunner(cmd string) bool {
+	return strings.Contains(cmd, "evalscope eval")
+}
+
+// readAPIKeyArg reads the value of --api-key from the start of s. expandable is true only for a
+// double-quoted or bare shell expansion that stands alone before the next flag or command.
+// Single-quoted values are always literal. Ambiguous legacy values take the rest of s.
+func readAPIKeyArg(s string) (val, quote string, n int, expandable bool) {
 	if s == "" {
-		return "", "", 0
+		return "", "", 0, false
 	}
 	switch s[0] {
 	case '"':
@@ -868,23 +886,34 @@ func readAPIKeyArg(s string) (val, quote string, n int) {
 				continue
 			}
 			if s[i] == '"' {
-				// A legacy key may be glued after the closing quote; take the rest then.
-				if i+1 < len(s) && s[i+1] != ' ' && s[i+1] != '\t' && !isShellEnvRef(s[1:i]) {
-					return s[1:i], `"`, len(s)
+				content := s[1:i]
+				after := i + 1
+				if after < len(s) && s[after] != ' ' && s[after] != '\t' {
+					return content, `"`, len(s), false
 				}
-				return s[1:i], `"`, i + 1
+				rest := strings.TrimLeft(s[after:], " \t")
+				if rest != "" && !strings.HasPrefix(rest, "--") && !isShellCommandBoundary(rest) {
+					return content, `"`, len(s), false
+				}
+				return content, `"`, after, isShellEnvRef(content)
 			}
 			i++
 		}
-		return s[1:], `"`, len(s)
+		return s[1:], `"`, len(s), false
 	case '\'':
 		if i := strings.IndexByte(s[1:], '\''); i >= 0 {
-			if i+2 < len(s) && s[i+2] != ' ' && s[i+2] != '\t' && !isShellEnvRef(s[1:1+i]) {
-				return s[1 : 1+i], "'", len(s)
+			content := s[1 : 1+i]
+			after := i + 2
+			if after < len(s) && s[after] != ' ' && s[after] != '\t' {
+				return content, "'", len(s), false
 			}
-			return s[1 : 1+i], "'", i + 2
+			rest := strings.TrimLeft(s[after:], " \t")
+			if rest != "" && !strings.HasPrefix(rest, "--") && !isShellCommandBoundary(rest) {
+				return content, "'", len(s), false
+			}
+			return content, "'", after, false
 		}
-		return s[1:], "'", len(s)
+		return s[1:], "'", len(s), false
 	default:
 		end := len(s)
 		if i := strings.IndexAny(s, " \t"); i >= 0 {
@@ -892,15 +921,15 @@ func readAPIKeyArg(s string) (val, quote string, n int) {
 		}
 		if isShellEnvRef(s[:end]) {
 			rest := strings.TrimLeft(s[end:], " \t")
-			if rest == "" || strings.HasPrefix(rest, "--") {
-				return s[:end], "", end
+			if rest == "" || strings.HasPrefix(rest, "--") || isShellCommandBoundary(rest) {
+				return s[:end], "", end, true
 			}
 		}
-		return s, "", len(s)
+		return s, "", len(s), false
 	}
 }
 
-// redactAPIKeyFlags replaces literal --api-key values in cmd; shell expansions stay as they are.
+// redactAPIKeyFlags replaces literal --api-key values in cmd; expandable shell references stay.
 func redactAPIKeyFlags(cmd string) string {
 	const flag = "--api-key "
 	var b strings.Builder
@@ -913,8 +942,8 @@ func redactAPIKeyFlags(cmd string) string {
 		}
 		b.WriteString(rest[:i+len(flag)])
 		rest = rest[i+len(flag):]
-		val, quote, n := readAPIKeyArg(rest)
-		if val != "" && !isShellEnvRef(val) {
+		val, quote, n, expandable := readAPIKeyArg(rest)
+		if val != "" && !expandable {
 			b.WriteString(quote + "[REDACTED]" + quote)
 		} else {
 			b.WriteString(rest[:n])
@@ -924,7 +953,8 @@ func redactAPIKeyFlags(cmd string) string {
 	return b.String()
 }
 
-// literalAPIKeyFlag reports whether cmd has an --api-key value that is not a shell expansion.
+// literalAPIKeyFlag reports whether cmd has an --api-key value that is not an expandable shell
+// reference.
 func literalAPIKeyFlag(cmd string) bool {
 	const flag = "--api-key "
 	rest := cmd
@@ -934,20 +964,19 @@ func literalAPIKeyFlag(cmd string) bool {
 			return false
 		}
 		rest = rest[i+len(flag):]
-		val, _, n := readAPIKeyArg(rest)
-		if val != "" && !isShellEnvRef(val) {
+		val, _, n, expandable := readAPIKeyArg(rest)
+		if val != "" && !expandable {
 			return true
 		}
 		rest = rest[n:]
 	}
 }
 
-// EmbedsEvaluationKeys reports whether cmd is an evalscope command that still carries API keys
-// inline. Shell expansions of --api-key such as $EVAL_MODEL_API_KEY are not counted. Values inside
-// the judge JSON are always counted: that JSON is single-quoted in the command, so a $ there is
-// literal.
+// EmbedsEvaluationKeys reports whether cmd is an evaluation runner command that still carries API
+// keys inline. Expandable shell references of --api-key are not counted. Values inside the judge
+// JSON are always counted: that JSON is single-quoted in the command, so a $ there is literal.
 func EmbedsEvaluationKeys(cmd string) bool {
-	if !strings.Contains(cmd, "evalscope") {
+	if !isEvaluationRunner(cmd) {
 		return false
 	}
 	if literalAPIKeyFlag(cmd) {
@@ -961,12 +990,12 @@ func EmbedsEvaluationKeys(cmd string) bool {
 	return false
 }
 
-// RedactEvaluationKeys removes embedded model and judge API keys from an evalscope command. Shell
-// expansions of --api-key stay as they are. Values inside the judge JSON are always hidden: that
-// JSON is single-quoted in the command, so a $ there is literal. Commands that are not of
-// evalscope are returned as they are.
+// RedactEvaluationKeys removes embedded model and judge API keys from an evaluation runner
+// command. Expandable shell references of --api-key stay as they are. Values inside the judge JSON
+// are always hidden. Other commands, including scripts that only mention evalscope, are returned
+// as they are.
 func RedactEvaluationKeys(cmd string) string {
-	if !strings.Contains(cmd, "evalscope") {
+	if !isEvaluationRunner(cmd) {
 		return cmd
 	}
 	cmd = redactAPIKeyFlags(cmd)

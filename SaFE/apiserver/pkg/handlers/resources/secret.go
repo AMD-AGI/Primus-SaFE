@@ -214,6 +214,17 @@ func (h *Handler) getSecret(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Evaluation key Secrets name no owner and hold model credentials: only an unrestricted
+	// system administrator may read their values.
+	if isEvaluationKeySecret(secret) {
+		if err = authority.RefuseLimitedCredential(c); err != nil {
+			return nil, err
+		}
+		if err = h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
+			Context: c.Request.Context(), User: requestUser, UserId: c.GetString(common.UserId)}, false); err != nil {
+			return nil, err
+		}
+	}
 	return cvtToGetSecretResponse(secret), nil
 }
 
