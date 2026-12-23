@@ -477,7 +477,7 @@ func verifyExternal(c *gin.Context, st *externalAuth, req *VerifyTokenRequest) (
 
 	info := &UserInfo{
 		Id:                id.ID,
-		Name:              id.Name,
+		Name:              userName(id, user),
 		Email:             id.Email,
 		PreferredUsername: v1.GetAnnotation(user, v1.UserPreferredNameAnnotation),
 	}

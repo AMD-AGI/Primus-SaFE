@@ -735,6 +735,23 @@ func TestExternalScopedKey(t *testing.T) {
 	}
 }
 
+// TestExternalDelegatedTokenKeepsUserName checks a delegated token without a name claim: the request has the name of the
+// user record, and the record keeps it.
+func TestExternalDelegatedTokenKeepsUserName(t *testing.T) {
+	e := newExtEnv(t, nil, false)
+	_, err := extParse(t, http.MethodGet, "/api/v1/workloads", e.jwt(nil))
+	require.NoError(t, err)
+	require.Equal(t, "alice", v1.GetUserName(e.user(extUser)))
+
+	c, err := extParse(t, http.MethodGet, "/api/v1/workloads", e.jwt(map[string]any{
+		"act": map[string]any{"sub": "svc-bot"}, "scope": "safe.read", "preferred_username": nil,
+	}))
+	require.NoError(t, err)
+	require.True(t, IsDelegatedRequest(c))
+	require.Equal(t, "alice", v1.GetUserName(e.user(extUser)), "the user record")
+	require.Equal(t, "alice", c.GetString(common.UserName), "the request")
+}
+
 func TestExternalDelegatedScope(t *testing.T) {
 	e := newExtEnv(t, nil, false)
 	read := e.delegated("safe.read")

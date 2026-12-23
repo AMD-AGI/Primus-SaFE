@@ -273,7 +273,8 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 		}
 	}
 
-	if _, err = st.provision(c.Request.Context(), id); err != nil {
+	user, err := st.provision(c.Request.Context(), id)
+	if err != nil {
 		return true, err
 	}
 
@@ -288,7 +289,7 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 		c.Set(common.ScopedApiKey, true)
 	}
 	c.Set(common.UserId, id.ID)
-	c.Set(common.UserName, id.Name)
+	c.Set(common.UserName, userName(id, user))
 	c.Set(common.UserType, userType)
 	klog.Infof("external authentication accepted user %s (type %s)", id.ID, userType)
 	return true, nil
@@ -405,6 +406,15 @@ func (st *externalAuth) ensureUser(ctx context.Context, id *extauth.Identity) (*
 	return user, nil
 }
 
+// userName is the name of the user the identity stands for. A credential without a name, such as a
+// delegated token, has the user ID in its place, and the name is then the one of the user record.
+func userName(id *extauth.Identity, user *v1.User) string {
+	if name := v1.GetUserName(user); name != "" && id.Name == id.ID {
+		return name
+	}
+	return id.Name
+}
+
 // accountType is the user type to store. A username/password account is default. An answer
 // that names anything else, or names nothing, is sso.
 func accountType(id *extauth.Identity) v1.UserType {
@@ -470,7 +480,7 @@ func (st *externalAuth) refreshUser(ctx context.Context, user *v1.User, id *exta
 		preferred = ""
 	}
 	for k, val := range map[string]string{
-		v1.UserNameAnnotation:          id.Name,
+		v1.UserNameAnnotation:          userName(id, user),
 		v1.UserEmailAnnotation:         id.Email,
 		v1.UserPreferredNameAnnotation: preferred,
 	} {
