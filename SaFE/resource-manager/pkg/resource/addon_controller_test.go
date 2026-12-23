@@ -181,6 +181,11 @@ func TestUpdateAddonHelmStatusFull(t *testing.T) {
 	assert.NoError(t, r.updateAddonHelmStatus(context.Background(), addon, resp))
 	assert.NotNil(t, addon.Status.AddonSourceStatus.HelmRepositoryStatus)
 	assert.Equal(t, 3, addon.Status.AddonSourceStatus.HelmRepositoryStatus.Version)
+
+	resp.Info.Description = `Release "rel" failed: Secret "db" is invalid: data[password]: Invalid value: "s3cret": too short`
+	assert.NoError(t, r.updateAddonHelmStatus(context.Background(), addon, resp))
+	assert.Equal(t, `Release "rel" failed: Secret "db" is invalid: data[password]: Invalid value: <redacted>: too short`,
+		addon.Status.AddonSourceStatus.HelmRepositoryStatus.Description)
 }
 
 func TestPatchErrorStatus(t *testing.T) {

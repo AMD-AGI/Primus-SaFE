@@ -56,7 +56,7 @@ type CreateWorkspaceRequest struct {
 	// User-defined labels. Keys starting with "primus-safe." are ignored unless the
 	// caller is a system admin (used for reserved labels such as external).
 	Labels map[string]string `json:"labels,omitempty"`
-	// Teams whose members access the workspace. A manager binding needs a system administrator
+	// Teams whose members access the workspace. A binding needs a system administrator
 	Teams []v1.WorkspaceTeam `json:"teams,omitempty"`
 	// Whether users may request direct access: closed (default) or approval. approval needs a system administrator
 	AccessPolicy v1.WorkspaceAccessPolicy `json:"accessPolicy,omitempty"`
@@ -167,7 +167,7 @@ type PatchWorkspaceRequest struct {
 	// Removed, refused when sent: idle times and low utilization checks are set by policies
 	IdleTime       json.RawMessage `json:"idleTime,omitempty"`
 	LowUtilization json.RawMessage `json:"lowUtilization,omitempty"`
-	// Teams bound to the workspace, replacing the stored ones. A change to a manager binding needs a system administrator
+	// Teams bound to the workspace, replacing the stored ones. A change needs a system administrator
 	Teams *[]v1.WorkspaceTeam `json:"teams,omitempty"`
 	// Whether users may request direct access. System administrators only
 	AccessPolicy *v1.WorkspaceAccessPolicy `json:"accessPolicy,omitempty"`

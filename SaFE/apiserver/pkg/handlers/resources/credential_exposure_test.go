@@ -8,6 +8,7 @@ package resources
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/golang/mock/gomock"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,6 +29,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	commonjob "github.com/AMD-AIG-AIMA/SAFE/common/pkg/ops_job"
 )
 
 // The routes that write a secret or an addon keep the parameters or the Helm values out of the
@@ -179,7 +183,7 @@ func TestOpsJobInputs_KeepCredentialsOut(t *testing.T) {
 	require.Equal(t, want, resp.Inputs)
 
 	inputs := []v1.Parameter{{Name: v1.ParameterModelApiKey, Value: key}}
-	require.Equal(t, "[REDACTED]", withoutCredentials(inputs)[0].Value)
+	require.Equal(t, "[REDACTED]", commonjob.WithoutCredentials(inputs)[0].Value)
 	require.Equal(t, key, inputs[0].Value, "the job itself keeps the key")
 }
 
@@ -202,4 +206,101 @@ func TestBatchRequests_RefuseAnEmptyList(t *testing.T) {
 		require.NotPanics(t, func() { tc.call(c) }, name)
 		require.Equal(t, http.StatusBadRequest, rsp.Code, "%s: %s", name, rsp.Body.String())
 	}
+}
+
+// A credential limited in what it may do gets an addon without its Helm values and notes, also
+// when it belongs to a system administrator.
+func TestAddonValues_AreNotForLimitedCredentials(t *testing.T) {
+	addon := newHelmAddon("addon-1")
+	addon.Spec.AddonSource.HelmRepository.Values = "password: VALUE"
+	addon.Status.AddonSourceStatus.HelmRepositoryStatus = &v1.HelmRepositoryStatus{Status: "deployed", Values: "password: VALUE", Notes: "VALUE"}
+	for name, tc := range map[string]struct {
+		limit   func(c *gin.Context)
+		visible bool
+	}{
+		"full":       {func(*gin.Context) {}, true},
+		"scoped key": {func(c *gin.Context) { c.Set(common.ScopedApiKey, true) }, false},
+		"delegated token": {func(c *gin.Context) {
+			c.Set(common.UserType, authority.UserTypeDelegated)
+			c.Set(common.ActorClientId, "client")
+		}, false},
+	} {
+		h, _ := accessHandler(t, addon.DeepCopy())
+		c := accessContext("admin", http.MethodGet, "")
+		c.Params = gin.Params{{Key: common.AddonName, Value: "addon-1"}}
+		tc.limit(c)
+		one, err := h.getAddon(c)
+		require.NoError(t, err, name)
+		all, err := h.listAddon(c)
+		require.NoError(t, err, name)
+		for what, got := range map[string]any{"get": one, "list": all} {
+			raw, err := json.Marshal(got)
+			require.NoError(t, err)
+			require.Contains(t, string(raw), `"status":"deployed"`, "%s with a %s credential", what, name)
+			require.Equal(t, tc.visible, strings.Contains(string(raw), "VALUE"), "%s with a %s credential", what, name)
+		}
+	}
+}
+
+// The password of a user is in no log line, whether the request is carried out or cannot be parsed.
+func TestUserWrites_PasswordIsNotLogged(t *testing.T) {
+	mode := viper.Get("auth.mode")
+	viper.Set("auth.mode", "builtin") // passwords exist with the built-in authentication only
+	t.Cleanup(func() { viper.Set("auth.mode", mode) })
+	captured := captureLogs(t)
+	h, _ := accessHandler(t)
+	patch := func(body string) error {
+		c := accessContext("admin", http.MethodPatch, body)
+		c.Set(common.Name, "member1")
+		_, err := h.patchUser(c)
+		return err
+	}
+	require.NoError(t, patch(`{"password":"VALUE","email":"a@b.c"}`))
+	require.Error(t, patch(`{"password":"VALUE","roles":1}`))
+	_, err := h.createUser(accessContext("admin", http.MethodPost, `{"name":"u","password":"VALUE","email":1}`))
+	require.Error(t, err)
+	klog.Flush()
+	require.Contains(t, captured.String(), "patch user, target.user: member1")
+	require.Contains(t, captured.String(), "a@b.c")
+	require.NotContains(t, captured.String(), "VALUE")
+	require.NotContains(t, captured.String(), "VkFMVUU=")
+}
+
+// A patch with an empty list of parameters is refused for every type and leaves the secret as it is.
+func TestPatchSecret_RefusesEmptyParams(t *testing.T) {
+	for _, typ := range []v1.SecretType{v1.SecretImage, v1.SecretSSH, v1.SecretGeneral} {
+		secret := &corev1.Secret{Data: map[string][]byte{"kept": []byte("value")}}
+		v1.SetLabel(secret, v1.SecretTypeLabel, string(typ))
+		require.Error(t, applySecretPatch(secret, &view.PatchSecretRequest{Params: &[]map[view.SecretParam]string{}}), typ)
+		require.Equal(t, map[string][]byte{"kept": []byte("value")}, secret.Data, typ)
+	}
+}
+
+// The credentials among the env of an ops job are shown to its owner and to system administrators.
+func TestGetOpsJob_EnvCredentialsAreForTheOwner(t *testing.T) {
+	for user, visible := range map[string]bool{"member1": true, "mate": false, "admin": true} {
+		h, db := accessHandler(t, genUserFixture("mate", []v1.UserRole{v1.DefaultRole}, []string{"ws1"}, nil))
+		db.EXPECT().SelectJobs(gomock.Any(), gomock.Any(), gomock.Any(), 1, 0).Return([]*dbclient.OpsJob{{JobId: "j1",
+			Type: string(v1.OpsJobPreflightType), Workspace: sql.NullString{String: "ws1", Valid: true}, UserId: sql.NullString{String: "member1", Valid: true},
+			Env: sql.NullString{String: `{"HF_TOKEN":"VALUE","MODE":"fast"}`, Valid: true}}}, nil)
+		c := accessContext(user, http.MethodGet, "")
+		c.Set(common.Name, "j1")
+		job, err := h.getOpsJob(c)
+		require.NoError(t, err, user)
+		raw, err := json.Marshal(job)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), `"MODE":"fast"`, user)
+		require.Equal(t, visible, strings.Contains(string(raw), "VALUE"), "%s: %s", user, raw)
+	}
+}
+
+// The log of a workload patch names its env variables and shows no credential among them.
+func TestPatchWorkloadLog_ShowsNoEnvCredential(t *testing.T) {
+	env := map[string]string{"OPENAI_API_KEY": "VALUE", "DB": "postgres://u:VALUE@h/d", "MODE": "fast"}
+	raw, err := json.Marshal(sanitizePatchWorkloadRequestForLog(&view.PatchWorkloadRequest{Env: &env}))
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "OPENAI_API_KEY")
+	require.Contains(t, string(raw), `"MODE":"fast"`)
+	require.NotContains(t, string(raw), "VALUE")
+	require.Equal(t, "VALUE", env["OPENAI_API_KEY"], "the request keeps the value")
 }

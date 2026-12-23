@@ -139,3 +139,82 @@ func TestUserList_IsBounded(t *testing.T) {
 		t.Fatalf("the reply has %d bytes, more than %d", len(text), wantMaxResponseBytes)
 	}
 }
+
+// A path argument stays one segment of the path: one that a server or proxy would resolve against
+// the path is refused.
+func TestPathArguments_AreOneSegment(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{".", ".."} {
+		for tool, args := range map[string]string{
+			"addon_delete":        `{"cluster_id":"c1","addon_id":"` + id + `"}`,
+			"cluster_delete":      `{"cluster_id":"` + id + `"}`,
+			"user_settings_get":   `{"user_id":"` + id + `"}`,
+			"cluster_get":         `{"cluster_id":"c1/` + id + `/c2"}`,
+			"workspace_delete":    `{"workspace_id":"%2e` + strings.Repeat("%2E", len(id)-1) + `/clusters/c1"}`,
+			"workspace_set_tiers": `{"workspace_id":"` + id + `"}`,
+		} {
+			b := newBackend(t, `{}`)
+			if _, err := b.call(t, tool, args); err == nil || len(b.requests()) != 0 {
+				t.Fatalf("%s %s: err %v, requests %v", tool, args, err, b.requests())
+			}
+		}
+	}
+	b := newBackend(t, `{}`)
+	if _, err := b.call(t, "addon_get", `{"cluster_id":"c1","addon_id":"c1-ns-a..b.1"}`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The personal limits of a member are replaced as a whole, so a name the API does not know is
+// refused instead of being dropped.
+func TestMemberPolicy_RefusesUnknownLimits(t *testing.T) {
+	t.Parallel()
+	for personal, name := range map[string]string{
+		`{"max_resources":{"gpu":"16"}}`: "max_resources",
+		`{"maxResources":{"gpus":"16"}}`: "gpus",
+	} {
+		b := newBackend(t, `{}`)
+		_, err := b.call(t, "workspace_set_member_policy", `{"workspace_id":"ws1","user_id":"u1","personal":`+personal+`}`)
+		if err == nil || !strings.Contains(err.Error(), name) || len(b.requests()) != 0 {
+			t.Fatalf("%s: err %v, requests %v", personal, err, b.requests())
+		}
+	}
+	b := newBackend(t, `{}`)
+	if _, err := b.call(t, "workspace_set_member_policy", `{"workspace_id":"ws1","user_id":"u1","personal":{}}`); err != nil || len(b.requests()) != 1 {
+		t.Fatalf("an empty object removes the limits: %v", err)
+	}
+}
+
+// A number given as a string is sent on for the API to refuse, not left out.
+func TestNumberArguments_AreNotDropped(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ tool, args, field string }{
+		{"opsjob_create", `{"name":"p","type":"preflight","inputs":[{"name":"cluster","value":"c1"}],"replica":"2"}`, "replica"},
+		{"cluster_update", `{"cluster_id":"c1","kubelet_max_pods":"200"}`, "kubeletMaxPods"},
+	} {
+		b := newBackend(t, `{}`)
+		if _, err := b.call(t, tc.tool, tc.args); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.requests()[0].Body; asMap(t, got)[tc.field] == nil {
+			t.Fatalf("%s: %s is not sent: %v", tc.tool, tc.field, got)
+		}
+	}
+}
+
+// fault_list returns what fits the size budget and says when it left faults out.
+func TestFaultList_IsBounded(t *testing.T) {
+	t.Parallel()
+	items := make([]string, 400)
+	for i := range items {
+		items[i] = fmt.Sprintf(`{"id":"f%d","message":%q}`, i, strings.Repeat("m", 500))
+	}
+	got, err := newBackend(t, `{"totalCount":900,"items":[`+strings.Join(items, ",")+`]}`).call(t, "fault_list", `{"limit":400}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := asMap(t, got)
+	if n := asInt(t, m["returned"]); m["truncated"] != true || n == 0 || n >= 400 || asInt(t, m["totalCount"]) != 900 || encodedSize(got) > maxResultBytes {
+		t.Fatalf("returned %v truncated %v total %v size %d", m["returned"], m["truncated"], m["totalCount"], encodedSize(got))
+	}
+}

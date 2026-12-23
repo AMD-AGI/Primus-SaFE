@@ -1163,3 +1163,32 @@ func TestListNodeRebootLogHandler(t *testing.T) {
 	h.ListNodeRebootLog(c)
 	assert.Equal(t, http.StatusOK, rsp.Code)
 }
+
+// The reboot logs of a node are the 100 newest unless the query says otherwise.
+func TestListNodeRebootLog_Defaults(t *testing.T) {
+	for query, want := range map[string]struct {
+		limit int
+		order string
+	}{
+		"":                  {view.DefaultQueryLimit, dbclient.DESC},
+		"limit=5&order=asc": {5, dbclient.ASC},
+	} {
+		h, user := newAdminHandlerWithObjects(&v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}})
+		mockDB := mock_client.NewMockInterface(gomock.NewController(t))
+		h.dbClient = mockDB
+		var orderBy []string
+		mockDB.EXPECT().SelectJobs(gomock.Any(), gomock.Any(), gomock.Any(), want.limit, 0).DoAndReturn(
+			func(_ context.Context, _ any, order []string, _, _ int) ([]*dbclient.OpsJob, error) {
+				orderBy = order
+				return nil, nil
+			})
+		mockDB.EXPECT().CountJobs(gomock.Any(), gomock.Any()).Return(0, nil)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/?"+query, nil)
+		c.Set(common.UserId, user.Name)
+		c.Set(common.Name, "node-1")
+		_, err := h.listNodeRebootLog(c)
+		testifyassert.NoError(t, err)
+		testifyassert.Contains(t, orderBy[0], "creation_time "+want.order)
+	}
+}

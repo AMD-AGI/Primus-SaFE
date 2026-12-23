@@ -111,11 +111,12 @@ func userWorkspaces() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
 		Name: "user_workspaces",
 		Description: "List the workspaces a user can use, the ones the user manages and the ones where the user is an important user. " +
+			"The lists are empty for a system administrator, who reaches every workspace. " +
 			"For another user only the workspaces whose access the caller may change are listed.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"user_id": prop("string", "User ID, default the caller"),
+				"user_id": prop("string", "ID of another user, for callers who may manage users. Leave it out for the caller"),
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -139,7 +140,7 @@ func userSettingsGet() *mcpserver.MCPTool {
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"user_id": prop("string", "User ID, default the caller"),
+				"user_id": prop("string", "ID of another user, for callers who may manage users. Leave it out for the caller"),
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -159,6 +160,7 @@ func userSettingsGet() *mcpserver.MCPTool {
 func userUpdate() *mcpserver.MCPTool {
 	return restTool("user_update",
 		"Change a user: roles, workspaces, restriction, email or avatar. An argument left out is not changed. "+
+			"A workspace that does not exist and a role that cannot be assigned, such as workspace-admin, are dropped without an error: check with user_get. "+
 			"With external authentication, granting a platform role and changing the restriction are refused. This tool does not set a password.",
 		map[string]any{
 			"user_id":           prop("string", "User ID"),
@@ -183,7 +185,7 @@ func userSettingsUpdate() *mcpserver.MCPTool {
 			"type": "object",
 			"properties": map[string]any{
 				"enable_notification": prop("boolean", "Whether email notification is enabled"),
-				"user_id":             prop("string", "User ID, default the caller"),
+				"user_id":             prop("string", "ID of another user, for callers who may manage users. Leave it out for the caller"),
 			},
 			"required": []string{"enable_notification"},
 		},

@@ -24,7 +24,7 @@ import (
 
 // ==================== Evaluation API Handlers ====================
 
-// ListAvailableEvalServices returns the list of models/services available for evaluation.
+// ListAvailableEvalServices returns the models and services the user may evaluate or judge with.
 // GET /api/v1/evaluations/available-services
 func (h *Handler) ListAvailableEvalServices(c *gin.Context) {
 	handle(c, func(c *gin.Context) (interface{}, error) {
@@ -32,6 +32,7 @@ func (h *Handler) ListAvailableEvalServices(c *gin.Context) {
 		ctx := c.Request.Context()
 
 		var services []AvailableEvalService
+		user := h.readVisibilityUser(ctx, c.GetString(common.UserId))
 
 		// Get remote_api models from Model table
 		models, err := h.dbClient.ListModels(ctx, "remote_api", "", false)
@@ -39,6 +40,9 @@ func (h *Handler) ListAvailableEvalServices(c *gin.Context) {
 			klog.ErrorS(err, "failed to list remote_api models")
 		} else {
 			for _, m := range models {
+				if !canViewModel(user, m.UserId, m.Workspace) {
+					continue
+				}
 				services = append(services, AvailableEvalService{
 					ServiceId:   m.ID,
 					ServiceType: EvalServiceTypeRemoteAPI,
@@ -69,6 +73,9 @@ func (h *Handler) ListAvailableEvalServices(c *gin.Context) {
 			klog.ErrorS(err, "failed to list workloads")
 		} else {
 			for _, w := range workloads {
+				if !canAccessWorkspace(user, w.Workspace) {
+					continue
+				}
 				services = append(services, AvailableEvalService{
 					ServiceId:   w.WorkloadId,
 					ServiceType: EvalServiceTypeLocalWorkload,

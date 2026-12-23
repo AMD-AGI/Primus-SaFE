@@ -227,3 +227,31 @@ func TestTrainingJobsFailClosedWithoutAccessController(t *testing.T) {
 		})
 	}
 }
+
+// The services offered for an evaluation are those an evaluation of the user may call: the models
+// the user may see and the workloads of the user's workspaces.
+func TestAvailableEvalServices_AreTheOnesTheUserMayCall(t *testing.T) {
+	for user, want := range map[string][]string{
+		authzMember:   {"public", "of-workspace", "w-workspace"},
+		authzOutsider: {"public", "w-other"},
+		authzAdmin:    {"public", "of-workspace", "w-workspace", "w-other"},
+	} {
+		h, _ := newTrainingAuthzHandler(t)
+		db := h.dbClient.(*mock_client.MockInterface)
+		db.EXPECT().ListModels(gomock.Any(), "remote_api", "", false).Return([]*dbclient.Model{
+			{ID: "public"}, {ID: "of-workspace", Workspace: authzWorkspace, UserId: "someone"}}, nil)
+		db.EXPECT().SelectWorkloadsForList(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]*dbclient.Workload{
+			{WorkloadId: "w-workspace", Workspace: authzWorkspace}, {WorkloadId: "w-other", Workspace: authzOther}}, nil)
+		c, w := evalCtx(t, nil)
+		c.Set(common.UserId, user)
+		h.ListAvailableEvalServices(c)
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp ListAvailableServicesResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		var got []string
+		for _, s := range resp.Items {
+			got = append(got, s.ServiceId)
+		}
+		require.Equal(t, want, got, user)
+	}
+}

@@ -410,7 +410,6 @@ Workspace managers can:
 - Manage all users' workloads in the workspace, including deleting workloads
 - Modify workspace configuration
 - Grant another user permission to access the workspace 
-- Add and remove `member` team bindings of the workspace
 - Approve and reject access requests to the workspace, when they manage it directly (see [Workspace Access Request API](./workspace-access-request.md))
 - Can create workloads with the highest priority
 

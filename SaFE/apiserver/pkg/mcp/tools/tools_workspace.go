@@ -71,7 +71,7 @@ var processNodesFields = []bodyField{
 
 // accessPolicyProp describes the access policy of a workspace.
 func accessPolicyProp() map[string]any {
-	return propEnum("string", "Whether users may request access: closed or approval. Setting approval needs a system administrator",
+	return propEnum("string", "Whether users may request access: closed or approval. Changing it needs a system administrator",
 		[]string{"closed", "approval"})
 }
 

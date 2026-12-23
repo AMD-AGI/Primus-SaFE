@@ -190,7 +190,6 @@ type ListNodeRebootLogRequest struct {
 	// Starting offset for the results. default 0
 	Offset int `form:"offset" binding:"omitempty,min=0"`
 	// Limit the number of returned results. default 100
-	// If set to -1, all results will be returned.
 	Limit int `form:"limit" binding:"omitempty"`
 	// Sort results by the specified field. default creation_time
 	SortBy string `form:"sortBy" binding:"omitempty"`

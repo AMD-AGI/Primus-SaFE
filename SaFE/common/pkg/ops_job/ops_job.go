@@ -8,6 +8,7 @@ package ops_job
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	"k8s.io/apimachinery/pkg/labels"
@@ -16,6 +17,20 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
+
+// credentialParams are the parameters of an ops job that hold a credential.
+var credentialParams = []string{v1.ParameterModelApiKey, v1.ParameterJudgeApiKey}
+
+// WithoutCredentials returns a copy of the parameters with the value of each credential redacted.
+func WithoutCredentials(params []v1.Parameter) []v1.Parameter {
+	result := slices.Clone(params)
+	for i := range result {
+		if slices.Contains(credentialParams, result[i].Name) && result[i].Value != "" {
+			result[i].Value = "[REDACTED]"
+		}
+	}
+	return result
+}
 
 // CleanupJobRelatedResource cleans up all resources related to a specific OpsJob.
 // This function deletes all workloads and faults that are labeled with the given opsJobId.

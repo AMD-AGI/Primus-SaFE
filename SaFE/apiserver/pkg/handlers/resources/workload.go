@@ -1948,7 +1948,7 @@ func sanitizePatchWorkloadRequestForLog(req *view.PatchWorkloadRequest) view.Pat
 		sanitized.ProxyAuth = &auth
 	}
 	if sanitized.Env != nil {
-		env := maputil.Copy(*sanitized.Env, GithubPAT, common.RunnerToken)
+		env := redactEnvValues(maputil.Copy(*sanitized.Env, GithubPAT, common.RunnerToken))
 		sanitized.Env = &env
 	}
 	return sanitized

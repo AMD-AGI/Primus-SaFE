@@ -139,6 +139,15 @@ func TestOpsJobMapper(t *testing.T) {
 	assert.Equal(t, res.Type, "reboot")
 }
 
+// The record of an evaluation names the API keys among its inputs without their values.
+func TestOpsJobMapper_LeavesTheKeysOut(t *testing.T) {
+	job := &v1.OpsJob{ObjectMeta: metav1.ObjectMeta{Name: "j1"}, Spec: v1.OpsJobSpec{Type: v1.OpsJobEvaluationType, Inputs: []v1.Parameter{
+		{Name: v1.ParameterModelName, Value: "m1"}, {Name: v1.ParameterModelApiKey, Value: "VALUE"}, {Name: v1.ParameterJudgeApiKey, Value: "VALUE"}}}}
+	u, err := unstructured.ConvertObjectToUnstructured(job)
+	assert.NilError(t, err)
+	assert.Equal(t, string(opsJobMapper(u).Inputs), `{"model.name:m1","model.api.key:[REDACTED]","eval.judge.apikey:[REDACTED]"}`)
+}
+
 func TestModelMapper(t *testing.T) {
 	model := &v1.Model{
 		ObjectMeta: metav1.ObjectMeta{

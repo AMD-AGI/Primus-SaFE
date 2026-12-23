@@ -926,6 +926,12 @@ func (h *Handler) listNodeRebootLog(c *gin.Context) (interface{}, error) {
 		klog.Errorf("failed to parse query err: %v", err)
 		return nil, err
 	}
+	if req.Limit <= 0 {
+		req.Limit = view.DefaultQueryLimit
+	}
+	if req.Order == "" {
+		req.Order = dbclient.DESC
+	}
 
 	dbSql, orderBy := cvtToListNodeRebootSql(req, node)
 	jobs, err := h.dbClient.SelectJobs(c.Request.Context(), dbSql, orderBy, req.Limit, req.Offset)

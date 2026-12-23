@@ -25,10 +25,11 @@ func nodeTools() []*mcpserver.MCPTool {
 
 func nodeBatchDelete() *mcpserver.MCPTool {
 	return restTool("node_batch_delete",
-		"Delete several nodes. The call succeeds when at least one node was deleted: check with node_list which ones remain.",
+		"Delete several nodes. The call succeeds when at least one node was deleted: check with node_list which ones remain. "+
+			"When none was deleted it fails with a server error; node_delete of one of them gives the reason.",
 		map[string]any{
 			"node_ids": propNonEmptyArray(prop("string", ""), "IDs of the nodes to delete"),
-			"force":    prop("boolean", "Delete a node even when it was not unbound from its cluster first, default false"),
+			"force":    prop("boolean", "Delete a node even when it is still bound to its cluster, or runs workloads of its workspace, default false"),
 		},
 		restCall{method: http.MethodPost, path: "/nodes/delete", required: []string{"node_ids"},
 			body: []bodyField{{"node_ids", "nodeIds"}, {"force", "force"}}})
@@ -331,7 +332,7 @@ func nodeRebootLogs() *mcpserver.MCPTool {
 				"until_time": prop("string", "End time filter (RFC3339 format)"),
 				"limit":      prop("integer", "Items per page, default 100"),
 				"offset":     prop("integer", "Items to skip, for paging, default 0"),
-				"sort_by":    prop("string", "Sort field, default creation_time"),
+				"sort_by":    prop("string", "Sort field: creationTime (default), userId or userName"),
 				"order":      propEnum("string", "Sort order, default desc", []string{"desc", "asc"}),
 			},
 			"required": []string{"node_id"},

@@ -582,6 +582,9 @@ func generateSecret(req *view.CreateSecretRequest, requestUser *v1.User) (*corev
 // buildSecretData constructs the secret data based on the secret type and parameters.
 // Handles different secret types (image, SSH) and formats the data appropriately.
 func buildSecretData(reqType v1.SecretType, allParams []map[view.SecretParam]string, secret *corev1.Secret) error {
+	if len(allParams) == 0 {
+		return fmt.Errorf("the input params are empty")
+	}
 	var secretType corev1.SecretType
 	data := make(map[string][]byte)
 
@@ -610,9 +613,6 @@ func buildSecretData(reqType v1.SecretType, allParams []map[view.SecretParam]str
 		}
 		data[view.DockerConfigJson] = jsonutils.MarshalSilently(dockerConf)
 	case v1.SecretSSH:
-		if len(allParams) == 0 {
-			return fmt.Errorf("the input params are empty")
-		}
 		params := allParams[0]
 		if !existKey(params, view.UserNameParam) {
 			return fmt.Errorf("the %s is empty", view.UserNameParam)
@@ -639,9 +639,6 @@ func buildSecretData(reqType v1.SecretType, allParams []map[view.SecretParam]str
 		}
 	case v1.SecretGeneral:
 		secretType = corev1.SecretTypeOpaque
-		if len(allParams) == 0 {
-			return fmt.Errorf("the input params are empty")
-		}
 		params := allParams[0]
 		for k := range params {
 			value, err := decodeSecretParam(params, k)

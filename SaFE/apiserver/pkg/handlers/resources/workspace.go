@@ -337,8 +337,8 @@ func (h *Handler) applyWorkspacePatch(ctx context.Context,
 	return h.applyWorkspaceTeamsPatch(ctx, workspace, requestUser, req)
 }
 
-// applyWorkspaceTeamsPatch validates and applies the teams and accessPolicy fields of a patch. A
-// change to a manager binding, and any change to the access policy, needs a system administrator.
+// applyWorkspaceTeamsPatch validates and applies the teams and accessPolicy fields of a patch. Any
+// change to the bindings or to the access policy needs a system administrator.
 func (h *Handler) applyWorkspaceTeamsPatch(ctx context.Context,
 	workspace *v1.Workspace, requestUser *v1.User, req *view.PatchWorkspaceRequest) error {
 	if req.Teams != nil {
@@ -671,8 +671,8 @@ func (h *Handler) generateWorkspace(ctx context.Context,
 }
 
 // applyCreateTeams validates the teams and accessPolicy of a create request and sets them on the new
-// workspace. It applies the rules of the patch: a manager binding and an access policy other than
-// closed need a system administrator.
+// workspace. It applies the rules of the patch: a binding and an access policy other than closed
+// need a system administrator.
 func (h *Handler) applyCreateTeams(ctx context.Context,
 	workspace *v1.Workspace, requestUser *v1.User, req *view.CreateWorkspaceRequest) error {
 	if len(req.Teams) == 0 && req.AccessPolicy == "" {

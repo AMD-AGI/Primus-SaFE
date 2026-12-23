@@ -23,6 +23,8 @@ type restCall struct {
 	// required are the other arguments the call cannot do without. An empty string counts as
 	// given, an empty list does not.
 	required []string
+	// check validates the arguments beyond that; nil accepts them.
+	check func(p map[string]any) error
 	// query and body are the arguments sent as query parameters and as fields of the JSON body.
 	// A call without body fields sends no body.
 	query []bodyField
@@ -48,6 +50,11 @@ func (r restCall) handle(ctx context.Context, raw json.RawMessage) (any, error) 
 	for _, arg := range r.required {
 		if !given(p, arg) {
 			return nil, fmt.Errorf("%s is required", arg)
+		}
+	}
+	if r.check != nil {
+		if err := r.check(p); err != nil {
+			return nil, err
 		}
 	}
 	path := r.path

@@ -427,7 +427,7 @@ Get historical reboot logs for a specific node.
 | sinceTime | string | No | Start time filter (RFC3339 format) |
 | untilTime | string | No | End time filter (RFC3339 format) |
 | offset | int | No | Pagination offset, default 0 |
-| limit | int | No | Records per page, default 100, -1 for all |
+| limit | int | No | Records per page, default 100 |
 | sortBy | string | No | Sort by field, default create_time |
 | order | string | No | Sort order: desc (default) or asc |
 

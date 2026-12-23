@@ -109,7 +109,7 @@ func secretCreate() *mcpserver.MCPTool {
 		"Create a secret and return its ID. The values given here pass through the conversation of the caller: "+
 			"use it only when the user asked for it and supplied the values, and never repeat them.",
 		map[string]any{
-			"name":          prop("string", "Secret name, from which the ID is generated"),
+			"name":          prop("string", "Secret name, which is also its ID: lowercase letters, digits, '-' and '.'"),
 			"type":          propEnum("string", "Secret type", []string{string(v1.SecretImage), string(v1.SecretSSH), string(v1.SecretGeneral)}),
 			"params":        secretParamsProp(""),
 			"workspace_ids": propArray(prop("string", ""), "Workspaces the secret belongs to"),
@@ -126,7 +126,7 @@ func secretUpdate() *mcpserver.MCPTool {
 		map[string]any{
 			"secret_id":     prop("string", "Secret ID"),
 			"workspace_ids": propArray(prop("string", ""), "Workspaces the secret belongs to; replaces the whole list"),
-			"params":        secretParamsProp("New values; replaces all entries of the secret. "),
+			"params":        secretParamsProp("New values, at least one entry; replaces all entries of the secret. "),
 		},
 		restCall{method: http.MethodPatch, path: "/secrets/%s", pathArgs: []string{"secret_id"},
 			body: []bodyField{{"workspace_ids", "workspaceIds"}, {"params", "params"}}})

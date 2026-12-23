@@ -220,7 +220,7 @@ func (h *Handler) listAddon(c *gin.Context) (interface{}, error) {
 		return addonList.Items[i].Name < addonList.Items[j].Name
 	})
 	cluster := c.GetString(common.Name)
-	withValues := h.requireSystemAdminRead(c) == nil
+	withValues := h.canReadAddonValues(c)
 	for i := range addonList.Items {
 		if item := &addonList.Items[i]; cluster == "" || addonOnCluster(item, cluster) {
 			result.Items = append(result.Items, cvtToReadAddonResponse(item, withValues))
@@ -245,7 +245,13 @@ func (h *Handler) getAddon(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cvtToReadAddonResponse(addon, h.requireSystemAdminRead(c) == nil), nil
+	return cvtToReadAddonResponse(addon, h.canReadAddonValues(c)), nil
+}
+
+// canReadAddonValues reports whether the caller gets the Helm values and notes of an addon: a system
+// administrator with a credential that is not limited.
+func (h *Handler) canReadAddonValues(c *gin.Context) bool {
+	return authority.RefuseLimitedCredential(c) == nil && h.requireSystemAdminRead(c) == nil
 }
 
 // cvtToReadAddonResponse converts an addon for a user who reads it. Every user may read addons, and

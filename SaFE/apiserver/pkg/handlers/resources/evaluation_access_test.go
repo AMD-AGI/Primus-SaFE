@@ -28,6 +28,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority/authtest"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
@@ -135,50 +136,116 @@ func TestEvaluation_ChecksWhatItUses(t *testing.T) {
 	}
 }
 
-// An evaluation runs with the judge it names: a judge that cannot be looked up refuses the
-// evaluation and leaves no task behind.
+// An evaluation runs with the judge it names: a judge that cannot be read, looked up or reached
+// refuses the evaluation and leaves no task behind.
 func TestEvaluation_NeedsTheJudgeItNames(t *testing.T) {
-	model := &dbclient.Model{ID: "public", DisplayName: "public", ModelName: "m1", SourceURL: "http://m"}
+	judgeModel := &dbclient.Model{ID: "judge", DisplayName: "judge", ModelName: "j1", SourceURL: "http://j"}
+	unnamed := &dbclient.Model{ID: "judge", DisplayName: "shown", SourceURL: "http://j"}
+	judgeWorkload := &dbclient.Workload{WorkloadId: "judge", DisplayName: "judge", Workspace: "ws1", Cluster: "c1",
+		UserId: sql.NullString{String: "member1", Valid: true}}
+	running := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "judge"}, Spec: v1.WorkloadSpec{Workspace: "ws1"}}
+	away := errors.New("db is away")
 	for _, tc := range []struct {
-		name, judgeType string
-		lookupErr       error
+		name, judge   string
+		model         *dbclient.Model
+		workload      *dbclient.Workload
+		lookupErr     error
+		objs          []client.Object
+		wantModelName string // empty when the evaluation is refused
 	}{
-		{"model found", "remote_api", nil},
-		{"model lookup fails", "remote_api", errors.New("db is away")},
-		{"workload lookup fails", "local_workload", errors.New("db is away")},
+		{name: "model", judge: `{"serviceId":"judge","serviceType":"remote_api"}`, model: judgeModel, wantModelName: "j1"},
+		{name: "workload", judge: `{"serviceId":"judge","serviceType":"local_workload"}`, workload: judgeWorkload, objs: []client.Object{running}, wantModelName: "judge"},
+		{name: "model without a model name", judge: `{"serviceId":"judge","serviceType":"remote_api"}`, model: unnamed, wantModelName: "shown"},
+		{name: "model lookup fails", judge: `{"serviceId":"judge","serviceType":"remote_api"}`, lookupErr: away},
+		{name: "workload lookup fails", judge: `{"serviceId":"judge","serviceType":"local_workload"}`, lookupErr: away},
+		{name: "workload is gone from the cluster", judge: `{"serviceId":"judge","serviceType":"local_workload"}`, workload: judgeWorkload},
+		{name: "unknown type", judge: `{"serviceId":"judge","serviceType":"remote-api"}`},
+		{name: "no type", judge: `{"serviceId":"judge"}`},
+		{name: "no service", judge: `{"serviceType":"remote_api"}`},
+		{name: "not an object", judge: `judge`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, db := accessHandler(t)
-			db.EXPECT().GetModelByID(gomock.Any(), "public").Return(model, nil)
+			h, db := accessHandler(t, tc.objs...)
+			db.EXPECT().GetModelByID(gomock.Any(), "public").Return(
+				&dbclient.Model{ID: "public", DisplayName: "public", ModelName: "m1", SourceURL: "http://m"}, nil).AnyTimes()
 			db.EXPECT().GetDataset(gomock.Any(), "shared").Return(&dbclient.Dataset{DatasetId: "shared", DisplayName: "d", DatasetType: "evaluation"}, nil).AnyTimes()
-			judge := &dbclient.Model{ID: "judge", DisplayName: "judge", ModelName: "j1", SourceURL: "http://j"}
-			if tc.judgeType == "remote_api" {
-				db.EXPECT().GetModelByID(gomock.Any(), "judge").Return(judge, tc.lookupErr)
-			} else {
-				db.EXPECT().GetWorkload(gomock.Any(), "judge").Return(nil, tc.lookupErr)
-			}
-			if tc.lookupErr == nil {
+			db.EXPECT().GetModelByID(gomock.Any(), "judge").Return(tc.model, tc.lookupErr).MaxTimes(1)
+			db.EXPECT().GetWorkload(gomock.Any(), "judge").Return(tc.workload, tc.lookupErr).MaxTimes(1)
+			if tc.wantModelName != "" {
 				db.EXPECT().UpsertEvaluationTask(gomock.Any(), gomock.Any()).Return(nil)
 				db.EXPECT().UpdateEvaluationTaskOpsJobId(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			}
-			body, err := json.Marshal(map[string]any{"name": "eval", "type": "evaluation", "inputs": []v1.Parameter{
-				{Name: v1.ParameterEvalServiceId, Value: "public"},
-				{Name: v1.ParameterEvalServiceType, Value: "remote_api"},
-				{Name: v1.ParameterEvalBenchmarks, Value: `[{"datasetId":"shared"}]`},
-				{Name: v1.ParameterWorkspace, Value: "ws1"},
-				{Name: "eval.judge", Value: fmt.Sprintf(`{"serviceId":"judge","serviceType":%q}`, tc.judgeType)},
-			}})
-			require.NoError(t, err)
-
-			job, err := h.generateEvaluationJob(accessContext("member1", http.MethodPost, string(body)), body)
-			if tc.lookupErr != nil {
+			job, err := createEvaluation(t, h, "member1", map[string]string{v1.ParameterWorkspace: "ws1", "eval.judge": tc.judge})
+			if tc.wantModelName == "" {
 				require.ErrorContains(t, err, "judge")
+				require.True(t, commonerrors.IsBadRequest(err), "got %v", err)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, "j1", job.GetParameter(v1.ParameterJudgeModel).Value)
-			require.Equal(t, "http://j", job.GetParameter(v1.ParameterJudgeEndpoint).Value)
+			require.Equal(t, tc.wantModelName, job.GetParameter(v1.ParameterJudgeModel).Value)
+			require.NotNil(t, job.GetParameter(v1.ParameterJudgeEndpoint))
 		})
+	}
+}
+
+// createEvaluation creates an evaluation of the model "public" on the dataset "shared".
+func createEvaluation(t *testing.T, h *Handler, user string, more map[string]string) (*v1.OpsJob, error) {
+	t.Helper()
+	inputs := []v1.Parameter{
+		{Name: v1.ParameterEvalServiceId, Value: "public"},
+		{Name: v1.ParameterEvalServiceType, Value: "remote_api"},
+		{Name: v1.ParameterEvalBenchmarks, Value: `[{"datasetId":"shared"}]`},
+	}
+	for name, value := range more {
+		inputs = append(inputs, v1.Parameter{Name: name, Value: value})
+	}
+	body, err := json.Marshal(map[string]any{"name": "eval", "type": "evaluation", "inputs": inputs})
+	require.NoError(t, err)
+	return h.generateEvaluationJob(accessContext(user, http.MethodPost, string(body)), body)
+}
+
+// An evaluation that names no workspace says so when its dataset is in none the user may use.
+func TestEvaluation_SaysThatItNeedsAWorkspace(t *testing.T) {
+	for _, user := range []string{"member1", "admin"} {
+		h, db := accessHandler(t)
+		db.EXPECT().GetModelByID(gomock.Any(), "public").Return(&dbclient.Model{ID: "public", DisplayName: "public", SourceURL: "http://m"}, nil)
+		db.EXPECT().GetDataset(gomock.Any(), "shared").Return(&dbclient.Dataset{DatasetId: "shared", DisplayName: "d", DatasetType: "evaluation",
+			LocalPaths: `[{"workspace":"ws1","status":"Downloading"}]`}, nil).AnyTimes()
+		_, err := createEvaluation(t, h, user, nil)
+		require.True(t, commonerrors.IsBadRequest(err), "%s: %v", user, err)
+		require.ErrorContains(t, err, "workspace", user)
+	}
+}
+
+// The names of the inputs are the ones the job is stored with, so the input that is authorized is
+// the one that is used.
+func TestOpsJobInputs_AreAuthorizedUnderTheirStoredName(t *testing.T) {
+	job := genDefaultOpsJob(&view.BaseOpsJobRequest{Name: "dl", Type: v1.OpsJobDownloadType, Inputs: []v1.Parameter{
+		{Name: "SECRET", Value: "other"}, {Name: v1.ParameterSecret, Value: "mine"}, {Name: " Dest.Path\n", Value: "Data/A"}}}, genMockUser())
+	require.Equal(t, "other", job.GetParameter(v1.ParameterSecret).Value)
+	require.Equal(t, "Data/A", job.GetParameter(v1.ParameterDestPath).Value)
+
+	// A prewarm runs in the last workspace of its inputs; its label is the workspace that was authorized.
+	h, _ := accessHandler(t)
+	body := `{"inputs":[{"name":"image","value":"i"},{"name":"workspace","value":"ws1"},{"name":"WORKSPACE","value":"ws2"}]}`
+	job, err := h.generatePrewarmImageJob(accessContext("admin", http.MethodPost, body), []byte(body))
+	require.NoError(t, err)
+	named := job.GetParameters(v1.ParameterWorkspace)
+	require.Equal(t, "ws2", named[len(named)-1].Value)
+	require.Equal(t, "ws2", v1.GetWorkspaceId(job))
+}
+
+// A preflight that cannot be read, or that holds the mask of a credential another user's job showed,
+// is refused with the reason.
+func TestPreflight_RefusesWhatItCannotUse(t *testing.T) {
+	for body, reason := range map[string]string{
+		`{"name":"p","type":"preflight","replica":"2"}`:                             "replica",
+		`{"name":"p","type":"preflight","env":{"MODE":"fast","HF_TOKEN":"******"}}`: "HF_TOKEN",
+	} {
+		h, _ := accessHandler(t)
+		_, err := h.generatePreflightJob(accessContext("admin", http.MethodPost, body), []byte(body))
+		require.True(t, commonerrors.IsBadRequest(err), "%s: %v", body, err)
+		require.ErrorContains(t, err, reason)
 	}
 }
 

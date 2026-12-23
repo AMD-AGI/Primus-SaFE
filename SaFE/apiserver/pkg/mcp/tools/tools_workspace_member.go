@@ -37,7 +37,7 @@ func workspaceIDProp() map[string]any {
 func workspaceTeamSchema() map[string]any {
 	return propObject(map[string]any{
 		"name": prop("string", "Team ID"),
-		"role": propEnum("string", "Role of the team's members in the workspace, default member. A manager binding needs a system administrator",
+		"role": propEnum("string", "Role of the team's members in the workspace, default member",
 			[]string{"member", "manager"}),
 	}, "")
 }
@@ -90,8 +90,8 @@ func workspaceCatalog() *mcpserver.MCPTool {
 
 func workspaceUpdateTeams() *mcpserver.MCPTool {
 	return restTool("workspace_update_teams",
-		"Bind teams to a workspace or unbind them; the other bindings are kept. A workspace manager may change member bindings; "+
-			"a change to a manager binding needs a system administrator.",
+		"Bind teams to a workspace or unbind them; the other bindings are kept. "+
+			"Any change to the bindings needs a system administrator.",
 		map[string]any{
 			"workspace_id": workspaceIDProp(),
 			"add":          propArray(workspaceTeamSchema(), "Teams to bind; a team that is already bound gets the given role"),
@@ -119,7 +119,13 @@ func workspaceSetMemberPolicy() *mcpserver.MCPTool {
 		"cpu":    prop("string", "CPU cores, e.g. '64'"),
 		"memory": prop("string", "Memory, e.g. '512Gi'"),
 		"gpu":    prop("string", "Number of GPUs, e.g. '8'"),
-	}, "Ceiling of the member's concurrent workloads; '-1' lifts a dimension")
+	}, "Ceiling of the member's concurrent workloads, above the one of the tier; '-1' lifts a dimension")
+	personal := map[string]any{
+		"maxResources":         resourceCap,
+		"maxRuntime":           propObject(map[string]any{}, "Longest timeout in seconds by workspace scope, e.g. {\"Train\": 86400}, above the one of the tier; -1 lifts it"),
+		"idleTime":             prop("string", "Sandbox idle time, e.g. '4h', above the one of the tier; '-1' lifts it"),
+		"lowUtilizationExempt": prop("boolean", "Exempt the member's workloads from low utilization reclaim"),
+	}
 	return restTool("workspace_set_member_policy",
 		"Set the quota tier or the personal limits of one member of a workspace. An argument left out is not changed. "+
 			"For system administrators and managers of the workspace; the tier needs a system administrator.",
@@ -127,16 +133,31 @@ func workspaceSetMemberPolicy() *mcpserver.MCPTool {
 			"workspace_id": workspaceIDProp(),
 			"user_id":      prop("string", "User ID of the member"),
 			"tier":         prop("string", "Tier to bind; an empty string gives back the tier of the member's team or the default"),
-			"personal": propObject(map[string]any{
-				"maxResources":         resourceCap,
-				"maxRuntime":           propObject(map[string]any{}, "Longest timeout in seconds by workspace scope, e.g. {\"Train\": 86400}; -1 lifts it"),
-				"idleTime":             prop("string", "Sandbox idle time, e.g. '4h'; '-1' lifts it"),
-				"lowUtilizationExempt": prop("boolean", "Exempt the member's workloads from low utilization reclaim"),
-			}, "Personal limits. Replaces all of the member's personal limits; an empty object removes them"),
+			"personal": propObject(personal, "Personal limits, which only relax what the tier allows: to limit a member further, bind a lower tier. "+
+				"Replaces all of the member's personal limits; an empty object removes them"),
 			"resource_version": configVersionProp(),
 		},
 		restCall{method: http.MethodPut, path: "/workspaces/%s/members/%s/policy", pathArgs: []string{"workspace_id", "user_id"},
-			body: []bodyField{{"tier", "tier"}, {"personal", "personal"}, {"resource_version", "resourceVersion"}}})
+			check: func(p map[string]any) error { return checkKnownNames("personal", p["personal"], personal) },
+			body:  []bodyField{{"tier", "tier"}, {"personal", "personal"}, {"resource_version", "resourceVersion"}}})
+}
+
+// checkKnownNames returns an error for a name in an object, or in an object in it, that its schema
+// does not declare. A schema without declared names takes any.
+func checkKnownNames(path string, value any, props map[string]any) error {
+	object, _ := value.(map[string]any)
+	for name, v := range object {
+		schema, ok := props[name].(map[string]any)
+		if !ok {
+			return fmt.Errorf("%s.%s is not known", path, name)
+		}
+		if nested, _ := schema["properties"].(map[string]any); len(nested) > 0 {
+			if err := checkKnownNames(path+"."+name, v, nested); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func workspaceBatchMemberPolicies() *mcpserver.MCPTool {
@@ -148,7 +169,7 @@ func workspaceBatchMemberPolicies() *mcpserver.MCPTool {
 			"type": "object",
 			"properties": map[string]any{
 				"workspace_id": workspaceIDProp(),
-				"user_ids":     propNonEmptyArray(prop("string", ""), "User IDs of the members"),
+				"user_ids":     propNonEmptyArray(prop("string", ""), "User IDs of the members, at most 200"),
 				"tier":         prop("string", "Tier to bind; an empty string gives back the tier of the member's team or the default"),
 			},
 			"required": []string{"workspace_id", "user_ids", "tier"},

@@ -43,7 +43,7 @@ func clusterGPUStats() *mcpserver.MCPTool {
 			"node_id":         prop("string", "Only this node, for the dimension node"),
 			"workload_id":     prop("string", "Only this workload, for the dimension workload"),
 			"page":            prop("integer", "Page number, from 1"),
-			"page_size":       prop("integer", "Records per page"),
+			"page_size":       prop("integer", "Records per page, default 50, at most 10000"),
 			"order_by":        prop("string", "Sort field: utilization or allocated_gpu_count, default the hour"),
 			"order_direction": propEnum("string", "Sort order, default desc", []string{"desc", "asc"}),
 		},
@@ -56,7 +56,8 @@ func clusterGPUStats() *mcpserver.MCPTool {
 
 func clusterStorageNodes() *mcpserver.MCPTool {
 	return restTool("cluster_storage_nodes",
-		"List the nodes of a cluster with their data disks: how many each has, how many a storage cluster uses and which one.",
+		"List the nodes of a cluster with their data disks: how many each has, how many a storage cluster uses and which one. "+
+			"System administrators only by default.",
 		map[string]any{"cluster_id": prop("string", "Cluster ID")},
 		restCall{method: http.MethodGet, path: "/clusters/%s/storagenodes", pathArgs: []string{"cluster_id"}})
 }
@@ -206,7 +207,7 @@ func clusterUpdate() *mcpserver.MCPTool {
 				"labels":           propObject("User-defined labels"),
 				"kube_spray_image": prop("string", "KubeSpray image address"),
 				"kube_version":     prop("string", "Kubernetes version, e.g. '1.35.4'"),
-				"kubelet_max_pods": prop("integer", "Maximum number of pods on each node"),
+				"kubelet_max_pods": prop("integer", "Maximum number of pods on each node. A change can run the KubeSpray upgrade over every node of the cluster"),
 			},
 			"required": []string{"cluster_id"},
 		},
@@ -232,8 +233,8 @@ func clusterUpdate() *mcpserver.MCPTool {
 			if v := getStr(p, "kube_version"); v != "" {
 				body["kubernetesVersion"] = v
 			}
-			if n, ok := getInt(p, "kubelet_max_pods"); ok {
-				body["kubeletMaxPods"] = n
+			if v := p["kubelet_max_pods"]; v != nil {
+				body["kubeletMaxPods"] = v
 			}
 			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/clusters/%s", id), body)
 		},

@@ -44,7 +44,7 @@ const (
 const teamUndoTimeout = 30 * time.Second
 
 // UpdateWorkspaceTeams adds and removes the team bindings of a workspace.
-// A workspace manager may change member bindings; any change to a manager binding needs a system administrator.
+// Any change to the bindings needs a system administrator.
 func (h *Handler) UpdateWorkspaceTeams(c *gin.Context) {
 	handle(c, h.updateWorkspaceTeams)
 }
@@ -711,7 +711,7 @@ type teamsChange func(current []v1.WorkspaceTeam) ([]v1.WorkspaceTeam, error)
 
 // planWorkspaceTeams reads the workspace, checks that the caller may update it, applies change to
 // the team bindings and checks that the caller may make that change: any added, removed or
-// modified manager binding needs a system administrator. It returns the workspace carrying the
+// modified binding needs a system administrator. It returns the workspace carrying the
 // next bindings and the bindings it had before, and writes nothing.
 func (h *Handler) planWorkspaceTeams(ctx context.Context, requestUser *v1.User,
 	name string, change teamsChange) (*v1.Workspace, []v1.WorkspaceTeam, error) {
