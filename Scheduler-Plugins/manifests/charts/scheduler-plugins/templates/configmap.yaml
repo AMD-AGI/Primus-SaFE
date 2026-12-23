@@ -15,6 +15,9 @@ data:
     profiles:
     # Compose all plugins in one profile
     - schedulerName: {{ .Values.scheduler.name }}
+      {{- with .Values.profile.percentageOfNodesToScore }}
+      percentageOfNodesToScore: {{ . }}
+      {{- end }}
       plugins:
         {{- toYaml .Values.profile.plugins | nindent 8 }}
       {{- with .Values.pluginConfig }}

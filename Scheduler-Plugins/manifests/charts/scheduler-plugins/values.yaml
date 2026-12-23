@@ -38,6 +38,12 @@ plugins:
 # The default sorts the queue and scores nodes with TopologyIPSort and gates
 # gangs with Coscheduling.
 profile:
+  # The share of the nodes, in percent, that kube-scheduler scores for a pod when
+  # more of them pass the filters. TopologyIPSort plans a pod group over all nodes:
+  # when the planned node is not scored, the group can end on more racks than
+  # planned. 0 leaves the share to kube-scheduler, which scores every node of a
+  # cluster of up to 100 nodes and about half of 300.
+  percentageOfNodesToScore: 100
   plugins:
     multiPoint:
       enabled:

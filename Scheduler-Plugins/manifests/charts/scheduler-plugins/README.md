@@ -66,5 +66,6 @@ The following table lists the configurable parameters of the as-a-second-schedul
 | `controller.tolerations`       | Controller tolerations       | `[]`                                                                                            |
 | `plugins.enabled`              | Plugins enabled by default   | `["Coscheduling","CapacityScheduling","NodeResourceTopologyMatch", "NodeResourcesAllocatable"]` |
 | `plugins.disabled`             | Plugins disabled by default  | `["PrioritySort"]`                                                                              |
+| `profile.percentageOfNodesToScore` | Share of the nodes a pod is scored on, in percent; `0` leaves it to kube-scheduler | `100`                                       |
 | `profile.plugins`              | Plugins of the single profile, rendered verbatim | Coscheduling + TopologyIPSort (queueSort and score by TopologyIPSort)          |
 | `pluginConfig`                 | pluginConfig of the profile, rendered verbatim   | Coscheduling `permitWaitingTimeSeconds: 10`                                    |
