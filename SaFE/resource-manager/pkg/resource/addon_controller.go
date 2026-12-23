@@ -685,7 +685,7 @@ func (r *AddonController) updateAddonHelmStatus(ctx context.Context, addon *v1.A
 	addon.Status.AddonSourceStatus.HelmRepositoryStatus.FirstDeployed = metav1.NewTime(resp.Info.FirstDeployed.Time)
 	addon.Status.AddonSourceStatus.HelmRepositoryStatus.LastDeployed = metav1.NewTime(resp.Info.LastDeployed.Time)
 	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Deleted = metav1.NewTime(resp.Info.Deleted.Time)
-	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Description = resp.Info.Description
+	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Description = helmErrorSummary(resp.Info.Description)
 	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Notes = resp.Info.Notes
 	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Status = string(resp.Info.Status)
 	addon.Status.AddonSourceStatus.HelmRepositoryStatus.Version = resp.Version

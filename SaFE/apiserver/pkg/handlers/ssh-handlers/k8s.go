@@ -32,6 +32,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
@@ -47,7 +48,9 @@ func (h *SshHandler) SessionConn(ctx context.Context, sessionInfo *SessionInfo) 
 	// what that decided (the identity provider's roles and workspaces): it alone opts in to them. An
 	// SSH session has only the public key it signed in with, which is what authUser authorizes.
 	if sessionInfo.sshType == WebShell {
-		err = h.authUserAsRequestIdentity(ctx, sessionInfo.userInfo, workload)
+		if err = refuseLimitedSession(sessionInfo, workload); err == nil {
+			err = h.authUserAsRequestIdentity(ctx, sessionInfo.userInfo, workload)
+		}
 	} else {
 		err = h.authUser(ctx, sessionInfo.userInfo, workload)
 	}
@@ -397,7 +400,11 @@ func (h *SshHandler) authUserAsRequestIdentity(ctx context.Context, userInfo *Us
 }
 
 // authorize checks the access with ctx exactly as it is; the two functions above choose the context.
+// A session in an evaluation that holds API keys shows them, so it takes a system administrator.
 func (h *SshHandler) authorize(ctx context.Context, userInfo *UserInfo, workload *v1.Workload) error {
+	if commonworkload.HoldsEvaluationKeys(workload) {
+		return h.accessController.AuthorizeSystemAdmin(authority.AccessInput{Context: ctx, UserId: userInfo.User}, false)
+	}
 	return h.accessController.Authorize(authority.AccessInput{
 		Context:    ctx,
 		Resource:   workload,
@@ -405,6 +412,15 @@ func (h *SshHandler) authorize(ctx context.Context, userInfo *UserInfo, workload
 		Workspaces: []string{workload.Spec.Workspace},
 		UserId:     userInfo.User,
 	})
+}
+
+// refuseLimitedSession refuses a session with a limited credential in an evaluation that holds API
+// keys, which such a credential cannot read elsewhere.
+func refuseLimitedSession(sessionInfo *SessionInfo, workload *v1.Workload) error {
+	if sessionInfo.limitedCredential && commonworkload.HoldsEvaluationKeys(workload) {
+		return commonerrors.NewForbidden("this operation is not available with a delegated token or a scoped API key")
+	}
+	return nil
 }
 
 // sendError writes an error message to the writer and logs it.

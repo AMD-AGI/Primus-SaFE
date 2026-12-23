@@ -110,6 +110,14 @@ func APICall(ctx context.Context, method, relPath string, body any) (any, error)
 	if !strings.HasPrefix(relPath, "/") {
 		relPath = "/" + relPath
 	}
+	// The router matches the decoded path, and a proxy may resolve dot segments: each of these would
+	// reach a resource no argument names.
+	pathOnly, _, _ := strings.Cut(relPath, "?")
+	for _, segment := range strings.Split(pathOnly, "/") {
+		if s, _ := url.PathUnescape(segment); s == "." || s == ".." || strings.Contains(s, "/") {
+			return nil, fmt.Errorf("%q is not a valid ID", segment)
+		}
+	}
 	fullURL := apiRoot + relPath
 
 	var reader io.Reader
@@ -238,6 +246,12 @@ func getInt(m map[string]any, key string) (int, bool) {
 			return 0, false
 		}
 		return int(i), true
+	case string:
+		i, err := strconv.Atoi(strings.TrimSpace(t))
+		if err != nil {
+			return 0, false
+		}
+		return i, true
 	default:
 		return 0, false
 	}
@@ -350,13 +364,17 @@ func restBody(p map[string]any, fields []bodyField) map[string]any {
 func RegisterAllTools() []*mcpserver.MCPTool {
 	var tools []*mcpserver.MCPTool
 	tools = append(tools, clusterTools()...)
+	tools = append(tools, addonTools()...)
 	tools = append(tools, workspaceTools()...)
+	tools = append(tools, workspaceMemberTools()...)
 	tools = append(tools, flavorTools()...)
 	tools = append(tools, nodeTools()...)
+	tools = append(tools, faultTools()...)
 	tools = append(tools, workloadTools()...)
 	tools = append(tools, opsjobTools()...)
 	tools = append(tools, apikeyTools()...)
 	tools = append(tools, secretTools()...)
+	tools = append(tools, serviceTools()...)
 	tools = append(tools, userTools()...)
 	markReadOnly(tools)
 	return tools
@@ -366,21 +384,24 @@ func RegisterAllTools() []*mcpserver.MCPTool {
 // annotation readOnlyHint=true, and a client that holds every other tool for approval
 // (the gateway in front of this server does) lets exactly these through without asking.
 // A new tool is therefore held until it is added here; add it only when everything it
-// sends to the REST API is a read. Four POST routes are reads (the searches for workload
-// logs, the context of a log line, the runner controller's log and events, which take
-// their query as a body) and tools_skill_test.go checks every tool against this list by
-// what it actually sends.
+// sends to the REST API is a read. Five POST routes are reads (the searches for workload
+// logs, the context of a log line, the runner controller's log, events and the logs of a
+// platform service, which take their query as a body) and tools_skill_test.go checks every
+// tool against this list by what it actually sends.
 var readOnlyTools = []string{
+	"addon_get", "addon_list",
 	"apikey_current", "apikey_list",
-	"cluster_get", "cluster_list", "cluster_logs",
+	"cluster_get", "cluster_gpu_stats", "cluster_list", "cluster_logs", "cluster_storage_nodes",
+	"fault_list",
 	"flavor_avail", "flavor_get", "flavor_list",
 	"node_export", "node_get", "node_list", "node_pod_logs", "node_reboot_logs", "node_status",
 	"opsjob_get", "opsjob_list",
-	"secret_list",
-	"user_self",
+	"secret_get", "secret_list",
+	"service_logs",
+	"user_get", "user_list", "user_self", "user_settings_get", "user_workspaces",
 	"workload_arc_logs", "workload_events", "workload_get", "workload_list", "workload_log_context", "workload_logs",
 	"workload_pending_reason", "workload_pod_containers", "workload_pod_logs", "workload_service",
-	"workspace_get", "workspace_list",
+	"workspace_catalog", "workspace_effective_policy", "workspace_get", "workspace_list", "workspace_member_policies", "workspace_members",
 }
 
 func markReadOnly(tools []*mcpserver.MCPTool) {

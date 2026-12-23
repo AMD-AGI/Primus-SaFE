@@ -62,7 +62,7 @@ func (h *Handler) PatchAddon(c *gin.Context) {
 
 // createAddon implements the addon creation logic.
 // Authorizes the request, parses the creation request, generates an addon object,
-// and persists it in the k8s cluster.
+// and persists it in the k8s cluster. The reply, which the audit record keeps, has no Helm values.
 func (h *Handler) createAddon(c *gin.Context) (interface{}, error) {
 	if err := h.accessController.Authorize(authority.AccessInput{
 		Context:      c.Request.Context(),
@@ -76,7 +76,7 @@ func (h *Handler) createAddon(c *gin.Context) (interface{}, error) {
 	req := &view.CreateAddonRequestBody{}
 	body, err := apiutils.ParseRequestBody(c.Request, req)
 	if err != nil {
-		klog.ErrorS(err, "failed to parse request", "body", string(body))
+		klog.ErrorS(err, "failed to parse request")
 		return nil, err
 	}
 	addon, err := h.generateAddon(c, req, body)
@@ -90,7 +90,7 @@ func (h *Handler) createAddon(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	klog.Infof("created addon %s", addon.Name)
-	return cvtToAddonResponseBody(addon), nil
+	return cvtToReadAddonResponse(addon, false), nil
 }
 
 // generateAddon converts the CreateAddonRequestBody into a v1.Addon object.
@@ -220,9 +220,10 @@ func (h *Handler) listAddon(c *gin.Context) (interface{}, error) {
 		return addonList.Items[i].Name < addonList.Items[j].Name
 	})
 	cluster := c.GetString(common.Name)
+	withValues := h.canReadAddonValues(c)
 	for i := range addonList.Items {
 		if item := &addonList.Items[i]; cluster == "" || addonOnCluster(item, cluster) {
-			result.Items = append(result.Items, cvtToAddonResponseBody(item))
+			result.Items = append(result.Items, cvtToReadAddonResponse(item, withValues))
 		}
 	}
 	result.TotalCount = len(result.Items)
@@ -244,7 +245,24 @@ func (h *Handler) getAddon(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cvtToAddonResponseBody(addon), nil
+	return cvtToReadAddonResponse(addon, h.canReadAddonValues(c)), nil
+}
+
+// canReadAddonValues reports whether the caller gets what Helm holds of an addon that may be a
+// credential (cvtToReadAddonResponse): a system administrator with a credential that is not limited.
+func (h *Handler) canReadAddonValues(c *gin.Context) bool {
+	return authority.RefuseLimitedCredential(c) == nil && h.requireSystemAdminRead(c) == nil
+}
+
+// cvtToReadAddonResponse converts an addon for a user who reads it. Every user may read addons, and
+// the Helm values, the notes and Helm's description of the release may hold credentials, so these
+// are left out unless withValues is set.
+func cvtToReadAddonResponse(addon *v1.Addon, withValues bool) view.AddonResponseBody {
+	result := cvtToAddonResponseBody(addon)
+	if !withValues {
+		result.Values, result.Status.Values, result.Status.Notes, result.Status.Description = "", "", "", ""
+	}
+	return result
 }
 
 // getClusterAddon gets the Addon named in the path, as not found when it is on another cluster than the path's.
@@ -319,9 +337,8 @@ func (h *Handler) patchAddon(c *gin.Context) (interface{}, error) {
 	}
 
 	req := &view.PatchAddonRequest{}
-	body, err := apiutils.ParseRequestBody(c.Request, req)
-	if err != nil {
-		klog.ErrorS(err, "failed to parse request", "body", string(body))
+	if _, err = apiutils.ParseRequestBody(c.Request, req); err != nil {
+		klog.ErrorS(err, "failed to parse request")
 		return nil, err
 	}
 

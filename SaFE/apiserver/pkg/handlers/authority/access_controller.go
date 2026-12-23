@@ -123,6 +123,25 @@ func (a *AccessController) resolveUserAndRoles(in *AccessInput) error {
 	return nil
 }
 
+// CanViewModel reports whether a user may see a model given its owner and workspace: a public
+// model (empty workspace) is visible to everyone, any other to its owner, the members of its
+// workspace and system administrators, read-only ones included.
+func CanViewModel(user *v1.User, owner, workspace string) bool {
+	if workspace == "" {
+		return true
+	}
+	if user == nil {
+		return false
+	}
+	if user.IsSystemAdmin() || user.IsSystemAdminReadonly() {
+		return true
+	}
+	if owner != "" && user.Name == owner {
+		return true
+	}
+	return commonuser.HasWorkspaceRight(user, workspace)
+}
+
 // AuthorizeSystemAdmin checks if the user has system administrator privileges.
 // Returns an error if the user is restricted or is not a system admin.
 func (a *AccessController) AuthorizeSystemAdmin(in AccessInput, readOnlyAllowed bool) error {

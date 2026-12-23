@@ -135,7 +135,7 @@ func (h *Handler) createOpsJob(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	klog.Infof("create ops job: %s, type: %s, params: %v, user: %s",
-		job.Name, job.Spec.Type, job.Spec.Inputs, c.GetString(common.UserName))
+		job.Name, job.Spec.Type, commonjob.WithoutCredentials(job.Spec.Inputs), c.GetString(common.UserName))
 	return &view.CreateOpsJobResponse{JobId: job.Name}, nil
 }
 
@@ -151,7 +151,7 @@ func (h *Handler) listOpsJob(c *gin.Context) (interface{}, error) {
 		klog.ErrorS(err, "failed to parse query")
 		return nil, err
 	}
-	if err = h.authGetOpsJob(c, query.WorkspaceId, string(query.Type)); err != nil {
+	if err = h.authListOpsJob(c, query); err != nil {
 		return nil, err
 	}
 
@@ -181,10 +181,18 @@ func (h *Handler) getOpsJob(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	workspaceId := dbutils.ParseNullString(opsJob.Workspace)
-	if err = h.authGetOpsJob(c, workspaceId, opsJob.Type); err != nil {
+	if err = h.authGetOpsJob(c, workspaceId, opsJob.Type, dbutils.ParseNullString(opsJob.UserId)); err != nil {
 		return nil, err
 	}
-	return cvtToGetOpsJobResponse(opsJob), nil
+	result := cvtToGetOpsJobResponse(opsJob)
+	requestUser, err := h.getAndSetUsername(c)
+	if err != nil {
+		return nil, err
+	}
+	if !h.canSeeWorkloadSecrets(c.Request.Context(), requestUser, result.UserId) {
+		result.Env = redactEnvValues(result.Env)
+	}
+	return result, nil
 }
 
 // getOpsJobFromDB queries the database for the specified job
@@ -350,7 +358,11 @@ func (h *Handler) generateAddonJob(c *gin.Context, body []byte) (*v1.OpsJob, err
 func (h *Handler) generatePreflightJob(c *gin.Context, body []byte) (*v1.OpsJob, error) {
 	req := &view.CreatePreflightRequest{}
 	if err := jsonutils.Unmarshal(body, req); err != nil {
-		return nil, err
+		return nil, commonerrors.NewBadRequest("failed to parse request body: " + err.Error())
+	}
+	if key, found := redactedEnvKey(req.Env); found {
+		return nil, commonerrors.NewBadRequest(fmt.Sprintf(
+			"env.%s holds the hidden value %q of the cloned job; set its value", key, RedactedEnvValue))
 	}
 
 	requestUser, err := h.getAndSetUsername(c)
@@ -596,6 +608,7 @@ func (h *Handler) generatePrewarmImageJob(c *gin.Context, body []byte) (*v1.OpsJ
 	}
 
 	// Extract image and workspace from inputs
+	normalizeInputNames(req.Inputs)
 	var image, workspace string
 	for i, param := range req.Inputs {
 		if param.Name == v1.ParameterImage {
@@ -665,6 +678,7 @@ func (h *Handler) generateModelPrewarmJob(c *gin.Context, body []byte) (*v1.OpsJ
 		return nil, err
 	}
 
+	normalizeInputNames(req.Inputs)
 	modelPath := ""
 	glob := modelprewarm.DefaultGlob
 	parallelism := modelprewarm.DefaultParallelism
@@ -825,9 +839,12 @@ func (h *Handler) generateDownloadJob(c *gin.Context, body []byte) (*v1.OpsJob, 
 		return nil, err
 	}
 
-	_, err = h.getAndAuthorizeSecret(c.Request.Context(), secretParam.Value, workspaceParam.Value, requestUser, v1.GetVerb)
+	secret, err := h.getAndAuthorizeSecret(c.Request.Context(), secretParam.Value, workspaceParam.Value, requestUser, v1.GetVerb)
 	if err != nil {
 		return nil, err
+	}
+	if isEvaluationKeySecret(secret) {
+		return nil, commonerrors.NewForbidden("the secret of an evaluation cannot be used by a download job")
 	}
 	if err = h.accessController.Authorize(authority.AccessInput{
 		Context:      c.Request.Context(),
@@ -845,9 +862,18 @@ func (h *Handler) generateDownloadJob(c *gin.Context, body []byte) (*v1.OpsJob, 
 	return job, nil
 }
 
+// normalizeInputNames gives the inputs of an ops job the names they are stored with, so that the
+// input that is authorized is the one the job uses.
+func normalizeInputNames(inputs []v1.Parameter) {
+	for i := range inputs {
+		inputs[i].Name = stringutil.NormalizeName(inputs[i].Name)
+	}
+}
+
 // genDefaultOpsJob creates a default ops job object with common properties.
 // It sets up the job metadata including name, labels, annotations, and basic specifications.
 func genDefaultOpsJob(req *view.BaseOpsJobRequest, requestUser *v1.User) *v1.OpsJob {
+	normalizeInputNames(req.Inputs)
 	job := &v1.OpsJob{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: commonutils.GenerateName(req.Name),
@@ -1161,63 +1187,100 @@ func (h *Handler) cvtToGetOpsJobSql(c *gin.Context) (sqrl.Sqlizer, error) {
 	return dbSql, nil
 }
 
-func (h *Handler) authGetOpsJob(c *gin.Context, workspaceId, opsType string) error {
+// authGetOpsJob checks the right to read an ops job: who may read every job of its type and
+// workspace may, and so may its owner.
+func (h *Handler) authGetOpsJob(c *gin.Context, workspaceId, opsType, owner string) error {
+	if owner != "" && owner == c.GetString(common.UserId) {
+		if own, err := h.accessController.Allowed(ownOpsJobInput(c, opsType)); err != nil || own {
+			return err
+		}
+	}
+	in, err := h.opsJobReadInput(c, workspaceId, opsType)
+	if err != nil {
+		return err
+	}
+	return h.accessController.Authorize(in)
+}
+
+// authListOpsJob checks the right to list the ops jobs a query asks for. A user who may not read
+// every one of them is served their own: the query is narrowed to them.
+func (h *Handler) authListOpsJob(c *gin.Context, query *view.ListOpsJobRequest) error {
+	in, err := h.opsJobReadInput(c, query.WorkspaceId, string(query.Type))
+	if err != nil {
+		return err
+	}
+	if all, err := h.accessController.Allowed(in); err != nil || all {
+		return err
+	}
+	if own, err := h.accessController.Allowed(ownOpsJobInput(c, string(query.Type))); err != nil {
+		return err
+	} else if own {
+		query.UserId = c.GetString(common.UserId)
+		return nil
+	}
+	return h.accessController.Authorize(in)
+}
+
+// ownOpsJobInput is the authorization input for a user to read the ops jobs of their own.
+func ownOpsJobInput(c *gin.Context, opsType string) authority.AccessInput {
+	return authority.AccessInput{
+		Context:       c.Request.Context(),
+		ResourceKind:  opsJobKind(opsType),
+		ResourceOwner: c.GetString(common.UserId),
+		Verb:          v1.GetVerb,
+		UserId:        c.GetString(common.UserId),
+	}
+}
+
+// opsJobKind is the resource kind the roles grant the ops jobs of a type under.
+func opsJobKind(opsType string) string {
+	switch opsType {
+	case string(v1.OpsJobPreflightType):
+		return authority.PreflightKind
+	case string(v1.OpsJobDownloadType):
+		return authority.DownloadKind
+	case string(v1.OpsJobDumpLogType):
+		return authority.DumpLogKind
+	case string(v1.OpsJobAddonType):
+		return v1.AddOnTemplateKind
+	default:
+		return v1.OpsJobKind
+	}
+}
+
+// opsJobReadInput is the authorization input to read every ops job of a type and workspace.
+func (h *Handler) opsJobReadInput(c *gin.Context, workspaceId, opsType string) (authority.AccessInput, error) {
 	if opsType == string(v1.OpsJobModelPrewarmType) {
-		return h.authGetModelPrewarmOpsJob(c, workspaceId)
+		return h.modelPrewarmReadInput(c, workspaceId)
 	}
 	var workspaces []string
 	if workspaceId != "" {
 		workspaces = []string{workspaceId}
 	}
-	var resourceKind string
-	switch opsType {
-	case string(v1.OpsJobPreflightType):
-		resourceKind = authority.PreflightKind
-	case string(v1.OpsJobDownloadType):
-		resourceKind = authority.DownloadKind
-	case string(v1.OpsJobDumpLogType):
-		resourceKind = authority.DumpLogKind
-	case string(v1.OpsJobAddonType):
-		resourceKind = v1.AddOnTemplateKind
-	default:
-		resourceKind = v1.OpsJobKind
-	}
-	if err := h.accessController.Authorize(authority.AccessInput{
+	return authority.AccessInput{
 		Context:      c.Request.Context(),
-		ResourceKind: resourceKind,
+		ResourceKind: opsJobKind(opsType),
 		Verb:         v1.GetVerb,
 		Workspaces:   workspaces,
 		UserId:       c.GetString(common.UserId),
-	}); err != nil {
-		return err
-	}
-	return nil
+	}, nil
 }
 
-// authGetModelPrewarmOpsJob mirrors create authorization for model-prewarm list/detail.
-func (h *Handler) authGetModelPrewarmOpsJob(c *gin.Context, workspaceId string) error {
-	ctx := c.Request.Context()
-	userId := c.GetString(common.UserId)
-	if workspaceId != "" {
-		workspaceObj, err := h.getAdminWorkspace(ctx, workspaceId)
-		if err != nil {
-			return err
-		}
-		return h.accessController.Authorize(authority.AccessInput{
-			Context:    ctx,
-			Resource:   workspaceObj,
-			Verb:       v1.GetVerb,
-			UserId:     userId,
-			Workspaces: []string{workspaceId},
-		})
+// modelPrewarmReadInput mirrors create authorization for model-prewarm list/detail.
+func (h *Handler) modelPrewarmReadInput(c *gin.Context, workspaceId string) (authority.AccessInput, error) {
+	in := authority.AccessInput{Context: c.Request.Context(), Verb: v1.GetVerb, UserId: c.GetString(common.UserId)}
+	if workspaceId == "" {
+		// Cluster-scoped jobs have no workspace; use global OpsJob read roles (incl. readonly admin).
+		in.ResourceKind = v1.OpsJobKind
+		return in, nil
 	}
-	// Cluster-scoped jobs have no workspace; use global OpsJob read roles (incl. readonly admin).
-	return h.accessController.Authorize(authority.AccessInput{
-		Context:      ctx,
-		ResourceKind: v1.OpsJobKind,
-		Verb:         v1.GetVerb,
-		UserId:       userId,
-	})
+	workspaceObj, err := h.getAdminWorkspace(in.Context, workspaceId)
+	if err != nil {
+		return in, err
+	}
+	in.Resource = workspaceObj
+	in.Workspaces = []string{workspaceId}
+	return in, nil
 }
 
 // parseCreateOpsJobRequest parses and validates the request for creating an ops job.
@@ -1275,7 +1338,7 @@ func cvtToGetOpsJobResponse(job *dbclient.OpsJob) view.GetOpsJobResponse {
 	if conditions := dbutils.ParseNullString(job.Conditions); conditions != "" {
 		json.Unmarshal([]byte(conditions), &result.Conditions)
 	}
-	result.Inputs = deserializeParams(string(job.Inputs))
+	result.Inputs = commonjob.WithoutCredentials(deserializeParams(string(job.Inputs)))
 	if result.Type == v1.OpsJobAddonType || result.Type == v1.OpsJobPreflightType {
 		if hasParameters(result.Inputs, v1.ParameterWorkload, v1.ParameterWorkspace, v1.ParameterCluster) {
 			result.Inputs = getParametersExcept(result.Inputs, v1.ParameterNode)
@@ -1306,13 +1369,16 @@ func cvtToGetOpsJobResponse(job *dbclient.OpsJob) view.GetOpsJobResponse {
 }
 
 // deserializeParams converts a serialized parameter string into a slice of Parameter objects.
-// It parses the string representation of parameters and converts them to structured format.
+// It reads a PostgreSQL text array, whose elements are quoted and escaped where needed; any other
+// bracketed list is split at its commas.
 func deserializeParams(strInput string) []v1.Parameter {
 	if len(strInput) <= 1 {
 		return nil
 	}
-	strInput = strInput[1 : len(strInput)-1]
-	splitParams := strings.Split(strInput, ",")
+	var splitParams pq.StringArray
+	if splitParams.Scan(strInput) != nil {
+		splitParams = strings.Split(strInput[1:len(strInput)-1], ",")
+	}
 	var result []v1.Parameter
 	for _, p := range splitParams {
 		param := v1.CvtStringToParam(p)
@@ -1347,6 +1413,49 @@ func hasParameters(inputs []v1.Parameter, names ...string) bool {
 	return false
 }
 
+// authEvaluationModel checks that the user may see a model an evaluation calls.
+func (h *Handler) authEvaluationModel(c *gin.Context, model *dbclient.Model) error {
+	user, err := h.accessController.GetRequestUser(c.Request.Context(), c.GetString(common.UserId))
+	if err != nil {
+		return err
+	}
+	if !authority.CanViewModel(user, model.UserId, model.Workspace) {
+		return commonerrors.NewForbidden(fmt.Sprintf("the user is not allowed to use the model %s", model.ID))
+	}
+	return nil
+}
+
+// authEvaluationWorkload checks that the user may read a workload an evaluation calls.
+func (h *Handler) authEvaluationWorkload(c *gin.Context, requestUser *v1.User, dbWorkload *dbclient.Workload) error {
+	workload := generateWorkloadForAuth(dbWorkload.WorkloadId, dbutils.ParseNullString(dbWorkload.UserId),
+		dbWorkload.Workspace, dbWorkload.Cluster)
+	return h.authWorkloadAction(c, workload, v1.GetVerb, v1.WorkloadKind, requestUser, nil)
+}
+
+// evaluationWorkload is the workload an evaluation creates in a workspace, for authorization.
+func evaluationWorkload(workspaceId string) *v1.Workload {
+	return &v1.Workload{Spec: v1.WorkloadSpec{Workspace: workspaceId, Priority: common.LowPriorityInt}}
+}
+
+// authEvaluationWorkspace checks that the user may create the workload of an evaluation in a
+// workspace, as creating a workload does.
+func (h *Handler) authEvaluationWorkspace(c *gin.Context, requestUser *v1.User, workspaceId string) error {
+	workload := evaluationWorkload(workspaceId)
+	for _, kind := range []string{v1.WorkloadKind, generatePriority(workload.Spec.Priority)} {
+		if err := h.authWorkloadAction(c, workload, v1.CreateVerb, kind, requestUser, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mayEvaluateIn reports whether the user may create workloads in a workspace, without recording
+// a refusal.
+func (h *Handler) mayEvaluateIn(c *gin.Context, requestUser *v1.User, workspaceId string) bool {
+	allowed, err := h.workloadActionAllowed(c, evaluationWorkload(workspaceId), v1.CreateVerb, requestUser, nil)
+	return err == nil && allowed
+}
+
 // generateEvaluationJob creates an evaluation-type ops job.
 // It parses evaluation parameters from inputs, validates the service and benchmarks,
 // creates an EvaluationTask database record, and generates the OpsJob.
@@ -1362,6 +1471,7 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 	}
 
 	// Extract evaluation parameters from inputs
+	normalizeInputNames(req.Inputs)
 	serviceId := getParamValue(req.Inputs, v1.ParameterEvalServiceId)
 	serviceType := getParamValue(req.Inputs, v1.ParameterEvalServiceType)
 	benchmarksJSON := getParamValue(req.Inputs, v1.ParameterEvalBenchmarks)
@@ -1425,6 +1535,9 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 		if err != nil {
 			return nil, commonerrors.NewBadRequest(fmt.Sprintf("model not found: %s", serviceId))
 		}
+		if err = h.authEvaluationModel(c, dbModel); err != nil {
+			return nil, err
+		}
 		serviceName = dbModel.DisplayName
 		modelEndpoint = dbModel.SourceURL
 
@@ -1462,9 +1575,10 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 			if err == nil && dataset != nil && dataset.LocalPaths != "" {
 				var localPaths []dbclient.DatasetLocalPathDB
 				if err := json.Unmarshal([]byte(dataset.LocalPaths), &localPaths); err == nil {
-					// Find first Ready workspace
+					// Find first Ready workspace the user may create workloads in
 					for _, lp := range localPaths {
-						if lp.Status == dbclient.DatasetStatusReady && lp.Workspace != "" {
+						if lp.Status == dbclient.DatasetStatusReady && lp.Workspace != "" &&
+							h.mayEvaluateIn(c, requestUser, lp.Workspace) {
 							workspaceId = lp.Workspace
 							klog.InfoS("Got workspace from dataset localPaths for remote_api evaluation",
 								"datasetId", benchmarks[0].DatasetId, "workspace", workspaceId)
@@ -1489,6 +1603,9 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 		if err != nil {
 			return nil, commonerrors.NewBadRequest(fmt.Sprintf("workload not found: %s", serviceId))
 		}
+		if err = h.authEvaluationWorkload(c, requestUser, workload); err != nil {
+			return nil, err
+		}
 		serviceName = workload.DisplayName
 		clusterId = workload.Cluster
 
@@ -1506,6 +1623,13 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 		if workspaceId == "" {
 			workspaceId = workload.Workspace
 		}
+	}
+
+	if workspaceId == "" {
+		return nil, commonerrors.NewBadRequest("the workspace is empty, and the dataset is ready in no workspace the user may use")
+	}
+	if err = h.authEvaluationWorkspace(c, requestUser, workspaceId); err != nil {
+		return nil, err
 	}
 
 	// Set DatasetLocalDir for benchmarks based on workspace volume path
@@ -1529,27 +1653,9 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 	}
 	benchmarksJSON = string(enrichedBenchmarksJSON)
 
-	// Parse judge config to get judge service info for task record
-	var judgeServiceId, judgeServiceType, judgeServiceName string
-	if judgeJSON != "" {
-		var judgeConfig struct {
-			ServiceId   string `json:"serviceId"`
-			ServiceType string `json:"serviceType"`
-		}
-		if err := json.Unmarshal([]byte(judgeJSON), &judgeConfig); err == nil && judgeConfig.ServiceId != "" {
-			judgeServiceId = judgeConfig.ServiceId
-			judgeServiceType = judgeConfig.ServiceType
-			// Get judge service display name
-			if judgeConfig.ServiceType == "remote_api" {
-				if judgeDbModel, err := h.dbClient.GetModelByID(ctx, judgeConfig.ServiceId); err == nil && judgeDbModel != nil {
-					judgeServiceName = judgeDbModel.DisplayName
-				}
-			} else if judgeConfig.ServiceType == "local_workload" {
-				if judgeWorkload, err := h.dbClient.GetWorkload(ctx, judgeConfig.ServiceId); err == nil && judgeWorkload != nil {
-					judgeServiceName = judgeWorkload.DisplayName
-				}
-			}
-		}
+	judge, err := h.resolveJudge(c, requestUser, judgeJSON)
+	if err != nil {
+		return nil, err
 	}
 
 	// Create EvaluationTask record in database
@@ -1562,9 +1668,9 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 		Benchmarks:       benchmarksJSON,
 		EvalParams:       "{}", // EvalParams is deprecated, always set to empty JSON
 		Status:           dbclient.EvaluationTaskStatusPending,
-		JudgeServiceId:   sql.NullString{String: judgeServiceId, Valid: judgeServiceId != ""},
-		JudgeServiceType: sql.NullString{String: judgeServiceType, Valid: judgeServiceType != ""},
-		JudgeServiceName: sql.NullString{String: judgeServiceName, Valid: judgeServiceName != ""},
+		JudgeServiceId:   sql.NullString{String: judge.ServiceId, Valid: judge.ServiceId != ""},
+		JudgeServiceType: sql.NullString{String: judge.ServiceType, Valid: judge.ServiceType != ""},
+		JudgeServiceName: sql.NullString{String: judge.name, Valid: judge.name != ""},
 		Timeout:          req.TimeoutSecond,
 		Concurrency:      concurrency,
 		Workspace:        workspaceId,
@@ -1595,85 +1701,7 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 	if workspaceId != "" {
 		inputs = append(inputs, v1.Parameter{Name: v1.ParameterWorkspace, Value: workspaceId})
 	}
-	// Add judge model parameters if provided
-	if judgeJSON != "" {
-		var judgeConfig struct {
-			ServiceId   string `json:"serviceId"`   // Model ID or Workload ID
-			ServiceType string `json:"serviceType"` // "remote_api" or "local_workload"
-		}
-		if err := json.Unmarshal([]byte(judgeJSON), &judgeConfig); err == nil && judgeConfig.ServiceId != "" {
-			var judgeModelName, judgeEndpoint, judgeAPIKey string
-
-			if judgeConfig.ServiceType == "remote_api" {
-				// Remote API model - get from Model table
-				judgeDbModel, err := h.dbClient.GetModelByID(ctx, judgeConfig.ServiceId)
-				if err != nil {
-					klog.ErrorS(err, "failed to get judge model from database", "serviceId", judgeConfig.ServiceId)
-				} else if judgeDbModel != nil {
-					judgeModelName = judgeDbModel.ModelName
-					judgeEndpoint = judgeDbModel.SourceURL
-
-					// Get API Key from K8s Model CR's Secret reference
-					judgeK8sModel := &v1.Model{}
-					if err := h.Get(ctx, client.ObjectKey{Name: judgeDbModel.ID}, judgeK8sModel); err != nil {
-						klog.ErrorS(err, "failed to get K8s Model CR for judge model", "serviceId", judgeConfig.ServiceId)
-					} else if judgeK8sModel.Spec.Source.ApiKey != nil && judgeK8sModel.Spec.Source.ApiKey.Name != "" {
-						secret, err := h.getAdminSecret(ctx, judgeK8sModel.Spec.Source.ApiKey.Name)
-						if err != nil {
-							klog.ErrorS(err, "failed to get secret for judge model API key", "secretName", judgeK8sModel.Spec.Source.ApiKey.Name)
-						} else {
-							for _, key := range []string{"api-key", "apiKey", "token", "api_key"} {
-								if val, ok := secret.Data[key]; ok && len(val) > 0 {
-									judgeAPIKey = string(val)
-									klog.InfoS("got judge model API key from secret", "serviceId", judgeConfig.ServiceId)
-									break
-								}
-							}
-						}
-					}
-				}
-			} else if judgeConfig.ServiceType == "local_workload" {
-				// Local workload - get endpoint from Workload
-				judgeWorkload, err := h.dbClient.GetWorkload(ctx, judgeConfig.ServiceId)
-				if err != nil {
-					klog.ErrorS(err, "failed to get judge workload from database", "serviceId", judgeConfig.ServiceId)
-				} else if judgeWorkload != nil {
-					// Get K8s Workload to extract endpoint and model name
-					k8sWorkload := &v1.Workload{}
-					if err := h.Get(ctx, client.ObjectKey{
-						Name:      judgeWorkload.WorkloadId,
-						Namespace: judgeWorkload.Workspace,
-					}, k8sWorkload); err != nil {
-						klog.ErrorS(err, "failed to get K8s Workload for judge", "workloadId", judgeWorkload.WorkloadId)
-					} else {
-						judgeEndpoint = fmt.Sprintf("http://%s.%s.svc.cluster.local:8000/v1",
-							commonworkload.GetK8sServiceName(k8sWorkload), judgeWorkload.Workspace)
-
-						// Extract served model name from workload
-						entryPoint := ""
-						if len(k8sWorkload.Spec.EntryPoints) > 0 {
-							entryPoint = k8sWorkload.Spec.EntryPoints[0]
-						}
-						judgeModelName = extractServedModelName(entryPoint, judgeWorkload.EntryPoints)
-						if judgeModelName == "" {
-							judgeModelName = judgeWorkload.DisplayName
-						}
-					}
-				}
-			}
-
-			// Add judge parameters to inputs
-			if judgeModelName != "" {
-				inputs = append(inputs, v1.Parameter{Name: v1.ParameterJudgeModel, Value: judgeModelName})
-			}
-			if judgeEndpoint != "" {
-				inputs = append(inputs, v1.Parameter{Name: v1.ParameterJudgeEndpoint, Value: judgeEndpoint})
-			}
-			if judgeAPIKey != "" {
-				inputs = append(inputs, v1.Parameter{Name: v1.ParameterJudgeApiKey, Value: judgeAPIKey})
-			}
-		}
-	}
+	inputs = append(inputs, judge.inputs...)
 
 	// Add concurrency parameter
 	inputs = append(inputs, v1.Parameter{Name: v1.ParameterEvalConcurrency, Value: strconv.Itoa(concurrency)})
@@ -1701,6 +1729,91 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 	}
 
 	return job, nil
+}
+
+// evaluationJudge is the judge model of an evaluation, empty when it has none.
+type evaluationJudge struct {
+	ServiceId   string `json:"serviceId"`   // Model ID or Workload ID
+	ServiceType string `json:"serviceType"` // remote_api or local_workload
+	name        string
+	inputs      []v1.Parameter // how the evaluation calls the judge
+}
+
+// resolveJudge reads the judge input of an evaluation and looks up the model or workload it names,
+// which the user must be allowed to see. A judge that cannot be read or looked up is an error.
+func (h *Handler) resolveJudge(c *gin.Context, requestUser *v1.User, judgeJSON string) (*evaluationJudge, error) {
+	judge := &evaluationJudge{}
+	if judgeJSON == "" {
+		return judge, nil
+	}
+	if err := json.Unmarshal([]byte(judgeJSON), judge); err != nil || judge.ServiceId == "" {
+		return nil, commonerrors.NewBadRequest(`eval.judge must be a JSON object {"serviceId": "...", "serviceType": "..."}`)
+	}
+	ctx := c.Request.Context()
+	var modelName, endpoint, apiKey string
+	switch judge.ServiceType {
+	case "remote_api":
+		dbModel, err := h.dbClient.GetModelByID(ctx, judge.ServiceId)
+		if err != nil {
+			return nil, commonerrors.NewBadRequest(fmt.Sprintf("judge model not found: %s", judge.ServiceId))
+		}
+		if err = h.authEvaluationModel(c, dbModel); err != nil {
+			return nil, err
+		}
+		judge.name, modelName, endpoint = dbModel.DisplayName, dbModel.ModelName, dbModel.SourceURL
+		if modelName == "" {
+			modelName = dbModel.DisplayName
+		}
+
+		// Get API Key from K8s Model CR's Secret reference
+		k8sModel := &v1.Model{}
+		if err := h.Get(ctx, client.ObjectKey{Name: dbModel.ID}, k8sModel); err != nil {
+			klog.ErrorS(err, "failed to get K8s Model CR for judge model", "serviceId", judge.ServiceId)
+		} else if k8sModel.Spec.Source.ApiKey != nil && k8sModel.Spec.Source.ApiKey.Name != "" {
+			secret, err := h.getAdminSecret(ctx, k8sModel.Spec.Source.ApiKey.Name)
+			if err != nil {
+				klog.ErrorS(err, "failed to get secret for judge model API key", "secretName", k8sModel.Spec.Source.ApiKey.Name)
+			} else {
+				for _, key := range []string{"api-key", "apiKey", "token", "api_key"} {
+					if val, ok := secret.Data[key]; ok && len(val) > 0 {
+						apiKey = string(val)
+						break
+					}
+				}
+			}
+		}
+	case "local_workload":
+		dbWorkload, err := h.dbClient.GetWorkload(ctx, judge.ServiceId)
+		if err != nil {
+			return nil, commonerrors.NewBadRequest(fmt.Sprintf("judge workload not found: %s", judge.ServiceId))
+		}
+		if err = h.authEvaluationWorkload(c, requestUser, dbWorkload); err != nil {
+			return nil, err
+		}
+		// Get K8s Workload to extract endpoint and model name
+		k8sWorkload, err := h.getAdminWorkload(ctx, dbWorkload.WorkloadId)
+		if err != nil {
+			return nil, commonerrors.NewBadRequest(fmt.Sprintf("judge workload is not running: %s", judge.ServiceId))
+		}
+		judge.name = dbWorkload.DisplayName
+		endpoint = fmt.Sprintf("http://%s.%s.svc.cluster.local:8000/v1", commonworkload.GetK8sServiceName(k8sWorkload), dbWorkload.Workspace)
+		entryPoint := ""
+		if len(k8sWorkload.Spec.EntryPoints) > 0 {
+			entryPoint = k8sWorkload.Spec.EntryPoints[0]
+		}
+		if modelName = extractServedModelName(entryPoint, dbWorkload.EntryPoints); modelName == "" {
+			modelName = dbWorkload.DisplayName
+		}
+	default:
+		return nil, commonerrors.NewBadRequest(fmt.Sprintf("the serviceType %q of the judge is not remote_api or local_workload", judge.ServiceType))
+	}
+	for _, p := range []v1.Parameter{{Name: v1.ParameterJudgeModel, Value: modelName}, {Name: v1.ParameterJudgeEndpoint, Value: endpoint},
+		{Name: v1.ParameterJudgeApiKey, Value: apiKey}} {
+		if p.Value != "" {
+			judge.inputs = append(judge.inputs, p)
+		}
+	}
+	return judge, nil
 }
 
 // getParamValue retrieves the value of a parameter by name from the inputs slice

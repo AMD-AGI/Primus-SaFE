@@ -21,6 +21,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
+	commonjob "github.com/AMD-AIG-AIMA/SAFE/common/pkg/ops_job"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
 )
@@ -253,7 +254,8 @@ func faultFilter(oldObj, newObj *unstructured.Unstructured) bool {
 	return false
 }
 
-// opsJobMapper converts an unstructured ops job object to a database ops job model.
+// opsJobMapper converts an unstructured ops job object to a database ops job model. The record holds
+// no credential of the job.
 func opsJobMapper(obj *unstructured.Unstructured) *dbclient.OpsJob {
 	job := &v1.OpsJob{}
 	err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, job)
@@ -263,7 +265,7 @@ func opsJobMapper(obj *unstructured.Unstructured) *dbclient.OpsJob {
 	}
 
 	inputs := make([]string, 0, len(job.Spec.Inputs))
-	for _, p := range job.Spec.Inputs {
+	for _, p := range commonjob.WithoutCredentials(job.Spec.Inputs) {
 		inputs = append(inputs, escapePostgresArrayElement(v1.CvtParamToString(&p)))
 	}
 	strInputs := fmt.Sprintf("{\"%s\"}", strings.Join(inputs, "\",\""))

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -79,7 +80,33 @@ func (h *Handler) getAddonSuite(c *gin.Context) (interface{}, error) {
 	if err := h.Get(c.Request.Context(), client.ObjectKey{Name: name}, suite); err != nil {
 		return nil, err
 	}
+	if !h.canReadAddonValues(c) {
+		hideHelmErrors(suite)
+	}
 	return cvtToAddonSuiteResponse(suite, c.Query("cluster")), nil
+}
+
+// hiddenHelmError stands for a message that quotes Helm.
+const hiddenHelmError = "the error is shown to system administrators"
+
+// hideHelmErrors replaces the messages of a suite that quote Helm or the rendered values, which may
+// hold credentials: those of the services, and those of the clusters and the suite that repeat them.
+func hideHelmErrors(suite *v1.AddonSuite) {
+	for i := range suite.Status.Clusters {
+		cluster := &suite.Status.Clusters[i]
+		for j := range cluster.Services {
+			s := &cluster.Services[j]
+			if s.Message == "" || s.Reason != v1.SuiteServiceHelmFailed && s.Reason != v1.SuiteServiceInvalidValues {
+				continue
+			}
+			cluster.Message = strings.ReplaceAll(cluster.Message, s.Message, hiddenHelmError)
+			for k := range suite.Status.Conditions {
+				cond := &suite.Status.Conditions[k]
+				cond.Message = strings.ReplaceAll(cond.Message, s.Message, hiddenHelmError)
+			}
+			s.Message = hiddenHelmError
+		}
+	}
 }
 
 // retryAddonSuite sets the suite's retry annotation to the cluster; the controller picks it up and removes it.

@@ -75,7 +75,7 @@ func (h *Handler) getAddonTemplate(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cvtToGetAddonTemplateResponse(addonTemplate), nil
+	return cvtToGetAddonTemplateResponse(addonTemplate, h.canReadAddonValues(c)), nil
 }
 
 // getAdminAddonTemplate retrieves an addon template resource by ID from the k8s cluster.
@@ -110,19 +110,22 @@ func cvtToAddonTemplateResponseItem(addonTemplate *v1.AddonTemplate) view.AddonT
 }
 
 // cvtToGetAddonTemplateResponse converts an addon template object to a detailed response format.
-// Includes all addon template details, configuration parameters, and status information.
-func cvtToGetAddonTemplateResponse(addonTemplate *v1.AddonTemplate) view.GetAddonTemplateResponse {
+// Includes all addon template details, configuration parameters, and status information. Helm
+// default values and status values may hold credentials, so they are left out unless withValues.
+func cvtToGetAddonTemplateResponse(addonTemplate *v1.AddonTemplate, withValues bool) view.GetAddonTemplateResponse {
 	result := view.GetAddonTemplateResponse{
 		AddonTemplateResponseItem: cvtToAddonTemplateResponseItem(addonTemplate),
 		URL:                       addonTemplate.Spec.URL,
 		Action:                    addonTemplate.Spec.Action,
 		Icon:                      addonTemplate.Spec.Icon,
-		HelmDefaultValues:         addonTemplate.Spec.HelmDefaultValues,
 		HelmDefaultNamespace:      addonTemplate.Spec.HelmDefaultNamespace,
+	}
+	if withValues {
+		result.HelmDefaultValues = addonTemplate.Spec.HelmDefaultValues
 	}
 
 	// Add helm status information if available
-	if addonTemplate.Status.HelmStatus.Values != "" || addonTemplate.Status.HelmStatus.ValuesYAML != "" {
+	if withValues && (addonTemplate.Status.HelmStatus.Values != "" || addonTemplate.Status.HelmStatus.ValuesYAML != "") {
 		result.HelmStatus = &view.HelmStatusResponse{
 			Values:     addonTemplate.Status.HelmStatus.Values,
 			ValuesYAML: addonTemplate.Status.HelmStatus.ValuesYAML,

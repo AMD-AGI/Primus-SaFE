@@ -278,6 +278,9 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 				"secret", sec.Id, "user", c.GetString(common.UserName))
 			return nil, err
 		}
+		if err = refuseEvaluationKeySecretElsewhere(workload, secret); err != nil {
+			return nil, err
+		}
 		workload.Spec.Secrets[i].Type = v1.SecretType(v1.GetSecretType(secret))
 	}
 	if v1.GetUserId(workload) == "" {
@@ -749,6 +752,18 @@ func (h *Handler) authWorkloadUpdate(c *gin.Context, adminWorkload *v1.Workload,
 	// creation took.
 	if commonworkload.HasPrivilegedTemplate(adminWorkload) {
 		if err = h.authWorkloadCICDPrivileged(c, adminWorkload, v1.UpdateVerb, requestUser, roles); err != nil {
+			return nil, err
+		}
+	}
+	// An evaluation that holds API keys would hand them to whatever it runs instead, so what it
+	// runs is changed by a system administrator only, with a credential that is not limited.
+	if commonworkload.HoldsEvaluationKeys(adminWorkload) &&
+		(request.EntryPoints != nil || request.Images != nil || request.Env != nil) {
+		if err = authority.RefuseLimitedCredential(c); err != nil {
+			return nil, err
+		}
+		if err = h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
+			Context: c.Request.Context(), User: requestUser, UserId: c.GetString(common.UserId)}, false); err != nil {
 			return nil, err
 		}
 	}
@@ -1615,6 +1630,9 @@ func (h *Handler) handleBatchWorkloads(c *gin.Context, action WorkloadBatchActio
 		return nil, err
 	}
 	count := len(req.WorkloadIds)
+	if count == 0 {
+		return nil, commonerrors.NewBadRequest("workloadIds cannot be empty")
+	}
 	ch := make(chan string, count)
 	defer close(ch)
 	for _, id := range req.WorkloadIds {
@@ -1936,10 +1954,24 @@ func sanitizePatchWorkloadRequestForLog(req *view.PatchWorkloadRequest) view.Pat
 		sanitized.ProxyAuth = &auth
 	}
 	if sanitized.Env != nil {
-		env := maputil.Copy(*sanitized.Env, GithubPAT, common.RunnerToken)
+		// The update log keeps only the names: a value may hold a password in a query string that
+		// neither the name nor HasURLPassword would catch.
+		env := maskEnvValuesForLog(*sanitized.Env)
 		sanitized.Env = &env
 	}
 	return sanitized
+}
+
+// maskEnvValuesForLog keeps every env key and replaces every value for the workload-update log.
+func maskEnvValuesForLog(env map[string]string) map[string]string {
+	if env == nil {
+		return nil
+	}
+	out := make(map[string]string, len(env))
+	for k := range env {
+		out[k] = RedactedEnvValue
+	}
+	return out
 }
 
 // cvtDBWorkloadToResponseItem converts a database workload record to a response item format.
@@ -2044,6 +2076,9 @@ func (h *Handler) cvtDBWorkloadToGetResponse(ctx context.Context,
 	result.Images = cvtToWorkloadImages(dbWorkload, len(result.Resources))
 	if result.GroupVersionKind.Kind != common.AuthoringKind {
 		result.EntryPoints = cvtToWorkloadEntryPoints(dbWorkload, len(result.Resources))
+	}
+	for i := range result.EntryPoints {
+		result.EntryPoints[i] = commonworkload.RedactEvaluationKeys(result.EntryPoints[i])
 	}
 
 	if dbWorkload.TTLSecond > 0 {
@@ -2156,6 +2191,37 @@ func (h *Handler) canSeeWorkloadSecrets(ctx context.Context, user *v1.User, owne
 		Context: ctx,
 		User:    user,
 	}, true) == nil
+}
+
+// evaluationModelKeyEnv and evaluationJudgeArgsEnv are the data keys of the Secret of an
+// evaluation ops job.
+const (
+	evaluationModelKeyEnv  = "EVAL_MODEL_API_KEY"
+	evaluationJudgeArgsEnv = "EVAL_JUDGE_MODEL_ARGS"
+)
+
+// isEvaluationKeySecret reports whether secret holds the API keys of an evaluation ops job.
+func isEvaluationKeySecret(secret *corev1.Secret) bool {
+	if secret == nil || v1.GetOpsJobId(secret) == "" {
+		return false
+	}
+	_, hasModel := secret.Data[evaluationModelKeyEnv]
+	_, hasJudge := secret.Data[evaluationJudgeArgsEnv]
+	return hasModel || hasJudge
+}
+
+// refuseEvaluationKeySecretElsewhere refuses attaching the Secret of an evaluation to any
+// workload that is not that evaluation.
+func refuseEvaluationKeySecretElsewhere(workload *v1.Workload, secret *corev1.Secret) error {
+	if !isEvaluationKeySecret(secret) {
+		return nil
+	}
+	jobId := v1.GetOpsJobId(secret)
+	if commonworkload.IsOpsJob(workload) && v1.GetOpsJobId(workload) == jobId &&
+		v1.GetOpsJobType(workload) == string(v1.OpsJobEvaluationType) {
+		return nil
+	}
+	return commonerrors.NewForbidden("the secret of an evaluation cannot be attached to another workload")
 }
 
 // isCredentialEnv reports whether an env variable holds a credential: its name names

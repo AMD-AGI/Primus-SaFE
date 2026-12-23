@@ -236,9 +236,8 @@ func (h *Handler) createUser(c *gin.Context) (interface{}, error) {
 		return nil, commonerrors.NewInternalError("the user registration is not enabled")
 	}
 	req := &view.CreateUserRequest{}
-	body, err := apiutils.ParseRequestBody(c.Request, req)
-	if err != nil {
-		klog.ErrorS(err, "fail to parseRequestBody", "body", string(body))
+	if _, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
+		klog.ErrorS(err, "fail to parseRequestBody")
 		return nil, err
 	}
 
@@ -247,7 +246,7 @@ func (h *Handler) createUser(c *gin.Context) (interface{}, error) {
 	c.Set(common.UserType, string(v1.DefaultUserType))
 
 	user := generateUser(req)
-	if err = h.Create(c.Request.Context(), user); err != nil {
+	if err := h.Create(c.Request.Context(), user); err != nil {
 		return nil, err
 	}
 	return &view.CreateUserResponse{Id: user.Name}, nil
@@ -462,9 +461,8 @@ func (h *Handler) getSelfWorkspaces(c *gin.Context) (interface{}, error) {
 // and applies specified updates to the user.
 func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 	req := &view.PatchUserRequest{}
-	body, err := apiutils.ParseRequestBody(c.Request, req)
-	if err != nil {
-		klog.ErrorS(err, "fail to parse request data", "body", string(body))
+	if _, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
+		klog.ErrorS(err, "fail to parse request data")
 		return nil, err
 	}
 	if view.Sent(req.Qos) {
@@ -514,6 +512,7 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 		klog.ErrorS(err, "failed to update user", "name", targetUser.Name)
 		return nil, err
 	}
+	req.Password = nil
 	klog.Infof("patch user, target.user: %s, request.user: %s, request: %s",
 		targetUserId, c.GetString(common.UserName), string(jsonutils.MarshalSilently(req)))
 	return nil, nil

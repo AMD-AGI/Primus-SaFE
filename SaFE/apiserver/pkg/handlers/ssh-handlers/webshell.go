@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/klog/v2"
 
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	apimetrics "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
@@ -76,6 +77,7 @@ func (h *SshHandler) WebShell(c *gin.Context) {
 	cols, _ := strconv.Atoi(req.Cols)
 	wsConn := newWebsocketConn(conn).(*WebsocketConn)
 	sessionInfo := h.NewSessionInfo(userInfo, wsConn, rows, cols, WebShell, true)
+	sessionInfo.limitedCredential = authority.RefuseLimitedCredential(c) != nil
 
 	// gin hands this *gin.Context to the next request as soon as the handler returns, so nothing
 	// that outlives the handler may touch c: the ping goroutine gets the request's context, and it

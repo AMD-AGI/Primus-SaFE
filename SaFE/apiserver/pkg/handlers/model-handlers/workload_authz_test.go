@@ -7,6 +7,8 @@ package model_handlers
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -225,5 +227,46 @@ func TestTrainingJobsFailClosedWithoutAccessController(t *testing.T) {
 			require.Contains(t, err.Error(), "access controller is not initialized")
 			require.Equal(t, 0, countWorkloads(t, cli))
 		})
+	}
+}
+
+// The services offered for an evaluation are those an evaluation of the user may call: the models
+// the user may see and the workloads the user may read, also behind many the user may not.
+func TestAvailableEvalServices_AreTheOnesTheUserMayCall(t *testing.T) {
+	const noReader, workloads = "no-reader", 250
+	for user, want := range map[string][]string{
+		authzMember:   {"public", "of-workspace", "w-workspace", "w-own"},
+		authzOutsider: {"public", "w-own", "w-other"},
+		noReader:      {"public", "of-workspace"},
+	} {
+		h, cli := newTrainingAuthzHandler(t)
+		require.NoError(t, cli.Create(context.Background(), &v1.User{ObjectMeta: metav1.ObjectMeta{Name: noReader}, Spec: v1.UserSpec{
+			Type: v1.DefaultUserType, Roles: []v1.UserRole{v1.SelfReadRole}, Resources: map[string][]string{common.UserWorkspaces: {authzWorkspace}}}}))
+		db := h.dbClient.(*mock_client.MockInterface)
+		db.EXPECT().ListModels(gomock.Any(), "remote_api", "", false).Return([]*dbclient.Model{
+			{ID: "public"}, {ID: "of-workspace", Workspace: authzWorkspace, UserId: "someone"}}, nil)
+		all := make([]*dbclient.Workload, workloads)
+		for i := range all {
+			all[i] = &dbclient.Workload{WorkloadId: "hidden", Workspace: "ws-hidden"}
+		}
+		all[0] = &dbclient.Workload{WorkloadId: "w-workspace", Workspace: authzWorkspace}
+		all[120] = &dbclient.Workload{WorkloadId: "w-own", Workspace: authzWorkspace, UserId: sql.NullString{String: authzOutsider, Valid: true}}
+		all[workloads-1] = &dbclient.Workload{WorkloadId: "w-other", Workspace: authzOther}
+		db.EXPECT().SelectWorkloadsForList(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ any, order []string, limit, offset int) ([]*dbclient.Workload, error) {
+				require.NotEmpty(t, order, "pages need an order")
+				return all[min(offset, workloads):min(offset+limit, workloads)], nil
+			}).AnyTimes()
+		c, w := evalCtx(t, nil)
+		c.Set(common.UserId, user)
+		h.ListAvailableEvalServices(c)
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp ListAvailableServicesResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		var got []string
+		for _, s := range resp.Items {
+			got = append(got, s.ServiceId)
+		}
+		require.Equal(t, want, got, user)
 	}
 }

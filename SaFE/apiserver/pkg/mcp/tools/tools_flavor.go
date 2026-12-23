@@ -51,7 +51,7 @@ func flavorGet() *mcpserver.MCPTool {
 			if err != nil {
 				return nil, err
 			}
-			return APICall(ctx, http.MethodGet, fmt.Sprintf("/nodeflavors/%s", getStr(p, "flavor_id")), nil)
+			return APICall(ctx, http.MethodGet, fmt.Sprintf("/nodeflavors/%s", url.PathEscape(getStr(p, "flavor_id"))), nil)
 		},
 	}
 }

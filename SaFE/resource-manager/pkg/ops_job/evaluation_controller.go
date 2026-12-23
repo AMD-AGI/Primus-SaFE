@@ -6,16 +6,19 @@
 package ops_job
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
@@ -32,8 +35,12 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonjob "github.com/AMD-AIG-AIMA/SAFE/common/pkg/ops_job"
 	commons3 "github.com/AMD-AIG-AIMA/SAFE/common/pkg/s3"
+	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
+	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
@@ -41,6 +48,14 @@ const (
 	// Default resource requirements for evaluation workload
 	DefaultEvalCPU    = "16"
 	DefaultEvalMemory = "96Gi"
+
+	// evalModelKeyEnv and evalJudgeArgsEnv are the environment variables an evaluation takes its
+	// credentials from: the API key of the model, and the arguments of the judge model when they
+	// hold an API key.
+	evalModelKeyEnv  = "EVAL_MODEL_API_KEY"
+	evalJudgeArgsEnv = "EVAL_JUDGE_MODEL_ARGS"
+	// evalSecretSuffix follows the job name in the name of the Secret that holds these variables.
+	evalSecretSuffix = "-keys"
 )
 
 // EvaluationJobReconciler reconciles evaluation type OpsJobs.
@@ -168,6 +183,17 @@ func (r *EvaluationJobReconciler) handle(ctx context.Context, job *v1.OpsJob) (c
 		klog.ErrorS(err, "failed to generate evaluation workload", "job", job.Name)
 		return ctrlruntime.Result{}, err
 	}
+	secret, err := r.generateEvaluationSecret(job, workload.Spec.Workspace)
+	if err != nil {
+		return ctrlruntime.Result{}, err
+	}
+	if secret != nil {
+		if err = r.applyEvaluationSecret(ctx, job, secret); err != nil {
+			klog.ErrorS(err, "failed to create evaluation secret", "job", job.Name)
+			return ctrlruntime.Result{}, err
+		}
+		workload.Spec.Secrets = []v1.SecretEntity{{Id: secret.Name, Type: v1.SecretGeneral, AsEnv: true}}
+	}
 
 	if err = r.Create(ctx, workload); err != nil {
 		return ctrlruntime.Result{}, client.IgnoreAlreadyExists(err)
@@ -255,7 +281,7 @@ func (r *EvaluationJobReconciler) generateEvaluationWorkload(ctx context.Context
 			Annotations: map[string]string{
 				v1.UserNameAnnotation:          v1.GetUserName(job),
 				v1.WorkloadScheduledAnnotation: timeutil.FormatRFC3339(time.Now().UTC()),
-				v1.DescriptionAnnotation:       "Model evaluation task",
+				v1.DescriptionAnnotation:       commonworkload.EvaluationDescription,
 			},
 		},
 		Spec: v1.WorkloadSpec{
@@ -354,12 +380,12 @@ func (r *EvaluationJobReconciler) buildEvalCommand(ctx context.Context, modelEnd
 	// Pre-flight health check: verify model endpoint is reachable before starting evaluation
 	healthCheck := fmt.Sprintf(`
 echo "Pre-flight check: verifying model endpoint..."
-if ! curl -s -m 10 "%s/models" > /dev/null 2>&1; then
-  echo "Model endpoint %s not reachable" > /dev/termination-log
+if ! curl -s -m 10 %s > /dev/null 2>&1; then
+  echo %s > /dev/termination-log
   exit 1
 fi
 echo "Model endpoint verified successfully"
-`, modelEndpoint, modelEndpoint)
+`, shellQuote(modelEndpoint+"/models"), shellQuote("Model endpoint "+modelEndpoint+" not reachable"))
 
 	// evalscope --datasets does NOT support comma-separated multiple datasets
 	// We must run evalscope separately for each dataset
@@ -399,26 +425,27 @@ func (r *EvaluationJobReconciler) buildSingleEvalCommand(modelEndpoint, modelNam
 	evalArgs = append(evalArgs, "timeout", fmt.Sprintf("%d", timeoutSecond), "evalscope", "eval")
 
 	// Model configuration
-	evalArgs = append(evalArgs, "--model", modelName)
+	evalArgs = append(evalArgs, "--model", shellQuote(modelName))
 
 	// API endpoint for remote/local inference
 	if modelEndpoint != "" {
-		evalArgs = append(evalArgs, "--api-url", modelEndpoint)
+		evalArgs = append(evalArgs, "--api-url", shellQuote(modelEndpoint))
 	}
 
-	// API key for remote_api model (required for external APIs like OpenAI, SiliconFlow, etc.)
+	// API key for remote_api model (required for external APIs like OpenAI, SiliconFlow, etc.),
+	// expanded by the shell from the Secret of the job
 	if modelApiKey != "" {
-		evalArgs = append(evalArgs, "--api-key", modelApiKey)
+		evalArgs = append(evalArgs, "--api-key", `"$`+evalModelKeyEnv+`"`)
 	}
 
 	// Dataset (single benchmark name)
-	evalArgs = append(evalArgs, "--datasets", datasetName)
+	evalArgs = append(evalArgs, "--datasets", shellQuote(datasetName))
 
 	// Dataset directory (parent directory containing dataset folders)
 	if datasetDir != "" {
 		// Extract parent directory for evalscope --dataset-dir
 		parentDir := extractParentDir(datasetDir)
-		evalArgs = append(evalArgs, "--dataset-dir", parentDir)
+		evalArgs = append(evalArgs, "--dataset-dir", shellQuote(parentDir))
 	}
 
 	// Limit (sample count)
@@ -441,26 +468,114 @@ func (r *EvaluationJobReconciler) buildSingleEvalCommand(modelEndpoint, modelNam
 	// Judge model configuration (for LLM-as-Judge evaluation mode)
 	// evalscope uses --judge-model-args with JSON format:
 	// --judge-model-args '{"model_id": "xxx", "api_url": "xxx", "api_key": "xxx"}'
+	// Arguments that hold an API key are expanded by the shell from the Secret of the job.
 	if judgeModel != "" {
-		judgeArgs := map[string]string{
-			"model_id": judgeModel,
+		judgeArgs := `"$` + evalJudgeArgsEnv + `"`
+		if judgeApiKey == "" {
+			judgeArgs = shellQuote(judgeModelArgs(judgeModel, judgeEndpoint, ""))
 		}
-		if judgeEndpoint != "" {
-			judgeArgs["api_url"] = judgeEndpoint
-		}
-		if judgeApiKey != "" {
-			judgeArgs["api_key"] = judgeApiKey
-		}
-		judgeArgsJSON, _ := json.Marshal(judgeArgs)
-		evalArgs = append(evalArgs, "--judge-model-args", fmt.Sprintf("'%s'", string(judgeArgsJSON)))
+		evalArgs = append(evalArgs, "--judge-model-args", judgeArgs)
 		// Judge worker parallelism (only for judge mode)
 		evalArgs = append(evalArgs, "--judge-worker-num", fmt.Sprintf("%d", concurrency))
 	}
 
 	// Output directory (for report)
-	evalArgs = append(evalArgs, "--work-dir", outputDir)
+	evalArgs = append(evalArgs, "--work-dir", shellQuote(outputDir))
 
 	return evalArgs
+}
+
+// shellQuote returns s as one single-quoted shell word, with embedded single quotes escaped. Every
+// name, address and path of an evaluation goes into its command through it: the shell that runs the
+// command holds the API keys.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// judgeModelArgs returns the --judge-model-args of evalscope as JSON.
+func judgeModelArgs(model, endpoint, apiKey string) string {
+	args := map[string]string{"model_id": model}
+	if endpoint != "" {
+		args["api_url"] = endpoint
+	}
+	if apiKey != "" {
+		args["api_key"] = apiKey
+	}
+	return string(jsonutils.MarshalSilently(args))
+}
+
+// evalSecretName returns the name of the Secret of an evaluation job. The volume of the Secret has
+// the same name, so it fits into MaxNameLength: a longer job name is cut in the middle and keeps
+// its generated end.
+func evalSecretName(jobName string) string {
+	if len(jobName)+len(evalSecretSuffix) <= commonutils.MaxNameLength {
+		return jobName + evalSecretSuffix
+	}
+	// The generated end is what a name has beyond MaxGeneratedNameLength.
+	end := jobName[len(jobName)-(commonutils.MaxNameLength-commonutils.MaxGeneratedNameLength):]
+	start := jobName[:commonutils.MaxGeneratedNameLength-len(evalSecretSuffix)]
+	return strings.TrimRight(start, "-.") + end + evalSecretSuffix
+}
+
+// generateEvaluationSecret returns the Secret that holds the credentials of an evaluation job as
+// environment variables, or nil when the job has none. The workspace of the workload gets a copy.
+// It is deleted with the job, and names no user: the owner of a Secret may read its values.
+func (r *EvaluationJobReconciler) generateEvaluationSecret(job *v1.OpsJob, workspace string) (*corev1.Secret, error) {
+	data := map[string][]byte{}
+	if key := getParamValue(job.GetParameter(v1.ParameterModelApiKey)); key != "" {
+		data[evalModelKeyEnv] = []byte(key)
+	}
+	judgeModel := getParamValue(job.GetParameter(v1.ParameterJudgeModel))
+	if key := getParamValue(job.GetParameter(v1.ParameterJudgeApiKey)); key != "" && judgeModel != "" {
+		data[evalJudgeArgsEnv] = []byte(judgeModelArgs(judgeModel, getParamValue(job.GetParameter(v1.ParameterJudgeEndpoint)), key))
+	}
+	if len(data) == 0 {
+		return nil, nil
+	}
+	name := evalSecretName(job.Name)
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: common.PrimusSafeNamespace,
+			Labels: map[string]string{
+				v1.SecretTypeLabel:  string(v1.SecretGeneral),
+				v1.DisplayNameLabel: name,
+				v1.OpsJobIdLabel:    job.Name,
+			},
+			Annotations: map[string]string{
+				v1.WorkspaceIdsAnnotation: string(jsonutils.MarshalSilently([]string{workspace})),
+			},
+			Finalizers: []string{v1.SecretFinalizer},
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: data,
+	}
+	if err := controllerutil.SetControllerReference(job, secret, r.Client.Scheme()); err != nil {
+		return nil, err
+	}
+	return secret, nil
+}
+
+// applyEvaluationSecret creates the Secret of an evaluation job. One that exists already is brought
+// to the wanted data when the job controls it; any other is an error that fails the job.
+func (r *EvaluationJobReconciler) applyEvaluationSecret(ctx context.Context, job *v1.OpsJob, secret *corev1.Secret) error {
+	err := r.Create(ctx, secret)
+	if !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	existing := &corev1.Secret{}
+	if err = r.Get(ctx, client.ObjectKeyFromObject(secret), existing); err != nil {
+		// A cache that does not show the Secret yet is not a missing Secret, which fails the job.
+		return fmt.Errorf("failed to read the existing secret %s: %v", secret.Name, err)
+	}
+	if !metav1.IsControlledBy(existing, job) {
+		return commonerrors.NewBadRequest(fmt.Sprintf("the secret %s exists and does not belong to the job", secret.Name))
+	}
+	if maps.EqualFunc(existing.Data, secret.Data, bytes.Equal) {
+		return nil
+	}
+	existing.Data = secret.Data
+	return r.Update(ctx, existing)
 }
 
 // extractParentDir extracts the parent directory from a path
@@ -504,7 +619,7 @@ if [ "$REPORT_COUNT" -eq 1 ]; then
   REPORT_FILE="$REPORTS"
 else
   # Merge multiple reports using jq
-  REPORT_FILE="%s/combined_report.json"
+  REPORT_FILE=%s
   echo $REPORTS | xargs jq -s '{datasets: ., summary: {total_datasets: length, average_score: ([.[].score // 0] | add / length)}}' > "$REPORT_FILE"
   if [ $? -ne 0 ]; then
     ERROR_MSG="Failed to merge report files with jq"
@@ -516,14 +631,14 @@ else
 fi
 
 echo "Uploading report: $REPORT_FILE"
-if ! curl -s -X PUT -T "$REPORT_FILE" -H "Content-Type: application/json" "%s"; then
+if ! curl -s -X PUT -T "$REPORT_FILE" -H "Content-Type: application/json" %s; then
   ERROR_MSG="Failed to upload report to S3"
   echo "$ERROR_MSG"
   echo "$ERROR_MSG" > /dev/termination-log
   exit 1
 fi
 echo "Report uploaded successfully"
-`, outputDir, outputDir, outputDir, presignedURL)
+`, shellQuote(outputDir), shellQuote(outputDir), shellQuote(outputDir+"/combined_report.json"), shellQuote(presignedURL))
 
 	return script
 }

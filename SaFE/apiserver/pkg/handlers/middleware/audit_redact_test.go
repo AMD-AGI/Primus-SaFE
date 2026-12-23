@@ -50,6 +50,11 @@ func TestAuditRedactingStoresTheBodyWithoutTheNamedMembers(t *testing.T) {
 	require.NotNil(t, AuditRedacting("notificationchannel", "create", "url"))
 }
 
+// The parameters of a secret are left out whole, whatever their names.
+func TestRedactMembers_SecretParams(t *testing.T) {
+	require.Equal(t, `{"name":"s","params":"[REDACTED]"}`, redactMembers(`{"name":"s","params":[{"config":"VkFMVUU="}]}`, []string{"params"}))
+}
+
 // The members are matched as the handlers' decoder matches them, in any case, escaped or nested; a body that is not
 // a JSON object, or that was cut, is not stored.
 func TestRedactMembers(t *testing.T) {

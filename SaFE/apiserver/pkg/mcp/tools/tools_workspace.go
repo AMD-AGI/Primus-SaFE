@@ -38,6 +38,10 @@ var workspaceCreateFields = []bodyField{
 	{"enable_preempt", "enablePreempt"},
 	{"is_default", "isDefault"},
 	{"image_secret_ids", "imageSecretIds"},
+	{"external", "external"},
+	{"labels", "labels"},
+	{"teams", "teams"},
+	{"access_policy", "accessPolicy"},
 }
 
 // workspaceUpdateFields are the arguments of workspace_update and their REST fields.
@@ -52,6 +56,8 @@ var workspaceUpdateFields = []bodyField{
 	{"managers", "managers"},
 	{"is_default", "isDefault"},
 	{"image_secret_ids", "imageSecretIds"},
+	{"teams", "teams"},
+	{"access_policy", "accessPolicy"},
 }
 
 // processNodesFields are the arguments of the tools that add or remove nodes and their
@@ -59,6 +65,14 @@ var workspaceUpdateFields = []bodyField{
 var processNodesFields = []bodyField{
 	{"node_ids", "nodeIds"},
 	{"action", "action"},
+	{"target_workspace_id", "targetWorkspaceId"},
+	{"force", "force"},
+}
+
+// accessPolicyProp describes the access policy of a workspace.
+func accessPolicyProp() map[string]any {
+	return propEnum("string", "Whether users may request access: closed or approval. Changing it needs a system administrator",
+		[]string{"closed", "approval"})
 }
 
 func workspaceList() *mcpserver.MCPTool {
@@ -100,7 +114,7 @@ func workspaceGet() *mcpserver.MCPTool {
 			if err != nil {
 				return nil, err
 			}
-			return APICall(ctx, http.MethodGet, fmt.Sprintf("/workspaces/%s", getStr(p, "workspace_id")), nil)
+			return APICall(ctx, http.MethodGet, fmt.Sprintf("/workspaces/%s", url.PathEscape(getStr(p, "workspace_id"))), nil)
 		},
 	}
 }
@@ -118,11 +132,15 @@ func workspaceCreate() *mcpserver.MCPTool {
 				"replica":          prop("integer", "Expected node count (optional)"),
 				"description":      prop("string", "Description (optional)"),
 				"queue_policy":     propEnum("string", "Queue policy", []string{"fifo", "balance"}),
-				"scopes":           propArray("Supported service modules: Train, Infer, Authoring, CICD", map[string]any{"type": "string"}),
+				"scopes":           propArray("Supported service modules: Train, Infer, Authoring, CICD, Ray, Sandbox", map[string]any{"type": "string"}),
 				"volumes":          propArray("Volume configuration list", map[string]any{"type": "object"}),
 				"enable_preempt":   prop("boolean", "Whether to enable preemption, default false"),
 				"is_default":       prop("boolean", "Whether to set as default workspace, default false"),
 				"image_secret_ids": propArray("Image pull secret ID list", map[string]any{"type": "string"}),
+				"external":         prop("boolean", "Whether the capacity comes from an external supplier, default false. Such a workspace has no nodes of its own: replica is ignored"),
+				"labels":           propObject(map[string]any{}, "Labels as key-value pairs. Keys that start with 'primus-safe.' are kept only for a system administrator"),
+				"teams":            propArray(workspaceTeamSchema(), "Teams whose members can use the workspace"),
+				"access_policy":    accessPolicyProp(),
 			},
 			"required": []string{"name", "cluster_id", "flavor_id"},
 		},
@@ -154,6 +172,8 @@ func workspaceUpdate() *mcpserver.MCPTool {
 				"managers":         propArray("Manager user ID list", map[string]any{"type": "string"}),
 				"is_default":       prop("boolean", "Whether to set as default workspace"),
 				"image_secret_ids": propArray("Image pull secret ID list", map[string]any{"type": "string"}),
+				"teams":            propArray(workspaceTeamSchema(), "Teams whose members can use the workspace; replaces the whole list. workspace_update_teams changes single ones"),
+				"access_policy":    accessPolicyProp(),
 			},
 			"required": []string{"workspace_id"},
 		},
@@ -163,7 +183,7 @@ func workspaceUpdate() *mcpserver.MCPTool {
 				return nil, err
 			}
 			id := getStr(p, "workspace_id")
-			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/workspaces/%s", id), restBody(p, workspaceUpdateFields))
+			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/workspaces/%s", url.PathEscape(id)), restBody(p, workspaceUpdateFields))
 		},
 	}
 }
@@ -187,21 +207,25 @@ func workspaceScale() *mcpserver.MCPTool {
 			}
 			id := getStr(p, "workspace_id")
 			body := map[string]any{"replica": p["replica"]}
-			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/workspaces/%s", id), body)
+			return APICall(ctx, http.MethodPatch, fmt.Sprintf("/workspaces/%s", url.PathEscape(id)), body)
 		},
 	}
 }
 
 func workspaceManageNodes() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
-		Name:        "workspace_manage_nodes",
-		Description: "Manage workspace nodes (add or remove nodes)",
+		Name: "workspace_manage_nodes",
+		Description: "Add nodes to a workspace, remove them from it, or migrate them from it to another workspace of the same cluster. " +
+			"The nodes change in the background after the call returns: node_list shows the workspace of each.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"workspace_id": prop("string", "Workspace ID (format: clusterId-workspaceName)"),
-				"node_ids":     propArray("Node ID list", map[string]any{"type": "string"}),
-				"action":       propEnum("string", "Action type", []string{"add", "remove"}),
+				"workspace_id":        prop("string", "Workspace ID (format: clusterId-workspaceName). The source workspace for migrate"),
+				"node_ids":            propArray("Node ID list", map[string]any{"type": "string"}),
+				"action":              propEnum("string", "Action type", []string{"add", "remove", "migrate"}),
+				"target_workspace_id": prop("string", "Workspace that receives the nodes, required for migrate and refused otherwise"),
+				"force": prop("boolean", "For remove and migrate: take a node away while workloads of the workspace still run on it, default false (such a request is refused). "+
+					"The call does not stop those workloads"),
 			},
 			"required": []string{"workspace_id", "node_ids", "action"},
 		},
@@ -211,7 +235,7 @@ func workspaceManageNodes() *mcpserver.MCPTool {
 				return nil, err
 			}
 			id := getStr(p, "workspace_id")
-			return APICall(ctx, http.MethodPost, fmt.Sprintf("/workspaces/%s/nodes", id), restBody(p, processNodesFields))
+			return APICall(ctx, http.MethodPost, fmt.Sprintf("/workspaces/%s/nodes", url.PathEscape(id)), restBody(p, processNodesFields))
 		},
 	}
 }
@@ -232,7 +256,7 @@ func workspaceDelete() *mcpserver.MCPTool {
 			if err != nil {
 				return nil, err
 			}
-			return APICall(ctx, http.MethodDelete, fmt.Sprintf("/workspaces/%s", getStr(p, "workspace_id")), nil)
+			return APICall(ctx, http.MethodDelete, fmt.Sprintf("/workspaces/%s", url.PathEscape(getStr(p, "workspace_id"))), nil)
 		},
 	}
 }

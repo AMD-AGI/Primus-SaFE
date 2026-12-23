@@ -58,7 +58,7 @@ Any SaFE usage or capability question of the form "how do I", "can I", "why can'
 - `references/11b-personal-policy.md`: personal policy limits, "user quota exceeded".
 - `references/12-api-keys.md`: creating API keys for scripts and CI, expiry and rotation, scoped keys.
 - `references/13-llm-gateway.md`: the LLM Gateway, base URL, binding the upstream LLM (APIM) key, usage and budget, models; the page depends on deployment config.
-- `references/14-safe-mcp-tools-and-limits.md`: what the SaFE MCP tools cover and what they do not (no tools for access requests, LLM Gateway or personal policy); what is left to the console.
+- `references/14-safe-mcp-tools-and-limits.md`: what the SaFE MCP tools cover and what they do not (no tools for access requests, LLM Gateway or creating accounts); what is left to the console.
 - `references/15a-nodes.md`: node status for ordinary users, cordon/drain/reboot permissions.
 - `references/15b-opsjobs-clusters.md`: OpsJob types and who can create them, cluster visibility.
 - `references/16-help-channels.md`: where to ask for help (the docs do not say).

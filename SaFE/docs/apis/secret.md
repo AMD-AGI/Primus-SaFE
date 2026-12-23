@@ -131,7 +131,7 @@ For secrets with type=general:
 
 - params is a list of free-form key-value maps (map<string, string>)
 - Keys and values are fully user-defined
-- Every value must be Base64 encoded: the server Base64-decodes each value before storing it, and a value that does not decode is stored as an empty string
+- Every value must be Base64 encoded: the server Base64-decodes each value before storing it, and a request with a value that does not decode is refused with 400
 - Example: store a GitHub Personal Access Token (PAT) with key github_token (the value is the Base64 encoding of the token)
 
 | Example Key | Value Description                 |
@@ -367,7 +367,7 @@ Used for storing arbitrary key-value authentication/configuration data.
 
 **Features**:
 - params is a list of free-form maps; keys and values are user-defined
-- Every value must be Base64 encoded; a value that does not decode is stored as an empty string
+- Every value must be Base64 encoded; a request with a value that does not decode is refused with 400
 - Flexible for various integrations (e.g., GitHub PAT, cloud tokens)
 
 **Use Cases**:
@@ -387,7 +387,9 @@ Used for storing arbitrary key-value authentication/configuration data.
 Following fields need Base64 encoding:
 - SSH: `password`, `privateKey`, `publicKey`
 - Image registry: `password`
-- General: every value in `params`. A value that is not valid Base64 is stored as an empty string
+- General: every value in `params`
+
+A request with a value that is not valid Base64 is refused with 400, for every type.
 
 **Encoding Example** (Linux/Mac):
 ```bash

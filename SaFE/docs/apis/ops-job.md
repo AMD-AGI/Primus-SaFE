@@ -187,10 +187,10 @@ OpsJob(operations job) performs specific administrative tasks in the system. Com
 | Parameter               | Type     | Required      | Description                                                                                                                            |
 |-------------------------|----------|---------------|----------------------------------------------------------------------------------------------------------------------------------------|
 | name                    | string   | Yes           | Used to generate ops job ID; normalized with random suffix                                                                             |
-| type                    | string   | Yes           | Ops job type: addon/preflight/dumplog/reboot/exportimage/prewarm/download                                                              |
+| type                    | string   | Yes           | Ops job type: addon/preflight/dumplog/reboot/exportimage/prewarm/model-prewarm/download/evaluation                                     |
 | inputs[].name           | string   | Yes           | Target selector; allowed: node, addon.template, workload, workspace, cluster, node.template, node.host, image, script, secret, endpoint |
 | inputs[].value          | string   | Yes           | Value for the selector (e.g. nodeId, workloadId, workspaceId, clusterId)                                                               |
-| timeoutSecond           | int      | No            | Timeout seconds; ≤0 means no timeout                                                                                                   |
+| timeoutSecond           | int      | No            | Timeout seconds; 0 takes the default of the type, <0 means no timeout. exportimage and evaluation take their default for both, prewarm always |
 | ttlSecondsAfterFinished | int      | No            | Job TTL after completion                                                                                                               |
 | excludedNodes           | []string | No            | Nodes to exclude from execution                                                                                                        |
 | isTolerateAll           | bool     | No            | Whether to tolerate node taints                                                                                                        |
@@ -213,6 +213,7 @@ Notes:
 - For exportimage, inputs must include a workload selector. The job saves the workload's running main container as a new image in the cluster's registry (the default registry unless configured).
 - For preheat, inputs must include both `image` and `workspace`. The job will pre-pull the image to all nodes in the workspace.
 - For download, inputs must include both `secret`(for s3), `workspace`, `dest.path`(download path) and `endpoint`(input url).
+- For evaluation, inputs include `eval.service.id`, `eval.service.type` (`remote_api` or `local_workload`) and `eval.benchmarks` (JSON), and optionally `workspace`, `eval.concurrency` and `eval.judge` (JSON `{"serviceId": "...", "serviceType": "..."}`). The user must be able to create workloads in the workspace and to see the models and workloads it calls. Without `workspace`, a `local_workload` is evaluated in its own workspace, and a `remote_api` model in the first one that holds the dataset of the first benchmark and that the user may use. The API keys of the models reach the evaluation through a Secret of the job; while it takes keys, only a system administrator, and not with a delegated token or a scoped API key, changes the image, entry point or env of its workload or opens a shell in it.
 
 **Response**: `{ "jobId": "opsjob-abc123" }`
 
@@ -223,6 +224,8 @@ Notes:
 **Endpoint**: `GET /api/v1/opsjobs`
 
 **Authentication Required**: Yes
+
+A user who may not read every job of the given type and workspace gets the jobs of their own.
 
 **Query Parameters**:
 
@@ -277,7 +280,7 @@ Notes:
 | workspaceId | string | The workspace which the job belongs to              |
 | userId | string | User ID of job submitter                            |
 | userName | string | Username of job submitter                           |
-| type | string | Job type: addon/preflight/dumplog/reboot/exportimage/prewarm/download |
+| type | string | Job type: addon/preflight/dumplog/reboot/exportimage/prewarm/model-prewarm/download/evaluation |
 | phase | string | Job status: Succeeded/Failed/Running/Pending        |
 | creationTime | string | Creation time (RFC3339)                             |
 | startTime | string | Start time (RFC3339), empty if not started          |
@@ -292,6 +295,8 @@ Notes:
 **Endpoint**: `GET /api/v1/opsjobs/{JobId}`
 
 **Authentication Required**: Yes
+
+The owner of a job reads it, and so does a user who may read every job of its type and workspace.
 
 **Response Example**:
 ```json
@@ -354,9 +359,9 @@ Only fields not already covered by "List Ops Jobs" are listed below. Other field
 | conditions[].reason | string | Brief reason for the condition change                                                      |
 | conditions[].message | string | Human-readable message                                                                     |
 | conditions[].lastTransitionTime | string | Last transition time (RFC3339)                                          |
-| inputs[] | object | Job inputs (name/value), e.g. node/workload/workspace/cluster/addon.template/node.template |
+| inputs[] | object | Job inputs (name/value), e.g. node/workload/workspace/cluster/addon.template/node.template; an API key is shown as `[REDACTED]` |
 | outputs[] | object | Job outputs (name/value), implementation-defined                                           |
-| env | object | Environment variables key-value                                                            |
+| env | object | Environment variables key-value; credentials among them are shown to the owner of the job and to system administrators |
 | resource | object | Preflight only: container resources used by the job                                        |
 | image | string | Preflight only: container image                                                            |
 | entryPoint | string | Preflight only: startup command (Base64)                                                   |

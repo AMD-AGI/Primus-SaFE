@@ -19,7 +19,29 @@ func nodeTools() []*mcpserver.MCPTool {
 		nodeList(), nodeGet(), nodeCreate(), nodeUpdate(), nodeDelete(),
 		nodeStatus(),
 		nodeReboot(), nodeRebootLogs(), nodeExport(), nodePodLogs(),
+		nodeBatchDelete(), nodeRetry(),
 	}
+}
+
+func nodeBatchDelete() *mcpserver.MCPTool {
+	return restTool("node_batch_delete",
+		"Delete several nodes. The call succeeds when at least one node was deleted: check with node_list which ones remain. "+
+			"When none was deleted it fails with a server error; node_delete of one of them gives the reason.",
+		map[string]any{
+			"node_ids": propNonEmptyArray(prop("string", ""), "IDs of the nodes to delete"),
+			"force":    prop("boolean", "Delete a node even when it is still bound to its cluster, or runs workloads of its workspace, default false"),
+		},
+		restCall{method: http.MethodPost, path: "/nodes/delete", required: []string{"node_ids"},
+			body: []bodyField{{"node_ids", "nodeIds"}, {"force", "force"}}})
+}
+
+func nodeRetry() *mcpserver.MCPTool {
+	return restTool("node_retry",
+		"Retry the join of nodes to their cluster, or their removal from it, after it failed: deletes the pods that carry it out, "+
+			"which the platform then creates again. Returns the nodes that succeeded and failed, with the reason.",
+		map[string]any{"node_ids": propNonEmptyArray(prop("string", ""), "IDs of the nodes")},
+		restCall{method: http.MethodPost, path: "/nodes/retry", required: []string{"node_ids"},
+			body: []bodyField{{"node_ids", "nodeIds"}}})
 }
 
 func nodeList() *mcpserver.MCPTool {
@@ -37,6 +59,12 @@ func nodeList() *mcpserver.MCPTool {
 				"phase":        prop("string", "Filter by phase (Ready/SSHFailed/Managing/etc.)"),
 				"brief":        prop("boolean", "Brief mode, return basic info only"),
 				"limit":        prop("integer", "Items per page, default 100, -1 for all"),
+
+				"search":              prop("string", "Filter by part of the node name or IP address"),
+				"is_addons_installed": prop("boolean", "Filter by whether the addons of the node are installed"),
+				"offset":              prop("integer", "Items to skip, for paging, default 0"),
+				"sort_by":             prop("string", "Sort field: nodeId, or a resource such as amd.com/gpu, cpu, memory, ephemeral-storage, rdma/hca"),
+				"order":               propEnum("string", "Sort order", []string{"asc", "desc"}),
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -53,6 +81,11 @@ func nodeList() *mcpserver.MCPTool {
 			setQuery(q, p, "phase", "phase")
 			setQuery(q, p, "brief", "brief")
 			setQuery(q, p, "limit", "limit")
+			setQuery(q, p, "search", "search")
+			setQuery(q, p, "is_addons_installed", "isAddonsInstalled")
+			setQuery(q, p, "offset", "offset")
+			setQuery(q, p, "sort_by", "sortBy")
+			setQuery(q, p, "order", "order")
 			suffix := ""
 			if len(q) > 0 {
 				suffix = "?" + q.Encode()
@@ -298,6 +331,9 @@ func nodeRebootLogs() *mcpserver.MCPTool {
 				"since_time": prop("string", "Start time filter (RFC3339 format)"),
 				"until_time": prop("string", "End time filter (RFC3339 format)"),
 				"limit":      prop("integer", "Items per page, default 100"),
+				"offset":     prop("integer", "Items to skip, for paging, default 0"),
+				"sort_by":    prop("string", "Sort field: creationTime (default), userId or userName"),
+				"order":      propEnum("string", "Sort order, default desc", []string{"desc", "asc"}),
 			},
 			"required": []string{"node_id"},
 		},
@@ -314,6 +350,9 @@ func nodeRebootLogs() *mcpserver.MCPTool {
 			setQuery(q, p, "since_time", "sinceTime")
 			setQuery(q, p, "until_time", "untilTime")
 			setQuery(q, p, "limit", "limit")
+			setQuery(q, p, "offset", "offset")
+			setQuery(q, p, "sort_by", "sortBy")
+			setQuery(q, p, "order", "order")
 			suffix := ""
 			if len(q) > 0 {
 				suffix = "?" + q.Encode()

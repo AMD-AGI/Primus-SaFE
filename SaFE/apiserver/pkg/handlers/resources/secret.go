@@ -7,6 +7,7 @@ package resources
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -213,6 +214,17 @@ func (h *Handler) getSecret(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Evaluation key Secrets name no owner and hold model credentials: only an unrestricted
+	// system administrator may read their values.
+	if isEvaluationKeySecret(secret) {
+		if err = authority.RefuseLimitedCredential(c); err != nil {
+			return nil, err
+		}
+		if err = h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
+			Context: c.Request.Context(), User: requestUser, UserId: c.GetString(common.UserId)}, false); err != nil {
+			return nil, err
+		}
+	}
 	return cvtToGetSecretResponse(secret), nil
 }
 
@@ -221,9 +233,8 @@ func (h *Handler) getSecret(c *gin.Context) (interface{}, error) {
 // and synchronizes changes with associated cluster and workspace resources.
 func (h *Handler) patchSecret(c *gin.Context) (interface{}, error) {
 	req := &view.PatchSecretRequest{}
-	body, err := apiutils.ParseRequestBody(c.Request, req)
-	if err != nil {
-		klog.ErrorS(err, "failed to parse request", "body", string(body))
+	if _, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
+		klog.ErrorS(err, "failed to parse request")
 		return nil, commonerrors.NewBadRequest(err.Error())
 	}
 	name := c.GetString(common.Name)
@@ -582,6 +593,9 @@ func generateSecret(req *view.CreateSecretRequest, requestUser *v1.User) (*corev
 // buildSecretData constructs the secret data based on the secret type and parameters.
 // Handles different secret types (image, SSH) and formats the data appropriately.
 func buildSecretData(reqType v1.SecretType, allParams []map[view.SecretParam]string, secret *corev1.Secret) error {
+	if len(allParams) == 0 {
+		return fmt.Errorf("the input params are empty")
+	}
 	var secretType corev1.SecretType
 	data := make(map[string][]byte)
 
@@ -597,7 +611,10 @@ func buildSecretData(reqType v1.SecretType, allParams []map[view.SecretParam]str
 					return fmt.Errorf("the %s is empty", key)
 				}
 			}
-			password := stringutil.Base64Decode(params[view.PasswordParam])
+			password, err := decodeSecretParam(params, view.PasswordParam)
+			if err != nil {
+				return err
+			}
 			auth := stringutil.Base64Encode(fmt.Sprintf("%s:%s", params[view.UserNameParam], password))
 			dockerConf.Auths[params[view.ServerParam]] = view.DockerConfigItem{
 				UserName: params[view.UserNameParam],
@@ -607,9 +624,6 @@ func buildSecretData(reqType v1.SecretType, allParams []map[view.SecretParam]str
 		}
 		data[view.DockerConfigJson] = jsonutils.MarshalSilently(dockerConf)
 	case v1.SecretSSH:
-		if len(allParams) == 0 {
-			return fmt.Errorf("the input params are empty")
-		}
 		params := allParams[0]
 		if !existKey(params, view.UserNameParam) {
 			return fmt.Errorf("the %s is empty", view.UserNameParam)
@@ -617,21 +631,32 @@ func buildSecretData(reqType v1.SecretType, allParams []map[view.SecretParam]str
 		secretType = corev1.SecretTypeOpaque
 		data[string(view.UserNameParam)] = []byte(params[view.UserNameParam])
 		if val, _ := params[view.PasswordParam]; val != "" {
-			data[string(view.PasswordParam)] = []byte(stringutil.Base64Decode(params[view.PasswordParam]))
+			password, err := decodeSecretParam(params, view.PasswordParam)
+			if err != nil {
+				return err
+			}
+			data[string(view.PasswordParam)] = []byte(password)
 		} else if existKey(params, view.PublicKeyParam) && existKey(params, view.PrivateKeyParam) {
-			data[view.SSHAuthKey] = []byte(stringutil.Base64Decode(params[view.PrivateKeyParam]))
-			data[view.SSHAuthPubKey] = []byte(stringutil.Base64Decode(params[view.PublicKeyParam]))
+			for param, key := range map[view.SecretParam]string{
+				view.PrivateKeyParam: view.SSHAuthKey, view.PublicKeyParam: view.SSHAuthPubKey} {
+				value, err := decodeSecretParam(params, param)
+				if err != nil {
+					return err
+				}
+				data[key] = []byte(value)
+			}
 		} else {
 			return fmt.Errorf("the password or keypair is empty")
 		}
 	case v1.SecretGeneral:
 		secretType = corev1.SecretTypeOpaque
-		if len(allParams) == 0 {
-			return fmt.Errorf("the input params are empty")
-		}
 		params := allParams[0]
-		for k, v := range params {
-			data[string(k)] = []byte(stringutil.Base64Decode(v))
+		for k := range params {
+			value, err := decodeSecretParam(params, k)
+			if err != nil {
+				return err
+			}
+			data[string(k)] = []byte(value)
 		}
 	default:
 		return fmt.Errorf("the secret type %s is not supported", reqType)
@@ -639,6 +664,16 @@ func buildSecretData(reqType v1.SecretType, allParams []map[view.SecretParam]str
 	secret.Data = data
 	secret.Type = secretType
 	return nil
+}
+
+// decodeSecretParam decodes a Base64 encoded parameter of a secret. The error names the parameter,
+// not its value.
+func decodeSecretParam(params map[view.SecretParam]string, key view.SecretParam) (string, error) {
+	value, err := base64.StdEncoding.DecodeString(params[key])
+	if err != nil {
+		return "", fmt.Errorf("the %s is not Base64 encoded", key)
+	}
+	return string(value), nil
 }
 
 // existKey checks if a key exists in the parameters map and has a non-empty value.

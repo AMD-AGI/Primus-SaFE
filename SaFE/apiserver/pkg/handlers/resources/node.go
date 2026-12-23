@@ -926,6 +926,12 @@ func (h *Handler) listNodeRebootLog(c *gin.Context) (interface{}, error) {
 		klog.Errorf("failed to parse query err: %v", err)
 		return nil, err
 	}
+	if req.Limit <= 0 {
+		req.Limit = view.DefaultQueryLimit
+	}
+	if req.Order == "" {
+		req.Order = dbclient.DESC
+	}
 
 	dbSql, orderBy := cvtToListNodeRebootSql(req, node)
 	jobs, err := h.dbClient.SelectJobs(c.Request.Context(), dbSql, orderBy, req.Limit, req.Offset)
@@ -1236,6 +1242,9 @@ func (h *Handler) handleBatchNodes(c *gin.Context, action WorkloadBatchAction) (
 		return nil, err
 	}
 	count := len(req.NodeIds)
+	if count == 0 {
+		return nil, commonerrors.NewBadRequest("nodeIds cannot be empty")
+	}
 	ch := make(chan string, count)
 	defer close(ch)
 	for _, id := range req.NodeIds {

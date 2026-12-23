@@ -50,9 +50,10 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 		// ==================== Secrets ====================
 		secrets := authGroup.Group("/secrets")
 		{
-			secrets.POST("", middleware.Audit("secret"), h.CreateSecret)
+			// The body's params are the secret's values, under names of the user's choice for a general secret.
+			secrets.POST("", middleware.AuditRedacting("secret", "", "params"), h.CreateSecret)
 			secrets.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("secret"), h.DeleteSecret)
-			secrets.PATCH(fmt.Sprintf("/:%s", common.Name), middleware.Audit("secret"), h.PatchSecret)
+			secrets.PATCH(fmt.Sprintf("/:%s", common.Name), middleware.AuditRedacting("secret", "", "params"), h.PatchSecret)
 			secrets.GET("", h.ListSecret)
 			secrets.GET(fmt.Sprintf("/:%s", common.Name), h.GetSecret)
 		}
@@ -151,9 +152,9 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			clusters.PATCH(fmt.Sprintf("/:%s", common.Name), middleware.Audit("cluster"), h.PatchCluster)
 			clusters.GET(fmt.Sprintf("/:%s/logs", common.Name), h.GetClusterPodLog)
 			clusters.GET(fmt.Sprintf("/:%s/addons", common.Name), h.ListAddon)
-			clusters.POST(fmt.Sprintf("/:%s/addons", common.Name), middleware.Audit("addon"), h.CreateAddon)
+			clusters.POST(fmt.Sprintf("/:%s/addons", common.Name), middleware.AuditRedacting("addon", "", "values"), h.CreateAddon)
 			clusters.DELETE(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), middleware.Audit("addon"), h.DeleteAddon)
-			clusters.PATCH(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), middleware.Audit("addon"), h.PatchAddon)
+			clusters.PATCH(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), middleware.AuditRedacting("addon", "", "values"), h.PatchAddon)
 			clusters.GET(fmt.Sprintf("/:%s/addons/:%s", common.Name, common.AddonName), h.GetAddon)
 			clusters.GET(fmt.Sprintf("/:%s/dataplane/v1/*%s", common.Name, dataplanePathParam), middleware.AuditRead("dataplane"), h.ProxyDataplane)
 			clusters.POST(fmt.Sprintf("/:%s/dataplane/v1/*%s", common.Name, dataplanePathParam), middleware.AuditRead("dataplane"), h.ProxyDataplane)

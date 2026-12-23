@@ -77,7 +77,7 @@ func (t *STDIOTransport) Start(ctx context.Context) error {
 			continue
 		}
 
-		klog.V(4).Infof("MCP STDIO: Received: %s", string(line))
+		klog.V(4).Infof("MCP STDIO: Received: %d bytes", len(line))
 
 		response, err := t.server.HandleMessage(ctx, line)
 		if err != nil {
@@ -87,7 +87,7 @@ func (t *STDIOTransport) Start(ctx context.Context) error {
 		}
 
 		if response != nil {
-			klog.V(4).Infof("MCP STDIO: Sending: %s", string(response))
+			klog.V(4).Infof("MCP STDIO: Sending: %d bytes", len(response))
 			if err := t.writeResponse(response); err != nil {
 				klog.Errorf("MCP STDIO: Write error: %v", err)
 				return err
