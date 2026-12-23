@@ -83,7 +83,8 @@ valid_grant {
 }
 
 # valid_identity checks the identity provider assertion against this Workload: signature and algorithm, typ, iss,
-# aud, exp, the user label as sub, the control plane as act.sub, and a workload authorization detail that matches.
+# aud, exp, the user label as sub, the control plane as act.sub, the key scope, and a workload authorization detail
+# that matches.
 valid_identity {
   obj := input.review.object
   identity := object.get(input.parameters, "identity", {})
@@ -100,7 +101,18 @@ valid_identity {
   object.get(claims, "exp", 0) > 0
   claims.sub == object.get(object.get(obj.metadata, "labels", {}), "primus-safe.user.id", "")
   claims.act.sub == identity.actor
+  key_scope_allowed(claims)
   matching_detail(claims, obj, identity.detailType, object.get(identity, "kinds", ["Sandbox"]))
+}
+
+# key_scope_allowed holds for an assertion about a credential without scopes, which has no key_scope, and for one about
+# an API key whose space-separated scopes include sandbox.api.
+key_scope_allowed(claims) {
+  object.get(claims, "key_scope", null) == null
+}
+
+key_scope_allowed(claims) {
+  split(claims.key_scope, " ")[_] == "sandbox.api"
 }
 
 # matching_detail holds when one authorization detail of the given type names this Workload and a listed kind.

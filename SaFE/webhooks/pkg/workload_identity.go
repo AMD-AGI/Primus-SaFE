@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +52,8 @@ const (
 	jwksTTL = 5 * time.Minute
 	// jwksBodyLimit caps the key set document.
 	jwksBodyLimit = 1 << 16
+	// sandboxKeyScope is the scope an API key limited to scopes needs for a sandbox Workload.
+	sandboxKeyScope = "sandbox.api"
 )
 
 // errUnknownKID is returned when the assertion names a key the current set does not contain.
@@ -86,8 +89,10 @@ type identityClaims struct {
 	Act struct {
 		Sub string `json:"sub"`
 	} `json:"act"`
-	Groups               []string         `json:"groups"`
-	Teams                []string         `json:"teams"`
+	Groups []string `json:"groups"`
+	Teams  []string `json:"teams"`
+	// KeyScope is the space-separated scopes of the API key the assertion is about. Nil: the key has no scopes.
+	KeyScope             *string          `json:"key_scope,omitempty"`
 	AuthorizationDetails []map[string]any `json:"authorization_details"`
 }
 
@@ -260,8 +265,8 @@ func runtimeSeconds(workload *v1.Workload) int {
 	return *workload.Spec.Timeout
 }
 
-// verifyIdentityAssertion checks the assertion signature, header, standard claims, subject, actor and the
-// authorization detail against the Workload. A token that an UPDATE keeps is checked one second before its
+// verifyIdentityAssertion checks the assertion signature, header, standard claims, subject, actor, key scope and
+// the authorization detail against the Workload. A token that an UPDATE keeps is checked one second before its
 // expiry, so a later update is not refused because the token has since expired. A key id the cached set
 // does not contain is fetched once more, so a key rotation is accepted before the cache expires.
 func verifyIdentityAssertion(ctx context.Context, cfg commonconfig.SandboxAdmissionConfig, token string, unchanged bool,
@@ -431,6 +436,9 @@ func checkAssertion(keys jose.JSONWebKeySet, cfg commonconfig.SandboxAdmissionCo
 	}
 	if claims.Act.Sub != cfg.Actor {
 		return nil, fmt.Errorf("act.sub is not the sandbox control plane")
+	}
+	if claims.KeyScope != nil && !slices.Contains(strings.Fields(*claims.KeyScope), sandboxKeyScope) {
+		return nil, fmt.Errorf("key_scope does not include %s", sandboxKeyScope)
 	}
 	gpus, err := workloadGpuCount(workload)
 	if err != nil {

@@ -126,6 +126,50 @@ func TestCheckAssertionRejects(t *testing.T) {
 	require.NotEmpty(t, got.Keys)
 }
 
+// withKeyScope returns token with the given key_scope claim, signed again with key.
+func withKeyScope(t *testing.T, key *ecdsa.PrivateKey, kid, token string, keyScope any) string {
+	t.Helper()
+	parsed, err := jose.ParseSigned(token, []jose.SignatureAlgorithm{jose.ES256})
+	require.NoError(t, err)
+	claims := map[string]any{}
+	require.NoError(t, json.Unmarshal(parsed.UnsafePayloadWithoutVerification(), &claims))
+	claims["key_scope"] = keyScope
+	raw, err := json.Marshal(claims)
+	require.NoError(t, err)
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key},
+		(&jose.SignerOptions{}).WithType("assertion+jwt").WithHeader("kid", kid))
+	require.NoError(t, err)
+	signed, err := signer.Sign(raw)
+	require.NoError(t, err)
+	out, err := signed.CompactSerialize()
+	require.NoError(t, err)
+	return out
+}
+
+// An assertion about an API key limited to scopes is accepted only when the scopes include sandbox.api,
+// for a create and for an update that keeps the assertion.
+func TestCheckAssertionKeyScope(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	cfg, wl, token := admissionFixture(t, key, "k1")
+	keys := keySet(key, "k1")
+
+	for _, unchanged := range []bool{false, true} {
+		_, err = checkAssertion(keys, cfg, token, unchanged, wl)
+		require.NoError(t, err, "no key_scope, unchanged %v", unchanged)
+		for _, scope := range []string{"sandbox.api", "safe.read sandbox.api"} {
+			_, err = checkAssertion(keys, cfg, withKeyScope(t, key, "k1", token, scope), unchanged, wl)
+			require.NoError(t, err, "key_scope %q, unchanged %v", scope, unchanged)
+		}
+		for _, scope := range []any{"safe.api", "safe.api safe.read", "sandbox.api.read", "", []string{"sandbox.api"}} {
+			_, err = checkAssertion(keys, cfg, withKeyScope(t, key, "k1", token, scope), unchanged, wl)
+			require.Error(t, err, "key_scope %q, unchanged %v", scope, unchanged)
+		}
+	}
+	_, err = checkAssertion(keys, cfg, withKeyScope(t, key, "k1", token, "safe.api"), false, wl)
+	require.ErrorContains(t, err, "key_scope")
+}
+
 // A failed key-set fetch keeps the previous set. The CA file must be a PEM bundle.
 func TestJWKSFetchFallbackAndCA(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
