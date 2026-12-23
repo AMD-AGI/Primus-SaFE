@@ -134,7 +134,8 @@ GET /api/v1/auditlogs?userName=admin&resourceType=workloads&httpMethod=DELETE&li
 | items[].tokenJti | string | ID of that delegated token (absent in the same cases) |
 
 Read operations (GET) made with a delegated token are recorded on the routes behind the main API authorization, with the user
-type `delegated`. Reads under `/api/v1/llm-gateway`, `/lens/v1` and the configured proxy prefixes are not recorded.
+type `delegated`. Reads under `/api/v1/llm-gateway`, `/api/v1/llm-proxy`, `/lens/v1` and the configured proxy prefixes are
+not recorded.
 
 ### Record an Operation (internal services)
 
