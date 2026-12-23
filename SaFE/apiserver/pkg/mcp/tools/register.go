@@ -246,6 +246,12 @@ func getInt(m map[string]any, key string) (int, bool) {
 			return 0, false
 		}
 		return int(i), true
+	case string:
+		i, err := strconv.Atoi(strings.TrimSpace(t))
+		if err != nil {
+			return 0, false
+		}
+		return i, true
 	default:
 		return 0, false
 	}

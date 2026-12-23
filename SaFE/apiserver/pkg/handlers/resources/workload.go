@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -2044,47 +2043,6 @@ func failedDBWorkloadMessage(workload *dbclient.Workload) string {
 	return commonworkload.GetWorkloadFailureMessage(conditions, workload.DispatchCount)
 }
 
-// evaluationKeyArgs matches API keys written into an evaluation command: --api-key with a quoted or
-// unquoted value, and "api_key" in the JSON arguments of the judge model.
-var evaluationKeyArgs = regexp.MustCompile(
-	`(--api-key )(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(\S+))|("api_key":")((?:[^"\\]|\\.)*)`)
-
-// evaluationEnvKeyRefs are Secret-backed shell expansions of a current evaluation; they stay in the
-// command as returned.
-var evaluationEnvKeyRefs = map[string]struct{}{
-	"$EVAL_MODEL_API_KEY":    {},
-	"$EVAL_JUDGE_MODEL_ARGS": {},
-}
-
-// redactEvaluationKeys removes embedded model and judge API keys from an evaluation command. Current
-// evaluations that expand keys from the environment keep those references. Commands that are not of
-// evalscope are returned as they are.
-func redactEvaluationKeys(cmd string) string {
-	if !strings.Contains(cmd, "evalscope") {
-		return cmd
-	}
-	return evaluationKeyArgs.ReplaceAllStringFunc(cmd, func(match string) string {
-		sub := evaluationKeyArgs.FindStringSubmatch(match)
-		if len(sub) == 0 {
-			return match
-		}
-		if sub[1] != "" {
-			val, quote := sub[2], `"`
-			if val == "" {
-				val, quote = sub[3], "'"
-			}
-			if val == "" {
-				val, quote = sub[4], ""
-			}
-			if _, ok := evaluationEnvKeyRefs[val]; ok {
-				return match
-			}
-			return sub[1] + quote + "[REDACTED]" + quote
-		}
-		return sub[5] + "[REDACTED]"
-	})
-}
-
 // cvtDBWorkloadToGetResponse converts a database workload record to a detailed response format.
 // Maps all database fields to the appropriate response structure including conditions, pods, etc.
 func (h *Handler) cvtDBWorkloadToGetResponse(ctx context.Context,
@@ -2103,7 +2061,7 @@ func (h *Handler) cvtDBWorkloadToGetResponse(ctx context.Context,
 		result.EntryPoints = cvtToWorkloadEntryPoints(dbWorkload, len(result.Resources))
 	}
 	for i := range result.EntryPoints {
-		result.EntryPoints[i] = redactEvaluationKeys(result.EntryPoints[i])
+		result.EntryPoints[i] = commonworkload.RedactEvaluationKeys(result.EntryPoints[i])
 	}
 
 	if dbWorkload.TTLSecond > 0 {

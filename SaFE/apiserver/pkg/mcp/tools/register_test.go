@@ -508,6 +508,7 @@ func TestGetInt(t *testing.T) {
 		"jn":    json.Number("11"),
 		"jnBad": json.Number("abc"),
 		"jnF":   json.Number("2.5"),
+		"str":   "42",
 		"bad":   "x",
 		"nil":   nil,
 	}
@@ -522,6 +523,7 @@ func TestGetInt(t *testing.T) {
 	testOk("i", 7)
 	testOk("i64", 9)
 	testOk("jn", 11)
+	testOk("str", 42)
 	if _, ok := getInt(m, "jnBad"); ok {
 		t.Fatal("jnBad should fail Int64")
 	}

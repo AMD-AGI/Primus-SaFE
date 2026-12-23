@@ -66,7 +66,7 @@ const (
 		`"volumes":[{"type":"pfs"}],"enable_preempt":false,"managers":["u1"],"is_default":false,"image_secret_ids":["s2"],` +
 		`"teams":[],"access_policy":"closed"}`
 	fullClusterCreateArgs = `{"name":"c1","nodes":["n1"],"ssh_secret_id":"ssh1","kube_spray_image":"spray:1","kube_pods_subnet":"10.0.0.0/16",` +
-		`"kube_service_address":"10.96.0.0/16","kube_version":"1.32.5","description":"d","kube_network_plugin":"cilium",` +
+		`"kube_service_address":"10.96.0.0/16","kube_version":"1.32.5","node_local_dns_ip":"169.254.25.10","description":"d","kube_network_plugin":"cilium",` +
 		`"kube_api_server_args":{"max-requests-inflight":"400"},"labels":{"env":"dev"},"is_protected":true,"is_control_plane":true,"kubelet_max_pods":250,` +
 		`"adopt":true,"control_plane_ips":["10.0.0.1"],"apiserver_port":8443,"apiserver_server_name":"lb.local","node_template_id":"nt1"}`
 	fullClusterUpdateArgs = `{"cluster_id":"c1","is_protected":true,"is_control_plane":false,"labels":{"env":"dev"},"kube_spray_image":"spray:2",` +
@@ -358,7 +358,7 @@ func TestSkillTools_RequestShape(t *testing.T) {
 		{name: "cluster create maps every argument to the REST field", tool: "cluster_create", args: fullClusterCreateArgs,
 			method: "POST", path: "/clusters",
 			body: map[string]any{"name": "c1", "nodes": []any{"n1"}, "sshSecretId": "ssh1", "kubeSprayImage": "spray:1", "kubePodsSubnet": "10.0.0.0/16",
-				"kubeServiceAddress": "10.96.0.0/16", "kubernetesVersion": "1.32.5", "description": "d", "kubeNetworkPlugin": "cilium",
+				"kubeServiceAddress": "10.96.0.0/16", "kubernetesVersion": "1.32.5", "nodeLocalDNSIP": "169.254.25.10", "description": "d", "kubeNetworkPlugin": "cilium",
 				"kubeApiServerArgs": map[string]any{"max-requests-inflight": "400"}, "labels": map[string]any{"env": "dev"}, "isProtected": true,
 				"isControlPlane": true, "kubeletMaxPods": float64(250), "adopt": true, "controlPlaneIps": []any{"10.0.0.1"},
 				"apiserverPort": float64(8443), "apiserverServerName": "lb.local", "nodeTemplateId": "nt1"}},
@@ -381,7 +381,7 @@ func TestSkillTools_RequestShape(t *testing.T) {
 		{name: "user settings update refuses an empty user", tool: "user_settings_update", args: `{"user_id":"","enable_notification":true}`,
 			wantNoReq: true, wantErr: "user_id"},
 		{name: "cluster create to install needs its arguments", tool: "cluster_create", args: `{"name":"c1","ssh_secret_id":"ssh1"}`,
-			wantNoReq: true, wantErr: "nodes, kube_spray_image, kube_pods_subnet, kube_service_address, kube_version"},
+			wantNoReq: true, wantErr: "nodes, kube_spray_image, kube_pods_subnet, kube_service_address, kube_version, node_local_dns_ip"},
 		{name: "cluster update", tool: "cluster_update", args: `{"cluster_id":"c1","kubelet_max_pods":250}`,
 			method: "PATCH", path: "/clusters/c1", body: map[string]any{"kubeletMaxPods": float64(250)}},
 		{name: "cluster nodes", tool: "cluster_manage_nodes", args: `{"cluster_id":"c1","node_ids":["n1"],"action":"add"}`,

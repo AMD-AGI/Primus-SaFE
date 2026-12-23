@@ -78,6 +78,7 @@ var clusterCreateFields = []bodyField{
 	{"is_protected", "isProtected"},
 	{"is_control_plane", "isControlPlane"},
 	{"kubelet_max_pods", "kubeletMaxPods"},
+	{"node_local_dns_ip", "nodeLocalDNSIP"},
 	{"adopt", "adopt"},
 	{"control_plane_ips", "controlPlaneIps"},
 	{"apiserver_port", "apiserverPort"},
@@ -86,7 +87,7 @@ var clusterCreateFields = []bodyField{
 }
 
 // clusterInstallArgs are the arguments cluster_create cannot do without when it installs Kubernetes.
-var clusterInstallArgs = []string{"name", "ssh_secret_id", "nodes", "kube_spray_image", "kube_pods_subnet", "kube_service_address", "kube_version"}
+var clusterInstallArgs = []string{"name", "ssh_secret_id", "nodes", "kube_spray_image", "kube_pods_subnet", "kube_service_address", "kube_version", "node_local_dns_ip"}
 
 // checkClusterCreateArgs returns an error that names the arguments cluster_create misses. A
 // cluster is adopted by its registered control plane nodes, or by their IPs, which takes the
@@ -153,7 +154,7 @@ func clusterCreate() *mcpserver.MCPTool {
 	return &mcpserver.MCPTool{
 		Name: "cluster_create",
 		Description: "Create a new Kubernetes cluster, or with adopt register one that runs already. " +
-			"Installing needs nodes, kube_spray_image, kube_pods_subnet, kube_service_address and kube_version, with ssh_secret_id; " +
+			"Installing needs nodes, kube_spray_image, kube_pods_subnet, kube_service_address, kube_version and node_local_dns_ip, with ssh_secret_id; " +
 			"adopting needs the control plane instead, as nodes that are registered already or as control_plane_ips with ssh_secret_id.",
 		InputSchema: map[string]any{
 			"type": "object",
@@ -165,6 +166,7 @@ func clusterCreate() *mcpserver.MCPTool {
 				"kube_pods_subnet":     prop("string", "Pod subnet, e.g. '10.0.0.0/16'"),
 				"kube_service_address": prop("string", "Service address range, e.g. '10.96.0.0/16'"),
 				"kube_version":         prop("string", "Kubernetes version, e.g. '1.32.5'"),
+				"node_local_dns_ip":    prop("string", "NodeLocal DNS IP, e.g. '169.254.25.10'"),
 				"description":          prop("string", "Cluster description (optional)"),
 				"kube_network_plugin":  propEnum("string", "Network plugin, default 'flannel'", []string{"flannel", "calico", "cilium"}),
 				"kube_api_server_args": propObject("API Server extra arguments (optional)"),

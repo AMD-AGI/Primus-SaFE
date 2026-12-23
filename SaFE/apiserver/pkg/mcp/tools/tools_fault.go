@@ -4,6 +4,7 @@
 package tools
 
 import (
+	"fmt"
 	"net/http"
 
 	mcpserver "github.com/AMD-AIG-AIMA/SAFE/common/pkg/mcp/server"
@@ -41,9 +42,17 @@ func faultList() *mcpserver.MCPTool {
 			query: []bodyField{{"node_id", "nodeId"}, {"cluster_id", "clusterId"}, {"monitor_id", "monitorId"}, {"only_open", "onlyOpen"},
 				{"limit", "limit"}, {"offset", "offset"}, {"sort_by", "sortBy"}, {"order", "order"}},
 			check: func(p map[string]any) error {
-				if n, ok := getInt(p, "limit"); ok && n > maxFaultLimit {
-					p["limit"] = maxFaultLimit
+				if !given(p, "limit") {
+					return nil
 				}
+				n, ok := getInt(p, "limit")
+				if !ok {
+					return fmt.Errorf("limit must be an integer at most %d", maxFaultLimit)
+				}
+				if n > maxFaultLimit {
+					n = maxFaultLimit
+				}
+				p["limit"] = n
 				return nil
 			},
 			reply: func(_ map[string]any, out any) any { return boundItems(out, maxFaultLimit) }})

@@ -309,14 +309,16 @@ func TestPatchWorkloadLog_ShowsNoEnvCredential(t *testing.T) {
 
 // The command of an evaluation that takes its API keys from no Secret is returned without them; one
 // that takes them from its environment, and that of any other workload, is returned as it is. The
-// description of the workload does not decide whether the keys are hidden.
+// description of the workload does not decide whether the keys are hidden. Shell expansions stay.
 func TestGetWorkload_EvaluationCommandShowsNoKey(t *testing.T) {
 	const old = `timeout 60 evalscope eval --model m1 --api-key sk-VALUE --datasets d ` +
 		`--judge-model-args '{"api_key":"sk\"VALUE","api_url":"http://j","model_id":"j1"}'`
+	const spaced = `timeout 60 evalscope eval --model m1 --api-key first SECOND --datasets d`
 	const quoted = `timeout 60 evalscope eval --model m1 --api-key "sk VALUE" --datasets d ` +
 		`--judge-model-args '{"api_key":"sk\"VALUE","api_url":"http://j","model_id":"j1"}'`
 	const singleQuoted = `timeout 60 evalscope eval --model m1 --api-key 'sk VALUE' --datasets d`
 	const current = `timeout 60 evalscope eval --model "m1" --api-key "$EVAL_MODEL_API_KEY" --judge-model-args "$EVAL_JUDGE_MODEL_ARGS"`
+	const userEnv = `evalscope eval --api-key $OPENAI_API_KEY --datasets d`
 	const other = `myjob --api-key sk-VALUE`
 	redactedOld := `timeout 60 evalscope eval --model m1 --api-key [REDACTED] --datasets d ` +
 		`--judge-model-args '{"api_key":"[REDACTED]","api_url":"http://j","model_id":"j1"}'`
@@ -324,10 +326,13 @@ func TestGetWorkload_EvaluationCommandShowsNoKey(t *testing.T) {
 		`--judge-model-args '{"api_key":"[REDACTED]","api_url":"http://j","model_id":"j1"}'`
 	for _, tc := range []struct{ name, description, command, want string }{
 		{"legacy", commonworkload.EvaluationDescription, old, redactedOld},
+		{"spaced", commonworkload.EvaluationDescription, spaced,
+			`timeout 60 evalscope eval --model m1 --api-key [REDACTED] --datasets d`},
 		{"quoted", commonworkload.EvaluationDescription, quoted, redactedQuoted},
 		{"single-quoted", commonworkload.EvaluationDescription, singleQuoted,
 			`timeout 60 evalscope eval --model m1 --api-key '[REDACTED]' --datasets d`},
 		{"current", commonworkload.EvaluationDescription, current, current},
+		{"user-env", "mine", userEnv, userEnv},
 		{"renamed", "mine", old, redactedOld},
 		{"other", "mine", other, other},
 	} {

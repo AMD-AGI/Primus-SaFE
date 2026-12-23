@@ -322,6 +322,7 @@ func minimalArgsForTool(name string) json.RawMessage {
 		"kube_pods_subnet":     "10.0.0.0/16",
 		"kube_service_address": "10.96.0.0/16",
 		"kube_version":         "1.32.5",
+		"node_local_dns_ip":    "169.254.25.10",
 		"nodes":                []string{"node-1"},
 		"private_ip":           "10.0.0.1",
 		"template_id":          "tmpl-1",

@@ -840,14 +840,141 @@ func IsModelPrewarm(w *v1.Workload) bool {
 // EvaluationDescription is the description of the workload of an evaluation.
 const EvaluationDescription = "Model evaluation task"
 
+// evaluationJudgeKey matches "api_key" in the JSON arguments of the judge model of an evaluation.
+var evaluationJudgeKey = regexp.MustCompile(`("api_key":")((?:[^"\\]|\\.)*)`)
+
+// shellEnvName matches the name part of a shell environment reference such as $EVAL_MODEL_API_KEY.
+var shellEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// isShellEnvRef reports whether v is a bare shell expansion of one environment variable.
+func isShellEnvRef(v string) bool {
+	return len(v) > 1 && v[0] == '$' && shellEnvName.MatchString(v[1:])
+}
+
+// readAPIKeyArg reads the value of --api-key from the start of s: a double-quoted, single-quoted or
+// unquoted word that runs to the next flag. It returns the value, the quote characters to keep
+// around a replacement, and how many bytes of s were the argument.
+func readAPIKeyArg(s string) (val, quote string, n int) {
+	if s == "" {
+		return "", "", 0
+	}
+	switch s[0] {
+	case '"':
+		i := 1
+		for i < len(s) {
+			if s[i] == '\\' && i+1 < len(s) {
+				i += 2
+				continue
+			}
+			if s[i] == '"' {
+				return s[1:i], `"`, i + 1
+			}
+			i++
+		}
+		return s[1:], `"`, len(s)
+	case '\'':
+		if i := strings.IndexByte(s[1:], '\''); i >= 0 {
+			return s[1 : 1+i], "'", i + 2
+		}
+		return s[1:], "'", len(s)
+	default:
+		if i := strings.Index(s, " --"); i >= 0 {
+			return s[:i], "", i
+		}
+		return s, "", len(s)
+	}
+}
+
+// redactAPIKeyFlags replaces literal --api-key values in cmd; shell expansions stay as they are.
+func redactAPIKeyFlags(cmd string) string {
+	const flag = "--api-key "
+	var b strings.Builder
+	rest := cmd
+	for {
+		i := strings.Index(rest, flag)
+		if i < 0 {
+			b.WriteString(rest)
+			break
+		}
+		b.WriteString(rest[:i+len(flag)])
+		rest = rest[i+len(flag):]
+		val, quote, n := readAPIKeyArg(rest)
+		if val != "" && !isShellEnvRef(val) {
+			b.WriteString(quote + "[REDACTED]" + quote)
+		} else {
+			b.WriteString(rest[:n])
+		}
+		rest = rest[n:]
+	}
+	return b.String()
+}
+
+// literalAPIKeyFlag reports whether cmd has an --api-key value that is not a shell expansion.
+func literalAPIKeyFlag(cmd string) bool {
+	const flag = "--api-key "
+	rest := cmd
+	for {
+		i := strings.Index(rest, flag)
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+len(flag):]
+		val, _, n := readAPIKeyArg(rest)
+		if val != "" && !isShellEnvRef(val) {
+			return true
+		}
+		rest = rest[n:]
+	}
+}
+
+// EmbedsEvaluationKeys reports whether cmd is an evalscope command that still carries API keys
+// inline. Shell expansions such as $EVAL_MODEL_API_KEY are not counted.
+func EmbedsEvaluationKeys(cmd string) bool {
+	if !strings.Contains(cmd, "evalscope") {
+		return false
+	}
+	if literalAPIKeyFlag(cmd) {
+		return true
+	}
+	for _, sub := range evaluationJudgeKey.FindAllStringSubmatch(cmd, -1) {
+		if len(sub) >= 3 && sub[2] != "" && !isShellEnvRef(sub[2]) {
+			return true
+		}
+	}
+	return false
+}
+
+// RedactEvaluationKeys removes embedded model and judge API keys from an evalscope command. Shell
+// expansions of environment variables stay as they are. Commands that are not of evalscope are
+// returned as they are.
+func RedactEvaluationKeys(cmd string) string {
+	if !strings.Contains(cmd, "evalscope") {
+		return cmd
+	}
+	cmd = redactAPIKeyFlags(cmd)
+	return evaluationJudgeKey.ReplaceAllStringFunc(cmd, func(match string) string {
+		sub := evaluationJudgeKey.FindStringSubmatch(match)
+		if len(sub) < 3 || isShellEnvRef(sub[2]) {
+			return match
+		}
+		return sub[1] + "[REDACTED]"
+	})
+}
+
 // HoldsEvaluationKeys returns true if the workload is the evaluation of an ops job that takes API
-// keys from a Secret. The user it belongs to may use the keys through it but not read them.
+// keys from a Secret or still embeds them in its command. The user it belongs to may use the keys
+// through it but not read them.
 func HoldsEvaluationKeys(w *v1.Workload) bool {
 	if !IsOpsJob(w) || v1.GetOpsJobType(w) != string(v1.OpsJobEvaluationType) {
 		return false
 	}
 	for _, s := range w.Spec.Secrets {
 		if s.AsEnv {
+			return true
+		}
+	}
+	for _, ep := range w.Spec.EntryPoints {
+		if EmbedsEvaluationKeys(ep) {
 			return true
 		}
 	}

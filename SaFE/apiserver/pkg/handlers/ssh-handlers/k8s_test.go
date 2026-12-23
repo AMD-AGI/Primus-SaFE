@@ -205,6 +205,10 @@ func TestAuthUser(t *testing.T) {
 	evaluation.Labels[v1.OpsJobIdLabel] = "wl-1"
 	evaluation.Labels[v1.OpsJobTypeLabel] = string(v1.OpsJobEvaluationType)
 	testifyassert.NoError(t, h.authUser(context.Background(), &UserInfo{User: "owner"}, evaluation))
+	legacy := evaluation.DeepCopy()
+	legacy.Spec.EntryPoints = []string{`timeout 60 evalscope eval --api-key sk-VALUE --datasets d`}
+	testifyassert.Error(t, h.authUser(context.Background(), &UserInfo{User: "owner"}, legacy))
+	testifyassert.Error(t, refuseLimitedSession(&SessionInfo{limitedCredential: true}, legacy))
 	evaluation.Spec.Secrets = []v1.SecretEntity{{Id: "wl-1-keys", Type: v1.SecretGeneral, AsEnv: true}}
 	testifyassert.Error(t, h.authUser(context.Background(), &UserInfo{User: "owner"}, evaluation))
 	testifyassert.Error(t, h.authUserAsRequestIdentity(context.Background(), &UserInfo{User: "owner"}, evaluation))

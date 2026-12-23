@@ -240,10 +240,15 @@ func TestFaultList_IsBounded(t *testing.T) {
 	}
 }
 
-// fault_list asks the API for at most 500 faults.
+// fault_list asks the API for at most 500 faults, including when the limit arrives as a string.
 func TestFaultList_LimitIsClamped(t *testing.T) {
 	t.Parallel()
-	for args, want := range map[string]string{`{"limit":1000000}`: "500", `{"limit":20}`: "20", `{}`: ""} {
+	for args, want := range map[string]string{
+		`{"limit":1000000}`:    "500",
+		`{"limit":"1000000"}`:  "500",
+		`{"limit":20}`:         "20",
+		`{}`:                   "",
+	} {
 		b := newBackend(t, `{"totalCount":0,"items":[]}`)
 		if _, err := b.call(t, "fault_list", args); err != nil {
 			t.Fatal(err)
@@ -251,5 +256,8 @@ func TestFaultList_LimitIsClamped(t *testing.T) {
 		if got := b.requests()[0].Query.Get("limit"); got != want {
 			t.Fatalf("%s: limit %q, want %q", args, got, want)
 		}
+	}
+	if _, err := newBackend(t, `{"totalCount":0,"items":[]}`).call(t, "fault_list", `{"limit":"nope"}`); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("string that is no integer must be refused: %v", err)
 	}
 }
