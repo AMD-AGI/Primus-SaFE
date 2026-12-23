@@ -174,7 +174,7 @@ func (t *SSETransport) HandleMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 
-	klog.V(4).Infof("MCP SSE: Received message for session %s: %s", sessionID, string(body))
+	klog.V(4).Infof("MCP SSE: Received message for session %s: %d bytes", sessionID, len(body))
 
 	session.mu.Lock()
 	session.lastActive = time.Now()

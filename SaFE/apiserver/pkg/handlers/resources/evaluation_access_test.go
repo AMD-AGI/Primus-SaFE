@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -130,6 +131,53 @@ func TestEvaluation_ChecksWhatItUses(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.wantWorkspace, v1.GetWorkspaceId(job))
+		})
+	}
+}
+
+// An evaluation runs with the judge it names: a judge that cannot be looked up refuses the
+// evaluation and leaves no task behind.
+func TestEvaluation_NeedsTheJudgeItNames(t *testing.T) {
+	model := &dbclient.Model{ID: "public", DisplayName: "public", ModelName: "m1", SourceURL: "http://m"}
+	for _, tc := range []struct {
+		name, judgeType string
+		lookupErr       error
+	}{
+		{"model found", "remote_api", nil},
+		{"model lookup fails", "remote_api", errors.New("db is away")},
+		{"workload lookup fails", "local_workload", errors.New("db is away")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, db := accessHandler(t)
+			db.EXPECT().GetModelByID(gomock.Any(), "public").Return(model, nil)
+			db.EXPECT().GetDataset(gomock.Any(), "shared").Return(&dbclient.Dataset{DatasetId: "shared", DisplayName: "d", DatasetType: "evaluation"}, nil).AnyTimes()
+			judge := &dbclient.Model{ID: "judge", DisplayName: "judge", ModelName: "j1", SourceURL: "http://j"}
+			if tc.judgeType == "remote_api" {
+				db.EXPECT().GetModelByID(gomock.Any(), "judge").Return(judge, tc.lookupErr)
+			} else {
+				db.EXPECT().GetWorkload(gomock.Any(), "judge").Return(nil, tc.lookupErr)
+			}
+			if tc.lookupErr == nil {
+				db.EXPECT().UpsertEvaluationTask(gomock.Any(), gomock.Any()).Return(nil)
+				db.EXPECT().UpdateEvaluationTaskOpsJobId(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			}
+			body, err := json.Marshal(map[string]any{"name": "eval", "type": "evaluation", "inputs": []v1.Parameter{
+				{Name: v1.ParameterEvalServiceId, Value: "public"},
+				{Name: v1.ParameterEvalServiceType, Value: "remote_api"},
+				{Name: v1.ParameterEvalBenchmarks, Value: `[{"datasetId":"shared"}]`},
+				{Name: v1.ParameterWorkspace, Value: "ws1"},
+				{Name: "eval.judge", Value: fmt.Sprintf(`{"serviceId":"judge","serviceType":%q}`, tc.judgeType)},
+			}})
+			require.NoError(t, err)
+
+			job, err := h.generateEvaluationJob(accessContext("member1", http.MethodPost, string(body)), body)
+			if tc.lookupErr != nil {
+				require.ErrorContains(t, err, "judge")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "j1", job.GetParameter(v1.ParameterJudgeModel).Value)
+			require.Equal(t, "http://j", job.GetParameter(v1.ParameterJudgeEndpoint).Value)
 		})
 	}
 }

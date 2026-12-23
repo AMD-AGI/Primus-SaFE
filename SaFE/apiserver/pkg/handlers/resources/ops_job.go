@@ -1640,7 +1640,8 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 
 	// Parse judge config to get judge service info for task record
 	var judgeServiceId, judgeServiceType, judgeServiceName string
-	judgeAllowed := false // the judge was found and the user may read it
+	var judgeDbModel *dbclient.Model
+	var judgeWorkload *dbclient.Workload
 	if judgeJSON != "" {
 		var judgeConfig struct {
 			ServiceId   string `json:"serviceId"`
@@ -1651,21 +1652,21 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 			judgeServiceType = judgeConfig.ServiceType
 			// Get judge service display name
 			if judgeConfig.ServiceType == "remote_api" {
-				if judgeDbModel, err := h.dbClient.GetModelByID(ctx, judgeConfig.ServiceId); err == nil && judgeDbModel != nil {
-					if err = h.authEvaluationModel(c, judgeDbModel); err != nil {
-						return nil, err
-					}
-					judgeAllowed = true
-					judgeServiceName = judgeDbModel.DisplayName
+				if judgeDbModel, err = h.dbClient.GetModelByID(ctx, judgeConfig.ServiceId); err != nil {
+					return nil, commonerrors.NewBadRequest(fmt.Sprintf("judge model not found: %s", judgeConfig.ServiceId))
 				}
+				if err = h.authEvaluationModel(c, judgeDbModel); err != nil {
+					return nil, err
+				}
+				judgeServiceName = judgeDbModel.DisplayName
 			} else if judgeConfig.ServiceType == "local_workload" {
-				if judgeWorkload, err := h.dbClient.GetWorkload(ctx, judgeConfig.ServiceId); err == nil && judgeWorkload != nil {
-					if err = h.authEvaluationWorkload(c, requestUser, judgeWorkload); err != nil {
-						return nil, err
-					}
-					judgeAllowed = true
-					judgeServiceName = judgeWorkload.DisplayName
+				if judgeWorkload, err = h.dbClient.GetWorkload(ctx, judgeConfig.ServiceId); err != nil {
+					return nil, commonerrors.NewBadRequest(fmt.Sprintf("judge workload not found: %s", judgeConfig.ServiceId))
 				}
+				if err = h.authEvaluationWorkload(c, requestUser, judgeWorkload); err != nil {
+					return nil, err
+				}
+				judgeServiceName = judgeWorkload.DisplayName
 			}
 		}
 	}
@@ -1714,82 +1715,64 @@ func (h *Handler) generateEvaluationJob(c *gin.Context, body []byte) (*v1.OpsJob
 		inputs = append(inputs, v1.Parameter{Name: v1.ParameterWorkspace, Value: workspaceId})
 	}
 	// Add judge model parameters if provided
-	if judgeAllowed {
-		var judgeConfig struct {
-			ServiceId   string `json:"serviceId"`   // Model ID or Workload ID
-			ServiceType string `json:"serviceType"` // "remote_api" or "local_workload"
+	if judgeDbModel != nil || judgeWorkload != nil {
+		var judgeModelName, judgeEndpoint, judgeAPIKey string
+
+		if judgeDbModel != nil {
+			judgeModelName = judgeDbModel.ModelName
+			judgeEndpoint = judgeDbModel.SourceURL
+
+			// Get API Key from K8s Model CR's Secret reference
+			judgeK8sModel := &v1.Model{}
+			if err := h.Get(ctx, client.ObjectKey{Name: judgeDbModel.ID}, judgeK8sModel); err != nil {
+				klog.ErrorS(err, "failed to get K8s Model CR for judge model", "serviceId", judgeServiceId)
+			} else if judgeK8sModel.Spec.Source.ApiKey != nil && judgeK8sModel.Spec.Source.ApiKey.Name != "" {
+				secret, err := h.getAdminSecret(ctx, judgeK8sModel.Spec.Source.ApiKey.Name)
+				if err != nil {
+					klog.ErrorS(err, "failed to get secret for judge model API key", "secretName", judgeK8sModel.Spec.Source.ApiKey.Name)
+				} else {
+					for _, key := range []string{"api-key", "apiKey", "token", "api_key"} {
+						if val, ok := secret.Data[key]; ok && len(val) > 0 {
+							judgeAPIKey = string(val)
+							klog.InfoS("got judge model API key from secret", "serviceId", judgeServiceId)
+							break
+						}
+					}
+				}
+			}
+		} else {
+			// Get K8s Workload to extract endpoint and model name
+			k8sWorkload := &v1.Workload{}
+			if err := h.Get(ctx, client.ObjectKey{
+				Name:      judgeWorkload.WorkloadId,
+				Namespace: judgeWorkload.Workspace,
+			}, k8sWorkload); err != nil {
+				klog.ErrorS(err, "failed to get K8s Workload for judge", "workloadId", judgeWorkload.WorkloadId)
+			} else {
+				judgeEndpoint = fmt.Sprintf("http://%s.%s.svc.cluster.local:8000/v1",
+					commonworkload.GetK8sServiceName(k8sWorkload), judgeWorkload.Workspace)
+
+				// Extract served model name from workload
+				entryPoint := ""
+				if len(k8sWorkload.Spec.EntryPoints) > 0 {
+					entryPoint = k8sWorkload.Spec.EntryPoints[0]
+				}
+				judgeModelName = extractServedModelName(entryPoint, judgeWorkload.EntryPoints)
+				if judgeModelName == "" {
+					judgeModelName = judgeWorkload.DisplayName
+				}
+			}
 		}
-		if err := json.Unmarshal([]byte(judgeJSON), &judgeConfig); err == nil && judgeConfig.ServiceId != "" {
-			var judgeModelName, judgeEndpoint, judgeAPIKey string
 
-			if judgeConfig.ServiceType == "remote_api" {
-				// Remote API model - get from Model table
-				judgeDbModel, err := h.dbClient.GetModelByID(ctx, judgeConfig.ServiceId)
-				if err != nil {
-					klog.ErrorS(err, "failed to get judge model from database", "serviceId", judgeConfig.ServiceId)
-				} else if judgeDbModel != nil {
-					judgeModelName = judgeDbModel.ModelName
-					judgeEndpoint = judgeDbModel.SourceURL
-
-					// Get API Key from K8s Model CR's Secret reference
-					judgeK8sModel := &v1.Model{}
-					if err := h.Get(ctx, client.ObjectKey{Name: judgeDbModel.ID}, judgeK8sModel); err != nil {
-						klog.ErrorS(err, "failed to get K8s Model CR for judge model", "serviceId", judgeConfig.ServiceId)
-					} else if judgeK8sModel.Spec.Source.ApiKey != nil && judgeK8sModel.Spec.Source.ApiKey.Name != "" {
-						secret, err := h.getAdminSecret(ctx, judgeK8sModel.Spec.Source.ApiKey.Name)
-						if err != nil {
-							klog.ErrorS(err, "failed to get secret for judge model API key", "secretName", judgeK8sModel.Spec.Source.ApiKey.Name)
-						} else {
-							for _, key := range []string{"api-key", "apiKey", "token", "api_key"} {
-								if val, ok := secret.Data[key]; ok && len(val) > 0 {
-									judgeAPIKey = string(val)
-									klog.InfoS("got judge model API key from secret", "serviceId", judgeConfig.ServiceId)
-									break
-								}
-							}
-						}
-					}
-				}
-			} else if judgeConfig.ServiceType == "local_workload" {
-				// Local workload - get endpoint from Workload
-				judgeWorkload, err := h.dbClient.GetWorkload(ctx, judgeConfig.ServiceId)
-				if err != nil {
-					klog.ErrorS(err, "failed to get judge workload from database", "serviceId", judgeConfig.ServiceId)
-				} else if judgeWorkload != nil {
-					// Get K8s Workload to extract endpoint and model name
-					k8sWorkload := &v1.Workload{}
-					if err := h.Get(ctx, client.ObjectKey{
-						Name:      judgeWorkload.WorkloadId,
-						Namespace: judgeWorkload.Workspace,
-					}, k8sWorkload); err != nil {
-						klog.ErrorS(err, "failed to get K8s Workload for judge", "workloadId", judgeWorkload.WorkloadId)
-					} else {
-						judgeEndpoint = fmt.Sprintf("http://%s.%s.svc.cluster.local:8000/v1",
-							commonworkload.GetK8sServiceName(k8sWorkload), judgeWorkload.Workspace)
-
-						// Extract served model name from workload
-						entryPoint := ""
-						if len(k8sWorkload.Spec.EntryPoints) > 0 {
-							entryPoint = k8sWorkload.Spec.EntryPoints[0]
-						}
-						judgeModelName = extractServedModelName(entryPoint, judgeWorkload.EntryPoints)
-						if judgeModelName == "" {
-							judgeModelName = judgeWorkload.DisplayName
-						}
-					}
-				}
-			}
-
-			// Add judge parameters to inputs
-			if judgeModelName != "" {
-				inputs = append(inputs, v1.Parameter{Name: v1.ParameterJudgeModel, Value: judgeModelName})
-			}
-			if judgeEndpoint != "" {
-				inputs = append(inputs, v1.Parameter{Name: v1.ParameterJudgeEndpoint, Value: judgeEndpoint})
-			}
-			if judgeAPIKey != "" {
-				inputs = append(inputs, v1.Parameter{Name: v1.ParameterJudgeApiKey, Value: judgeAPIKey})
-			}
+		// Add judge parameters to inputs
+		if judgeModelName != "" {
+			inputs = append(inputs, v1.Parameter{Name: v1.ParameterJudgeModel, Value: judgeModelName})
+		}
+		if judgeEndpoint != "" {
+			inputs = append(inputs, v1.Parameter{Name: v1.ParameterJudgeEndpoint, Value: judgeEndpoint})
+		}
+		if judgeAPIKey != "" {
+			inputs = append(inputs, v1.Parameter{Name: v1.ParameterJudgeApiKey, Value: judgeAPIKey})
 		}
 	}
 
