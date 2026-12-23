@@ -88,12 +88,20 @@ const gpusLateral = ` LEFT JOIN LATERAL (
 
 // deletedLateral derives when a workload row (alias w) was deleted from its instances, as
 // x.deleted_at, for a row that stores none: only SaFE's workload push stores it, as with gpu_request.
-// The pods of a deleted object are deleted with it, so the workload was deleted when the last of its
-// pods was, once every one has ended and been deleted. A pod with neither pod_status nor containers
-// was gone before telemetry-gateway first listed the cluster's pods: it writes the containers of
-// every pod it sees. While a job replaces its only pod, the workload reads as deleted until the new
-// pod is recorded. The two are read off the row as JSON, so a database without the columns
-// (storeSchema) reads none.
+//
+// It is derived only for an object SaFE dispatched that keeps its pods as long as it is there: a
+// PyTorchJob, Job or Sandbox with a parent. The row of the SaFE Workload itself, which has no parent
+// or the origin primus-safe, gets none: SaFE may dispatch it again hours after its pods were deleted.
+// Nor does an object that may outlive its pods, such as a Deployment scaled to zero, the ReplicaSet
+// of an earlier rollout or a RayJob whose cluster was shut down.
+//
+// The pods of such an object are deleted with it, so it was deleted when the last of them was, once
+// every one has ended and been deleted. A pod with neither pod_status nor containers was gone before
+// telemetry-gateway first listed the cluster's pods: it writes the containers of every pod it sees.
+// Two limits: while a job replaces its only pod, it reads as deleted until the new pod is recorded;
+// and one deleted while telemetry-gateway was down never does, as a pod that went away unseen is
+// closed without a deletion. pod_status and containers are read off the row as JSON, so a database
+// without the columns (storeSchema) reads none.
 const deletedLateral = ` LEFT JOIN LATERAL (
 	SELECT CASE WHEN BOOL_AND(i.ended AND (i.unseen OR i.requested_at IS NOT NULL)) THEN MAX(i.requested_at) END AS deleted_at
 	FROM (
@@ -103,7 +111,9 @@ const deletedLateral = ` LEFT JOIN LATERAL (
 		FROM workload_instance_reference r
 		JOIN workload_instances wi ON wi.infra_type = r.infra_type AND wi.instance_id = r.instance_id
 		CROSS JOIN LATERAL (SELECT to_jsonb(wi) AS pod) p
-		WHERE w.deleted_at IS NULL AND r.workload_uid = w.uid
+		WHERE w.deleted_at IS NULL AND w.kind IN ('PyTorchJob', 'Job', 'Sandbox')
+		  AND COALESCE(w.parent_uid, '') <> '' AND COALESCE(w.origin, '') <> '` + originSaFE + `'
+		  AND r.workload_uid = w.uid
 	) i
 ) x ON TRUE`
 

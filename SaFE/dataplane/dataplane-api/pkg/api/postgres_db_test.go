@@ -697,22 +697,34 @@ func TestDerivedGPURequestOnPostgres(t *testing.T) {
 }
 
 // A row that stores no deletion was deleted when the last of its pods was, once every pod has ended
-// and been deleted; a stored one is never replaced. A database without pod_status derives none.
+// and been deleted; a stored one is never replaced. The SaFE Workload of a deleted job, and an object
+// that may outlive its pods, have none, nor does a database without pod_status derive any.
 func TestDerivedDeletionOnPostgres(t *testing.T) {
 	db := postgresDB(t)
 	seedDB(t, db,
 		`ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS containers JSONB`,
 		`ALTER TABLE workload_instances ADD COLUMN IF NOT EXISTS pod_status JSONB`,
-		`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid, deleted_at, created_at) VALUES
-		  ('x-deleted', 'kubernetes', 'PyTorchJob', 'deleted', 'ns', 'x-deleted', NULL, '2026-12-01T00:00:00Z'),
-		  ('x-restarted', 'kubernetes', 'PyTorchJob', 'restarted', 'ns', 'x-restarted', NULL, '2026-12-01T00:01:00Z'),
-		  ('x-finished', 'kubernetes', 'PyTorchJob', 'finished', 'ns', 'x-finished', NULL, '2026-12-01T00:02:00Z'),
-		  ('x-terminating', 'kubernetes', 'PyTorchJob', 'terminating', 'ns', 'x-terminating', NULL, '2026-12-01T00:03:00Z'),
-		  ('x-across', 'kubernetes', 'PyTorchJob', 'across', 'ns', 'x-across', NULL, '2026-12-01T00:04:00Z'),
-		  ('x-before', 'kubernetes', 'PyTorchJob', 'before', 'ns', 'x-before', NULL, '2026-12-01T00:05:00Z'),
-		  ('x-stored', 'kubernetes', 'Workload', 'stored', 'ns', 'x-stored', '2026-12-01T09:00:00Z', '2026-12-01T00:06:00Z'),
-		  ('x-none', 'kubernetes', 'PyTorchJob', 'none', 'ns', 'x-none', NULL, '2026-12-01T00:07:00Z'),
-		  ('x-seen', 'kubernetes', 'PyTorchJob', 'seen', 'ns', 'x-seen', NULL, '2026-12-01T00:08:00Z')`,
+		`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid, parent_uid, deleted_at, created_at) VALUES
+		  ('x-deleted', 'kubernetes', 'PyTorchJob', 'deleted', 'ns', 'x-deleted', 's-1', NULL, '2026-12-01T00:00:00Z'),
+		  ('x-restarted', 'kubernetes', 'PyTorchJob', 'restarted', 'ns', 'x-restarted', 's-1', NULL, '2026-12-01T00:01:00Z'),
+		  ('x-finished', 'kubernetes', 'PyTorchJob', 'finished', 'ns', 'x-finished', 's-1', NULL, '2026-12-01T00:02:00Z'),
+		  ('x-terminating', 'kubernetes', 'PyTorchJob', 'terminating', 'ns', 'x-terminating', 's-1', NULL, '2026-12-01T00:03:00Z'),
+		  ('x-across', 'kubernetes', 'PyTorchJob', 'across', 'ns', 'x-across', 's-1', NULL, '2026-12-01T00:04:00Z'),
+		  ('x-before', 'kubernetes', 'PyTorchJob', 'before', 'ns', 'x-before', 's-1', NULL, '2026-12-01T00:05:00Z'),
+		  ('x-stored', 'kubernetes', 'Workload', 'stored', 'ns', 'x-stored', 's-1', '2026-12-01T09:00:00Z', '2026-12-01T00:06:00Z'),
+		  ('x-none', 'kubernetes', 'PyTorchJob', 'none', 'ns', 'x-none', 's-1', NULL, '2026-12-01T00:07:00Z'),
+		  ('x-seen', 'kubernetes', 'PyTorchJob', 'seen', 'ns', 'x-seen', 's-1', NULL, '2026-12-01T00:08:00Z')`,
+		// A preempted job, whose SaFE Workload waits to be dispatched again: as telemetry-gateway writes the
+		// two rows, and as SaFE pushes the Workload, here one with a parent.
+		`INSERT INTO workload (uid, infra_type, kind, name, namespace, root_uid, parent_uid, origin, phase, created_at) VALUES
+		  ('x-preempted', 'kubernetes', 'PyTorchJob', 'preempted', 'ns', 'x-queued', 'x-queued', '', '', '2026-12-01T00:09:00Z'),
+		  ('x-queued', 'kubernetes', 'PyTorchJob', 'preempted', 'ns', 'x-queued', NULL, '', '', '2026-12-01T00:09:00Z'),
+		  ('x-pushed', 'kubernetes', 'Job', 'pushed', 'ns', 's-1', 's-1', 'primus-safe', 'Pending', '2026-12-01T00:10:00Z'),
+		  ('x-scaled', 'kubernetes', 'Deployment', 'scaled', 'ns', 's-1', 's-1', '', '', '2026-12-01T00:11:00Z')`,
+		`INSERT INTO workload_instances (instance_id, infra_type, name, state, end_time, pod_status) VALUES
+		  ('xi1', 'kubernetes', 'i-0', 'FAILED', '2026-12-01T01:00:00Z', '{"deletion":{"requested_at":"2026-12-01T02:00:00Z","phase":"Running"}}')`,
+		`INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		  ('kubernetes', 'xi1', 'x-preempted'), ('kubernetes', 'xi1', 'x-queued'), ('kubernetes', 'xi1', 'x-pushed'), ('kubernetes', 'xi1', 'x-scaled')`,
 		`INSERT INTO workload_instances (instance_id, infra_type, name, state, end_time, pod_status) VALUES
 		  ('xa1', 'kubernetes', 'a-0', 'COMPLETED', '2026-12-01T01:00:00Z', '{"deletion":{"requested_at":"2026-12-01T02:00:00Z","phase":"Succeeded"}}'),
 		  ('xa2', 'kubernetes', 'a-1', 'CANCELLED', NULL, '{"deletion":{"requested_at":"2026-12-01T02:00:01Z","phase":"Running"}}'),
@@ -751,7 +763,8 @@ func TestDerivedDeletionOnPostgres(t *testing.T) {
 		}
 		return out
 	}
-	want := map[string]any{"x-deleted": "2026-12-01T02:00:01.000Z", "x-across": "2026-12-01T04:00:00.000Z", "x-stored": "2026-12-01T09:00:00.000Z"}
+	want := map[string]any{"x-deleted": "2026-12-01T02:00:01.000Z", "x-across": "2026-12-01T04:00:00.000Z", "x-stored": "2026-12-01T09:00:00.000Z",
+		"x-preempted": "2026-12-01T02:00:00.000Z"}
 	if got := deletions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("deleted_at = %v, want %v", got, want)
 	}
