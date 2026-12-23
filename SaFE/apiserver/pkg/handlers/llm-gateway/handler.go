@@ -200,14 +200,22 @@ func (h *Handler) CreateBinding(c *gin.Context) {
 
 // changeBinding runs change while it holds the lock of the binding stored under email, and reports
 // whether it succeeded. A failure is answered to the caller. The work has its own deadline, so a
-// caller that disconnects does not leave it half done.
+// caller that disconnects does not leave it half done, and the lock outlives it by the time an undo
+// may take (restoreApimKey).
 func (h *Handler) changeBinding(c *gin.Context, email string, change func(context.Context) error) bool {
-	opCtx, cancel := context.WithTimeout(context.Background(), createBindingOperationTimeout)
-	defer cancel()
+	lockCtx, cancelLock := context.WithTimeout(context.Background(), createBindingOperationTimeout+litellmRollbackTimeout)
+	defer cancelLock()
 
-	err := h.withLLMBindingAdvisoryLock(opCtx, email, change)
+	err := h.withLLMBindingAdvisoryLock(lockCtx, email, func(lockedCtx context.Context) error {
+		opCtx, cancel := context.WithTimeout(lockedCtx, createBindingOperationTimeout)
+		defer cancel()
+		return change(opCtx)
+	})
 	if errors.Is(err, dbclient.ErrLLMBindingLockBusy) {
 		err = commonerrors.NewConflict("LLM binding operation already in progress, please retry")
+	} else if err != nil && !commonerrors.IsPrimus(err) {
+		klog.ErrorS(err, "LLM Gateway: the change of a binding failed", "email", email)
+		err = commonerrors.NewInternalError("service temporarily unavailable, please try again later")
 	}
 	if err != nil {
 		apiutils.AbortWithApiError(c, err)
@@ -352,7 +360,7 @@ func (h *Handler) replaceApimKey(ctx context.Context, existing *dbclient.LLMGate
 	if err != nil {
 		klog.ErrorS(err, op+": failed to encrypt APIM Key", "email", email)
 		if restorable {
-			_ = h.litellmClient.UpdateKeyMetadata(ctx, existing.LiteLLMKeyHash, oldApimKey, email)
+			h.restoreApimKey(ctx, existing.LiteLLMKeyHash, oldApimKey, email)
 		}
 		return commonerrors.NewInternalError("service temporarily unavailable, please try again later")
 	}
@@ -361,11 +369,21 @@ func (h *Handler) replaceApimKey(ctx context.Context, existing *dbclient.LLMGate
 	if err := h.dbClient.UpdateLLMBinding(ctx, existing); err != nil {
 		klog.ErrorS(err, op+": DB save failed, rolling back LiteLLM key", "email", email)
 		if restorable {
-			_ = h.litellmClient.UpdateKeyMetadata(ctx, existing.LiteLLMKeyHash, oldApimKey, email)
+			h.restoreApimKey(ctx, existing.LiteLLMKeyHash, oldApimKey, email)
 		}
 		return commonerrors.NewInternalError("failed to update binding, please try again later")
 	}
 	return nil
+}
+
+// restoreApimKey puts the previous APIM key back into the metadata of the LiteLLM key after a failed
+// change. It has its own deadline, because the one of the change may be what has passed.
+func (h *Handler) restoreApimKey(ctx context.Context, tokenHash, apimKey, email string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), litellmRollbackTimeout)
+	defer cancel()
+	if err := h.litellmClient.UpdateKeyMetadata(cleanupCtx, tokenHash, apimKey, email); err != nil {
+		klog.ErrorS(err, "LLM Gateway: failed to restore the previous APIM key", "email", email)
+	}
 }
 
 func (h *Handler) createLiteLLMKeyWithRecovery(ctx context.Context, email, apimKey string) (*CreateKeyResponse, error) {

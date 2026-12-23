@@ -1001,6 +1001,55 @@ func TestBindingChangeFailures(t *testing.T) {
 	}
 }
 
+// TestReplaceApimKeyRestoresAfterItsDeadline checks that the previous APIM key is put back when the deadline of the change
+// is what stopped the row from being saved.
+func TestReplaceApimKeyRestoresAfterItsDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	litellm := newFakeLiteLLM(t)
+	mockDB := mock_client.NewMockInterface(gomock.NewController(t))
+	mockDB.EXPECT().UpdateLLMBinding(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ *dbclient.LLMGatewayUserBinding) error {
+		cancel()
+		return ctx.Err()
+	})
+	handler := newTestHandler(t, mockDB, litellm.srv)
+
+	assert.Error(t, handler.replaceApimKey(ctx, seededBinding("old-apim-key"), autoTestEmail, "new-apim-key", "test"))
+	if assert.Len(t, litellm.updated, 2) {
+		assert.Equal(t, "old-apim-key", litellm.updated[1]["apim_key"])
+	}
+}
+
+// lockStub runs the callback as the lock of a binding does, then returns err. It keeps the deadline of the lock.
+type lockStub struct {
+	*mock_client.MockInterface
+	err      error
+	deadline time.Time
+}
+
+func (l *lockStub) WithLLMBindingAdvisoryLock(ctx context.Context, _ string, fn func(context.Context) error) error {
+	l.deadline, _ = ctx.Deadline()
+	return errors.Join(fn(ctx), l.err)
+}
+
+// TestChangeBinding checks that the lock outlives the change by the time of an undo, and that a database error of the lock
+// is not shown to the caller.
+func TestChangeBinding(t *testing.T) {
+	lock := &lockStub{err: errors.New("dial tcp db.internal:5432: connection refused")}
+	handler := &Handler{dbClient: lock}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPut, "/binding", nil)
+
+	var deadline time.Time
+	assert.False(t, handler.changeBinding(c, "a@amd.com", func(ctx context.Context) error {
+		deadline, _ = ctx.Deadline()
+		return nil
+	}))
+	assert.InDelta(t, litellmRollbackTimeout.Seconds(), lock.deadline.Sub(deadline).Seconds(), 1)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.NotContains(t, w.Body.String(), "db.internal")
+}
+
 func TestDeleteBinding_FallbackToAlias(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
