@@ -89,6 +89,7 @@ func InitRoutes(engine *gin.Engine, handler *Handler) {
 		mgmt.POST("/binding", middleware.AuditRedacting("llm-binding", "create", "apim_key"), handler.CreateBinding)
 		mgmt.PUT("/binding", middleware.AuditRedacting("llm-binding", "update", "apim_key"), handler.UpdateBinding)
 		mgmt.DELETE("/binding", middleware.Audit("llm-binding"), handler.DeleteBinding)
+		mgmt.DELETE("/binding/*email", middleware.Audit("llm-binding"), handler.DeleteUserBinding)
 		mgmt.GET("/binding", handler.GetBinding)
 		mgmt.GET("/binding/apim-key", handler.RevealApimKey)
 		mgmt.GET("/usage", handler.GetUsage)
@@ -184,27 +185,44 @@ func (h *Handler) CreateBinding(c *gin.Context) {
 		return
 	}
 
-	opCtx, cancel := context.WithTimeout(context.Background(), createBindingOperationTimeout)
-	defer cancel()
-
 	var response BindingResponse
-	if err := h.withLLMBindingAdvisoryLock(opCtx, email, func(lockedCtx context.Context) error {
+	if h.changeBinding(c, email, func(lockedCtx context.Context) error {
 		resp, err := h.createBindingLocked(lockedCtx, email, req.ApimKey)
 		if err != nil {
 			return err
 		}
 		response = *resp
 		return nil
-	}); err != nil {
-		if errors.Is(err, dbclient.ErrLLMBindingLockBusy) {
-			apiutils.AbortWithApiError(c, commonerrors.NewConflict("LLM binding operation already in progress, please retry"))
-			return
-		}
-		apiutils.AbortWithApiError(c, err)
-		return
+	}) {
+		c.JSON(http.StatusCreated, response)
 	}
+}
 
-	c.JSON(http.StatusCreated, response)
+// changeBinding runs change while it holds the lock of the binding stored under email, and reports
+// whether it succeeded. A failure is answered to the caller. The work has its own deadline, so a
+// caller that disconnects does not leave it half done, and the lock outlives it by the time an undo
+// may take (restoreApimKey). Waiting for the lock counts as work.
+func (h *Handler) changeBinding(c *gin.Context, email string, change func(context.Context) error) bool {
+	deadline := time.Now().Add(createBindingOperationTimeout)
+	lockCtx, cancelLock := context.WithDeadline(context.Background(), deadline.Add(litellmRollbackTimeout))
+	defer cancelLock()
+
+	err := h.withLLMBindingAdvisoryLock(lockCtx, email, func(lockedCtx context.Context) error {
+		opCtx, cancel := context.WithDeadline(lockedCtx, deadline)
+		defer cancel()
+		return change(opCtx)
+	})
+	if errors.Is(err, dbclient.ErrLLMBindingLockBusy) {
+		err = commonerrors.NewConflict("LLM binding operation already in progress, please retry")
+	} else if err != nil && !commonerrors.IsPrimus(err) {
+		klog.ErrorS(err, "LLM Gateway: the change of a binding failed", "email", email)
+		err = commonerrors.NewInternalError("service temporarily unavailable, please try again later")
+	}
+	if err != nil {
+		apiutils.AbortWithApiError(c, err)
+		return false
+	}
+	return true
 }
 
 func (h *Handler) withLLMBindingAdvisoryLock(ctx context.Context, email string, fn func(context.Context) error) error {
@@ -343,7 +361,7 @@ func (h *Handler) replaceApimKey(ctx context.Context, existing *dbclient.LLMGate
 	if err != nil {
 		klog.ErrorS(err, op+": failed to encrypt APIM Key", "email", email)
 		if restorable {
-			_ = h.litellmClient.UpdateKeyMetadata(ctx, existing.LiteLLMKeyHash, oldApimKey, email)
+			h.restoreApimKey(ctx, existing.LiteLLMKeyHash, oldApimKey, email)
 		}
 		return commonerrors.NewInternalError("service temporarily unavailable, please try again later")
 	}
@@ -352,11 +370,21 @@ func (h *Handler) replaceApimKey(ctx context.Context, existing *dbclient.LLMGate
 	if err := h.dbClient.UpdateLLMBinding(ctx, existing); err != nil {
 		klog.ErrorS(err, op+": DB save failed, rolling back LiteLLM key", "email", email)
 		if restorable {
-			_ = h.litellmClient.UpdateKeyMetadata(ctx, existing.LiteLLMKeyHash, oldApimKey, email)
+			h.restoreApimKey(ctx, existing.LiteLLMKeyHash, oldApimKey, email)
 		}
 		return commonerrors.NewInternalError("failed to update binding, please try again later")
 	}
 	return nil
+}
+
+// restoreApimKey puts the previous APIM key back into the metadata of the LiteLLM key after a failed
+// change. It has its own deadline, because the one of the change may be what has passed.
+func (h *Handler) restoreApimKey(ctx context.Context, tokenHash, apimKey, email string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), litellmRollbackTimeout)
+	defer cancel()
+	if err := h.litellmClient.UpdateKeyMetadata(cleanupCtx, tokenHash, apimKey, email); err != nil {
+		klog.ErrorS(err, "LLM Gateway: failed to restore the previous APIM key", "email", email)
+	}
 }
 
 func (h *Handler) createLiteLLMKeyWithRecovery(ctx context.Context, email, apimKey string) (*CreateKeyResponse, error) {
@@ -420,19 +448,19 @@ func (h *Handler) UpdateBinding(c *gin.Context) {
 		return
 	}
 
-	existing, err := h.dbClient.GetLLMBindingByEmail(c.Request.Context(), email)
-	if err != nil {
-		klog.ErrorS(err, "UpdateBinding: DB query failed", "email", email)
-		apiutils.AbortWithApiError(c, commonerrors.NewInternalError("service temporarily unavailable, please try again later"))
-		return
-	}
-	if existing == nil {
-		apiutils.AbortWithApiError(c, commonerrors.NewNotFoundWithMessage("no APIM Key bound yet, please bind first"))
-		return
-	}
-
-	if err := h.replaceApimKey(c.Request.Context(), existing, email, req.ApimKey, "UpdateBinding"); err != nil {
-		apiutils.AbortWithApiError(c, err)
+	var existing *dbclient.LLMGatewayUserBinding
+	if !h.changeBinding(c, email, func(lockedCtx context.Context) error {
+		var err error
+		existing, err = h.dbClient.GetLLMBindingByEmail(lockedCtx, email)
+		if err != nil {
+			klog.ErrorS(err, "UpdateBinding: DB query failed", "email", email)
+			return commonerrors.NewInternalError("service temporarily unavailable, please try again later")
+		}
+		if existing == nil {
+			return commonerrors.NewNotFoundWithMessage("no APIM Key bound yet, please bind first")
+		}
+		return h.replaceApimKey(lockedCtx, existing, email, req.ApimKey, "UpdateBinding")
+	}) {
 		return
 	}
 
@@ -452,27 +480,53 @@ func (h *Handler) DeleteBinding(c *gin.Context) {
 		apiutils.AbortWithApiError(c, commonerrors.NewBadRequest("unable to identify user email"))
 		return
 	}
+	h.deleteBinding(c, email)
+}
 
-	existing, err := h.dbClient.GetLLMBindingByEmail(c.Request.Context(), email)
-	if err != nil {
-		klog.ErrorS(err, "DeleteBinding: DB query failed", "email", email)
-		apiutils.AbortWithApiError(c, commonerrors.NewInternalError("service temporarily unavailable, please try again later"))
+// DeleteUserBinding handles DELETE /api/v1/llm-gateway/binding/*email
+// It deletes the binding stored under the given name, which may contain slashes, whoever it belongs
+// to. Only a system administrator may call it, and not with a delegated token or a scoped API key.
+func (h *Handler) DeleteUserBinding(c *gin.Context) {
+	if err := authority.RefuseLimitedCredential(c); err != nil {
+		apiutils.AbortWithApiError(c, err)
 		return
 	}
-	if existing == nil {
-		apiutils.AbortWithApiError(c, commonerrors.NewNotFoundWithMessage("no APIM Key bound for "+email))
+	if err := h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
+		Context: c.Request.Context(),
+		UserId:  c.GetString(common.UserId),
+	}, false); err != nil {
+		apiutils.AbortWithApiError(c, err)
 		return
 	}
-
-	if err := h.litellmClient.DeleteKey(c.Request.Context(), existing.LiteLLMKeyHash, existing.KeyAlias); err != nil {
-		klog.ErrorS(err, "DeleteBinding: LiteLLM delete key failed", "email", email)
-		apiutils.AbortWithApiError(c, commonerrors.NewInternalError("LLM service unavailable, please try again later"))
+	email := strings.TrimPrefix(c.Param("email"), "/")
+	if email == "" {
+		apiutils.AbortWithApiError(c, commonerrors.NewBadRequest("the name of the binding is required"))
 		return
 	}
+	h.deleteBinding(c, email)
+}
 
-	if err := h.dbClient.DeleteLLMBinding(c.Request.Context(), email); err != nil {
-		klog.ErrorS(err, "DeleteBinding: DB delete failed", "email", email)
-		apiutils.AbortWithApiError(c, commonerrors.NewInternalError("failed to delete binding, please try again later"))
+// deleteBinding deletes the virtual key of the binding stored under email, then the binding.
+func (h *Handler) deleteBinding(c *gin.Context, email string) {
+	if !h.changeBinding(c, email, func(lockedCtx context.Context) error {
+		existing, err := h.dbClient.GetLLMBindingByEmail(lockedCtx, email)
+		if err != nil {
+			klog.ErrorS(err, "DeleteBinding: DB query failed", "email", email)
+			return commonerrors.NewInternalError("service temporarily unavailable, please try again later")
+		}
+		if existing == nil {
+			return commonerrors.NewNotFoundWithMessage("no APIM Key bound for " + email)
+		}
+		if err := h.litellmClient.DeleteKey(lockedCtx, existing.LiteLLMKeyHash, existing.KeyAlias); err != nil {
+			klog.ErrorS(err, "DeleteBinding: LiteLLM delete key failed", "email", email)
+			return commonerrors.NewInternalError("LLM service unavailable, please try again later")
+		}
+		if err := h.dbClient.DeleteLLMBinding(lockedCtx, email); err != nil {
+			klog.ErrorS(err, "DeleteBinding: DB delete failed", "email", email)
+			return commonerrors.NewInternalError("failed to delete binding, please try again later")
+		}
+		return nil
+	}) {
 		return
 	}
 

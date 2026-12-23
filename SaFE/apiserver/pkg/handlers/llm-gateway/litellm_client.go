@@ -210,7 +210,8 @@ func (c *LiteLLMClient) DeleteKeyByHash(ctx context.Context, tokenHash string) e
 
 // DeleteKey deletes a Virtual Key by its token hash.
 // If the hash-based delete returns 404, it falls back to deleting by key_alias
-// to handle cases where the stored hash doesn't match LiteLLM's record.
+// to handle cases where the stored hash doesn't match LiteLLM's record. A key that
+// is found by neither is already deleted.
 func (c *LiteLLMClient) DeleteKey(ctx context.Context, tokenHash string, keyAlias string) error {
 	err := c.doDeleteKey(ctx, DeleteKeyRequest{Keys: []string{tokenHash}})
 	if err == nil {
@@ -228,11 +229,9 @@ func (c *LiteLLMClient) DeleteKey(ctx context.Context, tokenHash string, keyAlia
 	}
 
 	klog.Warningf("LiteLLM: key not found by hash (404), retrying by alias=%s", keyAlias)
-	if err := c.doDeleteKey(ctx, DeleteKeyRequest{KeyAliases: []string{keyAlias}}); err != nil {
+	if err := c.DeleteKeyByAlias(ctx, keyAlias); err != nil {
 		return fmt.Errorf("failed to delete key by alias %s: %w", keyAlias, err)
 	}
-
-	klog.Infof("LiteLLM: deleted key by alias=%s", keyAlias)
 	return nil
 }
 

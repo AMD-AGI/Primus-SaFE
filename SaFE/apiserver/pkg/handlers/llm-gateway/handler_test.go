@@ -22,7 +22,13 @@ import (
 	"github.com/golang/mock/gomock"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commoncrypto "github.com/AMD-AIG-AIMA/SAFE/common/pkg/crypto"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
@@ -840,6 +846,210 @@ func TestDeleteBinding_NotFound(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+// bindingAdmin returns an access controller that knows a system administrator, a read-only one and an ordinary user.
+func bindingAdmin(t *testing.T) *authority.AccessController {
+	t.Helper()
+	users := []client.Object{}
+	for name, role := range map[string]v1.UserRole{"admin": v1.SystemAdminRole, "reader": v1.SystemAdminReadonlyRole, "member": v1.DefaultRole} {
+		users = append(users, &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: []v1.UserRole{role}}})
+	}
+	scheme := runtime.NewScheme()
+	assert.NoError(t, v1.AddToScheme(scheme))
+	return authority.NewAccessController(fake.NewClientBuilder().WithScheme(scheme).WithObjects(users...).Build())
+}
+
+// TestDeleteUserBinding checks that a system administrator deletes the binding stored under any name, also when its
+// virtual key is already gone, and that nobody else and no limited credential reaches it.
+func TestDeleteUserBinding(t *testing.T) {
+	access := bindingAdmin(t)
+	for _, tt := range []struct {
+		name, user, path, stored string
+		limit                    func(*gin.Context)
+		keyGone                  bool
+		code                     int
+	}{
+		{name: "administrator", user: "admin", path: "3909373a-id", stored: "3909373a-id", code: http.StatusNoContent},
+		{name: "name with a slash", user: "admin", path: "team%2Falice", stored: "team/alice", code: http.StatusNoContent},
+		{name: "virtual key already deleted", user: "admin", path: "a@amd.com", stored: "a@amd.com", keyGone: true, code: http.StatusNoContent},
+		{name: "unknown name", user: "admin", path: "unknown", code: http.StatusNotFound},
+		{name: "no name", user: "admin", path: "", code: http.StatusBadRequest},
+		{name: "read-only administrator", user: "reader", path: "a@amd.com", code: http.StatusForbidden},
+		{name: "ordinary user", user: "member", path: "a@amd.com", code: http.StatusForbidden},
+		{name: "delegated token", user: "admin", path: "%2e%2e", code: http.StatusForbidden, limit: func(c *gin.Context) {
+			c.Set(common.UserType, authority.UserTypeDelegated)
+			c.Set(common.ActorClientId, "svc-bot")
+		}},
+		{name: "scoped API key", user: "admin", path: "%2e%2e", code: http.StatusForbidden, limit: func(c *gin.Context) {
+			c.Set(common.ScopedApiKey, true)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mockDB := mock_client.NewMockInterface(gomock.NewController(t))
+			keyDeletes := 0
+			litellm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				keyDeletes++
+				if tt.keyGone {
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer litellm.Close()
+			handler := newTestHandler(t, mockDB, litellm)
+			handler.accessController = access
+			switch tt.code {
+			case http.StatusNoContent:
+				mockDB.EXPECT().GetLLMBindingByEmail(gomock.Any(), tt.stored).Return(&dbclient.LLMGatewayUserBinding{
+					UserEmail: tt.stored, LiteLLMKeyHash: "hash123456789012345", KeyAlias: tt.stored}, nil)
+				mockDB.EXPECT().DeleteLLMBinding(gomock.Any(), tt.stored).Return(nil)
+			case http.StatusNotFound:
+				mockDB.EXPECT().GetLLMBindingByEmail(gomock.Any(), tt.path).Return(nil, nil)
+			}
+
+			router := gin.New()
+			router.DELETE("/binding", handler.DeleteBinding)
+			router.DELETE("/binding/*email", func(c *gin.Context) {
+				setUserContext(c, tt.user, tt.user+"@amd.com")
+				if tt.limit != nil {
+					tt.limit(c)
+				}
+				handler.DeleteUserBinding(c)
+			})
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/binding/"+tt.path, nil))
+
+			assert.Equal(t, tt.code, w.Code)
+			assert.Equal(t, tt.code == http.StatusNoContent, keyDeletes > 0)
+		})
+	}
+}
+
+// TestBindingChangesTakeTheLock checks that updating and deleting a binding are refused while another change of the same
+// binding runs, and touch neither the row nor the virtual key.
+func TestBindingChangesTakeTheLock(t *testing.T) {
+	const email = "a@amd.com"
+	litellm := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("LiteLLM called") }))
+	defer litellm.Close()
+	db := &lockingDB{MockInterface: mock_client.NewMockInterface(gomock.NewController(t)), locks: &advisoryLocks{held: map[string]bool{email: true}}}
+	handler := newTestHandler(t, db.MockInterface, litellm)
+	handler.dbClient, handler.accessController = db, bindingAdmin(t)
+
+	router := gin.New()
+	as := func(user, name string, next gin.HandlerFunc) gin.HandlerFunc {
+		return func(c *gin.Context) { setUserContext(c, user, name); next(c) }
+	}
+	router.PUT("/binding", as("unknown-user", email, handler.UpdateBinding))
+	router.DELETE("/binding", as("unknown-user", email, handler.DeleteBinding))
+	router.DELETE("/binding/*email", as("admin", "admin", handler.DeleteUserBinding))
+	for _, r := range [][2]string{{http.MethodPut, "/binding"}, {http.MethodDelete, "/binding"}, {http.MethodDelete, "/binding/" + email}} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(r[0], r[1], strings.NewReader(`{"apim_key":"new-apim-key"}`)))
+		assert.Equal(t, http.StatusConflict, w.Code, "%s %s", r[0], r[1])
+	}
+}
+
+// TestBindingChangeFailures checks the answers when a step of updating or deleting a binding fails. The row stays as long
+// as its virtual key is not deleted.
+func TestBindingChangeFailures(t *testing.T) {
+	const email = "a@amd.com"
+	stored := &dbclient.LLMGatewayUserBinding{UserEmail: email, LiteLLMKeyHash: "hash123456789012345", KeyAlias: email}
+	failed := errors.New("db unavailable")
+	for _, tt := range []struct {
+		name, method string
+		binding      *dbclient.LLMGatewayUserBinding
+		getErr       error
+		hashStatus   int // of the delete by hash, 0 when LiteLLM is not asked
+		aliasStatus  int
+		deleteErr    error
+		code         int
+	}{
+		{name: "update, the row cannot be read", method: http.MethodPut, getErr: failed, code: http.StatusInternalServerError},
+		{name: "update, no binding", method: http.MethodPut, code: http.StatusNotFound},
+		{name: "delete, the row cannot be read", method: http.MethodDelete, getErr: failed, code: http.StatusInternalServerError},
+		{name: "delete, LiteLLM fails", method: http.MethodDelete, binding: stored, hashStatus: http.StatusInternalServerError, code: http.StatusInternalServerError},
+		{name: "delete, LiteLLM fails for the alias", method: http.MethodDelete, binding: stored, hashStatus: http.StatusNotFound,
+			aliasStatus: http.StatusInternalServerError, code: http.StatusInternalServerError},
+		{name: "delete, the row cannot be deleted", method: http.MethodDelete, binding: stored, hashStatus: http.StatusOK, deleteErr: failed,
+			code: http.StatusInternalServerError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mockDB := mock_client.NewMockInterface(gomock.NewController(t))
+			litellm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body DeleteKeyRequest
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				if len(body.Keys) > 0 {
+					w.WriteHeader(tt.hashStatus)
+				} else {
+					w.WriteHeader(tt.aliasStatus)
+				}
+			}))
+			defer litellm.Close()
+			handler := newTestHandler(t, mockDB, litellm)
+			mockDB.EXPECT().GetLLMBindingByEmail(gomock.Any(), email).Return(tt.binding, tt.getErr)
+			if tt.deleteErr != nil {
+				mockDB.EXPECT().DeleteLLMBinding(gomock.Any(), email).Return(tt.deleteErr)
+			}
+
+			router := gin.New()
+			router.Use(func(c *gin.Context) { setUserContext(c, "user1", email) })
+			router.PUT("/binding", handler.UpdateBinding)
+			router.DELETE("/binding", handler.DeleteBinding)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(tt.method, "/binding", strings.NewReader(`{"apim_key":"new-apim-key"}`)))
+			assert.Equal(t, tt.code, w.Code)
+		})
+	}
+}
+
+// TestReplaceApimKeyRestoresAfterItsDeadline checks that the previous APIM key is put back when the deadline of the change
+// is what stopped the row from being saved.
+func TestReplaceApimKeyRestoresAfterItsDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	litellm := newFakeLiteLLM(t)
+	mockDB := mock_client.NewMockInterface(gomock.NewController(t))
+	mockDB.EXPECT().UpdateLLMBinding(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ *dbclient.LLMGatewayUserBinding) error {
+		cancel()
+		return ctx.Err()
+	})
+	handler := newTestHandler(t, mockDB, litellm.srv)
+
+	assert.Error(t, handler.replaceApimKey(ctx, seededBinding("old-apim-key"), autoTestEmail, "new-apim-key", "test"))
+	if assert.Len(t, litellm.updated, 2) {
+		assert.Equal(t, "old-apim-key", litellm.updated[1]["apim_key"])
+	}
+}
+
+// lockStub waits before it runs the callback, as the lock of a binding may, then returns err. It keeps the deadline of
+// the lock.
+type lockStub struct {
+	*mock_client.MockInterface
+	err      error
+	deadline time.Time
+}
+
+func (l *lockStub) WithLLMBindingAdvisoryLock(ctx context.Context, _ string, fn func(context.Context) error) error {
+	l.deadline, _ = ctx.Deadline()
+	time.Sleep(20 * time.Millisecond)
+	return errors.Join(fn(ctx), l.err)
+}
+
+// TestChangeBinding checks that the lock outlives the change by the time of an undo, however long the lock took, and that
+// a database error of the lock is not shown to the caller.
+func TestChangeBinding(t *testing.T) {
+	lock := &lockStub{err: errors.New("dial tcp db.internal:5432: connection refused")}
+	handler := &Handler{dbClient: lock}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPut, "/binding", nil)
+
+	var deadline time.Time
+	assert.False(t, handler.changeBinding(c, "a@amd.com", func(ctx context.Context) error {
+		deadline, _ = ctx.Deadline()
+		return nil
+	}))
+	assert.Equal(t, litellmRollbackTimeout, lock.deadline.Sub(deadline))
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.NotContains(t, w.Body.String(), "db.internal")
 }
 
 func TestDeleteBinding_FallbackToAlias(t *testing.T) {
