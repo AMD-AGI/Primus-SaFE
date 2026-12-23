@@ -370,7 +370,7 @@ func auditReadHandler(resourceType string) gin.HandlerFunc {
 		start := time.Now()
 		body := peekRequestBody(c.Request)
 		c.Next()
-		recordRead(c, start, action, resourceType, requestPathWithQuery(c.Request.URL), body)
+		recordRead(c, start, action, resourceType, requestPathWithQuery(c.Request.URL), body, c.Writer.Status())
 	}
 }
 
@@ -385,6 +385,11 @@ func requestPathWithQuery(u *url.URL) string {
 	if u.RawQuery != "" {
 		p += "?" + u.RawQuery
 	}
+	return cutAuditPath(p)
+}
+
+// cutAuditPath cuts a request path to maxAuditPathSize characters.
+func cutAuditPath(p string) string {
 	if utf8.RuneCountInString(p) <= maxAuditPathSize {
 		return p
 	}
@@ -412,12 +417,18 @@ func peekRequestBody(r *http.Request) string {
 // auditDelegatedRead records a read request (GET) made with a delegated token.
 // Reads are not audited in general, but a party reading a user's data on their
 // behalf must leave a trace of who acted for whom. The record is deliberately
-// lean: no request or response body.
-func auditDelegatedRead(c *gin.Context, startTime time.Time) {
-	recordRead(c, startTime, "read", "", c.Request.URL.Path, "")
+// lean: no request or response body, and of the query only the cluster, which selects
+// the data that the path names.
+func auditDelegatedRead(c *gin.Context, startTime time.Time, status int) {
+	path := c.Request.URL.Path
+	if cluster := c.Query("cluster"); cluster != "" {
+		path += "?cluster=" + url.QueryEscape(cluster)
+	}
+	recordRead(c, startTime, "read", "", cutAuditPath(path), "", status)
 }
 
-func recordRead(c *gin.Context, startTime time.Time, action, resourceType, requestPath, requestBody string) {
+// recordRead sends the audit record of one read request to the buffer.
+func recordRead(c *gin.Context, startTime time.Time, action, resourceType, requestPath, requestBody string, status int) {
 	if auditBuffer == nil {
 		return
 	}
@@ -439,7 +450,7 @@ func recordRead(c *gin.Context, startTime time.Time, action, resourceType, reque
 		ResourceType:   toNullString(resourceType),
 		Action:         toNullString(action),
 		RequestBody:    toNullString(requestBody),
-		ResponseStatus: c.Writer.Status(),
+		ResponseStatus: status,
 		LatencyMs:      sql.NullInt64{Int64: latencyMs, Valid: true},
 		TraceId:        toNullString(traceId),
 		CreateTime:     pq.NullTime{Time: time.Now().UTC(), Valid: true},

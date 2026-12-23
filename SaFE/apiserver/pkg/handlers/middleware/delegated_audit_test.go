@@ -7,6 +7,7 @@ package middleware
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -130,21 +131,46 @@ func TestDirectRequestsAreNotTaggedAsActed(t *testing.T) {
 	require.Equal(t, authority.UserTypeExternal, row.UserType.String)
 }
 
-// TestDelegatedGetThatPanicsIsAudited covers a proxied read whose client goes away: the reverse proxy ends it with a
-// panic after part of the answer is sent.
+// TestDelegatedGetThatPanicsIsAudited covers a read that ends in a panic: before the answer starts, and after a part of
+// it is sent, which is how the reverse proxy ends a read whose client goes away.
 func TestDelegatedGetThatPanicsIsAudited(t *testing.T) {
 	e, ch := delegatedChain(t)
-	e.GET("/proxied", Authorize(), func(c *gin.Context) {
-		c.Status(http.StatusOK)
+	api := e.Group("/panics", gin.RecoveryWithWriter(io.Discard), Authorize())
+	api.GET("/before", func(*gin.Context) { panic("no answer") })
+	api.GET("/after", func(c *gin.Context) {
+		c.String(http.StatusOK, "part")
 		panic(http.ErrAbortHandler)
 	})
-	require.PanicsWithValue(t, http.ErrAbortHandler, func() { call(e, http.MethodGet, "/proxied", "delegated") })
-	select {
-	case row := <-ch:
-		require.Equal(t, "/proxied", row.RequestPath)
-		require.Equal(t, "svc-bot", row.ActorClientId.String)
-	default:
-		t.Fatal("no audit record")
+	for path, status := range map[string]int{"/panics/before": http.StatusInternalServerError, "/panics/after": http.StatusOK} {
+		require.Equal(t, status, call(e, http.MethodGet, path, "delegated").Code)
+		select {
+		case row := <-ch:
+			require.Equal(t, path, row.RequestPath)
+			require.Equal(t, status, row.ResponseStatus, path)
+			require.Equal(t, "svc-bot", row.ActorClientId.String)
+		default:
+			t.Fatal("no audit record for " + path)
+		}
+	}
+}
+
+// TestDelegatedGetAuditPath checks the recorded path: of the query only the cluster, and no more than the column holds.
+func TestDelegatedGetAuditPath(t *testing.T) {
+	e, ch := delegatedChain(t)
+	e.GET("/lens/*path", Authorize(), func(c *gin.Context) { c.Status(http.StatusOK) })
+	long := "/lens/" + strings.Repeat("a", 2*maxAuditPathSize)
+	for target, want := range map[string]string{
+		"/lens/v1/nodes?cluster=c%261&query=private": "/lens/v1/nodes?cluster=c%261",
+		"/lens/v1/nodes?query=private":               "/lens/v1/nodes",
+		long:                                         long[:maxAuditPathSize],
+	} {
+		require.Equal(t, http.StatusOK, call(e, http.MethodGet, target, "delegated").Code)
+		select {
+		case row := <-ch:
+			require.Equal(t, want, row.RequestPath)
+		default:
+			t.Fatal("no audit record for " + target)
+		}
 	}
 }
 
