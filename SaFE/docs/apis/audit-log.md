@@ -288,6 +288,13 @@ Supports multiple values (comma-separated).
 | `playground` | Playground features (models) |
 | `datasets` | Dataset management |
 
+#### LLM Gateway
+
+| Value | Description |
+|-------|-------------|
+| `llm-binding` | A user's binding to the LLM gateway (create, update, delete); the bound key is redacted |
+| `llm-budget` | The budget of that binding (update, delete) |
+
 **Example**: `?resourceType=workloads,nodes,clusters`
 
 ---

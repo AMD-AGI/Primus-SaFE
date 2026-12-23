@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -188,5 +189,33 @@ func TestHandlersAuthenticateThroughAuthorize(t *testing.T) {
 		source, err := os.ReadFile(file)
 		require.NoError(t, err)
 		require.NotContains(t, string(source), "authority.AuthenticateRequest(", "%s: use middleware.Authorize", file)
+	}
+}
+
+// TestLLMGatewayWritesAreAudited checks that each write route of the LLM gateway management API carries the audit
+// middleware, and that a record of a binding holds neither the bound key nor the virtual key of the answer.
+func TestLLMGatewayWritesAreAudited(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "llm-gateway", "handler.go"))
+	require.NoError(t, err)
+	writes := regexp.MustCompile(`mgmt\.(?:POST|PUT|PATCH|DELETE|Any)\(.*`).FindAllString(string(source), -1)
+	require.NotEmpty(t, writes)
+	for _, route := range writes {
+		require.Contains(t, route, "middleware.Audit", route)
+	}
+
+	e, ch := delegatedChain(t)
+	redacting := func(c *gin.Context) { c.Set(auditRedactKey, []string{"apim_key"}) }
+	e.POST("/binding", redacting, auditHandler("llm-binding", "create"), func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"user_email": "alice@example.com", "virtual_key": "V1RTUAL"})
+	})
+	for _, body := range []string{`{"apim_key":"S3CRET"}`, `{"apim_key":["S3CRET"]}`, `S3CRET`} {
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/binding", strings.NewReader(body)))
+		require.Contains(t, w.Body.String(), "V1RTUAL")
+		row := <-ch
+		require.Equal(t, "create llm-binding", row.Action.String)
+		require.NotContains(t, row.RequestBody.String, "S3CRET", body)
+		require.Contains(t, row.ResponseBody.String, "alice@example.com")
+		require.NotContains(t, row.ResponseBody.String, "V1RTUAL")
 	}
 }

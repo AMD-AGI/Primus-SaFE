@@ -86,16 +86,16 @@ func InitRoutes(engine *gin.Engine, handler *Handler) {
 	mgmt := engine.Group("/api/v1/llm-gateway")
 	mgmt.Use(middleware.Authorize())
 	{
-		mgmt.POST("/binding", handler.CreateBinding)
-		mgmt.PUT("/binding", handler.UpdateBinding)
-		mgmt.DELETE("/binding", handler.DeleteBinding)
+		mgmt.POST("/binding", middleware.AuditRedacting("llm-binding", "create", "apim_key"), handler.CreateBinding)
+		mgmt.PUT("/binding", middleware.AuditRedacting("llm-binding", "update", "apim_key"), handler.UpdateBinding)
+		mgmt.DELETE("/binding", middleware.Audit("llm-binding"), handler.DeleteBinding)
 		mgmt.GET("/binding", handler.GetBinding)
 		mgmt.GET("/binding/apim-key", handler.RevealApimKey)
 		mgmt.GET("/usage", handler.GetUsage)
 		mgmt.GET("/summary", handler.GetSummary)
 		mgmt.GET("/budget", handler.GetBudget)
-		mgmt.PUT("/budget", handler.SetBudget)
-		mgmt.DELETE("/budget", handler.RemoveBudget)
+		mgmt.PUT("/budget", middleware.Audit("llm-budget", "update"), handler.SetBudget)
+		mgmt.DELETE("/budget", middleware.Audit("llm-budget"), handler.RemoveBudget)
 		mgmt.GET("/tags/usage", handler.GetTagUsage)
 	}
 
