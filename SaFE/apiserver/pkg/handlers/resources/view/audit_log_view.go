@@ -78,15 +78,16 @@ type AuditLogItem struct {
 	TraceId string `json:"traceId,omitempty"`
 	// CreateTime is when the audit log was created (RFC3339 format)
 	CreateTime string `json:"createTime"`
-	// ActorClientId is the client that acted for the user with a delegated token; absent for a direct request
+	// ActorClientId is the client that acted for the user with a delegated token; absent for a
+	// direct request and for an operation that another service reports
 	ActorClientId string `json:"actorClientId,omitempty"`
 	// TokenJti is the ID of that delegated token
 	TokenJti string `json:"tokenJti,omitempty"`
 }
 
 // CreateAuditLogRequest is one operation that another SaFE service performed for a user and that belongs in SaFE's
-// audit log (POST /api/v1/auditlogs, internal services only). The fields are those of AuditLogItem; CreateTime is
-// when the operation happened (RFC3339), not when it is reported.
+// audit log (POST /api/v1/auditlogs, internal services only). The fields are those of AuditLogItem without the
+// acting client and its token ID; CreateTime is when the operation happened (RFC3339), not when it is reported.
 type CreateAuditLogRequest struct {
 	// UserId is the ID of the user who performed the operation (required)
 	UserId string `json:"userId"`
