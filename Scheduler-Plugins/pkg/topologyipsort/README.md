@@ -176,7 +176,8 @@ that node gets the maximum score and the other candidates get the minimum. A pod
 7. **Sampling**: On a cluster of more than 100 nodes, kube-scheduler by default scores only a part of the nodes
    when many pass the filters. When the planned node is not in that part, the rules above select a free node of
    it for that cycle. The next cycle scores other nodes, possibly none in the rack of the group, so a group can
-   end on more racks than planned. `percentageOfNodesToScore: 100` in the scheduler configuration avoids this
+   end on more racks than planned. `percentageOfNodesToScore: 100` in the scheduler configuration avoids this;
+   the chart sets it by default (`profile.percentageOfNodesToScore`)
 
 ### Queue Sorting
 
