@@ -14,6 +14,8 @@ export interface AuditLog {
   latencyMs: number
   traceId: string
   createTime: string
+  actorClientId?: string
+  tokenJti?: string
 }
 
 export interface ListAuditLogsParams {

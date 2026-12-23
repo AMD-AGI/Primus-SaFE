@@ -735,6 +735,38 @@ func TestExternalScopedKey(t *testing.T) {
 	}
 }
 
+// TestExternalUserName checks the name of a request and of the user record afterwards. A delegated token without a name
+// and a local account have the stored name; an SSO account otherwise follows the credential, also when that names it by
+// its ID.
+func TestExternalUserName(t *testing.T) {
+	delegated := map[string]any{"act": map[string]any{"sub": "svc-bot"}, "scope": "safe.read", "preferred_username": nil}
+	for _, tt := range []struct {
+		name     string
+		accType  v1.UserType
+		claims   map[string]any
+		want     string
+		wantUser string
+	}{
+		{"sso, delegated token without a name", v1.SSOUserType, delegated, "stored", "stored"},
+		{"sso, named by the token", v1.SSOUserType, nil, "alice", "alice"},
+		{"sso, named by its ID", v1.SSOUserType, map[string]any{"preferred_username": extUser}, extUser, extUser},
+		{"local, delegated token without a name", v1.DefaultUserType, delegated, "stored", "stored"},
+		{"local, named by the token", v1.DefaultUserType, nil, "stored", "stored"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newExtEnv(t, nil, false)
+			require.NoError(t, e.cli.Create(context.Background(), &v1.User{
+				ObjectMeta: metav1.ObjectMeta{Name: extUser, Annotations: map[string]string{v1.UserNameAnnotation: "stored"}},
+				Spec:       v1.UserSpec{Type: tt.accType, Roles: []v1.UserRole{v1.DefaultRole}},
+			}))
+			c, err := extParse(t, http.MethodGet, "/api/v1/workloads", e.jwt(tt.claims))
+			require.NoError(t, err)
+			require.Equal(t, tt.want, c.GetString(common.UserName), "the request")
+			require.Equal(t, tt.wantUser, v1.GetUserName(e.user(extUser)), "the user record")
+		})
+	}
+}
+
 func TestExternalDelegatedScope(t *testing.T) {
 	e := newExtEnv(t, nil, false)
 	read := e.delegated("safe.read")

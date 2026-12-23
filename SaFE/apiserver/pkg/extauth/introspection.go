@@ -488,7 +488,7 @@ func (a *IntrospectionAuthenticator) identity(r *introspectionAnswer) (*Identity
 		id.Name = r.Username
 	}
 	if id.Name == "" {
-		id.Name = id.ID
+		id.Name, id.Unnamed = id.ID, true
 	}
 	if id.Email == "" && strings.Contains(r.Username, "@") {
 		id.Email = r.Username
