@@ -131,6 +131,59 @@ func TestEvaluation_CommandPassesTheKeysOn(t *testing.T) {
 	require.Equal(t, map[string]string{"model_id": "judge", "api_url": "http://j", "api_key": testJudgeKey}, judge)
 }
 
+// The names and addresses an evaluation is given reach evalscope and curl as they are: none of
+// them is read by the shell, which holds the keys.
+func TestEvaluation_CommandDoesNotRunItsData(t *testing.T) {
+	bin := t.TempDir()
+	out := filepath.Join(bin, "args")
+	leak := filepath.Join(bin, "leak")
+	record := "#!/bin/bash\nprintf '%s\\0' \"$0\" \"$@\" >> " + out + "\n"
+	for _, name := range []string{"evalscope", "curl"} {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(record), 0o755))
+	}
+	// One value for each way out of a word: substitution, backticks, both quotes and a separator.
+	evil := func(name string) string {
+		return name + "$(env > " + leak + ")`env > " + leak + "`\"; env > " + leak + "; \"'; env > " + leak + "; '"
+	}
+	benchmarks, err := json.Marshal([]BenchmarkConfig{
+		{DatasetName: evil("set1"), DatasetLocalDir: "/" + evil("dir") + "/set1"}, {DatasetName: "set2", DatasetLocalDir: "/data/set2"}})
+	require.NoError(t, err)
+	r := &EvaluationJobReconciler{}
+	command, err := r.buildEvalCommand(context.Background(), evil("http://m"), evil("model"), "key", string(benchmarks), "task1",
+		evil("http://put"), evil("judge"), evil("http://j"), "", 60, 1)
+	require.NoError(t, err)
+
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Dir = bin
+	cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), evalModelKeyEnv + "=" + testModelKey}
+	_, _ = cmd.CombinedOutput() // there is no report to upload, which ends the script with an error
+	_, err = os.Stat(leak)
+	require.True(t, os.IsNotExist(err), "a value was run as a command")
+
+	raw, err := os.ReadFile(out)
+	require.NoError(t, err)
+	args := strings.Split(string(raw), "\x00")
+	for _, want := range []string{evil("http://m") + "/models", evil("model"), evil("http://m"), evil("set1"), "/" + evil("dir"),
+		"/outputs/task1/" + evil("set1"), testModelKey, judgeModelArgs(evil("judge"), evil("http://j"), "")} {
+		require.Contains(t, args, want)
+	}
+
+	// The upload runs when a report exists.
+	reports := filepath.Join(bin, "out'put", "reports")
+	require.NoError(t, os.MkdirAll(reports, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(reports, "r.json"), []byte("{}"), 0o644))
+	require.NoError(t, os.Remove(out))
+	cmd = exec.Command("sh", "-c", r.buildReportUploadScript(filepath.Join(bin, "out'put"), evil("http://put")))
+	cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH")}
+	log, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(log))
+	_, err = os.Stat(leak)
+	require.True(t, os.IsNotExist(err), "the upload address was run as a command")
+	raw, err = os.ReadFile(out)
+	require.NoError(t, err)
+	require.Contains(t, strings.Split(string(raw), "\x00"), evil("http://put"))
+}
+
 // A Secret that has the name already is used when it is the job's own, as after a pass that ended
 // before it made the workload. Any other fails the job.
 func TestEvaluation_UsesOnlyItsOwnSecret(t *testing.T) {

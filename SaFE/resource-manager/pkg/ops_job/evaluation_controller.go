@@ -378,12 +378,12 @@ func (r *EvaluationJobReconciler) buildEvalCommand(ctx context.Context, modelEnd
 	// Pre-flight health check: verify model endpoint is reachable before starting evaluation
 	healthCheck := fmt.Sprintf(`
 echo "Pre-flight check: verifying model endpoint..."
-if ! curl -s -m 10 "%s/models" > /dev/null 2>&1; then
-  echo "Model endpoint %s not reachable" > /dev/termination-log
+if ! curl -s -m 10 %s > /dev/null 2>&1; then
+  echo %s > /dev/termination-log
   exit 1
 fi
 echo "Model endpoint verified successfully"
-`, modelEndpoint, modelEndpoint)
+`, shellQuote(modelEndpoint+"/models"), shellQuote("Model endpoint "+modelEndpoint+" not reachable"))
 
 	// evalscope --datasets does NOT support comma-separated multiple datasets
 	// We must run evalscope separately for each dataset
@@ -423,11 +423,11 @@ func (r *EvaluationJobReconciler) buildSingleEvalCommand(modelEndpoint, modelNam
 	evalArgs = append(evalArgs, "timeout", fmt.Sprintf("%d", timeoutSecond), "evalscope", "eval")
 
 	// Model configuration
-	evalArgs = append(evalArgs, "--model", modelName)
+	evalArgs = append(evalArgs, "--model", shellQuote(modelName))
 
 	// API endpoint for remote/local inference
 	if modelEndpoint != "" {
-		evalArgs = append(evalArgs, "--api-url", modelEndpoint)
+		evalArgs = append(evalArgs, "--api-url", shellQuote(modelEndpoint))
 	}
 
 	// API key for remote_api model (required for external APIs like OpenAI, SiliconFlow, etc.),
@@ -437,13 +437,13 @@ func (r *EvaluationJobReconciler) buildSingleEvalCommand(modelEndpoint, modelNam
 	}
 
 	// Dataset (single benchmark name)
-	evalArgs = append(evalArgs, "--datasets", datasetName)
+	evalArgs = append(evalArgs, "--datasets", shellQuote(datasetName))
 
 	// Dataset directory (parent directory containing dataset folders)
 	if datasetDir != "" {
 		// Extract parent directory for evalscope --dataset-dir
 		parentDir := extractParentDir(datasetDir)
-		evalArgs = append(evalArgs, "--dataset-dir", parentDir)
+		evalArgs = append(evalArgs, "--dataset-dir", shellQuote(parentDir))
 	}
 
 	// Limit (sample count)
@@ -470,7 +470,7 @@ func (r *EvaluationJobReconciler) buildSingleEvalCommand(modelEndpoint, modelNam
 	if judgeModel != "" {
 		judgeArgs := `"$` + evalJudgeArgsEnv + `"`
 		if judgeApiKey == "" {
-			judgeArgs = fmt.Sprintf("'%s'", judgeModelArgs(judgeModel, judgeEndpoint, ""))
+			judgeArgs = shellQuote(judgeModelArgs(judgeModel, judgeEndpoint, ""))
 		}
 		evalArgs = append(evalArgs, "--judge-model-args", judgeArgs)
 		// Judge worker parallelism (only for judge mode)
@@ -478,9 +478,16 @@ func (r *EvaluationJobReconciler) buildSingleEvalCommand(modelEndpoint, modelNam
 	}
 
 	// Output directory (for report)
-	evalArgs = append(evalArgs, "--work-dir", outputDir)
+	evalArgs = append(evalArgs, "--work-dir", shellQuote(outputDir))
 
 	return evalArgs
+}
+
+// shellQuote returns s as one single-quoted shell word, with embedded single quotes escaped. Every
+// name, address and path of an evaluation goes into its command through it: the shell that runs the
+// command holds the API keys.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // judgeModelArgs returns the --judge-model-args of evalscope as JSON.
@@ -597,7 +604,7 @@ if [ "$REPORT_COUNT" -eq 1 ]; then
   REPORT_FILE="$REPORTS"
 else
   # Merge multiple reports using jq
-  REPORT_FILE="%s/combined_report.json"
+  REPORT_FILE=%s
   echo $REPORTS | xargs jq -s '{datasets: ., summary: {total_datasets: length, average_score: ([.[].score // 0] | add / length)}}' > "$REPORT_FILE"
   if [ $? -ne 0 ]; then
     ERROR_MSG="Failed to merge report files with jq"
@@ -609,14 +616,14 @@ else
 fi
 
 echo "Uploading report: $REPORT_FILE"
-if ! curl -s -X PUT -T "$REPORT_FILE" -H "Content-Type: application/json" "%s"; then
+if ! curl -s -X PUT -T "$REPORT_FILE" -H "Content-Type: application/json" %s; then
   ERROR_MSG="Failed to upload report to S3"
   echo "$ERROR_MSG"
   echo "$ERROR_MSG" > /dev/termination-log
   exit 1
 fi
 echo "Report uploaded successfully"
-`, outputDir, outputDir, outputDir, presignedURL)
+`, shellQuote(outputDir), shellQuote(outputDir), shellQuote(outputDir+"/combined_report.json"), shellQuote(presignedURL))
 
 	return script
 }
