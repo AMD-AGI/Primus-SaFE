@@ -868,6 +868,10 @@ func readAPIKeyArg(s string) (val, quote string, n int) {
 				continue
 			}
 			if s[i] == '"' {
+				// A legacy key may be glued after the closing quote; take the rest then.
+				if i+1 < len(s) && s[i+1] != ' ' && s[i+1] != '\t' && !isShellEnvRef(s[1:i]) {
+					return s[1:i], `"`, len(s)
+				}
 				return s[1:i], `"`, i + 1
 			}
 			i++
@@ -875,6 +879,9 @@ func readAPIKeyArg(s string) (val, quote string, n int) {
 		return s[1:], `"`, len(s)
 	case '\'':
 		if i := strings.IndexByte(s[1:], '\''); i >= 0 {
+			if i+2 < len(s) && s[i+2] != ' ' && s[i+2] != '\t' && !isShellEnvRef(s[1:1+i]) {
+				return s[1 : 1+i], "'", len(s)
+			}
 			return s[1 : 1+i], "'", i + 2
 		}
 		return s[1:], "'", len(s)
@@ -884,7 +891,10 @@ func readAPIKeyArg(s string) (val, quote string, n int) {
 			end = i
 		}
 		if isShellEnvRef(s[:end]) {
-			return s[:end], "", end
+			rest := strings.TrimLeft(s[end:], " \t")
+			if rest == "" || strings.HasPrefix(rest, "--") {
+				return s[:end], "", end
+			}
 		}
 		return s, "", len(s)
 	}

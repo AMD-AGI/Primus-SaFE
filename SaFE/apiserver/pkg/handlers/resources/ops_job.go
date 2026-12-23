@@ -839,9 +839,12 @@ func (h *Handler) generateDownloadJob(c *gin.Context, body []byte) (*v1.OpsJob, 
 		return nil, err
 	}
 
-	_, err = h.getAndAuthorizeSecret(c.Request.Context(), secretParam.Value, workspaceParam.Value, requestUser, v1.GetVerb)
+	secret, err := h.getAndAuthorizeSecret(c.Request.Context(), secretParam.Value, workspaceParam.Value, requestUser, v1.GetVerb)
 	if err != nil {
 		return nil, err
+	}
+	if isEvaluationKeySecret(secret) {
+		return nil, commonerrors.NewForbidden("the secret of an evaluation cannot be used by a download job")
 	}
 	if err = h.accessController.Authorize(authority.AccessInput{
 		Context:      c.Request.Context(),

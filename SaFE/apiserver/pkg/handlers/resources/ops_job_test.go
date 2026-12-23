@@ -383,6 +383,17 @@ func TestGenerateDownloadJob(t *testing.T) {
 	c2, _ := newOpsJobCtx(user.Name, body2)
 	_, err = h.generateDownloadJob(c2, []byte(body2))
 	testifyassert.Error(t, err)
+
+	evalSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: "eval-1-keys", Namespace: common.PrimusSafeNamespace,
+		Labels:      map[string]string{v1.SecretTypeLabel: string(v1.SecretGeneral), v1.OpsJobIdLabel: "eval-1"},
+		Annotations: map[string]string{v1.WorkspaceIdsAnnotation: `["ws-1"]`}},
+		Data: map[string][]byte{evaluationModelKeyEnv: []byte("sk")}}
+	h.clientSet = k8sfake.NewSimpleClientset(secret, evalSecret)
+	body3 := `{"name":"download","type":"download","inputs":[{"name":"secret","value":"eval-1-keys"},{"name":"workspace","value":"ws-1"}]}`
+	c3, _ := newOpsJobCtx(user.Name, body3)
+	_, err = h.generateDownloadJob(c3, []byte(body3))
+	testifyassert.True(t, commonerrors.IsForbidden(err), err)
 }
 
 // --- merged from ops_job_eval_test.go ---

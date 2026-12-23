@@ -250,7 +250,8 @@ func TestPreflight_RefusesWhatItCannotUse(t *testing.T) {
 	}
 }
 
-// The Secret of an evaluation stays on that evaluation; another workload cannot take it.
+// The Secret of an evaluation stays on that evaluation; another workload or download job cannot
+// take it.
 func TestRefuseEvaluationKeySecretElsewhere(t *testing.T) {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "eval-1-keys", Labels: map[string]string{
 		v1.OpsJobIdLabel: "eval-1", v1.SecretTypeLabel: string(v1.SecretGeneral)}},
@@ -263,6 +264,7 @@ func TestRefuseEvaluationKeySecretElsewhere(t *testing.T) {
 	require.NoError(t, refuseEvaluationKeySecretElsewhere(other, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "user-secret", Labels: map[string]string{v1.UserIdLabel: "u1"}},
 		Data:       map[string][]byte{"TOKEN": []byte("x")}}))
+	require.True(t, isEvaluationKeySecret(secret))
 }
 
 // What an evaluation that holds API keys runs is changed by a system administrator only.
