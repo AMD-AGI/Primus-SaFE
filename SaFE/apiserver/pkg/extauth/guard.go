@@ -201,10 +201,13 @@ func ReadOnly(r *http.Request) bool {
 
 // ModelCall reports whether a request calls a model through the LLM proxy, or lists the
 // models or reads one of them. The path the apiserver receives, which is what the router
-// matches, must be one of modelRoutes as it is, so one with dot segments is none.
+// matches, must be one of modelRoutes as it is, so one with dot segments is none. A request
+// with an Upgrade header is no model call. The "upgrade" token in Connection alone does not
+// count, as it does in upgradeRequested: it switches no protocol without that header, and the
+// console's nginx adds it to every request below /api/.
 func ModelCall(r *http.Request) bool {
 	route, ok := strings.CutPrefix(r.URL.Path, modelAPIPath)
-	if !ok {
+	if !ok || strings.TrimSpace(r.Header.Get("Upgrade")) != "" {
 		return false
 	}
 	if model, ok := strings.CutPrefix(route, "models/"); ok {
