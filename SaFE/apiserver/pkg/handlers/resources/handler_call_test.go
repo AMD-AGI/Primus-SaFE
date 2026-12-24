@@ -90,3 +90,25 @@ func TestWorkloadTimeoutAbovePolicyNeedsLongRuntime(t *testing.T) {
 	assert.ErrorContains(t, err, "above the limit of 1h for Train workloads")
 	assert.ErrorContains(t, err, "workload/long-runtime")
 }
+
+// TestWorkloadPriorityUpdateNeedsItsGrant verifies that an owner may set low and medium priority, and that any
+// value from high up needs the high-priority grant.
+func TestWorkloadPriorityUpdateNeedsItsGrant(t *testing.T) {
+	f := newAccessFixture(t)
+	update := func(userId string, priority int) error {
+		requestUser := &v1.User{}
+		assert.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: userId}, requestUser))
+		workload := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w-" + userId, Labels: map[string]string{
+			v1.WorkspaceIdLabel: "ws1", v1.UserIdLabel: userId,
+		}}, Spec: v1.WorkloadSpec{Priority: -1}}
+		_, err := f.h.authWorkloadUpdate(f.ctx(userId, workload.Name, ""), workload, requestUser,
+			f.h.accessController.GetRoles(t.Context(), requestUser), &view.PatchWorkloadRequest{Priority: &priority})
+		return err
+	}
+	assert.NoError(t, update(userDefault, common.LowPriorityInt))
+	assert.NoError(t, update(userDefault, common.MedPriorityInt))
+	for _, priority := range []int{common.HighPriorityInt, common.HighPriorityInt + 1, 100} {
+		assert.True(t, apierrors.IsForbidden(update(userDefault, priority)), "priority %d", priority)
+		assert.NoError(t, update(userAdmin, priority), "priority %d", priority)
+	}
+}

@@ -676,6 +676,8 @@ func TestGeneratePriorityAndReason(t *testing.T) {
 	assert.Equal(t, GeneratePriority(common.HighPriorityInt), common.HighPriority)
 	assert.Equal(t, GeneratePriority(common.MedPriorityInt), common.MedPriority)
 	assert.Equal(t, GeneratePriority(-100), common.LowPriority)
+	assert.Equal(t, GeneratePriority(common.HighPriorityInt+1), common.HighPriority)
+	assert.Equal(t, GeneratePriority(100), common.HighPriority)
 	assert.Assert(t, GeneratePriorityClass(wlKind(common.JobKind)) != "")
 }
 

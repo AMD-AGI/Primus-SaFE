@@ -66,10 +66,12 @@ func TestAuthorizeWorkloadCreate(t *testing.T) {
 		{"member", common.LowPriorityInt, false, ""},
 		{"member", common.MedPriorityInt, false, ""},
 		{"member", common.HighPriorityInt, false, "workload/high-priority"},
+		{"member", common.HighPriorityInt + 1, false, "workload/high-priority"},
 		{"member", common.MedPriorityInt, true, "workload/privileged"},
 		{"important", common.MedPriorityInt, true, ""},
 		{"outsider", common.LowPriorityInt, false, "create workload,"},
 		{"manager", common.HighPriorityInt, true, ""},
+		{"manager", common.HighPriorityInt + 1, true, ""},
 		{"admin", common.HighPriorityInt, true, ""},
 	} {
 		err := a.AuthorizeWorkloadCreate(t.Context(), tc.user, workload(tc.priority, tc.privileged))
