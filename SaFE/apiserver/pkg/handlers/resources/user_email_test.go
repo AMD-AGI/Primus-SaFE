@@ -116,3 +116,28 @@ func TestPatchUserEmailNeedsSystemAdmin(t *testing.T) {
 	require.NoError(t, h.Get(t.Context(), client.ObjectKey{Name: "alice"}, stored))
 	require.Equal(t, "taken@example.com", v1.GetUserEmail(stored))
 }
+
+// An e-mail that matches the user is dropped from the patch, so a conflict retry of an avatar
+// change cannot restore an address an administrator has replaced.
+func TestDropUnchangedEmail(t *testing.T) {
+	alice := withEmail(genUserFixture("alice", []v1.UserRole{v1.DefaultRole}, nil, nil))
+	same := "alice@example.com"
+	avatar := "http://new-avatar"
+	req := &view.PatchUserRequest{Email: &same, AvatarUrl: &avatar}
+	dropUnchangedEmail(alice, req)
+	require.Nil(t, req.Email)
+	require.Equal(t, avatar, *req.AvatarUrl)
+
+	newMail := "taken@example.com"
+	req = &view.PatchUserRequest{Email: &newMail}
+	dropUnchangedEmail(alice, req)
+	require.Equal(t, newMail, *req.Email)
+
+	// After an administrator changed the address, a patch that still carries the old one must not
+	// write it back when the field was cleared as unchanged against the earlier user.
+	v1.SetAnnotation(alice, v1.UserEmailAnnotation, "admin-set@example.com")
+	req = &view.PatchUserRequest{Email: nil, AvatarUrl: &avatar}
+	applyUserPatch(alice, req)
+	require.Equal(t, "admin-set@example.com", v1.GetUserEmail(alice))
+	require.Equal(t, avatar, v1.GetUserAvatarUrl(alice))
+}
