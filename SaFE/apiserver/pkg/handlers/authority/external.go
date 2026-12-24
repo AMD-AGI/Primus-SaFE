@@ -354,6 +354,9 @@ func (st *externalAuth) provision(ctx context.Context, id *extauth.Identity) (*v
 // its groups map to, the workspaces its teams are bound to, and its restriction.
 func (st *externalAuth) overlay(ctx context.Context, id *extauth.Identity) *extauth.Overlay {
 	o := extauth.MapGroups(id.ID, id.Groups, st.mappings, id.Restricted)
+	if id.GroupsUnknown {
+		st.isolateAsRecorded(ctx, o)
+	}
 	extauth.AddTeams(o, id.Teams, st.teamLookup(ctx))
 	return o
 }

@@ -59,7 +59,7 @@ Every account has a **type** and a set of **roles**.
 | `system-admin` | Full control of all resources (users, workspaces, nodes, clusters). |
 | `system-admin-readonly` | Can view everything platform-wide, but cannot create/update/delete. |
 | `self-read` | Can read the user's own account record and nothing else. Meant for a deployment where a new user holds no access until an administrator grants it (see below). |
-| `isolated-user` | A user who works with their own workloads only, such as the account of an agent: submits workloads in the workspaces they've been granted, and sees, changes and opens a shell in their own. The workloads of others, with their logs and shells, are closed to them, and so are the kinds that run privileged containers. |
+| `isolated-user` | A user who works with their own workloads only, such as the account of an agent: submits workloads in the workspaces they've been granted, and sees, changes and opens a shell in their own. The workloads of others, with their logs and shells, are closed to them, and so are the kinds that run privileged containers. The public resources (workspaces, clusters, nodes, flavors, models, images) are open to them as to `default`. |
 
 `isolated-user` takes the place of `default`: a user who holds it is given neither `default` nor the
 `base_roles`. When the role is removed the user is given the `base_roles` again (`default` unless the
@@ -69,8 +69,12 @@ which reads the logs there. The user cannot choose the `workloadId`, and gets no
 is the start of the ID of somebody else's. A workload created before the user
 had the role can be seen, stopped and deleted, and has to be created again to change it or open a shell.
 The kinds whose Pods read the other Pods of the workspace are refused too: MonarchJob, InferaDeployment and
-DynamoDeployment. The user sees the alerts of their own workloads only, does not use the pages that read the
-`/lens/v1` routes, and cannot delete their own account.
+DynamoDeployment. The user sees the alerts, GPU statistics and post-training runs of their own workloads only, and
+a node without the workloads of others. The evaluation tasks, the GitHub workflow runs and the pages that read the
+`/lens/v1` routes, which cover the workloads of every user, are closed. The user cannot delete their own account.
+
+What a user may see follows from the rules of the `Role` objects (chart `primus-safe-cr`), not from the name of the
+role: these limits apply to every user whose roles grant `get` on `workload` to its `owner` only.
 
 Two more roles apply **per workspace** and are never listed in a user's `roles`:
 **workspace-admin**, which a user holds in the workspaces they manage, and **important-user**,

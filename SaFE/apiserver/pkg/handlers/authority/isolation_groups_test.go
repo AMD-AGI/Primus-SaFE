@@ -7,6 +7,7 @@ package authority
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -58,6 +59,52 @@ func TestIsolationWithUnknownGroups(t *testing.T) {
 			builtin := WithoutIdentity(context.Background(), user.Name)
 			isolates := len(tt.mappings) > 1 || tt.mappings[0].Group == "agents"
 			require.Equal(t, isolates, IsIsolated(builtin, user), "a built-in credential, which carries no groups")
+		})
+	}
+}
+
+// An introspected credential whose answer names no groups isolates the user as the recorded groups say, and when none are
+// recorded, as a credential without groups does. It takes no other role from the recorded groups.
+func TestIsolationOfAnAnswerWithoutGroups(t *testing.T) {
+	mapping := []map[string]any{{"group": "agents", "roles": []string{string(v1.IsolatedUserRole)}},
+		{"group": "admins", "roles": []string{string(v1.SystemAdminRole)}}}
+	for _, tt := range []struct {
+		name     string
+		mapping  []map[string]any
+		answer   map[string]any
+		recorded []string
+		scim     bool
+		want     bool
+	}{
+		{"nothing recorded", mapping, nil, nil, true, true},
+		{"recorded in the group", mapping, nil, []string{"agents"}, true, true},
+		{"recorded in another group", mapping, nil, []string{"admins"}, true, false},
+		{"recorded, SCIM off", mapping, nil, []string{"admins"}, false, true},
+		{"the answer names no group", mapping, map[string]any{"groups": []string{}}, nil, true, false},
+		{"the answer names roles", mapping, map[string]any{"roles": []string{"x"}}, []string{"agents"}, true, false},
+		{"no group isolates", mapping[1:], nil, nil, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newExtEnv(t, tt.mapping, false)
+			viper.Set("auth.scim.enabled", tt.scim)
+			t.Cleanup(func() { viper.Set("auth.scim.enabled", nil) })
+			answer := map[string]any{"sub": extUser, "username": "u", "token_type": "api_key"}
+			for k, v := range tt.answer {
+				answer[k] = v
+			}
+			e.revUsers["ak"] = answer
+			_, err := extParse(t, http.MethodGet, "/api/v1/workloads", "ak")
+			require.NoError(t, err)
+			if tt.recorded != nil {
+				u := e.user(extUser)
+				identity.RecordGroups(u, tt.recorded)
+				require.NoError(t, e.cli.Update(t.Context(), u))
+			}
+			c, err := extParse(t, http.MethodGet, "/api/v1/workloads", "ak")
+			require.NoError(t, err)
+			user := e.user(extUser)
+			require.Equal(t, tt.want, IsIsolated(c.Request.Context(), user))
+			require.False(t, extauth.ApplyOverlay(c.Request.Context(), user).IsSystemAdmin())
 		})
 	}
 }

@@ -154,6 +154,8 @@ type WorkloadInfo struct {
 	UserId string `json:"userId"`
 	// Workspace that the workload belongs to
 	WorkspaceId string `json:"workspaceId"`
+	// OwnerId is the id of the submitter, which UserId holds the name of; it is not part of the answer
+	OwnerId string `json:"-"`
 }
 
 type PatchNodeRequest struct {

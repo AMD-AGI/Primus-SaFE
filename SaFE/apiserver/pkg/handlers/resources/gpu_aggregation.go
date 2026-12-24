@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
@@ -131,6 +132,25 @@ func parseHourlyStatsQuery(c *gin.Context, dimension string) (dataplaneclient.Ho
 	return opts, nil
 }
 
+// authorizeWorkloadStats refuses a user whose roles give access to their own workloads only the statistics of others:
+// those of the workloads of a workspace, for which no name is given, and those of another user's workload.
+func (h *Handler) authorizeWorkloadStats(c *gin.Context, name string) error {
+	ownOnly, err := h.accessController.OwnWorkloadsOnly(c)
+	if err != nil || ownOnly == "" {
+		return err
+	}
+	if name != "" {
+		workload, err := h.getWorkloadForAuth(c.Request.Context(), name)
+		if err != nil {
+			return err
+		}
+		if v1.GetUserId(workload) == ownOnly {
+			return nil
+		}
+	}
+	return commonerrors.NewForbidden(authority.ErrOwnWorkloadsOnly)
+}
+
 // authorizeGPUHourlyStats lets system administrators, read-only ones included, read every dimension, and anyone
 // who may read a workspace of the cluster read its workloads, itself and its namespace, as the workload's logs and
 // events are read. The workspace is the one dataplane-api narrows the statistics to.
@@ -167,7 +187,13 @@ func (h *Handler) authorizeGPUHourlyStats(c *gin.Context, cluster, dimension str
 	if ws.Spec.Cluster != cluster {
 		return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("workspace %s is not in cluster %s", workspace, cluster))
 	}
-	if dimension != dataplaneclient.DimensionWorkload || opts.WorkloadName == "" {
+	if dimension != dataplaneclient.DimensionWorkload {
+		return nil
+	}
+	if err = h.authorizeWorkloadStats(c, opts.WorkloadName); err != nil {
+		return err
+	}
+	if opts.WorkloadName == "" {
 		return nil
 	}
 	uid, workloadWorkspace, err := h.workloadRef(c.Request.Context(), opts.WorkloadName)

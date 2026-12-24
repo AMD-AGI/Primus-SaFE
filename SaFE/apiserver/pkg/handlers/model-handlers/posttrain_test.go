@@ -13,13 +13,18 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority/authtest"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mock_client "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/assert"
 	testifyassert "github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/lib/pq"
@@ -239,6 +244,8 @@ type fakePosttrainStore struct {
 	getErr    error
 	deleteErr error
 	upsertErr error
+	filter    *dbclient.PosttrainRunFilter
+	deleted   []string
 }
 
 func (f *fakePosttrainStore) UpsertPosttrainRun(ctx context.Context, run *dbclient.PosttrainRun) error {
@@ -246,6 +253,7 @@ func (f *fakePosttrainStore) UpsertPosttrainRun(ctx context.Context, run *dbclie
 }
 
 func (f *fakePosttrainStore) ListPosttrainRunViews(ctx context.Context, filter *dbclient.PosttrainRunFilter) ([]*dbclient.PosttrainRunView, int, error) {
+	f.filter = filter
 	return f.views, f.total, nil
 }
 
@@ -254,6 +262,7 @@ func (f *fakePosttrainStore) GetPosttrainRunView(ctx context.Context, runID stri
 }
 
 func (f *fakePosttrainStore) SetPosttrainRunDeleted(ctx context.Context, runID string) error {
+	f.deleted = append(f.deleted, runID)
 	return f.deleteErr
 }
 
@@ -363,4 +372,45 @@ func TestPosttrainPublicWrappers(t *testing.T) {
 	h.GetPosttrainRun(sessCtx(t, http.MethodGet, "", "", gin.Params{{Key: "id", Value: "r1"}}))
 	h.DeletePosttrainRun(sessCtx(t, http.MethodDelete, "", "", gin.Params{{Key: "id", Value: "r1"}}))
 	h.GetPosttrainRunMetrics(sessCtx(t, http.MethodGet, "", "", gin.Params{{Key: "id", Value: "r1"}}))
+}
+
+// TestPosttrainRunsOfAnIsolatedUser verifies that an isolated user lists, reads and deletes only their own runs, whichever
+// user the query names, and that another user is not limited.
+func TestPosttrainRunsOfAnIsolatedUser(t *testing.T) {
+	user := func(name string, role v1.UserRole) *v1.User {
+		return &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: []v1.UserRole{role}}}
+	}
+	for _, tt := range []struct {
+		caller, owner, listed string
+		allowed               bool
+	}{
+		{"agent", "agent", "agent", true},
+		{"agent", "member", "agent", false},
+		{"agent", "", "agent", false},
+		{"member", "agent", "someone", true},
+	} {
+		t.Run(tt.caller+" run of "+tt.owner, func(t *testing.T) {
+			store := &fakePosttrainStore{getView: &dbclient.PosttrainRunView{RunID: "r1", TrainType: "sft",
+				UserID: sql.NullString{String: tt.owner, Valid: tt.owner != ""}}}
+			h := newPosttrainHandler(t, store)
+			for _, obj := range append(authtest.ChartRoles(t), user("agent", v1.IsolatedUserRole), user("member", v1.DefaultRole)) {
+				require.NoError(t, h.k8sClient.Create(t.Context(), obj))
+			}
+			h.accessController = &authority.AccessController{Client: h.k8sClient}
+			ctx := func(method string) *gin.Context {
+				c := sessCtx(t, method, "", tt.caller, gin.Params{{Key: "id", Value: "r1"}})
+				c.Request.URL.RawQuery = "userId=someone"
+				return c
+			}
+			_, err := h.listPosttrainRuns(ctx(http.MethodGet))
+			require.NoError(t, err)
+			require.Equal(t, tt.listed, store.filter.UserID)
+			for name, handler := range map[string]func(*gin.Context) (interface{}, error){
+				"details": h.getPosttrainRun, "metrics": h.getPosttrainRunMetrics, "delete": h.deletePosttrainRun} {
+				_, err = handler(ctx(http.MethodGet))
+				require.Equal(t, !tt.allowed, commonerrors.IsForbidden(err), "%s: %v", name, err)
+			}
+			require.Equal(t, tt.allowed, len(store.deleted) == 1)
+		})
+	}
 }

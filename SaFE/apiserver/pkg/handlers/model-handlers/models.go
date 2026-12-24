@@ -1455,6 +1455,11 @@ func (h *Handler) getModelWorkloads(c *gin.Context) (interface{}, error) {
 		return nil, commonerrors.NewForbidden("you are not allowed to access this model")
 	}
 
+	ownOnly, err := h.ownWorkloadsOnly(c)
+	if err != nil {
+		return nil, err
+	}
+
 	// List all workloads and filter by env variable in memory
 	workloadList := &v1.WorkloadList{}
 	if err := h.k8sClient.List(ctx, workloadList); err != nil {
@@ -1470,8 +1475,8 @@ func (h *Handler) getModelWorkloads(c *gin.Context) (interface{}, error) {
 		if sourceModel != modelId {
 			continue
 		}
-		// An isolated user sees their own workloads only, whoever may see the model.
-		if authority.IsIsolated(ctx, user) && v1.GetUserId(&w) != user.Name {
+		// Whoever may see the model, a user sees the workloads the roles give access to.
+		if ownOnly != "" && v1.GetUserId(&w) != ownOnly {
 			continue
 		}
 

@@ -163,10 +163,16 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 		}
 	}
 
-	// The events of a workload are found by the start of its id, so an isolated user who could choose one
-	// could read those of another workload.
-	if req.WorkloadId != "" && authority.IsIsolated(ctx, requestUser) {
-		return nil, commonerrors.NewForbidden("an isolated user cannot choose the workloadId")
+	// The events of a workload are found by the start of its id, so a user who may read their own workloads only
+	// and could choose one could read those of another workload.
+	if req.WorkloadId != "" {
+		ownOnly, err := h.accessController.OwnWorkloadsOnly(c)
+		if err != nil {
+			return nil, err
+		}
+		if ownOnly != "" {
+			return nil, commonerrors.NewForbidden("the workloadId cannot be chosen: " + authority.ErrOwnWorkloadsOnly)
+		}
 	}
 	mainWorkload, err := h.generateWorkload(ctx, req, body, requestUser)
 	if err != nil {
@@ -745,7 +751,8 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 
 // isolateWorkload prepares a workload that is about to be created for an isolated user: the one who creates it,
 // or the one it belongs to when somebody else resumes it (authority.IsolateWorkload). A kind whose Pods read
-// the Pods of the workspace is refused, because these belong to other users.
+// the Pods of the workspace is refused, because these belong to other users, and so is one with privileged
+// containers that somebody else resumes: the grant for these is not the owner's, who may open a shell in it.
 func (h *Handler) isolateWorkload(ctx context.Context, requestUser *v1.User, workload *v1.Workload) error {
 	authority.IsolateWorkload(ctx, requestUser, workload)
 	if owner := v1.GetUserId(workload); owner != "" && owner != requestUser.Name {
@@ -754,7 +761,15 @@ func (h *Handler) isolateWorkload(ctx context.Context, requestUser *v1.User, wor
 			return err
 		}
 		if err == nil {
-			authority.IsolateWorkload(authority.WithRecordedGroups(ctx, user), user, workload)
+			ownerCtx := authority.WithRecordedGroups(ctx, user)
+			authority.IsolateWorkload(ownerCtx, user, workload)
+			if authority.IsIsolated(ownerCtx, user) {
+				// Without its workspace, Docker in Pod counts as privileged.
+				workspace, _ := h.getAdminWorkspace(ctx, workload.Spec.Workspace)
+				if commonworkload.RunsPrivileged(workload) || commonworkload.DockerInPodNeedsGrant(workload, workspace) {
+					return commonerrors.NewForbidden("a workload of an isolated user cannot run privileged containers")
+				}
+			}
 		}
 	}
 	if v1.IsNodeVolumesOff(workload) && commonworkload.HasPodReaderTemplate(workload) {

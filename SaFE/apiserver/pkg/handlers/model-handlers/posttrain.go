@@ -72,6 +72,13 @@ func (h *Handler) listPosttrainRuns(c *gin.Context) (interface{}, error) {
 		SortBy:    query.SortBy,
 		Order:     query.Order,
 	}
+	ownOnly, err := h.ownWorkloadsOnly(c)
+	if err != nil {
+		return nil, err
+	}
+	if ownOnly != "" {
+		filter.UserID = ownOnly
+	}
 	runs, total, err := store.ListPosttrainRunViews(c.Request.Context(), filter)
 	if err != nil {
 		return nil, commonerrors.NewInternalError("failed to list posttrain runs: " + err.Error())
@@ -89,6 +96,22 @@ func (h *Handler) listPosttrainRuns(c *gin.Context) (interface{}, error) {
 	}, nil
 }
 
+// getOwnPosttrainRun returns a run, and refuses the run of another user to a user who may read their own workloads only.
+func (h *Handler) getOwnPosttrainRun(c *gin.Context, store posttrainStore, runID string) (*dbclient.PosttrainRunView, error) {
+	ownOnly, err := h.ownWorkloadsOnly(c)
+	if err != nil {
+		return nil, err
+	}
+	run, err := store.GetPosttrainRunView(c.Request.Context(), runID)
+	if err != nil {
+		return nil, err
+	}
+	if ownOnly != "" && nullStringValue(run.UserID) != ownOnly {
+		return nil, commonerrors.NewForbidden("the run belongs to another user")
+	}
+	return run, nil
+}
+
 func (h *Handler) getPosttrainRun(c *gin.Context) (interface{}, error) {
 	runID := c.Param("id")
 	if runID == "" {
@@ -98,7 +121,7 @@ func (h *Handler) getPosttrainRun(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	run, err := store.GetPosttrainRunView(c.Request.Context(), runID)
+	run, err := h.getOwnPosttrainRun(c, store, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +148,7 @@ func (h *Handler) getPosttrainRunMetrics(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	run, err := store.GetPosttrainRunView(c.Request.Context(), runID)
+	run, err := h.getOwnPosttrainRun(c, store, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -195,6 +218,15 @@ func (h *Handler) deletePosttrainRun(c *gin.Context) (interface{}, error) {
 	store, err := h.getPosttrainStore()
 	if err != nil {
 		return nil, err
+	}
+	ownOnly, err := h.ownWorkloadsOnly(c)
+	if err != nil {
+		return nil, err
+	}
+	if ownOnly != "" {
+		if _, err = h.getOwnPosttrainRun(c, store, runID); err != nil {
+			return nil, err
+		}
 	}
 	if err := store.SetPosttrainRunDeleted(c.Request.Context(), runID); err != nil {
 		return nil, commonerrors.NewInternalError("failed to delete posttrain run: " + err.Error())

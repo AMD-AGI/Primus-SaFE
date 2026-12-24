@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -221,24 +222,41 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 	return resp, nil
 }
 
-// checkEventsOfWorkload refuses the events of a workload to an isolated user when the id of another user's
-// workload starts with its id: events are found by the start of the name, so they would be among them.
+// generatedId matches an id that commonutils.GenerateName made: it ends in random characters.
+var generatedId = regexp.MustCompile(`-[bcdfghjklmnpqrstvwxz2456789]{5}$`)
+
+// workloadsSharingEvents returns the condition for the ids of workloads whose events a search for the events of id can
+// find, which is by the start of the name: the ids that start with id, and, unless id was generated, the ids whose Pods
+// may have a name that starts with it, as "train-worker-0" of the workload "train" does for the id "train-worker".
+func workloadsSharingEvents(field, id string) sqrl.Sqlizer {
+	longer := sqrl.Like{field: id + "%"}
+	var shorter []string
+	for i, r := range id {
+		if r == '-' && i > 0 {
+			shorter = append(shorter, id[:i])
+		}
+	}
+	if len(shorter) == 0 || generatedId.MatchString(id) {
+		return longer
+	}
+	return sqrl.Or{longer, sqrl.Eq{field: shorter}}
+}
+
+// checkEventsOfWorkload refuses the events of a workload to a user whose roles give access to their own workloads only
+// when those of another user's workload may be among them (workloadsSharingEvents).
 func (h *Handler) checkEventsOfWorkload(c *gin.Context, workload *v1.Workload) error {
-	ctx, userId := c.Request.Context(), c.GetString(common.UserId)
-	user, err := h.accessController.GetRequestUser(ctx, userId)
-	if err != nil {
+	ctx := c.Request.Context()
+	userId, err := h.accessController.OwnWorkloadsOnly(c)
+	if err != nil || userId == "" {
 		return err
 	}
-	if !authority.IsIsolated(ctx, user) {
-		return nil
-	}
 	if h.dbClient == nil || !commonconfig.IsDBEnable() {
-		return commonerrors.NewForbidden("the events of a workload are not available to an isolated user without the database")
+		return commonerrors.NewForbidden("the events of a workload cannot be told from those of others without the database")
 	}
 	tags := dbclient.GetWorkloadFieldTags()
 	count, err := h.dbClient.CountWorkloads(ctx, sqrl.And{
 		sqrl.Eq{dbclient.GetFieldTag(tags, "Workspace"): workload.Spec.Workspace},
-		sqrl.Like{dbclient.GetFieldTag(tags, "WorkloadId"): workload.Name + "%"},
+		workloadsSharingEvents(dbclient.GetFieldTag(tags, "WorkloadId"), workload.Name),
 		sqrl.NotEq{dbclient.GetFieldTag(tags, "UserId"): userId},
 	})
 	if err != nil {

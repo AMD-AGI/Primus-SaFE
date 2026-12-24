@@ -278,7 +278,8 @@ metadata:
 # The role of a user who works with their own workloads only, such as the account of an agent. It is held in
 # place of the default role: a user who has it is given neither the default role nor the base roles. In the
 # user's workspaces it creates workloads, and gives no access to the workloads of others: no list, details,
-# logs, service or SSH/webshell. It grants no workload whose template runs privileged containers.
+# logs, service or SSH/webshell. It grants no workload whose template runs privileged containers. The public
+# resources (workspaces, nodes, clusters, flavors, addons, models, images) are those of the default role.
 rules:
 - resources:
     - workload
@@ -311,8 +312,9 @@ rules:
     - workspace-user
   verbs:
     - create
-# No node: the answer about one names the workloads on it, with their users.
+# The answer about a node leaves out the workloads of others.
 - resources:
+    - node
     - workspace
   grantedUsers:
     - workspace-user
@@ -324,25 +326,38 @@ rules:
     - nodeflavor
     - nodetemplate
     - imageregister
+    - addon
+    - addontemplate
+    - addonsuite
   grantedUsers:
     - "*"
   verbs:
     - get
     - list
 - resources:
-    - publickey
+    - model
   grantedUsers:
-    - "*"
+    - owner
   verbs:
-    - "*"
+    - get
+    - list
+    - update
+    - delete
 - resources:
-    - imageimport
+    - model
   grantedUsers:
-    - "*"
+    - workspace-user
   verbs:
     - create
     - get
     - list
+- resources:
+    - publickey
+    - imageimport
+  grantedUsers:
+    - "*"
+  verbs:
+    - "*"
 - resources:
     - apikeys
   grantedUsers:

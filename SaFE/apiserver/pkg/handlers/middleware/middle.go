@@ -50,3 +50,13 @@ func Authorize(_ ...string) gin.HandlerFunc {
 		}
 	}
 }
+
+// RequireOthersWorkloads aborts the request of a user whose roles give access to the user's own workloads only, for
+// routes that answer about the workloads of every user. It follows Authorize.
+func RequireOthersWorkloads() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if err := authority.RequireOthersWorkloads(c); err != nil {
+			apiutils.AbortWithApiError(c, err)
+		}
+	}
+}

@@ -92,7 +92,7 @@ func newGPUChartHandler(t *testing.T) (*Handler, *fakeGPUStatsReader, map[string
 		return &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(uid)}, Spec: v1.WorkloadSpec{Workspace: ws}}
 	}
 	cli := ctrlruntimefake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(
-		role(string(v1.DefaultRole), v1.PolicyRule{GrantedUsers: []string{"workspace-user"}, Resources: []string{"workspace"},
+		role(string(v1.DefaultRole), v1.PolicyRule{GrantedUsers: []string{"workspace-user"}, Resources: []string{"workspace", "workload"},
 			Verbs: []v1.RoleVerb{v1.GetVerb, v1.ListVerb}}),
 		role(string(v1.SystemAdminRole), v1.PolicyRule{GrantedUsers: []string{authority.GrantedAllUser},
 			Resources: []string{authority.AllResource}, Verbs: []v1.RoleVerb{v1.AllVerb}}),
@@ -186,6 +186,33 @@ func TestGPUHourlyStatsAccess(t *testing.T) {
 	code, _ := gpuStats(t, h, member, "crusoe", "workload", gpuDay+"&namespace=ws-a")
 	assert.Equal(t, http.StatusNotFound, code, "ws-a is not in crusoe")
 	assert.Len(t, reader.opts, 10+4, "the refused reads reach no data plane")
+}
+
+// An isolated user reads the statistics of the workspace as a member does, and of workloads only their own, by name.
+func TestGPUHourlyStatsOfAnIsolatedUser(t *testing.T) {
+	h, reader, users := newGPUChartHandler(t)
+	agent := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "agent", Labels: map[string]string{v1.UserIdLabel: "agent"}},
+		Spec: v1.UserSpec{Type: v1.DefaultUserType, Roles: []v1.UserRole{v1.IsolatedUserRole}}}
+	commonuser.AssignWorkspace(agent, "ws-a")
+	require.NoError(t, h.Create(t.Context(), agent))
+	require.NoError(t, h.Create(t.Context(), &v1.Role{ObjectMeta: metav1.ObjectMeta{Name: string(v1.IsolatedUserRole)}, Rules: []v1.PolicyRule{{
+		GrantedUsers: []string{"workspace-user"}, Resources: []string{"workspace"}, Verbs: []v1.RoleVerb{v1.GetVerb, v1.ListVerb}}}}))
+	require.NoError(t, h.Create(t.Context(), &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "wl-own", UID: "own-uid",
+		Labels: map[string]string{v1.UserIdLabel: "agent"}}, Spec: v1.WorkloadSpec{Workspace: "ws-a"}}))
+	for query, want := range map[string]int{
+		"workload?namespace=ws-a&workload_name=wl-own": http.StatusOK,
+		"workspace?workspace=ws-a":                     http.StatusOK,
+		"namespace?namespace=ws-a":                     http.StatusOK,
+		"workload?namespace=ws-a&workload_name=wl-a":   http.StatusForbidden,
+		"workload?namespace=ws-a":                      http.StatusForbidden,
+	} {
+		dimension, rest, _ := strings.Cut(query, "?")
+		code, body := gpuStats(t, h, agent, "ccs300", dimension, gpuDay+"&"+rest)
+		assert.Equal(t, want, code, "%s %v", query, body)
+	}
+	assert.Len(t, reader.opts, 3, "the refused reads reach no data plane")
+	code, _ := gpuStats(t, h, users["member"], "ccs300", "workload", gpuDay+"&namespace=ws-a&workload_name=wl-own")
+	assert.Equal(t, http.StatusOK, code, "another member")
 }
 
 // A member's workload whose id is the uid of another workspace's workload is read by its own uid, so a data plane

@@ -65,7 +65,7 @@ func submitHandler(t *testing.T, db *mockclient.MockInterface,
 		Status: v1.LocalPathStatusReady}}
 	model.Status.ModelConfig = &v1.ModelConfig{Architectures: []string{"Qwen3ForCausalLM"}, HiddenSize: 2560}
 	objs := append(authtest.ChartRoles(t), user("u1", v1.DefaultRole, "ws1"), user("u2", v1.DefaultRole, "ws1"),
-		user("admin", v1.SystemAdminRole), user("outsider", v1.DefaultRole), cm, nf, ws, model)
+		user("admin", v1.SystemAdminRole), user("outsider", v1.DefaultRole), user("agent", v1.IsolatedUserRole, "ws1"), cm, nf, ws, model)
 	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&v1.Workload{})
 	if refuse != nil {
 		builder = builder.WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context,
@@ -294,6 +294,20 @@ func TestSubmitRecordsTheRunAndCreatesItsWorkload(t *testing.T) {
 	w := &v1.Workload{}
 	require.NoError(t, cli.Get(context.Background(), ctrlclient.ObjectKey{Name: resp.WorkloadID}, w))
 	require.Empty(t, v1.GetAnnotation(w, v1.WorkloadRuntimeExtendedByAnnotation))
+}
+
+// The workload of a run of an isolated user is marked as one that POST /workloads creates is.
+func TestARunOfAnIsolatedUserLeavesOutTheNodePaths(t *testing.T) {
+	for name, want := range map[string]bool{"agent": true, "u1": false} {
+		h, _ := submitHandler(t, mockclient.NewMockInterface(gomock.NewController(t)), nil)
+		reg, err := h.registry(context.Background())
+		require.NoError(t, err)
+		req := submittable()
+		p, diags, err := h.prepareRun(testContextAs(name), reg, &req)
+		require.NoError(t, err)
+		require.Empty(t, diags)
+		require.Equal(t, want, v1.IsNodeVolumesOff(p.workload), name)
+	}
 }
 
 // Parallel sizes as large as a request may send are refused with diagnostics on preview and submission alike, and

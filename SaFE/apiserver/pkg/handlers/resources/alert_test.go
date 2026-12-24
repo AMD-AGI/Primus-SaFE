@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority/authtest"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
@@ -150,6 +152,13 @@ func workloadRows(db *mockdb.MockInterface) {
 			return []*dbclient.Workload{{WorkloadId: "train-1", Workspace: "ws-a", GVK: `{"group":"kubeflow.org","kind":"PyTorchJob"}`,
 				WorkloadUId: sql.NullString{String: "uid-train", Valid: true}}}, nil
 		}).AnyTimes()
+}
+
+// memberRoles are the chart's roles of the users who are no administrators.
+func memberRoles(t *testing.T) []client.Object {
+	return slices.DeleteFunc(authtest.ChartRoles(t), func(role client.Object) bool {
+		return role.GetName() == string(v1.SystemAdminRole) || role.GetName() == string(v1.SystemAdminReadonlyRole)
+	})
 }
 
 func newAlertHandler(t *testing.T, objs ...client.Object) (*Handler, *v1.User, *mockdb.MockInterface, map[string]*fakeAlertReader) {

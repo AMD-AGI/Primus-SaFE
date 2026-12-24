@@ -45,11 +45,12 @@ func InitInferenceRouters(e *gin.Engine, h *Handler) {
 		// Note: Benchmark datasets are now in the dataset table, use GET /datasets?datasetType=evaluation
 		// Note: Create evaluation task via OpsJob API: POST /api/v1/opsjobs with type=evaluation
 		group.GET("evaluations/available-services", h.ListAvailableEvalServices) // List models/services for evaluation
-		group.GET("evaluations/tasks", h.ListEvaluationTasks)                    // List evaluation tasks
-		group.GET("evaluations/tasks/:id", h.GetEvaluationTask)                  // Get task details
-		group.DELETE("evaluations/tasks/:id", h.DeleteEvaluationTask)            // Delete/cancel task
-		group.POST("evaluations/tasks/:id/stop", h.StopEvaluationTask)           // Stop running task
-		group.GET("evaluations/tasks/:id/report", h.GetEvaluationReport)         // Get evaluation report
+		tasks := group.Group("evaluations/tasks", middleware.RequireOthersWorkloads())
+		tasks.GET("", h.ListEvaluationTasks)            // List evaluation tasks
+		tasks.GET("/:id", h.GetEvaluationTask)          // Get task details
+		tasks.DELETE("/:id", h.DeleteEvaluationTask)    // Delete/cancel task
+		tasks.POST("/:id/stop", h.StopEvaluationTask)   // Stop running task
+		tasks.GET("/:id/report", h.GetEvaluationReport) // Get evaluation report
 
 		// SFT Training routes (List/Get/Stop/Delete reuse Training page)
 		group.POST("sft/jobs", middleware.Audit("sft"), h.CreateSftJob)

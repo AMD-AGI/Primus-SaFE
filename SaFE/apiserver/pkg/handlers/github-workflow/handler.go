@@ -22,7 +22,7 @@ import (
 )
 
 func RegisterRoutes(router *gin.RouterGroup) {
-	gh := router.Group("/github-workflow", middleware.Authorize(), middleware.Preprocess())
+	gh := router.Group("/github-workflow", middleware.Authorize(), middleware.RequireOthersWorkloads(), middleware.Preprocess())
 	gh.GET("/collection-configs", handleListConfigs)
 	gh.POST("/collection-configs", handleCreateConfig)
 	gh.DELETE("/collection-configs/:id", handleDeleteConfig)

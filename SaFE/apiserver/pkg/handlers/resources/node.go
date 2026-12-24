@@ -348,7 +348,28 @@ func (h *Handler) listNode(c *gin.Context) (interface{}, error) {
 	if query.Brief {
 		return buildListNodeBriefResponse(totalCount, nodes)
 	}
-	return h.buildListNodeResponse(ctx, query, totalCount, nodes, allUsedResource)
+	ownOnly, err := h.accessController.OwnWorkloadsOnly(c)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := h.buildListNodeResponse(ctx, query, totalCount, nodes, allUsedResource)
+	if list, ok := resp.(*view.ListNodeResponse); ok && ownOnly != "" {
+		for i := range list.Items {
+			list.Items[i].Workloads = workloadsOf(ownOnly, list.Items[i].Workloads)
+		}
+	}
+	return resp, err
+}
+
+// workloadsOf returns the workloads of the user among those of a node.
+func workloadsOf(userId string, workloads []view.WorkloadInfo) []view.WorkloadInfo {
+	var own []view.WorkloadInfo
+	for _, w := range workloads {
+		if w.OwnerId == userId {
+			own = append(own, w)
+		}
+	}
+	return own
 }
 
 // ExportNodeToCSV writes the node information to a CSV file using the provided writer (file or response stream).
@@ -756,6 +777,13 @@ func (h *Handler) getNode(c *gin.Context) (interface{}, error) {
 		}
 	}
 	result := cvtToGetNodeResponse(node, usedResource, nodeContributesAvailable(node, workspaceFlavor))
+	ownOnly, err := h.accessController.OwnWorkloadsOnly(c)
+	if err != nil {
+		return nil, err
+	}
+	if ownOnly != "" {
+		result.Workloads = workloadsOf(ownOnly, result.Workloads)
+	}
 	if result.Workspace.Id != "" {
 		if result.Workspace.Name, err = h.getWorkspaceDisplayName(ctx, result.Workspace.Id); err != nil {
 			klog.ErrorS(err, "failed to get workspace display name", "workspaceId", result.Workspace.Id)
@@ -1432,6 +1460,7 @@ func generateWorkloadInfo(workload *v1.Workload) view.WorkloadInfo {
 		Kind:        workload.Spec.Kind,
 		UserId:      v1.GetUserName(workload),
 		WorkspaceId: workload.Spec.Workspace,
+		OwnerId:     v1.GetUserId(workload),
 	}
 }
 

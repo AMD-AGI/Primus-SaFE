@@ -64,7 +64,7 @@ func sweepHandlers(t *testing.T) routeHandlers {
 	require.NoError(t, err)
 	return routeHandlers{
 		proxy:          proxy,
-		lens:           lenscompat.NewHandler(&robustclient.Client{}, &authority.AccessController{}),
+		lens:           lenscompat.NewHandler(&robustclient.Client{}),
 		resources:      &reshandler.Handler{},
 		cd:             &cdhandlers.Handler{},
 		image:          &imagehandlers.ImageHandler{},
@@ -109,7 +109,8 @@ func newSweepEnv(t *testing.T) *sweepEnv {
 		}
 	}
 	objs := append(authtest.ChartRoles(t),
-		mk("no-access-user", v1.SelfReadRole), mk("plain-user", v1.DefaultRole), mk("admin-user", v1.SystemAdminRole))
+		mk("no-access-user", v1.SelfReadRole), mk("plain-user", v1.DefaultRole), mk("admin-user", v1.SystemAdminRole),
+		mk("isolated-user", v1.IsolatedUserRole))
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 	tok := authority.NewDefaultToken(cli)
 	require.NotNil(t, tok)
@@ -118,7 +119,7 @@ func newSweepEnv(t *testing.T) *sweepEnv {
 	e := gin.New()
 	registerRoutes(e, sweepHandlers(t))
 	env := &sweepEnv{engine: e, tokens: map[string]string{}}
-	for _, name := range []string{"no-access-user", "plain-user", "admin-user"} {
+	for _, name := range []string{"no-access-user", "plain-user", "admin-user", "isolated-user"} {
 		_, resp, err := tok.Login(t.Context(), authority.TokenInput{Username: name, Password: "pw"})
 		require.NoError(t, err)
 		env.tokens[name] = resp.Token
@@ -295,6 +296,45 @@ func TestEveryAuthenticatedRouteRefusesAUserWhoHoldsNoAccess(t *testing.T) {
 			require.False(t, refusedByTheGate(code, body), "%s was refused %s %s by the gate", who, r.Method, r.Path)
 		}
 	}
+
+	// 5. A user who may read their own workloads only is refused the routes that cannot tell whose workloads they answer about.
+	checkRoutesClosedToAnIsolatedUser(t, env)
 	t.Logf("swept %d routes: %d authenticated, %d public, %d served to a user who holds no access",
 		len(routes), len(authenticated), len(public), len(served))
+}
+
+// checkRoutesClosedToAnIsolatedUser checks that the routes that answer about the workloads of every user without a
+// check of their own refuse a user whose roles give access to their own workloads only, before their handler runs, and
+// refuse nobody else. The other routes are left to the checks of their handlers.
+func checkRoutesClosedToAnIsolatedUser(t *testing.T, env *sweepEnv) {
+	t.Helper()
+	closed := map[string]bool{}
+	for _, r := range env.engine.Routes() {
+		if strings.HasPrefix(r.Path, "/scim/") {
+			continue
+		}
+		if code, body := env.call(r, env.tokens["isolated-user"]); code == http.StatusForbidden && strings.Contains(body, authority.ErrOwnWorkloadsOnly) {
+			closed[r.Path] = true
+		}
+		for _, who := range []string{"plain-user", "admin-user"} {
+			_, body := env.call(r, env.tokens[who])
+			require.NotContains(t, body, authority.ErrOwnWorkloadsOnly, "%s: %s %s", who, r.Method, r.Path)
+		}
+	}
+	var got []string
+	for path := range closed {
+		got = append(got, path)
+	}
+	sort.Strings(got)
+	require.Equal(t, []string{
+		"/api/v1/evaluations/tasks", "/api/v1/evaluations/tasks/:id", "/api/v1/evaluations/tasks/:id/report",
+		"/api/v1/evaluations/tasks/:id/stop",
+		"/api/v1/github-workflow/collection-configs", "/api/v1/github-workflow/collection-configs/:id",
+		"/api/v1/github-workflow/collection-configs/:id/fields", "/api/v1/github-workflow/collection-configs/:id/metrics",
+		"/api/v1/github-workflow/commits/:sha", "/api/v1/github-workflow/repositories",
+		"/api/v1/github-workflow/repositories/:owner/:repo", "/api/v1/github-workflow/runs",
+		"/api/v1/github-workflow/runs/:id", "/api/v1/github-workflow/runs/:id/jobs",
+		"/api/v1/github-workflow/runs/:id/metrics", "/api/v1/github-workflow/stats",
+		"/lens/v1/*path",
+	}, got)
 }

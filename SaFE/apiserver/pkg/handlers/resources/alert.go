@@ -28,7 +28,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
@@ -168,7 +167,7 @@ func parseAlertRange(c *gin.Context, fallback time.Duration) (start, end time.Ti
 // and nodes.
 type alertViewer struct {
 	admin bool
-	// owner is set for an isolated user, who sees the alerts of their own workloads only.
+	// owner is set for a user whose roles give access to their own workloads only: no other alert is theirs to see.
 	owner      string
 	workspaces map[string]bool
 	clusters   map[string]bool
@@ -189,8 +188,8 @@ func (h *Handler) alertViewer(c *gin.Context) (*alertViewer, error) {
 		return &alertViewer{admin: true}, nil
 	}
 	v := &alertViewer{workspaces: map[string]bool{}, clusters: map[string]bool{}}
-	if authority.IsIsolated(ctx, user) {
-		v.owner = user.Name
+	if v.owner, err = h.accessController.OwnWorkloadsOnly(c); err != nil {
+		return nil, err
 	}
 	for _, ws := range append(commonuser.GetWorkspace(user), commonuser.GetManagedWorkspace(user)...) {
 		v.workspaces[ws] = true
@@ -228,7 +227,8 @@ func (h *Handler) alertViewer(c *gin.Context) (*alertViewer, error) {
 func (v *alertViewer) empty() bool { return !v.admin && len(v.workspaces) == 0 }
 
 // sees reports whether the viewer may see an alert: an administrator every one, a member those whose subject, a
-// workload or a node, belongs to one of the member's workspaces, and an isolated user those of their own workloads.
+// workload or a node, belongs to one of the member's workspaces. A member with owner set sees those of their own
+// workloads only: the text of a node alert can name the Pods of others.
 func (v *alertViewer) sees(item *view.AlertItem) bool {
 	if v.admin {
 		return true

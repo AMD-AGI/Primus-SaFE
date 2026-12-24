@@ -27,6 +27,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
@@ -78,8 +79,12 @@ func TestIsolatedUserRole(t *testing.T) {
 	require.True(t, f.allowed(t, isolatedUser, isolatedUser, v1.UserKind, v1.GetVerb), "the own account")
 	require.False(t, f.allowed(t, isolatedUser, isolatedUser, v1.UserKind, v1.DeleteVerb), "the own account comes back without the role")
 	require.True(t, f.allowed(t, isolatedUser, "", v1.WorkspaceKind, v1.GetVerb), "the workspace")
-	for _, verb := range []v1.RoleVerb{v1.GetVerb, v1.ListVerb} {
-		require.False(t, f.allowed(t, isolatedUser, "", v1.NodeKind, verb), "a node names the workloads on it, %s", verb)
+	// The public resources are those of the default role.
+	for _, kind := range []string{v1.WorkspaceKind, v1.NodeKind, v1.ClusterKind, v1.NodeFlavorKind, v1.NodeTemplateKind, v1.AddonKind,
+		v1.AddOnTemplateKind, v1.AddonSuiteKind, v1.ModelKind, authority.ImageRegisterKind, authority.ImageImportKind} {
+		for _, verb := range []v1.RoleVerb{v1.GetVerb, v1.ListVerb, v1.CreateVerb, v1.UpdateVerb, v1.DeleteVerb} {
+			require.Equal(t, f.allowed(t, ptMember, "", kind, verb), f.allowed(t, isolatedUser, "", kind, verb), "%s %s", verb, kind)
+		}
 	}
 
 	w, err := f.post(t, isolatedUser, common.PytorchJobKind)
@@ -256,6 +261,99 @@ func TestIsolatedUserEvents(t *testing.T) {
 	others = 1
 	require.True(t, commonerrors.IsForbidden(check(isolatedUser)))
 	require.NoError(t, check(ptMember))
+}
+
+// A Pod of another user's workload can have a name that starts with a chosen id: "train-worker-0" of the workload "train"
+// for the id "train-worker". An id the apiserver generated ends in random characters, which no Pod of another workload has.
+func TestIsolatedUserEventsOfAChosenId(t *testing.T) {
+	f := newIsolatedFixture(t)
+	commonconfig.SetValue("db.enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
+	for id, want := range map[string][]any{
+		"my-train-worker": {ptWorkspace, "my-train-worker%", "my", "my-train", isolatedUser},
+		"my-train-x2k9b":  {ptWorkspace, "my-train-x2k9b%", isolatedUser},
+	} {
+		db := mockdb.NewMockInterface(gomock.NewController(t))
+		db.EXPECT().CountWorkloads(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, q sqrl.Sqlizer) (int, error) {
+			_, args, err := q.ToSql()
+			require.NoError(t, err)
+			require.ElementsMatch(t, want, args, id)
+			return 1, nil
+		})
+		f.h.dbClient = db
+		w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: id}, Spec: v1.WorkloadSpec{Workspace: ptWorkspace}}
+		err := f.h.checkEventsOfWorkload(f.ginContext(t, isolatedUser, http.MethodPost, ""), w)
+		require.True(t, commonerrors.IsForbidden(err), "%s: %v", id, err)
+	}
+}
+
+// Somebody else who resumes a workload of an isolated user does not lend it privileged containers: its owner may open a
+// shell in it.
+func TestPrivilegedWorkloadIsNotResumedForAnIsolatedUser(t *testing.T) {
+	f := newIsolatedFixture(t)
+	manager := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: ptManager}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}
+	for name, change := range map[string]func(*v1.Workload){
+		"kind with privileged containers": func(w *v1.Workload) { w.Spec.Kind = common.UnifiedJobKind },
+		"privileged":                      func(w *v1.Workload) { v1.SetAnnotation(w, v1.WorkloadPrivilegedAnnotation, v1.TrueStr) },
+		"Docker in Pod":                   func(w *v1.Workload) { v1.SetAnnotation(w, v1.WorkloadDockerInPodAnnotation, v1.TrueStr) },
+		"none":                            func(*v1.Workload) {},
+	} {
+		for owner, isolated := range map[string]bool{isolatedUser: true, ptMember: false} {
+			w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w", Labels: map[string]string{v1.UserIdLabel: owner}},
+				Spec: v1.WorkloadSpec{Workspace: ptWorkspace, GroupVersionKind: v1.GroupVersionKind{Kind: common.PytorchJobKind}}}
+			change(w)
+			err := f.h.isolateWorkload(t.Context(), manager, w)
+			require.Equal(t, isolated && name != "none", commonerrors.IsForbidden(err), "%s, owner %s: %v", name, owner, err)
+		}
+	}
+}
+
+// A node is a public resource, but the workloads its answers name are only those of the isolated user. What the node has
+// left is the same for everybody.
+func TestIsolatedUserSeesNodesWithoutTheWorkloadsOfOthers(t *testing.T) {
+	f := newIsolatedFixture(t)
+	node := genMockAdminNode("c1", ptWorkspace, "")
+	node.Status.Resources = genMockNodeResource(64, 1<<40, 8)
+	node.Status.MachineStatus.Phase, node.Status.ClusterStatus.Phase = v1.NodeReady, v1.NodeManaged
+	require.NoError(t, f.cli.Create(t.Context(), node))
+	for _, owner := range []string{isolatedUser, ptMember} {
+		w := genMockWorkload("c1", ptWorkspace)
+		w.Name = "of-" + owner
+		v1.SetLabel(w, v1.UserIdLabel, owner)
+		v1.SetAnnotation(w, v1.UserNameAnnotation, owner)
+		pods := []v1.WorkloadPod{{AdminNodeName: node.Name}}
+		require.NoError(t, f.cli.Create(t.Context(), w))
+		w.Status.Phase, w.Status.Pods = v1.WorkloadRunning, pods
+		require.NoError(t, f.cli.Status().Update(t.Context(), w))
+	}
+	avail := map[string]view.ResourceList{}
+	for user, want := range map[string][]string{isolatedUser: {"of-" + isolatedUser}, ptMember: {"of-" + isolatedUser, "of-" + ptMember}} {
+		read := func(handler gin.HandlerFunc, target string) *httptest.ResponseRecorder {
+			rsp := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rsp)
+			c.Request = httptest.NewRequest(http.MethodGet, target, nil)
+			c.Set(common.UserId, user)
+			c.Set(common.Name, node.Name)
+			handler(c)
+			require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+			return rsp
+		}
+		names := func(infos []view.WorkloadInfo) (ids []string) {
+			for _, w := range infos {
+				ids = append(ids, w.Id)
+			}
+			return ids
+		}
+		var one view.GetNodeResponse
+		require.NoError(t, json.Unmarshal(read(f.h.GetNode, "/api/v1/nodes/"+node.Name).Body.Bytes(), &one))
+		require.ElementsMatch(t, want, names(one.Workloads), "the details, %s", user)
+		var list view.ListNodeResponse
+		require.NoError(t, json.Unmarshal(read(f.h.ListNode, "/api/v1/nodes?workspaceId="+ptWorkspace).Body.Bytes(), &list))
+		require.Len(t, list.Items, 1)
+		require.ElementsMatch(t, want, names(list.Items[0].Workloads), "the list, %s", user)
+		avail[user] = one.AvailResources
+	}
+	require.Equal(t, avail[ptMember], avail[isolatedUser])
 }
 
 // A patch that meets a workload created again under the same id does not reach it: nobody authorized that one.

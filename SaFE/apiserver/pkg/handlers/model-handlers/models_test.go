@@ -36,6 +36,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/scheme"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority/authtest"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mock_client "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
@@ -507,7 +508,7 @@ func TestGetModelWorkloadsOfAnIsolatedUser(t *testing.T) {
 		return &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: []v1.UserRole{role}}}
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(genMockLocalK8sModel("model-1", ""), own, other,
-		user("agent", v1.IsolatedUserRole), user("member", v1.DefaultRole)).Build()
+		user("agent", v1.IsolatedUserRole), user("member", v1.DefaultRole)).WithObjects(authtest.ChartRoles(t)...).Build()
 	h := &Handler{k8sClient: k8sClient, accessController: &authority.AccessController{Client: k8sClient}}
 	for name, want := range map[string]int{"agent": 1, "member": 2} {
 		result, err := h.getModelWorkloads(readRBACCtx(name, "", gin.Params{{Key: "id", Value: "model-1"}}))
@@ -518,6 +519,9 @@ func TestGetModelWorkloadsOfAnIsolatedUser(t *testing.T) {
 			assert.Equal(t, resp.Items[0].WorkloadID, "own")
 		}
 	}
+	// Without the user the roles are not known, so no workload is named.
+	_, err := h.getModelWorkloads(readRBACCtx("gone", "", gin.Params{{Key: "id", Value: "model-1"}}))
+	assert.Assert(t, err != nil)
 }
 
 // TestGetWorkloadConfig tests the getWorkloadConfig handler

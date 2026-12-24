@@ -485,7 +485,7 @@ func (a *IntrospectionAuthenticator) identity(r *introspectionAnswer) (*Identity
 	id := &Identity{
 		ID: r.Sub, Name: r.Name, PreferredName: r.PreferredUsername, Email: r.Email, AccountType: r.UserType,
 		Jti: r.Jti, Restricted: r.Restricted, Groups: unionOf(r.Groups, r.Roles), Teams: unionOf(r.Teams),
-		Scopes: strings.Fields(r.Scope),
+		Scopes: strings.Fields(r.Scope), GroupsUnknown: r.Groups == nil && r.Roles == nil,
 	}
 	if id.Name == "" {
 		id.Name = r.Username

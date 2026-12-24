@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
@@ -107,11 +108,35 @@ func builtinOverlay(st *externalAuth, userId string) *extauth.Overlay {
 // auth.group_mappings grants that role to a group: the user may be in it, and the stored roles would give
 // more access than the identity does. Without such a mapping it changes nothing.
 func isolateUnknown(st *externalAuth, o *extauth.Overlay) {
-	if slices.ContainsFunc(st.mappings, func(m commonconfig.AuthGroupMapping) bool {
-		return slices.Contains(m.Roles, string(v1.IsolatedUserRole))
-	}) {
+	if st.groupsIsolate() {
 		o.Roles = append(o.Roles, v1.IsolatedUserRole)
 	}
+}
+
+// groupsIsolate reports whether auth.group_mappings grants the isolated user role to a group.
+func (st *externalAuth) groupsIsolate() bool {
+	return slices.ContainsFunc(st.mappings, func(m commonconfig.AuthGroupMapping) bool {
+		return slices.Contains(m.Roles, string(v1.IsolatedUserRole))
+	})
+}
+
+// isolateAsRecorded gives the isolated user role to the user of a credential that names no groups when the groups
+// recorded by SCIM grant it, or when none are known (isolateUnknown). The recorded groups give nothing else: the
+// identity provider answered for this credential without them.
+func (st *externalAuth) isolateAsRecorded(ctx context.Context, o *extauth.Overlay) {
+	if !st.groupsIsolate() {
+		return
+	}
+	user := &v1.User{}
+	if commonconfig.IsSCIMEnabled() && st.client != nil && st.client.Get(ctx, client.ObjectKey{Name: o.UserId}, user) == nil {
+		if groups := identity.RecordedGroups(user); groups != nil {
+			if slices.Contains(extauth.MapGroups(o.UserId, groups, st.mappings, false).Roles, v1.IsolatedUserRole) {
+				o.Roles = append(o.Roles, v1.IsolatedUserRole)
+			}
+			return
+		}
+	}
+	isolateUnknown(st, o)
 }
 
 // builtinRoles returns the roles a built-in credential carries as the apiserver itself sees them:
