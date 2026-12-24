@@ -498,17 +498,23 @@ func timePtr(t metav1.Time) *time.Time {
 	return &u
 }
 
-// withIdentityLabels is labels with the Pod's workload id, uid and workspace
-// labels where labels lacks them, so the instance can be told a SaFE Pod, and
-// its workload and workspace, by them.
+// withIdentityLabels is labels, the top owner's, with the workload id, uid and
+// workspace of the Pod, which its workload's row is written from. The top owner
+// can be another workload's: an EphemeralRunner's is the runner scale set. Its
+// own three labels are kept only where the Pod lacks one and both name the same
+// workload, so the instance never has the id of one and the uid of the other.
 func withIdentityLabels(labels, podLabels map[string]string) map[string]string {
 	out := make(map[string]string, len(labels)+3)
 	for k, v := range labels {
 		out[k] = v
 	}
+	differs := func(k string) bool { return podLabels[k] != "" && labels[k] != "" && podLabels[k] != labels[k] }
+	another := differs(WorkloadIDLabel) || differs(WorkloadUIDLabel)
 	for _, k := range []string{WorkloadIDLabel, WorkloadUIDLabel, WorkspaceIDLabel} {
-		if _, ok := out[k]; !ok && podLabels[k] != "" {
+		if podLabels[k] != "" {
 			out[k] = podLabels[k]
+		} else if another {
+			delete(out, k)
 		}
 	}
 	return out

@@ -319,6 +319,16 @@ func TestWorkloadSubjectAndPodBackfill(t *testing.T) {
 	equal(t, got["NotPushed"].Status.Subject, amdv1.AlertSubject{Kind: "Workload", SafeUID: "safe-2", ID: "eval-1", Name: "eval-1", UID: "job-2",
 		Namespace: "team-a"}, "a SaFE Workload that was not pushed")
 	equal(t, got["Unknown"].Status.Subject, amdv1.AlertSubject{Kind: "Cluster"}, "unknown pod")
+
+	// job-2 is above the same Pod, whose label names safe-2: it is the object on the cluster, not a SaFE Workload.
+	refs, err := m.store.workloads(context.Background(), []string{"safe-2", "job-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, refs, map[string]workloadRef{
+		"safe-2": {name: "eval-1", namespace: "team-a", safe: true, child: "job-2"},
+		"job-2":  {name: "eval-1", namespace: "team-a"},
+	}, "the SaFE Workload and the object under it")
 }
 
 // A fault fires the check's alert, a script error the script-error alert, a pass resolves both and a
