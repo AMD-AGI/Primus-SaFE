@@ -70,8 +70,8 @@ func (f *hostPathFixture) stored(t *testing.T, res any) *v1.Workload {
 	return w
 }
 
-// A workload created with an API key that has directories mounts only these, below them included, and a read-only one
-// read-only. What would reach more is refused, also when the user holds the grant for it.
+// A workload created with an API key that has directories mounts only these, and a read-only one read-only. A path
+// below one is refused, because a workload that writes the directory can make it a symlink. What would reach more is refused, also when the user holds the grant for it.
 func TestCreateWorkloadWithKeyDirectories(t *testing.T) {
 	kind := func(k string) map[string]string { return map[string]string{"version": "v1", "kind": k} }
 	for _, tt := range []struct {
@@ -82,14 +82,15 @@ func TestCreateWorkloadWithKeyDirectories(t *testing.T) {
 	}{
 		{"no mount", nil, nil, ""},
 		{"a directory", map[string]any{"hostpath": []string{"/shared_nfs/agent"}}, nil, ""},
-		{"below one, with a trailing slash", map[string]any{"hostpath": []string{"/shared_nfs/agent/run/1/"}}, nil, ""},
-		{"a read-only one next to a writable one", map[string]any{"hostpath": []string{"/shared_nfs/agent", "/shared_nfs/models/m1/"}}, []string{"/shared_nfs/models/m1"}, ""},
+		{"a directory with a trailing slash", map[string]any{"hostpath": []string{"/shared_nfs/agent/"}}, nil, ""},
+		{"below one, which a symlink could lead elsewhere", map[string]any{"hostpath": []string{"/shared_nfs/agent/link"}}, nil, "/shared_nfs/agent/link"},
+		{"a read-only one next to a writable one", map[string]any{"hostpath": []string{"/shared_nfs/agent", "/shared_nfs/models/"}}, []string{"/shared_nfs/models"}, ""},
 		{"workspace storage", map[string]any{"useWorkspaceStorage": true}, nil, "useWorkspaceStorage"},
 		{"workspace storage by default", map[string]any{"useWorkspaceStorage": nil}, nil, "useWorkspaceStorage"},
 		{"the parent", map[string]any{"hostpath": []string{"/shared_nfs"}}, nil, "/shared_nfs"},
 		{"a name with the same start", map[string]any{"hostpath": []string{"/shared_nfs/agent2"}}, nil, "/shared_nfs/agent2"},
 		{"out of one by dot-dot", map[string]any{"hostpath": []string{"/shared_nfs/agent/../secret"}}, nil, "/shared_nfs/agent/../secret"},
-		{"dot-dot below one, which a symlink could lead elsewhere", map[string]any{"hostpath": []string{"/shared_nfs/agent/link/../x"}}, nil, "/shared_nfs/agent/link/../x"},
+		{"one by dot-dot", map[string]any{"hostpath": []string{"/shared_nfs/agent/link/.."}}, nil, "/shared_nfs/agent/link/.."},
 		{"a directory of another workspace", map[string]any{"hostpath": []string{"/shared_nfs/elsewhere"}}, nil, "/shared_nfs/elsewhere"},
 		{"one allowed and one not", map[string]any{"hostpath": []string{"/shared_nfs/agent", "/etc"}}, nil, "/etc"},
 		{"privileged", map[string]any{"privileged": true}, nil, "privileged"},
@@ -110,6 +111,7 @@ func TestCreateWorkloadWithKeyDirectories(t *testing.T) {
 			require.NoError(t, err)
 			w := f.stored(t, res)
 			require.False(t, v1.IsEnableWorkspaceStorage(w))
+			require.True(t, v1.IsNodeVolumesOff(w))
 			got, err := v1.ReadOnlyHostPaths(w)
 			require.NoError(t, err)
 			require.Equal(t, tt.readOnly, got)
@@ -151,7 +153,7 @@ func TestPatchWorkloadWithKeyDirectories(t *testing.T) {
 		allowed bool
 	}{
 		{"created with the key", testKeyDirectories, map[string]any{"hostpath": []string{"/shared_nfs/agent", "/shared_nfs/models"}}, true},
-		{"created without it, within the directories", nil, map[string]any{"hostpath": []string{"/shared_nfs/agent"}}, true},
+		{"created without it, with the node paths of the template", nil, map[string]any{"hostpath": []string{"/shared_nfs/agent"}}, false},
 		{"created without it, a read-only directory mounted read-write", nil, map[string]any{"hostpath": []string{"/shared_nfs/models"}}, false},
 		{"with workspace storage", nil, map[string]any{"useWorkspaceStorage": true}, false},
 		{"with another directory", nil, map[string]any{"hostpath": []string{"/shared_nfs/other"}}, false},

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -25,26 +26,24 @@ type KeyDirectory struct {
 	ReadOnly bool `json:"read_only"`
 }
 
-// Contains reports whether the directory is hostpath or contains it. The check is lexical, and a path
-// that is not absolute or has a ".." element is in no directory.
-func (d KeyDirectory) Contains(workspace, hostpath string) bool {
-	if d.Workspace != workspace || !filepath.IsAbs(hostpath) {
-		return false
-	}
-	for _, elem := range strings.Split(hostpath, "/") {
-		if elem == ".." {
-			return false
-		}
-	}
-	cleaned := filepath.Clean(hostpath)
-	return cleaned == d.Path || strings.HasPrefix(cleaned, d.Path+"/")
+// Is reports whether hostpath names the directory. A path below it does not: a workload that writes the
+// directory could make that path a symlink to another place. Neither does one with a ".." element.
+func (d KeyDirectory) Is(workspace, hostpath string) bool {
+	return d.Workspace == workspace && filepath.Clean(hostpath) == d.Path &&
+		!slices.Contains(strings.Split(hostpath, "/"), "..")
 }
 
-// checkKeyDirectories returns an error for a directory that cannot be enforced.
+// checkKeyDirectories returns an error for directories that cannot be enforced. One inside another of the same
+// workspace is among them: a workload that writes the outer one could replace the inner one by a symlink.
 func checkKeyDirectories(dirs []KeyDirectory) error {
-	for _, d := range dirs {
+	for i, d := range dirs {
 		if d.Workspace == "" || !filepath.IsAbs(d.Path) || filepath.Clean(d.Path) != d.Path || d.Path == "/" {
 			return fmt.Errorf("directory %q of workspace %q is not one an API key can be limited to", d.Path, d.Workspace)
+		}
+		for j, other := range dirs {
+			if i != j && other.Workspace == d.Workspace && strings.HasPrefix(other.Path+"/", d.Path+"/") {
+				return fmt.Errorf("directory %q of workspace %q is in the directory %q", other.Path, other.Workspace, d.Path)
+			}
 		}
 	}
 	return nil
@@ -69,12 +68,13 @@ func KeyDirectories(ctx context.Context) []KeyDirectory {
 
 // DirectoryKeyAllows reports whether an API key limited to directories may make the request, within its
 // scopes: it reads, calls models, and uses the routes of workloads, whose handlers check what a workload
-// mounts. Any other route could start a workload, or open a session in one, without that check.
+// mounts. Any other route could start a workload, or open a session in one, without that check. The path is
+// taken as the router matches it, so one with dot segments is no route of workloads.
 func DirectoryKeyAllows(r *http.Request) bool {
-	segs := splitPath(r.URL.Path)
-	prefix := strings.Split(strings.Trim(common.PrimusRouterCustomRootPath, "/"), "/")
-	if len(segs) > len(prefix) && segs[len(prefix)] == "workloads" &&
-		strings.Join(segs[:len(prefix)], "/") == strings.Join(prefix, "/") {
+	root := "/" + strings.Trim(common.PrimusRouterCustomRootPath, "/") + "/workloads"
+	isDot := func(segment string) bool { return segment == "." || segment == ".." }
+	if rest, ok := strings.CutPrefix(r.URL.Path, root); ok && (rest == "" || rest[0] == '/') &&
+		!slices.ContainsFunc(strings.Split(rest, "/"), isDot) {
 		return true
 	}
 	return ReadOnly(r) || ModelCall(r)

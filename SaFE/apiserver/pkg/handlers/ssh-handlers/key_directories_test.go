@@ -27,7 +27,7 @@ func TestWebShellWithKeyDirectories(t *testing.T) {
 		hostpath    []string
 		wantReached bool
 	}{
-		{"within the directories", dirs, "false", []string{"/shared/agent/run"}, true},
+		{"within the directories", dirs, "false", []string{"/shared/agent"}, true},
 		{"workspace storage", dirs, "true", nil, false},
 		{"another directory", dirs, "false", []string{"/shared/other"}, false},
 		{"a key without directories", nil, "true", []string{"/shared/other"}, true},
@@ -37,6 +37,7 @@ func TestWebShellWithKeyDirectories(t *testing.T) {
 			w := &v1.Workload{}
 			require.NoError(t, f.h.Get(t.Context(), clientKey("wl-1"), w))
 			v1.SetAnnotation(w, v1.UseWorkspaceStorageAnnotation, tt.storage)
+			v1.SetAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
 			w.Spec.Hostpath = tt.hostpath
 			require.NoError(t, f.h.Update(t.Context(), w))
 			f.requestContext = func(ctx context.Context) context.Context { return extauth.WithKeyDirectories(ctx, tt.dirs) }

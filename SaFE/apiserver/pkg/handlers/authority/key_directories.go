@@ -18,15 +18,17 @@ import (
 )
 
 // LimitToKeyDirectories prepares a workload that is about to be created for the directories of the API key
-// ctx carries: the entries in a read-only directory are marked to be mounted read-only, and workspace
-// storage is off unless the workload states it. It then checks the workload (CheckKeyDirectories). Without
-// such a key it only removes the mark, so a workload never carries it unless this function set it.
+// ctx carries: a read-only directory is marked to be mounted read-only, the node paths of the template are
+// left out, and workspace storage is off unless the workload states it. It then checks the workload
+// (CheckKeyDirectories). Without such a key it only removes the marks a request may not set.
 func LimitToKeyDirectories(ctx context.Context, workload *v1.Workload) error {
 	v1.RemoveAnnotation(workload, v1.WorkloadHostPathReadOnlyAnnotation)
+	v1.RemoveAnnotation(workload, v1.WorkloadNodeVolumesOffAnnotation)
 	dirs := extauth.KeyDirectories(ctx)
 	if len(dirs) == 0 {
 		return nil
 	}
+	v1.SetAnnotation(workload, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
 	if !v1.HasAnnotation(workload, v1.UseWorkspaceStorageAnnotation) {
 		v1.SetAnnotation(workload, v1.UseWorkspaceStorageAnnotation, "false")
 	}
@@ -43,9 +45,10 @@ func LimitToKeyDirectories(ctx context.Context, workload *v1.Workload) error {
 }
 
 // CheckKeyDirectories refuses a workload that reaches more than the directories of the API key ctx carries:
-// one that mounts workspace storage, another path, or a read-only directory read-write, and one whose
-// containers could mount paths themselves. It is the condition for creating and changing a workload and for
-// opening a shell in it with such a key. Without such a key nothing is refused.
+// one that mounts workspace storage, node paths of its template, another path (one below a directory
+// included), or a read-only directory read-write, and one whose containers could mount paths themselves. It
+// is the condition for creating and changing a workload and for opening a shell in it with such a key.
+// Without such a key nothing is refused.
 func CheckKeyDirectories(ctx context.Context, workload *v1.Workload) error {
 	dirs := extauth.KeyDirectories(ctx)
 	if len(dirs) == 0 {
@@ -63,6 +66,8 @@ func CheckKeyDirectories(ctx context.Context, workload *v1.Workload) error {
 		return refuse("it works with no workload that has Docker in Pod")
 	case v1.GetAnnotation(workload, v1.UseWorkspaceStorageAnnotation) != "false":
 		return refuse("the workload must have useWorkspaceStorage false")
+	case !v1.IsNodeVolumesOff(workload):
+		return refuse("the workload was not created with such a key, and may mount paths of the node")
 	}
 	for _, hostpath := range workload.Spec.Hostpath {
 		found, writable := keyDirectoryAccess(dirs, workload.Spec.Workspace, hostpath)
@@ -76,11 +81,11 @@ func CheckKeyDirectories(ctx context.Context, workload *v1.Workload) error {
 	return nil
 }
 
-// keyDirectoryAccess reports whether hostpath is in one of the directories for the workspace, and whether
-// one of those is writable.
+// keyDirectoryAccess reports whether hostpath is one of the directories for the workspace, and whether it is
+// writable.
 func keyDirectoryAccess(dirs []extauth.KeyDirectory, workspace, hostpath string) (found, writable bool) {
 	for _, d := range dirs {
-		if d.Contains(workspace, hostpath) {
+		if d.Is(workspace, hostpath) {
 			found, writable = true, writable || !d.ReadOnly
 		}
 	}

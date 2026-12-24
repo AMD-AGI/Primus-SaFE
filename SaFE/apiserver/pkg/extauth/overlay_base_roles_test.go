@@ -165,6 +165,11 @@ func TestApplyOverlayIsolatedUser(t *testing.T) {
 	require.True(t, commonuser.HasWorkspaceRight(got, "ws-a"))
 	require.Equal(t, got.Spec.Roles, ApplyOverlay(WithOverlay(context.Background(), o), got).Spec.Roles)
 
+	// As the base role it takes the place of a stored default role.
+	setBaseRoles(t, "isolated-user")
+	stored := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "agent"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}
+	require.Equal(t, []v1.UserRole{v1.IsolatedUserRole}, ApplyOverlay(WithOverlay(context.Background(), o), stored).Spec.Roles)
+
 	admin := &Overlay{UserId: "agent", Roles: []v1.UserRole{v1.SystemAdminRole}}
 	require.Equal(t, []v1.UserRole{v1.SystemAdminRole}, ApplyOverlay(WithOverlay(context.Background(), admin), user).Spec.Roles)
 }

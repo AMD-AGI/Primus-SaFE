@@ -26,6 +26,7 @@ func TestIntrospectionKeyDirectories(t *testing.T) {
 	f.accept("dirs", answer("safe.api", []any{dir("ws-a", "/shared/x", false), dir("ws-b", "/data", true)}))
 	f.accept("no-scope", answer("", []any{dir("ws-a", "/shared/x", false)}))
 	f.accept("none", answer("safe.api", []any{}))
+	f.accept("side by side", answer("safe.api", []any{dir("ws-a", "/shared/x", false), dir("ws-a", "/shared/xy", false), dir("ws-b", "/shared/x/y", false)}))
 	a := newIntrospection(t, f, newTestClock(), nil)
 
 	id, err := introspect(a, "dirs", "")
@@ -39,18 +40,24 @@ func TestIntrospectionKeyDirectories(t *testing.T) {
 	require.True(t, id.ScopedKey)
 	require.False(t, ScopeAllows(id.Scopes, httptest.NewRequest(http.MethodGet, "/api/v1/workloads", nil)))
 
+	id, err = introspect(a, "side by side", "")
+	require.NoError(t, err)
+	require.Len(t, id.Directories, 3)
+
 	id, err = introspect(a, "none", "")
 	require.NoError(t, err)
 	require.Empty(t, id.Directories)
 
 	for name, dirs := range map[string]any{
-		"relative":      []any{dir("ws-a", "shared", false)},
-		"not clean":     []any{dir("ws-a", "/shared/../etc", false)},
-		"root":          []any{dir("ws-a", "/", false)},
-		"no path":       []any{dir("ws-a", "", false)},
-		"no workspace":  []any{dir("", "/shared", false)},
-		"not a list":    "/shared",
-		"not a session": nil,
+		"relative":       []any{dir("ws-a", "shared", false)},
+		"not clean":      []any{dir("ws-a", "/shared/../etc", false)},
+		"root":           []any{dir("ws-a", "/", false)},
+		"no path":        []any{dir("ws-a", "", false)},
+		"no workspace":   []any{dir("", "/shared", false)},
+		"one in another": []any{dir("ws-a", "/shared/x/y", true), dir("ws-a", "/shared/x", false)},
+		"twice":          []any{dir("ws-a", "/shared/x", true), dir("ws-a", "/shared/x", false)},
+		"not a list":     "/shared",
+		"not a session":  nil,
 	} {
 		f.accept(name, answer("safe.api", dirs))
 		if name == "not a session" {
@@ -62,15 +69,16 @@ func TestIntrospectionKeyDirectories(t *testing.T) {
 	}
 }
 
-// A directory contains itself and what is below it, by name, in its own workspace.
-func TestKeyDirectoryContains(t *testing.T) {
+// Only the directory's own path in its own workspace names it. A path below it does not, because a workload that writes the
+// directory can make that path a symlink.
+func TestKeyDirectoryIs(t *testing.T) {
 	d := KeyDirectory{Workspace: "ws-a", Path: "/shared/x"}
 	for path, want := range map[string]bool{
-		"/shared/x": true, "/shared/x/": true, "/shared//x/y": true, "/shared/xy": false, "/shared": false,
-		"/shared/x/../z": false, "/shared/x/l/../y": false, "shared/x": false, "": false,
+		"/shared/x": true, "/shared/x/": true, "/shared//x": true, "/shared/x/y": false, "/shared/xy": false, "/shared": false,
+		"/shared/x/../z": false, "/shared/x/l/..": false, "/shared/y/../x": false, "shared/x": false, "": false,
 	} {
-		require.Equal(t, want, d.Contains("ws-a", path), path)
-		require.False(t, d.Contains("ws-b", path), path)
+		require.Equal(t, want, d.Is("ws-a", path), path)
+		require.False(t, d.Is("ws-b", path), path)
 	}
 	require.Nil(t, KeyDirectories(WithKeyDirectories(t.Context(), nil)))
 	require.Equal(t, []KeyDirectory{d}, KeyDirectories(WithKeyDirectories(t.Context(), []KeyDirectory{d})))
@@ -96,6 +104,9 @@ func TestDirectoryKeyAllows(t *testing.T) {
 		{http.MethodPost, "/api/v1/playground/models/m1/deploy", false, false},
 		{http.MethodPost, "/api/v1/optimization/tasks", false, false},
 		{http.MethodPost, "/api/v1/workloads/../opsjobs", false, false},
+		{http.MethodPost, "/api/v1/workloads/./w1", false, false},
+		{http.MethodPost, "/api/v1/opsjobs/../workloads", false, false},
+		{http.MethodPost, "/api/v1/workloadsx", false, false},
 		{http.MethodPatch, "/api/v1/workspaces/ws-a", false, false},
 		{http.MethodPost, "/other/workloads", false, false},
 		{http.MethodGet, "/api/v1/nodes/n1", true, false},

@@ -418,4 +418,9 @@ func TestUserMutateRolesIsolatedUser(t *testing.T) {
 	user.Spec.Roles = []v1.UserRole{"long-runtime"}
 	m.mutateRoles(user)
 	assert.DeepEqual(t, user.Spec.Roles, []v1.UserRole{"long-runtime", v1.DefaultRole})
+
+	// As the base role it takes the place of the default role on the first write.
+	setUsersConfig(t, "isolated-user", "unset")
+	m.mutateRoles(user)
+	assert.DeepEqual(t, user.Spec.Roles, []v1.UserRole{"long-runtime", v1.IsolatedUserRole})
 }

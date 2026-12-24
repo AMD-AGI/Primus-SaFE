@@ -303,8 +303,8 @@ rules:
     - workspace-user
   verbs:
     - create
+# No node: the answer about one names the workloads on it, with their users.
 - resources:
-    - node
     - workspace
   grantedUsers:
     - workspace-user

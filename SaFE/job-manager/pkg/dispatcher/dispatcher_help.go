@@ -775,9 +775,10 @@ func buildPersistentVolumeMounts(workload *v1.Workload, workspace *v1.Workspace)
 			sandboxHostPathReadOnly(workload, workspace, hostpath) ||
 			(v1.IsWorkspaceStorageReadOnly(workload) && hostPathInWorkspaceVolume(workspace, hostpath))
 		volumeMount := buildVolumeMount(volumeName, hostpath, subPath, "", readOnly, false)
-		// A read-only entry of a sandbox on the cluster's own nodes is read-only with the mounts
-		// below it, where the node's runtime supports it.
-		if readOnly && commonworkload.IsSandBox(workload) && !isExternalWorkload(workload) {
+		// A read-only entry of a sandbox, or one its annotation makes read-only, is read-only on the
+		// cluster's own nodes with the mounts below it, where the node's runtime supports it.
+		if readOnly && !isExternalWorkload(workload) &&
+			(commonworkload.IsSandBox(workload) || v1.IsReadOnlyHostPath(workload, hostpath)) {
 			volumeMount.(map[string]interface{})["recursiveReadOnly"] = string(corev1.RecursiveReadOnlyIfPossible)
 		}
 		volumeMounts = append(volumeMounts, volumeMount)
@@ -932,6 +933,17 @@ func hostPathSource(workload *v1.Workload, workspace *v1.Workspace, hostpath str
 	}
 }
 
+// emptyNodeVolumes replaces the hostPath volumes of a template by empty volumes, which the containers mount
+// in the same places.
+func emptyNodeVolumes(volumes []interface{}) {
+	for i := range volumes {
+		if vol, ok := volumes[i].(map[string]interface{}); ok && vol["hostPath"] != nil {
+			delete(vol, "hostPath")
+			vol["emptyDir"] = map[string]interface{}{}
+		}
+	}
+}
+
 // checkPrivilegedVolumeHostPath refuses to mount a hostpath entry that reaches a workspace volume
 // with requiresPrivilegedGrant (commonworkload.PrivilegedVolumeOverlapping) into a workload whose
 // creator was not found to hold the workload/privileged grant: neither privileged nor marked by
@@ -999,6 +1011,10 @@ func modifyVolumes(obj *unstructured.Unstructured, workload *v1.Workload, worksp
 
 	maxId := 0
 	hasNewVolume := false
+	if v1.IsNodeVolumesOff(workload) {
+		emptyNodeVolumes(volumes)
+		hasNewVolume = len(volumes) > 0
+	}
 	if workspace != nil && v1.IsEnableWorkspaceStorage(workload) {
 		for _, vol := range workspace.Spec.Volumes {
 			if vol.Id > maxId {

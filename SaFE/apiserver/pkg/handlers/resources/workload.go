@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	apitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1091,6 +1092,9 @@ func (h *Handler) getWorkloadPodLog(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	podName := strings.TrimSpace(c.Param(common.PodId))
+	if _, err = getPodOfWorkload(c.Request.Context(), k8sClients.ClientSet(), workload, podName); err != nil {
+		return nil, err
+	}
 	mainContainerName := commonworkload.GetMainContainerByPod(workload, workload.SpecKind(), podName)
 	podLogs, err := h.getPodLog(c, k8sClients.ClientSet(),
 		workload.Spec.Workspace, podName, mainContainerName)
@@ -2512,6 +2516,22 @@ func generateWorkloadForAuth(name, userId, workspace, clusterId string) *v1.Work
 	}
 }
 
+// getPodOfWorkload returns a pod of the workload. A pod that belongs to another workload is not found: the caller
+// is authorized for the workload, and the name of the pod comes from the request.
+func getPodOfWorkload(ctx context.Context, clientSet kubernetes.Interface, workload *v1.Workload, podName string) (*corev1.Pod, error) {
+	var err error
+	start := time.Now()
+	pod, err := clientSet.CoreV1().Pods(workload.Spec.Workspace).Get(ctx, podName, metav1.GetOptions{})
+	apimetrics.ObserveDependency("k8s_dataplane", start, &err)
+	if err != nil {
+		return nil, err
+	}
+	if v1.GetWorkloadId(pod) != workload.Name {
+		return nil, commonerrors.NewNotFound("pod", podName)
+	}
+	return pod, nil
+}
+
 func (h *Handler) getWorkloadPodContainers(c *gin.Context) (interface{}, error) {
 	requestUser, err := h.getAndSetUsername(c)
 	if err != nil {
@@ -2548,10 +2568,7 @@ func (h *Handler) getWorkloadPodContainers(c *gin.Context) (interface{}, error) 
 	if err != nil {
 		return nil, err
 	}
-	start := time.Now()
-	pod, err := k8sClients.ClientSet().CoreV1().Pods(
-		adminWorkload.Spec.Workspace).Get(c.Request.Context(), podName, metav1.GetOptions{})
-	apimetrics.ObserveDependency("k8s_dataplane", start, &err)
+	pod, err := getPodOfWorkload(ctx, k8sClients.ClientSet(), adminWorkload, podName)
 	if err != nil {
 		return nil, err
 	}

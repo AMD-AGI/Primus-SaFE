@@ -440,6 +440,10 @@ const (
 	// read-only. The apiserver sets it on create for the read-only directories of an API key. Requests cannot
 	// set it: the apiserver drops every primus-safe annotation a request carries. It cannot be changed afterwards.
 	WorkloadHostPathReadOnlyAnnotation = WorkloadPrefix + "hostpath.readonly"
+	// WorkloadNodeVolumesOffAnnotation set to "true" replaces the node paths that the template of the workload's
+	// kind mounts, such as /var/log, by empty volumes. The apiserver sets it on create for an API key limited to
+	// directories, the admission webhook for the workloads of an isolated user. It cannot be changed afterwards.
+	WorkloadNodeVolumesOffAnnotation = WorkloadPrefix + "node.volumes.off"
 	// WorkloadEgressControlAnnotation set to "true" on a Sandbox gives its Pod the egress sidecar.
 	// It is set on create and cannot be changed afterwards.
 	WorkloadEgressControlAnnotation = "agent-sandbox.io/egress-control"

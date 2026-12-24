@@ -27,18 +27,18 @@ func dirWorkload(kind string, annotations map[string]string, hostpath ...string)
 	}
 }
 
-// What an existing workload may have for a key with directories to work with it. Of a read-only directory and a writable
-// one below it, the writable one decides for its own entries.
+// What an existing workload may have for a key with directories to work with it. A path below a directory is refused: a
+// workload of the key could have made it a symlink.
 func TestCheckKeyDirectories(t *testing.T) {
 	ctx := extauth.WithKeyDirectories(context.Background(), []extauth.KeyDirectory{
 		{Workspace: "ws-a", Path: "/shared/models", ReadOnly: true},
-		{Workspace: "ws-a", Path: "/shared/models/cache"},
+		{Workspace: "ws-a", Path: "/shared/runs"},
 		{Workspace: "ws-b", Path: "/data"},
 	})
-	off := map[string]string{v1.UseWorkspaceStorageAnnotation: "false"}
 	with := func(key, value string) map[string]string {
-		return map[string]string{v1.UseWorkspaceStorageAnnotation: "false", key: value}
+		return map[string]string{v1.UseWorkspaceStorageAnnotation: "false", v1.WorkloadNodeVolumesOffAnnotation: v1.TrueStr, key: value}
 	}
+	off := with(v1.UseWorkspaceStorageAnnotation, "false")
 	job := common.PytorchJobKind
 	for _, tt := range []struct {
 		name     string
@@ -46,11 +46,13 @@ func TestCheckKeyDirectories(t *testing.T) {
 		refusal  string
 	}{
 		{"no mount", dirWorkload(job, off), ""},
-		{"a writable directory", dirWorkload(job, off, "/shared/models/cache/x"), ""},
-		{"a read-only directory mounted read-only", dirWorkload(job, with(v1.WorkloadHostPathReadOnlyAnnotation, `["/shared/models/m1"]`), "/shared/models/m1/"), ""},
-		{"a read-only directory mounted read-write", dirWorkload(job, off, "/shared/models/m1"), "read-write"},
+		{"a writable directory", dirWorkload(job, off, "/shared/runs"), ""},
+		{"below a directory", dirWorkload(job, off, "/shared/runs/link"), "may not mount /shared/runs/link"},
+		{"the node paths of the template", dirWorkload(job, map[string]string{v1.UseWorkspaceStorageAnnotation: "false"}), "paths of the node"},
+		{"a read-only directory mounted read-only", dirWorkload(job, with(v1.WorkloadHostPathReadOnlyAnnotation, `["/shared/models"]`), "/shared/models/"), ""},
+		{"a read-only directory mounted read-write", dirWorkload(job, off, "/shared/models"), "read-write"},
 		{"a directory of another workspace", dirWorkload(job, off, "/data"), "may not mount /data"},
-		{"a relative path", dirWorkload(job, off, "shared/models/cache"), "may not mount"},
+		{"a relative path", dirWorkload(job, off, "shared/runs"), "may not mount"},
 		{"storage not stated", dirWorkload(job, nil), "useWorkspaceStorage"},
 		{"storage on", dirWorkload(job, map[string]string{v1.UseWorkspaceStorageAnnotation: v1.TrueStr}), "useWorkspaceStorage"},
 		{"privileged", dirWorkload(job, with(v1.WorkloadPrivilegedAnnotation, v1.TrueStr)), "privileged"},
@@ -70,18 +72,20 @@ func TestCheckKeyDirectories(t *testing.T) {
 	}
 }
 
-// A new workload gets the read-only mark and workspace storage off from the key, and loses a mark that nobody but this
-// check may set.
+// A new workload gets the read-only mark, no node paths and workspace storage off from the key, and loses the marks a
+// request may not set.
 func TestLimitToKeyDirectories(t *testing.T) {
 	ctx := extauth.WithKeyDirectories(context.Background(), []extauth.KeyDirectory{
 		{Workspace: "ws-a", Path: "/shared/models", ReadOnly: true}, {Workspace: "ws-a", Path: "/shared/runs"}})
-	w := dirWorkload(common.PytorchJobKind, nil, "/shared/models/m1/", "/shared/runs")
+	w := dirWorkload(common.PytorchJobKind, nil, "/shared/models/", "/shared/runs")
 	require.NoError(t, LimitToKeyDirectories(ctx, w))
 	require.Equal(t, "false", v1.GetAnnotation(w, v1.UseWorkspaceStorageAnnotation))
-	require.True(t, v1.IsReadOnlyHostPath(w, "/shared/models/m1"))
+	require.True(t, v1.IsReadOnlyHostPath(w, "/shared/models"))
 	require.False(t, v1.IsReadOnlyHostPath(w, "/shared/runs"))
+	require.True(t, v1.IsNodeVolumesOff(w))
 
 	require.NoError(t, LimitToKeyDirectories(context.Background(), w))
 	require.False(t, v1.HasAnnotation(w, v1.WorkloadHostPathReadOnlyAnnotation))
+	require.False(t, v1.HasAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation))
 	require.Error(t, LimitToKeyDirectories(ctx, dirWorkload(common.PytorchJobKind, nil, "/shared")))
 }

@@ -79,6 +79,7 @@ func TestIsolatedUserRoleReplacesTheBaseRoles(t *testing.T) {
 		{"alone", nil, []v1.UserRole{v1.IsolatedUserRole}, []v1.UserRole{v1.IsolatedUserRole}},
 		{"with an additional role", nil, []v1.UserRole{v1.DefaultRole, "long-runtime", v1.IsolatedUserRole}, []v1.UserRole{"long-runtime", v1.IsolatedUserRole}},
 		{"with other base roles", []string{"self-read", "viewer"}, []v1.UserRole{v1.SelfReadRole, v1.DefaultRole, "viewer", v1.IsolatedUserRole}, []v1.UserRole{v1.IsolatedUserRole}},
+		{"as the base role", []string{"isolated-user"}, []v1.UserRole{v1.DefaultRole, v1.IsolatedUserRole}, []v1.UserRole{v1.IsolatedUserRole}},
 		{"an additional role keeps the default role", nil, []v1.UserRole{v1.DefaultRole, "long-runtime"}, []v1.UserRole{v1.DefaultRole, "long-runtime"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

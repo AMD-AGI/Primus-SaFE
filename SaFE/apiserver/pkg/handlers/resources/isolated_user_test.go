@@ -70,6 +70,9 @@ func TestIsolatedUserRole(t *testing.T) {
 	}
 	require.False(t, f.allowed(t, isolatedUser, ptMember, v1.UserKind, v1.ListVerb), "the other users")
 	require.True(t, f.allowed(t, isolatedUser, "", v1.WorkspaceKind, v1.GetVerb), "the workspace")
+	for _, verb := range []v1.RoleVerb{v1.GetVerb, v1.ListVerb} {
+		require.False(t, f.allowed(t, isolatedUser, "", v1.NodeKind, verb), "a node names the workloads on it, %s", verb)
+	}
 
 	_, err := f.post(t, isolatedUser, common.PytorchJobKind)
 	require.NoError(t, err)

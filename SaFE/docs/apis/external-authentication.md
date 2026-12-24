@@ -43,18 +43,20 @@ key_directories=true
 * `groups` and `roles` are both group names for `auth.group_mappings`, once each; a name no mapping lists grants nothing.
 * `teams` is the ids of the identity service teams the user belongs to (see [Teams](#teams)).
 * `act` marks a delegated credential: the actor is `act.client_id`, else `act.sub`. An `act` that names no actor is refused rather than read as a direct login. `scope` is the space-separated scope of a delegated credential.
-* `directories` limits an API key (`token_type` `api_key`) to directories: a list of `{"workspace", "path", "read_only"}` (see [API keys limited to directories](#api-keys-limited-to-directories)). An answer with a directory that is not a clean absolute path below `/`, or without a workspace, is treated like an unreadable answer (`503`).
+* `directories` limits an API key (`token_type` `api_key`) to directories: a list of `{"workspace", "path", "read_only"}` (see [API keys limited to directories](#api-keys-limited-to-directories)). An answer with a directory that is not a clean absolute path below `/`, or without a workspace, or with one directory inside another of the same workspace, is treated like an unreadable answer (`503`).
 * `restricted: true` freezes the user for the request.
 * `iss`, when present and when `issuer` is configured, must match it, or the credential is rejected.
 * `aud` (a string or an array) must contain the configured `audience`, which is required, or the credential is rejected. An introspection endpoint answers `active: true` for any valid token it issued, whichever client the token was minted for, so without this check a token issued to another relying party of the same issuer could be replayed against SaFE. When an answer has no `aud`, its `client_id` stands in for it and must equal `audience`. An answer that names no audience at all (no `aud` and no `client_id`, as the answer for an API key usually is) is rejected unless `allow_missing_audience: true`; an answer that names another audience is rejected either way. An `aud` that is neither a string nor an array of strings is treated like an unreadable answer (`503`).
 
 ### API keys limited to directories
 
-An API key whose answer has `directories` works only with workloads that mount nothing but these directories, or directories below them, in the workspace each is listed for. It is a scoped API key, with the capability exclusions and scopes of one.
+An API key whose answer has `directories` works only with workloads that mount nothing but these directories, in the workspace each is listed for. It is a scoped API key, with the capability exclusions and scopes of one.
 
-* **Creating and resuming a workload** needs `useWorkspaceStorage: false`, and each `hostpath` entry in one of the directories. An entry in a `read_only` directory is mounted read-only. A privileged workload, one with Docker in Pod, and the kinds that run privileged containers are refused.
-* **Changing a workload and opening a web shell in it** need a workload that mounts no more than that, whoever created it. A `read_only` directory that the workload mounts read-write is more.
+* **Creating and resuming a workload** needs `useWorkspaceStorage: false`, and each `hostpath` entry must be one of the directories, not a path below one: what is below a directory that a workload writes can be a symlink to another place. A `read_only` directory is mounted read-only. The node paths that the template of a kind mounts, such as `/var/log`, are empty volumes in such a workload. A privileged workload, one with Docker in Pod, and the kinds that run privileged containers are refused.
+* **Changing a workload and opening a web shell in it** need a workload that was created with such a key and mounts no more than the directories of this one. A `read_only` directory that the workload mounts read-write is more.
 * **Other routes**: the key reads, calls models with the scope for it, stops and deletes workloads, and gets `403` for everything else that changes something, such as ops jobs and model deployments.
+
+Directories of different keys are not compared: give no key a directory inside one that another key can write. The apiserver marks the mounts and job-manager applies the marks, so upgrade job-manager no later than the apiserver.
 
 ### stale_if_error
 

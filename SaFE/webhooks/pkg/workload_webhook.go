@@ -44,6 +44,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonquantity "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
+	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/floatutil"
@@ -286,6 +287,7 @@ func (m *WorkloadMutator) mutateMeta(ctx context.Context, workload *v1.Workload,
 		v1.SetAnnotation(workload, v1.UserNameAnnotation, v1.GetUserId(workload))
 	}
 	m.mutateUserAccount(ctx, workload)
+	m.mutateNodeVolumes(ctx, workload)
 	m.mutateEphemeralRunnerWorkspaceStorage(ctx, workload)
 	if !v1.HasAnnotation(workload, v1.UseWorkspaceStorageAnnotation) {
 		v1.SetAnnotation(workload, v1.UseWorkspaceStorageAnnotation, v1.TrueStr)
@@ -320,6 +322,23 @@ func (m *WorkloadMutator) mutateEphemeralRunnerWorkspaceStorage(ctx context.Cont
 	}
 	v1.SetAnnotation(workload, v1.UseWorkspaceStorageAnnotation,
 		strconv.FormatBool(v1.IsEnableWorkspaceStorage(parent)))
+}
+
+// mutateNodeVolumes keeps the node paths of the template, /var/log among them, out of the workloads of an isolated
+// user: they hold the logs of the other workloads on the node. A user that cannot be read counts as isolated.
+func (m *WorkloadMutator) mutateNodeVolumes(ctx context.Context, workload *v1.Workload) {
+	userId := v1.GetUserId(workload)
+	if userId == "" {
+		return
+	}
+	user := &v1.User{}
+	err := client.IgnoreNotFound(m.Get(ctx, types.NamespacedName{Name: userId}, user))
+	if err != nil {
+		klog.ErrorS(err, "failed to read the user of the workload", "workload", workload.Name, "user", userId)
+	}
+	if err != nil || commonuser.ReplacesBaseRoles(user.Spec.Roles) {
+		v1.SetAnnotation(workload, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+	}
 }
 
 // mutateUserAccount stamps the submitter account from the User CR preferred name.
@@ -2792,11 +2811,11 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 			v1.GetAnnotation(oldWorkload, v1.WorkloadHostPathReadWriteAnnotation) {
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation), "immutable")
 	}
-	if v1.HasAnnotation(newWorkload, v1.WorkloadHostPathReadOnlyAnnotation) !=
-		v1.HasAnnotation(oldWorkload, v1.WorkloadHostPathReadOnlyAnnotation) ||
-		v1.GetAnnotation(newWorkload, v1.WorkloadHostPathReadOnlyAnnotation) !=
-			v1.GetAnnotation(oldWorkload, v1.WorkloadHostPathReadOnlyAnnotation) {
-		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadOnlyAnnotation), "immutable")
+	for _, key := range []string{v1.WorkloadHostPathReadOnlyAnnotation, v1.WorkloadNodeVolumesOffAnnotation} {
+		if v1.HasAnnotation(newWorkload, key) != v1.HasAnnotation(oldWorkload, key) ||
+			v1.GetAnnotation(newWorkload, key) != v1.GetAnnotation(oldWorkload, key) {
+			return field.Forbidden(field.NewPath("annotations").Key(key), "immutable")
+		}
 	}
 	// A read-write hostpath is admitted only with workspace storage off.
 	if readWrite, _ := v1.ReadWriteHostPaths(newWorkload); len(readWrite) > 0 &&

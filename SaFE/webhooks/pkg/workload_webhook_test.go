@@ -7,6 +7,7 @@ package webhooks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -1225,6 +1226,39 @@ func TestWorkloadValidateImmutableFields(t *testing.T) {
 	accountChanged := validWorkload()
 	v1.SetAnnotation(accountChanged, v1.UserAccountAnnotation, "other")
 	assert.Assert(t, v.validateImmutableFields(accountChanged, accountOld) != nil)
+
+	for key, value := range map[string]string{v1.WorkloadHostPathReadOnlyAnnotation: `["/a"]`, v1.WorkloadNodeVolumesOffAnnotation: v1.TrueStr} {
+		marked := validWorkload()
+		v1.SetAnnotation(marked, key, value)
+		assert.NilError(t, v.validateImmutableFields(marked.DeepCopy(), marked))
+		assert.ErrorContains(t, v.validateImmutableFields(validWorkload(), marked), key)
+		assert.ErrorContains(t, v.validateImmutableFields(marked, validWorkload()), key)
+	}
+}
+
+// TestWorkloadMutateNodeVolumes verifies that the workloads of an isolated user, and of one who cannot be read, get no
+// node paths of the template, and those of other users do.
+func TestWorkloadMutateNodeVolumes(t *testing.T) {
+	userWith := func(name string, role v1.UserRole) *v1.User {
+		return &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: []v1.UserRole{role}}}
+	}
+	builder := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithObjects(userWith("isolated", v1.IsolatedUserRole), userWith("member", v1.DefaultRole))
+	readable := builder.Build()
+	unreadable := interceptor.NewClient(readable, interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("not reachable")
+		}})
+	for _, tt := range []struct {
+		user string
+		cli  client.Client
+		want bool
+	}{{"isolated", readable, true}, {"member", readable, false}, {"unknown", readable, false}, {"", readable, false}, {"member", unreadable, true}} {
+		w := validWorkload()
+		v1.SetLabel(w, v1.UserIdLabel, tt.user)
+		(&WorkloadMutator{Client: tt.cli}).mutateNodeVolumes(context.Background(), w)
+		assert.Equal(t, v1.IsNodeVolumesOff(w), tt.want, "user %q", tt.user)
+	}
 }
 
 // TestWorkloadValidateScope verifies scope validation.

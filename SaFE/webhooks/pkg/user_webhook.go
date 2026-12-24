@@ -187,8 +187,8 @@ func (m *UserMutator) mutateRoles(user *v1.User) {
 		}
 	}
 	if !user.IsSystemAdmin() {
-		user.Spec.Roles = commonuser.WithoutReplacedRoles(user.Spec.Roles)
 		user.Spec.Roles = append(user.Spec.Roles, commonuser.MissingBaseRoles(user.Spec.Roles)...)
+		user.Spec.Roles = commonuser.WithoutReplacedRoles(user.Spec.Roles)
 	}
 }
 
