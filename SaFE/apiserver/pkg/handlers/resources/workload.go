@@ -243,7 +243,10 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 			"hostpath", workload.Spec.Hostpath, "user", c.GetString(common.UserName))
 		return nil, err
 	}
-	authority.IsolateWorkload(c.Request.Context(), requestUser, workload)
+	if err = h.isolateWorkload(c.Request.Context(), requestUser, workload); err != nil {
+		klog.ErrorS(err, "failed to isolate workload", "workload", workload.Name, "user", c.GetString(common.UserName))
+		return nil, err
+	}
 	priorityKind := generatePriority(workload.Spec.Priority)
 	if err = h.authWorkloadAction(c, workload, v1.CreateVerb, priorityKind, requestUser, roles); err != nil {
 		klog.ErrorS(err, "failed to auth workload priority", "workload", workload.Name,
@@ -296,6 +299,11 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 			return nil, err
 		}
 		workload.Spec.Secrets[i].Type = v1.SecretType(v1.GetSecretType(secret))
+	}
+	if err = authority.CheckKeyDirectories(c.Request.Context(), workload); err != nil {
+		klog.ErrorS(err, "failed to auth workload for the API key", "workload", workload.Name,
+			"user", c.GetString(common.UserName))
+		return nil, err
 	}
 	if v1.GetUserId(workload) == "" {
 		v1.SetLabel(workload, v1.UserIdLabel, requestUser.Name)
@@ -698,6 +706,7 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 		exemptCond = newLowUtilExemptCondition(*req.LowUtilizationExempt, requestUserName(c, requestUser))
 	}
 
+	authorized := adminWorkload.UID
 	if err = backoff.ConflictRetry(func() error {
 		var innerError error
 		if innerError = applyWorkloadPatch(adminWorkload, req); innerError != nil {
@@ -709,13 +718,14 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 		}
 		if apierrors.IsConflict(innerError) {
 			adminWorkload, _ = h.getAdminWorkload(ctx, name)
-			if adminWorkload == nil {
+			// One created again under the same id is another workload, which nobody authorized.
+			if adminWorkload == nil || adminWorkload.UID != authorized {
 				return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("The workload %s is not found", name))
 			}
 		}
 		return innerError
 	}, defaultRetryCount, defaultRetryDelay); err != nil {
-		klog.ErrorS(err, "failed to update workload", "name", adminWorkload.Name)
+		klog.ErrorS(err, "failed to update workload", "name", name)
 		return nil, err
 	}
 	if timeoutChange != nil && timeoutChange.condition != nil {
@@ -731,6 +741,26 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 	klog.Infof("update workload, name: %s, request: %s, request.user: %s",
 		name, string(jsonutils.MarshalSilently(sanitizePatchWorkloadRequestForLog(req))), c.GetString(common.UserId))
 	return nil, nil
+}
+
+// isolateWorkload prepares a workload that is about to be created for an isolated user: the one who creates it,
+// or the one it belongs to when somebody else resumes it (authority.IsolateWorkload). A kind whose Pods read
+// the Pods of the workspace is refused, because these belong to other users.
+func (h *Handler) isolateWorkload(ctx context.Context, requestUser *v1.User, workload *v1.Workload) error {
+	authority.IsolateWorkload(ctx, requestUser, workload)
+	if owner := v1.GetUserId(workload); owner != "" && owner != requestUser.Name {
+		user, err := h.getAdminUser(ctx, owner)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		if err == nil {
+			authority.IsolateWorkload(authority.WithRecordedGroups(ctx, user), user, workload)
+		}
+	}
+	if v1.IsNodeVolumesOff(workload) && commonworkload.HasPodReaderTemplate(workload) {
+		return commonerrors.NewForbidden(fmt.Sprintf("an isolated user cannot create a %s workload", workload.SpecKind()))
+	}
+	return nil
 }
 
 // authWorkloadUpdate performs authorization checks for workload update.

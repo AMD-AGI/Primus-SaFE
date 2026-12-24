@@ -296,6 +296,35 @@ func TestAlertsOfAMember(t *testing.T) {
 		"an alert the member may not see is not found")
 }
 
+// An isolated user sees the alerts of their own workloads, and neither those of another member's workload nor those of the
+// nodes of the workspace, in the list, the summary, the detail and the silences.
+func TestAlertsOfAnIsolatedUser(t *testing.T) {
+	for owner, want := range map[string][]string{"member": {"ccs300.bbbbbbbbbbbbbbbb"}, "somebody-else": {}} {
+		m := member()
+		m.Name, m.Labels[v1.UserIdLabel] = "member", "member"
+		m.Spec.Roles = []v1.UserRole{v1.IsolatedUserRole}
+		m.Spec.Resources = map[string][]string{common.UserWorkspaces: {"ws-a", "ws-b"}}
+		h, _, db, _ := newAlertHandler(t, m, silence("rdma-maint", "gpu-9", at(0, 0), at(23, 0)),
+			&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-a"}, Spec: v1.WorkspaceSpec{Cluster: "ccs300"}})
+		db.EXPECT().SelectWorkloads(gomock.Any(), gomock.Any(), gomock.Nil(), gomock.Any(), 0).Return([]*dbclient.Workload{{
+			WorkloadId: "train-1", Workspace: "ws-a", GVK: `{"kind":"PyTorchJob"}`, UserId: sql.NullString{String: owner, Valid: true},
+			WorkloadUId: sql.NullString{String: "uid-train", Valid: true}}}, nil).AnyTimes()
+
+		body := call(t, h.ListAlert, m, http.MethodGet, "", "", nil, nil).Body
+		assert.NotContains(t, body.String(), owner, "the owner is not in the answer")
+		assert.Equal(t, want, ids(decodeAs[view.ListAlertResponse](t, body.Bytes()).Items))
+		summary := decodeAs[view.AlertSummaryResponse](t, call(t, h.SummarizeAlert, m, http.MethodGet, "", "", nil, nil).Body.Bytes())
+		assert.Zero(t, summary.Firing["warning"], "the node alert")
+		assert.Equal(t, http.StatusNotFound, call(t, h.GetAlert, m, http.MethodGet, "crusoe.dddddddddddddddd", "", nil, nil).Code)
+		wantCode := http.StatusNotFound
+		if len(want) > 0 {
+			wantCode = http.StatusOK
+		}
+		assert.Equal(t, wantCode, call(t, h.GetAlert, m, http.MethodGet, "ccs300.bbbbbbbbbbbbbbbb", "", nil, nil).Code)
+		assert.Zero(t, decodeAs[view.ListAlertSilenceResponse](t, call(t, h.ListAlertSilence, m, http.MethodGet, "", "", nil, nil).Body.Bytes()).TotalCount)
+	}
+}
+
 func TestSummarizeAlert(t *testing.T) {
 	h, admin, db, _ := newAlertHandler(t)
 	workloadRows(db)

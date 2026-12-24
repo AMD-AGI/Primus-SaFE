@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
@@ -166,7 +167,9 @@ func parseAlertRange(c *gin.Context, fallback time.Duration) (start, end time.Ti
 // workloads of the member's workspaces and of the nodes that belong to them now, on the clusters of those workspaces
 // and nodes.
 type alertViewer struct {
-	admin      bool
+	admin bool
+	// owner is set for an isolated user, who sees the alerts of their own workloads only.
+	owner      string
 	workspaces map[string]bool
 	clusters   map[string]bool
 }
@@ -186,6 +189,9 @@ func (h *Handler) alertViewer(c *gin.Context) (*alertViewer, error) {
 		return &alertViewer{admin: true}, nil
 	}
 	v := &alertViewer{workspaces: map[string]bool{}, clusters: map[string]bool{}}
+	if authority.IsIsolated(ctx, user) {
+		v.owner = user.Name
+	}
 	for _, ws := range append(commonuser.GetWorkspace(user), commonuser.GetManagedWorkspace(user)...) {
 		v.workspaces[ws] = true
 	}
@@ -222,10 +228,13 @@ func (h *Handler) alertViewer(c *gin.Context) (*alertViewer, error) {
 func (v *alertViewer) empty() bool { return !v.admin && len(v.workspaces) == 0 }
 
 // sees reports whether the viewer may see an alert: an administrator every one, a member those whose subject, a
-// workload or a node, belongs to one of the member's workspaces.
+// workload or a node, belongs to one of the member's workspaces, and an isolated user those of their own workloads.
 func (v *alertViewer) sees(item *view.AlertItem) bool {
 	if v.admin {
 		return true
+	}
+	if v.owner != "" && (item.Subject.Kind != v1.AlertSubjectWorkload || item.Subject.Owner != v.owner) {
+		return false
 	}
 	switch item.Subject.Kind {
 	case v1.AlertSubjectWorkload, v1.AlertSubjectNode:
@@ -286,7 +295,7 @@ type alertRecord struct {
 
 // safeWorkload is a SaFE workload as an alert's subject names it.
 type safeWorkload struct {
-	id, kind, workspace string
+	id, kind, workspace, owner string
 }
 
 // safeWorkloads are the SaFE workloads of the uids: from the database, which outlives the Workloads, and from the
@@ -310,7 +319,8 @@ func (h *Handler) safeWorkloads(ctx context.Context, uids []string) map[string]s
 					Kind string `json:"kind"`
 				}
 				_ = json.Unmarshal([]byte(row.GVK), &gvk)
-				out[dbutils.ParseNullString(row.WorkloadUId)] = safeWorkload{id: row.WorkloadId, kind: gvk.Kind, workspace: row.Workspace}
+				out[dbutils.ParseNullString(row.WorkloadUId)] = safeWorkload{id: row.WorkloadId, kind: gvk.Kind, workspace: row.Workspace,
+					owner: dbutils.ParseNullString(row.UserId)}
 			}
 		}
 	}
@@ -326,7 +336,7 @@ func (h *Handler) safeWorkloads(ctx context.Context, uids []string) map[string]s
 		w := &live.Items[i]
 		if uid := string(w.UID); slices.Contains(uids, uid) {
 			if _, ok := out[uid]; !ok {
-				out[uid] = safeWorkload{id: w.Name, kind: w.Spec.Kind, workspace: w.Spec.Workspace}
+				out[uid] = safeWorkload{id: w.Name, kind: w.Spec.Kind, workspace: w.Spec.Workspace, owner: v1.GetUserId(w)}
 			}
 		}
 	}
@@ -616,6 +626,7 @@ func alertRecordOf(cluster string, a dataplaneclient.Alert, names *alertNames) a
 		item.Subject = view.AlertSubject{Kind: v1.AlertSubjectWorkload, Name: a.WorkloadID, Cluster: cluster}
 		if w, ok := names.workloads[a.WorkloadID]; ok {
 			item.Subject.Name, item.Subject.WorkloadID, item.Subject.WorkloadKind, item.Subject.Workspace = w.id, w.id, w.kind, w.workspace
+			item.Subject.Owner = w.owner
 		}
 	case a.NodeName != "":
 		item.Subject = view.AlertSubject{Kind: v1.AlertSubjectNode, Name: a.NodeName, Cluster: cluster,

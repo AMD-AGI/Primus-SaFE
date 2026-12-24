@@ -8,8 +8,11 @@ package authority
 import (
 	"context"
 
+	"github.com/gin-gonic/gin"
+
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 )
@@ -18,6 +21,19 @@ import (
 // base role, or by a group of the identity ctx carries.
 func IsIsolated(ctx context.Context, user *v1.User) bool {
 	return user != nil && commonuser.ReplacesBaseRoles(extauth.ApplyOverlay(ctx, user).Spec.Roles)
+}
+
+// RefuseIsolated returns the refusal of a route that answers about the workloads or the nodes of others without
+// a check of its own, nil when the user of the request is not isolated.
+func (a *AccessController) RefuseIsolated(c *gin.Context) error {
+	user, err := a.GetRequestUser(c.Request.Context(), c.GetString(common.UserId))
+	if err != nil {
+		return err
+	}
+	if IsIsolated(c.Request.Context(), user) {
+		return commonerrors.NewForbidden("this operation is not available to an isolated user")
+	}
+	return nil
 }
 
 // IsolateWorkload keeps the node paths of the template out of a workload an isolated user is about to create

@@ -136,7 +136,7 @@ func InitHttpHandlers(_ context.Context, mgr ctrlruntime.Manager) (*gin.Engine, 
 	// is populated by resource-manager's Discovery controller, so adding a
 	// new data cluster only requires a Cluster CR + the addon endpoint
 	// annotation — no apiserver config or helm upgrade.
-	routes.lens = lenscompat.NewHandler(model_handlers.GetRobustClient())
+	routes.lens = lenscompat.NewHandler(model_handlers.GetRobustClient(), authority.NewAccessController(mgr.GetClient()))
 
 	if routes.resources, err = reshandler.NewHandler(mgr, model_handlers.GetRobustClient()); err != nil {
 		return nil, err

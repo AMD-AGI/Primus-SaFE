@@ -284,7 +284,6 @@ rules:
     - workload
     - workload/low-priority
     - workload/med-priority
-    - user
     - secret
   grantedUsers:
     - owner
@@ -294,6 +293,15 @@ rules:
     - update
     - delete
     - resume
+# No delete: a user who signs in again after it is created again, without this role.
+- resources:
+    - user
+  grantedUsers:
+    - owner
+  verbs:
+    - get
+    - list
+    - update
 - resources:
     - workload
     - workload/low-priority

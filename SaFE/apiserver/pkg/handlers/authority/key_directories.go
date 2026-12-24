@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
@@ -19,16 +20,19 @@ import (
 
 // LimitToKeyDirectories prepares a workload that is about to be created for the directories of the API key
 // ctx carries: a read-only directory is marked to be mounted read-only, the node paths of the template are
-// left out, and workspace storage is off unless the workload states it. It then checks the workload
-// (CheckKeyDirectories). Without such a key it only removes the marks a request may not set.
+// left out, and workspace storage is off unless the workload states it. It then checks what the workload
+// mounts. The caller checks it again when the types of its secrets are known (CheckKeyDirectories). Without
+// such a key it only removes the marks a request may not set.
 func LimitToKeyDirectories(ctx context.Context, workload *v1.Workload) error {
 	v1.RemoveAnnotation(workload, v1.WorkloadHostPathReadOnlyAnnotation)
 	v1.RemoveAnnotation(workload, v1.WorkloadNodeVolumesOffAnnotation)
+	v1.RemoveAnnotation(workload, v1.WorkloadDirectoryKeyAnnotation)
 	dirs := extauth.KeyDirectories(ctx)
 	if len(dirs) == 0 {
 		return nil
 	}
 	v1.SetAnnotation(workload, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+	v1.SetAnnotation(workload, v1.WorkloadDirectoryKeyAnnotation, v1.TrueStr)
 	if !v1.HasAnnotation(workload, v1.UseWorkspaceStorageAnnotation) {
 		v1.SetAnnotation(workload, v1.UseWorkspaceStorageAnnotation, "false")
 	}
@@ -41,24 +45,36 @@ func LimitToKeyDirectories(ctx context.Context, workload *v1.Workload) error {
 	if len(readOnly) > 0 {
 		v1.SetAnnotation(workload, v1.WorkloadHostPathReadOnlyAnnotation, string(jsonutils.MarshalSilently(readOnly)))
 	}
-	return CheckKeyDirectories(ctx, workload)
+	return checkKeyMounts(dirs, workload)
 }
 
 // CheckKeyDirectories refuses a workload that reaches more than the directories of the API key ctx carries:
 // one that mounts workspace storage, node paths of its template, another path (one below a directory
-// included), or a read-only directory read-write, and one whose containers could mount paths themselves. It
-// is the condition for creating and changing a workload and for opening a shell in it with such a key.
-// Without such a key nothing is refused.
+// included), or a read-only directory read-write, and one whose containers could mount paths themselves or
+// hold a secret of the user, which the key cannot read elsewhere. It is the condition for creating and
+// changing a workload and for opening a shell in it with such a key. Without such a key nothing is refused.
 func CheckKeyDirectories(ctx context.Context, workload *v1.Workload) error {
 	dirs := extauth.KeyDirectories(ctx)
 	if len(dirs) == 0 {
 		return nil
 	}
-	refuse := func(reason string) error {
-		return commonerrors.NewForbidden("the API key is limited to directories: " + reason)
+	if slices.ContainsFunc(workload.Spec.Secrets, func(s v1.SecretEntity) bool { return s.Type != v1.SecretImage }) {
+		return refuseKeyDirectories("it works with no workload that has a secret other than an image pull secret")
 	}
+	return checkKeyMounts(dirs, workload)
+}
+
+// refuseKeyDirectories is the refusal of a workload for an API key limited to directories.
+func refuseKeyDirectories(reason string) error {
+	return commonerrors.NewForbidden("the API key is limited to directories: " + reason)
+}
+
+// checkKeyMounts is CheckKeyDirectories without the secrets.
+func checkKeyMounts(dirs []extauth.KeyDirectory, workload *v1.Workload) error {
+	refuse := refuseKeyDirectories
 	switch {
-	case commonworkload.IsCICD(workload) || commonworkload.HasPrivilegedTemplate(workload) || commonworkload.IsOpsJob(workload):
+	case commonworkload.IsCICD(workload) || commonworkload.HasPrivilegedTemplate(workload) ||
+		commonworkload.HasPodReaderTemplate(workload) || commonworkload.IsOpsJob(workload):
 		return refuse(fmt.Sprintf("it works with no %s workload", workload.SpecKind()))
 	case v1.IsPrivileged(workload):
 		return refuse("it works with no privileged workload")
@@ -66,8 +82,8 @@ func CheckKeyDirectories(ctx context.Context, workload *v1.Workload) error {
 		return refuse("it works with no workload that has Docker in Pod")
 	case v1.GetAnnotation(workload, v1.UseWorkspaceStorageAnnotation) != "false":
 		return refuse("the workload must have useWorkspaceStorage false")
-	case !v1.IsNodeVolumesOff(workload):
-		return refuse("the workload was not created with such a key, and may mount paths of the node")
+	case v1.GetAnnotation(workload, v1.WorkloadDirectoryKeyAnnotation) != v1.TrueStr:
+		return refuse("the workload was not created with such a key")
 	}
 	for _, hostpath := range workload.Spec.Hostpath {
 		found, writable := keyDirectoryAccess(dirs, workload.Spec.Workspace, hostpath)

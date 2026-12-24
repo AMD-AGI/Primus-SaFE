@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	sqrl "github.com/Masterminds/squirrel"
 	"github.com/gin-gonic/gin"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
@@ -197,6 +198,10 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 
+	if err = h.checkEventsOfWorkload(c, workload); err != nil {
+		return nil, err
+	}
+
 	clusterId := v1.GetClusterId(workload)
 	query, err := parseEventLogQuery(c, workload)
 	if err != nil {
@@ -214,6 +219,35 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 		return nil, logReadError(clusterId, opensearchClient, "the workload's events", err)
 	}
 	return resp, nil
+}
+
+// checkEventsOfWorkload refuses the events of a workload to an isolated user when the id of another user's
+// workload starts with its id: events are found by the start of the name, so they would be among them.
+func (h *Handler) checkEventsOfWorkload(c *gin.Context, workload *v1.Workload) error {
+	ctx, userId := c.Request.Context(), c.GetString(common.UserId)
+	user, err := h.accessController.GetRequestUser(ctx, userId)
+	if err != nil {
+		return err
+	}
+	if !authority.IsIsolated(ctx, user) {
+		return nil
+	}
+	if h.dbClient == nil || !commonconfig.IsDBEnable() {
+		return commonerrors.NewForbidden("the events of a workload are not available to an isolated user without the database")
+	}
+	tags := dbclient.GetWorkloadFieldTags()
+	count, err := h.dbClient.CountWorkloads(ctx, sqrl.And{
+		sqrl.Eq{dbclient.GetFieldTag(tags, "Workspace"): workload.Spec.Workspace},
+		sqrl.Like{dbclient.GetFieldTag(tags, "WorkloadId"): workload.Name + "%"},
+		sqrl.NotEq{dbclient.GetFieldTag(tags, "UserId"): userId},
+	})
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		return commonerrors.NewForbidden("the events of the workload cannot be told from those of another user's workload")
+	}
+	return nil
 }
 
 // getWorkloadLogContext retrieves contextual logs for a specific workload from OpenSearch.

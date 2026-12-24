@@ -1227,7 +1227,8 @@ func TestWorkloadValidateImmutableFields(t *testing.T) {
 	v1.SetAnnotation(accountChanged, v1.UserAccountAnnotation, "other")
 	assert.Assert(t, v.validateImmutableFields(accountChanged, accountOld) != nil)
 
-	for key, value := range map[string]string{v1.WorkloadHostPathReadOnlyAnnotation: `["/a"]`, v1.WorkloadNodeVolumesOffAnnotation: v1.TrueStr} {
+	for key, value := range map[string]string{v1.WorkloadHostPathReadOnlyAnnotation: `["/a"]`, v1.WorkloadNodeVolumesOffAnnotation: v1.TrueStr,
+		v1.WorkloadDirectoryKeyAnnotation: v1.TrueStr} {
 		marked := validWorkload()
 		v1.SetAnnotation(marked, key, value)
 		assert.NilError(t, v.validateImmutableFields(marked.DeepCopy(), marked))

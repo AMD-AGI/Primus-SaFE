@@ -12,7 +12,12 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 )
@@ -22,7 +27,7 @@ func init() {
 }
 
 func TestNewHandler(t *testing.T) {
-	h := NewHandler(robustclient.NewClient(robustclient.DefaultClientConfig()))
+	h := NewHandler(robustclient.NewClient(robustclient.DefaultClientConfig()), nil)
 	if h == nil || h.proxies == nil {
 		t.Fatal("expected initialized handler")
 	}
@@ -31,22 +36,59 @@ func TestNewHandler(t *testing.T) {
 func TestRegister(t *testing.T) {
 	// Nil robust client: routes are skipped.
 	engine := gin.New()
-	NewHandler(nil).Register(engine)
+	NewHandler(nil, nil).Register(engine)
 	if len(engine.Routes()) != 0 {
 		t.Errorf("expected no routes for nil client, got %d", len(engine.Routes()))
 	}
 
 	// Non-nil client: catch-all route registered.
 	engine2 := gin.New()
-	NewHandler(robustclient.NewClient(robustclient.DefaultClientConfig())).Register(engine2)
+	NewHandler(robustclient.NewClient(robustclient.DefaultClientConfig()), nil).Register(engine2)
 	if len(engine2.Routes()) == 0 {
 		t.Error("expected routes to be registered for non-nil client")
 	}
 }
 
+// An isolated user is refused before anything is forwarded; another user is not.
+func TestIsolatedUserIsRefused(t *testing.T) {
+	calls := 0
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
+	defer backend.Close()
+	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
+	rc.RegisterClusterWithToken("c1", backend.URL, "robust/c1-token", func() string { return "c1-token" })
+	scheme := runtime.NewScheme()
+	if err := v1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	user := func(name string, role v1.UserRole) *v1.User {
+		return &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: []v1.UserRole{role}}}
+	}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(user("isolated", v1.IsolatedUserRole), user("member", v1.DefaultRole)).Build()
+	h := NewHandler(rc, &authority.AccessController{Client: cli})
+	engine := gin.New()
+	engine.Any(Prefix+"/*path", func(c *gin.Context) { c.Set(common.UserId, c.GetHeader("X-Test-User")) }, h.refuseIsolated, h.proxy)
+	srv := httptest.NewServer(engine)
+	defer srv.Close()
+	for name, want := range map[string]struct{ status, calls int }{"isolated": {http.StatusForbidden, 0}, "member": {http.StatusOK, 1}} {
+		for _, path := range []string{"/workloads", "/nodes/n1"} {
+			calls = 0
+			req, _ := http.NewRequest(http.MethodGet, srv.URL+Prefix+path+"?cluster=c1", nil)
+			req.Header.Set("X-Test-User", name)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != want.status || calls != want.calls {
+				t.Errorf("%s %s: status %d, %d calls", name, path, resp.StatusCode, calls)
+			}
+		}
+	}
+}
+
 func TestProxy(t *testing.T) {
 	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
-	h := NewHandler(rc)
+	h := NewHandler(rc, nil)
 
 	var backendHeaders http.Header
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +183,7 @@ func TestProxy(t *testing.T) {
 
 func TestProxyWithoutClusterToken(t *testing.T) {
 	rc := robustclient.NewClient(robustclient.ClientConfig{})
-	h := NewHandler(rc)
+	h := NewHandler(rc, nil)
 	var token string
 	seen := false
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -199,7 +241,7 @@ func TestIsReadOnlyRoute(t *testing.T) {
 
 func TestGetOrCreateProxy(t *testing.T) {
 	rc := robustclient.NewClient(robustclient.DefaultClientConfig())
-	h := NewHandler(rc)
+	h := NewHandler(rc, nil)
 	rc.RegisterCluster("c1", "http://example.com")
 
 	p1, err := h.getOrCreateProxy(rc.ForCluster("c1"), "c1")
@@ -241,7 +283,7 @@ func TestProxyTrustsClusterCA(t *testing.T) {
 		t.Fatalf("register with CA: %v", err)
 	}
 	engine := gin.New()
-	engine.Any(Prefix+"/*path", NewHandler(rc).proxy)
+	engine.Any(Prefix+"/*path", NewHandler(rc, nil).proxy)
 	srv := httptest.NewServer(engine)
 	defer srv.Close()
 

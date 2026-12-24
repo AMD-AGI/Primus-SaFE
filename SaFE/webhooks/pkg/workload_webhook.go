@@ -2811,7 +2811,8 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 			v1.GetAnnotation(oldWorkload, v1.WorkloadHostPathReadWriteAnnotation) {
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation), "immutable")
 	}
-	for _, key := range []string{v1.WorkloadHostPathReadOnlyAnnotation, v1.WorkloadNodeVolumesOffAnnotation} {
+	for _, key := range []string{v1.WorkloadHostPathReadOnlyAnnotation, v1.WorkloadNodeVolumesOffAnnotation,
+		v1.WorkloadDirectoryKeyAnnotation} {
 		if v1.HasAnnotation(newWorkload, key) != v1.HasAnnotation(oldWorkload, key) ||
 			v1.GetAnnotation(newWorkload, key) != v1.GetAnnotation(oldWorkload, key) {
 			return field.Forbidden(field.NewPath("annotations").Key(key), "immutable")

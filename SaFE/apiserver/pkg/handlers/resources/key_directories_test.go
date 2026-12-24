@@ -17,6 +17,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -200,4 +203,22 @@ func TestResumeWorkloadWithKeyDirectories(t *testing.T) {
 	}
 	require.NoError(t, resume("kd-in", map[string]any{"hostpath": []string{"/shared_nfs/agent"}}))
 	require.True(t, commonerrors.IsForbidden(resume("kd-out", map[string]any{"hostpath": []string{"/shared_nfs"}})))
+}
+
+// A secret whose type the request does not state is judged by its real type.
+func TestCreateWithKeyDirectoriesAndASecret(t *testing.T) {
+	for secretType, allowed := range map[v1.SecretType]bool{v1.SecretImage: true, v1.SecretGeneral: false} {
+		f := newHostPathFixture(t)
+		f.h.clientSet = k8sfake.NewSimpleClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: common.PrimusSafeNamespace,
+			Labels: map[string]string{v1.SecretTypeLabel: string(secretType), v1.UserIdLabel: hpMember}}})
+		for _, stated := range []string{"", string(v1.SecretImage)} {
+			_, err := f.h.createWorkload(keyRequest(t, testKeyDirectories, http.MethodPost, dirWorkload(map[string]any{
+				"secrets": []map[string]string{{"id": "s1", "type": stated}}})))
+			require.Equal(t, allowed, err == nil, "%s stated as %q: %v", secretType, stated, err)
+			if !allowed {
+				require.True(t, commonerrors.IsForbidden(err), "%v", err)
+				require.ErrorContains(t, err, "API key")
+			}
+		}
+	}
 }

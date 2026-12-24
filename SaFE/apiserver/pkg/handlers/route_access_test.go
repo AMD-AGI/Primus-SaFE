@@ -64,7 +64,7 @@ func sweepHandlers(t *testing.T) routeHandlers {
 	require.NoError(t, err)
 	return routeHandlers{
 		proxy:          proxy,
-		lens:           lenscompat.NewHandler(&robustclient.Client{}),
+		lens:           lenscompat.NewHandler(&robustclient.Client{}, &authority.AccessController{}),
 		resources:      &reshandler.Handler{},
 		cd:             &cdhandlers.Handler{},
 		image:          &imagehandlers.ImageHandler{},

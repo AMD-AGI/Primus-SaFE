@@ -496,6 +496,30 @@ func TestGetModelWorkloads(t *testing.T) {
 	assert.Equal(t, resp.Total, 2) // Only workloads associated with model-1
 }
 
+// TestGetModelWorkloadsOfAnIsolatedUser verifies that an isolated user is told only of their own workloads of a public
+// model, and another user of all of them.
+func TestGetModelWorkloadsOfAnIsolatedUser(t *testing.T) {
+	own := genMockWorkloadForModel("own", "model-1", "ws1", v1.WorkloadRunning)
+	v1.SetLabel(own, v1.UserIdLabel, "agent")
+	other := genMockWorkloadForModel("other", "model-1", "ws1", v1.WorkloadRunning)
+	v1.SetLabel(other, v1.UserIdLabel, "member")
+	user := func(name string, role v1.UserRole) *v1.User {
+		return &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: []v1.UserRole{role}}}
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(genMockLocalK8sModel("model-1", ""), own, other,
+		user("agent", v1.IsolatedUserRole), user("member", v1.DefaultRole)).Build()
+	h := &Handler{k8sClient: k8sClient, accessController: &authority.AccessController{Client: k8sClient}}
+	for name, want := range map[string]int{"agent": 1, "member": 2} {
+		result, err := h.getModelWorkloads(readRBACCtx(name, "", gin.Params{{Key: "id", Value: "model-1"}}))
+		assert.NilError(t, err)
+		resp := result.(*ModelWorkloadsResponse)
+		assert.Equal(t, resp.Total, want, name)
+		if name == "agent" {
+			assert.Equal(t, resp.Items[0].WorkloadID, "own")
+		}
+	}
+}
+
 // TestGetWorkloadConfig tests the getWorkloadConfig handler
 func TestGetWorkloadConfig(t *testing.T) {
 	model := genMockLocalK8sModel("model-1", "")

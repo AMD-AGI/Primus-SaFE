@@ -31,6 +31,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"k8s.io/klog/v2"
 
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/middleware"
 	apimetrics "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/metrics"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
@@ -57,6 +58,8 @@ const (
 type Handler struct {
 	rc *robustclient.Client
 
+	accessController *authority.AccessController
+
 	mu      sync.RWMutex
 	proxies map[string]*httputil.ReverseProxy
 }
@@ -65,10 +68,11 @@ type Handler struct {
 // client. The client should be populated by the robustclient.Discovery
 // that watches Cluster CRs; an empty client produces 503 responses until
 // some cluster is discovered.
-func NewHandler(rc *robustclient.Client) *Handler {
+func NewHandler(rc *robustclient.Client, accessController *authority.AccessController) *Handler {
 	return &Handler{
-		rc:      rc,
-		proxies: make(map[string]*httputil.ReverseProxy),
+		accessController: accessController,
+		rc:               rc,
+		proxies:          make(map[string]*httputil.ReverseProxy),
 	}
 }
 
@@ -82,10 +86,18 @@ func (h *Handler) Register(engine *gin.Engine) {
 		return
 	}
 	group := engine.Group(Prefix)
-	group.Use(middleware.Authorize())
+	group.Use(middleware.Authorize(), h.refuseIsolated)
 	group.Any("/*path", h.proxy)
 	klog.Infof("Registered dynamic proxy route: %s/* -> robustclient.ForCluster(?%s)",
 		Prefix, clusterQueryParam)
+}
+
+// refuseIsolated refuses an isolated user: robust-analyzer answers about every workload and node of the cluster, whoever
+// asks.
+func (h *Handler) refuseIsolated(c *gin.Context) {
+	if err := h.accessController.RefuseIsolated(c); err != nil {
+		apiutils.AbortWithApiError(c, err)
+	}
 }
 
 // proxy is the single request handler for Lens-compat traffic.

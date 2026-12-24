@@ -7,6 +7,7 @@ package authority
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -74,7 +75,8 @@ func WithoutIdentity(ctx context.Context, userId string) context.Context {
 // is the one those groups map to plus the workspaces those teams are bound to, so a platform role or
 // workspace the identity grants applies and a role only the user object stores does not. A user with
 // no recorded groups or teams, or any user while SCIM is disabled (the record is no longer
-// maintained), gets the overlay of WithoutIdentity. In builtin mode it returns ctx as it is.
+// maintained), gets the overlay of WithoutIdentity. In builtin mode it returns ctx as it is. A user
+// whose groups are not known is isolated when a group can isolate a user (isolateUnknown).
 func WithRecordedGroups(ctx context.Context, user *v1.User) context.Context {
 	st := externalState.Load()
 	if st == nil || user == nil {
@@ -83,15 +85,33 @@ func WithRecordedGroups(ctx context.Context, user *v1.User) context.Context {
 	if !commonconfig.IsSCIMEnabled() {
 		return WithoutIdentity(ctx, user.Name)
 	}
-	o := extauth.MapGroups(user.Name, identity.RecordedGroups(user), st.mappings, false)
+	groups := identity.RecordedGroups(user)
+	o := extauth.MapGroups(user.Name, groups, st.mappings, false)
+	if groups == nil {
+		isolateUnknown(st, o)
+	}
 	extauth.AddTeams(o, identity.RecordedTeams(user), st.teamLookup(ctx))
 	return extauth.WithOverlay(ctx, o)
 }
 
 // builtinOverlay is the overlay of a user a built-in credential authenticated in external mode:
-// no identity provider vouched for it, so it adds nothing and the platform roles are not kept.
+// no identity provider vouched for it, so it adds nothing and the platform roles are not kept. The
+// groups of the user are not known (isolateUnknown).
 func builtinOverlay(st *externalAuth, userId string) *extauth.Overlay {
-	return extauth.MapGroups(userId, nil, st.mappings, false)
+	o := extauth.MapGroups(userId, nil, st.mappings, false)
+	isolateUnknown(st, o)
+	return o
+}
+
+// isolateUnknown gives the isolated user role to a user whose groups are not known, when
+// auth.group_mappings grants that role to a group: the user may be in it, and the stored roles would give
+// more access than the identity does. Without such a mapping it changes nothing.
+func isolateUnknown(st *externalAuth, o *extauth.Overlay) {
+	if slices.ContainsFunc(st.mappings, func(m commonconfig.AuthGroupMapping) bool {
+		return slices.Contains(m.Roles, string(v1.IsolatedUserRole))
+	}) {
+		o.Roles = append(o.Roles, v1.IsolatedUserRole)
+	}
 }
 
 // builtinRoles returns the roles a built-in credential carries as the apiserver itself sees them:

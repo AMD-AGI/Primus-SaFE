@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,8 +19,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
@@ -71,6 +75,8 @@ func TestIsolatedUserRole(t *testing.T) {
 		require.False(t, f.allowed(t, isolatedUser, "", kind, v1.CreateVerb), kind)
 	}
 	require.False(t, f.allowed(t, isolatedUser, ptMember, v1.UserKind, v1.ListVerb), "the other users")
+	require.True(t, f.allowed(t, isolatedUser, isolatedUser, v1.UserKind, v1.GetVerb), "the own account")
+	require.False(t, f.allowed(t, isolatedUser, isolatedUser, v1.UserKind, v1.DeleteVerb), "the own account comes back without the role")
 	require.True(t, f.allowed(t, isolatedUser, "", v1.WorkspaceKind, v1.GetVerb), "the workspace")
 	for _, verb := range []v1.RoleVerb{v1.GetVerb, v1.ListVerb} {
 		require.False(t, f.allowed(t, isolatedUser, "", v1.NodeKind, verb), "a node names the workloads on it, %s", verb)
@@ -82,9 +88,11 @@ func TestIsolatedUserRole(t *testing.T) {
 	member, err := f.post(t, ptMember, common.PytorchJobKind)
 	require.NoError(t, err)
 	require.False(t, v1.IsNodeVolumesOff(member))
-	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind} {
+	commonconfig.SetValue("monarch.enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("monarch.enable") })
+	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind, common.MonarchJob, common.InferaDeploymentKind, common.DynamoDeploymentKind} {
 		_, err = f.post(t, isolatedUser, kind)
-		require.True(t, commonerrors.IsForbidden(err), "%s runs privileged containers: %v", kind, err)
+		require.True(t, commonerrors.IsForbidden(err), "%s runs privileged containers or reads the Pods of the workspace: %v", kind, err)
 	}
 }
 
@@ -200,4 +208,76 @@ func TestIsolatedUserWorkloadIdAndEarlierWorkloads(t *testing.T) {
 	require.NoError(t, f.cli.Update(t.Context(), w))
 	err = f.patchBody(t, isolatedUser, w.Name, `{"description":"y"}`)
 	require.True(t, commonerrors.IsForbidden(err), "%v", err)
+}
+
+// A workload that somebody else resumes or creates for an isolated user is one of an isolated user.
+func TestWorkloadCreatedForAnIsolatedUser(t *testing.T) {
+	f := newIsolatedFixture(t)
+	manager := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "manager"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}
+	for owner, want := range map[string]bool{isolatedUser: true, ptMember: false, "gone": false, "": false} {
+		w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}, Spec: v1.WorkloadSpec{GroupVersionKind: v1.GroupVersionKind{Kind: common.MonarchJob}}}
+		v1.SetLabel(w, v1.UserIdLabel, owner)
+		err := f.h.isolateWorkload(t.Context(), manager, w)
+		require.Equal(t, want, v1.IsNodeVolumesOff(w), "owner %q", owner)
+		require.Equal(t, want, commonerrors.IsForbidden(err), "a kind that reads the Pods of the workspace, owner %q: %v", owner, err)
+	}
+	f.h.Client = interceptor.NewClient(f.h.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("not reachable")
+		}})
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w", Labels: map[string]string{v1.UserIdLabel: isolatedUser}}}
+	require.Error(t, f.h.isolateWorkload(t.Context(), manager, w), "an owner that cannot be read")
+}
+
+// The events of a workload are refused to an isolated user when another user's workload has an id that starts with its id.
+func TestIsolatedUserEvents(t *testing.T) {
+	f := newIsolatedFixture(t)
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "train"}, Spec: v1.WorkloadSpec{Workspace: ptWorkspace}}
+	check := func(user string) error {
+		c := f.ginContext(t, user, http.MethodPost, "")
+		return f.h.checkEventsOfWorkload(c, w)
+	}
+	require.True(t, commonerrors.IsForbidden(check(isolatedUser)), "without the database")
+	require.NoError(t, check(ptMember))
+
+	commonconfig.SetValue("db.enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
+	others := 0
+	db := mockdb.NewMockInterface(gomock.NewController(t))
+	db.EXPECT().CountWorkloads(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, q sqrl.Sqlizer) (int, error) {
+		cond, args, err := q.ToSql()
+		require.NoError(t, err)
+		require.Contains(t, cond, "LIKE")
+		require.ElementsMatch(t, []any{ptWorkspace, "train%", isolatedUser}, args)
+		return others, nil
+	}).Times(2)
+	f.h.dbClient = db
+	require.NoError(t, check(isolatedUser))
+	others = 1
+	require.True(t, commonerrors.IsForbidden(check(isolatedUser)))
+	require.NoError(t, check(ptMember))
+}
+
+// A patch that meets a workload created again under the same id does not reach it: nobody authorized that one.
+func TestPatchDoesNotReachAWorkloadCreatedAgain(t *testing.T) {
+	f := newIsolatedFixture(t)
+	w, err := f.post(t, isolatedUser, common.PytorchJobKind)
+	require.NoError(t, err)
+	replaced := false
+	f.h.Client = interceptor.NewClient(f.h.Client.(client.WithWatch), interceptor.Funcs{
+		Update: func(ctx context.Context, cli client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if !replaced {
+				replaced = true
+				again := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: "another", Labels: w.Labels}, Spec: w.Spec}
+				require.NoError(t, cli.Delete(ctx, w.DeepCopy()))
+				require.NoError(t, cli.Create(ctx, again))
+				return apierrors.NewConflict(schema.GroupResource{Resource: "workloads"}, w.Name, errors.New("changed"))
+			}
+			return cli.Update(ctx, obj, opts...)
+		}})
+	err = f.patchBody(t, isolatedUser, w.Name, `{"description":"x"}`)
+	require.True(t, commonerrors.IsNotFound(err), "%v", err)
+	got := &v1.Workload{}
+	require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: w.Name}, got))
+	require.NotEqual(t, "x", v1.GetDescription(got))
 }

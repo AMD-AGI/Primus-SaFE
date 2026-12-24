@@ -444,6 +444,9 @@ const (
 	// kind mounts, such as /var/log, by empty volumes. The apiserver sets it on create for an API key limited to
 	// directories, the admission webhook for the workloads of an isolated user. It cannot be changed afterwards.
 	WorkloadNodeVolumesOffAnnotation = WorkloadPrefix + "node.volumes.off"
+	// WorkloadDirectoryKeyAnnotation set to "true" marks a workload created with an API key limited to directories.
+	// The apiserver sets it on create. It cannot be changed afterwards.
+	WorkloadDirectoryKeyAnnotation = WorkloadPrefix + "directory.key"
 	// WorkloadEgressControlAnnotation set to "true" on a Sandbox gives its Pod the egress sidecar.
 	// It is set on create and cannot be changed afterwards.
 	WorkloadEgressControlAnnotation = "agent-sandbox.io/egress-control"

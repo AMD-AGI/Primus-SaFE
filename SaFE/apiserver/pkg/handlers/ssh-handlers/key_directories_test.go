@@ -37,7 +37,7 @@ func TestWebShellWithKeyDirectories(t *testing.T) {
 			w := &v1.Workload{}
 			require.NoError(t, f.h.Get(t.Context(), clientKey("wl-1"), w))
 			v1.SetAnnotation(w, v1.UseWorkspaceStorageAnnotation, tt.storage)
-			v1.SetAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+			v1.SetAnnotation(w, v1.WorkloadDirectoryKeyAnnotation, v1.TrueStr)
 			w.Spec.Hostpath = tt.hostpath
 			require.NoError(t, f.h.Update(t.Context(), w))
 			f.requestContext = func(ctx context.Context) context.Context { return extauth.WithKeyDirectories(ctx, tt.dirs) }

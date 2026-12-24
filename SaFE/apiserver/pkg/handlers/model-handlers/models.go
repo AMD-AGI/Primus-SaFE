@@ -1470,6 +1470,10 @@ func (h *Handler) getModelWorkloads(c *gin.Context) (interface{}, error) {
 		if sourceModel != modelId {
 			continue
 		}
+		// An isolated user sees their own workloads only, whoever may see the model.
+		if authority.IsIsolated(ctx, user) && v1.GetUserId(&w) != user.Name {
+			continue
+		}
 
 		items = append(items, AssociatedWorkload{
 			WorkloadID:  w.Name,
