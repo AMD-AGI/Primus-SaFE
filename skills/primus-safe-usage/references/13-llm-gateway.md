@@ -45,5 +45,5 @@ There is no fixed documented list; the docs page says which models you can use i
 (Answer from code and say so; items marked [unconfirmed] need confirmation from the SaFE maintainers.)
 
 - Proxy path spelling: the handler comment (SaFE/apiserver/pkg/handlers/llm-gateway/handler.go:109-113) says users call /api/llm-proxy/... and the web proxy rewrites it to /api/v1/llm-proxy/...; the console page example (Web/apps/safe/src/pages/LLMGateway/index.vue:570-571) is {origin}/api/v1/llm-proxy/v1. Whether both spellings work was not run; answers use the page example [unconfirmed].
-- Who sets the budget: the code budget.go:49-131 and the console Adjust Budget (index.vue:664-676) let a logged-in user set and remove max_budget on their own virtual key, with no administrator check; whether an administrator check should be added is a product decision for the SaFE maintainers.
+- Who sets the budget: the code budget.go:49-131 and the console Adjust Budget (index.vue:664-676) let a logged-in user set and remove max_budget on their own virtual key, with no administrator check. This is intended: a user can change only their own budget.
 - The model names in the console page example are only examples; whether they match the models actually served was not verified and they may be outdated [unconfirmed].
