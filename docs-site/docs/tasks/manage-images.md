@@ -365,7 +365,8 @@ cleanup: as admin, delete the imported version with its Delete row action
   succeeds even if the registry cleanup fails. Deleting an image that is still importing also
   tries to cancel the import.
 - The delete calls — `DELETE /api/v1/images/<id>` and `DELETE /api/v1/images/custom/<jobId>` —
-  answer `403` to anyone but the user who imported or saved the image and system administrators.
+  answer `403` to anyone but the user who imported or saved the image and system administrators. A
+  read-only system administrator is refused too.
 
 <!-- @test
 mode: contract
