@@ -10,6 +10,16 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
 
+const (
+	// GithubRunnerOwnerPrefix starts the runner label that names the workload owning a registration.
+	GithubRunnerOwnerPrefix = "safe-workload-"
+	// SecretUsageLabel says what a generated CI/CD Secret is for.
+	SecretUsageLabel = "secret.usage"
+	// GithubRunnerAppUsage marks the Secret with the GitHub App that removes the runners of a
+	// deleted GithubRunner. It is bound to no workspace, so it stays in the control plane.
+	GithubRunnerAppUsage = "github-runner-app"
+)
+
 // ExternalRunnerOwner ties a persistent external runner registration to one workload incarnation.
 func ExternalRunnerOwner(w *v1.Workload) string {
 	state := w.Status.ExternalExecution
@@ -17,7 +27,7 @@ func ExternalRunnerOwner(w *v1.Workload) string {
 		(state.PlacementMode != v1.ExternalPlacementKubeScheduler && state.ClaimId == "") {
 		return ""
 	}
-	return "safe-workload-" + string(w.UID)
+	return GithubRunnerOwnerPrefix + string(w.UID)
 }
 
 // GithubRunnerStartScript registers the runner on first boot and then listens for jobs.

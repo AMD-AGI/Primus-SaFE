@@ -7,8 +7,13 @@ package resources
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -942,7 +947,7 @@ func TestGenerateGithubRunnerStoresProxyAuth(t *testing.T) {
 		Type:  GitHubAuthTypeRegistrationToken,
 		Token: "registration-token",
 	}
-	err := h.generateGithubRunner(ctx, workload, user, auth, &view.ProxyAuthRequest{
+	err := h.generateGithubRunner(ctx, workload, user, auth, nil, &view.ProxyAuthRequest{
 		Username: "github",
 		Password: "proxy-password",
 	})
@@ -954,6 +959,75 @@ func TestGenerateGithubRunnerStoresProxyAuth(t *testing.T) {
 	assert.Equal(t, string(secret.Data[string(view.UserNameParam)]), "github")
 	assert.Equal(t, string(secret.Data[string(view.PasswordParam)]), "proxy-password")
 	assert.Equal(t, workload.Spec.Env[common.ProxyCredentialSecret], secret.Name)
+}
+
+// githubAppRequest is a GitHub App request with a generated private key.
+func githubAppRequest(t *testing.T, appId string) *view.GitHubAppRequest {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	assert.NilError(t, err)
+	return &view.GitHubAppRequest{AppId: appId, InstallationId: "456", PrivateKey: string(pem.EncodeToMemory(
+		&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))}
+}
+
+// TestGithubRunnerApp stores the App apart from the Secret mounted in the runner, and replaces it on update.
+func TestGithubRunnerApp(t *testing.T) {
+	commonconfig.SetValue("cicd.enable", "true")
+	defer commonconfig.SetValue("cicd.enable", "")
+
+	ctx := context.Background()
+	workload := genMockWorkload("test-cluster", "test-workspace")
+	workload.Spec.Kind = common.CICDGithubRunnerKind
+	workload.Spec.Env = map[string]string{common.GithubConfigUrl: "https://github.com/test/repo"}
+	user := genMockUser()
+	role := genMockRole()
+	fakeCtrlClient := ctrlruntimefake.NewClientBuilder().
+		WithObjects(workload, user, role).
+		WithScheme(scheme.Scheme).
+		Build()
+	fakeClientSet := k8sfake.NewSimpleClientset()
+	h := Handler{
+		Client:           fakeCtrlClient,
+		clientSet:        fakeClientSet,
+		accessController: authority.NewAccessController(fakeCtrlClient),
+	}
+	secrets := func(usage string) []corev1.Secret {
+		list, err := fakeClientSet.CoreV1().Secrets(common.PrimusSafeNamespace).List(ctx, metav1.ListOptions{
+			LabelSelector: v1.OwnerLabel + "=" + workload.Name + ",secret.usage=" + usage})
+		assert.NilError(t, err)
+		return list.Items
+	}
+	auth := &view.GitHubAuthRequest{Type: GitHubAuthTypeRegistrationToken, Token: "registration-token"}
+
+	for _, invalid := range []*view.GitHubAppRequest{
+		{}, {AppId: "123", InstallationId: "456", PrivateKey: "not a key"}, {AppId: "123", InstallationId: "x", PrivateKey: "k"},
+	} {
+		assert.ErrorContains(t, h.generateGithubRunner(ctx, workload, user, auth, invalid, nil), "githubApp: ")
+	}
+	assert.Equal(t, len(secrets("github-runner")), 0)
+
+	app := githubAppRequest(t, "123")
+	assert.NilError(t, h.generateGithubRunner(ctx, workload, user, auth, app, nil))
+	stored := secrets("github-runner-app")
+	assert.Equal(t, len(stored), 1)
+	assert.Equal(t, string(stored[0].Data[GitHubAppId]), "123")
+	assert.Equal(t, string(stored[0].Data[GitHubAppPrivateKey]), strings.TrimSpace(app.PrivateKey))
+	assert.Equal(t, v1.GetAnnotation(&stored[0], v1.WorkspaceIdsAnnotation), "", "the App must not be mirrored to a workspace")
+	mounted := secrets("github-runner")
+	assert.Equal(t, len(mounted), 1)
+	assert.Equal(t, len(mounted[0].Data[GitHubAppPrivateKey]), 0)
+	assert.DeepEqual(t, workload.Spec.Secrets, []v1.SecretEntity{{Id: mounted[0].Name, Type: v1.SecretGeneral}})
+
+	before := workload.DeepCopy()
+	assert.NilError(t, h.updateWorkload(ctx, workload, user, &view.PatchWorkloadRequest{GitHubApp: githubAppRequest(t, "789")}))
+	replaced := secrets("github-runner-app")
+	assert.Equal(t, len(replaced), 1)
+	assert.Equal(t, string(replaced[0].Data[GitHubAppId]), "789")
+	assert.DeepEqual(t, workload.Spec, before.Spec)
+	assert.Equal(t, v1.GetGithubSecretId(workload), mounted[0].Name)
+
+	workload.Spec.Kind = common.CICDScaleRunnerSetKind
+	err := h.updateWorkload(ctx, workload, user, &view.PatchWorkloadRequest{GitHubApp: app})
+	assert.ErrorContains(t, err, "GithubRunner only")
 }
 
 func TestUpdateGithubRunnerSecretRotatesTokenWithoutProxyAuth(t *testing.T) {

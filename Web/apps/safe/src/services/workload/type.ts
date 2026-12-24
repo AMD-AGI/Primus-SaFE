@@ -117,6 +117,7 @@ export interface GetWorkloadPodLogResponse {
 // Edit + Create
 export interface EditWorkloadRequest {
   githubAuth?: GitHubAuthPayload
+  githubApp?: GitHubAppPayload
   description?: string
   entryPoint?: string
   entryPoints?: string[]
@@ -161,13 +162,14 @@ export interface EditWorkloadRequest {
   privileged?: boolean
 }
 
+export interface GitHubAppPayload {
+  appId: string
+  installationId: string
+  privateKey: string
+}
+
 export type GitHubAuthPayload =
-  | {
-      type: 'github_app'
-      appId: string
-      installationId: string
-      privateKey: string
-    }
+  | ({ type: 'github_app' } & GitHubAppPayload)
   | {
       // 'pat' authenticates AutoscalingRunnerSet, 'registration_token' authenticates
       // GithubRunner. Same wire shape, different runner implementation.

@@ -975,6 +975,14 @@ func (h *Handler) updateWorkload(ctx context.Context,
 	if err := h.validateCICDProxyReference(ctx, adminWorkload, requestUser); err != nil {
 		return err
 	}
+	if req.GitHubApp != nil {
+		if !commonworkload.IsCICDGithubRunner(adminWorkload) {
+			return errGithubAppKind
+		}
+		if err := validateGithubRunnerApp(req.GitHubApp); err != nil {
+			return err
+		}
+	}
 	err := h.Update(ctx, adminWorkload)
 	if err != nil {
 		return err
@@ -1019,6 +1027,11 @@ func (h *Handler) updateWorkload(ctx context.Context,
 			}
 			// Dispatcher prunes historical credentials only after the data-plane
 			// StatefulSet references the replacement Secret.
+		}
+		if req.GitHubApp != nil {
+			if err = h.setGithubRunnerApp(ctx, adminWorkload, requestUser, req.GitHubApp); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1420,9 +1433,11 @@ func (h *Handler) generateWorkload(ctx context.Context,
 		}
 	}
 	if commonworkload.IsCICDGithubRunner(workload) {
-		if err = h.generateGithubRunner(ctx, workload, requestUser, req.GitHubAuth, req.ProxyAuth); err != nil {
+		if err = h.generateGithubRunner(ctx, workload, requestUser, req.GitHubAuth, req.GitHubApp, req.ProxyAuth); err != nil {
 			return nil, err
 		}
+	} else if req.GitHubApp != nil {
+		return nil, errGithubAppKind
 	}
 	if req.UserEntity != nil {
 		v1.SetLabel(workload, v1.UserIdLabel, req.UserEntity.Id)
@@ -1947,6 +1962,11 @@ func sanitizePatchWorkloadRequestForLog(req *view.PatchWorkloadRequest) view.Pat
 		auth.Token = ""
 		auth.PrivateKey = ""
 		sanitized.GitHubAuth = &auth
+	}
+	if sanitized.GitHubApp != nil {
+		app := *sanitized.GitHubApp
+		app.PrivateKey = ""
+		sanitized.GitHubApp = &app
 	}
 	if sanitized.ProxyAuth != nil {
 		auth := *sanitized.ProxyAuth

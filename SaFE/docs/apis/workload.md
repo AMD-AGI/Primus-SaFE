@@ -418,6 +418,7 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 | workspaceStorageReadOnly     | bool     | No       | Whether to mount every workspace volume read-only, whatever its access mode. On external nodes the user directory is not mounted and shared paths are read-only. Cannot be changed after creation. Default false. |
 | hostpath                     | []string | No       | Host paths to mount into the workload. Each must be the directory a `hostpath` volume of the workspace mounted into the workload's scope mounts (`hostPath`, joined with `subPath`), or a directory under it, but not, for a volume with `enableUserDir`, that directory itself or its `users` directories; it is mounted read-only when that volume is `ReadOnlyMany`. Any other host path, and any path that reaches a volume with `requiresPrivilegedGrant`, requires the `workload/privileged` grant in the workspace (the important-user role grants it to the important users of the workspace; workspace administrators and system administrators hold it as well). A Sandbox may name only declared paths, whatever its creator holds, and mounts them read-only, except the entries its annotation `primus-safe.workload.hostpath.readwrite` lists (a JSON array; accepted only with `useWorkspaceStorage` false and `workspaceStorageReadOnly` unset, with no entry inside another, for entries under a single writable `hostpath` volume of the workspace without `enableUserDir` or `subPath`, which no `hostpath` volume of another workspace of the cluster contains, and that contain the directory of no other `hostpath` volume of the cluster's workspaces and overlap the user directories of none). A request cannot set that annotation; the sandbox service sets it. |
 | forceHostNetwork             | bool     | No       | Whether to use host network forcibly. Default logic relies on task size: it triggers only for multi-node tasks using full GPU allocation.                                                    |
+| githubApp                    | object   | No       | CICD (`GithubRunner`) only: GitHub App with `appId`, `installationId` and `privateKey`. SaFE uses it to remove the runners of the workload from GitHub when the workload is deleted. See [Removing the runners of a GithubRunner](#removing-the-runners-of-a-githubrunner). |
 | proxyAuth                    | object   | No       | CICD (`AutoscalingRunnerSet`/`GithubRunner`) only: egress proxy credential the runner registers through, with `username` and `password`. It is written to the runner's Secret and never to the workload env. |
 | ownerId                      | string   | No       | ID of an owner workload this workload is bound to. The owner must exist and cannot be the workload itself; the workload is stopped when its owner ends                                                    |
 | lowUtilizationExempt         | bool     | No       | Keep the workload out of the low-utilization policy of its workspace. Setting it requires the `workload/low-util-exempt` grant in the workspace (workspace administrators and system administrators hold it) |
@@ -433,6 +434,16 @@ TorchFT is a fault-tolerant distributed training framework that supports elastic
 | TorchFT | Fixed to `1` (lighthouse) | `len(specifiedNodes)` (workers) |
 | RayJob | Fixed to `1` (head) | `len(specifiedNodes) - 1` (workers) |
 | Other types | `len(specifiedNodes)` | N/A |
+
+#### Removing the runners of a GithubRunner
+
+A `GithubRunner` registers its runners with the registration token in `githubAuth`. With a GitHub App in `githubApp`, SaFE also removes them from GitHub when the workload is stopped or deleted. `githubApp` is accepted on create, on resume, and on update of a running workload.
+
+- The App needs write access to `Administration` of the repository in `GITHUB_CONFIG_URL`, or to `Self-hosted runners` when it is an organization. Only `github.com` is supported.
+- The credential is kept in a Secret of the control plane, which is not mounted in the runner pods, and is deleted with the workload. A resume takes `githubApp` from its body, as a create does.
+- Create and update check that the fields are complete and that the private key can be read. They do not call GitHub.
+- SaFE removes the offline and idle runners named after the pods of the workload, and retries for up to five minutes. The workload is then deleted whether or not they were removed.
+- Without a GitHub App, the runners stay listed on GitHub as offline until GitHub removes them.
 
 #### Docker in Pod
 
@@ -886,6 +897,7 @@ Partially update workload configuration. The workload must still exist as a live
 | maxRetry            | int       | No | Failure retry limit                                              |
 | env                 | object    | No | Environment variable key-value pairs. A credential value sent back as `******` keeps the stored value |
 | githubAuth          | object    | No | CICD (`AutoscalingRunnerSet`) only: new PAT (`type`/`token`) or GitHub App credentials; preferred over embedding `GITHUB_PAT` in `env` when rotating tokens |
+| githubApp           | object    | No | CICD (`GithubRunner`) only: sets or replaces the GitHub App that removes the runners from GitHub when the workload is deleted. The runner pods are not restarted |
 | proxyAuth           | object    | No | CICD only: new egress proxy credential (`username`/`password`) for the runner |
 | lowUtilizationExempt | bool     | No | Set or clear the exemption of the workload from the low-utilization policy of its workspace. A change requires the `workload/low-util-exempt` grant in the workspace |
 | cronJobs[].schedule | string    | No | Scheduled trigger time (RFC3339), e.g. "2025-09-30T16:04:00.000Z" |

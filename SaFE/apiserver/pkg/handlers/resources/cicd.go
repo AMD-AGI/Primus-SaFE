@@ -22,6 +22,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/githubapp"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/stringutil"
@@ -338,15 +339,20 @@ func (h *Handler) generateCICDScaleRunnerSet(ctx context.Context, workload *v1.W
 	return nil
 }
 
-// generateGithubRunner stores the registration token and optional CICD proxyAuth.
-func (h *Handler) generateGithubRunner(ctx context.Context, workload *v1.Workload,
-	requestUser *v1.User, auth *view.GitHubAuthRequest, proxyAuth *view.ProxyAuthRequest) error {
+// generateGithubRunner stores the registration token and the optional GitHub App and proxyAuth.
+func (h *Handler) generateGithubRunner(ctx context.Context, workload *v1.Workload, requestUser *v1.User,
+	auth *view.GitHubAuthRequest, app *view.GitHubAppRequest, proxyAuth *view.ProxyAuthRequest) error {
 	if !commonconfig.IsCICDEnable() {
 		return commonerrors.NewNotImplemented("the CICD is not enabled")
 	}
 	auth = normalizeGithubRunnerAuth(auth, workload.Spec.Env)
 	if err := validateGithubRunnerAuth(auth); err != nil {
 		return err
+	}
+	if app != nil {
+		if err := validateGithubRunnerApp(app); err != nil {
+			return err
+		}
 	}
 	if err := validateCICDProxyAuth(proxyAuth); err != nil {
 		return err
@@ -362,6 +368,12 @@ func (h *Handler) generateGithubRunner(ctx context.Context, workload *v1.Workloa
 	if err != nil {
 		return err
 	}
+	if app != nil {
+		if err = h.setGithubRunnerApp(ctx, workload, requestUser, app); err != nil {
+			h.cleanupCICDSecrets(ctx, workload)
+			return err
+		}
+	}
 	stripGithubRunnerTokenEnv(workload)
 	if proxyAuth != nil {
 		if workload.Spec.Env == nil {
@@ -371,6 +383,54 @@ func (h *Handler) generateGithubRunner(ctx context.Context, workload *v1.Workloa
 	}
 	v1.SetAnnotation(workload, v1.GithubSecretIdAnnotation, secret.Name)
 	attachGithubRunnerSecret(workload, secret.Name)
+	return nil
+}
+
+// errGithubAppKind refuses githubApp on a kind that does not use it.
+var errGithubAppKind = commonerrors.NewBadRequest("githubApp applies to GithubRunner only")
+
+// validateGithubRunnerApp checks the form of a GitHub App credential.
+func validateGithubRunnerApp(app *view.GitHubAppRequest) error {
+	err := githubapp.Credentials{AppID: app.AppId, InstallationID: app.InstallationId, PrivateKey: app.PrivateKey}.Validate()
+	if err != nil {
+		return commonerrors.NewBadRequest("githubApp: " + err.Error())
+	}
+	return nil
+}
+
+// setGithubRunnerApp stores the GitHub App that removes the runners of the workload from
+// GitHub, and drops the one it replaces. The Secret is found by its labels, so nothing on the
+// workload names it and the runner pods are left as they are.
+func (h *Handler) setGithubRunnerApp(ctx context.Context, workload *v1.Workload,
+	requestUser *v1.User, app *view.GitHubAppRequest) error {
+	selector := labels.Set{v1.OwnerLabel: workload.Name, commonworkload.SecretUsageLabel: commonworkload.GithubRunnerAppUsage}
+	replaced, err := h.clientSet.CoreV1().Secrets(common.PrimusSafeNamespace).List(ctx,
+		metav1.ListOptions{LabelSelector: labels.SelectorFromSet(selector).String()})
+	if err != nil {
+		return err
+	}
+	secret, err := h.createSecretImpl(ctx, &view.CreateSecretRequest{
+		Name:  commonutils.GenerateName(v1.GetDisplayName(workload)),
+		Type:  v1.SecretGeneral,
+		Owner: workload.Name,
+		Params: []map[view.SecretParam]string{buildCICDSecretParams(&view.GitHubAuthRequest{
+			Type: GitHubAuthTypeApp, AppId: app.AppId, InstallationId: app.InstallationId, PrivateKey: app.PrivateKey,
+		}, nil)},
+		Labels: map[string]string{commonworkload.SecretUsageLabel: commonworkload.GithubRunnerAppUsage},
+	}, requestUser)
+	if err != nil {
+		klog.ErrorS(err, "failed to create github runner app secret", "workload", workload.Name)
+		return err
+	}
+	for i := range replaced.Items {
+		name := replaced.Items[i].Name
+		if err = h.clientSet.CoreV1().Secrets(common.PrimusSafeNamespace).Delete(
+			ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			// The newest Secret is the one used, and the rest go with the workload.
+			klog.ErrorS(err, "failed to delete replaced github runner app secret", "secret", name)
+		}
+	}
+	klog.Infof("stored github app secret %s for workload %s", secret.Name, workload.Name)
 	return nil
 }
 

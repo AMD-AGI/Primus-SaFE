@@ -1,4 +1,8 @@
-import { WorkloadKind, type GitHubAuthPayload } from '@/services/workload/type'
+import {
+  WorkloadKind,
+  type GitHubAppPayload,
+  type GitHubAuthPayload,
+} from '@/services/workload/type'
 
 // A GithubRunner is driven entirely by these env keys; the runner image reads them on
 // startup. Unlike AutoscalingRunnerSet, nothing is wrapped into RESOURCES/IMAGE/ENTRYPOINT
@@ -85,6 +89,7 @@ export interface GithubRunnerCreatePayload {
   resources: GithubRunnerResourcePayload[]
   env: Record<string, string>
   githubAuth: GitHubAuthPayload
+  githubApp?: GitHubAppPayload
   proxyAuth?: GithubRunnerProxyAuth
   priority: number
   maxRetry: number
@@ -262,6 +267,7 @@ export function buildGithubRunnerCreatePayload(
   options: {
     workspace: string
     githubAuth: GitHubAuthPayload
+    githubApp?: GitHubAppPayload
     useWorkspaceStorage?: boolean
   },
 ): GithubRunnerCreatePayload {
@@ -279,6 +285,7 @@ export function buildGithubRunnerCreatePayload(
     resources: buildGithubRunnerResources(form),
     env: buildGithubRunnerEnv(form),
     githubAuth: options.githubAuth,
+    ...(options.githubApp ? { githubApp: options.githubApp } : {}),
     ...(proxyAuth ? { proxyAuth } : {}),
     priority: form.priority,
     maxRetry: form.maxRetry,

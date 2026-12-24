@@ -257,6 +257,16 @@ describe('GithubRunner create payload', () => {
       useWorkspaceStorage: false,
     })
     expect(payload).not.toHaveProperty('proxyAuth')
+    expect(payload).not.toHaveProperty('githubApp')
+  })
+
+  it('sends the GitHub App next to the registration token', () => {
+    const githubAuth = { type: 'registration_token', token: 'token' } as const
+    const githubApp = { appId: '1', installationId: '2', privateKey: 'key' }
+
+    expect(
+      buildGithubRunnerCreatePayload(baseForm(), { workspace: 'w', githubAuth, githubApp }),
+    ).toMatchObject({ githubAuth, githubApp })
   })
 })
 

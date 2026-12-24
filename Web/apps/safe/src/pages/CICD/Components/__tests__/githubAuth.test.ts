@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildGitHubAppPayload,
   buildGitHubAuthPayload,
   isGithubRunnerAuth,
+  usesGitHubApp,
+  validateGitHubApp,
   validateGitHubAuthForm,
   type GitHubAuthForm,
 } from '../githubAuth'
@@ -81,5 +84,26 @@ describe('CICD GitHub auth payload', () => {
     expect(isGithubRunnerAuth('registration_token')).toBe(true)
     expect(isGithubRunnerAuth('pat')).toBe(false)
     expect(isGithubRunnerAuth('github_app')).toBe(false)
+  })
+
+  it('shows the GitHub App of a GithubRunner only when the cleanup is on', () => {
+    expect(usesGitHubApp(baseForm({ githubAuthType: 'github_app' }))).toBe(true)
+    expect(usesGitHubApp(baseForm({ githubAuthType: 'registration_token' }))).toBe(false)
+    expect(
+      usesGitHubApp(baseForm({ githubAuthType: 'registration_token', githubAppCleanup: true })),
+    ).toBe(true)
+    expect(usesGitHubApp(baseForm({ githubAuthType: 'pat', githubAppCleanup: true }))).toBe(false)
+  })
+
+  it('names each empty GitHub App field and trims the payload', () => {
+    const form = baseForm({ githubAppId: ' 1 ', githubAppPrivateKey: ' key ' })
+    expect(validateGitHubApp(form)).toEqual({
+      githubAppInstallationId: 'Please input GitHub App installation ID',
+    })
+    expect(buildGitHubAppPayload({ ...form, githubAppInstallationId: ' 2 ' })).toEqual({
+      appId: '1',
+      installationId: '2',
+      privateKey: 'key',
+    })
   })
 })

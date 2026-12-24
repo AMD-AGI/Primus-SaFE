@@ -66,7 +66,6 @@ data:
       no_proxy: "{{ default "" (default .Values.cicd).no_proxy }}"
       proxy_relay_image: "{{ default "" (default .Values.cicd).proxy_relay_image }}"
       proxy_relay_port: {{ default 3129 (default .Values.cicd).proxy_relay_port }}
-      github_runner_cleanup_secrets: {{ default dict .Values.cicd.github_runner_cleanup_secrets | toJson }}
       failure_enrich_timeout_seconds: {{ default 30 (default .Values.cicd).failure_enrich_timeout_seconds }}
     {{- if or (default dict .Values.robust).service_token_secret (default dict .Values.robust).management_cluster }}
     robust:

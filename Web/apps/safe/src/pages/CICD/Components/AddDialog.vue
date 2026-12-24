@@ -61,43 +61,11 @@
           </el-form-item>
 
           <template v-if="!isEdit">
-            <template v-if="form.githubAuthType === 'github_app'">
-              <el-form-item label="App ID" prop="githubAppId">
-                <el-input v-model="form.githubAppId" placeholder="Enter GitHub App ID" />
-              </el-form-item>
-              <el-form-item label="Installation ID" prop="githubAppInstallationId">
-                <el-input
-                  v-model="form.githubAppInstallationId"
-                  placeholder="Enter GitHub App installation ID"
-                />
-              </el-form-item>
-              <el-form-item label="Private Key" prop="githubAppPrivateKey">
-                <div class="w-full">
-                  <el-input
-                    v-model="form.githubAppPrivateKey"
-                    :rows="5"
-                    type="textarea"
-                    placeholder="Paste the GitHub App private key PEM"
-                    show-word-limit
-                  />
-                  <div class="pem-file-row">
-                    <el-button @click="privateKeyFileInput?.click()">Choose PEM file</el-button>
-                    <span class="pem-file-name">{{
-                      privateKeyFileName || 'No file selected'
-                    }}</span>
-                    <input
-                      ref="privateKeyFileInput"
-                      class="pem-file-input"
-                      type="file"
-                      accept=".pem,.key,text/plain"
-                      @change="onPrivateKeyFileChange"
-                    />
-                  </div>
-                </div>
-              </el-form-item>
-            </template>
-
-            <el-form-item label="token" prop="githubToken" v-else>
+            <el-form-item
+              label="token"
+              prop="githubToken"
+              v-if="form.githubAuthType !== 'github_app'"
+            >
               <div class="flex items-center gap-2 w-full">
                 <el-input
                   v-model="form.githubToken"
@@ -116,6 +84,23 @@
                 </el-tooltip>
               </div>
             </el-form-item>
+            <el-form-item v-if="isGithubRunner" label="Auto-remove">
+              <div class="w-full">
+                <el-switch v-model="form.githubAppCleanup" />
+                <span class="ml-2"
+                  >Remove the runners from GitHub when the workload is deleted</span
+                >
+              </div>
+              <el-text size="small" type="info" class="leading-5">
+                {{ form.githubAppCleanup ? GITHUB_APP_CLEANUP_INFO : NO_GITHUB_APP_INFO }}
+              </el-text>
+            </el-form-item>
+            <GitHubAppFields
+              v-if="usesGitHubApp(form)"
+              v-model:app-id="form.githubAppId"
+              v-model:installation-id="form.githubAppInstallationId"
+              v-model:private-key="form.githubAppPrivateKey"
+            />
           </template>
 
           <template v-if="isGithubRunner">
@@ -447,10 +432,16 @@ import ImageInput from '@/components/Base/ImageInput.vue'
 import KeyValueList from '@/components/Base/KeyValueList.vue'
 import DockerInPodField from '@/components/Workload/DockerInPodField.vue'
 import { dockerInPodOf } from '@/utils/dockerInPod'
+import GitHubAppFields from './GitHubAppFields.vue'
 import {
+  GITHUB_APP_CLEANUP_INFO,
+  buildGitHubAppPayload,
   buildGitHubAuthPayload,
   isGithubRunnerAuth,
+  usesGitHubApp,
+  validateGitHubApp,
   validateGitHubAuthForm,
+  type GitHubAppForm,
   type GitHubAuthType,
 } from './githubAuth'
 import {
@@ -491,6 +482,9 @@ const TOLERATE_INFO = 'If enabled, workloads can be scheduled to nodes with tain
 const RETRY_TIMES_INFO = 'Maximum retries:50'
 const FORCE_HOST_NETWORK_INFO = 'Force host network (default: auto-based on resources)'
 const RUNNER_LABELS_INFO = 'Also used as the runner label your workflows target with runs-on'
+const NO_GITHUB_APP_INFO =
+  'Without a GitHub App the runners of a deleted workload stay listed on GitHub as offline. ' +
+  'It can also be added later with Update GitHub App in the list.'
 const MAX_RUNNERS_INFO = 'Default concurrency. Each runner takes one job at a time.'
 // Matches cicd.max_runners in the chart. Display only for AutoscalingRunnerSet.
 const SCALE_SET_MAX_RUNNERS = 1024
@@ -541,6 +535,7 @@ const initialForm = () => ({
   unifiedJobEnable: false,
   githubConfigUrl: '',
   githubAuthType: 'registration_token' as GitHubAuthType,
+  githubAppCleanup: false,
   githubAppId: '',
   githubAppInstallationId: '',
   githubAppPrivateKey: '',
@@ -607,6 +602,17 @@ const proxyFieldValidator =
     callback(message ? new Error(message) : undefined)
   }
 
+const githubAppFieldRule = (field: keyof GitHubAppForm): FormItemRule[] => [
+  {
+    required: true,
+    validator: (_rule, _value, callback) => {
+      const message = usesGitHubApp(form) ? validateGitHubApp(form)[field] : undefined
+      callback(message ? new Error(message) : undefined)
+    },
+    trigger: 'blur',
+  },
+]
+
 const ruleFormRef = ref<FormInstance>()
 const rules: Record<string, FormItemRule[]> = reactive({
   displayName: [
@@ -627,36 +633,9 @@ const rules: Record<string, FormItemRule[]> = reactive({
   githubConfigUrl: [{ required: true, message: 'Please input RepoURL', trigger: 'blur' }],
   // The credentials carry `required` for the asterisk only; the message itself comes
   // from the validator, which knows which auth type is selected.
-  githubAppId: [
-    {
-      required: true,
-      validator: (_rule, _value, callback) => {
-        const [message] = validateGitHubAuthForm(form).filter((msg) => msg.includes('App ID'))
-        callback(message ? new Error(message) : undefined)
-      },
-      trigger: 'blur',
-    },
-  ],
-  githubAppInstallationId: [
-    {
-      required: true,
-      validator: (_rule, _value, callback) => {
-        const [message] = validateGitHubAuthForm(form).filter((msg) => msg.includes('installation'))
-        callback(message ? new Error(message) : undefined)
-      },
-      trigger: 'blur',
-    },
-  ],
-  githubAppPrivateKey: [
-    {
-      required: true,
-      validator: (_rule, _value, callback) => {
-        const [message] = validateGitHubAuthForm(form).filter((msg) => msg.includes('private key'))
-        callback(message ? new Error(message) : undefined)
-      },
-      trigger: 'blur',
-    },
-  ],
+  githubAppId: githubAppFieldRule('githubAppId'),
+  githubAppInstallationId: githubAppFieldRule('githubAppInstallationId'),
+  githubAppPrivateKey: githubAppFieldRule('githubAppPrivateKey'),
   githubToken: [
     {
       required: true,
@@ -690,6 +669,7 @@ const submitGithubRunner = async () => {
   const payload = buildGithubRunnerCreatePayload(runnerForm, {
     workspace: props.action === 'Clone' ? pendingWorkspaceId.value : store.currentWorkspaceId!,
     githubAuth: buildGitHubAuthPayload(form),
+    githubApp: form.githubAppCleanup ? buildGitHubAppPayload(form) : undefined,
     useWorkspaceStorage: cachedUseWorkspaceStorage.value ?? true,
   }) as any
 
@@ -795,19 +775,6 @@ const cancelAdd = () => {
     emit('update:visible', false)
     Object.assign(form, initialForm())
   })
-}
-
-const privateKeyFileInput = ref<HTMLInputElement>()
-const privateKeyFileName = ref('')
-
-const onPrivateKeyFileChange = async (event: Event) => {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  privateKeyFileName.value = file.name
-  form.githubAppPrivateKey = await file.text()
-  input.value = ''
-  ruleFormRef.value?.validateField('githubAppPrivateKey')
 }
 
 function createBetweenRule(min: number, max: number, unit?: string): FormItemRule {
@@ -989,6 +956,7 @@ const finishInitialFormValues = (res: any) => {
     // never come back from the API anyway -- they live in a secret, not in env.
     form.secretIds = []
     form.githubToken = ''
+    form.githubAppCleanup = false
     form.githubAppId = ''
     form.githubAppInstallationId = ''
     form.githubAppPrivateKey = ''
@@ -1067,7 +1035,6 @@ const filterImageOptions = debounce(async (query: string) => {
 }, 300)
 
 const onOpen = async () => {
-  privateKeyFileName.value = ''
   showAdvanced.value = false
   cachedUseWorkspaceStorage.value = undefined
   pendingWorkspaceId.value = store.currentWorkspaceId ?? store.firstWorkspace ?? ''
@@ -1181,20 +1148,6 @@ html.dark .section-card:hover {
 /* Leave some space at the top of advanced expanded content */
 .advanced-body {
   margin-top: 4px;
-}
-
-.pem-file-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-.pem-file-name {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-.pem-file-input {
-  display: none;
 }
 
 /* Fill the field width as one segmented row, matching the inputs below it. Buttons in

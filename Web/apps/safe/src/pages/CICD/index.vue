@@ -412,6 +412,8 @@
     @success="onSearch({ resetPage: false })"
   />
 
+  <UpdateGitHubAppDialog v-model:visible="githubAppVisible" :workload-id="curWlId ?? ''" />
+
   <SshConfigDialog
     v-model:visible="sshVisible"
     :wlid="curWlId"
@@ -624,6 +626,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useRouteAction, ROUTE_ACTIONS } from '@/composables/useRouteAction'
 import { useWorkloadListQuery } from '@/composables/useWorkloadListQuery'
 import AddDialog from './Components/AddDialog.vue'
+import UpdateGitHubAppDialog from './Components/UpdateGitHubAppDialog.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Delete,
@@ -665,6 +668,7 @@ const { canWrite } = useWorkloadWriteGuard()
 const { getResumeDisabled, getResumeTooltip } = useWorkloadResumePermission(canWrite)
 
 const addVisible = ref(false)
+const githubAppVisible = ref(false)
 const initialSearchParams = {
   userName: '',
   description: '',
@@ -918,7 +922,7 @@ type Action = {
   tooltip?: (row: Row) => string
   onClick: (row: Row) => void | Promise<void>
 }
-const getActions = (_row: Row): Action[] => [
+const getActions = (row: Row): Action[] => [
   // Resume leads the action row — the phase-gated restart is the most common
   // action on a Stopped/Failed/Succeeded CI/CD job, so Clone/Edit stay to its
   // right rather than pushing Resume under the "..." menu.
@@ -970,6 +974,21 @@ const getActions = (_row: Row): Action[] => [
       handleUpdateToken(r)
     },
   },
+  ...(isGithubRunnerRow(row)
+    ? [
+        {
+          key: 'updateGitHubApp',
+          label: 'Update GitHub App',
+          icon: Key,
+          btnClass: 'btn-warning-plain',
+          disabled: () => !canWrite.value,
+          onClick: (r: Row) => {
+            curWlId.value = r.workloadId
+            githubAppVisible.value = true
+          },
+        },
+      ]
+    : []),
   {
     key: 'delete',
     label: 'Delete',
