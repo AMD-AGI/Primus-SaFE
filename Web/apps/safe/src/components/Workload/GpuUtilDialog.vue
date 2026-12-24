@@ -1,6 +1,7 @@
 <template>
   <el-dialog
     :model-value="visible"
+    append-to-body
     width="780"
     class="util-dialog"
     :title="undefined"
@@ -12,47 +13,95 @@
           24h Utilization <span class="opacity-70">(Avg)</span>
         </div>
         <el-tooltip :content="title">
-          <div class="opacity-70 truncate max-w-60">{{ title || '' }}</div>
+          <div class="opacity-70 truncate max-w-60">{{ title }}</div>
         </el-tooltip>
       </div>
     </template>
 
+    <DataPlaneUnavailable v-if="failure" :failure="failure" @retry="load" />
     <div
-      ref="el"
+      v-else
       v-loading="loading"
       element-loading-text="Loading..."
       style="width: 100%; height: 340px"
-    />
+    >
+      <el-empty v-if="empty" description="No GPU utilization data in the last 24 hours" />
+      <div v-else-if="series" ref="el" class="h-full" />
+      <el-result v-else-if="!loading" icon="error" title="Unable to load GPU utilization" />
+    </div>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
+import { getWorkloadGpuHourlyStats } from '@/services/workload'
+import { dataPlaneFailureOf, type DataPlaneFailure } from '@/utils/httpStatus'
+import { last24hUtcExact } from '@/utils/index'
+import { toUtilSeries, type GpuUtilSeries, type GpuUtilWorkload } from './gpuUtil'
+
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 
+// The dialog charts a workload's hourly average GPU utilization over the last 24 hours, and reads
+// it each time it opens.
 const props = defineProps<{
   visible: boolean
-  loading?: boolean
-  series: { x: string[]; avg: (number | null)[] }
-  title?: string
+  workload?: GpuUtilWorkload
 }>()
-const emit = defineEmits(['update:visible'])
+const emit = defineEmits<{ 'update:visible': [value: boolean] }>()
+
+const title = computed(() =>
+  props.workload ? `${props.workload.workspaceId}/${props.workload.workloadId}` : '',
+)
+const loading = ref(false)
+const series = shallowRef<GpuUtilSeries>()
+const empty = computed(() => series.value?.avg.every((value) => value === null))
+const failure = ref<DataPlaneFailure>()
+
+// Counts the reads, so that an answer arriving after a later read began is not drawn under the
+// later workload's title.
+let reads = 0
+
+const load = async () => {
+  const w = props.workload
+  if (!w) return
+  const read = ++reads
+  series.value = undefined
+  failure.value = undefined
+  loading.value = true
+  try {
+    const rows = await getWorkloadGpuHourlyStats(w.clusterId, {
+      namespace: w.workspaceId,
+      workload_name: w.workloadId,
+      ...last24hUtcExact(),
+    })
+    if (read === reads) series.value = toUtilSeries(rows)
+  } catch (e) {
+    if (read === reads) failure.value = dataPlaneFailureOf(e)
+  } finally {
+    if (read === reads) loading.value = false
+  }
+}
 
 const el = ref<HTMLDivElement | null>(null)
 let chart: echarts.ECharts | null = null
 
-const render = () => {
-  if (!el.value) return
-  if (!chart) {
-    chart = echarts.init(el.value)
-    window.addEventListener('resize', resize)
-  }
+const disposeChart = () => {
+  chart?.dispose()
+  chart = null
+}
 
-  const n = props.series.avg?.length ?? 0
+const render = () => {
+  if (!el.value || !series.value) return disposeChart()
+  chart ??= echarts.init(el.value)
+
+  const { x, avg } = series.value
+  const n = avg.length
   const step = n <= 12 ? 1 : Math.ceil(n / 12)
 
   const isDark =
@@ -80,7 +129,7 @@ const render = () => {
       backgroundColor: tooltipBg,
       borderColor: tooltipBorder,
       textStyle: { color: colorText },
-      valueFormatter: (v: any) => (v == null ? '-' : `${(+v).toFixed(1)}%`),
+      valueFormatter: (v: unknown) => (v == null ? '-' : `${Number(v).toFixed(1)}%`),
       axisPointer: {
         type: 'line',
         lineStyle: { color: pointerColor, width: 1 },
@@ -96,7 +145,7 @@ const render = () => {
 
     xAxis: {
       type: 'category',
-      data: props.series.x,
+      data: x,
       axisTick: { show: false },
       axisLabel: {
         color: colorSubtext,
@@ -121,7 +170,7 @@ const render = () => {
         symbol: 'circle',
         symbolSize: step === 1 ? 4 : 3,
         showAllSymbol: step === 1,
-        data: props.series.avg,
+        data: avg,
         lineStyle: { width: 1.8 },
         areaStyle: { opacity: isDark ? 0.1 : 0.08 },
         label: {
@@ -135,11 +184,10 @@ const render = () => {
           padding: [2, 4],
           textBorderColor: isDark ? 'rgba(0,0,0,0.35)' : 'rgba(255,255,255,0.35)', // Improve contrast
           textBorderWidth: 2,
-          formatter: (p: any) => {
-            const val = p.value
-            if (val == null) return ''
+          formatter: (p: { value: number | null; dataIndex: number }) => {
+            if (p.value == null) return ''
             if (step !== 1 && p.dataIndex % step !== 0) return ''
-            return `${(+val).toFixed(0)}%`
+            return `${p.value.toFixed(0)}%`
           },
         },
         emphasis: { focus: 'series' },
@@ -148,19 +196,13 @@ const render = () => {
   })
 }
 
-const resize = () => chart?.resize()
-
-onMounted(render)
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', resize)
-  chart?.dispose()
-  chart = null
-})
-watch(() => props.series, render, { deep: true })
+useResizeObserver(el, () => chart?.resize())
+onBeforeUnmount(disposeChart)
+watch([el, series], render, { flush: 'post' })
 watch(
   () => props.visible,
   (v) => {
-    if (v) setTimeout(render, 0)
+    if (v) load()
   },
 )
 </script>

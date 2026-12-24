@@ -347,3 +347,15 @@ export interface WorkloadPendingReason {
   reason: string
   detail?: string
 }
+
+// One hour of GET /clusters/:cluster/gpu-aggregation/workload/hourly-stats. The utilization is in
+// percent, 0 to 100, and null for an hour without a sample.
+export interface GpuHourlyStat {
+  stat_hour: string
+  avg_utilization: number | null
+}
+
+// The answer of that route: a page of hours under `data.data`.
+export interface GpuHourlyStatsResp {
+  data: { data: GpuHourlyStat[] }
+}
