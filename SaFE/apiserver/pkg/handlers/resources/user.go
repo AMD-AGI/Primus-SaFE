@@ -618,8 +618,19 @@ func (h *Handler) authUserUpdate(c *gin.Context, targetUser *v1.User, req *view.
 		isChanged = isChanged || workspaceDeltaChanges(targetUser, req)
 	}
 
-	if req.Email != nil && *req.Email != v1.GetUserEmail(targetUser) ||
-		req.AvatarUrl != nil && *req.AvatarUrl != v1.GetUserAvatarUrl(targetUser) ||
+	// Changing an e-mail requires a system administrator, including a change of the caller's own.
+	if req.Email != nil && *req.Email != v1.GetUserEmail(targetUser) {
+		if err = h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
+			Context: c.Request.Context(),
+			User:    requestUser,
+			UserId:  c.GetString(common.UserId),
+		}, false); err != nil {
+			return false, err
+		}
+		isChanged = true
+	}
+
+	if req.AvatarUrl != nil && *req.AvatarUrl != v1.GetUserAvatarUrl(targetUser) ||
 		req.Password != nil && *req.Password != stringutil.Base64Decode(targetUser.Spec.Password) {
 		if err = h.authUserAction(c, requestUser, targetUser,
 			commonuser.GetWorkspace(targetUser), "", roles, v1.UpdateVerb); err != nil {

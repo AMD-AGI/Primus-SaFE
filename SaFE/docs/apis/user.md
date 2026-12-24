@@ -293,7 +293,8 @@ When `auth.mode` is `external`, the identity provider decides whether a user is 
 **Permission Requirements**:
 - Updating roles and workspaces requires system admin permission
 - `addWorkspaces` and `removeWorkspaces` are checked against the named workspaces only: the caller must be a system admin or manage every workspace named in the request. The two lists must not share an ID, and an empty ID or a request that also carries `workspaces` is rejected with 400
-- Users can update their own password, email and avatar
+- Changing an e-mail requires system admin permission, including the caller's own e-mail
+- Users can update their own password and avatar
 
 **Response**: 200 OK with no response body
 
