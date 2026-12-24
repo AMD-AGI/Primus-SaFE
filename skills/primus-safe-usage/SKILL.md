@@ -56,7 +56,7 @@ Any SaFE usage or capability question of the form "how do I", "can I", "why can'
 - `references/10b-roles-and-members.md`: your workspaces and roles, what each role can do, adding a colleague as manager.
 - `references/11a-quota.md`: totalQuota/usedQuota/availQuota/abnormalQuota, what `flavor_avail` returns.
 - `references/11b-personal-policy.md`: personal policy limits, "user quota exceeded".
-- `references/12-api-keys.md`: creating API keys for scripts and CI, expiry and rotation, scoped keys.
+- `references/12-api-keys.md`: creating API keys for scripts and CI, expiry, renewal and rotation, scoped keys.
 - `references/13-llm-gateway.md`: the LLM Gateway, base URL, binding the upstream LLM (APIM) key, usage and budget, models; the page depends on deployment config.
 - `references/14-safe-mcp-tools-and-limits.md`: what the SaFE MCP tools cover and what they do not (no tools for access requests, LLM Gateway or creating accounts); what is left to the console.
 - `references/15a-nodes.md`: node status for ordinary users, cordon/drain/reboot permissions.
