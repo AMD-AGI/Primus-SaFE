@@ -34,6 +34,7 @@
       <el-form-item v-if="isEdit && !external" label="Roles" prop="roles">
         <el-select v-model="form.roles" multiple clearable>
           <el-option label="default" value="default" />
+          <el-option label="isolated-user" value="isolated-user" />
           <el-option label="system-admin" value="system-admin" />
           <el-option label="system-admin-readonly" value="system-admin-readonly" />
         </el-select>

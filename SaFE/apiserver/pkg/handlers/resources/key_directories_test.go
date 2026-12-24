@@ -1,0 +1,201 @@
+/*
+ * Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+ * See LICENSE for license information.
+ */
+
+package resources
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/golang/mock/gomock"
+	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	mockdb "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+)
+
+// testKeyDirectories are a writable and a read-only directory in hpWorkspace, and a directory of another workspace.
+var testKeyDirectories = []extauth.KeyDirectory{
+	{Workspace: hpWorkspace, Path: "/shared_nfs/agent"},
+	{Workspace: hpWorkspace, Path: "/shared_nfs/models", ReadOnly: true},
+	{Workspace: hpOther, Path: "/shared_nfs/elsewhere"},
+}
+
+// keyRequest is a request of hpMember, an important user, with an API key limited to dirs (none: not limited).
+func keyRequest(t *testing.T, dirs []extauth.KeyDirectory, method string, fields map[string]any) *gin.Context {
+	t.Helper()
+	body, err := json.Marshal(fields)
+	require.NoError(t, err)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	r := httptest.NewRequest(method, "/api/v1/workloads", strings.NewReader(string(body)))
+	r.Header.Set("Content-Type", "application/json")
+	c.Request = r.WithContext(extauth.WithKeyDirectories(r.Context(), dirs))
+	c.Set(common.UserId, hpMember)
+	return c
+}
+
+// dirWorkload is the body of a create in hpWorkspace with the extra fields.
+func dirWorkload(extra map[string]any) map[string]any {
+	fields := map[string]any{
+		"displayName": "kd", "workspaceId": hpWorkspace, "images": []string{"img"}, "entryPoints": []string{"sleep"},
+		"groupVersionKind":    map[string]string{"version": "v1", "kind": common.PytorchJobKind},
+		"resources":           []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}},
+		"useWorkspaceStorage": false,
+	}
+	for k, v := range extra {
+		fields[k] = v
+	}
+	return fields
+}
+
+func (f *hostPathFixture) stored(t *testing.T, res any) *v1.Workload {
+	t.Helper()
+	w := &v1.Workload{}
+	require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: res.(*view.CreateWorkloadResponse).WorkloadId}, w))
+	return w
+}
+
+// A workload created with an API key that has directories mounts only these, below them included, and a read-only one
+// read-only. What would reach more is refused, also when the user holds the grant for it.
+func TestCreateWorkloadWithKeyDirectories(t *testing.T) {
+	kind := func(k string) map[string]string { return map[string]string{"version": "v1", "kind": k} }
+	for _, tt := range []struct {
+		name     string
+		extra    map[string]any
+		readOnly []string
+		refusal  string
+	}{
+		{"no mount", nil, nil, ""},
+		{"a directory", map[string]any{"hostpath": []string{"/shared_nfs/agent"}}, nil, ""},
+		{"below one, with a trailing slash", map[string]any{"hostpath": []string{"/shared_nfs/agent/run/1/"}}, nil, ""},
+		{"a read-only one next to a writable one", map[string]any{"hostpath": []string{"/shared_nfs/agent", "/shared_nfs/models/m1/"}}, []string{"/shared_nfs/models/m1"}, ""},
+		{"workspace storage", map[string]any{"useWorkspaceStorage": true}, nil, "useWorkspaceStorage"},
+		{"workspace storage by default", map[string]any{"useWorkspaceStorage": nil}, nil, "useWorkspaceStorage"},
+		{"the parent", map[string]any{"hostpath": []string{"/shared_nfs"}}, nil, "/shared_nfs"},
+		{"a name with the same start", map[string]any{"hostpath": []string{"/shared_nfs/agent2"}}, nil, "/shared_nfs/agent2"},
+		{"out of one by dot-dot", map[string]any{"hostpath": []string{"/shared_nfs/agent/../secret"}}, nil, "/shared_nfs/agent/../secret"},
+		{"dot-dot below one, which a symlink could lead elsewhere", map[string]any{"hostpath": []string{"/shared_nfs/agent/link/../x"}}, nil, "/shared_nfs/agent/link/../x"},
+		{"a directory of another workspace", map[string]any{"hostpath": []string{"/shared_nfs/elsewhere"}}, nil, "/shared_nfs/elsewhere"},
+		{"one allowed and one not", map[string]any{"hostpath": []string{"/shared_nfs/agent", "/etc"}}, nil, "/etc"},
+		{"privileged", map[string]any{"privileged": true}, nil, "privileged"},
+		{"Docker in Pod", map[string]any{"dockerInPod": true}, nil, "Docker"},
+		{"a kind that runs privileged containers", map[string]any{"groupVersionKind": kind(common.UnifiedJobKind)}, nil, common.UnifiedJobKind},
+		{"a runner", map[string]any{"groupVersionKind": kind(common.CICDEphemeralRunnerKind)}, nil, common.CICDEphemeralRunnerKind},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newHostPathFixture(t)
+			res, err := f.h.createWorkload(keyRequest(t, testKeyDirectories, http.MethodPost, dirWorkload(tt.extra)))
+			if tt.refusal != "" {
+				require.True(t, commonerrors.IsForbidden(err), "%v", err)
+				require.Contains(t, err.Error(), tt.refusal)
+				require.Contains(t, err.Error(), "API key")
+				require.Zero(t, f.workloadCount(t))
+				return
+			}
+			require.NoError(t, err)
+			w := f.stored(t, res)
+			require.False(t, v1.IsEnableWorkspaceStorage(w))
+			got, err := v1.ReadOnlyHostPaths(w)
+			require.NoError(t, err)
+			require.Equal(t, tt.readOnly, got)
+		})
+	}
+}
+
+// Without directories a request is as before: nothing is refused, and no entry is marked read-only, also when the request
+// asks for the mark.
+func TestCreateWorkloadWithoutKeyDirectories(t *testing.T) {
+	f := newHostPathFixture(t)
+	res, err := f.h.createWorkload(keyRequest(t, nil, http.MethodPost, dirWorkload(map[string]any{
+		"useWorkspaceStorage": true, "privileged": true, "hostpath": []string{"/shared_nfs", "/etc"},
+		"annotations": map[string]string{v1.WorkloadHostPathReadOnlyAnnotation: `["/etc"]`}})))
+	require.NoError(t, err)
+	require.False(t, v1.HasAnnotation(f.stored(t, res), v1.WorkloadHostPathReadOnlyAnnotation))
+}
+
+// The preheat workloads of such a key mount no workspace storage either.
+func TestPreheatWithKeyDirectories(t *testing.T) {
+	f := newHostPathFixture(t)
+	_, err := f.h.createWorkload(keyRequest(t, testKeyDirectories, http.MethodPost, dirWorkload(map[string]any{"preheat": true})))
+	require.NoError(t, err)
+	list := &v1.WorkloadList{}
+	require.NoError(t, f.cli.List(t.Context(), list))
+	require.Len(t, list.Items, 2)
+	for i := range list.Items {
+		require.Equal(t, "false", v1.GetAnnotation(&list.Items[i], v1.UseWorkspaceStorageAnnotation), list.Items[i].Name)
+	}
+}
+
+// A key with directories changes only a workload that mounts no more than the key may: what it puts into another one would
+// run with that workload's mounts. A read-only directory that the workload mounts read-write is more.
+func TestPatchWorkloadWithKeyDirectories(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		create  []extauth.KeyDirectory
+		extra   map[string]any
+		allowed bool
+	}{
+		{"created with the key", testKeyDirectories, map[string]any{"hostpath": []string{"/shared_nfs/agent", "/shared_nfs/models"}}, true},
+		{"created without it, within the directories", nil, map[string]any{"hostpath": []string{"/shared_nfs/agent"}}, true},
+		{"created without it, a read-only directory mounted read-write", nil, map[string]any{"hostpath": []string{"/shared_nfs/models"}}, false},
+		{"with workspace storage", nil, map[string]any{"useWorkspaceStorage": true}, false},
+		{"with another directory", nil, map[string]any{"hostpath": []string{"/shared_nfs/other"}}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newHostPathFixture(t)
+			res, err := f.h.createWorkload(keyRequest(t, tt.create, http.MethodPost, dirWorkload(tt.extra)))
+			require.NoError(t, err)
+			name := f.stored(t, res).Name
+			patch := func(dirs []extauth.KeyDirectory) error {
+				c := keyRequest(t, dirs, http.MethodPatch, map[string]any{"env": map[string]string{"A": "b"}})
+				c.Set(common.Name, name)
+				_, err := f.h.patchWorkload(c)
+				return err
+			}
+			if err = patch(testKeyDirectories); tt.allowed {
+				require.NoError(t, err)
+			} else {
+				require.True(t, commonerrors.IsForbidden(err), "%v", err)
+			}
+			require.NoError(t, patch(nil), "the owner without a limited key")
+		})
+	}
+}
+
+// A resume is judged as a create.
+func TestResumeWorkloadWithKeyDirectories(t *testing.T) {
+	commonconfig.SetValue("db.enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
+	f := newHostPathFixture(t)
+	db := mockdb.NewMockInterface(gomock.NewController(t))
+	db.EXPECT().GetWorkload(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, id string) (*dbclient.Workload, error) {
+		return &dbclient.Workload{WorkloadId: id, Workspace: hpWorkspace, UserId: sql.NullString{String: hpMember, Valid: true},
+			UserName: sql.NullString{String: hpMember, Valid: true}}, nil
+	}).AnyTimes()
+	db.EXPECT().ListWorkloadDispatchNodes(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	db.EXPECT().ArchiveWorkloadNodesForResume(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	f.h.dbClient = db
+	resume := func(id string, extra map[string]any) error {
+		c := keyRequest(t, testKeyDirectories, http.MethodPost, dirWorkload(extra))
+		c.Set(common.Name, id)
+		_, err := f.h.resumeWorkload(c)
+		return err
+	}
+	require.NoError(t, resume("kd-in", map[string]any{"hostpath": []string{"/shared_nfs/agent"}}))
+	require.True(t, commonerrors.IsForbidden(resume("kd-out", map[string]any{"hostpath": []string{"/shared_nfs"}})))
+}

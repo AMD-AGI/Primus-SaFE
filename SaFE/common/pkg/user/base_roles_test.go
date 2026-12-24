@@ -66,3 +66,31 @@ func TestMissingBaseRoles(t *testing.T) {
 		})
 	}
 }
+
+// The isolated user role is held in place of the base roles and of the default role, and no other role is.
+func TestIsolatedUserRoleReplacesTheBaseRoles(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		base  any
+		roles []v1.UserRole
+		want  []v1.UserRole
+	}{
+		{"next to the default role", nil, []v1.UserRole{v1.DefaultRole, v1.IsolatedUserRole}, []v1.UserRole{v1.IsolatedUserRole}},
+		{"alone", nil, []v1.UserRole{v1.IsolatedUserRole}, []v1.UserRole{v1.IsolatedUserRole}},
+		{"with an additional role", nil, []v1.UserRole{v1.DefaultRole, "long-runtime", v1.IsolatedUserRole}, []v1.UserRole{"long-runtime", v1.IsolatedUserRole}},
+		{"with other base roles", []string{"self-read", "viewer"}, []v1.UserRole{v1.SelfReadRole, v1.DefaultRole, "viewer", v1.IsolatedUserRole}, []v1.UserRole{v1.IsolatedUserRole}},
+		{"an additional role keeps the default role", nil, []v1.UserRole{v1.DefaultRole, "long-runtime"}, []v1.UserRole{v1.DefaultRole, "long-runtime"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setBaseRoles(t, tt.base)
+			got := WithoutReplacedRoles(tt.roles)
+			require.Equal(t, tt.want, got)
+			if v1.IsContainRole(tt.roles, v1.IsolatedUserRole) {
+				require.Empty(t, MissingBaseRoles(got))
+				user := &v1.User{Spec: v1.UserSpec{Roles: got}}
+				require.False(t, AddDefaultRole(user))
+				require.Equal(t, tt.want, user.Spec.Roles)
+			}
+		})
+	}
+}

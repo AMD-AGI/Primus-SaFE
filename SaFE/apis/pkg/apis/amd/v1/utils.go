@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -654,11 +655,22 @@ func IsWorkspaceStorageReadOnly(obj metav1.Object) bool {
 // annotation is absent. It returns an error when the value is not a JSON array of clean absolute
 // paths.
 func ReadWriteHostPaths(obj metav1.Object) ([]string, error) {
-	if !HasAnnotation(obj, WorkloadHostPathReadWriteAnnotation) {
+	return annotatedHostPaths(obj, WorkloadHostPathReadWriteAnnotation)
+}
+
+// ReadOnlyHostPaths is ReadWriteHostPaths for WorkloadHostPathReadOnlyAnnotation.
+func ReadOnlyHostPaths(obj metav1.Object) ([]string, error) {
+	return annotatedHostPaths(obj, WorkloadHostPathReadOnlyAnnotation)
+}
+
+// annotatedHostPaths returns the paths the annotation lists, nil when it is absent, and an error when
+// its value is not a JSON array of clean absolute paths.
+func annotatedHostPaths(obj metav1.Object, annotation string) ([]string, error) {
+	if !HasAnnotation(obj, annotation) {
 		return nil, nil
 	}
 	var paths []string
-	if err := json.Unmarshal([]byte(GetAnnotation(obj, WorkloadHostPathReadWriteAnnotation)), &paths); err != nil {
+	if err := json.Unmarshal([]byte(GetAnnotation(obj, annotation)), &paths); err != nil {
 		return nil, fmt.Errorf("must be a JSON array of paths: %v", err)
 	}
 	if paths == nil {
@@ -686,6 +698,13 @@ func IsReadWriteHostPath(obj metav1.Object, hostpath string) bool {
 		}
 	}
 	return false
+}
+
+// IsReadOnlyHostPath reports whether WorkloadHostPathReadOnlyAnnotation lists the hostpath entry. An
+// annotation that cannot be read lists every entry.
+func IsReadOnlyHostPath(obj metav1.Object, hostpath string) bool {
+	paths, err := ReadOnlyHostPaths(obj)
+	return err != nil || slices.Contains(paths, filepath.Clean(hostpath))
 }
 
 func IsForceHostNetwork(obj metav1.Object) bool {

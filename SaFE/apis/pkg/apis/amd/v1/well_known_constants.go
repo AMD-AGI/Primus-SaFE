@@ -436,6 +436,10 @@ const (
 	// mounts read-write; its other hostpath entries are mounted read-only. It is accepted only with
 	// workspace storage off, and it is set on create and cannot be changed afterwards.
 	WorkloadHostPathReadWriteAnnotation = WorkloadPrefix + "hostpath.readwrite"
+	// WorkloadHostPathReadOnlyAnnotation lists, as a JSON array, the spec.hostpath entries a workload mounts
+	// read-only. The apiserver sets it on create for the read-only directories of an API key. Requests cannot
+	// set it: the apiserver drops every primus-safe annotation a request carries. It cannot be changed afterwards.
+	WorkloadHostPathReadOnlyAnnotation = WorkloadPrefix + "hostpath.readonly"
 	// WorkloadEgressControlAnnotation set to "true" on a Sandbox gives its Pod the egress sidecar.
 	// It is set on create and cannot be changed afterwards.
 	WorkloadEgressControlAnnotation = "agent-sandbox.io/egress-control"

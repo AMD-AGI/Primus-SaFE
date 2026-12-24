@@ -33,6 +33,9 @@ const (
 	// SelfReadRole is the built-in role that lets a user read the user's own User record and nothing else.
 	// It is meant as the base role of a deployment that grants nothing to a user until an administrator does.
 	SelfReadRole UserRole = "self-read"
+	// IsolatedUserRole is the built-in role of a user who works with their own workloads only: it gives no access to
+	// the workloads of others in the user's workspaces. It is held in place of the base roles and the default role.
+	IsolatedUserRole UserRole = "isolated-user"
 
 	// ScimTeamsAnnotation holds the team ids the identity service last pushed to the user by SCIM,
 	// as a JSON array.

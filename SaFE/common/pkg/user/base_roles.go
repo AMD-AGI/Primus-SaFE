@@ -41,9 +41,34 @@ func BaseRoles() []v1.UserRole {
 	return roles
 }
 
+// ReplacesBaseRoles reports whether roles contain the isolated user role, which is held in place of
+// the base roles and the default role: these would give the access back that it leaves out.
+func ReplacesBaseRoles(roles []v1.UserRole) bool {
+	return v1.IsContainRole(roles, v1.IsolatedUserRole)
+}
+
+// WithoutReplacedRoles returns roles without the base roles and the default role when
+// ReplacesBaseRoles, and roles as they are otherwise.
+func WithoutReplacedRoles(roles []v1.UserRole) []v1.UserRole {
+	if !ReplacesBaseRoles(roles) {
+		return roles
+	}
+	replaced := append(BaseRoles(), v1.DefaultRole)
+	kept := make([]v1.UserRole, 0, len(roles))
+	for _, r := range roles {
+		if r == v1.IsolatedUserRole || !v1.IsContainRole(replaced, r) {
+			kept = append(kept, r)
+		}
+	}
+	return kept
+}
+
 // MissingBaseRoles returns the base roles that roles does not contain, in the order of
-// BaseRoles. It is empty when the user already holds them all.
+// BaseRoles. It is empty when the user already holds them all, or a role in place of them.
 func MissingBaseRoles(roles []v1.UserRole) []v1.UserRole {
+	if ReplacesBaseRoles(roles) {
+		return nil
+	}
 	var missing []v1.UserRole
 	for _, base := range BaseRoles() {
 		if !v1.IsContainRole(roles, base) {

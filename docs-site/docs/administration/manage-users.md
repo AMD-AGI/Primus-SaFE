@@ -59,6 +59,10 @@ Every account has a **type** and a set of **roles**.
 | `system-admin` | Full control of all resources (users, workspaces, nodes, clusters). |
 | `system-admin-readonly` | Can view everything platform-wide, but cannot create/update/delete. |
 | `self-read` | Can read the user's own account record and nothing else. Meant for a deployment where a new user holds no access until an administrator grants it (see below). |
+| `isolated-user` | A user who works with their own workloads only, such as the account of an agent: submits workloads in the workspaces they've been granted, and sees, changes and opens a shell in their own. The workloads of others, with their logs and shells, are closed to them, and so are the kinds that run privileged containers. |
+
+`isolated-user` takes the place of `default`: a user who holds it is given neither `default` nor the
+`base_roles`, and gets them back when the role is removed. The other roles are held next to `default`.
 
 Two more roles apply **per workspace** and are never listed in a user's `roles`:
 **workspace-admin**, which a user holds in the workspaces they manage, and **important-user**,

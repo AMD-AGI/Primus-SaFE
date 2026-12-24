@@ -771,7 +771,8 @@ func buildPersistentVolumeMounts(workload *v1.Workload, workspace *v1.Workspace)
 		maxId++
 		volumeName := v1.GenFullVolumeId(v1.HOSTPATH, maxId)
 		_, subPath, readOnly := hostPathSource(workload, workspace, hostpath)
-		readOnly = readOnly || sandboxHostPathReadOnly(workload, workspace, hostpath) ||
+		readOnly = readOnly || v1.IsReadOnlyHostPath(workload, hostpath) ||
+			sandboxHostPathReadOnly(workload, workspace, hostpath) ||
 			(v1.IsWorkspaceStorageReadOnly(workload) && hostPathInWorkspaceVolume(workspace, hostpath))
 		volumeMount := buildVolumeMount(volumeName, hostpath, subPath, "", readOnly, false)
 		// A read-only entry of a sandbox on the cluster's own nodes is read-only with the mounts

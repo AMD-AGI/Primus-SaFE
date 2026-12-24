@@ -265,3 +265,81 @@ rules:
     - owner
   verbs:
     - get
+---
+apiVersion: amd.com/v1
+kind: Role
+metadata:
+  name: isolated-user
+  labels:
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace }}
+# The role of a user who works with their own workloads only, such as the account of an agent. It is held in
+# place of the default role: a user who has it is given neither the default role nor the base roles. In the
+# user's workspaces it creates workloads, and gives no access to the workloads of others: no list, details,
+# logs, service or SSH/webshell. It grants no workload whose template runs privileged containers.
+rules:
+- resources:
+    - workload
+    - workload/low-priority
+    - workload/med-priority
+    - user
+    - secret
+  grantedUsers:
+    - owner
+  verbs:
+    - get
+    - list
+    - update
+    - delete
+    - resume
+- resources:
+    - workload
+    - workload/low-priority
+    - workload/med-priority
+    - secret
+  grantedUsers:
+    - workspace-user
+  verbs:
+    - create
+- resources:
+    - node
+    - workspace
+  grantedUsers:
+    - workspace-user
+  verbs:
+    - get
+    - list
+- resources:
+    - cluster
+    - nodeflavor
+    - nodetemplate
+    - imageregister
+  grantedUsers:
+    - "*"
+  verbs:
+    - get
+    - list
+- resources:
+    - publickey
+  grantedUsers:
+    - "*"
+  verbs:
+    - "*"
+- resources:
+    - imageimport
+  grantedUsers:
+    - "*"
+  verbs:
+    - create
+    - get
+    - list
+- resources:
+    - apikeys
+  grantedUsers:
+    - owner
+  verbs:
+    - create
+    - list
+    - delete

@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
 
@@ -732,6 +733,43 @@ func TestExternalScopedKey(t *testing.T) {
 			require.Equal(t, scoped, RefuseLimitedCredential(c) != nil)
 			require.False(t, IsDelegatedRequest(c))
 		})
+	}
+}
+
+// An API key with directories carries them in the request's context, and is refused what could start or reach a workload
+// outside the checks of its mounts.
+func TestExternalKeyDirectories(t *testing.T) {
+	e := newExtEnvWith(t, nil, false, nil)
+	key := func(scope string, dirs ...any) map[string]any {
+		m := map[string]any{"sub": extUser, "username": "u", "aud": extAudience, "token_type": "api_key", "scope": scope}
+		if len(dirs) > 0 {
+			m["directories"] = dirs
+		}
+		return m
+	}
+	dir := map[string]any{"workspace": "ws-a", "path": "/shared/x", "read_only": true}
+	e.revUsers["ak-dir"], e.revUsers["ak-api"], e.revUsers["ak-dir-read"] = key("safe.api", dir), key("safe.api"), key("safe.read", dir)
+	for _, tt := range []struct{ method, path, token, refusal string }{
+		{http.MethodPost, "/api/v1/workloads", "ak-dir", ""},
+		{http.MethodGet, "/api/v1/workspaces/ws-a", "ak-dir", ""},
+		{http.MethodPost, "/api/v1/opsjobs", "ak-dir", "not available with an API key limited to directories"},
+		{http.MethodPost, "/api/v1/opsjobs", "ak-api", ""},
+		{http.MethodPost, "/api/v1/apikeys", "ak-dir", "not available with a scoped API key"},
+		{http.MethodPost, "/api/v1/auth/verify", "ak-dir", "not available with a scoped API key"},
+		{http.MethodPost, "/api/v1/workloads", "ak-dir-read", "the API key scope does not allow this operation"},
+	} {
+		c, err := extParse(t, tt.method, tt.path, tt.token)
+		if tt.refusal != "" {
+			require.True(t, apierrors.IsForbidden(err), "%s %s: %v", tt.method, tt.path, err)
+			require.Contains(t, err.Error(), tt.refusal)
+			continue
+		}
+		require.NoError(t, err)
+		want := []extauth.KeyDirectory{{Workspace: "ws-a", Path: "/shared/x", ReadOnly: true}}
+		if tt.token == "ak-api" {
+			want = nil
+		}
+		require.Equal(t, want, extauth.KeyDirectories(c.Request.Context()))
 	}
 }
 

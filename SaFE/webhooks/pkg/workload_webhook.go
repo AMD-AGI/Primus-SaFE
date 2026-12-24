@@ -2792,6 +2792,12 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 			v1.GetAnnotation(oldWorkload, v1.WorkloadHostPathReadWriteAnnotation) {
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation), "immutable")
 	}
+	if v1.HasAnnotation(newWorkload, v1.WorkloadHostPathReadOnlyAnnotation) !=
+		v1.HasAnnotation(oldWorkload, v1.WorkloadHostPathReadOnlyAnnotation) ||
+		v1.GetAnnotation(newWorkload, v1.WorkloadHostPathReadOnlyAnnotation) !=
+			v1.GetAnnotation(oldWorkload, v1.WorkloadHostPathReadOnlyAnnotation) {
+		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadOnlyAnnotation), "immutable")
+	}
 	// A read-write hostpath is admitted only with workspace storage off.
 	if readWrite, _ := v1.ReadWriteHostPaths(newWorkload); len(readWrite) > 0 &&
 		v1.IsEnableWorkspaceStorage(newWorkload) != v1.IsEnableWorkspaceStorage(oldWorkload) {
