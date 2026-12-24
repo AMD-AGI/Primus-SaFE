@@ -7,7 +7,9 @@ package image_handlers
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -19,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -28,6 +31,7 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mock_client "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 )
 
 // Users of the image owner tests. The names are what the image records keep as created_by.
@@ -35,11 +39,13 @@ const (
 	aliceId, aliceName = "alice-id", "Alice"
 	bobId, bobName     = "bob-id", "Bob"
 	adminId, adminName = "admin-id", "Admin"
+	readonlyId         = "readonly-id"
 	aliceSecret        = "alice-image-secret"
+	sharedSecret       = "shared-image-secret"
 )
 
-// ownerHandler builds a handler with the chart's built-in roles, two default users, a system administrator and an
-// image secret of the first user.
+// ownerHandler builds a handler with the chart's built-in roles, two default users, a system administrator, a read-only
+// one, and two image secrets of the first user. The second secret is an image secret of the workspace of the second user.
 func ownerHandler(t *testing.T, m *mock_client.MockInterface) *ImageHandler {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -47,13 +53,21 @@ func ownerHandler(t *testing.T, m *mock_client.MockInterface) *ImageHandler {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, batchv1.AddToScheme(scheme))
 	user := func(id string, role v1.UserRole) *v1.User {
-		return &v1.User{ObjectMeta: metav1.ObjectMeta{Name: id},
+		u := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: id},
 			Spec: v1.UserSpec{Type: v1.DefaultUserType, Roles: []v1.UserRole{role}}}
+		if id == bobId {
+			u.Spec.Resources = map[string][]string{common.UserWorkspaces: {"gone", "team"}}
+		}
+		return u
 	}
 	objs := append(authtest.ChartRoles(t), user(aliceId, v1.DefaultRole), user(bobId, v1.DefaultRole),
-		user(adminId, v1.SystemAdminRole),
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: aliceSecret, Namespace: common.PrimusSafeNamespace,
+		user(adminId, v1.SystemAdminRole), user(readonlyId, v1.SystemAdminReadonlyRole),
+		&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "team"},
+			Spec: v1.WorkspaceSpec{ImageSecrets: []corev1.ObjectReference{{Name: sharedSecret}}}})
+	for _, name := range []string{aliceSecret, sharedSecret} {
+		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: common.PrimusSafeNamespace,
 			Labels: map[string]string{v1.SecretTypeLabel: string(v1.SecretImage), v1.UserIdLabel: aliceId}}})
+	}
 	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 	return &ImageHandler{Client: cl, dbClient: m, clientSet: k8sfake.NewSimpleClientset(),
 		accessController: &authority.AccessController{Client: cl}}
@@ -95,6 +109,41 @@ func TestImportImageChecksTheSecret(t *testing.T) {
 	}
 }
 
+// An image secret of a workspace is usable by the members of the workspace, who may use it for a workload there.
+func TestImageSecretOfAWorkspace(t *testing.T) {
+	h := ownerHandler(t, nil)
+	secret, err := h.getAndValidateImageSecret(t.Context(), sharedSecret, bobId)
+	require.NoError(t, err)
+	require.Equal(t, sharedSecret, secret.Name)
+
+	bob := &v1.User{}
+	require.NoError(t, h.Get(t.Context(), ctrlclient.ObjectKey{Name: bobId}, bob))
+	bob.Spec.Resources = nil
+	require.NoError(t, h.Update(t.Context(), bob))
+	_, err = h.getAndValidateImageSecret(t.Context(), sharedSecret, bobId)
+	require.True(t, apierrors.IsForbidden(err), "not a member of the workspace: %v", err)
+}
+
+// An import that finds the image recorded by another request returns that image and leaves its record alone.
+func TestRecordImportedImage(t *testing.T) {
+	image := &model.Image{Tag: "dst:tag", CreatedByID: bobId}
+	m := mock_client.NewMockInterface(gomock.NewController(t))
+	m.EXPECT().UpsertImage(gomock.Any(), image).Return(nil)
+	existing, err := ownerHandler(t, m).recordImportedImage(t.Context(), image)
+	require.NoError(t, err)
+	require.Zero(t, existing)
+
+	m.EXPECT().UpsertImage(gomock.Any(), image).Return(commonerrors.NewAlreadyExist("dst:tag"))
+	m.EXPECT().GetImageByTag(gomock.Any(), "dst:tag").Return(&model.Image{ID: 7, CreatedByID: aliceId}, nil)
+	existing, err = ownerHandler(t, m).recordImportedImage(t.Context(), image)
+	require.NoError(t, err)
+	require.Equal(t, int32(7), existing)
+
+	m.EXPECT().UpsertImage(gomock.Any(), image).Return(errors.New("down"))
+	_, err = ownerHandler(t, m).recordImportedImage(t.Context(), image)
+	require.ErrorContains(t, err, "down")
+}
+
 // An imported image is deleted by its creator or a system administrator. A record without the creator's id is
 // matched by name.
 func TestDeleteImageNeedsTheCreator(t *testing.T) {
@@ -114,8 +163,11 @@ func TestDeleteImageNeedsTheCreator(t *testing.T) {
 	}
 	old := &model.Image{ID: 7, CreatedBy: aliceName}
 	require.NoError(t, remove(aliceId, aliceName, old, true))
+	require.NoError(t, remove(aliceId, aliceName, &model.Image{ID: 7, CreatedBy: aliceId}, true), "a record that has the id as the name")
 	require.NoError(t, remove(adminId, adminName, old, true))
 	require.True(t, apierrors.IsForbidden(remove(bobId, bobName, old, false)))
+	require.True(t, apierrors.IsForbidden(ownerHandler(t, nil).authorizeCreator(
+		ownerCtx(t, readonlyId, "Reader", http.MethodDelete, "", nil), aliceId, aliceName)), "a read-only administrator")
 	require.True(t, apierrors.IsForbidden(remove(bobId, "", &model.Image{ID: 7}, false)), "a record without a creator")
 }
 
@@ -153,9 +205,14 @@ func TestRetryImportNeedsTheCreator(t *testing.T) {
 	}
 }
 
-// The image list names the secret of an image only to its creator and system administrators, in both formats.
+// The image list names the secret of an image only to its creator and to system administrators, the read-only ones
+// included, in both formats.
 func TestListImageHidesOtherUsersSecrets(t *testing.T) {
-	for _, tc := range ownerCases {
+	cases := append(slices.Clone(ownerCases), struct {
+		id, name string
+		allowed  bool
+	}{readonlyId, "Reader", true})
+	for _, tc := range cases {
 		want := ""
 		if tc.allowed {
 			want = aliceSecret

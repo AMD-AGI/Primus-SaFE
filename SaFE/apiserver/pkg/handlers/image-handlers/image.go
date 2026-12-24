@@ -43,7 +43,6 @@ import (
 	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
-	commonsecret "github.com/AMD-AIG-AIMA/SAFE/common/pkg/secret"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
@@ -779,16 +778,16 @@ func (h *ImageHandler) importImage(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	if existImageID != 0 {
-		return &ImportImageResponse{
-			AlreadyImageID: existImageID,
-			Message:        "Image already existed. We don't need to import it again",
-		}, nil
+		return alreadyImported(existImageID), nil
 	}
 
 	// Create image record
 	dbImage := newImportedImage(imageInfo, body.SecretId, c.GetString(common.UserId), c.GetString(common.UserName))
-	if err := h.dbClient.UpsertImage(c, dbImage); err != nil {
+	if existImageID, err = h.recordImportedImage(c, dbImage); err != nil {
 		return nil, err
+	}
+	if existImageID != 0 {
+		return alreadyImported(existImageID), nil
 	}
 
 	// Create import job record
@@ -822,6 +821,24 @@ func (h *ImageHandler) importImage(c *gin.Context) (interface{}, error) {
 	}
 
 	return &ImportImageResponse{}, nil
+}
+
+// alreadyImported is the answer to an import of an image that is already recorded.
+func alreadyImported(imageId int32) *ImportImageResponse {
+	return &ImportImageResponse{
+		AlreadyImageID: imageId,
+		Message:        "Image already existed. We don't need to import it again",
+	}
+}
+
+// recordImportedImage stores the record of a new image. When another request recorded the same image first, that record
+// stays as it is and its id is returned; the id is 0 otherwise.
+func (h *ImageHandler) recordImportedImage(ctx context.Context, image *model.Image) (int32, error) {
+	err := h.dbClient.UpsertImage(ctx, image)
+	if commonerrors.IsAlreadyExist(err) {
+		return h.existImageValid(ctx, image.Tag)
+	}
+	return 0, err
 }
 
 // newImportedImage returns the record of an image a user imports. secretId is the secret the source registry is read
@@ -1825,7 +1842,8 @@ func convertOpsJobToExportedImageList(jobs []*dbClient.OpsJob) []ExportedImageLi
 	return result
 }
 
-// getAndValidateImageSecret gets the secret, and checks that the user may read it and that it is of type "image".
+// getAndValidateImageSecret gets the secret, and checks that the user may use it (authorizeImageSecret) and that it is
+// of type "image".
 // Returns the secret object for reuse, avoiding multiple API calls.
 func (h *ImageHandler) getAndValidateImageSecret(ctx context.Context, secretId, userId string) (*corev1.Secret, error) {
 	secret := &corev1.Secret{}
@@ -1836,14 +1854,7 @@ func (h *ImageHandler) getAndValidateImageSecret(ctx context.Context, secretId, 
 		klog.ErrorS(err, "failed to get secret", "secretId", secretId)
 		return nil, commonerrors.NewNotFound("secret", secretId)
 	}
-	if err := h.accessController.Authorize(authority.AccessInput{
-		Context:      ctx,
-		Resource:     secret,
-		ResourceKind: authority.SecretResourceKind,
-		Verb:         v1.GetVerb,
-		Workspaces:   commonsecret.GetSecretWorkspaces(secret),
-		UserId:       userId,
-	}); err != nil {
+	if err := h.authorizeImageSecret(ctx, secret, userId); err != nil {
 		return nil, err
 	}
 

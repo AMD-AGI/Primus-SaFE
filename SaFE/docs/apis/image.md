@@ -96,7 +96,7 @@ An image represents a container image artifact stored in the internal Harbor reg
 ```
 
 **New Field for Private Image Support**:
-- `secretId`: The secret ID associated with the image for source registry authentication. It is returned to the user who imported the image and to system administrators, and is empty for other users and when no secret was provided
+- `secretId`: The secret ID associated with the image for source registry authentication. It is returned to the user who imported the image and to system administrators, the read-only ones included, and is empty for other users and when no secret was provided
 
 ---
 
@@ -140,7 +140,7 @@ Import image from external registry to internal Harbor.
 
 **Field Description**:
 - `source`: Source image full address (e.g., `docker.io/library/nginx:latest`)
-- `secretId`: Optional secret ID for private image authentication. The secret must exist and be of type "image" (created via `/api/v1/secrets` with `type=image`); otherwise the request fails (404 if the secret does not exist, 400 if it is not an image-type secret). The caller must be allowed to read the secret, as for a secret of a workload; 403 otherwise. The secret is used only to authenticate against the source registry during import. The ID is stored on the image record and returned as `secretId` when its importer or a system administrator lists images.
+- `secretId`: Optional secret ID for private image authentication. The secret must exist and be of type "image" (created via `/api/v1/secrets` with `type=image`); otherwise the request fails (404 if the secret does not exist, 400 if it is not an image-type secret). The caller must be allowed to read the secret, or be a member of a workspace that has it as an image secret; 403 otherwise. The secret is used only to authenticate against the source registry during import. The ID is stored on the image record and returned as `secretId` when its importer or a system administrator lists images.
 
 **Response Example (import started)**:
 ```json
