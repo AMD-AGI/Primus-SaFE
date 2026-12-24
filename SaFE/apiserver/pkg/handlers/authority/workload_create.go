@@ -18,7 +18,8 @@ import (
 // one: the user must be allowed to create workloads in the workload's workspace (a member, the
 // workspace's manager or a system administrator), to create them at the workload's priority, and,
 // when the workload is privileged, to create privileged workloads there. Pass the workload as it
-// will be stored, so that defaults the handler filled in are what is authorized.
+// will be stored, so that defaults the handler filled in are what is authorized. The workload of an
+// isolated user is marked for it (IsolateWorkload).
 func (a *AccessController) AuthorizeWorkloadCreate(ctx context.Context, userId string, workload *v1.Workload) error {
 	user, err := a.GetRequestUser(ctx, userId)
 	if err != nil {
@@ -49,5 +50,6 @@ func (a *AccessController) AuthorizeWorkloadCreate(ctx context.Context, userId s
 			return err
 		}
 	}
+	IsolateWorkload(ctx, user, workload)
 	return nil
 }

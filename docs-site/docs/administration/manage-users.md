@@ -64,7 +64,9 @@ Every account has a **type** and a set of **roles**.
 `isolated-user` takes the place of `default`: a user who holds it is given neither `default` nor the
 `base_roles`. When the role is removed the user is given the `base_roles` again (`default` unless the
 deployment sets others). The other roles are held next to `default`. The workloads of such a user get
-empty volumes in place of the node paths that a template mounts, such as `/var/log`.
+empty volumes in place of the node paths that a template mounts, such as `/var/log`, and no hang check,
+which reads the logs there. The user cannot choose the `workloadId`. A workload created before the user
+had the role can be seen, stopped and deleted, and has to be created again to change it or open a shell.
 
 Two more roles apply **per workspace** and are never listed in a user's `roles`:
 **workspace-admin**, which a user holds in the workspaces they manage, and **important-user**,

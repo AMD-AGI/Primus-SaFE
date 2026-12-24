@@ -26,7 +26,7 @@ func TestIntrospectionKeyDirectories(t *testing.T) {
 	f.accept("dirs", answer("safe.api", []any{dir("ws-a", "/shared/x", false), dir("ws-b", "/data", true)}))
 	f.accept("no-scope", answer("", []any{dir("ws-a", "/shared/x", false)}))
 	f.accept("none", answer("safe.api", []any{}))
-	f.accept("side by side", answer("safe.api", []any{dir("ws-a", "/shared/x", false), dir("ws-a", "/shared/xy", false), dir("ws-b", "/shared/x/y", false)}))
+	f.accept("side by side", answer("safe.api", []any{dir("ws-a", "/shared/x", false), dir("ws-a", "/shared/xy", false), dir("ws-b", "/shared/x", true)}))
 	a := newIntrospection(t, f, newTestClock(), nil)
 
 	id, err := introspect(a, "dirs", "")
@@ -49,15 +49,16 @@ func TestIntrospectionKeyDirectories(t *testing.T) {
 	require.Empty(t, id.Directories)
 
 	for name, dirs := range map[string]any{
-		"relative":       []any{dir("ws-a", "shared", false)},
-		"not clean":      []any{dir("ws-a", "/shared/../etc", false)},
-		"root":           []any{dir("ws-a", "/", false)},
-		"no path":        []any{dir("ws-a", "", false)},
-		"no workspace":   []any{dir("", "/shared", false)},
-		"one in another": []any{dir("ws-a", "/shared/x/y", true), dir("ws-a", "/shared/x", false)},
-		"twice":          []any{dir("ws-a", "/shared/x", true), dir("ws-a", "/shared/x", false)},
-		"not a list":     "/shared",
-		"not a session":  nil,
+		"relative":                            []any{dir("ws-a", "shared", false)},
+		"not clean":                           []any{dir("ws-a", "/shared/../etc", false)},
+		"root":                                []any{dir("ws-a", "/", false)},
+		"no path":                             []any{dir("ws-a", "", false)},
+		"no workspace":                        []any{dir("", "/shared", false)},
+		"one in another":                      []any{dir("ws-a", "/shared/x/y", true), dir("ws-a", "/shared/x", false)},
+		"one in another of another workspace": []any{dir("ws-a", "/shared/x", false), dir("ws-b", "/shared/x/y", false)},
+		"twice":                               []any{dir("ws-a", "/shared/x", true), dir("ws-a", "/shared/x", false)},
+		"not a list":                          "/shared",
+		"not a session":                       nil,
 	} {
 		f.accept(name, answer("safe.api", dirs))
 		if name == "not a session" {

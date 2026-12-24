@@ -1607,9 +1607,9 @@ func buildEnvironment(workload *v1.Workload, workspace *v1.Workspace, resourceId
 		result = addEnvVar(result, workload, "GPUS_PER_NODE", workload.Spec.Resources[resourceId].GPU)
 	}
 
-	// The hang check reads the kubelet pod log layout under /var/log, which external pods
-	// do not have; supervising them would report healthy jobs as hung.
-	if workload.Spec.IsSupervised && !isExternalWorkload(workload) {
+	// The hang check reads the kubelet pod log layout under /var/log, which external pods and
+	// pods without node volumes do not have; supervising them would report healthy jobs as hung.
+	if workload.Spec.IsSupervised && !isExternalWorkload(workload) && !v1.IsNodeVolumesOff(workload) {
 		result = addEnvVar(result, workload, "ENABLE_SUPERVISE", v1.TrueStr)
 		if commonconfig.GetWorkloadHangCheckInterval() > 0 {
 			result = addEnvVar(result, workload, "HANG_CHECK_INTERVAL",

@@ -404,18 +404,26 @@ func (h *SshHandler) authUserAsRequestIdentity(ctx context.Context, userInfo *Us
 }
 
 // authorize checks the access with ctx exactly as it is; the two functions above choose the context.
-// A session in an evaluation that holds API keys shows them, so it takes a system administrator.
+// A session in an evaluation that holds API keys shows them, so it takes a system administrator. An isolated
+// user opens one only in a workload without node paths.
 func (h *SshHandler) authorize(ctx context.Context, userInfo *UserInfo, workload *v1.Workload) error {
 	if commonworkload.HoldsEvaluationKeys(workload) {
 		return h.accessController.AuthorizeSystemAdmin(authority.AccessInput{Context: ctx, UserId: userInfo.User}, false)
 	}
-	return h.accessController.Authorize(authority.AccessInput{
+	if err := h.accessController.Authorize(authority.AccessInput{
 		Context:    ctx,
 		Resource:   workload,
 		Verb:       v1.GetVerb,
 		Workspaces: []string{workload.Spec.Workspace},
 		UserId:     userInfo.User,
-	})
+	}); err != nil {
+		return err
+	}
+	user, err := h.accessController.GetRequestUser(ctx, userInfo.User)
+	if err != nil {
+		return err
+	}
+	return authority.CheckIsolation(ctx, user, workload)
 }
 
 // refuseLimitedSession refuses a session with a limited credential in an evaluation that holds API

@@ -163,6 +163,11 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 		}
 	}
 
+	// The events of a workload are found by the start of its id, so an isolated user who could choose one
+	// could read those of another workload.
+	if req.WorkloadId != "" && authority.IsIsolated(ctx, requestUser) {
+		return nil, commonerrors.NewForbidden("an isolated user cannot choose the workloadId")
+	}
 	mainWorkload, err := h.generateWorkload(ctx, req, body, requestUser)
 	if err != nil {
 		if status, typed := err.(apierrors.APIStatus); typed &&
@@ -238,6 +243,7 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 			"hostpath", workload.Spec.Hostpath, "user", c.GetString(common.UserName))
 		return nil, err
 	}
+	authority.IsolateWorkload(c.Request.Context(), requestUser, workload)
 	priorityKind := generatePriority(workload.Spec.Priority)
 	if err = h.authWorkloadAction(c, workload, v1.CreateVerb, priorityKind, requestUser, roles); err != nil {
 		klog.ErrorS(err, "failed to auth workload priority", "workload", workload.Name,
@@ -739,6 +745,9 @@ func (h *Handler) authWorkloadUpdate(c *gin.Context, adminWorkload *v1.Workload,
 	}
 	// What a change puts into the workload runs with the mounts the workload has.
 	if err = authority.CheckKeyDirectories(c.Request.Context(), adminWorkload); err != nil {
+		return nil, err
+	}
+	if err = authority.CheckIsolation(c.Request.Context(), requestUser, adminWorkload); err != nil {
 		return nil, err
 	}
 	if request.Priority != nil && *request.Priority != adminWorkload.Spec.Priority {

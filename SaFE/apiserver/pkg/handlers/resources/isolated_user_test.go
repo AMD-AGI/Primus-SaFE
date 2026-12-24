@@ -8,6 +8,7 @@ package resources
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
@@ -74,8 +76,12 @@ func TestIsolatedUserRole(t *testing.T) {
 		require.False(t, f.allowed(t, isolatedUser, "", v1.NodeKind, verb), "a node names the workloads on it, %s", verb)
 	}
 
-	_, err := f.post(t, isolatedUser, common.PytorchJobKind)
+	w, err := f.post(t, isolatedUser, common.PytorchJobKind)
 	require.NoError(t, err)
+	require.True(t, v1.IsNodeVolumesOff(w), "the node paths of the template")
+	member, err := f.post(t, ptMember, common.PytorchJobKind)
+	require.NoError(t, err)
+	require.False(t, v1.IsNodeVolumesOff(member))
 	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind} {
 		_, err = f.post(t, isolatedUser, kind)
 		require.True(t, commonerrors.IsForbidden(err), "%s runs privileged containers: %v", kind, err)
@@ -165,4 +171,33 @@ func TestIsolatedUserKeepsTheRoleWhenAWorkspaceIsGranted(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []v1.UserRole{v1.IsolatedUserRole}, user.Spec.Roles)
 	require.True(t, hasWorkspaceAccess(user, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ptOther}}))
+}
+
+// An isolated user does not choose the id of a workload, because the events of a workload are found by the start of its id,
+// and changes no workload that was created before the user was isolated.
+func TestIsolatedUserWorkloadIdAndEarlierWorkloads(t *testing.T) {
+	f := newIsolatedFixture(t)
+	create := func(user, id string) error {
+		body, err := json.Marshal(map[string]any{
+			"displayName": "pt", "workloadId": id, "workspaceId": ptWorkspace, "images": []string{"img"}, "entryPoints": []string{"sleep"},
+			"groupVersionKind": map[string]string{"version": "v1", "kind": common.PytorchJobKind},
+			"resources":        []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}},
+		})
+		require.NoError(t, err)
+		_, err = f.h.createWorkload(f.ginContext(t, user, http.MethodPost, string(body)))
+		return err
+	}
+	err := create(isolatedUser, "train")
+	require.True(t, commonerrors.IsForbidden(err), "%v", err)
+	require.ErrorContains(t, err, "workloadId")
+	require.NoError(t, create(ptMember, "train"))
+
+	w, err := f.post(t, isolatedUser, common.PytorchJobKind)
+	require.NoError(t, err)
+	require.NoError(t, f.patchBody(t, isolatedUser, w.Name, `{"description":"x"}`))
+	require.NoError(t, f.cli.Get(t.Context(), client.ObjectKeyFromObject(w), w))
+	v1.RemoveAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation)
+	require.NoError(t, f.cli.Update(t.Context(), w))
+	err = f.patchBody(t, isolatedUser, w.Name, `{"description":"y"}`)
+	require.True(t, commonerrors.IsForbidden(err), "%v", err)
 }

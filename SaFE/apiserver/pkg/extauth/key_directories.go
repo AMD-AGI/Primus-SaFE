@@ -33,15 +33,19 @@ func (d KeyDirectory) Is(workspace, hostpath string) bool {
 		!slices.Contains(strings.Split(hostpath, "/"), "..")
 }
 
-// checkKeyDirectories returns an error for directories that cannot be enforced. One inside another of the same
-// workspace is among them: a workload that writes the outer one could replace the inner one by a symlink.
+// checkKeyDirectories returns an error for directories that cannot be enforced. One inside another is among
+// them, also of another workspace, because workspaces can share a file system: a workload that writes the outer
+// one could replace the inner one by a symlink.
 func checkKeyDirectories(dirs []KeyDirectory) error {
 	for i, d := range dirs {
 		if d.Workspace == "" || !filepath.IsAbs(d.Path) || filepath.Clean(d.Path) != d.Path || d.Path == "/" {
 			return fmt.Errorf("directory %q of workspace %q is not one an API key can be limited to", d.Path, d.Workspace)
 		}
 		for j, other := range dirs {
-			if i != j && other.Workspace == d.Workspace && strings.HasPrefix(other.Path+"/", d.Path+"/") {
+			if i == j || other.Path == d.Path && other.Workspace != d.Workspace {
+				continue
+			}
+			if strings.HasPrefix(other.Path+"/", d.Path+"/") {
 				return fmt.Errorf("directory %q of workspace %q is in the directory %q", other.Path, other.Workspace, d.Path)
 			}
 		}
