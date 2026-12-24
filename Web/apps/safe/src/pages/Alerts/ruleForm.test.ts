@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { AlertRule, NotificationChannel, NotificationTemplate } from '@/services/alert/type'
+import type {
+  AlertRule,
+  AlertRuleSpec,
+  NotificationChannel,
+  NotificationTemplate,
+} from '@/services/alert/type'
 import { RULE_NAME_PATTERN, ruleFormOf, ruleSpecOf, specOf, templatesForChannels } from './ruleForm'
 
 const RULE: AlertRule = {
@@ -33,6 +38,17 @@ describe('specOf', () => {
 describe('ruleSpecOf', () => {
   it('sends a rule edited in the form as it was read', () => {
     expect(ruleSpecOf(ruleFormOf(specOf(RULE)))).toEqual(specOf(RULE))
+  })
+
+  // A PUT replaces the whole rule, so an edit that left out the `fault` block would turn the
+  // rule's node isolation off.
+  it('sends back the fields the form has no input for', () => {
+    const fault = { action: 'isolate', autoRepair: false }
+    const form = ruleFormOf({ ...specOf(RULE), fault } as AlertRuleSpec)
+    form.severity = 'warning'
+
+    expect(ruleSpecOf(form)).toEqual({ ...specOf(RULE), severity: 'warning', fault })
+    expect(ruleSpecOf(ruleFormOf(specOf(RULE)))).not.toHaveProperty('fault')
   })
 
   // A PUT with the generation read is refused when someone else changed the rule since.

@@ -76,7 +76,31 @@ export interface RuleForm
   labels: KeyValue[]
   annotations: KeyValue[]
   notification: { channels: string[]; template: string }
+  /**
+   * The rule's fields the form has no input for, such as a `fault` block. A PUT replaces the
+   * whole rule, so they are sent back as read.
+   */
+  kept: Record<string, unknown>
 }
+
+/** The fields of a rule the form has an input for. */
+const FORM_FIELDS: ReadonlySet<string> = new Set<keyof AlertRuleSpec>([
+  'name',
+  'type',
+  'severity',
+  'clusters',
+  'disabled',
+  'generation',
+  'metric',
+  'log',
+  'subject',
+  'labels',
+  'annotations',
+  'notification',
+])
+
+const keptOf = (rule: AlertRuleSpec): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(rule).filter(([field]) => !FORM_FIELDS.has(field)))
 
 export const ruleFormOf = (rule?: AlertRuleSpec): RuleForm => ({
   name: rule?.name ?? '',
@@ -103,6 +127,7 @@ export const ruleFormOf = (rule?: AlertRuleSpec): RuleForm => ({
     channels: [...(rule?.notification?.channels ?? [])],
     template: rule?.notification?.template ?? '',
   },
+  kept: rule ? JSON.parse(JSON.stringify(keptOf(rule))) : {},
 })
 
 /**
@@ -114,6 +139,7 @@ export const ruleSpecOf = (f: RuleForm): AlertRuleSpec => {
   const subjectKey = f.subject.key.trim()
   const { channels, template } = f.notification
   return {
+    ...f.kept,
     name: f.name.trim(),
     type: f.type,
     severity: f.severity,

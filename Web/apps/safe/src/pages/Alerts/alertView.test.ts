@@ -88,12 +88,21 @@ describe('silenceMatchersOf', () => {
       { name: 'alertname', value: 'gpu-hang', isRegex: false },
       { name: 'cluster', value: 'ccs300', isRegex: false },
     ])
-    // A cluster label is what the silence is matched against, so it is kept.
-    expect(silenceMatchersOf({ ...alert, labels: { cluster: 'edge-1' } })).toContainEqual({
-      name: 'cluster',
-      value: 'edge-1',
-      isRegex: false,
-    })
+  })
+
+  // The server matches `cluster` against the SaFE cluster's name, so a silence matching the
+  // alert's own cluster label there would hold back nothing.
+  it('matches a cluster label of the alert that differs from its cluster as exported_cluster', () => {
+    const alert = { rule: 'gpu-hang', cluster: 'ccs300', labels: { cluster: 'edge-1' } }
+
+    expect(silenceMatchersOf(alert)).toEqual([
+      { name: 'cluster', value: 'ccs300', isRegex: false },
+      { name: 'alertname', value: 'gpu-hang', isRegex: false },
+      { name: 'exported_cluster', value: 'edge-1', isRegex: false },
+    ])
+    expect(
+      silenceMatchersOf({ ...alert, labels: { cluster: 'ccs300' } }).map((m) => m.name),
+    ).not.toContain('exported_cluster')
   })
 })
 

@@ -48,16 +48,20 @@ export const formatMatcher = (m: SilenceMatcher) => `${m.name}${m.isRegex ? '=~'
 
 /**
  * The matchers that hold back this alert alone. A silence is matched against an alert's labels
- * together with its name and its cluster, which the labels need not carry.
+ * together with its name, with `cluster` naming the SaFE cluster; a cluster label of the alert's
+ * own that differs is matched as `exported_cluster`.
  */
 export const silenceMatchersOf = (
   a: Pick<AlertDetail, 'labels' | 'rule' | 'cluster'>,
-): SilenceMatcher[] =>
-  Object.entries({
+): SilenceMatcher[] => {
+  const own = a.labels.cluster
+  return Object.entries({
     ...a.labels,
     alertname: a.rule,
-    cluster: a.labels.cluster || a.cluster,
+    ...(own && own !== a.cluster ? { exported_cluster: own } : {}),
+    cluster: a.cluster,
   }).map(([name, value]) => ({ name, value, isRegex: false }))
+}
 
 /** The create dialog's form, with the picker's dates. */
 export interface SilenceForm {
