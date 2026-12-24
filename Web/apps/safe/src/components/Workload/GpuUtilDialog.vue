@@ -1,6 +1,7 @@
 <template>
   <el-dialog
     :model-value="visible"
+    append-to-body
     width="780"
     class="util-dialog"
     :title="undefined"
@@ -20,16 +21,20 @@
     <DataPlaneUnavailable v-if="failure" :failure="failure" @retry="load" />
     <div
       v-else
-      ref="el"
       v-loading="loading"
       element-loading-text="Loading..."
       style="width: 100%; height: 340px"
-    />
+    >
+      <el-empty v-if="empty" description="No GPU utilization data in the last 24 hours" />
+      <div v-else-if="series" ref="el" class="h-full" />
+      <el-result v-else-if="!loading" icon="error" title="Unable to load GPU utilization" />
+    </div>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
@@ -54,7 +59,8 @@ const title = computed(() =>
   props.workload ? `${props.workload.workspaceId}/${props.workload.workloadId}` : '',
 )
 const loading = ref(false)
-const series = ref<GpuUtilSeries>({ x: [], avg: [] })
+const series = shallowRef<GpuUtilSeries>()
+const empty = computed(() => series.value?.avg.every((value) => value === null))
 const failure = ref<DataPlaneFailure>()
 
 // Counts the reads, so that an answer arriving after a later read began is not drawn under the
@@ -65,7 +71,7 @@ const load = async () => {
   const w = props.workload
   if (!w) return
   const read = ++reads
-  series.value = { x: [], avg: [] }
+  series.value = undefined
   failure.value = undefined
   loading.value = true
   try {
@@ -76,8 +82,6 @@ const load = async () => {
     })
     if (read === reads) series.value = toUtilSeries(rows)
   } catch (e) {
-    // Any failure that is not the data plane's has been shown by the request layer; the chart
-    // stays empty.
     if (read === reads) failure.value = dataPlaneFailureOf(e)
   } finally {
     if (read === reads) loading.value = false
@@ -87,20 +91,14 @@ const load = async () => {
 const el = ref<HTMLDivElement | null>(null)
 let chart: echarts.ECharts | null = null
 
-// The chart's element is taken away while a failure is shown in its place, and a new one comes
-// back with the next read.
-watch(el, (node) => {
-  if (node) return
+const disposeChart = () => {
   chart?.dispose()
   chart = null
-})
+}
 
 const render = () => {
-  if (!el.value) return
-  if (!chart) {
-    chart = echarts.init(el.value)
-    window.addEventListener('resize', resize)
-  }
+  if (!el.value || !series.value) return disposeChart()
+  chart ??= echarts.init(el.value)
 
   const { x, avg } = series.value
   const n = avg.length
@@ -198,21 +196,13 @@ const render = () => {
   })
 }
 
-const resize = () => chart?.resize()
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', resize)
-  chart?.dispose()
-  chart = null
-})
-watch(series, render)
+useResizeObserver(el, () => chart?.resize())
+onBeforeUnmount(disposeChart)
+watch([el, series], render, { flush: 'post' })
 watch(
   () => props.visible,
   (v) => {
-    if (!v) return
-    load()
-    // The chart's element exists only once the dialog has opened.
-    setTimeout(render, 0)
+    if (v) load()
   },
 )
 </script>

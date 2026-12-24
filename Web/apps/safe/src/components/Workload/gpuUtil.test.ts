@@ -3,8 +3,10 @@ import { formatUtilPct, toUtilSeries } from './gpuUtil'
 
 describe('formatUtilPct', () => {
   it('reads every value as a percentage, also one below 1', () => {
+    expect(formatUtilPct(0)).toBe('0.0%')
     expect(formatUtilPct(0.5)).toBe('0.5%')
     expect(formatUtilPct(37.26)).toBe('37.3%')
+    expect(formatUtilPct(-1)).toBe('-')
     expect(formatUtilPct(null)).toBe('-')
   })
 })

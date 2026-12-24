@@ -17,9 +17,9 @@ export interface GpuUtilSeries {
   avg: (number | null)[]
 }
 
-/** The utilization cell of a workload list, from a value in percent: one decimal, or a dash without one. */
+/** A missing 3h average (-1) says nothing about the availability of hourly samples. */
 export const formatUtilPct = (v: number | null | undefined): string =>
-  v == null ? '-' : `${v.toFixed(1)}%`
+  v == null || v === -1 ? '-' : `${v.toFixed(1)}%`
 
 /** The chart's series of the hourly statistics, in the order given; an hour without a sample is a gap. */
 export const toUtilSeries = (rows: GpuHourlyStat[]): GpuUtilSeries => ({

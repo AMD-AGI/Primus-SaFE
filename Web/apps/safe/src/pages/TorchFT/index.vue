@@ -219,17 +219,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="avgGpuUsage" label="Avg GPU Utilization(3h)" min-width="170">
-          <template #default="{ row }">
-            <el-link
-              type="primary"
-              :disabled="row.avgGpuUsage === -1"
-              @click="row.avgGpuUsage !== -1 && viewChart(row)"
-            >
-              {{ row.avgGpuUsage === -1 ? '-' : formatUtilPct(row.avgGpuUsage) }}
-            </el-link>
-          </template>
-        </el-table-column>
+        <GpuUtilColumn />
 
         <el-table-column label="Actions" width="180" fixed="right">
           <template #default="{ row }">
@@ -322,10 +312,9 @@
     :limited-edit="curLimitedEdit"
     @success="onSearch({ resetPage: false })"
   />
-
-  <GpuUtilDialog v-model:visible="utilDialog.visible" :workload="utilDialog.workload" />
 </template>
 <script lang="ts" setup>
+import GpuUtilColumn from '@/components/Workload/GpuUtilColumn.vue'
 import PendingCauseIcon from '@/components/Workload/PendingCauseIcon.vue'
 import { ref, reactive, watch, nextTick, onMounted, onBeforeUnmount, h, computed } from 'vue'
 import { useWorkloadWriteGuard } from '@/composables/useWorkloadWriteGuard'
@@ -363,8 +352,6 @@ import { type WorkloadParams, type PriorityValue, PRIORITY_LABEL_MAP } from '@/s
 import { useUserStore } from '@/stores/user'
 import { useDark } from '@vueuse/core'
 import { useAutoRefreshUserInfo } from '@/composables/useAutoRefreshUserInfo'
-import GpuUtilDialog from '@/components/Workload/GpuUtilDialog.vue'
-import { formatUtilPct, type GpuUtilWorkload } from '@/components/Workload/gpuUtil'
 
 dayjs.extend(utc)
 
@@ -459,12 +446,6 @@ const jumpToDetail = (id: string) => {
   router.push({ path: '/torchft/detail', query: { id } })
 }
 
-// GPU utilization chart
-const utilDialog = reactive<{ visible: boolean; workload?: GpuUtilWorkload }>({ visible: false })
-const viewChart = (workload: GpuUtilWorkload) => {
-  utilDialog.workload = workload
-  utilDialog.visible = true
-}
 const fetchData = async (params?: WorkloadParams) => {
   try {
     loading.value = true
