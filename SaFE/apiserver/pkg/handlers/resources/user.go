@@ -492,6 +492,9 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 	if !isChanged || err != nil {
 		return nil, err
 	}
+	// An e-mail that matches the user now is not a change: leave it out of the patch so a conflict
+	// retry cannot restore it after an administrator has changed the address.
+	dropUnchangedEmail(targetUser, req)
 
 	if err = backoff.ConflictRetry(func() error {
 		held := slices.Clone(commonuser.GetWorkspace(targetUser))
@@ -533,6 +536,15 @@ func (h *Handler) grantDefaultForNewWorkspaces(ctx context.Context, before []str
 			commonuser.AddDefaultRole(user)
 			return
 		}
+	}
+}
+
+// dropUnchangedEmail clears req.Email when it already matches the user, so a later apply does not
+// write it again. Authorization has already decided that this is not an e-mail change; clearing it
+// keeps a conflict retry from restoring an address an administrator has replaced meanwhile.
+func dropUnchangedEmail(targetUser *v1.User, req *view.PatchUserRequest) {
+	if req.Email != nil && *req.Email == v1.GetUserEmail(targetUser) {
+		req.Email = nil
 	}
 }
 
@@ -618,8 +630,19 @@ func (h *Handler) authUserUpdate(c *gin.Context, targetUser *v1.User, req *view.
 		isChanged = isChanged || workspaceDeltaChanges(targetUser, req)
 	}
 
-	if req.Email != nil && *req.Email != v1.GetUserEmail(targetUser) ||
-		req.AvatarUrl != nil && *req.AvatarUrl != v1.GetUserAvatarUrl(targetUser) ||
+	// Changing an e-mail requires a system administrator, including a change of the caller's own.
+	if req.Email != nil && *req.Email != v1.GetUserEmail(targetUser) {
+		if err = h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
+			Context: c.Request.Context(),
+			User:    requestUser,
+			UserId:  c.GetString(common.UserId),
+		}, false); err != nil {
+			return false, err
+		}
+		isChanged = true
+	}
+
+	if req.AvatarUrl != nil && *req.AvatarUrl != v1.GetUserAvatarUrl(targetUser) ||
 		req.Password != nil && *req.Password != stringutil.Base64Decode(targetUser.Spec.Password) {
 		if err = h.authUserAction(c, requestUser, targetUser,
 			commonuser.GetWorkspace(targetUser), "", roles, v1.UpdateVerb); err != nil {

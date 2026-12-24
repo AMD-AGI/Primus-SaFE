@@ -27,9 +27,9 @@
 
             <span class="label">Email</span>
             <div class="value flex items-center gap-2 min-w-0">
-              <template v-if="!emailEditing">
+              <template v-if="!canEditEmail || !emailEditing">
                 <span class="truncate">{{ emailText || '—' }}</span>
-                <el-link :icon="Edit" @click="startEditEmail" />
+                <el-link v-if="canEditEmail" :icon="Edit" @click="startEditEmail" />
               </template>
               <template v-else>
                 <el-input v-model="emailDraft" size="small" style="width: 240px" />
@@ -215,6 +215,8 @@ const displayName = computed(
 )
 const emailText = computed(() => (userStore.profile as any)?.email || '')
 const initial = computed(() => displayName.value?.charAt(0)?.toUpperCase() || 'U')
+// Only a writable system administrator may change an e-mail, including their own.
+const canEditEmail = computed(() => userStore.isManager)
 
 // ── Email editing ──
 const emailEditing = ref(false)
