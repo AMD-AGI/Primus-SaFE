@@ -43,6 +43,7 @@ import (
 	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
+	commonsecret "github.com/AMD-AIG-AIMA/SAFE/common/pkg/secret"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
@@ -64,6 +65,7 @@ func (h *ImageHandler) createImage(c *gin.Context) (interface{}, error) {
 		Description: req.Description,
 		CreatedAt:   time.Now(),
 		CreatedBy:   c.GetString(common.UserId),
+		CreatedByID: c.GetString(common.UserId),
 	}
 	if err := h.dbClient.UpsertImage(c, image); err != nil {
 		return nil, err
@@ -94,6 +96,9 @@ func (h *ImageHandler) deleteImage(c *gin.Context) (interface{}, error) {
 	}
 	if existImage == nil {
 		return nil, nil
+	}
+	if err = h.authorizeCreator(c, existImage.CreatedByID, existImage.CreatedBy); err != nil {
+		return nil, err
 	}
 
 	if err := h.dbClient.DeleteImage(c, imageID, c.GetString(common.UserId)); err != nil {
@@ -188,6 +193,7 @@ func (h *ImageHandler) listImage(c *gin.Context) (interface{}, error) {
 		klog.ErrorS(err, "fail to SelectImages", "sql")
 		return nil, err
 	}
+	h.hideOtherUsersSecrets(c, images)
 
 	if query.Flat {
 		return cvtImageToFlatResponse(images), nil
@@ -242,6 +248,9 @@ func (h *ImageHandler) deleteExportedImage(c *gin.Context) (interface{}, error) 
 	}
 	if job == nil {
 		return nil, commonerrors.NewNotFound("exported image job", jobId)
+	}
+	if err = h.authorizeCreator(c, dbutils.ParseNullString(job.UserId), dbutils.ParseNullString(job.UserName)); err != nil {
+		return nil, err
 	}
 
 	// Check if already deleted
@@ -753,13 +762,12 @@ func (h *ImageHandler) importImage(c *gin.Context) (interface{}, error) {
 	var userSecret *corev1.Secret
 	if body.SecretId != "" {
 		var err error
-		userSecret, err = h.getAndValidateImageSecret(c.Request.Context(), body.SecretId)
+		userSecret, err = h.getAndValidateImageSecret(c.Request.Context(), body.SecretId, c.GetString(common.UserId))
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	userName := c.GetString(common.UserName)
 	imageInfo, err := h.getImportImageInfo(c.Request.Context(), body, userSecret)
 	if err != nil {
 		return nil, err
@@ -778,19 +786,7 @@ func (h *ImageHandler) importImage(c *gin.Context) (interface{}, error) {
 	}
 
 	// Create image record
-	relationDigest := map[string]interface{}{
-		imageInfo.OsArch: &RelationDigest{Digest: "", Size: imageInfo.Size},
-	}
-	dbImage := &model.Image{
-		Tag:            imageInfo.DestImageName,
-		CreatedBy:      userName,
-		CreatedAt:      time.Now().UTC(),
-		Description:    fmt.Sprintf("Import from %s", imageInfo.SourceImageName),
-		Status:         common.ImageImportPendingStatus,
-		RelationDigest: relationDigest,
-		Source:         "import",
-		SecretID:       body.SecretId, // Associate secret with image for private image authentication
-	}
+	dbImage := newImportedImage(imageInfo, body.SecretId, c.GetString(common.UserId), c.GetString(common.UserName))
 	if err := h.dbClient.UpsertImage(c, dbImage); err != nil {
 		return nil, err
 	}
@@ -828,6 +824,24 @@ func (h *ImageHandler) importImage(c *gin.Context) (interface{}, error) {
 	return &ImportImageResponse{}, nil
 }
 
+// newImportedImage returns the record of an image a user imports. secretId is the secret the source registry is read
+// with, empty for none.
+func newImportedImage(imageInfo *ImportImageMetaInfo, secretId, userId, userName string) *model.Image {
+	return &model.Image{
+		Tag:         imageInfo.DestImageName,
+		CreatedBy:   userName,
+		CreatedByID: userId,
+		CreatedAt:   time.Now().UTC(),
+		Description: fmt.Sprintf("Import from %s", imageInfo.SourceImageName),
+		Status:      common.ImageImportPendingStatus,
+		RelationDigest: map[string]interface{}{
+			imageInfo.OsArch: &RelationDigest{Digest: "", Size: imageInfo.Size},
+		},
+		Source:   "import",
+		SecretID: secretId,
+	}
+}
+
 // retryDispatchImportImageJob retries a failed or stuck import job by dispatching a new one.
 // Retrieves existing image and import job records, then creates a fresh Kubernetes job.
 func (h *ImageHandler) retryDispatchImportImageJob(c *gin.Context) (interface{}, error) {
@@ -852,6 +866,9 @@ func (h *ImageHandler) retryDispatchImportImageJob(c *gin.Context) (interface{},
 	if existImage == nil {
 		return nil, commonerrors.NewNotFound("get image by id", strconv.Itoa(int(id)))
 	}
+	if err = h.authorizeCreator(c, existImage.CreatedByID, existImage.CreatedBy); err != nil {
+		return nil, err
+	}
 
 	importImage, err := h.dbClient.GetImportImageByImageID(c, existImage.ID)
 	if err != nil {
@@ -864,7 +881,7 @@ func (h *ImageHandler) retryDispatchImportImageJob(c *gin.Context) (interface{},
 	// Get user secret if needed for retry
 	var userSecret *corev1.Secret
 	if existImage.SecretID != "" {
-		userSecret, err = h.getAndValidateImageSecret(c.Request.Context(), existImage.SecretID)
+		userSecret, err = h.getAndValidateImageSecret(c.Request.Context(), existImage.SecretID, c.GetString(common.UserId))
 		if err != nil {
 			return nil, err
 		}
@@ -1808,9 +1825,9 @@ func convertOpsJobToExportedImageList(jobs []*dbClient.OpsJob) []ExportedImageLi
 	return result
 }
 
-// getAndValidateImageSecret gets and validates that the provided secret ID exists and is of type "image".
+// getAndValidateImageSecret gets the secret, and checks that the user may read it and that it is of type "image".
 // Returns the secret object for reuse, avoiding multiple API calls.
-func (h *ImageHandler) getAndValidateImageSecret(ctx context.Context, secretId string) (*corev1.Secret, error) {
+func (h *ImageHandler) getAndValidateImageSecret(ctx context.Context, secretId, userId string) (*corev1.Secret, error) {
 	secret := &corev1.Secret{}
 	if err := h.Client.Get(ctx, client.ObjectKey{
 		Name:      secretId,
@@ -1818,6 +1835,16 @@ func (h *ImageHandler) getAndValidateImageSecret(ctx context.Context, secretId s
 	}, secret); err != nil {
 		klog.ErrorS(err, "failed to get secret", "secretId", secretId)
 		return nil, commonerrors.NewNotFound("secret", secretId)
+	}
+	if err := h.accessController.Authorize(authority.AccessInput{
+		Context:      ctx,
+		Resource:     secret,
+		ResourceKind: authority.SecretResourceKind,
+		Verb:         v1.GetVerb,
+		Workspaces:   commonsecret.GetSecretWorkspaces(secret),
+		UserId:       userId,
+	}); err != nil {
+		return nil, err
 	}
 
 	// Check if the secret is of type "image"

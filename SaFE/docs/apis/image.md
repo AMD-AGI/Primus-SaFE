@@ -96,7 +96,7 @@ An image represents a container image artifact stored in the internal Harbor reg
 ```
 
 **New Field for Private Image Support**:
-- `secretId`: The secret ID associated with the image for source registry authentication (empty if not provided)
+- `secretId`: The secret ID associated with the image for source registry authentication. It is returned to the user who imported the image and to system administrators, and is empty for other users and when no secret was provided
 
 ---
 
@@ -105,6 +105,8 @@ An image represents a container image artifact stored in the internal Harbor reg
 **Endpoint**: `DELETE /api/v1/images/:id`
 
 **Authentication Required**: Yes
+
+**Permission**: the user who created the image, or a system administrator; 403 for other users. The same applies to `DELETE /api/v1/images/custom/{jobId}` and to `PUT /api/v1/images/{id}/importing:retry`.
 
 **Path Parameters**:
 - `id`: Image ID
@@ -138,7 +140,7 @@ Import image from external registry to internal Harbor.
 
 **Field Description**:
 - `source`: Source image full address (e.g., `docker.io/library/nginx:latest`)
-- `secretId`: Optional secret ID for private image authentication. The secret must exist and be of type "image" (created via `/api/v1/secrets` with `type=image`); otherwise the request fails (404 if the secret does not exist, 400 if it is not an image-type secret). The secret is used only to authenticate against the source registry during import. The ID is stored on the image record and returned as `secretId` when listing images.
+- `secretId`: Optional secret ID for private image authentication. The secret must exist and be of type "image" (created via `/api/v1/secrets` with `type=image`); otherwise the request fails (404 if the secret does not exist, 400 if it is not an image-type secret). The caller must be allowed to read the secret, as for a secret of a workload; 403 otherwise. The secret is used only to authenticate against the source registry during import. The ID is stored on the image record and returned as `secretId` when its importer or a system administrator lists images.
 
 **Response Example (import started)**:
 ```json
@@ -166,7 +168,7 @@ Import image from external registry to internal Harbor.
 **Notes on Private Images**:
 - When `secretId` is provided, the secret is used to authenticate against the source registry during import
 - The secret must exist in the system and be of type "image"
-- When listing images, check if `secretId` is empty to determine if it was imported from a private source
+- For your own images, a non-empty `secretId` in the list says the image was imported from a private source
 
 ---
 
