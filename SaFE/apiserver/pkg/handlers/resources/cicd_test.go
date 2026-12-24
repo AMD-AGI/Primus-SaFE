@@ -19,9 +19,11 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/scheme"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority/authtest"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/stringutil"
 	"gotest.tools/assert"
 	corev1 "k8s.io/api/core/v1"
@@ -969,7 +971,8 @@ func githubAppRequest(t *testing.T, appId string) *view.GitHubAppRequest {
 		&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))}
 }
 
-// TestGithubRunnerApp stores the App apart from the Secret mounted in the runner, and replaces it on update.
+// TestGithubRunnerApp stores the App apart from the Secret mounted in the runner, and replaces it on
+// update, for a workspace member with the default role of the chart.
 func TestGithubRunnerApp(t *testing.T) {
 	commonconfig.SetValue("cicd.enable", "true")
 	defer commonconfig.SetValue("cicd.enable", "")
@@ -979,16 +982,17 @@ func TestGithubRunnerApp(t *testing.T) {
 	workload.Spec.Kind = common.CICDGithubRunnerKind
 	workload.Spec.Env = map[string]string{common.GithubConfigUrl: "https://github.com/test/repo"}
 	user := genMockUser()
-	role := genMockRole()
+	user.Spec.Roles = []v1.UserRole{v1.DefaultRole}
+	commonuser.AssignWorkspace(user, workload.Spec.Workspace)
 	fakeCtrlClient := ctrlruntimefake.NewClientBuilder().
-		WithObjects(workload, user, role).
+		WithObjects(append(authtest.ChartRoles(t), workload, user)...).
 		WithScheme(scheme.Scheme).
 		Build()
 	fakeClientSet := k8sfake.NewSimpleClientset()
 	h := Handler{
 		Client:           fakeCtrlClient,
 		clientSet:        fakeClientSet,
-		accessController: authority.NewAccessController(fakeCtrlClient),
+		accessController: &authority.AccessController{Client: fakeCtrlClient},
 	}
 	secrets := func(usage string) []corev1.Secret {
 		list, err := fakeClientSet.CoreV1().Secrets(common.PrimusSafeNamespace).List(ctx, metav1.ListOptions{

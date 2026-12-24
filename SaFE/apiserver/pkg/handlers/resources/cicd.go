@@ -410,9 +410,11 @@ func (h *Handler) setGithubRunnerApp(ctx context.Context, workload *v1.Workload,
 		return err
 	}
 	secret, err := h.createSecretImpl(ctx, &view.CreateSecretRequest{
-		Name:  commonutils.GenerateName(v1.GetDisplayName(workload)),
-		Type:  v1.SecretGeneral,
-		Owner: workload.Name,
+		Name:             commonutils.GenerateName(v1.GetDisplayName(workload)),
+		WorkspaceIds:     []string{workload.Spec.Workspace},
+		ControlPlaneOnly: true,
+		Type:             v1.SecretGeneral,
+		Owner:            workload.Name,
 		Params: []map[view.SecretParam]string{buildCICDSecretParams(&view.GitHubAuthRequest{
 			Type: GitHubAuthTypeApp, AppId: app.AppId, InstallationId: app.InstallationId, PrivateKey: app.PrivateKey,
 		}, nil)},
