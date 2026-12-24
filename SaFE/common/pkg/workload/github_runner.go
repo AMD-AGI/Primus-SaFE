@@ -10,15 +10,18 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
 
-const (
-	// GithubRunnerOwnerPrefix starts the runner label that names the workload owning a registration.
-	GithubRunnerOwnerPrefix = "safe-workload-"
-	// SecretUsageLabel says what a generated CI/CD Secret is for.
-	SecretUsageLabel = "secret.usage"
-	// GithubRunnerAppUsage marks the Secret with the GitHub App that removes the runners of a
-	// deleted GithubRunner. It is bound to no workspace, so it stays in the control plane.
-	GithubRunnerAppUsage = "github-runner-app"
-)
+// GithubRunnerOwnerPrefix starts the runner label that names the workload owning a registration.
+const GithubRunnerOwnerPrefix = "safe-workload-"
+
+// GithubRunnerOwner returns the label that ties the runner registrations to one workload
+// incarnation, or "" for a workload dispatched before its registrations carried one.
+func GithubRunnerOwner(w *v1.Workload) string {
+	if owner := GithubRunnerOwnerPrefix + string(w.UID); IsCICDGithubRunner(w) && w.UID != "" &&
+		v1.GetAnnotation(w, v1.GithubRunnerOwnerAnnotation) == owner {
+		return owner
+	}
+	return ExternalRunnerOwner(w)
+}
 
 // ExternalRunnerOwner ties a persistent external runner registration to one workload incarnation.
 func ExternalRunnerOwner(w *v1.Workload) string {

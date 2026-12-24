@@ -1520,9 +1520,12 @@ func TestValidateGithubRunnerConfigURL(t *testing.T) {
 	old.Status.ExternalExecution = &v1.WorkloadExternalExecution{ClaimId: "claim-1"}
 	assert.ErrorContains(t, v.validateGithubRunner(ctx, next, old), common.GithubConfigUrl)
 
+	// Regular runners keep their registration too, and between two dispatches as well.
 	old.Status.ExternalExecution = nil
-	v1.SetAnnotation(next, v1.WorkloadDispatchedAnnotation, v1.TrueStr)
-	assert.NilError(t, v.validateGithubRunner(ctx, next, old))
+	assert.ErrorContains(t, v.validateGithubRunner(ctx, next, old), common.GithubConfigUrl)
+	v1.RemoveAnnotation(old, v1.WorkloadDispatchedAnnotation)
+	v1.SetLabel(old, v1.WorkloadDispatchCntLabel, "1")
+	assert.ErrorContains(t, v.validateGithubRunner(ctx, next, old), common.GithubConfigUrl)
 }
 
 // TestValidateGithubRunnerAcceptsAnyImageTag covers floating tags and the empty

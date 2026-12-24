@@ -42,6 +42,10 @@ const (
 	CICDScaleRunnerIdLabel           = PrimusSafePrefix + "scale.runner.id"
 	GithubSecretIdAnnotation         = PrimusSafePrefix + "github.secret.id"
 	GithubPreviousSecretIdAnnotation = PrimusSafePrefix + "github.previous.secret.id"
+	// The Secret with the GitHub App that removes the runners of a GithubRunner from GitHub
+	GithubAppSecretIdAnnotation = PrimusSafePrefix + "github.app.secret.id"
+	// The label the runner registrations of a GithubRunner carry, recorded before its first dispatch
+	GithubRunnerOwnerAnnotation = PrimusSafePrefix + "github.runner.owner"
 
 	// node
 	NodePrefix    = PrimusSafePrefix + "node."

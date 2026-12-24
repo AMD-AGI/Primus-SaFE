@@ -442,7 +442,8 @@ A `GithubRunner` registers its runners with the registration token in `githubAut
 - The App needs write access to `Administration` of the repository in `GITHUB_CONFIG_URL`, or to `Self-hosted runners` when it is an organization. Only `github.com` is supported.
 - The credential is kept in a Secret of the control plane, which is not mounted in the runner pods, and is deleted with the workload. A resume takes `githubApp` from its body, as a create does.
 - Create and update check that the fields are complete and that the private key can be read. They do not call GitHub.
-- SaFE removes the offline and idle runners named after the pods of the workload, and retries for up to five minutes. The workload is then deleted whether or not they were removed.
+- SaFE removes the offline and idle runners the workload registered, and retries for up to five minutes. The workload is then deleted whether or not they were removed. A registration carries the label `safe-workload-<uid>`, which tells the runners of the workload from others with the same name. A workload whose registrations were made without that label has its runners matched by pod name and the absence of the label.
+- The runners keep the registration of the first dispatch, so `GITHUB_CONFIG_URL` of a `GithubRunner` cannot be changed after it. A resumed workload registers its runners again.
 - Without a GitHub App, the runners stay listed on GitHub as offline until GitHub removes them.
 
 #### Docker in Pod

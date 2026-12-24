@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -1021,17 +1022,58 @@ func TestGithubRunnerApp(t *testing.T) {
 	assert.Equal(t, len(mounted[0].Data[GitHubAppPrivateKey]), 0)
 	assert.DeepEqual(t, workload.Spec.Secrets, []v1.SecretEntity{{Id: mounted[0].Name, Type: v1.SecretGeneral}})
 
+	assert.Equal(t, v1.GetAnnotation(workload, v1.GithubAppSecretIdAnnotation), stored[0].Name)
+
+	// A request for an id that is taken removes the secrets it created itself, and no others.
+	duplicate := workload.DeepCopy()
+	duplicate.Annotations, duplicate.Spec.Secrets = nil, nil
+	fakeClientSet.PrependReactor("create", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		secret := action.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
+		if secret.Labels["secret.usage"] == "github-runner-app" {
+			return true, nil, errors.New("api unavailable")
+		}
+		return false, nil, nil
+	})
+	assert.ErrorContains(t, h.generateGithubRunner(ctx, duplicate, user, auth, app, nil), "api unavailable")
+	assert.DeepEqual(t, secrets("github-runner"), mounted)
+	assert.DeepEqual(t, secrets("github-runner-app"), stored)
+	fakeClientSet.ReactionChain = fakeClientSet.ReactionChain[1:]
+	duplicate.Annotations = nil
+	assert.NilError(t, h.generateGithubRunner(ctx, duplicate, user, auth, app, nil))
+	assert.Equal(t, len(secrets("github-runner-app")), 2)
+	h.cleanupCICDSecrets(ctx, duplicate)
+	assert.DeepEqual(t, secrets("github-runner"), mounted)
+	assert.DeepEqual(t, secrets("github-runner-app"), stored)
+
 	before := workload.DeepCopy()
 	assert.NilError(t, h.updateWorkload(ctx, workload, user, &view.PatchWorkloadRequest{GitHubApp: githubAppRequest(t, "789")}))
 	replaced := secrets("github-runner-app")
 	assert.Equal(t, len(replaced), 1)
 	assert.Equal(t, string(replaced[0].Data[GitHubAppId]), "789")
+	kept := &v1.Workload{}
+	assert.NilError(t, fakeCtrlClient.Get(ctx, client.ObjectKeyFromObject(workload), kept))
+	assert.Equal(t, v1.GetAnnotation(kept, v1.GithubAppSecretIdAnnotation), replaced[0].Name)
 	assert.DeepEqual(t, workload.Spec, before.Spec)
 	assert.Equal(t, v1.GetGithubSecretId(workload), mounted[0].Name)
 
 	workload.Spec.Kind = common.CICDScaleRunnerSetKind
 	err := h.updateWorkload(ctx, workload, user, &view.PatchWorkloadRequest{GitHubApp: app})
 	assert.ErrorContains(t, err, "GithubRunner only")
+}
+
+// TestGithubAppRefusedBeforeSecrets refuses githubApp on a scale set before its secret is created.
+func TestGithubAppRefusedBeforeSecrets(t *testing.T) {
+	h, user, workload, clientset := proxyAPIHandler(t)
+	req := &view.CreateWorkloadRequest{
+		DisplayName: "scale-set", GitHubAuth: patAuth("token"), GitHubApp: githubAppRequest(t, "123"),
+	}
+	body, err := json.Marshal(workload.Spec)
+	assert.NilError(t, err)
+	_, err = h.generateWorkload(context.Background(), req, body, user)
+	assert.ErrorContains(t, err, "GithubRunner only")
+	secrets, err := clientset.CoreV1().Secrets(common.PrimusSafeNamespace).List(context.Background(), metav1.ListOptions{})
+	assert.NilError(t, err)
+	assert.Equal(t, len(secrets.Items), 0)
 }
 
 func TestUpdateGithubRunnerSecretRotatesTokenWithoutProxyAuth(t *testing.T) {
@@ -1211,10 +1253,8 @@ func genMockCICDWorkload(clusterId, workspaceId, name, displayName string) *v1.W
 	return workload
 }
 
-// Test_cleanupCICDSecrets_CICDWorkload tests cleanup deletes the secrets a CICD workload
-// owns. The secrets are found by owner label, not by name: createCICDSecret names them
-// with commonutils.GenerateName, so the object in the cluster never has the workload's
-// display name and a name-based lookup would silently clean up nothing.
+// Test_cleanupCICDSecrets_CICDWorkload tests cleanup deletes the secret generated for the workload
+// that was not created, and not those of a workload that already holds its id.
 func Test_cleanupCICDSecrets_CICDWorkload(t *testing.T) {
 	ctx := context.Background()
 	workspaceId := "test-workspace"
@@ -1230,13 +1270,13 @@ func Test_cleanupCICDSecrets_CICDWorkload(t *testing.T) {
 		WithScheme(scheme.Scheme).
 		Build()
 
-	// A secret owned by a different workload must survive the sweep.
+	// A secret of the workload that already holds the id must survive the cleanup.
 	otherSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "other-workload-secret",
 			Namespace: common.PrimusSafeNamespace,
 			Labels: map[string]string{
-				v1.OwnerLabel: "some-other-workload",
+				v1.OwnerLabel: workload.Name,
 			},
 		},
 		Data: map[string][]byte{GitHubToken: []byte("other-token")},
@@ -1257,6 +1297,14 @@ func Test_cleanupCICDSecrets_CICDWorkload(t *testing.T) {
 	assert.Assert(t, secret.Name != v1.GetDisplayName(workload),
 		"GenerateName must produce a name that differs from the display name")
 	assert.Equal(t, secret.Labels[v1.OwnerLabel], workload.Name)
+	v1.SetAnnotation(workload, v1.GithubSecretIdAnnotation, secret.Name)
+
+	// A workload that was created keeps its secret.
+	created := workload.DeepCopy()
+	created.UID = "uid-1"
+	h.cleanupCICDSecrets(ctx, created)
+	_, err = fakeClientSet.CoreV1().Secrets(common.PrimusSafeNamespace).Get(ctx, secret.Name, metav1.GetOptions{})
+	assert.NilError(t, err)
 
 	// Call cleanupCICDSecrets on CICD workload
 	h.cleanupCICDSecrets(ctx, workload)

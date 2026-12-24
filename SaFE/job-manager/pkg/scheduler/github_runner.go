@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,9 +32,12 @@ const runnerCleanupStartedAt = v1.WorkloadPrefix + "runner-cleanup-started-at"
 
 // reconcileRunnerCleanup removes the runners of a deleted GithubRunner from GitHub with the
 // GitHub App stored for the workload, once its StatefulSet is gone. It reports whether to
-// retry, which is bounded. A workload without an App keeps its registrations.
+// retry, which is bounded. A workload without an App keeps its registrations, and one that was
+// never dispatched has none.
 func (r *SchedulerReconciler) reconcileRunnerCleanup(ctx context.Context, w *v1.Workload, apiBase string) bool {
-	if !workload.IsCICDGithubRunner(w) || w.DeletionTimestamp.IsZero() {
+	owner := workload.GithubRunnerOwner(w)
+	if !workload.IsCICDGithubRunner(w) || w.DeletionTimestamp.IsZero() ||
+		(owner == "" && v1.GetWorkloadDispatchCnt(w) == 0) {
 		return false
 	}
 	match := githubRunnerScope.FindStringSubmatch(strings.ToLower(strings.TrimSpace(w.Spec.Env[common.GithubConfigUrl])))
@@ -50,7 +52,7 @@ func (r *SchedulerReconciler) reconcileRunnerCleanup(ctx context.Context, w *v1.
 		if app == nil {
 			return false
 		}
-		err = removeGithubRunners(requestCtx, w, apiBase, match[1], app)
+		err = removeGithubRunners(requestCtx, w.Name, owner, apiBase, match[1], app)
 	}
 	if err == nil {
 		return false
@@ -73,34 +75,28 @@ func (r *SchedulerReconciler) reconcileRunnerCleanup(ctx context.Context, w *v1.
 	return false
 }
 
-// githubRunnerApp returns the GitHub App stored for the workload, the newest if a replaced
-// one is still there, or nil without one.
+// githubRunnerApp returns the GitHub App the workload names, or nil without one.
 func (r *SchedulerReconciler) githubRunnerApp(ctx context.Context, w *v1.Workload) (*githubapp.Credentials, error) {
-	secrets := &corev1.SecretList{}
-	if err := r.List(ctx, secrets, client.InNamespace(common.PrimusSafeNamespace), client.MatchingLabels{
-		v1.OwnerLabel: w.Name, workload.SecretUsageLabel: workload.GithubRunnerAppUsage}); err != nil {
-		return nil, err
+	name := v1.GetAnnotation(w, v1.GithubAppSecretIdAnnotation)
+	if name == "" {
+		return nil, nil
 	}
-	var newest *corev1.Secret
-	for i := range secrets.Items {
-		secret := &secrets.Items[i]
-		if secret.DeletionTimestamp.IsZero() &&
-			(newest == nil || newest.CreationTimestamp.Before(&secret.CreationTimestamp)) {
-			newest = secret
-		}
+	secret := &corev1.Secret{}
+	if err := r.apiReader.Get(ctx, client.ObjectKey{Namespace: common.PrimusSafeNamespace, Name: name}, secret); err != nil {
+		return nil, client.IgnoreNotFound(err)
 	}
-	if newest == nil {
+	if v1.GetLabel(secret, v1.OwnerLabel) != w.Name {
 		return nil, nil
 	}
 	return &githubapp.Credentials{
-		AppID:          string(newest.Data["github_app_id"]),
-		InstallationID: string(newest.Data["github_app_installation_id"]),
-		PrivateKey:     string(newest.Data["github_app_private_key"]),
+		AppID:          string(secret.Data["github_app_id"]),
+		InstallationID: string(secret.Data["github_app_installation_id"]),
+		PrivateKey:     string(secret.Data["github_app_private_key"]),
 	}, nil
 }
 
-// removeGithubRunners removes the runners of the workload from an organization or repository.
-func removeGithubRunners(ctx context.Context, w *v1.Workload, apiBase, scope string, app *githubapp.Credentials) error {
+// removeGithubRunners removes the runners of the named workload from an organization or repository.
+func removeGithubRunners(ctx context.Context, name, owner, apiBase, scope string, app *githubapp.Credentials) error {
 	httpClient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	token, err := app.InstallationToken(ctx, httpClient, apiBase, time.Now())
 	if err != nil {
@@ -111,7 +107,19 @@ func removeGithubRunners(ctx context.Context, w *v1.Workload, apiBase, scope str
 		prefix = "/repos/"
 	}
 	api := runnerAPI{client: httpClient, token: token, endpoint: apiBase + prefix + scope + "/actions/runners"}
-	return api.remove(ctx, w.Name, workload.GithubRunnerOwnerPrefix+string(w.UID))
+	return api.remove(ctx, name, owner)
+}
+
+type runnerLabel struct{ Name string }
+
+// registeredOwner returns the owner label among the labels of a runner, or "" without one.
+func registeredOwner(labels []runnerLabel) string {
+	for _, label := range labels {
+		if strings.HasPrefix(label.Name, workload.GithubRunnerOwnerPrefix) {
+			return label.Name
+		}
+	}
+	return ""
 }
 
 type runnerAPI struct {
@@ -120,8 +128,9 @@ type runnerAPI struct {
 	endpoint string
 }
 
-// remove deletes the runners named after the pods of the workload, except one whose label
-// names another owner. It lists all pages first so removals cannot shift later pages.
+// remove deletes the runners named after the pods of the workload whose owner label is owner;
+// an empty owner stands for registrations without the label. It lists all pages first so
+// removals cannot shift later pages.
 func (api runnerAPI) remove(ctx context.Context, name, owner string) error {
 	const pageSize = 100
 	podName := regexp.MustCompile(`^` + regexp.QuoteMeta(name) + `-(0|[1-9][0-9]*)$`)
@@ -135,7 +144,7 @@ func (api runnerAPI) remove(ctx context.Context, name, owner string) error {
 				Name   string
 				Busy   bool
 				Status string
-				Labels []struct{ Name string }
+				Labels []runnerLabel
 			}
 		}
 		query := fmt.Sprintf("?per_page=%d&page=%d", pageSize, page)
@@ -143,12 +152,7 @@ func (api runnerAPI) remove(ctx context.Context, name, owner string) error {
 			return err
 		}
 		for _, runner := range result.Runners {
-			if runner.ID <= 0 || !podName.MatchString(runner.Name) {
-				continue
-			}
-			if slices.ContainsFunc(runner.Labels, func(label struct{ Name string }) bool {
-				return label.Name != owner && strings.HasPrefix(label.Name, workload.GithubRunnerOwnerPrefix)
-			}) {
+			if runner.ID <= 0 || !podName.MatchString(runner.Name) || registeredOwner(runner.Labels) != owner {
 				continue
 			}
 			if runner.Busy || runner.Status != "offline" {

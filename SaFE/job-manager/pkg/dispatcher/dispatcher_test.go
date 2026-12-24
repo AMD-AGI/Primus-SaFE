@@ -1354,6 +1354,17 @@ func TestGithubRunnerInjectedEnvSurvivesRemoval(t *testing.T) {
 	assert.Equal(t, envsMap[jobutils.GithubSecretEnv], "runner-secret")
 	assert.Equal(t, envsMap["SAFE_RUNNER_OWNER"], "")
 
+	// Registrations of a workload dispatched with the record carry its identity on regular capacity too.
+	recorded := workload.DeepCopy()
+	v1.SetAnnotation(recorded, v1.GithubRunnerOwnerAnnotation, "safe-workload-uid-123")
+	recordedObj := obj.DeepCopy()
+	assert.NilError(t, updateGithubRunner(recordedObj, recorded, workspace, rt))
+	envs, err = jobutils.GetEnv(recordedObj, rt, 1)
+	assert.NilError(t, err)
+	envsMap = convertEnvsToStringMap(envs)
+	assert.Equal(t, envsMap["SAFE_RUNNER_OWNER"], "safe-workload-uid-123")
+	assert.Equal(t, envsMap[common.GithubRunnerStateRoot], "/ceph/github-runners/"+workload.Name+"/safe-workload-uid-123")
+
 	// External registrations carry an immutable workload identity in addition to the pool labels.
 	workload.Status.ExternalExecution = &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler}
 	workload.Spec.Env[common.RunnerLabels] = "linux,pool-a"
@@ -1387,6 +1398,36 @@ func TestGithubRunnerInjectedEnvSurvivesRemoval(t *testing.T) {
 	claimRoot, err := githubRunnerStateRoot(resumed, workspace)
 	assert.NilError(t, err)
 	assert.Equal(t, claimRoot, resumedRoot)
+}
+
+// TestMarkGithubRunnerOwner records the owner before the first dispatch only.
+func TestMarkGithubRunnerOwner(t *testing.T) {
+	runner := func(change func(*v1.Workload)) *v1.Workload {
+		w := jobutils.TestWorkloadData.DeepCopy()
+		w.UID = "uid-123"
+		w.ResourceVersion = ""
+		w.Spec.Kind = common.CICDGithubRunnerKind
+		change(w)
+		return w
+	}
+	for _, test := range []struct {
+		workload *v1.Workload
+		owner    string
+	}{
+		{runner(func(w *v1.Workload) { v1.RemoveLabel(w, v1.WorkloadDispatchCntLabel) }), "safe-workload-uid-123"},
+		{runner(func(w *v1.Workload) { v1.SetLabel(w, v1.WorkloadDispatchCntLabel, "1") }), ""},
+		{runner(func(w *v1.Workload) { w.Spec.Kind = common.StatefulSetKind }), ""},
+	} {
+		s := runtime.NewScheme()
+		assert.NilError(t, v1.AddToScheme(s))
+		cl := fake.NewClientBuilder().WithScheme(s).WithObjects(test.workload).Build()
+		r := DispatcherReconciler{Client: cl}
+		assert.NilError(t, r.markGithubRunnerOwner(context.Background(), test.workload))
+		stored := &v1.Workload{}
+		assert.NilError(t, cl.Get(context.Background(), ctrlclient.ObjectKeyFromObject(test.workload), stored))
+		assert.Equal(t, v1.GetAnnotation(stored, v1.GithubRunnerOwnerAnnotation), test.owner)
+		assert.Equal(t, commonworkload.GithubRunnerOwner(stored), test.owner)
+	}
 }
 
 func TestGithubRunnerDirectProxyReachesDind(t *testing.T) {

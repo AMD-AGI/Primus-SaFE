@@ -1029,7 +1029,7 @@ func (h *Handler) updateWorkload(ctx context.Context,
 			// StatefulSet references the replacement Secret.
 		}
 		if req.GitHubApp != nil {
-			if err = h.setGithubRunnerApp(ctx, adminWorkload, requestUser, req.GitHubApp); err != nil {
+			if err = h.replaceGithubRunnerApp(ctx, adminWorkload, requestUser, req.GitHubApp); err != nil {
 				return err
 			}
 		}
@@ -1389,6 +1389,9 @@ func (h *Handler) generateWorkload(ctx context.Context,
 	if err = json.Unmarshal(body, &workload.Spec); err != nil {
 		return nil, err
 	}
+	if req.GitHubApp != nil && !commonworkload.IsCICDGithubRunner(workload) {
+		return nil, errGithubAppKind
+	}
 	controlPlaneIp, err := h.getAdminControlPlaneIp(ctx)
 	if err != nil {
 		return nil, err
@@ -1436,8 +1439,6 @@ func (h *Handler) generateWorkload(ctx context.Context,
 		if err = h.generateGithubRunner(ctx, workload, requestUser, req.GitHubAuth, req.GitHubApp, req.ProxyAuth); err != nil {
 			return nil, err
 		}
-	} else if req.GitHubApp != nil {
-		return nil, errGithubAppKind
 	}
 	if req.UserEntity != nil {
 		v1.SetLabel(workload, v1.UserIdLabel, req.UserEntity.Id)
@@ -2590,10 +2591,15 @@ func (h *Handler) resumeWorkload(c *gin.Context) (interface{}, error) {
 		klog.ErrorS(snapshotErr, "failed to snapshot previous workload nodes", "workload", workloadId)
 	}
 	roles := h.accessController.GetRoles(ctx, requestUser)
-	return h.createWorkloadImplWithHook(c, adminWorkload, requestUser, roles, func(ctx context.Context) error {
+	resp, err := h.createWorkloadImplWithHook(c, adminWorkload, requestUser, roles, func(ctx context.Context) error {
 		return h.dbClient.ArchiveWorkloadNodesForResume(
 			ctx, dbWorkload, string(adminWorkload.UID), dispatchRows)
 	})
+	if err != nil {
+		h.cleanupCICDSecrets(ctx, adminWorkload)
+		return nil, err
+	}
+	return resp, nil
 }
 
 func cvtToWorkloadResources(dbWorkload *dbclient.Workload, kind string) []v1.WorkloadResource {

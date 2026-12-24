@@ -981,7 +981,7 @@ const getActions = (row: Row): Action[] => [
           label: 'Update GitHub App',
           icon: Key,
           btnClass: 'btn-warning-plain',
-          disabled: () => !canWrite.value,
+          disabled: (r: Row) => !canWrite.value || !['Running', 'Pending'].includes(r.phase),
           onClick: (r: Row) => {
             curWlId.value = r.workloadId
             githubAppVisible.value = true
