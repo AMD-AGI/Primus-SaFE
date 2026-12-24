@@ -59,6 +59,8 @@ const (
 
 type SchedulerReconciler struct {
 	client.Client
+	// apiReader reads the GitHub App of a deleted runner past the cache.
+	apiReader         client.Reader
 	clusterClientSets *commonutils.ObjectManager
 	// cronManager manages all cron jobs for workload scheduling
 	cronManager *CronJobManager
@@ -97,6 +99,7 @@ func SetupSchedulerController(ctx context.Context, mgr manager.Manager) error {
 
 	r := &SchedulerReconciler{
 		Client:            mgr.GetClient(),
+		apiReader:         mgr.GetAPIReader(),
 		clusterClientSets: commonutils.NewObjectManagerSingleton(),
 		cronManager:       newCronJobManager(mgr),
 	}
@@ -113,7 +116,7 @@ func SetupSchedulerController(ctx context.Context, mgr manager.Manager) error {
 	}
 	// Keep GitHub I/O off the scheduler queue, including retries after a restart.
 	if err = ctrlruntime.NewControllerManagedBy(mgr).
-		Named("external-runner-cleanup").
+		Named("github-runner-cleanup").
 		For(&v1.Workload{}, builder.WithPredicates(runnerDeletionPredicate())).
 		WithOptions(runtimecontroller.Options{MaxConcurrentReconciles: 2}).
 		Complete(reconcile.Func(r.reconcileRunnerDeletion)); err != nil {
@@ -214,18 +217,18 @@ func (r *SchedulerReconciler) handleWorkspaceEvent() handler.EventHandler {
 	}
 }
 
-// deletingExternalRunner selects the workloads handled by the cleanup controller.
-func deletingExternalRunner(obj client.Object) bool {
+// deletingGithubRunner selects the workloads handled by the cleanup controller.
+func deletingGithubRunner(obj client.Object) bool {
 	w, ok := obj.(*v1.Workload)
-	return ok && !w.DeletionTimestamp.IsZero() && w.Status.ExternalExecution != nil && commonworkload.IsCICDGithubRunner(w)
+	return ok && !w.DeletionTimestamp.IsZero() && commonworkload.IsCICDGithubRunner(w)
 }
 
 // runnerDeletionPredicate accepts initial cache entries and transitions into cleanup.
 func runnerDeletionPredicate() predicate.Predicate {
 	return predicate.Funcs{
-		CreateFunc: func(e event.CreateEvent) bool { return deletingExternalRunner(e.Object) },
+		CreateFunc: func(e event.CreateEvent) bool { return deletingGithubRunner(e.Object) },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return deletingExternalRunner(e.ObjectNew) && !deletingExternalRunner(e.ObjectOld)
+			return deletingGithubRunner(e.ObjectNew) && !deletingGithubRunner(e.ObjectOld)
 		},
 		DeleteFunc:  func(event.DeleteEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },
@@ -237,7 +240,7 @@ func (r *SchedulerReconciler) Reconcile(ctx context.Context, req ctrlruntime.Req
 	return r.reconcileWorkload(ctx, req, false)
 }
 
-// reconcileRunnerDeletion processes external runner deletions on the cleanup queue.
+// reconcileRunnerDeletion processes GithubRunner deletions on the cleanup queue.
 func (r *SchedulerReconciler) reconcileRunnerDeletion(ctx context.Context, req ctrlruntime.Request) (ctrlruntime.Result, error) {
 	return r.reconcileWorkload(ctx, req, true)
 }
@@ -248,7 +251,7 @@ func (r *SchedulerReconciler) reconcileWorkload(ctx context.Context, req ctrlrun
 	if err := r.Get(ctx, req.NamespacedName, workload); err != nil {
 		return ctrlruntime.Result{}, client.IgnoreNotFound(err)
 	}
-	if deletingExternalRunner(workload) != cleanup {
+	if deletingGithubRunner(workload) != cleanup {
 		return ctrlruntime.Result{}, nil
 	}
 	if !workload.GetDeletionTimestamp().IsZero() {

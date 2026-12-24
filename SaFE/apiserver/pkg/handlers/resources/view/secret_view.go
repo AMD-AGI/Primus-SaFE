@@ -40,6 +40,8 @@ type CreateSecretRequest struct {
 	Labels map[string]string `json:"labels,omitempty"`
 	// The secret owner, For internal use.
 	Owner string `json:"-"`
+	// ControlPlaneOnly keeps the secret out of WorkspaceIds, which then only authorize its creation.
+	ControlPlaneOnly bool `json:"-"`
 }
 
 type CreateSecretResponse struct {

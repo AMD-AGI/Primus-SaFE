@@ -1865,12 +1865,10 @@ func (v *WorkloadValidator) validateGithubRunner(ctx context.Context, workload, 
 	if configURL == "" {
 		return fmt.Errorf("the %s of workload environment variables is empty", common.GithubConfigUrl)
 	}
-	// External runners keep their dispatched registration scope through cleanup.
-	if existingRunner && v1.IsWorkloadDispatched(oldWorkload) && configURL != oldWorkload.GetEnv(common.GithubConfigUrl) {
-		state := oldWorkload.Status.ExternalExecution
-		if state != nil && (state.PlacementMode == v1.ExternalPlacementKubeScheduler || state.ClaimId != "") {
-			return fmt.Errorf("%s is immutable after external github runner dispatch", common.GithubConfigUrl)
-		}
+	// The runners keep the registration of the first dispatch, and the cleanup looks for it there.
+	if existingRunner && (v1.IsWorkloadDispatched(oldWorkload) || v1.GetWorkloadDispatchCnt(oldWorkload) > 0) &&
+		configURL != oldWorkload.GetEnv(common.GithubConfigUrl) {
+		return fmt.Errorf("%s is immutable after github runner dispatch", common.GithubConfigUrl)
 	}
 	if !v1.IsEnableWorkspaceStorage(workload) {
 		return fmt.Errorf("github runner must use workspace storage")

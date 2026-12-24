@@ -578,7 +578,7 @@ func generateSecret(req *view.CreateSecretRequest, requestUser *v1.User) (*corev
 	if req.Name != "" {
 		v1.SetLabel(secret, v1.DisplayNameLabel, req.Name)
 	}
-	if len(req.WorkspaceIds) > 0 {
+	if len(req.WorkspaceIds) > 0 && !req.ControlPlaneOnly {
 		v1.SetAnnotation(secret, v1.WorkspaceIdsAnnotation, string(jsonutils.MarshalSilently(req.WorkspaceIds)))
 	}
 	for key, val := range req.Labels {

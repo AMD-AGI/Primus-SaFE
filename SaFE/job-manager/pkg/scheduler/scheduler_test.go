@@ -518,7 +518,7 @@ func TestSchedulerReconcileDefaultWorkspace(t *testing.T) {
 }
 
 // A deletion timestamp alone queues cleanup even after the runner has stopped.
-func TestExternalRunnerDeletionQueuesCleanup(t *testing.T) {
+func TestRunnerDeletionQueuesCleanup(t *testing.T) {
 	old := schedWorkload("runner")
 	old.Spec.Kind = common.CICDGithubRunnerKind
 	old.Status.ExternalExecution = &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler}
@@ -533,7 +533,10 @@ func TestExternalRunnerDeletionQueuesCleanup(t *testing.T) {
 	assert.Assert(t, !p.Update(event.UpdateEvent{ObjectOld: deleting, ObjectNew: deleting}))
 	internal := deleting.DeepCopy()
 	internal.Status.ExternalExecution = nil
-	assert.Assert(t, !p.Create(event.CreateEvent{Object: internal}))
+	assert.Assert(t, p.Create(event.CreateEvent{Object: internal}))
+	other := deleting.DeepCopy()
+	other.Spec.Kind = common.CICDScaleRunnerSetKind
+	assert.Assert(t, !p.Create(event.CreateEvent{Object: other}))
 
 	deleting.Finalizers = []string{v1.WorkloadFinalizer}
 	cl := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(deleting).Build()

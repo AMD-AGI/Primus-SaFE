@@ -358,6 +358,9 @@ func (r *DispatcherReconciler) processWorkload(ctx context.Context, adminWorkloa
 		if !apierrors.IsNotFound(err) {
 			return ctrlruntime.Result{}, err
 		}
+		if err = r.markGithubRunnerOwner(ctx, adminWorkload); err != nil {
+			return ctrlruntime.Result{}, err
+		}
 		if result, err := r.dispatch(ctx, adminWorkload, clientSets); err != nil || result.RequeueAfter > 0 {
 			return result, err
 		}
@@ -645,6 +648,18 @@ func (r *DispatcherReconciler) getWorkloadTemplate(ctx context.Context,
 		return nil, fmt.Errorf("failed to parse template: %v", err.Error())
 	}
 	return template, nil
+}
+
+// markGithubRunnerOwner records before the first dispatch of a GithubRunner that its registrations
+// carry its owner label. One dispatched without the record keeps its registrations and their directory.
+func (r *DispatcherReconciler) markGithubRunnerOwner(ctx context.Context, workload *v1.Workload) error {
+	if !commonworkload.IsCICDGithubRunner(workload) || workload.UID == "" || v1.GetWorkloadDispatchCnt(workload) > 0 ||
+		v1.HasAnnotation(workload, v1.GithubRunnerOwnerAnnotation) {
+		return nil
+	}
+	patch := client.MergeFrom(workload.DeepCopy())
+	v1.SetAnnotation(workload, v1.GithubRunnerOwnerAnnotation, commonworkload.GithubRunnerOwnerPrefix+string(workload.UID))
+	return r.Patch(ctx, workload, patch)
 }
 
 // markAsDispatched updates a workload's status to indicate it has been dispatched.

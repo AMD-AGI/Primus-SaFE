@@ -122,9 +122,6 @@ cicd:
   role_name: "gha-rs-manager"
   controller_name: "gha-runner-scale-set-gha-rs-controller"
   github_runner_image: "ghcr.io/actions/actions-runner:2.328.0"
-  # External runner cleanup: map a github.com owner or owner/repo to a control-plane
-  # Secret with github_app_id, github_app_installation_id and github_app_private_key.
-  github_runner_cleanup_secrets: {}
   # Image of the Docker daemon sidecar of a workload with Docker in Pod on a kubelet node
   github_runner_dind_image: "docker:28.3.3-dind"
   # Proxy bypass list added to the proxy settings of every CI/CD workload, for hosts such as package mirrors

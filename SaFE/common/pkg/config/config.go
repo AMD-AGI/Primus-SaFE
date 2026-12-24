@@ -811,11 +811,6 @@ func GetCICDProxyRelayPort() int {
 	return getInt(cicdProxyRelayPort, 3129)
 }
 
-// GithubRunnerCleanupSecret selects the admin-configured Secret for an exact GitHub scope.
-func GithubRunnerCleanupSecret(scope string) string {
-	return viper.GetStringMapString(cicdRunnerCleanupSecrets)[strings.ToLower(scope)]
-}
-
 // GetCICDFailureEnrichTimeout bounds the ARC controller log lookup that enriches a
 // failed CI/CD workload. Enrichment is effectively single-shot -- a failed lookup is
 // swallowed, the key is forgotten and the per-dispatch dedup map blocks a re-enqueue

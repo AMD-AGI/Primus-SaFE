@@ -32,17 +32,27 @@ type Credentials struct {
 	PrivateKey     string
 }
 
-// InstallationToken exchanges a signed GitHub App JWT for an installation token.
-func (c Credentials) InstallationToken(ctx context.Context, client *http.Client, baseURL string, now time.Time) (string, error) {
-	c.InstallationID = strings.TrimSpace(c.InstallationID)
-	if strings.TrimSpace(c.AppID) == "" || c.InstallationID == "" || strings.TrimSpace(c.PrivateKey) == "" {
-		return "", fmt.Errorf("github app credential is incomplete")
+// Validate checks the credential without calling GitHub.
+func (c Credentials) Validate() error {
+	installationID := strings.TrimSpace(c.InstallationID)
+	if strings.TrimSpace(c.AppID) == "" || installationID == "" || strings.TrimSpace(c.PrivateKey) == "" {
+		return fmt.Errorf("github app credential is incomplete")
 	}
-	for _, digit := range c.InstallationID {
+	for _, digit := range installationID {
 		if digit < '0' || digit > '9' {
-			return "", fmt.Errorf("github app installation ID must contain only digits")
+			return fmt.Errorf("github app installation ID must contain only digits")
 		}
 	}
+	_, err := parseRSAPrivateKey(c.PrivateKey)
+	return err
+}
+
+// InstallationToken exchanges a signed GitHub App JWT for an installation token.
+func (c Credentials) InstallationToken(ctx context.Context, client *http.Client, baseURL string, now time.Time) (string, error) {
+	if err := c.Validate(); err != nil {
+		return "", err
+	}
+	c.InstallationID = strings.TrimSpace(c.InstallationID)
 
 	jwt, err := c.createAppJWT(now)
 	if err != nil {

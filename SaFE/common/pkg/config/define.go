@@ -200,7 +200,6 @@ const (
 	cicdControllerName          = cicdPrefix + "controller_name"
 	cicdNoProxy                 = cicdPrefix + "no_proxy"
 	cicdProxyRelayPort          = cicdPrefix + "proxy_relay_port"
-	cicdRunnerCleanupSecrets    = cicdPrefix + "github_runner_cleanup_secrets"
 	cicdFailureEnrichTimeoutSec = cicdPrefix + "failure_enrich_timeout_seconds"
 	// model
 	modelPrefix          = "model."

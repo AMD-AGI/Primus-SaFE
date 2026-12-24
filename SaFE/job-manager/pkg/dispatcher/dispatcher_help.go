@@ -2183,15 +2183,17 @@ func updateGithubRunner(obj *unstructured.Unstructured,
 	if strings.TrimSpace(envs[common.RunnerLabels]) == "" {
 		envs[common.RunnerLabels] = v1.GetDisplayName(adminWorkload)
 	}
-	owner := commonworkload.ExternalRunnerOwner(adminWorkload)
+	owner := commonworkload.GithubRunnerOwner(adminWorkload)
 	mainContainerName := commonworkload.GetMainContainer(adminWorkload, adminWorkload.SpecKind(), 0)
 	for i := range containers {
 		container := containers[i].(map[string]interface{})
 		updateContainerEnv(envs, container, nil)
 		if name, _ := container["name"].(string); name == mainContainerName {
 			if owner != "" {
-				// The scheduler owns deregistration on external capacity.
 				setEnvValue(container, "SAFE_RUNNER_OWNER", owner)
+			}
+			if commonworkload.ExternalRunnerOwner(adminWorkload) != "" {
+				// The scheduler owns deregistration on external capacity.
 				continue
 			}
 			lifecycle, _ := container["lifecycle"].(map[string]interface{})
@@ -2326,14 +2328,15 @@ func githubRunnerHasSecretVolume(obj *unstructured.Unstructured,
 	return false
 }
 
-// githubRunnerStateRoot scopes external runner state to the workload UID across pod restarts.
+// githubRunnerStateRoot scopes runner state to the workload UID across pod restarts, so a resumed
+// workload does not reuse a removed registration.
 func githubRunnerStateRoot(workload *v1.Workload, workspace *v1.Workspace) (string, error) {
 	mountPath, err := githubRunnerWritableMountPath(workload, workspace)
 	if err != nil {
 		return "", err
 	}
 	root := mountPath + "/github-runners/" + workload.Name
-	if owner := commonworkload.ExternalRunnerOwner(workload); owner != "" {
+	if owner := commonworkload.GithubRunnerOwner(workload); owner != "" {
 		root += "/" + owner
 	}
 	return root, nil

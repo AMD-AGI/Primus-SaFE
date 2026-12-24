@@ -2723,6 +2723,7 @@ func TestWorkloadProxyValidation_SafeErrorLogs(t *testing.T) {
 func TestSanitizePatchWorkloadRequestForLog(t *testing.T) {
 	req := &view.PatchWorkloadRequest{
 		GitHubAuth: &view.GitHubAuthRequest{Token: "github-token", PrivateKey: "private-key"},
+		GitHubApp:  &view.GitHubAppRequest{AppId: "123", PrivateKey: "app-key"},
 		ProxyAuth:  &view.ProxyAuthRequest{Username: "proxy-user", Password: "proxy-password"},
 	}
 
@@ -2730,10 +2731,13 @@ func TestSanitizePatchWorkloadRequestForLog(t *testing.T) {
 
 	assert.Equal(t, sanitized.GitHubAuth.Token, "")
 	assert.Equal(t, sanitized.GitHubAuth.PrivateKey, "")
+	assert.Equal(t, sanitized.GitHubApp.AppId, "123")
+	assert.Equal(t, sanitized.GitHubApp.PrivateKey, "")
 	assert.Equal(t, sanitized.ProxyAuth.Username, req.ProxyAuth.Username)
 	assert.Equal(t, sanitized.ProxyAuth.Password, "")
 	assert.Equal(t, req.GitHubAuth.Token, "github-token")
 	assert.Equal(t, req.GitHubAuth.PrivateKey, "private-key")
+	assert.Equal(t, req.GitHubApp.PrivateKey, "app-key")
 	assert.Equal(t, req.ProxyAuth.Password, "proxy-password")
 }
 

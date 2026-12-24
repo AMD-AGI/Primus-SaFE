@@ -10,6 +10,19 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
 
+// GithubRunnerOwnerPrefix starts the runner label that names the workload owning a registration.
+const GithubRunnerOwnerPrefix = "safe-workload-"
+
+// GithubRunnerOwner returns the label that ties the runner registrations to one workload
+// incarnation, or "" for a workload dispatched before its registrations carried one.
+func GithubRunnerOwner(w *v1.Workload) string {
+	if owner := GithubRunnerOwnerPrefix + string(w.UID); IsCICDGithubRunner(w) && w.UID != "" &&
+		v1.GetAnnotation(w, v1.GithubRunnerOwnerAnnotation) == owner {
+		return owner
+	}
+	return ExternalRunnerOwner(w)
+}
+
 // ExternalRunnerOwner ties a persistent external runner registration to one workload incarnation.
 func ExternalRunnerOwner(w *v1.Workload) string {
 	state := w.Status.ExternalExecution
@@ -17,7 +30,7 @@ func ExternalRunnerOwner(w *v1.Workload) string {
 		(state.PlacementMode != v1.ExternalPlacementKubeScheduler && state.ClaimId == "") {
 		return ""
 	}
-	return "safe-workload-" + string(w.UID)
+	return GithubRunnerOwnerPrefix + string(w.UID)
 }
 
 // GithubRunnerStartScript registers the runner on first boot and then listens for jobs.

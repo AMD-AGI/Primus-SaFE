@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,28 +27,38 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
 
-// TestExternalRunnerCleanup exercises deletion with an isolated GitHub App and a local API.
-func TestExternalRunnerCleanup(t *testing.T) {
-	const configKey = "cicd.github_runner_cleanup_secrets"
-	viper.Set(configKey, map[string]string{"org": "cleanup", "org/repo": "cleanup", "org/busy": "cleanup"})
-	t.Cleanup(func() { viper.Set(configKey, nil) })
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "cleanup", Namespace: common.PrimusSafeNamespace},
+// runnerAppSecret is the GitHub App Secret the apiserver stores for a workload.
+func runnerAppSecret(name, owner string, privateKey []byte) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: common.PrimusSafeNamespace, Labels: map[string]string{v1.OwnerLabel: owner},
+		},
 		Data: map[string][]byte{
 			"github_app_id":              []byte("123"),
 			"github_app_installation_id": []byte("456"),
-			"github_app_private_key":     pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
+			"github_app_private_key":     privateKey,
 		},
 	}
-	r := &SchedulerReconciler{Client: fake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(secret).Build()}
+}
+
+// TestGithubRunnerCleanup exercises deletion with an isolated GitHub App and a local API.
+func TestGithubRunnerCleanup(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	privateKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	// The cache has not seen the Secrets yet.
+	r := &SchedulerReconciler{
+		Client: fake.NewClientBuilder().WithScheme(ttlScheme(t)).Build(),
+		apiReader: fake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(
+			runnerAppSecret("app", "pool", privateKey), runnerAppSecret("neighbor-app", "neighbor", privateKey)).Build(),
+	}
 	w := schedWorkload("pool")
 	w.UID = "uid-123"
 	w.Spec.Kind = common.CICDGithubRunnerKind
 	w.Spec.Env = map[string]string{common.GithubConfigUrl: "https://github.com/Org/"}
 	w.Spec.Resources = []v1.WorkloadResource{{Replica: 2}}
-	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler}
+	v1.SetAnnotation(w, v1.GithubAppSecretIdAnnotation, "app")
+	v1.SetAnnotation(w, v1.GithubRunnerOwnerAnnotation, "safe-workload-uid-123")
 	now := metav1.Now()
 	w.DeletionTimestamp = &now
 
@@ -77,9 +86,10 @@ func TestExternalRunnerCleanup(t *testing.T) {
 				fmt.Fprint(out, `{"total_count":101,"runners":[{"id":3,"name":"pool-10","status":"offline","labels":[{"name":"safe-workload-uid-123"}]}]}`)
 				return
 			}
-			fmt.Fprint(out, `{"total_count":101,"runners":[`+strings.Repeat(`{},`, 96)+`
+			fmt.Fprint(out, `{"total_count":101,"runners":[`+strings.Repeat(`{},`, 95)+`
 				{"id":1,"name":"pool-0","status":"offline","labels":[{"name":"safe-workload-uid-123"}]},
 				{"id":2,"name":"pool-1","status":"offline","labels":[{"name":"safe-workload-old"}]},
+				{"id":8,"name":"pool-5","status":"offline","labels":[{"name":"self-hosted"},{"name":"pool"}]},
 				{"id":7,"name":"pool-other-0","status":"offline","labels":[{"name":"safe-workload-uid-123"}]},
 				{"id":4,"name":"other-0","status":"offline","labels":[{"name":"safe-workload-uid-123"}]}
 			]}`)
@@ -96,10 +106,12 @@ func TestExternalRunnerCleanup(t *testing.T) {
 	defer server.Close()
 	for _, change := range []func(*v1.Workload){
 		func(x *v1.Workload) { x.DeletionTimestamp = nil },
-		func(x *v1.Workload) { x.UID = "" },
-		func(x *v1.Workload) { x.Status.ExternalExecution = nil },
 		func(x *v1.Workload) { x.Spec.Kind = common.CICDEphemeralRunnerKind },
-		func(x *v1.Workload) { x.Spec.Env[common.GithubConfigUrl] = "https://github.com/org/other" },
+		func(x *v1.Workload) { v1.RemoveAnnotation(x, v1.GithubAppSecretIdAnnotation) },
+		func(x *v1.Workload) { v1.SetAnnotation(x, v1.GithubAppSecretIdAnnotation, "missing") },
+		func(x *v1.Workload) { v1.SetAnnotation(x, v1.GithubAppSecretIdAnnotation, "neighbor-app") },
+		// Never dispatched, so a runner of that name is not its own.
+		func(x *v1.Workload) { v1.RemoveAnnotation(x, v1.GithubRunnerOwnerAnnotation) },
 		func(x *v1.Workload) { x.Spec.Env[common.GithubConfigUrl] = "https://other.test/org" },
 	} {
 		other := w.DeepCopy()
@@ -119,6 +131,14 @@ func TestExternalRunnerCleanup(t *testing.T) {
 			"GET " + path + "?per_page=100&page=2", "DELETE " + path + "/1", "DELETE " + path + "/3"}, calls)
 	}
 
+	// The registrations of a workload dispatched before they carried a label are those without one.
+	legacy := w.DeepCopy()
+	v1.RemoveAnnotation(legacy, v1.GithubRunnerOwnerAnnotation)
+	v1.SetLabel(legacy, v1.WorkloadDispatchCntLabel, "1")
+	calls = nil
+	require.False(t, r.reconcileRunnerCleanup(t.Context(), legacy, server.URL))
+	require.Equal(t, []string{"DELETE /repos/org/repo/actions/runners/8"}, calls[3:])
+
 	// Active runners remain registered.
 	w.Spec.Env[common.GithubConfigUrl] = "https://github.com/org/busy"
 	calls = nil
@@ -128,19 +148,18 @@ func TestExternalRunnerCleanup(t *testing.T) {
 
 // TestRunnerCleanupRetryWindow gives cleanup a persistent retry window after pod termination.
 func TestRunnerCleanupRetryWindow(t *testing.T) {
-	const configKey = "cicd.github_runner_cleanup_secrets"
-	viper.Set(configKey, map[string]string{"org": "missing"})
-	t.Cleanup(func() { viper.Set(configKey, nil) })
 	w := schedWorkload("pool")
 	w.UID = "uid-123"
 	w.Finalizers = []string{"test.example/cleanup"}
 	w.Spec.Kind = common.CICDGithubRunnerKind
 	w.Spec.Env = map[string]string{common.GithubConfigUrl: "https://github.com/org"}
 	w.Spec.Resources = []v1.WorkloadResource{{Replica: 1}}
-	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{PlacementMode: v1.ExternalPlacementKubeScheduler}
 	old := metav1.NewTime(time.Now().Add(-time.Hour))
 	w.DeletionTimestamp = &old
-	r := &SchedulerReconciler{Client: fake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w).Build()}
+	v1.SetAnnotation(w, v1.GithubAppSecretIdAnnotation, "app")
+	v1.SetAnnotation(w, v1.GithubRunnerOwnerAnnotation, "safe-workload-uid-123")
+	cl := fake.NewClientBuilder().WithScheme(ttlScheme(t)).WithObjects(w, runnerAppSecret("app", "pool", nil)).Build()
+	r := &SchedulerReconciler{Client: cl, apiReader: cl}
 	const key = v1.WorkloadPrefix + "runner-cleanup-started-at"
 	require.True(t, r.reconcileRunnerCleanup(t.Context(), w, ""))
 	stored := new(v1.Workload)
