@@ -3,7 +3,6 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { getEnvs, ssoLoginRaw } from '@/services/login'
 import type { EnvsResp } from '@/services/login/type'
-import { addUserToGroup, getUserNTID } from '@/services/mcp'
 import { getSafeRedirect } from '@/utils'
 import {
   leaveConsoleFor,
@@ -12,10 +11,10 @@ import {
   returnPrefixes,
 } from '@/utils/returnPath'
 import { isExternalAuth } from '@/utils/authMode'
+import { accessRequestsUrl, requestAccess } from '@/utils/identityConsole'
 import { resolveAllowedBridge } from '@/utils/ssoBridge'
 import { pkceRequired, takeCallbackVerifier } from '@/utils/ssoSignIn'
 
-const SSO_GROUP = 'dl.primus-safe-users'
 const PUBLIC_NAME = new Set(['Login', 'LoginAdmin', 'Register', 'SSOError'])
 const ENTRY_KEY = 'sso.redirect'
 const OAUTH_STATE_KEY = 'oauth_state'
@@ -97,18 +96,6 @@ async function sessionConfirmed(user: ReturnType<typeof useUserStore>): Promise<
     return false
   }
   return !!(user.isLogin && user.userId)
-}
-
-/** The NTID in the directory lookup's answer ("NTID: jdoe"), or '' when it has another form. */
-function parseNTID(result: unknown): string {
-  const match = typeof result === 'string' ? /^NTID:\s*(\S+)/.exec(result) : null
-  return match?.[1] ?? ''
-}
-
-/** The group service refuses an add with text starting "Error"; a member already in it has joined. */
-function joinedGroup(result: unknown): boolean {
-  if (typeof result !== 'string' || !result.startsWith('Error')) return true
-  return result.includes('entryAlreadyExists')
 }
 
 export default function setupAuthGuard(router: Router) {
@@ -242,9 +229,10 @@ export default function setupAuthGuard(router: Router) {
       const userEmail =
         resp.data?.email || resp.data?.name || resp.data?.user?.email || resp.data?.user?.name
 
-      if (userEmail) {
+      const joinUrl = accessRequestsUrl((envs ?? user.envs)?.identityConsoleUrl)
+      if (userEmail && joinUrl) {
         try {
-          await addUserToGroup(userEmail, SSO_GROUP)
+          await requestAccess(joinUrl, userEmail)
           ElMessage.success('You have been added to the user group. Retrying SSO login...')
 
           // Clear state and re-trigger SSO login
@@ -284,8 +272,12 @@ export default function setupAuthGuard(router: Router) {
       localStorage.removeItem(SSO_ATTEMPTS_KEY)
       sessionStorage.removeItem('sso.blocked')
       history.replaceState(null, '', to.path)
-      // access_denied: user is not in the group — try auto-joining
-      if (to.query.error === 'access_denied') {
+      // access_denied: user is not in the group — offer to join when the deployment takes such requests
+      const joinUrl =
+        to.query.error === 'access_denied'
+          ? accessRequestsUrl((user.envs ?? (await loadEnvs()))?.identityConsoleUrl)
+          : ''
+      if (joinUrl) {
         try {
           const result = await ElMessageBox.prompt(
             'You don\'t have access yet. Enter your NTID or AMD email and we\'ll add you to the user group.\n\nNote: It may take up to 2 hours for Okta to sync after joining.',
@@ -302,24 +294,14 @@ export default function setupAuthGuard(router: Router) {
           if (identifier) {
             const userIdentifier = identifier.trim()
 
-            ElMessage.info('Verifying your identity...')
-            const ntidResult = await getUserNTID(userIdentifier)
-            if (typeof ntidResult === 'string' && ntidResult.startsWith('Error')) {
-              ElMessage.error('User not found in Active Directory. Please check your NTID or email.')
-              // Don't redirect; let the catch block below handle the sso-error page
-              throw new Error(ntidResult)
-            }
-            // The service matches an identifier loosely; the NTID names the account it found.
-            const ntid = parseNTID(ntidResult) || userIdentifier
             ElMessage.info('Adding you to the user group...')
-            const addResult = await addUserToGroup(ntid, SSO_GROUP)
-            if (!joinedGroup(addResult)) throw new Error(String(addResult))
+            await requestAccess(joinUrl, userIdentifier)
             // Redirect to a friendly waiting page
             return next({
               path: '/sso-error',
               query: {
                 error: 'joined',
-                error_description: ntid,
+                error_description: userIdentifier,
               },
             })
           }

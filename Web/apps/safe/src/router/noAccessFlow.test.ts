@@ -29,7 +29,6 @@ vi.mock('element-plus', () => ({
   }),
   ElMessageBox: {},
 }))
-vi.mock('@/services/mcp', () => ({ addUserToGroup: vi.fn(), getUserNTID: vi.fn() }))
 // The app uses the browser history; there is no browser here.
 vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),

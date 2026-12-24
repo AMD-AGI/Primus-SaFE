@@ -450,13 +450,11 @@ const router = createRouter({
         },
         {
           path: '/sso-access',
-          name: 'SsoAccess',
-          component: () => import('@/pages/SsoAccess/index.vue'),
-          meta: { requiresSystemAdmin: true },
+          redirect: '/usermanage',
         },
         {
           path: '/user-group',
-          redirect: '/sso-access',
+          redirect: '/usermanage',
         },
         {
           path: '/tools',

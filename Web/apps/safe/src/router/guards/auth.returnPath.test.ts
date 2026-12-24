@@ -20,7 +20,6 @@ vi.mock('@/services/login', () => ({
   getEnvs: () => getEnvs(),
   ssoLoginRaw: (...a: unknown[]) => ssoLoginRaw(...a),
 }))
-vi.mock('@/services/mcp', () => ({ addUserToGroup: vi.fn(), getUserNTID: vi.fn() }))
 
 import setupAuthGuard, { ENVS_WAIT_MS } from './auth'
 
