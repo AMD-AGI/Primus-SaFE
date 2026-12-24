@@ -139,6 +139,11 @@ func TestRecordImportedImage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int32(7), existing)
 
+	m.EXPECT().UpsertImage(gomock.Any(), image).Return(commonerrors.NewAlreadyExist("dst:tag"))
+	m.EXPECT().GetImageByTag(gomock.Any(), "dst:tag").Return(nil, nil)
+	_, err = ownerHandler(t, m).recordImportedImage(t.Context(), image)
+	require.True(t, commonerrors.IsAlreadyExist(err), "the other record is deleted before it is read: %v", err)
+
 	m.EXPECT().UpsertImage(gomock.Any(), image).Return(errors.New("down"))
 	_, err = ownerHandler(t, m).recordImportedImage(t.Context(), image)
 	require.ErrorContains(t, err, "down")

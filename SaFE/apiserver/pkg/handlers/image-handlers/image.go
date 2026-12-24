@@ -832,13 +832,21 @@ func alreadyImported(imageId int32) *ImportImageResponse {
 }
 
 // recordImportedImage stores the record of a new image. When another request recorded the same image first, that record
-// stays as it is and its id is returned; the id is 0 otherwise.
+// stays as it is and its id is returned; the id is 0 once the new record is stored. The conflict is returned when the
+// other record is gone by the time it is read.
 func (h *ImageHandler) recordImportedImage(ctx context.Context, image *model.Image) (int32, error) {
 	err := h.dbClient.UpsertImage(ctx, image)
-	if commonerrors.IsAlreadyExist(err) {
-		return h.existImageValid(ctx, image.Tag)
+	if !commonerrors.IsAlreadyExist(err) {
+		return 0, err
 	}
-	return 0, err
+	existImageID, getErr := h.existImageValid(ctx, image.Tag)
+	if getErr != nil {
+		return 0, getErr
+	}
+	if existImageID == 0 {
+		return 0, err
+	}
+	return existImageID, nil
 }
 
 // newImportedImage returns the record of an image a user imports. secretId is the secret the source registry is read
