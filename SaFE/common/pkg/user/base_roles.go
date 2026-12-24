@@ -63,6 +63,18 @@ func WithoutReplacedRoles(roles []v1.UserRole) []v1.UserRole {
 	return kept
 }
 
+// IsolateRoles returns roles with the isolated user role in place of the default role and the base roles, when one of
+// these gives access: the role that reads the own record only gives none, and nothing is put in its place.
+func IsolateRoles(roles []v1.UserRole) []v1.UserRole {
+	replaced := append(BaseRoles(), v1.DefaultRole)
+	for _, r := range roles {
+		if r != v1.SelfReadRole && v1.IsContainRole(replaced, r) {
+			return WithoutReplacedRoles(append(append([]v1.UserRole{}, roles...), v1.IsolatedUserRole))
+		}
+	}
+	return roles
+}
+
 // MissingBaseRoles returns the base roles that roles does not contain, in the order of
 // BaseRoles. It is empty when the user already holds them all, or a role in place of them.
 func MissingBaseRoles(roles []v1.UserRole) []v1.UserRole {

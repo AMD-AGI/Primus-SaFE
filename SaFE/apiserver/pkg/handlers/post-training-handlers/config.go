@@ -88,7 +88,7 @@ func (h *Handler) ListModels(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	if err := h.authorize(c, v1.ListVerb, q.Workspace, "", "", 0); err != nil {
+	if _, err := h.authorizeList(c, q.Workspace); err != nil {
 		apiutils.AbortWithApiError(c, err)
 		return
 	}
@@ -163,7 +163,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	if err := h.authorize(c, v1.ListVerb, q.Workspace, "", "", 0); err != nil {
+	if _, err := h.authorizeList(c, q.Workspace); err != nil {
 		apiutils.AbortWithApiError(c, err)
 		return
 	}

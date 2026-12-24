@@ -193,7 +193,8 @@ func (a *AccessController) GetRoles(ctx context.Context, user *v1.User) []*v1.Ro
 	var result []*v1.Role
 	// In external mode: the roles the request's groups map to, never stored.
 	user = extauth.ApplyOverlay(ctx, user)
-	for _, r := range user.Spec.Roles {
+	// A record written before the admission webhook knew the role in place of the default role can hold both.
+	for _, r := range commonuser.WithoutReplacedRoles(user.Spec.Roles) {
 		role := &v1.Role{}
 		err := a.Get(ctx, client.ObjectKey{Name: string(r)}, role)
 		if err != nil {

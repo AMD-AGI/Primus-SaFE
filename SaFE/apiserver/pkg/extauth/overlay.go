@@ -23,6 +23,9 @@ type Overlay struct {
 	Workspaces []string
 	Managed    []string
 	Restricted bool
+	// IsolateUnknown is set when the groups of the user are not known and one could isolate the user: the isolated
+	// user role then comes in place of the default role and of the base roles that give access.
+	IsolateUnknown bool
 	// Sources lists, per workspace, the group:<name> and team:<id> sources of the access the
 	// overlay grants. ManagedSources does the same for the management the overlay grants.
 	Sources        map[string][]string
@@ -88,6 +91,9 @@ func ApplyOverlay(ctx context.Context, user *v1.User) *v1.User {
 		// holds a role in place of them holds neither them nor the default role.
 		if missing := commonuser.MissingBaseRoles(u.Spec.Roles); len(missing) > 0 {
 			u.Spec.Roles = append(missing, u.Spec.Roles...)
+		}
+		if o.IsolateUnknown {
+			u.Spec.Roles = commonuser.IsolateRoles(u.Spec.Roles)
 		}
 		u.Spec.Roles = commonuser.WithoutReplacedRoles(u.Spec.Roles)
 	}

@@ -82,6 +82,14 @@ func TestIsolatedUserRole(t *testing.T) {
 	require.False(t, f.allowed(t, isolatedUser, isolatedUser, v1.UserKind, v1.DeleteVerb), "the own account comes back without the role")
 	require.True(t, f.allowed(t, isolatedUser, "", v1.WorkspaceKind, v1.GetVerb), "the workspace")
 	// The public resources are those of the default role.
+	// The ops jobs are the user's own, as the workloads are.
+	for _, kind := range []string{v1.OpsJobKind, authority.DownloadKind, authority.DumpLogKind, authority.PreflightKind} {
+		require.True(t, f.allowed(t, isolatedUser, isolatedUser, kind, v1.GetVerb), kind)
+		require.True(t, f.allowed(t, isolatedUser, isolatedUser, kind, v1.DeleteVerb), kind)
+		for _, verb := range []v1.RoleVerb{v1.GetVerb, v1.ListVerb, v1.CreateVerb, v1.DeleteVerb} {
+			require.False(t, f.allowed(t, isolatedUser, ptMember, kind, verb), "%s %s", verb, kind)
+		}
+	}
 	for _, kind := range []string{v1.WorkspaceKind, v1.NodeKind, v1.ClusterKind, v1.NodeFlavorKind, v1.NodeTemplateKind, v1.AddonKind,
 		v1.AddOnTemplateKind, v1.AddonSuiteKind, v1.ModelKind, authority.ImageRegisterKind, authority.ImageImportKind} {
 		for _, verb := range []v1.RoleVerb{v1.GetVerb, v1.ListVerb, v1.CreateVerb, v1.UpdateVerb, v1.DeleteVerb} {
@@ -278,7 +286,7 @@ func TestIsolatedUserEvents(t *testing.T) {
 		return sent
 	}
 	own := func(id string) string {
-		return `{"bool":{"filter":[{"term":{"involvedObject.name.keyword":"` + id + `"}},{"terms":{"involvedObject.kind.keyword":["PyTorchJob"]}}]}}`
+		return `{"bool":{"filter":[{"terms":{"involvedObject.name.keyword":["` + id + `"]}},{"terms":{"involvedObject.kind.keyword":["PyTorchJob"]}}]}}`
 	}
 	pods := func(names string) string {
 		return `{"bool":{"filter":[{"term":{"involvedObject.kind.keyword":"Pod"}},{"terms":{"involvedObject.name.keyword":[` + names + `]}}]}}`
@@ -290,6 +298,25 @@ func TestIsolatedUserEvents(t *testing.T) {
 	require.Contains(t, idle, own("idle"))
 	require.NotContains(t, idle, `:"Pod"`, "a workload without Pods")
 	require.NotContains(t, search(ptMember, "train"), "involvedObject.kind")
+}
+
+// The objects of a workload on the cluster are named and typed as the job-manager creates them.
+func TestEventObjectsOfAWorkload(t *testing.T) {
+	for kind, want := range map[string]struct{ names, kinds []string }{
+		common.PytorchJobKind:   {[]string{"w"}, []string{common.PytorchJobKind}},
+		common.DeploymentKind:   {[]string{"w"}, []string{common.DeploymentKind}},
+		common.RayJobKind:       {[]string{"w"}, []string{common.RayJobKind}},
+		common.AuthoringKind:    {[]string{"w"}, []string{common.PytorchJobKind}},
+		common.TorchFTKind:      {[]string{"w-0", "w-1", "w-2"}, []string{common.PytorchJobKind, common.DeploymentKind}},
+		common.AtomKind:         {[]string{"w-prefill", "w-decode", "w"}, []string{common.DeploymentKind}},
+		common.SGLangRouterKind: {[]string{"w-prefill", "w-decode", "w"}, []string{common.DeploymentKind}},
+	} {
+		w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}, Spec: v1.WorkloadSpec{
+			GroupVersionKind: v1.GroupVersionKind{Kind: kind, Version: "v1"}, Env: map[string]string{common.ReplicaCount: "2"}}}
+		names, kinds := eventObjects(w)
+		require.ElementsMatch(t, want.names, names, kind)
+		require.ElementsMatch(t, want.kinds, kinds, kind)
+	}
 }
 
 // Somebody else who resumes a workload of an isolated user does not lend it privileged containers: its owner may open a

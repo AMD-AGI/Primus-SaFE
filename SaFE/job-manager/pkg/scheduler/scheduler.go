@@ -1208,8 +1208,11 @@ func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 			pendingWorkloads, _ := commonworkload.GetWorkloadsOfWorkspace(ctx, r.Client,
 				workspace.Spec.Cluster, []string{workspace.Name}, filterFunc)
 			if len(pendingWorkloads) > 0 {
-				wait.message += fmt.Sprintf(". Blocked by earlier %d workloads, like %s",
-					len(pendingWorkloads), pendingWorkloads[0].Name)
+				wait.message += fmt.Sprintf(". Blocked by earlier %d workloads", len(pendingWorkloads))
+				// The owner of a workload without node volumes, an isolated user, may read their own only.
+				if !v1.IsNodeVolumesOff(w) {
+					wait.message += ", like " + pendingWorkloads[0].Name
+				}
 			}
 		}
 		if wait.reason == "" {

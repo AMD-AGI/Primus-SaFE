@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -412,6 +413,33 @@ func TestUpdateUnScheduledCountsQueuedByReason(t *testing.T) {
 	assert.Equal(t, queued(jmmetrics.QueueReasonQueuedBehind), 0.0)
 	assert.Equal(t, queued(jmmetrics.QueueReasonDependency), 1.0)
 	assert.Equal(t, queued(jmmetrics.QueueReasonOther), 1.0)
+}
+
+// The message of a workload that waits names an earlier one, but not to the owner of a workload without node volumes, who
+// may read their own workloads only.
+func TestQueueMessageNamesNoWorkloadToAnIsolatedUser(t *testing.T) {
+	for _, isolated := range []bool{false, true} {
+		first, earlier := schedWorkload("waiting"), schedWorkload("of-another-user")
+		for _, w := range []*v1.Workload{first, earlier} {
+			w.Spec.Workspace = "ws-message"
+			v1.SetLabel(w, v1.WorkspaceIdLabel, "ws-message")
+			v1.SetLabel(w, v1.ClusterIdLabel, "c1")
+			w.Status.Phase = v1.WorkloadPending
+		}
+		if isolated {
+			v1.SetAnnotation(first, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+		}
+		v1.SetAnnotation(earlier, v1.WorkloadScheduledAnnotation, "2026-12-24T00:00:00.000Z")
+		cli := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithStatusSubresource(first, earlier).WithObjects(first, earlier).Build()
+		ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-message"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
+		(&SchedulerReconciler{Client: cli}).updateUnScheduled(context.Background(), []*v1.Workload{first},
+			map[string]queueWait{first.Name: {message: InsufficientReason}}, ws)
+		jmmetrics.DeleteSchedulerWorkspaceSeries(ws.Name)
+		stored := &v1.Workload{}
+		assert.NilError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(first), stored))
+		assert.Assert(t, strings.Contains(stored.Status.Message, "Blocked by earlier 1 workloads"), stored.Status.Message)
+		assert.Equal(t, strings.Contains(stored.Status.Message, earlier.Name), !isolated)
+	}
 }
 
 // The queue series of a workspace go with it: on its delete event, and on a later pass

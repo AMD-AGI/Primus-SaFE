@@ -1174,7 +1174,12 @@ func (h *Handler) deleteModel(c *gin.Context) (interface{}, error) {
 	}
 
 	// 3. Safety check: Reject deletion if any running/pending workloads exist
+	scope, err := h.workloadScope(c)
+	if err != nil {
+		return nil, err
+	}
 	var runningWorkloads []string
+	others := 0
 	for _, w := range workloadList.Items {
 		// Check if workload is associated with this model via env variable
 		sourceModel := w.GetEnv("PRIMUS_SOURCE_MODEL")
@@ -1183,8 +1188,15 @@ func (h *Handler) deleteModel(c *gin.Context) (interface{}, error) {
 		}
 		phase := w.Status.Phase
 		if phase == v1.WorkloadRunning || phase == v1.WorkloadPending {
-			runningWorkloads = append(runningWorkloads, w.Name)
+			if scope.Includes(v1.GetUserId(&w), w.Spec.Workspace) {
+				runningWorkloads = append(runningWorkloads, w.Name)
+			} else {
+				others++
+			}
 		}
+	}
+	if others > 0 {
+		runningWorkloads = append(runningWorkloads, fmt.Sprintf("%d of other users", others))
 	}
 
 	if len(runningWorkloads) > 0 {

@@ -8,11 +8,14 @@ package authority
 import (
 	"context"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
@@ -47,18 +50,20 @@ func TestIsolationWithUnknownGroups(t *testing.T) {
 		{"no group isolates", []commonconfig.AuthGroupMapping{people}, true, nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			externalState.Store(&externalAuth{mappings: tt.mappings})
+			user := record(tt.groups)
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1.AddToScheme(scheme))
+			externalState.Store(&externalAuth{mappings: tt.mappings, client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(user).Build()})
 			viper.Set("auth.scim.enabled", tt.scim)
 			t.Cleanup(func() { externalState.Store(nil); viper.Set("auth.scim.enabled", nil) })
-			user := record(tt.groups)
 			ctx := WithRecordedGroups(context.Background(), user)
 			require.Equal(t, tt.want, IsIsolated(ctx, user))
 			if tt.want {
 				require.Equal(t, []v1.UserRole{v1.IsolatedUserRole}, extauth.ApplyOverlay(ctx, user).Spec.Roles)
 			}
 			builtin := WithoutIdentity(context.Background(), user.Name)
-			isolates := len(tt.mappings) > 1 || tt.mappings[0].Group == "agents"
-			require.Equal(t, isolates, IsIsolated(builtin, user), "a built-in credential, which carries no groups")
+			require.Equal(t, tt.want, IsIsolated(builtin, user), "a built-in session or API key")
+			require.Equal(t, tt.want, slices.Contains(builtinRoles(user.Name, user.Spec.Roles), v1.IsolatedUserRole), "POST /auth/verify")
 		})
 	}
 }
@@ -113,6 +118,34 @@ func TestIsolationOfAnAnswerWithoutGroups(t *testing.T) {
 			c, err = extParse(t, http.MethodGet, "/api/v1/workloads", e.jwt(claims))
 			require.NoError(t, err)
 			require.Equal(t, tt.want, IsIsolated(c.Request.Context(), user), "a JWT")
+		})
+	}
+}
+
+// Unknown groups take access away and give none: the isolated user role comes in place of the default role or a base role
+// that gives access, and not to a user whose base role only reads the own record.
+func TestUnknownGroupsGiveNoAccess(t *testing.T) {
+	agents := commonconfig.AuthGroupMapping{Group: "agents", Roles: []string{string(v1.IsolatedUserRole)}}
+	for _, tt := range []struct {
+		name         string
+		base         []string
+		stored, want []v1.UserRole
+	}{
+		{"no access", []string{"self-read"}, nil, []v1.UserRole{v1.SelfReadRole}},
+		{"no access, another role stored", []string{"self-read"}, []v1.UserRole{"ops"}, []v1.UserRole{v1.SelfReadRole, "ops"}},
+		{"default stored", []string{"self-read"}, []v1.UserRole{v1.DefaultRole}, []v1.UserRole{v1.IsolatedUserRole}},
+		{"default as the base", nil, nil, []v1.UserRole{v1.IsolatedUserRole}},
+		{"a base role of the deployment", []string{"team-reader"}, []v1.UserRole{"ops"}, []v1.UserRole{"ops", v1.IsolatedUserRole}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			externalState.Store(&externalAuth{mappings: []commonconfig.AuthGroupMapping{agents}})
+			viper.Set("users.base_roles", tt.base)
+			t.Cleanup(func() { externalState.Store(nil); viper.Set("users.base_roles", nil) })
+			user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "u"}, Spec: v1.UserSpec{Roles: tt.stored}}
+			ctx := WithoutIdentity(context.Background(), "u")
+			once := extauth.ApplyOverlay(ctx, user)
+			require.ElementsMatch(t, tt.want, once.Spec.Roles)
+			require.ElementsMatch(t, tt.want, extauth.ApplyOverlay(ctx, once).Spec.Roles, "applied twice")
 		})
 	}
 }

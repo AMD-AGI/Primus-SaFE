@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -179,7 +180,7 @@ func (a *OIDCAuthenticator) identity(std jwt.Claims, claims map[string]any) (*Id
 		Teams:         claimStrings(claims, a.cfg.TeamsClaim),
 		Jti:           std.ID,
 		Expiry:        std.Expiry.Time(),
-		GroupsUnknown: claims[a.cfg.GroupsClaim] == nil,
+		GroupsUnknown: !isStrings(claims[a.cfg.GroupsClaim]),
 	}
 	if id.ID == "" {
 		return nil, fmt.Errorf("%w: no %q claim", ErrUnauthenticated, a.cfg.IDClaim)
@@ -337,4 +338,13 @@ func tokenScopes(claims map[string]any) []string {
 		return strings.Fields(s)
 	}
 	return claimStrings(claims, "scp")
+}
+
+// isStrings reports whether a claim is a string or a list of strings. claimStrings leaves out anything else.
+func isStrings(claim any) bool {
+	if list, ok := claim.([]any); ok {
+		return !slices.ContainsFunc(list, func(e any) bool { _, ok := e.(string); return !ok })
+	}
+	_, ok := claim.(string)
+	return ok
 }

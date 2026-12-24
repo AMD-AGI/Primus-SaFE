@@ -164,6 +164,10 @@ func TestOIDCTellsUnknownGroupsFromNone(t *testing.T) {
 	}{
 		"absent": {nil, true}, "null": {map[string]any{"memberOf": nil}, true},
 		"empty": {map[string]any{"memberOf": []string{}}, false}, "one": {map[string]any{"memberOf": "ops"}, false},
+		"list":    {map[string]any{"memberOf": []string{"ops", "dev"}}, false},
+		"objects": {map[string]any{"memberOf": []any{map[string]any{"name": "ops"}}}, true},
+		"mixed":   {map[string]any{"memberOf": []any{"ops", 7}}, true},
+		"object":  {map[string]any{"memberOf": map[string]any{"name": "ops"}}, true},
 	} {
 		id, err := auth(a, f.sign("k1", tt.claims))
 		require.NoError(t, err)

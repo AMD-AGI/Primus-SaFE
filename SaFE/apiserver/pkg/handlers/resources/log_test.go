@@ -944,6 +944,28 @@ func TestCreateDumpLogJobInternal(t *testing.T) {
 	assert.Equal(t, job.Name, job2.Name)
 }
 
+// The job of another workload is never taken for the workload's own, whose logs its endpoint would give away: long ids
+// that differ only at the end have jobs of their own, and a job of the same name for another workload is refused.
+func TestDumpLogJobIsOfTheWorkload(t *testing.T) {
+	long := strings.Repeat("a", 57)
+	first, second := newWorkloadForLog(long+"-bcdfg", "c1", "ws-1"), newWorkloadForLog(long+"-bzzzz", "c1", "ws-1")
+	taken := succeededDumpLogJob("down-wl-1", "https://s3/other.tar.gz")
+	taken.Spec.Inputs = []v1.Parameter{{Name: v1.ParameterWorkload, Value: "down-wl-1"}}
+	h, user := newAdminHandlerWithObjects(first, second, taken)
+	req := &view.DownloadWorkloadLogRequest{TimeoutSecond: 60}
+	names := map[string]bool{}
+	for _, w := range []*v1.Workload{first, second, first} {
+		job, err := h.createDumpLogJobInternal(t.Context(), w, user, req)
+		testifyassert.NoError(t, err)
+		testifyassert.LessOrEqual(t, len(job.Name), 63)
+		testifyassert.Equal(t, w.Name, job.GetParameter(v1.ParameterWorkload).Value)
+		names[job.Name] = true
+	}
+	testifyassert.Len(t, names, 2)
+	_, err := h.createDumpLogJobInternal(t.Context(), newWorkloadForLog("wl-1", "c1", "ws-1"), user, req)
+	testifyassert.Error(t, err)
+}
+
 func TestWaitForDumpLogJobCompletion(t *testing.T) {
 	// Succeeded -> returns endpoint URL immediately.
 	h, _ := newAdminHandlerWithObjects(succeededDumpLogJob("job-ok", "https://s3/log.tar.gz"))
@@ -988,6 +1010,7 @@ func TestDownloadWorkloadLogHandler(t *testing.T) {
 		// Pre-seed the dump-log job so createDumpLogJobInternal returns it and
 		// waitForDumpLogJobCompletion immediately reads the endpoint output.
 		dumpJob := succeededDumpLogJob("down-wl-1", "https://s3/wl-1.tar.gz")
+		dumpJob.Spec.Inputs = []v1.Parameter{{Name: v1.ParameterWorkload, Value: "wl-1"}}
 		h, user := newAdminHandlerWithObjects(wl, dumpJob)
 
 		rsp := httptest.NewRecorder()

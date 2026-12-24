@@ -7,6 +7,7 @@ package resources
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -228,19 +229,17 @@ func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view
 	if err != nil || scope.OwnOnly(workload.Spec.Workspace) == "" {
 		return err
 	}
+	workload = workload.DeepCopy()
 	pods, err := h.podNamesOfWorkload(c.Request.Context(), workload)
 	if err != nil {
 		return err
 	}
 	const name, kind = "involvedObject.name.keyword", "involvedObject.kind.keyword"
-	var kinds []string
-	for _, gvk := range commonworkload.GetWorkloadGVK(workload) {
-		kinds = append(kinds, gvk.Kind)
-	}
+	names, kinds := eventObjects(workload)
 	all := func(filters ...map[string]any) map[string]any {
 		return map[string]any{"bool": map[string]any{"filter": filters}}
 	}
-	objects := []map[string]any{all(map[string]any{"term": map[string]any{name: workload.Name}},
+	objects := []map[string]any{all(map[string]any{"terms": map[string]any{name: names}},
 		map[string]any{"terms": map[string]any{kind: kinds}})}
 	if len(pods) > 0 {
 		objects = append(objects, all(map[string]any{"term": map[string]any{kind: common.PodKind}},
@@ -251,13 +250,44 @@ func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view
 	return nil
 }
 
-// podNamesOfWorkload returns the names of the Pods recorded for the current run of a workload.
+// eventObjects returns the names and the kinds of the objects the job-manager creates for a workload on its cluster.
+func eventObjects(workload *v1.Workload) (names, kinds []string) {
+	names = []string{workload.Name}
+	for _, gvk := range commonworkload.GetWorkloadGVK(workload) {
+		kinds = append(kinds, gvk.Kind)
+	}
+	switch {
+	case commonworkload.IsAuthoring(workload):
+		kinds = []string{common.PytorchJobKind}
+	case commonworkload.IsTorchFT(workload):
+		// The lighthouse is group 0, and the replica groups follow.
+		groups, _ := commonworkload.GetReplicaCount(workload, common.ReplicaCount)
+		names = nil
+		for i := 0; i <= groups; i++ {
+			names = append(names, workload.Name+"-"+strconv.Itoa(i))
+		}
+	case commonworkload.IsAtom(workload) || commonworkload.IsSGLangRouter(workload):
+		names = nil
+		for _, role := range []string{common.AtomRolePrefill, common.AtomRoleDecode, common.AtomRoleRouter} {
+			names = append(names, commonworkload.AtomRoleObjectName(workload.Name, role))
+		}
+	}
+	return names, kinds
+}
+
+// podNamesOfWorkload returns the names of the Pods recorded for the current run of a workload. It takes the environment
+// of a workload that was read without it from the record.
 func (h *Handler) podNamesOfWorkload(ctx context.Context, workload *v1.Workload) ([]string, error) {
 	pods := workload.Status.Pods
 	if commonconfig.IsDBEnable() {
 		record, err := h.dbClient.GetWorkload(ctx, workload.Name)
 		if err != nil {
 			return nil, err
+		}
+		if str := dbutils.ParseNullString(record.Env); str != "" && workload.Spec.Env == nil {
+			if err = json.Unmarshal([]byte(str), &workload.Spec.Env); err != nil {
+				return nil, err
+			}
 		}
 		rows, err := h.dbClient.ListWorkloadPods(ctx, workload.Name, dbutils.ParseNullString(record.WorkloadUId))
 		if err != nil {
@@ -706,15 +736,26 @@ func (h *Handler) downloadWorkloadLog(c *gin.Context) (*view.DownloadWorkloadLog
 	return &view.DownloadWorkloadLogResponse{DownloadURL: downloadURL}, nil
 }
 
-// createDumpLogJobInternal creates a DumpLog OpsJob for the specified workload.
+// dumpLogJobId returns the id of the job that dumps the logs of a workload for a download. An id that would be too long
+// ends in a hash of the workload's, so that two workloads never share a job.
+func dumpLogJobId(workloadId string) string {
+	jobId := "down-" + workloadId
+	if len(jobId) <= commonutils.MaxNameLength {
+		return jobId
+	}
+	hash := fmt.Sprintf("-%x", sha256.Sum256([]byte(workloadId)))[:17]
+	return strings.TrimRight(jobId[:commonutils.MaxNameLength-len(hash)], "-.") + hash
+}
+
+// createDumpLogJobInternal creates a DumpLog OpsJob for the specified workload, or returns the one it has.
 func (h *Handler) createDumpLogJobInternal(ctx context.Context,
 	workload *v1.Workload, requestUser *v1.User, req *view.DownloadWorkloadLogRequest) (*v1.OpsJob, error) {
-	jobId := "down-" + workload.Name
-	if len(jobId) > commonutils.MaxNameLength {
-		jobId = jobId[:commonutils.MaxNameLength]
-	}
+	jobId := dumpLogJobId(workload.Name)
 	job := &v1.OpsJob{}
 	if h.Get(ctx, client.ObjectKey{Name: jobId}, job) == nil {
+		if of := job.GetParameter(v1.ParameterWorkload); of == nil || of.Value != workload.Name {
+			return nil, commonerrors.NewConflict(fmt.Sprintf("the job %s is not of the workload %s", jobId, workload.Name))
+		}
 		return job, nil
 	}
 	// Build the OpsJob

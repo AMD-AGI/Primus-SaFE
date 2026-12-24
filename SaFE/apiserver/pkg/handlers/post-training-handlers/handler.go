@@ -179,6 +179,17 @@ func (h *Handler) authorize(c *gin.Context, verb v1.RoleVerb, workspace, owner, 
 	return h.authorizeKinds(c, verb, workspace, owner, name, kinds...)
 }
 
+// authorizeList checks that the requesting user may list the runs of a workspace. It returns the id of a user who may
+// read their own workloads there only, whose list holds their own runs, and "" for another one.
+func (h *Handler) authorizeList(c *gin.Context, workspace string) (ownOnly string, err error) {
+	scope, err := h.access.WorkloadScope(c)
+	if err != nil {
+		return "", err
+	}
+	ownOnly = scope.OwnOnly(workspace)
+	return ownOnly, h.authorize(c, v1.ListVerb, workspace, ownOnly, "", 0)
+}
+
 // authorizeKinds checks that the requesting user may act with verb on each resource kind in a workspace.
 func (h *Handler) authorizeKinds(c *gin.Context, verb v1.RoleVerb, workspace, owner, name string,
 	kinds ...string) error {

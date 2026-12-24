@@ -35,23 +35,27 @@ func TestWorkloadScopeFollowsTheRules(t *testing.T) {
 		custom("own", []string{authority.GrantedOwner}, v1.AllVerb),
 		custom("creator", []string{authority.GrantedWorkspaceUser}, v1.CreateVerb),
 		custom("reader", []string{authority.GrantedWorkspaceUser}, v1.GetVerb),
-		custom("everybody", nil, v1.AllVerb))
+		custom("everybody", nil, v1.AllVerb),
+		&v1.Role{ObjectMeta: metav1.ObjectMeta{Name: "nodes"}, Rules: []v1.PolicyRule{{Resources: []string{"node", "workspace"},
+			GrantedUsers: []string{authority.GrantedWorkspaceUser}, Verbs: []v1.RoleVerb{v1.GetVerb, v1.ListVerb}}}})
 	cases := map[string]struct {
 		roles   []v1.UserRole
 		managed []string
 		limited bool
 	}{
-		"isolated":              {[]v1.UserRole{v1.IsolatedUserRole}, nil, true},
-		"isolated-manager":      {[]v1.UserRole{v1.IsolatedUserRole}, []string{"managed"}, true},
-		"self-read-manager":     {[]v1.UserRole{v1.SelfReadRole}, []string{"managed"}, false},
-		"default":               {[]v1.UserRole{v1.DefaultRole}, nil, false},
-		"admin":                 {[]v1.UserRole{v1.SystemAdminRole}, nil, false},
-		"readonly":              {[]v1.UserRole{v1.SystemAdminReadonlyRole}, nil, false},
-		"custom-own":            {[]v1.UserRole{"own"}, nil, true},
-		"custom-creator":        {[]v1.UserRole{"own", "creator"}, nil, true},
-		"custom-reader":         {[]v1.UserRole{"own", "reader"}, nil, false},
-		"custom-everybody":      {[]v1.UserRole{"everybody"}, nil, false},
-		"a-role-that-is-absent": {[]v1.UserRole{"absent"}, nil, true},
+		"isolated":          {[]v1.UserRole{v1.IsolatedUserRole}, nil, true},
+		"isolated-manager":  {[]v1.UserRole{v1.IsolatedUserRole}, []string{"managed"}, true},
+		"self-read-manager": {[]v1.UserRole{v1.SelfReadRole}, []string{"managed"}, false},
+		"default":           {[]v1.UserRole{v1.DefaultRole}, nil, false},
+		"admin":             {[]v1.UserRole{v1.SystemAdminRole}, nil, false},
+		"readonly":          {[]v1.UserRole{v1.SystemAdminReadonlyRole}, nil, false},
+		"custom-own":        {[]v1.UserRole{"own"}, nil, true},
+		"custom-creator":    {[]v1.UserRole{"own", "creator"}, nil, true},
+		"custom-reader":     {[]v1.UserRole{"own", "reader"}, nil, false},
+		"custom-everybody":  {[]v1.UserRole{"everybody"}, nil, false},
+		// The no-access gate refuses a user no role gives anything (HoldsNoAccess).
+		"a-role-that-is-absent": {[]v1.UserRole{"absent"}, nil, false},
+		"custom-node-reader":    {[]v1.UserRole{v1.SelfReadRole, "nodes"}, nil, false},
 	}
 	for name, tt := range cases {
 		builder = builder.WithObjects(&v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: tt.roles,
@@ -84,4 +88,36 @@ func TestWorkloadScopeFollowsTheRules(t *testing.T) {
 	}
 	_, err := access.WorkloadScope(request("gone"))
 	require.Error(t, err)
+}
+
+// An isolated user is limited also while the Role object is missing, as before the chart that has it is installed.
+func TestWorkloadScopeWithoutTheRoleObject(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	lead := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "lead"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.IsolatedUserRole},
+		Resources: map[string][]string{common.UserManagedWorkspaces: {"managed"}}}}
+	access := &authority.AccessController{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(lead).Build()}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Set(common.UserId, "lead")
+	scope, err := access.WorkloadScope(c)
+	require.NoError(t, err)
+	require.Equal(t, "lead", scope.OwnOnly(""))
+	require.Empty(t, scope.OwnOnly("managed"))
+}
+
+// A record that stores the default role next to the isolated user role, as one written before the admission webhook knew
+// the latter does, gives what the isolated user role does.
+func TestDefaultStoredNextToTheIsolatedUserRole(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "agent"}, Spec: v1.UserSpec{
+		Roles: []v1.UserRole{v1.IsolatedUserRole, v1.DefaultRole}, Resources: map[string][]string{common.UserWorkspaces: {"ws"}}}}
+	access := &authority.AccessController{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(authtest.ChartRoles(t)...).Build()}
+	for owner, want := range map[string]bool{"agent": true, "somebody": false} {
+		got, err := access.Allowed(authority.AccessInput{Context: t.Context(), ResourceKind: v1.WorkloadKind, ResourceOwner: owner,
+			Verb: v1.GetVerb, Workspaces: []string{"ws"}, User: user})
+		require.NoError(t, err)
+		require.Equal(t, want, got, owner)
+	}
 }

@@ -302,6 +302,14 @@ func (h *ImageHandler) listExportedImage(c *gin.Context) (interface{}, error) {
 
 	// Build SQL query for export jobs from ops_job table
 	dbSql, orderBy := buildExportImageJobQuery(query)
+	// An image saved from a container holds what the container did, and is listed with its workload.
+	scope, err := h.accessController.WorkloadScope(c)
+	if err != nil {
+		return nil, err
+	}
+	if userId := scope.OwnOnly(""); userId != "" {
+		dbSql = sqrl.And{dbSql, sqrl.Eq{dbClient.GetFieldTag(dbClient.GetOpsJobFieldTags(), "UserId"): userId}}
+	}
 
 	// Query export jobs from ops_job table
 	jobs, err := h.dbClient.SelectJobs(c, dbSql, orderBy, query.PageSize, (query.PageNum-1)*query.PageSize)

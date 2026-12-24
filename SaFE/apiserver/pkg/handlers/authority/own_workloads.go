@@ -57,9 +57,10 @@ func (a *AccessController) WorkloadScope(c *gin.Context) (*WorkloadScope, error)
 		managed: commonuser.GetManagedWorkspace(user)}, nil
 }
 
-// readsOwnWorkloadsOnly reports whether no role gives the user get on the workloads of others: a rule does when it grants
-// it to the members of a workspace or to everybody. Administrators read all. The manager of a workspace whose roles say
-// nothing about workloads is not limited here: that access comes from managing it.
+// readsOwnWorkloadsOnly reports whether the roles give the user get on the user's own workloads, by a rule that grants it
+// to their owner, and not on those of others, by one that grants it to the members of a workspace or to everybody.
+// Administrators read all. Roles that say nothing about workloads do not limit the user here. The isolated user role does
+// also while its Role object is missing.
 func readsOwnWorkloadsOnly(user *v1.User, roles []*v1.Role) bool {
 	if user.IsSystemAdmin() || user.IsSystemAdminReadonly() {
 		return false
@@ -80,7 +81,7 @@ func readsOwnWorkloadsOnly(user *v1.User, roles []*v1.Role) bool {
 			own = own || slices.Contains(r.GrantedUsers, GrantedOwner)
 		}
 	}
-	return own || len(commonuser.GetManagedWorkspace(user)) == 0
+	return own || commonuser.ReplacesBaseRoles(user.Spec.Roles)
 }
 
 // RequireOthersWorkloads refuses a user who may read the user's own workloads only, for a route that answers about the

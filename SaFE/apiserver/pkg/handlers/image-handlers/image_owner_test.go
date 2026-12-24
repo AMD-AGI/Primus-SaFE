@@ -6,12 +6,15 @@
 package image_handlers
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
+	sqrl "github.com/Masterminds/squirrel"
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
@@ -40,6 +43,7 @@ const (
 	bobId, bobName     = "bob-id", "Bob"
 	adminId, adminName = "admin-id", "Admin"
 	readonlyId         = "readonly-id"
+	agentId            = "agent-id"
 	aliceSecret        = "alice-image-secret"
 	sharedSecret       = "shared-image-secret"
 )
@@ -60,7 +64,7 @@ func ownerHandler(t *testing.T, m *mock_client.MockInterface) *ImageHandler {
 		}
 		return u
 	}
-	objs := append(authtest.ChartRoles(t), user(aliceId, v1.DefaultRole), user(bobId, v1.DefaultRole),
+	objs := append(authtest.ChartRoles(t), user(aliceId, v1.DefaultRole), user(bobId, v1.DefaultRole), user(agentId, v1.IsolatedUserRole),
 		user(adminId, v1.SystemAdminRole), user(readonlyId, v1.SystemAdminReadonlyRole),
 		&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "team"},
 			Spec: v1.WorkspaceSpec{ImageSecrets: []corev1.ObjectReference{{Name: sharedSecret}}}})
@@ -252,4 +256,26 @@ func TestNewImportedImageRecordsTheCreator(t *testing.T) {
 	require.Equal(t, "Import from src:tag", image.Description)
 	require.Equal(t, common.ImageImportPendingStatus, image.Status)
 	require.Equal(t, &RelationDigest{Size: 3}, image.RelationDigest["linux/amd64"])
+}
+
+// An image saved from a container is listed with its workload and holds what the container did: a user whose roles give
+// access to their own workloads only is listed the images they saved, whichever user the request names.
+func TestSavedImagesOfAnIsolatedUser(t *testing.T) {
+	for user, limited := range map[string]bool{agentId: true, aliceId: false, adminId: false} {
+		m := mock_client.NewMockInterface(gomock.NewController(t))
+		check := func(q sqrl.Sqlizer) {
+			cond, args, err := q.ToSql()
+			require.NoError(t, err)
+			require.Equal(t, limited, strings.Contains(cond, "user_id = ") && slices.Contains(args, any(user)), "%s: %s %v", user, cond, args)
+		}
+		m.EXPECT().SelectJobs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, q sqrl.Sqlizer, _ []string, _, _ int) ([]*dbclient.OpsJob, error) {
+				check(q)
+				return nil, nil
+			})
+		m.EXPECT().CountJobs(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, q sqrl.Sqlizer) (int, error) { check(q); return 0, nil })
+		_, err := ownerHandler(t, m).listExportedImage(ownerCtx(t, user, user, http.MethodGet, "", nil))
+		require.NoError(t, err)
+	}
 }

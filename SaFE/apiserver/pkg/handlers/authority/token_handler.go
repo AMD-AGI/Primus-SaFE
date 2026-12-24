@@ -68,7 +68,7 @@ func WithoutIdentity(ctx context.Context, userId string) context.Context {
 	if st == nil {
 		return ctx
 	}
-	return extauth.WithOverlay(ctx, builtinOverlay(st, userId))
+	return extauth.WithOverlay(ctx, builtinOverlay(ctx, st, userId))
 }
 
 // WithRecordedGroups returns ctx for a user authenticated by a credential the apiserver accepts on
@@ -97,20 +97,19 @@ func WithRecordedGroups(ctx context.Context, user *v1.User) context.Context {
 
 // builtinOverlay is the overlay of a user a built-in credential authenticated in external mode:
 // no identity provider vouched for it, so it adds nothing and the platform roles are not kept. The
-// groups of the user are not known (isolateUnknown).
-func builtinOverlay(st *externalAuth, userId string) *extauth.Overlay {
+// recorded groups of the user can only isolate the user (isolateAsRecorded).
+func builtinOverlay(ctx context.Context, st *externalAuth, userId string) *extauth.Overlay {
 	o := extauth.MapGroups(userId, nil, st.mappings, false)
-	isolateUnknown(st, o)
+	st.isolateAsRecorded(ctx, o)
 	return o
 }
 
-// isolateUnknown gives the isolated user role to a user whose groups are not known, when
-// auth.group_mappings grants that role to a group: the user may be in it, and the stored roles would give
-// more access than the identity does. Without such a mapping it changes nothing.
+// isolateUnknown isolates a user whose groups are not known, when auth.group_mappings grants the isolated
+// user role to a group: the user may be in it, and the stored roles would give more access than the identity
+// does. It gives no access to a user who has none (Overlay.IsolateUnknown). Without such a mapping it changes
+// nothing.
 func isolateUnknown(st *externalAuth, o *extauth.Overlay) {
-	if st.groupsIsolate() {
-		o.Roles = append(o.Roles, v1.IsolatedUserRole)
-	}
+	o.IsolateUnknown = st.groupsIsolate()
 }
 
 // groupsIsolate reports whether auth.group_mappings grants the isolated user role to a group.
@@ -148,7 +147,7 @@ func builtinRoles(userId string, stored []v1.UserRole) []v1.UserRole {
 	if st == nil {
 		return stored
 	}
-	ctx := extauth.WithOverlay(context.Background(), builtinOverlay(st, userId))
+	ctx := extauth.WithOverlay(context.Background(), builtinOverlay(context.Background(), st, userId))
 	user := extauth.ApplyOverlay(ctx, &v1.User{
 		ObjectMeta: metav1.ObjectMeta{Name: userId},
 		Spec:       v1.UserSpec{Roles: stored},

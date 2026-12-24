@@ -69,9 +69,9 @@ which reads the logs there. The user cannot choose the `workloadId`, and the eve
 own object and Pods, without those of a Service. A workload created before the user
 had the role can be seen, stopped and deleted, and has to be created again to change it or open a shell.
 The kinds whose Pods read the other Pods of the workspace are refused too: MonarchJob, InferaDeployment and
-DynamoDeployment. The user sees the alerts, GPU statistics and post-training runs of their own workloads only, and
-a node without the workloads of others. The evaluation tasks, the GitHub workflow runs and the pages that read the
-`/lens/v1` routes, which cover the workloads of every user, are closed. The user cannot delete their own account.
+DynamoDeployment. The user sees the alerts, GPU statistics, post-training runs, evaluation tasks, ops jobs and
+saved images of their own only, and a node without the workloads of others. The GitHub workflow runs and the pages that
+read the `/lens/v1` routes, which cover the workloads of every user, are closed. The user cannot delete their own account.
 
 What a user may see follows from the rules of the `Role` objects (chart `primus-safe-cr`), not from the name of the
 role: these limits apply to every user whose roles grant `get` on `workload` to its `owner` only, outside the

@@ -6,16 +6,25 @@
 package model_handlers
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
+	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority/authtest"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mock_client "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
+	sqrl "github.com/Masterminds/squirrel"
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
 	testifyassert "github.com/stretchr/testify/assert"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"gotest.tools/assert"
@@ -669,4 +678,57 @@ func TestJudgeConfigStruct(t *testing.T) {
 
 	assert.Equal(t, configLocal.ServiceId, "workload-judge-001")
 	assert.Equal(t, configLocal.ServiceType, EvalServiceTypeLocalWorkload)
+}
+
+// An isolated user lists, reads, stops and deletes their own evaluation tasks only; other users are not limited.
+func TestEvaluationTasksOfAnIsolatedUser(t *testing.T) {
+	user := func(name string, role v1.UserRole) *v1.User {
+		return &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: []v1.UserRole{role}}}
+	}
+	cli := ctrlfake.NewClientBuilder().WithScheme(modelScheme(t)).WithObjects(append(authtest.ChartRoles(t),
+		user("agent", v1.IsolatedUserRole), user("member", v1.DefaultRole))...).Build()
+	for _, tt := range []struct {
+		caller, owner string
+		allowed       bool
+	}{{"agent", "agent", true}, {"agent", "member", false}, {"agent", "", false}, {"member", "agent", true}} {
+		t.Run(tt.caller+" task of "+tt.owner, func(t *testing.T) {
+			m := mock_client.NewMockInterface(gomock.NewController(t))
+			h := &Handler{dbClient: m, k8sClient: cli, accessController: &authority.AccessController{Client: cli}}
+			m.EXPECT().GetEvaluationTask(gomock.Any(), "t1").Return(&dbclient.EvaluationTask{TaskId: "t1", UserId: tt.owner,
+				Workspace: "ws1", Status: dbclient.EvaluationTaskStatusRunning}, nil).AnyTimes()
+			calls := 0
+			if tt.allowed {
+				calls = 1
+			}
+			m.EXPECT().SetEvaluationTaskDeleted(gomock.Any(), "t1").Return(nil).Times(calls)
+			m.EXPECT().UpdateEvaluationTaskStatus(gomock.Any(), "t1", dbclient.EvaluationTaskStatusCancelled).Return(nil).Times(calls)
+			for name, handler := range map[string]gin.HandlerFunc{"get": h.GetEvaluationTask, "report": h.GetEvaluationReport,
+				"stop": h.StopEvaluationTask, "delete": h.DeleteEvaluationTask} {
+				c, w := evalCtx(t, gin.Params{{Key: "id", Value: "t1"}})
+				c.Set(common.UserId, tt.caller)
+				handler(c)
+				want := http.StatusForbidden
+				if tt.allowed {
+					want = http.StatusOK
+				}
+				testifyassert.Equal(t, want, w.Code, "%s: %s", name, w.Body.String())
+			}
+			check := func(q sqrl.Sqlizer) {
+				cond, args, err := q.ToSql()
+				testifyassert.NoError(t, err)
+				testifyassert.Equal(t, tt.caller == "agent", strings.Contains(cond, "user_id = ") && slices.Contains(args, any("agent")), cond)
+			}
+			m.EXPECT().CountEvaluationTasks(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, q sqrl.Sqlizer) (int, error) { check(q); return 0, nil })
+			m.EXPECT().SelectEvaluationTasks(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, q sqrl.Sqlizer, _ []string, _, _ int) ([]*dbclient.EvaluationTask, error) {
+					check(q)
+					return nil, nil
+				})
+			c, w := evalCtx(t, nil)
+			c.Set(common.UserId, tt.caller)
+			h.ListEvaluationTasks(c)
+			assert.Equal(t, http.StatusOK, w.Code)
+		})
+	}
 }

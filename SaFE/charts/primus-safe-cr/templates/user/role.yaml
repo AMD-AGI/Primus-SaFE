@@ -286,6 +286,10 @@ rules:
     - workload/low-priority
     - workload/med-priority
     - secret
+    - opsjob
+    - opsjob/preflight
+    - opsjob/download
+    - opsjob/dumplog
   grantedUsers:
     - owner
   verbs:

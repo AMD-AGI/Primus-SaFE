@@ -216,6 +216,15 @@ func TestPoolLimitSentence(t *testing.T) {
 	}
 }
 
+// TestHoldersAreNotNamedToAnIsolatedUser checks that the holders of the slots are not read for a workload without node
+// volumes, whose owner may read their own workloads only.
+func TestHoldersAreNotNamedToAnIsolatedUser(t *testing.T) {
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
+	assert.True(t, namesHolders(w))
+	v1.SetAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+	assert.False(t, namesHolders(w))
+}
+
 // TestAccountLimitSentenceNamesHolders checks when the slot holders are named.
 func TestAccountLimitSentenceNamesHolders(t *testing.T) {
 	now := time.Now()
