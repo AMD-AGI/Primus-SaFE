@@ -116,6 +116,8 @@ expect:
   [Manage access & quota → Registry secret](/administration/manage-access-and-quota#registry-secret-to-pull-private-images).
   The **Secret** list offers image secrets only, and the API rejects any other type.
 - The secret's **server** entry must match the registry domain in **Source**.
+- You can use an image secret that you may read, or one that is bound to a workspace you are a member
+  of. Any other secret is refused with `403`.
 - The secret is used only to sign in to the **source** registry during the import. The platform
   keeps its ID with the image so that a retry can use it again.
 - Imported images are stored in the `sync` project, which the platform keeps **public**. Pulling an
@@ -136,7 +138,8 @@ expect:
 The row action **Retry** is enabled only for `Pending` versions. A `Failed` version still counts as
 an existing image, so importing the same source again only reports it as already existing. To start
 over, **Delete** the version and import again. Over the API,
-`PUT /api/v1/images/<id>/importing:retry` runs the import again for an existing record.
+`PUT /api/v1/images/<id>/importing:retry` runs the import again for an existing record. Only the user
+who imported the version, or a system administrator, can retry or delete it.
 
 ### Import with the API
 
@@ -166,8 +169,8 @@ Use `alreadyImageId` to tell the two cases apart: `state` is always `0`. Follow 
   is not checked for its platform.
 - **A default registry must exist.** Without one, the import fails with
   `Default push registry not exist. Please contact your administrator`.
-- **Who can import:** every user who holds the `default` role. It grants all actions on imported
-  images: import, list, retry and delete. A user who holds only `self-read` cannot import, list or
+- **Who can import:** every user who holds the `default` role. They can import and list images, and
+  retry or delete the ones they imported. A user who holds only `self-read` cannot import, list or
   delete imported images — see [Add users & assign access](/administration/manage-users).
 
 ## Save a dev box as an image
@@ -333,7 +336,7 @@ failed save, `log` holds the reason. `ready=true` returns only `Succeeded` saves
 
 ## Who can see and delete images
 
-**Imported and saved images are shared; the platform does not keep them private to the user who created them.**
+**Other users can see and use the images you import or save. Only you, or a system administrator, can delete them.**
 
 - **Artifacts → Images** lists every imported image, whoever imported it. The console does not
   filter the list by user.
@@ -362,11 +365,20 @@ cleanup: as admin, delete the imported version with its Delete row action
   succeeds even if the registry cleanup fails. Deleting an image that is still importing also
   tries to cancel the import.
 - The delete calls — `DELETE /api/v1/images/<id>` and `DELETE /api/v1/images/custom/<jobId>` —
-  check only that the caller may delete images. The `default` role grants that to every user, and
-  the calls do not compare the caller with whoever imported or saved the image. So any user who
-  holds the `default` role can delete an image that someone else imported or saved.
+  answer `403` to anyone but the user who imported or saved the image and system administrators.
 
-:::warning Do not rely on an image being protected from other users
+<!-- @test
+mode: contract
+priority: P2
+personas: [admin, member]
+preconditions: [running-cluster, harbor-registry]
+do: as admin import docker.io/library/busybox:1.36, then as a member send DELETE /api/v1/images/<id> for that version
+expect:
+  - the answer is 403 and the version is still in the Images list
+cleanup: as admin, delete the imported version with its Delete row action
+-->
+
+:::warning Keep the source of an image you depend on
 Keep the source of anything you depend on. An imported image can be imported again from its
 source. A saved image cannot be rebuilt from anywhere, so write down how you built it, and keep a
 copy outside the platform registry if you cannot afford to lose it.

@@ -26,10 +26,10 @@ The result is named `{registry}/custom/{path}:{YYYYMMDDHHMMSS}-{random}` (the Op
 
 ### [g2-06] Who can import and delete images and configure registries? Can I delete an image someone else imported?
 Mark: doc | docs-site: covered
-Source: Primus-SaFE@a852724ed: SaFE/charts/primus-safe-cr/templates/user/role.yaml:100-109,142-148,249-267; SaFE/apiserver/pkg/handlers/image-handlers/image.go:76-114,161-200,221-285; SaFE/apiserver/pkg/handlers/image-handlers/image_registry.go:24-100; SaFE/apiserver/pkg/handlers/authority/types.go:19-20; SaFE/apiserver/pkg/handlers/authority/access_controller.go:257-269
+Source: Primus-SaFE@a852724ed: SaFE/charts/primus-safe-cr/templates/user/role.yaml:100-109,142-148,249-267; SaFE/apiserver/pkg/handlers/image-handlers/image_registry.go:24-100; SaFE/apiserver/pkg/handlers/authority/types.go:19-20; SaFE/apiserver/pkg/handlers/authority/access_controller.go:257-269; SaFE/docs/apis/image.md:99,109,143 and SaFE/apiserver/pkg/handlers/image-handlers/image.go:77-101,165-196,226-253,872-896 and image_owner.go:28-67 (@88f735cbd)
 Doc: https://amd-agi.github.io/Primus-SaFE/tasks/manage-images/
 
-The default role's grant on `imageimport` is all users, all verbs [doc]: any default-role user can import, list, retry and delete. The delete endpoint (imported images and Save Image results) only checks this verb and does not compare with the image creator, and the list is not filtered by user either — so any user who holds the default role can delete images that others imported or saved [doc]. Registry configuration (create, modify and delete on `/api/v1/image-registries`): the default role has only get/list, and writing needs system-admin. A user who holds only the `self-read` role (just logged in) can use none of the image or registry actions.
+You cannot delete an image of someone else: only the user who created the image and a system-admin can delete it (imported images and Save Image results alike) or retry its import; others get 403 "only the user who created the image or a system administrator can do this" [doc]. Versions before 88f735cbd did not compare the creator. To have such an image deleted, ask its creator or a system-admin. Any default-role user can import and list; the list is not filtered by user, so you can see and use images of others, but not the `secretId` they were imported with [doc]. Registry configuration (create, modify and delete on `/api/v1/image-registries`): the default role has only get/list, and writing needs system-admin. A user who holds only the `self-read` role (just logged in) can use none of the image or registry actions.
 
 ### [g2-19] How do I preheat an image (Preheat)? Who can do it?
 Mark: doc | docs-site: covered
@@ -42,4 +42,4 @@ Console Artifacts → Images → Preheat tab, choose the Image and the Workspace
 
 Answer from the code and say so; items marked [unconfirmed] need confirmation from the SaFE maintainers.
 
-- Found by reading the code, not run; SaFE maintainers need to confirm whether this is intended: on import, getAndValidateImageSecret only checks that the secret exists and is image-type and does not verify the caller's permission on that secret (image.go:752-761,1813-1833) [unconfirmed: inferred from code, not run].
+- None known (@88f735cbd).
