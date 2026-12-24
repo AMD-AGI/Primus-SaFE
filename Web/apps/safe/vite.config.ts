@@ -16,9 +16,8 @@ export default defineConfig(({ mode }) => {
   // the main API target still hosts an older PrimusClaw build while a newer
   // one lives on a separate environment (e.g. core42 vs. oci-slc).
   const CLAW_TARGET = env.PROXY_CLAW_TARGET || API_TARGET
+  const IDENTITY_TARGET = env.PROXY_IDENTITY_TARGET || API_TARGET
   const WS_TARGET = env.PROXY_WS_TARGET || API_TARGET.replace(/^http/, 'ws')
-  const MCP_TARGET = env.PROXY_MCP_TARGET || API_TARGET
-  const MCP_REWRITE_PREFIX = env.PROXY_MCP_REWRITE_PREFIX || '/mcp'
   const DEV_DOMAIN = env.PROXY_DEV_DOMAIN || 'localhost'
   const ALLOWED_DEV_HOSTS = Array.from(new Set([DEV_DOMAIN, 'app.safe-primus.ai']))
 
@@ -74,6 +73,11 @@ export default defineConfig(({ mode }) => {
           changeOrigin: true,
           secure: false,
         },
+        '/identity': {
+          target: IDENTITY_TARGET,
+          changeOrigin: true,
+          secure: false,
+        },
         '/ws': {
           target: WS_TARGET,
           ws: true,
@@ -98,13 +102,6 @@ export default defineConfig(({ mode }) => {
               }
             })
           },
-        },
-        '/mcp-proxy': {
-          target: MCP_TARGET,
-          changeOrigin: true,
-          secure: false,
-          timeout: 30000,
-          rewrite: (path) => path.replace(/^\/mcp-proxy/, MCP_REWRITE_PREFIX),
         },
       },
     },

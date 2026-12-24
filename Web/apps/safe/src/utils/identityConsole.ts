@@ -95,3 +95,29 @@ export function teamApprovalsUrl(base: string | null | undefined): string {
   const root = consoleBase(base)
   return root ? `${root}/approvals` : ''
 }
+
+/**
+ * Where a person who may not sign in yet asks for access, or '' when there is none. Only an identity console on this
+ * console's origin counts: the service takes the request from its own origin only.
+ */
+export function accessRequestsUrl(base: string | null | undefined): string {
+  const root = consoleBase(base)
+  return root.startsWith('/') ? `${root}/api/v1/access-requests` : ''
+}
+
+/** Asks the identity service to let a person (NTID or e-mail) sign in. A refusal throws with the reason to show. */
+export async function requestAccess(url: string, identifier: string): Promise<void> {
+  const res = await fetch(url, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier }),
+  })
+  if (res.ok) return
+  // A service that does not take access requests answers without a reason.
+  const reason = await res.json().then(
+    (body) => body?.errorMessage || body?.message,
+    () => '',
+  )
+  throw new Error(reason || 'Access cannot be requested here. Please contact your administrator.')
+}

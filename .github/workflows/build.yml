@@ -335,7 +335,6 @@ jobs:
           IMAGE_VERSION: ${{ needs.detect-changes.outputs.image_version }}
           PUSH_DATE_TAG: ${{ needs.detect-changes.outputs.push_date_tag }}
           DATE_TIME: ${{ needs.detect-changes.outputs.date_time }}
-          VITE_MCP_API_KEY: ${{ secrets.VITE_MCP_API_KEY }}
           IMAGE_NAME: ${{ matrix.image || matrix.name }}
         run: |
           set -e
@@ -347,10 +346,6 @@ jobs:
           CONTEXT="${{ matrix.context }}"
           if [[ -z "$CONTEXT" ]]; then
             CONTEXT="."
-          fi
-          if [[ "${{ matrix.name }}" == "web" ]]; then
-            EXTRA_ARGS+=" --build-arg VITE_MCP_BASE_URL=/sso-mcp/mcp"
-            EXTRA_ARGS+=" --build-arg VITE_MCP_API_KEY=${VITE_MCP_API_KEY}"
           fi
           if [[ "${{ matrix.name }}" == "preprocess" ]]; then
             # Copy drivers from shared storage to build context

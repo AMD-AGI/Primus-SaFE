@@ -581,12 +581,6 @@ watchEffect(() => {
       canAccess: hasManagerAccess.value, // Admin only
     },
     {
-      index: '/sso-access',
-      name: 'SSO Access',
-      icon: menuIcons.usermanage,
-      canAccess: hasManagerAccess.value, // Admin only
-    },
-    {
       index: '/fault',
       name: 'Faults',
       icon: menuIcons.fault,
