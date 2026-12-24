@@ -29,6 +29,14 @@ var grafanaDatasourceGVR = schema.GroupVersionResource{
 	Resource: "grafanadatasources",
 }
 
+// robustPrometheusSuffix and robustJSONSuffix name a cluster's two robust-api data sources.
+const (
+	robustPrometheusSuffix = "-prometheus"
+	robustJSONSuffix       = "-robust-api"
+)
+
+var robustDatasourceSuffixes = []string{robustPrometheusSuffix, robustJSONSuffix}
+
 // GrafanaDatasourceSyncer manages GrafanaDatasource CRs for data-plane clusters.
 type GrafanaDatasourceSyncer struct {
 	dynClient  dynamic.Interface
@@ -90,7 +98,7 @@ func (s *GrafanaDatasourceSyncer) SyncClusterDatasources(ctx context.Context, cl
 	}
 	tokenSecret := s.resolveTokenSecret(clusterName, tokenSecretRef)
 
-	promName := clusterName + "-prometheus"
+	promName := clusterName + robustPrometheusSuffix
 	promURL := strings.TrimRight(robustEndpoint, "/") + "/api/v1/vm-proxy"
 	promDS := s.buildDatasource(promName, "prometheus", promURL, clusterName, clusterName, map[string]interface{}{
 		"timeInterval":  "30s",
@@ -101,7 +109,7 @@ func (s *GrafanaDatasourceSyncer) SyncClusterDatasources(ctx context.Context, cl
 		klog.Warningf("[grafana-syncer] sync prometheus datasource for %s: %v", clusterName, err)
 	}
 
-	jsonName := clusterName + "-robust-api"
+	jsonName := clusterName + robustJSONSuffix
 	// Use the explicit name as UID for the JSON API to match future dashboard variables.
 	jsonDS := s.buildDatasource(jsonName, "marcusolsson-json-datasource", robustEndpoint, clusterName, jsonName, nil)
 	withServiceToken(jsonDS, tokenSecret)
@@ -163,7 +171,7 @@ func (s *GrafanaDatasourceSyncer) RemoveClusterDatasources(ctx context.Context, 
 		return
 	}
 	resource := s.dynClient.Resource(grafanaDatasourceGVR).Namespace(s.namespace)
-	for _, suffix := range []string{"-prometheus", "-robust-api"} {
+	for _, suffix := range robustDatasourceSuffixes {
 		name := clusterName + suffix
 		existing, err := resource.Get(ctx, name, metav1.GetOptions{})
 		if err != nil {

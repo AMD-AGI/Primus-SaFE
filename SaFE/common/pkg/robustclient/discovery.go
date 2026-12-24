@@ -33,6 +33,9 @@ const (
 	robustAPIEndpoint        = "http://" + robustAPIHost + ":8085"
 	robustAnalyzerEndpoint   = "http://robust-analyzer.primus-robust.svc:8085"
 	annotationRobustEndpoint = "primus-safe.amd.com/robust-api-endpoint"
+	// noRobustEndpoint, as the value of that annotation, keeps a cluster off
+	// the Robust API: see EndpointOptsOut.
+	noRobustEndpoint = "none"
 	// <namespace>/<name> of a Secret in the management cluster whose
 	// service-token key the cluster's Robust API accepts instead of the
 	// global token.
@@ -148,8 +151,13 @@ func (d *Discovery) syncOnce(ctx context.Context) {
 			}
 			if !d.noEndpointLogged[name] {
 				d.noEndpointLogged[name] = true
-				klog.Warningf("[robustclient] cluster %s has no %s annotation and is not the management cluster; "+
-					"it gets no Robust client", name, annotationRobustEndpoint)
+				if EndpointOptsOut(cluster.Annotations[annotationRobustEndpoint]) {
+					klog.Infof("[robustclient] cluster %s is kept off the Robust API by its %s annotation; "+
+						"it gets no Robust client", name, annotationRobustEndpoint)
+				} else {
+					klog.Warningf("[robustclient] cluster %s has no %s annotation and is not the management cluster; "+
+						"it gets no Robust client", name, annotationRobustEndpoint)
+				}
 			}
 			continue
 		}
@@ -305,7 +313,8 @@ func (d *Discovery) defaultEndpoint(ctx context.Context) string {
 // Priority:
 //  1. Annotation primus-safe.amd.com/robust-api-endpoint on the Cluster CR.
 //     Use this for cross-cluster setups where the Robust API is reachable
-//     via NodePort, LoadBalancer, or Ingress on the data cluster.
+//     via NodePort, LoadBalancer, or Ingress on the data cluster. "none" gives
+//     the cluster no endpoint, the fallback included.
 //  2. The in-cluster service, fallback. This works when SaFE apiserver and
 //     Robust are deployed in the same K8s cluster.
 //
@@ -314,7 +323,20 @@ func (d *Discovery) defaultEndpoint(ctx context.Context) string {
 // not a hostNetwork process listening on the control-plane node IP.
 func resolveRobustEndpoint(cluster *v1.Cluster, fallback string) string {
 	if ep, ok := cluster.Annotations[annotationRobustEndpoint]; ok && ep != "" {
+		if EndpointOptsOut(ep) {
+			return ""
+		}
 		return ep
 	}
 	return fallback
+}
+
+// EndpointOptsOut reports whether a robust-api-endpoint annotation keeps its
+// cluster off the Robust API ("none"). SaFE then reads the cluster through its
+// dataplane-api and pushes nothing to Robust, as for a cluster without an
+// address. The management cluster needs the value: without the annotation it
+// uses the in-cluster Robust API, and the addon controller adds the annotation
+// back while the primus-robust addon is installed.
+func EndpointOptsOut(annotation string) bool {
+	return strings.EqualFold(strings.TrimSpace(annotation), noRobustEndpoint)
 }

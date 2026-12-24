@@ -116,6 +116,30 @@ func TestSyncOnceFallbackOnlyForTheManagementCluster(t *testing.T) {
 	assert.False(t, d.noEndpointLogged["crusoe"])
 }
 
+// "none" takes the client away from the management cluster too, where the
+// in-cluster Robust API still answers, and an address brings it back.
+func TestSyncOnceKeepsAClusterOffRobust(t *testing.T) {
+	d, rc := newTestDiscovery(t, "mgmt", readyCluster("mgmt", nil))
+	annotate := func(value string) {
+		cluster := &v1.Cluster{}
+		require.NoError(t, d.k8sClient.Get(context.Background(), client.ObjectKey{Name: "mgmt"}, cluster))
+		cluster.Annotations = map[string]string{annotationRobustEndpoint: value}
+		require.NoError(t, d.k8sClient.Update(context.Background(), cluster))
+		d.syncOnce(context.Background())
+	}
+	d.syncOnce(context.Background())
+	require.NotNil(t, rc.ForCluster("mgmt"))
+
+	annotate("none")
+	assert.Nil(t, rc.ForCluster("mgmt"))
+	assert.NotContains(t, rc.ClusterNames(), "mgmt")
+	assert.True(t, rc.Synced(), "readers take a missing client as final only once synced")
+
+	annotate(robustAPIEndpoint)
+	require.NotNil(t, rc.ForCluster("mgmt"))
+	assert.Equal(t, robustAPIEndpoint, rc.ForCluster("mgmt").BaseURL())
+}
+
 func TestSyncOnceWithoutConfiguredManagementCluster(t *testing.T) {
 	// A single Cluster CR keeps today's behaviour.
 	d, rc := newTestDiscovery(t, "", readyCluster("only", nil))

@@ -40,6 +40,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/robustclient"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 )
 
@@ -835,7 +836,9 @@ func (r *AddonController) registerRobustEndpointIfApplicable(ctx context.Context
 	// point the management plane at a NodePort / Ingress that is reachable
 	// across cluster boundaries. We only fill in a first-install default.
 	if existing, ok := cluster.Annotations[annotationRobustEndpoint]; ok && existing != "" {
-		if r.grafanaSyncer != nil {
+		// "none" keeps the cluster off robust-api: its data source is
+		// dataplane-api's, which DataplaneGrafanaReconciler writes.
+		if r.grafanaSyncer != nil && !robustclient.EndpointOptsOut(existing) {
 			r.grafanaSyncer.SyncClusterDatasources(ctx, clusterRef.Name, existing, cluster.Annotations[annotationRobustTokenSecret])
 		}
 		return
