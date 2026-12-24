@@ -9,7 +9,7 @@ Related: references/15b-opsjobs-clusters.md
 
 ## Answer notes
 
-- An ordinary user has read-only access to nodes and clusters: they can see the nodes of the current workspace (phase, available, message) and the Homepage quota cards; cordon/drain/reboot and the like are system-admin only, so for an abnormal node contact an administrator.
+- An ordinary user has read-only access to nodes and clusters: they can see the nodes of the current workspace (phase, available, message) and the Homepage quota cards; cordon, drain, reboot and any taint change are system-admin only (a workspace admin cannot either): tell an ordinary user they cannot do it and to ask a system-admin. Do not send them to the console to drain, and do not offer adding a NoSchedule taint (`node_update`) or a drain/reboot on their behalf as an alternative.
 
 ## Entries
 
@@ -22,10 +22,10 @@ Ordinary user: console System → Nodes (the menu is open to everyone, and the l
 
 ### [g4-17] Can an ordinary user or a workspace administrator cordon / drain a node?
 Mark: doc | docs-site: covered
-Source: Primus-SaFE@a852724ed: docs-site/docs/administration/manage-users.md:207-208; docs-site/docs/administration/manage-nodes.md:224-256,364; SaFE/apiserver/pkg/handlers/resources/node.go:216-232,769-790; SaFE/charts/primus-safe-cr/templates/user/role.yaml:84-87
+Source: Primus-SaFE@a852724ed: docs-site/docs/administration/manage-users.md:207-208; docs-site/docs/administration/manage-nodes.md:224-256,364; SaFE/apiserver/pkg/handlers/resources/node.go:216-232,769-790; SaFE/charts/primus-safe-cr/templates/user/role.yaml:84-87; Web/apps/safe/src/pages/Nodes/index.vue:1005-1013
 Doc: https://amd-agi.github.io/Primus-SaFE/administration/manage-users/ https://amd-agi.github.io/Primus-SaFE/administration/manage-nodes/
 
-No, only system-admin can. Cordon adds a NoSchedule taint to the node and drain adds a NoExecute taint (and evicts the current pods); do it with PATCH /api/v1/nodes/{id}, body {"taints":[{"key":...,"value":...,"effect":...}]}, where the key automatically gets the primus-safe. prefix and an empty taints list clears them; in the console it is System → Nodes → Edit. Members and workspace-admin have read-only access to nodes; changing taints, labels, flavor, addresses, retry and deletion are all system-admin permissions (the docs-site manage-users page says so explicitly, and the comment on authorizeNodeChange in the code also says the rule will not match a permission "granted to workspace members"). MCP: in main, node_cordon, node_drain and node_uncordon were removed in #1121, leaving only node_update for changing taints. Whether a drained workload is rescheduled according to maxRetry is marked TODO by docs-site itself.
+No, only system-admin can. Cordon adds a NoSchedule taint to the node and drain adds a NoExecute taint (and evicts the current pods); do it with PATCH /api/v1/nodes/{id}, body {"taints":[{"key":...,"value":...,"effect":...}]}, where the key automatically gets the primus-safe. prefix and an empty taints list clears them; in the console it is System → Nodes → Edit (the button is shown only to system-admin). External-capacity nodes reject these changes for everyone. Members and workspace-admin have read-only access to nodes; changing taints, labels, flavor, addresses, retry and deletion are all system-admin permissions (the docs-site manage-users page says so explicitly, and the comment on authorizeNodeChange in the code also says the rule will not match a permission "granted to workspace members"). MCP: in main, node_cordon, node_drain and node_uncordon were removed in #1121, leaving only node_update for changing taints (it returns 403 for anyone but system-admin). Whether a drained workload is rescheduled according to maxRetry is marked TODO by docs-site itself.
 
 ### [g4-15] The node looks broken; can I reboot it myself?
 Mark: doc + code | docs-site: covered
