@@ -30,10 +30,14 @@ type ImageFilter struct {
 	Ready    bool
 }
 
-// UpsertImage inserts or updates an image record.
+// UpsertImage updates an image record that has an id, and inserts one that has none. A new image whose tag a live
+// record already has is an AlreadyExist error, and that record stays as it is.
 func (c *Client) UpsertImage(ctx context.Context, img *model.Image) error {
 	if img == nil {
 		return commonerrors.NewBadRequest("the input is empty")
+	}
+	if img.ID == 0 {
+		return c.insertImage(ctx, img)
 	}
 	q := dal.Use(c.gorm).Image
 	exist, err := c.GetImageByTag(ctx, img.Tag)
@@ -53,6 +57,30 @@ func (c *Client) UpsertImage(ctx context.Context, img *model.Image) error {
 		}
 	}
 	return nil
+}
+
+// insertImage inserts a new image record. A lock on the tag, held to the end of the transaction, makes concurrent
+// inserts of one tag wait for each other.
+func (c *Client) insertImage(ctx context.Context, img *model.Image) error {
+	return c.gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "image:"+img.Tag).Error; err != nil {
+			klog.ErrorS(err, "failed to lock the image tag", "tag", img.Tag)
+			return err
+		}
+		q := dal.Use(tx).Image
+		_, err := q.WithContext(ctx).Where(q.Tag.Eq(img.Tag), q.DeletedAt.IsNull()).First()
+		if err == nil {
+			return commonerrors.NewAlreadyExist(fmt.Sprintf("the image %s already exists", img.Tag))
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			klog.ErrorS(err, "failed to get image by tag", "tag", img.Tag)
+			return err
+		}
+		if err = q.WithContext(ctx).Create(img); err != nil {
+			klog.ErrorS(err, "failed to insert image", "tag", img.Tag)
+		}
+		return err
+	})
 }
 
 // GetImageByTag returns the ImageByTag value.

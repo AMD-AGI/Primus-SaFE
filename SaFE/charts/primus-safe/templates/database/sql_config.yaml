@@ -224,6 +224,7 @@ data:
         secret_id       varchar(64),
         created_at      timestamp with time zone,
         created_by      varchar(128),
+        created_by_id   varchar(64),
         updated_at      timestamp with time zone,
         deleted_at      timestamp with time zone,
         deleted_by      varchar(128)
@@ -233,6 +234,7 @@ data:
         owner to "primus-safe";
 
     alter table image add column if not exists secret_id varchar(64);
+    alter table image add column if not exists created_by_id varchar(64);
 
     ALTER TABLE image ALTER COLUMN tag TYPE varchar(512);
     ALTER TABLE image ALTER COLUMN source TYPE varchar(512);
