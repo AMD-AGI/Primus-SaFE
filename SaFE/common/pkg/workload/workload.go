@@ -1093,13 +1093,14 @@ func ExternalPriorityClass(priority string) string {
 	}
 }
 
-// GeneratePriority converts integer priority to string representation.
+// GeneratePriority converts integer priority to string representation. A value out of range takes the nearest
+// priority, the one the workload webhook stores for it.
 func GeneratePriority(priority int) string {
 	strPriority := ""
-	switch priority {
-	case common.HighPriorityInt:
+	switch {
+	case priority >= common.HighPriorityInt:
 		strPriority = common.HighPriority
-	case common.MedPriorityInt:
+	case priority == common.MedPriorityInt:
 		strPriority = common.MedPriority
 	default:
 		strPriority = common.LowPriority
