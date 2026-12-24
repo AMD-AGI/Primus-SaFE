@@ -62,6 +62,20 @@ func TestIntrospectionKeyDirectories(t *testing.T) {
 	}
 }
 
+// A directory contains itself and what is below it, by name, in its own workspace.
+func TestKeyDirectoryContains(t *testing.T) {
+	d := KeyDirectory{Workspace: "ws-a", Path: "/shared/x"}
+	for path, want := range map[string]bool{
+		"/shared/x": true, "/shared/x/": true, "/shared//x/y": true, "/shared/xy": false, "/shared": false,
+		"/shared/x/../z": false, "/shared/x/l/../y": false, "shared/x": false, "": false,
+	} {
+		require.Equal(t, want, d.Contains("ws-a", path), path)
+		require.False(t, d.Contains("ws-b", path), path)
+	}
+	require.Nil(t, KeyDirectories(WithKeyDirectories(t.Context(), nil)))
+	require.Equal(t, []KeyDirectory{d}, KeyDirectories(WithKeyDirectories(t.Context(), []KeyDirectory{d})))
+}
+
 // A key with directories reads, calls models and works with workloads; everything else that changes something, or opens a
 // session elsewhere, could start or reach a workload whose mounts nobody checks.
 func TestDirectoryKeyAllows(t *testing.T) {
