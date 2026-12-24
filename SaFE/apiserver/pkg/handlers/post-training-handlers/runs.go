@@ -97,7 +97,17 @@ func (h *Handler) ListRuns(c *gin.Context) {
 		apiutils.AbortWithApiError(c, commonerrors.NewBadRequest("workspace is required"))
 		return
 	}
-	if err := h.authorize(c, v1.ListVerb, q.Workspace, "", "", 0); err != nil {
+	scope, err := h.access.WorkloadScope(c)
+	if err != nil {
+		apiutils.AbortWithApiError(c, err)
+		return
+	}
+	// Whoever may read their own workloads of the workspace only lists their own runs.
+	ownOnly := scope.OwnOnly(q.Workspace)
+	if ownOnly != "" {
+		q.Owner = ownOnly
+	}
+	if err := h.authorize(c, v1.ListVerb, q.Workspace, ownOnly, "", 0); err != nil {
 		apiutils.AbortWithApiError(c, err)
 		return
 	}
@@ -127,6 +137,10 @@ func (h *Handler) ListRuns(c *gin.Context) {
 	items := make([]listItem, 0, len(runs))
 	for _, r := range runs {
 		rec := records[r.RecipeHash]
+		if ownOnly != "" {
+			// It may be the run of another user.
+			rec.LatestRun = ""
+		}
 		items = append(items, listItem{PostTrainingRun: r, VerifiedRuns: rec.Succeeded, LatestVerifiedRun: rec.LatestRun})
 	}
 	c.JSON(http.StatusOK, listResponse{Total: total, Items: items})

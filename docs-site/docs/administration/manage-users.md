@@ -65,8 +65,8 @@ Every account has a **type** and a set of **roles**.
 `base_roles`. When the role is removed the user is given the `base_roles` again (`default` unless the
 deployment sets others). The other roles are held next to `default`. The workloads of such a user get
 empty volumes in place of the node paths that a template mounts, such as `/var/log`, and no hang check,
-which reads the logs there. The user cannot choose the `workloadId`, and gets no events of a workload whose ID
-is the start of the ID of somebody else's. A workload created before the user
+which reads the logs there. The user cannot choose the `workloadId`, and the events of a workload are those of its
+own object and Pods, without those of a Service. A workload created before the user
 had the role can be seen, stopped and deleted, and has to be created again to change it or open a shell.
 The kinds whose Pods read the other Pods of the workspace are refused too: MonarchJob, InferaDeployment and
 DynamoDeployment. The user sees the alerts, GPU statistics and post-training runs of their own workloads only, and
@@ -74,7 +74,8 @@ a node without the workloads of others. The evaluation tasks, the GitHub workflo
 `/lens/v1` routes, which cover the workloads of every user, are closed. The user cannot delete their own account.
 
 What a user may see follows from the rules of the `Role` objects (chart `primus-safe-cr`), not from the name of the
-role: these limits apply to every user whose roles grant `get` on `workload` to its `owner` only.
+role: these limits apply to every user whose roles grant `get` on `workload` to its `owner` only, outside the
+workspaces the user manages.
 
 Two more roles apply **per workspace** and are never listed in a user's `roles`:
 **workspace-admin**, which a user holds in the workspaces they manage, and **important-user**,

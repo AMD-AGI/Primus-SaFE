@@ -22,8 +22,9 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
 
-// Whether a user is limited to their own workloads follows from the rules of their roles, whatever the roles are called.
-func TestOwnWorkloadsOnlyFollowsTheRules(t *testing.T) {
+// Whose workloads a user may read follows from the rules of their roles, whatever the roles are called, and from the
+// workspaces they manage.
+func TestWorkloadScopeFollowsTheRules(t *testing.T) {
 	custom := func(name string, granted []string, verbs ...v1.RoleVerb) *v1.Role {
 		return &v1.Role{ObjectMeta: metav1.ObjectMeta{Name: name},
 			Rules: []v1.PolicyRule{{Resources: []string{"workload"}, GrantedUsers: granted, Verbs: verbs}}}
@@ -41,7 +42,8 @@ func TestOwnWorkloadsOnlyFollowsTheRules(t *testing.T) {
 		limited bool
 	}{
 		"isolated":              {[]v1.UserRole{v1.IsolatedUserRole}, nil, true},
-		"isolated-manager":      {[]v1.UserRole{v1.IsolatedUserRole}, []string{"ws"}, false},
+		"isolated-manager":      {[]v1.UserRole{v1.IsolatedUserRole}, []string{"managed"}, true},
+		"self-read-manager":     {[]v1.UserRole{v1.SelfReadRole}, []string{"managed"}, false},
 		"default":               {[]v1.UserRole{v1.DefaultRole}, nil, false},
 		"admin":                 {[]v1.UserRole{v1.SystemAdminRole}, nil, false},
 		"readonly":              {[]v1.UserRole{v1.SystemAdminReadonlyRole}, nil, false},
@@ -63,14 +65,23 @@ func TestOwnWorkloadsOnlyFollowsTheRules(t *testing.T) {
 		return c
 	}
 	for name, tt := range cases {
-		got, err := access.OwnWorkloadsOnly(request(name))
+		scope, err := access.WorkloadScope(request(name))
 		require.NoError(t, err)
 		want := ""
 		if tt.limited {
 			want = name
 		}
-		require.Equal(t, want, got, name)
+		for _, workspace := range []string{"", "other"} {
+			require.Equal(t, want, scope.OwnOnly(workspace), "%s in %q", name, workspace)
+			require.True(t, scope.Includes(name, workspace), name)
+			require.Equal(t, !tt.limited, scope.Includes("somebody", workspace), name)
+			require.Equal(t, !tt.limited, scope.Includes("", workspace), "%s, a workload without an owner", name)
+		}
+		if len(tt.managed) > 0 {
+			require.Empty(t, scope.OwnOnly("managed"), name)
+			require.True(t, scope.Includes("somebody", "managed"), name)
+		}
 	}
-	_, err := access.OwnWorkloadsOnly(request("gone"))
+	_, err := access.WorkloadScope(request("gone"))
 	require.Error(t, err)
 }

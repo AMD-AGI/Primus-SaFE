@@ -16,7 +16,7 @@ import (
 
 // IsIsolated reports whether the user holds the isolated user role for the request: stored on the record, as a
 // base role, or by a group of the identity ctx carries. It decides what a workload mounts and runs, which no rule of a
-// role says; what a user may see is decided by the rules (OwnWorkloadsOnly).
+// role says; what a user may see is decided by the rules (WorkloadScope).
 func IsIsolated(ctx context.Context, user *v1.User) bool {
 	return user != nil && commonuser.ReplacesBaseRoles(extauth.ApplyOverlay(ctx, user).Spec.Roles)
 }

@@ -20,52 +20,81 @@ import (
 // ErrOwnWorkloadsOnly is the message of the refusal of a route that answers about the workloads of every user.
 const ErrOwnWorkloadsOnly = "the user's roles give access to the user's own workloads only"
 
-// readsOthersWorkloads reports whether the user may read workloads of other users in some workspace. It reads the
-// rules of the roles, not their names: a rule grants get on workload to the members of a workspace or to everybody.
-// Administrators and the managers of a workspace may, as HoldsNoAccess takes them.
-func readsOthersWorkloads(user *v1.User, roles []*v1.Role) bool {
-	if user.IsSystemAdmin() || user.IsSystemAdminReadonly() || len(commonuser.GetManagedWorkspace(user)) > 0 {
-		return true
+// WorkloadScope is whose workloads the user of a request may read, by the rules of the user's roles and not by their
+// names. The zero value limits nothing.
+type WorkloadScope struct {
+	userId string
+	// ownOnly: a role gives the user access to the user's own workloads, and none to those of others.
+	ownOnly bool
+	// managed are the workspaces the user manages, where the workloads of others are the user's to read.
+	managed []string
+}
+
+// OwnOnly returns the id of the user when, in the workspace, the user may read the user's own workloads only, and ""
+// otherwise. An empty workspace stands for all of them.
+func (s *WorkloadScope) OwnOnly(workspace string) string {
+	if !s.ownOnly || workspace != "" && slices.Contains(s.managed, workspace) {
+		return ""
 	}
+	return s.userId
+}
+
+// Includes reports whether the user may read a workload of the owner in the workspace.
+func (s *WorkloadScope) Includes(owner, workspace string) bool {
+	userId := s.OwnOnly(workspace)
+	return userId == "" || userId == owner
+}
+
+// WorkloadScope returns the scope of the user of the request. A handler that answers about workloads without an access
+// check for each of them limits its answer to it. A user who cannot be read is an error.
+func (a *AccessController) WorkloadScope(c *gin.Context) (*WorkloadScope, error) {
+	ctx := c.Request.Context()
+	user, err := a.GetRequestUser(ctx, c.GetString(common.UserId))
+	if err != nil {
+		return nil, err
+	}
+	return &WorkloadScope{userId: user.Name, ownOnly: readsOwnWorkloadsOnly(user, a.GetRoles(ctx, user)),
+		managed: commonuser.GetManagedWorkspace(user)}, nil
+}
+
+// readsOwnWorkloadsOnly reports whether no role gives the user get on the workloads of others: a rule does when it grants
+// it to the members of a workspace or to everybody. Administrators read all. The manager of a workspace whose roles say
+// nothing about workloads is not limited here: that access comes from managing it.
+func readsOwnWorkloadsOnly(user *v1.User, roles []*v1.Role) bool {
+	if user.IsSystemAdmin() || user.IsSystemAdminReadonly() {
+		return false
+	}
+	own := false
 	workload := strings.ToLower(v1.WorkloadKind)
 	for _, role := range roles {
 		for i := range role.Rules {
 			r := &role.Rules[i]
-			if (slices.Contains(r.Resources, AllResource) || slices.Contains(r.Resources, workload)) &&
-				(len(r.GrantedUsers) == 0 || slices.Contains(r.GrantedUsers, GrantedAllUser) ||
-					slices.Contains(r.GrantedUsers, GrantedWorkspaceUser)) &&
-				isMatchVerb([]*v1.PolicyRule{r}, v1.GetVerb) {
-				return true
+			if !slices.Contains(r.Resources, AllResource) && !slices.Contains(r.Resources, workload) ||
+				!isMatchVerb([]*v1.PolicyRule{r}, v1.GetVerb) {
+				continue
 			}
+			if len(r.GrantedUsers) == 0 || slices.Contains(r.GrantedUsers, GrantedAllUser) ||
+				slices.Contains(r.GrantedUsers, GrantedWorkspaceUser) {
+				return false
+			}
+			own = own || slices.Contains(r.GrantedUsers, GrantedOwner)
 		}
 	}
-	return false
+	return own || len(commonuser.GetManagedWorkspace(user)) == 0
 }
 
-// OwnWorkloadsOnly returns the id of the user of the request when the user's roles give access to the user's own
-// workloads only, and "" when they give access to those of others too. A handler that answers about workloads without
-// an access check for each of them limits its answer to that user. A user who cannot be read is an error.
-func (a *AccessController) OwnWorkloadsOnly(c *gin.Context) (string, error) {
-	ctx := c.Request.Context()
-	user, err := a.GetRequestUser(ctx, c.GetString(common.UserId))
-	if err != nil || readsOthersWorkloads(user, a.GetRoles(ctx, user)) {
-		return "", err
-	}
-	return user.Name, nil
-}
-
-// RequireOthersWorkloads refuses a user whose roles give access to the user's own workloads only, for a route that
-// answers about the workloads of every user and cannot tell whose they are. It runs after AuthenticateRequest.
+// RequireOthersWorkloads refuses a user who may read the user's own workloads only, for a route that answers about the
+// workloads of every workspace and cannot tell whose they are. It runs after AuthenticateRequest.
 func RequireOthersWorkloads(c *gin.Context) error {
 	cli := accessClient()
 	if cli == nil {
 		return commonerrors.NewInternalError("failed to check the user's access")
 	}
-	userId, err := (&AccessController{Client: cli}).OwnWorkloadsOnly(c)
+	scope, err := (&AccessController{Client: cli}).WorkloadScope(c)
 	if err != nil {
 		return err
 	}
-	if userId != "" {
+	if scope.OwnOnly("") != "" {
 		return commonerrors.NewForbidden(ErrOwnWorkloadsOnly)
 	}
 	return nil

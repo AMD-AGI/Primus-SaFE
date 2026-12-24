@@ -16,6 +16,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority/authtest"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mock_client "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
@@ -412,5 +413,36 @@ func TestPosttrainRunsOfAnIsolatedUser(t *testing.T) {
 			}
 			require.Equal(t, tt.allowed, len(store.deleted) == 1)
 		})
+	}
+}
+
+// TestPosttrainRunsOfAnIsolatedManager verifies that an isolated user who manages a workspace is not limited in it, and is
+// in every other workspace.
+func TestPosttrainRunsOfAnIsolatedManager(t *testing.T) {
+	for workspace, managed := range map[string]bool{"ws-managed": true, "ws-member": false} {
+		store := &fakePosttrainStore{getView: &dbclient.PosttrainRunView{RunID: "r1", TrainType: "sft", Workspace: workspace,
+			UserID: sql.NullString{String: "member", Valid: true}}}
+		h := newPosttrainHandler(t, store)
+		lead := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "lead"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.IsolatedUserRole},
+			Resources: map[string][]string{common.UserWorkspaces: {"ws-managed", "ws-member"}, common.UserManagedWorkspaces: {"ws-managed"}}}}
+		for _, obj := range append(authtest.ChartRoles(t), lead) {
+			require.NoError(t, h.k8sClient.Create(t.Context(), obj))
+		}
+		h.accessController = &authority.AccessController{Client: h.k8sClient}
+		ctx := func(query string) *gin.Context {
+			c := sessCtx(t, http.MethodGet, "", "lead", gin.Params{{Key: "id", Value: "r1"}})
+			c.Request.URL.RawQuery = query
+			return c
+		}
+		_, err := h.getPosttrainRun(ctx(""))
+		require.Equal(t, !managed, commonerrors.IsForbidden(err), "%s: %v", workspace, err)
+		_, err = h.deletePosttrainRun(ctx(""))
+		require.Equal(t, !managed, commonerrors.IsForbidden(err), "%s: %v", workspace, err)
+		_, err = h.listPosttrainRuns(ctx("workspace=" + workspace))
+		require.NoError(t, err)
+		require.Equal(t, map[bool]string{true: "", false: "lead"}[managed], store.filter.UserID, workspace)
+		_, err = h.listPosttrainRuns(ctx(""))
+		require.NoError(t, err)
+		require.Equal(t, "lead", store.filter.UserID, "without a workspace")
 	}
 }

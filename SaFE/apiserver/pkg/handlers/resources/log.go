@@ -11,12 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
-	sqrl "github.com/Masterminds/squirrel"
 	"github.com/gin-gonic/gin"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
@@ -31,6 +29,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -199,13 +198,12 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 
-	if err = h.checkEventsOfWorkload(c, workload); err != nil {
-		return nil, err
-	}
-
 	clusterId := v1.GetClusterId(workload)
 	query, err := parseEventLogQuery(c, workload)
 	if err != nil {
+		return nil, err
+	}
+	if err = h.limitEvents(c, workload, query); err != nil {
 		return nil, err
 	}
 	opensearchClient, err := searchClientOf(clusterId, "the workload's events")
@@ -222,50 +220,63 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 	return resp, nil
 }
 
-// generatedId matches an id that commonutils.GenerateName made: it ends in random characters.
-var generatedId = regexp.MustCompile(`-[bcdfghjklmnpqrstvwxz2456789]{5}$`)
-
-// workloadsSharingEvents returns the condition for the ids of workloads whose events a search for the events of id can
-// find, which is by the start of the name: the ids that start with id, and, unless id was generated, the ids whose Pods
-// may have a name that starts with it, as "train-worker-0" of the workload "train" does for the id "train-worker".
-func workloadsSharingEvents(field, id string) sqrl.Sqlizer {
-	longer := sqrl.Like{field: id + "%"}
-	var shorter []string
-	for i, r := range id {
-		if r == '-' && i > 0 {
-			shorter = append(shorter, id[:i])
-		}
-	}
-	if len(shorter) == 0 || generatedId.MatchString(id) {
-		return longer
-	}
-	return sqrl.Or{longer, sqrl.Eq{field: shorter}}
-}
-
-// checkEventsOfWorkload refuses the events of a workload to a user whose roles give access to their own workloads only
-// when those of another user's workload may be among them (workloadsSharingEvents).
-func (h *Handler) checkEventsOfWorkload(c *gin.Context, workload *v1.Workload) error {
-	ctx := c.Request.Context()
-	userId, err := h.accessController.OwnWorkloadsOnly(c)
-	if err != nil || userId == "" {
+// limitEvents limits the query of the events of a workload, which finds them by the start of the name, to those of the
+// workload's own object and Pods for a user who may read their own workloads of the workspace only: the name of another
+// user's Pod or Service can start with the id too.
+func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view.ListLogRequest) error {
+	scope, err := h.accessController.WorkloadScope(c)
+	if err != nil || scope.OwnOnly(workload.Spec.Workspace) == "" {
 		return err
 	}
-	if h.dbClient == nil || !commonconfig.IsDBEnable() {
-		return commonerrors.NewForbidden("the events of a workload cannot be told from those of others without the database")
-	}
-	tags := dbclient.GetWorkloadFieldTags()
-	count, err := h.dbClient.CountWorkloads(ctx, sqrl.And{
-		sqrl.Eq{dbclient.GetFieldTag(tags, "Workspace"): workload.Spec.Workspace},
-		workloadsSharingEvents(dbclient.GetFieldTag(tags, "WorkloadId"), workload.Name),
-		sqrl.NotEq{dbclient.GetFieldTag(tags, "UserId"): userId},
-	})
+	pods, err := h.podNamesOfWorkload(c.Request.Context(), workload)
 	if err != nil {
 		return err
 	}
-	if count > 0 {
-		return commonerrors.NewForbidden("the events of the workload cannot be told from those of another user's workload")
+	const name, kind = "involvedObject.name.keyword", "involvedObject.kind.keyword"
+	var kinds []string
+	for _, gvk := range commonworkload.GetWorkloadGVK(workload) {
+		kinds = append(kinds, gvk.Kind)
 	}
+	all := func(filters ...map[string]any) map[string]any {
+		return map[string]any{"bool": map[string]any{"filter": filters}}
+	}
+	objects := []map[string]any{all(map[string]any{"term": map[string]any{name: workload.Name}},
+		map[string]any{"terms": map[string]any{kind: kinds}})}
+	if len(pods) > 0 {
+		objects = append(objects, all(map[string]any{"term": map[string]any{kind: common.PodKind}},
+			map[string]any{"terms": map[string]any{name: pods}}))
+	}
+	query.Filters = append(query.Filters, commonsearch.OpenSearchField{
+		"bool": map[string]any{"should": objects, "minimum_should_match": 1}})
 	return nil
+}
+
+// podNamesOfWorkload returns the names of the Pods recorded for the current run of a workload.
+func (h *Handler) podNamesOfWorkload(ctx context.Context, workload *v1.Workload) ([]string, error) {
+	pods := workload.Status.Pods
+	if commonconfig.IsDBEnable() {
+		record, err := h.dbClient.GetWorkload(ctx, workload.Name)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := h.dbClient.ListWorkloadPods(ctx, workload.Name, dbutils.ParseNullString(record.WorkloadUId))
+		if err != nil {
+			return nil, err
+		}
+		if pods = dbclient.WorkloadPodsToV1(rows); len(pods) == 0 {
+			// A workload from before the table has its Pods in the column.
+			if str := dbutils.ParseNullString(record.Pods); str != "" {
+				if err = json.Unmarshal([]byte(str), &pods); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	names := make([]string, 0, len(pods))
+	for i := range pods {
+		names = append(names, pods[i].PodId)
+	}
+	return names, nil
 }
 
 // getWorkloadLogContext retrieves contextual logs for a specific workload from OpenSearch.

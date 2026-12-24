@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	sqrl "github.com/Masterminds/squirrel"
 	"github.com/gin-gonic/gin"
@@ -33,6 +34,7 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mockdb "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 )
 
 const isolatedUser = "pt-isolated"
@@ -234,57 +236,60 @@ func TestWorkloadCreatedForAnIsolatedUser(t *testing.T) {
 	require.Error(t, f.h.isolateWorkload(t.Context(), manager, w), "an owner that cannot be read")
 }
 
-// The events of a workload are refused to an isolated user when another user's workload has an id that starts with its id.
+// The events of a workload an isolated user reads are those of the workload's own object and of the Pods recorded for it: a
+// name that only starts with its id can be that of another user's Pod, Service or workload. Others search by the start.
 func TestIsolatedUserEvents(t *testing.T) {
 	f := newIsolatedFixture(t)
-	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "train"}, Spec: v1.WorkloadSpec{Workspace: ptWorkspace}}
-	check := func(user string) error {
-		c := f.ginContext(t, user, http.MethodPost, "")
-		return f.h.checkEventsOfWorkload(c, w)
-	}
-	require.True(t, commonerrors.IsForbidden(check(isolatedUser)), "without the database")
-	require.NoError(t, check(ptMember))
-
 	commonconfig.SetValue("db.enable", "true")
 	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
-	others := 0
+	owner := map[string]string{"train": isolatedUser, "idle": isolatedUser, "old": isolatedUser}
 	db := mockdb.NewMockInterface(gomock.NewController(t))
-	db.EXPECT().CountWorkloads(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, q sqrl.Sqlizer) (int, error) {
-		cond, args, err := q.ToSql()
-		require.NoError(t, err)
-		require.Contains(t, cond, "LIKE")
-		require.ElementsMatch(t, []any{ptWorkspace, "train%", isolatedUser}, args)
-		return others, nil
-	}).Times(2)
+	db.EXPECT().GetWorkload(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, id string) (*dbclient.Workload, error) {
+		w := &dbclient.Workload{WorkloadId: id, Workspace: ptWorkspace, Cluster: "c1", GVK: `{"kind":"PyTorchJob","version":"v1"}`,
+			UserId: sql.NullString{String: owner[id], Valid: true}, WorkloadUId: sql.NullString{String: "uid-" + id, Valid: true}}
+		if id == "old" {
+			w.Pods = sql.NullString{String: `[{"podId":"old-master-0"}]`, Valid: true}
+		}
+		return w, nil
+	}).AnyTimes()
+	db.EXPECT().ListWorkloadPods(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, id, uid string) ([]*dbclient.WorkloadPod, error) {
+			require.Equal(t, "uid-"+id, uid)
+			if id == "train" {
+				return []*dbclient.WorkloadPod{{PodId: "train-master-0"}, {PodId: "train-worker-0"}}, nil
+			}
+			return nil, nil
+		}).AnyTimes()
 	f.h.dbClient = db
-	require.NoError(t, check(isolatedUser))
-	others = 1
-	require.True(t, commonerrors.IsForbidden(check(isolatedUser)))
-	require.NoError(t, check(ptMember))
-}
-
-// A Pod of another user's workload can have a name that starts with a chosen id: "train-worker-0" of the workload "train"
-// for the id "train-worker". An id the apiserver generated ends in random characters, which no Pod of another workload has.
-func TestIsolatedUserEventsOfAChosenId(t *testing.T) {
-	f := newIsolatedFixture(t)
-	commonconfig.SetValue("db.enable", "true")
-	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
-	for id, want := range map[string][]any{
-		"my-train-worker": {ptWorkspace, "my-train-worker%", "my", "my-train", isolatedUser},
-		"my-train-x2k9b":  {ptWorkspace, "my-train-x2k9b%", isolatedUser},
-	} {
-		db := mockdb.NewMockInterface(gomock.NewController(t))
-		db.EXPECT().CountWorkloads(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, q sqrl.Sqlizer) (int, error) {
-			_, args, err := q.ToSql()
-			require.NoError(t, err)
-			require.ElementsMatch(t, want, args, id)
-			return 1, nil
-		})
-		f.h.dbClient = db
-		w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: id}, Spec: v1.WorkloadSpec{Workspace: ptWorkspace}}
-		err := f.h.checkEventsOfWorkload(f.ginContext(t, isolatedUser, http.MethodPost, ""), w)
-		require.True(t, commonerrors.IsForbidden(err), "%s: %v", id, err)
+	commonconfig.SetValue("opensearch.enable", "true")
+	t.Cleanup(func() { commonconfig.SetValue("opensearch.enable", "false") })
+	var sent string
+	t.Cleanup(commonsearch.RegisterClientForTest("c1", commonsearch.NewTestSearchClient(
+		func(_, _ time.Time, _, _ string, body []byte) ([]byte, error) {
+			sent = string(body)
+			return []byte(emptyHits), nil
+		})))
+	search := func(user, id string) string {
+		sent = ""
+		c := f.ginContext(t, user, http.MethodPost, "{}")
+		c.Set(common.Name, id)
+		_, err := f.h.getWorkloadEvent(c)
+		require.NoError(t, err)
+		return sent
 	}
+	own := func(id string) string {
+		return `{"bool":{"filter":[{"term":{"involvedObject.name.keyword":"` + id + `"}},{"terms":{"involvedObject.kind.keyword":["PyTorchJob"]}}]}}`
+	}
+	pods := func(names string) string {
+		return `{"bool":{"filter":[{"term":{"involvedObject.kind.keyword":"Pod"}},{"terms":{"involvedObject.name.keyword":[` + names + `]}}]}}`
+	}
+	require.Contains(t, search(isolatedUser, "train"),
+		`{"bool":{"minimum_should_match":1,"should":[`+own("train")+`,`+pods(`"train-master-0","train-worker-0"`)+`]}}`)
+	require.Contains(t, search(isolatedUser, "old"), pods(`"old-master-0"`), "Pods of the column the table replaced")
+	idle := search(isolatedUser, "idle")
+	require.Contains(t, idle, own("idle"))
+	require.NotContains(t, idle, `:"Pod"`, "a workload without Pods")
+	require.NotContains(t, search(ptMember, "train"), "involvedObject.kind")
 }
 
 // Somebody else who resumes a workload of an isolated user does not lend it privileged containers: its owner may open a

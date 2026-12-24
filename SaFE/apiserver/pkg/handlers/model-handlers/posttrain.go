@@ -72,12 +72,12 @@ func (h *Handler) listPosttrainRuns(c *gin.Context) (interface{}, error) {
 		SortBy:    query.SortBy,
 		Order:     query.Order,
 	}
-	ownOnly, err := h.ownWorkloadsOnly(c)
+	scope, err := h.workloadScope(c)
 	if err != nil {
 		return nil, err
 	}
-	if ownOnly != "" {
-		filter.UserID = ownOnly
+	if userId := scope.OwnOnly(query.Workspace); userId != "" {
+		filter.UserID = userId
 	}
 	runs, total, err := store.ListPosttrainRunViews(c.Request.Context(), filter)
 	if err != nil {
@@ -96,9 +96,9 @@ func (h *Handler) listPosttrainRuns(c *gin.Context) (interface{}, error) {
 	}, nil
 }
 
-// getOwnPosttrainRun returns a run, and refuses the run of another user to a user who may read their own workloads only.
-func (h *Handler) getOwnPosttrainRun(c *gin.Context, store posttrainStore, runID string) (*dbclient.PosttrainRunView, error) {
-	ownOnly, err := h.ownWorkloadsOnly(c)
+// readPosttrainRun returns a run, and refuses one whose workload is not the user's to read (authority.WorkloadScope).
+func (h *Handler) readPosttrainRun(c *gin.Context, store posttrainStore, runID string) (*dbclient.PosttrainRunView, error) {
+	scope, err := h.workloadScope(c)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +106,7 @@ func (h *Handler) getOwnPosttrainRun(c *gin.Context, store posttrainStore, runID
 	if err != nil {
 		return nil, err
 	}
-	if ownOnly != "" && nullStringValue(run.UserID) != ownOnly {
+	if !scope.Includes(nullStringValue(run.UserID), run.Workspace) {
 		return nil, commonerrors.NewForbidden("the run belongs to another user")
 	}
 	return run, nil
@@ -121,7 +121,7 @@ func (h *Handler) getPosttrainRun(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	run, err := h.getOwnPosttrainRun(c, store, runID)
+	run, err := h.readPosttrainRun(c, store, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +148,7 @@ func (h *Handler) getPosttrainRunMetrics(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	run, err := h.getOwnPosttrainRun(c, store, runID)
+	run, err := h.readPosttrainRun(c, store, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -219,12 +219,12 @@ func (h *Handler) deletePosttrainRun(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	ownOnly, err := h.ownWorkloadsOnly(c)
+	scope, err := h.workloadScope(c)
 	if err != nil {
 		return nil, err
 	}
-	if ownOnly != "" {
-		if _, err = h.getOwnPosttrainRun(c, store, runID); err != nil {
+	if scope.OwnOnly("") != "" {
+		if _, err = h.readPosttrainRun(c, store, runID); err != nil {
 			return nil, err
 		}
 	}

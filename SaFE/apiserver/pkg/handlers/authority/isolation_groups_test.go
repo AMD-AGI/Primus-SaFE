@@ -105,6 +105,14 @@ func TestIsolationOfAnAnswerWithoutGroups(t *testing.T) {
 			user := e.user(extUser)
 			require.Equal(t, tt.want, IsIsolated(c.Request.Context(), user))
 			require.False(t, extauth.ApplyOverlay(c.Request.Context(), user).IsSystemAdmin())
+
+			claims := map[string]any{"groups": nil}
+			if tt.answer != nil {
+				claims["groups"] = []string{}
+			}
+			c, err = extParse(t, http.MethodGet, "/api/v1/workloads", e.jwt(claims))
+			require.NoError(t, err)
+			require.Equal(t, tt.want, IsIsolated(c.Request.Context(), user), "a JWT")
 		})
 	}
 }

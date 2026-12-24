@@ -179,6 +179,7 @@ func (a *OIDCAuthenticator) identity(std jwt.Claims, claims map[string]any) (*Id
 		Teams:         claimStrings(claims, a.cfg.TeamsClaim),
 		Jti:           std.ID,
 		Expiry:        std.Expiry.Time(),
+		GroupsUnknown: claims[a.cfg.GroupsClaim] == nil,
 	}
 	if id.ID == "" {
 		return nil, fmt.Errorf("%w: no %q claim", ErrUnauthenticated, a.cfg.IDClaim)

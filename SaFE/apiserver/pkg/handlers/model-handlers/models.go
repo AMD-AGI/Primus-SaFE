@@ -1455,7 +1455,7 @@ func (h *Handler) getModelWorkloads(c *gin.Context) (interface{}, error) {
 		return nil, commonerrors.NewForbidden("you are not allowed to access this model")
 	}
 
-	ownOnly, err := h.ownWorkloadsOnly(c)
+	scope, err := h.workloadScope(c)
 	if err != nil {
 		return nil, err
 	}
@@ -1476,7 +1476,7 @@ func (h *Handler) getModelWorkloads(c *gin.Context) (interface{}, error) {
 			continue
 		}
 		// Whoever may see the model, a user sees the workloads the roles give access to.
-		if ownOnly != "" && v1.GetUserId(&w) != ownOnly {
+		if !scope.Includes(v1.GetUserId(&w), w.Spec.Workspace) {
 			continue
 		}
 

@@ -163,14 +163,14 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 		}
 	}
 
-	// The events of a workload are found by the start of its id, so a user who may read their own workloads only
-	// and could choose one could read those of another workload.
+	// The objects of a workload are named after its id. A user who may read their own workloads only does not choose
+	// one, so that none of theirs has the name of another workload's.
 	if req.WorkloadId != "" {
-		ownOnly, err := h.accessController.OwnWorkloadsOnly(c)
+		scope, err := h.accessController.WorkloadScope(c)
 		if err != nil {
 			return nil, err
 		}
-		if ownOnly != "" {
+		if scope.OwnOnly(req.WorkspaceId) != "" {
 			return nil, commonerrors.NewForbidden("the workloadId cannot be chosen: " + authority.ErrOwnWorkloadsOnly)
 		}
 	}

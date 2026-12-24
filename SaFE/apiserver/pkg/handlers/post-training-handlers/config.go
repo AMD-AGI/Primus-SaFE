@@ -239,7 +239,11 @@ func (h *Handler) PreviewRecipe(c *gin.Context) {
 			[]string{hash}); err != nil {
 			klog.ErrorS(err, "failed to count the successful runs of a recipe", "hash", hash)
 		} else {
-			resp.VerifiedRuns, resp.LatestVerifiedRun = records[hash].Succeeded, records[hash].LatestRun
+			resp.VerifiedRuns = records[hash].Succeeded
+			// It may be the run of another user.
+			if scope, err := h.access.WorkloadScope(c); err == nil && scope.OwnOnly(req.Workspace) == "" {
+				resp.LatestVerifiedRun = records[hash].LatestRun
+			}
 		}
 	}
 	c.JSON(http.StatusOK, resp)

@@ -334,6 +334,19 @@ func TestAlertsOfAnIsolatedUser(t *testing.T) {
 	}
 }
 
+// An isolated user who manages a workspace sees every alert of it, and in another workspace those of their own workloads.
+func TestAlertsOfAnIsolatedManager(t *testing.T) {
+	m := member()
+	m.Spec.Roles = []v1.UserRole{v1.IsolatedUserRole}
+	m.Spec.Resources = map[string][]string{common.UserWorkspaces: {"ws-a", "ws-b"}, common.UserManagedWorkspaces: {"ws-b"}}
+	h, _, db, _ := newAlertHandler(t, m, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-a"}, Spec: v1.WorkspaceSpec{Cluster: "ccs300"}})
+	db.EXPECT().SelectWorkloads(gomock.Any(), gomock.Any(), gomock.Nil(), gomock.Any(), 0).Return([]*dbclient.Workload{{
+		WorkloadId: "train-1", Workspace: "ws-a", GVK: `{"kind":"PyTorchJob"}`, UserId: sql.NullString{String: "somebody-else", Valid: true},
+		WorkloadUId: sql.NullString{String: "uid-train", Valid: true}}}, nil).AnyTimes()
+	got := decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, m, http.MethodGet, "", "", nil, nil).Body.Bytes())
+	assert.Equal(t, []string{"crusoe.dddddddddddddddd"}, ids(got.Items), "the node of ws-b, not the workload of ws-a")
+}
+
 func TestSummarizeAlert(t *testing.T) {
 	h, admin, db, _ := newAlertHandler(t)
 	workloadRows(db)

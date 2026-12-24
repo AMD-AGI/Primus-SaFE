@@ -132,11 +132,11 @@ func parseHourlyStatsQuery(c *gin.Context, dimension string) (dataplaneclient.Ho
 	return opts, nil
 }
 
-// authorizeWorkloadStats refuses a user whose roles give access to their own workloads only the statistics of others:
-// those of the workloads of a workspace, for which no name is given, and those of another user's workload.
-func (h *Handler) authorizeWorkloadStats(c *gin.Context, name string) error {
-	ownOnly, err := h.accessController.OwnWorkloadsOnly(c)
-	if err != nil || ownOnly == "" {
+// authorizeWorkloadStats refuses a user who may read their own workloads of the workspace only the statistics of others:
+// those of all its workloads, for which no name is given, and those of another user's workload.
+func (h *Handler) authorizeWorkloadStats(c *gin.Context, workspace, name string) error {
+	scope, err := h.accessController.WorkloadScope(c)
+	if err != nil || scope.OwnOnly(workspace) == "" {
 		return err
 	}
 	if name != "" {
@@ -144,7 +144,7 @@ func (h *Handler) authorizeWorkloadStats(c *gin.Context, name string) error {
 		if err != nil {
 			return err
 		}
-		if v1.GetUserId(workload) == ownOnly {
+		if scope.Includes(v1.GetUserId(workload), workspace) {
 			return nil
 		}
 	}
@@ -190,7 +190,7 @@ func (h *Handler) authorizeGPUHourlyStats(c *gin.Context, cluster, dimension str
 	if dimension != dataplaneclient.DimensionWorkload {
 		return nil
 	}
-	if err = h.authorizeWorkloadStats(c, opts.WorkloadName); err != nil {
+	if err = h.authorizeWorkloadStats(c, workspace, opts.WorkloadName); err != nil {
 		return err
 	}
 	if opts.WorkloadName == "" {
