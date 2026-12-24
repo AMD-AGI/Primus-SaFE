@@ -1,6 +1,6 @@
 # Scheduled start, queue timeout and automatic stop
 
-Source: https://amd-agi.github.io/Primus-SaFE/concepts/workspace/ (docs-site, as-of 2026-12-18)
+Source: https://amd-agi.github.io/Primus-SaFE/tasks/schedule-and-queue/ (docs-site, as-of 2026-12-24)
 Source: Primus-SaFE@a852724ed (origin/main, as-of 2026-12-18) API doc: SaFE/docs/apis/workload.md
 Source: code paths in each entry are at Primus-SaFE@a852724ed (origin/main); as-of 2026-12-18
 Source: entries updated on 2026-12-22 were re-checked at Primus-SaFE@f785cf15 (origin/main)
@@ -30,15 +30,15 @@ The field `pendingTimeout` (seconds) is the longest a workload may wait to start
 
 ### [g1-17] My Authoring was stopped automatically after a while. What happened, how do I confirm the reason, and how do I avoid it?
 Mark: doc | docs-site: covered
-Source: Primus-SaFE@a852724ed: SaFE/docs/apis/workload.md:375,884,1179; docs-site/docs/concepts/workspace.md:97-99; SaFE/job-manager/pkg/utils/utils.go:135-140; SaFE/job-manager/pkg/scheduler/ttl_controller.go:195-216; SaFE/webhooks/pkg/workload_webhook.go:1199-1217; SaFE/apiserver/pkg/handlers/resources/workload.go:775-812,897-920; SaFE/charts/primus-safe-cr/templates/user/role.yaml:179-193; Web/apps/safe/src/pages/Authoring/AuthoringDetail.vue:108-110; SaFE/docs/apis line numbers at 9de57936
-Doc: https://amd-agi.github.io/Primus-SaFE/concepts/workspace/ https://amd-agi.github.io/Primus-SaFE/tasks/schedule-and-queue/
+Source: Primus-SaFE@a852724ed: SaFE/docs/apis/workload.md:375,884,1179; docs-site/docs/tasks/schedule-and-queue.md:355-382; SaFE/job-manager/pkg/utils/utils.go:135-140; SaFE/job-manager/pkg/scheduler/ttl_controller.go:195-216; SaFE/webhooks/pkg/workload_webhook.go:1199-1217; SaFE/apiserver/pkg/handlers/resources/workload.go:775-812,897-920; SaFE/charts/primus-safe-cr/templates/user/role.yaml:179-193; Web/apps/safe/src/pages/Authoring/AuthoringDetail.vue:108-110; SaFE/docs/apis line numbers at 9de57936
+Doc: https://amd-agi.github.io/Primus-SaFE/tasks/schedule-and-queue/
 
 First check whether the phase is Stopped, then on the Timeline tab of the detail page read the message and reason of the `AdminStopped` condition, which says who stopped it or why [doc + code]. The reasons for which the platform stops automatically (stop reason) [doc]: timeout (the run time is up: if no timeout was given at creation it is filled with the limit your workspace policy gives you); pending_timeout (queued too long); low_utilization (hit the workspace low-utilization policy); owner_cascade (the owner workload it belongs to ended); manual (someone stopped it by hand; who is recorded). To avoid it: extend within the limit through totalTimeout in Edit or PATCH timeout; going over the limit needs `workload/long-runtime` (held by workspace-admin and system-admin); a low-utilization exemption needs `workload/low-util-exempt` (likewise only workspace-admin and system-admin); to change the policy, ask the workspace manager.
 
 ### [g4-12] I did not stop the task, so why is the status Stopped? When does the platform stop things automatically?
 Mark: doc + code | docs-site: covered
-Source: Primus-SaFE@a852724ed: SaFE/docs/apis/workload.md:1175-1179,1207-1209; SaFE/job-manager/pkg/scheduler/ttl_controller.go:196-212; SaFE/job-manager/pkg/scheduler/low_util_controller.go:650-700; SaFE/job-manager/pkg/scheduler/scheduler.go:1244-1246; Web/apps/safe/src/pages/Settings/index.vue:44-66; docs-site/docs/concepts/workspace.md:97-99; SaFE/apiserver/pkg/handlers/resources/view/workspace_view.go:53-54; SaFE/docs/apis line numbers at 9de57936
-Doc: https://amd-agi.github.io/Primus-SaFE/concepts/workspace/ https://amd-agi.github.io/Primus-SaFE/tasks/schedule-and-queue/
+Source: Primus-SaFE@a852724ed: SaFE/docs/apis/workload.md:1175-1179,1207-1209; SaFE/job-manager/pkg/scheduler/ttl_controller.go:196-212; SaFE/job-manager/pkg/scheduler/low_util_controller.go:650-700; SaFE/job-manager/pkg/scheduler/scheduler.go:1244-1246; Web/apps/safe/src/pages/Settings/index.vue:44-66; docs-site/docs/tasks/schedule-and-queue.md:355-382; SaFE/apiserver/pkg/handlers/resources/view/workspace_view.go:53-54; SaFE/docs/apis line numbers at 9de57936
+Doc: https://amd-agi.github.io/Primus-SaFE/tasks/schedule-and-queue/
 
 Stopped can be a user action or a platform action; read the message of the AdminStopped condition in the Timeline (conditions[] in the API). The platform stops in these cases: 1) Run timeout: 'the workload has timed out'; timeout counts from startTime, queue time does not count, and when it is unset or 0 the policy's max runtime is used. 2) Queue timeout: see g1-14. 3) Low GPU utilization reclaim: an AdminLowUtilization condition appears first, with content like 'low GPU utilization below X% for {window}: mode ..., observed max ...; the workload will be stopped at {time} if it stays idle' (the owner is notified; a dry-run policy only warns and does not stop); if it is still idle at that time it is stopped with 'stopped for ...' and deleted. 4) Owner ended: child workloads stop together with the owner, with message 'owner workload "{id}" ended; cascading stop on child ...'. The max runtime, Idle timeout and low-utilization checks that apply to you are under Settings → My policies (see entry g4-04 in 11b-personal-policy.md). Settings → Notifications can turn on email notifications (Running/Succeeded/Failed/Stopped).
 

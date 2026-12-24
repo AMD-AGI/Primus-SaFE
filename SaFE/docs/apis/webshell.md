@@ -158,10 +158,6 @@ System will try to start the specified shell type, falling back to available she
 
 ## Limitations
 
-### Connection Limits
-- Maximum 10 concurrent WebShell connections per user
-- Auto-disconnect after 30 minutes of inactivity
-
 ### Feature Limitations
 - Does not support file upload/download (use volume mounts)
 - Does not support X11 forwarding

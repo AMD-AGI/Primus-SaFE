@@ -29,7 +29,8 @@ By default the scheduler chooses nodes. To target particular machines, use **Spe
 with a **node affinity** policy:
 
 - **`required`** — the job runs *only* on the listed nodes (it stays pending until they're free).
-- **`preferred`** — the scheduler prefers the listed nodes but may use others.
+- **`preferred`** — the scheduler prefers the listed nodes but may use others. Older scheduler
+  versions ignore it for a PyTorchJob, so use `required` when the placement matters.
 
 When you specify nodes, the replica counts follow automatically (for PyTorchJob: master = 1,
 workers = the remaining nodes).
