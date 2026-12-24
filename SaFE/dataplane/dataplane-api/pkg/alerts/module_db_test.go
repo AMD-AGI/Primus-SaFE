@@ -297,7 +297,15 @@ func TestWorkloadSubjectAndPodBackfill(t *testing.T) {
 	exec(t, db, `INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', 'pod-1', 'safe-1'), ('kubernetes', 'pod-1', 'job-1')`)
 	exec(t, db, `INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state) VALUES ('pod-1', 'kubernetes', 'train-a-worker-0', 'team-a', 'RUNNING')`)
 
+	// The row telemetry-gateway writes for a SaFE Workload that SaFE did not push.
+	exec(t, db, `INSERT INTO workload (uid, infra_type, kind, name, namespace, parent_uid, root_uid) VALUES
+		('safe-2', 'kubernetes', 'PyTorchJob', 'eval-1', 'team-a', NULL, 'safe-2'), ('job-2', 'kubernetes', 'PyTorchJob', 'eval-1', 'team-a', 'safe-2', 'safe-2')`)
+	exec(t, db, `INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, labels) VALUES
+		('pod-2', 'kubernetes', 'eval-1-master-0', 'team-a', 'RUNNING', '{"primus-safe.workload.id": "eval-1", "primus-safe.workload.uid": "safe-2"}')`)
+	exec(t, db, `INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES ('kubernetes', 'pod-2', 'safe-2'), ('kubernetes', 'pod-2', 'job-2')`)
+
 	post(t, m.Handler(), "/api/v1/alerts/webhook", `{"alerts": [
+		{"status": "firing", "labels": {"alertname": "NotPushed", "pod_uid": "pod-2"}},
 		{"status": "firing", "labels": {"alertname": "ByName", "pod": "train-a-worker-0", "namespace": "team-a", "node": "n1"}},
 		{"status": "firing", "labels": {"alertname": "ByUID", "pod_uid": "pod-1"}},
 		{"status": "firing", "labels": {"alertname": "Unknown", "pod": "other", "namespace": "team-a"}}]}`)
@@ -308,6 +316,8 @@ func TestWorkloadSubjectAndPodBackfill(t *testing.T) {
 	want.Node = ""
 	equal(t, got["ByUID"].Status.Subject, want, "by uid")
 	equal(t, got["ByUID"].Status.Labels["workload"], "safe-1", "workload label")
+	equal(t, got["NotPushed"].Status.Subject, amdv1.AlertSubject{Kind: "Workload", SafeUID: "safe-2", ID: "eval-1", Name: "eval-1", UID: "job-2",
+		Namespace: "team-a"}, "a SaFE Workload that was not pushed")
 	equal(t, got["Unknown"].Status.Subject, amdv1.AlertSubject{Kind: "Cluster"}, "unknown pod")
 }
 
