@@ -491,12 +491,6 @@ const router = createRouter({
           component: () => import('@/pages/WorkspaceAccess/RequestDetail.vue'),
           meta: { allowNoAccess: true },
         },
-        {
-          path: '/claw',
-          name: 'PrimusClaw',
-          component: () => import('@/pages/PocoChatPage/index.vue'),
-          meta: { hideInMenu: true },
-        },
       ],
     },
     {
