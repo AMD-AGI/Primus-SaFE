@@ -23,6 +23,7 @@ type Image struct {
 	SecretID       string         `gorm:"column:secret_id" json:"secret_id"` // Optional secret ID for private image authentication
 	CreatedAt      time.Time      `gorm:"column:created_at" json:"created_at"`
 	CreatedBy      string         `gorm:"column:created_by" json:"created_by"`
+	CreatedByID    string         `gorm:"column:created_by_id" json:"created_by_id"` // User id of the creator, empty when it was not recorded
 	UpdatedAt      time.Time      `gorm:"column:updated_at" json:"updated_at"`
 	DeletedAt      gorm.DeletedAt `gorm:"column:deleted_at" json:"deleted_at"`
 	DeletedBy      string         `gorm:"column:deleted_by" json:"deleted_by"`

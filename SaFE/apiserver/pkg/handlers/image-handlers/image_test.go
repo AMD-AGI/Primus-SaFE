@@ -640,7 +640,7 @@ func TestDeleteImagePassesCurrentUser(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 	m := mock_client.NewMockInterface(ctrl)
-	m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(&model.Image{ID: 7, DeletedBy: "olduser"}, nil)
+	m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(&model.Image{ID: 7, CreatedByID: "u1", DeletedBy: "olduser"}, nil)
 	// Must be called with the current user "u1", not the stale "olduser".
 	m.EXPECT().DeleteImage(gomock.Any(), int32(7), "u1").Return(nil)
 	m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(nil, nil)
@@ -658,7 +658,7 @@ func TestDeleteImageCleansUpImportJob(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 	m := mock_client.NewMockInterface(ctrl)
-	m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(&model.Image{ID: 7}, nil)
+	m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(&model.Image{ID: 7, CreatedByID: "u1"}, nil)
 	m.EXPECT().DeleteImage(gomock.Any(), int32(7), "u1").Return(nil)
 	m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).
 		Return(&model.ImageImportJob{ID: 9, ImageID: 7, JobName: "imptimg-7-abc"}, nil)
@@ -749,7 +749,8 @@ func TestDeleteExportedImageSuccess(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 	m := mock_client.NewMockInterface(ctrl)
-	m.EXPECT().GetOpsJob(gomock.Any(), "j1").Return(&dbclient.OpsJob{JobId: "j1"}, nil)
+	m.EXPECT().GetOpsJob(gomock.Any(), "j1").Return(
+		&dbclient.OpsJob{JobId: "j1", UserId: sql.NullString{String: "u1", Valid: true}}, nil)
 	m.EXPECT().SetOpsJobDeleted(gomock.Any(), "j1").Return(nil)
 
 	h := importJobHandler(t, m)
@@ -916,7 +917,7 @@ func TestRetryDispatchImportImageJobSuccess(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 	m := mock_client.NewMockInterface(ctrl)
-	m.EXPECT().GetImage(gomock.Any(), int32(5)).Return(&model.Image{ID: 5, CreatedBy: "u1"}, nil)
+	m.EXPECT().GetImage(gomock.Any(), int32(5)).Return(&model.Image{ID: 5, CreatedByID: "u1"}, nil)
 	m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(5)).
 		Return(&model.ImageImportJob{ID: 9, ImageID: 5, SrcTag: "src:tag", DstName: "dst:tag", Os: "linux", Arch: "amd64"}, nil)
 	m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).Return(nil)
@@ -1045,10 +1046,10 @@ func TestGetAndValidateImageSecretSuccess(t *testing.T) {
 			Labels:    map[string]string{v1.SecretTypeLabel: string(v1.SecretImage)},
 		},
 	}
-	cl := ctrlfake.NewClientBuilder().WithScheme(coreScheme(t)).WithObjects(secret).Build()
-	h := &ImageHandler{Client: cl}
+	h := importJobHandler(t, nil)
+	require.NoError(t, h.Create(context.Background(), secret))
 
-	got, err := h.getAndValidateImageSecret(context.Background(), "sec1")
+	got, err := h.getAndValidateImageSecret(context.Background(), "sec1", "u1")
 	require.NoError(t, err)
 	assert.Equal(t, "sec1", got.Name)
 }
@@ -1057,7 +1058,7 @@ func TestGetAndValidateImageSecretSuccess(t *testing.T) {
 func TestGetAndValidateImageSecretNotFound(t *testing.T) {
 	cl := ctrlfake.NewClientBuilder().WithScheme(coreScheme(t)).Build()
 	h := &ImageHandler{Client: cl}
-	_, err := h.getAndValidateImageSecret(context.Background(), "missing")
+	_, err := h.getAndValidateImageSecret(context.Background(), "missing", "u1")
 	testifyassert.Error(t, err)
 }
 
@@ -1070,10 +1071,10 @@ func TestGetAndValidateImageSecretWrongType(t *testing.T) {
 			Labels:    map[string]string{v1.SecretTypeLabel: "other"},
 		},
 	}
-	cl := ctrlfake.NewClientBuilder().WithScheme(coreScheme(t)).WithObjects(secret).Build()
-	h := &ImageHandler{Client: cl}
-	_, err := h.getAndValidateImageSecret(context.Background(), "sec2")
-	testifyassert.Error(t, err)
+	h := importJobHandler(t, nil)
+	require.NoError(t, h.Create(context.Background(), secret))
+	_, err := h.getAndValidateImageSecret(context.Background(), "sec2", "u1")
+	testifyassert.ErrorContains(t, err, "not an image-type secret")
 }
 
 // TestCreateMergedAuthConfigMap verifies system and user auths are merged into a ConfigMap.
@@ -1139,7 +1140,7 @@ func TestDeleteImageHandler(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 	m := mock_client.NewMockInterface(ctrl)
-	m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(&model.Image{ID: 7}, nil)
+	m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(&model.Image{ID: 7, CreatedByID: "u1"}, nil)
 	m.EXPECT().DeleteImage(gomock.Any(), int32(7), gomock.Any()).Return(nil)
 	// Best-effort import-job cleanup looks up the import job after deletion.
 	m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(nil, nil)
@@ -1218,7 +1219,8 @@ func TestDeleteExportedImageHandler(t *testing.T) {
 	defer ctrl.Finish()
 	m := mock_client.NewMockInterface(ctrl)
 	// Job has no outputs -> no harbor deletion attempted.
-	m.EXPECT().GetOpsJob(gomock.Any(), "job-1").Return(&dbClient.OpsJob{JobId: "job-1"}, nil)
+	m.EXPECT().GetOpsJob(gomock.Any(), "job-1").Return(
+		&dbClient.OpsJob{JobId: "job-1", UserId: sql.NullString{String: "u1", Valid: true}}, nil)
 	m.EXPECT().SetOpsJobDeleted(gomock.Any(), "job-1").Return(nil)
 
 	h := registryTestHandler(t, m)
