@@ -165,6 +165,8 @@ robust:
   # Name of the Cluster CR that SaFE runs in. Only that cluster may use the in-cluster Robust services without the
   # primus-safe.amd.com/robust-api-endpoint annotation. Empty: the single Cluster CR, or the only one labeled
   # primus-safe.cluster.control-plane. Set from .env robust_management_cluster.
+  # The annotation's value "none" keeps a cluster, the management cluster too, off the Robust API: SaFE then reads
+  # it through its dataplane-api.
   management_cluster: ""
 opensearch:
   # Log search feature flag. Queries are proxied through robust-api on data clusters.

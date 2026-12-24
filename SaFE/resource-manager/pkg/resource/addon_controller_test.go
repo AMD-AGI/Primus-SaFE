@@ -315,6 +315,25 @@ func TestRegisterRobustEndpointSetsAnnotation(t *testing.T) {
 	assert.Equal(t, "http://robust-api.primus-robust.svc:8085", updated.Annotations[annotationRobustEndpoint])
 }
 
+// A cluster kept off robust-api stays so while the primus-robust addon runs, and gets no robust-api
+// data source.
+func TestRegisterRobustEndpointLeavesAClusterKeptOffRobust(t *testing.T) {
+	cluster := testCluster("c1")
+	cluster.Annotations = map[string]string{annotationRobustEndpoint: "none"}
+	r := newAddonController(t, cluster)
+	r.grafanaSyncer = newFakeGrafanaSyncer()
+	r.registerRobustEndpointIfApplicable(context.Background(), &v1.Addon{
+		ObjectMeta: metav1.ObjectMeta{Name: "primus-robust-x"},
+		Spec:       v1.AddonSpec{Cluster: &corev1.ObjectReference{Name: "c1"}},
+	})
+	updated := &v1.Cluster{}
+	assert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: "c1"}, updated))
+	assert.Equal(t, "none", updated.Annotations[annotationRobustEndpoint])
+	list, err := r.grafanaSyncer.dynClient.Resource(grafanaDatasourceGVR).Namespace("monitoring").List(context.Background(), metav1.ListOptions{})
+	assert.NoError(t, err)
+	assert.Empty(t, list.Items)
+}
+
 func TestCleanupRobustGrafanaDatasourcesNoSyncer(t *testing.T) {
 	r := newAddonController(t)
 	// No grafana syncer -> no-op.

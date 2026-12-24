@@ -74,7 +74,8 @@ type robustView interface {
 // cluster has a robust-api address by the rule of the log callers: robust discovery has a client
 // for it (the management cluster without the annotation included); such a cluster keeps the
 // robust-api data sources the addon controller writes, as its logs keep robust-api's log proxy. A
-// uid another data source holds is left to it.
+// cluster moved off robust-api with the annotation's value "none" keeps them until its dataplane-api
+// can be read, then they give way to this one. A uid any other data source holds is left to it.
 type DataplaneGrafanaReconciler struct {
 	client.Client
 	kube      kubernetes.Interface
@@ -212,7 +213,7 @@ func dataplaneGrafanaPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(event.CreateEvent) bool { return true },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return robustEndpoint(e.ObjectOld) != robustEndpoint(e.ObjectNew) ||
+			return e.ObjectOld.GetAnnotations()[annotationRobustEndpoint] != e.ObjectNew.GetAnnotations()[annotationRobustEndpoint] ||
 				e.ObjectOld.GetAnnotations()[annotationGrafanaSkipVerify] != e.ObjectNew.GetAnnotations()[annotationGrafanaSkipVerify] ||
 				e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero()
 		},
@@ -220,8 +221,14 @@ func dataplaneGrafanaPredicate() predicate.Predicate {
 	}
 }
 
+// robustEndpoint is the robust-api address of a cluster's annotation, "" when it has none or is kept
+// off robust-api.
 func robustEndpoint(obj client.Object) string {
-	return obj.GetAnnotations()[annotationRobustEndpoint]
+	endpoint := obj.GetAnnotations()[annotationRobustEndpoint]
+	if robustclient.EndpointOptsOut(endpoint) {
+		return ""
+	}
+	return endpoint
 }
 
 // Reconcile writes, or removes, the dataplane-api data source of one cluster.
@@ -252,7 +259,8 @@ func (r *DataplaneGrafanaReconciler) Reconcile(ctx context.Context, req ctrlrunt
 		return ctrlruntime.Result{RequeueAfter: r.requeueAfter(cluster, has)}, nil
 	}
 	// The data sources are listed first: without Grafana there is nothing to read the data plane for.
-	taken, err := r.uidTaken(ctx, name)
+	optedOut := robustclient.EndpointOptsOut(cluster.Annotations[annotationRobustEndpoint])
+	taken, err := r.uidTaken(ctx, name, optedOut)
 	if err != nil {
 		if isNoGrafanaCRD(err) {
 			return ctrlruntime.Result{RequeueAfter: dataplaneGrafanaResync}, nil
@@ -281,6 +289,11 @@ func (r *DataplaneGrafanaReconciler) Reconcile(ctx context.Context, req ctrlrunt
 	}
 	if err := r.applySecret(ctx, name, reader); err != nil {
 		return ctrlruntime.Result{}, err
+	}
+	if optedOut {
+		if err := r.removeRobustDatasources(ctx, name); err != nil {
+			return ctrlruntime.Result{}, err
+		}
 	}
 	if err := r.applyDatasource(ctx, r.datasource(name, reader)); err != nil {
 		return ctrlruntime.Result{}, err
@@ -402,17 +415,44 @@ func datasourceUID(obj *unstructured.Unstructured) string {
 }
 
 // uidTaken tells whether a data source this reconciler does not own has the cluster's name as uid.
-func (r *DataplaneGrafanaReconciler) uidTaken(ctx context.Context, cluster string) (bool, error) {
+// With overRobust the robust-api one of the addon controller does not count, since it gives way.
+func (r *DataplaneGrafanaReconciler) uidTaken(ctx context.Context, cluster string, overRobust bool) (bool, error) {
 	list, err := r.dyn.Resource(grafanaDatasourceGVR).Namespace(r.namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return false, err
 	}
 	for i := range list.Items {
-		if datasourceUID(&list.Items[i]) == cluster && list.Items[i].GetLabels()[labelDatasourceSource] != datasourceSourceDP {
-			return true, nil
+		item := &list.Items[i]
+		if datasourceUID(item) != cluster || item.GetLabels()[labelDatasourceSource] == datasourceSourceDP {
+			continue
 		}
+		if overRobust && syncerOwns(item) && item.GetName() == cluster+robustPrometheusSuffix {
+			continue
+		}
+		return true, nil
 	}
 	return false, nil
+}
+
+// removeRobustDatasources deletes the robust-api data sources the addon controller wrote for a
+// cluster; one of the same name it does not own is left.
+func (r *DataplaneGrafanaReconciler) removeRobustDatasources(ctx context.Context, cluster string) error {
+	resource := r.dyn.Resource(grafanaDatasourceGVR).Namespace(r.namespace)
+	for _, suffix := range robustDatasourceSuffixes {
+		name := cluster + suffix
+		existing, err := resource.Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) || (err == nil && !syncerOwns(existing)) {
+			continue
+		}
+		if err == nil {
+			err = resource.Delete(ctx, name, metav1.DeleteOptions{})
+		}
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete the robust-api data source %s: %w", name, err)
+		}
+		klog.InfoS("deleted the robust-api Grafana data source of a cluster kept off robust-api", "datasource", name)
+	}
+	return nil
 }
 
 func dataplaneLabels(cluster string) map[string]string {

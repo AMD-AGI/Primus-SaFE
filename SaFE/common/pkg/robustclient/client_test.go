@@ -139,6 +139,13 @@ func TestResolveRobustEndpoint(t *testing.T) {
 	assert.Equal(t, robustAPIEndpoint, resolveRobustEndpoint(c, robustAPIEndpoint))
 	c.Annotations = map[string]string{annotationRobustEndpoint: "http://custom"}
 	assert.Equal(t, "http://custom", resolveRobustEndpoint(c, robustAPIEndpoint))
+	for _, none := range []string{"none", "None", " none "} {
+		c.Annotations[annotationRobustEndpoint] = none
+		assert.Empty(t, resolveRobustEndpoint(c, robustAPIEndpoint), "%q is no address and allows no fallback", none)
+	}
+	for _, address := range []string{"", "http://none:8085"} {
+		assert.False(t, EndpointOptsOut(address), "%q", address)
+	}
 }
 
 // The in-cluster default is robust-api where that service exists, as the

@@ -261,6 +261,51 @@ func TestDataplaneGrafanaLeavesAClusterWithRobustToItsDatasources(t *testing.T) 
 	assert.NotNil(t, tt.datasource(t, "c1-prometheus"), "robust-api's data source was touched")
 }
 
+// A cluster moved off robust-api with "none" keeps the robust-api data sources until its
+// dataplane-api can be read; then they give way, and one another writer holds stays.
+func TestDataplaneGrafanaTakesOverAClusterKeptOffRobust(t *testing.T) {
+	robustDatasource := func(cluster, name, uid string) *unstructured.Unstructured {
+		return (&GrafanaDatasourceSyncer{namespace: dpTestNamespace}).buildDatasource(name, "prometheus", "http://robust", cluster, uid, nil)
+	}
+	none := map[string]string{annotationRobustEndpoint: "none"}
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("c1", none), dpCluster("c2", none)},
+		robustDatasource("c1", "c1-prometheus", "c1"), robustDatasource("c1", "c1-robust-api", "c1-robust-api"),
+		foreignDatasource("vmselect-c2", "c2"), robustDatasource("c2", "c2-robust-api", "c2-robust-api"))
+
+	// No dataplane-api yet: its reader is missing.
+	tt.withPlane("c1", caConfig, nil)
+	tt.reconcile(t, "c1")
+	assert.NotNil(t, tt.datasource(t, "c1-prometheus"), "the cluster was left without a data source")
+	assert.Nil(t, tt.datasource(t, "c1"))
+
+	tt.withPlane("c1", caConfig, []byte("t"))
+	assert.Equal(t, dataplaneGrafanaResync, tt.reconcile(t, "c1").RequeueAfter)
+	assert.NotNil(t, tt.datasource(t, "c1"))
+	assert.Nil(t, tt.datasource(t, "c1-prometheus"), "two data sources have uid c1")
+	assert.Nil(t, tt.datasource(t, "c1-robust-api"))
+
+	// The uid of c2 is the chart's: nothing changes.
+	tt.withPlane("c2", caConfig, []byte("t"))
+	tt.reconcile(t, "c2")
+	assert.Nil(t, tt.datasource(t, "c2"))
+	assert.NotNil(t, tt.datasource(t, "vmselect-c2"))
+	assert.NotNil(t, tt.datasource(t, "c2-robust-api"))
+}
+
+// When a robust-api data source cannot be deleted, the dataplane-api one, of the same uid, is not
+// written yet.
+func TestDataplaneGrafanaWaitsForTheRobustDatasourceToGo(t *testing.T) {
+	old := (&GrafanaDatasourceSyncer{namespace: dpTestNamespace}).buildDatasource("c1-prometheus", "prometheus", "http://robust", "c1", "c1", nil)
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("c1", map[string]string{annotationRobustEndpoint: "none"})}, old)
+	tt.withPlane("c1", caConfig, []byte("t"))
+	tt.dyn.PrependReactor("delete", "grafanadatasources", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("down")
+	})
+	_, err := tt.r.Reconcile(context.Background(), ctrlruntime.Request{NamespacedName: types.NamespacedName{Name: "c1"}})
+	assert.ErrorContains(t, err, "delete the robust-api data source c1-prometheus")
+	assert.Nil(t, tt.datasource(t, "c1"))
+}
+
 func TestDataplaneGrafanaRemovesOnlyItsOwnObjects(t *testing.T) {
 	tt := newDPGrafanaTest(t, nil, foreignDatasource("gone", "gone"))
 	_, err := tt.kube.CoreV1().Secrets(dpTestNamespace).Create(context.Background(), &corev1.Secret{
@@ -630,6 +675,9 @@ func TestDataplaneGrafanaPredicate(t *testing.T) {
 	assert.True(t, p.Delete(event.DeleteEvent{Object: plain}))
 	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: plain, ObjectNew: robust}))
 	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: robust, ObjectNew: plain}))
+	none := dpCluster("c1", map[string]string{annotationRobustEndpoint: "none"})
+	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: robust, ObjectNew: none}))
+	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: plain, ObjectNew: none}), "the management cluster, served without the annotation")
 	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: plain, ObjectNew: deleting}))
 	skip := dpCluster("c1", map[string]string{annotationGrafanaSkipVerify: "true"})
 	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: plain, ObjectNew: skip}), "the TLS opt-out set")
