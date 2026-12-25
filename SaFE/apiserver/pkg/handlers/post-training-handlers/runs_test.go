@@ -136,59 +136,6 @@ func TestListRunsRefusesANonMember(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, code, "the workspace is required: %s", body)
 }
 
-// An isolated user lists their own runs, whichever owner the request names, and is not told of a verified run of others.
-func TestAnIsolatedUserListsTheirOwnRuns(t *testing.T) {
-	for user, want := range map[string]struct{ owner, latest string }{"agent": {"agent", ""}, "u1": {"u2", "pt-0"}} {
-		db := mockclient.NewMockInterface(gomock.NewController(t))
-		db.EXPECT().ListPostTrainingRuns(gomock.Any(), gomock.Any()).DoAndReturn(
-			func(_ context.Context, f dbclient.PostTrainingRunFilter) ([]*dbclient.PostTrainingRun, int64, error) {
-				if f.Workspace == "" {
-					return nil, 0, nil // the images in use, which the registry is loaded with
-				}
-				require.Equal(t, want.owner, f.UserID)
-				return []*dbclient.PostTrainingRun{{RunID: "pt-1", Workspace: "ws1", UserID: want.owner, RecipeHash: "h1"}}, 1, nil
-			}).MinTimes(1)
-		db.EXPECT().ListPostTrainingRecipeRecords(gomock.Any(), "ws1", []string{"h1"}).Return(
-			map[string]dbclient.RecipeRecord{"h1": {RecipeHash: "h1", Succeeded: 3, LatestRun: "pt-0"}}, nil)
-		code, body := call(memberHandler(t, db).ListRuns, http.MethodGet, "/?workspace=ws1&owner=u2", user, "", nil)
-		require.Equal(t, http.StatusOK, code, body)
-		var list listResponse
-		require.NoError(t, json.Unmarshal([]byte(body), &list))
-		require.Len(t, list.Items, 1)
-		require.Equal(t, 3, list.Items[0].VerifiedRuns)
-		require.Equal(t, want.latest, list.Items[0].LatestVerifiedRun, user)
-
-		db = mockclient.NewMockInterface(gomock.NewController(t))
-		h, _ := submitHandler(t, db, nil)
-		db.EXPECT().ListPostTrainingRecipeRecords(gomock.Any(), "ws1", gomock.Len(1)).DoAndReturn(
-			func(_ context.Context, _ string, hashes []string) (map[string]dbclient.RecipeRecord, error) {
-				return map[string]dbclient.RecipeRecord{hashes[0]: {Succeeded: 3, LatestRun: "pt-0"}}, nil
-			})
-		code, body = call(h.PreviewRecipe, http.MethodPost, "/", user, "", submittable())
-		require.Equal(t, http.StatusOK, code, body)
-		var preview previewResponse
-		require.NoError(t, json.Unmarshal([]byte(body), &preview))
-		require.Equal(t, 3, preview.VerifiedRuns)
-		require.Equal(t, want.latest, preview.LatestVerifiedRun, "the preview, %s", user)
-	}
-}
-
-// The wizard answers an isolated user of the workspace as it does another member, and refuses who is no member.
-func TestAnIsolatedUserOpensTheWizard(t *testing.T) {
-	for user, want := range map[string]int{"agent": http.StatusOK, "u1": http.StatusOK, "outsider": http.StatusForbidden,
-		"agent-outside": http.StatusForbidden} {
-		h, _ := submitHandler(t, mockclient.NewMockInterface(gomock.NewController(t)), nil)
-		code, body := call(h.ListModels, http.MethodGet, "/?workspace=ws1&trainType=sft", user, "", nil)
-		require.Equal(t, want, code, "%s: %s", user, body)
-		code, body = call(h.GetConfig, http.MethodGet, "/?workspace=ws1&modelId=m1", user, "", nil)
-		require.Equal(t, want, code, "%s: %s", user, body)
-		if want == http.StatusForbidden {
-			code, body = call(h.ListRuns, http.MethodGet, "/?workspace=ws1", user, "", nil)
-			require.Equal(t, want, code, "%s: %s", user, body)
-		}
-	}
-}
-
 // The compiler learns only of the secrets the user may read.
 func TestReadSecretsSkipsWhatTheUserCannotRead(t *testing.T) {
 	db := mockclient.NewMockInterface(gomock.NewController(t))

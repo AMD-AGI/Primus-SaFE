@@ -49,7 +49,6 @@ func buildSearchRequest(query *Query, workloadId string) *commonsearch.OpenSearc
 func BuildFilter(req *commonsearch.OpenSearchRequest, query *Query) {
 	BuildSingleTermFilter(req, query.TermFilters, query.UseK8sLabel, false)
 	BuildSingleTermFilter(req, query.PrefixFilters, query.UseK8sLabel, true)
-	req.Query.Bool.Filter = append(req.Query.Bool.Filter, query.Filters...)
 	if query.PodNames != "" {
 		BuildMultiTermsFilter(req, "pod_name", query.PodNames)
 	} else if query.NodeNames != "" {

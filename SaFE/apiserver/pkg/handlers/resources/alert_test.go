@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,7 +27,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority/authtest"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
@@ -152,13 +150,6 @@ func workloadRows(db *mockdb.MockInterface) {
 			return []*dbclient.Workload{{WorkloadId: "train-1", Workspace: "ws-a", GVK: `{"group":"kubeflow.org","kind":"PyTorchJob"}`,
 				WorkloadUId: sql.NullString{String: "uid-train", Valid: true}}}, nil
 		}).AnyTimes()
-}
-
-// memberRoles are the chart's roles of the users who are no administrators.
-func memberRoles(t *testing.T) []client.Object {
-	return slices.DeleteFunc(authtest.ChartRoles(t), func(role client.Object) bool {
-		return role.GetName() == string(v1.SystemAdminRole) || role.GetName() == string(v1.SystemAdminReadonlyRole)
-	})
 }
 
 func newAlertHandler(t *testing.T, objs ...client.Object) (*Handler, *v1.User, *mockdb.MockInterface, map[string]*fakeAlertReader) {
@@ -332,19 +323,6 @@ func TestAlertsOfAnIsolatedUser(t *testing.T) {
 		assert.Equal(t, wantCode, call(t, h.GetAlert, m, http.MethodGet, "ccs300.bbbbbbbbbbbbbbbb", "", nil, nil).Code)
 		assert.Zero(t, decodeAs[view.ListAlertSilenceResponse](t, call(t, h.ListAlertSilence, m, http.MethodGet, "", "", nil, nil).Body.Bytes()).TotalCount)
 	}
-}
-
-// An isolated user who manages a workspace sees every alert of it, and in another workspace those of their own workloads.
-func TestAlertsOfAnIsolatedManager(t *testing.T) {
-	m := member()
-	m.Spec.Roles = []v1.UserRole{v1.IsolatedUserRole}
-	m.Spec.Resources = map[string][]string{common.UserWorkspaces: {"ws-a", "ws-b"}, common.UserManagedWorkspaces: {"ws-b"}}
-	h, _, db, _ := newAlertHandler(t, m, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-a"}, Spec: v1.WorkspaceSpec{Cluster: "ccs300"}})
-	db.EXPECT().SelectWorkloads(gomock.Any(), gomock.Any(), gomock.Nil(), gomock.Any(), 0).Return([]*dbclient.Workload{{
-		WorkloadId: "train-1", Workspace: "ws-a", GVK: `{"kind":"PyTorchJob"}`, UserId: sql.NullString{String: "somebody-else", Valid: true},
-		WorkloadUId: sql.NullString{String: "uid-train", Valid: true}}}, nil).AnyTimes()
-	got := decodeAs[view.ListAlertResponse](t, call(t, h.ListAlert, m, http.MethodGet, "", "", nil, nil).Body.Bytes())
-	assert.Equal(t, []string{"crusoe.dddddddddddddddd"}, ids(got.Items), "the node of ws-b, not the workload of ws-a")
 }
 
 func TestSummarizeAlert(t *testing.T) {

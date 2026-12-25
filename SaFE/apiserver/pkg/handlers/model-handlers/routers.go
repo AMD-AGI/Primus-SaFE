@@ -18,6 +18,8 @@ import (
 func InitInferenceRouters(e *gin.Engine, h *Handler) {
 	// Model API requires authentication and preprocessing.
 	group := e.Group(common.PrimusRouterCustomRootPath, middleware.Authorize(), middleware.Preprocess())
+	// For the routes that answer about the workloads of every user.
+	others := middleware.RequireOthersWorkloads()
 	{
 		// Model management with audit
 		group.POST("playground/models", middleware.Audit("model"), h.CreateModel)
@@ -26,7 +28,7 @@ func InitInferenceRouters(e *gin.Engine, h *Handler) {
 		group.POST("playground/models/:id/retry", middleware.Audit("model", "retry"), h.RetryModel)
 		group.GET("playground/models", h.ListModels)
 		group.GET("playground/models/:id", h.GetModel)
-		group.GET("playground/models/:id/workloads", h.GetModelWorkloads)
+		group.GET("playground/models/:id/workloads", others, h.GetModelWorkloads)
 		group.GET("playground/models/:id/workload-config", h.GetWorkloadConfig)
 		group.GET("playground/models/:id/sft-config", h.GetSftConfig)
 
@@ -45,12 +47,11 @@ func InitInferenceRouters(e *gin.Engine, h *Handler) {
 		// Note: Benchmark datasets are now in the dataset table, use GET /datasets?datasetType=evaluation
 		// Note: Create evaluation task via OpsJob API: POST /api/v1/opsjobs with type=evaluation
 		group.GET("evaluations/available-services", h.ListAvailableEvalServices) // List models/services for evaluation
-		tasks := group.Group("evaluations/tasks")
-		tasks.GET("", h.ListEvaluationTasks)            // List evaluation tasks
-		tasks.GET("/:id", h.GetEvaluationTask)          // Get task details
-		tasks.DELETE("/:id", h.DeleteEvaluationTask)    // Delete/cancel task
-		tasks.POST("/:id/stop", h.StopEvaluationTask)   // Stop running task
-		tasks.GET("/:id/report", h.GetEvaluationReport) // Get evaluation report
+		group.GET("evaluations/tasks", others, h.ListEvaluationTasks)            // List evaluation tasks
+		group.GET("evaluations/tasks/:id", others, h.GetEvaluationTask)          // Get task details
+		group.DELETE("evaluations/tasks/:id", others, h.DeleteEvaluationTask)    // Delete/cancel task
+		group.POST("evaluations/tasks/:id/stop", others, h.StopEvaluationTask)   // Stop running task
+		group.GET("evaluations/tasks/:id/report", others, h.GetEvaluationReport) // Get evaluation report
 
 		// SFT Training routes (List/Get/Stop/Delete reuse Training page)
 		group.POST("sft/jobs", middleware.Audit("sft"), h.CreateSftJob)
@@ -60,9 +61,9 @@ func InitInferenceRouters(e *gin.Engine, h *Handler) {
 		group.POST("rl/jobs", middleware.Audit("rl"), h.CreateRlJob)
 
 		// PostTrain routes
-		group.GET("posttrain/runs", h.ListPosttrainRuns)
-		group.GET("posttrain/runs/:id", h.GetPosttrainRun)
-		group.GET("posttrain/runs/:id/metrics", h.GetPosttrainRunMetrics)
-		group.DELETE("posttrain/runs/:id", middleware.Audit("posttrain"), h.DeletePosttrainRun)
+		group.GET("posttrain/runs", others, h.ListPosttrainRuns)
+		group.GET("posttrain/runs/:id", others, h.GetPosttrainRun)
+		group.GET("posttrain/runs/:id/metrics", others, h.GetPosttrainRunMetrics)
+		group.DELETE("posttrain/runs/:id", others, middleware.Audit("posttrain"), h.DeletePosttrainRun)
 	}
 }

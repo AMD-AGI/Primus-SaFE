@@ -9,22 +9,17 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	sqrl "github.com/Masterminds/squirrel"
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
@@ -34,7 +29,6 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mockdb "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
-	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 )
 
 const isolatedUser = "pt-isolated"
@@ -97,17 +91,11 @@ func TestIsolatedUserRole(t *testing.T) {
 		}
 	}
 
-	w, err := f.post(t, isolatedUser, common.PytorchJobKind)
+	_, err := f.post(t, isolatedUser, common.PytorchJobKind)
 	require.NoError(t, err)
-	require.True(t, v1.IsNodeVolumesOff(w), "the node paths of the template")
-	member, err := f.post(t, ptMember, common.PytorchJobKind)
-	require.NoError(t, err)
-	require.False(t, v1.IsNodeVolumesOff(member))
-	commonconfig.SetValue("monarch.enable", "true")
-	t.Cleanup(func() { commonconfig.UnsetValue("monarch.enable") })
-	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind, common.MonarchJob, common.InferaDeploymentKind, common.DynamoDeploymentKind} {
+	for _, kind := range []string{common.CICDEphemeralRunnerKind, common.UnifiedJobKind} {
 		_, err = f.post(t, isolatedUser, kind)
-		require.True(t, commonerrors.IsForbidden(err), "%s runs privileged containers or reads the Pods of the workspace: %v", kind, err)
+		require.True(t, commonerrors.IsForbidden(err), "%s runs privileged containers: %v", kind, err)
 	}
 }
 
@@ -218,9 +206,8 @@ func TestIsolatedUserKeepsTheRoleWhenAWorkspaceIsGranted(t *testing.T) {
 	require.True(t, hasWorkspaceAccess(user, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ptOther}}))
 }
 
-// An isolated user does not choose the id of a workload, because the events of a workload are found by the start of its id,
-// and changes no workload that was created before the user was isolated.
-func TestIsolatedUserWorkloadIdAndEarlierWorkloads(t *testing.T) {
+// An isolated user does not choose the id of a workload, because the logs and events of a workload are found by its id.
+func TestIsolatedUserDoesNotChooseTheWorkloadId(t *testing.T) {
 	f := newIsolatedFixture(t)
 	create := func(user, id string) error {
 		body, err := json.Marshal(map[string]any{
@@ -236,177 +223,6 @@ func TestIsolatedUserWorkloadIdAndEarlierWorkloads(t *testing.T) {
 	require.True(t, commonerrors.IsForbidden(err), "%v", err)
 	require.ErrorContains(t, err, "workloadId")
 	require.NoError(t, create(ptMember, "train"))
-
-	w, err := f.post(t, isolatedUser, common.PytorchJobKind)
-	require.NoError(t, err)
-	require.NoError(t, f.patchBody(t, isolatedUser, w.Name, `{"description":"x"}`))
-	require.NoError(t, f.cli.Get(t.Context(), client.ObjectKeyFromObject(w), w))
-	v1.RemoveAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation)
-	require.NoError(t, f.cli.Update(t.Context(), w))
-	err = f.patchBody(t, isolatedUser, w.Name, `{"description":"y"}`)
-	require.True(t, commonerrors.IsForbidden(err), "%v", err)
-}
-
-// The record of a workload, with its logs and events, goes to a workload created with its id. The id is refused to an owner
-// who may not read the recorded workload, whoever creates the new one.
-func TestChosenWorkloadIdOfARecordedWorkload(t *testing.T) {
-	commonconfig.SetValue("db.enable", "true")
-	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
-	for _, tt := range []struct {
-		name, user, owner, recorded, workspace string
-		allowed                                bool
-	}{
-		{"no record", ptMember, "", "", "", true},
-		{"the own one", ptMember, "", ptMember, ptWorkspace, true},
-		{"one of the workspace, which the user reads", ptMember, "", ptManager, ptWorkspace, true},
-		{"one of another workspace", ptMember, "", ptOtherManager, ptOther, false},
-		{"by an administrator", ptAdmin, "", ptOtherManager, ptOther, true},
-		{"by an administrator for a member", ptAdmin, ptMember, ptManager, ptWorkspace, true},
-		{"by an administrator for an isolated user", ptAdmin, isolatedUser, ptMember, ptWorkspace, false},
-		{"by an administrator for its isolated owner", ptAdmin, isolatedUser, isolatedUser, ptWorkspace, true},
-		{"by an administrator for a user without a record", ptAdmin, "gone", ptMember, ptWorkspace, true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newIsolatedFixture(t)
-			db := mockdb.NewMockInterface(gomock.NewController(t))
-			db.EXPECT().GetWorkload(gomock.Any(), "train").DoAndReturn(func(context.Context, string) (*dbclient.Workload, error) {
-				if tt.recorded == "" {
-					return nil, commonerrors.NewNotFound(v1.WorkloadKind, "train")
-				}
-				return &dbclient.Workload{WorkloadId: "train", Workspace: tt.workspace, UserId: sql.NullString{String: tt.recorded, Valid: true}}, nil
-			}).AnyTimes()
-			f.h.dbClient = db
-			fields := map[string]any{"displayName": "pt", "workloadId": "train", "workspaceId": ptWorkspace, "images": []string{"img"},
-				"entryPoints": []string{"sleep"}, "groupVersionKind": map[string]string{"version": "v1", "kind": common.PytorchJobKind},
-				"resources": []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}}}
-			if tt.owner != "" {
-				fields["userEntity"] = map[string]string{"id": tt.owner, "name": tt.owner}
-			}
-			body, err := json.Marshal(fields)
-			require.NoError(t, err)
-			_, err = f.h.createWorkload(f.ginContext(t, tt.user, http.MethodPost, string(body)))
-			if tt.allowed {
-				require.NoError(t, err)
-				return
-			}
-			require.Equal(t, commonerrors.AlreadyExist, string(apierrors.ReasonForError(err)), "%v", err)
-			require.True(t, apierrors.IsNotFound(f.cli.Get(t.Context(), client.ObjectKey{Name: "train"}, &v1.Workload{})))
-		})
-	}
-}
-
-// A workload that somebody else resumes or creates for an isolated user is one of an isolated user.
-func TestWorkloadCreatedForAnIsolatedUser(t *testing.T) {
-	f := newIsolatedFixture(t)
-	manager := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "manager"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}
-	for owner, want := range map[string]bool{isolatedUser: true, ptMember: false, "gone": false, "": false} {
-		w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}, Spec: v1.WorkloadSpec{GroupVersionKind: v1.GroupVersionKind{Kind: common.MonarchJob}}}
-		v1.SetLabel(w, v1.UserIdLabel, owner)
-		err := f.h.isolateWorkload(t.Context(), manager, w)
-		require.Equal(t, want, v1.IsNodeVolumesOff(w), "owner %q", owner)
-		require.Equal(t, want, commonerrors.IsForbidden(err), "a kind that reads the Pods of the workspace, owner %q: %v", owner, err)
-	}
-	f.h.Client = interceptor.NewClient(f.h.Client.(client.WithWatch), interceptor.Funcs{
-		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
-			return errors.New("not reachable")
-		}})
-	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w", Labels: map[string]string{v1.UserIdLabel: isolatedUser}}}
-	require.Error(t, f.h.isolateWorkload(t.Context(), manager, w), "an owner that cannot be read")
-}
-
-// The events of a workload an isolated user reads are those of the workload's own object and of the Pods recorded for it: a
-// name that only starts with its id can be that of another user's Pod, Service or workload. Others search by the start.
-func TestIsolatedUserEvents(t *testing.T) {
-	f := newIsolatedFixture(t)
-	commonconfig.SetValue("db.enable", "true")
-	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
-	owner := map[string]string{"train": isolatedUser, "idle": isolatedUser, "old": isolatedUser}
-	db := mockdb.NewMockInterface(gomock.NewController(t))
-	db.EXPECT().GetWorkload(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, id string) (*dbclient.Workload, error) {
-		w := &dbclient.Workload{WorkloadId: id, Workspace: ptWorkspace, Cluster: "c1", GVK: `{"kind":"PyTorchJob","version":"v1"}`,
-			UserId: sql.NullString{String: owner[id], Valid: true}, WorkloadUId: sql.NullString{String: "uid-" + id, Valid: true}}
-		if id == "old" {
-			w.Pods = sql.NullString{String: `[{"podId":"old-master-0"}]`, Valid: true}
-		}
-		return w, nil
-	}).AnyTimes()
-	db.EXPECT().ListWorkloadPods(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, id, uid string) ([]*dbclient.WorkloadPod, error) {
-			require.Equal(t, "uid-"+id, uid)
-			if id == "train" {
-				return []*dbclient.WorkloadPod{{PodId: "train-master-0"}, {PodId: "train-worker-0"}}, nil
-			}
-			return nil, nil
-		}).AnyTimes()
-	f.h.dbClient = db
-	commonconfig.SetValue("opensearch.enable", "true")
-	t.Cleanup(func() { commonconfig.SetValue("opensearch.enable", "false") })
-	var sent string
-	t.Cleanup(commonsearch.RegisterClientForTest("c1", commonsearch.NewTestSearchClient(
-		func(_, _ time.Time, _, _ string, body []byte) ([]byte, error) {
-			sent = string(body)
-			return []byte(emptyHits), nil
-		})))
-	search := func(user, id string) string {
-		sent = ""
-		c := f.ginContext(t, user, http.MethodPost, "{}")
-		c.Set(common.Name, id)
-		_, err := f.h.getWorkloadEvent(c)
-		require.NoError(t, err)
-		return sent
-	}
-	own := func(id string) string {
-		return `{"bool":{"filter":[{"term":{"involvedObject.kind.keyword":"PyTorchJob"}},{"terms":{"involvedObject.name.keyword":["` + id + `"]}}]}}`
-	}
-	pods := func(names string) string {
-		return `{"bool":{"filter":[{"term":{"involvedObject.kind.keyword":"Pod"}},{"terms":{"involvedObject.name.keyword":[` + names + `]}}]}}`
-	}
-	require.Contains(t, search(isolatedUser, "train"),
-		`{"bool":{"minimum_should_match":1,"should":[`+own("train")+`,`+pods(`"train-master-0","train-worker-0"`)+`]}}`)
-	require.Contains(t, search(isolatedUser, "old"), pods(`"old-master-0"`), "Pods of the column the table replaced")
-	idle := search(isolatedUser, "idle")
-	require.Contains(t, idle, own("idle"))
-	require.NotContains(t, idle, `:"Pod"`, "a workload without Pods")
-	require.NotContains(t, search(ptMember, "train"), "involvedObject.kind")
-}
-
-// The objects of a workload on the cluster are named and typed as the job-manager creates them.
-func TestEventObjectsOfAWorkload(t *testing.T) {
-	prefillDecodeRouter := []eventObject{{common.DeploymentKind, []string{"w-prefill", "w-decode", "w"}}}
-	for kind, want := range map[string][]eventObject{
-		common.PytorchJobKind:   {{common.PytorchJobKind, []string{"w"}}},
-		common.DeploymentKind:   {{common.DeploymentKind, []string{"w"}}},
-		common.RayJobKind:       {{common.RayJobKind, []string{"w"}}},
-		common.AuthoringKind:    {{common.PytorchJobKind, []string{"w"}}},
-		common.TorchFTKind:      {{common.DeploymentKind, []string{"w-0"}}, {common.PytorchJobKind, []string{"w-1", "w-2"}}},
-		common.AtomKind:         prefillDecodeRouter,
-		common.SGLangRouterKind: prefillDecodeRouter,
-	} {
-		w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}, Spec: v1.WorkloadSpec{
-			GroupVersionKind: v1.GroupVersionKind{Kind: kind, Version: "v1"}, Env: map[string]string{common.ReplicaCount: "2"}}}
-		require.Equal(t, want, eventObjects(w), kind)
-	}
-}
-
-// Somebody else who resumes a workload of an isolated user does not lend it privileged containers: its owner may open a
-// shell in it.
-func TestPrivilegedWorkloadIsNotResumedForAnIsolatedUser(t *testing.T) {
-	f := newIsolatedFixture(t)
-	manager := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: ptManager}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}
-	for name, change := range map[string]func(*v1.Workload){
-		"kind with privileged containers": func(w *v1.Workload) { w.Spec.Kind = common.UnifiedJobKind },
-		"privileged":                      func(w *v1.Workload) { v1.SetAnnotation(w, v1.WorkloadPrivilegedAnnotation, v1.TrueStr) },
-		"Docker in Pod":                   func(w *v1.Workload) { v1.SetAnnotation(w, v1.WorkloadDockerInPodAnnotation, v1.TrueStr) },
-		"none":                            func(*v1.Workload) {},
-	} {
-		for owner, isolated := range map[string]bool{isolatedUser: true, ptMember: false} {
-			w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w", Labels: map[string]string{v1.UserIdLabel: owner}},
-				Spec: v1.WorkloadSpec{Workspace: ptWorkspace, GroupVersionKind: v1.GroupVersionKind{Kind: common.PytorchJobKind}}}
-			change(w)
-			err := f.h.isolateWorkload(t.Context(), manager, w)
-			require.Equal(t, isolated && name != "none", commonerrors.IsForbidden(err), "%s, owner %s: %v", name, owner, err)
-		}
-	}
 }
 
 // A node is a public resource, but the workloads its answers name are only those of the isolated user. What the node has
@@ -455,71 +271,4 @@ func TestIsolatedUserSeesNodesWithoutTheWorkloadsOfOthers(t *testing.T) {
 		avail[user] = one.AvailResources
 	}
 	require.Equal(t, avail[ptMember], avail[isolatedUser])
-}
-
-// A patch that meets a workload created again under the same id does not reach it: nobody authorized that one.
-func TestPatchDoesNotReachAWorkloadCreatedAgain(t *testing.T) {
-	f := newIsolatedFixture(t)
-	w, err := f.post(t, isolatedUser, common.PytorchJobKind)
-	require.NoError(t, err)
-	replaced := false
-	f.h.Client = interceptor.NewClient(f.h.Client.(client.WithWatch), interceptor.Funcs{
-		Update: func(ctx context.Context, cli client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-			if !replaced {
-				replaced = true
-				again := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: "another", Labels: w.Labels}, Spec: w.Spec}
-				require.NoError(t, cli.Delete(ctx, w.DeepCopy()))
-				require.NoError(t, cli.Create(ctx, again))
-				return apierrors.NewConflict(schema.GroupResource{Resource: "workloads"}, w.Name, errors.New("changed"))
-			}
-			return cli.Update(ctx, obj, opts...)
-		}})
-	err = f.patchBody(t, isolatedUser, w.Name, `{"description":"x"}`)
-	require.True(t, commonerrors.IsNotFound(err), "%v", err)
-	got := &v1.Workload{}
-	require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: w.Name}, got))
-	require.NotEqual(t, "x", v1.GetDescription(got))
-}
-
-// The message of a waiting workload names an earlier one of the workspace. An isolated user is told how many there are
-// and not which, also of a workload from before the isolation; another member is told both.
-func TestQueueMessageNamesNoWorkloadToAnIsolatedUser(t *testing.T) {
-	f := newIsolatedFixture(t)
-	const message = "In queue - insufficient resources. Blocked by earlier 2 workloads, like of-another-user-x7k2p"
-	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "waiting", Labels: map[string]string{v1.UserIdLabel: isolatedUser}},
-		Spec: v1.WorkloadSpec{Workspace: ptWorkspace, GroupVersionKind: v1.GroupVersionKind{Kind: common.PytorchJobKind, Version: "v1"}}}
-	require.NoError(t, f.cli.Create(t.Context(), w))
-	w.Status.Phase, w.Status.Message, w.Status.QueuePosition = v1.WorkloadPending, message, 1
-	require.NoError(t, f.cli.Status().Update(t.Context(), w))
-	commonconfig.SetValue("db.enable", "true")
-	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
-	conditions, err := json.Marshal([]metav1.Condition{{Type: string(v1.AdminScheduling), Status: metav1.ConditionTrue, Message: message}})
-	require.NoError(t, err)
-	row := &dbclient.Workload{WorkloadId: "waiting", Workspace: ptWorkspace, GVK: `{"kind":"PyTorchJob","version":"v1"}`,
-		UserId: sql.NullString{String: isolatedUser, Valid: true}, Phase: sql.NullString{String: string(v1.WorkloadPending), Valid: true},
-		Conditions: sql.NullString{String: string(conditions), Valid: true}}
-	db := mockdb.NewMockInterface(gomock.NewController(t))
-	db.EXPECT().GetWorkload(gomock.Any(), "waiting").Return(row, nil).AnyTimes()
-	db.EXPECT().ListWorkloadPods(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
-	db.EXPECT().ListWorkloadDispatchNodes(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
-	db.EXPECT().SelectWorkloadsForList(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-		Return([]*dbclient.Workload{row}, nil).AnyTimes()
-	db.EXPECT().CountWorkloads(gomock.Any(), gomock.Any()).Return(1, nil).AnyTimes()
-	db.EXPECT().GetWorkloadStatisticsByWorkloadIDs(gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
-	f.h.dbClient = db
-	for user, named := range map[string]bool{isolatedUser: false, ptMember: true} {
-		for name, handler := range map[string]func(*gin.Context) (interface{}, error){
-			"details": f.h.getWorkload, "list": f.h.listWorkload, "pending reason": f.h.getWorkloadPendingReason} {
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/workloads?workspaceId="+ptWorkspace, nil)
-			c.Set(common.UserId, user)
-			c.Set(common.Name, "waiting")
-			res, err := handler(c)
-			require.NoError(t, err, name)
-			answer, err := json.Marshal(res)
-			require.NoError(t, err)
-			require.Contains(t, string(answer), "Blocked by earlier 2 workloads", "%s, %s", user, name)
-			require.Equal(t, named, strings.Contains(string(answer), "of-another-user"), "%s, %s: %s", user, name, answer)
-		}
-	}
 }

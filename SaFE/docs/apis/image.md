@@ -106,7 +106,7 @@ An image represents a container image artifact stored in the internal Harbor reg
 
 **Authentication Required**: Yes
 
-**Permission**: the user who created the image, or a system administrator; 403 for other users. The same applies to `DELETE /api/v1/images/custom/{jobId}` and to `PUT /api/v1/images/{id}/importing:retry`.
+**Permission**: the user who created the image, or a system administrator; 403 for other users. The same applies to `DELETE /api/v1/images/custom/{jobId}` and to `PUT /api/v1/images/{id}/importing:retry`. Deleting and retrying an imported image return 409 when another request deletes it or imports it again at the same time.
 
 **Path Parameters**:
 - `id`: Image ID
@@ -164,6 +164,8 @@ Import image from external registry to internal Harbor.
 - `state`: Always `0`. Do not use it to tell the outcomes apart; a request that is not accepted returns an HTTP error. An import that was accepted runs asynchronously and can still fail later: it then shows the status `Failed`.
 - `message`: Empty when the import is started; a short notice when the image already exists.
 - `alreadyImageId`: `0` when the import is started. A non-zero value is the ID of the existing image record with the same destination tag, and no new import is started.
+
+An existing record with the status `Failed` does not stop an import by any user. Once the job of the failed import has ended, the new import takes over the record: it keeps its ID, and its creator, source and secret become those of the new import. While that job still retries, the image is reported as existing.
 
 **Notes on Private Images**:
 - When `secretId` is provided, the secret is used to authenticate against the source registry during import

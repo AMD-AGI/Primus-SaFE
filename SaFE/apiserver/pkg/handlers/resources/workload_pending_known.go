@@ -93,8 +93,8 @@ type slotHolder struct {
 }
 
 // knownPendingReason explains a pending cause that the data plane states in full, without a summary.
-// It is empty when no such cause is found. ownOnly leaves out the names of other workloads.
-func (h *Handler) knownPendingReason(ctx context.Context, w *v1.Workload, ownOnly bool) string {
+// It is empty when no such cause is found.
+func (h *Handler) knownPendingReason(ctx context.Context, w *v1.Workload) string {
 	if w == nil {
 		return ""
 	}
@@ -114,7 +114,7 @@ func (h *Handler) knownPendingReason(ctx context.Context, w *v1.Workload, ownOnl
 	if limit, namespace, ok := accountLimitIn(refusals); ok {
 		pool, havePool := readPoolFacts(ctx, dynamicClient, namespace)
 		var holders []slotHolder
-		if holdersCountable(limit, pool, havePool) && !ownOnly {
+		if holdersCountable(limit, pool, havePool) {
 			holders = slotHolders(ctx, clientSet, namespace, w.Name, limit.accounts)
 		}
 		return accountLimitSentence(limit, pool, havePool, holders, time.Now())

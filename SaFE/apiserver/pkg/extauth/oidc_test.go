@@ -154,27 +154,6 @@ func TestOIDCUsesConfiguredClaims(t *testing.T) {
 	require.Zero(t, f.discHit.Load(), "an explicit jwks_url skips discovery")
 }
 
-// A token without the groups claim does not say which groups the user is in; one with an empty claim says none.
-func TestOIDCTellsUnknownGroupsFromNone(t *testing.T) {
-	f := newFakeIssuer(t)
-	a := f.authenticator(func(c *OIDCConfig) { c.GroupsClaim = "memberOf" })
-	for name, tt := range map[string]struct {
-		claims  map[string]any
-		unknown bool
-	}{
-		"absent": {nil, true}, "null": {map[string]any{"memberOf": nil}, true},
-		"empty": {map[string]any{"memberOf": []string{}}, false}, "one": {map[string]any{"memberOf": "ops"}, false},
-		"list":    {map[string]any{"memberOf": []string{"ops", "dev"}}, false},
-		"objects": {map[string]any{"memberOf": []any{map[string]any{"name": "ops"}}}, true},
-		"mixed":   {map[string]any{"memberOf": []any{"ops", 7}}, true},
-		"object":  {map[string]any{"memberOf": map[string]any{"name": "ops"}}, true},
-	} {
-		id, err := auth(a, f.sign("k1", tt.claims))
-		require.NoError(t, err)
-		require.Equal(t, tt.unknown, id.GroupsUnknown, name)
-	}
-}
-
 // The audience check is what keeps a token minted for another service out.
 func TestOIDCRejectsWrongAudience(t *testing.T) {
 	f := newFakeIssuer(t)

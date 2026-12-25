@@ -90,14 +90,14 @@ type IntrospectionConfig struct {
 // who a credential belongs to.
 //
 // The request carries the bearer token, or the session cookie's value when there is no
-// bearer token, as "token". Four non-standard fields carry what an opaque credential needs:
+// bearer token, as "token". Three non-standard fields carry what an opaque credential needs:
 // "user_type" (the SaFE user type of a session), "client_ip" (the caller's address, for
-// an API key's allow list), "scoped_keys" and "key_directories" (always "true": an API key limited
-// to scopes, or to directories, is answered as active, with its scopes and directories, and is
-// limited to them here). The answer is a JSON object. "active": false rejects the
+// an API key's allow list) and "scoped_keys" (always "true": an API key limited to scopes
+// is answered as active, with its scopes, and is limited to them here). The answer is a JSON
+// object. "active": false rejects the
 // credential. For an active one, "sub" is the SaFE user id; the identity is described by
 // username, name, email, groups, roles (both groups and roles are group names for the
-// configured group mappings), teams (the ids of the teams the user belongs to), scope, directories, jti,
+// configured group mappings), teams (the ids of the teams the user belongs to), scope, jti,
 // exp, an optional "restricted" flag, and "act", the party a delegated credential acts
 // through ({"client_id": ...} or {"sub": ...}). The answer must also be about this
 // apiserver: see IntrospectionConfig.Audience.
@@ -351,9 +351,6 @@ type introspectionAnswer struct {
 		ClientID string `json:"client_id"`
 		Sub      string `json:"sub"`
 	} `json:"act"`
-
-	// Directories are the directories an API key is limited to.
-	Directories []KeyDirectory `json:"directories"`
 }
 
 // introspect asks the endpoint. It returns (nil, nil) for a definite "not active", and
@@ -379,8 +376,8 @@ func (a *IntrospectionAuthenticator) introspect(ctx context.Context, cred Creden
 	if token == "" {
 		token = cred.Cookie
 	}
-	// scoped_keys and key_directories say this apiserver limits an API key to the scope and the directories of its answer.
-	form := url.Values{"token": {token}, "scoped_keys": {"true"}, "key_directories": {"true"}}
+	// scoped_keys says this apiserver limits an API key to the scope of its answer.
+	form := url.Values{"token": {token}, "scoped_keys": {"true"}}
 	if cred.UserType != "" {
 		form.Set("user_type", cred.UserType)
 	}
@@ -485,7 +482,7 @@ func (a *IntrospectionAuthenticator) identity(r *introspectionAnswer) (*Identity
 	id := &Identity{
 		ID: r.Sub, Name: r.Name, PreferredName: r.PreferredUsername, Email: r.Email, AccountType: r.UserType,
 		Jti: r.Jti, Restricted: r.Restricted, Groups: unionOf(r.Groups, r.Roles), Teams: unionOf(r.Teams),
-		Scopes: strings.Fields(r.Scope), GroupsUnknown: r.Groups == nil && r.Roles == nil,
+		Scopes: strings.Fields(r.Scope),
 	}
 	if id.Name == "" {
 		id.Name = r.Username
@@ -496,17 +493,8 @@ func (a *IntrospectionAuthenticator) identity(r *introspectionAnswer) (*Identity
 	if id.Email == "" && strings.Contains(r.Username, "@") {
 		id.Email = r.Username
 	}
-	if len(r.Directories) > 0 {
-		if r.TokenType != tokenTypeAPIKey {
-			return nil, errors.New("introspection answer has directories for a credential that is no API key")
-		}
-		if err = checkKeyDirectories(r.Directories); err != nil {
-			return nil, fmt.Errorf("introspection answer: %w", err)
-		}
-		id.Directories = r.Directories
-	}
-	// An API key that carries scopes or directories is limited to them.
-	id.ScopedKey = r.TokenType == tokenTypeAPIKey && len(id.Scopes)+len(id.Directories) > 0
+	// An API key that carries scopes is limited to them.
+	id.ScopedKey = r.TokenType == tokenTypeAPIKey && len(id.Scopes) > 0
 	if r.Act != nil {
 		// A delegated credential. One that says so but not for whom must not pass as an
 		// ordinary one: that would lift the restrictions on delegated credentials.

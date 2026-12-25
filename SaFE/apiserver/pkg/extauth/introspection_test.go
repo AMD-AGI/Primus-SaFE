@@ -194,7 +194,7 @@ func TestIntrospectionRequestAndIdentity(t *testing.T) {
 	require.True(t, call.HasBasic)
 	require.Equal(t, testClientID, call.BasicID)
 	require.Equal(t, testSecret, call.BasicSecret, "the secret is read from the file, without its trailing newline")
-	require.Equal(t, map[string]string{"token": "tok", "client_ip": "10.1.2.3", "scoped_keys": "true", "key_directories": "true"}, call.Form)
+	require.Equal(t, map[string]string{"token": "tok", "client_ip": "10.1.2.3", "scoped_keys": "true"}, call.Form)
 }
 
 // The way each member of the answer becomes the identity SaFE authorizes.
@@ -322,7 +322,7 @@ func TestIntrospectionCarriesCookiesAndUserType(t *testing.T) {
 	id, err := a.Authenticate(context.Background(), Credentials{Cookie: "session-cookie", UserType: "sso"})
 	require.NoError(t, err)
 	require.Equal(t, "alice-id", id.ID)
-	require.Equal(t, map[string]string{"token": "session-cookie", "user_type": "sso", "scoped_keys": "true", "key_directories": "true"}, f.lastCall().Form, "the cookie's value is the token; no address, none given")
+	require.Equal(t, map[string]string{"token": "session-cookie", "user_type": "sso", "scoped_keys": "true"}, f.lastCall().Form, "the cookie's value is the token; no address, none given")
 
 	_, err = a.Authenticate(context.Background(), Credentials{Bearer: "the-bearer", Cookie: "other-cookie"})
 	require.NoError(t, err)

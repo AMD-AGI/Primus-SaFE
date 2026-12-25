@@ -327,12 +327,16 @@ func checkRoutesClosedToAnIsolatedUser(t *testing.T, env *sweepEnv) {
 	}
 	sort.Strings(got)
 	require.Equal(t, []string{
+		"/api/v1/evaluations/tasks", "/api/v1/evaluations/tasks/:id", "/api/v1/evaluations/tasks/:id/report",
+		"/api/v1/evaluations/tasks/:id/stop",
 		"/api/v1/github-workflow/collection-configs", "/api/v1/github-workflow/collection-configs/:id",
 		"/api/v1/github-workflow/collection-configs/:id/fields", "/api/v1/github-workflow/collection-configs/:id/metrics",
 		"/api/v1/github-workflow/commits/:sha", "/api/v1/github-workflow/repositories",
 		"/api/v1/github-workflow/repositories/:owner/:repo", "/api/v1/github-workflow/runs",
 		"/api/v1/github-workflow/runs/:id", "/api/v1/github-workflow/runs/:id/jobs",
 		"/api/v1/github-workflow/runs/:id/metrics", "/api/v1/github-workflow/stats",
+		"/api/v1/playground/models/:id/workloads",
+		"/api/v1/posttrain/runs", "/api/v1/posttrain/runs/:id", "/api/v1/posttrain/runs/:id/metrics",
 		"/lens/v1/*path",
 	}, got)
 }

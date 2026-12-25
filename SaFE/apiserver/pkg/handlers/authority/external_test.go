@@ -736,43 +736,6 @@ func TestExternalScopedKey(t *testing.T) {
 	}
 }
 
-// An API key with directories carries them in the request's context, and is refused what could start or reach a workload
-// outside the checks of its mounts.
-func TestExternalKeyDirectories(t *testing.T) {
-	e := newExtEnvWith(t, nil, false, nil)
-	key := func(scope string, dirs ...any) map[string]any {
-		m := map[string]any{"sub": extUser, "username": "u", "aud": extAudience, "token_type": "api_key", "scope": scope}
-		if len(dirs) > 0 {
-			m["directories"] = dirs
-		}
-		return m
-	}
-	dir := map[string]any{"workspace": "ws-a", "path": "/shared/x", "read_only": true}
-	e.revUsers["ak-dir"], e.revUsers["ak-api"], e.revUsers["ak-dir-read"] = key("safe.api", dir), key("safe.api"), key("safe.read", dir)
-	for _, tt := range []struct{ method, path, token, refusal string }{
-		{http.MethodPost, "/api/v1/workloads", "ak-dir", ""},
-		{http.MethodGet, "/api/v1/workspaces/ws-a", "ak-dir", ""},
-		{http.MethodPost, "/api/v1/opsjobs", "ak-dir", "not available with an API key limited to directories"},
-		{http.MethodPost, "/api/v1/opsjobs", "ak-api", ""},
-		{http.MethodPost, "/api/v1/apikeys", "ak-dir", "not available with a scoped API key"},
-		{http.MethodPost, "/api/v1/auth/verify", "ak-dir", "not available with a scoped API key"},
-		{http.MethodPost, "/api/v1/workloads", "ak-dir-read", "the API key scope does not allow this operation"},
-	} {
-		c, err := extParse(t, tt.method, tt.path, tt.token)
-		if tt.refusal != "" {
-			require.True(t, apierrors.IsForbidden(err), "%s %s: %v", tt.method, tt.path, err)
-			require.Contains(t, err.Error(), tt.refusal)
-			continue
-		}
-		require.NoError(t, err)
-		want := []extauth.KeyDirectory{{Workspace: "ws-a", Path: "/shared/x", ReadOnly: true}}
-		if tt.token == "ak-api" {
-			want = nil
-		}
-		require.Equal(t, want, extauth.KeyDirectories(c.Request.Context()))
-	}
-}
-
 // TestExternalUserName checks the name of a request and of the user record afterwards. A delegated token without a name
 // and a local account have the stored name; an SSO account otherwise follows the credential, also when that names it by
 // its ID.
@@ -904,3 +867,19 @@ func TestExternalFallsThroughToBuiltin(t *testing.T) {
 }
 
 func roleMeta(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name} }
+
+// The record of a user the identity isolates has the role from the first request on, and no platform role. A request with
+// such an identity is limited also while the record does not have the role yet.
+func TestIsolatedUserOfTheIdentity(t *testing.T) {
+	e := newExtEnv(t, []map[string]any{{"group": "platform-admins", "roles": []string{"system-admin"}}}, false)
+	c, err := extParse(t, http.MethodGet, "/api/v1/workloads", e.jwt(map[string]any{"groups": []string{"isolated-user"}}))
+	require.NoError(t, err)
+	require.Contains(t, e.user(extUser).Spec.Roles, v1.IsolatedUserRole)
+	record := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: extUser}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}
+	require.Equal(t, []v1.UserRole{v1.IsolatedUserRole}, extauth.ApplyOverlay(c.Request.Context(), record).Spec.Roles)
+
+	admin := newExtEnv(t, []map[string]any{{"group": "platform-admins", "roles": []string{"system-admin"}}}, false)
+	_, err = extParse(t, http.MethodGet, "/api/v1/workloads", admin.jwt(nil))
+	require.NoError(t, err)
+	require.Empty(t, admin.user(extUser).Spec.Roles)
+}

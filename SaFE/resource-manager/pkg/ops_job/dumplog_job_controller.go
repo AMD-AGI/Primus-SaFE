@@ -160,7 +160,7 @@ func (r *DumpLogJobReconciler) processDumpLogJob(ctx context.Context, job *v1.Op
 		return ctrlruntime.Result{}, err
 	}
 	err = r.upload(ctx, opensearchClient, job, workload, total)
-	logName := buildLogName(job.Name, workload.workloadId)
+	logName := buildLogName(workload.workloadId)
 	if err != nil {
 		if err2 := r.s3Client.DeleteObject(ctx, logName, 0); err2 != nil {
 			klog.ErrorS(err2, "failed to delete object", "object", logName)
@@ -187,7 +187,7 @@ var errEnoughParts = errors.New("the upload has as many parts as S3 takes")
 // upload of parts of at least minBatchSize, the last excepted.
 func (r *DumpLogJobReconciler) upload(ctx context.Context, client *commonsearch.SearchClient, job *v1.OpsJob,
 	workload *workloadInfo, total int) error {
-	param := &commons3.MultiUploadParam{Key: buildLogName(job.Name, workload.workloadId), PartNumber: 1}
+	param := &commons3.MultiUploadParam{Key: buildLogName(workload.workloadId), PartNumber: 1}
 	sendPart := func() error {
 		if param.UploadId == "" {
 			id, err := r.s3Client.CreateMultiPartUpload(ctx, param.Key, job.GetLeftTime())
@@ -435,7 +435,6 @@ func serializeSearchResponse(data *commonsearch.OpenSearchLogResponse) string {
 	return logBuffer.String()
 }
 
-// buildLogName returns the key of the object a dump job writes: a file named after the workload, below the id of the job.
-func buildLogName(jobId, workloadId string) string {
-	return jobId + "/" + workloadId + ".log"
+func buildLogName(workloadId string) string {
+	return workloadId + ".log"
 }

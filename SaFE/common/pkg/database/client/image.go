@@ -156,16 +156,16 @@ func (c *Client) GetImage(ctx context.Context, imageId int32) (*model.Image, err
 
 // DeleteImage performs a soft delete of an image and records who deleted it.
 // deleted_by and deleted_at are written in a single UPDATE so the soft delete
-// and the deleter attribution are atomic. Deleting an already-deleted or
-// missing image is a no-op (idempotent).
-func (c *Client) DeleteImage(ctx context.Context, id int32, deletedBy string) error {
+// and the deleter attribution are atomic. It reports false, and deletes nothing,
+// when the image is already deleted or no longer has the creator that img has.
+func (c *Client) DeleteImage(ctx context.Context, img *model.Image, deletedBy string) (bool, error) {
 	res := c.gorm.WithContext(ctx).
 		Model(&model.Image{}).
-		Where("id = ? AND deleted_at IS NULL", id).
+		Where("id = ? AND COALESCE(created_by_id, '') = ? AND deleted_at IS NULL", img.ID, img.CreatedByID).
 		Updates(map[string]interface{}{"deleted_by": deletedBy, "deleted_at": time.Now()})
 	if res.Error != nil {
-		klog.ErrorS(res.Error, "failed to delete image by id", "id", id)
-		return res.Error
+		klog.ErrorS(res.Error, "failed to delete image by id", "id", img.ID)
+		return false, res.Error
 	}
-	return nil
+	return res.RowsAffected > 0, nil
 }

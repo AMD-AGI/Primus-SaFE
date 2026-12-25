@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/internal/workloadsql"
 )
 
 // store is the robust database as the statistics module reads and writes it. Its tables belong to
@@ -41,7 +43,7 @@ type workloadRef struct {
 func (s *store) runningWorkloads(ctx context.Context) ([]workloadRef, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT w.uid, COALESCE(w.name, ''), COALESCE(w.namespace, ''),
-		       (COALESCE(w.origin, '') = 'primus-safe' OR COALESCE(w.kind, '') = 'Workload'),
+		       `+workloadsql.IsSaFE+`,
 		       COALESCE((SELECT c.uid FROM workload c
 		                 WHERE c.parent_uid = w.uid AND c.deleted_at IS NULL
 		                 ORDER BY c.created_at DESC LIMIT 1), '')

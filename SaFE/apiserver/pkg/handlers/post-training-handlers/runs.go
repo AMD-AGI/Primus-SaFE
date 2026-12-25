@@ -97,13 +97,9 @@ func (h *Handler) ListRuns(c *gin.Context) {
 		apiutils.AbortWithApiError(c, commonerrors.NewBadRequest("workspace is required"))
 		return
 	}
-	ownOnly, err := h.authorizeList(c, q.Workspace)
-	if err != nil {
+	if err := h.authorize(c, v1.ListVerb, q.Workspace, "", "", 0); err != nil {
 		apiutils.AbortWithApiError(c, err)
 		return
-	}
-	if ownOnly != "" {
-		q.Owner = ownOnly
 	}
 	filter := dbclient.PostTrainingRunFilter{Workspace: q.Workspace, Framework: q.Framework, TrainType: q.TrainType,
 		Method: q.Method, Stage: q.Stage, BaseModelID: q.BaseModelID, UserID: q.Owner, Search: q.Search,
@@ -131,10 +127,6 @@ func (h *Handler) ListRuns(c *gin.Context) {
 	items := make([]listItem, 0, len(runs))
 	for _, r := range runs {
 		rec := records[r.RecipeHash]
-		if ownOnly != "" {
-			// It may be the run of another user.
-			rec.LatestRun = ""
-		}
 		items = append(items, listItem{PostTrainingRun: r, VerifiedRuns: rec.Succeeded, LatestVerifiedRun: rec.LatestRun})
 	}
 	c.JSON(http.StatusOK, listResponse{Total: total, Items: items})
@@ -233,32 +225,19 @@ const sourceModelEnv = "PRIMUS_SOURCE_MODEL"
 
 // checkModelUnused refuses to delete the run's output model while a running or pending workload still runs on it,
 // the way the model API does.
-func (h *Handler) checkModelUnused(c *gin.Context, run *dbclient.PostTrainingRun) error {
-	ctx := c.Request.Context()
-	scope, err := h.access.WorkloadScope(c)
-	if err != nil {
-		return err
-	}
+func (h *Handler) checkModelUnused(ctx context.Context, run *dbclient.PostTrainingRun) error {
 	workloads := &v1.WorkloadList{}
 	if err := h.client.List(ctx, workloads); err != nil {
 		return commonerrors.NewInternalError("failed to check the workloads of the model: " + err.Error())
 	}
 	var inUse []string
-	others := 0
-	add := func(name, owner, workspace string) {
-		if scope.Includes(owner, workspace) {
-			inUse = append(inUse, name)
-		} else {
-			others++
-		}
-	}
 	for i := range workloads.Items {
 		w := &workloads.Items[i]
 		if w.GetEnv(sourceModelEnv) != run.OutputModelID {
 			continue
 		}
 		if w.Status.Phase == v1.WorkloadRunning || w.Status.Phase == v1.WorkloadPending {
-			add(w.Name, v1.GetUserId(w), w.Spec.Workspace)
+			inUse = append(inUse, w.Name)
 		}
 	}
 	// A run that takes the model as its base reads the model's weights, and does not name it the way a workload
@@ -270,11 +249,8 @@ func (h *Handler) checkModelUnused(c *gin.Context, run *dbclient.PostTrainingRun
 	}
 	for _, r := range based {
 		if r.RunID != run.RunID {
-			add(r.RunID, r.UserID, r.Workspace)
+			inUse = append(inUse, r.RunID)
 		}
-	}
-	if others > 0 {
-		inUse = append(inUse, fmt.Sprintf("%d of other users", others))
 	}
 	if len(inUse) > 0 {
 		return commonerrors.NewBadRequest(fmt.Sprintf("cannot delete model %s: running/pending workloads exist: %v. "+
@@ -292,7 +268,7 @@ func (h *Handler) checkModelDelete(c *gin.Context, run *dbclient.PostTrainingRun
 	if err := h.authorizeModelDelete(c, run.OutputModelID); err != nil {
 		return err
 	}
-	return h.checkModelUnused(c, run)
+	return h.checkModelUnused(c.Request.Context(), run)
 }
 
 // stopWorkload marks a run's training workload Stopped and deletes it, the way the workload stop API does,

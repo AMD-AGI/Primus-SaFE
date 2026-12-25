@@ -97,14 +97,6 @@ func (h *Handler) authorizeModel(c *gin.Context, verb v1.RoleVerb, owner, worksp
 	return h.accessController.Authorize(in)
 }
 
-// workloadScope is AccessController.WorkloadScope. A handler without an access controller limits nobody.
-func (h *Handler) workloadScope(c *gin.Context) (*authority.WorkloadScope, error) {
-	if h.accessController == nil {
-		return &authority.WorkloadScope{}, nil
-	}
-	return h.accessController.WorkloadScope(c)
-}
-
 // handle is a common handler wrapper for HTTP requests (for model/playground APIs).
 func handle(c *gin.Context, fn func(c *gin.Context) (interface{}, error)) {
 	result, err := fn(c)

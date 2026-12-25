@@ -28,7 +28,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
@@ -167,8 +166,9 @@ func parseAlertRange(c *gin.Context, fallback time.Duration) (start, end time.Ti
 // workloads of the member's workspaces and of the nodes that belong to them now, on the clusters of those workspaces
 // and nodes.
 type alertViewer struct {
-	admin      bool
-	scope      *authority.WorkloadScope
+	admin bool
+	// own is the user who sees the alerts of their own workloads only, and empty for others.
+	own        string
 	workspaces map[string]bool
 	clusters   map[string]bool
 }
@@ -187,11 +187,11 @@ func (h *Handler) alertViewer(c *gin.Context) (*alertViewer, error) {
 	if user.IsSystemAdmin() || user.IsSystemAdminReadonly() {
 		return &alertViewer{admin: true}, nil
 	}
-	scope, err := h.accessController.WorkloadScope(c)
+	own, err := h.accessController.OwnWorkloadsOnly(c)
 	if err != nil {
 		return nil, err
 	}
-	v := &alertViewer{scope: scope, workspaces: map[string]bool{}, clusters: map[string]bool{}}
+	v := &alertViewer{own: own, workspaces: map[string]bool{}, clusters: map[string]bool{}}
 	for _, ws := range append(commonuser.GetWorkspace(user), commonuser.GetManagedWorkspace(user)...) {
 		v.workspaces[ws] = true
 	}
@@ -228,21 +228,18 @@ func (h *Handler) alertViewer(c *gin.Context) (*alertViewer, error) {
 func (v *alertViewer) empty() bool { return !v.admin && len(v.workspaces) == 0 }
 
 // sees reports whether the viewer may see an alert: an administrator every one, a member those whose subject, a
-// workload or a node, belongs to one of the member's workspaces. A member who may read their own workloads of the
-// workspace only sees the alerts of these, and none of a node: its text can name the Pods of others.
+// workload or a node, belongs to one of the member's workspaces. A member who reads their own workloads only sees the
+// alerts of these, and none of a node: its text can name the Pods of others.
 func (v *alertViewer) sees(item *view.AlertItem) bool {
 	if v.admin {
 		return true
 	}
-	subject := &item.Subject
-	if subject.Workspace == "" || !v.workspaces[subject.Workspace] {
+	if v.own != "" && (item.Subject.Kind != v1.AlertSubjectWorkload || item.Subject.Owner != v.own) {
 		return false
 	}
-	switch subject.Kind {
-	case v1.AlertSubjectWorkload:
-		return v.scope.Includes(subject.Owner, subject.Workspace)
-	case v1.AlertSubjectNode:
-		return v.scope.OwnOnly(subject.Workspace) == ""
+	switch item.Subject.Kind {
+	case v1.AlertSubjectWorkload, v1.AlertSubjectNode:
+		return item.Subject.Workspace != "" && v.workspaces[item.Subject.Workspace]
 	default:
 		return false
 	}

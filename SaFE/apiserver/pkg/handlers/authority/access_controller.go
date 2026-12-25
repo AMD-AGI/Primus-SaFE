@@ -193,8 +193,7 @@ func (a *AccessController) GetRoles(ctx context.Context, user *v1.User) []*v1.Ro
 	var result []*v1.Role
 	// In external mode: the roles the request's groups map to, never stored.
 	user = extauth.ApplyOverlay(ctx, user)
-	// A record written before the admission webhook knew the role in place of the default role can hold both.
-	for _, r := range commonuser.WithoutReplacedRoles(user.Spec.Roles) {
+	for _, r := range user.Spec.Roles {
 		role := &v1.Role{}
 		err := a.Get(ctx, client.ObjectKey{Name: string(r)}, role)
 		if err != nil {
@@ -224,31 +223,11 @@ func (a *AccessController) authorize(in AccessInput) error {
 		" workspace: %s", in.User.Name, in.Verb, resourceKind, in.Workspaces))
 }
 
-// rolesGrant reports whether the user's roles grant the verb on the resource (heldRolesGrant). When the request isolates
-// the user (extauth.Overlay.Isolate), the roles the user holds without that have to grant it too, so that the isolated
-// user role gives nothing they do not.
-func (a *AccessController) rolesGrant(in AccessInput,
-	resourceKind, resourceName string, isOwner, isWorkspaceUser bool) bool {
-	if !a.heldRolesGrant(in, resourceKind, resourceName, isOwner, isWorkspaceUser) {
-		return false
-	}
-	if o := extauth.RequestOverlay(in.Context, in.User); o == nil || !o.Isolate {
-		return true
-	}
-	in.Context = extauth.WithoutIsolation(in.Context)
-	user, err := a.GetRequestUser(in.Context, in.User.Name)
-	if err != nil {
-		return false
-	}
-	in.User, in.Roles = user, a.GetRoles(in.Context, user)
-	return a.heldRolesGrant(in, resourceKind, resourceName, isOwner, isWorkspaceUser)
-}
-
-// heldRolesGrant reports whether one of the user's roles, the workspace administrator role in a
+// rolesGrant reports whether one of the user's roles, the workspace administrator role in a
 // workspace the user manages, or the important user role in a workspace where the user is a
-// member and an important user, grants the verb on the resource. The important user role grants no
-// privileged workloads to an isolated user, because these reach the containers of others on the node.
-func (a *AccessController) heldRolesGrant(in AccessInput,
+// member and an important user, grants the verb on the resource. The last one grants no privileged
+// workloads to an isolated user: their containers reach those of others on the node.
+func (a *AccessController) rolesGrant(in AccessInput,
 	resourceKind, resourceName string, isOwner, isWorkspaceUser bool) bool {
 	for _, r := range in.Roles {
 		// The important user role applies only through the workspace-scoped check below.
@@ -273,7 +252,7 @@ func (a *AccessController) heldRolesGrant(in AccessInput,
 		}
 	}
 	if isWorkspaceUser && commonuser.IsWorkspaceImportant(in.User, in.Workspaces...) &&
-		(resourceKind != WorkloadPrivilegedKind || !IsIsolated(in.Context, in.User)) {
+		(resourceKind != WorkloadPrivilegedKind || !commonuser.ReplacesBaseRoles(in.User.Spec.Roles)) {
 		role := &v1.Role{}
 		if err := a.Get(in.Context, client.ObjectKey{Name: string(v1.ImportantUserRole)}, role); err == nil {
 			rules := a.getPolicyRules(role, resourceKind, resourceName, isOwner, isWorkspaceUser)

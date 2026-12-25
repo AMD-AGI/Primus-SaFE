@@ -1227,19 +1227,11 @@ func TestWorkloadValidateImmutableFields(t *testing.T) {
 	v1.SetAnnotation(accountChanged, v1.UserAccountAnnotation, "other")
 	assert.Assert(t, v.validateImmutableFields(accountChanged, accountOld) != nil)
 
-	for key, value := range map[string]string{v1.WorkloadHostPathReadOnlyAnnotation: `["/a"]`, v1.WorkloadNodeVolumesOffAnnotation: v1.TrueStr,
-		v1.WorkloadDirectoryKeyAnnotation: v1.TrueStr} {
-		marked := validWorkload()
-		v1.SetAnnotation(marked, key, value)
-		assert.NilError(t, v.validateImmutableFields(marked.DeepCopy(), marked))
-		assert.ErrorContains(t, v.validateImmutableFields(marked, validWorkload()), key)
-		// The mark of a directory key only opens the workload to such keys, so it can be taken off.
-		if err := v.validateImmutableFields(validWorkload(), marked); key == v1.WorkloadDirectoryKeyAnnotation {
-			assert.NilError(t, err)
-		} else {
-			assert.ErrorContains(t, err, key)
-		}
-	}
+	marked := validWorkload()
+	v1.SetAnnotation(marked, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+	assert.NilError(t, v.validateImmutableFields(marked.DeepCopy(), marked))
+	assert.ErrorContains(t, v.validateImmutableFields(marked, validWorkload()), v1.WorkloadNodeVolumesOffAnnotation)
+	assert.ErrorContains(t, v.validateImmutableFields(validWorkload(), marked), v1.WorkloadNodeVolumesOffAnnotation)
 }
 
 // TestWorkloadMutateNodeVolumes verifies that the workloads of an isolated user, and of one who cannot be read, get no
@@ -1262,9 +1254,27 @@ func TestWorkloadMutateNodeVolumes(t *testing.T) {
 	}{{"isolated", readable, true}, {"member", readable, false}, {"unknown", readable, false}, {"", readable, false}, {"member", unreadable, true}} {
 		w := validWorkload()
 		v1.SetLabel(w, v1.UserIdLabel, tt.user)
-		(&WorkloadMutator{Client: tt.cli}).mutateNodeVolumes(context.Background(), w)
+		(&WorkloadMutator{Client: tt.cli}).mutateMeta(context.Background(), w, nil)
 		assert.Equal(t, v1.IsNodeVolumesOff(w), tt.want, "user %q", tt.user)
 	}
+}
+
+// TestIsolatedUserHasNoPodReader verifies that a kind whose Pods read the Pods of the workspace is refused to an isolated
+// user, whoever creates it.
+func TestIsolatedUserHasNoPodReader(t *testing.T) {
+	for _, kind := range []string{common.MonarchJob, common.InferaDeploymentKind, common.DynamoDeploymentKind} {
+		w := fullValidWorkload()
+		w.Spec.GroupVersionKind.Kind = kind
+		v1.SetAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+		assert.ErrorContains(t, refusePodReader(w), "Pods of other users")
+		v1.RemoveAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation)
+		assert.NilError(t, refusePodReader(w))
+	}
+	w := fullValidWorkload()
+	v1.SetAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+	assert.NilError(t, refusePodReader(w), "a kind that reads no Pods")
+	w.Spec.GroupVersionKind.Kind = common.MonarchJob
+	assert.ErrorContains(t, (&WorkloadValidator{}).validateOnCreation(context.Background(), w), "Pods of other users")
 }
 
 // TestWorkloadValidateScope verifies scope validation.

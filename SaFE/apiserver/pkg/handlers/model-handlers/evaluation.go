@@ -148,14 +148,6 @@ func (h *Handler) ListEvaluationTasks(c *gin.Context) {
 			sqrl.Eq{dbclient.GetFieldTag(dbTags, "IsDeleted"): false},
 		}
 
-		scope, err := h.workloadScope(c)
-		if err != nil {
-			return nil, err
-		}
-		if readable := scope.Filter(req.Workspace, dbclient.GetFieldTag(dbTags, "UserId"),
-			dbclient.GetFieldTag(dbTags, "Workspace")); readable != nil {
-			query = append(query, readable)
-		}
 		if req.Workspace != "" {
 			query = append(query, sqrl.Eq{dbclient.GetFieldTag(dbTags, "Workspace"): req.Workspace})
 		}
@@ -202,22 +194,6 @@ func (h *Handler) ListEvaluationTasks(c *gin.Context) {
 	})
 }
 
-// readEvaluationTask returns a task, and refuses one whose workload is not the user's to read (authority.WorkloadScope).
-func (h *Handler) readEvaluationTask(c *gin.Context, taskId string) (*dbclient.EvaluationTask, error) {
-	scope, err := h.workloadScope(c)
-	if err != nil {
-		return nil, err
-	}
-	task, err := h.dbClient.GetEvaluationTask(c.Request.Context(), taskId)
-	if err != nil {
-		return nil, err
-	}
-	if !scope.Includes(task.UserId, task.Workspace) {
-		return nil, commonerrors.NewForbidden("the task belongs to another user")
-	}
-	return task, nil
-}
-
 // GetEvaluationTask gets a specific evaluation task by ID.
 // GET /api/v1/evaluations/tasks/:id
 func (h *Handler) GetEvaluationTask(c *gin.Context) {
@@ -227,7 +203,7 @@ func (h *Handler) GetEvaluationTask(c *gin.Context) {
 			return nil, commonerrors.NewBadRequest("task id is required")
 		}
 
-		task, err := h.readEvaluationTask(c, taskId)
+		task, err := h.dbClient.GetEvaluationTask(c.Request.Context(), taskId)
 		if err != nil {
 			return nil, err
 		}
@@ -246,7 +222,7 @@ func (h *Handler) DeleteEvaluationTask(c *gin.Context) {
 		}
 
 		// Get task first
-		task, err := h.readEvaluationTask(c, taskId)
+		task, err := h.dbClient.GetEvaluationTask(c.Request.Context(), taskId)
 		if err != nil {
 			return nil, err
 		}
@@ -285,7 +261,7 @@ func (h *Handler) StopEvaluationTask(c *gin.Context) {
 		}
 
 		// Get task first
-		task, err := h.readEvaluationTask(c, taskId)
+		task, err := h.dbClient.GetEvaluationTask(c.Request.Context(), taskId)
 		if err != nil {
 			return nil, err
 		}
@@ -330,7 +306,7 @@ func (h *Handler) GetEvaluationReport(c *gin.Context) {
 			return nil, commonerrors.NewBadRequest("task id is required")
 		}
 
-		task, err := h.readEvaluationTask(c, taskId)
+		task, err := h.dbClient.GetEvaluationTask(c.Request.Context(), taskId)
 		if err != nil {
 			return nil, err
 		}

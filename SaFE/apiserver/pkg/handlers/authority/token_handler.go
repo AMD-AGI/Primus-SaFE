@@ -7,13 +7,11 @@ package authority
 
 import (
 	"context"
-	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
@@ -68,7 +66,7 @@ func WithoutIdentity(ctx context.Context, userId string) context.Context {
 	if st == nil {
 		return ctx
 	}
-	return extauth.WithOverlay(ctx, builtinOverlay(ctx, st, userId))
+	return extauth.WithOverlay(ctx, builtinOverlay(st, userId))
 }
 
 // WithRecordedGroups returns ctx for a user authenticated by a credential the apiserver accepts on
@@ -76,8 +74,7 @@ func WithoutIdentity(ctx context.Context, userId string) context.Context {
 // is the one those groups map to plus the workspaces those teams are bound to, so a platform role or
 // workspace the identity grants applies and a role only the user object stores does not. A user with
 // no recorded groups or teams, or any user while SCIM is disabled (the record is no longer
-// maintained), gets the overlay of WithoutIdentity. In builtin mode it returns ctx as it is. A user
-// whose groups are not known is isolated when a group can isolate a user (isolateUnknown).
+// maintained), gets the overlay of WithoutIdentity. In builtin mode it returns ctx as it is.
 func WithRecordedGroups(ctx context.Context, user *v1.User) context.Context {
 	st := externalState.Load()
 	if st == nil || user == nil {
@@ -86,53 +83,15 @@ func WithRecordedGroups(ctx context.Context, user *v1.User) context.Context {
 	if !commonconfig.IsSCIMEnabled() {
 		return WithoutIdentity(ctx, user.Name)
 	}
-	groups := identity.RecordedGroups(user)
-	o := extauth.MapGroups(user.Name, groups, st.mappings, false)
-	if groups == nil {
-		isolateUnknown(st, o)
-	}
+	o := extauth.MapGroups(user.Name, identity.RecordedGroups(user), st.mappings, false)
 	extauth.AddTeams(o, identity.RecordedTeams(user), st.teamLookup(ctx))
 	return extauth.WithOverlay(ctx, o)
 }
 
 // builtinOverlay is the overlay of a user a built-in credential authenticated in external mode:
-// no identity provider vouched for it, so it adds nothing and the platform roles are not kept. The
-// recorded groups of the user can only isolate the user (isolateAsRecorded).
-func builtinOverlay(ctx context.Context, st *externalAuth, userId string) *extauth.Overlay {
-	o := extauth.MapGroups(userId, nil, st.mappings, false)
-	st.isolateAsRecorded(ctx, o)
-	return o
-}
-
-// isolateUnknown isolates a user whose groups are not known, when auth.group_mappings grants the isolated
-// user role to a group: the user may be in it, and the stored roles would give more access than the identity
-// does (Overlay.Isolate). Without such a mapping it changes nothing.
-func isolateUnknown(st *externalAuth, o *extauth.Overlay) {
-	o.Isolate = st.groupsIsolate()
-}
-
-// groupsIsolate reports whether auth.group_mappings grants the isolated user role to a group.
-func (st *externalAuth) groupsIsolate() bool {
-	return slices.ContainsFunc(st.mappings, func(m commonconfig.AuthGroupMapping) bool {
-		return slices.Contains(m.Roles, string(v1.IsolatedUserRole))
-	})
-}
-
-// isolateAsRecorded isolates the user of a credential that names no groups when the groups recorded by SCIM do, or
-// when none are known (isolateUnknown). The recorded groups give nothing: the identity provider answered for this
-// credential without them.
-func (st *externalAuth) isolateAsRecorded(ctx context.Context, o *extauth.Overlay) {
-	if !st.groupsIsolate() {
-		return
-	}
-	user := &v1.User{}
-	if commonconfig.IsSCIMEnabled() && st.client != nil && st.client.Get(ctx, client.ObjectKey{Name: o.UserId}, user) == nil {
-		if groups := identity.RecordedGroups(user); groups != nil {
-			o.Isolate = slices.Contains(extauth.MapGroups(o.UserId, groups, st.mappings, false).Roles, v1.IsolatedUserRole)
-			return
-		}
-	}
-	isolateUnknown(st, o)
+// no identity provider vouched for it, so it adds nothing and the platform roles are not kept.
+func builtinOverlay(st *externalAuth, userId string) *extauth.Overlay {
+	return extauth.MapGroups(userId, nil, st.mappings, false)
 }
 
 // builtinRoles returns the roles a built-in credential carries as the apiserver itself sees them:
@@ -144,7 +103,7 @@ func builtinRoles(userId string, stored []v1.UserRole) []v1.UserRole {
 	if st == nil {
 		return stored
 	}
-	ctx := extauth.WithOverlay(context.Background(), builtinOverlay(context.Background(), st, userId))
+	ctx := extauth.WithOverlay(context.Background(), builtinOverlay(st, userId))
 	user := extauth.ApplyOverlay(ctx, &v1.User{
 		ObjectMeta: metav1.ObjectMeta{Name: userId},
 		Spec:       v1.UserSpec{Roles: stored},

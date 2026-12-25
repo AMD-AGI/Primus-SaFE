@@ -51,10 +51,6 @@ func (h *SshHandler) SessionConn(ctx context.Context, sessionInfo *SessionInfo) 
 		if err = refuseLimitedSession(sessionInfo, workload); err == nil {
 			err = h.authUserAsRequestIdentity(ctx, sessionInfo.userInfo, workload)
 		}
-		if err == nil {
-			// The shell sees everything the workload mounts.
-			err = authority.CheckKeyDirectories(ctx, workload)
-		}
 	} else {
 		err = h.authUser(ctx, sessionInfo.userInfo, workload)
 	}
@@ -284,14 +280,13 @@ func (h *SshHandler) handleDirectIp(ctx context.Context, sshConn *ssh.ServerConn
 	}
 }
 
-// forward connects the SSH channel to the destination port of the Pod, through a listener on the loopback address with
-// a port of the system's choice. The originator of forwardData only describes the client's end.
+// forward establishes port forwarding between SSH and Kubernetes pod.
 func (h *SshHandler) forward(ctx context.Context, dialer httpstream.Dialer,
 	forwardData forwardChannelData, newChan ssh.NewChannel) error {
-	ports := []string{fmt.Sprintf("0:%d", forwardData.DestPort)}
+	ports := []string{fmt.Sprintf("%d:%d", forwardData.OriginPort, forwardData.DestPort)}
 	stopChan := make(chan struct{}, 1)
 	readyChan := make(chan struct{})
-	forwarder, err := portforward.NewOnAddresses(dialer, []string{loopbackAddress}, ports, stopChan, readyChan, nil, nil)
+	forwarder, err := portforward.New(dialer, ports, stopChan, readyChan, nil, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create port forward: %v", err)
 	}
@@ -304,14 +299,8 @@ func (h *SshHandler) forward(ctx context.Context, dialer httpstream.Dialer,
 
 	select {
 	case <-readyChan:
-		forwarded, err := forwarder.GetPorts()
-		if err != nil || len(forwarded) == 0 {
-			close(stopChan)
-			return fmt.Errorf("failed to get the forwarded port: %v", err)
-		}
 		go func() {
-			defer close(stopChan)
-			dest := net.JoinHostPort(loopbackAddress, strconv.Itoa(int(forwarded[0].Local)))
+			dest := net.JoinHostPort(forwardData.OriginAddr, strconv.FormatInt(int64(forwardData.OriginPort), 10))
 			var dialer net.Dialer
 			destConn, err := dialer.DialContext(ctx, "tcp", dest)
 			if err != nil {
@@ -340,10 +329,12 @@ func (h *SshHandler) forward(ctx context.Context, dialer httpstream.Dialer,
 				_, _ = io.Copy(touchingWriter{w: destConn, idle: idle}, touchingReader{r: ch, idle: idle})
 				doneCancel()
 			}()
-			<-doneCtx.Done()
+			select {
+			case <-doneCtx.Done():
+				close(stopChan)
+			}
 		}()
 	case <-time.After(15 * time.Second):
-		close(stopChan)
 		return fmt.Errorf("ssh port forward timeout")
 	}
 	return nil
@@ -409,26 +400,18 @@ func (h *SshHandler) authUserAsRequestIdentity(ctx context.Context, userInfo *Us
 }
 
 // authorize checks the access with ctx exactly as it is; the two functions above choose the context.
-// A session in an evaluation that holds API keys shows them, so it takes a system administrator. An isolated
-// user opens one only in a workload without node paths.
+// A session in an evaluation that holds API keys shows them, so it takes a system administrator.
 func (h *SshHandler) authorize(ctx context.Context, userInfo *UserInfo, workload *v1.Workload) error {
 	if commonworkload.HoldsEvaluationKeys(workload) {
 		return h.accessController.AuthorizeSystemAdmin(authority.AccessInput{Context: ctx, UserId: userInfo.User}, false)
 	}
-	if err := h.accessController.Authorize(authority.AccessInput{
+	return h.accessController.Authorize(authority.AccessInput{
 		Context:    ctx,
 		Resource:   workload,
 		Verb:       v1.GetVerb,
 		Workspaces: []string{workload.Spec.Workspace},
 		UserId:     userInfo.User,
-	}); err != nil {
-		return err
-	}
-	user, err := h.accessController.GetRequestUser(ctx, userInfo.User)
-	if err != nil {
-		return err
-	}
-	return authority.CheckIsolation(ctx, user, workload)
+	})
 }
 
 // refuseLimitedSession refuses a session with a limited credential in an evaluation that holds API
@@ -445,9 +428,6 @@ func sendError(w io.Writer, msg string) {
 	klog.Error(msg)
 	_, _ = w.Write([]byte(msg + "\n"))
 }
-
-// loopbackAddress is where forward listens for the connection it makes to a Pod.
-const loopbackAddress = "127.0.0.1"
 
 // forwardChannelData holds data for port forwarding.
 type forwardChannelData struct {

@@ -92,9 +92,34 @@ func TestDeriveFallsBackForPodsWithoutTheNewLabels(t *testing.T) {
 	if d.Instance.Kind != "Deployment" || d.Instance.ParentID != "rs-1" {
 		t.Errorf("instance kind %q parent %q", d.Instance.Kind, d.Instance.ParentID)
 	}
-	// The labels are the top owner's, with the Pod's workload uid where it lacks one.
-	if d.Instance.Labels[WorkloadIDLabel] != "web" || d.Instance.Labels[WorkloadUIDLabel] != "wl-uid-1" {
-		t.Errorf("instance labels = %v", d.Instance.Labels)
+	// The labels are the top owner's, with the Pod's own workload id and uid.
+	if want := map[string]string{WorkloadIDLabel: "train-abc", WorkloadUIDLabel: "wl-uid-1"}; !reflect.DeepEqual(d.Instance.Labels, want) {
+		t.Errorf("instance labels = %v, want %v", d.Instance.Labels, want)
+	}
+}
+
+// The identity on the instance is one workload's: the Pod's, completed by the
+// top owner's only when that is the same workload.
+func TestWithIdentityLabelsNeverMixesTwoWorkloads(t *testing.T) {
+	ids := func(id, uid, workspace string) map[string]string {
+		out := map[string]string{}
+		for k, v := range map[string]string{WorkloadIDLabel: id, WorkloadUIDLabel: uid, WorkspaceIDLabel: workspace} {
+			if v != "" {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	for name, tc := range map[string]struct{ owner, pod, want map[string]string }{
+		"the owner has none":                {ids("", "", ""), ids("a", "ua", "ws-a"), ids("a", "ua", "ws-a")},
+		"the Pod has none":                  {ids("a", "ua", "ws-a"), ids("", "", ""), ids("a", "ua", "ws-a")},
+		"the same workload":                 {ids("a", "ua", "ws-a"), ids("a", "", ""), ids("a", "ua", "ws-a")},
+		"another workload":                  {ids("b", "ub", "ws-b"), ids("a", "ua", "ws-a"), ids("a", "ua", "ws-a")},
+		"another workload, a Pod by its id": {ids("b", "ub", "ws-b"), ids("a", "", ""), ids("a", "", "")},
+	} {
+		if got := withIdentityLabels(tc.owner, tc.pod); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
 	}
 }
 

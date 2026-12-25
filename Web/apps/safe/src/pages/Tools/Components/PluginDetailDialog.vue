@@ -209,12 +209,6 @@
             :disabled="!detail"
             @click="detail && (emit('edit', detail.id), handleClose())"
           >Edit</el-button>
-          <el-button
-            type="primary"
-            :icon="VideoPlay"
-            :disabled="!detail"
-            @click="detail && (emit('run', detail), handleClose())"
-          >Run</el-button>
         </div>
       </div>
     </template>
@@ -224,7 +218,7 @@
 <script setup lang="ts">
 import { h, ref, watch } from 'vue'
 import { ElCheckbox, ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowDown, VideoPlay, User, Link } from '@element-plus/icons-vue'
+import { ArrowDown, User, Link } from '@element-plus/icons-vue'
 import {
   deletePlugin,
   deleteTool,
@@ -244,7 +238,6 @@ const emit = defineEmits<{
   'update:visible': [val: boolean]
   edit: [id: number]
   deleted: []
-  run: [plugin: Plugin]
 }>()
 
 const loading = ref(false)

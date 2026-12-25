@@ -32,7 +32,6 @@ import (
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/posttraining/registry"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
-	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	commonworkspace "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workspace"
 )
@@ -178,26 +177,6 @@ func (h *Handler) authorize(c *gin.Context, verb v1.RoleVerb, workspace, owner, 
 		kinds = append(kinds, fmt.Sprintf("workload/%s", commonworkload.GeneratePriority(priority)))
 	}
 	return h.authorizeKinds(c, verb, workspace, owner, name, kinds...)
-}
-
-// authorizeList checks that the requesting user may list the runs of a workspace. It returns the id of a user who may
-// read their own workloads there only, whose list holds their own runs, and "" for another one.
-func (h *Handler) authorizeList(c *gin.Context, workspace string) (ownOnly string, err error) {
-	scope, err := h.access.WorkloadScope(c)
-	if err != nil {
-		return "", err
-	}
-	if ownOnly = scope.OwnOnly(workspace); ownOnly != "" {
-		user, err := h.access.GetRequestUser(c.Request.Context(), ownOnly)
-		if err != nil {
-			return "", err
-		}
-		// Owning a run gives nothing of a workspace the user is not a member of.
-		if !commonuser.HasWorkspaceRight(user, workspace) {
-			return "", h.authorize(c, v1.ListVerb, workspace, "", "", 0)
-		}
-	}
-	return ownOnly, h.authorize(c, v1.ListVerb, workspace, ownOnly, "", 0)
 }
 
 // authorizeKinds checks that the requesting user may act with verb on each resource kind in a workspace.

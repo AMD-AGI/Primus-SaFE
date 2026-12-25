@@ -271,10 +271,6 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 			apimetrics.AuthFailuresTotal.WithLabelValues("scoped_key_scope").Inc()
 			return true, commonerrors.NewForbidden("the API key scope does not allow this operation")
 		}
-		if len(id.Directories) > 0 && !extauth.DirectoryKeyAllows(c.Request) {
-			apimetrics.AuthFailuresTotal.WithLabelValues("scoped_key_directories").Inc()
-			return true, commonerrors.NewForbidden("this operation is not available with an API key limited to directories")
-		}
 	}
 
 	user, err := st.provision(c.Request.Context(), id)
@@ -282,8 +278,7 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 		return true, err
 	}
 
-	ctx := extauth.WithOverlay(c.Request.Context(), st.overlay(c.Request.Context(), id))
-	c.Request = c.Request.WithContext(extauth.WithKeyDirectories(ctx, id.Directories))
+	c.Request = c.Request.WithContext(extauth.WithOverlay(c.Request.Context(), st.overlay(c.Request.Context(), id)))
 	userType := UserTypeExternal
 	if id.Delegated() {
 		userType = UserTypeDelegated
@@ -351,17 +346,9 @@ func (st *externalAuth) provision(ctx context.Context, id *extauth.Identity) (*v
 }
 
 // overlay is what the identity adds to its user record for the request: the roles and workspaces
-// its groups map to, the workspaces its teams are bound to, and its restriction. When a group can
-// isolate the user, the groups of a claim that is only partly readable grant nothing.
+// its groups map to, the workspaces its teams are bound to, and its restriction.
 func (st *externalAuth) overlay(ctx context.Context, id *extauth.Identity) *extauth.Overlay {
-	groups := id.Groups
-	if id.GroupsUnknown && st.groupsIsolate() {
-		groups = nil
-	}
-	o := extauth.MapGroups(id.ID, groups, st.mappings, id.Restricted)
-	if id.GroupsUnknown {
-		st.isolateAsRecorded(ctx, o)
-	}
+	o := extauth.MapGroups(id.ID, id.Groups, st.mappings, id.Restricted)
 	extauth.AddTeams(o, id.Teams, st.teamLookup(ctx))
 	return o
 }
@@ -412,6 +399,12 @@ func (st *externalAuth) ensureUser(ctx context.Context, id *extauth.Identity) (*
 			},
 		},
 		Spec: v1.UserSpec{Type: accountType(id)},
+	}
+	// The other roles of the groups are stored, as a SCIM push stores them: the identity decides them.
+	for _, r := range extauth.MapGroups(id.ID, id.Groups, st.mappings, false).Roles {
+		if !v1.IsContainRole(extauth.PlatformRoles, r) {
+			user.Spec.Roles = append(user.Spec.Roles, r)
+		}
 	}
 	if err = client.IgnoreAlreadyExists(st.client.Create(ctx, user)); err != nil {
 		return nil, err

@@ -1208,7 +1208,8 @@ func (r *SchedulerReconciler) updateUnScheduled(ctx context.Context,
 			pendingWorkloads, _ := commonworkload.GetWorkloadsOfWorkspace(ctx, r.Client,
 				workspace.Spec.Cluster, []string{workspace.Name}, filterFunc)
 			if len(pendingWorkloads) > 0 {
-				wait.message += commonworkload.BlockedByMessage(len(pendingWorkloads), pendingWorkloads[0].Name)
+				wait.message += fmt.Sprintf(". Blocked by earlier %d workloads, like %s",
+					len(pendingWorkloads), pendingWorkloads[0].Name)
 			}
 		}
 		if wait.reason == "" {

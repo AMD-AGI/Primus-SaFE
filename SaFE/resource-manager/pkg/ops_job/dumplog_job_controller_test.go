@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,46 +46,8 @@ func (stubS3) GeneratePresignedURL(_ context.Context, key string, _ int32) (stri
 }
 func (stubS3) DeleteObject(_ context.Context, _ string, _ int64) error { return nil }
 
-// keyedS3 records the keys of the objects that are written and presigned.
-type keyedS3 struct {
-	stubS3
-	written, presigned []string
-}
-
-func (s *keyedS3) PutObject(_ context.Context, key, _ string, _ int64) (*awss3.PutObjectOutput, error) {
-	s.written = append(s.written, key)
-	return &awss3.PutObjectOutput{}, nil
-}
-func (s *keyedS3) GeneratePresignedURL(_ context.Context, key string, _ int32) (string, error) {
-	s.presigned = append(s.presigned, key)
-	return "http://download/" + key, nil
-}
-
-// Each dump job writes an object of its own, so that the URL of an earlier job does not lead to the log a later one of the
-// same workload id writes. The file is named after the workload.
-func TestDumpLogObjectOfEachJob(t *testing.T) {
-	cleanup := commonsearch.RegisterClientForTest("c1", commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
-		return logPage(1, 1, 5), nil
-	}))
-	defer cleanup()
-	job := func(name string) *v1.OpsJob {
-		return &v1.OpsJob{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: v1.OpsJobSpec{Inputs: []v1.Parameter{{Name: v1.ParameterWorkload, Value: "wl1"}}}}
-	}
-	first, second := job("j1"), job("j2")
-	s3 := &keyedS3{}
-	r := &DumpLogJobReconciler{s3Client: s3, OpsJobBaseReconciler: newBaseWithObjs(t, first, second,
-		&v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "wl1", Labels: map[string]string{v1.ClusterIdLabel: "c1"}}})}
-	for _, j := range []*v1.OpsJob{first, second} {
-		_, err := r.processDumpLogJob(t.Context(), j)
-		assert.NoError(t, err)
-	}
-	assert.Equal(t, s3.written, s3.presigned)
-	assert.Len(t, s3.written, 2)
-	assert.NotEqual(t, s3.written[0], s3.written[1])
-	for _, key := range s3.written {
-		assert.Equal(t, "wl1.log", path.Base(key))
-	}
+func TestBuildLogName(t *testing.T) {
+	assert.Equal(t, "wl1.log", buildLogName("wl1"))
 }
 
 func TestBuildSearchBody(t *testing.T) {

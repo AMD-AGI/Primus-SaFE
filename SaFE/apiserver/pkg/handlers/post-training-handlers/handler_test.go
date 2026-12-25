@@ -88,8 +88,7 @@ func testContext() *gin.Context {
 	return c
 }
 
-// memberHandler returns a handler with Post Training on whose users u1 and agent, an isolated user, are members of
-// workspace ws1.
+// memberHandler returns a handler with Post Training on whose user u1 is a member of workspace ws1.
 func memberHandler(t *testing.T, db dbclient.Interface) *Handler {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1.AddToScheme(scheme))
@@ -99,9 +98,7 @@ func memberHandler(t *testing.T, db dbclient.Interface) *Handler {
 			Resources: map[string][]string{common.UserWorkspaces: {"ws1"}}}}
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: common.PrimusSafeNamespace,
 		Name: registry.ConfigMapName}, Data: map[string]string{registry.DataKey: testRegistry}}
-	agent := member.DeepCopy()
-	agent.Name, agent.Labels[v1.UserIdLabel], agent.Spec.Roles = "agent", "agent", []v1.UserRole{v1.IsolatedUserRole}
-	objs := append(authtest.ChartRoles(t), member, agent, cm, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws1"}})
+	objs := append(authtest.ChartRoles(t), member, cm, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws1"}})
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 	h := NewHandler(cli, db)
 	h.access = &authority.AccessController{Client: cli}

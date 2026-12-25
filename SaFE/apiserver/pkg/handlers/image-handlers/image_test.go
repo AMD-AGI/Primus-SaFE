@@ -642,7 +642,7 @@ func TestDeleteImagePassesCurrentUser(t *testing.T) {
 	m := mock_client.NewMockInterface(ctrl)
 	m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(&model.Image{ID: 7, CreatedByID: "u1", DeletedBy: "olduser"}, nil)
 	// Must be called with the current user "u1", not the stale "olduser".
-	m.EXPECT().DeleteImage(gomock.Any(), int32(7), "u1").Return(nil)
+	m.EXPECT().DeleteImage(gomock.Any(), gomock.Any(), "u1").Return(true, nil)
 	m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(nil, nil)
 
 	h, _ := imageCleanupHandler(t, m)
@@ -659,7 +659,7 @@ func TestDeleteImageCleansUpImportJob(t *testing.T) {
 	defer ctrl.Finish()
 	m := mock_client.NewMockInterface(ctrl)
 	m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(&model.Image{ID: 7, CreatedByID: "u1"}, nil)
-	m.EXPECT().DeleteImage(gomock.Any(), int32(7), "u1").Return(nil)
+	m.EXPECT().DeleteImage(gomock.Any(), gomock.Any(), "u1").Return(true, nil)
 	m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).
 		Return(&model.ImageImportJob{ID: 9, ImageID: 7, JobName: "imptimg-7-abc"}, nil)
 	m.EXPECT().DeleteImageImportJob(gomock.Any(), int32(9)).Return(nil)
@@ -904,6 +904,7 @@ func TestRetryDispatchImportImageJobNotFound(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 	m := mock_client.NewMockInterface(ctrl)
+	m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(5)).Return(nil, nil)
 	m.EXPECT().GetImage(gomock.Any(), int32(5)).Return(nil, nil)
 
 	h := importJobHandler(t, m)
@@ -920,8 +921,7 @@ func TestRetryDispatchImportImageJobSuccess(t *testing.T) {
 	m.EXPECT().GetImage(gomock.Any(), int32(5)).Return(&model.Image{ID: 5, CreatedByID: "u1"}, nil)
 	m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(5)).
 		Return(&model.ImageImportJob{ID: 9, ImageID: 5, SrcTag: "src:tag", DstName: "dst:tag", Os: "linux", Arch: "amd64"}, nil)
-	m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).Return(nil)
-	m.EXPECT().UpsertImageImportJob(gomock.Any(), gomock.Any()).Return(nil)
+	m.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), gomock.Any(), common.ImageImportingStatus).Return(true, nil)
 
 	h := importJobHandler(t, m)
 	c := ginCtx(t, http.MethodPut, "", gin.Params{{Key: "id", Value: "5"}})
@@ -1141,7 +1141,7 @@ func TestDeleteImageHandler(t *testing.T) {
 	defer ctrl.Finish()
 	m := mock_client.NewMockInterface(ctrl)
 	m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(&model.Image{ID: 7, CreatedByID: "u1"}, nil)
-	m.EXPECT().DeleteImage(gomock.Any(), int32(7), gomock.Any()).Return(nil)
+	m.EXPECT().DeleteImage(gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil)
 	// Best-effort import-job cleanup looks up the import job after deletion.
 	m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(nil, nil)
 

@@ -54,7 +54,7 @@ func fixAlertCenterClock(t *testing.T) {
 func newAlertCenterHandler(t *testing.T, db dbclient.Interface, objs ...client.Object) (*Handler, *v1.User, *kubefake.Clientset) {
 	t.Helper()
 	fixAlertCenterClock(t)
-	h, user := newAdminHandlerWithObjects(append(memberRoles(t), objs...)...)
+	h, user := newAdminHandlerWithObjects(objs...)
 	// The fake client gives a created object no UID, which the API server does and a channel's Secret is owned by, and
 	// does not compare the version of a dry-run update, which the API server does.
 	var created atomic.Int64
@@ -92,7 +92,7 @@ func newAlertCenterHandler(t *testing.T, db dbclient.Interface, objs ...client.O
 
 func member() *v1.User {
 	return &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "member", Labels: map[string]string{v1.UserIdLabel: "member"}},
-		Spec: v1.UserSpec{Type: v1.DefaultUserType, Roles: []v1.UserRole{v1.DefaultRole}}}
+		Spec: v1.UserSpec{Type: v1.DefaultUserType}}
 }
 
 func decodeAs[T any](t *testing.T, body []byte) T {

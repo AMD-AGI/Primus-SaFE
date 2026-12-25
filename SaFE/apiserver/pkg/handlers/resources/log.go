@@ -7,7 +7,6 @@ package resources
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,7 +29,6 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
-	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -204,9 +202,6 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = h.limitEvents(c, workload, query); err != nil {
-		return nil, err
-	}
 	opensearchClient, err := searchClientOf(clusterId, "the workload's events")
 	if err != nil {
 		return nil, err
@@ -219,105 +214,6 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 		return nil, logReadError(clusterId, opensearchClient, "the workload's events", err)
 	}
 	return resp, nil
-}
-
-// limitEvents limits the query of the events of a workload, which finds them by the start of the name, to those of the
-// workload's own object and Pods for a user who may read their own workloads of the workspace only: the name of another
-// user's Pod or Service can start with the id too.
-func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view.ListLogRequest) error {
-	scope, err := h.accessController.WorkloadScope(c)
-	if err != nil || scope.OwnOnly(workload.Spec.Workspace) == "" {
-		return err
-	}
-	workload = workload.DeepCopy()
-	pods, err := h.podNamesOfWorkload(c.Request.Context(), workload)
-	if err != nil {
-		return err
-	}
-	objects := eventObjects(workload)
-	if len(pods) > 0 {
-		objects = append(objects, eventObject{common.PodKind, pods})
-	}
-	var clauses []map[string]any
-	for _, o := range objects {
-		clauses = append(clauses, map[string]any{"bool": map[string]any{"filter": []map[string]any{
-			{"term": map[string]any{"involvedObject.kind.keyword": o.kind}},
-			{"terms": map[string]any{"involvedObject.name.keyword": o.names}}}}})
-	}
-	query.Filters = append(query.Filters, commonsearch.OpenSearchField{
-		"bool": map[string]any{"should": clauses, "minimum_should_match": 1}})
-	return nil
-}
-
-// eventObject is the objects of one kind that a workload has on its cluster.
-type eventObject struct {
-	kind  string
-	names []string
-}
-
-// eventObjects returns the objects the job-manager creates for a workload on its cluster.
-func eventObjects(workload *v1.Workload) []eventObject {
-	switch {
-	case commonworkload.IsAuthoring(workload):
-		return []eventObject{{common.PytorchJobKind, []string{workload.Name}}}
-	case commonworkload.IsTorchFT(workload):
-		// The lighthouse is group 0, and the replica groups follow.
-		objects := []eventObject{{common.DeploymentKind, []string{workload.Name + "-0"}}}
-		var workers []string
-		groups, _ := commonworkload.GetReplicaCount(workload, common.ReplicaCount)
-		for i := 1; i <= groups; i++ {
-			workers = append(workers, workload.Name+"-"+strconv.Itoa(i))
-		}
-		if len(workers) > 0 {
-			objects = append(objects, eventObject{common.PytorchJobKind, workers})
-		}
-		return objects
-	case commonworkload.IsAtom(workload) || commonworkload.IsSGLangRouter(workload):
-		var names []string
-		for _, role := range []string{common.AtomRolePrefill, common.AtomRoleDecode, common.AtomRoleRouter} {
-			names = append(names, commonworkload.AtomRoleObjectName(workload.Name, role))
-		}
-		return []eventObject{{common.DeploymentKind, names}}
-	}
-	var objects []eventObject
-	for _, gvk := range commonworkload.GetWorkloadGVK(workload) {
-		objects = append(objects, eventObject{gvk.Kind, []string{workload.Name}})
-	}
-	return objects
-}
-
-// podNamesOfWorkload returns the names of the Pods recorded for the current run of a workload. It takes the environment
-// of a workload that was read without it from the record.
-func (h *Handler) podNamesOfWorkload(ctx context.Context, workload *v1.Workload) ([]string, error) {
-	pods := workload.Status.Pods
-	if commonconfig.IsDBEnable() {
-		record, err := h.dbClient.GetWorkload(ctx, workload.Name)
-		if err != nil {
-			return nil, err
-		}
-		if str := dbutils.ParseNullString(record.Env); str != "" && workload.Spec.Env == nil {
-			if err = json.Unmarshal([]byte(str), &workload.Spec.Env); err != nil {
-				return nil, err
-			}
-		}
-		rows, err := h.dbClient.ListWorkloadPods(ctx, workload.Name, dbutils.ParseNullString(record.WorkloadUId))
-		if err != nil {
-			return nil, err
-		}
-		if pods = dbclient.WorkloadPodsToV1(rows); len(pods) == 0 {
-			// A workload from before the table has its Pods in the column.
-			if str := dbutils.ParseNullString(record.Pods); str != "" {
-				if err = json.Unmarshal([]byte(str), &pods); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-	names := make([]string, 0, len(pods))
-	for i := range pods {
-		names = append(names, pods[i].PodId)
-	}
-	return names, nil
 }
 
 // getWorkloadLogContext retrieves contextual logs for a specific workload from OpenSearch.
@@ -747,23 +643,13 @@ func (h *Handler) downloadWorkloadLog(c *gin.Context) (*view.DownloadWorkloadLog
 	return &view.DownloadWorkloadLogResponse{DownloadURL: downloadURL}, nil
 }
 
-// dumpLogJobId returns the id of the job that dumps the logs of a workload for a download. It ends in a hash of what
-// tells the run of the workload from every other, so that no two share a job, whatever their ids: one created again, or
-// by another user under the id of a deleted one, has its own.
-func dumpLogJobId(workload *v1.Workload) string {
-	run := fmt.Sprintf("%s/%s/%s/%d", workload.Spec.Workspace, workload.Name, workload.UID, workload.CreationTimestamp.Unix())
-	hash := fmt.Sprintf("-%x", sha256.Sum256([]byte(run)))[:17]
-	jobId := "down-" + workload.Name
-	if room := commonutils.MaxNameLength - len(hash); len(jobId) > room {
-		jobId = strings.TrimRight(jobId[:room], "-.")
-	}
-	return jobId + hash
-}
-
-// createDumpLogJobInternal creates a DumpLog OpsJob for the specified workload, or returns the one it has.
+// createDumpLogJobInternal creates a DumpLog OpsJob for the specified workload.
 func (h *Handler) createDumpLogJobInternal(ctx context.Context,
 	workload *v1.Workload, requestUser *v1.User, req *view.DownloadWorkloadLogRequest) (*v1.OpsJob, error) {
-	jobId := dumpLogJobId(workload)
+	jobId := "down-" + workload.Name
+	if len(jobId) > commonutils.MaxNameLength {
+		jobId = jobId[:commonutils.MaxNameLength]
+	}
 	job := &v1.OpsJob{}
 	if h.Get(ctx, client.ObjectKey{Name: jobId}, job) == nil {
 		return job, nil

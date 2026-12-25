@@ -283,7 +283,7 @@ func TestPendingReasonWithoutFactsIsEmpty(t *testing.T) {
 	evidence, fallback := h.collectPendingEvidence(context.Background(), workload)
 	assert.Contains(t, evidence, "quota exceeded")
 	assert.Empty(t, fallback)
-	assert.Empty(t, h.resolvePendingReason(context.Background(), workload, "", "", false))
+	assert.Empty(t, h.resolvePendingReason(context.Background(), workload, "", ""))
 }
 
 // Pending pods are selected by the server across every namespace, since the ARC listener pod
@@ -669,12 +669,12 @@ func TestResolvePendingReason(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	assert.Empty(t, (&Handler{}).resolvePendingReason(ctx, nil, "u@amd.com", "n", false))
+	assert.Empty(t, (&Handler{}).resolvePendingReason(ctx, nil, "u@amd.com", "n"))
 
 	t.Run("summary is used and bills the caller", func(t *testing.T) {
 		s := &fakePendingSummarizer{reply: "Capacity was revoked."}
 		h := &Handler{pendingSummarizer: s}
-		assert.Equal(t, "Capacity was revoked.", h.resolvePendingReason(ctx, provisioning(), "u@amd.com", "ntid1", false))
+		assert.Equal(t, "Capacity was revoked.", h.resolvePendingReason(ctx, provisioning(), "u@amd.com", "ntid1"))
 		assert.Equal(t, 1, s.calls)
 		assert.Equal(t, "u@amd.com", s.email)
 		assert.Equal(t, "ntid1", s.ntid)
@@ -683,17 +683,17 @@ func TestResolvePendingReason(t *testing.T) {
 	t.Run("blank email skips the summarizer", func(t *testing.T) {
 		s := &fakePendingSummarizer{reply: "unused"}
 		h := &Handler{pendingSummarizer: s}
-		assert.Contains(t, h.resolvePendingReason(ctx, provisioning(), "  ", "", false), "CapacityRevoked")
+		assert.Contains(t, h.resolvePendingReason(ctx, provisioning(), "  ", ""), "CapacityRevoked")
 		assert.Zero(t, s.calls)
 	})
 	t.Run("missing summarizer keeps the strongest fact", func(t *testing.T) {
 		h := &Handler{}
-		assert.Contains(t, h.resolvePendingReason(ctx, provisioning(), "u@amd.com", "", false), "CapacityRevoked")
+		assert.Contains(t, h.resolvePendingReason(ctx, provisioning(), "u@amd.com", ""), "CapacityRevoked")
 	})
 	t.Run("summarizer failure keeps the strongest fact", func(t *testing.T) {
 		s := &fakePendingSummarizer{err: errors.New("llm down")}
 		h := &Handler{pendingSummarizer: s}
-		assert.Contains(t, h.resolvePendingReason(ctx, provisioning(), "u@amd.com", "", false), "CapacityRevoked")
+		assert.Contains(t, h.resolvePendingReason(ctx, provisioning(), "u@amd.com", ""), "CapacityRevoked")
 		assert.Equal(t, 1, s.calls)
 	})
 }

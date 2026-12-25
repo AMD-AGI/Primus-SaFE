@@ -1506,6 +1506,9 @@ func (v *WorkloadValidator) Handle(ctx context.Context, req admission.Request) a
 
 // validateOnCreation validates workload spec, resources, scope and cron jobs on creation.
 func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1.Workload) error {
+	if err := refusePodReader(workload); err != nil {
+		return err
+	}
 	if err := v.validateCommon(ctx, workload, nil); err != nil {
 		return err
 	}
@@ -1528,6 +1531,16 @@ func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1
 		return err
 	}
 	return nil
+}
+
+// refusePodReader refuses the workload of an isolated user, which has the node volumes off, whose kind lets its Pods read
+// the Pods of the workspace.
+func refusePodReader(workload *v1.Workload) error {
+	if !v1.IsNodeVolumesOff(workload) || !commonworkload.HasPodReaderTemplate(workload) {
+		return nil
+	}
+	return commonerrors.NewForbidden(fmt.Sprintf("a %s workload reads the Pods of other users: an isolated user cannot have one",
+		workload.SpecKind()))
 }
 
 // validateWorkloadNodes rejects a workload whose pods, packed onto nodes of its node flavor,
@@ -2811,16 +2824,8 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 			v1.GetAnnotation(oldWorkload, v1.WorkloadHostPathReadWriteAnnotation) {
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation), "immutable")
 	}
-	for _, key := range []string{v1.WorkloadHostPathReadOnlyAnnotation, v1.WorkloadNodeVolumesOffAnnotation,
-		v1.WorkloadDirectoryKeyAnnotation} {
-		// The mark of a directory key opens the workload to such keys: it can be taken off, and not put on.
-		if key == v1.WorkloadDirectoryKeyAnnotation && !v1.HasAnnotation(newWorkload, key) {
-			continue
-		}
-		if v1.HasAnnotation(newWorkload, key) != v1.HasAnnotation(oldWorkload, key) ||
-			v1.GetAnnotation(newWorkload, key) != v1.GetAnnotation(oldWorkload, key) {
-			return field.Forbidden(field.NewPath("annotations").Key(key), "immutable")
-		}
+	if v1.IsNodeVolumesOff(newWorkload) != v1.IsNodeVolumesOff(oldWorkload) {
+		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadNodeVolumesOffAnnotation), "immutable")
 	}
 	// A read-write hostpath is admitted only with workspace storage off.
 	if readWrite, _ := v1.ReadWriteHostPaths(newWorkload); len(readWrite) > 0 &&

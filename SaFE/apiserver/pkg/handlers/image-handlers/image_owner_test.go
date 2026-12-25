@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -24,8 +25,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
@@ -160,7 +163,7 @@ func TestDeleteImageNeedsTheCreator(t *testing.T) {
 		m := mock_client.NewMockInterface(gomock.NewController(t))
 		m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(image, nil)
 		if allowed {
-			m.EXPECT().DeleteImage(gomock.Any(), int32(7), id).Return(nil)
+			m.EXPECT().DeleteImage(gomock.Any(), image, id).Return(true, nil)
 			m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(nil, nil)
 		}
 		_, err := ownerHandler(t, m).deleteImage(ownerCtx(t, id, name, http.MethodDelete, "", gin.Params{{Key: "id", Value: "7"}}))
@@ -178,6 +181,19 @@ func TestDeleteImageNeedsTheCreator(t *testing.T) {
 	require.True(t, apierrors.IsForbidden(ownerHandler(t, nil).authorizeCreator(
 		ownerCtx(t, readonlyId, "Reader", http.MethodDelete, "", nil), aliceId, aliceName)), "a read-only administrator")
 	require.True(t, apierrors.IsForbidden(remove(bobId, "", &model.Image{ID: 7}, false)), "a record without a creator")
+}
+
+// An image that another request changed after the creator was checked is neither deleted nor cleaned up.
+func TestDeleteAChangedImage(t *testing.T) {
+	for _, down := range []error{nil, errors.New("down")} {
+		m := mock_client.NewMockInterface(gomock.NewController(t))
+		image := &model.Image{ID: 7, CreatedByID: aliceId}
+		m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(image, nil)
+		m.EXPECT().DeleteImage(gomock.Any(), image, aliceId).Return(false, down)
+		_, err := ownerHandler(t, m).deleteImage(ownerCtx(t, aliceId, aliceName, http.MethodDelete, "", gin.Params{{Key: "id", Value: "7"}}))
+		require.Error(t, err)
+		require.Equal(t, down == nil, apierrors.IsConflict(err), "%v", err)
+	}
 }
 
 // A saved image is deleted by the user of its job or a system administrator.
@@ -202,16 +218,85 @@ func TestRetryImportNeedsTheCreator(t *testing.T) {
 		m := mock_client.NewMockInterface(gomock.NewController(t))
 		m.EXPECT().GetImage(gomock.Any(), int32(5)).
 			Return(&model.Image{ID: 5, CreatedBy: aliceName, CreatedByID: aliceId}, nil)
+		m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(5)).Return(
+			&model.ImageImportJob{ID: 9, ImageID: 5, SrcTag: "src:tag", DstName: "dst:tag", Os: "linux", Arch: "amd64"}, nil)
 		if tc.allowed {
-			m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(5)).Return(
-				&model.ImageImportJob{ID: 9, ImageID: 5, SrcTag: "src:tag", DstName: "dst:tag", Os: "linux", Arch: "amd64"}, nil)
-			m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).Return(nil)
-			m.EXPECT().UpsertImageImportJob(gomock.Any(), gomock.Any()).Return(nil)
+			m.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), gomock.Any(), common.ImageImportingStatus).Return(true, nil)
 		}
 		_, err := ownerHandler(t, m).retryDispatchImportImageJob(
 			ownerCtx(t, tc.id, tc.name, http.MethodPut, "", gin.Params{{Key: "id", Value: "5"}}))
 		require.Equal(t, !tc.allowed, apierrors.IsForbidden(err), "%+v: %v", tc, err)
 	}
+}
+
+// A retry stops the job it replaces. When it cannot be recorded, because another request changed the import, it stops the
+// job it started. A retry that starts no job changes nothing.
+func TestRetryImportLeavesOneJob(t *testing.T) {
+	down := errors.New("down")
+	for _, tc := range []struct {
+		name          string
+		dispatch, err error
+		recorded      bool
+		left          string
+	}{
+		{name: "retried", recorded: true, left: "imptimg-5-"},
+		{name: "changed", left: "old-job"},
+		{name: "not recorded", err: down, left: "old-job"},
+		{name: "not started", dispatch: down, left: "old-job"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := mock_client.NewMockInterface(gomock.NewController(t))
+			m.EXPECT().GetImage(gomock.Any(), int32(5)).
+				Return(&model.Image{ID: 5, Status: common.ImageImportFailedStatus, CreatedByID: aliceId}, nil)
+			job := &model.ImageImportJob{ID: 9, ImageID: 5, JobName: "old-job", SrcTag: "src:tag", DstName: "dst:tag"}
+			m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(5)).Return(job, nil)
+			if tc.dispatch == nil {
+				m.EXPECT().UpdateImport(gomock.Any(), job, gomock.Not("old-job"), common.ImageImportingStatus).Return(tc.recorded, tc.err)
+			}
+			h := ownerHandler(t, m)
+			require.NoError(t, h.Create(t.Context(), &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "old-job", Namespace: common.PrimusSafeNamespace}}))
+			h.Client = interceptor.NewClient(h.Client.(ctrlclient.WithWatch), interceptor.Funcs{
+				Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+					if tc.dispatch != nil {
+						return tc.dispatch
+					}
+					return c.Create(ctx, obj, opts...)
+				}})
+			_, err := h.retryDispatchImportImageJob(ownerCtx(t, aliceId, aliceName, http.MethodPut, "", gin.Params{{Key: "id", Value: "5"}}))
+			require.Equal(t, tc.recorded, err == nil, "%v", err)
+			require.Equal(t, tc.name == "changed", apierrors.IsConflict(err), "%v", err)
+			jobs := &batchv1.JobList{}
+			require.NoError(t, h.List(t.Context(), jobs))
+			require.Len(t, jobs.Items, 1)
+			require.True(t, strings.HasPrefix(jobs.Items[0].Name, tc.left), jobs.Items[0].Name)
+		})
+	}
+}
+
+// A job that cannot be deleted does not fail the retry that replaces it.
+func TestDeleteImportJobIsBestEffort(t *testing.T) {
+	h := ownerHandler(t, nil)
+	deleted := []string{}
+	h.Client = interceptor.NewClient(h.Client.(ctrlclient.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.DeleteOption) error {
+			deleted = append(deleted, obj.GetName())
+			require.NoError(t, ctx.Err(), "the end of the request does not stop it")
+			return errors.New("down")
+		}})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	h.deleteImportJob(ctx, "")
+	h.deleteImportJob(ctx, "old-job")
+	require.Equal(t, []string{"old-job"}, deleted)
+}
+
+// An import whose job record cannot be read is not retried.
+func TestRetryImportWithoutItsJobRecord(t *testing.T) {
+	m := mock_client.NewMockInterface(gomock.NewController(t))
+	m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(5)).Return(nil, errors.New("down"))
+	_, err := ownerHandler(t, m).retryDispatchImportImageJob(
+		ownerCtx(t, aliceId, aliceName, http.MethodPut, "", gin.Params{{Key: "id", Value: "5"}}))
+	require.ErrorContains(t, err, "down")
 }
 
 // The image list names the secret of an image only to its creator and to system administrators, the read-only ones
@@ -258,6 +343,174 @@ func TestNewImportedImageRecordsTheCreator(t *testing.T) {
 	require.Equal(t, &RelationDigest{Size: 3}, image.RelationDigest["linux/amd64"])
 }
 
+// imageRegistry serves the manifest of one image under every name, and returns its host.
+func imageRegistry(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/manifests/") {
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = w.Write([]byte(`{"schemaVersion":2,"config":{"size":1},"layers":[{"size":2}]}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.Listener.Addr().String()
+}
+
+// An import that failed for good is taken over by the import of another user, with the secret of that user only. One whose
+// job may still start a pod, or that did not fail, is reported as existing.
+func TestImportOverAFailedImport(t *testing.T) {
+	host := imageRegistry(t)
+	failed := batchv1.JobStatus{Failed: 7, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}
+	for _, tc := range []struct {
+		name      string
+		status    string
+		job       *batchv1.JobStatus
+		raced     bool
+		reserved  bool
+		takenOver bool
+	}{
+		{name: "the job is gone", status: common.ImageImportFailedStatus, takenOver: true},
+		{name: "the job failed", status: common.ImageImportFailedStatus, job: &failed, takenOver: true},
+		{name: "the job retries", status: common.ImageImportFailedStatus, job: &batchv1.JobStatus{Failed: 1}},
+		{name: "another import was first", status: common.ImageImportFailedStatus, raced: true},
+		{name: "another import has the record", status: common.ImageImportFailedStatus, reserved: true},
+		{name: "importing", status: common.ImageImportingStatus},
+		{name: "ready", status: common.ImageImportReadyStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := mock_client.NewMockInterface(gomock.NewController(t))
+			h := ownerHandler(t, m)
+			if tc.job != nil {
+				h.clientSet = k8sfake.NewSimpleClientset(&batchv1.Job{Status: *tc.job,
+					ObjectMeta: metav1.ObjectMeta{Name: "old-job", Namespace: common.PrimusSafeNamespace}})
+			}
+			exist := &model.Image{ID: 7, Status: tc.status, CreatedByID: aliceId, SecretID: aliceSecret}
+			m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(exist, nil)
+			if tc.status == common.ImageImportFailedStatus {
+				job := &model.ImageImportJob{ID: 9, ImageID: 7, JobName: "old-job", Log: "denied"}
+				if tc.reserved {
+					job.JobName = ""
+				}
+				m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(job, nil)
+			}
+			if tc.takenOver || tc.raced {
+				m.EXPECT().TakeOverFailedImport(gomock.Any(), gomock.Any(), gomock.Any(), "old-job").DoAndReturn(
+					func(_ context.Context, image *model.Image, job *model.ImageImportJob, _ string) (bool, error) {
+						require.Equal(t, []any{int32(7), bobId, bobName, "", common.ImageImportPendingStatus},
+							[]any{image.ID, image.CreatedByID, image.CreatedBy, image.SecretID, image.Status})
+						// Without a job name and a log, so that the old job no longer reports on the image.
+						require.Equal(t, []any{int32(9), int32(7), host + "/team/app:v1", "", ""},
+							[]any{job.ID, job.ImageID, job.SrcTag, job.JobName, job.Log})
+						return !tc.raced, nil
+					})
+			}
+			if tc.takenOver {
+				m.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), gomock.Not(""), common.ImageImportingStatus).Return(true, nil)
+			}
+			res, err := importApp(t, h, m, host, exist)
+			require.NoError(t, err)
+			if !tc.takenOver {
+				require.Equal(t, int32(7), res.AlreadyImageID)
+				return
+			}
+			require.Zero(t, res.AlreadyImageID)
+		})
+	}
+}
+
+// importApp imports team/app:v1 of the registry as Bob, with exist as the record of the image.
+func importApp(t *testing.T, h *ImageHandler, m *mock_client.MockInterface, host string, exist *model.Image) (*ImportImageResponse, error) {
+	t.Helper()
+	m.EXPECT().GetDefaultRegistryInfo(gomock.Any()).Return(&model.RegistryInfo{URL: "harbor"}, nil)
+	m.EXPECT().GetRegistryInfoByUrl(gomock.Any(), host).Return(nil, nil)
+	m.EXPECT().GetImageByTag(gomock.Any(), "harbor/sync/team/app:v1").Return(exist, nil)
+	res, err := h.importImage(ownerCtx(t, bobId, bobName, http.MethodPost, `{"source":"`+host+`/team/app:v1"}`, nil))
+	if err != nil {
+		return nil, err
+	}
+	return res.(*ImportImageResponse), nil
+}
+
+// An image without a record is recorded and imported. When another request records it first, that image is reported.
+func TestImportANewImage(t *testing.T) {
+	host := imageRegistry(t)
+	m := mock_client.NewMockInterface(gomock.NewController(t))
+	h := ownerHandler(t, m)
+	record := func(jobErr error) {
+		m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, image *model.Image) error {
+			image.ID = 3
+			return nil
+		})
+		m.EXPECT().UpsertImageImportJob(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, job *model.ImageImportJob) error {
+			require.Equal(t, int32(3), job.ImageID)
+			return jobErr
+		})
+	}
+	record(errors.New("down"))
+	_, err := importApp(t, h, m, host, nil)
+	require.ErrorContains(t, err, "down")
+
+	record(nil)
+	m.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), gomock.Not(""), common.ImageImportingStatus).Return(true, nil)
+	res, err := importApp(t, h, m, host, nil)
+	require.NoError(t, err)
+	require.Zero(t, res.AlreadyImageID)
+	jobs := &batchv1.JobList{}
+	require.NoError(t, h.List(t.Context(), jobs))
+	require.Len(t, jobs.Items, 1)
+
+	record(nil)
+	m.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), gomock.Not(""), common.ImageImportingStatus).Return(false, nil)
+	_, err = importApp(t, h, m, host, nil)
+	require.True(t, apierrors.IsConflict(err), "the image is deleted meanwhile: %v", err)
+	require.NoError(t, h.List(t.Context(), jobs))
+	require.Len(t, jobs.Items, 1, "the job of the deleted image is stopped")
+
+	m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, *model.Image) error {
+		m.EXPECT().GetImageByTag(gomock.Any(), "harbor/sync/team/app:v1").Return(&model.Image{ID: 7}, nil)
+		return commonerrors.NewAlreadyExist("taken")
+	})
+	res, err = importApp(t, h, m, host, nil)
+	require.NoError(t, err)
+	require.Equal(t, int32(7), res.AlreadyImageID)
+
+	m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).Return(errors.New("down"))
+	_, err = importApp(t, h, m, host, nil)
+	require.ErrorContains(t, err, "down")
+}
+
+// A failed import is left alone when its job record, its job or its image record cannot be read or written.
+func TestImportOverAFailedImportReportsErrors(t *testing.T) {
+	host := imageRegistry(t)
+	failed := &model.Image{ID: 7, Status: common.ImageImportFailedStatus, CreatedByID: aliceId}
+	for name, expect := range map[string]func(h *ImageHandler, m *mock_client.MockInterface){
+		"job record": func(_ *ImageHandler, m *mock_client.MockInterface) {
+			m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(nil, errors.New("down"))
+		},
+		"job": func(h *ImageHandler, m *mock_client.MockInterface) {
+			m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(&model.ImageImportJob{ID: 9, JobName: "old-job"}, nil)
+			clientSet := k8sfake.NewSimpleClientset()
+			clientSet.PrependReactor("get", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("down")
+			})
+			h.clientSet = clientSet
+		},
+		"image record": func(_ *ImageHandler, m *mock_client.MockInterface) {
+			m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(&model.ImageImportJob{ID: 9, JobName: "old-job"}, nil)
+			m.EXPECT().TakeOverFailedImport(gomock.Any(), gomock.Any(), gomock.Any(), "old-job").Return(false, errors.New("down"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := mock_client.NewMockInterface(gomock.NewController(t))
+			h := ownerHandler(t, m)
+			m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(failed, nil)
+			expect(h, m)
+			_, err := importApp(t, h, m, host, failed)
+			require.ErrorContains(t, err, "down")
+		})
+	}
+}
+
 // An image saved from a container is listed with its workload and holds what the container did: a user whose roles give
 // access to their own workloads only is listed the images they saved, whichever user the request names.
 func TestSavedImagesOfAnIsolatedUser(t *testing.T) {
@@ -278,29 +531,4 @@ func TestSavedImagesOfAnIsolatedUser(t *testing.T) {
 		_, err := ownerHandler(t, m).listExportedImage(ownerCtx(t, user, user, http.MethodGet, "", nil))
 		require.NoError(t, err)
 	}
-}
-
-// An isolated user who manages a workspace is listed the images saved in it too.
-func TestSavedImagesOfAnIsolatedManager(t *testing.T) {
-	m := mock_client.NewMockInterface(gomock.NewController(t))
-	h := ownerHandler(t, m)
-	agent := &v1.User{}
-	require.NoError(t, h.Get(t.Context(), ctrlclient.ObjectKey{Name: agentId}, agent))
-	agent.Spec.Resources = map[string][]string{common.UserManagedWorkspaces: {"team"}}
-	require.NoError(t, h.Update(t.Context(), agent))
-	check := func(q sqrl.Sqlizer) {
-		cond, args, err := q.ToSql()
-		require.NoError(t, err)
-		require.Regexp(t, `\(user_id = \? OR workspace IN \(\?\)\)`, cond)
-		require.Subset(t, args, []any{agentId, "team"})
-	}
-	m.EXPECT().SelectJobs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, q sqrl.Sqlizer, _ []string, _, _ int) ([]*dbclient.OpsJob, error) {
-			check(q)
-			return nil, nil
-		})
-	m.EXPECT().CountJobs(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, q sqrl.Sqlizer) (int, error) { check(q); return 0, nil })
-	_, err := h.listExportedImage(ownerCtx(t, agentId, agentId, http.MethodGet, "", nil))
-	require.NoError(t, err)
 }

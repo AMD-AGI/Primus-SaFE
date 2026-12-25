@@ -1,6 +1,12 @@
 import { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import { describe, expect, it } from 'vitest'
-import { NO_ACCESS_ERROR_CODE, dataPlaneFailureOf, isNoAccess, statusOf } from './httpStatus'
+import {
+  NO_ACCESS_ERROR_CODE,
+  dataPlaneFailureOf,
+  isNoAccess,
+  referencesOf,
+  statusOf,
+} from './httpStatus'
 
 // An error as axios raises it for a response with this status and body.
 const httpError = (status: number, data?: unknown) =>
@@ -115,5 +121,20 @@ describe('statusOf', () => {
     ['undefined', undefined],
   ])('is undefined for %s', (_label, error) => {
     expect(statusOf(error)).toBeUndefined()
+  })
+})
+
+describe('referencesOf', () => {
+  it('reads what a refused DELETE is still referenced by', () => {
+    const error = httpError(409, { errorCode: 'Primus.00012', references: ['gpu-hang', 'oom'] })
+    expect(referencesOf(error)).toEqual(['gpu-hang', 'oom'])
+  })
+
+  it('is an empty list for a 409 without references', () => {
+    expect(referencesOf(httpError(409))).toEqual([])
+  })
+
+  it('is undefined for another failure', () => {
+    expect(referencesOf(httpError(404, { references: ['gpu-hang'] }))).toBeUndefined()
   })
 })

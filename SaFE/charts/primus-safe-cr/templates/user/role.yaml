@@ -276,7 +276,8 @@ metadata:
   annotations:
     meta.helm.sh/release-name: {{ .Release.Name }}
     meta.helm.sh/release-namespace: {{ .Release.Namespace }}
-# The role of a user who works with their own workloads only, such as the account of an agent. It is held in
+# The role of a user who works with their own workloads only, such as the account of an agent. With the identity
+# service it is set there, as the platform group of the same name. It is held in
 # place of the default role: a user who has it is given neither the default role nor the base roles. In the
 # user's workspaces it creates workloads, and gives no access to the workloads of others: no list, details,
 # logs, service or SSH/webshell. It grants no workload whose template runs privileged containers. The public

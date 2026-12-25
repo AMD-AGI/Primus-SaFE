@@ -196,11 +196,6 @@ func (h *Handler) prepareRun(c *gin.Context, reg *registry.Registry,
 	if err != nil {
 		return nil, nil, err
 	}
-	user, err := h.access.GetRequestUser(c.Request.Context(), c.GetString(common.UserId))
-	if err != nil {
-		return nil, nil, err
-	}
-	authority.IsolateWorkload(c.Request.Context(), user, workload)
 	row := runRow(c, req, res, ws, model, runID, string(recipeJSON))
 	if in.Dataset != nil {
 		row.DatasetName = in.Dataset.Name

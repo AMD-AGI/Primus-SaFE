@@ -14,7 +14,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
 	apimetrics "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/metrics"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
@@ -181,11 +180,9 @@ func userHoldsNoAccess(ctx context.Context, userId string) (bool, *v1.User, erro
 		return false, nil, commonerrors.NewInternalError("failed to check the user's access")
 	}
 	ac := &AccessController{Client: cli}
-	// Isolation gives no access, so the user is judged by the roles held without it.
-	held := extauth.WithoutIsolation(ctx)
-	user, err := ac.GetRequestUser(held, userId)
+	user, err := ac.GetRequestUser(ctx, userId)
 	if err != nil {
 		return false, nil, err
 	}
-	return HoldsNoAccess(user, ac.GetRoles(held, user)), user, nil
+	return HoldsNoAccess(user, ac.GetRoles(ctx, user)), user, nil
 }

@@ -12,7 +12,6 @@ An API Key is a credential for programmatic access, with the following key chara
 * **User Binding**: API Keys are bound to the creating user and inherit the user's permissions.
 * **Time-Limited**: Each key has a configurable TTL (Time To Live), with a maximum of 366 days.
 * **IP Whitelisting**: Optional IP address or CIDR range restrictions for enhanced security.
-* **Limits**: With an external identity provider a key can be limited to scopes, and to the directories its workloads may mount (see [API keys limited to directories](external-authentication.md#api-keys-limited-to-directories)).
 * **Soft Deletion**: Deleted keys are marked as deleted rather than physically removed, enabling audit trails.
 
 ### Authentication

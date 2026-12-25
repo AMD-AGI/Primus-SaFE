@@ -414,26 +414,6 @@ func TestUpdateUnScheduledCountsQueuedByReason(t *testing.T) {
 	assert.Equal(t, queued(jmmetrics.QueueReasonOther), 1.0)
 }
 
-// The message of the first waiting workload counts the earlier ones that hold the resources and names one.
-func TestQueueMessageNamesAnEarlierWorkload(t *testing.T) {
-	first, earlier := schedWorkload("waiting"), schedWorkload("earlier")
-	for _, w := range []*v1.Workload{first, earlier} {
-		w.Spec.Workspace = "ws-message"
-		v1.SetLabel(w, v1.WorkspaceIdLabel, "ws-message")
-		v1.SetLabel(w, v1.ClusterIdLabel, "c1")
-		w.Status.Phase = v1.WorkloadPending
-	}
-	v1.SetAnnotation(earlier, v1.WorkloadScheduledAnnotation, "2026-12-24T00:00:00.000Z")
-	cli := ctrlfake.NewClientBuilder().WithScheme(ttlScheme(t)).WithStatusSubresource(first, earlier).WithObjects(first, earlier).Build()
-	ws := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-message"}, Spec: v1.WorkspaceSpec{Cluster: "c1"}}
-	defer jmmetrics.DeleteSchedulerWorkspaceSeries(ws.Name)
-	(&SchedulerReconciler{Client: cli}).updateUnScheduled(context.Background(), []*v1.Workload{first},
-		map[string]queueWait{first.Name: {message: InsufficientReason}}, ws)
-	stored := &v1.Workload{}
-	assert.NilError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(first), stored))
-	assert.Equal(t, stored.Status.Message, InsufficientReason+commonworkload.BlockedByMessage(1, "earlier"))
-}
-
 // The queue series of a workspace go with it: on its delete event, and on a later pass
 // that no longer finds it.
 func TestQueueSeriesRemovedWithWorkspace(t *testing.T) {

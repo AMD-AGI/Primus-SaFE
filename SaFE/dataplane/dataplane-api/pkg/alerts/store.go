@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"github.com/AMD-AIG-AIMA/SAFE/dataplane/dataplane-api/internal/workloadsql"
 )
 
 // store is alert_events and the workload tables of the robust database, on sessions that may write.
@@ -271,7 +273,7 @@ func (s *store) workloads(ctx context.Context, uids []string) (map[string]worklo
 		return out, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT w.uid, COALESCE(w.name, ''), COALESCE(w.namespace, ''),
-		       (COALESCE(w.origin, '') = 'primus-safe' OR COALESCE(w.kind, '') = 'Workload'),
+		       `+workloadsql.IsSaFE+`,
 		       COALESCE((SELECT c.uid FROM workload c WHERE c.parent_uid = w.uid
 		                 ORDER BY c.deleted_at IS NULL DESC, c.created_at DESC LIMIT 1), '')
 		FROM workload w WHERE w.uid = ANY($1)`, pq.Array(uids))

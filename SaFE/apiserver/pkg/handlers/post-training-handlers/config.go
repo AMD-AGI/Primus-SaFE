@@ -88,7 +88,7 @@ func (h *Handler) ListModels(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	if _, err := h.authorizeList(c, q.Workspace); err != nil {
+	if err := h.authorize(c, v1.ListVerb, q.Workspace, "", "", 0); err != nil {
 		apiutils.AbortWithApiError(c, err)
 		return
 	}
@@ -163,7 +163,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	if _, err := h.authorizeList(c, q.Workspace); err != nil {
+	if err := h.authorize(c, v1.ListVerb, q.Workspace, "", "", 0); err != nil {
 		apiutils.AbortWithApiError(c, err)
 		return
 	}
@@ -239,11 +239,7 @@ func (h *Handler) PreviewRecipe(c *gin.Context) {
 			[]string{hash}); err != nil {
 			klog.ErrorS(err, "failed to count the successful runs of a recipe", "hash", hash)
 		} else {
-			resp.VerifiedRuns = records[hash].Succeeded
-			// It may be the run of another user.
-			if scope, err := h.access.WorkloadScope(c); err == nil && scope.OwnOnly(req.Workspace) == "" {
-				resp.LatestVerifiedRun = records[hash].LatestRun
-			}
+			resp.VerifiedRuns, resp.LatestVerifiedRun = records[hash].Succeeded, records[hash].LatestRun
 		}
 	}
 	c.JSON(http.StatusOK, resp)

@@ -163,14 +163,13 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 		}
 	}
 
-	// The objects of a workload are named after its id. A user who may read their own workloads only does not choose
-	// one, so that none of theirs has the name of another workload's.
+	// The logs and events of a workload are found by its id, so a user who reads their own only does not choose it.
 	if req.WorkloadId != "" {
-		scope, err := h.accessController.WorkloadScope(c)
+		own, err := h.accessController.OwnWorkloadsOnly(c)
 		if err != nil {
 			return nil, err
 		}
-		if scope.OwnOnly(req.WorkspaceId) != "" {
+		if own != "" {
 			return nil, commonerrors.NewForbidden("the workloadId cannot be chosen: " + authority.ErrOwnWorkloadsOnly)
 		}
 	}
@@ -183,11 +182,6 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 			return nil, err
 		}
 		return nil, commonerrors.NewBadRequest(err.Error())
-	}
-	if req.WorkloadId != "" {
-		if err = h.checkRecordedWorkloadId(ctx, mainWorkload, requestUser); err != nil {
-			return nil, err
-		}
 	}
 	var preheatWorkloads []*v1.Workload
 	isSucceed := false
@@ -249,15 +243,6 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 			"workspace", workload.Spec.Workspace, "user", c.GetString(common.UserName))
 		return nil, err
 	}
-	if err = authority.LimitToKeyDirectories(c.Request.Context(), workload); err != nil {
-		klog.ErrorS(err, "failed to auth workload mounts", "workload", workload.Name,
-			"hostpath", workload.Spec.Hostpath, "user", c.GetString(common.UserName))
-		return nil, err
-	}
-	if err = h.isolateWorkload(c.Request.Context(), requestUser, workload); err != nil {
-		klog.ErrorS(err, "failed to isolate workload", "workload", workload.Name, "user", c.GetString(common.UserName))
-		return nil, err
-	}
 	priorityKind := generatePriority(workload.Spec.Priority)
 	if err = h.authWorkloadAction(c, workload, v1.CreateVerb, priorityKind, requestUser, roles); err != nil {
 		klog.ErrorS(err, "failed to auth workload priority", "workload", workload.Name,
@@ -310,11 +295,6 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 			return nil, err
 		}
 		workload.Spec.Secrets[i].Type = v1.SecretType(v1.GetSecretType(secret))
-	}
-	if err = authority.CheckKeyDirectories(c.Request.Context(), workload); err != nil {
-		klog.ErrorS(err, "failed to auth workload for the API key", "workload", workload.Name,
-			"user", c.GetString(common.UserName))
-		return nil, err
 	}
 	if v1.GetUserId(workload) == "" {
 		v1.SetLabel(workload, v1.UserIdLabel, requestUser.Name)
@@ -467,9 +447,6 @@ func (h *Handler) listWorkload(c *gin.Context) (interface{}, error) {
 		for i := range idxCh {
 			w := workloads[i]
 			item := h.cvtDBWorkloadToResponseItem(ctx, w)
-			if ownOnly {
-				item.Message = commonworkload.WithoutBlockerName(item.Message)
-			}
 			if stat := stats[w.WorkloadId]; stat != nil {
 				item.AvgGpuUsage = stat.AvgGpuUsage3H
 			} else {
@@ -534,18 +511,7 @@ func (h *Handler) getWorkload(c *gin.Context) (interface{}, error) {
 	if !allowed {
 		return nil, h.authWorkloadAction(c, adminWorkload, v1.GetVerb, v1.WorkloadKind, requestUser, roles)
 	}
-	scope, err := h.accessController.WorkloadScope(c)
-	if err != nil {
-		return nil, err
-	}
-	result := h.cvtDBWorkloadToGetResponse(ctx, requestUser, roles, dbWorkload)
-	if scope.OwnOnly(dbWorkload.Workspace) != "" {
-		result.Message = commonworkload.WithoutBlockerName(result.Message)
-		for i := range result.Conditions {
-			result.Conditions[i].Message = commonworkload.WithoutBlockerName(result.Conditions[i].Message)
-		}
-	}
-	return result, nil
+	return h.cvtDBWorkloadToGetResponse(ctx, requestUser, roles, dbWorkload), nil
 }
 
 // deleteWorkload implements single workload deletion logic.
@@ -731,15 +697,10 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 		exemptCond = newLowUtilExemptCondition(*req.LowUtilizationExempt, requestUserName(c, requestUser))
 	}
 
-	authorized := adminWorkload.UID
 	if err = backoff.ConflictRetry(func() error {
 		var innerError error
-		storedEnv := adminWorkload.Spec.Env
 		if innerError = applyWorkloadPatch(adminWorkload, req); innerError != nil {
 			return innerError
-		}
-		if addsCredentialEnv(adminWorkload.Spec.Env, storedEnv) {
-			authority.CloseToKeyDirectories(ctx, adminWorkload)
 		}
 		timeoutChange.apply(adminWorkload)
 		if innerError = h.updateWorkload(ctx, adminWorkload, requestUser, req); innerError == nil {
@@ -747,18 +708,13 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 		}
 		if apierrors.IsConflict(innerError) {
 			adminWorkload, _ = h.getAdminWorkload(ctx, name)
-			// One created again under the same id is another workload, which nobody authorized.
-			if adminWorkload == nil || adminWorkload.UID != authorized {
+			if adminWorkload == nil {
 				return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("The workload %s is not found", name))
-			}
-			// The change it met may have closed the workload to the key.
-			if err := authority.CheckKeyDirectories(ctx, adminWorkload); err != nil {
-				return err
 			}
 		}
 		return innerError
 	}, defaultRetryCount, defaultRetryDelay); err != nil {
-		klog.ErrorS(err, "failed to update workload", "name", name)
+		klog.ErrorS(err, "failed to update workload", "name", adminWorkload.Name)
 		return nil, err
 	}
 	if timeoutChange != nil && timeoutChange.condition != nil {
@@ -776,35 +732,6 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 	return nil, nil
 }
 
-// isolateWorkload prepares a workload that is about to be created for an isolated user: the one who creates it,
-// or the one it belongs to when somebody else resumes it (authority.IsolateWorkload). A kind whose Pods read
-// the Pods of the workspace is refused, because these belong to other users, and so is one with privileged
-// containers that somebody else resumes: the grant for these is not the owner's, who may open a shell in it.
-func (h *Handler) isolateWorkload(ctx context.Context, requestUser *v1.User, workload *v1.Workload) error {
-	authority.IsolateWorkload(ctx, requestUser, workload)
-	if owner := v1.GetUserId(workload); owner != "" && owner != requestUser.Name {
-		user, err := h.getAdminUser(ctx, owner)
-		if client.IgnoreNotFound(err) != nil {
-			return err
-		}
-		if err == nil {
-			ownerCtx := authority.WithRecordedGroups(ctx, user)
-			authority.IsolateWorkload(ownerCtx, user, workload)
-			if authority.IsIsolated(ownerCtx, user) {
-				// Without its workspace, Docker in Pod counts as privileged.
-				workspace, _ := h.getAdminWorkspace(ctx, workload.Spec.Workspace)
-				if commonworkload.RunsPrivileged(workload) || commonworkload.DockerInPodNeedsGrant(workload, workspace) {
-					return commonerrors.NewForbidden("a workload of an isolated user cannot run privileged containers")
-				}
-			}
-		}
-	}
-	if v1.IsNodeVolumesOff(workload) && commonworkload.HasPodReaderTemplate(workload) {
-		return commonerrors.NewForbidden(fmt.Sprintf("an isolated user cannot create a %s workload", workload.SpecKind()))
-	}
-	return nil
-}
-
 // authWorkloadUpdate performs authorization checks for workload update.
 // The returned change, nil when there is none, is what the patch does to the
 // runtime-extended-by mark.
@@ -813,13 +740,6 @@ func (h *Handler) authWorkloadUpdate(c *gin.Context, adminWorkload *v1.Workload,
 	var err error
 	var change *runtimeChange
 	if err = h.authWorkloadAction(c, adminWorkload, v1.UpdateVerb, v1.WorkloadKind, requestUser, roles); err != nil {
-		return nil, err
-	}
-	// What a change puts into the workload runs with the mounts the workload has.
-	if err = authority.CheckKeyDirectories(c.Request.Context(), adminWorkload); err != nil {
-		return nil, err
-	}
-	if err = authority.CheckIsolation(c.Request.Context(), requestUser, adminWorkload); err != nil {
 		return nil, err
 	}
 	if request.Priority != nil && *request.Priority != adminWorkload.Spec.Priority {
@@ -1274,7 +1194,6 @@ func (h *Handler) getWorkloadForAuth(ctx context.Context, workloadId string) (*v
 	}
 	adminWorkload := generateWorkloadForAuth(workloadId, dbutils.ParseNullString(dbWorkload.UserId), dbWorkload.Workspace, dbWorkload.Cluster)
 	json.Unmarshal([]byte(dbWorkload.GVK), &adminWorkload.Spec.GroupVersionKind)
-	adminWorkload.UID = apitypes.UID(dbutils.ParseNullString(dbWorkload.WorkloadUId))
 	adminWorkload.CreationTimestamp = metav1.NewTime(dbutils.ParseNullTime(dbWorkload.CreationTime))
 	endTime := dbutils.ParseNullTime(dbWorkload.EndTime)
 	if !endTime.IsZero() {
@@ -1480,40 +1399,6 @@ func validateWorkloadId(id string) error {
 		return commonerrors.NewBadRequest(fmt.Sprintf("workloadId: %s", strings.Join(errs, "; ")))
 	}
 	return nil
-}
-
-// checkRecordedWorkloadId refuses a chosen id that the database has for a workload the owner of the new one may not read:
-// the record goes to the new workload, and its logs and events with it.
-func (h *Handler) checkRecordedWorkloadId(ctx context.Context, workload *v1.Workload, requestUser *v1.User) error {
-	if !commonconfig.IsDBEnable() {
-		return nil
-	}
-	recorded, err := h.dbClient.GetWorkload(ctx, workload.Name)
-	if err != nil {
-		if commonerrors.IsNotFound(err) {
-			return nil
-		}
-		return err
-	}
-	user, userCtx := requestUser, ctx
-	if owner := v1.GetUserId(workload); owner != "" && owner != requestUser.Name {
-		if user, err = h.getAdminUser(ctx, owner); err != nil {
-			return client.IgnoreNotFound(err)
-		}
-		userCtx = authority.WithRecordedGroups(ctx, user)
-	}
-	allowed, err := h.accessController.Allowed(authority.AccessInput{
-		Context:       userCtx,
-		ResourceKind:  v1.WorkloadKind,
-		ResourceOwner: dbutils.ParseNullString(recorded.UserId),
-		Verb:          v1.GetVerb,
-		Workspaces:    []string{recorded.Workspace},
-		User:          user,
-	})
-	if err == nil && !allowed {
-		err = commonerrors.NewAlreadyExist(fmt.Sprintf("the workloadId %s is taken by another workload", workload.Name))
-	}
-	return err
 }
 
 // generateWorkload creates a new workload object based on the creation request.
@@ -2350,9 +2235,8 @@ const RedactedEnvValue = "******"
 // Being allowed to get the workload is not enough: workspace members and any
 // role granted to all users ("*") can get workloads they do not own, and env
 // commonly carries the owner's credentials.
-// An API key limited to directories never sees them: it reads no secret of its user.
 func (h *Handler) canSeeWorkloadSecrets(ctx context.Context, user *v1.User, ownerId string) bool {
-	if user == nil || len(extauth.KeyDirectories(ctx)) > 0 {
+	if user == nil {
 		return false
 	}
 	if ownerId != "" && user.Name == ownerId {
@@ -2403,16 +2287,6 @@ func refuseEvaluationKeySecretElsewhere(workload *v1.Workload, secret *corev1.Se
 // with a password in it.
 func isCredentialEnv(name, value string) bool {
 	return middleware.IsCredentialName(name) || middleware.HasURLPassword(value)
-}
-
-// addsCredentialEnv reports whether env holds a credential that stored does not.
-func addsCredentialEnv(env, stored map[string]string) bool {
-	for k, v := range env {
-		if old, ok := stored[k]; (!ok || old != v) && isCredentialEnv(k, v) {
-			return true
-		}
-	}
-	return false
 }
 
 // redactEnvValues keeps every env key and every value that is plain configuration
@@ -2751,13 +2625,7 @@ func (h *Handler) resumeWorkload(c *gin.Context) (interface{}, error) {
 	// back: the stored env values are kept, so the owner's workload is not restarted
 	// with the mask in place of its credentials. Its secrets are those the caller
 	// names, authorized against the caller below, as before.
-	if len(extauth.KeyDirectories(ctx)) > 0 {
-		// Put into the workload, the stored values could be read there by the key.
-		if key, found := redactedEnvKey(req.Env); found {
-			return nil, commonerrors.NewBadRequest(fmt.Sprintf(
-				"env.%s holds the hidden value %q; set its value", key, RedactedEnvValue))
-		}
-	} else if !h.canSeeWorkloadSecrets(ctx, requestUser, req.UserEntity.Id) {
+	if !h.canSeeWorkloadSecrets(ctx, requestUser, req.UserEntity.Id) {
 		if body, err = restoreRedactedResumeBody(body, req, dbWorkload); err != nil {
 			return nil, commonerrors.NewBadRequest(err.Error())
 		}

@@ -92,7 +92,7 @@ func newGPUChartHandler(t *testing.T) (*Handler, *fakeGPUStatsReader, map[string
 		return &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(uid)}, Spec: v1.WorkloadSpec{Workspace: ws}}
 	}
 	cli := ctrlruntimefake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(
-		role(string(v1.DefaultRole), v1.PolicyRule{GrantedUsers: []string{"workspace-user"}, Resources: []string{"workspace", "workload"},
+		role(string(v1.DefaultRole), v1.PolicyRule{GrantedUsers: []string{"workspace-user"}, Resources: []string{"workspace"},
 			Verbs: []v1.RoleVerb{v1.GetVerb, v1.ListVerb}}),
 		role(string(v1.SystemAdminRole), v1.PolicyRule{GrantedUsers: []string{authority.GrantedAllUser},
 			Resources: []string{authority.AllResource}, Verbs: []v1.RoleVerb{v1.AllVerb}}),

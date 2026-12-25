@@ -36,9 +36,6 @@ type Identity struct {
 	AccountType string
 	// Groups are mapped to roles on every request; they are never stored.
 	Groups []string
-	// GroupsUnknown is set when the credential does not say which groups the user is in, which is not the same as
-	// saying that the user is in none.
-	GroupsUnknown bool
 	// Teams are the ids of the identity service teams the user belongs to. They grant the workspaces
 	// that bind them (Workspace.Spec.Teams) on every request; they are never stored.
 	Teams []string
@@ -56,9 +53,6 @@ type Identity struct {
 	// ScopedKey is set when the credential is an API key limited to Scopes. A scoped key is subject to the
 	// capability exclusions in Forbidden and to its scopes, as a delegated credential is.
 	ScopedKey bool
-	// Directories are the directories the workloads of an API key are limited to; a key that has some is a
-	// ScopedKey. Empty: the key is not limited to directories.
-	Directories []KeyDirectory
 	// Jti identifies the credential, for the audit log.
 	Jti string
 	// Restricted asks SaFE to treat the user as frozen, in addition to the user record.

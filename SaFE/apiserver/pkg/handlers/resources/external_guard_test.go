@@ -275,6 +275,14 @@ func TestExternalModeRefusesCredentialAndRoleWrites(t *testing.T) {
 			},
 		},
 		{
+			name: "isolate a user",
+			req: guardRequest{method: http.MethodPatch, path: "/api/v1/users/t-grant",
+				body: `{"roles":["isolated-user"]}`, bearer: "idp-admin"},
+			after: func(t *testing.T, _ *httptest.ResponseRecorder) {
+				assert.Equal(t, []v1.UserRole{v1.DefaultRole}, storedRoles(t, "t-grant"))
+			},
+		},
+		{
 			name: "swap a stored platform role for the other one",
 			req: guardRequest{method: http.MethodPatch, path: "/api/v1/users/t-swap",
 				body: `{"roles":["default","system-admin-readonly"]}`, bearer: "idp-admin"},

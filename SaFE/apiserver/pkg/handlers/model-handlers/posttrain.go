@@ -72,13 +72,6 @@ func (h *Handler) listPosttrainRuns(c *gin.Context) (interface{}, error) {
 		SortBy:    query.SortBy,
 		Order:     query.Order,
 	}
-	scope, err := h.workloadScope(c)
-	if err != nil {
-		return nil, err
-	}
-	if userId := scope.OwnOnly(query.Workspace); userId != "" {
-		filter.UserID = userId
-	}
 	runs, total, err := store.ListPosttrainRunViews(c.Request.Context(), filter)
 	if err != nil {
 		return nil, commonerrors.NewInternalError("failed to list posttrain runs: " + err.Error())
@@ -96,22 +89,6 @@ func (h *Handler) listPosttrainRuns(c *gin.Context) (interface{}, error) {
 	}, nil
 }
 
-// readPosttrainRun returns a run, and refuses one whose workload is not the user's to read (authority.WorkloadScope).
-func (h *Handler) readPosttrainRun(c *gin.Context, store posttrainStore, runID string) (*dbclient.PosttrainRunView, error) {
-	scope, err := h.workloadScope(c)
-	if err != nil {
-		return nil, err
-	}
-	run, err := store.GetPosttrainRunView(c.Request.Context(), runID)
-	if err != nil {
-		return nil, err
-	}
-	if !scope.Includes(nullStringValue(run.UserID), run.Workspace) {
-		return nil, commonerrors.NewForbidden("the run belongs to another user")
-	}
-	return run, nil
-}
-
 func (h *Handler) getPosttrainRun(c *gin.Context) (interface{}, error) {
 	runID := c.Param("id")
 	if runID == "" {
@@ -121,7 +98,7 @@ func (h *Handler) getPosttrainRun(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	run, err := h.readPosttrainRun(c, store, runID)
+	run, err := store.GetPosttrainRunView(c.Request.Context(), runID)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +125,7 @@ func (h *Handler) getPosttrainRunMetrics(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	run, err := h.readPosttrainRun(c, store, runID)
+	run, err := store.GetPosttrainRunView(c.Request.Context(), runID)
 	if err != nil {
 		return nil, err
 	}
@@ -218,15 +195,6 @@ func (h *Handler) deletePosttrainRun(c *gin.Context) (interface{}, error) {
 	store, err := h.getPosttrainStore()
 	if err != nil {
 		return nil, err
-	}
-	scope, err := h.workloadScope(c)
-	if err != nil {
-		return nil, err
-	}
-	if scope.OwnOnly("") != "" {
-		if _, err = h.readPosttrainRun(c, store, runID); err != nil {
-			return nil, err
-		}
 	}
 	if err := store.SetPosttrainRunDeleted(c.Request.Context(), runID); err != nil {
 		return nil, commonerrors.NewInternalError("failed to delete posttrain run: " + err.Error())

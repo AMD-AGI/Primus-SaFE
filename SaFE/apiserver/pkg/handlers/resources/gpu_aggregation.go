@@ -132,25 +132,6 @@ func parseHourlyStatsQuery(c *gin.Context, dimension string) (dataplaneclient.Ho
 	return opts, nil
 }
 
-// authorizeWorkloadStats refuses a user who may read their own workloads of the workspace only the statistics of others:
-// those of all its workloads, for which no name is given, and those of another user's workload.
-func (h *Handler) authorizeWorkloadStats(c *gin.Context, workspace, name string) error {
-	scope, err := h.accessController.WorkloadScope(c)
-	if err != nil || scope.OwnOnly(workspace) == "" {
-		return err
-	}
-	if name != "" {
-		workload, err := h.getWorkloadForAuth(c.Request.Context(), name)
-		if err != nil {
-			return err
-		}
-		if scope.Includes(v1.GetUserId(workload), workspace) {
-			return nil
-		}
-	}
-	return commonerrors.NewForbidden(authority.ErrOwnWorkloadsOnly)
-}
-
 // authorizeGPUHourlyStats lets system administrators, read-only ones included, read every dimension, and anyone
 // who may read a workspace of the cluster read its workloads, itself and its namespace, as the workload's logs and
 // events are read. The workspace is the one dataplane-api narrows the statistics to.
@@ -190,8 +171,20 @@ func (h *Handler) authorizeGPUHourlyStats(c *gin.Context, cluster, dimension str
 	if dimension != dataplaneclient.DimensionWorkload {
 		return nil
 	}
-	if err = h.authorizeWorkloadStats(c, workspace, opts.WorkloadName); err != nil {
+	own, err := h.accessController.OwnWorkloadsOnly(c)
+	if err != nil {
 		return err
+	}
+	if own != "" {
+		// Without a name the statistics are those of every workload of the workspace.
+		if opts.WorkloadName == "" {
+			return commonerrors.NewForbidden(authority.ErrOwnWorkloadsOnly)
+		}
+		if workload, err := h.getWorkloadForAuth(c.Request.Context(), opts.WorkloadName); err != nil {
+			return err
+		} else if v1.GetUserId(workload) != own {
+			return commonerrors.NewForbidden(authority.ErrOwnWorkloadsOnly)
+		}
 	}
 	if opts.WorkloadName == "" {
 		return nil
