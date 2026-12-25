@@ -94,6 +94,23 @@
       <el-table-column label="Channels" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">{{ row.notification?.channels?.join(', ') || '-' }}</template>
       </el-table-column>
+      <el-table-column label="Faults" min-width="170">
+        <template #default="{ row }">
+          <template v-if="row.faultStatus">
+            {{ row.faultStatus.openFaults }} open, {{ row.faultStatus.isolatedNodes }} isolated
+            <el-tooltip
+              v-if="row.faultStatus.alertsWithoutNode"
+              placement="top"
+              :content="`${row.faultStatus.alertsWithoutNode} alerts have no node label, or their node is not in the cluster, so they make no fault`"
+            >
+              <el-tag type="warning" effect="plain" size="small" class="ml-1">
+                {{ row.faultStatus.alertsWithoutNode }} without node
+              </el-tag>
+            </el-tooltip>
+          </template>
+          <template v-else>-</template>
+        </template>
+      </el-table-column>
       <el-table-column v-if="userStore.isManager" label="Actions" width="160" fixed="right">
         <template #default="{ row }">
           <div class="flex items-center">

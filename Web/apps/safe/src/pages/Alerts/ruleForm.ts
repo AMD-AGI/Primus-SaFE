@@ -7,11 +7,15 @@ import type {
   MetricRuleSpec,
   NotificationChannel,
   NotificationTemplate,
+  RuleFault,
 } from '@/services/alert/type'
 import { formatLabelSelector } from '@/utils/labelSelector'
 
 /** A rule's name is a DNS label of at most 63 characters: each cluster names the rule's alerts by it. */
 export const RULE_NAME_PATTERN = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/
+
+/** The interface refuses a longer name for a rule with `fault`. */
+export const FAULT_RULE_NAME_MAX = 45
 
 /** The fields a log rule can match, fixed by the interface. */
 export const LOG_TARGET_FIELDS: Record<LogSource, string[]> = {
@@ -31,13 +35,14 @@ export const LOG_TARGET_FIELDS: Record<LogSource, string[]> = {
 }
 
 /**
- * A rule without its sync status: what a PUT replaces it with. Fields the console does not know
- * are kept, since a PUT drops whatever it leaves out.
+ * A rule without its sync and fault status: what a PUT replaces it with. Fields the console does
+ * not know are kept, since a PUT drops whatever it leaves out.
  */
 export const specOf = ({
   clusterCount,
   syncedCount,
   clusterStatus,
+  faultStatus,
   creationTime,
   ...spec
 }: AlertRule): AlertRuleSpec => spec
@@ -77,10 +82,25 @@ export interface RuleForm
   annotations: KeyValue[]
   notification: { channels: string[]; template: string }
   /**
-   * The rule's fields the form has no input for, such as a `fault` block. A PUT replaces the
-   * whole rule, so they are sent back as read.
+   * `recordOnly` is a fault that isolates nothing, which the form has no input for: a rule read
+   * with one keeps it unless isolation is turned on.
+   */
+  fault: { isolate: boolean; autoRepair: boolean; recordOnly: boolean }
+  /**
+   * The rule's fields the form has no input for. A PUT replaces the whole rule, so they are sent
+   * back as read.
    */
   kept: Record<string, unknown>
+}
+
+/** The `fault` the form sends; none for a rule that only notifies. */
+export const faultOf = ({
+  isolate,
+  autoRepair,
+  recordOnly,
+}: RuleForm['fault']): RuleFault | undefined => {
+  if (isolate) return { action: 'taint', autoRepair }
+  return recordOnly ? { action: '', autoRepair } : undefined
 }
 
 /** The fields of a rule the form has an input for. */
@@ -97,6 +117,7 @@ const FORM_FIELDS: ReadonlySet<string> = new Set<keyof AlertRuleSpec>([
   'labels',
   'annotations',
   'notification',
+  'fault',
 ])
 
 const keptOf = (rule: AlertRuleSpec): Record<string, unknown> =>
@@ -127,6 +148,11 @@ export const ruleFormOf = (rule?: AlertRuleSpec): RuleForm => ({
     channels: [...(rule?.notification?.channels ?? [])],
     template: rule?.notification?.template ?? '',
   },
+  fault: {
+    isolate: rule?.fault?.action === 'taint',
+    autoRepair: rule?.fault?.autoRepair ?? true,
+    recordOnly: Boolean(rule?.fault) && rule?.fault?.action !== 'taint',
+  },
   kept: rule ? JSON.parse(JSON.stringify(keptOf(rule))) : {},
 })
 
@@ -138,6 +164,7 @@ export const ruleSpecOf = (f: RuleForm): AlertRuleSpec => {
   const { expr, for: pending, keepFiringFor } = f.metric
   const subjectKey = f.subject.key.trim()
   const { channels, template } = f.notification
+  const fault = faultOf(f.fault)
   return {
     ...f.kept,
     name: f.name.trim(),
@@ -161,6 +188,7 @@ export const ruleSpecOf = (f: RuleForm): AlertRuleSpec => {
     labels: fromPairs(f.labels),
     annotations: fromPairs(f.annotations),
     ...(channels.length ? { notification: { channels, ...(template ? { template } : {}) } } : {}),
+    ...(fault ? { fault } : {}),
     disabled: f.disabled,
     ...(f.generation ? { generation: f.generation } : {}),
   }

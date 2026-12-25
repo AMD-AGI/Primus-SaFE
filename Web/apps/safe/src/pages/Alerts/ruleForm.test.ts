@@ -26,10 +26,12 @@ const RULE: AlertRule = {
 
 describe('specOf', () => {
   // A PUT replaces the whole rule: whatever it leaves out is dropped.
-  it('keeps every field but the sync status, including ones the console does not know', () => {
-    const spec = specOf({ ...RULE, futureField: 'x' } as AlertRule)
+  it('keeps every field but the sync and fault status, including ones the console does not know', () => {
+    const faultStatus = { openFaults: 1, isolatedNodes: 1, alertsWithoutNode: 0 }
+    const spec = specOf({ ...RULE, faultStatus, futureField: 'x' } as AlertRule)
 
     expect(spec).not.toHaveProperty('clusterStatus')
+    expect(spec).not.toHaveProperty('faultStatus')
     expect(spec).not.toHaveProperty('creationTime')
     expect(spec).toMatchObject({ name: 'gpu-hang', futureField: 'x' })
   })
@@ -40,15 +42,14 @@ describe('ruleSpecOf', () => {
     expect(ruleSpecOf(ruleFormOf(specOf(RULE)))).toEqual(specOf(RULE))
   })
 
-  // A PUT replaces the whole rule, so an edit that left out the `fault` block would turn the
-  // rule's node isolation off.
+  // A PUT replaces the whole rule, so an edit that left out a field a newer interface added would
+  // drop it.
   it('sends back the fields the form has no input for', () => {
-    const fault = { action: 'isolate', autoRepair: false }
-    const form = ruleFormOf({ ...specOf(RULE), fault } as AlertRuleSpec)
+    const escalation = { after: '30m' }
+    const form = ruleFormOf({ ...specOf(RULE), escalation } as AlertRuleSpec)
     form.severity = 'warning'
 
-    expect(ruleSpecOf(form)).toEqual({ ...specOf(RULE), severity: 'warning', fault })
-    expect(ruleSpecOf(ruleFormOf(specOf(RULE)))).not.toHaveProperty('fault')
+    expect(ruleSpecOf(form)).toEqual({ ...specOf(RULE), severity: 'warning', escalation })
   })
 
   // A PUT with the generation read is refused when someone else changed the rule since.
@@ -75,6 +76,41 @@ describe('ruleSpecOf', () => {
       subject: { key: 'node', title: 'node' },
       labels: { team: 'infra' },
     })
+  })
+})
+
+describe('fault', () => {
+  const ruleWith = (fault: AlertRuleSpec['fault']) => ruleFormOf({ ...specOf(RULE), fault })
+
+  // An edit that left the fault out would turn the rule's isolation off.
+  it('sends the isolation read back with an edit', () => {
+    const form = ruleWith({ action: 'taint', autoRepair: false })
+    form.severity = 'warning'
+
+    expect(form.fault).toMatchObject({ isolate: true, autoRepair: false })
+    expect(ruleSpecOf(form).fault).toEqual({ action: 'taint', autoRepair: false })
+  })
+
+  it('isolates with automatic undo when turned on, and only notifies when turned off', () => {
+    const form = ruleFormOf(specOf(RULE))
+    expect(ruleSpecOf(form)).not.toHaveProperty('fault')
+
+    form.fault.isolate = true
+    expect(ruleSpecOf(form).fault).toEqual({ action: 'taint', autoRepair: true })
+
+    const isolating = ruleWith({ action: 'taint' })
+    isolating.fault.isolate = false
+    expect(ruleSpecOf(isolating)).not.toHaveProperty('fault')
+  })
+
+  // The form has no input for a fault that isolates nothing, so it must survive an edit.
+  it('keeps a fault that only records, until isolation is turned on', () => {
+    const form = ruleWith({ action: '' })
+    expect(form.fault.isolate).toBe(false)
+    expect(ruleSpecOf(form).fault).toEqual({ action: '', autoRepair: true })
+
+    form.fault.isolate = true
+    expect(ruleSpecOf(form).fault).toEqual({ action: 'taint', autoRepair: true })
   })
 })
 
