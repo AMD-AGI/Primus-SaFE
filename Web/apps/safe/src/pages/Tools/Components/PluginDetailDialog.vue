@@ -169,7 +169,7 @@
       </div>
 
       <!-- Resources -->
-      <div v-if="detail.resources.length" class="section">
+      <div v-if="detail.resources?.length" class="section">
         <div class="section-title">Resources ({{ detail.resources.length }})</div>
         <div class="ref-tags">
           <el-tag

@@ -176,7 +176,8 @@ export interface Plugin {
   author?: string
   icon_url?: string | null
   tools: PluginToolRef[]
-  resources: PluginResourceRef[]
+  // Only the older version of the plugin API returns this list; the current one has a `resource` object.
+  resources?: PluginResourceRef[]
   is_public: boolean
   status: 'active' | 'inactive'
   created_at: string
