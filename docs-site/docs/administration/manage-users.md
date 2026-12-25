@@ -68,7 +68,8 @@ and stop the workloads the user already has: the limits on what a container moun
 - gets empty volumes in place of the node paths that a template mounts, such as `/var/log`, and no hang check, which reads
   the logs there;
 - cannot run privileged containers, nor MonarchJob, InferaDeployment and DynamoDeployment, whose Pods read the other Pods
-  of the workspace, and cannot choose the `workloadId`;
+  of the workspace;
+- can choose a `workloadId` that no workload has had, and that the ID of no workload starts with, deleted ones included;
 - sees nodes, alerts, GPU statistics and saved images without the workloads of others. The evaluation tasks, the
   post-training runs, the GitHub workflow runs and the pages that read `/lens/v1` are closed, because they cover the
   workloads of every user.

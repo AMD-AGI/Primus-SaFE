@@ -207,23 +207,45 @@ func TestIsolatedUserKeepsTheRoleWhenAWorkspaceIsGranted(t *testing.T) {
 	require.True(t, hasWorkspaceAccess(user, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ptOther}}))
 }
 
-// An isolated user does not choose the id of a workload, because the logs and events of a workload are found by its id.
-func TestIsolatedUserDoesNotChooseTheWorkloadId(t *testing.T) {
-	f := newIsolatedFixture(t)
-	create := func(user, id string) error {
-		body, err := json.Marshal(map[string]any{
-			"displayName": "pt", "workloadId": id, "workspaceId": ptWorkspace, "images": []string{"img"}, "entryPoints": []string{"sleep"},
-			"groupVersionKind": map[string]string{"version": "v1", "kind": common.PytorchJobKind},
-			"resources":        []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}},
+// An isolated user chooses an id that no workload on record has or starts with, whoever it belongs to and whether it was
+// deleted. One who may not create the workload is not told that the id is taken.
+func TestIsolatedUserChoosesANewWorkloadId(t *testing.T) {
+	commonconfig.SetValue("db.enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
+	for _, tt := range []struct {
+		name, user, workspace string
+		records               int
+		refused               func(error) bool
+	}{
+		{"a new id", isolatedUser, ptWorkspace, 0, nil},
+		{"an id on record", isolatedUser, ptWorkspace, 1, commonerrors.IsAlreadyExist},
+		{"an id on record, in another workspace", isolatedUser, ptOther, 1, commonerrors.IsForbidden},
+		{"a member with the default role", ptMember, ptWorkspace, 1, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newIsolatedFixture(t)
+			db := mockdb.NewMockInterface(gomock.NewController(t))
+			// GetWorkload leaves out the deleted workloads, and the count has them.
+			db.EXPECT().GetWorkload(gomock.Any(), "train").Return(nil, commonerrors.NewNotFound(v1.WorkloadKind, "train")).AnyTimes()
+			db.EXPECT().CountWorkloads(gomock.Any(), sqrl.Like{"workload_id": "train%"}).Return(tt.records, nil).AnyTimes()
+			f.h.dbClient = db
+			body, err := json.Marshal(map[string]any{
+				"displayName": "pt", "workloadId": "train", "workspaceId": tt.workspace, "images": []string{"img"}, "entryPoints": []string{"sleep"},
+				"groupVersionKind": map[string]string{"version": "v1", "kind": common.PytorchJobKind},
+				"resources":        []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}},
+			})
+			require.NoError(t, err)
+			_, err = f.h.createWorkload(f.ginContext(t, tt.user, http.MethodPost, string(body)))
+			created := f.cli.Get(t.Context(), client.ObjectKey{Name: "train"}, &v1.Workload{})
+			if tt.refused == nil {
+				require.NoError(t, err)
+				require.NoError(t, created)
+				return
+			}
+			require.True(t, tt.refused(err), "%v", err)
+			require.Error(t, created)
 		})
-		require.NoError(t, err)
-		_, err = f.h.createWorkload(f.ginContext(t, user, http.MethodPost, string(body)))
-		return err
 	}
-	err := create(isolatedUser, "train")
-	require.True(t, commonerrors.IsForbidden(err), "%v", err)
-	require.ErrorContains(t, err, "workloadId")
-	require.NoError(t, create(ptMember, "train"))
 }
 
 // A node is a public resource, but the workloads its answers name are only those of the isolated user. What the node has
