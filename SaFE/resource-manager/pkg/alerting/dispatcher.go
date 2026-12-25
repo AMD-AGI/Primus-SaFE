@@ -8,7 +8,8 @@
 // going to one destination in one state, and submits one notification per group to SaFE's notification framework,
 // which sends it and records the outcome. Every alert in a group gets a delivery of its own, identified by the
 // alert's firing, its state and its destination, and the framework stores each once, so an alert seen again, after
-// a restart, a new leader or a cluster reconnecting, is not sent again.
+// a restart, a new leader or a cluster reconnecting, is not sent again. It also makes the Faults the rules with a
+// fault block ask for, which isolate the nodes their alerts are about, and ends them when the alerts resolve.
 package alerting
 
 import (
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	sqrl "github.com/Masterminds/squirrel"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/tools/cache"
@@ -29,6 +31,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/informers/externalversions"
 	amdlisters "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/listers/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
+	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
 )
@@ -60,8 +63,9 @@ func DefaultConfig() Config {
 		GroupWait: 30 * time.Second}
 }
 
-// store is the notification table.
+// store is the notification table, and the fault table, which has the Faults that ended.
 type store interface {
+	SelectFaults(ctx context.Context, query sqrl.Sqlizer, orderBy []string, limit, offset int) ([]*dbclient.Fault, error)
 	SubmitNotification(ctx context.Context, data *dbmodel.Notification) error
 	CreateNotification(ctx context.Context, data *dbmodel.Notification) (bool, error)
 	NotificationExists(ctx context.Context, topic, uid string) (bool, error)
@@ -155,6 +159,11 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			d.runFlush(ctx)
 		}()
 	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		d.runFaults(ctx)
+	}()
 	ticker := time.NewTicker(d.cfg.SyncInterval)
 	defer ticker.Stop()
 	var swept time.Time

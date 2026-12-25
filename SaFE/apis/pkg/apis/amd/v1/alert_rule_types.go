@@ -152,6 +152,10 @@ type AlertRuleSpec struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 	// +optional
 	Notification *AlertNotification `json:"notification,omitempty"`
+	// Fault makes the rule's firing alerts a Fault of the node each is about, one per node; without it they are
+	// only sent.
+	// +optional
+	Fault *AlertFault `json:"fault,omitempty"`
 	// Disabled rules are not rendered into the data planes; their alerts stop.
 	// +optional
 	Disabled bool `json:"disabled,omitempty"`
@@ -217,6 +221,29 @@ type AlertNotification struct {
 	Template string `json:"template,omitempty"`
 }
 
+// AlertFault is the Fault a rule's alerts make of their node, which the alert's node label names. The name of a rule
+// with one is at most MaxFaultRuleName characters, since the node's taint is named after it.
+type AlertFault struct {
+	// Action is taint, which isolates the node, or empty, which only records the Fault. A node over the limits on
+	// automatic isolation and a virtual node are only recorded.
+	// +optional
+	// +kubebuilder:validation:Enum=taint;""
+	Action string `json:"action,omitempty"`
+	// AutoRepair ends the isolation once the alerts have resolved; when false it stays until the Fault is stopped.
+	// +optional
+	// +kubebuilder:default=true
+	AutoRepair *bool `json:"autoRepair,omitempty"`
+}
+
+// MaxFaultRuleName is the longest name of a rule with a fault block: with "primus-safe.alert-" in front it makes a
+// taint key of 63 characters.
+const MaxFaultRuleName = 45
+
+// IsAutoRepair reports whether the isolation ends with the alerts, the default.
+func (f *AlertFault) IsAutoRepair() bool {
+	return f == nil || f.AutoRepair == nil || *f.AutoRepair
+}
+
 type AlertRuleStatus struct {
 	// Clusters is the result of rendering the rule into each selected cluster.
 	// +optional
@@ -226,6 +253,10 @@ type AlertRuleStatus struct {
 	// ObservedGeneration is the generation the status was written for.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// AlertsWithoutNode is how many firing alerts of a rule with a fault block make no Fault, because they name no
+	// node or one their cluster does not have in SaFE.
+	// +optional
+	AlertsWithoutNode int32 `json:"alertsWithoutNode,omitempty"`
 }
 
 type AlertRuleClusterStatus struct {

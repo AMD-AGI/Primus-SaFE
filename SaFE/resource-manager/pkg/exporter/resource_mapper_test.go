@@ -118,6 +118,16 @@ func TestFaultMapper(t *testing.T) {
 	res := faultMapper(u)
 	assert.Equal(t, res.Uid, string(fault.UID))
 	assert.Equal(t, res.MonitorId, "m1")
+	assert.Assert(t, !res.Source.Valid && !res.Detail.Valid, "a fault that is not from alerts: %+v", res)
+
+	fault.Spec.Source, fault.Spec.Severity, fault.Spec.NotIsolatedReason = v1.FaultSourceAlert, "critical", v1.FaultHourlyLimit
+	fault.Status.AlertCount = 3
+	u, err = unstructured.ConvertObjectToUnstructured(fault)
+	assert.NilError(t, err)
+	res = faultMapper(u)
+	assert.Equal(t, res.Source.String, "alert")
+	assert.Equal(t, res.Severity.String, "critical")
+	assert.Equal(t, res.Detail.String, `{"notIsolatedReason":"HourlyLimit","alertCount":3}`)
 }
 
 func TestOpsJobMapper(t *testing.T) {

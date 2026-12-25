@@ -189,6 +189,7 @@ func TestSweepResolvesStaleAlertsAndDeletesOldRows(t *testing.T) {
 	equal(t, got["OOMKilled"].Status.State, "resolved", "stale alert's object")
 	equal(t, got["Fresh"].Status.State, "firing", "fresh alert's object")
 	equal(t, got["OOMKilled"].Status.Source, "log", "source")
+	equal(t, got["OOMKilled"].Labels[amdv1.AlertStaleLabel], "", "a log rule's alert resolves so: stale label")
 	if _, ok := got["Old"]; ok {
 		t.Error("an object for a deleted row")
 	}
@@ -201,6 +202,78 @@ func TestSweepResolvesStaleAlertsAndDeletesOldRows(t *testing.T) {
 	m.retentionRan = m.retentionRan.Add(-retentionInterval)
 	m.sweep(context.Background())
 	equal(t, len(rows(t, db, "Old")), 0, "old rows an hour later")
+}
+
+// The object of a metric alert says whether its source reported it resolved or stopped reporting it.
+func TestObjectTellsAnAlertWhoseSourceWentQuiet(t *testing.T) {
+	m, amd, db := startedModule(t, testConfig())
+	fire(t, m, "Quiet", "critical", "node-01")
+	fire(t, m, "Reported", "critical", "node-01")
+	exec(t, db, `UPDATE alert_events SET last_seen = NOW() - INTERVAL '10 minutes' WHERE alert_name = 'Quiet'`)
+	post(t, m.Handler(), "/api/v1/alerts/webhook", `{"alerts": [{"status": "resolved", "labels": {"alertname": "Reported", "severity": "critical", "node": "node-01"}}]}`)
+	m.sweep(context.Background())
+	drain(t, m)
+	got := objects(t, amd)
+	equal(t, []string{got["Quiet"].Status.State, got["Quiet"].Labels[amdv1.AlertStaleLabel]}, []string{"resolved", "true"}, "went quiet")
+	equal(t, []string{got["Reported"].Status.State, got["Reported"].Labels[amdv1.AlertStaleLabel]}, []string{"resolved", ""}, "reported")
+
+	// Firing again, it is not stale any more.
+	fire(t, m, "Quiet", "critical", "node-01")
+	drain(t, m)
+	got = objects(t, amd)
+	equal(t, []string{got["Quiet"].Status.State, got["Quiet"].Labels[amdv1.AlertStaleLabel]}, []string{"firing", ""}, "fires again")
+}
+
+// A source that comes back and reports a stale alert resolved ends it then: the alert is not stale any more, and has its
+// object back when that was deleted a day after the stale end.
+func TestAStaleAlertItsSourceReportsResolved(t *testing.T) {
+	m, amd, db := startedModule(t, testConfig())
+	resolved := func(name, more string) int {
+		t.Helper()
+		before := m.queue.Len()
+		post(t, m.Handler(), "/api/v1/alerts/webhook", fmt.Sprintf(
+			`{"alerts": [{"status": "resolved", "labels": {"alertname": %q, "severity": "critical", "node": "node-01"%s}]}`, name, "}"+more))
+		return m.queue.Len() - before
+	}
+	state := func(name string) []string {
+		t.Helper()
+		drain(t, m)
+		o := objects(t, amd)[name]
+		return []string{o.Status.State, o.Labels[amdv1.AlertStaleLabel]}
+	}
+	for _, name := range []string{"Back", "BackLate"} {
+		fire(t, m, name, "critical", "node-01")
+	}
+	drain(t, m)
+	exec(t, db, `UPDATE alert_events SET last_seen = NOW() - INTERVAL '10 minutes'`)
+	m.sweep(context.Background())
+	equal(t, state("Back"), []string{"resolved", "true"}, "went quiet")
+
+	// A report overtaken by the last firing one does not count.
+	old := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	equal(t, resolved("Back", `, "endsAt": "`+old+`"`), 0, "queued by an old report")
+	equal(t, state("Back"), []string{"resolved", "true"}, "after an old report")
+
+	equal(t, resolved("Back", ""), 1, "queued")
+	equal(t, state("Back"), []string{"resolved", ""}, "reported resolved")
+	equal(t, rows(t, db, "Back"), []row{{"resolved", true}}, "rows")
+	equal(t, resolved("Back", ""), 0, "queued by the same report again")
+
+	exec(t, db, `UPDATE alert_events SET last_seen = NOW() - INTERVAL '49 hours', resolved_at = NOW() - INTERVAL '48 hours'
+		WHERE alert_name = 'BackLate'`)
+	m.sweep(context.Background())
+	if _, ok := objects(t, amd)["BackLate"]; ok {
+		t.Fatal("the object of an alert that ended two days ago")
+	}
+	waitListed(t, m, 1)
+	resolved("BackLate", "")
+	equal(t, state("BackLate"), []string{"resolved", ""}, "reported resolved two days later")
+
+	// While the alert fires again its earlier stale row stays as it was.
+	exec(t, db, `UPDATE alert_events SET last_seen = NOW() - INTERVAL '10 minutes' WHERE alert_name = 'Back'`)
+	fire(t, m, "Back", "critical", "node-01")
+	equal(t, resolved("Back", `, "endsAt": "`+old+`"`), 0, "queued by an old report while it fires")
+	equal(t, rows(t, db, "Back"), []row{{"resolved", true}, {"firing", false}}, "rows while it fires again")
 }
 
 func fire(t *testing.T, m *Module, name, severity, node string) {

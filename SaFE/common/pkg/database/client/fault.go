@@ -25,7 +25,8 @@ var (
 	updateFaultCmd    = fmt.Sprintf(`UPDATE %s 
 		SET phase = :phase,
 		    update_time = :update_time,
-		    deletion_time = :deletion_time 
+		    deletion_time = :deletion_time,
+		    detail = :detail 
 		WHERE uid = :uid`, TFault)
 	deleteFaultCmd = fmt.Sprintf(`DELETE FROM %s WHERE uid = $1`, TFault)
 )

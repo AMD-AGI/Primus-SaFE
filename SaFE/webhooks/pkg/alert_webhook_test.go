@@ -91,6 +91,28 @@ func assertRefused(t *testing.T, resp admission.Response, want string) {
 	assert.Assert(t, strings.Contains(resp.Result.Message, want), "message %q does not mention %q", resp.Result.Message, want)
 }
 
+// The taint of a node is named after the rule, so a rule with a fault block has a shorter name; one without may keep
+// the CRD's 63 characters.
+func TestAlertRuleValidatorBoundsTheNameOfARuleWithAFault(t *testing.T) {
+	v := &AlertRuleValidator{Client: alertClient(t), decoder: newDecoder(t)}
+	for _, tc := range []struct {
+		length  int
+		fault   bool
+		refused bool
+	}{{v1.MaxFaultRuleName, true, false}, {v1.MaxFaultRuleName + 1, true, true}, {63, false, false}} {
+		rule := metricRule(strings.Repeat("a", tc.length), "up == 0")
+		if tc.fault {
+			rule.Spec.Fault = &v1.AlertFault{Action: "taint"}
+		}
+		resp := v.Handle(context.Background(), newRequest(t, admissionv1.Create, rule, nil))
+		if tc.refused {
+			assertRefused(t, resp, "at most 45 characters")
+		} else {
+			assert.Assert(t, resp.Allowed, "%d characters: %v", tc.length, resp.Result)
+		}
+	}
+}
+
 func TestAlertRuleValidator(t *testing.T) {
 	mail := &v1.NotificationChannel{ObjectMeta: metav1.ObjectMeta{Name: "mail"}, Spec: v1.NotificationChannelSpec{
 		Type: v1.NotificationChannelEmail, Email: &v1.EmailChannel{Recipients: []string{"oncall@example.com"}}}}

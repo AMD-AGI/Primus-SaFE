@@ -30,6 +30,9 @@ import (
 const (
 	KindAlert = "alert"
 	KindTest  = "test"
+	// KindFault tells that a limit kept a Fault from isolating its node, or that only stale alerts keep its node isolated;
+	// it has no alert id.
+	KindFault = "fault"
 )
 
 // StatusMerged is the outcome of a delivery whose alert went out in another alert's notification.
@@ -61,6 +64,8 @@ type Delivery struct {
 	Attempts   int `json:"attempts,omitempty"`
 	// Alerts are the ids of every alert a merged notification tells of, its own first.
 	Alerts []string `json:"alerts,omitempty"`
+	// FaultID is the Fault a fault delivery is about.
+	FaultID string `json:"faultId,omitempty"`
 	// MergedInto is the id of the alert whose notification told of this one.
 	MergedInto string `json:"mergedInto,omitempty"`
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
+	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
 	commonjob "github.com/AMD-AIG-AIMA/SAFE/common/pkg/ops_job"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	jsonutils "github.com/AMD-AIG-AIMA/SAFE/utils/pkg/json"
@@ -221,6 +222,9 @@ func faultMapper(obj *unstructured.Unstructured) *dbclient.Fault {
 		UpdateTime:     dbutils.NullMetaV1Time(fault.Status.UpdateTime),
 		DeletionTime:   dbutils.NullMetaV1Time(fault.GetDeletionTimestamp()),
 		IsAutoRepaired: fault.Spec.IsAutoRepairEnabled,
+		Source:         dbutils.NullString(fault.Spec.Source),
+		Severity:       dbutils.NullString(fault.Spec.Severity),
+		Detail:         dbutils.NullString(commonfaults.EncodeDetail(fault)),
 	}
 	if fault.Spec.Node != nil {
 		result.Node = dbutils.NullString(fault.Spec.Node.AdminName)

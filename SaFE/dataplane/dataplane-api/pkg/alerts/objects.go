@@ -342,6 +342,9 @@ func (m *Module) object(r *record, workloads map[string]workloadRef) *amdv1.Aler
 	}
 	if !r.firing() {
 		status.State = amdv1.AlertStateResolved
+		if m.stale(r) {
+			objLabels[amdv1.AlertStaleLabel] = "true"
+		}
 		if r.ResolvedAt != nil {
 			ends := metav1.NewTime(r.ResolvedAt.UTC().Truncate(time.Second))
 			status.EndsAt = &ends
@@ -351,6 +354,14 @@ func (m *Module) object(r *record, workloads map[string]workloadRef) *amdv1.Aler
 		ObjectMeta: metav1.ObjectMeta{Name: amdv1.AlertName(r.Fingerprint), Namespace: m.cfg.Namespace, Labels: objLabels},
 		Status:     status,
 	}
+}
+
+// stale reports whether a resolved alert ended because its source stopped reporting it: resolveStale resolves an alert
+// only once it has gone unreported for StaleAfter, and a resolved the source reports comes within that time of the
+// last firing one, or, after a stale end, sets last_seen as well. A log rule's alert always ends so, once its lines stop: that is how it
+// resolves, not a source gone quiet.
+func (m *Module) stale(r *record) bool {
+	return r.Source != SourceLog && r.ResolvedAt != nil && r.ResolvedAt.Sub(r.LastSeen) > m.cfg.StaleAfter
 }
 
 // subject is what an alert is about: its workload, else its node, else the cluster. A workload is

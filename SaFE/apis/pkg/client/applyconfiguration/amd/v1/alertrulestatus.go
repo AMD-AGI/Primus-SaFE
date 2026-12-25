@@ -13,6 +13,9 @@ type AlertRuleStatusApplyConfiguration struct {
 	Clusters []AlertRuleClusterStatusApplyConfiguration `json:"clusters,omitempty"`
 	// ObservedGeneration is the generation the status was written for.
 	ObservedGeneration *int64 `json:"observedGeneration,omitempty"`
+	// AlertsWithoutNode is how many firing alerts of a rule with a fault block make no Fault, because they name no
+	// node or one their cluster does not have in SaFE.
+	AlertsWithoutNode *int32 `json:"alertsWithoutNode,omitempty"`
 }
 
 // AlertRuleStatusApplyConfiguration constructs a declarative configuration of the AlertRuleStatus type for use with
@@ -39,5 +42,13 @@ func (b *AlertRuleStatusApplyConfiguration) WithClusters(values ...*AlertRuleClu
 // If called multiple times, the ObservedGeneration field is set to the value of the last call.
 func (b *AlertRuleStatusApplyConfiguration) WithObservedGeneration(value int64) *AlertRuleStatusApplyConfiguration {
 	b.ObservedGeneration = &value
+	return b
+}
+
+// WithAlertsWithoutNode sets the AlertsWithoutNode field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the AlertsWithoutNode field is set to the value of the last call.
+func (b *AlertRuleStatusApplyConfiguration) WithAlertsWithoutNode(value int32) *AlertRuleStatusApplyConfiguration {
+	b.AlertsWithoutNode = &value
 	return b
 }
