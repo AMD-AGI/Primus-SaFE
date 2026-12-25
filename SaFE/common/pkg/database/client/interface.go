@@ -98,6 +98,7 @@ type OpsJobInterface interface {
 
 type ImageInterface interface {
 	UpsertImage(ctx context.Context, image *model.Image) error
+	TakeOverFailedImage(ctx context.Context, image *model.Image) (bool, error)
 	SelectImages(ctx context.Context, filter *ImageFilter) ([]*model.Image, int, error)
 	GetImage(ctx context.Context, imageId int32) (*model.Image, error)
 	GetImageByTag(ctx context.Context, tag string) (*model.Image, error)

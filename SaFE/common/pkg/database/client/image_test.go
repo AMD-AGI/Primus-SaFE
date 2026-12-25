@@ -45,3 +45,17 @@ func TestUpsertImageSavesAKnownImage(t *testing.T) {
 	require.NoError(t, c.UpsertImage(t.Context(), &model.Image{ID: 3, Tag: "repo:v1", Status: "Ready"}))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+// Only the record of a failed import is taken over, and the previous secret does not stay on it.
+func TestTakeOverFailedImage(t *testing.T) {
+	c, mock := newMockClient(t)
+	image := &model.Image{ID: 3, Tag: "repo:v1", Status: "Pending", CreatedBy: "Bob", CreatedByID: "u2"}
+	for _, affected := range []int64{1, 0} {
+		mock.ExpectExec(`UPDATE "image" SET .*"secret_id"=.*"created_by_id"=.* WHERE \(id = \$\d+ AND status = \$\d+\) AND "image"."deleted_at" IS NULL`).
+			WillReturnResult(sqlmock.NewResult(0, affected))
+		takenOver, err := c.TakeOverFailedImage(t.Context(), image)
+		require.NoError(t, err)
+		require.Equal(t, affected == 1, takenOver)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}

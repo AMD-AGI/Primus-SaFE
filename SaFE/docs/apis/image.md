@@ -165,6 +165,8 @@ Import image from external registry to internal Harbor.
 - `message`: Empty when the import is started; a short notice when the image already exists.
 - `alreadyImageId`: `0` when the import is started. A non-zero value is the ID of the existing image record with the same destination tag, and no new import is started.
 
+An existing record with the status `Failed` does not stop an import by any user. Once the job of the failed import has ended, the new import takes over the record: it keeps its ID, and its creator, source and secret become those of the new import. While that job still retries, the image is reported as existing.
+
 **Notes on Private Images**:
 - When `secretId` is provided, the secret is used to authenticate against the source registry during import
 - The secret must exist in the system and be of type "image"

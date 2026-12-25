@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 	"k8s.io/klog/v2"
 
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/dal"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
@@ -81,6 +82,21 @@ func (c *Client) insertImage(ctx context.Context, img *model.Image) error {
 		}
 		return err
 	})
+}
+
+// TakeOverFailedImage replaces the record of a failed import, which img names by its id, with img. It reports false, and
+// leaves the record as it is, when the record is no longer that of a failed import.
+func (c *Client) TakeOverFailedImage(ctx context.Context, img *model.Image) (bool, error) {
+	// The columns are named so that an empty value, such as no secret, replaces the previous one too.
+	res := c.gorm.WithContext(ctx).Model(&model.Image{}).
+		Where("id = ? AND status = ?", img.ID, common.ImageImportFailedStatus).
+		Select("description", "source", "status", "relation_digest", "secret_id", "created_at", "created_by", "created_by_id").
+		Updates(img)
+	if res.Error != nil {
+		klog.ErrorS(res.Error, "failed to take over the failed image", "id", img.ID)
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
 }
 
 // GetImageByTag returns the ImageByTag value.

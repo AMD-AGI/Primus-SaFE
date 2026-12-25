@@ -6,10 +6,13 @@
 package image_handlers
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -252,4 +255,81 @@ func TestNewImportedImageRecordsTheCreator(t *testing.T) {
 	require.Equal(t, "Import from src:tag", image.Description)
 	require.Equal(t, common.ImageImportPendingStatus, image.Status)
 	require.Equal(t, &RelationDigest{Size: 3}, image.RelationDigest["linux/amd64"])
+}
+
+// imageRegistry serves the manifest of one image under every name, and returns its host.
+func imageRegistry(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/manifests/") {
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = w.Write([]byte(`{"schemaVersion":2,"config":{"size":1},"layers":[{"size":2}]}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.Listener.Addr().String()
+}
+
+// An import that failed for good is taken over by the import of another user, with the secret of that user only. One whose
+// job may still start a pod, or that did not fail, is reported as existing.
+func TestImportOverAFailedImport(t *testing.T) {
+	host := imageRegistry(t)
+	failed := batchv1.JobStatus{Failed: 7, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}
+	for _, tc := range []struct {
+		name      string
+		status    string
+		job       *batchv1.JobStatus
+		raced     bool
+		takenOver bool
+	}{
+		{name: "the job is gone", status: common.ImageImportFailedStatus, takenOver: true},
+		{name: "the job failed", status: common.ImageImportFailedStatus, job: &failed, takenOver: true},
+		{name: "the job retries", status: common.ImageImportFailedStatus, job: &batchv1.JobStatus{Failed: 1}},
+		{name: "another import was first", status: common.ImageImportFailedStatus, raced: true},
+		{name: "importing", status: common.ImageImportingStatus},
+		{name: "ready", status: common.ImageImportReadyStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := mock_client.NewMockInterface(gomock.NewController(t))
+			h := ownerHandler(t, m)
+			if tc.job != nil {
+				h.clientSet = k8sfake.NewSimpleClientset(&batchv1.Job{Status: *tc.job,
+					ObjectMeta: metav1.ObjectMeta{Name: "old-job", Namespace: common.PrimusSafeNamespace}})
+			}
+			exist := &model.Image{ID: 7, Status: tc.status, CreatedByID: aliceId, SecretID: aliceSecret}
+			m.EXPECT().GetDefaultRegistryInfo(gomock.Any()).Return(&model.RegistryInfo{URL: "harbor"}, nil)
+			m.EXPECT().GetRegistryInfoByUrl(gomock.Any(), host).Return(nil, nil)
+			m.EXPECT().GetImageByTag(gomock.Any(), "harbor/sync/team/app:v1").Return(exist, nil)
+			m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(exist, nil)
+			if tc.status == common.ImageImportFailedStatus {
+				m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).
+					Return(&model.ImageImportJob{ID: 9, ImageID: 7, JobName: "old-job", Log: "denied"}, nil)
+			}
+			if tc.takenOver || tc.raced {
+				m.EXPECT().TakeOverFailedImage(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, image *model.Image) (bool, error) {
+					require.Equal(t, []any{int32(7), bobId, bobName, "", common.ImageImportPendingStatus},
+						[]any{image.ID, image.CreatedByID, image.CreatedBy, image.SecretID, image.Status})
+					return !tc.raced, nil
+				})
+			}
+			var jobs []model.ImageImportJob
+			if tc.takenOver {
+				m.EXPECT().UpsertImageImportJob(gomock.Any(), gomock.Any()).Times(2).DoAndReturn(func(_ context.Context, job *model.ImageImportJob) error {
+					jobs = append(jobs, *job)
+					return nil
+				})
+				m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).Return(nil)
+			}
+			res, err := h.importImage(ownerCtx(t, bobId, bobName, http.MethodPost, `{"source":"`+host+`/team/app:v1"}`, nil))
+			require.NoError(t, err)
+			if !tc.takenOver {
+				require.Equal(t, int32(7), res.(*ImportImageResponse).AlreadyImageID)
+				return
+			}
+			require.Zero(t, res.(*ImportImageResponse).AlreadyImageID)
+			// The record of the old job is replaced, so that the old job no longer reports on the image.
+			require.Equal(t, []any{int32(9), int32(7), "", ""}, []any{jobs[0].ID, jobs[0].ImageID, jobs[0].JobName, jobs[0].Log})
+			require.NotEmpty(t, jobs[1].JobName)
+		})
+	}
 }

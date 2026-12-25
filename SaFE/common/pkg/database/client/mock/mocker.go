@@ -2130,6 +2130,21 @@ func (mr *MockInterfaceMockRecorder) SubmitNotification(ctx, data interface{}) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmitNotification", reflect.TypeOf((*MockInterface)(nil).SubmitNotification), ctx, data)
 }
 
+// TakeOverFailedImage mocks base method.
+func (m *MockInterface) TakeOverFailedImage(ctx context.Context, image *model.Image) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TakeOverFailedImage", ctx, image)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TakeOverFailedImage indicates an expected call of TakeOverFailedImage.
+func (mr *MockInterfaceMockRecorder) TakeOverFailedImage(ctx, image interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TakeOverFailedImage", reflect.TypeOf((*MockInterface)(nil).TakeOverFailedImage), ctx, image)
+}
+
 // UpdateDatasetFileInfo mocks base method.
 func (m *MockInterface) UpdateDatasetFileInfo(ctx context.Context, datasetId string, totalSize int64, fileCount int) error {
 	m.ctrl.T.Helper()
@@ -3369,6 +3384,21 @@ func (m *MockImageInterface) SelectImages(ctx context.Context, filter *client.Im
 func (mr *MockImageInterfaceMockRecorder) SelectImages(ctx, filter interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SelectImages", reflect.TypeOf((*MockImageInterface)(nil).SelectImages), ctx, filter)
+}
+
+// TakeOverFailedImage mocks base method.
+func (m *MockImageInterface) TakeOverFailedImage(ctx context.Context, image *model.Image) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TakeOverFailedImage", ctx, image)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TakeOverFailedImage indicates an expected call of TakeOverFailedImage.
+func (mr *MockImageInterfaceMockRecorder) TakeOverFailedImage(ctx, image interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TakeOverFailedImage", reflect.TypeOf((*MockImageInterface)(nil).TakeOverFailedImage), ctx, image)
 }
 
 // UpsertImage mocks base method.
