@@ -21,7 +21,7 @@ RUN GOOS=linux GOARCH=amd64  go build -o dist/webhooks ./webhooks/cmd/main.go
 FROM ${REGISTRY}/library/ubuntu:22.04
 ARG APP_HOME=/opt/primus-safe/webhooks
 RUN apt-get update
-RUN apt-get install -y sed
+RUN apt-get install -y sed ca-certificates
 COPY --from=builder /workspace/primus-safe/dist ${APP_HOME}
 COPY ./SaFE/webhooks/installer/run.sh  ${APP_HOME}
 
