@@ -68,7 +68,7 @@ func (a *AccessController) WorkloadScope(c *gin.Context) (*WorkloadScope, error)
 	}
 	scope := &WorkloadScope{userId: user.Name}
 	var asMember bool
-	if scope.ownOnly, asMember = readsOwnWorkloadsOnly(user, a.GetRoles(ctx, user)); scope.ownOnly {
+	if scope.ownOnly, asMember = readsOwnWorkloadsOnly(user, a.GetRoles(ctx, user), IsIsolated(ctx, user)); scope.ownOnly {
 		scope.readable = append(scope.readable, commonuser.GetManagedWorkspace(user)...)
 		if asMember {
 			scope.readable = append(scope.readable, commonuser.GetWorkspace(user)...)
@@ -80,10 +80,10 @@ func (a *AccessController) WorkloadScope(c *gin.Context) (*WorkloadScope, error)
 // readsOwnWorkloadsOnly reports whether the roles give the user get on the user's own workloads, by a rule that grants it
 // to their owner, and not on those of others, by one that grants it to the members of a workspace or to everybody.
 // Administrators read all. Roles that say nothing about workloads do not limit the user here, and one that is not among
-// roles, because it could not be read, does. The isolated user role limits also while its Role object is missing, and
-// next to a role that grants get to the members of a workspace: asMember tells that the user reads the workloads of the
-// user's workspaces by that one.
-func readsOwnWorkloadsOnly(user *v1.User, roles []*v1.Role) (ownOnly, asMember bool) {
+// roles, because it could not be read, does. An isolated user (IsIsolated) is limited whatever the roles say, also next to
+// one that grants get to the members of a workspace: asMember tells that the user reads the workloads of the user's
+// workspaces by that one.
+func readsOwnWorkloadsOnly(user *v1.User, roles []*v1.Role, isolated bool) (ownOnly, asMember bool) {
 	if user.IsSystemAdmin() || user.IsSystemAdminReadonly() {
 		return false, false
 	}
@@ -103,7 +103,7 @@ func readsOwnWorkloadsOnly(user *v1.User, roles []*v1.Role) (ownOnly, asMember b
 			ownOnly = ownOnly || slices.Contains(r.GrantedUsers, GrantedOwner)
 		}
 	}
-	if commonuser.ReplacesBaseRoles(user.Spec.Roles) {
+	if isolated {
 		return true, asMember
 	}
 	return ownOnly && !asMember, false

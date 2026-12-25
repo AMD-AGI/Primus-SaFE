@@ -184,6 +184,11 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 		}
 		return nil, commonerrors.NewBadRequest(err.Error())
 	}
+	if req.WorkloadId != "" {
+		if err = h.checkRecordedWorkloadId(ctx, mainWorkload, requestUser); err != nil {
+			return nil, err
+		}
+	}
 	var preheatWorkloads []*v1.Workload
 	isSucceed := false
 	defer func() {
@@ -745,6 +750,10 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 			// One created again under the same id is another workload, which nobody authorized.
 			if adminWorkload == nil || adminWorkload.UID != authorized {
 				return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("The workload %s is not found", name))
+			}
+			// The change it met may have closed the workload to the key.
+			if err := authority.CheckKeyDirectories(ctx, adminWorkload); err != nil {
+				return err
 			}
 		}
 		return innerError
@@ -1471,6 +1480,40 @@ func validateWorkloadId(id string) error {
 		return commonerrors.NewBadRequest(fmt.Sprintf("workloadId: %s", strings.Join(errs, "; ")))
 	}
 	return nil
+}
+
+// checkRecordedWorkloadId refuses a chosen id that the database has for a workload the owner of the new one may not read:
+// the record goes to the new workload, and its logs and events with it.
+func (h *Handler) checkRecordedWorkloadId(ctx context.Context, workload *v1.Workload, requestUser *v1.User) error {
+	if !commonconfig.IsDBEnable() {
+		return nil
+	}
+	recorded, err := h.dbClient.GetWorkload(ctx, workload.Name)
+	if err != nil {
+		if commonerrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	user, userCtx := requestUser, ctx
+	if owner := v1.GetUserId(workload); owner != "" && owner != requestUser.Name {
+		if user, err = h.getAdminUser(ctx, owner); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		userCtx = authority.WithRecordedGroups(ctx, user)
+	}
+	allowed, err := h.accessController.Allowed(authority.AccessInput{
+		Context:       userCtx,
+		ResourceKind:  v1.WorkloadKind,
+		ResourceOwner: dbutils.ParseNullString(recorded.UserId),
+		Verb:          v1.GetVerb,
+		Workspaces:    []string{recorded.Workspace},
+		User:          user,
+	})
+	if err == nil && !allowed {
+		err = commonerrors.NewAlreadyExist(fmt.Sprintf("the workloadId %s is taken by another workload", workload.Name))
+	}
+	return err
 }
 
 // generateWorkload creates a new workload object based on the creation request.

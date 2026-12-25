@@ -247,6 +247,54 @@ func TestIsolatedUserWorkloadIdAndEarlierWorkloads(t *testing.T) {
 	require.True(t, commonerrors.IsForbidden(err), "%v", err)
 }
 
+// The record of a workload, with its logs and events, goes to a workload created with its id. The id is refused to an owner
+// who may not read the recorded workload, whoever creates the new one.
+func TestChosenWorkloadIdOfARecordedWorkload(t *testing.T) {
+	commonconfig.SetValue("db.enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
+	for _, tt := range []struct {
+		name, user, owner, recorded, workspace string
+		allowed                                bool
+	}{
+		{"no record", ptMember, "", "", "", true},
+		{"the own one", ptMember, "", ptMember, ptWorkspace, true},
+		{"one of the workspace, which the user reads", ptMember, "", ptManager, ptWorkspace, true},
+		{"one of another workspace", ptMember, "", ptOtherManager, ptOther, false},
+		{"by an administrator", ptAdmin, "", ptOtherManager, ptOther, true},
+		{"by an administrator for a member", ptAdmin, ptMember, ptManager, ptWorkspace, true},
+		{"by an administrator for an isolated user", ptAdmin, isolatedUser, ptMember, ptWorkspace, false},
+		{"by an administrator for its isolated owner", ptAdmin, isolatedUser, isolatedUser, ptWorkspace, true},
+		{"by an administrator for a user without a record", ptAdmin, "gone", ptMember, ptWorkspace, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newIsolatedFixture(t)
+			db := mockdb.NewMockInterface(gomock.NewController(t))
+			db.EXPECT().GetWorkload(gomock.Any(), "train").DoAndReturn(func(context.Context, string) (*dbclient.Workload, error) {
+				if tt.recorded == "" {
+					return nil, commonerrors.NewNotFound(v1.WorkloadKind, "train")
+				}
+				return &dbclient.Workload{WorkloadId: "train", Workspace: tt.workspace, UserId: sql.NullString{String: tt.recorded, Valid: true}}, nil
+			}).AnyTimes()
+			f.h.dbClient = db
+			fields := map[string]any{"displayName": "pt", "workloadId": "train", "workspaceId": ptWorkspace, "images": []string{"img"},
+				"entryPoints": []string{"sleep"}, "groupVersionKind": map[string]string{"version": "v1", "kind": common.PytorchJobKind},
+				"resources": []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}}}
+			if tt.owner != "" {
+				fields["userEntity"] = map[string]string{"id": tt.owner, "name": tt.owner}
+			}
+			body, err := json.Marshal(fields)
+			require.NoError(t, err)
+			_, err = f.h.createWorkload(f.ginContext(t, tt.user, http.MethodPost, string(body)))
+			if tt.allowed {
+				require.NoError(t, err)
+				return
+			}
+			require.Equal(t, commonerrors.AlreadyExist, string(apierrors.ReasonForError(err)), "%v", err)
+			require.True(t, apierrors.IsNotFound(f.cli.Get(t.Context(), client.ObjectKey{Name: "train"}, &v1.Workload{})))
+		})
+	}
+}
+
 // A workload that somebody else resumes or creates for an isolated user is one of an isolated user.
 func TestWorkloadCreatedForAnIsolatedUser(t *testing.T) {
 	f := newIsolatedFixture(t)

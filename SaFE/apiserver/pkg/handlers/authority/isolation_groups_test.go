@@ -8,9 +8,11 @@ package authority
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -121,6 +123,51 @@ func TestIsolationOfAnAnswerWithoutGroups(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tt.want, IsIsolated(c.Request.Context(), user), "a JWT")
 		})
+	}
+}
+
+// A claim with an entry that is no name grants nothing by the other entries when a group can isolate the user: the
+// recorded groups isolate, whatever role the claim names. Without such a group the names it has count.
+func TestIsolationOfAClaimThatIsPartlyRead(t *testing.T) {
+	admins := map[string]any{"group": "admins", "roles": []string{string(v1.SystemAdminRole)}}
+	agents := map[string]any{"group": "agents", "roles": []string{string(v1.IsolatedUserRole)}}
+	for isolates, mapping := range map[bool][]map[string]any{true: {admins, agents}, false: {admins}} {
+		e := newExtEnv(t, mapping, false)
+		viper.Set("auth.scim.enabled", true)
+		t.Cleanup(func() { viper.Set("auth.scim.enabled", nil) })
+		_, err := extParse(t, http.MethodGet, "/api/v1/workloads", e.jwt(map[string]any{"groups": []string{}}))
+		require.NoError(t, err)
+		u := e.user(extUser)
+		identity.RecordGroups(u, []string{"agents"})
+		require.NoError(t, e.cli.Update(t.Context(), u))
+		c, err := extParse(t, http.MethodGet, "/api/v1/workloads", e.jwt(map[string]any{"groups": []any{"admins", 7}}))
+		require.NoError(t, err)
+		require.Equal(t, isolates, IsIsolated(c.Request.Context(), u))
+		require.Equal(t, !isolates, extauth.ApplyOverlay(c.Request.Context(), u).IsSystemAdmin())
+	}
+}
+
+// A user whom unknown groups isolate reads the own workloads only, also when no isolated user role comes in place of a base
+// role without access.
+func TestWorkloadScopeWithUnknownGroups(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	nodes := &v1.Role{ObjectMeta: metav1.ObjectMeta{Name: "node-reader"}, Rules: []v1.PolicyRule{{Resources: []string{"node"},
+		GrantedUsers: []string{GrantedWorkspaceUser}, Verbs: []v1.RoleVerb{v1.GetVerb}}}}
+	user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "u"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.SelfReadRole, "node-reader"},
+		Resources: map[string][]string{common.UserManagedWorkspaces: {"managed"}}}}
+	access := &AccessController{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(authtest.ChartRoles(t)...).WithObjects(nodes, user).Build()}
+	externalState.Store(&externalAuth{mappings: []commonconfig.AuthGroupMapping{{Group: "agents", Roles: []string{string(v1.IsolatedUserRole)}}}})
+	viper.Set("users.base_roles", []string{string(v1.SelfReadRole)})
+	t.Cleanup(func() { externalState.Store(nil); viper.Set("users.base_roles", nil) })
+	for want, ctx := range map[string]context.Context{"u": WithoutIdentity(t.Context(), "u"), "": t.Context()} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+		c.Set(common.UserId, "u")
+		scope, err := access.WorkloadScope(c)
+		require.NoError(t, err)
+		require.Equal(t, want, scope.OwnOnly("ws"))
+		require.Empty(t, scope.OwnOnly("managed"))
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
@@ -218,6 +219,37 @@ func TestPatchedCredentialClosesAWorkloadToAKeyWithDirectories(t *testing.T) {
 	err = patch(testKeyDirectories, map[string]any{"entryPoints": []string{"env"}})
 	require.True(t, commonerrors.IsForbidden(err), "%v", err)
 	require.NoError(t, patch(nil, env()), "the owner without a limited key")
+}
+
+// A patch of a key with directories that meets another change is judged again by the workload it then finds.
+func TestPatchRetryWithKeyDirectories(t *testing.T) {
+	f := newHostPathFixture(t)
+	res, err := f.h.createWorkload(keyRequest(t, testKeyDirectories, http.MethodPost, dirWorkload(nil)))
+	require.NoError(t, err)
+	name := f.stored(t, res).Name
+	patch := func(dirs []extauth.KeyDirectory, fields map[string]any) error {
+		c := keyRequest(t, dirs, http.MethodPatch, fields)
+		c.Set(common.Name, name)
+		_, err := f.h.patchWorkload(c)
+		return err
+	}
+	plain := f.h.Client
+	meet := func(fields map[string]any) error {
+		met := false
+		f.h.Client = interceptor.NewClient(plain.(client.WithWatch), interceptor.Funcs{
+			Update: func(ctx context.Context, cli client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if !met {
+					met = true
+					require.NoError(t, patch(nil, fields))
+				}
+				return cli.Update(ctx, obj, opts...)
+			}})
+		return patch(testKeyDirectories, map[string]any{"entryPoints": []string{"env"}})
+	}
+	require.NoError(t, meet(map[string]any{"description": "d"}))
+	err = meet(map[string]any{"env": map[string]string{"OWNER_TOKEN": "o"}, "entryPoints": []string{"sleep"}})
+	require.True(t, commonerrors.IsForbidden(err), "%v", err)
+	require.Equal(t, []string{"sleep"}, f.stored(t, res).Spec.EntryPoints)
 }
 
 // A resume is judged as a create.

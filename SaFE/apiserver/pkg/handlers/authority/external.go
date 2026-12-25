@@ -351,9 +351,14 @@ func (st *externalAuth) provision(ctx context.Context, id *extauth.Identity) (*v
 }
 
 // overlay is what the identity adds to its user record for the request: the roles and workspaces
-// its groups map to, the workspaces its teams are bound to, and its restriction.
+// its groups map to, the workspaces its teams are bound to, and its restriction. When a group can
+// isolate the user, the groups of a claim that is only partly readable grant nothing.
 func (st *externalAuth) overlay(ctx context.Context, id *extauth.Identity) *extauth.Overlay {
-	o := extauth.MapGroups(id.ID, id.Groups, st.mappings, id.Restricted)
+	groups := id.Groups
+	if id.GroupsUnknown && st.groupsIsolate() {
+		groups = nil
+	}
+	o := extauth.MapGroups(id.ID, groups, st.mappings, id.Restricted)
 	if id.GroupsUnknown {
 		st.isolateAsRecorded(ctx, o)
 	}
