@@ -195,7 +195,7 @@ func TestSandboxCreatorMayNotSetAuthorizationMarks(t *testing.T) {
 	for _, mark := range []string{
 		v1.WorkloadRuntimeExtendedByAnnotation, v1.WorkloadHostPathAuthzAnnotation,
 		v1.WorkloadPrivilegedVolumesAuthzAnnotation, v1.WorkloadCICDPrivilegedAuthzAnnotation,
-		v1.WorkloadUserDirMountsOffAnnotation, v1.WorkloadLowUtilExemptAnnotation,
+		v1.WorkloadUserDirMountsOffAnnotation, v1.WorkloadLowUtilExemptAnnotation, v1.WorkloadDirectoryKeyAnnotation,
 	} {
 		marked := e.workload.DeepCopy()
 		v1.SetAnnotation(marked, mark, "true")

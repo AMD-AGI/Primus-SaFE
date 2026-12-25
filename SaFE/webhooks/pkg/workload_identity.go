@@ -185,6 +185,7 @@ var authorizationMarks = []string{
 	v1.WorkloadCICDPrivilegedAuthzAnnotation,
 	v1.WorkloadUserDirMountsOffAnnotation,
 	v1.WorkloadLowUtilExemptAnnotation,
+	v1.WorkloadDirectoryKeyAnnotation,
 }
 
 // rejectAuthorizationMarks refuses a Workload on which the request adds or changes an authorization mark.

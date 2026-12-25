@@ -215,7 +215,8 @@ func TestPatchedCredentialClosesAWorkloadToAKeyWithDirectories(t *testing.T) {
 		require.NoError(t, patch(step.dirs, step.fields))
 		require.NoError(t, patch(testKeyDirectories, map[string]any{"description": "of the key"}), "%v", step.fields)
 	}
-	require.NoError(t, patch(nil, env("KEY_TOKEN", "k2", "OWNER_TOKEN", "o")))
+	// The admission webhook trims the name.
+	require.NoError(t, patch(nil, env("KEY_TOKEN", "k2", "GH_PAT ", "o")))
 	err = patch(testKeyDirectories, map[string]any{"entryPoints": []string{"env"}})
 	require.True(t, commonerrors.IsForbidden(err), "%v", err)
 	require.NoError(t, patch(nil, env()), "the owner without a limited key")

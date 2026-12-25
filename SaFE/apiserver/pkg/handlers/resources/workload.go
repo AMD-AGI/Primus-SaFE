@@ -2316,6 +2316,8 @@ func isCredentialEnv(name, value string) bool {
 // addsCredentialEnv reports whether env holds a credential that stored does not.
 func addsCredentialEnv(env, stored map[string]string) bool {
 	for k, v := range env {
+		// The admission webhook trims the names.
+		k = strings.TrimSpace(k)
 		if old, ok := stored[k]; (!ok || old != v) && isCredentialEnv(k, v) {
 			return true
 		}
