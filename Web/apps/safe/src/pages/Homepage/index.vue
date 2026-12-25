@@ -5,13 +5,6 @@
       <NoWorkspaceNotice class="mb-4" />
       <div class="header-row">
     <h3 class="chart-title">Usage breakdown</h3>
-    <div class="header-links">
-      <!-- Hyperloom entry - shown only in production -->
-      <el-button v-if="isProd" link @click="goToHyperloom" class="lens-link">
-        Go to Hyperloom
-        <el-icon class="ml-1"><Right /></el-icon>
-      </el-button>
-    </div>
   </div>
 
   <div class="usage-dashboard">
@@ -173,13 +166,6 @@ import type { ScopesKeys } from '@/services/base/type'
 import { byte2Gi } from '@/utils/index'
 import NoWorkspaceNotice from '@/components/Base/NoWorkspaceNotice.vue'
 import WorkspaceUsageSection from './WorkspaceUsageSection.vue'
-
-// Check if in production environment
-const isProd = import.meta.env.PROD
-
-const goToHyperloom = () => {
-  window.open(`${location.origin}/claw`, '_blank', 'noopener,noreferrer')
-}
 
 const store = useWorkspaceStore()
 const PIE_COLORS = ['#47b881', '#d65f68', '#0d9488'] as const
@@ -531,24 +517,6 @@ watch(
   margin: clamp(10px, 1vw, 16px) 0;
   flex-wrap: wrap;
   gap: 12px;
-}
-
-.header-links {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* Lens link style */
-.lens-link {
-  font-size: 14px;
-  color: var(--el-color-primary);
-  padding: 4px 8px;
-  transition: all 0.2s ease;
-}
-
-.lens-link:hover {
-  color: var(--el-color-primary-light-3);
 }
 
 /* ===== Page layout: main column + right rail (large screens) ===== */

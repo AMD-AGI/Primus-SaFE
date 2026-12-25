@@ -117,10 +117,6 @@
               </el-tooltip>
               <span v-else class="footer-date">{{ formatDate(item.created_at) }}</span>
             </div>
-            <button class="run-btn" @click.stop="handleRun(item)">
-              <el-icon><VideoPlay /></el-icon>
-              Run
-            </button>
           </div>
         </div>
       </div>
@@ -154,22 +150,18 @@
       :plugin-id="detailId"
       @edit="handleEdit"
       @deleted="fetchList"
-      @run="handleRun"
     />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Plus, Search, VideoPlay } from '@element-plus/icons-vue'
+import { Plus, Search } from '@element-plus/icons-vue'
 import { useDebounceFn } from '@vueuse/core'
 import { getPlugins, type Plugin } from '@/services/tools'
 import PluginFormDialog from './PluginFormDialog.vue'
 import PluginDetailDialog from './PluginDetailDialog.vue'
-
-const router = useRouter()
 
 const loading = ref(false)
 const list = ref<Plugin[]>([])
@@ -230,15 +222,6 @@ const handleEdit = (id: number) => {
   showDetail.value = false
   editId.value = id
   showCreate.value = true
-}
-
-const handleRun = (plugin: Plugin) => {
-  const toolNames = plugin.tools.map(t => t.name || `tool-${t.id}`).filter(Boolean).join(',')
-  if (!toolNames) {
-    ElMessage.warning('This plugin has no tools to run')
-    return
-  }
-  router.push({ path: '/claw', query: { tools: toolNames } })
 }
 
 const onFormSuccess = () => {
@@ -451,27 +434,6 @@ onMounted(fetchList)
       display: flex;
       align-items: center;
       gap: 8px;
-    }
-
-    .run-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 2px 10px;
-      font-size: 12px;
-      font-weight: 500;
-      border-radius: 4px;
-      border: 1px solid var(--el-border-color);
-      background: transparent;
-      color: var(--el-text-color-secondary);
-      cursor: pointer;
-      transition: all 0.2s;
-
-      &:hover {
-        color: var(--safe-primary, var(--el-color-primary));
-        border-color: var(--safe-primary, var(--el-color-primary));
-        background: rgba(0, 229, 229, 0.08);
-      }
     }
   }
 }
