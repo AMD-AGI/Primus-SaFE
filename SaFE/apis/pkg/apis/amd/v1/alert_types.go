@@ -21,6 +21,10 @@ const (
 	// AlertRuleLabel and AlertSeverityLabel let a reader list the objects of one rule or severity.
 	AlertRuleLabel     = PrimusSafePrefix + "alert.rule"
 	AlertSeverityLabel = PrimusSafePrefix + "alert.severity"
+	// AlertStaleLabel, "true", marks a resolved alert no source reported resolved: its source stopped reporting it,
+	// as when vmalert or the metrics store is down, so what it told of may still be so. An alert of a log rule, which
+	// resolves once its lines stop, is not marked.
+	AlertStaleLabel = PrimusSafePrefix + "alert.stale"
 
 	AlertStateFiring   = "firing"
 	AlertStateResolved = "resolved"

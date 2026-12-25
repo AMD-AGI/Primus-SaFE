@@ -189,6 +189,7 @@ func TestSweepResolvesStaleAlertsAndDeletesOldRows(t *testing.T) {
 	equal(t, got["OOMKilled"].Status.State, "resolved", "stale alert's object")
 	equal(t, got["Fresh"].Status.State, "firing", "fresh alert's object")
 	equal(t, got["OOMKilled"].Status.Source, "log", "source")
+	equal(t, got["OOMKilled"].Labels[amdv1.AlertStaleLabel], "", "a log rule's alert resolves so: stale label")
 	if _, ok := got["Old"]; ok {
 		t.Error("an object for a deleted row")
 	}
@@ -201,6 +202,26 @@ func TestSweepResolvesStaleAlertsAndDeletesOldRows(t *testing.T) {
 	m.retentionRan = m.retentionRan.Add(-retentionInterval)
 	m.sweep(context.Background())
 	equal(t, len(rows(t, db, "Old")), 0, "old rows an hour later")
+}
+
+// The object of a metric alert says whether its source reported it resolved or stopped reporting it.
+func TestObjectTellsAnAlertWhoseSourceWentQuiet(t *testing.T) {
+	m, amd, db := startedModule(t, testConfig())
+	fire(t, m, "Quiet", "critical", "node-01")
+	fire(t, m, "Reported", "critical", "node-01")
+	exec(t, db, `UPDATE alert_events SET last_seen = NOW() - INTERVAL '10 minutes' WHERE alert_name = 'Quiet'`)
+	post(t, m.Handler(), "/api/v1/alerts/webhook", `{"alerts": [{"status": "resolved", "labels": {"alertname": "Reported", "severity": "critical", "node": "node-01"}}]}`)
+	m.sweep(context.Background())
+	drain(t, m)
+	got := objects(t, amd)
+	equal(t, []string{got["Quiet"].Status.State, got["Quiet"].Labels[amdv1.AlertStaleLabel]}, []string{"resolved", "true"}, "went quiet")
+	equal(t, []string{got["Reported"].Status.State, got["Reported"].Labels[amdv1.AlertStaleLabel]}, []string{"resolved", ""}, "reported")
+
+	// Firing again, it is not stale any more.
+	fire(t, m, "Quiet", "critical", "node-01")
+	drain(t, m)
+	got = objects(t, amd)
+	equal(t, []string{got["Quiet"].Status.State, got["Quiet"].Labels[amdv1.AlertStaleLabel]}, []string{"firing", ""}, "fires again")
 }
 
 func fire(t *testing.T, m *Module, name, severity, node string) {

@@ -30,6 +30,9 @@ type AlertRuleSpecApplyConfiguration struct {
 	// rendered with the same variables. A value that does not parse is refused.
 	Annotations  map[string]string                    `json:"annotations,omitempty"`
 	Notification *AlertNotificationApplyConfiguration `json:"notification,omitempty"`
+	// Fault makes the rule's firing alerts a Fault of the node each is about, one per node; without it they are
+	// only sent.
+	Fault *AlertFaultApplyConfiguration `json:"fault,omitempty"`
 	// Disabled rules are not rendered into the data planes; their alerts stop.
 	Disabled *bool `json:"disabled,omitempty"`
 }
@@ -121,6 +124,14 @@ func (b *AlertRuleSpecApplyConfiguration) WithAnnotations(entries map[string]str
 // If called multiple times, the Notification field is set to the value of the last call.
 func (b *AlertRuleSpecApplyConfiguration) WithNotification(value *AlertNotificationApplyConfiguration) *AlertRuleSpecApplyConfiguration {
 	b.Notification = value
+	return b
+}
+
+// WithFault sets the Fault field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Fault field is set to the value of the last call.
+func (b *AlertRuleSpecApplyConfiguration) WithFault(value *AlertFaultApplyConfiguration) *AlertRuleSpecApplyConfiguration {
+	b.Fault = value
 	return b
 }
 

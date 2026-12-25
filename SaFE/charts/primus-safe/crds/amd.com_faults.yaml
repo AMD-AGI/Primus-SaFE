@@ -67,13 +67,76 @@ spec:
                 - adminName
                 - clusterName
                 type: object
+              notIsolatedReason:
+                description: |-
+                  NotIsolatedReason is why a Fault from alerts has no action. It is decided when the Fault is made, or when a
+                  person stops it, and not again: the node is not isolated later on its own.
+                type: string
+              severity:
+                description: Severity is the AlertRule's, for a Fault from alerts.
+                type: string
+              source:
+                description: Source is alert for a Fault from alerts, and empty for
+                  the others.
+                type: string
+              stoppedAt:
+                format: date-time
+                type: string
+              stoppedBy:
+                description: |-
+                  StoppedBy is who stopped a Fault from alerts while they were firing, and StoppedAt when. The Fault stays until
+                  they resolve, so they do not make another.
+                type: string
             required:
             - monitorId
             type: object
           status:
             properties:
+              alertCount:
+                format: int32
+                type: integer
+              alerts:
+                description: Alerts are the alerts of a Fault from alerts, at most
+                  50; AlertCount counts the others too.
+                items:
+                  description: FaultAlert is an alert of a Fault.
+                  properties:
+                    id:
+                      description: 'ID is the alert''s id in the alert center: <cluster>.<object
+                        name without its prefix>.'
+                      type: string
+                    resolvedAt:
+                      description: ResolvedAt is when it resolved; empty while it
+                        fires, and for one whose source stopped reporting it.
+                      format: date-time
+                      type: string
+                    stale:
+                      description: Stale is set while the alert is over only because
+                        its source stopped reporting it, which is not a recovery.
+                      type: boolean
+                    startsAt:
+                      description: StartsAt is when its last firing began.
+                      format: date-time
+                      type: string
+                  required:
+                  - id
+                  - startsAt
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
+              notifiedAt:
+                description: NotifiedAt is when the rule's channels were told that
+                  a limit kept the node from being isolated.
+                format: date-time
+                type: string
               phase:
                 description: The status of fault, e.g. Succeeded, Failed
+                type: string
+              recoveredAt:
+                description: RecoveredAt is since when every alert has been resolved.
+                format: date-time
                 type: string
               updateTime:
                 description: The last update time of fault

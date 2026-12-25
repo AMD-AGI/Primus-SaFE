@@ -110,7 +110,7 @@ func TestFaultDeleteFaults(t *testing.T) {
 	fault := &v1.Fault{ObjectMeta: metav1.ObjectMeta{Name: "f1", Labels: map[string]string{v1.NodeIdLabel: "n1"}}}
 	r := newFaultReconciler(t, fault)
 	sel := labels.SelectorFromSet(map[string]string{v1.NodeIdLabel: "n1"})
-	assert.NoError(t, r.deleteFaults(context.Background(), sel))
+	assert.NoError(t, r.deleteFaults(context.Background(), sel, nil))
 	// Fault should be gone.
 	assert.Error(t, r.Get(context.Background(), client.ObjectKey{Name: "f1"}, &v1.Fault{}))
 }
@@ -184,3 +184,78 @@ func TestFaultHandleConfigmapEvent(t *testing.T) {
 }
 
 func pointerStr(s string) *string { return &s }
+
+// A Fault from alerts has no node condition and no entry in the configuration: neither a restart, which sends a Create
+// for every node, nor a change of the configuration deletes it. It does go with its node.
+func TestFaultFromAlertsSurvivesRestartsAndConfigChanges(t *testing.T) {
+	node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}
+	node.Spec.Cluster = pointerStr("c1")
+	fault := func(name, id, source string) *v1.Fault {
+		return &v1.Fault{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.NodeIdLabel: "n1"}},
+			Spec: v1.FaultSpec{MonitorId: id, Source: source, Node: &v1.FaultNode{ClusterName: "c1", AdminName: "n1"}}}
+	}
+	r := newFaultReconciler(t, node, fault("n1-alert-gpu-hang", "alert-gpu-hang", v1.FaultSourceAlert))
+	q := resWorkQueue()
+	defer q.ShutDown()
+	left := func() []string {
+		list := &v1.FaultList{}
+		assert.NoError(t, r.List(context.Background(), list))
+		var out []string
+		for _, f := range list.Items {
+			out = append(out, f.Name)
+		}
+		return out
+	}
+	nodes := r.handleNodeEvent().(genericEventHandler)
+	config := r.handleConfigmapEvent().(interface {
+		Create(context.Context, event.CreateEvent, v1.RequestWorkQueue)
+		Delete(context.Context, event.DeleteEvent, v1.RequestWorkQueue)
+	})
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: common.PrimusFault, Namespace: common.PrimusSafeNamespace}}
+	for name, happen := range map[string]func(){
+		"restart":        func() { nodes.Create(context.Background(), event.CreateEvent{Object: node}, q) },
+		"config created": func() { config.Create(context.Background(), event.CreateEvent{Object: cm}, q) },
+		"config deleted": func() { config.Delete(context.Background(), event.DeleteEvent{Object: cm}, q) },
+	} {
+		assert.NoError(t, r.Create(context.Background(), fault("n1-001", "001", "")), name)
+		happen()
+		assert.Equal(t, []string{"n1-alert-gpu-hang"}, left(), name)
+	}
+
+	gone := node.DeepCopy()
+	gone.Spec.Cluster = nil
+	nodes.Update(context.Background(), event.UpdateEvent{ObjectOld: node, ObjectNew: gone}, q)
+	assert.Empty(t, left())
+}
+
+// Two rules' Faults on a node have a taint each: ending one leaves the node isolated.
+func TestFaultsFromAlertsHaveTheirOwnTaints(t *testing.T) {
+	node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Spec: v1.NodeSpec{Cluster: pointer.String("c1")}}
+	fault := func(rule string) *v1.Fault {
+		return &v1.Fault{ObjectMeta: metav1.ObjectMeta{Name: "n1-alert-" + rule}, Spec: v1.FaultSpec{MonitorId: commonfaults.AlertMonitorId(rule),
+			Source: v1.FaultSourceAlert, Action: "taint", Node: &v1.FaultNode{ClusterName: "c1", AdminName: "n1"}}}
+	}
+	hang, ecc := fault("gpu-hang"), fault("gpu-ecc")
+	r := newFaultReconciler(t, node, hang, ecc)
+	taints := func() []string {
+		n := &v1.Node{}
+		assert.NoError(t, r.Get(context.Background(), client.ObjectKey{Name: "n1"}, n))
+		var out []string
+		for _, x := range n.Spec.Taints {
+			out = append(out, x.Key)
+		}
+		return out
+	}
+	for _, f := range []*v1.Fault{hang, ecc} {
+		_, err := r.processFault(context.Background(), f)
+		assert.NoError(t, err)
+	}
+	assert.Equal(t, []string{"primus-safe.alert-gpu-hang", "primus-safe.alert-gpu-ecc"}, taints())
+
+	// Stopping one takes its action away, which removes its taint and keeps the Fault.
+	hang.Spec.Action = ""
+	assert.NoError(t, r.Update(context.Background(), hang))
+	_, err := r.processFault(context.Background(), hang)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"primus-safe.alert-gpu-ecc"}, taints())
+}

@@ -82,7 +82,7 @@ func (r *FaultReconciler) handleNodeEvent() handler.EventHandler {
 			labelSelector := labels.SelectorFromSet(map[string]string{v1.NodeIdLabel: node.Name})
 			faultList, _ := listFaults(ctx, r.Client, labelSelector)
 			for _, f := range faultList {
-				if !isValidFault(&f, node) {
+				if !f.IsFromAlerts() && !isValidFault(&f, node) {
 					r.Delete(ctx, &f)
 				}
 			}
@@ -97,7 +97,7 @@ func (r *FaultReconciler) handleNodeEvent() handler.EventHandler {
 			if (oldNode.GetSpecCluster() != "" && newNode.GetSpecCluster() == "") ||
 				oldNode.GetDeletionTimestamp().IsZero() && !newNode.GetDeletionTimestamp().IsZero() {
 				labelSelector := labels.SelectorFromSet(map[string]string{v1.NodeIdLabel: newNode.Name})
-				if err := r.deleteFaults(ctx, labelSelector); err != nil {
+				if err := r.deleteFaults(ctx, labelSelector, nil); err != nil {
 					klog.ErrorS(err, "failed to delete faults with node", "node", newNode.Name)
 				}
 			}
@@ -123,6 +123,9 @@ func (r *FaultReconciler) handleConfigmapEvent() handler.EventHandler {
 			configs := parseFaultConfig(configmap)
 			faultList, _ := listFaults(ctx, r.Client, labels.Everything())
 			for _, f := range faultList {
+				if f.IsFromAlerts() {
+					continue
+				}
 				conf, ok := configs[f.Spec.MonitorId]
 				if !ok || !conf.IsEnable() {
 					if err := r.Delete(ctx, &f); err != nil {
@@ -146,7 +149,7 @@ func (r *FaultReconciler) handleConfigmapEvent() handler.EventHandler {
 				labelSelector := labels.SelectorFromSet(map[string]string{v1.FaultMonitorId: oldConf.Id})
 				newConf, ok := newConfigs[key]
 				if !ok || (oldConf.IsEnable() && !newConf.IsEnable()) {
-					if err := r.deleteFaults(ctx, labelSelector); err != nil {
+					if err := r.deleteFaults(ctx, labelSelector, nil); err != nil {
 						klog.ErrorS(err, "failed to delete faults")
 					}
 				} else if oldConf.Action != newConf.Action {
@@ -162,21 +165,25 @@ func (r *FaultReconciler) handleConfigmapEvent() handler.EventHandler {
 			if !ok || configmap.Name != common.PrimusFault {
 				return
 			}
-			if err := r.deleteFaults(ctx, labels.Everything()); err != nil {
+			// A Fault from alerts does not come from the configuration.
+			if err := r.deleteFaults(ctx, labels.Everything(), func(f *v1.Fault) bool { return !f.IsFromAlerts() }); err != nil {
 				klog.ErrorS(err, "failed to delete faults")
 			}
 		},
 	}
 }
 
-// deleteFaults deletes faults matching the given label selector with retry logic.
-func (r *FaultReconciler) deleteFaults(ctx context.Context, labelSelector labels.Selector) error {
+// deleteFaults deletes faults matching the given label selector with retry logic, those keep selects when it is given.
+func (r *FaultReconciler) deleteFaults(ctx context.Context, labelSelector labels.Selector, selects func(*v1.Fault) bool) error {
 	op := func() error {
 		faultList, err := listFaults(ctx, r.Client, labelSelector)
 		if err != nil {
 			return err
 		}
 		for _, fault := range faultList {
+			if selects != nil && !selects(&fault) {
+				continue
+			}
 			if err = r.Delete(ctx, &fault); client.IgnoreNotFound(err) != nil {
 				klog.ErrorS(err, "failed to delete fault")
 				return err

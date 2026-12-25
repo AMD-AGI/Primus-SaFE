@@ -136,6 +136,25 @@ spec:
                 description: Disabled rules are not rendered into the data planes;
                   their alerts stop.
                 type: boolean
+              fault:
+                description: |-
+                  Fault makes the rule's firing alerts a Fault of the node each is about, one per node; without it they are
+                  only sent.
+                properties:
+                  action:
+                    description: |-
+                      Action is taint, which isolates the node, or empty, which only records the Fault. A node over the limits on
+                      automatic isolation and a virtual node are only recorded.
+                    enum:
+                    - taint
+                    - ""
+                    type: string
+                  autoRepair:
+                    default: true
+                    description: AutoRepair ends the isolation once the alerts have
+                      resolved; when false it stays until the Fault is stopped.
+                    type: boolean
+                type: object
               labels:
                 additionalProperties:
                   type: string
@@ -272,6 +291,12 @@ spec:
                 : (has(self.log) && !has(self.metric))'
           status:
             properties:
+              alertsWithoutNode:
+                description: |-
+                  AlertsWithoutNode is how many firing alerts of a rule with a fault block make no Fault, because they name no
+                  node or one their cluster does not have in SaFE.
+                format: int32
+                type: integer
               clusters:
                 description: Clusters is the result of rendering the rule into each
                   selected cluster.

@@ -6,6 +6,10 @@
 
 package v1
 
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
 // FaultSpecApplyConfiguration represents a declarative configuration of the FaultSpec type for use
 // with apply.
 type FaultSpecApplyConfiguration struct {
@@ -19,6 +23,17 @@ type FaultSpecApplyConfiguration struct {
 	Action *string `json:"action,omitempty"`
 	// Whether the fault is auto repaired or not. default true
 	IsAutoRepairEnabled *bool `json:"isAutoRepairEnabled,omitempty"`
+	// Source is alert for a Fault from alerts, and empty for the others.
+	Source *string `json:"source,omitempty"`
+	// Severity is the AlertRule's, for a Fault from alerts.
+	Severity *string `json:"severity,omitempty"`
+	// NotIsolatedReason is why a Fault from alerts has no action. It is decided when the Fault is made, or when a
+	// person stops it, and not again: the node is not isolated later on its own.
+	NotIsolatedReason *string `json:"notIsolatedReason,omitempty"`
+	// StoppedBy is who stopped a Fault from alerts while they were firing, and StoppedAt when. The Fault stays until
+	// they resolve, so they do not make another.
+	StoppedBy *string      `json:"stoppedBy,omitempty"`
+	StoppedAt *metav1.Time `json:"stoppedAt,omitempty"`
 }
 
 // FaultSpecApplyConfiguration constructs a declarative configuration of the FaultSpec type for use with
@@ -64,5 +79,45 @@ func (b *FaultSpecApplyConfiguration) WithAction(value string) *FaultSpecApplyCo
 // If called multiple times, the IsAutoRepairEnabled field is set to the value of the last call.
 func (b *FaultSpecApplyConfiguration) WithIsAutoRepairEnabled(value bool) *FaultSpecApplyConfiguration {
 	b.IsAutoRepairEnabled = &value
+	return b
+}
+
+// WithSource sets the Source field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Source field is set to the value of the last call.
+func (b *FaultSpecApplyConfiguration) WithSource(value string) *FaultSpecApplyConfiguration {
+	b.Source = &value
+	return b
+}
+
+// WithSeverity sets the Severity field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Severity field is set to the value of the last call.
+func (b *FaultSpecApplyConfiguration) WithSeverity(value string) *FaultSpecApplyConfiguration {
+	b.Severity = &value
+	return b
+}
+
+// WithNotIsolatedReason sets the NotIsolatedReason field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the NotIsolatedReason field is set to the value of the last call.
+func (b *FaultSpecApplyConfiguration) WithNotIsolatedReason(value string) *FaultSpecApplyConfiguration {
+	b.NotIsolatedReason = &value
+	return b
+}
+
+// WithStoppedBy sets the StoppedBy field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the StoppedBy field is set to the value of the last call.
+func (b *FaultSpecApplyConfiguration) WithStoppedBy(value string) *FaultSpecApplyConfiguration {
+	b.StoppedBy = &value
+	return b
+}
+
+// WithStoppedAt sets the StoppedAt field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the StoppedAt field is set to the value of the last call.
+func (b *FaultSpecApplyConfiguration) WithStoppedAt(value metav1.Time) *FaultSpecApplyConfiguration {
+	b.StoppedAt = &value
 	return b
 }

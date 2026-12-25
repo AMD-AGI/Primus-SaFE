@@ -46,6 +46,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.AddonTemplateStatusApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Alert"):
 		return &amdv1.AlertApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertFault"):
+		return &amdv1.AlertFaultApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AlertMatcher"):
 		return &amdv1.AlertMatcherApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AlertNotification"):
@@ -100,6 +102,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.ErasureCodedSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Fault"):
 		return &amdv1.FaultApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultAlert"):
+		return &amdv1.FaultAlertApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultNode"):
 		return &amdv1.FaultNodeApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultSpec"):
