@@ -73,7 +73,7 @@ func (c Credentials) InstallationToken(ctx context.Context, client *http.Client,
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("github app installation token request failed")
+		return "", fmt.Errorf("github app installation token request failed: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

@@ -9,10 +9,13 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +59,32 @@ func TestInstallationTokenTrimsInstallationID(t *testing.T) {
 	creds.InstallationID = " \n"
 	_, err = creds.InstallationToken(context.Background(), client, "https://example.invalid", time.Now())
 	assert.EqualError(t, err, "github app credential is incomplete")
+}
+
+// TestInstallationTokenNamesTheFailedRequest checks that a request without an answer returns its cause and no credential.
+func TestInstallationTokenNamesTheFailedRequest(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	creds := Credentials{
+		AppID:          "42",
+		InstallationID: "123",
+		PrivateKey: string(pem.EncodeToMemory(&pem.Block{
+			Type:  "RSA PRIVATE KEY",
+			Bytes: x509.MarshalPKCS1PrivateKey(key),
+		})),
+	}
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.StartTLS()
+	defer server.Close()
+
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()}}}
+	_, err = creds.InstallationToken(context.Background(), client, server.URL, time.Now())
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "github app installation token request failed: ")
+	var unknown x509.UnknownAuthorityError
+	assert.ErrorAs(t, err, &unknown)
+	assert.NotContains(t, err.Error(), "Bearer")
 }
 
 // TestParseRSAPrivateKeyPKCS1 checks PKCS#1 PEM decoding.

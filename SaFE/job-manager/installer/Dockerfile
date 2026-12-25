@@ -20,7 +20,7 @@ RUN GOOS=linux GOARCH=amd64  go build -o dist/job_manager ./job-manager/cmd/main
 FROM ${REGISTRY}/library/ubuntu:22.04
 ARG APP_HOME=/opt/primus-safe/job-manager
 RUN apt-get update
-RUN apt-get install -y sed
+RUN apt-get install -y sed ca-certificates
 COPY --from=builder /workspace/primus-safe/dist ${APP_HOME}
 COPY ./SaFE/job-manager/installer/run.sh  ${APP_HOME}
 
