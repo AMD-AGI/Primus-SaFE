@@ -92,7 +92,8 @@ const upsertOwnerSQL = `
 // upsertInstanceSQL writes a Pod as its instance, with workload-manager's
 // column meanings and rules: instance_id is the Pod uid, name the Pod name,
 // kind the top owner's kind, parent_id the immediate owner's uid, labels and
-// annotations the top owner's. state is always the Pod's; an empty or NULL
+// annotations the top owner's, with the Pod's own workload identity
+// (withIdentityLabels). state is always the Pod's; an empty or NULL
 // value never overwrites a stored one; created_at is the Pod's creation time
 // and is written only with the row. containers is merged by container name:
 // each key the Pod reports replaces the stored one, a key it leaves out (an

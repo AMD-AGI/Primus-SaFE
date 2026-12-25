@@ -240,6 +240,27 @@ func TestStoreQueries(t *testing.T) {
 	if want := []workloadRef{{uid: "w1", name: "train-x7k2p", namespace: "team-a", safe: true, child: "c1"}}; !reflect.DeepEqual(running, want) {
 		t.Errorf("running = %+v, want %+v", running, want)
 	}
+	// On a cluster SaFE does not push to, telemetry-gateway writes the SaFE Workload's row, safe-2, with
+	// neither origin nor labels: the labels of its Pod tell it. notebook is not SaFE's.
+	exec(t, db, `INSERT INTO workload (uid, infra_type, kind, name, namespace, parent_uid, root_uid) VALUES
+		('safe-2', 'kubernetes', 'PyTorchJob', 'eval-1', 'team-a', NULL, 'safe-2'),
+		('c2', 'kubernetes', 'PyTorchJob', 'eval-1', 'team-a', 'safe-2', 'safe-2'),
+		('x3', 'kubernetes', 'Deployment', 'notebook', 'team-b', NULL, 'x3')`)
+	exec(t, db, `INSERT INTO workload_instances (instance_id, infra_type, name, namespace, state, labels) VALUES
+		('p2', 'kubernetes', 'eval-1-master-0', 'team-a', 'RUNNING', '{"primus-safe.workload.id": "eval-1", "primus-safe.workload.uid": "safe-2"}'),
+		('p3', 'kubernetes', 'notebook-0', 'team-b', 'RUNNING', '{"app": "notebook"}')`)
+	exec(t, db, `INSERT INTO workload_instance_reference (infra_type, instance_id, workload_uid) VALUES
+		('kubernetes', 'p2', 'safe-2'), ('kubernetes', 'p2', 'c2'), ('kubernetes', 'p3', 'x3')`)
+	if running, err = s.runningWorkloads(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if want := []workloadRef{
+		{uid: "safe-2", name: "eval-1", namespace: "team-a", safe: true, child: "c2"},
+		{uid: "w1", name: "train-x7k2p", namespace: "team-a", safe: true, child: "c1"},
+		{uid: "x3", name: "notebook", namespace: "team-b"},
+	}; !reflect.DeepEqual(running, want) {
+		t.Errorf("running = %+v, want %+v", running, want)
+	}
 	capacity, err := s.gpuCapacityByNode(ctx)
 	if err != nil || !reflect.DeepEqual(capacity, map[string]int{"n1": 8, "n2": 8}) {
 		t.Errorf("capacity = %v, %v", capacity, err)
