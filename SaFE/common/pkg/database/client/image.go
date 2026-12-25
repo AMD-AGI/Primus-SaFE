@@ -14,7 +14,6 @@ import (
 	"gorm.io/gorm"
 	"k8s.io/klog/v2"
 
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/dal"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
@@ -82,21 +81,6 @@ func (c *Client) insertImage(ctx context.Context, img *model.Image) error {
 		}
 		return err
 	})
-}
-
-// TakeOverFailedImage replaces the record of a failed import, which img names by its id, with img. It reports false, and
-// leaves the record as it is, when the record is no longer that of a failed import.
-func (c *Client) TakeOverFailedImage(ctx context.Context, img *model.Image) (bool, error) {
-	// The columns are named so that an empty value, such as no secret, replaces the previous one too.
-	res := c.gorm.WithContext(ctx).Model(&model.Image{}).
-		Where("id = ? AND status = ?", img.ID, common.ImageImportFailedStatus).
-		Select("description", "source", "status", "relation_digest", "secret_id", "created_at", "created_by", "created_by_id").
-		Updates(img)
-	if res.Error != nil {
-		klog.ErrorS(res.Error, "failed to take over the failed image", "id", img.ID)
-		return false, res.Error
-	}
-	return res.RowsAffected > 0, nil
 }
 
 // GetImageByTag returns the ImageByTag value.
@@ -172,16 +156,16 @@ func (c *Client) GetImage(ctx context.Context, imageId int32) (*model.Image, err
 
 // DeleteImage performs a soft delete of an image and records who deleted it.
 // deleted_by and deleted_at are written in a single UPDATE so the soft delete
-// and the deleter attribution are atomic. Deleting an already-deleted or
-// missing image is a no-op (idempotent).
-func (c *Client) DeleteImage(ctx context.Context, id int32, deletedBy string) error {
+// and the deleter attribution are atomic. It reports false, and deletes nothing,
+// when the image is already deleted or no longer has the creator that img has.
+func (c *Client) DeleteImage(ctx context.Context, img *model.Image, deletedBy string) (bool, error) {
 	res := c.gorm.WithContext(ctx).
 		Model(&model.Image{}).
-		Where("id = ? AND deleted_at IS NULL", id).
+		Where("id = ? AND COALESCE(created_by_id, '') = ? AND deleted_at IS NULL", img.ID, img.CreatedByID).
 		Updates(map[string]interface{}{"deleted_by": deletedBy, "deleted_at": time.Now()})
 	if res.Error != nil {
-		klog.ErrorS(res.Error, "failed to delete image by id", "id", id)
-		return res.Error
+		klog.ErrorS(res.Error, "failed to delete image by id", "id", img.ID)
+		return false, res.Error
 	}
-	return nil
+	return res.RowsAffected > 0, nil
 }

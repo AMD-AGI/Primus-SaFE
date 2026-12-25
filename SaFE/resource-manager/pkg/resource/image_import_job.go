@@ -97,15 +97,6 @@ func (r *ImageImportJobReconciler) Reconcile(ctx context.Context, req ctrlruntim
 		klog.Warningf("Get No ImageImportJob %s from db.This is an unexpected case!", job.Name)
 		return ctrlruntime.Result{}, nil
 	}
-	existImage, err := r.dbClient.GetImageByTag(ctx, existImportingJob.DstName)
-	if err != nil {
-		klog.Errorf("Get Image %s from db failed: %v", existImportingJob.DstName, err)
-		return ctrlruntime.Result{}, err
-	}
-	if existImage == nil {
-		klog.Warningf("Get Image %s from db failed", existImportingJob.DstName)
-		return ctrlruntime.Result{}, nil
-	}
 	status := common.ImageImportingStatus
 	if job.Status.Active == 0 && job.Status.Succeeded == 0 && job.Status.Failed == 0 {
 		status = common.ImageImportingStatus
@@ -116,12 +107,15 @@ func (r *ImageImportJobReconciler) Reconcile(ctx context.Context, req ctrlruntim
 	} else if job.Status.Failed >= 1 {
 		status = common.ImageImportFailedStatus
 	}
-	existImage.Status = status
 	klog.Infof("Get ImageImportJob %s/%s status: %v", req.Namespace, req.Name, status)
-	err = r.dbClient.UpsertImage(ctx, existImage)
+	updated, err := r.dbClient.UpdateImport(ctx, existImportingJob, job.Name, status)
 	if err != nil {
-		klog.Errorf("Update Image %s status to %s failed: %v", existImage.Tag, status, err)
+		klog.Errorf("Update Image %s status to %s failed: %v", existImportingJob.DstName, status, err)
 		return ctrlruntime.Result{}, err
+	}
+	if !updated {
+		klog.Infof("Image %s is deleted or no longer imported by job %s", existImportingJob.DstName, job.Name)
+		return ctrlruntime.Result{}, nil
 	}
 	if status == common.ImageImportFailedStatus {
 		logs, err := r.getImportImagePodLogs(ctx, job)
@@ -130,11 +124,10 @@ func (r *ImageImportJobReconciler) Reconcile(ctx context.Context, req ctrlruntim
 			return ctrlruntime.Result{}, err
 		}
 		existImportingJob.Log = logs
-	}
-	err = r.dbClient.UpsertImageImportJob(ctx, existImportingJob)
-	if err != nil {
-		klog.Errorf("Update ImageImportJob %s status to %s failed: %v", existImportingJob.JobName, status, err)
-		return ctrlruntime.Result{}, err
+		if _, err = r.dbClient.UpdateImport(ctx, existImportingJob, job.Name, status); err != nil {
+			klog.Errorf("Update the log of ImageImportJob %s failed: %v", job.Name, err)
+			return ctrlruntime.Result{}, err
+		}
 	}
 	return ctrlruntime.Result{}, nil
 }

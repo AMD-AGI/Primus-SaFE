@@ -98,11 +98,10 @@ type OpsJobInterface interface {
 
 type ImageInterface interface {
 	UpsertImage(ctx context.Context, image *model.Image) error
-	TakeOverFailedImage(ctx context.Context, image *model.Image) (bool, error)
 	SelectImages(ctx context.Context, filter *ImageFilter) ([]*model.Image, int, error)
 	GetImage(ctx context.Context, imageId int32) (*model.Image, error)
 	GetImageByTag(ctx context.Context, tag string) (*model.Image, error)
-	DeleteImage(ctx context.Context, id int32, deletedBy string) error
+	DeleteImage(ctx context.Context, image *model.Image, deletedBy string) (bool, error)
 }
 
 type ImageDigestInterface interface {
@@ -116,6 +115,8 @@ type ImageImportJobInterface interface {
 	UpsertImageImportJob(ctx context.Context, job *model.ImageImportJob) error
 	GetImportImageByImageID(ctx context.Context, imageID int32) (*model.ImageImportJob, error)
 	UpdateImageImportJob(ctx context.Context, job *model.ImageImportJob) error
+	TakeOverFailedImport(ctx context.Context, image *model.Image, job *model.ImageImportJob, failedJobName string) (bool, error)
+	UpdateImport(ctx context.Context, job *model.ImageImportJob, jobName, status string) (bool, error)
 	DeleteImageImportJob(ctx context.Context, id int32) error
 }
 

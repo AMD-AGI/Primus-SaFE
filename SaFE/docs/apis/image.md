@@ -106,7 +106,7 @@ An image represents a container image artifact stored in the internal Harbor reg
 
 **Authentication Required**: Yes
 
-**Permission**: the user who created the image, or a system administrator; 403 for other users. The same applies to `DELETE /api/v1/images/custom/{jobId}` and to `PUT /api/v1/images/{id}/importing:retry`.
+**Permission**: the user who created the image, or a system administrator; 403 for other users. The same applies to `DELETE /api/v1/images/custom/{jobId}` and to `PUT /api/v1/images/{id}/importing:retry`. Deleting and retrying an imported image return 409 when another request deletes it or imports it again at the same time.
 
 **Path Parameters**:
 - `id`: Image ID

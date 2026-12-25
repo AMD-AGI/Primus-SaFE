@@ -418,17 +418,18 @@ func (mr *MockInterfaceMockRecorder) DeleteFault(ctx, uid interface{}) *gomock.C
 }
 
 // DeleteImage mocks base method.
-func (m *MockInterface) DeleteImage(ctx context.Context, id int32, deletedBy string) error {
+func (m *MockInterface) DeleteImage(ctx context.Context, image *model.Image, deletedBy string) (bool, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteImage", ctx, id, deletedBy)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret := m.ctrl.Call(m, "DeleteImage", ctx, image, deletedBy)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // DeleteImage indicates an expected call of DeleteImage.
-func (mr *MockInterfaceMockRecorder) DeleteImage(ctx, id, deletedBy interface{}) *gomock.Call {
+func (mr *MockInterfaceMockRecorder) DeleteImage(ctx, image, deletedBy interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteImage", reflect.TypeOf((*MockInterface)(nil).DeleteImage), ctx, id, deletedBy)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteImage", reflect.TypeOf((*MockInterface)(nil).DeleteImage), ctx, image, deletedBy)
 }
 
 // DeleteImageDigest mocks base method.
@@ -2130,19 +2131,19 @@ func (mr *MockInterfaceMockRecorder) SubmitNotification(ctx, data interface{}) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmitNotification", reflect.TypeOf((*MockInterface)(nil).SubmitNotification), ctx, data)
 }
 
-// TakeOverFailedImage mocks base method.
-func (m *MockInterface) TakeOverFailedImage(ctx context.Context, image *model.Image) (bool, error) {
+// TakeOverFailedImport mocks base method.
+func (m *MockInterface) TakeOverFailedImport(ctx context.Context, image *model.Image, job *model.ImageImportJob, failedJobName string) (bool, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "TakeOverFailedImage", ctx, image)
+	ret := m.ctrl.Call(m, "TakeOverFailedImport", ctx, image, job, failedJobName)
 	ret0, _ := ret[0].(bool)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// TakeOverFailedImage indicates an expected call of TakeOverFailedImage.
-func (mr *MockInterfaceMockRecorder) TakeOverFailedImage(ctx, image interface{}) *gomock.Call {
+// TakeOverFailedImport indicates an expected call of TakeOverFailedImport.
+func (mr *MockInterfaceMockRecorder) TakeOverFailedImport(ctx, image, job, failedJobName interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TakeOverFailedImage", reflect.TypeOf((*MockInterface)(nil).TakeOverFailedImage), ctx, image)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TakeOverFailedImport", reflect.TypeOf((*MockInterface)(nil).TakeOverFailedImport), ctx, image, job, failedJobName)
 }
 
 // UpdateDatasetFileInfo mocks base method.
@@ -2269,6 +2270,21 @@ func (m *MockInterface) UpdateImageImportJob(ctx context.Context, job *model.Ima
 func (mr *MockInterfaceMockRecorder) UpdateImageImportJob(ctx, job interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateImageImportJob", reflect.TypeOf((*MockInterface)(nil).UpdateImageImportJob), ctx, job)
+}
+
+// UpdateImport mocks base method.
+func (m *MockInterface) UpdateImport(ctx context.Context, job *model.ImageImportJob, jobName, status string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateImport", ctx, job, jobName, status)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateImport indicates an expected call of UpdateImport.
+func (mr *MockInterfaceMockRecorder) UpdateImport(ctx, job, jobName, status interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateImport", reflect.TypeOf((*MockInterface)(nil).UpdateImport), ctx, job, jobName, status)
 }
 
 // UpdateLLMBinding mocks base method.
@@ -3327,17 +3343,18 @@ func (m *MockImageInterface) EXPECT() *MockImageInterfaceMockRecorder {
 }
 
 // DeleteImage mocks base method.
-func (m *MockImageInterface) DeleteImage(ctx context.Context, id int32, deletedBy string) error {
+func (m *MockImageInterface) DeleteImage(ctx context.Context, image *model.Image, deletedBy string) (bool, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteImage", ctx, id, deletedBy)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret := m.ctrl.Call(m, "DeleteImage", ctx, image, deletedBy)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // DeleteImage indicates an expected call of DeleteImage.
-func (mr *MockImageInterfaceMockRecorder) DeleteImage(ctx, id, deletedBy interface{}) *gomock.Call {
+func (mr *MockImageInterfaceMockRecorder) DeleteImage(ctx, image, deletedBy interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteImage", reflect.TypeOf((*MockImageInterface)(nil).DeleteImage), ctx, id, deletedBy)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteImage", reflect.TypeOf((*MockImageInterface)(nil).DeleteImage), ctx, image, deletedBy)
 }
 
 // GetImage mocks base method.
@@ -3384,21 +3401,6 @@ func (m *MockImageInterface) SelectImages(ctx context.Context, filter *client.Im
 func (mr *MockImageInterfaceMockRecorder) SelectImages(ctx, filter interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SelectImages", reflect.TypeOf((*MockImageInterface)(nil).SelectImages), ctx, filter)
-}
-
-// TakeOverFailedImage mocks base method.
-func (m *MockImageInterface) TakeOverFailedImage(ctx context.Context, image *model.Image) (bool, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "TakeOverFailedImage", ctx, image)
-	ret0, _ := ret[0].(bool)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// TakeOverFailedImage indicates an expected call of TakeOverFailedImage.
-func (mr *MockImageInterfaceMockRecorder) TakeOverFailedImage(ctx, image interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TakeOverFailedImage", reflect.TypeOf((*MockImageInterface)(nil).TakeOverFailedImage), ctx, image)
 }
 
 // UpsertImage mocks base method.
@@ -3548,6 +3550,21 @@ func (mr *MockImageImportJobInterfaceMockRecorder) GetImportImageByImageID(ctx, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetImportImageByImageID", reflect.TypeOf((*MockImageImportJobInterface)(nil).GetImportImageByImageID), ctx, imageID)
 }
 
+// TakeOverFailedImport mocks base method.
+func (m *MockImageImportJobInterface) TakeOverFailedImport(ctx context.Context, image *model.Image, job *model.ImageImportJob, failedJobName string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TakeOverFailedImport", ctx, image, job, failedJobName)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TakeOverFailedImport indicates an expected call of TakeOverFailedImport.
+func (mr *MockImageImportJobInterfaceMockRecorder) TakeOverFailedImport(ctx, image, job, failedJobName interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TakeOverFailedImport", reflect.TypeOf((*MockImageImportJobInterface)(nil).TakeOverFailedImport), ctx, image, job, failedJobName)
+}
+
 // UpdateImageImportJob mocks base method.
 func (m *MockImageImportJobInterface) UpdateImageImportJob(ctx context.Context, job *model.ImageImportJob) error {
 	m.ctrl.T.Helper()
@@ -3560,6 +3577,21 @@ func (m *MockImageImportJobInterface) UpdateImageImportJob(ctx context.Context, 
 func (mr *MockImageImportJobInterfaceMockRecorder) UpdateImageImportJob(ctx, job interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateImageImportJob", reflect.TypeOf((*MockImageImportJobInterface)(nil).UpdateImageImportJob), ctx, job)
+}
+
+// UpdateImport mocks base method.
+func (m *MockImageImportJobInterface) UpdateImport(ctx context.Context, job *model.ImageImportJob, jobName, status string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateImport", ctx, job, jobName, status)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateImport indicates an expected call of UpdateImport.
+func (mr *MockImageImportJobInterfaceMockRecorder) UpdateImport(ctx, job, jobName, status interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateImport", reflect.TypeOf((*MockImageImportJobInterface)(nil).UpdateImport), ctx, job, jobName, status)
 }
 
 // UpsertImageImportJob mocks base method.

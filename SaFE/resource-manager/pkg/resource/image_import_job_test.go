@@ -7,6 +7,7 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/golang/mock/gomock"
@@ -15,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -65,22 +67,44 @@ func TestImageImportReconcileNoImportRecord(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestImageImportReconcileSuccess(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	db := mockclient.NewMockInterface(ctrl)
-	importJob := &dbmodel.ImageImportJob{JobName: "j1", DstName: "img:1"}
-	image := &dbmodel.Image{Tag: "img:1"}
-	db.EXPECT().GetImageImportJobByJobName(gomock.Any(), "j1").Return(importJob, nil)
-	db.EXPECT().GetImageByTag(gomock.Any(), "img:1").Return(image, nil)
-	db.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).Return(nil)
-	db.EXPECT().UpsertImageImportJob(gomock.Any(), gomock.Any()).Return(nil)
-
-	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: "j1"},
-		Status:     batchv1.JobStatus{Succeeded: 1},
+// The status of a job is stored for the import that has the job name. The log of a failed one is stored with it, unless
+// the image is no longer imported by the job.
+func TestImageImportReconcileStatus(t *testing.T) {
+	down := errors.New("down")
+	for _, tc := range []struct {
+		name    string
+		status  batchv1.JobStatus
+		results []any
+		want    []string
+		err     error
+	}{
+		{name: "succeeded", status: batchv1.JobStatus{Succeeded: 1}, results: []any{true}, want: []string{"Ready "}},
+		{name: "running", status: batchv1.JobStatus{Active: 1}, results: []any{true}, want: []string{"Importing "}},
+		{name: "failed", status: batchv1.JobStatus{Failed: 1}, results: []any{true, true}, want: []string{"Failed ", "Failed fake logs"}},
+		{name: "imported again", status: batchv1.JobStatus{Failed: 1}, results: []any{false}, want: []string{"Failed "}},
+		{name: "imported again meanwhile", status: batchv1.JobStatus{Failed: 1}, results: []any{true, false}, want: []string{"Failed ", "Failed fake logs"}},
+		{name: "status not stored", status: batchv1.JobStatus{Failed: 1}, results: []any{down}, want: []string{"Failed "}, err: down},
+		{name: "log not stored", status: batchv1.JobStatus{Failed: 1}, results: []any{true, down}, want: []string{"Failed ", "Failed fake logs"}, err: down},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := mockclient.NewMockInterface(gomock.NewController(t))
+			db.EXPECT().GetImageImportJobByJobName(gomock.Any(), "j1").Return(&dbmodel.ImageImportJob{ID: 9, ImageID: 7, JobName: "j1"}, nil)
+			var got []string
+			db.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), "j1", gomock.Any()).Times(len(tc.results)).DoAndReturn(
+				func(_ context.Context, job *dbmodel.ImageImportJob, _, status string) (bool, error) {
+					got = append(got, status+" "+job.Log)
+					err, _ := tc.results[len(got)-1].(error)
+					return tc.results[len(got)-1] == true, err
+				})
+			labels := map[string]string{"job": "j1"}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p1", Labels: labels}}
+			r := newImageImportReconciler(t, db, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j1"},
+				Spec: batchv1.JobSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}}, Status: tc.status})
+			assert.NoError(t, r.Create(context.Background(), pod))
+			r.clientSet = k8sfake.NewSimpleClientset(pod)
+			_, err := r.Reconcile(context.Background(), ctrlruntime.Request{NamespacedName: types.NamespacedName{Name: "j1"}})
+			assert.ErrorIs(t, err, tc.err)
+			assert.Equal(t, tc.want, got)
+		})
 	}
-	r := newImageImportReconciler(t, db, job)
-	_, err := r.Reconcile(context.Background(), ctrlruntime.Request{NamespacedName: types.NamespacedName{Name: "j1"}})
-	assert.NoError(t, err)
 }
