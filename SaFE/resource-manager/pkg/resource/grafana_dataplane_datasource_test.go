@@ -306,6 +306,44 @@ func TestDataplaneGrafanaWaitsForTheRobustDatasourceToGo(t *testing.T) {
 	assert.Nil(t, tt.datasource(t, "c1"))
 }
 
+// grafana-operator's finalizer keeps a deleted data source until the operator has removed it from
+// Grafana by uid. The dataplane-api one, of the same uid, is written only once it is gone, or a
+// retried removal would delete it.
+func TestDataplaneGrafanaWaitsForTheOperatorToRemoveTheRobustDatasource(t *testing.T) {
+	robustDatasource := func(name, uid string) *unstructured.Unstructured {
+		return (&GrafanaDatasourceSyncer{namespace: dpTestNamespace}).buildDatasource(name, "prometheus", "http://robust", "c1", uid, nil)
+	}
+	tt := newDPGrafanaTest(t, []client.Object{dpCluster("c1", map[string]string{annotationRobustEndpoint: "none"})},
+		robustDatasource("c1-prometheus", "c1"), robustDatasource("c1-robust-api", "c1-robust-api"))
+	tt.withPlane("c1", caConfig, []byte("t"))
+	deletes := map[string]int{}
+	tt.dyn.PrependReactor("delete", "grafanadatasources", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		name := action.(k8stesting.DeleteAction).GetName()
+		deletes[name]++
+		obj, err := tt.dyn.Tracker().Get(grafanaDatasourceGVR, dpTestNamespace, name)
+		if err != nil {
+			return true, nil, err
+		}
+		terminating := obj.(*unstructured.Unstructured).DeepCopy()
+		now := metav1.Now()
+		terminating.SetDeletionTimestamp(&now)
+		return true, nil, tt.dyn.Tracker().Update(grafanaDatasourceGVR, terminating, dpTestNamespace)
+	})
+
+	for range 2 {
+		assert.Equal(t, dataplaneGrafanaRetryRemoval, tt.reconcile(t, "c1").RequeueAfter)
+		assert.Nil(t, tt.datasource(t, "c1"), "written while the old one of its uid is being removed")
+	}
+	assert.Equal(t, map[string]int{"c1-prometheus": 1, "c1-robust-api": 1}, deletes, "a data source being removed is deleted again")
+
+	// The one of another uid does not hold it back.
+	require.NoError(t, tt.dyn.Tracker().Delete(grafanaDatasourceGVR, dpTestNamespace, "c1-prometheus"))
+	assert.Equal(t, dataplaneGrafanaResync, tt.reconcile(t, "c1").RequeueAfter)
+	assert.NotNil(t, tt.datasource(t, "c1"))
+	_, skipped := tt.r.skipped.Load("c1")
+	assert.False(t, skipped, "the wait is still noted")
+}
+
 func TestDataplaneGrafanaRemovesOnlyItsOwnObjects(t *testing.T) {
 	tt := newDPGrafanaTest(t, nil, foreignDatasource("gone", "gone"))
 	_, err := tt.kube.CoreV1().Secrets(dpTestNamespace).Create(context.Background(), &corev1.Secret{
