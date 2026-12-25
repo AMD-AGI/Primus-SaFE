@@ -885,9 +885,6 @@ func (h *ImageHandler) takeOverFailedImport(ctx context.Context, id int32, image
 // importJobFailed reports whether the Kubernetes Job of a failed import has ended. The image is marked as failed with the
 // first failed pod, while the Job starts others up to its backoff limit. A Job that is gone has ended.
 func (h *ImageHandler) importJobFailed(ctx context.Context, name string) (bool, error) {
-	if name == "" {
-		return true, nil
-	}
 	job, err := h.clientSet.BatchV1().Jobs(common.PrimusSafeNamespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)

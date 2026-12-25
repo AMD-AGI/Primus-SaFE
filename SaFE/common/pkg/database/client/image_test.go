@@ -6,6 +6,7 @@
 package client
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -57,5 +58,9 @@ func TestTakeOverFailedImage(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, affected == 1, takenOver)
 	}
+	mock.ExpectExec(`UPDATE "image"`).WillReturnError(errors.New("down"))
+	takenOver, err := c.TakeOverFailedImage(t.Context(), image)
+	require.ErrorContains(t, err, "down")
+	require.False(t, takenOver)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

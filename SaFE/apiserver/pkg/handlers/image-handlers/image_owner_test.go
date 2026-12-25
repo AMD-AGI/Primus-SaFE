@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -297,9 +298,6 @@ func TestImportOverAFailedImport(t *testing.T) {
 					ObjectMeta: metav1.ObjectMeta{Name: "old-job", Namespace: common.PrimusSafeNamespace}})
 			}
 			exist := &model.Image{ID: 7, Status: tc.status, CreatedByID: aliceId, SecretID: aliceSecret}
-			m.EXPECT().GetDefaultRegistryInfo(gomock.Any()).Return(&model.RegistryInfo{URL: "harbor"}, nil)
-			m.EXPECT().GetRegistryInfoByUrl(gomock.Any(), host).Return(nil, nil)
-			m.EXPECT().GetImageByTag(gomock.Any(), "harbor/sync/team/app:v1").Return(exist, nil)
 			m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(exist, nil)
 			if tc.status == common.ImageImportFailedStatus {
 				m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).
@@ -320,16 +318,94 @@ func TestImportOverAFailedImport(t *testing.T) {
 				})
 				m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).Return(nil)
 			}
-			res, err := h.importImage(ownerCtx(t, bobId, bobName, http.MethodPost, `{"source":"`+host+`/team/app:v1"}`, nil))
+			res, err := importApp(t, h, m, host, exist)
 			require.NoError(t, err)
 			if !tc.takenOver {
-				require.Equal(t, int32(7), res.(*ImportImageResponse).AlreadyImageID)
+				require.Equal(t, int32(7), res.AlreadyImageID)
 				return
 			}
-			require.Zero(t, res.(*ImportImageResponse).AlreadyImageID)
+			require.Zero(t, res.AlreadyImageID)
 			// The record of the old job is replaced, so that the old job no longer reports on the image.
 			require.Equal(t, []any{int32(9), int32(7), "", ""}, []any{jobs[0].ID, jobs[0].ImageID, jobs[0].JobName, jobs[0].Log})
 			require.NotEmpty(t, jobs[1].JobName)
+		})
+	}
+}
+
+// importApp imports team/app:v1 of the registry as Bob, with exist as the record of the image.
+func importApp(t *testing.T, h *ImageHandler, m *mock_client.MockInterface, host string, exist *model.Image) (*ImportImageResponse, error) {
+	t.Helper()
+	m.EXPECT().GetDefaultRegistryInfo(gomock.Any()).Return(&model.RegistryInfo{URL: "harbor"}, nil)
+	m.EXPECT().GetRegistryInfoByUrl(gomock.Any(), host).Return(nil, nil)
+	m.EXPECT().GetImageByTag(gomock.Any(), "harbor/sync/team/app:v1").Return(exist, nil)
+	res, err := h.importImage(ownerCtx(t, bobId, bobName, http.MethodPost, `{"source":"`+host+`/team/app:v1"}`, nil))
+	if err != nil {
+		return nil, err
+	}
+	return res.(*ImportImageResponse), nil
+}
+
+// An image without a record is recorded and imported. When another request records it first, that image is reported.
+func TestImportANewImage(t *testing.T) {
+	host := imageRegistry(t)
+	m := mock_client.NewMockInterface(gomock.NewController(t))
+	h := ownerHandler(t, m)
+	m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).Times(2).DoAndReturn(func(_ context.Context, image *model.Image) error {
+		image.ID = 3
+		return nil
+	})
+	m.EXPECT().UpsertImageImportJob(gomock.Any(), gomock.Any()).Times(2).DoAndReturn(func(_ context.Context, job *model.ImageImportJob) error {
+		require.Equal(t, int32(3), job.ImageID)
+		return nil
+	})
+	res, err := importApp(t, h, m, host, nil)
+	require.NoError(t, err)
+	require.Zero(t, res.AlreadyImageID)
+	jobs := &batchv1.JobList{}
+	require.NoError(t, h.List(t.Context(), jobs))
+	require.Len(t, jobs.Items, 1)
+
+	m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, *model.Image) error {
+		m.EXPECT().GetImageByTag(gomock.Any(), "harbor/sync/team/app:v1").Return(&model.Image{ID: 7}, nil)
+		return commonerrors.NewAlreadyExist("taken")
+	})
+	res, err = importApp(t, h, m, host, nil)
+	require.NoError(t, err)
+	require.Equal(t, int32(7), res.AlreadyImageID)
+
+	m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).Return(errors.New("down"))
+	_, err = importApp(t, h, m, host, nil)
+	require.ErrorContains(t, err, "down")
+}
+
+// A failed import is left alone when its job record, its job or its image record cannot be read or written.
+func TestImportOverAFailedImportReportsErrors(t *testing.T) {
+	host := imageRegistry(t)
+	failed := &model.Image{ID: 7, Status: common.ImageImportFailedStatus, CreatedByID: aliceId}
+	for name, expect := range map[string]func(h *ImageHandler, m *mock_client.MockInterface){
+		"job record": func(_ *ImageHandler, m *mock_client.MockInterface) {
+			m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(nil, errors.New("down"))
+		},
+		"job": func(h *ImageHandler, m *mock_client.MockInterface) {
+			m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(&model.ImageImportJob{ID: 9, JobName: "old-job"}, nil)
+			clientSet := k8sfake.NewSimpleClientset()
+			clientSet.PrependReactor("get", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("down")
+			})
+			h.clientSet = clientSet
+		},
+		"image record": func(_ *ImageHandler, m *mock_client.MockInterface) {
+			m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(nil, nil)
+			m.EXPECT().TakeOverFailedImage(gomock.Any(), gomock.Any()).Return(false, errors.New("down"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := mock_client.NewMockInterface(gomock.NewController(t))
+			h := ownerHandler(t, m)
+			m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(failed, nil)
+			expect(h, m)
+			_, err := importApp(t, h, m, host, failed)
+			require.ErrorContains(t, err, "down")
 		})
 	}
 }
