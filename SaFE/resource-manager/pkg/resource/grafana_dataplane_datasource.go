@@ -58,6 +58,9 @@ const (
 
 	dataplaneGrafanaResync     = 10 * time.Minute
 	dataplaneGrafanaRetryShort = time.Minute
+	// dataplaneGrafanaRetryRemoval is how soon a cluster is looked at again while grafana-operator
+	// removes the robust-api data source that has its uid.
+	dataplaneGrafanaRetryRemoval = 5 * time.Second
 )
 
 // robustView is what robust discovery tells of a cluster: its robust-api client, nil without one,
@@ -291,8 +294,13 @@ func (r *DataplaneGrafanaReconciler) Reconcile(ctx context.Context, req ctrlrunt
 		return ctrlruntime.Result{}, err
 	}
 	if optedOut {
-		if err := r.removeRobustDatasources(ctx, name); err != nil {
+		gone, err := r.removeRobustDatasources(ctx, name)
+		if err != nil {
 			return ctrlruntime.Result{}, err
+		}
+		if !gone {
+			r.noteSkip(name, "the robust-api data source with its uid is still being removed", nil)
+			return ctrlruntime.Result{RequeueAfter: dataplaneGrafanaRetryRemoval}, nil
 		}
 	}
 	if err := r.applyDatasource(ctx, r.datasource(name, reader)); err != nil {
@@ -435,24 +443,36 @@ func (r *DataplaneGrafanaReconciler) uidTaken(ctx context.Context, cluster strin
 }
 
 // removeRobustDatasources deletes the robust-api data sources the addon controller wrote for a
-// cluster; one of the same name it does not own is left.
-func (r *DataplaneGrafanaReconciler) removeRobustDatasources(ctx context.Context, cluster string) error {
+// cluster; one of the same name it does not own is left. It tells whether the one with the cluster's
+// uid is gone: an object with grafana-operator's finalizer stays until the operator has removed the
+// data source from Grafana, which it does by uid. A data source of that uid written before then can be
+// what a retried removal deletes.
+func (r *DataplaneGrafanaReconciler) removeRobustDatasources(ctx context.Context, cluster string) (bool, error) {
 	resource := r.dyn.Resource(grafanaDatasourceGVR).Namespace(r.namespace)
+	gone := true
 	for _, suffix := range robustDatasourceSuffixes {
 		name := cluster + suffix
 		existing, err := resource.Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) || (err == nil && !syncerOwns(existing)) {
 			continue
 		}
-		if err == nil {
-			err = resource.Delete(ctx, name, metav1.DeleteOptions{})
+		if err == nil && existing.GetDeletionTimestamp() == nil {
+			if err = resource.Delete(ctx, name, metav1.DeleteOptions{}); err == nil {
+				klog.InfoS("deleted the robust-api Grafana data source of a cluster kept off robust-api", "datasource", name)
+				_, err = resource.Get(ctx, name, metav1.GetOptions{})
+			}
 		}
-		if err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete the robust-api data source %s: %w", name, err)
+		if apierrors.IsNotFound(err) {
+			continue
 		}
-		klog.InfoS("deleted the robust-api Grafana data source of a cluster kept off robust-api", "datasource", name)
+		if err != nil {
+			return false, fmt.Errorf("delete the robust-api data source %s: %w", name, err)
+		}
+		if datasourceUID(existing) == cluster {
+			gone = false
+		}
 	}
-	return nil
+	return gone, nil
 }
 
 func dataplaneLabels(cluster string) map[string]string {
