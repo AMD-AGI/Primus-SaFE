@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -100,8 +101,12 @@ func (h *ImageHandler) deleteImage(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 
-	if err := h.dbClient.DeleteImage(c, imageID, c.GetString(common.UserId)); err != nil {
+	deleted, err := h.dbClient.DeleteImage(c, existImage, c.GetString(common.UserId))
+	if err != nil {
 		return nil, err
+	}
+	if !deleted {
+		return nil, imageChanged()
 	}
 
 	// Best-effort cleanup so a deleted image is no longer pullable and any in-flight
@@ -142,17 +147,7 @@ func (h *ImageHandler) cleanupImportedImage(ctx context.Context, image *model.Im
 	}
 
 	// Cancel any in-flight import Job.
-	if importJob.JobName != "" {
-		job := &batchv1.Job{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      importJob.JobName,
-				Namespace: common.PrimusSafeNamespace,
-			},
-		}
-		if err := h.Client.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
-			klog.ErrorS(err, "best-effort import job delete failed", "job", importJob.JobName)
-		}
-	}
+	h.deleteImportJob(ctx, importJob.JobName)
 
 	// Remove the import job DB record so no orphan row survives the deleted image.
 	if err := h.dbClient.DeleteImageImportJob(ctx, importJob.ID); err != nil {
@@ -777,30 +772,37 @@ func (h *ImageHandler) importImage(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if existImageID != 0 {
-		return alreadyImported(existImageID), nil
-	}
-
-	// Create image record
 	dbImage := newImportedImage(imageInfo, body.SecretId, c.GetString(common.UserId), c.GetString(common.UserName))
-	if existImageID, err = h.recordImportedImage(c, dbImage); err != nil {
-		return nil, err
-	}
-	if existImageID != 0 {
-		return alreadyImported(existImageID), nil
-	}
-
-	// Create import job record
 	importImageInfo := &model.ImageImportJob{
 		SrcTag:    imageInfo.SourceImageName,
 		DstName:   imageInfo.DestImageName,
 		Os:        imageInfo.Os,
 		Arch:      imageInfo.Arch,
 		CreatedAt: time.Now().UTC(),
-		ImageID:   dbImage.ID,
 	}
-	if err := h.dbClient.UpsertImageImportJob(c, importImageInfo); err != nil {
-		return nil, err
+	if existImageID != 0 {
+		// A failed import does not keep others from importing the image
+		takenOver, err := h.takeOverFailedImport(c, existImageID, dbImage, importImageInfo)
+		if err != nil {
+			return nil, err
+		}
+		if !takenOver {
+			return alreadyImported(existImageID), nil
+		}
+	} else {
+		// Create image record
+		if existImageID, err = h.recordImportedImage(c, dbImage); err != nil {
+			return nil, err
+		}
+		if existImageID != 0 {
+			return alreadyImported(existImageID), nil
+		}
+
+		// Create import job record
+		importImageInfo.ImageID = dbImage.ID
+		if err := h.dbClient.UpsertImageImportJob(c, importImageInfo); err != nil {
+			return nil, err
+		}
 	}
 
 	// Dispatch Kubernetes job (pass userSecret to avoid re-fetching)
@@ -810,17 +812,43 @@ func (h *ImageHandler) importImage(c *gin.Context) (interface{}, error) {
 	}
 
 	// Update status to importing
-	dbImage.Status = common.ImageImportingStatus
-	if err := h.dbClient.UpsertImage(c, dbImage); err != nil {
-		return nil, err
-	}
-
-	importImageInfo.JobName = job.Name
-	if err := h.dbClient.UpsertImageImportJob(c, importImageInfo); err != nil {
+	if err := h.startImport(c, importImageInfo, job.Name); err != nil {
 		return nil, err
 	}
 
 	return &ImportImageResponse{}, nil
+}
+
+// startImport records the dispatched Kubernetes Job jobName as the one that imports the image. It stops that Job and
+// returns a conflict when the image was deleted, or its import changed, after job was read.
+func (h *ImageHandler) startImport(ctx context.Context, job *model.ImageImportJob, jobName string) error {
+	started, err := h.dbClient.UpdateImport(ctx, job, jobName, common.ImageImportingStatus)
+	if err == nil && !started {
+		err = imageChanged()
+	}
+	if err != nil {
+		h.deleteImportJob(ctx, jobName)
+	}
+	return err
+}
+
+// deleteImportJob deletes the Kubernetes Job of an import and its pods. It is best-effort, and goes on when the request
+// that ctx belongs to ends.
+func (h *ImageHandler) deleteImportJob(ctx context.Context, name string) {
+	if name == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: common.PrimusSafeNamespace}}
+	if err := h.Client.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
+		klog.ErrorS(err, "best-effort import job delete failed", "job", name)
+	}
+}
+
+// imageChanged is the error of an operation on an image that another request changed meanwhile.
+func imageChanged() error {
+	return commonerrors.NewConflict("the image was deleted or imported again by another request")
 }
 
 // alreadyImported is the answer to an import of an image that is already recorded.
@@ -847,6 +875,41 @@ func (h *ImageHandler) recordImportedImage(ctx context.Context, image *model.Ima
 		return 0, err
 	}
 	return existImageID, nil
+}
+
+// takeOverFailedImport makes image and job the records of the failed import with the given image id, whoever started it.
+// It reports false, and changes nothing, when that import has not failed or its job may still start another pod.
+func (h *ImageHandler) takeOverFailedImport(ctx context.Context, id int32, image *model.Image, job *model.ImageImportJob) (bool, error) {
+	existImage, err := h.dbClient.GetImage(ctx, id)
+	if err != nil || existImage == nil || existImage.Status != common.ImageImportFailedStatus {
+		return false, err
+	}
+	failedJob, err := h.dbClient.GetImportImageByImageID(ctx, id)
+	// Without a job name, another import has just taken the record over
+	if err != nil || failedJob == nil || failedJob.JobName == "" {
+		return false, err
+	}
+	if failed, err := h.importJobFailed(ctx, failedJob.JobName); err != nil || !failed {
+		return false, err
+	}
+	image.ID, job.ID, job.ImageID = id, failedJob.ID, id
+	takenOver, err := h.dbClient.TakeOverFailedImport(ctx, image, job, failedJob.JobName)
+	if takenOver {
+		klog.Infof("user %s takes over the failed import of image %s from user %s", image.CreatedByID, image.Tag, existImage.CreatedByID)
+	}
+	return takenOver, err
+}
+
+// importJobFailed reports whether the Kubernetes Job of a failed import has ended. The image is marked as failed with the
+// first failed pod, while the Job starts others up to its backoff limit. A Job that is gone has ended.
+func (h *ImageHandler) importJobFailed(ctx context.Context, name string) (bool, error) {
+	job, err := h.clientSet.BatchV1().Jobs(common.PrimusSafeNamespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+	}
+	return slices.ContainsFunc(job.Status.Conditions, func(cond batchv1.JobCondition) bool {
+		return cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue
+	}), nil
 }
 
 // newImportedImage returns the record of an image a user imports. secretId is the secret the source registry is read
@@ -884,6 +947,11 @@ func (h *ImageHandler) retryDispatchImportImageJob(c *gin.Context) (interface{},
 		return nil, err
 	}
 
+	// The import job is read first: while it keeps its job name, the image read after it belongs to the same import.
+	importImage, err := h.dbClient.GetImportImageByImageID(c, id)
+	if err != nil {
+		return nil, err
+	}
 	existImage, err := h.dbClient.GetImage(c, id)
 	if err != nil {
 		return nil, err
@@ -892,11 +960,6 @@ func (h *ImageHandler) retryDispatchImportImageJob(c *gin.Context) (interface{},
 		return nil, commonerrors.NewNotFound("get image by id", strconv.Itoa(int(id)))
 	}
 	if err = h.authorizeCreator(c, existImage.CreatedByID, existImage.CreatedBy); err != nil {
-		return nil, err
-	}
-
-	importImage, err := h.dbClient.GetImportImageByImageID(c, existImage.ID)
-	if err != nil {
 		return nil, err
 	}
 	if importImage == nil {
@@ -916,16 +979,11 @@ func (h *ImageHandler) retryDispatchImportImageJob(c *gin.Context) (interface{},
 	if err != nil {
 		return nil, err
 	}
-
-	existImage.Status = common.ImageImportingStatus
-	if err := h.dbClient.UpsertImage(c, existImage); err != nil {
+	if err := h.startImport(c, importImage, job.Name); err != nil {
 		return nil, err
 	}
-
-	importImage.JobName = job.Name
-	if err := h.dbClient.UpsertImageImportJob(c, importImage); err != nil {
-		return nil, err
-	}
+	// The new job replaces the previous one, which may still run
+	h.deleteImportJob(c, importImage.JobName)
 	return nil, nil
 }
 

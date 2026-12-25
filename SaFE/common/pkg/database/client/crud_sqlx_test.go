@@ -156,5 +156,5 @@ func TestImageCRUD(t *testing.T) {
 	_, _ = c.GetImageByTag(ctx, "tag")
 	_, _, _ = c.SelectImages(ctx, &ImageFilter{})
 	_, _ = c.GetImage(ctx, 1)
-	_ = c.DeleteImage(ctx, 1, "user")
+	_, _ = c.DeleteImage(ctx, &dbmodel.Image{ID: 1}, "user")
 }

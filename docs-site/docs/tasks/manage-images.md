@@ -53,7 +53,8 @@ pull it from inside the cluster. To pre-pull it onto nodes as well, see
 4. Click **Confirm**. The platform checks that the source exists and can be read, then starts the
    import in the background and closes the dialog. If an image with the same imported name already
    exists, the console shows the warning `Image already existed. We don't need to import it again.`
-   and starts nothing.
+   and starts nothing. A version whose import `Failed` does not count; see
+   [Import status, Retry and duplicates](#import-status-retry-and-duplicates).
 5. Watch the **Status** of the version: `Importing`, then `Ready`. Click the version to open
    **Import Progress**, which shows per-layer progress and logs. Once it is `Ready`, choose it with
    **Select** in a create form.
@@ -135,9 +136,10 @@ expect:
 | `Ready` | The image is in the registry and appears in **Select**. |
 | `Failed` | The import job failed. Open the version and check its logs. |
 
-The row action **Retry** is enabled only for `Pending` versions. A `Failed` version still counts as
-an existing image, so importing the same source again only reports it as already existing. To start
-over, **Delete** the version and import again. Over the API,
+The row action **Retry** is enabled only for `Pending` versions. To start over after a `Failed`
+import, import the image again. Any user can do this, not only the one whose import failed: the
+version then belongs to the user of the new import. A failed import first retries on its own for
+some minutes, and until it has ended the image is still reported as already existing. Over the API,
 `PUT /api/v1/images/<id>/importing:retry` runs the import again for an existing record. Only the user
 who imported the version, or a system administrator, can retry or delete it.
 
