@@ -158,7 +158,31 @@ func newAlertHandler(t *testing.T, objs ...client.Object) (*Handler, *v1.User, *
 	h, admin, _ := newAlertCenterHandler(t, db, append(alertObjects(), objs...)...)
 	readers := alertReaders()
 	useAlertReaders(t, readers)
+	// Only the alert of an AlertRule is looked up, and only for an administrator.
+	db.EXPECT().SelectFaults(gomock.Any(), gomock.Any(), gomock.Any(), 1, 0).DoAndReturn(
+		func(_ context.Context, q sqrl.Sqlizer, _ []string, _, _ int) ([]*dbclient.Fault, error) {
+			_, args, err := q.ToSql()
+			require.NoError(t, err)
+			assert.Equal(t, []interface{}{"ccs300", "alert", "alert-gpu-hang", `[{"id":"ccs300.aaaaaaaaaaaaaaaa"}]`}, args)
+			return []*dbclient.Fault{{Uid: "fault-1"}}, nil
+		}).AnyTimes()
 	return h, admin, db, readers
+}
+
+// The detail of a rule's alert names its fault, for administrators.
+func TestGetAlertNamesItsFault(t *testing.T) {
+	h, admin, db, readers := newAlertHandler(t)
+	workloadRows(db)
+	db.EXPECT().ListDeliveries(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, int64(0), nil).AnyTimes()
+	ofRule := gpuHang
+	ofRule.Labels = map[string]string{"node": "gpu-1", "rule": ofRule.AlertName}
+	readers["ccs300"].alerts = []dataplaneclient.Alert{ofRule}
+	got := decodeAs[view.AlertDetail](t, call(t, h.GetAlert, admin, http.MethodGet, "ccs300.aaaaaaaaaaaaaaaa", "", nil, nil).Body.Bytes())
+	assert.Equal(t, &view.AlertFaultRef{ID: "fault-1", State: "Open"}, got.Fault)
+
+	readers["ccs300"].alerts = []dataplaneclient.Alert{gpuHang}
+	got = decodeAs[view.AlertDetail](t, call(t, h.GetAlert, admin, http.MethodGet, "ccs300.aaaaaaaaaaaaaaaa", "", nil, nil).Body.Bytes())
+	assert.Nil(t, got.Fault, "an alert that no AlertRule raised")
 }
 
 func ids(items []view.AlertItem) []string {

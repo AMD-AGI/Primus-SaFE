@@ -21,7 +21,9 @@ type AlertRuleSpec struct {
 	Labels       map[string]string       `json:"labels,omitempty"`
 	Annotations  map[string]string       `json:"annotations,omitempty"`
 	Notification *v1.AlertNotification   `json:"notification,omitempty"`
-	Disabled     bool                    `json:"disabled"`
+	// Fault makes the rule's alerts a Fault of their node. A PUT without it takes it away, as with every field.
+	Fault    *v1.AlertFault `json:"fault,omitempty"`
+	Disabled bool           `json:"disabled"`
 	// Generation is the generation of the spec the item was read at. A PUT that carries it is refused with 409 when
 	// the spec changed since; the controller's writes of the status do not change it. One without it replaces the
 	// rule whatever its generation.
@@ -52,6 +54,16 @@ type AlertRuleItem struct {
 	SyncedCount   int                         `json:"syncedCount"`
 	ClusterStatus []v1.AlertRuleClusterStatus `json:"clusterStatus"`
 	CreationTime  string                      `json:"creationTime"`
+	// FaultStatus is left out for a rule without a fault block.
+	FaultStatus *AlertRuleFaultStatus `json:"faultStatus,omitempty"`
+}
+
+// AlertRuleFaultStatus counts the Faults of a rule that have not ended, the nodes they isolate, and the firing alerts
+// that make none because they name no node of their cluster.
+type AlertRuleFaultStatus struct {
+	OpenFaults        int `json:"openFaults"`
+	IsolatedNodes     int `json:"isolatedNodes"`
+	AlertsWithoutNode int `json:"alertsWithoutNode"`
 }
 
 type ListAlertRuleResponse struct {
@@ -199,6 +211,8 @@ type NotificationDeliveryItem struct {
 	// status merged, the alert whose notification told of this one.
 	MergedAlerts []string `json:"mergedAlerts,omitempty"`
 	MergedInto   string   `json:"mergedInto,omitempty"`
+	// FaultID is the fault a delivery of kind fault is about; it has no alertId.
+	FaultID string `json:"faultId,omitempty"`
 }
 
 type ListNotificationDeliveryResponse struct {
@@ -266,6 +280,14 @@ type AlertDetail struct {
 	Annotations map[string]string          `json:"annotations"`
 	Events      []AlertEvent               `json:"events"`
 	Deliveries  []NotificationDeliveryItem `json:"deliveries"`
+	// Fault is the latest fault the alert is part of, for administrators; left out without one.
+	Fault *AlertFaultRef `json:"fault,omitempty"`
+}
+
+// AlertFaultRef names a fault, which GET /faults/{id} returns.
+type AlertFaultRef struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
 }
 
 // AlertSummaryResponse counts the alerts by state and severity.
