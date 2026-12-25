@@ -771,12 +771,14 @@ func buildPersistentVolumeMounts(workload *v1.Workload, workspace *v1.Workspace)
 		maxId++
 		volumeName := v1.GenFullVolumeId(v1.HOSTPATH, maxId)
 		_, subPath, readOnly := hostPathSource(workload, workspace, hostpath)
-		readOnly = readOnly || sandboxHostPathReadOnly(workload, workspace, hostpath) ||
+		readOnly = readOnly || v1.IsReadOnlyHostPath(workload, hostpath) ||
+			sandboxHostPathReadOnly(workload, workspace, hostpath) ||
 			(v1.IsWorkspaceStorageReadOnly(workload) && hostPathInWorkspaceVolume(workspace, hostpath))
 		volumeMount := buildVolumeMount(volumeName, hostpath, subPath, "", readOnly, false)
-		// A read-only entry of a sandbox on the cluster's own nodes is read-only with the mounts
-		// below it, where the node's runtime supports it.
-		if readOnly && commonworkload.IsSandBox(workload) && !isExternalWorkload(workload) {
+		// A read-only entry of a sandbox, or one its annotation makes read-only, is read-only on the
+		// cluster's own nodes with the mounts below it, where the node's runtime supports it.
+		if readOnly && !isExternalWorkload(workload) &&
+			(commonworkload.IsSandBox(workload) || v1.IsReadOnlyHostPath(workload, hostpath)) {
 			volumeMount.(map[string]interface{})["recursiveReadOnly"] = string(corev1.RecursiveReadOnlyIfPossible)
 		}
 		volumeMounts = append(volumeMounts, volumeMount)

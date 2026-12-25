@@ -24,9 +24,11 @@ Request (`POST`, `application/x-www-form-urlencoded`, HTTP Basic with the client
 token=<bearer token, or the session cookie's value when there is no bearer token>
 user_type=<userType, when the request has one>
 client_ip=203.0.113.7
+scoped_keys=true
+key_directories=true
 ```
 
-`user_type` and `client_ip` are extensions: the first says what kind of session an opaque token is, the second is the caller's address, for an API key's IP allow list. Response (`200`, JSON):
+`user_type`, `client_ip`, `scoped_keys` and `key_directories` are extensions: the first says what kind of session an opaque token is, the second is the caller's address, for an API key's IP allow list, and the last two say that the apiserver limits an API key to the `scope` and the `directories` of its answer. Response (`200`, JSON):
 
 ```json
 {"active": true, "iss": "https://iam.example.com", "sub": "user-id", "username": "alice@example.com", "name": "Alice",
@@ -39,6 +41,7 @@ client_ip=203.0.113.7
 * `sub` is the SaFE user id; the endpoint decides it. An active answer without one is refused.
 * `name` (else `username`), `email` (else `username` when it looks like an email), `jti`, and `exp` (unix seconds) describe the credential.
 * `groups` and `roles` are both group names for `auth.group_mappings`, once each; a name no mapping lists grants nothing.
+* `directories` limits an API key (`token_type` `api_key`) to directories: a list of `{"workspace", "path", "read_only"}` (see [API keys limited to directories](#api-keys-limited-to-directories)). An answer with a directory that is not a clean absolute path below `/`, or without a workspace, or with one directory inside another, also of another workspace, is treated like an unreadable answer (`503`).
 * `teams` is the ids of the identity service teams the user belongs to (see [Teams](#teams)).
 * `act` marks a delegated credential: the actor is `act.client_id`, else `act.sub`. An `act` that names no actor is refused rather than read as a direct login. `scope` is the space-separated scope of a delegated credential.
 * `restricted: true` freezes the user for the request.
@@ -48,6 +51,16 @@ client_ip=203.0.113.7
 ### stale_if_error
 
 If the introspection endpoint cannot answer, a credential it **accepted** before keeps working for `stale_if_error` after its `cache_ttl` (default `30m`, set `-1` to turn it off), but never past its own `exp`. A credential it never accepted gets `503`. Revocation during an outage therefore takes effect after at most `cache_ttl + stale_if_error`. Each such request increments `safe_apiserver_auth_stale_served_total`, which is worth alerting on.
+
+### API keys limited to directories
+
+An API key whose answer has `directories` works only with workloads that mount nothing but these directories, in the workspace each is listed for. It is a scoped API key, with the capability exclusions and scopes of one.
+
+* **Creating and resuming a workload** needs `useWorkspaceStorage: false`, and each `hostpath` entry must be one of the directories, not a path below one: what is below a directory that a workload writes can be a symlink to another place. A `read_only` directory is mounted read-only; a file system mounted below it on the node is read-only too where the container runtime supports recursive read-only mounts, and on external capacity it is not. The node paths that the template of a kind mounts, such as `/var/log`, are empty volumes in such a workload. A privileged workload, one with Docker in Pod or a secret other than an image pull secret, the kinds that run privileged containers, and the kinds whose Pods read the other Pods of the workspace (MonarchJob, InferaDeployment, DynamoDeployment) are refused.
+* **Changing a workload and opening a web shell in it** need a workload that was created with such a key and mounts no more than the directories of this one. A `read_only` directory that the workload mounts read-write is more. A workload into whose environment another credential puts a secret value is closed to such keys from then on.
+* **Other routes**: the key reads, with the credentials in the environment of workloads hidden also from their owner, calls models with the scope for it, stops and deletes workloads, and gets `403` for everything else that changes something, such as ops jobs and model deployments.
+
+Directories of different keys are not compared: give no key a directory inside one that another key can write. The apiserver marks the mounts and job-manager applies the marks, so upgrade job-manager no later than the apiserver, and issue such keys once the whole release has rolled out.
 
 ## Users and roles
 

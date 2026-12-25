@@ -271,6 +271,10 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 			apimetrics.AuthFailuresTotal.WithLabelValues("scoped_key_scope").Inc()
 			return true, commonerrors.NewForbidden("the API key scope does not allow this operation")
 		}
+		if len(id.Directories) > 0 && !extauth.DirectoryKeyAllows(c.Request) {
+			apimetrics.AuthFailuresTotal.WithLabelValues("scoped_key_directories").Inc()
+			return true, commonerrors.NewForbidden("this operation is not available with an API key limited to directories")
+		}
 	}
 
 	user, err := st.provision(c.Request.Context(), id)
@@ -278,7 +282,8 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 		return true, err
 	}
 
-	c.Request = c.Request.WithContext(extauth.WithOverlay(c.Request.Context(), st.overlay(c.Request.Context(), id)))
+	ctx := extauth.WithOverlay(c.Request.Context(), st.overlay(c.Request.Context(), id))
+	c.Request = c.Request.WithContext(extauth.WithKeyDirectories(ctx, id.Directories))
 	userType := UserTypeExternal
 	if id.Delegated() {
 		userType = UserTypeDelegated

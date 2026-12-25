@@ -51,6 +51,10 @@ func (h *SshHandler) SessionConn(ctx context.Context, sessionInfo *SessionInfo) 
 		if err = refuseLimitedSession(sessionInfo, workload); err == nil {
 			err = h.authUserAsRequestIdentity(ctx, sessionInfo.userInfo, workload)
 		}
+		if err == nil {
+			// The shell sees everything the workload mounts.
+			err = authority.CheckKeyDirectories(ctx, workload)
+		}
 	} else {
 		err = h.authUser(ctx, sessionInfo.userInfo, workload)
 	}

@@ -243,6 +243,11 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 			"workspace", workload.Spec.Workspace, "user", c.GetString(common.UserName))
 		return nil, err
 	}
+	if err = authority.LimitToKeyDirectories(c.Request.Context(), workload); err != nil {
+		klog.ErrorS(err, "failed to auth workload mounts", "workload", workload.Name,
+			"hostpath", workload.Spec.Hostpath, "user", c.GetString(common.UserName))
+		return nil, err
+	}
 	authority.IsolateWorkload(c.Request.Context(), requestUser, workload)
 	priorityKind := generatePriority(workload.Spec.Priority)
 	if err = h.authWorkloadAction(c, workload, v1.CreateVerb, priorityKind, requestUser, roles); err != nil {
@@ -296,6 +301,11 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 			return nil, err
 		}
 		workload.Spec.Secrets[i].Type = v1.SecretType(v1.GetSecretType(secret))
+	}
+	if err = authority.CheckKeyDirectories(c.Request.Context(), workload); err != nil {
+		klog.ErrorS(err, "failed to auth workload for the API key", "workload", workload.Name,
+			"user", c.GetString(common.UserName))
+		return nil, err
 	}
 	if v1.GetUserId(workload) == "" {
 		v1.SetLabel(workload, v1.UserIdLabel, requestUser.Name)
@@ -700,8 +710,12 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 
 	if err = backoff.ConflictRetry(func() error {
 		var innerError error
+		storedEnv := adminWorkload.Spec.Env
 		if innerError = applyWorkloadPatch(adminWorkload, req); innerError != nil {
 			return innerError
+		}
+		if addsCredentialEnv(adminWorkload.Spec.Env, storedEnv) {
+			authority.CloseToKeyDirectories(ctx, adminWorkload)
 		}
 		timeoutChange.apply(adminWorkload)
 		if innerError = h.updateWorkload(ctx, adminWorkload, requestUser, req); innerError == nil {
@@ -711,6 +725,10 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 			adminWorkload, _ = h.getAdminWorkload(ctx, name)
 			if adminWorkload == nil {
 				return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("The workload %s is not found", name))
+			}
+			// The change it met may have closed the workload to the key.
+			if err := authority.CheckKeyDirectories(ctx, adminWorkload); err != nil {
+				return err
 			}
 		}
 		return innerError
@@ -741,6 +759,10 @@ func (h *Handler) authWorkloadUpdate(c *gin.Context, adminWorkload *v1.Workload,
 	var err error
 	var change *runtimeChange
 	if err = h.authWorkloadAction(c, adminWorkload, v1.UpdateVerb, v1.WorkloadKind, requestUser, roles); err != nil {
+		return nil, err
+	}
+	// What a change puts into the workload runs with the mounts the workload has.
+	if err = authority.CheckKeyDirectories(c.Request.Context(), adminWorkload); err != nil {
 		return nil, err
 	}
 	if request.Priority != nil && *request.Priority != adminWorkload.Spec.Priority {
@@ -2236,8 +2258,9 @@ const RedactedEnvValue = "******"
 // Being allowed to get the workload is not enough: workspace members and any
 // role granted to all users ("*") can get workloads they do not own, and env
 // commonly carries the owner's credentials.
+// An API key limited to directories never sees them: it reads no secret of its user.
 func (h *Handler) canSeeWorkloadSecrets(ctx context.Context, user *v1.User, ownerId string) bool {
-	if user == nil {
+	if user == nil || len(extauth.KeyDirectories(ctx)) > 0 {
 		return false
 	}
 	if ownerId != "" && user.Name == ownerId {
@@ -2288,6 +2311,16 @@ func refuseEvaluationKeySecretElsewhere(workload *v1.Workload, secret *corev1.Se
 // with a password in it.
 func isCredentialEnv(name, value string) bool {
 	return middleware.IsCredentialName(name) || middleware.HasURLPassword(value)
+}
+
+// addsCredentialEnv reports whether env holds a credential that stored does not.
+func addsCredentialEnv(env, stored map[string]string) bool {
+	for k, v := range env {
+		if old, ok := stored[k]; (!ok || old != v) && isCredentialEnv(k, v) {
+			return true
+		}
+	}
+	return false
 }
 
 // redactEnvValues keeps every env key and every value that is plain configuration
@@ -2626,7 +2659,13 @@ func (h *Handler) resumeWorkload(c *gin.Context) (interface{}, error) {
 	// back: the stored env values are kept, so the owner's workload is not restarted
 	// with the mask in place of its credentials. Its secrets are those the caller
 	// names, authorized against the caller below, as before.
-	if !h.canSeeWorkloadSecrets(ctx, requestUser, req.UserEntity.Id) {
+	if len(extauth.KeyDirectories(ctx)) > 0 {
+		// Put into the workload, the stored values could be read there by the key.
+		if key, found := redactedEnvKey(req.Env); found {
+			return nil, commonerrors.NewBadRequest(fmt.Sprintf(
+				"env.%s holds the hidden value %q; set its value", key, RedactedEnvValue))
+		}
+	} else if !h.canSeeWorkloadSecrets(ctx, requestUser, req.UserEntity.Id) {
 		if body, err = restoreRedactedResumeBody(body, req, dbWorkload); err != nil {
 			return nil, commonerrors.NewBadRequest(err.Error())
 		}

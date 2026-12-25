@@ -53,6 +53,9 @@ type Identity struct {
 	// ScopedKey is set when the credential is an API key limited to Scopes. A scoped key is subject to the
 	// capability exclusions in Forbidden and to its scopes, as a delegated credential is.
 	ScopedKey bool
+	// Directories are the directories the workloads of an API key are limited to; a key that has some is a
+	// ScopedKey. Empty: the key is not limited to directories.
+	Directories []KeyDirectory
 	// Jti identifies the credential, for the audit log.
 	Jti string
 	// Restricted asks SaFE to treat the user as frozen, in addition to the user record.
