@@ -76,10 +76,11 @@ type FaultAlert struct {
 	ID string `json:"id"`
 	// StartsAt is when its last firing began.
 	StartsAt metav1.Time `json:"startsAt"`
-	// ResolvedAt is when it resolved; empty while it fires, and for one whose source stopped reporting it.
+	// ResolvedAt is when it resolved; empty while it fires, and while it is stale.
 	// +optional
 	ResolvedAt *metav1.Time `json:"resolvedAt,omitempty"`
-	// Stale is set while the alert is over only because its source stopped reporting it, which is not a recovery.
+	// Stale is set while the alert is over only because its source stopped reporting it, or because its object went
+	// before it resolved, neither of which is a recovery.
 	// +optional
 	Stale bool `json:"stale,omitempty"`
 }
@@ -99,7 +100,8 @@ type FaultStatus struct {
 	// RecoveredAt is since when every alert has been resolved.
 	// +optional
 	RecoveredAt *metav1.Time `json:"recoveredAt,omitempty"`
-	// NotifiedAt is when the rule's channels were told that a limit kept the node from being isolated.
+	// NotifiedAt is when the rule's channels were told that a limit kept the node from being isolated, or that only
+	// stale alerts keep it isolated.
 	// +optional
 	NotifiedAt *metav1.Time `json:"notifiedAt,omitempty"`
 }

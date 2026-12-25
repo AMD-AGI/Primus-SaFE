@@ -23,7 +23,8 @@ type FaultStatusApplyConfiguration struct {
 	AlertCount *int32                         `json:"alertCount,omitempty"`
 	// RecoveredAt is since when every alert has been resolved.
 	RecoveredAt *metav1.Time `json:"recoveredAt,omitempty"`
-	// NotifiedAt is when the rule's channels were told that a limit kept the node from being isolated.
+	// NotifiedAt is when the rule's channels were told that a limit kept the node from being isolated, or that only
+	// stale alerts keep it isolated.
 	NotifiedAt *metav1.Time `json:"notifiedAt,omitempty"`
 }
 

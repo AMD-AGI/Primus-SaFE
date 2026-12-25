@@ -107,12 +107,13 @@ spec:
                       type: string
                     resolvedAt:
                       description: ResolvedAt is when it resolved; empty while it
-                        fires, and for one whose source stopped reporting it.
+                        fires, and while it is stale.
                       format: date-time
                       type: string
                     stale:
-                      description: Stale is set while the alert is over only because
-                        its source stopped reporting it, which is not a recovery.
+                      description: |-
+                        Stale is set while the alert is over only because its source stopped reporting it, or because its object went
+                        before it resolved, neither of which is a recovery.
                       type: boolean
                     startsAt:
                       description: StartsAt is when its last firing began.
@@ -127,8 +128,9 @@ spec:
                 - id
                 x-kubernetes-list-type: map
               notifiedAt:
-                description: NotifiedAt is when the rule's channels were told that
-                  a limit kept the node from being isolated.
+                description: |-
+                  NotifiedAt is when the rule's channels were told that a limit kept the node from being isolated, or that only
+                  stale alerts keep it isolated.
                 format: date-time
                 type: string
               phase:

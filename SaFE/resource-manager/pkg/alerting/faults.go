@@ -197,6 +197,7 @@ func (d *Dispatcher) syncClusterFaults(ctx context.Context, cluster string, rule
 			continue
 		}
 		held = appendHeldBack(held, updated, of, rule)
+		held = appendOnlyStale(held, updated, of, rule, nodeList.Items)
 	}
 
 	names := make([]string, 0, len(groups))
@@ -338,7 +339,9 @@ func (d *Dispatcher) updateFault(ctx context.Context, cluster string, f *v1.Faul
 
 // recordAlerts brings a Fault's alerts up to date with the cluster's and reports whether one is not over. An alert
 // whose source stopped reporting it is not over while its rule runs there: vmalert or the metrics store may be down.
-// It is once it fires again and resolves, or its rule no longer runs on the cluster.
+// Nor is one whose object went before it was seen resolved: dataplane-api deletes the objects of firing alerts too, those
+// beyond its limit and all of them when its database is rebuilt. Both are over once their source reports them resolved,
+// or their rule no longer runs on the cluster.
 func recordAlerts(st *v1.FaultStatus, cluster string, alerts []*v1.Alert, running bool, now metav1.Time) bool {
 	alerts = slices.Clone(alerts)
 	sort.Slice(alerts, func(i, j int) bool { return alerts[i].Name < alerts[j].Name })
@@ -384,9 +387,10 @@ func recordAlerts(st *v1.FaultStatus, cluster string, alerts []*v1.Alert, runnin
 	}
 	for i := range st.Alerts {
 		e := &st.Alerts[i]
-		// The object of an alert is deleted a day after it resolved; a stale one stays stale without it.
-		if !seen[e.ID] && e.ResolvedAt == nil && (!e.Stale || !running) {
-			e.ResolvedAt, e.Stale = &now, false
+		if !seen[e.ID] && e.ResolvedAt == nil {
+			if e.Stale = running; !running {
+				e.ResolvedAt = &now
+			}
 		}
 		open = open || e.ResolvedAt == nil
 	}
@@ -453,11 +457,16 @@ func hasTaint(action string) bool {
 	return slices.Contains(strings.Split(action, ","), common.TaintAction)
 }
 
-// heldBack is a Fault a limit kept from isolating its node, whose rule's channels are to be told.
+// onlyStale is the reason of a heldBack whose Fault isolates its node for alerts that are all resolved or stale.
+const onlyStale = "OnlyStale"
+
+// heldBack is a Fault whose rule's channels are to be told of its node: a limit kept it from being isolated, or it stays
+// isolated for alerts nobody reports any more. reason is the Fault's NotIsolatedReason, or onlyStale.
 type heldBack struct {
-	fault *v1.Fault
-	alert *v1.Alert
-	rule  *v1.AlertRule
+	fault  *v1.Fault
+	alert  *v1.Alert
+	rule   *v1.AlertRule
+	reason string
 }
 
 // appendHeldBack appends a Fault whose channels have not been told that a limit kept it from isolating its node.
@@ -466,16 +475,51 @@ func appendHeldBack(held []heldBack, f *v1.Fault, alerts []*v1.Alert, rule *v1.A
 		f.Spec.NotIsolatedReason != v1.FaultHourlyLimit && f.Spec.NotIsolatedReason != v1.FaultClusterLimit {
 		return held
 	}
-	return append(held, heldBack{fault: f, alert: alerts[0], rule: rule})
+	return append(held, heldBack{fault: f, alert: alerts[0], rule: rule, reason: f.Spec.NotIsolatedReason})
 }
 
-// notifyHeldBack tells the channels of each rule, in one notification, of its nodes a limit kept from being isolated:
-// nothing isolates them later on its own. When many nodes fail at once, this is one message, not one a node.
+// appendOnlyStale appends a Fault that would have ended but for its stale alerts, when its channels have not been told: a
+// vmalert that restarted no longer knows them, so none may ever report them resolved, and a person has to stop the Fault.
+func appendOnlyStale(held []heldBack, f *v1.Fault, alerts []*v1.Alert, rule *v1.AlertRule, nodes []v1.Node) []heldBack {
+	if f == nil || rule == nil || f.Spec.Action == "" || !f.Spec.IsAutoRepairEnabled || f.Status.NotifiedAt != nil ||
+		slices.ContainsFunc(alerts, func(a *v1.Alert) bool { return a.Status.State == v1.AlertStateFiring }) {
+		return held
+	}
+	var since *metav1.Time
+	for i := range f.Status.Alerts {
+		switch a := &f.Status.Alerts[i]; {
+		case a.ResolvedAt != nil:
+		case !a.Stale:
+			return held
+		case since == nil || a.StartsAt.Before(since):
+			since = &a.StartsAt
+		}
+	}
+	if since == nil {
+		return held
+	}
+	name := f.Spec.Node.AdminName
+	for i := range nodes {
+		if n := nodes[i].GetK8sNodeName(); nodes[i].Name == name && n != "" {
+			name = n
+			break
+		}
+	}
+	// The alerts may have no object any more, so the notification is of one made from the Fault.
+	alert := &v1.Alert{Status: v1.AlertStatus{State: v1.AlertStateFiring, Rule: rule.Name, Severity: f.Spec.Severity, Source: string(rule.Spec.Type),
+		Subject: v1.AlertSubject{Kind: v1.AlertSubjectNode, Name: name, Node: name}, StartsAt: *since,
+		Labels: map[string]string{"rule": rule.Name, "node": name}}}
+	return append(held, heldBack{fault: f, alert: alert, rule: rule, reason: onlyStale})
+}
+
+// notifyHeldBack tells the channels of each rule, in one notification a reason, of its nodes a limit kept from being
+// isolated, which nothing isolates later on its own, and of those only stale alerts keep isolated. When many nodes fail
+// at once, this is one message, not one a node.
 func (d *Dispatcher) notifyHeldBack(ctx context.Context, cluster string, held []heldBack) error {
 	groups := map[string][]heldBack{}
 	var keys []string
 	for _, h := range held {
-		key := h.rule.Name + "/" + h.fault.Spec.NotIsolatedReason
+		key := h.rule.Name + "/" + h.reason
 		if groups[key] == nil {
 			keys = append(keys, key)
 		}
@@ -502,17 +546,26 @@ func (d *Dispatcher) notifyHeldBackGroup(ctx context.Context, cluster string, he
 		nodes = appendNew(nodes, nodeOf(h.alert))
 	}
 	names := summarise(nodes)
-	limit := "alerts have isolated as many nodes of the cluster within an hour as they may"
-	if first.fault.Spec.NotIsolatedReason == v1.FaultClusterLimit {
-		limit = "a fifth of the cluster's nodes are isolated"
+	title := "[NOT ISOLATED] "
+	var message string
+	switch first.reason {
+	case onlyStale:
+		title = "[STILL ISOLATED] "
+		message = fmt.Sprintf("Still isolated: %s. Alerts there are no longer reported, and were not reported resolved. A node is released once "+
+			"they are, or when a person stops its fault.", names)
+	case v1.FaultClusterLimit:
+		message = fmt.Sprintf("Not isolated: %s, since a fifth of the cluster's nodes are isolated. The system does not isolate them later on its own.", names)
+	default:
+		message = fmt.Sprintf("Not isolated: %s, since alerts have isolated as many nodes of the cluster within an hour as they may. "+
+			"The system does not isolate them later on its own.", names)
 	}
 	data := templateData(cluster, first.alert, first.rule, now)
-	data.Title = "[NOT ISOLATED] " + first.rule.Name
+	data.Title = title + first.rule.Name
 	data.NodeName = names
 	if data.SubjectKey != "" {
 		data.SubjectValue = names
 	}
-	data.Message = fmt.Sprintf("Not isolated: %s, since %s. The system does not isolate them later on its own. %s", names, limit, first.fault.Spec.Message)
+	data.Message = message + " " + first.fault.Spec.Message
 	id := string(first.fault.UID)
 	for _, t := range targets {
 		// The owner of a workload on the node cannot isolate it.
@@ -527,7 +580,7 @@ func (d *Dispatcher) notifyHeldBackGroup(ctx context.Context, cluster string, he
 				return err
 			}
 		}
-		if _, err := alerttopic.SubmitNew(ctx, d.db, deliveryUID(id, first.fault.Spec.NotIsolatedReason, alerttopic.KindFault, t.destination), &alerttopic.Delivery{
+		if _, err := alerttopic.SubmitNew(ctx, d.db, deliveryUID(id, first.reason, alerttopic.KindFault, t.destination), &alerttopic.Delivery{
 			Kind: alerttopic.KindFault, FaultID: id, Destination: t.destination, Channel: t.channel, ChannelType: t.channelType,
 			URLSecret: t.urlSecret, Recipients: t.recipients, Format: format, Title: data.Title, Body: rendered,
 		}, now); err != nil {

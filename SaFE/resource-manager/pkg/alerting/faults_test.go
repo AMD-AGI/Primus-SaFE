@@ -184,6 +184,101 @@ func TestFaultStaysWhenTheDataPlaneGoesQuiet(t *testing.T) {
 	assert.Empty(t, f.faults(), "the fault of a disabled rule stays")
 }
 
+// A stale alert its source reports resolved after all is a recovery, also when its object had been deleted meanwhile.
+func TestFaultEndsOnceAStaleAlertIsReportedResolved(t *testing.T) {
+	f := newFaultTest(t, append(nodeObjs(10), faultRule("gpu-hang", taint))...)
+	f.set(alertObj("alert-aa", "gpu-hang", v1.AlertStateFiring, nil))
+	f.round(0)
+	stale := alertObj("alert-aa", "gpu-hang", v1.AlertStateResolved, nil)
+	stale.Labels = map[string]string{v1.AlertStaleLabel: "true"}
+	f.set(stale)
+	f.round(time.Hour)
+	require.NoError(t, f.alerts.Replace(nil, ""))
+	f.round(24 * time.Hour)
+	require.Len(t, f.faults(), 1)
+
+	f.set(alertObj("alert-aa", "gpu-hang", v1.AlertStateResolved, nil))
+	f.round(time.Minute)
+	got := f.faults()["sf-node-01-alert-gpu-hang"].Status
+	assert.False(t, got.Alerts[0].Stale)
+	assert.NotNil(t, got.RecoveredAt)
+	f.round(5 * time.Minute)
+	assert.Empty(t, f.faults())
+}
+
+// dataplane-api deletes the object of an alert that still fires, over its limit or when its database is rebuilt: that is
+// not a recovery while the rule runs.
+func TestFaultStaysWhenTheObjectOfAFiringAlertGoes(t *testing.T) {
+	r := faultRule("gpu-hang", taint)
+	f := newFaultTest(t, append(nodeObjs(10), r)...)
+	firing := alertObj("alert-aa", "gpu-hang", v1.AlertStateFiring, nil)
+	f.set(firing)
+	f.round(0)
+	require.NoError(t, f.alerts.Replace(nil, ""))
+	f.round(time.Minute)
+	f.round(time.Hour)
+	got := f.faults()["sf-node-01-alert-gpu-hang"].Status
+	require.Len(t, got.Alerts, 1)
+	assert.True(t, got.Alerts[0].Stale)
+	assert.Nil(t, got.Alerts[0].ResolvedAt)
+	assert.Nil(t, got.RecoveredAt)
+
+	// It fires again as the same alert, and its recovery ends the Fault.
+	f.set(firing)
+	f.round(time.Minute)
+	got = f.faults()["sf-node-01-alert-gpu-hang"].Status
+	require.Len(t, got.Alerts, 1)
+	assert.False(t, got.Alerts[0].Stale)
+	f.set(alertObj("alert-aa", "gpu-hang", v1.AlertStateResolved, nil))
+	f.round(time.Minute)
+	// The object of a resolved alert goes too, a day later.
+	require.NoError(t, f.alerts.Replace(nil, ""))
+	f.round(4 * time.Minute)
+	assert.False(t, f.faults()["sf-node-01-alert-gpu-hang"].Status.Alerts[0].Stale, "a resolved alert became stale without its object")
+	f.round(time.Minute)
+	assert.Empty(t, f.faults())
+}
+
+// The rule's channels are told once of the nodes only stale alerts keep isolated, in one message; not while another
+// alert of the node fires, nor of a node that is only recorded or that stays isolated without auto repair anyway.
+func TestFaultsHeldByStaleAlertsAreToldOnce(t *testing.T) {
+	f := newFaultTest(t, append(nodeObjs(30), faultRule("gpu-hang", taint, "teams-infra"), faultRule("record-only", &v1.AlertFault{}, "teams-infra"),
+		faultRule("by-hand", &v1.AlertFault{Action: "taint", AutoRepair: ptr.To(false)}, "teams-infra"),
+		channel("teams-infra", v1.NotificationChannelTeams, nil))...)
+	stale := func(name, rule, node string) *v1.Alert {
+		a := alertObj(name, rule, v1.AlertStateResolved, atNode(node))
+		a.Labels = map[string]string{v1.AlertStaleLabel: "true"}
+		return a
+	}
+	other := alertObj("alert-cc", "gpu-hang", v1.AlertStateFiring, atNode("node-02"))
+	f.set(alertObj("alert-aa", "gpu-hang", v1.AlertStateFiring, atNode("node-01")), alertObj("alert-bb", "gpu-hang", v1.AlertStateFiring, atNode("node-02")),
+		other, alertObj("alert-dd", "record-only", v1.AlertStateFiring, atNode("node-03")), alertObj("alert-ee", "by-hand", v1.AlertStateFiring, atNode("node-04")))
+	f.round(0)
+	require.Len(t, f.faults(), 4)
+	require.Empty(t, f.db.deliveries(t))
+
+	f.set(stale("alert-aa", "gpu-hang", "node-01"), stale("alert-bb", "gpu-hang", "node-02"), stale("alert-dd", "record-only", "node-03"),
+		stale("alert-ee", "by-hand", "node-04"))
+	f.round(time.Minute)
+	told := f.db.deliveries(t)
+	require.Len(t, told, 1)
+	assert.Equal(t, alerttopic.KindFault, told[0].Kind)
+	assert.Equal(t, "[STILL ISOLATED] gpu-hang", told[0].Title)
+	assert.Contains(t, told[0].Body, "Still isolated: node-01.")
+	assert.NotContains(t, told[0].Body, "node-02", "told of a node with an alert that fires")
+	f.round(time.Hour)
+	assert.Len(t, f.db.deliveries(t), 1, "told again")
+
+	// Without any object left, node-02 is told of too.
+	require.NoError(t, f.alerts.Replace(nil, ""))
+	f.round(time.Minute)
+	told = f.db.deliveries(t)
+	require.Len(t, told, 2)
+	assert.Contains(t, told[1].Body, "Still isolated: node-02.")
+	f.round(time.Hour)
+	assert.Len(t, f.db.deliveries(t), 2)
+}
+
 // Over the hourly limit a node is only recorded, its rule's channel is told of all such nodes at once, and it is not
 // isolated later when there is room.
 func TestFaultHourlyLimit(t *testing.T) {

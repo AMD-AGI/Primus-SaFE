@@ -19,9 +19,10 @@ type FaultAlertApplyConfiguration struct {
 	ID *string `json:"id,omitempty"`
 	// StartsAt is when its last firing began.
 	StartsAt *metav1.Time `json:"startsAt,omitempty"`
-	// ResolvedAt is when it resolved; empty while it fires, and for one whose source stopped reporting it.
+	// ResolvedAt is when it resolved; empty while it fires, and while it is stale.
 	ResolvedAt *metav1.Time `json:"resolvedAt,omitempty"`
-	// Stale is set while the alert is over only because its source stopped reporting it, which is not a recovery.
+	// Stale is set while the alert is over only because its source stopped reporting it, or because its object went
+	// before it resolved, neither of which is a recovery.
 	Stale *bool `json:"stale,omitempty"`
 }
 

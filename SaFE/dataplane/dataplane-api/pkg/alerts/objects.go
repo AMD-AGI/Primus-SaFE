@@ -358,7 +358,7 @@ func (m *Module) object(r *record, workloads map[string]workloadRef) *amdv1.Aler
 
 // stale reports whether a resolved alert ended because its source stopped reporting it: resolveStale resolves an alert
 // only once it has gone unreported for StaleAfter, and a resolved the source reports comes within that time of the
-// last firing one, or finds the alert resolved. A log rule's alert always ends so, once its lines stop: that is how it
+// last firing one, or, after a stale end, sets last_seen as well. A log rule's alert always ends so, once its lines stop: that is how it
 // resolves, not a source gone quiet.
 func (m *Module) stale(r *record) bool {
 	return r.Source != SourceLog && r.ResolvedAt != nil && r.ResolvedAt.Sub(r.LastSeen) > m.cfg.StaleAfter

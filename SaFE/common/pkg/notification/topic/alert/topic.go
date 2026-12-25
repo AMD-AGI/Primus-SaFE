@@ -30,7 +30,8 @@ import (
 const (
 	KindAlert = "alert"
 	KindTest  = "test"
-	// KindFault tells that a limit kept a Fault from isolating its node; it has no alert id.
+	// KindFault tells that a limit kept a Fault from isolating its node, or that only stale alerts keep its node isolated;
+	// it has no alert id.
 	KindFault = "fault"
 )
 

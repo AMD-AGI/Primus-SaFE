@@ -159,11 +159,14 @@ func (s *store) fire(ctx context.Context, ev *Event) (fired, error) {
 }
 
 // resolve marks the alert with the fingerprint resolved, when it fires from source, and reports
-// whether it was firing. With endsAt, when the sender says the alert ended, it stays firing if it was
+// whether that changed it. With endsAt, when the sender says the alert ended, it stays firing if it was
 // reported firing more than skew after that: a sibling of the fingerprint that fires on, or a resolved
 // report overtaken by a newer firing one. The caller gives StaleAfter as skew: vmalert's endsAt is the
 // evaluation's time, its evaluation delay (30 s) and the group's phase in its interval before the
 // report, and the sender's clock against the database's.
+//
+// An alert resolveStale resolved meanwhile, whose source is back and reports that it ended, resolves now: it is no longer
+// stale (Module.stale), and it gets its object back if that was deleted ResolvedTTL after the stale end.
 func (s *store) resolve(ctx context.Context, fingerprint, source string, endsAt time.Time, skew time.Duration) (bool, error) {
 	var ends any
 	if !endsAt.IsZero() {
@@ -172,6 +175,17 @@ func (s *store) resolve(ctx context.Context, fingerprint, source string, endsAt 
 	res, err := s.db.ExecContext(ctx, `UPDATE alert_events SET status = 'resolved', resolved_at = NOW()
 		WHERE fingerprint = $1 AND status = 'firing' AND COALESCE(source, '') = $2
 		  AND ($3::timestamptz IS NULL OR last_seen <= $3::timestamptz)`, fingerprint, source, ends)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); n > 0 || err != nil {
+		return n > 0, err
+	}
+	res, err = s.db.ExecContext(ctx, `UPDATE alert_events SET resolved_at = NOW(), last_seen = NOW()
+		WHERE id = (SELECT id FROM alert_events WHERE fingerprint = $1 ORDER BY (status = 'firing') DESC, id DESC LIMIT 1)
+		  AND status = 'resolved' AND COALESCE(source, '') = $2
+		  AND resolved_at - last_seen > make_interval(secs => $4)
+		  AND ($3::timestamptz IS NULL OR last_seen <= $3::timestamptz)`, fingerprint, source, ends, skew.Seconds())
 	if err != nil {
 		return false, err
 	}
