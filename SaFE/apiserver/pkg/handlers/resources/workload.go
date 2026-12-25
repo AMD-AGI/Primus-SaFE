@@ -191,6 +191,16 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 		}
 	}()
 
+	if req.WorkloadId != "" {
+		// Only one who may create the workload learns that the id is taken.
+		if err = h.authWorkloadAction(c, mainWorkload, v1.CreateVerb, v1.WorkloadKind, requestUser, roles); err != nil {
+			return nil, err
+		}
+		if err = h.checkRecordedWorkloadId(ctx, mainWorkload, requestUser); err != nil {
+			return nil, err
+		}
+	}
+
 	if req.Preheat {
 		preheatWorkloads, err = h.createPreheatWorkloads(c, mainWorkload, req, requestUser, roles)
 		if err != nil {
@@ -698,6 +708,7 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 		exemptCond = newLowUtilExemptCondition(*req.LowUtilizationExempt, requestUserName(c, requestUser))
 	}
 
+	authorized := adminWorkload.UID
 	if err = backoff.ConflictRetry(func() error {
 		var innerError error
 		if innerError = applyWorkloadPatch(adminWorkload, req); innerError != nil {
@@ -709,13 +720,14 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 		}
 		if apierrors.IsConflict(innerError) {
 			adminWorkload, _ = h.getAdminWorkload(ctx, name)
-			if adminWorkload == nil {
+			// One created again under the same id is another workload, which nobody authorized.
+			if adminWorkload == nil || adminWorkload.UID != authorized {
 				return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("The workload %s is not found", name))
 			}
 		}
 		return innerError
 	}, defaultRetryCount, defaultRetryDelay); err != nil {
-		klog.ErrorS(err, "failed to update workload", "name", adminWorkload.Name)
+		klog.ErrorS(err, "failed to update workload", "name", name)
 		return nil, err
 	}
 	if timeoutChange != nil && timeoutChange.condition != nil {
@@ -1195,6 +1207,7 @@ func (h *Handler) getWorkloadForAuth(ctx context.Context, workloadId string) (*v
 	}
 	adminWorkload := generateWorkloadForAuth(workloadId, dbutils.ParseNullString(dbWorkload.UserId), dbWorkload.Workspace, dbWorkload.Cluster)
 	json.Unmarshal([]byte(dbWorkload.GVK), &adminWorkload.Spec.GroupVersionKind)
+	adminWorkload.UID = apitypes.UID(dbutils.ParseNullString(dbWorkload.WorkloadUId))
 	adminWorkload.CreationTimestamp = metav1.NewTime(dbutils.ParseNullTime(dbWorkload.CreationTime))
 	endTime := dbutils.ParseNullTime(dbWorkload.EndTime)
 	if !endTime.IsZero() {
@@ -1398,6 +1411,52 @@ func validateWorkloadId(id string) error {
 	// The id becomes an owner label, whose values are shorter than object names.
 	if errs := validation.IsValidLabelValue(id); len(errs) != 0 {
 		return commonerrors.NewBadRequest(fmt.Sprintf("workloadId: %s", strings.Join(errs, "; ")))
+	}
+	return nil
+}
+
+// checkRecordedWorkloadId refuses a chosen id that the database has for a workload of another workspace, or for one the
+// owner of the new workload may not read: the record goes to the new workload, and its logs and events with it.
+func (h *Handler) checkRecordedWorkloadId(ctx context.Context, workload *v1.Workload, requestUser *v1.User) error {
+	if !commonconfig.IsDBEnable() {
+		return nil
+	}
+	recorded, err := h.dbClient.GetWorkload(ctx, workload.Name)
+	if err != nil {
+		if commonerrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	taken := commonerrors.NewAlreadyExist(fmt.Sprintf("the workloadId %s is taken by another workload", workload.Name))
+	if recorded.Workspace != workload.Spec.Workspace {
+		return taken
+	}
+	user, userCtx := requestUser, ctx
+	recordedOwner := dbutils.ParseNullString(recorded.UserId)
+	if owner := v1.GetUserId(workload); owner != "" && owner != requestUser.Name {
+		if owner == recordedOwner {
+			return nil
+		}
+		if user, err = h.getAdminUser(ctx, owner); err != nil {
+			return err
+		}
+		userCtx = authority.WithRecordedGroups(ctx, user)
+	}
+	allowed, err := h.accessController.Allowed(authority.AccessInput{
+		Context:       userCtx,
+		ResourceKind:  v1.WorkloadKind,
+		ResourceName:  workload.Name,
+		ResourceOwner: recordedOwner,
+		Verb:          v1.GetVerb,
+		Workspaces:    []string{recorded.Workspace},
+		User:          user,
+	})
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return taken
 	}
 	return nil
 }

@@ -46,8 +46,40 @@ func (stubS3) GeneratePresignedURL(_ context.Context, key string, _ int32) (stri
 }
 func (stubS3) DeleteObject(_ context.Context, _ string, _ int64) error { return nil }
 
-func TestBuildLogName(t *testing.T) {
-	assert.Equal(t, "wl1.log", buildLogName("wl1"))
+// keyedS3 records the keys of the objects that are written and presigned.
+type keyedS3 struct {
+	stubS3
+	written, presigned []string
+}
+
+func (s *keyedS3) PutObject(_ context.Context, key, _ string, _ int64) (*awss3.PutObjectOutput, error) {
+	s.written = append(s.written, key)
+	return &awss3.PutObjectOutput{}, nil
+}
+func (s *keyedS3) GeneratePresignedURL(_ context.Context, key string, _ int32) (string, error) {
+	s.presigned = append(s.presigned, key)
+	return "http://download/" + key, nil
+}
+
+// The dumps of a workload write one object, named after it. A workload created again under the id writes another, so that
+// the URL of an earlier dump does not lead to its log.
+func TestDumpLogObjectOfEachWorkload(t *testing.T) {
+	cleanup := commonsearch.RegisterClientForTest("c1", commonsearch.NewTestSearchClient(func(_, _ time.Time, _, _ string, _ []byte) ([]byte, error) {
+		return logPage(1, 1, 5), nil
+	}))
+	defer cleanup()
+	s3 := &keyedS3{}
+	for _, uid := range []types.UID{"u1", "u1", "u2"} {
+		job := &v1.OpsJob{ObjectMeta: metav1.ObjectMeta{Name: "down-wl1"},
+			Spec: v1.OpsJobSpec{Inputs: []v1.Parameter{{Name: v1.ParameterWorkload, Value: "wl1"}}}}
+		r := &DumpLogJobReconciler{s3Client: s3, OpsJobBaseReconciler: newBaseWithObjs(t, job,
+			&v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "wl1", UID: uid, Labels: map[string]string{v1.ClusterIdLabel: "c1"}}})}
+		_, err := r.processDumpLogJob(t.Context(), job)
+		assert.NoError(t, err)
+	}
+	assert.Equal(t, []string{"u1/wl1.log", "u1/wl1.log", "u2/wl1.log"}, s3.written)
+	assert.Equal(t, s3.written, s3.presigned)
+	assert.Equal(t, "wl1.log", buildLogName(&workloadInfo{workloadId: "wl1"}), "a record without a UID")
 }
 
 func TestBuildSearchBody(t *testing.T) {

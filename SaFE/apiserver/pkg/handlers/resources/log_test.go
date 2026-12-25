@@ -8,6 +8,7 @@ package resources
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/golang/mock/gomock"
+	"github.com/lib/pq"
 	testifyassert "github.com/stretchr/testify/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -944,6 +946,34 @@ func TestCreateDumpLogJobInternal(t *testing.T) {
 	assert.Equal(t, job.Name, job2.Name)
 }
 
+// The job of another workload is never taken for the workload's own, whose logs its endpoint would give away: long ids
+// that differ only at the end have jobs of their own.
+func TestDumpLogJobIsOfTheWorkload(t *testing.T) {
+	long := strings.Repeat("a", 57)
+	first, second := newWorkloadForLog(long+"-bcdfg", "c1", "ws-1"), newWorkloadForLog(long+"-bzzzz", "c1", "ws-1")
+	h, user := newAdminHandlerWithObjects(first, second)
+	req := &view.DownloadWorkloadLogRequest{TimeoutSecond: 60}
+	names := map[string]bool{}
+	for _, w := range []*v1.Workload{first, second, first} {
+		job, err := h.createDumpLogJobInternal(t.Context(), w, user, req)
+		testifyassert.NoError(t, err)
+		testifyassert.LessOrEqual(t, len(job.Name), 63)
+		testifyassert.Equal(t, w.Name, job.GetParameter(v1.ParameterWorkload).Value)
+		names[job.Name] = true
+	}
+	testifyassert.Len(t, names, 2)
+	// A workload created again under the id of a deleted one, which may have been another user's, has another job.
+	again := first.DeepCopy()
+	again.CreationTimestamp = metav1.NewTime(time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC))
+	elsewhere := first.DeepCopy()
+	elsewhere.Spec.Workspace = "ws-2"
+	for _, w := range []*v1.Workload{again, elsewhere} {
+		job, err := h.createDumpLogJobInternal(t.Context(), w, user, req)
+		testifyassert.NoError(t, err)
+		testifyassert.False(t, names[job.Name], job.Name)
+	}
+}
+
 func TestWaitForDumpLogJobCompletion(t *testing.T) {
 	// Succeeded -> returns endpoint URL immediately.
 	h, _ := newAdminHandlerWithObjects(succeededDumpLogJob("job-ok", "https://s3/log.tar.gz"))
@@ -963,6 +993,39 @@ func TestWaitForDumpLogJobCompletion(t *testing.T) {
 	h3, _ := newAdminHandlerWithObjects()
 	_, err = h3.waitForDumpLogJobCompletion(context.Background(), "missing", 0)
 	testifyassert.Error(t, err)
+}
+
+// An ops job of the name that dumps another workload is not taken for the workload's.
+func TestDumpLogJobOfAnotherWorkloadIsRefused(t *testing.T) {
+	w := newWorkloadForLog("wl-1", "c1", "ws-1")
+	other := &v1.OpsJob{ObjectMeta: metav1.ObjectMeta{Name: dumpLogJobId(w)}, Spec: v1.OpsJobSpec{Type: v1.OpsJobDumpLogType,
+		Inputs: []v1.Parameter{{Name: v1.ParameterWorkload, Value: dumpLogJobId(w)}}}}
+	h, user := newAdminHandlerWithObjects(w, other)
+	_, err := h.createDumpLogJobInternal(t.Context(), w, user, &view.DownloadWorkloadLogRequest{TimeoutSecond: 60})
+	testifyassert.Error(t, err)
+}
+
+// A workload created again under the id of a deleted one keeps the creation time of its record, and has a dump job of its
+// own.
+func TestDumpLogJobIdOfAWorkloadCreatedAgain(t *testing.T) {
+	commonconfig.SetValue("db.enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
+	uid := ""
+	db := mockdb.NewMockInterface(gomock.NewController(t))
+	db.EXPECT().GetWorkload(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, id string) (*dbclient.Workload, error) {
+		return &dbclient.Workload{WorkloadId: id, Workspace: "ws-1", WorkloadUId: sql.NullString{String: uid, Valid: uid != ""},
+			CreationTime: pq.NullTime{Time: time.Unix(1700000000, 0), Valid: true}}, nil
+	}).AnyTimes()
+	h := &Handler{dbClient: db}
+	seen := map[string]string{}
+	for _, uid = range []string{"", "first", "second"} {
+		w, err := h.getWorkloadForAuth(t.Context(), "wl-1")
+		assert.NoError(t, err)
+		id := dumpLogJobId(w)
+		assert.Equal(t, id, dumpLogJobId(w))
+		assert.NotContains(t, seen, id, "UID %q", uid)
+		seen[id] = uid
+	}
 }
 
 func TestDownloadWorkloadLogHandler(t *testing.T) {
@@ -987,7 +1050,8 @@ func TestDownloadWorkloadLogHandler(t *testing.T) {
 		wl := newWorkloadForLog("wl-1", "c1", "ws-1")
 		// Pre-seed the dump-log job so createDumpLogJobInternal returns it and
 		// waitForDumpLogJobCompletion immediately reads the endpoint output.
-		dumpJob := succeededDumpLogJob("down-wl-1", "https://s3/wl-1.tar.gz")
+		dumpJob := succeededDumpLogJob(dumpLogJobId(wl), "https://s3/wl-1.tar.gz")
+		dumpJob.Spec = v1.OpsJobSpec{Type: v1.OpsJobDumpLogType, Inputs: []v1.Parameter{{Name: v1.ParameterWorkload, Value: wl.Name}}}
 		h, user := newAdminHandlerWithObjects(wl, dumpJob)
 
 		rsp := httptest.NewRecorder()
